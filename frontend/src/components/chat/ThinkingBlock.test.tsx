@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { ThinkingBlock } from "./ThinkingBlock";
 
 describe("ThinkingBlock", () => {
@@ -44,5 +44,43 @@ describe("ThinkingBlock", () => {
   it("一个段落都没写完时退回已收到的首行", () => {
     render(<ThinkingBlock text={"先看布局\n再改样式"} streaming />);
     expect(screen.getByText("先看布局")).toBeInTheDocument();
+  });
+});
+
+// 思考正文走 Markdown：模型在推理里照样写行内代码、加粗、列表——按纯文本摊开时
+// 这些标记原样出现在界面上，而思考经常就是在罗列文件与结论。
+describe("ThinkingBlock 的 Markdown 渲染", () => {
+  it("点开后正文按 Markdown 渲染，不是一堆星号与反引号", () => {
+    render(<ThinkingBlock text={"看看 `src/lib` 下的 **关键** 文件"} />);
+    fireEvent.click(screen.getByRole("button", { name: /思考过程/ }));
+    expect(screen.getByText("src/lib").tagName).toBe("CODE");
+    expect(screen.getByText("关键").tagName).toBe("STRONG");
+    expect(screen.queryByText(/\*\*关键\*\*/)).toBeNull();
+  });
+
+  it("列表与代码块也按结构渲染", () => {
+    const text = "先做这几件事：\n\n- 读 `a.ts`\n- 读 `b.ts`\n\n```go\nfunc main() {}\n```";
+    const { container } = render(<ThinkingBlock text={text} />);
+    fireEvent.click(screen.getByRole("button", { name: /思考过程/ }));
+    expect(container.querySelectorAll("li")).toHaveLength(2);
+    expect(container.querySelector("pre code")?.textContent).toBe("func main() {}");
+  });
+
+  // 全篇斜体在中文里没有可读性（中文没有真正的斜体字形，浏览器只是把字机械地
+  // 倾斜），而且 `*强调*` 本来就该是斜体，全篇斜体之后强调也就没意义了。
+  it("正文不是斜体", () => {
+    const { container } = render(<ThinkingBlock text={"先看布局"} />);
+    fireEvent.click(screen.getByRole("button", { name: /思考过程/ }));
+    expect(container.querySelector(".italic")).toBeNull();
+  });
+
+  // 流式光标要贴在正文末尾：作为兄弟节点挂进来会多占一行（space-y 的间距 +
+  // 块级盒子），看起来像文末空了一行、光标自己浮在下面。
+  it("流式光标挂在最后一个块内部", () => {
+    const { container } = render(<ThinkingBlock text={"正在读文件"} streaming />);
+    fireEvent.click(screen.getByRole("button", { name: /正在思考/ }));
+    const cursor = container.querySelector(".bg-brand.opacity-80");
+    expect(cursor).not.toBeNull();
+    expect(cursor!.closest("p")).not.toBeNull();
   });
 });

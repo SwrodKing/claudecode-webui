@@ -51,9 +51,9 @@ export function relativeTime(iso: string | undefined, now = Date.now(), locale: 
 }
 
 /**
- * 时刻 → 「HH:mm」，**固定 24 小时制**，时区跟随浏览器。
+ * 时刻 → 「HH:mm」，**固定 24 小时制**，时区跟随浏览器；**不是当天时带上月日**。
  *
- * 三条都是刻意的，别改：
+ * 四条都是刻意的，别改：
  * - **`hour12: false` 不能省**：`en-US` 默认是 12 小时制，英文界面上会得到
  *   「02:23 PM」——同一条消息在中文下是 14:23、英文下换个写法，同一个界面上
  *   两种时间语言并存。中文 locale 本来就是 24 小时，所以这个参数只影响英文，
@@ -64,14 +64,31 @@ export function relativeTime(iso: string | undefined, now = Date.now(), locale: 
  *   （出差、跨时区服务器）看到的是自己本地的时间。后端给的是带偏移的 RFC3339
  *   （`2026-01-02T14:23:45+08:00`），`Date.parse` 还原成绝对时刻，偏移在这一步
  *   就被正确消化了，这里不需要也不该再关心它。
+ * - **只要时分是不够的**：历史对话里隔夜甚至隔年的消息只写「14:23」，读起来像
+ *   今天发的。所以**当天之外一律补月日**（中文「1月2日」、英文缩写「Jan 2」），
+ *   **不是当年再补年份**。当天（浏览器本地日）不补——一眼就是刚发的，多一段日期
+ *   只是噪音。
+ *
+ * `now` 只为测试可注入，正常调用不要传。
  */
-export function clockTime(ts: number, locale: Locale = "zh"): string {
+export function clockTime(ts: number, locale: Locale = "zh", now = Date.now()): string {
   if (!Number.isFinite(ts)) return "";
-  return new Date(ts).toLocaleTimeString(locale === "en" ? "en-US" : "zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
+  const at = new Date(ts);
+  const tag = locale === "en" ? "en-US" : "zh-CN";
+  const time = at.toLocaleTimeString(tag, { hour: "2-digit", minute: "2-digit", hour12: false });
+  const ref = new Date(now);
+  const sameDay =
+    Number.isFinite(now) &&
+    at.getFullYear() === ref.getFullYear() &&
+    at.getMonth() === ref.getMonth() &&
+    at.getDate() === ref.getDate();
+  if (sameDay) return time;
+  const sameYear = Number.isFinite(now) && at.getFullYear() === ref.getFullYear();
+  const day = at.toLocaleDateString(
+    tag,
+    sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" },
+  );
+  return `${day} ${time}`;
 }
 
 const MODE_LABELS: Record<string, string> = {

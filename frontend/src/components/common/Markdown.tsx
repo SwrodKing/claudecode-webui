@@ -360,7 +360,7 @@ const HEADING_SIZE = [
   "text-[12.5px]",
 ];
 
-function renderBlock(b: Block, key: number, media: MarkdownMedia | null): ReactNode {
+function renderBlock(b: Block, key: number, media: MarkdownMedia | null, trailing?: ReactNode): ReactNode {
   switch (b.type) {
     case "code":
       return (
@@ -368,12 +368,12 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null): ReactN
         // 它的条件拆到两行）。这是**唯一**允许在消息里横向滚的东西：外层
         // `MessageList` 已经 `overflow-x-hidden`，滚动只发生在这个 `pre` 里。
         // 表格同理，见下面的 `table` 分支。
-        <pre
-          key={key}
-          className="chat-code max-w-full overflow-x-auto rounded-xl border border-line bg-[#0f1115] p-3 leading-relaxed text-[#e5e7eb]"
-        >
-          <code>{b.content.replace(/\n$/, "")}</code>
-        </pre>
+        <div key={key}>
+          <pre className="chat-code max-w-full overflow-x-auto rounded-xl border border-line bg-[#0f1115] p-3 leading-relaxed text-[#e5e7eb]">
+            <code>{b.content.replace(/\n$/, "")}</code>
+          </pre>
+          {trailing}
+        </div>
       );
     case "heading": {
       // 标题也要能断：模型常把一长串路径 / 文件名写在标题里，`text-ink` 那几档字号
@@ -384,6 +384,7 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null): ReactN
       return (
         <Tag key={key} className={cls}>
           {children}
+          {trailing}
         </Tag>
       );
     }
@@ -396,6 +397,7 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null): ReactN
             // 罗列文件），不折就是一整行横向溢出。
             <li key={j} className="[overflow-wrap:anywhere]" style={it.indent > 0 ? { marginLeft: it.indent * 12 } : undefined}>
               {renderInline(it.text, `l${key}-${j}`, media)}
+              {j === b.items.length - 1 && trailing}
             </li>
           ))}
         </Tag>
@@ -404,43 +406,54 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null): ReactN
     case "quote":
       return (
         <blockquote key={key} className="border-l-2 border-line pl-3 text-muted">
-          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{renderInline(b.text, `q${key}`, media)}</p>
+          <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+            {renderInline(b.text, `q${key}`, media)}
+            {trailing}
+          </p>
         </blockquote>
       );
     case "table":
       return (
         // 表格这里是**内层**横向滚动：宽表有列对齐语义，逐格折行会把表读坏。
         // 外层消息区已经 `overflow-x-hidden`，所以滚动只发生在这张表自己的容器里。
-        <div key={key} className="max-w-full overflow-x-auto">
-          <table className="min-w-full border-collapse text-[12.5px]">
-            <thead>
-              <tr>
-                {b.head.map((cell, j) => (
-                  <th
-                    key={j}
-                    className="border border-line bg-panel px-2 py-1 text-left font-semibold text-ink"
-                  >
-                    {renderInline(cell, `th${key}-${j}`, media)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {b.rows.map((row, j) => (
-                <tr key={j}>
-                  {row.map((cell, k) => (
-                    <td key={k} className="border border-line px-2 py-1 align-top text-ink-2">
-                      {renderInline(cell, `td${key}-${j}-${k}`, media)}
-                    </td>
+        <div key={key}>
+          <div className="max-w-full overflow-x-auto">
+            <table className="min-w-full border-collapse text-[12.5px]">
+              <thead>
+                <tr>
+                  {b.head.map((cell, j) => (
+                    <th
+                      key={j}
+                      className="border border-line bg-panel px-2 py-1 text-left font-semibold text-ink"
+                    >
+                      {renderInline(cell, `th${key}-${j}`, media)}
+                    </th>
                   ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {b.rows.map((row, j) => (
+                  <tr key={j}>
+                    {row.map((cell, k) => (
+                      <td key={k} className="border border-line px-2 py-1 align-top text-ink-2">
+                        {renderInline(cell, `td${key}-${j}-${k}`, media)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {trailing}
         </div>
       );
     case "hr":
-      return <hr key={key} className="border-line" />;
+      return (
+        <div key={key}>
+          <hr className="border-line" />
+          {trailing}
+        </div>
+      );
     case "para":
       return (
         // `[overflow-wrap:anywhere]` 而不是 `break-words`：后者只在「单词」层面断，
@@ -451,6 +464,7 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null): ReactN
         // 单词中间随意断开，正文读起来全是碎词。
         <p key={key} className="whitespace-pre-wrap [overflow-wrap:anywhere]">
           {renderInline(b.text, `p${key}`, media)}
+          {trailing}
         </p>
       );
     default:
@@ -458,8 +472,52 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null): ReactN
   }
 }
 
-/** 极简 Markdown：块级结构 + 行内标记，全部走 React 节点，不碰 dangerouslySetInnerHTML。 */
-export function Markdown({ text }: { text: string }) {
+/**
+ * Markdown → 纯文本，给**单行摘要**这类预览用（思考行的折叠摘要就是它）。
+ *
+ * 正文既然按 Markdown 渲染了，摘要就不能再把 `` ` `` 与 `**` 原样摆出来——同一句话
+ * 点开是有格式的、收起是一串标记，读起来像两段不同的文本。只剥标记，不做别的
+ * 加工（不截断、不换行归一），调用方按自己的口径处理长度。
+ */
+export function plainText(md: string): string {
+  return md
+    .replace(/```[\s\S]*?```/g, " ")
+    // 只剩半截围栏（流式正好切在开头那一行）也要剥掉，否则摘要开头是一串反引号。
+    .replace(/^\s*```[\w+-]*\s*$/gm, "")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^\s*>\s?/gm, "")
+    .replace(/^\s*[-*+]\s+/gm, "")
+    .replace(/^\s*\d{1,9}[.)]\s+/gm, "")
+    .replace(/!\[([^\]]*)\]\([^)\s]+\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)\s]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/(\*\*|__)([^*_]+)\1/g, "$2")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/(?<![\w*])\*([^*\n]+)\*(?![\w*])/g, "$1")
+    .replace(/(?<![\w_])_([^_\n]+)_(?![\w_])/g, "$1");
+}
+
+/**
+ * 极简 Markdown：块级结构 + 行内标记，全部走 React 节点，不碰 dangerouslySetInnerHTML。
+ *
+ * `className` 加在根节点上，用来覆盖默认的正文排版（思考过程是 12px 的灰色小字，
+ * 与回答正文的 15px 不是一档）。`chat-text` 的字号写在**根节点自己身上**，所以
+ * 光在外层套一个 `text-[12px]` 压不住它——必须从这里传进去（Tailwind 的 utilities
+ * 层排在 components 之后，同元素的 `text-[12px]` 才盖得住 `.chat-text`）。
+ *
+ * `trailing` 挂在**最后一个块的内侧**，不另起一个块：流式光标要贴在正文末尾，
+ * 作为兄弟节点挂进来会多占一行（`space-y-3` 的间距加上块级盒子），看起来像文末
+ * 空了一行、光标自己浮在下面。
+ */
+export function Markdown({
+  text,
+  className = "",
+  trailing,
+}: {
+  text: string;
+  className?: string;
+  trailing?: ReactNode;
+}) {
   const media = useContext(MarkdownMediaContext);
   const blocks = useMemo(() => {
     const out: Block[] = [];
@@ -470,5 +528,9 @@ export function Markdown({ text }: { text: string }) {
     return out;
   }, [text]);
 
-  return <div className="chat-text space-y-3">{blocks.map((b, i) => renderBlock(b, i, media))}</div>;
+  return (
+    <div className={`chat-text space-y-3 ${className}`}>
+      {blocks.map((b, i) => renderBlock(b, i, media, i === blocks.length - 1 ? trailing : undefined))}
+    </div>
+  );
 }

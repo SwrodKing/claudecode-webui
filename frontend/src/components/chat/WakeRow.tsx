@@ -51,7 +51,11 @@ export function WakeRow({ item }: { item: WakeItem }) {
       >
         <Icon size={13} className="shrink-0" />
         <span className="min-w-0 flex-1 truncate [overflow-wrap:anywhere]">{label}</span>
-        <span className="shrink-0 tabular-nums text-[10.5px] text-faint">{clockTime(item.ts, locale)}</span>
+        {/* `ts <= 0` 是「不知道」的占位：照渲染会写出「1970年1月1日 08:00」，
+            比留白更糟。 */}
+        {item.ts > 0 && (
+          <span className="shrink-0 tabular-nums text-[10.5px] text-faint">{clockTime(item.ts, locale)}</span>
+        )}
         {hasText && (
           <IconChevronDown
             size={12}

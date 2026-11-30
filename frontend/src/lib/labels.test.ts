@@ -106,25 +106,47 @@ describe("commandDescription", () => {
   });
 });
 
-// 时刻文案的三条约定都钉在这里。都用**本地时区**构造时间戳，测试机器在哪个时区都成立。
+// 时刻文案的约定都钉在这里。都用**本地时区**构造时间戳，测试机器在哪个时区都成立。
 describe("labels.clockTime", () => {
   const at = (h: number, m: number) => new Date(2026, 0, 2, h, m, 0).getTime();
+  // 「当天」由 now 显式给出，别依赖跑测试的那一天。
+  const sameDay = new Date(2026, 0, 2, 23, 0, 0).getTime();
 
   it("中英文都是 24 小时制", () => {
     // 英文界面默认是 12 小时制：漏了 `hour12: false` 这里会得到「02:23 PM」，
     // 同一个界面上中文写 14:23、英文写 02:23 PM，两种时间语言并存。
-    expect(clockTime(at(14, 23), "zh")).toBe("14:23");
-    expect(clockTime(at(14, 23), "en")).toBe("14:23");
+    expect(clockTime(at(14, 23), "zh", sameDay)).toBe("14:23");
+    expect(clockTime(at(14, 23), "en", sameDay)).toBe("14:23");
   });
 
   it("午夜是 00:00，不是 24:00", () => {
     // `hourCycle: "h24"` 会把午夜渲染成 24:xx（不是合法时刻），`hour12: false` 才是 00:xx。
-    expect(clockTime(at(0, 5), "zh")).toBe("00:05");
-    expect(clockTime(at(0, 5), "en")).toBe("00:05");
+    expect(clockTime(at(0, 5), "zh", sameDay)).toBe("00:05");
+    expect(clockTime(at(0, 5), "en", sameDay)).toBe("00:05");
   });
 
   it("个位数小时补零（宽度不抖）", () => {
-    expect(clockTime(at(9, 5), "zh")).toBe("09:05");
+    expect(clockTime(at(9, 5), "zh", sameDay)).toBe("09:05");
+  });
+
+  // 当天的消息只写时分：一眼就是刚发的，再挂一段日期只是噪音。
+  it("当天只写时分", () => {
+    expect(clockTime(at(14, 23), "zh", new Date(2026, 0, 2, 0, 1).getTime())).toBe("14:23");
+    expect(clockTime(at(14, 23), "en", new Date(2026, 0, 2, 23, 59).getTime())).toBe("14:23");
+  });
+
+  // 历史对话里隔夜/隔年的消息只写「14:23」会读成今天发的，所以要带日期。
+  it("不是当天就补月日（英文用缩写）", () => {
+    const now = new Date(2026, 0, 5, 9, 0).getTime();
+    expect(clockTime(at(14, 23), "zh", now)).toBe("1月2日 14:23");
+    expect(clockTime(at(14, 23), "en", now)).toBe("Jan 2 14:23");
+  });
+
+  // 只有不是当年才补年份：同一年的消息再加年份是多余的。
+  it("不是当年才补年份", () => {
+    const now = new Date(2027, 2, 1, 9, 0).getTime();
+    expect(clockTime(at(14, 23), "zh", now)).toBe("2026年1月2日 14:23");
+    expect(clockTime(at(14, 23), "en", now)).toBe("Jan 2, 2026 14:23");
   });
 
   // 时区跟随浏览器：后端给的是绝对时刻（转录里的 RFC3339 带偏移，`Date.parse`
@@ -134,11 +156,12 @@ describe("labels.clockTime", () => {
     const ts = Date.parse("2026-01-02T06:23:45Z");
     const d = new Date(ts);
     const pad = (n: number) => String(n).padStart(2, "0");
-    expect(clockTime(ts, "zh")).toBe(`${pad(d.getHours())}:${pad(d.getMinutes())}`);
+    // 用这个时刻自己当「现在」，就落在当天，只剩时分。
+    expect(clockTime(ts, "zh", ts)).toBe(`${pad(d.getHours())}:${pad(d.getMinutes())}`);
   });
 
   it("无效值给空串，不画出一个 NaN:NaN", () => {
-    expect(clockTime(NaN, "zh")).toBe("");
-    expect(clockTime(Infinity, "zh")).toBe("");
+    expect(clockTime(NaN, "zh", sameDay)).toBe("");
+    expect(clockTime(Infinity, "zh", sameDay)).toBe("");
   });
 });

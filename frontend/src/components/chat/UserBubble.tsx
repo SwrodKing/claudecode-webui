@@ -42,7 +42,10 @@ export function UserBubble({ text, ts, images = [] }: { text: string; ts?: numbe
         {text && <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</div>}
       </div>
       <div className="flex items-center gap-1.5 pr-1 text-[10.5px] text-faint">
-        {typeof ts === "number" && ts > 0 && <span className="tabular-nums">{clockTime(ts, locale)}</span>}
+        {/* 不是当天时这里会带上月日，别让它折成两行（`whitespace-nowrap`）。 */}
+        {typeof ts === "number" && ts > 0 && (
+          <span className="whitespace-nowrap tabular-nums">{clockTime(ts, locale)}</span>
+        )}
         <CopyButton text={text} label={t("复制消息", "Copy message")} />
       </div>
 

@@ -23,7 +23,9 @@ import type { TurnUsage } from "../../lib/model";
  */
 function turnParts(turn: TurnUsage, ts: number | undefined, t: (zh: string, en?: string) => string, locale: Locale): string[] {
   const parts: string[] = [];
-  if (ts !== undefined) parts.push(clockTime(ts, locale));
+  // `ts <= 0` 是「不知道」的占位（单测、还没盖时间戳的条目）。照渲染会写出
+  // 「1970年1月1日 08:00」——一个比空白更糟的假时刻。
+  if (ts !== undefined && ts > 0) parts.push(clockTime(ts, locale));
   const usage = turn.usage;
   const total = (usage?.turnInputTokens ?? 0) + (usage?.outputTokens ?? 0);
   if (total > 0) parts.push(`${t("本轮 ", "turn ")}${formatTokens(total)} tok`);

@@ -1,5 +1,6 @@
 import { Collapsible } from "../common/Collapsible";
 import { IconSpark } from "../common/Icons";
+import { Markdown, plainText } from "../common/Markdown";
 import { useT } from "../../lib/i18n";
 
 /**
@@ -31,6 +32,15 @@ function latestParagraphFirstLine(text: string): string {
 
 /**
  * 思考块：一行摘要（思考首行）＋ 点开看全文，默认收起。
+ *
+ * **正文走 Markdown 渲染，但不是斜体**：模型在思考里照样写 `` `路径` ``、`**重点**`、
+ * 列表、代码块——按纯文本摊开时这些标记原样出现在界面上（读者得自己脑补格式），
+ * 而思考经常就是在罗列文件与结论，恰好是 Markdown 用得最多的那几处。所以正文交给
+ * 同一个 `common/Markdown`（不另写一套渲染），**字号压到 12px、颜色用 `text-muted`**
+ * ——那是「这是推理，不是结论」的全部表达。**不要用 `italic`**：思考常常几十段，
+ * 整片斜体在中文下几乎没有可读性（中文没有真正的斜体字形，浏览器只会把字机械地
+ * 倾斜过去，笔画糊在一起），而且 Markdown 里的 `*强调*` 本来就该是斜体的地方，
+ * 全篇斜体之后那个强调也就没意义了。
  *
  * **它自己不管收起时机**：整轮过程什么时候收进轮首那一行，是 `TurnCollapse` 的事。
  * 以前这里还有个 `live` 参数，回答一出现就把块重挂回收起态；改成轮级收起之后，
@@ -71,9 +81,13 @@ export function ThinkingBlock({
    *
    * 两者都可能在思考刚开头时为空（还没写完第一行 / 还没出现空行），退回另一个，
    * 最后才退到字数。
+   *
+   * 摘要再剥掉 Markdown 标记（`plainText`）：正文已经按 Markdown 渲染了，
+   * 收起时再把 `` ` `` 与 `**` 原样摆出来，同一句话读起来像两段不同的文本。
    */
-  const summary =
-    (streaming ? latestParagraphFirstLine(text) : firstLine) || firstLine || chars;
+  const summary = plainText(
+    (streaming ? latestParagraphFirstLine(text) : firstLine) || firstLine || chars,
+  );
   const title = streaming ? t("正在思考", "Thinking") : t("思考过程", "Reasoning");
 
   return (
@@ -86,10 +100,27 @@ export function ThinkingBlock({
       dense={dense}
       icon={dense ? <IconSpark size={12} /> : undefined}
     >
-      <p className="whitespace-pre-wrap [overflow-wrap:anywhere] text-[12px] italic leading-relaxed text-muted">
-        {text}
-        {streaming && <span className="ml-0.5 inline-block h-3 w-1.5 translate-y-0.5 rounded-sm bg-brand opacity-80" />}
-      </p>
+      <Markdown
+        text={text}
+        // 根节点上覆盖排版：`chat-text` 把正文字号写在根节点自己身上，光在外层套
+        // `text-[12px]` 压不住（Tailwind utilities 层在同元素上才盖得过 components）。
+        // 里面几档也得跟着收：代码块有自己的 `.chat-code` 字号、标题与表格在
+        // `Markdown` 里写着更大的固定档位——12px 的思考正文里冒出 19px 的标题或
+        // 12.5px 的表，读起来像把别的消息贴了进来。都走 `[&_x]` 任意变体（class +
+        // 元素，特异性高于那些单 class 的固定档位，不依赖生成顺序）。
+        className={
+          "text-[12px] leading-relaxed text-muted " +
+          "[&_.chat-code]:text-[11px] [&_strong]:text-ink-2 " +
+          "[&_h1]:text-[13px] [&_h1]:text-ink-2 [&_h2]:text-[13px] [&_h2]:text-ink-2 " +
+          "[&_h3]:text-[12.5px] [&_h3]:text-ink-2 [&_h4]:text-[12px] [&_h5]:text-[12px] " +
+          "[&_h6]:text-[12px] [&_table]:text-[11.5px]"
+        }
+        trailing={
+          streaming ? (
+            <span className="ml-0.5 inline-block h-3 w-1.5 translate-y-0.5 rounded-sm bg-brand opacity-80" />
+          ) : undefined
+        }
+      />
     </Collapsible>
   );
 }

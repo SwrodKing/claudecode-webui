@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AssistantBubble } from "./AssistantBubble";
 import { I18nProvider } from "../../lib/i18n";
@@ -12,9 +12,18 @@ vi.mock("../../lib/clipboard", () => ({
   copyText: (text: string) => copyText(text),
 }));
 
+// 把「现在」钉在这条回答的当天：时刻行只对**当天之外**的消息补月日
+// （见 `labels.clockTime`），冻住日期之后断言才是稳定的「14:23」，不随跑测的
+// 那一天漂移。只假 `Date`，`waitFor` 的轮询计时器仍是真实的。
 beforeEach(() => {
   copyText.mockReset();
   copyText.mockResolvedValue(true);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 0, 2, 23, 0, 0));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("AssistantBubble 复制回复", () => {

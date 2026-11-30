@@ -58,7 +58,7 @@ export function AskReplyBubble({ item }: { item: ToolItem }) {
         </dl>
       </div>
       <div className="flex items-center gap-1.5 pr-1 text-[10.5px] text-faint">
-        {at > 0 && <span className="tabular-nums">{clockTime(at, locale)}</span>}
+        {at > 0 && <span className="whitespace-nowrap tabular-nums">{clockTime(at, locale)}</span>}
         <CopyButton text={copyText(replies, t)} label={t("复制问答", "Copy Q&A")} />
       </div>
     </div>
