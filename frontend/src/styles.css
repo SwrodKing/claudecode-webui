@@ -529,6 +529,54 @@ pre {
   }
 }
 
+/* 计时行的「翻书」动画（`common/BookLoader`）。
+   一页从右翻到书脊、收窄淡出，之后静止到下一轮——周期 5.2s 里只有前 ~2.2s 在动。
+   **不要改成一到点在动**：那和呼吸灯没有区别（前端规范第 11 条对循环动画的用意），
+   「时不时翻一页」才是这个动画要表达的东西。
+
+   `transform-box: view-box` 不能省：默认的 `fill-box` 会让 `transform-origin` 按元素
+   自身的包围盒算，书脊（x=12）于是落在一个变化的位置上，页会绕着左页外缘甩。
+   过中线即淡出（而不是翻到最左才消失）：16px 下翻过中线的那几帧只在左页糊出一小块，
+   看起来像左页缺了个角（截图对比过三种曲线）。 */
+.book-loader {
+  flex: none;
+}
+
+.book-loader-page {
+  transform-box: view-box;
+  transform-origin: 12px 11.2px;
+  animation: book-loader-flip 5.2s cubic-bezier(0.4, 0, 0.5, 1) infinite;
+}
+
+@keyframes book-loader-flip {
+  0%,
+  20% {
+    transform: translateY(0) scaleX(1) scaleY(1);
+    opacity: 1;
+  }
+  33% {
+    transform: translateY(-1.1px) scaleX(0.3) scaleY(0.85);
+    opacity: 1;
+  }
+  38% {
+    transform: translateY(-1.2px) scaleX(0.06) scaleY(0.82);
+    opacity: 0.9;
+  }
+  42%,
+  100% {
+    transform: translateY(-1.2px) scaleX(0) scaleY(0.82);
+    opacity: 0;
+  }
+}
+
+/* 减少动态效果时留在「摊开的书」那一帧：图形本身仍有信息（进行中），只是不翻。 */
+@media (prefers-reduced-motion: reduce) {
+  .book-loader-page {
+    animation: none;
+    opacity: 0.5;
+  }
+}
+
 @keyframes rise-in {
   from {
     opacity: 0;

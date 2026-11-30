@@ -1,8 +1,12 @@
 // 回合进行中的计时行（对齐 DSH 底部那句「少女祈祷中 + 已进行时间」）。
 //
 // 只在 busy 时出现，位置在输入框正上方：用户盯着「到底跑了多久」的时候，
-// 眼睛本来就在输入区附近。计时文字不做呼吸/闪烁（前端规范只允许 StateDot 的
-// 进度环是循环动画），只按整秒跳动。
+// 眼睛本来就在输入区附近。计时文字不做呼吸/闪烁（前端规范只允许循环动画表达
+// 「正在干活」，不要装饰性动画），只按整秒跳动。
+//
+// 左边那颗标记是**翻书**（`common/BookLoader`），不是进度环：这一行旁边就是
+// 「少女祈祷中」——等待被比作读一本书，翻页比转圈更贴这句话。翻一页之后静止
+// 三秒，不做持续摆动（见 BookLoader 的注释）。
 //
 // 沉默提示：超过 SILENT_WARN_MS 没收到任何 CLI 帧（正文/思考/工具/结果/审批都没有），
 // 在计时后面补一句「上游 32s 没有响应」。CLI 在一个字节都不回的那段时间里什么都不发，
@@ -14,7 +18,7 @@
 // 压缩心跳是 30 秒一次——15 秒阈值必然在中间误报「上游 18s 没有响应」（截图复现过）。
 // 所以那两档要换成「正在压缩上下文」「hook X 正在跑」，判据见 lib/localWork。
 import { useEffect, useState } from "react";
-import { StateDot } from "../common/StateDot";
+import { BookLoader } from "../common/BookLoader";
 import { formatElapsed } from "../../lib/elapsed";
 import { hasLocalWork } from "../../lib/localWork";
 import { isSilentLongEnough, silentFor, silentSeconds } from "../../lib/silence";
@@ -84,7 +88,7 @@ export function TurnTimer({ startedAt, sessionId = null, watchSilence = true, cl
     // 灰细字在深色底上几乎看不见，读起来像一条排版残渣。别把秒数和提示再退回
     // `text-muted` / `text-faint`——同一行里三种灰度只会让人以为是三块不同的信息。
     <div className={`flex items-center gap-1.5 text-[11px] text-brand ${className}`}>
-      <StateDot state="ongoing" size={11} />
+      <BookLoader size={16} />
       <span className="min-w-0 truncate">{custom || t("少女祈祷中", "Waiting on Claude")}</span>
       <span className="font-mono tabular-nums">{formatElapsed(now - startedAt)}</span>
       {note && <span className="shrink-0 truncate">· {note}</span>}
