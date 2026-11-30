@@ -16,6 +16,7 @@
 // 后台命令仍留在对话正文里那张卡片上，不会丢信息。
 
 import type { Item } from "./model";
+import { isSubagentTask } from "./model";
 import { subagentEntries, type SubagentEntry } from "./subagents";
 import type { LiveTask } from "../transport/types";
 
@@ -50,11 +51,11 @@ function text(v: unknown): string {
   return typeof v === "string" ? v : "";
 }
 
-/** 这个任务是不是子代理（Agent 工具起的）。判定见文件头。 */
-export function isSubagentTask(taskType: string | undefined): boolean {
-  // 缺 taskType 一律当子代理：老 CLI / 转录回放给不出这个字段。
-  return taskType === undefined || taskType === "" || taskType === "local_agent";
-}
+/**
+ * 这个任务是不是子代理（Agent 工具起的）。判定见文件头，实现在 `model.isSubagentTask`
+ * ——`normalize` 给触发条选角色词时用的是同一份，两边不能各写一遍。
+ */
+export { isSubagentTask };
 
 /**
  * 从消息流里挑出「还在跑的非子代理后台操作」，按出现顺序，同一个 task 只留一条。

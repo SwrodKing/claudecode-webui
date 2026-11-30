@@ -976,6 +976,115 @@ describe("子代理任务事件", () => {
     expect(turnSpans(items, true)).toHaveLength(2);
   });
 
+  // **用户截图指出过的 bug**：一条**前台** Bash（`npx vitest run | tail -15`，
+  // 没有 `run_in_background`）跑完，界面上冒出「子代理「跑全部前端测试」已完成」——
+  // 那个「子代理」根本不存在，用户去找它。
+  //
+  // 两个成因叠在一起，都得挡住：
+  // ① CLI 2.1.332 对**前台**命令也会发 `task_*`（实测一条普通 Bash 的
+  //    description 就是「跑全部前端测试」），所以它确实会走到这里；
+  // ② `wakeSummaryFor` 原来只看 `background` 选模板，而 `local_bash` 与子代理
+  //    都带这个字段——角色词于是永远是「子代理」。
+  // `task_type` 是唯一的判据，而它可能**只挂在 task_notification 上**
+  // （前台命令没有 task_started），所以上面那个分支也要读它。
+  it("前台 Bash 的完成通知写「后台命令」，不叫子代理", () => {
+    let items = applyCLI([], { type: "user", message: { role: "user", content: "跑测试" } });
+    items = applyCLI(items, {
+      type: "assistant",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "现在跑全量测试：" },
+          { type: "tool_use", id: "tu_bash", name: "Bash", input: { command: "npx vitest run 2>&1 | tail -15", description: "跑全部前端测试" } },
+        ],
+      },
+    });
+    items = applyCLI(items, { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu_bash", content: "ok" }] } });
+    items = applyCLI(items, { type: "result", subtype: "success", is_error: false, duration_ms: 45_000 });
+    // 前台命令**没有 task_started**，task_type 直接挂在这一条通知上。
+    items = applyCLI(items, {
+      type: "system",
+      subtype: "task_notification",
+      task_id: "task-bash",
+      tool_use_id: "tu_bash",
+      task_type: "local_bash",
+      status: "completed",
+      summary: "",
+    });
+    const wake = items[items.length - 1] as Extract<Item, { kind: "wake" }>;
+    expect(wake.kind).toBe("wake");
+    expect(wake.summary).toBe('Background command "跑全部前端测试" completed (exit code 0)');
+    expect(wakeLabel(wake)).toBe("后台命令「跑全部前端测试」已完成");
+    expect(wakeLabel(wake)).not.toContain("子代理");
+  });
+
+  // 反过来也要钉住：真子代理不能因为这条规则被写成「后台命令」。
+  it("真子代理（local_agent）仍写「子代理」", () => {
+    let items = applyCLI([], { type: "user", message: { role: "user", content: "让子代理去查" } });
+    items = applyCLI(items, toolUse);
+    // 这一轮先收尾（result 在通知之前），通知才是「开新一轮」的那种。
+    items = applyCLI(items, { type: "result", subtype: "success", is_error: false });
+    items = applyCLI(items, {
+      type: "system", subtype: "task_notification", task_id: "task-1", tool_use_id: "toolu_01",
+      task_type: "local_agent", status: "completed", summary: "",
+    });
+    const wake = items[items.length - 1] as Extract<Item, { kind: "wake" }>;
+    expect(wake.kind).toBe("wake");
+    expect(wakeLabel(wake)).toContain("子代理");
+    expect(wakeLabel(wake)).not.toContain("后台命令");
+  });
+
+  // **用户截图报过的 bug**：一轮还没跑完，界面就以为它结束了并切了轮——刷新之后
+  // 又正常（因为转录里根本没有那条通知行）。
+  //
+  // CLI 2.1.332 对**前台**命令也会发 task_*，而通知会落在「这一轮刚发过一条 result、
+  // 但前台工具还没返回」的缝里。只看 `result` 判收尾会放行，那条 wake 就把正在进行的
+  // 一轮从中间劈成两段：前半截挂上「已完成」并把思考收起、后半截从触发条重新开始。
+  // `currentTurnSettled` 因此还要看有没有**前台**工具卡还挂着（`doneAt` 未回填）。
+  it("前台工具还没返回时，通知不切轮（一轮没跑完就别造 wake）", () => {
+    let items = applyCLI([], { type: "user", message: { role: "user", content: "跑测试" } });
+    items = applyCLI(items, {
+      type: "assistant",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "现在跑全量测试：" },
+          { type: "tool_use", id: "tu_bash", name: "Bash", input: { command: "npx vitest run", description: "跑全部前端测试" } },
+        ],
+      },
+    });
+    // 上一条 result 是**更早**那条子回合的收尾，这一轮的前台 Bash 还没回来。
+    items = applyCLI(items, { type: "result", subtype: "success", is_error: false, duration_ms: 48_000 });
+    items = applyCLI(items, {
+      type: "system", subtype: "task_notification", task_id: "task-bash", tool_use_id: "tu_bash",
+      task_type: "local_bash", status: "completed", summary: "",
+    });
+    // 结论折进卡片就够了，消息流里一条都不造——**这才是「别切轮」的意思**：
+    // wake 是轮首，多造一条就多一轮，正在进行的这一轮会被从中间劈开。
+    expect(items.some((it) => it.kind === "wake")).toBe(false);
+    // 整段仍然只有一轮。
+    expect(turnSpans(items, true)).toHaveLength(1);
+  });
+
+  // 前台工具**已经返回**时该切还是要切：那是真的「这一轮收尾了，通知开新一轮」。
+  it("前台工具已经返回后，通知照常开新一轮", () => {
+    let items = applyCLI([], { type: "user", message: { role: "user", content: "跑测试" } });
+    items = applyCLI(items, {
+      type: "assistant",
+      message: {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "tu_bash", name: "Bash", input: { command: "npx vitest run", description: "跑全部前端测试" } }],
+      },
+    });
+    items = applyCLI(items, { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu_bash", content: "ok" }] } });
+    items = applyCLI(items, { type: "result", subtype: "success", is_error: false, duration_ms: 48_000 });
+    items = applyCLI(items, {
+      type: "system", subtype: "task_notification", task_id: "task-bash", tool_use_id: "tu_bash",
+      task_type: "local_bash", status: "completed", summary: "",
+    });
+    expect(items.some((it) => it.kind === "wake")).toBe(true);
+  });
+
   // **用户报过的 bug**：后台子代理跑完时，实时流那条触发条只有「已完成」三个字，
   // 刷新之后才补上名字（截图复现）。
   //

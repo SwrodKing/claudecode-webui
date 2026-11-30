@@ -1067,10 +1067,18 @@ hub ── manager ── session ── process ── claude (NDJSON)
   行**（只留一条 `queued_command` attachment，我们不渲染）。
   所以两条路径的判据不同、各管一段：
   - **实时**（`applyTaskEvent`）没有 `turnPosition` 可看，只能按「这一轮此刻收尾了没有」
-    判（`currentTurnSettled`，与 `process.turnSpans` 的 `settledByResult` 同口径）；
-    没收尾就 `return folded`，**一条 Item 都不造**。
+    判（`currentTurnSettled`）；没收尾就 `return folded`，**一条 Item 都不造**。
     逐条一律按轮首造的话，正在跑的一轮被**从中间劈开**：前半截判收尾（「已完成，用时
     11 分 36 秒」其实只跑了前面一小段）、后半截带着这条通知重新开始，思考过程横跨两条轮。
+  - `currentTurnSettled` **不能只看「最后一条内容之后有没有 result」**（用户截图报过：
+    一轮还没跑完界面就以为它结束了并切了轮，刷新之后又正常——因为转录里没有那条通知行）。
+    CLI 2.1.332 对**前台**命令（一条普通的 `npx vitest run`）也会发 `task_*`，
+    那种通知正好落在「这一轮刚发过一条 result、但前台工具还没返回」的缝里。所以还要
+    看**有没有前台工具卡还挂着**（`doneAt` 未回填）：任务卡（`Agent` / 后台 `Bash`）
+    永远没有 `doneAt`（tool_result 只是启动回执），必须排除，否则 wake 一条都造不出来。
+    判「是不是任务卡」用 `isTaskToolName`，**不能用 `subagent` 字段**——这条通知正要
+    挂上去，取决于传进来的是折叠前还是折叠后的列表（`applyTaskEvent` 因此把 `out`
+    而不是 `folded` 传给 `currentTurnSettled`）。
   - **转录回放**（`applyTaskNotification`）读得到 user 行就说明它确实开了一轮，
     不用再判——被吸收的那种在磁盘上压根没有这一行。
   **轮内那种一律不渲染，后台操作与子代理都一样**。试过两版折中，都被用户当场指出来：
@@ -1105,6 +1113,14 @@ hub ── manager ── session ── process ── claude (NDJSON)
   摘不出引号里的名字时（`Background shell command didn't finish…`）**只说
   「角色 + 状态」**，整句英文留给 `WakeRow` 的 `title` 悬停——以前会截成
   「子代理Background shell command didn't…已停止」，半截英文挂在中文里。
+  **实时侧拼模板时角色词也必须按 `taskType` 给**（`normalize.wakeSummaryFor`，用户
+  截图指出过）：`taskType` 是「子代理 / 后台命令」的**唯一**判据，`background`
+  （`is_backgrounded`）分不开这两类——一条 `run_in_background` 的 Bash 会被写成
+  「子代理「跑全部前端测试」已完成」，用户会去找一个并不存在的子代理。
+  判定统一走 `model.isSubagentTask`（`backgroundTasks` 用的是同一份，两边不能各写一遍）。
+  **`task_type` 不只有 `task_started` 才带**：前台命令可能根本没有 `task_started`，
+  只发一条 `task_notification`，`task_type` 就挂在那一条上——`applyTaskEvent` 的
+  notification 分支因此也要读它，否则只能按「缺 taskType = 子代理」兜底。
 - **子代理自己的转录里每一行都是 `isSidechain: true`**：`applyCLI` 默认丢掉 sidechain
   （主消息流要丢），回放子代理对话必须传 `{sidechain:true}`——漏了的话面板显示
   「子代理还没有输出」，重启后才能复现（实时走的是 `subagentItems`，不经过这条过滤）。
@@ -1186,7 +1202,10 @@ hub ── manager ── session ── process ── claude (NDJSON)
   「Run full frontend tests」，把真正的子代理淹掉。
   判定只看 `subagent.taskType`：`local_agent` 是子代理，其余（`local_bash` /
   `mcp_task` …）归后台操作；**缺 taskType 时按子代理处理**（老 CLI 与转录回放给不出
-  它，宁可多列也不要把子代理错当成命令）。页头因此有两个独立入口：子智能体（数量徽章，
+  它，宁可多列也不要把子代理错当成命令）。这份判定在 **`model.isSubagentTask`**，
+  `backgroundTasks`（归哪个页头列表）与 `normalize.wakeSummaryFor`（触发条上写
+  「子代理」还是「后台命令」）都用它——**别用 `background` 代替**，两类都带那个字段。
+  页头因此有两个独立入口：子智能体（数量徽章，
   点开选对话）与后台操作（终端图标 + 数量，点开可中止）。
   **后台操作只列还在跑的**：它是控制面板不是历史记录，跑完即从列表消失、全跑完后
   入口图标自动隐藏；结束的后台命令仍在正文那张卡片上。

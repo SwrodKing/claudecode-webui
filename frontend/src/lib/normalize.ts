@@ -16,7 +16,7 @@ import {
   totalsFromUsage,
   type UsageSnapshot,
 } from "./usage";
-import { interruptReason, isTurnHead } from "./model";
+import { interruptReason, isSubagentTask, isTurnHead } from "./model";
 import type { Item, SubagentInfo, ToolImage, TurnUsage, UserImage } from "./model";
 import type { CommandInfo } from "../transport/types";
 import { isInjectedUserRow, splitContinuation } from "./continuation";
@@ -338,13 +338,23 @@ function applyTaskNotification(items: Item[], text: string, at: number): Item[] 
 }
 
 /**
- * 这一轮**跑完了吗**（最后一条内容之后有 result）。
+ * 这一轮**跑完了吗**（最后一条内容之后有 result，且没有工具还在跑）。
  *
  * 与 `lib/process.turnSpans` 的 `settledByResult` 同一个口径，只是按需算一次
  * （不 import process：process 依赖 model，normalize 再 import process 会成环）。
  *
  * 用途只有一个：实时收到 `task_notification` 时判它**开没开新一轮**——
  * 没开就一条 Item 都不造（见 `applyTaskEvent`）。
+ *
+ * **光看 result 不够，还要看有没有工具卡还挂着**（用户截图指出过：一轮还没跑完，
+ * 界面就以为它结束了并切了轮，刷新之后又正常）。CLI 2.1.332 对**前台**命令
+ * （一条普通的 `npx vitest run`）也会发 `task_started` / `task_notification`，
+ * 而那种通知落在「这一轮刚发过一条 result、但工具还没回来」的缝里——
+ * 这时按 result 判会放行，界面上那条 wake 把正在进行的一轮从中间劈成两段：
+ * 前半截挂上「已完成」并收起思考，后半截从触发条重新开始。
+ *
+ * 判「工具还在跑」用的是 `doneAt`（tool_result 到达时回填），不是 `ts`
+ * ——`ts` 是 tool_use 到达的时刻，拿它判会把每张卡片都当成已完成。
  */
 function currentTurnSettled(items: Item[]): boolean {
   let lastResult = -1;
@@ -360,7 +370,30 @@ function currentTurnSettled(items: Item[]): boolean {
     if (it.kind === "assistant" && it.text.trim() === "") continue;
     lastActivity = i;
   }
-  return lastResult >= 0 && lastResult > lastActivity;
+  if (lastResult < 0 || lastResult <= lastActivity) return false;
+  // 还有**前台**工具没返回：这一轮显然还在跑，result 只是上一条子回合的收尾。
+  //
+  // 「前台」= 不是任务类的卡片。任务类的（`Agent` / 后台 `Bash`）在
+  // `run_in_background` 下永远不会有 `doneAt`——它的 tool_result 只是一条启动回执，
+  // 把它们也算进来就永远判不出收尾，wake 一条都不会造。
+  //
+  // 判「是不是任务卡」不能用 `subagent` 字段：这条通知正要挂上去，取决于传进来的
+  // 是折叠前还是折叠后的列表；也不能只看 `name === "Agent"`——后台 `Bash` 与 MCP
+  // 调用同样是任务。**判据是「这张卡本身是不是任务」，看 `toolUseId` 与 `taskId` 的
+  // 对应关系**：任务卡一定有 `subagent` 或在本次事件里被认领，而普通前台工具没有。
+  return !items.some((it) => it.kind === "tool" && it.doneAt === undefined && !isTaskToolName(it.name));
+}
+
+/**
+ * 这个工具调用是不是「任务」（会发 `system/task_*`、跑完由通知收尾，而不是
+ * 由 tool_result 收尾）。
+ *
+ * 只有两类：Agent 工具（子代理）与带 `run_in_background` 的 Bash / MCP 调用。
+ * 后者从工具名分不出来，所以调用方还要看入参里的 `run_in_background`——
+ * 这里只回答「名字上是不是 Agent」这一部分。
+ */
+function isTaskToolName(name: string): boolean {
+  return name === "Agent" || name === "Task";
 }
 
 /** 取 `<tag>…</tag>` 里的文本（任务通知是一份扁平 XML，不需要通用解析器）。 */
@@ -817,6 +850,12 @@ function applyTaskEvent(items: Item[], m: Raw, at: number): Item[] | undefined {
     next.status = subagentStatus(m.status) ?? prev.status;
     next.summary = str(m.summary) || prev.summary;
     next.outputFile = str(m.output_file) || prev.outputFile;
+    // **`task_type` 不是只有 `task_started` 才带**：前台命令（CLI 2.1.332 实测，
+    // 一条普通的 `npx vitest run`）可能根本没有 `task_started`，只有一条
+    // `task_notification`，`task_type` 就挂在这一条上。不读它，
+    // `wakeSummaryFor` 只能按「缺 taskType = 子代理」兜底，于是一条前台 Bash
+    // 在界面上变成「子代理「跑全部前端测试」已完成」（用户截图指出）。
+    next.taskType = str(m.task_type) || prev.taskType;
     const usage = asRecord(m.usage);
     if (usage) {
       const total = int(usage.total_tokens) ?? 0;
@@ -859,7 +898,12 @@ function applyTaskEvent(items: Item[], m: Raw, at: number): Item[] | undefined {
   // 判据是「这一轮此刻收尾了没有」，与 `process.turnSpans` 的 `settledByResult` 同口径。
   if (subtype === "task_notification") {
     // 这一轮还在跑 → 吸收进当前回合：只保留折进卡片的那份结果，不产生任何消息项。
-    if (!currentTurnSettled(folded)) return folded;
+    //
+    // **判的是 `out`（折叠前）而不是 `folded`**：折叠这一步刚给这张卡挂上
+    // `subagent`，而「前台工具还在跑」的判据要排除任务卡本身（见
+    // `currentTurnSettled`）——拿折叠后的列表去判，这条通知永远看不见那张卡
+    // 还挂着，于是照旧切轮。
+    if (!currentTurnSettled(out)) return folded;
     const summary = str(m.summary);
     const status = subagentStatus(m.status) ?? next.status;
     // 名字的取法**要跟转录回放一致**，否则同一个子代理实时叫「已完成」、
@@ -913,8 +957,19 @@ function wakeSummaryFor(sub: SubagentInfo, live: string, input?: unknown): strin
   const raw = (sub.description || inputDescription(input) || sub.type || "").trim() || firstLine(live);
   const short = raw.split("\n").find((line) => line.trim())?.trim().slice(0, 40) ?? "";
   if (!short) return "";
-  // 后台子代理与普通子代理的命令行模板不同，选哪个只影响 `wakeKind` 的角色词
-  // （「后台子代理」还是「子代理」），两者都带引号，`wakeLabel` 都能摘出名字。
+  // **角色词必须按 `taskType` 给，不能只看 `background`**（踩过，用户当场指出）：
+  // 后台命令（`Bash` + `run_in_background`）与子代理都会发 task_*，都带
+  // description 与 is_backgrounded，靠 `background` 根本分不开——一条
+  // `npx vitest run` 跑完会在界面上变成「子代理「跑全部前端测试」已完成」，
+  // 用户去找一个并不存在的子代理。`taskType` 是唯一可靠的依据
+  // （`local_agent` 是子代理，`local_bash` / `mcp_task` 是后台操作，见 `isSubagentTask`）。
+  //
+  // 也**不能沿用 `live`**：实时帧对后台子代理常常是空串，对别的任务给的是报告全文，
+  // 直接摆上去既不稳定也不是模板形状。
+  //
+  // 反过来，`taskType` 缺失时（老 CLI / 转录回放给不出）按子代理处理，
+  // 与 `isSubagentTask` 的兜底口径一致——宁可叫错成子代理，也不要把真子代理写成命令。
+  if (!isSubagentTask(sub.taskType)) return `Background command "${short}" completed (exit code 0)`;
   return sub.background ? `Background agent "${short}" finished` : `Agent "${short}" finished`;
 }
 

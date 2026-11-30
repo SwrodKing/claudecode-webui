@@ -323,6 +323,23 @@ export type Item =
   | WakeItem;
 
 /**
+ * 这个任务是不是子代理（Agent 工具起的），而不是后台命令 / MCP 调用。
+ *
+ * **这是「子代理」与「后台操作」的唯一判据**，两处消费方都用它：
+ * `backgroundTasks` 决定一行归哪个页头列表，`normalize.wakeSummaryFor` 决定
+ * 触发条上写「子代理」还是「后台命令」。
+ *
+ * 缺 `taskType` 一律当子代理：老版本 CLI 与转录回放给不出这个字段，
+ * 宁可多列在子智能体里，也不要把真子代理错当成一条后台命令。
+ *
+ * **不要用 `background`（`is_backgrounded`）来代替**：子代理与后台命令都会带它，
+ * 靠它分不开——`run_in_background` 的 Bash 会被叫成「子代理」（踩过，用户当场指出）。
+ */
+export function isSubagentTask(taskType: string | undefined): boolean {
+  return taskType === undefined || taskType === "" || taskType === "local_agent";
+}
+
+/**
  * 这一条是不是「一轮的开头」。
  *
  * 两个来源：用户亲手发的一条（插话不算，它并进当前回合），以及后台任务的唤醒通知
