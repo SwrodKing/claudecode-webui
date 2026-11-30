@@ -71,4 +71,22 @@ func TestFsStatRequiresAuthWorkspaceAndReportsSize(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("不存在应 404，实际 %d: %s", rec.Code, rec.Body.String())
 	}
+
+	// 符号链接指向工作区外：`Stat` 走 `fsapi.Root.Resolve`（EvalSymlinks + within），
+	// 不因为「路径字符串看着在工作区里」就放行。这条与 `/api/fs/file` 同一个围栏，
+	// 而 stat 只回元数据，泄漏面是「文件存不存在 + 多大」——仍然是信息。
+	outsideFile := filepath.Join(t.TempDir(), "secret.bin")
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(root, "src", "link.bin")); err != nil {
+		t.Skipf("当前环境不支持符号链接：%v", err)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/api/fs/stat?cwd="+url.QueryEscape(root)+"&path=src/link.bin", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("符号链接逃逸应 403，实际 %d: %s", rec.Code, rec.Body.String())
+	}
 }
