@@ -29,15 +29,14 @@ describe("AssistantBubble 复制回复", () => {
     expect(await screen.findByText("已复制")).toBeInTheDocument();
   });
 
-  it("回合结束后在复制按钮旁给出本轮消耗与生成速度", () => {
+  it("回合结束后在复制按钮旁给出本轮消耗", () => {
     render(
       <AssistantBubble
         text="答案"
         streaming={false}
         turn={{
           durationMs: 42_100,
-          // 这一轮（含工具调用里的输入侧）合计 1.1M tok，输出只有 9.1K；
-          // tok/s 取最近一次请求自己的 4s / 840 tok。
+          // 这一轮（含工具调用里的输入侧）合计 1.1M tok，输出只有 9.1K。
           usage: {
             contextTokens: 9_000,
             turnInputTokens: 1_100_000,
@@ -50,7 +49,23 @@ describe("AssistantBubble 复制回复", () => {
       />,
     );
     // 耗时是时:分:秒，不是「42.1s」。
-    expect(screen.getByText("00:42 · 本轮 1.1M tok · 210 tok/s")).toBeInTheDocument();
+    expect(screen.getByText("00:42 · 本轮 1.1M tok")).toBeInTheDocument();
+  });
+
+  // 速度是窗口加权的估算（工具循环里会上下跳），摆在结论下面读起来像个精确指标。
+  // 要看速度去底栏那个用量弹层，那里有完整口径。
+  it("不报 tok/s", () => {
+    render(
+      <AssistantBubble
+        text="答案"
+        streaming={false}
+        turn={{
+          durationMs: 42_100,
+          usage: { contextTokens: 9_000, turnInputTokens: 1_100_000, outputTokens: 9_330, genMs: 4_000, genTokens: 840 },
+        }}
+      />,
+    );
+    expect(screen.queryByText(/tok\/s/)).toBeNull();
   });
 
   it("几分钟的回合按分:秒显示，不再只报秒数", () => {

@@ -72,7 +72,8 @@ export interface AssistantItem extends BaseItem {
   streaming: boolean;
   /**
    * 本回合结束时由 normalize 从 result 回填：只挂在**该回合最后一条回答**上，
-   * 复制按钮那一行据此显示「耗时 · 本轮 tok · tok/s」。中间的过渡正文不带。
+   * 复制按钮那一行据此显示「耗时 · 本轮 tok」（不报 tok/s，见 `AssistantBubble.turnParts`）。
+   * 中间的过渡正文不带。
    */
   turn?: TurnUsage;
   /**

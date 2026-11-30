@@ -1,19 +1,20 @@
 import { Markdown } from "../common/Markdown";
 import { CopyButton } from "./CopyButton";
 import { useT } from "../../lib/i18n";
-import { formatSpeed, formatTokens, turnThroughput } from "../../lib/usage";
+import { formatTokens } from "../../lib/usage";
 import { formatDuration } from "../../lib/elapsed";
 import type { TurnUsage } from "../../lib/model";
 
 /**
- * 本回合的用量文案：「04:53 · 本轮 1.1M tok · 210 tok/s」。
+ * 本回合的用量文案：「04:53 · 本轮 1.1M tok」。
  *
  * - 耗时是**时:分:秒**（到小时才带小时位），不是「293.1s」：一轮长任务跑几分钟，
  *   纯秒数得自己心算；
- * - 中间那个数是**这一轮一共吃掉的 token**（输入含缓存 + 输出），不是「输出 tok」：
- *   一轮几十次工具调用里，输入侧占了绝大多数，只报输出会让人以为几乎没花钱；
- * - tok/s 是**这一轮**的 Σ输出 ÷ Σ生成耗时（`turnThroughput`）：分母不含首字延迟，
- *   也不拿最后一次请求凑数——工具循环里最后一个请求往往只是个短回复。CLI 没给的数不编。
+ * - 那个数是**这一轮一共吃掉的 token**（输入含缓存 + 输出），不是「输出 tok」：
+ *   一轮几十次工具调用里，输入侧占了绝大多数，只报输出会让人以为几乎没花钱。
+ * - **不报 tok/s**：速度是「窗口加权」的估算（`lib/usage.throughput`），同一轮里会随
+ *   工具循环上下跳，摆在结论下面读起来像个精确指标。要看速度去底栏那个用量弹层，
+ *   那里有上下文与速度的完整口径（见 AGENTS.md 的用量行那条）。
  */
 function turnParts(turn: TurnUsage, t: (zh: string, en?: string) => string): string[] {
   const parts: string[] = [];
@@ -21,8 +22,6 @@ function turnParts(turn: TurnUsage, t: (zh: string, en?: string) => string): str
   const usage = turn.usage;
   const total = (usage?.turnInputTokens ?? 0) + (usage?.outputTokens ?? 0);
   if (total > 0) parts.push(`${t("本轮 ", "turn ")}${formatTokens(total)} tok`);
-  const tps = turnThroughput(usage);
-  if (tps !== undefined) parts.push(`${formatSpeed(tps)} tok/s`);
   return parts;
 }
 
@@ -72,7 +71,7 @@ export function AssistantBubble({
           {parts.length > 0 && (
             <span
               className="ml-0.5 min-w-0 truncate tabular-nums"
-              title={t("本轮耗时 · 输出 token · 生成速度", "Turn time · output tokens · throughput")}
+              title={t("本轮耗时 · 本轮消耗的 token", "Turn time · tokens spent this turn")}
             >
               {parts.join(" · ")}
             </span>
