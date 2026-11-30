@@ -546,9 +546,9 @@ export function Composer({
     };
   });
 
-  /** 待发送的一行（只读态）：点正文进入编辑，右侧立即发 / 删除。 */
+  /** 待发送的一行（只读态）：点正文进入编辑，右侧删除 / 立即发。 */
   const queuedRow = (q: QueuedPrompt) => (
-    <li key={q.id} className="flex items-start gap-1 rounded-md px-1 py-1 hover:bg-panel-strong/60">
+    <li key={q.id} className="flex items-center gap-1.5 rounded-md px-1 py-1 hover:bg-panel-strong/60">
       <button
         type="button"
         onClick={() => startEdit(q)}
@@ -565,32 +565,38 @@ export function Composer({
           </span>
         )}
       </button>
-      <button
-        type="button"
-        onClick={() => onSteerQueued(q.id)}
-        disabled={sendBlocked}
-        className="mt-0.5 rounded p-0.5 text-muted hover:text-brand disabled:opacity-40"
-        aria-label={busy ? t("立即插话", "Interject now") : t("发送这条", "Send this now")}
-        title={
-          busy
-            ? t(
-                "立即插话：写进 stdin，CLI 会在下一个工具边界并入本轮",
-                "Interject now: written to stdin, merged at the next tool boundary",
-              )
-            : t("发送这条", "Send this now")
-        }
-      >
-        <IconSend size={13} />
-      </button>
-      <button
-        type="button"
-        onClick={() => onDropQueued(q.id)}
-        className="mt-0.5 rounded p-0.5 text-muted hover:bg-danger/10 hover:text-danger"
-        aria-label={t("删除这条待发送", "Remove this queued message")}
-        title={t("删除这条", "Delete this")}
-      >
-        <IconTrash size={13} />
-      </button>
+      {/* 两颗图标按钮在手机上各占 36px：原来的 13px 图标 + 2px 内边距只有 17px，
+          手指根本点不中（一行正文也才 20px 高）。桌面有鼠标，留 28px 省空间。
+          顺序是「删除在前、发送在后」：发送是这一行的主操作，钉在行尾固定位置，
+          手指从右边扫过来先碰到的是发送，删除退到它左边，不容易误触。 */}
+      <div className="flex shrink-0 items-center gap-0.5">
+        <button
+          type="button"
+          onClick={() => onDropQueued(q.id)}
+          className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-danger/10 hover:text-danger md:h-7 md:w-7"
+          aria-label={t("删除这条待发送", "Remove this queued message")}
+          title={t("删除这条", "Delete this")}
+        >
+          <IconTrash size={16} />
+        </button>
+        <button
+          type="button"
+          onClick={() => onSteerQueued(q.id)}
+          disabled={sendBlocked}
+          className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:text-brand disabled:opacity-40 md:h-7 md:w-7"
+          aria-label={busy ? t("立即插话", "Interject now") : t("发送这条", "Send this now")}
+          title={
+            busy
+              ? t(
+                  "立即插话：写进 stdin，CLI 会在下一个工具边界并入本轮",
+                  "Interject now: written to stdin, merged at the next tool boundary",
+                )
+              : t("发送这条", "Send this now")
+          }
+        >
+          <IconSend size={16} />
+        </button>
+      </div>
     </li>
   );
 

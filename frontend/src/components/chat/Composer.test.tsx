@@ -629,6 +629,21 @@ describe("Composer 待发送队列", () => {
     expect(onDropQueued).toHaveBeenCalledWith("q1");
   });
 
+  it("行尾两颗按钮至少 36px、删除排在发送前面", () => {
+    // 手机上没有 hover，图标按钮的点击区就是它的盒子：原来 13px 图标 + 2px 内边距
+    // （17px）手指点不中。这里钉住尺寸与顺序，别再缩回去。
+    setup({ busy: true, queued: [queuedItem] });
+
+    const drop = screen.getByLabelText("删除这条待发送");
+    const steer = screen.getByLabelText("立即插话");
+    for (const el of [drop, steer]) {
+      expect(el.className).toContain("h-9");
+      expect(el.className).toContain("w-9");
+    }
+    // 删除在前、发送在后：发送是主操作，钉在行尾固定位置，手指从右边扫过来先碰到它。
+    expect(drop.compareDocumentPosition(steer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("编辑态里也能一步删除这条", () => {
     const onDropQueued = vi.fn();
     const onEditingQueued = vi.fn();
