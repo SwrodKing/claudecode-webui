@@ -73,8 +73,13 @@ function statKey(cwd: string, path: string): string {
   return `${cwd}\u0000${path}`;
 }
 
-/** 问一次体积；同一个键并发只发一个请求。 */
-function fetchSize(cwd: string, path: string): Promise<number | null> {
+/**
+ * 问一次体积；同一个键并发只发一个请求。
+ *
+ * `settled` 决定「没问到」要不要落进缓存（见 `statCache` 的注释）：工具还没跑完时
+ * 文件可能还没被创建（`Write` 尤其如此），那条 404 只是「此刻还没有」。
+ */
+function fetchSize(cwd: string, path: string, settled: boolean): Promise<number | null> {
   const key = statKey(cwd, path);
   const hit = statCache.get(key);
   if (hit !== undefined) return Promise.resolve(hit);
@@ -85,7 +90,8 @@ function fetchSize(cwd: string, path: string): Promise<number | null> {
     .then((body) => (typeof body.size === "number" && body.size >= 0 ? body.size : null))
     .catch(() => null)
     .then((size) => {
-      statCache.set(key, size);
+      // 只有「确实拿到了」才落缓存；没拿到且工具还没跑完，留待下次重问。
+      if (size !== null || settled) statCache.set(key, size);
       statPending.delete(key);
       return size;
     });
@@ -141,13 +147,25 @@ export interface ToolFileRowProps {
    * 磁盘上那份随时可能已经变了。
    */
   imageSrc?: string | undefined;
+  /**
+   * 工具**已经跑完**（`doneAt` 回填）。
+   *
+   * 决定「没问到体积」要不要当成结论缓存下来。工具的卡片是在 `tool_use` 到达时就
+   * 挂载的，那时 `Write` 要建的文件还不存在——请求打回去是 404。把这条 404 当
+   * 「这个文件没有体积」永久缓存，文件写完之后卡片上永远不会出现体积（一张写卡
+   * 却报不出它写了多大，比不显示更让人以为哪坏了）。
+   *
+   * 所以：**还没跑完时「没有」只是暂时的，不缓存**；跑完之后仍然没有，才是真的没有
+   * （被删了 / 越界 / 从来没存在过）。
+   */
+  settled?: boolean | undefined;
 }
 
 /**
  * 标题行的路径。**没有 cwd 时退回纯文本**：拿不到工作区基准，既折不出相对路径，
  * 也不知道该往哪个工作区打开——摆一个点了没反应的链接比不摆更糟。
  */
-export function ToolFileRow({ path, cwd, diff, imageSrc }: ToolFileRowProps) {
+export function ToolFileRow({ path, cwd, diff, imageSrc, settled = true }: ToolFileRowProps) {
   const t = useT();
   const contextCwd = useToolCwd();
   const openFile = useContext(ToolOpenFileContext);
@@ -173,13 +191,15 @@ export function ToolFileRow({ path, cwd, diff, imageSrc }: ToolFileRowProps) {
       return;
     }
     let alive = true;
-    void fetchSize(base, rel).then((n) => {
+    void fetchSize(base, rel, settled).then((n) => {
       if (alive) setSize(n);
     });
     return () => {
       alive = false;
     };
-  }, [base, path, inside]);
+    // `settled` 进依赖：工具跑完（`doneAt` 回填）时重问一次——挂载那一刻文件可能
+    // 还没被创建，而那时没有缓存下来的 404（见 `fetchSize`）。
+  }, [base, path, inside, settled]);
 
   const sizeText = formatBytes(size ?? undefined);
   const counts = diff ? countText(diff.added, diff.removed) : "";

@@ -61,7 +61,7 @@ export function EditCard({ item }: { item: ToolItem }) {
       item={item}
       icon={<IconWrench size={14} />}
       title={toolLabel(item.name, t)}
-      subtitle={path ? <ToolFileRow path={path} diff={diff} /> : undefined}
+      subtitle={path ? <ToolFileRow path={path} diff={diff} settled={item.doneAt !== undefined} /> : undefined}
     >
       <EditBody item={item} />
     </ToolShell>

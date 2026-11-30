@@ -165,4 +165,35 @@ describe("文件类工具卡片标题行", () => {
     render(withCwd(<ToolCardHost item={tool({ name: "NotebookEdit", input: { notebook_path: `${CWD}/n.ipynb` } })} />));
     expect(screen.getByRole("button", { name: /n\.ipynb/ })).toBeInTheDocument();
   });
+
+  // **Write 要建的文件在 tool_use 到达时还不存在**（卡片那是就挂载了），请求打回去是
+  // 404。把这条 404 当结论永久缓存的话，文件写完之后体积再也不出现——一张写卡报不出
+  // 它写了多大。所以「没跑完时的没有」不落缓存，跑完（`doneAt`）再问一次。
+  it("Write 还没跑完时问不到体积，跑完之后补上", async () => {
+    // 这一次 stat 之前文件还不存在：模拟「先 404，跑完之后才有」。
+    let exists = false;
+    apiFetch.mockImplementation(async (path: string) => {
+      const query = new URLSearchParams(path.split("?")[1] ?? "");
+      if (!exists) throw new Error("not found");
+      return { path: query.get("path"), dir: false, size: 8 * 1024, mtime: 0 };
+    });
+    const input = { file_path: `${CWD}/frontend/src/App.tsx`, content: "a\nb\n" };
+    const { rerender } = render(withCwd(<ToolCardHost item={tool({ name: "Write", input })} />));
+    // 工具还在跑：没有体积，也不该摆一个「0 B」。
+    await waitFor(() => expect(apiFetch).toHaveBeenCalled());
+    expect(screen.queryByText("8.0 KB")).toBeNull();
+
+    exists = true;
+    rerender(withCwd(<ToolCardHost item={tool({ name: "Write", input, result: "File created", doneAt: 42 })} />));
+    expect(await screen.findByText("8.0 KB")).toBeInTheDocument();
+  });
+
+  // 反过来：跑完之后仍然没有（被删了 / 越界），那条「没有」才是结论，要缓存住——
+  // 否则每次滚动重渲染都会再打一轮注定失败的请求。
+  it("跑完之后仍然问不到体积，就不再重试", async () => {
+    render(withCwd(<ToolCardHost item={tool({ name: "Read", input: { file_path: `${CWD}/gone.ts` }, result: "x", doneAt: 42 })} />));
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(/\d+ B/)).toBeNull();
+    expect(apiFetch).toHaveBeenCalledTimes(1);
+  });
 });

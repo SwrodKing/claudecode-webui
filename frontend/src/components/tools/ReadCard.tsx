@@ -81,7 +81,7 @@ export function MultiEditCard({ item }: { item: ToolItem }) {
       item={item}
       icon={<IconWrench size={14} />}
       title={toolLabel(item.name, t)}
-      subtitle={path ? <ToolFileRow path={path} diff={diff} /> : undefined}
+      subtitle={path ? <ToolFileRow path={path} diff={diff} settled={item.doneAt !== undefined} /> : undefined}
     >
       <MultiEditBody item={item} />
     </ToolShell>
@@ -124,7 +124,7 @@ export function ReadCard({ item }: { item: ToolItem }) {
       item={item}
       icon={<IconFile size={14} />}
       title={toolLabel(item.name, t)}
-      subtitle={path ? <ToolFileRow path={path} imageSrc={imageSrc} /> : undefined}
+      subtitle={path ? <ToolFileRow path={path} imageSrc={imageSrc} settled={item.doneAt !== undefined} /> : undefined}
     >
       <ReadBody item={item} />
     </ToolShell>

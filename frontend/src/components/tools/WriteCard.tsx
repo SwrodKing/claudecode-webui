@@ -52,7 +52,7 @@ export function WriteCard({ item }: { item: ToolItem }) {
       item={item}
       icon={<IconWrench size={14} />}
       title={toolLabel(item.name, t)}
-      subtitle={path ? <ToolFileRow path={path} diff={diff} /> : t("新建文件", "New file")}
+      subtitle={path ? <ToolFileRow path={path} diff={diff} settled={item.doneAt !== undefined} /> : t("新建文件", "New file")}
     >
       <WriteBody item={item} />
     </ToolShell>

@@ -79,7 +79,7 @@ export function ToolCardHost({ item, dense = false }: { item: ToolItem; dense?: 
       title={title}
       subtitle={
         filePath !== ""
-          ? <ToolFileRow path={filePath} diff={fileToolDiff(item)} />
+          ? <ToolFileRow path={filePath} diff={fileToolDiff(item)} settled={item.doneAt !== undefined} />
           : summary === title
             ? ""
             : summary
