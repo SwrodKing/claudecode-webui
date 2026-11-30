@@ -93,4 +93,24 @@ describe("fileToolDiff", () => {
     expect(fileToolDiff({ name: "NotebookEdit", input: { notebook_path: "/a.ipynb" } })).toBeNull();
     expect(fileToolDiff({ name: "Write", input: {} })).toBeNull();
   });
+
+  // **NotebookEdit 的真实入参是单元格**，没有 `edits[]`：`{notebook_path, cell_id,
+  // cell_type, edit_mode, new_source}`。只认 `edits[]` 的话，笔记本卡片上永远不显示
+  // 增删行（而 Edit 卡片有）——同一个工作位置上两个工具两种读法。
+  it("NotebookEdit 按 new_source 报新增行", () => {
+    const d = fileToolDiff({
+      name: "NotebookEdit",
+      input: {
+        notebook_path: "/a.ipynb",
+        cell_id: "c1",
+        cell_type: "code",
+        edit_mode: "replace",
+        new_source: "print(1)\nprint(2)\n",
+      },
+    });
+    expect(d).not.toBeNull();
+    expect(d!.added).toBe(2);
+    // 旧内容不在入参里（`replace` 只给新源码），不猜删除行数。
+    expect(d!.removed).toBe(0);
+  });
 });

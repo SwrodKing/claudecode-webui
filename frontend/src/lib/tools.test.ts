@@ -98,8 +98,11 @@ describe("toolLabel", () => {
     expect(toolLabel("Read", zh)).toBe("读取");
     expect(toolLabel("Edit", zh)).toBe("编辑");
     expect(toolLabel("Write", zh)).toBe("写入");
-    expect(toolLabel("Delete", zh)).toBe("删除");
     expect(toolLabel("Grep", zh)).toBe("搜索内容");
+    // **没收录的工具回落原名**（`Delete` 曾经被「以为 CLI 偶尔会有」收进表里，
+    // 而 2.1.3xx 的工具集里并没有它）。未知工具走 `GenericCard` 兜底，
+    // 要加名字得先确认那一版真的存在这个工具。
+    expect(toolLabel("Delete", zh)).toBe("Delete");
   });
 
   // 英文用户看 `Bash` / `Read` 就是最短的说明，翻成 "Run command" 反而和官方文档对不上。

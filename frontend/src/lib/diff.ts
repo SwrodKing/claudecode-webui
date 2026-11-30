@@ -105,7 +105,11 @@ export function countText(added: number, removed: number): string {
  * 口径：
  *   - `Write` 的整份 `content` 全是新增行（没有 old_string）；
  *   - `Edit` 走 `buildDiff`（优先 `structuredPatch`，退回 old/new）；
- *   - `MultiEdit` / `NotebookEdit` 的 `edits[]` 把每段的 old/new 行数相加。
+ *   - `MultiEdit` 的 `edits[]` 把每段的 old/new 行数相加；
+ *   - `NotebookEdit` 的真实入参是**单元格**（`new_source` + `cell_type` +
+ *     `edit_mode`），没有 `edits[]`——它那一档按 `new_source` 的行数算新增
+ *     （`insert` 是纯新增，`replace` 不知道旧内容，只能报新增；**不猜删除行数**）。
+ *     认不出这些键时（老版本 / 别的形状）才退回 `edits[]`。
  *
  * 入参认不出来时返回 null（调用方据此不渲染增删行），不猜 0。
  */
@@ -115,25 +119,37 @@ export function fileToolDiff(item: { name: string; input: unknown; structured?: 
       return writeDiff(item.input);
     case "Edit":
       return buildDiff(item.input, item.structured);
-    case "MultiEdit":
     case "NotebookEdit": {
-      const edits = (item.input as { edits?: unknown } | null | undefined)?.edits;
-      if (!Array.isArray(edits)) return null;
-      let added = 0;
-      let removed = 0;
-      for (const entry of edits) {
-        if (!entry || typeof entry !== "object") continue;
-        const { old_string: oldStr, new_string: newStr } = entry as Record<string, unknown>;
-        if (typeof oldStr !== "string" || typeof newStr !== "string") continue;
-        added += newStr.split("\n").length;
-        removed += oldStr.split("\n").length;
+      const rec = item.input && typeof item.input === "object" ? (item.input as Record<string, unknown>) : undefined;
+      const source = rec?.new_source;
+      if (typeof source === "string") {
+        // 只报新增：`replace` 的旧内容不在入参里（`old_source` 只有部分 edit_mode 才带）。
+        const added = source.replace(/\n$/, "").split("\n").length;
+        return added > 0 ? { lines: [], added, removed: 0 } : null;
       }
-      // 文本型编辑的 NotebookEdit 没有 `edits[]`（走单元格），此时不给增删行。
-      return added + removed > 0 ? { lines: [], added, removed } : null;
+      return editsDiff(rec);
     }
+    case "MultiEdit":
+      return editsDiff(item.input);
     default:
       return null;
   }
+}
+
+/** `edits: [{old_string, new_string}]` 的增删行数（MultiEdit，以及形状相同的别家入参）。 */
+function editsDiff(input: unknown): DiffResult | null {
+  const edits = (input as { edits?: unknown } | null | undefined)?.edits;
+  if (!Array.isArray(edits)) return null;
+  let added = 0;
+  let removed = 0;
+  for (const entry of edits) {
+    if (!entry || typeof entry !== "object") continue;
+    const { old_string: oldStr, new_string: newStr } = entry as Record<string, unknown>;
+    if (typeof oldStr !== "string" || typeof newStr !== "string") continue;
+    added += newStr.split("\n").length;
+    removed += oldStr.split("\n").length;
+  }
+  return added + removed > 0 ? { lines: [], added, removed } : null;
 }
 
 /** Edit 的标题摘要：路径 + 增删行数。 */

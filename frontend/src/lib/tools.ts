@@ -45,8 +45,6 @@ const TOOL_LABELS: Record<string, string> = {
   TaskUpdate: "更新任务",
   TaskList: "列出任务",
   TaskGet: "查看任务",
-  // 删除文件的工具（CLI 的工具集里偶尔会出现）。与读写同类，两个字 + 路径。
-  Delete: "删除",
 };
 
 /**

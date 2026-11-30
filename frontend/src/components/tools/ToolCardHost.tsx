@@ -15,8 +15,16 @@ import { ToolFileRow, filePathOf } from "./ToolFileRow";
 import { ToolShell } from "./ToolShell";
 import type { ToolRegistration } from "./types";
 
-/** 紧凑行里把摘要换成可点的路径行的工具（其余工具仍是纯文本摘要）。 */
-const FILE_ROW_TOOLS = new Set(["Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Delete"]);
+/**
+ * 紧凑行里把摘要换成可点的路径行的工具（其余工具仍是纯文本摘要）。
+ *
+ * **只收真实存在的工具名**：这里是「CLI 的哪个工具读写文件」的清单，不是推测。
+ * 曾经顺手加过一个 `Delete`（以为「偶尔会出现」），而 CLI 2.1.3xx 的工具集里
+ * 根本没有它——凭空多一个名字只会在真出现某个同名 MCP 工具时把人误导成
+ * 「这是内置的文件工具」。工具集会随版本漂移，真出现新的文件类工具时
+ * `GenericCard` 会兜底（展开能看到参数），要加的是**确认过**的那一个。
+ */
+const FILE_ROW_TOOLS = new Set(["Read", "Write", "Edit", "MultiEdit", "NotebookEdit"]);
 
 /**
  * 工具渲染注册表。
