@@ -1036,9 +1036,10 @@ function wakeSummaryFor(sub: SubagentInfo, live: string, input?: unknown, toolNa
   if (!isSubagentTask(sub.taskType, isAgentTool(toolName ?? ""))) {
     // MCP 任务的模板与后台命令不同（`MCP task <id> (<工具名>) completed.`），
     // 落到后台命令那一档的话，标签会写成「后台命令「ccweb-web/web_fetch」已完成」，
-    // 而刷新之后又变成「MCP 调用…」。
+    // 而刷新之后又变成「MCP 调用…」。`taskId` 在这里一定非空（`applyTaskEvent` 开头
+    // 就挡掉了没有 `task_id` 的帧），所以不写兜底值。
     if (sub.taskType === "mcp_task" || (toolName ?? "").startsWith("mcp__")) {
-      return `MCP task ${sub.taskId || "task"} (${short}) ${statusWord(sub.status)}.`;
+      return `MCP task ${sub.taskId} (${short}) ${statusWord(sub.status)}.`;
     }
     return `Background command "${short}" ${commandStatusWord(sub.status)}`;
   }
