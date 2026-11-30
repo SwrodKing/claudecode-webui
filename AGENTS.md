@@ -492,6 +492,10 @@ hub ── manager ── session ── process ── claude (NDJSON)
   - **存档是不可信输入**：id / 标题一律按 `kind + pane` 重建（标题按当前语言给，不照抄上次
     渲染那份），份数、终端数量（8）都夹在合法区间；认不出的条目直接丢掉；分栏要两栏都有
     标签才接回来（只剩一条存档时接回来是一个空着的右栏）。
+  - **接分栏要连宽度一起撑**：停靠宽度是另一个键（`ccweb-right-width`，默认 380），而
+    分栏要求 ≥ `SPLIT_MIN_WIDTH`（560）。只把 `split` 置真的话，紧接着那条「放不下两栏
+    就合回一栏」的 effect 会立刻并掉——「分栏之后刷新，分栏没了」。与 `splitOff` 同一条
+    处理：`applyWidth(Math.max(readWidth(), SPLIT_MIN_WIDTH))`。
 - **终端可多开**：每个终端一条 WS、一个 PTY；后端上限 32（`maxTerminals`），
   换工作区时全部结束（旧 shell 的 cwd 已经不成立）。32 是「正常使用根本碰不到」的量级，
   单个 shell 常驻几 MB，仍在 NAS 能接受的范围内。
