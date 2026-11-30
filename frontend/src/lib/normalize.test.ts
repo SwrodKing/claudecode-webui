@@ -1086,6 +1086,44 @@ describe("子代理任务事件", () => {
     expect(items.some((it) => it.kind === "wake")).toBe(true);
   });
 
+  // 「前台工具还挂着」这条判据**必须只看本轮**。
+  //
+  // 用户按「停止」中断一轮时，那条 `tool_use` 的 `tool_result` 永远不会来，卡片上
+  // 没有 `doneAt`。扫整份消息流的话，这一张卡会把这之后**每一次** task_notification
+  // 都压住：界面上再也造不出唤醒条（刷新之后又正常，因为转录回放走的是
+  // `applyTaskNotification`，不经过这条判据）。
+  it("历史轮里被中断、永远拿不到结果的前台工具，不该压住之后的唤醒", () => {
+    let items = applyCLI([], { type: "user", message: { role: "user", content: "跑一次长命令" } });
+    items = applyCLI(items, {
+      type: "assistant",
+      message: { role: "assistant", content: [{ type: "tool_use", id: "tu_old", name: "Bash", input: { command: "sleep 999" } }] },
+    });
+    // 用户按停止：中断那一轮，tool_result 不会再来。
+    items = applyCLI(items, {
+      type: "result", subtype: "error_during_execution", is_error: true,
+      errors: ["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"],
+    });
+    // 下一轮：起一个**后台**任务并等它结束的通知。
+    items = applyCLI(items, { type: "user", message: { role: "user", content: "算了，跑个测试" } });
+    items = applyCLI(items, {
+      type: "assistant",
+      message: {
+        role: "assistant",
+        content: [{ type: "tool_use", id: "tu_new", name: "Bash", input: { command: "npm test", run_in_background: true } }],
+      },
+    });
+    items = applyCLI(items, {
+      type: "user",
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu_new", content: "Command running in background with ID: t1" }] },
+    });
+    items = applyCLI(items, { type: "result", subtype: "success", is_error: false });
+    items = applyCLI(items, {
+      type: "system", subtype: "task_notification", task_id: "t1", tool_use_id: "tu_new",
+      task_type: "local_bash", status: "completed", summary: "",
+    });
+    expect(items.some((it) => it.kind === "wake")).toBe(true);
+  });
+
   // **用户报过的 bug**：后台子代理跑完时，实时流那条触发条只有「已完成」三个字，
   // 刷新之后才补上名字（截图复现）。
   //

@@ -355,14 +355,26 @@ function applyTaskNotification(items: Item[], text: string, at: number): Item[] 
  *
  * 判「工具还在跑」用的是 `doneAt`（tool_result 到达时回填），不是 `ts`
  * ——`ts` 是 tool_use 到达的时刻，拿它判会把每张卡片都当成已完成。
+ *
+ * **扫描必须限制在「本轮」内**（`turnStart`）：不加这条边界时它看的是整份消息流，
+ * 而历史轮里很容易留下一张永远拿不到 `doneAt` 的前台卡——最典型的是用户按「停止」
+ * 中断了一轮：那条 `tool_use` 的 `tool_result` 永远不会来。于是这一张卡把**此后所有**
+ * `task_notification` 都压住，界面上再也造不出唤醒条（刷新之后又正常，因为转录回放
+ * 走的是 `applyTaskNotification`，不经过这里）。判据要回答的是「这一轮跑完了吗」，
+ * 不是「整个会话里有没有悬着的工具」。
  */
 function currentTurnSettled(items: Item[]): boolean {
   let lastResult = -1;
   let lastActivity = -1;
+  // 本轮轮首的位置：下面的「工具还挂着」只看这一段。
+  let turnStart = 0;
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const it = items[i];
     // 走到本轮的轮首就停：只判最后这一轮。
-    if (i > 0 && isTurnHead(it)) break;
+    if (i > 0 && isTurnHead(it)) {
+      turnStart = i;
+      break;
+    }
     if (it.kind === "result") {
       lastResult = i;
       continue;
@@ -381,7 +393,9 @@ function currentTurnSettled(items: Item[]): boolean {
   // 判据读卡片上的 `task` 字段，**不要在每次判收尾时重新翻入参**：
   // `applyTaskEvent` 手上没有那次 tool_use 的入参（它只拿到 task_* 帧），
   // 重新算只会算出 `false`，于是任务卡被当成前台卡、永远「还在跑」。
-  return !items.some((it) => it.kind === "tool" && it.doneAt === undefined && it.task !== true);
+  return !items
+    .slice(turnStart)
+    .some((it) => it.kind === "tool" && it.doneAt === undefined && it.task !== true);
 }
 
 /**

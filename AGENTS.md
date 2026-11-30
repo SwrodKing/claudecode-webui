@@ -1112,9 +1112,15 @@ hub ── manager ── session ── process ── claude (NDJSON)
     那种通知正好落在「这一轮刚发过一条 result、但前台工具还没返回」的缝里。所以还要
     看**有没有前台工具卡还挂着**（`doneAt` 未回填）：任务卡（`Agent` / 后台 `Bash`）
     永远没有 `doneAt`（tool_result 只是启动回执），必须排除，否则 wake 一条都造不出来。
-    判「是不是任务卡」用 `isTaskToolName`，**不能用 `subagent` 字段**——这条通知正要
-    挂上去，取决于传进来的是折叠前还是折叠后的列表（`applyTaskEvent` 因此把 `out`
-    而不是 `folded` 传给 `currentTurnSettled`）。
+    判「是不是任务卡」看 `ToolItem.task`（建卡片时按工具名 + 入参算一次），
+    **不能用 `subagent` 字段**——这条通知正要挂上去，取决于传进来的是折叠前还是
+    折叠后的列表（`applyTaskEvent` 因此把 `out` 而不是 `folded` 传给
+    `currentTurnSettled`）。
+    **这一层扫描必须限制在本轮之内**（`turnStart`）：历史轮里很容易留下一张永远
+    拿不到 `doneAt` 的前台卡——最常见的来源是用户按「停止」中断了一轮，那条
+    `tool_use` 的 `tool_result` 再也不会来。扫整份消息流的话，这一张卡会把这之后
+    **每一次**通知都压住，界面上再也造不出唤醒条，而刷新之后又正常（转录回放走的是
+    `applyTaskNotification`，不经过这条判据）——「刷新就消失/出现」这类症状的典型形状。
   - **转录回放**（`applyTaskNotification`）读得到 user 行就说明它确实开了一轮，
     不用再判——被吸收的那种在磁盘上压根没有这一行。
   **轮内那种一律不渲染，后台操作与子代理都一样**。试过两版折中，都被用户当场指出来：
