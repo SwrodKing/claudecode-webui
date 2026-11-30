@@ -1,10 +1,11 @@
 import { useMemo } from "react";
 import { Collapsible } from "../common/Collapsible";
 import { IconWrench } from "../common/Icons";
-import { buildDiff, editSummary } from "../../lib/diff";
+import { buildDiff, fileToolDiff } from "../../lib/diff";
 import type { ToolItem } from "../../lib/model";
 import { toolLabel } from "../../lib/tools";
 import { useT } from "../../lib/i18n";
+import { ToolFileRow, filePathOf } from "./ToolFileRow";
 import { ToolImages } from "./ToolImages";
 import { ToolShell } from "./ToolShell";
 
@@ -49,15 +50,18 @@ export function EditBody({ item }: { item: ToolItem }) {
   );
 }
 
+/** 编辑的路径：`backend/internal/gateway/files_api.go 1 KB +14 −3`，点开进右侧栏。 */
 export function EditCard({ item }: { item: ToolItem }) {
   const t = useT();
-  const diff = useMemo(() => buildDiff(item.input, item.structured), [item.input, item.structured]);
+  // 与紧凑行共用 `fileToolDiff`：两处各算一次必然漂移（收起后增删行会消失）。
+  const diff = useMemo(() => fileToolDiff(item), [item]);
+  const path = filePathOf(item.input);
   return (
     <ToolShell
       item={item}
       icon={<IconWrench size={14} />}
       title={toolLabel(item.name, t)}
-      subtitle={editSummary(item.input, diff)}
+      subtitle={path ? <ToolFileRow path={path} diff={diff} /> : undefined}
     >
       <EditBody item={item} />
     </ToolShell>

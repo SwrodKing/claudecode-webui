@@ -343,7 +343,7 @@ describe("MessageList 滚动性能", () => {
       const thinking: Item = { id: "th1", seq: 1, ts: 0, kind: "thinking", text: "先看看" };
       render(<MessageList items={[userItem(0), thinking]} />);
 
-      const row = screen.getByText("思考过程").closest("[style]") as HTMLElement | null;
+      const row = screen.getByText("思考").closest("[style]") as HTMLElement | null;
       expect(row).not.toBeNull();
       expect(row!.style.contentVisibility).toBe("auto");
       expect(row!.style.containIntrinsicSize).toBe("auto 32px");
@@ -357,7 +357,7 @@ describe("MessageList 滚动性能", () => {
       render(<MessageList items={[userItem(0), thinking]} />);
 
       // 详细档不分组，思考行直接铺开：这时它是「用户主动看的正文」，不该跳过。
-      const row = screen.getByText("思考过程").closest(".animate-rise") as HTMLElement | null;
+      const row = screen.getByText("思考").closest(".animate-rise") as HTMLElement | null;
       expect(row).not.toBeNull();
       expect(row!.style.contentVisibility).toBe("");
     });
@@ -480,8 +480,8 @@ describe("MessageList 过程展示", () => {
     render(<MessageList items={turn} />);
     // 没有组头：思考、Read、Bash 各自一行（工具名走中文标题，见 lib/tools.toolLabel）。
     expect(screen.queryByText("已读取文件并执行了命令")).toBeNull();
-    expect(screen.getByText("思考过程")).toBeInTheDocument();
-    expect(screen.getByText("读取文件")).toBeInTheDocument();
+    expect(screen.getByText("思考")).toBeInTheDocument();
+    expect(screen.getByText("读取")).toBeInTheDocument();
     expect(screen.getByText("运行命令")).toBeInTheDocument();
     expect(screen.getByText("答案")).toBeInTheDocument();
   });
@@ -525,7 +525,7 @@ describe("MessageList 过程展示", () => {
     // 过程（思考与工具）全都不见了，只剩用户消息、收起那一行与正文。
     expect(screen.queryByText("ls -la")).toBeNull();
     expect(screen.queryByText("/w/a.md")).toBeNull();
-    expect(screen.queryByText("思考过程")).toBeNull();
+    expect(screen.queryByText("思考")).toBeNull();
     expect(screen.getByText("答案")).toBeInTheDocument();
     expect(screen.getByText("已完成，用时 9 秒")).toBeInTheDocument();
   });
@@ -549,7 +549,7 @@ describe("MessageList 过程展示", () => {
     fireEvent.click(screen.getByRole("button", { name: /已完成/ }));
     expect(screen.getByText("ls -la")).toBeInTheDocument();
     expect(screen.getByText("/w/a.md")).toBeInTheDocument();
-    expect(screen.getByText("思考过程")).toBeInTheDocument();
+    expect(screen.getByText("思考")).toBeInTheDocument();
   });
 
   it("点开之后不会被下一次渲染合回去", () => {
@@ -581,7 +581,7 @@ describe("MessageList 过程展示", () => {
     render(<MessageList items={[user(), thinking("这是思考首行"), ask, answer, done]} />);
 
     // 收起态：步骤（思考、提问）都不画，问答气泡留在正文里。
-    expect(screen.queryByText("思考过程")).toBeNull();
+    expect(screen.queryByText("思考")).toBeNull();
     expect(screen.getByRole("button", { name: /已完成/ })).toBeInTheDocument();
     expect(screen.queryByText("提问")).toBeNull();
     // 只有气泡里有题目（步骤那一行收起来了）
@@ -590,7 +590,7 @@ describe("MessageList 过程展示", () => {
 
     // 点开收起那一行：步骤回来（提问这一步也在），气泡照旧。
     fireEvent.click(screen.getByRole("button", { name: /已完成/ }));
-    expect(screen.getByText("思考过程")).toBeInTheDocument();
+    expect(screen.getByText("思考")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /提问/ })).toBeInTheDocument();
     // 题目出现两次：步骤行的副标题（`toolSummary` 取第一题）+ 气泡里的那一份。
     expect(screen.getAllByText("用哪个数据库？")).toHaveLength(2);

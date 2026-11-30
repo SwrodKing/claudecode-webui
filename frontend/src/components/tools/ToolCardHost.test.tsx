@@ -77,7 +77,7 @@ describe("Write 与工具结果图片", () => {
         })}
       />,
     );
-    expect(screen.getByText("写入文件")).toBeInTheDocument();
+    expect(screen.getByText("写入")).toBeInTheDocument();
     expect(screen.getByText(/新建\.md/)).toBeInTheDocument();
     expect(screen.getByText("第一行")).toBeInTheDocument();
     expect(screen.getByText("第二行")).toBeInTheDocument();
@@ -178,7 +178,9 @@ describe("ToolCardHost 紧凑模式", () => {
       />,
     );
     const row = screen.getByRole("button", { expanded: false });
-    expect(row.textContent).toContain("/a.go");
+    // 路径是折叠按钮**外面**的兄弟节点（嵌套 button 是非法 HTML，点路径也不该顺手展开卡片），
+    // 所以断言看的是整行，不是那颗按钮。
+    expect(row.parentElement!.textContent).toContain("/a.go");
     fireEvent.click(row);
     expect(screen.getByText("old")).toBeInTheDocument();
   });
@@ -230,15 +232,26 @@ describe("工具卡片的复制入口", () => {
 });
 
 describe("工具名的中文标题", () => {
-  it("没有专属卡片的工具同样有中文名（Read / Grep）", () => {
+  it("读写类只有两个字：路径紧跟其后，后面没有重复的「文件」", () => {
     render(<ToolCardHost dense item={tool({ name: "Read", input: { file_path: "/w/a.md" } })} />);
-    expect(screen.getByText("读取文件")).toBeInTheDocument();
+    expect(screen.getByText("读取")).toBeInTheDocument();
     render(<ToolCardHost dense item={tool({ name: "Grep", input: { pattern: "todo" } })} />);
     expect(screen.getByText("搜索内容")).toBeInTheDocument();
   });
 
   it("未收录的工具回落原名，不能变成空标题", () => {
-    render(<ToolCardHost dense item={tool({ name: "mcp__fs__stat", input: { path: "/w" } })} />);
-    expect(screen.getByText("mcp__fs__stat")).toBeInTheDocument();
+    render(<ToolCardHost dense item={tool({ name: "SomeFutureTool", input: { a: 1 } })} />);
+    expect(screen.getByText("SomeFutureTool")).toBeInTheDocument();
+  });
+
+  // MCP 工具的整串前缀会吃掉标题几乎全部宽度；参数也不显示——这一行只回答
+  // 「调用了谁」。完整名字留在卡片的 title 悬停里。
+  it("MCP 调用只显示工具名，不显示参数", () => {
+    render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-web__web_fetch", input: { url: "https://x.test" } })} />);
+    const name = screen.getByText("web_fetch");
+    expect(name).toBeInTheDocument();
+    // 完整名字在悬停提示里，仍查得到归属。
+    expect(name.getAttribute("title")).toBe("mcp__ccweb-web__web_fetch");
+    expect(screen.queryByText(/https:\/\/x\.test/)).toBeNull();
   });
 });

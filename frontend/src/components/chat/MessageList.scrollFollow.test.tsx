@@ -102,7 +102,7 @@ describe("MessageList 展开后贴底跟随", () => {
     // 初次跟随已经落到底：scrollTop = scrollHeight - clientHeight。
     el.scrollTop = 500;
 
-    fireEvent.click(screen.getByRole("button", { name: /思考过程/ }));
+    fireEvent.click(screen.getByRole("button", { name: /思考/ }));
     grow(el, 1400);
     await fireResize();
 
@@ -117,7 +117,7 @@ describe("MessageList 展开后贴底跟随", () => {
     el.scrollTop = 200;
     fireEvent.scroll(el);
 
-    fireEvent.click(screen.getByRole("button", { name: /思考过程/ }));
+    fireEvent.click(screen.getByRole("button", { name: /思考/ }));
     grow(el, 1400);
     await fireResize();
 
@@ -130,7 +130,7 @@ describe("MessageList 展开后贴底跟随", () => {
     fireEvent.scroll(el);
     el.scrollTop = 200;
     fireEvent.scroll(el);
-    fireEvent.click(screen.getByRole("button", { name: /思考过程/ }));
+    fireEvent.click(screen.getByRole("button", { name: /思考/ }));
     grow(el, 1400);
     await fireResize();
     expect(el.scrollTop).toBe(200);
@@ -163,7 +163,7 @@ describe("MessageList 展开后贴底跟随", () => {
     el.scrollTop = 500;
 
     // 跟随把位置推到底（1400 - 500 = 900）。
-    fireEvent.click(screen.getByRole("button", { name: /思考过程/ }));
+    fireEvent.click(screen.getByRole("button", { name: /思考/ }));
     grow(el, 1400);
     await fireResize();
     expect(el.scrollTop).toBe(1400);

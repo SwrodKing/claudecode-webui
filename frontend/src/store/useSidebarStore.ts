@@ -71,6 +71,18 @@ interface SidebarState {
   loadRepos: () => Promise<void>;
 }
 
+/**
+ * 打开请求的序号源：**模块级单调递增**，不从 `openRequest` 现算。
+ *
+ * 从 `openRequest?.seq + 1` 现算是错的：消费方（`consumeOpenFile`）会把请求置空，
+ * 于是下一次又从 1 开始，而 `RightSidebar` 的 `handledOpenFile` 手上还留着上一次那
+ * 个更大的值——新请求 `seq <= handled` 被当成「已经处理过」，点了没反应。用户看到的
+ * 就是「关掉文件标签之后，思维链里的路径要点好几次才打开，关一次多一次」
+ * （实测：关 3 次要连点 4 下）。
+ *
+ * 序号只需要「同一个引用里严格递增」，**绝不能回退**。
+ */
+let openSeq = 0;
 /** 切 cwd 时递增；迟到的响应发现 epoch 变了就直接丢弃。 */
 let epoch = 0;
 /** 刷新/隐藏开关时递增；只用于丢弃过期的目录树响应。 */
@@ -92,10 +104,22 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   openRequest: null,
 
   setCwd: async (cwd) => {
+    /**
+     * 换目录时**不要**顺手清掉 `openRequest`。
+     *
+     * 侧栏首次打开是「先登记请求、再挂载」：ChatPane 的 `openFileInSidebar` 先把请求
+     * 写进 store，再把 `rightOpen` 置真，`RightSidebar` 才挂载、`setCwd` 才跑。这里
+     * 一清就等于把**刚点的那一次**扔掉——用户看到的是「点『在右侧栏打开』只开了
+     * 侧栏，没进预览」，再点第二次才有效（第二次 cwd 已经一致，走的是另一个分支）。
+     *
+     * 请求本身是一次性的语义，由消费方显式 `consumeOpenFile` 处理（也可以由
+     * 「关掉文件标签」清掉），这里不替它决定。真正该丢弃的是**旧目录**那一类的
+     * 状态——树、仓库列表、展开与错误，都在下面按 cwd 重设。
+     */
     if (!cwd) {
       epoch += 1;
       treeEpoch += 1;
-      set({ cwd: "", levels: {}, loading: {}, truncated: {}, errors: {}, repos: [], cwdRepo: "", openRequest: null });
+      set({ cwd: "", levels: {}, loading: {}, truncated: {}, errors: {}, repos: [], cwdRepo: "" });
       return;
     }
     if (cwd === get().cwd) {
@@ -106,7 +130,7 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
     }
     epoch += 1;
     treeEpoch += 1;
-    set({ cwd, levels: {}, loading: {}, truncated: {}, errors: {}, repos: [], cwdRepo: "", openRequest: null });
+    set({ cwd, levels: {}, loading: {}, truncated: {}, errors: {}, repos: [], cwdRepo: "" });
     // 先扫仓库：Git 面板要按「cwd 属于哪个仓库」初始化选中项。
     await get().loadDir("");
     await get().loadRepos();
@@ -206,7 +230,9 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   requestOpenFile: (path) => {
     const rel = path.trim();
     if (!rel) return;
-    set((s) => ({ openRequest: { path: rel, seq: (s.openRequest?.seq ?? 0) + 1 } }));
+    // 序号由模块级计数器给：消费清零之后也不会回到 1（见 `openSeq` 的注释）。
+    openSeq += 1;
+    set({ openRequest: { path: rel, seq: openSeq } });
   },
 
   consumeOpenFile: () => {

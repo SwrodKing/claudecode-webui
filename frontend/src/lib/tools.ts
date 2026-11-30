@@ -17,14 +17,19 @@ const SUMMARY_MAX = 160;
  * 未收录的工具（CLI 版本漂移带来的新工具、MCP 的 `mcp__server__tool`）回落原名，
  * 绝不返回空串：标题空了整行看起来就只剩一个摘要，分不出这步在干什么。
  * 名字表只收「工具语义稳定」的那些，别把 MCP 工具名往里塞。
+ *
+ * **读写类只有两个字**（读取 / 编辑 / 写入 / 删除）：这些工具后面紧跟着文件路径，
+ * 而 `读取文件 backend/…` 里的「文件」是重复的（路径自己就说清了），多出来的两个字
+ * 直接从路径的可显示宽度里扣。组头（`lib/process` 的「已读取文件」）与
+ * 思考行（`ThinkingBlock` 的「思考」）同理——那是同一件事的另一种说法。
  */
 const TOOL_LABELS: Record<string, string> = {
-  Read: "读取文件",
-  NotebookRead: "读取笔记本",
-  Write: "写入文件",
-  Edit: "编辑文件",
-  MultiEdit: "批量编辑文件",
-  NotebookEdit: "编辑笔记本",
+  Read: "读取",
+  NotebookRead: "读取",
+  Write: "写入",
+  Edit: "编辑",
+  MultiEdit: "编辑",
+  NotebookEdit: "编辑",
   LS: "列出目录",
   Glob: "查找文件",
   Grep: "搜索内容",
@@ -40,12 +45,28 @@ const TOOL_LABELS: Record<string, string> = {
   TaskUpdate: "更新任务",
   TaskList: "列出任务",
   TaskGet: "查看任务",
+  // 删除文件的工具（CLI 的工具集里偶尔会出现）。与读写同类，两个字 + 路径。
+  Delete: "删除",
 };
 
-/** 工具显示名；`t` 就是 `useT()` 给的那个（中文 / 英文双串）。 */
+/**
+ * 工具显示名；`t` 就是 `useT()` 给的那个（中文 / 英文双串）。
+ *
+ * **MCP 工具只留最后一段**（`mcp__ccweb-web__web_fetch` → `web_fetch`）：整串前缀
+ * `mcp__<服务>__` 占掉标题几乎全部宽度，而「哪一步在做什么」看的是工具名本身。
+ * 完整名字留在卡片的 `title` 悬停里（见 `ToolCardHost`），需要时仍查得到归属。
+ * 与 `lib/subagents.subagentLastAction` 同一套口径——两处各写一份必然对不上。
+ */
 export function toolLabel(name: string, t: (zh: string, en?: string) => string): string {
+  if (name.startsWith("mcp__")) return mcpShortName(name);
   const zh = TOOL_LABELS[name];
   return zh ? t(zh, name) : name;
+}
+
+/** `mcp__<服务>__<工具>` 的最后一段；不是这个形状时原样返回。 */
+export function mcpShortName(name: string): string {
+  const parts = name.split("__");
+  return parts.length >= 3 ? (parts[parts.length - 1] || name) : name;
 }
 
 function text(v: unknown): string {

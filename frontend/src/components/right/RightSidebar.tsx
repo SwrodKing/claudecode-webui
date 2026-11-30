@@ -20,10 +20,13 @@ import {
   IconUnsplit,
 } from "../common/Icons";
 import { SubagentPanel } from "./SubagentPanel";
+import { FileTabPanel } from "./FileTabPanel";
+import { FileIcon } from "../common/FileIcon";
 import { useAppStore } from "../../store/useAppStore";
 import {
   MAX_TERMINALS,
   loadRightTabs,
+  maxFileSeq,
   maxTermSeq,
   restoreTabs,
   saveRightTabs,
@@ -33,6 +36,23 @@ import {
 } from "../../lib/rightTabs";
 
 const TerminalView = lazy(() => import("./TerminalView"));
+
+/**
+ * 把工具入参里的路径折成**工作区内相对写法**。
+ *
+ * 右侧栏的 `/api/fs/file` 走 `fsapi.cleanRel`，绝对路径一律判「超出工作区」；
+ * 而工具卡片里的 `file_path` 几乎总是绝对路径。这里负责这一次折算：
+ * 工作区内的去掉前缀，工作区外的原样返回（后端会拒，面板上给的是那句原因）。
+ */
+function toRelative(path: string, cwd: string): string {
+  const raw = (path ?? "").trim();
+  if (!raw) return "";
+  const root = cwd.replace(/\/+$/, "");
+  if (!raw.startsWith("/")) return raw;
+  if (root && raw === root) return "";
+  if (root && raw.startsWith(`${root}/`)) return raw.slice(root.length + 1);
+  return raw;
+}
 
 interface Props {
   cwd: string;
@@ -115,6 +135,8 @@ const KIND_ICON = {
   terminal: IconTerminal,
   subagent: IconSpark,
   trace: IconTrace,
+  /** 文件标签的图标按扩展名给（`FileIcon`），这个只是兜底。 */
+  file: IconFolder,
 } as const;
 
 interface DockProps {
@@ -257,6 +279,8 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     setFocused(state.activeB && !state.activeA ? "b" : "a");
     // 新终端接着往后编号，不撞上刚恢复的那几个。
     termSeq.current = maxTermSeq(state.tabs);
+    // 文件标签同理：接着存档里的最大序号往下编，新开的不会撞上恢复出来的 id。
+    fileSeq.current = maxFileSeq(state.tabs);
     // 只认「第一次拿到 cwd」这一件事；t 变化（切语言）不该再恢复一遍存档。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cwd]);
@@ -528,27 +552,51 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     return target;
   };
 
+  /** 已经处理到哪一条打开请求（按 store 里的 `seq` 去重）。 */
   const handledOpenFile = useRef(0);
+  const fileSeq = useRef(0);
   /**
-   * 正文灯箱「在右侧栏打开」的目标路径。
+   * 打开一个**文件标签**（一个文件一个标签，对齐 DSH 的 `file:` viewer）。
    *
-   * 这里是**唯一**的消费者：往下透传给 FilesPanel。让 FilesPanel 自己订阅 store
-   * 会踩到「先开标签、面板后挂载」的时序——两个消费方各读一个 seq，先挂载的那个
-   * 把它用掉，后挂载的就永远看不到请求（首次进入前端时只开标签、不进预览）。
+   * 同一个路径已经开着就切过去（不重复开）；不同文件各占一个，标题是文件名。
+   * 路径统一按工作区相对写法存：`/api/fs/file` 的 `cleanRel` 只认相对路径，
+   * 而调用方给的可能是绝对路径（工具卡片里的 `file_path` 就是）。
    */
-  const [pendingOpen, setPendingOpen] = useState<{ path: string; seq: number; pane: PaneId } | null>(null);
+  const openFileTab = (rawPath: string): PaneId => {
+    const target: PaneId = splitActive ? focused : "a";
+    const path = toRelative(rawPath, cwd);
+    if (!path) return target;
+    const existing = tabs.find((tab) => tab.kind === "file" && tab.path === path);
+    if (existing) {
+      // 已经开着：切过去。它在另一栏时也切到那一栏（用户要的是看这个文件）。
+      setActiveFor(paneOf(existing), existing.id);
+      return paneOf(existing);
+    }
+    fileSeq.current += 1;
+    const id = `file-${fileSeq.current}`;
+    const label = path.split("/").pop() || path;
+    setTabs((prev) => [...prev, { id, kind: "file", label, pane: target, path }]);
+    setActiveFor(target, id);
+    return target;
+  };
+
+  /**
+   * 正文灯箱的「在右侧栏打开」与工具卡片里的文件路径都走这里。
+   *
+   * **一个文件一个标签**（对齐 DSH 的 `file:` viewer）：以前是把「文件」标签切到
+   * 预览态，点第二个文件就把第一个顶掉、也翻不回去；现在按路径开独立标签，
+   * 同一个文件再点只切回已经开着的那个。
+   *
+   * 请求只消费一次：**由 store 记「已处理」，不靠组件内的 ref**。关掉侧栏再打开
+   * 会重新挂载，ref 归零，留着请求就会被重放（又一个文件标签）。
+   */
   useEffect(() => {
     const req = openRequest;
     if (!req || req.seq <= handledOpenFile.current) return;
     handledOpenFile.current = req.seq;
-    // 在**当前聚焦的那一栏**打开文件面板，并把这这次请求只交给那一栏的面板：
-    // 两栏各有一份 FilesPanel 时，不限定栏位等于两边同时跳进同一个预览。
-    const target = openTab("files");
-    setPendingOpen({ ...req, pane: target });
-    // 请求只消费一次：**由 store 记「已处理」，不靠组件内的 ref**。关掉侧栏再打开
-    // 会重新挂载，ref 归零，留着请求就会重放（又开一个「文件」标签、又预览那张图）。
+    openFileTab(req.path);
     consumeOpenFile();
-    // openTab 只依赖 tabs 与 setState；seq 已保证同一个请求只处理一次，
+    // openFileTab 只依赖 tabs 与 setState；seq 已保证同一个请求只处理一次，
     // 放进依赖数组反而会在标签变化时重复触发。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequest]);
@@ -572,9 +620,6 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     const hit = tabs.find((tab) => tab.id === id);
     if (!hit) return;
     const pane = paneOf(hit);
-    // 「文件」面板关掉后 pending 就没意义了：再打开标签时面板会重新挂载、
-    // 消费用的 ref 归零，留着它就会自动跳进上次那个文件的预览。
-    if (hit.kind === "files" && pendingOpen?.pane === pane) setPendingOpen(null);
     const siblings = tabs.filter((tab) => paneOf(tab) === pane);
     const at = siblings.findIndex((tab) => tab.id === id);
     const next = tabs.filter((tab) => tab.id !== id);
@@ -611,7 +656,9 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
         next.push(tab);
         continue;
       }
-      if (tab.kind === "terminal") {
+      // 终端与文件标签的 id 不带栏后缀（同一个文件/终端只有一份，id 已唯一），
+      // 并栏时只改归属，元素不搬家（重挂 = 关掉 PTY / 重读文件）。
+      if (tab.kind === "terminal" || tab.kind === "file") {
         next.push({ ...tab, pane: "a" });
         continue;
       }
@@ -624,9 +671,6 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     setSplit(false);
     setActiveB("");
     setFocused("a");
-    // 待打开的请求原本指向 B 栏的文件面板：并栏后交给 A 栏那一份，
-    // 否则请求会落在一个已经不存在的栏位上（用户点了「在右侧栏打开」却什么都没发生）。
-    setPendingOpen((prev) => (prev && prev.pane === "b" ? { ...prev, pane: "a" } : prev));
     const keepA = activeA && next.some((tab) => tab.id === activeA) ? activeA : "";
     const fromB = activeB ? (renamed.get(activeB) ?? (next.some((tab) => tab.id === activeB) ? activeB : "")) : "";
     setActiveA(keepA || fromB || next[0]?.id || "");
@@ -684,6 +728,8 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
           {current === "" && <span className="shrink-0 px-1.5 text-[12.5px] font-medium text-ink">{t("开始", "Start")}</span>}
           {list.map((tab) => {
             const Icon = KIND_ICON[tab.kind];
+            // 文件标签用自己的文件图标（按扩展名给颜色），一眼看出开的是什么。
+            const isFile = tab.kind === "file";
             const on = tab.id === current;
             return (
               <span
@@ -699,7 +745,11 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
                   className="flex max-w-[9rem] items-center gap-1.5 py-1.5 pl-2 pr-1"
                   title={tab.label}
                 >
-                  <Icon size={14} className={on ? "shrink-0 text-brand" : "shrink-0"} />
+                  {isFile ? (
+                    <FileIcon name={tab.path ?? tab.label} size={13} className="shrink-0" />
+                  ) : (
+                    <Icon size={14} className={on ? "shrink-0 text-brand" : "shrink-0"} />
+                  )}
                   <span className="truncate">{tab.label}</span>
                 </button>
                 <button
@@ -939,11 +989,10 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
                   className={`${position} ${on ? "" : "hidden"}`}
                 >
                   {tab.kind === "files" && (
-                    <FilesPanel
-                      cwd={cwd}
-                      active={on}
-                      pending={pendingOpen && pendingOpen.pane === pane ? pendingOpen : null}
-                    />
+                    <FilesPanel cwd={cwd} active={on} />
+                  )}
+                  {tab.kind === "file" && (
+                    <FileTabPanel cwd={cwd} path={tab.path ?? ""} active={on} />
                   )}
                   {tab.kind === "git" && <GitPanel cwd={cwd} active={on} />}
                   {tab.kind === "trace" && <TracePanel active={on} onJump={closeOnJump} />}

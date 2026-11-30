@@ -88,7 +88,10 @@ export function ThinkingBlock({
   const summary = plainText(
     (streaming ? latestParagraphFirstLine(text) : firstLine) || firstLine || chars,
   );
-  const title = streaming ? t("正在思考", "Thinking") : t("思考过程", "Reasoning");
+  // 标题只有两个字（思考 / 流式时同一句「思考」）：这一行后面紧跟着摘要，标题占的
+  // 每一像素都是从摘要里扣的；「思考过程」「正在思考」比「思考」多两个字的宽度，
+  // 读起来也没有多出任何信息（`BookLoader` 那一行才是「还在跑」的表达）。
+  const title = t("思考", "Thinking");
 
   return (
     <Collapsible

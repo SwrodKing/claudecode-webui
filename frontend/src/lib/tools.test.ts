@@ -93,9 +93,12 @@ describe("toolLabel", () => {
 
   it("中文界面给「在做什么」，不是英文工具名", () => {
     expect(toolLabel("Bash", zh)).toBe("运行命令");
-    expect(toolLabel("Read", zh)).toBe("读取文件");
-    expect(toolLabel("Edit", zh)).toBe("编辑文件");
-    expect(toolLabel("Write", zh)).toBe("写入文件");
+    // 读写类只有两个字：这一行后面紧跟着文件路径，「文件」是重复的，
+    // 多出来的宽度直接从路径的可显示空间里扣。
+    expect(toolLabel("Read", zh)).toBe("读取");
+    expect(toolLabel("Edit", zh)).toBe("编辑");
+    expect(toolLabel("Write", zh)).toBe("写入");
+    expect(toolLabel("Delete", zh)).toBe("删除");
     expect(toolLabel("Grep", zh)).toBe("搜索内容");
   });
 
@@ -105,9 +108,17 @@ describe("toolLabel", () => {
     expect(toolLabel("Read", en)).toBe("Read");
   });
 
-  // 未知工具（CLI 版本漂移、MCP）绝不能变成空标题：空标题整行只剩一个摘要。
+  // 未知工具（CLI 版本漂移）绝不能变成空标题：空标题整行只剩一个摘要。
   it("未收录的工具回落原名", () => {
     expect(toolLabel("SomeFutureTool", zh)).toBe("SomeFutureTool");
-    expect(toolLabel("mcp__fs__stat", zh)).toBe("mcp__fs__stat");
+  });
+
+  // MCP 工具的整串前缀 `mcp__<服务>__` 会吃掉标题几乎全部宽度，而「这一步在做什么」
+  // 看的是工具名本身；完整名字留在卡片的 title 悬停里。
+  it("MCP 工具只留最后一段名字", () => {
+    expect(toolLabel("mcp__fs__stat", zh)).toBe("stat");
+    expect(toolLabel("mcp__ccweb-web__web_fetch", zh)).toBe("web_fetch");
+    // 不是这个形状时原样返回，不要硬切。
+    expect(toolLabel("mcp__malformed", zh)).toBe("mcp__malformed");
   });
 });

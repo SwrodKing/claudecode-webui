@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import { useSidebarStore } from "../../store/useSidebarStore";
 import { Composer } from "./Composer";
@@ -29,6 +29,7 @@ import { draftKeyFor } from "../../lib/drafts";
 import { useBusyEnter } from "../../lib/busyEnter";
 import { MarkdownMediaContext, type MarkdownMedia } from "../common/Markdown";
 import { ImageLightbox } from "./ImageLightbox";
+import { ToolOpenFileContext } from "../tools/ToolFileRow";
 import { HeroDotsBackdrop } from "./HeroDotsBackdrop";
 
 interface Props {
@@ -109,6 +110,17 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
     if (!cwd) return null;
     return { cwd, open: (image) => setLightbox(image) };
   }, [session?.cwd]);
+  /**
+   * 「在右侧栏打开这个工作区文件」的唯一落点（正文灯箱的「在右侧栏打开」、
+   * 工具卡片里的文件路径都走它）。
+   *
+   * 顺序是「先登记请求、再开侧栏」：`RightSidebarDock` 要 open 才挂载，挂载之后
+   * 才读 store 里的那条请求，倒过来就什么都不发生。
+   */
+  const openFileInSidebar = useCallback((path: string) => {
+    requestOpenFile(path);
+    if (!rightOpen) onToggleRight();
+  }, [requestOpenFile, rightOpen, onToggleRight]);
   // 切对话时收起灯箱：它是"上一个对话里那张图"的临时状态，留着会盖住新对话。
   useEffect(() => setLightbox(null), [activeId]);
   // 待发送队列跟着对话走：换对话就换一批（后端在回合结束时自动发队首）。
@@ -449,7 +461,12 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
 
       {activeId && !newChat && (
         <div className="min-h-0 flex-1 overflow-hidden">
-          <MessageList items={itemList} resetKey={activeId ?? undefined} empty={t("开始新的对话", "Start a new conversation")} />
+          {/* 工具卡片里的文件路径：登记请求 + **打开右侧栏**。只登记不打开的话，
+              侧栏收着时没有人消费那条请求（`RightSidebarDock` 要 open 才挂载），
+              用户点了一个看起来能点的路径却什么都没发生。 */}
+          <ToolOpenFileContext.Provider value={openFileInSidebar}>
+            <MessageList items={itemList} resetKey={activeId ?? undefined} empty={t("开始新的对话", "Start a new conversation")} />
+          </ToolOpenFileContext.Provider>
         </div>
       )}
 
@@ -649,10 +666,8 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
       rel={lightbox?.rel}
       onClose={() => setLightbox(null)}
       onOpenSidebar={lightbox?.rel === undefined ? undefined : () => {
-        // 先登记请求再开侧栏：RightSidebar 挂载后读 store，标签才开得出来。
-        requestOpenFile(lightbox.rel as string);
+        openFileInSidebar(lightbox.rel as string);
         setLightbox(null);
-        if (!rightOpen) onToggleRight();
       }}
     />
     </MarkdownMediaContext.Provider>

@@ -18,6 +18,7 @@ import { ResultBar } from "./ResultBar";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { UserBubble } from "./UserBubble";
 import { ToolCardHost } from "../tools/ToolCardHost";
+import { ToolCwdContext } from "../tools/ToolFileRow";
 import { AskReplyBubble } from "../tools/AskReplyBubble";
 import { isAnsweredAsk } from "../../lib/askQuestion";
 import { IconAlert, IconChevronDown, IconSpark } from "../common/Icons";
@@ -415,6 +416,7 @@ export function MessageList({
   empty,
   resetKey,
   running: runningProp,
+  cwd: cwdProp,
 }: {
   items: Item[];
   empty?: string;
@@ -429,6 +431,13 @@ export function MessageList({
    * 收起行写着「已完成」，而它其实正在干活（截图复现过）。
    */
   running?: boolean;
+  /**
+   * 会话工作区根目录，给工具卡片里的文件路径用（折相对路径、判断能不能在右栏打开）。
+   *
+   * 不传就按 `resetKey ?? activeId` 去 store 里找：主对话区与子代理面板都走这条默认。
+   * 显式传的场景是「这份消息流不是当前对话的」（例如将来某个只看某段历史的视图）。
+   */
+  cwd?: string;
 }) {
   const t = useT();
   const scroller = useRef<HTMLDivElement>(null);
@@ -622,6 +631,23 @@ export function MessageList({
     return st === "busy" || st === "starting";
   });
   const running = runningProp ?? storeRunning;
+  /**
+   * 工具卡片里的文件路径要用的工作区根目录。
+   *
+   * 从 store 现取（而不是逐层传 prop）：`MessageRow` 是 memo 化的，多一个会变的 prop
+   * 会让每一条消息跟着重渲染。`resetKey` 优先——子代理面板传的是主会话 id，
+   * 那时 `activeId` 也是它，两者一致；显式 `cwd` 只给「这份消息流不是当前对话」的场景。
+   */
+  const storeCwd = useAppStore((s) => {
+    const id = resetKey ?? s.activeId ?? "";
+    if (!id) return s.currentWorkspace;
+    return (
+      s.sessions.find((it) => it.id === id)?.cwd ??
+      s.conversations.find((it) => it.id === id)?.cwd ??
+      s.currentWorkspace
+    );
+  });
+  const cwd = cwdProp ?? storeCwd ?? "";
   /**
    * 用户手动开合过的轮：键是轮头（用户消息 / 唤醒条）的 id，值是「要不要展开」。
    * 记下来之后自动逻辑不再改它——点开历史轮就该一直开着。
@@ -1295,6 +1321,7 @@ export function MessageList({
   }
 
   return (
+    <ToolCwdContext.Provider value={cwd}>
     <div className="relative h-full">
       <div
         ref={scroller}
@@ -1399,5 +1426,6 @@ export function MessageList({
         </button>
       )}
     </div>
+    </ToolCwdContext.Provider>
   );
 }

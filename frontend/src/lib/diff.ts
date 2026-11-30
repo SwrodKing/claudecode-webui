@@ -95,6 +95,47 @@ export function countText(added: number, removed: number): string {
   return parts.join(" ");
 }
 
+/**
+ * 任意文件类工具的增删统计（Edit / Write / MultiEdit / NotebookEdit 共用）。
+ *
+ * 为什么收在这里：卡片标题行（详细模式）与紧凑行（`ToolCardHost` 的 dense 分支）
+ * 是**两处渲染**，各自的 `diff` 都要交给 `ToolFileRow`——两处各算一次必然漂移
+ * （紧凑行漏传时，详细卡片有 `+14 −3`、收起后那一行只剩路径与体积）。
+ *
+ * 口径：
+ *   - `Write` 的整份 `content` 全是新增行（没有 old_string）；
+ *   - `Edit` 走 `buildDiff`（优先 `structuredPatch`，退回 old/new）；
+ *   - `MultiEdit` / `NotebookEdit` 的 `edits[]` 把每段的 old/new 行数相加。
+ *
+ * 入参认不出来时返回 null（调用方据此不渲染增删行），不猜 0。
+ */
+export function fileToolDiff(item: { name: string; input: unknown; structured?: unknown }): DiffResult | null {
+  switch (item.name) {
+    case "Write":
+      return writeDiff(item.input);
+    case "Edit":
+      return buildDiff(item.input, item.structured);
+    case "MultiEdit":
+    case "NotebookEdit": {
+      const edits = (item.input as { edits?: unknown } | null | undefined)?.edits;
+      if (!Array.isArray(edits)) return null;
+      let added = 0;
+      let removed = 0;
+      for (const entry of edits) {
+        if (!entry || typeof entry !== "object") continue;
+        const { old_string: oldStr, new_string: newStr } = entry as Record<string, unknown>;
+        if (typeof oldStr !== "string" || typeof newStr !== "string") continue;
+        added += newStr.split("\n").length;
+        removed += oldStr.split("\n").length;
+      }
+      // 文本型编辑的 NotebookEdit 没有 `edits[]`（走单元格），此时不给增删行。
+      return added + removed > 0 ? { lines: [], added, removed } : null;
+    }
+    default:
+      return null;
+  }
+}
+
 /** Edit 的标题摘要：路径 + 增删行数。 */
 export function editSummary(input: unknown, diff: DiffResult | null): string {
   const path =

@@ -36,7 +36,13 @@ export function GenericBody({ item }: { item: ToolItem }) {
 export function GenericCard({ item }: { item: ToolItem }) {
   const t = useT();
   return (
-    <ToolShell item={item} icon={<IconWrench size={14} />} title={toolLabel(item.name, t)}>
+    <ToolShell
+      item={item}
+      icon={<IconWrench size={14} />}
+      title={toolLabel(item.name, t)}
+      // MCP 调用只显示工具名（`web_fetch`），完整名字留在这里悬停可查。
+      titleHint={item.name.startsWith("mcp__") ? item.name : undefined}
+    >
       <GenericBody item={item} />
     </ToolShell>
   );

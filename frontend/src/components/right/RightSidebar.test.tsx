@@ -9,6 +9,7 @@ vi.mock("./FilesPanel", () => ({ FilesPanel: () => <div>FILES</div> }));
 vi.mock("./GitPanel", () => ({ GitPanel: () => <div>GIT</div> }));
 vi.mock("./TerminalView", () => ({ default: () => <div>TERM</div> }));
 vi.mock("./SubagentPanel", () => ({ SubagentPanel: () => <div>SUB</div> }));
+vi.mock("./FileTabPanel", () => ({ FileTabPanel: ({ path }: { path: string }) => <div>FILE-TAB {path}</div> }));
 vi.mock("./TracePanel", () => ({
   TracePanel: ({ onJump }: { onJump?: () => void }) => (
     <div>
@@ -377,6 +378,22 @@ describe("RightSidebar 刷新后恢复标签", () => {
   });
 });
 
+describe("RightSidebar 首次挂载就消费请求", () => {
+  // 侧栏首次打开是「先登记请求、再挂载」：ChatPane 先把请求写进 store，再把 rightOpen
+  // 置真。挂载时 `setCwd` 会跑——它**不能顺手清掉 openRequest**，否则刚点的那一次
+  // 被扔掉，用户看到的是「点『在右侧栏打开』只开了侧栏，没进预览」，再点一次才有效。
+  it("冷启动（store 里 cwd 还是空）也能一次进到文件标签", () => {
+    useSidebarStore.setState({ openRequest: { path: "probe/quad.png", seq: 1 }, cwd: "" });
+    useAppStore.setState({ subagentView: null, activeId: "sess-1" });
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    // 文件是**独立标签**（一个文件一个），不是「文件」标签里的预览态。
+    expect(screen.getByRole("button", { name: "quad.png" })).toBeInTheDocument();
+    expect(screen.getByText(/FILE-TAB/)).toBeInTheDocument();
+    // 请求已经被消费掉（不会留着被下一次挂载重放）。
+    expect(useSidebarStore.getState().openRequest).toBeNull();
+  });
+});
+
 describe("RightSidebar 的一次性请求", () => {
   // 两条请求都在 store 里：只靠组件内的 ref 记「已处理」会在重新挂载时归零，
   // 把上一次的请求重放一遍。
@@ -391,19 +408,19 @@ describe("RightSidebar 的一次性请求", () => {
     useAppStore.setState({ subagentView: null, activeId: "sess-1" });
   });
 
-  it("「在右侧栏打开」消费后关掉侧栏再打开，不会又开「文件」标签", () => {
+  it("「在右侧栏打开」消费后关掉侧栏再打开，不会又开文件标签", () => {
     useSidebarStore.setState({ openRequest: { path: "probe/quad.png", seq: 1 } });
     const first = render(<RightSidebar cwd="/w" onClose={() => {}} />);
-    expect(screen.getByText("FILES")).toBeInTheDocument();
+    expect(screen.getByText(/FILE-TAB/)).toBeInTheDocument();
     // 请求已经出队：store 里不再挂着它
     expect(useSidebarStore.getState().openRequest).toBeNull();
-    // 用户把那个标签关掉
-    fireEvent.click(screen.getByRole("button", { name: "关闭 文件" }));
+    // 用户把那个文件标签关掉
+    fireEvent.click(screen.getByRole("button", { name: "关闭 quad.png" }));
     first.unmount();
 
     render(<RightSidebar cwd="/w" onClose={() => {}} />);
     // 关掉的标签不会因为重挂载把旧请求重放一遍而长回来。
-    expect(screen.queryByText("FILES")).toBeNull();
+    expect(screen.queryByText(/FILE-TAB/)).toBeNull();
     expect(screen.getByRole("button", { name: /工作区文件/ })).toBeInTheDocument();
   });
 
@@ -572,5 +589,80 @@ describe("RightSidebar 轨迹跳转后收起遮挡层", () => {
     openTrace();
     jump();
     expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("文件标签", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useSidebarStore.setState({ openRequest: null, cwd: "/w" });
+    useAppStore.setState({ subagentView: null, activeId: "sess-1" });
+  });
+
+  it("两个文件并排成两个标签，点回来能切", () => {
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    act(() => {
+      useSidebarStore.setState({ openRequest: { path: "src/a.ts", seq: 1 } });
+    });
+    act(() => {
+      useSidebarStore.setState({ openRequest: { path: "src/b.ts", seq: 2 } });
+    });
+    const a = screen.getByRole("button", { name: "a.ts" });
+    const b = screen.getByRole("button", { name: "b.ts" });
+    expect(a).toBeInTheDocument();
+    expect(b).toBeInTheDocument();
+    // 后开的那个是当前标签
+    expect(b.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(a);
+    expect(a.getAttribute("aria-pressed")).toBe("true");
+    expect(b.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  // 同一个文件再点一次不该开第二个标签（否则从对话里连点同一行会堆出一串重复）。
+  it("同一个文件再点只切回已开着的那个", () => {
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    act(() => {
+      useSidebarStore.setState({ openRequest: { path: "src/a.ts", seq: 1 } });
+    });
+    act(() => {
+      useSidebarStore.setState({ openRequest: { path: "src/b.ts", seq: 2 } });
+    });
+    act(() => {
+      useSidebarStore.setState({ openRequest: { path: "src/a.ts", seq: 3 } });
+    });
+    expect(screen.getAllByRole("button", { name: "a.ts" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "a.ts" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  // 工具卡片里的路径是绝对路径，而 /api/fs/file 只收工作区内相对写法。
+  it("绝对路径按工作区折成相对路径再存进标签", () => {
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    act(() => {
+      useSidebarStore.setState({ openRequest: { path: "/w/src/a.ts", seq: 1 } });
+    });
+    expect(screen.getByRole("button", { name: "a.ts" })).toBeInTheDocument();
+    expect(screen.getByText(/FILE-TAB src\/a\.ts/)).toBeInTheDocument();
+  });
+});
+
+describe("关掉文件标签之后再点仍能打开", () => {
+  // 用户报过：关一次文件标签，思维链里的路径就多要点一次。根因是请求 `seq` 在消费
+  // 之后从 1 重新开始，而 `handledOpenFile` 还留着上次那个更大的值。
+  beforeEach(() => {
+    localStorage.clear();
+    useSidebarStore.setState({ openRequest: null, cwd: "/w" });
+    useAppStore.setState({ subagentView: null, activeId: "sess-1" });
+  });
+
+  it("反复开、关同一个文件，每一次点击都生效", () => {
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    for (let i = 0; i < 3; i += 1) {
+      act(() => {
+        useSidebarStore.getState().requestOpenFile("src/a.ts");
+      });
+      expect(screen.getByText(/FILE-TAB src\/a\.ts/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "关闭 a.ts" }));
+      expect(screen.queryByText(/FILE-TAB/)).toBeNull();
+    }
   });
 });

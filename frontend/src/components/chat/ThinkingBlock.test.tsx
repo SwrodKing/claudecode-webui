@@ -5,7 +5,7 @@ import { ThinkingBlock } from "./ThinkingBlock";
 describe("ThinkingBlock", () => {
   it("有正文时显示首行摘要", () => {
     render(<ThinkingBlock text={"先看布局\n再改样式"} />);
-    expect(screen.getByText("思考过程")).toBeInTheDocument();
+    expect(screen.getByText("思考")).toBeInTheDocument();
     expect(screen.getByText("先看布局")).toBeInTheDocument();
   });
 
@@ -27,14 +27,14 @@ describe("ThinkingBlock", () => {
   it("流式取最后一个已完成段落的首行，结束态退回首行", () => {
     const text = "先看布局\n再改样式\n\n这一段是新的段落\n它还没写完";
     const { rerender } = render(<ThinkingBlock text={text} streaming />);
-    expect(screen.getByText("正在思考")).toBeInTheDocument();
+    expect(screen.getByText("思考")).toBeInTheDocument();
     // 最后一个段落已经写了首行：取它，而不是取「它还没写完」那半句。
     expect(screen.getByText("这一段是新的段落")).toBeInTheDocument();
     expect(screen.queryByText("先看布局")).toBeNull();
 
     // 结束了：摘要退回首行——那是这段思考的标题（DSH 同一口径）。
     rerender(<ThinkingBlock text={text} />);
-    expect(screen.getByText("思考过程")).toBeInTheDocument();
+    expect(screen.getByText("思考")).toBeInTheDocument();
     expect(screen.getByText("先看布局")).toBeInTheDocument();
     expect(screen.queryByText("这一段是新的段落")).toBeNull();
   });
@@ -52,7 +52,7 @@ describe("ThinkingBlock", () => {
 describe("ThinkingBlock 的 Markdown 渲染", () => {
   it("点开后正文按 Markdown 渲染，不是一堆星号与反引号", () => {
     render(<ThinkingBlock text={"看看 `src/lib` 下的 **关键** 文件"} />);
-    fireEvent.click(screen.getByRole("button", { name: /思考过程/ }));
+    fireEvent.click(screen.getByRole("button", { name: /思考/ }));
     expect(screen.getByText("src/lib").tagName).toBe("CODE");
     expect(screen.getByText("关键").tagName).toBe("STRONG");
     expect(screen.queryByText(/\*\*关键\*\*/)).toBeNull();
@@ -61,7 +61,7 @@ describe("ThinkingBlock 的 Markdown 渲染", () => {
   it("列表与代码块也按结构渲染", () => {
     const text = "先做这几件事：\n\n- 读 `a.ts`\n- 读 `b.ts`\n\n```go\nfunc main() {}\n```";
     const { container } = render(<ThinkingBlock text={text} />);
-    fireEvent.click(screen.getByRole("button", { name: /思考过程/ }));
+    fireEvent.click(screen.getByRole("button", { name: /思考/ }));
     expect(container.querySelectorAll("li")).toHaveLength(2);
     expect(container.querySelector("pre code")?.textContent).toBe("func main() {}");
   });
@@ -70,7 +70,7 @@ describe("ThinkingBlock 的 Markdown 渲染", () => {
   // 倾斜），而且 `*强调*` 本来就该是斜体，全篇斜体之后强调也就没意义了。
   it("正文不是斜体", () => {
     const { container } = render(<ThinkingBlock text={"先看布局"} />);
-    fireEvent.click(screen.getByRole("button", { name: /思考过程/ }));
+    fireEvent.click(screen.getByRole("button", { name: /思考/ }));
     expect(container.querySelector(".italic")).toBeNull();
   });
 
@@ -78,7 +78,7 @@ describe("ThinkingBlock 的 Markdown 渲染", () => {
   // 块级盒子），看起来像文末空了一行、光标自己浮在下面。
   it("流式光标挂在最后一个块内部", () => {
     const { container } = render(<ThinkingBlock text={"正在读文件"} streaming />);
-    fireEvent.click(screen.getByRole("button", { name: /正在思考/ }));
+    fireEvent.click(screen.getByRole("button", { name: /思考/ }));
     const cursor = container.querySelector(".bg-brand.opacity-80");
     expect(cursor).not.toBeNull();
     expect(cursor!.closest("p")).not.toBeNull();

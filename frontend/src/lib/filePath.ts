@@ -1,0 +1,83 @@
+// 工具卡片里的「文件路径」：显示与打开两条口径。
+//
+// 对齐 DSH 的 `relativizeToCwd`（`@deepseek-ai/dsh-client-ui-tool` 的
+// `toolRowModel`）：模型给的是**绝对路径**（Read/Edit/Write 的 `file_path`），
+// 而一行里塞 `backend/internal/gateway/files_api.go` 就够了
+// ——去掉工作区前缀之后剩下的那一段才是用户要看的。工作区外的路径**原样显示**：
+// 那时前缀不是噪音，它是「这个文件不在这里」的唯一提示（`~` 之外的 `/etc/...`）。
+//
+// 与 DSH 的差别只有一条：它的 `openFile` 交给宿主解析，我们交给右侧栏的文件面板，
+// 所以这里还负责判断「能不能在右栏打开」——只有工作区内的路径能（`/api/fs/file`
+// 的围栏只认工作区内），工作区外的点开走宿主文件管理器（`lib/fnos`）。
+
+/** 去掉末尾斜杠；空串原样返回。 */
+function trimRoot(dir: string): string {
+  return dir.replace(/\/+$/, "");
+}
+
+/**
+ * 把工作区内的绝对路径折成相对路径（显示用）。
+ *
+ * 只做**纯字符串**判断，不解析 `..` / 符号链接：这个函数只决定标题行写什么，
+ * 真正打开时后端还会按真实路径再围一次栏。因此这里认不出的写法退回原样显示，
+ * 而不是猜一个可能对不上的相对路径。
+ *
+ * @param path - 工具入参里的路径（模型通常给绝对路径，也可能已经给了相对路径）。
+ * @param cwd - 会话工作区根目录的绝对路径；空串表示不知道，原样返回。
+ */
+export function relativeToWorkspace(path: string, cwd: string): string {
+  const raw = path.trim();
+  if (!raw || !cwd) return raw;
+  const root = trimRoot(cwd.trim());
+  if (!root) return raw;
+  // 相对路径（含 `./x`、`../x`）保持原样：它已经是「相对某个基准」的写法，
+  // 再折一次只会把 `../x` 折成一个假的工作区路径。
+  if (!raw.startsWith("/")) return raw;
+  if (raw === root) return ".";
+  if (!raw.startsWith(`${root}/`)) return raw;
+  return raw.slice(root.length + 1);
+}
+
+/** 路径是否落在工作区内（**真实打开**前的判定，比显示严格一点点）。 */
+export function withinWorkspace(path: string, cwd: string): boolean {
+  const raw = path.trim();
+  if (!raw || !cwd) return false;
+  const root = trimRoot(cwd.trim());
+  if (!root) return false;
+  if (!raw.startsWith("/")) return true; // 相对路径按 cwd 解析，天然在工作区内
+  if (raw === root) return true;
+  return raw.startsWith(`${root}/`);
+}
+
+/**
+ * 绝对路径归一：相对写法按 cwd 拼成绝对路径，并把 `.` / `..` 消掉。
+ *
+ * `../../logs/app.log` 这类**已经越出工作区**的相对写法必须消掉 `..` 之后才交给宿主，
+ * 否则路径里会带着一段无意义的 `../../`（宿主那边照样能解析，但界面上、
+ * 日志里都是一串看不懂的东西）。
+ *
+ * @returns 绝对路径；输入不是绝对路径又没有 cwd 时返回空串。
+ */
+export function absolutePath(path: string, cwd: string): string {
+  const raw = path.trim();
+  if (!raw) return "";
+  const base = trimRoot(cwd.trim());
+  const joined = raw.startsWith("/") ? raw : base ? `${base}/${raw}` : "";
+  if (!joined) return "";
+  const out: string[] = [];
+  for (const seg of joined.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") {
+      out.pop();
+      continue;
+    }
+    out.push(seg);
+  }
+  return `/${out.join("/")}`;
+}
+
+/** 文件名（含扩展名）；没有斜杠时原样返回。 */
+export function baseName(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}

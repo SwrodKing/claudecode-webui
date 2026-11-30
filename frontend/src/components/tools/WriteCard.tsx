@@ -1,10 +1,11 @@
 import { useMemo } from "react";
 import { Collapsible } from "../common/Collapsible";
 import { IconWrench } from "../common/Icons";
-import { writeDiff } from "../../lib/diff";
+import { fileToolDiff, writeDiff } from "../../lib/diff";
 import type { ToolItem } from "../../lib/model";
 import { toolLabel } from "../../lib/tools";
 import { useT } from "../../lib/i18n";
+import { ToolFileRow, filePathOf } from "./ToolFileRow";
 import { ToolImages } from "./ToolImages";
 import { ToolShell } from "./ToolShell";
 
@@ -40,20 +41,18 @@ export function WriteBody({ item }: { item: ToolItem }) {
   );
 }
 
+/** 写入的路径与 Edit 同一套：相对路径 + 体积 + 增删行（新建文件全是新增行）。 */
 export function WriteCard({ item }: { item: ToolItem }) {
   const t = useT();
-  const diff = useMemo(() => writeDiff(item.input), [item.input]);
-  const path =
-    item.input && typeof item.input === "object" && typeof (item.input as Record<string, unknown>).file_path === "string"
-      ? String((item.input as Record<string, unknown>).file_path)
-      : t("新建文件", "New file");
+  const diff = useMemo(() => fileToolDiff(item), [item]);
+  const path = filePathOf(item.input);
 
   return (
     <ToolShell
       item={item}
       icon={<IconWrench size={14} />}
       title={toolLabel(item.name, t)}
-      subtitle={`${path}${diff ? `  +${diff.added}` : ""}`}
+      subtitle={path ? <ToolFileRow path={path} diff={diff} /> : t("新建文件", "New file")}
     >
       <WriteBody item={item} />
     </ToolShell>

@@ -433,7 +433,10 @@ hub ── manager ── session ── process ── claude (NDJSON)
 - **右侧栏是「开始页 + 标签页」**（对齐 DSH）：没开标签时是开始页（工作区文件 / Git /
   执行轨迹 / 新建终端四张卡片，两列网格），**不要自动开「文件」标签**；点卡片才开标签。
   顶部一排标签，文件 / Git / 轨迹各是单例（已开就切过去），
-  终端**每个会话各占一个标签**（`bash`、`bash 2`…），标签自带 × 关闭。
+  终端**每个会话各占一个标签**（`bash`、`bash 2`…），**每个文件也各占一个标签**
+  （`file` 种类，标题是文件名、图标按扩展名给：从对话里点文件路径或图片灯箱的
+  「在右侧栏打开」都开它，同一个文件再点只切回去。**不要退回「文件」标签里的预览态**
+  ——那会把树临时换掉、第二个文件顶掉第一个，翻不回去），标签自带 × 关闭。
   顶部 `+` **不是菜单，是回到开始页**（`active === ""` 即开始页）：四个入口已经在那四张
   卡片上，再摆一份下拉菜单等于同一件事两个入口。开始页自己不显示 `+`（点了不会有变化）。
   **开始页只是盖在标签面板上面一层**，标签面板照旧只隐藏不卸载（理由同上一条：
@@ -988,6 +991,17 @@ hub ── manager ── session ── process ── claude (NDJSON)
   Home Indicator 压住。安全区分两处各加一次（`FilesPanel` / `GitPanel` 的根节点，覆盖树、
   预览、PDF/Office iframe、变更/历史/diff/提交详情所有分支），**不要按断点复位**：
   侧栏在 1000px 以下都是浮层，平板竖屏同样贴底；桌面停靠时 `env()` 为 0，只剩内边距。
+- **工具卡片里的文件路径折成工作区相对写法、并给出体积与增删行**（`frontend/src/components/tools/ToolFileRow.tsx`
+  + `frontend/src/lib/filePath.ts`，对齐 DSH 的 file-mutation / read row）：`Read` / `Write` /
+  `Edit` / `MultiEdit` / `NotebookEdit` 五个工具共用这一份标题行。工作区内的绝对路径折成
+  相对路径（`backend/config.go`），**工作区外原样保留绝对路径**——那时的前缀是「它不在这里」
+  的唯一提示。路径可点：工作区内 → **一个文件一个独立标签**（`files` 的 `file` 种类，
+  对齐 DSH 的 `file:` viewer，交出去的是折好的相对写法，`/api/fs/file` 的 `cleanRel`
+  拒绝绝对路径）；图片 → 就地弹窗（灯箱里的「在右侧栏打开」同样落成独立文件标签）；
+  工作区外 → `openFnosFile` 交给飞牛按扩展名挑应用。体积走 **`GET /api/fs/stat`**
+  （新增，挂 `s.authed` + `authorizedCwd` + `fsapi.Root.Stat`）：只 stat 不读内容，
+  前端按 `cwd + path` 缓存；拿不到就不显示，不写 0。细节见 `frontend/AGENTS.md`
+  的「工具卡片」那一节。
 - **对话消息区禁止横向滚动**（`MessageList` 的滚动区必须写 `overflow-x-hidden overflow-y-auto`）：
   只写 `overflow-y-auto` 时，按 CSS 规则另一轴的 `visible` 会被算成 `auto`——消息区
   其实一直是横向滚动容器。一条不含断点的长文件名 / 长路径就能把它推出去，手机上表现

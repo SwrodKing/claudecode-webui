@@ -74,8 +74,21 @@ interface Props {
   item: ToolItem;
   icon: ReactNode;
   title: string;
-  /** 标题旁的常显补充：详细模式是描述/diff 摘要，紧凑模式是这一行的一行摘要。 */
-  subtitle?: string;
+  /**
+   * 标题旁的常显补充：详细模式是描述/diff 摘要，紧凑模式是这一行的一行摘要。
+   *
+   * 允许传节点：文件类工具的路径需要自己是可点的按钮（体积、增删行数也在里面），
+   * 压成字符串就没法点了。字符串照旧按「一行省略」渲染。
+   */
+  subtitle?: ReactNode;
+  /**
+   * 标题的悬停提示。
+   *
+   * 给「标题被缩短过」的工具用：MCP 调用只显示 `web_fetch`（`mcp__ccweb-web__web_fetch`
+   * 的前缀会吃掉整行宽度），完整名字得有个地方查得到——不写的话用户分不清调的是
+   * 哪个服务的同名工具。
+   */
+  titleHint?: string;
   /** 覆盖默认状态（子代理有自己的 stopped）。 */
   status?: ToolStatus;
   /** 紧凑模式：整张卡片压成一行，点开才看正文。 */
@@ -89,40 +102,60 @@ interface Props {
  * 卡片的具体内容（命令 / diff / 结果）由各自的 Body 提供，外壳只管标题行与状态；
  * 这样紧凑行展开时不会出现「行里一个标题、卡片里又一个标题」。
  */
-export function ToolShell({ item, icon, title, subtitle, status, dense = false, children }: Props) {
+export function ToolShell({ item, icon, title, subtitle, titleHint, status, dense = false, children }: Props) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const badge = status ?? toolStatus(item, t);
+  /** 路径行这类节点补充信息：它自己就是可点区域，必须摆在折叠按钮之外。 */
+  const subtitleNode = subtitle !== undefined && typeof subtitle !== "string";
 
   if (dense) {
     return (
       <div className={`overflow-hidden rounded-lg ${item.isError ? "bg-rose-50/50 dark:bg-rose-950/20" : ""}`}>
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
-          className="flex w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-left hover:bg-panel-strong/60"
-        >
-          <IconChevronRight
-            size={12}
-            className={`shrink-0 text-faint transition-transform ${open ? "rotate-90" : ""}`}
-          />
-          <span className={`shrink-0 ${item.isError ? "text-danger" : "text-muted"}`}>{icon}</span>
-          <span
-            className={`max-w-[45%] shrink-0 truncate text-[11.5px] font-medium ${
-              item.isError ? "text-danger" : "text-ink-2"
-            }`}
+        {/* 折叠按钮与「路径链接」是**两个**可点区域：路径放在按钮**外面**（右侧兄弟），
+            否则点一下路径会先冒泡到按钮、把卡片展开了（嵌套 button 本身也是非法 HTML）。
+            **按钮不能 `flex-1`**：它一撑满，路径就被挤到最右边，读起来像「右对齐的一列
+            路径」，而链路是「读了什么 → 哪个文件」，路径必须紧跟在操作名后面（对齐 DSH 的
+            read / file-mutation row）。撑开的交给路径那一格（`flex-1` + 左对齐）。
+            字符串摘要相反：它**本来就是**说明这一步在做什么，留在按钮里，点它照旧能展开。 */}
+        <div className="flex w-full items-center gap-1.5 rounded-lg px-1.5 py-1 hover:bg-panel-strong/60">
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+            className={`flex min-w-0 items-center gap-1.5 text-left ${subtitleNode ? "shrink-0" : "flex-1"}`}
           >
-            {title}
-          </span>
-          {subtitle && (
-            <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">{subtitle}</span>
-          )}
+            <IconChevronRight
+              size={12}
+              className={`shrink-0 text-faint transition-transform ${open ? "rotate-90" : ""}`}
+            />
+            <span className={`shrink-0 ${item.isError ? "text-danger" : "text-muted"}`}>{icon}</span>
+            <span
+              title={titleHint}
+              className={`max-w-[45%] shrink-0 truncate text-[11.5px] font-medium ${
+                item.isError ? "text-danger" : "text-ink-2"
+              }`}
+            >
+              {title}
+            </span>
+            {!subtitleNode && typeof subtitle === "string" && subtitle && (
+              <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">{subtitle}</span>
+            )}
+          </button>
+          {/* 节点形式的补充信息（文件路径 + 体积 + 增删行）：占住剩余宽度、**左对齐**紧跟
+              在操作名之后；它内部的各段自己 `truncate`。 */}
+          {subtitleNode && <span className="flex min-w-0 flex-1 justify-start">{subtitle}</span>}
           {item.progressNote && item.result === undefined && (
             <span className="shrink-0 text-[10.5px] text-warn">{item.progressNote}</span>
           )}
-          <span className={`ml-auto shrink-0 text-[10.5px] ${denseTone[badge.tone]}`}>{badge.label}</span>
-        </button>
+          {/* 紧凑行**不写「完成」**：这一行是过程的游标，一屏里十几行、每行尾部都挂一个
+              同样的灰字，读起来是一列噪音，而「完成了」本来就是这个列表的常态——异常
+              （运行中 / 失败 / 已停止）才需要被看见，安静的那一档不该占位置。
+              详细模式的卡片照旧带状态胶囊：那是单张卡片的读数，不是列表里的重复。 */}
+          {badge.tone !== "ok" && (
+            <span className={`ml-auto shrink-0 text-[10.5px] ${denseTone[badge.tone]}`}>{badge.label}</span>
+          )}
+        </div>
         {open && <div className="border-t border-line/70 pt-1.5 pb-1">{children}</div>}
       </div>
     );
@@ -136,8 +169,15 @@ export function ToolShell({ item, icon, title, subtitle, status, dense = false, 
     >
       <div className="flex items-center gap-2 border-b border-line bg-panel/60 px-3 py-2 text-[12px]">
         <span className="shrink-0 text-muted">{icon}</span>
-        <span className="min-w-0 shrink-0 max-w-[50%] truncate font-medium text-ink">{title}</span>
-        {subtitle && <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">{subtitle}</span>}
+        <span className="min-w-0 shrink-0 max-w-[50%] truncate font-medium text-ink" title={titleHint}>
+          {title}
+        </span>
+        {subtitleNode ? (
+          <span className="flex min-w-0 flex-1 justify-start">{subtitle}</span>
+        ) : (
+          typeof subtitle === "string" &&
+          subtitle && <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">{subtitle}</span>
+        )}
         {item.progressNote && item.result === undefined && (
           <span className="min-w-0 shrink-0 truncate text-[10.5px] text-warn">{item.progressNote}</span>
         )}

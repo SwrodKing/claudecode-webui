@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildDiff, editSummary } from "./diff";
+import { buildDiff, editSummary, fileToolDiff } from "./diff";
 
 describe("buildDiff", () => {
   it("优先使用 structuredPatch，并统计增删行", () => {
@@ -52,5 +52,45 @@ describe("editSummary", () => {
 
   it("无 diff 时只显示路径", () => {
     expect(editSummary({ file_path: "/a.go" }, null)).toBe("/a.go");
+  });
+});
+
+describe("fileToolDiff", () => {
+  it("Edit 走结构化补丁", () => {
+    const d = fileToolDiff({
+      name: "Edit",
+      input: { file_path: "/a.go", old_string: "x", new_string: "y" },
+      structured: { structuredPatch: [{ lines: ["-x", "+y", "+z"] }] },
+    });
+    expect(d).toEqual({ lines: expect.any(Array), added: 2, removed: 1 });
+  });
+
+  it("Write 的整份内容都算新增", () => {
+    expect(fileToolDiff({ name: "Write", input: { file_path: "/a.ts", content: "a\nb\n" } })).toEqual({
+      lines: expect.any(Array),
+      added: 2,
+      removed: 0,
+    });
+  });
+
+  it("MultiEdit 把每段的 old/new 行数相加", () => {
+    const d = fileToolDiff({
+      name: "MultiEdit",
+      input: {
+        file_path: "/a.ts",
+        edits: [
+          { old_string: "a", new_string: "b\nc" },
+          { old_string: "d\ne", new_string: "f" },
+        ],
+      },
+    });
+    expect(d!.added).toBe(3);
+    expect(d!.removed).toBe(3);
+  });
+
+  it("认不出来的工具 / 入参返回 null（调用方据此不画增删行）", () => {
+    expect(fileToolDiff({ name: "Read", input: { file_path: "/a" } })).toBeNull();
+    expect(fileToolDiff({ name: "NotebookEdit", input: { notebook_path: "/a.ipynb" } })).toBeNull();
+    expect(fileToolDiff({ name: "Write", input: {} })).toBeNull();
   });
 });

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   MAX_TERMINALS,
   loadRightTabs,
+  maxFileSeq,
   maxTermSeq,
   parseRightTabs,
   restoreTabs,
@@ -182,5 +183,63 @@ describe("maxTermSeq", () => {
   it("新终端接着存档里的最大序号往下编", () => {
     expect(maxTermSeq([{ id: "term-3", kind: "terminal", label: "bash 3", pane: "a" }])).toBe(3);
     expect(maxTermSeq([{ id: "files-a", kind: "files", label: "", pane: "a" }])).toBe(0);
+  });
+});
+
+describe("文件标签（一个文件一个）", () => {
+  it("路径是这条标签的全部内容：没有路径的存档条目直接丢掉", () => {
+    const parsed = parseRightTabs({
+      cwd: "/w",
+      tabs: [
+        { id: "file-1", kind: "file", label: "a.ts", pane: "a", path: "src/a.ts" },
+        { id: "file-2", kind: "file", label: "nope", pane: "a" },
+        { id: "file-3", kind: "file", label: "b.ts", pane: "a", path: "" },
+      ],
+      activeA: "file-1",
+      activeB: "",
+      split: false,
+    });
+    expect(parsed!.tabs).toHaveLength(1);
+    expect(parsed!.tabs[0]).toMatchObject({ id: "file-1", kind: "file", path: "src/a.ts" });
+  });
+
+  it("id 必须是 file-<序号> 的形状（存档不可信，认不出就丢掉）", () => {
+    const parsed = parseRightTabs({
+      cwd: "/w",
+      tabs: [
+        { id: "hacked-99", kind: "file", label: "x", pane: "b", path: "a/x.ts" },
+        { id: "file-3", kind: "file", label: "y", pane: "a", path: "a/y.ts" },
+      ],
+      activeA: "file-3",
+      activeB: "",
+      split: false,
+    });
+    expect(parsed!.tabs).toHaveLength(1);
+    expect(parsed!.tabs[0]!.id).toBe("file-3");
+  });
+
+  it("续编序号取存档里的最大值", () => {
+    expect(
+      maxFileSeq([
+        { id: "file-2", kind: "file", label: "a", pane: "a", path: "a" },
+        { id: "file-11", kind: "file", label: "b", pane: "a", path: "b" },
+        { id: "term-99", kind: "terminal", label: "bash", pane: "a" },
+      ]),
+    ).toBe(11);
+    expect(maxFileSeq([])).toBe(0);
+  });
+
+  it("恢复时标题按路径重算（文件名与语言无关）", () => {
+    const restored = restoreTabs(
+      {
+        cwd: "/w",
+        tabs: [{ id: "file-1", kind: "file", label: "旧标题", pane: "a", path: "src/main.go" }],
+        activeA: "file-1",
+        activeB: "",
+        split: false,
+      },
+      { activeSession: null, label },
+    );
+    expect(restored!.tabs[0]!.label).toBe("main.go");
   });
 });

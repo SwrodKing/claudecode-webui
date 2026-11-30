@@ -148,6 +148,44 @@ func (s *Server) handleFsSearch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, listing)
 }
 
+// handleFsStat 只回路径是否存在、是否目录、多大。
+//
+// 为什么要专门一条：对话里的文件卡片要在标题行写「1 KB」，而 `/api/fs/file`
+// 会把内容整份读出来（最大 4MB）再判二进制——只为拿一个体积去读整份文件，
+// 在长对话里就是几十次白读。这里只 `stat`，不打开文件。
+//
+// **它不能变成「读任意路径」的旁路**：与其它 /api/fs/* 一样先过 authorizedCwd，
+// 再走 fsapi 的路径围栏（`fsapi.Root.Stat`），只回元数据，不回内容。
+func (s *Server) handleFsStat(w http.ResponseWriter, r *http.Request) {
+	root, ok := s.openFsRoot(w, r)
+	if !ok {
+		return
+	}
+	rel := r.URL.Query().Get("path")
+	if strings.TrimSpace(rel) == "" {
+		writeErr(w, "missing path", http.StatusBadRequest)
+		return
+	}
+	info, relPath, err := root.Stat(rel)
+	if err != nil {
+		code := http.StatusBadRequest
+		switch {
+		case errors.Is(err, fsapi.ErrOutside):
+			code = http.StatusForbidden
+		case errors.Is(err, os.ErrNotExist):
+			code = http.StatusNotFound
+		}
+		writeErr(w, err.Error(), code)
+		return
+	}
+	writeJSON(w, map[string]any{
+		"path":  relPath,
+		"dir":   info.IsDir(),
+		"size":  info.Size(),
+		"mtime": info.ModTime().Unix(),
+	})
+}
+
 // countingWriter 记录已经写出去的字节数：打包失败时用它判断还能不能改状态码。
 type countingWriter struct {
 	w io.Writer

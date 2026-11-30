@@ -16,7 +16,7 @@
 //   - **localStorage 里的东西不可信**：id / kind / pane 一律按 kind + pane 重建，
 //     不照抄存档里的串；份数、终端数量、比例都夹在合法区间里。
 
-export type RightTabKind = "files" | "git" | "terminal" | "subagent" | "trace";
+export type RightTabKind = "files" | "git" | "terminal" | "subagent" | "trace" | "file";
 /** 分栏后的两栏；不分栏时所有标签都算在 `a` 栏。 */
 export type RightPane = "a" | "b";
 
@@ -29,6 +29,14 @@ export interface RightTab {
   /** 子代理标签：打开时的会话 id 与 agent id（切换对话后仍指向原来那个子代理）。 */
   sessionId?: string;
   agentId?: string;
+  /**
+   * 文件标签：工作区内相对路径（`preview` 面板读它）。
+   *
+   * **一个文件一个标签**（对齐 DSH 的 `file:` viewer）：同一个文件再次打开时切回
+   * 已经开着的那个，不同文件各占一个——否则从对话里连点两个文件的「在右侧栏打开」，
+   * 看到的是同一个面板被反复替换，翻不回去刚才那个。
+   */
+  path?: string;
 }
 
 export interface RightTabsState {
@@ -44,8 +52,9 @@ const STORAGE_KEY = "ccweb-right-tabs";
 export const MAX_TERMINALS = 8;
 /** 存档本身的份数上限（只防一份被写坏的存档把界面撑爆）。 */
 const MAX_TABS = 32;
-const KINDS: readonly RightTabKind[] = ["files", "git", "terminal", "subagent", "trace"];
+const KINDS: readonly RightTabKind[] = ["files", "git", "terminal", "subagent", "trace", "file"];
 const TERM_ID = /^term-(\d{1,4})$/;
+const FILE_ID = /^file-(\d{1,4})$/;
 
 const isPane = (value: unknown): value is RightPane => value === "a" || value === "b";
 const isKind = (value: unknown): value is RightTabKind =>
@@ -64,6 +73,20 @@ function parseTab(raw: unknown): RightTab | null {
     const id = `term-${hit[1]}`;
     // 名字是 `bash` / `bash 2`…：空串会被渲染成一个只有图标的空标签。
     return { id, kind: "terminal", label: text(v.label, 40) || "bash", pane: v.pane };
+  }
+  if (v.kind === "file") {
+    const hit = FILE_ID.exec(text(v.id));
+    const path = text(v.path, 4096);
+    // 路径是这条标签的全部内容：没有它就是一个点了什么都看不到的空标签。
+    if (!hit || !path) return null;
+    return {
+      id: `file-${hit[1]}`,
+      kind: "file",
+      // 标题由当前语言重算（文件名本身与语言无关，但存档里那份可能是别的写法）。
+      label: text(v.label, 200) || path.split("/").pop() || path,
+      pane: v.pane,
+      path,
+    };
   }
   if (v.kind === "subagent") {
     const sessionId = text(v.sessionId, 128);
@@ -153,6 +176,12 @@ export function restoreTabs(saved: RightTabsState | null, ctx: RestoreContext): 
   const tabs: RightTab[] = [];
   for (const tab of saved.tabs) {
     if (tab.kind === "subagent" && ctx.activeSession !== null && tab.sessionId !== ctx.activeSession) continue;
+    if (tab.kind === "file") {
+      // 标题就是文件名（与语言无关），路径本身才是这条标签的内容。
+      if (!tab.path) continue;
+      tabs.push({ ...tab, label: tab.path.split("/").pop() || tab.path });
+      continue;
+    }
     tabs.push(tab.kind === "files" || tab.kind === "git" || tab.kind === "trace" ? { ...tab, label: ctx.label(tab.kind) } : tab);
   }
   // 一条都不剩就当作「没有可恢复的」：开始页照旧，也不必把分栏状态接回来。
@@ -174,6 +203,16 @@ export function maxTermSeq(tabs: readonly RightTab[]): number {
   let max = 0;
   for (const tab of tabs) {
     const hit = TERM_ID.exec(tab.id);
+    if (hit) max = Math.max(max, Number(hit[1]));
+  }
+  return max;
+}
+
+/** 存档里文件标签的最大序号：新文件标签接着往后编号（与终端同一条规矩）。 */
+export function maxFileSeq(tabs: readonly RightTab[]): number {
+  let max = 0;
+  for (const tab of tabs) {
+    const hit = FILE_ID.exec(tab.id);
     if (hit) max = Math.max(max, Number(hit[1]));
   }
   return max;

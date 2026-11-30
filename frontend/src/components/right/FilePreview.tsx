@@ -1,0 +1,220 @@
+import { useState } from "react";
+import { useT } from "../../lib/i18n";
+import { rawFileUrl } from "../../lib/runtime";
+import { formatBytes, previewKind } from "../../lib/workspace";
+import type { FsFile } from "../../transport/types";
+import { Markdown } from "../common/Markdown";
+import { ZoomBar, ZoomableImage } from "../common/Zoomable";
+import { IconChevronLeft, IconCode, IconCopy, IconExternal, IconType } from "../common/Icons";
+import { FileIcon } from "../common/FileIcon";
+import { OfficePane } from "./preview/OfficePane";
+
+/** 预览最多渲染的行数（细节见 `MAX_PREVIEW_LINES` 处那条注释）。 */
+const MAX_PREVIEW_LINES = 3000;
+
+/** 文件名（含扩展名）；没有斜杠时原样返回。 */
+function baseName(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
+
+/** 所在目录（相对路径）；根目录的文件返回空串。 */
+function dirName(path: string): string {
+  const idx = path.lastIndexOf("/");
+  return idx > 0 ? path.slice(0, idx) : "";
+}
+
+/** 预览面板的属性（`FilesPanel` 与文件标签共用）。 */
+interface PreviewProps {
+  cwd: string;
+  path: string;
+  file: FsFile | null;
+  loading: boolean;
+  error: string;
+  copied: boolean;
+  /** 返回文件树；文件标签（独立标签）没有这一步，不传就不显示那颗返回键。 */
+  onBack?: (() => void) | undefined;
+  onCopy: () => void;
+}
+
+/**
+ * 单个工作区文件的预览正文（图片 / PDF / Office / Markdown / 源码 / 二进制占位）。
+ *
+ * 两种落点共用这一份：文件树里的预览（`FilesPanel`，带返回树的那颗键），以及
+ * **每个文件一个独立标签**（`RightSidebar` 的 `file` 标签，没有树可返回）。
+ * 分两份写的话，要么一边少了 Office 预览，要么改一处漏一处。
+ */
+export function FilePreview({ cwd, path, file, loading, error, copied, onBack, onCopy }: PreviewProps) {
+  const t = useT();
+  // 缩放只对图片有意义；调用方用 key={path} 保证换文件时复位。
+  const [zoom, setZoom] = useState(1);
+  const name = baseName(path);
+  const dir = dirName(path);
+  const kind = previewKind(name);
+  const rawUrl = rawFileUrl(cwd, path);
+  // 原始字节预览只放行图片/PDF（后端白名单），其它类型点开会拿到 415，不如不摆这个入口。
+  const rawAllowed = kind === "image" || kind === "pdf";
+  // md / html 既能看源码又能渲染：默认都先给源码——打开一个文件时先看它到底写了
+  // 什么，比直接吃一份渲染结果更安全（渲染是显式的第二下）。其余类型只有一种看法，
+  // 不摆切换按钮。
+  const togglable = kind === "markdown" || kind === "html";
+  const [view, setView] = useState<"render" | "source">("source");
+  const showSource = !togglable || view === "source";
+  // Office 文件走字节 + 前端解析器（/api/fs/blob），既不进文本预览也不能当二进制占位：
+  // 它的 `binary` 一定为 true，先判类型再判 binary。
+  const isOffice = kind === "docx" || kind === "xlsx" || kind === "pptx";
+  const textLike = !isOffice && kind !== "image" && kind !== "pdf";
+  // 源码行按面板宽度折行（下面用 whitespace-pre-wrap + overflow-wrap:anywhere）：
+  // 右侧栏宽度是拖出来的，窄栏里的横向滚动条基本没法用。只写 break-words 不够，
+  // 它在无空格的长串（base64 / 长路径 / 长 URL）上不给断点。
+  const lines = file && !file.binary && textLike ? file.content.split("\n") : [];
+  const shown = lines.slice(0, MAX_PREVIEW_LINES);
+  // 图片自己接管取景（滚轮缩放 + 拖动平移，见 ZoomableImage 的 pannable）：
+  // 外层不能再是滚动容器，否则放大后两个轴各挂一条滚动条，而拖不动——图片那层是
+  // overflow-hidden，滚动条既没用又会被误认成「这里能滚」。缩放条与滚动容器共用这一个
+  // 判断（两处各写一遍条件，改一处漏一处时图片会既没有缩放条也拖不动）。
+  const imageView = kind === "image" && file !== null && !loading && !error;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="flex h-[42px] shrink-0 items-center gap-1 border-b border-line px-2">
+        {onBack && (
+          <button
+            type="button"
+            onClick={onBack}
+            className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+            aria-label={t("返回文件树", "Back to files")}
+            title={t("返回", "Back")}
+          >
+            <IconChevronLeft size={15} />
+          </button>
+        )}
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[12px] font-medium text-ink" title={path}>
+            {name}
+          </p>
+          <p className="truncate text-[10px] text-faint" title={path}>
+            {dir ? `${dir}/` : ""}
+            {file ? ` · ${formatBytes(file.size)}` : ""}
+          </p>
+        </div>
+        {togglable && (
+          <button
+            type="button"
+            onClick={() => setView((v) => (v === "render" ? "source" : "render"))}
+            className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+            aria-label={view === "source" ? t("查看渲染效果", "Show rendered view") : t("查看源码", "Show source")}
+            title={view === "source" ? t("查看渲染效果", "Show rendered view") : t("查看源码", "Show source")}
+            aria-pressed={view === "render"}
+          >
+            {view === "source" ? <IconType size={14} /> : <IconCode size={14} />}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={onCopy}
+          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+          aria-label={t("复制相对路径", "Copy relative path")}
+          title={copied ? t("已复制", "Copied") : t("复制路径", "Copy path")}
+        >
+          <IconCopy size={14} className={copied ? "text-ok" : undefined} />
+        </button>
+        {rawAllowed && (
+          <a
+            href={rawUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+            aria-label={t("新窗口打开", "Open in new tab")}
+            title={t("新窗口打开", "Open in new tab")}
+          >
+            <IconExternal size={14} />
+          </a>
+        )}
+      </div>
+
+      <div className={imageView ? "min-h-0 flex-1 overflow-hidden" : "dsh-scroll min-h-0 flex-1 overflow-auto"}>
+        {loading && <p className="px-3 py-3 text-[11.5px] text-faint">{t("读取文件…", "Loading file…")}</p>}
+        {error && (
+          <div className="m-3 rounded-lg border border-danger/25 bg-danger/[0.06] px-2.5 py-2 text-[11.5px] leading-relaxed text-danger">
+            {error}
+          </div>
+        )}
+        {file && !loading && !error && (
+          <>
+            {isOffice ? (
+              <OfficePane cwd={cwd} path={path} kind={kind} name={name} />
+            ) : file.binary && kind !== "image" && kind !== "pdf" ? (
+              <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
+                <FileIcon name={name} size={26} />
+                <p className="text-[12px] font-medium text-ink">{t("二进制文件", "Binary file")}</p>
+                <p className="text-[11px] text-muted">
+                  {t(`大小 ${formatBytes(file.size)}，不支持文本预览。`, `${formatBytes(file.size)}, no text preview.`)}
+                </p>
+              </div>
+            ) : kind === "image" ? (
+              /* 内缩挂在**测量元素外面**这一层：`ZoomableImage` 用 clientWidth/clientHeight
+                 量窗口（含 padding），把 `p-2` 加在它身上会让 fitSize 认为可用宽度多出
+                 16px——图按那个宽度算出来，右侧就被 overflow-hidden 裁掉一截，平移上限
+                 也跟着偏。以前这条内缩在非 pannable 分支的 `min-w-full p-2` 上，那正是
+                 「图片总是顶着一条横向滚动条」的来源。 */
+              <div className="h-full p-2">
+                <ZoomableImage
+                  src={rawUrl}
+                  alt={name}
+                  zoom={zoom}
+                  pannable
+                  onZoomChange={setZoom}
+                  imgClassName="rounded-lg border border-line"
+                />
+              </div>
+            ) : kind === "pdf" ? (
+              <iframe src={rawUrl} title={name} className="h-full min-h-[420px] w-full border-0 bg-panel" />
+            ) : kind === "markdown" && !showSource ? (
+              <div className="px-3 py-3">
+                <Markdown text={file.content} />
+              </div>
+            ) : kind === "html" && !showSource ? (
+              /* 工作区里的 HTML 只在这层沙箱里跑：`sandbox=""` 同时禁掉脚本和
+                 allow-same-origin，页面拿到的是一份不透明源，读不到本页的
+                 localStorage（token 就在那里），也发不出同源请求。内容用已经取回的
+                 文本走 srcDoc，不走 /api/fs/raw——那条路的白名单只有图片/PDF，而且
+                 不该为「预览」把 text/html 变成一个同源 URL。 */
+              <iframe
+                sandbox=""
+                srcDoc={file.content}
+                title={name}
+                className="h-full min-h-[420px] w-full border-0 bg-white"
+              />
+            ) : (
+              <div className="py-1 font-mono text-[11.5px] leading-[1.55]">
+                {shown.map((line, i) => (
+                  <div key={i} className="flex hover:bg-black/[0.025]">
+                    <span className="w-10 shrink-0 select-none pr-2 text-right text-faint">{i + 1}</span>
+                    <span className="min-w-0 flex-1 whitespace-pre-wrap pr-3 text-ink-2 [overflow-wrap:anywhere]">{line || " "}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {/* `file.truncated` 说的是**文本读出来的 content 被截到 1MB**。图片 / PDF 走
+                /api/fs/raw、Office 走 /api/fs/blob，三者都不读 content；二进制占位更是
+                一行正文都没有。这些分支提示「仅预览前 1MB」是假的，图片那条尤其明显——
+                外层已经是 overflow-hidden，挂在图下面的提示还会被裁掉，用户只看到半句
+                不存在的警告。只有真的渲染了文本的才说这句。 */}
+            {file.truncated && !file.binary && textLike && (
+              <p className="mx-3 mb-3 mt-2 rounded-md bg-warn/10 px-2 py-1 text-[10.5px] text-warn">
+                {t("文件超过 1MB，仅预览前 1MB。", "File exceeds 1MB; preview truncated.")}
+              </p>
+            )}
+            {showSource && lines.length > MAX_PREVIEW_LINES && (
+              <p className="mx-3 mb-3 mt-1 rounded-md bg-warn/10 px-2 py-1 text-[10.5px] text-warn">
+                {t(`仅渲染前 ${MAX_PREVIEW_LINES} 行（共 ${lines.length} 行）。`, `Showing first ${MAX_PREVIEW_LINES} of ${lines.length} lines.`)}
+              </p>
+            )}
+          </>
+        )}
+      </div>
+      {imageView && <ZoomBar zoom={zoom} onChange={setZoom} />}
+    </div>
+  );
+}

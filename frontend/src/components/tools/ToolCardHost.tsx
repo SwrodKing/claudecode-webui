@@ -1,16 +1,22 @@
 import type { ToolItem } from "../../lib/model";
-import { IconChat, IconFileText, IconSpark, IconTerminal, IconWrench } from "../common/Icons";
+import { IconChat, IconFile, IconFileText, IconSpark, IconTerminal, IconWrench } from "../common/Icons";
 import { useT } from "../../lib/i18n";
 import { toolLabel, toolSummary } from "../../lib/tools";
+import { fileToolDiff } from "../../lib/diff";
 import { AgentBody, AgentCard, agentLabel } from "./AgentCard";
 import { AskQuestionBody, AskQuestionCard, askStatus } from "./AskQuestionCard";
 import { BashBody, BashCard } from "./BashCard";
 import { EditBody, EditCard } from "./EditCard";
 import { GenericBody, GenericCard } from "./GenericCard";
 import { PlanBody, PlanCard, planStatus } from "./PlanCard";
+import { ReadBody, ReadCard, MultiEditBody, MultiEditCard } from "./ReadCard";
 import { WriteBody, WriteCard } from "./WriteCard";
+import { ToolFileRow, filePathOf } from "./ToolFileRow";
 import { ToolShell } from "./ToolShell";
 import type { ToolRegistration } from "./types";
+
+/** 紧凑行里把摘要换成可点的路径行的工具（其余工具仍是纯文本摘要）。 */
+const FILE_ROW_TOOLS = new Set(["Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Delete"]);
 
 /**
  * 工具渲染注册表。
@@ -25,10 +31,17 @@ const registry: Record<string, ToolRegistration> = {
   Agent: { icon: IconSpark, title: agentLabel, Card: AgentCard, Body: AgentBody },
   Task: { icon: IconSpark, title: agentLabel, Card: AgentCard, Body: AgentBody },
   Bash: { icon: IconTerminal, title: (item, t) => toolLabel(item.name, t), Card: BashCard, Body: BashBody },
+  // Read 单独一张卡片：兜底卡片那一行只有「读取文件」，读的是哪个文件要展开参数里的
+  // JSON 才看得到。专属卡片把路径 + 体积摆在行上（点开进右侧栏）。
+  Read: { icon: IconFile, title: (item, t) => toolLabel(item.name, t), Card: ReadCard, Body: ReadBody },
   Edit: { icon: IconWrench, title: (item, t) => toolLabel(item.name, t), Card: EditCard, Body: EditBody },
   // Write 的输入是 file_path/content，没有 old_string/new_string：走 EditCard 会
   // diff 构造失败、只显示一行 "File created successfully"，写入内容看不到。
   Write: { icon: IconWrench, title: (item, t) => toolLabel(item.name, t), Card: WriteCard, Body: WriteBody },
+  // 批量编辑：入参是 edits 数组，走 Edit 的 diff 构造会拿不到行级补丁。
+  MultiEdit: { icon: IconWrench, title: (item, t) => toolLabel(item.name, t), Card: MultiEditCard, Body: MultiEditBody },
+  // 笔记本：“编辑文件”这一行与 Edit 同一套（路径 + 增删行），正文复用多段 diff。
+  NotebookEdit: { icon: IconWrench, title: (item, t) => toolLabel(item.name, t), Card: MultiEditCard, Body: MultiEditBody },
   // 计划模式的最后一步：入参是一整份 Markdown 计划，按兜底卡片渲染等于让人读 JSON。
   ExitPlanMode: { icon: IconFileText, title: (_item, t) => t("计划", "Plan"), status: planStatus, Card: PlanCard, Body: PlanBody },
   // 模型中途的提问：实时作答在审批位置的 AskUserQuestionPanel，这张卡片只做回放
@@ -51,15 +64,28 @@ export function ToolCardHost({ item, dense = false }: { item: ToolItem; dense?: 
   // 未注册的工具同样走 `toolLabel`：`Read` / `Grep` 这些有中文名的工具不该
   // 因为「没自己的卡片」就在紧凑行里露出英文原名。
   const title = reg ? reg.title(item, t) : toolLabel(item.name, t);
-  const summary = toolSummary(item);
+  // 文件类工具的摘要就是路径：放进可点的 `ToolFileRow`（带体积与增删行），
+  // 否则紧凑模式下这一行只显示一串点了没反应的绝对路径。
+  const filePath = FILE_ROW_TOOLS.has(item.name) ? filePathOf(item.input) : "";
+  // MCP 调用只报工具名、不报参数：`mcp__ccweb-web__web_fetch` 后面再挂一串
+  // `· {"query":"…"}` 既读不出什么，还把这一行剩下的宽度全占了。工具名本身
+  // 已经说明这一步在调用谁（`toolLabel` 去掉 `mcp__<服务>__` 前缀）。
+  const summary = item.name.startsWith("mcp__") ? "" : toolSummary(item);
   return (
     <ToolShell
       item={item}
       dense
       icon={reg ? <reg.icon size={13} /> : <IconWrench size={13} />}
       title={title}
-      subtitle={summary === title ? "" : summary}
+      subtitle={
+        filePath !== ""
+          ? <ToolFileRow path={filePath} diff={fileToolDiff(item)} />
+          : summary === title
+            ? ""
+            : summary
+      }
       status={reg?.status?.(item, t)}
+      titleHint={item.name.startsWith("mcp__") ? item.name : undefined}
     >
       {reg ? <reg.Body item={item} /> : <GenericBody item={item} />}
     </ToolShell>
