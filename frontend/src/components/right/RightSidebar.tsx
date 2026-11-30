@@ -269,6 +269,11 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     setActiveA(state.activeA);
     setActiveB(state.activeB);
     setSplit(state.split);
+    // **分栏要用它自己的宽度接回来**：面板停靠宽度存在另一个键（`ccweb-right-width`，
+    // 默认 380），而 380 < `SPLIT_MIN_WIDTH`（560）——只把 `split` 置真不做别的，
+    // 下面那条「放不下两栏就合回一栏」的 effect 会立刻把它并掉，存档等于没存
+    // （表现就是「分栏之后刷新，分栏没了」）。与 `splitOff` 同一条处理：撑到能放下。
+    if (state.split) applyWidth(Math.max(readWidth(), SPLIT_MIN_WIDTH));
     setFocused(state.activeB && !state.activeA ? "b" : "a");
     // 新终端接着往后编号，不撞上刚恢复的那几个。
     termSeq.current = maxTermSeq(state.tabs);

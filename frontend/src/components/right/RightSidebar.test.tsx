@@ -693,3 +693,93 @@ describe("关掉文件标签之后再点仍能打开", () => {
     }
   });
 });
+
+// 分栏（对齐 DSH 的 Split / Fullscreen）：两栏各自一排标签，元素不搬家。
+// 这一组只盯**文件标签**——它是这一版新加的，而「同一个文件只该有一个标签」这条
+// 规则在多栏下最容易破：id 不带栏后缀，靠 `openFileTab` 的「已经开着就切过去」去重。
+describe("RightSidebar 分栏与文件标签", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useSidebarStore.setState({ openRequest: null, cwd: "/w" });
+    useAppStore.setState({ subagentView: null, activeId: "sess-1" });
+    // 分栏要面板宽度 ≥ 560，而宽度是 clamp(视口) 出来的：把视口撑够。
+    Object.defineProperty(window, "innerWidth", { value: 1600, configurable: true });
+  });
+
+  it("两栏各开一个文件，并栏后两个标签都还在（只改归属）", () => {
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    act(() => {
+      useSidebarStore.setState({ openRequest: { path: "a.ts", seq: 1 } });
+    });
+    fireEvent.click(screen.getByLabelText("分栏"));
+    act(() => {
+      useSidebarStore.setState({ openRequest: { path: "b.ts", seq: 2 } });
+    });
+    expect(screen.queryAllByText(/FILE-TAB/).map((n) => n.textContent)).toEqual([
+      "FILE-TAB a.ts",
+      "FILE-TAB b.ts",
+    ]);
+
+    fireEvent.click(screen.getByLabelText("关闭这一栏"));
+    // 两个文件都留着：并栏只是把 B 栏的标签改到 A 栏，不是丢掉一半。
+    expect(screen.queryAllByText(/FILE-TAB/).map((n) => n.textContent)).toEqual([
+      "FILE-TAB a.ts",
+      "FILE-TAB b.ts",
+    ]);
+  });
+
+  // 同一个文件重复打开只切过去——这条在分栏下更要紧：两栏各开一次的话，并栏之后
+  // 会出现两个标题一模一样的标签，用户分不清点哪个，而它们其实是同一个路径。
+  it("同一个文件在另一栏再点一次，只切过去、不重复开标签", () => {
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    act(() => {
+      useSidebarStore.setState({ openRequest: { path: "a.ts", seq: 1 } });
+    });
+    fireEvent.click(screen.getByLabelText("分栏"));
+    act(() => {
+      useSidebarStore.setState({ openRequest: { path: "a.ts", seq: 2 } });
+    });
+    expect(screen.getAllByRole("button", { name: "a.ts" })).toHaveLength(1);
+    expect(screen.getAllByText("FILE-TAB a.ts")).toHaveLength(1);
+  });
+
+  // 分栏状态也进存档：刷新之后两栏与各自的选中项要回来（终端仍然只是新 shell）。
+  it("分栏状态随存档恢复", () => {
+    localStorage.setItem(
+      "ccweb-right-tabs",
+      JSON.stringify({
+        cwd: "/w",
+        tabs: [
+          { id: "files-a", kind: "files", label: "文件", pane: "a" },
+          { id: "git-b", kind: "git", label: "Git", pane: "b" },
+        ],
+        activeA: "files-a",
+        activeB: "git-b",
+        split: true,
+      }),
+    );
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    expect(screen.getByText("FILES")).toBeInTheDocument();
+    expect(screen.getByText("GIT")).toBeInTheDocument();
+    // 恢复出来仍是分栏：两栏都有标签，分栏按钮因此变成「关闭这一栏」。
+    expect(screen.getByLabelText("关闭这一栏")).toBeInTheDocument();
+  });
+
+  // 只有一栏有标签时不接分栏：接回来是一个空着的右栏，用户还得手动并回去。
+  it("存档里只有一栏的标签时不接分栏", () => {
+    localStorage.setItem(
+      "ccweb-right-tabs",
+      JSON.stringify({
+        cwd: "/w",
+        tabs: [{ id: "files-a", kind: "files", label: "文件", pane: "a" }],
+        activeA: "files-a",
+        activeB: "",
+        split: true,
+      }),
+    );
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    expect(screen.getByText("FILES")).toBeInTheDocument();
+    expect(screen.queryByLabelText("关闭这一栏")).toBeNull();
+    expect(screen.getByLabelText("分栏")).toBeInTheDocument();
+  });
+});
