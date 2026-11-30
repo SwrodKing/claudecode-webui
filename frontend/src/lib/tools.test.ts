@@ -16,8 +16,15 @@ function tool(over: Partial<ToolItem> = {}): ToolItem {
 }
 
 describe("toolSummary", () => {
-  it("Bash 取命令首行（多行脚本只显示第一行）", () => {
+  it("Bash 优先用模型写的 description，没有才退回命令首行", () => {
+    // 命令常是 `cd … && grep …` 这种看不出目的的长链；description 才是这一步的意图。
+    expect(toolSummary(tool({ input: { command: "ls -la /tmp\necho done", description: "看看临时目录" } }))).toBe(
+      "看看临时目录",
+    );
+    // 没有 description（老版本 / 部分中转）时退回命令首行：多行脚本只显示第一行。
     expect(toolSummary(tool({ input: { command: "ls -la /tmp\necho done" } }))).toBe("ls -la /tmp");
+    // 空串按「没给」处理，不能渲染成一行空白。
+    expect(toolSummary(tool({ input: { command: "make test", description: "   " } }))).toBe("make test");
   });
 
   it("文件类工具显示路径", () => {

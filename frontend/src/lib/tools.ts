@@ -79,7 +79,11 @@ function rawToolSummary(item: ToolItem): string {
   switch (item.name) {
     case "Bash":
     case "BashOutput":
-      return firstLine(text(input.command));
+      // `description` 是模型自己写的「这条命令在做什么」，比命令首行可读得多：
+      // 命令常是 `cd … && grep -rn …` 这种一开始看不出目的的长链，而摘要就是
+      // 这一步的意图。没带 description 时才退回命令首行（本机 966 条 Bash 调用里
+      // 918 条带它，老版本/部分中转会缺）。命令本体在展开的正文里照旧完整可见。
+      return text(input.description) || firstLine(text(input.command));
     case "Read":
     case "Write":
     case "Edit":

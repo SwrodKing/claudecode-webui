@@ -139,6 +139,26 @@ describe("ToolCardHost 紧凑模式", () => {
     expect(screen.getByText("输出")).toBeInTheDocument();
   });
 
+  it("紧凑行的 Bash 摘要用模型写的 description，命令在展开后", () => {
+    render(
+      <ToolCardHost
+        dense
+        item={tool({ input: { command: "cd /w && grep -rn todo src", description: "查找待办标记" } })}
+      />,
+    );
+    const row = screen.getByRole("button", { expanded: false });
+    expect(row.textContent).toContain("查找待办标记");
+    // 命令首行不再挤在这一行里（那是展开后的事）。
+    expect(row.textContent).not.toContain("grep -rn");
+    fireEvent.click(row);
+    expect(screen.getByText(/grep -rn todo src/)).toBeInTheDocument();
+  });
+
+  it("没有 description 的 Bash 仍退回命令首行", () => {
+    render(<ToolCardHost dense item={tool()} />);
+    expect(screen.getByRole("button", { expanded: false }).textContent).toContain("echo hi");
+  });
+
   it("失败在行内标红，不用展开就能看见", () => {
     render(<ToolCardHost dense item={tool({ result: "boom", isError: true })} />);
     expect(screen.getByText("失败")).toBeInTheDocument();
