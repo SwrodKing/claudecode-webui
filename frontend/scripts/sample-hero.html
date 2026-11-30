@@ -1,0 +1,87 @@
+<!doctype html>
+<!--
+  立绘 → 人像点阵的采样页（配合 scripts/README.md 使用，不参与构建）。
+
+  它只在「重新生成 src/lib/heroDots.data.ts」时用一次：把立绘放在同源目录里，
+  打开这个页面，结果写在底部的 <pre id="o"> 里。
+
+  **必须同源**：canvas 读跨域图片时 getImageData 会被浏览器判为污染源直接抛错，
+  所以 README 让你起一个本地 http.server，而不是 file:// 打开。
+
+  **不能二值化**：立绘是白底、衣料是米白，两者亮度只差十几个点。这里用
+  「离白多远」当权重 `(252 - luminance) / 90`，再按 3×3 覆盖率采样——只看格点
+  中心在不在形状里，斜边会变成台阶。
+-->
+<html lang="zh">
+  <head>
+    <meta charset="utf-8" />
+    <title>立绘 → 人像点阵</title>
+    <style>
+      body { font: 13px/1.6 ui-monospace, monospace; margin: 20px; }
+      #o { white-space: pre-wrap; word-break: break-all; }
+    </style>
+  </head>
+  <body>
+    <p>正在采样…（图片路径默认 <code>hero.webp</code>，可用 <code>?src=</code> 换）</p>
+    <pre id="o"></pre>
+    <script>
+      // 与生成物里的常量一致；改这里就要同步改 heroDots.data.ts 的三个导出。
+      const STEP = 1.9;
+      const TARGET_WIDTH = 400;
+
+      const src = new URLSearchParams(location.search).get("src") || "hero.webp";
+      const out = document.getElementById("o");
+
+      /** 离白多远 → 覆盖强度；白底与米白衣料靠这一档区分。 */
+      const coverage = (r, g, b) => {
+        const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        return Math.min(1, Math.max(0, (252 - luminance) / 90));
+      };
+
+      const img = new Image();
+      img.onload = () => {
+        const scale = TARGET_WIDTH / img.naturalWidth;
+        const w = TARGET_WIDTH;
+        const h = Math.round(img.naturalHeight * scale);
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, w, h);
+        const { data } = ctx.getImageData(0, 0, w, h);
+
+        const at = (x, y) => {
+          if (x < 0 || y < 0 || x >= w || y >= h) return 0;
+          const i = (y * w + x) * 4;
+          return coverage(data[i], data[i + 1], data[i + 2]);
+        };
+
+        const cols = Math.floor(w / STEP);
+        const rows = Math.floor(h / STEP);
+        // 覆盖率按格心周围 3×3 个采样点取平均：边缘那一圈因此得到中间档，
+        // 点可以按覆盖率收缩半径与不透明度，人形没有硬边。
+        const pts = [];
+        for (let gy = 0; gy < rows; gy++) {
+          for (let gx = 0; gx < cols; gx++) {
+            const cx = Math.floor(gx * STEP + STEP / 2);
+            const cy = Math.floor(gy * STEP + STEP / 2);
+            let sum = 0;
+            for (let dy = -1; dy <= 1; dy++) {
+              for (let dx = -1; dx <= 1; dx++) sum += at(cx + dx, cy + dy);
+            }
+            const cov = sum / 9;
+            if (cov > 0.02) pts.push([gx, gy, Math.round(cov * 100)]);
+          }
+        }
+
+        out.textContent = JSON.stringify({ STEP, cols, rows, pts });
+        document.querySelector("p").textContent =
+          `采样完成：${cols} × ${rows} 格，${pts.length} 个非空。下一步见 scripts/README.md 第 4 节。`;
+      };
+      img.onerror = () => {
+        out.textContent = `读不到图片：${src}（同源、且路径要对）`;
+      };
+      img.src = src;
+    </script>
+  </body>
+</html>
