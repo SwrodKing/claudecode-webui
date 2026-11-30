@@ -1,10 +1,12 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  applyFnosSafeArea,
   authorizeFnosDir,
   canPickFnos,
   canRevealInFnos,
   classifyAuthorizeResult,
   classifyPickResult,
+  collapseTopInset,
   folderOf,
   isFnosApp,
   openFnosFile,
@@ -110,6 +112,43 @@ describe("isFnosApp", () => {
     expect(isFnosApp("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/120")).toBe(false);
     expect(isFnosApp("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0) Safari/604.1")).toBe(false);
     expect(isFnosApp("")).toBe(false);
+  });
+});
+
+describe("collapseTopInset", () => {
+  // 只有「飞牛 App 的顶层 WebView + Android」这一档要多让一次：Android 15 起
+  // 强制 edge-to-edge，WebView 把状态栏高度报成 safe-area-inset-top，而宿主
+  // 原生标题栏已经占住那一块（截图里页头上方多出 115px 空白）。
+  it("Android 飞牛 App 顶层页要把顶部安全区归零", () => {
+    expect(collapseTopInset("Mozilla/5.0 (Linux; Android 15; PJZ110) FNAppType/android FNAppVer/1.40.1")).toBe(true);
+    expect(collapseTopInset("Mozilla/5.0 (Linux; Android 14) FNOS/1.38.0")).toBe(true);
+  });
+
+  it("iOS 不归零（WKWebView 在那个位置报 0，没有重复的空白）", () => {
+    expect(collapseTopInset("Mozilla/5.0 (iPhone) FNAppType/ios FNAppVer/1.38.0")).toBe(false);
+  });
+
+  it("独立浏览器与桌面微应用 iframe 都不归零", () => {
+    expect(collapseTopInset("Mozilla/5.0 (Linux; Android 15; PJZ110) Chrome/131 Mobile Safari/537.36")).toBe(false);
+    expect(collapseTopInset("")).toBe(false);
+  });
+});
+
+describe("applyFnosSafeArea", () => {
+  // 写在 <html> 上由 styles.css 的 `.safe-top` 消费：`env()` 是运行期取值，
+  // 靠 padding-top: 0 覆盖不掉，所以判定只留这一处。
+  afterEach(() => {
+    delete document.documentElement.dataset.fnosTopInset;
+  });
+
+  it("命中那一档时写下 data-fnos-top-inset=none", () => {
+    applyFnosSafeArea(document, "Mozilla/5.0 (Linux; Android 15) FNAppType/android FNAppVer/1.40.1");
+    expect(document.documentElement.dataset.fnosTopInset).toBe("none");
+  });
+
+  it("其余通道什么都不写（交给 env() 自己回答）", () => {
+    applyFnosSafeArea(document, "Mozilla/5.0 (iPhone) FNAppType/ios FNAppVer/1.38.0");
+    expect(document.documentElement.dataset.fnosTopInset).toBeUndefined();
   });
 });
 

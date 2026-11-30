@@ -203,14 +203,31 @@ pre {
   background: rgb(255 255 255 / 38%);
 }
 
-/* 移动端安全区：对话框下方必须给 Home Indicator 留出空间。 */
+/* 移动端安全区：对话框下方必须给 Home Indicator 留出空间。
+ *
+ * 顶部那一份要先看 `--ccweb-safe-top`：飞牛 App 的 Android WebView（Android 15 起
+ * 系统强制 edge-to-edge）会把**状态栏高度**报成 `env(safe-area-inset-top)`，而宿主
+ * 原生标题栏已经占住了那一块，再让一次就是页头上方凭空多出一条空白（实测 115px，
+ * 见 `lib/fnos.collapseTopInset`）。判定只有那一处，这里只负责读结果：那一档把它
+ * 写成 0px，其余通道仍由 `env()` 自己回答。
+ *
+ * 定义放在 `@layer` 外面：自定义属性不参与层叠优先级，放进去只是让读者以为它会被
+ * utilities 覆盖。 */
+:root {
+  --ccweb-safe-top: env(safe-area-inset-top, 0px);
+}
+
+:root[data-fnos-top-inset="none"] {
+  --ccweb-safe-top: 0px;
+}
+
 @layer components {
   .safe-bottom {
     padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
   }
 
   .safe-top {
-    padding-top: env(safe-area-inset-top, 0px);
+    padding-top: var(--ccweb-safe-top);
   }
 }
 

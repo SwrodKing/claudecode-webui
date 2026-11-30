@@ -50,6 +50,37 @@ function hasFlutterBridge(): boolean {
   return typeof window !== "undefined" && Boolean((window as unknown as { flutter_inappwebview?: unknown }).flutter_inappwebview);
 }
 
+/**
+ * 飞牛 App 里**顶层 WebView**（不是桌面微应用的 iframe）的页面，要不要把
+ * 顶部安全区归零。
+ *
+ * 为什么必须有这一档：Android 15 起系统强制 edge-to-edge，WebView 于是把状态栏
+ * 高度报成 `env(safe-area-inset-top)`；可飞牛 App 的原生标题栏（返回 / 标题 /
+ * ⋯ / ×）本来就在状态栏下面，WebView 的 frame 也在那一栏之下——再让一次就是
+ * 「顶栏上方凭空多出一条空白」。实测截图里是 115px（约 54 CSS px），正好是
+ * `.safe-top` 的 padding-top。
+ *
+ * 只认 Android：iOS 的 WKWebView 在同样的位置报 0，改了没有意义；桌面微应用是
+ * iframe，安全区由 iframe 自己算（也读不到宿主的状态栏）。判据与 `inHost()` 的
+ * 三条同源，只是把 iframe 那条排除掉。
+ */
+export function collapseTopInset(userAgent: string = typeof navigator === "undefined" ? "" : navigator.userAgent): boolean {
+  return !inHostFrame() && isFnosApp(userAgent) && /Android/.test(userAgent);
+}
+
+/**
+ * 把顶部安全区归零（写 `data-fnos-top-inset="none"`，由 `styles.css` 的
+ * `.safe-top` 消费）。
+ *
+ * 不能靠 `padding-top: 0` 覆盖：`env()` 是运行期解析的取值，覆盖不掉，而
+ * `.safe-top` 在页头 / 侧栏 / 右侧栏 / 对话框里共用同一套内边距。所以让所有人
+ * 读一个自定义属性，判定只保留 `collapseTopInset` 这一处。
+ */
+export function applyFnosSafeArea(doc: Document = document, userAgent?: string): void {
+  if (!collapseTopInset(userAgent)) return;
+  doc.documentElement.dataset.fnosTopInset = "none";
+}
+
 /** 页面是否可能拿到飞牛宿主桥接：桌面 iframe，或飞牛 App 内 WebView。 */
 function inHost(): boolean {
   return inHostFrame() || hasFlutterBridge() || isFnosApp();
