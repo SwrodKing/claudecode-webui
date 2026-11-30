@@ -34,25 +34,18 @@ import {
   type RightTab as Tab,
   type RightTabKind as TabKind,
 } from "../../lib/rightTabs";
+import { relativeToWorkspace } from "../../lib/filePath";
 
 const TerminalView = lazy(() => import("./TerminalView"));
 
-/**
- * 把工具入参里的路径折成**工作区内相对写法**。
+/*
+ * 路径折算走 `lib/filePath.relativeToWorkspace`（工具卡片显示的相对路径也是它），
+ * 不要在这里再写一份：两份规则一旦分叉，同一个文件在卡片上叫 `backend/config.go`、
+ * 在这里被折成别的写法（或者反过来拒绝），点开的标签与显示的对不上。
  *
- * 右侧栏的 `/api/fs/file` 走 `fsapi.cleanRel`，绝对路径一律判「超出工作区」；
- * 而工具卡片里的 `file_path` 几乎总是绝对路径。这里负责这一次折算：
- * 工作区内的去掉前缀，工作区外的原样返回（后端会拒，面板上给的是那句原因）。
+ * 它比这里原来那份多一条「等于工作区根时返回 `.`」：右栏不接受 `.`（那是目录，
+ * `/api/fs/file` 读不了），调用方 `openFileTab` 会把它当成「没有路径」丢掉。
  */
-function toRelative(path: string, cwd: string): string {
-  const raw = (path ?? "").trim();
-  if (!raw) return "";
-  const root = cwd.replace(/\/+$/, "");
-  if (!raw.startsWith("/")) return raw;
-  if (root && raw === root) return "";
-  if (root && raw.startsWith(`${root}/`)) return raw.slice(root.length + 1);
-  return raw;
-}
 
 interface Props {
   cwd: string;
@@ -564,8 +557,10 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
    */
   const openFileTab = (rawPath: string): PaneId => {
     const target: PaneId = splitActive ? focused : "a";
-    const path = toRelative(rawPath, cwd);
-    if (!path) return target;
+    const path = relativeToWorkspace(rawPath, cwd);
+    // `.` 是「路径就是工作区根」，那是目录：`/api/fs/file` 读不了，开出来是一个
+    // 报错的空标签。与「空路径」一起当成没有目标。
+    if (!path || path === ".") return target;
     const existing = tabs.find((tab) => tab.kind === "file" && tab.path === path);
     if (existing) {
       // 已经开着：切过去。它在另一栏时也切到那一栏（用户要的是看这个文件）。

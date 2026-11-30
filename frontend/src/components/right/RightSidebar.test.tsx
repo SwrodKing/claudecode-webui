@@ -643,6 +643,17 @@ describe("文件标签", () => {
     expect(screen.getByRole("button", { name: "a.ts" })).toBeInTheDocument();
     expect(screen.getByText(/FILE-TAB src\/a\.ts/)).toBeInTheDocument();
   });
+
+  // 路径正好等于工作区根时，折出来的相对写法是 `.`——那是目录，`/api/fs/file` 读不了，
+  // 开出来是一个报错的空标签。当成「没有目标」丢掉，开始页照旧。
+  it("路径就是工作区根时不开标签（那是目录，读不出文件）", () => {
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    act(() => {
+      useSidebarStore.setState({ openRequest: { path: "/w", seq: 1 } });
+    });
+    expect(screen.queryByText(/FILE-TAB/)).toBeNull();
+    expect(screen.getByText("开始")).toBeInTheDocument();
+  });
 });
 
 describe("关掉文件标签之后再点仍能打开", () => {
