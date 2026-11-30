@@ -171,6 +171,18 @@ export interface ToolItem extends BaseItem {
   toolUseId: string;
   name: string;
   input: unknown;
+  /**
+   * 这次调用会发 `system/task_*`、由通知收尾（而不是由 tool_result 收尾）。
+   *
+   * 判据是**工具名 + 入参**：`Agent` / `Task` 是子代理，`Bash` 或 MCP 调用带
+   * `run_in_background` 才是后台任务。建卡片时算一次存下来，之后不用再关心入参。
+   *
+   * **不能只按工具名判**（`isTaskToolName` 的旧口径）：`Bash` 与 `mcp__*` 的
+   * 普通前台调用名上也「像」，判成任务会让 `currentTurnSettled` 永远看不到
+   * 那张卡还挂着，wake 一条都造不出来；反过来漏判会把后台任务当成前台工具，
+   * 它永远等不到 `doneAt`。
+   */
+  task?: boolean;
   /** 工具执行结果文本；undefined 表示尚未返回。 */
   result?: string;
   isError?: boolean;
@@ -178,7 +190,7 @@ export interface ToolItem extends BaseItem {
   structured?: unknown;
   /** 结果里的图片（Read 读图、截图类工具）。 */
   images?: ToolImage[];
-  /** 子代理状态（只有 Agent/Task 工具会有）。 */
+  /** 任务状态（只有 `task` 为真的卡片会有）。 */
   subagent?: SubagentInfo;
   /** tool_progress 给的已运行秒数；没有进度事件时为空。 */
   progress?: number;
@@ -325,18 +337,32 @@ export type Item =
 /**
  * 这个任务是不是子代理（Agent 工具起的），而不是后台命令 / MCP 调用。
  *
- * **这是「子代理」与「后台操作」的唯一判据**，两处消费方都用它：
+ * **这是「子代理」与「后台操作」的唯一判据**，三处消费方都用它：
  * `backgroundTasks` 决定一行归哪个页头列表，`normalize.wakeSummaryFor` 决定
- * 触发条上写「子代理」还是「后台命令」。
+ * 触发条上写「子代理」还是「后台命令」，`subagentsOnly` 决定页头「子智能体 N」
+ * 数几个。三处必须同一份——各写一遍就会出现「wake 说子代理、列表里却没有它」
+ * （用户截图报的就是这个）。
  *
- * 缺 `taskType` 一律当子代理：老版本 CLI 与转录回放给不出这个字段，
- * 宁可多列在子智能体里，也不要把真子代理错当成一条后台命令。
+ * **判据是 `taskType`，其次是「工具名 + 入参」**（见 `ToolItem.task`）：
+ *   - `local_agent` / `local_bash` / `mcp_task` 这类明确的类型直接定；
+ *   - 缺 `taskType` 时（老 CLI、实时帧上常常没有）看这张卡是不是 `Agent` / `Task`。
+ *
+ * **缺 `taskType` 时不再一律当子代理**：以前那么兜底，一条 MCP 调用被移到后台
+ * （`MCP tool "…" was moved to the background as task …`）就会顶着一个
+ * 「子代理「MCP task …」已完成」的标签出现在界面上，而它根本没有对话可看——
+ * 刷新之后又消失（转录里没有那帧）。用户的原话是「只有能显示在子代理列表里的
+ * 才是真正的子代理」，这条就是那个意思。
  *
  * **不要用 `background`（`is_backgrounded`）来代替**：子代理与后台命令都会带它，
  * 靠它分不开——`run_in_background` 的 Bash 会被叫成「子代理」（踩过，用户当场指出）。
  */
-export function isSubagentTask(taskType: string | undefined): boolean {
-  return taskType === undefined || taskType === "" || taskType === "local_agent";
+export function isSubagentTask(taskType: string | undefined, isAgentToolCall?: boolean): boolean {
+  if (taskType === "local_agent") return true;
+  // 明确的非子代理类型（后台命令 / MCP 任务）直接定，不再看工具名。
+  if (taskType !== undefined && taskType !== "") return false;
+  // 类型缺失：看起来像 Agent 调用才算子代理，其余（缺信息）按后台操作处理——
+  // 「查不到」不该冒充一个能点开看对话的入口。
+  return isAgentToolCall === true;
 }
 
 /**
@@ -368,13 +394,17 @@ export function isTurnHead(item: Item | undefined): boolean {
  *   - `Background agent "…"` → 后台子代理（确实是子代理，但强调它是后台的）；
  *   - 其余（MCP 任务、老模板）→ 只说状态，不加任何角色前缀。
  */
-export type WakeKind = "agent" | "background-agent" | "command" | "other";
+export type WakeKind = "agent" | "background-agent" | "command" | "mcp" | "other";
 
 /** 只依赖 `summary`：normalize 造 Item 之前就要判角色（见 `applyTaskEvent`）。 */
 export function wakeKind(item: { summary?: string }): WakeKind {
   const s = item.summary ?? "";
   if (/^Background command\b|^Background shell command\b/i.test(s)) return "command";
   if (/^Background agent\b/i.test(s)) return "background-agent";
+  // `MCP task <id> (<工具名>) completed.` 是 MCP 调用被挪到后台之后的模板
+  // （插话时常见）。它既不是子代理也不是 shell 后台命令，单独一档：
+  // 按 `other` 处理的话标签只剩「已完成」，看不出是什么东西结束了。
+  if (/^MCP task\b/i.test(s)) return "mcp";
   if (/^(?:Agent|Remote task)\b/i.test(s)) return "agent";
   return "other";
 }
@@ -389,7 +419,7 @@ export function wakeKind(item: { summary?: string }): WakeKind {
  * 不猜成功或失败。角色词按 `wakeKind` 给，后台命令不叫「子代理」。
  */
 export function wakeLabel(item: WakeItem, locale: "zh" | "en" = "zh"): string {
-  const name = agentNameOf(item.summary);
+  const name = agentNameOf(item.summary) || mcpToolNameOf(item.summary);
   const state = wakeStatusText(item.status, locale);
   const kind = wakeKind(item);
   const subject =
@@ -405,13 +435,31 @@ export function wakeLabel(item: WakeItem, locale: "zh" | "en" = "zh"): string {
           ? locale === "en"
             ? "Subagent"
             : "子代理"
-          : "";
+          : kind === "mcp"
+            ? locale === "en"
+              ? "MCP call"
+              : "MCP 调用"
+            : "";
   if (locale === "en") {
     if (subject) return name ? `${subject} "${name}" — ${state}` : `${subject} — ${state}`;
     return name ? `${name} — ${state}` : state;
   }
   if (subject) return name ? `${subject}「${name}」${state}` : `${subject}${state}`;
   return name ? `${name}${state}` : state;
+}
+
+/**
+ * 从 `MCP task <id> (<工具名>) completed.` 里摘工具名。
+ *
+ * MCP 模板没有引号（`MCP task kh9vjvnxg (ccweb-web/web_fetch) completed.`），
+ * 名字在括号里。**要连括号前面的 `task <id>` 一起跳过**：只摘括号会得到
+ * `web_fetch`，而用户认得出的是 `ccweb-web/web_fetch` 这个完整工具名。
+ * 摘不出来时返回空串，交给调用方只说「MCP 调用 + 状态」，不要硬凑。
+ */
+function mcpToolNameOf(summary: string | undefined): string {
+  if (!summary) return "";
+  const m = /^MCP task\b[^(]*\(([^)]+)\)/i.exec(summary);
+  return m ? m[1].trim() : "";
 }
 
 /**

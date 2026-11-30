@@ -17,7 +17,7 @@
 
 import type { Item } from "./model";
 import { isSubagentTask } from "./model";
-import { subagentEntries, type SubagentEntry } from "./subagents";
+import { isAgentToolName, subagentEntries, type SubagentEntry } from "./subagents";
 import type { LiveTask } from "../transport/types";
 
 /** 一次还在后台跑的操作（后台命令 / MCP 调用），不包含子代理。 */
@@ -90,8 +90,9 @@ export function backgroundTasks(items: Item[], live: LiveTask[] = []): Backgroun
     // 类型以"消息流优先、后端表兜底"：转录回放里没有 task_started，卡片上没有
     // taskType，此时只有后端表能告诉我们它是后台命令还是子代理。
     const taskType = sub.taskType || known?.task_type;
-    // 子代理归页头的「子智能体」，这里不重复列。
-    if (isSubagentTask(taskType)) continue;
+    // 子代理归页头的「子智能体」，这里不重复列。判据与 `subagentsOnly` 必须同一份
+    // （都走 `isSubagentTask`），否则同一条任务会**两边都不出现**。
+    if (isSubagentTask(taskType, isAgentToolName(it.name))) continue;
     // 只列还在跑的：跑完就从面板里消失（见文件头）。
     if (sub.status !== "running") continue;
     const taskId = sub.taskId || known?.task_id || "";
@@ -118,5 +119,5 @@ export function backgroundTasks(items: Item[], live: LiveTask[] = []): Backgroun
  * 不然同一件事会在两边都不出现，数量也对不上。
  */
 export function subagentsOnly(items: Item[]): SubagentEntry[] {
-  return subagentEntries(items).filter((e) => isSubagentTask(e.taskType));
+  return subagentEntries(items).filter((e) => isSubagentTask(e.taskType, e.agentTool));
 }

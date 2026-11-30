@@ -12,6 +12,18 @@ export interface SubagentEntry {
   type?: string;
   /** task_type：`local_agent` 才是子代理，其余是后台操作（见 lib/backgroundTasks）。 */
   taskType?: string;
+  /**
+   * 这张卡是不是 `Agent` / `Task` 工具起的。
+   *
+   * **`taskType` 缺失时靠它兜底**：实时帧上的 `task_type` 常常没有（只有
+   * `task_started` 才稳定带），转录回放里更是完全没有。这时如果一律当子代理，
+   * 一条被挪到后台的 MCP 调用就会顶着「子代理」的标签出现，而它没有对话可看、
+   * 刷新之后还消失（用户截图报的就是这个）。
+   *
+   * 可选是为了让**手写的测试夹具**不必都补上它：判据里 `undefined` 与 `false`
+   * 等价（都不是 Agent 调用），缺省只会让「以为它是子代理」的那条路走不通。
+   */
+  agentTool?: boolean;
   status: SubagentInfo["status"];
   usage?: SubagentInfo["usage"];
   /** 后台子代理：它的 tool_result 只是启动回执，`finishedAt` 因此不是真正的结束时刻。 */
@@ -88,6 +100,9 @@ export function subagentEntries(items: Item[]): SubagentEntry[] {
       taskType: sub.taskType,
       status: sub.status,
       usage: sub.usage,
+      // 是不是 Agent 工具起的：`taskType` 缺失时（实时帧常常没有、转录回放也没有）
+      // 靠它把真子代理与后台命令 / MCP 调用分开。判据在 `ToolItem.task` 上算过一次。
+      agentTool: isAgentToolName(it.name),
       ...(description ? { description } : {}),
       ...(sub.background ? { background: true } : {}),
       ...(sub.summary ? { summary: sub.summary } : {}),
@@ -99,6 +114,11 @@ export function subagentEntries(items: Item[]): SubagentEntry[] {
     });
   }
   return out;
+}
+
+/** `Agent` / `Task`：子代理工具。与 `normalize.isAgentTool` 同一份口径。 */
+export function isAgentToolName(name: string): boolean {
+  return name === "Agent" || name === "Task";
 }
 
 /**

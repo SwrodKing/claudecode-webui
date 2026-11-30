@@ -25,6 +25,7 @@ import {
 import type { Item } from "./model";
 import { wakeLabel } from "./model";
 import { turnSpans } from "./process";
+import { subagentsOnly } from "./backgroundTasks";
 
 function assistantText(text: string) {
   return { type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } };
@@ -1401,6 +1402,108 @@ describe("子代理任务事件", () => {
     // 不挂子代理，但**照样是一条唤醒**：后台命令也会叫醒一轮（它不是用户说的话）。
     expect(items).toHaveLength(2);
     expect(items[1]).toMatchObject({ kind: "wake", taskId: "bv3vaq2qk", status: "stopped" });
+  });
+
+  // ── 「只有能出现在子代理列表里的才是真正的子代理」 ───────────────────────
+  //
+  // 用户截图报过：一条 **MCP 调用**被插话挪到后台（CLI 的启动回执是
+  // `MCP tool "…" was moved to the background as task …`），结束通知到达时
+  // 界面上冒出「子代理「MCP task …」已完成」，**刷新之后又消失**。
+  //
+  // 两个原因叠在一起：
+  //   ① 实时帧上没有 `task_type`，`isSubagentTask` 把它兜底成了子代理；
+  //   ② `applyTaskNotification`（回放）有 `isAgentTool(it.name)` 这道闸，
+  //      `applyTaskEvent`（实时）没有——所以只有实时路径会造出那条 wake。
+  // 修法：判据统一成「`taskType` 优先，缺失时看这张卡是不是 Agent 工具起的」，
+  // 三处消费方（wake 标签 / 子代理列表 / 后台操作列表）共用 `isSubagentTask`。
+  describe("子代理与后台操作的分界", () => {
+    const toolUse = (id: string, name: string, input: unknown) => ({
+      type: "assistant",
+      message: { role: "assistant", content: [{ type: "tool_use", id, name, input }] },
+    });
+    const toolResult = (id: string, text: string) => ({
+      type: "user",
+      message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text }] }] },
+    });
+    const result = () => ({
+      type: "result", subtype: "success", is_error: false, duration_ms: 1, num_turns: 1,
+      total_cost_usd: 0, usage: {}, result: "ok",
+    });
+    const notification = (task: string, toolUseId: string, summary: string, extra = {}) => ({
+      type: "system", subtype: "task_notification", task_id: task, tool_use_id: toolUseId,
+      status: "completed", summary, ...extra,
+    });
+
+    /** 起一轮、跑一次工具调用、拿到它的 tool_result、收尾，再投一条结束通知。 */
+    function runWithNotification(
+      name: string,
+      input: unknown,
+      toolResultText: string,
+      summary: string,
+      extra: Record<string, unknown> = {},
+    ): Item[] {
+      __resetIds();
+      let items = applyCLI([], { type: "user", message: { role: "user", content: "干活" } });
+      items = applyCLI(items, toolUse("call1", name, input) as never);
+      items = applyCLI(items, toolResult("call1", toolResultText) as never);
+      items = applyCLI(items, result() as never);
+      return applyCLI(items, notification("task1", "call1", summary, extra) as never);
+    }
+
+    it("被挪到后台的 MCP 调用不是子代理（无 task_type）", () => {
+      const items = runWithNotification(
+        "mcp__ccweb-web__web_fetch",
+        { url: "https://example.com" },
+        'MCP tool "ccweb-web/web_fetch" was moved to the background as task task1',
+        "MCP task task1 (ccweb-web/web_fetch) completed.",
+      );
+      const wake = items.find((it) => it.kind === "wake") as Extract<Item, { kind: "wake" }>;
+      // 角色词是「MCP 调用」，不是子代理——它没有对话可看
+      expect(wakeLabel(wake)).toBe("MCP 调用「ccweb-web/web_fetch」已完成");
+      // **而且不能出现在子代理列表里**（与标签同一个判据）
+      expect(subagentsOnly(items)).toEqual([]);
+    });
+
+    it("后台命令不是子代理（无 task_type）", () => {
+      const items = runWithNotification(
+        "Bash",
+        { command: "sleep 20", run_in_background: true },
+        "Command running in background with ID: task1",
+        'Background command "sleep 20" completed (exit code 0)',
+      );
+      const wake = items.find((it) => it.kind === "wake") as Extract<Item, { kind: "wake" }>;
+      expect(wakeLabel(wake)).toBe("后台命令「sleep 20」已完成");
+      expect(subagentsOnly(items)).toEqual([]);
+    });
+
+    it("真子代理即使没有 task_type 也仍在子代理列表里", () => {
+      const items = runWithNotification(
+        "Agent",
+        { description: "查文件", subagent_type: "Explore" },
+        "agentId: abc123",
+        'Agent "查文件" finished',
+      );
+      const wake = items.find((it) => it.kind === "wake") as Extract<Item, { kind: "wake" }>;
+      expect(wakeLabel(wake)).toBe("子代理「查文件」已完成");
+      // 判据的另一半：它**必须**出现在列表里，否则「子代理」这三个字是空的
+      expect(subagentsOnly(items).map((e) => e.label)).toEqual(["查文件"]);
+    });
+
+    // 模板 summary 已经带着名字时**直接用**，不要再按卡片重拼一次。
+    // 以前无条件重拼，`live` 本身是整句，拼出来是
+    // `Background command "Background command "sleep 20" completed " completed …`，
+    // 引号一摘就成了「后台命令「Background command 」已完成」（截图复现过）。
+    it("已有模板 summary 时不重新拼名字（不会拼出嵌套引号）", () => {
+      const items = runWithNotification(
+        "Bash",
+        { command: "sleep 20", run_in_background: true },
+        "Command running in background with ID: task1",
+        'Background command "sleep 20" completed (exit code 0)',
+      );
+      const wake = items.find((it) => it.kind === "wake") as Extract<Item, { kind: "wake" }>;
+      expect(wake.summary).toBe('Background command "sleep 20" completed (exit code 0)');
+      expect(wake.summary).not.toContain("Background command \"Background command");
+    });
   });
 
   // 被中断（TaskStop）的子代理**不写 task-notification**：转录里只有那条启动回执。

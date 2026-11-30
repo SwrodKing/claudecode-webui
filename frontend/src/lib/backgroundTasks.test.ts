@@ -45,11 +45,23 @@ describe("isSubagentTask", () => {
     expect(isSubagentTask("mcp_task")).toBe(false);
   });
 
-  // 老版本 CLI 与转录回放都给不出 task_type：宁可多列在子智能体里，
-  // 也不要把子代理错当成后台命令（那会连「查看对话」的入口一起丢掉）。
-  it("缺 task_type 时按子代理处理", () => {
-    expect(isSubagentTask(undefined)).toBe(true);
-    expect(isSubagentTask("")).toBe(true);
+  // **缺 task_type 时不再一律当子代理**（用户截图指出过）：实时帧上的 `task_type`
+  // 常常没有，一条被挪到后台的 MCP 调用就会顶着「子代理「MCP task …」已完成」
+  // 出现，而它没有对话可看、刷新之后还消失。判据看这张卡**是不是 Agent 工具起的**。
+  it("缺 task_type 时按「是不是 Agent 工具」判", () => {
+    expect(isSubagentTask(undefined, true)).toBe(true);
+    expect(isSubagentTask("", true)).toBe(true);
+    // 没有 task_type 又不是 Agent 调用（`Bash` / MCP）：按后台操作处理，
+    // 「查不到」不该冒充一个能点开看对话的入口。
+    expect(isSubagentTask(undefined, false)).toBe(false);
+    expect(isSubagentTask("", false)).toBe(false);
+    expect(isSubagentTask(undefined)).toBe(false);
+  });
+
+  // 有明确类型时以类型为准，工具名只用来兜底。
+  it("明确的 task_type 压过工具名", () => {
+    expect(isSubagentTask("local_agent", false)).toBe(true);
+    expect(isSubagentTask("mcp_task", true)).toBe(false);
   });
 });
 

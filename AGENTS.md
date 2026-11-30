@@ -1222,11 +1222,25 @@ hub ── manager ── session ── process ── claude (NDJSON)
   两者都发 `task_*`、都带 task_id 与 description，但子代理有转录可查看，后台命令
   （`Bash` + `run_in_background`）与 MCP 调用没有——混在一起会让页头列出几十条
   「Run full frontend tests」，把真正的子代理淹掉。
-  判定只看 `subagent.taskType`：`local_agent` 是子代理，其余（`local_bash` /
-  `mcp_task` …）归后台操作；**缺 taskType 时按子代理处理**（老 CLI 与转录回放给不出
-  它，宁可多列也不要把子代理错当成命令）。这份判定在 **`model.isSubagentTask`**，
-  `backgroundTasks`（归哪个页头列表）与 `normalize.wakeSummaryFor`（触发条上写
-  「子代理」还是「后台命令」）都用它——**别用 `background` 代替**，两类都带那个字段。
+  **判据是 `model.isSubagentTask(taskType, isAgentToolCall)`**：`local_agent` 是子代理，
+  其余明确的类型（`local_bash` / `mcp_task` …）归后台操作；**缺 taskType 时看这张卡
+  是不是 `Agent` / `Task` 工具起的**，不是就当后台操作。
+  三处消费方共用这一份：`backgroundTasks`（归哪个页头列表）、`subagentsOnly`（页头
+  「子智能体 N」数几个）、`normalize.wakeSummaryFor`（触发条上写「子代理」还是
+  别的角色）——**别用 `background` 代替**，两类都带那个字段。
+  - **缺 taskType 时不再一律当子代理**（用户截图指出过）：实时帧上的 `task_type`
+    常常没有，一条被插话挪到后台的 MCP 调用（CLI 的回执是
+    `MCP tool "…" was moved to the background as task …`）就会顶着
+    「子代理「MCP task …」已完成」出现在界面上，**刷新之后又消失**——因为转录里
+    根本没有那一帧，回放路径有 `isAgentTool` 这道闸、实时路径没有。
+    用户的原话：「只有能显示在子代理列表里的才是真正的子代理」。现在两条路径同一个
+    判据，标签与列表不可能各说各话。MCP 模板单独一档 `wakeKind: "mcp"`
+    （「MCP 调用「ccweb-web/web_fetch」已完成」），不再落到 `other` 只剩一句「已完成」。
+  - **「是不是任务」在建卡片时算一次**（`ToolItem.task`，判据 `isTaskCall` =
+    `Agent`/`Task` 工具名 **或** 入参带 `run_in_background`）。判收尾的
+    `currentTurnSettled` 只读这个字段：`applyTaskEvent` 手上没有那次 tool_use 的入参，
+    在那里重新算只会算出 `false`，任务卡于是被当成前台卡、永远「还在跑」，wake
+    一条都造不出来。
   页头因此有两个独立入口：子智能体（数量徽章，
   点开选对话）与后台操作（终端图标 + 数量，点开可中止）。
   **后台操作只列还在跑的**：它是控制面板不是历史记录，跑完即从列表消失、全跑完后

@@ -373,27 +373,30 @@ function currentTurnSettled(items: Item[]): boolean {
   if (lastResult < 0 || lastResult <= lastActivity) return false;
   // 还有**前台**工具没返回：这一轮显然还在跑，result 只是上一条子回合的收尾。
   //
-  // 「前台」= 不是任务类的卡片。任务类的（`Agent` / 后台 `Bash`）在
-  // `run_in_background` 下永远不会有 `doneAt`——它的 tool_result 只是一条启动回执，
+  // 「前台」= 不是任务类的卡片（`ToolItem.task`）。任务类的（`Agent` / 后台 `Bash` /
+  // 被挪到后台的 MCP 调用）永远不会靠 tool_result 收尾——它的 tool_result 只是一个
+  // 启动回执（`Async agent launched…` / `was moved to the background as task …`），
   // 把它们也算进来就永远判不出收尾，wake 一条都不会造。
   //
-  // 判「是不是任务卡」不能用 `subagent` 字段：这条通知正要挂上去，取决于传进来的
-  // 是折叠前还是折叠后的列表；也不能只看 `name === "Agent"`——后台 `Bash` 与 MCP
-  // 调用同样是任务。**判据是「这张卡本身是不是任务」，看 `toolUseId` 与 `taskId` 的
-  // 对应关系**：任务卡一定有 `subagent` 或在本次事件里被认领，而普通前台工具没有。
-  return !items.some((it) => it.kind === "tool" && it.doneAt === undefined && !isTaskToolName(it.name));
+  // 判据读卡片上的 `task` 字段，**不要在每次判收尾时重新翻入参**：
+  // `applyTaskEvent` 手上没有那次 tool_use 的入参（它只拿到 task_* 帧），
+  // 重新算只会算出 `false`，于是任务卡被当成前台卡、永远「还在跑」。
+  return !items.some((it) => it.kind === "tool" && it.doneAt === undefined && it.task !== true);
 }
 
 /**
- * 这个工具调用是不是「任务」（会发 `system/task_*`、跑完由通知收尾，而不是
+ * 这次工具调用是不是「任务」（会发 `system/task_*`、跑完由通知收尾，而不是
  * 由 tool_result 收尾）。
  *
- * 只有两类：Agent 工具（子代理）与带 `run_in_background` 的 Bash / MCP 调用。
- * 后者从工具名分不出来，所以调用方还要看入参里的 `run_in_background`——
- * 这里只回答「名字上是不是 Agent」这一部分。
+ * 只有两类：Agent 工具（子代理），以及带 `run_in_background` 的 Bash / MCP 调用。
+ * **两类都要看入参**：MCP 工具被插话挪到后台时也是任务（
+ * `MCP tool "…" was moved to the background as task …`），而它在名字上与普通
+ * MCP 调用毫无区别。
  */
-function isTaskToolName(name: string): boolean {
-  return name === "Agent" || name === "Task";
+function isTaskCall(name: string, input: unknown): boolean {
+  if (isAgentTool(name)) return true;
+  const rec = input && typeof input === "object" ? (input as Record<string, unknown>) : undefined;
+  return rec?.run_in_background === true;
 }
 
 /** 取 `<tag>…</tag>` 里的文本（任务通知是一份扁平 XML，不需要通用解析器）。 */
@@ -670,9 +673,18 @@ function applyAssistant(items: Item[], m: Raw, at: number): Item[] {
       // 不应生成两张卡片——否则 tool_result 会被回填到两张卡上。
       if (toolUseId && out.some((it) => it.kind === "tool" && it.toolUseId === toolUseId)) {
         // 任务事件可能先造了占位卡（后台子代理）：把真正的入参并进去，别丢 model/isolation。
+        // `task` 也要跟着重算：占位卡只知道「有个任务」，真正的入参到了才知道
+        // 它是不是后台命令（`run_in_background`）——漏了这一步，卡片会一直按
+        // 「任务」算，`currentTurnSettled` 就永远等不到它收尾。
         out = out.map((it) =>
           it.kind === "tool" && it.toolUseId === toolUseId
-            ? { ...it, name: block.name as string, input: block.input, placeholder: false }
+            ? {
+                ...it,
+                name: block.name as string,
+                input: block.input,
+                task: isTaskCall(block.name as string, block.input),
+                placeholder: false,
+              }
             : it,
         );
         continue;
@@ -687,6 +699,9 @@ function applyAssistant(items: Item[], m: Raw, at: number): Item[] {
           toolUseId,
           name: block.name,
           input: block.input,
+          // 建卡片时就定下「这是不是任务」：之后判收尾、判角色都读这一个字段，
+          // 不用再回头翻入参（入参在 applyTaskEvent 里拿不到）。
+          task: isTaskCall(block.name as string, block.input),
         },
       ];
     }
@@ -770,6 +785,10 @@ function applyTaskEvent(items: Item[], m: Raw, at: number): Item[] | undefined {
     const description = str(m.description);
     const prompt = str(m.prompt);
     const type = str(m.subagent_type);
+    // 占位卡的**名字只能是猜的**：`task_started` 不带工具名，这里先按 `Agent` 立一张
+    // （真正的 `tool_use` 到达时会把 `name` / `input` / `task` 一起覆盖掉）。
+    // 但**不能因此把它当成子代理**：`task: true` 让收尾判定知道它是任务卡，
+    // 角色判定则看 `taskType` 与覆盖之后的工具名（见 `isSubagentTask`）。
     out = [
       ...out,
       {
@@ -781,6 +800,7 @@ function applyTaskEvent(items: Item[], m: Raw, at: number): Item[] | undefined {
         name: "Agent",
         input: { description, prompt, subagent_type: type },
         subagent: { taskId, status: "running" },
+        task: true,
         // 占位卡：真正的 tool_use 还没到，时间戳是 task 事件的时刻（不是请求落盘）。
         placeholder: true,
       },
@@ -913,7 +933,7 @@ function applyTaskEvent(items: Item[], m: Raw, at: number): Item[] | undefined {
     // 所以按 `wakeLabel` 认得的模板形状从卡片补一个——
     // 回放读的是同一个 `description`（Agent 的 tool_use 入参一直带着它），
     // 两边摘出来的名字因此必然一致。
-    const wakeSummary = wakeSummaryFor(next, summary, item.input);
+    const wakeSummary = wakeSummaryFor(next, summary, item.input, item.name);
     return [
       ...folded,
       {
@@ -950,26 +970,41 @@ function applyTaskEvent(items: Item[], m: Raw, at: number): Item[] | undefined {
  *
  * 只保留第一行前 40 字，避免把整份报告塞进 Item 常驻内存。
  */
-function wakeSummaryFor(sub: SubagentInfo, live: string, input?: unknown): string {
+function wakeSummaryFor(sub: SubagentInfo, live: string, input?: unknown, toolName?: string): string {
+  // **实时帧已经给了一个像模板的 summary 时直接用它。**
+  //
+  // 以前一律重新拼：名字取卡片上的 description，取不到就 `firstLine(live)`——
+  // 而 `live` 本身就是整句 `Background command "sleep 20" completed (exit code 0)`，
+  // 于是拼出来是
+  // `Background command "Background command "sleep 20" completed " completed (exit code 0)`，
+  // `wakeLabel` 摘引号时只拿到半句，界面上显示成「后台命令「Background command 」已完成」
+  // （截图复现过）。有现成的模板就不要重拼。
+  const liveTrimmed = live.trim();
+  if (/^(?:Agent|Background command|Background shell command|Background agent|MCP task|Remote task)\b/i.test(liveTrimmed)) {
+    return liveTrimmed;
+  }
   // 卡片上的 `description` 来自 `task_started`，而**后台子代理可能一条 task_started
   // 都没有**（它由 Agent 的 tool_use 直接起）。所以还要回落到那条 tool_use 的入参——
   // 转录回放读的也正是入参（`subagentEntries` 同一套兜底），两边才对得上。
-  const raw = (sub.description || inputDescription(input) || sub.type || "").trim() || firstLine(live);
+  const raw = (sub.description || inputDescription(input) || sub.type || "").trim() || firstLine(liveTrimmed);
   const short = raw.split("\n").find((line) => line.trim())?.trim().slice(0, 40) ?? "";
   if (!short) return "";
-  // **角色词必须按 `taskType` 给，不能只看 `background`**（踩过，用户当场指出）：
-  // 后台命令（`Bash` + `run_in_background`）与子代理都会发 task_*，都带
-  // description 与 is_backgrounded，靠 `background` 根本分不开——一条
-  // `npx vitest run` 跑完会在界面上变成「子代理「跑全部前端测试」已完成」，
-  // 用户去找一个并不存在的子代理。`taskType` 是唯一可靠的依据
-  // （`local_agent` 是子代理，`local_bash` / `mcp_task` 是后台操作，见 `isSubagentTask`）。
+  // **角色词必须走 `isSubagentTask`，与页头列表同一份判据**（踩过两次）：
+  //   ① 只看 `background` 时，`run_in_background` 的 Bash 会被叫成「子代理」——
+  //      两者都带 `is_backgrounded`，靠它根本分不开；
+  //   ② 只看 `taskType` 时，实时帧上常常没有这个字段，于是一条被挪到后台的 MCP
+  //      调用（`MCP tool "…" was moved to the background as task …`）也成了
+  //      「子代理「MCP task …」已完成」——它没有对话可看，刷新之后还会消失，
+  //      因为转录里根本没有那一帧。
+  // 现在判据里还看「这张卡是不是 `Agent` / `Task` 起的」（`toolName`），
+  // 缺 `taskType` 时就不再靠猜。用户的原话：「只有能显示在子代理列表里的才是
+  // 真正的子代理」——两处必须给出同一个答案。
   //
   // 也**不能沿用 `live`**：实时帧对后台子代理常常是空串，对别的任务给的是报告全文，
   // 直接摆上去既不稳定也不是模板形状。
-  //
-  // 反过来，`taskType` 缺失时（老 CLI / 转录回放给不出）按子代理处理，
-  // 与 `isSubagentTask` 的兜底口径一致——宁可叫错成子代理，也不要把真子代理写成命令。
-  if (!isSubagentTask(sub.taskType)) return `Background command "${short}" completed (exit code 0)`;
+  if (!isSubagentTask(sub.taskType, isAgentTool(toolName ?? ""))) {
+    return `Background command "${short}" completed (exit code 0)`;
+  }
   return sub.background ? `Background agent "${short}" finished` : `Agent "${short}" finished`;
 }
 
