@@ -21,25 +21,18 @@ import {
 } from "../common/Icons";
 import { SubagentPanel } from "./SubagentPanel";
 import { useAppStore } from "../../store/useAppStore";
+import {
+  MAX_TERMINALS,
+  loadRightTabs,
+  maxTermSeq,
+  restoreTabs,
+  saveRightTabs,
+  type RightPane as PaneId,
+  type RightTab as Tab,
+  type RightTabKind as TabKind,
+} from "../../lib/rightTabs";
 
 const TerminalView = lazy(() => import("./TerminalView"));
-
-/** 一个标签页；终端每个会话各占一个，子代理对话按 agentId 各占一个。 */
-type TabKind = "files" | "git" | "terminal" | "subagent" | "trace";
-
-/** 分栏后的两栏；不分栏时所有标签都算在 `a` 栏。 */
-type PaneId = "a" | "b";
-
-interface Tab {
-  id: string;
-  kind: TabKind;
-  label: string;
-  /** 这个标签当前停在哪一栏（分栏关闭时忽略，统一按 `a` 渲染）。 */
-  pane: PaneId;
-  /** 子代理标签：打开时的会话 id 与 agent id（切换对话后仍指向原来那个子代理）。 */
-  sessionId?: string;
-  agentId?: string;
-}
 
 interface Props {
   cwd: string;
@@ -72,8 +65,6 @@ const LEFT_WIDTH = 280;
 const MIN_CHAT_WIDTH = 420;
 /** 低于这个视口宽度就改成浮层，不再和对话区抢横向空间。 */
 const DOCK_MIN = LEFT_WIDTH + MIN_CHAT_WIDTH + RIGHT_MIN_WIDTH;
-/** 与后端 maxTerminals 一致：一个进程最多 8 个终端。 */
-const MAX_TERMINALS = 8;
 
 function readWidth(): number {
   try {
@@ -199,9 +190,15 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   //
   // `active` 为空串就是「这一栏在开始页」这个视图：顶部 `+` 是回到它的入口，
   // 标签行不卸载，否则终端里的 PTY 会被 SIGHUP（见下面的渲染分支）。
+  //
+  // 标签本身**落盘**（`lib/rightTabs`）：刷新页面 / 移动端重进前端是整棵子树重新
+  // 挂载，"关掉只隐藏不卸载" 管不到那一次，不接存档的话用户刚开的一排标签全没了。
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeA, setActiveA] = useState("");
   const [activeB, setActiveB] = useState("");
+  /** 当前这排标签属于哪个 cwd：换工作区时两者会短暂不一致，靠它挡住半截存档。 */
+  const [tabsCwd, setTabsCwd] = useState("");
+  const restored = useRef(false);
   const termSeq = useRef(0);
   const drag = useRef<{ startX: number; startWidth: number } | null>(null);
   const splitDrag = useRef<{ startX: number; startRatio: number; width: number } | null>(null);
@@ -233,6 +230,45 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     else setActiveB(id);
     setFocused(pane);
   };
+
+  /** 标签标题：跟随界面语言（存档里那份是上次渲染时的语言，别照抄）。 */
+  const tabLabel = (kind: TabKind): string =>
+    kind === "files" ? t("文件", "Files") : kind === "git" ? "Git" : t("轨迹", "Trace");
+
+  // 从存档恢复这一排标签，**只在第一次拿到 cwd 时**做一次。
+  //
+  // 恢复不能放在 useState 的初始化里：`cwd`（`rightCwd`）由 App 从「当前对话 /
+  // 会话 / 当前工作区」现算，首帧往往还是空串，那时读存档只会把上一份丢掉。
+  // 子代理标签按当前对话过滤，但**当前对话还不知道时不丢**（刷新后 bootstrap 是
+  // 异步的）——真正该收掉的由下面「切对话关掉别的对话的子代理」那条 effect 收拾，
+  // 它以挂载时的值为基线，不会把刚恢复的当成"切过来的"。
+  useEffect(() => {
+    if (restored.current || !cwd) return;
+    restored.current = true;
+    setTabsCwd(cwd);
+    const saved = loadRightTabs(cwd);
+    if (!saved) return;
+    const state = restoreTabs(saved, { activeSession: activeSession ?? null, label: tabLabel });
+    if (!state) return;
+    setTabs(state.tabs);
+    setActiveA(state.activeA);
+    setActiveB(state.activeB);
+    setSplit(state.split);
+    setFocused(state.activeB && !state.activeA ? "b" : "a");
+    // 新终端接着往后编号，不撞上刚恢复的那几个。
+    termSeq.current = maxTermSeq(state.tabs);
+    // 只认「第一次拿到 cwd」这一件事；t 变化（切语言）不该再恢复一遍存档。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cwd]);
+
+  // 标签状态落盘：刷新页面、移动端重进前端之后接着上次那排标签。
+  //
+  // 只在「这排标签确实属于当前 cwd」时写：切工作区的那一瞬间两者会短暂不一致，
+  // 写下去的话下次打开新工作区会接上旧目录的那一排（终端 shell 的 cwd 更是不成立）。
+  useEffect(() => {
+    if (!cwd || tabsCwd !== cwd) return;
+    saveRightTabs({ cwd, tabs, activeA, activeB, split });
+  }, [cwd, tabsCwd, tabs, activeA, activeB, split]);
 
   // 窗口缩到不再停靠、或者拖到放不下两栏时合回一栏：移动端是全屏抽屉，
   // 300px 的面板里两栏各只剩一百多像素。
@@ -290,6 +326,8 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
       // 终端与子代理仍然结束——旧 shell 的 cwd 已不成立。
       const kept = tabs.filter((tab) => tab.kind === "files" || tab.kind === "git");
       setTabs(kept);
+      // 这排标签从此归新工作区：不更新的话落盘会一直被 `tabsCwd !== cwd` 挡住。
+      setTabsCwd(cwd);
       setActiveA(kept.find((tab) => tab.pane === "a")?.id ?? "");
       setActiveB(kept.find((tab) => tab.pane === "b")?.id ?? "");
       setFocused(kept.some((tab) => tab.pane === "b") ? "b" : "a");
@@ -484,9 +522,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     }
     const id = scopedId(kind, target);
     if (!tabs.some((tab) => tab.id === id)) {
-      const label =
-        kind === "files" ? t("文件", "Files") : kind === "git" ? "Git" : t("轨迹", "Trace");
-      setTabs((prev) => [...prev, { id, kind, label, pane: target }]);
+      setTabs((prev) => [...prev, { id, kind, label: tabLabel(kind), pane: target }]);
     }
     setActiveFor(target, id);
     return target;

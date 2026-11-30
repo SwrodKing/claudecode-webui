@@ -296,9 +296,94 @@ describe("RightSidebar 换工作区", () => {
   });
 });
 
+describe("RightSidebar 刷新后恢复标签", () => {
+  // 移动端切回前台被回收 WebView、从飞牛 App 重进、直接刷新，都是整棵子树重新挂载
+  // ——「关掉只隐藏不卸载」管不到那一次。标签状态因此落盘（`lib/rightTabs`）。
+  function remount(cwd = "/w") {
+    const onClose = vi.fn();
+    const r = render(<RightSidebar cwd={cwd} onClose={onClose} />);
+    return { onClose, unmount: r.unmount, rerender: (next: string) => r.rerender(<RightSidebar cwd={next} onClose={onClose} />) };
+  }
+
+  beforeEach(() => {
+    useSidebarStore.setState({ openRequest: null, cwd: "/w" });
+    useAppStore.setState({ subagentView: null, activeId: "sess-1" });
+  });
+
+  it("文件 / Git / 终端与当前选中项都回来（终端是新 shell）", async () => {
+    const first = remount();
+    openFiles();
+    openStart();
+    openTerminal();
+    await waitFor(() => expect(screen.getByText("TERM")).toBeInTheDocument());
+    first.unmount();
+
+    remount();
+    expect(screen.getByRole("button", { name: /^bash$/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^文件$/ })).toBeInTheDocument();
+    // 终端是刷新前选中的那个，不是回到开始页
+    expect(screen.getByText("TERM").closest("div.hidden")).toBeNull();
+    expect(screen.getByText("FILES").closest("div.hidden")).not.toBeNull();
+  });
+
+  it("新终端接着恢复出来的序号编号，不撞 id", async () => {
+    const first = remount();
+    openTerminal();
+    openStart();
+    openTerminal();
+    await waitFor(() => expect(screen.getByRole("button", { name: /^bash 2$/ })).toBeInTheDocument());
+    first.unmount();
+
+    const second = remount();
+    openStart();
+    openTerminal();
+    expect(screen.getByRole("button", { name: /^bash 3$/ })).toBeInTheDocument();
+    expect(screen.getAllByText("TERM")).toHaveLength(3);
+    second.onClose.mockClear();
+  });
+
+  it("换了工作区再打开：不把上一目录的标签搬过去", () => {
+    const first = remount("/w");
+    openFiles();
+    first.unmount();
+
+    // 存档是按 cwd 记的：/w2 上没有这一份，照旧开始页。
+    remount("/w2");
+    expect(screen.queryByText("FILES")).toBeNull();
+    expect(screen.getByRole("button", { name: /工作区文件/ })).toBeInTheDocument();
+  });
+
+  it("子代理标签只在同一条对话里恢复", () => {
+    const first = remount();
+    act(() => useAppStore.setState({ subagentView: { agentId: "agent-1", label: "researcher", nonce: 1 } }));
+    expect(screen.getByText("SUB")).toBeInTheDocument();
+    first.unmount();
+
+    // 换了一条对话再重进：那条子代理不属于它，不恢复。
+    act(() => useAppStore.setState({ activeId: "sess-2" }));
+    remount();
+    expect(screen.queryByText("SUB")).toBeNull();
+  });
+
+  it("返回开始页的那一栏不会被存档拽回标签页", () => {
+    const first = remount();
+    openFiles();
+    openStart();
+    first.unmount();
+
+    remount();
+    expect(screen.getByRole("button", { name: /工作区文件/ })).toBeInTheDocument();
+    expect(screen.getByText("FILES").closest("div.hidden")).not.toBeNull();
+  });
+});
+
 describe("RightSidebar 的一次性请求", () => {
-  // 两条请求都在 store 里：右侧栏是「关掉就卸载」的，只靠组件内的 ref 记「已处理」
-  // 会在重新挂载时归零，把上一次的请求重放一遍。
+  // 两条请求都在 store 里：只靠组件内的 ref 记「已处理」会在重新挂载时归零，
+  // 把上一次的请求重放一遍。
+  //
+  // 注意「重新挂载」现在的含义变了：侧栏收起只隐藏不卸载，真正重新挂载是**刷新
+  // 页面**，而标签状态本身是落盘的（见 `lib/rightTabs`）。所以「请求没被重放」要看
+  // 的是**用户已经关掉的那个标签没有自己长回来**，而不是「什么标签都没有」。
   beforeEach(() => {
     // 侧栏本来就在 /w 上（生产中关掉再打开时 store 里的 cwd 没变）：这样首次挂载
     // 的 setCwd 不会走到「换 cwd 顺手清请求」的分支，重放问题才暴露得出来。
@@ -312,11 +397,14 @@ describe("RightSidebar 的一次性请求", () => {
     expect(screen.getByText("FILES")).toBeInTheDocument();
     // 请求已经出队：store 里不再挂着它
     expect(useSidebarStore.getState().openRequest).toBeNull();
+    // 用户把那个标签关掉
+    fireEvent.click(screen.getByRole("button", { name: "关闭 文件" }));
     first.unmount();
 
     render(<RightSidebar cwd="/w" onClose={() => {}} />);
-    expect(screen.getByRole("button", { name: /工作区文件/ })).toBeInTheDocument();
+    // 关掉的标签不会因为重挂载把旧请求重放一遍而长回来。
     expect(screen.queryByText("FILES")).toBeNull();
+    expect(screen.getByRole("button", { name: /工作区文件/ })).toBeInTheDocument();
   });
 
   it("「查看子代理对话」同样只消费一次", () => {
@@ -324,6 +412,7 @@ describe("RightSidebar 的一次性请求", () => {
     const first = render(<RightSidebar cwd="/w" onClose={() => {}} />);
     expect(screen.getByText("SUB")).toBeInTheDocument();
     expect(useAppStore.getState().subagentView).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "关闭 researcher" }));
     first.unmount();
 
     render(<RightSidebar cwd="/w" onClose={() => {}} />);
