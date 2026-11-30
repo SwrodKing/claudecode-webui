@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   baseName,
+  clockTime,
   conversationStatusLabel,
   conversationTitle,
   permissionLabel,
@@ -102,5 +103,42 @@ describe("commandDescription", () => {
     expect(commandDescription("my-own-skill", undefined, "zh")).toBe("");
     expect(commandDescription("compact", "Compact the conversation", "en")).toBe("Compact the conversation");
     expect(commandDescription("simplify", "Skill — tidy up", "en")).toBe("Skill — tidy up");
+  });
+});
+
+// 时刻文案的三条约定都钉在这里。都用**本地时区**构造时间戳，测试机器在哪个时区都成立。
+describe("labels.clockTime", () => {
+  const at = (h: number, m: number) => new Date(2026, 0, 2, h, m, 0).getTime();
+
+  it("中英文都是 24 小时制", () => {
+    // 英文界面默认是 12 小时制：漏了 `hour12: false` 这里会得到「02:23 PM」，
+    // 同一个界面上中文写 14:23、英文写 02:23 PM，两种时间语言并存。
+    expect(clockTime(at(14, 23), "zh")).toBe("14:23");
+    expect(clockTime(at(14, 23), "en")).toBe("14:23");
+  });
+
+  it("午夜是 00:00，不是 24:00", () => {
+    // `hourCycle: "h24"` 会把午夜渲染成 24:xx（不是合法时刻），`hour12: false` 才是 00:xx。
+    expect(clockTime(at(0, 5), "zh")).toBe("00:05");
+    expect(clockTime(at(0, 5), "en")).toBe("00:05");
+  });
+
+  it("个位数小时补零（宽度不抖）", () => {
+    expect(clockTime(at(9, 5), "zh")).toBe("09:05");
+  });
+
+  // 时区跟随浏览器：后端给的是绝对时刻（转录里的 RFC3339 带偏移，`Date.parse`
+  // 在那一步就把偏移消化掉了），同一个时间戳在哪个时区打开就显示那边的钟点。
+  // 断言用本地的 `getHours/getMinutes` 算期望值——这么写不依赖跑测试的机器在哪个时区。
+  it("按浏览器时区渲染同一个绝对时刻", () => {
+    const ts = Date.parse("2026-01-02T06:23:45Z");
+    const d = new Date(ts);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    expect(clockTime(ts, "zh")).toBe(`${pad(d.getHours())}:${pad(d.getMinutes())}`);
+  });
+
+  it("无效值给空串，不画出一个 NaN:NaN", () => {
+    expect(clockTime(NaN, "zh")).toBe("");
+    expect(clockTime(Infinity, "zh")).toBe("");
   });
 });

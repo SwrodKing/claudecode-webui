@@ -365,14 +365,26 @@ describe("MessageList 滚动性能", () => {
 });
 
 describe("MessageList 本轮用量", () => {
-  it("时长只出现一次：回填到回答那一行后，result 条不再重复", () => {
+  // 耗时只在收起行（TurnCollapse 的「已完成，用时 …」）出现，回答下面那行不重复；
+  // 成功回合的 result 条更是一个字都不写（见 ResultBar），所以整屏至多一处。
+  it("耗时不在回答下面重复，成功回合的 result 也不报", () => {
     const items: Item[] = [
       { id: "u1", seq: 0, ts: 0, kind: "user", text: "问题" },
-      { id: "a1", seq: 1, ts: 0, kind: "assistant", text: "答案", streaming: false, turn: { durationMs: 5000 } },
+      {
+        id: "a1",
+        seq: 1,
+        ts: 0,
+        kind: "assistant",
+        text: "答案",
+        streaming: false,
+        turn: { durationMs: 5000, usage: { contextTokens: 9_000, turnInputTokens: 1200, outputTokens: 300 } },
+      },
       { id: "r1", seq: 2, ts: 0, kind: "result", durationMs: 5000, denials: [], isError: false },
     ];
     render(<MessageList items={items} />);
-    expect(screen.getAllByText("00:05")).toHaveLength(1);
+    // 回答下面报的是消耗，不是「00:05」那样的耗时。
+    expect(screen.queryByText("00:05")).toBeNull();
+    expect(screen.getByText(/本轮 1\.5K tok/)).toBeInTheDocument();
   });
 });
 

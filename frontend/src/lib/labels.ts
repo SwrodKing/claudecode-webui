@@ -50,10 +50,28 @@ export function relativeTime(iso: string | undefined, now = Date.now(), locale: 
   return new Date(t).toLocaleDateString(locale === "en" ? "en-US" : "zh-CN", { month: "numeric", day: "numeric" });
 }
 
-/** 消息时间 HH:mm。 */
+/**
+ * 时刻 → 「HH:mm」，**固定 24 小时制**，时区跟随浏览器。
+ *
+ * 三条都是刻意的，别改：
+ * - **`hour12: false` 不能省**：`en-US` 默认是 12 小时制，英文界面上会得到
+ *   「02:23 PM」——同一条消息在中文下是 14:23、英文下换个写法，同一个界面上
+ *   两种时间语言并存。中文 locale 本来就是 24 小时，所以这个参数只影响英文，
+ *   但正因为「只在一种语言下坏」，漏了它很难被发现（踩过）。
+ * - **不要写 `hourCycle: "h24"`**：它把午夜渲染成 `24:05`，而 `hour12: false`
+ *   是 `00:05`（实测 Chromium）。24:05 不是合法时刻。
+ * - **不要传 `timeZone`**：不传就是浏览器所在时区，用户换到别的时区打开
+ *   （出差、跨时区服务器）看到的是自己本地的时间。后端给的是带偏移的 RFC3339
+ *   （`2026-01-02T14:23:45+08:00`），`Date.parse` 还原成绝对时刻，偏移在这一步
+ *   就被正确消化了，这里不需要也不该再关心它。
+ */
 export function clockTime(ts: number, locale: Locale = "zh"): string {
   if (!Number.isFinite(ts)) return "";
-  return new Date(ts).toLocaleTimeString(locale === "en" ? "en-US" : "zh-CN", { hour: "2-digit", minute: "2-digit" });
+  return new Date(ts).toLocaleTimeString(locale === "en" ? "en-US" : "zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
 }
 
 const MODE_LABELS: Record<string, string> = {

@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AssistantBubble } from "./AssistantBubble";
+import { I18nProvider } from "../../lib/i18n";
+
+// 本地时间 14:23（用本地时区构造，测试机器在哪个时区都成立）。
+const ANSWER_AT = new Date(2026, 0, 2, 14, 23, 45).getTime();
 
 const copyText = vi.fn();
 
@@ -29,11 +33,12 @@ describe("AssistantBubble 复制回复", () => {
     expect(await screen.findByText("已复制")).toBeInTheDocument();
   });
 
-  it("回合结束后在复制按钮旁给出本轮消耗", () => {
+  it("回合结束后在复制按钮旁给出回答时间与本轮消耗", () => {
     render(
       <AssistantBubble
         text="答案"
         streaming={false}
+        ts={ANSWER_AT}
         turn={{
           durationMs: 42_100,
           // 这一轮（含工具调用里的输入侧）合计 1.1M tok，输出只有 9.1K。
@@ -48,8 +53,15 @@ describe("AssistantBubble 复制回复", () => {
         }}
       />,
     );
-    // 耗时是时:分:秒，不是「42.1s」。
-    expect(screen.getByText("00:42 · 本轮 1.1M tok")).toBeInTheDocument();
+    // 14:23 是这条回答产生的时刻（固定 24 小时制），不是「这一轮跑了 42 秒」。
+    expect(screen.getByText("14:23 · 本轮 1.1M tok")).toBeInTheDocument();
+  });
+
+  // 耗时是「过程」的信息，收起行（TurnCollapse 的「已完成，用时 3 分 15 秒」）已经说了。
+  // 在结论下面再报一遍，读者得先分辨「04:53」是几点还是多久。
+  it("不报本轮耗时", () => {
+    render(<AssistantBubble text="答案" streaming={false} turn={{ durationMs: 293_100 }} />);
+    expect(screen.queryByText("04:53")).toBeNull();
   });
 
   // 速度是窗口加权的估算（工具循环里会上下跳），摆在结论下面读起来像个精确指标。
@@ -68,20 +80,32 @@ describe("AssistantBubble 复制回复", () => {
     expect(screen.queryByText(/tok\/s/)).toBeNull();
   });
 
-  it("几分钟的回合按分:秒显示，不再只报秒数", () => {
-    render(<AssistantBubble text="答案" streaming={false} turn={{ durationMs: 293_100 }} />);
-    // 293.1s → 04:53，不再是「293.1s」。
-    expect(screen.getByText("04:53")).toBeInTheDocument();
+  // 英文界面默认是 12 小时制（`02:23 PM`），与中文那侧的 14:23 是两种写法。
+  // 「固定 24 小时制」就是这个用例钉住的东西。
+  it("英文界面也是 24 小时制", () => {
+    render(
+      <I18nProvider locale="en">
+        <AssistantBubble
+          text="answer"
+          streaming={false}
+          ts={ANSWER_AT}
+          turn={{ usage: { contextTokens: 9_000, turnInputTokens: 1000, outputTokens: 100 } }}
+        />
+      </I18nProvider>,
+    );
+    expect(screen.getByText(/^14:23 · turn/)).toBeInTheDocument();
+    expect(screen.queryByText(/PM|AM/)).toBeNull();
   });
 
-  it("超过一小时的回合带小时位", () => {
-    render(<AssistantBubble text="答案" streaming={false} turn={{ durationMs: 3_723_000 }} />);
-    expect(screen.getByText("1:02:03")).toBeInTheDocument();
+  it("没有时间戳时只报消耗，不留一个空的点", () => {
+    render(<AssistantBubble text="答案" streaming={false} turn={{ usage: { contextTokens: 9_000, turnInputTokens: 1_100_000, outputTokens: 9_330 } }} />);
+    expect(screen.getByText("本轮 1.1M tok")).toBeInTheDocument();
   });
 
   it("流式中不显示用量（还没结算）", () => {
-    render(<AssistantBubble text="半句" streaming turn={{ durationMs: 1_000 }} />);
+    render(<AssistantBubble text="半句" streaming ts={ANSWER_AT} turn={{ durationMs: 1_000 }} />);
     expect(screen.queryByText(/本轮/)).toBeNull();
+    expect(screen.queryByText("14:23")).toBeNull();
   });
 
   it("流式未结束、或正文为空时不给复制入口", () => {
@@ -94,10 +118,18 @@ describe("AssistantBubble 复制回复", () => {
   });
 
   // 一轮里的过渡正文不配复制按钮（见 MessageList 的 replyCopy），只有最终回答给。
-  it("showCopy=false 时不渲染复制按钮，撤回耗时行照常", () => {
-    render(<AssistantBubble text="过渡正文" streaming={false} showCopy={false} turn={{ durationMs: 42_100 }} />);
+  it("showCopy=false 时不渲染复制按钮，用量行照常", () => {
+    render(
+      <AssistantBubble
+        text="过渡正文"
+        streaming={false}
+        showCopy={false}
+        ts={ANSWER_AT}
+        turn={{ usage: { contextTokens: 9_000, turnInputTokens: 1_100_000, outputTokens: 9_330 } }}
+      />,
+    );
     expect(screen.queryByRole("button", { name: "复制回复" })).toBeNull();
-    expect(screen.getByText("00:42")).toBeInTheDocument();
+    expect(screen.getByText("14:23 · 本轮 1.1M tok")).toBeInTheDocument();
   });
 
   it("copyText 给了就复制它（整轮正文），不是这一条自己的正文", async () => {

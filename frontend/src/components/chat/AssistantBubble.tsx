@@ -1,24 +1,29 @@
 import { Markdown } from "../common/Markdown";
 import { CopyButton } from "./CopyButton";
-import { useT } from "../../lib/i18n";
+import { useLocale, useT } from "../../lib/i18n";
+import { clockTime } from "../../lib/labels";
 import { formatTokens } from "../../lib/usage";
-import { formatDuration } from "../../lib/elapsed";
+import type { Locale } from "../../lib/i18n";
 import type { TurnUsage } from "../../lib/model";
 
 /**
- * 本回合的用量文案：「04:53 · 本轮 1.1M tok」。
+ * 本回合的用量文案：「14:23 · 本轮 1.1M tok」。
  *
- * - 耗时是**时:分:秒**（到小时才带小时位），不是「293.1s」：一轮长任务跑几分钟，
- *   纯秒数得自己心算；
+ * - 前半是**这条回答产生的时刻**（`item.ts`），固定 24 小时制、时区跟随浏览器
+ *   （见 `labels.clockTime`）。实时流里它是完整 assistant 消息到达的时刻，转录回放里
+ *   是 CLI 写盘那一刻——两者都贴近「模型说完这句话」的时间，差的是传输与落盘的那点
+ *   延迟，不值得为此再造一个字段。**不再报「这一轮跑了多久」**：那是过程的信息，
+ *   收起来的过程行（`TurnCollapse` 的「已完成，用时 3 分 15 秒」）已经说了，
+ *   在结论下面再报一遍，读者得先分辨「04:53」是几点还是多久。
  * - 那个数是**这一轮一共吃掉的 token**（输入含缓存 + 输出），不是「输出 tok」：
  *   一轮几十次工具调用里，输入侧占了绝大多数，只报输出会让人以为几乎没花钱。
  * - **不报 tok/s**：速度是「窗口加权」的估算（`lib/usage.throughput`），同一轮里会随
  *   工具循环上下跳，摆在结论下面读起来像个精确指标。要看速度去底栏那个用量弹层，
  *   那里有上下文与速度的完整口径（见 AGENTS.md 的用量行那条）。
  */
-function turnParts(turn: TurnUsage, t: (zh: string, en?: string) => string): string[] {
+function turnParts(turn: TurnUsage, ts: number | undefined, t: (zh: string, en?: string) => string, locale: Locale): string[] {
   const parts: string[] = [];
-  if (turn.durationMs !== undefined) parts.push(formatDuration(turn.durationMs));
+  if (ts !== undefined) parts.push(clockTime(ts, locale));
   const usage = turn.usage;
   const total = (usage?.turnInputTokens ?? 0) + (usage?.outputTokens ?? 0);
   if (total > 0) parts.push(`${t("本轮 ", "turn ")}${formatTokens(total)} tok`);
@@ -28,12 +33,17 @@ function turnParts(turn: TurnUsage, t: (zh: string, en?: string) => string): str
 export function AssistantBubble({
   text,
   streaming,
+  ts,
   turn,
   showCopy = true,
   copyText,
 }: {
   text: string;
   streaming: boolean;
+  /**
+   * 这条回答产生的时刻（unix 毫秒）。实时流里是完整消息到达的时刻、转录回放里是
+   * CLI 写盘那一刻，下面那行小字用它报「这条回答是什么时候出来的」。
+   */
   ts?: number;
   /** 回合结束时 normalize 回填的用量（只挂在该回合最后一条回答上）。 */
   turn?: TurnUsage;
@@ -55,7 +65,8 @@ export function AssistantBubble({
   copyText?: string;
 }) {
   const t = useT();
-  const parts = turn && !streaming ? turnParts(turn, t) : [];
+  const locale = useLocale();
+  const parts = turn && !streaming ? turnParts(turn, ts, t, locale) : [];
   const canCopy = showCopy && text.trim() !== "";
   return (
     <div className="relative">
@@ -71,7 +82,7 @@ export function AssistantBubble({
           {parts.length > 0 && (
             <span
               className="ml-0.5 min-w-0 truncate tabular-nums"
-              title={t("本轮耗时 · 本轮消耗的 token", "Turn time · tokens spent this turn")}
+              title={t("回答时间 · 本轮消耗的 token", "Time · tokens spent this turn")}
             >
               {parts.join(" · ")}
             </span>
