@@ -207,7 +207,10 @@ describe("TopBar 在飞牛打开工作区", () => {
 });
 
 describe("TopBar 后台操作", () => {
-  const bg = [
+  // **必须每例现算**：`startedAt` 写在模块级常量里的话，它的值是 import 那一刻算的，
+  // 而断言写的是「12s」。跑测机器的 import 与用例执行之间只要跨过一秒，算出来就是
+  // 13s —— 一个与代码无关、全量跑时偶尔红一次的 flake（实测复现过）。
+  const bg = () => [
     {
       taskId: "task-1",
       toolUseId: "tu1",
@@ -220,7 +223,7 @@ describe("TopBar 后台操作", () => {
   ];
 
   it("与子智能体是两个入口：后台操作有自己的图标与列表", () => {
-    render(bar({ backgroundTasks: bg }));
+    render(bar({ backgroundTasks: bg() }));
     // 两个触发器同时在：子智能体（数量 2）与后台操作（数量 2）。
     expect(screen.getByLabelText("子智能体 2 个")).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText("后台操作 2 个进行中"));
@@ -232,14 +235,14 @@ describe("TopBar 后台操作", () => {
   });
 
   it("每一行都带运行时间（由启动时刻算，不依赖进度事件）", () => {
-    render(bar({ backgroundTasks: bg }));
+    render(bar({ backgroundTasks: bg() }));
     fireEvent.click(screen.getByLabelText("后台操作 2 个进行中"));
     expect(screen.getByText("12s")).toBeInTheDocument();
     expect(screen.getByText("3s")).toBeInTheDocument();
   });
 
   it("点一行就地展开详情（默认折叠），再点收起，菜单不关", () => {
-    render(bar({ backgroundTasks: bg }));
+    render(bar({ backgroundTasks: bg() }));
     fireEvent.click(screen.getByLabelText("后台操作 2 个进行中"));
 
     // 默认折叠：详情里的标签一个都不在。
@@ -257,7 +260,7 @@ describe("TopBar 后台操作", () => {
 
   it("进行中的可以手动中止，且要就地二次确认", () => {
     const onStop = vi.fn();
-    render(bar({ backgroundTasks: bg, onStopTask: onStop }));
+    render(bar({ backgroundTasks: bg(), onStopTask: onStop }));
     fireEvent.click(screen.getByLabelText("后台操作 2 个进行中"));
 
     const stop = screen.getAllByLabelText("中止");
@@ -278,7 +281,7 @@ describe("TopBar 后台操作", () => {
   });
 
   it("列表清空后入口自动隐藏", () => {
-    const { rerender } = render(bar({ backgroundTasks: bg }));
+    const { rerender } = render(bar({ backgroundTasks: bg() }));
     expect(screen.getByLabelText("后台操作 2 个进行中")).toBeInTheDocument();
 
     rerender(bar({ backgroundTasks: [] }));
