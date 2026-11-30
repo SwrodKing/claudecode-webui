@@ -893,11 +893,15 @@ hub ── manager ── session ── process ── claude (NDJSON)
 - 强调色固定为陶土色 `#D97757`，用 `bg-brand/text-brand` 等语义类，不要写死 slate/blue。
 - **循环动画只有两处**，都表达「正在干活」、都在 `prefers-reduced-motion` 下静止：
   ① 侧栏对话「进行中」的进度环（`common/StateDot` 的 `ongoing`，1.5s 匀速旋转，对齐 DSH）；
-  ② **回合计时行左边的翻书**（`common/BookLoader`，16px，5.2s 一个周期、翻一页后静止 3 秒，
-  见下面「计时行」那条）。呼吸灯/pulse 仍然禁止。
+  ② **回合计时行左边的翻书**（`common/BookLoader`，16px，5.2s 一个周期：前 1.14s 把右页
+  翻到左页上，之后静止 3 秒，见下面「计时行」那条）。呼吸灯/pulse 仍然禁止。
   **翻书不放进 StateDot**：StateDot 的 `ongoing` 还挂在两个 9px 的位置（侧栏对话行、
   子代理列表），而翻页在 16px 以下完全辨认不出来（14px 只剩书形、过程读不出，11px 是
   一串点）。要动那个图形时先看 `BookLoader` 顶部那段注释。
+  **翻页必须真的翻到左页**（`scaleX(1) → 0 → -1`）：只翻到书脊（`0`）就淡出，读起来是
+  书永远停在同一页、翻的动作永远做不完；落点是右页的镜像，与左页逐像素重合，所以
+  落地之后才收不透明度，看不见淡出。翻动页与底页**同色同透明度**——底页压一档的话
+  翻动页会像从另一本书上飘过来。
 - **输入框下方的用量行**（轮数 / tok/s / 上下文%）全部来自 claude CLI 的
   `usage` 与 `modelUsage.contextWindow`（见 `lib/usage.ts`）；CLI 没有「步骤数」与
   「实时 tok/s」，对应显示的是换算值，不要把它说成官方指标，也不要为此去猜。
