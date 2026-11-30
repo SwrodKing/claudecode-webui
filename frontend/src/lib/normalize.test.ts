@@ -1542,6 +1542,39 @@ describe("子代理任务事件", () => {
       expect(wake.summary).toBe('Background command "sleep 20" completed (exit code 0)');
       expect(wake.summary).not.toContain("Background command \"Background command");
     });
+
+    // 实时帧的 `summary` 对后台任务**常常是空串**（二进制里就是 `summary: x ?? ""`），
+    // 而回放那份是 CLI 写好的模板。名字因此要从卡片补——MCP 调用就退到工具名自己
+    // （它的入参是 `{url}` 之类，本来没有 description）。
+    // 少了这一档，同一条任务实时只剩一句「已完成」、刷新之后才出现名字。
+    it("MCP 任务的实时 summary 为空时，仍给出与回放同形的模板", () => {
+      const items = runWithNotification(
+        "mcp__ccweb-web__web_fetch",
+        { url: "https://example.com" },
+        'MCP tool "ccweb-web/web_fetch" was moved to the background as task task1',
+        "",
+      );
+      const wake = items.find((it) => it.kind === "wake") as Extract<Item, { kind: "wake" }>;
+      expect(wakeLabel(wake)).toBe("MCP 调用「ccweb-web/web_fetch」已完成");
+    });
+
+    // **状态词表实时与回放必须是同一张**：后台命令被 TaskStop 杀掉时实时帧给的是
+    // `killed`，只认 completed/failed/running/stopped 的话它被当成「认不出」保留旧值，
+    // 卡片停在「运行中」、触发条说「已返回」，而刷新之后变成「已停止」。
+    it("实时帧的 killed 也归成「已停止」（与回放同一张状态表）", () => {
+      const items = runWithNotification(
+        "Bash",
+        { command: "sleep 20", run_in_background: true, description: "等待 20 秒" },
+        "Command running in background with ID: task1",
+        "",
+        { status: "killed" },
+      );
+      const card = items.find((it) => it.kind === "tool" && it.subagent) as Extract<Item, { kind: "tool" }>;
+      expect(card.subagent?.status).toBe("stopped");
+      const wake = items.find((it) => it.kind === "wake") as Extract<Item, { kind: "wake" }>;
+      expect(wake.status).toBe("stopped");
+      expect(wakeLabel(wake)).toBe("后台命令「等待 20 秒」已停止");
+    });
   });
 
   // 被中断（TaskStop）的子代理**不写 task-notification**：转录里只有那条启动回执。

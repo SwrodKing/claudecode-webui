@@ -256,6 +256,7 @@ export function applyCLI(
   }
 }
 
+/** `task_*` 帧上的状态词 → 卡片状态。**实时与回放共用这一张表**。 */
 const NOTIFY_STATUS: Record<string, SubagentInfo["status"]> = {
   completed: "completed",
   failed: "failed",
@@ -767,8 +768,16 @@ function int(v: unknown): number | undefined {
   return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }
 
+/**
+ * `task_*` 帧上的状态词归一。
+ *
+ * **必须认全 `NOTIFY_STATUS` 那张表**（`killed` / `cancelled` / `error` ...）：实时帧上
+ * 后台命令被 TaskStop 杀掉时给的是 `killed`，只认那四个规范值的话状态被当成「认不出」
+ * 保留旧值，卡片就停在「运行中」、`wakeLabel` 说「已返回」——而刷新之后走
+ * `applyTaskNotification` 的同名表变成「已停止」。同一件事两个说法。
+ */
 function subagentStatus(v: unknown): SubagentInfo["status"] | undefined {
-  return v === "running" || v === "completed" || v === "failed" || v === "stopped" ? v : undefined;
+  return typeof v === "string" ? NOTIFY_STATUS[v] : undefined;
 }
 
 const TASK_SUBTYPES = new Set(["task_started", "task_progress", "task_updated", "task_notification"]);
@@ -1000,7 +1009,15 @@ function wakeSummaryFor(sub: SubagentInfo, live: string, input?: unknown, toolNa
   // 卡片上的 `description` 来自 `task_started`，而**后台子代理可能一条 task_started
   // 都没有**（它由 Agent 的 tool_use 直接起）。所以还要回落到那条 tool_use 的入参——
   // 转录回放读的也正是入参（`subagentEntries` 同一套兜底），两边才对得上。
-  const raw = (sub.description || inputDescription(input) || sub.type || "").trim() || firstLine(liveTrimmed);
+  //
+  // MCP 调用再退一档到**工具名自己**：实时帧的 `summary` 为空、卡片上也没有
+  // `description`（它的入参是 `{url}` 之类，本来就没有描述），而回放那份 summary
+  // 带着 `(ccweb-web/web_fetch)`。少了这一档，同一条任务实时只剩一句「已完成」、
+  // 刷新之后才出现名字——又一种「刷新就变样」。
+  const raw =
+    (sub.description || inputDescription(input) || sub.type || "").trim() ||
+    mcpToolRef(toolName) ||
+    firstLine(liveTrimmed);
   const short = raw.split("\n").find((line) => line.trim())?.trim().slice(0, 40) ?? "";
   if (!short) return "";
   // **角色词必须走 `isSubagentTask`，与页头列表同一份判据**（踩过两次）：
@@ -1017,9 +1034,41 @@ function wakeSummaryFor(sub: SubagentInfo, live: string, input?: unknown, toolNa
   // 也**不能沿用 `live`**：实时帧对后台子代理常常是空串，对别的任务给的是报告全文，
   // 直接摆上去既不稳定也不是模板形状。
   if (!isSubagentTask(sub.taskType, isAgentTool(toolName ?? ""))) {
-    return `Background command "${short}" completed (exit code 0)`;
+    // MCP 任务的模板与后台命令不同（`MCP task <id> (<工具名>) completed.`），
+    // 落到后台命令那一档的话，标签会写成「后台命令「ccweb-web/web_fetch」已完成」，
+    // 而刷新之后又变成「MCP 调用…」。
+    if (sub.taskType === "mcp_task" || (toolName ?? "").startsWith("mcp__")) {
+      return `MCP task ${sub.taskId || "task"} (${short}) ${statusWord(sub.status)}.`;
+    }
+    return `Background command "${short}" ${commandStatusWord(sub.status)}`;
   }
   return sub.background ? `Background agent "${short}" finished` : `Agent "${short}" finished`;
+}
+
+/** 收尾状态对应的过去式（只在重建模板时用；`wakeLabel` 自己按 `status` 说中文）。 */
+function statusWord(status: SubagentInfo["status"] | undefined): string {
+  if (status === "failed") return "failed";
+  if (status === "stopped") return "was stopped";
+  return "completed";
+}
+
+/** 后台命令那一档的收尾词：真实模板是 `completed (exit code 0)` / `was stopped`。 */
+function commandStatusWord(status: SubagentInfo["status"] | undefined): string {
+  if (status === "failed") return "failed";
+  if (status === "stopped") return "was stopped";
+  return "completed (exit code 0)";
+}
+
+/**
+ * `mcp__<服务>__<工具>` → `<服务>/<工具>`（CLI 自己的模板就是这个写法）。
+ *
+ * 不是 MCP 工具名时返回空串，交给调用方继续往下退。
+ */
+function mcpToolRef(toolName: string | undefined): string {
+  if (!toolName || !toolName.startsWith("mcp__")) return "";
+  const parts = toolName.split("__");
+  if (parts.length < 3) return "";
+  return `${parts[1]}/${parts.slice(2).join("__")}`;
 }
 
 /** 从 Agent 的 tool_use 入参里取任务描述（`task_started` 缺失时的唯一来源）。 */

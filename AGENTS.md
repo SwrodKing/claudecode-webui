@@ -1143,6 +1143,15 @@ hub ── manager ── session ── process ── claude (NDJSON)
   **入参那一档不能少**：后台子代理可能一条 `task_started` 都没有（由 Agent 的
   `tool_use` 直接起），那时卡片上没有 `description`，只有入参有；而转录回放读的
   也正是入参（`subagentEntries` 同一套兜底），两边才对得上。
+  **MCP 调用再退一档到工具名自己**（`mcp__<服务>__<工具>` → `<服务>/<工具>`）：
+  它的入参是 `{url}` 之类、本来就没有 description，而回放那份 summary 带着
+  `(ccweb-web/web_fetch)`。少了这一档，同一条任务实时只剩一句「已完成」、
+  刷新之后才出现名字。**MCP 与后台命令的模板不能混用**——落到后台命令那一档会
+  写成「后台命令「ccweb-web/web_fetch」已完成」。
+  **状态词表实时与回放必须是同一张**（`normalize.NOTIFY_STATUS`）：后台命令被
+  TaskStop 杀掉时实时帧给的是 `killed`，只认 completed/failed/running/stopped
+  的话它被当成「认不出」保留旧值——卡片停在「运行中」、触发条说「已返回」，
+  刷新之后（回放路径认这张表）才变成「已停止」。
   改这条链路时先看 `normalize.test.ts` 里「实时与转录回放给出同一行标签」那条用例：
   它同时跑两条路径、断言 `wakeLabel` 相等——只改一边就会红。
 - **`wakeLabel` 的角色词按 `<summary>` 的模板给，不能写死「子代理」**（同一张截图）：
@@ -1150,7 +1159,9 @@ hub ── manager ── session ── process ── claude (NDJSON)
   (exit code 0)` / `Background agent "…" didn't finish` / `Background shell command …` /
   `Agent "…" was stopped by Claude`。后台命令跑完却写「子代理「cd /tmp &&…」已完成」，
   用户会去找一个并不存在的子代理。`lib/model.wakeKind` 分出
-  agent / background-agent / command / other，`wakeLabel` 与 `WakeRow` 的图标都按它走
+  agent / background-agent / command / **mcp** / other（`MCP task <id> (<工具名>)
+  completed.` 单独一档——它既不是子代理也不是 shell 后台命令，落到 other 就只剩一句
+  「已完成」），`wakeLabel` 与 `WakeRow` 的图标都按它走
   （**不要用 `summary.includes("Agent")`**：`Background agent` 是小写 a，认不出来）。
   摘不出引号里的名字时（`Background shell command didn't finish…`）**只说
   「角色 + 状态」**，整句英文留给 `WakeRow` 的 `title` 悬停——以前会截成
