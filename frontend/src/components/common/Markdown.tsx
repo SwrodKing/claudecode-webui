@@ -370,9 +370,15 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null, trailin
         // 表格同理，见下面的 `table` 分支。
         <div key={key}>
           <pre className="chat-code max-w-full overflow-x-auto rounded-xl border border-line bg-[#0f1115] p-3 leading-relaxed text-[#e5e7eb]">
-            <code>{b.content.replace(/\n$/, "")}</code>
+            <code>
+              {b.content.replace(/\n$/, "")}
+              {/* 光标必须在 **`<code>` 里面**：挂在 `pre` 外面（哪怕同在这个 div 里）
+                  它就成了 `pre` 的兄弟，而外层是 `space-y-3` 的纵向流——流式正文正好
+                  收在一个代码块上时，光标会掉到代码框下方单独一行，读起来像「下面还有
+                  内容没显示」。`<code>` 的最后一个盒子就是正文末尾，跟着它才贴在字后面。 */}
+              {trailing}
+            </code>
           </pre>
-          {trailing}
         </div>
       );
     case "heading": {
@@ -444,14 +450,17 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null, trailin
               </tbody>
             </table>
           </div>
-          {trailing}
+          {/* 表格没有「可以贴光标」的文本末尾（最后一行是单元格，插流式光标等于往
+              表格里塞一个不是单元格的节点）。放在表下方**同一行**（不换行），流式
+              光标因此只是跟在表格下面，不会多占一段 `space-y-3` 的间距。 */}
+          {trailing && <span className="block">{trailing}</span>}
         </div>
       );
     case "hr":
       return (
         <div key={key}>
           <hr className="border-line" />
-          {trailing}
+          {trailing && <span className="block">{trailing}</span>}
         </div>
       );
     case "para":
