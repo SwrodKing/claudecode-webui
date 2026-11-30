@@ -295,6 +295,22 @@ describe("RightSidebar 换工作区", () => {
     // 回到开始页
     expect(screen.getByRole("button", { name: /工作区文件/ })).toBeInTheDocument();
   });
+
+  // 文件标签的 `path` 是**相对旧工作区**的写法。留着它，`FileTabPanel` 会拿新 cwd +
+  // 旧相对路径去读另一个目录里的同名文件：标题还是那个名字，内容却换了一棵树；
+  // 而且在新工作区点开同一个相对路径时会被按「已经开着」切过去，永远看不到真文件。
+  it("换工作区同样结束文件标签（相对路径对不上新目录）", () => {
+    const onClose = vi.fn();
+    const r = render(<RightSidebar cwd="/w" onClose={onClose} />);
+    act(() => {
+      useSidebarStore.setState({ openRequest: { path: "src/a.ts", seq: 1 } });
+    });
+    expect(screen.getByText(/FILE-TAB src\/a\.ts/)).toBeInTheDocument();
+
+    r.rerender(<RightSidebar cwd="/w2" onClose={onClose} />);
+    expect(screen.queryByText(/FILE-TAB/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "a.ts" })).toBeNull();
+  });
 });
 
 describe("RightSidebar 刷新后恢复标签", () => {

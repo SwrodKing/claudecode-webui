@@ -339,8 +339,15 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     if (!cwdChanged && !becameVisible) return;
     if (cwdChanged) {
       termSeq.current = 0;
-      // 文件 / Git 标签各自留在原来那一栏（换工作区不该把两栏收成一栏）；
-      // 终端与子代理仍然结束——旧 shell 的 cwd 已不成立。
+      // 文件 / Git 标签各自留在原来那一栏（换工作区不该把两栏收成一栏）。
+      //
+      // 终端、子代理与**文件标签**都结束：
+      //   - 终端：旧 shell 的 cwd 已经不成立（见上面那段）；
+      //   - 文件：`tab.path` 是**相对旧工作区**的写法，留着它 `FileTabPanel` 会拿
+      //     新 cwd + 旧相对路径去读另一个目录里的同名文件——标签标题还是那个名字，
+      //     内容却换了一棵树；而且同一个相对路径在新工作区点开时会被按「已经开着」
+      //     切过去，永远看不到真正的那个文件。存档本来就是按 cwd 分开记的
+      //     （`lib/rightTabs`），回到旧工作区时它自己会回来。
       const kept = tabs.filter((tab) => tab.kind === "files" || tab.kind === "git");
       setTabs(kept);
       // 这排标签从此归新工作区：不更新的话落盘会一直被 `tabsCwd !== cwd` 挡住。
