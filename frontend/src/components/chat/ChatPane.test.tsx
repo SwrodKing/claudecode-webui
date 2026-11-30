@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ChatPane, CONN_BAR_DELAY } from "./ChatPane";
 import { useAppStore } from "../../store/useAppStore";
 import { askConfirm } from "../common/SystemDialogs";
@@ -79,6 +79,17 @@ describe("ChatPane 新对话布局", () => {
   it("有消息的对话不显示工作区选择器", () => {
     setup("c1", [conv({ messages: 4 })], [session("c1")]);
     expect(screen.queryByRole("button", { name: "工作区" })).not.toBeInTheDocument();
+  });
+
+  // 背景人像只在新对话页出现：它有消息时是噪音，而且消息区是滚动容器，
+  // 绝对定位的背景会跟着内容跑。
+  it("新对话页有人像点阵背景，有消息的对话没有", () => {
+    setup("c1", [conv({ messages: 0 })], [session("c1")]);
+    expect(screen.getByTestId("hero-dots")).toBeInTheDocument();
+    cleanup();
+
+    setup("c2", [conv({ id: "c2", messages: 4, title: "已有对话" })], [session("c2")]);
+    expect(screen.queryByTestId("hero-dots")).not.toBeInTheDocument();
   });
 });
 

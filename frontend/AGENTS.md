@@ -62,6 +62,8 @@ src/
   lib/fnos.ts          飞牛宿主桥接：目录授权（authorizeUserFile）+ 回包归一化（纯函数部分可测）
   lib/mention.ts       输入框 `@` 引用语法：token 检测/格式化/替换/面包屑（纯函数，对齐 DSH grammar）
   lib/commands.ts      输入框 `/` 指令补全：查询串判定 + 前缀优先排序（纯函数）
+  lib/heroDots.ts      新对话页背景人像点阵：base64 位图 → 圆点（覆盖率 8 档，纯函数）
+  lib/heroDots.data.ts 点阵数据（**生成物**，由 scripts/README.md 的步骤从一张立绘转出）
   assets/claude-code.svg 品牌图标：左侧栏 / 鉴权页品牌标记 + 浏览器标签页图标（index.html 的 favicon）
   store/useAppStore.ts zustand 全局状态（只做状态搬运）
   store/useSidebarStore.ts 右侧栏数据（文件树/Git/预览，所有 fetch 收敛在这里）
@@ -87,6 +89,7 @@ src/
                        / ImageLightbox（正文图片放大）
                        / UsageStats（轮数 / 总量 / 速度 + 占用环**整块一个按钮**，点开用量弹层）
                        / ResultBar / WorkspacePicker
+                       / HeroDotsBackdrop（新对话页背景人像点阵：延迟→渐入→停留→渐出→移除）
   components/tools/    ToolCardHost（注册表）/ AgentCard / BashCard / EditCard / AskQuestionCard（提问回放）
                        / AskReplyBubble（已作答的提问：问题 + 我的回答渲染成用户气泡）
                        / GenericCard（兜底）
@@ -148,6 +151,31 @@ src/
     **翻页要翻到左页**（`scaleX(1) → 0 → -1`）：停在书脊就淡出等于动作永远做不完；
     落点与左页逐像素重合，落地之后才收不透明度，看不见淡出。三片页同色同透明度。
     新增任何循环动画前先想清楚：它表达的是「正在干活」，还是好看？
+    **新对话页的人像点阵不算第三处**（`components/chat/HeroDotsBackdrop`）：
+    它走的是**完整生命周期**——延迟 1.2s → 渐入 1.1s → 停留 2.4s → 渐出 1.1s
+    → **从 DOM 移除**（`HERO_DOTS_LIFE`）。也就是说它根本不常驻：播完页面上只剩
+    标题与输入框。`prefers-reduced-motion` 下不播过渡（延迟后直接出现、随后直接消失）。
+    静止页面上放循环动画就是呼吸灯，这条规则没有为它开口子。
+    - **节奏只有一份真源**：时间写在上面的 JS 常量里，渐入 / 渐出的**时长**经
+      CSS 变量 `--hero-fade-in` / `--hero-fade-out` 传给 `styles.css` 的
+      `transition`。不要改成 keyframes——那要把「延迟 / 渐入 / 停留 / 渐出」四段
+      都写死在百分比里，改一个时长就得连百分比一起算。
+    - **整幅的浓度走 `.hero-dots` 的 `opacity`，单点的覆盖率走 `fill-opacity`**：
+      两个不同的属性，所以逐点动画不会把覆盖率冲掉。混用同一个属性时，
+      淡入会把边缘的柔化一起抹平。
+    - **点阵是「一张立绘转出来的」，不是手画的几何图形**（`lib/heroDots.ts` +
+      `lib/heroDots.data.ts`）：整幅图缩到 400px 宽后逐像素取「离白多远」当覆盖强度，
+      按 1.9 的网格做 3×3 覆盖率采样，覆盖量量化成 8 档、每点 3 bit。
+      **颜色全部丢掉**（运行时只用 `--c-brand` 画圆点），所以换主题不需要重采样。
+      重新生成的步骤见 `scripts/README.md`。
+    - **不能用二值 alpha**：立绘是白底、衣料是米白，两者亮度只差十几个点，
+      判「不透明」会把整条裙子连同背景一起吃掉。
+    - **点距必须小于最细结构的宽度**（这里是头宽 16 → 步长 1.4–1.9）：
+      步长再大，头部的椭圆会被采样成方块（试过 2.5，放大看是一个矩形）。
+    - **数据是一个模板字符串，不要用 `+` 拼接**：base64 里本身就有 `+`，
+      按 `+` 切分会把数据切坏，而 `heroDots.test.ts` 钉住点数（2959）能立刻发现。
+    - **跑完要真的移除**（`phase === "gone"` 时 `return null`）：2959 个 `<circle>`
+      留在不可见的 SVG 里没有意义，而且新对话页随时会变成正常对话页。
 12. 输入框 `+` 是**添加菜单**（`common/Menu` 的 `attachTo`：贴在输入卡上方、与它同宽且
     左右对齐、朝上长，不盖住输入框；高度只给通用上限的一半，命令多时面板内部滚动）：
     本地文件/图片、

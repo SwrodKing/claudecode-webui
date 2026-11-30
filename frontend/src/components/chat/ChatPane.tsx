@@ -29,6 +29,7 @@ import { draftKeyFor } from "../../lib/drafts";
 import { useBusyEnter } from "../../lib/busyEnter";
 import { MarkdownMediaContext, type MarkdownMedia } from "../common/Markdown";
 import { ImageLightbox } from "./ImageLightbox";
+import { HeroDotsBackdrop } from "./HeroDotsBackdrop";
 
 interface Props {
   onToggleSidebar: () => void;
@@ -494,6 +495,10 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
             : "relative shrink-0 px-3 pb-[calc(env(safe-area-inset-bottom,0px)+8px)] pt-2 md:px-6 md:pb-4"
         }
       >
+        {/* 新对话页的背景人像：一张立绘转出来的点阵（`HeroDotsBackdrop`）。
+            只在新对话页出现——已经有消息时它是噪音，而且消息区是滚动容器，
+            绝对定位的背景会跟着内容跑。 */}
+        {newChat ? <HeroDotsBackdrop /> : null}
         {/* 待审批 / 提问卡片吸附在输入框上方并**覆盖**对话区（不再占布局高度）。
             新对话页不会有待审批：还没有回合就不会有 can_use_tool，所以这里不必为
             「居中输入框」的布局单独算位置（真出现时这张卡会贴在容器上沿之外，不会被看到）。

@@ -672,6 +672,48 @@ pre {
   animation: rise-in 160ms ease-out;
 }
 
+/* 新对话页背景的人像点阵（`components/chat/HeroDotsBackdrop`）。
+   点阵本身是静态数据（一张立绘转出来的，见 `lib/heroDots.ts`），
+   `color` 决定点的颜色。它压在标题与输入框**下面**，所以浓度必须压到
+   「看得出是一个人形、读不清每个点」的程度——`opacity: 0.34` 是这条线：
+   再高一行，横穿人像的标题就开始糊。
+
+   **整幅的进出场走 `opacity` + `transition`，不用 keyframes**：节奏由
+   `HERO_DOTS_LIFE`（JS 里唯一一份）经 CSS 变量传进来，渐出结束后组件直接
+   从 DOM 移除。keyframes 得把「延迟 / 渐入 / 停留 / 渐出」四段都写死在
+   百分比里，改时长就要连同百分比一起改，两边必然对不上。
+   点的出现**不再逐点错峰**：整幅一起淡入已经够，逐点延迟会让渐出时
+   尾巴上留一层「迟迟不肯消失」的点。 */
+.hero-dots {
+  color: var(--c-brand);
+  opacity: 0;
+  transition: opacity var(--hero-fade-in, 1200ms) ease-out;
+}
+
+.hero-dots[data-phase="shown"] {
+  opacity: 0.34;
+}
+
+/* 渐出比渐入快一档：退场要利落，慢慢变淡会让人盯着等它消失。 */
+.hero-dots[data-phase="leaving"] {
+  opacity: 0;
+  transition-duration: var(--hero-fade-out, 1400ms);
+  transition-timing-function: ease-in;
+}
+
+/* 深色底上同一个 alpha 读起来更重（浅底是「加了点墨」，深底是「点亮了灯」），
+   所以暗色主题单独压一档。用同一个色相、只改浓度，不做第二套配色。 */
+:root[data-theme="dark"] .hero-dots[data-phase="shown"] {
+  opacity: 0.26;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* 减动效时不播过渡：延迟之后直接出现，随后直接消失。 */
+  .hero-dots {
+    transition: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-rise {
     animation: none;
