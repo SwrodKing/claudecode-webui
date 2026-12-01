@@ -72,4 +72,25 @@ describe("Collapsible 的标题行动作", () => {
     );
     expect(container.querySelector(".summary-tail")!.getAttribute("data-streaming")).toBeNull();
   });
+
+  /**
+   * 摘要**紧跟标题、从左往右读**，不推到行尾。
+   *
+   * 它是「思考 —— 正在想什么」这句话的后半截：`ml-auto` 靠右对齐会让它离标题半屏远，
+   * 看起来像另一列的独立文本（截图里就是那样）；而贴末尾滚动读到的永远是最新的几个字，
+   * 开头被裁掉。所以既不能 `ml-auto`，也不能是 `scrollLeft` 容器。
+   */
+  it("摘要在标题之后从左展开，不靠右对齐", () => {
+    const { container } = render(
+      <Collapsible title="思考" summary="先看布局" summaryTail>
+        正文
+      </Collapsible>,
+    );
+    const tail = container.querySelector(".summary-tail")!;
+    expect(tail.className).not.toContain("ml-auto");
+    expect(tail.className).not.toContain("overflow-x-auto");
+    expect(tail.className).toContain("flex-1");
+    // 标题与摘要在同一个 flex 行里，摘要在标题之后（DOM 顺序就是视觉顺序）。
+    expect(tail.previousElementSibling?.textContent).toBe("思考");
+  });
 });

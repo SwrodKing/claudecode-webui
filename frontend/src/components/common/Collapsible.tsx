@@ -36,7 +36,12 @@ interface Props {
 }
 
 /**
- * 流式摘要：溢出**纯靠 CSS** 裁掉。
+ * 流式摘要：**紧跟在标题之后、从左往右读**，溢出**纯靠 CSS** 裁掉。
+ *
+ * 它不推到行尾（不要 `ml-auto`）：思考的摘要是「思考 —— 正在想什么」这句话的后半截，
+ * 靠右对齐会让它离标题半屏远，读起来像另一列的独立文本（截图里就是这种观感）。
+ * 也不做任何横向滚动/贴末尾（不要 `scrollLeft`）：文字从左往右长，最右边超出宽度的那
+ * 一段被裁掉或渐隐，读者永远从开头读起。
  *
  * 以前这里每帧读 `scrollWidth` 再写 `scrollLeft`（`useLayoutEffect(pin, [text])`），
  * 那是每次流式增量各一次**强制同步布局**——整棵树要为读几何先算一遍布局，而它恰好
@@ -66,7 +71,7 @@ function SummaryTail({ text, font, streaming = false }: { text: string; font: st
   return (
     <span
       data-streaming={mask || undefined}
-      className={`summary-tail ml-auto min-w-0 overflow-hidden whitespace-nowrap pl-3 font-normal text-faint ${font}`}
+      className={`summary-tail min-w-0 flex-1 overflow-hidden whitespace-nowrap font-normal text-faint ${font}`}
     >
       {text}
     </span>
