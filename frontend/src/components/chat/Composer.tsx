@@ -39,6 +39,12 @@ interface Props {
   disabled: boolean;
   /** 连接断开时只禁用发送，保留输入框里的草稿与焦点。 */
   sendBlocked: boolean;
+  /**
+   * 连接已经不会自己恢复了（自动重连用尽 `failed`，或会话进程结束 `closed`）。
+   * 此时再说「正在重连…」是假的——只有用户点上方的红条里那颗「重连」才会再试一次，
+   * 输入框的提示必须照实说。
+   */
+  connLost?: boolean;
   starting: boolean;
   commands: CommandInfo[];
   busy: boolean;
@@ -88,6 +94,7 @@ const PERMISSION_MODES = ["default", "acceptEdits", "plan", "dontAsk", "bypassPe
 export function Composer({
   disabled,
   sendBlocked,
+  connLost = false,
   starting,
   commands,
   busy,
@@ -677,7 +684,9 @@ export function Composer({
   const hint = starting
     ? t("正在启动 Claude…", "Starting Claude…")
     : sendBlocked
-      ? t("连接断开，正在自动重连…", "Disconnected, reconnecting…")
+      ? connLost
+        ? t("连接已断开，点上方「重连」重试", "Disconnected; use Reconnect above")
+        : t("正在重连…", "Reconnecting…")
       : disabled
         ? (placeholder ?? t("连接未就绪", "Connection not ready"))
         : t("输入消息，/ 命令，@ 文件", "Message, / commands, @ files");

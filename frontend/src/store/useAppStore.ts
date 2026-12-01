@@ -43,7 +43,7 @@ import { userBubblePayload } from "../lib/attachments";
 import type { Item } from "../lib/model";
 import { ARCHIVED_NOTICE_EN, ARCHIVED_NOTICE_ZH } from "../lib/conversations";
 import { tr } from "../lib/i18n";
-import { ClaudeClient, type ConnStatus, type StatusDetail } from "../transport/client";
+import { ClaudeClient, SYSTEM_RETRY, type ConnStatus, type StatusDetail } from "../transport/client";
 import type {
   AuthMethod,
   ClaudeCheck,
@@ -877,7 +877,11 @@ function openSystemChannel(): void {
       // 断线期间的仓库变化不会有推送补上，重新连上时主动把每个订阅的仓库刷一次。
       for (const cwd of gitWatchHolders.keys()) notifyGitChanged(cwd);
     },
-  });
+    // 系统通道不设次数上限：它跟对话无关，长期离线（NAS 关机、手机在飞行模式）时
+    // 也必须在恢复之后自己接上，否则「有新版本 / 别的设备新建了对话」永远收不到。
+    // 会话通道才是有上限的（见 `SESSION_RETRY`）——那条决定用户能否发消息，
+    // 一直重试不如把结论交出去。
+  }, SYSTEM_RETRY);
   systemClient = client;
   client.connect();
   // 可见性只在系统通道打开后才有意义（订阅本身挂在它上面）：挂一次，进程内常驻。
@@ -951,12 +955,20 @@ async function refreshSubagentUsage(id: string): Promise<void> {
   });
 }
 
-/** 等 WS 真正 open；新建会话后立刻发送消息时不能只看 HTTP 返回。 */
-function waitForOpen(id: string, timeoutMs = 8000): Promise<boolean> {
+/**
+ * 等 WS 真正 open；新建会话后立刻发送消息时不能只看 HTTP 返回。
+ *
+ * 上限与自动重连的预算对齐（`SESSION_RETRY` 三次、合计不到 4 秒）：客户端用尽重试
+ * 之后**立刻**停下，不再空等到超时——那段时间里界面上已经挂着红条与「重连」按钮，
+ * 再让这一句发送卡 8 秒，用户会以为是发送请求本身慢。
+ */
+function waitForOpen(id: string, timeoutMs = 6_000): Promise<boolean> {
   return new Promise((resolve) => {
     const started = Date.now();
     const tick = () => {
-      if (clients.get(id)?.ready) return resolve(true);
+      const client = clients.get(id);
+      if (client?.ready) return resolve(true);
+      if (!client || client.status === "failed" || client.status === "closed") return resolve(false);
       if (Date.now() - started > timeoutMs) return resolve(false);
       window.setTimeout(tick, 60);
     };
@@ -2587,9 +2599,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
               /* refreshSessions 已把错误放进 state */
             });
         }
-        if (status === "reconnecting") {
-          // 第一次重连就核对会话是否还在：服务端重启后旧 id 已不存在，
-          // 早一点发现就能早一点 ensure 新会话，而不是等退避到 10s。
+        if (status === "failed") {
+          // 自动重连用尽（3 次 / 不到 4 秒）。两个可能：服务端没起来（网络断了、
+          // 网关在升级）或这个会话进程已经被回收——后者只有问一次才知道，问到就按
+          // `--resume` 把进程拉起来，界面不用等人点重试。真的连不上时它会失败返回，
+          // 红色横幅留在那儿等用户动手。
           void recoverSession(id, get);
         }
       },
@@ -2666,7 +2680,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // 刚 resume / 新建的会话，HTTP 已经返回但 WS 还在握手；等它真正 open 再发。
       const ok = await waitForOpen(id);
       if (!ok) {
-        set({ error: "连接尚未就绪，正在自动重连；稍后再发送即可" });
+        set({ error: "连接尚未就绪，请点对话区上方的「重连」重试" });
         return false;
       }
     }
@@ -2849,9 +2863,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
       message,
     });
     if (!sent) {
-      // 连接已经断了（自动重连中）：帧根本没发出去。保留卡片，否则用户以为批准了，
+      // 连接已经断了（重连中 / 重连用尽）：帧根本没发出去。保留卡片，否则用户以为批准了，
       // 而 CLI 仍挂在 can_use_tool 上，界面上再也点不到。
-      set({ error: "连接已断开，正在自动重连；稍后再批准一次" });
+      set({ error: "连接已断开，重连之后再批准一次" });
       return;
     }
     clearAskProgress(req.request_id);

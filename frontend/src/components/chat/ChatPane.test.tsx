@@ -148,45 +148,63 @@ describe("ChatPane 回合计时", () => {
 });
 
 describe("ChatPane 连接横幅", () => {
-  // 打开既有对话时历史已经先上屏，握手就那几十毫秒：这时候插一条横幅会把消息区
-  // 顶下去再拉回来，看起来就是「claude 一拉起整个界面闪一下」。
+  // 自动重连期间**不出任何横幅**：它是浮在对话区上方的一行，插进去会把消息区顶短、
+  // 消失时又长回来，而握手 / 重连都只有几秒。只有自动重连用尽（failed）与连接被
+  // 关闭（closed）才出红条 + 重连按钮。
   afterEach(() => {
     vi.useRealTimers();
   });
 
-  it("握手期间不插横幅，真的连不上才出现", () => {
+  it("自动重连期间不插横幅", () => {
     vi.useFakeTimers();
     setup("c1", [conv({ messages: 2 })], [session("c1")]);
     act(() => {
       useAppStore.setState({ conns: { c1: { state: "connecting" } } } as never);
     });
-    // 页面刚打开：历史在屏幕上，连接还在握手，不要多一行。
-    expect(screen.queryByText(/正在连接/)).not.toBeInTheDocument();
     act(() => {
-      vi.advanceTimersByTime(CONN_BAR_DELAY - 100);
+      vi.advanceTimersByTime(CONN_BAR_DELAY * 5);
     });
-    expect(screen.queryByText(/正在连接/)).not.toBeInTheDocument();
-    // 过了阈值仍然没连上：这才需要告诉用户，并给出「立即重试」。
+    expect(screen.queryByText(/连接/)).not.toBeInTheDocument();
     act(() => {
-      vi.advanceTimersByTime(200);
+      useAppStore.setState({ conns: { c1: { state: "reconnecting", attempt: 2 } } } as never);
     });
-    expect(screen.getByText(/正在连接/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /立即重试/ })).toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(CONN_BAR_DELAY * 5);
+    });
+    expect(screen.queryByText(/连接/)).not.toBeInTheDocument();
+  });
+
+  it("自动重连用尽才出红条与重连按钮", () => {
+    vi.useFakeTimers();
+    setup("c1", [conv({ messages: 2 })], [session("c1")]);
+    act(() => {
+      useAppStore.setState({ conns: { c1: { state: "failed", attempt: 3 } } } as never);
+    });
+    expect(screen.queryByText(/连接/)).not.toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(CONN_BAR_DELAY + 100);
+    });
+    expect(screen.getByText(/重试 3 次仍未成功/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /重连/ })).toBeInTheDocument();
   });
 
   it("连上以后不残留横幅", () => {
     vi.useFakeTimers();
     setup("c1", [conv({ messages: 2 })], [session("c1")]);
     act(() => {
-      useAppStore.setState({ conns: { c1: { state: "connecting" } } } as never);
+      useAppStore.setState({ conns: { c1: { state: "failed", attempt: 3 } } } as never);
     });
+    act(() => {
+      vi.advanceTimersByTime(CONN_BAR_DELAY + 100);
+    });
+    expect(screen.getByText(/重试 3 次仍未成功/)).toBeInTheDocument();
     act(() => {
       useAppStore.setState({ conns: { c1: { state: "open" } } } as never);
     });
     act(() => {
       vi.advanceTimersByTime(CONN_BAR_DELAY + 100);
     });
-    expect(screen.queryByText(/正在连接/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/重试 3 次仍未成功/)).not.toBeInTheDocument();
   });
 
   it("连接被关闭是终态，立刻说", () => {

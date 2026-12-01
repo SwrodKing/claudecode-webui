@@ -530,6 +530,18 @@ describe("Composer 发送结果", () => {
     expect(onSend).not.toHaveBeenCalled();
     expect(textarea().value).toBe("在线吗");
   });
+
+  // 输入框的提示要照实说：自动重连用尽之后再说「正在重连…」是假话，那时只有用户点
+  // 上方的「重连」才会再试一次（红条与按钮在 ChatPane 里，提示也跟着指过去）。
+  it("重连用尽之后提示改成「点上方重连」", () => {
+    setup({ sendBlocked: true, connLost: true });
+    expect(screen.getByPlaceholderText("连接已断开，点上方「重连」重试")).toBeInTheDocument();
+  });
+
+  it("重连进行中提示「正在重连…」", () => {
+    setup({ sendBlocked: true });
+    expect(screen.getByPlaceholderText("正在重连…")).toBeInTheDocument();
+  });
 });
 
 describe("Composer 待发送队列", () => {
