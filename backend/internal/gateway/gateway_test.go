@@ -1241,3 +1241,34 @@ func TestResumeSessionKeepsRecordedMode(t *testing.T) {
 		t.Fatalf("恢复时的 mode = %q，期望沿用记录里的 minimal", mgr.lastMode)
 	}
 }
+
+// 记录里没有模式（老对话 / 记录先于 mode 字段建立）时，用请求里带的那一份。
+//
+// 无条件用 `rec.Mode` 覆盖的话，`NormalizeMode("")` 会把前端传上来的
+// `conv.mode` 抹成 standard——而「空对话还没落元数据」那条路径正靠它。
+func TestResumeSessionFallsBackToRequestedMode(t *testing.T) {
+	srv, mgr := newTestServer(t, "")
+	dir := filepath.Join(srv.d.ProjectsRoot, "proj")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := "11111111-2222-3333-4555-666666666667"
+	conv := withConversationStore(t, srv)
+	// 有记录、但没有 mode（老版本写下的）。
+	if err := conv.Ensure(conversation.Record{
+		ID: id, Cwd: dir, CreatedAt: time.Now(), LastActive: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeTranscript(t, srv.d.HistoryDir, id, dir)
+
+	body := `{"cwd":"` + dir + `","resume":"` + id + `","mode":"minimal"}`
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/session", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if mgr.lastMode != manager.ModeMinimal {
+		t.Fatalf("mode = %q，记录里没有时应当用请求里带的 minimal", mgr.lastMode)
+	}
+}

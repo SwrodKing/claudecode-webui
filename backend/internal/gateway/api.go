@@ -149,7 +149,12 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			hasRecord = true
-			mode = manager.NormalizeMode(rec.Mode)
+			// **只有记录里真的写了模式才覆盖**：`rec.Mode` 为空说明这是老对话
+			// （或记录先于 mode 字段建立），此时请求里带的那份才是有信息量的——
+			// 无条件覆盖会把前端传上来的 `conv.mode` 抹成 standard。
+			if rec.Mode != "" {
+				mode = manager.NormalizeMode(rec.Mode)
+			}
 		}
 	}
 	var info manager.Info
