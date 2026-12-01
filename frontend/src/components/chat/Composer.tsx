@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNo
 import type { CommandInfo, WireAttachment } from "../../transport/types";
 import { useAppStore } from "../../store/useAppStore";
 import { commandDescription, permissionLabel } from "../../lib/labels";
-import { matchCommands, userCommands } from "../../lib/commands";
+import { commandKind, matchCommands, sortSkillsFirst, userCommands } from "../../lib/commands";
 import { canPickFnos, fnosHostAvailable, pickFnosFiles } from "../../lib/fnos";
 import { applyMention, formatMention, mentionPath, type MentionToken } from "../../lib/mention";
 import { MentionMenu } from "./MentionMenu";
@@ -212,8 +212,15 @@ export function Composer({
   const suggestions = useMemo(() => matchCommands(commands, text), [text, commands]);
 
   // 补全列表和「+ → 指令」共用同一份中文说明，别一个中文一个英文。
+  // `kind` 决定分段（技能 / 内置指令），两个入口用同一个判据，菜单不会一处一个样。
   const suggestionRows = useMemo(
-    () => suggestions.map((c) => ({ ...c, desc: commandDescription(c.name, c.description, locale) })),
+    () =>
+      suggestions.map((c) => ({
+        name: c.name,
+        argumentHint: c.argumentHint,
+        desc: commandDescription(c.name, c.description, locale),
+        kind: commandKind(c),
+      })),
     [suggestions, locale],
   );
 
@@ -537,11 +544,14 @@ export function Composer({
     },
   ];
 
-  const commandItems: MenuItem[] = userCommands(commands).map((c) => {
+  // 「+ → 指令」与 `/` 补全同一份候选、同一个分段（`lib/commands` 的 `sortSkillsFirst`
+  // + `commandKind`）：技能在前、内置在后，`Menu` 只在 `group` 变化处画一次标题。
+  // 两边顺序不一致的话，同一条指令会在一处排在第一屏、另一处要翻半天。
+  const commandItems: MenuItem[] = sortSkillsFirst(userCommands(commands)).map((c) => {
     const desc = commandDescription(c.name, c.description, locale);
     return {
       id: `cmd:${c.name}`,
-      group: t("指令", "Commands"),
+      group: commandKind(c) === "skill" ? t("技能", "Skills") : t("指令", "Commands"),
       label: (
         <span className="flex min-w-0 items-baseline gap-2">
           <span className="shrink-0 font-mono text-ink">/{c.name}</span>

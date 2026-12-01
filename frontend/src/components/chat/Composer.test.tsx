@@ -16,9 +16,11 @@ vi.mock("../../lib/fnos", () => ({
 
 const readHostFile = vi.fn();
 
+// `builtin: true` 是 CLI 给内置命令打的标记（`~/.claude/skills`、`.claude/commands`
+// 来的条目没有这个字段），菜单据此把「技能」与「内置指令」分成两段。
 const COMMANDS = [
-  { name: "compact", description: "压缩以上对话内容" },
-  { name: "model", description: "选择本会话使用的模型", argumentHint: "[model]" },
+  { name: "compact", description: "压缩以上对话内容", builtin: true },
+  { name: "model", description: "选择本会话使用的模型", argumentHint: "[model]", builtin: true },
 ];
 
 type ComposerProps = React.ComponentProps<typeof Composer>;
@@ -75,11 +77,12 @@ beforeEach(() => {
 });
 
 describe("Composer 添加菜单", () => {
-  it("「+」打开菜单，分「添加」与「指令」两组", () => {
-    setup();
+  it("「+」打开菜单，分「添加」「技能」与「指令」三组", () => {
+    setup({ commands: [...COMMANDS, { name: "my-skill", description: "自己装的" }] });
     openMenu();
 
     expect(screen.getByText("添加")).toBeInTheDocument();
+    expect(screen.getByText("技能")).toBeInTheDocument();
     expect(screen.getByText("指令")).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /本地文件/ })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /从飞牛选择/ })).toBeInTheDocument();
@@ -308,6 +311,47 @@ describe("Composer 指令补全", () => {
       // @ts-expect-error 删掉桩，别漏给别的用例
       delete Element.prototype.scrollIntoView;
     }
+  });
+
+  it("技能与内置指令分成两段，技能排在前面", () => {
+    setup({
+      commands: [
+        { name: "compact", description: "", builtin: true },
+        { name: "vercel-react-best-practices", description: "" },
+        { name: "model", description: "", builtin: true },
+      ],
+    });
+    fireEvent.change(textarea(), { target: { value: "/" } });
+
+    // 两段：技能那段先渲染，高亮也从技能的第一条开始。
+    expect(rowNames()).toEqual(["vercel-react-best-practices", "compact", "model"]);
+    expect(activeName()).toBe("vercel-react-best-practices");
+    expect(screen.getByText("技能")).toBeInTheDocument();
+    expect(screen.getByText("指令")).toBeInTheDocument();
+  });
+
+  it("只有一档时不画分段标题（多一行标题只是白占高度）", () => {
+    setup({ commands: [{ name: "compact", description: "", builtin: true }] });
+    fireEvent.change(textarea(), { target: { value: "/" } });
+
+    expect(screen.queryByText("技能")).toBeNull();
+    expect(screen.queryByText("指令")).toBeNull();
+  });
+
+  it("自装同名技能顶掉内置那条，并按技能归类", () => {
+    // 实测（2.1.333）：装一个叫 `compact` 的技能之后，`initialize` 只回**一行**——
+    // 描述换成技能自己的、带 `hostLineRunsOwn`、不带 `builtin`，内置那条不再出现。
+    // 所以这里不存在「同名两行」要处理，分类按有没有 `builtin` 走就对了：
+    // 这一行会被归进「技能」组。
+    setup({
+      commands: [{ name: "compact", description: "" }],
+    });
+    fireEvent.change(textarea(), { target: { value: "/" } });
+
+    expect(rowNames()).toEqual(["compact"]);
+    // 只有技能一档：不画分段标题（画了也只是「技能」一个孤零零的标题）。
+    expect(screen.queryByText("技能")).toBeNull();
+    expect(screen.queryByText("指令")).toBeNull();
   });
 
   it("长参数提示与长说明不会把列表撑出横向滚动", () => {

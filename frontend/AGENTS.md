@@ -187,6 +187,24 @@ src/
     有哪些指令」的答案，`/` 侧截断（曾经 `.slice(0, 8)`）会让人以为某条指令不存在，而
     `+` 菜单里明明有。匹配与排序在 `lib/commands.matchCommands`（前缀命中优先于子串命中，
     空查询给全部）；`↑↓` 选、`Enter` 填入、`Esc` 只关这一次，`Tab` 不拦（这里没有下钻）。
+    **技能与内置指令分成两段**（`lib/commands` 的 `commandKind` + `sortSkillsFirst`，
+    两个入口共用）：判据只看 CLI 回包里的 `builtin` 字段——CLI 自己的 schema 写着
+    「True when the command is Claude Code's own; absent for a command defined by a
+    user, project, plugin or MCP server」，2.1.333 实测 `initialize` 里内置 52 条都带
+    `true`、用户/项目技能 8 条一条都不带。**不要改按描述后缀 `(user)` / `(project)` /
+    `(plugin)` 判**：那些是 CLI 拼给人看的展示文案（`A3t()` 里拼的），`builtin` 才是
+    协议字段。非内置那一档实际含用户技能 / 项目技能 / 插件命令 / MCP 提示词四种来源，
+    **不继续拆**：CLI 只额外给了 `plugin` 一个字段，拆一半反而更难扫，菜单上统一叫
+    「技能」（= 不是 CLI 自带的）。`commands_changed` 中途换列表走的是同一个构造函数
+    （`Va()` 里的 `Pu()`），字段一致，**不需要第二条判据**，`lib/commands.test.ts` 有
+    用例钉住。
+    **同名不是一个要处理的场景**：装一个与内置同名的技能之后，回包只给**一行**
+    （描述换成技能自己的、带 `hostLineRunsOwn`、不带 `builtin`），内置那条不再出现
+    （2.1.333 实测）。schema 里 "Rows can share a name" 讲的是 schema 的通用能力，
+    别照着它去做去重/下标化。
+    分组**只改顺序、不改集合**：前缀命中仍然优先于子串命中，每组内部保持 CLI 给的顺序，
+    所以「敲 `/co` 找 compact」的行为不变；只有一段候选时**不画**分段标题（多一行标题
+    只是白占高度），分段标题同时给到 `ul` 的 `aria-label`（读屏拿不到那行视觉标题）。
     高亮按**名字**记而不是下标——敲字会让列表变短，下标一挪就落到别的指令上。
     **列表只许纵向滚**：`overflow-y-auto` 单独写时另一轴会被 CSS 算成 `auto`，长
     `argumentHint`（`[...]` 那种）一超宽整块列表就横着滚，必须显式
