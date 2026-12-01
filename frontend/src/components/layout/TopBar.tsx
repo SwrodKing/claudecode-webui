@@ -374,17 +374,6 @@ export function TopBar({ session, title, busy, subagents, onOpenSubagent, backgr
 
         <button
           type="button"
-          onClick={onToggleRight}
-          className={`rounded-lg p-1.5 hover:bg-black/5 ${rightOpen ? "bg-panel-strong text-ink" : "text-muted hover:text-ink"}`}
-          aria-label={rightOpen ? t("收起右侧栏", "Close right sidebar") : t("打开右侧栏", "Open right sidebar")}
-          aria-pressed={rightOpen}
-          title={rightOpen ? t("收起右侧栏", "Close right sidebar") : t("打开右侧栏", "Open right sidebar")}
-        >
-          <IconSidebarRight size={17} />
-        </button>
-
-        <button
-          type="button"
           onClick={(e) => {
             setMenuAnchor(e.currentTarget);
             setCopyState("idle");
@@ -430,6 +419,17 @@ export function TopBar({ session, title, busy, subagents, onOpenSubagent, backgr
             },
           ]}
         />
+
+        <button
+          type="button"
+          onClick={onToggleRight}
+          className={`rounded-lg p-1.5 hover:bg-black/5 ${rightOpen ? "bg-panel-strong text-ink" : "text-muted hover:text-ink"}`}
+          aria-label={rightOpen ? t("收起右侧栏", "Close right sidebar") : t("打开右侧栏", "Open right sidebar")}
+          aria-pressed={rightOpen}
+          title={rightOpen ? t("收起右侧栏", "Close right sidebar") : t("打开右侧栏", "Open right sidebar")}
+        >
+          <IconSidebarRight size={17} />
+        </button>
       </div>
     </header>
   );
