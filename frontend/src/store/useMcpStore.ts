@@ -7,7 +7,7 @@
 // 启动时连接的，要重开会话才生效。
 import { create } from "zustand";
 import { apiFetch } from "../lib/runtime";
-import type { McpPayload, McpProbe, McpScope, McpServer } from "../transport/types";
+import type { McpAuthStart, McpPayload, McpProbe, McpRuntimeStatus, McpScope, McpServer } from "../transport/types";
 
 const EMPTY: McpPayload = { user: [], project: [], project_root: "", user_path: "", project_path: "" };
 
@@ -38,12 +38,27 @@ interface McpState {
   busy: boolean;
   /** 正在探测的服务 key（`scope:name`），用来只转那一个按钮。 */
   probing: string | null;
+  /**
+   * 会话视角的运行态（`mcp_status`），按服务名索引。
+   *
+   * 这是「授权过没有」的唯一权威答案：探针只能说明地址通不通。
+   * 没有活跃会话时整张表为空 —— 界面据此说「打开一条对话才能看状态」。
+   */
+  runtime: Record<string, McpRuntimeStatus>;
+  /** 正在授权 / 登出的服务名，用来只转那一行。 */
+  authing: string | null;
 
   load: (cwd: string) => Promise<void>;
   save: (server: McpServer) => Promise<boolean>;
   remove: (scope: McpScope, name: string) => Promise<boolean>;
   setEnabled: (scope: McpScope, name: string, enabled: boolean) => Promise<boolean>;
   probe: (scope: McpScope, name: string) => Promise<void>;
+  /** 拉一次会话视角的状态；没有活跃会话时传空串（结果表跟着清空）。 */
+  loadRuntime: (sessionId: string) => Promise<void>;
+  /** 发起一次 OAuth 授权，返回要打开的地址（失败时返回 null 并写 error）。 */
+  startAuth: (sessionId: string, scope: McpScope, name: string, origin: string) => Promise<McpAuthStart | null>;
+  /** 清除某个服务的授权（登出）。 */
+  logout: (sessionId: string, name: string) => Promise<boolean>;
   setError: (msg: string | null) => void;
 }
 
@@ -66,6 +81,8 @@ export const useMcpStore = create<McpState>((set, get) => ({
   error: null,
   busy: false,
   probing: null,
+  runtime: {},
+  authing: null,
 
   load: async (cwd) => {
     set({ busy: true, error: null, cwd });
@@ -146,6 +163,53 @@ export const useMcpStore = create<McpState>((set, get) => ({
         probes: { ...s.probes, [key]: { ok: false, latency_ms: 0, error: errText(e) } },
         probing: null,
       }));
+    }
+  },
+
+  loadRuntime: async (sessionId) => {
+    if (!sessionId) {
+      // 没有活跃会话就没有权威状态：留着上一次的会让「needs-auth」一直挂着。
+      set({ runtime: {} });
+      return;
+    }
+    try {
+      const res = await apiFetch<{ servers: McpRuntimeStatus[] }>(
+        `/api/mcp/status?id=${encodeURIComponent(sessionId)}`,
+      );
+      const runtime: Record<string, McpRuntimeStatus> = {};
+      for (const s of res.servers ?? []) runtime[s.name] = s;
+      set({ runtime });
+    } catch {
+      // 状态查不到不是错误：那条对话可能刚好被回收。界面按「不知道」显示。
+      set({ runtime: {} });
+    }
+  },
+
+  startAuth: async (sessionId, scope, name, origin) => {
+    set({ authing: name, error: null });
+    try {
+      const res = await apiFetch<McpAuthStart>("/api/mcp/auth", {
+        method: "POST",
+        body: JSON.stringify({ id: sessionId, scope, name, cwd: withCwd(get(), scope), origin }),
+      });
+      set({ authing: null });
+      return res;
+    } catch (e) {
+      set({ error: errText(e), authing: null });
+      return null;
+    }
+  },
+
+  logout: async (sessionId, name) => {
+    set({ authing: name, error: null });
+    try {
+      await apiFetch("/api/mcp/logout", { method: "POST", body: JSON.stringify({ id: sessionId, name }) });
+      set({ authing: null });
+      await get().loadRuntime(sessionId);
+      return true;
+    } catch (e) {
+      set({ error: errText(e), authing: null });
+      return false;
     }
   },
 

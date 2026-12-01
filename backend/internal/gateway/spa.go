@@ -56,15 +56,23 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 }
 
 // rewriteBase 把 index.html 里的相对资源改成带 base 前缀的绝对路径，并插入 <base>。
+//
+// **空 base（TCP 直连通道）也必须注入 `<base href="/">`**：资源是 `./assets/…` 这种
+// 相对路径，而 SPA 路由可能不止一级（`/oauth/mcp/callback`）。没有 <base> 时浏览器
+// 按**文档地址**解析相对路径，于是那个请求会去找 `/oauth/mcp/assets/index-xxx.js`，
+// 全部 404、整页白屏。以前只有根路由，所以「空 base 直接返回原文」看不出问题。
 func rewriteBase(body []byte, base string) []byte {
 	base = strings.TrimRight(base, "/")
-	if base == "" {
-		return body
+	href := base + "/"
+	if base != "" {
+		// 有前缀时把相对资源改写成绝对路径（少一次 <base> 解析，也便于排查）。
+		s := string(body)
+		s = strings.ReplaceAll(s, `src="./assets/`, `src="`+base+`/assets/`)
+		s = strings.ReplaceAll(s, `href="./assets/`, `href="`+base+`/assets/`)
+		body = []byte(s)
 	}
 	s := string(body)
-	s = strings.ReplaceAll(s, `src="./assets/`, `src="`+base+`/assets/`)
-	s = strings.ReplaceAll(s, `href="./assets/`, `href="`+base+`/assets/`)
-	tag := `<base href="` + base + `/">`
+	tag := `<base href="` + href + `">`
 	if i := strings.Index(strings.ToLower(s), "<head"); i >= 0 {
 		if j := strings.Index(s[i:], ">"); j >= 0 {
 			pos := i + j + 1

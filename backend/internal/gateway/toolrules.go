@@ -39,3 +39,31 @@ func SessionToolRules(user []mcp.Server, searchEnabled bool) (allow, deny []stri
 	}
 	return allow, deny
 }
+
+// ConnectorToolRules 给「官方连接器」里的服务放行工具。
+//
+// 为什么需要：腾讯会议那一条有 36 个工具、钉钉每条十几到几十个。MCP 工具默认要过
+// `can_use_tool`，不预先放行的话用户每点一次都要点一次卡片——两三个回合之后模型就
+// 学会不碰这些工具了，等于白装。
+//
+// **只放行目录里登记过的名字**，不是「所有 http 型 MCP」：用户自己手填的服务仍然
+// 逐次审批（那条路上的命令/地址是用户自己写的，我们不知道它会做什么）。连接器是
+// 厂商官方端点、地址写死在 `lib/mcpConnectors.ts` 里，与内置服务同一档。
+//
+// 通配写法 `mcp__<服务>__*`（Agent SDK 的 server 级匹配）比逐个列工具名稳：工具集会
+// 随厂商版本增删，列名字等于给自己找维护负担，而漏掉的新工具会静默回到逐次审批。
+func ConnectorToolRules(user []mcp.Server, connectors map[string]bool) []string {
+	if len(connectors) == 0 {
+		return nil
+	}
+	var allow []string
+	for _, srv := range user {
+		if srv.Disabled || srv.Scope != mcp.ScopeUser {
+			continue
+		}
+		if connectors[srv.Name] {
+			allow = append(allow, "mcp__"+srv.Name+"__*")
+		}
+	}
+	return allow
+}

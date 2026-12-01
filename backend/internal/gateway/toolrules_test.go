@@ -67,3 +67,28 @@ func TestSessionToolRulesForScheduleAndBrowser(t *testing.T) {
 		t.Fatalf("allow 应有 %d 条，实际 %d: %v", want, len(allow), allow)
 	}
 }
+
+// 连接器：只放行目录里登记过、且真的在配置里的用户级服务。
+func TestConnectorToolRules(t *testing.T) {
+	connectors := map[string]bool{"notion": true, "linear": true}
+	user := []mcp.Server{
+		{Name: "notion", Scope: mcp.ScopeUser},
+		{Name: "linear", Scope: mcp.ScopeProject}, // 项目级同名：不是我们登记的那条
+		{Name: "mine", Scope: mcp.ScopeUser},      // 用户手填的：不预放行
+	}
+	allow := ConnectorToolRules(user, connectors)
+	if len(allow) != 1 || allow[0] != "mcp__notion__*" {
+		t.Fatalf("allow = %v", allow)
+	}
+
+	// 停用的不产生规则：配置里已经没有它，放行一条不存在的工具只是空规则。
+	disabled := []mcp.Server{{Name: "notion", Scope: mcp.ScopeUser, Disabled: true}}
+	if got := ConnectorToolRules(disabled, connectors); len(got) != 0 {
+		t.Fatalf("停用服务不该放行: %v", got)
+	}
+
+	// 没有目录（单测装配 / 老版本）时一条都不加。
+	if got := ConnectorToolRules(user, nil); len(got) != 0 {
+		t.Fatalf("没有目录时不该放行: %v", got)
+	}
+}

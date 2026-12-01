@@ -412,10 +412,19 @@ func TestRewriteBase(t *testing.T) {
 	}
 }
 
-func TestRewriteBaseNoopWithoutPrefix(t *testing.T) {
+// 空前缀（TCP 直连通道）**也要**注入 <base href="/">：资源是 `./assets/…`，
+// 而 SPA 路由可能不止一级（`/oauth/mcp/callback`）。没有 <base> 时浏览器按文档
+// 地址解析相对路径，会去找 `/oauth/mcp/assets/…`，全部 404、整页白屏。
+// 以前只有根路由，所以「空前缀原样返回」看不出问题。
+func TestRewriteBaseWithoutPrefixStillInjectsBase(t *testing.T) {
 	in := `<html><head></head><body><script src="./assets/a.js"></script></body></html>`
-	if got := string(rewriteBase([]byte(in), "")); got != in {
-		t.Fatalf("空前缀不应改动: %s", got)
+	got := string(rewriteBase([]byte(in), ""))
+	if !strings.Contains(got, `<base href="/">`) {
+		t.Fatalf("空前缀也要注入 <base href=\"/\">: %s", got)
+	}
+	// 资源保持相对写法（TCP 通道挂在根路径，相对路径本来就对）。
+	if !strings.Contains(got, `src="./assets/a.js"`) {
+		t.Fatalf("空前缀不该改写资源路径: %s", got)
 	}
 }
 

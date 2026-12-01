@@ -140,6 +140,32 @@ export interface McpServer {
   builtin?: boolean;
 }
 
+/** 一次 MCP 授权的发起结果（后端 /api/mcp/auth）。 */
+export interface McpAuthStart {
+  /** 要交给浏览器打开的授权页。 */
+  auth_url: string;
+  /**
+   * 非零表示 claude 自己监听了本机这个端口等回调（我们没给 redirectUri）。
+   * NAS 上这条用不了：localhost 指的是 NAS，浏览器在另一台机器。
+   */
+  callback_port?: number;
+  redirect_scheme?: string;
+  /** 发起时用的回调地址（展示与排错用）。 */
+  redirect_uri?: string;
+}
+
+/** 会话视角的 MCP 服务状态（`mcp_status` 的权威答案）。 */
+export interface McpRuntimeStatus {
+  name: string;
+  /** connected / needs-auth / failed / pending（开集，未知值照原样显示）。 */
+  status: string;
+  error?: string;
+  scope?: string;
+  source?: string;
+  serverInfo?: { name?: string; version?: string };
+  tools?: { name: string }[];
+}
+
 export interface McpPayload {
   user: McpServer[];
   project: McpServer[];

@@ -47,6 +47,18 @@ const (
 	// 任务控制：子代理 / 后台命令（2.1.325 实测有这两个控制请求）。
 	SubtypeStopTask        = "stop_task"
 	SubtypeBackgroundTasks = "background_tasks"
+	// 远程 MCP 的 OAuth（2.1.333 实测，SDK 侧是 mcpAuthenticate / mcpClearAuth /
+	// mcpSubmitOAuthCallbackUrl / mcpReconnect）。
+	//
+	// 为什么不自己实现 OAuth ：动态客户端注册、PKCE、资源指示器（RFC 8707）、
+	// 授权服务器的元数据发现（RFC 8414）全在 CLI 里，我们只负责把 URL 交给浏览器、
+	// 把回调地址交回去。凭据落在 $HOME/.claude/.credentials.json 的 mcpOAuth 下，
+	// 与本应用无关——我们既不读也不写那个文件。
+	SubtypeMCPAuthenticate = "mcp_authenticate"
+	SubtypeMCPCallbackURL  = "mcp_oauth_callback_url"
+	SubtypeMCPClearAuth    = "mcp_clear_auth"
+	SubtypeMCPReconnect    = "mcp_reconnect"
+	SubtypeMCPStatus       = "mcp_status"
 )
 
 // InitializeRequestID 是初始化握手的固定 request_id，便于日志与排查。
@@ -661,4 +673,76 @@ func BackgroundTasks(requestID, toolUseID string) []byte {
 		"request_id": requestID,
 		"request":    req,
 	})
+}
+
+// MCPAuthenticate 构造远程 MCP 的 OAuth 授权请求。
+//
+// redirectURI 是**我们自己**的回调地址（前端 SPA 路由）；只有回调只能由本机收
+// （CLI 自己起 localhost 端口那种）时才把 redirectURIToo 置真——NAS 上
+// `localhost` 指的是 NAS 本身，浏览器在另一台机器，那条路等于没有。
+// 实测（2.1.333）：传了 redirectURI 就原样进 authorize URL，`redirectScheme` 回
+// "custom"；不传则 CLI 自己监听一个 localhost 端口并把 `callbackPort` 带回来。
+func MCPAuthenticate(requestID, serverName, redirectURI string) []byte {
+	req := map[string]any{
+		"subtype":    SubtypeMCPAuthenticate,
+		"serverName": serverName,
+	}
+	if redirectURI != "" {
+		req["redirectUri"] = redirectURI
+		req["redirectUriOnly"] = true
+	}
+	return mustMarshal(map[string]any{
+		"type":       TypeControlRequest,
+		"request_id": requestID,
+		"request":    req,
+	})
+}
+
+// MCPCallbackURL 把浏览器的回调地址（带 code 与 state）交回 CLI。
+//
+// 首版实现（见 gateway.mcpAuthCallback 的注释）：CLI 只认完整回调地址，state 的
+// 校验在它那边做——我们不解码、不缓存、也不信任里面的任何东西。
+func MCPCallbackURL(requestID, serverName, callbackURL string) []byte {
+	return mustMarshal(map[string]any{
+		"type":       TypeControlRequest,
+		"request_id": requestID,
+		"request": map[string]any{
+			"subtype":     SubtypeMCPCallbackURL,
+			"serverName":  serverName,
+			"callbackUrl": callbackURL,
+		},
+	})
+}
+
+// MCPClearAuth 清除某个远程 MCP 保存的授权（登出）。
+func MCPClearAuth(requestID, serverName string) []byte {
+	return mustMarshal(map[string]any{
+		"type":       TypeControlRequest,
+		"request_id": requestID,
+		"request": map[string]any{
+			"subtype":    SubtypeMCPClearAuth,
+			"serverName": serverName,
+		},
+	})
+}
+
+// MCPReconnect 让 CLI 重新连接一个 MCP 服务。
+//
+// 授权成功之后必须调它：`mcp_status` 里的状态是**连接时**算出来的，刚拿到 token
+// 不会自动重连（实测 mock 服务：授权后 status 仍是 needs-auth，reconnect 之后才
+// 变 connected 并列出工具）。
+func MCPReconnect(requestID, serverName string) []byte {
+	return mustMarshal(map[string]any{
+		"type":       TypeControlRequest,
+		"request_id": requestID,
+		"request": map[string]any{
+			"subtype":    SubtypeMCPReconnect,
+			"serverName": serverName,
+		},
+	})
+}
+
+// MCPStatus 查当前会话里每个 MCP 服务的连接状态与工具清单。
+func MCPStatus(requestID string) []byte {
+	return ControlRequest(requestID, SubtypeMCPStatus)
 }

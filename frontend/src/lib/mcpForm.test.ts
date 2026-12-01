@@ -32,6 +32,25 @@ describe("parsePairs", () => {
     expect(invalid).toEqual(["bad line", "3X=2", "=空键"]);
   });
 
+  it("请求头按 HTTP 规则校验：允许连字符", () => {
+    // 这是回归用例：曾经两处共用环境变量那条规则，`X-Tencent-Meeting-Token`
+    // 被判成非法，腾讯会议 / 飞书的凭据在界面上根本填不进去。
+    const { pairs, invalid } = parsePairs(
+      "X-Tencent-Meeting-Token=abc\nX-Lark-MCP-Allowed-Tools=create-doc\nAuthorization=Bearer t",
+      "header",
+    );
+    expect(invalid).toEqual([]);
+    expect(pairs["X-Tencent-Meeting-Token"]).toBe("abc");
+    expect(pairs["X-Lark-MCP-Allowed-Tools"]).toBe("create-doc");
+    expect(pairs.Authorization).toBe("Bearer t");
+  });
+
+  it("请求头名带空格或冒号仍然报错（RFC 7230 的 token 不含它们）", () => {
+    const { pairs, invalid } = parsePairs("Bad Name=1\nBad:Name=2\nGood-Name=4", "header");
+    expect(pairs).toEqual({ "Good-Name": "4" });
+    expect(invalid).toEqual(["Bad Name=1", "Bad:Name=2"]);
+  });
+
   it("回填按键名排序，便于对比", () => {
     expect(formatPairs({ B: "2", A: "1" })).toBe("A=1\nB=2");
     expect(formatPairs(undefined)).toBe("");

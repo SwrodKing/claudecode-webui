@@ -142,6 +142,10 @@ type Server struct {
 	pluginAvailLoaded bool
 	pluginAutoTried   bool
 
+	// mcpAuth 是「刚发起、还没回调」的 MCP 授权，按 CLI 给的 state 索引。
+	// 回调页凭 state 找回会话 id —— 授权常常在另一台设备上完成，发起方拿不到它。
+	mcpAuth mcpAuthTable
+
 	// runner 是自动化任务的调度循环（装配层创建后接进来）；为 nil 时
 	// 「立即执行」返回 503。
 	runner *schedule.Runner
@@ -172,9 +176,9 @@ func New(d Deps, logger *log.Logger) *Server {
 		logger = log.New(os.Stdout, "[ccweb] ", log.LstdFlags)
 	}
 	s := &Server{
-		d:            d,
-		mux:          http.NewServeMux(),
-		log:          logger,
+		d:                d,
+		mux:              http.NewServeMux(),
+		log:              logger,
 		termSlots:        make(chan struct{}, maxTerminals),
 		logins:           authz.NewLoginLimiter(0, 0, 0),
 		pendingTurns:     make(map[string]pendingTurn),
@@ -278,6 +282,16 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/mcp", s.authed(s.handleDeleteMcp))
 	s.mux.HandleFunc("POST /api/mcp/enabled", s.authed(s.handleSetMcpEnabled))
 	s.mux.HandleFunc("POST /api/mcp/probe", s.authed(s.handleProbeMcp))
+	// 远程 MCP 的 OAuth：发起 / 回调 / 登出 / 查状态。控制请求发给活着的会话，
+	// 所以失败最常见的原因是「这条对话没在跑」（409），界面据此提示先打开对话。
+	s.mux.HandleFunc("POST /api/mcp/auth", s.authed(s.handleMcpAuth))
+	// 回调**不挂 s.authed**：授权常常在另一台设备上完成（手机扫码），那边的浏览器
+	// 没有我们的登录令牌，挂上去就是把一次成功的授权拦成 401。
+	// 安全性由 state 保证：它由 CLI 生成、一次性、只在本进程内存里存活 15 分钟，
+	// 伪造的请求拿不到它（见 mcp_pending.go 与 handleMcpAuthCallback 的校验）。
+	s.mux.HandleFunc("POST /api/mcp/auth/callback", s.handleMcpAuthCallback)
+	s.mux.HandleFunc("POST /api/mcp/logout", s.authed(s.handleMcpLogout))
+	s.mux.HandleFunc("GET /api/mcp/status", s.authed(s.handleMcpStatus))
 	// 内置浏览器：运行时（playwright 包 + 两个内核）的下载与状态。
 	s.mux.HandleFunc("GET /api/browser", s.authed(s.handleBrowserStatus))
 	s.mux.HandleFunc("POST /api/browser/install", s.authed(s.handleBrowserInstall))

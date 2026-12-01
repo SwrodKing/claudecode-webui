@@ -168,8 +168,9 @@ func TestUnixTokenStillEnforced(t *testing.T) {
 	}
 }
 
-// TCP 通道挂在根路径：即使部署配置了 baseurl，也不该要求前缀、更不该注入 <base>。
-func TestTCPHandlerServesRootWithoutBase(t *testing.T) {
+// TCP 通道挂在根路径：即使部署配置了 baseurl，也不该要求前缀；`<base>` 要注入，
+// 但补的是空前缀那一份（`<base href="/">`）。
+func TestTCPHandlerServesRootWithRootBase(t *testing.T) {
 	useSPAFS(t, "<html><head></head><body>app</body></html>")
 	srv, _ := newTestServer(t, "")
 	srv.d.Cfg.BaseURL = "/app/ccweb"
@@ -179,8 +180,10 @@ func TestTCPHandlerServesRootWithoutBase(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("TCP / = %d, want 200", rec.Code)
 	}
-	if body := rec.Body.String(); strings.Contains(body, "<base") {
-		t.Fatalf("TCP 通道不应注入 <base>：%s", body)
+	// TCP 通道要注入 **空前缀** 的 <base>（`<base href="/">`），不是不注入：
+	// 多级 SPA 路由（/oauth/mcp/callback）下没有它，`./assets/…` 会解析到子路径上。
+	if body := rec.Body.String(); !strings.Contains(body, `<base href="/">`) {
+		t.Fatalf("TCP 通道应注入 <base href=\"/\">：%s", body)
 	}
 
 	// 同一进程的 unix 通道仍然只认前缀。

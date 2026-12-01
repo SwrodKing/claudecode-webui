@@ -28,6 +28,7 @@ import { IconAlert, IconClock, IconPlus, IconRefresh, IconTrash } from "../commo
 import { Collapsible } from "../common/Collapsible";
 import { PageShell } from "./FeaturePage";
 import { SETTINGS_PANE_FLEX } from "./settings/SettingsSurface";
+import { ConnectorSettings } from "./ConnectorSettings";
 import { SearchSettings } from "./SearchSettings";
 import { BrowserSettings } from "./BrowserSettings";
 
@@ -150,7 +151,7 @@ export function McpSettings({
       return;
     }
     const env = parsePairs(draft.env);
-    const headers = parsePairs(draft.headers);
+    const headers = parsePairs(draft.headers, "header");
     if (env.invalid.length > 0 || headers.invalid.length > 0) {
       const lines = [...env.invalid, ...headers.invalid].join("、");
       setError(t(`这些行不是合法的 KEY=VALUE：${lines}`, `Not valid KEY=VALUE lines: ${lines}`));
@@ -301,6 +302,10 @@ export function McpSettings({
 
         <SearchSettings />
         <BrowserSettings />
+        {/* 官方连接器：内置能力那一排的第四块，形态与前两块一致（默认收起、
+            一行标题 + 摘要）。它放在「自动化任务」之前 —— 用户来这一页最常做的事
+            就是接一个现成的服务，而前两块是「配一次就不动」的本机能力。 */}
+        <ConnectorSettings />
         {/* 自动化任务：与上面两块同一排「内置能力」，也是一块默认收起的折叠块——
             这一排的样子必须一致（一行标题 + 摘要，点开才看内容），否则第三块像
             贴错了位置。但它只有说明：任务在侧栏的「自动化任务」页里建、在用户级

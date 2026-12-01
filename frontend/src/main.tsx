@@ -3,8 +3,10 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { AuthCallbackPage } from "./components/layout/AuthCallbackPage";
+import { McpCallbackPage } from "./components/layout/McpCallbackPage";
 import { applyFnosSafeArea, primeFnosSdk } from "./lib/fnos";
 import { isAuthCallbackPath } from "./lib/fnosAuth";
+import { isMcpCallbackPath } from "./lib/mcpAuth";
 import { runtimeBase } from "./lib/runtime";
 import "./styles.css";
 
@@ -21,9 +23,14 @@ applyFnosSafeArea();
 // 飞牛路由授权的回调页单独渲染：不挂应用壳层，否则授权回来时用户会被令牌门挡住，
 // 或者白白建立一个 WS 连接。判定见 lib/fnosAuth.isAuthCallbackPath。
 const callback = isAuthCallbackPath(window.location.pathname, runtimeBase());
+// 远程 MCP 的 OAuth 回调同样不挂壳层：它常常来自另一台设备（手机扫码），
+// 那边没有登录态，令牌门会把一次成功的授权拦成「请输入访问密码」。
+const mcpCallback = isMcpCallbackPath(window.location.pathname, runtimeBase());
 
 createRoot(el).render(
   <StrictMode>
-    <ErrorBoundary>{callback ? <AuthCallbackPage /> : <App />}</ErrorBoundary>
+    <ErrorBoundary>
+      {callback ? <AuthCallbackPage /> : mcpCallback ? <McpCallbackPage /> : <App />}
+    </ErrorBoundary>
   </StrictMode>,
 );

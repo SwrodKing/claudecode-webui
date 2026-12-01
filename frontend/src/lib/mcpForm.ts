@@ -7,6 +7,17 @@ import type { McpServer } from "../transport/types";
 /** 服务名规则与后端一致：它会成为配置里的 key 与工具名前缀 mcp__<name>__<tool>。 */
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
+/** 环境变量名：与后端 `mcp.envKeyRE` 一致。 */
+const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * HTTP 头名：RFC 7230 的 field-name（token 的全部字符）。
+ *
+ * 取**完整**字符集而不是只留字母数字加连字符：这条规则的用意是「别再把合法头名
+ * 判成非法」，收窄回一个子集等于换一种方式复现同一个 bug。
+ */
+const HEADER_KEY_RE = /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/;
+
 /** 参数输入框：一行一个，忽略空行；顺序原样保留（`-y` 必须在包名前面）。 */
 export function parseArgs(text: string): string[] {
   return text
@@ -25,10 +36,23 @@ export function formatArgs(args: string[] | undefined): string {
  *
  * 返回 invalid 而不是抛错：界面上要能把「哪几行没看懂」标出来，同时让其余行先保存。
  * 值里的等号是允许的（token 里常有），所以只按第一个等号切。
+ *
+ * 键名规则分两套，**不能共用一条**：
+ *   - 环境变量（`kind: "env"`，默认）必须是合法标识符：`[A-Za-z_][A-Za-z0-9_]*`；
+ *   - 请求头（`kind: "header"`）走 HTTP field-name 规则：token 字符 + 连字符，
+ *     不含冒号与空白。
+ *
+ * 曾经两处都用环境变量那条，于是 `X-Tencent-Meeting-Token`、`X-Lark-MCP-TAT`
+ * 这些真实存在的头名被判成非法——腾讯会议与飞书的 MCP 凭据在界面上根本填不进去，
+ * 只能手改 .claude.json。后端一直没这个限制（envKeyRE 只校验 env）。
  */
-export function parsePairs(text: string): { pairs: Record<string, string>; invalid: string[] } {
+export function parsePairs(
+  text: string,
+  kind: "env" | "header" = "env",
+): { pairs: Record<string, string>; invalid: string[] } {
   const pairs: Record<string, string> = {};
   const invalid: string[] = [];
+  const keyRE = kind === "header" ? HEADER_KEY_RE : ENV_KEY_RE;
   for (const raw of text.split("\n")) {
     const line = raw.trim();
     if (!line) continue;
@@ -38,7 +62,7 @@ export function parsePairs(text: string): { pairs: Record<string, string>; inval
       continue;
     }
     const key = line.slice(0, eq).trim();
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+    if (!keyRE.test(key)) {
       invalid.push(line);
       continue;
     }
