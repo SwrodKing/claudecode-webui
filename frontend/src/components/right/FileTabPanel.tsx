@@ -10,7 +10,6 @@
 // 源码行号、二进制占位都在里面），这里只负责「按路径把内容读回来」。
 import { useEffect, useRef, useState } from "react";
 import { useT } from "../../lib/i18n";
-import { copyText } from "../../lib/clipboard";
 import { useSidebarStore } from "../../store/useSidebarStore";
 import type { FsFile } from "../../transport/types";
 import { FilePreview } from "./FilePreview";
@@ -32,7 +31,6 @@ export function FileTabPanel({
   const [file, setFile] = useState<FsFile | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [copied, setCopied] = useState(false);
   /** 迟到的响应不许盖掉新请求（切标签、切工作区都可能改变目标）。 */
   const requestSeq = useRef(0);
 
@@ -61,12 +59,6 @@ export function FileTabPanel({
     };
   }, [cwd, path, readFile, active]);
 
-  const copyPath = async () => {
-    const ok = await copyText(path);
-    setCopied(ok);
-    if (ok) window.setTimeout(() => setCopied(false), 1200);
-  };
-
   if (!path) {
     return <p className="px-3 py-3 text-[11.5px] text-faint">{t("没有可预览的文件", "Nothing to preview")}</p>;
   }
@@ -80,9 +72,7 @@ export function FileTabPanel({
       file={file}
       loading={loading}
       error={error}
-      copied={copied}
       // 文件标签没有文件树可返回：不传 onBack，那颗箭头就不出现。
-      onCopy={() => void copyPath()}
     />
   );
 }

@@ -5,7 +5,7 @@ import { formatBytes, previewKind } from "../../lib/workspace";
 import type { FsFile } from "../../transport/types";
 import { Markdown } from "../common/Markdown";
 import { ZoomBar, ZoomableImage } from "../common/Zoomable";
-import { IconChevronLeft, IconCode, IconCopy, IconExternal, IconType } from "../common/Icons";
+import { IconChevronLeft, IconCode, IconExternal, IconType } from "../common/Icons";
 import { FileIcon } from "../common/FileIcon";
 import { OfficePane } from "./preview/OfficePane";
 
@@ -17,6 +17,15 @@ function baseName(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? path;
 }
+
+/**
+ * 预览顶栏右侧的动作插槽 id。
+ *
+ * 预览内容（`XlsxPreview` 的「适应宽度」）用 `createPortal` 把自己的按钮挂进来：
+ * 那个按钮要读写表格自己的缩放状态，用 props 提上来就得把状态、测量、
+ * ResizeObserver 一起搬进 `FilePreview`，而它只该是个壳。
+ */
+export const TOOLBAR_SLOT_ID = "ccweb-preview-toolbar-slot";
 
 /** 所在目录（相对路径）；根目录的文件返回空串。 */
 function dirName(path: string): string {
@@ -31,10 +40,8 @@ interface PreviewProps {
   file: FsFile | null;
   loading: boolean;
   error: string;
-  copied: boolean;
   /** 返回文件树；文件标签（独立标签）没有这一步，不传就不显示那颗返回键。 */
   onBack?: (() => void) | undefined;
-  onCopy: () => void;
 }
 
 /**
@@ -44,7 +51,7 @@ interface PreviewProps {
  * **每个文件一个独立标签**（`RightSidebar` 的 `file` 标签，没有树可返回）。
  * 分两份写的话，要么一边少了 Office 预览，要么改一处漏一处。
  */
-export function FilePreview({ cwd, path, file, loading, error, copied, onBack, onCopy }: PreviewProps) {
+export function FilePreview({ cwd, path, file, loading, error, onBack }: PreviewProps) {
   const t = useT();
   // 缩放只对图片有意义；调用方用 key={path} 保证换文件时复位。
   const [zoom, setZoom] = useState(1);
@@ -98,6 +105,13 @@ export function FilePreview({ cwd, path, file, loading, error, copied, onBack, o
             {file ? ` · ${formatBytes(file.size)}` : ""}
           </p>
         </div>
+        {/*
+          顶栏动作插槽：预览内容（表格的「适应宽度」）把自己的按钮 portal 进来。
+          为什么不用 props 传：那个按钮要读写表格自己的缩放状态，提到这一层就得把
+          状态、测量、ResizeObserver 全搬上来——预览组件反而成了壳。
+          为什么放顶栏：正文会被表格的横向滚动条带走，滚到中间就找不到按钮。
+        */}
+        <div id={TOOLBAR_SLOT_ID} className="flex items-center gap-1" />
         {togglable && (
           <button
             type="button"
@@ -110,15 +124,6 @@ export function FilePreview({ cwd, path, file, loading, error, copied, onBack, o
             {view === "source" ? <IconType size={14} /> : <IconCode size={14} />}
           </button>
         )}
-        <button
-          type="button"
-          onClick={onCopy}
-          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
-          aria-label={t("复制相对路径", "Copy relative path")}
-          title={copied ? t("已复制", "Copied") : t("复制路径", "Copy path")}
-        >
-          <IconCopy size={14} className={copied ? "text-ok" : undefined} />
-        </button>
         {rawAllowed && (
           <a
             href={rawUrl}

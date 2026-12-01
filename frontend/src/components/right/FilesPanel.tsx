@@ -60,7 +60,6 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
   const [file, setFile] = useState<FsFile | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState("");
-  const [copied, setCopied] = useState(false);
   /** 目录/文件行的「更多」菜单（宿主里才有完整项）。 */
   const [rowMenu, setRowMenu] = useState<{ anchor: HTMLElement; entry: FsEntry } | null>(null);
   const [actionError, setActionError] = useState("");
@@ -330,13 +329,6 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
     }
   };
 
-  const copyPath = async () => {
-    if (!selected) return;
-    const ok = await copyText(selected);
-    setCopied(ok);
-    if (ok) window.setTimeout(() => setCopied(false), 1200);
-  };
-
   const rootEntries = levels[""] ?? [];
   const rootLoading = Boolean(loading[""]);
   const needle = query.trim();
@@ -547,9 +539,7 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
           file={file}
           loading={fileLoading}
           error={fileError}
-          copied={copied}
           onBack={back}
-          onCopy={() => void copyPath()}
         />
       )}
     </div>
