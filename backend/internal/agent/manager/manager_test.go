@@ -346,3 +346,21 @@ func TestWatcherDefaultsToNobodyWatching(t *testing.T) {
 		t.Fatal("watcher 说不认识这个会话，isWatched 不该自己编")
 	}
 }
+
+// NormalizeMode：空串（老客户端 / 自动化任务 / 内部调用）与不认识的值都按标准模式算。
+// 模式是个纯 UI 选择，为一个拼错的值让会话起不来不值得。
+func TestNormalizeMode(t *testing.T) {
+	cases := map[string]string{
+		"":           ModeStandard,
+		"standard":   ModeStandard,
+		"minimal":    ModeMinimal,
+		"Minimal":    ModeStandard, // 大小写敏感：后端只产出小写字面量
+		"ptc":        ModeStandard,
+		"  minimal ": ModeMinimal, // 首尾空白容忍：折成 minimal，不悄悄退回标准
+	}
+	for in, want := range cases {
+		if got := NormalizeMode(in); got != want {
+			t.Fatalf("NormalizeMode(%q) = %q, 期望 %q", in, got, want)
+		}
+	}
+}

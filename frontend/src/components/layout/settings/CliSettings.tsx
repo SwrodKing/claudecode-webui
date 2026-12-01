@@ -3,6 +3,7 @@ import { useAppStore } from "../../../store/useAppStore";
 import { useT } from "../../../lib/i18n";
 import { Select } from "../../common/Select";
 import { SettingRow, SettingRows } from "./Section";
+import { normalizeSessionMode, setSessionModePref, useSessionModePref } from "../../../lib/sessionMode";
 
 /** 空闲回收的步进与范围（分钟），与后端 settings.Min/Max/StepIdleMinutes 对齐。 */
 const IDLE_MIN = 5;
@@ -37,6 +38,8 @@ function withCurrent(options: number[], current: number): number[] {
  */
 export function CliSettings() {
   const t = useT();
+  // 默认会话模式只存本机（与主题、过程展示同一类），不进 settings.json。
+  const sessionMode = useSessionModePref();
   const settings = useAppStore((s) => s.settings);
   const saving = useAppStore((s) => s.settingsSaving);
   const saveSettings = useAppStore((s) => s.saveSettings);
@@ -147,6 +150,29 @@ export function CliSettings() {
       </p>
 
       <SettingRows>
+        {/* 默认会话模式：只存本机（与主题、过程展示同一类），只决定**新对话页**
+            默认选中哪一档。已经在跑的对话不受影响——模式是 `--bare` 启动参数，
+            进程起来之后就定死了，想换就新建一条对话。 */}
+        <SettingRow
+          title={t("默认会话模式", "Default session mode")}
+          desc={t(
+            "新对话默认用哪一档。极简模式只有 Bash 与文件读写，不加载 MCP、技能、hook 与 CLAUDE.md；对话开始后不能切换。",
+            "Which mode new conversations start in. Minimal has only Bash and file tools, without MCP, skills, hooks or CLAUDE.md; it cannot be changed once a conversation starts.",
+          )}
+        >
+          <Select
+            variant="pill"
+            ariaLabel={t("默认会话模式", "Default session mode")}
+            value={sessionMode}
+            onChange={(next) => setSessionModePref(normalizeSessionMode(next))}
+            options={[
+              { value: "standard", label: t("标准模式", "Standard") },
+              { value: "minimal", label: t("极简模式", "Minimal") },
+            ]}
+            menuWidth={168}
+          />
+        </SettingRow>
+
         <SettingRow
           title={t("并发子代理", "Concurrent subagents")}
           desc={t(

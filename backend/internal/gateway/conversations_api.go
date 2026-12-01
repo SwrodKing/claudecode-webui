@@ -32,6 +32,9 @@ type conversationEntry struct {
 	Provider string `json:"provider,omitempty"`
 	Model    string `json:"model,omitempty"`
 	Effort   string `json:"effort,omitempty"`
+	// Mode 是这条对话的会话模式（standard / minimal）。以 conversations.json 里记的为准：
+	// 那才是用户的选择，进程被回收之后重开要按它起来。
+	Mode string `json:"mode,omitempty"`
 	// Usage 是前端存的用量快照（上下文 / 缓存命中 / tok/s），重开对话时用来还原底部统计。
 	Usage json.RawMessage `json:"usage,omitempty"`
 }
@@ -91,6 +94,7 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 			e.Provider = rec.Provider
 			e.Model = rec.Model
 			e.Effort = rec.Effort
+			e.Mode = rec.Mode
 			e.Usage = rec.Usage
 			if rec.Deleted {
 				deleted[rec.ID] = true
@@ -125,6 +129,12 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 		}
 		if info.Effort != "" {
 			e.Effort = info.Effort
+		}
+		// 只有元数据里还没有模式时才用进程上的那份：老对话（加入模式之前建的）没有
+		// `mode` 字段，此时进程报的 standard 就是事实；而已经有记录的那条，用户的选择
+		// 才是权威，别被「这一次恰好用标准模式重开了」盖掉。
+		if e.Mode == "" {
+			e.Mode = info.Mode
 		}
 		if info.LastActive.After(e.LastActive) {
 			e.LastActive = info.LastActive
@@ -356,7 +366,8 @@ func (s *Server) handleForkConversation(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	info, err := s.d.Manager.Fork(req.ID, rec.Cwd, rec.Model, "")
+	// 分叉沿用原对话的模式：用户选的是「这条对话用极简跑」，复制出来的历史当然也按极简跑。
+	info, err := s.d.Manager.ForkWithMode(req.ID, rec.Cwd, rec.Model, "", rec.Mode)
 	if err != nil {
 		// 版本太旧不认识 --fork-session：这是用户可修的事（去部署页升级），别报 500。
 		if errors.Is(err, manager.ErrForkUnsupported) {
@@ -370,7 +381,7 @@ func (s *Server) handleForkConversation(w http.ResponseWriter, r *http.Request) 
 	}
 	// 先落元数据再等转录：列表接口靠它让新对话立刻出现（转录可能还没写完）。
 	_ = s.d.Conversations.Touch(info.ID, rec.Cwd)
-	_ = s.d.Conversations.UpdateMeta(info.ID, info.Provider, info.Model, info.Effort)
+	_ = s.d.Conversations.UpdateMetaMode(info.ID, info.Provider, info.Model, info.Effort, info.Mode)
 	if title != "" {
 		_ = s.d.Conversations.Rename(info.ID, title)
 	}
@@ -466,7 +477,7 @@ func (s *Server) touchConversation(info manager.Info) (created bool) {
 	if err := s.d.Conversations.Touch(info.ID, info.Cwd); err != nil {
 		return false
 	}
-	_ = s.d.Conversations.UpdateMeta(info.ID, info.Provider, info.Model, info.Effort)
+	_ = s.d.Conversations.UpdateMetaMode(info.ID, info.Provider, info.Model, info.Effort, info.Mode)
 	return !existed
 }
 
@@ -478,6 +489,20 @@ func (s *Server) conversationInfo(id string) (manager.Info, bool) {
 		}
 	}
 	return manager.Info{}, false
+}
+
+// conversationMode 回答「这条对话该用什么模式重开」。
+//
+// 以 conversations.json 里记的那份为准（那是用户在新对话页的选择），没有记录
+// （老对话、元数据还没落盘的空对话）才回落到进程报的 `fallback`。
+// 所有「按同一个 id 重新拉起进程」的路径都要走它，否则一次重启就把模式换掉了。
+func (s *Server) conversationMode(id, fallback string) string {
+	if s.d.Conversations != nil && id != "" {
+		if rec, ok := s.d.Conversations.Get(id); ok && rec.Mode != "" {
+			return manager.NormalizeMode(rec.Mode)
+		}
+	}
+	return manager.NormalizeMode(fallback)
 }
 
 // handleHistoryPreview 返回会话的最近几句，供侧栏悬浮预览。

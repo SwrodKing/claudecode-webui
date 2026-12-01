@@ -82,6 +82,7 @@ import {
   type QueuedPrompt,
 } from "../lib/queue";
 import { clearAskProgress } from "../lib/askDrafts";
+import { normalizeSessionMode, sessionModePref, type SessionMode } from "../lib/sessionMode";
 
 export type { SessionInfo } from "../transport/types";
 
@@ -234,6 +235,18 @@ interface AppState {
    */
   modes: Record<string, string>;
   /**
+   * 新对话页上**临时**选中的会话模式（standard / minimal）。
+   *
+   * **只影响这一次新建**，不写本机偏好：新对话页那枚胶囊是「这条对话怎么起」的
+   * 参数，不是全局设置。`null` 表示没选过，此时用设置 → CLI 里那一档
+   * （`lib/sessionMode` 的本机偏好）——存成 null 而不是把偏好抄一份，是为了让
+   * 设置页改完默认档之后，正开着的新对话页立刻跟上（抄一份就会停在旧值上）。
+   * 新建结束复位回 `null`。
+   */
+  newChatMode: SessionMode | null;
+  /** 在新对话页上改这一档（只改本地，不落 localStorage）；传 null 清掉临时选择。 */
+  setNewChatMode: (mode: SessionMode | null) => void;
+  /**
    * 每个会话的实时用量（上下文 / 缓存命中 / 输出速度）。
    * 只从 CLI 真实给出的 usage 派生，见 lib/usage 的说明。
    */
@@ -349,7 +362,15 @@ interface AppState {
   requestScrollToItem: (itemId: string) => void;
   /** 打开目录下最近一条对话；createIfEmpty=false 时没有对话就保持空态，不新建。 */
   ensureSession: (cwd?: string, createIfEmpty?: boolean) => Promise<SessionInfo | null>;
-  createSession: (cwd?: string) => Promise<void>;
+  /**
+   * 在 `cwd` 里新建一条对话（或复用同目录已有的空壳）。
+   *
+   * `mode` 是会话模式（standard / minimal，见 `lib/sessionMode`）：它是进程启动参数
+   * （后端 `--bare`），所以只能在这里给——对话一旦开始就固定下来。
+   * 不传则用新对话页上临时选的那一档（`newChatMode`），再没有才用本机默认
+   * （设置 → CLI，localStorage）。
+   */
+  createSession: (cwd?: string, mode?: SessionMode) => Promise<void>;
   /**
    * 打开一条既有对话。
    *
@@ -1248,6 +1269,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
   queued: {},
   doneIds: {},
   modes: {},
+  // null = 没在新对话页上临时选过，用设置里那一档（见 `newChatMode` 的注释）。
+  newChatMode: null,
   usage: {},
   modelsFor: "",
   modelsLoading: false,
@@ -1260,6 +1283,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
   loading: false,
   error: null,
   toast: null,
+
+  setNewChatMode: (mode) => set({ newChatMode: mode === null ? null : normalizeSessionMode(mode) }),
 
   clearError: () => set({ error: null }),
 
@@ -1877,7 +1902,12 @@ export const useAppStore = create<AppState>()((set, get) => ({
     return get().sessions.find((s) => s.id === id) ?? { id, cwd: dir, state: "starting" };
   },
 
-  createSession: async (cwd) => {
+  createSession: async (cwd, mode) => {
+    // 模式是进程启动参数，所以在这里定下来。优先级：显式参数 → 新对话页上选的那一档
+    // （`newChatMode`）→ 本机默认。**读 newChatMode 而不是直接读本机偏好**：胶囊上的
+    // 选择只属于这一次新建，改它不该顺手改掉设置页里的默认档。
+    // 复用已有空壳时不改它的模式（那条进程已经按某个模式起来了）。
+    const sessionMode = normalizeSessionMode(mode ?? get().newChatMode ?? sessionModePref());
     // 连点「新对话」时复用同一个创建任务，避免一次点击起两个 claude。
     if (createTask) {
       const created = await createTask.catch(() => null);
@@ -1885,7 +1915,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // 等待期间用户可能切了工作区：把旧目录的会话当结果返回，会让界面高亮的
       // 工作区与实际打开的对话对不上。这种情况按新目录再建一次（此时已无人占用）。
       if (created && (!dir || created.cwd === dir)) return;
-      return get().createSession(dir);
+      return get().createSession(dir, sessionMode);
     }
     const dir = cwd || get().currentWorkspace;
     if (!dir) {
@@ -1903,7 +1933,18 @@ export const useAppStore = create<AppState>()((set, get) => ({
      * （元数据 + 本机消息流），所以「看起来是同一条新对话」和「点进来是不是它」一致。
      */
     const itemCount = (id: string) => (get().items[id] ?? []).length;
-    const { reusable, stale } = blankConversations(dir, get().conversations, itemCount);
+    const { reusable, stale: staleAll } = blankConversations(dir, get().conversations, itemCount);
+    /**
+     * 空壳的模式与本机偏好不一致时**不能复用**它。
+     *
+     * 模式是进程启动参数，复用等于「进了那条按另一个模式起的对话」，用户在新对话页
+     * 选的档位会被静默忽略（界面写着极简，模型却能调 MCP）。把它当空壳收掉、在目标
+     * 目录新建一条，正是「换工作区」那条逻辑的同一个做法——空壳没有转录、没有标题，
+     * 收掉等于彻底消失。
+     */
+    const reusableMode = normalizeSessionMode(reusable?.mode);
+    const stale = reusable && reusableMode !== sessionMode ? [...staleAll, reusable] : staleAll;
+    const reuse = reusable && reusableMode === sessionMode ? reusable : null;
     /**
      * 别的工作区留下的空壳：这次操作之后一并收掉。
      *
@@ -1917,24 +1958,30 @@ export const useAppStore = create<AppState>()((set, get) => ({
         if (c.id !== get().activeId) void get().closeSession(c.id);
       }
     };
-    if (reusable) {
+    if (reuse) {
       // 已经站在这条空对话上：再点一次是 no-op（不然会先关连接再重连，界面闪一下）。
-      if (reusable.id === previousId && clients.get(reusable.id)?.ready) {
+      if (reuse.id === previousId && clients.get(reuse.id)?.ready) {
         reclaim();
+        // 这条路径不经过下面的 finally，临时档位要在这里一并清掉：不清的话，
+        // 在新对话页上选过一次极简、随后又点了「复用空壳」，那一档会一直留着，
+        // 下一张新对话页看起来像「默认改成极简了」。
+        set({ newChatMode: null });
         return;
       }
       // 站在「新对话页」（activeId 为空，草稿按工作区分桶）打过的字不能因为这次
       // 换来一个 id 就看不见了——与新建后那次 moveDraft 同一个理由。
-      moveDraft(draftKeyFor(null, dir), reusable.id);
+      moveDraft(draftKeyFor(null, dir), reuse.id);
       // **与新建路径同一条规矩：先把「新对话页」摆出来再等后端**。`openConversation`
       // 要 `POST /api/session {resume}`（进程被回收过时还要冷启动握手），这期间
       // 停在旧对话上用户会以为点击没生效。摆的是同一张新对话页（activeId 为空），
       // id 到手时不重排、不闪。
-      if (previousId && previousId !== reusable.id) get().setActive(null);
-      const opened = await get().openConversation(reusable.id);
+      if (previousId && previousId !== reuse.id) get().setActive(null);
+      const opened = await get().openConversation(reuse.id);
       // 起不来就放回原来那条：与新建失败的回滚同一条理由（别把原对话藏起来）。
       if (!opened && previousId && get().activeId === null) get().setActive(previousId);
       if (opened) reclaim();
+      // 同上面那条 no-op 分支：复用路径不进 finally，临时档位在这里清。
+      set({ newChatMode: null });
       return;
     }
     // 用户的意图变成「新建」：正在进行的 open 不能再改 activeId / 建连接。
@@ -1953,7 +2000,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       try {
         const info = await apiFetch<SessionInfo>("/api/session", {
           method: "POST",
-          body: JSON.stringify({ cwd: dir }),
+          body: JSON.stringify({ cwd: dir, mode: sessionMode }),
         });
         await Promise.all([get().refreshSessions(), get().refreshConversations()]);
         // 「新对话页」的草稿是按工作区存的（那时还没有 id）：会话一建好就把它
@@ -1975,7 +2022,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
         return null;
       } finally {
         startingCount = Math.max(0, startingCount - 1);
-        if (startingCount === 0) set({ starting: false });
+        // 新建结束就把新对话页的临时档位清掉：那一档只属于刚刚这一次新建，
+        // 留着的话下一张新对话页会带着上一次的选择，看起来像改了全局设置。
+        // 清成 null 而不是抄一份当前偏好——抄一份的话设置页之后改的默认档进不来。
+        if (startingCount === 0) set({ starting: false, newChatMode: null });
       }
     })();
     createTask = task;
@@ -2101,7 +2151,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
       try {
         const info = await apiFetch<SessionInfo>("/api/session", {
           method: "POST",
-          body: JSON.stringify({ cwd: conv.cwd, resume: id }),
+          // 带上这条对话的模式：后端以 conversations.json 里记的为准，**没有记录时**
+          // （还没发过消息的空对话——它按约定不落元数据）才用这里这个。不传的话，
+          // 一条极简的空对话被空闲回收之后重开就悄悄退回标准模式了。
+          body: JSON.stringify({ cwd: conv.cwd, resume: id, mode: conv.mode }),
         });
         await Promise.all([get().refreshSessions(), get().refreshConversations(), transcript]);
         // 只有这仍是用户最后一次意图时才改 activeId / 建连接：用户可能已经点了别的
@@ -2357,7 +2410,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
         // 不要在这里换成新 id：那会凭空多出一条「新对话」，用户正在看的这条却被丢下。
         const info = await apiFetch<SessionInfo>("/api/session", {
           method: "POST",
-          body: JSON.stringify({ cwd, resume: id }),
+          // 带上这条对话的模式：切换提供商 / 推理强度要重开进程，重开之后必须还是
+          // 原来那一档（否则一次切档就把极简对话换成了标准，模型突然能调 MCP）。
+          body: JSON.stringify({ cwd, resume: id, mode: conv?.mode }),
         });
         await Promise.all([get().refreshSessions(), get().refreshConversations()]);
         get().connect(info.id);

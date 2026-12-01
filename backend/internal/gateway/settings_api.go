@@ -253,13 +253,16 @@ func (s *Server) handleApplyProxy(w http.ResponseWriter, r *http.Request) {
 		//     用 `StartFresh` 按**同一个 id** 起全新会话。
 		// 以前这里兜底用的是 `Ensure`：它按 cwd 走、内部 newUUID() 造新 id，等于把
 		// 空对话换了一条（见根 AGENTS.md 4.4 的三段防线）。
+		// 模式跟着对话走：极简模式也是启动参数，改代理重开时必须按同一个模式起来，
+		// 否则「改了个代理」就把用户选好的极简静默换成了标准（模型突然能调 MCP 了）。
+		mode := s.conversationMode(info.ID, info.Mode)
 		if s.hasTranscript(info.ID) {
-			if _, err := s.d.Manager.Resume(info.ID, info.Cwd, info.Model, ""); err != nil {
+			if _, err := s.d.Manager.ResumeWithMode(info.ID, info.Cwd, info.Model, "", mode); err != nil {
 				warnings = append(warnings, info.Cwd+": "+err.Error())
 			}
 			continue
 		}
-		if _, err := s.d.Manager.StartFresh(info.ID, info.Cwd, info.Model, ""); err != nil {
+		if _, err := s.d.Manager.StartFreshWithMode(info.ID, info.Cwd, info.Model, "", mode); err != nil {
 			warnings = append(warnings, info.Cwd+": "+err.Error())
 		}
 	}

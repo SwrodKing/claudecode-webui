@@ -69,6 +69,27 @@ type Options struct {
 	// WebSearch/WebFetch：这两个在自建中转下走服务端工具，通常调不通，却会以裸名字
 	// 出现在延迟工具名单里，和面板的搜索工具抢选择。
 	DisallowedTools []string
+	// Minimal 打开 claude 的极简模式（`--bare`，对齐 DSH 的「极简」预设）。
+	//
+	// 它是一整套能力面，不只是「少几个工具」——实测 2.1.333：
+	//   - 工具只剩 Bash / Edit / Read，`init.tools` 就这三个；
+	//   - 系统提示词从 5669 字符掉到 170（`You are a Claude agent…` + CWD/Date），
+	//     首轮请求体从 ~48 KB 掉到 ~4.5 KB（这是它真正的价值：最小稳定前缀）；
+	//   - **不加载** CLAUDE.md / 项目技能 / 自定义斜杠命令 / 插件 / hook；
+	//   - **不连接**任何 MCP 服务（用户级 `.claude.json` 里的在 `init` 里根本不出现），
+	//     只有命令行显式 `--mcp-config` 传的才会连上。
+	//
+	// 与本项目其它能力的关系（**界面上不挂提示条**，能力面写在模式菜单的描述里，
+	// 见根 AGENTS.md 4.24；这里只是给改代码的人看清楚代价）：
+	//   - 内置搜索 / 自动化任务 / 内置浏览器（三个 `ccweb-*` MCP 服务）全部不可用；
+	//   - `--allowedTools` 里那些 MCP 工具名仍然照传不误，只是没有对应服务，不会报错；
+	//   - 任务清单工具（TaskCreate…）**加不回来**：`--bare` 的集合是封闭的，
+	//     `--tools`/`--allowedTools` 都补不进去（实测）；
+	//   - `--include-hook-events` 仍然可以带，但极简模式下 hook 不跑，收不到任何帧，
+	//     所以 `lib/localWork` 的 hook 分支在这一档永远不会触发（不会卡住）。
+	//
+	// 审批链路不受影响：`can_use_tool` 照常下发，实测 --bare 下 Bash 仍会请求审批。
+	Minimal bool
 }
 
 // Args 返回传给 claude 的参数列表（不含程序名）。
@@ -85,6 +106,16 @@ func Args(o Options) []string {
 	}
 	if o.IncludePartialMessages {
 		args = append(args, "--include-partial-messages")
+	}
+	// 极简模式：`--bare` 而不是 `CLAUDE_CODE_SIMPLE=1`。
+	//
+	// 两者的工具面与系统提示词完全一样（实测都是 Bash/Edit/Read + 170 字符提示词），
+	// 差别在副作用：环境变量那一份会连**用户级 `.claude.json` 的 MCP** 一起断掉，
+	// 而且它是个纯环境开关、`--help` 里看不出来；`--bare` 是命令行参数，可以用
+	// supportsFlag 探测（老版本不认识会直接起不来），语义也写在 `--help` 里。
+	// 这里选可探测的那一个。
+	if o.Minimal {
+		args = append(args, "--bare")
 	}
 	if o.ForwardSubagentText {
 		args = append(args, "--forward-subagent-text")

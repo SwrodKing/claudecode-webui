@@ -18,6 +18,7 @@ import (
 	"ccweb/backend/internal/agent/session"
 	"ccweb/backend/internal/authz"
 	"ccweb/backend/internal/config"
+	"ccweb/backend/internal/conversation"
 	"ccweb/backend/internal/hub"
 	"ccweb/backend/internal/project"
 	"ccweb/backend/internal/settings"
@@ -45,6 +46,8 @@ type fakeMgr struct {
 	listed []manager.Info
 	// newSession 非空时，Create/Resume/StartFresh 会给新 id 现造一个会话登记进去。
 	newSession func(id, cwd string) *session.Session
+	// lastMode 是最近一次创建/恢复时传进来的会话模式（断言「模式传到了进程参数」用）。
+	lastMode string
 }
 
 func (f *fakeMgr) cwd() string {
@@ -70,38 +73,58 @@ func (f *fakeMgr) CloseSessionsUsing(bin string) []string {
 }
 
 func (f *fakeMgr) Create(cwd, model, mode string) (manager.Info, error) {
+	return f.CreateWithMode(cwd, model, mode, manager.ModeStandard)
+}
+
+// CreateWithMode 记下调用方给的会话模式，测试据此断言「新对话页选的模式传到了进程参数」。
+func (f *fakeMgr) CreateWithMode(cwd, model, mode, sessionMode string) (manager.Info, error) {
 	if f.failOn == "create" {
 		return manager.Info{}, errFake
 	}
 	f.created = append(f.created, cwd)
+	f.lastMode = sessionMode
 	f.register("sess-1", cwd)
-	return manager.Info{ID: "sess-1", Cwd: cwd, State: "ready"}, nil
+	return manager.Info{ID: "sess-1", Cwd: cwd, State: "ready", Mode: sessionMode}, nil
 }
 
 func (f *fakeMgr) Resume(id, cwd, model, mode string) (manager.Info, error) {
+	return f.ResumeWithMode(id, cwd, model, mode, manager.ModeStandard)
+}
+
+func (f *fakeMgr) ResumeWithMode(id, cwd, model, mode, sessionMode string) (manager.Info, error) {
 	if f.failOn == "resume" {
 		f.resumed = append(f.resumed, id)
 		return manager.Info{}, errFake
 	}
 	f.resumed = append(f.resumed, id)
+	f.lastMode = sessionMode
 	f.register(id, cwd)
-	return manager.Info{ID: id, Cwd: cwd, State: "ready"}, nil
+	return manager.Info{ID: id, Cwd: cwd, State: "ready", Mode: sessionMode}, nil
 }
 
 // StartFresh 用同一个 id 起全新会话（对话在 claude 那边没有转录时用）。
 func (f *fakeMgr) StartFresh(id, cwd, model, mode string) (manager.Info, error) {
+	return f.StartFreshWithMode(id, cwd, model, mode, manager.ModeStandard)
+}
+
+func (f *fakeMgr) StartFreshWithMode(id, cwd, model, mode, sessionMode string) (manager.Info, error) {
 	f.fresh = append(f.fresh, id)
+	f.lastMode = sessionMode
 	f.register(id, cwd)
-	return manager.Info{ID: id, Cwd: cwd, State: "ready"}, nil
+	return manager.Info{ID: id, Cwd: cwd, State: "ready", Mode: sessionMode}, nil
 }
 
 func (f *fakeMgr) Fork(oldID, cwd, model, mode string) (manager.Info, error) {
+	return f.ForkWithMode(oldID, cwd, model, mode, manager.ModeStandard)
+}
+
+func (f *fakeMgr) ForkWithMode(oldID, cwd, model, mode, sessionMode string) (manager.Info, error) {
 	if f.failOn == "fork" {
 		return manager.Info{}, errFake
 	}
 	f.forked = append(f.forked, oldID)
 	// 用合法 UUID：后端等转录落盘时会用它拼文件名 + 校验格式。
-	return manager.Info{ID: "22222222-3333-4444-8555-666666666677", Cwd: cwd, State: "ready"}, nil
+	return manager.Info{ID: "22222222-3333-4444-8555-666666666677", Cwd: cwd, State: "ready", Mode: sessionMode}, nil
 }
 
 func (f *fakeMgr) Ensure(cwd, model, mode string) (manager.Info, error) {
@@ -1144,5 +1167,77 @@ func TestWorkspaceCannotRemoveWithSessionInSubdir(t *testing.T) {
 	base.subdirCwd = ""
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("子目录会话存在时移除父工作区: code = %d, want 409: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// 会话模式随创建请求一路传到 manager（最终变成 `--bare` 启动参数）。
+func TestCreateSessionPassesMode(t *testing.T) {
+	srv, mgr := newTestServer(t, "")
+	dir := filepath.Join(srv.d.ProjectsRoot, "proj")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"cwd":"` + dir + `","mode":"minimal"}`
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/session", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if mgr.lastMode != manager.ModeMinimal {
+		t.Fatalf("mode = %q，期望 minimal", mgr.lastMode)
+	}
+	var info manager.Info
+	_ = json.Unmarshal(rec.Body.Bytes(), &info)
+	if info.Mode != manager.ModeMinimal {
+		t.Fatalf("响应里的 mode = %q", info.Mode)
+	}
+}
+
+// 不带 mode 的老客户端（以及自动化任务、内部调用）一律按标准模式起。
+func TestCreateSessionDefaultsToStandardMode(t *testing.T) {
+	srv, mgr := newTestServer(t, "")
+	dir := filepath.Join(srv.d.ProjectsRoot, "proj")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"cwd":"` + dir + `"}`
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/session", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if mgr.lastMode != manager.ModeStandard {
+		t.Fatalf("mode = %q，期望 standard", mgr.lastMode)
+	}
+}
+
+// 恢复时以 conversations.json 里记的那份为准，**不认请求里带的 mode**。
+//
+// 按请求来的话，同一台设备换个页面重开对话（bootstrap 的 resume 不带 mode，
+// 或者前端传了个默认值）就会退回标准模式——界面上写着「极简」而模型突然能调 MCP。
+func TestResumeSessionKeepsRecordedMode(t *testing.T) {
+	srv, mgr := newTestServer(t, "")
+	dir := filepath.Join(srv.d.ProjectsRoot, "proj")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 一条用极简模式建的对话（有元数据、有转录）。
+	id := "11111111-2222-3333-4555-666666666666"
+	conv := withConversationStore(t, srv)
+	if err := conv.Ensure(conversation.Record{
+		ID: id, Cwd: dir, Mode: manager.ModeMinimal, CreatedAt: time.Now(), LastActive: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeTranscript(t, srv.d.HistoryDir, id, dir)
+
+	body := `{"cwd":"` + dir + `","resume":"` + id + `"}`
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/session", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if mgr.lastMode != manager.ModeMinimal {
+		t.Fatalf("恢复时的 mode = %q，期望沿用记录里的 minimal", mgr.lastMode)
 	}
 }

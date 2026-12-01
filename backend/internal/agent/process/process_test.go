@@ -251,3 +251,29 @@ func TestCleanEnvEnsuresPath(t *testing.T) {
 		}
 	}
 }
+
+// 极简模式必须走 `--bare` 这个命令行参数，而不是 CLAUDE_CODE_SIMPLE 环境变量：
+// 环境变量在 `--help` 里看不出来（没法用 supportsFlag 探测），而且它和 `--bare`
+// 有一处实测差异——`--bare` 仍可显式 `--mcp-config` 带上服务。
+func TestArgsMinimalUsesBare(t *testing.T) {
+	args := Args(Options{Minimal: true})
+	if !slices.Contains(args, "--bare") {
+		t.Fatalf("极简模式应带 --bare: %v", args)
+	}
+}
+
+func TestArgsMinimalOffByDefault(t *testing.T) {
+	if slices.Contains(Args(Options{}), "--bare") {
+		t.Fatal("默认不该带 --bare：那会把工具面砍到只剩 Bash/Edit/Read")
+	}
+}
+
+// 极简模式仍然要保留审批链路：实测 --bare 下 Bash 照常请求 can_use_tool。
+// 少了 --permission-prompt-tool，受限会话里的写操作会变成静默 fail-closed。
+func TestArgsMinimalKeepsPermissionPrompt(t *testing.T) {
+	args := Args(Options{Minimal: true})
+	i := slices.Index(args, "--permission-prompt-tool")
+	if i < 0 || i+1 >= len(args) || args[i+1] != "stdio" {
+		t.Fatalf("极简模式也必须带 --permission-prompt-tool stdio: %v", args)
+	}
+}

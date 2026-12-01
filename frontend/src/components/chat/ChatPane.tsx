@@ -5,7 +5,7 @@ import { Composer } from "./Composer";
 import { TaskPanel } from "./TaskPanel";
 import { MessageList } from "./MessageList";
 import { TurnTimer } from "./TurnTimer";
-import { WorkspacePicker } from "./WorkspacePicker";
+import { ModePicker, WorkspacePicker } from "./WorkspacePicker";
 import { UsageStats } from "./UsageStats";
 import { TopBar } from "../layout/TopBar";
 import { PermissionPanel } from "../permission/PermissionPanel";
@@ -558,7 +558,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
           )}
 
           {newChat && (
-            <div className="mb-2 flex items-center gap-1.5">
+            <div className="mb-2 flex flex-wrap items-center gap-1.5">
               {/* 换工作区 = 在该目录开一条新对话：只切当前工作区会让首条消息落到
                   ensureSession 的「恢复最近对话」上，用户选了工作区却进了旧对话。 */}
               <WorkspacePicker
@@ -568,6 +568,10 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
                 onPick={(path) => void startConversationIn(path)}
                 onAdd={onAddWorkspace}
               />
+              {/* 模式与工作区并排：两者都是「这条对话怎么起」的参数，而且都在对话开始
+                  之后就固定下来（模式是 `--bare` 启动参数，CLI 没有能改它的控制请求）。
+                  所以它只在这一页出现，已经有消息的对话不给这个入口。 */}
+              <ModePicker disabled={starting} />
             </div>
           )}
 

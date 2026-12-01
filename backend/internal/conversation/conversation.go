@@ -41,6 +41,12 @@ type Record struct {
 	Provider   string    `json:"provider,omitempty"`
 	Model      string    `json:"model,omitempty"`
 	Effort     string    `json:"effort,omitempty"`
+	// Mode 是这条对话创建时选定的会话模式（standard / minimal，见 manager.NormalizeMode）。
+	//
+	// 记在这里而不是只记在运行中的进程上：模式是 `--bare` 这种启动参数，进程被空闲
+	// 回收之后重开必须按同一个模式起来，否则用户选好的「极简」在一次重启后静默失效，
+	// 模型突然能调 MCP 了而界面上什么都没变。空串按 standard 处理（老记录）。
+	Mode string `json:"mode,omitempty"`
 	// Usage 是前端算好的用量快照（上下文 / 缓存命中 / tok/s 的原料）。
 	// 后端不解释内容，只保证它是合法 JSON 对象；重开对话时原样返回给前端。
 	Usage json.RawMessage `json:"usage,omitempty"`
@@ -193,8 +199,16 @@ func (s *Store) SetUsage(id string, usage json.RawMessage) error {
 	})
 }
 
-// UpdateMeta 记录对话使用的提供商 / 模型 / 推理强度。
+// UpdateMeta 记录对话使用的提供商 / 模型 / 推理强度 / 会话模式。
+//
+// 空串一律按「不改」处理：调用方（`touchConversation`）拿的是 manager.Info，
+// 而 Info 里缺项时是零值，不能让它把已经记好的字段抹掉。
 func (s *Store) UpdateMeta(id, provider, model, effort string) error {
+	return s.UpdateMetaMode(id, provider, model, effort, "")
+}
+
+// UpdateMetaMode 是带会话模式的 UpdateMeta（语义同上：空串不改）。
+func (s *Store) UpdateMetaMode(id, provider, model, effort, mode string) error {
 	return s.mutate(func(f *storedFile) error {
 		rec, ok := f.Records[id]
 		if !ok {
@@ -208,6 +222,9 @@ func (s *Store) UpdateMeta(id, provider, model, effort string) error {
 		}
 		if effort != "" {
 			rec.Effort = effort
+		}
+		if mode != "" {
+			rec.Mode = mode
 		}
 		f.Records[id] = rec
 		return nil

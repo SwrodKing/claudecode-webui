@@ -56,12 +56,20 @@ type SessionManager interface {
 	// CloseSessionsUsing 结束这些会话（等进程退出），删除版本目录前用。
 	CloseSessionsUsing(bin string) []string
 	Create(cwd, model, permissionMode string) (manager.Info, error)
+	// CreateWithMode 是带会话模式的新建（mode = manager.ModeStandard / ModeMinimal）。
+	// 模式是进程启动参数，只能在创建时给。
+	CreateWithMode(cwd, model, permissionMode, mode string) (manager.Info, error)
 	Resume(id, cwd, model, permissionMode string) (manager.Info, error)
+	// ResumeWithMode 用**这条对话原本的模式**恢复，模式记在 conversations.json 里。
+	ResumeWithMode(id, cwd, model, permissionMode, mode string) (manager.Info, error)
 	// StartFresh 用同一个 id 起全新会话（--session-id）：给「claude 那边没有转录」
 	// 的对话用，此时 --resume 必然让 CLI 退出，而 id 又不能换。
 	StartFresh(id, cwd, model, permissionMode string) (manager.Info, error)
+	StartFreshWithMode(id, cwd, model, permissionMode, mode string) (manager.Info, error)
 	// Fork 从已有对话复制出一个新会话（新 id 由 manager 生成），原会话不受影响。
 	Fork(oldID, cwd, model, permissionMode string) (manager.Info, error)
+	// ForkWithMode 让分叉出来的对话沿用原对话的模式。
+	ForkWithMode(oldID, cwd, model, permissionMode, mode string) (manager.Info, error)
 	Ensure(cwd, model, permissionMode string) (manager.Info, error)
 	Get(id string) (*session.Session, bool)
 	List() []manager.Info

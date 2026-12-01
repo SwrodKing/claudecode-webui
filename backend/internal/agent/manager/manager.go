@@ -24,6 +24,31 @@ import (
 // ErrTooMany 表示常驻会话已达上限。
 var ErrTooMany = errors.New("manager: 常驻会话数已达上限，请先关闭空闲会话")
 
+// 会话模式（对齐 DSH 的「预设」里我们真正要的那两档）。
+//
+// 它是**进程启动时**的形态，中途改不了：`--bare` 只在 spawn 时生效，CLI 没有能改
+// 它的控制请求（与模型 / 推理强度同一条规矩，见根 AGENTS.md）。所以前端只在
+// 「新对话页」给这个选择，对话一开始就固定下来；想换模式就新建一条对话。
+const (
+	// ModeStandard 是全量工具面（默认）。
+	ModeStandard = "standard"
+	// ModeMinimal 是 claude 的极简模式（`--bare`）：只有 Bash / Edit / Read，
+	// 不加载 CLAUDE.md / 技能 / 插件 / hook，不连接任何 MCP 服务。
+	ModeMinimal = "minimal"
+)
+
+// NormalizeMode 把外部传入的模式折成已知两档之一。
+//
+// 空串（老客户端、自动化任务、内部调用）一律按标准模式——这是加入模式之前的行为，
+// 也是绝大多数调用方要的。不认识的值同样折回标准，而不是报错：模式是个纯 UI 选择，
+// 为一个拼错的值让整个会话起不来不值得。
+func NormalizeMode(mode string) string {
+	if strings.TrimSpace(mode) == ModeMinimal {
+		return ModeMinimal
+	}
+	return ModeStandard
+}
+
 // Info 是会话的对外描述。
 type Info struct {
 	ID    string `json:"id"`
@@ -31,9 +56,11 @@ type Info struct {
 	State string `json:"state"`
 	// Provider 是创建该会话时选中的提供商 id，前端据此判断能否热切换模型
 	// （跨提供商切换需要新建会话，因为地址与密钥在进程启动时就定死了）。
-	Provider   string    `json:"provider,omitempty"`
-	Model      string    `json:"model,omitempty"`
-	Effort     string    `json:"effort,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
+	// Mode 是这条会话的启动模式（standard / minimal），同样是进程启动时定死的。
+	Mode       string    `json:"mode,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
 	LastActive time.Time `json:"last_active"`
 }
@@ -242,6 +269,13 @@ func (m *Manager) createOnce(key string, fn func() (Info, error)) (Info, error) 
 // 会话 id 同时作为 claude 的 --session-id：这样转录文件名、应用侧记录和
 // 前端 active id 是同一个 UUID，重启后可以用 --resume 精确恢复。
 func (m *Manager) Create(cwd, model, permissionMode string) (Info, error) {
+	return m.CreateWithMode(cwd, model, permissionMode, ModeStandard)
+}
+
+// CreateWithMode 是带会话模式的新建（见 ModeStandard / ModeMinimal）。
+//
+// 模式是进程启动参数，所以它必须走创建入口；已经在跑的会话不会被改。
+func (m *Manager) CreateWithMode(cwd, model, permissionMode, mode string) (Info, error) {
 	abs, err := normalizeCwd(cwd)
 	if err != nil {
 		return Info{}, err
@@ -251,7 +285,7 @@ func (m *Manager) Create(cwd, model, permissionMode string) (Info, error) {
 		return Info{}, fmt.Errorf("manager: 生成会话 id: %w", err)
 	}
 	return m.createOnce("id:"+id, func() (Info, error) {
-		return m.create(abs, id, "", model, permissionMode)
+		return m.create(abs, id, "", model, permissionMode, mode)
 	})
 }
 
@@ -260,6 +294,16 @@ func (m *Manager) Create(cwd, model, permissionMode string) (Info, error) {
 // 同 id 已经在运行就直接返回现有会话；否则以 --resume 启动，并沿用原 id，
 // 这样前后端所有引用（transcript、active id、对话元数据）保持稳定。
 func (m *Manager) Resume(id, cwd, model, permissionMode string) (Info, error) {
+	return m.ResumeWithMode(id, cwd, model, permissionMode, ModeStandard)
+}
+
+// ResumeWithMode 是带会话模式的恢复。
+//
+// **恢复时的模式必须由调用方按这条对话创建时的模式传进来**：`--bare` 只影响本次
+// 进程，用标准模式恢复一条极简对话是允许的（实测可行，工具面跟着这一次的启动参数走），
+// 但那等于把用户选定的模式悄悄换掉——界面上写着「极简」而模型突然能调 MCP 了。
+// 所以模式记在 conversations.json 里，恢复时原样传回来。
+func (m *Manager) ResumeWithMode(id, cwd, model, permissionMode, mode string) (Info, error) {
 	id = strings.TrimSpace(id)
 	if !validUUID(id) {
 		return Info{}, errors.New("manager: 非法的对话 id")
@@ -278,7 +322,7 @@ func (m *Manager) Resume(id, cwd, model, permissionMode string) (Info, error) {
 			}
 			return info, nil
 		}
-		return m.create(abs, id, id, model, permissionMode)
+		return m.create(abs, id, id, model, permissionMode, mode)
 	})
 }
 
@@ -290,6 +334,11 @@ func (m *Manager) Resume(id, cwd, model, permissionMode string) (Info, error) {
 // activeId 都按它对齐（见根 AGENTS.md「对话 id 必须稳定」）。同 id 新建之后，
 // 首条消息照旧写进这个 id 的转录，界面也不用重新指向另一个会话。
 func (m *Manager) StartFresh(id, cwd, model, permissionMode string) (Info, error) {
+	return m.StartFreshWithMode(id, cwd, model, permissionMode, ModeStandard)
+}
+
+// StartFreshWithMode 是带会话模式的 StartFresh。
+func (m *Manager) StartFreshWithMode(id, cwd, model, permissionMode, mode string) (Info, error) {
 	id = strings.TrimSpace(id)
 	if !validUUID(id) {
 		return Info{}, errors.New("manager: 非法的对话 id")
@@ -310,7 +359,7 @@ func (m *Manager) StartFresh(id, cwd, model, permissionMode string) (Info, error
 			}
 			return info, nil
 		}
-		return m.create(abs, id, "", model, permissionMode)
+		return m.create(abs, id, "", model, permissionMode, mode)
 	})
 }
 
@@ -323,6 +372,11 @@ var ErrForkUnsupported = errors.New("manager: 当前 claude 版本不支持分�
 // 在 2.1.326 实测可用，转录写入新文件、行内 sessionId 全部重写、旧文件字节不变。
 // 原会话仍在跑也没关系——fork 只读旧转录；代价是它读到的结尾可能比此刻早一两条。
 func (m *Manager) Fork(oldID, cwd, model, permissionMode string) (Info, error) {
+	return m.ForkWithMode(oldID, cwd, model, permissionMode, ModeStandard)
+}
+
+// ForkWithMode 是带会话模式的分叉（模式跟着原对话走）。
+func (m *Manager) ForkWithMode(oldID, cwd, model, permissionMode, mode string) (Info, error) {
 	oldID = strings.TrimSpace(oldID)
 	if !validUUID(oldID) {
 		return Info{}, errors.New("manager: 非法的对话 id")
@@ -343,7 +397,7 @@ func (m *Manager) Fork(oldID, cwd, model, permissionMode string) (Info, error) {
 		return Info{}, fmt.Errorf("manager: 生成会话 id: %w", err)
 	}
 	return m.createOnce("id:"+id, func() (Info, error) {
-		return m.createWith(abs, id, oldID, model, permissionMode, true)
+		return m.createWith(abs, id, oldID, model, permissionMode, mode, true)
 	})
 }
 
@@ -360,6 +414,7 @@ func (m *Manager) Info(id string) (Info, bool) {
 		info.Provider = mt.Provider
 		info.Model = mt.Model
 		info.Effort = mt.Effort
+		info.Mode = mt.Mode
 	}
 	return info, true
 }
@@ -381,7 +436,7 @@ func (m *Manager) Ensure(cwd, model, permissionMode string) (Info, error) {
 		if err != nil {
 			return Info{}, fmt.Errorf("manager: 生成会话 id: %w", err)
 		}
-		return m.create(abs, id, "", model, permissionMode)
+		return m.create(abs, id, "", model, permissionMode, ModeStandard)
 	})
 }
 
@@ -399,6 +454,7 @@ func (m *Manager) infoByID(id string) (Info, bool) {
 		info.Provider = mt.Provider
 		info.Model = mt.Model
 		info.Effort = mt.Effort
+		info.Mode = mt.Mode
 	}
 	return info, true
 }
@@ -448,13 +504,14 @@ func normalizeCwd(cwd string) (string, error) {
 
 // create 启动会话并完成握手。sessionID 是应用侧 / CLI 共用的 id；
 // resumeID 非空时走 --resume。调用方通过 createOnce 去重，这里不再持 createMu。
-func (m *Manager) create(abs, sessionID, resumeID, model, permissionMode string) (Info, error) {
-	return m.createWith(abs, sessionID, resumeID, model, permissionMode, false)
+func (m *Manager) create(abs, sessionID, resumeID, model, permissionMode, mode string) (Info, error) {
+	return m.createWith(abs, sessionID, resumeID, model, permissionMode, mode, false)
 }
 
 // createWith 是 create 的完整形态：fork=true 时把 resumeID 的历史复制到 sessionID
 // （--resume 旧 --fork-session --session-id 新），并允许两者同时出现。
-func (m *Manager) createWith(abs, sessionID, resumeID, model, permissionMode string, fork bool) (Info, error) {
+func (m *Manager) createWith(abs, sessionID, resumeID, model, permissionMode, mode string, fork bool) (Info, error) {
+	mode = NormalizeMode(mode)
 	m.reapIdle()
 	m.pruneClosed()
 
@@ -509,6 +566,10 @@ func (m *Manager) createWith(abs, sessionID, resumeID, model, permissionMode str
 		return Info{}, fmt.Errorf("manager: %w；请在「设置 → 部署」里安装 claude", err)
 	}
 	allowTools, denyTools := sessionToolRules(m.toolRules)
+	// 极简模式要探测 `--bare`：老版本不认识这个参数会直接起不来，那比「退回标准模式」
+	// 糟得多。探测不通过就按标准模式起（界面上的 Info.Mode 也会如实报 standard，
+	// 见下面写 meta 那一段）。
+	minimal := mode == ModeMinimal && m.supportsFlag(bin, "--bare")
 	args := process.Args(process.Options{
 		Model:          model,
 		PermissionMode: permissionMode,
@@ -534,7 +595,14 @@ func (m *Manager) createWith(abs, sessionID, resumeID, model, permissionMode str
 		AllowBypassPermissions: m.supportsFlag(bin, "--allow-dangerously-skip-permissions"),
 		AllowedTools:           allowTools,
 		DisallowedTools:        denyTools,
+		// 极简模式：工具面 / 系统提示词 / MCP / 技能 / hook 一起关掉（见 process.Options.Minimal）。
+		Minimal: minimal,
 	})
+	if minimal {
+		mode = ModeMinimal
+	} else {
+		mode = ModeStandard
+	}
 	// 先净化继承环境，再追加设置里的 ANTHROPIC_*（后者生效，从而覆盖宿主机同名变量）。
 	env := process.CleanEnv(os.Environ(), m.cfg.ClaudeHome, abs)
 	env = append(env, cfgSet.Env()...)
@@ -583,7 +651,7 @@ func (m *Manager) createWith(abs, sessionID, resumeID, model, permissionMode str
 	m.mu.Lock()
 	m.sessions[id] = sess
 	m.procs[id] = proc
-	m.metas[id] = meta{Provider: cfgSet.Selected.Provider, Model: model, Effort: effort}
+	m.metas[id] = meta{Provider: cfgSet.Selected.Provider, Model: model, Effort: effort, Mode: mode}
 	m.mu.Unlock()
 
 	if err := sess.Start(); err != nil {
@@ -604,6 +672,7 @@ func (m *Manager) createWith(abs, sessionID, resumeID, model, permissionMode str
 	info.Provider = cfgSet.Selected.Provider
 	info.Model = model
 	info.Effort = effort
+	info.Mode = mode
 	return info, nil
 }
 
@@ -678,6 +747,7 @@ func (m *Manager) List() []Info {
 			info.Provider = mt.Provider
 			info.Model = mt.Model
 			info.Effort = mt.Effort
+			info.Mode = mt.Mode
 		}
 		out = append(out, info)
 	}
@@ -858,6 +928,10 @@ type meta struct {
 	Provider string
 	Model    string
 	Effort   string
+	// Mode 是这条进程的启动模式（standard / minimal）。它只描述**当前这个进程**：
+	// 进程被回收后用别的模式重开，这里会跟着换，界面上「这条对话是什么模式」以
+	// conversations.json 里记的那份为准（那条是用户的选择，不会被一次重启改掉）。
+	Mode string
 }
 
 func infoOf(s *session.Session) Info {

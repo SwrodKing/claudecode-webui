@@ -92,6 +92,12 @@ type createSessionReq struct {
 	PermissionMode string `json:"permission_mode"`
 	// Resume 非空时恢复该 id 对应的 claude 对话，而不是新建。
 	Resume string `json:"resume,omitempty"`
+	// Mode 是会话模式（standard / minimal）。空 = standard。
+	//
+	// 它只在**新建**时生效：模式是 `--bare` 这种启动参数，CLI 没有能改它的控制请求。
+	// 恢复时以 conversations.json 里记的那份为准（见 handleCreateSession 的 resume
+	// 分支），请求里带的值会被忽略——否则同一台设备上换个页面重开对话，模式就变了。
+	Mode string `json:"mode,omitempty"`
 }
 
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
@@ -127,6 +133,11 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	}
 	hasTranscript := resume == "" || s.hasTranscript(resume)
 	hasRecord := false
+	// 恢复时的模式**只认 conversations.json 里记的那份**，不认请求里带的：
+	// 模式是进程启动参数，用户选定之后就该跟着这条对话走到底。按请求来的话，
+	// 同一台设备换个页面重开对话（bootstrap 的 resume 不带 mode）就会退回标准模式，
+	// 界面上写着「极简」而模型突然能调 MCP 了。
+	mode := manager.NormalizeMode(req.Mode)
 	if resume != "" && s.d.Conversations != nil {
 		if rec, ok := s.d.Conversations.Get(resume); ok {
 			if rec.Deleted {
@@ -138,16 +149,17 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			hasRecord = true
+			mode = manager.NormalizeMode(rec.Mode)
 		}
 	}
 	var info manager.Info
 	switch {
 	case resume == "":
-		info, err = s.d.Manager.Create(abs, req.Model, req.PermissionMode)
+		info, err = s.d.Manager.CreateWithMode(abs, req.Model, req.PermissionMode, mode)
 	case hasTranscript:
-		info, err = s.d.Manager.Resume(resume, abs, req.Model, req.PermissionMode)
+		info, err = s.d.Manager.ResumeWithMode(resume, abs, req.Model, req.PermissionMode, mode)
 	default:
-		info, err = s.d.Manager.StartFresh(resume, abs, req.Model, req.PermissionMode)
+		info, err = s.d.Manager.StartFreshWithMode(resume, abs, req.Model, req.PermissionMode, mode)
 	}
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusConflict)

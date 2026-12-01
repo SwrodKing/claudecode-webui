@@ -483,15 +483,18 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 				}
 			}
 		}
+		// 模式跟着对话走：定时任务往一条极简对话里投递，不能顺手把它重开成标准模式
+		// （那等于让模型突然拿到 MCP 与全量工具，而用户选的是极简）。
+		mode := s.conversationMode(id, "")
 		if _, ok := s.d.Manager.Get(id); ok {
 			// 已经在跑，直接复用这个会话。
 		} else if s.hasTranscript(id) {
-			info, err = s.d.Manager.Resume(id, cwd, "", "")
+			info, err = s.d.Manager.ResumeWithMode(id, cwd, "", "", mode)
 			if err != nil {
 				return "", err
 			}
 		} else {
-			info, err = s.d.Manager.StartFresh(id, cwd, "", "")
+			info, err = s.d.Manager.StartFreshWithMode(id, cwd, "", "", mode)
 			if err != nil {
 				return "", err
 			}

@@ -334,6 +334,8 @@ export interface SessionInfo {
   provider?: string;
   model?: string;
   effort?: string;
+  /** 会话模式（standard / minimal）：进程启动时定死，中途改不了。 */
+  mode?: string;
   created_at?: string;
   last_active?: string;
 }
@@ -663,6 +665,8 @@ export interface ConversationInfo {
   provider?: string;
   model?: string;
   effort?: string;
+  /** 会话模式（standard / minimal）；空表示老对话，按标准模式算。 */
+  mode?: string;
   /** 上次保存的用量快照（上下文 / 缓存 / tok/s 的原料），重开对话时还原底部统计。 */
   usage?: UsageSnapshot;
 }

@@ -8,6 +8,8 @@ const created = { id: "c2", cwd: "/w", state: "idle" };
 
 const h = vi.hoisted(() => ({
   calls: [] as string[],
+  // 最后一次 `POST /api/session` 的请求体：会话模式要随它发给后端。
+  bodies: [] as unknown[],
   release: null as null | (() => void),
   fail: false,
   // `/api/conversations` 的响应：默认只有那条有内容的旧对话。要观察「跨工作区收空壳」
@@ -20,8 +22,9 @@ vi.mock("../lib/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/runtime")>();
   return {
     ...actual,
-    apiFetch: vi.fn(async (path: string) => {
+    apiFetch: vi.fn(async (path: string, init?: { body?: string }) => {
       h.calls.push(path);
+      if (init?.body) h.bodies.push(JSON.parse(init.body));
       if (path.startsWith("/api/sessions")) return { sessions: [created] };
       if (path.startsWith("/api/conversations")) return { conversations: h.list ?? [conv] };
       if (path === "/api/session") {
@@ -37,9 +40,11 @@ vi.mock("../lib/runtime", async (importOriginal) => {
 });
 
 const { useAppStore } = await import("./useAppStore");
+const { resetSessionModeCache, sessionModePref, setSessionModePref } = await import("../lib/sessionMode");
 
 function reset() {
   h.calls.length = 0;
+  h.bodies.length = 0;
   h.release = null;
   h.fail = false;
   h.list = null;
@@ -52,6 +57,8 @@ function reset() {
     items: {},
     error: null,
     starting: false,
+    // 新对话页的临时档位：null = 没选过，用设置里那一档。
+    newChatMode: null,
     // 不真的开 WS：这条用例只关心「页面什么时候切过去」。
     connect: (() => undefined) as never,
   } as never);
@@ -208,5 +215,163 @@ describe("createSession：跨工作区的空壳", () => {
     expect(closeSession).toHaveBeenCalledWith("t1");
     // 复用的那条不能被自己收掉。
     expect(closeSession).not.toHaveBeenCalledWith("h1");
+  });
+});
+
+describe("createSession：会话模式随请求发给后端", () => {
+  beforeEach(() => {
+    reset();
+    localStorage.clear();
+    resetSessionModeCache();
+  });
+
+  it("新对话页默认档（标准）发 standard", async () => {
+    const p = useAppStore.getState().createSession("/w");
+    h.release?.();
+    await p;
+
+    const body = h.bodies.find((b) => (b as { cwd?: string }).cwd === "/w") as { mode?: string };
+    expect(body.mode).toBe("standard");
+  });
+
+  it("在新对话页选了极简：按极简新建，**但不改设置里的默认档**", async () => {
+    useAppStore.getState().setNewChatMode("minimal");
+    const p = useAppStore.getState().createSession("/w");
+    h.release?.();
+    await p;
+
+    const body = h.bodies.find((b) => (b as { cwd?: string }).cwd === "/w") as { mode?: string };
+    expect(body.mode).toBe("minimal");
+    // 本机偏好仍是标准：新对话页那一枚胶囊只管这一次。
+    expect(sessionModePref()).toBe("standard");
+    expect(localStorage.getItem("ccweb-session-mode")).toBeNull();
+  });
+
+  it("设置里的默认档是极简、新对话页没临时选过：按极简新建", async () => {
+    setSessionModePref("minimal");
+    const p = useAppStore.getState().createSession("/w");
+    h.release?.();
+    await p;
+
+    const body = h.bodies.find((b) => (b as { cwd?: string }).cwd === "/w") as { mode?: string };
+    expect(body.mode).toBe("minimal");
+  });
+
+  it("新建结束后临时档位清掉（下一次进来不带上次的选择，也不会抄死偏好）", async () => {
+    setSessionModePref("standard");
+    useAppStore.getState().setNewChatMode("minimal");
+    const p = useAppStore.getState().createSession("/w");
+    h.release?.();
+    await p;
+
+    // 清成 null 而不是抄一份偏好：设置页之后改的默认档才能进来。
+    expect(useAppStore.getState().newChatMode).toBeNull();
+  });
+
+  it("显式传进来的模式盖过新对话页的档位", async () => {
+    useAppStore.getState().setNewChatMode("standard");
+    const p = useAppStore.getState().createSession("/w", "minimal");
+    h.release?.();
+    await p;
+
+    const body = h.bodies.find((b) => (b as { cwd?: string }).cwd === "/w") as { mode?: string };
+    expect(body.mode).toBe("minimal");
+  });
+});
+
+describe("createSession：空壳的模式与本机偏好不一致时不复用", () => {
+  beforeEach(() => {
+    reset();
+    localStorage.clear();
+    resetSessionModeCache();
+  });
+
+  it("空壳是标准模式、本机偏好是极简：新建一条，并把那个空壳收掉", async () => {
+    const closeSession = vi.fn(async () => {});
+    const openConversation = vi.fn(async () => true);
+    const shell = { id: "s1", cwd: "/w", title: "", messages: 0, archived: false, live: true, mode: "standard" };
+    h.list = [conv, shell];
+    useAppStore.setState({
+      activeId: "c1",
+      conversations: [conv, shell] as never,
+      openConversation: openConversation as never,
+      closeSession: closeSession as never,
+    });
+    useAppStore.getState().setNewChatMode("minimal");
+
+    const p = useAppStore.getState().createSession("/w");
+    h.release?.();
+    await p;
+
+    // 没有进那条标准模式的空壳，而是按极简新建了一条。
+    expect(openConversation).not.toHaveBeenCalled();
+    const body = h.bodies.find((b) => (b as { cwd?: string }).cwd === "/w") as { mode?: string };
+    expect(body.mode).toBe("minimal");
+    // 那个用不上的空壳被收掉（它没有转录、没有标题，收掉等于消失）。
+    expect(closeSession).toHaveBeenCalledWith("s1");
+  });
+
+  it("空壳的模式与本机偏好一致：直接进去，不新建", async () => {
+    const closeSession = vi.fn(async () => {});
+    const openConversation = vi.fn(async () => true);
+    const shell = { id: "s1", cwd: "/w", title: "", messages: 0, archived: false, live: true, mode: "minimal" };
+    h.list = [conv, shell];
+    useAppStore.setState({
+      activeId: "c1",
+      conversations: [conv, shell] as never,
+      openConversation: openConversation as never,
+      closeSession: closeSession as never,
+    });
+    useAppStore.getState().setNewChatMode("minimal");
+
+    await useAppStore.getState().createSession("/w");
+
+    expect(openConversation).toHaveBeenCalledWith("s1");
+    expect(h.calls.filter((x) => x === "/api/session")).toHaveLength(0);
+  });
+});
+
+describe("createSession：复用空壳的路径也要清掉临时档位", () => {
+  beforeEach(() => {
+    reset();
+    localStorage.clear();
+    resetSessionModeCache();
+  });
+
+  it("复用同模式的空壳之后，newChatMode 复位为 null", async () => {
+    const openConversation = vi.fn(async () => true);
+    const here = { id: "h1", cwd: "/w", title: "", messages: 0, archived: false, live: true, mode: "minimal" };
+    h.list = [conv, here];
+    useAppStore.setState({
+      activeId: "c1",
+      conversations: [conv, here] as never,
+      openConversation: openConversation as never,
+      closeSession: vi.fn(async () => {}) as never,
+    });
+    useAppStore.getState().setNewChatMode("minimal");
+
+    await useAppStore.getState().createSession("/w");
+
+    expect(openConversation).toHaveBeenCalledWith("h1");
+    // 复用路径不经过 finally，临时档位必须在这条分支里也清掉。
+    expect(useAppStore.getState().newChatMode).toBeNull();
+  });
+
+  it("复用的空壳起不来（回滚到原对话）时也清掉临时档位", async () => {
+    const openConversation = vi.fn(async () => false);
+    const here = { id: "h1", cwd: "/w", title: "", messages: 0, archived: false, live: true, mode: "minimal" };
+    h.list = [here];
+    useAppStore.setState({
+      activeId: "c1",
+      conversations: [here] as never,
+      openConversation: openConversation as never,
+      closeSession: vi.fn(async () => {}) as never,
+    });
+    useAppStore.getState().setNewChatMode("minimal");
+
+    await useAppStore.getState().createSession("/w");
+
+    expect(openConversation).toHaveBeenCalledWith("h1");
+    expect(useAppStore.getState().newChatMode).toBeNull();
   });
 });

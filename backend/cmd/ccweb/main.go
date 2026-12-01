@@ -316,7 +316,13 @@ func main() {
 			if id == "" || resumeCwd == "" {
 				return
 			}
-			if _, err := mgr.Resume(id, resumeCwd, "", ""); err != nil {
+			// 预热也按这条对话原本的模式起来：极简对话被预热成标准模式的话，
+			// 用户回到那一页会发现「工具突然全回来了」。
+			mode := manager.ModeStandard
+			if rec, ok := convStore.Get(id); ok && rec.Mode != "" {
+				mode = manager.NormalizeMode(rec.Mode)
+			}
+			if _, err := mgr.ResumeWithMode(id, resumeCwd, "", "", mode); err != nil {
 				logger.Printf("恢复对话失败（%s）: %v", id, err)
 				return
 			}
