@@ -71,7 +71,7 @@ import type {
 } from "../transport/types";
 import { normalizeSettings, type ProviderForm } from "../lib/providerForm";
 import { belongs, latestConversation, timeValue, workspaceFor } from "../lib/conversations";
-import { blankConversations } from "../lib/newChat";
+import { blankConversations, isNewChat } from "../lib/newChat";
 import {
   MAX_QUEUED,
   enqueuePrompt as pushQueued,
@@ -389,7 +389,7 @@ interface AppState {
   /** 让切换后的推理等级对已在跑的会话生效（必要时按同一 id 重开进程）。 */
   applyEffortChange: (id: string, effort: string) => Promise<void>;
   /** 关掉进程再按同一 id `--resume` 拉起来，上下文留在转录里。 */
-  restartSession: (id: string) => Promise<boolean>;
+  restartSession: (id: string, mode?: SessionMode) => Promise<boolean>;
   setActive: (id: string | null) => void;
   connect: (id: string) => void;
   disconnect: (id: string) => void;
@@ -1242,6 +1242,107 @@ let verifySeq = 0;
  */
 let modelsSeq = 0;
 
+/**
+ * 这条新对话页最终会用哪一档起进程。
+ *
+ * 优先级与 `createSession` 完全一致（显式参数 → `newChatMode` → 本机偏好），
+ * 两处必须同源：胶囊显示的档位、发消息前那次「空壳要不要重开」的判断、
+ * 真正发给后端的 `mode` 只要有一处走岔，界面就会写着极简而进程跑着全量工具。
+ */
+function resolveNewChatMode(explicit?: SessionMode | null): SessionMode {
+  return normalizeSessionMode(explicit ?? useAppStore.getState().newChatMode ?? sessionModePref());
+}
+
+/** 正在跑的那条「把新对话页的档位落到进程上」的收敛任务（见 `applyBlankChatMode`）。 */
+let modeSyncTask: Promise<void> | null = null;
+
+/**
+ * 把新对话页上刚选的那一档**立刻**落到进程上（按同一个对话 id 重开）。
+ *
+ * 为什么不在「发第一条消息」时才做：新对话页几乎总已经站着一条空壳——首屏
+ * bootstrap 与点「+」都按「设置里那一档」把进程起好了。胶囊改档只写
+ * `newChatMode`，而把 `mode` 发给后端的只有 `createSession`，那时它根本不会再跑
+ * 一次：发消息走的是这条**已经在跑的标准进程**。界面写着「极简模式」，模型却能调
+ * MCP——模式是 `--bare` 这种启动参数，不重开进程就等于没选。
+ *
+ * 放在点选的这一刻，而不是发送那一刻：用户刚在胶囊上动手，输入框立刻显示
+ * 「正在启动 Claude…」，因果就贴在一起了。等到按回车才重启，第一条消息会莫名慢
+ * 几秒，而用户根本不知道刚才那一下点选做了什么。
+ *
+ * 用 `restartSession`（同一 id）而不是 `createSession`：后者会把这条空壳当
+ * 「别处的空壳」收掉再新建一条，对话 id 就变了——而草稿此刻正按这个 id 存
+ * （`draftKeyFor(activeId, …)`），换 id 等于把用户刚打完的那段话弄丢。
+ * 空对话本来也没有任何内容可丢，按同一 id 重开是干净的。
+ *
+ * 只在「还是新对话」时动手：已经有内容说明模式早就定死，那时悄悄换掉它
+ * 等于把用户正在跑的对话改了形态（`isNewChat` 与居中布局、侧栏 blank 行同一套判据）。
+ */
+async function applyBlankChatMode(get: () => AppState): Promise<void> {
+  // 同一时刻只跑一条收敛循环：连点两档时，第二次不能另起一轮（两轮各自重开会
+  // 互相把对方刚起的进程关掉，`restartSession` 的按 id 去重也挡不住这种交叉）。
+  // 在跑的那一轮每轮开头都重新读「此刻用户想要哪一档」，所以后点的那一档会被
+  // 它接过去——第二次调用只需要等它跑完。
+  if (modeSyncTask) return modeSyncTask;
+  const task = (async () => {
+    /**
+     * 收敛到「此刻用户想要的那一档」为止，而不是「重开一次就完事」。
+     *
+     * 每一轮都重新读 `newChatMode`（而不是在开头算一次 `want`）：用户可能在这一轮
+     * 重启的几秒里又改了主意，按开头那份判断就会把它停在上一个档位上，而界面
+     * 已经写着新的——正是这次要修的那个「界面与进程不一致」。
+     *
+     * 上限 3 次：每次都要先关进程再等握手，反复重试只会让用户盯着「正在启动」。
+     */
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const id = get().activeId;
+      if (!id) return; // 还没有空壳：等 createSession 按这一档新建
+      const conv = get().conversations.find((c) => c.id === id);
+      // 只在「还是新对话」时动手：已经有内容说明模式早就定死，那时悄悄换掉它
+      // 等于把用户正在跑的对话改了形态（`isNewChat` 与居中布局、侧栏 blank 行同一套判据）。
+      if (!isNewChat(conv, (get().items[id] ?? []).length)) return;
+      const want = resolveNewChatMode();
+      // 空对话按约定不落元数据，那时以进程报的那份为准（与 sendPrompt 里的判断同源）。
+      if (normalizeSessionMode(conv?.mode ?? get().sessions.find((s) => s.id === id)?.mode) === want) return;
+      if (!(await get().restartSession(id, want))) return;
+      // 重开成功也要核对**进程实际报的那一份**：老版本 claude 不认识 `--bare` 时
+      // manager 会按标准模式起（见 supportsFlag），`Info.Mode` 也如实报 standard。
+      // 这时界面继续写着「极简」就是骗人——下一轮的判断会再试一次，试满就报原因。
+      if (resolveNewChatMode() !== want) continue; // 用户又改了：接着收敛
+      const after = get().conversations.find((c) => c.id === id);
+      const running = normalizeSessionMode(after?.mode ?? get().sessions.find((s) => s.id === id)?.mode);
+      if (running === want) return;
+      // 要的是极简而进程没起来极简：重试也不会有别的结果（`--bare` 探测不过时
+      // manager 恒按标准起），直接收尾报事实。用户又改主意的情形已经在上面
+      // `resolveNewChatMode() !== want` 那一行接走了。
+      if (want === "minimal") break;
+    }
+    // 收敛不上：把**观察到的事实**说出来，别猜原因。
+    //
+    // 至少有两条路径会走到这里，前端分辨不出来：
+    //   1. 老版本 claude 不认识 `--bare`，manager 按标准起（`supportsFlag`）；
+    //   2. 这条对话在 `conversations.json` 里已经有记录，而后端 resume 时**记录里
+    //      的模式优先于请求里的**（见 `handleCreateSession` 那段）——空对话本来按
+    //      约定不落记录，但转录被删、或记录先于 mode 字段建立时会有残留。
+    // 猜错原因比不说更糟：用户会去升级 claude，然后发现还是不行。
+    const id = get().activeId;
+    const conv = id ? get().conversations.find((c) => c.id === id) : undefined;
+    const want = resolveNewChatMode();
+    if (!id || normalizeSessionMode(conv?.mode ?? get().sessions.find((s) => s.id === id)?.mode) === want) return;
+    useAppStore.setState({
+      error:
+        want === "minimal"
+          ? "本条对话未能切换到极简模式，进程仍按标准模式运行。可新建一条对话再试；若仍不行，请在「设置 → 部署」确认 claude 版本支持 --bare"
+          : "本条对话未能切回标准模式，请新建一条对话再试",
+    });
+  })();
+  modeSyncTask = task;
+  try {
+    await task;
+  } finally {
+    if (modeSyncTask === task) modeSyncTask = null;
+  }
+}
+
 export const useAppStore = create<AppState>()((set, get) => ({
   info: null,
   settings: null,
@@ -1284,7 +1385,19 @@ export const useAppStore = create<AppState>()((set, get) => ({
   error: null,
   toast: null,
 
-  setNewChatMode: (mode) => set({ newChatMode: mode === null ? null : normalizeSessionMode(mode) }),
+  /**
+   * 在新对话页上改这一档（只改本地，不落 localStorage）。
+   *
+   * 除了记下选择，还要**立刻**把它落到已经站着的那条空壳上（见
+   * `applyBlankChatMode`）：不落下去的话，界面写着极简、进程却还是按标准起的，
+   * 要等到发第一条消息才被发现。重开是异步的，但界面不用等它——`restartSession`
+   * 自己会把状态摆成「正在启动」，输入框照旧禁用。
+   */
+  setNewChatMode: (mode) => {
+    const next = mode === null ? null : normalizeSessionMode(mode);
+    set({ newChatMode: next });
+    if (next !== null) void applyBlankChatMode(get);
+  },
 
   clearError: () => set({ error: null }),
 
@@ -1907,7 +2020,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     // （`newChatMode`）→ 本机默认。**读 newChatMode 而不是直接读本机偏好**：胶囊上的
     // 选择只属于这一次新建，改它不该顺手改掉设置页里的默认档。
     // 复用已有空壳时不改它的模式（那条进程已经按某个模式起来了）。
-    const sessionMode = normalizeSessionMode(mode ?? get().newChatMode ?? sessionModePref());
+    const sessionMode = resolveNewChatMode(mode);
     // 连点「新对话」时复用同一个创建任务，避免一次点击起两个 claude。
     if (createTask) {
       const created = await createTask.catch(() => null);
@@ -2367,7 +2480,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     await get().restartSession(id);
   },
 
-  restartSession: async (id) => {
+  restartSession: async (id, mode) => {
     // 同一 id 只跑一份：切提供商与切档位都会走到这里，连点两次模型菜单时
     // 两次 DELETE + POST 会互相把对方刚起的进程关掉。
     const running = restartPromises.get(id);
@@ -2412,7 +2525,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
           method: "POST",
           // 带上这条对话的模式：切换提供商 / 推理强度要重开进程，重开之后必须还是
           // 原来那一档（否则一次切档就把极简对话换成了标准，模型突然能调 MCP）。
-          body: JSON.stringify({ cwd, resume: id, mode: conv?.mode }),
+          //
+          // `mode` 参数只给「新对话页换档」用（那条空对话还没有转录，用户刚在胶囊上
+          // 选了另一档，重开就该按新的来）。普通重启不传，沿用 `conv.mode`。
+          body: JSON.stringify({ cwd, resume: id, mode: mode ?? conv?.mode }),
         });
         await Promise.all([get().refreshSessions(), get().refreshConversations()]);
         get().connect(info.id);
@@ -2501,6 +2617,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
   // 之前是 void，发送失败（WS 重连中）也照样清空，用户的提示词与附件就没了。
   sendPrompt: async (text, attachments = [], attachmentLabel = "附件：", opts) => {
     if (!text.trim() && attachments.length === 0) return false;
+    // 这一档必须在**任何** `createSession` 之前读出来：那条路径结束时会把它清回
+    // null（临时选择只属于一次新建），之后再读就只剩本机偏好了。
+    const want = resolveNewChatMode();
     // 刚点「新对话」时 active 还没切过去：等创建完成，避免把消息发给上一个对话。
     if (createTask) {
       const created = await createTask.catch(() => null);
@@ -2512,6 +2631,32 @@ export const useAppStore = create<AppState>()((set, get) => ({
       id = info?.id ?? null;
     }
     if (!id) return false;
+    /**
+     * 兜底：把这一档落到进程上。
+     *
+     * 主路径是 `setNewChatMode` 在**点选那一刻**就重开（见 `applyBlankChatMode`），
+     * 这里只兜两种情况——空壳是点选之后才建出来的（`ensureSession` 刚建、bootstrap
+     * 晚到），以及上一轮重开失败用户直接重按了回车。
+     *
+     * 判据与主路径同一套（`isNewChat` + 进程报的模式）：已经有内容的对话模式早已
+     * 定死，那时悄悄换掉它等于把用户正在跑的对话改了形态。
+     */
+    const conv = get().conversations.find((c) => c.id === id);
+    if (isNewChat(conv, (get().items[id] ?? []).length)) {
+      if (normalizeSessionMode(conv?.mode ?? get().sessions.find((s) => s.id === id)?.mode) !== want) {
+        await applyBlankChatMode(get);
+        // 还是没换过来（重开失败 / 版本不支持 `--bare`）：别把消息喂进那条档位
+        // 不对的进程——界面上写着极简，模型却拿着 MCP 与全量工具。原因已经由
+        // `applyBlankChatMode` 放进 error 了。
+        const now = get().conversations.find((c) => c.id === id);
+        if (normalizeSessionMode(now?.mode ?? get().sessions.find((s) => s.id === id)?.mode) !== want) {
+          return false;
+        }
+      }
+      // 这一档只属于刚刚那次新建：用完清回 null，下一张新对话页才会回到设置里那档
+      // （与 `createSession` 的 finally 同一条规矩）。
+      set({ newChatMode: null });
+    }
     if (!clients.get(id)) {
       // 进程被空闲回收后 active 仍在：发送前先按对话 id 恢复。
       const ok = await get().openConversation(id, true);
