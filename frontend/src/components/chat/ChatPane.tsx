@@ -702,8 +702,11 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
             <div className="mb-6 flex flex-col items-center gap-2 text-center">
               <div className="flex items-center gap-2.5">
                 <BrandMark size={30} />
-                {/* 顶栏在没有会话时已经写着产品名，这里再写一遍会重复，用「新对话」当标题。 */}
-                <span className="text-[21px] font-semibold tracking-tight text-ink">{t("新对话", "New chat")}</span>
+                {/* 顶栏在没有会话时已经写着产品名，这里再写一遍会重复，所以摆一句口号
+                    （对齐 DSH 新对话页的「探索未知之境」）。它不承担信息职责——这一页
+                    能干什么由下面那行说明说；这里只给个开场的语气，所以别再塞状态
+                    （「正在启动」「请先授权」都归副标题）。 */}
+                <span className="text-[21px] font-semibold tracking-tight text-ink">{t("前往思想前沿", "Toward the frontier of thought")}</span>
               </div>
               <p className="max-w-md text-[11.5px] leading-relaxed text-muted">
                 {starting
