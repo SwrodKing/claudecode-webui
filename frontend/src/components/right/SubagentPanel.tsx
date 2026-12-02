@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch } from "../../lib/runtime";
 import { applyCLI } from "../../lib/normalize";
 import type { Item } from "../../lib/model";
 import type { SubagentTranscriptPayload } from "../../transport/types";
 import { MessageList } from "../chat/MessageList";
 import { useT } from "../../lib/i18n";
+import { mergeSubagentChat } from "../../lib/subagents";
 import { useAppStore } from "../../store/useAppStore";
 
 /**
@@ -42,16 +43,26 @@ export function SubagentPanel({ sessionId, agentId }: { sessionId: string; agent
     return false;
   });
 
-  useEffect(() => {
-    let alive = true;
-    setState("loading");
-    setItems([]);
-    setMeta(undefined);
-    void (async () => {
-      try {
-        const tr = await apiFetch<SubagentTranscriptPayload>(
-          `/api/history/subagent?id=${encodeURIComponent(sessionId)}&agent=${encodeURIComponent(agentId)}`,
-        );
+  /** 并发的两次拉取要认最后发起的那次：结束时的补拉可能比首次加载先返回。 */
+  const ticket = useRef(0);
+  /**
+   * 手里那份转录的最新值。
+   *
+   * `load` 是个 `useCallback`（依赖只有 sessionId/agentId），在里面读 `items`
+   * 会读到闭包里的旧值——而它要回答的正是「这次拉到的比手里的少吗」。
+   */
+  const itemsRef = useRef<Item[]>([]);
+  itemsRef.current = items;
+  const load = useCallback(
+    async (showLoading: boolean, retries = 0) => {
+      const mine = ++ticket.current;
+      if (showLoading) {
+        setState("loading");
+        setItems([]);
+        setMeta(undefined);
+      }
+      /** 把接口回的那几行折成条目（两份调用点共用，别各写一遍）。 */
+      const fold = (tr: SubagentTranscriptPayload): Item[] => {
         let next: Item[] = [];
         for (const line of tr.lines ?? []) {
           const rec = line as { timestamp?: unknown };
@@ -64,48 +75,99 @@ export function SubagentPanel({ sessionId, agentId }: { sessionId: string; agent
             sidechain: true,
           });
         }
-        if (!alive) return;
+        return next;
+      };
+      try {
+        const tr = await apiFetch<SubagentTranscriptPayload>(
+          `/api/history/subagent?id=${encodeURIComponent(sessionId)}&agent=${encodeURIComponent(agentId)}`,
+        );
+        if (mine !== ticket.current) return;
+        const next = fold(tr);
+        /**
+         * **结束那一刻转录还没写完**（实测 2.1.334）：`task_notification` 到达时读
+         * 同一份 `agent-*.jsonl`，最后那条正文长度是 0；0.5 秒后再读才是 1274 字符。
+         * 只拉一次就会把「刚跑完」这一刻钉在一份**比实时流还少**的转录上——
+         * 而 `merged` 在收尾后以转录为准，于是最终回答直接消失。
+         *
+         * 所以「这次拉到的比手里那份还少」时退避重试几次；仍然更少就留着现有内容。
+         */
+        const held = itemsRef.current;
+        if (next.length < held.length && retries > 0) {
+          window.setTimeout(() => {
+            if (mine === ticket.current) void load(false, retries - 1);
+          }, 400);
+          return;
+        }
+        if (next.length < held.length) return;
         setMeta(tr.meta);
         setItems(next);
         setState("ok");
       } catch {
-        // 子代理转录可能已被 claude 清理，或这台机器上没有那份文件。
-        if (alive) setState("missing");
+        if (mine !== ticket.current) return;
+        // 补拉失败不能把已经显示出来的内容换成「没有转录」：那只说明这一趟没拿到
+        // （转录文件正在被 claude 追加、或者请求抖了一下），不是它不存在。
+        setState((prev) => (prev === "ok" ? prev : "missing"));
       }
-    })();
+    },
+    [sessionId, agentId],
+  );
+
+  useEffect(() => {
+    void load(true);
     return () => {
-      alive = false;
+      // 卸载之后到达的响应一律作废（ticket 递增即可）。
+      ticket.current += 1;
     };
-  }, [sessionId, agentId]);
+  }, [load]);
 
   /**
-   * 面板里显示的条目：**实时流 + 转录里的派发消息**，不是二选一。
+   * 子代理**跑完**的那一下补拉转录。
    *
-   * 实时帧（`--forward-subagent-text`）只带子代理**自己说的话**：它是由主会话那条
-   * Agent `tool_use` 发起的，而 `prompt` 是那次调用的入参——从来不会出现在子代理
-   * 的 stdout 里。于是「优先用实时那份」会得到一个没有开头的问题面板：用户点开
-   * 「查看对话」，看到的是一串没有前提的步骤（截图复现过）。
+   * 实时转发不是完整转写（`--forward-subagent-text` 自己的说明：只转发它的工具调用与
+   * 一部分叙述，收尾那段话常常不发；推理块更是只有 `narration_block_indexes` 里
+   * 列出的那几个）。所以「跑完之后面板里没有最终回答、刷新页面才有」是必然的——
+   * 刷新时面板重挂、整份读转录，而面板活着的时候只手拉过一次（挂载那一刻的快照）。
+   * 这里补上「结束」这一个时机。
    *
-   * 转录里则一定有那条派发消息（子代理 jsonl 的首条 user 行就是 prompt），所以
-   * 从转录那份里**只取开头的 user 条目**接到实时流前面。不整份回落到转录：那份是
-   * 落盘快照，会比界面慢一拍，正在跑的时候尾巴上缺一段。
+   * 只在 running 由真变假的那次拉，不做轮询：子代理跑着的时候转录也在长，
+   * 但那一份本来就不如实时帧新（见下面的 merged）。
    *
-   * 实时流自己已经有 user 条目时（CLI 版本把它转发过来了）不重复补——按「实时那份
-   * 从头到第一条非 user」判，避免同一条 prompt 出现两遍。
+   * **重试是必须的**：`task_notification` 到达时转录还没写完（实测：那一刻读到的
+   * 末条正文长度是 0，0.5 秒后才是 1274 字符），第一次拉必然拿到半截。
    */
-  const merged = useMemo(() => {
-    if (!live || live.length === 0) return items;
-    // 转录那份开头的连续 user 条目 = 派发消息（子代理 jsonl 的首条 user 行）。
-    let cut = 0;
-    while (cut < items.length && items[cut].kind === "user") cut += 1;
-    const heads = items.slice(0, cut);
-    if (heads.length === 0) return live;
-    // 实时那份开头已经有同样多的 user 条目时不再补（CLI 把它转发过来了）。
-    let liveCut = 0;
-    while (liveCut < live.length && live[liveCut].kind === "user") liveCut += 1;
-    if (liveCut >= heads.length) return live;
-    return [...heads, ...live.slice(liveCut)];
-  }, [live, items]);
+  const wasRunning = useRef(false);
+  // 换子代理时复位：那个 ref 记的是「上一个子代理跑没跑过」，留着它会让新子代理
+  // 挂载时白补拉一次（新 id 的 `load(true)` 本来就会拉）。
+  useEffect(() => {
+    wasRunning.current = false;
+  }, [sessionId, agentId]);
+  useEffect(() => {
+    if (running) {
+      wasRunning.current = true;
+      return;
+    }
+    if (!wasRunning.current) return;
+    wasRunning.current = false;
+    void load(false, 3);
+  }, [running, load]);
+
+  /**
+   * 面板里显示的条目：**转录 + 实时流合并**，不是二选一。
+   *
+   * 两份都不完整，谁也替代不了谁（详见 `lib/subagents.mergeSubagentChat`）：
+   *   - 转录是子代理自己那份 jsonl，完整、有序、带真实时间戳，但它是**磁盘快照**：
+   *     跑着的时候尾巴上缺一段，刚结束那一刻甚至可能还没写完（实测 0 → 1274 字符）；
+   *   - 实时转发比磁盘新，但 `--forward-subagent-text` 只发它的一部分话——收尾那段
+   *     常常不发，思考块只有 `narration_block_indexes` 列出的那几个。
+   *
+   * 以前是二选一（跑着实时赢、跑完转录赢），两个方向都丢东西：跑着的时候丢掉转录里
+   * 那些没被转发的思考与过渡正文（用户报的「思维过程部分丢失」），收尾那一刻又因为
+   * 转录还没写完而丢掉实时已经收到的尾巴（用户报的「最终回答要刷新才显示」）。
+   *
+   * 派发消息（prompt）只在转录里：它是主会话那条 Agent `tool_use` 的入参，从来不会
+   * 出现在子代理的 stdout 上——合并时转录是骨架，它天然在最前面。
+   */
+  const merged = useMemo(() => mergeSubagentChat(items, live ?? []), [items, live]);
 
   if (state === "loading") {
     return (

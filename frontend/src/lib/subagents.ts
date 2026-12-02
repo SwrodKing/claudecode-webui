@@ -151,12 +151,21 @@ export function isAgentToolName(name: string): boolean {
 export function subagentProgressLine(
   sub: SubagentInfo | undefined | null,
   lastAction?: string,
+  dispatched?: string,
 ): string | undefined {
   if (!sub) return undefined;
   const summary = sub.summary?.trim();
   const progress = sub.progressText?.trim();
   // 与派发描述相同 = CLI 的 `?? 派发描述` 回落值，不是真实活动。
-  const fresh = progress && progress !== sub.description?.trim() ? progress : "";
+  //
+  // **兜底那一份不能少**（用户截图报过「这一行卡着不动」）：`sub.description` 只在
+  // 实时 `task_started` 里才有，而重进前端时那条帧早过去了——回放出来的卡片上
+  // `description` 是空的，`progressText` 却记着 CLI 的回落值。判据于是不成立，
+  // 回落值被当成「真实活动」，那一行从派发之后一直定住到结束（截图里就是
+  // 「mcp__ccweb-web__web_search · 搜索今日科技新闻」）。
+  // Agent 的 `tool_use` 入参一直带着同一个 `description`，`dispatched` 由调用方传。
+  const dispatchedText = sub.description?.trim() || dispatched?.trim() || "";
+  const fresh = progress && progress !== dispatchedText ? progress : "";
   const action = lastAction?.trim();
   const activity = summary || fresh || action;
   if (!activity) return undefined;
@@ -256,4 +265,62 @@ export function subagentElapsed(entry: SubagentEntry, now: number): number | und
   // （重启后由 settleSubagents 回填成 endedAt）。
   const end = entry.endedAt ?? (entry.background ? undefined : entry.finishedAt);
   return endedElapsed(entry.usage, entry.startedAt, end);
+}
+
+/**
+ * 把「转录回放」与「实时转发」合成一份子代理对话。
+ *
+ * 两者都不是完整答案，谁也替代不了谁：
+ *   - **转录**是权威且完整的（它就是子代理自己那份 jsonl），但它只在磁盘上，
+ *     正在跑的时候尾巴上还缺一段——而且刚结束那一刻它可能**还没写完**
+ *     （实测 `task_notification` 到达时末条正文长度是 0，0.5 秒后才是 1274 字符）。
+ *   - **实时转发**比磁盘新，但 `--forward-subagent-text` 只发它的一部分话
+ *     （二进制原话：words are sent only just ahead of the next call of their response,
+ *     and only if that call is sent，所以收尾那段常常不发；思考块只有
+ *     `narration_block_indexes` 列出的那几个）。实测一个 5 条命令的子代理：
+ *     实时 6 条（1 思考 + 5 工具），转录 8 条（同一份 + 4 段过渡正文 + 最终报告）。
+ *
+ * 以前是**二选一**：跑着的时候实时赢、跑完转录赢。两个方向都会丢东西——
+ * 跑着的时候丢掉转录里那些没转发的思考与过渡正文（用户报的「思维过程部分丢失」），
+ * 收尾那一刻又因为转录还没写完而丢掉实时已经收到的尾巴。
+ *
+ * 合并规则：**以转录为骨架，把实时那份里转录还没有的条目按出现顺序补在后面**。
+ * 判「有没有」只按内容（工具按 `tool_use_id`，正文/思考按文本），不比时间戳：
+ * 两边的 `ts` 来源不同（实时是到达时刻，转录是落盘时刻），同一句话的差值可以很大。
+ *
+ * 全是纯函数、不改入参，便于单测。
+ */
+export function mergeSubagentChat(transcript: Item[], live: Item[]): Item[] {
+  if (transcript.length === 0) return live;
+  if (live.length === 0) return transcript;
+  /** 转录里已经有的内容：工具按 id，正文/思考/用户消息按文本。 */
+  const toolIds = new Set<string>();
+  const texts = new Set<string>();
+  const userTexts = new Set<string>();
+  for (const it of transcript) {
+    if (it.kind === "tool" && it.toolUseId) toolIds.add(it.toolUseId);
+    else if ((it.kind === "assistant" || it.kind === "thinking") && it.text.trim() !== "") texts.add(it.text);
+    else if (it.kind === "user") userTexts.add(it.text);
+  }
+  // 实时流**自己带了派发消息**（CLI 把 prompt 也转发了）：那条已经在实时那份的开头，
+  // 不该再补一遍（两份 prompt 并排是明显的重复）。转录里那份照旧保留——它是权威的，
+  // 而且顺序天然正确（就在最前面）。
+  //
+  // 判「带了」按**开头的连续 user 条目**，不是「实时里出现过任何 user」：子代理中途
+  // 也可能收到 user 帧（工具结果之外的东西），拿它当「prompt 已经转发过」会让中途
+  // 那条被当成重复吞掉。
+  let liveHeads = 0;
+  while (liveHeads < live.length && live[liveHeads].kind === "user") liveHeads += 1;
+  const extra = live.filter((it, index) => {
+    if (index < liveHeads) return false;
+    if (it.kind === "tool") return !(it.toolUseId && toolIds.has(it.toolUseId));
+    if (it.kind === "assistant" || it.kind === "thinking") return it.text.trim() !== "" && !texts.has(it.text);
+    if (it.kind === "user") return !userTexts.has(it.text);
+    // result / system / 其它：子代理的实时流里没有这些，照旧带上。
+    return true;
+  });
+  if (extra.length === 0) return transcript;
+  // seq 是两份独立计数：接上去之前重排，否则轮次刻度会拿到重复值。
+  let seq = transcript.reduce((max, it) => Math.max(max, it.seq ?? 0), 0) + 1;
+  return [...transcript, ...extra.map((it) => ({ ...it, seq: seq++ }))];
 }

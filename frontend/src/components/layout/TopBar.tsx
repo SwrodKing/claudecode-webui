@@ -289,7 +289,7 @@ export function TopBar({ session, title, busy, subagents, onOpenSubagent, backgr
             // 跑完就没有进度可说了——那时类型才是更有用的信息。
             meta:
               (sub.status === "running"
-                ? subagentProgressLine(sub, liveActions[sub.agentId])
+                ? subagentProgressLine(sub, liveActions[sub.agentId], sub.description)
                 : undefined) ?? sub.type,
             icon: <SubagentMark status={sub.status} />,
             hint: subagentHint(sub, now, liveTokens?.[sub.agentId]),

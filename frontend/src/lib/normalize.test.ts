@@ -1035,6 +1035,62 @@ describe("子代理任务事件", () => {
     expect(wakeLabel(wake)).not.toContain("后台命令");
   });
 
+  // **用户截图报过的 bug**（实测 2.1.334 复现）：子代理内部跑了一条稍久的 Bash
+  // （6 秒就够），主对话里凭空长出几行「创建子智能体 Quantify title size…」。
+  // 点开是空的——它们不是子代理，是子代理里那几次**命令**的任务事件。
+  //
+  // CLI 对子代理内部的命令同样发 `task_started` / `task_notification`，帧上带
+  // `owned_by_subagent: true` 与 `parent_task_id`，`tool_use_id` 指向子代理里那次
+  // tool_use。那条 tool_use 属于子代理桶（不进主消息流），所以按 tool_use_id 找不到
+  // 卡片 → 走「先造一张占位卡」的分支 → 主对话多出几行假子代理。
+  //
+  // 位置也靠不上（system 帧不带 parent_tool_use_id，实测一律 null），判据只能用
+  // CLI 自己给的 `owned_by_subagent`。
+  it("子代理内部命令的 task 事件不进主消息流", () => {
+    let items = applyCLI([], { type: "user", message: { role: "user", content: "审查一下" } });
+    items = applyCLI(items, toolUse); // tu_01 = 真正的子代理
+    const before = items.length;
+    // 子代理里那次 Bash 的任务事件：tool_use_id 是子代理内部的，主链上找不到卡片。
+    items = applyCLI(items, {
+      type: "system",
+      subtype: "task_started",
+      task_id: "sub-bash-1",
+      tool_use_id: "call_sub_bash_1",
+      owned_by_subagent: true,
+      parent_task_id: "task-1",
+      task_type: "local_bash",
+      description: "Quantify title size inheritance",
+    });
+    items = applyCLI(items, {
+      type: "system",
+      subtype: "task_notification",
+      task_id: "sub-bash-1",
+      tool_use_id: "call_sub_bash_1",
+      owned_by_subagent: true,
+      status: "completed",
+      summary: "Quantify title size inheritance",
+    });
+    // 一条都没有多：既没有占位卡，也没有唤醒条。
+    expect(items).toHaveLength(before);
+    expect(items.some((it) => it.kind === "wake")).toBe(false);
+    expect(items.filter((it) => it.kind === "tool")).toHaveLength(1);
+  });
+
+  // 反过来钉住：**没有** owned_by_subagent 的任务事件照旧建占位卡（后台子代理
+  // 就是靠它先出现在界面上的，那条 tool_use 可能比 task 事件晚到）。
+  it("没有 owned_by_subagent 的 task_started 仍建占位卡", () => {
+    const items = applyCLI([], {
+      type: "system",
+      subtype: "task_started",
+      task_id: "task-bg",
+      tool_use_id: "tu_bg",
+      description: "后台跑",
+      subagent_type: "general-purpose",
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ kind: "tool", toolUseId: "tu_bg", placeholder: true });
+  });
+
   // **用户截图报过的 bug**：一轮还没跑完，界面就以为它结束了并切了轮——刷新之后
   // 又正常（因为转录里根本没有那条通知行）。
   //
@@ -1757,6 +1813,51 @@ describe("子代理任务事件", () => {
       const items = started("tu-1", "a1");
       expect(settleSubagents(items, undefined)).toBe(items);
       expect(settleSubagents(items, [])).toBe(items);
+    });
+
+    // **用户截图报过的三个症状是同一个根因**：运行中的子代理，卡片上还没有
+    // `subagent`——那个字段只可能来自实时 `task_*` 帧（重进前端时早过去了）或
+    // Agent 的 `tool_result`（**子代理结束才写进转录**）。而界面上「子智能体 N」
+    // 计数、「查看对话」、「停止」、用量**全都读 `subagent`**，于是重进前端之后
+    // 整块一起消失，直到子代理吐出下一帧才出现，而且累计用量从 0 重新算。
+    //
+    // 后端那份 `subagents[]` 本来就有 agent_id / tool_use_id / total_tokens，
+    // 足够把卡片补成完整的一份——不能因为「卡片上还没有 subagent」就跳过。
+    it("卡片上还没有 subagent 时也要补上身份与累计用量（重进前端时子代理还在跑）", () => {
+      // 只有 tool_use，没有 tool_result：这正是「子代理还在跑、转录里还没回执」的样子。
+      const items = applyCLI([], {
+        type: "assistant",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "tool_use", id: "tu-1", name: "Agent", input: { description: "审查 PPT 预览改动", subagent_type: "general-purpose" } },
+          ],
+        },
+      });
+      expect((items[0] as Extract<Item, { kind: "tool" }>).subagent).toBeUndefined();
+
+      const out = settleSubagents(items, [
+        { agent_id: "a1", tool_use_id: "tu-1", finished: false, tokens: 213_000, total_tokens: 213_000 },
+      ]);
+      const card = out[0] as Extract<Item, { kind: "tool" }>;
+      // 身份补上了：页头计数、「查看对话」、「停止」都靠它。
+      expect(card.subagent).toMatchObject({ agentId: "a1", taskId: "a1", status: "running" });
+      // 累计用量也补上了：不补的话重进之后从 0 开始，结束才跳到真值。
+      expect(card.subagent?.usage?.consumedTokens).toBe(213_000);
+    });
+
+    // 反过来钉住：普通工具卡（Bash / Read …）不能被 states 认领成子代理，
+    // 否则页头的「子智能体 N」里会混进一条后台命令。
+    it("不是 Agent 调用的卡片不会被补成子代理", () => {
+      const items = applyCLI([], {
+        type: "assistant",
+        message: {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "tu-bash", name: "Bash", input: { command: "ls", run_in_background: true } }],
+        },
+      });
+      const out = settleSubagents(items, [{ agent_id: "a9", tool_use_id: "tu-bash", finished: false, total_tokens: 5 }]);
+      expect((out[0] as Extract<Item, { kind: "tool" }>).subagent).toBeUndefined();
     });
   });
 });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   endedElapsed,
+  mergeSubagentChat,
   runningSubagents,
   subagentElapsed,
   subagentEntries,
@@ -213,6 +214,28 @@ describe("subagentProgressLine（行内进度）", () => {
     expect(subagentProgressLine(undefined)).toBeUndefined();
     expect(subagentProgressLine({ taskId: "t", status: "running", summary: "   " })).toBeUndefined();
   });
+
+  // **用户截图报过的「这一行卡着不动」**：`sub.description` 只在实时 `task_started`
+  // 里才有，重进前端时那条帧早过去了——回放出来的卡片上 `description` 是空的，
+  // 而 `progressText` 记的是 CLI 的回落值（`?? 派发描述`）。判据于是不成立，
+  // 回落值被当成真实活动，那一行从派发之后一直定住到结束
+  // （截图里是「mcp__ccweb-web__web_search · 搜索今日科技新闻」）。
+  // Agent 的 `tool_use` 入参一直带着同一个 description，第三参就是它。
+  it("重进前端后 sub.description 为空时，用入参那份派发描述挡住回落值", () => {
+    const sub = {
+      taskId: "t",
+      status: "running" as const,
+      // 没有 description（task_started 已经过去了）
+      progressText: "搜索今日科技新闻",
+      progressTool: "mcp__ccweb-web__web_search",
+    };
+    // 没有第三档时：回落值不算进度，那一行不摆。
+    expect(subagentProgressLine(sub, undefined, "搜索今日科技新闻")).toBeUndefined();
+    // 有第三档时照常用它。
+    expect(subagentProgressLine(sub, "web_search · 某条新消息", "搜索今日科技新闻")).toBe(
+      "web_search · 某条新消息",
+    );
+  });
 });
 
 describe("subagentLastAction（子代理自己最近一步）", () => {
@@ -260,5 +283,72 @@ describe("subagentTokensUsed（累计消耗）", () => {
     expect(subagentTokensUsed(undefined)).toBeUndefined();
     expect(subagentTokensUsed({ totalTokens: 0 })).toBeUndefined();
     expect(subagentTokensUsed({ totalTokens: 0, consumedTokens: 0 })).toBeUndefined();
+  });
+});
+
+// 实时转发是残缺的、转录是滞后的——两份都得用（见 mergeSubagentChat 的注释）。
+describe("mergeSubagentChat（子代理对话的合并）", () => {
+  const user = (id: string, text: string): Item => ({ id, seq: 0, ts: 0, kind: "user", text });
+  const text = (id: string, body: string): Item => ({ id, seq: 0, ts: 0, kind: "assistant", text: body, streaming: false });
+  const think = (id: string, body: string): Item => ({ id, seq: 0, ts: 0, kind: "thinking", text: body });
+  const tool = (id: string, toolUseId: string, name = "Bash"): Item => ({
+    id, seq: 0, ts: 0, kind: "tool", toolUseId, name, input: {},
+  });
+
+  it("实时流里没有的条目从转录补上（思考与过渡正文只有转录里有）", () => {
+    // 实测一个 5 条命令的子代理：实时 6 条、转录 8 条（多 4 段过渡正文与最终报告）。
+    const transcript = [
+      user("t0", "派发的话"),
+      think("t1", "先看看"),
+      tool("t2", "tu1"),
+      text("t3", "第一段过渡正文"),
+      tool("t4", "tu2"),
+      text("t5", "最终报告"),
+    ];
+    const live = [think("l1", "先看看"), tool("l2", "tu1"), tool("l3", "tu2")];
+    const out = mergeSubagentChat(transcript, live);
+    expect(out.map((it) => it.id)).toEqual(["t0", "t1", "t2", "t3", "t4", "t5"]);
+  });
+
+  it("转录还没写完时，实时那份的尾巴接在后面（不是二选一）", () => {
+    // task_notification 到达那一刻转录可能只写到一半（实测 0 → 1274 字符）。
+    const transcript = [user("t0", "派发的话"), tool("t1", "tu1")];
+    const live = [tool("l1", "tu1"), text("l2", "最终回答")];
+    const out = mergeSubagentChat(transcript, live);
+    expect(out.map((it) => it.id)).toEqual(["t0", "t1", "l2"]);
+  });
+
+  it("实时流自己带了派发消息时不重复（转录那份留着，实时开头那条不再补）", () => {
+    const transcript = [user("t0", "派发的话"), text("t1", "回答")];
+    const live = [user("l0", "派发的话"), text("l1", "回答")];
+    const out = mergeSubagentChat(transcript, live);
+    expect(out.filter((it) => it.kind === "user")).toHaveLength(1);
+    expect(out.map((it) => it.id)).toEqual(["t0", "t1"]);
+  });
+
+  it("子代理中途收到的 user 帧不算派发消息（两条都留）", () => {
+    const transcript = [user("t0", "派发的话"), text("t1", "回答")];
+    // 实时那份开头不是 user，user 出现在中间。
+    const live = [think("l0", "转录里没有的思考"), user("l1", "中途的话")];
+    const out = mergeSubagentChat(transcript, live);
+    expect(out.map((it) => it.id)).toEqual(["t0", "t1", "l0", "l1"]);
+  });
+
+  it("seq 重排：两份独立计数不能撞在一起", () => {
+    const transcript: Item[] = [
+      { ...user("t0", "派发的话"), seq: 0 },
+      { ...text("t1", "回答"), seq: 1 },
+    ];
+    const live: Item[] = [{ ...text("l1", "实时里的新话"), seq: 0 }];
+    const out = mergeSubagentChat(transcript, live);
+    const seqs = out.map((it) => it.seq);
+    expect(new Set(seqs).size).toBe(seqs.length);
+    expect(Math.max(...seqs)).toBeGreaterThanOrEqual(out.length - 1);
+  });
+
+  it("一侧为空时直接给另一侧", () => {
+    const only: Item[] = [user("t0", "派发的话")];
+    expect(mergeSubagentChat([], only)).toEqual(only);
+    expect(mergeSubagentChat(only, [])).toEqual(only);
   });
 });

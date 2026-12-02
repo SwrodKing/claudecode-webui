@@ -1280,13 +1280,37 @@ hub ── manager ── session ── process ── claude (NDJSON)
   路径缓存——**不要无条件加到 `process.Args`**，旧版本会因为未知参数直接起不来。
 - 打开后子代理帧带 `parent_tool_use_id` + `agent_id`，store 用 `subagentFrame` 把它们分流到
   `subagentItems[sid][agentId]`：既不能进主消息流（和过滤 sidechain 是同一类问题），
-  也不能污染主会话的用量统计。子代理面板优先显示这份实时数据，没有才回落到旁路转录。
-  **但派发任务的那条消息只存在于旁路转录里**：prompt 是主会话那条 Agent `tool_use` 的
-  入参，不会出现在子代理自己的 stdout 上，所以「优先实时」会得到一个没有开头的问题
-  面板（截图复现过）。`SubagentPanel` 因此是**合并**而不是二选一：转录那份开头连续的
-  user 条目（子代理 jsonl 的首条 user 行就是 prompt）接到实时流前面；实时流自己已经带了
-  user 条目时按数量跳过，避免同一条 prompt 出现两遍。也不整份回落转录——那是落盘快照，
-  正在跑的时候尾巴上缺一段。
+  也不能污染主会话的用量统计。
+  **但实时转发是残缺的，转录才是完整的**（`lib/subagents.mergeSubagentChat`，别改回二选一）：
+  `--forward-subagent-text` 自己的说明写着「words are sent only just ahead of the next call
+  of their response, and only if that call is sent」，**推理块默认完全不发**
+  （`Also left out are what it was told, its reasoning`）。实测一个 5 条命令的子代理：
+  转发过来 6 条（1 思考 + 5 工具），转录 8 条（同一份 + 4 段过渡正文 + 最终报告）；
+  用户那份审查子代理的转录里 116 次工具调用配 95 块思考，转发帧里一块思考都没有。
+  所以面板**以转录为骨架**（它完整、有序、带真实时间戳），把实时那份里转录还没有的
+  条目按出现顺序补在后面；判「有没有」只按内容（工具按 `tool_use_id`、正文/思考按文本），
+  **不比时间戳**（实时是到达时刻、转录是落盘时刻，同一句话能差很远）。
+  以前是二选一，两个方向都丢东西：跑着时丢掉转录里那些没被转发的思考（「思维过程部分
+  丢失」）、收尾那一刻又因为转录还没写完而丢掉实时已经收到的尾巴（「最终回答要刷新才
+  显示」）。
+  **收尾那一刻转录可能还没写完**（实测 `task_notification` 到达时读同一份
+  `agent-*.jsonl`，末条正文长度是 0，0.5 秒后才是 1274 字符），所以
+  `SubagentPanel` 在 `running` 由真变假时补拉一次转录并**带退避重试**（3 次、400ms）：
+  不重试就会把刚结束这一刻钉在一份比实时还少的转录上。
+  **派发任务的那条消息只存在于旁路转录里**：prompt 是主会话那条 Agent `tool_use` 的
+  入参，不会出现在子代理自己的 stdout 上。合并时转录是骨架，它天然在最前面；
+  实时流自己**开头**带了同样多的 user 条目时不再补那几条（子代理中途收到的 user 帧
+  不算派发消息，不能跟着吞）。
+- **子代理自己发起的任务不能进主消息流**（`applyTaskEvent` 的 `owned_by_subagent`，
+  实测 2.1.334）：子代理内部跑一条稍久的 Bash（6 秒就够）时，CLI 同样发一套
+  `task_started` / `task_notification`，帧上带 `owned_by_subagent: true` 与
+  `parent_task_id`，`tool_use_id` 指向**子代理里那次 tool_use**。那条 tool_use 属于
+  子代理桶、永远不在主消息流里，于是按 tool_use_id 找不到卡片 → 走「先造一张占位卡」
+  的分支 → 主对话里凭空长出几行「创建子智能体 Quantify title size…」，点开是空的
+  （用户截图报的「子代理的运行命令以步骤显示在主对话中」）。
+  **位置靠不上**：system 帧不带 `parent_tool_use_id`（实测一律 null），判据只能用 CLI
+  自己给的 `owned_by_subagent`。这些帧也**不进转录**，所以刷新之后会自己消失——
+  又一个「刷新就消失 = 不该在实时流里造出来」的例子。
 - **子代理面板的「在不在跑」必须自己传，不能用主会话的状态**（`MessageList` 的
   `running` prop）：主任务把活交给后台子代理之后，主会话往往已经 `ready`。按主会话去判
   「最后一条内容之后没有 result」的话，子代理那一整轮会被当成已结束收起来——收起行写着
@@ -1338,6 +1362,18 @@ hub ── manager ── session ── process ── claude (NDJSON)
   **只把 `running` 收成 `stopped`**：`finished` 只说明「结束了」，不说明成功——
   能拿到通知的早被 `applyTaskNotification` 标成 completed/failed/stopped 了，
   轮到这里的一定是「结束了但没通知」，记成完成就是给用户一个骗人的绿点。
+  **卡片上还没有 `subagent` 时也要补一份**（用户截图报的三个症状是同一个根因）：
+  运行中的子代理，`subagent` 只可能来自实时 `task_*` 帧（重进前端时早过去了）与
+  Agent 的 `tool_result`（**子代理结束才写进转录**）。所以重进前端、子代理还在跑时，
+  回放到那张卡时它身上什么都没有，而「子智能体 N」计数（`subagentEntries`）、
+  「查看对话」（`sub?.agentId`）、「停止」（`sub?.taskId`）、用量（`sub?.usage`）
+  **全都读 `subagent`**——于是整块一起消失，直到子代理吐出下一帧才突然出现，
+  而且累计用量从 0 重新算（`accumulateConsumed` 的 `prev.usage` 是空的）。
+  补身份只认 `isAgentTool(it.name)`：`states` 是按子代理转录枚举的，凭 `tool_use_id`
+  认领一张普通 Bash 卡等于给后台命令凭空造一个子代理。
+  **打开对话时也要拉一次**（`openConversation` 的 `loadTranscript` 之后
+  `void refreshSubagentUsage(id)`，放在 `finally` 里——转录为空也可能有子代理在跑）：
+  只在回合结束时拉的话，重进前端要等到子代理干完活才有身份与用量。
   读 meta 是 best-effort：目录不存在、单个文件坏掉都只跳过那一条，
   不能让整份转录读不出来。
 - **列表左侧的状态标记复用 `common/StateDot`**（`TopBar.SUBAGENT_DOT`）：运行中是转圈、

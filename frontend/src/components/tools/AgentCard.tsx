@@ -48,7 +48,7 @@ export function AgentBody({ item }: { item: ToolItem }) {
     if (!agentId || !s.activeId) return undefined;
     return subagentLastAction(s.subagentItems[s.activeId]?.[agentId]);
   });
-  const progress = subagentProgressLine(sub, liveAction);
+  const progress = subagentProgressLine(sub, liveAction, text(input.description));
   // 重启后 CLI 的结束通知已经不在（只在 stdout 上），耗时只剩「转录里的收尾时刻 -
   // 启动时刻」。卡片和页头那个子代理列表用同一个口径（`endedElapsed`）。
   const elapsed = endedElapsed(usage, item.ts, sub?.endedAt);

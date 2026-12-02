@@ -1001,17 +1001,23 @@ async function persistUsage(id: string, usage: UsageSnapshot): Promise<void> {
 }
 
 /**
- * 一轮结束时把子代理的**累计消耗**从后端补齐。
+ * 把子代理的**身份、累计消耗与收尾状态**从后端补齐。
  *
- * 为什么需要这一趟：实时流里 CLI 只给「最后一次请求的上下文有多大」，累计值只能扫
- * 子代理转录。前端跑着的时候按 `tool_uses` 的增长估算（见 normalize 的 task_progress
- * 分支），但**没有工具调用的纯思考请求不发进度帧**，那些 token 估算数不到（实测
- * 236K vs 转录真值 252K）。所以回合结束时问一次后端，拿到就以它为准。
+ * 两个调用时机，缺一个就是一类用户可见的症状：
+ *
+ * ① **回合结束时**（`isTurnResult`）：实时流里 CLI 只给「最后一次请求的上下文有多大」，
+ *    累计值只能扫子代理转录。前端跑着的时候按 `tool_uses` 的增长估算，但**没有工具
+ *    调用的纯思考请求不发进度帧**，那些 token 估算数不到（实测 236K vs 转录真值 252K）。
+ * ② **打开对话 / 重进前端时**（`openConversation` 回放之后）：运行中的子代理在转录里
+ *    **还没有 `tool_result`**，所以回放出来的 Agent 卡片上什么都没有——页头的
+ *    「子智能体 N」、卡片上的「查看对话」与「停止」、累计用量全都读 `subagent`，
+ *    于是一起重进之后就整块消失，直到子代理吐出下一帧才出现（用户截图报过）。
+ *    这一趟把后端已经知道的身份与累计量补上去，界面不用等下一帧。
  *
  * 只走 `/api/history/subagent-usage`（只扫 `subagents/` 目录，带 mtime 缓存），
- * **不重读整份主转录**——那要几 MB / 两万行，为一个 token 数不值得。
+ * **不重读整份主转录**——那要几 MB / 两万行，为几个 token 数不值得。
  *
- * 失败静默：估算值仍在界面上，只是没那么准；下次回合结束会再试一次。
+ * 失败静默：估算值仍在界面上，只是没那么准；下次回合结束 / 打开对话会再试一次。
  */
 async function refreshSubagentUsage(id: string): Promise<void> {
   let states: SubagentState[] | undefined;
@@ -2419,6 +2425,18 @@ export const useAppStore = create<AppState>()((set, get) => ({
       } finally {
         notifyHistory();
       }
+      /**
+       * **回放之后再补一次子代理状态**（不管转录读没读到）。
+       *
+       * 运行中的子代理在主转录里**还没有 `tool_result`**，所以回放出来的 Agent 卡片
+       * 上没有 `subagent`——而页头的「子智能体 N」、卡片上的「查看对话」「停止」、
+       * 累计用量全都读它。不补的话，重进前端之后这几块一起消失，直到子代理吐出
+       * 下一帧才突然出现，而且累计用量从 0 重新算（用户截图报过）。
+       *
+       * 放在 `finally` 里是因为「转录为空」也可能有子代理在跑（首条消息刚派出去）；
+       * 后端那条接口只扫 `subagents/`，代价很小。
+       */
+      void refreshSubagentUsage(id);
     };
 
     if (!force && clients.get(id)?.ready) {

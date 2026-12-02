@@ -440,19 +440,28 @@ export function settleStreaming(items: Item[]): Item[] {
 }
 
 /**
- * 转录回放之后，用子代理的收尾状态（`meta.json` 的 `finished`）结算还挂在
- * 「运行中」的 Agent 卡片。
+ * 转录回放之后，用后端下发的子代理状态（`subagents[]`，来自 `subagents/*.jsonl`
+ * 与 `meta.json`）结算 Agent 卡片。
  *
- * 为什么需要：主转录里**没有** `system/task_*` 行，后台子代理的结论只靠
- * `<task-notification>` 那条 user 行；而被中断（TaskStop）的子代理**根本不写通知**，
- * 于是重开对话后它们永远停在 `running`——页头上一直转圈（截图复现过）。
+ * 两件事，缺一件就是一类用户可见的症状：
  *
- * **只把 `running` 收成 `stopped`，不改其它状态**：
- *   - `finished` 只说明「claude 收尾了」，不说明成功。能拿到通知的早就被
- *     `applyTaskNotification` 标成 completed/failed/stopped 了，这里轮到的一定是
- *     「收尾了但没有通知」——中断、进程被杀、或通知帧丢了。统一记「已停止」，
- *     比猜成「完成」（绿点）诚实：用户看到的是一次被打断的活儿。
- *   - `finished` 为 false 的（正在跑）保持 `running`，别把活着的任务标成结束。
+ * ① **收尾**：主转录里**没有** `system/task_*` 行，后台子代理的结论只靠
+ *    `<task-notification>` 那条 user 行；而被中断（TaskStop）的子代理**根本不写通知**，
+ *    于是重开对话后它们永远停在 `running`——页头上一直转圈（截图复现过）。
+ *    **只把 `running` 收成 `stopped`，不改其它状态**：`finished` 只说明「claude 收尾了」，
+ *    不说明成功。能拿到通知的早就被 `applyTaskNotification` 标成
+ *    completed/failed/stopped 了，这里轮到的一定是「收尾了但没有通知」——中断、进程被杀、
+ *    或通知帧丢了。统一记「已停止」，比猜成「完成」（绿点）诚实。
+ *
+ * ② **补身份与累计用量**：**卡片上还没有 `subagent` 时也要建一份**（用户报过的三个
+ *    症状是同一个根因）。运行中的子代理，`subagent` 只可能来自两处：实时 `task_*` 帧
+ *    （重进前端时早过去了）与 Agent 的 `tool_result`（**子代理结束才写进转录**）。
+ *    所以重进前端、子代理还在跑时，回放到那张卡时它身上什么都没有，而界面上
+ *    「子智能体 N」计数（`subagentEntries`）、「查看对话」（`sub?.agentId`）、
+ *    「停止」（`sub?.taskId`）、用量（`sub?.usage`）**全都读 `subagent`**——
+ *    于是整块一起消失，直到子代理吐出下一帧才突然出现，而且累计用量从 0 重新算。
+ *    后端这份 `states` 本来就有 `agent_id` / `tool_use_id` / `total_tokens`，
+ *    足够把卡片补成完整的一份。
  */
 export function settleSubagents(
   items: Item[],
@@ -476,15 +485,23 @@ export function settleSubagents(
   }
   let changed = false;
   const out = items.map((it) => {
-    if (it.kind !== "tool" || !it.subagent) return it;
-    const sub = it.subagent;
+    if (it.kind !== "tool") return it;
+    // 卡片上还没有 `subagent` 时，只有**确实是 Agent 调用**的那些才该补：
+    // `states` 是按子代理转录枚举的，凭 `tool_use_id` 认领一张普通的 Bash 卡
+    // 等于给后台命令凭空造一个「子代理」（见 `isTaskCall` / `subagentEntries`）。
+    if (!it.subagent && !isAgentTool(it.name)) return it;
+    const sub: SubagentInfo = it.subagent ?? { taskId: "", status: "running" };
     const state =
       (sub.agentId !== undefined ? byAgent.get(sub.agentId) : undefined) ??
       (sub.taskId !== "" ? byAgent.get(sub.taskId) : undefined) ??
       byTool.get(it.toolUseId);
     if (!state) return it;
     let next = sub;
-    if (state.finished && sub.status === "running") next = { ...next, status: "stopped" as const };
+    // 补身份：从 `states` 认领到的就是这张卡对应的子代理。`taskId` 与 `agentId`
+    // 在 claude 那边是同一个值（`task_id 就是 agentId`，见 AGENTS 4.8）。
+    if (!next.agentId && state.agent_id) next = { ...next, agentId: state.agent_id };
+    if (!next.taskId && state.agent_id) next = { ...next, taskId: state.agent_id };
+    if (state.finished && next.status === "running") next = { ...next, status: "stopped" as const };
     // 用量/收尾时刻在**重启之后**只能从子代理转录恢复：后台子代理的 usage 只在
     // stdout 的 task_notification 里，而主转录那条 <task-notification> 不带 <usage>。
     //
@@ -496,6 +513,9 @@ export function settleSubagents(
     // 而没有工具调用的纯思考请求一条进度帧都不发，那些 token 实时路径根本数不到
     // （实测同一份子代理：实时累加 236K vs 转录真值 252K）。所以只要后端给出了
     // `total_tokens` 就覆盖掉估算值——它不是「另一份同源副本」，是更全的那一份。
+    //
+    // **跑着的时候也要覆盖**：重进前端之后实时那份是从 0 开始累加的，
+    // 留着它就会看到「重进一次，消耗从 213K 掉回 5K」（用户截图报的就是这个）。
     const usage = next.usage;
     const patch: Partial<NonNullable<SubagentInfo["usage"]>> = {};
     if (state.tokens !== undefined && state.tokens > 0 && !usage) patch.totalTokens = state.tokens;
@@ -794,6 +814,19 @@ function applyTaskEvent(items: Item[], m: Raw, at: number): Item[] | undefined {
   if (!TASK_SUBTYPES.has(subtype)) return undefined;
   const taskId = str(m.task_id);
   if (!taskId) return undefined;
+  // **子代理自己发起的任务不能进主消息流**（实测 2.1.334）。
+  //
+  // 一条跑得稍久的 Bash（这里 6 秒就够了）在子代理内部执行时，CLI 会同样发一套
+  // `task_started` / `task_notification`，帧上带 `owned_by_subagent: true` 与
+  // `parent_task_id`，而 `tool_use_id` 指向**子代理里那次 tool_use**。那条 tool_use
+  // 属于子代理桶、永远不在主消息流里，于是按 tool_use_id 找不到卡片 → 走下面「先造一张
+  // 占位卡」的分支，主对话里就凭空长出几行「创建子智能体 Quantify title size…」。
+  // 它们点开是空的（不是真的子代理、没有转录），用户看到的就是「子代理的运行命令
+  // 出现在主对话里」。
+  //
+  // 判据只认 CLI 自己的 `owned_by_subagent`：位置也靠不上（system 帧不带
+  // parent_tool_use_id，实测一律是 null），按「卡片找不到」猜又会误杀真正的占位卡。
+  if (m.owned_by_subagent === true) return items;
   const toolUseId = str(m.tool_use_id);
 
   let out = items;

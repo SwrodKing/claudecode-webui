@@ -30,7 +30,19 @@ vi.mock("../chat/MessageList", () => ({
 }));
 
 beforeEach(() => {
-  useAppStore.setState({ subagentItems: {} });
+  useAppStore.setState({ subagentItems: {}, items: {} });
+});
+
+/** 主消息流里那张 Agent 卡片：子代理状态的真源（见 SubagentPanel 的 running）。 */
+const agentCard = (agentId: string, status: "running" | "completed"): Item => ({
+  id: "t1",
+  seq: 0,
+  ts: 0,
+  kind: "tool",
+  toolUseId: "toolu_01",
+  name: "Agent",
+  input: { description: "找一篇最新新闻" },
+  subagent: { taskId: agentId, agentId, status },
 });
 
 describe("SubagentPanel 派发消息", () => {
@@ -49,20 +61,36 @@ describe("SubagentPanel 派发消息", () => {
     expect(screen.getAllByText("我先读一遍。")).toHaveLength(1);
   });
 
-  it("实时流自己带了 user 条目时不重复补", async () => {
+  it("还在跑、实时流自己带了派发消息时不重复（转录那份权威）", async () => {
     useAppStore.setState({
+      items: { s1: [agentCard("a1", "running")] },
       subagentItems: {
         s1: {
           a1: [
-            { id: "u1", seq: 0, ts: 0, kind: "user", text: "实时转发过来的问题" },
+            // 实时转发过来的派发消息与转录里那条是同一句。
+            { id: "u1", seq: 0, ts: 0, kind: "user", text: "你负责审查后端" },
             ...live(),
           ],
         },
       },
     });
     render(<SubagentPanel sessionId="s1" agentId="a1" />);
-    expect(await screen.findByText("实时转发过来的问题")).toBeInTheDocument();
-    expect(screen.queryByText("你负责审查后端")).toBeNull();
+    expect(await screen.findByText("你负责审查后端")).toBeInTheDocument();
+    expect(screen.getAllByText("你负责审查后端")).toHaveLength(1);
+  });
+
+  // **用户报过的 bug**：子代理跑完之后，面板里的最终回答要刷新页面才出现。
+  // 成因是「实时优先」这条规则一直生效：`--forward-subagent-text` 只转发它的一部分
+  // 话（收尾那段常常不发），而转录是完整的。所以收尾之后必须以转录为准。
+  it("收尾之后以转录为准（实时那份缺最终回答）", async () => {
+    useAppStore.setState({
+      items: { s1: [agentCard("a1", "completed")] },
+      // 实时那份只有一条过渡正文，没有最终回答。
+      subagentItems: { s1: { a1: live() } },
+    });
+    render(<SubagentPanel sessionId="s1" agentId="a1" />);
+    expect(await screen.findByText("你负责审查后端")).toBeInTheDocument();
+    expect(screen.getByText("我先读一遍。")).toBeInTheDocument();
   });
 
   it("没有实时流时整份用转录", async () => {
@@ -75,17 +103,6 @@ describe("SubagentPanel 派发消息", () => {
 // 主任务把活交给后台子代理之后，主会话往往已经 ready。面板不能借主会话的状态去判
 // 「这一轮结束没有」——否则子代理还在干活，右栏却已经把思考收起来了（截图复现过）。
 describe("SubagentPanel 的运行状态取自子代理自己", () => {
-  const agentCard = (agentId: string, status: "running" | "completed"): Item => ({
-    id: "t1",
-    seq: 0,
-    ts: 0,
-    kind: "tool",
-    toolUseId: "toolu_01",
-    name: "Agent",
-    input: { description: "找一篇最新新闻" },
-    subagent: { taskId: agentId, agentId, status },
-  });
-
   it("主会话 ready、子代理仍在跑时，running 传 true", async () => {
     useAppStore.setState({ items: { s1: [agentCard("a1", "running")] } });
     render(<SubagentPanel sessionId="s1" agentId="a1" />);
