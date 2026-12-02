@@ -37,6 +37,15 @@ const (
 	ChannelUnix Channel = iota
 	// ChannelTCP 是直连的 TCP 端口：局域网可达，开启端口访问后要求登录。
 	ChannelTCP
+	// ChannelDebug 是调试模式专用通道（CCWEB_DEBUG_ADDR / --debug）。
+	//
+	// 它**只可能绑在回环地址上**（见 config.NormalizeDebugAddr），并且**永不要求
+	// 访问密码**：定位是「本机排障时省掉一次登录」。把它与 ChannelTCP 分开而不是
+	// 复用，是因为密码规则按通道判定——复用就等于让 TCP 会话表与这条免密通道
+	// 共享同一套授权语义，改一处会同时影响两条通道。
+	// 环境变量令牌（CCWEB_AUTH_TOKEN）仍然照常校验：它表达的是「这台部署要求凭据」，
+	// 与「哪条通道」无关。
+	ChannelDebug
 )
 
 // DefaultSessionTTL 是登录会话的兜底有效期（设置页没给值、或给了非法值时用）。
@@ -193,6 +202,10 @@ func passwordOf(fn func() string) string {
 }
 
 // Required 表示该通道是否需要凭据。
+//
+// 访问密码只对 ChannelTCP 有意义：unix socket 是本机可信入口，调试通道只绑回环
+// （见 config.NormalizeDebugAddr）且定位就是「省掉一次登录」。环境变量令牌不受
+// 通道影响——它表达的是「这台部署要求凭据」。
 func (g *Guard) Required(ch Channel) bool {
 	if g.token != "" {
 		return true
@@ -202,7 +215,7 @@ func (g *Guard) Required(ch Channel) bool {
 
 // Check 判断本次请求在该通道上是否被授权。
 //
-// 凭据有两种：环境变量令牌（两条通道都认）与登录会话令牌（只对 TCP 有效）。
+// 凭据有两种：环境变量令牌（所有通道都认）与登录会话令牌（只对 ChannelTCP 有效）。
 // 密码本身不再能当令牌用：它只在登录接口里被校验一次。
 func (g *Guard) Check(ch Channel, authorization, queryToken string) bool {
 	if !g.Required(ch) {

@@ -115,12 +115,21 @@ export interface InfoResponse {
   auth_required: boolean;
   /** 本次连接的鉴权方式：环境变量令牌 / TCP 访问密码 / 不需要。 */
   auth_mode?: "token" | "password" | "none";
-  /** 本次请求走的入口：unix socket 还是 TCP 直连。 */
-  channel?: "unix" | "tcp";
+  /**
+   * 本次请求走的入口：unix socket / TCP 直连 / 调试通道。
+   *
+   * `debug` 是 `--debug`（或 `CCWEB_DEBUG_ADDR`）开的临时入口：只绑回环、
+   * **免访问密码**。前端据此在访问设置页挂一条提醒，并让「改密码后重新登录」
+   * 那条逻辑跳过它（调试通道不认密码）。
+   */
+  channel?: "unix" | "tcp" | "debug";
   /** 正在监听的 TCP 端口（未监听时为 0）；「设置 → 访问」用它显示真实状态。 */
   tcp_port?: number;
   tcp_listening?: boolean;
   tcp_error?: string;
+  /** 调试通道的实际监听地址（`127.0.0.1:52341`）；空串 = 调试模式没开。 */
+  debug_addr?: string;
+  debug_listening?: boolean;
   frontend: boolean;
   max_sessions: number;
   /**

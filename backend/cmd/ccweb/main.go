@@ -61,10 +61,45 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "mcp-browser" {
 		os.Exit(runMCPBrowser())
 	}
+	// `--debug[=地址]` 打开调试通道（只绑回环、免访问密码）。要在读配置**之前**
+	// 剥掉：它可能带一个地址值，先剥离才不会让后面的参数解析看到它。
+	// 地址优先级：命令行 > CCWEB_DEBUG_ADDR（见 debugAddr）。
+	debugArg := config.ParseArgsDebug(os.Args[1:])
 
 	logger := log.New(os.Stdout, "[ccweb] ", log.LstdFlags)
 
 	cfg := config.Load(version)
+	// 调试地址**两条来源都过同一道规范化**（命令行与 CCWEB_DEBUG_ADDR）。
+	//
+	// 只在命令行那一支做规范化是不够的：环境变量是部署脚本的入口，同样可能写着
+	// `0.0.0.0:8080`。漏掉这一步时表现是「调试模式开了、但绑定被 gateway 拒绝，
+	// 只留一条监听失败日志」——用户看不出是配置问题还是代码问题。
+	if cfg.DebugAddr != "" {
+		addr, err := config.NormalizeDebugAddr(cfg.DebugAddr)
+		if err != nil {
+			logger.Printf("启动失败: %v", err)
+			os.Exit(1)
+		}
+		cfg.DebugAddr = addr
+	}
+	if debugArg.Set {
+		raw := debugArg.Value
+		if raw == "" {
+			// 命令行没给值：环境变量已经规范化过了，直接沿用；也没有就用默认。
+			raw = cfg.DebugAddr
+		}
+		if raw == "" {
+			raw = config.DefaultDebugAddr
+		}
+		addr, err := config.NormalizeDebugAddr(raw)
+		if err != nil {
+			// 配置错误不能悄悄降级成「调试关闭」：用户会以为入口开着，只是一直
+			// 连不上。明确报错退出，让他改参数重来。
+			logger.Printf("启动失败: %v", err)
+			os.Exit(1)
+		}
+		cfg.DebugAddr = addr
+	}
 
 	// 启动器可能用空环境 exec（fnOS 的 fpk 脚本漏写 export PATH 时就是这样）：
 	// 进程里没有 PATH，exec.LookPath 会直接失败，git 面板与内置终端全废。

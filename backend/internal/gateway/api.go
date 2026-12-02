@@ -26,6 +26,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	// 走托管安装"，否则会误弹一个装不了东西的安装提示。
 	ch := channelOf(r)
 	tcpPort, tcpListening, tcpErr := s.TCPStatus()
+	debugAddr, debugListening := s.DebugStatus()
 	body := map[string]any{
 		"version": s.d.Cfg.Version,
 		// base_url 是本次请求的有效前缀：unix 通道是网关前缀，TCP 通道为空。
@@ -60,7 +61,11 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		"tcp_port":      tcpPort,
 		"tcp_listening": tcpListening,
 		"tcp_error":     tcpErr,
-		"frontend":      webui.HasIndex(),
+		// 调试通道：开启时把实际监听的地址给前端，让「设置 → 访问」与诊断信息
+		// 都能如实显示「这条会话走的是免密调试入口」。空串 = 调试模式没开。
+		"debug_addr":      debugAddr,
+		"debug_listening": debugListening,
+		"frontend":        webui.HasIndex(),
 		"max_sessions": func() int {
 			// 上限是设置项（manager 与设置页共用同一个值）：这里不能回 config 的
 			// 启动快照，否则界面上写着 6、实际按 8 拦。

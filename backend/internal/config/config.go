@@ -3,11 +3,17 @@
 // 约定：本应用有两条入口——unix socket（前置网关按 baseurl 前缀反代）与
 // 直连 TCP 端口（端口在设置页里配置，默认 3141，挂在根路径）。
 // socket 路径、baseurl 与 TCP 绑定地址都来自环境变量（见下方 Config）。
+//
+// 唯一的第三条监听是**调试模式**（CCWEB_DEBUG_ADDR / --debug）：只绑回环、
+// 端口随机、免访问密码，见 Config.DebugAddr 的注释与 AGENTS.md 约定 1 的例外。
 package config
 
 import (
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -25,6 +31,17 @@ type Config struct {
 	// TCPHost 是直连 TCP 端口绑定的地址（CCWEB_TCP_HOST），空表示所有网卡。
 	// 端口本身来自设置页（默认 3141），因为要在界面上可改、改完立即换监听。
 	TCPHost string
+	// DebugAddr 是调试通道的监听地址（CCWEB_DEBUG_ADDR / --debug）。
+	//
+	// 空串 = 调试模式关闭（默认）。非空时**强制只绑回环**（见 NormalizeDebugAddr）：
+	// 这条通道免访问密码，暴露到局域网就等于把整个宿主文件系统探测面与
+	// claude 的会话能力交出去（/api/fs/list、/api/fs/mkdir 等不受工作区围栏约束，
+	// 见 AGENTS.md 4.6.1）。所以「0.0.0.0:0」这类写法会被改写成「127.0.0.1:0」，
+	// 而不是报错——它表达的意图（调试模式开、端口随机）是正确的，只是地址不可接受。
+	//
+	// 端口写 0 表示由内核分配一个空闲端口（启动日志里会打印实际端口）。
+	// 它是**独立通道**：不读 TCP 访问密码、也不受「端口访问」开关影响。
+	DebugAddr string
 	// ProjectsRoot 是「新建会话时可选工作目录」的根（CCWEB_PROJECTS_ROOT）。
 	ProjectsRoot string
 	// DataDir 存放运行期产生的临时数据（CCWEB_DATA_DIR）。
@@ -80,6 +97,70 @@ func EnvOr(key, def string) string {
 	return def
 }
 
+// DefaultDebugAddr 是 `--debug`（不带值）时的监听地址：回环 + 内核分配端口。
+const DefaultDebugAddr = "127.0.0.1:0"
+
+// IsLoopbackHost 判断主机名是否回环。
+//
+// **只此一份**：调试通道（免密！）能不能绑在这个地址上全靠它，两处各写一份名单必然
+// 漂移——config 那一份负责把非回环地址改写成回环，gateway 那一份负责在真正 listen
+// 之前再拒一次。判别标准不一致时，改写放过了、拒收却没放过（或反过来），
+// 表现是一个只有特定大小写才能复现的绕过。
+//
+// 大小写不敏感：`LOCALHOST` 与 `localhost` 是同一个主机。
+func IsLoopbackHost(host string) bool {
+	switch strings.ToLower(strings.TrimSpace(host)) {
+	case "127.0.0.1", "localhost", "::1":
+		return true
+	}
+	return false
+}
+
+// NormalizeDebugAddr 把用户给的调试监听地址收敛成「回环地址:端口」。
+//
+// 规则（任何一条都不做模糊放行，因为放行等于把免密入口开到局域网）：
+//   - 空串 → 返回空串（调试模式关闭）；
+//   - 只有端口（`3141`）→ `127.0.0.1:3141`；
+//   - 主机不是回环（`0.0.0.0` / `192.168.x.x` / 任意域名）→ 改写成 `127.0.0.1:`
+//     并保留端口。**改写而不是报错**：用户想表达的是「开调试、端口随机」，
+//     地址那一半在这里没有可接受的非回环取值；
+//   - 端口非法（非数字 / 越界）→ 返回错误，让启动失败而不是悄悄换成随机端口
+//     （那会让人以为自己的配置生效了）。
+func NormalizeDebugAddr(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return "", nil
+	}
+	host, portStr, splitErr := net.SplitHostPort(v)
+	if splitErr != nil {
+		// 只给了端口（或一个不带冒号的裸值）：当作端口处理。
+		p, convErr := strconv.Atoi(v)
+		if convErr != nil {
+			return "", fmt.Errorf("config: 调试监听地址 %q 既不是 host:port 也不是端口号", raw)
+		}
+		if !ValidPort(p) {
+			return "", fmt.Errorf("config: 调试监听端口 %d 越界（0–65535，0 = 随机）", p)
+		}
+		return net.JoinHostPort("127.0.0.1", strconv.Itoa(p)), nil
+	}
+	p, err := strconv.Atoi(portStr)
+	if err != nil {
+		return "", fmt.Errorf("config: 调试监听端口 %q 不是数字", portStr)
+	}
+	if !ValidPort(p) {
+		return "", fmt.Errorf("config: 调试监听端口 %d 越界（0–65535，0 = 随机）", p)
+	}
+	if !IsLoopbackHost(host) {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, strconv.Itoa(p)), nil
+}
+
+// ValidPort 判断端口是否可用；0 表示「由内核分配」，也算合法。
+func ValidPort(p int) bool {
+	return p >= 0 && p <= 65535
+}
+
 // trimEnvOr 读飞牛平台注入的环境变量（它们不带 CCWEB_ 前缀）。
 func trimEnvOr(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -91,6 +172,59 @@ func trimEnvOr(key, def string) string {
 // defaultDataDir 返回默认的可写数据目录。
 func defaultDataDir() string {
 	return filepath.Join(os.TempDir(), "ccweb")
+}
+
+// debugAddrFromEnv 读 CCWEB_DEBUG_ADDR。
+//
+// 解析失败时**向上返回空串而不是吞掉**：这里不做错误处理，因为地址格式错误属于
+// 配置错误，应该在启动时明确报出来（由装配层调用 NormalizeDebugAddr 得到错误）。
+// 所以这里只做「原样透传」，规范化与校验统一在 NormalizeDebugAddr 里做一次。
+func debugAddrFromEnv() string {
+	return strings.TrimSpace(os.Getenv(EnvPrefix + "DEBUG_ADDR"))
+}
+
+// argsDebug 是 --debug / -debug 的解析结果。
+//
+// 三种写法：`--debug`（默认回环随机端口）、`--debug=127.0.0.1:8080`、
+// `--debug 127.0.0.1:8080`（空格形式：只在下一位不像别的参数时才吞）。
+type DebugArg struct {
+	// Set 表示命令行上出现了 --debug。
+	Set bool
+	// Value 是命令行给的地址；空表示「用默认值」。
+	Value string
+	// Rest 是剥掉 --debug 之后剩下的参数。
+	Rest []string
+}
+
+// ParseArgsDebug 从参数里剥出调试开关。
+//
+// 之所以单独认命令行参数而不只留环境变量：调试模式是「临时开一次、拿到端口就用」
+// 的东西，改环境变量要动部署脚本或重启应用；而 fpk 启动的进程改不了启动环境。
+// `--` 之后的参数一律原样保留（约定俗成：那是给子命令的）。
+func ParseArgsDebug(args []string) DebugArg {
+	out := DebugArg{Rest: make([]string, 0, len(args))}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			out.Rest = append(out.Rest, args[i:]...)
+			break
+		}
+		switch {
+		case a == "--debug" || a == "-debug":
+			out.Set = true
+			// 空格形式：下一个参数不是另一个开关时才当地址。
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				out.Value = args[i+1]
+				i++
+			}
+		case strings.HasPrefix(a, "--debug=") || strings.HasPrefix(a, "-debug="):
+			out.Set = true
+			out.Value = a[strings.Index(a, "=")+1:]
+		default:
+			out.Rest = append(out.Rest, a)
+		}
+	}
+	return out
 }
 
 // envBool 解析布尔型环境变量；空值取默认，无法识别时也取默认。
@@ -129,6 +263,7 @@ func Load(version string) Config {
 		BaseURL:           baseURL,
 		AuthToken:         EnvOr("AUTH_TOKEN", ""),
 		TCPHost:           EnvOr("TCP_HOST", ""),
+		DebugAddr:         debugAddrFromEnv(),
 		ProjectsRoot:      EnvOr("PROJECTS_ROOT", home),
 		DataDir:           dataDir,
 		ClaudeHome:        claudeHome,

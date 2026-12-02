@@ -15,7 +15,7 @@ import {
   validTCPPort,
 } from "../../../lib/access";
 import { Button } from "../../common/Button";
-import { IconCheck, IconEye, IconEyeOff } from "../../common/Icons";
+import { IconAlert, IconCheck, IconEye, IconEyeOff } from "../../common/Icons";
 import { Section } from "./Section";
 
 /** 开关：角色是 switch，外观走主题令牌（不摆原生 checkbox）。 */
@@ -160,6 +160,22 @@ export function AccessSettings() {
   return (
     <div className="mx-auto max-w-2xl space-y-6">
       <h3 className="text-[15px] font-semibold text-ink">{t("访问", "Access")}</h3>
+
+      {/* 调试通道：只绑回环、免访问密码，由启动参数 `--debug` /
+          CCWEB_DEBUG_ADDR 打开。**必须在这里说一句**——否则密码看上去「没生效」，
+          而用户不知道这条会话走的是另一条入口。只在真的经过它访问时出现
+          （`channel === "debug"`），不是给调试模式的全局提示。 */}
+      {info?.channel === "debug" && (
+        <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-warn dark:border-amber-900/50 dark:bg-amber-950/25">
+          <IconAlert size={13} className="mt-0.5 shrink-0" />
+          <span className="min-w-0 flex-1">
+            {t(
+              `调试模式：当前是通过本机回环地址 ${info.debug_addr ?? ""} 访问的，不收访问密码。重启去掉 --debug 即恢复。`,
+              `Debug mode: this page is served from the loopback address ${info.debug_addr ?? ""}, so no access password is required. Restart without --debug to undo.`,
+            )}
+          </span>
+        </div>
+      )}
 
       <div className="border-b border-line pb-6">
         <div className="flex items-center justify-between gap-3">

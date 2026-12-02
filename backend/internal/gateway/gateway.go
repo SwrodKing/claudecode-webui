@@ -168,6 +168,10 @@ type Server struct {
 	// tcpOpMu 串行化「改端口/开关 + 落盘」这一整段：两个标签页同时保存时，
 	// 不能让监听和 settings.json 各自保留不同请求的结果。
 	tcpOpMu sync.Mutex
+
+	// debug 是调试通道（--debug / CCWEB_DEBUG_ADDR）的监听状态。
+	// 它与 tcp 完全独立：开关来自启动参数、只在启动时确定，运行期不改也不关。
+	debug debugState
 }
 
 // New 构造网关。
@@ -336,6 +340,16 @@ func (s *Server) TCPHandler() http.Handler {
 	return s.channelHandler(authz.ChannelTCP, "")
 }
 
+// DebugHandler 返回调试通道的根 handler：根路径、不注入 baseurl、**不要求访问密码**
+// （但 CCWEB_AUTH_TOKEN 仍然校验，见 authz.Guard.Required）。
+//
+// 与 TCPHandler 唯一的差别是通道标记：鉴权按通道判定，所以这里只要不把请求标成
+// ChannelTCP 就不会走密码那一支。单独一个方法而不是 `TCPHandler(insecure bool)`：
+// 让「哪条通道免密」在调用点一眼可见。
+func (s *Server) DebugHandler() http.Handler {
+	return s.channelHandler(authz.ChannelDebug, "")
+}
+
 // channelHandler 把通道与本次请求的有效 baseurl 放进 context。
 //
 // baseurl 必须跟着请求走而不是全局读配置：同一个进程里 unix 通道可能挂在
@@ -364,11 +378,18 @@ func channelOf(r *http.Request) authz.Channel {
 }
 
 // channelName 把通道转成 /api/info 里的字符串。
+//
+// 前端靠它区分「走的是哪一种入口」：`debug` 会显示在访问设置页与诊断信息里，
+// 让人一眼看出这条会话是免密调试通道（而不是以为密码没生效）。
 func channelName(ch authz.Channel) string {
-	if ch == authz.ChannelTCP {
+	switch ch {
+	case authz.ChannelTCP:
 		return "tcp"
+	case authz.ChannelDebug:
+		return "debug"
+	default:
+		return "unix"
 	}
-	return "unix"
 }
 
 // baseOf 返回本次请求的有效 baseurl（TCP 通道为空串）。
@@ -449,6 +470,20 @@ func (s *Server) ListenAndServe() error {
 			if err := s.ListenTCP(s.configuredTCPPort()); err != nil {
 				s.log.Printf("TCP 访问端口 %d 监听失败（可在「设置 → 访问」里改端口后重试）: %v", s.configuredTCPPort(), err)
 			}
+		}
+	}
+	// 调试通道：只在显式给了 --debug / CCWEB_DEBUG_ADDR 时开，只绑回环、免访问密码。
+	// 地址已经在装配层规范化过（见 config.NormalizeDebugAddr）。
+	//
+	// 它在这里起而不是在 unix 之前：**必须等 unix socket 已经在听**，否则调试入口
+	// 先通了、主入口还没就绪，用户会以为应用已经起来了。
+	if s.d.Cfg.DebugAddr != "" {
+		if err := s.ListenDebug(s.d.Cfg.DebugAddr); err != nil {
+			// 调试入口绑不上不影响主入口（与 TCP 同一条取舍），但必须留下原因：
+			// 用户开着调试模式却拿不到端口时，唯一能查的就是这行日志。
+			s.log.Printf("调试通道 %s 监听失败: %v", s.d.Cfg.DebugAddr, err)
+		} else {
+			s.logDebugBanner()
 		}
 	}
 	srv := &http.Server{
