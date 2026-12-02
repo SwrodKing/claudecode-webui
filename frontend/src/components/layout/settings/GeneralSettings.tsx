@@ -19,6 +19,8 @@ import {
 import { isDangerousPermissionMode, permissionModeWarning } from "../../../lib/permissionModes";
 import { isValidWaitLabel, setWaitLabel, useWaitLabel, waitLabelWidth, WAIT_LABEL_MAX } from "../../../lib/waitLabel";
 import { BUSY_ENTER_BEHAVIORS, setBusyEnter, useBusyEnter, type BusyEnterBehavior } from "../../../lib/busyEnter";
+import { detectPlatform, keyboardHint, keysOf } from "../../../lib/shortcuts";
+import { Button } from "../../common/Button";
 import { Select } from "../../common/Select";
 import { askConfirm } from "../../common/SystemDialogs";
 import { SettingRow, SettingRows } from "./Section";
@@ -99,6 +101,10 @@ export function GeneralSettings() {
   // 回合进行中的发送行为（对齐 DSH 的「繁忙时的发送行为」）：Enter 与发送按钮共用一档，
   // Ctrl/⌘+Enter 永远用另一档。只存本机，和过程展示同理。
   const busyEnter = useBusyEnter();
+  // 速查面板的开关住在 store 里（`App` 挂的那一份要能从这里打开）。
+  const setShortcutsOpen = useAppStore((s) => s.setShortcutsOpen);
+  // 键帽按接收输入的设备给：NAS 是 Linux，但用户可能在 mac 上开这个页面。
+  const platform = detectPlatform();
   // 计时行文案同样只存本设备：输入框里的草稿与「已生效」的值要分开，
   // 不合法的中间态（打了两个字母）不能进 localStorage。
   const waitLabel = useWaitLabel();
@@ -359,6 +365,25 @@ export function GeneralSettings() {
             }))}
             menuWidth={140}
           />
+        </SettingRow>
+
+        <SettingRow
+          title={t("快捷键", "Keyboard shortcuts")}
+          desc={t(
+            "查看当前可用的快捷键和输入操作；键位固定，不可自定义。",
+            "See the available shortcuts and input actions. Bindings are fixed and cannot be customized.",
+          )}
+        >
+          <Button
+            size="sm"
+            // 悬停里给一次键位，省掉「先点开再看」那一步（对齐 DSH 那颗按钮的提示）。
+            // 没有绑定时（不该发生）只给标签，不摆一个空提示。
+            title={keyboardHint(keysOf("help", platform)) || undefined}
+            aria-keyshortcuts={keyboardHint(keysOf("help", platform)) || undefined}
+            onClick={() => setShortcutsOpen(true)}
+          >
+            {t("查看快捷键", "View shortcuts")}
+          </Button>
         </SettingRow>
 
         {/* 计时行那句「少女祈祷中」的自定义文案（`lib/waitLabel`）：一行说明写清「换的是

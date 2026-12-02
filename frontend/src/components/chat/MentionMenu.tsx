@@ -50,7 +50,10 @@ export function MentionMenu({
   // 一条文件候选都没有（也没有飞牛那一行）时才是「没有匹配」：飞牛行本身算一条内容。
   const noFiles = rows.every((row) => row.kind === "fnos");
   return (
-    <div className="mb-2 overflow-hidden rounded-xl border border-line bg-canvas shadow-soft">
+    // `role="listbox"`：两个用途。① 读屏把它念成一个可上下选的候选列表；
+    // ② 应用级快捷键（`lib/shortcuts.shortcutDomContext`）按 role 判「有没有浮层
+    // 挡着」——候选开着时按 `Mod+Alt+N`，用户要的是关掉候选，不是把对话切走。
+    <div role="listbox" className="mb-2 overflow-hidden rounded-xl border border-line bg-canvas shadow-soft">
       {crumbs.length > 0 && (
         <div className="flex flex-wrap items-center gap-0.5 border-b border-line px-2 py-1 text-[10.5px] text-muted">
           <button

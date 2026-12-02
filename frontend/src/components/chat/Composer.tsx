@@ -157,6 +157,9 @@ export function Composer({
   const skipCaretSync = useRef(false);
   // 上一次处理过的「引用到对话」请求（seq 单调递增，消费一次即止）。
   const lastMentionSeq = useRef(0);
+  // 上一次处理过的「聚焦输入框」请求（同上，只去重、不清空）。
+  const lastFocusSeq = useRef(0);
+  const focusRequest = useAppStore((s) => s.focusRequest);
   const readHostFile = useAppStore((s) => s.readHostFile);
   const channel = useAppStore((s) => s.info?.channel);
   const mentionRequest = useAppStore((s) => s.mentionRequest);
@@ -521,6 +524,25 @@ export function Composer({
     const value = `${snippet} `;
     applyDraft(`${text.slice(0, start)}${value}${text.slice(end)}`, start + value.length);
   }, [mentionRequest, cwd, text, consumeMentionRequest]);
+
+  /**
+   * 快捷键「聚焦输入框」（`Mod+Alt+E`）。
+   *
+   * 按 seq 去重、**不清空请求**（见 store 里 `focusRequest` 的说明）：输入框在
+   * 「新对话」页与设置抽屉打开时都还挂着，但对话区被功能区盖住时是 `hidden`，
+   * 那时 focus 会失败——留着请求，下一次切回来还能接上。
+   * 光标放到末尾：这是一种「我要继续打字」的意图，不是回到某个旧位置。
+   */
+  useEffect(() => {
+    if (focusRequest <= 0 || focusRequest === lastFocusSeq.current) return;
+    lastFocusSeq.current = focusRequest;
+    const el = ref.current;
+    if (!el) return;
+    el.focus();
+    const end = el.value.length;
+    el.setSelectionRange(end, end);
+    setCaret(end);
+  }, [focusRequest]);
 
   // 不在飞牛宿主里（独立浏览器 / TCP 直连端口）就别摆一个点了必然报错的入口；
   // 判定与页头「在飞牛打开工作区」共用 lib/fnos 的同一条规则。

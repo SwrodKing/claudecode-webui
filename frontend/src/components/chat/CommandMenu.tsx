@@ -59,12 +59,16 @@ export function CommandMenu({ rows, highlight, onHover, onPick }: Props) {
   const label = (kind: CommandRow["kind"]) =>
     kind === "skill" ? t("技能", "Skills") : t("指令", "Commands");
   return (
-    <div className="mb-2 overflow-hidden rounded-xl border border-line bg-canvas shadow-soft">
+    // `role="listbox"`：与 `MentionMenu` 同一条理由——它既是候选列表的语义，
+    // 也是应用级快捷键判定「有没有浮层挡着」的依据（见 `lib/shortcuts`）。
+    <div role="listbox" className="mb-2 overflow-hidden rounded-xl border border-line bg-canvas shadow-soft">
       {/* `overflow-x-hidden` 不是多余的：只写 `overflow-y-auto` 时，按 CSS 规则另一轴会被
           算成 auto，于是长 argumentHint 一超宽整块列表就横着滚。这里只许纵向滚。 */}
       <div
         className="max-h-56 overflow-y-auto overflow-x-hidden p-1"
         aria-label={t("指令候选", "Command candidates")}
+        // `group`（不是 `listbox`）：外层那一圈才是列表，这里是可滚动的内层；
+        // 快捷键判据只认 `listbox`，内层用同一个 role 会让判据与语义都含糊。
         role="group"
       >
         {sections.map((section) => (

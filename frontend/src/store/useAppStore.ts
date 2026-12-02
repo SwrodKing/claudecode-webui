@@ -408,6 +408,16 @@ interface AppState {
   scrollRequest: { seq: number; itemId: string } | null;
   /** 请对话区滚到某一条消息（item id）。 */
   requestScrollToItem: (itemId: string) => void;
+  /**
+   * 「把焦点放到输入框」的请求（快捷键 `Mod+Alt+E`，带单调递增 seq）。
+   *
+   * 与 `scrollRequest` 同一条规矩：**消费方不清空它**，只按 seq 去重。
+   * 输入框只在对话区已挂载时存在，而这个请求可能在它挂载之前发出（快捷地从
+   * 设置页切回来）；清空的话那一次请求就永远丢了，焦点留在原地。
+   */
+  focusRequest: number;
+  /** 请 Composer 把焦点放到输入框（光标移到末尾）。 */
+  requestFocusComposer: () => void;
   /** 打开目录下最近一条对话；createIfEmpty=false 时没有对话就保持空态，不新建。 */
   ensureSession: (cwd?: string, createIfEmpty?: boolean) => Promise<SessionInfo | null>;
   /**
@@ -498,6 +508,16 @@ interface AppState {
   /** 弹一条轻提示（覆盖上一条并重新计时）。 */
   showToast: (text: string) => void;
   clearToast: () => void;
+  /**
+   * 快捷键速查面板开着没有。
+   *
+   * 放 store 而不是 `AppShell` 的局部 state：设置 → 通用那一行也要能打开它，
+   * 而设置抽屉是懒加载的一整棵子树，把开关当成 prop 一路传下去只为叫出一个
+   * 全局面板并不划算。**不落盘**（`ccweb-*` 里没有它）：这是个瞬时视图，
+   * 刷新之后重新按 `Mod+/` 就够了。
+   */
+  shortcutsOpen: boolean;
+  setShortcutsOpen: (open: boolean) => void;
 }
 
 const clients = new Map<string, ClaudeClient>();
@@ -1335,6 +1355,9 @@ let mentionRequestSeq = 0;
 /** 轨迹面板「跳到某一步」的序号：同一步点第二次值没变，只有 seq 能触发重放。 */
 let scrollRequestSeq = 0;
 
+/** 「聚焦输入框」的序号：连按两次都要生效（中间可能已经点走了）。 */
+let focusRequestSeq = 0;
+
 /**
  * 对话列表请求的序号：`refreshConversations` 只认最后一次发出去的结果。
  *
@@ -1533,6 +1556,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
     set({ toast: null });
   },
+
+  shortcutsOpen: false,
+
+  setShortcutsOpen: (open) => set({ shortcutsOpen: open }),
 
   bootstrap: async () => {
     if (bootstrapPromise) return bootstrapPromise;
@@ -2117,6 +2144,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
     if (!itemId) return;
     scrollRequestSeq += 1;
     set({ scrollRequest: { seq: scrollRequestSeq, itemId } });
+  },
+
+  focusRequest: 0,
+
+  requestFocusComposer: () => {
+    focusRequestSeq += 1;
+    set({ focusRequest: focusRequestSeq });
   },
 
   mkdirDir: async (parent, name) => {

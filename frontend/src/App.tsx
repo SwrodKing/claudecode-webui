@@ -1,12 +1,14 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "./store/useAppStore";
 import { getToken } from "./lib/runtime";
-import { applyPreferences, watchSystemTheme } from "./lib/theme";
+import { applyPreferences, clampFont, watchSystemTheme } from "./lib/theme";
 import { installAutofillGuard } from "./lib/autofill";
 import { I18nProvider, useT } from "./lib/i18n";
+import { detectPlatform, resolveShortcut, shortcutDomContext } from "./lib/shortcuts";
 import { Sidebar } from "./components/layout/Sidebar";
 import { ChatPane } from "./components/chat/ChatPane";
 import { ClaudeInstallPrompt } from "./components/layout/ClaudeInstallPrompt";
+import { ShortcutsDialog } from "./components/layout/ShortcutsDialog";
 import { TokenGate } from "./components/layout/TokenGate";
 import { SystemDialogs } from "./components/common/SystemDialogs";
 import { Toast } from "./components/common/Toast";
@@ -91,6 +93,13 @@ function AppShell() {
   const sessions = useAppStore((s) => s.sessions);
   const conversations = useAppStore((s) => s.conversations);
   const currentWorkspace = useAppStore((s) => s.currentWorkspace);
+  // 「中断本轮」与速查面板里灰掉那一行都要知道这一轮在不在跑。取法与 `ChatPane`
+  // 同一条（`states` 是会话级真源，`sessions` 那份是列表里的快照）；两边都缺时按
+  // 空闲算——宁可让那颗键静默无效，也不能让它中断一个不存在的回合。
+  const activeState = useAppStore((s) =>
+    s.activeId ? (s.states[s.activeId] ?? s.sessions.find((row) => row.id === s.activeId)?.state ?? "idle") : "idle",
+  );
+  const busy = activeState === "busy";
 
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -103,6 +112,8 @@ function AppShell() {
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [rightOpen, setRightOpen] = useState(readRightOpen);
   const subagentView = useAppStore((s) => s.subagentView);
+  const shortcutsOpen = useAppStore((s) => s.shortcutsOpen);
+  const setShortcutsOpen = useAppStore((s) => s.setShortcutsOpen);
 
   // 三个模态首次打开才加载代码；之后保持挂载，行为和以前一致。
   const settingsMounted = useLazyMount(settingsOpen);
@@ -126,7 +137,7 @@ function AppShell() {
     }
   }, [rightOpen]);
 
-  const toggleCollapse = () => {
+  const toggleCollapse = useCallback(() => {
     setCollapsed((v) => {
       const next = !v;
       try {
@@ -136,7 +147,83 @@ function AppShell() {
       }
       return next;
     });
-  };
+  }, []);
+
+  /**
+   * 应用级快捷键（A 档：固定键位，见 `lib/shortcuts`）。
+   *
+   * 挂在 `window` 的**冒泡阶段**，而且在 `defaultPrevented` 之后判——输入框的
+   * `@` / `/` 补全、`Dialog` / `Menu` 的 Esc、终端里的所有键都已经在各自的
+   * handler 里处理过，这里只是最后一道。
+   *
+   * 全部状态用 ref 读最新值：这个 effect 只在挂载时跑一次（`toggleCollapse` 已
+   * 经是 `useCallback` 的空依赖函数，稳定的）。把 `busy` / `shortcutsOpen` 放进
+   * 依赖里，每次那一轮状态一变就要摘一次监听再挂一次——键盘事件随时可能落在那个
+   * 窗口里。
+   */
+  const latest = useRef({ busy });
+  latest.current = { busy };
+  // 平台在一次页面生命周期里不会变（换设备就是换个页面），算一次就够。
+  const platform = useMemo(() => detectPlatform(), []);
+
+  useEffect(() => {
+    const handle = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const state = latest.current;
+      const dom = shortcutDomContext(e.target as Element | null);
+      const store = useAppStore.getState();
+      const id = resolveShortcut(
+        e,
+        // `helpOpen` 现读 store：速查面板打开之后这个 effect 不会重跑，
+        // 塞进 `latest` 又得为它多维护一个字段——而它本来就是 store 里的值。
+        { ...dom, helpOpen: store.shortcutsOpen, busy: state.busy },
+        platform,
+      );
+      if (!id) return;
+      // 认领之后必须 preventDefault：否则 `Mod+Alt+N` 还会继续往浏览器/宿主走
+      // （Firefox 的 `Alt` 菜单、某些宿主的自定义手势）。
+      e.preventDefault();
+      switch (id) {
+        case "help":
+          store.setShortcutsOpen(!store.shortcutsOpen);
+          break;
+        case "newChat":
+          // 从功能区整页视图回来：不回来的话新对话建好了，屏幕上还是插件页。
+          setView(null);
+          void store.createSession();
+          break;
+        case "toggleSidebar":
+          toggleCollapse();
+          break;
+        case "toggleRight":
+          setRightOpen((open) => !open);
+          break;
+        case "focusComposer":
+          setView(null);
+          store.requestFocusComposer();
+          break;
+        case "settings":
+          setSidebarOpen(false);
+          setSettingsTab(undefined);
+          setSettingsOpen(true);
+          break;
+        case "interrupt":
+          store.interrupt();
+          break;
+        case "fontUp":
+        case "fontDown": {
+          // 与设置页那两颗按钮同一口径：夹在 12–20（`clampFont`），字号是后端设置，
+          // 所以这里走同一条 `saveSettings`——两处各算一份只会让边界漂移。
+          const current = clampFont(store.settings?.font_size ?? 15);
+          const next = clampFont(current + (id === "fontUp" ? 1 : -1));
+          if (next !== current) void store.saveSettings({ font_size: next });
+          break;
+        }
+      }
+    };
+    window.addEventListener("keydown", handle);
+    return () => window.removeEventListener("keydown", handle);
+  }, [toggleCollapse, platform]);
 
   // 任何 API 回 unauthorized（没凭据 / 密码被改 / 从 unix 入口换到 TCP 端口）
   // 都必须进入鉴权页，而不是停在「无法连接服务」或让界面继续显示错误条。
@@ -285,6 +372,14 @@ function AppShell() {
           setInstallPromptDismissed(true);
           openDeploy();
         }}
+      />
+      {/* 快捷键速查（`Mod+/` 或设置 → 通用那一行）。挂在这里而不是设置抽屉里：
+          抽屉关着的时候它也要能打开。 */}
+      <ShortcutsDialog
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+        platform={platform}
+        busy={busy}
       />
       {/* 全局确认 / 输入框（替代 window.confirm / prompt），由这里挂一次 */}
       <SystemDialogs />
