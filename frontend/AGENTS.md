@@ -973,6 +973,24 @@ src/
   流式内容会把视口拽回底部（「点了闪一下又弹回最新」）。
 - 「回到底部」用即时定位（`pin`），不写 `smooth`：它可能跨几百条消息，动画期间跟随会
   直接改写 `scrollTop`，打断成瞬移。
+- **触屏的「回到底部」与跳转必须过 `withMomentumStopped`，而且按钮要在
+  `pointerdown` 就跳**（`lib/scrollFollow`）：触屏甩一下之后惯性跑在**合成器线程**上，
+  这期间 JS 写的 `scrollTop` / `scrollTo` 会被丢弃或被随后几帧覆盖（iOS WKWebView
+  的明确行为，Android WebView 同理）；而惯性中的**第一次点按**又常被浏览器当成
+  「刹车」先吃掉，`click` 根本不派发。两个症状合起来就是「点回到底部没反应、得点
+  第二下」，或者「跳到底又被惯性拖回去、按钮重新冒出来」。
+  `withMomentumStopped(el, write)` 把 `overflow-y` 摘成 `hidden`、强制一次布局、
+  **在 hidden 期间执行写入**、再放回原值——容器在那一瞬间不是滚动容器，惯性随之
+  终止，`scrollTop` 不受影响。顺序不能反：先恢复再写，那一帧在合成器眼里又是「可以
+  惯性」的。**要发起新的 `smooth` 滚动时反过来：不传 `write`、只刹惯性**（滚动性在
+  hidden 期间被摘掉，动画还没起步就被取消，「点了刻度条没反应」）。`pointerdown`
+  提前跳只给 `touch`/`pen`，鼠标仍走 `click`（拖走取消的语义要留着）；触屏这一路
+  不会和 `click` 重复执行——`atBottom` 立刻变 true，按钮在点击序列结束前就已卸载。
+  **对照 DSH（`@deepseek-ai/dsh-client-ui-chat` 0.2.3-alpha.3）**：它的
+  `ChatView.tsx` 那颗 `toBottom` 只挂 `onClick`，`use-scroll-follow.toBottom` 就是
+  `scrollTop = floor`，**完全没有处理惯性**——同一个坑它也在。真正值得抄的是它的
+  `jump`：浏览器发起的平滑动画进行中，赋 `scrollTop` 会被那个动画覆盖，必须
+  `scrollTo({behavior:'instant'})` 才中断得掉。
 - 新增任何滚动写入前先回答三件事：这次位移是谁造成的？程序化写入登记基准了吗？
   它在 layout 阶段还是 effect 阶段？
 
@@ -1679,6 +1697,8 @@ src/
 - **对话区右下角必须有「回到底部」按钮**（`MessageList`）：不贴底时出现，圆形、带下箭头；
   不贴底期间来了新消息时按钮上点一个强调色小圆点，`aria-label` 换成「有新内容，回到底部」。
   点击后恢复贴底跟随；`prefers-reduced-motion` 下直接跳，不做平滑滚动。
+  **触屏要在 `pointerdown` 就跳、并先刹住惯性**（见上面第 39 条 `withMomentumStopped` 那条）：
+  只挂 `onClick` 的话，惯性中的第一下被浏览器当刹车吃掉，用户看到的是「点了没反应」。
 - **贴底跟随必须认「内容变高」，不能只认「条数变化」**（`lib/scrollFollow.ts` 的
   `useFollowGrowth`）：展开思考过程 / 工具卡片、图片加载完成、过程组展开某一步，都只是
   高度变化而不改 `items` 条数，只跟条数的话新露出来的正文留在视口外——表现是「点开没反应，

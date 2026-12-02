@@ -36,7 +36,7 @@ import {
   type TurnSpan,
 } from "../../lib/process";
 import { useCollapseTiming, useFoldedReplies, useProcessView, type CollapseTiming } from "../../lib/viewMode";
-import { ScrollFollow, useFollowGrowth } from "../../lib/scrollFollow";
+import { ScrollFollow, useFollowGrowth, withMomentumStopped } from "../../lib/scrollFollow";
 import { useAppStore } from "../../store/useAppStore";
 import { ProcessGroup } from "./ProcessGroup";
 import { TurnCollapse } from "./TurnCollapse";
@@ -582,6 +582,12 @@ export function MessageList({
      */
     const floor = Math.max(0, sc.scrollHeight - sc.clientHeight);
     if (Math.abs(floor - top) > BOTTOM_SLOP) follow.release();
+    /**
+     * 惯性期间连 `scrollTo` 也会被合成器忽略（同一个原因，见 `withMomentumStopped`）。
+     * 这一档要的是平滑动画，所以**只刹住惯性、不把发起滚动塞进 hidden 期间**：
+     * 滚动性在那一瞬被摘掉，动画还没起步就被取消，表现是「点了刻度条没反应」。
+     */
+    withMomentumStopped(sc);
     const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false;
     if (!reduce && typeof sc.scrollTo === "function") sc.scrollTo({ top, behavior: "smooth" });
     else follow.jump(sc, top);
@@ -1297,8 +1303,13 @@ export function MessageList({
      * 而流式输出每帧都在长高，跟随（即时定位）会在动画途中直接改写 `scrollTop`，把动画
      * 打断成一次瞬移——用户看到的是「点了回到底部，滚到一半卡住」。这颗按钮的语义是
      * 「立刻回到最新」，即时定位才是它该有的手感。跳转某一条（`scrollToItem`）仍用 smooth。
+     *
+     * **先掐掉惯性再写**（`withMomentumStopped`）：触屏上甩一下之后惯性跑在合成器
+     * 线程上，这期间写的 `scrollTop` 会被丢弃或被随后几帧覆盖——表现就是「点了没
+     * 反应」，或者跳到底又被惯性拖回去、按钮重新冒出来（详见 `lib/scrollFollow`）。
+     * 鼠标滚轮没有惯性，这一步对它只是两次样式读写。
      */
-    follow.pin(el);
+    withMomentumStopped(el, () => follow.pin(el));
   };
 
   const loadEarlier = () => {
@@ -1415,6 +1426,26 @@ export function MessageList({
       {!atBottom && (
         <button
           type="button"
+          /**
+           * **触屏在 `pointerdown` 就跳，不等 `click`**：惯性滚动过程中浏览器把第一次
+           * 点按当成「刹车」先吃掉（先停下惯性，这一次不派发 `click`），只挂 `onClick`
+           * 时用户看到的是「点一下没反应、得再点一下」。而这一颗按钮的语义就是「立刻
+           * 回到最新」——手指落下的那一刻就该生效。
+           *
+           * 鼠标/笔与键盘（Enter / 空格激活出来的 `click`）仍走 `onClick`：鼠标没有这个
+           * 问题，而且按下即跳会让「按住拖走取消」这种操作失去意义。
+           *
+           * 触屏这一路**不会**和 `onClick` 重复执行：`atBottom` 立刻变 true，按钮在
+           * 这次点击序列结束前就已卸载，而按下时目标被移除后浏览器**不派发 `click`**
+           * （W3C pointer-events issue #492 的实际行为），所以既不会重跑一次，也不会
+           * 落到下面的正文上去误触链接或图片。真有个别浏览器补发一次也无害——`toBottom`
+           * 是幂等的（`pin` 写两次结果相同）。
+           */
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            if (e.pointerType !== "touch" && e.pointerType !== "pen") return;
+            toBottom();
+          }}
           onClick={toBottom}
           aria-label={unseen ? t("有新内容，回到底部", "New messages — jump to bottom") : t("回到底部", "Scroll to bottom")}
           title={t("回到底部", "Scroll to bottom")}

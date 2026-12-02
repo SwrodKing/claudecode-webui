@@ -703,3 +703,75 @@ describe("原生 scrollend 收尾", () => {
     }
   });
 });
+
+// 触屏上甩一下之后惯性（momentum / fling）跑在合成器线程上，这段期间 JS 写
+// `scrollTop` 会被丢弃或被随后几帧覆盖；而惯性中的**第一次点按**还常被浏览器当成
+// 「刹车」吃掉，`click` 根本不派发。两个症状合起来就是用户报的「点回到底部没反应」：
+// 一下只停住惯性（或者连停都没停），得再点第二下。
+describe("惯性滚动中点「回到底部」", () => {
+  it("触屏按下就跳（不等 click），并把 overflow-y 摘一下刹住惯性", async () => {
+    const el = await mountAndSettle([thinking, answer]);
+    el.scrollTop = 500;
+    fireEvent.scroll(el);
+
+    // 甩上去：惯性还在跑，落点 200。
+    fireEvent.pointerDown(el, { clientY: 400, pointerType: "touch" });
+    fireEvent.pointerCancel(el, { clientY: 400 });
+    el.scrollTop = 200;
+    fireEvent.scroll(el);
+    fireEvent.touchEnd(el);
+    expect(screen.getByRole("button", { name: /回到底部/ })).toBeInTheDocument();
+
+    /**
+     * 按下即刻生效：`pointerdown` 之后不再补 `click`（惯性期间的第一下会被吃掉），
+     * 位置必须已经到底。
+     */
+    const fab = screen.getByRole("button", { name: /回到底部/ });
+    fireEvent.pointerDown(fab, { pointerType: "touch", clientY: 480 });
+
+    expect(el.scrollTop).toBe(1000);
+    // 按钮立刻消失，而不是等一次永远不会来的 click。
+    expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
+  });
+
+  it("点击过程中把 overflow-y 摘成 hidden 再原样放回去", async () => {
+    const el = await mountAndSettle([thinking, answer]);
+    el.scrollTop = 500;
+    fireEvent.scroll(el);
+    fireEvent.keyDown(document.body, { key: "PageUp" }); // 解除跟随，露出按钮
+
+    // 记下写入 scrollTop 那一刻的 overflow-y：必须是 hidden（合成器据此停下惯性）。
+    const seen: string[] = [];
+    const real = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollTop");
+    Object.defineProperty(el, "scrollTop", {
+      configurable: true,
+      get() {
+        return real?.get ? real.get.call(this) : 0;
+      },
+      set(v: number) {
+        seen.push(el.style.overflowY);
+        if (real?.set) real.set.call(this, v);
+      },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /回到底部/ }));
+
+    expect(seen).toContain("hidden");
+    // 摘完要放回去：留成 hidden 的话整个消息区再也滚不动。
+    expect(el.style.overflowY).toBe("");
+  });
+
+  it("鼠标按下不抢跑（拖走取消的语义仍在 click 上）", async () => {
+    const el = await mountAndSettle([thinking, answer]);
+    el.scrollTop = 500;
+    fireEvent.scroll(el);
+    fireEvent.keyDown(document.body, { key: "PageUp" });
+
+    const fab = screen.getByRole("button", { name: /回到底部/ });
+    fireEvent.pointerDown(fab, { pointerType: "mouse", clientY: 480 });
+    // 还没点完：位置不动。
+    expect(el.scrollTop).toBe(500);
+    fireEvent.click(fab);
+    expect(el.scrollTop).toBe(1000);
+  });
+});

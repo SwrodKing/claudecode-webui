@@ -119,6 +119,41 @@ export class ScrollFollow {
 }
 
 /**
+ * 掐掉正在进行的惯性（momentum / fling）滚动。
+ *
+ * **为什么需要它**：惯性跑在合成器线程上，这期间 JS 写 `scrollTop` 会被**丢弃**
+ * （iOS 的 WKWebView 是明确文档行为）或被随后几帧合成器提交的位移覆盖。触屏上
+ * 「点回到底部」因此有两个症状：按了没反应，或者跳到底又被惯性拖回去、按钮重新
+ * 冒出来。纯 JS 无法命令合成器停转，能做的只有把滚动容器本身摘掉。
+ *
+ * **做法**：把 `overflow-y` 改成 `hidden` 再改回来。容器在那一瞬间不再是滚动容器，
+ * 惯性随之终止，而 `scrollTop` **不受影响**（`overflow: hidden` 的盒子仍然是可以
+ * 程序滚动的容器，位置保留）。中间那次强制布局读取不能省：不读的话两次赋值会被
+ * 合并成一次，合成器根本没见过「不可滚动」那一帧。
+ *
+ * **写入要放在 `write` 里**（在 `hidden` 期间执行）：先恢复再写的话，那一帧在合成器
+ * 眼里又变回「可以惯性」了，写得下写不下取决于它有没有收到取消信号——把写入夹在
+ * 中间才是真正确定的。反过来，**要发起一次新的 `smooth` 滚动就不能传 `write`**：
+ * 滚动性在 `hidden` 期间是被摘掉的，动画可能还没起步就被取消，表现为「点了没反应」
+ * ——那一档只在外面调 `withMomentumStopped(el)` 刹住惯性，再发滚动。
+ *
+ * **只在用户明确要求跳转时调**（点「回到底部」、点刻度跳某一条）。贴底跟随每帧都在
+ * `pin`，那里绝不能调——每帧改两次 `overflow` 等于让整个滚动区不停重建。
+ */
+export function withMomentumStopped(el: HTMLElement, write?: () => void): void {
+  const style = el.style;
+  const before = style.overflowY;
+  style.overflowY = "hidden";
+  // 强制样式/布局刷新：合成器要真的看到这一帧的「不可滚动」。
+  void el.offsetHeight;
+  try {
+    write?.();
+  } finally {
+    style.overflowY = before;
+  }
+}
+
+/**
  * 内容变高时继续贴底跟随。
  *
  * 为什么需要它：`MessageList` 只在**数据结构**变化时跟随（新消息 / 流式追加会改
