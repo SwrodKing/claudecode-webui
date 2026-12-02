@@ -101,7 +101,10 @@ export function ThinkingBlock({
       summaryStreaming={streaming}
       tone="muted"
       dense={dense}
-      icon={dense ? <IconSpark size={12} /> : undefined}
+      // 两档都给图标：思考块在**每一档**里都是同一类东西（模型在推理），给它一个
+      // 固定的图形，扫一屏时能一眼分出「这段是想的」和「这段是说的」。以前只有
+      // 简洁档给，标准/详细档那几行光秃秃的和正文挤在一起。
+      icon={<IconSpark size={dense ? 12 : 13} />}
     >
       <Markdown
         text={text}
