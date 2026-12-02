@@ -89,6 +89,15 @@ func (s *Server) gitRootAuthorized(w http.ResponseWriter, cwd string) bool {
 }
 
 func writeGitError(w http.ResponseWriter, err error) {
+	// 带上分类（认得出来时），界面才能给一句人话。原文仍然照发：认不出的错误
+	// 界面就落到原文上，那是唯一可看的线索——分类只是锦上添花，不能替代它。
+	if issue := gitctl.ClassifyError(err); issue != nil {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error(), "issue": issue})
+		return
+	}
 	writeErr(w, err.Error(), http.StatusBadRequest)
 }
 

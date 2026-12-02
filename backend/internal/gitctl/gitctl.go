@@ -128,6 +128,79 @@ func IsNotRepo(err error) bool {
 	return false
 }
 
+// RepoIssue 是「已知种类」的 git 故障，供界面直接给人话。
+//
+// git 的 stderr 是给在终端里跑它的人看的：英文、带完整路径、往往还有一句
+// 「去执行某条命令」。原样摆进面板有两个问题——读中文界面的人要先翻译一遍，
+// 而像 `dubious ownership` 这种恰好是可操作的，原文却把关键的那句埋在中间。
+//
+// 分类只在这里做（这一层是唯一知道那条 stderr 是什么意思的地方），界面按 kind
+// 取文案；kind 认不出时前端照旧显示原文——**不要在这里把不认识的错误也糊成
+// 一句通用的「操作失败」**，那等于把真正的失败原因吞掉。
+type RepoIssue struct {
+	// Kind 是稳定标识，前端据此选文案：dubious / not_repo / index_lock / 空串(未分类)。
+	Kind string `json:"kind"`
+	// Path 是出问题的仓库路径（dubious ownership 时是 git 报的那一个，通常就是仓库根）。
+	Path string `json:"path,omitempty"`
+	// Detail 是原文，供界面在「详情」里展开——不丢掉，否则用户没法自己去搜。
+	Detail string `json:"detail,omitempty"`
+}
+
+// 已知的 RepoIssue.Kind。界面文案与这里一一对应（frontend/src/lib/gitIssue.ts）。
+const (
+	IssueDubiousOwnership = "dubious"
+	IssueNotRepo          = "not_repo"
+	IssueIndexLock        = "index_lock"
+)
+
+/**
+ * ClassifyError 把一次 git 失败归到已知种类；认不出时返回 nil。
+ *
+ * 只做识别，不改写错误本身：调用方（网关）把原文与分类一起回给前端，界面按分类
+ * 给一句人话、把原文收进「详情」。
+ */
+func ClassifyError(err error) *RepoIssue {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	low := strings.ToLower(msg)
+	switch {
+	// git 2.35.2+ 的安全检查：仓库属主与当前用户不一致时拒绝操作。飞牛上应用以
+	// 独立应用用户跑、工作区目录属于飞牛用户，这条必然触发——不解释的话用户只看到
+	// 一段英文；解释了也只说了「去执行某条命令」，没说为什么。
+	case strings.Contains(low, "detected dubious ownership"):
+		return &RepoIssue{Kind: IssueDubiousOwnership, Path: dubiousPath(msg), Detail: msg}
+	case IsNotRepo(err):
+		return &RepoIssue{Kind: IssueNotRepo, Detail: msg}
+	// 上一次 git 被中断（进程被杀、面板动作撞在一起）留下的锁文件。
+	// 原文是 `Unable to create '…/index.lock': File exists.`，用户看不出该删哪个。
+	case strings.Contains(low, "index.lock") && strings.Contains(low, "file exists"):
+		return &RepoIssue{Kind: IssueIndexLock, Detail: msg}
+	}
+	return nil
+}
+
+/**
+ * dubiousPath 从 `fatal: detected dubious ownership in repository at '/x/y'` 里摘出路径。
+ *
+ * 摘不出就返回空串（界面退回只显示原文）：那段话在 git 升级后可能变形，
+ * 猜一个路径等于给用户指错目录。
+ */
+func dubiousPath(msg string) string {
+	const marker = "repository at '"
+	idx := strings.Index(msg, marker)
+	if idx < 0 {
+		return ""
+	}
+	rest := msg[idx+len(marker):]
+	end := strings.IndexByte(rest, '\'')
+	if end < 0 {
+		return ""
+	}
+	return rest[:end]
+}
+
 // ReadStatus 读取仓库快照；cwd 不在仓库内时返回 IsRepo=false 而不是错误。
 func ReadStatus(ctx context.Context, cwd string) (Snapshot, error) {
 	root, err := repoRoot(ctx, cwd)

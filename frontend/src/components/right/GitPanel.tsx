@@ -38,6 +38,7 @@ import {
   IconTrash,
 } from "../common/Icons";
 import { WrapToggle } from "../common/WrapToggle";
+import { GitErrorBar } from "./GitErrorBar";
 
 interface Props {
   cwd: string;
@@ -94,12 +95,14 @@ export function GitPanel({ cwd, active }: Props) {
     git,
     gitLoading,
     gitError,
+    gitIssue,
     branches,
     log,
     logLoading,
     logError,
     logLoaded,
     actionError,
+    actionIssue,
     selectRepo,
     refreshGit,
     loadLog,
@@ -397,14 +400,13 @@ export function GitPanel({ cwd, active }: Props) {
       </div>
 
       {(gitError || actionError) && (
-        <div className="flex items-start gap-2 border-b border-line bg-danger/[0.05] px-2 py-1.5 text-[10.5px] leading-relaxed text-danger">
-          <span className="min-w-0 flex-1 break-words">{gitError || actionError}</span>
-          {actionError && (
-            <button type="button" onClick={clearActionError} className="shrink-0 font-medium hover:underline">
-              {t("知道了", "Dismiss")}
-            </button>
-          )}
-        </div>
+        <GitErrorBar
+          message={gitError || actionError}
+          issue={gitError ? gitIssue : actionIssue}
+          // `gitError` 是「状态接口失败」，下一次刷新就会自己重试，摆关闭键只会在
+          // 面板明明不可用的时候让红条消失得像是好了；动作错误才能关。
+          onDismiss={gitError ? undefined : clearActionError}
+        />
       )}
 
       {diff || diffLoading || diffError ? (

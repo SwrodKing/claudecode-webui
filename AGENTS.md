@@ -651,6 +651,21 @@ hub ── manager ── session ── process ── claude (NDJSON)
 - **Git 状态用 `--porcelain=v2 -z`**，并用 `--untracked-files=all` 列出未跟踪文件
   （`normal` 只给目录，点开无法 diff）。解析按 NUL 字段走，不能按空格 split，
   否则带空格的路径会被截断。
+- **git 的报错不能原样摆进面板**：那段 stderr 是给在终端里跑它的人看的——英文、带完整
+  路径、常有一句「去执行某条命令」。读中文界面的人要先翻译一遍，而 `dubious ownership`
+  （飞牛上应用以独立用户跑、工作区目录属于飞牛用户，**必然触发**）恰好是可操作的，关键
+  那句却埋在中间。分层是：**`gitctl.ClassifyError` 认种类**（dubious / not_repo /
+  index_lock，认不出返回 nil）→ `writeGitError` 把 `issue` 与原文一起回 → 前端
+  `lib/gitIssue.ts` 给一句人话 + 可复制的命令（dubious 的 `safe.directory`）→
+  `GitErrorBar` 把原文收进「原始输出」折叠里。
+  - **认不出时照旧显示原文**，不要糊成一句「操作失败」——`fatal: …` 至少可搜索，
+    通用文案等于把真正的原因吞掉。原文也**永远**随响应发回去，分类不能替代它。
+  - **`dubious` 的路径摘不出时用 `*` 通配**（git 的 `safe.directory` 支持它）：
+    指错一个目录比放宽范围更糟。命令里的路径**要过 shell 引号**（带空格的路径不引
+    的话，用户复制去执行会被拆成两段，而报错完全指不到这里）。
+  - **「不是仓库」不往上抛成面板错误**（`useGitRepo.loadLog`）：正文已经整块写着
+    「不是 Git 仓库」，再顶一条 `fatal: not a git repository …` 是同一件事说两遍，
+    第二遍还是英文原文（用户截图里就是这条）。空态负责这句话，红条只管其余失败。
 
 ### 4.6 工作区目录的 ACL（飞牛）
 

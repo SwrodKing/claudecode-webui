@@ -8,7 +8,8 @@
 // 组件不直接 fetch 的约定不变：请求都收在这里，面板只读状态、调动作。
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiFetch } from "../lib/runtime";
+import { ApiError, apiFetch } from "../lib/runtime";
+import { gitIssueOf, type GitIssue } from "../lib/gitIssue";
 import { pickRepo } from "../lib/workspace";
 import { useSidebarStore } from "./useSidebarStore";
 import { acquireGitWatch, subscribeGitChanged } from "./useAppStore";
@@ -16,6 +17,16 @@ import type { GitBranches, GitCommit, GitLogEntry, GitRepo, GitStatus } from "..
 
 function errorText(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
+}
+
+/**
+ * 失败的分类（后端认得出来时才有）。
+ *
+ * 与原文分开存：界面要同时展示「一句人话」与「可展开的原文」，而原文是 `ApiError`
+ * 的 message，分类挂在 body 上。合并成一个字段的话，两边总有一边要丢。
+ */
+function errorIssue(reason: unknown): GitIssue | null {
+  return reason instanceof ApiError ? gitIssueOf(reason.body) : null;
 }
 
 async function postGit(path: string, body: Record<string, unknown>): Promise<void> {
@@ -30,6 +41,8 @@ export interface GitRepoState {
   git: GitStatus | null;
   gitLoading: boolean;
   gitError: string;
+  /** 状态接口失败的分类；认不出时 null，界面落到原文。 */
+  gitIssue: GitIssue | null;
   branches: GitBranches | null;
   log: GitLogEntry[];
   logLoading: boolean;
@@ -37,6 +50,8 @@ export interface GitRepoState {
   /** 当前仓库的 log 是否已经取过（空仓库也算取过）。 */
   logLoaded: boolean;
   actionError: string;
+  /** 面板动作（暂存 / 提交 / 拉取…）失败的分类。 */
+  actionIssue: GitIssue | null;
 
   selectRepo: (root: string) => void;
   /** 拉一次状态；返回这次拿到的快照（失败 / 已过期时 null），
@@ -71,12 +86,14 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
   const [git, setGit] = useState<GitStatus | null>(null);
   const [gitLoading, setGitLoading] = useState(false);
   const [gitError, setGitError] = useState("");
+  const [gitIssue, setGitIssue] = useState<GitIssue | null>(null);
   const [branches, setBranches] = useState<GitBranches | null>(null);
   const [log, setLog] = useState<GitLogEntry[]>([]);
   const [logLoading, setLogLoading] = useState(false);
   const [logError, setLogError] = useState("");
   const [logLoaded, setLogLoaded] = useState(false);
   const [actionError, setActionError] = useState("");
+  const [actionIssue, setActionIssue] = useState<GitIssue | null>(null);
 
   const repoRef = useRef(repo);
   repoRef.current = repo;
@@ -110,6 +127,7 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
     if (statusInFlight.current?.key === key) return statusInFlight.current.promise;
     setGitLoading(true);
     setGitError("");
+    setGitIssue(null);
     const slot: { key: string; promise: Promise<GitStatus | null> } = {
       key,
       promise: Promise.resolve(null),
@@ -126,6 +144,7 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
         if (epochRef.current !== at || target() !== dir) return null;
         setGitLoading(false);
         setGitError(errorText(reason));
+        setGitIssue(errorIssue(reason));
         return null;
       } finally {
         if (statusInFlight.current === slot) statusInFlight.current = null;
@@ -174,7 +193,14 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
         setLogLoading(false);
         setLogError(message);
         setLogLoaded(true);
-        setActionError(message);
+        // 「这个目录不是仓库」不往上抛成面板错误：正文已经整块写着「不是 Git 仓库」，
+        // 再顶一条 `fatal: not a git repository …` 的原文等于同一件事说两遍，
+        // 而且第二遍还是英文原文（截图里的那条红条）。其余的失败照旧报。
+        const issue = errorIssue(reason);
+        if (issue?.kind !== "not_repo") {
+          setActionError(message);
+          setActionIssue(issue);
+        }
       } finally {
         if (logInFlight.current === slot) logInFlight.current = null;
       }
@@ -197,6 +223,7 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
     setLogError("");
     setLogLoaded(false);
     setActionError("");
+    setActionIssue(null);
     if (!cwd) return;
     void refreshGit();
     void loadBranches();
@@ -259,10 +286,12 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
     try {
       await postGit("/api/git/stage", { cwd: dir, ...(path !== undefined ? { path } : {}) });
       setActionError("");
+      setActionIssue(null);
       await refreshGit();
       return true;
     } catch (reason) {
       setActionError(errorText(reason));
+      setActionIssue(errorIssue(reason));
       return false;
     }
   }, [refreshGit, target]);
@@ -273,10 +302,12 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
     try {
       await postGit("/api/git/unstage", { cwd: dir, ...(path !== undefined ? { path } : {}) });
       setActionError("");
+      setActionIssue(null);
       await refreshGit();
       return true;
     } catch (reason) {
       setActionError(errorText(reason));
+      setActionIssue(errorIssue(reason));
       return false;
     }
   }, [refreshGit, target]);
@@ -287,10 +318,12 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
     try {
       await postGit("/api/git/discard", { cwd: dir, path });
       setActionError("");
+      setActionIssue(null);
       await refreshGit();
       return true;
     } catch (reason) {
       setActionError(errorText(reason));
+      setActionIssue(errorIssue(reason));
       return false;
     }
   }, [refreshGit, target]);
@@ -301,11 +334,13 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
     try {
       await postGit("/api/git/commit", { cwd: dir, message });
       setActionError("");
+      setActionIssue(null);
       await refreshGit();
       await loadLog();
       return true;
     } catch (reason) {
       setActionError(errorText(reason));
+      setActionIssue(errorIssue(reason));
       return false;
     }
   }, [loadLog, refreshGit, target]);
@@ -316,11 +351,13 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
     try {
       await postGit("/api/git/checkout", { cwd: dir, branch });
       setActionError("");
+      setActionIssue(null);
       await refreshGit();
       await loadBranches();
       return true;
     } catch (reason) {
       setActionError(errorText(reason));
+      setActionIssue(errorIssue(reason));
       return false;
     }
   }, [loadBranches, refreshGit, target]);
@@ -331,6 +368,7 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
     try {
       await postGit("/api/git/pull", { cwd: dir });
       setActionError("");
+      setActionIssue(null);
       await refreshGit();
       await loadBranches();
       // 拉下来的提交必须立刻出现在「历史」里：只刷新状态的话，用户得手动点刷新
@@ -339,13 +377,17 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
       return true;
     } catch (reason) {
       setActionError(errorText(reason));
+      setActionIssue(errorIssue(reason));
       // 冲突/分叉时 git 会停下；刷新一次让面板反映真实状态（不在这里制造 merge）。
       await refreshGit();
       return false;
     }
   }, [loadBranches, loadLog, refreshGit, target]);
 
-  const clearActionError = useCallback(() => setActionError(""), []);
+  const clearActionError = useCallback(() => {
+    setActionError("");
+    setActionIssue(null);
+  }, []);
 
   return {
     repos,
@@ -353,12 +395,14 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
     git,
     gitLoading,
     gitError,
+    gitIssue,
     branches,
     log,
     logLoading,
     logError,
     logLoaded,
     actionError,
+    actionIssue,
     selectRepo,
     refreshGit,
     loadBranches,

@@ -574,3 +574,38 @@ func TestFsBlobOfficeOnly(t *testing.T) {
 		t.Fatalf("无 token 应 401，实际 %d", rec.Code)
 	}
 }
+
+// 非仓库目录上 `/api/git/log` 要带上分类：前端据此认出「这不需要报错，空态已经说了」，
+// 否则面板会顶一条 `fatal: not a git repository …` 的英文红条（用户截图里的那条）。
+func TestGitLogOnNonRepoCarriesIssue(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("没有 git")
+	}
+	srv, _ := newTestServer(t, "")
+	root := filepath.Join(srv.d.ProjectsRoot, "not-a-repo")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/git/log?cwd="+root, nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Error string `json:"error"`
+		Issue *struct {
+			Kind string `json:"kind"`
+		} `json:"issue"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Issue == nil || body.Issue.Kind != "not_repo" {
+		t.Fatalf("issue = %+v (body=%s)", body.Issue, rec.Body.String())
+	}
+	// 原文照旧要回：认不出的错误界面只能靠它，分类不能替代它。
+	if body.Error == "" {
+		t.Fatal("原文丢了")
+	}
+}

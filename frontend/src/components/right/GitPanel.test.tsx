@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { GitPanel, commitBody } from "./GitPanel";
+import { ApiError } from "../../lib/runtime";
 import { useSidebarStore } from "../../store/useSidebarStore";
 
 const { apiFetch } = vi.hoisted(() => {
@@ -365,5 +366,75 @@ describe("GitPanel 分栏后各看各的仓库", () => {
     expect(left.getByTitle("a")).toHaveAttribute("aria-pressed", "true");
     expect(right.getByTitle("工作区根")).toHaveAttribute("aria-pressed", "true");
     expect(right.getByTitle("a")).toHaveAttribute("aria-pressed", "false");
+  });
+});
+
+describe("Git 故障的提示", () => {
+  // git 的 stderr 是给在终端里跑它的人看的：英文、带完整路径。原样摆进面板时
+  // 用户要先翻译一遍，而像 dubious ownership 这种恰好是可操作的。
+  const failStatus = (body: Record<string, unknown>) => {
+    apiFetch.mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://localhost");
+      if (url.pathname.endsWith("/api/git/status")) {
+        throw new ApiError(400, String(body.error ?? ""), body);
+      }
+      if (url.pathname.endsWith("/api/git/log")) return { entries: [] };
+      return {};
+    });
+  };
+
+  it("dubious ownership 给一句人话 + 可复制的命令，原文收进折叠", async () => {
+    failStatus({
+      error: "fatal: detected dubious ownership in repository at '/vol1/1000/workspace/buildbot'",
+      issue: {
+        kind: "dubious",
+        path: "/vol1/1000/workspace/buildbot",
+        detail: "fatal: detected dubious ownership in repository at '/vol1/1000/workspace/buildbot'",
+      },
+    });
+    render(<GitPanel cwd={CWD} active />);
+
+    // 人话在，英文原文不在第一眼（要展开才看）。
+    expect(await screen.findByText(/属于另一个系统用户/)).toBeInTheDocument();
+    expect(screen.queryByText(/detected dubious ownership/)).toBeNull();
+
+    // 说了「怎么办」就得让用户能直接做：命令原样给出，带引号的路径也照抄。
+    expect(screen.getByText("git config --global --add safe.directory /vol1/1000/workspace/buildbot")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Git 原始输出" }));
+    expect(screen.getByText(/detected dubious ownership/)).toBeInTheDocument();
+  });
+
+  // 认不出种类时只能给原文：糊成一句「操作失败」等于把真正的原因吞掉。
+  it("认不出的错误照旧显示原文，且不给折叠按钮", async () => {
+    failStatus({ error: "fatal: something we never saw before" });
+    render(<GitPanel cwd={CWD} active />);
+
+    expect(await screen.findByText("fatal: something we never saw before")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Git 原始输出" })).toBeNull();
+  });
+
+  // 空态已经整块写着「不是 Git 仓库」，再顶一条 `fatal: not a git repository …`
+  // 的红条是同一件事说两遍，而且第二遍是英文（用户截图里的那条）。
+  it("历史页在非仓库目录上不重复报「不是 Git 仓库」", async () => {
+    apiFetch.mockImplementation(async (path: string) => {
+      const url = new URL(path, "http://localhost");
+      const notRepo = {
+        error: "fatal: not a git repository (or any of the parent directories): .git",
+        issue: { kind: "not_repo" },
+      };
+      if (url.pathname.endsWith("/api/git/status")) return { is_repo: false, entries: [] };
+      if (url.pathname.endsWith("/api/git/log")) throw new ApiError(400, notRepo.error, notRepo);
+      return {};
+    });
+    render(<GitPanel cwd={CWD} active />);
+
+    expect(await screen.findByText("不是 Git 仓库")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "历史" }));
+    // 切到历史之后仍然只有空态那一句，没有多出来的红条。
+    await waitFor(() => {
+      expect(apiFetch.mock.calls.some(([p]) => String(p).includes("/api/git/log"))).toBe(true);
+    });
+    expect(screen.queryByText(/fatal: not a git repository/)).toBeNull();
   });
 });

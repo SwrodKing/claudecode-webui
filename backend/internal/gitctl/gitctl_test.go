@@ -340,3 +340,70 @@ func TestWatchSetNotifiesOnChange(t *testing.T) {
 		t.Fatal("文件改动后没有收到推送")
 	}
 }
+
+func TestClassifyError(t *testing.T) {
+	cases := []struct {
+		name    string
+		err     error
+		kind    string
+		path    string
+		wantNil bool
+	}{
+		{
+			// 飞牛上应用以独立用户跑、工作区目录属于飞牛用户，这条必然触发。
+			name: "dubious ownership 带路径",
+			err:  &CommandError{Message: "fatal: detected dubious ownership in repository at '/vol1/1000/workspace/buildbot' To add an exception for this directory, call: git config --global --add safe.directory /vol1/1000/workspace/buildbot"},
+			kind: IssueDubiousOwnership,
+			path: "/vol1/1000/workspace/buildbot",
+		},
+		{
+			// git 升级把格式改掉时摘不出路径：不猜，交给界面用通配。
+			name: "dubious 但摘不出路径",
+			err:  &CommandError{Message: "fatal: detected dubious ownership in repository"},
+			kind: IssueDubiousOwnership,
+			path: "",
+		},
+		{
+			name: "不是仓库",
+			err:  &CommandError{Message: "fatal: not a git repository (or any of the parent directories): .git"},
+			kind: IssueNotRepo,
+		},
+		{
+			name: "上次中断留下的锁",
+			err:  &CommandError{Message: "fatal: Unable to create '/x/.git/index.lock': File exists."},
+			kind: IssueIndexLock,
+		},
+		{
+			// 认不出就返回 nil，界面照旧显示原文——糊成「操作失败」会把原因吞掉。
+			name:    "认不出的错误",
+			err:     &CommandError{Message: "fatal: something else entirely"},
+			wantNil: true,
+		},
+		{
+			name:    "nil 不 panic",
+			err:     nil,
+			wantNil: true,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := ClassifyError(c.err)
+			if c.wantNil {
+				if got != nil {
+					t.Fatalf("ClassifyError = %+v, want nil", got)
+				}
+				return
+			}
+			if got == nil {
+				t.Fatal("ClassifyError = nil")
+			}
+			if got.Kind != c.kind || got.Path != c.path {
+				t.Fatalf("ClassifyError = %+v, want kind=%q path=%q", got, c.kind, c.path)
+			}
+			// 原文必须留着：界面在「详情」里要能展开，用户拿它去搜。
+			if got.Detail == "" {
+				t.Fatal("Detail 丢了原文")
+			}
+		})
+	}
+}
