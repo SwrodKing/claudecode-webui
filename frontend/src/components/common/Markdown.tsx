@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { isPreviewableImage, resolveMedia } from "../../lib/markdownMedia";
 import { rawFileUrl } from "../../lib/runtime";
+import { CodeBlock } from "./CodeBlock";
 
 interface Segment {
   type: "text" | "code";
@@ -368,18 +369,12 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null, trailin
         // 它的条件拆到两行）。这是**唯一**允许在消息里横向滚的东西：外层
         // `MessageList` 已经 `overflow-x-hidden`，滚动只发生在这个 `pre` 里。
         // 表格同理，见下面的 `table` 分支。
-        <div key={key}>
-          <pre className="chat-code max-w-full overflow-x-auto rounded-xl border border-line bg-[#0f1115] p-3 leading-relaxed text-[#e5e7eb]">
-            <code>
-              {b.content.replace(/\n$/, "")}
-              {/* 光标必须在 **`<code>` 里面**：挂在 `pre` 外面（哪怕同在这个 div 里）
-                  它就成了 `pre` 的兄弟，而外层是 `space-y-3` 的纵向流——流式正文正好
-                  收在一个代码块上时，光标会掉到代码框下方单独一行，读起来像「下面还有
-                  内容没显示」。`<code>` 的最后一个盒子就是正文末尾，跟着它才贴在字后面。 */}
-              {trailing}
-            </code>
-          </pre>
-        </div>
+        //
+        // 底色/前景与语法着色都在 `CodeBlock` 里：走主题令牌 + `--shiki-token-*`
+        // 变量，不再写死深色（浅色主题下那块黑板是踩过的坑）。
+        // 围栏没有语言标记时不挂那条工具条（`banner`）：正文里随手写的一行
+        // ` ``` ` 后面跟着两行示意文字，摆一条「空语言 + 复制」的带子只是噪音。
+        <CodeBlock key={key} code={b.content} lang={b.lang} trailing={trailing} banner={Boolean(b.lang)} />
       );
     case "heading": {
       // 标题也要能断：模型常把一长串路径 / 文件名写在标题里，`text-ink` 那几档字号

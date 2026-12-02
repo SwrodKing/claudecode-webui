@@ -21,6 +21,10 @@
   --color-danger: var(--c-danger);
   --color-warn: var(--c-warn);
   --color-ok: var(--c-ok);
+  /* 代码块：正文与工具卡片共用一套底色，浅色是浅灰、深色是近黑。 */
+  --color-code: var(--c-code);
+  --color-code-banner: var(--c-code-banner);
+  --color-code-ink: var(--c-code-ink);
   --radius-panel: var(--r-panel);
   --radius-card: var(--r-card);
   --shadow-soft: var(--sh-soft);
@@ -46,6 +50,24 @@
   --c-ok: #059669;
   --c-scroll: #d6d6da;
   --c-scroll-hover: #b9b9bf;
+  /* 代码块（对齐 DSH 的 markdown 令牌：浅色下是比正文底再深一档的灰，不是黑板）。 */
+  --c-code: #f7f7f8;
+  --c-code-banner: #f1f1f3;
+  --c-code-ink: #26282d;
+  /* 语法着色（shiki 的 css-variables 主题，见 `lib/highlight.ts`）。
+     浅色取的是「在白底上读得清、又不会跳出来抢正文」的饱和度一档：
+     关键字品红、字符串绿、函数紫、常量蓝、注释灰。 */
+  --shiki-foreground: var(--c-code-ink);
+  --shiki-background: var(--c-code);
+  --shiki-token-constant: #1c7ed6;
+  --shiki-token-string: #2f9e44;
+  --shiki-token-comment: #868e96;
+  --shiki-token-keyword: #d6336c;
+  --shiki-token-parameter: #e8590c;
+  --shiki-token-function: #6741d9;
+  --shiki-token-string-expression: #2b8a3e;
+  --shiki-token-punctuation: #495057;
+  --shiki-token-link: #1971c2;
   --r-panel: 20px;
   --r-card: 14px;
   --sh-soft: 0 1px 2px rgba(16, 24, 40, 0.04), 0 10px 28px rgba(16, 24, 40, 0.07);
@@ -75,6 +97,22 @@
   --c-ok: #34d399;
   --c-scroll: #3a3f48;
   --c-scroll-hover: #4b515d;
+  /* 深色：代码块比画布再浅一档（`#0f1115` 的画布上一块纯黑会「陷」进去）。 */
+  --c-code: #16181d;
+  --c-code-banner: #1c1f26;
+  --c-code-ink: #d7dae0;
+  /* 深色下的语法着色：同一组色相，整体提亮两档（与 DSH 的暗色 shiki 调色板同值）。 */
+  --shiki-foreground: var(--c-code-ink);
+  --shiki-background: var(--c-code);
+  --shiki-token-constant: #4dabf7;
+  --shiki-token-string: #69db7c;
+  --shiki-token-comment: #adb5bd;
+  --shiki-token-keyword: #faa2c1;
+  --shiki-token-parameter: #ffa94d;
+  --shiki-token-function: #b197fc;
+  --shiki-token-string-expression: #8ce99a;
+  --shiki-token-punctuation: #ced4da;
+  --shiki-token-link: #74c0fc;
   --sh-soft: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 32px rgba(0, 0, 0, 0.35);
 }
 
@@ -171,17 +209,18 @@ pre {
   background: var(--c-scroll-hover);
 }
 
-/* 深色代码块（工具卡片的命令块）里的滚动条。
+/* 代码块里的滚动条。
  *
  * 两件事都不能省：
  * 1. **必须自己画一遍**（哪怕只想「细一点」）。浏览器默认的滚动条在 overlay 模式下
  *    直接压在内容上——命令横向滚动时那条滑块横穿文字，截图复现过；自定义过
  *    `::-webkit-scrollbar` 的滚动条才会退回「占位」的经典形态，文字不会被盖。
- * 2. **颜色固定成半透明白**。底色永远是 #0f1115，不能跟着主题走：浅色主题下
- *    `--c-scroll` 是亮灰，在这块深色底上是一条刺眼的亮条。 */
+ * 2. **颜色跟着主题令牌走**。以前这里固定成半透明白，因为底色写死了 #0f1115；
+ *    代码块改成跟随主题之后（浅色是浅灰底），固定白色滑块在浅色下等于看不见。
+ *    现在与 `.dsh-scroll` 用同一组 `--c-scroll`：两种主题各自有一份对应的灰。 */
 .code-scroll {
   scrollbar-width: thin;
-  scrollbar-color: rgb(255 255 255 / 22%) transparent;
+  scrollbar-color: var(--c-scroll) transparent;
   overscroll-behavior: contain;
 }
 
@@ -195,12 +234,12 @@ pre {
 }
 
 .code-scroll::-webkit-scrollbar-thumb {
-  background: rgb(255 255 255 / 22%);
+  background: var(--c-scroll);
   border-radius: 999px;
 }
 
 .code-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgb(255 255 255 / 38%);
+  background: var(--c-scroll-hover);
 }
 
 /* 移动端安全区：对话框下方必须给 Home Indicator 留出空间。

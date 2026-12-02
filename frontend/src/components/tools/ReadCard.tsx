@@ -1,9 +1,12 @@
 import { useMemo } from "react";
 import { Collapsible } from "../common/Collapsible";
+import { CodeBlock } from "../common/CodeBlock";
 import { IconFile, IconWrench } from "../common/Icons";
 import type { ToolItem } from "../../lib/model";
 import { toolLabel } from "../../lib/tools";
+import { languageForPath } from "../../lib/highlight";
 import { useT } from "../../lib/i18n";
+import { CopyCodeButton } from "./CopyCodeButton";
 import { ToolFileRow, filePathOf } from "./ToolFileRow";
 import { fileToolDiff } from "../../lib/diff";
 import { ToolImages } from "./ToolImages";
@@ -98,15 +101,32 @@ export function MultiEditCard({ item }: { item: ToolItem }) {
 export function ReadBody({ item }: { item: ToolItem }) {
   const t = useT();
   const text = item.result ?? "";
+  // 语法按**文件路径**推断（`main.go` → Go、`README.md` → Markdown）：Read 的结果
+  // 就是一份文件正文，围栏那条「模型自己写了语言标记」的路在这里没有——不推断的话
+  // 读什么代码都是灰字一片。
+  const lang = languageForPath(filePathOf(item.input) ?? "");
   return (
     <div className="space-y-2 px-3 py-2.5">
       <Collapsible
         title={t("读取内容", "Contents")}
         summary={text ? t(`${text.split("\n").length} 行`, `${text.split("\n").length} lines`) : t("（等待结果）", "(waiting for result)")}
+        actions={text !== "" ? <CopyCodeButton text={text} label={t("复制内容", "Copy contents")} /> : undefined}
       >
-        <pre className="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11.5px] leading-relaxed text-ink-2">
-          {text || t("（等待结果）", "(waiting for result)")}
-        </pre>
+        {text === "" ? (
+          <pre className="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11.5px] leading-relaxed text-ink-2">
+            {t("（等待结果）", "(waiting for result)")}
+          </pre>
+        ) : (
+          // 结果是一份完整文件，往往几百行：这里限高 + 允许横向滚（代码的缩进与
+          // 对齐是语义的一部分，硬折会把 `if` 与条件拆到两行）。
+          <CodeBlock
+            code={text}
+            lang={lang}
+            banner={false}
+            frame={false}
+            preClassName="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11.5px]"
+          />
+        )}
       </Collapsible>
       {item.images && item.images.length > 0 && <ToolImages item={item} />}
     </div>

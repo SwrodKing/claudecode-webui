@@ -101,6 +101,27 @@ describe("Markdown 长内容不撑破消息区", () => {
     expect(tableWrap.className).toContain("overflow-x-auto");
     expect(tableWrap.className).toContain("max-w-full");
   });
+
+  // 以前代码块写死 `bg-[#0f1115] text-[#e5e7eb]`：浅色主题下正文里嵌着一块黑板。
+  // 底色/前景必须走主题令牌，否则「跟随系统深色」只对正文生效。
+  it("代码块底色走主题令牌，不写死深色", () => {
+    const { container } = render(<Markdown text={"```js\nconst a = 1;\n```"} />);
+    const html = container.innerHTML;
+    expect(html).not.toContain("#0f1115");
+    expect(html).not.toContain("#e5e7eb");
+    expect(container.querySelector(".bg-code")).not.toBeNull();
+    expect(container.querySelector(".text-code-ink")).not.toBeNull();
+  });
+
+  // 语言标记是围栏里写的：标了才有那条「语言 + 复制」的带子，随手写的一行
+  // ``` 后面跟两行示意文字不该冒出一条空工具条。
+  it("标了语言的代码块有语言栏与复制按钮，没标的没有", () => {
+    const { container: withLang } = render(<Markdown text={"```ts\nconst a = 1;\n```"} />);
+    expect(withLang.textContent).toContain("ts");
+    expect(withLang.querySelector("button")).not.toBeNull();
+    const { container: plain } = render(<Markdown text={"```\n随便几行\n```"} />);
+    expect(plain.querySelector("button")).toBeNull();
+  });
 });
 
 describe("Markdown 正文图片", () => {

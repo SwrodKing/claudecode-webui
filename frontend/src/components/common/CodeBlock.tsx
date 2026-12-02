@@ -1,0 +1,130 @@
+// 代码块：主题化的底色 + 语法高亮 + 语言标记与复制入口。
+//
+// 以前消息里的代码块写死 `bg-[#0f1115] text-[#e5e7eb]`，浅色主题下就是一块突兀的
+// 黑板。参照 dsh 的 `CodeBlock`（`@deepseek-ai/dsh-client-ui-primitives`）：
+//
+// - **底色/前景走主题令牌**（`bg-code` / `text-code-ink`），浅色是浅灰、深色是近黑，
+//   同一份产物两种主题下都读得下去；
+// - **顶部一条语言带**：左边是围栏里的语言标记，右边是复制按钮。代码一长，读者需要
+//   知道「这是什么」以及「怎么复制」，这两个动作不该要人先滚到顶部再长按选中；
+// - **颜色来自 `--shiki-token-*` 自定义属性**（`lib/highlight.ts` 的 CSS 变量主题），
+//   组件本身不认识「浅色/深色」，切主题只是换一组变量。
+//
+// 高亮拿不到时（没标语言、语言不在白名单、语法还在懒加载、代码块过大）退回纯文本，
+// **不改变布局与颜色**——仍然等宽、仍然用同一套前景色，只是没有着色。
+import { Fragment, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { grammarLoadCount, highlightLines, subscribeGrammarLoaded, type HighlightLine } from "../../lib/highlight";
+import { useT } from "../../lib/i18n";
+import { CopyCodeButton } from "../tools/CopyCodeButton";
+
+/**
+ * 高亮结果（带 React 侧的重渲染订阅）。
+ *
+ * 某种语法第一次出现时它还没加载完，这一帧只能给 `undefined`（纯文本）；语法到位后
+ * `grammarLoadCount` 变化，`useSyncExternalStore` 触发重渲染，同一段代码就带上了颜色。
+ */
+export function useHighlighted(code: string, lang: string | undefined, streaming = false): HighlightLine[] | undefined {
+  const loadVersion = useSyncExternalStore(subscribeGrammarLoaded, grammarLoadCount, grammarLoadCount);
+  return useMemo(() => highlightLines(code, lang, streaming), [code, lang, streaming, loadVersion]);
+}
+
+/**
+ * 把「每行若干个同色片段」摊成 `<code>` 的内容。
+ *
+ * 行与行之间用**文本换行符**连接，而不是每行一个块级 `<span>`：外层是 `pre`
+ * （`white-space: pre`），换行符本身就够。
+ */
+function HighlightedBody({ lines }: { lines: HighlightLine[] }) {
+  return (
+    <>
+      {lines.map((runs, i) => (
+        <Fragment key={i}>
+          {i > 0 ? "\n" : null}
+          {runs.map((run, j) => (
+            // 颜色是 `var(--shiki-token-*)`：主题切换由 CSS 变量接管，这里不用重渲染。
+            <span key={j} style={{ color: run.color }}>
+              {run.text}
+            </span>
+          ))}
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
+interface Props {
+  /** 代码原文（结尾那个换行会被去掉，避免代码框底部多出一行空行）。 */
+  code: string;
+  /** 围栏标记或按扩展名推断出来的语言；认不出时只影响着色与标签。 */
+  lang?: string | undefined;
+  /** 流式光标：必须落在 `<code>` 内部，收在最后一行末尾。 */
+  trailing?: ReactNode;
+  /** 额外的容器样式。 */
+  className?: string;
+  /** `pre` 的额外样式（限高 / 压字号）。 */
+  preClassName?: string;
+  /** 关掉顶部语言带（只有代码、没有复制）。 */
+  banner?: boolean;
+  /**
+   * 是否画外框（圆角 / 边框 / 底色）。
+   *
+   * `frame: false` 用于已经待在自己外框里的场合（折叠块正文、工具卡片）：那里再套一层
+   * 浅灰底 + 圆角就是「盒子里的盒子」。**不要靠 `preClassName` 传 `border-0
+   * bg-transparent` 去盖**——Tailwind 的 `border` 与 `border-0` 谁赢取决生成顺序，
+   * 换个版本就翻车；这里是显式分支。
+   */
+  frame?: boolean;
+}
+
+/**
+ * 一个完整的代码块。
+ *
+ * `banner` 默认开：语言标记 + 复制。**没有语言标记时仍然给复制按钮**——从对话里
+ * 复制一段命令，比「先长按再拖选」省事得多。
+ */
+export function CodeBlock({ code, lang, trailing, className = "", preClassName = "", banner = true, frame = true }: Props) {
+  const t = useT();
+  const body = code.replace(/\n$/, "");
+  // `trailing` 在就是流式（只有 `Markdown` 的流式光标会传它）：那时高亮预算要压低，
+  // 否则每来一小段增量都整块重算一遍，长代码块在手机上会拖成幻灯片。
+  const lines = useHighlighted(body, lang, trailing !== undefined);
+
+  // 高亮结果或纯文本，二选一。trailing（流式光标）永远在 `<code>` 内部——
+  // 挂在 `pre` 外面就成了 `space-y-3` 纵向流里的一块，光标会掉到代码框下面单独一行。
+  const content = (
+    <>
+      {lines ? <HighlightedBody lines={lines} /> : body}
+      {trailing}
+    </>
+  );
+
+  const skin = frame
+    ? "rounded-xl border border-line bg-code p-3"
+    : "rounded-none border-0 bg-transparent p-0";
+  const preCls = `chat-code code-scroll max-w-full overflow-x-auto text-code-ink leading-relaxed ${skin} ${preClassName}`;
+
+  if (!banner) {
+    return (
+      <div className={`max-w-full ${className}`}>
+        <pre className={preCls}>
+          <code>{content}</code>
+        </pre>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`max-w-full overflow-hidden rounded-xl border border-line bg-code ${className}`}>
+      <div className="flex items-center gap-2 border-b border-line/70 bg-code-banner px-3 py-1.5">
+        <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-muted" title={lang ?? ""}>
+          {lang ?? ""}
+        </span>
+        <CopyCodeButton text={body} label={t("复制代码", "Copy code")} />
+      </div>
+      {/* 外层已经给圆角与边框，`pre` 只负责滚动。 */}
+      <pre className={`chat-code code-scroll max-w-full overflow-x-auto rounded-none border-0 bg-code p-3 text-code-ink leading-relaxed ${preClassName}`}>
+        <code>{content}</code>
+      </pre>
+    </div>
+  );
+}

@@ -1039,6 +1039,25 @@ hub ── manager ── session ── process ── claude (NDJSON)
   min-content 计算。已覆盖：`Markdown` 的段落/标题/列表项/引用/行内代码、`UserBubble`、
   `ThinkingBlock`、`ResultBar`、各工具卡片的正文与 `ToolShell` 之外的消息内 `<pre>`。
 - 界面文案走 `useT()`（中文 / English 两参数），默认中文；新增文案不要再硬编码单语。
+- **代码块跟随主题 + 语法高亮**（`common/CodeBlock.tsx` + `lib/highlight.ts`，参照 DSH 的
+  `CodeBlock` 与它的 shiki css-variables 调色板）：
+  - **底色不再写死**。以前正文代码块、`BashCard` 的命令块、`TopBar` 的后台命令预览三处都是
+    `bg-[#0f1115] text-[#e5e7eb]`——浅色主题下正文里嵌着三块黑板，而主题切换本该只改令牌。
+    现在走 `bg-code` / `text-code-ink` / `bg-code-banner`（`--c-code*`），两套主题各一份。
+  - **shiki（JS 正则引擎，不加载 oniguruma WASM）+ CSS 变量主题**：只发出
+    `--shiki-token-*` 变量引用，颜色在 `styles.css` 里按主题给两份，切主题不重渲染。
+    **整块 shiki 是懒加载的独立 chunk**（入口包里只有 `loadHighlighter()` 的 `import()`，
+    模块顶部全是 `import type`）：引擎 + 入口三套语法约 400KB，不该让「新对话页」「设置页」
+    这些没有代码的地方也付这份钱——实测入口包只从 562KB 涨到 567KB。入口预载
+    TS / shell / JSON 三套语法，其余（Go / Python / YAML…）按语法 id 动态 `import()`；
+    **引擎没到、语法没到、认不出语言、代码块超预算（静态 300 行 / 流式 60 行）一律退回
+    纯文本**——高亮是锦上添花，不能变成「这段代码显示不出来」。细节与理由见
+    `frontend/AGENTS.md` 的第 6 节。
+  - **标记了语言才有「语言 + 复制」工具条**；`CopyCodeButton` 只剩一种色调（原来分
+    `dark`/`plain` 是因为底色写死）。`ReadCard` 按文件名后缀推语法、`GenericCard` 的参数块按
+    JSON 着色。
+  - 依赖是 **`shiki`**（MIT，`@shikijs/core` + `@shikijs/engine-javascript` + `@shikijs/langs`），
+    版权声明见 `THIRD_PARTY_NOTICES.md`。
 - **UI 原语入库，不要重复造**：模态 `common/Dialog`、确认/输入 `common/SystemDialogs`
   （`askConfirm`/`askPrompt`）、下拉 `common/Select`、菜单 `common/Menu`、按钮 `common/Button`、
   折叠块 `common/Collapsible`、文件图标 `common/FileIcon`。

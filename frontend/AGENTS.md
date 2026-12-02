@@ -54,6 +54,7 @@ src/
   lib/usage.ts         用量换算：上下文/缓存命中/tok/s（只从 CLI 的 usage 派生）
   lib/workspace.ts     文件路径/porcelain 分组/unified diff 解析（纯函数）
   lib/markdownMedia.ts 正文媒体地址解析：`![](路径)` 归一化成工作区相对路径（纯函数）
+  lib/highlight.ts     语法高亮（shiki + CSS 变量调色板、语言别名、懒加载语法、预算，纯函数优先）
   lib/conversations.ts 对话归属/最近对话排序（纯函数）
   lib/labels.ts        界面词汇表 / claude 指令中文说明（conversationTitle 等）
   lib/mcpForm.ts       MCP 表单转换：参数/环境变量的文本互转、校验、一行摘要
@@ -1269,6 +1270,38 @@ src/
 - Tailwind v4（`@tailwindcss/vite` + `@import "tailwindcss"`），无 `tailwind.config.js`。
 - 颜色用语义令牌（`bg-canvas/panel/ink/line/brand`），强调色 `#D97757`；不要写死 slate/blue。
 - 深色主题只认 `<html data-theme="dark">`；系统跟随在 `lib/theme.ts` 解析后写入。
+- **代码块跟随主题，不写死深色**（`common/CodeBlock.tsx` + `lib/highlight.ts`，对齐 DSH 的
+  `CodeBlock` 与 shiki 调色板）：
+  - 底色/前景走令牌 `bg-code` / `text-code-ink` / `bg-code-banner`（`styles.css` 的
+    `--c-code*`）。以前正文代码块、`BashCard` 的命令块、`TopBar` 的后台命令预览三处都写死
+    `bg-[#0f1115] text-[#e5e7eb]`，浅色主题下正文里嵌着三块黑板——这就是「不要黑底白字」。
+  - **语法着色用 shiki（JS 正则引擎，不加载 oniguruma WASM）+ CSS 变量主题**：shiki 只发出
+    `--shiki-token-*` 变量引用，具体颜色在 `styles.css` 里按主题给两份（浅色取饱和度低一档、
+    深色提亮两档）。组件本身不认识「浅色/深色」，切主题只换变量、不重渲染。
+    **不要改回内联的具体颜色**：那样同一份产物在另一套主题下要么发白要么发黑。
+  - **整个 shiki（引擎 + 语法）是一个独立的懒加载 chunk**：唯独 `loadHighlighter()` 里
+    有 `import("shiki/core")` 等动态调用，模块顶部只有 `import type`（打包时擦除）。
+    引擎 + 三套入口语法约 400KB，塞进首屏等于让「新对话页」「设置页」这些根本没有代码的
+    地方也付这份钱；现在入口包只比改动前大 5KB。`main.tsx` 的 `warmUpHighlighting()`
+    在入口 `setTimeout(0)` 起一次，用户打开对话时通常已经就绪；引擎没到时
+    `highlightLines` **顺手踢一次加载并返回 undefined**，这一帧出纯文本，到位后由
+    `subscribeGrammarLoaded` + `useSyncExternalStore` 触发重渲染。
+  - **入口预载 TS / shell / JSON 三套语法**（`BOOT_LANG_IDS`），其余（Go / Python / YAML…
+    各几十 KB，TypeScript 单独一份就 190KB）走 `LAZY_GRAMMARS` 的 `import()`，首次渲染
+    给纯文本、语法到位后重渲染。
+    `languageForPath` 按文件后缀推语法（`ReadCard` 用它给读到的文件着色），`resolveLanguage` 认围栏标记。
+    **右侧栏的文件预览不做高亮**：那一处一次要渲染上千行，整份分词是主线程上几百毫秒的
+    同步阻塞，而它的全部意义就是「点开就能看」。
+  - **语言别名表必须是 `Map`**：围栏标记是模型写的，`constructor` / `__proto__` 命中原型链
+    会让整块代码渲染崩掉（`highlight.test.tsx` 钉住这条）。
+  - **认不出 / 语法没到 / 超预算一律退回纯文本**，仍然等宽、仍然用同一套前景色——高亮是
+    锦上添花，不能成为「这段代码显示不出来」的原因。预算：静态 300 行 / 40k 字符，
+    流式（`trailing` 在）压到 60 行 / 8k——流式每来一小段增量都整块重算，长块在手机上会拖成
+    幻灯片，等这一轮写完再着色。
+  - **标了语言才有那条「语言 + 复制」的工具条**（`CodeBlock` 的 `banner`）：正文里随手写的
+    一行 ` ``` ` 后面跟两行示意文字，摆一条空工具条只是噪音。
+  - 复制按钮（`CopyCodeButton`）现在**只有一种色调**：以前分 `dark` / `plain` 两档是因为代码块
+    底色写死深色；跟随主题之后，固定的浅色图标在浅色底上等于看不见。
 - 移动端优先：侧边栏在 `md` 以下变成抽屉；输入框用 `max-h` 限制高度；
   输入区、设置页底部栏都要留 `env(safe-area-inset-bottom)`。
 - 长输出必须折叠或限高（`max-h-80 overflow-auto`），否则会毁掉滚动体验。

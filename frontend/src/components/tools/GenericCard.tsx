@@ -1,4 +1,5 @@
 import { Collapsible } from "../common/Collapsible";
+import { CodeBlock } from "../common/CodeBlock";
 import { IconWrench } from "../common/Icons";
 import type { ToolItem } from "../../lib/model";
 import { useT } from "../../lib/i18n";
@@ -13,7 +14,15 @@ export function GenericBody({ item }: { item: ToolItem }) {
   return (
     <div className="space-y-2 px-3 py-2.5">
       <Collapsible title={t("参数", "Input")} summary={preview(inputText)}>
-        <pre className="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11.5px] leading-relaxed text-ink-2">{inputText}</pre>
+        {/* 参数是 JSON（`safePretty` 产出的就是 JSON 文本）：按 JSON 语法着色，
+            键与值的颜色分开之后，一眼能看出这个工具被要求做了什么。 */}
+        <CodeBlock
+          code={inputText}
+          lang="json"
+          banner={false}
+          frame={false}
+          preClassName="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11.5px]"
+        />
       </Collapsible>
       {item.result !== undefined && (
         <Collapsible title={t("结果", "Result")} summary={preview(item.result)}>
