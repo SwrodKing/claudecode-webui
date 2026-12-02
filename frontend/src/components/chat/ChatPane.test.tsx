@@ -246,6 +246,72 @@ describe("ChatPane 目录未授权", () => {
   });
 });
 
+describe("ChatPane 模型提问的收起", () => {
+  function ask(over: Record<string, unknown> = {}) {
+    return {
+      request_id: "ask-1",
+      tool_name: "AskUserQuestion",
+      display_name: "AskUserQuestion",
+      input: {
+        questions: [
+          {
+            question: "用哪个数据库？",
+            header: "数据库",
+            options: [{ label: "Postgres" }, { label: "SQLite" }],
+          },
+        ],
+      },
+      ...over,
+    };
+  }
+
+  function setupAsk(p = ask()) {
+    setup("c1", [conv({ messages: 2 })], [session("c1")]);
+    act(() => {
+      useAppStore.setState({ perms: { c1: [p] } } as never);
+    });
+  }
+
+  // 浮层是 `absolute bottom-full` 盖在消息区上的，不占布局高度。收起只是把卡片自己
+  // 变矮，被压在下面的那几行正文一行都露不出来——而「收起先读上面那段」正是它的目的。
+  // 所以收起之后必须离开浮层、进文档流。
+  it("收起后卡片离开浮层，正文不再被盖住", () => {
+    setupAsk();
+    const before = screen.getByRole("dialog", { name: "模型提问" });
+    // 展开态在浮层里：祖先带 pointer-events-none（浮层不接收空白处的点击）。
+    expect(before.closest(".pointer-events-none")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "收起提问" }));
+
+    const after = screen.getByRole("dialog", { name: "模型提问" });
+    expect(after.closest(".pointer-events-none")).toBeNull();
+    // 收起态只剩标题行。
+    expect(screen.getByText("模型提问")).toBeInTheDocument();
+    expect(screen.queryByRole("radio")).toBeNull();
+  });
+
+  it("展开回到浮层，草稿不丢", () => {
+    setupAsk();
+    fireEvent.click(screen.getByRole("radio", { name: /SQLite/ }));
+    fireEvent.click(screen.getByRole("button", { name: "收起提问" }));
+    fireEvent.click(screen.getByRole("button", { name: "展开提问" }));
+    expect(screen.getByRole("radio", { name: /SQLite/ }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("dialog", { name: "模型提问" }).closest(".pointer-events-none")).not.toBeNull();
+  });
+
+  // 审批卡不参与这一套：它没有「收起」这个动作，收起表也不该按它记账。
+  it("非提问的审批仍在浮层里", () => {
+    setup("c1", [conv({ messages: 2 })], [session("c1")]);
+    act(() => {
+      useAppStore.setState({
+        perms: { c1: [{ request_id: "p1", tool_name: "Bash", display_name: "Bash", input: { command: "rm -rf /x" } }] },
+      } as never);
+    });
+    expect(screen.getByText(/需要授权/)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "模型提问" })).toBeNull();
+  });
+});
+
 describe("ChatPane 跨提供商切模型", () => {
   // 地址与密钥在进程启动时固定：换提供商必须重启进程（同一对话 id），
   // 而重启会中断正在跑的一轮，所以选择之前要二次确认。

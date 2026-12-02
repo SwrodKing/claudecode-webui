@@ -37,6 +37,14 @@ beforeEach(() => {
 });
 
 describe("AskUserQuestionPanel", () => {
+  // 浮层卡片贴着容器边放，`shadow-soft`（28px 模糊的外扩阴影）会在四个圆角外侧留下
+  // 一块矩形浅灰，看起来像「圆角外还有一层方角的覆盖层」。用 shadow-sm 贴着圆角走。
+  it("卡片不用大范围外扩阴影", () => {
+    render(<AskUserQuestionPanel perm={perm()} onReply={() => {}} />);
+    const card = screen.getByRole("dialog", { name: "模型提问" });
+    expect(card.className).not.toContain("shadow-soft");
+  });
+
   it("渲染问题、选项与说明，推荐项只加徽章、不预选", () => {
     render(<AskUserQuestionPanel perm={perm()} onReply={() => {}} />);
     expect(screen.getByText("模型提问")).toBeInTheDocument();

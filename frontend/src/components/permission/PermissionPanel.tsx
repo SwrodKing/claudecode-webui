@@ -81,7 +81,9 @@ export function PermissionPanel({ perm, onReply }: Props) {
       // 背景**必须不透明**：这块浮在对话之上，半透明时下面的消息会透上来，和审批的
       // 命令/JSON 叠在一起（截图里「需要授权：Bash」的正文与工具输出糊成一团）。
       // 浅色用 amber-50、深色用 amber-950，别写 `/80`、`/20` 这类透明度。
-      className="overflow-hidden rounded-2xl border border-amber-300/70 bg-amber-50 shadow-soft dark:border-amber-800/60 dark:bg-amber-950"
+      // `shadow-soft` 与提问卡片同一条理由不能用在浮层里：28px 的大外扩阴影会在圆角
+      // 外侧留下矩形浅灰块，看起来像「圆角外还有一层方角」。
+      className="overflow-hidden rounded-2xl border border-amber-300/70 bg-amber-50 shadow-sm dark:border-amber-800/60 dark:bg-amber-950"
     >
       <div className="flex items-center gap-2 px-3.5 pt-3 text-[13px] font-semibold text-amber-900 dark:text-amber-200">
         <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">

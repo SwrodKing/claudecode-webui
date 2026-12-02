@@ -205,6 +205,19 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   // 组件里再存一份 dismissed 曾导致「跨会话共享 request_id 就永久吞掉新审批」。
   const pending = activeId ? (perms[activeId] ?? []) : [];
 
+  /**
+   * 收起的模型提问按 request_id 记，**状态放在这一层**：
+   *
+   * 收起之后它要离开浮层、进文档流（见下面 `collapsedPending`）。浮层是
+   * `absolute bottom-full` 盖在消息区上的，收起只是把卡片自己变矮，被盖住的最后几行
+   * 正文一行都不会露出来——而「先读上面那段，回头再答」正是收起这个动作的全部目的。
+   * 但「这一行占不占消息区的位置」只有布局的拥有者（这里）能决定，卡片自己做不到。
+   */
+  const [collapsedAsks, setCollapsedAsks] = useState<Record<string, boolean>>({});
+  const askCollapsed = (p: PermissionPayload) => p.tool_name === "AskUserQuestion" && collapsedAsks[p.request_id] === true;
+  const collapsedPending = pending.filter(askCollapsed);
+  const overlayPending = pending.filter((p) => !askCollapsed(p));
+
   const handleReply = (
     perm: PermissionPayload,
     opts: { allow: boolean; updatedInput?: unknown; updatedPermissions?: unknown; message?: string },
@@ -213,6 +226,13 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
       const next = (opts.updatedPermissions as { mode?: string }).mode;
       if (next) setPermissionMode(next);
     }
+    // 这条提问的收起状态随回包一起丢掉：request_id 是一次性的，留着只是让这张表越来越长。
+    setCollapsedAsks((prev) => {
+      if (!(perm.request_id in prev)) return prev;
+      const next = { ...prev };
+      delete next[perm.request_id];
+      return next;
+    });
     replyPermission(perm, opts.allow, opts.updatedInput, opts.updatedPermissions, opts.message);
   };
 
@@ -590,22 +610,48 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
             「居中输入框」的布局单独算位置（真出现时这张卡会贴在容器上沿之外，不会被看到）。
             卡片一出现就把消息区顶上去会让正在读的位置跳一下，长卡片（模型提问最多 4 题）
             还会把输入框挤出屏幕。外层 pointer-events-none，只有卡片本身接收点击/滚轮，
-            空白处的点击照常落到下面的消息上。 */}
-        {pending.length > 0 && (
+            空白处的点击照常落到下面的消息上。
+
+            **收起成一行标题的提问除外**（`collapsedPending`，下面单独渲染）：浮层不占
+            高度，卡片收得再矮，被压在下面的那几行正文照样看不见——而「收起先读上面那段」
+            正是这个动作的目的。收起态的卡片改成一枚正文流里的贴底横条。 */}
+        {overlayPending.length > 0 && (
           <div className="pointer-events-none absolute inset-x-0 bottom-full z-20 px-3 pb-2 md:px-6">
             <div className="dsh-scroll mx-auto max-h-[64dvh] w-full max-w-[820px] overflow-y-auto">
               <div className="pointer-events-auto space-y-2">
-                {pending.map((p) =>
+                {overlayPending.map((p) =>
                   // 提问不是审批：它有自己的翻页 / 单选多选 / 提交自检（见 AskUserQuestionPanel）。
                   // 结构解析失败时那张卡片自己回落到通用审批面板。
                   p.tool_name === "AskUserQuestion" ? (
-                    <AskUserQuestionPanel key={p.request_id} perm={p} onReply={(opts) => handleReply(p, opts)} />
+                    <AskUserQuestionPanel
+                      key={p.request_id}
+                      perm={p}
+                      collapsed={false}
+                      onToggleCollapsed={(v) => setCollapsedAsks((prev) => ({ ...prev, [p.request_id]: v }))}
+                      onReply={(opts) => handleReply(p, opts)}
+                    />
                   ) : (
                     <PermissionPanel key={p.request_id} perm={p} onReply={(opts) => handleReply(p, opts)} />
                   ),
                 )}
               </div>
             </div>
+          </div>
+        )}
+        {/* 收起态的提问：**进文档流**，占住输入框上方这一行，正文不再被压住。
+            与浮层同一套卡片组件，只是 `collapsed` 受控为 true——草稿、页码都在 progress
+            里，点一下「展开」就回到浮层（那里才有 64dvh 的高度预算）。 */}
+        {collapsedPending.length > 0 && (
+          <div className="mx-auto mb-1.5 w-full max-w-[820px] space-y-2">
+            {collapsedPending.map((p) => (
+              <AskUserQuestionPanel
+                key={p.request_id}
+                perm={p}
+                collapsed
+                onToggleCollapsed={(v) => setCollapsedAsks((prev) => ({ ...prev, [p.request_id]: v }))}
+                onReply={(opts) => handleReply(p, opts)}
+              />
+            ))}
           </div>
         )}
         <div className="mx-auto my-auto w-full max-w-[820px]">

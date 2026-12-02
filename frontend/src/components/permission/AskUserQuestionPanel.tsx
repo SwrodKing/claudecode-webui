@@ -38,6 +38,18 @@ import { PermissionPanel, type PermissionReply } from "./PermissionPanel";
 interface Props {
   perm: PermissionPayload;
   onReply: (opts: PermissionReply) => void;
+  /**
+   * 收起态由**外层**持有（`ChatPane`）。
+   *
+   * 收起的目的就是「先读上面那段话」，所以收起之后这张卡要**离开浮层、进文档流**：
+   * 浮层是按 `absolute bottom-full` 盖在消息区上的，收起只是把它自己变矮，被盖住的
+   * 那几行正文一行都不会露出来（截图里的症状）。而「这一行该占消息区的位置」
+   * 只能由布局的拥有者决定，卡片自己做不到——所以状态提到 `ChatPane`。
+   *
+   * 不传时退回组件内部 state（单测、以及将来别处嵌入时不必接这套）。
+   */
+  collapsed?: boolean;
+  onToggleCollapsed?: (collapsed: boolean) => void;
 }
 
 /**
@@ -46,17 +58,25 @@ interface Props {
  * `input` 结构解析不出来（老版本 CLI、被改坏的载荷）就回落到通用的 JSON 审批面板：
  * 那里至少还能「拒绝」，比一张渲染不出来的卡片强。
  */
-export function AskUserQuestionPanel({ perm, onReply }: Props) {
+export function AskUserQuestionPanel({ perm, onReply, collapsed, onToggleCollapsed }: Props) {
   const questions = useMemo(() => parseAskQuestions(perm.input), [perm.input]);
   if (questions.length === 0) return <PermissionPanel perm={perm} onReply={onReply} />;
-  return <AskCard perm={perm} questions={questions} onReply={onReply} />;
+  return (
+    <AskCard
+      perm={perm}
+      questions={questions}
+      onReply={onReply}
+      collapsed={collapsed}
+      onToggleCollapsed={onToggleCollapsed}
+    />
+  );
 }
 
 interface CardProps extends Props {
   questions: AskQuestion[];
 }
 
-function AskCard({ perm, questions, onReply }: CardProps) {
+function AskCard({ perm, questions, onReply, collapsed: collapsedProp, onToggleCollapsed }: CardProps) {
   const t = useT();
   // claude 的 idle 超时（用户级 settings 的 askUserQuestionTimeout）：配了之后问题会自己
   // 收尾。我们不改用户设置，只在卡片上说清楚，免得它无声无息地消失。
@@ -68,7 +88,15 @@ function AskCard({ perm, questions, onReply }: CardProps) {
   const [error, setError] = useState<string | null>(null);
   // 折叠：只能收起成一行标题。长卡（4 题）挡着对话时，用户要先读上面那段再回来答；
   // 收起后草稿与页码原样留着（都在 progress 里），展开继续答。
-  const [collapsed, setCollapsed] = useState(false);
+  //
+  // 受控优先（`ChatPane` 要把收起态的卡片挪进文档流），没有受控时自己管。
+  const [ownCollapsed, setOwnCollapsed] = useState(false);
+  const collapsed = collapsedProp ?? ownCollapsed;
+  const setCollapsed = (next: (v: boolean) => boolean) => {
+    const value = next(collapsed);
+    if (onToggleCollapsed) onToggleCollapsed(value);
+    else setOwnCollapsed(value);
+  };
   const { index, drafts } = progress;
   const question = questions[index]!;
   const draft: AskDraft = drafts[index] ?? { selected: [], custom: "", refused: false };
@@ -154,7 +182,12 @@ function AskCard({ perm, questions, onReply }: CardProps) {
     <div
       role="dialog"
       aria-label={t("模型提问", "Claude asks")}
-      className="flex max-h-[60dvh] flex-col overflow-hidden rounded-2xl border border-brand/30 bg-panel shadow-soft"
+      // **`shadow-soft` 不能用在浮层卡片上**：它是 `0 10px 28px` 那种大范围外扩阴影，
+      // 而浮层（`ChatPane` 的 `absolute bottom-full`）是贴边放置、外层也没有留白，
+      // 于是阴影在卡片四个圆角外侧留下一块肉眼可见的矩形浅灰——看起来就是「圆角外
+      // 还有一层方角的覆盖层」（截图复现过）。`shadow-sm` 的模糊半径只有 4px，
+      // 贴着圆角走，不会在角外堆出一个方框；层级靠 border 与背景色表达就够了。
+      className="flex max-h-[60dvh] flex-col overflow-hidden rounded-2xl border border-brand/30 bg-panel shadow-sm"
     >
       <div className={`flex shrink-0 items-center gap-2 px-3.5 pt-3 ${collapsed ? "pb-3" : ""} text-[13px] font-semibold text-ink`}>
         <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand-soft text-brand">
