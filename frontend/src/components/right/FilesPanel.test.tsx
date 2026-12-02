@@ -529,3 +529,36 @@ describe("搜索结果与查询保持一致", () => {
     expect(urls.some((u) => u.includes("/api/fs/file"))).toBe(false);
   });
 });
+
+describe("Office 预览的「非完整渲染」提示", () => {
+  beforeEach(() => {
+    seed();
+    useSidebarStore.setState({
+      readFile: async (path: string) => ({ path, size: 3, binary: true, truncated: false, content: "" }),
+      // 三种解析器都要真跑一遍才会渲染，这里给最小可解析的包：只断言顶栏那颗
+      // 提示，不需要它们画出内容。**空字节**就够了——解析失败时顶栏仍在，
+      // 提示是「这个预览的保真度」的说明，与解析成功与否无关。
+      readBytes: async () => new ArrayBuffer(0),
+    });
+  });
+
+  it.each(["ppt.pptx", "doc.docx", "sheet.xlsx"])("%s 底部带「非完整渲染」", async (name) => {
+    render(<FilesPanel cwd={CWD} active pending={{ path: `office/${name}`, seq: 1 }} />);
+    const note = await screen.findByText(/非完整渲染|Partial render/);
+    expect(note).toBeTruthy();
+    // 在底部那条：顶栏要留给动作（源码/换行/新窗口），这条是「看的时候心里有数」的
+    // 长效说明；底部正好是移动端安全区，横排一行也不会被文件名挤掉。
+    expect(note.closest("[data-office-partial]")).toBeTruthy();
+    // 它是这一列的最后一块：正文在上、它在最下。
+    expect(note.parentElement!.lastElementChild).toBe(note.closest("[data-office-partial]"));
+  });
+
+  it("非 Office 文件不带这颗提示", async () => {
+    useSidebarStore.setState({
+      readFile: async (path: string) => ({ path, size: 3, binary: false, truncated: false, content: "hi" }),
+    });
+    render(<FilesPanel cwd={CWD} active pending={{ path: "README.md", seq: 1 }} />);
+    expect(await screen.findByText("hi")).toBeTruthy();
+    expect(screen.queryByText(/非完整渲染|Partial render/)).toBeNull();
+  });
+});

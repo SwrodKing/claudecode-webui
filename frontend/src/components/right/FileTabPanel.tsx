@@ -64,15 +64,23 @@ export function FileTabPanel({
   }
 
   return (
-    <FilePreview
-      // 换文件时重置缩放等本地状态。
-      key={path}
-      cwd={cwd}
-      path={path}
-      file={file}
-      loading={loading}
-      error={error}
-      // 文件标签没有文件树可返回：不传 onBack，那颗箭头就不出现。
-    />
+    // 安全区留白挂在**这一层**，与 FilesPanel / GitPanel 的根节点同一条规则：
+    // 面板的底边就是屏幕底边，PDF / Office 的 iframe 与源码最后一行都会被 iPhone 的
+    // Home Indicator 压住。`FilePreview` 内部不垫（它还挂在 FilesPanel 里，那边已经垫过）。
+    // 用 block + padding 而不是 flex：`FilePreview` 自己就是一条 `h-full` 的列，
+    // 只有它一个子项时 flex 的 shrink 只会在高度算错时把整数内容压掉，
+    // 而 block 容器的 `h-full` 子项直接等于「父高 − padding」，没有这层风险。
+    <div className="h-full min-h-0 pb-[calc(env(safe-area-inset-bottom,0px)+8px)]">
+      <FilePreview
+        // 换文件时重置缩放等本地状态。
+        key={path}
+        cwd={cwd}
+        path={path}
+        file={file}
+        loading={loading}
+        error={error}
+        // 文件标签没有文件树可返回：不传 onBack，那颗箭头就不出现。
+      />
+    </div>
   );
 }

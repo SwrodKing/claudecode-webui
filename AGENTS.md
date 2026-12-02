@@ -582,8 +582,14 @@ hub ── manager ── session ── process ── claude (NDJSON)
   - **xlsx / pptx 自己解**（`lib/xlsx.ts`、`lib/pptx.ts` + `lib/ooxml.ts` 的 zip/XML
     公共件，zip 用 fflate）。不引 SheetJS：npm 上停在 0.18.5（0.19.3 才修的原型污染
     漏洞）、7.5MB，而我们要的只是「把值读出来」；不引 pptx-preview：它是闭源混淆包。
-    保真度明确不高（列宽/合并单元格/母版/主题/动画都不还原），边界写死：xlsx 200 行 ×
-    50 列、pptx 100 页、单元格 300 字符，超了显示提示让用户下载。
+    边界写死：xlsx 200 行 × 50 列、pptx 100 页、单元格 300 字符，超了显示提示让用户下载。
+    **pptx 按每页自己的坐标画**（形状/文字/图片/表格 + 母版装饰），不再是「抽一段文字流」。
+    实测三份真实演示文稿里 slide 自己的 XML 中 178 个形状只有 1 个缺 `a:xfrm`，所以这条
+    路不需要版式继承链也成立；反过来，开源库 pptx-viewer 的 rels 用子串匹配
+    （`"…slideMaster".includes("…slide")` 为真），版式/母版实测全部解析成 0 份——这是
+    「自己写」而不是「引一个库再打补丁」的直接理由。细节与不能改回去的口径（`cqw` 容器、
+    纵向乘纵横比、段落不是 flex、文本框不裁剪、主题亮度修饰）见 frontend/AGENTS.md 33.3。
+    仍不还原：阴影、动画、渐变以外的填充效果、图表、SmartArt、艺术字。
   - **公式没有缓存值就显示公式本身**（`=B2-C2`）：openpyxl 与未重算的文件只有 `<f>`
     没有 `<v>`，显示空格子会让人以为原来就没内容。
   - 解析失败一律显示原因（不吞成空白），用户还能用行菜单下载。
@@ -1038,9 +1044,11 @@ hub ── manager ── session ── process ── claude (NDJSON)
 - 移动端输入框下方必须保留 `env(safe-area-inset-bottom)`，否则 iPhone Home Indicator 会盖住输入区。
   **全屏抽屉（右侧栏）里的面板也一样**：它的 `aside` 是 `fixed inset-y-0 h-[100dvh]`，
   面板自己的根节点就是屏幕底边——文件树最后一行、Git 的分支胶囊/deep diff 末行都会被
-  Home Indicator 压住。安全区分两处各加一次（`FilesPanel` / `GitPanel` 的根节点，覆盖树、
-  预览、PDF/Office iframe、变更/历史/diff/提交详情所有分支），**不要按断点复位**：
-  侧栏在 1000px 以下都是浮层，平板竖屏同样贴底；桌面停靠时 `env()` 为 0，只剩内边距。
+  Home Indicator 压住。安全区**每个挂载点各加一次在根节点上**（`FilesPanel` / `GitPanel` /
+  `FileTabPanel`，覆盖树、预览、PDF/Office iframe、变更/历史/diff/提交详情所有分支），
+  **不要按断点复位**：侧栏在 1000px 以下都是浮层，平板竖屏同样贴底；桌面停靠时 `env()` 为 0，
+  只剩内边距。**`FilePreview` 内部不要再垫一次**——它同时挂在 `FilesPanel`（根节点已垫）
+  与 `FileTabPanel`（自己在根节点垫）下，垫在它身上就是两倍留白。
 - **工具卡片里的文件路径折成工作区相对写法、并给出体积与增删行**（`frontend/src/components/tools/ToolFileRow.tsx`
   + `frontend/src/lib/filePath.ts`，对齐 DSH 的 file-mutation / read row）：`Read` / `Write` /
   `Edit` / `MultiEdit` / `NotebookEdit` 五个工具共用这一份标题行。工作区内的绝对路径折成

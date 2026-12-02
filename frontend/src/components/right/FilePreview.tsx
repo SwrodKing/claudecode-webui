@@ -237,6 +237,31 @@ export function FilePreview({ cwd, path, file, loading, error, onBack }: Preview
         )}
       </div>
       {imageView && <ZoomBar zoom={zoom} onChange={setZoom} />}
+      {isOffice && (
+        // 「非完整渲染」是事实陈述，不是免责声明：三种 Office 解析器都只还原
+        // 「一眼能看见什么」，动画/图表/阴影/精确字体度量各有缺口。
+        //
+        // 放**底部**：顶栏要留给动作（源码/换行/新窗口），而这条提示是「看的时候
+        // 心里有数」的长效说明，不是要点的东西。底部那条正是移动端的安全区，
+        // 横排一行也不会被文件名挤掉。
+        //
+        // **自己不加安全区留白**：两个挂载点里 `FilesPanel` 的根节点已经垫过一次，
+        // 这里再垫就是两倍；`FileTabPanel` 的那一次补在它自己的根节点上（与
+        // FilesPanel / GitPanel 同一条规则），否则它的 PDF/Office 会贴着屏幕底边。
+        <p
+          className="shrink-0 border-t border-line px-3 py-1.5 text-[10px] leading-snug text-faint"
+          title={t(
+            "按文件内容近似还原，动画、图表、阴影与精确字体度量可能不一致；需要完整效果请下载后用桌面应用打开。",
+            "Approximate rendering: animations, charts, shadows and exact font metrics may differ. Download and open in a desktop app for full fidelity.",
+          )}
+          data-office-partial
+        >
+          {t(
+            "非完整渲染 · 动画、图表与精确字体度量可能不一致，需要完整效果请下载",
+            "Partial render — animations, charts and exact font metrics may differ; download for full fidelity",
+          )}
+        </p>
+      )}
     </div>
   );
 }
