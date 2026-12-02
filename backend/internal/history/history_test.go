@@ -212,6 +212,48 @@ func TestLoadTranscriptFiltersAndOrders(t *testing.T) {
 	}
 }
 
+// 被 `absorbed_mid_turn` 吸收的插话**不写 user 行**，只留一条
+// `type: "attachment"` 的 `queued_command`（实测 2.1.334，全库 54 条插话里 16 条
+// 走这条）。类型白名单不认它的话，这类插话在回放里整条消失——用户看到的
+// 就是「有些插话刷新后正常、有些会丢」。
+func TestLoadTranscriptKeepsAbsorbedInterjection(t *testing.T) {
+	root := t.TempDir()
+	id := "44444444-5555-4666-8777-888888888888"
+	writeJSONL(t, filepath.Join(root, "p", id+".jsonl"),
+		`{"type":"user","uuid":"u-1","message":{"role":"user","content":"来点新闻"}}`,
+		`{"type":"queue-operation","operation":"enqueue"}`,
+		`{"type":"queue-operation","operation":"remove","reason":"absorbed_mid_turn","content":"你是谁","commandUuid":"u-2"}`,
+		`{"type":"attachment","uuid":"att-1","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"你是谁"}],"source_uuid":"u-2","humanTurn":true}}`,
+		`{"type":"attachment","uuid":"att-2","attachment":{"type":"deferred_tools_record","entries":[]}}`,
+		`{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"答"}]}}`,
+	)
+	tr, err := LoadTranscript(root, id)
+	if err != nil {
+		t.Fatalf("LoadTranscript: %v", err)
+	}
+	var kept []string
+	for _, line := range tr.Lines {
+		var rec struct {
+			Type string `json:"type"`
+			UUID string `json:"uuid"`
+		}
+		if err := json.Unmarshal(line, &rec); err != nil {
+			t.Fatalf("非法 JSON: %v", err)
+		}
+		kept = append(kept, rec.Type+"/"+rec.UUID)
+	}
+	// user 行 + queued_command + assistant；queue-operation 与别的 attachment 仍丢掉。
+	want := []string{"user/u-1", "attachment/att-1", "assistant/"}
+	if len(kept) != len(want) {
+		t.Fatalf("保留行 = %v，期望 %v", kept, want)
+	}
+	for i := range want {
+		if kept[i] != want[i] {
+			t.Fatalf("保留行 = %v，期望 %v", kept, want)
+		}
+	}
+}
+
 // 被中断（TaskStop）的子代理不写 <task-notification>，状态只留在 meta.json 的
 // finished 里。不随转录下发的话，重开对话后它们永远停在「运行中」。
 func TestLoadTranscriptIncludesSubagentStates(t *testing.T) {

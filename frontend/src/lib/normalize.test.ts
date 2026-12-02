@@ -3209,6 +3209,74 @@ describe("转录回放里的插话判定", () => {
     expect([...interjectedPromptRows(lines, ["u-2"])]).toEqual([4]);
   });
 
+  // **被 `absorbed_mid_turn` 吸收的插话不写 user 行**（实测 2.1.334，全库 54 条里
+  // 16 条走这条）：CLI 把它写成一条 `type: "attachment"` 的 `queued_command`，
+  // 插话的 uuid 在 `attachment.source_uuid`，顶层 `uuid` 是 attachment 自己的 id。
+  // 只认顶层的话，这类插话回放时整条消失——用户看到的就是「有些插话刷新后正常、
+  // 有些会丢」。
+  it("被吸收的插话写成 attachment/queued_command，靠 source_uuid 认", () => {
+    const absorbed = {
+      type: "attachment",
+      uuid: "att-own-id",
+      timestamp: "2026-12-02T04:31:06.488Z",
+      attachment: {
+        type: "queued_command",
+        prompt: [{ type: "text", text: "顺便跑一下 lint" }],
+        source_uuid: "u-2",
+        origin: { kind: "human" },
+        humanTurn: true,
+      },
+    };
+    const lines = [
+      user("第一问", "2026-12-02T04:30:00.000Z", "u-1"),
+      asst("2026-12-02T04:30:01.000Z", null),
+      absorbed,
+      asst("2026-12-02T04:31:10.000Z", "end_turn"),
+    ];
+    expect([...interjectedPromptRows(lines, ["u-2"])]).toEqual([2]);
+    // 没有记账名单时同样不认（不能靠形状猜）。
+    expect(interjectedPromptRows(lines).size).toBe(0);
+  });
+
+  it("被吸收的插话还原成一条插话气泡，不切轮", () => {
+    const absorbed = {
+      type: "attachment",
+      uuid: "att-own-id",
+      attachment: {
+        type: "queued_command",
+        prompt: [{ type: "text", text: "顺便跑一下 lint" }],
+        source_uuid: "u-2",
+      },
+    };
+    const lines = [
+      user("第一问", "2026-12-02T04:30:00.000Z", "u-1"),
+      toolUse("2026-12-02T04:30:01.000Z"),
+      absorbed,
+      asst("2026-12-02T04:31:10.000Z", "end_turn"),
+    ];
+    let items: Item[] = [];
+    lines.forEach((line) => {
+      items = applyCLI(items, line, Date.parse((line as { timestamp: string }).timestamp), undefined, { replay: true });
+    });
+    const users = items.filter((it) => it.kind === "user") as Array<{ text: string; interjected?: boolean }>;
+    expect(users).toHaveLength(2);
+    expect(users[1]).toMatchObject({ text: "顺便跑一下 lint", interjected: true });
+    // 插话并进当前回合：仍然只有一轮。
+    expect(turnSpans(items, true)).toHaveLength(1);
+  });
+
+  it("别的 attachment 类型不受影响（deferred_tools_record 等不进消息流）", () => {
+    const lines = [
+      user("问", "2026-12-02T04:30:00.000Z", "u-1"),
+      { type: "attachment", uuid: "a1", attachment: { type: "deferred_tools_record", entries: [] } },
+    ];
+    let items: Item[] = [];
+    lines.forEach((line) => {
+      items = applyCLI(items, line, Date.parse((line as { timestamp?: string }).timestamp ?? "") || 1, undefined, { replay: true });
+    });
+    expect(items.filter((it) => it.kind === "user")).toHaveLength(1);
+  });
+
   // 真插话同样会带 queue-operation enqueue/dequeue（实测 priority=now 的样本：
   // L22 enqueue、L24 dequeue、L25 user）。所以「有 dequeue 就不是插话」也是错的判据。
   it("真插话同样经过 queue-operation，dequeue 不能用来排除", () => {

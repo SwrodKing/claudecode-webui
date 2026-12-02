@@ -162,8 +162,55 @@ export function interjectedPromptRows(lines: unknown[], uuids?: readonly string[
   const want = new Set(uuids);
   lines.forEach((raw, index) => {
     if (!raw || typeof raw !== "object") return;
-    const uuid = str((raw as Record<string, unknown>).uuid);
-    if (uuid && want.has(uuid)) out.add(index);
+    const rec = raw as Record<string, unknown>;
+    // 顶层 `uuid`：插话**赶在工具调用之间**到达时，CLI 把它写成一条普通 user 行
+    // （实测全库 54 条里 38 条走这条）。
+    const uuid = str(rec.uuid);
+    if (uuid && want.has(uuid)) {
+      out.add(index);
+      return;
+    }
+    // `attachment.source_uuid`：插话**落在工具调用之间**（工具刚返回、下一次请求
+    // 还没发出）时，CLI 把它**吸收进当前回合**（`queue-operation` 的
+    // `reason: "absorbed_mid_turn"`），于是**不写 user 行**，只留一条
+    // `type: "attachment"` 的 `queued_command`：
+    //
+    //   {"type":"attachment","attachment":{"type":"queued_command",
+    //    "prompt":[{"type":"text","text":"…"}],"source_uuid":"<插话的 uuid>"}}
+    //
+    // 插话的 uuid 在 `attachment.source_uuid`，顶层那条 `uuid` 是 attachment 自己的 id。
+    // 只认顶层的话，这类插话在回放里**整条消失**。
+    //
+    // 全库实测：54 条插话里 38 条是普通 user 行（前面是 `assistant`，工具调用还没
+    // 发出），16 条走 attachment（**前一条无一例外是 `tool_result`**、后一条紧跟
+    // `api-request`）。用户看到的就是「有些插话刷新后正常、有些会丢」。
+    const att = rec.attachment as Record<string, unknown> | undefined;
+    if (att && typeof att === "object") {
+      const src = str(att.source_uuid);
+      if (src && want.has(src)) out.add(index);
+    }
   });
   return out;
+}
+
+/**
+ * 被 `absorbed_mid_turn` 吸收的插话行是不是这一种（`attachment/queued_command`）。
+ *
+ * 回放时要把它**还原成一条用户气泡**：它承载的是用户亲手打的那句话，只是 CLI
+ * 换了个地方写。不还原的话，界面上就少一条用户消息，而下面模型的回答还在——
+ * 读起来像模型在自言自语。
+ */
+export function queuedCommandOf(row: Record<string, unknown> | undefined): { text: string; sourceUUID: string } | undefined {
+  if (!row || row.type !== "attachment") return undefined;
+  const att = row.attachment as Record<string, unknown> | undefined;
+  if (!att || att.type !== "queued_command") return undefined;
+  const prompt = att.prompt;
+  const blocks = Array.isArray(prompt) ? prompt : [];
+  const text = blocks
+    .map((b) => (b && typeof b === "object" ? str((b as Record<string, unknown>).text) : ""))
+    .filter(Boolean)
+    .join("\n")
+    .trim();
+  if (!text) return undefined;
+  return { text, sourceUUID: str(att.source_uuid) };
 }

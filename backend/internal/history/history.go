@@ -971,12 +971,48 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool) (Transcript, err
 			// 但先在这里丢掉能省下每次压缩 16KB 的传输与解析。
 			IsCompactSummary          bool `json:"isCompactSummary"`
 			IsVisibleInTranscriptOnly bool `json:"isVisibleInTranscriptOnly"`
+			// 被 `absorbed_mid_turn` 吸收的插话**不写 user 行**，而是写成一条
+			// `type: "attachment"` 的 `queued_command`（实测 2.1.334）：
+			//
+			//   {"type":"attachment","attachment":{"type":"queued_command",
+			//    "prompt":[{"type":"text","text":"…"}],
+			//    "source_uuid":"<插话的 uuid>","humanTurn":true}}
+			//
+			// 插话的 uuid 在 `attachment.source_uuid` 里，不是顶层 `uuid`
+			// （顶层那条是 attachment 自己的 id）。
+			//
+			// **出现在哪个窗口**：全库 54 条插话里 16 条走这条路，它们的前一条
+			// 无一例外是 `tool_result`、后一条紧跟 `api-request`——也就是
+			// 「工具调用之间」那个窗口（工具刚返回、下一次请求还没发出）。
+			// 那个时刻 CLI 判成不需要打断模型，于是并进当前回合。
+			// 另外 38 条落在 `assistant` 之后（工具调用还没发出），写成普通 user 行。
+			//
+			// 不放行的话，用户重进前端就少掉这 16 条气泡，而界面上没有任何提示——
+			// 见 `interjectionRow`。
+			Attachment struct {
+				Type       string `json:"type"`
+				SourceUUID string `json:"source_uuid"`
+			} `json:"attachment"`
 		}
 		if err := json.Unmarshal(line, &meta); err != nil {
 			return true
 		}
 		if out.Cwd == "" && meta.Cwd != "" {
 			out.Cwd = meta.Cwd
+		}
+		// 被吸收的插话：只要 source_uuid 出现在插话记账里就放行。判据用记账文件
+		// （`interjected` 在下面才读得到，这里先按类型收下，真正的判定在前端——
+		// 后端不该为了这一条把记账文件提前读进来，而 attachment 行本身量很小）。
+		if meta.Type == "attachment" && meta.Attachment.Type == "queued_command" && meta.Attachment.SourceUUID != "" {
+			copied := append(json.RawMessage(nil), line...)
+			out.Lines = append(out.Lines, copied)
+			total += len(copied)
+			for len(out.Lines) > maxTranscriptLines || (total > maxTranscriptBytes && len(out.Lines) > 1) {
+				total -= len(out.Lines[0])
+				out.Lines = out.Lines[1:]
+				out.Truncated = true
+			}
+			return true
 		}
 		if meta.IsMeta || (meta.IsSidechain && !keepSidechain) {
 			return true

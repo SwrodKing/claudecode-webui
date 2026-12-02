@@ -27,6 +27,7 @@ import {
   isLocalCommandEcho,
   isPromptRow,
   isTaskNotification,
+  queuedCommandOf,
 } from "./transcriptRows";
 
 // 这几条判定原本就定义在本文件里，挪到 `transcriptRows.ts` 是为了让 `usage.ts` 也能
@@ -37,6 +38,7 @@ export {
   isInterruptMarker,
   isLocalCommandEcho,
   isTaskNotification,
+  queuedCommandOf,
 } from "./transcriptRows";
 
 let idCounter = 0;
@@ -218,6 +220,35 @@ export function applyCLI(
   // 不挡的话它会被当成用户又发了一句，气泡里凭空多出一条 `[Image: source: /tmp/…]`，
   // 而且轮次刻度也跟着多一格。
   if ((m.isSidechain === true && opts.sidechain !== true) || m.isMeta === true) return items;
+  /**
+   * **被吸收的插话**：插话落在「工具调用之间」（工具刚返回、下一次请求还没发出）
+   * 那个窗口时，CLI 判成不需要打断模型，把它并进当前回合
+   * （`queue-operation` 的 `reason: "absorbed_mid_turn"`），**不写 user 行**，
+   * 只留一条 `type: "attachment"` 的 `queued_command`。
+   *
+   * 还原成一条用户气泡：那是用户亲手打的话，只是 CLI 换了个地方存。不还原的话
+   * 界面上少一条提问、下面模型的回答还在，读起来像自言自语。全库实测 54 条插话里
+   * 16 条走这条路（其余 38 条是普通 user 行）。
+   *
+   * 放在 `switch` 之前、`isMeta` 过滤之后：这类行不带 `isMeta`，但也不该落到
+   * `default: return items` 里被静默丢掉。
+   */
+  if (m.type === "attachment") {
+    const queued = queuedCommandOf(m);
+    if (!queued) return items;
+    return [
+      ...items,
+      {
+        id: nextId(),
+        seq: seqOf(items),
+        ts: at,
+        kind: "user",
+        text: queued.text,
+        // 它一定是插话（排队投递在回合结束后会写成普通 user 行，不会走 attachment）。
+        interjected: true,
+      },
+    ];
+  }
   // 压缩之后 CLI 会把摘要当一条 user 行塞回上下文（`isCompactSummary` /
   // `isVisibleInTranscriptOnly`）。它是给模型看的续接提示，不是用户说的话——
   // 不挡的话界面里就是一条占满半屏的英文摘要气泡（见 lib/continuation.ts）。
