@@ -14,9 +14,10 @@ const SUMMARY_MAX = 160;
  *
  * 中文给「在做什么」——一行 `Bash` 对着中文界面什么也说明不了；英文**原样回工具名**
  * （`Bash` / `Read` 就是最短的说明，翻成 "Run command" 反而和官方文档对不上）。
- * 未收录的工具（CLI 版本漂移带来的新工具、MCP 的 `mcp__server__tool`）回落原名，
- * 绝不返回空串：标题空了整行看起来就只剩一个摘要，分不出这步在干什么。
- * 名字表只收「工具语义稳定」的那些，别把 MCP 工具名往里塞。
+ * 未收录的工具（CLI 版本漂移带来的新工具、MCP 的 `mcp__server__tool`）只剩一个名字，
+ * 读者看不出这一行是「模型调了一个工具」还是别的东西，所以加「调用工具」前缀
+ * （`toolCallTitle`）；绝不返回空串：标题空了整行看起来就只剩一个摘要，分不出这步
+ * 在干什么。名字表只收「工具语义稳定」的那些，别把 MCP 工具名往里塞。
  *
  * **读写类只有两个字**（读取 / 编辑 / 写入 / 删除）：这些工具后面紧跟着文件路径，
  * 而 `读取文件 backend/…` 里的「文件」是重复的（路径自己就说清了），多出来的两个字
@@ -59,6 +60,23 @@ export function toolLabel(name: string, t: (zh: string, en?: string) => string):
   if (name.startsWith("mcp__")) return mcpShortName(name);
   const zh = TOOL_LABELS[name];
   return zh ? t(zh, name) : name;
+}
+
+/**
+ * 紧凑行 / 卡片标题上真正渲染的那一份：**只给「光秃秃一个名字」的工具补前缀**。
+ *
+ * 收录过的工具（`TOOL_LABELS`）自己就是一句人话（`运行命令` / `读取` / `编辑`），
+ * 再加「调用工具」只是同义重复，还从后面的摘要里扣掉四个字的宽度。而 MCP 工具
+ * 与 CLI 版本漂移带来的新工具只剩下一个裸名字（`web_fetch` / `SomeFutureTool`），
+ * 读者看不出这一行是「模型调用了某个工具」。所以规则是：
+ *   - 收录过 → 原样（`toolLabel`）；
+ *   - MCP / 未收录 → `调用工具 web_fetch`。
+ * 英文同理（`Call tool web_fetch`）——`Bash` / `Read` 在英文界面上本来就是最短说明。
+ */
+export function toolCallTitle(name: string, t: (zh: string, en?: string) => string): string {
+  const known = !name.startsWith("mcp__") && TOOL_LABELS[name] !== undefined;
+  const label = toolLabel(name, t);
+  return known ? label : `${t("调用工具", "Call tool")} ${label}`;
 }
 
 /** `mcp__<服务>__<工具>` 的最后一段；不是这个形状时原样返回。 */

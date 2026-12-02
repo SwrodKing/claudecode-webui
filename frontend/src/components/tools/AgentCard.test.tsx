@@ -32,7 +32,9 @@ describe("AgentCard", () => {
 
   it("显示描述、类型、状态与用量", () => {
     render(<AgentCard item={agentTool()} />);
-    expect(screen.getByText("probe child")).toBeInTheDocument();
+    // 标题行写成「创建子智能体 <描述>」：只写描述的话，读者分不出这是模型派了一个
+    // 子智能体还是它自己说了一句话。
+    expect(screen.getByText("创建子智能体 probe child")).toBeInTheDocument();
     expect(screen.getByText("general-purpose")).toBeInTheDocument();
     expect(screen.getByText("运行中…")).toBeInTheDocument();
     expect(screen.getByText("1.9K tokens 消耗")).toBeInTheDocument();

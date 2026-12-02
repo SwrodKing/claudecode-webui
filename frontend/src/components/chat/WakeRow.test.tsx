@@ -78,7 +78,7 @@ describe("WakeRow", () => {
     expect(container.querySelector("button")?.getAttribute("title")).toBe(summary);
   });
 
-  it("图标按类型给：子代理是火花，后台命令是终端", () => {
+  it("图标按类型给：子代理是「两个人」，后台命令是终端", () => {
     const icon = (summary: string) =>
       render(<WakeRow item={item({ summary })} />).container.querySelector("button svg")?.outerHTML ?? "";
     // `Background agent` 里是小写的 "agent"，旧判定 `includes("Agent")` 认不出。

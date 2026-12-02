@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ToolItem } from "./model";
-import { toolLabel, toolSummary } from "./tools";
+import { toolCallTitle, toolLabel, toolSummary } from "./tools";
 
 function tool(over: Partial<ToolItem> = {}): ToolItem {
   return {
@@ -123,5 +123,30 @@ describe("toolLabel", () => {
     expect(toolLabel("mcp__ccweb-web__web_fetch", zh)).toBe("web_fetch");
     // 不是这个形状时原样返回，不要硬切。
     expect(toolLabel("mcp__malformed", zh)).toBe("mcp__malformed");
+  });
+});
+
+describe("toolCallTitle", () => {
+  const zh = (z: string) => z;
+  const en = (_z: string, e?: string) => e ?? _z;
+
+  // 收录过的工具自己就是一句人话（「运行命令」「读取」）：再补「调用工具」是同一件事
+  // 说两遍，还从后面的摘要里扣掉四个字的宽度。
+  it("有中文名的工具不加前缀", () => {
+    expect(toolCallTitle("Bash", zh)).toBe("运行命令");
+    expect(toolCallTitle("Read", zh)).toBe("读取");
+    expect(toolCallTitle("WebSearch", zh)).toBe("搜索网页");
+  });
+
+  // MCP 与版本漂移带来的新工具只剩一个裸名字：不加前缀，读者看不出这一行是
+  // 「模型调用了一个工具」。
+  it("MCP 与未收录的工具补「调用工具」", () => {
+    expect(toolCallTitle("mcp__ccweb-web__web_fetch", zh)).toBe("调用工具 web_fetch");
+    expect(toolCallTitle("SomeFutureTool", zh)).toBe("调用工具 SomeFutureTool");
+  });
+
+  it("英文界面同样区分两档", () => {
+    expect(toolCallTitle("Bash", en)).toBe("Bash");
+    expect(toolCallTitle("mcp__ccweb-web__web_fetch", en)).toBe("Call tool web_fetch");
   });
 });

@@ -108,6 +108,22 @@ export function ToolShell({ item, icon, title, subtitle, titleHint, status, dens
   const badge = status ?? toolStatus(item, t);
   /** 路径行这类节点补充信息：它自己就是可点区域，必须摆在折叠按钮之外。 */
   const subtitleNode = subtitle !== undefined && typeof subtitle !== "string";
+  /**
+   * 标题右边是否真的还有东西要显示。
+   *
+   * 标题的宽度上限（45% / 50%）是给**摘要**留位置用的，不是标题本身的规定：
+   * 摘要为空时还按 45% 卡，标题明明能占满整行却先被截成
+   * 「调用工具 browser_screensh…」——截掉的正是这一步调的是哪个工具 / 派了什么活
+   * （截图复现过，而那时右边是一片空白）。
+   *
+   * MCP 调用（`ToolCardHost` 把摘要清空）和「摘要就是标题后半截」的子代理行都会
+   * 落到这里。所以：**有摘要（或路径行）时**标题让位、按上限截断；**没有时**标题
+   * 吃掉剩余宽度，自己 `truncate`。两者都带 `truncate`，超长仍会省略，只是不再提前放弃。
+   */
+  const textSubtitle =
+    !subtitleNode && typeof subtitle === "string" && subtitle !== "" ? subtitle : undefined;
+  /** 标题要不要让出宽度给右边那一格。 */
+  const titleSharesRow = textSubtitle !== undefined || subtitleNode;
 
   if (dense) {
     return (
@@ -132,14 +148,15 @@ export function ToolShell({ item, icon, title, subtitle, titleHint, status, dens
             <span className={`shrink-0 ${item.isError ? "text-danger" : "text-muted"}`}>{icon}</span>
             <span
               title={titleHint}
-              className={`max-w-[45%] shrink-0 truncate text-[11.5px] font-medium ${
+              // 有摘要 / 路径行 → 让位（45% 上限）；都没有 → 占满剩余宽度，别提前截断。
+              className={`${titleSharesRow ? "max-w-[45%] shrink-0" : "min-w-0 flex-1"} truncate text-[11.5px] font-medium ${
                 item.isError ? "text-danger" : "text-ink-2"
               }`}
             >
               {title}
             </span>
-            {!subtitleNode && typeof subtitle === "string" && subtitle && (
-              <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">{subtitle}</span>
+            {textSubtitle !== undefined && (
+              <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">{textSubtitle}</span>
             )}
           </button>
           {/* 节点形式的补充信息（文件路径 + 体积 + 增删行）：占住剩余宽度、**左对齐**紧跟
@@ -169,14 +186,21 @@ export function ToolShell({ item, icon, title, subtitle, titleHint, status, dens
     >
       <div className="flex items-center gap-2 border-b border-line bg-panel/60 px-3 py-2 text-[12px]">
         <span className="shrink-0 text-muted">{icon}</span>
-        <span className="min-w-0 shrink-0 max-w-[50%] truncate font-medium text-ink" title={titleHint}>
+        {/* 同紧凑行：只有真的还有摘要要显示时，标题才让出那 50%。 */}
+        <span
+          className={`min-w-0 truncate font-medium text-ink ${
+            titleSharesRow ? "shrink-0 max-w-[50%]" : "flex-1"
+          }`}
+          title={titleHint}
+        >
           {title}
         </span>
         {subtitleNode ? (
           <span className="flex min-w-0 flex-1 justify-start">{subtitle}</span>
         ) : (
-          typeof subtitle === "string" &&
-          subtitle && <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">{subtitle}</span>
+          textSubtitle !== undefined && (
+            <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">{textSubtitle}</span>
+          )
         )}
         {item.progressNote && item.result === undefined && (
           <span className="min-w-0 shrink-0 truncate text-[10.5px] text-warn">{item.progressNote}</span>

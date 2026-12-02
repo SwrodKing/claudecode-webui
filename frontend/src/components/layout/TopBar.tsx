@@ -18,7 +18,7 @@ import {
   IconMore,
   IconPanel,
   IconSidebarRight,
-  IconSpark,
+  IconSubagent,
   IconStopOutline,
   IconTerminal,
 } from "../common/Icons";
@@ -38,14 +38,23 @@ const SUBAGENT_DOT: Record<SubagentEntry["status"], StateDotState> = {
 };
 
 /**
- * 列表左侧那颗状态标记。
+ * 列表左侧那枚标记：子代理图标 + 状态点。
+ *
+ * 以前这里只有一颗状态点，于是菜单里每一行都是「圆点 + 标题」——看不出这些是**子代理**
+ * （和「后台操作」那个列表混在一起时只能靠标题猜）。图标说明「这是什么」，
+ * 状态点说明「它到哪一步了」，两件事各占一个位置。
  *
  * 尺寸分开给：`StateDot` 的进度环画的是 SVG 外框，圆点只占外框的内 60%，
  * 同一个数值下环看着比点小一号，两者并排时高度差会顺着文字垂直对齐一起抖。
  */
 function SubagentMark({ status }: { status: SubagentEntry["status"] }) {
   const state = SUBAGENT_DOT[status];
-  return <StateDot state={state} size={state === "ongoing" ? 13 : 10} />;
+  return (
+    <span className="flex items-center gap-1.5 text-muted">
+      <IconSubagent size={13} className="shrink-0" />
+      <StateDot state={state} size={state === "ongoing" ? 11 : 8} />
+    </span>
+  );
 }
 
 /**
@@ -259,7 +268,7 @@ export function TopBar({ session, title, busy, subagents, onOpenSubagent, backgr
             aria-expanded={subAnchor !== null}
             title={t("子智能体", "Subagents")}
           >
-            <IconSpark size={15} />
+            <IconSubagent size={15} />
             <span className="text-[11.5px] font-medium">{subagents.length}</span>
           </button>
         )}

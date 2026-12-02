@@ -67,7 +67,7 @@ describe("提问的历史卡片", () => {
 
   it("载荷结构不合法时回落兜底卡片", () => {
     render(<ToolCardHost item={tool({ input: { nope: true } })} />);
-    expect(screen.getByText("AskUserQuestion")).toBeInTheDocument();
+    expect(screen.getByText("调用工具 AskUserQuestion")).toBeInTheDocument();
     expect(screen.getByText("参数")).toBeInTheDocument();
   });
 });

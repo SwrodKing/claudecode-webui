@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { IconChevronDown, IconSpark, IconTerminal } from "../common/Icons";
+import { IconChevronDown, IconSubagent, IconTerminal } from "../common/Icons";
 import { clockTime } from "../../lib/labels";
 import { useLocale, useT } from "../../lib/i18n";
 import { wakeKind, wakeLabel, type WakeItem } from "../../lib/model";
@@ -26,11 +26,12 @@ export function WakeRow({ item }: { item: WakeItem }) {
   const locale = useLocale();
   const [open, setOpen] = useState(false);
   const label = wakeLabel(item, locale);
-  // 后台命令用终端图标；子代理（含后台子代理）用火花（与页头子智能体入口一致）。
+  // 后台命令用终端图标；子代理（含后台子代理）用「两个人」那一枚（与页头子智能体入口、
+  // 过程里的「创建子智能体」行同一个图标）。
   // 按 `wakeKind` 分，不看 summary 里有没有 "Agent"——`Background agent "…"` 含
   // "agent" 却大小写不同，"Background command" 里也可能带 Agent 字样（命令原文）。
   const isAgent = wakeKind(item) === "agent" || wakeKind(item) === "background-agent";
-  const Icon = isAgent ? IconSpark : IconTerminal;
+  const Icon = isAgent ? IconSubagent : IconTerminal;
   // **实时流里这一条没有原文**：CLI 只在唤醒轮的末尾发 `system/task_notification`，
   // 而带 `<task-notification>` 全文的那条 user 行只写进磁盘转录（实测 2.1.330）。
   // 那时不给展开箭头——点开是个空框，比不可点更让人以为是坏了。

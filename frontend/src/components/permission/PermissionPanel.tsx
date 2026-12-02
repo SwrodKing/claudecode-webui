@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import type { PermissionPayload, PermissionSuggestion } from "../../transport/types";
 import { useT } from "../../lib/i18n";
-import { IconAlert, IconShield, IconSpark } from "../common/Icons";
+import { IconAlert, IconShield, IconSubagent } from "../common/Icons";
 import { useAppStore } from "../../store/useAppStore";
 import { subagentLabel } from "../../lib/subagents";
 import { Markdown } from "../common/Markdown";
@@ -97,7 +97,7 @@ export function PermissionPanel({ perm, onReply }: Props) {
             className="inline-flex min-w-0 items-center gap-1 rounded-full bg-amber-100/70 px-2 py-0.5 text-[10px] font-normal text-amber-800 hover:bg-amber-200/70 dark:bg-amber-900/40 dark:text-amber-300"
             title={t("这次调用来自子代理，点开看它的对话", "This call comes from a subagent; open its chat")}
           >
-            <IconSpark size={11} />
+            <IconSubagent size={11} />
             <span className="truncate">{fromSubagent || t("子代理", "Subagent")}</span>
           </button>
         )}

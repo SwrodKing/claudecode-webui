@@ -8,6 +8,7 @@ import {
   IconSearch,
   IconSliders,
   IconSpark,
+  IconSubagent,
   IconTerminal,
   IconWrench,
 } from "../common/Icons";
@@ -23,7 +24,7 @@ const ICONS: Record<ToolCategory, (props: { size?: number; className?: string })
   commands: IconTerminal,
   webSearch: IconGlobe,
   webFetch: IconGlobe,
-  subagents: IconSpark,
+  subagents: IconSubagent,
   plan: IconSliders,
   ask: IconChat,
   tools: IconWrench,

@@ -56,7 +56,8 @@ describe("ToolCardHost", () => {
   // 工具集会随 CLI 版本漂移，未知工具必须有兜底卡片，否则界面出现空白。
   it("未知工具走兜底卡片并显示工具名", () => {
     render(<ToolCardHost item={tool({ name: "SomeFutureTool", input: { a: 1 } })} />);
-    expect(screen.getByText("SomeFutureTool")).toBeInTheDocument();
+    // 未收录的工具只有一个裸名字，看不出这是模型在调工具：加「调用工具」前缀。
+    expect(screen.getByText("调用工具 SomeFutureTool")).toBeInTheDocument();
     expect(screen.getByText("参数")).toBeInTheDocument();
   });
 
@@ -169,7 +170,7 @@ describe("ToolCardHost 紧凑模式", () => {
 
   it("未知工具也有摘要：折叠后不能变成一行空白", () => {
     render(<ToolCardHost dense item={tool({ name: "SomeFutureTool", input: { note: "看看这个" } })} />);
-    expect(screen.getByText("SomeFutureTool")).toBeInTheDocument();
+    expect(screen.getByText("调用工具 SomeFutureTool")).toBeInTheDocument();
     expect(screen.getByText("看看这个")).toBeInTheDocument();
   });
 
@@ -299,17 +300,50 @@ describe("工具名的中文标题", () => {
 
   it("未收录的工具回落原名，不能变成空标题", () => {
     render(<ToolCardHost dense item={tool({ name: "SomeFutureTool", input: { a: 1 } })} />);
-    expect(screen.getByText("SomeFutureTool")).toBeInTheDocument();
+    expect(screen.getByText("调用工具 SomeFutureTool")).toBeInTheDocument();
   });
 
   // MCP 工具的整串前缀会吃掉标题几乎全部宽度；参数也不显示——这一行只回答
   // 「调用了谁」。完整名字留在卡片的 title 悬停里。
   it("MCP 调用只显示工具名，不显示参数", () => {
     render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-web__web_fetch", input: { url: "https://x.test" } })} />);
-    const name = screen.getByText("web_fetch");
+    // MCP 工具名同样是「只认得出名字」的那一档：前面补「调用工具」。
+    const name = screen.getByText("调用工具 web_fetch");
     expect(name).toBeInTheDocument();
     // 完整名字在悬停提示里，仍查得到归属。
     expect(name.getAttribute("title")).toBe("mcp__ccweb-web__web_fetch");
     expect(screen.queryByText(/https:\/\/x\.test/)).toBeNull();
+  });
+
+  // 子代理那一行前面是角色词，后面跟任务描述：只写描述的话，读起来像模型自己
+  // 说了一句话。描述仍只在同一个位置出现一次（摘要与标题重复时不重复渲染）。
+  it("子代理步骤写成「创建子智能体 <描述>」", () => {
+    const { container } = render(
+      <ToolCardHost
+        dense
+        item={tool({
+          name: "Agent",
+          input: { description: "审查后端", prompt: "p", subagent_type: "general-purpose" },
+        })}
+      />,
+    );
+    expect(screen.getByText("创建子智能体 审查后端")).toBeInTheDocument();
+    expect(container.textContent?.match(/审查后端/g)).toHaveLength(1);
+  });
+
+  // 45% 的上限是给**摘要**留位置用的。右边那一格是空的时候还按它卡，标题就先被截成
+  // 「调用工具 browser_screensh…」，而右侧一片空白（截图复现过）。
+  it("没有摘要时标题占满整行，不被 45% 提前截断", () => {
+    render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-browser__browser_screenshot", input: {} })} />);
+    const title = screen.getByText("调用工具 browser_screenshot");
+    expect(title.className).toContain("flex-1");
+    expect(title.className).not.toContain("max-w-[45%]");
+  });
+
+  it("有摘要时标题仍让位，摘要不丢", () => {
+    render(<ToolCardHost dense item={tool({ input: { command: "ls", description: "看看临时目录" } })} />);
+    const title = screen.getByText("运行命令");
+    expect(title.className).toContain("max-w-[45%]");
+    expect(screen.getByText("看看临时目录")).toBeInTheDocument();
   });
 });

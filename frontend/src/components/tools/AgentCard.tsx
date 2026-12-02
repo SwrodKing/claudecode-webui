@@ -1,6 +1,6 @@
 import { Button } from "../common/Button";
 import { Collapsible } from "../common/Collapsible";
-import { IconChat, IconSpark, IconStop } from "../common/Icons";
+import { IconChat, IconStop, IconSubagent } from "../common/Icons";
 import type { SubagentInfo, ToolItem } from "../../lib/model";
 import { formatTokens } from "../../lib/usage";
 import { formatDuration } from "../../lib/elapsed";
@@ -142,8 +142,8 @@ export function AgentCard({ item }: { item: ToolItem }) {
   return (
     <ToolShell
       item={item}
-      icon={<IconSpark size={14} className="text-brand" />}
-      title={agentLabel(item, t)}
+      icon={<IconSubagent size={14} className="text-brand" />}
+      title={agentTitle(item, t)}
       subtitle={[type, sub?.background ? t("后台", "Background") : ""].filter(Boolean).join(" · ")}
       status={{ label: statusLabel, className: tone[status].className, tone: tone[status].tone }}
     >
@@ -152,11 +152,30 @@ export function AgentCard({ item }: { item: ToolItem }) {
   );
 }
 
-/** 子代理的显示名：任务描述 > 类型 > 「子代理」。详细卡片与紧凑工具行共用。 */
+/**
+ * 子代理的显示名：任务描述 > 类型 > 「子代理」。详细卡片与紧凑工具行共用。
+ *
+ * 这个名字**不带角色词**：它也是「查看对话」按钮与子代理面板标题要显示的东西，
+ * 在那些位置前面挂一句「创建子智能体」读起来不通。标题行要的那份在 `agentTitle`。
+ */
 export function agentLabel(item: ToolItem, t: (zh: string, en?: string) => string): string {
   const sub = item.subagent;
   const input = (item.input ?? {}) as Record<string, unknown>;
   return sub?.description || text(input.description) || sub?.type || text(input.subagent_type) || t("子代理", "Subagent");
+}
+
+/**
+ * 子代理步骤在过程里的标题：`创建子智能体 <任务描述>`。
+ *
+ * 只写任务描述的话，读者看到的是一行自然语言（`审查后端`），分不出这是「模型派了一个
+ * 子智能体」还是它自己说了一句话；而「子代理」在页头（「子智能体 N」）与右栏标签里
+ * 已经是一个固定的词，这里跟着用同一套说法。
+ *
+ * **只给标题行加**：`AgentBody` 的按钮、`showSubagent` 的标签、右栏的标签页标题都仍走
+ * `agentLabel`——那里写「创建子智能体 审查后端」既长又不像一个名字。
+ */
+export function agentTitle(item: ToolItem, t: (zh: string, en?: string) => string): string {
+  return `${t("创建子智能体", "Spawn subagent")} ${agentLabel(item, t)}`;
 }
 
 function text(v: unknown): string {

@@ -1,9 +1,9 @@
 import type { ToolItem } from "../../lib/model";
-import { IconChat, IconFile, IconFileText, IconSpark, IconTerminal, IconWrench } from "../common/Icons";
+import { IconChat, IconFile, IconFileText, IconSubagent, IconTerminal, IconWrench } from "../common/Icons";
 import { useT } from "../../lib/i18n";
-import { toolLabel, toolSummary } from "../../lib/tools";
+import { toolCallTitle, toolSummary } from "../../lib/tools";
 import { fileToolDiff } from "../../lib/diff";
-import { AgentBody, AgentCard, agentLabel } from "./AgentCard";
+import { AgentBody, AgentCard, agentTitle } from "./AgentCard";
 import { AskQuestionBody, AskQuestionCard, askStatus } from "./AskQuestionCard";
 import { BashBody, BashCard } from "./BashCard";
 import { EditBody, EditCard } from "./EditCard";
@@ -36,20 +36,20 @@ const FILE_ROW_TOOLS = new Set(["Read", "Write", "Edit", "MultiEdit", "NotebookE
  */
 const registry: Record<string, ToolRegistration> = {
   // 模型侧的工具名是 Agent（init 里显示为 Task），两个都注册。
-  Agent: { icon: IconSpark, title: agentLabel, Card: AgentCard, Body: AgentBody },
-  Task: { icon: IconSpark, title: agentLabel, Card: AgentCard, Body: AgentBody },
-  Bash: { icon: IconTerminal, title: (item, t) => toolLabel(item.name, t), Card: BashCard, Body: BashBody },
+  Agent: { icon: IconSubagent, title: agentTitle, Card: AgentCard, Body: AgentBody },
+  Task: { icon: IconSubagent, title: agentTitle, Card: AgentCard, Body: AgentBody },
+  Bash: { icon: IconTerminal, title: (item, t) => toolCallTitle(item.name, t), Card: BashCard, Body: BashBody },
   // Read 单独一张卡片：兜底卡片那一行只有「读取文件」，读的是哪个文件要展开参数里的
   // JSON 才看得到。专属卡片把路径 + 体积摆在行上（点开进右侧栏）。
-  Read: { icon: IconFile, title: (item, t) => toolLabel(item.name, t), Card: ReadCard, Body: ReadBody },
-  Edit: { icon: IconWrench, title: (item, t) => toolLabel(item.name, t), Card: EditCard, Body: EditBody },
+  Read: { icon: IconFile, title: (item, t) => toolCallTitle(item.name, t), Card: ReadCard, Body: ReadBody },
+  Edit: { icon: IconWrench, title: (item, t) => toolCallTitle(item.name, t), Card: EditCard, Body: EditBody },
   // Write 的输入是 file_path/content，没有 old_string/new_string：走 EditCard 会
   // diff 构造失败、只显示一行 "File created successfully"，写入内容看不到。
-  Write: { icon: IconWrench, title: (item, t) => toolLabel(item.name, t), Card: WriteCard, Body: WriteBody },
+  Write: { icon: IconWrench, title: (item, t) => toolCallTitle(item.name, t), Card: WriteCard, Body: WriteBody },
   // 批量编辑：入参是 edits 数组，走 Edit 的 diff 构造会拿不到行级补丁。
-  MultiEdit: { icon: IconWrench, title: (item, t) => toolLabel(item.name, t), Card: MultiEditCard, Body: MultiEditBody },
+  MultiEdit: { icon: IconWrench, title: (item, t) => toolCallTitle(item.name, t), Card: MultiEditCard, Body: MultiEditBody },
   // 笔记本：“编辑文件”这一行与 Edit 同一套（路径 + 增删行），正文复用多段 diff。
-  NotebookEdit: { icon: IconWrench, title: (item, t) => toolLabel(item.name, t), Card: MultiEditCard, Body: MultiEditBody },
+  NotebookEdit: { icon: IconWrench, title: (item, t) => toolCallTitle(item.name, t), Card: MultiEditCard, Body: MultiEditBody },
   // 计划模式的最后一步：入参是一整份 Markdown 计划，按兜底卡片渲染等于让人读 JSON。
   ExitPlanMode: { icon: IconFileText, title: (_item, t) => t("计划", "Plan"), status: planStatus, Card: PlanCard, Body: PlanBody },
   // 模型中途的提问：实时作答在审批位置的 AskUserQuestionPanel，这张卡片只做回放
@@ -69,9 +69,10 @@ export function ToolCardHost({ item, dense = false }: { item: ToolItem; dense?: 
 
   if (!dense) return reg ? <reg.Card item={item} /> : <GenericCard item={item} />;
 
-  // 未注册的工具同样走 `toolLabel`：`Read` / `Grep` 这些有中文名的工具不该
-  // 因为「没自己的卡片」就在紧凑行里露出英文原名。
-  const title = reg ? reg.title(item, t) : toolLabel(item.name, t);
+  // 未注册的工具同样走 `toolCallTitle`：`Read` / `Grep` 这些有中文名的工具不该
+  // 因为「没自己的卡片」就在紧凑行里露出英文原名，而只认得出名字的那些要有
+  // 「调用工具」前缀（见 `lib/tools.toolCallTitle`）。
+  const title = reg ? reg.title(item, t) : toolCallTitle(item.name, t);
   // 文件类工具的摘要就是路径：放进可点的 `ToolFileRow`（带体积与增删行），
   // 否则紧凑模式下这一行只显示一串点了没反应的绝对路径。
   const filePath = FILE_ROW_TOOLS.has(item.name) ? filePathOf(item.input) : "";
@@ -88,7 +89,11 @@ export function ToolCardHost({ item, dense = false }: { item: ToolItem; dense?: 
       subtitle={
         filePath !== ""
           ? <ToolFileRow path={filePath} diff={fileToolDiff(item)} settled={item.doneAt !== undefined} />
-          : summary === title
+          : // 摘要与标题说的是同一件事时不再重复一遍。两条都认：完全相等（老口径），
+            // 以及「标题 = 角色前缀 + 摘要」（`调用工具 web_fetch` / `创建子智能体 审查后端`
+            // ——摘要就是后面那半截）。前缀与摘要之间**必须有一个空格**，否则
+            // `运行命令` 会把摘要 `命令` 也当成重复吞掉。
+            summary === "" || summary === title || title.endsWith(` ${summary}`)
             ? ""
             : summary
       }

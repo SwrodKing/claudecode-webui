@@ -12,7 +12,7 @@ import {
   IconGitBranch,
   IconPanel,
   IconPlus,
-  IconSpark,
+  IconSubagent,
   IconSplit,
   IconTerminal,
   IconTrace,
@@ -125,7 +125,7 @@ const KIND_ICON = {
   files: IconFolder,
   git: IconGitBranch,
   terminal: IconTerminal,
-  subagent: IconSpark,
+  subagent: IconSubagent,
   trace: IconTrace,
   /** 文件标签的图标按扩展名给（`FileIcon`），这个只是兜底。 */
   file: IconFolder,
