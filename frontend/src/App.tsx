@@ -239,7 +239,9 @@ function AppShell() {
         <BrandMark size={40} className="text-ink" />
         <div>
           <p className="text-[15px] font-medium text-ink">{loading ? t("正在连接服务…", "Connecting…") : t("无法连接服务", "Cannot connect")}</p>
-          <p className="mt-1 max-w-md break-words text-[12px] leading-relaxed text-muted">{error ?? t("正在加载配置与会话列表", "Loading settings and sessions")}</p>
+          {/* 首屏只在**真的失败**时补一行原因。加载中不写「正在加载配置与会话列表」：
+              上面那句「正在连接服务…」已经说了同一件事，而它转瞬即逝，多一行只是闪一下的字。 */}
+          {error && <p className="mt-1 max-w-md break-words text-[12px] leading-relaxed text-muted">{error}</p>}
         </div>
         {!loading && (
           <div className="flex flex-wrap items-center justify-center gap-2">

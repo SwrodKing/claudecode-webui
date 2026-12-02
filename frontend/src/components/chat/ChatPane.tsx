@@ -703,18 +703,19 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
               <div className="flex items-center gap-2.5">
                 <BrandMark size={30} />
                 {/* 顶栏在没有会话时已经写着产品名，这里再写一遍会重复，所以摆一句口号
-                    （对齐 DSH 新对话页的「探索未知之境」）。它不承担信息职责——这一页
-                    能干什么由下面那行说明说；这里只给个开场的语气，所以别再塞状态
-                    （「正在启动」「请先授权」都归副标题）。 */}
+                    （对齐 DSH 新对话页的「探索未知之境」）。它不承担信息职责——下面那行
+                    副标题只在「还没有授权目录」时出现，其余状态由输入框的占位符说。 */}
                 <span className="text-[21px] font-semibold tracking-tight text-ink">{t("前往思想前沿", "Toward the frontier of thought")}</span>
               </div>
-              <p className="max-w-md text-[11.5px] leading-relaxed text-muted">
-                {starting
-                  ? t("后端正在拉起 claude 子进程，完成后即可发送消息。", "The backend is starting the claude process; you can send once it is ready.")
-                  : currentWorkspace
-                    ? t("输入消息即可开始新的对话。", "Type to start a new conversation.")
-                    : t("授权一个目录作为工作区，Claude 会在其中读写文件、执行命令。", "Authorize a directory as a workspace; Claude will read, write and run commands there.")}
-              </p>
+              {/* 副标题只在**真的要说一件事**时出现，而这里只剩一件事：还没有授权目录
+                  （不说的话用户不知道要先加一个）。另外两种状态都由别处说，这里一个字
+                  都不写：正在起进程——输入框占位符与底栏左边已经写着「正在启动 Claude…」；
+                  已经就绪——占位符写着「输入消息即可开始」。口号下面空着更好看。 */}
+              {!currentWorkspace && (
+                <p className="max-w-md text-[11.5px] leading-relaxed text-muted">
+                  {t("授权一个目录作为工作区，Claude 会在其中读写文件、执行命令。", "Authorize a directory as a workspace; Claude will read, write and run commands there.")}
+                </p>
+              )}
             </div>
           )}
 

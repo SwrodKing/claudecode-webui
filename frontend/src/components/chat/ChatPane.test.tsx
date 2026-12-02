@@ -65,9 +65,11 @@ describe("ChatPane 新对话布局", () => {
   it("刚建的空会话也用居中布局并显示工作区选择器", () => {
     setup("c1", [conv({ messages: 0 })], [session("c1")]);
     expect(screen.getByRole("button", { name: "工作区" })).toBeInTheDocument();
-    // 居中页的品牌区：一句口号 + 一句说明（副标题按状态变，口号不变）。
+    // 居中页的品牌区只有一句口号：工作区已就绪时不再挂副标题
+    // （「输入消息即可开始」已经在输入框的占位符里）。
     expect(screen.getByText("前往思想前沿")).toBeInTheDocument();
-    expect(screen.getByText(/输入消息即可开始新的对话/)).toBeInTheDocument();
+    expect(screen.queryByText(/输入消息即可开始新的对话/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/授权一个目录作为工作区/)).not.toBeInTheDocument();
   });
 
   it("没有会话时同样是居中布局", () => {
