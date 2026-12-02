@@ -37,11 +37,17 @@ import {
 } from "../lib/usage";
 import { localWorkFrom, NO_LOCAL_WORK, type LocalWork } from "../lib/localWork";
 import { effortApply } from "../lib/providerForm";
-import { openFnosFileManager } from "../lib/fnos";
+import { authorizeFnosDir, openFnosFileManager } from "../lib/fnos";
 import { draftKeyFor, dropDraft, moveDraft } from "../lib/drafts";
 import { userBubblePayload } from "../lib/attachments";
 import type { Item } from "../lib/model";
-import { ARCHIVED_NOTICE_EN, ARCHIVED_NOTICE_ZH } from "../lib/conversations";
+import {
+  UNAUTHORIZED_CWD_MARKER,
+  UNAUTHORIZED_CWD_NOTICE_EN,
+  UNAUTHORIZED_CWD_NOTICE_ZH,
+  ARCHIVED_NOTICE_EN,
+  ARCHIVED_NOTICE_ZH,
+} from "../lib/conversations";
 import { tr } from "../lib/i18n";
 import { ClaudeClient, SYSTEM_RETRY, type ConnStatus, type StatusDetail } from "../transport/client";
 import type {
@@ -224,6 +230,16 @@ interface AppState {
   queued: Record<string, QueuedPrompt[]>;
   conns: Record<string, ConnInfo>;
   /**
+   * 起不来的对话**为什么**起不来，`blocked[sid]`。
+   *
+   * 目前只放一种情况：后端回「目录未授权」（会话 cwd 不在任何已授权工作区里）。
+   * 那时进程根本没起，也就没有连接——`conns[sid]` 是空的，界面若按「不在 open 就是
+   * 在重连」显示，就会永远停在「正在重连…」，而上方那条红条（只在 `failed` /
+   * `closed` 出）也不会出现，用户既等不到也点不到任何东西。
+   * 存成一句已翻译好的文案：它由 `openConversation` 写入，渲染时直接摆。
+   */
+  blocked: Record<string, { cwd: string; text: string }>;
+  /**
    * 一轮跑完、但用户还没打开看过的对话。侧栏用它显示绿点；
    * 打开对话（setActive）即清除，否则绿点会一直挂着。
    */
@@ -330,6 +346,19 @@ interface AppState {
    * 只有 writable=false（ACL 还没授予）时才走 authorizeUserFile。
    */
   probeDir: (path: string) => Promise<FsAccess>;
+  /**
+   * 把一个目录登记成授权工作区（不切换当前工作区，也不开会话）。
+   *
+   * 先探测应用用户能不能直接写（能写就不申请），写不进去才请飞牛授予 ACL——
+   * 与「添加授权目录」同一条路。返回 `"added"` 表示已登记；`"denied"` 表示没登记成，
+   * 其中 `shown: true` 表示原因**已经由 `addWorkspace` 写进全局错误条**，调用方不要
+   * 再提示一遍；否则 `reason` 是它该显示的那句话（飞牛授权被取消 / 宿主报错）。
+   *
+   * **两个入口共用这一份**：历史记录页点开别的目录里的对话、对话区那条
+   * 「该目录未授权」的横幅。各写一套的话，「什么时候会弹飞牛授权页」迟早两边不一致。
+   */
+  authorizeWorkspace: (path: string) => Promise<{ state: "added" | "denied"; reason?: string; shown?: boolean }>;
+
   /** 在目录选择器里新建一层文件夹，返回新目录绝对路径；失败直接抛错给弹窗展示。 */
   mkdirDir: (parent: string, name: string) => Promise<string>;
   /** 读取飞牛里挑中的图片/PDF（后端只放行这两类），用于转成对话附件。 */
@@ -728,6 +757,7 @@ function purgeSession(state: {
   modes: Record<string, string>;
   queued: Record<string, unknown>;
   liveTasks: Record<string, unknown>;
+  blocked: Record<string, unknown>;
 }, id: string) {
   delete state.items[id];
   delete state.subagentItems[id];
@@ -741,6 +771,7 @@ function purgeSession(state: {
   delete state.modes[id];
   delete state.queued[id];
   delete state.liveTasks[id];
+  delete state.blocked[id];
   forgetSilence(id);
   eventSeq.delete(id);
   eventEpoch.delete(id);
@@ -1379,6 +1410,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   states: {},
   liveTasks: {},
   conns: {},
+  blocked: {},
   queued: {},
   doneIds: {},
   modes: {},
@@ -1952,6 +1984,42 @@ export const useAppStore = create<AppState>()((set, get) => ({
     });
   },
 
+  authorizeWorkspace: async (path) => {
+    const target = path.trim();
+    if (!target) return { state: "denied", reason: "目录为空" };
+    // 不能直接登记：应用以独立用户运行，**能浏览 ≠ 能读写**。先探测这一层能不能
+    // 真落一个文件（`project.CheckWritable`），能写就直接登记——应用自己的数据目录、
+    // 已授权过的共享、刚建的空文件夹都属于这种，再弹一次飞牛确认框是纯噪音。
+    let writable = false;
+    try {
+      writable = (await get().probeDir(target)).writable;
+    } catch {
+      // 探测失败按「未授权」处理：交给飞牛授权兜底，不要因为探测挂了就加不了目录。
+      writable = false;
+    }
+    if (!writable) {
+      // 写不进去才请飞牛把 ACL 授予应用用户：ACL 没写进去，claude 起来后读写真目录
+      // 会被 trim_acl 拒掉（表现为一切都没权限）。
+      const verdict = await authorizeFnosDir(target);
+      if (verdict.state === "denied") {
+        return {
+          state: "denied",
+          reason:
+            verdict.reason === "cancel"
+              ? "已取消飞牛目录授权，未添加工作区。"
+              : `飞牛目录授权失败：${verdict.message}`,
+        };
+      }
+      // skipped = 不在飞牛宿主里（直连端口 / 本地开发）：按旧行为继续，不阻塞添加。
+    }
+    const ok = await get().addWorkspace(target, false);
+    // 登记失败的原因已经由 `addWorkspace` 写进全局错误条：这里再回一句 `reason`，
+    // 调用方照着弹 toast / 内联提示就是同一句话说两遍。所以只报「该不该由调用方
+    // 说话」——`shown: true` 表示原因已经上屏了，调用方安静收场。
+    if (!ok) return { state: "denied", shown: true };
+    return { state: "added" };
+  },
+
   readHostFile: async (path) => {
     return apiFetch<HostFile>("/api/fs/host-file", {
       method: "POST",
@@ -2255,6 +2323,17 @@ export const useAppStore = create<AppState>()((set, get) => ({
       return true;
     }
 
+    // 上一次打开曾因「目录未授权」失败：这次先撤掉那条结论，真失败了会重新写回。
+    // 不撤的话，用户在别处（设置 → 目录 / 添加授权目录）把目录加回来之后，
+    // 横幅会一直挂在这条对话上，而进程其实早就能起来了。
+    if (get().blocked[id]) {
+      set((s) => {
+        const next = { ...s.blocked };
+        delete next[id];
+        return { blocked: next };
+      });
+    }
+
     const pending = resumePromises.get(id);
     if (pending) {
       // 同一条对话正在起：历史由那次负责回放。这里只等**转录落定**就回调，不等
@@ -2298,7 +2377,25 @@ export const useAppStore = create<AppState>()((set, get) => ({
         await transcript;
         // 迟到的失败不要盖在当前对话上：用户可能已经切到别的对话，
         // 那条红条会显得是「正在看的这条起不来」。
-        if (seq === openSeq) set({ error: errText(e) });
+        if (seq === openSeq) {
+          const reason = errText(e);
+          // 「目录未授权」要摆成对话区里那条带入口的横幅，**不是**一条转瞬即逝的
+          // 全局错误条：它不会自己好，用户必须把目录加进工作区，而那条横幅上就有
+          // 按钮。其余原因（claude 未安装 / 409）照旧走错误条。
+          if (reason.includes(UNAUTHORIZED_CWD_MARKER)) {
+            set((s) => ({
+              blocked: {
+                ...s.blocked,
+                [id]: {
+                  cwd: conv.cwd,
+                  text: tr(get().settings?.locale, UNAUTHORIZED_CWD_NOTICE_ZH, UNAUTHORIZED_CWD_NOTICE_EN),
+                },
+              },
+            }));
+          } else {
+            set({ error: reason });
+          }
+        }
         return false;
       } finally {
         resumePromises.delete(id);
@@ -2436,6 +2533,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
           modes: { ...s.modes },
           queued: { ...s.queued },
           liveTasks: { ...s.liveTasks },
+          blocked: { ...s.blocked },
         };
         purgeSession(buckets, id);
         return buckets;

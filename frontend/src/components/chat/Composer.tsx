@@ -45,6 +45,15 @@ interface Props {
    * 输入框的提示必须照实说。
    */
   connLost?: boolean;
+  /**
+   * 「为什么发不出去」的那句话，由 `ChatPane` 统一算（它在手边有全部上下文：
+   * 连接状态、这条对话的 cwd 有没有授权、是不是新对话页正在起进程）。
+   *
+   * 只给 `sendBlocked` 那一档用。传了就以它为准——否则 Composer 只能按
+   * `connLost` 二选一（「点上方重连」/「正在重连…」），而「这条对话的目录根本
+   * 没授权」既不是断线也不会重连，说成「正在重连…」是假话。
+   */
+  connHint?: string;
   starting: boolean;
   commands: CommandInfo[];
   busy: boolean;
@@ -95,6 +104,7 @@ export function Composer({
   disabled,
   sendBlocked,
   connLost = false,
+  connHint,
   starting,
   commands,
   busy,
@@ -694,9 +704,10 @@ export function Composer({
   const hint = starting
     ? t("正在启动 Claude…", "Starting Claude…")
     : sendBlocked
-      ? connLost
-        ? t("连接已断开，点上方「重连」重试", "Disconnected; use Reconnect above")
-        : t("正在重连…", "Reconnecting…")
+      ? // 调用方给了说法就用它（目录未授权既不是断线、也不会自己重连）。
+        (connHint ?? (connLost
+          ? t("连接已断开，点上方「重连」重试", "Disconnected; use Reconnect above")
+          : t("正在重连…", "Reconnecting…")))
       : disabled
         ? (placeholder ?? t("连接未就绪", "Connection not ready"))
         : t("输入消息，/ 命令，@ 文件", "Message, / commands, @ files");

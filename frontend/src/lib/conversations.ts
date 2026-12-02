@@ -83,6 +83,27 @@ export function latestConversation(cwd: string, conversations: ConversationInfo[
 export const ARCHIVED_NOTICE_ZH = "已归档的对话需要先取消归档才能打开";
 export const ARCHIVED_NOTICE_EN = "This conversation is archived; unarchive it to open";
 
+/**
+ * cwd 不在任何已授权工作区里时的那句话。
+ *
+ * 这种对话真的存在：测试期建的会话、工作区被移除之后留下的历史（侧栏的「其他对话」
+ * 一组就是它们）。`POST /api/session` 对它们必然 403，进程根本起不来——但失败之后
+ * **没有任何连接**，界面若还说「正在重连…」，用户会一直等一件不会发生的事。
+ */
+export const UNAUTHORIZED_CWD_NOTICE_ZH = "该目录未授权，添加为工作区后才能继续对话";
+export const UNAUTHORIZED_CWD_NOTICE_EN = "This folder is not authorized; add it as a workspace to continue";
+
+/**
+ * 后端「目录未授权」的错误文案里的固定前缀（`gateway.ensureCwdAuthorized*`）。
+ *
+ * 前端**不自己推断**这件事：判定必须由后端给，因为「没有工作区列表」的部署
+ * （老配置 / 单测装配）里 `ensureCwdAuthorized` 是放行的，前端只看
+ * `workspaceFor() === ""` 会把这种部署下每一条对话都判成未授权。
+ * 所以这里只是认出后端那句话，好把结论摆成一条横幅，而不是丢进全局错误条
+ * 之后留一个空的 `conns` 让输入框说「正在重连…」。
+ */
+export const UNAUTHORIZED_CWD_MARKER = "目录未授权";
+
 export type ConversationStatus = "approval" | "ongoing" | "done" | "active" | "off";
 
 export function conversationStatus(input: {

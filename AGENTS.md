@@ -2409,6 +2409,9 @@ cd frontend && npx tsc --noEmit
       （`isCompactSummary` / `isVisibleInTranscriptOnly` / 正文前缀，见 4.7）？
 - [ ] 新增「进行中」类提示时是否配了**收尾**（`clearOngoing`）？会不会压缩/命令结束后
       永远挂着一条「正在…」？
+- [ ] 新增「还在等某个状态自己变好」的提示时，那个状态**有没有可能永远不会出现**？
+      `conns[sid]` 缺席（`idle`）不是「正在重连」——cwd 未授权时进程压根没起来，
+      界面要如实说原因并给入口（`store.blocked` + `ChatPane` 的黄条，见 frontend/AGENTS.md）。
 - [ ] 新增会让 CLI 长时间不出声的操作（压缩、hook、本地命令）时，是否也进了
       `lib/localWork`（前端）与 `Session.LocalBusy`（后端）？否则界面会把它误报成
       「上游 Ns 没有响应」（见 4.7）。

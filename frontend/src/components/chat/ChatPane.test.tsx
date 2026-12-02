@@ -216,6 +216,36 @@ describe("ChatPane 连接横幅", () => {
   });
 });
 
+describe("ChatPane 目录未授权", () => {
+  // 这条对话的 cwd 不在任何已授权工作区里（测试期留下的、工作区被移除之后的历史）：
+  // `POST /api/session` 必然 403，进程没起来，所以 `conns` 是空的（`idle`）。
+  // 输入框若按「不在 open 就是在重连」显示，用户会一直等一件不会发生的事，
+  // 而红条只在 failed / closed 出，从来不会出现——界面上没有任何可点的东西。
+  function setupBlocked() {
+    setup("c1", [conv({ cwd: "/tmp/gone", messages: 2 })], []);
+    act(() => {
+      useAppStore.setState({
+        blocked: { c1: { cwd: "/tmp/gone", text: "该目录未授权，添加为工作区后才能继续对话" } },
+      } as never);
+    });
+  }
+
+  it("给一条带入口的黄条，不冒充断线", () => {
+    setupBlocked();
+    expect(screen.getByText(/该目录未授权/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /添加为工作区/ })).toBeInTheDocument();
+    // 没有连接、也没有红条：那不是「连接已断开」这类状态。
+    expect(screen.queryByText(/连接已关闭/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/重试 .* 次仍未成功/)).not.toBeInTheDocument();
+  });
+
+  it("输入框说真话：不再写「正在重连…」", () => {
+    setupBlocked();
+    expect(screen.queryByPlaceholderText("正在重连…")).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText("该目录未授权，添加为工作区后才能继续对话")).toBeInTheDocument();
+  });
+});
+
 describe("ChatPane 跨提供商切模型", () => {
   // 地址与密钥在进程启动时固定：换提供商必须重启进程（同一对话 id），
   // 而重启会中断正在跑的一轮，所以选择之前要二次确认。

@@ -3,7 +3,6 @@ import { useAppStore } from "../../store/useAppStore";
 import type { ConversationInfo } from "../../transport/types";
 import { relativeTime } from "../../lib/labels";
 import { ARCHIVED_NOTICE_EN, ARCHIVED_NOTICE_ZH, sortByRecent } from "../../lib/conversations";
-import { authorizeFnosDir } from "../../lib/fnos";
 import { useLocale, useT } from "../../lib/i18n";
 import { PageShell } from "./FeaturePage";
 import { Menu, type MenuItem } from "../common/Menu";
@@ -28,8 +27,7 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
   const locale = useLocale();
   const conversations = useAppStore((s) => s.conversations);
   const workspaces = useAppStore((s) => s.workspaces);
-  const addWorkspace = useAppStore((s) => s.addWorkspace);
-  const probeDir = useAppStore((s) => s.probeDir);
+  const authorizeWorkspace = useAppStore((s) => s.authorizeWorkspace);
   const refreshConversations = useAppStore((s) => s.refreshConversations);
   const openConversation = useAppStore((s) => s.openConversation);
   const showToast = useAppStore((s) => s.showToast);
@@ -85,30 +83,16 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
       const exact = workspaces.some((w) => w.path === cwd);
       const inside = workspaces.some((w) => cwd.startsWith(`${w.path}/`));
       if (!exact && !inside) {
-        // 不能直接登记：应用以独立用户运行，能浏览不等于能读写。与「添加授权目录」
-        // 同一条路——先探测应用用户能否直接写，写不进去才走飞牛授权；用户取消或
-        // 宿主报错就不登记（否则 claude 起来后每一步都被拒）。
-        let writable = false;
-        try {
-          writable = (await probeDir(cwd)).writable;
-        } catch {
-          writable = false;
+        // 不能直接登记：应用以独立用户运行，能浏览不等于能读写。探测 → 飞牛授权 →
+        // 登记这一串在 store 的 `authorizeWorkspace` 里，对话区那条「该目录未授权」
+        // 的横幅走的是同一份（两处各写一遍，「什么时候会弹飞牛授权页」迟早不一致）。
+        const res = await authorizeWorkspace(cwd);
+        if (res.state === "denied") {
+          // `shown` = 登记失败，原因已经在全局错误条上；这里再写进本页那行提示
+          // 就是同一句话说两遍。
+          if (!res.shown) setErr(res.reason ?? t("添加工作区失败", "Failed to add the workspace"));
+          return;
         }
-        if (!writable) {
-          // skipped = 拿不到宿主（直连端口 / make dev），与「添加授权目录」一样降级放行；
-          // denied = 用户取消或宿主报错，不能登记。
-          const res = await authorizeFnosDir(cwd);
-          if (res.state === "denied") {
-            setErr(
-              res.reason === "cancel"
-                ? t("已取消目录授权，无法打开该对话", "Authorization cancelled; cannot open this conversation")
-                : t(`目录授权失败：${res.reason === "message" ? res.message : "未知原因"}`, "Folder authorization failed"),
-            );
-            return;
-          }
-        }
-        const ok = await addWorkspace(cwd, false);
-        if (!ok) return;
       }
       await refreshConversations();
       // 转录与 claude 拉起是并行的（历史是磁盘上的 jsonl，跟子进程无关）：

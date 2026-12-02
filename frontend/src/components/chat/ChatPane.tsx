@@ -67,6 +67,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   const states = useAppStore((s) => s.states);
   const modes = useAppStore((s) => s.modes);
   const conns = useAppStore((s) => s.conns);
+  const blockedRef = useAppStore((s) => s.blocked);
   const settings = useAppStore((s) => s.settings);
   const usage = useAppStore((s) => s.usage);
   const starting = useAppStore((s) => s.starting);
@@ -85,6 +86,10 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   const retryConnection = useAppStore((s) => s.retryConnection);
   const info = useAppStore((s) => s.info);
   const openWorkspaceInFiles = useAppStore((s) => s.openWorkspaceInFiles);
+  const openConversation = useAppStore((s) => s.openConversation);
+  const authorizeWorkspace = useAppStore((s) => s.authorizeWorkspace);
+  const workspaceBusy = useAppStore((s) => s.workspaceBusy);
+  const showToast = useAppStore((s) => s.showToast);
 
   const conversation = useMemo(() => conversations.find((c) => c.id === activeId) ?? null, [conversations, activeId]);
   // 活着的会话才带着「进程启动时固定的」模型与推理强度；下面据此判断改了强度要不要提示。
@@ -142,6 +147,9 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   }, [init]);
 
   const conn = activeId ? (conns[activeId] ?? { state: "idle" as const }) : { state: "idle" as const };
+  // cwd 不在任何授权工作区里：没有连接、也没有红条（那条只在 `failed` / `closed` 出），
+  // 所以单独一条横幅说清原因 + 一个「添加为工作区」。见 store 的 `blocked`。
+  const blocked = activeId ? blockedRef[activeId] : undefined;
   const state = activeId ? (states[activeId] ?? session?.state ?? "idle") : "idle";
   const busy = state === "busy";
 
@@ -288,6 +296,23 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
       confirmText: t("重启并切换", "Restart and switch"),
     });
 
+  /**
+   * 「添加为工作区」：把这条对话的 cwd 登记成授权目录，然后照常打开它。
+   *
+   * 走 store 的 `authorizeWorkspace`（探测 → 写不进去才请飞牛授权 → 登记），与
+   * 历史记录页同一套；成功后 `openConversation` 会把 `blocked` 撤掉并真的 resume。
+   * 失败原因**只说一次**：飞牛授权被取消 / 宿主报错由这里 toast，登记本身失败时
+   * `addWorkspace` 已经把原因写进全局错误条（`shown`），这里安静收场。
+   */
+  const adoptBlockedCwd = async (path: string) => {
+    const res = await authorizeWorkspace(path);
+    if (res.state === "denied") {
+      if (!res.shown) showToast(res.reason ?? t("添加工作区失败", "Failed to add the workspace"));
+      return;
+    }
+    if (activeId) await openConversation(activeId, true);
+  };
+
   // 还没开始的新对话（点了「新对话」但一条消息都没发）也用居中布局，
   // 否则新建后立刻掉回贴底布局，工作区选择器也跟着消失。
   const newChat = isNewChat(conversation, itemList.length);
@@ -299,9 +324,17 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   // 这两种状态上方都有红条 + 「重连」按钮，输入框的提示要指过去——继续写「正在重连…」
   // 是假话，用户会一直等一个不会发生的事。
   const connLost = conn.state === "failed" || conn.state === "closed";
-  const connHint = connLost
-    ? t("连接已断开，点上方「重连」重试", "Disconnected; use Reconnect above")
-    : t("正在重连…", "Reconnecting…");
+  // 「还在重连」只在真的在重连时说：`connecting` / `reconnecting` 才配这句话。
+  // `idle` 是「这条对话根本没有连接」——cwd 未授权时就是它（见上方 `blocked`），
+  // 那时进程压根没起来，写「正在重连…」等于让用户等一件不会发生的事。
+  // **必须先于 `connLost` 判定**：`idle` 与 `failed` 互斥，两档各说各的。
+  const connHint = blocked
+    ? blocked.text
+    : connLost
+      ? t("连接已断开，点上方「重连」重试", "Disconnected; use Reconnect above")
+      : conn.state === "idle"
+        ? t("连接未就绪", "Connection not ready")
+        : t("正在重连…", "Reconnecting…");
   const placeholder = !currentWorkspace
     ? t("先添加一个授权目录", "Add an authorized directory first")
     : starting
@@ -442,6 +475,30 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
         showReveal={showReveal}
         onRevealWorkspace={() => void openWorkspaceInFiles(revealPath)}
       />
+
+      {/* cwd 未授权：**不是**断线。这类对话（测试期留下的、工作区被移除之后的历史）
+          `POST /api/session` 必然 403，进程起不来，所以既没有 `conns` 也没有红条——
+          不说这一条的话，输入框会一直停在「正在重连…」，界面里没有任何可点的东西。
+          只给一个入口：把目录登记成工作区（走与历史记录页同一套探测 / 飞牛授权），
+          登记完照常 resume。**不自动登记**：点开一条旧对话就把目录加回白名单
+          等于绕过用户的意图，这个按钮才是最清楚的问法。 */}
+      {activeId && blocked && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-warn md:px-4 dark:border-amber-900/50 dark:bg-amber-950/25">
+          <IconAlert size={13} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate" title={blocked.cwd}>
+            {blocked.text}
+            <span className="ml-1 opacity-70">{blocked.cwd}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => void adoptBlockedCwd(blocked.cwd)}
+            disabled={starting || workspaceBusy}
+            className="ml-auto flex shrink-0 items-center gap-1 rounded-full border border-current/20 px-2 py-0.5 font-medium hover:bg-black/5 disabled:opacity-50"
+          >
+            {t("添加为工作区", "Add as workspace")}
+          </button>
+        </div>
+      )}
 
       {/* 红条只有两种结局会走到这里：自动重连用尽（`failed`）与连接被关闭
           （`closed`）。自动重连期间**不显示任何横幅**，理由见上面 `showConnBar`。 */}
@@ -599,6 +656,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
             disabled={disabled}
             sendBlocked={sendBlocked}
             connLost={connLost}
+            connHint={connHint}
             starting={starting}
             commands={init?.commands ?? []}
             busy={busy}
