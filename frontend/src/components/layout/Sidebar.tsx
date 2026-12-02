@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useAppStore } from "../../store/useAppStore";
+import { useShallow } from "zustand/react/shallow";
 import type { ConversationInfo, WorkspaceEntry } from "../../transport/types";
 import { baseName, conversationTitle, relativeTime } from "../../lib/labels";
+import { conversationSignatures, sigFirstUser, sigItemCount } from "../../lib/titles";
 import { isNewChat } from "../../lib/newChat";
 import { useLocale, useT } from "../../lib/i18n";
 import { ConversationPreview } from "./ConversationPreview";
@@ -179,7 +181,18 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
   const currentWorkspace = useAppStore((s) => s.currentWorkspace);
   const conversations = useAppStore((s) => s.conversations);
   const activeId = useAppStore((s) => s.activeId);
-  const items = useAppStore((s) => s.items);
+  /**
+   * 消息流只取**投影**，不订阅整份 `items`。
+   *
+   * 侧栏不渲染消息，它只用消息流回答「这一行叫什么」与「这条是不是空对话」。
+   * 直接订阅 `s.items` 的话，任何会话的任何一帧流式增量都会换掉外层 Record 的引用，
+   * 整个侧栏跟着重渲染一遍（60 条对话实测 6.6ms/帧，正好吃掉一帧预算的一半）。
+   * 投影是 `Record<sid, string>`，`useShallow` 按字符串比较，流式期间一次都不变。
+   * 见 `lib/titles.ts`。
+   */
+  const sigs = useAppStore(
+    useShallow((s) => conversationSignatures(s.conversations, s.items)),
+  );
   const states = useAppStore((s) => s.states);
   const perms = useAppStore((s) => s.perms);
   const doneIds = useAppStore((s) => s.doneIds);
@@ -389,14 +402,16 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
   // 标题只由「自定义标题 + 首条用户消息」决定。流式增量每帧都在改 items，
   // 但不会改这两者；用一个签名把它们抽出来，分组就能在流式期间保持稳定，
   // 不必每个 token 重算全部分组与排序。
+  //
+  // 首条正文来自 `sigs`（投影）而不是 `items`：后者已经不在订阅里了，而且
+  // 投影本身就是「首条正文 + 有没有消息」，直接拼进来即可。
   const titleSig = useMemo(() => {
     let sig = "";
     for (const c of conversations) {
-      const first = (items[c.id] ?? []).find((i) => i.kind === "user");
-      sig += `${c.id}\u0001${c.title ?? ""}\u0001${first && first.kind === "user" ? first.text : ""}\u0002`;
+      sig += `${c.id}\u0001${c.title ?? ""}\u0001${sigFirstUser(sigs[c.id])}\u0002`;
     }
     return `${locale}\u0003${sig}`;
-  }, [conversations, items, locale]);
+  }, [conversations, sigs, locale]);
 
   const groups = useMemo<WorkspaceGroup[]>(() => {
     const visible = conversations.filter((c) => matchArchive(c, view.archive));
@@ -408,7 +423,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
     const q = query.trim().toLowerCase();
     const matches = (c: ConversationInfo, groupName: string) =>
       !q ||
-      conversationTitle(c.title, items[c.id], locale).toLowerCase().includes(q) ||
+      conversationTitle(c.title, sigFirstUser(sigs[c.id]), locale).toLowerCase().includes(q) ||
       c.cwd.toLowerCase().includes(q) ||
       groupName.toLowerCase().includes(q);
 
@@ -812,7 +827,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
      * 判定与对话区共用 `isNewChat`（元数据 `messages === 0` 且没有标题，再叠加本机是否
      * 有消息流），首条消息一发出（items 立刻非空）就恢复成普通行。
      */
-    const blank = isNewChat(c, (items[c.id] ?? []).length);
+    const blank = isNewChat(c, sigItemCount(sigs[c.id]));
     // 吸附提示线只画在「这次真的能落下去」的那一行上：同组、不是自己、置顶状态一致。
     const marker = drag?.over?.id === c.id ? drag.over.half : null;
     return (
@@ -1051,7 +1066,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
     onClose?.();
   };
 
-  const titleOf = (c: ConversationInfo) => conversationTitle(c.title, items[c.id], locale);
+  const titleOf = (c: ConversationInfo) => conversationTitle(c.title, sigFirstUser(sigs[c.id]), locale);
 
   const askRename = async (c: ConversationInfo) => {
     const next = await askPrompt({ title: t("重命名对话", "Rename conversation"), initial: titleOf(c) });
@@ -1228,7 +1243,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
 
   const menuConv = menu ? conversations.find((c) => c.id === menu.id) ?? null : null;
   /** 菜单开在一条新建的空对话上：只剩「删除」可落地（判定与行内操作组同一个口径）。 */
-  const menuBlank = menuConv ? isNewChat(menuConv, (items[menuConv.id] ?? []).length) : false;
+  const menuBlank = menuConv ? isNewChat(menuConv, sigItemCount(sigs[menuConv.id])) : false;
 
   return (
     <aside className="safe-top flex h-full w-full shrink-0 flex-col border-r border-line bg-panel md:w-[280px] md:pt-0">

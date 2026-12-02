@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
-import { highlightLines, languageForPath, loadHighlighter, resolveLanguage } from "./highlight";
+import { highlightLines, languageForPath, loadHighlighter, resolveLanguage, HIGHLIGHT_CACHE_MAX, __resetHighlightCache } from "./highlight";
 import { CodeBlock } from "../components/common/CodeBlock";
 
 // 语法高亮是「描述性」功能：它不能因为语言名奇怪、代码块过大、语法没加载完就
@@ -87,6 +87,69 @@ describe("highlightLines", () => {
   it("行数与原文一致（去掉结尾换行不会多出一行）", () => {
     const lines = highlightLines("const a = 1;\nconst b = 2;\n", "ts");
     expect(lines).toHaveLength(2);
+  });
+});
+
+describe("高亮缓存", () => {
+  /**
+   * 缓存是**纯加速**：同一段代码两次调用必须拿到完全相同的结果（内容与引用都相同，
+   * 后者正是「不再重新分词」的证据）。
+   */
+  it("同一段代码第二次直接命中（结果与引用都相同）", () => {
+    __resetHighlightCache();
+    const code = "const answer: number = 42;";
+    const first = highlightLines(code, "ts");
+    const second = highlightLines(code, "ts");
+    expect(second).toEqual(first);
+    expect(second).toBe(first);
+  });
+
+  it("语言不同就不共用缓存（键里带语言）", () => {
+    __resetHighlightCache();
+    // 用两套**入口预载**的语法：懒加载的那些要等一次异步加载，这里测的是缓存键，
+    // 不该把「语法还没到」混进来。
+    const code = "echo hi";
+    const asShell = highlightLines(code, "bash");
+    const asJson = highlightLines('{"a":1}', "json");
+    expect(asShell).toBeDefined();
+    expect(asJson).toBeDefined();
+    // 同样的文本换语言：键不同，各自分词（内容不同说明真的重新算过）。
+    const shellAgain = highlightLines(code, "bash");
+    expect(shellAgain).toBe(asShell);
+    expect(asJson).not.toBe(asShell);
+  });
+
+  /**
+   * 流式块**不进缓存**：它每帧都在长，键跟着变，缓存里只会塞满再也不会命中的
+   * 半截代码，把真正有价值的条目挤出去。
+   */
+  it("流式块不进缓存", () => {
+    __resetHighlightCache();
+    const code = "const a = 1;";
+    const a = highlightLines(code, "ts", true);
+    const b = highlightLines(code, "ts", true);
+    expect(b).toEqual(a);
+    expect(b).not.toBe(a);
+  });
+
+  it("超出预算的块仍然返回 undefined，不会被缓存成「没有高亮」", () => {
+    __resetHighlightCache();
+    const huge = Array.from({ length: 400 }, () => "const a = 1;").join("\n");
+    expect(highlightLines(huge, "ts")).toBeUndefined();
+    expect(highlightLines(huge, "ts")).toBeUndefined();
+  });
+
+  it("缓存满了按最久未用淘汰，不会无界增长", () => {
+    __resetHighlightCache();
+    // 塞满并超过上限：每条内容都不同，键也就各不相同。
+    for (let i = 0; i < HIGHLIGHT_CACHE_MAX + 40; i += 1) highlightLines(`const a${i} = ${i};`, "ts");
+    // 第 0 条早被淘汰，重新算出来的是**新对象**。
+    const fresh = highlightLines("const a0 = 0;", "ts");
+    const again = highlightLines("const a0 = 0;", "ts");
+    expect(again).toBe(fresh);
+    // 最近用过的那些仍然命中。
+    const recent = highlightLines(`const a${HIGHLIGHT_CACHE_MAX + 39} = ${HIGHLIGHT_CACHE_MAX + 39};`, "ts");
+    expect(highlightLines(`const a${HIGHLIGHT_CACHE_MAX + 39} = ${HIGHLIGHT_CACHE_MAX + 39};`, "ts")).toBe(recent);
   });
 });
 

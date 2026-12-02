@@ -58,6 +58,7 @@ src/
   lib/highlight.ts     语法高亮（shiki + CSS 变量调色板、语言别名、懒加载语法、预算，纯函数优先）
   lib/conversations.ts 对话归属/最近对话排序（纯函数）
   lib/labels.ts        界面词汇表 / claude 指令中文说明（conversationTitle 等）
+  lib/titles.ts        侧栏的消息流投影（items → 每会话一行签名，避免订阅整份 items）
   lib/mcpForm.ts       MCP 表单转换：参数/环境变量的文本互转、校验、一行摘要
   lib/skillsImport.ts  技能导入：从文件/相对路径推断技能名、文件类型判定、名字合法性（镜像后端）
   lib/plugins.ts       插件响应兜底、目录查询串、id 拆分（纯函数）
@@ -1073,6 +1074,40 @@ src/
   `scrollTo({behavior:'instant'})` 才中断得掉。
 - 新增任何滚动写入前先回答三件事：这次位移是谁造成的？程序化写入登记基准了吗？
   它在 layout 阶段还是 effect 阶段？
+
+40. **订阅粒度决定流式成本**（三处踩过的地方，改回去就是「边输出边滚有点黏」）
+- **侧栏不订阅 `s.items`**。它不渲染消息，只用消息流回答两件事：这一行叫什么
+  （首条用户消息前 48 字）、这条是不是还没发过消息的空对话。直接订阅整份 Record 的话，
+  任何会话的任何一帧增量都会换掉外层引用，整个侧栏跟着重渲染（60 条对话实测
+  **6.6ms/帧**，与消息区那份 5.6ms 叠加正好吃掉 16.7ms 的帧预算）。
+  现在走 `lib/titles.conversationSignatures` 投影成 `Record<sid, string>`，配
+  `useShallow` 按字符串比较——流式期间一个字节都不变，实测降到 **0.28ms/帧**。
+  **投影的值必须是字符串**：`useShallow` 只做一层浅比较，selector 现造 `{...}` 每个值
+  都是新引用，等于没做（同 `TopBar.EMPTY_ACTIONS` 那条）。
+  **`items.length` 要编进签名**：`isNewChat` 用它判断「首条消息发出去没有」，漏了的话
+  新对话发出第一条消息后，侧栏那一行还写着「新对话」。
+- **组件只订阅自己那条会话的数组**：`ChatPane` / `PermissionPanel` 用
+  `s.items[activeId] ?? EMPTY_ITEMS`，`EMPTY_ITEMS` 是**模块级常量**（selector 现造
+  `[]` 会让「没有消息」每次都是新引用，`useMemo` 与 zustand 的相等判定双双失效）。
+- **流式增量按帧合并**（store 的 `streamQueue`）：`--include-partial-messages` 下每个
+  token 一帧，而浏览器一帧只画一次。只有 `content_block_delta` 能进队列，
+  **其余帧先 flush 再同步应用**——`assistant` 到达时会「摘掉流式气泡按块重建」，
+  抢在一批增量前面落地会把它们补到错误的位置；`result` 要立刻收光标；审批晚一帧
+  就是「点了没反应」。去重与水位**逐条登记**（在 flush 那一刻），只登记最后一条的话
+  重连补发会把整批当成「已处理」跳过。`flushStreamQueue` 内部要置 `flushingStream`，
+  否则逐条调回 `applyEvent` 时又命中入队分支，自己排自己永远落不了地。
+
+41. **高亮是纯加速，时机在空闲**
+- `highlightLines` 有 LRU 缓存（`HIGHLIGHT_CACHE_MAX` 条，键是 `语言 + 原文`）：
+  同一段代码会被反复分词（展开/收起、滚出再滚回、切档位、正文与工具卡片各一份），
+  热身后约 0.2ms/行，200 行就是 40ms。**流式块不进缓存**：它每帧都在长，键跟着变，
+  只会把有价值的条目挤出去。
+- `warmUpHighlighting` 走 `requestIdleCallback`（3 秒兜底，没有这个 API 时 1200ms）：
+  shiki 那块 400KB 比入口包的一半还大，`setTimeout(0)` 等于在首屏刚画完那一帧抢带宽。
+  代价是「用户恰在这几秒里打开一段代码」会先看到纯文本——这是刻意取舍，语法到位后
+  由 `subscribeGrammarLoaded` 重渲染。
+- **`measureTurns` 的轮次签名不要拼字符串**：`turns.map(id).join("|")` 每帧分配几百个
+  临时字符串，只为得出「和上次一样」。存一份 id 数组副本逐项早退，零分配。
 
 ## 3. 状态管理（zustand）
 

@@ -34,10 +34,13 @@ export function PermissionPanel({ perm, onReply }: Props) {
 
   // 子代理里的工具调用会带 agent_id：标出归属，并允许跳到那个子代理的对话。
   const agentId = perm.agent_id;
-  const activeId = useAppStore((s) => s.activeId);
   const showSubagent = useAppStore((s) => s.showSubagent);
-  const items = useAppStore((s) => s.items);
-  const fromSubagent = agentId ? subagentLabel(activeId ? (items[activeId] ?? []) : [], agentId) : undefined;
+  /**
+   * 只订阅当前会话的消息数组：整份 `s.items` 会让别的会话的每一帧都把这张审批卡
+   * 重画一遍（审批卡在界面上是常驻的，重画的代价比消息行更高）。
+   */
+  const sessionItems = useAppStore((s) => (s.activeId ? s.items[s.activeId] : undefined));
+  const fromSubagent = agentId ? subagentLabel(sessionItems ?? [], agentId) : undefined;
 
   // 计划模式的审批：入参是 {plan: "<整份 Markdown>"}，把 JSON 摊开等于让人读一堆 \n。
   // 只在审批卡上替换展示，「编辑后运行」里仍然是可编辑的 JSON。

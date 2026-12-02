@@ -300,6 +300,52 @@ export function languageForPath(path: string): string | undefined {
 }
 
 /**
+ * 高亮结果的缓存。
+ *
+ * 同一段代码会被反复分词：展开/收起过程、滚出视口再滚回来、切档位（简洁/标准/详细
+ * 会重建卡片）、以及同一段命令在正文与工具卡片里各出现一次。热身后约 0.2ms/行，
+ * 一段 200 行的代码就是 40ms —— 每次 `useMemo` miss 都要付一遍。
+ *
+ * 键是 `语言 + 换行 + 原文`：语言不同分词结果不同，必须一起进键。
+ *
+ * 上限按**条数**而不是字节数：单块受 `STATIC_MAX_CHARS`（40k 字符）约束，所以
+ * 120 条的理论上限是 4.8M 字符的原文，加上分词结果是几十 MB 量级——那只是上限，
+ * 实际对话里的代码块远小于 40k，而且滚动淘汰会把它压在几百 KB 到几 MB。
+ * 若将来发现 NAS 上内存吃紧，先调小 `CACHE_MAX`，不要改成按字节计（每次 put 都要
+ * 算一遍长度，而 `STATIC_MAX_CHARS` 已经把单条封顶了）。
+ * **不缓存 `streaming` 的块**：它们每帧都在变，缓存只会把真正有价值的条目挤出去。
+ */
+const CACHE_MAX = 120;
+/** 导出给测试用（淘汰策略要按它构造数据）。 */
+export const HIGHLIGHT_CACHE_MAX = CACHE_MAX;
+const cache = new Map<string, HighlightLine[]>();
+
+/** 命中就把它挪到 Map 末尾（Map 保持插入序，末尾即「最近用过」）。 */
+function cacheGet(key: string): HighlightLine[] | undefined {
+  const hit = cache.get(key);
+  if (hit === undefined) return undefined;
+  cache.delete(key);
+  cache.set(key, hit);
+  return hit;
+}
+
+function cachePut(key: string, value: HighlightLine[]): void {
+  cache.set(key, value);
+  if (cache.size <= CACHE_MAX) return;
+  // 从最旧的一端淘汰。Map 的迭代顺序就是插入顺序，而命中时已经把条目挪到末尾，
+  // 所以第一个就是最久没用的那条。
+  for (const oldest of cache.keys()) {
+    cache.delete(oldest);
+    if (cache.size <= CACHE_MAX) break;
+  }
+}
+
+/** 仅用于测试：清空缓存（不同用例之间的代码片段可能同名同内容）。 */
+export function __resetHighlightCache(): void {
+  cache.clear();
+}
+
+/**
  * 把代码分词成「每行若干个同色 run」。
  *
  * 返回 `undefined` 的情况一律由调用方渲染纯文本：没有语言标记、语言不认识、
@@ -321,8 +367,24 @@ export function highlightLines(code: string, lang: string | undefined, streaming
     return undefined;
   }
   if (!ensureGrammar(resolved)) return undefined;
+  // 流式块不进缓存：它每帧都在长，键跟着变，缓存里全是不会再命中的半截代码。
+  if (!streaming) {
+    const key = `${resolved}\n${trimmed}`;
+    const hit = cacheGet(key);
+    if (hit !== undefined) return hit;
+    const computed = tokenize(trimmed, resolved);
+    if (computed !== undefined) cachePut(key, computed);
+    return computed;
+  }
+  return tokenize(trimmed, resolved);
+}
+
+/** 真正的分词。抽出来是为了让缓存分支只在一处决定「要不要写回」。 */
+function tokenize(trimmed: string, resolved: string): HighlightLine[] | undefined {
+  const current = engine;
+  if (current === undefined) return undefined;
   try {
-    const { tokens } = engine.highlighter.codeToTokens(trimmed, { lang: resolved, theme: "css-variables" });
+    const { tokens } = current.highlighter.codeToTokens(trimmed, { lang: resolved, theme: "css-variables" });
     // shiki 会在末尾补一行空的（原文以换行结尾时），丢掉它，行数才与调用方一致。
     const last = tokens[tokens.length - 1];
     const kept = tokens.length > 1 && last !== undefined && last.length === 0 ? tokens.slice(0, -1) : tokens;
@@ -338,10 +400,22 @@ export function highlightLines(code: string, lang: string | undefined, streaming
  *
  * **不要等到第一块代码出现时才加载**：那样展开一条满是代码的历史对话，会先看到
  * 满头灰字、几百毫秒后整屏刷成彩色。
+ *
+ * 时机是 `requestIdleCallback`（3 秒兜底）：chunk 有 400KB（引擎 + 三套语法），
+ * 比入口包的一半还大，`setTimeout(0)` 等于在首屏刚画完那一帧就跟它抢带宽——
+ * NAS 上首屏本来就慢，这一下会明显拖后对话区上屏。idle 之后下载不影响任何
+ * 已经可见的内容；用户真在这几秒里就打开了一段代码，那一帧按纯文本渲染，
+ * 语法到位后由 `subscribeGrammarLoaded` 重渲染（与「语言没加载完」同一条路径）。
  */
 export function warmUpHighlighting(): void {
-  // 让出当前这一帧：入口要先把壳层画出来，chunk 下载与编译不该和首屏抢主线程。
-  setTimeout(() => {
+  const run = () => {
     void loadHighlighter();
-  }, 0);
+  };
+  // 让出当前这一帧：入口要先把壳层画出来，chunk 下载与编译不该和首屏抢主线程。
+  if (typeof requestIdleCallback === "function") {
+    requestIdleCallback(run, { timeout: 3000 });
+    return;
+  }
+  // Safari / 老 WebView 没有 requestIdleCallback：退回「首屏之后一小段」。
+  setTimeout(run, 1200);
 }

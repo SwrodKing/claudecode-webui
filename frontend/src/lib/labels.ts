@@ -21,17 +21,32 @@ export function sessionTitle(cwd: string, items: Item[] | undefined, locale: Loc
   return baseName(cwd) || tr(locale, "新会话", "New session");
 }
 
-/** 对话标题：自定义标题 > 首条用户消息 > “新对话”。 */
+/**
+ * 对话标题：自定义标题 > 首条用户消息 > “新对话”。
+ *
+ * `firstUser` 是**首条用户消息的正文**（不是 items 数组）：侧栏不该为了算一个标题
+ * 去订阅整份 `items`——那样任何会话的任何一帧流式增量都会把整个侧栏重渲染一遍
+ * （实测 60 条对话时每帧 6.6ms）。取首条正文这一步在 `lib/titles.ts` 里做一次，
+ * 结果是字符串，订阅层按字符串比较，流式期间一次都不变。
+ *
+ * 传 items 的重载保留给「手里本来就有整份消息流」的调用方（对话区、导出）。
+ */
 export function conversationTitle(
   title: string | undefined,
-  items: Item[] | undefined,
+  items: Item[] | string | undefined,
   locale: Locale = "zh",
 ): string {
   const custom = title?.trim();
   if (custom) return custom;
-  const first = items?.find((i) => i.kind === "user" && i.text.trim());
-  if (first && first.kind === "user") return truncate(first.text, 48);
+  const first = typeof items === "string" ? items : firstUserText(items);
+  if (first) return truncate(first, 48);
   return tr(locale, "新对话", "New chat");
+}
+
+/** 首条有正文的用户消息（插话、唤醒条不算标题来源，与 `isTurnHead` 同一口径）。 */
+export function firstUserText(items: Item[] | undefined): string {
+  const first = items?.find((i) => i.kind === "user" && i.text.trim());
+  return first && first.kind === "user" ? first.text : "";
 }
 
 /** 相对时间；传 now 便于测试。 */

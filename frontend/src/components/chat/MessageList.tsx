@@ -784,23 +784,36 @@ export function MessageList({
    * 一次数组比较。
    */
   const turnTops = useRef<number[]>([]);
-  /** 上一次量几何时的「轮次签名 + 窗口起点」：相同就不必再量。 */
-  const turnSig = useRef<string>("");
+  /**
+   * 上一次量几何时的「轮次签名 + 窗口起点」：相同就不必再量。
+   *
+   * 以前是一个拼出来的字符串（`turns.map(id).join("|")`）。流式输出时 `turns` 每帧
+   * 都是新数组（它是 `items` 的派生），于是每帧都要拼一次几百段字符串再比一次——
+   * 分配几百个临时字符串，只为了得出「和上次一样」。现在存的是**上次那份 id 数组的
+   * 副本**，比较时逐项早退：零分配，几百次字符串比较在任何设备上都量不出来。
+   */
+  const turnSig = useRef<{ ids: string[]; hidden: number }>({ ids: [], hidden: -1 });
 
   const measureTurns = useCallback(
     (force = false) => {
       const sc = scroller.current;
       if (!sc || turns.length === 0) {
         turnTops.current = [];
-        turnSig.current = "";
+        turnSig.current = { ids: [], hidden: -1 };
         return;
       }
       // 流式追加只会往最后一轮里加内容，不会移动任何轮的锚点位置：签名没变就不量。
       // 这样长对话流式输出时一次布局读取都不会发生（真正需要重量的是新的一轮、
       // 展开更早的消息、以及容器尺寸变化）。
-      const sig = `${hidden}#${turns.map((tn) => tn.id).join("|")}`;
-      if (!force && sig === turnSig.current) return;
-      turnSig.current = sig;
+      const prev = turnSig.current;
+      const same =
+        !force &&
+        prev.hidden === hidden &&
+        prev.ids.length === turns.length &&
+        turns.every((tn, i) => tn.id === prev.ids[i]);
+      if (same) return;
+      // 记一份 id 的副本：`turns` 本身每帧都会重建，存引用等于永远比不等。
+      turnSig.current = { ids: turns.map((tn) => tn.id), hidden };
       // 被「最近 N 条」窗口截掉的轮次没有 DOM 节点，但它们一定在视口上方：
       // 用 -Infinity 参与比较，不必去查一个不存在的元素。
       // **一次查询建表**：以前每一轮调一次 `querySelector`（每轮都在整棵子树上扫一遍），

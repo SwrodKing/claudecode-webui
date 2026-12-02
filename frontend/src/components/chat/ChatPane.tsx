@@ -16,6 +16,7 @@ import { workspaceFor } from "../../lib/conversations";
 import { canRevealInFnos, fnosHostAvailable } from "../../lib/fnos";
 import { isNewChat } from "../../lib/newChat";
 import { isTurnHead } from "../../lib/model";
+import type { Item } from "../../lib/model";
 import { effortApply, effortFor, effortName, findOption, modelOptionsFromSettings } from "../../lib/providerForm";
 import { sessionToMarkdown } from "../../lib/sessionExport";
 import { copyText } from "../../lib/clipboard";
@@ -25,6 +26,7 @@ import { BrandMark, IconAlert, IconRetry } from "../common/Icons";
 import { askConfirm } from "../common/SystemDialogs";
 import { backgroundTasks, subagentsOnly } from "../../lib/backgroundTasks";
 import { runningTool } from "../../lib/process";
+import type { UsageSnapshot } from "../../lib/usage";
 import { draftKeyFor } from "../../lib/drafts";
 import { useBusyEnter } from "../../lib/busyEnter";
 import { MarkdownMediaContext, type MarkdownMedia } from "../common/Markdown";
@@ -48,6 +50,14 @@ interface Props {
  */
 export const CONN_BAR_DELAY = 400;
 
+/**
+ * 「这条会话还没有消息」的空数组。
+ *
+ * 必须是**模块级常量**：selector 里现造 `[]` 会让每次 store 变更都得到一个
+ * 新引用，`useMemo` 与 zustand 的相等判定双双失效（同 `TopBar` 的 `EMPTY_ACTIONS`）。
+ */
+const EMPTY_ITEMS: Item[] = [];
+
 export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleRight }: Props) {
   const t = useT();
   const locale = useLocale();
@@ -61,7 +71,17 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   const workspaces = useAppStore((s) => s.workspaces);
   const startConversationIn = useAppStore((s) => s.startConversationIn);
   const showSubagent = useAppStore((s) => s.showSubagent);
-  const items = useAppStore((s) => s.items);
+  /**
+   * 只订阅**当前这条会话**的消息数组。
+   *
+   * 订阅整份 `s.items` 时，别的会话（子代理、后台跑着的另一条对话）每来一帧都会
+   * 换掉外层 Record 的引用，这里跟着重渲染一遍。数组引用只在本会话真的变了时才换，
+   * 所以这一条同时也保住了 `useMemo` 的下游（`subs` / `bgTasks` / `runningTool`…）。
+   *
+   * `EMPTY_ITEMS` 是模块级常量：selector 现造 `[]` 会让「没有消息」这个状态
+   * 每次都是一个新引用，`useMemo` 与 zustand 的相等判定双双失效。
+   */
+  const itemList = useAppStore((s) => (s.activeId ? s.items[s.activeId] : undefined)) ?? EMPTY_ITEMS;
   const perms = useAppStore((s) => s.perms);
   const inits = useAppStore((s) => s.inits);
   const states = useAppStore((s) => s.states);
@@ -107,7 +127,6 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
       last_active: conversation.last_active,
     };
   }, [liveSession, conversation]);
-  const itemList = activeId ? (items[activeId] ?? []) : [];
   // 正文图片的放大查看：会话 cwd 决定相对路径的解析基准，图片本体走 /api/fs/raw。
   const [lightbox, setLightbox] = useState<{ src: string; alt: string; rel?: string } | null>(null);
   const requestOpenFile = useSidebarStore((s) => s.requestOpenFile);
@@ -370,15 +389,38 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
           ? connHint
           : undefined;
 
-  const tools = itemList.filter((i) => i.kind === "tool").length;
+  /**
+   * 底栏那三格统计（轮数 / 工具数 / 事件数）与「最后一条 result 上的用量」。
+   *
+   * 以前是四趟独立扫描（`filter` 两次、`[...itemList].reverse()` 一次、再加上
+   * `itemList.length`），每来一帧流式增量就全跑一遍。合成一趟、并用 `useMemo`
+   * 挂在 `itemList` 上：流式追加只改数组里最后一条对象，`itemList` 的引用变了，
+   * 但这一趟本来就该重算（长度在变）；真正省下的是**别的会话的帧**——
+   * `itemList` 现在只订阅当前会话，别的会话动它时这里一次都不进。
+   */
+  const stats = useMemo(() => {
+    let tools = 0;
+    let turns = 0;
+    let lastResult: UsageSnapshot | undefined;
+    for (const it of itemList) {
+      if (it.kind === "tool") tools += 1;
+      if (isTurnHead(it)) turns += 1;
+      // **最后一条 result 说了算**，哪怕它没带 usage 也要覆盖掉前面那条——
+      // 与原来的 `[...itemList].reverse().find(i => i.kind === "result")?.usage`
+      // 逐字等价。`applyResult` 里 `usage` 是可能为 undefined 的（上游没给数），
+      // 写成「最后一条带 usage 的 result」会在这种情况下退回去拿更早那一轮的数，
+      // 底栏就会显示一份已经过时的用量。
+      if (it.kind === "result") lastResult = it.usage;
+    }
+    return { tools, turns, events: itemList.length, lastResultUsage: lastResult };
+  }, [itemList]);
 
   // 用量只显示 CLI 真的给出的数字（换算与文案见 UsageStats / lib/usage）。
   // 转录回放时 store 里没有实时快照，就退回最后一条 result 上挂的那份。
   const liveUsage = activeId ? usage[activeId] : undefined;
-  const lastResultUsage = [...itemList].reverse().find((i) => i.kind === "result")?.usage;
   // 窗口优先用 CLI 在 result.modelUsage 里给的；转录还原时拿不到，退回设置里配的模型窗口。
   const windowFromSettings = selectedOption?.spec.context_window;
-  const base = liveUsage ?? lastResultUsage;
+  const base = liveUsage ?? stats.lastResultUsage;
   const snap =
     base && base.contextWindow === undefined && windowFromSettings
       ? { ...base, contextWindow: windowFromSettings }
@@ -388,7 +430,8 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   // 它并进当前回合，算进去的话底栏写着「2 轮」、右侧刻度却只有一格。
   // **后台任务的唤醒通知算一轮**：CLI 自己就这么记（turnPosition.turnIndex 递增），
   // 不算的话等待子代理的三段会被并进上一轮，底栏轮数与收起行就对不上。
-  const turns = itemList.filter(isTurnHead).length;
+  // 三格的取数都在上面的 `stats` 里（一趟扫完，见那里的注释）。
+  const { turns, tools, events } = stats;
 
   // 繁忙时那行提示的措辞：Enter 与 Ctrl/⌘+Enter 各用一档（哪一档在 `busyEnter` 里）。
   const busyHint =
@@ -440,7 +483,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
       {/* 轮数 / 总量 / 速度 / 占用**整块一个按钮**（见 UsageStats）：以前只有那颗小圈能点，
           想看一眼总数得先瞄准右边，点偏了没反应。 */}
       <span className="flex shrink-0 items-center">
-        <UsageStats snap={snap} turns={turns} tools={tools} events={itemList.length} />
+        <UsageStats snap={snap} turns={turns} tools={tools} events={events} />
       </span>
     </>
   );

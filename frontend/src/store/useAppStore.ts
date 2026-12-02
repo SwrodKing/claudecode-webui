@@ -625,6 +625,9 @@ function resetSyncWatermark(sid: string, seq: number, epoch: string): void {
   eventEpoch.set(sid, epoch);
   appliedSeq.delete(sid);
   pendingLive.delete(sid);
+  // 攒着的增量属于旧 epoch：新进程的序号从 1 重新开始，它们落地时会命中新的
+  // 去重集合，与「重启之后那一轮只剩后半截」是同一类问题。
+  dropStreamQueue(sid);
   windowTimedOut.delete(sid);
   endSyncWindow(sid);
 }
@@ -684,6 +687,97 @@ const localWorkAt = new Map<string, LocalWork>();
 /** 读某个会话「本地在干什么」；没记过返回空状态。 */
 export function localWork(sid: string | null): LocalWork {
   return (sid ? localWorkAt.get(sid) : undefined) ?? NO_LOCAL_WORK;
+}
+
+/**
+ * 流式增量的按帧合并队列（消费方是 `applyEvent` 的入队分支与 `flushStreamQueue`）。
+ *
+ * `--include-partial-messages` 下每个 token 都是一帧，而浏览器一帧只画一次——
+ * 中间那些渲染纯属白算。这里把**同一会话**的 `content_block_delta` 攒到下一次
+ * `requestAnimationFrame`，一次 `set` 全部落地。
+ *
+ * **只有 `content_block_delta` 能进这个队列**：
+ *   - `assistant` 到达时 `applyAssistant` 会「摘掉所有流式气泡再按内容块重建」，
+ *     它抢在一批增量之前落地的话，那些增量会被补到错误的位置；
+ *   - `result` 要立刻 `settleStreaming` 收光标；
+ *   - `can_use_tool`（审批）晚一帧都能让用户觉得「点了没反应」；
+ *   - `system/task_*` 参与轮次切分与收尾判定。
+ * 所以其余帧在 `applyEvent` 里**先把队列 flush 掉**再同步应用。
+ *
+ * 队列里存的是**原始帧**而不是合并后的文本：`applyCLI` 的增量分支只认
+ * `event.delta.{type,text|thinking}`，攒成一批逐条应用与逐帧应用结果完全等价
+ * （每帧只是往末尾那条气泡上追加），所以不需要另写一套合并逻辑。
+ */
+const streamQueue = new Map<string, WireEvent[]>();
+/** 该会话的 flush 是否已经排进下一帧（避免一帧里重复排）。 */
+const streamQueued = new Set<string>();
+/**
+ * 正在把队列里的增量逐条交给 `applyEvent` 的标志。
+ *
+ * 没有它就是一个死循环：`flushStreamQueue` 逐条调用 `applyEvent`，而每条都是
+ * `content_block_delta`，会再次命中入队分支又排一帧。置位期间直接走正常路径
+ * （去重、水位、`applyCLI` 全都在那里）。
+ */
+let flushingStream = false;
+
+/**
+ * 一帧最多应用多少条增量。
+ *
+ * 正常 60fps 下一帧只攒得下几条；但后台标签页的 rAF 会被浏览器降频到 1Hz 甚至
+ * 完全暂停，回来时可能一次攒几百条。逐条 `applyCLI` 是 O(1) 的（只改末尾一条），
+ * 几百条也不至于卡，这个上限只是兜底：超了就先落一批，剩下的排下一帧，
+ * 免得一次 `set` 里跑几千次。
+ */
+const STREAM_BATCH_MAX = 600;
+
+/** 这一帧是不是流式增量（唯一允许进合并队列的帧）。 */
+function isStreamDelta(ev: WireEvent): boolean {
+  if (ev.kind !== "cli") return false;
+  const data = ev.data as { type?: unknown; event?: unknown } | undefined;
+  if (!data || data.type !== "stream_event") return false;
+  const event = data.event as { type?: unknown } | undefined;
+  return event?.type === "content_block_delta";
+}
+
+/**
+ * 把某个会话攒下的增量一次性应用掉。
+ *
+ * **去重与水位必须逐条登记**（`markApplied`）：只登记最后一条的话，重连补发会把
+ * 整批当成「已处理」跳过，断线期间那一段就永久缺了。
+ */
+function flushStreamQueue(sid: string): void {
+  const queued = streamQueue.get(sid);
+  streamQueue.delete(sid);
+  streamQueued.delete(sid);
+  if (!queued || queued.length === 0) return;
+  const apply = useAppStore.getState().applyEvent;
+  // 置位期间 `applyEvent` 不再把这些帧重新入队（否则自己排自己，永远落不了地）。
+  flushingStream = true;
+  try {
+    for (const ev of queued) apply(sid, ev);
+  } finally {
+    flushingStream = false;
+  }
+}
+
+/** 排一次 flush；同一会话一帧只排一次。 */
+function scheduleStreamFlush(sid: string): void {
+  if (streamQueued.has(sid)) return;
+  streamQueued.add(sid);
+  // `requestAnimationFrame` 在后台标签页里会被降频/暂停，`setTimeout` 兜底：
+  // 两条路都排着，谁先到谁 flush（`flushStreamQueue` 自己会清标记，重复调用无害）。
+  const run = () => {
+    if (!streamQueued.has(sid)) return;
+    flushStreamQueue(sid);
+  };
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
+  window.setTimeout(run, 32);
+}
+
+/** 丢弃某个会话攒着的增量（会话被删 / 进程结束 / 换 epoch）。 */
+function dropStreamQueue(sid: string): void {
+  streamQueue.delete(sid);
+  streamQueued.delete(sid);
 }
 
 /**
@@ -825,6 +919,8 @@ function purgeSession(state: {
   pendingLive.delete(id);
   historyRefresh.delete(id);
   hydrated.delete(id);
+  // 攒着还没落地的流式增量：会话没了，它们落下去只会往一个空列表里写半句话。
+  dropStreamQueue(id);
   endSyncWindow(id);
   // 用量落盘的「上次写的是什么」也要清：它按会话 id 记账，不清会随删除的对话
   // 线性增长；而且同一 id 被重新建出来（分叉/恢复）时，残留的旧值会让第一次
@@ -3167,6 +3263,33 @@ export const useAppStore = create<AppState>()((set, get) => ({
       pendingLive.set(sid, buffered);
       return;
     }
+    /**
+     * **流式增量按帧合并**（见 `streamQueue` 上的注释）。
+     *
+     * 队列里攒着增量时，先把它应用掉再处理这一帧——顺序必须与产生顺序一致，
+     * 否则 `applyAssistant` 重建气泡时会把还没落地的增量补到错的位置。
+     *
+     * 进队列的帧**不在这里登记水位**：`markApplied` 与 `eventSeq` 都推迟到真正
+     * 应用时逐条做（在 `flushStreamQueue` 里），否则这一帧等于被标成「已处理」
+     * 却还没落到消息流上，补发帧一到就被当成重复丢掉。
+     *
+     * 也要跳过去重判定：同一个 seq 可能在补发帧里也出现过，那时它已经在
+     * `appliedSeq` 里了，`markApplied` 会返回 false——而这里要的是「先入队」，
+     * 去重交给 flush 那一刻。
+     */
+    if (sid && !flushingStream && isStreamDelta(ev)) {
+      const queued = streamQueue.get(sid) ?? [];
+      if (queued.length >= STREAM_BATCH_MAX) {
+        flushStreamQueue(sid);
+        queued.length = 0;
+      }
+      queued.push(ev);
+      streamQueue.set(sid, queued);
+      scheduleStreamFlush(sid);
+      return;
+    }
+    // 非增量帧：先把攒着的增量落地，再同步处理这一帧。
+    if (sid) flushStreamQueue(sid);
     // 序号是**会话内**单调的：先记水位（下次重连补这之后的部分），再按序号去重
     // （同一条事件可能既在补发帧里、又在实时广播里）。网关自己发的事件
     // （pong / 本地回错）没有 seq，直接放行。
