@@ -43,7 +43,7 @@ beforeEach(() => {
     return { path: rel, dir: false, size, mtime: 0 };
   });
   useSidebarStore.setState({ openRequest: null });
-  useAppStore.setState({ toast: null });
+  useAppStore.setState({ toast: null, readHostFile: async () => ({ name: "", media_type: "", size: 0, data: "" }) });
 });
 
 function tool(over: Partial<ToolItem> = {}): ToolItem {
@@ -98,6 +98,38 @@ describe("ToolFileRow", () => {
     fireEvent.click(screen.getByRole("button", { name: /nginx\.conf/ }));
     expect(openFnosFile).not.toHaveBeenCalled();
     expect(showToast).toHaveBeenCalled();
+  });
+
+  // 思维链里读的多半是 `/tmp/123.png` 这类临时路径：飞牛宿主看不到（沙箱 / 别的容器），
+  // 端口访问时页面甚至根本不在宿主里。图片本来就是「看一眼」，点路径就地弹窗。
+  it("工作区外的图片点开是弹窗预览，字节走后端而不是飞牛宿主", async () => {
+    const showToast = vi.fn();
+    useAppStore.setState({ showToast });
+    const readHostFile = vi.fn(async () => ({ name: "1.png", media_type: "image/png", size: 4, data: "AAAA" }));
+    useAppStore.setState({ readHostFile });
+    render(withCwd(<ToolFileRow path="/tmp/123.png" />));
+    fireEvent.click(screen.getByRole("button", { name: /\/tmp\/123\.png/ }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(readHostFile).toHaveBeenCalledWith("/tmp/123.png");
+    expect(openFnosFile).not.toHaveBeenCalled();
+    expect(showToast).not.toHaveBeenCalled();
+  });
+
+  it("工作区外的图片取不到时给一句原因，不弹空灯箱", async () => {
+    const showToast = vi.fn();
+    useAppStore.setState({ showToast });
+    useAppStore.setState({
+      readHostFile: async () => {
+        throw new Error("文件超过 8MB");
+      },
+    });
+    render(withCwd(<ToolFileRow path="/tmp/big.png" />));
+    fireEvent.click(screen.getByRole("button", { name: /\/tmp\/big\.png/ }));
+    // 断到具体那句：宿主那档也会弹 toast，只断言「弹了」的话这条用例在旧代码上照样绿。
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith(expect.stringContaining("文件超过 8MB")));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // 取不到也不能退回宿主：那正是这条分支要绕开的那条路。
+    expect(openFnosFile).not.toHaveBeenCalled();
   });
 
   // 工具结果里的图片点开是就地弹窗（字节已经在手里），但灯箱里的「在右侧栏打开」

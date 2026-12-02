@@ -1056,7 +1056,9 @@ hub ── manager ── session ── process ── claude (NDJSON)
   的唯一提示。路径可点：工作区内 → **一个文件一个独立标签**（`files` 的 `file` 种类，
   对齐 DSH 的 `file:` viewer，交出去的是折好的相对写法，`/api/fs/file` 的 `cleanRel`
   拒绝绝对路径）；图片 → 就地弹窗（灯箱里的「在右侧栏打开」同样落成独立文件标签）；
-  工作区外 → `openFnosFile` 交给飞牛按扩展名挑应用。体积走 **`GET /api/fs/stat`**
+  **工作区外的图片同样弹窗**（字节走 `POST /api/fs/host-file`，宿主打不开 `/tmp/…`
+  这类临时路径，端口访问时页面甚至不在宿主里）；工作区外的非图片 → `openFnosFile`
+  交给飞牛按扩展名挑应用。体积走 **`GET /api/fs/stat`**
   （新增，挂 `s.authed` + `authorizedCwd` + `fsapi.Root.Stat`）：只 stat 不读内容，
   前端按 `cwd + path` 缓存；拿不到就不显示，不写 0。细节见 `frontend/AGENTS.md`
   的「工具卡片」那一节。
