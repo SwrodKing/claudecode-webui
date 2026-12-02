@@ -2376,6 +2376,7 @@ hub ── manager ── session ── process ── claude (NDJSON)
 ```bash
 make dev                 # 开发构建 → bin/ccweb
 make release V=1.0.0     # 发布构建（-s -w）
+make diag                # 取证版：不压缩 + sourcemap（排障用，别发布，见 frontend/AGENTS 6.2）
 make test                # 后端 + 前端全部测试
 make vet && make fmt
 make clean
@@ -2421,6 +2422,11 @@ cd frontend && npx tsc --noEmit
 - [ ] 改动了待发送队列的投递时机？确认仍然只有「正常结束的 result」触发自动发送（中断/报错不发）。
 - [ ] 是否补了测试（纯函数优先，组件用 Testing Library）？
 - [ ] `make test` 与 `npx tsc --noEmit` 是否都通过？
+- [ ] 排查「偶发白屏 / React #185」时，是否改用 `make diag` 取证版拿可读栈？
+      生产包的栈只有 `index-abc.js:2626:7`，看不出是哪个组件；兜底页上的
+      「复制诊断信息」带构建标识与调用栈（见 frontend/AGENTS 6.1 / 6.2）。
+      **取证版不要发布**：16M 产物 + `.map` 里有完整源码，而后端把 `assets/*`
+      缓存成 immutable 一年。
 
 ## 7. 与社区项目的关系
 

@@ -43,6 +43,17 @@
     <script>
       (function () {
         var shown = false;
+        /**
+         * 这次构建的标识：由 Vite 在打包时替换（`vite.config.ts` 的 `define`）。
+         *
+         * 为什么需要它：诊断信息要能回答「用户跑的是哪一份产物」。没有这一行时，
+         * 「偶发白屏」与「重启后就不再复现」根本分不清是代码变了还是环境变了。
+         * 取值形如 `1.2.3+2026-12-02T03:11Z/min`（版本 + 构建时间 + 构建类型）。
+         */
+        var BUILD_TAG = "%CCWEB_BUILD_TAG%";
+        // Vite 没替换（直接开 dist/index.html、或构建脚本换了）时不能把这串占位符
+        // 当成版本号报出去——那会让人以为真的叫这个名字。
+        if (BUILD_TAG.indexOf("%CCWEB_BUILD_TAG") === 0) BUILD_TAG = "未标注";
         // 这里只能用 textContent 拼内容，绝不能拼 innerHTML：detail 来自未捕获的
         // 异常信息 / 资源地址，而异常信息里可能带着工作区里的文件名、git stderr
         // 或服务端报文——当成 HTML 解析就等于让工作区内容在本应用的同源里执行
@@ -52,7 +63,134 @@
           d.setAttribute("style", style);
           return d;
         }
-        function fail(title, detail, hint) {
+        /**
+         * 诊断块的正文：**一次性拼好**，只为让用户复制走。
+         *
+         * 为什么要它：这个兜底页接住的是 React 卸载整棵树之后的那条错误
+         * （`ErrorBoundary` 管不到同步抛在调度里的异常），错误信息本身往往只有
+         * 「Minified React error #185」这种不可读的一行。真凶在调用栈里，
+         * 而用户不会为了一次偶发白屏去开 devtools 翻 stack。
+         *
+         * 仍然全程 `textContent`：诊断内容里可能带着工作区路径、git stderr、
+         * 服务端报文，拼进 innerHTML 等于让它们在本应用同源里执行脚本。
+         */
+        function diagnose(title, detail, err) {
+          var lines = [];
+          var push = function (k, v) {
+            if (v === undefined || v === null || v === "") return;
+            lines.push(k + ": " + v);
+          };
+          var where = "";
+          try {
+            var loc = window.location;
+            where = loc.pathname + loc.search + loc.hash;
+          } catch (e) {
+            /* 忽略 */
+          }
+          push("标题", title);
+          push("信息", detail);
+          var stack = "";
+          try {
+            if (err) {
+              stack = String(err.stack || "");
+              if (!stack && err.reason) stack = String(err.reason.stack || "");
+            }
+          } catch (e) {
+            stack = "";
+          }
+          if (!stack) {
+            try {
+              // 某些浏览器不在 error 事件上给 stack：现造一条，至少能看出是谁抛的。
+              stack = String(new Error(detail).stack || "").replace(/^Error: [^\n]*\n?/, "");
+            } catch (e) {
+              stack = "";
+            }
+          }
+          // 截断：真正的定位信息在顶部几帧，后面几百行只是噪声，还撑破卡片。
+          if (stack.length > 2400) stack = stack.slice(0, 2400) + "\n…（已截断）";
+          push("页面", where);
+          push("构建", BUILD_TAG);
+          push("时间", new Date().toISOString());
+          try {
+            push("UA", navigator.userAgent);
+          } catch (e) {
+            /* 忽略 */
+          }
+          try {
+            var root = document.documentElement;
+            push("主题", root.dataset.theme + " / " + root.dataset.themePreference);
+            push("字号", root.style.getPropertyValue("--chat-font-size"));
+            push("语言", root.lang);
+          } catch (e) {
+            /* 忽略 */
+          }
+          // 界面偏好全是 `ccweb-*`：白屏多半与其中某一项有关（侧栏视图、右侧栏
+          // 分栏与宽度、过程展示档位…），把它们列出来，复现时才好一一排除。
+          // **令牌不列**：它能直接换到访问权，而这里的内容会被截图/粘贴出去。
+          try {
+            var prefs = [];
+            for (var i = 0; i < localStorage.length; i++) {
+              var key = localStorage.key(i);
+              if (!key || key.indexOf("ccweb-") !== 0 || key === "ccweb-token") continue;
+              var val = localStorage.getItem(key) || "";
+              if (val.length > 120) val = val.slice(0, 120) + "…";
+              prefs.push(key + "=" + val);
+            }
+            prefs.sort();
+            push("本机偏好", prefs.join("\n  "));
+          } catch (e) {
+            /* 隐私模式下读不到 */
+          }
+          if (stack) lines.push("", stack);
+          return lines.join("\n");
+        }
+
+        /**
+         * 一键复制诊断：用户点一下就把上面那段贴给人。
+         *
+         * 不用 `navigator.clipboard` 的成功与否决定按钮状态——局域网 HTTP 下
+         * 那个 API 常常不可用（非安全上下文），所以与 `lib/clipboard.ts` 同一套
+         * 回退：先 Clipboard API，失败再用一个离屏 textarea + execCommand。
+         */
+        function copyText(text, done) {
+          var fallback = function () {
+            try {
+              var ta = document.createElement("textarea");
+              ta.value = text;
+              ta.setAttribute("readonly", "");
+              ta.style.position = "fixed";
+              ta.style.left = "-9999px";
+              document.body.appendChild(ta);
+              ta.select();
+              var ok = false;
+              try {
+                ok = document.execCommand("copy");
+              } catch (e) {
+                ok = false;
+              }
+              document.body.removeChild(ta);
+              done(ok);
+            } catch (e) {
+              done(false);
+            }
+          };
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(text).then(
+                function () {
+                  done(true);
+                },
+                fallback,
+              );
+              return;
+            }
+          } catch (e) {
+            /* 继续走回退 */
+          }
+          fallback();
+        }
+
+        function fail(title, detail, hint, err) {
           if (shown) return;
           shown = true;
           var el = document.getElementById("root");
@@ -60,7 +198,7 @@
           var page = box(
             "min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:system-ui,sans-serif;background:#f8fafc;color:#0f172a",
           );
-          var card = box("max-width:520px;border:1px solid #e2e8f0;border-radius:12px;background:#fff;padding:20px");
+          var card = box("max-width:640px;border:1px solid #e2e8f0;border-radius:12px;background:#fff;padding:20px");
           var head = box("font-size:15px;font-weight:600;color:#b91c1c");
           head.textContent = title;
           var body = box("margin-top:8px;font-size:12px;line-height:1.6;color:#475569;word-break:break-all");
@@ -74,6 +212,46 @@
           card.appendChild(head);
           card.appendChild(body);
           card.appendChild(tip);
+
+          // 诊断块：默认收起一块等宽小字 + 一颗复制按钮。不默认展开是为了不把
+          // 「这是什么、该怎么办」压到屏幕外面去；要反馈的人点一下就能整段拿走。
+          var report = diagnose(title, detail, err);
+          var actions = box("margin-top:12px;display:flex;align-items:center;gap:8px");
+          var copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.textContent = "复制诊断信息";
+          copyBtn.setAttribute(
+            "style",
+            "border:1px solid #cbd5e1;border-radius:8px;background:#fff;padding:5px 10px;font-size:12px;color:#0f172a;cursor:pointer",
+          );
+          var toggleBtn = document.createElement("button");
+          toggleBtn.type = "button";
+          toggleBtn.textContent = "展开诊断信息";
+          toggleBtn.setAttribute(
+            "style",
+            "border:1px solid #cbd5e1;border-radius:8px;background:#fff;padding:5px 10px;font-size:12px;color:#0f172a;cursor:pointer",
+          );
+          actions.appendChild(copyBtn);
+          actions.appendChild(toggleBtn);
+          card.appendChild(actions);
+
+          var pre = box(
+            "margin-top:8px;max-height:240px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;background:#f8fafc;padding:8px;font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;color:#334155;white-space:pre-wrap;word-break:break-all;display:none",
+          );
+          pre.textContent = report;
+          card.appendChild(pre);
+
+          copyBtn.addEventListener("click", function () {
+            copyText(report, function (ok) {
+              copyBtn.textContent = ok ? "已复制" : "复制失败，请手动选中";
+            });
+          });
+          toggleBtn.addEventListener("click", function () {
+            var open = pre.style.display !== "none";
+            pre.style.display = open ? "none" : "block";
+            toggleBtn.textContent = open ? "展开诊断信息" : "收起诊断信息";
+          });
+
           page.appendChild(card);
           el.textContent = "";
           el.appendChild(page);
@@ -84,7 +262,7 @@
           "仍不行请确认当前运行的二进制与前端产物是同一次构建。",
         ];
         var HINT_SCRIPT = [
-          "这是前端脚本运行时错误，与浏览器缓存无关——把这条信息反馈即可定位。",
+          "这是前端脚本运行时错误，与浏览器缓存无关——点下面的「复制诊断信息」把内容反馈即可定位。",
           "临时处理：可在设置页清空有问题的配置，或删掉数据目录下的 settings.json 后重启。",
         ];
         window.addEventListener(
@@ -94,13 +272,19 @@
             if (t && (t.tagName === "SCRIPT" || t.tagName === "LINK")) {
               fail("静态资源加载失败", String(t.src || t.href) + " 无法加载（多为 404）", HINT_RESOURCE);
             } else if (e && e.message) {
-              fail("前端脚本出错", String(e.message), HINT_SCRIPT);
+              // 把整个事件交给诊断：`e.error` 上带着调用栈，而 `e.message` 只是一句话。
+              fail("前端脚本出错", String(e.message), HINT_SCRIPT, e.error || e);
             }
           },
           true,
         );
         window.addEventListener("unhandledrejection", function (e) {
-          fail("前端脚本出错", "未捕获的 Promise 错误：" + String(e && e.reason), HINT_SCRIPT);
+          fail(
+            "前端脚本出错",
+            "未捕获的 Promise 错误：" + String(e && e.reason),
+            HINT_SCRIPT,
+            e && e.reason,
+          );
         });
         setTimeout(function () {
           var r = document.getElementById("root");

@@ -121,6 +121,27 @@ src/
    `index.html` 的启动兜底（白屏自我解释）同样只能用 `textContent`：它显示的是未捕获异常
    信息 / 资源地址，里面可能带着工作区文件名或服务端报文，拼成 HTML 就等于给了工作区内容
    一个在本应用同源里执行脚本的机会（能读走 localStorage 里的 token）。
+6.1 **`index.html` 的兜底页要带诊断信息，不只是那句话**。它接住的是 React 卸载整棵树
+   之后的那条错误（`ErrorBoundary` 管不到**同步抛在调度里**的异常——`Error: Minified
+   React error #185` 就是这一类，症状是整页白屏 + 这张卡片，而错误本身只有一行不可读的
+   文字）。所以卡片上有「复制诊断信息 / 展开诊断信息」：调用栈（截断 2400 字）、页面路径、
+   **构建标识**、时间、主题 / 字号 / 语言、以及所有 `ccweb-*` 本机偏好。
+   三件事不能改回去：
+   - **`ccweb-token` 绝不出现在诊断里**：它能直接换到访问权，而这段内容会被截图、粘贴；
+   - 构建标识来自 `%CCWEB_BUILD_TAG%`（`vite.config.ts` 的 `define` 注入，见
+     `import.meta.env.CCWEB_BUILD_TAG`），回答「跑的是哪一次构建」；Vite 没替换时显示
+     「未标注」而不是把占位符当版本号报出去；
+   - 复制要带 `execCommand` 回退：局域网 HTTP 不是安全上下文，`navigator.clipboard` 常常
+     不可用（与 `lib/clipboard.ts` 同一套）。
+   为什么只能在这一层做：模块 404 时页面是白的，那时没有任何模块级代码可跑，所以这段
+   脚本必须在模块加载**之前**就成立，占位符也必须走 html 替换而不是 `import.meta.env` 读取。
+6.2 **偶发白屏要靠取证版定位**（`make diag`，`CCWEB_DIAG_BUILD=1`）。生产包把函数名与
+   组件名都压掉了，`#185` 的栈只剩 `index-abc.js:2626:7`，只能看出「在 react-dom 里抛的」。
+   取证版不压缩 + 生成 sourcemap，同一份代码抛出的栈里带 `MessageList`、`Composer` 这些
+   真名字。**它绝不能当正式包发**：`dist` 从 4.4M 涨到 16M，而且 `.map` 里是完整源码、
+   后端又把 `assets/*` 缓存成 immutable 一年——任何能访问前端的人都能下到它。
+   拿到栈立刻 `make release` 覆盖。
+
 7. 用户可见文案走 `useT()`：`t("中文", "English")`；默认中文，测试未挂 Provider 时也是中文。
    新增文案不要只写中文。
 7.1 **自定义的 `:hover` 规则要包 `@media (hover: hover)`**（`styles.css` 的 `.side-row:hover`
@@ -691,6 +712,8 @@ src/
    而 `fnosHostAvailable()` 只回答「页面结构像不像宿主」，单靠它会在直连端口上摆一个点了就报
    「当前不在飞牛宿主中」的按钮。失败提示复用 store 的 `openWorkspaceInFiles`（写 `error`
    由 `App` 统一显示），不要在组件里另起一套。
+   **调试通道（`channel === "debug"`）按 unix 那一档处理**：它也开在本机，飞牛桥接能力照常
+   可用。判据是「排除 tcp」而不是「等于 unix」，所以这里不用改；新增同类判断时照此办理。
 
 33. **右侧栏预览里，md / html 有「源码 ↔ 渲染」两视图**（标题栏左侧那颗按钮，`FilesPanel` 的
    `FilePreview`）：`previewKind` 给出 `markdown` / `html`，其余类型只有一种看法、不摆按钮。

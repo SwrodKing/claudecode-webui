@@ -22,8 +22,10 @@ GOMODCACHE ?= $(ROOT)/.gomodcache
 export GOCACHE GOMODCACHE
 export GOFLAGS := -buildvcs=false
 export npm_config_cache ?= $(ROOT)/.npmcache
+# 由 `make diag` 设置：让 vite 产出不压缩 + sourcemap 的取证版（见该目标）。
+CCWEB_DIAG_BUILD ?=
 
-.PHONY: all dev release build frontend test test-backend test-frontend vet fmt clean
+.PHONY: all dev release diag build frontend test test-backend test-frontend vet fmt clean
 
 .NOTPARALLEL:
 
@@ -35,9 +37,25 @@ dev: ## 开发构建
 release: ## 发布构建
 	$(MAKE) build LDFLAGS="-s -w -X main.version=$(V)"
 
+# 取证版：**只用于排障，不要发布**。
+#
+# `CCWEB_DIAG_BUILD=1` 让 vite 不压缩、保留函数名并生成 sourcemap，用来复现
+# 「偶发白屏 + Minified React error #185」这类只有在生产产物里才出现、又因为压缩
+# 而完全读不出组件名的 bug。装上这份、重现一次，诊断块里的栈就带真名字。
+#
+# 两条边界（见 frontend/vite.config.ts 的文件头）：
+#   - 产物 16MB（正式版约 2MB 的 dist，打进二进制约 20MB → 约 60MB）；
+#   - `.map` 里是完整源码，且后端把 `assets/*` 的缓存设成 immutable 一年——
+#     任何能访问前端的人都能下到它。拿到栈之后立刻重新 `make release` 覆盖掉。
+diag: ## 取证版构建（不压缩 + sourcemap，别发布）
+	$(MAKE) build LDFLAGS="-X main.version=$(V)-diag" CCWEB_DIAG_BUILD=1
+
 frontend:
 	@echo "==> 构建前端"
-	cd "$(FRONTEND)" && npm install --no-audit --no-fund && npm run build
+	# CCWEB_VERSION 传给 vite：诊断块里要能回答「跑的是哪个版本、哪一次构建」
+	# （见 frontend/index.html 的 diagnose）。正式包里它是 `make release V=x.y.z`
+	# 的那个版本号，不用再单独维护一份。
+	cd "$(FRONTEND)" && npm install --no-audit --no-fund && CCWEB_DIAG_BUILD="$(CCWEB_DIAG_BUILD)" CCWEB_VERSION="$(V)" npm run build
 
 build: frontend
 	@echo "==> 拷贝前端产物到 embed"
