@@ -25,6 +25,11 @@
   --color-code: var(--c-code);
   --color-code-banner: var(--c-code-banner);
   --color-code-ink: var(--c-code-ink);
+  /* 命令行（工具卡片的 Bash 命令 / 后台命令预览）：终端式绿字。
+     浅色白底绿字、深色黑底绿字，两档各自指定，不靠透明度叠出来。 */
+  --color-cmd: var(--c-cmd);
+  --color-cmd-ink: var(--c-cmd-ink);
+  --color-cmd-dim: var(--c-cmd-dim);
   --radius-panel: var(--r-panel);
   --radius-card: var(--r-card);
   --shadow-soft: var(--sh-soft);
@@ -54,6 +59,16 @@
   --c-code: #f7f7f8;
   --c-code-banner: #f1f1f3;
   --c-code-ink: #26282d;
+  /* 命令行：**白底绿字**（对齐 DSH 的终端语义——命令是在 shell 里跑的东西，
+     绿字让人一眼认出「这行可以拿去执行」）。浅色下用深绿（#1a7f37 系），
+     在白底上对比度约 5.3:1，够 WCAG AA；`--c-cmd-dim` 给 `$` 提示符这类陪伴元素，
+     比正文绿淡一档、但不至于看不见。
+     底色取一点点绿味的近白（不是纯 `#ffffff`）：卡片底本来就是白的，纯白 + 绿字
+     那块只剩一条分隔线在划分，读起来像「同一条消息里的第二段」；掺 4% 绿之后它
+     自己是一个终端块，而仍然是白底绿字。 */
+  --c-cmd: #f6fbf8;
+  --c-cmd-ink: #1a7f37;
+  --c-cmd-dim: #4a9c62;
   /* 语法着色（shiki 的 css-variables 主题，见 `lib/highlight.ts`）。
      浅色取的是「在白底上读得清、又不会跳出来抢正文」的饱和度一档：
      关键字品红、字符串绿、函数紫、常量蓝、注释灰。 */
@@ -101,6 +116,12 @@
   --c-code: #16181d;
   --c-code-banner: #1c1f26;
   --c-code-ink: #d7dae0;
+  /* **黑底绿字**：深色下命令区就是一块终端。底色取比代码块更深一档的纯黑，
+     字用亮绿（DSH 调色板里的 `green-400`），对比度约 8:1。
+     `--c-cmd-dim` 是同一色相的压暗一档，给 `$` 提示符。 */
+  --c-cmd: #0b0d10;
+  --c-cmd-ink: #4ed17e;
+  --c-cmd-dim: #2f7d4e;
   /* 深色下的语法着色：同一组色相，整体提亮两档（与 DSH 的暗色 shiki 调色板同值）。 */
   --shiki-foreground: var(--c-code-ink);
   --shiki-background: var(--c-code);
@@ -240,6 +261,54 @@ pre {
 
 .code-scroll::-webkit-scrollbar-thumb:hover {
   background: var(--c-scroll-hover);
+}
+
+/* 命令区里的滚动条：底色是 `--c-cmd` 那块终端底，`.code-scroll` 的灰滑块在上面对比度
+ * 太低（深色下命令区是纯黑，灰滑块只剩一条影子）。这里改用命令前景色掺一点透明度——
+ * 深色下是浅绿、浅色下是深绿，两档都落在「看得见但不抢戏」的位置。
+ *
+ * **必须单独一套**：`color-mix` 里引用的是**前景色**而不是上面那组灰；用 `--c-scroll`
+ * 的话两种主题下都会跟背景糊在一起（截图确认过：黑底上那条滑块几乎不可见）。 */
+.cmd-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--c-cmd-ink) 32%, transparent) transparent;
+  overscroll-behavior: contain;
+}
+
+.cmd-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.cmd-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.cmd-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--c-cmd-ink) 32%, transparent);
+  border-radius: 999px;
+}
+
+.cmd-scroll::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--c-cmd-ink) 50%, transparent);
+}
+
+/* 命令行正文的语法着色基础色。
+ *
+ * 命令区里的 shiki 分词（`common/CommandSource`）会把行首命令名标成
+ * `--shiki-token-function`、选项标成 `--shiki-token-string`——`curl` 因此单独有色，
+ * 这正是 dsh 那边「curl 高亮」的来源（它的 `TerminalBlock` 命令行只是纯文本，
+ * 真正上色的是同一个包的 shiki 高亮）。
+ *
+ * 这里只改**基础色**（`--shiki-foreground`）：普通正文、空格、标点都跟着它走，
+ * 于是整行是绿的；命令名 / 字符串 / 注释仍是调色板里的各自色相。不改这些色相——
+ * 全部染绿就退化成「整行一个颜色」，`curl` 也就看不出来了。
+ *
+ * **必须挂在 `.bg-cmd` 上而不是 `.cmd-scroll` 上**：后台命令预览那个 `pre` 没有
+ * `cmd-scroll`（它限高、纵向滚，用的是原生滚动条），但同样是命令区。 */
+.bg-cmd {
+  --shiki-foreground: var(--c-cmd-ink);
+  --shiki-background: var(--c-cmd);
 }
 
 /* 移动端安全区：对话框下方必须给 Home Indicator 留出空间。

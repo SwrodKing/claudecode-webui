@@ -8,6 +8,7 @@ import { subagentElapsed, subagentLastAction, subagentProgressLine, subagentToke
 import { useAppStore } from "../../store/useAppStore";
 import type { BackgroundTaskEntry } from "../../lib/backgroundTasks";
 import { Menu } from "../common/Menu";
+import { CommandSource } from "../common/CommandSource";
 import { StateDot, type StateDotState } from "../common/StateDot";
 import {
   IconCheck,
@@ -121,8 +122,8 @@ function backgroundDetail(
       {task.command && (
         <div>
           <p className="mb-0.5 text-faint">{t("命令", "Command")}</p>
-          <pre className="max-h-28 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md bg-code px-2 py-1.5 font-mono text-[10.5px] leading-relaxed text-code-ink">
-            {task.command}
+          <pre className="max-h-28 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-md bg-cmd px-2 py-1.5 font-mono text-[10.5px] leading-relaxed text-cmd-ink">
+            <CommandSource command={task.command} prompt={false} />
           </pre>
         </div>
       )}

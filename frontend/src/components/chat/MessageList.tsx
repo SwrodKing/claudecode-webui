@@ -1277,6 +1277,8 @@ export function MessageList({
     // 注意比的是**最近的**那个滚动容器是不是会话滚动区自己：滚轮事件的 target
     // 通常是正文里的某个元素，而它的祖先链上就有消息区（`.dsh-scroll`）。
     // 拿「有没有祖先」当条件的话，页面里的每一次滚轮都会被当成嵌套滚动。
+    // 命令块（`.cmd-scroll`）也是 `pre`，已经在这条选择器里——不要再按类名逐个补，
+    // 漏一个的表现是「在命令区里滚动，会话被拽回底部」。
     const nested = target?.closest("pre, .dsh-scroll, .code-scroll");
     if (sc && nested && nested !== sc) return;
     if (e.deltaY >= 0) return;

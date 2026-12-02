@@ -364,8 +364,10 @@ describe("按住屏幕期间暂停跟随", () => {
     el.scrollTop = 500;
     fireEvent.scroll(el);
     // 工具卡片里的命令块：滚的是它自己，读者并没有离开会话底部。
+    // 命令区用自己的 `cmd-scroll`（绿底上的一条绿滑块），这里两种都要认出——
+    // `MessageList` 的选择器是 `pre, .dsh-scroll, .code-scroll` 那一条，见下一条用例。
     const nested = document.createElement("pre");
-    nested.className = "code-scroll";
+    nested.className = "cmd-scroll";
     el.appendChild(nested);
 
     fireEvent.wheel(nested, { deltaY: -40 });

@@ -1056,6 +1056,17 @@ hub ── manager ── session ── process ── claude (NDJSON)
   - **标记了语言才有「语言 + 复制」工具条**；`CopyCodeButton` 只剩一种色调（原来分
     `dark`/`plain` 是因为底色写死）。`ReadCard` 按文件名后缀推语法、`GenericCard` 的参数块按
     JSON 着色。
+  - **命令行是终端绿字，正文代码块保持中性**（`--c-cmd` / `--c-cmd-ink` / `--c-cmd-dim`）：
+    `BashCard` 的命令区与 `TopBar` 的后台命令预览都走它——浅色白底深绿、深色黑底亮绿。
+    单列一组令牌、不复用代码块那套：命令是「可以拿去执行的一行东西」，而一屏里三块
+    彩色代码框会让人分不清重点。滚动条也单独是 `.cmd-scroll`（灰滑块在黑底上几乎看不见）。
+    `$` 提示符从主题色改成 `--c-cmd-dim`（同色相淡一档）。
+  - **命令名单独着色**（`common/CommandSource.tsx` + shiki 的 shellscript 语法）：行首那个词
+    是 `entity.name.function` → `--shiki-token-function`，所以 `curl` / `git` / `npx` 各有
+    自己的色相，选项走 `token-string`，普通正文走 `--shiki-foreground`（命令区把它指到绿色
+    令牌，整行才还是绿的）。这正是 dsh「curl 高亮」的来源——它的 `TerminalBlock` 命令行只是
+    纯文本，上色的是同一个包的 shiki 高亮。**不要写命令名单正则**：语法认得所有 shell。
+    详见 `frontend/AGENTS.md` 第 6 节。
   - 依赖是 **`shiki`**（MIT，`@shikijs/core` + `@shikijs/engine-javascript` + `@shikijs/langs`），
     版权声明见 `THIRD_PARTY_NOTICES.md`。
 - **UI 原语入库，不要重复造**：模态 `common/Dialog`、确认/输入 `common/SystemDialogs`

@@ -33,8 +33,12 @@ export function useHighlighted(code: string, lang: string | undefined, streaming
  *
  * 行与行之间用**文本换行符**连接，而不是每行一个块级 `<span>`：外层是 `pre`
  * （`white-space: pre`），换行符本身就够。
+ *
+ * 导出是给命令区用的（`BashCard` / `TopBar` 的后台命令预览）：那两处的布局是
+ * `flex`（可滚的 `pre` + 独立的复制按钮），把自己塞进 `CodeBlock` 的 div 里会打乱
+ * 兄弟关系，所以它们只要这一份「渲染分词结果」的逻辑。
  */
-function HighlightedBody({ lines }: { lines: HighlightLine[] }) {
+export function HighlightedBody({ lines }: { lines: HighlightLine[] }) {
   return (
     <>
       {lines.map((runs, i) => (

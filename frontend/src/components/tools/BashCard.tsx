@@ -1,4 +1,5 @@
 import { Collapsible } from "../common/Collapsible";
+import { CommandSource } from "../common/CommandSource";
 import { IconTerminal } from "../common/Icons";
 import type { ToolItem } from "../../lib/model";
 import { toolLabel } from "../../lib/tools";
@@ -28,21 +29,23 @@ export function BashBody({ item }: Props) {
           复制按钮。
           **按钮不能浮在命令块上面**：命令是横向可滚的，浮层会一直压在文字上——只有拖到
           最右侧才看得到「被盖住的那几个字」（截图复现过），`pr-*` 也救不了（滚动时
-          内边距跟着文字一起走）。所以按钮是这一行里的**兄弟节点**：深色底由外层给，
+          内边距跟着文字一起走）。所以按钮是这一行里的**兄弟节点**：底色由外层给，
           里面 `flex` 出「可滚的命令 + 固定的按钮」，文字滚到头也只会停在按钮左边。
-          **底色现在跟随主题**（`bg-code`）：以前写死 `bg-[#0f1115]`，浅色主题下这块
-          命令区是一块突兀的黑板。它与卡片底只差一档，所以底下那条分隔线不能省
-          ——否则「命令」和「输出」两段读起来是同一块。 */}
-      <div className="flex items-start gap-1 border-b border-line/70 bg-code py-2.5 pl-3 pr-1.5">
-        {/* `code-scroll`：滚动条自己画（overlay 滚动条的滑块是**画在内容上面**的，
-            默认样式下它会横穿这行命令 —— 截图复现过），`pb-2.5` 再在文字下面留出
-            10px 的带子专门给滑块：8–10px 的 overlay 滑块只会落在带子里，不压字。
-            光靠「自定义滚动条会变成占位的经典形态」不够稳：headless / 移动端 WebView
-            仍然是 overlay，留出这条带子才是两种形态下都成立的解法。 */}
-        <pre className="code-scroll min-w-0 flex-1 overflow-x-auto pb-2.5 text-[12px] leading-relaxed text-code-ink">
+          **命令区是终端式绿字**（`bg-cmd` / `text-cmd-ink`，对齐 DSH 的终端语义）：
+          浅色白底深绿、深色黑底亮绿，两档各自一套令牌。它比代码块更「像一条能执行的
+          命令」，而正文代码块保持中性配色——同一屏里三块彩色代码框，读起来分不清哪块
+          是重点。命令区与卡片底只差一档，所以底下那条分隔线不能省，否则「命令」和
+          「输出」两段读起来是同一块。 */}
+      <div className="flex items-start gap-1 border-b border-line/70 bg-cmd py-2.5 pl-3 pr-1.5">
+        {/* `code-scroll` 的灰滑块在那块终端底上几乎看不见，命令区用自己的
+            `cmd-scroll`（滑块跟着绿字走，见 styles.css）。
+            `pb-2.5` 再在文字下面留出 10px 的带子专门给滑块：8–10px 的 overlay 滑块
+            只会落在带子里，不压字。光靠「自定义滚动条会变成占位的经典形态」不够稳：
+            headless / 移动端 WebView 仍然是 overlay，留出这条带子才是两种形态下都
+            成立的解法。 */}
+        <pre className="cmd-scroll min-w-0 flex-1 overflow-x-auto pb-2.5 text-[12px] leading-relaxed text-cmd-ink">
           <code>
-            <span className="mr-1.5 select-none text-brand">$</span>
-            {command}
+            <CommandSource command={command} />
           </code>
         </pre>
         {command !== "" && (

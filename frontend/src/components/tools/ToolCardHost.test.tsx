@@ -140,7 +140,7 @@ describe("ToolCardHost 紧凑模式", () => {
   });
 
   it("紧凑行的 Bash 摘要用模型写的 description，命令在展开后", () => {
-    render(
+    const { container } = render(
       <ToolCardHost
         dense
         item={tool({ input: { command: "cd /w && grep -rn todo src", description: "查找待办标记" } })}
@@ -151,7 +151,10 @@ describe("ToolCardHost 紧凑模式", () => {
     // 命令首行不再挤在这一行里（那是展开后的事）。
     expect(row.textContent).not.toContain("grep -rn");
     fireEvent.click(row);
-    expect(screen.getByText(/grep -rn todo src/)).toBeInTheDocument();
+    // **不能按整段文本找**：命令正文过语法着色之后被拆成了多个 `<span>`
+    // （`grep` 是行首词、`-rn` 是字符串……），`getByText` 匹配的是单个节点的文本。
+    // 这里要的是「这段命令出现在展开后的正文里」，读容器的 textContent 才是那个意思。
+    expect(container.textContent).toContain("grep -rn todo src");
   });
 
   it("没有 description 的 Bash 仍退回命令首行", () => {
@@ -214,12 +217,50 @@ describe("工具卡片的复制入口", () => {
 
   // overlay 滚动条的滑块是画在内容**上面**的：默认样式下那条横条会横穿这一行命令
   // （截图复现过）。所以命令块自己画滚动条 + 在文字下面留一条带子给滑块。
+  // 命令区是**终端式绿底**（`bg-cmd`），滚动条因此是 `cmd-scroll`——`code-scroll`
+  // 那组灰滑块在这块底上几乎看不见。
   it("命令块的横向滚动条不会盖住文字", () => {
     render(<ToolCardHost item={tool({ input: { command: `ls ${"x".repeat(200)}` } })} />);
     const pre = screen.getByRole("button", { name: "复制命令" }).parentElement!.querySelector("pre") as HTMLElement;
-    expect(pre.className).toContain("code-scroll");
+    expect(pre.className).toContain("cmd-scroll");
     // 10px 的带子：8–10px 的 overlay 滑块只会落在这里，不压字。
     expect(pre.className).toContain("pb-2.5");
+  });
+
+  // 命令是「可以拿去执行的一行东西」，所以用终端配色（浅色白底绿字 / 深色黑底绿字）；
+  // 正文代码块保持中性。这两块都用同一组令牌会变成满屏彩色代码框。
+  it("命令区用终端绿字令牌，不是普通代码块配色", () => {
+    render(<ToolCardHost item={tool({ input: { command: "ls -la" } })} />);
+    const pre = screen.getByRole("button", { name: "复制命令" }).parentElement!.querySelector("pre") as HTMLElement;
+    expect(pre.className).toContain("text-cmd-ink");
+    expect(pre.className).not.toContain("text-code-ink");
+    const block = pre.parentElement!;
+    expect(block.className).toContain("bg-cmd");
+    expect(block.className).not.toContain("bg-code");
+  });
+
+  // 命令名单独有色：`curl` / `git` / `npx` 由 shiki 的 shellscript 语法分词成
+  // `--shiki-token-function`，这才是 dsh 那边「curl 高亮」的来源（它的终端块命令行
+  // 本身是纯文本）。**不要为此手写命令名单**——语法认得所有 shell。
+  it("命令名被分词着色，而不是整行一个颜色", async () => {
+    const cmd = "curl --unix-socket /tmp/x.sock -X POST http://localhost/api";
+    render(<ToolCardHost item={tool({ input: { command: cmd } })} />);
+    const pre = screen.getByRole("button", { name: "复制命令" }).parentElement!.querySelector("pre") as HTMLElement;
+    // 语法是懒加载的（独立 chunk），首个渲染可能是纯文本，等到它到位重渲染。
+    await waitFor(() => {
+      const spans = [...pre.querySelectorAll("code span")];
+      expect(spans.length).toBeGreaterThan(1);
+    });
+    const spans = [...pre.querySelectorAll("code span")].map((s) => ({
+      text: s.textContent ?? "",
+      color: (s as HTMLElement).style.color,
+    }));
+    // `$` 提示符排在第一位，命令名紧跟其后。
+    expect(spans.some((s) => s.text === "curl" && s.color.includes("shiki-token-function"))).toBe(true);
+    // 参数走字符串色相，与命令名分开。
+    expect(spans.some((s) => s.text === "--unix-socket" && s.color.includes("shiki-token-string"))).toBe(true);
+    // 普通正文/空格落在基础色上（命令区把它指到绿色令牌，见 styles.css 的 `.bg-cmd`）。
+    expect(spans.some((s) => s.color.includes("shiki-foreground"))).toBe(true);
   });
 
   // 输出默认是收起的：复制入口得在折叠块标题行上，不用先展开再选中。
