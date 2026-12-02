@@ -450,6 +450,11 @@ interface AppState {
   /** 从一条对话复制出新会话并打开它；title 是列表里显示的「原名（分叉）」。 */
   forkConversation: (id: string, title?: string) => Promise<boolean>;
   deleteConversation: (id: string) => Promise<boolean>;
+  /**
+   * 批量删除（历史记录页的多选）。逐条串行走 `deleteConversation`，
+   * 返回成功删除的条数；失败的留在列表里。
+   */
+  deleteConversations: (ids: string[]) => Promise<number>;
   closeSession: (id: string) => Promise<void>;
   /** 让切换后的推理等级对已在跑的会话生效（必要时按同一 id 重开进程）。 */
   applyEffortChange: (id: string, effort: string) => Promise<void>;
@@ -2834,6 +2839,53 @@ export const useAppStore = create<AppState>()((set, get) => ({
       set({ error: errText(e) });
       return false;
     }
+  },
+
+  /**
+   * 批量删除（历史记录页的多选）。
+   *
+   * **逐条串行调用 `deleteConversation`**，不另开一条并发路径：
+   * - 后端 `DELETE` 本身要等 `Manager.Close`（进程真正退出）才返回，并发发出去只是
+   *   让几条 `Manager.Close` 抢同一把锁，快不了多少；
+   * - 每一条都要走「disconnect → purgeSession → 落点重选」那一整套，重写一遍必然漂移。
+   *
+   * **落点只算一次**：`deleteConversation` 在 `activeId` 被删掉时会自己打开同工作区的
+   * 下一条；批量时那条「下一条」可能也在这次要删的名单里，于是它被打开又立刻删掉，
+   * 界面上闪一下、还多起一个 claude 进程。所以先把当前对话切走（或置空），再逐条删。
+   *
+   * 返回成功删除的条数；失败的留在列表里（`error` 已经由单条路径设过）。
+   */
+  deleteConversations: async (ids) => {
+    const targets = [...new Set(ids.filter(Boolean))];
+    if (targets.length === 0) return 0;
+    const wasActive = get().activeId;
+    if (wasActive && targets.includes(wasActive)) {
+      // 先选好落点：同工作区里第一条**不在删除名单里**的未归档对话。
+      openSeq += 1; // 作废在途的 open
+      const conv = get().conversations.find((c) => c.id === wasActive);
+      const root = conv ? workspaceFor(conv.cwd, get().workspaces) || conv.cwd : get().currentWorkspace;
+      const next = get()
+        .conversations.filter((c) => !targets.includes(c.id) && !c.archived && belongs(c.cwd, root))
+        .sort((a, b) => timeValue(b.last_active) - timeValue(a.last_active))[0];
+      if (next) await get().openConversation(next.id);
+      else {
+        get().setActive(null);
+        writeActiveId(null);
+      }
+      // 落点没打开成功（进程起不来等）时 activeId 还停在要删的那条上：
+      // 直接置空，别让后面每一轮 `deleteConversation` 各自再挑一次下一条
+      // （挑出来的可能也在名单里，等于白起一个进程再删掉）。
+      const still = get().activeId;
+      if (still && targets.includes(still)) {
+        get().setActive(null);
+        writeActiveId(null);
+      }
+    }
+    let done = 0;
+    for (const id of targets) {
+      if (await get().deleteConversation(id)) done += 1;
+    }
+    return done;
   },
 
   closeSession: async (id) => {

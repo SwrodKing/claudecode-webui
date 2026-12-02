@@ -1271,3 +1271,117 @@ func TestListRescansWhenContentReplacedKeepingMtime(t *testing.T) {
 		t.Fatalf("摘要应反映新内容：%+v", got)
 	}
 }
+
+// 删除对话要连磁盘上的转录一起删：主 jsonl + 会话目录（子代理转录、插话记账）。
+// 只写墓碑的话磁盘上会一直躺着几百 KB 的历史，而且它仍然会被 history.List 列出来。
+func TestDeleteTranscriptRemovesMainAndSessionDir(t *testing.T) {
+	root := t.TempDir()
+	id := "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	path := filepath.Join(root, "p", id+".jsonl")
+	writeJSONL(t, path,
+		`{"type":"user","sessionId":"`+id+`","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"你好"}}`)
+	// 会话目录：子代理转录 + 插话记账。
+	writeJSONL(t, filepath.Join(root, "p", id, "subagents", "agent-x1.jsonl"),
+		`{"type":"assistant","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"子代理"}]}}`)
+	writeJSONL(t, filepath.Join(root, "p", id, "interjections.jsonl"),
+		`{"uuid":"u-1"}`)
+
+	if err := DeleteTranscript(root, id); err != nil {
+		t.Fatalf("DeleteTranscript: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("主转录应被删除，stat err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "p", id)); !os.IsNotExist(err) {
+		t.Fatalf("会话目录应被删除，stat err = %v", err)
+	}
+	if TranscriptExists(root, id) {
+		t.Fatal("删完之后 TranscriptExists 应为 false")
+	}
+	got, err := List(root)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("删除后列表里不该再有它: %+v", got)
+	}
+}
+
+// 没有转录（空对话）不是错误：那种对话只有一条元数据，调用方按成功处理。
+func TestDeleteTranscriptMissingIsNotFound(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "p"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := DeleteTranscript(root, "11111111-2222-4333-8444-555555555555")
+	if !errors.Is(err, ErrTranscriptNotFound) {
+		t.Fatalf("没有转录应回 ErrTranscriptNotFound，实际 %v", err)
+	}
+	// projects 目录本身不存在同理（还没起过任何会话）。
+	err = DeleteTranscript(filepath.Join(root, "nope"), "11111111-2222-4333-8444-555555555555")
+	if !errors.Is(err, ErrTranscriptNotFound) {
+		t.Fatalf("projects 目录不存在应回 ErrTranscriptNotFound，实际 %v", err)
+	}
+}
+
+// 同 id 在多份 project 目录下都有转录（cwd 变过）：全部删掉，
+// 只删 findTranscript 挑中的那一份等于「删了还在历史里」。
+func TestDeleteTranscriptRemovesAllProjectCopies(t *testing.T) {
+	root := t.TempDir()
+	id := "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
+	writeJSONL(t, filepath.Join(root, "p1", id+".jsonl"),
+		`{"type":"user","sessionId":"`+id+`","message":{"role":"user","content":"旧目录"}}`)
+	writeJSONL(t, filepath.Join(root, "p2", id+".jsonl"),
+		`{"type":"user","sessionId":"`+id+`","message":{"role":"user","content":"新目录"}}`)
+	if err := DeleteTranscript(root, id); err != nil {
+		t.Fatalf("DeleteTranscript: %v", err)
+	}
+	for _, p := range []string{"p1", "p2"} {
+		if _, err := os.Stat(filepath.Join(root, p, id+".jsonl")); !os.IsNotExist(err) {
+			t.Fatalf("%s 下的转录应被删除，stat err = %v", p, err)
+		}
+	}
+}
+
+// 非法 id 不能拼进路径：只接受字母数字与 '-' '_'（与 findTranscript 同一道闸）。
+func TestDeleteTranscriptRejectsBadID(t *testing.T) {
+	root := t.TempDir()
+	victim := filepath.Join(root, "p", "victim.jsonl")
+	writeJSONL(t, victim, `{"type":"user","message":{"role":"user","content":"别删我"}}`)
+	if err := DeleteTranscript(root, "../p/victim"); !errors.Is(err, ErrTranscriptNotFound) {
+		t.Fatalf("非法 id 应被拒，实际 %v", err)
+	}
+	if _, err := os.Stat(victim); err != nil {
+		t.Fatalf("别的文件不该被动到: %v", err)
+	}
+}
+
+// 残骸列表要报「能腾出多少」：主转录 + 会话目录整棵树（子代理转录也算）。
+func TestTranscriptSizeCountsMainAndSessionDir(t *testing.T) {
+	root := t.TempDir()
+	id := "dddddddd-2222-4333-8444-555555555555"
+	main := `{"type":"user","sessionId":"` + id + `","message":{"role":"user","content":"你好"}}`
+	writeJSONL(t, filepath.Join(root, "p", id+".jsonl"), main)
+	sub := `{"type":"assistant","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"子代理"}]}}`
+	writeJSONL(t, filepath.Join(root, "p", id, "subagents", "agent-x1.jsonl"), sub)
+
+	got := TranscriptSize(root, id)
+	want := int64(len(main) + 1 + len(sub) + 1) // 每行都带一个换行
+	if got != want {
+		t.Fatalf("体积 = %d，应为 %d", got, want)
+	}
+
+	// 同 id 在多份 project 目录下都有转录时全部计入（q 目录下只有主转录）。
+	writeJSONL(t, filepath.Join(root, "q", id+".jsonl"), main)
+	if got, want := TranscriptSize(root, id), want+int64(len(main)+1); got != want {
+		t.Fatalf("多份副本应累加，得到 %d（应为 %d）", got, want)
+	}
+
+	// 不存在 / 非法 id 都是 0，不报错。
+	if got := TranscriptSize(root, "eeeeeeee-2222-4333-8444-555555555555"); got != 0 {
+		t.Fatalf("不存在的会话应为 0，得到 %d", got)
+	}
+	if got := TranscriptSize(root, "../p/victim"); got != 0 {
+		t.Fatalf("非法 id 应为 0，得到 %d", got)
+	}
+}

@@ -254,7 +254,13 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   `LastFor` 的自动恢复；PATCH `/api/conversations {id,pinned}` 改，列表原样带出去。
   用量快照（`usage`）是前端从 CLI 的 `usage` 算好的几个数字，后端不解释内容，只校验
   是合法 JSON 且 ≤ 2KB（`SetUsage`），随对话一起读写。
-  删除写墓碑，不删 jsonl；`LastFor`/列表/自动预热都必须跳过 deleted/archived。
+  删除先结束进程、再删转录（`history.DeleteTranscript`：主 jsonl + 会话目录），
+  最后写墓碑；`LastFor`/列表/自动预热都必须跳过 deleted/archived。
+  先删文件的话 CLI 收尾时会把它重新建出来，所以 `Manager.Close` 必须在前（它会等进程退出）。
+  老版本软删除留下的残骸（墓碑在、转录也还在）由
+  `GET /api/conversations/orphans` 列出、`POST /api/conversations/orphans/purge` 清掉
+  （转录 + `conversation.Purge` 掉墓碑本身）；`Purge` 只给这条兜底路径用，
+  正常删除仍然写墓碑——`resume` 靠它挡住一条已经不存在的会话。
 - **分叉会话的落点必须是我们生成的新 UUID**：`--resume 旧 --fork-session --session-id 新`
   实测 2.1.326 可用——历史写入新 `<新>.jsonl`、行内 `sessionId` 全部重写、旧文件字节不变。
   `process.Options.Fork` 负责拼这段参数（`--resume` 后紧跟 `--fork-session`），
@@ -427,7 +433,8 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   新增命令前先问：它会不会等对端？会就挪出去。
 - 对话路由：`GET /api/conversations`、`PATCH /api/conversations`（重命名/归档/置顶/touch/usage）、
   `POST /api/conversations/fork`（复制出新会话，需过 `ensureCwdAuthorizedReal` 与转录存在性检查）、
-  `DELETE /api/conversations?id=`（软删除）、`GET /api/history/transcript?id=`（回放）。
+  `DELETE /api/conversations?id=`（结束进程 + 删转录 + 写墓碑）、`GET /api/history/transcript?id=`（回放）。
+  老版本软删除残骸：`GET /api/conversations/orphans`、`POST /api/conversations/orphans/purge`。
 - 预览路由：`GET /api/history/preview?id=` 返回会话最近一问一答（按需接口；前端的概览卡片
   现在只报标题/路径/状态，不展示正文，这条路由保留给以后或外部调用）。
   `history.LoadPreview` 只读转录尾部 64KB、跳过 sidechain/meta 与本地命令回显，

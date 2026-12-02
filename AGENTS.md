@@ -352,8 +352,23 @@ hub ── manager ── session ── process ── claude (NDJSON)
   ③ `GET /api/conversations` 不展示「没有转录 + 没有标题 + 没在跑」的条目
   （记录保留，转录真出现时会自己回来），
   启动预热也先 `history.TranscriptExists` 再 Resume。
-- **删除是软删除**：`conversation.Delete` 写 `deleted` 墓碑并保留 jsonl；列表/自动恢复都要
-  跳过 deleted/archived。不要把「删除」实现成直接 `os.Remove` 转录。
+- **删除会真的删掉转录**：`DELETE /api/conversations?id=` 先 `Manager.Close`（等进程退出，
+  CLI 收尾时还在往转录里追加），再 `history.DeleteTranscript` 删主 jsonl 与会话目录
+  （子代理转录 / 插话记账），最后 `conversation.Delete` 写 `deleted` 墓碑。
+  **顺序不能换**：先删文件的话 CLI 会把文件重新建出来，留下一个半截转录。
+  删除失败时不写墓碑并回 500——记录留着用户才能重试。
+  墓碑仍然要写：它挡住「列表重新扫出这一条」与 `POST /api/session {resume}`
+  （那份转录已经不在了，`--resume` 只会让 CLI 直接退出）。
+  列表/自动恢复都要跳过 deleted/archived。
+  空对话（本来就没有转录）删除照常成功——`ErrTranscriptNotFound` 不算失败。
+- **老版本软删除的残骸要在历史记录页底部给一个出口**（`OrphanTranscripts`）：
+  升级前删掉的对话只有 `deleted` 墓碑、jsonl 原样留在磁盘上，它们被墓碑挡着、
+  侧栏看不到，也就没有任何入口能清掉。`GET /api/conversations/orphans` 列出
+  「墓碑在 + 转录也还在」的那些（带体积与消息数，体积含会话目录整棵树），
+  `POST /api/conversations/orphans/purge`（`ids` 为空 = 全部）删转录 + `Purge` 掉墓碑。
+  **一条都没有时整块不渲染**：新装的人永远不该看到它。**只认 `deleted` 墓碑**
+  （归档的还在列表里，不能混进来）；进程还活着的跳过；逐条独立，单条失败不影响别的。
+  别把它做成常驻功能，也别顺手让它处理「归档」——那是两件不同的事。
 - **列表摘要有缓存**（`history.List` 的 `summaryCache`）：`GET /api/conversations` /
   `GET /api/history` 每次都会列出 projectsDir 下**每一份** jsonl，而旧实现把每份都从头
   解一遍（逐行 `json.Unmarshal`，单份上限 `maxScanLines` = 20000 行）——实测 40 份 ×

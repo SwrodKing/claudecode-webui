@@ -276,7 +276,7 @@ func TestRekeyDoesNotOverwriteExisting(t *testing.T) {
 	}
 }
 
-// 软删除 / 归档状态要一起搬过去，不能因为迁移把它复活。
+// 删除墓碑 / 归档状态要一起搬过去，不能因为迁移把它复活。
 func TestRekeyKeepsDeletedFlag(t *testing.T) {
 	s, _ := Open(filepath.Join(t.TempDir(), "conversations.json"))
 	if err := s.Ensure(Record{ID: "old", Cwd: "/w"}); err != nil {

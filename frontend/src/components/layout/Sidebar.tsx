@@ -1104,7 +1104,10 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
   const askDelete = async (c: ConversationInfo) => {
     const ok = await askConfirm({
       title: t("删除对话", "Delete conversation"),
-      message: t(`「${titleOf(c)}」会从列表移除并结束运行中的进程，转录文件仍保留。`, `"${titleOf(c)}" is removed from the list and any running process is stopped; the transcript file is kept.`),
+      message: t(
+        `「${titleOf(c)}」会结束运行中的进程，并从磁盘上删除这份转录（含子代理记录）。此操作不可撤销。`,
+        `"${titleOf(c)}" stops any running process and deletes its transcript from disk (including subagent logs). This cannot be undone.`,
+      ),
       danger: true,
       confirmText: t("删除", "Delete"),
     });

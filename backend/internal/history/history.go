@@ -816,7 +816,7 @@ func subagentTotalTokens(path string) int {
 
 	subagentUsageCache.mu.Lock()
 	subagentUsageCache.m[path] = subagentUsageEntry{modTime: info.ModTime(), size: info.Size(), total: total}
-	// 条目随转录被清掉（claude 会清理旧的子代理目录）。不做后台清理：
+	// 条目在删除对话时由 prunePathCache 清掉；其余时候不做后台清理——
 	// 一个会话的子代理数量是个位到几十条，每条只有几个字段。
 	subagentUsageCache.mu.Unlock()
 	return total
@@ -1091,6 +1091,122 @@ func TranscriptExists(projectsDir, id string) bool {
 	return err == nil
 }
 
+// TranscriptSize 返回某个会话在磁盘上占用的字节数：主转录（同 id 可能有多份，
+// cwd 变过时会出现在多个 project 目录下）加上会话目录整棵树（子代理转录、
+// 插话记账、workflows）。
+//
+// 只统计普通文件，软链不计（不跟随到工作区外）。读不到的条目按 0 算——
+// 这是给人看的「大概多大」，不是配额，没必要为一次 stat 失败报错。
+func TranscriptSize(projectsDir, id string) int64 {
+	if !validSessionID(id) {
+		return 0
+	}
+	entries, err := os.ReadDir(projectsDir)
+	if err != nil {
+		return 0
+	}
+	var total int64
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(projectsDir, e.Name())
+		if st, err := os.Lstat(filepath.Join(dir, id+".jsonl")); err == nil && st.Mode().IsRegular() {
+			total += st.Size()
+		}
+		sub := filepath.Join(dir, id)
+		if st, err := os.Lstat(sub); err != nil || !st.IsDir() {
+			continue
+		}
+		_ = filepath.WalkDir(sub, func(_ string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if !d.Type().IsRegular() {
+				return nil
+			}
+			if fi, err := d.Info(); err == nil {
+				total += fi.Size()
+			}
+			return nil
+		})
+	}
+	return total
+}
+
+// DeleteTranscript 删除某个会话在磁盘上的全部痕迹：主转录 `<project>/<id>.jsonl`
+// 与会话目录 `<project>/<id>/`（子代理转录、插话记账、workflows 都在它下面）。
+//
+// 由「删除对话」调用，**必须等会话进程退出之后再调**：CLI 收尾时还会往转录里追加
+// 最后几行，先删文件的话它会把文件重新建出来，留下一个半截的转录。
+//
+// 同 id 在多个 project 目录下都有转录是可能的（cwd 变过），全部删掉——
+// findTranscript 只返回最新的那一份，留着其余的等于「删了还在历史里」。
+//
+// 顺手清掉按路径记账的两张缓存（见 prunePathCache）：文件没了，条目不会自己消失。
+//
+// 返回 ErrTranscriptNotFound 表示本来就没有转录（空对话），调用方按成功处理。
+func DeleteTranscript(projectsDir, id string) error {
+	if !validSessionID(id) {
+		return ErrTranscriptNotFound
+	}
+	entries, err := os.ReadDir(projectsDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ErrTranscriptNotFound
+		}
+		return err
+	}
+	removed := false
+	var firstErr error
+	keep := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(projectsDir, e.Name())
+		// 主转录：只删普通文件，软链一律跳过（不跟随到别处去）。
+		file := filepath.Join(dir, id+".jsonl")
+		if st, err := os.Lstat(file); err == nil && st.Mode().IsRegular() {
+			if err := os.Remove(file); err != nil {
+				keep(err)
+			} else {
+				removed = true
+			}
+		}
+		sub := filepath.Join(dir, id)
+		st, err := os.Lstat(sub)
+		if err != nil {
+			continue
+		}
+		// 会话目录是 claude 自己建的；万一它是软链，只删链接本身。
+		if st.IsDir() {
+			if err := os.RemoveAll(sub); err != nil {
+				keep(err)
+			} else {
+				removed = true
+			}
+			continue
+		}
+		if err := os.Remove(sub); err != nil {
+			keep(err)
+		} else {
+			removed = true
+		}
+	}
+	// 缓存按路径记账，文件删掉之后条目还在：不顺手清的话它们会一直躺到进程重启，
+	// 而删除恰恰是「这些 id 不会再被问到」最确定的时刻。
+	prunePathCache(id)
+	if !removed && firstErr == nil {
+		return ErrTranscriptNotFound
+	}
+	return firstErr
+}
+
 func validSessionID(id string) bool {
 	if len(id) < 8 || len(id) > 64 {
 		return false
@@ -1102,6 +1218,35 @@ func validSessionID(id string) bool {
 		return false
 	}
 	return true
+}
+
+// prunePathCache 清掉与某个会话 id 相关的缓存条目（删除对话时调用）。
+//
+// 两张缓存都按绝对路径记账：主转录摘要（`summaryCache`）与会话目录下每个子代理的
+// 累计用量（`subagentUsageCache`）。文件删掉之后条目不会自己消失——它们只在
+// 「同一路径再次被扫到、内容变了」时才更新，而这些 id 永远不会再出现。
+// 判据按**完整路径段**匹配（`/<id>.jsonl` 或 `/<id>/…`），不用子串：两个 id 互为
+// 前缀时子串匹配会误删别人的条目。
+func prunePathCache(id string) {
+	sep := string(filepath.Separator)
+	hit := func(p string) bool {
+		return strings.Contains(p, sep+id+".jsonl") || strings.Contains(p, sep+id+sep)
+	}
+	summaryCache.mu.Lock()
+	for p := range summaryCache.m {
+		if hit(p) {
+			delete(summaryCache.m, p)
+		}
+	}
+	summaryCache.mu.Unlock()
+
+	subagentUsageCache.mu.Lock()
+	for p := range subagentUsageCache.m {
+		if hit(p) {
+			delete(subagentUsageCache.m, p)
+		}
+	}
+	subagentUsageCache.mu.Unlock()
 }
 
 // SubagentMeta 是子代理转录旁的 meta.json（best-effort：读不到不算错）。

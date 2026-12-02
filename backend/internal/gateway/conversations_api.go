@@ -438,7 +438,150 @@ func (s *Server) handleForkConversation(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, map[string]any{"ok": true, "id": info.ID, "cwd": rec.Cwd})
 }
 
-// handleDeleteConversation 软删除对话（写墓碑，保留转录文件）。
+// orphanEntry 是一条「老版本软删除留下的残骸」：有 `deleted` 墓碑，但磁盘上的
+// 转录还在（旧版本的删除只写墓碑、不删 jsonl）。
+type orphanEntry struct {
+	ID string `json:"id"`
+	// Cwd / Title 取自墓碑记录；转录里可能更全，但这里只需要「认得出来是哪条」。
+	Cwd        string    `json:"cwd,omitempty"`
+	Title      string    `json:"title,omitempty"`
+	LastActive time.Time `json:"last_active"`
+	// Size 是它在磁盘上占的字节（主转录 + 会话目录），前端用来显示「能腾出多少」。
+	Size int64 `json:"size"`
+	// Messages 是转录里数出来的消息数；读不出来就是 0（不冒充「空对话」）。
+	Messages int `json:"messages,omitempty"`
+}
+
+// orphanConversations 扫出「墓碑在、转录也还在」的对话。
+//
+// 这是**给老版本兜底**用的：删除曾经是软删除（只写 `deleted` 墓碑，转录原样留着），
+// 现在删除会真删文件。升级之后，那些旧残骸既不在侧栏里（被墓碑挡着），
+// 也没有任何入口能清掉它们——磁盘上会一直躺着几百 KB 到几 MB 的历史。
+// 历史记录页底部把它们列出来，让用户自己决定删不删。
+//
+// 只认**已删除的墓碑**：归档（archived）的对话还在列表里，不能混进来。
+func (s *Server) orphanConversations() []orphanEntry {
+	if s.d.Conversations == nil {
+		return nil
+	}
+	// 转录摘要按 id 索引一次：List 内部有 mtime 缓存，命中时几乎零成本。
+	summaries := make(map[string]history.Session)
+	if hist, err := history.List(s.d.HistoryDir); err == nil {
+		for _, h := range hist {
+			summaries[h.ID] = h
+		}
+	}
+	var out []orphanEntry
+	for _, rec := range s.d.Conversations.List() {
+		if !rec.Deleted {
+			continue
+		}
+		h, hasTranscript := summaries[rec.ID]
+		if !hasTranscript {
+			continue // 墓碑对应的转录已经没了：这是正常删除之后的常态，不列
+		}
+		e := orphanEntry{ID: rec.ID, Cwd: rec.Cwd, Title: rec.Title, LastActive: rec.LastActive}
+		if e.Cwd == "" {
+			e.Cwd = h.Cwd
+		}
+		if e.Title == "" {
+			e.Title = h.Title
+		}
+		if h.UpdatedAt.After(e.LastActive) {
+			e.LastActive = h.UpdatedAt
+		}
+		e.Messages = h.Messages
+		e.Size = history.TranscriptSize(s.d.HistoryDir, rec.ID)
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].LastActive.Equal(out[j].LastActive) {
+			return out[i].LastActive.After(out[j].LastActive)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// handleListOrphanConversations 列出老版本软删除残留的转录（历史记录页底部）。
+func (s *Server) handleListOrphanConversations(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]any{"orphans": s.orphanConversations()})
+}
+
+type purgeOrphansReq struct {
+	// IDs 为空表示「全部清掉」（前端在用户确认「全部清理」时这么发）。
+	IDs []string `json:"ids,omitempty"`
+}
+
+// handlePurgeOrphanConversations 删掉这些残骸：转录文件 + 墓碑记录本身。
+//
+// **只处理已删除的墓碑**：传进来的 id 若没有墓碑（或没有删除标记），直接跳过而不是
+// 报错——前端可能拿着一个刚被别处恢复的列表点进来，那种情况下「什么都不做」是对的。
+// 逐条独立处理，单条失败不影响别的（磁盘上一个删不掉的文件不该挡住其余 20 条）。
+func (s *Server) handlePurgeOrphanConversations(w http.ResponseWriter, r *http.Request) {
+	if s.d.Conversations == nil {
+		writeErr(w, "对话存储未启用", http.StatusServiceUnavailable)
+		return
+	}
+	var req purgeOrphansReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&req); err != nil {
+		writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	targets := req.IDs
+	if len(targets) == 0 {
+		for _, rec := range s.d.Conversations.List() {
+			if rec.Deleted {
+				targets = append(targets, rec.ID)
+			}
+		}
+	}
+	var purged []string
+	var failed []map[string]string
+	for _, id := range targets {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		rec, ok := s.d.Conversations.Get(id)
+		if !ok || !rec.Deleted {
+			continue
+		}
+		// 进程还活着就不动：它的转录可能正在被写，删了会被重新建出来。
+		// 正常情况下墓碑意味着进程早就结束了，这一道只是兜底。
+		if _, live := s.d.Manager.Get(id); live {
+			failed = append(failed, map[string]string{"id": id, "error": "该对话的进程仍在运行"})
+			continue
+		}
+		if err := history.DeleteTranscript(s.d.HistoryDir, id); err != nil && !errors.Is(err, history.ErrTranscriptNotFound) {
+			s.log.Printf("清理残留转录 %s 失败: %v", id, err)
+			failed = append(failed, map[string]string{"id": id, "error": err.Error()})
+			continue
+		}
+		// 转录删掉了，墓碑也一起丢掉：它唯一的职责是挡住列表重新扫出这条，
+		// 而磁盘上已经没有可扫的东西了。留着只会在 conversations.json 里越攒越多。
+		if err := s.d.Conversations.Purge(id); err != nil && !errors.Is(err, conversation.ErrNotFound) {
+			failed = append(failed, map[string]string{"id": id, "error": err.Error()})
+			continue
+		}
+		purged = append(purged, id)
+	}
+	// 磁盘上少了几份转录，别的设备的历史记录页也该跟着刷新。
+	if len(purged) > 0 {
+		s.BroadcastConversationsChanged()
+	}
+	writeJSON(w, map[string]any{"ok": true, "purged": purged, "failed": failed})
+}
+
+// handleDeleteConversation 删除对话：结束进程、删掉磁盘上的转录，再写墓碑。
+//
+// **转录是真删**（主 jsonl + 会话目录下的子代理 / 插话记账）：用户点「删除」要的是
+// 「这段对话不存在了」，只藏起来的话磁盘上还会一直躺着一份几百 KB 的历史，
+// 而且它仍会出现在 `history.List` 里（侧栏之外的地方还能翻到）。
+//
+// 顺序不能换：`Manager.Close` 会等 claude 进程真正退出（CLI 收尾时还在往转录里追加
+// 最后几行），先删文件的话它会把文件重新建出来，留下一个半截转录。
+// 删除失败时**不写墓碑**并回 500：记录留着用户才能重试，写下去就只剩一条点不开的条目。
 func (s *Server) handleDeleteConversation(w http.ResponseWriter, r *http.Request) {
 	if s.d.Conversations == nil {
 		writeErr(w, "对话存储未启用", http.StatusServiceUnavailable)
@@ -453,12 +596,18 @@ func (s *Server) handleDeleteConversation(w http.ResponseWriter, r *http.Request
 		writeErr(w, "对话不存在", http.StatusNotFound)
 		return
 	}
+	_ = s.d.Manager.Close(id)
+	// 没有转录（空对话）不是错误：那种对话本来就只有一条元数据。
+	if err := history.DeleteTranscript(s.d.HistoryDir, id); err != nil && !errors.Is(err, history.ErrTranscriptNotFound) {
+		s.log.Printf("删除对话 %s 的转录失败: %v", id, err)
+		writeErr(w, "删除转录文件失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	if err := s.d.Conversations.Delete(id); err != nil {
 		writeErr(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	_ = s.d.Manager.Close(id)
-	// 删除是软删除，但列表里那一行必须立刻消失（别的设备不知道用户刚删了它）。
+	// 列表里那一行必须立刻消失（别的设备不知道用户刚删了它）。
 	s.BroadcastConversationsChanged()
 	writeJSON(w, map[string]any{"ok": true})
 }

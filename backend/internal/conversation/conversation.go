@@ -270,8 +270,11 @@ func (s *Store) SetPinned(id string, pinned bool) error {
 	})
 }
 
-// Delete 软删除一条对话：写墓碑而不是删转录文件，避免误删历史。
-// 墓碑保证它不会再出现在列表里，转录仍可从历史记录里找回。
+// Delete 记下一条对话的删除墓碑（转录文件由网关 `history.DeleteTranscript` 删掉）。
+//
+// 墓碑**不是**「删除动作本身」：它保证这个 id 不会再被列出来、也不会被
+// `POST /api/session {resume}` 重新拉起来（那份转录已经不在了，`--resume` 只会让
+// CLI 直接退出）。claude 的进程若在删文件之后还写回了一份，墓碑是唯一还能挡住它的东西。
 func (s *Store) Delete(id string) error {
 	return s.mutate(func(f *storedFile) error {
 		rec, ok := f.Records[id]
@@ -281,6 +284,23 @@ func (s *Store) Delete(id string) error {
 		rec.Deleted = true
 		rec.Archived = false
 		f.Records[id] = rec
+		return nil
+	})
+}
+
+// Purge 彻底丢掉一条对话的应用级记录（含墓碑本身）。
+//
+// 只用于「清理老版本软删除留下的残骸」：那份转录已经由
+// `history.DeleteTranscript` 删掉了，墓碑再留着没有任何作用（它唯一的职责是挡住
+// 列表重新扫出这一条，而磁盘上已经没有可扫的东西）。**正常删除不要走它**——
+// `Delete` 写的墓碑要留着，否则 `POST /api/session {resume}` 会去拉一个不存在的
+// 会话，CLI 直接退出。
+func (s *Store) Purge(id string) error {
+	return s.mutate(func(f *storedFile) error {
+		if _, ok := f.Records[id]; !ok {
+			return ErrNotFound
+		}
+		delete(f.Records, id)
 		return nil
 	})
 }

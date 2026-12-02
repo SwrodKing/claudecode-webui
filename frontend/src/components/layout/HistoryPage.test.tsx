@@ -158,3 +158,120 @@ describe("HistoryPage 行操作", () => {
     await waitFor(() => expect(deleteConversation).toHaveBeenCalledWith("c-1"));
   });
 });
+
+// 多选删除：**只有多选，没有全选**。每一条都是磁盘上一份不可恢复的转录，
+// 「全选」会把「清理几条」变成一次手滑删掉整个工作区的历史。
+describe("HistoryPage 多选删除", () => {
+  const deleteConversations = vi.fn(async (ids: string[]) => ids.length);
+  const deleteConversation = vi.fn(async () => true);
+  const askConfirmMock = vi.mocked(askConfirm);
+
+  beforeEach(() => {
+    localStorage.clear();
+    deleteConversations.mockClear();
+    deleteConversation.mockClear();
+    askConfirmMock.mockReset();
+    useAppStore.setState({
+      workspaces: [{ path: cwd, name: "demo", last_used: "", exists: true }],
+      conversations: [
+        { id: "c-1", cwd, title: "会话甲", created_at: "", last_active: "2026-01-02T00:00:00Z", messages: 3, archived: false, live: false },
+        { id: "c-2", cwd, title: "会话乙", created_at: "", last_active: "2026-01-01T00:00:00Z", messages: 1, archived: false, live: false },
+        { id: "c-3", cwd, title: "会话丙", created_at: "", last_active: "2025-12-31T00:00:00Z", messages: 2, archived: false, live: false },
+      ],
+      refreshConversations: vi.fn(async () => {}),
+      deleteConversation,
+      deleteConversations,
+    });
+  });
+
+  it("默认没有多选态，也没有「全选」这类入口", () => {
+    render(<HistoryPage onClose={() => {}} />);
+    expect(screen.getByRole("button", { name: "多选" })).toBeInTheDocument();
+    // 「全选」不存在——这是刻意的，别加回来。
+    expect(screen.queryByRole("button", { name: /全选/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^删除 \d+ 条$/ })).toBeNull();
+  });
+
+  it("进多选后点行是勾选而不是打开；按钮数字跟着勾选走", async () => {
+    const openConversation = vi.fn(async () => true);
+    useAppStore.setState({ openConversation });
+    render(<HistoryPage onClose={() => {}} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "多选" }));
+    // 进多选后行内那两颗固定按钮整组隐藏（删除已在页头，同时可点只会误触）。
+    expect(screen.queryByRole("button", { name: "归档 会话甲" })).toBeNull();
+    // 一条都没勾时删除按钮是禁用的。
+    expect(screen.getByRole("button", { name: "删除 0 条" })).toBeDisabled();
+
+    fireEvent.click(screen.getByText("会话甲"));
+    expect(openConversation).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "删除 1 条" })).toBeEnabled();
+
+    fireEvent.click(screen.getByText("会话乙"));
+    expect(screen.getByRole("button", { name: "删除 2 条" })).toBeInTheDocument();
+
+    // 再点一次取消勾选。
+    fireEvent.click(screen.getByText("会话甲"));
+    expect(screen.getByRole("button", { name: "删除 1 条" })).toBeInTheDocument();
+  });
+
+  it("批量删除先确认，确认后按勾选的 id 一次交下去", async () => {
+    askConfirmMock.mockResolvedValue(false);
+    render(<HistoryPage onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "多选" }));
+    fireEvent.click(screen.getByText("会话甲"));
+    fireEvent.click(screen.getByText("会话丙"));
+
+    fireEvent.click(screen.getByRole("button", { name: "删除 2 条" }));
+    await waitFor(() => expect(askConfirmMock).toHaveBeenCalledWith(expect.objectContaining({ danger: true })));
+    expect(deleteConversations).not.toHaveBeenCalled();
+
+    askConfirmMock.mockResolvedValue(true);
+    fireEvent.click(screen.getByRole("button", { name: "删除 2 条" }));
+    await waitFor(() => expect(deleteConversations).toHaveBeenCalledWith(["c-1", "c-3"]));
+  });
+
+  it("全部删成功后退回普通列表并提示；取消则清空勾选", async () => {
+    askConfirmMock.mockResolvedValue(true);
+    useAppStore.setState({ toast: null });
+    render(<HistoryPage onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "多选" }));
+    fireEvent.click(screen.getByText("会话甲"));
+    fireEvent.click(screen.getByRole("button", { name: "删除 1 条" }));
+
+    await waitFor(() => expect(useAppStore.getState().toast?.text).toContain("已删除 1 条"));
+    // 退回普通态：行内按钮回来了。
+    expect(await screen.findByRole("button", { name: "归档 会话甲" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "多选" })).toBeInTheDocument();
+  });
+
+  // 有失败就留在多选态：用户要看着哪几条没删掉、再试一次。
+  it("部分失败时停在多选态，不谎报全部删掉", async () => {
+    deleteConversations.mockResolvedValueOnce(1);
+    askConfirmMock.mockResolvedValue(true);
+    render(<HistoryPage onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "多选" }));
+    fireEvent.click(screen.getByText("会话甲"));
+    fireEvent.click(screen.getByText("会话乙"));
+    fireEvent.click(screen.getByRole("button", { name: "删除 2 条" }));
+
+    await waitFor(() => expect(deleteConversations).toHaveBeenCalled());
+    // 还在多选态：页头仍是删除按钮，行内按钮仍隐藏。
+    expect(screen.getByRole("button", { name: "删除 2 条" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "归档 会话甲" })).toBeNull();
+  });
+
+  // 搜索把勾过的那条筛掉之后，按钮上的数字必须跟着变小：
+  // 否则用户会删掉一条自己此刻根本看不见的对话。
+  it("搜索筛掉的条目不计入勾选数", async () => {
+    render(<HistoryPage onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "多选" }));
+    fireEvent.click(screen.getByText("会话甲"));
+    fireEvent.click(screen.getByText("会话乙"));
+    expect(screen.getByRole("button", { name: "删除 2 条" })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByPlaceholderText("搜索历史会话"), { target: { value: "甲" } });
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "删除 1 条" })).toBeInTheDocument());
+  });
+});

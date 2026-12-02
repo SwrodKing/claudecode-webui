@@ -262,6 +262,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/conversations", s.authed(s.handleListConversations))
 	s.mux.HandleFunc("PATCH /api/conversations", s.authed(s.handlePatchConversation))
 	s.mux.HandleFunc("DELETE /api/conversations", s.authed(s.handleDeleteConversation))
+	// 老版本软删除留下的残骸（墓碑在、转录也还在）：历史记录页底部列出并清理。
+	s.mux.HandleFunc("GET /api/conversations/orphans", s.authed(s.handleListOrphanConversations))
+	s.mux.HandleFunc("POST /api/conversations/orphans/purge", s.authed(s.handlePurgeOrphanConversations))
 	s.mux.HandleFunc("POST /api/conversations/fork", s.authed(s.handleForkConversation))
 	// 自动化任务（宿主级调度）：任务列表 / 增删改 / 暂停恢复 / 立即执行 / 运行记录。
 	s.mux.HandleFunc("GET /api/schedules", s.authed(s.handleListSchedules))

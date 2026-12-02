@@ -657,3 +657,248 @@ func TestArchiveIdleConversationIsSilent(t *testing.T) {
 		t.Fatal("归档没生效")
 	}
 }
+
+// 删除对话要连转录文件一起删：只写墓碑的话磁盘上还留着一份完整历史，
+// 用户看到的「删了」与磁盘上的状态不一致。
+func TestDeleteConversationRemovesTranscriptFile(t *testing.T) {
+	srv, mgr := newTestServer(t, "")
+	store := withConversationStore(t, srv)
+	id := "33333333-4444-4555-8666-777777777777"
+	writeTranscript(t, srv.d.HistoryDir, id, srv.d.ProjectsRoot)
+	path := filepath.Join(srv.d.HistoryDir, "-tmp-work", id+".jsonl")
+	// 会话目录（子代理转录 / 插话记账）也要一起消失。
+	sub := filepath.Join(srv.d.HistoryDir, "-tmp-work", id, "subagents", "agent-a1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(sub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sub, []byte(`{"type":"assistant","isSidechain":true}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/conversations?id="+id, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("转录文件应被删除，stat err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(srv.d.HistoryDir, "-tmp-work", id)); !os.IsNotExist(err) {
+		t.Fatalf("会话目录应被删除，stat err = %v", err)
+	}
+	// 进程也要先结束（否则 CLI 会把转录重新建出来）。
+	closed := false
+	for _, c := range mgr.closed {
+		if c == id {
+			closed = true
+		}
+	}
+	if !closed {
+		t.Fatalf("删除应先结束会话进程: %v", mgr.closed)
+	}
+	if got, _ := store.Get(id); !got.Deleted {
+		t.Fatalf("墓碑没写下来: %+v", got)
+	}
+	// 历史列表里也不该再有它。
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/history", nil))
+	var body struct {
+		History []struct {
+			ID string `json:"id"`
+		} `json:"history"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range body.History {
+		if h.ID == id {
+			t.Fatal("删除后仍出现在历史列表里")
+		}
+	}
+}
+
+// 删除空对话（没有转录）不能被「文件不存在」挡成失败。
+func TestDeleteConversationWithoutTranscriptSucceeds(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	store := withConversationStore(t, srv)
+	id := "44444444-5555-4666-8777-888888888888"
+	if err := store.Touch(id, srv.d.ProjectsRoot); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/conversations?id="+id, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("delete code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got, _ := store.Get(id); !got.Deleted {
+		t.Fatalf("墓碑没写下来: %+v", got)
+	}
+}
+
+// 老版本软删除留下的残骸：墓碑在、转录也还在。历史记录页底部要能列出来并清掉。
+func TestOrphanConversationsListAndPurge(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	store := withConversationStore(t, srv)
+
+	// 1) 残骸：有转录、有 deleted 墓碑（旧版本的删除留下的）。
+	orphanID := "77777777-8888-4999-8aaa-bbbbbbbbbbbb"
+	writeTranscript(t, srv.d.HistoryDir, orphanID, srv.d.ProjectsRoot)
+	if err := store.Touch(orphanID, srv.d.ProjectsRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(orphanID); err != nil {
+		t.Fatal(err)
+	}
+	// 会话目录也要被算进体积并一起删掉。
+	sub := filepath.Join(srv.d.HistoryDir, "-tmp-work", orphanID, "subagents", "agent-a1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(sub), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sub, []byte(`{"type":"assistant"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2) 正常对话：有转录、没有墓碑——不能出现在残骸列表里。
+	liveID := "88888888-9999-4aaa-8bbb-cccccccccccc"
+	writeTranscript(t, srv.d.HistoryDir, liveID, srv.d.ProjectsRoot)
+	if err := store.Touch(liveID, srv.d.ProjectsRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3) 墓碑对应的转录已经没了（正常删除之后的常态）：也不列。
+	goneID := "99999999-aaaa-4bbb-8ccc-dddddddddddd"
+	if err := store.Touch(goneID, srv.d.ProjectsRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(goneID); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/conversations/orphans", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list code = %d: %s", rec.Code, rec.Body.String())
+	}
+	var list struct {
+		Orphans []struct {
+			ID       string `json:"id"`
+			Title    string `json:"title"`
+			Size     int64  `json:"size"`
+			Messages int    `json:"messages"`
+		} `json:"orphans"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Orphans) != 1 || list.Orphans[0].ID != orphanID {
+		t.Fatalf("残骸列表应只含 %s: %+v", orphanID, list.Orphans)
+	}
+	if list.Orphans[0].Size <= 0 || list.Orphans[0].Messages == 0 {
+		t.Fatalf("应报出体积与消息数: %+v", list.Orphans[0])
+	}
+
+	// 清理：转录 + 会话目录消失，墓碑记录本身也丢掉（它已经没有要挡的东西了）。
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/conversations/orphans/purge", strings.NewReader(`{"ids":["`+orphanID+`"]}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("purge code = %d: %s", rec.Code, rec.Body.String())
+	}
+	var purged struct {
+		Purged []string `json:"purged"`
+		Failed []struct {
+			ID    string `json:"id"`
+			Error string `json:"error"`
+		} `json:"failed"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &purged); err != nil {
+		t.Fatal(err)
+	}
+	if len(purged.Purged) != 1 || purged.Purged[0] != orphanID || len(purged.Failed) != 0 {
+		t.Fatalf("清理结果不对: %+v", purged)
+	}
+	if _, err := os.Stat(filepath.Join(srv.d.HistoryDir, "-tmp-work", orphanID+".jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("转录应被删除，stat err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(srv.d.HistoryDir, "-tmp-work", orphanID)); !os.IsNotExist(err) {
+		t.Fatalf("会话目录应被删除，stat err = %v", err)
+	}
+	if _, ok := store.Get(orphanID); ok {
+		t.Fatal("墓碑记录本身也该丢掉（磁盘上已经没有要挡的东西了）")
+	}
+	// 正常对话一个字节都不能动。
+	if _, err := os.Stat(filepath.Join(srv.d.HistoryDir, "-tmp-work", liveID+".jsonl")); err != nil {
+		t.Fatalf("正常对话的转录不该被动到: %v", err)
+	}
+}
+
+// 传进来的 id 没有删除墓碑时跳过而不是报错：前端可能拿着刚被别处恢复的列表点进来。
+func TestPurgeOrphansSkipsNonDeleted(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	store := withConversationStore(t, srv)
+	id := "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	writeTranscript(t, srv.d.HistoryDir, id, srv.d.ProjectsRoot)
+	if err := store.Touch(id, srv.d.ProjectsRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/conversations/orphans/purge", strings.NewReader(`{"ids":["`+id+`"]}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("purge code = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Purged []string `json:"purged"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Purged) != 0 {
+		t.Fatalf("没删过的对话不该被清理: %+v", body)
+	}
+	if _, err := os.Stat(filepath.Join(srv.d.HistoryDir, "-tmp-work", id+".jsonl")); err != nil {
+		t.Fatalf("转录不该被动到: %v", err)
+	}
+	if got, _ := store.Get(id); got.Deleted {
+		t.Fatalf("记录不该被改: %+v", got)
+	}
+}
+
+// ids 为空 = 全部清掉（前端「全部清理」就是这么发的）。
+func TestPurgeOrphansEmptyIDsMeansAll(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	store := withConversationStore(t, srv)
+	var ids []string
+	for _, id := range []string{
+		"bbbbbbbb-1111-4222-8333-444444444444",
+		"cccccccc-1111-4222-8333-444444444444",
+	} {
+		writeTranscript(t, srv.d.HistoryDir, id, srv.d.ProjectsRoot)
+		if err := store.Touch(id, srv.d.ProjectsRoot); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Delete(id); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/conversations/orphans/purge", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("purge code = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Purged []string `json:"purged"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Purged) != len(ids) {
+		t.Fatalf("应清掉全部 %d 条: %+v", len(ids), body)
+	}
+	for _, id := range ids {
+		if _, ok := store.Get(id); ok {
+			t.Fatalf("%s 的墓碑记录应被丢掉", id)
+		}
+	}
+}

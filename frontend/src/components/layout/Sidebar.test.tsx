@@ -295,7 +295,7 @@ describe("Sidebar 会话行的管理入口", () => {
     expect(actions.className).not.toContain("focus-within");
   });
 
-  // 行内按钮即点即生效：归档不动转录（软删除），置顶只是列表偏好。
+  // 行内按钮即点即生效：归档不动转录，置顶只是列表偏好。
   it("行内的归档与置顶按钮直接改对话状态", () => {
     const archiveConversation = vi.fn(async () => true);
     const pinConversation = vi.fn(async () => true);

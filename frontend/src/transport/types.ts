@@ -772,6 +772,22 @@ export interface SubagentTranscriptPayload extends TranscriptPayload {
   meta?: SubagentMeta;
 }
 
+/**
+ * 老版本软删除留下的残骸（`GET /api/conversations/orphans`）。
+ *
+ * 旧版本的「删除对话」只写 `deleted` 墓碑、不删转录，于是升级之后这些转录既不在
+ * 侧栏里、也没有任何入口能清掉。历史记录页底部把它们列出来让用户自己决定。
+ */
+export interface OrphanConversation {
+  id: string;
+  cwd?: string;
+  title?: string;
+  last_active: string;
+  /** 磁盘占用（主转录 + 会话目录整棵树），字节。 */
+  size: number;
+  messages?: number;
+}
+
 /** 一个已安装的 claude 版本（/api/claude/status）。 */
 export interface ClaudeVersion {
   version: string;
