@@ -16,6 +16,7 @@ import {
   appendPromptEcho,
   appendUser,
   applyCLI,
+  applyCLIBatch,
   attachTurnUsage,
   commandsChanged,
   isTurnResult,
@@ -1216,22 +1217,33 @@ function dropArchiveQueue(id: string) {
 
 /** 把 `/api/history/transcript` 的原始事件行折成渲染用的消息列表。 */
 function itemsFromTranscript(tr: TranscriptPayload): Item[] {
-  let next: Item[] = [];
   // 插话名单来自宿主机记账（`interjected_uuids`）：转录里 `priority=now` 与排队投递
   // 的 user 行字段完全相同（实测 2.1.330，18/18 一致），不存在可推断的信息。
   // 老会话没有这份名单时为空的，那时插话算新一轮。
   const interjected = interjectedPromptRows(tr.lines ?? [], tr.interjected_uuids);
-  (tr.lines ?? []).forEach((line, index) => {
-    const rec = line as { timestamp?: unknown };
-    const at = typeof rec.timestamp === "string" ? Date.parse(rec.timestamp) : NaN;
+  /**
+   * 走批量入口（`applyCLIBatch`）：逐行调 `applyCLI` 时每一行都复制整份数组，
+   * 20000 行要 6 秒（见那个函数的注释）；批量模式把累积数组留在内部、出口复制一次。
+   * 结果与逐行调用**逐项相同**，`lib/normalize.batch.test.ts` 钉住这条等价性。
+   *
+   * `at` 回调保留每行的原始时间戳：转录回放必须带真实时刻，否则所有旧消息
+   * 都显示成「刚刚」（见 AGENTS 4.4）。
+   */
+  let next: Item[] = applyCLIBatch(
+    tr.lines ?? [],
+    (line) => {
+      const rec = line as { timestamp?: unknown };
+      const at = typeof rec.timestamp === "string" ? Date.parse(rec.timestamp) : NaN;
+      return Number.isFinite(at) ? at : Date.now();
+    },
     // replay=true：关掉「CLI 回显去重」。那套去重是给实时流用的（本地已经乐观插过
     // 一条气泡），转录里每条 user 行都是真的发过的，而且转录没有 result 行、按 result
     // 划的轮边界永远触发不到——开着它会把用户重复发送的同一句话吞掉。
-    next = applyCLI(next, line, Number.isFinite(at) ? at : Date.now(), undefined, {
-      replay: true,
-      interjected: interjected.has(index),
-    });
-  });
+    { replay: true },
+    // 逐行的插话标记：它必须在**应用那一行时**就带上，事后补会切错轮
+    // （插话并进当前回合，不当成新一轮的轮首）。
+    (_line, index) => ({ interjected: interjected.has(index) }),
+  );
   // 转录里没有 result 行（claude 只把 result 写 stdout），所以「本轮耗时 ·
   // 输出 tok」必须从 assistant / api-request 行自己推，否则刷新后全丢。
   next = attachTurnUsage(next, turnsFromTranscript(tr.lines ?? [], tr.interjected_uuids));

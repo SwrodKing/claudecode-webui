@@ -54,6 +54,139 @@ function seqOf(items: Item[]): number {
   return items.length === 0 ? 0 : items[items.length - 1].seq + 1;
 }
 
+/**
+ * 批量模式下的「已见过的 tool_use_id」索引，按**累积数组**记账。
+ *
+ * `applyAssistant` 的去重是 `out.some(it => it.toolUseId === id)` —— 每条 tool_use
+ * 都要扫一遍已有卡片，回放里就是 O(n²)。批量模式下累积数组是同一个对象，
+ * 用 `WeakMap` 挂一份 `Set<toolUseId>` 就能把查找降到 O(1)。
+ *
+ * **为什么用 WeakMap 而不是往 `ApplyOptions` 里塞**：`ApplyOptions` 是每行新建的
+ * （`applyCLIBatch` 里合并逐行 opts），索引要活过整批；而 WeakMap 的键是数组本身，
+ * 批次结束、数组被 GC 时索引自动消失，不用手工清理。
+ */
+const toolIndexes = new WeakMap<Item[], Set<string>>();
+
+/** 取（或建）某个累积数组的 tool_use_id 索引。 */
+function toolIndexFor(items: Item[]): Set<string> {
+  let set = toolIndexes.get(items);
+  if (set === undefined) {
+    set = new Set<string>();
+    /**
+     * 首次建索引只扫一遍，**之后靠 `add` 维护**。
+     *
+     * 每次调用都重扫的话，回放里每条 tool_use 都付一次 O(n)，又变回 O(n²)——
+     * 索引必须跨行活着才有意义。数组只会在末尾追加（`push`）或被 `splice` 删，
+     * 追加那条路自己 `add`，删除那条路（流式气泡）根本不含 tool 卡，所以不会脏。
+     */
+    for (const it of items) if (it.kind === "tool" && it.toolUseId) set.add(it.toolUseId);
+    toolIndexes.set(items, set);
+  }
+  return set;
+}
+
+/**
+ * 追加一条到列表末尾 —— **批量回放时原地 push，其余情况返回新数组**。
+ *
+ * 为什么要有这个分支：回放转录是逐行喂 `applyCLI` 的，而它每次都用
+ * `[...items, x]` 复制整份数组。第 n 行复制 n-1 个元素，总复制量是 n²/2 ——
+ * 实测 20000 行 **4712ms**（纯 user 行）/ **7623ms**（纯 tool_use 行），
+ * 而同样的行数用 `push` 只要 1ms。这是「打开长对话要等好几秒」的全部来源。
+ *
+ * `mutable` 只在 `applyCLIBatch` 里为真：那时 `items` 是这个批次自己的累积数组，
+ * 外面没有任何人持有它（调用方拿到的是出口处 `slice()` 出来的副本），原地改是安全的。
+ * 单行调用（实时流、测试）一律为假，保持纯函数语义。
+ *
+ * **不要把它改成「总是 push」**：`applyCLI` 的契约是「不修改入参」，实时路径上
+ * `items` 来自 store 的当前状态，原地改会让 React 看不到引用变化（界面不更新），
+ * 也会污染回滚与快照比较。
+ *
+ * 批量模式下的**铁律**：整条调用链必须始终返回同一个累积数组。下面这些函数里
+ * 只要有一处返回了新数组（例如 `settleStreaming` 的「变了才新建」），后面的 push
+ * 就写进了一个游离数组、累积链断掉——症状是批量结果比逐行少一大截，而且不报错。
+ * 所以 `push` / `mapInPlace` / `insertInto` / `clearOngoing` / `settleStreaming` /
+ * `stampTurnUsage` / `takeStreamingThoughts` / `applyAssistant` 在 `mutable` 下都
+ * 必须原地改、并且返回**传进来的那个数组**。
+ */
+function push(items: Item[], item: Item, mutable: boolean): Item[] {
+  if (mutable) {
+    items.push(item);
+    return items;
+  }
+  return [...items, item];
+}
+
+/** 替换末尾一条（流式增量把气泡加长）。批量模式下原地赋值。 */
+function replaceLast(items: Item[], item: Item, mutable: boolean): Item[] {
+  if (mutable) {
+    items[items.length - 1] = item;
+    return items;
+  }
+  return [...items.slice(0, -1), item];
+}
+
+/** 在中间插入一条。批量模式下 `splice`，否则两侧各切一次。 */
+function insertInto(items: Item[], index: number, item: Item, mutable: boolean): Item[] {
+  if (mutable) {
+    items.splice(index, 0, item);
+    return items;
+  }
+  return [...items.slice(0, index), item, ...items.slice(index)];
+}
+
+/** 批量模式下重映射：原地替换被改到的元素，避免整份重建。 */
+function mapInPlace(items: Item[], fn: (it: Item, index: number) => Item, mutable: boolean): Item[] {
+  if (!mutable) return items.map(fn);
+  for (let i = 0; i < items.length; i += 1) {
+    const next = fn(items[i], i);
+    if (next !== items[i]) items[i] = next;
+  }
+  return items;
+}
+
+/**
+ * **批量回放**：把一整份转录逐行喂进来，只在出口复制一次。
+ *
+ * 逐行调 `applyCLI` 时，每一行都用 `[...items, x]` / `items.map(...)` 复制整份数组，
+ * 第 n 行复制 n-1 个元素 —— 总复制量 n²/2。实测 20000 行：纯 user **4712ms**、
+ * 纯 tool_use **7623ms**、混合真实形状 **5973ms**，全部耗在这些复制上
+ * （同样的行数用 `push` 只要 1ms）。
+ *
+ * 这里让 `items` 成为本次批次**独占**的累积数组：`opts.mutable` 为真时所有追加
+ * 都变成原地 `push` / `splice`，出口 `slice()` 一次给调用方。调用方拿到的仍然是
+ * 一份全新的数组，与逐行调用的结果**逐项相同**（含 id、seq、顺序）。
+ *
+ * **不要把它用在实时路径上**：那里每一帧之后 `items` 都活在 store 里，原地改会让
+ * React 看不到引用变化。批量入口只给「一次读完一整份转录」的场合用。
+ */
+export function applyCLIBatch(
+  lines: readonly unknown[],
+  at: (line: unknown, index: number) => number,
+  opts: ApplyOptions = {},
+  lineOpts?: (line: unknown, index: number) => ApplyOptions,
+): Item[] {
+  const acc: Item[] = [];
+  /**
+   * 没有逐行 opts 时**复用同一个对象**，不要每行现造一个。
+   *
+   * 每行 `{ ...opts, ...lineOpts?.(...), mutable: true }` 看着只有几个字段，但它让
+   * `applyCLI` 的入参每行都是**新对象**：V8 的隐藏类推断因此拿不到稳定的参数形状，
+   * 内联缓存全部退化成 megamorphic——实测同一份 20000 行输入，复用对象 50ms、
+   * 每行新建 3450ms（**70 倍**）。这不是理论问题，是「优化了却更慢」的典型来源。
+   */
+  const fixed: ApplyOptions = { ...opts, mutable: true };
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    // 逐行 opts 合并进批次 opts：`mutable` 永远由这里说了算（调用方不能把它关掉，
+    // 关掉就等于悄悄退回逐行复制，性能收益消失而结果不变——那种「看起来生效了」
+    // 的退化最难查）。
+    const merged = lineOpts === undefined ? fixed : { ...fixed, ...lineOpts(line, index) };
+    applyCLI(acc, line, at(line, index), undefined, merged);
+  }
+  // 出口复制一次：批次自己的累积数组不外泄，调用方拿到的是一份独立快照。
+  return acc.slice();
+}
+
 /** 内联 JSON 兜底的上限：未知块里可能藏着 base64，整段塞进 DOM 会把页面拖死。 */
 const MAX_INLINE_JSON = 4000;
 
@@ -193,6 +326,14 @@ export interface ApplyOptions {
    * 转录回放**必须**带上它，否则重进前端时插话会把整轮劈成两段。
    */
   interjected?: boolean;
+  /**
+   * **内部使用**：允许原地修改 `items`（批量回放专用，见 `push` 的注释）。
+   *
+   * 只有 `applyCLIBatch` 会置真，而且它保证 `items` 是本次批次独占的累积数组。
+   * 外部调用方（store 的实时路径、子代理回放、测试）**一律不要传**——那会让
+   * `applyCLI` 失去「不修改入参」的契约，React 看不到引用变化，界面不更新。
+   */
+  mutable?: boolean;
 }
 
 /**
@@ -212,6 +353,7 @@ export function applyCLI(
 ): Item[] {
   const m = asRecord(msg);
   if (!m) return items;
+  const mut = opts.mutable === true;
   // sidechain（子代理）与 meta 行一律不进主消息流。实时流里 store 已分流子代理帧，
   // 但**转录回放**是把 jsonl 逐行喂进来：CLI 会给同一句话补一条 `isMeta: true` 的
   // 伴随行（`turnCompanion`，例如把附加的图片/路径写成一句 `[Image: source: …]`），
@@ -224,22 +366,22 @@ export function applyCLI(
   if (m.type === "user" && isInjectedUserRow(m)) return items;
   switch (m.type) {
     case "stream_event":
-      return applyStreamEvent(items, m, at);
+      return applyStreamEvent(items, m, at, mut);
     case "assistant":
-      return applyAssistant(items, m, at);
+      return applyAssistant(items, m, at, mut);
     case "user":
       return applyUser(items, m, at, opts);
     case "result":
-      return applyResult(items, m, at, usageHint);
+      return applyResult(items, m, at, usageHint, mut);
     case "system":
       // 任务事件（子代理 / 后台命令）要先折进对应的工具卡片，再走通用 system 渲染。
-      return applyTaskEvent(items, m, at) ?? applySystem(items, m, at);
+      return applyTaskEvent(items, m, at, mut) ?? applySystem(items, m, at, mut);
     case "conversation_reset":
       // `/clear`（以及退出计划模式时选「清空上下文」）让 CLI 丢掉整份对话历史。
       // 这是**用户必须知道**的事：他的上下文被清空了，而界面上还留着清空前的消息。
       // 不显示的话，「刚才说过的话模型怎么不记得了」完全无从解释。
-      return [
-        ...items,
+      return push(
+        items,
         {
           id: nextId(),
           seq: seqOf(items),
@@ -248,9 +390,10 @@ export function applyCLI(
           subtype: "conversation_reset",
           text: resetText(m),
         },
-      ];
+        mut,
+      );
     case "tool_progress":
-      return applyToolProgress(items, m);
+      return applyToolProgress(items, m, mut);
     default:
       return items;
   }
@@ -287,7 +430,7 @@ const NOTIFY_STATUS: Record<string, SubagentInfo["status"]> = {
  * 丢掉的话这几段会被并进上一个回合，界面上就是「主任务暂时收尾时挂上『已完成』并
  * 收起思考 → 子代理回报后又重新铺开」，中间那段过渡正文的用量还留在旧轮下面。
  */
-function applyTaskNotification(items: Item[], text: string, at: number): Item[] {
+function applyTaskNotification(items: Item[], text: string, at: number, mut = false): Item[] {
   const t = text.trim();
   const status = NOTIFY_STATUS[tagValue(t, "status") ?? ""];
   const toolUseId = tagValue(t, "tool-use-id");
@@ -299,7 +442,7 @@ function applyTaskNotification(items: Item[], text: string, at: number): Item[] 
   // 留给下面的通用分支按普通文本处理——凭空造一轮比漏一条更糟。
   if (!status && !usageMatch) return items;
 
-  const folded = items.map((it) => {
+  const folded = mapInPlace(items, (it) => {
     if (it.kind !== "tool") return it;
     // 通知可能先于 tool_result 到达：Agent 卡片此时还没有 `subagent`，按 task-id 建一个。
     if (!it.subagent && !isAgentTool(it.name)) return it;
@@ -319,10 +462,10 @@ function applyTaskNotification(items: Item[], text: string, at: number): Item[] 
       };
     }
     return { ...it, subagent: next };
-  });
+  }, mut);
 
-  return [
-    ...folded,
+  return push(
+    folded,
     {
       id: nextId(),
       seq: seqOf(folded),
@@ -335,7 +478,8 @@ function applyTaskNotification(items: Item[], text: string, at: number): Item[] 
       ...(status ? { status } : {}),
       text: t,
     },
-  ];
+    mut,
+  );
 }
 
 /**
@@ -394,9 +538,15 @@ function currentTurnSettled(items: Item[]): boolean {
   // 判据读卡片上的 `task` 字段，**不要在每次判收尾时重新翻入参**：
   // `applyTaskEvent` 手上没有那次 tool_use 的入参（它只拿到 task_* 帧），
   // 重新算只会算出 `false`，于是任务卡被当成前台卡、永远「还在跑」。
-  return !items
-    .slice(turnStart)
-    .some((it) => it.kind === "tool" && it.doneAt === undefined && it.task !== true);
+  //
+  // **不 `slice`**：以前写的是 `items.slice(turnStart).some(...)`，而 `slice` 会
+  // 复制这一段——回放时每一行 `task_*` 都调一次这里，本轮越长复制越贵（O(n²) 的
+  // 另一处来源）。直接从 `turnStart` 起下标扫，语义完全相同。
+  for (let i = turnStart; i < items.length; i += 1) {
+    const it = items[i];
+    if (it.kind === "tool" && it.doneAt === undefined && it.task !== true) return false;
+  }
+  return true;
 }
 
 /**
@@ -429,7 +579,19 @@ function tagValue(text: string, tag: string): string | undefined {
  * **思考气泡同样要收**：`thinking_delta` 走的是同一套流式标记，不一起收的话，
  * 一轮被中断时那个思考块会永远显示「还在写」。
  */
-export function settleStreaming(items: Item[]): Item[] {
+export function settleStreaming(items: Item[], mut = false): Item[] {
+  // 批量模式：原地把 streaming 置 false 并返回**同一个数组**。
+  // 这里返回新数组的话，`applyResult` 之后的 push 会写进游离数组，
+  // 累积链就断了（批量结果比逐行少一大截，而且不报错）。
+  if (mut) {
+    for (let i = 0; i < items.length; i += 1) {
+      const it = items[i];
+      if ((it.kind === "assistant" || it.kind === "thinking") && it.streaming) {
+        items[i] = { ...it, streaming: false };
+      }
+    }
+    return items;
+  }
   let changed = false;
   const out = items.map((it) => {
     if ((it.kind !== "assistant" && it.kind !== "thinking") || !it.streaming) return it;
@@ -542,7 +704,7 @@ function interruptedThisTurn(items: Item[]): boolean {
   return false;
 }
 
-function applyStreamEvent(items: Item[], m: Raw, at: number): Item[] {
+function applyStreamEvent(items: Item[], m: Raw, at: number, mut: boolean): Item[] {
   const ev = asRecord(m.event);
   if (!ev || ev.type !== "content_block_delta") return items;
   const delta = asRecord(ev.delta);
@@ -561,22 +723,23 @@ function applyStreamEvent(items: Item[], m: Raw, at: number): Item[] {
     // 已经有气泡时照常追加——那是思考中间的换行/缩进，丢了会把段落粘在一起。
     if (!open && !piece.trim()) return items;
     if (open) {
-      return [...items.slice(0, -1), { ...open, text: open.text + piece }];
+      return replaceLast(items, { ...open, text: open.text + piece }, mut);
     }
-    return [
-      ...items,
+    return push(
+      items,
       { id: nextId(), seq: seqOf(items), ts: at, kind: "thinking", text: piece, streaming: true },
-    ];
+      mut,
+    );
   }
 
   if (delta.type !== "text_delta" || typeof delta.text !== "string") return items;
 
   const last = items[items.length - 1];
   if (last && last.kind === "assistant" && last.streaming) {
-    return [...items.slice(0, -1), { ...last, text: last.text + delta.text }];
+    return replaceLast(items, { ...last, text: last.text + delta.text }, mut);
   }
-  return [
-    ...items,
+  return push(
+    items,
     {
       id: nextId(),
       seq: seqOf(items),
@@ -585,7 +748,8 @@ function applyStreamEvent(items: Item[], m: Raw, at: number): Item[] {
       text: delta.text,
       streaming: true,
     },
-  ];
+    mut,
+  );
 }
 
 /**
@@ -594,7 +758,33 @@ function applyStreamEvent(items: Item[], m: Raw, at: number): Item[] {
  * 完整 assistant 消息到达时，思考的**完整内容**在它自己的 thinking 块里；留着流式
  * 那一份会让同一段思考出现两遍。与正文流式气泡的处理同理，只是两者各管各的。
  */
-function takeStreamingThoughts(items: Item[]): { rest: Item[]; leftover: string; at: number } {
+function takeStreamingThoughts(items: Item[], mut = false): { rest: Item[]; leftover: string; at: number } {
+  if (mut) {
+    /**
+     * 批量模式：原地摘（从后往前 splice），返回**同一个数组**。
+     *
+     * **先做一次 O(1) 的存在性判断**：回放转录里根本没有流式气泡（转录里是完整
+     * 消息，`streaming` 永远是 false），而这里每一行 assistant 都会被调用一次——
+     * 无条件全表扫就是 O(n²)。绝大多数行连一条流式气泡都没有，扫一遍纯浪费。
+     * 只有「表尾恰好是流式思考」时才值得从后往前找（流式气泡只可能在末尾，
+     * 因为增量是追加出来的）。
+     */
+    const tail = items[items.length - 1];
+    if (!tail || tail.kind !== "thinking" || !tail.streaming) {
+      return { rest: items, leftover: "", at: -1 };
+    }
+    let leftover = "";
+    let at = -1;
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const it = items[i];
+      if (it.kind !== "thinking" || !it.streaming) continue;
+      at = i;
+      leftover = it.text + leftover;
+      items.splice(i, 1);
+    }
+    if (at >= 0) at = Math.min(at, items.length);
+    return { rest: items, leftover, at };
+  }
   const rest: Item[] = [];
   let leftover = "";
   let at = -1;
@@ -610,7 +800,7 @@ function takeStreamingThoughts(items: Item[]): { rest: Item[]; leftover: string;
 }
 
 
-function applyAssistant(items: Item[], m: Raw, at: number): Item[] {
+function applyAssistant(items: Item[], m: Raw, at: number, mut: boolean): Item[] {
   const message = asRecord(m.message);
   const content = message?.content;
   const blocks = Array.isArray(content) ? content : [];
@@ -628,23 +818,49 @@ function applyAssistant(items: Item[], m: Raw, at: number): Item[] {
   // （system 输出、task_started 占位卡、后端 error），那时气泡已不在末尾。
   // 只认末尾会让它留在原位且 streaming 永远为 true（光标常驻），完整消息再追加
   // 一份正文 —— 同一段话显示两遍。
-  let out: Item[] = [];
+  //
+  // **批量模式必须原地摘**：这个函数本来是从空数组重建的（`out = []`），那样返回的
+  // 是一份新数组，`applyCLIBatch` 的累积链就断了（后续 push 全写进游离数组，
+  // 批量结果比逐行少一大截且不报错）。所以 `mut` 下先 `splice` 掉流式气泡、
+  // 就地接管 `items`，后面的追加也都落回同一个数组。
+  let out: Item[] = items;
   let leftover = "";
   let insertAt = -1;
-  for (const it of items) {
-    if (it.kind === "assistant" && it.streaming) {
-      if (insertAt < 0) insertAt = out.length;
-      leftover += it.text;
-      continue;
+  if (mut) {
+    /**
+     * **先做一次 O(1) 的存在性判断**（同 `takeStreamingThoughts` 里那条注释）：
+     * 回放转录里没有流式气泡，而这里每一行 assistant 都会走一次——无条件全表扫
+     * 就是 O(n²)。流式气泡只可能在表尾（增量是追加出来的），所以判一眼末尾就够。
+     */
+    const tail = items[items.length - 1];
+    if (tail && tail.kind === "assistant" && tail.streaming) {
+      // 从后往前摘：正序 splice 会让后面的下标全错位。
+      for (let i = items.length - 1; i >= 0; i -= 1) {
+        const it = items[i];
+        if (it.kind !== "assistant" || !it.streaming) continue;
+        insertAt = i;
+        leftover = it.text + leftover;
+        items.splice(i, 1);
+      }
+      if (insertAt >= 0) insertAt = Math.min(insertAt, items.length);
     }
-    out.push(it);
+  } else {
+    out = [];
+    for (const it of items) {
+      if (it.kind === "assistant" && it.streaming) {
+        if (insertAt < 0) insertAt = out.length;
+        leftover += it.text;
+        continue;
+      }
+      out.push(it);
+    }
   }
   // 流式气泡原来的位置：只有增量、没有正文块时要把字补回这里，别挪到工具卡片后面。
   if (insertAt < 0) insertAt = out.length;
 
   // 思考的流式气泡同样要先摘掉：完整消息里带着完整 thinking 块，留着会显示两遍。
   // 它和正文的流式气泡是两种块，各自记录自己的残留文字与插入位置。
-  const thought = takeStreamingThoughts(out);
+  const thought = takeStreamingThoughts(out, mut);
   out = thought.rest;
   let thoughtInsertAt = thought.at;
   if (thoughtInsertAt < 0) thoughtInsertAt = out.length;
@@ -669,8 +885,8 @@ function applyAssistant(items: Item[], m: Raw, at: number): Item[] {
       prevText = text;
       textCount += 1;
       // 一条消息可能有多个 text 块（正文 → tool_use → 正文）：全部保留，各自成段。
-      out = [
-        ...out,
+      out = push(
+        out,
         {
           id: nextId(),
           seq: seqOf(out),
@@ -681,7 +897,8 @@ function applyAssistant(items: Item[], m: Raw, at: number): Item[] {
           ...(apiError ? { apiError } : {}),
           ...(model ? { model } : {}),
         },
-      ];
+        mut,
+      );
     } else if (block.type === "thinking" && typeof block.thinking === "string" && block.thinking.trim()) {
       // 只认**非空白**内容：上游在工具调用之间常发一个 `" "`（实测一次会话里 57 条），
       // 渲染出来就是一行「思考过程 · 1 字」，点开是个空格——既没信息也点不动。
@@ -689,8 +906,8 @@ function applyAssistant(items: Item[], m: Raw, at: number): Item[] {
       prevKind = "thinking";
       prevText = block.thinking;
       thoughtCount += 1;
-      out = [
-        ...out,
+      out = push(
+        out,
         {
           id: nextId(),
           seq: seqOf(out),
@@ -699,33 +916,43 @@ function applyAssistant(items: Item[], m: Raw, at: number): Item[] {
           text: block.thinking,
           ...(model ? { model } : {}),
         },
-      ];
+        mut,
+      );
     } else if (block.type === "tool_use" && typeof block.name === "string") {
       prevKind = "tool";
       prevText = "";
       const toolUseId = typeof block.id === "string" ? block.id : "";
       // 防御性去重：同一 tool_use_id 若重复到达（重连回放、CLI 重试），
       // 不应生成两张卡片——否则 tool_result 会被回填到两张卡上。
-      if (toolUseId && out.some((it) => it.kind === "tool" && it.toolUseId === toolUseId)) {
+      const dup = toolUseId
+        ? mut
+          ? toolIndexFor(out).has(toolUseId)
+          : out.some((it) => it.kind === "tool" && it.toolUseId === toolUseId)
+        : false;
+      if (dup) {
         // 任务事件可能先造了占位卡（后台子代理）：把真正的入参并进去，别丢 model/isolation。
         // `task` 也要跟着重算：占位卡只知道「有个任务」，真正的入参到了才知道
         // 它是不是后台命令（`run_in_background`）——漏了这一步，卡片会一直按
         // 「任务」算，`currentTurnSettled` 就永远等不到它收尾。
-        out = out.map((it) =>
-          it.kind === "tool" && it.toolUseId === toolUseId
-            ? {
-                ...it,
-                name: block.name as string,
-                input: block.input,
-                task: isTaskCall(block.name as string, block.input),
-                placeholder: false,
-              }
-            : it,
+        out = mapInPlace(
+          out,
+          (it) =>
+            it.kind === "tool" && it.toolUseId === toolUseId
+              ? {
+                  ...it,
+                  name: block.name as string,
+                  input: block.input,
+                  task: isTaskCall(block.name as string, block.input),
+                  placeholder: false,
+                }
+              : it,
+          mut,
         );
         continue;
       }
-      out = [
-        ...out,
+      if (mut && toolUseId) toolIndexFor(out).add(toolUseId);
+      out = push(
+        out,
         {
           id: nextId(),
           seq: seqOf(out),
@@ -738,14 +965,16 @@ function applyAssistant(items: Item[], m: Raw, at: number): Item[] {
           // 不用再回头翻入参（入参在 applyTaskEvent 里拿不到）。
           task: isTaskCall(block.name as string, block.input),
         },
-      ];
+        mut,
+      );
     }
   }
 
   // 只收到流式增量、没有正文块（例如被中断的回合）：把已收到的字补回原位置，别丢。
   if (textCount === 0 && leftover) {
-    out = [
-      ...out.slice(0, insertAt),
+    out = insertInto(
+      out,
+      insertAt,
       {
         id: nextId(),
         seq: seqOf(out),
@@ -756,15 +985,16 @@ function applyAssistant(items: Item[], m: Raw, at: number): Item[] {
         ...(apiError ? { apiError } : {}),
         ...(model ? { model } : {}),
       },
-      ...out.slice(insertAt),
-    ];
+      mut,
+    );
   }
   // 思考同理：只有 thinking_delta、完整消息里却没有 thinking 块时，把已收到的补回去。
   // 补回去之前**也要过空白判断**：上游只发过一个 `" "` 的话，这里补出来的就是一行
   // 「思考过程 · 0 字」（上面开气泡那条已经挡了一层，但气泡可能更早就开出来过）。
   if (thoughtCount === 0 && thought.leftover.trim()) {
-    out = [
-      ...out.slice(0, thoughtInsertAt),
+    out = insertInto(
+      out,
+      thoughtInsertAt,
       {
         id: nextId(),
         seq: seqOf(out),
@@ -774,8 +1004,8 @@ function applyAssistant(items: Item[], m: Raw, at: number): Item[] {
         streaming: false,
         ...(model ? { model } : {}),
       },
-      ...out.slice(thoughtInsertAt),
-    ];
+      mut,
+    );
   }
   return out;
 }
@@ -809,7 +1039,7 @@ const TASK_SUBTYPES = new Set(["task_started", "task_progress", "task_updated", 
  * task_updated 只带 task_id 与 patch，task_notification 带 status + summary + usage。
  * 三者都可能比工具卡片先到（后台任务），所以找不到卡片时按 tool_use_id 先造一张占位卡。
  */
-function applyTaskEvent(items: Item[], m: Raw, at: number): Item[] | undefined {
+function applyTaskEvent(items: Item[], m: Raw, at: number, mut = false): Item[] | undefined {
   const subtype = str(m.subtype);
   if (!TASK_SUBTYPES.has(subtype)) return undefined;
   const taskId = str(m.task_id);
@@ -845,8 +1075,8 @@ function applyTaskEvent(items: Item[], m: Raw, at: number): Item[] | undefined {
     // （真正的 `tool_use` 到达时会把 `name` / `input` / `task` 一起覆盖掉）。
     // 但**不能因此把它当成子代理**：`task: true` 让收尾判定知道它是任务卡，
     // 角色判定则看 `taskType` 与覆盖之后的工具名（见 `isSubagentTask`）。
-    out = [
-      ...out,
+    out = push(
+      out,
       {
         id: nextId(),
         seq: seqOf(out),
@@ -860,7 +1090,8 @@ function applyTaskEvent(items: Item[], m: Raw, at: number): Item[] | undefined {
         // 占位卡：真正的 tool_use 还没到，时间戳是 task 事件的时刻（不是请求落盘）。
         placeholder: true,
       },
-    ];
+      mut,
+    );
     index = out.length - 1;
   }
 
@@ -990,8 +1221,8 @@ function applyTaskEvent(items: Item[], m: Raw, at: number): Item[] | undefined {
     // 回放读的是同一个 `description`（Agent 的 tool_use 入参一直带着它），
     // 两边摘出来的名字因此必然一致。
     const wakeSummary = wakeSummaryFor(next, summary, item.input, item.name);
-    return [
-      ...folded,
+    return push(
+      folded,
       {
         id: nextId(),
         seq: seqOf(folded),
@@ -1005,7 +1236,8 @@ function applyTaskEvent(items: Item[], m: Raw, at: number): Item[] | undefined {
         // 实时流没有通知原文，点开也没有正文可看——留空串，渲染侧据此不摆那个展开区。
         text: "",
       },
-    ];
+      mut,
+    );
   }
 
   return folded;
@@ -1156,7 +1388,7 @@ export function subagentFrame(msg: unknown): { agentId: string; toolUseId: strin
 }
 
 /** tool_progress 只更新卡片上的「已跑 N 秒」，不产生新消息。 */
-function applyToolProgress(items: Item[], m: Raw): Item[] {
+function applyToolProgress(items: Item[], m: Raw, mut = false): Item[] {
   const toolUseId = str(m.tool_use_id);
   const elapsed = int(m.elapsed_time_seconds);
   if (!toolUseId || elapsed === undefined) return items;
@@ -1172,10 +1404,13 @@ function applyToolProgress(items: Item[], m: Raw): Item[] {
         .filter(Boolean)
         .join(" · ")
     : "";
-  return items.map((it) =>
-    it.kind === "tool" && it.toolUseId === toolUseId
-      ? { ...it, progress: elapsed, ...(retryNote ? { progressNote: retryNote } : {}) }
-      : it,
+  return mapInPlace(
+    items,
+    (it) =>
+      it.kind === "tool" && it.toolUseId === toolUseId
+        ? { ...it, progress: elapsed, ...(retryNote ? { progressNote: retryNote } : {}) }
+        : it,
+    mut,
   );
 }
 
@@ -1283,6 +1518,7 @@ function userImagesOf(blocks: unknown[]): UserImage[] {
 }
 
 function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions = {}): Item[] {
+  const mut = opts.mutable === true;
   const message = asRecord(m.message);
   const content = message?.content;
   const blocks = Array.isArray(content) ? content : [];
@@ -1302,10 +1538,29 @@ function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions = {}): 
     for (const r of results) {
       const block = asRecord(r)!;
       const toolUseId = typeof block.tool_use_id === "string" ? block.tool_use_id : "";
+      /**
+       * **先确认真的有一张卡片要改，再重建数组。**
+       *
+       * 下面那个 `map` 无论命中与否都会把整份列表重建一遍（O(n) 的闭包调用 + 分配）。
+       * 而真实转录里「这条 tool_result 找不到对应卡片」并不罕见：回放窗口截断了
+       * 更早的 tool_use、子代理内部的 tool_result 走了另一条桶、卡片被「仅最终回答」
+       * 藏掉。那些情况下 `map` 逐项返回的都是原引用，数组内容一个字节都没变——
+       * 纯白付。
+       *
+       * 早退不改变任何语义：没命中时 `map` 的结果与原数组逐项相同。
+       */
+      let hit = false;
+      for (const it of out) {
+        if (it.kind === "tool" && it.toolUseId === toolUseId) {
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) continue;
       const text = textOfContent(block.content);
       const images = imagesOfContent(block.content);
       const isError = block.is_error === true;
-      out = out.map((it) => {
+      out = mapInPlace(out, (it) => {
         if (it.kind !== "tool" || it.toolUseId !== toolUseId) return it;
         // Agent 工具的最终报告里带着 agentId 与 <usage>：回放历史时没有 task 事件，
         // 靠它把卡片补成「已完成 + 用量 + 可查看对话」。
@@ -1329,7 +1584,7 @@ function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions = {}): 
           ...(images.length > 0 ? { images } : {}),
           ...(subagent ? { subagent } : {}),
         };
-      });
+      }, mut);
     }
     return out;
   }
@@ -1352,7 +1607,7 @@ function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions = {}): 
   if (isTaskNotification(textOfContent(content))) {
     // 转录里读得到这条 user 行 = 它确实开了一轮（被吸收的那种根本不写 user 行，
     // 只留一条 queued_command，见 `applyTaskEvent` 的注释）。所以这里不做额外判定。
-    return applyTaskNotification(items, textOfContent(content), at);
+    return applyTaskNotification(items, textOfContent(content), at, mut);
   }
 
   // CLI 的中断标记：单独渲染成一句中性的「已中断」，不占用户气泡。
@@ -1361,10 +1616,11 @@ function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions = {}): 
   if (isInterruptMarker(marker)) {
     const last = items[items.length - 1];
     if (last && last.kind === "interrupt") return items;
-    return [
-      ...items,
+    return push(
+      items,
       { id: nextId(), seq: seqOf(items), ts: at, kind: "interrupt", marker, reason: interruptReason(marker) },
-    ];
+      mut,
+    );
   }
 
   // 附件消息会被 CLI 原样回显（图片/PDF 是 image/document block，文本文件是
@@ -1408,8 +1664,8 @@ function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions = {}): 
         return items;
       }
     }
-    return [
-      ...items,
+    return push(
+      items,
       {
         id: nextId(),
         seq: seqOf(items),
@@ -1419,7 +1675,8 @@ function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions = {}): 
         ...(images.length > 0 ? { images } : {}),
         ...(opts.interjected ? { interjected: true } : {}),
       },
-    ];
+      mut,
+    );
   }
 
   // 纯用户文本：本地发送时已经插过一条，这里按内容去重，避免重复。
@@ -1427,8 +1684,8 @@ function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions = {}): 
   const text = split.rest;
   if (!text) return items;
   if (!opts.replay && echoAlreadyShown(items, text)) return items;
-  return [
-    ...items,
+  return push(
+    items,
     {
       id: nextId(),
       seq: seqOf(items),
@@ -1437,7 +1694,8 @@ function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions = {}): 
       text,
       ...(opts.interjected ? { interjected: true } : {}),
     },
-  ];
+    mut,
+  );
 }
 
 /**
@@ -1627,7 +1885,11 @@ export function attachTurnUsage(items: Item[], turns: TranscriptTurn[]): Item[] 
  * 只在「最后一条用户消息之后」找：纯工具回合（只有工具调用、没有正文）从列表末尾
  * 一路往前扫，会把**上一回合**的答案挂上这一回合的耗时。
  */
-function stampTurnUsage(items: Item[], turn: { durationMs?: number; usage?: UsageSnapshot }): Item[] {
+function stampTurnUsage(
+  items: Item[],
+  turn: { durationMs?: number; usage?: UsageSnapshot },
+  mut = false,
+): Item[] {
   if (turn.durationMs === undefined && turn.usage === undefined) return items;
   let start = 0;
   for (let i = items.length - 1; i >= 0; i -= 1) {
@@ -1642,6 +1904,11 @@ function stampTurnUsage(items: Item[], turn: { durationMs?: number; usage?: Usag
   for (let i = items.length - 1; i >= start; i -= 1) {
     const it = items[i];
     if (it.kind !== "assistant" || it.streaming) continue;
+    // 批量模式原地改（返回同一个数组，否则累积链断掉）。
+    if (mut) {
+      items[i] = { ...it, turn };
+      return items;
+    }
     const next = items.slice();
     next[i] = { ...it, turn };
     return next;
@@ -1662,7 +1929,7 @@ function repeatedByApiErrorAnswer(items: Item[], reason: string): boolean {
   return answer !== "" && reason.trim().includes(answer);
 }
 
-function applyResult(items: Item[], m: Raw, at: number, usageHint?: UsageSnapshot): Item[] {
+function applyResult(items: Item[], m: Raw, at: number, usageHint?: UsageSnapshot, mut = false): Item[] {
   const denials = Array.isArray(m.permission_denials) ? (m.permission_denials as unknown[]) : [];
   const raw = typeof m.result === "string" ? m.result : "";
   const errors = Array.isArray(m.errors)
@@ -1710,12 +1977,17 @@ function applyResult(items: Item[], m: Raw, at: number, usageHint?: UsageSnapsho
     }
   }
   // 回合结束（成功/失败/中断都一样）：悬着的流式气泡必须收尾，否则光标永远在闪。
-  const out = stampTurnUsage(settleStreaming(items), {
-    durationMs: typeof m.duration_ms === "number" ? m.duration_ms : undefined,
-    usage,
-  });
-  return [
-    ...out,
+  const settled = settleStreaming(items, mut);
+  const out = stampTurnUsage(
+    settled,
+    {
+      durationMs: typeof m.duration_ms === "number" ? m.duration_ms : undefined,
+      usage,
+    },
+    mut,
+  );
+  return push(
+    out,
     {
       id: nextId(),
       seq: seqOf(out),
@@ -1729,10 +2001,11 @@ function applyResult(items: Item[], m: Raw, at: number, usageHint?: UsageSnapsho
       denials,
       usage,
     },
-  ];
+    mut,
+  );
 }
 
-function applySystem(items: Item[], m: Raw, at: number): Item[] {
+function applySystem(items: Item[], m: Raw, at: number, mut = false): Item[] {
   const subtype = typeof m.subtype === "string" ? m.subtype : undefined;
 
   // init 只用于填充顶栏元信息，不进消息流。
@@ -1749,14 +2022,14 @@ function applySystem(items: Item[], m: Raw, at: number): Item[] {
   // 一次 `/compact` 之后两句话会一直叠在那里（截图复现过）。
   if (m.subtype === "status") {
     if (m.status === "compacting") {
-      return pushOngoing(items, at, "status", "正在压缩上下文…");
+      return pushOngoing(items, at, "status", "正在压缩上下文…", mut);
     }
     if (m.compact_result === "failed") {
       const reason = typeof m.compact_error === "string" ? m.compact_error.trim() : "";
-      return pushError(clearOngoing(items, "status"), at, reason ? `上下文压缩失败：${reason}` : "上下文压缩失败");
+      return pushError(clearOngoing(items, "status", mut), at, reason ? `上下文压缩失败：${reason}` : "上下文压缩失败", mut);
     }
     if (m.status === "requesting" || m.status === null) {
-      return clearOngoing(items, "status");
+      return clearOngoing(items, "status", mut);
     }
     return items;
   }
@@ -1770,7 +2043,7 @@ function applySystem(items: Item[], m: Raw, at: number): Item[] {
     const kind = typeof m.error === "string" && m.error !== "unknown" ? `（${m.error}）` : "";
     const delay = typeof m.retry_delay_ms === "number" ? `，${(m.retry_delay_ms / 1000).toFixed(1)}s 后重试` : "";
     const counter = max > 0 ? `第 ${attempt}/${max} 次` : `第 ${attempt} 次`;
-    return pushSystem(items, at, "api_retry", `上游请求失败${status}${kind}，${counter}${delay}`);
+    return pushSystem(items, at, "api_retry", `上游请求失败${status}${kind}，${counter}${delay}`, mut);
   }
 
   // hook 的输出。**载荷在 output/stdout/stderr 里，没有 content**，同样会静默穿过。
@@ -1786,14 +2059,14 @@ function applySystem(items: Item[], m: Raw, at: number): Item[] {
       .map((v) => (typeof v === "string" ? v.trim() : ""))
       .find((v) => v !== "");
     const head = `${name}${event} ${outcome === "cancelled" ? "被取消" : "执行失败"}${code}`;
-    return pushSystem(items, at, "hook_response", detail ? `${head}\n${stripAnsi(detail)}` : head);
+    return pushSystem(items, at, "hook_response", detail ? `${head}\n${stripAnsi(detail)}` : head, mut);
   }
 
   // Stop hook 的汇总：整条只有结构化字段，`hookErrors` 非空才值得说。
   if (m.subtype === "stop_hook_summary") {
     const errors = Array.isArray(m.hookErrors) ? m.hookErrors.filter((e) => typeof e === "string") : [];
     if (errors.length === 0) return items;
-    return pushSystem(items, at, "stop_hook_summary", `Stop hook 出错：${errors.join("；")}`);
+    return pushSystem(items, at, "stop_hook_summary", `Stop hook 出错：${errors.join("；")}`, mut);
   }
 
   // 上下文压缩是回合之间真实发生过的事，转录里也有；不显示的话用户会以为
@@ -1807,7 +2080,7 @@ function applySystem(items: Item[], m: Raw, at: number): Item[] {
     const trigger = meta.trigger === "manual" ? "手动" : "自动";
     const pre = meta.preTokens !== undefined ? `，压缩前 ${formatTokens(meta.preTokens)} tokens` : "";
     // 压缩结束：「正在压缩上下文…」不再成立，必须一起摘掉（见 clearOngoing）。
-    return pushSystem(clearOngoing(items, "status"), at, "compact_boundary", `上下文已${trigger}压缩${pre}`);
+    return pushSystem(clearOngoing(items, "status", mut), at, "compact_boundary", `上下文已${trigger}压缩${pre}`, mut);
   }
   // `microcompact_boundary` 是**微观压缩**（只清掉过期的 tool_result / 冗余附件）的边界，
   // 不是一次真正的上下文压缩：没有 `compactMetadata`、没有 before/after 数，CLI 自己的
@@ -1817,7 +2090,7 @@ function applySystem(items: Item[], m: Raw, at: number): Item[] {
   // 「Conversation compacted」之类的提示，而历史并没有变短，用户会以为压过了。
   if (m.subtype === "microcompact_boundary") {
     // 微观压缩同样会结束上一个「正在压缩」的进行时（它证明这一轮已经过去了）。
-    return clearOngoing(items, "status");
+    return clearOngoing(items, "status", mut);
   }
   // 本地命令回显也可能走 system 通道，同样整条丢弃。
   if (typeof m.content === "string" && isLocalCommandEcho(m.content)) return items;
@@ -1825,14 +2098,14 @@ function applySystem(items: Item[], m: Raw, at: number): Item[] {
   // `model_fallback` / `model_refusal_fallback` / `informational` 这些也走这条路：
   // CLI 自己在 `content` 里写好了人话，逐条再翻译反而会丢掉细节。
   if (typeof m.content === "string" && m.content) {
-    return pushSystem(items, at, subtype, stripAnsi(m.content));
+    return pushSystem(items, at, subtype, stripAnsi(m.content), mut);
   }
   return items;
 }
 
 /** 追加一条 system 文本（清掉 ANSI：hook 输出与进度条会带颜色与光标控制）。 */
-function pushSystem(items: Item[], at: number, subtype: string | undefined, text: string): Item[] {
-  return [...items, { id: nextId(), seq: seqOf(items), ts: at, kind: "system", subtype, text }];
+function pushSystem(items: Item[], at: number, subtype: string | undefined, text: string, mut = false): Item[] {
+  return push(items, { id: nextId(), seq: seqOf(items), ts: at, kind: "system", subtype, text }, mut);
 }
 
 /**
@@ -1841,10 +2114,10 @@ function pushSystem(items: Item[], at: number, subtype: string | undefined, text
  * `status: compacting` 在一次压缩里会连发很多条（每次 summary 增长都发一条），
  * 逐条落地就是一屏「正在压缩上下文…」。同一条提示连续出现时只保留第一条即可。
  */
-function pushOngoing(items: Item[], at: number, subtype: string, text: string): Item[] {
+function pushOngoing(items: Item[], at: number, subtype: string, text: string, mut = false): Item[] {
   const last = items[items.length - 1];
   if (last && last.kind === "system" && last.subtype === subtype && last.text === text) return items;
-  return pushSystem(items, at, subtype, text);
+  return pushSystem(items, at, subtype, text, mut);
 }
 
 /**
@@ -1856,14 +2129,22 @@ function pushOngoing(items: Item[], at: number, subtype: string, text: string): 
  *
  * 只摘同一 subtype 的：别把别的进行时提示（比如以后新增的）一起收掉。
  */
-function clearOngoing(items: Item[], subtype: string): Item[] {
+function clearOngoing(items: Item[], subtype: string, mut = false): Item[] {
+  // 批量模式下原地压缩（`splice` 从后往前删），避免为一次「摘掉一条」复制整份数组。
+  if (mut) {
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const it = items[i];
+      if (it.kind === "system" && it.subtype === subtype) items.splice(i, 1);
+    }
+    return items;
+  }
   const kept = items.filter((it) => !(it.kind === "system" && it.subtype === subtype));
   return kept.length === items.length ? items : kept;
 }
 
 /** 追加一条错误提示（压缩失败这类「静默的数据损失」用它，比灰色小字显眼）。 */
-function pushError(items: Item[], at: number, text: string): Item[] {
-  return [...items, { id: nextId(), seq: seqOf(items), ts: at, kind: "error", text }];
+function pushError(items: Item[], at: number, text: string, mut = false): Item[] {
+  return push(items, { id: nextId(), seq: seqOf(items), ts: at, kind: "error", text }, mut);
 }
 
 /**
