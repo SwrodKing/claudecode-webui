@@ -194,7 +194,15 @@ pre {
   }
 }
 
-/* 滚动条：默认细、悬停加深；聊天区与侧栏共用。 */
+/* 滚动条：默认细、悬停加深；聊天区与侧栏共用。
+ *
+ * **`contain` 只对「真正会在纵轴上滚」的容器成立**。给它一个只开 `overflow-x` 的
+ * 元素（Git 面板的仓库 chip 行曾经就是 `dsh-scroll` + `overflow-x-auto`），后果是
+ * 滚轮落在它上面时纵向无处可去、`contain` 又把链到父级的滚动关掉了——**鼠标停在
+ * 那一行上就滚不动整个面板**。这类容器应改用 `overscroll-x-contain`，或者干脆不带
+ * `dsh-scroll`。
+ * 这条规则本身不能改成 x：侧栏 / 代码块 / 消息区那些是纵向滚动容器，要的正是
+ * 「滚到底之后不要把整页带走」。 */
 .dsh-scroll {
   scrollbar-width: thin;
   scrollbar-color: var(--c-scroll) transparent;
@@ -240,11 +248,23 @@ pre {
  *    `::-webkit-scrollbar` 的滚动条才会退回「占位」的经典形态，文字不会被盖。
  * 2. **颜色跟着主题令牌走**。以前这里固定成半透明白，因为底色写死了 #0f1115；
  *    代码块改成跟随主题之后（浅色是浅灰底），固定白色滑块在浅色下等于看不见。
- *    现在与 `.dsh-scroll` 用同一组 `--c-scroll`：两种主题各自有一份对应的灰。 */
+ *    现在与 `.dsh-scroll` 用同一组 `--c-scroll`：两种主题各自有一份对应的灰。
+ *
+ * **`overscroll-behavior` 只写 x，绝不写简写**：简写会把 y 也设成 `contain`。
+ * 这类容器开的只有 `overflow-x`，而按 CSS 规则 `overflow-x: auto` 会把另一轴的
+ * `visible` 算成 `auto`——它**不限高**，所以纵轴上永远没有可滚余量，滚轮本该沿
+ * 滚动链交给对话区。简写再把「链到父级」关掉之后，滚轮落在这一块上就既不走横向、
+ * 也不交给对话：**鼠标停住就再也滚不动**（实测 Chromium：简写时外层 `scrollTop`
+ * 恒为 0，只写 x 时正常上卷）。
+ *
+ * **纵轴一律放行给浏览器**：代码块既可能很宽、又可能很高（常常占大半屏），读者在
+ * 长对话里翻页靠的就是滚轮。所以这里**没有**任何「纵向滚轮换算成横向」的 JS——
+ * 那种换算必须 `preventDefault`，纵向滚动会跟着一起消失。横向留给触控板横滑、
+ * Shift+滚轮与那条滚动条，浏览器本来就认。 */
 .code-scroll {
   scrollbar-width: thin;
   scrollbar-color: var(--c-scroll) transparent;
-  overscroll-behavior: contain;
+  overscroll-behavior-x: contain;
 }
 
 .code-scroll::-webkit-scrollbar {
@@ -275,11 +295,15 @@ pre {
  * 黑底上是浅绿滑块，看得见但不抢戏。
  *
  * 判据是**容器的明暗**而不是「命令区」这三个字：命令区之所以在深色下要单独一档，
- * 完全因为它自己的底色（`--c-cmd`）比代码块更深。 */
+ * 完全因为它自己的底色（`--c-cmd`）比代码块更深。
+ *
+ * `overscroll-behavior-x` 只写 x 的理由与 `.code-scroll` 完全相同：简写会把 y 也关掉，
+ * 而命令块常常占大半屏，鼠标停在上面滚不动对话是硬伤。纵轴一律放行给浏览器，
+ * 没有任何「纵向换算成横向」的 JS（见上面那条注释）。 */
 .cmd-scroll {
   scrollbar-width: thin;
   scrollbar-color: var(--c-scroll) transparent;
-  overscroll-behavior: contain;
+  overscroll-behavior-x: contain;
 }
 
 .cmd-scroll::-webkit-scrollbar {

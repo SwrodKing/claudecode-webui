@@ -1,6 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import { useT } from "../../lib/i18n";
-import { useWheelScrollX } from "../../lib/wheelScroll";
 import { useSidebarStore } from "../../store/useSidebarStore";
 import { FilesPanel } from "./FilesPanel";
 import { GitPanel } from "./GitPanel";
@@ -218,11 +217,13 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   const drag = useRef<{ startX: number; startWidth: number } | null>(null);
   const splitDrag = useRef<{ startX: number; startRatio: number; width: number } | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  // 标签一多就横向溢出：滚动条藏在 `dsh-scroll-none` 后面，靠滚轮/触控板横向滑。
+  // 标签一多就横向溢出：滚动条藏在 `dsh-scroll-none` 后面。
+  // **不再劫持滚轮**：这一排是侧栏里的窄条，读者真正要滚的是下面的面板内容——把
+  // 纵向滚轮换算成横向就得 `preventDefault`，鼠标停在标签条上就再也滚不动面板
+  // （与代码块、命令块同一条规矩：纵轴一律交还浏览器原生滚动链）。横向滚动交给
+  // 触控板横滑与 Shift+滚轮，那两条浏览器本来就认。
   const tabStripA = useRef<HTMLDivElement | null>(null);
   const tabStripB = useRef<HTMLDivElement | null>(null);
-  useWheelScrollX(tabStripA);
-  useWheelScrollX(tabStripB, splitActive);
   const subagentView = useAppStore((s) => s.subagentView);
   const activeSession = useAppStore((s) => s.activeId);
   const handledSubagent = useRef(0);

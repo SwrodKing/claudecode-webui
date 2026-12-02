@@ -225,19 +225,21 @@ describe("工具卡片的复制入口", () => {
     expect(pre.className).toContain("pb-2.5");
   });
 
-  // 命令常常长过一屏（一整条 `curl` 带十几个参数）。横向滚动区里纵向滚轮默认什么都
-  // 不做，只能去拖那条 8px 的细滑块——所以命令块要自己把滚轮换算成横向。
-  // 这条用例只钉「绑上了」：具体换算与边界放行在 `lib/wheelScroll` 那边。
-  it("命令块吃鼠标滚轮（纵向换算成横向）", () => {
+  // **命令块不再劫持滚轮**（曾经把纵向滚轮换算成横向）。换算必须 `preventDefault`，
+  // 而命令块常常占大半屏——鼠标停在上面就再也滚不动对话，是用户报过的硬伤。
+  // 现在纵轴一律交还浏览器原生滚动链：`overscroll-behavior-x` 只管横向，纵轴保持
+  // 默认（`auto`），滚轮照常上卷。
+  it("命令块不劫持纵向滚轮（滚轮要能滚对话）", () => {
     render(<ToolCardHost item={tool({ input: { command: `ls ${"x".repeat(400)}` } })} />);
     const pre = screen.getByRole("button", { name: "复制命令" }).parentElement!.querySelector("pre") as HTMLElement;
-    // jsdom 不给布局：手动造一个溢出状态，否则 hook 里的 `scrollWidth <= clientWidth` 会直接放行。
+    // jsdom 不给布局：手动造一个横向溢出的状态，证明「哪怕有横向滚动条也不拦」。
     Object.defineProperty(pre, "scrollWidth", { value: 1200, configurable: true });
     Object.defineProperty(pre, "clientWidth", { value: 400, configurable: true });
-    // `scrollLeft` 在 jsdom 里是可写普通属性，赋值即可观察到换算结果。
     pre.scrollLeft = 0;
-    fireEvent.wheel(pre, { deltaY: 120 });
-    expect(pre.scrollLeft).toBe(120);
+    const event = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120 });
+    pre.dispatchEvent(event);
+    expect(pre.scrollLeft).toBe(0); // 不再被换算成横向
+    expect(event.defaultPrevented).toBe(false); // 放行，交给对话区
   });
 
   // 命令是「可以拿去执行的一行东西」，所以用绿字；但**底色不跟着变绿**——

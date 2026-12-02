@@ -359,19 +359,47 @@ describe("按住屏幕期间暂停跟随", () => {
     fireEvent.wheel(el, { deltaY: -40 });
     expect(screen.getByRole("button", { name: /回到底部/ })).toBeInTheDocument();
   });
-  it("嵌套滚动区（代码块）里的滚轮不动跟随", async () => {
+  /**
+   * **判据是「这个元素纵向真的能滚」**，不是「它是不是 `pre`」。
+   *
+   * 以前一律按选择器（`pre, .dsh-scroll, .code-scroll`）当作嵌套滚动区直接 `return`。
+   * 可代码块的纵轴现在是**放行**的（滚轮沿滚动链交给对话区），滚轮落在上面时滚动
+   * 的就是会话本身——还按嵌套处理的话，跟随意图不会解除，流式内容立刻把人拽回底部。
+   * 反过来，真的能纵向滚的嵌套区（限高代码块、输出块）滚的才是它自己。
+   */
+  it("能纵向滚的嵌套区里的滚轮不动跟随", async () => {
     const el = await mountAndSettle([bash, answer]);
     el.scrollTop = 500;
     fireEvent.scroll(el);
-    // 工具卡片里的命令块：滚的是它自己，读者并没有离开会话底部。
-    // 命令区用自己的 `cmd-scroll`（绿底上的一条绿滑块），这里两种都要认出——
-    // `MessageList` 的选择器是 `pre, .dsh-scroll, .code-scroll` 那一条，见下一条用例。
+    // 工具卡片里的输出块：限高、纵向自己滚，读者并没有离开会话底部。
     const nested = document.createElement("pre");
     nested.className = "cmd-scroll";
+    Object.defineProperty(nested, "scrollHeight", { value: 900, configurable: true });
+    Object.defineProperty(nested, "clientHeight", { value: 300, configurable: true });
+    // 它停在中间：往上滚确实还有余量，所以这次滚轮滚的是它自己。
+    Object.defineProperty(nested, "scrollTop", { value: 300, writable: true, configurable: true });
     el.appendChild(nested);
 
     fireEvent.wheel(nested, { deltaY: -40 });
     expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
+    nested.remove();
+  });
+
+  // 代码块的纵轴是放行的（`overflow-y` 没被关掉、没有可滚的纵向内容），滚轮落在
+  // 它上面时滚动的是会话本身——必须照样解除跟随，否则流式内容会把人拽回底部。
+  it("纵向滚不动的代码块里的滚轮照样解除跟随", async () => {
+    const el = await mountAndSettle([bash, answer]);
+    el.scrollTop = 500;
+    fireEvent.scroll(el);
+    const nested = document.createElement("pre");
+    nested.className = "code-scroll";
+    // 纵向正好装得下：滚的是会话，不是它自己。
+    Object.defineProperty(nested, "scrollHeight", { value: 300, configurable: true });
+    Object.defineProperty(nested, "clientHeight", { value: 300, configurable: true });
+    el.appendChild(nested);
+
+    fireEvent.wheel(nested, { deltaY: -40 });
+    expect(screen.getByRole("button", { name: /回到底部/ })).toBeInTheDocument();
     nested.remove();
   });
 });

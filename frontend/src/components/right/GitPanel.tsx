@@ -309,9 +309,12 @@ export function GitPanel({ cwd, active }: Props) {
     <div className="flex h-full min-h-0 flex-col pb-[calc(env(safe-area-inset-bottom,0px)+8px)]">
       {/* 工作区里并排放着好几个仓库时给一排切换 chip；只有一个仓库就不用占这行。
           嵌套仓库（子模块 / 独立检出）跟在它所属的仓库后面，用 `└` 标出层级：
-          它们各自是独立仓库，但只显示名字时看起来像并排的兄弟目录。 */}
+          它们各自是独立仓库，但只显示名字时看起来像并排的兄弟目录。
+          **不要挂 `.dsh-scroll`**：那一档带的是纵向容器的 `overscroll-behavior: contain`，
+          挂在只开 `overflow-x` 的行上会让滚轮停在 chip 上就滚不动下面的变更列表。
+          只要横向那一半用 `overscroll-x-contain`，细滚动条自己给。 */}
       {repos.length > 1 && (
-        <div className="dsh-scroll flex shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-2 py-1.5">
+        <div className="flex shrink-0 items-center gap-1 overflow-x-auto overscroll-x-contain border-b border-line px-2 py-1.5 [scrollbar-width:thin]">
           {repos.map((r) => (
             <button
               key={r.root}

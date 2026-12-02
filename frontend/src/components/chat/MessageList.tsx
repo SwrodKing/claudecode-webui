@@ -1274,19 +1274,27 @@ export function MessageList({
    * 滚轮往上滚 = 读者要看历史。立刻解除跟随，不等 scroll 事件（一次滚轮的位移
    * 可能小到落在容差里，那样内容仍会被下一帧的跟随推走）。
    *
-   * 嵌套滚动区（代码块、工具卡片的命令块）里的滚轮不算：那里横向/纵向滚动的是
-   * 卡片自己，读者并没有离开会话底部。
+   * **判据是「这个元素纵向真的能滚」**，不是「它是不是 `pre` / 代码块」。
+   * 代码块与命令块的纵轴是**放行**的（见 `components/common/CodeBlock` 与
+   * `styles.css` 的 `.code-scroll`：只关横向、纵轴交还浏览器滚动链），滚轮落在
+   * 它们上面时滚动的是**会话本身**——按类名一律当嵌套区跳过的话，跟随意图不会解除，
+   * 流式内容立刻把人拽回底部（这正是用户报的「鼠标停在代码块上就滚不动」的另一半）。
+   * 反过来，真的能纵向滚的嵌套区（限高的输出块、侧栏滚动区）滚的才是它自己。
    */
   const onWheel = (e: ReactWheelEvent) => {
     const sc = scroller.current;
-    const target = e.target as Element | null;
-    // 注意比的是**最近的**那个滚动容器是不是会话滚动区自己：滚轮事件的 target
-    // 通常是正文里的某个元素，而它的祖先链上就有消息区（`.dsh-scroll`）。
-    // 拿「有没有祖先」当条件的话，页面里的每一次滚轮都会被当成嵌套滚动。
-    // 命令块（`.cmd-scroll`）也是 `pre`，已经在这条选择器里——不要再按类名逐个补，
-    // 漏一个的表现是「在命令区里滚动，会话被拽回底部」。
-    const nested = target?.closest("pre, .dsh-scroll, .code-scroll");
-    if (sc && nested && nested !== sc) return;
+    const target = e.target as HTMLElement | null;
+    if (sc && target && target !== sc) {
+      // 最近的、**纵向真能往这个方向滚**的祖先才算嵌套滚动区。
+      for (let el: HTMLElement | null = target; el && el !== sc; el = el.parentElement) {
+        const room = el.scrollHeight - el.clientHeight;
+        if (room <= 1) continue; // 纵向滚不动，滚轮会链到会话，不算嵌套
+        const atTop = el.scrollTop <= 0;
+        const atBottom = el.scrollTop >= room - 1;
+        if (e.deltaY < 0 ? !atTop : !atBottom) return;
+        // 这个方向已经到头：继续往上找，真正吃滚轮的可能是更外层。
+      }
+    }
     if (e.deltaY >= 0) return;
     follow.release();
     setAtBottom(false);

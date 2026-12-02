@@ -612,8 +612,8 @@ hub ── manager ── session ── process ── claude (NDJSON)
     带 cwd 只退那一个，不带才是全局清理）。
   - 全屏与「收起侧栏」放在最右那一栏标签条的末尾（整块面板的操作），分栏按钮在
     左栏；关掉右栏用「并回左栏」图标，不再用第二个 ×。
-  - `useWheelScrollX(ref, enabled)` 的 `enabled` 是给第二栏标签条用的：它晚于首次
-    渲染才出现，ref 在那次 effect 里还是 null，不靠这个开关重跑就永远绑不上滚轮。
+  - 标签条的横向溢出靠浏览器原生的触控板横滑 / `Shift+滚轮`，**不劫持纵向滚轮**：
+    那一排只是侧栏里的窄条，读者真正要滚的是下面的面板内容。
 - **文件页顶部是完整路径 + 搜索**：路径用 `.path-start-ellipsis`（RTL 容器 + 内层
   LTR span，宽度不够时省略号落在**开头**，保留最后几级目录）；搜索走
   `GET /api/fs/search`（`fsapi.Search`）：
@@ -1068,8 +1068,12 @@ hub ── manager ── session ── process ── claude (NDJSON)
     滚动条 `.cmd-scroll` 同理分两档：浅色用 `--c-scroll` 那组灰（与代码块一致），
     深色才换成跟随绿字的浅绿滑块（黑底上灰滑块几乎看不见）。
     `$` 提示符从主题色改成 `--c-cmd-dim`（同色相淡一档）。
-    命令区还接了 `useWheelScrollX`：纯纵向滚轮换算成横向滚动——长命令只能拖那条 8px 细滑块
-    太难用了。
+    **命令块与代码块一律放行纵向滚轮**：它们只开 `overflow-x`，纵轴没有可滚内容时
+    滚轮沿滚动链交给对话区——代码块常常占大半屏，鼠标停在上面滚不动对话是硬伤。
+    横滚留给 `Shift+滚轮` / 触控板横滑 / 那条滚动条。**不要加「纵向换算成横向」的
+    JS**（换算必须 `preventDefault`，纵向一起没了），也**不要写简写
+    `overscroll-behavior: contain`**（它把 y 也关掉，鼠标停住就彻底滚不动）。
+    详见 `frontend/AGENTS.md` 第 6 节。
   - **命令名单独着色**（`common/CommandSource.tsx` + shiki 的 shellscript 语法）：行首那个词
     是 `entity.name.function` → `--shiki-token-function`，所以 `curl` / `git` / `npx` 各有
     自己的色相，选项走 `token-string`，普通正文走 `--shiki-foreground`（命令区把它指到绿色

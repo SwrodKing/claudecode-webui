@@ -1092,7 +1092,8 @@ src/
   `setTabs` 的 updater 里调 `setActiveA/B`**（updater 要是纯函数，严格模式跑两次）。
   两个 Git 面板的 `git.watch` 用 `acquireGitWatch` 引用计数，切走一个不影响另一个。
   全屏/收起侧栏的按钮在**最右那一栏**标签条末尾（整块面板的操作），分栏按钮在左栏。
-  `useWheelScrollX(ref, enabled)` 的 `enabled` 给第二栏标签条用（它晚于首次渲染出现）。
+  标签条的横向溢出靠**触控板横滑 / `Shift+滚轮`**（浏览器原生），**不劫持纵向滚轮**：
+  那一排是侧栏里的窄条，读者真正要滚的是下面的面板内容（见第 6 节里代码块那条）。
 - **文件页顶部路径与搜索**：路径是完整 `cwd`，`.path-start-ellipsis`（RTL 容器 + 内层
   LTR span）在宽度不够时从开头省略；搜索按钮展开输入行，300ms 防抖 +
   `AbortController` 取消上一次 `/api/fs/search`（store 的 `searchFiles`）。结果行点文件
@@ -1389,11 +1390,22 @@ src/
     （`--c-scroll`，与 `.code-scroll` 完全一致——绿滑块在那块浅灰上同样扎眼）；深色下
     命令区是纯黑底、灰滑块只剩一条影子，才换成 `--c-cmd-ink` 掺透明度。判据是**容器的
     明暗**而不是「命令区」这三个字：它之所以要单独一档，完全因为深色下自己的底色更深。
-  - **命令区吃鼠标滚轮**（`useWheelScrollX`）：命令常常长过一屏（一整条 `curl` 带十几个
-    参数），横向滚动区里纵向滚轮默认什么都不做，只能去拖那条 8px 的细滑块。复用
-    `lib/wheelScroll` 那套：纯纵向滚轮换算成横向、到边界放行给父级，触控板的横滑/斜滑
-    不接管、Ctrl+滚轮（捏合缩放）也不抢。**必须用原生非 passive 监听**（`useWheelScrollX`
-    已经是）：React 17 起 root 上的 wheel 监听是 passive，`preventDefault()` 会被忽略。
+  - **命令块与代码块一律放行纵向滚轮**（这条来之不易，别再往回转）：它们只开
+    `overflow-x`，浏览器会把 `overflow-y` 的 `visible` 算成 `auto`；纵轴没有可滚的
+    内容时滚轮会沿滚动链交给对话区。代码块常常占大半屏，**鼠标停在上面滚不动对话是
+    硬伤**（用户报的就是这个），所以纵轴必须交给浏览器原生处理。
+    - **不要挂「纵向滚轮换算成横向」那一套**（曾经有 `lib/wheelScroll` 的
+      `useWheelScrollX`，已删）：换算必然要 `preventDefault`，纵向滚动跟着一起消失。
+      横向读长代码留给触控板横滑、`Shift+滚轮` 与那条滚动条，浏览器本来就认。
+      **不要按「有没有横向滚动条」分档**：大块代码块两个方向都需要，分档就会把其中
+      一个方向吃掉。
+    - `.code-scroll` / `.cmd-scroll` 只写 **`overscroll-behavior-x: contain`**（管住
+      「横向滚到头别把页面拽着左右晃」）。**绝不能写简写 `overscroll-behavior: contain`**：
+      它把 y 也关掉，而 `overflow-x: auto` 已经让 y 变成 `auto`，于是滚轮落在这一块上
+      既不走横向、也不链给父级——鼠标停住就彻底滚不动（实测 Chromium：简写时外层
+      `scrollTop` 恒为 0，只写 x 时正常上卷）。`.dsh-scroll` 那条 `contain` 只适用于
+      **真正会在纵轴上滚**的容器，别套到只开 `overflow-x` 的行上（Git 面板的仓库 chip
+      行踩过，改用 `overscroll-x-contain`）。
   - `$` 提示符用 `--c-cmd-dim`（同色相淡一档），**不用主题色**——陶土色与绿字并排是
     两个互不相干的强调色（截图里就是那样）。
   - **命令名本身单独着色**（`common/CommandSource.tsx`）：命令正文同样交给 shiki 的

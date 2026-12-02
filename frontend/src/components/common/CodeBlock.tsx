@@ -105,7 +105,23 @@ export function CodeBlock({ code, lang, trailing, className = "", preClassName =
   const skin = frame
     ? "rounded-xl border border-line bg-code p-3"
     : "rounded-none border-0 bg-transparent p-0";
-  const preCls = `chat-code code-scroll max-w-full overflow-x-auto text-code-ink leading-relaxed ${skin} ${preClassName}`;
+  /**
+   * **纵向滚轮必须放行**：这一块只开了 `overflow-x`，而按 CSS 规则，
+   * `overflow-x: none|scroll|auto` 时另一轴的 `visible` 会被算成 `auto`；但这里
+   * **不限高**，`clientHeight` 恒等于 `scrollHeight`，所以它在纵轴上永远没有可滚的
+   * 余量，滚轮会沿滚动链交给对话区。这是读者在长对话里翻页的主路径，代码块经常占
+   * 大半屏——它要是吞掉滚轮，鼠标停在上面就再也滚不动。
+   *
+   * **不要写 `overflow-y-visible`**：`overflow-x: auto` 会把它算回 `auto`（实测
+   * Chromium 三种写法算出来都是 `auto`），那个类是纯噪音。纵轴能放行靠的是
+   * 「不限高 + `.code-scroll` 只写 `overscroll-behavior-x`」，不是靠这个类。
+   *
+   * **更不要再挂「纵向滚轮换算成横向」那一套**：一旦换算就得 `preventDefault`，
+   * 纵向滚动跟着一起没了。代码块本来就既可能很宽、又可能很高，两个方向都得留给
+   * 浏览器原生处理——横向用 Shift+滚轮或那条滚动条，纵向直接滚。
+   */
+  const scroller = "code-scroll max-w-full overflow-x-auto";
+  const preCls = `chat-code ${scroller} text-code-ink leading-relaxed ${skin} ${preClassName}`;
 
   if (!banner) {
     return (
@@ -126,7 +142,7 @@ export function CodeBlock({ code, lang, trailing, className = "", preClassName =
         <CopyCodeButton text={body} label={t("复制代码", "Copy code")} />
       </div>
       {/* 外层已经给圆角与边框，`pre` 只负责滚动。 */}
-      <pre className={`chat-code code-scroll max-w-full overflow-x-auto rounded-none border-0 bg-code p-3 text-code-ink leading-relaxed ${preClassName}`}>
+      <pre className={`chat-code ${scroller} rounded-none border-0 bg-code p-3 text-code-ink leading-relaxed ${preClassName}`}>
         <code>{content}</code>
       </pre>
     </div>

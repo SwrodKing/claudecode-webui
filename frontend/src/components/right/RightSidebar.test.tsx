@@ -203,7 +203,10 @@ describe("RightSidebar 标签页", () => {
 
   // 标签一多就横向溢出。滚动条不画（8px 细条压在 56px 高的标题行下沿），
   // 所以滚轮必须能滚：纵向滚轮换成 scrollLeft，否则用户只能去拖那条看不见的条。
-  it("标签行不显示滚动条，且纵向滚轮能横向滚", () => {
+  // 标签条横向溢出时**不劫持纵向滚轮**：那一排是侧栏里的窄条，读者真正要滚的是下面
+  // 的面板内容。曾经把纵向滚轮换算成横向（换算必须 preventDefault），鼠标停在标签上
+  // 就再也滚不动文件树 / Git 列表。横向留给浏览器原生的触控板横滑与 Shift+滚轮。
+  it("标签行不显示滚动条，且纵向滚轮不被劫持（交给下面的面板）", () => {
     setup();
     openTerminal();
     openStart();
@@ -212,14 +215,16 @@ describe("RightSidebar 标签页", () => {
     expect(strip).not.toBeNull();
     // 不显示滚动条靠的是 dsh-scroll-none（不用 dsh-scroll 那份 8px 细条）。
     expect(strip.className).not.toContain("dsh-scroll ");
+    // 横向溢出仍然要能滚（这里只钉住容器本身可滚，不是靠 JS 吃掉滚轮）。
+    expect(strip.className).toContain("overflow-x-auto");
     Object.defineProperty(strip, "scrollWidth", { value: 600, configurable: true });
     Object.defineProperty(strip, "clientWidth", { value: 200, configurable: true });
 
     const event = new WheelEvent("wheel", { deltaY: 40, bubbles: true, cancelable: true });
     strip.dispatchEvent(event);
 
-    expect(strip.scrollLeft).toBe(40);
-    expect(event.defaultPrevented).toBe(true);
+    expect(strip.scrollLeft).toBe(0); // 不再被换算成横向
+    expect(event.defaultPrevented).toBe(false); // 放行，滚轮去滚下面的面板
   });
 });
 

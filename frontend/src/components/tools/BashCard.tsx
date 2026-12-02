@@ -1,11 +1,9 @@
-import { useRef } from "react";
 import { Collapsible } from "../common/Collapsible";
 import { CommandSource } from "../common/CommandSource";
 import { IconTerminal } from "../common/Icons";
 import type { ToolItem } from "../../lib/model";
 import { toolLabel } from "../../lib/tools";
 import { useT } from "../../lib/i18n";
-import { useWheelScrollX } from "../../lib/wheelScroll";
 import { CopyCodeButton } from "./CopyCodeButton";
 import { ToolImages } from "./ToolImages";
 import { ToolShell } from "./ToolShell";
@@ -24,11 +22,6 @@ export function BashBody({ item }: Props) {
   const raw = fields(item).command;
   const command = typeof raw === "string" ? raw : "";
   const lines = item.result === undefined ? 0 : item.result.split("\n").length;
-  // 命令常常长过一屏（一整条 `curl` 带十几个参数），横向滚动区里纵向滚轮默认什么都
-  // 不做——只能去拖那条 8px 的细滑块。这台机器上滚轮比拖动准得多，所以把纯纵向滚轮
-  // 换算成横向（触控板的横滑/斜滑不接管，见 `useWheelScrollX` 的注释）。
-  const commandRef = useRef<HTMLPreElement>(null);
-  useWheelScrollX(commandRef);
 
   return (
     <>
@@ -51,11 +44,12 @@ export function BashBody({ item }: Props) {
             `pb-2.5` 再在文字下面留出 10px 的带子专门给滑块：8–10px 的 overlay 滑块
             只会落在带子里，不压字。光靠「自定义滚动条会变成占位的经典形态」不够稳：
             headless / 移动端 WebView 仍然是 overlay，留出这条带子才是两种形态下都
-            成立的解法。 */}
-        <pre
-          ref={commandRef}
-          className="cmd-scroll min-w-0 flex-1 overflow-x-auto pb-2.5 text-[12px] leading-relaxed text-cmd-ink"
-        >
+            成立的解法。
+            **纵向滚轮必须放行**：命令块也常常占大半屏，鼠标停在上面滚不动对话是硬伤。
+            `.cmd-scroll` 只写 `overscroll-behavior-x`，纵轴走浏览器默认的滚动链——
+            别再挂「纵向换算成横向」那一套，换算就得 `preventDefault`，纵向一起没了。
+            **不要写 `overflow-y-visible`**：`overflow-x: auto` 会把它算回 `auto`，纯噪音。 */}
+        <pre className="cmd-scroll min-w-0 flex-1 overflow-x-auto pb-2.5 text-[12px] leading-relaxed text-cmd-ink">
           <code>
             <CommandSource command={command} />
           </code>
