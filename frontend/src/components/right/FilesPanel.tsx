@@ -354,84 +354,92 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
     // （768px）也在这条路上，那时它照样贴着屏幕底边；桌面停靠时 env() 为 0，
     // 只剩这 8px，不影响原有布局。
     <div className="flex h-full min-h-0 flex-col pb-[calc(env(safe-area-inset-bottom,0px)+8px)]">
-      <div className="flex h-[42px] shrink-0 items-center gap-1 border-b border-line px-2">
-        <FolderIcon open size={14} className="ml-1 shrink-0" />
-        {/* 完整工作区路径（对齐 DSH 的文件页头）：宽度不够时从**开头**省略，
-            保留末尾几段——路径越长，用户越关心的是最后那几级目录。 */}
-        <div className="path-start-ellipsis min-w-0 flex-1 text-[12px] font-medium text-ink" title={cwd} data-files-path>
-          <span>{cwd}</span>
-        </div>
-        <div className="ml-auto flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            onClick={() => {
-              setSearchOpen((open) => {
-                if (open) setQuery("");
-                return !open;
-              });
-            }}
-            className={`rounded-md p-1.5 hover:bg-black/5 ${searchOpen ? "text-brand" : "text-muted hover:text-ink"}`}
-            aria-label={searchOpen ? t("关闭搜索", "Close search") : t("搜索工作区文件", "Search workspace files")}
-            aria-pressed={searchOpen}
-            title={t("搜索工作区文件", "Search workspace files")}
-          >
-            <IconSearch size={14} />
-          </button>
-          <button
-            type="button"
-            onClick={() => void setHidden(!hidden)}
-            className={`rounded-md p-1.5 hover:bg-black/5 ${hidden ? "text-brand" : "text-muted hover:text-ink"}`}
-            aria-label={hidden ? t("不显示隐藏文件", "Hide hidden files") : t("显示隐藏文件", "Show hidden files")}
-            aria-pressed={hidden}
-            title={hidden ? t("不显示隐藏文件", "Hide hidden files") : t("显示隐藏文件", "Show hidden files")}
-          >
-            {hidden ? <IconEye size={14} /> : <IconEyeOff size={14} />}
-          </button>
-          <button
-            type="button"
-            onClick={() => void reloadTree()}
-            className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
-            aria-label={t("刷新文件树", "Refresh files")}
-            title={t("刷新", "Refresh")}
-          >
-            <IconRetry size={14} />
-          </button>
-        </div>
-      </div>
-
-      {searchOpen && (
-        <div className="flex h-[38px] shrink-0 items-center gap-1.5 border-b border-line px-2">
-          <IconSearch size={13} className="shrink-0 text-faint" />
-          <input
-            ref={searchInput}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") {
-                setQuery("");
-                setSearchOpen(false);
-              } else if (event.key === "Enter" && results && results.length > 0) {
-                // 结果还挂在旧查询上（防抖 / 请求未回）：别打开一条对不上的文件。
-                if (resultsQuery.current !== query.trim()) return;
-                openResult(results[0]!);
-              }
-            }}
-            placeholder={t("搜索文件名称或路径", "Search file names or paths")}
-            aria-label={t("搜索工作区文件", "Search workspace files")}
-            className="min-w-0 flex-1 bg-transparent text-[12px] text-ink outline-none placeholder:text-faint"
-          />
-          {query && (
+      {/* 顶部这条是**文件树页头**（工作区路径 + 搜索/隐藏项/刷新），进预览之后整条不渲染：
+          预览自己有一条标题栏（文件名 + 目录 + 体积 + 各种开关 + 返回键），两条叠在一起时
+          下面那条说的是文件、上面那条说的是工作区，而它上面的三颗按钮（搜索、隐藏项、刷新）
+          此刻全都作用在已经被盖住的树上——点了没有任何可见的反应。 */}
+      {!selected && (
+        <>
+        <div className="flex h-[42px] shrink-0 items-center gap-1 border-b border-line px-2">
+          <FolderIcon open size={14} className="ml-1 shrink-0" />
+          {/* 完整工作区路径（对齐 DSH 的文件页头）：宽度不够时从**开头**省略，
+              保留末尾几段——路径越长，用户越关心的是最后那几级目录。 */}
+          <div className="path-start-ellipsis min-w-0 flex-1 text-[12px] font-medium text-ink" title={cwd} data-files-path>
+            <span>{cwd}</span>
+          </div>
+          <div className="ml-auto flex shrink-0 items-center gap-0.5">
             <button
               type="button"
-              onClick={() => setQuery("")}
-              className="shrink-0 rounded p-0.5 text-faint hover:bg-black/5 hover:text-ink"
-              aria-label={t("清空搜索", "Clear search")}
-              title={t("清空", "Clear")}
+              onClick={() => {
+                setSearchOpen((open) => {
+                  if (open) setQuery("");
+                  return !open;
+                });
+              }}
+              className={`rounded-md p-1.5 hover:bg-black/5 ${searchOpen ? "text-brand" : "text-muted hover:text-ink"}`}
+              aria-label={searchOpen ? t("关闭搜索", "Close search") : t("搜索工作区文件", "Search workspace files")}
+              aria-pressed={searchOpen}
+              title={t("搜索工作区文件", "Search workspace files")}
             >
-              <IconClose size={12} />
+              <IconSearch size={14} />
             </button>
-          )}
+            <button
+              type="button"
+              onClick={() => void setHidden(!hidden)}
+              className={`rounded-md p-1.5 hover:bg-black/5 ${hidden ? "text-brand" : "text-muted hover:text-ink"}`}
+              aria-label={hidden ? t("不显示隐藏文件", "Hide hidden files") : t("显示隐藏文件", "Show hidden files")}
+              aria-pressed={hidden}
+              title={hidden ? t("不显示隐藏文件", "Hide hidden files") : t("显示隐藏文件", "Show hidden files")}
+            >
+              {hidden ? <IconEye size={14} /> : <IconEyeOff size={14} />}
+            </button>
+            <button
+              type="button"
+              onClick={() => void reloadTree()}
+              className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+              aria-label={t("刷新文件树", "Refresh files")}
+              title={t("刷新", "Refresh")}
+            >
+              <IconRetry size={14} />
+            </button>
+          </div>
         </div>
+
+        {searchOpen && (
+          <div className="flex h-[38px] shrink-0 items-center gap-1.5 border-b border-line px-2">
+            <IconSearch size={13} className="shrink-0 text-faint" />
+            <input
+              ref={searchInput}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") {
+                  setQuery("");
+                  setSearchOpen(false);
+                } else if (event.key === "Enter" && results && results.length > 0) {
+                  // 结果还挂在旧查询上（防抖 / 请求未回）：别打开一条对不上的文件。
+                  if (resultsQuery.current !== query.trim()) return;
+                  openResult(results[0]!);
+                }
+              }}
+              placeholder={t("搜索文件名称或路径", "Search file names or paths")}
+              aria-label={t("搜索工作区文件", "Search workspace files")}
+              className="min-w-0 flex-1 bg-transparent text-[12px] text-ink outline-none placeholder:text-faint"
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery("")}
+                className="shrink-0 rounded p-0.5 text-faint hover:bg-black/5 hover:text-ink"
+                aria-label={t("清空搜索", "Clear search")}
+                title={t("清空", "Clear")}
+              >
+                <IconClose size={12} />
+              </button>
+            )}
+          </div>
+        )}
+        </>
       )}
 
       <div className={selected ? "hidden" : "flex min-h-0 flex-1 flex-col"}>

@@ -741,17 +741,29 @@ src/
    `/api/fs/raw`**——那条路的后端白名单只有图片/PDF，也不该为了预览把 `text/html` 变成一个
    同源 URL。不要改用 `dangerouslySetInnerHTML`（规则 6）。源码视图复用行号渲染，
    「仅渲染前 3000 行」的提示只在真的显示源码时出现。
-   **源码行的长行按面板宽度折行**（`whitespace-pre-wrap` + `[overflow-wrap:anywhere]`，
+   **源码行的长行默认按面板宽度折行**（`whitespace-pre-wrap` + `[overflow-wrap:anywhere]`，
    容器不要 `min-w-max`）：右侧栏宽度是拖出来的，窄栏里横向滚动条基本没法用；
    只写 `break-words` 不够——无空格的长串（base64 / 长路径 / 长 URL）不会断。
+   **顶栏有一颗「自动换行」开关**（`common/WrapToggle`，与 Git 面板那枚是同一个组件）：
+   关掉才退回 `whitespace-pre` + 容器 `min-w-max` 的横向滚动，容器与代码行一起切。
+   只有**源码视图**才摆（渲染出的 md / html、图片、PDF、Office、二进制占位摆了也不改变任何东西）。
+   状态在 `lib/previewWrap.ts`（模块级 + `useSyncExternalStore`），**不放组件 state**：
+   `FilePreview` 的两个调用方都按 `key={path}` 挂载，换文件就重挂一次，组件内的状态会让
+   开关自己弹回默认值（「关掉换行，切到下一个文件又折行了」）。**不落盘**，与 33.1 同一条规矩。
+   **进预览后文件树的页头（工作区路径 + 搜索/隐藏项/刷新）整条不渲染**：预览自己有一条
+   标题栏，两条叠在一起时上面那条说的是工作区、而它的三颗按钮作用在已经被盖住的树上
+   ——点了没有任何可见的反应。用 `{!selected && …}` 而不是 CSS 隐藏：树本身已经
+   `hidden` 保活（展开状态不能丢），页头是纯控件，没有要保住的状态。
 
 33.1 **Git 面板的 diff 也默认折行，右上角有一颗开关**（`GitPanel` 的 `wrap` →
-   `DiffView` 的 `IconWrap` 按钮）：同一套 `whitespace-pre-wrap` + `[overflow-wrap:anywhere]`，
+   `common/WrapToggle`）：同一套 `whitespace-pre-wrap` + `[overflow-wrap:anywhere]`，
    关掉才退回 `whitespace-pre` + 容器 `min-w-max` 的横向滚动——diff 逐行带行号，有人看大段
    改动时更想要「一行就是一行」。**容器与代码行必须一起切**：折行时容器不能再 `min-w-max`，
    否则整块按最长行撑开、横向滚动条一出现折行就失效（看起来开了却没生效）。
    开关状态放在 `GitPanel` 而不是 `DiffView` 里（换文件不该自己弹回去），但**不落盘**：
    它跟当前会话的阅读习惯走，不值得为它多加一个 localStorage 键。
+   **按钮本身是共用的 `common/WrapToggle`**（图标 `IconWrap`、文案「自动换行」、按下的主题色
+   都与预览那颗一致）：同一个人会在两个面板里接着读代码，两处各写一份就会漂移。
    **预览里不摆任何暂存动作**（`sideActions` 已删除）：预览只预览，暂存/取消暂存/丢弃
    都在左侧变更列表的行内操作与分组标题上，提交框在它下面——预览顶上再来一颗就是把
    「看改动」和「改索引」混在同一块屏幕里，还容易误点。

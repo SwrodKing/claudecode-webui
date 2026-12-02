@@ -36,8 +36,8 @@ import {
   IconRetry,
   IconSync,
   IconTrash,
-  IconWrap,
 } from "../common/Icons";
+import { WrapToggle } from "../common/WrapToggle";
 
 interface Props {
   cwd: string;
@@ -894,22 +894,6 @@ function DiffView({ title, subtitle, text, busy, wrap, onToggleWrap, onBack }: D
         <DiffBody lines={lines} busy={busy} wrap={wrap} />
       </div>
     </div>
-  );
-}
-
-function WrapToggle({ wrap, onToggle }: { wrap: boolean; onToggle: () => void }) {
-  const t = useT();
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      className={`rounded-md p-1.5 hover:bg-black/5 ${wrap ? "text-brand" : "text-muted hover:text-ink"}`}
-      aria-label={wrap ? t("关闭自动换行", "Disable word wrap") : t("开启自动换行", "Enable word wrap")}
-      aria-pressed={wrap}
-      title={wrap ? t("关闭自动换行", "Disable word wrap") : t("开启自动换行", "Enable word wrap")}
-    >
-      <IconWrap size={14} />
-    </button>
   );
 }
 

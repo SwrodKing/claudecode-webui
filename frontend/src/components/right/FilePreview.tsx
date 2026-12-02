@@ -2,8 +2,10 @@ import { useState } from "react";
 import { useT } from "../../lib/i18n";
 import { rawFileUrl } from "../../lib/runtime";
 import { formatBytes, previewKind } from "../../lib/workspace";
+import { setPreviewWrap, usePreviewWrap } from "../../lib/previewWrap";
 import type { FsFile } from "../../transport/types";
 import { Markdown } from "../common/Markdown";
+import { WrapToggle } from "../common/WrapToggle";
 import { ZoomBar, ZoomableImage } from "../common/Zoomable";
 import { IconChevronLeft, IconCode, IconExternal, IconType } from "../common/Icons";
 import { FileIcon } from "../common/FileIcon";
@@ -67,15 +69,23 @@ export function FilePreview({ cwd, path, file, loading, error, onBack }: Preview
   const togglable = kind === "markdown" || kind === "html";
   const [view, setView] = useState<"render" | "source">("source");
   const showSource = !togglable || view === "source";
+  // 自动换行（默认开，状态在模块级：`key={path}` 重挂时不该弹回默认值）。
+  const wrap = usePreviewWrap();
   // Office 文件走字节 + 前端解析器（/api/fs/blob），既不进文本预览也不能当二进制占位：
   // 它的 `binary` 一定为 true，先判类型再判 binary。
   const isOffice = kind === "docx" || kind === "xlsx" || kind === "pptx";
   const textLike = !isOffice && kind !== "image" && kind !== "pdf";
-  // 源码行按面板宽度折行（下面用 whitespace-pre-wrap + overflow-wrap:anywhere）：
+  // 源码行的长行默认按面板宽度折行（whitespace-pre-wrap + overflow-wrap:anywhere）：
   // 右侧栏宽度是拖出来的，窄栏里的横向滚动条基本没法用。只写 break-words 不够，
   // 它在无空格的长串（base64 / 长路径 / 长 URL）上不给断点。
+  // 顶栏那颗开关可以关掉——关掉才退回 `whitespace-pre` + 容器 `min-w-max` 的横向滚动，
+  // 与 Git 面板的 diff 同一套口径（容器与代码行必须一起切，只切行的话整块按最长行撑开，
+  // 折行看起来没生效）。
   const lines = file && !file.binary && textLike ? file.content.split("\n") : [];
   const shown = lines.slice(0, MAX_PREVIEW_LINES);
+  // 「源码」这一种看法才有折不折可言：渲染出的 md / html、图片、PDF、Office、二进制占位
+  // 都不摆这颗开关（摆了也不改变任何东西）。还没读到内容时也不摆——那一瞬间没有正文。
+  const sourceText = textLike && showSource && file !== null && !file.binary;
   // 图片自己接管取景（滚轮缩放 + 拖动平移，见 ZoomableImage 的 pannable）：
   // 外层不能再是滚动容器，否则放大后两个轴各挂一条滚动条，而拖不动——图片那层是
   // overflow-hidden，滚动条既没用又会被误认成「这里能滚」。缩放条与滚动容器共用这一个
@@ -124,6 +134,7 @@ export function FilePreview({ cwd, path, file, loading, error, onBack }: Preview
             {view === "source" ? <IconType size={14} /> : <IconCode size={14} />}
           </button>
         )}
+        {sourceText && <WrapToggle wrap={wrap} onToggle={() => setPreviewWrap(!wrap)} />}
         {rawAllowed && (
           <a
             href={rawUrl}
@@ -192,11 +203,17 @@ export function FilePreview({ cwd, path, file, loading, error, onBack }: Preview
                 className="h-full min-h-[420px] w-full border-0 bg-white"
               />
             ) : (
-              <div className="py-1 font-mono text-[11.5px] leading-[1.55]">
+              // 容器与代码行一起切：折行时容器不能 `min-w-max`，否则整块按最长行撑开、
+              // 横向滚动条一出现折行就失效（与 GitPanel 的 DiffBody 同一条）。
+              <div className={`py-1 font-mono text-[11.5px] leading-[1.55] ${wrap ? "" : "min-w-max"}`}>
                 {shown.map((line, i) => (
                   <div key={i} className="flex hover:bg-black/[0.025]">
                     <span className="w-10 shrink-0 select-none pr-2 text-right text-faint">{i + 1}</span>
-                    <span className="min-w-0 flex-1 whitespace-pre-wrap pr-3 text-ink-2 [overflow-wrap:anywhere]">{line || " "}</span>
+                    <span
+                      className={`${wrap ? "min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]" : "whitespace-pre"} pr-3 text-ink-2`}
+                    >
+                      {line || " "}
+                    </span>
                   </div>
                 ))}
               </div>

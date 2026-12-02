@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { FilesPanel } from "./FilesPanel";
+import { resetPreviewWrap } from "../../lib/previewWrap";
 import { useSidebarStore } from "../../store/useSidebarStore";
 import { useAppStore } from "../../store/useAppStore";
 
@@ -348,6 +349,7 @@ describe("可渲染文件的视图切换", () => {
   beforeEach(() => {
     seed();
     useSidebarStore.setState({ openRequest: null });
+    resetPreviewWrap();
   });
 
   it("markdown 默认看源码，点按钮渲染，再点回源码", async () => {
@@ -364,6 +366,62 @@ describe("可渲染文件的视图切换", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "查看源码" }));
     expect(screen.getByText("# hi")).toBeTruthy();
+  });
+
+  it("源码默认自动换行，顶栏按钮可以关掉", async () => {
+    useSidebarStore.setState({ readFile: readAs("main.go", "package main") });
+    render(<FilesPanel cwd={CWD} active pending={{ path: "main.go", seq: 1 }} />);
+
+    // 默认折行：代码行不再 `whitespace-pre`，容器也不按最长行撑开。
+    const code = await screen.findByText("package main");
+    const toggle = screen.getByRole("button", { name: "关闭自动换行" });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(code).toHaveClass("whitespace-pre-wrap");
+    expect(code.closest("div.min-w-max")).toBeNull();
+
+    fireEvent.click(toggle);
+    const next = screen.getByRole("button", { name: "开启自动换行" });
+    expect(next).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByText("package main")).toHaveClass("whitespace-pre");
+    expect(screen.getByText("package main")).not.toHaveClass("whitespace-pre-wrap");
+    // 容器与代码行必须一起切：只切行的话整块按最长行撑开，折行看起来没生效。
+    expect(screen.getByText("package main").closest("div.min-w-max")).not.toBeNull();
+  });
+
+  it("换一个文件后开关状态还在（不是每题都回到默认）", async () => {
+    useSidebarStore.setState({ readFile: readAs("main.go", "package main") });
+    const { rerender } = render(<FilesPanel cwd={CWD} active pending={{ path: "main.go", seq: 1 }} />);
+    await screen.findByText("package main");
+    fireEvent.click(screen.getByRole("button", { name: "关闭自动换行" }));
+
+    // 文件标签与树内预览都按 `key={path}` 挂载：换文件等于重挂一份 `FilePreview`。
+    useSidebarStore.setState({ readFile: readAs("lib.go", "package lib") });
+    rerender(<FilesPanel cwd={CWD} active pending={{ path: "lib.go", seq: 2 }} />);
+    expect(await screen.findByText("package lib")).toHaveClass("whitespace-pre");
+    expect(screen.getByRole("button", { name: "开启自动换行" })).toBeInTheDocument();
+  });
+
+  it("渲染视图与图片不摆换行开关", async () => {
+    useSidebarStore.setState({ readFile: readAs("README.md", "# hi") });
+    render(<FilesPanel cwd={CWD} active pending={{ path: "README.md", seq: 1 }} />);
+    await screen.findByText("# hi");
+    fireEvent.click(screen.getByRole("button", { name: "查看渲染效果" }));
+    expect(screen.queryByRole("button", { name: /自动换行/ })).toBeNull();
+  });
+
+  it("进预览之后不再显示文件树页头（搜索 / 隐藏项 / 刷新）", async () => {
+    useSidebarStore.setState({ readFile: readAs("main.go", "package main") });
+    render(<FilesPanel cwd={CWD} active />);
+    // 树页头：工作区路径 + 三颗按钮。
+    expect(screen.getByTitle(CWD)).toBeTruthy();
+    expect(screen.getByLabelText("刷新文件树")).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByText("README.md"));
+    expect(await screen.findByRole("button", { name: "返回文件树" })).toBeInTheDocument();
+    // 预览自己的标题栏在，文件树那条页头整条不在了。
+    expect(screen.queryByTitle(CWD)).toBeNull();
+    expect(screen.queryByLabelText("刷新文件树")).toBeNull();
+    expect(screen.queryByLabelText("搜索工作区文件")).toBeNull();
   });
 
   it("html 默认看源码，点按钮在沙箱 iframe 里渲染", async () => {
