@@ -49,6 +49,7 @@ import {
   ARCHIVED_NOTICE_ZH,
 } from "../lib/conversations";
 import { tr } from "../lib/i18n";
+import { askConfirm } from "../components/common/SystemDialogs";
 import { ClaudeClient, SYSTEM_RETRY, type ConnStatus, type StatusDetail } from "../transport/client";
 import type {
   AuthMethod,
@@ -76,7 +77,16 @@ import type {
   WorkspacesPayload,
 } from "../transport/types";
 import { normalizeSettings, type ProviderForm } from "../lib/providerForm";
-import { belongs, latestConversation, timeValue, workspaceFor } from "../lib/conversations";
+import {
+  ARCHIVE_BLOCKED_CODE,
+  archiveWarning,
+  belongs,
+  latestConversation,
+  localArchiveBlockers,
+  timeValue,
+  workspaceFor,
+  type ArchiveBlocker,
+} from "../lib/conversations";
 import { blankConversations, isNewChat } from "../lib/newChat";
 import {
   MAX_QUEUED,
@@ -418,7 +428,14 @@ interface AppState {
    */
   openConversation: (id: string, force?: boolean, onHistory?: () => void) => Promise<boolean>;
   renameConversation: (id: string, title: string) => Promise<boolean>;
-  archiveConversation: (id: string, archived: boolean) => Promise<boolean>;
+  /**
+   * 归档 / 取消归档。
+   *
+   * `force` 只在「确认过要打断正在跑的工作」之后传：不带它时后端对一条还有活的
+   * 对话回 409（`conversation/active`），这里会按 `askConfirm` 问一句再带 `force`
+   * 重发。调用方（侧栏 / 历史记录页）因此不需要各自记得先确认。
+   */
+  archiveConversation: (id: string, archived: boolean, force?: boolean) => Promise<boolean>;
   pinConversation: (id: string, pinned: boolean) => Promise<boolean>;
   /** 从一条对话复制出新会话并打开它；title 是列表里显示的「原名（分叉）」。 */
   forkConversation: (id: string, title?: string) => Promise<boolean>;
@@ -1029,6 +1046,50 @@ function providerRef(form: ProviderForm) {
 
 function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
+}
+
+/**
+ * 从归档的 409 里取出活动清单；不是「要确认」的那一类错误时返回 null。
+ *
+ * 后端回 `code: "conversation/active"` + `activity[]`（见 `gateway.writeArchiveBlocked`）。
+ * 网络故障、真失败与它必须分开：前者要报红字，后者只是差一句确认。
+ *
+ * **按形状判、不用 `instanceof ApiError`**：好几个组件测试整体 mock 了 `lib/runtime`，
+ * 那里没有 `ApiError` 这个导出；`x instanceof undefined` 会抛 TypeError，把一次本该
+ * 报错的归档变成一句 JS 崩溃。
+ */
+function archiveBlockersOf(e: unknown): ArchiveBlocker[] | null {
+  if (!e || typeof e !== "object") return null;
+  const err = e as { status?: unknown; body?: unknown };
+  if (err.status !== 409) return null;
+  const body = err.body;
+  if (!body || typeof body !== "object") return null;
+  const rec = body as { code?: unknown; activity?: unknown };
+  if (rec.code !== ARCHIVE_BLOCKED_CODE) return null;
+  if (!Array.isArray(rec.activity)) return [];
+  return rec.activity.filter((x): x is ArchiveBlocker => Boolean(x) && typeof x === "object");
+}
+
+/**
+ * 归档时丢掉这条对话的待发送队列。
+ *
+ * 后端归档会结束进程，队列里那几条**再也不会被发出去**：自动发送只由「本轮正常
+ * 结束的 result」触发，而这个进程已经没有下一轮了。留着它们的话，用户取消归档
+ * 重开对话时会看见一屏从没发出去的旧消息，点箭头也只会发到一条刚起的会话里——
+ * 那是另一条时间线。清掉并在有内容时提一句，别让它静默消失。
+ */
+function dropArchiveQueue(id: string) {
+  const state = useAppStore.getState();
+  const pending = state.queued[id] ?? [];
+  if (pending.length === 0) return;
+  useAppStore.setState((s) => ({ queued: { ...s.queued, [id]: [] } }));
+  state.showToast(
+    tr(
+      state.settings?.locale,
+      `归档时丢弃了 ${pending.length} 条待发送消息`,
+      `Dropped ${pending.length} queued message(s) when archiving`,
+    ),
+  );
 }
 
 /** 把 `/api/history/transcript` 的原始事件行折成渲染用的消息列表。 */
@@ -2473,7 +2534,73 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
-  archiveConversation: async (id, archived) => {
+  archiveConversation: async (id, archived, force = false) => {
+    /**
+     * 乐观更新那一半：先就地改这一行、归档当前对话时立刻回「新对话」页。
+     *
+     * **不碰连接与队列**：那两件事只在请求真的成功之后才做（见 `finalize`）——
+     * 请求被 409 挡回来或者网络失败时，队列里那几条还得留着。
+     */
+    const optimistic = (wasActive: boolean) => {
+      // 作废在途的列表刷新：归档请求发出前发出、之后才回来的那一份会把
+      // `archived:false` 又写回来（「隐藏已归档」下那一行重新冒出来）。
+      conversationsSeq += 1;
+      set((s) => ({
+        // 归档时后端会顺手结束进程：`live` 一起改掉，否则「显示已归档」的行仍按
+        // conversationStatus 画「进行中」绿点，一直到后台那次刷新回来。
+        conversations: s.conversations.map((c) => (c.id === id ? { ...c, archived, ...(archived ? { live: false } : {}) } : c)),
+      }));
+      // 归档当前对话后回「新对话」页，不替用户挑下一条打开：那个「下一条」是按最近活跃
+      // 猜的，用户归档完想停下时却会被拉进另一个对话、又起一个 claude 进程。
+      // 同时作废在途的 open：慢 `--resume` 回来时会把这条刚归档的对话又设成 active
+      // 并 `connect` 上去（`recoverSession` 据此把进程重新拉起来）。
+      if (archived && wasActive) {
+        openSeq += 1;
+        get().setActive(null);
+      }
+    };
+    /**
+     * 请求成功之后的收尾：断连接、丢掉待发送队列、后台重建列表。
+     *
+     * 两个成功分支共用（确认之后重发、静默归档），各写一遍必然漂移。
+     */
+    const finalize = () => {
+      // 归档时后端顺手结束了进程，本机这条连接跟着断。
+      get().disconnect(id);
+      if (archived) dropArchiveQueue(id);
+      // 列表重建（live/state、最近活跃）放到后台：它只是对齐状态，不挡这一刻的交互。
+      void get().refreshConversations();
+    };
+    /**
+     * 问一句「这条对话还有活在跑，确认停止并归档吗」。
+     *
+     * 归档在这里等价于杀进程：这一轮（含工具、子代理、后台命令）作废，而且
+     * **不会自动继续**。文案由 `archiveWarning` 从活动清单生成，来源有两个（本机状态、
+     * 后端 409），形状相同所以只有一份。
+     */
+    const confirmStop = async (activity: ArchiveBlocker[]): Promise<boolean> => {
+      const locale = get().settings?.locale;
+      return askConfirm({
+        title: tr(locale, "停止并归档这条对话？", "Stop and archive this conversation?"),
+        message: archiveWarning(activity, locale),
+        danger: true,
+        confirmText: tr(locale, "停止并归档", "Stop and archive"),
+      });
+    };
+    // **本机先判**：归档一条还有活在跑的对话要先问一句。判据本机就有时当场问，
+    // 不必先发一次注定被拒的请求（后端要 `Manager.Close` 等进程退出，往返不便宜）。
+    // 判不出来（别人的设备上在跑、状态还没同步过来）照常发，由后端的 409 兜底。
+    if (archived && !force) {
+      const local = localArchiveBlockers({
+        state: get().states[id],
+        pending: get().perms[id]?.length,
+        tasks: get().liveTasks[id],
+      });
+      if (local.length > 0) {
+        if (!(await confirmStop(local))) return false;
+        force = true;
+      }
+    }
     // **乐观更新**：先把这一行改掉（「隐藏已归档」的筛选、行上的归档态跟着立刻变），
     // 请求发出去之后不等回包——回包后面那次 `refreshConversations()` 会把
     // `~/.claude/projects` 下每一份转录重扫一遍（NAS 上可到秒级），等它等于让一次
@@ -2482,37 +2609,31 @@ export const useAppStore = create<AppState>()((set, get) => ({
     const wasArchived = target?.archived ?? !archived;
     const wasLive = target?.live ?? false;
     const wasActive = get().activeId === id;
-    // 作废在途的列表刷新：归档请求发出前发出、之后才回来的那一份会把
-    // `archived:false` 又写回来（「隐藏已归档」下那一行重新冒出来）。
-    conversationsSeq += 1;
-    set((s) => ({
-      // 归档时后端会顺手结束进程：`live` 一起改掉，否则「显示已归档」的行仍按
-      // conversationStatus 画「进行中」绿点，一直到后台那次刷新回来。
-      conversations: s.conversations.map((c) => (c.id === id ? { ...c, archived, ...(archived ? { live: false } : {}) } : c)),
-    }));
-    // 归档当前对话后回「新对话」页，不替用户挑下一条打开：那个「下一条」是按最近活跃
-    // 猜的，用户归档完想停下时却会被拉进另一个对话、又起一个 claude 进程。
-    // 同时作废在途的 open：慢 `--resume` 回来时会把这条刚归档的对话又设成 active
-    // 并 `connect` 上去（`recoverSession` 据此把进程重新拉起来）。
-    if (archived && wasActive) {
-      openSeq += 1;
-      get().setActive(null);
-    }
+    optimistic(wasActive);
     try {
       await apiFetch("/api/conversations", {
         method: "PATCH",
-        body: JSON.stringify({ id, archived }),
+        body: JSON.stringify({ id, archived, ...(force ? { force: true } : {}) }),
       });
-      // 归档时后端顺手结束了进程，本机这条连接跟着断。
-      get().disconnect(id);
-      // 列表重建（live/state、最近活跃）放到后台：它只是对齐状态，不挡这一刻的交互。
-      void get().refreshConversations();
+      finalize();
       return true;
     } catch (e) {
+      // **409 兜底**：本机判不出来（挂在别的设备上的那一轮、刚同步过来的后台任务）
+      // 时后端会把请求挡回来，并附上它看到的活动清单。这时先回滚刚才那次乐观更新，
+      // 把清单问给用户；确认之后带 force 重发。
+      const activity = archived && !force ? archiveBlockersOf(e) : null;
       conversationsSeq += 1; // 回滚同样要压住在途的那份列表
       set((s) => ({
         conversations: s.conversations.map((c) => (c.id === id ? { ...c, archived: wasArchived, live: wasLive } : c)),
       }));
+      if (activity) {
+        if (!(await confirmStop(activity))) {
+          // 用户选了取消：这一行已经回滚，不该再留在「新对话」页上。
+          if (archived && wasActive && get().activeId === null) get().setActive(id);
+          return false;
+        }
+        return get().archiveConversation(id, archived, true);
+      }
       // 归档失败时把用户放回原来那条对话（只在没人抢先切走时）：让他停在一个
       // 空的「新对话」页上、原来那段对话不见了，比报个错更让人困惑。
       if (archived && wasActive && get().activeId === null) get().setActive(id);

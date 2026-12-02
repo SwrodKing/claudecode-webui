@@ -2035,6 +2035,29 @@ hub ── manager ── session ── process ── claude (NDJSON)
 - 装配层的 `Server.BroadcastConversationsChanged` 是**唯一**出口（`broadcastXxx` 那份
   重复实现已合并），`Hub` 为 nil 时静默返回（单测/无面板部署）。
 
+### 4.18.1 归档一条还有活在跑的对话要先挡一下
+
+- **归档在网关里等价于杀进程**：`PATCH /api/conversations {archived:true}` 之后紧跟
+  `Manager.Close`（`conversations_api.go`），这一轮连同工具、子代理、后台命令一起
+  作废，而且**不会自动继续**。以前这条路径一句都不问——侧栏悬停行上那颗小图标就能
+  把一轮跑了几分钟的工作杀掉，而归档后的对话又禁止点进去，用户当场看不到毁成了什么样。
+- **闸门在后端，确认框在前端**（对齐 DSH 的 `workspace/session-active` →
+  `archive.confirm`）：不带 `force` 时若 `session.ArchiveBlockers()` 非空就回
+  **409** `{code:"conversation/active", activity:[{kind,count}]}`，**一个字节都不写**
+  （挡在任何写盘之前：注定被拒的请求不该留下「标题改了、归档没成」）。
+  `kind` 与 DSH 的 provider 对齐：`turn`（`busy`，**含审批挂起**）、`permission`
+  （挂起的审批条数）、`subagent`（`local_agent`）、`job`（其余后台任务）。
+  **`starting` 不算**：那一轮还没开始，手里没有东西可丢。
+- **前端两段式**：能本机判（`lib/conversations.localArchiveBlockers`）就当场
+  `askConfirm`、确认后带 `force`——后端的 409 是兜底而不是第一道，否则每次归档都要
+  多一次往返，而 `Manager.Close` 要等进程退出，那个延迟用户点得到。本机判不出来
+  （那一轮挂在别的设备上）时照常发，409 回来先回滚乐观更新再问。
+- **别只靠前端**：别的设备、历史记录页、右键菜单都走同一个 handler；只在界面上藏一颗
+  按钮，等于换个入口就能绕过。
+- **待发送队列要一起清**：进程没了，自动发送只由「本轮正常结束的 result」触发，队列里
+  那几条再也不会出去。留着的话取消归档重开时会看见一屏从没发出去的旧消息，
+  点箭头也只会发到一条刚起的会话里。清掉时要 `showToast` 说一声。
+
 ### 4.19 常驻会话数（设置 → CLI 的「常驻会话数」）
 
 - **这是设置项，不是环境变量**（`settings.MaxSessions`，默认 8，范围 **6–12**，

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ccweb/backend/internal/agent/manager"
+	"ccweb/backend/internal/agent/session"
 	"ccweb/backend/internal/conversation"
 	"ccweb/backend/internal/history"
 )
@@ -193,6 +194,9 @@ type patchConversationReq struct {
 	Archived *bool   `json:"archived,omitempty"`
 	Pinned   *bool   `json:"pinned,omitempty"`
 	Touch    bool    `json:"touch,omitempty"`
+	// Force 允许「归档一条还有活在跑的对话」时直接结束进程。不带它时后端回 409 +
+	// 一份 activity 清单，由前端弹确认框；用户确认之后带着它重发（见 ArchiveBlockers）。
+	Force bool `json:"force,omitempty"`
 	// Usage 是前端算好的用量快照；给了就存，不影响其它字段。
 	Usage json.RawMessage `json:"usage,omitempty"`
 }
@@ -217,6 +221,16 @@ func (s *Server) handlePatchConversation(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		writeErr(w, "对话不存在", http.StatusNotFound)
 		return
+	}
+	// 归档一条还有活在跑的对话 = 杀进程、这一轮作废且不会自动继续。没带 force 时
+	// 先挡下来回 409 + 活动清单，让前端把「会打断什么」摆给用户确认（对齐 DSH 的
+	// `workspace/session-active`）。**先于任何写盘**：注定要被拦的请求不该留下
+	// 半截修改（标题改了、归档没成）。
+	if req.Archived != nil && *req.Archived && !req.Force {
+		if blockers := s.archiveBlockers(req.ID); len(blockers) > 0 {
+			writeArchiveBlocked(w, req.ID, blockers)
+			return
+		}
 	}
 	// 标题与 usage 的校验都放在写盘之前：两者的写盘都不回滚，任何一处失败都
 	// 不该留下「标题改了、usage 没存」这样的半截修改。
@@ -274,6 +288,38 @@ func (s *Server) handlePatchConversation(w http.ResponseWriter, r *http.Request)
 	if listVisible {
 		s.BroadcastConversationsChanged()
 	}
+}
+
+// archiveBlockers 返回归档这条对话会打断的工作；空表示可以静默归档。
+//
+// 判定全部落在会话对象上（它才知道这一轮、审批与后台任务），网关不另存一份状态。
+// 会话已经不在跑（空闲回收 / 从来没起过）时自然为空。
+func (s *Server) archiveBlockers(id string) []session.ArchiveBlocker {
+	if s.d.Manager == nil {
+		return nil
+	}
+	sess, ok := s.d.Manager.Get(id)
+	if !ok || sess == nil {
+		return nil
+	}
+	return sess.ArchiveBlockers()
+}
+
+// writeArchiveBlocked 回 409 + 活动清单。
+//
+// 形状照抄 DSH 的 `workspace/session-active`：`error` 给人话，`code` 给前端做分支，
+// `activity` 逐条说明会打断什么。前端据 `code` 认出「这是要确认不是真失败」——
+// 按通用错误处理会把它报成一条红字，而其实只差一个确认。
+func writeArchiveBlocked(w http.ResponseWriter, id string, blockers []session.ArchiveBlocker) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusConflict)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"error":    "这条对话还有正在进行的工作，归档会先停掉它们",
+		"code":     "conversation/active",
+		"id":       id,
+		"activity": blockers,
+	})
 }
 
 type forkConversationReq struct {

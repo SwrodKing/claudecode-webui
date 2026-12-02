@@ -975,6 +975,58 @@ func (s *Session) PendingPermissions() []json.RawMessage {
 	return out
 }
 
+// ArchiveBlocker 是一条「归档会打断的工作」。
+//
+// Kind 与 DSH 的 `workspace/session-activity` 同级：`turn` / `subagent` / `job` /
+// `permission`。Count 只对能计数的三档有意义（`turn` 恒为 0 = 一条）。
+type ArchiveBlocker struct {
+	Kind  string `json:"kind"`
+	Count int    `json:"count,omitempty"`
+}
+
+// ArchiveBlockers 返回「此刻如果归档这条会话，会毁掉哪些还在跑的工作」（对齐 DSH 的
+// `workspace/session-activity`）。
+//
+// 归档在网关里等价于 `Manager.Close`——进程被杀，这一轮连同工具、后台任务一起没了，
+// 而且不会自动继续。所以只要还有活在跑，`PATCH /api/conversations {archived:true}`
+// 就先把它挡下来（409），由前端把这份清单摆给用户确认；确认之后才带 `force` 再发。
+//
+// 四类判据（与 DSH 的 provider 一一对应）：
+//   - `turn`：状态是 busy。注意**含审批挂起**——审批挂起时状态就是 busy
+//     （见 AGENTS 4.2「审批挂起期间进程和内存一直占着」）。`starting` 不算：那一轮
+//     还没开始，手里没有任何东西可丢（DSH 的判据也是 `agent.status === 'running'`）。
+//   - `subagent` / `job`：还没结束的后台任务（子代理、后台命令、MCP 调用）。
+//   - `permission`：挂起等用户决定的审批条数（CLI 正卡在 can_use_tool 上等回包）。
+//
+// 只读、不加锁顺序要求：三处各自持自己的锁，互不嵌套。
+func (s *Session) ArchiveBlockers() []ArchiveBlocker {
+	out := []ArchiveBlocker{}
+	if s.State() == StateBusy {
+		out = append(out, ArchiveBlocker{Kind: "turn"})
+	}
+	if n := len(s.PendingPermissions()); n > 0 {
+		out = append(out, ArchiveBlocker{Kind: "permission", Count: n})
+	}
+	agents, jobs := 0, 0
+	for _, ref := range s.LiveTasks() {
+		if ref.Ambient {
+			continue
+		}
+		if ref.TaskType == "local_agent" {
+			agents++
+			continue
+		}
+		jobs++
+	}
+	if agents > 0 {
+		out = append(out, ArchiveBlocker{Kind: "subagent", Count: agents})
+	}
+	if jobs > 0 {
+		out = append(out, ArchiveBlocker{Kind: "job", Count: jobs})
+	}
+	return out
+}
+
 // LiveTasks 返回还没结束的后台任务（task_id ↔ tool_use_id），按启动顺序。
 //
 // 只给「重连/中途加入的连接」用：前端从消息流现算列表，但 task_id 只在实时的

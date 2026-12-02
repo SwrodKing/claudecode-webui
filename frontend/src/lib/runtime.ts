@@ -94,6 +94,26 @@ export async function loginAccess(password: string): Promise<string> {
   return token;
 }
 
+/**
+ * 带状态码与响应体的请求错误。
+ *
+ * `message` 仍是后端那句人话（现有调用方都只读它），额外留着 `status` 与解析后的
+ * `body`：有些 409 不是失败，而是「要先确认」——例如归档一条还有活在跑的对话，
+ * 后端回 `code: "conversation/active"` + 一份 `activity` 清单。只凭 `message`
+ * 分辨不出来，前端就只能在「报红字」与「不看后端说了什么」之间二选一。
+ */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly body: unknown;
+
+  constructor(status: number, message: string, body: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.body = body;
+  }
+}
+
 /** 带鉴权头的 fetch 封装。 */
 export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getToken();
@@ -115,7 +135,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
       body && typeof body === "object" && "error" in body
         ? String((body as Record<string, unknown>).error)
         : `HTTP ${res.status}`;
-    throw new Error(msg);
+    throw new ApiError(res.status, msg, body);
   }
   return body as T;
 }

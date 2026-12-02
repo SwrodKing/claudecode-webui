@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { belongs, conversationStatus, latestConversation, pinnedFirst, samePath, sortByRecent, timeValue, workspaceFor } from "./conversations";
+import {
+  archiveWarning,
+  belongs,
+  conversationStatus,
+  latestConversation,
+  localArchiveBlockers,
+  pinnedFirst,
+  samePath,
+  sortByRecent,
+  timeValue,
+  workspaceFor,
+} from "./conversations";
 import type { ConversationInfo, WorkspaceEntry } from "../transport/types";
 
 function conv(id: string, cwd: string, last: string, archived = false): ConversationInfo {
@@ -96,5 +107,51 @@ describe("conversationStatus", () => {
 
   it("进程已经不在时，残留的完成标记仍然显示绿点", () => {
     expect(conversationStatus({ pending: 0, live: false, done: true })).toBe("done");
+  });
+});
+
+describe("归档前的活动判据", () => {
+  it("空闲 / 没同步到状态时不拦", () => {
+    expect(localArchiveBlockers({ state: "ready" })).toEqual([]);
+    expect(localArchiveBlockers({})).toEqual([]);
+    // `starting` 不算：那一轮还没开始，手里没有东西可丢（与后端同一档）。
+    expect(localArchiveBlockers({ state: "starting" })).toEqual([]);
+  });
+
+  it("busy / 挂起审批 / 后台任务各成一档，ambient 不算活动", () => {
+    expect(localArchiveBlockers({ state: "busy" })).toEqual([{ kind: "turn" }]);
+    expect(localArchiveBlockers({ pending: 2 })).toEqual([{ kind: "permission", count: 2 }]);
+    expect(
+      localArchiveBlockers({
+        tasks: [
+          { task_type: "local_agent" },
+          { task_type: "local_agent" },
+          { task_type: "local_bash" },
+          { task_type: "local_bash", ambient: true },
+        ],
+      }),
+    ).toEqual([
+      { kind: "subagent", count: 2 },
+      { kind: "job", count: 1 },
+    ]);
+  });
+
+  // 确认框的正文必须说清「不会自动继续」：归档等于杀进程，用户以为取消归档就能
+  // 接着跑的话，回来看到的是一轮没有 result 的半截对话。
+  it("archiveWarning 逐条列出来，并写明不会自动继续", () => {
+    const text = archiveWarning([
+      { kind: "turn" },
+      { kind: "subagent", count: 2 },
+      { kind: "job", count: 1 },
+      { kind: "permission", count: 3 },
+      { kind: "weird" },
+    ]);
+    expect(text).toContain("进行中的回合");
+    expect(text).toContain("2 个运行中的子智能体");
+    expect(text).toContain("一项后台任务");
+    expect(text).toContain("3 条待审批的工具调用");
+    // 认不出的类别也要有一句，不能静默吞掉。
+    expect(text).toContain("weird");
+    expect(text).toContain("不会自动继续");
   });
 });

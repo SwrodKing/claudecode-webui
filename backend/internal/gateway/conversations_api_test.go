@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"ccweb/backend/internal/agent/manager"
+	"ccweb/backend/internal/agent/session"
 	"ccweb/backend/internal/conversation"
 )
 
@@ -566,5 +568,92 @@ func TestWaitForkTranscript(t *testing.T) {
 	srv.waitForkTranscript(oldID, "bbbbbbbb-2222-4333-8444-555555555555")
 	if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
 		t.Fatalf("上限为 0 时不该继续轮询: %v", elapsed)
+	}
+}
+
+// 归档一条还有活在跑的对话：不带 force 时必须先挡下来（409 + 活动清单），
+// 带 force 才真归档并结束进程。
+//
+// 这是 DSH `workspace/session-active` 的镜像：归档在网关里等价于 `Manager.Close`，
+// 这一轮作废且不会自动继续。没有这道闸门时，侧栏悬停那一颗小图标就能把一轮正在
+// 跑的工作连同子代理一起杀掉，而且**一句都不问**。
+func TestArchiveActiveConversationRequiresForce(t *testing.T) {
+	srv, mgr := newTestServer(t, "")
+	store := withConversationStore(t, srv)
+	id := "33333333-4444-4555-8666-777777777777"
+	writeTranscript(t, srv.d.HistoryDir, id, srv.d.ProjectsRoot)
+
+	sess := session.New(id, srv.d.ProjectsRoot, &testBuffer{}, func(session.Event) {})
+	// 让它真的处于 busy：ArchiveBlockers 读的就是这个状态。
+	if err := sess.Prompt("在跑"); err != nil {
+		t.Fatalf("prompt: %v", err)
+	}
+	mgr.listed = []manager.Info{{ID: id, Cwd: srv.d.ProjectsRoot, State: "busy"}}
+	mgr.sessions = map[string]*session.Session{id: sess}
+
+	// 1) 不带 force：409 + 清单，且什么都没写、进程也没被关。
+	body := `{"id":"` + id + `","archived":true}`
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/conversations", strings.NewReader(body)))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("归档运行中的对话应 409，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	var blocked struct {
+		Code     string `json:"code"`
+		Activity []struct {
+			Kind  string `json:"kind"`
+			Count int    `json:"count"`
+		} `json:"activity"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &blocked); err != nil {
+		t.Fatal(err)
+	}
+	if blocked.Code != "conversation/active" {
+		t.Fatalf("code = %q", blocked.Code)
+	}
+	if len(blocked.Activity) == 0 || blocked.Activity[0].Kind != "turn" {
+		t.Fatalf("activity = %+v", blocked.Activity)
+	}
+	if got, _ := store.Get(id); got.Archived {
+		t.Fatal("被挡下来的请求不该写归档标记")
+	}
+	if len(mgr.closed) != 0 {
+		t.Fatalf("被挡下来时不该结束进程: %v", mgr.closed)
+	}
+
+	// 2) 带 force：真归档，并且顺手结束进程（它在后台占着内存）。
+	body = `{"id":"` + id + `","archived":true,"force":true}`
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/conversations", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("带 force 应该放行，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	if got, _ := store.Get(id); !got.Archived {
+		t.Fatal("带 force 时应真的归档")
+	}
+	if len(mgr.closed) != 1 || mgr.closed[0] != id {
+		t.Fatalf("归档应结束进程: %v", mgr.closed)
+	}
+}
+
+// 空闲对话（会话不在跑）静默归档，不弹确认：归档它就是「从当前视图收起」。
+func TestArchiveIdleConversationIsSilent(t *testing.T) {
+	srv, mgr := newTestServer(t, "")
+	store := withConversationStore(t, srv)
+	id := "33333333-4444-4555-8666-888888888888"
+	writeTranscript(t, srv.d.HistoryDir, id, srv.d.ProjectsRoot)
+	// 进程在跑但空闲（state=ready）：没有进行中的回合，也就不该拦。
+	sess := session.New(id, srv.d.ProjectsRoot, &testBuffer{}, func(session.Event) {})
+	mgr.listed = []manager.Info{{ID: id, Cwd: srv.d.ProjectsRoot, State: "ready"}}
+	mgr.sessions = map[string]*session.Session{id: sess}
+
+	body := `{"id":"` + id + `","archived":true}`
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/conversations", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("空闲对话应直接归档，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	if got, _ := store.Get(id); !got.Archived {
+		t.Fatal("归档没生效")
 	}
 }

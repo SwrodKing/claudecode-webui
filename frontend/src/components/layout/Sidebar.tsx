@@ -1059,6 +1059,11 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
     void renameConversation(c.id, next.trim());
   };
 
+  /**
+   * 归档。**这里不弹确认框**：有活在跑时由 `store.archiveConversation` 自己问
+   * （本机状态判一遍、后端 409 再兜一层），三个入口（行内按钮、菜单、历史记录页）
+   * 共用同一份文案，免得哪天只改了其中一处。
+   */
   const askArchive = (c: ConversationInfo) => {
     void archiveConversation(c.id, !c.archived);
   };

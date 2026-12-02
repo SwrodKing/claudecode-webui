@@ -1,5 +1,6 @@
 // 对话与工作区的归属规则（纯函数，便于单测）。
 import type { ConversationInfo, WorkspaceEntry } from "../transport/types";
+import { tr, type Locale } from "./i18n";
 
 /** cwd 是否等于 root 或位于其下（POSIX 路径，忽略尾部斜杠）。 */
 export function belongs(cwd: string, root: string): boolean {
@@ -103,6 +104,111 @@ export const UNAUTHORIZED_CWD_NOTICE_EN = "This folder is not authorized; add it
  * 之后留一个空的 `conns` 让输入框说「正在重连…」。
  */
 export const UNAUTHORIZED_CWD_MARKER = "目录未授权";
+
+/**
+ * 归档一条还有活在跑的对话时，后端 409 的 `code`（`gateway.writeArchiveBlocked`）。
+ *
+ * 前端按它认出「这不是失败，是先要一句确认」：归档里那份 `activity` 会折成确认框的
+ * 正文（见 `archiveWarning`），确认之后才带 `force` 重发。
+ */
+export const ARCHIVE_BLOCKED_CODE = "conversation/active";
+
+/** 后端随 409 下发的一条「会打断的工作」（`session.ArchiveBlocker` 的镜像）。 */
+export interface ArchiveBlocker {
+  kind: "turn" | "subagent" | "job" | "permission" | string;
+  count?: number;
+}
+
+/**
+ * 用本机已知的状态推测「归档这条对话会打断什么」。
+ *
+ * 为什么要本地判一遍：后端的 409 是**兜底**（别的设备、别的入口绕不过去），但拿它
+ * 当第一道就会让每一次归档都多一次往返——而 `Manager.Close` 要等进程真正退出，
+ * 那不是「点一下立刻变色」的量级。所以本机状态够用时先在这里判，判出来就当场问；
+ * 判不出来（本机没连上、状态还没同步过来）照常发请求，409 回来再问一次。
+ *
+ * 判据与后端 `session.ArchiveBlockers` 一致：`busy`（含审批挂起）、挂起的审批条数、
+ * 后台任务（`local_agent` 是子代理，其余是后台操作）。`ambient` 不算活动——它是
+ * 观察者之类，界面上本来就不列。**`starting` 不算**：那一轮还没开始，手里没有任何
+ * 东西可丢（与后端同一档，见那里的注释）。
+ */
+export function localArchiveBlockers(input: {
+  /** `states[sid]`，缺省表示还没同步到。 */
+  state?: string;
+  /** 挂起待审批的条数（`perms[sid]?.length`）。 */
+  pending?: number;
+  /** 后端下发的未结束后台任务（`liveTasks[sid]`）。 */
+  tasks?: Array<{ task_type?: string; ambient?: boolean }>;
+}): ArchiveBlocker[] {
+  const out: ArchiveBlocker[] = [];
+  if (input.state === "busy") out.push({ kind: "turn" });
+  if ((input.pending ?? 0) > 0) out.push({ kind: "permission", count: input.pending });
+  let agents = 0;
+  let jobs = 0;
+  for (const task of input.tasks ?? []) {
+    if (task.ambient) continue;
+    if (task.task_type === "local_agent") agents += 1;
+    else jobs += 1;
+  }
+  if (agents > 0) out.push({ kind: "subagent", count: agents });
+  if (jobs > 0) out.push({ kind: "job", count: jobs });
+  return out;
+}
+
+/**
+ * 把那份活动清单折成一句人话，逐条列出会打断什么。
+ *
+ * 文案对齐 DSH 的 `archive.confirm.*`：**必须说清「被停掉的工作不会自动继续」**——
+ * 归档在这里等价于杀进程，用户以为「取消归档就能接着跑」的话，回来看到的是一轮
+ * 半截的对话（那一轮没有 result，CLI 那边补写的是一条中断标记）。
+ *
+ * 认不出的 `kind` 也要有一句（`其他工作 N 项`），不能静默吞掉：清单是后端给的，
+ * 它多报一类而这里不显示，用户就会在最不该意外的时候被意外打断。
+ */
+export function archiveWarning(activity: ArchiveBlocker[], locale: Locale | string | undefined = "zh"): string {
+  const lines: string[] = [];
+  for (const item of activity) {
+    const n = Math.max(0, item.count ?? 0);
+    switch (item.kind) {
+      case "turn":
+        lines.push(tr(locale, "进行中的回合", "A turn in progress"));
+        break;
+      case "permission":
+        lines.push(
+          n > 1
+            ? tr(locale, `${n} 条待审批的工具调用`, `${n} tool calls waiting for approval`)
+            : tr(locale, "一条待审批的工具调用", "A tool call waiting for approval"),
+        );
+        break;
+      case "subagent":
+        lines.push(
+          n > 1
+            ? tr(locale, `${n} 个运行中的子智能体`, `${n} running subagents`)
+            : tr(locale, "一个运行中的子智能体", "A running subagent"),
+        );
+        break;
+      case "job":
+        lines.push(
+          n > 1
+            ? tr(locale, `${n} 项后台任务`, `${n} background tasks`)
+            : tr(locale, "一项后台任务", "A background task"),
+        );
+        break;
+      default:
+        lines.push(
+          n > 1
+            ? tr(locale, `${n} 项其他工作（${item.kind}）`, `${n} other jobs (${item.kind})`)
+            : tr(locale, `一项其他工作（${item.kind}）`, `Another job (${item.kind})`),
+        );
+    }
+  }
+  const body = lines.map((l) => `· ${l}`).join("\n");
+  return tr(
+    locale,
+    `归档会先结束这些工作：\n${body}\n\n被停掉的工作不会自动继续；对话记录会保留。`,
+    `Archiving stops this work first:\n${body}\n\nStopped work does not resume automatically; the transcript is kept.`,
+  );
+}
 
 export type ConversationStatus = "approval" | "ongoing" | "done" | "active" | "off";
 
