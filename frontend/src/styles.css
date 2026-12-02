@@ -59,14 +59,16 @@
   --c-code: #f7f7f8;
   --c-code-banner: #f1f1f3;
   --c-code-ink: #26282d;
-  /* 命令行：**白底绿字**（对齐 DSH 的终端语义——命令是在 shell 里跑的东西，
-     绿字让人一眼认出「这行可以拿去执行」）。浅色下用深绿（#1a7f37 系），
-     在白底上对比度约 5.3:1，够 WCAG AA；`--c-cmd-dim` 给 `$` 提示符这类陪伴元素，
-     比正文绿淡一档、但不至于看不见。
-     底色取一点点绿味的近白（不是纯 `#ffffff`）：卡片底本来就是白的，纯白 + 绿字
-     那块只剩一条分隔线在划分，读起来像「同一条消息里的第二段」；掺 4% 绿之后它
-     自己是一个终端块，而仍然是白底绿字。 */
-  --c-cmd: #f6fbf8;
+  /* 命令行：**绿字**（对齐 dsh 的终端语义——命令是在 shell 里跑的东西，绿字让人
+     一眼认出「这行可以拿去执行」）。浅色下用深绿（#1a7f37 系），在浅灰底上对比度
+     约 5:1，够 WCAG AA；`--c-cmd-dim` 给 `$` 提示符这类陪伴元素，比正文绿淡一档、
+     但不至于看不见。
+     **底色不跟着变绿**：直接引用代码块那块浅灰（`--c-code`）。绿底 + 绿字看起来
+     像另一套主题混进来（用户原话是「太诡异了」），而浅灰本来就是这个应用里
+     「一段等宽文本」的既有语言——命令区与正文代码块的区别应该是**字色**，
+     不是又换一层底色。引用同一个变量而不是抄一份色值：两处灰必须永远一致，
+     抄一份的话改代码块底色时命令区会悄悄留在旧值上。 */
+  --c-cmd: var(--c-code);
   --c-cmd-ink: #1a7f37;
   --c-cmd-dim: #4a9c62;
   /* 语法着色（shiki 的 css-variables 主题，见 `lib/highlight.ts`）。
@@ -116,8 +118,8 @@
   --c-code: #16181d;
   --c-code-banner: #1c1f26;
   --c-code-ink: #d7dae0;
-  /* **黑底绿字**：深色下命令区就是一块终端。底色取比代码块更深一档的纯黑，
-     字用亮绿（DSH 调色板里的 `green-400`），对比度约 8:1。
+  /* **黑底绿字**：深色下命令区就是一块终端。底色取比代码块更深一档（`#0b0d10`），
+     字用亮绿（dsh 调色板里的 `green-400`），对比度约 8:1。
      `--c-cmd-dim` 是同一色相的压暗一档，给 `$` 提示符。 */
   --c-cmd: #0b0d10;
   --c-cmd-ink: #4ed17e;
@@ -263,15 +265,20 @@ pre {
   background: var(--c-scroll-hover);
 }
 
-/* 命令区里的滚动条：底色是 `--c-cmd` 那块终端底，`.code-scroll` 的灰滑块在上面对比度
- * 太低（深色下命令区是纯黑，灰滑块只剩一条影子）。这里改用命令前景色掺一点透明度——
- * 深色下是浅绿、浅色下是深绿，两档都落在「看得见但不抢戏」的位置。
+/* 命令区里的滚动条。
  *
- * **必须单独一套**：`color-mix` 里引用的是**前景色**而不是上面那组灰；用 `--c-scroll`
- * 的话两种主题下都会跟背景糊在一起（截图确认过：黑底上那条滑块几乎不可见）。 */
+ * **浅色下就是原来那组灰**（`--c-scroll`）：命令区的底色在浅色下已经回到浅灰
+ * （见 `--c-cmd`），跟着绿字走的绿滑块在那块底上格外扎眼（用户原话「太诡异了」）。
+ *
+ * **深色下单独一档**：命令区底色是纯黑（容器背景），而 `--c-scroll` 那组灰在
+ * 近黑底上亮度太低、只剩一条影子（截图确认过）。用 `--c-cmd-ink` 掺透明度——
+ * 黑底上是浅绿滑块，看得见但不抢戏。
+ *
+ * 判据是**容器的明暗**而不是「命令区」这三个字：命令区之所以在深色下要单独一档，
+ * 完全因为它自己的底色（`--c-cmd`）比代码块更深。 */
 .cmd-scroll {
   scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--c-cmd-ink) 32%, transparent) transparent;
+  scrollbar-color: var(--c-scroll) transparent;
   overscroll-behavior: contain;
 }
 
@@ -285,11 +292,23 @@ pre {
 }
 
 .cmd-scroll::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--c-cmd-ink) 32%, transparent);
+  background: var(--c-scroll);
   border-radius: 999px;
 }
 
 .cmd-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--c-scroll-hover);
+}
+
+:root[data-theme="dark"] .cmd-scroll {
+  scrollbar-color: color-mix(in srgb, var(--c-cmd-ink) 32%, transparent) transparent;
+}
+
+:root[data-theme="dark"] .cmd-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--c-cmd-ink) 32%, transparent);
+}
+
+:root[data-theme="dark"] .cmd-scroll::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--c-cmd-ink) 50%, transparent);
 }
 

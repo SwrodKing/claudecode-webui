@@ -217,8 +217,6 @@ describe("工具卡片的复制入口", () => {
 
   // overlay 滚动条的滑块是画在内容**上面**的：默认样式下那条横条会横穿这一行命令
   // （截图复现过）。所以命令块自己画滚动条 + 在文字下面留一条带子给滑块。
-  // 命令区是**终端式绿底**（`bg-cmd`），滚动条因此是 `cmd-scroll`——`code-scroll`
-  // 那组灰滑块在这块底上几乎看不见。
   it("命令块的横向滚动条不会盖住文字", () => {
     render(<ToolCardHost item={tool({ input: { command: `ls ${"x".repeat(200)}` } })} />);
     const pre = screen.getByRole("button", { name: "复制命令" }).parentElement!.querySelector("pre") as HTMLElement;
@@ -227,16 +225,33 @@ describe("工具卡片的复制入口", () => {
     expect(pre.className).toContain("pb-2.5");
   });
 
-  // 命令是「可以拿去执行的一行东西」，所以用终端配色（浅色白底绿字 / 深色黑底绿字）；
-  // 正文代码块保持中性。这两块都用同一组令牌会变成满屏彩色代码框。
-  it("命令区用终端绿字令牌，不是普通代码块配色", () => {
+  // 命令常常长过一屏（一整条 `curl` 带十几个参数）。横向滚动区里纵向滚轮默认什么都
+  // 不做，只能去拖那条 8px 的细滑块——所以命令块要自己把滚轮换算成横向。
+  // 这条用例只钉「绑上了」：具体换算与边界放行在 `lib/wheelScroll` 那边。
+  it("命令块吃鼠标滚轮（纵向换算成横向）", () => {
+    render(<ToolCardHost item={tool({ input: { command: `ls ${"x".repeat(400)}` } })} />);
+    const pre = screen.getByRole("button", { name: "复制命令" }).parentElement!.querySelector("pre") as HTMLElement;
+    // jsdom 不给布局：手动造一个溢出状态，否则 hook 里的 `scrollWidth <= clientWidth` 会直接放行。
+    Object.defineProperty(pre, "scrollWidth", { value: 1200, configurable: true });
+    Object.defineProperty(pre, "clientWidth", { value: 400, configurable: true });
+    // `scrollLeft` 在 jsdom 里是可写普通属性，赋值即可观察到换算结果。
+    pre.scrollLeft = 0;
+    fireEvent.wheel(pre, { deltaY: 120 });
+    expect(pre.scrollLeft).toBe(120);
+  });
+
+  // 命令是「可以拿去执行的一行东西」，所以用绿字；但**底色不跟着变绿**——
+  // 绿底 + 绿字看起来像另一套主题混进来（用户原话「太诡异了」），浅色下就是
+  // 代码块那块浅灰（`--c-code`），与正文代码块的区别只该是字色。
+  it("命令区是绿字，但底色沿用代码块的浅灰", () => {
     render(<ToolCardHost item={tool({ input: { command: "ls -la" } })} />);
     const pre = screen.getByRole("button", { name: "复制命令" }).parentElement!.querySelector("pre") as HTMLElement;
     expect(pre.className).toContain("text-cmd-ink");
     expect(pre.className).not.toContain("text-code-ink");
     const block = pre.parentElement!;
+    // 容器用命令区自己的令牌（深色下它与代码块是两档底色），但**不许**出现绿色系类名。
     expect(block.className).toContain("bg-cmd");
-    expect(block.className).not.toContain("bg-code");
+    expect(block.className).not.toContain("bg-green");
   });
 
   // 命令名单独有色：`curl` / `git` / `npx` 由 shiki 的 shellscript 语法分词成

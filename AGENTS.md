@@ -1056,11 +1056,15 @@ hub ── manager ── session ── process ── claude (NDJSON)
   - **标记了语言才有「语言 + 复制」工具条**；`CopyCodeButton` 只剩一种色调（原来分
     `dark`/`plain` 是因为底色写死）。`ReadCard` 按文件名后缀推语法、`GenericCard` 的参数块按
     JSON 着色。
-  - **命令行是终端绿字，正文代码块保持中性**（`--c-cmd` / `--c-cmd-ink` / `--c-cmd-dim`）：
-    `BashCard` 的命令区与 `TopBar` 的后台命令预览都走它——浅色白底深绿、深色黑底亮绿。
-    单列一组令牌、不复用代码块那套：命令是「可以拿去执行的一行东西」，而一屏里三块
-    彩色代码框会让人分不清重点。滚动条也单独是 `.cmd-scroll`（灰滑块在黑底上几乎看不见）。
+  - **命令行是绿字，底色沿用代码块**（`--c-cmd` / `--c-cmd-ink` / `--c-cmd-dim`）：
+    `BashCard` 的命令区与 `TopBar` 的后台命令预览都走它——浅色**浅灰底深绿字**、
+    深色**黑底亮绿字**。**浅色下底色不计着变绿**（试过带绿意的近白，用户说「太诡异了」）：
+    `--c-cmd` 在浅色下直接引用 `--c-code`，命令区与正文代码块的区别只该是字色。
+    滚动条 `.cmd-scroll` 同理分两档：浅色用 `--c-scroll` 那组灰（与代码块一致），
+    深色才换成跟随绿字的浅绿滑块（黑底上灰滑块几乎看不见）。
     `$` 提示符从主题色改成 `--c-cmd-dim`（同色相淡一档）。
+    命令区还接了 `useWheelScrollX`：纯纵向滚轮换算成横向滚动——长命令只能拖那条 8px 细滑块
+    太难用了。
   - **命令名单独着色**（`common/CommandSource.tsx` + shiki 的 shellscript 语法）：行首那个词
     是 `entity.name.function` → `--shiki-token-function`，所以 `curl` / `git` / `npx` 各有
     自己的色相，选项走 `token-string`，普通正文走 `--shiki-foreground`（命令区把它指到绿色
