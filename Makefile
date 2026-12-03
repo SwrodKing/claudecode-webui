@@ -25,6 +25,12 @@ export npm_config_cache ?= $(ROOT)/.npmcache
 # 由 `make diag` 设置：让 vite 产出不压缩 + sourcemap 的取证版（见该目标）。
 CCWEB_DIAG_BUILD ?=
 
+# node 环境：前端构建与 vitest 都要 node/npm。飞牛把依赖应用注入 PATH，这里再补一次
+# 兜底（`make` 可能跑在极简 shell 里）。这份 Makefile 只用于本机开发，不进产物；
+# 换 nodejs 版本时改这一行，或 `make NODE_BIN=/path/to/bin test` 覆盖。
+NODE_BIN ?= /var/apps/nodejs_v24/target/bin
+export PATH := $(NODE_BIN):$(PATH)
+
 .PHONY: all dev release diag build frontend test test-backend test-frontend vet fmt clean
 
 .NOTPARALLEL:
@@ -70,7 +76,18 @@ build: frontend
 	@echo "==> 完成：$(OUT)"
 	@ls -lh "$(OUT)"
 
-test: test-backend test-frontend
+# `test` 跑完两边**再**汇总失败。
+#
+# 不能写成 `test: test-backend test-frontend`：`make` 遇错即停，后端一旦有失败
+# （本机上 `internal/trimapi` 会因为没有创建 unix socket 的权限而失败），前端那
+# 两千多个用例根本不会跑，一条命令只得到半份结论。这里两条都跑、分别记下结果，
+# 全部结束之后才返回非零。
+test:
+	@rc=0; \
+	$(MAKE) test-backend || rc=1; \
+	$(MAKE) test-frontend || rc=1; \
+	if [ $$rc -ne 0 ]; then echo "==> 有测试失败（见上面输出）"; fi; \
+	exit $$rc
 
 test-backend:
 	cd "$(BACKEND)" && go test -timeout 120s ./...

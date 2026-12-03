@@ -2782,6 +2782,21 @@ cd frontend && npx vitest run
 cd frontend && npx tsc --noEmit
 ```
 
+**验收一律走 `make test` / `make vet` / `make test-frontend`，不要手拼带
+`GOCACHE=…` 前缀的复合命令。** 两个理由，都不是风格问题：
+
+- `Makefile` 第 20 行已经设了 `GOCACHE ?= $(ROOT)/.gocache` 并在 build 里 mkdir，
+  手写前缀是在重复解决一个已经解决的问题——而默认的 `go env GOCACHE` 指向
+  claude 的 HOME（`/vol1/@appdata/ClaudeCode/claude/.cache/go-build`），**工作区外**，
+  沙箱里是只读的，绕不过去；
+- 那种「`cd … && VAR=… go vet … | head; VAR=… go test … | tail`」的形状**不命中
+  命令沙箱的自动放行**（`autoAllowBashIfSandboxed` 不是「沙箱内就跑」的通行证），
+  于是测试阶段会一条接一条弹审批。`make test` 是单条命令，实测不弹。
+
+`make test` 会让两边都跑完再汇总失败：写成 `test: test-backend test-frontend`
+的话 `make` 遇错即停，后端一有失败（本机 `internal/trimapi` 因沙箱里创建不了
+unix socket 而失败）前端两千多个用例根本不会跑。
+
 ## 6. 修改前自查
 
 - [ ] 提交是否落在**当前分支**（`master`）？没开分支、没建 worktree（约定 18）。
