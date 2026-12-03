@@ -219,6 +219,43 @@ describe("ChatPane 连接横幅", () => {
   });
 });
 
+describe("ChatPane 跨对话审批横幅", () => {
+  // 标题是首条用户消息（最长 48 字），而横幅是单行。整句一起 truncate 时手机上
+  // 看到的是「「工作区内修改模式的bash审批还是太多了…」——固定文案被标题吃掉，
+  // 横幅变成一句没说完的话。所以标题必须单独一段、可省略，前后文案不吃截断。
+  it("长标题只省略标题本身，固定文案完整保留", () => {
+    const long = "命令审批中不需要原样显示命令和描述，重复了，只需要一个";
+    setup("c1", [conv({ id: "c1", messages: 2 })], [session("c1")]);
+    act(() => {
+      useAppStore.setState({
+        conversations: [conv({ id: "c1", messages: 2 }), conv({ id: "c2", title: long })],
+        attention: { c2: 1 },
+      } as never);
+    });
+    // 固定文案在独立的 span 里，不跟着标题被截掉。
+    expect(screen.getByText("」等待确认")).toBeInTheDocument();
+    const title = screen.getByTitle(long);
+    expect(title.className).toContain("truncate");
+    expect(screen.getByRole("button", { name: "过去处理" })).toBeInTheDocument();
+  });
+
+  it("多条时只报条数与最近的那条", () => {
+    setup("c1", [conv({ id: "c1", messages: 2 })], [session("c1")]);
+    act(() => {
+      useAppStore.setState({
+        conversations: [conv({ id: "c1", messages: 2 }), conv({ id: "c2", title: "B" }), conv({ id: "c3", title: "A" })],
+        attention: { c2: 1, c3: 2 },
+      } as never);
+    });
+    expect(screen.getByText("2 个对话待确认 · 「")).toBeInTheDocument();
+  });
+
+  it("没有别处等确认时不渲染横幅", () => {
+    setup("c1", [conv({ id: "c1", messages: 2 })], [session("c1")]);
+    expect(screen.queryByRole("button", { name: "过去处理" })).toBeNull();
+  });
+});
+
 describe("ChatPane 目录未授权", () => {
   // 这条对话的 cwd 不在任何已授权工作区里（测试期留下的、工作区被移除之后的历史）：
   // `POST /api/session` 必然 403，进程没起来，所以 `conns` 是空的（`idle`）。

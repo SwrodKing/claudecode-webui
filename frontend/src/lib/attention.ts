@@ -52,34 +52,62 @@ export function waitingConversations(input: {
   return out.sort((a, b) => b.lastActive - a.lastActive).map(({ id, count, title }) => ({ id, count, title }));
 }
 
+/** 横幅那句话的三段：固定前文 / 可截断的标题 / 固定后文。 */
+export interface WaitingNoticeParts {
+  lead: string;
+  title: string;
+  trail: string;
+}
+
 /**
- * 横幅上的那一句话。
+ * 横幅上的那一句话，**按「标题可截断、固定文案不可截断」切开**。
  *
  * 一条时点名并给条数；多条只报「几条 + 最近的是谁」——全列出来会把这一行撑成
  * 两行，而横幅只是让人知道「该过去看看」，选择哪一个由侧栏那一排状态点负责。
  * 用「确认」而不是「审批」：`AskUserQuestion`（模型的提问）也走 can_use_tool，
  * 同一个通道、同一份挂起表，说成审批会让用户去找一张并不存在的批准卡片。
+ *
+ * **固定文案要短**：它是 `shrink-0` 的，宽出来的每一像素都是从标题里扣的，
+ * 而标题才是唯一能区分「是哪一条对话」的信息。所以写「等待确认」而不是
+ * 「正在等待你的确认」（手机上后者要占掉半行，标题只剩几个字）。
+ *
+ * 为什么要拆：标题是首条用户消息，常常一整段话（`conversationTitle` 只截到 48 字），
+ * 而横幅是单行 `truncate`。整句一起截时手机上看到的是「「工作区内修改模式的bash审批
+ * 还是太多了，工作区内调…」——**固定文案那几个字被标题吃掉了**，横幅于是变成一句
+ * 没说完的话，看不出它在等什么（截图复现过）。切成三段后由布局决定谁让位：
+ * `title` 段 `min-w-0 truncate`，前后两段 `shrink-0`。
+ */
+export function waitingNoticeParts(
+  list: readonly WaitingConversation[],
+  locale?: Locale,
+): WaitingNoticeParts | null {
+  const first = list[0];
+  if (!first) return null;
+  if (list.length > 1) {
+    return {
+      lead: tr(locale, `${list.length} 个对话待确认 · 「`, `${list.length} waiting · "`),
+      title: first.title,
+      trail: tr(locale, "」", `"`),
+    };
+  }
+  return {
+    lead: tr(locale, "「", `"`),
+    title: first.title,
+    trail:
+      first.count > 1
+        ? tr(locale, `」有 ${first.count} 条待确认`, `" has ${first.count} pending`)
+        : tr(locale, "」等待确认", `" is waiting`),
+  };
+}
+
+/**
+ * 横幅那句话的纯文本（三段拼接）。
+ *
+ * **目前没有生产调用者**：横幅必须用 `waitingNoticeParts` 分段排版，整段拼起来
+ * 再 `truncate` 就是这一条要修的那个 bug。留着它是因为纯文本形态在测试与日志里
+ * 读起来更直观，也方便将来出现「只有一行、标题不需要保护」的调用方。
  */
 export function waitingNotice(list: readonly WaitingConversation[], locale?: Locale): string {
-  const first = list[0];
-  if (!first) return "";
-  if (list.length > 1) {
-    return tr(
-      locale,
-      `${list.length} 个对话正在等待你的确认，最近的是「${first.title}」`,
-      `${list.length} conversations are waiting for you; the most recent is "${first.title}"`,
-    );
-  }
-  if (first.count > 1) {
-    return tr(
-      locale,
-      `「${first.title}」有 ${first.count} 条等待你的确认`,
-      `"${first.title}" has ${first.count} items waiting for your confirmation`,
-    );
-  }
-  return tr(
-    locale,
-    `「${first.title}」正在等待你的确认`,
-    `"${first.title}" is waiting for your confirmation`,
-  );
+  const parts = waitingNoticeParts(list, locale);
+  return parts ? `${parts.lead}${parts.title}${parts.trail}` : "";
 }

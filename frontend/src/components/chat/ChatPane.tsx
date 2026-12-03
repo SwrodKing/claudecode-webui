@@ -14,7 +14,7 @@ import type { PermissionPayload } from "../../transport/types";
 import { conversationTitle } from "../../lib/labels";
 import { foldReportedMode, resolvePermissionMode, sandboxModesUsable } from "../../lib/permissionModes";
 import { workspaceFor } from "../../lib/conversations";
-import { waitingConversations, waitingNotice } from "../../lib/attention";
+import { waitingConversations, waitingNoticeParts } from "../../lib/attention";
 import { canRevealInFnos, fnosHostAvailable } from "../../lib/fnos";
 import { isNewChat } from "../../lib/newChat";
 import { contentItemCount } from "../../lib/titles";
@@ -249,6 +249,9 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
     () => waitingConversations({ conversations, activeId, perms, attention, locale }),
     [conversations, activeId, perms, attention, locale],
   );
+  // 横幅的三段（固定前文 / 标题 / 固定后文）：标题可以被省略，固定文案不能。
+  const firstWaiting = waiting[0];
+  const notice = useMemo(() => waitingNoticeParts(waiting, locale), [waiting, locale]);
 
   /**
    * 收起的模型提问按 request_id 记，**状态放在这一层**：
@@ -652,13 +655,26 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
           **不做自动跳转**：切走用户正在看的对话是打断，给一个按钮由他自己决定。
           也不给关闭键：关掉之后这条事实仍然成立（审批还在等），收掉它只会让人以为
           已经处理过了。 */}
-      {waiting.length > 0 && (
+      {/* 两个条件其实等价（`notice` 只在列表非空时非空），并列写是为了让 TS 收窄
+          `firstWaiting`，省掉下面的非空断言。 */}
+      {notice && firstWaiting && (
         <div className="flex shrink-0 items-center gap-2 border-b border-brand/30 bg-brand-soft px-3 py-1.5 text-[11px] text-brand md:px-4">
           <IconAlert size={13} className="shrink-0" />
-          <span className="min-w-0 flex-1 truncate">{waitingNotice(waiting, locale)}</span>
+          {/* 三段分开排：只有**标题**那一段让位（`min-w-0 truncate`），
+              前后的固定文案 `shrink-0`。整句一起 `truncate` 时，标题（首条用户消息，
+              最长 48 字）会把固定文案吃掉，横幅变成一句没说完的话——看不出它在等什么
+              （见 `lib/attention.waitingNoticeParts`）。固定文案本身也刻意写得短：
+              它占的每一像素都是从标题里扣的。 */}
+          <span className="flex min-w-0 flex-1 items-baseline">
+            <span className="shrink-0">{notice.lead}</span>
+            <span className="min-w-0 truncate" title={firstWaiting.title}>
+              {notice.title}
+            </span>
+            <span className="shrink-0">{notice.trail}</span>
+          </span>
           <button
             type="button"
-            onClick={() => void openConversation(waiting[0].id)}
+            onClick={() => void openConversation(firstWaiting.id)}
             className="ml-auto flex shrink-0 items-center gap-1 rounded-full border border-current/20 px-2 py-0.5 font-medium hover:bg-brand/10"
           >
             {t("过去处理", "Open")}
