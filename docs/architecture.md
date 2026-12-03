@@ -112,7 +112,7 @@
 `CCWEB_DATA_DIR/claude/versions/<版本>/claude`，面板里切换生效版本。
 
 
-## 分层架构
+## 2. 分层架构
 
 ```
 浏览器 (React)

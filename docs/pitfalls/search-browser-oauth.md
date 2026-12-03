@@ -1,4 +1,4 @@
-# Search browser oauth
+# 内置搜索 / 远程 MCP OAuth 与官方连接器
 
 > 从根 AGENTS.md「踩过的坑」拆出。这里的每一条都已在代码里修好——**别改回去**。
 

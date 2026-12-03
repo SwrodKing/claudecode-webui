@@ -6,7 +6,7 @@
 
 - 功能总览与分层架构图：[docs/architecture.md](docs/architecture.md)
 - 子目录规范：[backend/AGENTS.md](backend/AGENTS.md)、[frontend/AGENTS.md](frontend/AGENTS.md)
-- 「踩过的坑」按功能域拆在 [docs/pitfalls/](docs/pitfalls/)（见下面第 3 节索引）：
+- 「踩过的坑」按功能域拆在 [docs/pitfalls/](docs/pitfalls/)（见下面第 2 节索引）：
   每一条都已在代码里修好——**别改回去**。改到对应功能域前先读那份文件。
 
 部署约定：**只部署 `ccweb` 本身**。`claude` 不随包分发、也不回退 PATH、也不接受环境变量覆盖：

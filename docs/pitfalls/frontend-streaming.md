@@ -1,4 +1,4 @@
-# Frontend streaming
+# 前端流式渲染与 system 帧
 
 > 从根 AGENTS.md「踩过的坑」拆出。这里的每一条都已在代码里修好——**别改回去**。
 
