@@ -125,6 +125,118 @@ func ValidIdleMinutes(m int) bool { return m >= MinIdleMinutes && m <= MaxIdleMi
 // 与 IdleMinutes 同一条规矩：0 是「老配置没这个字段」，按默认值（开启）处理。
 const DefaultSandboxEnabled = true
 
+// Bash 前缀豁免：命中这些前缀的命令免审批（仍受沙箱约束）。
+//
+// **为什么需要它**：沙箱的 `autoAllowBashIfSandboxed` 只放行「静态分析得动」的命令。
+// 分析器遇到 heredoc、`$(...)`、复杂展开时返回 `too-complex`，那是**硬编码的
+// `{behavior:"ask"}` 出口**，没有任何设置能关掉它（实测 2.1.335：`--help`、1009 个
+// `CLAUDE_CODE_*` 环境变量、settings schema 里都没有这个开关）。于是模型写
+// `python3 <<'PY' … PY` 跑一次性脚本时必然弹审批——这是「工作区内修改」档位下
+// 最常见的误报来源。
+//
+// 真正的绕过口是 allow 规则：CLI 的判定顺序是「deny → ask → allow → AST 分析」，
+// 命中 allow 规则就**根本进不到 too-complex 分支**（实测：无沙箱 + acceptEdits 下，
+// heredoc 弹审批；加 `Bash(python3:*)` 后免审批）。规则只影响「问不问人」，
+// 不影响「能不能做」：命令仍在沙箱里跑，越界写照样得到 `Read-only file system`。
+//
+// **它换不来「免审批地跑在工作区外」**：带 `dangerouslyDisableSandbox` 的调用
+// 永远不自动放行（CLI 的 `xr()` 第一行就 `return false`），那一步永远要人点头。
+//
+// 代价要说清：命令因沙箱失败后，模型有合法的换路手段（写进工作区再跑），那条路
+// 是零审批的。所以这份豁免降低的不只是审批次数，还有「用户能看见这次执行」的概率。
+const (
+	// MaxBashPrefixes 是前缀条数上限。它只防「把整份 PATH 都粘进来」那种手滑，
+	// 不是安全边界。
+	MaxBashPrefixes = 64
+	// MaxBashPrefixLen 是单条前缀的长度上限。
+	MaxBashPrefixLen = 64
+)
+
+// DefaultBashPrefixes 是「老配置里还没有这个字段」时预填的几条。
+//
+// **只放「写脚本 / 跑构建」这一类**，也就是真正会被 too-complex 误伤、而沙箱又能
+// 兜住的命令。两条刻意不在名单里：
+//   - `sed`：`Bash(sed:*)` 会盖掉 CLI 自带的 `sed -i` 危险检查（实测：
+//     `sed -i 's/a/b/' f.txt` 无规则时正常、加规则后同样放行，那条
+//     `sed command requires approval (contains potentially dangerous operations)`
+//     的 ask 分支被 allow 规则跳过了）。它在工作区里能改文件，不该静默。
+//   - `bash` / `sh`：它们在沙箱内的能力与 `python3` 完全一样（都是任意代码执行），
+//     单独封掉是自欺欺人；但作为**预填**默认值仍然不合适——默认值应该是最小可用集，
+//     想放开的人自己加。
+var DefaultBashPrefixes = []string{
+	"python3",
+	"python",
+	"node",
+	"npm",
+	"npx",
+	"go",
+	"make",
+}
+
+// NormalizeBashPrefixes 清洗提交上来的前缀列表。
+//
+// 规则：逐条 TrimSpace、丢掉空行、去重（保序）、挡住会拼出畸形规则的字符。
+// 挡 `:` `(` `)` `,` `*` 是因为它们会改变规则语义——`Bash(a:b:*)` 与
+// `Bash(a,*)` 都不是用户想表达的东西，`*` 更是通配。空列表是合法的
+// （用户把默认值全删了，那就是「一条都不豁免」）。
+func NormalizeBashPrefixes(in []string) ([]string, error) {
+	out := make([]string, 0, len(in))
+	seen := make(map[string]struct{}, len(in))
+	for _, raw := range in {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			continue
+		}
+		if len(v) > MaxBashPrefixLen {
+			return nil, fmt.Errorf("settings: 命令前缀 %q 超过 %d 个字符", v, MaxBashPrefixLen)
+		}
+		if strings.ContainsAny(v, "(),:*\"'\\") {
+			return nil, fmt.Errorf("settings: 命令前缀 %q 含有不支持的字符（不要写括号、冒号、星号或引号，只写程序名）", v)
+		}
+		if _, dup := seen[v]; dup {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	if len(out) > MaxBashPrefixes {
+		return nil, fmt.Errorf("settings: 命令前缀最多 %d 条", MaxBashPrefixes)
+	}
+	return out, nil
+}
+
+// BashToolRules 把前缀列表折成 claude 的 allow 规则（`Bash(<前缀>:*)`）。
+//
+// 单独一个函数是为了让「设置里的字符串」到「CLI 认的规则语法」这一步只有一处，
+// 并且能被测试直接钉住。返回 nil 表示一条都不加。
+//
+// **调用方必须先确认沙箱开着**（见 BashToolRulesFor）。这里不看开关，是因为它只负责
+// 拼规则；把「什么时候该拼」混进来会让两件事都测不清。
+func BashToolRules(prefixes []string) []string {
+	if len(prefixes) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(prefixes))
+	for _, p := range prefixes {
+		out = append(out, "Bash("+p+":*)")
+	}
+	return out
+}
+
+// BashToolRulesFor 是「该不该加、加哪些」的唯一判定口。
+//
+// **沙箱关掉时一条都不加**，这条约束是实测出来的：没有沙箱时一份 allow 规则
+// 就是「免审批 + 无隔离」。沙箱关 + `default` 档下带 `Bash(python3:*)` 的命令
+// 免审批执行，并且真的写穿了工作区外（`open("/tmp/x","w")` 成功落盘）；
+// 无规则时同一条命令弹审批。这份豁免的全部正当性来自「命令仍在沙箱里跑」，
+// 所以开关一关它就该整份失效——而不是留着半条命。
+func BashToolRulesFor(sandboxEnabled bool, prefixes []string) []string {
+	if !sandboxEnabled {
+		return nil
+	}
+	return BashToolRules(prefixes)
+}
+
 // 常驻会话数的默认值与边界。
 //
 // 它决定同一时刻最多有几个 claude 子进程活着（manager 创建会话时的上限判定）。
@@ -297,6 +409,13 @@ type Settings struct {
 	// 所有人都会发现沙箱被悄悄关了。
 	SandboxEnabled *bool `json:"sandbox_enabled,omitempty"`
 
+	// BashPrefixes 是「命中这些前缀的 Bash 命令免审批」（见 DefaultBashPrefixes）。
+	//
+	// 用指针是为了区分「老配置里没有这个字段」与「用户把默认值全删了」：前者要
+	// 预填默认值，后者必须尊重空列表。普通切片的 nil 与空切片在 JSON 里都会变成
+	// `null` / `[]`，两者分不开。
+	BashPrefixes *[]string `json:"bash_prefixes,omitempty"`
+
 	// 界面偏好（服务端持久化，所有设备共享）。主题不在这里：它只存浏览器。
 	Locale   string `json:"locale"`
 	FontSize int    `json:"font_size"`
@@ -358,6 +477,9 @@ type Public struct {
 
 	// SandboxEnabled 是命令沙箱开关（永远给出确定的布尔值，不是指针）。
 	SandboxEnabled bool `json:"sandbox_enabled"`
+
+	// BashPrefixes 是免审批的 Bash 命令前缀（永远给出确定的列表，不是指针）。
+	BashPrefixes []string `json:"bash_prefixes"`
 
 	Locale   string `json:"locale"`
 	FontSize int    `json:"font_size"`
@@ -434,14 +556,16 @@ type Patch struct {
 	AutoCompactWindow         *string          `json:"auto_compact_window"`
 	DisableUnknownModelWindow *bool            `json:"disable_unknown_model_window"`
 	// SandboxEnabled 是命令沙箱开关；nil = 不改。
-	SandboxEnabled        *bool   `json:"sandbox_enabled"`
-	Locale                *string `json:"locale"`
-	FontSize              *int    `json:"font_size"`
-	ProxyURL              *string `json:"proxy_url"`
-	IdleMinutes           *int    `json:"idle_minutes"`
-	MaxSessions           *int    `json:"max_sessions"`
-	SubagentMaxConcurrent *int    `json:"subagent_max_concurrent"`
-	SubagentSpawnDepth    *int    `json:"subagent_spawn_depth"`
+	SandboxEnabled *bool `json:"sandbox_enabled"`
+	// BashPrefixes 是免审批的 Bash 命令前缀；nil = 不改（空切片 = 清空）。
+	BashPrefixes          *[]string `json:"bash_prefixes"`
+	Locale                *string   `json:"locale"`
+	FontSize              *int      `json:"font_size"`
+	ProxyURL              *string   `json:"proxy_url"`
+	IdleMinutes           *int      `json:"idle_minutes"`
+	MaxSessions           *int      `json:"max_sessions"`
+	SubagentMaxConcurrent *int      `json:"subagent_max_concurrent"`
+	SubagentSpawnDepth    *int      `json:"subagent_spawn_depth"`
 
 	TCPEnabled  *bool   `json:"tcp_enabled"`
 	TCPPort     *int    `json:"tcp_port"`
@@ -524,6 +648,20 @@ func normalizePreferences(v *Settings) {
 	}
 	if !ValidSubagentSpawnDepth(v.SubagentSpawnDepth) {
 		v.SubagentSpawnDepth = DefaultSubagentSpawnDepth
+	}
+	// Bash 前缀豁免：与 sandbox_enabled 同一条规矩——**nil 表示「老配置没这个字段」**，
+	// 读取口折成 DefaultBashPrefixes，这里**不写回**。写回的话「用户清空了列表」
+	// 与「从没设置过」就分不开了，下次启动又会把默认值塞回去。
+	//
+	// 但手改配置文件留下的脏值要在这里清掉：带括号/冒号的前缀会拼出畸形规则
+	// （`Bash(a(b:*))`），而 CLI 对畸形规则是**静默忽略**——用户会以为豁免生效了。
+	// 清洗失败就整份回落默认值，比让一批规则半死不活好。
+	if v.BashPrefixes != nil {
+		clean, err := NormalizeBashPrefixes(*v.BashPrefixes)
+		if err != nil {
+			clean = copyStrings(DefaultBashPrefixes)
+		}
+		v.BashPrefixes = &clean
 	}
 	// 手改配置可能留下已经不在列表里的子代理模型：Public 与 Env 都会照着用，
 	// CLI 会拿一个这个端点上不存在的模型去派子代理。Open 时清掉，界面才自洽。
@@ -615,6 +753,12 @@ func cloneSettings(v Settings) Settings {
 	for i, p := range v.Providers {
 		out.Providers[i] = p.Clone()
 	}
+	// 指针里的切片也要复制：调用方可能对它排序或 append，直接共享底层数组
+	// 会把设置里的值改掉（`rules()` 那类读取口在会话启动时反复调用）。
+	if v.BashPrefixes != nil {
+		prefixes := copyStrings(*v.BashPrefixes)
+		out.BashPrefixes = &prefixes
+	}
 	return out
 }
 
@@ -674,6 +818,40 @@ func SandboxEnabledValue(v *bool) bool {
 		return DefaultSandboxEnabled
 	}
 	return *v
+}
+
+// BashPrefixes 返回免审批的 Bash 命令前缀（永远非 nil）。
+//
+// 与其他读取口同一条规矩不做深拷贝：manager 每次新建会话都要读一次。
+// nil（老配置没这个字段）折成 DefaultBashPrefixes 的副本——直接把 DefaultBashPrefixes
+// 交出去，调用方 append 就会写进那个包级变量，所有会话跟着变。
+func (s *Store) BashPrefixes() []string {
+	s.mu.RLock()
+	v := s.cur.BashPrefixes
+	s.mu.RUnlock()
+	if v == nil {
+		return copyStrings(DefaultBashPrefixes)
+	}
+	return copyStrings(*v)
+}
+
+// BashPrefixesValue 把指针形态的前缀列表折成确定的列表（nil = 默认值）。
+func BashPrefixesValue(v *[]string) []string {
+	if v == nil {
+		return copyStrings(DefaultBashPrefixes)
+	}
+	return copyStrings(*v)
+}
+
+// copyStrings 复制一份，且**保证非 nil**。
+//
+// `append([]string(nil), 空...)` 返回 nil，JSON 会序列化成 `null`——前端对
+// `bash_prefixes.map(...)` 会直接抛 TypeError 整页白屏。这与 Public() 里
+// 「models 必须是非 nil 空切片」是同一条坑。
+func copyStrings(in []string) []string {
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
 }
 
 // MaxSessions 返回当前允许的常驻会话数，永远落在合法区间内。
@@ -905,6 +1083,7 @@ func (s *Store) Public() Public {
 		Selected:                  cur.Selected,
 		PermissionMode:            cur.PermissionMode,
 		SandboxEnabled:            SandboxEnabledValue(cur.SandboxEnabled),
+		BashPrefixes:              BashPrefixesValue(cur.BashPrefixes),
 		AutoCompactWindow:         cur.AutoCompactWindow,
 		DisableUnknownModelWindow: cur.DisableUnknownModelWindow,
 		Locale:                    cur.Locale,
@@ -992,6 +1171,17 @@ func (s *Store) Apply(p Patch) (Public, error) {
 	if p.SandboxEnabled != nil {
 		v := *p.SandboxEnabled
 		next.SandboxEnabled = &v
+	}
+	if p.BashPrefixes != nil {
+		prefixes, err := NormalizeBashPrefixes(*p.BashPrefixes)
+		if err != nil {
+			s.mu.Unlock()
+			return Public{}, err
+		}
+		// 指针形态存：显式提交的空切片也必须落成「已设置、值为空」，
+		// 否则下次 Open 会把它当成「老配置没这个字段」重新预填默认值。
+		v := prefixes
+		next.BashPrefixes = &v
 	}
 	if p.Locale != nil {
 		locale := strings.TrimSpace(*p.Locale)

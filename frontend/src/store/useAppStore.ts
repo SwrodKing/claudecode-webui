@@ -168,6 +168,13 @@ export interface SettingsPatch {
   permission_mode?: string;
   /** 命令沙箱开关（默认开启）；决定权限菜单给出哪一套档位。 */
   sandbox_enabled?: boolean;
+  /**
+   * 命中这些前缀的 Bash 命令免审批（仍受沙箱约束）。
+   *
+   * 传空数组表示「一条都不豁免」，与不传（不改）是两件事——后端用指针区分，
+   * 这里也必须能让用户把默认值全删掉。
+   */
+  bash_prefixes?: string[];
   auto_compact_window?: string;
   disable_unknown_model_window?: boolean;
   locale?: string;

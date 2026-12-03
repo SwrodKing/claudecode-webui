@@ -199,6 +199,11 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       **只管 Bash**，Write/Edit 仍由权限模式判定——别以为配了沙箱就什么都不问了
       （见坑库 sandbox）。沙箱缺失时的降级路径（`failIfUnavailable: false`）是否仍然
       弹审批而不是全放行？
+- [ ] 动了「免审批命令前缀」（`settings.BashPrefixes`）？它拼进的是 `--allowedTools`
+      （会话启动参数），**只改「问不问人」不改沙箱边界**，所以**沙箱关掉时必须整份失效**
+      （`BashToolRulesFor` 的门）——没有沙箱时一份 allow 规则就是「免审批 + 无隔离」，
+      实测能直接写穿工作区外。预填名单里不能有 `sed`（会盖掉 CLI 自带的 `sed -i`
+      危险检查），前缀里的括号/冒号/星号会拼出被 CLI 静默忽略的畸形规则（见坑库 sandbox）。
 - [ ] 是否补了测试（纯函数优先，组件用 Testing Library）？
 - [ ] `make test` 与 `npx tsc --noEmit` 是否都通过？
 - [ ] 排查「偶发白屏 / React #185」时，是否改用 `make diag` 取证版拿可读栈？

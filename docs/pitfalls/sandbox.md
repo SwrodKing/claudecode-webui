@@ -20,6 +20,43 @@
 - **越界弹审批靠 `allowUnsandboxedCommands: true`**：关掉它模型连申请都发不出去，
   跨目录的临时命令只能靠切档。开了之后沙箱拒绝 → 模型重试 `dangerouslyDisableSandbox`
   → 用户看到审批卡（实测能跑通）。
+- **`autoAllowBashIfSandboxed` 只放行「静态分析得动」的命令，heredoc 必弹审批**。
+  这是**没有开关能关**的硬出口：CLI 先把命令解析成一串子命令，解析不了就返回
+  `too-complex`，而那个分支固定回 `{behavior:"ask"}`。触发条件（实测 2.1.335，
+  反汇编确认）：命令含 heredoc（`/(?<!<)<<(?!<)/` 命中即放弃）、`$(...)` 复杂展开、
+  `cd` 与 `rm` 同现、读 `/proc/*/environ`、命令超过 ~10k 字符。
+  **别把它当成 ccweb 的 bug 去修**：`--help`、1009 个 `CLAUDE_CODE_*` 环境变量、
+  settings schema 里都没有对应开关；`--permission-mode auto` 用的是服务端分类器
+  （经自建中转超时即拦），`sandbox.excludedCommands` 明确不含 heredoc。
+- **绕开 too-complex 的唯一口是 allow 规则**（`Bash(<前缀>:*)`）。CLI 的判定顺序是
+  「deny → ask → allow → AST 分析」，命中 allow 就**根本进不到那个分支**（实测：
+  无沙箱 + `acceptEdits` 下 heredoc 弹审批，加 `Bash(python3:*)` 后免审批）。
+  这就是设置 → CLI 里「免审批命令前缀」（`settings.BashPrefixes`）的实现依据。
+  - **它只改「问不问人」，不改「能不能做」**：命令仍在沙箱里跑，越界写照样得到
+    `Read-only file system`。带 `dangerouslyDisableSandbox` 的调用**永远不自动放行**
+    （CLI 的 `xr()` 第一行就 `return false`），那一步永远要人点头。
+  - **沙箱关掉时必须整份失效**（`settings.BashToolRulesFor` 的门）。没有沙箱时一份
+    allow 规则就是**免审批 + 无隔离**——实测（沙箱关 + `default` 档）：带
+    `Bash(python3:*)` 的命令免审批执行，且 `open("/tmp/x","w")` 真的写穿了工作区外；
+    无规则时同一条命令弹审批。这份豁免的全部正当性来自「命令仍在沙箱里跑」，
+    所以开关一关它就该一条都不加，而不是留着半条命。**注入点只有一处**
+    （`cmd/ccweb/main.go` 的 `SetToolRules`），别在别处再拼一次。
+  - **前端要如实说这件事**（`CliSettings` 的 `sandboxOff`）：沙箱关着时那段说明
+    变琥珀色并写明「这些前缀暂不生效」，否则用户填了以为生效。
+  - **`sed` 不能进预填名单**：`Bash(sed:*)` 会盖掉 CLI 自带的
+    `sed command requires approval (contains potentially dangerous operations)`
+    （实测：`sed -i 's/a/b/' f.txt` 无规则时正常走 danger 检查，加规则后直接放行）。
+  - **代价要说清**：命令因沙箱失败后，模型有合法的换路手段——写进工作区再跑，
+    那条路是**零审批**的。所以这份豁免降低的不只是审批次数，还有「用户能看见
+    这次执行」的概率。
+  - **规则语法要清洗**：含 `(` `)` `:` `,` `*` 的前缀会拼出畸形规则
+    （`Bash(a(b:*))`），而 CLI 对畸形规则是**静默忽略**——用户会以为豁免生效了。
+    `NormalizeBashPrefixes` 挡在 `Apply` 与 `Open` 两处。
+  - **`bash_prefixes` 用 `*[]string`**，与 `sandbox_enabled` 同一个理由：nil 是
+    「老配置没这个字段」（读的时候折成 `DefaultBashPrefixes`），空切片是「用户全删了」
+    （必须尊重）。`normalizePreferences` 里**不写回**，否则两者又分不开。
+    `Public` 里要给**非 nil 空切片**（`copyStrings`），`null` 会让前端
+    `bash_prefixes.map(...)` 抛 TypeError 整页白屏（与 `models` 那条同坑）。
 - **「工作区内修改」额外放行临时区**（`AllowWrite: ["/tmp", "/dev/shm"]`），对齐 dsh 的
   `workspace-write`（它允许「工作区根 + 受支持的额外目录 + 后端承诺的临时区域」）。
   不放开的话，模型写 `/tmp/xxx.sh` 跑一次性脚本会被沙箱拦下、再走「申请跳出沙箱」的

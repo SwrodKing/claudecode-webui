@@ -487,6 +487,14 @@ export interface PublicSettings {
    * 关掉之后退回 CLI 原生那几档（见 lib/permissionModes）。
    */
   sandbox_enabled?: boolean;
+  /**
+   * 命中这些前缀的 Bash 命令免审批（仍受沙箱约束）。
+   *
+   * 它绕的是 CLI 的 `too-complex` 出口：沙箱的自动放行只认静态分析得动的命令，
+   * heredoc / 复杂展开一律弹审批，而那个出口没有设置能关。命中 allow 规则就
+   * 根本进不到那个分支（见后端 settings.DefaultBashPrefixes 的说明）。
+   */
+  bash_prefixes?: string[];
   auto_compact_window: string;
   disable_unknown_model_window: boolean;
   /** 主题不在服务端：只缓存在浏览器（localStorage）。 */

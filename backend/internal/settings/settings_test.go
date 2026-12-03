@@ -1235,3 +1235,163 @@ func TestNormalizeDisablesEnabledWithoutHash(t *testing.T) {
 		t.Fatalf("端口应保留: %d", got.TCPPort)
 	}
 }
+
+func TestBashPrefixesDefaultsWhenUnset(t *testing.T) {
+	s, path := openTemp(t)
+	// 老配置：文件里根本没有 bash_prefixes 这个字段。
+	if err := os.WriteFile(path, []byte(`{"locale":"zh"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	got := s.BashPrefixes()
+	if len(got) != len(DefaultBashPrefixes) {
+		t.Fatalf("未设置时应预填默认值，得到 %v", got)
+	}
+	// Public 也要给出确定的列表，不能是 null（前端 .map 会直接抛）。
+	if pub := s.Public(); len(pub.BashPrefixes) != len(DefaultBashPrefixes) {
+		t.Fatalf("Public.BashPrefixes = %v", pub.BashPrefixes)
+	}
+}
+
+func TestBashPrefixesExplicitEmptyStaysEmpty(t *testing.T) {
+	s, _ := openTemp(t)
+	// 用户把默认值全删了：必须落成「已设置、值为空」，重启后不能又冒出默认值。
+	empty := []string{}
+	if _, err := s.Apply(Patch{BashPrefixes: &empty}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if got := s.BashPrefixes(); len(got) != 0 {
+		t.Fatalf("显式清空后应为空，得到 %v", got)
+	}
+	// 重新 Open 一遍（模拟重启）。
+	s2, err := Open(s.Path())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if got := s2.BashPrefixes(); len(got) != 0 {
+		t.Fatalf("重启后仍应为空，得到 %v", got)
+	}
+}
+
+func TestBashPrefixesDroppedFromEnv(t *testing.T) {
+	// 环境变量里绝不能出现这份名单：它不是「跳过权限」，只是 allow 规则。
+	// 这里钉住的是「我们没顺手把它塞进 Env()」。
+	s, _ := openTemp(t)
+	prefixes := []string{"python3"}
+	if _, err := s.Apply(Patch{BashPrefixes: &prefixes}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	for _, kv := range s.Get().Env() {
+		if strings.Contains(kv, "python3") {
+			t.Fatalf("Bash 前缀不该进环境变量：%s", kv)
+		}
+	}
+}
+
+func TestNormalizeBashPrefixes(t *testing.T) {
+	got, err := NormalizeBashPrefixes([]string{" python3 ", "", "node", "python3", "\tgo\t"})
+	if err != nil {
+		t.Fatalf("NormalizeBashPrefixes: %v", err)
+	}
+	want := []string{"python3", "node", "go"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v want %v", got, want)
+		}
+	}
+
+	// 会拼出畸形规则的字符一律拒掉：CLI 对畸形规则是静默忽略，用户会以为生效了。
+	for _, bad := range []string{"a(b", "a:b", "a*b", "a,b", "a\"b", "a'b", `a\b`} {
+		if _, err := NormalizeBashPrefixes([]string{bad}); err == nil {
+			t.Fatalf("%q 应被拒绝", bad)
+		}
+	}
+	// 超长。
+	if _, err := NormalizeBashPrefixes([]string{strings.Repeat("x", MaxBashPrefixLen+1)}); err == nil {
+		t.Fatal("超长前缀应被拒绝")
+	}
+	// 超条数。
+	many := make([]string, MaxBashPrefixes+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("cmd%d", i)
+	}
+	if _, err := NormalizeBashPrefixes(many); err == nil {
+		t.Fatal("超过条数上限应被拒绝")
+	}
+}
+
+func TestBashPrefixesDirtyConfigFallsBack(t *testing.T) {
+	// 手改配置文件留下带括号的前缀：Open 时清掉，否则那批规则会被 CLI 静默忽略。
+	_, path := openTemp(t)
+	body := `{"bash_prefixes":["python3","a(b"]}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	got := s.BashPrefixes()
+	if len(got) != len(DefaultBashPrefixes) {
+		t.Fatalf("脏值应整份回落默认值，得到 %v", got)
+	}
+}
+
+func TestBashToolRules(t *testing.T) {
+	if got := BashToolRules(nil); got != nil {
+		t.Fatalf("空前缀应返回 nil，得到 %v", got)
+	}
+	got := BashToolRules([]string{"python3", "go"})
+	want := []string{"Bash(python3:*)", "Bash(go:*)"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v want %v", got, want)
+		}
+	}
+}
+
+func TestPublicBashPrefixesIsArrayNotNull(t *testing.T) {
+	// 空列表必须序列化成 []，不能是 null——前端 `bash_prefixes.map(...)` 会直接抛。
+	s, _ := openTemp(t)
+	empty := []string{}
+	if _, err := s.Apply(Patch{BashPrefixes: &empty}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	b, err := json.Marshal(s.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `"bash_prefixes":null`) {
+		t.Fatalf("空列表不该序列化成 null：%s", b)
+	}
+	if !strings.Contains(string(b), `"bash_prefixes":[]`) {
+		t.Fatalf("空列表应序列化成 []：%s", b)
+	}
+}
+
+func TestBashToolRulesForRequiresSandbox(t *testing.T) {
+	// 沙箱关掉时必须一条都不加：没有沙箱时一份 allow 规则就是「免审批 + 无隔离」。
+	// 实测（沙箱关 + default 档）：带 Bash(python3:*) 的命令免审批，并且真的写穿了
+	// 工作区外；无规则时同一条命令弹审批。这条测试钉住的就是这个边界。
+	if got := BashToolRulesFor(false, []string{"python3", "go"}); got != nil {
+		t.Fatalf("沙箱关掉时不该有任何规则，得到 %v", got)
+	}
+	// 沙箱开着就照常拼。
+	got := BashToolRulesFor(true, []string{"python3"})
+	if len(got) != 1 || got[0] != "Bash(python3:*)" {
+		t.Fatalf("沙箱开着时应拼出规则，得到 %v", got)
+	}
+	// 沙箱开着但前缀为空：仍然 nil（不是空切片），保持 JSON 与测试可比较。
+	if got := BashToolRulesFor(true, nil); got != nil {
+		t.Fatalf("空前缀应返回 nil，得到 %v", got)
+	}
+}

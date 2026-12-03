@@ -42,16 +42,19 @@ describe("设置 → CLI", () => {
 
   // 子代理那两项是**唯一要新建会话才生效**的两项（其余改完立刻生效），所以排在最末：
   // 夹在中间时「改完没反应」会被当成 bug。这条用文档顺序钉住，别为了美观挪回去。
-  it("子代理两项排在整页最末", () => {
+  it("子代理两项排在「免审批命令前缀」之前，前缀编辑框在最末", () => {
     const { container } = render(<CliSettings />);
     // 行的根节点就是 `Section.SettingRow` 那个带 `last:border-b-0` 的 div。
     const rows = [...container.querySelectorAll("div")].filter(
       (el) => el.className.includes("border-b") && el.className.includes("last:border-b-0"),
     );
     const titles = rows.map((row) => row.firstElementChild?.textContent ?? "");
-    expect(titles).toHaveLength(7);
+    expect(titles).toHaveLength(8);
     expect(titles[5]).toContain("并发子代理");
     expect(titles[6]).toContain("子代理递归深度");
+    // 前缀豁免在最后：它同属「只作用于新建会话」的一组，但性质最特殊
+    // （不改沙箱边界，只改问不问人），所以单独排在页尾。
+    expect(titles[7]).toContain("免审批命令前缀");
   });
 
   // 沙箱开关是**进程启动参数**：改它必须重开存活的会话，所以先确认。
@@ -378,5 +381,127 @@ describe("设置 → CLI：档位连点", () => {
     await act(async () => {});
     // 补丁按点击顺序落库（真实 store 也会在保存后把新值写回 settings）。
     expect(calls).toEqual([10, 12]);
+  });
+
+  it("免审批命令前缀：一行一个渲染，失焦时把去空去重后的列表发出去", async () => {
+    const save = vi.fn(async () => true);
+    useAppStore.setState({
+      settings: {
+        idle_minutes: 10,
+        max_sessions: 8,
+        subagent_max_concurrent: 10,
+        subagent_spawn_depth: 1,
+        sandbox_enabled: true,
+        bash_prefixes: ["python3", "go"],
+      } as never,
+      sessions: [],
+      settingsSaving: false,
+      saveSettings: save as never,
+    });
+
+    render(<CliSettings />);
+    const box = screen.getByRole("textbox", { name: "免审批命令前缀" });
+    // 权威值是「一行一个」的形状。
+    expect((box as HTMLTextAreaElement).value).toBe("python3\ngo");
+
+    // 末尾追加一行、留空行、重复一项：提交时要清洗成三行。
+    fireEvent.change(box, { target: { value: "python3\ngo\n\nnode\npython3\n" } });
+    await act(async () => {
+      fireEvent.blur(box);
+    });
+    expect(save).toHaveBeenCalledWith({ bash_prefixes: ["python3", "go", "node"] });
+  });
+
+  it("免审批命令前缀：含括号/星号时当场报错，不发请求", async () => {
+    const save = vi.fn(async () => true);
+    useAppStore.setState({
+      settings: {
+        idle_minutes: 10,
+        max_sessions: 8,
+        subagent_max_concurrent: 10,
+        subagent_spawn_depth: 1,
+        sandbox_enabled: true,
+        bash_prefixes: ["python3"],
+      } as never,
+      sessions: [],
+      settingsSaving: false,
+      saveSettings: save as never,
+    });
+
+    render(<CliSettings />);
+    const box = screen.getByRole("textbox", { name: "免审批命令前缀" });
+    fireEvent.change(box, { target: { value: "python3(py" } });
+    await act(async () => {
+      fireEvent.blur(box);
+    });
+    // 畸形前缀会被 CLI 静默忽略，用户会以为生效了——必须在界面上挡住。
+    expect(save).not.toHaveBeenCalled();
+    expect(screen.getByText(/含有不支持的字符/)).toBeInTheDocument();
+  });
+
+  it("免审批命令前缀：内容没变时失焦不发请求", async () => {
+    const save = vi.fn(async () => true);
+    useAppStore.setState({
+      settings: {
+        idle_minutes: 10,
+        max_sessions: 8,
+        subagent_max_concurrent: 10,
+        subagent_spawn_depth: 1,
+        sandbox_enabled: true,
+        bash_prefixes: ["python3"],
+      } as never,
+      sessions: [],
+      settingsSaving: false,
+      saveSettings: save as never,
+    });
+
+    render(<CliSettings />);
+    const box = screen.getByRole("textbox", { name: "免审批命令前缀" });
+    // 失焦是高频动作：只加了个空行不该产生一个 PATCH。
+    fireEvent.change(box, { target: { value: "python3\n\n" } });
+    await act(async () => {
+      fireEvent.blur(box);
+    });
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("免审批命令前缀：沙箱关掉时说明这些前缀不生效", () => {
+    useAppStore.setState({
+      settings: {
+        idle_minutes: 10,
+        max_sessions: 8,
+        subagent_max_concurrent: 10,
+        subagent_spawn_depth: 1,
+        sandbox_enabled: false,
+        bash_prefixes: ["python3"],
+      } as never,
+      sessions: [],
+      settingsSaving: false,
+      saveSettings: vi.fn(async () => true) as never,
+    });
+
+    render(<CliSettings />);
+    // 后端在沙箱关掉时不加这些规则（见 settings.BashToolRulesFor）：没有沙箱时
+    // 免审批等于让命令无隔离执行。界面必须如实说，否则用户以为填了却没生效。
+    expect(screen.getByText(/这些前缀暂不生效/)).toBeInTheDocument();
+  });
+
+  it("免审批命令前缀：沙箱开着时不显示那条失效提示", () => {
+    useAppStore.setState({
+      settings: {
+        idle_minutes: 10,
+        max_sessions: 8,
+        subagent_max_concurrent: 10,
+        subagent_spawn_depth: 1,
+        sandbox_enabled: true,
+        bash_prefixes: ["python3"],
+      } as never,
+      sessions: [],
+      settingsSaving: false,
+      saveSettings: vi.fn(async () => true) as never,
+    });
+
+    render(<CliSettings />);
+    expect(screen.queryByText(/这些前缀暂不生效/)).not.toBeInTheDocument();
   });
 });

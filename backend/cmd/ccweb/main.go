@@ -301,6 +301,17 @@ func main() {
 		// 腾讯会议一条就有 36 个工具，逐个弹审批等于让用户放弃这个能力。
 		// 只放行目录里登记过、且真的在配置里的用户级服务。
 		allow = append(allow, gateway.ConnectorToolRules(payload.User, gateway.OfficialConnectorNames)...)
+		// 用户配的 Bash 前缀豁免（设置 → CLI）。它解决的是另一类问题：沙箱的
+		// `autoAllowBashIfSandboxed` 只放行静态分析得动的命令，heredoc / 复杂展开
+		// 一律走 too-complex 的 ask 出口，而那个出口没有设置能关（见
+		// settings.DefaultBashPrefixes 的说明）。命中 allow 规则就根本进不到那个分支。
+		//
+		// **必须跟沙箱开关联动**：这份豁免的全部正当性来自「命令仍在沙箱里跑」。
+		// 沙箱关掉时前缀就成了纯 allow 规则，实测（沙箱关 + `default` 档）：
+		// 带 `Bash(python3:*)` 的命令免审批、**并且真的写穿了工作区外**
+		// （`open("/tmp/x","w")` 成功落盘），而无规则时同一命令弹审批。
+		// 那就是「免审批 + 无隔离」——恰恰是这条豁免不能给出的东西。
+		allow = append(allow, settings.BashToolRulesFor(store.SandboxEnabled(), store.BashPrefixes())...)
 		return allow, deny
 	})
 
