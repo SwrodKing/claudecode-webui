@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { PermissionPanel } from "./PermissionPanel";
 import type { PermissionPayload } from "../../transport/types";
 import { useAppStore } from "../../store/useAppStore";
@@ -18,10 +18,61 @@ function perm(over: Partial<PermissionPayload> = {}): PermissionPayload {
 
 describe("PermissionPanel", () => {
   it("展示工具名、命令与阻塞路径", () => {
-    render(<PermissionPanel perm={perm()} onReply={() => {}} />);
+    const { container } = render(<PermissionPanel perm={perm()} onReply={() => {}} />);
     expect(screen.getByText(/需要授权：Bash/)).toBeInTheDocument();
     expect(screen.getByText(/路径：\/tmp\/x/)).toBeInTheDocument();
-    expect(screen.getByText(/rm -rf \/tmp\/x/)).toBeInTheDocument();
+    // 命令走命令区（`CommandSource`）：分词结果是若干 `<span>`，所以断言整块的正文。
+    expect(container.querySelector("code")?.textContent).toContain("rm -rf /tmp/x");
+  });
+
+  // 审批卡上 `description` 已经在标题下面显示过一次，JSON 里再来一遍就是同一句话说两遍；
+  // 而 `command` 被包在引号里，多行命令的换行全变成字面量 `\n`（截图里那条 heredoc 正是
+  // 如此，读者得自己在脑子里反转义）。所以命令只渲染正文，`description` 从 JSON 里摘掉。
+  it("Bash 只渲染命令正文，不再摊开重复的 JSON", () => {
+    const command = "cat > /tmp/x.py <<'EOF'\nprint(1)\nEOF";
+    const { container } = render(<PermissionPanel perm={perm({ input: { command, description: "危险操作" } })} onReply={() => {}} />);
+    const body = container.querySelector("code")?.textContent ?? "";
+    expect(body).toContain("cat > /tmp/x.py");
+    // 换行是真实的换行，不是 `\n` 两个字。
+    expect(body).toContain("print(1)\nEOF");
+    expect(body).not.toContain("\\n");
+    // 引号与 `description` 字段都不该出现。
+    expect(container.textContent).not.toContain('"command"');
+    expect(container.textContent).not.toContain('"description"');
+  });
+
+  // 命令之外的入参仍然要看得见，尤其是 `dangerouslyDisableSandbox`：它意味着这条命令要
+  // 跳出沙箱跑，是放行前最该知道的一件事。
+  it("Bash 的其余入参单独列出", () => {
+    const { container } = render(
+      <PermissionPanel perm={perm({ input: { command: "ls", description: "看目录", dangerouslyDisableSandbox: true } })} onReply={() => {}} />,
+    );
+    expect(container.textContent).toContain("dangerouslyDisableSandbox");
+    expect(container.textContent).not.toContain("看目录");
+  });
+
+  it("非 Bash 工具仍然摊开 JSON", () => {
+    const { container } = render(
+      <PermissionPanel perm={perm({ tool_name: "Write", display_name: "Write", input: { file_path: "/w/a.md", content: "hi" } })} onReply={() => {}} />,
+    );
+    expect(container.textContent).toContain('"file_path"');
+    expect(container.querySelector("code")).toBeNull();
+  });
+
+  // 命令区带 shellscript 着色（与 `BashCard` 同一套 `CommandSource`）：命令名单独有色，
+  // 一眼能看出「这行是 `git` / `curl`」。语法是懒加载的独立 chunk，首个渲染是纯文本，
+  // 到位后重渲染——所以断言要等。
+  it("命令带语法着色", async () => {
+    const { container } = render(
+      <PermissionPanel perm={perm({ input: { command: "git commit -m 'fix'" } })} onReply={() => {}} />,
+    );
+    const code = container.querySelector("code") as HTMLElement;
+    await waitFor(() => expect(code.querySelectorAll("span").length).toBeGreaterThan(1));
+    const spans = [...code.querySelectorAll("span")].map((s) => ({
+      text: s.textContent ?? "",
+      color: (s as HTMLElement).style.color,
+    }));
+    expect(spans.some((s) => s.text === "git" && s.color.includes("shiki-token-function"))).toBe(true);
   });
 
   it("计划模式的审批按 Markdown 渲染计划，而不是摊开 JSON", () => {

@@ -5,6 +5,7 @@ import { IconAlert, IconShield, IconSubagent } from "../common/Icons";
 import { useAppStore } from "../../store/useAppStore";
 import { subagentLabel } from "../../lib/subagents";
 import { Markdown } from "../common/Markdown";
+import { CommandSource } from "../common/CommandSource";
 
 export interface PermissionReply {
   allow: boolean;
@@ -51,6 +52,41 @@ export function PermissionPanel({ perm, onReply }: Props) {
     const plan = (input as Record<string, unknown>).plan;
     return typeof plan === "string" ? plan.trim() : "";
   }, [perm.tool_name, perm.input]);
+
+  /**
+   * Bash 的命令正文：审批卡上要读的只有它。
+   *
+   * 摊成 JSON 会把同一条命令说两遍——`description`（模型写的「这条命令在做什么」）
+   * 已经在标题下面显示过一次，JSON 里又来一次；而 `command` 被包在引号里，多行命令
+   * 的换行全变成字面量 `\n`，读者得自己在脑子里反转义（截图里那条 heredoc 正是如此）。
+   * 所以命令按命令区渲染（`CommandSource`，shellscript 着色 + `$` 提示符），
+   * 与对话里的 `BashCard` 同一套长相。
+   *
+   * **只认 `Bash`**：别的工具也可能有叫 `command` 的入参（`Skill` 之类），但它们的
+   * 语义不是「一条要在 shell 里跑的命令」，套上终端绿字只会误导。
+   */
+  const command = useMemo(() => {
+    if (perm.tool_name !== "Bash") return "";
+    const input = perm.input;
+    if (!input || typeof input !== "object" || Array.isArray(input)) return "";
+    const raw = (input as Record<string, unknown>).command;
+    return typeof raw === "string" ? raw.trim() : "";
+  }, [perm.tool_name, perm.input]);
+
+  /**
+   * 命令之外的入参仍然要看得见，尤其是 `dangerouslyDisableSandbox`——它意味着这条命令
+   * 要跳出沙箱跑，是放行前最该知道的一件事。`description` 排除在外：上面已经显示过。
+   */
+  const extraInput = useMemo(() => {
+    if (!command) return "";
+    const input = perm.input as Record<string, unknown>;
+    const rest: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(input)) {
+      if (k === "command" || k === "description") continue;
+      rest[k] = v;
+    }
+    return Object.keys(rest).length > 0 ? safePretty(rest) : "";
+  }, [command, perm.input]);
 
   const suggestions = useMemo(() => perm.permission_suggestions ?? [], [perm.permission_suggestions]);
   const addRules = suggestions.find((s) => s.type === "addRules") as Extract<PermissionSuggestion, { type: "addRules" }> | undefined;
@@ -117,6 +153,28 @@ export function PermissionPanel({ perm, onReply }: Props) {
       {planText ? (
         <div className="dsh-scroll mx-3.5 mt-2 max-h-60 overflow-y-auto rounded-xl border border-amber-200/60 bg-white p-3 dark:border-amber-900/40 dark:bg-black/40">
           <Markdown text={planText} />
+        </div>
+      ) : command ? (
+        // 命令区：与对话里的 `BashCard` 同一套（`bg-cmd` 底色 + `CommandSource` 的
+        // shellscript 着色），读者在审批卡和事后的工具卡上看到的是同一种长相。
+        // **命令不折行**：换行是语义（heredoc、`&&` 链），自动折行会让一条命令看起来
+        // 像两条；长命令横向滚，`.cmd-scroll` 只关横向 overscroll、纵轴留给浏览器。
+        // `pb-3` 是给横向滚动条的带子（与 `BashCard` 同一条理由）：overlay 滑块画在
+        // 内容上面，不留空它就会横穿最后一行命令。
+        <div className="mx-3.5 mt-2 overflow-hidden rounded-xl border border-amber-200/60 bg-cmd dark:border-amber-900/40">
+          <pre className="cmd-scroll max-h-60 overflow-auto px-3 pt-2 pb-3 text-[11.5px] leading-relaxed text-cmd-ink">
+            <code>
+              <CommandSource command={command} />
+            </code>
+          </pre>
+          {extraInput && (
+            // 用 `code-scroll` 而不是 `dsh-scroll`：后者是 `overscroll-behavior: contain`，
+            // 而这块限高但内容通常只有一两行、没有可滚余量——`contain` 会把滚轮一起
+            // 关掉，鼠标停在这行上就滚不动对话（见 styles.css 里 `.dsh-scroll` 那条）。
+            <pre className="code-scroll max-h-24 overflow-auto border-t border-amber-200/60 px-3 py-1.5 font-mono text-[10.5px] leading-relaxed text-amber-800/80 dark:border-amber-900/40 dark:text-amber-300/70">
+              {extraInput}
+            </pre>
+          )}
         </div>
       ) : (
         <pre className="mx-3.5 mt-2 max-h-40 overflow-auto rounded-xl border border-amber-200/60 bg-white p-2.5 font-mono text-[11px] leading-relaxed text-ink-2 dark:border-amber-900/40 dark:bg-black/40">

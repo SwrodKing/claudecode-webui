@@ -23,6 +23,13 @@
 - 审批挂起期间进程和内存（约 176 MB）一直占着。长时间等人工的场景应改用
   PreToolUse hook 的 `defer`（会以 `tool_deferred` 退出，决策状态落库），
   当前版本尚未实现。
+- **审批卡上 Bash 只渲染命令正文，不摊 JSON**（`PermissionPanel` 的 `command` 分支）：
+  `description` 已经在标题下面显示过一遍，JSON 里再来一次是同一句话说两遍；而
+  `command` 被包在引号里，多行命令的换行全变成字面量 `\n`，读者得自己反转义。
+  命令按命令区渲染（`CommandSource`，与 `BashCard` 同一套 shellscript 着色），
+  `command`/`description` 之外的入参（`dangerouslyDisableSandbox` 之类）另起一小块
+  列出——那个字段意味着这条命令要跳出沙箱跑，是放行前最该知道的事。
+  **只对 `Bash` 生效**：别的工具也有叫 `command` 的入参（`Skill`），语义不是 shell 命令。
 - **审批是会话级状态，不是浏览器本地状态**：`can_use_tool` 会群发给该会话的所有
   连接（多台设备 / 多个标签拿到同一个 `request_id`），而 CLI 只认第一份回包，之后
   不会再发任何东西暗示「这条已经处理完」。所以 `session.forgetPermission` 必须广播
