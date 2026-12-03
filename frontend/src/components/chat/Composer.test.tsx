@@ -464,6 +464,19 @@ describe("Composer 权限模式", () => {
     expect(screen.queryByRole("option", { name: /^工作区内修改/ })).toBeNull();
   });
 
+  // 输入框这一档菜单**不写说明**（对齐 DSH）：它每轮都开一次，两行一个选项会把
+  // 四档撑成一屏；差别靠图标 + 名字表达。完整说明留在「设置 → CLI」那一份里。
+  it("权限菜单不带说明行，每一项各有一枚图标", () => {
+    setupMode();
+    fireEvent.click(screen.getByLabelText(/^权限模式/));
+    expect(screen.queryByText("能看能跑只读命令，写文件会被拒绝")).toBeNull();
+    expect(screen.queryByText("工作区内改文件、跑命令都不问；越界时问你")).toBeNull();
+    for (const name of [/^仅查看/, /^工作区内修改/, /^计划模式/, /^完全权限/]) {
+      const option = screen.getByRole("option", { name });
+      expect(option.querySelector("svg")).not.toBeNull();
+    }
+  });
+
   it("窄屏折叠模式文本：标签带容器查询折叠类，当前模式进 aria-label", () => {
     setupMode({ sandbox: false });
     // jsdom 不做布局，只能钉住类名：折叠由工具条的 @container 驱动（宽度跟着实际可用

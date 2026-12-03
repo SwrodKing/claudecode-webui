@@ -788,6 +788,115 @@ func TestSettingsModelMetaAndPreferences(t *testing.T) {
 	}
 }
 
+// 切换命令沙箱必须**按新配置重启存活会话**：它是 claude 的进程启动参数，
+// 只写盘的话界面上写着「关闭」而正在跑的那几条照样免审批执行命令。
+// 走的是与改代理同一条 `restartAllSessions`（同一个 id、模式与档位都跟着对话）。
+func TestApplySandboxRestartsLiveSessions(t *testing.T) {
+	srv, mgr := newTestServer(t, "")
+	id := "66666666-7777-4888-9999-aaaaaaaaaaaa"
+	writeTranscript(t, srv.d.HistoryDir, id, srv.d.ProjectsRoot)
+	mgr.listed = []manager.Info{{ID: id, Cwd: srv.d.ProjectsRoot, State: "ready", PermissionMode: "workspaceEdit"}}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/sandbox/config",
+		strings.NewReader(`{"enabled":false,"restart":true}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Settings settings.Public `json:"settings"`
+		Sessions []manager.Info  `json:"sessions"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Settings.SandboxEnabled {
+		t.Fatal("开关应落成 false")
+	}
+	// 默认权限一起改：关掉沙箱之后停着 workspaceEdit 的话，它不在原生那套集合里，
+	// 权限菜单只能显示回落值，而下一次新建会话仍按它起。
+	if got := body.Settings.PermissionMode; got != "default" {
+		t.Fatalf("permission_mode = %q, want default", got)
+	}
+	if len(mgr.closed) != 1 || mgr.closed[0] != id {
+		t.Fatalf("旧会话应被关闭: %v", mgr.closed)
+	}
+	if len(mgr.resumed) != 1 || mgr.resumed[0] != id {
+		t.Fatalf("应按原对话 id 恢复: %v", mgr.resumed)
+	}
+	// 档位跟着对话走，而不是跟着刚被改掉的全局默认（这里会变成 default）。
+	if mgr.lastPermissionMode != "workspaceEdit" {
+		t.Fatalf("重开应沿用对话记录的档位，得到 %q", mgr.lastPermissionMode)
+	}
+}
+
+// restart:false 只保存、不动会话——前端在用户还没确认时不该打断任何一轮。
+func TestApplySandboxWithoutRestartKeepsSessions(t *testing.T) {
+	srv, mgr := newTestServer(t, "")
+	mgr.listed = []manager.Info{{ID: "sess-1", Cwd: srv.d.ProjectsRoot, State: "ready"}}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/sandbox/config",
+		strings.NewReader(`{"enabled":false,"restart":false}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(mgr.closed) != 0 || len(mgr.resumed) != 0 || len(mgr.fresh) != 0 {
+		t.Fatalf("restart=false 不该动会话: closed=%v resumed=%v fresh=%v", mgr.closed, mgr.resumed, mgr.fresh)
+	}
+	if srv.d.Settings.SandboxEnabled() {
+		t.Fatal("开关仍应落盘")
+	}
+}
+
+// 关掉沙箱时默认权限只在**它不在原生那套里**时才回落：用户显式选了「计划」，
+// 切一下沙箱就被改成「工作区内修改」/「默认模式」等于把他的选择吃掉了。
+func TestApplySandboxKeepsSharedPermissionMode(t *testing.T) {
+	for _, tc := range []struct{ from, want string }{
+		{"plan", "plan"},
+		{"bypassPermissions", "bypassPermissions"},
+		{"workspaceEdit", "default"},
+		{"readOnly", "default"},
+	} {
+		srv, _ := newTestServer(t, "")
+		if _, err := srv.d.Settings.Apply(settings.Patch{PermissionMode: &tc.from}); err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/sandbox/config",
+			strings.NewReader(`{"enabled":false,"restart":false}`)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: code = %d: %s", tc.from, rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Settings settings.Public `json:"settings"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		if body.Settings.PermissionMode != tc.want {
+			t.Fatalf("%s → %s，want %s", tc.from, body.Settings.PermissionMode, tc.want)
+		}
+	}
+}
+
+// 不带 restart 字段时默认重开：这条接口存在的理由就是「开关必须落到进程上」，
+// 漏传时退化成「只保存」的话，屏幕和进程会各说各话。
+func TestApplySandboxRestartsByDefault(t *testing.T) {
+	srv, mgr := newTestServer(t, "")
+	id := "77777777-8888-4999-8aaa-bbbbbbbbbbbb"
+	writeTranscript(t, srv.d.HistoryDir, id, srv.d.ProjectsRoot)
+	mgr.listed = []manager.Info{{ID: id, Cwd: srv.d.ProjectsRoot, State: "ready"}}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/sandbox/config",
+		strings.NewReader(`{"enabled":false}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(mgr.resumed) != 1 || mgr.resumed[0] != id {
+		t.Fatalf("缺省应重开会话: resumed = %v", mgr.resumed)
+	}
+}
+
 func TestApplyProxyPersistsAndRestartsSessions(t *testing.T) {
 	srv, mgr := newTestServer(t, "")
 	// 有转录才走 --resume（空对话走同 id 新建，见下面两个用例）。

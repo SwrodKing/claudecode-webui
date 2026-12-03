@@ -450,6 +450,45 @@ func TestClaudePermissionMode(t *testing.T) {
 }
 
 // 两个新增档位必须原样穿过 normalizePermissionMode，不能被折成空串。
+// ResolveDefaultPermissionMode 是前端 lib/permissionModes.resolvePermissionMode 的镜像：
+// 当前值在目标那一套集合里就保留，否则回落那一套的默认档。
+//
+// 关键的一条是「两套共有的档位不许动」：用户显式选了「计划」，切一下沙箱就被改成
+// 别的档位等于吃掉他的选择（截图报过）。而落在另一套里的必须换掉——沙箱关掉之后
+// 还留着 workspaceEdit，就是「工作区内修改却没有沙箱」的怪档。
+func TestResolveDefaultPermissionMode(t *testing.T) {
+	cases := []struct {
+		current string
+		sandbox bool
+		want    string
+	}{
+		// 开：沙箱那套
+		{"workspaceEdit", true, "workspaceEdit"},
+		{"readOnly", true, "readOnly"},
+		{"plan", true, "plan"},
+		{"bypassPermissions", true, "bypassPermissions"},
+		// 原生才有的档位在开启那套里没有位置
+		{"default", true, "workspaceEdit"},
+		{"acceptEdits", true, "workspaceEdit"},
+		{"dontAsk", true, "workspaceEdit"},
+		{"", true, "workspaceEdit"},
+		// 关：原生那套
+		{"default", false, "default"},
+		{"acceptEdits", false, "acceptEdits"},
+		{"dontAsk", false, "dontAsk"},
+		{"plan", false, "plan"},
+		{"bypassPermissions", false, "bypassPermissions"},
+		// 组合档靠沙箱实现，关掉之后不成立
+		{"workspaceEdit", false, "default"},
+		{"readOnly", false, "default"},
+	}
+	for _, c := range cases {
+		if got := ResolveDefaultPermissionMode(c.current, c.sandbox); got != c.want {
+			t.Fatalf("ResolveDefaultPermissionMode(%q, %v) = %q，want %q", c.current, c.sandbox, got, c.want)
+		}
+	}
+}
+
 func TestNormalizePermissionModeKeepsProjectModes(t *testing.T) {
 	for _, mode := range []string{ModeWorkspaceEdit, ModeReadOnly} {
 		if got := normalizePermissionMode(mode); got != mode {

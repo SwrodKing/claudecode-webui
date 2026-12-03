@@ -30,14 +30,14 @@ import { Select } from "../common/Select";
 import { askConfirm } from "../common/SystemDialogs";
 import {
   isDangerousPermissionMode,
-  permissionModeHint,
   permissionModeWarning,
   permissionModesFor,
   sandboxModesUsable,
   sandboxProfile,
 } from "../../lib/permissionModes";
+import { permissionModeIcon } from "../common/PermissionModeIcon";
 import { Menu, type MenuItem } from "../common/Menu";
-import { IconClock, IconClose, IconFile, IconFolder, IconPlus, IconSend, IconShield, IconStop, IconTrash } from "../common/Icons";
+import { IconClock, IconClose, IconFile, IconFolder, IconPlus, IconSend, IconStop, IconTrash } from "../common/Icons";
 import { ModelMenu } from "./ModelMenu";
 import { ImageLightbox } from "./ImageLightbox";
 import type { QueuedPrompt } from "../../lib/queue";
@@ -949,8 +949,10 @@ export function Composer({
           />
 
           <span className="shrink-0" title={t("权限模式", "Permission mode")}>
-            {/* 窄屏只留盾牌图标 + 箭头（对齐 DSH）：中文「接受编辑」这类文本会把
-                模型名挤成省略号。文本隐藏时靠 aria-label 带上当前模式。 */}
+            {/* 窄屏只留档位图标 + 箭头（对齐 DSH）：中文「接受编辑」这类文本会把
+                模型名挤成省略号。图标本身跟着当前档位换（`permissionModeIcon`），
+                文本折掉之后它是「现在是哪一档」唯一的可见线索；文本隐藏时靠
+                aria-label 带上当前模式。 */}
             <Select
               variant="ghost"
               ariaLabel={`${t("权限模式", "Permission mode")} ${modeLabel}`}
@@ -958,14 +960,17 @@ export function Composer({
               value={permissionMode || "default"}
               onChange={(next) => void changeMode(next)}
               disabled={disabled}
-              leading={<IconShield size={13} className="shrink-0" />}
+              leading={permissionModeIcon(permissionMode || "default", 13)}
               options={permissionModesFor(sandboxUsable).map((m) => ({
                 value: m,
                 label: permissionLabel(m, locale),
-                hint: permissionModeHint(m, locale),
+                // 输入框工具条这份菜单**不带说明行**（对齐 DSH 的权限菜单）：它每一轮
+                // 都会打开一次，两行一个选项会把四个档位撑成一屏；差别靠图标 + 名字说，
+                // 完整说明留在「设置 → CLI」那一份里。
+                icon: permissionModeIcon(m),
                 danger: isDangerousPermissionMode(m),
               }))}
-              menuWidth={240}
+              menuWidth={200}
             />
           </span>
 

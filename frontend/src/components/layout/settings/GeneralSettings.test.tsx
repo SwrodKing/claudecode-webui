@@ -35,7 +35,7 @@ describe("设置 → 通用", () => {
     render(<GeneralSettings />);
     // 「自定义」那一行的简短说明：换的是哪句话 + 长度口径，一句说完。
     expect(screen.getByText("计时行的那句等待文案；6–12 个字符，汉字算 2 个。")).toBeInTheDocument();
-    for (const title of ["默认权限", "外观", "语言", "字号", "过程展示", "收起时机", "收起后的回复", "繁忙时的发送行为", "自定义"]) {
+    for (const title of ["外观", "语言", "字号", "过程展示", "收起时机", "收起后的回复", "繁忙时的发送行为", "自定义"]) {
       expect(screen.getByText(title)).toBeInTheDocument();
     }
     // 说明跟着当前值走：默认「标准」档的说明文字。

@@ -62,6 +62,12 @@ func NormalizeMode(mode string) string {
 // 完全权限（bypassPermissions）相反：它要**跳出沙箱**，否则工作区外仍然只读
 // （实测 bypass + 沙箱时写工作区外得到 Read-only file system）。
 const (
+	// ModeDefault 是 CLI 原生的「每步都问」档，也是沙箱关掉之后的回落档。
+	//
+	// 单列一个常量是为了让「沙箱开关 ⇄ 默认权限」这对耦合在 Go 侧也有一处可读的
+	// 名字（见 gateway.handleApplySandbox）：前端 `defaultPermissionMode` 是它的镜像，
+	// 两边算出来的必须是同一对值。
+	ModeDefault = "default"
 	// ModeWorkspaceEdit 是「工作区内修改」：沙箱内 Bash 免审批，越界由用户决定。
 	ModeWorkspaceEdit = "workspaceEdit"
 	// ModeReadOnly 是「仅查看」：沙箱内只读，写操作一律失败。
@@ -172,6 +178,33 @@ func IsValidPermissionMode(mode string) bool {
 		return true
 	}
 	return nativePermissionModes[mode]
+}
+
+// ResolveDefaultPermissionMode 在切换沙箱开关时决定默认权限该落到哪一档。
+//
+// 规则就是前端 `lib/permissionModes.resolvePermissionMode` 那一条的镜像：
+// **当前值在目标那一套集合里就保留，否则回落那一套的默认档**
+// （开 → workspaceEdit，关 → default）。判定必须按集合来，不能按「开关一变就换
+// 默认值」：两套共有的 `plan` / `bypassPermissions` 是用户显式选过的，切一下沙箱
+// 就被换掉等于把他的选择吃掉了（截图报过）。
+//
+// 反过来，落在另一套里的档位必须换掉：沙箱关掉之后还留着 `workspaceEdit`，就是
+// 「工作区内修改却没有沙箱」的怪档——它不在原生那套里，权限菜单只能显示一个回落值，
+// 而下次新建会话仍按它起。
+func ResolveDefaultPermissionMode(current string, sandboxEnabled bool) string {
+	mode := normalizePermissionMode(current)
+	if sandboxEnabled {
+		switch mode {
+		case ModeReadOnly, ModeWorkspaceEdit, "plan", "bypassPermissions":
+			return mode
+		}
+		return ModeWorkspaceEdit
+	}
+	switch mode {
+	case "default", "acceptEdits", "plan", "dontAsk", "bypassPermissions":
+		return mode
+	}
+	return ModeDefault
 }
 
 // Info 是会话的对外描述。

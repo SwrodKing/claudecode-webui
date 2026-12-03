@@ -20,6 +20,14 @@ export interface SelectOption {
    * 触发器上**不显示**它：那里空间只够一个词。
    */
   hint?: ReactNode;
+  /**
+   * 菜单项左侧的图标（可省）。
+   *
+   * 权限模式用：输入框工具条那一档菜单**不写说明**（空间只够一行一个词，而它每
+   * 一轮都会打开一次），差别就靠这枚图标 + 名字表达；设置页那一档仍然带 `hint`。
+   * 图标不该自己写颜色，跟 `currentColor` 走——危险项的红色由 `danger` 统一给。
+   */
+  icon?: ReactNode;
   /** 危险选项：菜单项与选中后的触发器都用红色（权限模式里的「跳过权限」等）。 */
   danger?: boolean;
 }
@@ -207,6 +215,9 @@ export function Select({
                       index === active ? "bg-panel-strong" : ""
                     } ${option.danger ? "text-danger" : "text-ink"} ${isSelected ? "font-medium" : ""}`}
                   >
+                    {/* 图标与说明都在、图标才对齐到**第一行文字**而不是整块的中线：
+                        带 hint 的行是两行高，`items-start` + 图标的一点上边距就够。 */}
+                    {option.icon}
                     <span className="min-w-0 flex-1">
                       <span className="block truncate">{option.label}</span>
                       {/* 说明行用次要色、不参与截断成省略号之前的那一行：菜单宽度

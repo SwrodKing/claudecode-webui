@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "../../../store/useAppStore";
 import { getToken, setToken } from "../../../lib/runtime";
 import { useT } from "../../../lib/i18n";
-import { permissionLabel } from "../../../lib/labels";
 import { setThemePreference, themePreference } from "../../../lib/theme";
 import {
   COLLAPSE_TIMINGS,
@@ -16,20 +15,11 @@ import {
   useFoldedReplies,
   useProcessView,
 } from "../../../lib/viewMode";
-import {
-  isDangerousPermissionMode,
-  permissionModeHint,
-  permissionModeWarning,
-  permissionModesFor,
-  resolvePermissionMode,
-  sandboxModesUsable,
-} from "../../../lib/permissionModes";
 import { isValidWaitLabel, setWaitLabel, useWaitLabel, waitLabelWidth, WAIT_LABEL_MAX } from "../../../lib/waitLabel";
 import { BUSY_ENTER_BEHAVIORS, setBusyEnter, useBusyEnter, type BusyEnterBehavior } from "../../../lib/busyEnter";
 import { detectPlatform, keyboardHint, keysOf } from "../../../lib/shortcuts";
 import { Button } from "../../common/Button";
 import { Select } from "../../common/Select";
-import { askConfirm } from "../../common/SystemDialogs";
 import { SettingRow, SettingRows } from "./Section";
 
 const THEMES = ["light", "dark", "system"] as const;
@@ -87,13 +77,6 @@ export function GeneralSettings() {
   const [theme, setTheme] = useState(themePreference);
   const locale = settings?.locale || "zh";
   const fontSize = settings?.font_size || 15;
-  // 沙箱那一套档位要「开着」且「依赖装上了」才可用（见 lib/permissionModes）。
-  //
-  // `sandbox` 必须**订阅**而不是 `getState()` 现取：探测结果是异步到手的，用
-  // getState 时这一页不会因为它到达而重渲染，菜单就永远停在「原生那几档」
-  // （首屏 settings 往往比 /api/sandbox 先到）。
-  const sandbox = useAppStore((s) => s.sandbox);
-  const sandboxUsable = sandboxModesUsable(settings?.sandbox_enabled ?? true, sandbox?.available);
   /**
    * 字号按钮的本地递进值：`settings` 要等 PUT 回来才更新，按它算的话连点两次
    * 「+」都是 15→16（第二次读到的还是 15），用户以为按钮没反应。
@@ -146,23 +129,6 @@ export function GeneralSettings() {
     if (next !== waitLabel && isValidWaitLabel(next)) setWaitLabel(next);
   };
 
-  /** 默认权限里的危险模式同样要二次确认：这里保存的是「以后新会话」的默认值。 */
-  const changeDefaultMode = async (next: string) => {
-    const current = settings?.permission_mode ?? "";
-    if (next !== current && isDangerousPermissionMode(next)) {
-      const warn = permissionModeWarning(next, locale as "zh" | "en");
-      const ok = await askConfirm({
-        title: warn.title,
-        message: warn.message,
-        danger: true,
-        confirmText: t("仍然设为默认", "Set as default anyway"),
-        cancelText: t("保持当前设置", "Keep current"),
-      });
-      if (!ok) return;
-    }
-    await save({ permission_mode: next });
-  };
-
   // 每行的说明跟着当前选中值走：三档/两档的具体差别没法塞进标题，又不想让
   // 分段控件下面再挂一行解释（那正是排版稀疏的来源）。
   const viewHint =
@@ -208,27 +174,6 @@ export function GeneralSettings() {
       </div>
 
       <SettingRows>
-        <SettingRow
-          title={t("默认权限", "Default permission")}
-          desc={t("新建会话时使用的权限模式。", "Permission mode for new sessions.")}
-        >
-          <Select
-            variant="pill"
-            ariaLabel={t("默认权限", "Default permission")}
-            // 默认值可能停在另一套集合里的档位（例如关掉沙箱后仍是「工作区内修改」），
-            // 那时要回落第一档，否则下拉会显示一个列表里没有的项。
-            value={resolvePermissionMode(settings?.permission_mode, sandboxUsable)}
-            onChange={(next) => void changeDefaultMode(next)}
-            options={permissionModesFor(sandboxUsable).map((m) => ({
-              value: m,
-              label: permissionLabel(m, locale as "zh" | "en"),
-              hint: permissionModeHint(m, locale as "zh" | "en"),
-              danger: isDangerousPermissionMode(m),
-            }))}
-            menuWidth={240}
-          />
-        </SettingRow>
-
         <SettingRow title={t("外观", "Appearance")} desc={t("选择浅色、深色，或跟随系统。", "Choose light, dark, or follow the system.")}>
           <Segmented
             ariaLabel={t("外观", "Appearance")}

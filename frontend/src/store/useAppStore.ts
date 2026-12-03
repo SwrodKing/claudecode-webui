@@ -51,7 +51,7 @@ import {
 import { tr } from "../lib/i18n";
 import { askConfirm } from "../components/common/SystemDialogs";
 import { ClaudeClient, SYSTEM_RETRY, type ConnStatus, type StatusDetail } from "../transport/client";
-import { defaultPermissionMode, foldReportedMode } from "../lib/permissionModes";
+import { foldReportedMode } from "../lib/permissionModes";
 import type {
   AuthMethod,
   ClaudeCheck,
@@ -347,6 +347,23 @@ interface AppState {
   fetchModelsFor: (form: ProviderForm) => Promise<void>;
   verifyModelFor: (form: ProviderForm, model: string) => Promise<void>;
   applyProxy: (url: string) => Promise<{ ok: boolean; warning?: string }>;
+  /**
+   * 切换命令沙箱开关。
+   *
+   * 沙箱配置是 claude 的**进程启动参数**（`--settings` 的 sandbox 段），CLI 没有
+   * 能改它的控制请求——所以这条**不像别的设置项那样只写盘**：它会按新配置把
+   * 存活的会话全部重开（与改代理同一条路，后端 `restartAllSessions`）。
+   * 不重开的话，界面上写着「关闭」而正在跑的那几条照样免审批执行命令，
+   * 权限菜单也已经掉回原生那套档位——屏幕和进程说的相反。
+   *
+   * 二次确认在调用方（`CliSettings`），因为「有几个会话会被打断」只有界面知道。
+   */
+  applySandbox: (enabled: boolean) => Promise<{ ok: boolean; warning?: string }>;
+  /**
+   * 「改进程启动参数 → 后端把存活会话全部重开」这一类的共用后半段
+   * （`applyProxy` / `applySandbox` 都走它）。
+   */
+  applyRestartAll: (path: string, body: unknown) => Promise<{ ok: boolean; warning?: string }>;
 
   loadClaudeStatus: () => Promise<void>;
   /** 查询 registry 最新版本；失败只写 claudeError。 */
@@ -1893,17 +1910,34 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
-  applyProxy: async (url) => {
+  applyProxy: (url) => get().applyRestartAll("/api/settings/proxy", { proxy_url: url }),
+
+  applySandbox: (enabled) => get().applyRestartAll("/api/sandbox/config", { enabled, restart: true }),
+
+  /**
+   * 「改进程启动参数 → 后端把所有存活会话重开一遍」这一类的共用后半段
+   * （代理、命令沙箱）：保存设置、按**对话 id**重新接上 WS、刷新列表。
+   *
+   * 抽出来是因为两处各写一遍必然漂移——尤其「重开之后 activeId 指向哪」这条：
+   * 旧连接会广播 `closed`，不主动断开的话界面会先把那条对话标成「已结束」。
+   *
+   * **一个会话都没被重开时（重启前就没有存活的）不碰 activeId**：那种情况
+   * `res.sessions` 是空数组，按「列表里挑一个」的写法会把它清成 null，用户正在
+   * 看的那条对话被踢回新对话页——而它根本没被动过（`activeId` 指向的对话可以
+   * 是已结束、只是被打开着的）。
+   */
+  applyRestartAll: async (path, body) => {
     set({ settingsSaving: true, error: null });
     const oldActive = get().activeId;
     const oldCwd =
       get().conversations.find((c) => c.id === oldActive)?.cwd ||
       get().sessions.find((s) => s.id === oldActive)?.cwd ||
       get().currentWorkspace;
+    const hadSessions = get().sessions.length > 0;
     try {
-      const res = await apiFetch<{ settings: PublicSettings; sessions: SessionInfo[]; warning?: string }>("/api/settings/proxy", {
+      const res = await apiFetch<{ settings: PublicSettings; sessions: SessionInfo[]; warning?: string }>(path, {
         method: "POST",
-        body: JSON.stringify({ proxy_url: url }),
+        body: JSON.stringify(body),
       });
       set({
         settings: normalizeSettings(res.settings),
@@ -1911,11 +1945,19 @@ export const useAppStore = create<AppState>()((set, get) => ({
         settingsSaving: false,
         error: res.warning || null,
       });
+      const list = res.sessions ?? [];
+      if (!hadSessions && list.length === 0) {
+        // 重启前就没有存活的会话、后端也没起出任何一条：什么都没被动过，
+        // 别去碰 activeId（那个值可以指向一条已结束、只是被打开着的对话）。
+        await get().refreshConversations();
+        return { ok: !res.warning, warning: res.warning };
+      }
+      // 旧进程被关掉了：它那条 WS 会广播 closed，收下等于把界面标成「已结束」。
+      // 先主动断开，再按对话 id 重新接上（后端已经用同一个 id resume 过了）。
       if (oldActive) {
         clients.get(oldActive)?.close();
         clients.delete(oldActive);
       }
-      const list = res.sessions ?? [];
       const next =
         list.find((s) => s.id === oldActive) ??
         list.find((s) => s.cwd === oldCwd) ??
@@ -1971,15 +2013,38 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // 装好之后把沙箱打开：用户点「安装」的意图就是「我要用这个功能」，
       // 装完还要再去拨一次开关是多余的一步。
       //
-      // **默认权限一起改**（与 CliSettings 的开关同一条规矩）：两套档位的默认值不是
-      // 同一个名字，开 → `workspaceEdit`、关 → `default`。只改开关的话，默认权限里
-      // 躺着的 `default` 不在沙箱那套集合里——下拉回落显示「工作区内修改」，而新建
-      // 会话仍按 `default` 起，每条命令照样逐条审批。
-      await get().saveSettings({
-        sandbox_enabled: true,
-        permission_mode: defaultPermissionMode(true),
-      });
-      get().showToast(tr(get().settings?.locale, "命令沙箱已启用", "Command sandbox enabled"));
+      // 打开等于「切到沙箱那套权限档位」，而沙箱是**进程启动参数**——所以和
+      // `CliSettings` 那颗开关走同一条路（`applySandbox`：保存 + 重开存活会话）。
+      // 有会话在跑时先问一句：安装这个动作本身不暗示「可以打断我手上的活」。
+      //
+      // **本来就是开着的（点的是「重新安装」）就到此为止**：开关没变，没有任何
+      // 进程需要重开，再走一次 applySandbox 只是白打断一轮，而「仍关闭」那句
+      // 提示在用户取消时还会说谎。
+      if (get().settings?.sandbox_enabled ?? true) return true;
+      if (get().sessions.length > 0) {
+        const ok = await askConfirm({
+          title: tr(get().settings?.locale, "开启命令沙箱并重开会话？", "Enable the sandbox and reopen sessions?"),
+          message: tr(
+            get().settings?.locale,
+            `沙箱是进程启动参数，开启后要重开 ${get().sessions.length} 个正在运行的会话。这一轮正在进行的工作会被中断，对话记录保留并自动恢复。`,
+            `The sandbox is a process startup setting, so enabling it reopens ${get().sessions.length} running session(s). Work in progress is interrupted; conversations are kept and resumed.`,
+          ),
+          confirmText: tr(get().settings?.locale, "继续并重开", "Continue and reopen"),
+          cancelText: tr(get().settings?.locale, "取消", "Cancel"),
+        });
+        if (!ok) {
+          get().showToast(
+            tr(get().settings?.locale, "依赖已安装，命令沙箱仍关闭", "Installed; the command sandbox stays off"),
+          );
+          return true;
+        }
+      }
+      const res = await get().applySandbox(true);
+      get().showToast(
+        res.warning
+          ? res.warning
+          : tr(get().settings?.locale, "命令沙箱已启用", "Command sandbox enabled"),
+      );
       return true;
     } catch (e) {
       get().showToast(errText(e));

@@ -307,10 +307,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/browser/install", s.authed(s.handleBrowserInstall))
 	s.mux.HandleFunc("POST /api/browser/cancel", s.authed(s.handleBrowserCancel))
 	s.mux.HandleFunc("DELETE /api/browser", s.authed(s.handleBrowserRemove))
-	// 命令沙箱依赖（bubblewrap）：状态与安装。沙箱开关本身走 PUT /api/settings，
-	// 这里只回答「这台机器上装没装、能不能装」。
+	// 命令沙箱依赖（bubblewrap）：状态与安装。沙箱开关本身走
+	// `POST /api/sandbox/config`（保存 + 按新配置重启存活会话）——**不要**让它退回
+	// `PUT /api/settings`：那条路是所有设置页共用的，绝不能顺手重启会话。
 	s.mux.HandleFunc("GET /api/sandbox", s.authed(s.handleSandboxStatus))
 	s.mux.HandleFunc("POST /api/sandbox/install", s.authed(s.handleSandboxInstall))
+	s.mux.HandleFunc("POST /api/sandbox/config", s.authed(s.handleApplySandbox))
 	s.mux.HandleFunc("GET /api/plugins", s.authed(s.handleListPlugins))
 	s.mux.HandleFunc("GET /api/plugins/available", s.authed(s.handleAvailablePlugins))
 	s.mux.HandleFunc("POST /api/plugins/refresh", s.authed(s.handleRefreshPlugins))

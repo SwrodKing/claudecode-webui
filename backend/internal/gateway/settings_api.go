@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"ccweb/backend/internal/agent/manager"
 	"ccweb/backend/internal/authz"
 	"ccweb/backend/internal/settings"
 )
@@ -222,6 +223,69 @@ type proxyReq struct {
 	ProxyURL string `json:"proxy_url"`
 }
 
+// sandboxReq 是命令沙箱开关的保存请求。
+//
+// **只带这一个字段**，不走 PUT /api/settings：那条路是所有设置页共用的，它绝不能
+// 顺手重启会话（改个字号、改个语言都重启一遍是灾难）。沙箱开关是特例——它是
+// claude 的进程启动参数，改完不换进程的话，界面上写着「关闭」而正在跑的那几条
+// 照样免审批执行命令，比少一个功能更糟。
+type sandboxReq struct {
+	Enabled bool `json:"enabled"`
+	// Restart 缺省（nil）= 重开会话，显式 false 才是「只保存、不动会话」。
+	//
+	// 用指针是刻意的反向默认：这条接口存在的理由就是「开关必须落到进程上」，
+	// 忘了带这个字段的调用方应该得到正确行为（重开），而不是一个屏幕与进程
+	// 各说各话的状态。零值 false 当默认的话，任何漏传都会静默退化成错误的那一种。
+	Restart *bool `json:"restart"`
+}
+
+// handleApplySandbox 保存命令沙箱开关，并按新配置重启全部 claude 会话。
+//
+// 与改代理同一条路（`restartAllSessions`）：沙箱配置是 claude 的**进程启动参数**
+// （`--settings` 里的 sandbox 段），没有控制请求能改它。
+//
+// 默认权限跟着收敛**只在必要时**：两套档位集合不一样（见 manager.sandboxFor 与
+// lib/permissionModes），关掉沙箱后留着 `workspaceEdit` 的话，它不在「原生那套」
+// 里，权限菜单只能显示一个回落值，而下次新建会话仍按它起——成了「工作区内修改
+// 却没有沙箱」的怪档。但**两套都有的档位不许动**：用户显式选了「计划」，切一下
+// 沙箱就被改成「工作区内修改」，那是把他的选择吃掉了。
+func (s *Server) handleApplySandbox(w http.ResponseWriter, r *http.Request) {
+	var req sandboxReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req); err != nil {
+		writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	// 打开前必须真的能用：缺 bubblewrap 时 CLI 会拒绝启动（Sandbox required but
+	// unavailable），此时把开关落成 true 等于让下一次新建会话直接失败。
+	if req.Enabled && s.d.Sandbox != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		st := s.d.Sandbox.Probe(ctx)
+		cancel()
+		if !st.Available {
+			writeErr(w, "命令沙箱依赖不可用，请先在「设置 → 部署」里安装", http.StatusBadRequest)
+			return
+		}
+	}
+	perm := manager.ResolveDefaultPermissionMode(s.d.Settings.Get().PermissionMode, req.Enabled)
+	pub, err := s.d.Settings.Apply(settings.Patch{
+		SandboxEnabled: &req.Enabled,
+		PermissionMode: &perm,
+	})
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	var warnings []string
+	if req.Restart == nil || *req.Restart {
+		warnings = s.restartAllSessions()
+	}
+	writeJSON(w, map[string]any{
+		"settings": pub,
+		"sessions": s.d.Manager.List(),
+		"warning":  strings.Join(warnings, "; "),
+	})
+}
+
 // handleApplyProxy 保存代理设置并重启全部 claude 会话。
 //
 // 代理变量只在进程启动时注入，改完必须换进程才能实时生效；这里先关掉所有会话，
@@ -239,24 +303,37 @@ func (s *Server) handleApplyProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	warnings := s.restartAllSessions()
+	writeJSON(w, map[string]any{
+		"settings": pub,
+		"sessions": s.d.Manager.List(),
+		"warning":  strings.Join(warnings, "; "),
+	})
+}
+
+// restartAllSessions 把所有存活会话按**原对话 id** 重起一遍，返回失败原因。
+//
+// 触发它的都是「进程启动参数改了」这一类：代理、命令沙箱、claude 版本。
+// 三条口径必须一起守住（与 4.4 的三段防线同源）：
+//   - **不能换掉对话 id**（约定 16）：前端 activeId、草稿、待发送队列、
+//     conversations.json 都按它匹配；
+//   - 有转录 → 只能 `--resume`；失败就如实报 warning，不能换个新 uuid 顶上去
+//     （那等于把用户的上下文整段丢掉）；
+//   - 没转录的空对话 → `--resume` 必然失败（CLI 回 No conversation found），
+//     用 `StartFresh` 按**同一个 id** 起全新会话。以前这里兜底用的是 `Ensure`：
+//     它按 cwd 走、内部 newUUID() 造新 id，等于把空对话换了一条。
+//
+// 模式与权限档位都跟着对话走：两者都是启动参数，重开时不按各自记录的那一份起，
+// 「改了个代理」就会把用户选好的极简静默换成标准、把「仅查看」换成能写文件的。
+func (s *Server) restartAllSessions() []string {
 	infos := s.d.Manager.List()
 	for _, info := range infos {
 		_ = s.d.Manager.Close(info.ID)
 	}
 	warnings := make([]string, 0, 1)
 	for _, info := range infos {
-		// 改代理要把会话重启一遍，**但不能换掉对话 id**（约定 16）：前端 activeId、
-		// 草稿、待发送队列、conversations.json 都按它匹配。
-		//   - 有转录 → 只能 `--resume`；失败就如实报 warning，不能换个新 uuid 顶上去
-		//     （那等于把用户的上下文整段丢掉）；
-		//   - 没转录的空对话 → `--resume` 必然失败（CLI 回 No conversation found），
-		//     用 `StartFresh` 按**同一个 id** 起全新会话。
-		// 以前这里兜底用的是 `Ensure`：它按 cwd 走、内部 newUUID() 造新 id，等于把
-		// 空对话换了一条（见根 AGENTS.md 4.4 的三段防线）。
-		// 模式跟着对话走：极简模式也是启动参数，改代理重开时必须按同一个模式起来，
-		// 否则「改了个代理」就把用户选好的极简静默换成了标准（模型突然能调 MCP 了）。
 		mode := s.conversationMode(info.ID, info.Mode)
-		// 权限档位同理，而且它更要紧：沙箱是启动参数（见 conversationPermissionMode）。
+		// 权限档位比模式更要紧：沙箱配置是它推导出来的（见 conversationPermissionMode）。
 		permMode := s.conversationPermissionMode(info.ID, info.PermissionMode)
 		if s.hasTranscript(info.ID) {
 			if _, err := s.d.Manager.ResumeWithMode(info.ID, info.Cwd, info.Model, permMode, mode); err != nil {
@@ -268,9 +345,10 @@ func (s *Server) handleApplyProxy(w http.ResponseWriter, r *http.Request) {
 			warnings = append(warnings, info.Cwd+": "+err.Error())
 		}
 	}
-	writeJSON(w, map[string]any{
-		"settings": pub,
-		"sessions": s.d.Manager.List(),
-		"warning":  strings.Join(warnings, "; "),
-	})
+	// 每条对话在侧栏里那一行的 live/state 都翻过一次（先关再起），别的设备不推就
+	// 一直停在旧值上。只在真的动过会话时才推：没有存活会话时这里什么都没变。
+	if len(infos) > 0 {
+		s.BroadcastConversationsChanged()
+	}
+	return warnings
 }

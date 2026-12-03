@@ -1,34 +1,170 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { CliSettings } from "./CliSettings";
+import { SystemDialogs } from "../../common/SystemDialogs";
 import { useAppStore } from "../../../store/useAppStore";
 
 // 「设置 → CLI」放的都是与会话进程直接相关的值：子代理的并发 / 嵌套深度映射成
 // claude 子进程环境变量（新会话生效），空闲回收与常驻会话数由宿主自己执行。
 describe("设置 → CLI", () => {
   const saveSettings = vi.fn(async () => true);
+  const applySandbox = vi.fn(async () => ({ ok: true }));
 
   beforeEach(() => {
     localStorage.clear();
     saveSettings.mockClear();
+    applySandbox.mockClear();
     useAppStore.setState({
       settings: {
         idle_minutes: 10,
         max_sessions: 8,
         subagent_max_concurrent: 10,
         subagent_spawn_depth: 1,
+        sandbox_enabled: true,
       } as never,
       info: null,
+      sessions: [],
+      // 沙箱依赖的探测结果也要复位：它决定权限菜单给出哪一套档位，
+      // 上一个用例把它改成「不可用」之后，下一个用例会拿到原生那几档。
+      sandbox: null,
       settingsSaving: false,
       saveSettings: saveSettings as never,
+      applySandbox: applySandbox as never,
     });
   });
 
-  it("四项都在：并发子代理、递归深度、常驻会话数、空闲回收", () => {
+  it("各项都在：默认权限、并发子代理、递归深度、命令沙箱、常驻会话数、空闲回收", () => {
     render(<CliSettings />);
-    for (const title of ["并发子代理", "子代理递归深度", "常驻会话数", "空闲回收"]) {
+    for (const title of ["默认权限", "并发子代理", "子代理递归深度", "命令沙箱", "常驻会话数", "空闲回收"]) {
       expect(screen.getByText(title)).toBeInTheDocument();
     }
+  });
+
+  // 沙箱开关是**进程启动参数**：改它必须重开存活的会话，所以先确认。
+  // 一条会话都没在跑时不问——没有进程要重开。
+  it("切换命令沙箱：没有存活会话时直接保存并重开（不问）", async () => {
+    render(<CliSettings />);
+    await act(async () => {
+      screen.getByRole("button", { name: "命令沙箱" }).click();
+    });
+    await act(async () => {
+      screen.getByRole("option", { name: "关闭" }).click();
+    });
+    expect(applySandbox).toHaveBeenCalledWith(false);
+    expect(screen.queryByText("关闭命令沙箱？")).toBeNull();
+  });
+
+  it("切换命令沙箱：有存活会话时先确认，取消就不动", async () => {
+    useAppStore.setState({ sessions: [{ id: "a" }, { id: "b" }] as never });
+    render(
+      <>
+        <SystemDialogs />
+        <CliSettings />
+      </>,
+    );
+    await act(async () => {
+      screen.getByRole("button", { name: "命令沙箱" }).click();
+    });
+    await act(async () => {
+      screen.getByRole("option", { name: "关闭" }).click();
+    });
+    expect(await screen.findByText("关闭命令沙箱？")).toBeInTheDocument();
+    expect(screen.getByText(/重开 2 个正在运行的会话/)).toBeInTheDocument();
+
+    await act(async () => {
+      screen.getByText("取消").click();
+    });
+    expect(applySandbox).not.toHaveBeenCalled();
+  });
+
+  it("切换命令沙箱：有存活会话时确认后落 applySandbox", async () => {
+    useAppStore.setState({ sessions: [{ id: "a" }] as never });
+    render(
+      <>
+        <SystemDialogs />
+        <CliSettings />
+      </>,
+    );
+    await act(async () => {
+      screen.getByRole("button", { name: "命令沙箱" }).click();
+    });
+    await act(async () => {
+      screen.getByRole("option", { name: "关闭" }).click();
+    });
+    await act(async () => {
+      screen.getByText("继续并重开").click();
+    });
+    expect(applySandbox).toHaveBeenCalledWith(false);
+  });
+
+  // 依赖缺失时不允许打开：后端启动检测会照旧把沙箱关掉，界面上留着「开启」
+  // 只会让人以为它生效了。
+  it("依赖不可用时切「开启」只弹提示，不发请求", async () => {
+    useAppStore.setState({
+      settings: { sandbox_enabled: false } as never,
+      sandbox: { available: false, note: "未安装" } as never,
+    });
+    render(<CliSettings />);
+    await act(async () => {
+      screen.getByRole("button", { name: "命令沙箱" }).click();
+    });
+    await act(async () => {
+      screen.getByRole("option", { name: "开启" }).click();
+    });
+    expect(applySandbox).not.toHaveBeenCalled();
+    expect(useAppStore.getState().toast?.text).toContain("安装沙箱依赖");
+  });
+
+  // 默认权限从「通用」搬到这里，紧挨着决定它档位集合的命令沙箱（见 lib/permissionModes）。
+  it("默认权限走下拉，选中后落 permission_mode 补丁", async () => {
+    useAppStore.setState({ settings: { permission_mode: "workspaceEdit", sandbox_enabled: true } as never });
+    render(<CliSettings />);
+    expect(screen.getByRole("button", { name: "默认权限" })).toHaveTextContent("工作区内修改");
+    await act(async () => {
+      screen.getByRole("button", { name: "默认权限" }).click();
+    });
+    await act(async () => {
+      screen.getByRole("option", { name: /^计划模式/ }).click();
+    });
+    expect(saveSettings).toHaveBeenCalledWith({ permission_mode: "plan" });
+  });
+
+  // 图标与输入框工具条那一份是同一套映射：两处菜单摆在一起时同一档得是同一个形状。
+  // 触发器那枚也跟着当前档位换，不是写死一枚盾牌。
+  it("默认权限的菜单项与触发器都带档位图标", () => {
+    useAppStore.setState({ settings: { permission_mode: "readOnly", sandbox_enabled: true } as never });
+    render(<CliSettings />);
+    const trigger = screen.getByRole("button", { name: "默认权限" });
+    expect(trigger.querySelector("svg")).not.toBeNull();
+
+    fireEvent.click(trigger);
+    for (const name of [/^仅查看/, /^工作区内修改/, /^计划模式/, /^完全权限/]) {
+      expect(screen.getByRole("option", { name }).querySelector("svg")).not.toBeNull();
+    }
+    // 设置页这一份仍然带说明行（与对话框那份的差别就在这里）。
+    expect(screen.getByText("能看能跑只读命令，写文件会被拒绝")).toBeInTheDocument();
+  });
+
+  // 危险档位设成默认同样要二次确认（与输入框工具条那条同一套判定）。
+  it("默认权限选「完全权限」先确认，取消则不落补丁", async () => {
+    useAppStore.setState({ settings: { permission_mode: "workspaceEdit", sandbox_enabled: true } as never });
+    render(
+      <>
+        <SystemDialogs />
+        <CliSettings />
+      </>,
+    );
+    await act(async () => {
+      screen.getByRole("button", { name: "默认权限" }).click();
+    });
+    await act(async () => {
+      screen.getByRole("option", { name: /^完全权限/ }).click();
+    });
+    expect(await screen.findByText("切换到「跳过权限」？")).toBeInTheDocument();
+    await act(async () => {
+      screen.getByText("保持当前设置").click();
+    });
+    expect(saveSettings).not.toHaveBeenCalledWith({ permission_mode: "bypassPermissions" });
   });
 
   // 并发上限是输入框：只收数字，失焦时夹到 1–50 并落补丁。

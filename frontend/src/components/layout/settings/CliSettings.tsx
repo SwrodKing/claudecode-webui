@@ -1,8 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "../../../store/useAppStore";
 import { tr, useLocale, useT } from "../../../lib/i18n";
-import { defaultPermissionMode } from "../../../lib/permissionModes";
+import { permissionLabel } from "../../../lib/labels";
+import {
+  isDangerousPermissionMode,
+  permissionModeHint,
+  permissionModeWarning,
+  permissionModesFor,
+  resolvePermissionMode,
+  sandboxModesUsable,
+} from "../../../lib/permissionModes";
 import { Select } from "../../common/Select";
+import { permissionModeIcon } from "../../common/PermissionModeIcon";
+import { askConfirm } from "../../common/SystemDialogs";
 import { SettingRow, SettingRows } from "./Section";
 import { normalizeSessionMode, setSessionModePref, useSessionModePref } from "../../../lib/sessionMode";
 
@@ -44,6 +54,9 @@ export function CliSettings() {
   // 缺 bwrap 时后端会在启动时把开关关掉，界面这里也要说清为什么。
   const sandbox = useAppStore((s) => s.sandbox);
   const showToast = useAppStore((s) => s.showToast);
+  const applySandbox = useAppStore((s) => s.applySandbox);
+  // 存活的会话数：切换沙箱要重开它们，确认框得说清「会打断几个对话」。
+  const liveSessions = useAppStore((s) => s.sessions);
   // 默认会话模式只存本机（与主题、过程展示同一类），不进 settings.json。
   const sessionMode = useSessionModePref();
   const settings = useAppStore((s) => s.settings);
@@ -55,6 +68,41 @@ export function CliSettings() {
     const ok = await saveSettings(patch);
     if (ok) setSavedAt(Date.now());
     return ok;
+  };
+
+  /**
+   * 切换命令沙箱开关：**它会重开所有存活会话**，所以先确认。
+   *
+   * 沙箱配置是 claude 的进程启动参数（`--settings` 的 sandbox 段），CLI 没有能改它
+   * 的控制请求。只写盘的话，界面上写着「关闭」而正在跑的那几条照样免审批跑命令
+   * （权限菜单也已经掉回原生那套档位——屏幕和进程说的相反）。所以这里和改代理、
+   * 在对话里切档位走同一条路：确认 → 重开。
+   *
+   * 一条会话都没在跑时**不问**：没有进程要重开，弹出来只是问了个不用问的问题
+   * （新会话本来就会按新配置起）。
+   */
+  const changeSandbox = async (on: boolean) => {
+    if (on === (settings?.sandbox_enabled ?? true)) return;
+    // 依赖缺失时不允许打开：后端会照旧把沙箱关掉（启动检测），
+    // 界面上留着「开启」只会让人以为它生效了。
+    if (on && sandbox?.available === false) {
+      showToast(tr(locale, "请先在「设置 → 部署」里安装沙箱依赖", "Install the sandbox dependency under Settings → Deploy first"));
+      return;
+    }
+    if (liveSessions.length > 0) {
+      const n = liveSessions.length;
+      const ok = await askConfirm({
+        title: on ? t("开启命令沙箱？", "Enable the command sandbox?") : t("关闭命令沙箱？", "Disable the command sandbox?"),
+        message: t(
+          `沙箱是进程启动参数，只有重开会话才换得掉，保存后会重开 ${n} 个正在运行的会话。这一轮正在进行的工作会被中断，对话记录保留并自动恢复。`,
+          `The sandbox is a process startup setting, so it only changes on reopen. Saving reopens ${n} running session(s); work in progress is interrupted, and conversations are kept and resumed.`,
+        ),
+        confirmText: t("继续并重开", "Continue and reopen"),
+        cancelText: t("取消", "Cancel"),
+      });
+      if (!ok) return;
+    }
+    await applySandbox(on);
   };
 
   /**
@@ -70,6 +118,31 @@ export function CliSettings() {
 
   const concurrent = settings?.subagent_max_concurrent || 10;
   const depth = settings?.subagent_spawn_depth || 1;
+  // 默认权限：档位集合与可用性跟「命令沙箱」同一套（见 lib/permissionModes），
+  // 所以这两行在这一页里紧挨着——沙箱关掉之后那两档就不在菜单里了。
+  const sandboxUsable = sandboxModesUsable(settings?.sandbox_enabled ?? true, sandbox?.available);
+
+  /**
+   * 默认权限里的危险模式同样要二次确认：这里保存的是「以后新会话」的默认值。
+   *
+   * 与输入框工具条那条是同一套判定（`isDangerousPermissionMode` /
+   * `permissionModeWarning`），只是确认文案说「设为默认」而不是「切换」。
+   */
+  const changeDefaultMode = async (next: string) => {
+    const current = settings?.permission_mode ?? "";
+    if (next !== current && isDangerousPermissionMode(next)) {
+      const warn = permissionModeWarning(next, locale);
+      const ok = await askConfirm({
+        title: warn.title,
+        message: warn.message,
+        danger: true,
+        confirmText: t("仍然设为默认", "Set as default anyway"),
+        cancelText: t("保持当前设置", "Keep current"),
+      });
+      if (!ok) return;
+    }
+    await save({ permission_mode: next });
+  };
 
   /**
    * 并发上限是输入框（范围 1–50，档位式下拉要连点几十次才能从 10 走到 50）。
@@ -222,9 +295,43 @@ export function CliSettings() {
           />
         </SettingRow>
 
+        {/* 默认权限紧挨着命令沙箱：档位集合由沙箱开关决定（沙箱开着才有「仅查看 /
+            工作区内修改」），两行分开放会让人在一个页签里找不到另一半。
+            它只管**新建会话**用哪一档，已经打开的对话各自记着自己那一份。 */}
+        <SettingRow
+          title={t("默认权限", "Default permission")}
+          desc={t(
+            "新建会话时使用的权限模式；已打开的对话各自记住自己那一档。",
+            "Permission mode for new sessions; open conversations keep their own.",
+          )}
+        >
+          <Select
+            variant="pill"
+            ariaLabel={t("默认权限", "Default permission")}
+            // 默认值可能停在另一套集合里的档位（例如关掉沙箱后仍是「工作区内修改」），
+            // 那时要回落默认档，否则下拉会显示一个列表里没有的项。
+            value={resolvePermissionMode(settings?.permission_mode, sandboxUsable)}
+            onChange={(next) => void changeDefaultMode(next)}
+            // 图标与对话框里那一份是同一套（`permissionModeIcon`）：两处菜单摆在一起时
+            // 同一档就得是同一个形状，否则「仅查看」在两个入口看起来像两件东西。
+            leading={permissionModeIcon(resolvePermissionMode(settings?.permission_mode, sandboxUsable), 13)}
+            options={permissionModesFor(sandboxUsable).map((m) => ({
+              value: m,
+              label: permissionLabel(m, locale),
+              hint: permissionModeHint(m, locale),
+              icon: permissionModeIcon(m),
+              danger: isDangerousPermissionMode(m),
+            }))}
+            menuWidth={240}
+          />
+        </SettingRow>
+
         {/* 命令沙箱：claude 的权限模式是按「命令种类」判的，acceptEdits 只放行文件类
             操作，Bash 照样逐条审批。真正让「工作区内免审批」成立的是沙箱的
-            autoAllowBashIfSandboxed。它依赖 bubblewrap，装没装由「设置 → 部署」管。 */}
+            autoAllowBashIfSandboxed。它依赖 bubblewrap，装没装由「设置 → 部署」管。
+            **这一颗开关与这一页其它开关都不同**：沙箱是进程启动参数，切换必须重开
+            存活的会话（见 `changeSandbox`），所以它走 `applySandbox` 而不是
+            `saveSettings`。写成 saveSettings 的话界面写着「关闭」而进程照样免审批。 */}
         <SettingRow
           title={t("命令沙箱", "Command sandbox")}
           desc={
@@ -234,8 +341,8 @@ export function CliSettings() {
                   "bubblewrap is not installed, so the sandbox cannot be enabled. Install it under Settings → Deploy; the sandbox turns on automatically afterwards.",
                 )
               : t(
-                  "工作区内的命令免审批执行，越界由系统拦下。关掉则每条命令都要审批，权限菜单也会退回原生那几档。",
-                  "Commands inside the workspace run without asking; anything outside is blocked. Off means every command asks, and the permission menu falls back to the native modes.",
+                  "工作区内的命令免审批执行，越界由系统拦下。关掉则每条命令都要审批，权限菜单也会退回原生那几档。切换会重开正在运行的会话。",
+                  "Commands inside the workspace run without asking; anything outside is blocked. Off means every command asks, and the permission menu falls back to the native modes. Switching reopens running sessions.",
                 )
           }
         >
@@ -248,25 +355,7 @@ export function CliSettings() {
               { value: "off", label: t("关闭", "Off") },
             ]}
             menuWidth={140}
-            onChange={(next) => {
-              // 依赖缺失时不允许打开：后端会照旧把沙箱关掉（启动检测），
-              // 界面上留着「开启」只会让人以为它生效了。
-              if (next === "on" && sandbox?.available === false) {
-                showToast(
-                  tr(locale, "请先在「设置 → 部署」里安装沙箱依赖", "Install the sandbox dependency under Settings → Deploy first"),
-                );
-                return;
-              }
-              const on = next === "on";
-              // 开关与默认权限一起改：两套档位里的默认值不是同一个名字
-              // （开 → workspaceEdit，关 → default）。只改开关的话，关掉沙箱后默认权限
-              // 里躺着的是 `workspaceEdit`——它不在这一套集合里，下拉只能显示一个
-              // 回落值，而下次新建会话却仍按那条记录起（沙箱已经关了，成了「工作区内
-              // 修改」却没有沙箱的怪档）。
-              //
-              // 同一个补丁发出去，后端一次 Apply 落下两个字段，不存在中间态。
-              void save({ sandbox_enabled: on, permission_mode: defaultPermissionMode(on) });
-            }}
+            onChange={(next) => void changeSandbox(next === "on")}
           />
         </SettingRow>
 
