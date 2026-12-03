@@ -95,6 +95,14 @@ type createSessionReq struct {
 	Cwd            string `json:"cwd"`
 	Model          string `json:"model"`
 	PermissionMode string `json:"permission_mode"`
+	// Provider / Effort 与 Model 一起构成「按哪一套模型设置起进程」。
+	//
+	// 它们只在两种情况下有意义：① 新建会话时显式指定（新对话页选的那一档）；
+	// ② 恢复一条**记录里还没有模型**的对话（老对话、还没落元数据的空对话）。
+	// 已有记录的对话一律读 conversations.json 里那份——全局 Selected 只决定新建，
+	// 不能拿来改已有对话（否则列表里每一条的模型都会被一次切换带走）。
+	Provider string `json:"provider,omitempty"`
+	Effort   string `json:"effort,omitempty"`
 	// Resume 非空时恢复该 id 对应的 claude 对话，而不是新建。
 	Resume string `json:"resume,omitempty"`
 	// Mode 是会话模式（standard / minimal）。空 = standard。
@@ -152,6 +160,15 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	//
 	// 记录为空（老对话）才用请求里的值，与 mode 那段同一条规则。
 	permissionMode := req.PermissionMode
+	// 模型选择的优先级与模式 / 权限档位同一条：
+	//   ① 记录里有的（conversations.json 的 provider/model/effort）——这是这条对话
+	//      自己的选择，**必须原样沿用**；
+	//   ② 记录里没有时，才用请求里带的那份（新对话页的选择、老对话）；
+	//   ③ 都没有就交给 manager 回落设置里的全局默认（只该发生在新建会话上）。
+	//
+	// 全局 Selected 是**新建对话的默认值**，不是「当前模型」：拿它重开已有对话，
+	// 用户在新对话里换一次模型，列表里每一条的模型都会跟着换（踩过）。
+	ref := manager.ModelRef{Provider: req.Provider, Model: req.Model, Effort: req.Effort, Set: req.Model != ""}
 	if resume != "" && s.d.Conversations != nil {
 		if rec, ok := s.d.Conversations.Get(resume); ok {
 			if rec.Deleted {
@@ -172,16 +189,22 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 			if rec.PermissionMode != "" {
 				permissionMode = rec.PermissionMode
 			}
+			// 记录里有模型就覆盖请求：切换模型时前端会先把新选择 PATCH 进记录，
+			// 所以这里读到的就是新的那份；没有记录的请求（bootstrap 的 resume）
+			// 也只会沿用记录，不会把全局默认顺手写上来。
+			if rec.Model != "" {
+				ref = manager.ModelRef{Provider: rec.Provider, Model: rec.Model, Effort: rec.Effort, Set: true}
+			}
 		}
 	}
 	var info manager.Info
 	switch {
 	case resume == "":
-		info, err = s.d.Manager.CreateWithMode(abs, req.Model, permissionMode, mode)
+		info, err = s.d.Manager.CreateWithModel(abs, ref, permissionMode, mode)
 	case hasTranscript:
-		info, err = s.d.Manager.ResumeWithMode(resume, abs, req.Model, permissionMode, mode)
+		info, err = s.d.Manager.ResumeWithModel(resume, abs, ref, permissionMode, mode)
 	default:
-		info, err = s.d.Manager.StartFreshWithMode(resume, abs, req.Model, permissionMode, mode)
+		info, err = s.d.Manager.StartFreshWithModel(resume, abs, ref, permissionMode, mode)
 	}
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusConflict)

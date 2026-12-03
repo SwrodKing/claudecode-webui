@@ -156,7 +156,10 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
 数据模型（对齐 DSH 模型页）：
 
 - `Provider`：id / name / 协议 / baseURL / 密钥 / models[]（该提供商下已添加的模型）
-- `Selection{Provider, Model, Effort}`：全局唯一的「当前选中模型 + 推理强度」，模型就是 CLI 的默认模型
+- `Selection{Provider, Model, Effort}`：**新建会话的默认模型 + 推理强度**，注入后就是新
+  CLI 进程的默认模型。已有对话按各自 `conversations.json` 里的 `provider/model/effort`
+  起进程（`manager.ModelRef`），**不要拿全局这份去重开它们**——那会让所有对话的模型
+  跟着一次切换一起变；`WithSelection` 就是「按某条对话自己那份算 Env」的入口。
 - **没有别名槽位**：`default/opus/sonnet/haiku` 那套映射已废弃，不要再加回来
 
 不变量：
@@ -197,12 +200,20 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
 - **改档位靠重开会话**：控制协议里没有 `set_effort`，`--effort` 只在启动时固定。
   前端 `applyEffortChange` 判断要不要重开，要就 `DELETE /api/session?id=` + `POST /api/session
   {cwd, resume:id}`（同一 id，`--resume` 保住上下文）。**进行中也是立刻重开**，由界面在
-  调用前二次确认——不做「等 result 到达再重开」：那是逐会话的待办状态，而档位是全局设置，
-  叠在一起会让别的对话也挂上一条并不成立的「将在重开会话后生效」。
+  调用前二次确认——不做「等 result 到达再重开」：那会把状态拆成逐会话的待办。
+  档位是**逐对话**的（`conversations.json.effort`），重开时按那条对话自己那份起，
+  不读全局 `selected`（全局只给新建）。
 - **跨提供商换模型同理，而且不要新建对话**：`ANTHROPIC_BASE_URL` / 密钥是进程启动时的
   环境变量，CLI 没有改它们的控制请求，只能重启进程；前端走同一条 `restartSession`。
   还没发过消息的对话没有转录，`POST {resume}` 由网关改用 `StartFresh` 按**同一个 UUID**
   `--session-id` 新建（见 5.2），所以**不需要**换 id，前端也不要自己 close + create。
+- **模型选择的作用范围**：`settings.selected` 只是**新建对话的默认值**。已有对话的
+  `provider/model/effort` 记在它自己的 `conversations.json` 记录里，`PATCH /api/conversations`
+  写入（前端切换时会一并把 `selected` 更新成这份，供下一张新对话页使用，但别的已有对话
+  不受影响）；所有「按同一 id 重新拉起」的路径（resume、空闲回收后打开、改代理批量重启、
+  定时投递、启动预热、分叉、MCP 回调）都必须用 `conversationModelRef` / `resume` 分支里
+  记录的那份（`manager.ModelRef`），**不能回落到全局 `selected`**——否则在 A 里换一次模型，
+  列表里每一条重开时都会跟着换。
 - 界面偏好 `locale`（zh/en）、`font_size`（12–20）、
   `proxy_url`（**只收 http/https**，空=直连）落在 `settings.json`；
   **主题不在这里**：`theme` 只缓存在浏览器 localStorage（每台设备各看各的），

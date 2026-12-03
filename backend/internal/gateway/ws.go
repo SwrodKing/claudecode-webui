@@ -565,6 +565,12 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 		err = sess.Interrupt()
 	case "model":
 		err = sess.SetModel(cmd.Model)
+		if err == nil {
+			// meta 不会跟着控制请求变：不补这一下，refreshSessions 报的还是旧模型，
+			// 菜单会退回去（多设备也会各说各话）。id 用**当前**会话 id：
+			// `/clear` 之后 CLI 换了 id，连接上的参数还是切换前那个。
+			s.d.Manager.NoteModelSwitch(sess.CurrentID(), cmd.Model)
+		}
 	case "permission_mode":
 		// **不能在这个读循环上等 CLI 的回包**（SetPermissionMode 会等，最长 ModeTimeout）。
 		// 读循环是每条连接单线程的：等的时候同一连接后面的帧全被挡住，而其中最要命的

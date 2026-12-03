@@ -103,7 +103,6 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   const steerQueued = useAppStore((s) => s.steerQueued);
   const interrupt = useAppStore((s) => s.interrupt);
   const selectModel = useAppStore((s) => s.selectModel);
-  const restartSession = useAppStore((s) => s.restartSession);
   const setPermissionMode = useAppStore((s) => s.setPermissionMode);
   const replyPermission = useAppStore((s) => s.replyPermission);
   const retryConnection = useAppStore((s) => s.retryConnection);
@@ -117,6 +116,13 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   const conversation = useMemo(() => conversations.find((c) => c.id === activeId) ?? null, [conversations, activeId]);
   // 活着的会话才带着「进程启动时固定的」模型与推理强度；下面据此判断改了强度要不要提示。
   const liveSession = useMemo(() => sessions.find((s) => s.id === activeId) ?? null, [sessions, activeId]);
+  // 还没开始的新对话（点了「新对话」但一条消息都没发）也用居中布局，
+  // 否则新建后立刻掉回贴底布局，工作区选择器也跟着消失。
+  //
+  // 第二个参数用 `contentItemCount` 而不是 `itemList.length`：一条 error / system
+  // 提示不是对话内容，按它算「已经有消息」的话，空对话挨过一次红字就会掉回贴底
+  // 布局，而它其实还没开始（与侧栏 blank 行、store 的复用判定同一套口径）。
+  const newChat = isNewChat(conversation, contentItemCount(itemList));
   const session = useMemo(() => {
     if (liveSession) return liveSession;
     if (!conversation) return null;
@@ -305,19 +311,35 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   );
 
   const modelOptions = useMemo(() => modelOptionsFromSettings(settings), [settings]);
-  const selected = settings?.selected;
+  /**
+   * 这条对话用的模型。
+   *
+   * **已有对话读它自己那一份**（进程报的 → conversations.json 里的记录），不是设置里的
+   * 全局 `selected`——后者只决定**新建对话**用哪个模型。读全局的话，在 A 里换一次模型，
+   * 列表里每一条对话的输入框都会跟着显示新模型（用户报的「所有对话的模型都同步切换」）。
+   *
+   * 新对话页（还没开始、也没有存活进程）才用全局那份：它就是「新建时用哪一档」的入口。
+   */
+  const conversationSelection =
+    !newChat && conversation
+      ? {
+          provider: conversation.provider ?? "",
+          model: conversation.model ?? "",
+          effort: conversation.effort ?? "",
+        }
+      : null;
+  const ownSelection = liveSession
+    ? {
+        // 进程报的是事实；缺项（老记录 / 会话创建时还没选模型）才拿记录补。
+        provider: liveSession.provider || conversationSelection?.provider || "",
+        model: liveSession.model || conversationSelection?.model || "",
+        effort: liveSession.effort ?? conversationSelection?.effort ?? "",
+      }
+    : conversationSelection;
+  const selected = ownSelection ?? settings?.selected;
   const selectedKey = selected && selected.provider && selected.model ? `${selected.provider}/${selected.model}` : "";
   const selectedOption = findOption(modelOptions, selected?.provider ?? "", selected?.model ?? "");
   const selectedEffort = effortFor(selectedOption?.spec, selected?.effort);
-  // 只有「进程真的在用某个提供商跑着」时这个差异才需要处理：没有活着的进程时，
-  // 下一次打开/发消息本来就会按当前选择启动。判定不看 conversation 上存的值
-  // （那是上一次进程留下的快照，进程已经结束的话它说明不了什么）。
-  // 正在按新设置重启（starting）时也不提示：那一刻的差异是过渡态，马上就消失。
-  const mismatch =
-    Boolean(liveSession) &&
-    state !== "starting" &&
-    Boolean(selected?.provider) &&
-    (liveSession!.provider ?? "") !== selected!.provider;
 
   /** 提供商显示名（找不到就用 id）：确认框里要让人认得出是从哪家换到哪家。 */
   const providerName = (id?: string) => {
@@ -347,14 +369,6 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
           ),
       confirmText: t("重启并切换", "Restart and switch"),
     });
-
-  /** 设置页改了提供商之后的补救入口：重启当前进程让它生效（同样要确认）。 */
-  const restartForProvider = async () => {
-    if (!liveSession) return;
-    if (await confirmProviderRestart(liveSession.provider, selected?.provider ?? "")) {
-      await restartSession(liveSession.id);
-    }
-  };
 
   /**
    * 推理等级同样只在进程启动时固定（CLI 没有 `set_effort`），要生效只能重启进程。
@@ -394,14 +408,6 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
     }
     if (activeId) await openConversation(activeId, true);
   };
-
-  // 还没开始的新对话（点了「新对话」但一条消息都没发）也用居中布局，
-  // 否则新建后立刻掉回贴底布局，工作区选择器也跟着消失。
-  //
-  // 第二个参数用 `contentItemCount` 而不是 `itemList.length`：一条 error / system
-  // 提示不是对话内容，按它算「已经有消息」的话，空对话挨过一次红字就会掉回贴底
-  // 布局，而它其实还没开始（与侧栏 blank 行、store 的复用判定同一套口径）。
-  const newChat = isNewChat(conversation, contentItemCount(itemList));
 
   const canSend = Boolean(activeId || currentWorkspace);
   const disabled = starting || !canSend;
@@ -668,25 +674,6 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
           <ToolOpenFileContext.Provider value={openFileInSidebar}>
             <MessageList items={itemList} resetKey={activeId ?? undefined} empty={t("开始新的对话", "Start a new conversation")} />
           </ToolOpenFileContext.Provider>
-        </div>
-      )}
-
-      {mismatch && (
-        <div className="mx-auto flex w-full max-w-[820px] items-start gap-2 px-4 pb-1 text-[11px] text-warn md:px-6">
-          <IconAlert size={13} className="mt-0.5 shrink-0" />
-          <span className="min-w-0 flex-1">
-            {t(
-              `当前会话的进程是用「${providerName(liveSession?.provider)}」启动的，与所选模型的提供商「${providerName(selected?.provider)}」不同。重启会话进程后生效，对话与上下文都会保留。`,
-              `This session was started with "${providerName(liveSession?.provider)}", but the selected model uses "${providerName(selected?.provider)}". Restart the session process to apply it; the conversation and its context are kept.`,
-            )}
-          </span>
-          <button
-            type="button"
-            onClick={() => void restartForProvider()}
-            className="shrink-0 rounded-full border border-current/20 px-2 py-0.5 font-medium hover:bg-black/5"
-          >
-            {t("重启生效", "Restart")}
-          </button>
         </div>
       )}
 

@@ -465,7 +465,55 @@ func TestResumeConversationUsesStableID(t *testing.T) {
 	}
 }
 
-// 回归：PATCH 里 usage 非法时要整条请求失败，且前面的字段不能被改掉。
+// 回归：恢复已有对话必须按**它自己记录的那份模型**起进程。
+//
+// 以前 resume 不带 model，manager 会回落到设置里选中的默认值（全局 Selected）：
+// 用户在 A 里换一次模型，列表里每一条重开时都会跟着换——正是「切换模型会把所有
+// 对话的模型同步切换」。现在全局那份只决定新建会话，已有对话读自己的记录。
+func TestResumeConversationUsesItsOwnModel(t *testing.T) {
+	srv, mgr := newTestServer(t, "")
+	store := withConversationStore(t, srv)
+	root := srv.d.ProjectsRoot
+	id := "55555555-6666-4777-8888-999999999999"
+	writeTranscript(t, srv.d.HistoryDir, id, root)
+	if err := store.Touch(id, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetModel(id, "gw-old", "deepseek", "low"); err != nil {
+		t.Fatal(err)
+	}
+	// 请求里带的是「别处刚选的新模型」：恢复这条对话时不能被它带走。
+	body := `{"cwd":"` + root + `","resume":"` + id + `","provider":"gw-new","model":"qwen","effort":"high"}`
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/session", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	want := manager.ModelRef{Provider: "gw-old", Model: "deepseek", Effort: "low", Set: true}
+	if mgr.lastModelRef != want {
+		t.Fatalf("恢复时的模型设置 = %+v, want %+v", mgr.lastModelRef, want)
+	}
+}
+
+// 没有记录（还没落元数据的空对话）才用请求里的模型：新对话页换了档位之后
+// 按同一 id 重开，必须按新选择起，否则界面写着新模型、进程还是旧的。
+func TestResumeEmptyConversationUsesRequestModel(t *testing.T) {
+	srv, mgr := newTestServer(t, "")
+	root := srv.d.ProjectsRoot
+	id := "66666666-7777-4888-9999-aaaaaaaaaaaa" // 没有转录、没有记录
+	body := `{"cwd":"` + root + `","resume":"` + id + `","provider":"gw-new","model":"qwen","effort":"high"}`
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/session", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	want := manager.ModelRef{Provider: "gw-new", Model: "qwen", Effort: "high", Set: true}
+	if mgr.lastModelRef != want {
+		t.Fatalf("空对话的模型设置 = %+v, want %+v", mgr.lastModelRef, want)
+	}
+}
+
+
 //
 // 旧顺序是「重命名（写盘）→ 归档（写盘）→ usage 校验」，usage 不合法返回 400 时
 // 标题早就改完了，前端把整次请求当失败，界面与服务端状态不一致。
@@ -937,6 +985,55 @@ func TestPatchConversationPermissionMode(t *testing.T) {
 	}
 	if got, _ := store.Get(id); got.PermissionMode != "readOnly" {
 		t.Fatalf("被拒的请求改了记录: %q", got.PermissionMode)
+	}
+}
+
+// 模型选择要能从 PATCH 落进这条对话自己的记录。
+//
+// 这是「换模型只影响这一条对话」的落点：全局 Selected 只决定新建对话，前端在
+// 已有对话里换模型时先把新选择 PATCH 到这里，重开进程才按它起。
+func TestPatchConversationModel(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	// 这条用例只验落盘；提供商是否存在由另一条校验负责（这里没有配提供商）。
+	srv.d.Settings = nil
+	store := withConversationStore(t, srv)
+	id := "22222222-3333-4555-8666-777777777777"
+	writeTranscript(t, srv.d.HistoryDir, id, srv.d.ProjectsRoot)
+	if err := store.Touch(id, srv.d.ProjectsRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/conversations",
+		strings.NewReader(`{"id":"`+id+`","provider":"gw","model":"deepseek","effort":"low"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got, _ := store.Get(id); got.Provider != "gw" || got.Model != "deepseek" || got.Effort != "low" {
+		t.Fatalf("模型没落盘: %+v", got)
+	}
+
+	// 推理强度的空串是**有效值**（默认档），必须能清掉旧档位——与 UpdateMetaMode
+	// 的「空串不改」不同，否则切回默认之后重开又回到 low。
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/conversations",
+		strings.NewReader(`{"id":"`+id+`","provider":"gw","model":"deepseek","effort":""}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got, _ := store.Get(id); got.Effort != "" {
+		t.Fatalf("档位应被清成默认，实际 %q", got.Effort)
+	}
+
+	// 只给一半（缺 model）要挡在写盘之前：半截记录会让下一次重开退回全局默认。
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/conversations",
+		strings.NewReader(`{"id":"`+id+`","provider":"gw2"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("缺 model 应 400，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	if got, _ := store.Get(id); got.Provider != "gw" {
+		t.Fatalf("被拒的请求改了记录: %+v", got)
 	}
 }
 

@@ -335,13 +335,21 @@ func (s *Server) restartAllSessions() []string {
 		mode := s.conversationMode(info.ID, info.Mode)
 		// 权限档位比模式更要紧：沙箱配置是它推导出来的（见 conversationPermissionMode）。
 		permMode := s.conversationPermissionMode(info.ID, info.PermissionMode)
+		// 模型也按这条对话自己的那份重开：全局 Selected 只决定新建会话，
+		// 按它重开会把用户为每条对话选好的模型一起换掉。
+		ref := s.conversationModelRef(info.ID, manager.ModelRef{
+			Provider: info.Provider,
+			Model:    info.Model,
+			Effort:   info.Effort,
+			Set:      info.Model != "",
+		})
 		if s.hasTranscript(info.ID) {
-			if _, err := s.d.Manager.ResumeWithMode(info.ID, info.Cwd, info.Model, permMode, mode); err != nil {
+			if _, err := s.d.Manager.ResumeWithModel(info.ID, info.Cwd, ref, permMode, mode); err != nil {
 				warnings = append(warnings, info.Cwd+": "+err.Error())
 			}
 			continue
 		}
-		if _, err := s.d.Manager.StartFreshWithMode(info.ID, info.Cwd, info.Model, permMode, mode); err != nil {
+		if _, err := s.d.Manager.StartFreshWithModel(info.ID, info.Cwd, ref, permMode, mode); err != nil {
 			warnings = append(warnings, info.Cwd+": "+err.Error())
 		}
 	}

@@ -489,15 +489,18 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 		// 权限档位同理：沙箱是启动参数，投递悄悄把它换回全局默认会让「仅查看」
 		// 那条对话突然能写文件。
 		permMode := s.conversationPermissionMode(id, "")
+		// 模型同样跟着对话走：投递不能顺手把这条对话的模型换回全局默认
+		// （全局 Selected 只决定新建对话用哪个模型）。
+		ref := s.conversationModelRef(id, manager.ModelRef{})
 		if _, ok := s.d.Manager.Get(id); ok {
 			// 已经在跑，直接复用这个会话。
 		} else if s.hasTranscript(id) {
-			info, err = s.d.Manager.ResumeWithMode(id, cwd, "", permMode, mode)
+			info, err = s.d.Manager.ResumeWithModel(id, cwd, ref, permMode, mode)
 			if err != nil {
 				return "", err
 			}
 		} else {
-			info, err = s.d.Manager.StartFreshWithMode(id, cwd, "", permMode, mode)
+			info, err = s.d.Manager.StartFreshWithModel(id, cwd, ref, permMode, mode)
 			if err != nil {
 				return "", err
 			}
@@ -521,6 +524,9 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 			now := time.Now()
 			_ = s.d.Conversations.Ensure(conversation.Record{
 				ID: id, Cwd: cwd, Title: schedTitle, CreatedAt: now, LastActive: now,
+				// 记下这次投递起的模型：new-reuse 之后每一轮都按这份重开，
+				// 全局 Selected 变了也不能把这条定时对话换到别的模型上。
+				Provider: info.Provider, Model: info.Model, Effort: info.Effort,
 			})
 		}
 		s.BroadcastConversationsChanged()
@@ -741,9 +747,13 @@ func (s *Server) finishPendingTurn(sid string) bool {
 	// （这里已经是回合结束，正常情况下转录一定在）。
 	if turn.title != "" && s.d.Conversations != nil && s.hasTranscript(sid) {
 		now := time.Now()
-		_ = s.d.Conversations.Ensure(conversation.Record{
-			ID: sid, Cwd: turn.cwd, Title: turn.title, CreatedAt: now, LastActive: now,
-		})
+		rec := conversation.Record{ID: sid, Cwd: turn.cwd, Title: turn.title, CreatedAt: now, LastActive: now}
+		// 模型跟着这条对话记下来：new-reuse 的下一轮按它重开，不会因为用户后来
+		// 在别处换了全局默认就把这条定时对话换一家。
+		if info, ok := s.conversationInfo(sid); ok {
+			rec.Provider, rec.Model, rec.Effort = info.Provider, info.Model, info.Effort
+		}
+		_ = s.d.Conversations.Ensure(rec)
 	}
 	s.BroadcastConversationsChanged()
 	return true

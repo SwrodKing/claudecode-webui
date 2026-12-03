@@ -2117,17 +2117,28 @@ src/
   `selectModel` 保存后调 `applyEffortChange`（判定在 `providerForm.effortApply`），
   它只回答「要不要重开」（`none` / `restart`），重开一律 `close → POST /api/session
   {resume:id}` 按同一 id 来（上下文在转录里）。**没有「等这一轮结束再重开」这一档**：
-  档位是全局设置、延迟重开是逐会话状态，两者一叠加，在 A 里改完档位之后 B 的底栏也会挂上
+  延迟重开是逐会话状态，和逐对话的档位一叠加，在 A 里改完档位之后 B 的底栏也会挂上
   「推理等级将在重开会话后生效」——而 B 的进程根本不是在那个档位下起的，那条提示对它是
   假的（截图复现过）。所以 `ChatPane` 的 `onSelectEffort` 在真正改之前 `askConfirm`
   （重启会中断正在进行的一轮），确认就立刻重开，取消则什么都不改；档位没变、或没有活着的
   进程时不弹框（后者下次打开自然按新档位起）。
+  **模型 / 提供商 / 档位都是逐对话的**：输入框显示与选择读的是**这条对话自己那份**
+  （进程 → `conversation.provider/model/effort`），不是全局 `settings.selected`。在已有
+  对话里选模型时 `selectModel` 先 `PATCH /api/conversations {provider,model,effort}`
+  落进记录，再决定热切换 / 重开，并顺手把全局 `selected` 更新成这一份——那是「新建对话
+  用哪一档」，**不会回头改别的已有对话**（它们各读自己的记录）。旧行为是重开时读全局，
+  于是列表里每一条对话的输入框都跟着显示新模型（用户报的「切换模型时所有对话的模型都
+  同步切换」）。没有存活进程时不重启进程，记录写好等下次打开。
   **跨提供商切模型也不是热切换**：`ANTHROPIC_BASE_URL` / 密钥是进程启动时的环境变量，
   CLI 没有改它们的控制请求。`selectModel` 遇到 `sess.provider !== provider` 调
   `restartSession`（同一 id `--resume`，**不新建对话**）；`ChatPane` 在调用前用
   `askConfirm` 二次确认（重启会中断正在进行的一轮）。`restartSession` 一律发
   `{cwd, resume:id}`：还没发过消息的空对话没有转录，后端会改用 `StartFresh` 用同一个
   UUID `--session-id` 新建——前端**不要**自己换成新 id（那会在侧栏堆出「新对话」并丢上下文）。
+  后端 `handleCreateSession` 的 resume 分支读 `conversations.json` 里那份
+  `provider/model/effort`（`manager.ModelRef`），**不读全局 `selected`**：所以重开一条
+  已有对话不会把它的模型换成别处刚选的那一个。涉及「按同一 id 重新拉起」的后端路径
+  （改代理重启、定时投递、启动预热、分叉、MCP 回调）现在都走同一份记录。
   它还有三条必须守住的性质：① **同一 id 只跑一份**（`restartPromises`，连点两次模型菜单
   时两次 DELETE+POST 会互相关掉对方刚起的进程）；② **DELETE 的 404 不算失败**（进程可能
   已被空闲回收或别的设备关掉，照样要按同一 id 拉起来）；③ **起不来要把状态放回 `closed`**

@@ -1823,32 +1823,82 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
-  // 选中模型 = 动态指定 CLI 的默认模型。
-  // 同一提供商下可以热切换（发 set_model）；跨提供商必须重启进程——地址与密钥是
-  // 进程启动时通过环境变量固定的，CLI 没有能改它们的控制请求。但**不新建对话**：
-  // 按同一 id 关掉再 `--resume`（没发过消息的空对话由后端 StartFresh 同 id 新建），
-  // 转录与上下文都保留。二次确认在 ChatPane 的 onSelectModel 里做（重启会中断
-  // 正在进行的一轮），这里只负责执行。
+  // 切换模型 / 推理等级。
+  //
+  // **模型是逐对话的**：全局 `settings.selected` 只决定**新建对话**用哪个模型。
+  // 在一条已有对话里选模型只改这一条（落进 conversations.json、必要时重开它的
+  // 进程），绝不写回全局——写全局的话，所有对话的输入框都会跟着显示新模型，
+  // 用户看到的就是「切换模型时列表所有对话的模型都同步切换了」（踩过）。
+  //
+  // 新对话页（没有对话、或者还没发过消息的空壳）相反：这里选的就是「新建时用
+  // 哪一档」，写进全局设置；空壳已经起了进程的，按新选择重开同一条。
   selectModel: async (provider, model, effort) => {
-    const ok = await get().saveSettings({ selected: { provider, model, effort } });
-    if (!ok) return;
-
     const id = get().activeId;
-    if (!id) return; // 没有活动会话：新会话会用新选择，不必做什么
-
-    const sess = get().sessions.find((s) => s.id === id);
-    if (!sess) return;
-
-    // 同一提供商：模型只是请求参数，热切换即可。
-    if (sess.provider === provider) {
-      clients.get(id)?.send({ kind: "model", model });
-      await get().refreshSessions();
-      await get().applyEffortChange(id, effort ?? "");
+    const conv = id ? (get().conversations.find((c) => c.id === id) ?? null) : null;
+    const items = id ? (get().items[id] ?? []) : [];
+    // `isNewChat` 与「新对话页」、空壳复用共用同一套判据（见 lib/newChat）。
+    if (!id || isNewChat(conv, contentItemCount(items))) {
+      const ok = await get().saveSettings({ selected: { provider, model, effort } });
+      if (!ok || !id) return; // 没有活动会话：新会话会用新选择，不必做什么
+      const sess = get().sessions.find((s) => s.id === id);
+      if (!sess) return; // 空壳已被回收：下次新建自然按新设置起
+      // 同一提供商：模型只是请求参数，热切换即可。
+      if ((sess.provider ?? "") === provider) {
+        clients.get(id)?.send({ kind: "model", model });
+        await get().refreshSessions();
+        // 服务端 meta 由那条控制请求更新，但 refreshSessions 可能抢在它之前返回；
+        // 本机先把显示补上，否则输入框会退回旧模型直到下次刷新。
+        set((s) => ({
+          sessions: s.sessions.map((x) => (x.id === id ? { ...x, provider, model } : x)),
+        }));
+        await get().applyEffortChange(id, effort ?? "");
+        return;
+      }
+      // 提供商不同（含「会话创建时还没选模型」这种 provider 为空的情况）：
+      // 重开同一 id。空对话没有记录，后端按更新后的全局设置起。
+      await get().restartSession(id);
       return;
     }
 
-    // 提供商不同（含「会话创建时还没选模型」这种 provider 为空的情况）：
-    // 重开同一个对话，不在这里另起一条。
+    // 已有对话：先把这次选择落进它自己的记录，再决定怎么让它生效。
+    // 顺序不能反：重启时后端读的是记录（全局设置不参与），先重启再写会起回旧模型。
+    const curSess = get().sessions.find((s) => s.id === id);
+    // 没传 effort = 沿用这条对话当前的档位（调用方只换模型时不能顺手把它清回默认）。
+    const nextEffort = effort ?? curSess?.effort ?? conv?.effort ?? "";
+    try {
+      await apiFetch("/api/conversations", {
+        method: "PATCH",
+        body: JSON.stringify({ id, provider, model, effort: nextEffort }),
+      });
+    } catch (e) {
+      set({ error: errText(e) });
+      return;
+    }
+    // 同时更新「新建对话的默认值」：在 A 里选的模型就是下一张新对话页默认用的
+    // 那一档。**已有对话不受影响**——B/C 各自读自己的记录，这正是它与旧行为的
+    // 区别（旧行为靠全局 Selected 重开所有人）。
+    await get().saveSettings({ selected: { provider, model, effort: nextEffort } });
+    // 输入框下一次渲染就从这条记录取值；进程还没重启时至少显示意图。
+    set((s) => ({
+      conversations: s.conversations.map((c) => (c.id === id ? { ...c, provider, model, effort: nextEffort } : c)),
+    }));
+
+    // 没有存活的进程：记录已经写好，下次打开这条对话时按它起。
+    // **不要在这里顺手 spawn 一个**——用户可能只是在看历史，切个模型不该把
+    // claude 拉起来（以前 `if (!sess) return` 也是这个语义）。
+    if (!curSess) return;
+    // 同一提供商：模型热切换；档位变了则由 applyEffortChange 按记录重开。
+    if ((curSess.provider ?? "") === provider) {
+      clients.get(id)?.send({ kind: "model", model });
+      await get().refreshSessions();
+      // 同新对话那条：refreshSessions 可能抢在服务端更新 meta 之前回来。
+      set((s) => ({
+        sessions: s.sessions.map((x) => (x.id === id ? { ...x, provider, model } : x)),
+      }));
+      await get().applyEffortChange(id, nextEffort);
+      return;
+    }
+    // 跨提供商：按同一 id 重开，后端从记录里读到新的选择。
     await get().restartSession(id);
   },
 

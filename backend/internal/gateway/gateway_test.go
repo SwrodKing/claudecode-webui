@@ -51,6 +51,11 @@ type fakeMgr struct {
 	// lastPermissionMode 是最近一次创建/恢复时传进来的权限档位。沙箱配置由它推导，
 	// 拿不到就意味着某个「按同一 id 重新拉起」的路径把用户选的档位丢了。
 	lastPermissionMode string
+	// lastModelRef 是最近一次创建/恢复时传进来的模型设置（断言「已有对话按自己
+	// 那一份重开、不读全局 Selected」用）。
+	lastModelRef manager.ModelRef
+	// modelSwitches 记录运行中的 set_model 热切换（id → 新模型）。
+	modelSwitches map[string]string
 }
 
 func (f *fakeMgr) cwd() string {
@@ -81,14 +86,19 @@ func (f *fakeMgr) Create(cwd, model, mode string) (manager.Info, error) {
 
 // CreateWithMode 记下调用方给的会话模式，测试据此断言「新对话页选的模式传到了进程参数」。
 func (f *fakeMgr) CreateWithMode(cwd, model, mode, sessionMode string) (manager.Info, error) {
+	return f.CreateWithModel(cwd, manager.ModelRef{Model: model}, mode, sessionMode)
+}
+
+func (f *fakeMgr) CreateWithModel(cwd string, ref manager.ModelRef, mode, sessionMode string) (manager.Info, error) {
 	if f.failOn == "create" {
 		return manager.Info{}, errFake
 	}
 	f.created = append(f.created, cwd)
 	f.lastMode = sessionMode
 	f.lastPermissionMode = mode
+	f.lastModelRef = ref
 	f.register("sess-1", cwd)
-	return manager.Info{ID: "sess-1", Cwd: cwd, State: "ready", Mode: sessionMode, PermissionMode: mode}, nil
+	return manager.Info{ID: "sess-1", Cwd: cwd, State: "ready", Provider: ref.Provider, Model: ref.Model, Effort: ref.Effort, Mode: sessionMode, PermissionMode: mode}, nil
 }
 
 func (f *fakeMgr) Resume(id, cwd, model, mode string) (manager.Info, error) {
@@ -96,6 +106,10 @@ func (f *fakeMgr) Resume(id, cwd, model, mode string) (manager.Info, error) {
 }
 
 func (f *fakeMgr) ResumeWithMode(id, cwd, model, mode, sessionMode string) (manager.Info, error) {
+	return f.ResumeWithModel(id, cwd, manager.ModelRef{Model: model}, mode, sessionMode)
+}
+
+func (f *fakeMgr) ResumeWithModel(id, cwd string, ref manager.ModelRef, mode, sessionMode string) (manager.Info, error) {
 	if f.failOn == "resume" {
 		f.resumed = append(f.resumed, id)
 		return manager.Info{}, errFake
@@ -103,8 +117,9 @@ func (f *fakeMgr) ResumeWithMode(id, cwd, model, mode, sessionMode string) (mana
 	f.resumed = append(f.resumed, id)
 	f.lastMode = sessionMode
 	f.lastPermissionMode = mode
+	f.lastModelRef = ref
 	f.register(id, cwd)
-	return manager.Info{ID: id, Cwd: cwd, State: "ready", Mode: sessionMode, PermissionMode: mode}, nil
+	return manager.Info{ID: id, Cwd: cwd, State: "ready", Provider: ref.Provider, Model: ref.Model, Effort: ref.Effort, Mode: sessionMode, PermissionMode: mode}, nil
 }
 
 // StartFresh 用同一个 id 起全新会话（对话在 claude 那边没有转录时用）。
@@ -113,11 +128,16 @@ func (f *fakeMgr) StartFresh(id, cwd, model, mode string) (manager.Info, error) 
 }
 
 func (f *fakeMgr) StartFreshWithMode(id, cwd, model, mode, sessionMode string) (manager.Info, error) {
+	return f.StartFreshWithModel(id, cwd, manager.ModelRef{Model: model}, mode, sessionMode)
+}
+
+func (f *fakeMgr) StartFreshWithModel(id, cwd string, ref manager.ModelRef, mode, sessionMode string) (manager.Info, error) {
 	f.fresh = append(f.fresh, id)
 	f.lastMode = sessionMode
 	f.lastPermissionMode = mode
+	f.lastModelRef = ref
 	f.register(id, cwd)
-	return manager.Info{ID: id, Cwd: cwd, State: "ready", Mode: sessionMode, PermissionMode: mode}, nil
+	return manager.Info{ID: id, Cwd: cwd, State: "ready", Provider: ref.Provider, Model: ref.Model, Effort: ref.Effort, Mode: sessionMode, PermissionMode: mode}, nil
 }
 
 func (f *fakeMgr) Fork(oldID, cwd, model, mode string) (manager.Info, error) {
@@ -125,12 +145,24 @@ func (f *fakeMgr) Fork(oldID, cwd, model, mode string) (manager.Info, error) {
 }
 
 func (f *fakeMgr) ForkWithMode(oldID, cwd, model, mode, sessionMode string) (manager.Info, error) {
+	return f.ForkWithModel(oldID, cwd, manager.ModelRef{Model: model}, mode, sessionMode)
+}
+
+func (f *fakeMgr) ForkWithModel(oldID, cwd string, ref manager.ModelRef, mode, sessionMode string) (manager.Info, error) {
 	if f.failOn == "fork" {
 		return manager.Info{}, errFake
 	}
 	f.forked = append(f.forked, oldID)
 	// 用合法 UUID：后端等转录落盘时会用它拼文件名 + 校验格式。
-	return manager.Info{ID: "22222222-3333-4444-8555-666666666677", Cwd: cwd, State: "ready", Mode: sessionMode}, nil
+	return manager.Info{ID: "22222222-3333-4444-8555-666666666677", Cwd: cwd, State: "ready", Provider: ref.Provider, Model: ref.Model, Effort: ref.Effort, Mode: sessionMode}, nil
+}
+
+// NoteModelSwitch 记录运行中的 set_model 热切换。
+func (f *fakeMgr) NoteModelSwitch(id, model string) {
+	if f.modelSwitches == nil {
+		f.modelSwitches = make(map[string]string)
+	}
+	f.modelSwitches[id] = model
 }
 
 func (f *fakeMgr) Ensure(cwd, model, mode string) (manager.Info, error) {
@@ -894,6 +926,36 @@ func TestApplySandboxRestartsByDefault(t *testing.T) {
 	}
 	if len(mgr.resumed) != 1 || mgr.resumed[0] != id {
 		t.Fatalf("缺省应重开会话: resumed = %v", mgr.resumed)
+	}
+}
+
+// 改代理会重开所有存活会话：每一条都必须按**它自己记录的模型**起进程，
+// 不能读全局 Selected。按全局重开的话，用户在新对话里换一次模型，改个代理就
+// 把列表里每一条对话的模型一起换掉了（踩过的「所有对话同步切换」）。
+func TestApplyProxyKeepsPerConversationModel(t *testing.T) {
+	srv, mgr := newTestServer(t, "")
+	store := withConversationStore(t, srv)
+	id := "99999999-aaaa-4bbb-8ccc-dddddddddddd"
+	writeTranscript(t, srv.d.HistoryDir, id, srv.d.ProjectsRoot)
+	if err := store.Touch(id, srv.d.ProjectsRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetModel(id, "gw-old", "deepseek", "low"); err != nil {
+		t.Fatal(err)
+	}
+	// 进程报的是另一份（模拟运行中热切换过 / 老进程），记录仍以用户选择为准。
+	mgr.listed = []manager.Info{{
+		ID: id, Cwd: srv.d.ProjectsRoot, State: "ready",
+		Provider: "gw-new", Model: "qwen", Effort: "high",
+	}}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/settings/proxy", strings.NewReader(`{"proxy_url":"http://127.0.0.1:7890"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	want := manager.ModelRef{Provider: "gw-old", Model: "deepseek", Effort: "low", Set: true}
+	if mgr.lastModelRef != want {
+		t.Fatalf("重开用的模型设置 = %+v, want %+v", mgr.lastModelRef, want)
 	}
 }
 

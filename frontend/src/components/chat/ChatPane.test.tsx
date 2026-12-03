@@ -450,12 +450,24 @@ describe("ChatPane 切推理等级", () => {
     expect(options.confirmText).toBe("重启并切换");
   });
 
-  // 档位没变时不重启也不弹框：白杀一次进程没有任何收益。
+  // 档位没变时菜单里那一项已经是选中的，点了不重复提交、也不弹框。
+  // 注意这里的设置页默认是 "high"、这条对话是 "low"：输入框读的是**这条对话**
+  // 的档位（全局默认只决定新建对话），所以 Low 已经是选中项。
   it("档位没变就不弹确认", async () => {
     const selectModel = setupEffort("ready", false, "low");
 
-    await waitFor(() => expect(selectModel).toHaveBeenCalledWith("gw-a", "deepseek", "low"));
+    expect(selectModel).not.toHaveBeenCalled();
     expect(askConfirm).not.toHaveBeenCalled();
+  });
+
+  // 全局默认换了档位不会追着已有对话改：输入框显示的仍是这条对话自己的档位。
+  it("设置页改了全局默认，已有对话仍显示自己的档位", () => {
+    setupEffort("ready", false, "low");
+
+    fireEvent.click(screen.getByRole("button", { name: "模型与推理等级" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /推理等级/ }));
+    expect(screen.getByRole("menuitemradio", { name: "Low" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("menuitemradio", { name: "High" }).getAttribute("aria-checked")).toBe("false");
   });
 
   // 同一提供商，但新模型不支持当前档位 → effort 回落到「默认」，这同样要重启进程。

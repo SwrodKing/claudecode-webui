@@ -742,6 +742,27 @@ func (v Settings) ActiveModel() (Provider, string, ModelSpec, bool) {
 	return p, v.Selected.Model, spec, true
 }
 
+// WithSelection 返回把「选中模型」换成指定一份的设置副本，后续 Env() /
+// DefaultEffort() 都按它算。
+//
+// 它只给「按某条对话自己的提供商 / 模型 / 推理强度起进程」用：全局的 Selected
+// 是**新建会话的默认值**，不能拿来重开已有对话——那会让用户在新对话里换的模型
+// 悄悄改掉列表里每一条对话（踩过：列表里所有对话的模型都跟着换了）。
+//
+// provider 为空、模型为空或提供商已不存在时返回原值（调用方自己决定回落）。
+// effort 的空串是**有效值**（默认档），这里照原样写进去，不能再从全局那份补。
+func (v Settings) WithSelection(provider, model, effort string) Settings {
+	if provider == "" || model == "" {
+		return v
+	}
+	if _, ok := v.Provider(provider); !ok {
+		return v
+	}
+	next := v
+	next.Selected = Selection{Provider: provider, Model: model, Effort: effort}
+	return next
+}
+
 // DefaultEffort 返回新建会话应使用的推理强度。
 //
 // 空串 = 默认档：不传 `--effort`，由 API 自己决定推理等级（与 DSH 的 Default 一致），

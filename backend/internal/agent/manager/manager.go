@@ -207,13 +207,29 @@ func ResolveDefaultPermissionMode(current string, sandboxEnabled bool) string {
 	return ModeDefault
 }
 
+// ModelRef 是「按哪一家 / 哪个模型 / 哪个推理强度起进程」。
+//
+// 零值（Set=false）表示用设置里当前选中的那份——那是**新建会话**的默认值。
+// Set=true 表示这条对话自己记着一份（conversations.json 的 provider/model/effort），
+// 重开时必须按它起：全局 Selected 只决定新对话用哪个模型，不能回头改已有对话，
+// 否则在 A 里换一次模型，列表里每一条的模型都会跟着换（踩过）。
+//
+// Effort 的空串是**有效值**：默认档，不向 API 声明推理等级。Set=true 时它就是
+// 记录里的档位，不能拿全局的 effort 来补。
+type ModelRef struct {
+	Provider string
+	Model    string
+	Effort   string
+	Set      bool
+}
+
 // Info 是会话的对外描述。
 type Info struct {
 	ID    string `json:"id"`
 	Cwd   string `json:"cwd"`
 	State string `json:"state"`
 	// Provider 是创建该会话时选中的提供商 id，前端据此判断能否热切换模型
-	// （跨提供商切换需要新建会话，因为地址与密钥在进程启动时就定死了）。
+	// （跨提供商切换需要重启进程，因为地址与密钥在进程启动时就定死了）。
 	Provider string `json:"provider,omitempty"`
 	Model    string `json:"model,omitempty"`
 	Effort   string `json:"effort,omitempty"`
@@ -453,6 +469,11 @@ func (m *Manager) Create(cwd, model, permissionMode string) (Info, error) {
 //
 // 模式是进程启动参数，所以它必须走创建入口；已经在跑的会话不会被改。
 func (m *Manager) CreateWithMode(cwd, model, permissionMode, mode string) (Info, error) {
+	return m.CreateWithModel(cwd, ModelRef{Model: model}, permissionMode, mode)
+}
+
+// CreateWithModel 按指定的模型设置新建会话（ref 零值 = 用设置里选中的那份）。
+func (m *Manager) CreateWithModel(cwd string, ref ModelRef, permissionMode, mode string) (Info, error) {
 	abs, err := normalizeCwd(cwd)
 	if err != nil {
 		return Info{}, err
@@ -462,7 +483,7 @@ func (m *Manager) CreateWithMode(cwd, model, permissionMode, mode string) (Info,
 		return Info{}, fmt.Errorf("manager: 生成会话 id: %w", err)
 	}
 	return m.createOnce("id:"+id, func() (Info, error) {
-		return m.create(abs, id, "", model, permissionMode, mode)
+		return m.create(abs, id, "", ref, permissionMode, mode)
 	})
 }
 
@@ -481,6 +502,15 @@ func (m *Manager) Resume(id, cwd, model, permissionMode string) (Info, error) {
 // 但那等于把用户选定的模式悄悄换掉——界面上写着「极简」而模型突然能调 MCP 了。
 // 所以模式记在 conversations.json 里，恢复时原样传回来。
 func (m *Manager) ResumeWithMode(id, cwd, model, permissionMode, mode string) (Info, error) {
+	return m.ResumeWithModel(id, cwd, ModelRef{Model: model}, permissionMode, mode)
+}
+
+// ResumeWithModel 按这条对话自己记着的模型设置恢复（ref 零值 = 用全局默认）。
+//
+// **恢复已有对话必须传记录里的那份**（conversations.json 的 provider/model/effort）：
+// 全局 Selected 只决定新建会话用哪个模型，按它重开会把用户刚在别处换的模型
+// 悄悄盖到每一条对话上。
+func (m *Manager) ResumeWithModel(id, cwd string, ref ModelRef, permissionMode, mode string) (Info, error) {
 	id = strings.TrimSpace(id)
 	if !validUUID(id) {
 		return Info{}, errors.New("manager: 非法的对话 id")
@@ -499,7 +529,7 @@ func (m *Manager) ResumeWithMode(id, cwd, model, permissionMode, mode string) (I
 			}
 			return info, nil
 		}
-		return m.create(abs, id, id, model, permissionMode, mode)
+		return m.create(abs, id, id, ref, permissionMode, mode)
 	})
 }
 
@@ -516,6 +546,11 @@ func (m *Manager) StartFresh(id, cwd, model, permissionMode string) (Info, error
 
 // StartFreshWithMode 是带会话模式的 StartFresh。
 func (m *Manager) StartFreshWithMode(id, cwd, model, permissionMode, mode string) (Info, error) {
+	return m.StartFreshWithModel(id, cwd, ModelRef{Model: model}, permissionMode, mode)
+}
+
+// StartFreshWithModel 按指定的模型设置用同一个 id 起全新会话。
+func (m *Manager) StartFreshWithModel(id, cwd string, ref ModelRef, permissionMode, mode string) (Info, error) {
 	id = strings.TrimSpace(id)
 	if !validUUID(id) {
 		return Info{}, errors.New("manager: 非法的对话 id")
@@ -536,7 +571,7 @@ func (m *Manager) StartFreshWithMode(id, cwd, model, permissionMode, mode string
 			}
 			return info, nil
 		}
-		return m.create(abs, id, "", model, permissionMode, mode)
+		return m.create(abs, id, "", ref, permissionMode, mode)
 	})
 }
 
@@ -554,6 +589,11 @@ func (m *Manager) Fork(oldID, cwd, model, permissionMode string) (Info, error) {
 
 // ForkWithMode 是带会话模式的分叉（模式跟着原对话走）。
 func (m *Manager) ForkWithMode(oldID, cwd, model, permissionMode, mode string) (Info, error) {
+	return m.ForkWithModel(oldID, cwd, ModelRef{Model: model}, permissionMode, mode)
+}
+
+// ForkWithModel 是带模型设置的分叉：分叉出来的对话沿用原对话的模型。
+func (m *Manager) ForkWithModel(oldID, cwd string, ref ModelRef, permissionMode, mode string) (Info, error) {
 	oldID = strings.TrimSpace(oldID)
 	if !validUUID(oldID) {
 		return Info{}, errors.New("manager: 非法的对话 id")
@@ -574,7 +614,7 @@ func (m *Manager) ForkWithMode(oldID, cwd, model, permissionMode, mode string) (
 		return Info{}, fmt.Errorf("manager: 生成会话 id: %w", err)
 	}
 	return m.createOnce("id:"+id, func() (Info, error) {
-		return m.createWith(abs, id, oldID, model, permissionMode, mode, true)
+		return m.createWith(abs, id, oldID, ref, permissionMode, mode, true)
 	})
 }
 
@@ -597,6 +637,26 @@ func (m *Manager) Info(id string) (Info, bool) {
 	return info, true
 }
 
+// NoteModelSwitch 记下一次**运行中**的模型热切换（WS 的 `model` 控制请求）。
+//
+// `set_model` 只改 CLI 进程，manager 的 meta 不会自己变；不补这一下，前端
+// refreshSessions 拿到的还是旧模型，菜单会退回去（多设备也会各说各话）。
+// 推理强度不在热切换范围里（CLI 没有 set_effort），所以这里只动 Model。
+func (m *Manager) NoteModelSwitch(id, model string) {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mt, ok := m.metas[id]
+	if !ok {
+		return
+	}
+	mt.Model = model
+	m.metas[id] = mt
+}
+
 // Ensure 返回 cwd 下已存在的会话；没有则新建。
 //
 // 「APP 启动自动拉起」与「切换工作区」都走这里：同一目录的并发调用会共享
@@ -614,7 +674,7 @@ func (m *Manager) Ensure(cwd, model, permissionMode string) (Info, error) {
 		if err != nil {
 			return Info{}, fmt.Errorf("manager: 生成会话 id: %w", err)
 		}
-		return m.create(abs, id, "", model, permissionMode, ModeStandard)
+		return m.create(abs, id, "", ModelRef{Model: model}, permissionMode, ModeStandard)
 	})
 }
 
@@ -682,13 +742,13 @@ func normalizeCwd(cwd string) (string, error) {
 
 // create 启动会话并完成握手。sessionID 是应用侧 / CLI 共用的 id；
 // resumeID 非空时走 --resume。调用方通过 createOnce 去重，这里不再持 createMu。
-func (m *Manager) create(abs, sessionID, resumeID, model, permissionMode, mode string) (Info, error) {
-	return m.createWith(abs, sessionID, resumeID, model, permissionMode, mode, false)
+func (m *Manager) create(abs, sessionID, resumeID string, ref ModelRef, permissionMode, mode string) (Info, error) {
+	return m.createWith(abs, sessionID, resumeID, ref, permissionMode, mode, false)
 }
 
 // createWith 是 create 的完整形态：fork=true 时把 resumeID 的历史复制到 sessionID
 // （--resume 旧 --fork-session --session-id 新），并允许两者同时出现。
-func (m *Manager) createWith(abs, sessionID, resumeID, model, permissionMode, mode string, fork bool) (Info, error) {
+func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, permissionMode, mode string, fork bool) (Info, error) {
 	mode = NormalizeMode(mode)
 	m.reapIdle()
 	m.pruneClosed()
@@ -718,13 +778,22 @@ func (m *Manager) createWith(abs, sessionID, resumeID, model, permissionMode, mo
 		m.mu.Unlock()
 	}()
 
-	// 运行期设置优先：设置页选中的模型就是 CLI 的默认模型。
+	// 运行期设置优先：设置页选中的模型就是**新建会话**的默认模型。
 	// store 为 nil 只出现在单测装配里（maxSessions/idleTimeout 同样兜底），
 	// 这里也别直接解引用——那会让「无 store 装配」变成一句空话。
 	var cfgSet settings.Settings
 	if m.store != nil {
 		cfgSet = m.store.Get()
 	}
+	// ref.Set 表示这条对话自带一份模型设置（conversations.json 的记录）：
+	// 提供商 / 模型 / 推理档位都按它算，全局 Selected 不参与。**这是「换模型只影响
+	// 新建对话」的落点**——重开已有对话读全局的话，列表里每一条都会被一次切换带走。
+	if ref.Set {
+		if _, ok := cfgSet.Provider(ref.Provider); ok {
+			cfgSet = cfgSet.WithSelection(ref.Provider, ref.Model, ref.Effort)
+		}
+	}
+	model := ref.Model
 	if model == "" {
 		model = cfgSet.DefaultModel()
 	}

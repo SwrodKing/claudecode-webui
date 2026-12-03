@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 
+	"ccweb/backend/internal/agent/manager"
 	"ccweb/backend/internal/agent/session"
 	"ccweb/backend/internal/mcp"
 )
@@ -308,7 +309,10 @@ func (s *Server) mcpSessionForAuth(w http.ResponseWriter, id string) (*session.S
 	// 权限档位与模式同理：漏掉它会让回调拉起的那条对话退回全局默认档位，
 	// 而它记录的沙箱配置（例如「仅查看」）本来是用户明确选的。
 	permMode := s.conversationPermissionMode(id, "")
-	if _, err := s.d.Manager.ResumeWithMode(id, rec.Cwd, "", permMode, mode); err != nil {
+	// 模型也按这条对话记录的那份起：全局 Selected 只决定新建会话，回调拉起
+	// 一条跑着「DeepSeek」的对话不该顺手把它换成刚在别处选中的那家。
+	ref := s.conversationModelRef(id, manager.ModelRef{})
+	if _, err := s.d.Manager.ResumeWithModel(id, rec.Cwd, ref, permMode, mode); err != nil {
 		writeErr(w, "发起授权的那条对话已结束，重新拉起失败："+err.Error(), http.StatusConflict)
 		return nil, false
 	}

@@ -401,6 +401,9 @@ func main() {
 			// 用户回到那一页会发现「工具突然全回来了」。
 			mode := manager.ModeStandard
 			permMode := ""
+			// 模型也按这条对话记录的那份起：全局 Selected 只决定新建会话，
+			// 预热成别的模型会让「上次用 DeepSeek 的那条」悄悄换一家。
+			ref := manager.ModelRef{}
 			if rec, ok := convStore.Get(id); ok {
 				if rec.Mode != "" {
 					mode = manager.NormalizeMode(rec.Mode)
@@ -408,8 +411,11 @@ func main() {
 				// 权限档位同样是启动参数（沙箱配置由它推导）：预热成别的档位，
 				// 用户回来会发现「仅查看」那条对话能写文件了。
 				permMode = rec.PermissionMode
+				if rec.Model != "" {
+					ref = manager.ModelRef{Provider: rec.Provider, Model: rec.Model, Effort: rec.Effort, Set: true}
+				}
 			}
-			if _, err := mgr.ResumeWithMode(id, resumeCwd, "", permMode, mode); err != nil {
+			if _, err := mgr.ResumeWithModel(id, resumeCwd, ref, permMode, mode); err != nil {
 				logger.Printf("恢复对话失败（%s）: %v", id, err)
 				return
 			}

@@ -101,6 +101,46 @@ describe("切推理等级后让它生效", () => {
   });
 });
 
+describe("模型选择的作用范围", () => {
+  beforeEach(() => seed("ready"));
+
+  // 已有对话换模型：落进**它自己**的记录（重开按这份起），同时把「新建对话的
+  // 默认值」更新成这一份。别的已有对话不受影响——它们各自有记录，不会跟着换。
+  it("已有对话落自己的记录，并把新建默认值更新成这一份", async () => {
+    await useAppStore.getState().selectModel("gw", "m1", "high");
+
+    const patch = calls.find((c) => c.url === "/api/conversations");
+    expect(patch?.init?.method).toBe("PATCH");
+    expect(JSON.parse(String(patch?.init?.body))).toEqual({ id: "s1", provider: "gw", model: "m1", effort: "high" });
+    const put = calls.find((c) => c.url === "/api/settings" && c.init?.method === "PUT");
+    expect(JSON.parse(String(put?.init?.body))).toEqual({ selected: { provider: "gw", model: "m1", effort: "high" } });
+  });
+
+  it("已有对话跨提供商：先落记录，再按同一 id 重开", async () => {
+    await useAppStore.getState().selectModel("other", "m2", "");
+
+    const patch = calls.find((c) => c.url === "/api/conversations");
+    expect(JSON.parse(String(patch?.init?.body))).toEqual({ id: "s1", provider: "other", model: "m2", effort: "" });
+    const created = calls.filter((c) => c.url === "/api/session" && c.init?.method === "POST");
+    expect(created.length).toBe(1);
+    expect(JSON.parse(String(created[0].init?.body))).toEqual({ cwd: "/w", resume: "s1" });
+  });
+
+  it("新对话页选模型 = 改新建对话的默认值（写全局设置），不写某条记录", async () => {
+    seed("ready");
+    useAppStore.setState({
+      conversations: [{ id: "s1", cwd: "/w", title: "", messages: 0 }] as never,
+      items: {},
+    } as never);
+
+    await useAppStore.getState().selectModel("gw", "m1", "low");
+
+    const put = calls.find((c) => c.url === "/api/settings" && c.init?.method === "PUT");
+    expect(JSON.parse(String(put?.init?.body))).toEqual({ selected: { provider: "gw", model: "m1", effort: "low" } });
+    expect(calls.some((c) => c.url === "/api/conversations" && c.init?.method === "PATCH")).toBe(false);
+  });
+});
+
 describe("跨提供商切换模型", () => {
   beforeEach(() => seed("ready"));
 

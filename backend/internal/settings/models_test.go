@@ -424,6 +424,48 @@ func TestDefaultModelAndEnv(t *testing.T) {
 	}
 }
 
+// WithSelection 让「按某条对话自己的模型设置起进程」与全局 Selected 分开：
+// 全局那份只决定新建会话，重开已有对话必须能指定另一家 / 另一个模型，
+// 而且空串档位（默认）不能被全局的 effort 顶上来。
+func TestWithSelectionOverridesGloballySelectedModel(t *testing.T) {
+	v := Settings{
+		Providers: []Provider{
+			{ID: "gw-a", BaseURL: "https://a.example", APIKey: "sk-a", Models: []string{"m1"}},
+			{ID: "gw-b", BaseURL: "https://b.example", APIKey: "sk-b", Models: []string{"m2"},
+				ModelMeta: map[string]ModelSpec{"m2": {ReasoningEfforts: []string{"low", "high"}}}},
+		},
+		Selected: Selection{Provider: "gw-a", Model: "m1", Effort: "high"},
+	}
+	got := v.WithSelection("gw-b", "m2", "")
+	env := strings.Join(got.Env(), ",")
+	for _, want := range []string{
+		"ANTHROPIC_BASE_URL=https://b.example",
+		"ANTHROPIC_API_KEY=sk-b",
+		"ANTHROPIC_MODEL=m2",
+	} {
+		if !strings.Contains(env, want) {
+			t.Fatalf("Env 缺少 %q：%v", want, env)
+		}
+	}
+	if strings.Contains(env, "https://a.example") {
+		t.Fatalf("不应再注入全局那家的地址：%v", env)
+	}
+	if eff := got.DefaultEffort(); eff != "" {
+		t.Fatalf("空串档位应保持默认，实际 %q", eff)
+	}
+	// 原值不能被改掉：全局 Selected 还要给新建会话用。
+	if v.Selected.Provider != "gw-a" || v.Selected.Model != "m1" || v.Selected.Effort != "high" {
+		t.Fatalf("WithSelection 改了原设置: %+v", v.Selected)
+	}
+	// 提供商 / 模型缺失时原样返回（调用方自己回落全局）。
+	if got := v.WithSelection("gw-gone", "m2", ""); got.Selected.Provider != "gw-a" {
+		t.Fatalf("未知提供商应返回原值: %+v", got.Selected)
+	}
+	if got := v.WithSelection("gw-b", "", ""); got.Selected.Provider != "gw-a" {
+		t.Fatalf("空模型应返回原值: %+v", got.Selected)
+	}
+}
+
 func TestEnvEmptyWhenNothingSelected(t *testing.T) {
 	env := strings.Join(Settings{}.Env(), ",")
 	if strings.Contains(env, "ANTHROPIC_") {

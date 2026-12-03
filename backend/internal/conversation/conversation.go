@@ -241,6 +241,25 @@ func (s *Store) UpdateMetaMode(id, provider, model, effort, mode string) error {
 	})
 }
 
+// SetModel 记录这条对话按哪个提供商 / 模型 / 推理强度跑。
+//
+// 与 UpdateMetaMode 的「空串不改」不同，这里空串是**有效值**：推理强度的
+// 空串就是「默认档」，用户显式切回默认时必须能清掉旧档位。它也只给「用户在这条
+// 对话里换了模型」用——更新 meta 的热路径仍走 UpdateMetaMode。
+func (s *Store) SetModel(id, provider, model, effort string) error {
+	return s.mutate(func(f *storedFile) error {
+		rec, ok := f.Records[id]
+		if !ok {
+			return ErrNotFound
+		}
+		rec.Provider = provider
+		rec.Model = model
+		rec.Effort = effort
+		f.Records[id] = rec
+		return nil
+	})
+}
+
 // SetPermissionMode 记下这条对话的权限档位（重开进程时按它起）。
 //
 // 单独一个方法而不是并进 UpdateMetaMode：那个是「每次 touch 都刷一遍」的热路径，

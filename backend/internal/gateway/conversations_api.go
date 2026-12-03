@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -229,6 +230,14 @@ type patchConversationReq struct {
 	// 启动参数（沙箱配置由它推导）。只写 `settings.permission_mode`（那是"新建时
 	// 用哪一档"的全局默认）等于把这一页的选择改成全局，且这条对话的记录仍是旧档位。
 	PermissionMode *string `json:"permission_mode,omitempty"`
+	// Provider / Model / Effort 改**这条对话**用的模型（三者一起写）。
+	//
+	// 模型是进程启动参数：全局 Selected 只决定新建会话用哪个模型，在一条已有对话里
+	// 换模型必须落到它自己的记录上，否则下次重开会退回全局默认——而全局默认可能
+	// 已经被用户在别处换过了。Effort 的空串是「默认档」，是有效值。
+	Provider *string `json:"provider,omitempty"`
+	Model    *string `json:"model,omitempty"`
+	Effort   *string `json:"effort,omitempty"`
 }
 
 // handlePatchConversation 处理重命名 / 归档 / 打开时刷新最近活跃。
@@ -281,6 +290,41 @@ func (s *Server) handlePatchConversation(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+	// 模型选择：provider 与 model 必须同时给（只给一个等于把记录写成半截），
+	// provider 必须是设置里还存在的；effort 只能是该模型声明的档位或空串。
+	// 全部挡在写盘之前——注定失败的请求不该留下「模型换了、档位没换」的半截记录。
+	modelChanged := req.Provider != nil || req.Model != nil
+	var selProvider, selModel, selEffort string
+	if modelChanged {
+		if req.Provider == nil || req.Model == nil {
+			writeErr(w, "provider 与 model 必须一起提供", http.StatusBadRequest)
+			return
+		}
+		selProvider = strings.TrimSpace(*req.Provider)
+		selModel = strings.TrimSpace(*req.Model)
+		if selProvider == "" || selModel == "" {
+			writeErr(w, "provider 与 model 不能为空", http.StatusBadRequest)
+			return
+		}
+		// Effort 没给按「默认」处理：模型都换了，沿用旧模型的档位没有意义。
+		// 显式给空串同样是「默认」。
+		if req.Effort != nil {
+			selEffort = strings.TrimSpace(*req.Effort)
+		}
+		// 没有设置存储（单测装配）时无从校验提供商与档位，只要求字段齐全。
+		if s.d.Settings != nil {
+			cur := s.d.Settings.Get()
+			p, ok := cur.Provider(selProvider)
+			if !ok {
+				writeErr(w, "未知的提供商: "+selProvider, http.StatusBadRequest)
+				return
+			}
+			if selEffort != "" && !slices.Contains(p.ModelMeta[selModel].ReasoningEfforts, selEffort) {
+				writeErr(w, "模型没有这个推理档位: "+selEffort, http.StatusBadRequest)
+				return
+			}
+		}
+	}
 	if len(req.Usage) > 0 {
 		if err := s.d.Conversations.SetUsage(req.ID, req.Usage); err != nil {
 			writeErr(w, err.Error(), http.StatusBadRequest)
@@ -297,6 +341,14 @@ func (s *Server) handlePatchConversation(w http.ResponseWriter, r *http.Request)
 	// ——每次切换对话都会改它，为它让所有连接重扫一遍全部转录不划算。
 	if req.PermissionMode != nil {
 		if err := s.d.Conversations.SetPermissionMode(req.ID, strings.TrimSpace(*req.PermissionMode)); err != nil {
+			writeErr(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	// 模型选择：改的是这条对话自己的记录。**要推** conversations.changed（见下面
+	// listVisible 那段）：别的设备打开同一条时要显示它自己那份。
+	if modelChanged {
+		if err := s.d.Conversations.SetModel(req.ID, selProvider, selModel, selEffort); err != nil {
 			writeErr(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -330,7 +382,11 @@ func (s *Server) handlePatchConversation(w http.ResponseWriter, r *http.Request)
 	// **usage 与 touch 不推**：usage 只是重开对话时还原底部统计的快照（每回合一次），
 	// touch 只改 last_active（每次切换对话都会发生）——两者都不改列表里那一行的内容，
 	// 而每次推送都让所有连接重扫一遍全部转录。排序偏差由各自的本地刷新兜着。
-	listVisible := req.Title != nil || req.Archived != nil || req.Pinned != nil
+	//
+	// **模型选择要推**：它是逐对话的，别的设备打开同一条时要显示它自己那份；
+	// 不推的话那边输入框会停在旧模型，直到下一次自己刷新列表。换模型是低频的用户
+	// 动作，这一次重扫的代价可以接受。
+	listVisible := req.Title != nil || req.Archived != nil || req.Pinned != nil || modelChanged
 	writeJSON(w, map[string]any{"ok": true})
 	if listVisible {
 		s.BroadcastConversationsChanged()
@@ -461,8 +517,15 @@ func (s *Server) handleForkConversation(w http.ResponseWriter, r *http.Request) 
 	}
 	// 分叉沿用原对话的模式：用户选的是「这条对话用极简跑」，复制出来的历史当然也按极简跑。
 	// 权限档位同理，而且它带着沙箱配置进来（「仅查看」分叉出来的也应当只读）。
+	// 模型同理：分叉出来的对话就是原对话的延续，不能按全局默认另起一家。
 	permMode := s.conversationPermissionMode(req.ID, "")
-	info, err := s.d.Manager.ForkWithMode(req.ID, rec.Cwd, rec.Model, permMode, rec.Mode)
+	ref := s.conversationModelRef(req.ID, manager.ModelRef{
+		Provider: rec.Provider,
+		Model:    rec.Model,
+		Effort:   rec.Effort,
+		Set:      rec.Model != "",
+	})
+	info, err := s.d.Manager.ForkWithModel(req.ID, rec.Cwd, ref, permMode, rec.Mode)
 	if err != nil {
 		// 版本太旧不认识 --fork-session：这是用户可修的事（去部署页升级），别报 500。
 		if errors.Is(err, manager.ErrForkUnsupported) {
@@ -766,6 +829,23 @@ func (s *Server) conversationPermissionMode(id, fallback string) string {
 	if s.d.Conversations != nil && id != "" {
 		if rec, ok := s.d.Conversations.Get(id); ok && rec.PermissionMode != "" {
 			return rec.PermissionMode
+		}
+	}
+	return fallback
+}
+
+// conversationModelRef 回答「这条对话该按哪一套模型设置重开」。
+//
+// 与 conversationMode / conversationPermissionMode 同一条规则：以
+// conversations.json 里记的那份为准；没有记录（老对话、还没落元数据的空对话）
+// 才用 fallback（通常是进程自己报的那份）。
+//
+// **不要读 settings.selected**：那是「新建对话用哪个模型」的默认值。按它重开已有
+// 对话，用户在 A 里换一次模型就会把列表里每一条的模型一起换掉（踩过）。
+func (s *Server) conversationModelRef(id string, fallback manager.ModelRef) manager.ModelRef {
+	if s.d.Conversations != nil && id != "" {
+		if rec, ok := s.d.Conversations.Get(id); ok && rec.Model != "" {
+			return manager.ModelRef{Provider: rec.Provider, Model: rec.Model, Effort: rec.Effort, Set: true}
 		}
 	}
 	return fallback

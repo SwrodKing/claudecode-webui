@@ -60,17 +60,26 @@ type SessionManager interface {
 	// CreateWithMode 是带会话模式的新建（mode = manager.ModeStandard / ModeMinimal）。
 	// 模式是进程启动参数，只能在创建时给。
 	CreateWithMode(cwd, model, permissionMode, mode string) (manager.Info, error)
+	// CreateWithModel 按指定的模型设置新建（ref 零值 = 用设置里选中的默认）。
+	CreateWithModel(cwd string, ref manager.ModelRef, permissionMode, mode string) (manager.Info, error)
 	Resume(id, cwd, model, permissionMode string) (manager.Info, error)
 	// ResumeWithMode 用**这条对话原本的模式**恢复，模式记在 conversations.json 里。
 	ResumeWithMode(id, cwd, model, permissionMode, mode string) (manager.Info, error)
+	// ResumeWithModel 按**这条对话原本的提供商 / 模型 / 推理强度**恢复。
+	// 全局 Selected 只决定新建会话用哪个模型，不能拿来重开已有对话。
+	ResumeWithModel(id, cwd string, ref manager.ModelRef, permissionMode, mode string) (manager.Info, error)
 	// StartFresh 用同一个 id 起全新会话（--session-id）：给「claude 那边没有转录」
 	// 的对话用，此时 --resume 必然让 CLI 退出，而 id 又不能换。
 	StartFresh(id, cwd, model, permissionMode string) (manager.Info, error)
 	StartFreshWithMode(id, cwd, model, permissionMode, mode string) (manager.Info, error)
+	StartFreshWithModel(id, cwd string, ref manager.ModelRef, permissionMode, mode string) (manager.Info, error)
 	// Fork 从已有对话复制出一个新会话（新 id 由 manager 生成），原会话不受影响。
 	Fork(oldID, cwd, model, permissionMode string) (manager.Info, error)
 	// ForkWithMode 让分叉出来的对话沿用原对话的模式。
 	ForkWithMode(oldID, cwd, model, permissionMode, mode string) (manager.Info, error)
+	ForkWithModel(oldID, cwd string, ref manager.ModelRef, permissionMode, mode string) (manager.Info, error)
+	// NoteModelSwitch 记录一次运行中的模型热切换，让 Info.Model 跟上进程。
+	NoteModelSwitch(id, model string)
 	Ensure(cwd, model, permissionMode string) (manager.Info, error)
 	Get(id string) (*session.Session, bool)
 	List() []manager.Info
