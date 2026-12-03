@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../common/SystemDialogs", () => ({ askConfirm: vi.fn().mockResolvedValue(true) }));
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { askConfirm } from "../common/SystemDialogs";
 import { DeploySettings } from "./DeploySettings";
 import { ClaudeInstallPrompt } from "./ClaudeInstallPrompt";
@@ -54,7 +54,9 @@ beforeEach(() => {
 describe("DeploySettings", () => {
   it("列出已安装版本并标出使用中的那个", () => {
     render(<DeploySettings />);
-    expect(screen.getByText("2.1.325")).toBeTruthy();
+    // 生效版本在状态卡与清单里各出现一次（状态卡回答「现在跑的是哪个」，
+    // 清单回答「这台机器上有哪些」），所以这里按出现次数断言而不是唯一匹配。
+    expect(screen.getAllByText("2.1.325").length).toBeGreaterThan(0);
     expect(screen.getByText("2.1.311")).toBeTruthy();
     expect(screen.getByText("使用中")).toBeTruthy();
     // 生效版本那一行不能再给「切换到此版本」。
@@ -155,6 +157,46 @@ describe("DeploySettings", () => {
     render(<DeploySettings />);
     expect(screen.getByText("安装失败")).toBeTruthy();
     expect(screen.getByText("完整性校验失败")).toBeTruthy();
+  });
+
+  // 已是最新版本时顶部不画状态卡：那一行的信息由清单第一行（带「使用中」）给，
+  // 两处都摆一遍就是同一句话在同一屏出现两次。
+  it("已是最新版本时不重复显示状态卡", () => {
+    render(<DeploySettings />);
+    expect(screen.queryByText(/有可用的新版本/)).toBeNull();
+    expect(screen.queryByText("当前生效")).toBeNull();
+  });
+
+  it("有更新时顶部给出更新入口，并直接安装最新版", async () => {
+    useAppStore.setState({
+      claude: { ...STATUS, latest: "2.1.330", update_available: true },
+    });
+    render(<DeploySettings />);
+    expect(screen.getByText(/有可用的新版本 2\.1\.330/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /更新到 2\.1\.330/ }));
+    await waitFor(() => expect(installClaude).toHaveBeenCalledWith("2.1.330", "npmmirror"));
+  });
+
+  // 「已安装」不再是颗禁用按钮：一颗淡掉的 primary 实心块看起来像「能点但暂时不
+  // 让你点」，而事实是这件事已经做完了。
+  it("选中已安装的版本时不摆安装按钮", () => {
+    useAppStore.setState({ claude: { ...STATUS, latest: "2.1.325" } });
+    render(<DeploySettings />);
+    // 只看「要安装的版本」那一行：沙箱依赖那一段也有个「安装」按钮（缺 bwrap 时），
+    // 按全页匹配会把它算进来。
+    const row = screen.getByText("要安装的版本").closest("div")!.parentElement!;
+    const controls = row.nextElementSibling!;
+    expect(within(controls as HTMLElement).queryByRole("button", { name: /^安装$/ })).toBeNull();
+    expect(within(controls as HTMLElement).getByText("已安装")).toBeTruthy();
+  });
+
+  // 生效版本那一行没有任何操作控件：它不能删、也不需要「切换」到自己。
+  it("生效版本行没有按钮", () => {
+    render(<DeploySettings />);
+    const row = screen.getByText("2.1.311").closest("li")!;
+    expect(within(row).getByRole("button", { name: "切换到此版本" })).toBeTruthy();
+    const activeRow = screen.getByText("使用中").closest("li")!;
+    expect(within(activeRow).queryByRole("button")).toBeNull();
   });
 });
 

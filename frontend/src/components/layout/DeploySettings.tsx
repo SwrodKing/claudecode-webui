@@ -1,19 +1,36 @@
-// 「设置 → 部署」：claude 二进制的版本管理。
+// 「设置 → 部署」：claude 二进制的版本管理 + 命令沙箱依赖。
 //
 // 应用不再内置 claude：二进制按版本从 npm 平台包下载到数据目录，按版本号隔离
 // 存放，面板里可以切换生效版本。切换只影响之后新建的会话——已经在跑的 claude
 // 进程把二进制载入了内存，不会也不需要热替换。
+//
+// 这一页回答的第一性问题只有一个：**现在能不能用、跑的是哪个版本、有没有更新**。
+// 所以顶部只在需要动手时给一块提示（没装任何版本 / 有更新），下面才是「能改什么」
+// （已安装清单 / 下载源 / 安装 / 沙箱依赖）。已安装且已是最新时那块是空的——
+// 那时这一页唯一的信息由清单第一行（带「使用中」徽章）给。
+//
+// 三条硬约定（细节见 `frontend/AGENTS.md` 第 26.0 条）：
+//   - 不显示安装路径，只报来源（托管 / 系统）；
+//   - 「已完成」用徽章表达，**不摆禁用按钮**；
+//   - 状态胶囊只走主题令牌（`StatusPill`），不要在这里写死 emerald/amber 色值。
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import { useT } from "../../lib/i18n";
 import { formatBytes } from "../../lib/attachments";
 import { Select } from "../common/Select";
 import { Button } from "../common/Button";
 import { askConfirm } from "../common/SystemDialogs";
-import { IconAlert, IconCheck, IconClose, IconDownload, IconRefresh, IconTrash } from "../common/Icons";
+import {
+  IconAlert,
+  IconCheck,
+  IconClose,
+  IconDownload,
+  IconRefresh,
+  IconTrash,
+} from "../common/Icons";
 import type { ClaudeJobPhase, ClaudeSource, ClaudeVersion } from "../../transport/types";
-import { Section } from "./settings/Section";
+import { Section, SettingRow, SettingRows } from "./settings/Section";
 
 const SOURCES: { value: ClaudeSource; zh: string; en: string }[] = [
   { value: "npmmirror", zh: "阿里云镜像", en: "Alibaba Cloud mirror" },
@@ -40,6 +57,36 @@ function phaseLabel(phase: ClaudeJobPhase, t: (zh: string, en: string) => string
     default:
       return phase;
   }
+}
+
+/**
+ * 状态胶囊：版本徽章与沙箱依赖共用。
+ *
+ * **色调只走主题令牌**（`ok` / `warn` / `muted`），不要像以前那样给沙箱那一颗
+ * 单独写 `bg-emerald-50 dark:bg-emerald-950/40` —— 同一页里两处「已安装」用两套
+ * 色值，切主题时其中一处必然漂移。
+ */
+function StatusPill({
+  tone,
+  icon,
+  children,
+}: {
+  tone: "ok" | "warn" | "muted";
+  icon?: ReactNode;
+  children: ReactNode;
+}) {
+  const cls =
+    tone === "ok"
+      ? "bg-ok/10 text-ok"
+      : tone === "warn"
+        ? "bg-warn/10 text-warn"
+        : "border border-line text-muted";
+  return (
+    <span className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] ${cls}`}>
+      {icon}
+      {children}
+    </span>
+  );
 }
 
 export function DeploySettings() {
@@ -82,6 +129,7 @@ export function DeploySettings() {
   const latest = claude?.latest ?? "";
   const job = claude?.job ?? null;
   const busy = installing || (job !== null && (job.phase === "downloading" || job.phase === "extracting" || job.phase === "verifying"));
+  const outdated = Boolean(claude?.update_available && latest && active);
 
   const check = async () => {
     setChecking(true);
@@ -123,9 +171,8 @@ export function DeploySettings() {
   };
 
   const pct = job && job.total > 0 ? Math.min(100, Math.round((job.downloaded / job.total) * 100)) : 0;
-  // 选中的版本已经装过时，安装按钮没有意义：直接显示「已安装」并禁用，
-  // 免得点了只换来一条 409 错误。
-  // 可安装列表：优先用「检查更新」的结果；没查过就只给最新版与已装版本之外的兜底。
+  // 可安装列表：优先用「检查更新」的结果；没查过就只给最新版（后端的状态里
+  // `latest` 是上一次检查的缓存，进程刚起来时可能为空）。
   const candidates = versions.length > 0 ? versions : latest ? [latest] : [];
   // 下拉里显示的版本必须就是「安装」按钮会装的那个：picked 为空时下拉回落
   // candidates[0]，而按钮却因为 !picked 一直禁用，看起来像是装不了。
@@ -133,190 +180,309 @@ export function DeploySettings() {
   const pickedInstalled = installed.some((v) => v.version === installVersion);
 
   return (
-    <div className="mx-auto max-w-2xl space-y-6 pb-2">
-      <h3 className="text-[15px] font-semibold text-ink">{t("部署", "Deployment")}</h3>
+    <div className="mx-auto max-w-2xl pb-2">
+      {/* 页头：这一页唯一一个跨分区的动作（检查更新）钉在右边。
+          它不能用「安装与更新」那一块的按钮代替——没装任何版本时最需要它，
+          而那时安装区里一个可选项都没有。 */}
+      <div className="flex items-start gap-3">
+        <div className="min-w-0 flex-1">
+          <h3 className="text-[15px] font-semibold text-ink">{t("部署", "Deployment")}</h3>
+          <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
+            {t(
+              "claude 二进制按版本安装在本机，切换只影响之后新建的会话。",
+              "claude binaries are installed per version on this machine; switching only affects conversations started afterwards.",
+            )}
+          </p>
+        </div>
+        <Button
+          size="sm"
+          variant="secondary"
+          icon={<IconRefresh size={13} />}
+          disabled={checking || busy}
+          onClick={() => void check()}
+        >
+          {checking ? t("检查中…", "Checking…") : t("检查更新", "Check for updates")}
+        </Button>
+      </div>
 
-      {installed.length === 0 && !busy && (
-        <div className="flex items-start gap-2 rounded-xl border border-warn/40 bg-warn/10 px-3 py-2.5 text-[11.5px] leading-relaxed text-ink">
+      {/* 需要行动的两种状态各占一块，**已安装且已是最新时这里什么都不画**：
+          那种情况下这一页唯一的信息是「跑的是哪个版本」，而下面清单的第一行
+          （带「使用中」徽章）已经说了。再摆一张状态卡就是同一句话在同一屏出现两次。 */}
+      {installed.length === 0 && !busy ? (
+        <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-warn/40 bg-warn/[0.07] px-3 py-2.5">
           <IconAlert size={14} className="mt-0.5 shrink-0 text-warn" />
-          <span>{t("尚未安装任何版本，claude 会话无法启动。先选一个源并安装最新版。", "No version installed yet — conversations cannot start. Pick a source and install the latest version.")}</span>
-        </div>
-      )}
-
-      <Section title={t("下载源", "Download source")}>
-        <Select
-          value={claude?.source ?? "npmmirror"}
-          ariaLabel={t("下载源", "Download source")}
-          onChange={(v) => void setClaudeSource(v)}
-          options={SOURCES.map((s) => ({ value: s.value, label: t(s.zh, s.en) }))}
-        />
-      </Section>
-
-      <Section title={t("已安装版本", "Installed versions")} desc={t("切换版本只影响之后新建的会话。", "Switching only affects conversations started afterwards.")}>
-        {installed.length === 0 ? (
-          <p className="text-[11.5px] text-faint">{t("暂无已安装版本。", "Nothing installed yet.")}</p>
-        ) : (
-          <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line">
-            {installed.map((v) => {
-              const isActive = v.version === active;
-              return (
-                <li key={v.version} className="flex items-center gap-2 px-3 py-2">
-                  <span className="font-mono text-[12px] text-ink">{v.version}</span>
-                  {isActive && (
-                    <span className="flex items-center gap-1 rounded-full bg-ok/15 px-1.5 py-0.5 text-[10px] text-ok">
-                      <IconCheck size={10} />
-                      {t("使用中", "In use")}
-                    </span>
-                  )}
-                  {v.version === latest && !isActive && (
-                    <span className="rounded-full border border-line px-1.5 py-0.5 text-[10px] text-muted">{t("最新", "Latest")}</span>
-                  )}
-                  {(v.in_use ?? 0) > 0 && (
-                    <span className="rounded-full border border-line px-1.5 py-0.5 text-[10px] text-muted">
-                      {t(`${v.in_use} 个对话使用中`, `${v.in_use} in use`)}
-                    </span>
-                  )}
-                  <span className="ml-auto text-[10.5px] text-faint">{formatBytes(v.size)}</span>
-                  <Button
-                    size="sm"
-                    variant={isActive ? "ghost" : "secondary"}
-                    disabled={isActive || busy}
-                    onClick={() => void setClaudeActive(v.version)}
-                  >
-                    {isActive ? t("当前", "Current") : t("切换到此版本", "Use this")}
-                  </Button>
-                  {!isActive && (
-                    <button
-                      type="button"
-                      onClick={() => void removeVersion(v)}
-                      disabled={busy}
-                      className="rounded-md p-1 text-muted hover:bg-black/5 hover:text-danger disabled:opacity-30"
-                      aria-label={`${t("删除版本", "Delete version")} ${v.version}`}
-                      title={t("删除版本", "Delete version")}
-                    >
-                      <IconTrash size={14} />
-                    </button>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </Section>
-
-      <Section title={t("安装与更新", "Install & update")}>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" size="sm" icon={<IconRefresh size={13} />} disabled={checking || busy} onClick={() => void check()}>
-            {checking ? t("检查中…", "Checking…") : t("检查更新", "Check for updates")}
-          </Button>
-          {candidates.length > 0 && (
-            <Select
-              value={installVersion}
-              ariaLabel={t("要安装的版本", "Version to install")}
-              onChange={setPicked}
-              className="min-w-[9rem]"
-              options={candidates.map((v) => ({
-                value: v,
-                label: installed.some((i) => i.version === v) ? `${v} · ${t("已安装", "installed")}` : v,
-              }))}
-            />
-          )}
-          <Button
-            variant="primary"
-            size="sm"
-            icon={<IconDownload size={13} />}
-            disabled={busy || !installVersion || pickedInstalled}
-            onClick={() => void install(installVersion)}
-          >
-            {busy ? t("安装中…", "Installing…") : pickedInstalled ? t("已安装", "Installed") : t("安装", "Install")}
-          </Button>
-          {busy && (
-            <Button variant="secondary" size="sm" icon={<IconClose size={13} />} onClick={() => void cancelClaudeInstall()}>
-              {t("取消安装", "Cancel")}
-            </Button>
-          )}
-          {latest && active && latest !== active && !busy && (
-            <Button variant="secondary" size="sm" onClick={() => void install(latest)}>
-              {t(`更新到 ${latest}`, `Update to ${latest}`)}
-            </Button>
-          )}
-        </div>
-
-        {job && (
-          <div className="mt-3 rounded-xl border border-line bg-canvas px-3 py-2.5">
-            <div className="flex items-center gap-2 text-[11.5px]">
-              <span className="font-mono text-ink">{job.version}</span>
-              <span className={job.phase === "error" ? "text-danger" : "text-muted"}>{phaseLabel(job.phase, t)}</span>
-              {job.total > 0 && job.phase !== "error" && (
-                <span className="ml-auto text-[10.5px] text-faint">
-                  {formatBytes(job.downloaded)} / {formatBytes(job.total)}
-                </span>
+          <div className="min-w-0 text-[11.5px] leading-relaxed text-ink">
+            <div className="font-medium">{t("尚未安装任何版本", "No version installed")}</div>
+            <div className="mt-0.5 text-muted">
+              {t(
+                "claude 会话无法启动。选一个下载源，在下面安装最新版。",
+                "Conversations cannot start. Pick a download source and install the latest version below.",
               )}
             </div>
-            {job.phase !== "error" && job.phase !== "cancelled" && (
-              <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-black/[0.07] dark:bg-white/10">
-                <div className="h-full rounded-full bg-brand transition-[width] duration-300" style={{ width: `${job.phase === "done" ? 100 : pct}%` }} />
-              </div>
-            )}
-            {job.phase === "error" && job.error && (
-              <p className="mt-1.5 break-words text-[10.5px] leading-relaxed text-danger">{job.error}</p>
-            )}
-            {job.phase === "cancelled" && (
-              <p className="mt-1.5 text-[10.5px] leading-relaxed text-muted">{t("安装已取消，临时文件已清理。", "Installation cancelled; temporary files were cleaned up.")}</p>
-            )}
           </div>
-        )}
-      </Section>
-
-      {claudeError && <p className="rounded-lg bg-rose-50 px-3 py-2 text-[11px] text-danger dark:bg-rose-950/30">{claudeError}</p>}
-
-      {/* 命令沙箱依赖：与 claude 版本无关的另一件可执行文件，但它同样属于
-          「这台机器上要装点什么才能用」，所以放在这一页。
-          装完自动把沙箱打开（store.installSandbox 里做），不必再回 CLI 页拨开关。 */}
-      <Section title={t("命令沙箱依赖", "Command sandbox dependency")}>
-        <p className="text-[11px] leading-relaxed text-muted">
-          {t(
-            "「工作区内修改」与「仅查看」两档权限靠命令沙箱实现，它需要一个 bubblewrap 可执行文件。装上之后沙箱会自动开启。",
-            "The Edit workspace and Read only permission modes rely on the command sandbox, which needs the bubblewrap executable. Installing it enables the sandbox automatically.",
-          )}
-        </p>
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <span
-            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] ${
-              sandbox?.available
-                ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400"
-                : "bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-400"
-            }`}
-          >
-            {sandbox?.available ? <IconCheck size={11} /> : <IconAlert size={11} />}
-            {sandbox?.available ? t("已安装", "Installed") : t("未安装", "Not installed")}
+        </div>
+      ) : outdated ? (
+        <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-brand/35 bg-brand-soft px-3 py-2.5">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand/15 text-brand">
+            <IconDownload size={14} />
           </span>
-          {sandbox?.available && sandbox.version && (
-            <span className="font-mono text-[10.5px] text-faint">{sandbox.version}</span>
-          )}
-          <Button
-            variant={sandbox?.available ? "secondary" : "primary"}
-            size="sm"
-            icon={<IconDownload size={13} />}
-            disabled={sandboxBusy}
-            onClick={async () => {
-              setSandboxBusy(true);
-              try {
-                await installSandbox();
-              } finally {
-                setSandboxBusy(false);
-              }
-            }}
-          >
-            {sandboxBusy ? t("安装中…", "Installing…") : sandbox?.available ? t("重新安装", "Reinstall") : t("安装", "Install")}
+          <span className="min-w-0 flex-1 text-[11.5px] leading-relaxed text-ink">
+            {t(
+              `有可用的新版本 ${latest}，当前运行的是 ${active}。`,
+              `Version ${latest} is available; ${active} is running.`,
+            )}
+          </span>
+          <Button variant="primary" size="sm" disabled={busy} onClick={() => void install(latest)}>
+            {t(`更新到 ${latest}`, `Update to ${latest}`)}
           </Button>
         </div>
-        {sandbox && !sandbox.available && sandbox.note && (
-          <p className="mt-2 break-words text-[10.5px] leading-relaxed text-faint">{sandbox.note}</p>
+      ) : null}
+
+      <div className="mt-5 space-y-5">
+        <Section
+          title={t("已安装版本", "Installed versions")}
+          desc={t(
+            "点「切换」把某个版本设为新建会话使用的二进制；正在跑的会话不受影响。",
+            "Use “Switch” to select the binary for new conversations; running sessions are unaffected.",
+          )}
+        >
+          {installed.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-line-strong px-3 py-5 text-center text-[11.5px] text-faint">
+              {t("暂无已安装版本", "Nothing installed yet")}
+            </p>
+          ) : (
+            <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line">
+              {installed.map((v) => {
+                const isActive = v.version === active;
+                return (
+                  <li
+                    key={v.version}
+                    // 窄屏时右侧那一组（体积 + 按钮）整体换到下一行：版本号与徽章
+                    // 不该被「切换」挤成两半，而体积本身是最不值得占宽度的一项。
+                    className="flex flex-wrap items-center gap-x-2 gap-y-1.5 px-3 py-2"
+                  >
+                    <span className={`font-mono text-[12px] ${isActive ? "font-medium text-ink" : "text-ink-2"}`}>
+                      {v.version}
+                    </span>
+                    {isActive ? (
+                      <StatusPill tone="ok" icon={<IconCheck size={10} />}>
+                        {t("使用中", "In use")}
+                      </StatusPill>
+                    ) : (
+                      v.version === latest && <StatusPill tone="muted">{t("最新", "Latest")}</StatusPill>
+                    )}
+                    {(v.in_use ?? 0) > 0 && (
+                      <StatusPill tone="muted">{t(`${v.in_use} 个对话使用中`, `${v.in_use} in use`)}</StatusPill>
+                    )}
+                    <span className="ml-auto shrink-0 font-mono text-[10.5px] text-faint">{formatBytes(v.size)}</span>
+                    {/* 生效版本那一行**没有按钮**：以前这里摆一颗禁用的「当前」，
+                        它在视觉上就是一颗灰掉的按钮，读起来像「点了没反应」而不是
+                        「不需要操作」。这一行的状态已经由「使用中」那枚徽章说清楚了。 */}
+                    {!isActive && (
+                      <div className="flex shrink-0 items-center gap-1">
+                        {/* 行内按钮的**可见文字只有两个字**（「切换」），完整说法放
+                            `aria-label`：四字标签在 320px 宽里会把版本号挤成省略号，
+                            而「切换到此版本」这层语义并不需要一直挂在屏幕上。 */}
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={busy}
+                          aria-label={t("切换到此版本", "Use this version")}
+                          onClick={() => void setClaudeActive(v.version)}
+                        >
+                          {t("切换", "Switch")}
+                        </Button>
+                        <button
+                          type="button"
+                          onClick={() => void removeVersion(v)}
+                          disabled={busy}
+                          className="rounded-md p-1.5 text-muted transition hover:bg-black/5 hover:text-danger disabled:opacity-30 dark:hover:bg-white/10"
+                          aria-label={`${t("删除版本", "Delete version")} ${v.version}`}
+                          title={t("删除版本", "Delete version")}
+                        >
+                          <IconTrash size={14} />
+                        </button>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </Section>
+
+        {/* 下载源与「选哪个版本装」是同一件事的两半（源只影响下载），所以并进同一块：
+            分成两个 Section 时中间隔着一条分隔线，读起来像两个互不相关的设置。 */}
+        <Section title={t("安装与更新", "Install & update")}>
+          <SettingRows>
+            <SettingRow
+              title={t("下载源", "Download source")}
+              desc={t("claude 平台包从哪个 npm 镜像取。国内网络优先用镜像。", "Which npm mirror the platform package comes from.")}
+            >
+              <Select
+                variant="pill"
+                value={claude?.source ?? "npmmirror"}
+                ariaLabel={t("下载源", "Download source")}
+                onChange={(v) => void setClaudeSource(v)}
+                options={SOURCES.map((s) => ({ value: s.value, label: t(s.zh, s.en) }))}
+                menuWidth={180}
+              />
+            </SettingRow>
+
+            <SettingRow
+              title={t("要安装的版本", "Version to install")}
+              desc={
+                candidates.length === 0
+                  ? t("还没有可安装的版本列表，先点右上角「检查更新」。", "No installable versions yet — use “Check for updates” at the top right first.")
+                  : t(`共 ${candidates.length} 个可选版本`, `${candidates.length} available`)
+              }
+            >
+              <div className="flex items-center gap-2">
+                {candidates.length > 0 && (
+                  <Select
+                    variant="pill"
+                    value={installVersion}
+                    ariaLabel={t("要安装的版本", "Version to install")}
+                    onChange={setPicked}
+                    // 下拉里只给版本号，**不追加「· 已安装」**：装没装由右边那枚徽章说，
+                    // 两处同时标注时选中的那一条会在同一行里出现两次「已安装」。
+                    options={candidates.map((v) => ({ value: v, label: v }))}
+                    menuWidth={180}
+                  />
+                )}
+                {/* 选中的版本已经装过时**不给按钮**，给一枚徽章：一颗 `disabled` 的
+                    `primary` 按钮仍然是品牌色的实心块（只是淡了一点），看起来像
+                    「能点、只是暂时不让你点」，而这里的事实是「这件事已经做完了」。 */}
+                {pickedInstalled ? (
+                  <StatusPill tone="ok" icon={<IconCheck size={10} />}>
+                    {t("已安装", "Installed")}
+                  </StatusPill>
+                ) : (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={<IconDownload size={13} />}
+                    disabled={busy || !installVersion}
+                    onClick={() => void install(installVersion)}
+                  >
+                    {busy ? t("安装中…", "Installing…") : t("安装", "Install")}
+                  </Button>
+                )}
+              </div>
+            </SettingRow>
+          </SettingRows>
+
+          {/* 进度块紧跟操作行：它就是那颗按钮的反馈，隔一段距离放着会让人以为
+              没点着（以前它和按钮之间还夹着「更新到 X」那颗按钮）。 */}
+          {job && (
+            <div className="mt-3 rounded-xl border border-line bg-panel px-3 py-2.5">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px]">
+                <StatusPill
+                  tone={job.phase === "error" ? "warn" : job.phase === "done" ? "ok" : "muted"}
+                  icon={job.phase === "done" ? <IconCheck size={10} /> : undefined}
+                >
+                  {phaseLabel(job.phase, t)}
+                </StatusPill>
+                <span className="font-mono text-[11.5px] text-ink">{job.version}</span>
+                {job.total > 0 && job.phase !== "error" && (
+                  <span className="ml-auto font-mono text-[10.5px] text-faint">
+                    {formatBytes(job.downloaded)} / {formatBytes(job.total)}
+                  </span>
+                )}
+                {busy && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon={<IconClose size={13} />}
+                    onClick={() => void cancelClaudeInstall()}
+                  >
+                    {t("取消安装", "Cancel")}
+                  </Button>
+                )}
+              </div>
+              {job.phase !== "error" && job.phase !== "cancelled" && (
+                <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-black/[0.07] dark:bg-white/10">
+                  <div
+                    className="h-full rounded-full bg-brand transition-[width] duration-300"
+                    style={{ width: `${job.phase === "done" ? 100 : pct}%` }}
+                  />
+                </div>
+              )}
+              {job.phase === "error" && job.error && (
+                <p className="mt-1.5 break-words text-[10.5px] leading-relaxed text-danger">{job.error}</p>
+              )}
+              {job.phase === "cancelled" && (
+                <p className="mt-1.5 text-[10.5px] leading-relaxed text-muted">
+                  {t("安装已取消，临时文件已清理。", "Installation cancelled; temporary files were cleaned up.")}
+                </p>
+              )}
+            </div>
+          )}
+        </Section>
+
+        {claudeError && (
+          <p className="flex items-start gap-1.5 rounded-lg border border-danger/30 bg-danger/[0.06] px-3 py-2 text-[11px] leading-relaxed text-danger">
+            <IconAlert size={13} className="mt-[1px] shrink-0" />
+            <span className="min-w-0 break-words">{claudeError}</span>
+          </p>
         )}
-      </Section>
+
+        {/* 命令沙箱依赖：与 claude 版本无关的另一件可执行文件，但它同样属于
+            「这台机器上要装点什么才能用」，所以放在这一页。
+            装完自动把沙箱打开（store.installSandbox 里做），不必再回 CLI 页拨开关。 */}
+        <Section title={t("命令沙箱依赖", "Command sandbox dependency")}>
+          <SettingRows>
+            <SettingRow
+              title="bubblewrap"
+              desc={
+                <>
+                  {t(
+                    "「工作区内修改」与「仅查看」两档权限靠命令沙箱实现，它需要这个可执行文件。装上之后沙箱会自动开启。",
+                    "The Edit workspace and Read only permission modes rely on the command sandbox, which needs this executable. Installing it enables the sandbox automatically.",
+                  )}
+                  {/* 只报版本与来源（托管 / 系统），**不显示安装路径**：这一页
+                      回答的是「装没装、用的哪个版本」，路径既不是用户能改的选项，
+                      又在窄屏上必然截断成半行看不懂的东西，需要它的是排障而不是配置。 */}
+                  {sandbox?.available && sandbox.version && (
+                    <span className="mt-1 block truncate font-mono text-[10px] text-faint">
+                      {sandbox.version}
+                      {sandbox.managed ? t(" · 由本应用托管", " · managed by this app") : t(" · 来自系统", " · from the system")}
+                    </span>
+                  )}
+                </>
+              }
+            >
+              <div className="flex items-center gap-2">
+                <StatusPill
+                  tone={sandbox?.available ? "ok" : "warn"}
+                  icon={sandbox?.available ? <IconCheck size={10} /> : <IconAlert size={10} />}
+                >
+                  {sandbox?.available ? t("已安装", "Installed") : t("未安装", "Not installed")}
+                </StatusPill>
+                <Button
+                  variant={sandbox?.available ? "secondary" : "primary"}
+                  size="sm"
+                  icon={<IconDownload size={13} />}
+                  disabled={sandboxBusy}
+                  onClick={async () => {
+                    setSandboxBusy(true);
+                    try {
+                      await installSandbox();
+                    } finally {
+                      setSandboxBusy(false);
+                    }
+                  }}
+                >
+                  {sandboxBusy ? t("安装中…", "Installing…") : sandbox?.available ? t("重新安装", "Reinstall") : t("安装", "Install")}
+                </Button>
+              </div>
+            </SettingRow>
+          </SettingRows>
+          {sandbox && !sandbox.available && sandbox.note && (
+            <p className="mt-2 break-words text-[10.5px] leading-relaxed text-faint">{sandbox.note}</p>
+          )}
+        </Section>
+      </div>
     </div>
   );
 }
-
-
