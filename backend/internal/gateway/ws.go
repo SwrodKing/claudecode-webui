@@ -536,6 +536,15 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 			return
 		}
 		if err == nil {
+			// 广播必须**先于**下面所有记账工作（touchConversation 会读改写整个
+			// conversations.json 并 fsync，NAS 上要几十毫秒）。这条广播是发送方之外
+			// 所有设备的「气泡来源」，而前端对它的去重按「上一条 result」切边界：
+			// 插话打断一个正在跑的回合时，CLI 几毫秒内就发交棒 result（实测
+			// 2.1.335，stdin 写完 ~10ms）；广播要是排在 result 之后到达，去重边界
+			// 已经被 result 切走，它会被当成新一轮的回显补出第二条气泡——转录里
+			// 只有一条，刷新后又只剩一条，界面与模型两头错乱（用户截图复现过）。
+			// 写完 stdin 就广播，磁盘 I/O 放到后面。
+			s.broadcastPromptEcho(id, promptEchoOf(cmd))
 			// 首条消息把对话落进持久化列表；后续消息刷新 last_active。
 			if info, ok := s.conversationInfo(id); ok {
 				created := s.touchConversation(info)
@@ -556,10 +565,6 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 					s.watchFirstTranscript(id)
 				}
 			}
-			// 同一会话的别的连接看不到这条提示词（CLI 不回显 stdin）：广播一份，
-			// 它们按内容去重后补上气泡。发送方自己也会收到，命中 samePromptEcho
-			// 后丢弃——不靠「谁发的」，多标签页同时开同一条对话时更省事。
-			s.broadcastPromptEcho(id, promptEchoOf(cmd))
 		}
 	case "interrupt":
 		err = sess.Interrupt()

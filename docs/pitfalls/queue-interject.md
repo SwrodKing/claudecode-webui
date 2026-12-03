@@ -32,6 +32,19 @@
   而「仅最终回答」按合并后的轮切，会藏掉上一轮真正的结论。
   老的会话没有那份记账文件 → 名单为空 → 插话算新一轮（少认一次只是观感退化成两段）。
   详见 `frontend/AGENTS.md`。
+- **`prompt.echo` 广播必须紧跟写 stdin，排在所有磁盘记账之前；去重要能跨过「刚落地的
+  交棒 result」**（两半是一个 bug，拆开修任何一半都会复发）：
+  插话打断一个正在跑的回合时（模型正在写正文、工具挪不进后台），CLI **几毫秒内**就发
+  交棒 `result`（实测 2.1.335：stdin 写完 ~10ms）。网关 dispatch 里如果先跑
+  `touchConversation`（读改写整个 conversations.json + fsync，NAS 上几十毫秒）再广播，
+  广播就落在 result 之后到达前端——`appendPromptEcho` 的去重按「上一条 result」切轮，
+  会被判成新一轮的回显，补出第二条气泡，而那条没有 `interjected` 标记、把轮次结构
+  切乱；转录里只有一条，刷新后又只剩一条（用户截图「连发两次、回答错乱、刷新自愈」）。
+  - 后端（gateway dispatch）：**写完 stdin 先 `broadcastPromptEcho`，再 touch / watch**。
+  - 前端（`lib/normalize/user.ts`）：`echoAlreadyShown` 的 `localOnly` 路径允许跨过
+    **几秒内**落地的 result（`RECENT_RESULT_WINDOW_MS`）继续往回找本地气泡——那是
+    「同一条消息的两个到达时刻」，不是轮边界。窗口必须短：隔了几秒重发同一句话是
+    用户真的又发了一遍，照旧显示两条（有测试钉住两侧）。
 - **交互**：回合进行中按 Enter = 入队（草稿清空，消息进输入框上方的「待发送」面板）；点正文
   **就地展开编辑框**（Enter 保存、Shift+Enter 换行、Esc 取消，位置不变；正文与附件都清空等于删掉
   这条，附件在编辑态里可逐个移除）；右侧垃圾桶一键删（编辑态里也有「删除」，不必先保存空文本）；

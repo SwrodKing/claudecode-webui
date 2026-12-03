@@ -25,6 +25,14 @@ import { applyTaskNotification, isAgentTool, subagentFromResult } from "./task";
 /** 文本文件附件的回显形态：`<file name="a.txt">…</file>`（见 protocol.UserMessage）。 */
 const FILE_BLOCK_RE = /^<file name="([^"]*)">/;
 
+/**
+ * 插话广播可以跨过的「刚落地的 result」窗口。
+ *
+ * 只护住「广播与交棒 result 一前一后到达」这个竞态（正常间隔几十毫秒，网络抖动
+ * 放大到几秒）；真正的轮边界（用户隔了几秒重发同一句话）不在这个窗口里，照旧切。
+ */
+const RECENT_RESULT_WINDOW_MS = 5_000;
+
 function fileNameOfBlock(block: unknown): string | undefined {
   const text = asRecord(block)?.text;
   if (typeof text !== "string") return undefined;
@@ -241,6 +249,8 @@ export function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions 
  *
  * 往回找的边界是**上一条 `result`**：一轮之内的本地气泡才算候选。跨过 result
  * 就是上一轮的事了，那里出现同样的话是用户真的又发了一遍，不能吞。
+ * 例外见 `crossRecentResult`：交棒 result 刚落地的一小段窗口内仍允许跨过去比，
+ * 否则插话广播晚于 result 到达时会被当成新一轮的回显补出第二条气泡。
  *
  * `hasImages` 为真时，两条都没有正文的空文本消息也算同一条（图片消息两边都可能
  * 没有文字，只能靠「都有图」认）。
@@ -252,13 +262,34 @@ export function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions 
 function echoAlreadyShown(items: Item[], text: string, hasImages = false, localOnly = false): boolean {
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const it = items[i];
-    if (it.kind === "result") return false; // 出了这一轮：不跨轮比对
+    if (it.kind === "result") {
+      // 交棒 result（插话把 CLI 的本轮中断掉的那条）刚落地时，广播可能还在路上——
+      // 那时本地气泡已经在 result 之前落了地。窗口内跨过这条 result 继续找；
+      // 窗口之外（result 已经不是「刚刚」）就是真正的轮边界，照旧不跨。
+      if (localOnly && crossRecentResult(it)) continue;
+      return false; // 出了这一轮：不跨轮比对
+    }
     if (it.kind !== "user") continue;
     if (localOnly && it.echoed) continue;
     if (samePromptEcho(it.text, text)) return true;
     if (hasImages && it.text === "" && (it.images?.length ?? 0) > 0) return true;
   }
   return false;
+}
+
+/**
+ * 这条 result 是不是「刚刚」落地的交棒 result。
+ *
+ * 插话打断一个正在跑的回合时，CLI 在几毫秒内就发 `result`（交棒）——比网关的
+ * `prompt.echo` 广播还快（广播要排在写盘/记账之后时更慢，见 gateway 的 dispatch）。
+ * 本地气泡乐观插入在前、result 与广播相继到达：去重要是被这条 result 拦住，
+ * 广播就补出第二条气泡，而转录里只有一条（刷新后又只剩一条）。给一个**几秒**的
+ * 宽限窗：窗口内 result 不算边界。窗口必须短——它是「同一条消息的两个到达时刻」
+ * 之间的正常间隔，不是「用户隔了几秒重发同一句话」的豁免；后者跨过真正的轮边界，
+ * 该显示成两条。
+ */
+function crossRecentResult(result: Extract<Item, { kind: "result" }>): boolean {
+  return Date.now() - result.ts <= RECENT_RESULT_WINDOW_MS;
 }
 
 /**
@@ -308,6 +339,9 @@ export function appendPromptEcho(
   // **往回找整轮**而不是只看最后一条，理由同 `echoAlreadyShown`：插话发生在回合
   // 进行中，本地气泡早被后续的 thinking / tool 顶走了，只看尾巴会把广播当成新消息
   // 再插一条——那条没有 `interjected` 标记，于是把这一轮切成两半。
+  // `localOnly` 还允许跨过「刚落地的交棒 result」：插话打断正在跑的回合时 CLI 几毫秒
+  // 内就发 result，广播要是排在它后面到达，没有这个豁免就会被 result 拦住、补出第二条
+  // 气泡（转录里只有一条，刷新后又只剩一条）。
   if (echoAlreadyShown(items, prompt, images.length > 0, true)) return items;
   return [
     ...items,

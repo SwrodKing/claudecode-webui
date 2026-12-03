@@ -2584,6 +2584,30 @@ describe("prompt.echo 插话去重（回合进行中）", () => {
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({ kind: "user", interjected: true });
   });
+
+  // 插话打断正在跑的回合时，CLI 几毫秒内就发交棒 result（实测 2.1.335）；
+  // 广播要是排在它后面到达，没有豁免就会被 result 拦住、补出第二条气泡——
+  // 转录里只有一条，刷新后又只剩一条（用户截图复现过「连发两次」）。
+  it("交棒 result 刚落地时，广播仍能命中 result 之前的本地气泡", () => {
+    let items: Item[] = appendUser([], "开始干活", undefined, false);
+    items = appendUser(items, "顺便看看日志", undefined, true);
+    // CLI 立刻中断本轮：交棒 result 在广播之前到达（ts 是刚落地的时刻）。
+    items = [...items, { id: "r1", seq: 0, ts: Date.now(), kind: "result" } as Item];
+
+    items = appendPromptEcho(items, { text: "顺便看看日志", interjected: true });
+    expect(items.filter((i) => i.kind === "user")).toHaveLength(2);
+  });
+
+  // 窗口之外（result 已经不是「刚刚」）就是真正的轮边界：隔了几秒重发同一句话
+  // 是用户的第二次发送，必须照常显示成两条。
+  it("result 不是刚落地时照旧不跨轮，广播补成第二条", () => {
+    let items: Item[] = appendUser([], "开始干活", undefined, false);
+    items = appendUser(items, "顺便看看日志", undefined, true);
+    items = [...items, { id: "r2", seq: 0, ts: Date.now() - 30_000, kind: "result" } as Item];
+
+    const after = appendPromptEcho(items, { text: "顺便看看日志", interjected: true });
+    expect(after.filter((i) => i.kind === "user")).toHaveLength(3);
+  });
 });
 
 // 重连补不齐时整份重放转录，需要跟本地那份合并：
