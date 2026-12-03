@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hasFinePointer } from "./pointer";
+import { hasFinePointer, hasTouchPointer } from "./pointer";
 
 describe("hasFinePointer", () => {
   afterEach(() => {
@@ -17,5 +17,24 @@ describe("hasFinePointer", () => {
 
     vi.stubGlobal("matchMedia", () => ({ matches: false }));
     expect(hasFinePointer()).toBe(false);
+  });
+});
+
+describe("hasTouchPointer", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // 与 hasFinePointer 是同一份判据的反面：两者永远不能同时为真。
+  it("没有精确指针就是触屏", () => {
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q === "(pointer: fine)" }));
+    expect(hasTouchPointer()).toBe(false);
+
+    vi.stubGlobal("matchMedia", () => ({ matches: false }));
+    expect(hasTouchPointer()).toBe(true);
+  });
+
+  it("读不到 matchMedia 时按桌面处理", () => {
+    expect(hasTouchPointer()).toBe(false);
   });
 });

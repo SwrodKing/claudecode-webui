@@ -10,6 +10,7 @@ import { CommandMenu } from "./CommandMenu";
 import { useMention, type MentionKeyEvent } from "./useMention";
 import { readDraft, writeDraft } from "../../lib/drafts";
 import { resolveBusySubmit, useBusyEnter } from "../../lib/busyEnter";
+import { hasTouchPointer } from "../../lib/pointer";
 import { useLocale, useT } from "../../lib/i18n";
 import type { ModelOption } from "../../lib/providerForm";
 import {
@@ -346,7 +347,14 @@ export function Composer({
     setFiles([]);
     setFileError(null);
     const el = ref.current;
-    if (el) el.style.height = "auto";
+    if (el) {
+      el.style.height = "auto";
+      // 手机上把软键盘收起来：消息已经交出去了（直接发或进待发送队列），而键盘还占着
+      // 半屏——挡住的正是刚发出去的那条与随后的回复。桌面不 blur：按 Enter 之后
+      // 接着打下一句是常态，收掉焦点就得再点一次输入框才回得来。
+      // 判据是**指针精度**而不是宽度断点：平板横屏够宽，但仍然是触屏、一样是软键盘。
+      if (hasTouchPointer()) el.blur();
+    }
   };
 
   /** 点一下待发送消息：就地展开编辑框（位置不变，改完这一轮结束照样按原顺序发）。 */

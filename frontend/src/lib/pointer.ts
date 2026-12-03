@@ -12,3 +12,14 @@ export function hasFinePointer(): boolean {
   const mq = window.matchMedia?.("(pointer: fine)");
   return mq ? mq.matches : true;
 }
+
+/**
+ * 触屏（手机 / 平板）：软键盘是跟着焦点来的。
+ *
+ * 用在「提交完一条消息之后要不要收起软键盘」这类判断上——手机上把消息发出去了，
+ * 键盘还占着半个屏幕、挡住的正是刚发出去的那条；桌面上则相反，按 Enter 之后
+ * 通常还要接着打下一句，blur 掉得再点一次输入框才回得来。
+ */
+export function hasTouchPointer(): boolean {
+  return !hasFinePointer();
+}

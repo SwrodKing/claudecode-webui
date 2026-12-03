@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Composer } from "./Composer";
 import { moveDraft, readDraft, writeDraft } from "../../lib/drafts";
@@ -626,6 +626,81 @@ describe("Composer 发送结果", () => {
   it("重连进行中提示「正在重连…」", () => {
     setup({ sendBlocked: true });
     expect(screen.getByPlaceholderText("正在重连…")).toBeInTheDocument();
+  });
+});
+
+describe("Composer 发送后收起软键盘", () => {
+  const textarea = () => screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
+
+  /** 桩成「有没有精确指针」那一份判定（`lib/pointer` 只看 `matches`）。 */
+  function stubPointer(fine: boolean) {
+    vi.stubGlobal("matchMedia", (q: string) => ({
+      matches: fine === q.includes("pointer: fine"),
+      media: q,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+    }));
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const focusInput = () => {
+    const el = textarea();
+    el.focus();
+    expect(document.activeElement).toBe(el);
+    return el;
+  };
+
+  it("触屏：直接发送之后收起键盘", async () => {
+    stubPointer(false);
+    const onSend = vi.fn().mockResolvedValue(true);
+    setup({ onSend });
+    const el = focusInput();
+    fireEvent.change(el, { target: { value: "你好" } });
+    fireEvent.keyDown(el, { key: "Enter" });
+
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+    await waitFor(() => expect(document.activeElement).not.toBe(el));
+  });
+
+  it("触屏：进待发送队列之后同样收起键盘", () => {
+    stubPointer(false);
+    const onQueue = vi.fn(() => true);
+    setup({ busy: true, onQueue });
+    const el = focusInput();
+    fireEvent.change(el, { target: { value: "改成不用 lodash" } });
+    fireEvent.keyDown(el, { key: "Enter" });
+
+    expect(onQueue).toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(el);
+  });
+
+  it("发送失败（草稿保留）不动焦点", async () => {
+    stubPointer(false);
+    const onSend = vi.fn().mockResolvedValue(false);
+    setup({ onSend });
+    const el = focusInput();
+    fireEvent.change(el, { target: { value: "这段提示词不能丢" } });
+    fireEvent.keyDown(el, { key: "Enter" });
+
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+    expect(document.activeElement).toBe(el);
+  });
+
+  it("桌面：按 Enter 之后焦点留在输入框（还要接着打下一句）", async () => {
+    stubPointer(true);
+    const onSend = vi.fn().mockResolvedValue(true);
+    setup({ onSend });
+    const el = focusInput();
+    fireEvent.change(el, { target: { value: "你好" } });
+    fireEvent.keyDown(el, { key: "Enter" });
+
+    await waitFor(() => expect(textarea().value).toBe(""));
+    expect(document.activeElement).toBe(textarea());
   });
 });
 
