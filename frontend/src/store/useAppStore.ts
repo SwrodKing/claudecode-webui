@@ -11,21 +11,18 @@
 import { create } from "zustand";
 import { apiFetch, setToken } from "../lib/runtime";
 import { errText } from "../lib/errors";
+import { itemsFromTranscript } from "../lib/transcript";
 import {
   appendError,
   settleStreaming,
   appendPromptEcho,
   appendUser,
   applyCLI,
-  attachTurnUsage,
   commandsChanged,
   isTurnResult,
-  interjectedPromptRows,
   mergeReplayed,
-  prependSystem,
   settleSubagents,
   subagentFrame,
-  turnsFromTranscript,
 } from "../lib/normalize";
 import {
   applyUsageMessage,
@@ -1260,37 +1257,6 @@ function dropArchiveQueue(id: string) {
       `Dropped ${pending.length} queued message(s) when archiving`,
     ),
   );
-}
-
-/** 把 `/api/history/transcript` 的原始事件行折成渲染用的消息列表。 */
-function itemsFromTranscript(tr: TranscriptPayload): Item[] {
-  let next: Item[] = [];
-  // 插话名单来自宿主机记账（`interjected_uuids`）：转录里 `priority=now` 与排队投递
-  // 的 user 行字段完全相同（实测 2.1.330，18/18 一致），不存在可推断的信息。
-  // 老会话没有这份名单时为空的，那时插话算新一轮。
-  const interjected = interjectedPromptRows(tr.lines ?? [], tr.interjected_uuids);
-  (tr.lines ?? []).forEach((line, index) => {
-    const rec = line as { timestamp?: unknown };
-    const at = typeof rec.timestamp === "string" ? Date.parse(rec.timestamp) : NaN;
-    // replay=true：关掉「CLI 回显去重」。那套去重是给实时流用的（本地已经乐观插过
-    // 一条气泡），转录里每条 user 行都是真的发过的，而且转录没有 result 行、按 result
-    // 划的轮边界永远触发不到——开着它会把用户重复发送的同一句话吞掉。
-    next = applyCLI(next, line, Number.isFinite(at) ? at : Date.now(), undefined, {
-      replay: true,
-      interjected: interjected.has(index),
-    });
-  });
-  // 转录里没有 result 行（claude 只把 result 写 stdout），所以「本轮耗时 ·
-  // 输出 tok」必须从 assistant / api-request 行自己推，否则刷新后全丢。
-  next = attachTurnUsage(next, turnsFromTranscript(tr.lines ?? [], tr.interjected_uuids));
-  // 子代理的收尾状态只在 `subagents/*.meta.json` 里：主转录没有 `system/task_*`，
-  // 被中断（TaskStop）的那些连 `<task-notification>` 都不写——不在这里结算，
-  // 重开对话后页头会一直给它们转圈。
-  next = settleSubagents(next, tr.subagents);
-  // 后端只回放最近 20k 行 / 16MB；被截断时必须说出来，否则用户会以为
-  // 这段对话本来就这么短。
-  if (tr.truncated) next = prependSystem(next, "更早的消息已被省略（只保留最近一段转录）");
-  return next;
 }
 
 /**

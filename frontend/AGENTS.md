@@ -20,6 +20,8 @@ src/
   lib/normalize/       CLI 原始消息 → Item（纯函数，最重要的可测单元；按帧类型分文件，
                        对外只有 index.ts 一个入口）
   lib/transcriptRows.ts 转录行的判定（是否提问 / 插话 / 注入行），normalize 与 usage 共用
+  lib/transcript.ts    转录 → 消息流（itemsFromTranscript）：逐行归一 + 轮用量回填
+                       + 子代理结算 + 截断提示（打开/重连/补读三条路径共用）
   lib/diff.ts          Edit 卡片的 diff 构造
   lib/runtime.ts       baseurl / token / fetch 封装
   lib/i18n.tsx         极简双语（useT(中文, English)）
