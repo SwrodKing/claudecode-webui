@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"ccweb/backend/internal/atomicfile"
 )
 
 // ErrNotFound 表示对话没有应用级记录。
@@ -433,39 +435,14 @@ func (s *Store) mutate(fn func(*storedFile) error) error {
 	return nil
 }
 
+// writeFile 原子替换对话元数据：目录 0700、文件 0600。
 func writeFile(path string, v storedFile) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("conversation: 创建目录: %w", err)
-	}
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return fmt.Errorf("conversation: 序列化: %w", err)
-	}
-	b = append(b, '\n')
-
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".conversations-*")
-	if err != nil {
-		return fmt.Errorf("conversation: 创建临时文件: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("conversation: chmod: %w", err)
-	}
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("conversation: 写入: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("conversation: sync: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("conversation: 关闭: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("conversation: 替换: %w", err)
+	if err := atomicfile.WriteJSON(path, v, atomicfile.Options{
+		MkdirPerm: 0o700,
+		Perm:      0o600,
+		Prefix:    ".conversations-",
+	}); err != nil {
+		return fmt.Errorf("conversation: %w", err)
 	}
 	return nil
 }

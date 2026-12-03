@@ -22,11 +22,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"ccweb/backend/internal/atomicfile"
 )
 
 // Channel 是请求到达本进程的通道。
@@ -368,48 +369,17 @@ func (g *Guard) persist() error {
 
 	// map 顺序随机：排一下，同一份会话表每次写出来的字节稳定，便于比对与备份。
 	sort.Slice(out.Sessions, func(i, j int) bool { return out.Sessions[i].Token < out.Sessions[j].Token })
-	b, err := json.MarshalIndent(out, "", "  ")
-	if err != nil {
-		return fmt.Errorf("authz: 编码登录会话表: %w", err)
-	}
-	dir := filepath.Dir(path)
-	if dir != "" && dir != "." {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("authz: 创建会话表目录 %s: %w", dir, err)
-		}
-	}
-	temp, err := os.CreateTemp(dir, ".access_sessions-*.json")
-	if err != nil {
-		return fmt.Errorf("authz: 创建会话表临时文件: %w", err)
-	}
-	name := temp.Name()
-	defer os.Remove(name) // rename 成功后这里是 no-op
-	if err := temp.Chmod(0o600); err != nil {
-		temp.Close()
-		return fmt.Errorf("authz: 设置会话表权限: %w", err)
-	}
-	if _, err := temp.Write(b); err != nil {
-		temp.Close()
-		return fmt.Errorf("authz: 写入会话表: %w", err)
-	}
-	if err := temp.Sync(); err != nil {
-		temp.Close()
-		return fmt.Errorf("authz: 落盘会话表: %w", err)
-	}
-	if err := temp.Close(); err != nil {
-		return fmt.Errorf("authz: 关闭会话表: %w", err)
-	}
-	if err := os.Rename(name, path); err != nil {
-		return fmt.Errorf("authz: 替换会话表 %s: %w", path, err)
-	}
-	// rename 只保证「指向新 inode」，目录项本身也要落盘：否则掉电后可能回到旧文件
-	// （甚至找不到文件），那时所有已登录设备都要重登一次。
-	if d, err := os.Open(dir); err == nil {
-		syncErr := d.Sync()
-		_ = d.Close()
-		if syncErr != nil {
-			return fmt.Errorf("authz: 落盘会话表目录 %s: %w", dir, syncErr)
-		}
+	// 落盘交给 atomicfile：它做「临时文件 + fsync + rename + 目录 fsync」。
+	//
+	// 目录 fsync 对这份文件尤其要紧：只 rename 不落目录项的话，掉电后可能回到旧文件
+	// （甚至找不到文件），那时所有已登录设备都要重登一次。这条理由原本只有这里写着，
+	// 现在它是 atomicfile 对所有持久化文件的默认行为。
+	if err := atomicfile.WriteJSON(path, out, atomicfile.Options{
+		MkdirPerm: 0o700,
+		Perm:      0o600,
+		Prefix:    ".access_sessions-",
+	}); err != nil {
+		return fmt.Errorf("authz: %w", err)
 	}
 	return nil
 }

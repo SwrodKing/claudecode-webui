@@ -17,6 +17,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"ccweb/backend/internal/atomicfile"
 )
 
 // 技能来源。与 claude 的加载位置一一对应。
@@ -310,23 +312,11 @@ func (m *Manager) Save(scope, cwd, name, content string) (Doc, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return Doc{}, err
 	}
-	tmp, err := os.CreateTemp(dir, ".SKILL-*.tmp")
-	if err != nil {
-		return Doc{}, err
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }() // rename 成功后这里是 no-op
-	if _, err := tmp.WriteString(content); err != nil {
-		_ = tmp.Close()
-		return Doc{}, err
-	}
-	if err := tmp.Close(); err != nil {
-		return Doc{}, err
-	}
-	if err := os.Chmod(tmpName, 0o644); err != nil {
-		return Doc{}, err
-	}
-	if err := os.Rename(tmpName, filepath.Join(dir, "SKILL.md")); err != nil {
+	// 技能是用户内容（项目技能还会进仓库），权限 0644 而不是应用数据文件的 0600。
+	if err := atomicfile.Write(filepath.Join(dir, "SKILL.md"), []byte(content), atomicfile.Options{
+		Perm:   0o644,
+		Prefix: ".SKILL-",
+	}); err != nil {
 		return Doc{}, err
 	}
 	return m.Read(scope, cwd, name)

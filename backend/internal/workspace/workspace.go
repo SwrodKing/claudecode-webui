@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"ccweb/backend/internal/atomicfile"
 )
 
 // ErrNotFound 表示目录不在授权列表里。
@@ -431,38 +433,12 @@ func nameOf(p string) string {
 
 // writeFile 原子替换授权目录文件；内容不含密钥，仍然用 0600 保持一致性。
 func writeFile(path string, v storedFile) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("workspace: 创建目录: %w", err)
-	}
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return fmt.Errorf("workspace: 序列化: %w", err)
-	}
-	b = append(b, '\n')
-
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".workspaces-*")
-	if err != nil {
-		return fmt.Errorf("workspace: 创建临时文件: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("workspace: chmod: %w", err)
-	}
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("workspace: 写入: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("workspace: sync: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("workspace: 关闭: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("workspace: 替换: %w", err)
+	if err := atomicfile.WriteJSON(path, v, atomicfile.Options{
+		MkdirPerm: 0o700,
+		Perm:      0o600,
+		Prefix:    ".workspaces-",
+	}); err != nil {
+		return fmt.Errorf("workspace: %w", err)
 	}
 	return nil
 }

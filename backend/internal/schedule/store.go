@@ -12,11 +12,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"ccweb/backend/internal/atomicfile"
 )
 
 // 任务状态。
@@ -402,31 +403,19 @@ func (s *Store) Delete(id string) (Task, error) {
 	return Task{}, ErrNotFound
 }
 
-// save 原子替换整份文件（同目录临时文件 + rename）。调用方必须持锁。
+// save 原子替换整份文件。调用方必须持锁。
+//
+// 权限用 0600：文件里是任务的正文（用户让模型做什么），与 settings.json 同一档。
+// 目录 0700 同理（原来这里是 0755，与 backend/AGENTS.md 第 2 节的约定不一致，
+// 而且没有任何注释说明那是有意为之）。
 func (s *Store) save() error {
-	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
-		return fmt.Errorf("schedule: 创建目录: %w", err)
-	}
 	s.data.Version = 1
-	raw, err := json.MarshalIndent(s.data, "", "  ")
-	if err != nil {
-		return fmt.Errorf("schedule: 序列化任务: %w", err)
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".schedules-*.json")
-	if err != nil {
-		return fmt.Errorf("schedule: 创建临时文件: %w", err)
-	}
-	name := tmp.Name()
-	defer func() { _ = os.Remove(name) }()
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("schedule: 写入临时文件: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("schedule: 关闭临时文件: %w", err)
-	}
-	if err := os.Rename(name, s.path); err != nil {
-		return fmt.Errorf("schedule: 替换 %s: %w", s.path, err)
+	if err := atomicfile.WriteJSON(s.path, s.data, atomicfile.Options{
+		MkdirPerm: 0o700,
+		Perm:      0o600,
+		Prefix:    ".schedules-",
+	}); err != nil {
+		return fmt.Errorf("schedule: %w", err)
 	}
 	// 记下新文件的指纹，免得下一次操作把「自己刚写的」当成别人改的再读一遍。
 	if st, err := os.Stat(s.path); err == nil {

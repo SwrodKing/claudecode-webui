@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"ccweb/backend/internal/atomicfile"
 	"ccweb/backend/internal/envpath"
 	"ccweb/backend/internal/netproxy"
 )
@@ -397,37 +398,20 @@ func ensureWritable(base, target string) error {
 	return nil
 }
 
-// writeJSONFile 原子写回一个 JSON 文件：同目录临时文件 + rename。
+// writeJSONFile 原子写回一个 JSON 文件。
 //
-// claude 会在新建会话时随时读这份配置，写到一半被读到就是「配置损坏」。
+// claude 会在新建会话时随时读这份配置，写到一半被读到就是「配置损坏」——
+// rename 保证不会读到半截，fsync 保证掉电后新内容还在，两者都由 atomicfile 做。
+//
+// defaultMode 只在目标文件**不存在**时生效：配置文件可能是仓库文件
+// （项目级 .mcp.json）或用户特意 chmod 过的，沿用现有权限比覆盖它更合适。
 func writeJSONFile(path string, v any, defaultMode os.FileMode) error {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return fmt.Errorf("mcp: 序列化配置: %w", err)
-	}
-	b = append(b, '\n')
-	mode := defaultMode
-	if fi, err := os.Stat(path); err == nil {
-		mode = fi.Mode().Perm()
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".mcp-*.tmp")
-	if err != nil {
-		return fmt.Errorf("mcp: 建临时文件: %w", err)
-	}
-	name := tmp.Name()
-	defer func() { _ = os.Remove(name) }() // rename 成功后这里是 no-op
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("mcp: 写临时文件: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("mcp: 关闭临时文件: %w", err)
-	}
-	if err := os.Chmod(name, mode); err != nil {
-		return fmt.Errorf("mcp: 设置权限: %w", err)
-	}
-	if err := os.Rename(name, path); err != nil {
-		return fmt.Errorf("mcp: 落盘: %w", err)
+	if err := atomicfile.WriteJSON(path, v, atomicfile.Options{
+		KeepPerm: true,
+		Perm:     defaultMode,
+		Prefix:   ".mcp-",
+	}); err != nil {
+		return fmt.Errorf("mcp: %w", err)
 	}
 	return nil
 }

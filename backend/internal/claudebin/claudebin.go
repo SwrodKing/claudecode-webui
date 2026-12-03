@@ -31,11 +31,12 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
+	"ccweb/backend/internal/atomicfile"
 	"ccweb/backend/internal/netproxy"
-	"strings"
 )
 
 // 支持的 npm 源标识。字符串直接落盘，改名会让老配置失效。
@@ -216,16 +217,14 @@ func (m *Manager) persist() error {
 	st := m.st
 	m.mu.Unlock()
 
-	b, err := json.MarshalIndent(st, "", "  ")
-	if err != nil {
-		return fmt.Errorf("claudebin: 序列化状态: %w", err)
-	}
-	tmp := m.statePath + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
-		return fmt.Errorf("claudebin: 写状态: %w", err)
-	}
-	if err := os.Rename(tmp, m.statePath); err != nil {
-		return fmt.Errorf("claudebin: 替换状态: %w", err)
+	// 原来这里是「固定临时名 state.json.tmp + WriteFile + rename」：固定名字意味着
+	// 两个进程/两次调用会踩同一份临时文件，而且没有 fsync——掉电后可能回到旧状态，
+	// 表现为「面板里切过的版本在重启后自己变回去了」。交给 atomicfile 一并解决。
+	if err := atomicfile.WriteJSON(m.statePath, st, atomicfile.Options{
+		Perm:   0o644,
+		Prefix: ".state-",
+	}); err != nil {
+		return fmt.Errorf("claudebin: %w", err)
 	}
 	return nil
 }

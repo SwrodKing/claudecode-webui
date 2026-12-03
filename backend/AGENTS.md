@@ -10,6 +10,7 @@ internal/config      环境变量解析（唯一允许读 os.Getenv 的地方，
 internal/gateway     HTTP/WS 入口、两条通道（unix socket / TCP）、baseurl 剥离、路由、SPA、鉴权中间件
 internal/wsframe     WebSocket 帧编解码（零依赖，服务端视角）
 internal/hub         topic → 订阅者集合的广播
+internal/atomicfile  「临时文件 + fsync + rename + 目录 fsync」原子替换一个文件（零依赖）
 internal/agent/protocol   stream-json 编解码与消息构造（纯函数）
 internal/agent/process    定位 claude、拼参数、净化环境、启动进程
 internal/agent/session    单会话状态机（握手/轮次/审批/中断）
@@ -155,7 +156,13 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
 不变量：
 
 - **所有持久化文件落在 `CCWEB_DATA_DIR` 下**，路径由 `config.SettingsFile` 决定。
-- 写盘必须 `tmp + rename` 原子替换，权限 **0600**（文件里有密钥）。
+- 写盘一律走 `internal/atomicfile`（`Write` / `WriteJSON`）：同目录临时文件 +
+  fsync + rename + **目录 fsync**，默认权限 **0600**（文件里有密钥）。
+  **不要再手写一遍 tmp+rename**——这个包存在的原因就是那十来份实现各自漏了不同的步骤
+  （只有 authz 做了目录 fsync、mcp 漏了文件 fsync、schedule 用 0755 建目录），
+  而没有一处注释说得清那是取舍还是遗漏。两个例外是显式声明、不是默认：
+  `KeepPerm`（沿用目标文件现有权限，用于仓库文件 `.mcp.json`）与
+  `BestEffort`（跳过 fsync，只给可再生的缓存用）。
 - `Public()` 是唯一对外视图：密钥只给 `*_set` 与脱敏串，**任何响应都不得回传明文**。
 - **对外 JSON 里的切片字段永远不能是 nil**：`append([]string(nil), 空...)` 返回 nil，
   会序列化成 `null`，前端 `p.models.map` 直接抛 TypeError、整页白屏。

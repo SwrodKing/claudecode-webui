@@ -17,12 +17,12 @@ import (
 	"fmt"
 	neturl "net/url"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"ccweb/backend/internal/atomicfile"
 	"ccweb/backend/internal/authz"
 )
 
@@ -1173,7 +1173,7 @@ func (s *Store) Apply(p Patch) (Public, error) {
 
 	// 校验与合并做完就放锁，写盘不在锁内。
 	s.mu.Unlock()
-	if err := writeAtomic(s.path, next); err != nil {
+	if err := writeFile(s.path, next); err != nil {
 		return Public{}, err
 	}
 	s.mu.Lock()
@@ -1309,42 +1309,17 @@ func dedupe(in []string) []string {
 	return out
 }
 
-// writeAtomic 先写临时文件再 rename，避免半截文件；权限固定 0600。
-func writeAtomic(path string, v Settings) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("settings: 创建目录 %s: %w", dir, err)
-	}
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return fmt.Errorf("settings: 序列化: %w", err)
-	}
-	b = append(b, '\n')
-
-	tmp, err := os.CreateTemp(dir, ".settings-*.json")
-	if err != nil {
-		return fmt.Errorf("settings: 创建临时文件: %w", err)
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return fmt.Errorf("settings: chmod: %w", err)
-	}
-	if _, err := tmp.Write(b); err != nil {
-		tmp.Close()
-		return fmt.Errorf("settings: 写入: %w", err)
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return fmt.Errorf("settings: fsync: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("settings: 关闭: %w", err)
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return fmt.Errorf("settings: 替换: %w", err)
+// writeFile 原子替换设置文件：目录 0700、文件 0600（里面有密钥）。
+//
+// 落盘细节（临时文件 + fsync + rename + 目录 fsync）全部交给 atomicfile，
+// 这里只说明本文件的取值。
+func writeFile(path string, v Settings) error {
+	if err := atomicfile.WriteJSON(path, v, atomicfile.Options{
+		MkdirPerm: 0o700,
+		Perm:      0o600,
+		Prefix:    ".settings-",
+	}); err != nil {
+		return fmt.Errorf("settings: %w", err)
 	}
 	return nil
 }

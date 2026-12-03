@@ -2073,7 +2073,7 @@ func TestWriteTimesOutWhenPeerStopsReading(t *testing.T) {
 // stuckWriter 的 Write 一直阻塞（模拟「claude 进程不读 stdin」）。
 type stuckWriter struct{ blocked chan struct{} }
 
-func (w *stuckWriter) Read([]byte) (int, error)  { return 0, io.EOF }
+func (w *stuckWriter) Read([]byte) (int, error) { return 0, io.EOF }
 func (w *stuckWriter) Close() error             { return nil }
 func (w *stuckWriter) Write(b []byte) (int, error) {
 	<-w.blocked

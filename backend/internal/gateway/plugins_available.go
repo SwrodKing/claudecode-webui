@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"ccweb/backend/internal/atomicfile"
 	"ccweb/backend/internal/plugin"
 )
 
@@ -108,33 +109,18 @@ func (s *Server) loadPluginCache() {
 // savePluginCache 把目录落到 CCWEB_DATA_DIR（原子替换）。
 //
 // 写入失败只记日志：缓存丢了顶多下次多读一次 CLI，不该让一次刷新变成失败。
+// 这是全项目唯一用 BestEffort 的落盘——它确实可再生产，其余文件都抗掉电。
 func (s *Server) savePluginCache(items []pluginAvailable, at time.Time, note string) {
 	path := s.pluginCachePath()
 	if path == "" {
 		return
 	}
 	cache := pluginAvailableCache{Home: s.d.Plugins.Home(), FetchedAt: at, Items: items, Note: note}
-	b, err := json.Marshal(cache)
-	if err != nil {
-		s.log.Printf("序列化插件目录缓存失败: %v", err)
-		return
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "plugins-available-*.json")
-	if err != nil {
-		s.log.Printf("写插件目录缓存失败: %v", err)
-		return
-	}
-	defer func() { _ = os.Remove(tmp.Name()) }()
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		s.log.Printf("写插件目录缓存失败: %v", err)
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		s.log.Printf("写插件目录缓存失败: %v", err)
-		return
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := atomicfile.WriteJSON(path, cache, atomicfile.Options{
+		Perm:       0o600,
+		Prefix:     "plugins-available-",
+		BestEffort: true,
+	}); err != nil {
 		s.log.Printf("写插件目录缓存失败: %v", err)
 	}
 }
