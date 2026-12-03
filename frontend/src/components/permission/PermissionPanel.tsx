@@ -1,11 +1,12 @@
 import { useMemo, useState } from "react";
 import type { PermissionPayload, PermissionSuggestion } from "../../transport/types";
-import { useT } from "../../lib/i18n";
+import { useLocale, useT } from "../../lib/i18n";
 import { IconAlert, IconShield, IconSubagent } from "../common/Icons";
 import { useAppStore } from "../../store/useAppStore";
 import { subagentLabel } from "../../lib/subagents";
 import { Markdown } from "../common/Markdown";
 import { CommandSource } from "../common/CommandSource";
+import { bashExtraInput, bashParams } from "../../lib/bashParams";
 
 export interface PermissionReply {
   allow: boolean;
@@ -29,6 +30,7 @@ interface Props {
  */
 export function PermissionPanel({ perm, onReply }: Props) {
   const t = useT();
+  const locale = useLocale();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(() => safePretty(perm.input));
   const [editError, setEditError] = useState<string | null>(null);
@@ -74,18 +76,19 @@ export function PermissionPanel({ perm, onReply }: Props) {
   }, [perm.tool_name, perm.input]);
 
   /**
-   * 命令之外的入参仍然要看得见，尤其是 `dangerouslyDisableSandbox`——它意味着这条命令
-   * 要跳出沙箱跑，是放行前最该知道的一件事。`description` 排除在外：上面已经显示过。
+   * 命令之外的入参：`timeout` / `run_in_background` / `dangerouslyDisableSandbox`
+   * 翻成人话（见 `lib/bashParams`），认不出的键原样列出。
+   *
+   * 摊 JSON 时那块是 `{ "timeout": 300000 }`——读者得自己换算成 5 分钟，而
+   * `dangerouslyDisableSandbox: true` 真正的含义（这条命令要跳出沙箱跑）一个字都没说。
+   * **认不出的键不能丢**：CLI 版本漂移会带来新参数，少显示一个字段等于让人在一张
+   * 写着「待确认」的卡片上凭猜测点允许。
    */
+  const params = useMemo(() => (command ? bashParams(perm.input, t, locale) : []), [command, perm.input, t, locale]);
   const extraInput = useMemo(() => {
     if (!command) return "";
-    const input = perm.input as Record<string, unknown>;
-    const rest: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(input)) {
-      if (k === "command" || k === "description") continue;
-      rest[k] = v;
-    }
-    return Object.keys(rest).length > 0 ? safePretty(rest) : "";
+    const rest = bashExtraInput(perm.input);
+    return rest ? safePretty(rest) : "";
   }, [command, perm.input]);
 
   const suggestions = useMemo(() => perm.permission_suggestions ?? [], [perm.permission_suggestions]);
@@ -167,13 +170,35 @@ export function PermissionPanel({ perm, onReply }: Props) {
               <CommandSource command={command} />
             </code>
           </pre>
-          {extraInput && (
-            // 用 `code-scroll` 而不是 `dsh-scroll`：后者是 `overscroll-behavior: contain`，
-            // 而这块限高但内容通常只有一两行、没有可滚余量——`contain` 会把滚轮一起
-            // 关掉，鼠标停在这行上就滚不动对话（见 styles.css 里 `.dsh-scroll` 那条）。
-            <pre className="code-scroll max-h-24 overflow-auto border-t border-amber-200/60 px-3 py-1.5 font-mono text-[10.5px] leading-relaxed text-amber-800/80 dark:border-amber-900/40 dark:text-amber-300/70">
-              {extraInput}
-            </pre>
+          {(params.length > 0 || extraInput) && (
+            <div className="space-y-1.5 border-t border-amber-200/60 px-3 py-1.5 dark:border-amber-900/40">
+              {params.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {params.map((p) => (
+                    // `warn` 那一档（跳出沙箱）用琥珀色：它是这条命令里唯一会绕开常规
+                    // 约束的一环，混在同样灰度的说明里就等于没提示。
+                    <span
+                      key={p.label}
+                      className={`rounded-full px-2 py-0.5 text-[10.5px] ${
+                        p.tone === "warn"
+                          ? "bg-amber-200/70 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200"
+                          : "bg-black/5 text-amber-800 dark:bg-white/10 dark:text-amber-300"
+                      }`}
+                    >
+                      {p.label}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {extraInput && (
+                // 用 `code-scroll` 而不是 `dsh-scroll`：后者是 `overscroll-behavior: contain`，
+                // 而这块限高但内容通常只有一两行、没有可滚余量——`contain` 会把滚轮一起
+                // 关掉，鼠标停在这行上就滚不动对话（见 styles.css 里 `.dsh-scroll` 那条）。
+                <pre className="code-scroll max-h-24 overflow-auto font-mono text-[10.5px] leading-relaxed text-amber-800/80 dark:text-amber-300/70">
+                  {extraInput}
+                </pre>
+              )}
+            </div>
           )}
         </div>
       ) : (
@@ -210,12 +235,16 @@ export function PermissionPanel({ perm, onReply }: Props) {
           {t("仅此次允许", "Allow once")}
         </button>
         {addRules && (
+          // **按钮上不跟规则正文**：`Bash(rm -rf /tmp/x)` 或 `Bash(python3:*)` 会把这一行
+          // 撑满、在手机上还折行，而读者此刻要判断的是「放不放这条命令」——规则本身
+          // 已经在命令区里看过了。完整规则留在悬停提示里，需要核对时仍查得到。
           <button
             type="button"
             onClick={allowForever}
+            title={ruleLabel}
             className="rounded-lg bg-emerald-50 px-3 py-1.5 text-[11.5px] font-medium text-emerald-800 ring-1 ring-emerald-300 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:ring-emerald-800"
           >
-            {t("始终允许", "Always allow")} {ruleLabel}
+            {t("始终允许", "Always allow")}
           </button>
         )}
         {setMode?.mode && !addRules && (

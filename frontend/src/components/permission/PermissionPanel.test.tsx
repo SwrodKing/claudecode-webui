@@ -42,13 +42,33 @@ describe("PermissionPanel", () => {
   });
 
   // 命令之外的入参仍然要看得见，尤其是 `dangerouslyDisableSandbox`：它意味着这条命令要
-  // 跳出沙箱跑，是放行前最该知道的一件事。
-  it("Bash 的其余入参单独列出", () => {
+  // 跳出沙箱跑，是放行前最该知道的一件事。但**不摊 JSON**——`timeout: 300000` 得读者
+  // 自己换算成 5 分钟，而 `dangerouslyDisableSandbox: true` 这一行真正的含义一个字都没说。
+  it("Bash 的其余入参翻成人话，而不是摊 JSON", () => {
     const { container } = render(
-      <PermissionPanel perm={perm({ input: { command: "ls", description: "看目录", dangerouslyDisableSandbox: true } })} onReply={() => {}} />,
+      <PermissionPanel
+        perm={perm({
+          input: { command: "ls", description: "看目录", timeout: 300_000, run_in_background: true, dangerouslyDisableSandbox: true },
+        })}
+        onReply={() => {}}
+      />,
     );
-    expect(container.textContent).toContain("dangerouslyDisableSandbox");
-    expect(container.textContent).not.toContain("看目录");
+    const text = container.textContent ?? "";
+    expect(text).toContain("超时 5 分");
+    expect(text).toContain("后台运行");
+    expect(text).toContain("跳出沙箱");
+    // 原始字段名与毫秒数都不该出现（那是 JSON 的写法）。
+    expect(text).not.toContain("dangerouslyDisableSandbox");
+    expect(text).not.toContain("300000");
+    expect(text).not.toContain("看目录");
+  });
+
+  // CLI 版本漂移带来的新参数不能静默丢掉：认不出的键原样列出，放行前还能看见。
+  it("认不出的 Bash 入参仍然原样列出", () => {
+    const { container } = render(
+      <PermissionPanel perm={perm({ input: { command: "ls", sandbox_profile: "workspace-write" } })} onReply={() => {}} />,
+    );
+    expect(container.textContent).toContain("sandbox_profile");
   });
 
   it("非 Bash 工具仍然摊开 JSON", () => {
@@ -113,14 +133,17 @@ describe("PermissionPanel", () => {
     expect(screen.queryByText(/始终允许/)).toBeNull();
   });
 
+  // 规则正文不跟在按钮上：`Bash(python3:*)` 会把这一行撑满、在手机上还折行，而读者
+  // 此刻要判断的是「放不放这条命令」——规则已经在命令区里看过。完整规则留在悬停提示里。
   it("有 addRules 建议时显示始终允许并透传规则", () => {
     const onReply = vi.fn();
     const suggestions = [
       { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "rm -rf /tmp/x" }], behavior: "allow", destination: "localSettings" },
     ];
     render(<PermissionPanel perm={perm({ permission_suggestions: suggestions })} onReply={onReply} />);
-    const btn = screen.getByText(/始终允许/);
-    expect(btn.textContent).toContain("Bash(rm -rf /tmp/x)");
+    const btn = screen.getByRole("button", { name: "始终允许" });
+    expect(btn.textContent).toBe("始终允许");
+    expect(btn.getAttribute("title")).toBe("Bash(rm -rf /tmp/x)");
     fireEvent.click(btn);
     expect(onReply).toHaveBeenCalledWith({ allow: true, updatedPermissions: suggestions[0] });
   });

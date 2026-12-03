@@ -26,10 +26,20 @@
 - **审批卡上 Bash 只渲染命令正文，不摊 JSON**（`PermissionPanel` 的 `command` 分支）：
   `description` 已经在标题下面显示过一遍，JSON 里再来一次是同一句话说两遍；而
   `command` 被包在引号里，多行命令的换行全变成字面量 `\n`，读者得自己反转义。
-  命令按命令区渲染（`CommandSource`，与 `BashCard` 同一套 shellscript 着色），
-  `command`/`description` 之外的入参（`dangerouslyDisableSandbox` 之类）另起一小块
-  列出——那个字段意味着这条命令要跳出沙箱跑，是放行前最该知道的事。
+  命令按命令区渲染（`CommandSource`，与 `BashCard` 同一套 shellscript 着色）。
   **只对 `Bash` 生效**：别的工具也有叫 `command` 的入参（`Skill`），语义不是 shell 命令。
+- **Bash 的附加参数翻成人话，不摊 JSON**（`lib/bashParams`）：入参里除 `command` /
+  `description` 只有 `timeout` / `run_in_background` / `dangerouslyDisableSandbox`
+  三个开关（本机 27k 次 Bash 调用实测）。摊 JSON 时那块是 `{ "timeout": 300000 }`
+  ——读者得自己换算成 5 分钟，而 `dangerouslyDisableSandbox: true` 真正的含义
+  （这条命令要跳出沙箱跑）一个字都没说。所以渲染成三枚胶囊：「超时 5 分」「后台运行」
+  「跳出沙箱」（最后一条单独一档琥珀色，它是唯一绕开常规约束的一环）。
+  显式 `false` 不产生胶囊——那是默认行为，写成胶囊等于假装这条命令有特别之处。
+  **认不出的键原样列出**（`bashExtraInput`）：CLI 版本漂移会带来新参数，少显示一个
+  字段等于让人在一张写着「待确认」的卡片上凭猜测点允许。
+- **「始终允许」按钮上不跟规则正文**：`Bash(python3:*)` 会把按钮撑满、手机上还折行，
+  而读者此刻要判断的是「放不放这条命令」——规则已经在命令区里看过。完整规则留在
+  `title` 悬停里，需要核对时仍查得到。
 - **审批是会话级状态，不是浏览器本地状态**：`can_use_tool` 会群发给该会话的所有
   连接（多台设备 / 多个标签拿到同一个 `request_id`），而 CLI 只认第一份回包，之后
   不会再发任何东西暗示「这条已经处理完」。所以 `session.forgetPermission` 必须广播
