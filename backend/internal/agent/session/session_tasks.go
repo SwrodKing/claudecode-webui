@@ -1,0 +1,186 @@
+// 后台任务与「本地在干活」状态：随 session.snapshot 下发给重连的设备。
+package session
+
+import (
+	"encoding/json"
+
+	"ccweb/backend/internal/agent/protocol"
+)
+
+// LiveTasks 返回还没结束的后台任务（task_id ↔ tool_use_id），按启动顺序。
+//
+// 只给「重连/中途加入的连接」用：前端从消息流现算列表，但 task_id 只在实时的
+// task_started 里出现，转录回放里没有——不补这一份，中途进来的设备看到的
+// 「进行中」条目就没有 task_id 可发 stop_task，按钮点了也没用。
+func (s *Session) LiveTasks() []taskRef {
+	s.taskMu.Lock()
+	defer s.taskMu.Unlock()
+	if len(s.tasks) == 0 {
+		return nil
+	}
+	out := make([]taskRef, 0, len(s.tasks))
+	for _, id := range s.taskOrder {
+		if ref, ok := s.tasks[id]; ok {
+			out = append(out, ref)
+		}
+	}
+	return out
+}
+
+// LocalBusy 返回「CLI 在自己进程里干活、没在等上游」的状态，随 session.snapshot 下发。
+//
+// 前端据此把计时行上的「上游 Ns 没有响应」换成「正在压缩上下文」/「hook 正在跑」。
+// 压缩途中刷新页面的连接拿不到那条 `status: compacting`（它只发一次、不进转录），
+// 没有这份快照就只能误报。
+func (s *Session) LocalBusy() protocol.LocalBusy {
+	s.busyMu.Lock()
+	defer s.busyMu.Unlock()
+	return protocol.LocalBusy{
+		Compacting: s.busy.Compacting,
+		Hooks:      append([]protocol.HookRef(nil), s.busy.Hooks...),
+	}
+}
+
+// noteLocalBusy 按 `system/status` 的压缩态、hook 的开始/结束与压缩边界维护上面那份状态。
+//
+// 判据与前端 lib/localWork.ts 是同一套规则（两边都要改）：
+//   - `compacting` 开始，`requesting` / `null` / `compact_boundary` 结束；
+//   - `hook_started` 记 id，`hook_response` 摘掉对应的那个。
+//
+// 没有 hook_id 的帧不记：记下来永远配不上结束，那份状态就再也清不掉。
+func (s *Session) noteLocalBusy(raw json.RawMessage) {
+	if status, isNull, ok := protocol.CompactStatusOf(raw); ok {
+		if status == "compacting" || isNull || status == "requesting" {
+			s.busyMu.Lock()
+			s.busy.Compacting = status == "compacting"
+			s.busyMu.Unlock()
+		}
+		return
+	}
+	if id, name, subtype, ok := protocol.HookRefOf(raw); ok {
+		// 没有 id 的记录配对不上结束，记下来就清不掉了。
+		if id == "" {
+			return
+		}
+		s.busyMu.Lock()
+		defer s.busyMu.Unlock()
+		switch subtype {
+		case "hook_started":
+			for _, h := range s.busy.Hooks {
+				if h.ID == id {
+					return
+				}
+			}
+			s.busy.Hooks = append(s.busy.Hooks, protocol.HookRef{ID: id, Name: name})
+		case "hook_response":
+			out := s.busy.Hooks[:0]
+			for _, h := range s.busy.Hooks {
+				if h.ID != id {
+					out = append(out, h)
+				}
+			}
+			s.busy.Hooks = out
+		}
+		return
+	}
+	// 压缩边界是「压缩真的结束了」的权威信号：CLI 有时只发它、不发收尾的 status。
+	var boundary struct {
+		Type    string `json:"type"`
+		Subtype string `json:"subtype"`
+	}
+	if json.Unmarshal(raw, &boundary) == nil &&
+		boundary.Type == protocol.TypeSystem && boundary.Subtype == "compact_boundary" {
+		s.busyMu.Lock()
+		s.busy.Compacting = false
+		s.busyMu.Unlock()
+	}
+}
+
+// noteTaskEvent 按 system/task_* 维护后台任务表。
+//
+// 结束的任务要摘掉而不是留着「最后一次状态」：这张表只回答「现在还能中止哪些」，
+// 留着的条目会让界面在中止按钮旁边一直挂着早就结束的 task_id。
+func (s *Session) noteTaskEvent(raw json.RawMessage) {
+	var msg struct {
+		Subtype      string `json:"subtype"`
+		TaskID       string `json:"task_id"`
+		ToolUseID    string `json:"tool_use_id"`
+		Status       string `json:"status"`
+		Description  string `json:"description"`
+		TaskType     string `json:"task_type"`
+		SubagentType string `json:"subagent_type"`
+		Background   *bool  `json:"is_backgrounded"`
+		Ambient      *bool  `json:"ambient"`
+		Patch        struct {
+			Status     string `json:"status"`
+			Background *bool  `json:"is_backgrounded"`
+		} `json:"patch"`
+	}
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		return
+	}
+	if msg.TaskID == "" {
+		return
+	}
+	done := msg.Status != "" && msg.Status != "running" ||
+		msg.Patch.Status != "" && msg.Patch.Status != "running"
+	if done {
+		s.taskMu.Lock()
+		delete(s.tasks, msg.TaskID)
+		// taskOrder 里那条也要摘掉：留着的话同一个 id 会在下次 task_started 时被
+		// 当成「已存在」而不追加、却在 LiveTasks 里被遍历两次（map 查得到就发两份），
+		// 界面上的后台操作会凭空多出一条同名条目。
+		s.taskOrder = removeTaskID(s.taskOrder, msg.TaskID)
+		s.taskMu.Unlock()
+		return
+	}
+	// **已经结束过的任务不能被后续的 task_progress / task_updated 复活**：
+	// 结束（task_notification）之后可能还有排队的进度帧在路上，按「见到就记」
+	// 会把早就跑完的任务重新列进「进行中」，中止按钮指向一个已经不存在的 task。
+	// 表里没有、且这条也不是 task_started 的，一律忽略。
+	s.taskMu.Lock()
+	if _, known := s.tasks[msg.TaskID]; !known && msg.Subtype != "task_started" {
+		s.taskMu.Unlock()
+		return
+	}
+	if _, dup := s.tasks[msg.TaskID]; !dup {
+		s.taskOrder = append(s.taskOrder, msg.TaskID)
+	}
+	ref := s.tasks[msg.TaskID]
+	ref.TaskID = msg.TaskID
+	// task_updated 不带 tool_use_id：保留先前记下的那个，别把它清空。
+	if msg.ToolUseID != "" {
+		ref.ToolUseID = msg.ToolUseID
+	}
+	if msg.Description != "" {
+		ref.Description = msg.Description
+	}
+	if msg.TaskType != "" {
+		ref.TaskType = msg.TaskType
+	}
+	if msg.SubagentType != "" {
+		ref.SubagentType = msg.SubagentType
+	}
+	if msg.Background != nil {
+		ref.Background = *msg.Background
+	}
+	if msg.Ambient != nil {
+		ref.Ambient = *msg.Ambient
+	}
+	// 中途被转到后台（task_updated 的 patch.is_backgrounded）同样要记。
+	if msg.Patch.Background != nil {
+		ref.Background = *msg.Patch.Background
+	}
+	s.tasks[msg.TaskID] = ref
+	s.taskMu.Unlock()
+}
+
+// removeTaskID 从顺序表里摘掉一个 id（保持其余顺序）。
+func removeTaskID(order []string, id string) []string {
+	for i, v := range order {
+		if v == id {
+			return append(order[:i], order[i+1:]...)
+		}
+	}
+	return order
+}

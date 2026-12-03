@@ -13,7 +13,13 @@ internal/hub         topic → 订阅者集合的广播
 internal/atomicfile  「临时文件 + fsync + rename + 目录 fsync」原子替换一个文件（零依赖）
 internal/agent/protocol   stream-json 编解码与消息构造（纯函数）
 internal/agent/process    定位 claude、拼参数、净化环境、启动进程
-internal/agent/session    单会话状态机（握手/轮次/审批/中断）
+internal/agent/session    单会话状态机（握手/轮次/审批/中断）。**同包多文件**，
+                     按职责分：session.go（类型/生命周期）· session_pipe.go（写队列与读循环）
+                     · session_events.go（序号/重放/epoch）· session_turn.go（prompt/插话/中断）
+                     · session_stream.go（handleLine 分发）· session_permission.go（审批）
+                     · session_mode.go（档位折算）· session_mcp.go · session_tasks.go。
+                     拆文件不改 API、不动依赖；**不要拆成子包**——Session 有二十多个
+                     带锁的内部字段，拆包就得公开它们或到处加访问器，两种都更差。
 internal/agent/manager    会话池、上限、空闲回收
 internal/history     转录摘要 + 按 id 回放原始事件行 + 子代理旁路转录
 internal/project     工作目录枚举/校验、目录浏览器
