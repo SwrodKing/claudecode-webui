@@ -17,6 +17,7 @@ import (
 
 	"ccweb/backend/internal/agent/protocol"
 	"ccweb/backend/internal/agent/session"
+	"ccweb/backend/internal/conversation"
 	"ccweb/backend/internal/gitctl"
 	"ccweb/backend/internal/wsframe"
 )
@@ -579,8 +580,17 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 			// 记进对话元数据：沙箱是进程启动参数，这条对话下次被拉起时按哪个档位起
 			// 由这里决定。不记的话，「切了仅查看 → 空闲回收 → 重开」会静默退回全局
 			// 默认，而界面上什么都没变（见 conversation.Record.PermissionMode）。
+			//
+			// **还没有记录的对话不是失败**：新建后还没发过消息的空对话按约定不落
+			// 元数据（见 AGENTS 4.4），它的档位此刻只体现在进程与 `settings.permission_mode`
+			// 上，下一次建会话时按后者起。把 ErrNotFound 报成「保存权限档位失败」的话，
+			// 这个错误会以一条 `error` 事件进消息流，而 `isNewChat` 的判据是「本地有没有
+			// 内容」——那条空对话就此不再算空对话，再点「新对话」会又建一条，侧栏里
+			// 堆出一串同名「新对话」（截图复现过）。所以这里只吞掉「记录还不存在」，
+			// 真写到一半失败（磁盘满、JSON 坏掉）照旧要报出来。
 			if s.d.Conversations != nil && id != "" {
-				if err := s.d.Conversations.SetPermissionMode(id, mode); err != nil {
+				if err := s.d.Conversations.SetPermissionMode(id, mode); err != nil &&
+					!errors.Is(err, conversation.ErrNotFound) {
 					s.sendError(c, "保存权限档位失败: "+err.Error())
 				}
 			}

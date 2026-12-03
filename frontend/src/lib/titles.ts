@@ -21,6 +21,27 @@ import { firstUserText } from "./labels";
 const SEP = "\u0001";
 
 /**
+ * 这条会话的本地消息流里有没有**对话内容**。
+ *
+ * 判据不是「items 非空」：`error` / `system` 是运行时提示（红字、压缩提示、
+ * 「更早的消息已省略」），不是谁说过的话。新建的空对话上出现过一条红字
+ * （比如切权限档位时后端误报、连接抖一下）之后，按「非空即有内容」算的话它就
+ * 再也不是空对话了——`isNewChat` 会判 false，「新对话」复用不到它，于是每点一次
+ * 就多堆一条同名空壳，每条都占一个常驻槽位（用户截图报的「新对话会堆积」）。
+ *
+ * 反过来也要守住：真正的对话内容一律算数（包括只有回答、还没有用户消息的那条，
+ * 以及 `wake` 那种轮次触发条——它意味着这一轮确实跑起来了）。
+ */
+export function hasConversationContent(items: Item[] | undefined): boolean {
+  return (items ?? []).some((i) => i.kind !== "error" && i.kind !== "system");
+}
+
+/** 「本地消息流里有没有对话内容」的条数形式（`isNewChat` 的第二个参数用它）。 */
+export function contentItemCount(items: Item[] | undefined): number {
+  return hasConversationContent(items) ? 1 : 0;
+}
+
+/**
  * 投影出侧栏要用的签名。
  *
  * `items` 里没有这个会话（还没打开过）时给空串，`sigHasItems` 判 false、
@@ -33,12 +54,14 @@ export function conversationSignatures(
   const out: Record<string, string> = {};
   for (const c of conversations) {
     const list = items[c.id];
-    out[c.id] = list && list.length > 0 ? `1${SEP}${firstUserText(list)}` : "";
+    // 「有没有消息」只认**对话内容**：一条 error / system 提示不算说过话，
+    // 否则空对话挨过一次红字就永远不再算空对话（见 `hasConversationContent`）。
+    out[c.id] = hasConversationContent(list) ? `1${SEP}${firstUserText(list)}` : "";
   }
   return out;
 }
 
-/** 本地消息流里有没有内容（`isNewChat` 的第二个参数用它）。 */
+/** 本地消息流里有没有**对话内容**（`isNewChat` 的第二个参数用它）。 */
 export function sigHasItems(sig: string | undefined): boolean {
   return typeof sig === "string" && sig.startsWith("1");
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { conversationSignatures, sigFirstUser, sigHasItems, sigItemCount } from "./titles";
+import { conversationSignatures, contentItemCount, hasConversationContent, sigFirstUser, sigHasItems, sigItemCount } from "./titles";
 import type { Item } from "./model";
 
 function user(text: string, id = "u1"): Item {
@@ -89,5 +89,60 @@ describe("conversationSignatures", () => {
   it("正文里带分隔符也只按第一个切", () => {
     const sigs = conversationSignatures([{ id: "c1" }], { c1: [user("a\u0001b")] });
     expect(sigFirstUser(sigs.c1)).toBe("a\u0001b");
+  });
+});
+
+describe("只有运行时提示不算「有内容」", () => {
+  /**
+   * 「新对话会堆积」的根因（用户截图）：空对话上出现过一条 `error` 之后，
+   * 按「items 非空即有内容」算的话它不再是空对话——`isNewChat` 判 false、
+   * 「新对话」复用不到它，于是每点一次就多堆一条同名空壳。
+   */
+  it("只有一条 error 的会话仍算空对话", () => {
+    const items = {
+      c1: [{ id: "e1", seq: 0, ts: 1, kind: "error", text: "保存权限档位失败: conversation: 对话不存在" } as Item],
+    };
+    const sigs = conversationSignatures([{ id: "c1" }], items);
+    expect(sigHasItems(sigs.c1)).toBe(false);
+    expect(sigItemCount(sigs.c1)).toBe(0);
+    expect(hasConversationContent(items.c1)).toBe(false);
+    expect(contentItemCount(items.c1)).toBe(0);
+  });
+
+  it("error 之后真发了一句话就又算有内容", () => {
+    const items = {
+      c1: [
+        { id: "e1", seq: 0, ts: 1, kind: "error", text: "连接已断开" } as Item,
+        user("你好", "u1"),
+      ],
+    };
+    const sigs = conversationSignatures([{ id: "c1" }], items);
+    expect(sigItemCount(sigs.c1)).toBe(1);
+    expect(sigFirstUser(sigs.c1)).toBe("你好");
+    expect(contentItemCount(items.c1)).toBe(1);
+  });
+
+  it("只有系统提示同样不算有内容", () => {
+    const items = {
+      c1: [
+        { id: "s1", seq: 0, ts: 1, kind: "system", text: "上下文已手动压缩" } as Item,
+        { id: "e1", seq: 1, ts: 2, kind: "error", text: "连接已断开" } as Item,
+      ],
+    };
+    expect(hasConversationContent(items.c1)).toBe(false);
+    expect(contentItemCount(items.c1)).toBe(0);
+  });
+
+  // 唤醒条虽然是 CLI 注入的，但它意味着这一轮确实跑起来了，不能当提示丢掉。
+  it("wake / interrupt 这类仍然算有内容", () => {
+    const wake = { id: "w1", seq: 0, ts: 1, kind: "wake", text: "" } as Item;
+    const interrupt = { id: "i1", seq: 0, ts: 1, kind: "interrupt", reason: "user" } as Item;
+    expect(hasConversationContent([wake])).toBe(true);
+    expect(hasConversationContent([interrupt])).toBe(true);
+  });
+
+  it("没有 items 照样算空对话", () => {
+    expect(hasConversationContent(undefined)).toBe(false);
+    expect(contentItemCount([])).toBe(0);
   });
 });

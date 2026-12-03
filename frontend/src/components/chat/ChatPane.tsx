@@ -16,6 +16,7 @@ import { foldReportedMode, resolvePermissionMode, sandboxModesUsable } from "../
 import { workspaceFor } from "../../lib/conversations";
 import { canRevealInFnos, fnosHostAvailable } from "../../lib/fnos";
 import { isNewChat } from "../../lib/newChat";
+import { contentItemCount } from "../../lib/titles";
 import { isTurnHead } from "../../lib/model";
 import type { Item } from "../../lib/model";
 import { effortApply, effortFor, effortName, findOption, modelOptionsFromSettings } from "../../lib/providerForm";
@@ -387,7 +388,11 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
 
   // 还没开始的新对话（点了「新对话」但一条消息都没发）也用居中布局，
   // 否则新建后立刻掉回贴底布局，工作区选择器也跟着消失。
-  const newChat = isNewChat(conversation, itemList.length);
+  //
+  // 第二个参数用 `contentItemCount` 而不是 `itemList.length`：一条 error / system
+  // 提示不是对话内容，按它算「已经有消息」的话，空对话挨过一次红字就会掉回贴底
+  // 布局，而它其实还没开始（与侧栏 blank 行、store 的复用判定同一套口径）。
+  const newChat = isNewChat(conversation, contentItemCount(itemList));
 
   const canSend = Boolean(activeId || currentWorkspace);
   const disabled = starting || !canSend;

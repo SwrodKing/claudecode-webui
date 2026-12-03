@@ -90,6 +90,7 @@ import {
   type ArchiveBlocker,
 } from "../lib/conversations";
 import { blankConversations, isNewChat } from "../lib/newChat";
+import { contentItemCount } from "../lib/titles";
 import {
   MAX_QUEUED,
   enqueuePrompt as pushQueued,
@@ -1587,7 +1588,7 @@ async function applyBlankChatMode(get: () => AppState): Promise<void> {
       const conv = get().conversations.find((c) => c.id === id);
       // 只在「还是新对话」时动手：已经有内容说明模式早就定死，那时悄悄换掉它
       // 等于把用户正在跑的对话改了形态（`isNewChat` 与居中布局、侧栏 blank 行同一套判据）。
-      if (!isNewChat(conv, (get().items[id] ?? []).length)) return;
+      if (!isNewChat(conv, contentItemCount(get().items[id]))) return;
       const want = resolveNewChatMode();
       // 空对话按约定不落元数据，那时以进程报的那份为准（与 sendPrompt 里的判断同源）。
       if (normalizeSessionMode(conv?.mode ?? get().sessions.find((s) => s.id === id)?.mode) === want) return;
@@ -2490,7 +2491,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
      * `blankConversations` 用的判定与侧栏 blank 行、对话区居中布局完全同一套
      * （元数据 + 本机消息流），所以「看起来是同一条新对话」和「点进来是不是它」一致。
      */
-    const itemCount = (id: string) => (get().items[id] ?? []).length;
+    // 判「本机有没有内容」用 `contentItemCount` 而不是条数：一条 error / system
+    // 提示不是谁说过话，按它算的话空对话挨过一次红字就再也复用不到，
+    // 每点一次「新对话」都多堆一条同名空壳（见 lib/titles 的注释）。
+    const itemCount = (id: string) => contentItemCount(get().items[id]);
     const { reusable, stale: staleAll } = blankConversations(dir, get().conversations, itemCount);
     /**
      * 空壳的模式与本机偏好不一致时**不能复用**它。
@@ -2631,7 +2635,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
     get().setActive(id);
     // 打开 = 一次最近活跃；空的新对话等首条消息再落元数据，避免重启后
     // 出现「有列表项但没有转录、--resume 必然失败」的幽灵对话。
-    if (conv.messages > 0 || conv.title || (get().items[id] ?? []).length > 0) {
+    //
+    // 判「本机有内容」同样只看对话内容：一条 error / system 提示不是谁说过话，
+    // 按它 touch 等于给空对话补一条元数据（AGENTS 4.4 的幽灵条目）。
+    if (conv.messages > 0 || conv.title || contentItemCount(get().items[id]) > 0) {
       void apiFetch("/api/conversations", { method: "PATCH", body: JSON.stringify({ id, touch: true }) })
         .then(() => get().refreshConversations())
         .catch(() => undefined);
@@ -3238,7 +3245,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
      * 定死，那时悄悄换掉它等于把用户正在跑的对话改了形态。
      */
     const conv = get().conversations.find((c) => c.id === id);
-    if (isNewChat(conv, (get().items[id] ?? []).length)) {
+    if (isNewChat(conv, contentItemCount(get().items[id]))) {
       if (normalizeSessionMode(conv?.mode ?? get().sessions.find((s) => s.id === id)?.mode) !== want) {
         await applyBlankChatMode(get);
         // 还是没换过来（重开失败 / 版本不支持 `--bare`）：别把消息喂进那条档位

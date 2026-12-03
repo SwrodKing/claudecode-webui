@@ -354,6 +354,15 @@ hub ── manager ── session ── process ── claude (NDJSON)
   ③ `GET /api/conversations` 不展示「没有转录 + 没有标题 + 没在跑」的条目
   （记录保留，转录真出现时会自己回来），
   启动预热也先 `history.TranscriptExists` 再 Resume。
+- **「还没有记录」不是错误，别把它报给前端**：空对话不落元数据，所以任何「按 id
+  写记录」的动作在空对话上都会拿到 `conversation.ErrNotFound`。把它当失败回一条
+  `error` 事件的话，代价远不止一句话：那条事件进 `items`，「这条是不是空对话」的
+  判据（`isNewChat` → `lib/titles`）随即变成 false，「新对话」复用不到它，每点一次
+  就多堆一条同名空壳（用户截图：「新对话切换权限会出错，新对话会堆积」）。
+  `ws.go` 的 `permission_mode` 分支因此**只吞 `ErrNotFound`**，其余写盘失败照旧要报。
+  同理，前端判「本地有没有内容」一律走 `lib/titles` 的 `hasConversationContent` /
+  `contentItemCount`（`error` / `system` 是运行时提示，不是谁说过话）；**不要**再写
+  `items.length > 0`。
 - **删除会真的删掉转录**：`DELETE /api/conversations?id=` 先 `Manager.Close`（等进程退出，
   CLI 收尾时还在往转录里追加），再 `history.DeleteTranscript` 删主 jsonl 与会话目录
   （子代理转录 / 插话记账），最后 `conversation.Delete` 写 `deleted` 墓碑。
