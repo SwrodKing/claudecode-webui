@@ -1,0 +1,153 @@
+# Persistence replay
+
+> 从根 AGENTS.md「踩过的坑」拆出。这里的每一条都已在代码里修好——**别改回去**。
+
+## Go 侧
+
+- `os.Pipe` 有内核缓冲，`net.Pipe` 没有 —— 测试里用 `net.Pipe` 很容易自锁。
+- 环境变量重复时**后者生效**：`process.CleanEnv` 先剔除 `HOME`/`PWD` 再追加。
+- **不能剔除 `ANTHROPIC_BASE_URL` / `ANTHROPIC_API_KEY`**：自定义中继是本项目的基础能力。
+- **启动器可能不给 PATH**：飞牛（fnOS）的 fpk 启动脚本漏写 `export PATH="$PATH"` 时，
+  应用是被空环境 exec 起来的——进程里**没有 PATH 变量**，而 Go 的 `exec.LookPath`
+  对空 PATH 直接失败（不会回落到 `/bin:/usr/bin`），于是 git 面板（spawn `git`）与
+  内置终端（找 `bash`/`sh`）双双不可用，claude 会话却正常（它用托管版本的绝对路径）。
+  `internal/envpath` 负责兜底：启动时 `Apply()` 补进程 PATH，`process.CleanEnv` /
+  `gitctl.gitEnv` 给子进程补，`terminal.FindShell` 还有 `/bin/sh` 绝对路径兜底。
+  **新增任何 spawn 系统命令的代码都要意识到 PATH 可能为空。**
+- `go:embed all:embed` 要求目录存在；`embed/.gitkeep` 负责保留目录，
+  `embed/index.html` 是构建产物、已在 `.gitignore` 里，`make clean` 直接删除。
+
+## 对话持久化
+
+- **`--resume` 不会回放历史**：claude 只把新回合写 stdout；界面历史必须靠
+  `/api/history/transcript` 读 jsonl，再用前端 `applyCLI` 回放。别指望连上 WS 就有旧消息。
+- **转录回放必须保留时间戳**：`applyCLI(items, msg, at)` 的第三参数用于历史行；
+  不传则用 `Date.now()`，会让所有旧消息显示成“刚刚”。
+- **空对话不要落元数据**：新建后还没首条消息时，后端只在 manager 列表里展示；
+  首条 prompt 成功才 `conversation.Touch`。否则后端重启后会出现无法 `--resume` 的幽灵条目。
+  **恢复（`POST /api/session {resume}`）也不例外**：以前只要带 `resume` 就 touch，于是
+  「重进一次空对话」（页面刷新后 bootstrap 会恢复 active id）就把幽灵条目写进了
+  `conversations.json`——APP 重启后前端按它 resume，CLI 回
+  `No conversation found with session ID: …`，界面上只有一个永远起不来的对话。
+  现在的三段防线：① **没有转录的 id 不走 `--resume`**，改用 `manager.StartFresh`
+  （同一个 UUID 作 `--session-id` 新建：id 不变、转录照旧按这个 id 落盘）；
+  ② 只有「有转录，或已经有元数据」才 `touchConversation`——**新建的空对话不能落记录**，
+  但已经存在的记录（例如用户重命名过的空对话）打开时照常刷新最近活跃；
+  ③ `GET /api/conversations` 不展示「没有转录 + 没有标题 + 没在跑」的条目
+  （记录保留，转录真出现时会自己回来），
+  启动预热也先 `history.TranscriptExists` 再 Resume。
+- **「还没有记录」不是错误，别把它报给前端**：空对话不落元数据，所以任何「按 id
+  写记录」的动作在空对话上都会拿到 `conversation.ErrNotFound`。把它当失败回一条
+  `error` 事件的话，代价远不止一句话：那条事件进 `items`，「这条是不是空对话」的
+  判据（`isNewChat` → `lib/titles`）随即变成 false，「新对话」复用不到它，每点一次
+  就多堆一条同名空壳（用户截图：「新对话切换权限会出错，新对话会堆积」）。
+  `ws.go` 的 `permission_mode` 分支因此**只吞 `ErrNotFound`**，其余写盘失败照旧要报。
+  同理，前端判「本地有没有内容」一律走 `lib/titles` 的 `hasConversationContent` /
+  `contentItemCount`（`error` / `system` 是运行时提示，不是谁说过话）；**不要**再写
+  `items.length > 0`。
+- **删除会真的删掉转录**：`DELETE /api/conversations?id=` 先 `Manager.Close`（等进程退出，
+  CLI 收尾时还在往转录里追加），再 `history.DeleteTranscript` 删主 jsonl 与会话目录
+  （子代理转录 / 插话记账），最后 `conversation.Delete` 写 `deleted` 墓碑。
+  **顺序不能换**：先删文件的话 CLI 会把文件重新建出来，留下一个半截转录。
+  删除失败时不写墓碑并回 500——记录留着用户才能重试。
+  墓碑仍然要写：它挡住「列表重新扫出这一条」与 `POST /api/session {resume}`
+  （那份转录已经不在了，`--resume` 只会让 CLI 直接退出）。
+  列表/自动恢复都要跳过 deleted/archived。
+  空对话（本来就没有转录）删除照常成功——`ErrTranscriptNotFound` 不算失败。
+- **老版本软删除的残骸要在历史记录页底部给一个出口**（`OrphanTranscripts`）：
+  升级前删掉的对话只有 `deleted` 墓碑、jsonl 原样留在磁盘上，它们被墓碑挡着、
+  侧栏看不到，也就没有任何入口能清掉。`GET /api/conversations/orphans` 列出
+  「墓碑在 + 转录也还在」的那些（带体积与消息数，体积含会话目录整棵树），
+  `POST /api/conversations/orphans/purge`（`ids` 为空 = 全部）删转录 + `Purge` 掉墓碑。
+  **一条都没有时整块不渲染**：新装的人永远不该看到它。**只认 `deleted` 墓碑**
+  （归档的还在列表里，不能混进来）；进程还活着的跳过；逐条独立，单条失败不影响别的。
+  别把它做成常驻功能，也别顺手让它处理「归档」——那是两件不同的事。
+- **列表摘要有缓存**（`history.List` 的 `summaryCache`）：`GET /api/conversations` /
+  `GET /api/history` 每次都会列出 projectsDir 下**每一份** jsonl，而旧实现把每份都从头
+  解一遍（逐行 `json.Unmarshal`，单份上限 `maxScanLines` = 20000 行）——实测 40 份 ×
+  20000 行要 **1.7–2.2s**，而归档/取消归档、打开对话、跨设备同步后面都挂着一次列表重建，
+  NAS 上就是「点一下等一秒」。转录只会被追加，所以按 **路径 + mtime + size** 缓存摘要
+  （命中 0.6ms），文件没变就不重扫；mtime/size 必须在读文件**之前**取（claude 可能正在
+  追加，取晚一步会把偏新的键配上半截内容）。条目随 List 按「本次没见到的」清掉，
+  **只清被扫目录下的**（同一进程里 List 会被多个目录调用）。
+- **自动预热不是新建**：`CCWEB_AUTO_START` 只恢复 `LastFor` 或最近转录；没有对话就什么都不做，
+  由前端创建第一条。改回 `mgr.Ensure` 会让每次重启多一条空对话。
+- **分叉（`POST /api/conversations/fork`）不改写原转录**：CLI 的
+  `--resume 旧 --fork-session --session-id 新` 把历史复制到新 id 下（2.1.326 实测），
+  新转录文件名就是我们生成的 UUID，与列表 / `activeId` 同源。不要自己去复制 jsonl。
+  没有转录的空对话（400）与已删除的对话（409）必须在**起进程之前**挡掉：CLI 的
+  `--resume` 找不到会话会直接退出，那时我们只会留下一条永远 resume 不了的元数据。
+- **「最近更新」排序必须按真实时刻比，不能比字符串**：`last_active` 后端给的是 Go 的
+  RFC3339（偏移跟着时间值走，转录解析出来常带 `+08:00`），前端乐观更新写的是
+  `new Date().toISOString()`（永远 `Z`）。`localeCompare` 比的是字面量，
+  `2026-01-05T10:00:00+08:00` 会排在 `2026-01-05T02:00:00Z` **之后**——同一时刻的两条
+  就此定死了一个错误顺序，这就是「排序偶尔不生效」的来源。统一走
+  `lib/conversations.timeValue`（`Date.parse`）+ `sortByRecent`，别再手写 `.sort(localeCompare)`；
+  侧栏、历史记录页、`store` 里两处「同工作区下一条」都用它。
+- **claude 转录会包含 sidechain / meta / queue-operation 行**：回放只取
+  user/assistant/system/result 且跳过 `isSidechain`/`isMeta`，否则子代理和系统提醒会混进主消息流。
+- **`<task-notification>` 是 CLI 注入的 user 行，`isMeta` 是 `null` 不是 `true`**：
+  后台命令 / 子代理结束时它被当成一条普通用户消息写进转录，顶上的 meta 过滤挡不住。
+  **不能渲染成用户气泡**——那就是一坨原始 XML（`<task-id>`、`<output-file>`、英文
+  `<note>`）；**但也不能整条丢掉**：它是**新的一轮**（见 [`4.8`](./subagents.md) 的 `WakeItem`，CLI 的
+  `turnPosition.turnIndex` 在通知处递增）。前端把它变成一条 `wake`（轮次触发条），
+  所以「轮次计数」**确实**会多一格——这是对的，与 CLI 一致；错的是一格都不多。
+  前端 `lib/normalize.isTaskNotification` 与后端 `history.isTaskNotification`
+  是同一条规则的两份镜像（**两边都要改**），都只认「整条消息就是这一个块」——
+  用户正文里贴了这段 XML 时前后还有自己的话，不会命中。
+  后端那份管的是**另一件事**：列表的消息计数、会话标题、preview 要跳过它，否则一条
+  以「后台命令跑完了」开头的对话在侧栏里会叫 `<task-notification> <task-id>…`
+  （后端不往界面上发消息流，所以它那边「跳过」与前端「留一条 wake」不冲突）。
+- **`[Image: …]` 附图注解同样是 CLI 注入的 user 行，而且实时流上没有 `isMeta`**：
+  用户发图 / 模型 Read 一张图时 CLI 会额外写一行
+  `[Image: source: /tmp/…/1.png]`（带 `original 2748x1542, displayed at 2000x1122.
+  Multiply coordinates by 1.37 …`）把尺寸与换算系数告诉模型——它是给模型的坐标系说明，
+  不是用户说的话。**转录里这一行带 `isMeta: true` + `turnCompanion: true`**（顶上的
+  meta 过滤挡得住），但**实时帧上两个字段都没有**（实测 2.1.330：
+  `{type:"user", message:{content:[{type:"text", text:"[Image: original 2042x1406, …]"}]}}`）。
+  只靠 meta 过滤的话，转录回放正常、**实时流却多一个用户气泡**——用户看到的就是
+  「预览图片时，图片突然变成了一串消息」。
+  前端 `lib/normalize.isImageAnnotation` 与后端 `history.isImageAnnotation` 是同一份
+  规则的两份镜像（**两边都要改**），都只认「整条消息就是这些注解」（多图会连着好几段）；
+  用户自己打一句以 `[Image:` 开头的话时后面还有正文，不会命中。
+
+## WS 重连要补齐断线期间的事件（`sync` / `session.replay`）
+
+- **断开期间 CLI 不会停**：正文、工具结果、回合结束的 `result`（本轮用量、耗时、tok/s
+  全在它上面）照常产生，而 hub 只发给**当时**的订阅者。重连后只发一份 `session.snapshot`
+  （状态/审批/后台任务）是不够的——消息流是空的，于是「断网时跑完的那一轮」永久缺一段，
+  只有整页刷新（重建 store → 整份转录回放）才恢复。曾经就是这个症状。
+- **`session.Session` 记一份有界事件缓冲**（`replayMaxEvents` / `replayMaxBytes`，
+  变量便于测试调小），每条事件带 `Seq`；`emitData` **在没有订阅者时也要 record**
+  （测试、网关未接上都算），否则缓冲里是空的。
+- **前端记 `eventSeq[sid]` 水位**，收到 `session.snapshot` 的 `seq`/`epoch` 后决定：
+  ① 本地没记过 → 只对齐，不补（消息流刚由转录铺好，补一遍会叠成两份）；
+  ② `epoch` 变了（进程被回收/重启后用同一 UUID 又起来，seq 从头开始）→ 整份重放转录；
+  ③ 有缺口 → 发 `sync {since, epoch}`。
+- **`epoch` 一变，去重集合必须跟着清**（`resetSyncWatermark`）：`appliedSeq` 里装的是
+  上一个进程的 1..N，而新进程的序号从 1 重新开始——不清的话新进程的前 N 条事件全部
+  命中「已处理」被丢掉，界面上就是「重启之后那一轮只剩后半截」。`syncMissedEvents`
+  与 `session.resync` 两条路都要走它（水位、去重集合、对齐窗口、压着的实时事件一起重置）。
+- **`session.snapshot` 与 `sync` 都不能省 `epoch`**：只比 seq 会把新进程的前几条当成
+  老进程的续集拼上去。`session.resync` 必须回当前 `seq`/`epoch`，否则前端下次重连
+  拿同一个过时的 since 来问，来回 resync。
+- **补发是一整帧 `session.replay`，不是逐条 SendJSON**：逐条会把补发历史与此刻的
+  实时广播交错（两者都只是入队），前端收到的事件顺序就不是产生顺序。
+- **前端有「对齐窗口」**（`awaitingReplay`）：sync 已发、replay 未到时到达的实时事件
+  先压着，等补发帧到了按 seq 合并应用——否则 result 可能抢在它对应的正文前面。
+  1 秒兜底计时器防止没回补发帧时消息一直不动。去重靠 `appliedSeq`（逐条的 seq 集合），
+  **不能只按水位跳过**：水位会被抢先到达的实时事件推高，而缺口恰恰在那之前。
+- **`session.resync` 之后不能再冲一次对齐窗口**：窗口里压着的那些实时事件，内容已经在
+  刚重放的转录里（转录是磁盘上的权威版本，断线期间产生的都写了进去），再应用一遍就是
+  同一段正文出现两三遍。resync 只做「整份重放 + 对齐水位」，`pendingLive` 一并丢掉。
+- **`session.resync` 的重建是「合并」不是「覆盖」**（`lib/normalize.mergeReplayed`）：
+  以转录为主，只接本地 `ts` 晚于转录最后一条的条目（断线时本地插的错误提示等），
+  并重排 seq。`settle=true` 顺手收掉本地残留的流式光标——那一轮早就结束了。
+- **转录回放不能走「CLI 回显去重」**（`applyCLI(..., { replay: true })`）：那套去重
+  （`echoAlreadyShown`）的前提是「本地已经乐观插过一条气泡」，只有实时路径成立；而且
+  它的轮边界是「上一条 `result`」，**转录里没有 result 行**，边界永远触发不到——整段
+  历史都参与比对，用户重复发送的同一句话会被吞（实测一份真实转录里发过 4 次的
+  「提交修改」回放后只剩 1 条）。主转录与子代理转录两条回放路径都传这个标记。
+- 只有 `/ws?id=` 会话通道有这套东西；系统通道没有会话，`sync` 走不到。
+
+

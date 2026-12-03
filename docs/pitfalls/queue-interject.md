@@ -1,0 +1,76 @@
+# Queue interject
+
+> 从根 AGENTS.md「踩过的坑」拆出。这里的每一条都已在代码里修好——**别改回去**。
+
+## 插话 / 待发送队列（`lib/queue.ts` + `store.queued`）
+
+- **协议事实**：回合进行中往 stdin 再写一条 user 帧是被接受的，不会报错、不会丢，pipe 也不关。
+  落点由帧上的两个字段决定（Agent SDK 的 `SDKUserMessage`）：
+  `priority` = 缺省/`next`（本轮工具调用结束后就读）、`later`（等本轮结束当新的一轮）、
+  `now`（立刻）；`origin: {kind:"human"}` 声明「这条是用户亲手打的」。
+  **`priority=now` + `origin=human`（CLI ≥ 2.1.286）才是真正的插话**：能后台化的工具
+  （shell 命令、子代理、MCP 调用，2.1.287 起还有 WebFetch/WebSearch）被挪到后台，消息
+  **并入当前回合**；挪不动或模型正在写正文时，CLI 改为中断本轮。本轮已收尾时 CLI 先发
+  `result`、再发 `system/init`，把消息当新的一轮跑。
+- **只写裸 user 帧而不带 `priority`/`origin`，表现就等同于排队**：CLI 按默认的 next 处理，
+  要等本轮工具收尾才轮得到。曾经被报「工具操作中插话没生效」就是这个原因——
+  `PromptInterject` 现在固定写 `priority=now` + `origin=human`，普通 prompt（含排队投递）
+  只带 `origin=human`。改这条链路时先看 `protocol.PromptOptions` 的注释。
+- **`--replay-user-messages` 是插话回放的唯一依据**：开启后 CLI 把我们写进 stdin 的
+  消息原样回显一遍，帧上带 `isReplay: true` 与**我们给的 `uuid`**——它会原样写进转录，
+  回显帧与转录那条 user 行的 uuid 是同一个值（实测 2.1.330）。所以
+  `protocol.PromptOptions.ClientUUID` 由**宿主**生成（`session.newUUIDv4`），写入前登记
+  进 `interjectUUIDs`，回显时 `takeInterjectUUID` 认领 → `KindInterjection` →
+  `history.AppendInterjection` 落到 `<session>/interjections.jsonl`。
+  **回显帧不再转给前端**：那是我们自己刚写出去的东西，前端已经 `appendUser` 过一条气泡。
+- **转录里没有插话标记，而且不存在可推断的信息**：`priority` 只活在我们写进 stdin 的帧上，
+  落盘的 jsonl 里没有。曾经按「一轮 = 提问 → 终止性 `stop_reason`，中间出现的提问就是
+  插话」来认，在本机 162 份真实转录上 **14 条判定全是误判、真插话 0 条**；用真
+  `priority=now` 会话做对照，插话行与排队投递行的字段集合完全相同（18/18），两者都带
+  `queue-operation enqueue/dequeue`、都是全新的 `turnPosition`、都是 `origin:{kind:human}`。
+  **不要再写任何形状启发式**：误判会把两轮折成一整轮（耗时相加、实测一段变 43 分钟），
+  而「仅最终回答」按合并后的轮切，会藏掉上一轮真正的结论。
+  老的会话没有那份记账文件 → 名单为空 → 插话算新一轮（少认一次只是观感退化成两段）。
+  详见 `frontend/AGENTS.md`。
+- **交互**：回合进行中按 Enter = 入队（草稿清空，消息进输入框上方的「待发送」面板）；点正文
+  **就地展开编辑框**（Enter 保存、Shift+Enter 换行、Esc 取消，位置不变；正文与附件都清空等于删掉
+  这条，附件在编辑态里可逐个移除）；右侧垃圾桶一键删（编辑态里也有「删除」，不必先保存空文本）；
+  右侧箭头立即发。Ctrl/⌘+Enter = 立刻插话（直接写 stdin）；空闲时 Enter 仍然是直接发送。队列里还
+  压着消息时，新消息一律排队尾：否则会插到先提交的那条之前。
+- **进行中且有草稿时，右下角主按钮从「中断」换成「发送（排队）」**（`hasDraft`）：手机键盘的回车
+  是换行，没有这个按钮就等于没法插话；中断退成旁边的 28px 深色小圆钮（`.send-button.is-compact`），
+  打着字也照样能停。草稿清空后按钮自动换回单一的中断。
+- **正在编辑的那条要按住自动发送**（`store.setEditingQueued` + `editingQueuedId`）：这一轮结束时
+  如果队首正在被编辑，跳过这次自动发送并记进 `flushPending`，编辑结束（保存或取消）再补发。
+  少了这一步，用户改到一半就会被发出去——发的是**旧文本**，改动一起丢。
+- **投递规则**：一次只发队首（并发会打乱上下文顺序）。**只有「本轮正常结束的 `result`」触发
+  自动发送**（`lib/queue.shouldFlushAfter`：`is_error` 或 subtype 带 interrupt/abort/cancel 时不发）。
+  被中断 / 出错时队列留着，面板上的箭头按钮可以手动逐条发。**不要用 `session.state ready` 或
+  切对话去触发**：状态事件在 `result` 之前到达，分不清是正常结束还是中断，会把用户按 Esc 时
+  暂停的队列偷偷放出去。
+- **队列跟着对话走**：`queued[sid]`，`activeId` 不是它时不发（切回来再看）。上限 8 条、只在内存里
+  （刷新页面会丢）。删对话时 `purgeSession` 一并清掉。**输入框正文相反**：按对话存 localStorage
+  （`lib/drafts.ts`，只存正文；附件与队列不落盘），重进前端还在——会话建好时把「新对话页」
+  按工作区存的那份迁到新 id 下，删对话时一并清掉。
+  **正文以外的输入框状态不跟着草稿走，切换时必须清掉**：`draftKey` 一变，
+  `Composer` 除了重读正文还要 `setFiles([])` / `setFileError(null)` / `setPreviewId(null)`。
+  草稿只存正文，在 A 里粘贴的一张截图如果留着，就会跟着切到 B，点发送发到一个完全不相干
+  的对话里（用户报的「粘贴的图片草稿在切换任意对话时都在输入框」）。
+- **后端要认「result 之后的 init」**：那条 init 意味着 CLI 自己在跑新一轮，`session` 里
+  `protocol.IsTurnInit` + `resultAt`（`TurnHandoffWindow`）把它标回 busy。不认的话界面会在整轮里
+  显示空闲（发送按钮而不是中断按钮），待发送队列也会被提前放出去。
+- **`task_notification` 一到就要标回 busy，不能等后面那条 init**：后台任务（子代理 /
+  后台命令 / MCP 调用）跑完会开一轮新的，帧序是
+  `task_notification → background_tasks_changed → 新 init → 唤醒轮的正文 → result`
+  （实测 2.1.330）。**上一轮那条 result 早把状态标成 ready 了**，而 init 晚好几帧才到；
+  中间这段空档 `running=false`，前端的 `turnSpans` 就把**唤醒轮已经吐出来的正文**当成
+  收尾——思考与工具被折进「已完成」那一行，等 init 到了又铺开。用户看到的就是
+  「子代理回报唤醒之后，主任务的思考过程又被收起了」（截图复现过）。
+  所以 `session` 在 `protocol.IsTaskNotificationOf(raw, "completed","failed","stopped","killed")`
+  且当前是 `StateReady` 时立刻 `setState(StateBusy)`。
+  **只认真正结束的状态**：`task_progress` / `task_updated` 是进行中的事件，把它们当成
+  新一轮开始，等待子代理的那一整段都会被算成「正在跑」，收起行永远不出现
+  （`TestTaskProgressDoesNotMarkBusy` 钉住这一条）。
+  这和上一条是同一个 bug 的两半：**状态必须在「新一轮实际开始」的那一刻就翻**，
+  晚一帧前端就会把中间那段真空期误判成收尾。
+

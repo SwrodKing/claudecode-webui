@@ -1,0 +1,187 @@
+# Search browser oauth
+
+> 从根 AGENTS.md「踩过的坑」拆出。这里的每一条都已在代码里修好——**别改回去**。
+
+## 内置搜索（`internal/search` + `ccweb mcp-web`）
+
+- **走 DeepSeek 的 Search / Fetch API，一次 HTTP，不花模型回合**：`POST {base}/search`
+  `{query,count,need_content:false}` → `results[]`（title/url/snippet/summary/date）；
+  `POST {base}/fetch {url}` → 页面 Markdown。base 默认 `https://api.deepseek.com/v1/tools`，
+  可填自建网关的完整前缀（含 `/v1/tools`，不含 `/search`）。
+- **密钥与对话密钥分开**（`search_api_key`）：搜索按次计费，不能默认复用对话密钥。
+  与提供商密钥同样的语义：空串=沿用旧值，清空要 `clear_search_key`。
+- **注册形态是用户级 MCP 服务**：`mcpServers["ccweb-web"] = {command: <本二进制绝对路径>,
+  args: ["mcp-web"], env: {CCWEB_DATA_DIR, CCWEB_SETTINGS_FILE}}`。不要换成
+  Claude Code plugin：那要走 marketplace 与 `claude plugin`，本项目没有这条链。
+- **`ccweb mcp-web` 的 stdout 是协议通道**（换行分隔的 JSON-RPC 2.0）：任何日志只能写
+  stderr，往 stdout 打一行字就会让 claude 侧解析失败。
+- **工具错误作为工具结果返回**（`isError: true` + 可读原因），不要发 JSON-RPC error：
+  模型看不见 JSON-RPC 错误，只能干等；而 401 / 「未启用」这类信息它自己就能改。
+- **每次工具调用现读 settings.json**：界面上改基地址/密钥不用重开会话（子命令进程还在）。
+  但**启用 / 停用要重开会话**——MCP server 是会话启动时连接的。
+- 搜索输出必须限长（结果 6k 字符 / 抓取 40k 字符，按 rune 截断）：这是直接进主对话
+  上下文的内容，塞满就毁了会话。
+- 内置搜索的 HTTP 请求同样要接 `netproxy`（`search.SetProxySource`），否则「配了代理但
+  搜索不通」。**`ccweb mcp-web` 这个子命令要自己接**：它是独立进程，主进程里那套
+  `SetProxySource` 不会继承过来（`http.ProxyFromEnvironment` 只读启动时的环境变量）。
+- **定位 `settings.json` 复用 `config.Load`**，不要手拼路径、更不要用相对路径兜底：
+  子进程的 cwd 是用户的工作区，`data/settings.json` 会去读工作区里那份文件。
+- **MCP 工具默认是"延迟加载"的（2.1.325 起）**：默认开着 tool search，MCP 工具**不进**
+  请求的 `tools` 数组，只在一条 system-reminder 里**一行一个裸名字**列出来（内置
+  `WebSearch`/`WebFetch` 也在同一份名单里，实测 12 个工具 + `ToolSearch` +
+  `DeferredToolPlaceholder`）。模型看到的不是「这是个搜索工具」，而是字符串
+  `mcp__ccweb-web__web_search`——所以「让模型知道能用搜索」过去只能靠用户 CLAUDE.md 硬写。
+  修法：注册时写 **`alwaysLoad: true`**（claude 配置字段，等价 API 的 `defer_loading:false`，
+  实测工具带上描述直接进 `tools`，其余内置照旧延迟）。工具**描述**因此要写触发条件，
+  不能只写「这是什么」；这是模型唯一的判断依据。
+- **会话层的两条工具规则由装配层注入，不改用户的 settings.json**：`--disallowedTools
+  WebSearch,WebFetch`（内置那两个在自建中转下走服务端工具通常调不通，却会和 MCP 那条抢
+  选择；实测连延迟名单里都会一并消失）+ `--allowedTools mcp__ccweb-web__web_search,…`
+  （MCP 工具默认要过 `can_use_tool`，每搜一次弹一次审批之后模型就学会不用它了；代价是
+  它会自己花搜索费）。注入口是 `manager.SetToolRules`，规则本身算在
+  `gateway.SessionToolRules` 里，**条件必须是「搜索已启用」且「这条 MCP 真的在配置里」**
+  ——否则等于把内置搜索挡掉却换不上任何东西，比原来更糟。
+  **「在配置里」不等于「出现在 `mcp.Manager.List` 里」**：那个列表把「停用暂存」的条目
+  也带出来了（界面要能看到并重新启用），停用的服务已经摘出 claude 的配置、会话根本连不上。
+  只按名字匹配的话，用户在 MCP 页停用内置搜索之后就变成「搜索没了、内置 WebSearch/WebFetch
+  也被挡了」——一条联网工具都不剩。判定要看 `Server.Disabled`（项目级同名条目也不算：
+  `.mcp.json` 里可以有一个命令完全不同的 `ccweb-web`）。
+- **`always_load` 只写 true、不写 false**（false 是默认语义）。老版本注册的条目没有这个键，
+  现在由 `EnsureSearchMCP` 的逐字段比对在启动/保存时顺手补上——**不要再让用户点一颗
+  「重新注册」**：那是把一次性的迁移成本永久留在界面上。`GET /api/search` 因此不再回
+  `always_load`（只回 `attached` / `disabled` 供摘要显示「已注册 / 已停用 / 未注册」：
+  用户在 MCP 页点过「停用」之后，这条服务被摘进暂存，`attached` 必须是 false——
+  `mcp.Manager.List` 会把暂存条目一起列出来，按「列表里有这一条」判会显示成已注册，
+  用户就再也查不到「搜索为什么没了」）。
+- **这条服务由本应用维护，界面只有开关**：`ccweb-web` 与 `ccweb-schedule`、`ccweb-browser`
+  同在 `builtinUserMcpServers` 里——`EnsureSearchMCP` 在启动时与每次
+  `POST /api/search/config` 之后各同步一次（启用且有密钥就写配置，否则删掉），
+  所以 MCP 页面只给「探测 / 停用」，编辑与删除回 409。
+  **不要再加回 `/api/search/attach|detach` 或面板上的「注册到 Claude / 移除」**：
+  同一份用户级配置有两个入口时，MCP 页删掉之后 `search_enabled` 还是 true、会话规则
+  还放行那两个工具，可服务已经不存在——表现是「搜索莫名其妙不能用」，而且没有任何
+  界面提示这两步是同一件事。
+- **MCP 页顶部四块内置能力各有分工，不要合并**：内置搜索（折叠块：配置 + 启用，启用即注册）、
+  内置浏览器（折叠块：运行时安装与状态）、**官方连接器**（折叠块，`data-mcp-card="connectors"`，
+  见本文上方「远程 MCP 的 OAuth 授权」）、自动化任务（折叠块，`data-mcp-card="schedule"`）。
+  四块**折叠形态必须一致**（都是默认收起的一行标题 + 摘要，点开才看内容）——同一排里
+  混一块常驻展开或另一种卡壳，看起来就像贴错了位置。自动化任务那块只有说明：任务在侧栏
+  「自动化任务」页里建、在用户级列表里停用，所以它**没有 actions、没有表单**。
+  自动化任务那条服务在下面的用户级列表里照旧出现（探测 / 停用仍可用），卡片只负责解释它。
+- **设置页里这块默认折叠成一行**（`SearchSettings` 用 `common/Collapsible`，`tone="muted"`）：
+  它压在 MCP 页最上面、配好之后基本不再动，展开态会把下面的服务列表推出屏幕（手机上
+  尤其明显）。折叠式的约定：① 摘要在收起时就说明「注册没注册」（状态没读到时留空，
+  不要把「不知道」写成「未注册」）；② 启停按钮放在标题行右侧（`Collapsible` 的 `actions`，
+  在折叠按钮**之外**——嵌进去就是按钮套按钮），这样收起时也能直接开关；
+  ③ 启停状态不在摘要里重复一遍，按钮文案已经说了。
+
+## MCP 页的页头动作（`McpSettings` 自己渲染 `PageShell`）
+
+- **「添加」在页头右侧，不在正文顶部**：这一页正文有好几块（内置搜索 / 内置浏览器 /
+  自动化任务 / 用户级 / 项目级），
+  随时会长过一屏；动作钉在正文顶部就是「滚下去之后要一路翻回来才能加一条」。
+  与模型页的保存同一个位置、同一个理由（`PageShell` 的 `actions`），
+  `FeaturePage` 因此**不再给 MCP 页套外壳**（套两层会出现两个标题、两倍内边距），
+  它的 `view === "mcp"` 分支和 `models` 一样直接渲染页面自己。
+  新增这类「页头有整体动作」的页时照此办理：页面自己渲染 `PageShell`，
+  `FeaturePage` 只留一条直通分支。
+- 正文里**不再写「MCP 服务」标题**：页头已经给了一份（与模型页同一条规矩）。
+  说明文字留着，它是「MCP 是什么」的入门一句话，不要跟着标题一起删。
+
+## 远程 MCP 的 OAuth 授权（`mcp_authenticate` + 官方连接器）
+
+- **OAuth 由 claude 做，我们只转发**：`mcp_authenticate` / `mcp_oauth_callback_url` /
+  `mcp_clear_auth` / `mcp_reconnect` / `mcp_status` 五个控制请求（2.1.333 实测）。
+  动态客户端注册、PKCE、资源指示器（RFC 8707）、授权服务器元数据发现全在 CLI 里，
+  凭据落在 `$HOME/.claude/.credentials.json` 的 `mcpOAuth` 下。**不要自己实现**：
+  四个 RFC 的实现细节会随各家授权服务器行为漂移，而 ccweb 不该维护第二套。
+  我们不读也不写那个凭据文件。
+- **回调必须走我们自己的 SPA**（`redirectUri` + `redirectUriOnly:true`）：不给
+  `redirectUri` 时 CLI 会自己监 `http://localhost:<port>/callback`——NAS 上
+  `localhost` 指的是 NAS 本身，用户浏览器在另一台机器，一条回调都收不到。
+  给了之后 CLI 原样把它放进 authorize URL，`redirectScheme` 回 `"custom"`。
+- **各家对 redirect_uri 的限制不一样（实测 2026-12）**，这直接决定了哪些能接：
+  - Notion / Linear / 钉钉：接受任意 https（`https://nas.example.com/app/…` → 201）；
+  - 飞书 / 腾讯文档：**只认 localhost 或自家域名**（`https://localhost/callback`
+    可以、任意端口可以，但**路径必须恰好是 `/callback`**，`http://192.168.x.x` 不行）。
+    NAS 部署下 OAuth 走不通，所以飞书改走 `X-Lark-MCP-TAT` 请求头、腾讯文档**不收录**。
+- **回调页不挂应用壳层**（`main.tsx` 按 `isMcpCallbackPath` 分流到 `McpCallbackPage`）：
+  授权常在**另一台设备**上完成（手机扫码），那边的浏览器没有我们的登录态，
+  令牌门会把一次成功的授权拦成「请输入访问密码」。
+- **回调页凭 state 找回会话**（`gateway/mcp_pending.go`）：它只知道回调地址，不知道
+  是哪个请求发起的。发起时把 CLI 回包里的 `state` 记进一张内存表（15 分钟 TTL），
+  回调按 state 反查会话 id。**不要让前端传 id**：跨设备时前端根本没有那个值；
+  也不要自己造随机串——state 是 CLI 生成的，拿它当键才不会与 CLI 自己的校验脱节
+  （传错 state 时 CLI 回 `belongs to a different sign-in attempt`，那一轮授权还在等）。
+- **`/api/mcp/auth/callback` 是全项目唯一不挂 `s.authed` 的 MCP 路由**：授权常在手机上
+  完成，那边的浏览器没有我们的登录令牌，挂上就是把一次成功的授权拦成 401。安全性由
+  state 承担（CLI 生成、一次性、只在本进程内存里活 15 分钟）。**其余 MCP 路由一条都
+  不能少鉴权**，`TestMcpRoutesExceptCallbackRequireAuth` 钉住这一点。
+  **登出仍然要求活会话**（它也是控制请求，而这里是用户主动点的，回 409 他能立刻照做）：
+  界面上按钮在没有活跃对话时是**禁用**状态，不是点了没反应。
+- **授权成功之后必须 `mcp_reconnect`**：`mcp_status` 是连接时算出来的，拿到新 token
+  不会自动重连（实测授权后状态仍是 `needs-auth`，reconnect 之后才 `connected` 并列出
+  工具）。重连失败要降级成一句 note——token 已经存下了，不该把整次授权报成失败。
+- **回调页只提交一次**（`submitted` ref）：授权码是一次性的，dev 下的 StrictMode 会把
+  effect 跑两遍，第二次必然 `invalid_grant` 并覆盖掉第一次的成功结果——页面显示
+  「授权没有完成」，而其实已经成功了。
+- **授权页在新窗口里打开，用户常常直接关掉它**：那时本窗口从来没失去过焦点，
+  `focus` / `visibilitychange` 都不触发，状态会永远停在「需要授权」。所以点过「连接」
+  之后**加一个 20 秒的短时轮询（最多 2 分钟）**，只在 `authPending` 期间跑，不是常驻
+  ——12 个钉钉连接器各挂一个常驻 setInterval 是 NAS 上的噪音。
+- **控制请求只能发给活着的会话**：它走那个 claude 子进程的 stdin。没有活跃对话时
+  `/api/mcp/auth` 回 409，界面据此提示「先打开一条对话」。**不做「临时起一个会话」**：
+  那会多占一个常驻槽位，还会在侧栏凭空多一条对话。
+- **但回调路径要把被回收的会话拉起来**（`mcpSessionForAuth`）：授权页开着的时候那条
+  会话可能已经被空闲回收（默认 10 分钟，而 `mcpAuthTTL` 是 15 分钟）——用户在手机上
+  慢慢扫码，回来时进程早没了。这时回 409 是错的：他刚点的「同意」是有效的，只是换
+  token 那一步没了收件人。所以回调走 `--resume 同一个 id`（cwd 从 `conversations.json`
+  取，`Manager.List()` 回收后已经没有这条了），**不能 StartFresh**（那会把有转录的
+  对话当新空壳，丢掉上下文）。理由的不对称：发起授权是用户主动点的，他能立刻重来；
+  回调落在另一台设备上，他没机会重来。
+- **凭据不只是请求头，URL 的 query 里也有**（`gateway.mcp_api.go` 的 `maskMcpHeaders`
+  与 `maskURLSecrets`）：腾讯会议的 token、飞书的 TAT 在 `headers` 里，而**企业微信的
+  apikey 在 URL 的 query 里**（官方给的配置就是整条 URL）。两处都要掩，只掩一处等于
+  换个位置泄漏。query 按**参数名白名单**（`urlSecretKeys`）掩，不按「看起来像密码」猜——
+  `?transport=sse`、`?mcpId=1050` 被掩掉的话用户认不出这是哪个服务。
+  掩码是**双向**约定——列表回掩码，保存时值仍等于掩码就沿用旧值、空值表示删掉这一项；
+  **列表、保存回包两条路径都要掩**（回包带着刚写下去的真值）。
+  **掩码本身必须是 URL 安全的纯字母**（`redacted`）：它也会进 query，而那一段会被
+  编码——圆点变 `%E2%80%A2…`、星号变 `%2A%2A…`，用户看到的是一串转义而不是「这里有
+  个被藏起来的值」。
+  **query 的改写必须逐段做**（`rawQueryReplace`），不能用 `url.Values` 读改写：
+  `Encode()` 会重排参数顺序、还会把 `%20` 改写成 `+`（实测 `?apikey=k&z=%20a` →
+  `?apikey=redacted&z=+a`）。而这条 URL 会被前端原样回填进编辑框、下一次保存再原样
+  写回配置——用户只是看了一眼列表，他自己填的那段 query 就被改写了。回归用例见
+  `TestURLSecretRewriteKeepsOtherParamsByteExact`。
+  与 settings「密钥只回是否设置」同一条规矩。
+- **官方连接器不是新概念，是内置能力那一排的第四块**（`ConnectorSettings`）：
+  与内置搜索 / 内置浏览器 / 自动化任务同样的折叠形态（默认收起、一行标题 + 摘要），
+  压在「用户级」列表上面。**不要给它单独开一个区块或一页**——那几个入口已经在那里了。
+- **连接器的工具要预先放行**（`gateway.ConnectorToolRules`）：腾讯会议一条就有 36 个
+  工具，逐个弹审批的话两三个回合之后模型就学会不碰它们了。放行用的是
+  `mcp__<服务>__*` 通配（server 级匹配）而不是逐个列工具名——工具集会随厂商版本增删。
+  **只放行目录里登记过的名字**（`gateway/connectors.go` 的 `OfficialConnectorNames`，
+  是 `frontend/src/lib/mcpConnectors.ts` 的镜像，**两边都要改**）：用户手填的服务地址是
+  他自己写的，我们不知道它会做什么，仍然逐次审批。
+- **目录只收实测过、且 NAS 上真能用的**。摆一个点了必然失败的条目比没有这个条目更糟——
+  腾讯文档就是这么被排除的（界面上**不要写这段话**：「没收录 XX」是内部决策，用户读到的
+  只是「为什么这里少一个」，而他本来也不知道该有）。同样地，飞书的
+  `X-Lark-MCP-Allowed-Tools` **必填**：不给这个头 `tools/list` 返回空，一个工具都发现不了
+  （官方文档：「如果未提供此头，AI 将无法发现和调用任何工具」）。
+- **钉钉是「一个厂商 N 个独立服务」，不能合成一条**：`mcp-gw.dingtalk.com/oauth/server/<name>`
+  下每个服务各是一个 MCP（日历 / 文档 / 待办 / 通讯录 / AI 表格 / 表格 / 群聊 / 视频会议 /
+  OA 审批 / 邮箱 / 钉盘 / 日志，共 12 个，全部 `ENABLED`）。实测每个都：
+  ① 能 `mcp_authenticate` 拿到 authorize URL；② 授权**互相独立**（各一个 client_id、
+  `resource` 参数指向自己那一条），所以装了日历不会顺带把文档也授权掉。
+  名字取自公开的 `https://mcp.dingtalk.com/mcp/market/list` 与 `…/market/detail?mcpId=` 的
+  `oauthMcpURL` 字段——**地址写死在目录里，不要在运行时去拉那个列表**（那等于给「点一下
+  就把某个地址写进 claude 配置」开一个远程可改的入口）。
+  界面上它们归在「钉钉」分组标题下（`connectorGroups`），否则 12 条平铺会把
+  Notion / Linear 挤到看不见。
+- **`parsePairs` 的键名规则分两套**（`frontend/src/lib/mcpForm.ts`）：环境变量是
+  `[A-Za-z_][A-Za-z0-9_]*`，请求头是 RFC 7230 的 token 字符集。曾经两处共用环境变量
+  那条，于是 `X-Tencent-Meeting-Token`、`X-Lark-MCP-TAT` 这些真实存在的头名被判成
+  非法——那两家的凭据在界面上根本填不进去，只能手改 `.claude.json`。后端一直没这个
+  限制（`envKeyRE` 只校验 env）。
+

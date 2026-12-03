@@ -817,7 +817,7 @@ src/
       附件还在」没人指望。
 
 31. **飞牛「设置 → 目录」只在两端做**：**列表与撤销**走后端（`/api/dirs`、`/api/dirs/remove`，
-   uid 只认网关注入的 `X-Trim-Userid`，见根 AGENTS.md 4.6.2）；**授权（添加）只能在前端**做——
+   uid 只认网关注入的 `X-Trim-Userid`，见根 AGENTS.md 坑库 [`4.6.2`](../docs/pitfalls/fnos-acl.md)）；**授权（添加）只能在前端**做——
    宿主内 `pickUserFile({directory:true})`，独立浏览器 `openAppAuth("pickUserFile", …)`。
    **宿主外的回包必须由回调页接住**：`redirectUri = <baseurl>/callback`，`main.tsx` 用
    `isAuthCallbackPath` 把它从 `App` 分流成 `AuthCallbackPage`（不经过令牌门、不建 WS），
@@ -2006,7 +2006,7 @@ src/
   **不打开目录、不标目录徽章、不写说明**，列表 `w-full` + 路径 `truncate`（完整值进 `title`），
   撤销前 `askConfirm`。后端给 `error` 时说原因（不在统一网关下 / 缺 token / scope 未声明），
   不能当成「还没有授权目录」；**`protected` 里的路径（应用自己的安装目录 / 数据目录）不给撤销按钮**
-  ——后端也会拒绝，见根 AGENTS.md 4.6.2；
+  ——后端也会拒绝，见根 AGENTS.md 坑库 [`4.6.2`](../docs/pitfalls/fnos-acl.md)；
   「访问」页管**端口访问开关（默认关闭）**、TCP 端口（默认 3141，保存后立即换监听）、
   访问密码与**登录有效期**：
   开启后经 TCP 访问必须用密码登录（单密码、无用户名），unix socket 入口免密；
@@ -2182,7 +2182,7 @@ src/
   不要再往这个菜单里加设置（曾经重复过一次）。下载走 `lib/download.ts`（token 放头里），
   后端是 `GET /api/history/export`，返回的 zip 里是 claude 原始转录，不经二次加工。
 - **应用级快捷键是固定键位，不可自定义**（`lib/shortcuts.ts` + `components/layout/ShortcutsDialog`，
-  理由与拒绝规则见根 AGENTS.md 4.26）：速查面板同时是**唯一**的键位说明处，新增全局键位
+  理由与拒绝规则见根 AGENTS.md 坑库 [`4.26`](../docs/pitfalls/shortcuts.md)）：速查面板同时是**唯一**的键位说明处，新增全局键位
   必须两处一起改（表 + 面板的分组行），否则就是「有这个键、但没人查得到」。
   - **键位一律 `Mod+Alt+字母`**（`Mod`：macOS ⌘，其余 Ctrl），速查自己用 `Mod+/`：
     `Mod+字母` / `Mod+数字` / `Mod+Shift+字母` 在浏览器与飞牛宿主里被占掉太多。

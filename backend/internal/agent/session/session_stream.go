@@ -126,7 +126,7 @@ func (s *Session) handleLine(line []byte) {
 		//
 		// **以 system/init 的 session_id 为准，不用 conversation_reset 的
 		// new_conversation_id**：实测两者是不同的 UUID，而后者在磁盘上根本
-		// 不存在转录（见 AGENTS.md 4.7）。
+		// 不存在转录（见根 AGENTS.md 坑库 docs/pitfalls/frontend-streaming.md（4.7））。
 		//
 		// 载荷里的 `from` 用 noteCLISession 交回来的**更新前**那个 id：拿 s.ID 是启动
 		// 时的值（连续两次 /clear 之后对不上），事后再读 CLISessionID() 则已经被覆盖。

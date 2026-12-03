@@ -188,7 +188,7 @@ func (s *Server) ListenDebug(addr string) error {
 	if !config.IsLoopbackHost(host) {
 		// 免密入口只许落在回环上：暴露到局域网等于把宿主文件系统探测面
 		// （/api/fs/list、/api/fs/mkdir、/api/fs/host-file 都不受工作区围栏）
-		// 与对话能力一并交出去。见 AGENTS.md 4.6.1。
+		// 与对话能力一并交出去。见根 AGENTS.md 坑库 docs/pitfalls/fnos-acl.md（4.6.1）。
 		return fmt.Errorf("gateway: 调试通道只允许监听回环地址，拒绝 %q", addr)
 	}
 	port, err := strconv.Atoi(portStr)

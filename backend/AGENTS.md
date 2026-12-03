@@ -401,26 +401,26 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   **`/test` 目前没有界面入口**：它与 `/models` 发的是同一个 `GET /v1/models`，
   正常路径上结论完全一样（都过 `doAuth` 与换头重试），留着只会让人再摆一颗重复的按钮。
   界面上的对话级验证走 `/verify`（指定单个模型发一次 `max_tokens: 1`，见模型页的 ✓）。
-- 技能路由：`GET /api/skills`、`GET/PUT/DELETE /api/skills/doc`（写入见根 AGENTS.md 4.10）。
+- 技能路由：`GET /api/skills`、`GET/PUT/DELETE /api/skills/doc`（写入见根 AGENTS.md 坑库 [`4.10`](../docs/pitfalls/claudebin-skills-mcp.md)）。
 - MCP 路由：`GET /api/mcp`、`POST /api/mcp`、`DELETE /api/mcp`、`POST /api/mcp/enabled`、
   `POST /api/mcp/probe`。项目级操作先过 `authorizedCwd`；探测只接受已保存的服务名
-  （不许把命令塞进请求体，否则等于免审批执行任意命令）。细节见根 AGENTS.md 4.11。
+  （不许把命令塞进请求体，否则等于免审批执行任意命令）。细节见根 AGENTS.md 坑库 [`4.11`](../docs/pitfalls/claudebin-skills-mcp.md)。
 - 内置浏览器运行时路由：`GET /api/browser`、`POST /api/browser/install|cancel`、
   `DELETE /api/browser`。安装是后台任务（接口立即返回，进度靠轮询 status，和 claude 版本
-  下载同一形态）；`Deps.Browser` 为 nil 时 503。细节见根 AGENTS.md 4.23。
+  下载同一形态）；`Deps.Browser` 为 nil 时 503。细节见根 AGENTS.md 坑库 [`4.23`](../docs/pitfalls/browser.md)。
 - 插件路由：`GET /api/plugins`、`GET /api/plugins/available`（目录分页/搜索，服务端过滤）、
   `POST /api/plugins/refresh|install|enabled|update|uninstall|marketplace`、
   `GET /api/plugins/details`。变更动作是**单槽后台任务**（并发回 409），project 作用域先过
-  `authorizedCwd`；`plugin details` 只认已安装插件，未安装时回 `inspect`（清单文件）。细节见根 AGENTS.md 4.13。
+  `authorizedCwd`；`plugin details` 只认已安装插件，未安装时回 `inspect`（清单文件）。细节见根 AGENTS.md 坑库 [`4.13`](../docs/pitfalls/plugins.md)。
 - 内置搜索路由：`GET /api/search`、`POST /api/search/config|test`。配置走
   `settings.Patch`（校验与密钥语义不重复实现）。**没有 attach/detach**：注册由
   `EnsureSearchMCP` 维护（启动时与保存配置后各同步一次，命令用 `os.Executable()` 的
-  绝对路径），与另外两条内置服务同一套；细节见根 AGENTS.md 4.12。
+  绝对路径），与另外两条内置服务同一套；细节见根 AGENTS.md 坑库 [`4.12`](../docs/pitfalls/search-browser-oauth.md)。
 - 飞牛授权目录路由：`GET /api/dirs`（列表）、`POST /api/dirs/remove`（撤销）。uid **只认 unix
   socket 通道上网关注入的 `X-Trim-Userid`**（不信客户端）：TCP 通道一律拒收这个头（那条路上
   没有网关，浏览器可以随便写，认它就能查/撤销别人的授权），拿不到就回空列表 + 原因；
   `Deps.Dirs` 为 nil 时同样只报原因。**没有 add 接口**：授权必须由用户在选择器/授权页确认
-  （前端 `lib/fnos.ts`）。细节见根 AGENTS.md 4.6.2。
+  （前端 `lib/fnos.ts`）。细节见根 AGENTS.md 坑库 [`4.6.2`](../docs/pitfalls/fnos-acl.md)。
 - 工作区路由：`GET/POST/DELETE /api/workspaces`、`POST /api/workspaces/current`、
   `POST /api/workspaces/rename`（只改显示名）、`GET /api/fs/list`、`POST /api/fs/mkdir`
   （只接受单层目录名）、`POST /api/fs/access`（写探测）、`POST /api/fs/host-file`（宿主文件
@@ -487,7 +487,7 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   部署状态统一走 `s.claudeStatus()`（在 claudebin 的快照上补 `installed[].in_use`
   ——运行中会话数只有 manager 答得出来），不要直接 `writeJSON(w, s.d.Claude.Status())`。
   `DELETE` 的顺序是「挡生效版本 → `Manager.CloseSessionsUsing(bin)` → `claudebin.Delete`」：
-  有会话还在跑的旧版本允许删，但必须先把进程结束掉再删二进制（见根 AGENTS.md 4.9）。
+  有会话还在跑的旧版本允许删，但必须先把进程结束掉再删二进制（见根 AGENTS.md 坑库 [`4.9`](../docs/pitfalls/claudebin-skills-mcp.md)）。
   `Deps.Claude` 为 nil 时返回 503，且 `/api/info` 不带 `claude_installed`。
 - `POST /api/session` 与 `/api/session/ensure` 必须先 `project.Validate`，再
   `s.ensureCwdAuthorized`；移除工作区时若仍有会话在用要返回 409。

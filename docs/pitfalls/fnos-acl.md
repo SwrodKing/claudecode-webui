@@ -1,0 +1,104 @@
+# Fnos acl
+
+> 从根 AGENTS.md「踩过的坑」拆出。这里的每一条都已在代码里修好——**别改回去**。
+
+## 工作区目录的 ACL（飞牛）
+
+- **能浏览 ≠ 能读写**。应用以独立应用用户（如 `ClaudeCode`）运行，`/vol1/@appshare` 这类
+  祖先目录是 mode 000，只靠 `trim_acl` 授予穿越。用户在目录选择器里看到的目录，是应用
+  用户已经有权列出的；但把**新目录**加为工作区后，claude 子进程仍然会被拒。
+- **授权只能在前端做**。飞牛后端 API（`trim.file.getUserAccessibleFolders` /
+  `delUserAccessibleFolder`，见 `POST /api/v1/trimapp`，unix socket
+  `/var/run/trim_open_gateway_apiscope.socket`）只能查/删，不能授予；授予必须走
+  需要用户确认的 `authorizeUserFile(path)`（`@trimjs/web-app` 宿主桥接）。
+- **能写就不申请**：`WorkspaceDialog` 提交前先 `POST /api/fs/access`（`project.CheckWritable`，
+  真落一个临时文件再删掉，才认得出 `trim_acl`、只读挂载、不可变标志）。writable=true
+  直接 `POST /api/workspaces`——应用自己的数据目录、已授权过的共享、刚建的空文件夹都属于
+  这种，再弹一次飞牛确认页是纯噪音。只有写不进去才 `authorizeFnosDir(path)`：用户取消或
+  宿主报错就不登记目录。拿不到宿主（直连端口 / `make dev`）才降级放行。
+- **握手要趁早**：宿主只在 iframe 挂载后 60 秒内应答 postMessage 握手，`main.tsx` 里
+  `primeFnosSdk()` 必须在入口发起；超时后 SDK 会退化成永不 settle 的连接（按钮点了没反应）。
+- **飞牛 App 里也是宿主**：桌面微应用是 iframe（postMessage 桥接），App 里是**顶层 WebView**
+  （没有 parent，SDK 走 `flutter_inappwebview.callHandler`）。宿主判定必须三条都认：
+  `window.parent !== window`、`window.flutter_inappwebview` 已注入、UA 带
+  `FNOS/` / `FNAppType/` / `FNAppVer/`。只看 iframe 会把 App 判成「不在宿主」，
+  文件管理器、目录/文件选择器全部失效（报「当前不在飞牛宿主中」）。
+- **「不在宿主」和「宿主连不上」要分开说**：`standalone` 才提示不在宿主，
+  `bridge`（握手超时/加载失败）要说连接不可用，否则 App 里会得到一个完全误导的报错。
+- 不做版本分流：dsh 那边按飞牛 App 版本切网页授权页，本应用只跑微应用 iframe，不适用。
+- 「选择飞牛目录」（`pickUserFile`）本身就是授权入口：挑完只在弹窗里**进入该目录**，
+  不自动登记、不关弹窗、不进新对话；用户点「添加」时探测已通过，不会再弹一次确认框。
+- 「添加授权目录」弹窗里的**「已授权目录」是唯一的目录入口**：打开时现查飞牛授权列表
+  （`GET /api/dirs`），芯片 = 授权目录 ∪ 已登记工作区（按路径去重）。
+  **这一栏只做跳转，没有任何删除入口**：撤销授权是「设置 → 目录」的事，而应用自己的安装目录
+  （ClaudeCode）就在列表里，在这里顺手删掉等于自断手脚；移除工作区仍走侧栏工作区行的菜单。
+  旧的「快捷入口」已并入这里，不要再单独摆一行；当前路径只认顶部输入框，
+  底部那行只读路径与「上一级」右侧的父路径都已删除（重复信息）。
+- 「新建文件夹」走 `POST /api/fs/mkdir`：只接受**单层目录名**，带分隔符/`.`/`..` 一律 400；
+  它是宿主写操作，和浏览接口一样必须挂 `s.authed`。
+- 「重命名工作区」走 `POST /api/workspaces/rename`，**只改显示名**，绝不 `os.Rename` 真目录
+  （路径是授权键：会话 cwd、workspaces.json、前端当前工作区都按它匹配）。
+
+## 「从飞牛选择」的文件
+
+- 宿主桥接只给**路径**（`pickUserFile` 返回 `string[]`），没有读文件 API。所以图片/PDF
+  由后端 `POST /api/fs/host-file` 读成附件，其余类型只把路径写进消息，由 claude 用 Read
+  工具自己读。
+- **右侧栏文件面板的行菜单按宿主能力给项**：宿主里（桌面 iframe / App WebView）的文件行是
+  「用默认应用打开 / 引用到对话 / 下载 / 在文件夹显示 / 复制路径 / 文件详情」，目录行没有
+  「用默认应用打开」（打开目录就是「在文件夹显示」，两条入口只会让人不知道点哪条）；
+  不在宿主只留「引用到对话 / 下载 / 复制路径」——不要摆一堆点了就报错的项。
+  路径一律先拼成 NAS 绝对路径（宿主 API 只认绝对路径），文件的「在文件夹显示」打开它所在的目录。
+- **「用默认应用打开」走 `sdk.openFile`**（`lib/fnos.openFnosFile`，与 dsh 插件
+  `dsh-fnos-advanced` 的 `openFile` 是同一条宿主能力，等价文件管理器里的「打开方式」）。
+  容器里没有桌面环境，D-Bus/`xdg-open` 那套在 NAS 上不成立；这里只把路径交给飞牛，
+  由它按扩展名挑应用。宿主回 `false`、老宿主没有该方法时**静默退回文件管理器**（只能定位
+  所在目录），不要报错——用户至少落在文件夹里，报错却什么都得不到；调用方不要为
+  `fallback` 再弹一次提示。
+- **`/api/fs/host-file` 不受工作区围栏约束**（选择器挑的文件本来就在工作区外）。边界：
+  只放行图片/PDF（扩展名初筛 + `http.DetectContentType` 复核，改名的 HTML/SVG 会被拒）、
+  必须是普通文件、≤ 8MB、必须挂 `s.authed`。不要在这条路上加「顺手读个文本文件」——
+  那等于给前端开了任意宿主文件读取。
+  **它不是唯一一条**：`/api/fs/list`（浏览任意目录）、`/api/fs/mkdir`（在任意可写目录建
+  一层子目录）、`/api/fs/access`（在任意目录落临时文件探测可写性）同样不受围栏——那是
+  「添加任意目录为工作区」的必要能力。这四条合起来意味着：**TCP 通道（局域网 + 单密码）
+  等于宿主文件系统的探测面**，不是只有 host-file 一条。服务端无法区分「用户在选择器里
+  挑的路径」与「前端拼出来的绝对路径」，所以这层风险的边界只能靠「谁能拿到访问密码」来定，
+  不要在 AGENTS 里把它写成「只有一条例外」。
+
+## 飞牛「已授权目录」（设置 → 目录）
+
+- **真源在飞牛**：scope `trim.file.userAccess` 管的是「当前飞牛用户授权给本应用的目录」，
+  只能由**服务端**经 unix socket `/var/run/trim_open_gateway_apiscope.socket` 调
+  `POST /api/v1/trimapp`：`{reqId, req, appName, data}` + `Authorization: Bearer $TRIM_API_TOKEN`。
+  连**浏览器**都不要直接调（token 不能下发给前端）。
+- **token 每次现读**（`config.TrimToken` 是个函数）：飞牛在启动 `cmd/main` 时注入
+  `TRIM_API_TOKEN`，应用重新注册/重装后会换；缓存一份就是 401。官方同样要求不落盘。
+- **scope 要声明在包的 `config/resource`**：`{"api-scope": ["trim.file.userAccess"]}`。
+  没声明时网关回 `200004`/`1000002`（`internal/trimapi` 把 code/msg 原样带出来，界面直接显示原因）。
+- **uid 只认网关注入的 `X-Trim-Userid`，而且只认 unix socket 通道上的那一份**：授权按飞牛
+  用户记账，应用自己不信客户端传的 uid。**TCP 通道必须直接拒收这个头**——那条路上没有网关，
+  头是浏览器随手写的，认它等于让任何拿到访问密码的人带上 `X-Trim-Userid: 1000` 去查、
+  甚至撤销别人的目录授权。拿不到可信 uid（TCP 直连 / `make dev`）就回空列表 + 原因——
+  那是「无从查起」，不是「还没授权」。
+- **添加只能由用户确认**：宿主内 `pickUserFile({directory:true})`（选完即授权）；
+  宿主外（独立浏览器）`openAppAuth("pickUserFile", {appName, redirectUri, state})` 打开飞牛
+  授权页。**不做 App 版本分流**（那是 dsh 的事）。
+- **宿主外必须有回调页**：`redirectUri` = `<baseurl>/callback`。它走 SPA 回退但**不挂应用壳层**
+  （`main.tsx` 用 `isAuthCallbackPath` 分流，见 `AuthCallbackPage`）：不经过令牌门、不建 WS，
+  只把结果 postMessage 给原页面并关闭自己。
+- **state 的比对在发起方**：回调页拿不到发起时生成的随机串，它只转交；原页面用
+  `authSucceeded(result, expectedState)` 判定。少了这一步，任意页面编一条 `?status=success`
+  就能冒充一次授权。
+- **直连端口访问打不开 `/app-auth`**（不在飞牛网关前缀下）：这种情况下按钮只给一句人话，
+  不要跳到一个 404 页面。
+- 这一页**只有列表 / 添加 / 撤销**：不打开目录、不标目录徽章、不写说明——它只回答
+  「claude 现在能碰哪些目录」。撤销是破坏性动作，先 `askConfirm` 再调接口。
+- **应用自己的目录不许撤销**（安装包固有目录，撤了连自己的二进制都读不到）：
+  `gateway.ProtectedDirs(cfg.DataDir, cfg.ClaudeHome)` 取二进制所在目录、安装根、数据目录、
+  claude HOME 的 realpath，`/api/dirs` 的原样回给前端（`protected`，界面据此不给撤销按钮；
+  前端 `lib/dirs.isProtectedDir` 与后端同一套「等于 / 祖先 / 子路径」规则——只比相等的话，
+  授权列表里出现安装目录的父目录时会摆一颗点了就报错的按钮），
+  `POST /api/dirs/remove` 再挡一次——**命中「等于 / 在其上 / 在其内」都拒绝**（撤销父目录同样
+  会让应用的目录失效）。只靠前端隐藏按钮不算数。
+
