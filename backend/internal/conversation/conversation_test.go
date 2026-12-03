@@ -296,3 +296,49 @@ func TestRekeyKeepsDeletedFlag(t *testing.T) {
 		t.Fatal("墓碑没有跟着迁移，已删除的对话被复活了")
 	}
 }
+
+// 权限档位要落盘：沙箱是进程启动参数，重开时按哪个档位起由这份记录决定。
+//
+// 不记的话，「切了仅查看 → 空闲回收 → 重开」会退回全局默认，中间那一步静默失效，
+// 而界面上什么都没变——这正是用户报过的那类「切了但没生效」。
+func TestSetPermissionModePersists(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "conversations.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := s.Ensure(Record{ID: "c1", Cwd: "/w"}); err != nil {
+		t.Fatalf("Ensure: %v", err)
+	}
+
+	// 未知 id 要报错，不能悄悄建一条。
+	if err := s.SetPermissionMode("nope", "readOnly"); err == nil {
+		t.Fatal("给不存在的对话设档位应当报错")
+	}
+
+	if err := s.SetPermissionMode("c1", "readOnly"); err != nil {
+		t.Fatalf("SetPermissionMode: %v", err)
+	}
+
+	// 重新打开：必须还在（内存里对不算数，重开对话是另一个进程读这份文件）。
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	rec, ok := s2.Get("c1")
+	if !ok {
+		t.Fatal("重新打开后记录不见了")
+	}
+	if rec.PermissionMode != "readOnly" {
+		t.Fatalf("落盘的档位 = %q，want readOnly", rec.PermissionMode)
+	}
+
+	// 切换要能覆盖，不是只写第一次。
+	if err := s2.SetPermissionMode("c1", "workspaceEdit"); err != nil {
+		t.Fatalf("SetPermissionMode(overwrite): %v", err)
+	}
+	if rec, _ := s2.Get("c1"); rec.PermissionMode != "workspaceEdit" {
+		t.Fatalf("覆盖失败：%q", rec.PermissionMode)
+	}
+}

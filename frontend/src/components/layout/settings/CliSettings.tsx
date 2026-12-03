@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "../../../store/useAppStore";
-import { useT } from "../../../lib/i18n";
+import { tr, useLocale, useT } from "../../../lib/i18n";
+import { defaultPermissionMode } from "../../../lib/permissionModes";
 import { Select } from "../../common/Select";
 import { SettingRow, SettingRows } from "./Section";
 import { normalizeSessionMode, setSessionModePref, useSessionModePref } from "../../../lib/sessionMode";
@@ -38,6 +39,11 @@ function withCurrent(options: number[], current: number): number[] {
  */
 export function CliSettings() {
   const t = useT();
+  const locale = useLocale();
+  // 沙箱依赖的探测结果（「设置 → 部署」里安装）。开关与依赖是两件事：
+  // 缺 bwrap 时后端会在启动时把开关关掉，界面这里也要说清为什么。
+  const sandbox = useAppStore((s) => s.sandbox);
+  const showToast = useAppStore((s) => s.showToast);
   // 默认会话模式只存本机（与主题、过程展示同一类），不进 settings.json。
   const sessionMode = useSessionModePref();
   const settings = useAppStore((s) => s.settings);
@@ -213,6 +219,54 @@ export function CliSettings() {
               label: n === 1 ? t("1 层（不嵌套）", "1 layer (off)") : t(`${n} 层`, `${n} layers`),
             }))}
             menuWidth={168}
+          />
+        </SettingRow>
+
+        {/* 命令沙箱：claude 的权限模式是按「命令种类」判的，acceptEdits 只放行文件类
+            操作，Bash 照样逐条审批。真正让「工作区内免审批」成立的是沙箱的
+            autoAllowBashIfSandboxed。它依赖 bubblewrap，装没装由「设置 → 部署」管。 */}
+        <SettingRow
+          title={t("命令沙箱", "Command sandbox")}
+          desc={
+            sandbox?.available === false
+              ? t(
+                  "依赖 bubblewrap 尚未安装，沙箱无法启用。请到「设置 → 部署」里安装，装好后会自动开启。",
+                  "bubblewrap is not installed, so the sandbox cannot be enabled. Install it under Settings → Deploy; the sandbox turns on automatically afterwards.",
+                )
+              : t(
+                  "工作区内的命令免审批执行，越界由系统拦下。关掉则每条命令都要审批，权限菜单也会退回原生那几档。",
+                  "Commands inside the workspace run without asking; anything outside is blocked. Off means every command asks, and the permission menu falls back to the native modes.",
+                )
+          }
+        >
+          <Select
+            variant="pill"
+            ariaLabel={t("命令沙箱", "Command sandbox")}
+            value={(settings?.sandbox_enabled ?? true) ? "on" : "off"}
+            options={[
+              { value: "on", label: t("开启", "On") },
+              { value: "off", label: t("关闭", "Off") },
+            ]}
+            menuWidth={140}
+            onChange={(next) => {
+              // 依赖缺失时不允许打开：后端会照旧把沙箱关掉（启动检测），
+              // 界面上留着「开启」只会让人以为它生效了。
+              if (next === "on" && sandbox?.available === false) {
+                showToast(
+                  tr(locale, "请先在「设置 → 部署」里安装沙箱依赖", "Install the sandbox dependency under Settings → Deploy first"),
+                );
+                return;
+              }
+              const on = next === "on";
+              // 开关与默认权限一起改：两套档位里的默认值不是同一个名字
+              // （开 → workspaceEdit，关 → default）。只改开关的话，关掉沙箱后默认权限
+              // 里躺着的是 `workspaceEdit`——它不在这一套集合里，下拉只能显示一个
+              // 回落值，而下次新建会话却仍按那条记录起（沙箱已经关了，成了「工作区内
+              // 修改」却没有沙箱的怪档）。
+              //
+              // 同一个补丁发出去，后端一次 Apply 落下两个字段，不存在中间态。
+              void save({ sandbox_enabled: on, permission_mode: defaultPermissionMode(on) });
+            }}
           />
         </SettingRow>
 

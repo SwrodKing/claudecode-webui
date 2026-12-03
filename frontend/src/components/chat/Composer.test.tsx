@@ -379,7 +379,10 @@ describe("Composer 指令补全", () => {
 });
 
 describe("Composer 权限模式", () => {
-  function setupMode() {
+  function setupMode(opts: { sandbox?: boolean; permissionMode?: string } = {}) {
+    // 档位集合跟着沙箱开关走（见 lib/permissionModes）：默认开启时菜单里是
+    // 「仅查看 / 工作区内修改 / 计划 / 完全权限」，关掉才是 CLI 原生那几档。
+    useAppStore.setState({ settings: { sandbox_enabled: opts.sandbox ?? true } as never });
     const onPermissionMode = vi.fn();
     render(
       <>
@@ -395,7 +398,7 @@ describe("Composer 权限模式", () => {
           modelOptions={[]}
           selectedKey=""
           selectedEffort=""
-          permissionMode=""
+          permissionMode={opts.permissionMode ?? ""}
           cwd=""
           onSelectModel={vi.fn()}
           onSelectEffort={vi.fn()}
@@ -413,10 +416,10 @@ describe("Composer 权限模式", () => {
     return { onPermissionMode };
   }
 
-  it("危险模式（跳过权限）先弹二次确认，确认后才切换", async () => {
+  it("危险模式（完全权限）先弹二次确认，确认后才切换", async () => {
     const { onPermissionMode } = setupMode();
     fireEvent.click(screen.getByLabelText(/^权限模式/));
-    fireEvent.click(screen.getByRole("option", { name: "跳过权限" }));
+    fireEvent.click(screen.getByRole("option", { name: /^完全权限/ }));
 
     expect(await screen.findByText("切换到「跳过权限」？")).toBeInTheDocument();
     expect(onPermissionMode).not.toHaveBeenCalled();
@@ -426,9 +429,9 @@ describe("Composer 权限模式", () => {
   });
 
   it("取消确认就不切换", async () => {
-    const { onPermissionMode } = setupMode();
+    const { onPermissionMode } = setupMode({ sandbox: false });
     fireEvent.click(screen.getByLabelText(/^权限模式/));
-    fireEvent.click(screen.getByRole("option", { name: "不询问" }));
+    fireEvent.click(screen.getByRole("option", { name: /^不询问/ }));
     expect(await screen.findByText("切换到「不询问」？")).toBeInTheDocument();
 
     fireEvent.click(screen.getByText("保持当前模式"));
@@ -436,8 +439,33 @@ describe("Composer 权限模式", () => {
     expect(onPermissionMode).not.toHaveBeenCalled();
   });
 
-  it("窄屏折叠模式文本：标签带容器查询折叠类，当前模式进 aria-label", () => {
+  it("沙箱开启时菜单换成工作区那两档，原生 default/acceptEdits 不再出现", () => {
     setupMode();
+    fireEvent.click(screen.getByLabelText(/^权限模式/));
+    // 两档新增模式 + 计划 + 完全权限。
+    expect(screen.getByRole("option", { name: /^仅查看/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /^工作区内修改/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /^计划模式/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /^完全权限/ })).toBeInTheDocument();
+    // 原生那两档在这一套里没有位置：它们在 Bash 上照样逐条审批，
+    // 与「工作区内修改」摆在一起只会让人以为「接受编辑」就是免审批。
+    expect(screen.queryByRole("option", { name: /^接受编辑/ })).toBeNull();
+    expect(screen.queryByRole("option", { name: /^默认模式/ })).toBeNull();
+    expect(screen.queryByRole("option", { name: /^不询问/ })).toBeNull();
+  });
+
+  it("沙箱关闭时退回 CLI 原生那几档，工作区两档不出现", () => {
+    setupMode({ sandbox: false });
+    fireEvent.click(screen.getByLabelText(/^权限模式/));
+    expect(screen.getByRole("option", { name: /^默认模式/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /^接受编辑/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /^不询问/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /^仅查看/ })).toBeNull();
+    expect(screen.queryByRole("option", { name: /^工作区内修改/ })).toBeNull();
+  });
+
+  it("窄屏折叠模式文本：标签带容器查询折叠类，当前模式进 aria-label", () => {
+    setupMode({ sandbox: false });
     // jsdom 不做布局，只能钉住类名：折叠由工具条的 @container 驱动（宽度跟着实际可用
     // 空间走，不是视口断点），标签在 ≤460px 时 display:none，图标与箭头留下。
     const trigger = screen.getByLabelText(/^权限模式/);
@@ -449,7 +477,7 @@ describe("Composer 权限模式", () => {
   it("安全模式直接切换，不弹窗", () => {
     const { onPermissionMode } = setupMode();
     fireEvent.click(screen.getByLabelText(/^权限模式/));
-    fireEvent.click(screen.getByRole("option", { name: "计划模式" }));
+    fireEvent.click(screen.getByRole("option", { name: /^计划模式/ }));
     expect(onPermissionMode).toHaveBeenCalledWith("plan");
     expect(screen.queryByText(/切换到「/)).toBeNull();
   });

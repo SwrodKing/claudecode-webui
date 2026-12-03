@@ -1406,6 +1406,84 @@ func TestSetPermissionModeWaitsForResponse(t *testing.T) {
 	}
 }
 
+// 运行中切到本项目的两个组合档位时，发给 CLI 的必须是它认识的值。
+//
+// 踩过：启动时折算过，切模式这条路径忘了折算，于是在下拉里一选「仅查看」就弹
+// `Cannot set permission mode: must be one of acceptEdits, auto, bypassPermissions,
+// default, dontAsk, plan`（用户截图复现）。这两档是宿主拼出来的，CLI 一个都不认识。
+func TestSetPermissionModeTranslatesProjectModes(t *testing.T) {
+	cases := []struct{ mode, want string }{
+		{"workspaceEdit", "acceptEdits"},
+		{"readOnly", "dontAsk"},
+		// 原生档位原样透传，别被顺手改掉。
+		{"plan", "plan"},
+		{"bypassPermissions", "bypassPermissions"},
+	}
+	for _, c := range cases {
+		sess, fc, _ := startSession(t)
+		done := make(chan error, 1)
+		go func() { done <- sess.SetPermissionMode(c.mode) }()
+
+		msg := fc.next()
+		req := msg["request"].(map[string]any)
+		if req["mode"] != c.want {
+			t.Fatalf("SetPermissionMode(%q) 发出去的 mode = %v，want %q", c.mode, req["mode"], c.want)
+		}
+		fc.respond(msg["request_id"].(string), map[string]any{"mode": c.want})
+		if err := <-done; err != nil {
+			t.Fatalf("SetPermissionMode(%q): %v", c.mode, err)
+		}
+	}
+}
+
+// 切到组合档位之后，界面上必须仍然看到那一档，而不是它折算成的原生名。
+//
+// CLI 的 system/status 只会报它自己认识的值（dontAsk / acceptEdits），若原样抛给
+// 前端，下拉会在切完之后从「仅查看」变成「不询问」——同一件事被拆成两个名字。
+func TestSetPermissionModeKeepsProjectModeName(t *testing.T) {
+	sess, fc, _ := startSession(t)
+	done := make(chan error, 1)
+	go func() { done <- sess.SetPermissionMode("readOnly") }()
+
+	msg := fc.next()
+	fc.respond(msg["request_id"].(string), map[string]any{"mode": "dontAsk"})
+	if err := <-done; err != nil {
+		t.Fatalf("SetPermissionMode: %v", err)
+	}
+
+	// CLI 随后跟一条 system/status，带的是折算后的原生值。
+	fc.send(map[string]any{
+		"type": "system", "subtype": "status", "status": nil, "permissionMode": "dontAsk",
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for sess.Mode() == "" && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := sess.Mode(); got != "readOnly" {
+		t.Fatalf("Mode() = %q，want readOnly（界面上的那一档）", got)
+	}
+}
+
+// 模型自己 ExitPlanMode / 别处切换时报回来的值是真事实，不能被折回上一次的意图。
+func TestReportedModeFromElsewhereIsHonoured(t *testing.T) {
+	sess, fc, _ := startSession(t)
+	done := make(chan error, 1)
+	go func() { done <- sess.SetPermissionMode("workspaceEdit") }()
+	msg := fc.next()
+	fc.respond(msg["request_id"].(string), map[string]any{"mode": "acceptEdits"})
+	if err := <-done; err != nil {
+		t.Fatalf("SetPermissionMode: %v", err)
+	}
+	// 之后模型自己切到了 plan（与意图的折算值不同）。
+	fc.send(map[string]any{
+		"type": "system", "subtype": "status", "status": nil, "permissionMode": "plan",
+	})
+	deadline2 := time.Now().Add(2 * time.Second)
+	for sess.Mode() != "plan" && time.Now().Before(deadline2) {
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 func TestSetPermissionModeReportsCLIRejection(t *testing.T) {
 	sess, fc, _ := startSession(t)
 	done := make(chan error, 1)

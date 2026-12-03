@@ -28,7 +28,14 @@ import {
 import { Button } from "../common/Button";
 import { Select } from "../common/Select";
 import { askConfirm } from "../common/SystemDialogs";
-import { isDangerousPermissionMode, permissionModeWarning } from "../../lib/permissionModes";
+import {
+  isDangerousPermissionMode,
+  permissionModeHint,
+  permissionModeWarning,
+  permissionModesFor,
+  sandboxModesUsable,
+  sandboxProfile,
+} from "../../lib/permissionModes";
 import { Menu, type MenuItem } from "../common/Menu";
 import { IconClock, IconClose, IconFile, IconFolder, IconPlus, IconSend, IconShield, IconStop, IconTrash } from "../common/Icons";
 import { ModelMenu } from "./ModelMenu";
@@ -96,8 +103,11 @@ interface Props {
   footer?: ReactNode;
 }
 
-/** 权限模式选项。没有「空模式」：空值与 default 等价，单列一项只会让人以为有两种默认。 */
-const PERMISSION_MODES = ["default", "acceptEdits", "plan", "dontAsk", "bypassPermissions"];
+/**
+ * 权限模式选项由沙箱开关决定（见 lib/permissionModes）。
+ *
+ * 没有「空模式」：空值与 default 等价，单列一项只会让人以为有两种默认。
+ */
 
 /** 输入卡：Enter 发送、Shift+Enter 换行；"/" 唤起命令补全。 */
 export function Composer({
@@ -162,6 +172,13 @@ export function Composer({
   const focusRequest = useAppStore((s) => s.focusRequest);
   const readHostFile = useAppStore((s) => s.readHostFile);
   const channel = useAppStore((s) => s.info?.channel);
+  // 命令沙箱这一套档位要「设置里开着」**且**「依赖真的装上了」才出现（见
+  // lib/permissionModes.sandboxModesUsable）：只看开关的话，缺 bwrap 时菜单会摆出
+  // 「工作区内修改」，而那个会话里命令照样逐条审批。
+  const sandboxEnabled = useAppStore((s) => s.settings?.sandbox_enabled ?? true);
+  const sandboxAvailable = useAppStore((s) => s.sandbox?.available);
+  const switchPermissionModeAndRestart = useAppStore((s) => s.switchPermissionModeAndRestart);
+  const sandboxUsable = sandboxModesUsable(sandboxEnabled, sandboxAvailable);
   const mentionRequest = useAppStore((s) => s.mentionRequest);
   const consumeMentionRequest = useAppStore((s) => s.consumeMentionRequest);
   // 落盘用的是「当前这一格属于哪条对话」：切对话的瞬间 text 还是旧内容，
@@ -375,7 +392,38 @@ export function Composer({
       });
       if (!ok) return;
     }
-    onPermissionMode(next);
+    // 沙箱那一半是**进程启动参数**，切档只改得了「工具按哪一档判」。不重启的话
+    // 界面写着「仅查看」而进程仍能写（实测），所以动到沙箱时要重开当前这条会话。
+    //
+    // 判据只看**沙箱配置指纹**（`sandboxProfile`），不看档位名：
+    // 「计划 → 完全权限」两者都不带沙箱，发个控制请求就够，不该打断一轮。
+    const needsRestart = sandboxProfile(next) !== sandboxProfile(permissionMode || "default");
+    if (!needsRestart) {
+      onPermissionMode(next);
+      return;
+    }
+    // **当前这条没有存活进程时直接切，不弹窗**：没有进程需要重开，弹出来只是
+    // 问了个不用问的问题。沙箱会按新档位在下一次拉起时生效（档位已落盘）。
+    //
+    // 判据是「**这一条**在不在跑」，不是「有没有任何会话在跑」：重开只动当前这条
+    // （见 store.switchPermissionModeAndRestart），别的对话跑不跑与这次切换无关。
+    const activeId = useAppStore.getState().activeId;
+    const alive = useAppStore.getState().sessions.some((x) => x.id === activeId);
+    if (!alive) {
+      onPermissionMode(next);
+      return;
+    }
+    const ok = await askConfirm({
+      title: t("切换权限模式并重开会话？", "Switch mode and reopen the session?"),
+      message: t(
+        "命令沙箱是进程启动参数，只有重开会话才换得掉。重开会中断这一轮正在进行的工作，之后按新档位重新接上。",
+        "The command sandbox is a process startup setting, so it only changes on reopen. Reopening interrupts the work in progress; the session comes back on the new mode.",
+      ),
+      confirmText: t("切换并重开", "Switch and reopen"),
+      cancelText: t("取消", "Cancel"),
+    });
+    if (!ok) return;
+    void switchPermissionModeAndRestart(next);
   };
 
   /** 把一批文件读成附件：文件选择器与粘贴共用同一条类型/单文件/总量校验。 */
@@ -911,12 +959,13 @@ export function Composer({
               onChange={(next) => void changeMode(next)}
               disabled={disabled}
               leading={<IconShield size={13} className="shrink-0" />}
-              options={PERMISSION_MODES.map((m) => ({
+              options={permissionModesFor(sandboxUsable).map((m) => ({
                 value: m,
                 label: permissionLabel(m, locale),
+                hint: permissionModeHint(m, locale),
                 danger: isDangerousPermissionMode(m),
               }))}
-              menuWidth={176}
+              menuWidth={240}
             />
           </span>
 

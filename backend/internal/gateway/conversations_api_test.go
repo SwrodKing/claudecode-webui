@@ -902,3 +902,69 @@ func TestPurgeOrphansEmptyIDsMeansAll(t *testing.T) {
 		}
 	}
 }
+
+// 权限档位要能从 PATCH 落进这条对话的记录。
+//
+// 它是**没有存活进程时**切换档位的唯一入口：前端只能写局部状态，而档位是下一次
+// 拉起进程的启动参数（沙箱配置由它推导）。只写 `settings.permission_mode` 的话，
+// 用户在这一页选「仅查看」，这条对话重开时仍按旧档位起来。
+func TestPatchConversationPermissionMode(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	store := withConversationStore(t, srv)
+	id := "11111111-2222-3333-4444-555555555555"
+	writeTranscript(t, srv.d.HistoryDir, id, srv.d.ProjectsRoot)
+	if err := store.Touch(id, srv.d.ProjectsRoot); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/conversations",
+		strings.NewReader(`{"id":"`+id+`","permission_mode":"readOnly"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got, _ := store.Get(id); got.PermissionMode != "readOnly" {
+		t.Fatalf("档位没落盘: %q", got.PermissionMode)
+	}
+
+	// 认不出的值要挡在写盘之前：它会让下一次拉起会话直接起不来（或静默折成
+	// default，用户以为自己选了「仅查看」）。
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/conversations",
+		strings.NewReader(`{"id":"`+id+`","permission_mode":"workspace-write"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("未知档位应 400，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	if got, _ := store.Get(id); got.PermissionMode != "readOnly" {
+		t.Fatalf("被拒的请求改了记录: %q", got.PermissionMode)
+	}
+}
+
+// 重开进程必须按**这条对话记录的**权限档位起。
+//
+// 沙箱配置（denyWrite / allowUnsandboxed）是进程启动参数，按哪个档位起决定了
+// 「仅查看」到底写不写得动。这条路径漏掉档位时，一次空闲回收 / 改代理重启
+// 就把它静默换回全局默认，而界面上什么都没变。
+func TestResumeKeepsConversationPermissionMode(t *testing.T) {
+	srv, mgr := newTestServer(t, "")
+	store := withConversationStore(t, srv)
+	id := "33333333-4444-4555-8666-777777777777"
+	writeTranscript(t, srv.d.HistoryDir, id, srv.d.ProjectsRoot)
+	if err := store.Touch(id, srv.d.ProjectsRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetPermissionMode(id, "readOnly"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 请求里带的是另一个档位：记录里那份才是用户的选择，必须优先。
+	body := `{"cwd":"` + srv.d.ProjectsRoot + `","resume":"` + id + `","permission_mode":"default"}`
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/session", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if mgr.lastPermissionMode != "readOnly" {
+		t.Fatalf("重开用的档位 = %q，want readOnly（记录优先于请求）", mgr.lastPermissionMode)
+	}
+}

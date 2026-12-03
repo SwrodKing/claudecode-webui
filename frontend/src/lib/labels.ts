@@ -111,7 +111,10 @@ const MODE_LABELS: Record<string, string> = {
   acceptEdits: "接受编辑",
   plan: "计划模式",
   dontAsk: "不询问",
-  bypassPermissions: "跳过权限",
+  bypassPermissions: "完全权限",
+  // 本项目新增的两档（见 lib/permissionModes.ts）：靠命令沙箱实现。
+  readOnly: "仅查看",
+  workspaceEdit: "工作区内修改",
 };
 
 export function permissionLabel(mode: string | undefined, locale: Locale = "zh"): string {
@@ -124,7 +127,9 @@ export function permissionLabel(mode: string | undefined, locale: Locale = "zh")
       acceptEdits: "Accept edits",
       plan: "Plan",
       dontAsk: "Don't ask",
-      bypassPermissions: "Bypass permissions",
+      bypassPermissions: "Full access",
+      readOnly: "Read only",
+      workspaceEdit: "Edit workspace",
     };
     return en[key] ?? key;
   }

@@ -16,7 +16,14 @@ import {
   useFoldedReplies,
   useProcessView,
 } from "../../../lib/viewMode";
-import { isDangerousPermissionMode, permissionModeWarning } from "../../../lib/permissionModes";
+import {
+  isDangerousPermissionMode,
+  permissionModeHint,
+  permissionModeWarning,
+  permissionModesFor,
+  resolvePermissionMode,
+  sandboxModesUsable,
+} from "../../../lib/permissionModes";
 import { isValidWaitLabel, setWaitLabel, useWaitLabel, waitLabelWidth, WAIT_LABEL_MAX } from "../../../lib/waitLabel";
 import { BUSY_ENTER_BEHAVIORS, setBusyEnter, useBusyEnter, type BusyEnterBehavior } from "../../../lib/busyEnter";
 import { detectPlatform, keyboardHint, keysOf } from "../../../lib/shortcuts";
@@ -25,7 +32,6 @@ import { Select } from "../../common/Select";
 import { askConfirm } from "../../common/SystemDialogs";
 import { SettingRow, SettingRows } from "./Section";
 
-const PERMISSION_MODES = ["default", "acceptEdits", "plan", "dontAsk", "bypassPermissions"];
 const THEMES = ["light", "dark", "system"] as const;
 const LOCALES = ["zh", "en"] as const;
 
@@ -81,6 +87,13 @@ export function GeneralSettings() {
   const [theme, setTheme] = useState(themePreference);
   const locale = settings?.locale || "zh";
   const fontSize = settings?.font_size || 15;
+  // 沙箱那一套档位要「开着」且「依赖装上了」才可用（见 lib/permissionModes）。
+  //
+  // `sandbox` 必须**订阅**而不是 `getState()` 现取：探测结果是异步到手的，用
+  // getState 时这一页不会因为它到达而重渲染，菜单就永远停在「原生那几档」
+  // （首屏 settings 往往比 /api/sandbox 先到）。
+  const sandbox = useAppStore((s) => s.sandbox);
+  const sandboxUsable = sandboxModesUsable(settings?.sandbox_enabled ?? true, sandbox?.available);
   /**
    * 字号按钮的本地递进值：`settings` 要等 PUT 回来才更新，按它算的话连点两次
    * 「+」都是 15→16（第二次读到的还是 15），用户以为按钮没反应。
@@ -202,14 +215,17 @@ export function GeneralSettings() {
           <Select
             variant="pill"
             ariaLabel={t("默认权限", "Default permission")}
-            value={settings?.permission_mode || "default"}
+            // 默认值可能停在另一套集合里的档位（例如关掉沙箱后仍是「工作区内修改」），
+            // 那时要回落第一档，否则下拉会显示一个列表里没有的项。
+            value={resolvePermissionMode(settings?.permission_mode, sandboxUsable)}
             onChange={(next) => void changeDefaultMode(next)}
-            options={PERMISSION_MODES.map((m) => ({
+            options={permissionModesFor(sandboxUsable).map((m) => ({
               value: m,
               label: permissionLabel(m, locale as "zh" | "en"),
+              hint: permissionModeHint(m, locale as "zh" | "en"),
               danger: isDangerousPermissionMode(m),
             }))}
-            menuWidth={200}
+            menuWidth={240}
           />
         </SettingRow>
 

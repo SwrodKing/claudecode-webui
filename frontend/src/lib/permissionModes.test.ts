@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { isDangerousPermissionMode, permissionModeWarning } from "./permissionModes";
+import {
+  isDangerousPermissionMode,
+  NATIVE_PERMISSION_MODES,
+  permissionModeHint,
+  permissionModeWarning,
+  permissionModesFor,
+  resolvePermissionMode,
+  SANDBOX_PERMISSION_MODES,
+  sandboxModesUsable,
+  sandboxProfile,
+  defaultPermissionMode,
+  foldReportedMode,
+} from "./permissionModes";
 
 describe("permissionModes", () => {
   it("只把不询问与跳过权限当成危险模式", () => {
@@ -25,5 +37,142 @@ describe("permissionModes", () => {
 
   it("安全模式不需要警告文案", () => {
     expect(permissionModeWarning("default", "zh")).toEqual({ title: "", message: "" });
+  });
+});
+
+describe("权限档位随沙箱开关切换", () => {
+  it("沙箱开启时给出工作区那两档，不出现原生 default/acceptEdits", () => {
+    expect(permissionModesFor(true)).toEqual(SANDBOX_PERMISSION_MODES);
+    // 这两档靠沙箱实现，原生那两档在 Bash 上照样逐条审批——摆在一起会误导。
+    expect(SANDBOX_PERMISSION_MODES).toContain("workspaceEdit");
+    expect(SANDBOX_PERMISSION_MODES).toContain("readOnly");
+    expect(SANDBOX_PERMISSION_MODES).not.toContain("default");
+    expect(SANDBOX_PERMISSION_MODES).not.toContain("acceptEdits");
+    expect(SANDBOX_PERMISSION_MODES).not.toContain("dontAsk");
+    // 计划两套都有：它有 ExitPlanMode 的专用 UI，且语义不与别的档重叠。
+    expect(SANDBOX_PERMISSION_MODES).toContain("plan");
+    expect(NATIVE_PERMISSION_MODES).toContain("plan");
+  });
+
+  it("沙箱关闭时退回原生档位", () => {
+    expect(permissionModesFor(false)).toEqual(NATIVE_PERMISSION_MODES);
+    expect(NATIVE_PERMISSION_MODES).not.toContain("workspaceEdit");
+    expect(NATIVE_PERMISSION_MODES).not.toContain("readOnly");
+  });
+
+  it("当前档位不在本套集合里时回落到**本套的默认值**，不是列表第一项", () => {
+    // 用户关掉沙箱，默认值仍停在「工作区内修改」——下拉不能显示一个列表里没有的项。
+    // 落点是「默认模式」而不是列表第一项：把「仅查看」当默认，新对话一开就写不了文件。
+    expect(defaultPermissionMode(true)).toBe("workspaceEdit");
+    expect(defaultPermissionMode(false)).toBe("default");
+    expect(resolvePermissionMode("workspaceEdit", false)).toBe("default");
+    expect(resolvePermissionMode("default", true)).toBe("workspaceEdit");
+    expect(resolvePermissionMode("", true)).toBe("workspaceEdit");
+    expect(resolvePermissionMode("", false)).toBe("default");
+    // 在本套集合里就原样返回。
+    expect(resolvePermissionMode("plan", false)).toBe("plan");
+    expect(resolvePermissionMode("readOnly", true)).toBe("readOnly");
+  });
+
+  it("沙箱配置指纹：只有真正换沙箱的那几档才需要重开会话", () => {
+    // 仅查看与工作区内修改各是一套沙箱（denyWrite vs 自动放行）。
+    expect(sandboxProfile("readOnly")).not.toBe(sandboxProfile("workspaceEdit"));
+    // 这两档都带沙箱；其余都不带（完全权限还要跳出沙箱）。
+    expect(sandboxProfile("workspaceEdit")).not.toBe(sandboxProfile("default"));
+    expect(sandboxProfile("readOnly")).not.toBe(sandboxProfile("bypassPermissions"));
+    // 同为「不带沙箱」：计划 → 完全权限只是控制请求的事，不该打断一轮。
+    expect(sandboxProfile("plan")).toBe(sandboxProfile("bypassPermissions"));
+    expect(sandboxProfile("plan")).toBe(sandboxProfile("acceptEdits"));
+  });
+
+  it("每一档都有一句中英文说明，且两档工作区模式的说法不同", () => {
+    for (const mode of [...SANDBOX_PERMISSION_MODES, ...NATIVE_PERMISSION_MODES]) {
+      expect(permissionModeHint(mode, "zh").length).toBeGreaterThan(0);
+      expect(permissionModeHint(mode, "en").length).toBeGreaterThan(0);
+      expect(permissionModeHint(mode, "zh")).not.toBe(permissionModeHint(mode, "en"));
+    }
+    // 「仅查看」与「工作区内修改」的差别只在越界时怎么处置，说明必须区分开。
+    expect(permissionModeHint("readOnly", "zh")).not.toBe(permissionModeHint("workspaceEdit", "zh"));
+  });
+
+  it("完全权限的警告要点明它连沙箱一起关掉", () => {
+    const warn = permissionModeWarning("bypassPermissions", "zh");
+    expect(warn.message).toContain("沙箱");
+    expect(permissionModeWarning("bypassPermissions", "en").message).toContain("sandbox");
+  });
+});
+
+describe("沙箱档位要「开关 + 依赖」都成立", () => {
+  it("依赖缺失时即使开关开着也不用沙箱那套档位", () => {
+    // 只看开关的话，缺 bwrap 时菜单会摆出「工作区内修改」，而那个会话里
+    // 命令照样逐条审批——界面说的与进程做的相反，比少一档更糟。
+    expect(sandboxModesUsable(true, false)).toBe(false);
+    expect(sandboxModesUsable(false, true)).toBe(false);
+    expect(sandboxModesUsable(false, false)).toBe(false);
+  });
+
+  it("依赖可用且开关开着时才用沙箱那套", () => {
+    expect(sandboxModesUsable(true, true)).toBe(true);
+  });
+
+  it("状态还没拉到时按可用处理（乐观）", () => {
+    // 反过来的话首屏那一下会把菜单闪成原生档位，而绝大多数机器上沙箱是可用的。
+    expect(sandboxModesUsable(true, undefined)).toBe(true);
+    // 但开关本身关着就是关着，与状态无关。
+    expect(sandboxModesUsable(false, undefined)).toBe(false);
+  });
+});
+
+describe("沙箱开关切换时默认权限跟着变", () => {
+  // 两套档位里的默认值不是同一个名字：开 → workspaceEdit，关 → default。
+  // 只改开关不改默认的话，关掉沙箱后默认权限里躺着 workspaceEdit——它不在那一套里。
+  it("开时默认工作区内修改，关时默认默认模式", () => {
+    expect(defaultPermissionMode(true)).toBe("workspaceEdit");
+    expect(defaultPermissionMode(false)).toBe("default");
+    // 两个默认值都必须在各自的集合里，否则下拉只能显示一个回落值。
+    expect(SANDBOX_PERMISSION_MODES).toContain(defaultPermissionMode(true));
+    expect(NATIVE_PERMISSION_MODES).toContain(defaultPermissionMode(false));
+  });
+});
+
+describe("CLI 报回的原生值要折回组合档位", () => {
+  // 切到「仅查看」发出去是 dontAsk，CLI 也只报 dontAsk。而 dontAsk 不在沙箱那套
+  // 集合里——直接丢给 Select 就是一个列表里没有的 value，下拉空着（截图复现过）。
+  it("报回来的值正好是所选档的折算结果时，折回那一档", () => {
+    expect(foldReportedMode("dontAsk", "readOnly")).toBe("readOnly");
+    expect(foldReportedMode("acceptEdits", "workspaceEdit")).toBe("workspaceEdit");
+  });
+
+  it("折算不上时原样返回（模型自己 ExitPlanMode 报的是真事实）", () => {
+    expect(foldReportedMode("plan", "readOnly")).toBe("plan");
+    expect(foldReportedMode("bypassPermissions", "workspaceEdit")).toBe("bypassPermissions");
+    expect(foldReportedMode("default", undefined)).toBe("default");
+    expect(foldReportedMode("", "readOnly")).toBe("");
+    expect(foldReportedMode(undefined, "readOnly")).toBe("");
+  });
+
+  it("原生档位互切不受影响", () => {
+    // 关掉沙箱那一套里没有组合档，wanted 就是原生名，折算表里查不到 → 原样返回。
+    expect(foldReportedMode("acceptEdits", "acceptEdits")).toBe("acceptEdits");
+    expect(foldReportedMode("plan", "plan")).toBe("plan");
+  });
+});
+
+describe("session.state 里的原生值不能把下拉顶成空选中项", () => {
+  // 关掉沙箱之后，UI 的 value 必须落在**当前那一套**集合里。
+  // 一条老对话的记录里仍可能是 workspaceEdit（沙箱开着时选的），而菜单里已经没有它
+  // ——Select 拿到列表外的 value 就一个选中项都不显示，看起来像「没选任何档位」。
+  it("记录里的组合档在沙箱关闭后回落到原生档", () => {
+    expect(resolvePermissionMode("workspaceEdit", false)).toBe("default");
+    expect(resolvePermissionMode("readOnly", false)).toBe("default");
+    // 反过来：原生档在沙箱开启那套里也不存在，同样要回落。
+    expect(resolvePermissionMode("acceptEdits", true)).toBe("workspaceEdit");
+    expect(resolvePermissionMode("dontAsk", true)).toBe("workspaceEdit");
+    // 两套都有的「计划」不该被改动。
+    expect(resolvePermissionMode("plan", false)).toBe("plan");
+    expect(resolvePermissionMode("plan", true)).toBe("plan");
+    // 「完全权限」两套都有。
+    expect(resolvePermissionMode("bypassPermissions", true)).toBe("bypassPermissions");
+    expect(resolvePermissionMode("bypassPermissions", false)).toBe("bypassPermissions");
   });
 });

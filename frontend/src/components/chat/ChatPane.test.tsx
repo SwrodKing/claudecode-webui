@@ -510,3 +510,24 @@ describe("ChatPane 切推理等级", () => {
     expect(screen.queryByText(/本轮结束后按新的推理等级重开/)).toBeNull();
   });
 });
+
+describe("沙箱依赖缺失的提示", () => {
+  // toast 只是「刚探测到」的一次性回执，用户关掉页面再进来就看不到了；
+  // 而「工作区内修改这个档位怎么没了」是每次都要面对的事实，所以顶部那条横幅
+  // 必须常驻（只要 sandbox.available 是 false 就渲染）。
+  it("探测到依赖不可用时在页面顶部挂一条常驻横幅", () => {
+    useAppStore.setState({
+      sandbox: { available: false, path: "", version: "", managed: false, dir: "/data/sandbox", note: "未安装 bubblewrap" },
+    } as never);
+    setup("c1", [conv({ messages: 1 })], [session("c1")]);
+    expect(screen.getByText(/未安装命令沙箱依赖 bubblewrap/)).toBeInTheDocument();
+  });
+
+  it("依赖可用时不渲染那条横幅", () => {
+    useAppStore.setState({
+      sandbox: { available: true, path: "/data/sandbox/bwrap", version: "bubblewrap 0.8.0", managed: true, dir: "/data/sandbox", note: "" },
+    } as never);
+    setup("c1", [conv({ messages: 1 })], [session("c1")]);
+    expect(screen.queryByText(/未安装命令沙箱依赖/)).toBeNull();
+  });
+});

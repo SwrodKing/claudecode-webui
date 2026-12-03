@@ -305,7 +305,10 @@ func (s *Server) mcpSessionForAuth(w http.ResponseWriter, id string) (*session.S
 		return nil, false
 	}
 	mode := s.conversationMode(id, "")
-	if _, err := s.d.Manager.ResumeWithMode(id, rec.Cwd, "", "", mode); err != nil {
+	// 权限档位与模式同理：漏掉它会让回调拉起的那条对话退回全局默认档位，
+	// 而它记录的沙箱配置（例如「仅查看」）本来是用户明确选的。
+	permMode := s.conversationPermissionMode(id, "")
+	if _, err := s.d.Manager.ResumeWithMode(id, rec.Cwd, "", permMode, mode); err != nil {
 		writeErr(w, "发起授权的那条对话已结束，重新拉起失败："+err.Error(), http.StatusConflict)
 		return nil, false
 	}

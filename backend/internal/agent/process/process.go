@@ -6,6 +6,7 @@ package process
 
 import (
 	"ccweb/backend/internal/envpath"
+	"encoding/json"
 	"strings"
 )
 
@@ -70,7 +71,6 @@ type Options struct {
 	// 出现在延迟工具名单里，和面板的搜索工具抢选择。
 	DisallowedTools []string
 	// Minimal 打开 claude 的极简模式（`--bare`，对齐 DSH 的「极简」预设）。
-	//
 	// 它是一整套能力面，不只是「少几个工具」——实测 2.1.333：
 	//   - 工具只剩 Bash / Edit / Read，`init.tools` 就这三个；
 	//   - 系统提示词从 5669 字符掉到 170（`You are a Claude agent…` + CWD/Date），
@@ -90,6 +90,81 @@ type Options struct {
 	//
 	// 审批链路不受影响：`can_use_tool` 照常下发，实测 --bare 下 Bash 仍会请求审批。
 	Minimal bool
+	// SettingsJSON 非空时以 `--settings <json>` 追加一份会话级设置。
+	//
+	// 它只影响**这一个会话**，不写用户的 settings.json —— 与 AllowedTools 同一条
+	// 理由：用户手改过的配置不该因为面板上的一个开关被写走样。
+	//
+	// 目前唯一的来源是命令沙箱（见 Sandbox），值是 gateway 侧算好的 JSON 字符串。
+	SettingsJSON string
+	// Sandbox 非空时启用命令沙箱；它会被编码进 SettingsJSON。
+	//
+	// 与 SettingsJSON 分开是为了让调用方只描述「要什么」，JSON 形状留在本包内 ——
+	// 两处各拼一份字符串必然会漂移。
+	Sandbox *Sandbox
+}
+
+// Sandbox 描述一次会话的命令沙箱配置（对齐 claude 的 `sandbox` 设置项）。
+//
+// 为什么需要它：claude 的权限模式是按「命令种类」判的 —— `acceptEdits` 只放行
+// 文件类操作，Bash 仍然逐条审批。只有沙箱的 autoAllowBashIfSandboxed 才是
+// 「在工作区里跑就不问，越界由内核只读拦下」。
+//
+// 实测（2.1.325，本机）：
+//   - autoAllowBashIfSandboxed **只作用于 Bash**，Write/Edit 仍由权限模式判定
+//     （所以「只读」档要配 dontAsk，「可写」档要配 acceptEdits）；
+//   - 越界写得到 `Read-only file system`，不是审批卡；
+//   - allowUnsandboxedCommands 为真时，模型可重试 dangerouslyDisableSandbox，
+//     那时才弹审批；
+//   - 网络默认也要审批（SandboxNetworkAccess），allowedDomains 放行后才免问。
+//
+// 依赖 bubblewrap：缺 bwrap 时 CLI 会**拒绝启动**（除非 FailIfUnavailable 为假）。
+type Sandbox struct {
+	// AutoAllowBash 对应 autoAllowBashIfSandboxed：沙箱内的 Bash 免审批。
+	AutoAllowBash bool
+	// AllowUnsandboxed 对应 allowUnsandboxedCommands：越界时允许模型申请跳出沙箱。
+	AllowUnsandboxed bool
+	// DenyWrite 是只读档要挡掉的写路径（通常是工作区根）。
+	//
+	// 注意它挡不住 Write/Edit 工具（那两个走权限模式），只作用于沙箱内的命令。
+	DenyWrite []string
+	// AllowWrite 是**额外可写**的目录（工作区之外）。
+	//
+	// 工作区根本身由 claude 按 cwd 自动可写，这里只补它之外的那些。对齐 dsh 的
+	// `workspace-write`：除了工作区根，还允许「后端承诺的临时区域」——不放开的话，
+	// 模型写一个 `/tmp/xxx.sh` 跑一次性脚本都会被沙箱拦下、再走「申请跳出沙箱」
+	// 的审批，而那些写入本来就不该问人（实测：模型写 /tmp 是我这里最常见的误报来源）。
+	AllowWrite []string
+	// AllowedDomains 是免审批的出站域名；空表示所有出站都要审批。
+	AllowedDomains []string
+	// FailIfUnavailable 为真时，bwrap 缺失会让 CLI 直接拒绝启动。
+	//
+	// 设成假：缺 bwrap 时退回「沙箱不生效、命令逐条审批」的旧行为 —— 那是安全的
+	// 降级（实测仍然弹审批），比整个会话起不来好。
+	FailIfUnavailable bool
+}
+
+// settingsPayload 是 `--settings` 的 JSON 形状（只覆盖我们用到的键）。
+type settingsPayload struct {
+	Sandbox *sandboxPayload `json:"sandbox,omitempty"`
+}
+
+type sandboxPayload struct {
+	Enabled                  bool               `json:"enabled"`
+	AutoAllowBashIfSandboxed bool               `json:"autoAllowBashIfSandboxed"`
+	AllowUnsandboxedCommands bool               `json:"allowUnsandboxedCommands"`
+	FailIfUnavailable        bool               `json:"failIfUnavailable"`
+	Network                  *sandboxNetwork    `json:"network,omitempty"`
+	Filesystem               *sandboxFilesystem `json:"filesystem,omitempty"`
+}
+
+type sandboxNetwork struct {
+	AllowedDomains []string `json:"allowedDomains"`
+}
+
+type sandboxFilesystem struct {
+	DenyWrite  []string `json:"denyWrite,omitempty"`
+	AllowWrite []string `json:"allowWrite,omitempty"`
 }
 
 // Args 返回传给 claude 的参数列表（不含程序名）。
@@ -161,7 +236,48 @@ func Args(o Options) []string {
 			args = append(args, "--add-dir", d)
 		}
 	}
+	// 会话级设置：目前只有命令沙箱走这条路。
+	//
+	// 用 `--settings` 而不是写用户的 settings.json：沙箱是**这一次会话**的取舍，
+	// 关掉一个对话不该影响别的对话，也不该在用户自己的配置里留下痕迹。
+	if js := o.settingsJSON(); js != "" {
+		args = append(args, "--settings", js)
+	}
 	return args
+}
+
+// settingsJSON 把 Sandbox 编码成 `--settings` 的 JSON 字符串。
+//
+// SettingsJSON 显式给了就用它（留给以后的调用方），否则按 Sandbox 生成。
+// 两者都空返回空串，Args 据此不加参数。
+func (o Options) settingsJSON() string {
+	if o.SettingsJSON != "" {
+		return o.SettingsJSON
+	}
+	if o.Sandbox == nil {
+		return ""
+	}
+	p := settingsPayload{Sandbox: &sandboxPayload{
+		Enabled:                  true,
+		AutoAllowBashIfSandboxed: o.Sandbox.AutoAllowBash,
+		AllowUnsandboxedCommands: o.Sandbox.AllowUnsandboxed,
+		FailIfUnavailable:        o.Sandbox.FailIfUnavailable,
+	}}
+	if len(o.Sandbox.AllowedDomains) > 0 {
+		p.Sandbox.Network = &sandboxNetwork{AllowedDomains: o.Sandbox.AllowedDomains}
+	}
+	if len(o.Sandbox.DenyWrite) > 0 || len(o.Sandbox.AllowWrite) > 0 {
+		p.Sandbox.Filesystem = &sandboxFilesystem{
+			DenyWrite:  o.Sandbox.DenyWrite,
+			AllowWrite: o.Sandbox.AllowWrite,
+		}
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		// 结构体是固定的、不可能失败；真失败时宁可不带沙箱，也不要让会话起不来。
+		return ""
+	}
+	return string(b)
 }
 
 // strippedEnvKeys 是从继承环境里剔除的变量。
@@ -219,4 +335,58 @@ func CleanEnv(inherited []string, home, cwd string) []string {
 	// 启动器可能没给 PATH（fnOS 的 fpk 脚本漏了 export PATH）：claude 里的
 	// bash 工具、git 都会因此失效，这里兜一个默认值。
 	return envpath.Ensure(out)
+}
+
+// PrependPath 把 dirs 插到环境里 PATH 的最前面（去重、跳过空串）。
+//
+// 为什么需要它：claude 只从 PATH 找 bubblewrap（`sandbox.bwrapPath` 只认 managed
+// settings，实测用户级与 --settings 都不生效），而托管目录是我们自己的，只能这样
+// 交到子进程手里。插最前面而不是追加：系统里可能有一份跑不起来的旧 bwrap，我们要
+// 的是自己刚验过的那一份。
+//
+// 环境里没有 PATH 时（飞牛的空环境启动）先按 envpath.Effective() 补一个再插。
+func PrependPath(env []string, dirs ...string) []string {
+	if len(dirs) == 0 {
+		return env
+	}
+	seen := make(map[string]bool, len(dirs))
+	parts := make([]string, 0, len(dirs)+8)
+	for _, d := range dirs {
+		d = strings.TrimSpace(d)
+		if d == "" || seen[d] {
+			continue
+		}
+		seen[d] = true
+		parts = append(parts, d)
+	}
+	if len(parts) == 0 {
+		return env
+	}
+
+	cur := ""
+	idx := -1
+	for i, kv := range env {
+		if strings.HasPrefix(kv, "PATH=") {
+			cur = kv[len("PATH="):]
+			idx = i
+			break
+		}
+	}
+	if strings.TrimSpace(cur) == "" {
+		cur = envpath.Effective()
+	}
+	// 原有 PATH 里已经有的目录不再重复追加，避免 PATH 越拼越长。
+	for _, p := range strings.Split(cur, ":") {
+		if p == "" || seen[p] {
+			continue
+		}
+		parts = append(parts, p)
+	}
+	joined := "PATH=" + strings.Join(parts, ":")
+	if idx >= 0 {
+		out := append([]string(nil), env...)
+		out[idx] = joined
+		return out
+	}
+	return append(env, joined)
 }

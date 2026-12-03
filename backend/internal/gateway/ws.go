@@ -571,11 +571,20 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 		// 「审批」要等切模式，白等一个超时。
 		// 前端本来就不等这个结果：模式以 CLI 上报的 system/status 为准，
 		// 失败用 error 事件回（writeFrame 只入队，从别的 goroutine 调是安全的）。
-		go func(mode string) {
+		go func(id, mode string) {
 			if err := sess.SetPermissionMode(mode); err != nil {
 				s.sendError(c, err.Error())
+				return
 			}
-		}(cmd.Mode)
+			// 记进对话元数据：沙箱是进程启动参数，这条对话下次被拉起时按哪个档位起
+			// 由这里决定。不记的话，「切了仅查看 → 空闲回收 → 重开」会静默退回全局
+			// 默认，而界面上什么都没变（见 conversation.Record.PermissionMode）。
+			if s.d.Conversations != nil && id != "" {
+				if err := s.d.Conversations.SetPermissionMode(id, mode); err != nil {
+					s.sendError(c, "保存权限档位失败: "+err.Error())
+				}
+			}
+		}(id, cmd.Mode)
 		return
 	case "permission":
 		if cmd.RequestID == "" || cmd.Allow == nil {

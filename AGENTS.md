@@ -52,7 +52,7 @@
   一档、Ctrl/⌘+Enter 用另一档，只存本机），以及最底部的「自定义」（计时行那一句文案，
   显示宽度 6–12、汉字算 2，只存本机，见 frontend/AGENTS.md 规则 24、26）；CLI 页（第二页）放映射成
   claude 环境变量的两项子代理限制
-  （并发上限，默认 10；递归深度，默认 1 = 关闭嵌套）、常驻会话数
+  （并发上限，默认 10；递归深度，默认 1 = 关闭嵌套）、**命令沙箱开关**（见 4.27）、常驻会话数
   （默认 8，范围 6–12，步进 2，`manager` 新建时现读）与空闲回收（分钟），
   `settings.Env()` 注入 `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` /
   `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`，只在会话启动时生效；
@@ -2575,6 +2575,164 @@ hub ── manager ── session ── process ── claude (NDJSON)
   **消费方不清空、只按 seq 去重**（与 `scrollRequest` 同一条规矩）：对话区被功能区盖住时
   是 `hidden`，那次 focus 会失败，留着请求下一次切回来还能接上。
 
+### 4.27 命令沙箱与权限档位（`settings.sandbox_enabled`）
+
+- **claude 原生的权限模式解决不了「工作区内免审批」**：`acceptEdits` 只放行文件类操作，
+  `git add` / `npm` / `curl` / `mkdir` 照样逐条弹审批（实测 2.1.325）。真正的开关是
+  沙箱的 `sandbox.autoAllowBashIfSandboxed`：**命令在沙箱里跑就免审批，越界由内核拦**。
+- **`--permission-mode auto` 不能用**：它的语义正是「工作区内自动放行」，但每次判定要发一次
+  分类器模型请求，经自建中转实测**超时即拦**（`Classifier unavailable` → `permission_denied`，
+  连 `curl` 都跑不了）。所以折中档只能自己用沙箱拼，不能直接选 auto。
+- **沙箱的自动放行只管 Bash，Write/Edit 仍由权限模式判定**（实测对照）：
+  `default`+沙箱 → Bash 免审批、Write 工具**弹审批**；`acceptEdits`+沙箱 → 两者都免；
+  `dontAsk`+沙箱 → Write 被拒。所以「仅查看」必须是 `dontAsk` + `denyWrite[工作区]`，
+  「工作区内修改」必须是 `acceptEdits` + 沙箱，两档靠 `claudePermissionMode` 折算。
+- **完全权限要跳出沙箱**：`bypassPermissions` 配上沙箱时写工作区外仍然得到
+  `Read-only file system`（实测），得靠模型自己想起 `dangerouslyDisableSandbox: true`
+  才出得去——那一档就名不副实了。所以 `sandboxFor` 对它返回 nil。
+- **越界弹审批靠 `allowUnsandboxedCommands: true`**：关掉它模型连申请都发不出去，
+  跨目录的临时命令只能靠切档。开了之后沙箱拒绝 → 模型重试 `dangerouslyDisableSandbox`
+  → 用户看到审批卡（实测能跑通）。
+- **「工作区内修改」额外放行临时区**（`AllowWrite: ["/tmp", "/dev/shm"]`），对齐 dsh 的
+  `workspace-write`（它允许「工作区根 + 受支持的额外目录 + 后端承诺的临时区域」）。
+  不放开的话，模型写 `/tmp/xxx.sh` 跑一次性脚本会被沙箱拦下、再走「申请跳出沙箱」的
+  审批，而那类写入本来就不该问人——实测这是误报的主要来源。
+  **只放公共临时区，不放进 `~/.cache` / `~/.npm`**：那是 claude 自己的 HOME，开放写
+  等于让它能改自己的配置与转录，收益不值这个面。真正跨目录的活该用「完全权限」。
+  **不做成设置项**：多一个「额外可写目录」列表就多一处要校验的路径输入。
+  **「仅查看」档不能加**：它承诺「写一律失败」，再开可写目录就等于给绕过口
+  （写 `/tmp/x.sh` 再执行），`manager_test.go` 钉住这一点。
+- **折算必须在「发往 CLI」的那一层做，而且只有一处**：`session.ClaudePermissionMode`。
+  踩过：启动时（`manager.createWith`）折算过，但**运行中切换**那条路径原样把
+  `workspaceEdit` 发给了 `set_permission_mode`，于是下拉里一选就弹
+  `Cannot set permission mode: must be one of acceptEdits, auto, bypassPermissions,
+  default, dontAsk, plan`（用户截图）。现在 `Session.SetPermissionMode` 自己也折算，
+  manager 复用同一个导出函数——两条路径不可能再漂移。
+  折算的**反面**在 `manager.normalizePermissionMode`：它把空值与**认不出**的值折成
+  `default`。原样透传的话，一个拼错的档位（手改配置文件、旧版本留下的别名）会让
+  `--permission-mode` 直接起不来；而权限档位只是界面上的选择，为此起不了会话不值得。
+  两个组合档必须原样保留，它们要在 `Info` / 元数据里如实记着。
+- **CLI 报回来的原生值要能折回界面档位**（`resolveReportedMode`）：切到「仅查看」时
+  发出去的是 `dontAsk`，CLI 的 `system/status` 也只会报 `dontAsk`。原样抛给前端的话，
+  下拉会在切完之后从「仅查看」变成「不询问」——同一件事被拆成两个名字。所以
+  `Session` 记一份 **`requestedMode`（折算前的意图）**，只在「报回来的值正好等于
+  上一次请求的折算结果」时折回意图那一份；其它来源（模型 ExitPlanMode、远端切换）
+  报的是真事实，原样用。
+- **运行中切档只改「工具按哪一档判」，不改沙箱**：sandbox 是**进程启动参数**
+  （`--settings`），CLI 没有改它的控制请求。实测：以 `acceptEdits`+沙箱启动、
+  中途切 `dontAsk`，工作区内 Bash 写文件照样成功（沙箱没重配）。
+  **所以界面上的做法是「切档就重开当前这条会话」**（`store.switchPermissionModeAndRestart`）：
+  先 `set_permission_mode`（让工具判定立刻对），**等档位写进 `conversations.json`**
+  （`PATCH /api/conversations {permission_mode}` 的回包），再 `restartSession` 那一条
+  让沙箱按新档位重新推导。**不能睡一觉就去重开**：后端 `handleCreateSession` 里
+  记录优先于请求，而 WS 那条落盘要等 CLI 回包（最长 `ModeTimeout` = 10 秒），
+  「发完命令 → 150ms → DELETE/POST」是一场竞速，输了就重开出一个旧沙箱配置的进程
+  而界面写着新档位。写记录失败**不要重开**（重开出来一定是旧档位）。
+  - **只重开当前这条**，不要重启所有存活会话：档位是逐对话的，在 A 里切档不该把
+    B 里正在跑的一轮打断；别的对话下次被拉起时按它自己记录的档位起。
+  - **当前这条没有存活进程时不弹窗**：没有进程要重开，弹出来只是问了个不用问的问题。
+    判据是「**这一条**在不在跑」（`sessions.some(x => x.id === activeId)`），
+    不是「有没有任何会话在跑」。
+  - 触发重启的判据不是「档位名变了」，而是 **`sandboxProfile` 指纹变了没有**
+    （`readOnly`=denyWrite / `workspaceEdit`=sandbox / 其余=none）——「计划 → 完全权限」
+    两者都不带沙箱，发个控制请求就够，不该打断一轮。
+- **「当前选中哪一档」必须读这条对话自己的记录**（`conversation.permission_mode`），
+  不是 `settings.permission_mode`（那是**新建**时用哪一档的全局默认，两者本来就允许
+  不同）。用错来源会在「在 A 里选仅查看、全局默认是别的档」时折不出来，
+  `Select` 拿到一个列表里没有的 value —— **菜单不显示选中项**（用户截图报的正是这个）。
+  三个消费方都要走同一条链：`ChatPane` 的取值、store 里 `session.snapshot` 与
+  `session.state` 的折回、以及 `setPermissionMode` 的乐观更新（它要同时改
+  `conversations` 里那条的 `permission_mode`，不然刷新后回落）。
+  **最后还要按当前可用那一套集合回落一次**（`resolvePermissionMode`）：关掉沙箱之后，
+  老对话记录里可能仍是 `workspaceEdit` / `readOnly`，菜单里已经没有它们——不回落的
+  话下拉一个选中项都不显示。回落只影响显示，不回写记录（重新打开沙箱后那条对话
+  仍按它原来那一档起来）。
+- **档位要落进 `conversations.json`**（`Record.PermissionMode`）：否则「切了仅查看 →
+  空闲回收 → 重开」会退回全局默认，中间那一步静默失效、界面上什么都没变。
+  三个写入点：① 有活进程时 `Session.SetPermissionMode` 成功之后（WS 的
+  `permission_mode` 分支）；② **没有活进程时**前端 `PATCH /api/conversations
+  {permission_mode}`（那时没有 control_request 可发，只剩记录这一条路）；
+  ③ 分叉时把原对话的档位一起记到新对话上。
+  读取点是 `handleCreateSession`——记录里有就用记录里的，为空（老对话）才用请求里的，
+  与 `Record.Mode` 同一条规则。**其余「按同一 id 重新拉起进程」的路径也要走
+  `conversationPermissionMode`**：改代理后的批量重启、定时任务投递、MCP 回调把被回收
+  的会话拉起来、启动预热——漏一处那条路径就会把档位换回全局默认。
+  PATCH 的取值要过 `manager.IsValidPermissionMode`：认不出的值落盘之后，下一次拉起
+  进程要么被静默折成 default（用户以为自己选了「仅查看」），要么让会话起不来。
+  它**不推** `conversations.changed`（切对话就会改它，不值得让所有连接重扫转录）。
+- **沙箱开关与默认权限要一起改**（`CliSettings` 的 onChange 发同一个补丁）：两套档位的
+  默认值不是同一个名字——开 → `workspaceEdit`，关 → `default`（`defaultPermissionMode`）。
+  只改开关的话，关掉沙箱后默认权限里躺着 `workspaceEdit`，它不在那一套集合里，
+  下拉只能显示回落值，而下次新建会话仍按那条记录起（沙箱已关，成了「工作区内修改
+  却没有沙箱」的怪档）。**回落值也不该是「列表第一项」**：那会把「仅查看」当默认，
+  新对话一开就写不了文件。
+- **两套档位跟着开关走**（`lib/permissionModes`）：
+  - 开（默认）：仅查看 / 工作区内修改 / 计划 / 完全权限；
+  - 关：默认 / 接受编辑 / 计划 / 不询问 / 完全权限（= 原生那几档）。
+  原生 `default` / `acceptEdits` 在开启那套里**不出现**：它们在 Bash 上照样逐条审批，
+  与「工作区内修改」摆在一起只会让人以为「接受编辑」就是免审批。
+  **计划两套都保留**：它有 `ExitPlanMode` 的专用 UI（`PlanCard` + 审批面板渲染整份
+  计划），删掉那套界面就废了，语义也不与别的档重叠。
+- **档位集合变化时当前值可能不在新集合里**（关掉沙箱后默认值仍是 `workspaceEdit`）：
+  下拉一律走 `resolvePermissionMode` 回落第一档，否则会显示一个列表里没有的项。
+- **`settings.sandbox_enabled` 是 `*bool`**：nil = 老配置没这个字段 → 按开启处理。
+  用普通 bool 的零值会把「没配过」和「用户显式关掉」混成一个，升级之后所有人都会发现
+  沙箱被悄悄关了。`Public` 里回的是确定的布尔值。
+- **沙箱会在工作区根挂 37 个只读哨兵**（`.bashrc` / `.gitconfig` / `.mcp.json` /
+  `.npmrc` / `.pre-commit-config.yaml` …，都是 `crw-rw-rw- 1,3` 即 /dev/null），
+  这是 claude 的 mandatory write protection，`filesystem.allowWrite` / `credentials.files`
+  都关不掉；只有 `filesystem.disabled: true` 能消，而那会把工作区外的只读保护一起关掉。
+  后果：沙箱内 `git status` 多一串 `?? .bashrc`，**`git add -A` 直接失败**
+  （`error: .bash_profile: can only add regular files`）。`git add <具体文件>` 正常。
+  这是**保留沙箱开关**的理由，也是「完全权限 / 关沙箱」两档存在的实际价值。
+- **依赖 bubblewrap，而它由本应用托管（`internal/sandboxbin`）**：缺 bwrap 时 CLI 会
+  **拒绝启动**（`Sandbox required but unavailable`），所以启动时探测一次，
+  **没有就把 `sandbox_enabled` 自动关掉并记一条日志**（幂等：已经关着就不写盘）。
+  界面靠 `settings.sandbox_enabled` 与 `GET /api/sandbox` 各说一半：
+  开关是用户的选择，探测是环境的事实，两者要能同时表达「开着但用不了」。
+  **提示分两层，别混**：
+  - **常驻横幅**在对话页顶部（`ChatPane`，与「MCP 未连接」那条同形态）——只要
+    `sandbox.available === false` 就渲染。「工作区内修改这个档位怎么没了」是用户每次
+    进来都要面对的事实，而 toast 会消失。
+  - **toast 只是「刚探测到」的回执**：`loadSandboxStatus` 里 `prev` 为空（本次页面
+    生命周期第一次拿到状态）时弹一次。**不要用 localStorage 去重**——那样第一次弹完
+    就再也不提，而这件事需要一直可见。
+  菜单档位也走 `sandboxModesUsable`（开关 **且** 依赖可用），只看开关的话缺 bwrap 时
+  会摆出「工作区内修改」，而那个会话里命令照样逐条审批。
+- **`failIfUnavailable` 恒为 false**：托管目录被删、bwrap 跑不起来时退回「沙箱不生效、
+  命令逐条审批」，实测仍然弹审批（**不会静默全放行**），比整个会话起不来好。
+- **`bwrapPath` 只认 managed settings**（用户级 settings 与 `--settings` 都不生效，实测），
+  所以唯一可靠的注入方式是把它放进子进程的 `PATH`（`process.PrependPath`，
+  `manager.SetExtraPathDirs` 现读，装完不必重启进程）。**插在最前面**：系统里可能有
+  一份跑不起来的旧 bwrap。
+- **deb 用 Go 自己解、只调系统的 `xz`**：`.deb` 是 ar 归档（60 字节固定头 + 数据、
+  偶数对齐），格式简单到不值得依赖系统的 `ar`——**精简系统上常常没有它**。
+  内层 `data.tar.xz` 才需要外部命令：Go 标准库没有 xz，而引纯 Go 的 xz 库会破零依赖约定。
+  `xz` 是 Debian 基础包，依赖只有 liblzma。
+  **ar 的长度字段是左对齐右补空格**，用 `TrimSpace` 两向容错——手造归档可能补在左边。
+- **下载必须带 `User-Agent`**：实测 USTC 镜像对**空 UA** 直接回 403（curl 默认有 UA，
+  所以从终端看不出来），而 Go 的 `http.Client` 不发 UA 时请求头里就没有这一项。
+- **装完先跑一次 `--version`**：架构不对、缺动态库、文件被截断都在这里暴露。
+  「文件存在但跑不起来」正是最容易被误判成可用的情形，而它的后果是每个会话都起不来。
+- **安装是同步接口**（`POST /api/sandbox/install`）：bwrap 只有 47KB，下载 + 解包 +
+  自检实测 0.14 秒。为它摆一套后台任务 + 进度轮询不划算，同步返回还能让界面一次拿到
+  最终结论——所以也没有 phase/进度状态可报（`sandboxbin` 里没有 `Phase*` 常量，
+  别照着内置浏览器那套补回来，那是几 MB 的下载才需要的）。装成功之后
+  `store.installSandbox` 顺手把开关**和默认权限**一起打开——用户点「安装」的意图
+  就是「我要用这个功能」，而两套档位的默认值不是同一个名字（开 → `workspaceEdit`），
+  只改开关会让新建会话仍按 `default` 起、每条命令照样逐条审批。
+- **落盘要「同目录临时文件 + rename」，而且自检在 rename 之前做**：`bwrap` 可能正被
+  一个在跑的会话用着，直接 `os.WriteFile` 到目标路径会得到 `text file busy`
+  （用户点的恰恰是「重新安装」）；自检不过也不该让 dst 指向一份跑不起来的二进制
+  ——那会把「已经装好的那份」顶掉。
+- **deb 必须校验 SHA-256 且下载有体积上限**（`debSHA256` 按架构列表 + `maxDebBytes`
+  32MB）：与 claudebin 的 `dist.integrity` 同一条口径——镜像都是第三方，「能下载」不等于
+  「可信」，而这个包解出来的是一个**会被 claude 用来隔离命令**的可执行文件。
+  没有上限时，一个被换掉的镜像或一条返回在线视频的错误路由能把 NAS 磁盘写满，
+  而这条路径由界面按钮触发、没人在旁边盯进度条。
+  **升级 `bwrapVersion` 时摘要表要一起改**，`TestVersionAndDigestsStayInSync` 会挡住
+  只改一个的情况——否则失败会推迟到用户点「安装」之后才发生。
+
 ## 5. 命令速查
 
 ```bash
@@ -2635,6 +2793,10 @@ cd frontend && npx tsc --noEmit
 - [ ] 新增了全局快捷键？键位是否落在 `Mod+Alt+` 一族（不要用 `Mod+字母` / `Mod+数字` /
       `Mod+Shift+字母`，浏览器与飞牛宿主占掉了）？是否同时进了速查面板（否则「有这个键、
       没人查得到」）？会不会在输入法组合期 / AltGr / 终端里误触发（见 4.26）？
+- [ ] 动了权限档位？新增的档位是否同时改了 `backend` 的 `sandboxFor` /
+      `claudePermissionMode` 与前端 `lib/permissionModes` 的两套集合？沙箱的自动放行
+      **只管 Bash**，Write/Edit 仍由权限模式判定——别以为配了沙箱就什么都不问了（见 4.27）。
+      沙箱缺失时的降级路径（`failIfUnavailable: false`）是否仍然弹审批而不是全放行？
 - [ ] 是否补了测试（纯函数优先，组件用 Testing Library）？
 - [ ] `make test` 与 `npx tsc --noEmit` 是否都通过？
 - [ ] 排查「偶发白屏 / React #185」时，是否改用 `make diag` 取证版拿可读栈？

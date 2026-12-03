@@ -53,6 +53,12 @@ export function DeploySettings() {
   const deleteClaudeVersion = useAppStore((s) => s.deleteClaudeVersion);
   const setClaudeActive = useAppStore((s) => s.setClaudeActive);
   const setClaudeSource = useAppStore((s) => s.setClaudeSource);
+  // 命令沙箱依赖（bubblewrap）：沙箱是「工作区内命令免审批」的前提，
+  // 但它要一个额外的可执行文件，所以装在这里、开关在「设置 → CLI」。
+  const sandbox = useAppStore((s) => s.sandbox);
+  const loadSandboxStatus = useAppStore((s) => s.loadSandboxStatus);
+  const installSandbox = useAppStore((s) => s.installSandbox);
+  const [sandboxBusy, setSandboxBusy] = useState(false);
 
   const [versions, setVersions] = useState<string[]>([]);
   const [checking, setChecking] = useState(false);
@@ -61,7 +67,8 @@ export function DeploySettings() {
 
   useEffect(() => {
     void loadClaudeStatus();
-  }, [loadClaudeStatus]);
+    void loadSandboxStatus();
+  }, [loadClaudeStatus, loadSandboxStatus]);
 
   // 安装完成后刷新可用列表，避免"刚装完还是旧的最新版"。
   useEffect(() => {
@@ -262,6 +269,52 @@ export function DeploySettings() {
       </Section>
 
       {claudeError && <p className="rounded-lg bg-rose-50 px-3 py-2 text-[11px] text-danger dark:bg-rose-950/30">{claudeError}</p>}
+
+      {/* 命令沙箱依赖：与 claude 版本无关的另一件可执行文件，但它同样属于
+          「这台机器上要装点什么才能用」，所以放在这一页。
+          装完自动把沙箱打开（store.installSandbox 里做），不必再回 CLI 页拨开关。 */}
+      <Section title={t("命令沙箱依赖", "Command sandbox dependency")}>
+        <p className="text-[11px] leading-relaxed text-muted">
+          {t(
+            "「工作区内修改」与「仅查看」两档权限靠命令沙箱实现，它需要一个 bubblewrap 可执行文件。装上之后沙箱会自动开启。",
+            "The Edit workspace and Read only permission modes rely on the command sandbox, which needs the bubblewrap executable. Installing it enables the sandbox automatically.",
+          )}
+        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] ${
+              sandbox?.available
+                ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400"
+                : "bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-400"
+            }`}
+          >
+            {sandbox?.available ? <IconCheck size={11} /> : <IconAlert size={11} />}
+            {sandbox?.available ? t("已安装", "Installed") : t("未安装", "Not installed")}
+          </span>
+          {sandbox?.available && sandbox.version && (
+            <span className="font-mono text-[10.5px] text-faint">{sandbox.version}</span>
+          )}
+          <Button
+            variant={sandbox?.available ? "secondary" : "primary"}
+            size="sm"
+            icon={<IconDownload size={13} />}
+            disabled={sandboxBusy}
+            onClick={async () => {
+              setSandboxBusy(true);
+              try {
+                await installSandbox();
+              } finally {
+                setSandboxBusy(false);
+              }
+            }}
+          >
+            {sandboxBusy ? t("安装中…", "Installing…") : sandbox?.available ? t("重新安装", "Reinstall") : t("安装", "Install")}
+          </Button>
+        </div>
+        {sandbox && !sandbox.available && sandbox.note && (
+          <p className="mt-2 break-words text-[10.5px] leading-relaxed text-faint">{sandbox.note}</p>
+        )}
+      </Section>
     </div>
   );
 }

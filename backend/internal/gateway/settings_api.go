@@ -256,13 +256,15 @@ func (s *Server) handleApplyProxy(w http.ResponseWriter, r *http.Request) {
 		// 模式跟着对话走：极简模式也是启动参数，改代理重开时必须按同一个模式起来，
 		// 否则「改了个代理」就把用户选好的极简静默换成了标准（模型突然能调 MCP 了）。
 		mode := s.conversationMode(info.ID, info.Mode)
+		// 权限档位同理，而且它更要紧：沙箱是启动参数（见 conversationPermissionMode）。
+		permMode := s.conversationPermissionMode(info.ID, info.PermissionMode)
 		if s.hasTranscript(info.ID) {
-			if _, err := s.d.Manager.ResumeWithMode(info.ID, info.Cwd, info.Model, "", mode); err != nil {
+			if _, err := s.d.Manager.ResumeWithMode(info.ID, info.Cwd, info.Model, permMode, mode); err != nil {
 				warnings = append(warnings, info.Cwd+": "+err.Error())
 			}
 			continue
 		}
-		if _, err := s.d.Manager.StartFreshWithMode(info.ID, info.Cwd, info.Model, "", mode); err != nil {
+		if _, err := s.d.Manager.StartFreshWithMode(info.ID, info.Cwd, info.Model, permMode, mode); err != nil {
 			warnings = append(warnings, info.Cwd+": "+err.Error())
 		}
 	}

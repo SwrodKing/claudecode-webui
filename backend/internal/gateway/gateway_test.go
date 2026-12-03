@@ -48,6 +48,9 @@ type fakeMgr struct {
 	newSession func(id, cwd string) *session.Session
 	// lastMode 是最近一次创建/恢复时传进来的会话模式（断言「模式传到了进程参数」用）。
 	lastMode string
+	// lastPermissionMode 是最近一次创建/恢复时传进来的权限档位。沙箱配置由它推导，
+	// 拿不到就意味着某个「按同一 id 重新拉起」的路径把用户选的档位丢了。
+	lastPermissionMode string
 }
 
 func (f *fakeMgr) cwd() string {
@@ -83,8 +86,9 @@ func (f *fakeMgr) CreateWithMode(cwd, model, mode, sessionMode string) (manager.
 	}
 	f.created = append(f.created, cwd)
 	f.lastMode = sessionMode
+	f.lastPermissionMode = mode
 	f.register("sess-1", cwd)
-	return manager.Info{ID: "sess-1", Cwd: cwd, State: "ready", Mode: sessionMode}, nil
+	return manager.Info{ID: "sess-1", Cwd: cwd, State: "ready", Mode: sessionMode, PermissionMode: mode}, nil
 }
 
 func (f *fakeMgr) Resume(id, cwd, model, mode string) (manager.Info, error) {
@@ -98,8 +102,9 @@ func (f *fakeMgr) ResumeWithMode(id, cwd, model, mode, sessionMode string) (mana
 	}
 	f.resumed = append(f.resumed, id)
 	f.lastMode = sessionMode
+	f.lastPermissionMode = mode
 	f.register(id, cwd)
-	return manager.Info{ID: id, Cwd: cwd, State: "ready", Mode: sessionMode}, nil
+	return manager.Info{ID: id, Cwd: cwd, State: "ready", Mode: sessionMode, PermissionMode: mode}, nil
 }
 
 // StartFresh 用同一个 id 起全新会话（对话在 claude 那边没有转录时用）。
@@ -110,8 +115,9 @@ func (f *fakeMgr) StartFresh(id, cwd, model, mode string) (manager.Info, error) 
 func (f *fakeMgr) StartFreshWithMode(id, cwd, model, mode, sessionMode string) (manager.Info, error) {
 	f.fresh = append(f.fresh, id)
 	f.lastMode = sessionMode
+	f.lastPermissionMode = mode
 	f.register(id, cwd)
-	return manager.Info{ID: id, Cwd: cwd, State: "ready", Mode: sessionMode}, nil
+	return manager.Info{ID: id, Cwd: cwd, State: "ready", Mode: sessionMode, PermissionMode: mode}, nil
 }
 
 func (f *fakeMgr) Fork(oldID, cwd, model, mode string) (manager.Info, error) {

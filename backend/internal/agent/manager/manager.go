@@ -49,6 +49,131 @@ func NormalizeMode(mode string) string {
 	return ModeStandard
 }
 
+// 权限模式里本项目自己新增的两档（其余是 claude 原生值）。
+//
+// claude 原生的 default / acceptEdits 在 Bash 上都要逐条审批（实测：acceptEdits
+// 只放行文件类操作，`git add` / `npm` / `curl` 照样弹审批），而用户要的是
+// 「在工作区里跑就别问」。真正的开关是沙箱的 autoAllowBashIfSandboxed，所以这两档
+// 不是 claude 的模式，而是**本项目的组合**：
+//
+//	ModeWorkspaceEdit = 沙箱 + acceptEdits  → 工作区内 Bash 免审批、越界弹审批
+//	ModeReadOnly      = 沙箱 + dontAsk + 只读工作区 → 只能看，写一律失败
+//
+// 完全权限（bypassPermissions）相反：它要**跳出沙箱**，否则工作区外仍然只读
+// （实测 bypass + 沙箱时写工作区外得到 Read-only file system）。
+const (
+	// ModeWorkspaceEdit 是「工作区内修改」：沙箱内 Bash 免审批，越界由用户决定。
+	ModeWorkspaceEdit = "workspaceEdit"
+	// ModeReadOnly 是「仅查看」：沙箱内只读，写操作一律失败。
+	ModeReadOnly = "readOnly"
+)
+
+// sandboxFor 按权限模式推导沙箱配置；返回 nil 表示这一档不要沙箱。
+//
+// workspaceRoot 是会话工作区（只读档要把它的写权限挡掉）。enabled 是设置里的
+// 沙箱开关：关掉之后所有档位都不带沙箱，退回逐条审批的旧行为。
+//
+// 三条口径（都来自实测，见 process.Sandbox 的注释）：
+//   - 沙箱的自动放行**只管 Bash**，Write/Edit 仍由权限模式判定 —— 所以只读档
+//     必须同时用 dontAsk（它会拒掉 Write），可写档必须用 acceptEdits；
+//   - bypassPermissions 不进沙箱：它的语义就是「跳出」，套上沙箱等于让它名不副实；
+//   - plan / dontAsk / default 这些原生档保持原样，不注入沙箱 —— 用户选它们
+//     要的就是它们本来的语义。
+func sandboxFor(permissionMode, workspaceRoot string, enabled bool) *process.Sandbox {
+	if !enabled {
+		return nil
+	}
+	switch permissionMode {
+	case ModeWorkspaceEdit:
+		return &process.Sandbox{
+			AutoAllowBash: true,
+			// 越界时允许模型申请 dangerouslyDisableSandbox，那时才弹审批卡。
+			// 实测：关掉它模型连申请都发不出去，跨目录的临时命令只能靠切档。
+			AllowUnsandboxed: true,
+			// 出站默认也要审批（SandboxNetworkAccess）；放开域名是因为
+			// 一个「工作区内随便跑」的档位如果连 curl 都问，等于没解决问题。
+			AllowedDomains: []string{"*"},
+			// 工作区之外再放开临时区。对齐 dsh 的 `workspace-write`：它允许
+			// 「工作区根 + 受支持的额外目录 + 后端承诺的临时区域」。
+			//
+			// 不放开的话，模型写 `/tmp/xxx.sh` 跑一次性脚本会被沙箱拦下、再走
+			// 「申请跳出沙箱」的审批——而那类写入本来就不该问人。实测中这是
+			// 误报的主要来源（写临时探针、go build 缓存、导出一份中间产物）。
+			//
+			// 只放这两个：`/tmp` 与 `/dev/shm` 是 Linux 上所有程序的公共临时区，
+			// 不含任何用户数据；**不放进 HOME 下的缓存目录**（`~/.cache` / `~/.npm`），
+			// 那等于把 claude 自己的状态目录也开放写入，收益不值这个面。
+			// 也**不做成设置项**：多一个「额外可写目录」列表就多一处要校验的
+			// 路径输入，而真正跨目录的活该用「完全权限」。
+			AllowWrite: []string{"/tmp", "/dev/shm"},
+			// bwrap 缺失时退回逐条审批，而不是让整个会话起不来。
+			FailIfUnavailable: false,
+		}
+	case ModeReadOnly:
+		sb := &process.Sandbox{
+			AutoAllowBash:     true,
+			AllowUnsandboxed:  false,
+			AllowedDomains:    []string{"*"},
+			FailIfUnavailable: false,
+		}
+		if workspaceRoot != "" {
+			sb.DenyWrite = []string{workspaceRoot}
+		}
+		return sb
+	}
+	return nil
+}
+
+// nativePermissionModes 是 claude CLI 认识的权限模式（`--permission-mode` 的取值）。
+//
+// 与 session.ClaudePermissionMode 的折算表配套：那边负责把本项目的两个组合档翻成
+// 这里的值，这边负责挡掉谁都不认识的值（拼错的档位会让 CLI 直接起不来）。
+var nativePermissionModes = map[string]bool{
+	"default":           true,
+	"acceptEdits":       true,
+	"auto":              true,
+	"bypassPermissions": true,
+	"dontAsk":           true,
+	"plan":              true,
+}
+
+// normalizePermissionMode 把档位折成「能交给 CLI 的值」。
+//
+// 三条口径：
+//   - 本项目的两个组合档（workspaceEdit / readOnly）**原样保留**——它们不是 CLI 的
+//     值，但要在 Info / 元数据里如实记着，折算发生在发往 CLI 的那一层；
+//   - 空串折成 `default`（与加沙箱之前的行为一致）；
+//   - 其余不认识的（手改配置文件、旧版本留下的别名）一律回落 `default`：权限档位是
+//     界面上的选择，为一个拼错的值让会话起不来不值得，而 CLI 对未知取值的反应正是
+//     启动失败。
+func normalizePermissionMode(mode string) string {
+	mode = strings.TrimSpace(mode)
+	switch mode {
+	case ModeWorkspaceEdit, ModeReadOnly:
+		return mode
+	case "":
+		return "default"
+	}
+	if nativePermissionModes[mode] {
+		return mode
+	}
+	return "default"
+}
+
+// IsValidPermissionMode 报告一个档位值是否是我们或 CLI 认识的。
+//
+// 网关的 PATCH /api/conversations 用它挡掉拼错的值：档位会落进 conversations.json，
+// 而那段记录在下一次拉起进程时直接决定 `--permission-mode` 与沙箱配置——一个
+// 认不出的值要么被静默折成 default（用户以为自己选了「仅查看」），要么让会话
+// 起不来。挡在写入那一刻，界面还能收到 400 而不是等下一次重开才发现。
+func IsValidPermissionMode(mode string) bool {
+	switch mode {
+	case ModeWorkspaceEdit, ModeReadOnly:
+		return true
+	}
+	return nativePermissionModes[mode]
+}
+
 // Info 是会话的对外描述。
 type Info struct {
 	ID    string `json:"id"`
@@ -60,9 +185,13 @@ type Info struct {
 	Model    string `json:"model,omitempty"`
 	Effort   string `json:"effort,omitempty"`
 	// Mode 是这条会话的启动模式（standard / minimal），同样是进程启动时定死的。
-	Mode       string    `json:"mode,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
-	LastActive time.Time `json:"last_active"`
+	Mode string `json:"mode,omitempty"`
+	// PermissionMode 是这条进程**启动时**的权限档位（沙箱配置由它推导，同样是
+	// 启动参数）。界面切档只改得了「工具按哪一档判」，改不了沙箱——所以重启之后
+	// 要能核对「进程现在到底是哪一档」，而不是只看界面上选的那个。
+	PermissionMode string    `json:"permission_mode,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	LastActive     time.Time `json:"last_active"`
 }
 
 // Manager 持有全部常驻会话。
@@ -79,6 +208,9 @@ type Manager struct {
 	// watched 回答「这条会话此刻有没有页面连着」，由装配层按 hub 订阅接上
 	// （见 SetWatcher）。为 nil 按「没人看」处理。
 	watched func(id string) bool
+	// extraPathDirs 返回要插到子进程 PATH 最前面的目录（托管 bwrap 用，
+	// 见 SetExtraPathDirs）。为 nil 表示不插。
+	extraPathDirs func() []string
 
 	// createMu 只保护 creating 这张「正在创建」表，不覆盖 spawn 与握手。
 	// 它保证同一个 key（会话 id 或目录）的并发创建共享一次结果：
@@ -158,6 +290,18 @@ func sessionToolRules(rules func() (allow, deny []string)) (allow, deny []string
 // 只在装配阶段调用一次，之后不再改动（否则与 create 里的读取构成竞争）。
 func (m *Manager) SetToolRules(fn func() (allow, deny []string)) {
 	m.toolRules = fn
+}
+
+// SetExtraPathDirs 接上「要插到子进程 PATH 最前面」的目录（托管 bwrap 用）。
+//
+// 为什么必须走 PATH：claude 的 `sandbox.bwrapPath` 只认 managed settings
+// （用户级 settings 与 `--settings` 都不生效，实测 2.1.325），而托管目录是我们
+// 自己的，改不了系统的 managed settings。实测把目录放进子进程 PATH 就够了。
+//
+// 每次建会话现调：用户可能在设置页刚装完 bwrap，那时已经在跑的会话不需要重启，
+// 但下一条新建的会话应该立刻用上。
+func (m *Manager) SetExtraPathDirs(fn func() []string) {
+	m.extraPathDirs = fn
 }
 
 // SetWatcher 接上「这条会话此刻有没有页面连着」的判定（装配层按 hub 的订阅数回答）。
@@ -415,6 +559,7 @@ func (m *Manager) Info(id string) (Info, bool) {
 		info.Model = mt.Model
 		info.Effort = mt.Effort
 		info.Mode = mt.Mode
+		info.PermissionMode = mt.PermissionMode
 	}
 	return info, true
 }
@@ -559,6 +704,14 @@ func (m *Manager) createWith(abs, sessionID, resumeID, model, permissionMode, mo
 	if permissionMode == "" {
 		permissionMode = m.cfg.PermissionMode
 	}
+	// 本项目的两个档位（workspaceEdit / readOnly）原样保留，空串与不认识的值折成
+	// CLI 的 default，与加沙箱之前的行为一致。
+	permissionMode = normalizePermissionMode(permissionMode)
+	// 沙箱开关每次新建都现读：改完对下一次新建生效，与常驻会话数 / 空闲回收同一条规矩。
+	sandboxEnabled := settings.DefaultSandboxEnabled
+	if m.store != nil {
+		sandboxEnabled = m.store.SandboxEnabled()
+	}
 	effort := cfgSet.DefaultEffort()
 	// 先解析二进制：参数里的能力开关要按版本探测，不能盲加。
 	bin, err := m.resolve()
@@ -571,8 +724,10 @@ func (m *Manager) createWith(abs, sessionID, resumeID, model, permissionMode, mo
 	// 见下面写 meta 那一段）。
 	minimal := mode == ModeMinimal && m.supportsFlag(bin, "--bare")
 	args := process.Args(process.Options{
-		Model:          model,
-		PermissionMode: permissionMode,
+		Model: model,
+		// 传给 CLI 的是折算后的值：workspaceEdit → acceptEdits、readOnly → dontAsk。
+		// 原始档位仍保留在 Info / 会话元数据里，界面据此显示「工作区内修改」。
+		PermissionMode: session.ClaudePermissionMode(permissionMode),
 		Effort:         effort,
 		Resume:         resumeID,
 		SessionID: func() string {
@@ -597,6 +752,9 @@ func (m *Manager) createWith(abs, sessionID, resumeID, model, permissionMode, mo
 		DisallowedTools:        denyTools,
 		// 极简模式：工具面 / 系统提示词 / MCP / 技能 / hook 一起关掉（见 process.Options.Minimal）。
 		Minimal: minimal,
+		// 命令沙箱：按权限档位推导，设置里关掉就一律不注入。
+		// 注意完全权限（bypassPermissions）返回 nil —— 它要跳出沙箱才有意义。
+		Sandbox: sandboxFor(permissionMode, abs, sandboxEnabled),
 	})
 	if minimal {
 		mode = ModeMinimal
@@ -606,6 +764,11 @@ func (m *Manager) createWith(abs, sessionID, resumeID, model, permissionMode, mo
 	// 先净化继承环境，再追加设置里的 ANTHROPIC_*（后者生效，从而覆盖宿主机同名变量）。
 	env := process.CleanEnv(os.Environ(), m.cfg.ClaudeHome, abs)
 	env = append(env, cfgSet.Env()...)
+	// 托管 bwrap 的目录插到 PATH 最前面：claude 只从 PATH 找它（`sandbox.bwrapPath`
+	// 只认 managed settings，实测用户级与 --settings 都不生效）。
+	if m.extraPathDirs != nil {
+		env = process.PrependPath(env, m.extraPathDirs()...)
+	}
 	// Tasks API（TaskCreate / TaskUpdate / TaskList / TaskGet）：2.1.233 起对较新的模型
 	// 默认关闭，关着的时候工具根本不出现在 tools 里，模型没法维护任务清单。
 	// 这个变量只开能力、不改行为；旧版本不认识它，忽略即可。
@@ -651,7 +814,7 @@ func (m *Manager) createWith(abs, sessionID, resumeID, model, permissionMode, mo
 	m.mu.Lock()
 	m.sessions[id] = sess
 	m.procs[id] = proc
-	m.metas[id] = meta{Provider: cfgSet.Selected.Provider, Model: model, Effort: effort, Mode: mode}
+	m.metas[id] = meta{Provider: cfgSet.Selected.Provider, Model: model, Effort: effort, Mode: mode, PermissionMode: permissionMode}
 	m.mu.Unlock()
 
 	if err := sess.Start(); err != nil {
@@ -932,6 +1095,8 @@ type meta struct {
 	// 进程被回收后用别的模式重开，这里会跟着换，界面上「这条对话是什么模式」以
 	// conversations.json 里记的那份为准（那条是用户的选择，不会被一次重启改掉）。
 	Mode string
+	// PermissionMode 同样只描述当前进程（见 Info.PermissionMode）。
+	PermissionMode string
 }
 
 func infoOf(s *session.Session) Info {

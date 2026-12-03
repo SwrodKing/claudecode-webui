@@ -39,7 +39,7 @@ src/
   lib/askQuestion.ts   模型提问（AskUserQuestion）：解析 questions、推荐标记、提交自检、答案编码，
                         以及从 tool_result（人话或 JSON）读回答案并折成逐题问答（纯函数）
   lib/askDrafts.ts     模型提问的作答草稿（按 request_id 存 localStorage，切对话/重载不丢）
-  lib/permissionModes.ts 权限模式判定与危险模式标记（唯一入口）
+  lib/permissionModes.ts 权限档位：两套集合（跟沙箱开关走）、危险模式标记、折算与回落（唯一入口）
   lib/sessionExport.ts 会话导出 Markdown（右上角「更多」菜单）
   lib/sidebarView.ts   左侧栏视图偏好：分组/排序/归档筛选 + 手动顺序（纯函数 + localStorage）
   lib/workspaceExpand.ts 工作区展开/收起状态（模块级快照 + localStorage，两个侧栏实例共用）
@@ -459,14 +459,28 @@ src/
     新增设置权限模式的入口也必须走同一套。
     **权限模式菜单没有「空模式」**：`""` 与 `default` 在 CLI 侧等价（不传参数就是 default），
     以前并排列出「标准模式 / 默认模式」两项，既重复、选中空值还会让后端报「mode 为空」。
-    现在只列 default/acceptEdits/plan/dontAsk/bypassPermissions，`permissionLabel("")` 按 default 显示。
+    **列哪些档位由沙箱开关决定**（`permissionModesFor` / `sandboxModesUsable`，见根 AGENTS
+    4.27）：沙箱开着时是「仅查看 / 工作区内修改 / 计划 / 完全权限」，关掉退回原生那五档。
+    当前值一律走 `resolvePermissionMode` 回落到**当前那一套**集合里——沙箱开关一变，
+    老记录里的组合档就不在菜单里了，`Select` 拿到列表外的 value 会一个选中项都不显示。
+    **每个选项带一句 `hint`**（`permissionModeHint`）：这几档单看名字分不清差别
+    （「仅查看」与「工作区内修改」只在越界怎么处置上不同）。`Select` 的菜单高度估算
+    因此要按「带 hint 的行更高」算（`ITEM_HEIGHT_WITH_HINT`），按单行算会让菜单朝下
+    展开却装不下、末项被截进滚动区。
     **模式是会话级实时切换，不是「新会话生效」**：claude 的控制协议有 `set_permission_mode`
     （实测 2.1.325 连进行中的回合也接受，从下一次工具判定起生效），所以菜单直接发
     `{kind:"permission_mode"}`。界面显示的当前模式**只认 CLI 上报的值**（`store.modes`：
     `session.state` 带来的 `system/status`，加上重连快照的 `info.mode`）——模型自己
     `ExitPlanMode`、回包被拒、进程重启换回默认模式，都只有 CLI 知道，界面自己记一份必然飘。
-    没有活着的进程（新对话 / 会话已结束）时，切换写进 `settings.permission_mode`
-    （设置页的「默认权限」），建会话时生效，否则在新对话里选模式等于什么都没发生。
+    但**要过 `foldReportedMode`**：CLI 只会报它认识的原生值（切到「仅查看」是 `dontAsk`），
+    而那一档不在沙箱那套集合里；`wanted` 必须取这条对话自己的 `permission_mode`，
+    不是全局默认（两者本来就允许不同）。
+    没有活着的进程（新对话 / 会话已结束）时，切换既写进 `settings.permission_mode`
+    （「默认权限」，建会话时生效）、也 `PATCH /api/conversations {permission_mode}` 落这条
+    对话的记录（让它按这一档重开）；只写前者等于把这一页的选择变成全局默认。
+    **切换动到沙箱时要重开当前这条会话**（`sandboxProfile` 指纹变了才算）：沙箱是进程
+    启动参数，只发控制请求的话界面写着「仅查看」而进程仍能写。重开前要等那个 PATCH
+    的回包，否则后端按**旧记录**把进程拉起来。
     **「跳过权限」要求会话启动时带 `--allow-dangerously-skip-permissions`**
     （`process.Args` 里按版本探测后一直带；它只开能力、不会以 bypass 启动），
     没带的会话切过去会被 CLI 拒绝——后端现在已经等回包，错误会原样显示在对话里。

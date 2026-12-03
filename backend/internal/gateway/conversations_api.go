@@ -36,6 +36,12 @@ type conversationEntry struct {
 	// Mode 是这条对话的会话模式（standard / minimal）。以 conversations.json 里记的为准：
 	// 那才是用户的选择，进程被回收之后重开要按它起来。
 	Mode string `json:"mode,omitempty"`
+	// PermissionMode 是这条对话的权限档位（default / acceptEdits / plan / dontAsk /
+	// bypassPermissions，以及本项目新增的 workspaceEdit / readOnly）。
+	//
+	// 列表要带上它：前端「当前选中哪一档」以**这条对话自己的**记录为准，不是以
+	// 设置里的全局默认为准——两者本来就可以不同（默认只决定新建时用哪一档）。
+	PermissionMode string `json:"permission_mode,omitempty"`
 	// Usage 是前端存的用量快照（上下文 / 缓存命中 / tok/s），重开对话时用来还原底部统计。
 	Usage json.RawMessage `json:"usage,omitempty"`
 }
@@ -96,6 +102,7 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 			e.Model = rec.Model
 			e.Effort = rec.Effort
 			e.Mode = rec.Mode
+			e.PermissionMode = rec.PermissionMode
 			e.Usage = rec.Usage
 			if rec.Deleted {
 				deleted[rec.ID] = true
@@ -136,6 +143,11 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 		// 才是权威，别被「这一次恰好用标准模式重开了」盖掉。
 		if e.Mode == "" {
 			e.Mode = info.Mode
+		}
+		// 权限档位同理：记录是用户的选择，进程报的是「这一次按哪一档起的」。
+		// 记录为空（老对话）时才回落——否则一次重开就会把用户选的档位盖掉。
+		if e.PermissionMode == "" {
+			e.PermissionMode = info.PermissionMode
 		}
 		if info.LastActive.After(e.LastActive) {
 			e.LastActive = info.LastActive
@@ -199,6 +211,12 @@ type patchConversationReq struct {
 	Force bool `json:"force,omitempty"`
 	// Usage 是前端算好的用量快照；给了就存，不影响其它字段。
 	Usage json.RawMessage `json:"usage,omitempty"`
+	// PermissionMode 改这条对话的权限档位（nil = 不改）。
+	//
+	// 存在的理由：**没有存活进程时**前端只能写局部状态，而档位是下一次拉起进程的
+	// 启动参数（沙箱配置由它推导）。只写 `settings.permission_mode`（那是"新建时
+	// 用哪一档"的全局默认）等于把这一页的选择改成全局，且这条对话的记录仍是旧档位。
+	PermissionMode *string `json:"permission_mode,omitempty"`
 }
 
 // handlePatchConversation 处理重命名 / 归档 / 打开时刷新最近活跃。
@@ -242,6 +260,15 @@ func (s *Server) handlePatchConversation(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+	// 权限档位同样先校验：认不出的值落盘之后，下一次拉起进程要么被静默折成
+	// default（用户以为自己选了「仅查看」），要么让会话起不来。
+	if req.PermissionMode != nil {
+		mode := strings.TrimSpace(*req.PermissionMode)
+		if !manager.IsValidPermissionMode(mode) {
+			writeErr(w, "未知的权限档位: "+mode, http.StatusBadRequest)
+			return
+		}
+	}
 	if len(req.Usage) > 0 {
 		if err := s.d.Conversations.SetUsage(req.ID, req.Usage); err != nil {
 			writeErr(w, err.Error(), http.StatusBadRequest)
@@ -250,6 +277,14 @@ func (s *Server) handlePatchConversation(w http.ResponseWriter, r *http.Request)
 	}
 	if req.Title != nil {
 		if err := s.d.Conversations.Rename(req.ID, title); err != nil {
+			writeErr(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	// 权限档位：与 usage 同类，也不影响列表那一行的样子，**不推** conversations.changed
+	// ——每次切换对话都会改它，为它让所有连接重扫一遍全部转录不划算。
+	if req.PermissionMode != nil {
+		if err := s.d.Conversations.SetPermissionMode(req.ID, strings.TrimSpace(*req.PermissionMode)); err != nil {
 			writeErr(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -413,7 +448,9 @@ func (s *Server) handleForkConversation(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	// 分叉沿用原对话的模式：用户选的是「这条对话用极简跑」，复制出来的历史当然也按极简跑。
-	info, err := s.d.Manager.ForkWithMode(req.ID, rec.Cwd, rec.Model, "", rec.Mode)
+	// 权限档位同理，而且它带着沙箱配置进来（「仅查看」分叉出来的也应当只读）。
+	permMode := s.conversationPermissionMode(req.ID, "")
+	info, err := s.d.Manager.ForkWithMode(req.ID, rec.Cwd, rec.Model, permMode, rec.Mode)
 	if err != nil {
 		// 版本太旧不认识 --fork-session：这是用户可修的事（去部署页升级），别报 500。
 		if errors.Is(err, manager.ErrForkUnsupported) {
@@ -428,6 +465,11 @@ func (s *Server) handleForkConversation(w http.ResponseWriter, r *http.Request) 
 	// 先落元数据再等转录：列表接口靠它让新对话立刻出现（转录可能还没写完）。
 	_ = s.d.Conversations.Touch(info.ID, rec.Cwd)
 	_ = s.d.Conversations.UpdateMetaMode(info.ID, info.Provider, info.Model, info.Effort, info.Mode)
+	// 权限档位也记到新对话上：不记的话它下次被拉起（空闲回收 / 重启）就退回全局
+	// 默认档位——分叉出来的一条「仅查看」对话会悄悄变成能写文件的。
+	if info.PermissionMode != "" {
+		_ = s.d.Conversations.SetPermissionMode(info.ID, info.PermissionMode)
+	}
 	if title != "" {
 		_ = s.d.Conversations.Rename(info.ID, title)
 	}
@@ -698,6 +740,23 @@ func (s *Server) conversationMode(id, fallback string) string {
 		}
 	}
 	return manager.NormalizeMode(fallback)
+}
+
+// conversationPermissionMode 回答「这条对话该用什么权限档位重开」。
+//
+// 与 conversationMode 同一条规则：以 conversations.json 里记的那份为准，没有记录
+// （老对话、还没落元数据的空对话）才用 fallback。
+//
+// **每一条「按同一个 id 重新拉起进程」的路径都要走它**：沙箱配置（denyWrite /
+// allowUnsandboxed）是进程启动参数，按哪个档位起决定了「仅查看」到底写不写得动。
+// 漏一处，那条路径就会把用户选的档位悄悄换回全局默认，而界面上什么都没变。
+func (s *Server) conversationPermissionMode(id, fallback string) string {
+	if s.d.Conversations != nil && id != "" {
+		if rec, ok := s.d.Conversations.Get(id); ok && rec.PermissionMode != "" {
+			return rec.PermissionMode
+		}
+	}
+	return fallback
 }
 
 // handleHistoryPreview 返回会话的最近几句，供侧栏悬浮预览。

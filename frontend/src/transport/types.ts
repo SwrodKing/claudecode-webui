@@ -362,6 +362,13 @@ export interface SessionInfo {
   effort?: string;
   /** 会话模式（standard / minimal）：进程启动时定死，中途改不了。 */
   mode?: string;
+  /**
+   * 这条进程**启动时**的权限档位（沙箱配置由它推导，同样是启动参数）。
+   *
+   * 与界面上选的档位可能不一致：运行中切档只改「工具按哪一档判」，沙箱那一半
+   * 要重启进程才换得掉。界面据此判断「这条对话还用着旧沙箱配置」。
+   */
+  permission_mode?: string;
   created_at?: string;
   last_active?: string;
 }
@@ -465,6 +472,13 @@ export interface PublicSettings {
   providers: PublicProvider[];
   selected: Selection;
   permission_mode: string;
+  /**
+   * 命令沙箱开关（默认开启）。
+   *
+   * 它决定权限菜单给出哪一套档位：「仅查看」与「工作区内修改」靠沙箱实现，
+   * 关掉之后退回 CLI 原生那几档（见 lib/permissionModes）。
+   */
+  sandbox_enabled?: boolean;
   auto_compact_window: string;
   disable_unknown_model_window: boolean;
   /** 主题不在服务端：只缓存在浏览器（localStorage）。 */
@@ -693,6 +707,13 @@ export interface ConversationInfo {
   effort?: string;
   /** 会话模式（standard / minimal）；空表示老对话，按标准模式算。 */
   mode?: string;
+  /**
+   * 这条对话的权限档位（含本项目新增的 workspaceEdit / readOnly）。
+   *
+   * 与 `permission_mode` 那类「全局默认」不同：**每条对话各记一份**，
+   * 因为沙箱是进程启动参数，重开时按哪个档位起由它决定。
+   */
+  permission_mode?: string;
   /** 上次保存的用量快照（上下文 / 缓存 / tok/s 的原料），重开对话时还原底部统计。 */
   usage?: UsageSnapshot;
 }
@@ -976,4 +997,26 @@ export interface BrowserStatus {
   running: boolean;
   /** 正在跑启动自检：结论还没出来，「可用」这时只是「还没测出问题」。 */
   testing: boolean;
+}
+
+/**
+ * 命令沙箱依赖（bubblewrap）的状态。
+ *
+ * 开关本身是设置项（`settings.sandbox_enabled`），这里只回答「这台机器上装没装、
+ * 能不能跑」。两者要能各说各话：沙箱开着但依赖缺失时，界面必须能解释清楚为什么
+ * 权限菜单退回原生那几档。
+ */
+export interface SandboxStatus {
+  /** 现在能跑起 bwrap（已安装且 `bwrap --version` 通过）。 */
+  available: boolean;
+  /** 解析到的 bwrap 绝对路径；不可用时为空。 */
+  path: string;
+  /** `bwrap --version` 的原始输出。 */
+  version: string;
+  /** 这份 bwrap 由本应用托管（在数据目录下），不是系统的。 */
+  managed: boolean;
+  /** 托管目录（安装落点）。 */
+  dir: string;
+  /** 不可用的原因，可直接显示。 */
+  note: string;
 }

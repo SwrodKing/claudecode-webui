@@ -12,6 +12,14 @@ import { IconCheck, IconChevronDown } from "./Icons";
 export interface SelectOption {
   value: string;
   label: ReactNode;
+  /**
+   * 菜单项下方的一句说明（可省）。
+   *
+   * 权限模式这类选项光看名字分不清差别（「仅查看」与「工作区内修改」的差异
+   * 只在越界时怎么处置），把差别写在选项里比让人逐个试要省事。
+   * 触发器上**不显示**它：那里空间只够一个词。
+   */
+  hint?: ReactNode;
   /** 危险选项：菜单项与选中后的触发器都用红色（权限模式里的「跳过权限」等）。 */
   danger?: boolean;
 }
@@ -49,6 +57,8 @@ const TRIGGER_VARIANT: Record<NonNullable<Props["variant"]>, string> = {
 };
 
 const ITEM_HEIGHT = 30;
+/** 带 hint 的行：标签一行 + 说明一行（说明约 16px，加上下内边距与行距）。 */
+const ITEM_HEIGHT_WITH_HINT = 52;
 
 export function Select({
   value,
@@ -80,7 +90,14 @@ export function Select({
     168,
     anchor ? Math.round(anchor.getBoundingClientRect().width) : 0,
   );
-  const pos = useAnchoredPosition(anchor, open$, width, Math.min(options.length * ITEM_HEIGHT + 8, 328), "start");
+  // 高度估算要按每一行自己的形状加：带 hint 的行是两行（标签 + 说明），按单行
+  // 的 30px 算会把它当成只有一半高——菜单因此朝下展开却装不下，末项被截进滚动区，
+  // 而上方的空白从头到尾是空的（权限模式菜单就踩过这个）。
+  const estimatedHeight = Math.min(
+    options.reduce((sum, o) => sum + (o.hint ? ITEM_HEIGHT_WITH_HINT : ITEM_HEIGHT), 8),
+    328,
+  );
+  const pos = useAnchoredPosition(anchor, open$, width, estimatedHeight, "start");
   useDismiss(open$, listRef, anchor, () => setOpen(false));
 
   const openList = () => {
@@ -186,12 +203,21 @@ export function Select({
                     aria-selected={isSelected}
                     onMouseEnter={() => setActive(index)}
                     onClick={() => commit(index)}
-                    className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] ${
+                    className={`flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11.5px] ${
                       index === active ? "bg-panel-strong" : ""
                     } ${option.danger ? "text-danger" : "text-ink"} ${isSelected ? "font-medium" : ""}`}
                   >
-                    <span className="min-w-0 flex-1 truncate">{option.label}</span>
-                    {isSelected && <IconCheck size={13} className="shrink-0 text-brand" />}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{option.label}</span>
+                      {/* 说明行用次要色、不参与截断成省略号之前的那一行：菜单宽度
+                          是按标签定的，说明比标签长，折成两行比截掉后半句好读。 */}
+                      {option.hint && (
+                        <span className="mt-0.5 block text-[10.5px] font-normal leading-snug text-ink-dim">
+                          {option.hint}
+                        </span>
+                      )}
+                    </span>
+                    {isSelected && <IconCheck size={13} className="mt-0.5 shrink-0 text-brand" />}
                   </button>
                 );
               })}

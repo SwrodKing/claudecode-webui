@@ -364,3 +364,112 @@ func TestNormalizeMode(t *testing.T) {
 		}
 	}
 }
+
+// 权限档位 → 沙箱配置的推导。
+//
+// 这三条口径都是实测结论（见 process.Sandbox 的注释），改错会让「工作区内修改」
+// 要么还是逐条审批、要么直接跳出沙箱，两种都不是用户要的。
+func TestSandboxFor(t *testing.T) {
+	const root = "/work/repo"
+
+	if sb := sandboxFor(ModeWorkspaceEdit, root, true); sb == nil {
+		t.Fatal("工作区内修改档必须带沙箱，否则 Bash 仍然逐条审批")
+	} else {
+		if !sb.AutoAllowBash {
+			t.Fatal("沙箱内 Bash 要免审批（autoAllowBashIfSandboxed）")
+		}
+		if !sb.AllowUnsandboxed {
+			t.Fatal("越界要允许模型申请跳出沙箱，否则跨目录命令连审批都发不出来")
+		}
+		if len(sb.DenyWrite) != 0 {
+			t.Fatalf("可写档不该 denyWrite：%v", sb.DenyWrite)
+		}
+		// 临时区要放开：写 /tmp 跑一次性脚本不该弹审批（对齐 dsh 的 workspace-write）。
+		// 只放公共临时区，不放 HOME 下的缓存目录——那等于开放 claude 自己的状态目录。
+		if !slices.Contains(sb.AllowWrite, "/tmp") || !slices.Contains(sb.AllowWrite, "/dev/shm") {
+			t.Fatalf("可写档要放行 /tmp 与 /dev/shm：%v", sb.AllowWrite)
+		}
+	}
+
+	if sb := sandboxFor(ModeReadOnly, root, true); sb == nil {
+		t.Fatal("仅查看档必须带沙箱")
+	} else {
+		if len(sb.DenyWrite) != 1 || sb.DenyWrite[0] != root {
+			t.Fatalf("仅查看档要把工作区写权限挡掉：%v", sb.DenyWrite)
+		}
+		if sb.AllowUnsandboxed {
+			t.Fatal("仅查看档不该允许跳出沙箱，否则「只看」就不成立")
+		}
+		// 只读档**不能**放行临时区：它承诺的是「写一律失败」，再开一个可写目录
+		// 就等于给了个绕过口（写 /tmp/x.sh 再执行）。
+		if len(sb.AllowWrite) != 0 {
+			t.Fatalf("仅查看档不该 allowWrite：%v", sb.AllowWrite)
+		}
+	}
+
+	// 完全权限要跳出沙箱：套上沙箱时写工作区外仍然是 Read-only file system，
+	// 那一档的语义就名不副实了。
+	if sb := sandboxFor("bypassPermissions", root, true); sb != nil {
+		t.Fatalf("完全权限不该带沙箱：%+v", sb)
+	}
+
+	// 原生档位保持原样：用户选 default / plan 要的就是它们本来的语义。
+	for _, mode := range []string{"default", "acceptEdits", "plan", "dontAsk"} {
+		if sb := sandboxFor(mode, root, true); sb != nil {
+			t.Fatalf("%s 是 CLI 原生档位，不该被套上沙箱：%+v", mode, sb)
+		}
+	}
+
+	// 设置里关掉沙箱之后，所有档位都不带。
+	for _, mode := range []string{ModeWorkspaceEdit, ModeReadOnly, "bypassPermissions"} {
+		if sb := sandboxFor(mode, root, false); sb != nil {
+			t.Fatalf("沙箱关闭时 %s 不该带沙箱：%+v", mode, sb)
+		}
+	}
+}
+
+// 新增的两档要折算成 CLI 认识的权限模式。
+//
+// 折算错了会静默降级：readOnly 不折成 dontAsk 的话 Write 工具会弹审批（而不是被拒），
+// workspaceEdit 不折成 acceptEdits 的话改文件还要逐次点。
+// 折算函数本身在 session 包（启动与运行中切换共用那一份），manager 只在起进程时用它。
+func TestClaudePermissionMode(t *testing.T) {
+	cases := map[string]string{
+		ModeWorkspaceEdit:   "acceptEdits",
+		ModeReadOnly:        "dontAsk",
+		"default":           "default",
+		"bypassPermissions": "bypassPermissions",
+		"plan":              "plan",
+		"":                  "",
+	}
+	for in, want := range cases {
+		if got := session.ClaudePermissionMode(in); got != want {
+			t.Fatalf("ClaudePermissionMode(%q) = %q，want %q", in, got, want)
+		}
+	}
+}
+
+// 两个新增档位必须原样穿过 normalizePermissionMode，不能被折成空串。
+func TestNormalizePermissionModeKeepsProjectModes(t *testing.T) {
+	for _, mode := range []string{ModeWorkspaceEdit, ModeReadOnly} {
+		if got := normalizePermissionMode(mode); got != mode {
+			t.Fatalf("normalizePermissionMode(%q) = %q", mode, got)
+		}
+	}
+	if got := normalizePermissionMode(""); got != "default" {
+		t.Fatalf("空值应折成 default：%q", got)
+	}
+	// CLI 认识的原生值原样透传。
+	for _, mode := range []string{"default", "acceptEdits", "plan", "dontAsk", "bypassPermissions", "auto"} {
+		if got := normalizePermissionMode(mode); got != mode {
+			t.Fatalf("normalizePermissionMode(%q) = %q，不应改动", mode, got)
+		}
+	}
+	// 不认识的值必须回落 default：原样交给 CLI 会让会话直接起不来。
+	// 手改配置文件留下旧值（例如早期的 `workspace-write`）就是这条路径。
+	for _, mode := range []string{"workspace-write", "read-only", "bypass", "  "} {
+		if got := normalizePermissionMode(mode); got != "default" {
+			t.Fatalf("normalizePermissionMode(%q) = %q，应回落 default", mode, got)
+		}
+	}
+}

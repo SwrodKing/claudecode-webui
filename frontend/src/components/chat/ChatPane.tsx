@@ -12,6 +12,7 @@ import { PermissionPanel } from "../permission/PermissionPanel";
 import { AskUserQuestionPanel } from "../permission/AskUserQuestionPanel";
 import type { PermissionPayload } from "../../transport/types";
 import { conversationTitle } from "../../lib/labels";
+import { foldReportedMode, resolvePermissionMode, sandboxModesUsable } from "../../lib/permissionModes";
 import { workspaceFor } from "../../lib/conversations";
 import { canRevealInFnos, fnosHostAvailable } from "../../lib/fnos";
 import { isNewChat } from "../../lib/newChat";
@@ -165,6 +166,15 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
     return list.filter((s) => s.status !== "connected" && s.status !== "disabled");
   }, [init]);
 
+  // 沙箱依赖没装：这一条是**常驻**的，不是 toast。缺 bwrap 时后端会在启动时把
+  // 命令沙箱关掉，于是权限菜单只剩原生那几档——用户每次进来都该看到「为什么」，
+  // 以及一条去装的入口。toast 只在本次会话第一次探测到时弹一次，那不是提示，
+  // 只是「刚发现」的回执。
+  //
+  // 订阅而不是 getState：探测结果异步到达，用 getState 时这一页不会跟着重渲染。
+  const sandbox = useAppStore((s) => s.sandbox);
+  const sandboxMissing = sandbox?.available === false;
+
   const conn = activeId ? (conns[activeId] ?? { state: "idle" as const }) : { state: "idle" as const };
   // cwd 不在任何授权工作区里：没有连接、也没有红条（那条只在 `failed` / `closed` 出），
   // 所以单独一条横幅说清原因 + 一个「添加为工作区」。见 store 的 `blocked`。
@@ -257,9 +267,32 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
 
   // 当前权限模式以会话为准：CLI 报上来的值存在 store.modes（模型自己 ExitPlanMode、
   // 切模式回包被拒、重开后进程换了模式，都只有 CLI 知道）；没有活着的会话就看默认权限。
+  //
+  // **必须过 foldReportedMode**：CLI 只会报它认识的原生值（切到「仅查看」时是
+  // `dontAsk`），而那一档不在沙箱开启那套集合里，直接给 Select 就是一个列表里
+  // 没有的 value——下拉显示不出选中项（截图复现过）。
+  //
+  // `wanted` 必须是**这条对话自己的**档位（`conversation.permission_mode`），
+  // 不是设置里的全局默认。两者本来就允许不同——默认只决定新建时用哪一档。
+  // 用全局默认的话，在 A 里选「仅查看」而全局默认是别的档时，折不出来、
+  // 选中项就空了（用户截图报的正是这个）。
+  const wantedMode = conversation?.permission_mode;
   const mode = activeId
-    ? (modes[activeId] ?? init?.current_permission_mode ?? settings?.permission_mode ?? "")
+    ? foldReportedMode(modes[activeId] ?? init?.current_permission_mode, wantedMode) ||
+      wantedMode ||
+      settings?.permission_mode ||
+      ""
     : (settings?.permission_mode ?? "");
+  // 最后再按**当前可用的那套集合**回落一次：沙箱被关掉（或依赖没装上）之后，
+  // 一条老对话记录里仍可能是 `workspaceEdit` / `readOnly`，而菜单里已经没有它们
+  // ——`Select` 拿到列表外的 value 就不显示选中项，下拉看上去是空的。
+  //
+  // 回落只影响**显示**，不回写记录：用户把沙箱关掉之后再打开，这条对话仍然按它
+  // 原来那一档起来（那才是他当初的选择）。
+  const shownMode = resolvePermissionMode(
+    mode,
+    sandboxModesUsable(settings?.sandbox_enabled ?? true, sandbox?.available),
+  );
 
   const modelOptions = useMemo(() => modelOptionsFromSettings(settings), [settings]);
   const selected = settings?.selected;
@@ -621,6 +654,21 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
         </div>
       )}
 
+      {/* 沙箱依赖缺失：常驻在页面最上方，与下面那条 MCP 横幅同一形态（一行正文、
+          不给关闭键）。它说的是「环境少了一个可执行文件」，而权限菜单已经因此退出
+          原生那几档——不说清的话，用户只会觉得「工作区内修改这个选项怎么没了」。 */}
+      {sandboxMissing && (
+        <div className="mx-auto flex w-full max-w-[820px] items-start gap-2 px-4 pb-1 text-[11px] text-warn md:px-6">
+          <IconAlert size={13} className="mt-0.5 shrink-0" />
+          <span className="min-w-0">
+            {t(
+              "未安装命令沙箱依赖 bubblewrap，工作区内免审批已关闭。请到「设置 → 部署」里安装。",
+              "The command sandbox dependency bubblewrap is not installed, so workspace auto-approval is off. Install it under Settings → Deploy.",
+            )}
+          </span>
+        </div>
+      )}
+
       {/* 这个会话里连不上的 MCP 服务。MCP 是会话启动时连接的，改完配置要重开会话，
           所以这里不给「重试」，只说清是哪个、什么状态。 */}
       {brokenMcp.length > 0 && (
@@ -759,7 +807,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
             modelOptions={modelOptions}
             selectedKey={selectedKey}
             selectedEffort={selectedEffort}
-            permissionMode={mode}
+            permissionMode={shownMode}
             // 补全的根跟着会话走：新对话还没 cwd 时用当前工作区（草稿本来就是按它分桶的）。
             cwd={session?.cwd ?? currentWorkspace}
             onSelectModel={(provider, model) => {

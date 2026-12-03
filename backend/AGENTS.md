@@ -30,6 +30,7 @@ internal/skills      技能管理：SKILL.md 的列出/读写/删除（个人 + 
 internal/mcp         MCP 配置：用户级 .claude.json / 项目级 .mcp.json 的读写、停用暂存、连通性探测
 internal/plugin      插件与 marketplace：驱动 `claude plugin --json`（真源是 CLI，不碰状态文件）
 internal/search      DeepSeek Search / Fetch API 客户端（内置搜索用；一次 HTTP，不花模型回合）
+internal/sandboxbin  命令沙箱依赖 bubblewrap：探测 + 从 Debian 镜像装一份托管的（见根 AGENTS 4.27）
 internal/trimapi     飞牛应用开放 API（apiscope unix socket）：已授权目录的查询/撤销
 internal/webui       go:embed 前端产物
 ```

@@ -41,6 +41,14 @@ type Record struct {
 	Provider   string    `json:"provider,omitempty"`
 	Model      string    `json:"model,omitempty"`
 	Effort     string    `json:"effort,omitempty"`
+	// PermissionMode 是这条对话的权限档位（default / acceptEdits / plan / dontAsk /
+	// bypassPermissions，以及本项目新增的 workspaceEdit / readOnly）。
+	//
+	// 记在这里的理由与 Mode 相同但它更要紧：**沙箱是进程启动参数**，重开进程时
+	// 按哪个档位起决定了沙箱那一半（denyWrite / allowUnsandboxed）会不会跟着回来。
+	// 不记的话，用户切了「仅查看」→ 进程被空闲回收 → 重开退回全局默认（「工作区内
+	// 修改」），中间那一步静默失效，而界面上什么都没变。
+	PermissionMode string `json:"permission_mode,omitempty"`
 	// Mode 是这条对话创建时选定的会话模式（standard / minimal，见 manager.NormalizeMode）。
 	//
 	// 记在这里而不是只记在运行中的进程上：模式是 `--bare` 这种启动参数，进程被空闲
@@ -226,6 +234,22 @@ func (s *Store) UpdateMetaMode(id, provider, model, effort, mode string) error {
 		if mode != "" {
 			rec.Mode = mode
 		}
+		f.Records[id] = rec
+		return nil
+	})
+}
+
+// SetPermissionMode 记下这条对话的权限档位（重开进程时按它起）。
+//
+// 单独一个方法而不是并进 UpdateMetaMode：那个是「每次 touch 都刷一遍」的热路径，
+// 而权限档位只在用户**切换**它时才变，混进去会让每次发消息都重写一遍记录。
+func (s *Store) SetPermissionMode(id, mode string) error {
+	return s.mutate(func(f *storedFile) error {
+		rec, ok := f.Records[id]
+		if !ok {
+			return ErrNotFound
+		}
+		rec.PermissionMode = mode
 		f.Records[id] = rec
 		return nil
 	})

@@ -1,6 +1,7 @@
 package process
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -275,5 +276,72 @@ func TestArgsMinimalKeepsPermissionPrompt(t *testing.T) {
 	i := slices.Index(args, "--permission-prompt-tool")
 	if i < 0 || i+1 >= len(args) || args[i+1] != "stdio" {
 		t.Fatalf("极简模式也必须带 --permission-prompt-tool stdio: %v", args)
+	}
+}
+
+// 沙箱配置要被编码成 --settings 的 JSON，键名必须与 claude 的设置 schema 对齐。
+//
+// 键名写错不会报错：CLI 会静默忽略不认识的键，于是「开了沙箱」在界面上成立、
+// 实际却什么都没变（命令照样逐条审批）。所以这里逐键钉住。
+func TestArgsSandboxSettings(t *testing.T) {
+	// 不带沙箱时不应出现 --settings。
+	if slices.Contains(Args(Options{}), "--settings") {
+		t.Fatal("没有沙箱配置时不该带 --settings")
+	}
+
+	args := Args(Options{Sandbox: &Sandbox{
+		AutoAllowBash:     true,
+		AllowUnsandboxed:  true,
+		DenyWrite:         []string{"/work/repo"},
+		AllowedDomains:    []string{"*"},
+		FailIfUnavailable: false,
+	}})
+	var raw string
+	for i, a := range args {
+		if a == "--settings" && i+1 < len(args) {
+			raw = args[i+1]
+		}
+	}
+	if raw == "" {
+		t.Fatalf("沙箱配置应产出 --settings: %v", args)
+	}
+
+	var payload struct {
+		Sandbox struct {
+			Enabled                  bool `json:"enabled"`
+			AutoAllowBashIfSandboxed bool `json:"autoAllowBashIfSandboxed"`
+			AllowUnsandboxedCommands bool `json:"allowUnsandboxedCommands"`
+			FailIfUnavailable        bool `json:"failIfUnavailable"`
+			Network                  struct {
+				AllowedDomains []string `json:"allowedDomains"`
+			} `json:"network"`
+			Filesystem struct {
+				DenyWrite []string `json:"denyWrite"`
+			} `json:"filesystem"`
+		} `json:"sandbox"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		t.Fatalf("--settings 不是合法 JSON：%v（%s）", err, raw)
+	}
+	sb := payload.Sandbox
+	if !sb.Enabled || !sb.AutoAllowBashIfSandboxed || !sb.AllowUnsandboxedCommands {
+		t.Fatalf("三个开关都要按配置写进 JSON：%s", raw)
+	}
+	if sb.FailIfUnavailable {
+		t.Fatal("bwrap 缺失时不该让 CLI 拒绝启动（failIfUnavailable 应为 false）")
+	}
+	if len(sb.Network.AllowedDomains) != 1 || sb.Network.AllowedDomains[0] != "*" {
+		t.Fatalf("allowedDomains 没写进去：%s", raw)
+	}
+	if len(sb.Filesystem.DenyWrite) != 1 || sb.Filesystem.DenyWrite[0] != "/work/repo" {
+		t.Fatalf("denyWrite 没写进去：%s", raw)
+	}
+
+	// 没有 DenyWrite / AllowedDomains 时不该输出空对象：那份 JSON 会跟着每个
+	// 会话的参数走，空字段只会让命令行变长。
+	args = Args(Options{Sandbox: &Sandbox{AutoAllowBash: true}})
+	joined := strings.Join(args, " ")
+	if strings.Contains(joined, "denyWrite") || strings.Contains(joined, "allowedDomains") {
+		t.Fatalf("空配置不该输出空对象：%s", joined)
 	}
 }

@@ -30,6 +30,7 @@ import (
 	"ccweb/backend/internal/hub"
 	"ccweb/backend/internal/mcp"
 	"ccweb/backend/internal/plugin"
+	"ccweb/backend/internal/sandboxbin"
 	"ccweb/backend/internal/schedule"
 	"ccweb/backend/internal/settings"
 	"ccweb/backend/internal/skills"
@@ -99,6 +100,8 @@ type Deps struct {
 	// Browser 管理内置浏览器的 playwright 运行时与内核（下载/状态）；
 	// 为 nil 时浏览器相关路由返回 503（内置服务的注册与工具不受影响）。
 	Browser *browserbin.Manager
+	// Sandbox 管理命令沙箱依赖 bubblewrap 的探测与安装；为 nil 时相关路由返回 503。
+	Sandbox *sandboxbin.Manager
 	// Plugins 通过 `claude plugin` 管理插件与 marketplace；为 nil 时相关路由返回 503。
 	Plugins *plugin.Manager
 	// Dirs 读写飞牛「用户授权目录」（scope trim.file.userAccess）；为 nil 时
@@ -304,6 +307,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/browser/install", s.authed(s.handleBrowserInstall))
 	s.mux.HandleFunc("POST /api/browser/cancel", s.authed(s.handleBrowserCancel))
 	s.mux.HandleFunc("DELETE /api/browser", s.authed(s.handleBrowserRemove))
+	// 命令沙箱依赖（bubblewrap）：状态与安装。沙箱开关本身走 PUT /api/settings，
+	// 这里只回答「这台机器上装没装、能不能装」。
+	s.mux.HandleFunc("GET /api/sandbox", s.authed(s.handleSandboxStatus))
+	s.mux.HandleFunc("POST /api/sandbox/install", s.authed(s.handleSandboxInstall))
 	s.mux.HandleFunc("GET /api/plugins", s.authed(s.handleListPlugins))
 	s.mux.HandleFunc("GET /api/plugins/available", s.authed(s.handleAvailablePlugins))
 	s.mux.HandleFunc("POST /api/plugins/refresh", s.authed(s.handleRefreshPlugins))

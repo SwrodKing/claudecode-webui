@@ -51,6 +51,7 @@ import {
 import { tr } from "../lib/i18n";
 import { askConfirm } from "../components/common/SystemDialogs";
 import { ClaudeClient, SYSTEM_RETRY, type ConnStatus, type StatusDetail } from "../transport/client";
+import { defaultPermissionMode, foldReportedMode } from "../lib/permissionModes";
 import type {
   AuthMethod,
   ClaudeCheck,
@@ -67,6 +68,7 @@ import type {
   PermissionPayload,
   ProbeResult,
   PublicSettings,
+  SandboxStatus,
   Selection,
   SessionInfo,
   SubagentState,
@@ -165,6 +167,8 @@ export interface SettingsPatch {
   providers?: unknown;
   selected?: Selection;
   permission_mode?: string;
+  /** 命令沙箱开关（默认开启）；决定权限菜单给出哪一套档位。 */
+  sandbox_enabled?: boolean;
   auto_compact_window?: string;
   disable_unknown_model_window?: boolean;
   locale?: string;
@@ -191,6 +195,13 @@ interface AppState {
   claude: ClaudeStatus | null;
   /** 部署页的局部错误（检查更新失败、安装失败），不占用全局错误条。 */
   claudeError: string | null;
+  /**
+   * 命令沙箱依赖（bubblewrap）的状态；null 表示还没拉过。
+   *
+   * 它决定「工作区那两档权限能不能用」：缺 bwrap 时后端会在启动时把沙箱关掉，
+   * 而权限菜单只能给原生那几档。所以这个值要在启动时拉一次，供菜单与部署页共用。
+   */
+  sandbox: SandboxStatus | null;
 
   workspaces: WorkspaceEntry[];
   workspaceRoot: string;
@@ -340,7 +351,10 @@ interface AppState {
   loadClaudeStatus: () => Promise<void>;
   /** 查询 registry 最新版本；失败只写 claudeError。 */
   checkClaudeUpdate: () => Promise<ClaudeCheck | null>;
-  /** 触发后台安装并轮询进度；成功返回 true。 */
+  /** 拉一次沙箱依赖状态（启动时、部署页打开时）。失败静默：它只影响菜单档位。 */
+  loadSandboxStatus: () => Promise<void>;
+  /** 安装托管 bwrap；成功返回 true。 */
+  installSandbox: () => Promise<boolean>;  /** 触发后台安装并轮询进度；成功返回 true。 */
   installClaude: (version: string, source?: string) => Promise<boolean>;
   /** 取消正在进行的安装；没有任务时后端幂等返回当前状态。 */
   cancelClaudeInstall: () => Promise<boolean>;
@@ -494,6 +508,20 @@ interface AppState {
   flushQueued: (sid: string) => Promise<boolean>;
   interrupt: () => void;
   setPermissionMode: (mode: string) => void;
+  /**
+   * 切换权限档位并**重开当前这条会话**，让沙箱那一半跟着换。
+   *
+   * 为什么要重启：沙箱配置（`sandbox.filesystem.denyWrite` / `allowUnsandboxedCommands`）
+   * 是 claude 的**进程启动参数**（`--settings`），CLI 没有改它的控制请求。运行中
+   * `set_permission_mode` 只改得了「Write/Edit 这类工具按哪一档判」——实测以
+   * acceptEdits+沙箱启动、中途切 dontAsk，工作区内 Bash 写文件照样成功。
+   * 也就是说只切档不重启，界面写着「仅查看」而进程仍能写，比少一个功能更糟。
+   *
+   * **只重开当前这条**，不是所有在跑的会话：档位是逐对话的（`conversations.json`
+   * 的 `permission_mode`），在 A 里切档不该把 B 里正在跑的一轮打断；别的对话下次
+   * 被拉起时按它自己记录的档位起，本来就各是各的。
+   */
+  switchPermissionModeAndRestart: (mode: string) => Promise<void>;
   /** 在右侧栏打开某个子代理的对话。 */
   showSubagent: (agentId: string, label: string) => void;
   /** 右侧栏消费掉「查看子代理对话」请求后清空它（见 subagentView 注释）。 */
@@ -1592,6 +1620,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   settingsSaving: false,
   claude: null,
   claudeError: null,
+  sandbox: null,
   workspaces: [],
   workspaceRoot: "",
   currentWorkspace: "",
@@ -1699,6 +1728,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
         // 部署状态独立拉取：失败不影响主流程（离线时只是拿不到「有更新」提示）。
         void get().loadClaudeStatus();
+        // 沙箱依赖同理：它决定权限菜单给哪一套档位，拿不到就按「不可用」处理，
+        // 菜单会退回原生那几档（那是能跑的那一套）。
+        void get().loadSandboxStatus();
         // 后端每小时查一次新版本，有更新就通过系统通道推过来。
         openSystemChannel();
 
@@ -1896,6 +1928,63 @@ export const useAppStore = create<AppState>()((set, get) => ({
     } catch (e) {
       set({ settingsSaving: false, error: errText(e) });
       return { ok: false, warning: errText(e) };
+    }
+  },
+
+  loadSandboxStatus: async () => {
+    try {
+      const st = await apiFetch<SandboxStatus>("/api/sandbox");
+      const prev = get().sandbox;
+      set({ sandbox: st });
+      // 依赖缺失只提示一次：启动时后端已经把沙箱自动关掉了（缺 bwrap 会让 claude
+      // 拒绝启动），用户需要知道「工作区那两档权限为什么不见了」以及去哪装。
+      //
+      // 判据是「本次页面生命周期里第一次拿到状态」（`prev` 为空）：部署页打开、
+      // 安装后重探都会再进这个函数，每次都弹就是噪音。**不用 localStorage 去重**
+      // ——那样第一次弹完之后就再也不提，而这件事需要一直可见；常驻的那份提示
+      // 交给对话页顶部的横幅（`ChatPane` 的 `sandboxMissing`）。
+      if (!st.available && !prev) {
+        get().showToast(
+          tr(
+            get().settings?.locale,
+            "沙箱环境未安装，已自动关闭命令沙箱（设置 → 部署 可安装）",
+            "The sandbox dependency is not installed, so the command sandbox was turned off (install it under Settings → Deploy)",
+          ),
+        );
+      }
+    } catch {
+      // 静默：拿不到状态只影响「部署页能不能显示依赖」，不该弹错误条。
+      // 沙箱开没开由 settings.sandbox_enabled 说了算，与这里的探测无关。
+    }
+  },
+
+  installSandbox: async () => {
+    try {
+      const st = await apiFetch<SandboxStatus>("/api/sandbox/install", { method: "POST" });
+      set({ sandbox: st });
+      if (!st.available) {
+        get().showToast(
+          tr(get().settings?.locale, "沙箱依赖装好了，但没能跑起来", "Installed, but it does not run"),
+        );
+        return false;
+      }
+      // 装好之后把沙箱打开：用户点「安装」的意图就是「我要用这个功能」，
+      // 装完还要再去拨一次开关是多余的一步。
+      //
+      // **默认权限一起改**（与 CliSettings 的开关同一条规矩）：两套档位的默认值不是
+      // 同一个名字，开 → `workspaceEdit`、关 → `default`。只改开关的话，默认权限里
+      // 躺着的 `default` 不在沙箱那套集合里——下拉回落显示「工作区内修改」，而新建
+      // 会话仍按 `default` 起，每条命令照样逐条审批。
+      await get().saveSettings({
+        sandbox_enabled: true,
+        permission_mode: defaultPermissionMode(true),
+      });
+      get().showToast(tr(get().settings?.locale, "命令沙箱已启用", "Command sandbox enabled"));
+      return true;
+    } catch (e) {
+      get().showToast(errText(e));
+      void get().loadSandboxStatus();
+      return false;
     }
   },
 
@@ -3247,13 +3336,82 @@ export const useAppStore = create<AppState>()((set, get) => ({
     const client = id ? clients.get(id) : undefined;
     if (id && client) {
       // 先乐观更新：控制请求的回包在几百毫秒内就到，CLI 的 system/status 会再校正一次。
-      set((s) => ({ modes: { ...s.modes, [id]: mode } }));
+      //
+      // **同时改 conversations 里这条的 permission_mode**：界面「当前选中哪一档」
+      // 读的是它（见 ChatPane），只改 `modes` 的话下一次重连 / 刷新页面又会退回旧值。
+      // 后端在 `set_permission_mode` 成功之后也会落盘（ws.go 的 permission_mode 分支），
+      // 这里只是把界面提前对齐，省掉一次「点了没反应」。
+      set((s) => ({
+        modes: { ...s.modes, [id]: mode },
+        conversations: s.conversations.map((c) => (c.id === id ? { ...c, permission_mode: mode } : c)),
+      }));
       client.send({ kind: "permission_mode", mode });
       return;
     }
-    // 还没有活着的进程（新对话 / 会话已结束 / 正在启动）：写进「默认权限」，
-    // 下一次建会话时按它启动。不这么做的话，在新对话里选模式等于什么都没发生。
+    // 还没有活着的进程（新对话 / 会话已结束 / 正在启动）：没有 control_request
+    // 可发，档位只能落进记录里，下一次拉起进程时按它起。
+    //
+    // **两个地方都要写**：
+    //   ① `conversations.json` 里**这条对话**的记录（PATCH /api/conversations）——
+    //      它是「这条对话按哪一档重开」的唯一依据，也是界面显示选中项的来源；
+    //   ② `settings.permission_mode`——那是「新建对话时默认用哪一档」。
+    // 只写②的话，用户在这一页选的档位会变成全局默认，而这条对话的记录仍是旧档位：
+    // 重开时后端按记录起（`handleCreateSession` 里记录优先），界面上却写着刚选的那一档。
+    if (id) {
+      const hasRecord = get().conversations.some((c) => c.id === id);
+      set((s) => ({
+        modes: { ...s.modes, [id]: mode },
+        conversations: s.conversations.map((c) => (c.id === id ? { ...c, permission_mode: mode } : c)),
+      }));
+      // 只有后端已经有这条记录时才 PATCH：按约定，**新建还没发过消息的空对话不落
+      // 元数据**（见 AGENTS 4.4），那时 PATCH 会回 404。那种情况本来就不需要写记录
+      // ——它下一次建会话时按 `settings.permission_mode`（也就是下面那一行）起。
+      if (hasRecord) {
+        void apiFetch("/api/conversations", {
+          method: "PATCH",
+          body: JSON.stringify({ id, permission_mode: mode }),
+        }).catch((e) => set({ error: errText(e) }));
+      }
+    }
     void get().saveSettings({ permission_mode: mode });
+  },
+
+  switchPermissionModeAndRestart: async (mode) => {
+    if (!mode) return;
+    // 1) 先落到当前这条对话：切档本身要发给 CLI（它决定 Write/Edit 怎么判）。
+    get().setPermissionMode(mode);
+    const id = get().activeId;
+    if (!id) return;
+    /**
+     * 2) **等档位真的写进 conversations.json 再重开**。
+     *
+     * 后端 `handleCreateSession` 的顺序是「记录优先于请求里带的值」（那是那条对话
+     * 的用户选择，不能被一次带默认值的 resume 盖掉），而 `set_permission_mode`
+     * 的落盘在 WS 的另一条 goroutine 里、要等 CLI 回包（最长 ModeTimeout = 10s）。
+     * 所以「发完切档命令 → 睡 150ms → DELETE/POST」是一场竞速：记录还没写完时
+     * 重开拿到的是**旧档位**，重启出来一个沙箱配置不对的进程，而界面写着新档位。
+     * 这里直接 PATCH 一次并等回包，顺序就确定了；WS 那条落盘留着做幂等兜底
+     * （它同时也覆盖「运行中切档但不重启」的路径）。
+     */
+    if (get().conversations.some((c) => c.id === id)) {
+      try {
+        await apiFetch("/api/conversations", {
+          method: "PATCH",
+          body: JSON.stringify({ id, permission_mode: mode }),
+        });
+      } catch (e) {
+        // 写不进记录就别重开了：重开出来一定是旧档位，那比不重开更糟
+        // （界面已经显示新档位，而进程按旧的跑）。
+        set({ error: errText(e) });
+        return;
+      }
+    }
+    // 3) 重开**当前这条**会话，让沙箱配置按新档位重新推导。
+    //
+    // 只动当前这条：档位是逐对话的（`conversations.json` 的 permission_mode），
+    // 用户在 A 里切档不该把 B 里正在跑的一轮打断。别的对话下次被拉起时
+    // 按它自己记录的档位起，本来就各是各的。
+    await get().restartSession(id);
   },
 
   showSubagent: (agentId, label) => {
@@ -3407,8 +3565,21 @@ export const useAppStore = create<AppState>()((set, get) => ({
         if (data?.init) set((s) => ({ inits: { ...s.inits, [sid]: data.init! } }));
         // info.mode 是会话**此刻**的模式（后端记录 CLI 最近一次上报的值）；
         // init 里那份只是启动时的快照，重连后不能拿它顶替。
-        const mode = data?.info?.mode || data?.init?.current_permission_mode;
-        if (mode) set((s) => ({ modes: { ...s.modes, [sid]: mode } }));
+        //
+        // **要折回组合档位**：CLI 只会报它认识的原生值（`dontAsk`），而那一档不在
+        // 沙箱那套集合里——直接写进 modes，下拉就是个列表里没有的 value。
+        // 后端 `session.resolveReportedMode` 已经折过一道，这里兜的是「刷新页面后
+        // 只拿到 init」的情况（那时 modes 是空的，init 是唯一来源）。
+        const reported = data?.info?.mode || data?.init?.current_permission_mode;
+        if (reported) {
+          // 「界面上选的那一档」取**这条对话的**记录，不是全局默认（见 ChatPane 里那段）。
+          const wanted =
+            get().conversations.find((c) => c.id === sid)?.permission_mode ??
+            get().settings?.permission_mode;
+          const mode = foldReportedMode(reported, wanted);
+          // 只在真的变了时写：这个分支在每次重连都会跑，无条件 set 会触发无谓渲染。
+          if (get().modes[sid] !== mode) set((s) => ({ modes: { ...s.modes, [sid]: mode } }));
+        }
         // 后端会把「还没决定」的审批一起发过来：重连/刷新后必须能继续点，
         // 否则 CLI 一直挂着等回包，而界面上找不到入口。
         if (data?.permissions) {
@@ -3590,8 +3761,18 @@ export const useAppStore = create<AppState>()((set, get) => ({
       }
       case "session.state": {
         // 同一个事件既承载状态机流转，也承载 CLI 报上来的权限模式（system/status）。
+        //
+        // 同样要折回组合档位：后端 `resolveReportedMode` 只在「报回来的值正好是
+        // 上一次请求的折算结果」时才折，而模型自己 ExitPlanMode 之后界面该信 CLI。
+        // 前端这层用同一套规则再折一次，两处判据一致，不会出现「后端折了前端又改回去」。
         const data = ev.data as { state?: string; mode?: string } | undefined;
-        if (data?.mode) set((s) => ({ modes: { ...s.modes, [sid]: data.mode! } }));
+        if (data?.mode) {
+          const wanted =
+            get().conversations.find((c) => c.id === sid)?.permission_mode ??
+            get().settings?.permission_mode;
+          const mode = foldReportedMode(data.mode, wanted);
+          set((s) => ({ modes: { ...s.modes, [sid]: mode } }));
+        }
         if (data?.state) {
           const state = data.state;
           set((s) => ({

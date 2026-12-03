@@ -111,6 +111,20 @@ const (
 // ValidIdleMinutes 判断空闲回收阈值是否在可设范围内。
 func ValidIdleMinutes(m int) bool { return m >= MinIdleMinutes && m <= MaxIdleMinutes }
 
+// SandboxEnabled 是「命令沙箱」的开关（默认开启）。
+//
+// 它决定 claude 子进程要不要带 `sandbox` 设置启动，也就是「工作区内的命令
+// 免审批、越界只读」这一档能不能用。关掉之后退回逐条审批的旧行为。
+//
+// **为什么需要它**：claude 的权限模式是按「命令种类」判的，`acceptEdits` 只放行
+// 文件类操作，Bash 仍然逐条审批；只有沙箱的 `autoAllowBashIfSandboxed` 才是
+// 「在工作区里跑就不问」。而沙箱依赖 bubblewrap，且会在工作区根挂一批只读哨兵
+// 文件（`.bashrc` / `.gitconfig` / `.mcp.json` …），导致沙箱内 `git add -A` 失败
+// ——这条关不掉，所以必须留一个「我自己承担，关掉它」的出口。
+//
+// 与 IdleMinutes 同一条规矩：0 是「老配置没这个字段」，按默认值（开启）处理。
+const DefaultSandboxEnabled = true
+
 // 常驻会话数的默认值与边界。
 //
 // 它决定同一时刻最多有几个 claude 子进程活着（manager 创建会话时的上限判定）。
@@ -276,6 +290,13 @@ type Settings struct {
 	AutoCompactWindow         string `json:"auto_compact_window"`
 	DisableUnknownModelWindow bool   `json:"disable_unknown_model_window"`
 
+	// SandboxEnabled 是命令沙箱开关（见 DefaultSandboxEnabled）。
+	//
+	// 用指针是为了区分「老配置里没有这个字段」与「用户显式关掉」：前者按默认值
+	// （开启）处理，后者必须尊重。普通 bool 的零值会把两者混成一个，于是升级之后
+	// 所有人都会发现沙箱被悄悄关了。
+	SandboxEnabled *bool `json:"sandbox_enabled,omitempty"`
+
 	// 界面偏好（服务端持久化，所有设备共享）。主题不在这里：它只存浏览器。
 	Locale   string `json:"locale"`
 	FontSize int    `json:"font_size"`
@@ -334,6 +355,9 @@ type Public struct {
 	PermissionMode            string `json:"permission_mode"`
 	AutoCompactWindow         string `json:"auto_compact_window"`
 	DisableUnknownModelWindow bool   `json:"disable_unknown_model_window"`
+
+	// SandboxEnabled 是命令沙箱开关（永远给出确定的布尔值，不是指针）。
+	SandboxEnabled bool `json:"sandbox_enabled"`
 
 	Locale   string `json:"locale"`
 	FontSize int    `json:"font_size"`
@@ -409,13 +433,15 @@ type Patch struct {
 	PermissionMode            *string          `json:"permission_mode"`
 	AutoCompactWindow         *string          `json:"auto_compact_window"`
 	DisableUnknownModelWindow *bool            `json:"disable_unknown_model_window"`
-	Locale                    *string          `json:"locale"`
-	FontSize                  *int             `json:"font_size"`
-	ProxyURL                  *string          `json:"proxy_url"`
-	IdleMinutes               *int             `json:"idle_minutes"`
-	MaxSessions               *int             `json:"max_sessions"`
-	SubagentMaxConcurrent     *int             `json:"subagent_max_concurrent"`
-	SubagentSpawnDepth        *int             `json:"subagent_spawn_depth"`
+	// SandboxEnabled 是命令沙箱开关；nil = 不改。
+	SandboxEnabled        *bool   `json:"sandbox_enabled"`
+	Locale                *string `json:"locale"`
+	FontSize              *int    `json:"font_size"`
+	ProxyURL              *string `json:"proxy_url"`
+	IdleMinutes           *int    `json:"idle_minutes"`
+	MaxSessions           *int    `json:"max_sessions"`
+	SubagentMaxConcurrent *int    `json:"subagent_max_concurrent"`
+	SubagentSpawnDepth    *int    `json:"subagent_spawn_depth"`
 
 	TCPEnabled  *bool   `json:"tcp_enabled"`
 	TCPPort     *int    `json:"tcp_port"`
@@ -704,6 +730,25 @@ func (s *Store) IdleMinutes() int {
 	return n
 }
 
+// SandboxEnabled 返回命令沙箱是否开启。
+//
+// 与 IdleMinutes 同一条规矩：nil（老配置没这个字段）按默认值处理，越界值不可能
+// 出现（它是 bool），所以这里只需要一层 nil 判断。
+func (s *Store) SandboxEnabled() bool {
+	s.mu.RLock()
+	v := s.cur.SandboxEnabled
+	s.mu.RUnlock()
+	return SandboxEnabledValue(v)
+}
+
+// SandboxEnabledValue 把指针形态的开关折成确定的布尔值（nil = 默认开启）。
+func SandboxEnabledValue(v *bool) bool {
+	if v == nil {
+		return DefaultSandboxEnabled
+	}
+	return *v
+}
+
 // MaxSessions 返回当前允许的常驻会话数，永远落在合法区间内。
 //
 // 与 IdleMinutes 同理不做深拷贝：manager 每次新建会话都要读一次。
@@ -911,6 +956,7 @@ func (s *Store) Public() Public {
 		Providers:                 make([]PublicProvider, 0, len(cur.Providers)),
 		Selected:                  cur.Selected,
 		PermissionMode:            cur.PermissionMode,
+		SandboxEnabled:            SandboxEnabledValue(cur.SandboxEnabled),
 		AutoCompactWindow:         cur.AutoCompactWindow,
 		DisableUnknownModelWindow: cur.DisableUnknownModelWindow,
 		Locale:                    cur.Locale,
@@ -994,6 +1040,10 @@ func (s *Store) Apply(p Patch) (Public, error) {
 	}
 	if p.DisableUnknownModelWindow != nil {
 		next.DisableUnknownModelWindow = *p.DisableUnknownModelWindow
+	}
+	if p.SandboxEnabled != nil {
+		v := *p.SandboxEnabled
+		next.SandboxEnabled = &v
 	}
 	if p.Locale != nil {
 		locale := strings.TrimSpace(*p.Locale)

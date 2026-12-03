@@ -143,6 +143,15 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	// 同一台设备换个页面重开对话（bootstrap 的 resume 不带 mode）就会退回标准模式，
 	// 界面上写着「极简」而模型突然能调 MCP 了。
 	mode := manager.NormalizeMode(req.Mode)
+	// 权限档位同理：记录里有就用记录里的。
+	//
+	// 这一条比会话模式更要紧——**沙箱配置是进程启动参数**（`--settings`），按哪个
+	// 档位起决定了 denyWrite / allowUnsandboxed 会不会跟着回来。只看请求的话，
+	// 「用户切了仅查看 → 空闲回收 → 重开」会退回全局默认，中间那一步静默失效，
+	// 而界面上什么都没变。
+	//
+	// 记录为空（老对话）才用请求里的值，与 mode 那段同一条规则。
+	permissionMode := req.PermissionMode
 	if resume != "" && s.d.Conversations != nil {
 		if rec, ok := s.d.Conversations.Get(resume); ok {
 			if rec.Deleted {
@@ -160,16 +169,19 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 			if rec.Mode != "" {
 				mode = manager.NormalizeMode(rec.Mode)
 			}
+			if rec.PermissionMode != "" {
+				permissionMode = rec.PermissionMode
+			}
 		}
 	}
 	var info manager.Info
 	switch {
 	case resume == "":
-		info, err = s.d.Manager.CreateWithMode(abs, req.Model, req.PermissionMode, mode)
+		info, err = s.d.Manager.CreateWithMode(abs, req.Model, permissionMode, mode)
 	case hasTranscript:
-		info, err = s.d.Manager.ResumeWithMode(resume, abs, req.Model, req.PermissionMode, mode)
+		info, err = s.d.Manager.ResumeWithMode(resume, abs, req.Model, permissionMode, mode)
 	default:
-		info, err = s.d.Manager.StartFreshWithMode(resume, abs, req.Model, req.PermissionMode, mode)
+		info, err = s.d.Manager.StartFreshWithMode(resume, abs, req.Model, permissionMode, mode)
 	}
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusConflict)

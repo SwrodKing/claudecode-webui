@@ -34,6 +34,7 @@ import (
 	"ccweb/backend/internal/hub"
 	"ccweb/backend/internal/mcp"
 	"ccweb/backend/internal/plugin"
+	"ccweb/backend/internal/sandboxbin"
 	"ccweb/backend/internal/schedule"
 	"ccweb/backend/internal/search"
 	"ccweb/backend/internal/settings"
@@ -160,6 +161,22 @@ func main() {
 	browserbin.SetProxySource(proxyNow)
 	// 插件的下载走 CLI 内部的 git：不接代理会直接克隆失败（实测 GnuTLS 报错）。
 	plugin.SetProxySource(proxyNow)
+	// 沙箱依赖（bwrap）的下载同样是面板自己的出站请求。
+	sandboxbin.SetProxySource(proxyNow)
+
+	// 命令沙箱依赖：bwrap 由本应用托管（装在数据目录下），也可以来自系统 PATH。
+	// 启动时探测一次——**没有就自动把沙箱关掉**：缺 bwrap 时 claude 会直接拒绝
+	// 启动（`Sandbox required but unavailable`），那比「退回逐条审批」糟得多。
+	sandboxMgr := sandboxbin.New(filepath.Join(cfg.DataDir, "sandbox"))
+	if !sandboxMgr.Available(context.Background()) {
+		if store.SandboxEnabled() {
+			if _, err := store.Apply(settings.Patch{SandboxEnabled: boolPtr(false)}); err != nil {
+				logger.Printf("自动关闭命令沙箱失败: %v", err)
+			} else {
+				logger.Printf("未找到 bubblewrap，已自动关闭命令沙箱（设置 → 部署 可安装）")
+			}
+		}
+	}
 
 	// MCP 配置：用户级是 claude 子进程 HOME 下的 .claude.json（不是宿主机的
 	// ~/.claude.json），项目级按工作区现算；停用暂存放本应用自己的数据目录。
@@ -273,6 +290,10 @@ func main() {
 	// 十几分钟的用户会被当成「空闲」把进程收掉，回来只剩一句「连接已关闭」。
 	mgr.SetWatcher(func(id string) bool { return h.Count(id) > 0 })
 
+	// 命令沙箱依赖 bubblewrap，而 claude 只从 PATH 找它（`sandbox.bwrapPath` 只认
+	// managed settings）。托管那份装在数据目录下，这里把目录交出去。
+	mgr.SetExtraPathDirs(sandboxMgr.PathDirs)
+
 	srv := gateway.New(gateway.Deps{
 		Cfg:           cfg,
 		Guard:         authz.New(cfg.AuthToken),
@@ -288,6 +309,7 @@ func main() {
 		Skills:  skills.New(filepath.Join(cfg.ClaudeHome, ".claude", "skills")),
 		Mcp:     mcpMgr,
 		Browser: browserMgr,
+		Sandbox: sandboxMgr,
 		Plugins: pluginMgr,
 		// 飞牛「已授权目录」只能由服务端经 apiscope socket 查/删；
 		// token 由飞牛在启动 cmd/main 时注入，这里传函数每次现读。
@@ -359,10 +381,16 @@ func main() {
 			// 预热也按这条对话原本的模式起来：极简对话被预热成标准模式的话，
 			// 用户回到那一页会发现「工具突然全回来了」。
 			mode := manager.ModeStandard
-			if rec, ok := convStore.Get(id); ok && rec.Mode != "" {
-				mode = manager.NormalizeMode(rec.Mode)
+			permMode := ""
+			if rec, ok := convStore.Get(id); ok {
+				if rec.Mode != "" {
+					mode = manager.NormalizeMode(rec.Mode)
+				}
+				// 权限档位同样是启动参数（沙箱配置由它推导）：预热成别的档位，
+				// 用户回来会发现「仅查看」那条对话能写文件了。
+				permMode = rec.PermissionMode
 			}
-			if _, err := mgr.ResumeWithMode(id, resumeCwd, "", "", mode); err != nil {
+			if _, err := mgr.ResumeWithMode(id, resumeCwd, "", permMode, mode); err != nil {
 				logger.Printf("恢复对话失败（%s）: %v", id, err)
 				return
 			}
@@ -490,3 +518,6 @@ func trimNewline(s string) string {
 	}
 	return s
 }
+
+// boolPtr 是「显式给一个布尔值」的小工具（设置补丁用指针区分「不改」与「改成 false」）。
+func boolPtr(v bool) *bool { return &v }
