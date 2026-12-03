@@ -803,3 +803,98 @@ describe("惯性滚动中点「回到底部」", () => {
     expect(el.scrollTop).toBe(1000);
   });
 });
+
+/**
+ * 手机上点「回到底部」，思维链却自己展开了。
+ *
+ * 那颗按钮在 `pointerdown` 就跳到底（惯性滚动里第一下会被当成刹车吃掉，只挂
+ * `onClick` 时「点一下没反应」）。问题是它在按下当场就卸载了，而手指还在屏幕上：
+ * 抬起时浏览器要派发 `click`，按指尖位置重新做命中判定，落到**此刻**在那个坐标上的
+ * 行——往上翻着读历史时，右下角那一格常是一条过程行（「已完成」收起行、一条思考），
+ * 于是它的 `onClick` 被触发。
+ *
+ * jsdom 不做命中判定，所以这里断言的是**可观察的成因**：按下之后按钮仍在（透明、
+ * 出无障碍树、但仍可命中），把这次点击吃掉；`click` 到达或 600ms 兜底之后才卸载。
+ */
+describe("点「回到底部」时按钮留到这次点击结束", () => {
+  /** 触屏按下「回到底部」。返回那颗按钮，供后续断言它在不在。 */
+  async function pressFab() {
+    const el = await mountAndSettle([thinking, answer]);
+    el.scrollTop = 500;
+    fireEvent.scroll(el);
+    fireEvent.keyDown(document.body, { key: "PageUp" });
+    const fab = screen.getByRole("button", { name: /回到底部/ });
+    fireEvent.pointerDown(fab, { pointerType: "touch", clientY: 480 });
+    return { el, fab };
+  }
+
+  it("按下之后按钮仍在 DOM 里（否则 click 会落到下面的过程行上）", async () => {
+    const { el, fab } = await pressFab();
+
+    // 已经跳到底了——但按钮并没有卸载。
+    expect(el.scrollTop).toBe(1000);
+    expect(fab.isConnected).toBe(true);
+    // 只是看不见、并且不在无障碍树与 Tab 序列里。
+    expect(fab.className).toMatch(/opacity-0/);
+    expect(fab.getAttribute("aria-hidden")).toBe("true");
+    expect(fab.tabIndex).toBe(-1);
+    // 仍然可命中：加 `pointer-events-none` 就又把点击放回下面的正文里了。
+    expect(fab.className).not.toMatch(/pointer-events-none/);
+  });
+
+  it("这次点击（click）到了才卸载", async () => {
+    const { fab } = await pressFab();
+    fireEvent.click(fab);
+    expect(fab.isConnected).toBe(false);
+  });
+
+  it("松手之后由 0ms 兜底卸载，不会一直挡着那一格", async () => {
+    const { el, fab } = await pressFab();
+    // 没有 `click`（拖动取消 / WebView 吞掉）：松手之后要自己收掉，否则那一角
+    // 之后的点按全被这层隐形按钮吃掉。
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.pointerUp(window);
+      act(() => vi.advanceTimersByTime(10));
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(el.scrollTop).toBe(1000);
+    expect(fab.isConnected).toBe(false);
+  });
+
+  it("按住不放时按钮一直在（中途卸载就等于把 click 放回下面的过程行）", async () => {
+    const { fab } = await pressFab();
+    // 按住超过 1 秒：按钮必须还在。原先按下就排 600ms 兜底，按住久了抬起那一刻
+    // 又变成「click 落到下面那一行」——同一个 bug 换个路径复现。
+    await act(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 700));
+    });
+    expect(fab.isConnected).toBe(true);
+    // 松手 → click 到达 → 卸载。
+    fireEvent.pointerUp(window);
+    fireEvent.click(fab);
+    expect(fab.isConnected).toBe(false);
+  });
+
+  it("往上翻回去之后按钮照常出现（兜底卸载不影响下一次）", async () => {
+    const el = await mountAndSettle([thinking, answer]);
+    el.scrollTop = 500;
+    fireEvent.scroll(el);
+    fireEvent.keyDown(document.body, { key: "PageUp" });
+
+    // 第一次：触屏按下 + click，按钮卸载。
+    const first = screen.getByRole("button", { name: /回到底部/ });
+    fireEvent.pointerDown(first, { pointerType: "touch", clientY: 480 });
+    fireEvent.click(first);
+    expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
+
+    // 又往上翻：跟着 follow 的归因走，按钮要回来，而且再按一次仍然有效。
+    el.scrollTop = 200;
+    fireEvent.scroll(el);
+    const again = screen.getByRole("button", { name: /回到底部/ });
+    expect(again).not.toBe(first);
+    fireEvent.pointerDown(again, { pointerType: "touch", clientY: 480 });
+    expect(el.scrollTop).toBe(1000);
+  });
+});

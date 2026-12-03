@@ -454,6 +454,44 @@ export function MessageList({
   const [atBottom, setAtBottom] = useState(true);
   /** 不贴底时来了新内容：按钮上点一个提示点。 */
   const [unseen, setUnseen] = useState(false);
+  /**
+   * 触屏按下「回到底部」之后，这颗按钮**先别卸载**，原地透明地留到这次点击结束。
+   *
+   * 它在 `pointerdown` 就跳到底（见渲染处那段注释），`atBottom` 随即变 true，原来的
+   * 写法是当场卸载。可手指还在屏幕上：抬起时浏览器要派发 `click`，而按钮已经不在了
+   * ——它按指尖位置重新做命中判定，落到**此刻**在那个坐标上的行。往上翻着读历史时
+   * 那一格往往正好是一条过程行（「已完成」收起行、一条思考），于是 `TurnCollapse` /
+   * `Collapsible` 的 `onClick` 被触发：用户点的是「回到底部」，思维链却自己展开了
+   * （手机上必现）。渲染处原先写着「按下时目标被移除后浏览器不派发 click」，那只是
+   * 部分引擎的行为，WebView 不保证。
+   *
+   * 保留的是**同一个元素**（不是另插一层挡板）：触摸时指针隐式捕获在按下那一刻的
+   * 目标上，`click` 派发回同一个元素，于是这次点击既不会穿透到下面的正文，也不必
+   * 依赖「挡板有没有来得及在 pointerup 之前渲染出来」。它只是变透明、退出无障碍树、
+   * 从 Tab 序列里摘掉；`click` 到达之后才真的卸载。
+   *
+   * **兜底不能在按下就起算**：手指按住不放超过兜底时间时按钮会先卸载，抬起那一刻的
+   * `click` 又落回下面那一行——同一个 bug 换个触发路径又回来了。所以兜底排在**松手
+   * 之后**（`click` 一定紧跟 `pointerup` 派发，见下面那个 effect）；松手信号真的不来
+   * （WebView 吞事件）才由 10 秒的硬保险收掉。
+   */
+  const [fabHeld, setFabHeld] = useState(false);
+  const fabTimer = useRef<number | null>(null);
+  const clearFabTimer = () => {
+    if (fabTimer.current !== null) {
+      window.clearTimeout(fabTimer.current);
+      fabTimer.current = null;
+    }
+  };
+  const releaseFab = () => {
+    clearFabTimer();
+    setFabHeld(false);
+  };
+  const holdFab = () => {
+    setFabHeld(true);
+    clearFabTimer();
+    fabTimer.current = window.setTimeout(releaseFab, 10_000);
+  };
   const prevCount = useRef(items.length);
 
   /**
@@ -862,6 +900,10 @@ export function MessageList({
     follow.resume();
     setAtBottom(true);
     setUnseen(false);
+    // 换对话时那颗按钮的「留到点击结束」也要复位：新对话本来就是贴底的，留着
+    // `fabHeld` 只会让按钮在新会话上白白多挂一瞬。
+    clearFabTimer();
+    setFabHeld(false);
     prevCount.current = items.length;
     prevLimit.current = VISIBLE_STEP;
     // 换对话：新会话的第一条 user 不是「刚发的」，别在挂载时额外触发一次强制贴底。
@@ -1047,6 +1089,11 @@ export function MessageList({
         window.clearTimeout(pressTimer.current);
         pressTimer.current = null;
       }
+      // 「回到底部」按钮那层隐形的垫子同理：组件没了就别再 setState。
+      if (fabTimer.current !== null) {
+        window.clearTimeout(fabTimer.current);
+        fabTimer.current = null;
+      }
     };
   }, []);
 
@@ -1221,6 +1268,33 @@ export function MessageList({
       window.removeEventListener("blur", settle);
     };
   }, [endPress]);
+
+  /**
+   * 松手之后把「回到底部」那层隐形的垫子收掉。
+   *
+   * `click` 在 `pointerup`/`touchend` 之后才派发（顺序固定），所以这里排一个 0ms 的
+   * 计时器：同一次事件循环里 `click` 先到（它的 `onClick` 里已经 `releaseFab`），
+   * 真到不了时（拖动取消、WebView 吞掉 click）才由这条兜底收掉——**不能让垫子一直
+   * 挡着那一格**，否则之后落在那一角的点按全被它吃掉。
+   *
+   * 放在松手之后而不是按下时起算，是因为按住不放的那几秒里按钮必须一直在：中途卸载
+   * 的话抬起时那次 `click` 又落到下面那一行上。
+   */
+  useEffect(() => {
+    const release = () => {
+      if (!fabHeld) return;
+      if (fabTimer.current !== null) window.clearTimeout(fabTimer.current);
+      fabTimer.current = window.setTimeout(releaseFab, 0);
+    };
+    window.addEventListener("pointerup", release);
+    window.addEventListener("touchend", release);
+    window.addEventListener("touchcancel", release);
+    return () => {
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("touchend", release);
+      window.removeEventListener("touchcancel", release);
+    };
+  }, [fabHeld]);
 
   /**
    * **读者开始操作**就放弃跟随，不等 scroll 事件、也不等位移。
@@ -1444,7 +1518,7 @@ export function MessageList({
         </div>
       )}
 
-      {!atBottom && (
+      {(!atBottom || fabHeld) && (
         <button
           type="button"
           /**
@@ -1456,24 +1530,43 @@ export function MessageList({
            * 鼠标/笔与键盘（Enter / 空格激活出来的 `click`）仍走 `onClick`：鼠标没有这个
            * 问题，而且按下即跳会让「按住拖走取消」这种操作失去意义。
            *
-           * 触屏这一路**不会**和 `onClick` 重复执行：`atBottom` 立刻变 true，按钮在
-           * 这次点击序列结束前就已卸载，而按下时目标被移除后浏览器**不派发 `click`**
-           * （W3C pointer-events issue #492 的实际行为），所以既不会重跑一次，也不会
-           * 落到下面的正文上去误触链接或图片。真有个别浏览器补发一次也无害——`toBottom`
-           * 是幂等的（`pin` 写两次结果相同）。
+           * 触屏这一路**不会**和 `onClick` 重复执行，但**按钮不能在按下当场卸载**：
+           * 手指还在屏幕上，抬起时那次 `click` 会按指尖位置重新做命中判定，落到按钮
+           * 下面那一条（往上翻着读历史时那一格常是过程行）——`TurnCollapse` /
+           * `Collapsible` 的 `onClick` 就此被触发，「点了回到底部，思维链却自己展开了」
+           * （手机上必现）。原先这里写着「按下时目标被移除后浏览器不派发 click」，
+           * 那只是部分引擎的行为，WebView 不保证。
+           *
+           * 所以按过之后按钮**原样留到这次点击结束**（`fabHeld`）：只把它变透明、
+           * 出无障碍树与 Tab 序列，**但仍然可命中**——`pointer-events-none` 会让那次
+           * `click` 直接落到下面那一条上，正是要修的东西，不能加。`click` 一到就收回；
+           * 按住期间它一直在，松手之后才由那个 0ms 兜底收掉（见 `holdFab` 的注释）。
            */
           onPointerDown={(e) => {
             if (e.button !== 0) return;
             if (e.pointerType !== "touch" && e.pointerType !== "pen") return;
+            // 与 `toBottom` 的 `setAtBottom(true)` 落在同一批更新里：一个说「到底了」，
+            // 一个说「先别卸载」。
+            holdFab();
             toBottom();
           }}
-          onClick={toBottom}
+          onClick={() => {
+            toBottom();
+            releaseFab();
+          }}
           aria-label={unseen ? t("有新内容，回到底部", "New messages — jump to bottom") : t("回到底部", "Scroll to bottom")}
           title={t("回到底部", "Scroll to bottom")}
+          // 只在「本来就是它该消失的那一态」里隐形：留着它的唯一理由就是接住这次
+          // 点击。万一这段时间里读者又翻上去了（`atBottom` 重新变 false），按钮
+          // 就该照常露出来——按住不放时它透明着不动，看起来像点了没反应。
+          aria-hidden={(fabHeld && atBottom) || undefined}
+          tabIndex={fabHeld && atBottom ? -1 : undefined}
           // 不用 `backdrop-blur`：它下面的内容正在滚，模糊得每帧重算一遍，而且覆盖的
           // 是一整块滚动区域——这是滚动手感变钝的典型来源。底色本来就接近不透明，
           // 视觉上没有可感知的差别。
-          className="absolute bottom-4 right-4 flex h-9 w-9 items-center justify-center rounded-full border border-line-strong bg-canvas/95 text-ink shadow-soft transition hover:bg-panel-strong"
+          className={`absolute bottom-4 right-4 flex h-9 w-9 items-center justify-center rounded-full border border-line-strong bg-canvas/95 text-ink shadow-soft transition hover:bg-panel-strong ${
+            fabHeld && atBottom ? "opacity-0" : ""
+          }`}
         >
           <IconChevronDown size={16} />
           {unseen && <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-brand" />}
