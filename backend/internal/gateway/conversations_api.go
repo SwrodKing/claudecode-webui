@@ -42,6 +42,13 @@ type conversationEntry struct {
 	// 列表要带上它：前端「当前选中哪一档」以**这条对话自己的**记录为准，不是以
 	// 设置里的全局默认为准——两者本来就可以不同（默认只决定新建时用哪一档）。
 	PermissionMode string `json:"permission_mode,omitempty"`
+	// Pending 是这条对话**此刻有多少条审批/提问在等用户决定**（只对存活会话有意义）。
+	//
+	// 会话通道上的 `permission` 事件只发给订阅了这条对话的连接，而「另一条对话卡在
+	// 审批上」恰恰要告诉没打开它的标签页（定时任务新建的、别的设备上的）。所以列表
+	// 带上这个数：前端刷新列表时就能把「哪几条在等」对齐一次，不必为此重扫转录。
+	// 实时变化由系统通道的 `session.attention` 补，见 BroadcastSessionAttention。
+	Pending int `json:"pending,omitempty"`
 	// Usage 是前端存的用量快照（上下文 / 缓存命中 / tok/s），重开对话时用来还原底部统计。
 	Usage json.RawMessage `json:"usage,omitempty"`
 }
@@ -154,6 +161,11 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 		}
 		if e.CreatedAt.IsZero() {
 			e.CreatedAt = info.CreatedAt
+		}
+		// 挂起等用户决定的审批/提问条数。只查存活会话的挂起表，代价是 O(存活数)，
+		// 与上面这一圈同一次加锁（`PendingPermissions` 拷一份切片）。
+		if sess, ok := s.d.Manager.Get(info.ID); ok {
+			e.Pending = len(sess.PendingPermissions())
 		}
 	}
 

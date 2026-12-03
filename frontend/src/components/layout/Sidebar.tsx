@@ -195,6 +195,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
   );
   const states = useAppStore((s) => s.states);
   const perms = useAppStore((s) => s.perms);
+  const attention = useAppStore((s) => s.attention);
   const doneIds = useAppStore((s) => s.doneIds);
   const starting = useAppStore((s) => s.starting);
   const openConversation = useAppStore((s) => s.openConversation);
@@ -392,7 +393,9 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
   const statusOf = (c: ConversationInfo): ConversationStatus => {
     const liveState = c.live ? (states[c.id] ?? c.state ?? "ready") : "";
     return conversationStatus({
-      pending: perms[c.id]?.length ?? 0,
+      // 与对话区那条横幅同一份口径（`lib/attention`）：`perms` 只有打开过的对话
+      // 才有，`attention` 才覆盖没打开过的（列表的 pending + 系统通道推送）。
+      pending: Math.max(perms[c.id]?.length ?? 0, attention[c.id] ?? 0),
       live: c.live,
       state: liveState,
       done: Boolean(doneIds[c.id]),

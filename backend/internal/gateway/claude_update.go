@@ -27,6 +27,29 @@ func (s *Server) BroadcastConversationsChanged() {
 	s.d.Hub.Broadcast(systemTopic, WireEvent{Kind: "conversations.changed"})
 }
 
+// BroadcastSessionAttention 推一条「这条对话现在有几条审批挂起」。
+//
+// 与 `permission` / `permission.resolved` 那两条分开：它们走会话 topic，只发给
+// 订阅了这条对话的连接；而「另一条对话卡在审批上」恰好要告诉**没打开它**的标签页
+// ——定时任务投递的、别的设备上新建的对话，本机一条会话事件都收不到，用户要等到
+// 某次刷新列表才发现，而 CLI 那边已经挂了几十分钟。
+//
+// 载荷只有 `{id, pending}`：标题与元数据前端本来就有（对话列表），把审批内容再抄
+// 一份只会让两条通道各存一份会漂移的状态。`pending` 为 0 表示「没有挂起的了」
+// （审批被别的设备做掉、整轮被中断、进程结束），前端据此收掉提示。
+//
+// 频率天然很低（人点一次审批才变一次），不必像 claude.update 那样去重。
+func (s *Server) BroadcastSessionAttention(id string, pending int) {
+	if s.d.Hub == nil || id == "" {
+		return
+	}
+	data, err := json.Marshal(map[string]any{"id": id, "pending": pending})
+	if err != nil {
+		return
+	}
+	s.d.Hub.Broadcast(systemTopic, WireEvent{Kind: "session.attention", Data: data})
+}
+
 // 推送只带版本号，前端收到后照旧调 /api/claude/status 拿完整快照：状态里还有
 // 已安装列表、生效版本与安装进度，重复实现一份解析只会两边不一致。
 //

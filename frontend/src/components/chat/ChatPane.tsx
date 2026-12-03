@@ -14,6 +14,7 @@ import type { PermissionPayload } from "../../transport/types";
 import { conversationTitle } from "../../lib/labels";
 import { foldReportedMode, resolvePermissionMode, sandboxModesUsable } from "../../lib/permissionModes";
 import { workspaceFor } from "../../lib/conversations";
+import { waitingConversations, waitingNotice } from "../../lib/attention";
 import { canRevealInFnos, fnosHostAvailable } from "../../lib/fnos";
 import { isNewChat } from "../../lib/newChat";
 import { contentItemCount } from "../../lib/titles";
@@ -234,6 +235,14 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   // 只认 store 里的 perms：回复成功才会从那里删掉，失败时卡片保留。
   // 组件里再存一份 dismissed 曾导致「跨会话共享 request_id 就永久吞掉新审批」。
   const pending = activeId ? (perms[activeId] ?? []) : [];
+
+  // 别的对话在等审批（当前这条除外）。`attention` 覆盖「从没打开过」的那些：
+  // 定时任务投递的、别的设备上新建的对话，本机一条会话事件都不会收到。
+  const attention = useAppStore((s) => s.attention);
+  const waiting = useMemo(
+    () => waitingConversations({ conversations, activeId, perms, attention, locale }),
+    [conversations, activeId, perms, attention, locale],
+  );
 
   /**
    * 收起的模型提问按 request_id 记，**状态放在这一层**：
@@ -625,6 +634,28 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
           >
             <IconRetry size={11} />
             {t("重连", "Reconnect")}
+          </button>
+        </div>
+      )}
+
+      {/* 别的对话卡在审批/提问上（当前打开的不是那一条）。与上面几条的分工：
+          上面几条说的都是**这一条**对话出了什么事，这一条说的是「别处有人在等你」。
+          用横幅而不是 toast：审批挂起时 CLI 不会超时，空闲回收也不碰 busy 的会话
+          （见 backend AGENTS 4.19.1）——它一直卡着，提示也必须一直在，而 toast
+          几秒就没了，等于没说。
+          **不做自动跳转**：切走用户正在看的对话是打断，给一个按钮由他自己决定。
+          也不给关闭键：关掉之后这条事实仍然成立（审批还在等），收掉它只会让人以为
+          已经处理过了。 */}
+      {waiting.length > 0 && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-brand/30 bg-brand-soft px-3 py-1.5 text-[11px] text-brand md:px-4">
+          <IconAlert size={13} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{waitingNotice(waiting, locale)}</span>
+          <button
+            type="button"
+            onClick={() => void openConversation(waiting[0].id)}
+            className="ml-auto flex shrink-0 items-center gap-1 rounded-full border border-current/20 px-2 py-0.5 font-medium hover:bg-brand/10"
+          >
+            {t("过去处理", "Open")}
           </button>
         </div>
       )}

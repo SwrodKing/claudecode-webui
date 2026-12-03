@@ -240,6 +240,15 @@ interface AppState {
    */
   subagentView: { agentId: string; label: string; nonce: number } | null;
   perms: Record<string, PermissionPayload[]>;
+  /**
+   * 每条对话挂起等用户决定的审批/提问条数：`attention[sid]`。
+   *
+   * 与 `perms` 分工不同：`perms` 是**这条对话的卡片**（只对打开过、连着的会话有值），
+   * 这一份是**跨对话的提示**——「另一条对话卡在审批上」要能告诉没打开它的标签页。
+   * 两个来源：`GET /api/conversations` 的 `pending`（整份对齐）与系统通道的
+   * `session.attention`（实时改一条）。见 `BroadcastSessionAttention`。
+   */
+  attention: Record<string, number>;
   inits: Record<string, InitPayload>;
   states: Record<string, string>;
   /**
@@ -879,6 +888,24 @@ let editingQueuedId: string | null = null;
 let editingSessionId: string | null = null;
 /** 因为「正在编辑」被跳过的那次自动发送，编辑结束后补上。 */
 const flushPending = new Set<string>();
+/**
+ * 每条对话最近一次「审批条数推送」到达的时刻（`session.attention`）。
+ *
+ * 列表刷新是整份快照，但它在 NAS 上要重扫全部转录、慢到一两秒：请求发出之后才
+ * 到的推送比这份快照新，不能被它盖回旧计数（见 refreshConversations）。
+ */
+const attentionAt = new Map<string, number>();
+
+/** 从对话列表里抽出「哪几条在等用户处理」（`pending > 0`，其余不占键）。 */
+function seedAttention(list: readonly ConversationInfo[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const c of list) {
+    const n = Math.max(0, c.pending ?? 0);
+    if (n > 0) out[c.id] = n;
+  }
+  return out;
+}
+
 /** toast 的停留时间：够看完一句「先取消归档」，又不至于挡着下面接着点。 */
 export const TOAST_MS = 4000;
 let toastSeq = 0;
@@ -938,6 +965,7 @@ function purgeSession(state: {
   subagentItems: Record<string, unknown>;
   subagentTokens: Record<string, unknown>;
   perms: Record<string, unknown>;
+  attention: Record<string, unknown>;
   states: Record<string, string>;
   inits: Record<string, unknown>;
   conns: Record<string, unknown>;
@@ -952,6 +980,7 @@ function purgeSession(state: {
   delete state.subagentItems[id];
   delete state.subagentTokens[id];
   delete state.perms[id];
+  delete state.attention[id];
   delete state.states[id];
   delete state.inits[id];
   delete state.conns[id];
@@ -1079,7 +1108,13 @@ function openSystemChannel(): void {
     // 只放行应用级事件：别的 kind 落到 applyEvent 会带着空 sid 写进各会话的桶里。
     onEvent: (ev) => {
       // 自动化任务可能在没人看屏幕时新建对话，这里收到就刷新列表。
-      if (ev.kind === "claude.update" || ev.kind === "conversations.changed" || ev.kind === "git.changed") {
+      // `session.attention` 也要放行：那条载荷自带会话 id，与「打开着哪条」无关。
+      if (
+        ev.kind === "claude.update" ||
+        ev.kind === "conversations.changed" ||
+        ev.kind === "git.changed" ||
+        ev.kind === "session.attention"
+      ) {
         useAppStore.getState().applyEvent("", ev);
       }
     },
@@ -1616,6 +1651,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   subagentTokens: {},
   subagentView: null,
   perms: {},
+  attention: {},
   inits: {},
   states: {},
   liveTasks: {},
@@ -1704,6 +1740,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
           currentWorkspace: workspacePayload.current ?? "",
           sessions: sessions.sessions ?? [],
           conversations: conversationList,
+          // 首屏就把「哪几条对话在等审批」铺上：刷新页面时本机还没有任何会话
+          // 连接，收不到 `permission` 事件，列表里的 pending 是唯一来源。
+          attention: seedAttention(conversationList),
           loading: false,
         });
 
@@ -2159,10 +2198,27 @@ export const useAppStore = create<AppState>()((set, get) => ({
     // 这个函数现在被系统通道、`conversations.changed`、WS 重连一起调用，很容易并发：
     // 先发的那次（比如删除前）晚回来，就会把已经删掉的对话又摆回侧栏。
     const seq = ++conversationsSeq;
+    const askedAt = Date.now();
     try {
       const r = await apiFetch<{ conversations: ConversationInfo[] }>("/api/conversations");
       if (seq !== conversationsSeq) return;
-      set({ conversations: r.conversations ?? [] });
+      const list = r.conversations ?? [];
+      // 审批条数跟着列表整份对齐：列表是唯一知道「从没打开过的对话」的地方。
+      // 但请求发出之后到达的 `session.attention` 比这份快照新，逐条比对时刻后
+      // 保留较新的那份；列表里没有的 id 顺手丢掉（对话被删/归档之后不留残值）。
+      const prev = get().attention;
+      const ids = new Set(list.map((c) => c.id));
+      const next: Record<string, number> = {};
+      for (const c of list) {
+        const fromList = Math.max(0, c.pending ?? 0);
+        const pushedAt = attentionAt.get(c.id) ?? 0;
+        const kept = pushedAt >= askedAt && prev[c.id] !== undefined ? prev[c.id] : fromList;
+        if (kept > 0) next[c.id] = kept;
+      }
+      for (const id of [...attentionAt.keys()]) {
+        if (!ids.has(id)) attentionAt.delete(id);
+      }
+      set({ conversations: list, attention: next });
     } catch (e) {
       if (seq !== conversationsSeq) return;
       set({ error: errText(e) });
@@ -2932,6 +2988,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
           subagentItems: { ...s.subagentItems },
           subagentTokens: { ...s.subagentTokens },
           perms: { ...s.perms },
+          attention: { ...s.attention },
           states: { ...s.states },
           inits: { ...s.inits },
           conns: { ...s.conns },
@@ -3815,6 +3872,20 @@ export const useAppStore = create<AppState>()((set, get) => ({
             conversations: s.conversations.map((c) => (c.id === sid ? { ...c, live: state !== "closed", state } : c)),
           }));
         }
+        return;
+      }
+      case "session.attention": {
+        // 系统通道推来的「这条对话现在有几条审批挂起」。**不能交给 sid 分桶的那套**
+        // （`permission` 分支会写进 `perms[""]`）：它说的是**别的**对话，载荷里自带 id。
+        const data = ev.data as { id?: string; pending?: number } | undefined;
+        const id = data?.id;
+        if (!id) return;
+        const raw = typeof data?.pending === "number" && Number.isFinite(data.pending) ? data.pending : 0;
+        const pending = Math.max(0, Math.floor(raw));
+        // 记下推送时刻：列表刷新是整份快照，但它可能比这条推送更旧（NAS 上重扫
+        // 转录要一两秒），别用旧计数把刚到的新计数盖回去（见 refreshConversations）。
+        attentionAt.set(id, Date.now());
+        set((s) => ({ attention: { ...s.attention, [id]: pending } }));
         return;
       }
       case "permission": {

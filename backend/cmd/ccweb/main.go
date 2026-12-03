@@ -218,6 +218,25 @@ func main() {
 			srv.NoteSessionState(sid, ev.Data)
 		case session.KindClosed:
 			srv.NoteSessionClosed(sid)
+			// 进程没了，挂起的审批一并不成立（`closed` 的会话事件只发给订阅者，
+			// 没打开这条对话的标签页收不到）。显式发 0：会话已从 manager 摘掉，
+			// 让它自己去查只会查不到而当作「不知道」。
+			srv.BroadcastSessionAttention(sid, 0)
+		case session.KindPermission, session.KindPermissionResolved:
+			// 「这条对话卡在审批上」是会话级事实，但会话通道只发给订阅它的连接。
+			// 没打开这条对话的标签页（定时任务投递的、别的设备上新建的）一条都收不到，
+			// 而 CLI 会一直挂着等回包——推一条只含条数的轻量事件到系统通道。
+			//
+			// 条数从会话的挂起表现算，不在这条闭包里自己记账：`permission` 与
+			// `permission.resolved` 的先后、以及中断时的批量清除都以那张表为准，
+			// 另记一份必然漂移。
+			pending := 0
+			if m := mgrRef.Load(); m != nil {
+				if sess, ok := m.Get(sid); ok {
+					pending = len(sess.PendingPermissions())
+				}
+			}
+			srv.BroadcastSessionAttention(sid, pending)
 		case session.KindInterjection:
 			// CLI 回显确认了「这条是我们写过的插话」。转录里区分不出来
 			// （`priority=now` 与排队投递的消息字段完全相同，实测 2.1.330），

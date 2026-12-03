@@ -1,0 +1,85 @@
+import { describe, expect, it } from "vitest";
+import { waitingConversations, waitingNotice } from "./attention";
+import type { ConversationInfo } from "../transport/types";
+
+function conv(over: Partial<ConversationInfo> & { id: string }): ConversationInfo {
+  return {
+    cwd: "/w",
+    title: "",
+    created_at: "2026-01-01T00:00:00Z",
+    last_active: "2026-01-01T00:00:00Z",
+    messages: 1,
+    archived: false,
+    live: true,
+    ...over,
+  };
+}
+
+describe("waitingConversations", () => {
+  it("排除当前打开的那条、归档的、以及没有挂起审批的", () => {
+    const list = [
+      conv({ id: "a", title: "A", last_active: "2026-01-03T00:00:00Z" }),
+      conv({ id: "b", title: "B", last_active: "2026-01-02T00:00:00Z" }),
+      conv({ id: "c", title: "C", archived: true }),
+      conv({ id: "d", title: "D" }),
+    ];
+    const got = waitingConversations({
+      conversations: list,
+      activeId: "a",
+      perms: { a: [{}] },
+      attention: { b: 2, c: 1 },
+    });
+    expect(got).toEqual([{ id: "b", count: 2, title: "B" }]);
+  });
+
+  it("按最近活跃倒序，两个来源取较大值（本地卡片与后端推送短暂不一致时不藏起来）", () => {
+    const list = [
+      conv({ id: "a", title: "A", last_active: "2026-01-02T00:00:00Z" }),
+      conv({ id: "b", title: "B", last_active: "2026-01-03T00:00:00Z" }),
+    ];
+    const got = waitingConversations({
+      conversations: list,
+      activeId: null,
+      perms: { a: [{}, {}], b: [{}] },
+      attention: { a: 1, b: 3 },
+    });
+    expect(got.map((x) => [x.id, x.count])).toEqual([
+      ["b", 3],
+      ["a", 2],
+    ]);
+  });
+
+  it("没有标题时回落「新对话」，不会给出一行空名字", () => {
+    const got = waitingConversations({
+      conversations: [conv({ id: "a" })],
+      activeId: null,
+      perms: { a: [{}] },
+      attention: {},
+      locale: "zh",
+    });
+    expect(got[0].title).toBe("新对话");
+  });
+});
+
+describe("waitingNotice", () => {
+  it("一条时点名，多条只说数量和最近的那条", () => {
+    expect(waitingNotice([], "zh")).toBe("");
+    expect(waitingNotice([{ id: "a", count: 1, title: "A" }], "zh")).toBe("「A」正在等待你的确认");
+    expect(waitingNotice([{ id: "a", count: 3, title: "A" }], "zh")).toBe("「A」有 3 条等待你的确认");
+    expect(
+      waitingNotice(
+        [
+          { id: "b", count: 1, title: "B" },
+          { id: "a", count: 1, title: "A" },
+        ],
+        "zh",
+      ),
+    ).toBe("2 个对话正在等待你的确认，最近的是「B」");
+  });
+
+  it("英文同样点名", () => {
+    expect(waitingNotice([{ id: "a", count: 1, title: "A" }], "en")).toBe(
+      '"A" is waiting for your confirmation',
+    );
+  });
+});

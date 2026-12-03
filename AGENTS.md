@@ -323,6 +323,32 @@ hub ── manager ── session ── process ── claude (NDJSON)
   （`replayMaxEvents=4096`）。几十条心跳足以把真正需要补发的历史挤掉，
   断线重连时就少一段消息。`session.handleLine` 里第一个 case 直接 `return`。
 
+### 4.2.4 别的对话在等审批（跨对话提示）
+
+- **`permission` / `permission.resolved` 只走会话 topic**：只发给订阅了那条对话的连接。
+  而「当前打开的不是这条对话」恰恰是最常见的处境——用户切到 B 里干活，A 的回合却卡在
+  `can_use_tool` 上。CLI 不会超时，空闲回收也不碰 `busy` 的会话（见 4.19.1），
+  不说一声的话，A 会一直挂着，用户要等自己点回去才发现。
+- **系统通道推 `session.attention {id, pending}`**（`Server.BroadcastSessionAttention`，
+  装配层在 `KindPermission` / `KindPermissionResolved` / `KindClosed` 时调用）：
+  条数从会话的挂起表现算（`PendingPermissions`），**不要在闭包里另记一份**——审批的
+  到达/回包/撤回/整轮中断各自改那张表，另记必然漂移。`pending=0` 表示「已经不等人了」。
+- **列表带上 `pending`**（`conversationEntry.Pending`）：它是「从没打开过的对话」与
+  刷新页面之后唯一的来源。前端 `attention` 两处来源缺一不可——列表整份对齐、
+  推送实时改一条；列表请求发出之后到达的推送更新，不能被那份（更旧的）快照盖回去
+  （`attentionAt` 记每条最近的推送时刻）。
+- **前端 `lib/attention` 算「除当前对话外还有谁在等」**，对话区顶部横幅
+  （`ChatPane`）与侧栏 `StateDot` 共用这一份口径；两处各算一遍就会「横幅说有、
+  侧栏那行没点」。取 `perms` 与 `attention` 的较大值：本地刚点完、推送还在路上时
+  宁可多提示一下，也不要把真在等审批的对话藏起来。
+- **横幅不是 toast**：审批挂起不会自己结束，提示也必须一直在（toast 几秒就没了）。
+  **不做自动跳转**——切走用户正在看的对话是打断，给一个「过去处理」按钮由他决定；
+  **不给关闭键**：关掉之后这条事实仍然成立。
+- **「已结束」不进这条横幅**：完成不需要用户动手，横幅这条通道只留阻塞项；完成未看
+  仍然是侧栏那一行的绿点（`doneIds`），两者不要混。
+- **`session.attention` 不能交给 `applyEvent` 的 sid 分桶那套**：系统通道的 sid 是空串，
+  `permission` 分支会把它写进 `perms[""]`。它自带 `id`，单独一个 case。
+
 ### 4.3 Go 侧
 
 - `os.Pipe` 有内核缓冲，`net.Pipe` 没有 —— 测试里用 `net.Pipe` 很容易自锁。

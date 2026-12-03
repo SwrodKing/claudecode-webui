@@ -41,6 +41,14 @@ export type WireEventKind =
   | "error"
   | "closed"
   | "claude.update"
+  /**
+   * 系统通道：某条对话的挂起审批条数变了（`{id, pending}`）。
+   *
+   * `permission` / `permission.resolved` 走会话 topic，只有订阅了那条对话的连接收得到；
+   * 这一条发给**所有**标签页，因为「另一条对话在等审批」恰恰要告诉没打开它的人
+   * （定时任务投递的、别的设备上新建的）。`pending` 为 0 表示已经没有挂起的了。
+   */
+  | "session.attention"
   /** 系统通道：被盯住的那个仓库快照变了（git.watch 之后由后端推）。 */
   | "git.changed"
   | "pong";
@@ -716,6 +724,14 @@ export interface ConversationInfo {
   permission_mode?: string;
   /** 上次保存的用量快照（上下文 / 缓存 / tok/s 的原料），重开对话时还原底部统计。 */
   usage?: UsageSnapshot;
+  /**
+   * 这条对话此刻挂起等用户决定的审批/提问条数（只有存活会话才有）。
+   *
+   * 会话通道上的 `permission` 事件只发给订阅了这条对话的连接，所以「哪几条在等审批」
+   * 必须能从列表里读出来——否则刷新页面之后只有重开那条对话才知道。
+   * 实时变化由系统通道的 `session.attention` 补。
+   */
+  pending?: number;
 }
 
 /** /api/history/transcript 的回放数据；lines 是 claude 原始事件行。 */
