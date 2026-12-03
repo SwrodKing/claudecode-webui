@@ -7,6 +7,7 @@ import {
   formsFromSettings,
   normalizeSettings,
   modelOptionsFromSettings,
+  capacityApply,
   effortApply,
   effortChoices,
   effortFor,
@@ -14,6 +15,7 @@ import {
   parseCapacity,
 } from "./providerForm";
 import type { PublicSettings } from "../transport/types";
+import { formatTokens } from "./usage";
 
 const sample: PublicSettings = {
   providers: [
@@ -240,10 +242,12 @@ describe("模型能力元数据", () => {
 });
 
 describe("容量字段", () => {
-  it("1M / 256K / 纯数字都能解析，空白表示未声明", () => {
+  // **后缀按 1000 进位**，与上下文占用显示（lib/usage 的 formatTokens）同一套进制：
+  // token 是十进制计数，厂商说的「1M 上下文」就是 1,000,000 token。
+  it("1M / 256K 按 1000 进位解析，空白表示未声明", () => {
     expect(parseCapacity("1M")).toBe(1_000_000);
     expect(parseCapacity("256K")).toBe(256_000);
-    expect(parseCapacity("131072")).toBe(131_072);
+    expect(parseCapacity("262144")).toBe(262_144);
     expect(parseCapacity("2.3M")).toBe(2_300_000);
     expect(parseCapacity("  ")).toBeUndefined();
     expect(parseCapacity("128k")).toBe(128_000);
@@ -257,9 +261,38 @@ describe("容量字段", () => {
 
   it("格式化成最短 K/M 形式", () => {
     expect(formatCapacity(1_000_000)).toBe("1M");
-    expect(formatCapacity(128_000)).toBe("128K");
-    expect(formatCapacity(131_072)).toBe("131072");
+    expect(formatCapacity(256_000)).toBe("256K");
+    expect(formatCapacity(300_000)).toBe("300K");
     expect(formatCapacity(undefined)).toBe("");
+  });
+
+  // 只在能精确还原时才缩写：近似值（262144 → 262.1K）填回输入框再解析就变了，
+  // 用户什么都没改、值自己漂了。网关回来的非整千值就该原样显示。
+  it("非整千的值原样输出，往返不漂移", () => {
+    expect(formatCapacity(1_024_000)).toBe("1024000");
+    // 往返稳定：再解析回来必须还是同一个值（写进输入框不会被改掉）。
+    for (const text of ["1M", "256K", "1.5M", "1000000"]) {
+      const value = parseCapacity(text) as number;
+      expect(parseCapacity(formatCapacity(value) as string)).toBe(value);
+    }
+  });
+  // 有些模型按 MiB 声明窗口（DeepSeek 官方的 1048576 就是 1MiB）。显示成 1048576
+  // 认不出它是 1M，所以按 2 的幂次认、写成整齐的 1M / 256K。
+  it("2 的幂次的窗口回显成 1M / 256K", () => {
+    expect(formatCapacity(1_048_576)).toBe("1M");
+    expect(formatCapacity(262_144)).toBe("256K");
+    expect(formatCapacity(2_097_152)).toBe("2M");
+    expect(formatCapacity(131_072)).toBe("128K");
+  });
+
+  // 与底栏「已用 / 窗口」的分母（lib/usage 的 formatTokens）同一进制：
+  // 用户填 1M，设置里回显 1M，占用弹层里也是 1M。
+  it("与上下文占用显示用同一套单位", () => {
+    expect(formatCapacity(parseCapacity("1M") as number)).toBe(formatTokens(1_000_000));
+    expect(formatCapacity(parseCapacity("300K") as number)).toBe(formatTokens(300_000));
+    // 2 的幂次的窗口两边写法必须一致，否则「设置里 1M、底栏 1M」只是巧合。
+    expect(formatCapacity(1_048_576)).toBe(formatTokens(1_048_576));
+    expect(formatCapacity(262_144)).toBe(formatTokens(262_144));
   });
 
   it("保存时只提交正数容量，网关回填的值能往返", () => {
@@ -275,5 +308,44 @@ describe("容量字段", () => {
     ])[0];
     expect(patch.model_meta["cn:deepseek"].context_window).toBe(1_000_000);
     expect(patch.model_meta["cn:deepseek"].max_output_tokens).toBe(128_000);
+  });
+});
+
+// 上下文窗口与最大输出是**进程启动参数**（`CLAUDE_CODE_MAX_CONTEXT_TOKENS` /
+// `CLAUDE_CODE_MAX_OUTPUT_TOKENS`，见 settings.Env()），同一提供商内换模型走的是
+// `set_model` 热切换，进程环境不跟着变——CLI 会一直按旧模型的窗口判断压缩、报旧的分母。
+describe("换模型时的容量重启判定", () => {
+  it("两个模型都声明了不同的窗口 → 必须重启", () => {
+    expect(capacityApply("ready", { context_window: 200_000 }, { context_window: 1_000_000 })).toBe("restart");
+  });
+
+  it("只差最大输出也算（同一个环境变量族）", () => {
+    expect(
+      capacityApply("ready", { context_window: 1_000_000, max_output_tokens: 8_192 }, { context_window: 1_000_000, max_output_tokens: 128_000 }),
+    ).toBe("restart");
+  });
+
+  // 「一边声明、一边没声明」同样要重启：变量该出现或该消失，而它已经挂在进程上了。
+  it("从声明切到未声明（或反过来）也要重启", () => {
+    expect(capacityApply("ready", { context_window: 1_000_000 }, undefined)).toBe("restart");
+    expect(capacityApply("ready", undefined, { context_window: 1_000_000 })).toBe("restart");
+  });
+
+  // 两个都没声明时窗口由 CLI 按模型名自己判断，热切换即可——这是第三方模型最常见的情形，
+  // 为此每次都重启进程会把「无感换模型」这件事废掉。
+  it("两边都没声明 → 热切换，不重启", () => {
+    expect(capacityApply("ready", undefined, { name: "别的模型" })).toBe("none");
+    expect(capacityApply("ready", {}, { context_window: undefined })).toBe("none");
+  });
+
+  it("容量相同 → 不重启", () => {
+    expect(capacityApply("ready", { context_window: 1_000_000 }, { context_window: 1_000_000 })).toBe("none");
+  });
+
+  // 没有活着的进程（从没起过 / 已被空闲回收）：下次打开自然按新模型起，不必为一件
+  // 不会发生的事弹确认框。
+  it("进程不在就不必重启", () => {
+    expect(capacityApply(undefined, { context_window: 200_000 }, { context_window: 1_000_000 })).toBe("none");
+    expect(capacityApply("closed", { context_window: 200_000 }, { context_window: 1_000_000 })).toBe("none");
   });
 });

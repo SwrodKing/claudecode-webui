@@ -7,6 +7,7 @@
 // 模型 ID 列表来自网关，元数据由用户补充，用 model_meta 按 ID 索引。
 
 import type { AuthMethod, ModelSpec, PublicProvider, PublicSettings } from "../transport/types";
+import { binaryTokenText } from "./usage";
 
 /**
  * CLI `--effort` 接受的档位（见 claude --help）。
@@ -72,7 +73,15 @@ function specOf(raw: ModelSpec | undefined): ModelSpec {
   };
 }
 
-/** 容量输入接受的写法：十进制数字，可带 K/M 后缀（1M = 1000K）。 */
+/**
+ * 容量输入接受的写法：数字，可带 K/M 后缀。
+ *
+ * **后缀按 1000 进位**（`1M = 1000K = 1000000`），与上下文占用显示（`lib/usage` 的
+ * `formatTokens`）同一套进制——token 是十进制计数，厂商说的「1M 上下文」就是 1,000,000
+ * token。填 `300K` 存 `300000`、底栏显示 `300K`，两边对得上。
+ *
+ * 无后缀的纯数字照原样（`262144` 就是 262144）：那是网关回来的实际值，不该被再乘一次。
+ */
 const CAPACITY_PATTERN = /^(\d+(?:\.\d+)?)([km])?$/i;
 const CAPACITY_SCALE = { k: 1_000, m: 1_000_000 } as const;
 
@@ -89,19 +98,46 @@ export function parseCapacity(text: string): number | undefined | null {
   if (!match) return null;
   const suffix = match[2]?.toLowerCase();
   const scale = suffix === "k" || suffix === "m" ? CAPACITY_SCALE[suffix] : 1;
-  const scaled = Number(match[1]) * scale;
-  const rounded = Math.round(scaled);
-  // 2.3M 这类写法在二进制浮点里会差几个 ULP，整数意图要回到整数。
-  return Math.abs(scaled - rounded) < 1e-6 ? rounded : scaled;
+  // 一律取整：token 数没有小数（`2.3M` = 2300000 本来就整），顺带吃掉 `2.3 * 1e6`
+  // 在二进制浮点里差的那几个 ULP。
+  return Math.round(Number(match[1]) * scale);
 }
 
-/** 把 token 数写成最短的 K/M 形式；不是整千的保持原样。 */
+/**
+ * 把 token 数写成最短的 K/M 形式，**用于输入框回显**。
+ *
+ * 与展示用的 `lib/usage.formatTokens` 是两件事：那个保留一位小数、可以近似
+ * （`262144` → `262.1K`），看着好读，但填回输入框再解析就成了 `262100`——用户什么都没
+ * 改、值自己漂了。所以这里只在能**精确还原**时才缩写，其余原样输出数字。
+ *
+ * 2 的幂次的窗口走另一条路（`binaryTokenText`）：`1048576` → `1M`、`262144` → `256K`。
+ * 这些值本来就是按 MiB 声明的，显示成 `1048576` 反而认不出它就是 1M。
+ *
+ * 展示位置（模型徽章、确认框文案、底栏）用 `formatTokens`，那才是给人读的。
+ */
 export function formatCapacity(value: number | undefined): string {
   if (value === undefined || !Number.isFinite(value) || value <= 0) return "";
   if (!Number.isInteger(value)) return String(value);
-  if (value % CAPACITY_SCALE.m === 0) return `${value / CAPACITY_SCALE.m}M`;
-  if (value % CAPACITY_SCALE.k === 0) return `${value / CAPACITY_SCALE.k}K`;
-  return String(value);
+  // 2 的幂次的整齐值先认（1048576 → 1M、262144 → 256K）：它们本来就是按 1024 声明的。
+  const binary = binaryTokenText(value);
+  if (binary) return binary;
+  // 其余按 1000 制，且只在能精确还原时才缩写。
+  // 单位按**数值大小**挑，不是从大往小试：`300000` 用 M 能写成 `0.3M`（也是精确的），
+  // 但读起来像 0.3 个 M，不如 `300K`。与 `formatTokens` 的档位保持一致。
+  const unit = value >= CAPACITY_SCALE.m ? CAPACITY_SCALE.m : value >= CAPACITY_SCALE.k ? CAPACITY_SCALE.k : 0;
+  if (unit === 0) return String(value);
+  const text = exactText(value, unit);
+  return text ? `${text}${unit === CAPACITY_SCALE.m ? "M" : "K"}` : String(value);
+}
+
+/** `value` 在 `unit` 下能否用整数或一位小数精确表示；能就返回那个写法。 */
+function exactText(value: number, unit: number): string | undefined {
+  const scaled = value / unit;
+  for (const decimals of [0, 1]) {
+    const text = scaled.toFixed(decimals);
+    if (Number(text) * unit === value) return text;
+  }
+  return undefined;
 }
 
 function fromPublic(p: PublicProvider): ProviderForm {
@@ -289,6 +325,16 @@ export function effortName(effort: string): string {
 }
 
 /**
+ * 改一项「只在进程启动时固定」的设置之后，已在跑的会话怎么跟上。
+ *
+ * "none" = 没有活着的进程（下次打开对话自然按新值起），或这次改的根本不影响进程。
+ */
+export type RestartApply = "none" | "restart";
+
+/** 切档位的结论（与 `capacityApply` 同一套取值，名字保留是因为调用方按语义读）。 */
+export type EffortApply = RestartApply;
+
+/**
  * 切档位后怎么让已在跑的会话生效。
  *
  * claude 的 `--effort` 只在进程启动时固定（控制协议里没有 set_effort），所以只能按
@@ -299,8 +345,6 @@ export function effortName(effort: string): string {
  *
  * "none" = 没有活着的进程，下次打开对话自然按新档位起。
  */
-export type EffortApply = "none" | "restart";
-
 export function effortApply(
   state: string | undefined,
   sessionEffort: string | undefined,
@@ -309,4 +353,31 @@ export function effortApply(
   if (!state || state === "closed") return "none";
   if ((sessionEffort ?? "") === (nextEffort ?? "")) return "none";
   return "restart";
+}
+
+/**
+ * 换模型后要不要为了「容量」重启进程。
+ *
+ * 上下文窗口与最大输出是 `CLAUDE_CODE_MAX_CONTEXT_TOKENS` / `CLAUDE_CODE_MAX_OUTPUT_TOKENS`
+ * 两个**进程环境变量**（`settings.Env()` 按进程启动那一刻选中的模型算）。同一提供商内
+ * 换模型走的是 `set_model` 热切换，进程环境不会跟着变：CLI 仍按旧模型的窗口判断压缩，
+ * `result.modelUsage.contextWindow` 也照旧报旧值——界面上就是「换了模型，上下文占用
+ * 的分母还是老的」。CLI 没有能改它们的控制请求，只能重启。
+ *
+ * **「一边声明、一边没声明」同样要重启**：那时变量该出现或该消失，而它已经挂在进程上了。
+ * 两边都没声明时窗口由 CLI 按模型名自己判断，热切换即可（这也是最常见的情形）。
+ */
+export function capacityApply(
+  state: string | undefined,
+  sessionSpec: ModelSpec | undefined,
+  nextSpec: ModelSpec | undefined,
+): RestartApply {
+  if (!state || state === "closed") return "none";
+  if (capacityOf(sessionSpec) === capacityOf(nextSpec)) return "none";
+  return "restart";
+}
+
+/** 参与「要不要重启」比较的那几个容量值（未声明按 0，即「不注入」）。 */
+function capacityOf(spec: ModelSpec | undefined): string {
+  return `${spec?.context_window ?? 0}/${spec?.max_output_tokens ?? 0}`;
 }

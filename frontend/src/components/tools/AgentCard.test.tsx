@@ -63,8 +63,8 @@ describe("AgentCard", () => {
         })}
       />,
     );
-    // `formatTokens` 按 1024 进制：47200 → 46.1K。
-    expect(screen.getByText(/46\.1K tokens 消耗/)).toBeInTheDocument();
+    // `formatTokens` 按 1000 进制：47200 → 47.2K。
+    expect(screen.getByText(/47\.2K tokens 消耗/)).toBeInTheDocument();
     // 150 秒 → 02:30（`formatDuration` 固定分:秒）。
     expect(screen.getByText("02:30")).toBeInTheDocument();
     expect(screen.queryByText(/次工具/)).toBeNull();

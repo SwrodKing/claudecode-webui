@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   applyUsageMessage,
+  binaryTokenText,
   mergeSpeedSamples,
   mergeUsage,
   settleTurnUsage,
@@ -95,18 +96,42 @@ describe("usage totals", () => {
     expect(tokensPerSecond(0, 22)).toBeUndefined();
   });
 
-  it("token 数用 K/M 紧凑写法（1024 进位）", () => {
+  // token 是十进制计数：厂商说的「1M 上下文」就是 1,000,000，`context_length` 回来的
+  // 也多是十进制值。拿 1024 去除会把 1M 显示成 976.6K，与设置里填的数对不上。
+  it("token 数用 K/M 紧凑写法（1000 进位）", () => {
     expect(formatTokens(999)).toBe("999");
+    expect(formatTokens(1000)).toBe("1K");
+    expect(formatTokens(9312)).toBe("9.3K");
+    expect(formatTokens(62_100_000)).toBe("62.1M");
+    // 厂商声明的窗口按原样换算：1M → 1M，而不是 976.6K。
+    expect(formatTokens(1_000_000)).toBe("1M");
+    expect(formatTokens(300_000)).toBe("300K");
+  });
+
+  // 有些模型按 MiB 声明窗口（DeepSeek 官方的 1048576 就是 1MiB）。这类值用 1000 制
+  // 除会得到 1.05M / 262.1K，既不整齐也和厂商文档对不上，所以先认 2 的幂次。
+  it("2 的幂次的窗口按 1024 认，显示成整齐的 1M / 256K", () => {
+    expect(formatTokens(1_048_576)).toBe("1M");
+    expect(formatTokens(262_144)).toBe("256K");
+    expect(formatTokens(2_097_152)).toBe("2M");
+    expect(formatTokens(131_072)).toBe("128K");
+    expect(formatTokens(524_288)).toBe("512K");
+    expect(binaryTokenText(1_048_576)).toBe("1M");
+    expect(binaryTokenText(1_000_000)).toBeUndefined();
+  });
+
+  // 混合值（1000×1024）不该被认成 2 的幂次：1024000 / 1024 = 1000K，那个写法谁都不认识。
+  it("不是 2 的幂次的非整千值仍按 1000 制显示", () => {
+    expect(binaryTokenText(1_024_000)).toBeUndefined();
+    expect(formatTokens(1_024_000)).toBe("1M");
     expect(formatTokens(1024)).toBe("1K");
-    expect(formatTokens(9312)).toBe("9.1K");
-    expect(formatTokens(62.1 * 1024 * 1024)).toBe("62.1M");
   });
 
   // 长任务的会话累计能到十亿级：没有 B 一档时会写成「1144.4M」，三位数加单位难读。
   it("十亿级用 B 一档", () => {
-    expect(formatTokens(1.2 * 1024 ** 3)).toBe("1.2B");
-    expect(formatTokens(1024 ** 3)).toBe("1B");
-    expect(formatTokens(1024 ** 3 - 1)).toBe("1024M");
+    expect(formatTokens(1_200_000_000)).toBe("1.2B");
+    expect(formatTokens(1_000_000_000)).toBe("1B");
+    expect(formatTokens(999_999_999)).toBe("1000M");
   });
 });
 

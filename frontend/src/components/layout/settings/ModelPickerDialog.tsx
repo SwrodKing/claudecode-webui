@@ -9,7 +9,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useT } from "../../../lib/i18n";
 import { NO_AUTOFILL } from "../../../lib/autofill";
 import { hasFinePointer } from "../../../lib/pointer";
-import { formatCapacity } from "../../../lib/providerForm";
+import { formatTokens } from "../../../lib/usage";
 import type { GatewayModel } from "../../../transport/types";
 import { Button } from "../../common/Button";
 import { Dialog } from "../../common/Dialog";
@@ -165,7 +165,7 @@ export function ModelPickerDialog({
                   }}
                 />
                 <span className="min-w-0 flex-1 truncate font-mono text-ink">{m.id}</span>
-                {m.context_length ? <span className="shrink-0 text-[10px] text-faint">{formatCapacity(m.context_length)}</span> : null}
+                {m.context_length ? <span className="shrink-0 text-[10px] text-faint">{formatTokens(m.context_length)}</span> : null}
                 {m.display_name && <span className="max-w-[40%] truncate text-[10px] text-muted">{m.display_name}</span>}
               </label>
             ))}

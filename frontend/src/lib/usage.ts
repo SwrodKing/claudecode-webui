@@ -414,17 +414,57 @@ export function contextPercent(context: number, window: number | undefined): num
 }
 
 /**
- * 12.4K / 1.2M / 1.2B 这种紧凑写法（按 1024 进位，和上下文窗口的习惯一致）。
+ * 2 的幂次窗口的整齐写法：`1048576` → `1M`、`262144` → `256K`、`2097152` → `2M`。
+ *
+ * 有些厂商的上下文窗口是按 MiB 声明的（DeepSeek 官方的 1048576 就是 1MiB），这类值
+ * 用 1000 制去除会得到 `1.05M` / `262.1K`——既不整齐，也和厂商文档对不上。
+ *
+ * **判据必须是「1000 制除不整」**，不能只看「能被 1024 整除」：`256000` 恰好等于
+ * 1024 × 250，按后者会认成 2 的幂次、显示成 `250K`，而它明明是十进制的 256K。
+ * 所以先让 1000 制有优先权——能被 1000 整除的（`256000` / `128000` / `1000000`）
+ * 一律按十进制走，只有「1000 制除不整、1024 制除得整」的值才是真正的 MiB 窗口。
+ *
+ * 另外排除 `1024000`（1000×1024 的混合值）：按 1024 除是 1000K，那个写法谁都不认识，
+ * 交给 1000 制显示 `1M`。
+ *
+ * 返回 undefined 表示「不是 2 的幂次整齐值」，由调用方按十进制处理。
+ */
+export function binaryTokenText(n: number): string | undefined {
+  if (!Number.isFinite(n) || n <= 0 || !Number.isInteger(n)) return undefined;
+  // 1000 制除得整 → 它本来就是十进制整齐值，优先按十进制。
+  if (n % 1_000 === 0) return undefined;
+  if (n >= 1024 * 1024 && n % (1024 * 1024) === 0) {
+    const m = n / (1024 * 1024);
+    if (m < 1000) return `${m}M`;
+  }
+  if (n >= 1024 && n % 1024 === 0) {
+    const k = n / 1024;
+    if (k < 1000) return `${k}K`;
+  }
+  return undefined;
+}
+
+/**
+ * 12.4K / 1.2M / 1.2B 这种紧凑写法。
+ *
+ * **两步**：先看它是不是 2 的幂次的整齐值（见 `binaryTokenText`，`1048576` → `1M`），
+ * 是就按 1024 认；否则按 **1000 进位**——token 计数本来就是十进制，厂商说的
+ * 「1M 上下文」= 1,000,000 token，`context_length` 回来的也多是十进制值。
+ *
+ * 字节大小是另一回事（KB/MB 按 1024），那几处在 `lib/workspace` / `lib/attachments` /
+ * `normalize/content`，不要混进来。
  *
  * 长任务里会话累计能到十亿级（一轮几十次请求、每次输入侧几十万），没有 `B` 一档时
  * 会写成 `1144.4M`——三位数加单位既难读又容易和 M 混淆。
  */
 export function formatTokens(n: number): string {
   if (!Number.isFinite(n) || n < 0) return "0";
-  if (n < 1024) return String(Math.round(n));
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1).replace(/\.0$/, "")}K`;
-  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1).replace(/\.0$/, "")}M`;
-  return `${(n / (1024 * 1024 * 1024)).toFixed(1).replace(/\.0$/, "")}B`;
+  const binary = binaryTokenText(n);
+  if (binary) return binary;
+  if (n < 1_000) return String(Math.round(n));
+  if (n < 1_000_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}K`;
+  if (n < 1_000_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  return `${(n / 1_000_000_000).toFixed(1).replace(/\.0$/, "")}B`;
 }
 
 /**

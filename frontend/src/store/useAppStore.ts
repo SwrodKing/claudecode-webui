@@ -34,7 +34,7 @@ import {
   type UsageSnapshot,
 } from "../lib/usage";
 import { localWorkFrom, NO_LOCAL_WORK, type LocalWork } from "../lib/localWork";
-import { effortApply } from "../lib/providerForm";
+import { capacityApply, effortApply, findOption, modelOptionsFromSettings } from "../lib/providerForm";
 import { authorizeFnosDir, openFnosFileManager } from "../lib/fnos";
 import { draftKeyFor, dropDraft, moveDraft } from "../lib/drafts";
 import { userBubblePayload } from "../lib/attachments";
@@ -1099,6 +1099,33 @@ export function notifyGitChanged(cwd: string): void {
   for (const listener of gitChangedListeners) listener(cwd);
 }
 
+/**
+ * 同提供商内换模型时，进程要不要为「容量」重启。
+ *
+ * 上下文窗口与最大输出是**进程启动参数**（`settings.Env()` 的
+ * `CLAUDE_CODE_MAX_CONTEXT_TOKENS` / `CLAUDE_CODE_MAX_OUTPUT_TOKENS`，按进程启动那一刻
+ * 选中的模型算）。同一提供商内换模型走 `set_model` 热切换，进程环境不跟着变：CLI 仍按
+ * 旧模型的窗口判断压缩，`result.modelUsage.contextWindow` 也照旧报旧值——界面上的
+ * 「已用 / 窗口」分母是老的。CLI 没有能改它们的控制请求，只能按同一 id 重开。
+ *
+ * 判定与界面（ChatPane 的 `capacityApply`）同一套：两边对「要不要重启」必须给同一个
+ * 答案，否则要么界面弹了确认却不重启（换了也没生效），要么悄悄重启打断这一轮。
+ */
+function capacityRestartNeeded(
+  s: AppState,
+  id: string,
+  sess: SessionInfo,
+  provider: string,
+  model: string,
+): boolean {
+  const options = modelOptionsFromSettings(s.settings);
+  const state = s.states[id] ?? sess.state;
+  return (
+    capacityApply(state, findOption(options, sess.provider ?? "", sess.model ?? "")?.spec, findOption(options, provider, model)?.spec) !==
+    "none"
+  );
+}
+
 /** 切回前台时补订阅 + 补刷：后台期间的变化不会补推，订阅也是跟着可见性断开的。 */
 function handleVisibility(): void {
   if (gitWatchHolders.size === 0) return;
@@ -1858,6 +1885,12 @@ export const useAppStore = create<AppState>()((set, get) => ({
         set((s) => ({
           sessions: s.sessions.map((x) => (x.id === id ? { ...x, provider, model } : x)),
         }));
+        // 空壳同样要判容量：它可能已经起了进程（新建后还没发消息但进程在跑），
+        // 那时换到容量不同的模型，热切换只会换模型名、窗口仍是旧的。
+        if (capacityRestartNeeded(get(), id, sess, provider, model)) {
+          await get().restartSession(id);
+          return;
+        }
         await get().applyEffortChange(id, effort ?? "");
         return;
       }
@@ -1894,7 +1927,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     // **不要在这里顺手 spawn 一个**——用户可能只是在看历史，切个模型不该把
     // claude 拉起来（以前 `if (!sess) return` 也是这个语义）。
     if (!curSess) return;
-    // 同一提供商：模型热切换；档位变了则由 applyEffortChange 按记录重开。
+    // 同一提供商：模型热切换；档位或容量变了则按记录重开。
     if ((curSess.provider ?? "") === provider) {
       clients.get(id)?.send({ kind: "model", model });
       await get().refreshSessions();
@@ -1902,6 +1935,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
       set((s) => ({
         sessions: s.sessions.map((x) => (x.id === id ? { ...x, provider, model } : x)),
       }));
+      // 上下文窗口 / 最大输出是进程启动参数（`CLAUDE_CODE_MAX_*_TOKENS`），热切换
+      // 只换了模型名：CLI 仍按旧模型的窗口压缩、`modelUsage.contextWindow` 也照旧
+      // 报旧值。与档位同理，只能按同一 id 重开——界面在调用前已二次确认。
+      if (capacityRestartNeeded(get(), id, curSess, provider, model)) {
+        await get().restartSession(id);
+        return;
+      }
       await get().applyEffortChange(id, nextEffort);
       return;
     }

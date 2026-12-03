@@ -12,6 +12,7 @@ import {
   type ProviderForm,
 } from "../../../lib/providerForm";
 import type { AuthMethod, GatewayModel, ModelSpec, ProbeResult } from "../../../transport/types";
+import { formatTokens } from "../../../lib/usage";
 import { PROVIDER_PRESETS, findProviderPreset, presetFormFields, presetModels } from "../../../lib/providerCatalog";
 import type { ProviderPreset } from "../../../lib/providerCatalog";
 import { PageShell } from "../FeaturePage";
@@ -724,7 +725,7 @@ function ModelRow({
       <div className="flex items-center gap-2 px-2 py-1.5">
         <button type="button" onClick={() => setOpen((v) => !v)} className="flex min-w-0 flex-1 items-center gap-2 text-left" aria-expanded={open}>
           <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink">{id}</span>
-          {spec.context_window ? <span className="shrink-0 rounded bg-panel-strong px-1.5 py-0.5 text-[9px] text-muted">{formatCapacity(spec.context_window)}</span> : null}
+          {spec.context_window ? <span className="shrink-0 rounded bg-panel-strong px-1.5 py-0.5 text-[9px] text-muted">{formatTokens(spec.context_window)}</span> : null}
           {spec.supports_image && <span className="shrink-0 rounded bg-brand-soft px-1.5 py-0.5 text-[9px] text-brand">{t("图片", "Image")}</span>}
           {ordered.length > 0 && <span className="shrink-0 rounded bg-panel-strong px-1.5 py-0.5 text-[9px] text-muted">{t(`推理 ${ordered.length} 档`, `${ordered.length} efforts`)}</span>}
         </button>
@@ -811,7 +812,10 @@ function ModelRow({
             </label>
           </div>
           <p className="text-[9.5px] leading-relaxed text-faint">
-            {t("支持 128K / 1M 写法；留空表示不声明，由 CLI 使用默认窗口。", "Accepts 128K / 1M; leave blank to let the CLI use its default window.")}
+            {t(
+              "支持 128K / 1M 写法（按 1000 进位，与底栏上下文占用同一套单位）；按 MiB 声明的窗口（如 1048576）会显示成 1M。留空表示不声明，由 CLI 使用默认窗口。",
+              "Accepts 128K / 1M (1000-based, same units as the context usage in the footer); MiB-based windows (e.g. 1048576) show as 1M. Leave blank to let the CLI use its default window.",
+            )}
           </p>
 
           <label className="flex items-center gap-2 text-[11px] text-ink-2">

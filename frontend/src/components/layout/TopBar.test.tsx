@@ -81,9 +81,9 @@ describe("TopBar 子智能体", () => {
     fireEvent.click(screen.getByLabelText("子智能体 2 个"));
 
     // 结束的用 CLI 的用量口径（tokens + duration_ms），运行中的按启动时刻走墙钟。
-    // 两个数之间不留空格（`12.5K/1:23`）：右侧提示是 shrink-0 的，空出来的每一像素
+    // 两个数之间不留空格（`12.8K/1:23`）：右侧提示是 shrink-0 的，空出来的每一像素
     // 都是从第二行的进度文字里扣的。
-    expect(screen.getByText("12.5K/1:23")).toBeInTheDocument();
+    expect(screen.getByText("12.8K/1:23")).toBeInTheDocument();
     expect(screen.getByText("5s")).toBeInTheDocument();
     expect(screen.getByText("Explore")).toBeInTheDocument();
   });
@@ -104,7 +104,7 @@ describe("TopBar 子智能体", () => {
     ];
     render(bar({ session: { id: "s1", cwd: "/w", state: "ready" }, subagents: running }));
     fireEvent.click(screen.getByLabelText("子智能体 1 个"));
-    expect(screen.getByText("47.4K/5s")).toBeInTheDocument();
+    expect(screen.getByText("48.5K/5s")).toBeInTheDocument();
   });
 
   it("第二行跟着子代理自己的工具调用走：CLI 的进度描述在 MCP 工具上是不动的", () => {

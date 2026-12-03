@@ -10,7 +10,7 @@ import { UsageStats } from "./UsageStats";
 import { TopBar } from "../layout/TopBar";
 import { PermissionPanel } from "../permission/PermissionPanel";
 import { AskUserQuestionPanel } from "../permission/AskUserQuestionPanel";
-import type { PermissionPayload } from "../../transport/types";
+import type { ModelSpec, PermissionPayload } from "../../transport/types";
 import { conversationTitle } from "../../lib/labels";
 import { foldReportedMode, resolvePermissionMode, sandboxModesUsable } from "../../lib/permissionModes";
 import { workspaceFor } from "../../lib/conversations";
@@ -20,7 +20,7 @@ import { isNewChat } from "../../lib/newChat";
 import { contentItemCount } from "../../lib/titles";
 import { isTurnHead } from "../../lib/model";
 import type { Item } from "../../lib/model";
-import { effortApply, effortFor, effortName, findOption, modelOptionsFromSettings } from "../../lib/providerForm";
+import { capacityApply, effortApply, effortFor, effortName, findOption, modelOptionsFromSettings } from "../../lib/providerForm";
 import { sessionToMarkdown } from "../../lib/sessionExport";
 import { copyText } from "../../lib/clipboard";
 import { downloadFile, sessionLogName } from "../../lib/download";
@@ -29,7 +29,7 @@ import { BrandMark, IconAlert, IconRetry } from "../common/Icons";
 import { askConfirm } from "../common/SystemDialogs";
 import { backgroundTasks, subagentsOnly } from "../../lib/backgroundTasks";
 import { runningTool } from "../../lib/process";
-import type { UsageSnapshot } from "../../lib/usage";
+import { formatTokens, type UsageSnapshot } from "../../lib/usage";
 import { draftKeyFor } from "../../lib/drafts";
 import { useBusyEnter } from "../../lib/busyEnter";
 import { MarkdownMediaContext, type MarkdownMedia } from "../common/Markdown";
@@ -396,6 +396,42 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
     });
 
   /**
+   * 换模型之后要重启进程才能让新的上下文窗口 / 最大输出生效。
+   *
+   * 这两个容量是进程启动参数（`settings.Env()` 里的 `CLAUDE_CODE_MAX_CONTEXT_TOKENS`
+   * 与 `CLAUDE_CODE_MAX_OUTPUT_TOKENS`），CLI 没有能改它们的控制请求。不重启的话，
+   * 同一提供商内换模型只是换了个模型名：CLI 仍按旧模型的窗口决定什么时候压缩，
+   * `modelUsage.contextWindow` 也照旧报旧值——界面上的「已用 / 窗口」分母是老的，
+   * 占用百分比与压缩时机一起错。所以和切档位一样，确认即重开。
+   */
+  const confirmCapacityRestart = (from: ModelSpec | undefined, to: ModelSpec | undefined) => {
+    // 只写数字、不重复「窗口」：文案里已经说了「容量」，两边都补前缀会读成
+    // 「窗口 200K → 窗口 1M」。最大输出同时声明时才单独标出来（它是另一个变量）。
+    // 用 `formatTokens`（展示口径，可近似）而不是输入框的 `formatCapacity`：
+    // 后者为了回显不漂移会把非整千的值原样写出来（1024000），这里是在讲给人听，
+    // 跟底栏的「已用 / 窗口」保持同一套写法。
+    const capacity = (spec: ModelSpec | undefined) => {
+      const parts = [spec?.context_window ? formatTokens(spec.context_window) : ""];
+      const out = spec?.max_output_tokens ? formatTokens(spec.max_output_tokens) : "";
+      if (out) parts.push(t(`输出 ${out}`, `output ${out}`));
+      return parts.filter(Boolean).join(" / ") || t("未声明", "not declared");
+    };
+    return askConfirm({
+      title: t("切换模型", "Switch model"),
+      message: busy
+        ? t(
+            `新模型的容量（${capacity(from)} → ${capacity(to)}）需要重启 claude 进程才能生效。对话记录与上下文都会保留，正在进行的一轮会被中断。`,
+            `The new model's capacity (${capacity(from)} → ${capacity(to)}) requires restarting the claude process. The conversation and its context are kept, but a running turn will be interrupted.`,
+          )
+        : t(
+            `新模型的容量（${capacity(from)} → ${capacity(to)}）需要重启 claude 进程才能生效。对话记录与上下文都会保留。`,
+            `The new model's capacity (${capacity(from)} → ${capacity(to)}) requires restarting the claude process. The conversation and its context are kept.`,
+          ),
+      confirmText: t("重启并切换", "Restart and switch"),
+    });
+  };
+
+  /**
    * 「添加为工作区」：把这条对话的 cwd 登记成授权目录，然后照常打开它。
    *
    * 走 store 的 `authorizeWorkspace`（探测 → 写不进去才请飞牛授权 → 登记），与
@@ -474,13 +510,20 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   // 用量只显示 CLI 真的给出的数字（换算与文案见 UsageStats / lib/usage）。
   // 转录回放时 store 里没有实时快照，就退回最后一条 result 上挂的那份。
   const liveUsage = activeId ? usage[activeId] : undefined;
-  // 窗口优先用 CLI 在 result.modelUsage 里给的；转录还原时拿不到，退回设置里配的模型窗口。
+  /**
+   * 上下文窗口取**当前这个模型在设置里声明的那个**，CLI 报的作兜底。
+   *
+   * 优先级反过来（CLI 优先）会有一个用户看得见的 bug：窗口是进程启动参数
+   * （`CLAUDE_CODE_MAX_CONTEXT_TOKENS`，见 `settings.Env()`），同一提供商内换模型走的是
+   * `set_model` 热切换，进程环境不跟着变，CLI 会一直报旧模型的窗口——界面上就是
+   * 「换了模型，上下文占用的分母还是老的」。快照还会随对话存进 `conversations.json`，
+   * 刷新之后照样是旧值。声明值代表用户此刻的选择，它才是该显示的那个数。
+   *
+   * 没声明时（大多数第三方模型）仍旧用 CLI 给的：那是它对模型名的判断，比我们准。
+   */
   const windowFromSettings = selectedOption?.spec.context_window;
   const base = liveUsage ?? stats.lastResultUsage;
-  const snap =
-    base && base.contextWindow === undefined && windowFromSettings
-      ? { ...base, contextWindow: windowFromSettings }
-      : base;
+  const snap = base && windowFromSettings ? { ...base, contextWindow: windowFromSettings } : base;
   // 「轮」用轮锚点数：重开对话时转录里没有 result 行，用 result 计数会归零。
   // **插话不算一轮**（与 `lib/turns.turnsOf`、`lib/process.turnSpans` 同一套锚点）：
   // 它并进当前回合，算进去的话底栏写着「2 轮」、右侧刻度却只有一格。
@@ -869,6 +912,18 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
               if (liveSession && effortApply(state, liveSession.effort, effort) !== "none") {
                 void (async () => {
                   if (await confirmEffortRestart(liveSession.effort ?? "", effort)) {
+                    await selectModel(provider, model, effort);
+                  }
+                })();
+                return;
+              }
+              // 上下文窗口 / 最大输出也是进程启动参数（`CLAUDE_CODE_MAX_*_TOKENS`）。
+              // 两个模型对「容量」的声明不一致时热切换只会换模型名，进程仍按旧模型
+              // 的窗口判断压缩、`modelUsage.contextWindow` 也照旧报旧值。与档位同理：
+              // 先把「要重启」问清楚，别让热切换这条无感的路上悄悄留一个错的分母。
+              if (liveSession && capacityApply(state, selectedOption?.spec, opt?.spec) !== "none") {
+                void (async () => {
+                  if (await confirmCapacityRestart(selectedOption?.spec, opt?.spec)) {
                     await selectModel(provider, model, effort);
                   }
                 })();

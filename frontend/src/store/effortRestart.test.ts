@@ -6,6 +6,20 @@ const calls: Array<{ url: string; init?: RequestInit }> = [];
 let sessionPostFails = false;
 /** 让 DELETE /api/session 回 404（进程已被空闲回收 / 别的设备关掉）。 */
 let sessionDeleteFails = false;
+/** `/api/sessions` 的返回；用例可以换成自己那一套（模型 / 档位不同的会话）。 */
+let sessionsPayload: unknown[] = [
+  { id: "s1", cwd: "/w", provider: "gw", model: "m1", effort: "high", state: "ready" },
+];
+/**
+ * `PUT /api/settings` 的回包。
+ *
+ * 真实后端回的是**整份**设置（`saveSettings` 拿它直接替换 store 里的 settings），
+ * 回 `{}` 会让 store 里的模型目录整个消失——需要按模型元数据判断的用例就查不到东西了。
+ */
+let settingsPayload: Record<string, unknown> = {
+  providers: [],
+  selected: { provider: "gw", model: "m1", effort: "low" },
+};
 
 vi.mock("../lib/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/runtime")>();
@@ -14,10 +28,15 @@ vi.mock("../lib/runtime", async (importOriginal) => {
     apiFetch: vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init });
       if (url === "/api/settings") {
-        return { providers: [], selected: { provider: "gw", model: "m1", effort: "low" } };
+        if (init?.method === "PUT") {
+          const patch = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+          settingsPayload = { ...settingsPayload, ...patch };
+          return settingsPayload;
+        }
+        return settingsPayload;
       }
       if (url === "/api/sessions") {
-        return { sessions: [{ id: "s1", cwd: "/w", provider: "gw", model: "m1", effort: "high", state: "ready" }] };
+        return { sessions: sessionsPayload };
       }
       if (url.startsWith("/api/session?id=") && sessionDeleteFails) {
         throw new Error("manager: 会话 s1 不存在");
@@ -98,6 +117,66 @@ describe("切推理等级后让它生效", () => {
   it("档位没变就不重开（换模型时尤其不能白杀一次进程）", async () => {
     await useAppStore.getState().selectModel("gw", "m1", "high");
     expect(calls.some((c) => c.url.startsWith("/api/session?id="))).toBe(false);
+  });
+});
+
+describe("换模型时的容量重启", () => {
+  beforeEach(() => seed("ready"));
+
+  /** 两个模型声明了不同的上下文窗口（同一提供商）。 */
+  function seedCapacities() {
+    sessionsPayload = [{ id: "s1", cwd: "/w", provider: "gw", model: "small", effort: "", state: "ready" }];
+    const providers = [
+      {
+        id: "gw",
+        name: "网关",
+        models: ["small", "big"],
+        model_meta: {
+          small: { context_window: 200_000, supports_image: false, reasoning_efforts: [] },
+          big: { context_window: 1_000_000, supports_image: false, reasoning_efforts: [] },
+        },
+      },
+    ];
+    settingsPayload = { providers, selected: { provider: "gw", model: "small", effort: "" } };
+    useAppStore.setState({
+      settings: settingsPayload as never,
+      sessions: [{ id: "s1", cwd: "/w", provider: "gw", model: "small", effort: "", state: "ready" }],
+    } as never);
+  }
+
+  // 上下文窗口 / 最大输出是 `CLAUDE_CODE_MAX_*_TOKENS` 两个进程环境变量，
+  // `set_model` 热切换改不到它们：不重启的话 CLI 会一直按旧模型的窗口压缩，
+  // `modelUsage.contextWindow` 也照旧报旧值（界面上的分母是老的）。
+  it("容量变了要按同一 id 重开，不只是热切换", async () => {
+    seedCapacities();
+
+    await useAppStore.getState().selectModel("gw", "big", "");
+
+    expect(calls.some((c) => c.url.startsWith("/api/session?id="))).toBe(true);
+    const resume = calls.find((c) => c.url === "/api/session" && c.init?.method === "POST");
+    expect(JSON.parse(String(resume?.init?.body))).toEqual({ cwd: "/w", resume: "s1" });
+  });
+
+  it("容量一样就只热切换，不白杀一次进程", async () => {
+    seedCapacities();
+
+    await useAppStore.getState().selectModel("gw", "small", "");
+
+    expect(calls.some((c) => c.url.startsWith("/api/session?id="))).toBe(false);
+  });
+
+  // 新对话页的空壳也可能已经起了进程（新建后还没发消息）：那时换到容量不同的模型
+  // 同样是热切换只换模型名，窗口仍是旧的。这条分支以前漏了容量判定。
+  it("空壳已经起了进程时也要判容量", async () => {
+    seedCapacities();
+    useAppStore.setState({
+      conversations: [{ id: "s1", cwd: "/w", title: "", messages: 0 }] as never,
+      items: {},
+    } as never);
+
+    await useAppStore.getState().selectModel("gw", "big", "");
+
+    expect(calls.some((c) => c.url.startsWith("/api/session?id="))).toBe(true);
   });
 });
 

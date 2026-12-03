@@ -579,7 +579,7 @@ describe("compact_boundary", () => {
     expect(items[0]).toMatchObject({ kind: "system", subtype: "compact_boundary" });
     const text = (items[0] as Extract<Item, { kind: "system" }>).text;
     expect(text).toContain("上下文已自动压缩");
-    expect(text).toContain("195.3K");
+    expect(text).toContain("200K");
   });
 
   // 转录里落盘的是 camelCase（`compactMetadata` / `preTokens`），实时帧才是 snake_case。
@@ -594,7 +594,7 @@ describe("compact_boundary", () => {
     expect(items).toHaveLength(1);
     const text = (items[0] as Extract<Item, { kind: "system" }>).text;
     expect(text).toContain("上下文已手动压缩");
-    expect(text).toContain("360.3K");
+    expect(text).toContain("368.9K");
   });
 });
 

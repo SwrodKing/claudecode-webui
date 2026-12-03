@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { UsageStats, UsageSummary } from "./UsageStats";
 
 // 真实帧算出来的快照（见 lib/usage.test.ts）。
+// 数字按 token 的十进制口径取（1000 进位），期望值就是「人眼看这一串数字该读到什么」。
 const SNAP = {
   contextTokens: 9312,
   contextWindow: 200000,
@@ -12,8 +13,8 @@ const SNAP = {
   cacheCreationTokens: 300,
   outputTokens: 7000,
   turnInputTokens: 1_000_000,
-  sessionInputTokens: 2_048_000,
-  sessionOutputTokens: 20_480,
+  sessionInputTokens: 2_000_000,
+  sessionOutputTokens: 20_000,
   genMs: 4000,
   genTokens: 840,
   thinkingTokens: 4000,
@@ -23,7 +24,7 @@ const SNAP = {
 describe("UsageSummary", () => {
   it("显示轮数 / 会话累计 / tok/s（工具数在弹层的累计里）", () => {
     render(<UsageSummary snap={SNAP} turns={3} events={40} />);
-    // 中间那个是**会话累计**（输入含缓存 + 输出）：2048K + 20.5K ≈ 2M，
+    // 中间那个是**会话累计**（输入含缓存 + 输出）：2M + 20K ≈ 2M，
     // 不是上下文占用、也不是本轮消耗。
     // 840 tok ÷ 4s = 210 tok/s；不是整轮输出 ÷ 整轮 API 耗时。
     expect(screen.getByText("3 轮 · 2M · 210 tok/s")).toBeInTheDocument();
@@ -48,7 +49,7 @@ describe("UsageSummary", () => {
         events={3}
       />,
     );
-    expect(screen.getByText("1 轮 · 10.3K")).toBeInTheDocument();
+    expect(screen.getByText("1 轮 · 10.5K")).toBeInTheDocument();
   });
 
   it("没有 usage 时退回事件计数，不编造 token 数", () => {
@@ -91,7 +92,7 @@ describe("ContextUsage", () => {
 
     const panel = screen.getByRole("dialog", { name: "用量" });
     expect(trigger).toHaveAttribute("aria-expanded", "true");
-    expect(panel).toHaveTextContent("已用9.1K / 195.3K");
+    expect(panel).toHaveTextContent("已用9.3K / 200K");
     // 会话累计与缓存明细合成一块，不挂分组标题；输入 / 输出各占一行
     expect(panel).not.toHaveTextContent("会话累计消耗");
     expect(panel).not.toHaveTextContent("缓存（最近一次请求）");
@@ -101,7 +102,7 @@ describe("ContextUsage", () => {
     // 未命中缓存 = 这次请求没吃到缓存的输入侧，排在缓存读取上面
     expect(panel).toHaveTextContent("未命中缓存12");
     expect(panel).not.toHaveTextContent("新输入");
-    expect(panel).toHaveTextContent("缓存读取8.8K");
+    expect(panel).toHaveTextContent("缓存读取9K");
     expect(panel).toHaveTextContent("缓存写入300");
     expect(panel).toHaveTextContent("缓存命中97%");
     // 速度用最近一次请求的输出（840 ÷ 4s），累计行报轮 / 工具 / 事件
@@ -132,8 +133,8 @@ describe("ContextUsage", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: /上下文占用 6%/ }));
     const panel = screen.getByRole("dialog", { name: "用量" });
-    expect(panel).toHaveTextContent("合计61.2K tok");
-    expect(panel).toHaveTextContent("输入60.1K");
+    expect(panel).toHaveTextContent("合计62.7K tok");
+    expect(panel).toHaveTextContent("输入61.5K");
     expect(panel).toHaveTextContent("输出1.2K");
   });
 
@@ -172,11 +173,11 @@ describe("ContextUsage", () => {
         events={12}
       />,
     );
-    const trigger = screen.getByRole("button", { name: "2 轮 · 20.7K · 200 tok/s" });
+    const trigger = screen.getByRole("button", { name: "2 轮 · 21.2K · 200 tok/s" });
     expect(trigger.querySelector("svg")).toBeNull();
     fireEvent.click(trigger);
     const panel = screen.getByRole("dialog", { name: "用量" });
-    expect(panel).toHaveTextContent("合计20.7K tok");
+    expect(panel).toHaveTextContent("合计21.2K tok");
     expect(panel).toHaveTextContent("生成速度200 tok/s");
     // 占用那一段整块不出现（没有窗口就不报百分比），也不留一个空标题。
     expect(panel).not.toHaveTextContent("上下文占用");

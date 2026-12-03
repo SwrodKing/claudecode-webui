@@ -431,6 +431,123 @@ describe("ChatPane 跨提供商切模型", () => {
   });
 });
 
+// 上下文窗口 / 最大输出是**进程启动参数**（`CLAUDE_CODE_MAX_CONTEXT_TOKENS` /
+// `CLAUDE_CODE_MAX_OUTPUT_TOKENS`）。同一提供商内换模型走 `set_model` 热切换，进程
+// 环境不跟着变，CLI 会一直按旧模型的窗口判断压缩、`modelUsage.contextWindow` 也照旧
+// 报旧值——界面上的「已用 / 窗口」分母是老的。所以容量变了同样要重启。
+describe("ChatPane 换模型时的容量重启", () => {
+  const capacities = {
+    providers: [
+      {
+        id: "gw-a",
+        name: "网关 A",
+        models: ["small", "big"],
+        model_meta: {
+          small: { name: "Small", context_window: 204_800, supports_image: false },
+          big: { name: "Big", context_window: 1_048_576, supports_image: false },
+        },
+      },
+    ],
+    selected: { provider: "gw-a", model: "small", effort: "" },
+  };
+
+  function setupCapacity(state: "busy" | "ready", answer: boolean, model = "small") {
+    const selectModel = vi.fn();
+    setup(
+      "c1",
+      [conv({ messages: 2 })],
+      [{ id: "c1", cwd: "/data/ws", state, provider: "gw-a", model }],
+    );
+    act(() => {
+      useAppStore.setState({ settings: capacities as never, selectModel } as never);
+    });
+    vi.mocked(askConfirm).mockResolvedValue(answer);
+    fireEvent.click(screen.getByRole("button", { name: "模型与推理等级" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /模型/ }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /Big/ }));
+    return selectModel;
+  }
+
+  it("窗口变了要确认，取消就不换", async () => {
+    const selectModel = setupCapacity("ready", false);
+
+    await waitFor(() => expect(askConfirm).toHaveBeenCalled());
+    expect(String(vi.mocked(askConfirm).mock.calls[0][0].message)).toContain("200K → 1M");
+    expect(selectModel).not.toHaveBeenCalled();
+  });
+
+  it("确认之后才交给 store", async () => {
+    const selectModel = setupCapacity("ready", true);
+
+    await waitFor(() => expect(selectModel).toHaveBeenCalledWith("gw-a", "big", ""));
+  });
+
+  it("进行中也照样确认，文案写明会被中断", async () => {
+    setupCapacity("busy", false);
+
+    await waitFor(() => expect(askConfirm).toHaveBeenCalled());
+    const options = vi.mocked(askConfirm).mock.calls[0][0];
+    expect(options.title).toBe("切换模型");
+    expect(String(options.message)).toContain("正在进行的一轮会被中断");
+    expect(options.confirmText).toBe("重启并切换");
+  });
+});
+
+// 窗口是进程启动参数，CLI 报的 `modelUsage.contextWindow` 会一直是**进程启动时那个
+// 模型**的窗口。同一提供商内热切换之后，界面上的分母必须跟着当前选中的模型走，
+// 否则「换了模型，上下文占用还是按老窗口算」（用户报的就是这个）。
+describe("ChatPane 上下文窗口的分母", () => {
+  const settings = {
+    providers: [
+      {
+        id: "gw-a",
+        name: "网关 A",
+        models: ["small", "big"],
+        model_meta: {
+          small: { name: "Small", context_window: 204_800, supports_image: false },
+          big: { name: "Big", context_window: 1_048_576, supports_image: false },
+        },
+      },
+    ],
+    selected: { provider: "gw-a", model: "small", effort: "" },
+  };
+
+  function setupWindow(model: string, contextWindow: number) {
+    setup("c1", [conv({ messages: 2 })], [{ id: "c1", cwd: "/data/ws", state: "ready", provider: "gw-a", model }]);
+    act(() => {
+      useAppStore.setState({
+        settings: settings as never,
+        // 快照里留着旧进程报的窗口（200K）：热切换之后 CLI 不会改口。
+        usage: { c1: { contextTokens: 100_000, contextWindow } },
+      } as never);
+    });
+    fireEvent.click(screen.getByRole("button", { name: /上下文占用/ }));
+    return screen.getByRole("dialog", { name: "用量" });
+  }
+
+  it("CLI 报的旧窗口不会盖掉当前模型声明的窗口", () => {
+    // 100000 / 1048576 ≈ 9.5% → 10%，而不是 100000 / 200000 = 50%。
+    const panel = setupWindow("big", 200_000);
+    expect(panel).toHaveTextContent("已用100K / 1M");
+    expect(panel).toHaveTextContent("10%");
+  });
+
+  it("模型没声明窗口时仍用 CLI 报的", () => {
+    setup("c1", [conv({ messages: 2 })], [{ id: "c1", cwd: "/data/ws", state: "ready", provider: "gw-a", model: "plain" }]);
+    act(() => {
+      useAppStore.setState({
+        settings: {
+          providers: [{ id: "gw-a", name: "网关 A", models: ["plain"], model_meta: { plain: { name: "Plain" } } }],
+          selected: { provider: "gw-a", model: "plain", effort: "" },
+        } as never,
+        usage: { c1: { contextTokens: 100_000, contextWindow: 200_000 } },
+      } as never);
+    });
+    fireEvent.click(screen.getByRole("button", { name: /上下文占用/ }));
+    expect(screen.getByRole("dialog", { name: "用量" })).toHaveTextContent("已用100K / 200K");
+  });
+});
+
 describe("ChatPane 切推理等级", () => {
   // `--effort` 只在进程启动时固定，切档位必须重启进程；重启会中断正在进行的一轮，
   // 所以和切提供商一样要二次确认。**不做「等这一轮结束自动重开」**：档位是全局设置，
