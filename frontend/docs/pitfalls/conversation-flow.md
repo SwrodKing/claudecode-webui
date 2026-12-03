@@ -1,0 +1,299 @@
+# 对话流：回放 / 队列 / 草稿 / @引用
+
+> 从 frontend/AGENTS.md「不可破坏的约定」拆出（规则 2、16、17、18、19、24、28、29、30、34）。每一条都已在代码里修好——**别改回去**。
+
+2. **`lib/normalize` 的「替换而非追加」不能退化**。流式增量与完整消息是两套数据，
+   追加会导致每句话重复显示。
+
+16. **对话 id 是稳定 UUID**：新建由后端生成并同时用于 `--session-id`；打开旧对话必须
+    `POST /api/session {resume:id}`，不能用 ensure/create 顶替。localStorage 的
+    `ccweb-active-session` 存的就是这个 id。
+
+17. **打开对话先回放 transcript 再连 WS**：`--resume` 不会回放历史；`openConversation`
+    会读 `/api/history/transcript` 并用 `applyCLI(items,line,timestamp)` 折叠。
+    **「要不要回放」只认 `hydrated`（本次页面生命周期里这个 id 回放过没有），不要看
+    `items[id]` 是否为空，也不要用对话元数据（`messages` / `title`）预判**：
+    - 另一台设备上正在跑的对话，本机列表可能还是旧的（`messages: 0`、`title: ""`）；
+      用户点开它时 WS 的几条实时帧又能让 `items` 立刻非空。两种短路都会把**整段更早
+      的历史**跳过去——界面上只剩进入之后的内容，标题也退回「新对话」（标题是从
+      `items` 的首条用户消息推出来的），只有刷新整页才恢复（store 重建 → 重新回放）。
+    - 合并用 `mergeReplayed(next, items[id])`（转录为主、本地更晚的条目接在后面），
+      所以「重复回放会叠成两份」的前提已经不存在了；真没有转录时后端回 404，
+      一次请求的代价远小于丢一段对话。
+    **转录与 `POST /api/session` 并行，不等 claude 拉起**：`--resume` 要 spawn 子进程再等
+    `initialize` 握手，冷启动几秒里只回放历史会让人盯着「正在启动 Claude…」看空屏；转录是
+    磁盘上的 jsonl，跟进程无关（会话起不来的 catch 分支早就是这么做的）。顺序仍是
+    「历史与进程并行 → 两边都落定 → 再 `connect`」，WS 连接排在后面，实时事件不会插进
+    回放中间。`openConversation` 的第三个参数 `onHistory` 在历史铺好（含「本地已有 items」
+    与「没有转录」两种立即返回）时触发一次——历史记录页靠它先收起自己，让用户在对话区
+    看历史、子进程在后台继续握手。
+    **首次连上「正在跑」的会话要重读一次转录**（`refreshHistoryAfterAttach`）：
+    回放读的是 t0 的磁盘快照，`connect` 是握手之后（t1）才建立的，t0..t1 之间 CLI
+    产生的内容既不在快照里、也没有水位可补（第一次连上只对齐序号）。表现就是
+    「少了几条思考 / 工具」。只在 `info.state === "busy"`（或快照带 `busy`）且本次
+    确实回放过（`hydrated`）时做：空闲会话的转录早就写完了，重读是浪费。
+    重读窗口期间到达的实时事件先压进 `pendingLive`，读完后只放行 `seq > floor`
+    的那些——`seq <= floor` 的内容已经在刚读到的转录里，再应用一遍就是重复。
+    **顺序是「先冲缓冲、再合并转录」**（`settleBuffered` → `mergeReplayed`）：压着的
+    那段时间正好是两边的交汇点，`mergeReplayed` 在交界处按内容去重（工具卡片比
+    `tool_use_id`，助手正文/思考比「逐字相同 + 时间接近」）。反过来先合并再把缓冲冲进
+    store 就没有交汇点了，`applyCLI` 只按内容块重建、不跟已有历史比——同一条回答会
+    显示两遍（有回归用例）。`settle` 在这里必须是 **false**：会话还在跑，此刻的流式
+    气泡是正在进行的那条消息，收掉它会让正文在完整版本顶上来之前先闪一下空白。
+    **顶部那条横条只在「真的连不上」时出现，自动重连期间一条都不画**：
+    自动重连（`connecting` / `reconnecting`）最多 3 次、合计不到 4 秒（`SESSION_RETRY`），
+    这段时间输入框提示已经写着「正在重连…」。横幅是 `flex` 列里 `shrink-0` 的一行，
+    插进去会把 `flex-1` 的消息区压短、消失时又长回来——手机切一次网络、进程重启一次，
+    界面就上下抖一下，而用户并没有任何可做的事。所以只有两种结局出**红条 + 重连按钮**：
+    `failed`（自动重连用尽）与 `closed`（进程结束 / 主动断开）。`closed` 立刻显示，
+    `failed` 过 `CONN_BAR_DELAY` 才显示（重连成功后同一帧里收起，不闪）。
+    **重连成功失败都不弹 toast**：红条已经在说同一件事，两条并列只是同一句话两遍。
+    **重试次数有限**：无限退避的代价是「界面一直转、用户永远不知道它是不是真的连不上」；
+    用尽之后必须停下来把结论（红条 + 重连按钮）交出去，等下一次用户动作或网络恢复
+    （`retryNow` 在放弃之后会重新给满一轮预算，没放弃时不清零——否则切前台就把上限续上了）。
+    **系统通道（`/ws` 不带 id）反过来不设上限**（`SYSTEM_RETRY`，退避放到 10 秒）：它跟
+    对话无关，长期离线之后必须自己接上，否则更新提示与别的设备新建的对话永远收不到。
+    **同一套判据要贯穿所有「还在重连吗」的旁路**：输入框提示（`Composer` 的 `connLost`）
+    在 `failed` / `closed` 时改口成「点上方『重连』重试」；`waitForOpen` 见到 `failed`
+    立刻返回而不再空等超时。少一处，用户就会在「连接已经不会自己好了」之后还继续
+    等一句假话。
+    **「没有连接」不等于「正在重连」**（`conns[sid]` 缺席 = `idle`）：有一种对话压根
+    不会有连接——cwd 不在任何授权工作区里（测试期留下的会话、工作区被移除之后的历史，
+    也就是侧栏「其他对话」那一组）。`POST /api/session {resume}` 对它们必然 403
+    （后端 `ensureCwdAuthorizedReal`），进程没起来，于是既没有 WS 也没有红条，
+    界面只剩一句永远在说的「正在重连…」，用户既等不到也点不到任何东西（截图复现过）。
+    现在这条结论落在 `store.blocked[sid]`（`{cwd, text}`）：
+    - **判据来自后端那句 403**（`lib/conversations.UNAUTHORIZED_CWD_MARKER` 认
+      「目录未授权」），**不要自己看 `workspaceFor(conv.cwd) === ""` 推**：没有工作区
+      列表的部署（老配置 / 单测装配）里后端是放行的，前端自己推会把那种部署下每一条
+      对话都判成未授权。历史照旧回放（与「会话起不来 ≠ 历史读不到」同一条）。
+    - 对话区出**黄条 + 「添加为工作区」**（`ChatPane` 的 blocked 分支），输入框提示
+      直接用 `blocked.text`（`Composer` 的 `connHint`，它优先于 `connLost` /
+      「正在重连…」两档）。**不自动登记工作区**：这是用户自己删掉或从没授权过的目录，
+      点开一条旧对话就把它加回白名单等于绕过他的意图，按钮才是最清楚的问法。
+    - 按钮走 `store.authorizeWorkspace`（探测可写 → 写不进去才请飞牛授权 → 登记），
+      历史记录页那条「未授权目录自动添加授权」用的是**同一份**；两个入口各写一套的话，
+      「什么时候会弹飞牛授权页」迟早两边不一致。成功后 `openConversation` 撤掉
+      `blocked` 并照常 resume。
+    **只有「当前那条 socket」的 onclose 才驱动重连**：重连之前那条迟到的 onclose 会在
+    新连接已经 open 之后到达，那时再生一轮的话，`openSocket` 会把活着的 socket 覆盖掉
+    （泄漏一条连接、心跳也跟着停）。
+
+18. **列表标题**走 `conversationTitle(自定义标题, items, locale)`：自定义 > 首条用户消息 >
+    “新对话”。不要用目录名当空对话标题。
+    **但标题的权威来源在列表接口里，不在本机的 `items`**：`/api/conversations` 的 `title`
+    由后端 `history.List` 现算（转录里的 CLI 标题行 > 首条 user 消息 > 文件名），所以
+    另一台设备即使从没打开过这条对话，侧栏也能显示标题。前端只在 `c.title` 为空时才
+    看 `items`。
+    后端在**首条消息落盘**时就会广播一次 `conversations.changed`（`watchFirstTranscript`
+    的探针），不等回合结束——长任务跑几分钟，那期间别的设备不能一直停在「新对话」；
+    回合结束那次（`pendingTurn`）只是兜底。
+
+19. **归档/删除后**要刷新对话列表；删除是不可撤销的（后端会结束进程并删掉磁盘上的转录），
+    确认框必须写清这一点。归档相反：它不动转录。
+    **历史记录页支持多选删除，但刻意没有「全选」**（`HistoryPage` 的 `selecting`/`selected`）：
+    每一条都是磁盘上一份不可恢复的转录，「全选」会把「清理几条」变成一次手滑删掉整个
+    工作区的历史。要批量删就一条条勾，页头按钮上写的数字必须等于眼睛看到的勾——
+    所以**搜索筛掉的条目要从选择里摘掉**（否则用户会删掉此刻根本看不见的对话）。
+    多选态下行内那两颗固定按钮（归档 / 删除）整组隐藏，右键菜单也不弹：删除已经在页头，
+    同时可点只会误触。走 `store.deleteConversations(ids)`：**逐条串行**复用
+    `deleteConversation`（每条都要等后端 `Manager.Close`，并发没有收益），而且**落点只算一次**
+    ——先切到名单外的下一条再逐条删，否则每条都会各自挑一次「下一条」，挑出来的可能也在
+    名单里，等于白起一个进程再删掉。有失败就**停在多选态**，不谎报全部删掉。
+    历史记录页底部那块「残留转录」（`OrphanTranscripts`）是**升级兜底**，不是常驻功能：
+    老版本的删除只写墓碑不删 jsonl，那些残骸没有任何入口能清掉。**一条都没有时整块
+    不渲染**；它是历史页里唯一会自己发起请求的块（`/api/conversations/orphans`），
+    拉不到就当作没有（不为它弹红条——兜底入口报错比不显示更像故障）。
+    当前对话被归档时**回到「新对话」页**（`setActive(null)`，localStorage 的
+    `ccweb-active-session` 一并清掉），**不要**自动打开同工作区的下一条：那个「下一条」只是
+    按最近活跃猜的，用户归档完想停下时却被拉进另一个对话、又起一个 claude 进程。
+    删除当前对话仍打开该工作区的下一条（没有就空态）——删除的意图是「继续干活」。
+    **已归档的对话禁止点进去**（对齐 DSH：归档 = 从当前视图收起）：侧栏行与历史记录行
+    都先看一眼 `c.archived`，命中就 `showToast(「需要先取消归档」)` 并 return，**不要**打开
+    对话（历史记录页在「全部 / 仅已归档」下会列出这些行，正是误点的来源）。
+    行尾那颗「取消归档」按钮不受影响——它就是用户该走的那条路。
+    **归档/取消归档是乐观更新**（`archiveConversation`）：先就地改那一行的 `archived`、
+    归档当前对话时立刻 `setActive(null)`，PATCH 在后台发——回包后面那次
+    `refreshConversations()` 是全量重建（旧实现要重扫每份转录，NAS 上秒级），等它等于让
+    一次勾选卡住一屏。所以列表重建改成 `void`（不挡交互），失败时**只回滚那一行**并报错；
+    归档当前对话失败时还要把 `activeId` 放回它（只在没人抢先切走时），否则用户停在一个
+    空的「新对话」页上、原来那段对话不见了。删除同理但不需要回滚：它清掉的是整条对话。
+    **归档一条还有活在跑的对话要先问一句**（对齐 DSH 的 `archive.confirm`）：
+    归档在后端等价于 `Manager.Close`——进程被杀，这一轮连同工具、子代理、后台命令一起
+    作废，而且**不会自动继续**。确认框在 **store** 里（`archiveConversation`），不在三个入
+    口各写一份：① 本机状态判得出来（`lib/conversations.localArchiveBlockers`：`state ===
+    "busy"`、挂起审批条数、`liveTasks`）就当场 `askConfirm`，确认后带 `force` 发——
+    不必先发一次注定被拒的请求，`Manager.Close` 要等进程真正退出，那个往返不便宜；
+    ② 本机判不出来（那一轮挂在别的设备上、状态还没同步）时照常发，后端回
+    **409 + `code: "conversation/active"` + `activity[]`** 兜底，这时先回滚那次乐观更新、
+    再把清单问给用户。`ApiError` 带着 `status`/`body` 就是为这条路径加的——只凭
+    `message` 分辨不出「要确认」与「真失败」，前者不该报红字。
+    判据**不包含 `starting`**：那一轮还没开始，手里没有东西可丢（后端同一档）。
+    文案由 `archiveWarning` 从清单生成，**必须写明「被停掉的工作不会自动继续」**——
+    用户以为取消归档就能接着跑的话，回来看到的是一轮没有 result 的半截对话。
+    空闲对话静默归档（它就是「从当前视图收起」，问一句纯属挡路）。
+    **归档还要丢掉这条对话的待发送队列**（`dropArchiveQueue`）：进程都没了，自动发送
+    只由「本轮正常结束的 result」触发，那几条再也不会发出去——留着的话取消归档重开时
+    会看见一屏从没发出去的旧消息。丢掉时 `showToast` 说一声，不能静默消失。
+
+24. **回合进行中的消息走「待发送」队列，不许直接写 stdin 之外的地方**（`lib/queue.ts` +
+    `store.queued`）：插话要带 **`priority: "now"`**（`sendPrompt` 的第 4 个参数）——只写裸
+    user 帧的话 CLI 按默认的 next 处理，要等本轮工具收尾，看起来跟排队一样（「插话没生效」
+    就是这么来的）。**忙时 Enter / 发送按钮投递哪一档由「繁忙时的发送行为」决定**
+    （`lib/busyEnter.resolveBusySubmit`，设置 → 通用里那一行，对齐 DSH 的 composer-enter）：
+    Enter 与右下角发送按钮**共用偏好那一档**，`Ctrl/⌘+Enter` 永远用**另一档**。默认
+    「排队发送」＝按 Enter 只调 `onQueue`（草稿清空，消息进输入框**上方**的待发送面板）、
+    `Ctrl/⌘+Enter` 才是 `onSend`（立刻插话）；切到「插话发送」后两个手势互换。偏好只存本机
+    （`ccweb-busy-enter`，`lib/busyEnter.ts`）＋跨标签页同步，不进 `settings.json`。空闲时按
+    Enter / 发送按钮就是「立刻发」，只有队列里还压着暂停的消息时才排在队尾（否则新消息会
+    插到前面那条之前；`enqueuePrompt` 在主手势入队后马上发队首，顺序不变），`Ctrl/⌘+Enter`
+    永远**越过队列**直接发。面板每条**点正文就地展开
+    编辑框**（Enter 保存 / Shift+Enter 换行 / Esc 取消，`lib/queue.updatePrompt` 保持位置；正文与
+    附件都清空等于删掉，附件可逐个移除）、右侧垃圾桶直接删（编辑态里也有「删除」）、可用右侧箭头立即发。编辑态要调
+    `onEditingQueued(qid|null)`：store 会**按住自动发送**（`editingQueuedId`），编辑结束后补发——
+    不按住的话这一轮结束时会把改到一半的旧文本发出去。
+    **进行中且有草稿（`hasDraft` = 正文或附件非空）时，右下角主按钮必须是「发送」，中断缩成
+    旁边的 28px 小圆钮**：手机键盘的回车是换行，只给中断就等于没法插话；草稿清空后再换回单一中断。
+    主按钮的 `aria-label` / 悬停说明跟着偏好走（「发送并排队」/「发送并插话」），点它等同于
+    按 Enter——两处走同一个 `resolveBusySubmit`，不要各判一套。ChatPane 底栏那行操作提示同理。
+    **触屏上提交成功之后要收起软键盘**（`Composer.submit` 清完草稿后 `el.blur()`）：
+    消息已经交出去了（直接发或进待发送队列），键盘还占着半屏，挡住的正是刚发出去那条与
+    随后的回复；桌面上不能 blur——按 Enter 之后接着打下一句是常态，收掉焦点还得再点一次
+    输入框。判据是**指针精度**（`lib/pointer.hasTouchPointer`，`(pointer: fine)` 的反面）
+    而不是宽度断点：平板横屏够宽，但仍然是触屏、一样是软键盘。
+    **发送失败（草稿保留）与 sendBlocked 时不动焦点**：那是「还没发出去」，收键盘等于
+    让人重新点一次才能改。编辑待发送那一条的编辑框不在此列——它按 Enter 是保存，不是发送。
+    投递时机由 store 决定：**只有「本轮正常结束的 `result`」发队首**（判定在
+    `lib/queue.shouldFlushAfter`），被中断/出错时留在队列里；`session.state ready`、切对话、
+    重连都**不**触发——那会在用户按 Esc 之后偷偷把消息发出去。队列跟着对话走（`queued[sid]`），
+    上限 `MAX_QUEUED`（8 条，附件是 base64 常驻内存），只在内存里、刷新即丢。
+    **输入框草稿相反**：正文按对话存 localStorage（见规则 30），重进前端还在。
+
+28. **会话起不来 ≠ 历史读不到**：`openConversation` 在 `POST /api/session` 失败
+    （claude 未安装 / 版本被删 / 409 并发冲突）时仍然要 `loadTranscript()` 回放转录，
+    然后再报错。少了这一步，界面会显示「开始新的对话」，看起来像整段对话被弄丢。
+
+29. **正文图片走 `![]()` → `/api/fs/raw`，不做「裸路径自动变链接」**：`lib/markdownMedia.ts`
+    是唯一解析入口。相对路径按**会话 cwd** 解析（实测：模型在 cwd 等于工作区时写
+    `probe/x.png`，cwd 在工作区外时写绝对路径），绝对路径必须先确认落在 cwd 内、再换算成
+    相对写法（后端 `fsapi.cleanRel` 明确拒绝绝对路径）。只内联位图：SVG 的 data URI 一律
+    拒绝（同源页面里 SVG 能带脚本），http(s) 图片不自动加载（会向第三方暴露「这条消息被
+    看了」），降级成链接；加载失败退回字面语法，宁可显示原文也不要破图。
+    **不做裸路径识别**：正文里「我改了 `README.md`」和「点开 README.md」长得一模一样，
+    自动 linkify 会把每一处文件提及都变成按钮。图片语法是明确意图，裸路径不是。
+    `MarkdownMediaContext` 只在 `ChatPane` 提供；`FilesPanel` 的 md 预览不提供，退回旧行为
+    （图片语法显示成字面文本）——那里的相对基准是文件所在目录而不是工作区根，
+    要支持得先给 `resolveMedia` 加 base 前缀。
+    **放大弹窗顶部的「在右侧栏打开」**（`ImageLightbox` 自绘的顶部栏）走
+    `useSidebarStore.openRequest`，请求里带**单调递增的 `seq`**（只存路径的话，同一张图
+    点第二次值没变，effect 不会重跑）。
+    **消费者只能有一个**：`RightSidebar` 读 store → `openTab("files")` + 把请求存进自己的
+    state → 作为 `pending` prop 透传给 `FilesPanel`（后者按 `seq` 去重并调 `openPath`）。
+    曾经让两个组件各自订阅 store，结果是「先开标签、面板才挂载」，先挂载的那个把 seq 用掉、
+    后挂载的永远看不到请求——首次进入前端时只开了「文件」标签、不进预览。
+    `FilesPanel` 在 `cwd` 为空时**必须不消费**（留着等下一轮），否则 `readFile` 抛
+    「未选择工作区」，这次点击照样白丢。data URI 的内联图片没有相对路径，因此不显示这个按钮。
+    **请求是一次性的，由 store 记「已消费」**：`RightSidebar` 处理完必须
+    `consumeOpenFile()`（子代理那条是 `clearSubagentView()`）。右侧栏「关掉就卸载」，
+    只靠组件内的 `useRef(0)` 记已处理，重新挂载时 ref 归零，同一请求会被重放——
+    用户只是收了侧栏，再打开却又被拉进一张早就看完的图 / 一个子代理标签。
+    同理，「文件」标签关掉时要清掉透传给 `FilesPanel` 的 `pending`（面板重新挂载后
+    它的去重 ref 也归零）。子代理请求的 `nonce` 因此走**模块级计数器**：请求清空后
+    若从 state 里读上次的 nonce，同一个子代理点第二次会拿到重复序号而被丢掉。
+    **灯箱自身是三段布局**（顶部栏 / `flex-1 min-h-0` 的图片区 / 缩放栏），移动端走
+    `Dialog` 的 `centered`（视口居中 + 四角圆角），不要退回底部 sheet：贴底会把图片压在
+    屏幕下沿，`76dvh` 的图加上下两条栏还会顶出 `max-h`。`key={src}` 让换图时缩放复位——
+    `src` 为空时组件只是 return null，state 还留着。
+    **缩放控件只有一份**（`common/Zoomable.tsx`：`ZoomBar` + `ZoomableImage` + `stepZoom`），
+    正文灯箱与右侧栏文件预览共用；缩放状态由调用方持有，因为复位时机不同——
+    灯箱按 `src`（`key={src}`），侧栏按选中的路径（`<FilePreview key={path}>`）。
+    只有图片给缩放条：PDF 走 `<iframe>` 自带控件，文本/markdown 没有缩放的概念。
+    **显示尺寸由 `fitSize()` 算，不是纯 CSS**：基准是 `min(原始像素, 适应窗口)`
+    ——小图按原样显示（放大只会糊），大图按长边缩进窗口；`zoom` 再在这个基准上等比放大。
+    `object-fit: scale-down` 看着像，但它在 zoom>1 时会把尺寸锁死在原始像素，缩放直接失效；
+    `h-full w-full object-contain` 又会把小图拉到窗口大小。所以 `ZoomableImage` 用
+    `ResizeObserver` 量窗口、用 `onLoad` 量原图，把结果写进 img 的 `width/height`。
+    **两种取景方式，由 `pannable` 分**：默认（根节点 `h-full w-full` 供测量）把滚动交给
+    调用方的 `overflow-auto`；`pannable` 自己接管取景、不再有滚动条。**两处都开 `pannable`**：
+    - 灯箱：图片区自己 `overflow-hidden`，图片靠 `transform: translate(calc(-50% + Npx))`
+      平移（`left-1/2 top-1/2` 定位），**不再有滚动条**——放大后两个轴都可能溢出，
+      滚动条那套得分别去抠两个角落的滑块，拖动才是这个场景的手势。
+    - 侧栏文件预览**也开**（2026-11 起）：理由同上，窄侧栏里两条滚动条几乎没法用。
+      所以 `FilePreview` 在图片分支把外层从 `dsh-scroll overflow-auto` 换成
+      `overflow-hidden p-2`——**外层不能再是滚动容器**，否则放大后还会多出一条横向
+      滚动条，而 `pannable` 那层本来就不滚动。文本 / markdown / Office / PDF 分支
+      仍然走外层滚动，别把那层一起改掉；缩放条的显示条件与这个类名判断共用同一个
+      `imageView`，两处各写一遍条件迟早会漏一处。
+    `pannable` 的手势细节（两处共用，改一处两边一起变）：
+      **滚轮缩放必须用原生 `wheel` 监听 + `{ passive: false }`**：React 17 起 root 上的
+      wheel 是 passive 的，`preventDefault()` 会被忽略，页面会在背后一起滚。
+      倍数用**乘法**（`WHEEL_ZOOM_FACTOR` ≈ 1.1）：触控板一次滑动就是几十个小事件，
+      加法会瞬间冲到上下限。缩放以**光标为锚点**（锚点下的像素缩放前后停在原处），
+      否则想放大看角落时每次都要重新拖回来。`Ctrl`/`⌘ + 滚轮` 仍放行给浏览器/系统
+      （那是捏合缩放）。
+      **平移量由 `clampPan()` 夹在「图片边缘不离开容器边缘」**，图比容器小时两个上限都是 0、
+      自动居中——松手后小图歪在角落里会像是被甩飞了。`clampPan` 里的 `+ 0` 是把 `-0`
+      归一成 `0`，别删。
+      拖动走 pointer 事件 + `setPointerCapture`（拖出面板也不断），`touchAction: "pinch-zoom"`
+      （关掉单指平移这个「滚页面」语义，但保住两指捏合缩放）；图没超出窗口时**不接管
+      pointerdown**，否则会顺手吃掉文字选中与点击。
+    **「仅预览前 1MB」只对文本成立**：`file.truncated` 说的是「读出来的 `content` 被截到
+    1MB」，而图片 / PDF 走 `/api/fs/raw`、Office 走 `/api/fs/blob`，三者都不看 `content`。
+    在那些分支挂这条提示是假的，图片那条还会被 `overflow-hidden` 裁成半句。条件写成
+    `file.truncated && !file.binary && textLike`。
+    **灯箱的图片区铺满面板，不再是固定 1:1 的正方形**：正方形在宽图上上下留一大片黑、
+    竖图上左右留一大片黑，而面板本身够宽，撑满才像个查看器。因此 `panelClassName`
+    仍然要把高度定下来（移动 `h-full` 吃 Dialog 的 `max-h-[85dvh]`，桌面 `md:h-[82vh]`），
+    但图片区**不再需要 `container-type: size`**——那个只为算正方形短边而存在。
+    桌面尺寸与「设置」弹窗对齐（`md:h-[82vh] md:max-w-[900px]`）。
+
+30. **输入框草稿按对话存浏览器本地（`lib/drafts.ts`）**：APP 被杀 / webview 被回收 / 页面
+    重载都会把 React 状态清掉，打了半天的提示词不能就这么没了。`Composer` 的 `draftKey`
+    由 `draftKeyFor(activeId, currentWorkspace)` 给出（有会话用会话 id，还没有会话就按
+    工作区分桶），**每次改动立刻落盘、不做防抖**：localStorage 同步写，几 KB 的 JSON 可以
+    忽略，而防抖会在 webview 被直接杀掉时丢掉最后几个字。三条边界：
+    - **只存正文**。附件是 `File` / blob，序列化不了；把 base64 塞进 localStorage 既顶满配额、
+      又会让整张草稿表写失败。附件与待发送队列仍然只在内存里。
+    - **键换了不能把字弄丢**：会话一建好就把「新对话页」那份（`ws:<工作区>`）用 `moveDraft`
+      迁到新 id 下（`createSession` 与 `restartSession` 的空对话分支里做），否则切键的一瞬间
+      输入框会被新 id 的空草稿顶掉；删对话时 `dropDraft(id)` 一并清掉。
+    - **已经发出去的那一条不能再搬回来**（踩过）：在新对话页直接发首条消息时，`onSend`
+      里才新建会话，`moveDraft` 会把「正在发送」的正文搬到新 id 下，Composer 换键重读草稿
+      就把刚发出去的一串原样放回输入框。`submit` 成功后会核对「发送那一格的草稿已被搬走
+      （为空）+ 新一格草稿逐字等于本次正文」，命中就连新格一起清掉；判据不能只看键变了，
+      否则会抹掉用户在这期间切过去、自己新打的草稿。
+    - **有界**：单条 ≤ `MAX_DRAFT_CHARS`（超长不落盘，别连累别人；但**只跳过写入，
+      不删已存的那一版**——粘贴一大段日志就把草稿抹成空白，等于刷新后什么都没了）、最多
+      `MAX_DRAFT_ENTRIES` 条、30 天没动过的自动淘汰；读不出来（隐私模式 / 坏 JSON / 配额满）
+      就当没有草稿，绝不能让输入框报错。
+    - **正文以外的输入框状态不属于草稿，切键时要一起清**（踩过）：`draftKey` 变化的那个
+      effect 除了重读正文，还必须 `setFiles([])` / `setFileError(null)` / `setPreviewId(null)`。
+      草稿只存正文，留在内存里的附件如果跟着走，在 A 里粘贴的一张截图就会出现在 B 的输入框，
+      点发送就发到一个完全不相干的对话里（用户报的「粘贴的图片草稿在切换任意对话时都在
+      输入框」）。也**不要**改成「按对话存附件」：`File`/base64 落盘会顶满配额，而「切回来
+      附件还在」没人指望。
+
+
+34. **输入框 `@` 是工作区文件引用**（`lib/mention.ts` + `components/chat/useMention.ts` +
+   `MentionMenu.tsx`，对齐 DSH 的 `dsh-client-ui-input-trigger` + `dsh-client-ui-reference`）：
+   语法、格式化、替换、面包屑全在 `lib/mention.ts`（纯函数、有单测），组件里不要再写一套正则。
+   `@` 只在**行首或空白之后**触发（`user@example.com` 不弹菜单），含空格的路径用 `@"…"`，
+   目录引用以 `/` 结尾且**引号保持打开**（`@"my dir/`）——这是 Tab 能继续下钻的前提。
+   四条交互边界：
+   - **键盘先交给菜单仲裁**（`mention.handleKey(e)` 在 `onKeyDown` 最前面）：`Tab` 进目录、
+     `Enter` 引用、`↑↓` 选候选、`Esc` 关闭；菜单开着时这几个键都要 `preventDefault`，
+     否则 Tab 把焦点移走、Enter 会把半截 `@查询` 发出去。选中后插入的是正文 `@相对路径`，
+     文件内容仍由模型自己用 Read 读，不要改成附件。
+   - **光标是唯一输入**：`mentionAt(text, caret)` 从光标往前扫，所以 textarea 的
+     `onChange`（带 `selectionStart`）、`onSelect`、`onClick`、`onKeyUp` 都要同步 caret；
+     换对话（`draftKey` 变了）时 caret 要归零，否则会在新草稿里命中一个假 token。
+   - **候选还在路上时不许插入旧行**：`loading` 期间 `pick`/`drill` 直接返回、Enter 被吞掉
+     （唯一例外是与查询无关的「从飞牛选择」行——它只在飞牛宿主里出现）。请求经 store 的
+     `completePaths(cwd, query, signal)`，防抖 120ms 并在下一次按键时 abort；组件不直接 fetch。
+   - **飞牛行只在飞牛宿主里出现**：可见性由 `lib/fnos.canPickFnos({channel, inHost})` 决定
+     （宿主内且 `channel !== "tcp"`，与页头「在飞牛打开工作区」同一条规则）——TCP 直连端口
+     或独立浏览器里不摆这一行，点了必然报「当前不在飞牛宿主中」。它仍与 `+` 菜单同一个
+     选择器：图片/PDF 走 `readHostFile` 成附件，其余类型写成 `@绝对路径` 并顶掉敲下的
+     `@查询`（`pickFromFnos(mention)` 的那条分支）。
+   `cwd` 由 `ChatPane` 传（会话 cwd，新对话时是当前工作区）；空串时菜单只剩飞牛行（若在宿主内）。
+

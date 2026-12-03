@@ -125,7 +125,7 @@
 ```bash
 make dev                 # 开发构建 → bin/ccweb
 make release V=1.0.0     # 发布构建（-s -w）
-make diag                # 取证版：不压缩 + sourcemap（排障用，别发布，见 frontend/AGENTS 6.2）
+make diag                # 取证版：不压缩 + sourcemap（排障用，别发布，见 frontend/docs/pitfalls/security-rendering.md 规则 6）
 make test                # 后端 + 前端全部测试
 make vet && make fmt
 make clean
@@ -183,7 +183,7 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       永远挂着一条「正在…」？
 - [ ] 新增「还在等某个状态自己变好」的提示时，那个状态**有没有可能永远不会出现**？
       `conns[sid]` 缺席（`idle`）不是「正在重连」——cwd 未授权时进程压根没起来，
-      界面要如实说原因并给入口（`store.blocked` + `ChatPane` 的黄条，见 frontend/AGENTS.md）。
+      界面要如实说原因并给入口（`store.blocked` + `ChatPane` 的黄条，见 frontend/docs/pitfalls/conversation-flow.md 规则 28）。
 - [ ] 新增会让 CLI 长时间不出声的操作（压缩、hook、本地命令）时，是否也进了
       `lib/localWork`（前端）与 `Session.LocalBusy`（后端）？否则界面会把它误报成
       「上游 Ns 没有响应」（见坑库 frontend-streaming）。
@@ -203,7 +203,7 @@ unix socket 而失败）前端两千多个用例根本不会跑。
 - [ ] `make test` 与 `npx tsc --noEmit` 是否都通过？
 - [ ] 排查「偶发白屏 / React #185」时，是否改用 `make diag` 取证版拿可读栈？
       生产包的栈只有 `index-abc.js:2626:7`，看不出是哪个组件；兜底页上的
-      「复制诊断信息」带构建标识与调用栈（见 frontend/AGENTS 6.1 / 6.2）。
+      「复制诊断信息」带构建标识与调用栈（见 frontend/docs/pitfalls/security-rendering.md 规则 6）。
       **取证版不要发布**：16M 产物 + `.map` 里有完整源码，而后端把 `assets/*`
       缓存成 immutable 一年。
 

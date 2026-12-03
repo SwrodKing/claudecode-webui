@@ -239,7 +239,7 @@
   一轮几十次工具调用里输入侧占绝大多数，只报输出会让人以为没花钱。**不报本轮耗时**——那是
   过程的信息，收起行（「已完成，用时 3 分 15 秒」）已经说了；再报一遍，读者得先分辨「04:53」
   是几点还是多久。时刻走 `labels.clockTime`，**固定 24 小时制、时区跟随浏览器**（细节见
-  frontend/AGENTS.md 里用量行那条：`hour12: false` 不能省，也不能用 `hourCycle: "h24"`）。
+  frontend/AGENTS.md（用量行那条，见 frontend/docs/pitfalls/scroll-streaming.md）：`hour12: false` 不能省，也不能用 `hourCycle: "h24"`）。
   **不报 tok/s**——速度是窗口加权的估算，同一个回合在工具循环里会上下跳，摆在结论下面却像个
   精确指标；要看速度去底栏那个弹层。
   会话累计（`sessionInputTokens` / `sessionOutputTokens`）实时按回合滚、重开对话时用整份
@@ -294,7 +294,7 @@
   这类临时路径，端口访问时页面甚至不在宿主里）；工作区外的非图片 → `openFnosFile`
   交给飞牛按扩展名挑应用。体积走 **`GET /api/fs/stat`**
   （新增，挂 `s.authed` + `authorizedCwd` + `fsapi.Root.Stat`）：只 stat 不读内容，
-  前端按 `cwd + path` 缓存；拿不到就不显示，不写 0。细节见 `frontend/AGENTS.md`
+  前端按 `cwd + path` 缓存；拿不到就不显示，不写 0。细节见 [frontend/docs/pitfalls/right-sidebar.md](../../frontend/docs/pitfalls/right-sidebar.md)
   的「工具卡片」那一节。
 - **对话消息区禁止横向滚动**（`MessageList` 的滚动区必须写 `overflow-x-hidden overflow-y-auto`）：
   只写 `overflow-y-auto` 时，按 CSS 规则另一轴的 `visible` 会被算成 `auto`——消息区
@@ -321,7 +321,7 @@
     TS / shell / JSON 三套语法，其余（Go / Python / YAML…）按语法 id 动态 `import()`；
     **引擎没到、语法没到、认不出语言、代码块超预算（静态 300 行 / 流式 60 行）一律退回
     纯文本**——高亮是锦上添花，不能变成「这段代码显示不出来」。细节与理由见
-    `frontend/AGENTS.md` 的第 6 节。
+    [frontend/docs/pitfalls/styles.md](../../frontend/docs/pitfalls/styles.md)（原 frontend/AGENTS.md 第 6 节）。
   - **标记了语言才有「语言 + 复制」工具条**；`CopyCodeButton` 只剩一种色调（原来分
     `dark`/`plain` 是因为底色写死）。`ReadCard` 按文件名后缀推语法、`GenericCard` 的参数块按
     JSON 着色。
@@ -337,13 +337,13 @@
     横滚留给 `Shift+滚轮` / 触控板横滑 / 那条滚动条。**不要加「纵向换算成横向」的
     JS**（换算必须 `preventDefault`，纵向一起没了），也**不要写简写
     `overscroll-behavior: contain`**（它把 y 也关掉，鼠标停住就彻底滚不动）。
-    详见 `frontend/AGENTS.md` 第 6 节。
+    详见 [frontend/docs/pitfalls/styles.md](../../frontend/docs/pitfalls/styles.md)（原 frontend/AGENTS.md 第 6 节）。
   - **命令名单独着色**（`common/CommandSource.tsx` + shiki 的 shellscript 语法）：行首那个词
     是 `entity.name.function` → `--shiki-token-function`，所以 `curl` / `git` / `npx` 各有
     自己的色相，选项走 `token-string`，普通正文走 `--shiki-foreground`（命令区把它指到绿色
     令牌，整行才还是绿的）。这正是 dsh「curl 高亮」的来源——它的 `TerminalBlock` 命令行只是
     纯文本，上色的是同一个包的 shiki 高亮。**不要写命令名单正则**：语法认得所有 shell。
-    详见 `frontend/AGENTS.md` 第 6 节。
+    详见 [frontend/docs/pitfalls/styles.md](../../frontend/docs/pitfalls/styles.md)（原 frontend/AGENTS.md 第 6 节）。
   - 依赖是 **`shiki`**（MIT，`@shikijs/core` + `@shikijs/engine-javascript` + `@shikijs/langs`），
     版权声明见 `THIRD_PARTY_NOTICES.md`。
 - **UI 原语入库，不要重复造**：模态 `common/Dialog`、确认/输入 `common/SystemDialogs`
