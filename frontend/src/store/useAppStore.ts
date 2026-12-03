@@ -10,6 +10,7 @@
 
 import { create } from "zustand";
 import { apiFetch, setToken } from "../lib/runtime";
+import { errText } from "../lib/errors";
 import {
   appendError,
   settleStreaming,
@@ -1215,10 +1216,6 @@ function providerRef(form: ProviderForm) {
     auth: form.auth,
     models_path: form.modelsPath,
   };
-}
-
-function errText(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
 }
 
 /**

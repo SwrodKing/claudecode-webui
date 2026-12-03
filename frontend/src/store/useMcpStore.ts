@@ -7,6 +7,7 @@
 // 启动时连接的，要重开会话才生效。
 import { create } from "zustand";
 import { apiFetch } from "../lib/runtime";
+import { errText } from "../lib/errors";
 import type { McpAuthStart, McpPayload, McpProbe, McpRuntimeStatus, McpScope, McpServer } from "../transport/types";
 
 const EMPTY: McpPayload = { user: [], project: [], project_root: "", user_path: "", project_path: "" };
@@ -21,10 +22,6 @@ export function normalizeMcp(p: McpPayload | null): McpPayload {
     user_path: p.user_path ?? "",
     project_path: p.project_path ?? "",
   };
-}
-
-function errText(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
 }
 
 /** 探测结果按 `${scope}:${name}` 记住：刷新列表不清空，用户能看到刚才那次结果。 */

@@ -5,10 +5,7 @@
 // 前端拿到结果后回来调 load() 刷新即可。
 import { create } from "zustand";
 import { apiFetch } from "../lib/runtime";
-
-function errText(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
-}
+import { errText } from "../lib/errors";
 
 /** 与后端 gateway.dirsPayload 对应。 */
 export interface DirsPayload {

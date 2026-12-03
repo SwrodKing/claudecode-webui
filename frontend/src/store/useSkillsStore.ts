@@ -6,6 +6,7 @@
 
 import { create } from "zustand";
 import { apiFetch } from "../lib/runtime";
+import { errText } from "../lib/errors";
 import type { SkillDoc, SkillEntry, SkillImportResult, SkillScope, SkillsPayload } from "../transport/types";
 
 const EMPTY: SkillsPayload = { personal: [], project: [], synced: [], project_root: "", personal_root: "" };
@@ -20,10 +21,6 @@ export function normalizeSkills(p: SkillsPayload | null): SkillsPayload {
     project_root: p.project_root ?? "",
     personal_root: p.personal_root ?? "",
   };
-}
-
-function errText(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
 }
 
 interface SkillsState {

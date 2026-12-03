@@ -5,11 +5,8 @@
 // 安装是后台任务：接口立即返回，进度靠轮询 status（和 claude 版本下载同一套形态）。
 import { create } from "zustand";
 import { apiFetch } from "../lib/runtime";
+import { errText } from "../lib/errors";
 import type { BrowserStatus } from "../transport/types";
-
-function errText(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
-}
 
 interface BrowserState {
   status: BrowserStatus | null;

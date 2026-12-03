@@ -5,11 +5,8 @@
 
 import { create } from "zustand";
 import { apiFetch } from "../lib/runtime";
+import { errText } from "../lib/errors";
 import type { ScheduleDelivery, ScheduleRule, ScheduleTarget, ScheduleTask, SchedulesPayload } from "../transport/types";
-
-function errText(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
-}
 
 /** 后端保证返回数组，但异常响应不能把界面打白。 */
 export function normalizeSchedules(p: SchedulesPayload | null): ScheduleTask[] {

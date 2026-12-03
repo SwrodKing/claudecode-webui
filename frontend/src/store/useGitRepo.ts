@@ -9,15 +9,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, apiFetch } from "../lib/runtime";
+import { errText } from "../lib/errors";
 import { gitIssueOf, type GitIssue } from "../lib/gitIssue";
 import { pickRepo } from "../lib/workspace";
 import { useSidebarStore } from "./useSidebarStore";
 import { acquireGitWatch, subscribeGitChanged } from "./useAppStore";
 import type { GitBranches, GitCommit, GitLogEntry, GitRepo, GitStatus } from "../transport/types";
-
-function errorText(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason);
-}
 
 /**
  * 失败的分类（后端认得出来时才有）。
@@ -143,7 +140,7 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
       } catch (reason) {
         if (epochRef.current !== at || target() !== dir) return null;
         setGitLoading(false);
-        setGitError(errorText(reason));
+        setGitError(errText(reason));
         setGitIssue(errorIssue(reason));
         return null;
       } finally {
@@ -189,7 +186,7 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
         setLogLoaded(true);
       } catch (reason) {
         if (epochRef.current !== at || target() !== dir) return;
-        const message = errorText(reason);
+        const message = errText(reason);
         setLogLoading(false);
         setLogError(message);
         setLogLoaded(true);
@@ -290,7 +287,7 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
       await refreshGit();
       return true;
     } catch (reason) {
-      setActionError(errorText(reason));
+      setActionError(errText(reason));
       setActionIssue(errorIssue(reason));
       return false;
     }
@@ -306,7 +303,7 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
       await refreshGit();
       return true;
     } catch (reason) {
-      setActionError(errorText(reason));
+      setActionError(errText(reason));
       setActionIssue(errorIssue(reason));
       return false;
     }
@@ -322,7 +319,7 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
       await refreshGit();
       return true;
     } catch (reason) {
-      setActionError(errorText(reason));
+      setActionError(errText(reason));
       setActionIssue(errorIssue(reason));
       return false;
     }
@@ -339,7 +336,7 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
       await loadLog();
       return true;
     } catch (reason) {
-      setActionError(errorText(reason));
+      setActionError(errText(reason));
       setActionIssue(errorIssue(reason));
       return false;
     }
@@ -356,7 +353,7 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
       await loadBranches();
       return true;
     } catch (reason) {
-      setActionError(errorText(reason));
+      setActionError(errText(reason));
       setActionIssue(errorIssue(reason));
       return false;
     }
@@ -376,7 +373,7 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
       await loadLog();
       return true;
     } catch (reason) {
-      setActionError(errorText(reason));
+      setActionError(errText(reason));
       setActionIssue(errorIssue(reason));
       // 冲突/分叉时 git 会停下；刷新一次让面板反映真实状态（不在这里制造 merge）。
       await refreshGit();

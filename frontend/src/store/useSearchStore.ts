@@ -6,11 +6,8 @@
 // 密钥不在前端落盘也不回显明文，只回脱敏值；空输入 = 沿用旧值。
 import { create } from "zustand";
 import { apiFetch } from "../lib/runtime";
+import { errText } from "../lib/errors";
 import type { SearchStatus, SearchTestResult } from "../transport/types";
-
-function errText(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
-}
 
 export interface SearchPatch {
   base_url?: string;
@@ -81,5 +78,3 @@ export const useSearchStore = create<SearchState>((set) => ({
 export function resetSearchStore(): void {
   useSearchStore.setState({ status: null, error: null, busy: false, testing: false, test: null });
 }
-
-export { errText as searchErrText };

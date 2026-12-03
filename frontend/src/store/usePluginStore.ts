@@ -12,11 +12,8 @@
 import { create } from "zustand";
 import { apiFetch } from "../lib/runtime";
 import { AVAILABLE_PAGE_SIZE, availableQuery, EMPTY_PLUGINS, normalizePlugins } from "../lib/plugins";
+import { errText } from "../lib/errors";
 import type { PluginAvailable, PluginAvailablePage, PluginDetailsPayload, PluginJob, PluginsPayload } from "../transport/types";
-
-function errText(e: unknown): string {
-  return e instanceof Error ? e.message : String(e);
-}
 
 /** 任务轮询间隔：变更操作最长几十秒，1.2s 够用又不至于刷屏。 */
 const POLL_MS = 1200;

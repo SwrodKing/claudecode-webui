@@ -5,6 +5,7 @@
 
 import { create } from "zustand";
 import { apiFetch, apiFetchBytes } from "../lib/runtime";
+import { errText } from "../lib/errors";
 import type { FsEntry, FsFile, FsListing, GitRepo } from "../transport/types";
 
 interface SidebarState {
@@ -87,9 +88,6 @@ let openSeq = 0;
 let epoch = 0;
 /** 刷新/隐藏开关时递增；只用于丢弃过期的目录树响应。 */
 let treeEpoch = 0;
-function errorText(reason: unknown): string {
-  return reason instanceof Error ? reason.message : String(reason);
-}
 
 export const useSidebarStore = create<SidebarState>((set, get) => ({
   cwd: "",
@@ -186,7 +184,7 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
       if (at !== epoch || treeAt !== treeEpoch || get().cwd !== cwd) return;
       set((s) => ({
         loading: { ...s.loading, [path]: false },
-        errors: { ...s.errors, [path]: errorText(reason) },
+        errors: { ...s.errors, [path]: errText(reason) },
       }));
     }
   },
