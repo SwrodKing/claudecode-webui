@@ -94,9 +94,13 @@ export function ModelMenu({ options, selectedKey, selectedEffort, disabled, onSe
   });
 
   // 切换页签后把焦点放进菜单，键盘用户不会掉到页面背景上。
+  // 触屏（粗指针）上自动聚焦搜索框会弹软键盘、盖住下半屏的模型列表，
+  // 所以只有物理指针的设备才预聚焦搜索框；想搜索点一下输入框即可。
   useEffect(() => {
     if (!open) return;
-    if (pane === "model" && showSearch) {
+    const coarsePointer =
+      typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches;
+    if (pane === "model" && showSearch && !coarsePointer) {
       searchRef.current?.focus();
       return;
     }
