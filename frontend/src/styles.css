@@ -812,6 +812,58 @@ pre {
   }
 }
 
+/* 首屏加载态末尾的三颗点（`common/LoadingDots`）。
+   三颗点依次亮起，用来把「正在连接服务」与「卡住了」分开——那句提示在慢网络 /
+   冷启动时能挂好几秒，静止的省略号读起来就是界面死了。
+
+   **步进，不做渐变**（`steps(1, end)`）：渐亮渐暗的三颗点连起来是一颗在喘气的灯，
+   与规范第 11 条禁止的呼吸灯是同一个形态；步进才像「在一个个打点」。
+   每颗点错开 200ms，1.2s 一轮，中间有 0.6s 全暗——所以它是「打点」而不是常亮闪烁。
+
+   **暗态只压不透明度、不撤掉节点**：撤掉的话文字会跟着点左右挪，居中的加载页上
+   表现是整行在抖。 */
+.loading-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 2px;
+  vertical-align: middle;
+}
+
+.loading-dots > span {
+  border-radius: 9999px;
+  background: currentColor;
+  animation: loading-dot-step 1.2s steps(1, end) infinite;
+}
+
+.loading-dots > span:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.loading-dots > span:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes loading-dot-step {
+  0%,
+  16% {
+    opacity: 1;
+  }
+  17%,
+  100% {
+    opacity: 0.2;
+  }
+}
+
+/* 减动效时停成静态的「…」：三颗点都满不透明。
+   停在「一颗都不亮」等于让那句话失去标点，比动起来更糟。 */
+@media (prefers-reduced-motion: reduce) {
+  .loading-dots > span {
+    animation: none;
+    opacity: 1;
+  }
+}
+
 @keyframes rise-in {
   from {
     opacity: 0;

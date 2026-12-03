@@ -46,6 +46,12 @@ function withCurrent(options: number[], current: number): number[] {
  * 所以改完只对新建会话生效——已跑着的会话保持启动时的那份。
  * 常驻会话数与空闲回收由**宿主自己**执行（manager 现读设置），改完立刻生效。
  * 界面上的说明必须讲清楚这个差别，否则「改了没反应」会被当成 bug。
+ *
+ * **子代理那两项排在这一页最后**（连同它们那句「只在会话启动时读取」的说明）：
+ * 它们与「默认会话模式」「默认权限」同属「只作用于新建会话」的一组，但那两项的位置
+ * 已经被另一条约束钉住——**默认权限必须紧挨着命令沙箱**（档位集合由沙箱开关决定，
+ * 见 `lib/permissionModes`）。所以这一页的顺序是「默认会话模式 → 默认权限 →
+ * 命令沙箱 → 宿主自己执行的几项 → 子代理两项」。
  */
 export function CliSettings() {
   const t = useT();
@@ -223,8 +229,8 @@ export function CliSettings() {
       </div>
       <p className="mt-1 text-[11px] leading-relaxed text-muted">
         {t(
-          "子代理的两项以环境变量的形式交给 claude 子进程，只在会话启动时读取：改完对新建的会话生效，已经在跑的会话保持原样。",
-          "The subagent limits are passed to the claude subprocess as environment variables and read only at session start: changes apply to new sessions.",
+          "默认会话模式、默认权限与最末的子代理两项都只作用于新建的会话（已在跑的保持原样）；其余几项改完立刻生效。",
+          "Default mode, default permission and the subagent limits at the end only apply to new sessions; the rest take effect immediately.",
         )}
       </p>
 
@@ -248,49 +254,6 @@ export function CliSettings() {
               { value: "standard", label: t("标准模式", "Standard") },
               { value: "minimal", label: t("极简模式", "Minimal") },
             ]}
-            menuWidth={168}
-          />
-        </SettingRow>
-
-        <SettingRow
-          title={t("并发子代理", "Concurrent subagents")}
-          desc={t(
-            `同一时刻最多同时运行多少个子代理（${CONCURRENT_MIN}–${CONCURRENT_MAX}）；到上限后模型再派生子代理会被拒绝。`,
-            `How many subagents may run at once (${CONCURRENT_MIN}–${CONCURRENT_MAX}); spawning past the cap is rejected.`,
-          )}
-        >
-          <input
-            type="text"
-            inputMode="numeric"
-            pattern="[0-9]*"
-            value={concurrentDraft}
-            // 只留数字：字母、符号、空格直接吞掉，粘贴「10 个」也只会落下 10。
-            onChange={(e) => setConcurrentDraft(e.target.value.replace(/[^\d]/g, ""))}
-            onBlur={commitConcurrent}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
-            }}
-            aria-label={t("并发子代理", "Concurrent subagents")}
-            className="w-20 rounded-lg border border-line-strong bg-canvas px-2.5 py-1.5 text-center font-mono text-[12px] text-ink outline-none focus:border-brand/60"
-          />
-        </SettingRow>
-
-        <SettingRow
-          title={t("子代理递归深度", "Subagent nesting depth")}
-          desc={t(
-            "主对话之下允许嵌套几层子代理；1 表示关闭嵌套（子代理自己不能再派子代理）。",
-            "How many subagent layers may nest below the main conversation; 1 turns nesting off.",
-          )}
-        >
-          <Select
-            variant="pill"
-            ariaLabel={t("子代理递归深度", "Subagent nesting depth")}
-            value={String(depth)}
-            onChange={(next) => void save({ subagent_spawn_depth: Number(next) })}
-            options={withCurrent(DEPTH_OPTIONS, depth).map((n) => ({
-              value: String(n),
-              label: n === 1 ? t("1 层（不嵌套）", "1 layer (off)") : t(`${n} 层`, `${n} layers`),
-            }))}
             menuWidth={168}
           />
         </SettingRow>
@@ -420,6 +383,56 @@ export function CliSettings() {
             </div>
             <span className="text-[11.5px] text-muted">{t("分钟", "min")}</span>
           </div>
+        </SettingRow>
+
+        {/* 子代理两项排在最末：它们与上面几项的性质相反——上面改完立刻生效，
+            这两项只是交给 claude 子进程的环境变量（`settings.Env()` →
+            `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` / `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`），
+            进程启动时才读一次。夹在中间时「改完没反应」会被当成 bug；放到页尾，
+            再配合页头那句「这几项只作用于新建会话」，读者就知道该去哪儿验证。
+            **不要为了美观把它们塞进同一个 `stacked` 行里**：这两项各是一个独立设置，
+            与这一页其余行同一套「左边标题说明、右边控件」的形态。 */}
+        <SettingRow
+          title={t("并发子代理", "Concurrent subagents")}
+          desc={t(
+            `同一时刻最多同时运行多少个子代理（${CONCURRENT_MIN}–${CONCURRENT_MAX}）；到上限后模型再派生子代理会被拒绝。`,
+            `How many subagents may run at once (${CONCURRENT_MIN}–${CONCURRENT_MAX}); spawning past the cap is rejected.`,
+          )}
+        >
+          <input
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            value={concurrentDraft}
+            // 只留数字：字母、符号、空格直接吞掉，粘贴「10 个」也只会落下 10。
+            onChange={(e) => setConcurrentDraft(e.target.value.replace(/[^\d]/g, ""))}
+            onBlur={commitConcurrent}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+            }}
+            aria-label={t("并发子代理", "Concurrent subagents")}
+            className="w-20 rounded-lg border border-line-strong bg-canvas px-2.5 py-1.5 text-center font-mono text-[12px] text-ink outline-none focus:border-brand/60"
+          />
+        </SettingRow>
+
+        <SettingRow
+          title={t("子代理递归深度", "Subagent nesting depth")}
+          desc={t(
+            "主对话之下允许嵌套几层子代理；1 表示关闭嵌套（子代理自己不能再派子代理）。",
+            "How many subagent layers may nest below the main conversation; 1 turns nesting off.",
+          )}
+        >
+          <Select
+            variant="pill"
+            ariaLabel={t("子代理递归深度", "Subagent nesting depth")}
+            value={String(depth)}
+            onChange={(next) => void save({ subagent_spawn_depth: Number(next) })}
+            options={withCurrent(DEPTH_OPTIONS, depth).map((n) => ({
+              value: String(n),
+              label: n === 1 ? t("1 层（不嵌套）", "1 layer (off)") : t(`${n} 层`, `${n} layers`),
+            }))}
+            menuWidth={168}
+          />
         </SettingRow>
       </SettingRows>
     </div>

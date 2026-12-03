@@ -82,6 +82,7 @@ src/
   components/common/   共享 UI 原语：Dialog / SystemDialogs / Select / Menu / Button / Icons / StateDot
                        / Collapsible（折叠块）/ FileIcon（按扩展名给颜色的文件图标 + 文件夹图标）
                        / ErrorBoundary（渲染异常兜底，挂在 main.tsx 最外层）
+                       / LoadingDots（首屏加载态末尾三颗依次亮起的点，见规则 11）
                        / Zoomable（ZoomBar + ZoomableImage：图片缩放条与按 zoom 撑开的图）
   components/layout/   Sidebar（工作区/对话列表）/ HoverPreview（悬浮概览外壳）/ ConversationPreview、WorkspacePreview（会话/工作区的概览内容）/ TopBar / TokenGate（访问鉴权页）/ SettingsDrawer（只留导航壳）
                        / AuthCallbackPage（飞牛授权回调页，不挂应用壳层）
@@ -89,7 +90,7 @@ src/
                        / SchedulePage（自动化任务）/ HistoryPage（历史记录）
                        / WorkspaceDialog / ModelsSettings / SkillsSettings / PluginsSettings / McpSettings / SearchSettings / BrowserSettings / DeploySettings
                        / ClaudeInstallPrompt
-  components/layout/settings/  设置页分区：GeneralSettings / CliSettings（子代理限制、常驻会话数与空闲回收）/ DirsSettings（飞牛已授权目录）/ ProxySettings / AccessSettings（TCP 端口与访问密码）/ Section（共用分区标题 + SettingRow/SettingRows 行式设置项）
+  components/layout/settings/  设置页分区：GeneralSettings / CliSettings（子代理限制排在最末、常驻会话数与空闲回收）/ DirsSettings（飞牛已授权目录）/ ProxySettings / AccessSettings（TCP 端口与访问密码）/ Section（共用分区标题 + SettingRow/SettingRows 行式设置项）
   components/chat/     ChatPane / MessageList / Composer / bubbles / ThinkingBlock / ModelMenu
                        / MentionMenu（@ 候选菜单）/ useMention（候选拉取、防抖与键盘仲裁）
                        / ImageLightbox（正文图片放大）
@@ -166,19 +167,25 @@ src/
     + `md:pb-1`）——它贴着屏幕下沿，不留的话 Home Indicator 直接压住「已连接 / shell / 目录」
     这行字（iPhone 上截图复现过）。`env()` 在桌面端为 0，别靠 `@supports` 猜。
 11. 不要加呼吸灯/无限 pulse 动画；状态点用静态圆点，流式光标也不闪烁。
-    循环动画只有**两处**，都是「正在干活」的语汇，不是装饰，且都必须在
+    循环动画只有**三处**，都是「正在干活」的语汇，不是装饰，且都必须在
     `prefers-reduced-motion: reduce` 下停住：
     ① 对话「进行中」的进度环（`common/StateDot` 的 `ongoing`：1.5s 匀速旋转 + 弧长呼吸，
        对齐 DSH 的 StateDot），停成静态弧；
     ② 回合计时行左边的**翻书**（`common/BookLoader`：右页翻到左页上，全程 1.14s，
        之后静止 3 秒；5.2s 一个周期），停成翻开的书那一帧。
+    ③ **首屏加载页「正在连接服务」末尾的三颗点**（`common/LoadingDots`：1.2s 一轮，
+       每颗错开 200ms），停成静态的「…」。
     **翻书为什么不算破例**：它一页翻完有 3 秒完全静止，与「一直在动的呼吸灯」是两种东西；
     而它只能放在空间够的位置——16px 以下翻页过程辨认不出来，所以侧栏对话行与子代理列表
     那两个 9px 的位置仍然用进度环，不要把 BookLoader 塞过去（见那条规则的注释）。
     **翻页要翻到左页**（`scaleX(1) → 0 → -1`）：停在书脊就淡出等于动作永远做不完；
     落点与左页逐像素重合，落地之后才收不透明度，看不见淡出。三片页同色同透明度。
+    **三颗点必须是步进、不是渐变**（`steps(1, end)`）：渐亮渐暗的三颗连起来就是一颗在
+    喘气的灯，正是这一条禁止的形态；而且它们的文案**不带省略号**——点由组件给出，
+    再写「…」就成了四个点。减动效时三颗点都满不透明（停在「一颗都不亮」等于让那句话
+    失去标点）。
     新增任何循环动画前先想清楚：它表达的是「正在干活」，还是好看？
-    **新对话页的人像点阵不算第三处**（`components/chat/HeroDotsBackdrop`）：
+    **新对话页的人像点阵不算第四处**（`components/chat/HeroDotsBackdrop`）：
     它走的是**完整生命周期**——延迟 1.2s → 渐入 1.1s → 停留 2.4s → 渐出 1.1s
     → **从 DOM 移除**（`HERO_DOTS_LIFE`）。也就是说它根本不常驻：播完页面上只剩
     标题与输入框。`prefers-reduced-motion` 下不播过渡（延迟后直接出现、随后直接消失）。

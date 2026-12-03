@@ -40,6 +40,20 @@ describe("设置 → CLI", () => {
     }
   });
 
+  // 子代理那两项是**唯一要新建会话才生效**的两项（其余改完立刻生效），所以排在最末：
+  // 夹在中间时「改完没反应」会被当成 bug。这条用文档顺序钉住，别为了美观挪回去。
+  it("子代理两项排在整页最末", () => {
+    const { container } = render(<CliSettings />);
+    // 行的根节点就是 `Section.SettingRow` 那个带 `last:border-b-0` 的 div。
+    const rows = [...container.querySelectorAll("div")].filter(
+      (el) => el.className.includes("border-b") && el.className.includes("last:border-b-0"),
+    );
+    const titles = rows.map((row) => row.firstElementChild?.textContent ?? "");
+    expect(titles).toHaveLength(7);
+    expect(titles[5]).toContain("并发子代理");
+    expect(titles[6]).toContain("子代理递归深度");
+  });
+
   // 沙箱开关是**进程启动参数**：改它必须重开存活的会话，所以先确认。
   // 一条会话都没在跑时不问——没有进程要重开。
   it("切换命令沙箱：没有存活会话时直接保存并重开（不问）", async () => {

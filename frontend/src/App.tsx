@@ -13,6 +13,7 @@ import { TokenGate } from "./components/layout/TokenGate";
 import { SystemDialogs } from "./components/common/SystemDialogs";
 import { Toast } from "./components/common/Toast";
 import { BrandMark, IconClose, IconRetry } from "./components/common/Icons";
+import { LoadingDots } from "./components/common/LoadingDots";
 import type { FeatureKey } from "./lib/sidebarFeatures";
 
 // 首屏只留壳层。设置抽屉（含全部设置页与提供商目录）、右侧栏（文件/Git/终端）、
@@ -238,9 +239,22 @@ function AppShell() {
       <div className="flex h-[100dvh] flex-col items-center justify-center gap-4 bg-canvas px-6 text-center">
         <BrandMark size={40} className="text-ink" />
         <div>
-          <p className="text-[15px] font-medium text-ink">{loading ? t("正在连接服务…", "Connecting…") : t("无法连接服务", "Cannot connect")}</p>
+          <p className="text-[15px] font-medium text-ink">
+            {/* 末尾三颗点会依次亮起（`common/LoadingDots`）：这句提示在慢网络下能挂
+                好几秒，静止的「…」读起来就是卡住了。点由组件给出，所以这里的文案
+                自己**不带**省略号——两者叠在一起会变成四个点。 */}
+            {loading ? (
+              <>
+                {t("正在连接服务", "Connecting")}
+                <LoadingDots />
+              </>
+            ) : (
+              t("无法连接服务", "Cannot connect")
+            )}
+          </p>
           {/* 首屏只在**真的失败**时补一行原因。加载中不写「正在加载配置与会话列表」：
-              上面那句「正在连接服务…」已经说了同一件事，而它转瞬即逝，多一行只是闪一下的字。 */}
+              上面那句「正在连接服务」加三颗跳动的点已经说了同一件事，而它转瞬即逝，
+              多一行只是闪一下的字。 */}
           {error && <p className="mt-1 max-w-md break-words text-[12px] leading-relaxed text-muted">{error}</p>}
         </div>
         {!loading && (
