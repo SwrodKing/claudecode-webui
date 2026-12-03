@@ -113,10 +113,10 @@ describe("PermissionPanel", () => {
     expect(document.body.textContent).not.toContain('"plan":');
   });
 
-  it("仅此次允许回 allow", () => {
+  it("允许回 allow", () => {
     const onReply = vi.fn();
     render(<PermissionPanel perm={perm()} onReply={onReply} />);
-    fireEvent.click(screen.getByText("仅此次允许"));
+    fireEvent.click(screen.getByText("允许"));
     expect(onReply).toHaveBeenCalledWith({ allow: true });
   });
 
@@ -127,28 +127,25 @@ describe("PermissionPanel", () => {
     expect(onReply).toHaveBeenCalledWith({ allow: false, message: "用户拒绝" });
   });
 
-  // 「始终允许」只在后端给出 addRules 建议时出现——没有规则就没法持久化，不能假装能。
-  it("没有 addRules 建议时不显示始终允许", () => {
-    render(<PermissionPanel perm={perm()} onReply={() => {}} />);
-    expect(screen.queryByText(/始终允许/)).toBeNull();
-  });
-
-  // 规则正文不跟在按钮上：`Bash(python3:*)` 会把这一行撑满、在手机上还折行，而读者
-  // 此刻要判断的是「放不放这条命令」——规则已经在命令区里看过。完整规则留在悬停提示里。
-  it("有 addRules 建议时显示始终允许并透传规则", () => {
+  // 「始终允许」整条链路已移除：它写回的是 `Bash(<这条命令>:*)` 这类规则，命令一改就
+  // 又是另一条规则、照样弹审批——实际没人点，却给每张卡片多一个要判断的按钮。
+  // 少弹审批的路径是权限档位 / 沙箱 / 设置里的 Bash 前缀豁免，那些都是显式配置。
+  // **后端仍然会给 addRules 建议**，这里钉住「给了也不渲染、更不回包」。
+  it("后端给了 addRules 建议也不渲染始终允许", () => {
     const onReply = vi.fn();
     const suggestions = [
       { type: "addRules", rules: [{ toolName: "Bash", ruleContent: "rm -rf /tmp/x" }], behavior: "allow", destination: "localSettings" },
     ];
     render(<PermissionPanel perm={perm({ permission_suggestions: suggestions })} onReply={onReply} />);
-    const btn = screen.getByRole("button", { name: "始终允许" });
-    expect(btn.textContent).toBe("始终允许");
-    expect(btn.getAttribute("title")).toBe("Bash(rm -rf /tmp/x)");
-    fireEvent.click(btn);
-    expect(onReply).toHaveBeenCalledWith({ allow: true, updatedPermissions: suggestions[0] });
+    expect(screen.queryByText(/始终允许/)).toBeNull();
+    // 只剩「允许 / 编辑后运行 / 拒绝」，没有第三颗带规则的按钮。
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["允许", "编辑后运行", "拒绝"]);
+    fireEvent.click(screen.getByText("允许"));
+    // 回包里**不带** updatedPermissions：规则不会被写回设置。
+    expect(onReply).toHaveBeenCalledWith({ allow: true });
   });
 
-  it("有 setMode 建议且无 addRules 时显示切模式", () => {
+  it("有 setMode 建议时显示切模式", () => {
     const onReply = vi.fn();
     render(
       <PermissionPanel

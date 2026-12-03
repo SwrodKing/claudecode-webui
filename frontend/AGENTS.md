@@ -418,10 +418,13 @@ src/
 
 `PermissionPanel` 的按钮**由后端的 `permission_suggestions` 决定**，不要凭空生成：
 
-- 总有「仅此次允许」`{allow:true}`、或「拒绝」`{allow:false,message}`；
-- 有 `addRules` → 显示「始终允许 xxx」，回包带 `updatedPermissions`；
-- 有 `setMode` 且无 `addRules` → 显示「切到 xxx 模式」，同时发一条 `permission_mode`；
+- 总有「允许」`{allow:true}`、或「拒绝」`{allow:false,message}`；
+- 有 `setMode` → 显示「切到 xxx 模式」，同时发一条 `permission_mode`；
 - 「编辑后运行」：把 `input` 当 JSON 编辑，回包带 `updatedInput`（后端会透传给 CLI）。
+- **`addRules`（「始终允许」）不渲染**，尽管后端仍会给这条建议。它写回的是
+  `Bash(<这条命令>:*)` 这类规则，命令一改就又是另一条规则、照样弹审批——实际没人点，
+  却给每张卡片多一个要判断的按钮。少弹审批的路径是权限档位 / 沙箱 / 设置里的
+  Bash 前缀豁免（`settings.BashPrefixes`），那些都是显式配置、可预期。**别加回来**。
 
 不要把它做成简单的「是/否」——那会丢掉本项目相对 TUI 的增强点。
 
@@ -448,8 +451,8 @@ src/
 - 别把它改回「消息区末尾的流内块」：那样底栏要么被容器裁掉、要么把输入框顶走。
 
 **模型提问走另一张卡片**（`AskUserQuestionPanel`，`ChatPane` 按 `tool_name === "AskUserQuestion"`
-分流）。它**不是审批**：官方工具表里这个工具的 Permission required 是 No，所以不给「始终允许 /
-切到某模式」，标题写「模型提问」。三条不能改的：
+分流）。它**不是审批**：官方工具表里这个工具的 Permission required 是 No，所以不给「切到某模式」
+这颗按钮，标题写「模型提问」。三条不能改的：
 
 - **答案在 `updatedInput` 里**：`{questions: <原样回传>, answers: { [问题原文]: label | label[] }}`
   （`lib/askQuestion.askUpdatedInput`）。只回 `{behavior:"allow"}` 等于没答——模型拿不到任何选择。

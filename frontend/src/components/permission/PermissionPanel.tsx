@@ -23,10 +23,15 @@ interface Props {
 /**
  * 工具审批面板。
  *
- * `permission_suggestions` 是后端原样透传的「可选项」，直接对应按钮：
- *   addRules → 始终允许这类调用（把规则写回设置）
- *   setMode  → 切到更宽松的权限模式
- * 这也是本项目相对 TUI 的增强点：可以把命令编辑后再放行（updatedInput）。
+ * `permission_suggestions` 是后端原样透传的「可选项」，但这里**只接 `setMode`**：
+ *   setMode → 切到更宽松的权限模式（真正省掉后续审批的那一档）
+ *
+ * **`addRules`（「始终允许」）刻意不渲染**：它写回的是 `Bash(<这条命令>:*)` 这类规则，
+ * 而命令一改就又是另一条规则、照样弹审批——实际用下来没人点，却给每张卡片多一个
+ * 需要判断的按钮。想少弹审批的路径是权限档位 / 沙箱 / 设置里的 Bash 前缀豁免，
+ * 那些都是显式配置，比在审批卡上顺手点一下更可预期。
+ *
+ * 本项目相对 TUI 的增强点是「把命令编辑后再放行」（`updatedInput`），那一条保留。
  */
 export function PermissionPanel({ perm, onReply }: Props) {
   const t = useT();
@@ -92,11 +97,9 @@ export function PermissionPanel({ perm, onReply }: Props) {
   }, [command, perm.input]);
 
   const suggestions = useMemo(() => perm.permission_suggestions ?? [], [perm.permission_suggestions]);
-  const addRules = suggestions.find((s) => s.type === "addRules") as Extract<PermissionSuggestion, { type: "addRules" }> | undefined;
   const setMode = suggestions.find((s) => s.type === "setMode") as Extract<PermissionSuggestion, { type: "setMode" }> | undefined;
 
   const allowOnce = () => onReply({ allow: true });
-  const allowForever = () => onReply({ allow: true, updatedPermissions: addRules });
   const switchMode = () => onReply({ allow: true, updatedPermissions: setMode });
   const deny = () => onReply({ allow: false, message: t("用户拒绝", "User denied") });
 
@@ -111,10 +114,6 @@ export function PermissionPanel({ perm, onReply }: Props) {
     setEditError(null);
     onReply({ allow: true, updatedInput: parsed });
   };
-
-  const ruleLabel =
-    addRules?.rules?.map((r) => (r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName)).join("、") ??
-    perm.tool_name;
 
   return (
     <div
@@ -232,22 +231,9 @@ export function PermissionPanel({ perm, onReply }: Props) {
           onClick={allowOnce}
           className="rounded-lg bg-ink px-3 py-1.5 text-[11.5px] font-medium text-canvas hover:opacity-90"
         >
-          {t("仅此次允许", "Allow once")}
+          {t("允许", "Allow")}
         </button>
-        {addRules && (
-          // **按钮上不跟规则正文**：`Bash(rm -rf /tmp/x)` 或 `Bash(python3:*)` 会把这一行
-          // 撑满、在手机上还折行，而读者此刻要判断的是「放不放这条命令」——规则本身
-          // 已经在命令区里看过了。完整规则留在悬停提示里，需要核对时仍查得到。
-          <button
-            type="button"
-            onClick={allowForever}
-            title={ruleLabel}
-            className="rounded-lg bg-emerald-50 px-3 py-1.5 text-[11.5px] font-medium text-emerald-800 ring-1 ring-emerald-300 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:text-emerald-300 dark:ring-emerald-800"
-          >
-            {t("始终允许", "Always allow")}
-          </button>
-        )}
-        {setMode?.mode && !addRules && (
+        {setMode?.mode && (
           <button
             type="button"
             onClick={switchMode}

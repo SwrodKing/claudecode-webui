@@ -37,9 +37,13 @@
   显式 `false` 不产生胶囊——那是默认行为，写成胶囊等于假装这条命令有特别之处。
   **认不出的键原样列出**（`bashExtraInput`）：CLI 版本漂移会带来新参数，少显示一个
   字段等于让人在一张写着「待确认」的卡片上凭猜测点允许。
-- **「始终允许」按钮上不跟规则正文**：`Bash(python3:*)` 会把按钮撑满、手机上还折行，
-  而读者此刻要判断的是「放不放这条命令」——规则已经在命令区里看过。完整规则留在
-  `title` 悬停里，需要核对时仍查得到。
+- **「始终允许」（`addRules`）整条链路已移除**，后端仍会给这条建议，前端**不渲染、不回包**。
+  理由：它写回的是 `Bash(<这条命令>:*)` 这类规则，命令一改就又是另一条规则、照样弹审批
+  ——实际没人点，却给每张卡片多一个要判断的按钮。少弹审批的路径是权限档位 / 沙箱 /
+  设置里的 Bash 前缀豁免（`settings.BashPrefixes`），那些都是显式配置、可预期。
+  **别加回来**：`PermissionPanel.test.tsx` 有一条钉住「给了 addRules 也不渲染、回包里不带
+  `updatedPermissions`」。剩下两颗按钮是「允许」`{allow:true}` 与「拒绝」
+  `{allow:false,message}`，外加 `setMode` → 「切到 xxx 模式」。
 - **审批是会话级状态，不是浏览器本地状态**：`can_use_tool` 会群发给该会话的所有
   连接（多台设备 / 多个标签拿到同一个 `request_id`），而 CLI 只认第一份回包，之后
   不会再发任何东西暗示「这条已经处理完」。所以 `session.forgetPermission` 必须广播
@@ -51,8 +55,8 @@
 ## 模型提问（`AskUserQuestion`）
 
 - **它走 `can_use_tool`，但不是审批**：官方工具表里 `AskUserQuestion` 的 Permission required 是 **No**。
-  前端按 `tool_name` 分流到 `AskUserQuestionPanel`，标题写「模型提问」，不给「始终允许 /
-  切到某模式」——那两颗按钮对提问没有语义（`permission_suggestions` 一般是空的）。
+  前端按 `tool_name` 分流到 `AskUserQuestionPanel`，标题写「模型提问」，不给「切到某模式」
+  这颗按钮——它对提问没有语义（`permission_suggestions` 一般是空的）。
 - **答案必须放在 `updatedInput` 里**：`{questions: <原样回传>, answers: { [问题原文]: label | label[] }}`。
   只回 `{behavior:"allow"}` 不带 `updatedInput`，模型拿不到任何选择（等于没答）。`response`
   是整卡级的自由回复，带上它 CLI 会用「The user responded: …」替换整份答案——逐题作答时别用。
