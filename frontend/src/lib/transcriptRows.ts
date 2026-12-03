@@ -1,10 +1,10 @@
 // 转录行层面的判定：哪些 user 行是「用户的提问」，哪些是 CLI 自己塞进来的。
 //
-// 为什么单独一个模块：`normalize.ts`（渲染）与 `usage.ts`（用量）都需要这套判断，
-// 而 `normalize.ts` 已经 import 了 `usage.ts`——放在任一边都会成环。这里的依赖只有
+// 为什么单独一个模块：`lib/normalize`（渲染）与 `usage.ts`（用量）都需要这套判断，
+// 而 `lib/normalize` 已经 import 了 `usage.ts`——放在任一边都会成环。这里的依赖只有
 // `continuation.ts`（压缩续接提示的文本切分），是纯函数、无副作用。
 //
-// 两份实现曾经各自漂移：`usage.ts` 只挡了 tool_result 与本地命令回显，`normalize.ts`
+// 两份实现曾经各自漂移：`usage.ts` 只挡了 tool_result 与本地命令回显，`lib/normalize`
 // 还挡了任务通知、附图注解、中断标记。同一条 `<task-notification>` 行在前者算「一轮的
 // 开始」（把上一轮的 token 结算掉）、在后者不算——想清楚一件事要在两个文件里各看一遍。
 // 现在只有这里一份。

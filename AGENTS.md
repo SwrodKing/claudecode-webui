@@ -802,7 +802,7 @@ hub ── manager ── session ── process ── claude (NDJSON)
 ### 4.7 前端侧
 
 - `--include-partial-messages` 会**先给逐字增量、再给完整消息**。两套都追加会导致
-  每句话显示两遍；`lib/normalize.ts` 的做法是「摘掉流式气泡后按内容块顺序重建」——
+  每句话显示两遍；`lib/normalize` 的做法是「摘掉流式气泡后按内容块顺序重建」——
   一条消息里的多个 text 块各自成段，thinking 排在正文之前（曾经只取第一个 text 块，
   还把 thinking 挤到答案下面）。
 - **`thinking_delta` 也要走流式**（2.1.329 实测帧序：`message_start` →
@@ -969,7 +969,7 @@ hub ── manager ── session ── process ── claude (NDJSON)
   ① 文本全是这段诊断且 `result_type=user`，或 ② 本回合有中断标记且原因就是标记本身。
   真正的 API 报错还会带自己的原因（`API Error: …`），不会被吞。
   以前这两条被原样渲染：气泡里多出一条「用户发的话」，下面再挂「本轮出错 + 诊断」。
-  现在 `lib/normalize.ts` 把标记认成 `interrupt` item（一句「已中断」），
+  现在 `lib/normalize` 把标记认成 `interrupt` item（一句「已中断」），
   把**紧跟其后的那段诊断 result 还原成正常结束**（`subtype: "interrupt"`、`is_error` 置 false、
   丢掉诊断文本）。真正的 API 报错照旧显示。后端 `history`（列表标题、消息数、preview）
   也跳过这条合成行。

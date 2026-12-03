@@ -1,6 +1,6 @@
 // 轨迹（Trace）：把一份 Item 列表折成「一轮一条时间线」，右侧栏的「轨迹」标签消费它。
 //
-// 这里只做**能从 CLI 真给的数据推出来的事**（口径见 lib/usage.ts 与 lib/normalize.ts）：
+// 这里只做**能从 CLI 真给的数据推出来的事**（口径见 lib/usage.ts 与 lib/normalize）：
 //
 //   - 轮边界与耗时：`turnSpans`（实时取 `result.duration_ms`，回放按转录首尾时间戳）；
 //   - 一次模型请求：同一时刻落盘的那批 assistant / thinking 条目就是一次请求的产物，

@@ -1,0 +1,138 @@
+// CLI 原始消息 → 渲染模型的归一化入口。
+//
+// 这一层承担三件容易出错的事：流式去重、tool_use ↔ tool_result 配对、
+// 未知消息类型静默忽略（协议会随 CLI 版本漂移，不能抛）。
+//
+// 实现按消息类型分在同目录的文件里（raw / content / stream / task / assistant /
+// user / result / system / transcript）。**对外只有这一个入口**，调用方不要深引
+// 那些文件——它们是这张分发的内部结构，随时可能再挪。
+
+import { isInjectedUserRow } from "../continuation";
+import type { Item } from "../model";
+import { queuedCommandOf } from "../transcriptRows";
+import type { UsageSnapshot } from "../usage";
+import { asRecord, nextId, seqOf } from "./raw";
+import { applyAssistant, type ApplyOptions } from "./assistant";
+import { applyResult } from "./result";
+import { applyStreamEvent } from "./stream";
+import { applySystem, resetText } from "./system";
+import { applyTaskEvent, applyToolProgress } from "./task";
+import { applyUser } from "./user";
+
+// 公开面：原先从单个 normalize.ts 导出的那些符号，这里原样再导出一次——
+// 调用方一个都不用改，这是这次拆分的硬约束。
+export { __resetIds, stripAnsi } from "./raw";
+export { textOfContent, imagesOfContent, isTurnResult, commandsChanged } from "./content";
+export { settleStreaming } from "./stream";
+export { settleSubagents, subagentFrame, subagentFromResult } from "./task";
+export type { ApplyOptions } from "./assistant";
+export { appendUser, appendPromptEcho } from "./user";
+export {
+  turnsFromTranscript,
+  attachTurnUsage,
+  mergeReplayed,
+  prependSystem,
+  appendError,
+} from "./transcript";
+export type { TranscriptTurn } from "./transcript";
+
+// 这几条判定原本就定义在归一化模块里，挪到 `transcriptRows.ts` 是为了让 `usage.ts` 也能
+// 共用同一份（它不能反向 import，会成环）。对外仍然从归一化入口导出，调用方不用改。
+export {
+  interjectedPromptRows,
+  isImageAnnotation,
+  isInterruptMarker,
+  isLocalCommandEcho,
+  isTaskNotification,
+  queuedCommandOf,
+} from "../transcriptRows";
+
+/**
+ * 处理一条 CLI 原始消息，返回新的列表（不修改入参）。
+ *
+ * `at` 用于回放历史转录时保留原始时间，不传则用当前时间。
+ * `usageHint` 是实时流里已经攒下的用量快照（store 的 `usage[sid]`）：`result` 的整轮
+ * 口径里没有生成耗时，回答下面那行的 tok/s 只能从流式阶段量到的 turnGenMs / turnGenTokens
+ * 借（本回合一次都没量到时退回最近一次请求的 genMs / genTokens）。
+ */
+export function applyCLI(
+  items: Item[],
+  msg: unknown,
+  at = Date.now(),
+  usageHint?: UsageSnapshot,
+  opts: ApplyOptions = {},
+): Item[] {
+  const m = asRecord(msg);
+  if (!m) return items;
+  // sidechain（子代理）与 meta 行一律不进主消息流。实时流里 store 已分流子代理帧，
+  // 但**转录回放**是把 jsonl 逐行喂进来：CLI 会给同一句话补一条 `isMeta: true` 的
+  // 伴随行（`turnCompanion`，例如把附加的图片/路径写成一句 `[Image: source: …]`），
+  // 不挡的话它会被当成用户又发了一句，气泡里凭空多出一条 `[Image: source: /tmp/…]`，
+  // 而且轮次刻度也跟着多一格。
+  if ((m.isSidechain === true && opts.sidechain !== true) || m.isMeta === true) return items;
+  /**
+   * **被吸收的插话**：插话落在「工具调用之间」（工具刚返回、下一次请求还没发出）
+   * 那个窗口时，CLI 判成不需要打断模型，把它并进当前回合
+   * （`queue-operation` 的 `reason: "absorbed_mid_turn"`），**不写 user 行**，
+   * 只留一条 `type: "attachment"` 的 `queued_command`。
+   *
+   * 还原成一条用户气泡：那是用户亲手打的话，只是 CLI 换了个地方存。不还原的话
+   * 界面上少一条提问、下面模型的回答还在，读起来像自言自语。全库实测 54 条插话里
+   * 16 条走这条路（其余 38 条是普通 user 行）。
+   *
+   * 放在 `switch` 之前、`isMeta` 过滤之后：这类行不带 `isMeta`，但也不该落到
+   * `default: return items` 里被静默丢掉。
+   */
+  if (m.type === "attachment") {
+    const queued = queuedCommandOf(m);
+    if (!queued) return items;
+    return [
+      ...items,
+      {
+        id: nextId(),
+        seq: seqOf(items),
+        ts: at,
+        kind: "user",
+        text: queued.text,
+        // 它一定是插话（排队投递在回合结束后会写成普通 user 行，不会走 attachment）。
+        interjected: true,
+      },
+    ];
+  }
+  // 压缩之后 CLI 会把摘要当一条 user 行塞回上下文（`isCompactSummary` /
+  // `isVisibleInTranscriptOnly`）。它是给模型看的续接提示，不是用户说的话——
+  // 不挡的话界面里就是一条占满半屏的英文摘要气泡（见 lib/continuation.ts）。
+  if (m.type === "user" && isInjectedUserRow(m)) return items;
+  switch (m.type) {
+    case "stream_event":
+      return applyStreamEvent(items, m, at);
+    case "assistant":
+      return applyAssistant(items, m, at);
+    case "user":
+      return applyUser(items, m, at, opts);
+    case "result":
+      return applyResult(items, m, at, usageHint);
+    case "system":
+      // 任务事件（子代理 / 后台命令）要先折进对应的工具卡片，再走通用 system 渲染。
+      return applyTaskEvent(items, m, at) ?? applySystem(items, m, at);
+    case "conversation_reset":
+      // `/clear`（以及退出计划模式时选「清空上下文」）让 CLI 丢掉整份对话历史。
+      // 这是**用户必须知道**的事：他的上下文被清空了，而界面上还留着清空前的消息。
+      // 不显示的话，「刚才说过的话模型怎么不记得了」完全无从解释。
+      return [
+        ...items,
+        {
+          id: nextId(),
+          seq: seqOf(items),
+          ts: at,
+          kind: "system",
+          subtype: "conversation_reset",
+          text: resetText(m),
+        },
+      ];
+    case "tool_progress":
+      return applyToolProgress(items, m);
+    default:
+      return items;
+  }
+}

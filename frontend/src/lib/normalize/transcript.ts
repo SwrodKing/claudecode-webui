@@ -1,0 +1,265 @@
+// 转录回放：一行的时序、轮次切分、用量回填、以及与本地消息流的合并。
+//
+// 与实时路径的区别只有一个——转录里**没有 `result` 行**，所以耗时与用量要从
+// assistant / api-request 行自己推（`attachTurnUsage`）。
+
+import type { Item, TurnUsage } from "../model";
+
+import { interjectedPromptRows, isPromptRow, isTaskNotification } from "../transcriptRows";
+
+import { type UsageSnapshot, cacheHitRate, contextTokens, totalsFromUsage } from "../usage";
+
+import { textOfContent } from "./content";
+
+import { type Raw, asRecord, nextId, seqOf, str } from "./raw";
+
+import { settleStreaming } from "./stream";
+
+/** 转录里推导出来的一轮用量；ts 与该回合最后一条回答的 item.ts 对齐。 */
+export interface TranscriptTurn {
+  ts: number;
+  turn: TurnUsage;
+}
+
+/**
+ * 从转录行推导每一轮回答的用量。
+ *
+ * 为什么需要它：实时帧里的 result 带 duration_ms / usage，normalize 会把它贴到
+ * 回答上；但重开对话走的是转录回放（`--resume` 不回放历史，界面自己读 jsonl），
+ * 转录里没有 result 行（claude 只把 result 写 stdout），于是「本轮耗时 · 输出 tok」
+ * 一刷新就没了。转录里其实有全部原料：
+ *   - `assistant` 行的 `message.usage`：那次请求的 input/cache/output；
+ *   - `api-request` 行 → 下一条 `assistant` 行的间隔 = 这次请求的 API 耗时
+ *     （**含首字延迟**，所以只报耗时，不拿它算 tok/s，见 `lib/usage` 的
+ *     `usageFromTranscript`）；
+ *   - 用户提问行 → 本轮最后一条 assistant 行的时间差 = 整个回合的墙钟耗时
+ *     （与 result.duration_ms 同一个口径）。
+ *
+ * 拿不到的数不编：缺 prompt 时间（转录被截断）就整轮跳过，缺 usage 就跳过该轮。
+ *
+ * 口径与实时路径一致：`contextTokens` 只取**最后一次请求**（上下文占用），
+ * `turnInputTokens` / `outputTokens` / `apiMs` 是本轮所有请求之和（这一轮吃了多少）。
+ */
+export function turnsFromTranscript(lines: unknown[], interjectedUUIDs?: readonly string[]): TranscriptTurn[] {
+  const out: TranscriptTurn[] = [];
+  let promptAt: number | undefined;
+  let last: { ts: number; usage: UsageSnapshot } | undefined;
+  let requestAt: number | undefined;
+  // 本轮的累计消耗：一轮里可能有十几次请求，回答下面那行要的是它们的和。
+  let turnIn = 0;
+  let turnOut = 0;
+  let turnApiMs = 0;
+  // 插话由宿主机记账（`interjected_uuids`），不做任何推断——转录里区分不出来，
+  // 见 transcriptRows.interjectedPromptRows 的注释（启发式在真实数据上 100% 误判）。
+  const interjected = interjectedPromptRows(lines, interjectedUUIDs);
+
+  const closeTurn = () => {
+    if (promptAt === undefined || !last) return;
+    out.push({
+      ts: last.ts,
+      turn: {
+        durationMs: Math.max(0, last.ts - promptAt),
+        usage: {
+          ...last.usage,
+          turnInputTokens: turnIn,
+          outputTokens: turnOut,
+          apiMs: turnApiMs || last.usage.apiMs,
+        },
+      },
+    });
+  };
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = asRecord(lines[index]);
+    if (!line) continue;
+    // 服务端已经过滤过 sidechain / meta，这里再挡一次：子代理的话不能当回合边界。
+    if (line.isSidechain === true || line.isMeta === true) continue;
+    const type = str(line.type);
+    const parsed = typeof line.timestamp === "string" ? Date.parse(line.timestamp) : Number.NaN;
+    const at = Number.isFinite(parsed) ? parsed : undefined;
+
+    if (type === "api-request") {
+      requestAt = at;
+      continue;
+    }
+    if (type === "user") {
+      // 后台任务的唤醒通知也是**新的一轮**：CLI 自己就这么记（turnIndex 在这里递增、
+      // promptIndex 不变）。不切的话，等待子代理的那一段耗时与用量会被并进上一个
+      // 回合——界面上写着「已完成，用时 10 分 16 秒」，而那一整段其实是四次唤醒拼的。
+      // 它与下面的提问行共用同一套「关掉上一轮、开新的一轮」逻辑。
+      const wake = isTaskNotification(textOfContent(asRecord(line.message)?.content));
+      if (!wake && !isPromptLine(line)) continue;
+      // **插话不切轮**（与 `lib/process.turnSpans` 同一套锚点）：它并进当前回合，
+      // 不是新的一轮。按它 closeTurn 的话，同一个回合会被拆成两段耗时与两份用量，
+      // 而界面上它们是同一轮（轮次刻度、收起行都按「插话不切轮」算）。
+      // 转录里没有 `priority` 标记，只能靠 `interjectedPromptRows` 认出来。
+      if (!wake && interjected.has(index)) continue;
+      closeTurn();
+      promptAt = at;
+      last = undefined;
+      turnIn = 0;
+      turnOut = 0;
+      turnApiMs = 0;
+      continue;
+    }
+    if (type === "assistant") {
+      const totals = totalsFromUsage(asRecord(line.message)?.usage);
+      // 这次请求已经结束（有没有 usage 都一样）：不清掉的话，下一条 assistant
+      // 会拿上一个 api-request 算出一个跨了两次请求的「API 耗时」。
+      const apiMs = at !== undefined && requestAt !== undefined && at >= requestAt ? at - requestAt : undefined;
+      requestAt = undefined;
+      if (!totals) continue;
+      turnIn += contextTokens(totals);
+      turnOut += totals.output;
+      if (apiMs !== undefined) turnApiMs += apiMs;
+      last = {
+        ts: at ?? last?.ts ?? 0,
+        usage: {
+          contextTokens: contextTokens(totals),
+          cacheHitRate: cacheHitRate(totals),
+        },
+      };
+    }
+  }
+  closeTurn();
+  // 没有时间戳的行（极老转录）会导致 ts=0，贴上去只会把耗时算成 1970 年。
+  return out.filter((t) => t.ts > 0);
+}
+
+/**
+ * 这条 user 行是用户的提问，而不是工具回包 / 本地命令回显 / CLI 注入的续接提示。
+ *
+ * 判定在 `transcriptRows.isPromptRow`：`usage.ts` 要用同一份规则，而它不能反向 import
+ * 本文件（会成环）。别在本地另写一份。
+ */
+function isPromptLine(line: Raw): boolean {
+  return isPromptRow(line);
+}
+
+/**
+ * 把推导出来的回合用量贴回消息列表：只贴该回合**最后一条**已完成回答。
+ *
+ * 同一个 ts 可能有多条 assistant（一条消息里的多个 text 块共享时间戳），
+ * 从后往前扫、每个 ts 只用一次，保证贴在「答案那一段」上。
+ */
+export function attachTurnUsage(items: Item[], turns: TranscriptTurn[]): Item[] {
+  if (turns.length === 0) return items;
+  const byTs = new Map<number, TurnUsage>();
+  for (const t of turns) byTs.set(t.ts, t.turn);
+  const used = new Set<number>();
+  let out = items;
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const it = items[i];
+    if (it.kind !== "assistant" || it.streaming) continue;
+    const turn = byTs.get(it.ts);
+    if (!turn || used.has(it.ts)) continue;
+    used.add(it.ts);
+    if (out === items) out = items.slice();
+    out[i] = { ...it, turn };
+  }
+  return out;
+}
+
+/**
+ * 交界处按内容去重的时间窗。
+ *
+ * 同一条消息在「CLI 写进转录」与「实时帧到达浏览器」之间只差几十毫秒，5 秒足够
+ * 容下 NAS 上的抖动；而模型隔了一会儿又原样说了同一句话（「好的」）时，两边的
+ * `ts` 差得远，不能被当成同一条吞掉。
+ */
+const REPLAY_ECHO_WINDOW_MS = 5000;
+
+/**
+ * 转录尾部的这一条与本地新增的头部这一条，是不是同一段内容。
+ *
+ * 只认三种能**确定**是同一件事的情形（用户气泡与 result 不参与，见下方的原因）：
+ *   - `tool`：`tool_use_id` 是 CLI 给的，同一条调用只有一个 id；
+ *   - `assistant` / `thinking`：正文逐字相同 + 时间接近（同一条消息的写盘时刻与
+ *     到达时刻只差几十毫秒）。
+ */
+function sameReplayed(a: Item, b: Item): boolean {
+  switch (a.kind) {
+    case "tool":
+      return b.kind === "tool" && a.toolUseId !== "" && a.toolUseId === b.toolUseId;
+    case "assistant":
+    case "thinking":
+      // 正文为空的不比：那种条目没有可辨识的内容，比下去只会吞掉真正的新消息。
+      return (
+        b.kind === a.kind &&
+        a.text.trim() !== "" &&
+        a.text === b.text &&
+        Math.abs(a.ts - b.ts) <= REPLAY_ECHO_WINDOW_MS
+      );
+    default:
+      // user：本机的乐观气泡不能在这里被吞（`applyCLI` 的 `echoAlreadyShown` 管它）；
+      // result / system / interrupt / error：转录里压根没有 result 行，其余几条
+      // 重复出现都是合理内容，按内容比只会误删。
+      return false;
+  }
+}
+
+/**
+ * 丢掉「实时帧已经落过、转录里也有」的那几条。
+ *
+ * 打开一条正在跑的对话时，回放读的是磁盘快照，而快照读完之后、读之前到达的实时帧
+ * 会先落进 `items`：同一条助手消息/同一张工具卡片于是两边各有一份。原本只按 `ts`
+ * 切（`ts` 晚于转录最后一条就接在后面），而实时帧的 `ts` 是**到达时刻**、永远晚于
+ * 转录里的写盘时刻——它一定会被当成「转录取到之后的新条目」接上去，界面上就是
+ * 同一段回答出现两遍。
+ *
+ * 从交界处**逆序**对齐：转录的最后一条对本地新增的第一条、依次往前比。命中几条
+ * 丢几条，遇到第一处不同就停——本地新增里真正的新内容因此不会被牵连。
+ */
+function dropReplayedEcho(history: Item[], tail: Item[]): Item[] {
+  let n = 0;
+  while (n < tail.length && n < history.length && sameReplayed(tail[n], history[history.length - 1 - n])) {
+    n += 1;
+  }
+  return n === 0 ? tail : tail.slice(n);
+}
+
+/**
+ * 把「整份转录回放」的结果与本地已有的消息流合并。
+ *
+ * 用在重连补不齐（`session.resync`）的时候：断开期间产生的事件要么已从后端缓冲里
+ * 淘汰、要么后端进程重启过，本地那份消息流中间缺了一段，只能整份重放转录。
+ * 但**不能直接拿转录覆盖本地**：
+ *   - 本地可能有转录里还没有的条目（刚发的提示词、断线期间本地插的错误提示）；
+ *   - 断线时正在流的增量气泡也没进转录（转录里是完整版本，位置相同但 ts 不同）。
+ *
+ * 合并规则：**以转录那份为主**（它完整、有序、带真实时间戳），只把本地 ts 晚于
+ * 转录最后一条的条目接在后面。这条界线天然把「转录已经收录的乐观条目」和「断线
+ * 时的半截流式气泡」都排除掉——它们的 ts 都早于转录的最后一条。
+ *
+ * 交界处还要再比一次内容（`dropReplayedEcho`）：接线两侧很可能是同一条消息的两份
+ * （实时帧先落了地，转录随后才被读到），光比 `ts` 挡不住。
+ *
+ * `settle` 为真时顺手收掉本地残留的流式光标：整份重建意味着那一轮早就结束了
+ * （它的 result 在断线期间就产生过、转录里也有完整回答），光标不该继续闪。
+ */
+export function mergeReplayed(history: Item[], local: Item[], settle = false): Item[] {
+  if (history.length === 0) return settle ? settleStreaming(local) : local;
+  if (local.length === 0) return history;
+  const base = settle ? settleStreaming(local) : local;
+  const cut = history[history.length - 1].ts;
+  const tail = dropReplayedEcho(history, base.filter((it) => it.ts > cut));
+  if (tail.length === 0) return history;
+  // 两边的 seq 都是从 0 起算的独立计数：接上去之前要重排，否则轮次刻度的
+  // seq 会出现重复值（`lib/turns.ts` 拿它当稳定标识）。起点取转录里的最大 seq + 1。
+  let seq = history.reduce((max, it) => Math.max(max, it.seq ?? 0), 0) + 1;
+  return [...history, ...tail.map((it) => ({ ...it, seq: seq++ }))];
+}
+
+/** 在列表开头插一条系统提示（例如「更早的消息已省略」）。 */
+export function prependSystem(items: Item[], text: string): Item[] {
+  const ts = items[0]?.ts ?? Date.now();
+  return [
+    { id: nextId(), seq: (items[0]?.seq ?? 0) - 1, ts, kind: "system", text },
+    ...items,
+  ];
+}
+
+/** 本地插入一条错误提示。 */
+export function appendError(items: Item[], text: string): Item[] {
+  return [...items, { id: nextId(), seq: seqOf(items), ts: Date.now(), kind: "error", text }];
+}

@@ -1,0 +1,327 @@
+// `user` 帧 → 用户气泡 / 插话 / 工具结果回填，以及本地乐观插入（`appendUser`）。
+//
+// 回显去重（`echoAlreadyShown`）只对实时路径成立；转录回放必须关掉它
+// （`ApplyOptions.replay`），否则用户重复发送的同一句话会被吞。
+
+import { splitContinuation } from "../continuation";
+
+import { type Item, type SubagentInfo, type UserImage, interruptReason } from "../model";
+
+import {
+  isImageAnnotation,
+  isInterruptMarker,
+  isLocalCommandEcho,
+  isTaskNotification,
+} from "../transcriptRows";
+
+import type { ApplyOptions } from "./assistant";
+
+import { imagesOfContent, textOfContent } from "./content";
+
+import { type Raw, asRecord, nextId, seqOf } from "./raw";
+
+import { applyTaskNotification, isAgentTool, subagentFromResult } from "./task";
+
+/** 文本文件附件的回显形态：`<file name="a.txt">…</file>`（见 protocol.UserMessage）。 */
+const FILE_BLOCK_RE = /^<file name="([^"]*)">/;
+
+function fileNameOfBlock(block: unknown): string | undefined {
+  const text = asRecord(block)?.text;
+  if (typeof text !== "string") return undefined;
+  const m = FILE_BLOCK_RE.exec(text);
+  return m?.[1] || undefined;
+}
+
+/** 回显与本地气泡是否同一条消息：比提示词前缀，不比附件名（CLI 不带文件名）。 */
+function samePromptEcho(lastText: string, prompt: string): boolean {
+  if (!prompt) return lastText === "附件" || lastText.startsWith("附件：");
+  return (
+    lastText === prompt ||
+    lastText.startsWith(`${prompt}\n附件：`) ||
+    lastText.startsWith(`${prompt}\nFile: `)
+  );
+}
+
+/** 转录里的图片块能内联渲染的白名单（与后端接受的一组一致）。 */
+const USER_IMAGE_TYPES: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
+
+/**
+ * 取用户消息里的图片块（本地发送的截图，或转录回放里的同一批）。
+ *
+ * CLI 的 image block 只有字节、没有文件名，回放时补 `image-N.<扩展名>`；
+ * 只认 base64 内联，`source.type === "url"` 一律跳过——那会让界面去第三方拉图，
+ * 等于把「这条消息被看过」暴露出去。
+ */
+function userImagesOf(blocks: unknown[]): UserImage[] {
+  const out: UserImage[] = [];
+  for (const block of blocks) {
+    const rec = asRecord(block);
+    if (rec?.type !== "image") continue;
+    const source = asRecord(rec.source);
+    const mediaType = typeof source?.media_type === "string" ? source.media_type.toLowerCase() : "";
+    const ext = USER_IMAGE_TYPES[mediaType];
+    const data = typeof source?.data === "string" ? source.data : "";
+    if (ext === undefined || data === "") continue;
+    out.push({ name: `image-${out.length + 1}.${ext}`, mediaType, data });
+  }
+  return out;
+}
+
+export function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions = {}): Item[] {
+  const message = asRecord(m.message);
+  const content = message?.content;
+  const blocks = Array.isArray(content) ? content : [];
+  const images = userImagesOf(blocks);
+  const results = blocks.filter((b) => asRecord(b)?.type === "tool_result");
+  // 上下文压缩后 CLI 会把续接提示**拼在用户下一句话前面**写成同一条 user 行
+  // （见 lib/continuation.ts）。摘要是给模型看的，界面只该留用户真敲的那段；
+  // 一个字的用户正文都没剩下时整条丢掉。
+  const split = splitContinuation(textOfContent(content));
+  if (split.injected && split.rest === "" && images.length === 0) return items;
+
+  if (results.length > 0) {
+    // tool_use_result 是**整条消息**上的单值；一条 user 行里出现多个 tool_result 时
+    // 它只属于其中一个，套到其它卡片上会让 Edit 画出别的文件的 diff。
+    const structured = results.length === 1 ? (m.tool_use_result ?? m.toolUseResult) : undefined;
+    let out = items;
+    for (const r of results) {
+      const block = asRecord(r)!;
+      const toolUseId = typeof block.tool_use_id === "string" ? block.tool_use_id : "";
+      const text = textOfContent(block.content);
+      const images = imagesOfContent(block.content);
+      const isError = block.is_error === true;
+      out = out.map((it) => {
+        if (it.kind !== "tool" || it.toolUseId !== toolUseId) return it;
+        // Agent 工具的最终报告里带着 agentId 与 <usage>：回放历史时没有 task 事件，
+        // 靠它把卡片补成「已完成 + 用量 + 可查看对话」。
+        const sub =
+          isAgentTool(it.name) ? subagentFromResult(text, isError) : undefined;
+        const subagent: SubagentInfo | undefined = sub
+          ? {
+              taskId: it.subagent?.taskId ?? sub.agentId ?? "",
+              ...it.subagent,
+              ...sub,
+              status: sub.status ?? it.subagent?.status ?? "running",
+            }
+          : it.subagent;
+        return {
+          ...it,
+          result: text,
+          isError,
+          // 结果落地时刻：轨迹面板画工具耗时就靠它（`ts` 是调用开始的时刻）。
+          doneAt: at,
+          structured: structured ?? it.structured,
+          ...(images.length > 0 ? { images } : {}),
+          ...(subagent ? { subagent } : {}),
+        };
+      });
+    }
+    return out;
+  }
+
+  // 本地命令回显（/model 之类的 stdout、斜杠命令包装）整条丢弃：
+  // 它不是用户说的话，也不是模型输出，渲染成气泡只会污染会话。
+  if (isLocalCommandEcho(textOfContent(content))) return items;
+
+  // 附图注解（`[Image: source: …]` / `[Image: original …, displayed at …]`）：
+  // 转录里它带 `isMeta`，实时流里**没有**（见 isImageAnnotation 上的注释），
+  // 不挡的话每次 Read 一张图，用户气泡里就凭空多出一条英文注解。
+  if (isImageAnnotation(textOfContent(content))) return items;
+
+  // 后台任务通知同样是 CLI 注入的 user 行（`isMeta` 是 null，绕过顶上那道过滤）。
+  // 不挡的话，停进对话里就多出一坨 `<task-notification>` 的原始 XML，还带着一串
+  // task-id 与英文说明。
+  // 先把结论折进卡片，再留一条 `wake`（它是**新的一轮**，见 WakeItem）：CLI 自己
+  // 也是这么记的（turnIndex 在这里递增、promptIndex 不变），丢掉的话等待子代理的
+  // 那几段会被并进上一个回合，界面上来回挂 / 撤「已完成」。
+  if (isTaskNotification(textOfContent(content))) {
+    // 转录里读得到这条 user 行 = 它确实开了一轮（被吸收的那种根本不写 user 行，
+    // 只留一条 queued_command，见 `applyTaskEvent` 的注释）。所以这里不做额外判定。
+    return applyTaskNotification(items, textOfContent(content), at);
+  }
+
+  // CLI 的中断标记：单独渲染成一句中性的「已中断」，不占用户气泡。
+  // 连续中断（用户连按 Esc）只留一条，否则每按一次多一行。
+  const marker = textOfContent(content).trim();
+  if (isInterruptMarker(marker)) {
+    const last = items[items.length - 1];
+    if (last && last.kind === "interrupt") return items;
+    return [
+      ...items,
+      { id: nextId(), seq: seqOf(items), ts: at, kind: "interrupt", marker, reason: interruptReason(marker) },
+    ];
+  }
+
+  // 附件消息会被 CLI 原样回显（图片/PDF 是 image/document block，文本文件是
+  // 额外的 text block）。回放历史时没有本地气泡兜底，这里必须自己拼出
+  // 「提示词 + 附件名」——否则内联的文件全文会当成用户说的话显示出来。
+  const textBlocks = blocks.filter((b) => asRecord(b)?.type === "text");
+  const fileBlocks = textBlocks.filter((b) => fileNameOfBlock(b) !== undefined);
+  const promptBlocks = textBlocks.filter((b) => fileNameOfBlock(b) === undefined);
+  const documentCount = blocks.filter((b) => asRecord(b)?.type === "document").length;
+  // 认不出来的图片（url 来源、缺 data）：不能内联渲染，但仍要告诉用户「这里有过一张图」，
+  // 否则整条消息会因为既没有正文、也没有可画的图而被丢掉。
+  const imageBlockCount = blocks.filter((b) => asRecord(b)?.type === "image").length;
+  const unrenderableImages = Math.max(0, imageBlockCount - images.length);
+  const attachmentEcho =
+    images.length > 0 || unrenderableImages > 0 || documentCount > 0 || textBlocks.length > 1 || fileBlocks.length > 0;
+  if (attachmentEcho) {
+    // 空数组不能走 textOfContent：它会把「无可读文本」降级成 JSON 预览（"[]"），
+    // 拼出来的气泡就变成 "[]\n附件：a.txt"。
+    const raw = promptBlocks.length > 0 ? textOfContent(promptBlocks) : "";
+    // 续接提示与用户这句话拼在同一条里时，只留用户真敲的那段（见 applyUser 开头）。
+    const prompt = splitContinuation(raw).rest;
+    const names = fileBlocks
+      .map(fileNameOfBlock)
+      .filter((n): n is string => typeof n === "string" && n !== "");
+    const binaries = documentCount + unrenderableImages;
+    if (binaries > 0) names.push(`${binaries} 个图片/PDF`);
+    // 图片不进正文：气泡里直接画出来，再写一行「附件：a.png」是重复信息。
+    const display = [prompt, ...names.map((n) => `附件：${n}`)].filter(Boolean).join("\n");
+    const last = items[items.length - 1];
+    // 只有「本地刚插入的那条就是这条回显」时才丢弃。原先只看最后一条是不是 user：
+    // 上一轮被中断（没有 assistant 行）时，下一条带附件的消息会被整条吞掉。
+    // 比对只能比提示词前缀：CLI 的 image/document block 不带文件名，本地气泡对
+    // 不可内联的附件写的是「附件：a.pdf」，回显只能拼出「附件：1 个图片/PDF」。
+    // 只发了一张图、没有正文时两边 text 都是空串，只能靠「都有图片」认出来。
+    //
+    // **转录回放不做这套判定**（`opts.replay`）：那边没有本地乐观气泡，每一条 user 行
+    // 都是真的发过的，附件消息尤其容易被「上一轮同样那句话」吞掉。
+    if (!opts.replay) {
+      const onlyImages = prompt === "" && last?.kind === "user" && last.text === "" && (last.images?.length ?? 0) > 0;
+      if (last && last.kind === "user" && (samePromptEcho(last.text, prompt) || (images.length > 0 && onlyImages))) {
+        return items;
+      }
+    }
+    return [
+      ...items,
+      {
+        id: nextId(),
+        seq: seqOf(items),
+        ts: at,
+        kind: "user",
+        text: display,
+        ...(images.length > 0 ? { images } : {}),
+        ...(opts.interjected ? { interjected: true } : {}),
+      },
+    ];
+  }
+
+  // 纯用户文本：本地发送时已经插过一条，这里按内容去重，避免重复。
+  // 转录回放例外（见 `ApplyOptions.replay`）：那里的每条 user 行都是真的发过的。
+  const text = split.rest;
+  if (!text) return items;
+  if (!opts.replay && echoAlreadyShown(items, text)) return items;
+  return [
+    ...items,
+    {
+      id: nextId(),
+      seq: seqOf(items),
+      ts: at,
+      kind: "user",
+      text,
+      ...(opts.interjected ? { interjected: true } : {}),
+    },
+  ];
+}
+
+/**
+ * 本地是不是已经插过这条用户消息了（CLI 回显 / 后端广播都走这一份判定）。
+ *
+ * **不能只看最后一条**：`items` 尾项是 thinking / tool 时（回合已经跑起来了）
+ * 原来的判定直接失效。这在本机发的消息上不明显——那种情况回显紧跟着本地插入，
+ * 尾巴就是那条气泡；但**插话**恰恰发生在回合进行中，本地气泡后面已经跟了一堆
+ * 过程内容，于是回显被当成「又一条用户消息」插进来，把这一轮切成两半（前半截被
+ * 当成「已完成」收起来、还冒出复制按钮）。
+ *
+ * 往回找的边界是**上一条 `result`**：一轮之内的本地气泡才算候选。跨过 result
+ * 就是上一轮的事了，那里出现同样的话是用户真的又发了一遍，不能吞。
+ *
+ * `hasImages` 为真时，两条都没有正文的空文本消息也算同一条（图片消息两边都可能
+ * 没有文字，只能靠「都有图」认）。
+ *
+ * `localOnly` 为真时只看**本机插入的**气泡（没有 `echoed` 标记）。`prompt.echo`
+ * 的去重必须这样：补进来的那条也是 echo，把它算作候选的话，同一个设备连发两次同一句
+ * 话时第二条广播会被吞掉，另一台设备上就少一条气泡。
+ */
+function echoAlreadyShown(items: Item[], text: string, hasImages = false, localOnly = false): boolean {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const it = items[i];
+    if (it.kind === "result") return false; // 出了这一轮：不跨轮比对
+    if (it.kind !== "user") continue;
+    if (localOnly && it.echoed) continue;
+    if (samePromptEcho(it.text, text)) return true;
+    if (hasImages && it.text === "" && (it.images?.length ?? 0) > 0) return true;
+  }
+  return false;
+}
+
+/**
+ * 本地插入一条用户消息（不等后端回显）。
+ *
+ * `interjected` 标出「这是插话」（`priority=now`）：它并入当前回合，**不切轮**。
+ * 切轮规则见 `lib/process.turnSpans` 与 `lib/turns.turnsOf`。
+ */
+export function appendUser(items: Item[], text: string, images?: UserImage[], interjected = false): Item[] {
+  const item: Item = {
+    id: nextId(),
+    seq: seqOf(items),
+    ts: Date.now(),
+    kind: "user",
+    text,
+    ...(images !== undefined && images.length > 0 ? { images } : {}),
+    ...(interjected ? { interjected: true } : {}),
+  };
+  return [...items, item];
+}
+
+/**
+ * 把「别的设备发出的提示词」补进本机消息流（后端 `prompt.echo`）。
+ *
+ * 用户气泡是本地乐观插入的，CLI 又不回显 stdin 里的消息：不补这一步，另一台设备
+ * 上只会看到模型突然开始思考，用户发的那句话不见了。
+ *
+ * 去重规则与 CLI 回显那条路一致（`samePromptEcho`），但**只认本机插入的那条**
+ * （没有 `echoed` 标记）：发送方自己也会收到这条广播，命中本机气泡后丢弃。
+ * 补进来的 echo 带 `echoed: true`，所以「同一个设备连发两次同一句话」时，第二条
+ * 广播不会命中第一条补进来的气泡被吞掉——另一台设备上就少一条。
+ * `label` 是本机界面的「附件：」文案（发送方那台设备的语言可能不同，所以文案由
+ * 收到的一方决定）。
+ */
+export function appendPromptEcho(
+  items: Item[],
+  echo: { text?: string; files?: string[]; images?: UserImage[]; interjected?: boolean },
+  label = "附件：",
+): Item[] {
+  const prompt = (echo.text ?? "").trim();
+  const files = (echo.files ?? []).filter((name) => name !== "");
+  const images = echo.images ?? [];
+  const text = [prompt, ...files.map((name) => `${label}${name}`)].filter(Boolean).join("\n");
+  if (!text && images.length === 0) return items;
+  // 本机刚发过同一条：不重复。图片消息两边都可以没有正文，靠「都有图片」认出来。
+  //
+  // **往回找整轮**而不是只看最后一条，理由同 `echoAlreadyShown`：插话发生在回合
+  // 进行中，本地气泡早被后续的 thinking / tool 顶走了，只看尾巴会把广播当成新消息
+  // 再插一条——那条没有 `interjected` 标记，于是把这一轮切成两半。
+  if (echoAlreadyShown(items, prompt, images.length > 0, true)) return items;
+  return [
+    ...items,
+    {
+      id: nextId(),
+      seq: seqOf(items),
+      ts: Date.now(),
+      kind: "user",
+      text,
+      ...(images.length > 0 ? { images } : {}),
+      // 别的设备插的一句话：同样并进当前回合，不切轮（跟本机发送那条一个口径）。
+      ...(echo.interjected ? { interjected: true } : {}),
+      // 标出来源：下一次广播不能再被这条吞掉（见上面的注释）。
+      echoed: true,
+    },
+  ];
+}

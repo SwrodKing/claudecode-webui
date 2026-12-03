@@ -1,0 +1,117 @@
+// 内容块 → 文本 / 图片：`textOfContent`、`imagesOfContent`，以及 system 层的
+// `isTurnResult` / `commandsChanged`。工具结果里的 base64 图片在这里被换成占位文本，
+// 图片本体走 `ToolItem.images`（见 AGENTS「tool_result 里的图片不能当文本渲染」）。
+
+import type { CommandInfo } from "../../transport/types";
+
+import type { ToolImage } from "../model";
+
+import { type Raw, asRecord } from "./raw";
+
+/** 内联 JSON 兜底的上限：未知块里可能藏着 base64，整段塞进 DOM 会把页面拖死。 */
+const MAX_INLINE_JSON = 4000;
+
+function humanBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** 非文本块（图片/文档）的占位说明：base64 绝不能当正文渲染。 */
+function describeBlock(block: Raw): string | undefined {
+  if (block.type !== "image" && block.type !== "document") return undefined;
+  const src = asRecord(block.source);
+  const mediaType = typeof src?.media_type === "string" ? src.media_type : "";
+  const data = typeof src?.data === "string" ? src.data : "";
+  // base64 长度 ≈ 字节数 * 4/3，估算够用了，别真去解码。
+  const size = data ? humanBytes(Math.floor((data.length * 3) / 4)) : "";
+  const kind = block.type === "image" ? "图片" : "文档";
+  return `[${kind}${mediaType ? ` ${mediaType}` : ""}${size ? `，约 ${size}` : ""}]`;
+}
+
+function jsonPreview(v: unknown): string {
+  let s: string;
+  try {
+    s = JSON.stringify(v) ?? String(v);
+  } catch {
+    return String(v);
+  }
+  return s.length > MAX_INLINE_JSON ? `${s.slice(0, MAX_INLINE_JSON)}…（共 ${s.length} 字符，已省略）` : s;
+}
+
+/** 把 tool_result 的 content（字符串或内容块数组）压成纯文本。 */
+export function textOfContent(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const b of content) {
+      if (typeof b === "string") {
+        parts.push(b);
+        continue;
+      }
+      const block = asRecord(b);
+      if (!block) continue;
+      if (typeof block.text === "string") {
+        parts.push(block.text);
+        continue;
+      }
+      const placeholder = describeBlock(block);
+      if (placeholder) parts.push(placeholder);
+    }
+    if (parts.length > 0) return parts.join("\n");
+    return jsonPreview(content);
+  }
+  if (content == null) return "";
+  return jsonPreview(content);
+}
+
+const IMAGE_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
+const MAX_TOOL_IMAGES = 8;
+
+const MAX_TOOL_IMAGE_BYTES = 4 << 20;
+
+/** 抽出 tool_result 里的图片，交给卡片渲染缩略图（文本侧只留占位符）。 */
+export function imagesOfContent(content: unknown): ToolImage[] {
+  if (!Array.isArray(content)) return [];
+  const out: ToolImage[] = [];
+  for (const b of content) {
+    if (out.length >= MAX_TOOL_IMAGES) break;
+    const block = asRecord(b);
+    if (!block || block.type !== "image") continue;
+    const src = asRecord(block.source);
+    const mediaType = typeof src?.media_type === "string" ? src.media_type : "";
+    const data = typeof src?.data === "string" ? src.data : "";
+    if (!IMAGE_MEDIA_TYPES.has(mediaType) || !data) continue;
+    // 超限的图不往前端塞，避免一条工具结果把标签页内存撑爆。
+    if (data.length * 0.75 > MAX_TOOL_IMAGE_BYTES) continue;
+    out.push({ mediaType, data });
+  }
+  return out;
+}
+
+/** 这条 CLI 消息是不是「一轮结束」（成功、被中断、报错都会发 result）。 */
+export function isTurnResult(msg: unknown): boolean {
+  return asRecord(msg)?.type === "result";
+}
+
+/**
+ * `system/commands_changed` 的斜杠命令列表；不是这条消息就返回 undefined。
+ *
+ * CLI 的语义是**替换**整份缓存列表（会话中途发现新技能、加载了插件都会推它）。
+ * 不进消息流：它只影响 `/` 菜单，渲染成一条系统提示只是噪音。
+ */
+export function commandsChanged(msg: unknown): CommandInfo[] | undefined {
+  const m = asRecord(msg);
+  if (!m || m.type !== "system" || m.subtype !== "commands_changed") return undefined;
+  if (!Array.isArray(m.commands)) return undefined;
+  return m.commands
+    .map((c) => asRecord(c))
+    .filter((c): c is Raw => !!c && typeof c.name === "string" && c.name !== "")
+    .map((c) => ({
+      name: c.name as string,
+      ...(typeof c.description === "string" ? { description: c.description } : {}),
+      ...(typeof c.argumentHint === "string" ? { argumentHint: c.argumentHint } : {}),
+      ...(typeof c.builtin === "boolean" ? { builtin: c.builtin } : {}),
+    }));
+}

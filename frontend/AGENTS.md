@@ -17,7 +17,8 @@ src/
   transport/client.ts  WebSocket 客户端（只管收发，不含业务）
   transport/terminal.ts 内置终端 WebSocket 客户端（二进制输出 + JSON 控制帧）
   lib/model.ts         渲染模型（Item 联合类型）
-  lib/normalize.ts     CLI 原始消息 → Item（纯函数，最重要的可测单元）
+  lib/normalize/       CLI 原始消息 → Item（纯函数，最重要的可测单元；按帧类型分文件，
+                       对外只有 index.ts 一个入口）
   lib/transcriptRows.ts 转录行的判定（是否提问 / 插话 / 注入行），normalize 与 usage 共用
   lib/diff.ts          Edit 卡片的 diff 构造
   lib/runtime.ts       baseurl / token / fetch 封装
@@ -110,7 +111,7 @@ src/
 
 1. **路径必须经 `runtimeBase()`**。不要写 `/api/...` 绝对路径，也不要用 `import.meta.env.BASE_URL`
    —— 前缀是运行期由后端 `<base href>` 注入的。
-2. **`lib/normalize.ts` 的「替换而非追加」不能退化**。流式增量与完整消息是两套数据，
+2. **`lib/normalize` 的「替换而非追加」不能退化**。流式增量与完整消息是两套数据，
    追加会导致每句话重复显示。
 3. **工具卡片必须保留 `GenericCard` 兜底**。工具集会随 CLI 版本漂移，
    禁止硬编码工具清单；新增工具只在 `ToolCardHost` 的 registry 加一行。
@@ -247,7 +248,7 @@ src/
     **发出去的图片在用户气泡里直接显示，并可点开预览**（对齐 DSH）：`store.sendPrompt`
     用 `userBubblePayload` 把附件拆成两半——图片进 `UserItem.images`，其余仍是正文里的
     「附件：名字」；`UserBubble` 画缩略图（按钮 → `ImageLightbox`），只发图片时正文为空。
-    回放转录走 `lib/normalize.ts` 的 `userImagesOf`：从 user 消息的 `image` block 取回
+    回放转录走 `lib/normalize` 的 `userImagesOf`：从 user 消息的 `image` block 取回
     同一批 base64 字节（没有文件名，补 `image-N.<ext>`），**只认 base64**——`source.type
     === "url"` 不内联（那会让界面去第三方拉图），退回一行「N 个图片/PDF」占位；认不出字节的
     image block 也必须保留这行占位，否则「只发了图」的消息回放时会整条消失。
@@ -1736,8 +1737,8 @@ src/
     结果同时喂给三处，口径必须一致：`itemsFromTranscript`（打 `interjected`）、
     `turnsFromTranscript` 与 `usage.usageFromTranscript`（都**不**按插话切轮）。
   - **`isPromptRow` / `isLocalCommandEcho` / `isTaskNotification` / `isImageAnnotation` /
-    `isInterruptMarker` 都在 `lib/transcriptRows.ts`**：`normalize.ts` 与 `usage.ts` 都要这份
-    判定，而前者已经 import 后者，放任何一边都成环。`normalize.ts` 只是转手导出（调用方
+    `isInterruptMarker` 都在 `lib/transcriptRows.ts`**：`lib/normalize` 与 `usage.ts` 都要这份
+    判定，而前者已经 import 后者，放任何一边都成环。`lib/normalize` 只是转手导出（调用方
     不用改）。`usage.ts` 原本自己写了一份、只挡 tool_result 与命令回显，`<task-notification>`
     会被当成提问把上一轮 token 结算掉——想清楚一件事要在两个文件里各看一遍，别再分叉。
   - **「这一轮结束没有」在轮级判定里还要看「是不是最后一轮」**（`turnSpans` 的 `isTail`）：
@@ -1791,7 +1792,7 @@ src/
   - **对话结束前不给复制按钮**（`replyCopy` 的 `finished` 参数）：跑到一半时「最后一条正文」
     只是半句话，挂个复制按钮既没意义，又会在过程里冒出来（表现为「思考过程下面多了一个
     复制按钮」）。轮次结束后才给，位置永远在最终回答那一行。
-  - **纯空白的 thinking 块直接丢掉**（`lib/normalize.ts` 的 `applyAssistant`）：上游在工具调用
+  - **纯空白的 thinking 块直接丢掉**（`lib/normalize` 的 `applyAssistant`）：上游在工具调用
     之间常发一个 `" "`（实测一次会话里 57 条），渲染出来是一行「思考过程 · 1 字」，点开只有个
     空格。判定用 `block.thinking.trim()`，不是真值判断（`" "` 是真值）。
   - **偏好只存 localStorage（`ccweb-process-view`）**，不进 `settings.json`；旧值

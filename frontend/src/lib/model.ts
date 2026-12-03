@@ -1,7 +1,7 @@
 // 前端渲染用的归一化消息模型。
 //
 // CLI 的原始消息（assistant/user/system/result/stream_event）不直接进渲染层：
-// 先经 normalize.ts 归一成这里的 Item，组件只认 Item。
+// 先经 lib/normalize 归一成这里的 Item，组件只认 Item。
 // 这样做的好处是工具卡片、流式去重、tool_use↔tool_result 配对都收敛在纯函数里，可单测。
 import type { UsageSnapshot } from "./usage";
 
