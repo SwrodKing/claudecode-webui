@@ -54,6 +54,8 @@ type pluginEntry struct {
 	InstalledAt   string `json:"installed_at,omitempty"`
 	LastUpdated   string `json:"last_updated,omitempty"`
 	HasMCPServers bool   `json:"has_mcp_servers"`
+	// Builtin 是 claude 自带的插件：update / uninstall 对它们必然失败，界面只留详情与停用。
+	Builtin bool `json:"builtin"`
 }
 
 type pluginMarketplace struct {
@@ -201,6 +203,7 @@ func entryOf(p plugin.Plugin) pluginEntry {
 		InstalledAt:   p.InstalledAt,
 		LastUpdated:   p.LastUpdated,
 		HasMCPServers: len(p.MCPServers) > 0 && string(p.MCPServers) != "null",
+		Builtin:       p.Builtin,
 	}
 	return e
 }

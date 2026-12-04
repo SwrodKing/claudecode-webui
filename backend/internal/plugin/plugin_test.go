@@ -79,6 +79,41 @@ func TestListParsesPlugins(t *testing.T) {
 	}
 }
 
+// 内置插件（`@builtin`）不打标的话，界面会给它们渲染 update / uninstall，
+// 而那两个动作对内置插件必然失败（实测 failureCode 分别是 not_found / not_installed）。
+// 判据只能是后缀：version 字段对内置插件一律是字符串 "unknown"，不能当信号用。
+func TestListMarksBuiltin(t *testing.T) {
+	const mixed = `[{"id":"cc-plugin-verbs@builtin","version":"unknown","scope":"user","enabled":true},
+		{"id":"hello@pt-market","version":"0.1.0","scope":"user","enabled":true}]`
+	bin, _ := fakeBin(t, mixed, 0)
+	m := newManager(t, bin)
+	list, err := m.List(context.Background())
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(list) != 2 {
+		t.Fatalf("条数 = %d", len(list))
+	}
+	if !list[0].Builtin {
+		t.Fatal("`@builtin` 结尾的应标为内置")
+	}
+	if list[1].Builtin {
+		t.Fatal("从市场装的不该标为内置")
+	}
+}
+
+func TestMarkBuiltinOnlySuffix(t *testing.T) {
+	// 名字里带 builtin 但不是这个后缀，不算：判据必须精确到 `@builtin`。
+	list := []Plugin{{ID: "builtin-tools@some-market"}, {ID: "x@builtin"}}
+	markBuiltin(list)
+	if list[0].Builtin {
+		t.Fatal("`@some-market` 结尾不该标为内置")
+	}
+	if !list[1].Builtin {
+		t.Fatal("`@builtin` 结尾应标为内置")
+	}
+}
+
 func TestListEmptyIsNotNil(t *testing.T) {
 	bin, _ := fakeBin(t, `[]`, 0)
 	m := newManager(t, bin)

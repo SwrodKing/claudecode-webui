@@ -194,6 +194,14 @@ export interface PluginEntry {
   last_updated?: string;
   /** 插件自己声明的 MCP server：装之前/之后都值得先看一眼。 */
   has_mcp_servers: boolean;
+  /**
+   * claude 自带的插件（id 以 `@builtin` 结尾）。
+   *
+   * 它们不走市场安装那套流程，所以 update / uninstall 必然失败（CLI 回
+   * `not_found` / `not_installed`），而 disable 有效。界面据此只留「详情 / 停用」，
+   * 免得点一下就弹一条看不懂的 `Plugin "x" not found`。
+   */
+  builtin?: boolean;
 }
 
 /** 已注册的 marketplace。 */

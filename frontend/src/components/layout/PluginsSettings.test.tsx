@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { PluginsSettings } from "./PluginsSettings";
 import { stopPluginPolling, usePluginStore } from "../../store/usePluginStore";
 import { EMPTY_PLUGINS } from "../../lib/plugins";
@@ -137,6 +137,67 @@ describe("PluginsSettings", () => {
     await waitFor(() => {
       expect(apiFetch.mock.calls.some(([p]) => String(p).startsWith("/api/plugins/install"))).toBe(true);
     });
+  });
+
+  // 内置插件（`@builtin`）：CLI 的 update 必然回 not_found、uninstall 必然回 not_installed，
+  // 所以这两个按钮不该出现；停用有效，必须留着。
+  it("内置插件只给详情与停用，不给更新/卸载", async () => {
+    const builtinPayload: PluginsPayload = {
+      ...PAYLOAD,
+      installed: [
+        {
+          id: "cc-plugin-verbs@builtin",
+          version: "unknown",
+          scope: "user",
+          enabled: true,
+          install_path: "",
+          has_mcp_servers: false,
+          builtin: true,
+        },
+      ],
+    };
+    listPayload = builtinPayload;
+    usePluginStore.setState({ data: builtinPayload, loaded: true });
+    render(<PluginsSettings cwd="/ws" />);
+
+    const id = await screen.findByText("cc-plugin-verbs@builtin");
+    expect(id).toBeTruthy();
+    // 版本位显示「内置」而不是 `unknown`
+    expect(screen.getByText("内置")).toBeTruthy();
+    expect(screen.queryByText("unknown")).toBeNull();
+    // 只看这一行：下面的 marketplace 区也有一个「更新」按钮，全局查会把那个算进来。
+    const row = within(id.closest("li") as HTMLElement);
+    expect(row.queryByText("更新")).toBeNull();
+    expect(row.queryByLabelText("卸载")).toBeNull();
+    expect(row.getByText("停用")).toBeTruthy();
+    expect(row.getByText("详情")).toBeTruthy();
+  });
+
+  it("内置插件的详情页也不给重装/更新/卸载，只留停用", async () => {
+    listPayload = {
+      ...PAYLOAD,
+      installed: [
+        {
+          id: "hello@pt-market",
+          version: "0.1.0",
+          scope: "user",
+          enabled: true,
+          install_path: "/home/claude/.claude/plugins/cache/pt-market/hello/0.1.0",
+          has_mcp_servers: false,
+          builtin: true,
+        },
+      ],
+    };
+    usePluginStore.setState({ data: listPayload, loaded: true });
+    render(<PluginsSettings cwd="/ws" />);
+    fireEvent.click((await screen.findAllByText("详情"))[0]);
+    await screen.findByText(/Component inventory/);
+    expect(screen.queryByText("重新安装")).toBeNull();
+    expect(screen.queryByText("更新")).toBeNull();
+    expect(screen.queryByText("卸载")).toBeNull();
+    expect(screen.getByText("停用")).toBeTruthy();
+    // 说清「为什么这里没有那两个按钮」，否则看起来像加载不全
+    expect(screen.getByText(/不能更新、不能卸载/)).toBeTruthy();
   });
 
   it("claude 不支持 plugin 子命令时给出原因而不是一堆按钮", async () => {

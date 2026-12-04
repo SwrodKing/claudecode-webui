@@ -136,7 +136,9 @@ export function PluginsSettings({ cwd }: { cwd: string }) {
         <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
           {entry && (
             <>
-              <span className="rounded bg-panel-strong px-1.5 py-0.5 text-muted">{entry.version || "?"}</span>
+              <span className="rounded bg-panel-strong px-1.5 py-0.5 text-muted">
+                {entry.builtin ? t("内置", "built-in") : entry.version || "?"}
+              </span>
               <span className="rounded bg-panel-strong px-1.5 py-0.5 text-muted">
                 {entry.scope === "project" ? t("项目级", "project") : entry.scope === "local" ? t("本地", "local") : t("用户级", "user")}
               </span>
@@ -204,28 +206,44 @@ export function PluginsSettings({ cwd }: { cwd: string }) {
         )}
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={busy || (scope === "project" && !cwd)}
-            onClick={() => void install(details.id, "", entry?.scope ?? scope)}
-          >
-            {entry ? t("重新安装", "Reinstall") : t("安装", "Install")}
-          </Button>
+          {/* 内置插件既不是从市场装的、也没有可更新的版本：只剩停用/启用这一条路。 */}
+          {!entry?.builtin && (
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy || (scope === "project" && !cwd)}
+              onClick={() => void install(details.id, "", entry?.scope ?? scope)}
+            >
+              {entry ? t("重新安装", "Reinstall") : t("安装", "Install")}
+            </Button>
+          )}
           {entry && (
             <>
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => void setEnabled(entry.id, entry.scope, !entry.enabled)}>
                 {entry.enabled ? t("停用", "Disable") : t("启用", "Enable")}
               </Button>
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void update(entry.id, entry.scope)}>
-                {t("更新", "Update")}
-              </Button>
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void confirmUninstall(entry)} icon={<IconTrash size={12} />}>
-                {t("卸载", "Uninstall")}
-              </Button>
+              {!entry.builtin && (
+                <>
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => void update(entry.id, entry.scope)}>
+                    {t("更新", "Update")}
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => void confirmUninstall(entry)} icon={<IconTrash size={12} />}>
+                    {t("卸载", "Uninstall")}
+                  </Button>
+                </>
+              )}
             </>
           )}
         </div>
+
+        {entry?.builtin && (
+          <p className="text-[10.5px] leading-relaxed text-faint">
+            {t(
+              "claude 自带的内置插件：不能更新、不能卸载（它们不在任何市场里，update/uninstall 必然失败）。停用会写 claude 的 enabledPlugins，重开会话生效。",
+              "Ships inside claude itself: it cannot be updated or uninstalled (it is in no marketplace, so update/uninstall always fail). Disabling writes claude's enabledPlugins; reopen the conversation to apply.",
+            )}
+          </p>
+        )}
 
         {details.error && !details.details.text && (
           // 加个前缀，否则单独一句 `exit status 1` 看着像程序出错，而不是「没装所以读不到」。
@@ -321,7 +339,9 @@ export function PluginsSettings({ cwd }: { cwd: string }) {
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-mono text-[12px] text-ink">{p.id}</span>
-                      <span className="rounded bg-panel-strong px-1 py-0.5 text-[10px] text-muted">{p.version || "?"}</span>
+                      <span className="rounded bg-panel-strong px-1 py-0.5 text-[10px] text-muted">
+                        {p.builtin ? t("内置", "built-in") : p.version || "?"}
+                      </span>
                       <span className="rounded bg-panel-strong px-1 py-0.5 text-[10px] text-muted">
                         {p.scope === "project" ? t("项目级", "project") : p.scope === "local" ? t("本地", "local") : t("用户级", "user")}
                       </span>
@@ -345,19 +365,25 @@ export function PluginsSettings({ cwd }: { cwd: string }) {
                     <Button size="sm" variant="ghost" disabled={busy} onClick={() => void setEnabled(p.id, p.scope, !p.enabled)}>
                       {p.enabled ? t("停用", "Disable") : t("启用", "Enable")}
                     </Button>
-                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => void update(p.id, p.scope)}>
-                      {t("更新", "Update")}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={busy}
-                      onClick={() => void confirmUninstall(p)}
-                      icon={<IconTrash size={12} />}
-                      aria-label={t("卸载", "Uninstall")}
-                    >
-                      {""}
-                    </Button>
+                    {/* 内置插件没有「版本」也没有「安装来源」：update 必然回 not_found，
+                        uninstall 必然回 not_installed，只剩停用有效（写 enabledPlugins）。 */}
+                    {!p.builtin && (
+                      <>
+                        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void update(p.id, p.scope)}>
+                          {t("更新", "Update")}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={() => void confirmUninstall(p)}
+                          icon={<IconTrash size={12} />}
+                          aria-label={t("卸载", "Uninstall")}
+                        >
+                          {""}
+                        </Button>
+                      </>
+                    )}
                   </div>
                 </div>
               </li>

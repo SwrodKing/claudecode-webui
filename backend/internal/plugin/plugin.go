@@ -156,6 +156,14 @@ func (m *Manager) workdir() string {
 	return m.home
 }
 
+// builtinSuffix 是 claude 自带插件的市场段名。
+//
+// 这不是一个真实的市场：`marketplace list` 里没有它，`installed_plugins.json` 里也没有
+// 这些条目——它们注册在 CLI 二进制里（见 docs/pitfalls/plugins.md）。判据只能用这个后缀，
+// **不能用 version**：CLI 对内置插件一律回 `"unknown"`，但那是个字符串常量，不是「版本缺失」
+// 的可靠信号。
+const builtinSuffix = "@builtin"
+
 // Plugin 是 `plugin list --json` 的一条。
 type Plugin struct {
 	ID          string          `json:"id"`
@@ -167,6 +175,20 @@ type Plugin struct {
 	InstalledAt string          `json:"installedAt"`
 	LastUpdated string          `json:"lastUpdated"`
 	MCPServers  json.RawMessage `json:"mcpServers"`
+
+	// Builtin 标记 CLI 自带（`@builtin`）的插件。CLI 不回这个字段，由 markBuiltin 填。
+	//
+	// 为什么要区分：内置插件不走市场安装那套流程，所以 update / uninstall 对它们
+	// **必然失败**（实测：`failureCode: not_found` / `not_installed`）。而 disable 是有效的
+	// ——它只写 settings.json 的 enabledPlugins。界面据此只留「详情 / 停用」。
+	Builtin bool `json:"-"`
+}
+
+// markBuiltin 给一条列表里的内置插件打上标记（原地改）。
+func markBuiltin(list []Plugin) {
+	for i := range list {
+		list[i].Builtin = strings.HasSuffix(list[i].ID, builtinSuffix)
+	}
 }
 
 // Entry 是 marketplace 里一个可安装的插件（`--available` 的 available[]）。
@@ -314,6 +336,7 @@ func (m *Manager) List(ctx context.Context) ([]Plugin, error) {
 	if list == nil {
 		list = []Plugin{}
 	}
+	markBuiltin(list)
 	return list, nil
 }
 
@@ -338,6 +361,7 @@ func (m *Manager) Available(ctx context.Context) ([]Plugin, []Entry, error) {
 	if payload.Available == nil {
 		payload.Available = []Entry{}
 	}
+	markBuiltin(payload.Installed)
 	return payload.Installed, payload.Available, nil
 }
 
