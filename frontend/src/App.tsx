@@ -244,10 +244,13 @@ function AppShell() {
                 好几秒，静止的「…」读起来就是卡住了。点由组件给出，所以这里的文案
                 自己**不带**省略号——两者叠在一起会变成四个点。 */}
             {loading ? (
-              <>
+              // 三颗点**绝对定位挂在文字右沿之外**，不占文字流的宽度。
+              // 它们留在流里的话，居中的是「文字 + 点」这个整体，文字本身会偏左
+              // 12px 左右——加载页上看得出的歪。现在居中的只有文字。
+              <span className="relative inline-block">
                 {t("正在连接服务", "Connecting")}
-                <LoadingDots />
-              </>
+                <LoadingDots className="absolute inset-y-0 left-full" />
+              </span>
             ) : (
               t("无法连接服务", "Cannot connect")
             )}
