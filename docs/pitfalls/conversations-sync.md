@@ -39,6 +39,31 @@
 - 装配层的 `Server.BroadcastConversationsChanged` 是**唯一**出口（`broadcastXxx` 那份
   重复实现已合并），`Hub` 为 nil 时静默返回（单测/无面板部署）。
 
+## 两条时间轴：打开 ≠ 说话（`last_active` / `last_message_at`）
+
+- **症状**：点一下任何历史对话，它立刻显示成「刚刚」并跑到工作区最上面。翻一遍历史，
+  所有对话的真实时间就全被「我什么时候点过它」覆盖了，排序也变成「浏览顺序」。
+- **根因是同一个字段兼了两份职责**：`last_active` 既当「默认恢复哪一条」又当
+  「侧栏那一行显示/排序的时间」。打开与发消息都写它，于是打开就等于说话。
+- **现在拆成两条轴**（对齐 DSH 的 `updatedAt = max(createdAt, lastPromptAt)`，
+  它的 `api-session/activity` **只在** `session/event.type === 'user/message' &&
+  data.source.kind === 'user'` 时发射，打开会话不发）：
+  - `Record.LastActive`：最后一次**打开**。只由 `Touch` 推进，只用于 `LastFor`
+    （默认恢复哪一条）；**不是**列表显示/排序的依据。
+  - `Record.LastMessageAt`：最后一次**对话活动**。只由 `NoteMessage` 推进
+    （`ws.go` 的 prompt 分支、`schedules_api.go` 的定时投递），且只前进不后退。
+    列表行的时间与排序全部用它。
+- **列表行的 `last_message_at` 取三个来源的最大值**：元数据里的 `LastMessageAt`
+  （发消息那一刻就写了，不等转录落盘）、转录的 `UpdatedAt`（老对话没有元数据字段
+  时兜底）、创建时间。**都没有就是空**——新建的空对话还没说过话，前端回落到
+  `last_active`（用户要的「新对话用进程时间兜底」），后端在列表里也会回落成
+  `LastActive`，不会退到 1970 年、也不会因此排到最末。
+- **前端只认 `lib/conversations.conversationTime()`**（侧栏、悬浮卡、历史记录页、
+  「同工作区下一条」、`waitingConversations` 都走它）。新代码里写
+  `c.last_active` 当显示时间就是把这个 bug 装回去。
+- **发送时的乐观更新写 `last_message_at`**（`store.sendPrompt`），不写 `last_active`：
+  用户刚说完一句话，这一行确实该到顶；打开旧对话则两者都不动。
+
 ## 归档一条还有活在跑的对话要先挡一下
 
 - **归档在网关里等价于杀进程**：`PATCH /api/conversations {archived:true}` 之后紧跟

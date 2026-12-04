@@ -48,8 +48,24 @@ export function timeValue(iso: string | undefined): number {
   return Number.isFinite(t) ? t : 0;
 }
 
+/**
+ * 侧栏那一行显示、并且据此排序的**对话时间**（ISO 字符串）。
+ *
+ * 规则：`last_message_at`（最后一次对话活动）优先，没有就回落到 `last_active`
+ * （最后一次打开）。后者是为了「还没发过消息的新对话」——它没有任何消息时间，
+ * 但用户刚刚新建/打开过它，列表里得有个先后，这就是用户说的「用进程时间兜底」。
+ *
+ * **不要改用 `last_active`**：那是打开时间，每点开一条历史对话它就变成「刚刚」，
+ * 同时把这条顶到列表最前。对齐 DSH 的 `updatedAt = max(createdAt, lastPromptAt)`：
+ * 只有用户真的说了话才推进它。
+ */
+export function conversationTime(c: Pick<ConversationInfo, "last_active" | "last_message_at">): string {
+  const at = c.last_message_at;
+  return at && at.trim() !== "" ? at : c.last_active;
+}
+
 export function sortByRecent(conversations: ConversationInfo[]): ConversationInfo[] {
-  return [...conversations].sort((a, b) => timeValue(b.last_active) - timeValue(a.last_active));
+  return [...conversations].sort((a, b) => timeValue(conversationTime(b)) - timeValue(conversationTime(a)));
 }
 
 /**

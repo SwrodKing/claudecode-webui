@@ -1,5 +1,6 @@
 import { StateDot } from "../common/StateDot";
 import type { ConversationStatus } from "../../lib/conversations";
+import { conversationTime } from "../../lib/conversations";
 import { useLocale, useT } from "../../lib/i18n";
 import { conversationStatusLabel, relativeTime } from "../../lib/labels";
 import type { ConversationInfo } from "../../transport/types";
@@ -31,7 +32,7 @@ export function ConversationPreview({
   const t = useT();
   const locale = useLocale();
   const dot = status === "approval" || status === "ongoing" || status === "done" ? status : "off";
-  const meta = [relativeTime(conv.last_active, Date.now(), locale), t(`${conv.messages} 条消息`, `${conv.messages} messages`)]
+  const meta = [relativeTime(conversationTime(conv), Date.now(), locale), t(`${conv.messages} 条消息`, `${conv.messages} messages`)]
     .filter(Boolean)
     .join(" · ");
 

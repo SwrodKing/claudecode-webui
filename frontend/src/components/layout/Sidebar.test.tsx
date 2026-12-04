@@ -1515,3 +1515,66 @@ describe("Sidebar 搜索工具条", () => {
     expect(screen.getByRole("textbox", { name: "搜索工作区或对话" })).toHaveValue("de");
   });
 });
+
+describe("Sidebar 会话行的时间", () => {
+  const cwd = "/w/demo";
+
+  beforeEach(() => {
+    localStorage.clear();
+    resetHiddenFeaturesCache();
+    resetExpandedCache();
+    useAppStore.setState({
+      workspaces: [{ path: cwd, name: "demo", last_used: "", exists: true }],
+      currentWorkspace: cwd,
+      activeId: null,
+      conversations: [],
+    });
+  });
+
+  // 回归：行上的时间显示的是「最后一次对话活动」（last_message_at），不是
+  // 「最后一次打开」（last_active）。后者每点开一次就是「刚刚」，历史对话的
+  // 真实时间就此全部丢失。
+  it("显示 last_message_at，而不是刚被打开过的 last_active", () => {
+    useAppStore.setState({
+      conversations: [
+        {
+          id: "opened",
+          cwd,
+          title: "半年前的对话",
+          created_at: "2026-01-01T00:00:00Z",
+          // 刚刚被点开过
+          last_active: new Date().toISOString(),
+          // 但真正说最后一句话是五天前
+          last_message_at: new Date(Date.now() - 5 * 24 * 3600_000).toISOString(),
+          messages: 2,
+          archived: false,
+          live: false,
+        },
+      ],
+    });
+    renderSidebar();
+    expect(screen.queryByText("刚刚")).toBeNull();
+    expect(screen.getByText("5 天前")).toBeInTheDocument();
+  });
+
+  // 还没发过消息的新对话没有任何消息时间：回落到打开时间兜底，不能显示成空。
+  it("新对话没有 last_message_at 时用 last_active 兜底", () => {
+    useAppStore.setState({
+      conversations: [
+        {
+          id: "blank",
+          cwd,
+          title: "",
+          created_at: "2026-01-01T00:00:00Z",
+          last_active: new Date(Date.now() - 3 * 60_000).toISOString(),
+          messages: 0,
+          archived: false,
+          live: true,
+        },
+      ],
+    });
+    renderSidebar();
+    // 打开时间是 3 分钟前：直接显示出来，说明兜底生效了（不是空白、也不是「刚刚」）。
+    expect(screen.getByText("3 分钟前")).toBeInTheDocument();
+  });
+});

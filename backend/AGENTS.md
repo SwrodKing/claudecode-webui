@@ -460,6 +460,11 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   `POST /api/conversations/fork`（复制出新会话，需过 `ensureCwdAuthorizedReal` 与转录存在性检查）、
   `DELETE /api/conversations?id=`（结束进程 + 删转录 + 写墓碑）、`GET /api/history/transcript?id=`（回放）。
   老版本软删除残骸：`GET /api/conversations/orphans`、`POST /api/conversations/orphans/purge`。
+- **两条时间轴别合并**：`Record.LastActive` 是「最后一次打开」（只由 `Touch` 推进，
+  只给 `LastFor` 选默认恢复哪一条）；`Record.LastMessageAt` 是「最后一次对话活动」
+  （由 `NoteMessage` 推进，列表行的时间与排序**只用它**）。打开一条历史对话不推进
+  后者——否则点一次它就变「刚刚」、还跑到列表最前，历史时间全部丢失。详见坑库
+  [conversations-sync](../docs/pitfalls/conversations-sync.md) 的「两条时间轴」一节。
 - 预览路由：`GET /api/history/preview?id=` 返回会话最近一问一答（按需接口；前端的概览卡片
   现在只报标题/路径/状态，不展示正文，这条路由保留给以后或外部调用）。
   `history.LoadPreview` 只读转录尾部 64KB、跳过 sidechain/meta 与本地命令回显，

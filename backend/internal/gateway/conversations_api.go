@@ -20,13 +20,27 @@ import (
 
 // conversationEntry 是侧栏对话列表的一行：history（转录） + 应用元数据 + 实时会话。
 type conversationEntry struct {
-	ID         string    `json:"id"`
-	Cwd        string    `json:"cwd"`
-	Title      string    `json:"title"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID        string    `json:"id"`
+	Cwd       string    `json:"cwd"`
+	Title     string    `json:"title"`
+	CreatedAt time.Time `json:"created_at"`
+	// LastActive 是最后一次**打开**这条对话的时间。
+	//
+	// 它**不该拿来渲染那一行、也不该拿来排序**：打开一条历史对话只是看一眼，
+	// 对话内容一个字都没变，按它排序会让每点开一条就把它顶到最前、时间显示成
+	// 「刚刚」，再也看不出这条对话真正结束在什么时候。
 	LastActive time.Time `json:"last_active"`
-	Messages   int       `json:"messages"`
-	Archived   bool      `json:"archived"`
+	// LastMessageAt 是侧栏那一行显示、并且据此排序的时间：最后一次对话活动
+	// （用户发消息 / 转录里最后一条消息）。
+	//
+	// 三者取最大：应用元数据记的用户消息时间（`Record.LastMessageAt`，发消息那一
+	// 刻就更新，不必等转录落盘）、转录自己的 `UpdatedAt`（老对话没有元数据）、
+	// 创建时间。**一条还没说过话的空对话没有任何消息时间**（下面组装时回落到
+	// `last_active`，就是用户说的「新对话用进程/打开时间兜底」），否则它会排到
+	// 1970 年那一头。
+	LastMessageAt time.Time `json:"last_message_at,omitzero"`
+	Messages      int       `json:"messages"`
+	Archived      bool      `json:"archived"`
 	// Pinned 只是侧栏排序偏好：前端把置顶的排在同组最前，后端不替它排序。
 	Pinned   bool   `json:"pinned"`
 	Live     bool   `json:"live"`
@@ -83,7 +97,9 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 			e.Title = h.Title
 			e.Messages = h.Messages
 			e.CreatedAt = h.UpdatedAt
-			e.LastActive = h.UpdatedAt
+			// 转录里最后一条消息的时间就是「最后一次对话活动」：老对话（元数据里
+			// 还没这个字段）靠它兜底。**不写 last_active**——那不是打开时间。
+			e.LastMessageAt = h.UpdatedAt
 			withTranscript[h.ID] = true
 		}
 	}
@@ -103,6 +119,11 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 			}
 			if rec.LastActive.After(e.LastActive) {
 				e.LastActive = rec.LastActive
+			}
+			// 用户消息时间以元数据为准（发消息那一刻就写过，比转录落盘更早、
+			// 也不受转录截断影响）。两个来源取较大者。
+			if rec.LastMessageAt.After(e.LastMessageAt) {
+				e.LastMessageAt = rec.LastMessageAt
 			}
 			e.Archived = rec.Archived
 			e.Pinned = rec.Pinned
@@ -187,11 +208,18 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 		if e.LastActive.IsZero() {
 			e.LastActive = e.CreatedAt
 		}
+		// 一条从来没发过消息的对话（新建的空对话）没有 LastMessageAt：
+		// **回落到进程/打开时间**，让它在列表里仍有先后，而不是退到 1970 年。
+		if e.LastMessageAt.IsZero() {
+			e.LastMessageAt = e.LastActive
+		}
 		out = append(out, *e)
 	}
+	// 列表按「最后一次对话活动」排，**不是按打开时间**：点开一条旧对话不该把它
+	// 顶到最前（它就是 `LastMessageAt` 存在的理由）。
 	sort.Slice(out, func(i, j int) bool {
-		if !out[i].LastActive.Equal(out[j].LastActive) {
-			return out[i].LastActive.After(out[j].LastActive)
+		if !out[i].LastMessageAt.Equal(out[j].LastMessageAt) {
+			return out[i].LastMessageAt.After(out[j].LastMessageAt)
 		}
 		return out[i].ID < out[j].ID
 	})
@@ -743,11 +771,15 @@ func (s *Server) ensureConversation(id string) (conversation.Record, bool) {
 				continue
 			}
 			rec := conversation.Record{
-				ID:         id,
-				Cwd:        h.Cwd,
-				Title:      h.Title,
-				CreatedAt:  h.UpdatedAt,
-				LastActive: h.UpdatedAt,
+				ID:    id,
+				Cwd:   h.Cwd,
+				Title: h.Title,
+				// 收养一条历史转录：创建时间与「最后一次对话活动」都取转录的最后
+				// 一条消息时间。`LastActive`（打开时间）同样取它——刚被收养的对话
+				// 就是用户此刻在看的这条，它当然是最新被打开的。
+				CreatedAt:     h.UpdatedAt,
+				LastActive:    h.UpdatedAt,
+				LastMessageAt: h.UpdatedAt,
 			}
 			if err := s.d.Conversations.Ensure(rec); err != nil {
 				return conversation.Record{}, false
@@ -776,11 +808,14 @@ func (s *Server) ensureConversation(id string) (conversation.Record, bool) {
 	return conversation.Record{}, false
 }
 
-// touchConversation 记录一次打开/发送：创建元数据（如果还没有）并刷新时间。
+// touchConversation 记一次「打开」：创建元数据（如果还没有）并刷新打开时间。
+//
+// **不推进列表时间**（`LastMessageAt`）：打开一条历史对话不该把它顶到最前、
+// 也不该把时间显示成「刚刚」。用户真说了话由 `noteConversationMessage` 推进。
 //
 // 返回值报告「这次调用新建了元数据」，也就是这条对话第一次进入列表：调用方据此
 // 决定要不要通知其它设备（见 ws.go 的 prompt 分支）。已有记录的对话每次发消息
-// 都只改 last_active——为它广播等于让每个连接的每个回合都去重扫一遍全部转录。
+// 都只改时间——为它广播等于让每个连接的每个回合都去重扫一遍全部转录。
 func (s *Server) touchConversation(info manager.Info) (created bool) {
 	if s.d.Conversations == nil || info.ID == "" {
 		return false
@@ -791,6 +826,22 @@ func (s *Server) touchConversation(info manager.Info) (created bool) {
 	}
 	_ = s.d.Conversations.UpdateMetaMode(info.ID, info.Provider, info.Model, info.Effort, info.Mode)
 	return !existed
+}
+
+// noteConversationMessage 记一次「用户发了消息」：推进侧栏显示与排序用的时间。
+//
+// 对齐 DSH 的 `api-session/activity`（只在 `user/message` 且来源是用户时发射）：
+// 侧栏行上的「刚刚 / 5 分钟前」必须指**最后一句用户消息**，否则打开一条半年前的
+// 对话、翻完就关，它在列表里永远显示成「刚刚」。
+//
+// 记录不存在时**什么都不做**（`NoteMessage` 回 `ErrNotFound`，这里吞掉）：空对话
+// 还没落元数据，凭一条消息造记录会留下 `--resume` 不起来的幽灵条目（见 AGENTS 4.4）。
+// 调用方（prompt 分支）已经先走过 `touchConversation`，正常路径上记录一定在。
+func (s *Server) noteConversationMessage(id string, at time.Time) {
+	if s.d.Conversations == nil || id == "" {
+		return
+	}
+	_ = s.d.Conversations.NoteMessage(id, at)
 }
 
 // conversationInfo 从 manager 的列表里取一个会话（touch 用）。

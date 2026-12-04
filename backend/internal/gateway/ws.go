@@ -545,9 +545,11 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 			// 只有一条，刷新后又只剩一条，界面与模型两头错乱（用户截图复现过）。
 			// 写完 stdin 就广播，磁盘 I/O 放到后面。
 			s.broadcastPromptEcho(id, promptEchoOf(cmd))
-			// 首条消息把对话落进持久化列表；后续消息刷新 last_active。
+			// 首条消息把对话落进持久化列表；**只有用户真的发话才推进列表时间**
+			// （打开对话不算，见 `noteConversationMessage`）。
 			if info, ok := s.conversationInfo(id); ok {
 				created := s.touchConversation(info)
+				s.noteConversationMessage(info.ID, time.Now())
 				// 这条对话此前不在列表里（新对话的首条消息）：别的设备上还没有
 				// 这一行，不广播就只能等它下次自己刷新列表才看得到。
 				if created {

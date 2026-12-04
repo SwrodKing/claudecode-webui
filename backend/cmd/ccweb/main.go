@@ -398,6 +398,8 @@ func main() {
 				if err := convStore.Ensure(conversation.Record{
 					ID: latest.ID, Cwd: latest.Cwd, Title: latest.Title,
 					CreatedAt: latest.UpdatedAt, LastActive: latest.UpdatedAt,
+					// 收养的是**已有历史**：它最后一次对话活动就是转录的最后一条。
+					LastMessageAt: latest.UpdatedAt,
 				}); err != nil {
 					logger.Printf("收养历史对话失败（%s）: %v", latest.ID, err)
 					return

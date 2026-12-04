@@ -13,7 +13,7 @@
 // 也不要把一条真在等审批的对话藏起来。
 import type { ConversationInfo } from "../transport/types";
 import { conversationTitle } from "./labels";
-import { timeValue } from "./conversations";
+import { conversationTime, timeValue } from "./conversations";
 import { tr, type Locale } from "./i18n";
 
 /** 一条「在别处等你」的对话。 */
@@ -46,7 +46,7 @@ export function waitingConversations(input: {
       id: c.id,
       count,
       title: conversationTitle(c.title, undefined, input.locale),
-      lastActive: timeValue(c.last_active),
+      lastActive: timeValue(conversationTime(c)),
     });
   }
   return out.sort((a, b) => b.lastActive - a.lastActive).map(({ id, count, title }) => ({ id, count, title }));

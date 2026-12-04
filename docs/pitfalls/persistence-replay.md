@@ -84,6 +84,9 @@
   就此定死了一个错误顺序，这就是「排序偶尔不生效」的来源。统一走
   `lib/conversations.timeValue`（`Date.parse`）+ `sortByRecent`，别再手写 `.sort(localeCompare)`；
   侧栏、历史记录页、`store` 里两处「同工作区下一条」都用它。
+  **排序用的字段是 `conversationTime()`（`last_message_at`），不是 `last_active`**——
+  后者是「最后一次打开」，拿它排序等于按浏览顺序排，见
+  [conversations-sync](./conversations-sync.md) 的「两条时间轴」。
 - **claude 转录会包含 sidechain / meta / queue-operation 行**：回放只取
   user/assistant/system/result 且跳过 `isSidechain`/`isMeta`，否则子代理和系统提醒会混进主消息流。
 - **`<task-notification>` 是 CLI 注入的 user 行，`isMeta` 是 `null` 不是 `true`**：

@@ -38,11 +38,25 @@ type Record struct {
 	Pinned    bool      `json:"pinned,omitempty"`
 	Deleted   bool      `json:"deleted,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
-	// LastActive 是最后一次打开/发送消息的时间，决定默认恢复哪一条。
+	// LastActive 是最后一次**打开**这条对话的时间，决定 `LastFor` 默认恢复哪一条。
+	//
+	// **它不是侧栏那一行显示/排序用的时间**（那是 `LastMessageAt`）。区别是必需的：
+	// 打开一条历史对话只是「用户点进来看看」，对话内容一个字都没变，把它顶到列表
+	// 最前、时间显示成「刚刚」，就再也看不出这条对话真正的最后一句是什么时候说的
+	// （对齐 DSH：列表行的 `updatedAt = max(createdAt, lastPromptAt)`，打开会话不发
+	// `api-session/activity`）。
 	LastActive time.Time `json:"last_active"`
-	Provider   string    `json:"provider,omitempty"`
-	Model      string    `json:"model,omitempty"`
-	Effort     string    `json:"effort,omitempty"`
+	// LastMessageAt 是最后一次**用户发消息**的时间，也就是侧栏显示并据此排序的时间。
+	//
+	// 只有用户真的说了一句话才推进它（`NoteMessage`）；打开、切换、流式输出、
+	// 工具返回都不算。空对话（还没发过消息）没有这个值，列表会回落到 `LastActive`。
+	//
+	// 为什么不直接用转录的 `UpdatedAt`：那份时间覆盖整份 jsonl（含助手回复），
+	// 且转录被截断/写盘延迟时会漂；两者取较大值才是「最后一次对话活动」。
+	LastMessageAt time.Time `json:"last_message_at,omitzero"`
+	Provider      string    `json:"provider,omitempty"`
+	Model         string    `json:"model,omitempty"`
+	Effort        string    `json:"effort,omitempty"`
 	// PermissionMode 是这条对话的权限档位（default / acceptEdits / plan / dontAsk /
 	// bypassPermissions，以及本项目新增的 workspaceEdit / readOnly）。
 	//
@@ -155,12 +169,17 @@ func (s *Store) Ensure(rec Record) error {
 		if cur.LastActive.IsZero() {
 			cur.LastActive = rec.LastActive
 		}
+		if cur.LastMessageAt.IsZero() {
+			cur.LastMessageAt = rec.LastMessageAt
+		}
 		f.Records[rec.ID] = cur
 		return nil
 	})
 }
 
-// Touch 更新对话的最近活跃时间；首次出现时创建记录。
+// Touch 记一次「打开」：刷新 `LastActive`（`LastFor` 默认恢复哪一条），
+// **不动 `LastMessageAt`**——打开历史对话不该把它顶到列表最前、也不该把它的时间
+// 显示成「刚刚」。首次出现时创建记录。
 //
 // 顺带清掉 `SupersededBy`：调用方是「用户打开了这条对话」（`/api/session` 的
 // resume 路径）。他显式回到清空前那份历史，就不该再被当成「已被取代」藏起来。
@@ -179,6 +198,42 @@ func (s *Store) Touch(id, cwd string) error {
 		}
 		rec.LastActive = now
 		rec.SupersededBy = ""
+		f.Records[id] = rec
+		return nil
+	})
+}
+
+// NoteMessage 记一次「用户发了消息」：刷新侧栏显示与排序用的 `LastMessageAt`。
+//
+// 与 `Touch` 分工明确——**只有它推进列表时间**。对齐 DSH 的 `api-session/activity`：
+// 那里只在 `session/event.type === 'user/message' && data.source.kind === 'user'`
+// 时发射，打开/选中会话一律不发，所以行上的「刚刚」永远指「最后一句用户消息」。
+//
+// 顺带刷新 `LastActive`：用户刚在这条对话里说过话，它就是最近的活跃会话，
+// `LastFor` 的自动恢复也该选它。
+//
+// 仅用于**已有转录/记录**的对话：`Ensure`/`Touch` 先落元数据（那一步之前绝不能
+// 造记录，否则空对话会留下 `--resume` 不起来的幽灵条目）。
+func (s *Store) NoteMessage(id string, at time.Time) error {
+	if strings.TrimSpace(id) == "" {
+		return errors.New("conversation: id 不能为空")
+	}
+	if at.IsZero() {
+		at = time.Now()
+	}
+	return s.mutate(func(f *storedFile) error {
+		rec, ok := f.Records[id]
+		if !ok {
+			return ErrNotFound
+		}
+		// 只前进不后退：转录里的时间戳与本地时钟可能各有偏差，倒着写会让
+		// 排序在两条对话之间来回跳。
+		if at.After(rec.LastMessageAt) {
+			rec.LastMessageAt = at
+		}
+		if at.After(rec.LastActive) {
+			rec.LastActive = at
+		}
 		f.Records[id] = rec
 		return nil
 	})

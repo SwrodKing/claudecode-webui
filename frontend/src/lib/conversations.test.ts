@@ -5,6 +5,7 @@ import {
   archiveWarning,
   belongs,
   conversationStatus,
+  conversationTime,
   latestConversation,
   localArchiveBlockers,
   pinnedFirst,
@@ -91,6 +92,34 @@ describe("conversations", () => {
     expect(timeValue("")).toBe(0);
     expect(timeValue("not-a-time")).toBe(0);
     expect(timeValue("2026-01-05T02:00:00Z")).toBe(Date.parse("2026-01-05T02:00:00Z"));
+  });
+
+  // 侧栏那一行显示/排序用的是 `last_message_at`（最后一次对话活动），不是
+  // `last_active`（最后一次打开）。拆开它们的理由见 conversationTime 的注释。
+  it("conversationTime 优先取 last_message_at，没有才回落到 last_active", () => {
+    expect(conversationTime({ last_active: "2026-03-01T00:00:00Z", last_message_at: "2026-01-01T00:00:00Z" })).toBe(
+      "2026-01-01T00:00:00Z",
+    );
+    // 还没发过消息的新对话没有 last_message_at：回落到打开时间兜底。
+    expect(conversationTime({ last_active: "2026-03-01T00:00:00Z" })).toBe("2026-03-01T00:00:00Z");
+    expect(conversationTime({ last_active: "2026-03-01T00:00:00Z", last_message_at: "" })).toBe(
+      "2026-03-01T00:00:00Z",
+    );
+  });
+
+  /**
+   * 回归：点开一条旧对话之后，它**不能**跑到列表最前、时间也不能变成「刚刚」。
+   *
+   * 这就是用户报的那个问题——打开动作只推进 `last_active`（默认恢复哪一条），
+   * 而侧栏用的是 `last_message_at`，所以排序与显示都该原地不动。
+   */
+  it("sortByRecent 不因「刚打开过」把旧对话顶到最前", () => {
+    const opened = conv("opened", "/w", "2026-12-04T00:00:00Z");
+    opened.last_message_at = "2026-01-01T00:00:00Z"; // 十一个月前真的说过话
+    const recent = conv("recent", "/w", "2026-11-01T00:00:00Z");
+    recent.last_message_at = "2026-12-03T00:00:00Z";
+    expect(sortByRecent([opened, recent]).map((c) => c.id)).toEqual(["recent", "opened"]);
+    expect(conversationTime(opened)).toBe("2026-01-01T00:00:00Z");
   });
 });
 

@@ -524,6 +524,7 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 			now := time.Now()
 			_ = s.d.Conversations.Ensure(conversation.Record{
 				ID: id, Cwd: cwd, Title: schedTitle, CreatedAt: now, LastActive: now,
+				LastMessageAt: now,
 				// 记下这次投递起的模型：new-reuse 之后每一轮都按这份重开，
 				// 全局 Selected 变了也不能把这条定时对话换到别的模型上。
 				Provider: info.Provider, Model: info.Model, Effort: info.Effort,
@@ -531,7 +532,10 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 		}
 		s.BroadcastConversationsChanged()
 	} else if info.ID != "" {
+		// 定时任务投递了一条**用户没在场的消息**：它就是一次真实的对话活动，
+		// 列表时间要跟着走（否则这条对话在侧栏里会一直停在旧时间上）。
 		s.touchConversation(info)
+		s.noteConversationMessage(info.ID, time.Now())
 	}
 	s.touchWorkspace(cwd)
 	return id, nil
@@ -747,7 +751,8 @@ func (s *Server) finishPendingTurn(sid string) bool {
 	// （这里已经是回合结束，正常情况下转录一定在）。
 	if turn.title != "" && s.d.Conversations != nil && s.hasTranscript(sid) {
 		now := time.Now()
-		rec := conversation.Record{ID: sid, Cwd: turn.cwd, Title: turn.title, CreatedAt: now, LastActive: now}
+		// 定时任务刚往这条对话投递过一轮：列表时间跟着走（它确实是最近有过对话的一条）。
+		rec := conversation.Record{ID: sid, Cwd: turn.cwd, Title: turn.title, CreatedAt: now, LastActive: now, LastMessageAt: now}
 		// 模型跟着这条对话记下来：new-reuse 的下一轮按它重开，不会因为用户后来
 		// 在别处换了全局默认就把这条定时对话换一家。
 		if info, ok := s.conversationInfo(sid); ok {

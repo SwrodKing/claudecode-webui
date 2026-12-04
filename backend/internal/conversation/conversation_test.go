@@ -65,6 +65,77 @@ func TestTouchRenameArchiveDeleteAndReload(t *testing.T) {
 	}
 }
 
+// Touch 只记「打开」，不推进侧栏显示/排序用的 LastMessageAt。
+//
+// 这是「打开历史对话不该把它变刚刚、也不该把它顶到最前」的根：两者必须是两条
+// 独立的时间轴（对齐 DSH 的 `api-session/activity`，只在用户发消息时发射）。
+func TestTouchDoesNotAdvanceMessageTime(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "conversations.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
+	if err := s.Ensure(Record{ID: "a", Cwd: "/work", CreatedAt: at, LastActive: at, LastMessageAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if err := s.Touch("a", "/work"); err != nil {
+		t.Fatal(err)
+	}
+	rec, ok := s.Get("a")
+	if !ok {
+		t.Fatal("记录丢了")
+	}
+	if !rec.LastMessageAt.Equal(at) {
+		t.Fatalf("Touch 不该推进 LastMessageAt: %v", rec.LastMessageAt)
+	}
+	if !rec.LastActive.After(at) {
+		t.Fatalf("Touch 应该推进 LastActive: %v", rec.LastActive)
+	}
+}
+
+// NoteMessage 推进 LastMessageAt（侧栏显示/排序），并且只前进不后退。
+func TestNoteMessageAdvancesAndNeverRewinds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conversations.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
+	second := first.Add(time.Hour)
+	if err := s.Ensure(Record{ID: "a", Cwd: "/work", CreatedAt: first}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.NoteMessage("a", second); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := s.Get("a"); !rec.LastMessageAt.Equal(second) {
+		t.Fatalf("LastMessageAt = %v, want %v", rec.LastMessageAt, second)
+	}
+	// 更早的时间戳（转录与本地时钟各有偏差）不能把列表时间拉回去。
+	if err := s.NoteMessage("a", first); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := s.Get("a"); !rec.LastMessageAt.Equal(second) {
+		t.Fatalf("LastMessageAt 倒退了: %v", rec.LastMessageAt)
+	}
+	// 记录不存在时什么都不做：造记录会留下 resume 不起来的幽灵条目。
+	if err := s.NoteMessage("ghost", second); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("NoteMessage(ghost) = %v, want ErrNotFound", err)
+	}
+	if _, ok := s.Get("ghost"); ok {
+		t.Fatal("NoteMessage 不该凭空造记录")
+	}
+
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok := again.Get("a"); !ok || !rec.LastMessageAt.Equal(second) {
+		t.Fatalf("LastMessageAt 没有持久化: %+v, %v", rec, ok)
+	}
+}
+
 func TestSetPinned(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "conversations.json")
 	s, err := Open(path)

@@ -513,8 +513,6 @@ func TestResumeEmptyConversationUsesRequestModel(t *testing.T) {
 	}
 }
 
-
-//
 // 旧顺序是「重命名（写盘）→ 归档（写盘）→ usage 校验」，usage 不合法返回 400 时
 // 标题早就改完了，前端把整次请求当失败，界面与服务端状态不一致。
 func TestPatchConversationValidatesBeforeWriting(t *testing.T) {
@@ -948,6 +946,105 @@ func TestPurgeOrphansEmptyIDsMeansAll(t *testing.T) {
 		if _, ok := store.Get(id); ok {
 			t.Fatalf("%s 的墓碑记录应被丢掉", id)
 		}
+	}
+}
+
+// 打开一条历史对话（`PATCH {touch:true}`）不能改列表里的时间与顺序。
+//
+// 症状（用户报的）：点一下任何历史对话，它立刻变成「刚刚」并且跑到工作区最上面；
+// 于是打开过的对话全部失去真实时间，历史列表被浏览顺序污染。
+//
+// 规则（对齐 DSH：`updatedAt = max(createdAt, lastPromptAt)`，打开会话不发
+// `api-session/activity`）：列表那一行的时间与排序只看 `last_message_at`，
+// 打开只推进 `last_active`（「默认恢复哪一条」）。
+func TestTouchDoesNotReorderOrRestampList(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	store := withConversationStore(t, srv)
+	root := srv.d.ProjectsRoot
+	older := "aaaaaaaa-1111-4222-8333-444444444444"
+	newer := "bbbbbbbb-1111-4222-8333-444444444444"
+	writeTranscript(t, srv.d.HistoryDir, older, root)
+	writeTranscript(t, srv.d.HistoryDir, newer, root)
+	// 转录自己的时间戳是 2026-11-16（见 writeTranscript），列表时间取「元数据与转录
+	// 的较大者」，所以这里给两个更晚的时间，才能确定排序依据是元数据这一份。
+	oldAt := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	newAt := oldAt.Add(time.Hour)
+	for id, at := range map[string]time.Time{older: oldAt, newer: newAt} {
+		if err := store.Ensure(conversation.Record{
+			ID: id, Cwd: root, CreatedAt: at, LastActive: at, LastMessageAt: at,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	list := func() []struct {
+		ID            string    `json:"id"`
+		LastActive    time.Time `json:"last_active"`
+		LastMessageAt time.Time `json:"last_message_at"`
+	} {
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/conversations", nil))
+		var body struct {
+			Conversations []struct {
+				ID            string    `json:"id"`
+				LastActive    time.Time `json:"last_active"`
+				LastMessageAt time.Time `json:"last_message_at"`
+			} `json:"conversations"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		// fixture 里还有一条别的会话（sess-1）：只比这两条。
+		out := body.Conversations[:0]
+		for _, c := range body.Conversations {
+			if c.ID == older || c.ID == newer {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+
+	before := list()
+	if len(before) != 2 || before[0].ID != newer || before[1].ID != older {
+		t.Fatalf("初始顺序 = %+v, want [newer older]", before)
+	}
+
+	// 打开那条「旧的」。
+	body := `{"id":"` + older + `","touch":true}`
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/conversations", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("touch code = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	after := list()
+	if len(after) != 2 || after[0].ID != newer || after[1].ID != older {
+		t.Fatalf("打开旧对话之后顺序被改了 = %+v", after)
+	}
+	var oldRow, newRow *struct {
+		ID            string    `json:"id"`
+		LastActive    time.Time `json:"last_active"`
+		LastMessageAt time.Time `json:"last_message_at"`
+	}
+	for i := range after {
+		switch after[i].ID {
+		case older:
+			oldRow = &after[i]
+		case newer:
+			newRow = &after[i]
+		}
+	}
+	if oldRow == nil || !oldRow.LastMessageAt.Equal(oldAt) {
+		t.Fatalf("打开不该改 last_message_at: %+v", oldRow)
+	}
+	if !oldRow.LastActive.After(oldAt) {
+		t.Fatalf("打开应该推进 last_active（决定默认恢复哪一条）: %+v", oldRow)
+	}
+	if newRow == nil || !newRow.LastMessageAt.Equal(newAt) {
+		t.Fatalf("另一条的时间被连带改了: %+v", newRow)
+	}
+	if rec, _ := store.Get(older); !rec.LastMessageAt.Equal(oldAt) {
+		t.Fatalf("记录里的 last_message_at 被 touch 改了: %v", rec.LastMessageAt)
 	}
 }
 

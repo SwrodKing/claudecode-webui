@@ -77,6 +77,7 @@ import {
   archiveBlockersOf,
   archiveWarning,
   belongs,
+  conversationTime,
   latestConversation,
   localArchiveBlockers,
   timeValue,
@@ -1294,7 +1295,7 @@ async function recoverSession(id: string, get: () => AppState): Promise<void> {
     const root = conv ? workspaceFor(conv.cwd, get().workspaces) || conv.cwd : cwd;
     const next = get()
       .conversations.filter((c) => c.id !== id && !c.archived && belongs(c.cwd, root))
-      .sort((a, b) => timeValue(b.last_active) - timeValue(a.last_active))[0];
+      .sort((a, b) => timeValue(conversationTime(b)) - timeValue(conversationTime(a)))[0];
     if (next) {
       if (await get().openConversation(next.id, true)) return;
     }
@@ -2451,11 +2452,15 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
 
     get().setActive(id);
-    // 打开 = 一次最近活跃；空的新对话等首条消息再落元数据，避免重启后
-    // 出现「有列表项但没有转录、--resume 必然失败」的幽灵对话。
+    // 打开 = 一次最近打开（后端 `touch` 只刷新 `last_active`，即「默认恢复哪一条」）。
+    // **它不推进侧栏那一行的时间**：那条时间由 `last_message_at` 决定，只有用户真的
+    // 发了消息才动。所以打开一条三个月前的对话，它仍然显示「3 个月前」、也仍然留在
+    // 原来的位置，不会被顶到列表最前。
     //
-    // 判「本机有内容」同样只看对话内容：一条 error / system 提示不是谁说过话，
-    // 按它 touch 等于给空对话补一条元数据（AGENTS 4.4 的幽灵条目）。
+    // 空的新对话等首条消息再落元数据，避免重启后出现「有列表项但没有转录、
+    // --resume 必然失败」的幽灵对话。判「本机有内容」同样只看对话内容：一条
+    // error / system 提示不是谁说过话，按它 touch 等于给空对话补一条元数据
+    // （AGENTS 4.4 的幽灵条目）。
     if (conv.messages > 0 || conv.title || contentItemCount(get().items[id]) > 0) {
       void apiFetch("/api/conversations", { method: "PATCH", body: JSON.stringify({ id, touch: true }) })
         .then(() => get().refreshConversations())
@@ -2807,7 +2812,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         const root = conv ? workspaceFor(conv.cwd, get().workspaces) || conv.cwd : get().currentWorkspace;
         const next = get()
           .conversations.filter((c) => c.id !== id && !c.archived && belongs(c.cwd, root))
-          .sort((a, b) => timeValue(b.last_active) - timeValue(a.last_active))[0];
+          .sort((a, b) => timeValue(conversationTime(b)) - timeValue(conversationTime(a)))[0];
         if (next) await get().openConversation(next.id);
         else {
           get().setActive(null);
@@ -2846,7 +2851,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       const root = conv ? workspaceFor(conv.cwd, get().workspaces) || conv.cwd : get().currentWorkspace;
       const next = get()
         .conversations.filter((c) => !targets.includes(c.id) && !c.archived && belongs(c.cwd, root))
-        .sort((a, b) => timeValue(b.last_active) - timeValue(a.last_active))[0];
+        .sort((a, b) => timeValue(conversationTime(b)) - timeValue(conversationTime(a)))[0];
       if (next) await get().openConversation(next.id);
       else {
         get().setActive(null);
@@ -3110,9 +3115,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
     // 劈成两半，前半截被当成「已完成」收起来）。
     const interjected = opts?.priority === "now";
     notePrompt(id);
+    // 乐观更新**只推进 `last_message_at`**（侧栏显示与排序用的那条时间轴）：
+    // 用户刚发了一句话，这条对话确实是最新的。`last_active`（打开时间）不动——
+    // 它不是「这一行显示什么时间」的依据，改它反而会让打开的旧对话跳字。
+    // 后端随后会用 `NoteMessage` 记下真正的时间，600ms 后那次刷新会覆盖这里的值。
     set((s) => ({
       items: { ...s.items, [id!]: appendUser(s.items[id!] ?? [], bubble.text, bubble.images, interjected) },
-      conversations: s.conversations.map((c) => (c.id === id ? { ...c, last_active: now } : c)),
+      conversations: s.conversations.map((c) => (c.id === id ? { ...c, last_message_at: now } : c)),
     }));
     window.setTimeout(() => void get().refreshConversations(), 600);
     return true;

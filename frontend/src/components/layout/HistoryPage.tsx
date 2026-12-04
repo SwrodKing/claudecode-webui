@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import type { ConversationInfo } from "../../transport/types";
 import { relativeTime } from "../../lib/labels";
-import { ARCHIVED_NOTICE_EN, ARCHIVED_NOTICE_ZH, sortByRecent } from "../../lib/conversations";
+import { ARCHIVED_NOTICE_EN, ARCHIVED_NOTICE_ZH, conversationTime, sortByRecent } from "../../lib/conversations";
 import { useLocale, useT } from "../../lib/i18n";
 import { PageShell } from "./FeaturePage";
 import { Menu, type MenuItem } from "../common/Menu";
@@ -280,7 +280,7 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[12.5px] text-ink">{titleOf(c)}</span>
                   <span className="mt-0.5 block truncate text-[10px] text-faint">
-                    {relativeTime(c.last_active, Date.now(), locale)}
+                    {relativeTime(conversationTime(c), Date.now(), locale)}
                     {" · "}
                     {/* 归档状态原本占右栏一行，现在并进这条元信息里，给操作按钮让位。 */}
                     {c.archived ? t("已归档", "Archived") : t(`${c.messages} 条`, `${c.messages} msgs`)}

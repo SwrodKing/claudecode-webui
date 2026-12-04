@@ -8,7 +8,7 @@ import { isNewChat } from "../../lib/newChat";
 import { useLocale, useT } from "../../lib/i18n";
 import { ConversationPreview } from "./ConversationPreview";
 import { WorkspacePreview } from "./WorkspacePreview";
-import { ARCHIVED_NOTICE_EN, ARCHIVED_NOTICE_ZH, belongs, conversationStatus, pinnedFirst, sortByRecent, type ConversationStatus } from "../../lib/conversations";
+import { ARCHIVED_NOTICE_EN, ARCHIVED_NOTICE_ZH, belongs, conversationStatus, conversationTime, pinnedFirst, sortByRecent, type ConversationStatus } from "../../lib/conversations";
 import {
   FLAT_KEY,
   OTHER_KEY,
@@ -927,7 +927,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
                 : "md:group-hover/session:hidden md:group-has-focus-visible/session:hidden"
             }`}
           >
-            {relativeTime(c.last_active, Date.now(), locale)}
+            {relativeTime(conversationTime(c), Date.now(), locale)}
           </span>
         </button>
         {/* 操作组：桌面悬停 / 键盘聚焦 / 本行菜单打开时出现；触屏只留「···」
