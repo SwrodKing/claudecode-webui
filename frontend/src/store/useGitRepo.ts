@@ -13,7 +13,7 @@ import { errText } from "../lib/errors";
 import { gitIssueOf, type GitIssue } from "../lib/gitIssue";
 import { pickRepo } from "../lib/workspace";
 import { useSidebarStore } from "./useSidebarStore";
-import { acquireGitWatch, subscribeGitChanged } from "./useAppStore";
+import { acquireGitWatch, subscribeGitChanged } from "./gitWatch";
 import type { GitBranches, GitCommit, GitLogEntry, GitRepo, GitStatus } from "../transport/types";
 
 /**

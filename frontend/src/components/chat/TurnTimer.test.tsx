@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen } from "@testing-library/react";
 import { TurnTimer } from "./TurnTimer";
 import { resetWaitLabelCache } from "../../lib/waitLabel";
-import { __resetSyncState, noteFrame, useAppStore } from "../../store/useAppStore";
+import { __resetSyncState, useAppStore } from "../../store/useAppStore";
+import { __resetLiveState, noteFrame } from "../../store/liveState";
 
 const NOW = Date.parse("2026-01-02T00:00:00Z");
 
@@ -10,6 +11,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
   __resetSyncState();
+  __resetLiveState();
   localStorage.clear();
   resetWaitLabelCache();
 });

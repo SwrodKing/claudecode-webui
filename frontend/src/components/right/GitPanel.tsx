@@ -18,7 +18,7 @@ import {
 } from "../../lib/workspace";
 import { useGitRepo } from "../../store/useGitRepo";
 import { useSidebarStore } from "../../store/useSidebarStore";
-import { acquireGitWatch } from "../../store/useAppStore";
+import { acquireGitWatch } from "../../store/gitWatch";
 import { Select } from "../common/Select";
 import { FileIcon } from "../common/FileIcon";
 import { askConfirm } from "../common/SystemDialogs";

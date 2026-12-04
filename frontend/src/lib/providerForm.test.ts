@@ -8,11 +8,14 @@ import {
   normalizeSettings,
   modelOptionsFromSettings,
   capacityApply,
+  capacityRestartNeeded,
   effortApply,
   effortChoices,
   effortFor,
   formatCapacity,
   parseCapacity,
+  providerRef,
+  sessionStateOf,
 } from "./providerForm";
 import type { PublicSettings } from "../transport/types";
 import { formatTokens } from "./usage";
@@ -347,5 +350,91 @@ describe("换模型时的容量重启判定", () => {
   it("进程不在就不必重启", () => {
     expect(capacityApply(undefined, { context_window: 200_000 }, { context_window: 1_000_000 })).toBe("none");
     expect(capacityApply("closed", { context_window: 200_000 }, { context_window: 1_000_000 })).toBe("none");
+  });
+});
+
+/** 两份提供商各声明一套容量：`cn:deepseek` 200K、`big:model` 1M。 */
+const gwSettings: PublicSettings = {
+  ...sample,
+  providers: [
+    { ...sample.providers[0], model_meta: { "cn:deepseek": { context_window: 200_000 } } },
+    {
+      id: "gw2",
+      name: "另一个网关",
+      base_url: "https://gw2.example",
+      api_key_set: true,
+      api_key_masked: "sk-•••5678",
+      auth: "x-api-key",
+      models_path: "",
+      models: ["big:model"],
+      model_meta: { "big:model": { context_window: 1_000_000, max_output_tokens: 64_000 } },
+    },
+  ],
+};
+
+describe("sessionStateOf", () => {
+  // 两处（store 与 ChatPane）必须用同一个兜底顺序，否则会出现「界面弹了确认却不重启」。
+  it("进程状态优先，其次记录", () => {
+    expect(sessionStateOf("busy", "ready")).toBe("busy");
+    expect(sessionStateOf(undefined, "ready")).toBe("ready");
+  });
+
+  // **不要补 "idle"**：`capacityApply` 把「没有状态」当成「进程不在」→ 不重启；
+  // 补成 "idle" 会让它落进「进程在、容量变了」→ 后端根本没有进程可重开却照样弹确认框。
+  it("两处都没有时不补默认值", () => {
+    expect(sessionStateOf(undefined, undefined)).toBeUndefined();
+    expect(capacityApply(sessionStateOf(undefined, undefined), { context_window: 1 }, { context_window: 2 })).toBe("none");
+  });
+
+  // 空串也是「有值」：`states[sid]` 在会话刚建、CLI 还没报状态时可能是空串，
+  // 那时应当照它判（空串在 capacityApply 里落到「进程不在 → 不重启」）。
+  it("空串不触发兜底", () => {
+    expect(sessionStateOf("", "ready")).toBe("");
+  });
+});
+
+describe("providerRef", () => {
+  it("已保存的提供商带上 id", () => {
+    const ref = providerRef({ ...blankProvider([]), isNew: false, id: "gw", baseUrl: "https://x", modelsPath: "/m" });
+    expect(ref).toMatchObject({ provider_id: "gw", base_url: "https://x", models_path: "/m" });
+  });
+
+  // 草稿的 id 是预填的（从预置新建时就有了），只判 `id === ""` 会让后端去读一把
+  // 根本不存在的已存密钥。判据是 `isNew`。
+  it("未保存的草稿即使 ID 已预填也送空 provider_id", () => {
+    const ref = providerRef({ ...blankProvider([]), id: "preset-id", isNew: true });
+    expect(ref.provider_id).toBe("");
+  });
+});
+
+describe("capacityRestartNeeded", () => {
+  const base = {
+    settings: gwSettings,
+    state: "ready" as string | undefined,
+    sessionState: "ready",
+    fromProvider: "gw",
+    fromModel: "cn:deepseek",
+    toProvider: "gw2",
+    toModel: "big:model",
+  };
+
+  it("容量变了 → 要重启", () => {
+    expect(capacityRestartNeeded(base)).toBe(true);
+  });
+
+  it("同一模型 → 不重启", () => {
+    expect(capacityRestartNeeded({ ...base, toProvider: "gw", toModel: "cn:deepseek" })).toBe(false);
+  });
+
+  // 进程不在（`closed` / 没记录）时不为一件不会发生的事弹确认框。
+  it("进程不在就不必重启", () => {
+    expect(capacityRestartNeeded({ ...base, state: "closed" })).toBe(false);
+    expect(capacityRestartNeeded({ ...base, state: undefined, sessionState: undefined })).toBe(false);
+  });
+
+  // 模型不在设置里（刚删掉 / 拼错）时按「未声明」处理，不能抛异常。
+  it("目标模型查不到时按未声明比较", () => {
+    expect(capacityRestartNeeded({ ...base, toProvider: "gw2", toModel: "不存在" })).toBe(true);
+    expect(capacityRestartNeeded({ ...base, settings: null })).toBe(false);
   });
 });

@@ -227,3 +227,25 @@ export function conversationStatus(input: {
   if (input.done) return "done";
   return input.live ? "active" : "off";
 }
+
+/**
+ * 从归档的 409 里取出活动清单；不是「要确认」的那一类错误时返回 `null`。
+ *
+ * 后端回 `code: "conversation/active"` + `activity[]`（见 `gateway.writeArchiveBlocked`）。
+ * 网络故障、真失败与它必须分开：前者要报红字，后者只是差一句确认。
+ *
+ * **按形状判、不用 `instanceof ApiError`**：好几个组件测试整体 mock 了 `lib/runtime`，
+ * 那里没有 `ApiError` 这个导出；`x instanceof undefined` 会抛 TypeError，把一次本该
+ * 报错的归档变成一句 JS 崩溃。
+ */
+export function archiveBlockersOf(e: unknown): ArchiveBlocker[] | null {
+  if (!e || typeof e !== "object") return null;
+  const err = e as { status?: unknown; body?: unknown };
+  if (err.status !== 409) return null;
+  const body = err.body;
+  if (!body || typeof body !== "object") return null;
+  const rec = body as { code?: unknown; activity?: unknown };
+  if (rec.code !== ARCHIVE_BLOCKED_CODE) return null;
+  if (!Array.isArray(rec.activity)) return [];
+  return rec.activity.filter((x): x is ArchiveBlocker => Boolean(x) && typeof x === "object");
+}

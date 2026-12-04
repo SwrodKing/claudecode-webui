@@ -1,6 +1,7 @@
 import { NO_AUTOFILL } from "../../../lib/autofill";
 import { useEffect, useRef, useState } from "react";
 import { useAppStore } from "../../../store/useAppStore";
+import { useModelsStore } from "../../../store/useModelsStore";
 import { useT } from "../../../lib/i18n";
 import {
   EFFORT_LEVELS,
@@ -242,16 +243,17 @@ function ProviderCard({
   onRemove: () => void;
 }) {
   const t = useT();
-  const fetchModelsFor = useAppStore((s) => s.fetchModelsFor);
-  const gatewayModels = useAppStore((s) => s.gatewayModels);
-  const modelsLoading = useAppStore((s) => s.modelsLoading);
-  const modelsError = useAppStore((s) => s.modelsError);
-  const modelsRaw = useAppStore((s) => s.modelsRaw);
-  const modelsAttempts = useAppStore((s) => s.modelsAttempts);
-  const modelsAuthSwitchedTo = useAppStore((s) => s.modelsAuthSwitchedTo);
-  const modelsFor = useAppStore((s) => s.modelsFor);
-  const verify = useAppStore((s) => s.verify);
-  const verifyModelFor = useAppStore((s) => s.verifyModelFor);
+  const clearError = useAppStore((s) => s.clearError);
+  const fetchModelsFor = useModelsStore((s) => s.fetchModelsFor);
+  const gatewayModels = useModelsStore((s) => s.gatewayModels);
+  const modelsLoading = useModelsStore((s) => s.modelsLoading);
+  const modelsError = useModelsStore((s) => s.modelsError);
+  const modelsRaw = useModelsStore((s) => s.modelsRaw);
+  const modelsAttempts = useModelsStore((s) => s.modelsAttempts);
+  const modelsAuthSwitchedTo = useModelsStore((s) => s.modelsAuthSwitchedTo);
+  const modelsFor = useModelsStore((s) => s.modelsFor);
+  const verify = useModelsStore((s) => s.verify);
+  const verifyModelFor = useModelsStore((s) => s.verifyModelFor);
   const [picking, setPicking] = useState(false);
   const [manual, setManual] = useState("");
   const [advanced, setAdvanced] = useState(false);
@@ -335,6 +337,9 @@ function ProviderCard({
     }
     setLocalPick(null);
     setPicking(true);
+    // 全局错误条也清一次：与原来住在 store 里的那个版本同一个语义——用户点了
+    // 「获取模型」，上一条红字（上一次保存失败之类）就该让位给这次的结果。
+    clearError();
     void fetchModelsFor(provider);
   };
 

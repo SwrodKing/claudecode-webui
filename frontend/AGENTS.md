@@ -72,6 +72,11 @@ src/
   lib/heroDots.data.ts 点阵数据（**生成物**，由 scripts/README.md 的步骤从一张立绘转出）
   assets/claude-code.svg 品牌图标：左侧栏 / 鉴权页品牌标记 + 浏览器标签页图标（index.html 的 favicon）
   store/useAppStore.ts zustand 全局状态（只做状态搬运）
+  store/liveState.ts   按会话存的过程态：沉默计时 / 「CLI 在本地干活」（压缩中、hook）。
+                       **不进 zustand state**——每条流式帧都会写它，进了 state 就是每条帧
+                       多一轮无关渲染；读它的 TurnTimer 自己每秒 tick，模块级 Map 足够
+  store/gitWatch.ts    系统通道上的 Git 订阅集合（watch/unwatch、`git.changed` 转达、
+                       切前台补刷）。连接由 useAppStore 管，这里只借一条发命令的路径
   store/useSidebarStore.ts 右侧栏数据（文件树/Git/预览，所有 fetch 收敛在这里）
   store/useSkillsStore.ts  设置页技能数据（/api/skills 的列表与正文）
   store/useMcpStore.ts     设置页 MCP 数据（/api/mcp 的列表、探测结果、停用开关）
@@ -79,6 +84,7 @@ src/
   store/useBrowserStore.ts 内置浏览器运行时数据（/api/browser 的安装/进度/内核可用性）
   store/usePluginStore.ts  设置页插件数据（/api/plugins 的列表/任务轮询/详情）
   store/useDirsStore.ts    设置页「目录」数据（飞牛已授权目录的列表/撤销）
+  store/useModelsStore.ts  设置页「模型」的两个问答：拉可用目录（全局单份）、单模型验证
   components/common/   共享 UI 原语：Dialog / SystemDialogs / Select / Menu / Button / Icons / StateDot
                        / Collapsible（折叠块）/ FileIcon（按扩展名给颜色的文件图标 + 文件夹图标）
                        / ErrorBoundary（渲染异常兜底，挂在 main.tsx 最外层）

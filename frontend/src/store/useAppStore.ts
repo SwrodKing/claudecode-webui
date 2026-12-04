@@ -33,8 +33,8 @@ import {
   usageFromTranscript,
   type UsageSnapshot,
 } from "../lib/usage";
-import { localWorkFrom, NO_LOCAL_WORK, type LocalWork } from "../lib/localWork";
-import { capacityApply, effortApply, findOption, modelOptionsFromSettings } from "../lib/providerForm";
+import { localWorkFrom } from "../lib/localWork";
+import { capacityRestartNeeded, effortApply } from "../lib/providerForm";
 import { authorizeFnosDir, openFnosFileManager } from "../lib/fnos";
 import { draftKeyFor, dropDraft, moveDraft } from "../lib/drafts";
 import { userBubblePayload } from "../lib/attachments";
@@ -51,7 +51,6 @@ import { askConfirm } from "../components/common/SystemDialogs";
 import { ClaudeClient, SYSTEM_RETRY, type ConnStatus, type StatusDetail } from "../transport/client";
 import { foldReportedMode } from "../lib/permissionModes";
 import type {
-  AuthMethod,
   ClaudeCheck,
   ClaudeStatus,
   ConversationInfo,
@@ -59,12 +58,9 @@ import type {
   FsListing,
   FsPickListing,
   HostFile,
-  GatewayModel,
   InitPayload,
   LiveTask,
-  ModelsResult,
   PermissionPayload,
-  ProbeResult,
   PublicSettings,
   SandboxStatus,
   Selection,
@@ -76,9 +72,9 @@ import type {
   WorkspaceEntry,
   WorkspacesPayload,
 } from "../transport/types";
-import { normalizeSettings, type ProviderForm } from "../lib/providerForm";
+import { normalizeSettings } from "../lib/providerForm";
 import {
-  ARCHIVE_BLOCKED_CODE,
+  archiveBlockersOf,
   archiveWarning,
   belongs,
   latestConversation,
@@ -100,6 +96,26 @@ import {
 } from "../lib/queue";
 import { clearAskProgress } from "../lib/askDrafts";
 import { normalizeSessionMode, sessionModePref, type SessionMode } from "../lib/sessionMode";
+import {
+  __resetLiveState,
+  forgetLocalWork,
+  forgetSilence,
+  localWork,
+  noteFrame,
+  notePrompt,
+  setLocalWork,
+} from "./liveState";
+import {
+  attachGitWatchVisibility,
+  bindGitWatchSender,
+  notifyGitChanged,
+  sendGitWatch,
+  watchedGitCwds,
+} from "./gitWatch";
+
+// 过程态（沉默计时 / 本地在干活）住在 store/`liveState`，**不在这里重新导出**：
+// 组件的 import 直接指向那一份，才看得出它跟 store state 无关。
+// 这几个名字在本文件里仍要能用（`applyEvent` 写、`sendPrompt` 写）。
 
 export type { SessionInfo } from "../transport/types";
 
@@ -313,33 +329,8 @@ interface AppState {
    */
   usage: Record<string, UsageSnapshot>;
 
-  // 「获取可用模型」的临时结果（按提供商分别保存会太啰嗦，这里只留最近一次）
-  /**
-   * 最近一次拉目录是谁发起的（表单 uid，未保存的草稿没有 id）。
-   *
-   * 弹窗用它的**变化**判断「这次结果是不是为我拉的」：新发一次请求时它会立刻变，
-   * 之后哪怕请求失败（`gatewayModels` 被清空、`modelsError` 留空）也能认出来，
-   * 不必靠 `gatewayModels.length === 0` 去猜（上一家没模型时那个条件恒成立）。
-   */
-  modelsFor: string;
-  /** `modelsFor` 那次请求还在飞（弹窗据此显示「正在获取模型列表…」）。 */
-  modelsLoading: boolean;
-  gatewayModels: GatewayModel[];
-  modelsError: string | null;
-  modelsRaw: string;
-  modelsAttempts: { path: string; status: number; note: string }[];
-  /**
-   * 拉目录时「按配置的认证方式被拒、换成它才成功」的那一种（x-api-key / bearer）。
-   * 非空且与表单当前值不同时，卡片会把它写回「认证方式」并提示保存——
-   * 对话没有重试的机会，这里不改就等于下一次对话照旧 401。
-   */
-  modelsAuthSwitchedTo: AuthMethod | "";
-  /**
-   * 单模型验证的最近一次结果。key 是 `uid/model`——同一张卡片里的不同模型
-   * 各自有自己的结论，`pending` 单独标出来（只靠 detail 里那句「验证中…」判断
-   * 会把「后端真的这么说了」也当成在跑）。
-   */
-  verify: { key: string; pending: boolean; result: ProbeResult | null } | null;
+  // 「拉目录 / 单模型验证」不在这里：它与对话零耦合，只在设置弹窗里用，
+  // 见 `store/useModelsStore`。
 
   loading: boolean;
   error: string | null;
@@ -359,8 +350,6 @@ interface AppState {
   logout: () => Promise<void>;
   saveSettings: (patch: SettingsPatch) => Promise<boolean>;
   selectModel: (provider: string, model: string, effort?: string) => Promise<void>;
-  fetchModelsFor: (form: ProviderForm) => Promise<void>;
-  verifyModelFor: (form: ProviderForm, model: string) => Promise<void>;
   applyProxy: (url: string) => Promise<{ ok: boolean; warning?: string }>;
   /**
    * 切换命令沙箱开关。
@@ -698,63 +687,6 @@ function resetSyncWatermark(sid: string, seq: number, epoch: string): void {
 }
 
 /**
- * 每个会话「最近一次有声」的时间（毫秒时间戳）。
- *
- * 两个来源都写它：① 收到任何一条会话帧；② 自己发出 prompt。**不放进 zustand state**：
- * 每条帧都触发一次 `set` 就是每条帧多一轮渲染，而读它的 `TurnTimer` 本来就每秒 tick
- * 一次，模块级变量足够及时。
- *
- * 为什么需要它：CLI 在一个字节都不回的那段时间里**什么都不发**——`api_retry` 只在
- * 失败后才有，`keep_alive` 又被后端丢掉了（AGENTS 4.2.3）。界面上只剩计时器在走，
- * 用户分不清「模型在想」和「上游已经没声了」。见 lib/silence 与 ChatPane 的提示行。
- */
-const lastSoundAt = new Map<string, number>();
-
-/** 记一次「上游出声了」（收到 CLI 帧）。 */
-export function noteFrame(sid: string): void {
-  lastSoundAt.set(sid, Date.now());
-}
-
-/** 记一次「刚发出去 prompt」：这一轮的沉默从此刻开始算，不沿用上一轮的旧时间。 */
-export function notePrompt(sid: string): void {
-  lastSoundAt.set(sid, Date.now());
-}
-
-/**
- * 读某个会话的最后一次有声时间；`undefined` 表示还没记过。
- *
- * 组件要跟着它重渲染，所以订阅了这个 Map 的**变化信号**：
- * `TurnTimer` 自己每秒 tick，不需要额外的事件源。
- */
-export function lastSound(sid: string | null): number | undefined {
-  return sid ? lastSoundAt.get(sid) : undefined;
-}
-
-/** 会话被删/被关掉时清掉，否则这张表随对话数量无限长。 */
-function forgetSilence(sid: string): void {
-  lastSoundAt.delete(sid);
-  localWorkAt.delete(sid);
-}
-
-/**
- * 每个会话「CLI 自己在干活」的状态（上下文压缩中 / hook 在跑）。
- *
- * 与 `lastSoundAt` 同一套存法（模块级 Map，不进 zustand state）：它只在
- * `TurnTimer` 每秒 tick 时被读一次，为它多开一轮渲染不值得。
- *
- * 为什么要单独记：`TurnTimer` 那句「上游 Ns 没有响应」的前提是「这段时间本该有
- * 上游字节」。压缩与 hook 压根不等上游——手动 `/compact` 实测 25 秒一个字节都不回，
- * 而 CLI 自己的压缩心跳是 30 秒一次，15 秒阈值必然误报。判据只认 CLI 自己报的帧，
- * 见 lib/localWork。
- */
-const localWorkAt = new Map<string, LocalWork>();
-
-/** 读某个会话「本地在干什么」；没记过返回空状态。 */
-export function localWork(sid: string | null): LocalWork {
-  return (sid ? localWorkAt.get(sid) : undefined) ?? NO_LOCAL_WORK;
-}
-
-/**
  * 流式增量的按帧合并队列（消费方是 `applyEvent` 的入队分支与 `flushStreamQueue`）。
  *
  * `--include-partial-messages` 下每个 token 都是一帧，而浏览器一帧只画一次——
@@ -1037,101 +969,28 @@ function token(): string {
   }
 }
 
-/** 正在盯 Git 的面板（按仓库 cwd 计数）。
+/** 把 `AppState` 折成 `lib/providerForm.capacityRestartNeeded` 的入参。
  *
- *  分栏之后两栏可以各开一个 Git 面板、各看一个仓库：订阅是一个**集合**，
- *  一个面板切走只退掉它自己那个仓库，不能把另一栏还在看的仓库一起取消。 */
-const gitWatchHolders = new Map<string, number>();
-
-/** 这批连接已经发给服务端的订阅集合（重连后要整份补发）。 */
-let sentGitWatch = new Set<string>();
-
-/** 把「当前想要的订阅集合」同步给服务端：新增的发 watch，消失的发 unwatch。
- *
- *  页面在后台（手机锁屏、切到别的 App）时**不订阅**：后端是每 3 秒 spawn 一次 git，
- *  没人看的屏幕上不该让 NAS 一直跑。恢复可见时由 handleVisibility 重新订阅并补刷一次。 */
-function sendGitWatch(force = false): void {
-  if (!systemClient) {
-    sentGitWatch = new Set();
-    return;
-  }
-  const want = document.hidden ? new Set<string>() : new Set(gitWatchHolders.keys());
-  for (const cwd of want) {
-    if (force || !sentGitWatch.has(cwd)) systemClient.send({ kind: "git.watch", cwd });
-  }
-  for (const cwd of sentGitWatch) {
-    if (!want.has(cwd)) systemClient.send({ kind: "git.unwatch", cwd });
-  }
-  sentGitWatch = want;
-}
-
-/** 申请盯一个仓库，返回释放函数（必须成对调用：面板卸载 / 切走时释放）。
- *  可重入：多个面板看同一个仓库只订阅一次。 */
-export function acquireGitWatch(cwd: string | null): () => void {
-  const key = (cwd ?? "").trim();
-  if (!key) return () => {};
-  gitWatchHolders.set(key, (gitWatchHolders.get(key) ?? 0) + 1);
-  sendGitWatch();
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    const left = (gitWatchHolders.get(key) ?? 1) - 1;
-    if (left > 0) gitWatchHolders.set(key, left);
-    else gitWatchHolders.delete(key);
-    sendGitWatch();
-  };
-}
-
-/** `git.changed` 的订阅者：每个 Git 面板只处理自己那个仓库的推送。 */
-const gitChangedListeners = new Set<(cwd: string) => void>();
-
-export function subscribeGitChanged(listener: (cwd: string) => void): () => void {
-  gitChangedListeners.add(listener);
-  return () => {
-    gitChangedListeners.delete(listener);
-  };
-}
-
-/** 转达一次「仓库变了」。空 cwd 表示「不知道是哪个」（旧后端 / 重连补刷），
- *  每个面板都刷新一次自己的仓库。 */
-export function notifyGitChanged(cwd: string): void {
-  for (const listener of gitChangedListeners) listener(cwd);
-}
-
-/**
- * 同提供商内换模型时，进程要不要为「容量」重启。
- *
- * 上下文窗口与最大输出是**进程启动参数**（`settings.Env()` 的
- * `CLAUDE_CODE_MAX_CONTEXT_TOKENS` / `CLAUDE_CODE_MAX_OUTPUT_TOKENS`，按进程启动那一刻
- * 选中的模型算）。同一提供商内换模型走 `set_model` 热切换，进程环境不跟着变：CLI 仍按
- * 旧模型的窗口判断压缩，`result.modelUsage.contextWindow` 也照旧报旧值——界面上的
- * 「已用 / 窗口」分母是老的。CLI 没有能改它们的控制请求，只能按同一 id 重开。
- *
- * 判定与界面（ChatPane 的 `capacityApply`）同一套：两边对「要不要重启」必须给同一个
- * 答案，否则要么界面弹了确认却不重启（换了也没生效），要么悄悄重启打断这一轮。
- */
-function capacityRestartNeeded(
+ *  判定逻辑本身在 lib 里（与 `ChatPane` 共用同一份，两边答案必须一致）；这里只负责
+ *  从 store 里取出「这条会话此刻的状态与进程报的模型」。**旧值取 `sess`（进程报的）
+ *  而不是 `conversations.json` 的记录**：记录可能已经被这次操作写过，拿它当旧值等于
+ * 新旧相同、永远判不出要重启。 */
+function capacityRestartNeededFor(
   s: AppState,
   id: string,
   sess: SessionInfo,
   provider: string,
   model: string,
 ): boolean {
-  const options = modelOptionsFromSettings(s.settings);
-  const state = s.states[id] ?? sess.state;
-  return (
-    capacityApply(state, findOption(options, sess.provider ?? "", sess.model ?? "")?.spec, findOption(options, provider, model)?.spec) !==
-    "none"
-  );
-}
-
-/** 切回前台时补订阅 + 补刷：后台期间的变化不会补推，订阅也是跟着可见性断开的。 */
-function handleVisibility(): void {
-  if (gitWatchHolders.size === 0) return;
-  sendGitWatch();
-  if (document.hidden) return;
-  for (const cwd of gitWatchHolders.keys()) notifyGitChanged(cwd);
+  return capacityRestartNeeded({
+    settings: s.settings,
+    state: s.states[id],
+    sessionState: sess.state,
+    fromProvider: sess.provider ?? "",
+    fromModel: sess.model ?? "",
+    toProvider: provider,
+    toModel: model,
+  });
 }
 
 /** 打开系统通道（幂等）。系统通道只收应用级事件（claude 更新、对话列表变化），事件交给 applyEvent 统一处理。 */
@@ -1154,8 +1013,9 @@ function openSystemChannel(): void {
     },
     onStatus: (status) => {
       if (status !== "open") return;
-      // 服务端的订阅跟着连接走，旧连接一断就没了：每次连上都要补发一次，
-      // 哪怕订阅值没变（watchGitRepo 里的去重只在本地生效）。
+      // 服务端的订阅跟着连接走，旧连接一断就没了：每次连上都要把发送函数重新
+      // 绑给这条连接，再整份补发一次（`sent` 集合在断开时已经清空）。
+      bindGitWatchSender((cmd) => client.send(cmd));
       sendGitWatch(true);
       // 首次连接后的状态由 bootstrap 自己拉；重连成功后补一次——断线期间可能有新版，
       // 也可能有自动化任务新建/跑完了一条对话（不补拉的话侧栏停在「新对话 + 转圈」）。
@@ -1166,7 +1026,7 @@ function openSystemChannel(): void {
       void useAppStore.getState().loadClaudeStatus();
       void useAppStore.getState().refreshConversations();
       // 断线期间的仓库变化不会有推送补上，重新连上时主动把每个订阅的仓库刷一次。
-      for (const cwd of gitWatchHolders.keys()) notifyGitChanged(cwd);
+      for (const cwd of watchedGitCwds()) notifyGitChanged(cwd);
     },
     // 系统通道不设次数上限：它跟对话无关，长期离线（NAS 关机、手机在飞行模式）时
     // 也必须在恢复之后自己接上，否则「有新版本 / 别的设备新建了对话」永远收不到。
@@ -1176,7 +1036,7 @@ function openSystemChannel(): void {
   systemClient = client;
   client.connect();
   // 可见性只在系统通道打开后才有意义（订阅本身挂在它上面）：挂一次，进程内常驻。
-  document.addEventListener("visibilitychange", handleVisibility);
+  attachGitWatchVisibility();
 }
 
 function readActiveId(): string {
@@ -1271,39 +1131,6 @@ function waitForOpen(id: string, timeoutMs = 6_000): Promise<boolean> {
     };
     tick();
   });
-}
-
-/** 把草稿提供商转成 /api/settings/models 需要的入参。 */
-function providerRef(form: ProviderForm) {
-  return {
-    provider_id: form.isNew ? "" : form.id,
-    base_url: form.baseUrl,
-    api_key: form.apiKey,
-    auth: form.auth,
-    models_path: form.modelsPath,
-  };
-}
-
-/**
- * 从归档的 409 里取出活动清单；不是「要确认」的那一类错误时返回 null。
- *
- * 后端回 `code: "conversation/active"` + `activity[]`（见 `gateway.writeArchiveBlocked`）。
- * 网络故障、真失败与它必须分开：前者要报红字，后者只是差一句确认。
- *
- * **按形状判、不用 `instanceof ApiError`**：好几个组件测试整体 mock 了 `lib/runtime`，
- * 那里没有 `ApiError` 这个导出；`x instanceof undefined` 会抛 TypeError，把一次本该
- * 报错的归档变成一句 JS 崩溃。
- */
-function archiveBlockersOf(e: unknown): ArchiveBlocker[] | null {
-  if (!e || typeof e !== "object") return null;
-  const err = e as { status?: unknown; body?: unknown };
-  if (err.status !== 409) return null;
-  const body = err.body;
-  if (!body || typeof body !== "object") return null;
-  const rec = body as { code?: unknown; activity?: unknown };
-  if (rec.code !== ARCHIVE_BLOCKED_CODE) return null;
-  if (!Array.isArray(rec.activity)) return [];
-  return rec.activity.filter((x): x is ArchiveBlocker => Boolean(x) && typeof x === "object");
 }
 
 /**
@@ -1551,18 +1378,6 @@ let focusRequestSeq = 0;
  */
 let conversationsSeq = 0;
 
-/** 单模型验证的序号：只认最后一次发出去的结果（先点 A 再点 B 时 A 的迟到响应作废）。 */
-let verifySeq = 0;
-
-/**
- * 「获取可用模型」的序号：与 `verifySeq` 同一条规矩。
- *
- * 目录是全局单份（`modelsFor` + `gatewayModels`），两张卡片先后点「获取」时，
- * 先发的那次晚回来就会顶掉后一次的目录——弹窗里摆着 A 的模型，确认后却写进 B，
- * 用户看到的是「加了几个不存在的模型」。
- */
-let modelsSeq = 0;
-
 /**
  * 这条新对话页最终会用哪一档起进程。
  *
@@ -1697,14 +1512,6 @@ export const useAppStore = create<AppState>()((set, get) => ({
   // null = 没在新对话页上临时选过，用设置里那一档（见 `newChatMode` 的注释）。
   newChatMode: null,
   usage: {},
-  modelsFor: "",
-  modelsLoading: false,
-  gatewayModels: [],
-  modelsError: null,
-  modelsRaw: "",
-  modelsAttempts: [],
-  modelsAuthSwitchedTo: "",
-  verify: null,
   loading: false,
   error: null,
   toast: null,
@@ -1887,7 +1694,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         }));
         // 空壳同样要判容量：它可能已经起了进程（新建后还没发消息但进程在跑），
         // 那时换到容量不同的模型，热切换只会换模型名、窗口仍是旧的。
-        if (capacityRestartNeeded(get(), id, sess, provider, model)) {
+        if (capacityRestartNeededFor(get(), id, sess, provider, model)) {
           await get().restartSession(id);
           return;
         }
@@ -1938,7 +1745,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // 上下文窗口 / 最大输出是进程启动参数（`CLAUDE_CODE_MAX_*_TOKENS`），热切换
       // 只换了模型名：CLI 仍按旧模型的窗口压缩、`modelUsage.contextWindow` 也照旧
       // 报旧值。与档位同理，只能按同一 id 重开——界面在调用前已二次确认。
-      if (capacityRestartNeeded(get(), id, curSess, provider, model)) {
+      if (capacityRestartNeededFor(get(), id, curSess, provider, model)) {
         await get().restartSession(id);
         return;
       }
@@ -1947,67 +1754,6 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
     // 跨提供商：按同一 id 重开，后端从记录里读到新的选择。
     await get().restartSession(id);
-  },
-
-  fetchModelsFor: async (form) => {
-    // key 用表单 uid：弹窗靠它的变化判断「结果到了」，而未保存的草稿 id 是空串，
-    // 用 id 时上一家的目录会看起来像这一家的。
-    const key = form.uid || form.id;
-    const seq = ++modelsSeq;
-    set({ modelsFor: key, modelsLoading: true, gatewayModels: [], modelsError: null, modelsRaw: "", modelsAttempts: [], modelsAuthSwitchedTo: "", error: null });
-    try {
-      const r = await apiFetch<ModelsResult>("/api/settings/models", {
-        method: "POST",
-        body: JSON.stringify(providerRef(form)),
-      });
-      // 只认最后一次发出去的请求：先点 A 再点 B 时，A 的迟到响应不能把 B 的
-      // 目录（连同它自己的 `modelsFor`）顶掉。
-      if (seq !== modelsSeq) return;
-      if (r.models && r.models.length > 0) {
-        set({
-          modelsLoading: false,
-          gatewayModels: r.models,
-          modelsAttempts: r.attempts ?? [],
-          modelsAuthSwitchedTo: r.auth?.switched_to ?? "",
-        });
-      } else {
-        set({
-          modelsLoading: false,
-          gatewayModels: [],
-          modelsError: r.detail || "未获取到模型",
-          modelsRaw: r.raw ?? "",
-          modelsAttempts: r.attempts ?? [],
-        });
-      }
-    } catch (e) {
-      if (seq !== modelsSeq) return;
-      set({ modelsLoading: false, gatewayModels: [], modelsError: errText(e), modelsRaw: "" });
-    }
-  },
-
-  verifyModelFor: async (form, model) => {
-    if (!model.trim()) return;
-    // key 用 uid：草稿的 id 是空串，两张草稿的同名模型会共用一个 key。
-    const key = `${form.uid || form.id}/${model}`;
-    const seq = ++verifySeq;
-    set({ verify: { key, pending: true, result: null } });
-    try {
-      const r = await apiFetch<ProbeResult>("/api/settings/verify", {
-        method: "POST",
-        body: JSON.stringify({ ...providerRef(form), model }),
-      });
-      if (seq !== verifySeq) return;
-      set({ verify: { key, pending: false, result: r } });
-    } catch (e) {
-      if (seq !== verifySeq) return;
-      set({
-        verify: {
-          key,
-          pending: false,
-          result: { ok: false, endpoint: "", method: "", status: 0, latency_ms: 0, detail: errText(e) },
-        },
-      });
-    }
   },
 
   applyProxy: (url) => get().applyRestartAll("/api/settings/proxy", { proxy_url: url }),
@@ -3740,7 +3486,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         // 快照是**这一刻**的权威状态，与上面那张后台任务表同一条规矩：`busy` 缺席
         // 也按「没有本地活」处理——本地那份是过程态（压缩中的心跳、hook 的起止），
         // 跨连接之后本来就该以后端为准，留着旧值只会让「正在压缩」永远挂着。
-        localWorkAt.set(sid, {
+        setLocalWork(sid, {
           compacting: data?.busy?.compacting === true,
           // 快照里没有这个数（后端不记它，它只是「摘要正在写」的进度提示），
           // 刷新之后从 0 重新开始，下一次 `status: compacting` 会补上真实的数。
@@ -4049,7 +3795,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
         dropAskDrafts(get().perms[sid]);
         // 进程没了，「本地在干什么」的旧状态必须一起清掉：压缩中被杀 / hook 挂着被杀时
         // 不清的话，重连之后界面会一直以为还在压缩，沉默提示也跟着永久失效。
-        localWorkAt.delete(sid);
+        //
+        // **只清这一份**（不是 `forgetSilence`）：这条 `closed` 帧本身已经记成
+        // 「刚才有声」，沉默要接着从进程退出那一刻算——两件一起清会让 `lastSound`
+        // 变成 `undefined`，`silentFor` 退回本轮起点，沉默时长凭空虚长。
+        forgetLocalWork(sid);
         set((s) => {
           const cur = s.items[sid];
           return {
@@ -4111,7 +3861,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         // 它决定 TurnTimer 要不要说「上游 Ns 没有响应」——压缩与 hook 压根不等上游。
         // 必须放在子代理分流**之后**（见上一条：子代理的 assistant 帧会误清压缩态）。
         const work = localWorkFrom(localWork(sid), ev.data);
-        if (work !== localWork(sid)) localWorkAt.set(sid, work);
+        if (work !== localWork(sid)) setLocalWork(sid, work);
         // 斜杠命令列表的中途变更（会话里发现新技能、加载了插件）：
         // CLI 的语义是「用这份**替换**你缓存的整份列表」。不接的话，会话中途装的
         // 技能永远不会出现在 `/` 菜单里，用户只能重开会话。
@@ -4177,7 +3927,6 @@ export function __resetSyncState(): void {
   awaitingReplay.clear();
   historyRefresh.clear();
   hydrated.clear();
-  lastSoundAt.clear();
-  localWorkAt.clear();
+  __resetLiveState();
   restartPromises.clear();
 }

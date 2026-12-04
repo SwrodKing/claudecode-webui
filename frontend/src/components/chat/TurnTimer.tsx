@@ -24,7 +24,7 @@ import { hasLocalWork } from "../../lib/localWork";
 import { isSilentLongEnough, silentFor, silentSeconds } from "../../lib/silence";
 import { formatTokens } from "../../lib/usage";
 import { useWaitLabel } from "../../lib/waitLabel";
-import { lastSound, localWork } from "../../store/useAppStore";
+import { lastSound, localWork } from "../../store/liveState";
 import { useT } from "../../lib/i18n";
 
 interface Props {

@@ -15,7 +15,7 @@ vi.mock("../lib/runtime", async (importOriginal) => {
 });
 
 const { useGitRepo } = await import("./useGitRepo");
-const { notifyGitChanged } = await import("./useAppStore");
+const { notifyGitChanged } = await import("./gitWatch");
 const { useSidebarStore } = await import("./useSidebarStore");
 
 function calls(prefix: string): number {

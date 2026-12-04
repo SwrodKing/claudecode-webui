@@ -381,3 +381,70 @@ export function capacityApply(
 function capacityOf(spec: ModelSpec | undefined): string {
   return `${spec?.context_window ?? 0}/${spec?.max_output_tokens ?? 0}`;
 }
+
+/**
+ * 会话状态的两个来源折成一个：`states[sid]`（CLI 报的）优先，记录里的次之。
+ *
+ * **两边都是 undefined 时返回 undefined，不要补一个 "idle"**：`capacityApply` 把
+ * 「没有状态」当成「进程不在」→ 不重启。补成 "idle" 会让它落进「进程在、容量变了」
+ * → 每次都弹一句「要重开这条会话吗」，而那时后端根本没有进程可重开。
+ */
+export function sessionStateOf(
+  state: string | undefined,
+  sessionState: string | undefined,
+): string | undefined {
+  return state ?? sessionState;
+}
+
+/**
+ * store 侧判定：「这条对话换到 `provider/model` 之后，进程要不要为容量重启」。
+ *
+ * 与 `ChatPane` 的那次判定必须给同一个答案（它在弹确认框之前判、这里在真正执行之前
+ * 判），所以两边都走 `capacityApply`，只把「拿哪两个 spec」这一步收在这里：
+ *
+ * - 旧的：**进程报的** provider/model（`sess`），不是 `conversations.json` 里的记录——
+ *   记录可能已经被这次操作写过，拿它当旧值等于「新旧相同、永远不用重启」。
+ * - 新的：目标 provider/model 在设置里查出来的 spec。
+ *
+ * 查不到 spec（模型不在列表里、提供商刚被删）时按「未声明」处理，与 `capacityOf` 一致。
+ */
+export function capacityRestartNeeded(input: {
+  settings: PublicSettings | null;
+  /** `states[sid]`；缺省时退回 `sessionState`。 */
+  state?: string;
+  sessionState?: string;
+  /** 进程此刻报的提供商与模型。 */
+  fromProvider: string;
+  fromModel: string;
+  toProvider: string;
+  toModel: string;
+}): boolean {
+  const options = modelOptionsFromSettings(input.settings);
+  const from = findOption(options, input.fromProvider, input.fromModel)?.spec;
+  const to = findOption(options, input.toProvider, input.toModel)?.spec;
+  return capacityApply(sessionStateOf(input.state, input.sessionState), from, to) !== "none";
+}
+
+/**
+ * 把草稿提供商转成 `/api/settings/models` 与 `/api/settings/verify` 需要的入参。
+ *
+ * **`provider_id` 为空串表示「这是还没保存的草稿」**：后端据此不去读已存的密钥，
+ * 只用请求体里带来的那把。判据是 `isNew` 而不是 `id === ""`——从预置新建的卡片
+ * ID 是预填好的（`blankProvider` 只是把 id 留空，用户一选预置就填上了），那时
+ * 后端会拿空密钥去问端点，问回来的一定是 401。
+ */
+export function providerRef(form: ProviderForm): {
+  provider_id: string;
+  base_url: string;
+  api_key: string;
+  auth: AuthMethod;
+  models_path: string;
+} {
+  return {
+    provider_id: form.isNew ? "" : form.id,
+    base_url: form.baseUrl,
+    api_key: form.apiKey,
+    auth: form.auth,
+    models_path: form.modelsPath,
+  };
+}

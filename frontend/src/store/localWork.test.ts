@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { __resetSyncState, localWork, useAppStore } from "./useAppStore";
+import { useAppStore } from "./useAppStore";
+import { __resetLiveState, localWork } from "./liveState";
 import { hasLocalWork } from "../lib/localWork";
 
 /**
@@ -10,7 +11,7 @@ import { hasLocalWork } from "../lib/localWork";
  */
 describe("本地在干活的状态", () => {
   beforeEach(() => {
-    __resetSyncState();
+    __resetLiveState();
     useAppStore.setState({ activeId: "s1", states: {}, inits: {}, perms: {}, conns: {} });
   });
 

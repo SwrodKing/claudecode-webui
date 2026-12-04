@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  ARCHIVE_BLOCKED_CODE,
+  archiveBlockersOf,
   archiveWarning,
   belongs,
   conversationStatus,
@@ -153,5 +155,43 @@ describe("归档前的活动判据", () => {
     // 认不出的类别也要有一句，不能静默吞掉。
     expect(text).toContain("weird");
     expect(text).toContain("不会自动继续");
+  });
+});
+
+describe("archiveBlockersOf（后端 409 的形状判定）", () => {
+  /** 造一条 `ApiError` 形状的对象：`lib/runtime` 的 ApiError 就是 `status` + `body`。 */
+  const err = (status: number, body: unknown) => Object.assign(new Error("x"), { status, body });
+
+  it("认得 conversation/active，取出活动清单", () => {
+    const got = archiveBlockersOf(
+      err(409, { code: ARCHIVE_BLOCKED_CODE, activity: [{ kind: "turn" }, { kind: "permission", count: 2 }] }),
+    );
+    expect(got).toEqual([{ kind: "turn" }, { kind: "permission", count: 2 }]);
+  });
+
+  // 没有 activity 的 409 也是「要确认」：后端可能只给了 code，确认框正文为空也要问一句，
+  // 不能当成失败报红字。
+  it("activity 缺席时按空清单处理（仍然要确认）", () => {
+    expect(archiveBlockersOf(err(409, { code: ARCHIVE_BLOCKED_CODE }))).toEqual([]);
+  });
+
+  // 别的 409（例如并发冲突）不是「会打断工作」：它该走错误条，不该弹确认框。
+  it("别的 code / 别的状态码都返回 null", () => {
+    expect(archiveBlockersOf(err(409, { code: "session/conflict" }))).toBeNull();
+    expect(archiveBlockersOf(err(500, { code: ARCHIVE_BLOCKED_CODE }))).toBeNull();
+  });
+
+  it("网络故障与退化输入不抛异常", () => {
+    expect(archiveBlockersOf(null)).toBeNull();
+    expect(archiveBlockersOf(undefined)).toBeNull();
+    expect(archiveBlockersOf("boom")).toBeNull();
+    expect(archiveBlockersOf(err(409, null))).toBeNull();
+  });
+
+  // activity 里混进脏值（null / 非对象）时逐条剔掉，不让它进确认框正文。
+  it("活动清单里的脏值被剔掉", () => {
+    expect(
+      archiveBlockersOf(err(409, { code: ARCHIVE_BLOCKED_CODE, activity: [null, "x", { kind: "turn" }] })),
+    ).toEqual([{ kind: "turn" }]);
   });
 });

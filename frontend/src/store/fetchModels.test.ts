@@ -25,7 +25,7 @@ vi.mock("../lib/runtime", async (importOriginal) => {
   };
 });
 
-const { useAppStore } = await import("./useAppStore");
+const { useModelsStore, __resetModelsState } = await import("./useModelsStore");
 
 function form(uid: string) {
   return {
@@ -45,35 +45,35 @@ function form(uid: string) {
 describe("fetchModelsFor 只认最后一次请求", () => {
   beforeEach(() => {
     pending.length = 0;
-    useAppStore.setState({ modelsFor: "", modelsLoading: false, gatewayModels: [], modelsError: null, modelsRaw: "", modelsAttempts: [] });
+    __resetModelsState();
   });
 
   it("先发的 A 晚回来时不覆盖后发的 B 的目录与归属", async () => {
-    const a = useAppStore.getState().fetchModelsFor(form("a"));
-    expect(useAppStore.getState().modelsFor).toBe("a");
-    expect(useAppStore.getState().modelsLoading).toBe(true);
+    const a = useModelsStore.getState().fetchModelsFor(form("a"));
+    expect(useModelsStore.getState().modelsFor).toBe("a");
+    expect(useModelsStore.getState().modelsLoading).toBe(true);
 
-    const b = useAppStore.getState().fetchModelsFor(form("b"));
-    expect(useAppStore.getState().modelsFor).toBe("b");
+    const b = useModelsStore.getState().fetchModelsFor(form("b"));
+    expect(useModelsStore.getState().modelsFor).toBe("b");
 
     // B 先回：目录与归属都是 B。
     pending[1].resolve({ models: [{ id: "b-model" }], attempts: [] });
     await b;
-    expect(useAppStore.getState().modelsFor).toBe("b");
-    expect(useAppStore.getState().gatewayModels.map((m) => m.id)).toEqual(["b-model"]);
-    expect(useAppStore.getState().modelsLoading).toBe(false);
+    expect(useModelsStore.getState().modelsFor).toBe("b");
+    expect(useModelsStore.getState().gatewayModels.map((m) => m.id)).toEqual(["b-model"]);
+    expect(useModelsStore.getState().modelsLoading).toBe(false);
 
     // A 迟到：必须整条丢弃，B 的目录与「在飞」状态都不能被改。
     pending[0].resolve({ models: [{ id: "a-model" }], attempts: [] });
     await a;
-    expect(useAppStore.getState().modelsFor).toBe("b");
-    expect(useAppStore.getState().gatewayModels.map((m) => m.id)).toEqual(["b-model"]);
-    expect(useAppStore.getState().modelsLoading).toBe(false);
+    expect(useModelsStore.getState().modelsFor).toBe("b");
+    expect(useModelsStore.getState().gatewayModels.map((m) => m.id)).toEqual(["b-model"]);
+    expect(useModelsStore.getState().modelsLoading).toBe(false);
   });
 
   it("先发的 A 迟到失败时，不把 B 的目录清空、也不留错误", async () => {
-    const a = useAppStore.getState().fetchModelsFor(form("a"));
-    const b = useAppStore.getState().fetchModelsFor(form("b"));
+    const a = useModelsStore.getState().fetchModelsFor(form("a"));
+    const b = useModelsStore.getState().fetchModelsFor(form("b"));
     pending[1].resolve({ models: [{ id: "b-model" }], attempts: [] });
     await b;
 
@@ -81,8 +81,8 @@ describe("fetchModelsFor 只认最后一次请求", () => {
     pending[0].resolve(Promise.reject(new Error("网关超时")));
     await a.catch(() => undefined);
 
-    expect(useAppStore.getState().modelsFor).toBe("b");
-    expect(useAppStore.getState().gatewayModels.map((m) => m.id)).toEqual(["b-model"]);
-    expect(useAppStore.getState().modelsError).toBeNull();
+    expect(useModelsStore.getState().modelsFor).toBe("b");
+    expect(useModelsStore.getState().gatewayModels.map((m) => m.id)).toEqual(["b-model"]);
+    expect(useModelsStore.getState().modelsError).toBeNull();
   });
 });
