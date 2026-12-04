@@ -126,13 +126,21 @@ export function ModelsSettings({
       }
     >
       {/* 保存失败的原因留在滚动区外：从页头点「保存」时人可能正滚在很下面，
-          跟着正文一起滚走的错误提示等于没提示。 */}
+          跟着正文一起滚走的错误提示等于没提示。
+          外面这层 `pr-4 md:pr-6` 不能省：`SETTINGS_PANE_FLEX` 现在只给左内边距
+          （右侧归各页的滚动容器自己），这块在滚动区外，不自己补右边就会一边贴面板
+          边沿、一边空 16px。 */}
       {saveError && (
-        <p className="mx-auto mb-2 w-full max-w-2xl shrink-0 break-words rounded-lg bg-rose-50 px-3 py-2 text-[11px] leading-relaxed text-danger dark:bg-rose-950/30">
-          {saveError}
-        </p>
+        <div className="mb-2 shrink-0 pr-4 md:pr-6">
+          <p className="mx-auto w-full max-w-2xl break-words rounded-lg bg-rose-50 px-3 py-2 text-[11px] leading-relaxed text-danger dark:bg-rose-950/30">
+            {saveError}
+          </p>
+        </div>
       )}
-      <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto pr-2 pb-[calc(env(safe-area-inset-bottom,0px)+16px)] md:pb-6">
+      {/* 右内边距给在**滚动容器自己**身上（`pr-4 md:pr-6`，与 `SETTINGS_PANE_FLEX`
+          的左侧内边距对称）：滚动条贴着这一层的右沿画，内边距在外层的话它会停在
+          离面板右沿还有一段空白的位置。正文仍由内层 `max-w-2xl` 居中。 */}
+      <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto pr-4 pb-[calc(env(safe-area-inset-bottom,0px)+16px)] md:pr-6 md:pb-6">
         <div className="mx-auto max-w-2xl space-y-4">
           <p className="text-[11px] leading-relaxed text-muted">
             {t(

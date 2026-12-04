@@ -281,11 +281,13 @@ export function McpSettings({
         </Button>
       }
     >
-      {/* pr-2 给滚动条留位：macOS / 部分 webview 是覆盖式滚动条，内容会一直画到
-          容器右边缘，右对齐的按钮与文字就会被压在滚动条下面。
-          底部安全区由 `PageShell` 的 `SETTINGS_PANE_FLEX` 之外这一层自己给：
-          这一页是满高 flex，最后一个分组紧贴屏幕下沿。 */}
-      <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto pb-[calc(env(safe-area-inset-bottom,0px)+20px)] pr-2">
+      {/* 右内边距给在**滚动容器自己**身上（`pr-4 md:pr-6`，与 `SETTINGS_PANE_FLEX`
+          的左侧内边距对称：桌面 24 + 8px 占位滚动条 = 32）。
+          滚动条是贴着这个 div 的右沿画的，内边距在外层的话它会停在离面板右沿
+          还有一段空白的位置，看着像多出一条。移动端是 overlay 滚动条（压在内容上
+          8px），16px 的右内边距正好容下它。
+          底部安全区同理：这一页是满高 flex，最后一个分组紧贴屏幕下沿。 */}
+      <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto pr-4 pb-[calc(env(safe-area-inset-bottom,0px)+20px)] md:pr-6">
         <p className="mb-3 text-[11.5px] leading-relaxed text-muted">
           {t(
             "MCP 是给 Claude 增加外部工具的方式（GitHub、数据库、浏览器…）。",

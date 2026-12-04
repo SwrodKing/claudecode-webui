@@ -453,4 +453,16 @@ describe("模型页凭证输入框的自动填充", () => {
     });
     expect(await screen.findByText(/模型 v-model 不可用/)).toBeTruthy();
   });
+
+  // 右侧那圈空白：右内边距给在**滚动容器自己**身上，不能留在外层
+  // `SETTINGS_PANE_FLEX`（否则滚动条停在离面板右沿 16/32px 处，看着像多画了一条）。
+  it("右内边距长在滚动容器上，滚动条贴着面板右沿", async () => {
+    await act(async () => {
+      render(<ModelsSettings />);
+    });
+    const scroller = document.querySelector(".dsh-scroll") as HTMLElement;
+    const classes = scroller.className.split(/\s+/);
+    expect(classes).toContain("pr-4");
+    expect(classes).toContain("md:pr-6");
+  });
 });

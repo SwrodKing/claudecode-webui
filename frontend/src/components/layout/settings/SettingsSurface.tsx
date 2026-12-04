@@ -9,8 +9,16 @@ import { Dialog } from "../../common/Dialog";
 export const SETTINGS_PANE_SCROLL =
   "dsh-scroll h-full overflow-y-auto px-4 pb-[calc(env(safe-area-inset-bottom,0px)+20px)] pt-4 md:px-8 md:pb-8 md:pt-6";
 
-/** 自己管滚动的页内容（功能区里的模型 / 技能 / MCP 页：页内有固定头部或分栏）。 */
-export const SETTINGS_PANE_FLEX = "flex h-full min-h-0 flex-col px-4 pt-4 md:px-8 md:pt-6";
+/** 自己管滚动的页内容（功能区里的模型 / 技能 / MCP 页：页内有固定头部或分栏）。
+ *
+ * **右内边距不在这里给**。这三页的滚动容器是页面自己那一层，它在这个 div 里面：
+ * 这里写 `px-4 md:px-8` 的话，滚动容器左右各被让进 16/32px，滚动条就停在离面板
+ * 右沿还有一段空白的位置（左 16px、右 16px + 滚动条，看得出不对称）。右侧的内边距
+ * 归滚动容器自己（`pr-4 md:pr-6`），滚动条于是压在最右沿、留白全在它左边。
+ * 桌面为什么是 `pr-6`：`::-webkit-scrollbar` 宽 8px 且**占位**，24 + 8 = 32 =
+ * `md:pl-8`，正文左右才真的对齐；移动端是 overlay 滚动条（压在内容上），16px 直接
+ * 对应 `pl-4`。 */
+export const SETTINGS_PANE_FLEX = "flex h-full min-h-0 flex-col pl-4 pt-4 md:pl-8 md:pt-6";
 
 /** 桌面端与灯箱一致的尺寸（82vh / 900px），移动端铺满视口。 */
 const SETTINGS_PANEL = "h-[100dvh] max-h-[100dvh] rounded-none md:h-[82vh] md:max-h-[84vh] md:rounded-2xl md:max-w-[900px]";

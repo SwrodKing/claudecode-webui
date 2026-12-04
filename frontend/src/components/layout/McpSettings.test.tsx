@@ -90,6 +90,18 @@ describe("McpSettings", () => {
     expect(screen.getByRole("dialog", { name: "MCP 服务" })).toBeInTheDocument();
   });
 
+  // 右侧那圈空白：右内边距必须给在**滚动容器自己**身上，不能留在外层
+  // `SETTINGS_PANE_FLEX`（那里写 px-4 md:px-8 的话，滚动条会停在离面板右沿
+  // 16/32px 处，看着像内容右边多画了一条空白）。
+  it("右内边距长在滚动容器上，滚动条贴着面板右沿", async () => {
+    setup();
+    await screen.findByText("github");
+    const scroller = document.querySelector(".dsh-scroll") as HTMLElement;
+    const classes = scroller.className.split(/\s+/);
+    expect(classes).toContain("pr-4");
+    expect(classes).toContain("md:pr-6");
+  });
+
   // 自动化任务这一块只回答「这是个啥」：任务在侧栏那页建、在用户级列表里停用，
   // 所以它没有启停/编辑，也没有表单。折叠形态与上面两块内置能力保持一致（默认收起），
   // 否则这一排里第三块的样子像是贴错了位置。
