@@ -96,6 +96,7 @@ import {
 } from "../lib/queue";
 import { clearAskProgress } from "../lib/askDrafts";
 import { normalizeSessionMode, sessionModePref, type SessionMode } from "../lib/sessionMode";
+import { dropKey, moveKey, purgeSessionBuckets, type SessionBuckets } from "../lib/sessionBuckets";
 import {
   __resetLiveState,
   forgetLocalWork,
@@ -873,62 +874,17 @@ let startingCount = 0;
 const historyPromises = new Map<string, Promise<void>>();
 
 /**
- * 把一个「按会话 id 分桶」的 map 里 from 那条搬到 to 下。
+ * 清掉某个会话在 store 里的**全部**痕迹：state 桶 + 模块级那一堆按 id 存的表。
  *
- * `/clear` 之后 CLI 换了会话 id，描述「同一个进程」的那几项状态（状态机、init、
- * 权限模式、待发送队列…）必须跟着换：不换的话后续事件写进新桶、而界面读的是旧桶。
+ * 删除/关闭对话后不清，这些数组（含整份 tool 结果）会一直常驻内存；模块级那些更隐蔽
+ * ——水位、补发缓冲、`hydrated`、`persistedUsage` 都按 id 记账，不清就随对话数量线性长，
+ * 而且同一 id 被重新建出来（分叉/恢复）时会带着上一条对话的残留。
  *
- * **to 已有值时以它为准、不覆盖**：那说明新 id 上已经有内容（另一台设备先迁过、
- * 或用户重开过那条对话）。覆盖等于把对方正在用的那份整个抹掉。
+ * **state 桶的清单在 `lib/sessionBuckets`**（`SessionBuckets` 类型 + 直测）；
+ * 这里只负责模块级那些进不了纯函数的东西。
  */
-function moveKey<T>(map: Record<string, T>, from: string, to: string): Record<string, T> {
-  if (from === to || !(from in map)) return map;
-  const next = { ...map };
-  if (!(to in next)) next[to] = next[from];
-  delete next[from];
-  return next;
-}
-
-/** 删掉一个按会话 id 分桶的键（`/clear` 之后「被清掉的那段」的状态不该跟过去）。 */
-function dropKey<T>(map: Record<string, T>, key: string): Record<string, T> {
-  if (!(key in map)) return map;
-  const next = { ...map };
-  delete next[key];
-  return next;
-}
-
-/** purgeSession 清掉某个会话在 store 里的全部按 id 存的桶。
- *  删除/关闭对话后不清，这些数组（含整份 tool 结果）会一直常驻内存。 */
-function purgeSession(state: {
-  items: Record<string, unknown>;
-  subagentItems: Record<string, unknown>;
-  subagentTokens: Record<string, unknown>;
-  perms: Record<string, unknown>;
-  attention: Record<string, unknown>;
-  states: Record<string, string>;
-  inits: Record<string, unknown>;
-  conns: Record<string, unknown>;
-  usage: Record<string, unknown>;
-  doneIds: Record<string, boolean>;
-  modes: Record<string, string>;
-  queued: Record<string, unknown>;
-  liveTasks: Record<string, unknown>;
-  blocked: Record<string, unknown>;
-}, id: string) {
-  delete state.items[id];
-  delete state.subagentItems[id];
-  delete state.subagentTokens[id];
-  delete state.perms[id];
-  delete state.attention[id];
-  delete state.states[id];
-  delete state.inits[id];
-  delete state.conns[id];
-  delete state.usage[id];
-  delete state.doneIds[id];
-  delete state.modes[id];
-  delete state.queued[id];
-  delete state.liveTasks[id];
-  delete state.blocked[id];
+function purgeSession(state: SessionBuckets, id: string) {
+  purgeSessionBuckets(state, id);
   forgetSilence(id);
   eventSeq.delete(id);
   eventEpoch.delete(id);
@@ -3911,11 +3867,15 @@ export function connState(s: AppState, id: string | null): ConnInfo {
 }
 
 /**
- * 仅用于测试：清掉模块级的事件水位与补发窗口。
+ * 仅用于测试：清掉模块级的**全部**可变状态。
  *
  * 它们按会话 id 存在模块作用域里（不进 state：组件不会因为水位变化重渲染）。
- * 同一个测试文件里多个用例复用同一个 id 时，前一个用例的水位会漏到下一个，
- * 让「首次快照只对齐不补发」这类断言失效。
+ * 同一个测试文件里多个用例复用同一个 id 时，前一个用例残留的水位 / 缓冲 / 闸门
+ * 会漏到下一个，让「首次快照只对齐不补发」这类断言失效——更糟的是**按执行顺序
+ * 时好时坏**，看不出是哪里漏了。
+ *
+ * **新加模块级状态时要补进来**：漏一个就是这个文件的下一个 flaky 来源，而症状
+ * 通常长得像业务 bug（见下面每一条的注释）。
  */
 export function __resetSyncState(): void {
   for (const id of [...eventSeq.keys()]) endSyncWindow(id);
@@ -3927,6 +3887,51 @@ export function __resetSyncState(): void {
   awaitingReplay.clear();
   historyRefresh.clear();
   hydrated.clear();
-  __resetLiveState();
+  // 兜底计时器已经放行过的会话：漏清的话，下一个用例里**迟到的补发帧**会被当成
+  // 「窗口被兜底冲掉了」而改走整份重放转录——而那个用例可能根本没打算测这条路径。
+  windowTimedOut.clear();
+  // 攒着还没落地的流式增量：漏清的话，上一个用例的增量会在下一个用例的第一次
+  // set 之后突然冒出来（或者被 flush 进一个别的会话的消息流）。
+  streamQueue.clear();
+  streamQueued.clear();
+  flushingStream = false;
+  // 打开中 / 重开中的会话闸门：留下一个 pending 的 promise，下一个用例走
+  // 「这条已经在起了」的分支，于是根本不发请求、断言拿不到调用记录。
+  resumePromises.clear();
   restartPromises.clear();
+  // 正在发待发送队首：留下的标记会让下一次 flushQueued 直接 return false。
+  flushing.clear();
+  flushPending.clear();
+  editingQueuedId = null;
+  editingSessionId = null;
+  // 「这条对话最近一次审批条数推送」：列表刷新靠它比新旧，残留会让新用例的推送被旧时刻盖掉。
+  attentionAt.clear();
+  // 打开/新建的意图序号与「启动中」计数：不清的话序号接着上个用例长，
+  // 而用例里的 `seq === openSeq` 判定依赖它从同一起点出发。
+  openSeq = 0;
+  startingCount = 0;
+  createTask = null;
+  recovering.clear();
+  bootstrapPromise = null;
+  conversationsSeq = 0;
+  modeSyncTask = null;
+  // 几种「请某某做一件事」的请求序号：只增不减，跨用例不清没有害处，
+  // 但清了才与「刚进页面」的状态一致（`scrollRequest` 这类值本身也由各用例 setState 置空）。
+  subagentViewSeq = 0;
+  mentionRequestSeq = 0;
+  scrollRequestSeq = 0;
+  focusRequestSeq = 0;
+  persistedUsage.clear();
+  // toast 的计时器要真的撤销，否则它会在这个文件跑完之后还挂着一条 setTimeout。
+  if (toastTimer !== null) {
+    window.clearTimeout(toastTimer);
+    toastTimer = null;
+  }
+  toastSeq = 0;
+  // 安装进度轮询同理：不撤的话会继续对着（已 mock 掉的）apiFetch 打请求。
+  if (claudePollTimer !== null) {
+    window.clearTimeout(claudePollTimer);
+    claudePollTimer = null;
+  }
+  __resetLiveState();
 }

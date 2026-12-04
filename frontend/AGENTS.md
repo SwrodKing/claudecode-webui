@@ -60,6 +60,9 @@ src/
   lib/markdownMedia.ts 正文媒体地址解析：`![](路径)` 归一化成工作区相对路径（纯函数）
   lib/highlight.ts     语法高亮（shiki + CSS 变量调色板、语言别名、懒加载语法、预算，纯函数优先）
   lib/conversations.ts 对话归属/最近对话排序（纯函数）
+  lib/sessionBuckets.ts 按会话 id 分桶的状态操作：moveKey（/clear 换 id）/ dropKey /
+                       purgeSessionBuckets（删对话时清 14 个桶）。清单是「类型即清单」，
+                       加新的 per-session 状态时类型检查会逼你登记
   lib/labels.ts        界面词汇表 / claude 指令中文说明（conversationTitle 等）
   lib/titles.ts        侧栏的消息流投影（items → 每会话一行签名，避免订阅整份 items）
   lib/mcpForm.ts       MCP 表单转换：参数/环境变量的文本互转、校验、一行摘要
