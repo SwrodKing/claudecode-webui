@@ -59,6 +59,8 @@ beforeEach(() => {
   });
   remove.mockReset().mockResolvedValue(true);
   clearDoc.mockReset();
+  // 真 store 的 clearDoc 会把 doc 清掉；这里照做，否则关闭编辑器后组件仍读到旧 doc。
+  clearDoc.mockImplementation(() => useSkillsStore.setState({ doc: null }));
   setError.mockReset();
   importEntries.mockReset().mockResolvedValue([]);
   importFromPaths.mockReset().mockResolvedValue([]);
@@ -191,5 +193,43 @@ describe("SkillsSettings", () => {
     fireEvent.click(screen.getByRole("button", { name: "新建" }));
     const create = screen.getByRole("button", { name: "创建" }) as HTMLButtonElement;
     expect(create.disabled).toBe(true);
+  });
+
+  // store 是模块级的，doc 在页面卸载后仍然留着。组件重挂时必须从它起步，
+  // 否则页头写着 `/xxx`、编辑区却是空串，还因为 draft !== doc.content 误报「未保存」
+  // ——用户看到的就是「关掉技能中心再进来，上次打开的技能被清空了」。
+  it("重新进入页面时恢复上次打开的技能正文", async () => {
+    useSkillsStore.setState({ doc: doc() });
+    const first = render(<SkillsSettings cwd="/work" />);
+    const editor = (await screen.findByRole("textbox")) as HTMLTextAreaElement;
+    expect(editor.value).toBe("---\ndescription: Summarize the diff\n---\n");
+    expect(screen.queryByText("未保存")).toBeNull();
+    first.unmount();
+
+    render(<SkillsSettings cwd="/work" />);
+    await waitFor(() => expect(screen.getByText("/summarize")).toBeTruthy());
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("---\ndescription: Summarize the diff\n---\n");
+    expect(screen.queryByText("未保存")).toBeNull();
+  });
+
+  // 左栏只列技能名：description 是给 claude 判断何时加载用的，铺在列表里
+  // 三四个技能就占满一屏，反而看不到别的技能。
+  it("左栏只显示技能名，不铺 description", () => {
+    render(<SkillsSettings cwd="/work" />);
+    expect(screen.getByText("summarize")).toBeTruthy();
+    expect(screen.queryByText("Summarize the diff")).toBeNull();
+    expect(screen.queryByText("Deploy to prod")).toBeNull();
+    // 仍然可以悬停看描述。
+    expect(screen.getByText("summarize").getAttribute("title")).toBe("Summarize the diff");
+  });
+
+  it("打开技能后可以关闭，回到空态", async () => {
+    render(<SkillsSettings cwd="/work" />);
+    fireEvent.click(screen.getByText("summarize"));
+    await waitFor(() => expect(screen.getByText("/summarize")).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(clearDoc).toHaveBeenCalled());
+    expect(screen.getByText("从左边选一个技能，或新建一个")).toBeTruthy();
   });
 });

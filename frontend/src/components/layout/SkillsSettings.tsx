@@ -41,7 +41,11 @@ export function SkillsSettings({ cwd }: { cwd: string }) {
   const clearDoc = useSkillsStore((s) => s.clearDoc);
   const setError = useSkillsStore((s) => s.setError);
 
-  const [draft, setDraft] = useState("");
+  // 初值直接取自 store 里还留着的 doc：关掉技能中心再进来时组件会重新挂载，
+  // 而 store 是模块级、doc 仍然在。从空串起步的话，页头写着 `/xxx`、编辑区却是
+  // 一片空白，并且因为 `draft !== doc.content` 还会误报「未保存」——看起来就像
+  // 上次打开的技能被清空了。
+  const [draft, setDraft] = useState(() => useSkillsStore.getState().doc?.content ?? "");
   const [creating, setCreating] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
   const [createScope, setCreateScope] = useState<SkillScope>("personal");
@@ -100,6 +104,14 @@ export function SkillsSettings({ cwd }: { cwd: string }) {
     setDraft("");
     setNameDraft("");
     clearDoc();
+  };
+
+  // 关掉右栏的编辑器（回到「从左边选一个技能」的空态）。与 cancel 分开是因为
+  // 这里对着的是已有技能，未保存的改动要先问一句——和「点另一个技能」同一条规矩。
+  const closeDoc = async () => {
+    if (dirty && !(await askConfirm({ title: t("放弃未保存的修改？", "Discard unsaved changes?"), danger: true }))) return;
+    setSavedAt(null);
+    cancel();
   };
 
   const submit = async () => {
@@ -163,10 +175,12 @@ export function SkillsSettings({ cwd }: { cwd: string }) {
               >
                 <IconWrench size={13} className={active ? "mt-0.5 shrink-0 text-brand" : "mt-0.5 shrink-0 text-faint"} />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate font-mono text-[11.5px]">{item.name}</span>
-                  {item.description && (
-                    <span className="mt-0.5 line-clamp-2 block text-[10.5px] leading-snug text-faint">{item.description}</span>
-                  )}
+                  {/* 只列技能名：description 是给 claude 判断「何时自动加载」用的，
+                      在左栏列出来会把列表撑成一面文字墙——三四个技能就占满一屏。
+                      正文里的 frontmatter 仍然完整可见。 */}
+                  <span className="block truncate font-mono text-[11.5px]" title={item.description || item.name}>
+                    {item.name}
+                  </span>
                   {item.invalid && <span className="mt-0.5 block text-[10.5px] text-danger">{item.invalid}</span>}
                 </span>
                 {item.read_only && <span className="shrink-0 rounded bg-black/5 px-1 text-[9.5px] text-faint">{t("只读", "RO")}</span>}
@@ -362,6 +376,11 @@ export function SkillsSettings({ cwd }: { cwd: string }) {
                     {t("删除", "Delete")}
                   </Button>
                 )}
+                {/* 打开技能后要有退出去的地方：这里原先只有保存/删除，读完想收起编辑器
+                    只能去点左边别的技能，或者整页退出去再进来。 */}
+                <Button size="sm" variant="ghost" icon={<IconClose size={13} />} onClick={() => void closeDoc()}>
+                  {t("关闭", "Close")}
+                </Button>
                 <span className="ml-auto text-[10.5px] text-faint">{readOnly ? t("该来源只读", "Read-only source") : ""}</span>
               </div>
             </>
