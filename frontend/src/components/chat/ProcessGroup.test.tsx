@@ -54,4 +54,28 @@ describe("ProcessGroup", () => {
     expect(screen.getByText("执行了命令")).toBeInTheDocument();
     expect(screen.queryByText("运行命令")).toBeNull();
   });
+
+  // 组里还有东西在跑：组头必须是「正在…」，并且挂上这一步的摘要——简洁档把每一步
+  // 都折在组里，这行字是唯一能看出「此刻在干什么」的地方。
+  it("运行中：写「正在…」并挂上正在跑的那一步的摘要", () => {
+    const running: Item[] = [
+      { id: "th1", seq: 0, ts: 0, kind: "thinking", text: "先搜一下" },
+      {
+        id: "t1",
+        seq: 1,
+        ts: 0,
+        kind: "tool",
+        toolUseId: "tu1",
+        name: "mcp__ccweb-web__web_search",
+        input: { query: "来点新闻" },
+      },
+    ];
+    render(
+      <ProcessGroup items={running} running>
+        <p>一步</p>
+      </ProcessGroup>,
+    );
+    expect(screen.getByText("正在搜索网页 · 来点新闻")).toBeInTheDocument();
+    expect(screen.queryByText("已调用工具")).toBeNull();
+  });
 });

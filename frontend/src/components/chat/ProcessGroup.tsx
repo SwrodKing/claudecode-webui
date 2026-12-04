@@ -40,11 +40,24 @@ const ICONS: Record<ToolCategory, (props: { size?: number; className?: string })
  * 以前组级也按 `live` 自动收起，结果一轮里几个组各自开合，正文被切得零零碎碎。
  *
  * 组默认收起，点一下看每一步。
+ *
+ * **组头按 `running` 两套文案**（见 `lib/process.groupTitle`）：以前无论组里还有没有
+ * 东西在跑，都按「已结束」拼一句「已读取文件、已调用工具」——于是进行中的那一组也在
+ * 说「已」，还丢掉「这一步到底在干什么」（跑起来的时候界面必须看得见步骤）。
  */
-export function ProcessGroup({ items, children }: { items: Item[]; children: ReactNode }) {
+export function ProcessGroup({
+  items,
+  running = false,
+  children,
+}: {
+  items: Item[];
+  /** 这一组此刻还在跑（组尾仍在整条列表末尾、且其中确有工具没拿到结果）。 */
+  running?: boolean;
+  children: ReactNode;
+}) {
   const locale = useLocale();
   const [open, setOpen] = useState(false);
-  const title = groupTitle(items, "done", locale);
+  const title = groupTitle(items, running ? "running" : "done", locale);
   const Icon = ICONS[dominantCategory(items)];
 
   return (

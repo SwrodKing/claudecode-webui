@@ -31,6 +31,7 @@ import {
   isProcessItem,
   replyCopy,
   replyDividerIds,
+  runningTool,
   turnSpans,
   type ProcessEntry,
   type TurnSpan,
@@ -350,7 +351,14 @@ const TurnRows = memo(function TurnRows({
                     // 那看起来像点错了。展开时子行各自的 `data-item-id` 会先命中。
                     data-item-ids={entry.items.map((item) => item.id).join(" ")}
                   >
-                    <ProcessGroup items={entry.items}>
+                    <ProcessGroup
+                      items={entry.items}
+                      // 组头写「正在…」还是「已…」：本组里有工具还没拿到结果，**且**这一轮还没收尾。
+                      // 后半个条件管的是转录回放：那里没有 `result` 行，最后一轮按会话状态判结束，
+                      // 而某个工具可能永远配不上 tool_result——只按前者判，历史轮次的组头会一直是
+                      // 「正在运行命令」。见 `lib/process.runningTool` 与 `turnSpans`。
+                      running={!span.finished && runningTool(entry.items) !== undefined}
+                    >
                       {entry.items.map((item) => (
                         <div key={item.id} data-item-id={item.id}>
                           <MessageRow item={item} dense={dense} offscreen={false} />

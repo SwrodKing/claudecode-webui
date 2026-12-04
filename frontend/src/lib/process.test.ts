@@ -101,9 +101,89 @@ describe("buildProcessRows", () => {
 
 describe("组头文案", () => {
   it("进行中取「正在跑的那件事」，没有就跑分析", () => {
-    expect(groupTitle([thinking("a"), tool("b", "Read")], "running", "zh")).toBe("正在读取文件");
-    expect(groupTitle([thinking("a"), tool("b", "Read", "done")], "running", "zh")).toBe("正在分析请求");
-    expect(groupTitle([tool("a", "Bash")], "running", "en")).toBe("Running commands");
+    expect(groupTitle([thinking("a"), tool("b", "Read")], "running", "zh")).toBe("正在读取文件 · /w/b.md");
+    // 没有工具在跑：标题退回「正在分析请求」，摘要退回最近一段思考（那里才是此刻的进展）。
+    expect(groupTitle([thinking("a", "嗯"), tool("b", "Read", "done")], "running", "zh")).toBe("正在分析请求 · 嗯");
+    expect(groupTitle([tool("a", "Bash")], "running", "en")).toBe("Running commands · cmd a");
+  });
+
+  // 简洁档把每一步都折起来了，组头是唯一能看出「这一步到底在干什么」的地方：
+  // 只写「正在搜索网页」等于什么都没说（截图里两步 web_search 的组头是「已调用工具」）。
+  it("进行中挂上这一步的摘要：命令 / 搜索词 / URL / 路径", () => {
+    const search: ToolItem = {
+      id: "s1",
+      seq: 0,
+      ts: 0,
+      kind: "tool",
+      toolUseId: "s1",
+      name: "WebSearch",
+      input: { query: "来点新闻" },
+    };
+    expect(groupTitle([search], "running", "zh")).toBe("正在搜索网页 · 来点新闻");
+    const fetch: ToolItem = { ...search, id: "f1", toolUseId: "f1", name: "WebFetch", input: { url: "https://a.example/x" } };
+    expect(groupTitle([fetch], "running", "zh")).toBe("正在访问网页 · https://a.example/x");
+    const bash: ToolItem = {
+      ...search,
+      id: "b1",
+      toolUseId: "b1",
+      name: "Bash",
+      input: { command: "ls -la", description: "看看目录" },
+    };
+    expect(groupTitle([bash], "running", "zh")).toBe("正在运行命令 · 看看目录");
+  });
+
+  it("没有工具在跑时，摘要退回最近一段思考的首行", () => {
+    expect(groupTitle([thinking("a", "先确认一下数据源\n再开始写")], "running", "zh")).toBe(
+      "正在分析请求 · 先确认一下数据源",
+    );
+  });
+
+  // 收尾之后这组是过去时，读者要的是「做过什么」；单步摘要跟着最新那一步走，
+  // 与总括并列像同一句话说了两遍（DSH 的 liveProcessDetail 也只在未收尾时生效）。
+  it("已结束不带摘要", () => {
+    const bash: ToolItem = {
+      id: "b1",
+      seq: 0,
+      ts: 0,
+      kind: "tool",
+      toolUseId: "b1",
+      name: "Bash",
+      input: { command: "ls -la", description: "看看目录" },
+      result: "a",
+    };
+    expect(groupTitle([bash], "done", "zh")).toBe("执行了命令");
+  });
+
+  it("没有工具在跑、也没有思考时只剩标题，不挂一个空摘要", () => {
+    expect(groupTitle([tool("a", "Read", "x")], "running", "zh")).toBe("正在分析请求");
+  });
+
+  // MCP 工具整串 `mcp__<服务>__<工具>` 永远查不到内置名表，于是 web_search 这类
+  // 明明看得懂的步骤全落进兜底的「调用工具」——组头等于什么都没说。
+  it("MCP 工具按短名归类，查不到才兜底", () => {
+    expect(toolCategory("mcp__ccweb-web__web_search")).toBe("webSearch");
+    expect(toolCategory("mcp__ccweb-web__web_fetch")).toBe("webFetch");
+    expect(toolCategory("mcp__fs__grep")).toBe("search");
+    expect(toolCategory("mcp__fs__edit")).toBe("edit");
+    expect(toolCategory("mcp__weird__thing")).toBe("tools");
+    // 原型链上的名字不是工具名：直接索引会拿回 `Object.prototype` 上的函数，被当成
+    // category 传下去后 `ICONS[category]` 是 undefined，组头渲染当场崩。
+    expect(toolCategory("toString")).toBe("tools");
+    expect(toolCategory("constructor")).toBe("tools");
+    expect(toolCategory("__proto__")).toBe("tools");
+    expect(toolCategory("mcp__fs__toString")).toBe("tools");
+    expect(toolCategory("mcp__fs__constructor")).toBe("tools");
+    const search: ToolItem = {
+      id: "s1",
+      seq: 0,
+      ts: 0,
+      kind: "tool",
+      toolUseId: "s1",
+      name: "mcp__ccweb-web__web_search",
+      input: { query: "来点新闻" },
+    };
+    expect(groupTitle([search], "running", "zh")).toBe("正在搜索网页 · 来点新闻");
+    expect(groupTitle([{ ...search, result: "ok" }], "done", "zh")).toBe("已搜索网页");
   });
 
   it("已结束拼一句人话：两类用「并」，三类用逗号，超过三类加「等」", () => {

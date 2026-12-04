@@ -497,9 +497,55 @@ describe("MessageList 过程展示", () => {
     setSessionRunning(true);
     setProcessView("concise");
     render(<MessageList items={turn} />);
+    // 这一轮已经收尾（有 result），组头按「已结束」拼一句人话、不带单步摘要。
     expect(screen.getByText("已读取文件并执行了命令")).toBeInTheDocument();
     expect(screen.queryByText("ls -la")).toBeNull();
     expect(screen.getByText("答案")).toBeInTheDocument();
+  });
+
+  // 简洁档把每一步都折起来了，组头是唯一能看出「这一步到底在干什么」的地方：
+  // 以前不管组里还有没有东西在跑，一律按「已结束」写死词（截图里两步 web_search 的
+  // 组头是「已调用工具」），进行中的那一组也在说「已」，还看不出在搜什么。
+  it("简洁模式：进行中的组头写「正在…」并挂上这一步的摘要", () => {
+    setSessionRunning(true);
+    setProcessView("concise");
+    const search = (id: string): Item => ({
+      id,
+      seq: 0,
+      ts: 0,
+      kind: "tool",
+      toolUseId: id,
+      name: "mcp__ccweb-web__web_search",
+      input: { query: "来点新闻" },
+    });
+    const first = search("s1");
+    // 第一步已经回来了，第二步还在跑：组头跟的是**正在跑的那一步**。
+    const running = { ...search("s2"), input: { query: "今天的头条" } } as Item;
+    render(<MessageList items={[{ ...first, result: "ok" } as Item, running]} />);
+    expect(screen.getByText("正在搜索网页 · 今天的头条")).toBeInTheDocument();
+    expect(screen.queryByText("已调用工具")).toBeNull();
+  });
+
+  it("简洁模式：这一轮收尾后组头回到「已…」，不再带单步摘要", () => {
+    setSessionRunning(false);
+    setProcessView("concise");
+    const search = (id: string): Item => ({
+      id,
+      seq: 0,
+      ts: 0,
+      kind: "tool",
+      toolUseId: id,
+      name: "mcp__ccweb-web__web_search",
+      input: { query: "来点新闻" },
+      result: "ok",
+    });
+    render(<MessageList items={[user(), search("s1"), search("s2"), answer, done]} />);
+    // 轮级收起：整轮过程收进「已完成」那一行，组头也就不在界面上了。
+    expect(screen.getByText("已完成，用时 9 秒")).toBeInTheDocument();
+    // 展开这一轮：组头说的是「做了什么」，不是「那一刻在搜什么」。
+    fireEvent.click(screen.getByRole("button", { name: /已完成/ }));
+    expect(screen.getByText("已搜索网页")).toBeInTheDocument();
+    expect(screen.queryByText(/今天|来点新闻/)).toBeNull();
   });
 
   it("详细模式：运行中直接铺开每一步的完整卡片", () => {

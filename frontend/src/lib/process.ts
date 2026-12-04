@@ -16,6 +16,7 @@
 import { tr, type Locale } from "./i18n";
 import { isTurnHead } from "./model";
 import type { AssistantItem, Item, ThinkingItem, ToolItem } from "./model";
+import { mcpShortName, toolSummary } from "./tools";
 
 /** 工具按「用户在做什么」归类，组头文案与图标都用它。 */
 export type ToolCategory =
@@ -63,8 +64,38 @@ const CATEGORY_BY_TOOL: Record<string, ToolCategory> = {
 
 /** 未收录的工具归到「调用工具」，不要因此不显示组头。 */
 export function toolCategory(name: string): ToolCategory {
-  return CATEGORY_BY_TOOL[name] ?? "tools";
+  // **必须用 `hasOwnProperty` 查**：两张表都是普通对象字面量，直接索引会让 `toString` /
+  // `constructor` / `__proto__` 这类工具名命中 `Object.prototype`，拿回一个函数——它是
+  // truthy，于是这个函数被当成 category 一路传下去，`ICONS[category]` 变 undefined，
+  // 组头渲染当场崩。工具名来自 CLI 与第三方 MCP 服务，不是我们能假定的安全输入。
+  if (Object.prototype.hasOwnProperty.call(CATEGORY_BY_TOOL, name)) return CATEGORY_BY_TOOL[name];
+  // MCP 工具（`mcp__ccweb-web__web_search`）只按**短名**再查一次：整串前缀永远查不到，
+  // 于是「搜索网页 / 访问网页」这些明明看得懂的步骤全落进兜底的「调用工具」——截图里
+  // 两步 `web_search` 的组头就是「已调用工具」，等于什么都没说。短名表只收「语义与内置
+  // 工具一致」的那几个（见 `MCP_CATEGORY`），查不到照旧兜底：猜错比不说更糟。
+  if (name.startsWith("mcp__")) {
+    const short = mcpShortName(name);
+    if (Object.prototype.hasOwnProperty.call(MCP_CATEGORY, short)) return MCP_CATEGORY[short];
+  }
+  return "tools";
 }
+
+/**
+ * MCP 工具短名 → 类别。**只收录语义与内置工具一一对应的那些**（内置的
+ * `WebSearch` / `WebFetch` 就是这里的 `web_search` / `web_fetch`）。
+ * 别把整个 MCP 生态往里塞：名字像不代表行为像，猜错会让组头写一句假话。
+ */
+const MCP_CATEGORY: Record<string, ToolCategory> = {
+  web_search: "webSearch",
+  web_fetch: "webFetch",
+  read: "read",
+  write: "write",
+  edit: "edit",
+  grep: "search",
+  glob: "search",
+  ls: "search",
+  bash: "commands",
+};
 
 const CATEGORY_TEXT: Record<ToolCategory, { running: [string, string]; done: [string, string] }> = {
   read: { running: ["正在读取文件", "Reading files"], done: ["已读取文件", "Read files"] },
@@ -258,17 +289,23 @@ export function reasoningPreview(items: Item[]): string {
 }
 
 /**
- * 组头文案。
+ * 组头：一行「牌面 + 此刻那一步的摘要」。
  *
- * 进行中：取正在跑的那件事（没有就跑「正在分析请求」）——这是 DSH 的规则，
- * 比「次数最多的类别」更能说明此刻在干什么。
- * 已结束：取排序前 3 类拼一句人话（`已读取文件并运行了命令`），超过 3 类加「等」。
+ * 两条口径（都对齐 DSH 的标准档）：
+ *   - **进行中**取正在跑的那件事（没有就跑「正在分析请求」）——比「次数最多的类别」
+ *     更能说明此刻在干什么；后面再挂 ` · ` + 这一步的摘要（命令 / 搜索词 / 路径 / URL），
+ *     否则简洁档把每一步都折起来了，界面上只剩「正在调用工具」这种固定词，什么都看不出；
+ *   - **已结束**按类别次数拼一句人话（`已读取文件并运行了命令`），**不带摘要**。
+ *     收尾之后这组已经是过去时，读者要的是「做过什么」，而单步摘要跟着最新那一步走，
+ *     与总括并列反而像同一句话说了两遍（DSH 的 `liveProcessDetail` 也只在未收尾时生效）。
  */
 export function groupTitle(items: Item[], phase: "running" | "done", locale: Locale | string): string {
   if (phase === "running") {
     const running = runningTool(items);
     const category = running ? toolCategory(running.name) : "analysis";
-    return label(category, "running", locale);
+    const label = runningLabel(category, locale);
+    const detail = running ? summaryLine(running) : reasoningPreview(items);
+    return detail ? `${label}${tr(locale, " · ", " · ")}${detail}` : label;
   }
 
   const categories = groupCategories(items).map((entry) => entry.category);
@@ -278,6 +315,36 @@ export function groupTitle(items: Item[], phase: "running" | "done", locale: Loc
   const parts = shown.map((category) => label(category, "done", locale));
   const title = joinDone(parts, locale);
   return categories.length > 3 ? (locale === "en" ? `${title}, etc.` : `${title}等`) : title;
+}
+
+/**
+ * 进行中那一档的标题：`plan` / `ask` 是**准备**阶段（模型还在写参，工具还没跑起来），
+ * 与 DSH 的 `message.stepProcess.prepare.*` 同一口径；其余沿用「正在…」。
+ */
+function runningLabel(category: ToolCategory, locale: Locale | string): string {
+  switch (category) {
+    case "plan":
+      return tr(locale, "准备更新计划", "Preparing to update the plan");
+    case "ask":
+      return tr(locale, "准备提问", "Preparing to ask");
+    case "subagents":
+      return tr(locale, "准备协调子代理", "Preparing to coordinate subagents");
+    default:
+      return label(category, "running", locale);
+  }
+}
+
+/**
+ * 一步工具调用的摘要，压成一行。
+ *
+ * `toolSummary` 已经按工具挑好了字段、也截到 160 字符，这里只管**换行**：已知工具那几条
+ * 都走 `firstLine`，只有未知工具的兜底（紧凑 JSON）里可能带换行。组头是一行
+ * `truncate` 的文本，换行进去会被 CSS 折掉或者撑出两行高度。没有换行时原样返回，
+ * 不为一次渲染白跑一遍正则。
+ */
+function summaryLine(item: ToolItem): string {
+  const summary = toolSummary(item);
+  return summary.includes("\n") ? summary.replace(/\s+/g, " ").trim() : summary;
 }
 
 function label(category: ToolCategory, phase: "running" | "done", locale: Locale | string): string {
