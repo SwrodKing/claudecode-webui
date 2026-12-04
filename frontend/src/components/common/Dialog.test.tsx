@@ -123,6 +123,37 @@ describe("Dialog 的居中模式", () => {
   });
 });
 
+// 回归：纯标题的确认框（`askConfirm` 不带 message）曾经渲染出一个空的 body 容器，
+// 标题分隔线与底栏分隔线之间夹着一条 24px 高的空白带，弹窗看着像画错了。
+describe("Dialog 的空 body", () => {
+  it("没有内容时不渲染 body 容器", () => {
+    const { baseElement } = render(
+      <Dialog
+        open
+        onClose={() => {}}
+        label="确认"
+        title="确认"
+        footer={<button type="button">确定</button>}
+      >
+        {null}
+      </Dialog>,
+    );
+    const panel = baseElement.querySelector("[role=dialog]") as HTMLElement;
+    // 只有 header 与 footer 两个子节点，中间那条空 body 不该存在。
+    expect(panel.children.length).toBe(2);
+    expect(panel.querySelector(".dsh-scroll")).toBeNull();
+  });
+
+  it("有内容时照常渲染 body", () => {
+    const { baseElement } = render(
+      <Dialog open onClose={() => {}} label="确认" title="确认">
+        <p>内容</p>
+      </Dialog>,
+    );
+    expect(baseElement.querySelector("[role=dialog] .dsh-scroll p")?.textContent).toBe("内容");
+  });
+});
+
 // 回归：模态必须挂在 body 上，不能就地渲染在触发它的那棵子树里。
 //
 // 消息行为离屏跳过绘制带着 `content-visibility: auto`（隐含 `contain: paint`），

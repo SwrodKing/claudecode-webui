@@ -134,6 +134,10 @@ export function Dialog({
 
   if (!open) return null;
 
+  // 空 body 不渲染（见下面 body 那段的注释）：`0` 与空串在 React 里是**合法内容**，
+  // 只有 null/undefined/布尔 false 算「什么都没写」。
+  const hasBody = children !== null && children !== undefined && children !== false;
+
   // fullScreen 时不再套用默认的 max-h / 圆角：由调用方的 panelClassName 自己决定，
   // 否则 max-h-[88dvh] 会把 h-[100dvh] 截短，移动端顶部留出一条未覆盖的区域。
   const sizing = fullScreen
@@ -197,14 +201,18 @@ export function Dialog({
 
         {/* 注意：body 默认**没有**内边距。非 bare 的调用方必须自己给横向 padding
             （表单类用 px-4 与标题/底栏对齐），否则窄屏上面板铺满视口，输入框的边框
-            会和弹窗边框重合。*/}
+            会和弹窗边框重合。
+
+            没有内容（`children` 是 null/undefined/false，纯标题的确认框就是这样）时
+            整块不渲染：否则会留下一个只有 `flex-1` 的空 body，上下两条分隔线夹着一条
+            空白带，弹窗看着像画错了。 */}
         {bare ? (
           children
-        ) : (
+        ) : hasBody ? (
           <div className={`dsh-scroll min-h-0 flex-1 ${bodyScroll ? "overflow-y-auto" : "overflow-hidden"} ${bodyClassName}`}>
             {children}
           </div>
-        )}
+        ) : null}
 
         {footer && (
           <footer className="safe-bottom shrink-0 border-t border-line px-4 pb-[calc(env(safe-area-inset-bottom,0px)+12px)] pt-3 md:pb-3">

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../common/SystemDialogs", () => ({ askConfirm: vi.fn().mockResolvedValue(true) }));
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { askConfirm } from "../common/SystemDialogs";
 import { SkillsSettings } from "./SkillsSettings";
 import { useSkillsStore } from "../../store/useSkillsStore";
 import { useAppStore } from "../../store/useAppStore";
@@ -108,6 +109,17 @@ describe("SkillsSettings", () => {
     const listClasses = column.className.split(/\s+/);
     expect(listClasses).not.toContain("overflow-y-auto");
     expect(listClasses).toContain("md:overflow-y-auto");
+  });
+
+  // 右侧那圈空白：右内边距必须给在**滚动容器自己**身上。给在
+  // `SETTINGS_PANE_FLEX`（外层）时滚动条会停在离面板右沿 16/32px 的位置，
+  // 看起来就像内容右边多画了一条空白（截图复现过，MCP / 模型页同一个坑）。
+  it("右内边距长在滚动容器上，滚动条贴着面板右沿", () => {
+    const { container } = render(<SkillsSettings cwd="/work" />);
+    const root = container.firstElementChild as HTMLElement;
+    const classes = root.className.split(/\s+/);
+    expect(classes).toContain("pr-4");
+    expect(classes).toContain("md:pr-8");
   });
 
   // 顶栏这一排和 MCP / 模型 / 自动化任务同一套：只有「新建」是主题色主按钮，
@@ -231,5 +243,40 @@ describe("SkillsSettings", () => {
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     await waitFor(() => expect(clearDoc).toHaveBeenCalled());
     expect(screen.getByText("从左边选一个技能，或新建一个")).toBeTruthy();
+  });
+
+  // 动作行那颗按钮跟着「有没有动过」变：没改是「关闭」（读一眼就走），
+  // 改过是「取消」（意思是要丢掉这些改动）。改过时不弹确认框——按钮本身
+  // 已经说清会发生什么，再问一遍等于让人点两次。
+  it("改过之后关闭按钮变成取消，且不再弹确认框", async () => {
+    render(<SkillsSettings cwd="/work" />);
+    fireEvent.click(screen.getByText("summarize"));
+    await waitFor(() => expect(screen.getByText("/summarize")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: "取消" })).toBeNull();
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "改过了" } });
+    expect(screen.getByText("未保存")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+
+    await waitFor(() => expect(clearDoc).toHaveBeenCalled());
+    expect(screen.getByText("从左边选一个技能，或新建一个")).toBeTruthy();
+    expect(vi.mocked(askConfirm)).not.toHaveBeenCalled();
+  });
+
+  // 换成另一个技能是被动丢失（用户可能只是想看一眼），这里仍然要问，
+  // 而且要说清放弃的是哪个技能的改动。
+  it("有未保存改动时切到别的技能，确认框点名是哪个技能", async () => {
+    render(<SkillsSettings cwd="/work" />);
+    fireEvent.click(screen.getByText("summarize"));
+    await waitFor(() => expect(screen.getByText("/summarize")).toBeTruthy());
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "改过了" } });
+
+    fireEvent.click(screen.getByText("deploy"));
+    await waitFor(() => expect(vi.mocked(askConfirm)).toHaveBeenCalled());
+    expect(vi.mocked(askConfirm).mock.calls.at(-1)?.[0]).toMatchObject({
+      title: "放弃未保存的修改？",
+      message: "「summarize」的改动还没有保存，放弃后无法恢复。",
+      danger: true,
+    });
   });
 });

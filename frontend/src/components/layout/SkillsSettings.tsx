@@ -82,8 +82,23 @@ export function SkillsSettings({ cwd }: { cwd: string }) {
   const dirty = doc !== null && draft !== doc.content;
   const readOnly = doc?.read_only === true;
 
+  // 「放弃未保存的修改」这个框只有标题会变成一个空壳（Delete 那种标题本身就说明了
+  // 后果，这里的标题只说「要不要放弃」，不说放弃的是哪个技能的改动）。正文里点明
+  // 技能名与「改了没保存」，用户才知道自己正要丢掉什么。
+  const confirmDiscard = (name: string) =>
+    askConfirm({
+      title: t("放弃未保存的修改？", "Discard unsaved changes?"),
+      message: name
+        ? t(
+            `「${name}」的改动还没有保存，放弃后无法恢复。`,
+            `Changes to "${name}" are not saved yet; discarding cannot be undone.`,
+          )
+        : t("当前改动还没有保存，放弃后不可恢复。", "The current changes are not saved yet; discarding cannot be undone."),
+      danger: true,
+    });
+
   const open = async (scope: SkillScope, name: string) => {
-    if (dirty && !(await askConfirm({ title: t("放弃未保存的修改？", "Discard unsaved changes?"), danger: true }))) return;
+    if (dirty && !(await confirmDiscard(doc?.name ?? ""))) return;
     setCreating(false);
     setSavedAt(null);
     const next = await read(scope, name);
@@ -106,10 +121,13 @@ export function SkillsSettings({ cwd }: { cwd: string }) {
     clearDoc();
   };
 
-  // 关掉右栏的编辑器（回到「从左边选一个技能」的空态）。与 cancel 分开是因为
-  // 这里对着的是已有技能，未保存的改动要先问一句——和「点另一个技能」同一条规矩。
-  const closeDoc = async () => {
-    if (dirty && !(await askConfirm({ title: t("放弃未保存的修改？", "Discard unsaved changes?"), danger: true }))) return;
+  // 关掉右栏的编辑器（回到「从左边选一个技能」的空态）。
+  //
+  // 只在**没有**未保存改动时走到这里：改过之后那颗按钮变成「取消」，直接丢弃
+  // （见动作行）。所以这里不再问一句——留一个永远不触发的确认分支只会让人以为
+  // 「改过也能安全关掉」。要换技能时仍然问（`open` 里的 confirmDiscard），
+  // 那是被动丢失，用户没打算放弃。
+  const closeDoc = () => {
     setSavedAt(null);
     cancel();
   };
@@ -203,12 +221,12 @@ export function SkillsSettings({ cwd }: { cwd: string }) {
     // 右栏又跟在它下面，而 `SETTINGS_PANE_FLEX` 是不带滚动的满高 flex，**根节点不滚就
     // 谁也滚不动**（技能列表那一层 `shrink-0` 高度等于内容、永远没有溢出，手指划它
     // 等于划在一张静态图上）。所以移动端把整页交给根节点滚、桌面再把这条关掉。
-    // `pr-2` 不能省（与 MCP / 模型页同一条）：移动端浏览器画的是**浮在内容上**的
-    // 滚动条（iOS/Android 都是 overlay），它压在右侧那 8px 上，正好盖住工具条最右
-    // 那颗「新建」与每行说明文字的结尾。桌面把滚动条换成占位式（`::-webkit-scrollbar`
-    // 在 styles.css 里定过宽度）后不再需要，但这里 `md:overflow-hidden` 本来就不滚，
-    // 留着也不碍事。
-    <div className="dsh-scroll flex h-full min-h-0 flex-col overflow-y-auto pr-2 pb-[calc(env(safe-area-inset-bottom,0px)+16px)] md:overflow-hidden md:pb-5">
+    // `pr-4 md:pr-8` 与左内边距（`SETTINGS_PANE_FLEX` 的 `pl-4 md:pl-8`）完全对称：
+    // 桌面这一层 `md:overflow-hidden` 不滚（左右两栏各自滚），没有滚动条要算宽度。
+    // 必须给在**滚动容器自己**身上：给在外层就变成「滚动条离面板右沿还有一段空白」，
+    // 看着像多画了一条。移动端这层会滚，是 overlay 滚动条（压在内容上 8px），
+    // 16px 的右内边距正好容下它，文字不会被压。
+    <div className="dsh-scroll flex h-full min-h-0 flex-col overflow-y-auto pr-4 pb-[calc(env(safe-area-inset-bottom,0px)+16px)] md:overflow-hidden md:pr-8 md:pb-5">
       {/* 工具条允许换行：360px 上下三颗按钮已经贴边，再窄一点就会被裁掉半颗。 */}
       <div className="flex flex-wrap items-center gap-2 gap-y-1.5">
         <h3 className="text-[15px] font-semibold text-ink">{t("技能", "Skills")}</h3>
@@ -377,9 +395,17 @@ export function SkillsSettings({ cwd }: { cwd: string }) {
                   </Button>
                 )}
                 {/* 打开技能后要有退出去的地方：这里原先只有保存/删除，读完想收起编辑器
-                    只能去点左边别的技能，或者整页退出去再进来。 */}
-                <Button size="sm" variant="ghost" icon={<IconClose size={13} />} onClick={() => void closeDoc()}>
-                  {t("关闭", "Close")}
+                    只能去点左边别的技能，或者整页退出去再进来。
+                    按钮跟着「有没有动过」变：没改是「关闭」（读一眼就走），改过了是
+                    「取消」（意思是要丢掉这些改动）。改过时不再套一层确认框——按钮本身
+                    已经说清了会发生什么，再问一遍就是让人点两次。 */}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon={<IconClose size={13} />}
+                  onClick={() => (dirty ? cancel() : closeDoc())}
+                >
+                  {dirty ? t("取消", "Cancel") : t("关闭", "Close")}
                 </Button>
                 <span className="ml-auto text-[10.5px] text-faint">{readOnly ? t("该来源只读", "Read-only source") : ""}</span>
               </div>
