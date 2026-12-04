@@ -18,6 +18,7 @@ import (
 	"ccweb/backend/internal/agent/process"
 	"ccweb/backend/internal/agent/session"
 	"ccweb/backend/internal/config"
+	"ccweb/backend/internal/history"
 	"ccweb/backend/internal/settings"
 )
 
@@ -575,25 +576,41 @@ func (m *Manager) StartFreshWithModel(id, cwd string, ref ModelRef, permissionMo
 	})
 }
 
-// ErrForkUnsupported 表示当前 claude 二进制不认识 --fork-session。
+// ErrForkUnsupported 保留给旧调用方；分叉现在自己复制转录，不再依赖 CLI 的
+// `--fork-session`，所以不会再返回它。
+//
+// Deprecated: 保留常量以免破坏既有引用，实际已无返回路径。
 var ErrForkUnsupported = errors.New("manager: 当前 claude 版本不支持分叉会话（需要 --fork-session），请先在「设置 → 部署」升级")
 
 // Fork 从已有对话复制出一个新会话：历史留在新 id 下，原会话完全不受影响。
-//
-// 新 id 由我们生成（不是 CLI 自造）：`--resume 旧 --fork-session --session-id 新`
-// 在 2.1.326 实测可用，转录写入新文件、行内 sessionId 全部重写、旧文件字节不变。
-// 原会话仍在跑也没关系——fork 只读旧转录；代价是它读到的结尾可能比此刻早一两条。
 func (m *Manager) Fork(oldID, cwd, model, permissionMode string) (Info, error) {
 	return m.ForkWithMode(oldID, cwd, model, permissionMode, ModeStandard)
 }
 
 // ForkWithMode 是带会话模式的分叉（模式跟着原对话走）。
 func (m *Manager) ForkWithMode(oldID, cwd, model, permissionMode, mode string) (Info, error) {
-	return m.ForkWithModel(oldID, cwd, ModelRef{Model: model}, permissionMode, mode)
+	return m.ForkWithModel(oldID, cwd, ModelRef{Model: model}, permissionMode, mode, 0)
 }
 
 // ForkWithModel 是带模型设置的分叉：分叉出来的对话沿用原对话的模型。
-func (m *Manager) ForkWithModel(oldID, cwd string, ref ModelRef, permissionMode, mode string) (Info, error) {
+//
+// atSeq > 0 表示「从某条回答处分叉」：只把原转录的前 atSeq 条行复制过去
+// （含），由 `history.CloneTranscript` 补齐截断处那半截工具调用。
+// 0 表示复制整份（侧栏菜单的「分叉会话」）。
+//
+// **转录由我们自己复制，不用 CLI 的 `--fork-session`**（实测 2.1.336）：
+// 带 `--fork-session` 的进程在分叉出来的会话**发出第一条 user 消息之前不写转录文件**，
+// 于是 `/api/history/transcript?id=新` 一直 404，前端打开分叉出来的对话看到的是
+// 「开始新的对话」——历史其实已经复制进去，界面上却是空的（用户截图报过）。
+//
+// 现在的做法：`history.CloneTranscript` 逐行换 id 复制（连同旁路目录），然后用
+// 普通的 `--resume 新` 起进程。好处有三：
+//   - 打开即能回放历史，不依赖「用户先发一句话」这个永远不会自己发生的状态；
+//   - 不再依赖 `--fork-session` 这个较新的 flag，老版本 CLI 也能分叉；
+//   - 语义更直白：新会话就是「一份独立的转录」，与普通 resume 走同一条路径。
+//
+// 原会话仍在跑也没关系——只读它的转录；代价是复制到的结尾可能比此刻早一两条。
+func (m *Manager) ForkWithModel(oldID, cwd string, ref ModelRef, permissionMode, mode string, atSeq int) (Info, error) {
 	oldID = strings.TrimSpace(oldID)
 	if !validUUID(oldID) {
 		return Info{}, errors.New("manager: 非法的对话 id")
@@ -602,20 +619,32 @@ func (m *Manager) ForkWithModel(oldID, cwd string, ref ModelRef, permissionMode,
 	if err != nil {
 		return Info{}, err
 	}
-	bin, err := m.resolve()
-	if err != nil {
+	if _, err := m.resolve(); err != nil {
 		return Info{}, fmt.Errorf("manager: %w；请在「设置 → 部署」里安装 claude", err)
-	}
-	if !m.supportsFlag(bin, "--fork-session") {
-		return Info{}, ErrForkUnsupported
 	}
 	id, err := newUUID()
 	if err != nil {
 		return Info{}, fmt.Errorf("manager: 生成会话 id: %w", err)
 	}
 	return m.createOnce("id:"+id, func() (Info, error) {
-		return m.createWith(abs, id, oldID, ref, permissionMode, mode, true)
+		if err := m.cloneForFork(oldID, id, atSeq); err != nil {
+			return Info{}, err
+		}
+		// resumeID 填新 id：分叉出来的对话就是「这份已复制好的转录」的恢复，
+		// 走与打开旧对话完全相同的路径（不让 CLI 再做一次 fork）。
+		return m.createWith(abs, id, id, ref, permissionMode, mode, false)
 	})
+}
+
+// cloneForFork 把旧转录复制成新 id 的一份。抽出来是为了单测能替换掉它。
+func (m *Manager) cloneForFork(oldID, newID string, atSeq int) error {
+	if m.cfg.HistoryDir == "" {
+		return errors.New("manager: 未配置转录目录，无法分叉")
+	}
+	if _, err := history.CloneTranscript(m.cfg.HistoryDir, oldID, newID, atSeq); err != nil {
+		return fmt.Errorf("manager: 复制转录: %w", err)
+	}
+	return nil
 }
 
 // Info 按 id 返回会话描述。

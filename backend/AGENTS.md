@@ -286,24 +286,31 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   `GET /api/conversations/orphans` 列出、`POST /api/conversations/orphans/purge` 清掉
   （转录 + `conversation.Purge` 掉墓碑本身）；`Purge` 只给这条兜底路径用，
   正常删除仍然写墓碑——`resume` 靠它挡住一条已经不存在的会话。
-- **分叉会话的落点必须是我们生成的新 UUID**：`--resume 旧 --fork-session --session-id 新`
-  实测 2.1.326 可用——历史写入新 `<新>.jsonl`、行内 `sessionId` 全部重写、旧文件字节不变。
-  `process.Options.Fork` 负责拼这段参数（`--resume` 后紧跟 `--fork-session`），
-  `manager.Fork` 先 `supportsFlag("--fork-session")` 再 spawn，旧版本回 `ErrForkUnsupported`
-  （网关转 400，不是 500）。**不要「收养 CLI 自造 id」**——那要改 manager 的 id 所有权，
+- **分叉会话的落点必须是我们生成的新 UUID，转录由我们自己复制**。
+  **不要用 CLI 的 `--fork-session`**：实测 2.1.336，带它的进程只有在分叉会话发出
+  第一条 user 消息之后才创建新转录文件；在那之前 `/api/history/transcript?id=新` 是
+  404，前端打开看到「开始新的对话」——历史复制了，界面是空的（用户报过这个 bug）。
+  现在的路径：`manager.ForkWithModel` → `history.CloneTranscript`（起进程之前）→
+  普通 `--resume 新id` spawn。`CloneTranscript` 必须同时做三件事：逐行替换行内
+  `sessionId`（CLI 认行内字段，不是文件名）、丢掉没有换行结尾的残行（正在追加时可能
+  是半截 JSON，复制进去就是永久坏行）、复制 `<id>/` 旁路目录（工具结果只存了
+  `tool-results/x.txt` 这样的相对引用）。因此 `process.Options.Fork` 现在只在测试里
+  用来验参数拼装，生产路径不再走它；`ErrForkUnsupported` 保留但已无返回路径。
+  **不要「收养 CLI 自造 id」**——那要改 manager 的 id 所有权，
   等于把稳定 id 这个前提拆掉。
   约束：cwd 必须与原会话一致（CLI 按 cwd 编码找转录）；fork 不继承 session 级授权
-  （新进程要重新审批）；原会话在跑时 fork 只读到当时的转录（末尾可能少一两条）；
-  `requestSessionId` 可能残留旧 id，但回放只按文件名定位（`history.scanTranscript` 不校验行内 id），
-  别拿行内字段做归属校验。
+  （新进程要重新审批）；原会话在跑时 fork 只读到当时的转录（末尾可能少一两条）。
+  **`manager.Config.HistoryDir` 不能单独配置**：它由 `ClaudeHome` 派生（`config.go`），
+  必须与子进程看到的 HOME 一致——两份配置一旦跑偏，复制出来的转录和 CLI 读写的就不是
+  同一份，症状正是「分叉打开是空页」。
   **fork 的失败路径要挡在起进程之前**：没有转录（空对话）先 400——CLI 的 `--resume` 会
   直接退出，而我们那时已经落了一条永远 resume 不了的元数据；已删除的对话 409（与
   `POST /api/session {resume}` 同一判断）；manager 的失败（会话池满、进程起不来）也是 409，
   和新建会话一个契约，别用 500 把「该关几个空闲会话」变成「服务器内部错误」。
   授权走 `ensureCwdAuthorizedReal`（fork 要在这个 cwd 里 spawn，威胁模型同新建会话）。
   标题先 `normalizeTitle` 再动手：起完进程才发现超长，只能回 400 骗人或者写进超长标题。
-  fork 之后网关只等**旧转录所在 project 目录**里的新文件（`history.TranscriptPath`），
-  不要每 50ms 重扫整个 projects 树。
+  回归路径：`history.TestCloneTranscript*` + 真 CLI 的 `TestForkCloneThenResumeE2E`
+  （设 `CCWEB_TEST_CLAUDE_BIN` 才跑）+ `gateway.TestForkTranscriptReadableImmediately`。
 - 新会话在首条 prompt 成功后才 `Touch` 元数据；否则后端重启后会出现没有转录、无法 resume 的条目。
   **`POST /api/session {resume}` 也一样**：以前只要带 resume 就 touch，「重进一次空对话」
   就会把幽灵条目写进 `conversations.json`（APP 重启后 CLI 回

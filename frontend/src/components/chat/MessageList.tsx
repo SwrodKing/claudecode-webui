@@ -22,7 +22,7 @@ import { ToolCwdContext } from "../tools/ToolFileRow";
 import { AskReplyBubble } from "../tools/AskReplyBubble";
 import { isAnsweredAsk } from "../../lib/askQuestion";
 import { IconAlert, IconChevronDown, IconSpark } from "../common/Icons";
-import { useT } from "../../lib/i18n";
+import { useLocale, useT } from "../../lib/i18n";
 import { activeTurnIndex, turnsOf, windowStart, type Turn } from "../../lib/turns";
 import {
   buildProcessRows,
@@ -39,6 +39,9 @@ import { useCollapseTiming, useFoldedReplies, useProcessView, type CollapseTimin
 import { ScrollFollow, useFollowGrowth, withMomentumStopped } from "../../lib/scrollFollow";
 import { useAppStore } from "../../store/useAppStore";
 import { ProcessGroup } from "./ProcessGroup";
+import { forkPointOf } from "./ForkButton";
+import { conversationTitle } from "../../lib/labels";
+import { forkTitle } from "../../lib/forkTitle";
 import { TurnCollapse } from "./TurnCollapse";
 import { WakeRow } from "./WakeRow";
 
@@ -130,6 +133,7 @@ const MessageRow = memo(function MessageRow({
   dense = false,
   offscreen = true,
   copyText,
+  onFork,
 }: {
   item: Item;
   /** 紧凑模式：思考与工具压成一行，正文/用户消息不受影响。 */
@@ -140,6 +144,12 @@ const MessageRow = memo(function MessageRow({
    * 只有本轮最终回答会拿到值：过渡正文各挂一个复制按钮是噪音，而且复制出来只是半句话。
    */
   copyText?: string;
+  /**
+   * 「从这条回复分叉」：只有主对话区传，且只有本轮最终回答与复制按钮同时出现。
+   *
+   * 子代理面板不传——分叉一个子代理的对话没有意义（它没有自己的转录文件）。
+   */
+  onFork?: () => void;
   /**
    * 是否允许「离屏跳过渲染」。过程组内部一律关掉：那一整块是用户主动展开的，
    * 里面的行又便宜，跳过只会让展开瞬间的高度估算反复回缩。
@@ -181,6 +191,7 @@ const MessageRow = memo(function MessageRow({
             turn={item.turn}
             showCopy={copyText !== undefined}
             copyText={copyText}
+            onFork={onFork}
           />
         </div>
       );
@@ -258,6 +269,7 @@ const TurnRows = memo(function TurnRows({
   collapsed,
   dense,
   onToggleTurn,
+  onFork,
 }: {
   spans: TurnSpan[];
   shown: Item[];
@@ -276,6 +288,8 @@ const TurnRows = memo(function TurnRows({
   collapsed: boolean[];
   dense: boolean;
   onToggleTurn: (key: string, collapsed: boolean) => void;
+  /** 「从这条回复分叉」；不传就不渲染那颗按钮（子代理面板不传）。 */
+  onFork?: (row: number) => void;
 }) {
 
   return (
@@ -380,6 +394,14 @@ const TurnRows = memo(function TurnRows({
                       item={entry.item}
                       dense={dense}
                       copyText={entry.item.kind === "assistant" ? copies.get(entry.item.id) : undefined}
+                      // 有分叉按钮的条目必须**和复制按钮同一条**：两者都只给本轮最终回答。
+                      // `forkPointOf` 再挡一层「这条是从转录回放出来的、有行号」。
+                      onFork={(() => {
+                        if (!onFork || entry.item.kind !== "assistant") return undefined;
+                        if (!copies.has(entry.item.id)) return undefined;
+                        const row = forkPointOf(entry.item, true);
+                        return row === undefined ? undefined : () => onFork(row);
+                      })()}
                     />
                   </div>
                 );
@@ -417,6 +439,7 @@ export function MessageList({
   resetKey,
   running: runningProp,
   cwd: cwdProp,
+  forkable = true,
 }: {
   items: Item[];
   empty?: string;
@@ -438,8 +461,16 @@ export function MessageList({
    * 显式传的场景是「这份消息流不是当前对话的」（例如将来某个只看某段历史的视图）。
    */
   cwd?: string;
+  /**
+   * 是否给「从这条回复分叉」的入口。默认给（主对话区）。
+   *
+   * **子代理面板必须传 false**：那份消息流是子代理的历史，没有自己的转录文件可以
+   * 截断分叉——按钮点了只会分叉主对话，语义完全不对。
+   */
+  forkable?: boolean;
 }) {
   const t = useT();
+  const locale = useLocale();
   const scroller = useRef<HTMLDivElement>(null);
   /** 滚动内容的外层：它的高度变化（展开折叠块、图片加载）触发贴底跟随。 */
   const content = useRef<HTMLDivElement>(null);
@@ -693,6 +724,12 @@ export function MessageList({
   });
   const cwd = cwdProp ?? storeCwd ?? "";
   /**
+   * 「从这条回复分叉」要用的当前对话 id；子代理面板传 `forkable=false` 时是空串。
+   *
+   * 与 `cwd` 同一口径取 `resetKey ?? activeId`：这份消息流属于哪条对话，分叉就分哪条。
+   */
+  const forkId = useAppStore((s) => (forkable ? resetKey ?? s.activeId ?? "" : ""));
+  /**
    * 用户手动开合过的轮：键是轮头（用户消息 / 唤醒条）的 id，值是「要不要展开」。
    * 记下来之后自动逻辑不再改它——点开历史轮就该一直开着。
    */
@@ -773,6 +810,26 @@ export function MessageList({
     // `manual` 记的是「用户要它展开吗」：点一下就是取反当前的收起态。
     setManual((prev) => ({ ...prev, [key]: collapsed }));
   }, []);
+  /**
+   * 「从这条回答处分叉」：把对话复制到这个转录行为止，然后打开新对话。
+   *
+   * **必须 useCallback，且依赖只有会话 id**：它作为 `TurnRows` 的 prop，每次渲染
+   * 新建一个函数会让那个 memo 失效——滚动帧就会重建整棵树（同 `toggleTurn`）。
+   * 标题要按列表现算，所以从 `useAppStore.getState()` 取，不进依赖（那会让它
+   * 每次列表刷新都换引用）。
+   *
+   * `atSeq` 是转录行号：+1 是因为后端用「复制前 N 行」，而行号是 0 基。
+   */
+  const forkFromReply = useMemo(() => {
+    if (forkId === "") return undefined;
+    return (row: number) => {
+      const st = useAppStore.getState();
+      const all = st.conversations.map((c) => conversationTitle(c.title, undefined, locale));
+      const self = st.conversations.find((c) => c.id === forkId);
+      const source = conversationTitle(self?.title, undefined, locale);
+      void st.forkConversation(forkId, forkTitle(source, all, locale), row + 1);
+    };
+  }, [forkId, locale]);
   /**
    * 每轮各自成行：分组只在轮内发生，跨轮的分组没有意义。
    *
@@ -1486,6 +1543,7 @@ export function MessageList({
               collapsed={collapsed}
               dense={dense}
               onToggleTurn={toggleTurn}
+              onFork={forkFromReply}
             />
           </div>
           {/* 末尾留一小段呼吸：最后一条回答的用量行贴着输入区会很挤，但不必再给 24px。 */}

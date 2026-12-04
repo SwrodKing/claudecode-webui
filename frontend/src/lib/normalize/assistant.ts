@@ -40,6 +40,13 @@ export interface ApplyOptions {
    * 转录回放**必须**带上它，否则重进前端时插话会把整轮劈成两段。
    */
   interjected?: boolean;
+  /**
+   * 这一行是转录的**第几行**（0 基，物理行号，含被过滤的行）。
+   *
+   * 只有转录回放传；实时帧不传（那时还没落盘），回合结束后由 `locateRows` 按
+   * `rowKey` 补上。
+   */
+  row?: number;
 }
 
 export function applyAssistant(items: Item[], m: Raw, at: number): Item[] {

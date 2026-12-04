@@ -1,5 +1,6 @@
 import { Markdown } from "../common/Markdown";
 import { CopyButton } from "./CopyButton";
+import { ForkButton } from "./ForkButton";
 import { useLocale, useT } from "../../lib/i18n";
 import { clockTime } from "../../lib/labels";
 import { formatTokens } from "../../lib/usage";
@@ -39,6 +40,7 @@ export function AssistantBubble({
   turn,
   showCopy = true,
   copyText,
+  onFork,
 }: {
   text: string;
   streaming: boolean;
@@ -65,22 +67,31 @@ export function AssistantBubble({
    * 不带上就等于复制不到。思考过程（thinking）不进来——它是推理，不是输出。
    */
   copyText?: string;
+  /**
+   * 「从这条回复分叉」的入口；不传就不渲染那颗按钮。
+   *
+   * 只有主对话区的**最终回答**会传（与 `showCopy` 同一口径）：过渡正文处的分叉点
+   * 落在一个回合中间，语义上等于「把这一轮从半截切开」，那不是用户想要的。
+   */
+  onFork?: () => void;
 }) {
   const t = useT();
   const locale = useLocale();
   const parts = turn && !streaming ? turnParts(turn, ts, t, locale) : [];
   const canCopy = showCopy && text.trim() !== "";
+  const canFork = Boolean(onFork) && !streaming && text.trim() !== "";
   return (
     <div className="relative">
       <div className="text-ink">
         <Markdown text={text} />
         {streaming && <span className="ml-0.5 inline-block h-3.5 w-1.5 translate-y-0.5 rounded-sm bg-brand opacity-80" />}
       </div>
-      {/* 复制与本轮用量常驻可见，不再只靠 group-hover：触屏没有 hover，
+      {/* 复制、分叉与本轮用量常驻可见，不再只靠 group-hover：触屏没有 hover，
           手机上等于没有入口。这行始终占高度，出现与否不会让消息上下跳。 */}
-      {!streaming && (canCopy || parts.length > 0) && (
+      {!streaming && (canCopy || canFork || parts.length > 0) && (
         <div className="mt-1 flex items-center gap-1 text-[10.5px] text-faint">
           {canCopy && <CopyButton text={copyText ?? text} label={t("复制回复", "Copy reply")} />}
+          {canFork && onFork && <ForkButton onFork={onFork} label={t("从这条回复分叉", "Fork from this reply")} />}
           {parts.length > 0 && (
             <span
               className="ml-0.5 min-w-0 truncate tabular-nums"

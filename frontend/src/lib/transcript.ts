@@ -36,13 +36,28 @@ export function itemsFromTranscript(tr: TranscriptPayload): Item[] {
   (tr.lines ?? []).forEach((line, index) => {
     const rec = line as { timestamp?: unknown };
     const at = typeof rec.timestamp === "string" ? Date.parse(rec.timestamp) : NaN;
+    // **必须用后端给的物理行号，不能用 `index`**：`index` 是回放数组的下标，而
+    // `tr.lines` 已经过滤掉 sidechain / meta / 非白名单类型——实测一条 3427 行的
+    // 转录只回放 1397 条，同一位置在两套坐标系里差 2.45 倍。`at_seq` 要截的是
+    // **磁盘上的行**，拿回放下标传过去会分叉出完全不相干的一段历史（踩过）。
+    // 后端没给 `rows`（老版本）时退回下标：那时至少整份分叉仍然对。
+    const row = tr.rows?.[index] ?? index;
     // replay=true：关掉「CLI 回显去重」。那套去重是给实时流用的（本地已经乐观插过
     // 一条气泡），转录里每条 user 行都是真的发过的，而且转录没有 result 行、按 result
     // 划的轮边界永远触发不到——开着它会把用户重复发送的同一句话吞掉。
+    const before = next.length;
     next = applyCLI(next, line, Number.isFinite(at) ? at : Date.now(), undefined, {
       replay: true,
       interjected: interjected.has(index),
+      row,
     });
+    // 这一行**新造出来**的条目都记上它的行号：`applyCLI` 内部有十来处构造 Item，
+    // 逐处传一遍既啰嗦又容易漏（漏了的表现是「这条回答没有分叉按钮」，不报错）。
+    // 只补 `row === undefined` 的那些：被覆盖的旧条目（流式气泡 → 完整回答）
+    // 保留它自己原来的行号，那是它在磁盘上真正的位置。
+    for (let i = before; i < next.length; i += 1) {
+      if (next[i].row === undefined) next[i] = { ...next[i], row };
+    }
   });
   // 转录里没有 result 行（claude 只把 result 写 stdout），所以「本轮耗时 ·
   // 输出 tok」必须从 assistant / api-request 行自己推，否则刷新后全丢。

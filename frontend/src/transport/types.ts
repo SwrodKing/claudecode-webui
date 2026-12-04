@@ -731,6 +731,14 @@ export interface ConversationInfo {
   archived: boolean;
   /** 侧栏置顶：只影响列表排序（置顶的排在同组最前），不是「默认恢复哪一条」。 */
   pinned?: boolean;
+  /**
+   * 这条对话分叉自哪一条（原对话 id）；空表示不是分叉。
+   *
+   * 转录里查不到这层关系（CLI 复制出来的 jsonl 与普通转录同构），只有
+   * `conversations.json` 记得。**原对话可能已经归档 / 清空 / 删除**，所以它只是一段
+   * 展示用的来源信息，不要拿它去解析或跳转。
+   */
+  forked_from?: string;
   live: boolean;
   state?: string;
   provider?: string;
@@ -763,6 +771,19 @@ export interface TranscriptPayload {
   cwd?: string;
   lines: unknown[];
   truncated?: boolean;
+  /**
+   * 与 `lines` 一一对应的**物理行号**（jsonl 文件里的第几行，0 基）。
+   *
+   * 数的是文件里的**所有**行，包括被过滤掉的 sidechain / meta：实测一条 3427 行的
+   * 转录只回放 1397 条，同一个位置在两套坐标系里差了 2.45 倍。
+   *
+   * 「从这条回复分叉」要截断的是**磁盘上的行**（`at_seq`），所以只能用这个值，
+   * 不能用 `lines` 的下标（用错的表现：点第 12 行的分叉按钮，出来的是文件开头
+   * 第 12 行的内容）。
+   *
+   * 老后端不返回这个字段：前端退回下标（那时整份分叉仍然对）。
+   */
+  rows?: number[];
   /**
    * 本对话子代理的收尾状态（后端读 `subagents/*.meta.json`）。
    *

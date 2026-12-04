@@ -224,6 +224,77 @@ describe("Sidebar 会话悬浮预览", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
     vi.useRealTimers();
   });
+  // 分叉出来的对话：行上只有一个编号后缀（长标题会被截掉），完整来源在卡片里。
+  it("分叉出来的对话在概览里说明来源", async () => {
+    vi.useFakeTimers();
+    useAppStore.setState({
+      conversations: [
+        {
+          id: "c-src",
+          cwd: "/w/demo",
+          title: "会话甲",
+          created_at: "",
+          last_active: "2026-01-02T00:00:00Z",
+          messages: 2,
+          archived: false,
+          live: false,
+        },
+        {
+          id: "c-fork",
+          cwd: "/w/demo",
+          title: "会话甲（1）",
+          created_at: "",
+          last_active: "2026-01-02T01:00:00Z",
+          messages: 2,
+          archived: false,
+          live: false,
+          forked_from: "c-src",
+        },
+      ],
+    });
+    renderSidebar();
+    const row = screen.getByText("会话甲（1）").closest("button");
+    fireEvent.pointerEnter(row!, { pointerType: "mouse" });
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+
+    expect(screen.getByRole("tooltip")).toHaveTextContent("分叉自：会话甲");
+    vi.useRealTimers();
+  });
+
+  // 原对话不在列表里（删了 / 归档后被隐藏）：不显示那一行，别给一个点不开的来源。
+  it("原对话不在列表时不显示来源那一行", async () => {
+    vi.useFakeTimers();
+    useAppStore.setState({
+      conversations: [
+        {
+          id: "c-fork",
+          cwd: "/w/demo",
+          title: "会话甲（1）",
+          created_at: "",
+          last_active: "2026-01-02T01:00:00Z",
+          messages: 2,
+          archived: false,
+          live: false,
+          forked_from: "c-gone",
+        },
+      ],
+    });
+    renderSidebar();
+    const row = screen.getByText("会话甲（1）").closest("button");
+    fireEvent.pointerEnter(row!, { pointerType: "mouse" });
+
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+
+    expect(screen.getByRole("tooltip")).not.toHaveTextContent("分叉自");
+    vi.useRealTimers();
+  });
 });
 
 describe("Sidebar 会话行的管理入口", () => {
@@ -355,15 +426,31 @@ describe("Sidebar 会话行的管理入口", () => {
     expect(screen.queryByRole("menuitem", { name: /复制 Session ID/ })).toBeNull();
   });
 
-  // 分叉：复制上下文到新会话，标题加后缀便于在列表里区分（原对话一字不动）。
-  it("菜单里的分叉会话带上「（分叉）」标题", () => {
+  // 分叉：复制上下文到新会话，标题加自增编号便于在列表里区分（原对话一字不动）。
+  // 为什么不是「（分叉）」：四个字的后缀在单行 truncate 上基本看不到（长标题它就没了），
+  // 而且同一个源分叉两次会堆成「（分叉）（分叉）」。规则见 lib/forkTitle。
+  it("菜单里的分叉会话带上自增编号标题", () => {
     const forkConversation = vi.fn(async () => true);
     useAppStore.setState({ forkConversation });
 
     renderSidebar();
     fireEvent.click(screen.getByRole("button", { name: "管理对话 会话甲" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "分叉会话" }));
-    expect(forkConversation).toHaveBeenCalledWith("c-menu", "会话甲（分叉）");
+    expect(forkConversation).toHaveBeenCalledWith("c-menu", "会话甲（1）");
+  });
+
+  // 从一条已经带编号的对话再分叉：编号自增，而不是在整串后面再挂一个。
+  it("对已分叉的对话再分叉时编号自增", () => {
+    useAppStore.setState({
+      conversations: [{ id: "c-menu", cwd: "/w/demo", title: "会话甲（1）", created_at: "", last_active: "2026-01-02T00:00:00Z", messages: 2, archived: false, live: false }],
+    });
+    const forkConversation = vi.fn(async () => true);
+    useAppStore.setState({ forkConversation });
+
+    renderSidebar();
+    fireEvent.click(screen.getByRole("button", { name: "管理对话 会话甲（1）" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "分叉会话" }));
+    expect(forkConversation).toHaveBeenCalledWith("c-menu", "会话甲（2）");
   });
 
   // 菜单里也有置顶（触屏唯一入口）。

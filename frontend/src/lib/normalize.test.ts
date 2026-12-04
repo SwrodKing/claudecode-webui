@@ -3354,3 +3354,51 @@ describe("转录回放里的插话判定", () => {
     expect(turnSpans(items, true)).toHaveLength(2);
   });
 });
+
+// 实时帧造出来的条目要带上「转录行身份」（CLI 每行的 `uuid`）：回合结束后拿它去
+// 后端换行号，「从这条回复分叉」按钮才能立刻出现（不必刷新页面）。
+describe("applyCLI 的转录行身份", () => {
+  it("assistant 条目带上 uuid", () => {
+    const items = applyCLI([], {
+      type: "assistant",
+      uuid: "u-abc",
+      message: { role: "assistant", content: [{ type: "text", text: "回答" }] },
+    });
+    expect(items).toHaveLength(1);
+    expect(items[0].rowKey).toBe("u-abc");
+  });
+
+  it("user 条目也带", () => {
+    const items = applyCLI([], {
+      type: "user",
+      uuid: "u-1",
+      message: { role: "user", content: [{ type: "text", text: "问" }] },
+    });
+    expect(items[0].rowKey).toBe("u-1");
+  });
+
+  // 没有 uuid（`prompt.echo` 这类网关自己造的帧）就不打：查也查不到。
+  it("没有 uuid 时不带", () => {
+    const items = applyCLI([], {
+      type: "assistant",
+      message: { role: "assistant", content: [{ type: "text", text: "回答" }] },
+    });
+    expect(items[0].rowKey).toBeUndefined();
+  });
+
+  // 已经带 rowKey 的条目（流式气泡 → 完整消息那一类合并）不重复覆盖，
+  // 保留它第一次出现时的身份。
+  it("已有的 rowKey 不被覆盖", () => {
+    const first = applyCLI([], {
+      type: "assistant",
+      uuid: "u-first",
+      message: { role: "assistant", content: [{ type: "text", text: "回答" }] },
+    });
+    const second = applyCLI(first, {
+      type: "assistant",
+      uuid: "u-second",
+      message: { role: "assistant", content: [{ type: "text", text: "回答（补全）" }] },
+    });
+    expect(second[0].rowKey).toBe("u-first");
+  });
+});

@@ -4,6 +4,8 @@ import { useShallow } from "zustand/react/shallow";
 import type { ConversationInfo, WorkspaceEntry } from "../../transport/types";
 import { baseName, conversationTitle, relativeTime } from "../../lib/labels";
 import { conversationSignatures, sigFirstUser, sigItemCount } from "../../lib/titles";
+import { forkTitle } from "../../lib/forkTitle";
+import { revealOffset, cancelTitleScroll, startTitleScroll } from "../../lib/titleMarquee";
 import { isNewChat } from "../../lib/newChat";
 import { useLocale, useT } from "../../lib/i18n";
 import { ConversationPreview } from "./ConversationPreview";
@@ -488,20 +490,60 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
     setHover(null);
   };
 
+  /**
+   * 让某一行的标题滚到尾部（或归零）。
+   *
+   * 从行节点里找 `.side-title-scroll`：工作区行没有这个元素（它的名字不走标题那条
+   * 逻辑），找不到就是空操作——同一个 `armHover` 两类行共用，不必各写一份。
+   *
+   * **自己逐帧滚，不用 `scroll-behavior: smooth`**：那个的时长由浏览器定
+   * （实测与距离无关，几百毫秒就甩到底），长标题看不清滚过了什么。速度见
+   * `lib/titleMarquee` 的 `TITLE_SCROLL_PX_PER_MS`。
+   *
+   * **`text-overflow` 必须用内联样式改**：`truncate` 工具类的 `ellipsis` 在 Tailwind 的
+   * `utilities` 层，而 `styles.css` 里那条规则在 `components` 层——层序上 utilities
+   * 更靠后，所以 CSS 版本的 `clip` 根本没生效，滚到底时最后一两个字一直被省略号压着
+   * （用户截图报的「滚到头也没完整显示」）。内联样式不进层，一定能盖住。
+   */
+  const revealTitle = (row: HTMLElement | null, reveal: boolean) => {
+    const title = row?.querySelector<HTMLElement>(".side-title-scroll");
+    if (!title) return;
+    cancelTitleScroll(title);
+    if (!reveal) {
+      // 归零要「瞬间」：滚回去的过程看起来像整行在抽动。
+      title.style.textOverflow = "";
+      title.scrollLeft = 0;
+      return;
+    }
+    const range = revealOffset(title.scrollWidth, title.clientWidth);
+    if (range <= 0) return;
+    title.style.textOverflow = "clip";
+    startTitleScroll(title, range);
+  };
+
   // 卸载（关抽屉、切布局）时把待弹的定时器收掉：220ms 后对已卸载的组件 setState
   // 会静默留下一个悬空闭包，里面还攥着那张已经脱离文档的行节点。
+  // 正在滚的标题一并停掉：rAF 回调攥着 DOM 节点，组件没了还在推它没有意义。
   useEffect(() => () => {
     if (hoverTimer.current) {
       window.clearTimeout(hoverTimer.current);
       hoverTimer.current = null;
     }
+    document.querySelectorAll<HTMLElement>(".side-title-scroll").forEach(cancelTitleScroll);
   }, []);
 
   /**
    * 悬停 220ms 才弹卡片：划过列表时不该一路闪卡片。
    * 触屏没有 hover；抽屉模式（窄屏）也没有并排的对话区域可放卡片，都不弹。
+   *
+   * 顺带让标题滚到尾部（见 `lib/titleMarquee`）：两件事共用同一个「用户真在这一行
+   * 停下了」的时机，分开挂会各自算一遍延迟。
+   * **触屏不滚**（对齐 DSH 的 `useTitleMarquee` 里那句 `pointerType === 'touch'` 就返回）：
+   * 手指点一下之后没有「离开」，滚过去的标题会永久停在尾部，那一条就再也读不到开头。
+   * 同理只在 `hover: hover` 的设备上滚——抽屉模式下指针也已经不在了。
    */
   const armHover = (event: ReactPointerEvent<HTMLElement>, state: HoverSubject) => {
+    if (event.pointerType === "mouse") revealTitle(event.currentTarget, true);
     if (event.pointerType !== "mouse") return;
     if (window.matchMedia?.("(min-width: 768px)").matches === false) return;
     if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
@@ -903,7 +945,17 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
           type="button"
           onClick={() => openOne(c)}
           onPointerEnter={(e) => armHover(e, { kind: "conv", conv: c })}
-          onPointerLeave={endHover}
+          onPointerLeave={(e) => {
+            revealTitle(e.currentTarget, false);
+            endHover();
+          }}
+          // 键盘导航也要能看到尾部（Tab 到这一行）：hover 永远不会触发。
+          // 只认 `:focus-visible`——鼠标点击之后焦点也会留在按钮上，那种情况不该滚
+          // （与行内操作组的 `md:group-has-focus-visible/session:` 同一口径）。
+          onFocus={(e) => {
+            if (e.currentTarget.matches(":focus-visible")) revealTitle(e.currentTarget, true);
+          }}
+          onBlur={(e) => revealTitle(e.currentTarget, false)}
           className={`flex min-w-0 flex-1 items-center gap-2 text-left ${c.archived ? "opacity-60" : ""}`}
         >
           <span className="flex h-[14px] w-[14px] shrink-0 items-center justify-center">
@@ -912,7 +964,14 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
           {showWorkspace && (
             <span className="shrink-0 max-w-[38%] truncate text-[10px] text-faint">{workspaceNameOf(c.cwd)}</span>
           )}
-          <span className={`truncate text-[12px] ${active ? "text-ink" : "text-ink-2"}`}>{titleOf(c)}</span>
+          {/* 标题长过一格时，悬停会让它横向滚到尾部再停下（对齐 DSH 的 title marquee）：
+              分叉的编号、被截掉的问题后半句都在尾部，靠 `truncate` 永远看不见。
+              滚动由 `revealTitle` 触发一次 `scrollLeft`，动画交给 CSS 的
+              `scroll-behavior`（见 `styles.css` 的 `.side-title-scroll`）——
+              这里一秒要重渲染很多次，别再挂逐帧 JS。 */}
+          <span className={`side-title-scroll truncate text-[12px] ${active ? "text-ink" : "text-ink-2"}`}>
+            {titleOf(c)}
+          </span>
           {c.pinned && <IconPin size={11} className="shrink-0 text-brand" />}
           {c.archived && (
             <span className="shrink-0 rounded-full bg-black/[0.06] px-1 text-[9px] text-muted">{t("归档", "Archived")}</span>
@@ -1070,6 +1129,20 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
   };
 
   const titleOf = (c: ConversationInfo) => conversationTitle(c.title, sigFirstUser(sigs[c.id]), locale);
+
+  /**
+   * 这条对话的「分叉自」原标题；不是分叉、或原对话已经不在列表里时返回 undefined。
+   *
+   * 原对话不在列表里有三种原因：删除了、归档了而当前视图隐藏归档、`/clear` 换了 id 之后
+   * 旧记录成了墓碑。三种都不该在卡片上留一行「分叉自：（已删除）」——那只是给用户
+   * 一个点不开、也想不起来是什么的标题。找不到就不显示这行。
+   */
+  const titleOfForkedBy = (c: ConversationInfo): string | undefined => {
+    const from = c.forked_from;
+    if (!from) return undefined;
+    const src = conversations.find((x) => x.id === from);
+    return src ? titleOf(src) : undefined;
+  };
 
   const askRename = async (c: ConversationInfo) => {
     const next = await askPrompt({ title: t("重命名对话", "Rename conversation"), initial: titleOf(c) });
@@ -1250,6 +1323,16 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
   const menuConv = menu ? conversations.find((c) => c.id === menu.id) ?? null : null;
   /** 菜单开在一条新建的空对话上：只剩「删除」可落地（判定与行内操作组同一个口径）。 */
   const menuBlank = menuConv ? isNewChat(menuConv, sigItemCount(sigs[menuConv.id])) : false;
+  /**
+   * 列表里**现在显示的**那些标题，分叉命名靠它避开撞名。
+   *
+   * 必须用 `titleOf`（含回落到首条消息的那些）而不是 `c.title`：同源分叉通常都没有
+   * 自定义标题，只比 `title` 的话永远只得到 `（1）`。
+   *
+   * 现算而不是 `useMemo`：这里在 `collapsed` 的早退之后，加 hook 会破坏 hook 顺序；
+   * 而它只在点「分叉会话」那一下用一次，几十条标题不值得占用一份记忆化。
+   */
+  const titlesInUse = () => conversations.map((c) => titleOf(c));
 
   return (
     <aside className="safe-top flex h-full w-full shrink-0 flex-col border-r border-line bg-panel md:w-[280px] md:pt-0">
@@ -1671,6 +1754,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
           title={titleOf(hover.conv)}
           path={hover.conv.cwd}
           status={statusOf(hover.conv)}
+          forkedFrom={titleOfForkedBy(hover.conv)}
         />
       )}
 
@@ -1787,7 +1871,10 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
                   // 复制的是上下文，不是权限：新进程要重新审批（CLI 的 fork 语义）。
                   label: t("分叉会话", "Fork conversation"),
                   icon: <IconGitBranch size={13} className="text-muted" />,
-                  onSelect: () => void forkConversation(menuConv.id, `${titleOf(menuConv)}${t("（分叉）", " (fork)")}`),
+                  // 标题在原生加编号（`（1）`/`（2）`，撞名自动让位），不写「（分叉）」：
+                  // 那个后缀四个字，标题长一点就被单行 `truncate` 吃掉，等于没有标记；
+                  // 而且同一个源分叉两次会堆成「（分叉）（分叉）」。规则见 `lib/forkTitle`。
+                  onSelect: () => void forkConversation(menuConv.id, forkTitle(titleOf(menuConv), titlesInUse(), locale)),
                 },
                 ...(SHOW_COPY_SESSION_ID
                   ? [

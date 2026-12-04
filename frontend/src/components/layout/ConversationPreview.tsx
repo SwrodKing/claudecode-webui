@@ -21,6 +21,7 @@ export function ConversationPreview({
   title,
   path,
   status,
+  forkedFrom,
 }: {
   anchor: HTMLElement;
   conv: ConversationInfo;
@@ -28,6 +29,8 @@ export function ConversationPreview({
   /** 会话 cwd（完整路径）。 */
   path: string;
   status: ConversationStatus;
+  /** 「分叉自」的原对话标题；不是分叉、或原对话已不在列表里时不传。 */
+  forkedFrom?: string;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -43,6 +46,13 @@ export function ConversationPreview({
         {path}
       </p>
       <p className="mt-0.5 truncate text-[10.5px] text-faint">{meta}</p>
+      {/* 「分叉自」放在状态之前：它是「这条是哪来的」，比当前状态更接近标题的身份信息。
+          标题本身只带一个编号后缀（列表里够短、不被截），完整来源在这里说清楚。 */}
+      {forkedFrom && (
+        <p className="mt-0.5 truncate text-[10.5px] text-faint" title={forkedFrom}>
+          {t(`分叉自：${forkedFrom}`, `Forked from ${forkedFrom}`)}
+        </p>
+      )}
       <p className="mt-1.5 flex items-center gap-1.5 text-[11px] text-muted">
         <StateDot state={dot} size={9} />
         <span>{conversationStatusLabel(status, locale)}</span>

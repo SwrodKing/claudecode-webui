@@ -39,4 +39,25 @@ describe("ConversationPreview", () => {
     rerender(<ConversationPreview anchor={anchor} conv={conv} title="t" path="/w/demo" status="off" />);
     expect(screen.getByRole("tooltip")).toHaveTextContent("未运行");
   });
+
+  // 分叉出来的对话在行上只有一个编号后缀（可能被截掉），完整来源写在这里。
+  it("分叉出来的对话说明来源", () => {
+    render(
+      <ConversationPreview
+        anchor={anchor}
+        conv={{ ...conv, forked_from: "c0" }}
+        title="标准模式是啥（1）"
+        path="/w/demo"
+        status="active"
+        forkedFrom="标准模式是啥"
+      />,
+    );
+    expect(screen.getByRole("tooltip")).toHaveTextContent("分叉自：标准模式是啥");
+  });
+
+  // 原对话已删除 / 归档到看不见时，Sidebar 不传 forkedFrom：不留一行点不开的来源。
+  it("没有来源信息时不显示那一行", () => {
+    render(<ConversationPreview anchor={anchor} conv={conv} title="t" path="/w/demo" status="active" />);
+    expect(screen.getByRole("tooltip")).not.toHaveTextContent("分叉自");
+  });
 });

@@ -42,12 +42,17 @@ type conversationEntry struct {
 	Messages      int       `json:"messages"`
 	Archived      bool      `json:"archived"`
 	// Pinned 只是侧栏排序偏好：前端把置顶的排在同组最前，后端不替它排序。
-	Pinned   bool   `json:"pinned"`
-	Live     bool   `json:"live"`
-	State    string `json:"state,omitempty"`
-	Provider string `json:"provider,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Effort   string `json:"effort,omitempty"`
+	Pinned bool `json:"pinned"`
+	// ForkedFrom 是这条对话分叉自哪一条（原对话 id）；空表示不是分叉。
+	//
+	// 转录里查不到这层关系（CLI 复制出来的 jsonl 与普通转录同构），所以必须由
+	// `conversations.json` 带出来。前端只用它做展示，不去解析原对话还在不在。
+	ForkedFrom string `json:"forked_from,omitempty"`
+	Live       bool   `json:"live"`
+	State      string `json:"state,omitempty"`
+	Provider   string `json:"provider,omitempty"`
+	Model      string `json:"model,omitempty"`
+	Effort     string `json:"effort,omitempty"`
 	// Mode 是这条对话的会话模式（standard / minimal）。以 conversations.json 里记的为准：
 	// 那才是用户的选择，进程被回收之后重开要按它起来。
 	Mode string `json:"mode,omitempty"`
@@ -127,6 +132,7 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 			}
 			e.Archived = rec.Archived
 			e.Pinned = rec.Pinned
+			e.ForkedFrom = rec.ForkedFrom
 			e.Provider = rec.Provider
 			e.Model = rec.Model
 			e.Effort = rec.Effort
@@ -231,8 +237,8 @@ const maxTitleRunes = 120
 
 // normalizeTitle 折叠空白并校验长度；超长由调用方转成 400。
 //
-// 重命名（PATCH）与分叉（fork）共用：分叉的标题是前端拼的「原名（分叉）」，
-// 不校验的话它就成了一条绕过 120 字上限的后门。
+// 重命名（PATCH）与分叉（fork）共用：分叉的标题是前端拼的「原名（1）」（规则在
+// `frontend/src/lib/forkTitle.ts`），不校验的话它就成了一条绕过 120 字上限的后门。
 func normalizeTitle(raw string) (string, error) {
 	title := strings.Join(strings.Fields(raw), " ")
 	if len([]rune(title)) > maxTitleRunes {
@@ -454,19 +460,40 @@ func writeArchiveBlocked(w http.ResponseWriter, id string, blockers []session.Ar
 }
 
 type forkConversationReq struct {
-	ID    string `json:"id"`
+	ID string `json:"id"`
+	// Title 是新会话的标题；**空表示沿用原对话的标题**（分叉出来的两条同名，
+	// 靠列表里的 `forked_from` + 前端加的编号后缀区分）。
+	//
+	// 为什么不在这里自己拼「原名（1）」：编号要避开列表里已有的标题，而列表是前端
+	// 组装的（含回落到首条消息的那些标题，后端只认得自定义标题）。规则在
+	// `frontend/src/lib/forkTitle.ts`，一份，别在后端再写一份。
 	Title string `json:"title,omitempty"`
+	// AtSeq 是「从某条回答处分叉」的截断点：只复制原转录的前 AtSeq 条行（含）。
+	//
+	// **0 表示复制整份**（侧栏菜单的「分叉会话」）。前端从「这条消息下面是第几行」
+	// 算出它——不是 item id：前端那套 `it-N` 是纯自增，刷新一次就重排，与转录行号
+	// 无关（见 `lib/normalize/raw.ts` 的 `nextId`）。行号由 `list`/`transcript`
+	// 接口带出来（`Item.row`）。
+	//
+	// 越界（比转录总行数大）时按「复制整份」处理，不报错：转录可能正在追加，
+	// 前端算出的行号与后端读到的略有出入，那种情况下「多复制一点」远好过「失败」。
+	AtSeq int `json:"at_seq,omitempty"`
 }
 
-// forkTranscriptWait 是 fork 之后等转录落盘的上限。测试会调小/置零。
+// forkTranscriptWait 是 fork 之后确认转录已就绪的等待上限。
+//
+// 转录现在由 manager 在起进程之前就复制好（见 `manager.ForkWithModel`），所以正常
+// 情况下这里第一次 stat 就命中；留着这段等待只是为了兜住「复制到了别的 project
+// 目录」这类边角情况。测试会调小/置零。
 var forkTranscriptWait = 1500 * time.Millisecond
 
-// waitForkTranscript 短暂等 fork 出来的转录出现：前端拿到 id 后立刻会回放它，
-// 早于文件出现会先闪一下空对话。等不到也照常返回——CLI 稍后自己会写完。
+// waitForkTranscript 确认 fork 出来的转录已经可读：前端拿到 id 后立刻会回放它。
 //
-// 只盯旧转录旁边那一个文件名：fork 的 cwd 与原会话相同，claude 把它们写在同一个
-// project 目录下；以前每 50ms 重扫整个 projects 树（每个 project 一次 stat），
-// 在这台 NAS 上等于给一个 HTTP 请求陪跑几十次目录遍历。
+// 只盯旧转录旁边那一个文件名：fork 的 cwd 与原会话相同，复制出来的文件就在同一个
+// project 目录下；整树重扫（每个 project 一次 stat）在这台 NAS 上等于给一个 HTTP
+// 请求陪跑几十次目录遍历。
+//
+// 等不到也照常返回：调用方随后起进程，CLI 自己也会写这个文件。
 func (s *Server) waitForkTranscript(oldID, newID string) {
 	old, err := history.TranscriptPath(s.d.HistoryDir, oldID)
 	if err != nil {
@@ -487,11 +514,14 @@ func (s *Server) waitForkTranscript(oldID, newID string) {
 
 // handleForkConversation 从一条对话复制出一个新会话（对齐 DSH 的「分叉会话」）。
 //
-// 落点必须是**我们生成的新 UUID**：`--resume 旧 --fork-session --session-id 新`
-// （2.1.326 实测可用），这样转录文件名、conversations.json、前端 activeId 仍然同源，
-// 不需要「收养 CLI 自造 id」那一层。原会话完全不受影响；fork 出去的是独立进程，
+// 落点必须是**我们生成的新 UUID**：转录文件名、conversations.json、前端 activeId
+// 同源，不需要「收养 CLI 自造 id」那一层。原会话完全不受影响；fork 出去的是独立进程，
 // session 级授权不会继承（用户重新审批）。fork 读的是原转录的当前内容，
 // 原会话正在跑时结尾可能少最新一两条。
+//
+// **转录由 manager 自己复制、不用 CLI 的 `--fork-session`**（原因见
+// `manager.ForkWithModel` 的注释）：带那个 flag 的进程在分叉会话发出第一条 user
+// 消息之前不写转录文件，前端打开就是「开始新的对话」——历史其实复制了，界面却是空的。
 func (s *Server) handleForkConversation(w http.ResponseWriter, r *http.Request) {
 	if s.d.Conversations == nil {
 		writeErr(w, "对话存储未启用", http.StatusServiceUnavailable)
@@ -516,6 +546,12 @@ func (s *Server) handleForkConversation(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+	}
+	// 负数没有意义（前端算错 / 有人手写请求）：按「复制整份」处理，别让它变成
+	// 「复制 0 行」造出一份空转录。
+	atSeq := req.AtSeq
+	if atSeq < 0 {
+		atSeq = 0
 	}
 	rec, ok := s.ensureConversation(req.ID)
 	if !ok {
@@ -553,7 +589,7 @@ func (s *Server) handleForkConversation(w http.ResponseWriter, r *http.Request) 
 		Effort:   rec.Effort,
 		Set:      rec.Model != "",
 	})
-	info, err := s.d.Manager.ForkWithModel(req.ID, rec.Cwd, ref, permMode, rec.Mode)
+	info, err := s.d.Manager.ForkWithModel(req.ID, rec.Cwd, ref, permMode, rec.Mode, atSeq)
 	if err != nil {
 		// 版本太旧不认识 --fork-session：这是用户可修的事（去部署页升级），别报 500。
 		if errors.Is(err, manager.ErrForkUnsupported) {
@@ -573,6 +609,9 @@ func (s *Server) handleForkConversation(w http.ResponseWriter, r *http.Request) 
 	if info.PermissionMode != "" {
 		_ = s.d.Conversations.SetPermissionMode(info.ID, info.PermissionMode)
 	}
+	// 记下来源：转录里查不到这层关系（复制的 jsonl 与普通转录同构），不记就永久丢了。
+	// 原对话后来被归档 / 删除 / `/clear` 换 id 都不影响这个字符串本身——它只是展示用的。
+	_ = s.d.Conversations.SetForkedFrom(info.ID, req.ID)
 	if title != "" {
 		_ = s.d.Conversations.Rename(info.ID, title)
 	}
@@ -966,3 +1005,46 @@ func (s *Server) handleHistoryTranscript(w http.ResponseWriter, r *http.Request)
 	}
 	writeJSON(w, tr)
 }
+
+// handleHistoryRows 把一串行身份（CLI 每行的 `uuid`）换成物理行号。
+//
+// 给「从这条回复分叉」用：实时跑出来的回答一开始没有行号（还没落盘），回合结束后
+// 用它把行号补齐，那颗按钮就不必等用户刷新页面才出现。
+//
+// 用 GET + 逗号分隔的 keys 而不是 POST：这是**只读**查询、幂等，而且 key 是 uuid，
+// 天然不含逗号。数量上限放在 `maxLocateKeys`——一条对话里同时在等行号的条目最多
+// 就这一轮那几十条，超过说明调用方给错了。
+func (s *Server) handleHistoryRows(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		writeErr(w, "missing id", http.StatusBadRequest)
+		return
+	}
+	raw := strings.Split(r.URL.Query().Get("keys"), ",")
+	keys := make([]string, 0, len(raw))
+	for _, k := range raw {
+		if k = strings.TrimSpace(k); k != "" {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) > maxLocateKeys {
+		writeErr(w, fmt.Sprintf("keys 过多（最多 %d 个）", maxLocateKeys), http.StatusBadRequest)
+		return
+	}
+	rows, err := history.LocateRows(s.d.HistoryDir, id, keys)
+	if err != nil {
+		if errors.Is(err, history.ErrTranscriptNotFound) {
+			writeErr(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"rows": rows})
+}
+
+// maxLocateKeys 是一次定位请求能带的 key 上限。
+//
+// 一轮对话里「还没有行号的条目」最多几十条；给到 500 已经远超正常用量，
+// 再大就是在拿这个只读接口当扫描器用。
+const maxLocateKeys = 500

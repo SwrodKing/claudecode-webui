@@ -13,6 +13,7 @@ import (
 	"ccweb/backend/internal/agent/manager"
 	"ccweb/backend/internal/agent/session"
 	"ccweb/backend/internal/conversation"
+	"ccweb/backend/internal/history"
 )
 
 func withConversationStore(t *testing.T, srv *Server) *conversation.Store {
@@ -278,8 +279,9 @@ func TestForkConversation(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/conversations", nil))
 	var list struct {
 		Conversations []struct {
-			ID    string `json:"id"`
-			Title string `json:"title"`
+			ID         string `json:"id"`
+			Title      string `json:"title"`
+			ForkedFrom string `json:"forked_from"`
 		} `json:"conversations"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
@@ -292,6 +294,16 @@ func TestForkConversation(t *testing.T) {
 			if c.Title != "旧会话（分叉）" {
 				t.Fatalf("分叉标题 = %q", c.Title)
 			}
+			// 来源必须在列表里带出来：转录里查不到这层关系，前端只认这个字段。
+			if c.ForkedFrom != oldID {
+				t.Fatalf("分叉来源 = %q，期望 %q", c.ForkedFrom, oldID)
+			}
+		}
+	}
+	// 原对话自己不是分叉，不能凭空带出来源（否则侧栏每行都会挂「分叉自」）。
+	for _, c := range list.Conversations {
+		if c.ID == oldID && c.ForkedFrom != "" {
+			t.Fatalf("原对话不该有分叉来源: %+v", c)
 		}
 	}
 	if !found {
@@ -300,12 +312,67 @@ func TestForkConversation(t *testing.T) {
 	if got, _ := store.Get(forkID); got.Cwd != root || got.Title != "旧会话（分叉）" {
 		t.Fatalf("分叉元数据 = %+v", got)
 	}
+	// 元数据里也要落来源（列表之外的读法：重启后重建列表、`Get` 的其它调用方）。
+	if got, _ := store.Get(forkID); got.ForkedFrom != oldID {
+		t.Fatalf("分叉元数据的 forked_from = %q", got.ForkedFrom)
+	}
 
 	// 不存在的原对话
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/conversations/fork", strings.NewReader(`{"id":"unknown"}`)))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("未知对话应 404，实际 %d", rec.Code)
+	}
+}
+
+// fork 出来的对话**立刻**要能回放历史。
+//
+// 这是用户报过的 bug：CLI 的 `--fork-session` 在分叉会话发出第一条 user 消息之前
+// 不写转录文件，于是前端打开看到的是「开始新的对话」——历史复制了，界面是空的。
+// 现在转录由 manager 在起进程之前复制好，所以这一条必须是 200 + 有内容。
+func TestForkTranscriptReadableImmediately(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	withConversationStore(t, srv)
+	root := srv.d.ProjectsRoot
+	oldID := "33333333-4444-4555-8666-888888888888"
+	writeTranscript(t, srv.d.HistoryDir, oldID, root)
+
+	// 替身照真实实现做「起进程之前复制转录」这一步，否则这条用例钉不住任何东西。
+	fm := srv.d.Manager.(*fakeMgr)
+	fm.onFork = func(src, dst string) {
+		if _, err := history.CloneTranscript(srv.d.HistoryDir, src, dst, 0); err != nil {
+			t.Fatalf("复制转录: %v", err)
+		}
+	}
+
+	body := `{"id":"` + oldID + `"}`
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/conversations/fork", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("fork code = %d: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+
+	// 关键断言：不发送任何消息，回放接口现在就能拿到历史。
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/history/transcript?id="+out.ID, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("fork 之后立刻回放应 200，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	var tr history.Transcript
+	if err := json.Unmarshal(rec.Body.Bytes(), &tr); err != nil {
+		t.Fatal(err)
+	}
+	if len(tr.Lines) == 0 {
+		t.Fatal("分叉出来的对话没有任何历史消息")
+	}
+	if tr.ID != out.ID {
+		t.Fatalf("回放的 id = %q，期望 %q", tr.ID, out.ID)
 	}
 }
 
@@ -1160,5 +1227,43 @@ func TestResumeKeepsConversationPermissionMode(t *testing.T) {
 	}
 	if mgr.lastPermissionMode != "readOnly" {
 		t.Fatalf("重开用的档位 = %q，want readOnly（记录优先于请求）", mgr.lastPermissionMode)
+	}
+}
+
+// 「从某条回答处分叉」：网关要把 at_seq 原样交给 manager（截断在那一层做）。
+func TestForkConversationPassesAtSeq(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	withConversationStore(t, srv)
+	root := srv.d.ProjectsRoot
+	oldID := "33333333-4444-4555-8666-999999999999"
+	writeTranscript(t, srv.d.HistoryDir, oldID, root)
+
+	body := `{"id":"` + oldID + `","at_seq":7}`
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/conversations/fork", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("fork code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := srv.d.Manager.(*fakeMgr).lastForkAtSeq; got != 7 {
+		t.Fatalf("传给 manager 的 atSeq = %d，期望 7", got)
+	}
+}
+
+// 负数（前端算错 / 手写请求）按「复制整份」处理，不能变成「复制 0 行」造出空转录。
+func TestForkConversationNegativeAtSeqMeansFull(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	withConversationStore(t, srv)
+	root := srv.d.ProjectsRoot
+	oldID := "33333333-4444-4555-8666-aaaaaaaaaaaa"
+	writeTranscript(t, srv.d.HistoryDir, oldID, root)
+
+	body := `{"id":"` + oldID + `","at_seq":-5}`
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/conversations/fork", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("fork code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := srv.d.Manager.(*fakeMgr).lastForkAtSeq; got != 0 {
+		t.Fatalf("负数的 atSeq 应当折成 0（复制整份），实际 %d", got)
 	}
 }

@@ -202,8 +202,9 @@ func main() {
 	// 网关在 manager 之后才建出来（它自己依赖 manager），所以用原子指针接一下。
 	//
 	// manager 同理用指针间接引用：它的构造要传这个闭包，而闭包里又要调它的 Rename。
-	// 转录根目录：manager 的事件闭包（插话记账）与网关都要用，所以在两者之前算好。
-	historyDir := filepath.Join(cfg.ClaudeHome, ".claude", "projects")
+	// 转录根目录：manager 的事件闭包（插话记账）与网关都要用，取 config 里派生好的
+	// 那一份——它由 ClaudeHome 算出来，与子进程看到的 HOME 一定一致。
+	historyDir := cfg.HistoryDir
 
 	var mgrRef atomic.Pointer[manager.Manager]
 	var srvRef atomic.Pointer[gateway.Server]

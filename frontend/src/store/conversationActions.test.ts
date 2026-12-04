@@ -229,14 +229,14 @@ describe("归档对话", () => {
 describe("分叉会话", () => {
   beforeEach(() => seed());
 
-  // 新 id 由后端生成：前端拿到就打开，标题后缀由调用方给（列表里两条同名没法区分）。
+  // 新 id 由后端生成：前端拿到就打开，标题的编号后缀由调用方给（规则见 lib/forkTitle）。
   it("POST /api/conversations/fork 后打开新对话", async () => {
-    const ok = await useAppStore.getState().forkConversation("c1", "第一个对话（分叉）");
+    const ok = await useAppStore.getState().forkConversation("c1", "第一个对话（1）");
 
     expect(ok).toBe(true);
     const call = calls.find((c) => c.url === "/api/conversations/fork");
     expect(call?.init?.method).toBe("POST");
-    expect(JSON.parse(String(call?.init?.body))).toEqual({ id: "c1", title: "第一个对话（分叉）" });
+    expect(JSON.parse(String(call?.init?.body))).toEqual({ id: "c1", title: "第一个对话（1）" });
     expect(useAppStore.getState().openConversation).toHaveBeenCalledWith("c-fork");
     expect(useAppStore.getState().refreshConversations).toHaveBeenCalled();
   });
@@ -256,8 +256,37 @@ describe("分叉会话", () => {
   it("新对话打不开时返回 false", async () => {
     useAppStore.setState({ openConversation: vi.fn(async () => false) });
 
-    const ok = await useAppStore.getState().forkConversation("c1", "第一个对话（分叉）");
+    const ok = await useAppStore.getState().forkConversation("c1", "第一个对话（1）");
 
     expect(ok).toBe(false);
+  });
+});
+
+describe("从某条回答处分叉", () => {
+  beforeEach(() => seed());
+
+  // atSeq 是转录行号：后端按「复制前 N 行」截断，所以要原样带过去。
+  it("带上 at_seq 发给后端", async () => {
+    const ok = await useAppStore.getState().forkConversation("c1", "第一个对话（1）", 7);
+
+    expect(ok).toBe(true);
+    const call = calls.find((c) => c.url === "/api/conversations/fork");
+    expect(JSON.parse(String(call?.init?.body))).toEqual({ id: "c1", title: "第一个对话（1）", at_seq: 7 });
+  });
+
+  // 整份分叉时不带 at_seq：老后端不认识这个字段也能照常工作。
+  it("不带 atSeq 时请求体里没有 at_seq", async () => {
+    await useAppStore.getState().forkConversation("c1", "第一个对话（1）");
+
+    const call = calls.find((c) => c.url === "/api/conversations/fork");
+    expect(JSON.parse(String(call?.init?.body))).toEqual({ id: "c1", title: "第一个对话（1）" });
+  });
+
+  // 0 与「没给」等价（都是复制整份），不要写出 at_seq: 0 那种含混的请求。
+  it("atSeq 为 0 时也不带 at_seq", async () => {
+    await useAppStore.getState().forkConversation("c1", "第一个对话（1）", 0);
+
+    const call = calls.find((c) => c.url === "/api/conversations/fork");
+    expect(JSON.parse(String(call?.init?.body))).toEqual({ id: "c1", title: "第一个对话（1）" });
   });
 });

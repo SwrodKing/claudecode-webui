@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -512,6 +513,18 @@ type Transcript struct {
 	Cwd       string            `json:"cwd,omitempty"`
 	Lines     []json.RawMessage `json:"lines"`
 	Truncated bool              `json:"truncated,omitempty"`
+	// Rows 与 `Lines` **一一对应**：`Rows[i]` 是 `Lines[i]` 在 jsonl 文件里的物理行号
+	// （0 基，数的是**所有**行，包括被过滤掉的 sidechain / meta）。
+	//
+	// 为什么不能拿 `Lines` 的下标当行号：两者差别很大——实测一条真实对话 3427 行
+	// 物理行只回放 1397 条（过滤掉 sidechain、meta 与非白名单类型），同一个位置
+	// 在两套坐标系里差了 2.45 倍。而「从这条回答处分叉」要把**磁盘上的行**截断到
+	// 那一行（`POST /api/conversations/fork` 的 `at_seq`），按回放下标传的话，
+	// 前端点「从这条回复分叉」得到的是完全不相干的一段历史（踩过：点第 12 行的
+	// 分叉按钮，出来的是文件开头第 12 行的内容）。
+	//
+	// 少一次转换就少一处出错的机会，所以由后端直接给出，不让前端猜。
+	Rows []int `json:"rows,omitempty"`
 	// Subagents 是本次对话的子代理状态（`subagents/*.meta.json` 的摘要）。
 	//
 	// 主转录里**没有** `system/task_*` 行，后台子代理的结论只靠 `<task-notification>`
@@ -959,9 +972,14 @@ func subagentEnded(path string) bool {
 // keepSidechain 在两种调用里相反：主转录要丢掉 sidechain（那是子代理的话），
 // 而子代理自己的转录文件里每一行都带 isSidechain，正是要保留的内容。
 func scanTranscript(r io.Reader, id string, keepSidechain bool) (Transcript, error) {
-	out := Transcript{ID: id, Lines: make([]json.RawMessage, 0, 128)}
+	out := Transcript{ID: id, Lines: make([]json.RawMessage, 0, 128), Rows: make([]int, 0, 128)}
 	total := 0
+	// physical 是**文件里的物理行号**（0 基，含被过滤掉的行）：`Rows` 要用它，
+	// 而 `out.Lines` 的下标是「回放序号」，两者不能混。
+	physical := 0
 	err := scanLines(r, 8<<20, func(line []byte) bool {
+		row := physical
+		physical++
 		var meta struct {
 			Type        string `json:"type"`
 			IsSidechain bool   `json:"isSidechain"`
@@ -1006,10 +1024,12 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool) (Transcript, err
 		if meta.Type == "attachment" && meta.Attachment.Type == "queued_command" && meta.Attachment.SourceUUID != "" {
 			copied := append(json.RawMessage(nil), line...)
 			out.Lines = append(out.Lines, copied)
+			out.Rows = append(out.Rows, row)
 			total += len(copied)
 			for len(out.Lines) > maxTranscriptLines || (total > maxTranscriptBytes && len(out.Lines) > 1) {
 				total -= len(out.Lines[0])
 				out.Lines = out.Lines[1:]
+				out.Rows = out.Rows[1:]
 				out.Truncated = true
 			}
 			return true
@@ -1028,10 +1048,14 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool) (Transcript, err
 		// line 的底层数组会被复用，必须复制后再保留。
 		copied := append(json.RawMessage(nil), line...)
 		out.Lines = append(out.Lines, copied)
+		out.Rows = append(out.Rows, row)
 		total += len(copied)
+		// 截断时**两片一起剪**：`Rows` 与 `Lines` 必须严格一一对应，只剪一边就
+		// 会让行号整体错位（那正是「点第 12 行分叉，出来开头第 12 行」的成因）。
 		for len(out.Lines) > maxTranscriptLines || (total > maxTranscriptBytes && len(out.Lines) > 1) {
 			total -= len(out.Lines[0])
 			out.Lines = out.Lines[1:]
+			out.Rows = out.Rows[1:]
 			out.Truncated = true
 		}
 		return true
@@ -1089,6 +1113,284 @@ func TranscriptPath(projectsDir, id string) (string, error) {
 func TranscriptExists(projectsDir, id string) bool {
 	_, err := TranscriptPath(projectsDir, id)
 	return err == nil
+}
+
+// CloneTranscript 把 oldID 的转录复制成 newID 的转录，返回新文件的绝对路径。
+//
+// **为什么必须由我们复制，不能用 CLI 的 `--fork-session`**（实测 2.1.336）：
+// `--resume 旧 --fork-session --session-id 新` 只有在分叉出来的会话**发出第一条
+// user 消息之后**才创建新转录文件。在那之前 `/api/history/transcript?id=新` 一直是
+// 404，前端打开分叉出来的对话看到的是「开始新的对话」——历史明明复制过去了，界面
+// 上是空的一页（用户截图报过）。而自己先复制好、再用 `--resume 新` 起进程，历史
+// 立刻可读，后续追加正常（实测 4 万行 / 5.9MB 的转录复制后 resume 无误）。
+//
+// 三件事一起做：
+//  1. 逐行把 `sessionId`（以及别的字段里出现的旧 id）换成新 id——CLI 认的是行内的
+//     `sessionId`，不是文件名。
+//  2. **丢掉没有以换行结尾的最后一行**：agent 正在追加时最后一行可能是半截 JSON，
+//     复制进去就是一条永久坏行（扫描时会静默跳过，但 `--resume` 读到会报错）。
+//  3. 复制会话旁路目录（`<id>/` 下的 tool-results、子代理转录、插话记账）：主转录里
+//     的工具结果只存了 `tool-results/xxx.txt` 这样的相对引用，不复制的话分叉出来的
+//     对话点开那些卡片就是空的。
+//
+// atSeq > 0 时**从某条回答处分叉**：只复制前 atSeq 行（含），并补齐截断处的半截
+// 工具调用（见 `closeOpenToolCalls`）。0 表示复制整份。
+//
+// 不修改原转录（只读），原会话完全不受影响。
+func CloneTranscript(projectsDir, oldID, newID string, atSeq int) (string, error) {
+	if !validSessionID(oldID) || !validSessionID(newID) {
+		return "", ErrTranscriptNotFound
+	}
+	src, err := findTranscript(projectsDir, oldID)
+	if err != nil {
+		return "", err
+	}
+	srcDir := filepath.Dir(src)
+	dst := filepath.Join(srcDir, newID+".jsonl")
+	// 目标已存在就不碰：宁可让调用方看到一个「已经有人在写」的文件，也不要覆盖
+	// 一份可能已经追加了新消息的转录。
+	if _, err := os.Stat(dst); err == nil {
+		return "", fmt.Errorf("history: 目标转录已存在: %s", filepath.Base(dst))
+	}
+	if err := cloneLines(src, dst, oldID, newID, atSeq); err != nil {
+		return "", err
+	}
+	// 旁路目录按「尽力而为」复制：缺了它分叉出来的对话仍能读，只是工具结果卡片
+	// 点开是空的——不该因为一次 copy 失败就把整个分叉否掉。
+	if err := cloneSidecar(filepath.Join(srcDir, oldID), filepath.Join(srcDir, newID), oldID, newID); err != nil {
+		return dst, nil
+	}
+	return dst, nil
+}
+
+// cloneLines 逐行复制并替换 id；atSeq > 0 时只复制前 atSeq 条完整行并补齐截断处。
+//
+// 用字节替换而不是 `json.Unmarshal` 再序列化：转录里有些字段（长数字、超深嵌套）
+// 经一轮 JSON 往返会变形，而我们只想改一个 id。旧 id 是新 uuid 的一个「词」，
+// 不会出现在别的字段的中间（实测同构），所以直接替换是安全的。
+//
+// 唯一需要解析的是「补半截工具调用」那一步（`closeOpenToolCalls`），它只在下标
+// 被截断时跑一次、只读不改已复制的行。
+func cloneLines(src, dst, oldID, newID string, atSeq int) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	// 0o600 与 claude 自己写转录的权限一致：转录里可能有凭据片段，不能给同组/其他读。
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	oldB, newB := []byte(oldID), []byte(newID)
+	br := bufio.NewReaderSize(in, 1<<20)
+	w := bufio.NewWriterSize(out, 1<<20)
+	// copied 是**已写出的完整行**（0 基下标 → 行内容），只在按行截断时才收集：
+	// 补半截工具调用要回头扫一遍已复制的那些行。
+	var copied [][]byte
+	limit := 0
+	if atSeq > 0 {
+		limit = atSeq
+		copied = make([][]byte, 0, limit)
+	}
+	written := 0
+	for {
+		line, readErr := br.ReadBytes('\n')
+		complete := len(line) > 0 && line[len(line)-1] == '\n'
+		if complete {
+			replaced := bytes.ReplaceAll(line, oldB, newB)
+			if _, err := w.Write(replaced); err != nil {
+				out.Close()
+				return err
+			}
+			if limit > 0 {
+				copied = append(copied, replaced)
+				written++
+				// 到达分叉点：先补齐半截工具调用，然后停止复制。
+				if written >= limit {
+					if err := w.Flush(); err != nil {
+						out.Close()
+						return err
+					}
+					if err := closeOpenToolCalls(w, copied, newID); err != nil {
+						out.Close()
+						return err
+					}
+					// 合成行写进了同一个 bufio：**必须再 flush 一次**，否则它留在
+					// 缓冲区里、随 out.Close() 一起丢掉——文件里就是一份「工具调用
+					// 没有结果」的转录，正是这个函数要修的东西。
+					if err := w.Flush(); err != nil {
+						out.Close()
+						return err
+					}
+					return out.Close()
+				}
+			}
+		}
+		// 没有换行结尾的残行（以及 EOF 时那一段不完整的）整段丢弃。
+		if readErr != nil {
+			break
+		}
+	}
+	if err := w.Flush(); err != nil {
+		out.Close()
+		return err
+	}
+	// 走到这里说明**没在 atSeq 处截到**（atSeq 超过总行数，或转录本来就短）：
+	// 整份都复制过去了，末端没有「半截」这回事，所以也不补。
+	// **不要**把它改成无条件补——那会给最后一条已经闭合的 tool_use 挂一个假的
+	// 「结果未知」，而它的真实结果就在下一行里。
+	return out.Close()
+}
+
+// openToolCallText 是补出来的那条合成工具结果的正文本。
+//
+// 内容口径照 DSH 的 `forks` 版本（`dsh-session/src/repair.ts` 的 `CLOSER_TEXT`）：
+// **不假装成功**，把「结果不知道」这件事明确告诉模型，并提醒带副作用的操作不要盲重试。
+// 写成「成功」会让模型基于错误前提继续；写成空串则可能被当成「工具返回了空」。
+const openToolCallText = "The history inherited by this branch records this tool call starting " +
+	"but does not include its result. The parent session may have completed it after the fork point. " +
+	"Decide whether to retry from the tool semantics: retry only if the operation is read-only or " +
+	"idempotent; if it may have side effects, first verify external state or ask the user. " +
+	"Do not retry blindly."
+
+// closeOpenToolCalls 在按行截断的分叉里补齐「有 tool_use 但没有 tool_result」的调用。
+//
+// 为什么必须补：截断点几乎总是落在一个回合中间，而回合里最常见的一段是
+// `assistant(tool_use)` → `user(tool_result)`。只复制到前者，新转录里就留着一个
+// **永远等不到结果的工具调用**——CLI `--resume` 读这份历史时，模型看到的是
+// 「我调了工具但没有任何返回」，轻则上下文错乱，重则工具调用协议不匹配（API 要求
+// 每个 tool_use 都有配对结果）。DSH 在 `buildForkSeed` 里也是这么做的
+// （`openTurnClosers`，cause 取 `forked`）。
+//
+// @param w 已写完截断前缀的输出流（这些合成行直接追加在它后面）
+// @param copied 已复制的完整行（0 基下标 = 行号）
+// @param sessionID 新会话 id（合成行也要带正确的 sessionId，否则归属校验会挑出来）
+func closeOpenToolCalls(w io.Writer, copied [][]byte, sessionID string) error {
+	if len(copied) == 0 {
+		return nil
+	}
+	// 只统计「还没被结果认领」的 tool_use；按出现顺序保留，顺序进输出。
+	pending := make([]string, 0, 4)
+	seen := make(map[string]bool, 4)
+	for _, line := range copied {
+		var row struct {
+			Type    string `json:"type"`
+			Message struct {
+				Content []struct {
+					Type      string `json:"type"`
+					ID        string `json:"id"`
+					ToolUseID string `json:"tool_use_id"`
+				} `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(line, &row) != nil {
+			continue
+		}
+		// content 可能是字符串（普通 user 消息），那时 Content 是空的，直接跳过。
+		for _, part := range row.Message.Content {
+			switch part.Type {
+			case "tool_use":
+				if part.ID != "" && !seen[part.ID] {
+					seen[part.ID] = true
+					pending = append(pending, part.ID)
+				}
+			case "tool_result":
+				if part.ToolUseID == "" {
+					continue
+				}
+				seen[part.ToolUseID] = true
+				for i, id := range pending {
+					if id == part.ToolUseID {
+						pending = append(pending[:i], pending[i+1:]...)
+						break
+					}
+				}
+			}
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	// 一条 user 行装下所有缺结果的调用：CLI 自己也是这么写的（多个 tool_result 挤在
+	// 一条 user 行的 content 数组里）。
+	parts := make([]map[string]any, 0, len(pending))
+	for _, id := range pending {
+		parts = append(parts, map[string]any{
+			"type":        "tool_result",
+			"tool_use_id": id,
+			"content":     openToolCallText,
+			"is_error":    true,
+		})
+	}
+	row := map[string]any{
+		"type": "user",
+		// 不写 uuid / parentUuid：这两者是 CLI 的消息链标识，编一个假的会与真实链路
+		// 打架；缺省时 CLI 按顺序处理（实测 resume 正常）。
+		"sessionId": sessionID,
+		"message": map[string]any{
+			"role":    "user",
+			"content": parts,
+		},
+		// 标记这一行是我们合成的：排查时能一眼认出来，也方便将来清理。
+		"isSyntheticToolResult": true,
+	}
+	enc, err := json.Marshal(row)
+	if err != nil {
+		return err
+	}
+	if _, err := w.Write(append(enc, '\n')); err != nil {
+		return err
+	}
+	return nil
+}
+
+// cloneSidecar 复制 `<project>/<oldID>/` 这棵目录树，文本文件里的旧 id 一并换掉。
+//
+// 二进制文件（图片附件）原样复制：它们不含 id，走一遍字节替换只是浪费。
+func cloneSidecar(srcDir, dstDir, oldID, newID string) error {
+	st, err := os.Stat(srcDir)
+	if err != nil || !st.IsDir() {
+		// 没有旁路目录是常态（没跑过工具、没有子代理）。
+		return nil
+	}
+	oldB, newB := []byte(oldID), []byte(newID)
+	return filepath.WalkDir(srcDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, relErr := filepath.Rel(srcDir, path)
+		if relErr != nil {
+			return nil
+		}
+		target := filepath.Join(dstDir, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o700)
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return nil
+		}
+		if isTextBytes(data) {
+			data = bytes.ReplaceAll(data, oldB, newB)
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return nil
+		}
+		return os.WriteFile(target, data, 0o600)
+	})
+}
+
+// isTextBytes 粗略判断是不是文本：含 NUL 的当二进制处理。
+func isTextBytes(b []byte) bool {
+	n := len(b)
+	if n > 4096 {
+		n = 4096
+	}
+	return !bytes.ContainsRune(b[:n], 0)
 }
 
 // TranscriptSize 返回某个会话在磁盘上占用的字节数：主转录（同 id 可能有多份，
@@ -1315,4 +1617,61 @@ func validAgentID(id string) bool {
 		return false
 	}
 	return true
+}
+
+// LocateRows 把一串「行身份」（CLI 写在每行 `uuid` 字段里的值）映射成物理行号。
+//
+// 为什么要它：实时流造出来的条目一开始没有行号（那时内容还没落盘），而「从这条回复
+// 分叉」需要行号（`at_seq` 截的是磁盘上的行）。回合结束后转录已经写好，用实时帧
+// 带回来的 `uuid` 就能把行号补齐——实测 2.1.336，同一条消息在实时帧与转录里的
+// `uuid` 是**同一个值**，所以这个映射是可靠的，不需要「重读整份转录再合并」那一套
+// 容易把顺序、时间戳、用量弄乱的重建。
+//
+// 找不到的 key 不出现在返回值里（调用方据此知道「这条还没落盘」）。
+// 同一 uuid 出现多次时取**最后一次**：CLI 会把同一条消息的多个内容块拆成多行，
+// 行的物理顺序就是内容顺序，取最后一个才是这条消息「结束」的位置。
+func LocateRows(projectsDir, id string, keys []string) (map[string]int, error) {
+	if len(keys) == 0 {
+		return map[string]int{}, nil
+	}
+	if !validSessionID(id) {
+		return nil, ErrTranscriptNotFound
+	}
+	path, err := findTranscript(projectsDir, id)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	want := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		if k != "" {
+			want[k] = true
+		}
+	}
+	out := make(map[string]int, len(want))
+	physical := 0
+	// 只认 `uuid` 一个字段：这里不需要走 `scanTranscript` 那套过滤（被过滤掉的行
+	// 同样有 uuid，而我们要的正是**所有**行的物理编号）。
+	err = scanLines(f, 8<<20, func(line []byte) bool {
+		row := physical
+		physical++
+		var meta struct {
+			UUID string `json:"uuid"`
+		}
+		if json.Unmarshal(line, &meta) != nil || meta.UUID == "" {
+			return true
+		}
+		if want[meta.UUID] {
+			out[meta.UUID] = row
+		}
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }

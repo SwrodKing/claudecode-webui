@@ -56,7 +56,14 @@ type fakeMgr struct {
 	lastModelRef manager.ModelRef
 	// modelSwitches 记录运行中的 set_model 热切换（id → 新模型）。
 	modelSwitches map[string]string
+	// onFork 在 fork 返回之前被调用（模拟「起进程之前先把转录复制好」）。
+	onFork func(oldID, newID string)
+	// lastForkAtSeq 是最近一次分叉的截断点（0 = 复制整份）。
+	lastForkAtSeq int
 }
+
+// forkResultID 是 fakeMgr 分叉时固定返回的新 id（合法 UUID：后端会拿它拼文件名）。
+const forkResultID = "22222222-3333-4444-8555-666666666677"
 
 func (f *fakeMgr) cwd() string {
 	if f.subdirCwd != "" {
@@ -145,16 +152,22 @@ func (f *fakeMgr) Fork(oldID, cwd, model, mode string) (manager.Info, error) {
 }
 
 func (f *fakeMgr) ForkWithMode(oldID, cwd, model, mode, sessionMode string) (manager.Info, error) {
-	return f.ForkWithModel(oldID, cwd, manager.ModelRef{Model: model}, mode, sessionMode)
+	return f.ForkWithModel(oldID, cwd, manager.ModelRef{Model: model}, mode, sessionMode, 0)
 }
 
-func (f *fakeMgr) ForkWithModel(oldID, cwd string, ref manager.ModelRef, mode, sessionMode string) (manager.Info, error) {
+func (f *fakeMgr) ForkWithModel(oldID, cwd string, ref manager.ModelRef, mode, sessionMode string, atSeq int) (manager.Info, error) {
 	if f.failOn == "fork" {
 		return manager.Info{}, errFake
 	}
 	f.forked = append(f.forked, oldID)
+	f.lastForkAtSeq = atSeq
+	// 真实的 ForkWithModel 会在起进程**之前**复制转录（否则前端打开是空对话）。
+	// 替身照做：转录文件不存在就没法验证「fork 后立刻能读到历史」。
+	if f.onFork != nil {
+		f.onFork(oldID, forkResultID)
+	}
 	// 用合法 UUID：后端等转录落盘时会用它拼文件名 + 校验格式。
-	return manager.Info{ID: "22222222-3333-4444-8555-666666666677", Cwd: cwd, State: "ready", Provider: ref.Provider, Model: ref.Model, Effort: ref.Effort, Mode: sessionMode}, nil
+	return manager.Info{ID: forkResultID, Cwd: cwd, State: "ready", Provider: ref.Provider, Model: ref.Model, Effort: ref.Effort, Mode: sessionMode}, nil
 }
 
 // NoteModelSwitch 记录运行中的 set_model 热切换。

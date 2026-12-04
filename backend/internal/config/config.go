@@ -52,6 +52,12 @@ type Config struct {
 	// ClaudeHome 是派给 claude 子进程的 HOME（CCWEB_CLAUDE_HOME）。
 	// 默认落在数据目录下，使 claude 的会话转录、登录态与其它持久化文件集中可备份。
 	ClaudeHome string
+	// HistoryDir 是 claude 的会话转录根目录（`<ClaudeHome>/.claude/projects`）。
+	//
+	// 由 ClaudeHome 推导，不单独开放环境变量：它必须与子进程看到的 HOME 一致，
+	// 否则分叉时复制的转录和 CLI 实际读写的就**不是同一份**（分叉出来的对话会
+	// 打开成空页，正是这条不一致的典型症状）。派生而不是双份配置，就没有跑偏的机会。
+	HistoryDir string
 	// SettingsFile 是持久化配置（含第三方端点与密钥）的路径（CCWEB_SETTINGS_FILE）。
 	SettingsFile string
 	// WorkspacesFile 是授权目录 / 当前工作区的持久化路径（CCWEB_WORKSPACES_FILE）。
@@ -267,6 +273,7 @@ func Load(version string) Config {
 		ProjectsRoot:      EnvOr("PROJECTS_ROOT", home),
 		DataDir:           dataDir,
 		ClaudeHome:        claudeHome,
+		HistoryDir:        filepath.Join(claudeHome, ".claude", "projects"),
 		ClaudeVersions:    EnvOr("CLAUDE_VERSIONS", filepath.Join(dataDir, "claude", "versions")),
 		SettingsFile:      EnvOr("SETTINGS_FILE", filepath.Join(dataDir, "settings.json")),
 		WorkspacesFile:    EnvOr("WORKSPACES_FILE", filepath.Join(dataDir, "workspaces.json")),

@@ -77,7 +77,7 @@ type SessionManager interface {
 	Fork(oldID, cwd, model, permissionMode string) (manager.Info, error)
 	// ForkWithMode 让分叉出来的对话沿用原对话的模式。
 	ForkWithMode(oldID, cwd, model, permissionMode, mode string) (manager.Info, error)
-	ForkWithModel(oldID, cwd string, ref manager.ModelRef, permissionMode, mode string) (manager.Info, error)
+	ForkWithModel(oldID, cwd string, ref manager.ModelRef, permissionMode, mode string, atSeq int) (manager.Info, error)
 	// NoteModelSwitch 记录一次运行中的模型热切换，让 Info.Model 跟上进程。
 	NoteModelSwitch(id, model string)
 	Ensure(cwd, model, permissionMode string) (manager.Info, error)
@@ -266,6 +266,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/git/pull", s.authed(s.handleGitPull))
 	s.mux.HandleFunc("GET /api/history", s.authed(s.handleListHistory))
 	s.mux.HandleFunc("GET /api/history/transcript", s.authed(s.handleHistoryTranscript))
+	s.mux.HandleFunc("GET /api/history/rows", s.authed(s.handleHistoryRows))
 	s.mux.HandleFunc("GET /api/history/subagent", s.authed(s.handleHistorySubagent))
 	s.mux.HandleFunc("GET /api/history/subagent-usage", s.authed(s.handleSubagentUsage))
 	s.mux.HandleFunc("GET /api/history/export", s.authed(s.handleHistoryExport))

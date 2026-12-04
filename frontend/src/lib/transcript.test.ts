@@ -162,3 +162,42 @@ describe("itemsFromTranscript", () => {
     expect(itemsFromTranscript({ id: "s-1" } as TranscriptPayload)).toEqual([]);
   });
 });
+
+// 「从这条回复分叉」要靠**物理行号**定位到磁盘上的位置（`at_seq`）。
+// `id` 是纯前端自增、`seq` 会在合并时重排；而 `lines` 的下标也不等于文件行号——
+// 后端把 sidechain / meta 过滤掉了，实测同一位置两套坐标差 2.45 倍。
+describe("itemsFromTranscript 的转录行号", () => {
+  it("用后端给的物理行号，而不是回放数组下标", () => {
+    // 回放数组只有 4 条，但它们在文件里分别是第 0、3、5、9 行。
+    const items = itemsFromTranscript(
+      payload([userLine("第一问"), assistantLine("第一答"), userLine("第二问"), assistantLine("第二答")], {
+        rows: [0, 3, 5, 9],
+      }),
+    );
+    expect(items.filter((i) => i.kind === "user").map((i) => i.row)).toEqual([0, 5]);
+    expect(items.filter((i) => i.kind === "assistant").map((i) => i.row)).toEqual([3, 9]);
+  });
+
+  // 老后端不返回 rows：退回下标（那时整份分叉仍然对，只是半路分叉会偏）。
+  it("后端没给 rows 时退回下标", () => {
+    const items = itemsFromTranscript(payload([userLine("问"), assistantLine("答")]));
+    expect(items.map((i) => i.row)).toEqual([0, 1]);
+  });
+
+  // 被过滤掉的行在回放里根本不存在，所以「物理行号」只可能是后端给的——
+  // 这条钉住前端不要自作主张按内容重算。
+  it("rows 与 lines 严格一一对应", () => {
+    const items = itemsFromTranscript(
+      payload([userLine("问"), assistantLine("答"), userLine("再问")], { rows: [100, 200, 300] }),
+    );
+    expect(items.map((i) => i.row)).toEqual([100, 200, 300]);
+  });
+
+  // 不是从转录来的条目没有行号：分叉点算不出来，界面上就不该有那颗按钮。
+  it("不是从转录来的条目没有行号", () => {
+    const items = itemsFromTranscript(payload([userLine("问"), assistantLine("答")], { truncated: true }));
+    const system = items.find((i) => i.kind === "system");
+    expect(system).toBeDefined();
+    expect(system?.row).toBeUndefined();
+  });
+});

@@ -71,6 +71,16 @@ type Record struct {
 	// 回收之后重开必须按同一个模式起来，否则用户选好的「极简」在一次重启后静默失效，
 	// 模型突然能调 MCP 了而界面上什么都没变。空串按 standard 处理（老记录）。
 	Mode string `json:"mode,omitempty"`
+	// ForkedFrom 是「这条对话由哪条分叉而来」的原对话 id。
+	//
+	// **转录里查不到这件事**：CLI 的 `--resume 旧 --fork-session --session-id 新` 复制
+	// 出来的新 jsonl 与普通转录结构完全一样，原 id 不出现任何一行（实测 2.1.330 扫过
+	// 全部转录）。所以「这是分叉」只能由写它的那一刻记下来，否则刷新/重启之后就永久
+	// 丢了——侧栏那两条同名对话再也分不出哪条是从另一条分出来的。
+	//
+	// 只用于展示（列表带回 `forked_from`，前端在悬浮概览里说明来源）；它**不是**
+	// 「父会话」这类可解析的关系：原对话可能已经被归档、清空（`Rekey`）或删除。
+	ForkedFrom string `json:"forked_from,omitempty"`
 	// Usage 是前端算好的用量快照（上下文 / 缓存命中 / tok/s 的原料）。
 	// 后端不解释内容，只保证它是合法 JSON 对象；重开对话时原样返回给前端。
 	Usage json.RawMessage `json:"usage,omitempty"`
@@ -326,6 +336,22 @@ func (s *Store) SetPermissionMode(id, mode string) error {
 			return ErrNotFound
 		}
 		rec.PermissionMode = mode
+		f.Records[id] = rec
+		return nil
+	})
+}
+
+// SetForkedFrom 记下这条对话分叉自哪一条（只用于展示来源，见 `Record.ForkedFrom`）。
+//
+// 单独一个方法、只在 fork 那一刻调一次：它不是「每次 touch 都刷」的字段，混进
+// UpdateMetaMode 只会让每次发消息多写一遍。空串表示清掉（目前没有调用方这么做）。
+func (s *Store) SetForkedFrom(id, from string) error {
+	return s.mutate(func(f *storedFile) error {
+		rec, ok := f.Records[id]
+		if !ok {
+			return ErrNotFound
+		}
+		rec.ForkedFrom = strings.TrimSpace(from)
 		f.Records[id] = rec
 		return nil
 	})

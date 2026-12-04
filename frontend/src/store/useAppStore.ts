@@ -12,6 +12,7 @@ import { create } from "zustand";
 import { apiFetch, setToken } from "../lib/runtime";
 import { errText } from "../lib/errors";
 import { itemsFromTranscript } from "../lib/transcript";
+import { LOCATE_BATCH, applyRows, pendingRowKeys } from "./rowLocate";
 import {
   appendError,
   settleStreaming,
@@ -484,8 +485,14 @@ interface AppState {
    */
   archiveConversation: (id: string, archived: boolean, force?: boolean) => Promise<boolean>;
   pinConversation: (id: string, pinned: boolean) => Promise<boolean>;
-  /** 从一条对话复制出新会话并打开它；title 是列表里显示的「原名（分叉）」。 */
-  forkConversation: (id: string, title?: string) => Promise<boolean>;
+  /**
+   * 从一条对话复制出新会话并打开它。
+   *
+   * @param title 列表里显示的「原名（N）」（见 lib/forkTitle）。
+   * @param atSeq 转录行号（`Item.row`）；给了就只复制到那一行（含），
+   *   省略 / 0 表示复制整份。
+   */
+  forkConversation: (id: string, title?: string, atSeq?: number) => Promise<boolean>;
   deleteConversation: (id: string) => Promise<boolean>;
   /**
    * 批量删除（历史记录页的多选）。逐条串行走 `deleteConversation`，
@@ -1066,6 +1073,44 @@ async function refreshSubagentUsage(id: string): Promise<void> {
     if (!cur) return {};
     const next = settleSubagents(cur, states);
     return next === cur ? {} : { items: { ...s.items, [id]: next } };
+  });
+}
+
+/**
+ * 把「这一轮实时跑出来的条目」的转录行号补齐（`at_seq` 只能走行号）。
+ *
+ * 为什么非补不可：回答刚输出完时那颗「从这条回复分叉」按钮不出现，要刷新页面才出现
+ * （用户报的原话）。原因是行号只有转录回放才知道，而实时造出来的条目那时还没落盘。
+ *
+ * 只查缺行号的那几个 key（`pendingRowKeys`），拿到就按 `rowKey` 折回去。**不重读整份
+ * 转录**：那要重排顺序 / 时间戳 / 用量，是这套代码最容易出错的地方，而这里只需要
+ * 几个整数。
+ *
+ * 失败静默：下一轮结束或重开对话时会再试；界面只是少一颗按钮，没有别的损失。
+ */
+async function locateRows(id: string): Promise<void> {
+  const cur = useAppStore.getState().items[id];
+  if (!cur || cur.length === 0) return;
+  const keys = pendingRowKeys(cur);
+  if (keys.length === 0) return;
+  let rows: Record<string, number> = {};
+  try {
+    for (let i = 0; i < keys.length; i += LOCATE_BATCH) {
+      const batch = keys.slice(i, i + LOCATE_BATCH);
+      const res = await apiFetch<{ rows?: Record<string, number> }>(
+        `/api/history/rows?id=${encodeURIComponent(id)}&keys=${encodeURIComponent(batch.join(","))}`,
+      );
+      if (res?.rows) rows = { ...rows, ...res.rows };
+    }
+  } catch {
+    return;
+  }
+  if (Object.keys(rows).length === 0) return;
+  useAppStore.setState((s) => {
+    const live = s.items[id];
+    if (!live) return {};
+    const next = applyRows(live, rows);
+    return next === live ? {} : { items: { ...s.items, [id]: next } };
   });
 }
 
@@ -2645,16 +2690,19 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
 
   /**
-   * 分叉会话（对齐 DSH）：后端用 `--resume 旧 --fork-session --session-id 新` 复制历史，
-   * 新 id 由后端生成并落元数据，回来后直接打开新对话。
+   * 分叉会话（对齐 DSH）：后端把原转录复制成新 id 的一份（**起进程之前**，
+   * 见 `manager.ForkWithModel`），新 id 由后端生成并落元数据，回来后直接打开新对话。
+   *
+   * `atSeq > 0` 表示「从某条回答处分叉」：只复制到那一行为止（转录行号，见
+   * `Item.row`）。省略或 0 = 复制整份（侧栏菜单）。
    *
    * 新会话要「继承」的是上下文，不是权限：fork 是独立进程，会话级授权要重新审批。
    */
-  forkConversation: async (id, title) => {
+  forkConversation: async (id, title, atSeq) => {
     try {
       const res = await apiFetch<{ id?: string }>("/api/conversations/fork", {
         method: "POST",
-        body: JSON.stringify({ id, title }),
+        body: JSON.stringify(atSeq && atSeq > 0 ? { id, title, at_seq: atSeq } : { id, title }),
       });
       await get().refreshConversations();
       // 没有新 id 等于分叉没成（正常情况下后端一定给）：别让调用方以为开了一条新对话。
@@ -3858,6 +3906,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
         if (usage && isTurnResult(ev.data)) void persistUsage(sid, usage);
         // 子代理的累计消耗只有后端扫转录才准（实时那条是估算，见 refreshSubagentUsage）。
         if (isTurnResult(ev.data)) void refreshSubagentUsage(sid);
+        // 回合结束就有转录了：把这一轮实时条目的行号补齐，「从这条回复分叉」
+        // 立刻可用，不必等用户刷新页面（见 store/rowLocate）。
+        if (isTurnResult(ev.data)) void locateRows(sid);
         // 这一轮正常结束：把待发送的队首发出去。被中断 / 出错时留在队列里
         // （shouldFlushAfter 的判定与理由见 lib/queue.ts）。
         if (shouldFlushAfter(ev.data)) void get().flushQueued(sid);

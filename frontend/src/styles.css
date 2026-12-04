@@ -541,6 +541,26 @@ pre {
     bottom: -1px;
   }
 
+  /* 会话行的标题：长过一格时，悬停这一行滚到尾部再停下（对齐 DSH 的 title marquee）。
+     分叉的编号、被截掉的问题后半句都在尾部，光靠 `truncate` 永远看不见。
+
+     **滚动本身不在这里**：由 `lib/titleMarquee` 的 `startTitleScroll` 用 rAF 逐帧推进
+     （`scroll-behavior: smooth` 的时长由浏览器定，实测几百毫秒就甩到底，看不清），
+     `text-overflow: clip` 也用内联样式改——`truncate` 的 `ellipsis` 在 Tailwind 的
+     utilities 层，比这里的 components 层靠后，写在这里会被它盖掉。
+
+     这里只留一条：`.side-title-scroll` 要能滚，靠的是 `truncate` 给的
+     `overflow: hidden` 与 `white-space: nowrap`，不需要额外声明。
+     保留这个类名是为了给 JS 一个稳定的选择器。 */
+  .side-title-scroll {
+    /* 滚动位置只在悬停期间由 JS 改；这里不做任何动画。 */
+    scrollbar-width: none;
+  }
+
+  .side-title-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
   /* 路径从**开头**省略：右对齐的 RTL 容器把溢出的左侧剪掉，`text-overflow`
      的省略号就落在开头；内层 span 固定 LTR，免得斜杠与中文在 bidi 里被重排
      （纯 RTL 容器下 `…/a/b` 会渲染成 `b/a/…` 甚至让末尾探出一截）。 */

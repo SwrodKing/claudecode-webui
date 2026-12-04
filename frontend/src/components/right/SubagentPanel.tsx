@@ -205,6 +205,9 @@ export function SubagentPanel({ sessionId, agentId }: { sessionId: string; agent
           items={merged}
           running={running}
           empty={t("子代理还没有输出", "No output from this subagent yet")}
+          // 子代理没有自己的转录文件可以截断分叉：这颗按钮在这里点了只会分叉主对话，
+          // 语义完全不对，直接不给。
+          forkable={false}
         />
       </div>
     </div>

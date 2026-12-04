@@ -103,18 +103,38 @@ export function applyCLI(
   // `isVisibleInTranscriptOnly`）。它是给模型看的续接提示，不是用户说的话——
   // 不挡的话界面里就是一条占满半屏的英文摘要气泡（见 lib/continuation.ts）。
   if (m.type === "user" && isInjectedUserRow(m)) return items;
+  // 这一帧造出来的条目都挂上「转录行身份」：
+  //   - `row` 只有转录回放知道（后端按物理行号给），直接由 `opts` 带进来；
+  //   - `rowKey` 就是这一行的 `uuid`——实时帧与转录里是**同一个值**（实测 2.1.336），
+  //     回合结束后可以拿它去后端换行号（见 `store/rowLocate`），
+  //     「从这条回复分叉」按钮因此不必等刷新页面才出现。
+  const tagged = (out: Item[]): Item[] => {
+    const rowKey = typeof m.uuid === "string" && m.uuid !== "" ? m.uuid : undefined;
+    if (rowKey === undefined && opts.row === undefined) return out;
+    let changed = false;
+    const next = out.map((it) => {
+      if (it.row !== undefined || (rowKey !== undefined && it.rowKey !== undefined)) return it;
+      changed = true;
+      return {
+        ...it,
+        ...(opts.row !== undefined ? { row: opts.row } : {}),
+        ...(rowKey !== undefined ? { rowKey } : {}),
+      };
+    });
+    return changed ? next : out;
+  };
   switch (m.type) {
     case "stream_event":
-      return applyStreamEvent(items, m, at);
+      return tagged(applyStreamEvent(items, m, at));
     case "assistant":
-      return applyAssistant(items, m, at);
+      return tagged(applyAssistant(items, m, at));
     case "user":
-      return applyUser(items, m, at, opts);
+      return tagged(applyUser(items, m, at, opts));
     case "result":
       return applyResult(items, m, at, usageHint);
     case "system":
       // 任务事件（子代理 / 后台命令）要先折进对应的工具卡片，再走通用 system 渲染。
-      return applyTaskEvent(items, m, at) ?? applySystem(items, m, at);
+      return tagged(applyTaskEvent(items, m, at) ?? applySystem(items, m, at));
     case "conversation_reset":
       // `/clear`（以及退出计划模式时选「清空上下文」）让 CLI 丢掉整份对话历史。
       // 这是**用户必须知道**的事：他的上下文被清空了，而界面上还留着清空前的消息。
