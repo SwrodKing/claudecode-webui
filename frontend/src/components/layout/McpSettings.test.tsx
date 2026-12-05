@@ -110,9 +110,11 @@ describe("McpSettings", () => {
     const card = document.querySelector('[data-mcp-card="schedule"]') as HTMLElement;
     expect(card).not.toBeNull();
     const header = within(card).getByRole("button", { name: /自动化任务/ });
-    // 收起态：一行标题 + 摘要，正文不渲染（与内置搜索、内置浏览器一致）。
+    // 收起态：一行标题，正文不渲染（与内置搜索、内置浏览器一致）。
+    // 摘要留空——服务名 ccweb-schedule 在下面的用户级列表里已经出现过一次，
+    // 而这张卡上用户改不了任何东西。
     expect(header).toHaveAttribute("aria-expanded", "false");
-    expect(header).toHaveTextContent("ccweb-schedule");
+    expect(header).not.toHaveTextContent("ccweb-schedule");
     expect(card).not.toHaveTextContent(/到点由本应用把消息发进指定的对话/);
 
     fireEvent.click(header);
@@ -173,7 +175,6 @@ describe("McpSettings", () => {
     await screen.findByText("/bin/ccweb mcp-schedule");
     expect(screen.getByText("内置")).toBeInTheDocument();
     // 按行断言：内置那一行只有探测与停用，没有编辑/删除。
-    // 用命令行定位而不是服务名——页面顶部那张自动化任务说明卡片里也有 `ccweb-schedule`。
     const row = screen.getByText("/bin/ccweb mcp-schedule").closest(".rounded-xl") as HTMLElement;
     expect(within(row).getByRole("button", { name: "探测" })).toBeInTheDocument();
     expect(within(row).getByRole("button", { name: "停用" })).toBeInTheDocument();

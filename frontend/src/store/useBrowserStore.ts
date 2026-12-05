@@ -17,6 +17,8 @@ interface BrowserState {
   install: (source?: string) => Promise<void>;
   cancel: () => Promise<void>;
   remove: () => Promise<void>;
+  /** 清掉升级后留下的旧版本运行时（当前版本保留）。 */
+  prune: () => Promise<void>;
   setError: (msg: string | null) => void;
 }
 
@@ -60,6 +62,15 @@ export const useBrowserStore = create<BrowserState>((set) => ({
     set({ busy: true, error: null });
     try {
       set({ status: await apiFetch<BrowserStatus>("/api/browser", { method: "DELETE" }), busy: false });
+    } catch (e) {
+      set({ error: errText(e), busy: false });
+    }
+  },
+
+  prune: async () => {
+    set({ busy: true, error: null });
+    try {
+      set({ status: await apiFetch<BrowserStatus>("/api/browser/prune", { method: "POST" }), busy: false });
     } catch (e) {
       set({ error: errText(e), busy: false });
     }

@@ -1076,6 +1076,14 @@ export interface BrowserStatus {
   note: string;
   error: string;
   source: string;
+  /**
+   * 磁盘上**别的** playwright 版本目录（升级 ccweb 之后留下的）。
+   *
+   * 运行时按版本分目录：升级二进制之后当前版本那份是空的、`installed` 为 false，
+   * 界面这时说「未安装」会让人以为自己记错了。这份列表说明真相，并让用户能把
+   * 旧的那份（几百 MB）清掉而保留当前版本。
+   */
+  stale_versions: string[];
   running: boolean;
   /** 正在跑启动自检：结论还没出来，「可用」这时只是「还没测出问题」。 */
   testing: boolean;

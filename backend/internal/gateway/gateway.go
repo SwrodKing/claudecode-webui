@@ -324,6 +324,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/browser/install", s.authed(s.handleBrowserInstall))
 	s.mux.HandleFunc("POST /api/browser/cancel", s.authed(s.handleBrowserCancel))
 	s.mux.HandleFunc("DELETE /api/browser", s.authed(s.handleBrowserRemove))
+	// 清理升级后留下的旧版本目录（当前版本保留）。
+	s.mux.HandleFunc("POST /api/browser/prune", s.authed(s.handleBrowserPrune))
 	// 命令沙箱依赖（bubblewrap）：状态与安装。沙箱开关本身走
 	// `POST /api/sandbox/config`（保存 + 按新配置重启存活会话）——**不要**让它退回
 	// `PUT /api/settings`：那条路是所有设置页共用的，绝不能顺手重启会话。

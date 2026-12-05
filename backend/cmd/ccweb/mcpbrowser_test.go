@@ -111,7 +111,7 @@ func TestCallBrowserToolWithoutRuntime(t *testing.T) {
 	if status.IsError {
 		t.Fatalf("status 在未安装时也要能回答: %+v", status)
 	}
-	if text := status.Content[0]["text"].(string); !strings.Contains(text, "未安装") || !strings.Contains(text, "1.63.0") {
+	if text := status.Content[0]["text"].(string); !strings.Contains(text, "未安装") || !strings.Contains(text, browserbin.PlaywrightVersion) {
 		t.Fatalf("status 文案 = %q", text)
 	}
 

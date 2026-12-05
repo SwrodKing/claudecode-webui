@@ -43,6 +43,7 @@ export function BrowserSettings() {
   const install = useBrowserStore((s) => s.install);
   const cancel = useBrowserStore((s) => s.cancel);
   const remove = useBrowserStore((s) => s.remove);
+  const prune = useBrowserStore((s) => s.prune);
 
   useEffect(() => {
     void load();
@@ -61,23 +62,29 @@ export function BrowserSettings() {
   const missing = kernels.filter((k) => !k.installed).length;
   const percent =
     status && status.total > 0 ? Math.max(0, Math.min(100, Math.round((status.progress / status.total) * 100))) : 0;
+  // 磁盘上还留着别的版本目录 = 升级过 ccweb，当前版本那份还没装。
+  const stale = status?.stale_versions ?? [];
 
+  // 摘要要能区分三种「没装」：从来没装过、升级后需要按新版本重装、以及真的缺 node。
+  // 三者在界面上长得一模一样的话，升级之后用户会以为自己记错了（旧版本明明还在）。
   const summary = !status
     ? ""
     : running
       ? phaseLabel(status.phase, t)
       : installed
         ? t("已就绪", "Ready")
-        : status.node_path
-          ? t("未安装", "Not installed")
-          : t("缺少 node", "node missing");
+        : !status.node_path
+          ? t("缺少 node", "node missing")
+          : stale.length > 0
+            ? t("需要重装", "Reinstall needed")
+            : t("未安装", "Not installed");
 
   const confirmRemove = async () => {
     const ok = await askConfirm({
       title: t("删除浏览器运行时？", "Remove browser runtime?"),
       message: t(
-        `会删掉已下载的 Playwright ${status?.playwright ?? ""} 与 ${kernels.length} 个内核（约 285MB）。\n\n已经打开浏览器的会话会失效，重开对话后需要重新安装。`,
-        `This deletes Playwright ${status?.playwright ?? ""} and ${kernels.length} browser build(s) (~285MB).\n\nSessions with an open browser will break until you reinstall.`,
+        `会删掉已下载的 Playwright ${status?.playwright ?? ""} 与 ${kernels.length} 个内核（约 300MB）。\n\n已经打开浏览器的会话会失效，重开对话后需要重新安装。`,
+        `This deletes Playwright ${status?.playwright ?? ""} and ${kernels.length} browser build(s) (~300MB).\n\nSessions with an open browser will break until you reinstall.`,
       ),
       confirmText: t("删除", "Remove"),
       danger: true,
@@ -87,32 +94,14 @@ export function BrowserSettings() {
 
   return (
     <div className="mb-5">
+      {/* 标题行没有任何动作：这一块的动作（安装 / 重新安装 / 取消 / 删除）全部在卡片内部，
+          与它们各自的对象放在一起——「取消」跟着进度条走，「安装 / 删除」跟着运行时目录走。
+          收起时也不需要够得着任何按钮：摘要已经说了现在是什么状态。 */}
       <Collapsible
         title={t("内置浏览器（Playwright）", "Built-in browser (Playwright)")}
         icon={<IconMonitor size={13} />}
         summary={summary}
         tone="muted"
-        actions={
-          running ? (
-            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void cancel()}>
-              {t("取消", "Cancel")}
-            </Button>
-          ) : installed ? (
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void install()} icon={<IconDownload size={12} />}>
-              {t("重新安装", "Reinstall")}
-            </Button>
-          ) : (
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={busy || !status?.node_path}
-              onClick={() => void install()}
-              icon={<IconDownload size={12} />}
-            >
-              {t("安装", "Install")}
-            </Button>
-          )
-        }
       >
         <p className="mb-2 text-[11px] leading-relaxed text-muted">
           {t(
@@ -136,6 +125,28 @@ export function BrowserSettings() {
                 "找不到 node：内置浏览器需要 node 运行时（本应用安装时依赖 nodejs_v24）。装回 node 之后刷这一页。",
                 "node not found: the built-in browser needs a node runtime (this app depends on nodejs_v24). Install it and reload this page.",
               )}
+            </span>
+          </div>
+        )}
+
+        {/* 升级 ccweb 之后运行时目录按新版本重建，旧的那份还在磁盘上。
+            这句必须说清楚：否则界面写着「未安装」，用户会以为自己记错了、
+            或者点「重新安装」以为能升级（它只会按当前锁定的版本重下一份）。
+            两个阶段说的不是同一件事：还没装新版本时说「去装」，装好了就只说
+            「旧版本可以清掉」——后一种还说「重装一次即可」就是在叫人白下一遍。 */}
+        {status && stale.length > 0 && !running && (
+          <div className="mb-2 flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-warn dark:border-amber-900/60 dark:bg-amber-950/30">
+            <IconAlert size={12} className="mt-0.5 shrink-0" />
+            <span className="min-w-0 break-words">
+              {installed
+                ? t(
+                    `旧版本 ${stale.join("、")} 的运行时仍占着磁盘，可以清掉（下面「清理旧版本」）。`,
+                    `The runtime for ${stale.join(", ")} is still on disk and can be removed (use “Remove old version(s)” below).`,
+                  )
+                : t(
+                    `已升级到 playwright ${status.playwright}：旧版本 ${stale.join("、")} 的运行时仍然占着磁盘，按新版本重装一次即可（装好后可以清掉旧版本）。`,
+                    `Upgraded to playwright ${status.playwright}: the runtime for ${stale.join(", ")} is still on disk. Install once for the new version; the old one can then be removed.`,
+                  )}
             </span>
           </div>
         )}
@@ -188,6 +199,13 @@ export function BrowserSettings() {
               </span>
               {status?.total ? <span className="shrink-0 font-mono">{percent}%</span> : null}
             </div>
+            {/* 「取消」贴在进度条下面：它只对「这一次安装」有意义，离进度越近越好找。
+                放在标题行会让人以为它能取消别的东西，也够不着——安装中这一块是展开的。 */}
+            <div className="mt-2">
+              <Button size="sm" variant="secondary" disabled={busy} onClick={() => void cancel()}>
+                {t("取消", "Cancel")}
+              </Button>
+            </div>
           </div>
         )}
 
@@ -195,10 +213,30 @@ export function BrowserSettings() {
           <div className="mt-2 text-[11px] leading-relaxed text-danger">{status.error}</div>
         )}
 
+        {/* 安装 / 重新安装与「删除运行时」同一排：它们动的是同一份运行时目录，
+            放在一起才看得出取舍。 */}
         <div className="mt-2 flex flex-wrap items-center gap-2">
+          {!running && (
+            <Button
+              size="sm"
+              variant={installed ? "ghost" : "primary"}
+              disabled={busy || !status?.node_path}
+              onClick={() => void install()}
+              icon={<IconDownload size={12} />}
+            >
+              {installed ? t("重新安装", "Reinstall") : t("安装", "Install")}
+            </Button>
+          )}
           {installed && !running && (
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => void confirmRemove()} icon={<IconTrash size={12} />}>
               {t("删除运行时", "Remove runtime")}
+            </Button>
+          )}
+          {/* 旧版本只在**当前版本装好之后**才提供清理：先装新的再清旧的，
+              否则一点就是「旧的删了、新的还没下」，中间这段时间浏览器完全不可用。 */}
+          {installed && !running && stale.length > 0 && (
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void prune()} icon={<IconTrash size={12} />}>
+              {t(`清理旧版本（${stale.join("、")}）`, `Remove old version(s) (${stale.join(", ")})`)}
             </Button>
           )}
           {installed && missing > 0 && (

@@ -3,6 +3,7 @@ package gateway
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -147,6 +148,7 @@ func TestBrowserRoutesWithoutManager(t *testing.T) {
 		{http.MethodPost, "/api/browser/install"},
 		{http.MethodPost, "/api/browser/cancel"},
 		{http.MethodDelete, "/api/browser"},
+		{http.MethodPost, "/api/browser/prune"},
 	} {
 		rec := mcpReq(t, srv, tc.method, tc.target, "secret", "")
 		if rec.Code != http.StatusServiceUnavailable {
@@ -181,5 +183,39 @@ func TestBrowserStatusRoute(t *testing.T) {
 	}
 	if st.Installed {
 		t.Fatal("空目录不该是已安装")
+	}
+}
+
+// /api/browser/prune 只清旧版本，且必须挂鉴权（与其余 browser 路由同一档）。
+func TestBrowserPruneRoute(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	dir := t.TempDir()
+	mgr, err := browserbin.Open(filepath.Join(dir, "browser"))
+	if err != nil {
+		t.Fatalf("browserbin.Open: %v", err)
+	}
+	srv.d.Browser = mgr
+	// 一个旧版本目录（升级之后留下的那份）。
+	old := filepath.Join(dir, "browser", "playwright", "0.99.0")
+	if err := os.MkdirAll(old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if rec := mcpReq(t, srv, http.MethodPost, "/api/browser/prune", "", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("无 token 应 401，实际 %d", rec.Code)
+	}
+	rec := mcpReq(t, srv, http.MethodPost, "/api/browser/prune", "secret", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("prune %d: %s", rec.Code, rec.Body.String())
+	}
+	var st browserbin.Status
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.StaleVersions) != 0 {
+		t.Fatalf("清理之后不该再报旧版本: %v", st.StaleVersions)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("旧版本目录应已删除: %v", err)
 	}
 }

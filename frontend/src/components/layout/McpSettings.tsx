@@ -304,18 +304,19 @@ export function McpSettings({
         {/* 自动化任务：与上面两块同一排「内置能力」，也是一块默认收起的折叠块——
             这一排的样子必须一致（一行标题 + 摘要，点开才看内容），否则第三块像
             贴错了位置。但它只有说明：任务在侧栏的「自动化任务」页里建、在用户级
-            列表里停用，所以没有 actions、没有表单。 */}
+            列表里停用，所以没有 actions、没有表单。
+            **摘要留空**：服务名 ccweb-schedule 在下面的用户级列表里已经出现过一次，
+            写在这里只是把内部名字重复给用户看，而他在这张卡上改不了任何东西。 */}
         <div className="mb-5" data-mcp-card="schedule">
           <Collapsible
             title={t("自动化任务", "Scheduled tasks")}
             icon={<IconClock size={13} />}
-            summary="ccweb-schedule"
             tone="muted"
           >
             <p className="text-[11px] leading-relaxed text-muted">
               {t(
-                "让模型按时间办事：说一句「每天早上 9 点提醒我」，它就落成一条任务，到点由本应用把消息发进指定的对话（新建一条，或接着某条聊）。任务在左侧栏的「自动化任务」里查看和修改，这一页不需要配。",
-                "Runs work on a schedule: “remind me every day at 9” becomes a task, and the app delivers the message into a conversation when it is due (new or resumed). Tasks are managed under Scheduled tasks on the left; nothing to set up here.",
+                "让模型按时间办事：说一句「每天早上 9 点提醒我」，它就落成一条任务，到点由本应用把消息发进指定的对话（新建一条，或接着某条聊）。",
+                "Runs work on a schedule: “remind me every day at 9” becomes a task, and the app delivers the message into a conversation when it is due (new or resumed).",
               )}
             </p>
           </Collapsible>

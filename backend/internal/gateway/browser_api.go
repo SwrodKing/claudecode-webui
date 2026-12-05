@@ -147,3 +147,20 @@ func (s *Server) handleBrowserRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, s.d.Browser.Status())
 }
+
+// handleBrowserPrune 删掉升级后留下的旧版本运行时（当前版本保留）。
+//
+// 与 DELETE /api/browser 分开：那个删整个 `playwright/` 目录（连同能用的那份），
+// 是「不再用这个功能了」；这里只清旧版本。升级 ccweb 之后当前版本目录是空的、
+// 界面显示「未安装」而旧版本还占着几百 MB——这一颗就是给那个场景的。
+func (s *Server) handleBrowserPrune(w http.ResponseWriter, r *http.Request) {
+	if s.d.Browser == nil {
+		writeErr(w, "内置浏览器未启用", http.StatusServiceUnavailable)
+		return
+	}
+	if _, err := s.d.Browser.PruneStale(); err != nil {
+		writeBrowserError(w, err)
+		return
+	}
+	writeJSON(w, s.d.Browser.Status())
+}

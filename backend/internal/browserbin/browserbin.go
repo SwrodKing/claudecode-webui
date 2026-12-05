@@ -13,7 +13,7 @@
 //	<root>/playwright/<版本>/browsers/chromium-<build>/
 //
 // 固定版本：升级只改下面三个常量，`browsers/<build>` 由 playwright 自己的
-// browsers.json 决定（1.63.0 → chromium 1243）。不跟随 latest：
+// browsers.json 决定（1.65.2 → chromium 1255）。不跟随 latest：
 // 「今天能跑」与「三个月后还能跑同一份页面」是两件事。
 //
 // **为什么只有 Chromium**：playwright 的 Firefox 是打过补丁的 build，链接系统
@@ -33,6 +33,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -43,7 +44,7 @@ import (
 )
 
 // PlaywrightVersion 是固定的 playwright 包版本，同时决定下面两个内核的 build 号。
-const PlaywrightVersion = "1.63.0"
+const PlaywrightVersion = "1.65.2"
 
 // RunnerName 是随包释放到运行时目录里的驱动脚本名（go:embed，见 install.go）。
 const RunnerName = "runner.mjs"
@@ -78,8 +79,8 @@ var Kernels = []Kernel{
 	{
 		ID:      "chromium",
 		Label:   "Chromium 无头内核",
-		Version: "153.0.8010.12",
-		Build:   "1243",
+		Version: "159.0.8154.6",
+		Build:   "1255",
 		Install: "chromium-headless-shell",
 		Dir:     "chromium_headless_shell",
 	},
@@ -168,6 +169,16 @@ type Status struct {
 	Error string `json:"error"`
 	// Source 是当前选择的 npm 源。
 	Source string `json:"source"`
+	// StaleVersions 列出磁盘上**别的** playwright 版本目录（升级 ccweb 之后留下的）。
+	//
+	// 运行时按版本分目录（`playwright/<版本>/`），所以升级二进制之后当前版本那份
+	// 是空的、Ready 为 false——界面这时说「未安装」会让人以为自己记错了，而真相是
+	// 「旧版本还在，需要按新版本重装一次」。这份列表就是那个真相，顺带告诉用户
+	// 旧的那份还占着多少地方（由界面自己算或只看版本号）。
+	//
+	// 只报名字，不在这里删：删旧目录是用户的动作（`Remove` 会连当前版本一起删，
+	// 想只清旧的见 `PruneStale`）。
+	StaleVersions []string `json:"stale_versions"`
 	// Running 表示安装任务正在进行。
 	Running bool `json:"running"`
 	// Testing 表示正在跑启动自检（结论还没出来）。界面用它区分
@@ -373,6 +384,50 @@ func (m *Manager) browserEnv() []string {
 // ErrNotInstalled 表示运行时还没装。
 var ErrNotInstalled = errors.New("browserbin: 浏览器运行时未安装")
 
+// staleVersions 列出 `playwright/` 下除当前版本之外的目录（升序，便于稳定显示）。
+//
+// 判定「是别的版本」只看目录名不等于 PlaywrightVersion：不校验里面有没有
+// node_modules —— 装了一半被取消的那份同样该报出来（它一样占地方、一样该清）。
+func (m *Manager) staleVersions() []string {
+	entries, err := os.ReadDir(filepath.Join(m.dir, "playwright"))
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() || e.Name() == PlaywrightVersion || e.Name() == ".tmp" {
+			continue
+		}
+		out = append(out, e.Name())
+	}
+	sort.Strings(out)
+	return out
+}
+
+// PruneStale 删掉除当前版本之外的运行时目录，返回删掉的版本号。
+//
+// 为什么单独一个动作、而不是让 `Remove` 顺手做：`Remove` 删的是整个 `playwright/`
+// 目录（连同当前版本），那是「我不再用这个功能了」；这里删的是「升级后留下的旧版本」，
+// 用户点完之后当前版本仍然可用。两者混成一个动作，升级后想清旧目录的人会先把
+// 能用的那份删掉。
+//
+// 正在安装时拒绝：那时 `playwright/` 里可能有正在写的目录。
+func (m *Manager) PruneStale() ([]string, error) {
+	m.mu.Lock()
+	busy := m.job != nil && m.job.running
+	m.mu.Unlock()
+	if busy {
+		return nil, ErrBusy
+	}
+	stale := m.staleVersions()
+	for _, v := range stale {
+		if err := os.RemoveAll(filepath.Join(m.dir, "playwright", v)); err != nil {
+			return nil, fmt.Errorf("browserbin: 删除旧版本 %s: %w", v, err)
+		}
+	}
+	return stale, nil
+}
+
 // Status 返回当前快照。
 func (m *Manager) Status() Status {
 	node, _ := m.NodePath()
@@ -402,6 +457,7 @@ func (m *Manager) Status() Status {
 		}
 		st.Kernels = append(st.Kernels, ks)
 	}
+	st.StaleVersions = m.staleVersions()
 	st.Installed = m.Ready()
 	if !st.Installed {
 		st.Phase = ""

@@ -414,9 +414,10 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
 - MCP 路由：`GET /api/mcp`、`POST /api/mcp`、`DELETE /api/mcp`、`POST /api/mcp/enabled`、
   `POST /api/mcp/probe`。项目级操作先过 `authorizedCwd`；探测只接受已保存的服务名
   （不许把命令塞进请求体，否则等于免审批执行任意命令）。细节见根 AGENTS.md 坑库 [`4.11`](../docs/pitfalls/claudebin-skills-mcp.md)。
-- 内置浏览器运行时路由：`GET /api/browser`、`POST /api/browser/install|cancel`、
+- 内置浏览器运行时路由：`GET /api/browser`、`POST /api/browser/install|cancel|prune`、
   `DELETE /api/browser`。安装是后台任务（接口立即返回，进度靠轮询 status，和 claude 版本
-  下载同一形态）；`Deps.Browser` 为 nil 时 503。细节见根 AGENTS.md 坑库 [`4.23`](../docs/pitfalls/browser.md)。
+  下载同一形态）；`Deps.Browser` 为 nil 时 503。`prune` 只删升级后留下的**旧版本**运行时，
+  `DELETE` 删整个 `playwright/`——两个动作不能合并（见坑库 [`4.23`](../docs/pitfalls/browser.md)）。
 - 插件路由：`GET /api/plugins`、`GET /api/plugins/available`（目录分页/搜索，服务端过滤）、
   `POST /api/plugins/refresh|install|enabled|update|uninstall|marketplace`、
   `GET /api/plugins/details`。变更动作是**单槽后台任务**（并发回 409），project 作用域先过

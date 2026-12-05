@@ -14,12 +14,24 @@
   ——旧路径不存在、界面报「找不到 node」，而环境里明明有一个能用的。这也符合第 3 节
   第 2 条「禁止硬编码 `/var/apps`」。找不到就是真的没有：安装按钮会直接报错，
   而不是下载完才失败。
-- **版本是钉死的**：`browserbin.PlaywrightVersion` 决定内核 build（1.63.0 → chromium 1243），
+- **版本是钉死的**：`browserbin.PlaywrightVersion` 决定内核 build（1.65.2 → chromium build 1255 / 159.0.8154.6），
   `Kernels` 里的 `Version` 是给界面看的内核版本号。升级只改这两个常量，
   `browserbin_test.go` 会钉住它们——它们是产品承诺，不是「跟着 npm latest 走」。
+  **没有任何「检查更新」**：界面上那颗「重新安装」只按当前锁定的版本重下一份
+  （内核损坏、自检起不来时用），不要把它的文案写成「升级」。
+- **运行时按版本分目录，所以升级二进制之后是「需要重装」而不是「未安装」**：
+  `runtimeDir()` = `playwright/<PlaywrightVersion>`，换常量之后当前版本目录是空的、
+  `Ready()` 为 false。界面必须能把这件事和「从来没装过」区分开——否则用户会以为
+  自己记错了（旧版本明明在盘上）。`Status.StaleVersions` 报出 `playwright/` 下
+  **除当前版本之外**的目录（`.tmp` 不算），摘要据此说「需要重装」，卡片里给一句
+  说明 + 一颗 `POST /api/browser/prune` 的「清理旧版本」。
+  两条约束：① **清理旧版本只在当前版本装好之后才给按钮**——先装新的再清旧的，
+  否则中间那段时间浏览器完全不可用；② `PruneStale` 与 `Remove` 是两个动作
+  （前者只删别的版本、后者删整个 `playwright/`），混成一个的话「升级后清旧目录」
+  的人会先把能用的那份删掉。
 - **只装 headless shell，不装完整 Chromium**：本功能只跑 `headless: true`，playwright 在
   无头下用的就是 `chromium-headless-shell`。两者解压后分别是 261MB 与 393MB，装完整版
-  那份永远用不到（整个运行时 **285MB**，不是 677MB）。ffmpeg 是安装流程的固定产物，
+  那份永远用不到（1.65.2 实测整个运行时 **306MB**，不是 677MB）。ffmpeg 是安装流程的固定产物，
   只有 5MB、留着不动——删了反而要解释「这里为什么少一块」。runner 收到 `headless: false`
   会直接报「只提供无头模式」，而不是去找一个没装的完整 Chromium 然后报「可执行文件不存在」。
   `Kernel.Install`（CLI 用的名字）与 `Kernel.Dir`（缓存目录前缀）因此是两个字段：
@@ -28,8 +40,10 @@
   playwright 的 Firefox 链接系统 `libnss3`，Firefox 155 要 `NSS_3.126`、退到 Firefox 119
   （playwright 1.40）仍要 `NSS_3.80`，而系统只导出到 `NSS_3.79`；119 还额外缺
   `libdbus-glib-1.so.2`。要过 NSS 这关得退到 Firefox ~117（playwright 1.38），
-  那会把 Chromium 从 153 一起拉到 117。**不要再为 Firefox 降 playwright 版本**：
+  那会把 Chromium 一起拉回四年前。**不要再为 Firefox 降 playwright 版本**：
   收益是一个四年前的内核，代价是主内核退回四年前。`Kernels` 仍是切片，将来能跑时加一行。
+  **升级到 1.65.2 之后这条结论没变**（2026-12 复核）：它对应的 Firefox 是 159.0（build 1572），
+  一样链系统 libnss3，仍未实测通过；Chromium 159 则实测可以（见下条）。
 - **运行时由本应用托管下载**，装到 `CCWEB_BROWSER_DIR`（默认 `<数据目录>/browser`），
   不进系统、不依赖用户的 npm：npm 包走 claudebin 同一套源（npmmirror/tencent/huawei/official），
   内核由 playwright 自己的 CLI 下载，`PLAYWRIGHT_DOWNLOAD_HOST` 在 npmmirror 源下指到

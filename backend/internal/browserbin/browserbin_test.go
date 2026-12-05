@@ -20,10 +20,10 @@ import (
 // 固定版本是产品承诺：升级内核必须是一次显式的改动，而不是跟着 npm 漂移。
 // 这三个值还与界面文案、文档里的写法绑定，改一处要一起改。
 func TestPinnedVersions(t *testing.T) {
-	if PlaywrightVersion != "1.63.0" {
+	if PlaywrightVersion != "1.65.2" {
 		t.Fatalf("PlaywrightVersion = %q，升级时请同步 README/AGENTS 与界面文案", PlaywrightVersion)
 	}
-	want := map[string]string{"chromium": "1243"}
+	want := map[string]string{"chromium": "1255"}
 	if len(Kernels) != len(want) {
 		t.Fatalf("Kernels = %+v", Kernels)
 	}
@@ -311,6 +311,94 @@ func TestRemoveRejectsWhileInstalling(t *testing.T) {
 	m.mu.Unlock()
 	if err := m.Remove(); !errors.Is(err, ErrBusy) {
 		t.Fatalf("安装中删除应返回 ErrBusy，实际 %v", err)
+	}
+}
+
+// 升级 ccweb（PlaywrightVersion 变了）之后：当前版本目录是空的 → 未安装，
+// 但旧版本目录还在磁盘上。界面必须能说出这件事实，否则「未安装」看起来像
+// 「从来没装过」，而那份几百 MB 的旧运行时也一直没人提。
+func TestStatusReportsStaleVersions(t *testing.T) {
+	m, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	// 造两个「旧版本」目录，外加一个 .tmp（安装临时目录，不该算版本）。
+	for _, v := range []string{"0.99.0", ".tmp", "1.0.0"} {
+		if err := os.MkdirAll(filepath.Join(m.dir, "playwright", v), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := m.Status()
+	if st.Installed {
+		t.Fatal("当前版本没装，不该是已安装")
+	}
+	want := []string{"0.99.0", "1.0.0"}
+	if len(st.StaleVersions) != len(want) {
+		t.Fatalf("stale_versions = %v，想要 %v", st.StaleVersions, want)
+	}
+	for i, v := range want {
+		if st.StaleVersions[i] != v {
+			t.Fatalf("stale_versions = %v，想要 %v（并且要有序）", st.StaleVersions, want)
+		}
+	}
+}
+
+// 清理旧版本只删**其他**版本：当前版本那份必须原样留着，
+// 否则「升级后清旧目录」会把刚装好的也一起删掉。
+func TestPruneStaleKeepsCurrent(t *testing.T) {
+	m, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	// 别让 Status 顺手触发后台自检：那会去真的 spawn node、往运行时目录写文件，
+	// 和 t.TempDir() 的清理撞在一起（这正是「结论没出来」那条分支的副作用）。
+	m.selfTested.Store(true)
+	// 当前版本装好。
+	if err := os.MkdirAll(m.runtimeDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.RunnerPath(), []byte("// runner"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range Kernels {
+		if err := os.MkdirAll(filepath.Join(m.browsersDir(), k.Dir+"-"+k.Build), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := filepath.Join(m.dir, "playwright", "0.99.0")
+	if err := os.MkdirAll(old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := m.PruneStale()
+	if err != nil {
+		t.Fatalf("PruneStale: %v", err)
+	}
+	if len(removed) != 1 || removed[0] != "0.99.0" {
+		t.Fatalf("removed = %v", removed)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("旧版本目录应已删除: %v", err)
+	}
+	if !m.Ready() {
+		t.Fatal("清理旧版本不能动当前版本")
+	}
+	if st := m.Status(); len(st.StaleVersions) != 0 {
+		t.Fatalf("清完之后不该再有旧版本: %v", st.StaleVersions)
+	}
+}
+
+// 安装中不许清旧版本：那时 playwright/ 下可能有正在写的目录。
+func TestPruneStaleRejectsWhileInstalling(t *testing.T) {
+	m, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	m.mu.Lock()
+	m.job = &installJob{running: true}
+	m.mu.Unlock()
+	if _, err := m.PruneStale(); !errors.Is(err, ErrBusy) {
+		t.Fatalf("安装中清理应返回 ErrBusy，实际 %v", err)
 	}
 }
 

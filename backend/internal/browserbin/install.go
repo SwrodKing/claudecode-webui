@@ -571,8 +571,8 @@ func (m *Manager) saveChecks() {
 //
 // 为什么必须真启动一次：`firefox --version` / 文件校验都会成功，但 launch 失败——
 // 内核的 libxul 依赖系统库的符号版本（实测 Firefox 155 要 NSS_3.126、119 要 NSS_3.80，
-// 而 Debian 12 的 libnss3 只导出到 NSS_3.79）。只查文件在不在的话，界面会写
-// 「已安装」，模型第一次调用才炸。
+// 而 Debian 12 的 libnss3 只导出到 NSS_3.79；1.65.2 的 Firefox 159 同理未过）。
+// 只查文件在不在的话，界面会写「已安装」，模型第一次调用才炸。
 // 结论落盘：每次状态查询都启动两个浏览器是不可接受的。
 func (m *Manager) selfTest(ctx context.Context) {
 	node, err := m.NodePath()
