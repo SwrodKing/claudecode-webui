@@ -263,8 +263,8 @@ export function PluginsSettings({ cwd }: { cwd: string }) {
           <h3 className="text-[13px] font-medium text-ink">{t("插件", "Plugins")}</h3>
           <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
             {t(
-              "由 claude 自己管理（面板只是驱动 `claude plugin`）。插件能执行命令或起进程，装之前先看详情里的组件清单。",
-              "Managed by claude itself — this panel drives `claude plugin`. Plugins can run commands or spawn processes, so check the component inventory first.",
+              "插件能执行命令或起进程，装之前先看详情里的组件清单。",
+              "Plugins can run commands or spawn processes, so check the component inventory first.",
             )}
           </p>
         </div>
@@ -396,8 +396,8 @@ export function PluginsSettings({ cwd }: { cwd: string }) {
         <h4 className="text-[12px] font-medium text-ink">{t("市场（marketplace）", "Marketplaces")}</h4>
         <p className="mt-0.5 text-[10.5px] leading-relaxed text-faint">
           {t(
-            "可以填 owner/repo（自动补成 https）或 https 地址。SSH 形式不被接受：claude 的 HOME 里通常没有 known_hosts，必然报 host key 校验失败。",
-            "Use owner/repo (auto-expanded to https) or an https URL. SSH forms are rejected: the claude HOME usually has no known_hosts, so they always fail host-key checks.",
+            "可以填 owner/repo（自动补成 https）或 https 地址。",
+            "Use owner/repo (auto-expanded to https) or an https URL.",
           )}
         </p>
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
@@ -614,14 +614,6 @@ export function PluginsSettings({ cwd }: { cwd: string }) {
           </>
         )}
       </div>
-
-      <p className="text-[10.5px] leading-relaxed text-faint">
-        {t(
-          "插件在会话启动时加载：装、停用、更新之后要重开会话才生效。状态文件在 claude 的 HOME 下（上面显示的位置），不在本应用的数据目录。",
-          "Plugins load at session start: reopen the conversation after installing, disabling or updating. Their state lives under claude's HOME (shown above), not this app's data directory.",
-        )}
-      </p>
-
 
       {error && (
         <button type="button" className="text-[10.5px] text-muted underline" onClick={() => setError(null)}>

@@ -288,13 +288,6 @@ export function McpSettings({
           8px），16px 的右内边距正好容下它。
           底部安全区同理：这一页是满高 flex，最后一个分组紧贴屏幕下沿。 */}
       <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto pr-4 pb-[calc(env(safe-area-inset-bottom,0px)+20px)] md:pr-6">
-        <p className="mb-3 text-[11.5px] leading-relaxed text-muted">
-          {t(
-            "MCP 是给 Claude 增加外部工具的方式（GitHub、数据库、浏览器…）。",
-            "MCP adds external tools to Claude (GitHub, databases, browsers…).",
-          )}
-        </p>
-
         {error && (
           <div className="mb-3 flex items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11.5px] text-danger dark:border-rose-900/60 dark:bg-rose-950/30">
             <IconAlert size={13} className="mt-0.5 shrink-0" />
@@ -329,11 +322,8 @@ export function McpSettings({
         </div>
 
         <section className="mb-4">
-          <div className="mb-1.5 flex items-baseline justify-between gap-2">
+          <div className="mb-1.5">
             <h3 className="text-[12px] font-medium text-ink">{t("用户级", "User scope")}</h3>
-            <span className="min-w-0 truncate font-mono text-[10px] text-faint" title={data.user_path}>
-              {data.user_path}
-            </span>
           </div>
           <div className="space-y-2">
             {data.user.length > 0 ? rows(data.user) : <p className="text-[11.5px] text-faint">{t("还没有用户级服务。", "No user-scope servers yet.")}</p>}
@@ -350,9 +340,6 @@ export function McpSettings({
                 <Select ariaLabel={t("工作区", "Workspace")} value={target} onChange={chooseTarget} options={options} />
               </div>
             )}
-            <span className="ml-auto min-w-0 max-w-full truncate font-mono text-[10px] text-faint" title={data.project_path}>
-              {data.project_path}
-            </span>
           </div>
           {target ? (
             <div className="space-y-2">
@@ -363,12 +350,6 @@ export function McpSettings({
           )}
         </section>
 
-        <p className="mt-4 text-[10.5px] leading-relaxed text-faint">
-          {t(
-            "注：条目按 claude 的格式写入。stdio 走本地命令（npx / node / uvx…），http 与 sse 走远端地址。服务名会成为工具前缀 mcp__<名字>__<工具>。",
-            "Entries use claude's own format: stdio runs a local command (npx / node / uvx…), http and sse connect to a URL. The name becomes the tool prefix mcp__<name>__<tool>.",
-          )}
-        </p>
       </div>
 
       <Dialog

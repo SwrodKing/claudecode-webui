@@ -100,12 +100,11 @@ describe("SearchSettings 内置搜索", () => {
     expect(screen.getByText(/再保存一次即可补上/)).toBeInTheDocument();
   });
 
-  it("已注册时说明去用户级列表里停用，不在这一块另开一颗按钮", async () => {
+  it("已注册时不再重复解释注册位置，也不留「重开会话」的注", async () => {
     mount({ ...STATUS, attached: true });
     await expand("已注册");
-    expect(screen.getByText(/已注册到用户级 MCP 配置/)).toBeInTheDocument();
-    expect(screen.getByText(/在下面的用户级列表里「停用」/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /移除|重新注册/ })).toBeNull();
+    expect(screen.queryByText(/已注册到用户级 MCP 配置/)).toBeNull();
+    expect(screen.queryByText(/重开会话/)).toBeNull();
     expect(screen.getByRole("button", { name: /内置搜索/ })).toHaveTextContent("已注册");
   });
 

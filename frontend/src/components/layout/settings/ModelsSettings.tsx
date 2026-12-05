@@ -144,8 +144,8 @@ export function ModelsSettings({
         <div className="mx-auto max-w-2xl space-y-4">
           <p className="text-[11px] leading-relaxed text-muted">
             {t(
-              "添加提供商，拉取或手动添加模型；每个模型可以声明推理强度与图片支持。对话固定走 Anthropic Messages，所以端点必须是 Anthropic 兼容的（官方地址、或各家提供的 /anthropic 路径、或你自己的中转）。",
-              "Add providers, then fetch or add models manually; each model can declare reasoning efforts and image support. Chat always uses Anthropic Messages, so the endpoint must be Anthropic-compatible (official, a provider's /anthropic path, or your own relay).",
+              "添加提供商，拉取或手动添加模型；每个模型可以声明推理强度与图片支持。对话固定走 Anthropic Messages，所以端点必须是 Anthropic 兼容的。",
+              "Add providers, then fetch or add models manually; each model can declare reasoning efforts and image support. Chat always uses Anthropic Messages, so the endpoint must be Anthropic-compatible.",
             )}
           </p>
 
@@ -554,8 +554,8 @@ function ProviderCard({
               />
               <p className="mt-1 text-[10px] leading-relaxed text-faint">
                 {t(
-                  "同一把密钥放进哪个请求头：官方 Anthropic 端点认 x-api-key，多数中转（DeepSeek / Z.AI / Kimi 等）认 Bearer。选错只会 401——对话请求由 CLI 发出，没有换头重试的机会。",
-                  "Which header carries the key: the official Anthropic endpoint reads x-api-key, most relays (DeepSeek / Z.AI / Kimi …) read Bearer. A wrong choice is a 401, and the CLI has no chance to retry with the other header.",
+                  "同一把密钥放进哪个请求头：官方 Anthropic 端点认 x-api-key，多数中转（DeepSeek / Z.AI / Kimi 等）认 Bearer。",
+                  "Which header carries the key: the official Anthropic endpoint reads x-api-key, most relays (DeepSeek / Z.AI / Kimi …) read Bearer.",
                 )}
               </p>
             </div>
@@ -570,8 +570,8 @@ function ProviderCard({
               />
               <p className="mt-1 text-[10px] leading-relaxed text-faint">
                 {t(
-                  "留空就自动试（base 底下 → 主机 /v1/models → 主机 /models，以及少数按主机登记的路径）。填了就只用这一条，先按 API 地址拼、再按主机根拼一次——所以填 /v1/models 在带 /anthropic 的地址上也对。",
-                  "Leave empty to auto-try (under the base → host /v1/models → host /models, plus a few registered per-host paths). When set, only that path is used: tried against the API base first, then the host root — so /v1/models also works on bases ending in /anthropic.",
+                  "留空就自动试（base 底下 → 主机 /v1/models → 主机 /models，以及少数按主机登记的路径）。",
+                  "Leave empty to auto-try (under the base → host /v1/models → host /models, plus a few registered per-host paths).",
                 )}
               </p>
             </label>
@@ -679,12 +679,6 @@ function ProviderCard({
               ]}
               menuWidth={320}
             />
-            <p className="mt-1 text-[10px] leading-relaxed text-faint">
-              {t(
-                "只影响没有在定义里写死 model 的子代理（.claude/agents/*.md）；内置 Explore / Plan 与 fork 仍用自己的模型。",
-                "Affects only subagents whose definition sets no model (.claude/agents/*.md); the built-in Explore / Plan agents and forks keep their own.",
-              )}
-            </p>
           </div>
 
         </div>

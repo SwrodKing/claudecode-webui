@@ -437,8 +437,8 @@ export function DeploySettings() {
               desc={
                 <>
                   {t(
-                    "「工作区内修改」与「仅查看」两档权限靠命令沙箱实现，它需要这个可执行文件。装上之后沙箱会自动开启。",
-                    "The Edit workspace and Read only permission modes rely on the command sandbox, which needs this executable. Installing it enables the sandbox automatically.",
+                    "「工作区内修改」与「仅查看」两档权限靠命令沙箱实现。装上之后沙箱会自动开启。",
+                    "The Edit workspace and Read only permission modes rely on the command sandbox. Installing it enables the sandbox automatically.",
                   )}
                   {/* 只报版本与来源（托管 / 系统），**不显示安装路径**：这一页
                       回答的是「装没装、用的哪个版本」，路径既不是用户能改的选项，

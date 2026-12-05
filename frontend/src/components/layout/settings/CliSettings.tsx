@@ -232,7 +232,7 @@ export function CliSettings() {
       </div>
       <p className="mt-1 text-[11px] leading-relaxed text-muted">
         {t(
-          "默认会话模式、默认权限与最末的子代理两项都只作用于新建的会话（已在跑的保持原样）；其余几项改完立刻生效。",
+          "默认会话模式、默认权限与最末的子代理两项都只作用于新建的会话；其余几项改完立刻生效。",
           "Default mode, default permission and the subagent limits at the end only apply to new sessions; the rest take effect immediately.",
         )}
       </p>
@@ -267,8 +267,8 @@ export function CliSettings() {
         <SettingRow
           title={t("默认权限", "Default permission")}
           desc={t(
-            "新建会话时使用的权限模式；已打开的对话各自记住自己那一档。",
-            "Permission mode for new sessions; open conversations keep their own.",
+            "新建会话时使用的权限模式。",
+            "Permission mode for new sessions.",
           )}
         >
           <Select
@@ -449,13 +449,13 @@ export function CliSettings() {
           desc={
             <>
               {t(
-                "命中这些前缀的 Bash 命令不再弹审批，命令仍在沙箱内执行——越界写照样失败。",
-                "Bash commands matching these prefixes run without a prompt; they still run inside the sandbox, so writes outside it still fail.",
+                "命中这些前缀的 Bash 命令不再弹审批，命令仍在沙箱内执行。",
+                "Bash commands matching these prefixes run without a prompt; they still run inside the sandbox.",
               )}
               <br />
               {t(
-                "它解决的是 heredoc / 复杂脚本必弹审批的问题（沙箱的自动放行只认静态分析得动的命令）。一行一个，只写程序名，不要括号或星号。改完只对新建会话生效。",
-                "This is for scripts that always prompt (heredocs and complex expansions, which the sandbox cannot analyse statically). One per line, program name only — no brackets or wildcards. Applies to new sessions only.",
+                "一行一个，只写程序名，不要括号或星号。改完只对新建会话生效。",
+                "One per line, program name only — no brackets or wildcards. Applies to new sessions only.",
               )}
               {sandboxOff && (
                 <>
@@ -559,15 +559,15 @@ function BashPrefixEditor({
         placeholder={t("一行一个，例如 python3", "One per line, e.g. python3")}
         className="h-24 w-full resize-y rounded-lg border border-line-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] leading-relaxed text-ink outline-none placeholder:text-faint focus:border-brand/60"
       />
-      <div className="mt-1 flex items-center gap-2">
-        {error ? (
-          <span className="text-[11px] text-danger">{error}</span>
-        ) : (
-          <span className="text-[11px] text-muted">
-            {saving ? t("保存中…", "Saving…") : t("失焦即保存", "Saves on blur")}
-          </span>
-        )}
-      </div>
+      {(error || saving) && (
+        <div className="mt-1 flex items-center gap-2">
+          {error ? (
+            <span className="text-[11px] text-danger">{error}</span>
+          ) : (
+            <span className="text-[11px] text-muted">{t("保存中…", "Saving…")}</span>
+          )}
+        </div>
+      )}
     </div>
   );
 }

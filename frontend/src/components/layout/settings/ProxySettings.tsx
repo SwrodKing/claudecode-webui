@@ -45,7 +45,7 @@ export function ProxySettings() {
       <div>
         <h3 className="text-[15px] font-semibold text-ink">{t("代理", "Proxy")}</h3>
         <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
-          {t("为 claude 子进程、右侧栏的 git 拉取，以及面板自己的请求（拉模型列表、探测端点、下载 claude）设置 HTTP / HTTPS 代理；留空表示直连。", "Set an HTTP / HTTPS proxy for the claude subprocess, the sidebar's git pull, and the panel's own requests (model list, endpoint probe, claude download). Leave blank for direct access.")}
+          {t("为 claude 子进程、右侧栏的 git 拉取，以及面板自己的请求设置 HTTP / HTTPS 代理；留空表示直连。", "Set an HTTP / HTTPS proxy for the claude subprocess, the sidebar's git pull, and the panel's own requests. Leave blank for direct access.")}
         </p>
       </div>
 

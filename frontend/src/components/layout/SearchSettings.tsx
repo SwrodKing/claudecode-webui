@@ -171,48 +171,40 @@ export function SearchSettings() {
           )}
         </div>
 
-        <div className="mt-3 border-t border-line pt-2 text-[11px] leading-relaxed text-muted">
-          {!status?.mcp_supported ? (
-            <span>{t("这套部署没有启用 MCP 管理，无法注册到 Claude。", "MCP management is not enabled in this deployment.")}</span>
-          ) : status.attached ? (
-            <span className="min-w-0">
-              {t("已注册到用户级 MCP 配置（所有项目可用）", "Registered in user-scope MCP config (all projects)")}
-              <span className="ml-1 font-mono text-[10px] text-faint">{status.server_name}</span>
-              {t("；要临时关掉，就在下面的用户级列表里「停用」。", "; use Disable in the user-scope list below to switch it off for now.")}
-            </span>
-          ) : status.disabled ? (
-            // 用户在 MCP 页点过「停用」：配置已经摘进本应用的暂存，会话连不上。
-            // 这一行不能写「已注册」——那会让「搜索为什么用不了」变成一个谜。
-            <span className="text-warn">
-              {t(
-                "已停用——下面的用户级列表里「启用」它，搜索工具才会重新接上。",
-                "Disabled — use Enable on it in the user-scope list below to bring the search tools back.",
-              )}
-            </span>
-          ) : enabled && status.search_api_key_set ? (
-            // 启用且有密钥却不在配置里：正常路径上不会停在这（保存即同步）。
-            // 说清楚怎么补，而不是留一句「正在注册」永远转下去。
-            <span className="text-warn">
-              {t(
-                "已启用，但这条服务还不在 MCP 配置里——再保存一次即可补上。",
-                "Enabled, but the server is not in the MCP config yet — save once more to add it.",
-              )}
-            </span>
-          ) : (
-            <span>
-              {t(
-                "启用并保存密钥后，会自动注册成 ccweb-web（下面用户级列表里能看到它）。",
-                "Enabling it with a saved key registers ccweb-web automatically (it then shows up in the user-scope list below).",
-              )}
-            </span>
-          )}
-        </div>
-        <p className="mt-1 text-[10.5px] leading-relaxed text-faint">
-          {t(
-            "启用 / 停用后要重开会话才生效（MCP server 在会话启动时连接）。",
-            "Reopen the conversation after enabling or disabling (MCP servers connect at session start).",
-          )}
-        </p>
+        {/* 「已注册」这一档不写任何说明：折叠头部的摘要已经报过「已注册」，
+            展开后再解释一遍注册到哪个文件、要关去哪儿关，只会把表单挤长。 */}
+        {status && !status.attached && (
+          <div className="mt-3 border-t border-line pt-2 text-[11px] leading-relaxed text-muted">
+            {!status.mcp_supported ? (
+              <span>{t("这套部署没有启用 MCP 管理，无法注册到 Claude。", "MCP management is not enabled in this deployment.")}</span>
+            ) : status.disabled ? (
+              // 用户在 MCP 页点过「停用」：配置已经摘进本应用的暂存，会话连不上。
+              // 这一行不能写「已注册」——那会让「搜索为什么用不了」变成一个谜。
+              <span className="text-warn">
+                {t(
+                  "已停用——下面的用户级列表里「启用」它，搜索工具才会重新接上。",
+                  "Disabled — use Enable on it in the user-scope list below to bring the search tools back.",
+                )}
+              </span>
+            ) : enabled && status.search_api_key_set ? (
+              // 启用且有密钥却不在配置里：正常路径上不会停在这（保存即同步）。
+              // 说清楚怎么补，而不是留一句「正在注册」永远转下去。
+              <span className="text-warn">
+                {t(
+                  "已启用，但这条服务还不在 MCP 配置里——再保存一次即可补上。",
+                  "Enabled, but the server is not in the MCP config yet — save once more to add it.",
+                )}
+              </span>
+            ) : (
+              <span>
+                {t(
+                  "启用并保存密钥后，会自动注册成 ccweb-web（下面用户级列表里能看到它）。",
+                  "Enabling it with a saved key registers ccweb-web automatically (it then shows up in the user-scope list below).",
+                )}
+              </span>
+            )}
+          </div>
+        )}
       </Collapsible>
     </div>
   );
