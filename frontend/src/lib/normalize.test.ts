@@ -1457,8 +1457,9 @@ describe("子代理任务事件", () => {
       status: "stopped",
       summary: 'Agent "长任务" was stopped',
     });
-    expect(items).toHaveLength(2);
-    expect(items[1]).toMatchObject({ kind: "wake", status: "stopped" });
+    // 卡片状态照旧折进去；`stopped` **不切轮也不产生任何消息项**（不留 wake、
+    // 也不留灰条——那条灰条刷新后会消失，见 `applyTaskNotification` 的注释）。
+    expect(items).toHaveLength(1);
   });
 
   // 同一种通知也发给**后台命令**（Bash + run_in_background）与 MCP 调用。
@@ -1493,9 +1494,8 @@ describe("子代理任务事件", () => {
       },
     });
     expect((items[0] as Extract<Item, { kind: "tool" }>).subagent).toBeUndefined();
-    // 不挂子代理，但**照样是一条唤醒**：后台命令也会叫醒一轮（它不是用户说的话）。
-    expect(items).toHaveLength(2);
-    expect(items[1]).toMatchObject({ kind: "wake", taskId: "bv3vaq2qk", status: "stopped" });
+    // 不挂子代理；`stopped` 也不切轮、不留任何消息项。
+    expect(items).toHaveLength(1);
   });
 
   // ── 「只有能出现在子代理列表里的才是真正的子代理」 ───────────────────────
@@ -3095,12 +3095,16 @@ describe("CLI 注入的后台任务通知", () => {
     '<summary>Background command "Run 529 mock server" was stopped</summary>\n' +
     "<note>No completion record was found…</note>\n</task-notification>";
 
-  it("不生成用户气泡，只留一条 wake", () => {
+  // `stopped` 的通知**既不站在轮首、也不产生任何消息项**（2026-12 修正）：CLI 收到
+  // 手动停止 / 补发上个会话残留任务时并不会开新轮（实测 2.1.337：只有 task_updated、
+  // task_notification、background_tasks_changed，没有新 init、正文、result）。
+  // 按老行为造 wake，界面上就凭空多出一个「后台命令已停止」的框、轮次也多一格。
+  // 中间试过补一条 system 灰条保留信息，也撤掉了：手动停止那次 CLI 根本不往转录写
+  // 这条 user 行（实测零记录），灰条「刷新后消失」——正是要避免的那种假象。
+  // 停掉的状态在工具卡片的 `subagent.status` 上已经有了。
+  it("不生成用户气泡，也不留任何消息项", () => {
     const items = applyCLI([], { type: "user", message: { role: "user", content: notice } });
-    expect(items).toHaveLength(1);
-    expect(items[0]).toMatchObject({ kind: "wake", origin: "task", status: "stopped" });
-    // 原文留着（点开触发条时看），但不进正文流。
-    expect((items[0] as Extract<Item, { kind: "wake" }>).text).toContain("<task-notification>");
+    expect(items).toHaveLength(0);
   });
 
   it("内容块数组形态也认", () => {
@@ -3108,8 +3112,16 @@ describe("CLI 注入的后台任务通知", () => {
       type: "user",
       message: { role: "user", content: [{ type: "text", text: notice }] },
     });
+    expect(items).toHaveLength(0);
+  });
+
+  // `completed` / `failed` 才真的开启新一轮：CLI 会开一轮去回答那个回报
+  // （帧序：通知 → background_tasks_changed → 新 init → 正文 → result）。
+  it("completed 仍然是轮首（wake）", () => {
+    const done = notice.replace("<status>killed</status>", "<status>completed</status>");
+    const items = applyCLI([], { type: "user", message: { role: "user", content: done } });
     expect(items).toHaveLength(1);
-    expect(items[0].kind).toBe("wake");
+    expect(items[0]).toMatchObject({ kind: "wake", origin: "task" });
   });
 
   // CLI 在回合**进行中**收到通知时会把它吸收进当前回合（转录里
@@ -3423,5 +3435,57 @@ describe("applyCLI 的转录行身份", () => {
       message: { role: "assistant", content: [{ type: "text", text: "回答（补全）" }] },
     });
     expect(second[0].rowKey).toBe("u-first");
+  });
+});
+
+describe("实时流的 stopped 通知：不切轮，但要留一条灰条", () => {
+  beforeEach(() => __resetIds());
+
+  const toolUse = (id: string, name: string, input: unknown) => ({
+    type: "assistant",
+    message: { role: "assistant", content: [{ type: "tool_use", id, name, input }] },
+  });
+  const toolResult = (id: string, text: string) => ({
+    type: "user",
+    message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text }] }] },
+  });
+  const result = () => ({
+    type: "result", subtype: "success", is_error: false, duration_ms: 1, num_turns: 1,
+    total_cost_usd: 0, usage: {}, result: "ok",
+  });
+
+  // `stopped` 在实时流里**不产生任何消息项**：既不造 wake（不切轮），也不造灰条。
+  // 灰条曾经加过又撤掉——CLI 手动停止时不往转录写对应的 user 行，灰条「刷新就消失」。
+  // 停掉的状态已经在工具卡片的 `subagent.status` 上（那是磁盘上真实存在的信息）。
+  it("stopped 通知不产生任何消息项", () => {
+    __resetIds();
+    let items = applyCLI([], { type: "user", message: { role: "user", content: "跑个后台命令" } });
+    items = applyCLI(items, toolUse("call1", "Bash", { command: "sleep 300", run_in_background: true }) as never);
+    items = applyCLI(items, toolResult("call1", "Command running in background with ID: t1") as never);
+    items = applyCLI(items, result() as never);
+    const before = items.length;
+    items = applyCLI(items, {
+      type: "system", subtype: "task_notification", task_id: "t1", tool_use_id: "call1",
+      status: "stopped",
+      summary: "Background shell command didn't finish before the previous session ended",
+    } as never);
+    expect(items).toHaveLength(before);
+    expect(items.some((i) => i.kind === "wake")).toBe(false);
+    expect(
+      items.some((i) => i.kind === "system" && (i as { subtype?: string }).subtype === "task_notification"),
+    ).toBe(false);
+  });
+
+  it("completed 通知仍然是 wake（真的开了新一轮）", () => {
+    __resetIds();
+    let items = applyCLI([], { type: "user", message: { role: "user", content: "跑个后台命令" } });
+    items = applyCLI(items, toolUse("call1", "Bash", { command: "sleep 1", run_in_background: true }) as never);
+    items = applyCLI(items, toolResult("call1", "Command running in background with ID: t1") as never);
+    items = applyCLI(items, result() as never);
+    items = applyCLI(items, {
+      type: "system", subtype: "task_notification", task_id: "t1", tool_use_id: "call1",
+      status: "completed", summary: "Background command done",
+    } as never);
+    expect(items.some((i) => i.kind === "wake")).toBe(true);
   });
 });

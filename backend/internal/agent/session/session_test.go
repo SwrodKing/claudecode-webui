@@ -2079,3 +2079,52 @@ func (w *stuckWriter) Write(b []byte) (int, error) {
 	<-w.blocked
 	return len(b), nil
 }
+
+// `stopped` 通知**不是唤醒**：它来自 `stop_task`（用户/界面手动停止后台任务）与
+// 「上个会话残留任务」的补发。实测 2.1.337 两种都只发 task_updated /
+// task_notification / background_tasks_changed，**没有新 init、没有正文、没有
+// result**——推进 busy 之后没有任何东西来收尾，状态永久卡在 busy：界面计时器
+// 一直走、停止按钮一直在、只能重启进程（用户截图复现过多次）。
+func TestTaskNotificationStoppedDoesNotMarkBusy(t *testing.T) {
+	sess, fc, _ := startSession(t)
+	defer sess.Close()
+
+	if err := sess.Prompt("起个后台命令"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	fc.next()
+	fc.send(map[string]any{"type": "result", "subtype": "success"})
+	waitState(t, sess, StateReady)
+
+	// 手动停止后台任务：CLI 报 stopped。
+	fc.send(map[string]any{
+		"type": "system", "subtype": "task_notification",
+		"task_id": "b1", "tool_use_id": "tu9", "status": "stopped",
+		"summary": "Background shell command didn't finish before the previous session ended",
+	})
+	time.Sleep(120 * time.Millisecond)
+	if got := sess.State(); got != StateReady {
+		t.Fatalf("stopped 之后 state = %q, want ready（停止通知不开新轮，不能推进 busy）", got)
+	}
+}
+
+// `failed` 是**外部进程消失**（被 kill 掉）时 CLI 报的状态，与 stopped 相反：
+// 实测它会开新 init、有正文、有 result 收尾，所以仍然必须推进 busy。
+func TestTaskNotificationFailedMarksBusy(t *testing.T) {
+	sess, fc, _ := startSession(t)
+	defer sess.Close()
+
+	if err := sess.Prompt("起个后台命令"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	fc.next()
+	fc.send(map[string]any{"type": "result", "subtype": "success"})
+	waitState(t, sess, StateReady)
+
+	fc.send(map[string]any{
+		"type": "system", "subtype": "task_notification",
+		"task_id": "b2", "tool_use_id": "tu10", "status": "failed",
+		"summary": "background process died",
+	})
+	waitState(t, sess, StateBusy)
+}

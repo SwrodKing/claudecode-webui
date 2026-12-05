@@ -144,12 +144,22 @@ export function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions 
   // 后台任务通知同样是 CLI 注入的 user 行（`isMeta` 是 null，绕过顶上那道过滤）。
   // 不挡的话，停进对话里就多出一坨 `<task-notification>` 的原始 XML，还带着一串
   // task-id 与英文说明。
-  // 先把结论折进卡片，再留一条 `wake`（它是**新的一轮**，见 WakeItem）：CLI 自己
-  // 也是这么记的（turnIndex 在这里递增、promptIndex 不变），丢掉的话等待子代理的
-  // 那几段会被并进上一个回合，界面上来回挂 / 撤「已完成」。
+  //
+  // 结论折进卡片后，**只有真的开了新一轮时才留 `wake`**（见 WakeItem）：CLI 自己在
+  // turnIndex 上也是这么记的，丢掉 completed 的 wake 会让等待子代理的那几段并进
+  // 上一个回合，界面上来回挂 / 撤「已完成」。
+  //
+  // **但 `stopped` 不是新一轮**（2026-12 修正，实测 2.1.337）：手动停止后台任务、
+  // 以及「上个会话残留任务」的补发，都可能写一条 `<status>stopped</status>` 的
+  // user 行，可 CLI 之后**没有新 init、没有正文、没有 result**——它并不是在回答什么。
+  // 早先这里假设「转录里有这条 user 行 = 确实开了一轮」，被那条残留补发推翻：
+  // 重进对话就会多出一个「后台命令已停止」的唤醒框、轮次也多一格（用户多次截图）。
+  // 现在这类通知在 `applyTaskNotification` 里**不产生任何消息项**（只把状态折进
+  // 工具卡片），详见那里的注释。
   if (isTaskNotification(textOfContent(content))) {
-    // 转录里读得到这条 user 行 = 它确实开了一轮（被吸收的那种根本不写 user 行，
-    // 只留一条 queued_command，见 `applyTaskEvent` 的注释）。所以这里不做额外判定。
+    // 被吸收进当前回合的通知根本不写 user 行（只留一条 queued_command，见
+    // `applyTaskEvent` 的注释），所以走到这里的一定是落了盘的那条——
+    // 是否切轮由 `opensTurn`（`applyTaskNotification` 内部）按 status 判定。
     return applyTaskNotification(items, textOfContent(content), at);
   }
 

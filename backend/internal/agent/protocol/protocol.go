@@ -454,6 +454,14 @@ func IsTaskEvent(raw []byte) bool {
 // 界面会把唤醒轮已经吐出来的正文当成「收尾」，把思考与工具折起来（截图复现过）。
 // 所以这一帧才是「新一轮开始」最早、也最直接的信号。
 //
+// **「开了一轮」只对 completed / failed 成立**。`stopped` 不是：
+//   - 来自 `stop_task`（用户点停止）
+//   - 来自「上个会话残留任务」的补发
+//
+// 实测 2.1.337 两种都只发 task_updated / task_notification / background_tasks_changed，
+// 之后**没有新 init、没有正文、没有 result**。调用方若把 stopped 也当成「开了一轮」，
+// 状态会推进 busy 后永远等不到收尾。外部 kill 掉进程报的是 failed，那条仍会正常开新轮。
+//
 // 只认真正结束的状态：`task_progress` 之类进行中的事件不是唤醒。
 // 状态缺失时按「不知道」处理，返回 false——宁可晚几帧认 init，也别把进行中的进度帧
 // 当成新一轮开始。

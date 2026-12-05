@@ -54,6 +54,39 @@ export function isTaskNotification(text: string): boolean {
   return taskNotificationRE.test(t);
 }
 
+// taskNotificationStatusRE 从通知原文里取 `<status>…</status>`。
+const taskNotificationStatusRE = /<status>\s*([a-z]+)\s*<\/status>/i;
+
+/**
+ * 取后台任务通知里的 `<status>`；取不到时返回空串。
+ *
+ * 用来区分「这条通知真的开了一轮」与「它只是报个状态」——见 `opensTurn`。
+ */
+export function taskNotificationStatus(text: string): string {
+  const m = taskNotificationStatusRE.exec(text);
+  return m ? m[1].toLowerCase() : "";
+}
+
+/**
+ * 这条后台任务通知**是否开启了新一轮**。
+ *
+ * `completed` / `failed` 会：CLI 拿到任务结果后开一轮去回答那个回报
+ *（帧序：通知 → background_tasks_changed → 新 init → 正文 → result，实测 2.1.330）。
+ *
+ * `stopped` **不会**（实测 2.1.337）：它来自 `stop_task`（用户手动停止）与
+ * 「上个会话残留任务」的补发，两种都只发 task_updated / task_notification /
+ * background_tasks_changed，**没有新 init、没有正文、没有 result**。
+ * 把它当轮首的话，界面上会凭空多出一个「后台命令已停止」的唤醒框、
+ * 轮次计数也多一格——刷新/重进对话后它就出现了（用户截图复现过多次）。
+ *
+ * 后端 `session_stream.go` 里推进 busy 的那处判断必须与这里同口径。
+ */
+export function opensTurn(text: string): boolean {
+  const status = taskNotificationStatus(text);
+  if (status === "") return true; // 认不出状态时按老行为处理
+  return status === "completed" || status === "failed";
+}
+
 // 附图注解：用户发图时 CLI 会额外写一行 `[Image: source: /tmp/…/1.png]`（还带
 // `original 2748x1542, displayed at 2000x1122. Multiply coordinates by 1.37 …`），
 // 把尺寸与换算系数告诉模型。**它只是给模型的坐标系说明，不是用户说的话。**

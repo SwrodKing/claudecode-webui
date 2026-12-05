@@ -4,6 +4,7 @@
 // 这里的每一条判据都在 AGENTS 4.8 里有对应条目，改动前先读那一节。
 
 import { type Item, type SubagentInfo, isSubagentTask, isTurnHead } from "../model";
+import { opensTurn } from "../transcriptRows";
 
 import { type Raw, asRecord, int, nextId, seqOf, str } from "./raw";
 
@@ -71,6 +72,18 @@ export function applyTaskNotification(items: Item[], text: string, at: number): 
     }
     return { ...it, subagent: next };
   });
+
+  // **`stopped` 不站在轮首，也不留任何消息项**：CLI 收到「手动停止」或补发
+  // 「上个会话残留任务」时，并不会开新的一轮去回答什么（实测 2.1.337：只发
+  // task_updated、task_notification、background_tasks_changed，没有新 init、
+  // 正文、result）。按老行为造一条 wake，界面上就凭空多出一个「后台命令已停止」
+  // 的框、轮次也多一格。
+  //
+  // 曾经在这里补过一条 system 灰条想保留信息，**撤掉了**：这条 user 行只在
+  // 「上个会话残留任务补发」时才落盘，手动停止的那次根本不写（实测：停两条命令，
+  // 转录里零记录）——于是灰条刷新后就消失，违反「实时不造刷新后会消失的东西」。
+  // 停掉的状态在 `folded` 的工具卡片上已经有了。
+  if (status === "stopped" && !opensTurn(t)) return folded;
 
   return [
     ...folded,
@@ -448,6 +461,16 @@ export function applyTaskEvent(items: Item[], m: Raw, at: number): Item[] | unde
   //
   // 判据是「这一轮此刻收尾了没有」，与 `process.turnSpans` 的 `settledByResult` 同口径。
   if (subtype === "task_notification") {
+    // **`stopped` 不产生任何消息项**：它来自手动停止 / 上个会话残留任务的补发，
+    // CLI 之后并没有开新一轮（实测 2.1.337：只有 task_updated、task_notification、
+    // background_tasks_changed，没有新 init、正文、result）。给它造 wake 会在界面
+    // 上多出一个「后台命令已停止」的框、轮次也多一格（用户多次截图）。
+    //
+    // 也**不做灰条**（试过，撤掉）：这条通知只在实时流里有，CLI 不往转录写对应的
+    // user 行（实测：停掉两条命令，转录里一条记录都没有）。于是灰条「刷新之后就
+    // 消失」——正是本文件上面那条原则要避免的东西：刷新会自动消失的东西，就不该
+    // 在实时流里造出来。停掉的信息在工具卡片的 `subagent.status` 上已经有了。
+    if (str(m.status) === "stopped") return folded;
     // 这一轮还在跑 → 吸收进当前回合：只保留折进卡片的那份结果，不产生任何消息项。
     //
     // **判的是 `out`（折叠前）而不是 `folded`**：折叠这一步刚给这张卡挂上

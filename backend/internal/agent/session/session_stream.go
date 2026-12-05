@@ -165,9 +165,15 @@ func (s *Session) handleLine(line []byte) {
 		// 「已完成」那一行，等 init 到了又铺开，用户看到的就是「子代理回报之后主任务的
 		// 思考又被收起了」（截过图）。
 		//
-		// 只认「完成/失败/停止」的通知：`task_progress` 之类的进行中事件不是唤醒。
+		// **只认 completed / failed**：这两种才真的会让 CLI 开一轮去回答那个回报。
+		// `stopped` 不能算——它来自 `stop_task`（用户点停止）与「上个会话残留任务」的补发，
+		// 实测 2.1.337 两种都只发 `task_updated`/`task_notification`/`background_tasks_changed`，
+		// **没有新 init、没有正文、没有 result**。推进 busy 之后没有任何东西来收尾，
+		// 状态永久卡在 busy：界面计时器一直走、停止按钮一直在，只能重启进程。
+		// （外部 kill 掉进程走的是 `failed`，不是 `stopped`，那种仍会正常开新轮。）
+		//
 		// 状态已经是 busy 时不动它（自己就是空闲态才需要推回去）。
-		if protocol.IsTaskNotificationOf(env.Raw, "completed", "failed", "stopped", "killed") && s.State() == StateReady {
+		if protocol.IsTaskNotificationOf(env.Raw, "completed", "failed") && s.State() == StateReady {
 			s.setState(StateBusy)
 		}
 		// 刚结束一轮又来了一条 init：这是我们写进去的插话没赶上本轮，CLI 把它

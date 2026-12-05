@@ -5,7 +5,7 @@
 
 import type { Item, TurnUsage } from "../model";
 
-import { interjectedPromptRows, isPromptRow, isTaskNotification } from "../transcriptRows";
+import { interjectedPromptRows, isPromptRow, isTaskNotification, opensTurn } from "../transcriptRows";
 
 import { type UsageSnapshot, cacheHitRate, contextTokens, totalsFromUsage } from "../usage";
 
@@ -87,7 +87,13 @@ export function turnsFromTranscript(lines: unknown[], interjectedUUIDs?: readonl
       // promptIndex 不变）。不切的话，等待子代理的那一段耗时与用量会被并进上一个
       // 回合——界面上写着「已完成，用时 10 分 16 秒」，而那一整段其实是四次唤醒拼的。
       // 它与下面的提问行共用同一套「关掉上一轮、开新的一轮」逻辑。
-      const wake = isTaskNotification(textOfContent(asRecord(line.message)?.content));
+      //
+      // **只有 `completed` / `failed` 才切轮**：`stopped` 通知（手动停止、上个会话
+      // 残留任务的补发）之后 CLI 并没有开新轮，按它切轮会在界面上凭空多出一个
+      // 「后台命令已停止」的唤醒框，轮次也多一格。
+      const notifText = textOfContent(asRecord(line.message)?.content);
+      const isNotif = isTaskNotification(notifText);
+      const wake = isNotif && opensTurn(notifText);
       if (!wake && !isPromptLine(line)) continue;
       // **插话不切轮**（与 `lib/process.turnSpans` 同一套锚点）：它并进当前回合，
       // 不是新的一轮。按它 closeTurn 的话，同一个回合会被拆成两段耗时与两份用量，
