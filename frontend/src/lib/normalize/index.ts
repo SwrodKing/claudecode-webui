@@ -69,7 +69,12 @@ export function applyCLI(
   // 伴随行（`turnCompanion`，例如把附加的图片/路径写成一句 `[Image: source: …]`），
   // 不挡的话它会被当成用户又发了一句，气泡里凭空多出一条 `[Image: source: /tmp/…]`，
   // 而且轮次刻度也跟着多一格。
-  if ((m.isSidechain === true && opts.sidechain !== true) || m.isMeta === true) return items;
+  //
+  // 注入行的**结构化标记**（`isMeta` / `isSynthetic` / `isCompactSummary` /
+  // `isVisibleInTranscriptOnly`）收口在 `isInjectedUserRow` 里，别在这里再列一遍：
+  // `isSynthetic` 是实时流上同一个标记（stream-json 出口把另外三个统一映射成它），
+  // 两处各判一份必然漂移。
+  if ((m.isSidechain === true && opts.sidechain !== true) || isInjectedUserRow(m)) return items;
   /**
    * **被吸收的插话**：插话落在「工具调用之间」（工具刚返回、下一次请求还没发出）
    * 那个窗口时，CLI 判成不需要打断模型，把它并进当前回合
@@ -99,10 +104,6 @@ export function applyCLI(
       },
     ];
   }
-  // 压缩之后 CLI 会把摘要当一条 user 行塞回上下文（`isCompactSummary` /
-  // `isVisibleInTranscriptOnly`）。它是给模型看的续接提示，不是用户说的话——
-  // 不挡的话界面里就是一条占满半屏的英文摘要气泡（见 lib/continuation.ts）。
-  if (m.type === "user" && isInjectedUserRow(m)) return items;
   // 这一帧造出来的条目都挂上「转录行身份」：
   //   - `row` 只有转录回放知道（后端按物理行号给），直接由 `opts` 带进来；
   //   - `rowKey` 就是这一行的 `uuid`——实时帧与转录里是**同一个值**（实测 2.1.336），

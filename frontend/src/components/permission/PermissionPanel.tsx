@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import type { PermissionPayload, PermissionSuggestion } from "../../transport/types";
 import { useLocale, useT } from "../../lib/i18n";
-import { IconAlert, IconShield, IconSubagent } from "../common/Icons";
+import { IconAlert, IconShield, IconSpark, IconSubagent } from "../common/Icons";
 import { useAppStore } from "../../store/useAppStore";
 import { subagentLabel } from "../../lib/subagents";
 import { Markdown } from "../common/Markdown";
@@ -96,6 +96,21 @@ export function PermissionPanel({ perm, onReply }: Props) {
     return rest ? safePretty(rest) : "";
   }, [command, perm.input]);
 
+  /**
+   * `Skill` 的审批：入参只有 `skill` 与可选的 `args`，摊成 JSON 是两个字段的壳子。
+   * 按技能名 + 参数渲染即可（见 `SkillBody`）；`description` 那段技能说明不显示。
+   */
+  const skill = useMemo(() => {
+    if (perm.tool_name !== "Skill") return undefined;
+    const input = perm.input;
+    if (!input || typeof input !== "object" || Array.isArray(input)) return undefined;
+    const fields = input as Record<string, unknown>;
+    const name = typeof fields.skill === "string" ? fields.skill.trim() : "";
+    if (!name) return undefined;
+    const args = typeof fields.args === "string" ? fields.args.trim() : "";
+    return { name, args };
+  }, [perm.tool_name, perm.input]);
+
   const suggestions = useMemo(() => perm.permission_suggestions ?? [], [perm.permission_suggestions]);
   const setMode = suggestions.find((s) => s.type === "setMode") as Extract<PermissionSuggestion, { type: "setMode" }> | undefined;
 
@@ -124,13 +139,19 @@ export function PermissionPanel({ perm, onReply }: Props) {
       // 浅色用 amber-50、深色用 amber-950，别写 `/80`、`/20` 这类透明度。
       // `shadow-soft` 与提问卡片同一条理由不能用在浮层里：28px 的大外扩阴影会在圆角
       // 外侧留下矩形浅灰块，看起来像「圆角外还有一层方角」。
-      className="overflow-hidden rounded-2xl border border-amber-300/70 bg-amber-50 shadow-sm dark:border-amber-800/60 dark:bg-amber-950"
+      //
+      // **`max-h` + `flex-col` 是必须的**：这张卡挂在 `ChatPane` 的浮层里，浮层自己
+      // 限高 64dvh 且 `overflow-y-auto`。卡片不限高时，`Skill` 那种一千多字符的描述
+      // 会把卡片撑到浮层之外——浮层滚到底才看得见「允许 / 拒绝」，手机上就是「按钮被
+      // 挤掉了」（截图复现过）。限高之后头部与底栏 `shrink-0` 固定，只有正文区滚动，
+      // 放行/拒绝按钮永远在视野里。
+      className="flex max-h-[60dvh] flex-col overflow-hidden rounded-2xl border border-amber-300/70 bg-amber-50 shadow-sm dark:border-amber-800/60 dark:bg-amber-950"
     >
-      <div className="flex items-center gap-2 px-3.5 pt-3 text-[13px] font-semibold text-amber-900 dark:text-amber-200">
-        <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
+      <div className="flex shrink-0 items-center gap-2 px-3.5 pt-3 text-[13px] font-semibold text-amber-900 dark:text-amber-200">
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
           <IconAlert size={15} />
         </span>
-        <span>{t("需要授权：", "Permission required: ")}{perm.display_name || perm.tool_name}</span>
+        <span className="shrink-0">{t("需要授权：", "Permission required: ")}{perm.display_name || perm.tool_name}</span>
         {agentId && (
           <button
             type="button"
@@ -142,90 +163,101 @@ export function PermissionPanel({ perm, onReply }: Props) {
             <span className="truncate">{fromSubagent || t("子代理", "Subagent")}</span>
           </button>
         )}
-        <span className="ml-auto inline-flex items-center gap-1 rounded-full bg-amber-100/70 px-2 py-0.5 text-[10px] font-normal text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
+        <span className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100/70 px-2 py-0.5 text-[10px] font-normal text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
           <IconShield size={11} />
           {t("待确认", "Pending")}
         </span>
       </div>
-      {perm.description && <p className="px-3.5 pt-1 text-[11.5px] leading-relaxed text-amber-800 dark:text-amber-300">{perm.description}</p>}
-      {perm.blocked_path && (
-        <p className="px-3.5 pt-1 break-all font-mono text-[10.5px] text-amber-700 dark:text-amber-400">{t("路径：", "Path: ")}{perm.blocked_path}</p>
-      )}
 
-      {planText ? (
-        <div className="dsh-scroll mx-3.5 mt-2 max-h-60 overflow-y-auto rounded-xl border border-amber-200/60 bg-white p-3 dark:border-amber-900/40 dark:bg-black/40">
-          <Markdown text={planText} />
-        </div>
-      ) : command ? (
-        // 命令区：与对话里的 `BashCard` 同一套（`bg-cmd` 底色 + `CommandSource` 的
-        // shellscript 着色），读者在审批卡和事后的工具卡上看到的是同一种长相。
-        // **命令不折行**：换行是语义（heredoc、`&&` 链），自动折行会让一条命令看起来
-        // 像两条；长命令横向滚，`.cmd-scroll` 只关横向 overscroll、纵轴留给浏览器。
-        // `pb-3` 是给横向滚动条的带子（与 `BashCard` 同一条理由）：overlay 滑块画在
-        // 内容上面，不留空它就会横穿最后一行命令。
-        <div className="mx-3.5 mt-2 overflow-hidden rounded-xl border border-amber-200/60 bg-cmd dark:border-amber-900/40">
-          <pre className="cmd-scroll max-h-60 overflow-auto px-3 pt-2 pb-3 text-[11.5px] leading-relaxed text-cmd-ink">
-            <code>
-              <CommandSource command={command} />
-            </code>
-          </pre>
-          {(params.length > 0 || extraInput) && (
-            <div className="space-y-1.5 border-t border-amber-200/60 px-3 py-1.5 dark:border-amber-900/40">
-              {params.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {params.map((p) => (
-                    // `warn` 那一档（跳出沙箱）用琥珀色：它是这条命令里唯一会绕开常规
-                    // 约束的一环，混在同样灰度的说明里就等于没提示。
-                    <span
-                      key={p.label}
-                      className={`rounded-full px-2 py-0.5 text-[10.5px] ${
-                        p.tone === "warn"
-                          ? "bg-amber-200/70 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200"
-                          : "bg-black/5 text-amber-800 dark:bg-white/10 dark:text-amber-300"
-                      }`}
-                    >
-                      {p.label}
-                    </span>
-                  ))}
-                </div>
-              )}
-              {extraInput && (
-                // 用 `code-scroll` 而不是 `dsh-scroll`：后者是 `overscroll-behavior: contain`，
-                // 而这块限高但内容通常只有一两行、没有可滚余量——`contain` 会把滚轮一起
-                // 关掉，鼠标停在这行上就滚不动对话（见 styles.css 里 `.dsh-scroll` 那条）。
-                <pre className="code-scroll max-h-24 overflow-auto font-mono text-[10.5px] leading-relaxed text-amber-800/80 dark:text-amber-300/70">
-                  {extraInput}
-                </pre>
-              )}
-            </div>
-          )}
-        </div>
-      ) : (
-        <pre className="mx-3.5 mt-2 max-h-40 overflow-auto rounded-xl border border-amber-200/60 bg-white p-2.5 font-mono text-[11px] leading-relaxed text-ink-2 dark:border-amber-900/40 dark:bg-black/40">
-          {safePretty(perm.input)}
-        </pre>
-      )}
+      {/* 正文区：**唯一**可滚动的部分（见外层 `max-h` 的注释）。`min-h-0` 不能省——
+          没有它 flex 子项的最小高度是内容高度，`overflow-y-auto` 永远不会生效。 */}
+      <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto pb-1">
+        {perm.description && !skill && (
+          <p className="px-3.5 pt-1 text-[11.5px] leading-relaxed text-amber-800 dark:text-amber-300">{perm.description}</p>
+        )}
+        {perm.blocked_path && (
+          <p className="px-3.5 pt-1 break-all font-mono text-[10.5px] text-amber-700 dark:text-amber-400">{t("路径：", "Path: ")}{perm.blocked_path}</p>
+        )}
 
-      {editing && (
-        <div className="mx-3.5 mt-2">
-          <textarea
-            className="h-32 w-full rounded-xl border border-amber-300 bg-canvas p-2.5 font-mono text-[11px] outline-none dark:border-amber-800 dark:text-ink"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-          />
-          {editError && <p className="mt-1 text-[11px] text-danger">{editError}</p>}
-          <div className="mt-1.5 flex gap-2">
-            <button type="button" onClick={allowEdited} className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-emerald-700">
-              {t("执行修改后的输入", "Run edited input")}
-            </button>
-            <button type="button" onClick={() => setEditing(false)} className="rounded-lg px-3 py-1.5 text-[11.5px] text-muted hover:bg-black/5">
-              {t("取消编辑", "Cancel editing")}
-            </button>
+        {planText ? (
+          <div className="dsh-scroll mx-3.5 mt-2 max-h-60 overflow-y-auto rounded-xl border border-amber-200/60 bg-white p-3 dark:border-amber-900/40 dark:bg-black/40">
+            <Markdown text={planText} />
           </div>
-        </div>
-      )}
+        ) : skill ? (
+          // 技能审批：只放技能名与参数，不显示技能说明（见 `SkillBody`）。
+          <SkillBody skill={skill} />
+        ) : command ? (
+          // 命令区：与对话里的 `BashCard` 同一套（`bg-cmd` 底色 + `CommandSource` 的
+          // shellscript 着色），读者在审批卡和事后的工具卡上看到的是同一种长相。
+          // **命令不折行**：换行是语义（heredoc、`&&` 链），自动折行会让一条命令看起来
+          // 像两条；长命令横向滚，`.cmd-scroll` 只关横向 overscroll、纵轴留给浏览器。
+          // `pb-3` 是给横向滚动条的带子（与 `BashCard` 同一条理由）：overlay 滑块画在
+          // 内容上面，不留空它就会横穿最后一行命令。
+          <div className="mx-3.5 mt-2 overflow-hidden rounded-xl border border-amber-200/60 bg-cmd dark:border-amber-900/40">
+            <pre className="cmd-scroll max-h-60 overflow-auto px-3 pt-2 pb-3 text-[11.5px] leading-relaxed text-cmd-ink">
+              <code>
+                <CommandSource command={command} />
+              </code>
+            </pre>
+            {(params.length > 0 || extraInput) && (
+              <div className="space-y-1.5 border-t border-amber-200/60 px-3 py-1.5 dark:border-amber-900/40">
+                {params.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {params.map((p) => (
+                      // `warn` 那一档（跳出沙箱）用琥珀色：它是这条命令里唯一会绕开常规
+                      // 约束的一环，混在同样灰度的说明里就等于没提示。
+                      <span
+                        key={p.label}
+                        className={`rounded-full px-2 py-0.5 text-[10.5px] ${
+                          p.tone === "warn"
+                            ? "bg-amber-200/70 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200"
+                            : "bg-black/5 text-amber-800 dark:bg-white/10 dark:text-amber-300"
+                        }`}
+                      >
+                        {p.label}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {extraInput && (
+                  // 用 `code-scroll` 而不是 `dsh-scroll`：后者是 `overscroll-behavior: contain`，
+                  // 而这块限高但内容通常只有一两行、没有可滚余量——`contain` 会把滚轮一起
+                  // 关掉，鼠标停在这行上就滚不动对话（见 styles.css 里 `.dsh-scroll` 那条）。
+                  <pre className="code-scroll max-h-24 overflow-auto font-mono text-[10.5px] leading-relaxed text-amber-800/80 dark:text-amber-300/70">
+                    {extraInput}
+                  </pre>
+                )}
+              </div>
+            )}
+          </div>
+        ) : (
+          <pre className="mx-3.5 mt-2 max-h-40 overflow-auto rounded-xl border border-amber-200/60 bg-white p-2.5 font-mono text-[11px] leading-relaxed text-ink-2 dark:border-amber-900/40 dark:bg-black/40">
+            {safePretty(perm.input)}
+          </pre>
+        )}
 
-      <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-amber-200/60 px-3.5 py-3 dark:border-amber-900/40">
+        {editing && (
+          <div className="mx-3.5 mt-2">
+            <textarea
+              className="h-32 w-full rounded-xl border border-amber-300 bg-canvas p-2.5 font-mono text-[11px] outline-none dark:border-amber-800 dark:text-ink"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+            />
+            {editError && <p className="mt-1 text-[11px] text-danger">{editError}</p>}
+            <div className="mt-1.5 flex gap-2">
+              <button type="button" onClick={allowEdited} className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11.5px] font-medium text-white hover:bg-emerald-700">
+                {t("执行修改后的输入", "Run edited input")}
+              </button>
+              <button type="button" onClick={() => setEditing(false)} className="rounded-lg px-3 py-1.5 text-[11.5px] text-muted hover:bg-black/5">
+                {t("取消编辑", "Cancel editing")}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 底栏 `shrink-0`：正文再长也不许把它压扁（见外层 `max-h` 的注释）。 */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-amber-200/60 px-3.5 py-3 dark:border-amber-900/40">
         <button
           type="button"
           onClick={allowOnce}
@@ -259,6 +291,38 @@ export function PermissionPanel({ perm, onReply }: Props) {
           {t("拒绝", "Deny")}
         </button>
       </div>
+    </div>
+  );
+}
+
+/**
+ * 技能审批的正文：只有技能名与参数。
+ *
+ * `Skill` 的入参只有 `{skill, args}` 两个字段，摊 JSON 只是一层壳子；`args` 是
+ * 自由文本（可能是一句英文任务描述），按纯文本换行显示比 JSON 字符串好读。
+ *
+ * **`description` 不显示**：那是技能清单里那段说明（实测 `claude-api` 那条
+ * 1000+ 字符），是「这个技能能干什么」的介绍，不是这次调用要执行什么；放行与否
+ * 看的是**技能名**。铺开它只会把卡片撑到浮层之外、把底部按钮挤掉。
+ */
+function SkillBody({ skill }: { skill: { name: string; args: string } }) {
+  const t = useT();
+  return (
+    <div className="space-y-2 px-3.5 pt-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="inline-flex items-center gap-1 rounded-lg bg-amber-100/70 px-2 py-1 font-mono text-[11.5px] text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
+          <IconSpark size={11} />
+          {skill.name}
+        </span>
+      </div>
+      {skill.args && (
+        <div>
+          <p className="text-[10.5px] text-amber-700 dark:text-amber-400">{t("参数", "Arguments")}</p>
+          <p className="mt-0.5 whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-amber-900 dark:text-amber-200">
+            {skill.args}
+          </p>
+        </div>
+      )}
     </div>
   );
 }

@@ -162,6 +162,20 @@
   前端 `lib/normalize.isImageAnnotation` 与后端 `history.isImageAnnotation` 是同一份
   规则的两份镜像（**两边都要改**），都只认「整条消息就是这些注解」（多图会连着好几段）；
   用户自己打一句以 `[Image:` 开头的话时后面还有正文，不会命中。
+- **实时流上的 `isSynthetic` 就是转录里的 `isMeta`**：CLI 的 stream-json 出口把
+  `isMeta` / `isVisibleInTranscriptOnly` / `isCompactSummary` 三个字段统一映射成一个
+  `isSynthetic: true`（实测 2.1.337，二进制里就是
+  `Ten(e)=e.isMeta||e.isVisibleInTranscriptOnly||e.isCompactSummary||void 0`）。
+  所以 `normalize.applyCLI` 的顶部过滤必须**三个都认**（`continuation.isInjectedUserRow`
+  已收口成一份），只认转录那几个字段的话，同一条注入行会「实时流里是一个用户气泡、
+  刷新之后又消失」。
+  这条最典型的受害者是**技能正文**：模型调用 `Skill` 之后，CLI 把整份技能 Markdown 写成
+  一条 user 行（转录里 `isMeta: true` + `turnCompanion: true`，实时帧上只有
+  `isSynthetic: true`）。不挡的话界面上就是「技能内容被当成用户消息渲染成气泡，
+  刷新后会消失」（截图复现过）。
+  **别只按文本前缀（`Base directory for this skill: `）去挡**：那是 CLI 的措辞，
+  版本一改就失配；`isSynthetic` / `isMeta` 是结构化字段，跟着它走。
+  同理，`isSynthetic: false` 是普通消息（CLI 显式写 false 而不是省略），不能当成注入。
 
 ## WS 重连要补齐断线期间的事件（`sync` / `session.replay`）
 

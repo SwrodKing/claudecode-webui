@@ -113,6 +113,60 @@ describe("PermissionPanel", () => {
     expect(document.body.textContent).not.toContain('"plan":');
   });
 
+  // `Skill` 的 `description` 是**技能清单里那段说明**（实测 claude-api 那条 1000+ 字符）。
+  // 它是「这个技能能干什么」的介绍，不是这次调用要执行什么——放行与否看的是技能名。
+  // 铺开的话卡片比浮层还高，「允许 / 拒绝」被顶到视野之外（手机上就是「按钮被挤掉了」）。
+  describe("Skill 审批", () => {
+    const longDescription =
+      "Reference for the Claude API / Anthropic SDK — model ids, pricing, params, streaming, " +
+      "tool use, MCP, agents, caching, token counting, model migration.\n" +
+      "TRIGGER — read FIRST, before you answer, run a command or open a file.\n".repeat(8);
+
+    const skillPerm = () =>
+      perm({
+        tool_name: "Skill",
+        display_name: "Skill",
+        description: longDescription,
+        blocked_path: undefined,
+        input: { skill: "claude-api", args: "Anthropic Messages API: minimal request" },
+      });
+
+    it("渲染技能名与参数，不摊开 JSON", () => {
+      const { container } = render(<PermissionPanel perm={skillPerm()} onReply={() => {}} />);
+      expect(screen.getByText("claude-api")).toBeInTheDocument();
+      expect(screen.getByText("Anthropic Messages API: minimal request")).toBeInTheDocument();
+      // 入参的 JSON 壳子不出现（`"skill":` 那种写法）。
+      expect(container.textContent).not.toContain('"skill":');
+    });
+
+    it("不显示技能说明，也不影响按钮", () => {
+      const { container } = render(<PermissionPanel perm={skillPerm()} onReply={() => {}} />);
+      // 整段说明一个字都不该出现（它跟「这次要做什么」无关）。
+      expect(container.textContent).not.toContain("TRIGGER");
+      expect(container.textContent).not.toContain("技能说明");
+      expect(screen.getByText("允许")).toBeInTheDocument();
+      expect(screen.getByText("拒绝")).toBeInTheDocument();
+    });
+
+    it("没有参数时只显示技能名", () => {
+      render(
+        <PermissionPanel
+          perm={perm({ tool_name: "Skill", display_name: "Skill", description: "", input: { skill: "simplify" } })}
+          onReply={() => {}}
+        />,
+      );
+      expect(screen.getByText("simplify")).toBeInTheDocument();
+      expect(screen.queryByText("参数")).toBeNull();
+    });
+
+    it("缺 skill 字段时退回通用 JSON 审批", () => {
+      const { container } = render(
+        <PermissionPanel perm={perm({ tool_name: "Skill", display_name: "Skill", input: { args: "x" } })} onReply={() => {}} />,
+      );
+      expect(container.textContent).toContain('"args"');
+    });
+  });
+
   it("允许回 allow", () => {
     const onReply = vi.fn();
     render(<PermissionPanel perm={perm()} onReply={onReply} />);

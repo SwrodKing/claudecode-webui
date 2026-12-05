@@ -2418,6 +2418,29 @@ describe("applyCLI 跳过 sidechain / meta 行", () => {
     const items = applyCLI([], userRow("子代理说的话", { isSidechain: true }));
     expect(items).toHaveLength(0);
   });
+
+  // **实时流上的 `isSynthetic` 就是转录里的 `isMeta`**：CLI 的 stream-json 出口把
+  // `isMeta` / `isVisibleInTranscriptOnly` / `isCompactSummary` 统一映射成一个
+  // `isSynthetic: true`（实测 2.1.337）。模型调用 `Skill` 之后，技能正文在转录里是
+  // `isMeta: true` 的 user 行、在实时帧上是 `isSynthetic: true` 的 user 行——只认
+  // `isMeta` 的话，那条正文会被当作用户消息插一个气泡，而刷新之后（转录回放）又
+  // 消失。用户看到的就是「技能内容被当成用户消息渲染成气泡，刷新后会消失」。
+  it("实时流的 isSynthetic 帧不进消息流（技能正文走这条路）", () => {
+    const skillBody =
+      "Base directory for this skill: /tmp/claude-777/bundled-skills/2.1.337/claude-api\n\n" +
+      "# Building LLM-Powered Applications with Claude\n\n…";
+    let items = applyCLI([], userRow("用一下 claude-api 技能"));
+    items = applyCLI(items, userRow(skillBody, { isSynthetic: true }));
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ kind: "user", text: "用一下 claude-api 技能" });
+  });
+
+  // 反过来：`isSynthetic: false` 是普通用户消息（CLI 显式写 false 而不是省略）。
+  it("isSynthetic:false 的普通提问照常渲染", () => {
+    const items = applyCLI([], userRow("普通提问", { isSynthetic: false }));
+    expect(items).toHaveLength(1);
+    expect(items[0].kind).toBe("user");
+  });
 });
 
 // 上下文压缩后 CLI 会把摘要当成一条 user 行塞回上下文（实测 2.1.329：

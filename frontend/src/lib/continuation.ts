@@ -59,11 +59,24 @@ export function splitContinuation(text: string): SplitContinuation {
 }
 
 /**
- * 这条 user 行是不是纯 CLI 注入（压缩摘要 / 只在转录里有意义的行）。
+ * 这条 user 行是不是纯 CLI 注入（压缩摘要 / 只在转录里有意义的行 / 技能正文）。
  *
  * 与 `splitContinuation` 分开：带标记的行连用户正文都没有，不必走文本解析。
+ *
+ * **`isSynthetic` 是实时流上的 `isMeta`**：CLI 的 stream-json 出口把转录里的
+ * `isMeta` / `isVisibleInTranscriptOnly` / `isCompactSummary` 三个字段统一映射成
+ * 一个 `isSynthetic: true`（实测 2.1.337：`Ten(e)=e.isMeta||e.isVisibleInTranscriptOnly||
+ * e.isCompactSummary||void 0`，见二进制里的 `hqs` / `zBt`）。所以**三个都要认**：
+ * 只认转录那三个字段的话，同一条注入行在实时流上是一条用户气泡、刷新之后又消失
+ * ——这正是「模型调用 Skill 之后，技能正文被当成用户消息渲染成气泡，刷新后会消失」
+ * 那个 bug（技能正文的转录行带 `isMeta: true` + `turnCompanion: true`，
+ * 实时帧只有 `isSynthetic: true`）。
  */
 export function isInjectedUserRow(row: Record<string, unknown> | undefined): boolean {
   if (!row) return false;
-  return row.isCompactSummary === true || row.isVisibleInTranscriptOnly === true;
+  return (
+    row.isSynthetic === true ||
+    row.isCompactSummary === true ||
+    row.isVisibleInTranscriptOnly === true
+  );
 }
