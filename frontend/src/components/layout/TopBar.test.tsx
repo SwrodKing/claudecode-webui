@@ -14,7 +14,6 @@ function bar(over: Partial<React.ComponentProps<typeof TopBar>> = {}) {
     <TopBar
       session={null}
       title="t"
-      busy={false}
       subagents={subs}
       onOpenSubagent={() => {}}
       onToggleSidebar={() => {}}
@@ -36,6 +35,14 @@ describe("TopBar 侧栏开关", () => {
     render(bar());
     expect(screen.getByLabelText("打开侧栏")).toBeInTheDocument();
     expect(screen.queryByLabelText("收起侧栏")).toBeNull();
+  });
+
+  // 标题右侧原来有一颗「进行中」的主题色圆点：在不在跑由计时行（少女祈祷中）与发送键
+  // 形态说清楚，页头那颗点既没有文案、也不能点，只是多一处会闪的装饰。
+  it("标题旁不再挂进行中的状态灯", () => {
+    const { container } = render(bar({ session: { id: "c1" } as never }));
+    const head = container.querySelector("h1");
+    expect(head?.parentElement?.querySelector(".bg-brand")).toBeNull();
   });
 });
 

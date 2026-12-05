@@ -155,7 +155,6 @@ interface Props {
   /** 中止一次后台操作；`taskId` 为空表示后端也查不到（按钮不给）。 */
   onStopTask?: (taskId: string) => void;
   title: string;
-  busy: boolean;
   onToggleSidebar: () => void;
   onCopySession: () => Promise<boolean>;
   /** 导出这次会话的原始日志（zip）；返回是否成功。 */
@@ -168,7 +167,7 @@ interface Props {
 }
 
 
-export function TopBar({ session, title, busy, subagents, onOpenSubagent, backgroundTasks = [], onStopTask, onToggleSidebar, onCopySession, onDownloadSession, rightOpen, onToggleRight, showReveal, onRevealWorkspace }: Props) {
+export function TopBar({ session, title, subagents, onOpenSubagent, backgroundTasks = [], onStopTask, onToggleSidebar, onCopySession, onDownloadSession, rightOpen, onToggleRight, showReveal, onRevealWorkspace }: Props) {
   const t = useT();
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const [subAnchor, setSubAnchor] = useState<HTMLElement | null>(null);
@@ -254,7 +253,6 @@ export function TopBar({ session, title, busy, subagents, onOpenSubagent, backgr
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
             <h1 className="truncate text-[14px] font-semibold text-ink">{session ? title : "Claude Code"}</h1>
-            {busy && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-brand" />}
           </div>
         </div>
 

@@ -649,7 +649,6 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
         backgroundTasks={bgTasks}
         onStopTask={stopTask}
         title={title}
-        busy={busy}
         onToggleSidebar={onToggleSidebar}
         onDownloadSession={downloadSession}
         onCopySession={copySession}
