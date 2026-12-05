@@ -36,7 +36,7 @@ import { draftKeyFor } from "../../lib/drafts";
 import { useBusyEnter } from "../../lib/busyEnter";
 import { MarkdownMediaContext, type MarkdownMedia } from "../common/Markdown";
 import { ImageLightbox } from "./ImageLightbox";
-import { ToolOpenFileContext } from "../tools/ToolFileRow";
+import { ToolCwdContext, ToolOpenFileContext } from "../tools/ToolFileRow";
 import { HeroDotsBackdrop } from "./HeroDotsBackdrop";
 
 interface Props {
@@ -759,6 +759,12 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
         {overlayPending.length > 0 && (
           <div className="pointer-events-none absolute inset-x-0 bottom-full z-20 px-3 pb-2 md:px-6">
             <div className="dsh-scroll mx-auto max-h-[64dvh] w-full max-w-[820px] overflow-y-auto">
+              {/* 审批卡里的文件路径也要能点开（`Read` / `Edit` / `Write` 的审批就是
+                  「要不要动这个文件」）——**这一层必须自己提供两个 context**：
+                  它挂在 `MessageList` 之外，而 `ToolCwdContext` 是 `MessageList` 内部
+                  提供的。不给的话路径只能显示、点不动，而这两项的其余用法一字不差。 */}
+              <ToolCwdContext.Provider value={session?.cwd ?? ""}>
+              <ToolOpenFileContext.Provider value={openFileInSidebar}>
               <div className="pointer-events-auto space-y-2">
                 {overlayPending.map((p) =>
                   // 提问不是审批：它有自己的翻页 / 单选多选 / 提交自检（见 AskUserQuestionPanel）。
@@ -776,6 +782,8 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
                   ),
                 )}
               </div>
+              </ToolOpenFileContext.Provider>
+              </ToolCwdContext.Provider>
             </div>
           </div>
         )}

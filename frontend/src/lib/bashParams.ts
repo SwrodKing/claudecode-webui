@@ -7,9 +7,9 @@
 // 300000 换算成 5 分钟，而 `dangerouslyDisableSandbox: true` 这一行真正的含义
 // ——「这条命令要跳出沙箱跑」——一个字都没说（截图里正是如此）。
 //
-// **认不出的键不静默丢弃**：CLI 版本漂移会带来新参数，调用方仍要把剩下的原样列出
-// （`bashExtraInput`）。少显示一个字段，等于让人在一张写着「待确认」的卡片上
-// 凭猜测点允许。
+// **认不出的键不静默丢弃**：CLI 版本漂移会带来新参数，调用方仍要把剩下的列出
+// （`lib/toolInput.describeToolInput` 的「其余字段」那一档）。少显示一个字段，
+// 等于让人在一张写着「待确认」的卡片上凭猜测点允许。
 import { formatDuration, formatDurationWords } from "./elapsed";
 import type { Locale } from "./i18n";
 
@@ -23,9 +23,6 @@ export interface BashParam {
    */
   tone: "info" | "warn";
 }
-
-/** 这个模块自己消费掉的键：其余的一律进 `bashExtraInput`。 */
-const HANDLED = new Set(["command", "description", "timeout", "run_in_background", "dangerouslyDisableSandbox"]);
 
 function record(input: unknown): Record<string, unknown> {
   return input && typeof input === "object" && !Array.isArray(input) ? (input as Record<string, unknown>) : {};
@@ -68,18 +65,4 @@ export function bashParams(
     out.push({ label: t("跳出沙箱", "Outside sandbox"), tone: "warn" });
   }
   return out;
-}
-
-/**
- * 这个模块不认识的入参（CLI 新增的参数）：原样交给调用方列出。
- *
- * 返回 `null` 表示没有剩余——调用方据此决定要不要渲染那一块。
- */
-export function bashExtraInput(input: unknown): Record<string, unknown> | null {
-  const fields = record(input);
-  const rest: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(fields)) {
-    if (!HANDLED.has(k)) rest[k] = v;
-  }
-  return Object.keys(rest).length > 0 ? rest : null;
 }

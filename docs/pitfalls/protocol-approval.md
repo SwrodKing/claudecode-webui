@@ -23,26 +23,47 @@
 - 审批挂起期间进程和内存（约 176 MB）一直占着。长时间等人工的场景应改用
   PreToolUse hook 的 `defer`（会以 `tool_deferred` 退出，决策状态落库），
   当前版本尚未实现。
-- **审批卡上 Bash 只渲染命令正文，不摊 JSON**（`PermissionPanel` 的 `command` 分支）：
-  `description` 已经在标题下面显示过一遍，JSON 里再来一次是同一句话说两遍；而
-  `command` 被包在引号里，多行命令的换行全变成字面量 `\n`，读者得自己反转义。
-  命令按命令区渲染（`CommandSource`，与 `BashCard` 同一套 shellscript 着色）。
-  **只对 `Bash` 生效**：别的工具也有叫 `command` 的入参（`Skill`），语义不是 shell 命令。
-- **Bash 的附加参数翻成人话，不摊 JSON**（`lib/bashParams`）：入参里除 `command` /
+- **审批卡正文按「入参形状」渲染，不按工具名**（`lib/toolInput.describeToolInput`
+  + `components/permission/InputBody`）。这是本节最重要的一条，也是踩过最多次的：
+  早期是按工具名写 `switch`（`Bash` → 命令区、`Skill` → 技能区、`ExitPlanMode` →
+  Markdown，其余摊 JSON），于是每出现一个会弹审批的新工具都得补一个分支，**漏掉的
+  那个在卡片上只剩一块 JSON**——`Read` 的审批就是这样：
+  `{ "file_path": "/vol1/…/EmptyHero.tsx" }`，路径被引号包着、长到折成三行。
+  工具名是 CLI 的私有约定、会随版本漂移；入参的**形状**才是稳定的。
+  现在的口径（纯函数，`toolInput.test.ts` 逐条钉住）：
+  - `plan` 长文本 → Markdown；`skill`(+`args`) → 技能名与参数；
+  - `command` → 命令区（`CommandSource`，与 `BashCard` 同一套 shellscript 着色）；
+    **有 `skill` 时不认 `command`**——那是技能名或斜杠命令，不是 shell 命令；
+  - `file_path` / `path` / `notebook_path` → 可点的文件行（`ToolFileRow`，带体积与
+    增删行）；`old_string`/`new_string`/`edits`/`new_source`/`content` → 行级 diff；
+  - 其余字段按**值的形状**摊：`true` → 胶囊、数字 → 带单位的一句话（`timeout` 毫秒
+    换算）、短字符串 → 一行、多行或超长 → 代码块、标量数组 → 一组胶囊、嵌套结构 →
+    折叠的 JSON。**认不出的字段一个都不丢**，只是不再整份糊成一块 JSON。
+  - `description` 在标题下面已经显示过一次，正文里**整段吃掉**（`Skill` 那份更是
+    1000+ 字符的技能说明）；显式 `false` 也不渲染（默认行为，写成胶囊等于假装特别）。
+  - `content` 只有在**同时有路径**时才算「这个文件的新内容」：MCP 工具也常有叫
+    `content` 的普通字符串参数，单独认它等于凭空造出一个不存在的写入目标。
+  **新增工具不需要动这里**。真要加的是「某种新语义」（比如新的多模态入参），
+  加的是一条**形状**规则，不是一条工具名分支。
+- **附加参数翻成人话，不摊 JSON**（`lib/bashParams`）：Bash 入参里除 `command` /
   `description` 只有 `timeout` / `run_in_background` / `dangerouslyDisableSandbox`
   三个开关（本机 27k 次 Bash 调用实测）。摊 JSON 时那块是 `{ "timeout": 300000 }`
   ——读者得自己换算成 5 分钟，而 `dangerouslyDisableSandbox: true` 真正的含义
   （这条命令要跳出沙箱跑）一个字都没说。所以渲染成三枚胶囊：「超时 5 分」「后台运行」
   「跳出沙箱」（最后一条单独一档琥珀色，它是唯一绕开常规约束的一环）。
   显式 `false` 不产生胶囊——那是默认行为，写成胶囊等于假装这条命令有特别之处。
-  **认不出的键原样列出**（`bashExtraInput`）：CLI 版本漂移会带来新参数，少显示一个
-  字段等于让人在一张写着「待确认」的卡片上凭猜测点允许。
+- **审批卡里的文件路径必须可点**（`ChatPane` 的审批浮层里那两层 context）：
+  审批卡挂在 `MessageList` **之外**，而 `ToolCwdContext` 是 `MessageList` 内部提供的。
+  浮层那里不自己给 `ToolCwdContext` / `ToolOpenFileContext` 的话，路径只能显示、
+  点不动（点了什么都没发生），并且折不成工作区相对路径——`Read` 的审批正是
+  「要不要读这个文件」，路径不可点是半残。
 - **审批卡必须限高，底栏 `shrink-0`**（`PermissionPanel` 外层 `max-h-[60dvh] flex-col`）：
   卡片挂在 `ChatPane` 的浮层里，浮层自己限高 64dvh。卡片不限高时，正文一长就把它撑到
   浮层之外——浮层滚到底才看得见「允许 / 拒绝」，手机上就是**按钮被挤掉了**（截图复现过）。
   结构固定为「头部 `shrink-0` + 正文 `min-h-0 flex-1 overflow-y-auto` + 底栏 `shrink-0`」。
   `min-h-0` 不能省：没有它 flex 子项的最小高度是内容高度，`overflow-y-auto` 永远不生效。
-- **`Skill` 的审批只显示技能名与参数**（`PermissionPanel` 的 `SkillBody`）：
+- **`Skill` 的审批只显示技能名与参数**（`describeToolInput` 的 `skill` 形状 +
+  `InputBody` 的 `SkillView`）：
   `Skill` 的入参只有 `{skill, args}`，摊 JSON 是一层壳子；而它的 `description` 是
   **技能清单里那段说明**（实测 `claude-api` 那条 1000+ 字符，一屏放不下）——那是
   「这个技能能干什么」的介绍，不是这次调用要执行什么，**整段不显示**。放行与否看的是

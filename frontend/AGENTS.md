@@ -541,6 +541,19 @@ src/
 
 不要把它做成简单的「是/否」——那会丢掉本项目相对 TUI 的增强点。
 
+**正文按「入参形状」渲染，不按工具名**（`lib/toolInput.describeToolInput` 出纯数据，
+`components/permission/InputBody` 画）。按工具名写 `switch` 的结果是「来一个工具补一个
+分支」，漏掉的那个在卡片上只剩一块 JSON——`Read` 的审批就曾是这样：一个折成三行的
+绝对路径夹在引号里。现在只认形状：`plan` → Markdown、`skill`(+`args`) → 技能名、
+`command` → 命令区、`*_path` → 可点的文件行、`old_string`/`content`/`edits` →
+行级 diff，其余字段按**值的形状**摊（布尔 → 胶囊、数字 → 带单位的一句话、长文本 →
+代码块、标量数组 → 一组胶囊、嵌套结构 → 折叠 JSON）。**认不出的字段一个都不丢**。
+新增工具不需要动这里；要加的是「形状规则」，不是工具名分支。
+
+**审批卡里的文件路径要能点**：浮层挂在 `MessageList` 之外，所以 `ChatPane` 的审批浮层
+必须自己提供 `ToolCwdContext` + `ToolOpenFileContext`（否则路径折不成相对形式、
+点了也没反应）。
+
 **卡片只认 `store.perms`**：本机点「允许/拒绝」是乐观删除（`replyPermission`），
 在其他设备/标签上做掉的那次由后端广播的 `permission.resolved{request_id}` 触发删除——
 两条路都不能省。事件缺失的表现不是报错，而是**卡片一直挂着、一轮里越攒越多**；

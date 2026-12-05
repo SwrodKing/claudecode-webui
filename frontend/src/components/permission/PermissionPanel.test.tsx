@@ -71,12 +71,17 @@ describe("PermissionPanel", () => {
     expect(container.textContent).toContain("sandbox_profile");
   });
 
-  it("非 Bash 工具仍然摊开 JSON", () => {
+  // 这一条原来是「非 Bash 工具仍然摊开 JSON」——正是这次要修掉的行为。
+  // 现在的口径是**按入参形状**渲染：`Write` 的入参里有 `file_path` 与 `content`，
+  // 于是路径走可点的文件行、内容走 diff，一个 JSON 引号都不该出现。
+  it("非 Bash 工具按入参形状渲染，不再摊 JSON", () => {
     const { container } = render(
       <PermissionPanel perm={perm({ tool_name: "Write", display_name: "Write", input: { file_path: "/w/a.md", content: "hi" } })} onReply={() => {}} />,
     );
-    expect(container.textContent).toContain('"file_path"');
-    expect(container.querySelector("code")).toBeNull();
+    expect(container.textContent).not.toContain('"file_path"');
+    expect(container.textContent).toContain("a.md");
+    // 内容按 diff 的一行新增呈现。
+    expect(screen.getByText("hi")).toBeInTheDocument();
   });
 
   // 命令区带 shellscript 着色（与 `BashCard` 同一套 `CommandSource`）：命令名单独有色，
@@ -159,12 +164,32 @@ describe("PermissionPanel", () => {
       expect(screen.queryByText("参数")).toBeNull();
     });
 
-    it("缺 skill 字段时退回通用 JSON 审批", () => {
+    // 入参里没有 `skill` 就没有「技能」这个形状：这时只剩一个 `args` 字符串，
+    // 按「字段 + 值」渲染（标签是人话「参数」，不再是 JSON 的 `"args": "x"`）。
+    it("缺 skill 字段时按普通字段渲染", () => {
       const { container } = render(
         <PermissionPanel perm={perm({ tool_name: "Skill", display_name: "Skill", input: { args: "x" } })} onReply={() => {}} />,
       );
-      expect(container.textContent).toContain('"args"');
+      expect(container.textContent).toContain("参数");
+      expect(container.textContent).toContain("x");
+      expect(container.textContent).not.toContain('"args"');
     });
+  });
+
+  // 这条钉住的是截图里的那个真身：`Read` 的审批卡过去只有一块
+  //   { "file_path": "/vol1/.../EmptyHero.tsx" }
+  // ——长绝对路径被引号包着折成三行。现在它是文件行：可点、按工作区折成相对路径。
+  it("Read 的审批显示可点的文件行，不是一块 JSON", () => {
+    const path = "/vol1/@appshare/ClaudeCode/dsh-npm/node_modules/@deepseek-ai/dsh-client-ui-conversation/src/client/skeleton/EmptyHero.tsx";
+    const { container } = render(
+      <PermissionPanel
+        perm={perm({ tool_name: "Read", display_name: "Read", description: "", blocked_path: undefined, input: { file_path: path } })}
+        onReply={() => {}}
+      />,
+    );
+    expect(container.textContent).not.toContain('"file_path"');
+    // 工作区未知（测试里没有 `ToolCwdContext`）时退回原样显示，仍然可读。
+    expect(container.textContent).toContain("EmptyHero.tsx");
   });
 
   it("允许回 allow", () => {

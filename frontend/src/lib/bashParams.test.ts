@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bashExtraInput, bashParams } from "./bashParams";
+import { bashParams } from "./bashParams";
 
 /** 与 `useT()` 同签名：测试里固定走中文。 */
 const zh = (s: string) => s;
@@ -42,18 +42,6 @@ describe("bashParams", () => {
   });
 });
 
-describe("bashExtraInput", () => {
-  // 认不出的键**不能丢**：CLI 版本漂移会带来新参数，少显示一个字段等于让人在一张
-  // 写着「待确认」的卡片上凭猜测点允许。
-  it("只留下认不出的键", () => {
-    expect(
-      bashExtraInput({ command: "ls", description: "看目录", timeout: 1000, run_in_background: true, dangerouslyDisableSandbox: true }),
-    ).toBeNull();
-    expect(bashExtraInput({ command: "ls", sandbox_profile: "x" })).toEqual({ sandbox_profile: "x" });
-  });
-
-  it("没有剩余时返回 null", () => {
-    expect(bashExtraInput({ command: "ls" })).toBeNull();
-    expect(bashExtraInput(undefined)).toBeNull();
-  });
-});
+// 「认不出的键怎么办」这一档已随 `bashExtraInput` 一起交出：现在由
+// `lib/toolInput.describeToolInput` 统一摊开（`toolInput.test.ts` 里钉住了
+// 「CLI 新增参数照样渲染成字段与值」）。这里只留 `bashParams` 自己的口径。

@@ -96,44 +96,45 @@ export function countText(added: number, removed: number): string {
 }
 
 /**
- * 任意文件类工具的增删统计（Edit / Write / MultiEdit / NotebookEdit 共用）。
+ * 任意文件类工具的增删统计（Edit / Write / MultiEdit / NotebookEdit / 一切同类入参）。
  *
  * 为什么收在这里：卡片标题行（详细模式）与紧凑行（`ToolCardHost` 的 dense 分支）
  * 是**两处渲染**，各自的 `diff` 都要交给 `ToolFileRow`——两处各算一次必然漂移
  * （紧凑行漏传时，详细卡片有 `+14 −3`、收起后那一行只剩路径与体积）。
  *
- * 口径：
- *   - `Write` 的整份 `content` 全是新增行（没有 old_string）；
- *   - `Edit` 走 `buildDiff`（优先 `structuredPatch`，退回 old/new）；
- *   - `MultiEdit` 的 `edits[]` 把每段的 old/new 行数相加；
- *   - `NotebookEdit` 的真实入参是**单元格**（`new_source` + `cell_type` +
- *     `edit_mode`），没有 `edits[]`——它那一档按 `new_source` 的行数算新增
- *     （`insert` 是纯新增，`replace` 不知道旧内容，只能报新增；**不猜删除行数**）。
- *     认不出这些键时（老版本 / 别的形状）才退回 `edits[]`。
+ * 口径（**按入参形状，不按工具名**，理由见函数体）：
+ *   - 有 `structuredPatch` 就用它（最可信，与工具名无关）；
+ *   - `new_source`（笔记本单元格）按整份内容算新增；
+ *   - `edits: [{old_string,new_string}]` 把每段的 old/new 行数相加；
+ *   - `new_source` 的 `replace` 不知道旧内容，只能报新增，**不猜删除行数**；
+ *   - 只有 `content`（`Write`）时整份都算新增。
  *
  * 入参认不出来时返回 null（调用方据此不渲染增删行），不猜 0。
  */
-export function fileToolDiff(item: { name: string; input: unknown; structured?: unknown }): DiffResult | null {
-  switch (item.name) {
-    case "Write":
-      return writeDiff(item.input);
-    case "Edit":
-      return buildDiff(item.input, item.structured);
-    case "NotebookEdit": {
-      const rec = item.input && typeof item.input === "object" ? (item.input as Record<string, unknown>) : undefined;
-      const source = rec?.new_source;
-      if (typeof source === "string") {
-        // 只报新增：`replace` 的旧内容不在入参里（`old_source` 只有部分 edit_mode 才带）。
-        const added = source.replace(/\n$/, "").split("\n").length;
-        return added > 0 ? { lines: [], added, removed: 0 } : null;
-      }
-      return editsDiff(rec);
-    }
-    case "MultiEdit":
-      return editsDiff(item.input);
-    default:
-      return null;
+export function fileToolDiff(item: { name?: string; input: unknown; structured?: unknown }): DiffResult | null {
+  // **按入参形状判，不按工具名**：工具名是 CLI 的私有约定，会随版本漂移（`Write` 拆
+  // `NotebookEdit`、`Edit` 合 `MultiEdit`），而「这次调用改了文件的哪些行」永远只由
+  // 入参的形状决定。审批卡根本不带工具名以外的元数据，也不该再复制一份名单：
+  // 一份按名字的 `switch` 就是「来一个工具补一个分支」，漏掉的那个在审批卡上只剩
+  // 一块 JSON。`name` 只留在签名里兼容既有调用点（各张卡片都还在传），判定不看它。
+  // 形状的优先级固定如下，与原来的 `switch` 分支顺序一致。
+  const rec = item.input && typeof item.input === "object" && !Array.isArray(item.input)
+    ? (item.input as Record<string, unknown>)
+    : undefined;
+  if (!rec) return null;
+  // 结构化补丁最可信：有了它就不再猜入参。
+  const fromPatch = buildDiff(item.input, item.structured);
+  if (fromPatch) return fromPatch;
+  // 笔记本单元格：`new_source` 是这次写进去的整份内容。
+  if (typeof rec.new_source === "string") {
+    const added = rec.new_source.replace(/\n$/, "").split("\n").length;
+    return added > 0 ? { lines: [], added, removed: 0 } : null;
   }
+  // 批量编辑：每段 old/new 相加。
+  const fromEdits = editsDiff(rec);
+  if (fromEdits) return fromEdits;
+  // 新建文件：整份 `content` 全是新增（`Write`；`Edit` 没有 `content`）。
+  return writeDiff(rec);
 }
 
 /** `edits: [{old_string, new_string}]` 的增删行数（MultiEdit，以及形状相同的别家入参）。 */
