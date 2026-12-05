@@ -51,6 +51,18 @@ interface Props {
   labelClassName?: string;
   className?: string;
   menuWidth?: number;
+  /**
+   * 列表贴触发器的哪条边；缺省按变体决定：`pill` → `end`（右对齐），其余 → `start`。
+   *
+   * `pill` 是设置行末尾那颗按内容收窄的胶囊，离弹窗右沿只剩内边距：左对齐时列表从
+   * 胶囊**左沿**往右长，`menuWidth` 比胶囊宽多少就溢出弹窗多少——列表落到设置弹窗
+   * 外面的画布上，看起来像另一个界面的东西（踩过）。右对齐时它往左长，吃的是行内
+   * 本来就空着的那块（左侧标题与说明占不满一整行）。
+   *
+   * `field` / `ghost` 保持左对齐：它们自己占一格或贴在左沿，列表跟着控件左沿展开才
+   * 与它对齐；改成 `end` 会在 `menuWidth` 大于控件时把列表甩到控件左边去。
+   */
+  align?: "start" | "end";
 }
 
 const TRIGGER_VARIANT: Record<NonNullable<Props["variant"]>, string> = {
@@ -81,6 +93,7 @@ export function Select({
   labelClassName = "",
   className = "",
   menuWidth,
+  align: alignProp,
 }: Props) {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -105,7 +118,9 @@ export function Select({
     options.reduce((sum, o) => sum + (o.hint ? ITEM_HEIGHT_WITH_HINT : ITEM_HEIGHT), 8),
     328,
   );
-  const pos = useAnchoredPosition(anchor, open$, width, estimatedHeight, "start");
+  // 设置行的胶囊在**行尾**：列表贴它的右沿往左长，否则多得那截会冒出弹窗。
+  const align = alignProp ?? (variant === "pill" ? "end" : "start");
+  const pos = useAnchoredPosition(anchor, open$, width, estimatedHeight, align);
   useDismiss(open$, listRef, anchor, () => setOpen(false));
 
   const openList = () => {
