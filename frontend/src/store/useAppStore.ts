@@ -203,6 +203,8 @@ export interface SettingsPatch {
   locale?: string;
   font_size?: number;
   proxy_url?: string;
+  /** 注入 claude 子进程的 npm 镜像源；空串 = 跟随 npm 自己的配置。 */
+  npm_mirror?: string;
   idle_minutes?: number;
   max_sessions?: number;
   subagent_max_concurrent?: number;
@@ -402,7 +404,13 @@ interface AppState {
   logout: () => Promise<void>;
   saveSettings: (patch: SettingsPatch) => Promise<boolean>;
   selectModel: (provider: string, model: string, effort?: string) => Promise<void>;
-  applyProxy: (url: string) => Promise<{ ok: boolean; warning?: string }>;
+  /**
+   * 保存「加速」页的代理与 npm 镜像源。
+   *
+   * 两者都是 claude 子进程的启动环境变量（`HTTPS_PROXY` / `npm_config_registry`），
+   * 所以与命令沙箱走同一条路：保存后按原对话 id 重开所有存活会话。
+   */
+  applyProxy: (url: string, npmMirror?: string) => Promise<{ ok: boolean; warning?: string }>;
   /**
    * 切换命令沙箱开关。
    *
@@ -1987,7 +1995,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
     await get().restartSession(id);
   },
 
-  applyProxy: (url) => get().applyRestartAll("/api/settings/proxy", { proxy_url: url }),
+  applyProxy: (url, npmMirror) =>
+    get().applyRestartAll("/api/settings/proxy", npmMirror === undefined ? { proxy_url: url } : { proxy_url: url, npm_mirror: npmMirror }),
 
   applySandbox: (enabled) => get().applyRestartAll("/api/sandbox/config", { enabled, restart: true }),
 

@@ -1007,6 +1007,68 @@ func TestApplyProxyPersistsAndRestartsSessions(t *testing.T) {
 	}
 }
 
+// 「加速」页保存时 npm 镜像源与代理一起落库、一起重启进程：两者都是子进程的
+// 启动环境变量，只写盘不换进程的话，界面上写着新镜像而正在跑的 claude 里 npm
+// 还在走旧源。老前端只带 proxy_url 时**不能**把镜像源重置成默认值。
+func TestApplyProxySavesNpmMirror(t *testing.T) {
+	srv, mgr := newTestServer(t, "")
+	id := "66666666-7777-4888-8999-aaaaaaaaaaaa"
+	mgr.listed = []manager.Info{{ID: id, Cwd: srv.d.ProjectsRoot, State: "ready"}}
+
+	post := func(body string) struct {
+		Settings struct {
+			ProxyURL  string `json:"proxy_url"`
+			NpmMirror string `json:"npm_mirror"`
+		} `json:"settings"`
+		Sessions []manager.Info `json:"sessions"`
+	} {
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/settings/proxy", strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+		}
+		var out struct {
+			Settings struct {
+				ProxyURL  string `json:"proxy_url"`
+				NpmMirror string `json:"npm_mirror"`
+			} `json:"settings"`
+			Sessions []manager.Info `json:"sessions"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	got := post(`{"proxy_url":"http://127.0.0.1:7890","npm_mirror":"https://mirrors.cloud.tencent.com/npm"}`)
+	if got.Settings.NpmMirror != "https://mirrors.cloud.tencent.com/npm" {
+		t.Fatalf("npm_mirror = %q", got.Settings.NpmMirror)
+	}
+	if len(got.Sessions) != 1 {
+		t.Fatalf("改镜像同样要重开会话: %+v", got.Sessions)
+	}
+
+	// 老前端 / 别处只改代理：镜像源保持原值，不被缺省字段冲掉。
+	got = post(`{"proxy_url":"http://127.0.0.1:8080"}`)
+	if got.Settings.NpmMirror != "https://mirrors.cloud.tencent.com/npm" {
+		t.Fatalf("只带 proxy_url 时镜像源被改掉了: %q", got.Settings.NpmMirror)
+	}
+
+	// 显式「不注入」：空串是合法取值，必须落得住（不能在 Apply 里被当成没设置）。
+	got = post(`{"proxy_url":"http://127.0.0.1:8080","npm_mirror":""}`)
+	if got.Settings.NpmMirror != "" {
+		t.Fatalf("显式不注入应以空串落库，得到 %q", got.Settings.NpmMirror)
+	}
+
+	// 非法镜像地址与代理一样是 400，不能悄悄落成默认值。
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/settings/proxy",
+		strings.NewReader(`{"proxy_url":"","npm_mirror":"file:/opt/mirror"}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("非法镜像源应 400，得到 %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
 // 改代理时「还没发过消息的空对话」必须按**同一个 id** 重起（StartFresh），
 // 不能退回按目录 ensure —— 那会换一个新 uuid，前端 activeId 与队列跟着丢。
 func TestApplyProxyRestartsEmptyConversationWithSameID(t *testing.T) {

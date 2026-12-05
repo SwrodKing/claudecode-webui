@@ -7,6 +7,7 @@
 // 模型 ID 列表来自网关，元数据由用户补充，用 model_meta 按 ID 索引。
 
 import type { AuthMethod, ModelSpec, PublicProvider, PublicSettings } from "../transport/types";
+import { NPM_MIRROR_DEFAULT } from "./npmMirror";
 import { binaryTokenText } from "./usage";
 
 /**
@@ -172,6 +173,8 @@ export function normalizeSettings(s: PublicSettings | null): PublicSettings | nu
     locale: s.locale || "zh",
     font_size: s.font_size || 15,
     proxy_url: s.proxy_url || "",
+    // 空串是合法取值（不注入镜像源），只有字段缺失（老后端）才补默认镜像。
+    npm_mirror: s.npm_mirror ?? NPM_MIRROR_DEFAULT,
     title_cadence: s.title_cadence || "first-prompt",
     idle_minutes: s.idle_minutes || 10,
     max_sessions: s.max_sessions || 8,

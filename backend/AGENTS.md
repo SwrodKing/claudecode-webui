@@ -215,10 +215,20 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   记录的那份（`manager.ModelRef`），**不能回落到全局 `selected`**——否则在 A 里换一次模型，
   列表里每一条重开时都会跟着换。
 - 界面偏好 `locale`（zh/en）、`font_size`（12–20）、
-  `proxy_url`（**只收 http/https**，空=直连）落在 `settings.json`；
+  `proxy_url`（**只收 http/https**，空=直连）、
+  `npm_mirror`（**只收 http/https**，注入 claude 的 `npm_config_registry`）落在 `settings.json`；
   **主题不在这里**：`theme` 只缓存在浏览器 localStorage（每台设备各看各的），
   `Settings`/`Public`/`Patch` 都没有这个字段，旧配置里的 `theme` 读时忽略、下次写盘即消失。
   `Open` 时补默认值，`Apply` 时校验，非法值直接报错。
+- **`npm_mirror` 的 nil 与空串是两件事**（与 `bash_prefixes` 同一条规矩）：
+  `Settings.NpmMirror` 是 `*string`，nil = 老配置没这个字段（读取口 `NpmMirrorValue()`
+  折成默认阿里云镜像，**Open 不写回**）；`""` = 用户显式选了「不注入」，跟随 claude
+  自己的 `.npmrc`。`Public.NpmMirror` 永远是确定值（不是指针）。保存走
+  `POST /api/settings/proxy`（与代理同一条：都是子进程启动环境变量，改完必须重开会话），
+  请求里 `npm_mirror` 缺省 = 不改——别让只改代理的老调用方把镜像源重置成默认值。
+  **它跟「设置 → 部署」的下载源是两件事**：那边（`claudebin.Source*`）决定 claude
+  二进制从哪下载，这边决定 claude 里跑的 npm / npx 走哪个源；后端存的是地址而不是源标识，
+  省得再抄第三份「标识 → 地址」表。
 - **SOCKS 代理不支持，而且必须在设置层挡掉**：claude 二进制是 **Bun 打包**的（`strings` 里
   全是 `oven-sh/bun` 与 `Bun.` 内建），Bun 的 fetch 只支持 `http://` / `https://` 代理——
   拿到 `socks5://` 时它既不握手也不回落直连，而是把每个请求判成

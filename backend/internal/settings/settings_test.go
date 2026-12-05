@@ -942,6 +942,106 @@ func TestProxyURLValidation(t *testing.T) {
 	}
 }
 
+// npm 镜像源默认阿里云：老配置里没有这个字段，Open 之后读到的必须是默认镜像，
+// 且它真的进了 claude 子进程的环境（`npm_config_registry`）。
+func TestNpmMirrorDefaultsToAlibabaAndInjected(t *testing.T) {
+	s, path := openTemp(t)
+	if got := s.Get().NpmMirrorValue(); got != DefaultNpmMirror {
+		t.Fatalf("老配置应回落默认镜像 %q，得到 %q", DefaultNpmMirror, got)
+	}
+	if env := strings.Join(s.Get().Env(), ","); !strings.Contains(env, "npm_config_registry="+DefaultNpmMirror) {
+		t.Fatalf("默认镜像应注入子进程环境: %v", env)
+	}
+	if got := s.Public().NpmMirror; got != DefaultNpmMirror {
+		t.Fatalf("Public.NpmMirror = %q", got)
+	}
+
+	// 换源 → 落盘 → 重开仍然是它（不能每次启动都退回阿里云）。
+	if _, err := s.Apply(Patch{NpmMirror: strPtr("https://repo.huaweicloud.com/repository/npm")}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.Get().NpmMirrorValue(); got != "https://repo.huaweicloud.com/repository/npm" {
+		t.Fatalf("重开后镜像源 = %q", got)
+	}
+}
+
+// 「不注入」是有意义的合法取值：跟随 claude 自己的 .npmrc。空串不能被当成
+// 「没设置」而回落默认镜像——那会把自建私有 registry 悄悄换成公共镜像。
+func TestNpmMirrorInheritInjectsNothing(t *testing.T) {
+	s, path := openTemp(t)
+	pub, err := s.Apply(Patch{NpmMirror: strPtr("")})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if pub.NpmMirror != "" {
+		t.Fatalf("Public.NpmMirror = %q，应为空串", pub.NpmMirror)
+	}
+	if env := strings.Join(s.Get().Env(), ","); strings.Contains(strings.ToLower(env), "npm_config_registry=") {
+		t.Fatalf("不注入时不应写镜像变量: %v", env)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.Get().NpmMirrorValue(); got != "" {
+		t.Fatalf("重开后应仍是「不注入」，得到 %q", got)
+	}
+}
+
+// 只改代理（不带 npm_mirror 字段）不能把镜像源重置：Patch 的 nil 就是这个语义。
+func TestNpmMirrorUnchangedByProxyOnlyPatch(t *testing.T) {
+	s, _ := openTemp(t)
+	if _, err := s.Apply(Patch{NpmMirror: strPtr("https://mirrors.cloud.tencent.com/npm")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Apply(Patch{ProxyURL: strPtr("http://127.0.0.1:7890")}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Get().NpmMirrorValue(); got != "https://mirrors.cloud.tencent.com/npm" {
+		t.Fatalf("只改代理时镜像源被改掉了: %q", got)
+	}
+}
+
+func TestNpmMirrorValidation(t *testing.T) {
+	if got, err := NormalizeNpmMirror(""); err != nil || got != "" {
+		t.Fatalf("空串 = %q, %v", got, err)
+	}
+	// 尾斜杠去掉：`…/npm/` 与 `…/npm` 是同一个源，界面上不该显示成两个值。
+	if got, err := NormalizeNpmMirror(" https://repo.huaweicloud.com/repository/npm/ "); err != nil || got != "https://repo.huaweicloud.com/repository/npm" {
+		t.Fatalf("归一化 = %q, %v", got, err)
+	}
+	for _, bad := range []string{"file:/opt/mirror", "ftp://x:1", "https://"} {
+		if _, err := NormalizeNpmMirror(bad); err == nil {
+			t.Fatalf("%q 应被拒绝", bad)
+		}
+	}
+	s, _ := openTemp(t)
+	if _, err := s.Apply(Patch{NpmMirror: strPtr("file:/opt/mirror")}); err == nil {
+		t.Fatal("非 http(s) 镜像源应报错")
+	}
+}
+
+// 手改配置留下的坏镜像地址在 Open 时清空（回落默认）：它会被注入每个 claude
+// 子进程，一条坏地址就是 claude 里每次 npm 调用都失败。
+func TestBadNpmMirrorDroppedOnOpen(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	if err := os.WriteFile(path, []byte(`{"npm_mirror":"file:/opt/mirror"}`), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Get().NpmMirrorValue(); got != DefaultNpmMirror {
+		t.Fatalf("坏地址应回落默认镜像，得到 %q", got)
+	}
+}
+
 // 主题只缓存在浏览器：settings.json 里不该再有 theme；旧文件里的 theme 在下次写盘时消失。
 func TestThemeNotPersisted(t *testing.T) {
 	dir := t.TempDir()

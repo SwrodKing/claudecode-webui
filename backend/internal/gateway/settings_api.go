@@ -221,6 +221,9 @@ func (s *Server) handleTestProvider(w http.ResponseWriter, r *http.Request) {
 
 type proxyReq struct {
 	ProxyURL string `json:"proxy_url"`
+	// NpmMirror 与代理同一条命（都是子进程环境变量），所以走同一个接口、同一次重启。
+	// 缺省（nil）= 不改：老前端只带 proxy_url 时不该把镜像源重置成默认值。
+	NpmMirror *string `json:"npm_mirror"`
 }
 
 // sandboxReq 是命令沙箱开关的保存请求。
@@ -286,10 +289,11 @@ func (s *Server) handleApplySandbox(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleApplyProxy 保存代理设置并重启全部 claude 会话。
+// handleApplyProxy 保存「加速」页的设置（HTTP 代理 + npm 镜像源）并重启全部 claude 会话。
 //
-// 代理变量只在进程启动时注入，改完必须换进程才能实时生效；这里先关掉所有会话，
-// 再按**原对话 id** 逐个恢复（有转录 `--resume`、没转录 `StartFresh`）。
+// 两者都是**进程启动时的环境变量**（`HTTPS_PROXY` / `npm_config_registry`），改完
+// 必须换进程才能实时生效；这里先关掉所有会话，再按**原对话 id** 逐个恢复
+// （有转录 `--resume`、没转录 `StartFresh`）。
 // 前端拿到响应里的 sessions 后直接切换，不必等 WS 重连兜底。
 func (s *Server) handleApplyProxy(w http.ResponseWriter, r *http.Request) {
 	var req proxyReq
@@ -297,7 +301,7 @@ func (s *Server) handleApplyProxy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	pub, err := s.d.Settings.Apply(settings.Patch{ProxyURL: &req.ProxyURL})
+	pub, err := s.d.Settings.Apply(settings.Patch{ProxyURL: &req.ProxyURL, NpmMirror: req.NpmMirror})
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusBadRequest)
 		return

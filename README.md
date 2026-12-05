@@ -190,21 +190,26 @@ AI 生成提交信息——这些要么依赖它的宿主事件日志，要么�
 
 ## 设置页
 
-左侧栏底部的「设置」打开分页设置（通用 / 目录 / 代理 / 部署 / 访问 / 关于）。
+左侧栏底部的「设置」打开分页设置（通用 / CLI / 目录 / 加速 / 部署 / 访问 / 关于）。
 模型、插件、MCP、技能中心、自动化任务与历史记录不在这里，它们是左侧栏功能区的整页视图
 （**模型排在功能区第一位**）：
 
 - **通用**：新建会话的默认权限模式（置顶）、主题（浅色 / 深色 / 跟随系统）、
   界面语言（简体中文 / English）、会话字号（12–20px）；修改写入 `settings.json`。
-- **代理**：为 claude 子进程设置 HTTP / HTTPS 代理（**只支持 http:// 与 https://**），留空直连。保存后
-  `POST /api/settings/proxy` 会重启所有运行中的 claude 会话，使代理变量立即生效；
-  重启用 `--resume` 恢复同一对话 id，对话记录不会丢；
+- **加速**：两件事——为 claude 子进程设置 HTTP / HTTPS 代理（**只支持 http:// 与 https://**），
+  以及指定 claude 里 npm / npx 使用的 **npm 镜像源**。两者都是进程启动环境变量，保存后
+  `POST /api/settings/proxy` 会重启所有运行中的 claude 会话立即生效；
+  重启用 `--resume` 恢复同一对话 id，对话记录不会丢。
   代理写入 `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY`（大小写都有）与 `NODE_USE_ENV_PROXY=1`，
   `localhost` 与 `127.0.0.1` 自动走 `NO_PROXY`。
   **SOCKS 不可用**：claude 二进制由 Bun 打包，它的 fetch 只认 HTTP 代理，填 `socks5://`
   会让每一轮都报 `Unable to connect to API (UnsupportedProxyProtocol)`；要经 SOCKS 出去，
   请让代理客户端（Clash / sing-box 等）开一个 HTTP 端口并填那个地址。
   配置文件里残留的 SOCKS 地址在启动时会被丢弃（回落直连）。
+  镜像源默认**阿里云**（`https://registry.npmmirror.com`），以 `npm_config_registry` 注入
+  claude 的启动环境，让 claude 里跑的 npm / npx（比如用 `npx` 拉起的 MCP 服务器）也走国内源；
+  也可选腾讯云 / 华为云 / 官方 registry，或选「不指定」跟随 claude 自己的 `.npmrc`。
+  它**与「部署」页的下载源无关**：那边只管 claude 二进制从哪下载。
 - **模型**（左侧栏功能区第一项）：管理提供商。新建提供商时可以先从**预置提供商**里选（Anthropic、DeepSeek、
   Z.AI、Kimi、Qwen、MiniMax、小米、OpenRouter 等 20+ 家），自动填 ID 与 Base URL；
   也可以选「自定义」手动填写 ID。预置只收录 **Anthropic 兼容端点**——原生 API 是

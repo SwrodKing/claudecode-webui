@@ -515,6 +515,13 @@ export interface PublicSettings {
   locale?: "zh" | "en" | string;
   font_size?: number;
   proxy_url?: string;
+  /**
+   * 注入 claude 子进程的 npm 镜像源（`npm_config_registry`）。
+   *
+   * 永远给出确定取值：空串是**合法设置**（不注入，跟随 npm 自己的 .npmrc）。
+   * 与「设置 → 部署」的下载源无关——那边只管 claude 二进制从哪下载。
+   */
+  npm_mirror?: string;
   /** 空闲会话回收阈值（分钟，默认 10，范围 5–60）。 */
   idle_minutes?: number;
   /** 常驻会话数上限（默认 8，范围 6–12，界面步进 2）；宿主自己执行，不是 CLI 环境变量。 */

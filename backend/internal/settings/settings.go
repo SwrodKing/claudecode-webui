@@ -111,6 +111,53 @@ const (
 // ValidIdleMinutes 判断空闲回收阈值是否在可设范围内。
 func ValidIdleMinutes(m int) bool { return m >= MinIdleMinutes && m <= MaxIdleMinutes }
 
+// npm 镜像源：注入 claude 子进程的 `npm_config_registry`。
+//
+// 与「设置 → 部署」的下载源是**两件事**：那边决定 claude 二进制从哪个 npm 镜像取，
+// 这里决定 claude 子进程里 npm / npx 的默认源（bash 工具里装包、MCP 服务器用
+// `npx -y …` 拉起时都会用到）。后端因此只存**地址**、也只认一个默认值：
+// claudebin 与 browserbin 已经各自维护了一份「标识 → 地址」的表，再抄第三份过来
+// 只会三处慢慢漂移；下拉里的其它预置项归前端（`lib/npmMirror.ts`），
+// 后端对任何合法 http(s) 地址一视同仁——用户也可以填自建私有 registry。
+const (
+	// DefaultNpmMirror 是默认镜像：阿里云（npmmirror），国内实测最快，
+	// 也是老配置里没有这个字段时的取值。
+	DefaultNpmMirror = "https://registry.npmmirror.com"
+)
+
+// NormalizeNpmMirror 校验并归一化 npm 镜像源地址；空串表示不注入。
+//
+// 只接受 http/https：`npm_config_registry` 只认 HTTP 系地址，填 `file:` / `git:`
+// 之类会变成一条每次 npm 调用都报错的坏配置（而它藏在子进程环境里，界面上看不出来）。
+func NormalizeNpmMirror(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	u, err := neturl.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("settings: npm 镜像源无法解析: %w", err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+	default:
+		return "", fmt.Errorf("settings: 不支持的 npm 镜像协议 %q（支持 http/https）", u.Scheme)
+	}
+	if u.Host == "" {
+		return "", errors.New("settings: npm 镜像源缺少主机，例如 "+DefaultNpmMirror)
+	}
+	// 去尾斜杠：`…/npm/` 与 `…/npm` 对 npm 等价，但界面上两个值应当显示成同一个。
+	return strings.TrimRight(raw, "/"), nil
+}
+
+// NpmMirrorValue 返回要注入子进程的镜像源（空串 = 不注入）。
+func (v Settings) NpmMirrorValue() string {
+	if v.NpmMirror == nil {
+		return DefaultNpmMirror
+	}
+	return strings.TrimSpace(*v.NpmMirror)
+}
+
 // SandboxEnabled 是「命令沙箱」的开关（默认开启）。
 //
 // 它决定 claude 子进程要不要带 `sandbox` 设置启动，也就是「工作区内的命令
@@ -458,6 +505,16 @@ type Settings struct {
 	// 不收 SOCKS：claude 是 Bun 打包的，它的 fetch 只认 HTTP 代理（见 NormalizeProxyURL）。
 	ProxyURL string `json:"proxy_url"`
 
+	// NpmMirror 是注入 claude 子进程环境的 npm 镜像源（`npm_config_registry`）。
+	//
+	// 用指针区分「老配置里没有这个字段」（→ 默认阿里云镜像）与「用户显式选了
+	// 不注入」（空串，跟随 npm 自己的 .npmrc / 官方源）：普通 string 的零值把两者
+	// 混成一个，升级之后所有人都会发现自己的 .npmrc 被镜像盖掉了。
+	//
+	// 与「设置 → 部署」的下载源是两件事：那边决定 claude 二进制从哪下载，
+	// 这里决定 claude 子进程里（bash 工具里的 npm / npx 拉 MCP 包之类）走哪个源。
+	NpmMirror *string `json:"npm_mirror,omitempty"`
+
 	// IdleMinutes 是空闲会话的回收阈值（分钟），0 表示用默认值。
 	// 由 manager 的回收循环现读，改完立刻对下一次扫描生效。
 	IdleMinutes int `json:"idle_minutes"`
@@ -532,6 +589,10 @@ type Public struct {
 	FontSize int    `json:"font_size"`
 
 	ProxyURL string `json:"proxy_url"`
+
+	// NpmMirror 永远给出确定的取值（永远不是指针）：默认阿里云镜像，
+	// 空串表示显式选择「不注入」。
+	NpmMirror string `json:"npm_mirror"`
 
 	// IdleMinutes 是空闲会话的回收阈值（分钟）。
 	IdleMinutes int `json:"idle_minutes"`
@@ -609,6 +670,8 @@ type Patch struct {
 	Locale                *string   `json:"locale"`
 	FontSize              *int      `json:"font_size"`
 	ProxyURL              *string   `json:"proxy_url"`
+	// NpmMirror 是注入 claude 子进程的 npm 镜像源；nil = 不改（空串 = 不注入）。
+	NpmMirror             *string   `json:"npm_mirror"`
 	IdleMinutes           *int      `json:"idle_minutes"`
 	MaxSessions           *int      `json:"max_sessions"`
 	SubagentMaxConcurrent *int      `json:"subagent_max_concurrent"`
@@ -759,6 +822,19 @@ func normalizePreferences(v *Settings) {
 			v.ProxyURL = proxy
 		}
 	}
+	// npm 镜像源：与 BashPrefixes 同一条规矩——**nil 表示「老配置没这个字段」**，
+	// 读取口（NpmMirrorValue）折成默认镜像，这里**不写回**：写回的话「用户显式选了
+	// 默认镜像」与「从没设置过」就分不开了。
+	//
+	// 手改配置留下的脏值（`file:` 协议、空主机）清成 nil，回落默认镜像：
+	// 它会被注入每个 claude 子进程，一条坏地址就是每次 npm 调用都失败。
+	if v.NpmMirror != nil {
+		if mirror, err := NormalizeNpmMirror(*v.NpmMirror); err != nil {
+			v.NpmMirror = nil
+		} else {
+			v.NpmMirror = &mirror
+		}
+	}
 	// TCP 访问：端口补默认 3141。「开启但没有密码摘要」是坏配置
 	// （会把所有人永远挡在登录页），一律回落成关闭。
 	if !ValidTCPPort(v.TCPPort) {
@@ -827,6 +903,11 @@ func cloneSettings(v Settings) Settings {
 	if v.BashPrefixes != nil {
 		prefixes := copyStrings(*v.BashPrefixes)
 		out.BashPrefixes = &prefixes
+	}
+	// 镜像源也一样：指针指向的那份字符串不能与 store 里的共享。
+	if v.NpmMirror != nil {
+		mirror := *v.NpmMirror
+		out.NpmMirror = &mirror
 	}
 	return out
 }
@@ -1140,6 +1221,21 @@ func (v Settings) Env() []string {
 		// Node 内置 fetch 默认不读 *_PROXY，要显式打开。
 		out = append(out, "NODE_USE_ENV_PROXY=1")
 	}
+	// npm 镜像源：让 claude 子进程里的 npm / npx 走国内镜像。
+	//
+	// 注入的是 `npm_config_registry`（npm 认的环境变量名，大小写不敏感，pnpm 与
+	// 老版 yarn 也读它）。**空串一个变量都不写**：那是用户显式选了「跟随 npm
+	// 自己的配置」，这时不该把继承来的同名变量也剔掉——宿主机上配的私有 registry
+	// 正是他要的那一个。
+	//
+	// 只在进程启动时生效（与代理同理），改完要重开会话。
+	//
+	// 大小写都写：环境变量名在 Linux 上区分大小写，而不同 npm 版本见过两种写法。
+	// 不注入时**一个变量都不碰**（上面的 if 就是那个分支），宿主机或 `.npmrc`
+	// 里配好的源照旧生效——那正是「不注入」这一档的语义。
+	if mirror := v.NpmMirrorValue(); mirror != "" {
+		out = append(out, "npm_config_registry="+mirror, "NPM_CONFIG_REGISTRY="+mirror)
+	}
 	return out
 }
 
@@ -1167,6 +1263,7 @@ func (s *Store) Public() Public {
 		Locale:                    cur.Locale,
 		FontSize:                  cur.FontSize,
 		ProxyURL:                  cur.ProxyURL,
+		NpmMirror:                 cur.NpmMirrorValue(),
 		IdleMinutes:               cur.IdleMinutes,
 		MaxSessions:               cur.MaxSessions,
 		SubagentMaxConcurrent:     cur.SubagentMaxConcurrent,
@@ -1290,6 +1387,15 @@ func (s *Store) Apply(p Patch) (Public, error) {
 			return Public{}, err
 		}
 		next.ProxyURL = proxy
+	}
+	if p.NpmMirror != nil {
+		mirror, err := NormalizeNpmMirror(*p.NpmMirror)
+		if err != nil {
+			s.mu.Unlock()
+			return Public{}, err
+		}
+		// 单独存一份指针：空串是**合法取值**（不注入），不能被 nil 的语义吃掉。
+		next.NpmMirror = &mirror
 	}
 	if p.IdleMinutes != nil {
 		if !ValidIdleMinutes(*p.IdleMinutes) {

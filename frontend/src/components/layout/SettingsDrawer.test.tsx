@@ -37,6 +37,20 @@ describe("设置页签", () => {
     expect(names[0]).toBe("通用");
     expect(names[1]).toBe("CLI");
   });
+
+  // 这一页叫「加速」不叫「代理」：它同时管代理与 npm 镜像源，而后者与「部署」页的
+  // 下载源是两件事（那边只管 claude 二进制本身）。改名时别只改组件、漏了页签。
+  it("第四页是「加速」，不再叫「代理」", async () => {
+    await act(async () => {
+      render(<SettingsDrawer open onClose={() => {}} />);
+    });
+    const nav = screen.getByRole("navigation");
+    const names = within(nav)
+      .getAllByRole("button")
+      .map((b) => b.textContent);
+    expect(names[3]).toBe("加速");
+    expect(within(nav).queryByRole("button", { name: "代理" })).toBeNull();
+  });
 });
 
 // 移动端导航是一条横向滚动条：七项在 360px 宽里放不下，从侧栏「有更新」直接落到
