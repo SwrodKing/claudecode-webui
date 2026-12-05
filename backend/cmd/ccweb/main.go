@@ -22,6 +22,7 @@ import (
 
 	"ccweb/backend/internal/agent/manager"
 	"ccweb/backend/internal/agent/session"
+	"ccweb/backend/internal/attachstore"
 	"ccweb/backend/internal/authz"
 	"ccweb/backend/internal/browserbin"
 	"ccweb/backend/internal/claudebin"
@@ -138,6 +139,10 @@ func main() {
 		logger.Printf("启动失败: %v", err)
 		os.Exit(1)
 	}
+
+	// 草稿附件字节：刷新页面之后把输入框里的图捡回来（见 internal/attachstore）。
+	// 目录不存在时第一次写入才创建，所以数据目录只读的部署也能正常启动。
+	attachStore := attachstore.New(filepath.Join(cfg.DataDir, "attachments"), attachStoreTTL)
 
 	// claude 二进制只来自按版本下载到数据目录的托管版本，由设置页选择生效版本。
 	claudeMgr, err := claudebin.Open(cfg.ClaudeVersions)
@@ -334,6 +339,7 @@ func main() {
 		Settings:      store,
 		Workspaces:    wsStore,
 		Conversations: convStore,
+		Attachments:   attachStore,
 		Schedules:     scheduleStore,
 		// 个人技能挂在 claude 子进程的 HOME 下：process.CleanEnv 会把 HOME 改成
 		// CCWEB_CLAUDE_HOME，所以这里不能用自己的 ~/.claude/skills。
@@ -395,6 +401,10 @@ func main() {
 	startClaudeUpdateWatch(watchCtx, claudeMgr, srv, claudeUpdateInterval, logger)
 
 	go scheduleRunner.Start(watchCtx)
+
+	// 过期草稿附件的后台清理（见 attach_sweep.go：草稿清单在浏览器里，用户可能再也
+	// 不回来释放引用，没有 TTL 数据目录只增不减）。
+	startAttachSweep(watchCtx, attachStore, logger)
 
 	// 收到 TERM/INT 时优雅退出：关掉全部子进程，避免 claude 变孤儿。
 	stop := make(chan os.Signal, 1)

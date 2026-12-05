@@ -38,6 +38,11 @@ import { localWorkFrom } from "../lib/localWork";
 import { capacityRestartNeeded, effortApply } from "../lib/providerForm";
 import { authorizeFnosDir, openFnosFileManager } from "../lib/fnos";
 import { draftKeyFor, dropDraft, moveDraft } from "../lib/drafts";
+import { dropDraftAttachments, moveDraftAttachments } from "../lib/draftAttachments";
+import {
+  dropDraftAttachmentsOnServer,
+  rebindDraftAttachments,
+} from "../lib/draftAttachmentStore";
 import { userBubblePayload } from "../lib/attachments";
 import type { Item } from "../lib/model";
 import {
@@ -2693,6 +2698,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
       }
       // 站在「新对话页」（草稿按工作区分桶）打过的字不能因为这次换来一个 id 就看不见。
       moveDraft(draftKeyFor(null, dir), reuse.id);
+      // 附件清单与草稿键一起搬（清单在 localStorage，字节的引用账在服务端）。
+      // 只搬正文不搬附件 = 「新对话页粘的图，进了会话就没了」。
+      moveDraftAttachments(draftKeyFor(null, dir), reuse.id);
+      void rebindDraftAttachments(draftKeyFor(null, dir), reuse.id);
       // 与新建那条同一条规矩：先把「新对话页」摆出来再等后端（openConversation 要
       // `--resume`，进程被回收过时还有冷启动握手）。
       if (previousId && previousId !== reuse.id) get().openNewChatDraft();
@@ -2755,6 +2764,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
         await get().refreshSessions();
         // 草稿键从「按工作区分桶」迁到新 id，否则输入框里的字会被新 id 的空草稿顶掉。
         moveDraft(draftKeyFor(null, dir), info.id);
+        // 附件清单与服务端的引用账一起迁：首条消息往往就带着那张截图，不迁的话
+        // 发出去之后切回来，图会从输入框里消失（清单还在旧键下）。
+        moveDraftAttachments(draftKeyFor(null, dir), info.id);
+        void rebindDraftAttachments(draftKeyFor(null, dir), info.id);
         // 先 `setActive`：它把草稿行撤掉（`newChatDraft` → false），紧接着下面那行
         // 补上真实的一行。两步在同一个同步段里，中间不渲染——顺序反了会有一帧
         // 两条「新对话」并排（草稿行还在，真实行已经插进去）。
@@ -3260,6 +3273,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
       get().disconnect(id);
       // 对话没了，草稿也别留在 localStorage 里（它按会话 id 存）。
       dropDraft(id);
+      // 附件清单同理；服务端的字节也要释放引用（没有别的草稿引用它时后端就地删掉，
+      // 不然一份截图要一直躺到 30 天 TTL 过期）。
+      dropDraftAttachments(id);
+      void dropDraftAttachmentsOnServer(id);
       set((s) => {
         const buckets = {
           items: { ...s.items },

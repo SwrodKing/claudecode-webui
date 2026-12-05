@@ -23,6 +23,7 @@ import (
 
 	"ccweb/backend/internal/agent/manager"
 	"ccweb/backend/internal/agent/session"
+	"ccweb/backend/internal/attachstore"
 	"ccweb/backend/internal/authz"
 	"ccweb/backend/internal/browserbin"
 	"ccweb/backend/internal/config"
@@ -97,6 +98,9 @@ type Deps struct {
 	Settings      *settings.Store
 	Workspaces    *workspace.Store
 	Conversations *conversation.Store
+	// Attachments 是草稿附件字节的内容寻址存储（刷新页面后把图捡回来）；
+	// 为 nil 时相关路由返回 503，前端会退化成「刷新就丢附件」。
+	Attachments *attachstore.Store
 	// Schedules 是自动化任务存储；为 nil 时相关路由返回 503。
 	Schedules *schedule.Store
 	// Claude 是 claude 版本管理（下载/切换）；为 nil 时部署相关路由返回 503。
@@ -286,6 +290,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/conversations/orphans", s.authed(s.handleListOrphanConversations))
 	s.mux.HandleFunc("POST /api/conversations/orphans/purge", s.authed(s.handlePurgeOrphanConversations))
 	s.mux.HandleFunc("POST /api/conversations/fork", s.authed(s.handleForkConversation))
+	// 草稿附件字节（刷新页面之后把输入框里的图捡回来）。字节放服务端是因为
+	// localStorage 装不下 5MB 的截图；草稿正文与附件清单仍在浏览器本地。
+	s.mux.HandleFunc("POST /api/attachments", s.authed(s.handlePutDraftAttachment))
+	s.mux.HandleFunc("GET /api/attachments", s.authed(s.handleGetDraftAttachment))
+	s.mux.HandleFunc("DELETE /api/attachments", s.authed(s.handleDeleteDraftAttachment))
+	s.mux.HandleFunc("POST /api/attachments/rebind", s.authed(s.handleRebindDraftAttachments))
+	s.mux.HandleFunc("POST /api/attachments/drop", s.authed(s.handleDropDraftAttachments))
 	// 自动化任务（宿主级调度）：任务列表 / 增删改 / 暂停恢复 / 立即执行 / 运行记录。
 	s.mux.HandleFunc("GET /api/schedules", s.authed(s.handleListSchedules))
 	s.mux.HandleFunc("POST /api/schedules", s.authed(s.handleCreateSchedule))

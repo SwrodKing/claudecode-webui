@@ -10,6 +10,16 @@ import { CommandMenu } from "./CommandMenu";
 import { commandIcon } from "./commandIcons";
 import { useMention, type MentionKeyEvent } from "./useMention";
 import { readDraft, writeDraft } from "../../lib/drafts";
+import {
+  readDraftAttachments,
+  writeDraftAttachments,
+  type DraftAttachmentRef,
+} from "../../lib/draftAttachments";
+import {
+  fetchDraftAttachment,
+  releaseDraftAttachment,
+  uploadDraftAttachment,
+} from "../../lib/draftAttachmentStore";
 import { resolveBusySubmit, useBusyEnter } from "../../lib/busyEnter";
 import { hasTouchPointer } from "../../lib/pointer";
 import { useLocale, useT } from "../../lib/i18n";
@@ -104,6 +114,22 @@ interface Props {
  * 没有「空模式」：空值与 default 等价，单列一项只会让人以为有两种默认。
  */
 
+/** 内容地址（`sha256:<hex>`）——服务端存的附件 id；本地随机 id 不是这个形状。 */
+function isContentId(id: string): boolean {
+  return /^sha256:[0-9a-f]{64}$/.test(id);
+}
+
+/** 把一份附件折成草稿清单里的那条记录（不含字节）。 */
+function refOf(attachment: PendingAttachment): DraftAttachmentRef {
+  return {
+    id: attachment.id,
+    name: attachment.name,
+    mediaType: attachment.mediaType,
+    size: attachment.size,
+    at: Date.now(),
+  };
+}
+
 /** 输入卡：Enter 发送、Shift+Enter 换行；"/" 唤起命令补全。 */
 export function Composer({
   disabled,
@@ -183,25 +209,132 @@ export function Composer({
   // 每次改动立刻落盘（localStorage 同步写，几 KB 的 JSON 可以忽略），
   // 不用防抖——webview 被系统直接杀掉时防抖会丢掉最后几个字。
   //
-  // **附件必须一起清**（`files` / `fileError`）：草稿只存正文（见 lib/drafts.ts 的
-  // 文件头），附件从来不属于任何一条对话的持久状态。留给下一条对话的话，在这里粘贴
-  // 的一张截图会跟着切到别的对话，点发送就发到一个完全不相干的地方去（用户报的
-  // 「粘贴的图片草稿在切换任意对话时都在输入框」）。清掉而不是按对话存：附件是
-  // File/base64，落盘会把 localStorage 配额顶满，而「切回来还在」也没人指望。
+  // **附件也跟着这条对话走，但分两段加载**：清单（id/名字/类型/大小）在 localStorage
+  // 里，同步读；字节在服务端，异步按 id 取回（见 lib/draftAttachments.ts 与
+  // lib/draftAttachmentStore.ts）。清单里只记内容地址，所以「切回来还在」不需要
+  // 把图塞进 localStorage，也不会把一张截图串到别的对话去——那正是当初用户报的
+  // 「粘贴的图片草稿在切换任意对话时都在输入框」。
+  //
+  // 恢复是**异步**的，所以要防「恢复完之前用户已经切走了」：用序号作废上一轮的结果，
+  // 否则 A 的图会补进 B 的输入框。
+  //
+  // **用户一动手就停**（`restoreSeq` 也由 `persistFiles` 递增）：恢复是逐张 await 的，
+  // 慢网下一张图要几百毫秒。这期间用户已经往新对话里粘了别的东西，恢复完再
+  // `setFiles(restored)` 就会把他的新附件整批覆盖掉。
+  const restoreSeq = useRef(0);
+  // 上传途中就被删掉 / 被发出去的附件 id：它们的上传回调不能再把结果写回草稿清单。
+  const cancelledUploads = useRef(new Set<string>());
   useEffect(() => {
     draftKeyRef.current = draftKey;
     setText(draftKey ? readDraft(draftKey) : "");
     // 换对话后光标位置来自上一份正文，继续用会在新草稿里命中一个假的 `@` token。
     setCaret(0);
-    setFiles([]);
     setFileError(null);
     setPreviewId(null);
+    restoreSeq.current += 1;
+    const seq = restoreSeq.current;
+    const refs = draftKey ? readDraftAttachments(draftKey) : [];
+    // 先清空再按清单填：不清的话上一轮的附件会残留到这一格（见上面的说明）。
+    setFiles([]);
+    if (refs.length === 0) return;
+    void (async () => {
+      const restored: PendingAttachment[] = [];
+      for (const ref of refs) {
+        const attachment = await fetchDraftAttachment(ref);
+        if (restoreSeq.current !== seq) return; // 已经切走 / 用户已经动手了，结果作废
+        if (attachment) restored.push(attachment);
+      }
+      if (restoreSeq.current !== seq) return;
+      setFiles(restored);
+      // 取不回来的（服务端已过期 / 换了设备 / 存储没启用）从清单里剔掉，
+      // 否则每次切回来都要为同一份字节发一次必然 404 的请求。
+      //
+      // 只动「内容地址对不上」的那几条，不整份重写：用户可能刚刚又粘了新的
+      // （它的上传还没回来、清单里暂时没有），整份重写会把那条抹掉。
+      const ok = new Set(restored.map((a) => a.id));
+      const missing = refs.filter((r) => !ok.has(r.id));
+      if (missing.length > 0) {
+        const keep = readDraftAttachments(draftKey).filter((r) => !missing.some((m) => m.id === r.id));
+        writeDraftAttachments(draftKey, keep);
+      }
+    })();
   }, [draftKey]);
 
   /** 唯一的改文本入口：写 state + 落盘（空正文会被 drafts 当成删除）。 */
   const updateText = (next: string) => {
     setText(next);
     writeDraft(draftKeyRef.current, next);
+  };
+
+  /**
+   * 附件变更后同步落盘：清单进 localStorage，字节进服务端。
+   *
+   * 两个动作必须配对：只存清单不传字节，刷新之后清单还在但取不回来（每次切回来都是
+   * 一串 404）；只传字节不存清单，字节躺在服务端没人引用，只能等 TTL 过期。
+   *
+   * **清单只写「已经在服务端的那一份」**：`PendingAttachment.id` 是前端随机 id，
+   * 上传成功后才有内容地址。先写随机 id 再替换的话，上传失败就会在清单里留下一条
+   * 永远取不回来的记录（每次切回来都发一次必然 400 的请求）。
+   *
+   * 上传是后台的：`addFiles` 不等它（5MB 的图走局域网也要几百毫秒，用户不该盯着
+   * 转圈）。代价是「粘贴完立刻刷新」仍会丢图——但那一瞬间它本来也没存下来。
+   */
+  const persistFiles = (next: PendingAttachment[], previous: PendingAttachment[], key = draftKeyRef.current) => {
+    setFiles(next);
+    // 用户动手了：作废还没回来的恢复（见上面 `restoreSeq` 的说明），否则慢网下
+    // 一次恢复能把刚粘进去的附件整批覆盖掉。
+    restoreSeq.current += 1;
+    if (!key) return;
+    const kept = new Set(next.map((f) => f.id));
+    // 被移除的附件：释放服务端引用（没有别的草稿引用时后端就地删掉字节）。
+    for (const gone of previous) {
+      if (kept.has(gone.id)) continue;
+      if (isContentId(gone.id)) void releaseDraftAttachment(key, gone.id);
+      // 还在上传中的那条（随机 id）也要记住「别再写回清单」：用户删掉它 / 把它发出去
+      // 之后，上传完成时那个 then 回调不能把它又塞回草稿清单里（发出去的消息不该在
+      // 输入框里留下自己的附件）。
+      else cancelledUploads.current.add(gone.id);
+    }
+    // 清单按**输入框里的顺序**写，但只写已经在服务端的那几条（内容地址）。
+    //
+    // 正在上传的（随机 id）**不能写**：写进去就是一条每次切回来都必然 400 的记录
+    // （上传失败时它会永远留在清单里）。它在上传成功时自己补进来（见下面的 then）。
+    const known = new Set(readDraftAttachments(key).map((r) => r.id));
+    writeDraftAttachments(
+      key,
+      next.filter((f) => isContentId(f.id) && known.has(f.id)).map((f) => refOf(f)),
+    );
+    for (const file of next) {
+      if (isContentId(file.id)) continue; // 已经在服务端了
+      void uploadDraftAttachment(key, file).then((id) => {
+        // 上传期间它被删掉 / 被发出去了：字节留在服务端没人引用（TTL 会清），
+        // 但绝不能补回草稿清单——那会让「已经发出去的附件」重新出现在输入框里。
+        if (!id || cancelledUploads.current.has(file.id)) return;
+        // 内容地址就是真正的 id（内容寻址）：按**输入框里的位置**插回清单，
+        // 而不是一律 append——append 会让刷新后的顺序和发出去时的顺序对不上
+        // （用户选的是「图 A 然后图 B」，恢复出来变成「B 然后 A」）。
+        const current = readDraftAttachments(key);
+        if (current.some((r) => r.id === id)) return;
+        const ref = { ...refOf(file), id };
+        const at = current.findIndex((r) => r.id === file.id);
+        if (at >= 0) current[at] = ref;
+        else {
+          // 还没进过清单：按它在 `files` 里的次序找前一个已落盘的，插在它后面。
+          const order = next.map((f) => f.id);
+          const idx = order.indexOf(file.id);
+          let insertAt = current.length;
+          for (let i = idx - 1; i >= 0; i -= 1) {
+            const prevRef = current.findIndex((r) => r.id === order[i]);
+            if (prevRef >= 0) {
+              insertAt = prevRef + 1;
+              break;
+            }
+          }
+          current.splice(insertAt, 0, ref);
+        }
+        writeDraftAttachments(key, current);
+      });
+    }
   };
 
   useEffect(() => {
@@ -347,9 +480,18 @@ export function Composer({
         : "";
     writeDraft(sendKey, "");
     if (movedTo) writeDraft(movedTo, "");
+    // 附件清单与正文同步清：这条消息已经带着这些附件发出去了，留在清单里会让
+    // 下次打开这条对话时输入框又长出几个「已经发过的附件」。服务端的引用也一并
+    // 释放。
+    //
+    // **键必须是 sendKey**（发送那一刻的对话），不是此刻的 `draftKeyRef`：用户
+    // 可能在等 `onSend` 的时候切走了，按新键释放会去删一个根本没引用过这些字节的
+    // 草稿，真正的引用就留在旧键上没人管（要等 30 天 TTL 才清）。
+    writeDraftAttachments(sendKey, []);
+    if (movedTo) writeDraftAttachments(movedTo, []);
     if (!afterKey || afterKey === sendKey || movedTo) setText("");
     setCaret(0);
-    setFiles([]);
+    persistFiles([], files, sendKey);
     setFileError(null);
     const el = ref.current;
     if (el) {
@@ -458,7 +600,7 @@ export function Composer({
         setFileError(e instanceof Error ? e.message : String(e));
       }
     }
-    setFiles(next);
+    persistFiles(next, files);
   };
 
   const pickFiles = async (list: FileList | null) => {
@@ -560,7 +702,7 @@ export function Composer({
         setFileError(e instanceof Error ? e.message : String(e));
       }
     }
-    setFiles(next);
+    persistFiles(next, files);
     if (mention) {
       const snippet = refs.map((path) => formatMention(path, "file") ?? path).join("\n");
       const applied = applyMention(text, mention, snippet === "" ? "" : `${snippet}\n`);
@@ -869,7 +1011,10 @@ export function Composer({
                 <button
                   type="button"
                   onClick={() => {
-                    setFiles((prev) => prev.filter((x) => x.id !== f.id));
+                    persistFiles(
+                      files.filter((x) => x.id !== f.id),
+                      files,
+                    );
                     setFileError(null);
                   }}
                   className="rounded p-0.5 text-faint hover:text-danger"

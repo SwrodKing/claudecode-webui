@@ -29,6 +29,9 @@ src/
   lib/providerForm.ts  提供商/模型元数据表单转换
   lib/providerCatalog.ts 预置第三方提供商目录（对齐 DSH 的 pi-ai catalog）
   lib/attachments.ts   附件类型/大小/读取
+  lib/draftAttachments.ts 草稿附件**清单**（按对话存 localStorage；字节在服务端，
+                        与 drafts.ts 同一个键，别让两边规则漂移）
+  lib/draftAttachmentStore.ts 草稿附件字节的存取（/api/attachments；失败一律静默降级）
   lib/queue.ts         待发送（插话）队列：入队/删除/编辑/队首、何时能自动发
   lib/busyEnter.ts     「繁忙时的发送行为」偏好：Enter／发送按钮与 Ctrl/⌘+Enter 各用一档（只存本机）
   lib/shortcuts.ts     应用级快捷键（固定键位）：键位表、物理键解析、浮层/终端/输入法判定（纯函数 + 单测）
@@ -639,7 +642,9 @@ npx tsc --noEmit                   # 类型检查（构建也依赖它）
   `fnosAuth`（回调页路径 / state 比对 / 回包解析）、`dragImage`（拖影替身）、
   `password`（访问密码复杂度：长度/字母/数字/控制字符）、
   `access`（端口范围 1025–65535）、
-  `drafts`（按键存取 / 空正文即删除 / 超长不落盘 / 过期与溢出淘汰 / 搬迁与删除 / 坏 JSON 不抛错）。
+  `drafts`（按键存取 / 空正文即删除 / 超长不落盘 / 过期与溢出淘汰 / 搬迁与删除 / 坏 JSON 不抛错）、
+  `draftAttachments`（清单按对话存 / 键与 drafts 一致 / 上限截断 / 合并搬迁去重 / 过期）、
+  `draftAttachmentStore`（上传/取回/释放/搬迁/丢弃，失败一律不抛错）。
 - 右侧栏纯函数（`workspace`）覆盖 statusOfXY、MM 双分组、unified diff 行号、预览类型、
   `pickRepo` 默认选中。
 - 对话纯函数（`conversations`）覆盖工作区归属/最长匹配/归档跳过；`labels` 覆盖

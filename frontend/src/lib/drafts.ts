@@ -5,8 +5,12 @@
 // 属于本机偏好，不进 settings.json——否则手机上没打完的半句会飘到 NAS 面板里。
 //
 // **只存正文**：附件是 File / blob，序列化不了；把 base64 塞进 localStorage 更不行
-// （10MB 的图直接顶满配额，还会让别的草稿一起写失败）。待发送队列同理，仍然只在
-// 内存里（见 lib/queue.ts）。
+// （10MB 的图直接顶满配额，还会让别的草稿一起写失败）。
+//
+// 附件走另一条路：**清单**按同一个键存 localStorage（`lib/draftAttachments.ts`），
+// **字节**存服务端（`/api/attachments`，见后端 `internal/attachstore`）。两个键必须
+// 是同一个（`draftAttachmentKeyFor` 就是本文件的 `draftKeyFor`），否则会出现
+// 「正文换了、附件没换」。待发送队列仍然只在内存里（见 lib/queue.ts）。
 
 const STORAGE_KEY = "ccweb-drafts";
 

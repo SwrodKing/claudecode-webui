@@ -63,12 +63,33 @@
   暂停的队列偷偷放出去。
 - **队列跟着对话走**：`queued[sid]`，`activeId` 不是它时不发（切回来再看）。上限 8 条、只在内存里
   （刷新页面会丢）。删对话时 `purgeSession` 一并清掉。**输入框正文相反**：按对话存 localStorage
-  （`lib/drafts.ts`，只存正文；附件与队列不落盘），重进前端还在——会话建好时把「新对话页」
-  按工作区存的那份迁到新 id 下，删对话时一并清掉。
-  **正文以外的输入框状态不跟着草稿走，切换时必须清掉**：`draftKey` 一变，
-  `Composer` 除了重读正文还要 `setFiles([])` / `setFileError(null)` / `setPreviewId(null)`。
-  草稿只存正文，在 A 里粘贴的一张截图如果留着，就会跟着切到 B，点发送发到一个完全不相干
-  的对话里（用户报的「粘贴的图片草稿在切换任意对话时都在输入框」）。
+  （`lib/drafts.ts`），重进前端还在——会话建好时把「新对话页」按工作区存的那份迁到新 id 下，
+  删对话时一并清掉。
+- **草稿附件分两半存，两边都必须跟对话走**（`lib/draftAttachments.ts` + `lib/draftAttachmentStore.ts`
+  + 后端 `internal/attachstore`）：
+  - **清单**（内容地址/名字/类型/字节数）按 `draftKey` 进 localStorage——与正文同一个键
+    （`draftAttachmentKeyFor` 就是 `draftKeyFor` 的别名，**别让两边规则漂移**）；
+  - **字节**进服务端 `/api/attachments`（内容寻址 sha256，按草稿键记引用，30 天 TTL + 每日 Sweep）。
+  为什么必须拆：字节进 localStorage 会把配额顶满（一张手机截图 base64 之后 4~7MB，整站配额通常
+  才 5~10MB，写失败会连累整张草稿表）；清单不进 localStorage 则等于没存——**这正是 DSH 的缺口**：
+  它把字节存好了，但 `attachmentIds` 只在 `SessionInputShell` 内存里，刷新后字节还在、引用不上
+  （见 dsh-client-ui-conversation README 的 "Browser-owned attachment File objects are not persisted
+  by this mechanism"）。别照抄那一半。
+  - 清单里只写**已经在服务端**的（`sha256:` 开头的 id）。前端随机 id 先写进去的话，上传失败就会
+    留下一条每次切回来都必然 404 的记录。
+  - 键的搬迁与清理必须三处一起动：`moveDraft` / `moveDraftAttachments` / `rebindDraftAttachments`
+    （新对话页 → 新 id），`dropDraft` / `dropDraftAttachments` / `dropDraftAttachmentsOnServer`（删对话）。
+    只改前两个，字节的引用就留在旧键上没人管，要等 TTL 才清。
+  - **恢复是异步的，要防「取回来时用户已经切走」**：`restoreSeq` 序号作废上一轮结果，否则 A 的图
+    会补进 B 的输入框。取不回来的那条从清单里剔掉，否则每次切回来都为同一份字节发一次必然 404 的请求。
+  - 发送清空时释放引用用的键必须是**发送那一刻的 `sendKey`**，不是此刻的 `draftKeyRef`：用户可能
+    在等 `onSend` 时切走了，按新键释放会去删一个根本没引用过这些字节的草稿。
+  - 上传失败一律静默降级（清单里不留那条），草稿照常能用——只是刷新之后那张图没了，退回改造前的行为。
+- **输入框里「不属于草稿」的其余状态，切换时必须清掉**：`draftKey` 一变，`Composer` 除了重读正文与
+  附件，还要 `setFileError(null)` / `setPreviewId(null)`。曾经连附件也一起清（因为那时草稿只存正文），
+  在 A 里粘贴的一张截图会跟着切到 B，点发送发到一个完全不相干的对话里（用户报的「粘贴的图片草稿在
+  切换任意对话时都在输入框」）。现在附件按对话存了，但**清空仍然要做**——它保证「A 的图绝不出现在 B」，
+  填回来的是 B 自己那份。
 - **后端要认「result 之后的 init」**：那条 init 意味着 CLI 自己在跑新一轮，`session` 里
   `protocol.IsTurnInit` + `resultAt`（`TurnHandoffWindow`）把它标回 busy。不认的话界面会在整轮里
   显示空闲（发送按钮而不是中断按钮），待发送队列也会被提前放出去。

@@ -19,6 +19,7 @@ vi.mock("../lib/runtime", async (importOriginal) => {
 
 const { useAppStore } = await import("./useAppStore");
 const { readDraft, writeDraft } = await import("../lib/drafts");
+const { readDraftAttachments, writeDraftAttachments } = await import("../lib/draftAttachments");
 
 function seed() {
   calls.length = 0;
@@ -101,5 +102,26 @@ describe("草稿跟着对话走", () => {
     writeDraft("c1", "留着也没用了");
     await useAppStore.getState().deleteConversation("c1");
     expect(readDraft("c1")).toBe("");
+  });
+
+  // 附件清单与正文同一条规矩：草稿键换到新 id 时清单也要跟过去，否则
+  // 「新对话页粘的那张图，进了会话就没了」。
+  it("会话落地后，新对话页的附件清单迁到新 id 下", async () => {
+    writeDraftAttachments("ws:/w", [
+      { id: `sha256:${"a".repeat(64)}`, name: "shot.png", mediaType: "image/png", size: 8, at: Date.now() },
+    ]);
+    await useAppStore.getState().createSession("/w");
+    await useAppStore.getState().materializeNewChat();
+
+    expect(readDraftAttachments("new-1").map((r) => r.name)).toEqual(["shot.png"]);
+    expect(readDraftAttachments("ws:/w")).toEqual([]);
+  });
+
+  it("删对话时把它的附件清单一并清掉", async () => {
+    writeDraftAttachments("c1", [
+      { id: `sha256:${"a".repeat(64)}`, name: "shot.png", mediaType: "image/png", size: 8, at: Date.now() },
+    ]);
+    await useAppStore.getState().deleteConversation("c1");
+    expect(readDraftAttachments("c1")).toEqual([]);
   });
 });

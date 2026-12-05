@@ -230,6 +230,12 @@ unix socket 而失败）前端两千多个用例根本不会跑。
 - [ ] 右侧栏标签切走、收起整条侧栏时是否都只隐藏不卸载（终端 PTY 不能被杀）？Git 是否仍只 pull？
 - [ ] 终端是否仍走二进制帧、多开时每个标签各自一条 WS？
 - [ ] 改动了待发送队列的投递时机？确认仍然只有「正常结束的 result」触发自动发送（中断/报错不发）。
+- [ ] 碰了草稿附件？**清单在 localStorage、字节在服务端**（`lib/draftAttachments.ts` +
+      `lib/draftAttachmentStore.ts` + `internal/attachstore`），两个键必须是同一个
+      `draftKeyFor`。搬迁/清理要三处一起动（`moveDraft` / `moveDraftAttachments` /
+      `rebindDraftAttachments`，`dropDraft` / `dropDraftAttachments` /
+      `dropDraftAttachmentsOnServer`）。清单里只写 `sha256:` 开头的（已在服务端的）id，
+      恢复是异步的、要防「取回来时用户已经切走」（见坑库 queue-interject）。
 - [ ] 新增了全局快捷键？键位是否落在 `Mod+Alt+` 一族（不要用 `Mod+字母` / `Mod+数字` /
       `Mod+Shift+字母`，浏览器与飞牛宿主占掉了）？是否同时进了速查面板（否则「有这个键、
       没人查得到」）？会不会在输入法组合期 / AltGr / 终端里误触发（见坑库 shortcuts）？
