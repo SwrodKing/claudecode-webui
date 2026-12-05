@@ -30,6 +30,14 @@ interface Props {
   icon?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
+  /**
+   * 标题区右侧的按钮（排在关闭按钮左边）。
+   *
+   * 给「操作属于整个弹窗、不属于内容」的弹窗用：内容是一列会滚的东西时，
+   * 放在 `footer` 里的按钮得先滚到底才看得见，而这类操作（添加一条 / 保存）
+   * 与「现在滚到第几行」无关。留空则标题区只有关闭按钮。
+   */
+  headerActions?: ReactNode;
   size?: DialogSize;
   /** 移动端铺成底部整页（内容长、要滚动时用）；桌面端始终居中。 */
   sheet?: boolean;
@@ -90,6 +98,7 @@ export function Dialog({
   icon,
   children,
   footer,
+  headerActions,
   size = "md",
   sheet = false,
   bodyClassName = "",
@@ -103,6 +112,7 @@ export function Dialog({
 }: Props) {
   const t = useT();
   const panelRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
 
   // onClose 进 ref：调用点几乎都传内联箭头，把它放进依赖会让 effect 每次渲染都
   // 重跑（先从栈里摘掉自己再压到栈顶），叠加弹窗时 Esc 会关错窗口。
@@ -161,13 +171,22 @@ export function Dialog({
 
   return createPortal(
     <div
+      ref={overlayRef}
       className={`fixed inset-0 z-50 flex justify-center bg-black/35 ${placement}`}
       onMouseDown={(e) => {
         if (!closeOnBackdrop) return;
-        if (panelRef.current?.contains(e.target as Node)) return;
+        // **「点在外层」的判定按遮罩自己算**，不能只看 `panelRef.contains`：
+        // 嵌套弹窗时内层面板是挂在 body 上的 Portal（不在外层面板的 DOM 里），
+        // React 事件却仍沿组件树冒泡到外层遮罩。只看包含关系的话，点内层弹窗的
+        // 任何一个像素都会被当成「点在外面」，外层跟着关掉——设置抽屉里开编辑
+        // 弹窗时整个设置页会一起消失（用户报的就是这个）。
+        // 判「落在我的遮罩内、又不在我的面板内」：内层遮罩在 body 上，自然不满足。
+        const target = e.target as Node | null;
+        if (!target || !overlayRef.current?.contains(target)) return;
+        if (panelRef.current?.contains(target)) return;
         // Select / Menu 的弹层是挂在 body 上的 Portal，但 React 事件仍沿组件树冒泡到这里。
         // 不认这个标记的话，点一下下拉项就会把整个弹窗关掉。
-        const el = e.target as Element | null;
+        const el = target as Element | null;
         if (el && typeof el.closest === "function" && el.closest(`[${PORTAL_ATTR}]`)) return;
         onClose();
       }}
@@ -179,13 +198,16 @@ export function Dialog({
         aria-label={label}
         className={`flex w-full flex-col overflow-hidden bg-canvas shadow-2xl ${rounding} ${WIDTH[size]} ${sizing} ${panelClassName}`}
       >
-        {(title || description || icon) && (
+        {(title || description || icon || headerActions) && (
           <header className="safe-top flex items-start gap-3 border-b border-line px-4 py-3.5 md:pt-3.5">
             {icon && <span className="mt-0.5 shrink-0 text-muted">{icon}</span>}
             <div className="min-w-0 flex-1">
               {title && <h2 className="truncate text-[15px] font-semibold text-ink">{title}</h2>}
               {description && <p className="mt-0.5 text-[11px] leading-relaxed text-muted">{description}</p>}
             </div>
+            {/* 标题区的动作与关闭按钮之间留一点缝：它们挨在一起时「保存」和「关闭」
+                看起来像同一组的两个同级动作，而关闭是这颗弹窗的退出口。 */}
+            {headerActions && <div className="flex shrink-0 items-center gap-1.5">{headerActions}</div>}
             {!hideClose && (
               <button
                 type="button"

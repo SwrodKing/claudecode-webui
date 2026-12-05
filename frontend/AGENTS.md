@@ -43,6 +43,7 @@ src/
                         以及从 tool_result（人话或 JSON）读回答案并折成逐题问答（纯函数）
   lib/askDrafts.ts     模型提问的作答草稿（按 request_id 存 localStorage，切对话/重载不丢）
   lib/permissionModes.ts 权限档位：两套集合（跟沙箱开关走）、危险模式标记、折算与回落（唯一入口）
+  lib/bashPrefix.ts    免审批命令前缀的清洗与校验（镜像后端 NormalizeBashPrefixes，为让错误当场可见；两侧同步改）
   lib/sessionExport.ts 会话导出 Markdown（右上角「更多」菜单）
   lib/sidebarView.ts   左侧栏视图偏好：分组/排序/归档筛选 + 手动顺序（纯函数 + localStorage）
   lib/workspaceExpand.ts 工作区展开/收起状态（模块级快照 + localStorage，两个侧栏实例共用）
@@ -99,7 +100,7 @@ src/
                        / SchedulePage（自动化任务）/ HistoryPage（历史记录）
                        / WorkspaceDialog / ModelsSettings / SkillsSettings / PluginsSettings / McpSettings / SearchSettings / BrowserSettings / DeploySettings
                        / ClaudeInstallPrompt
-  components/layout/settings/  设置页分区：GeneralSettings / CliSettings（子代理限制排在最末、常驻会话数与空闲回收）/ DirsSettings（飞牛已授权目录）/ AccelerateSettings（「加速」页：代理 + npm 镜像源，两项都是会话启动环境变量）/ AccessSettings（TCP 端口与访问密码）/ Section（共用分区标题 + SettingRow/SettingRows 行式设置项）
+  components/layout/settings/  设置页分区：GeneralSettings / CliSettings（子代理限制排在最末、常驻会话数与空闲回收）/ DirsSettings（飞牛已授权目录）/ AccelerateSettings（「加速」页：代理 + npm 镜像源，两项都是会话启动环境变量）/ AccessSettings（TCP 端口与访问密码）/ BashPrefixDialog（免审批命令前缀的编辑弹窗：一行一项 + 标题区三颗按钮）/ Section（共用分区标题 + SettingRow/SettingRows 行式设置项）
   components/chat/     ChatPane / MessageList / Composer / bubbles / ThinkingBlock / ModelMenu
                        / MentionMenu（@ 候选菜单）/ useMention（候选拉取、防抖与键盘仲裁）
                        / ImageLightbox（正文图片放大）

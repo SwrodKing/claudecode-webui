@@ -41,8 +41,16 @@
     无规则时同一条命令弹审批。这份豁免的全部正当性来自「命令仍在沙箱里跑」，
     所以开关一关它就该一条都不加，而不是留着半条命。**注入点只有一处**
     （`cmd/ccweb/main.go` 的 `SetToolRules`），别在别处再拼一次。
-  - **前端要如实说这件事**（`CliSettings` 的 `sandboxOff`）：沙箱关着时那段说明
+  - **前端要如实说这件事**（`CliSettings` 的 `sandboxOff`）：沙箱关着时那一行的说明
     变琥珀色并写明「这些前缀暂不生效」，否则用户填了以为生效。
+  - **编辑在弹窗里，不在设置行里**（`settings/BashPrefixDialog`）：设置行只放一颗
+    「编辑前缀」按钮（与「查看快捷键」同一形态）。这条值是一串**独立的短字符串**，
+    textarea 形态把「加一条」变成「在末尾敲回车再打字」、删除要精确选中那一行，
+    手机上没有方向键，误删一行的代价是整段重敲。弹窗里一行一项（输入框 + 删除），
+    **添加 / 保存 / 关闭三颗按钮在标题区**（`Dialog.headerActions`）而不是底栏：
+    列表会滚，底栏按钮要滚到底才看得见。滚动区右侧留 `pr-2`，否则覆盖式滚动条
+    压在输入框右边框上。清洗规则的前端镜像在 `lib/bashPrefix.ts`（**只为了让错误
+    当场可见**，后端 `NormalizeBashPrefixes` 仍是权威；两侧同步改）。
   - **`sed` 不能进预填名单**：`Bash(sed:*)` 会盖掉 CLI 自带的
     `sed command requires approval (contains potentially dangerous operations)`
     （实测：`sed -i 's/a/b/' f.txt` 无规则时正常走 danger 检查，加规则后直接放行）。

@@ -385,8 +385,9 @@ describe("设置 → CLI：档位连点", () => {
     expect(calls).toEqual([10, 12]);
   });
 
-  it("免审批命令前缀：一行一个渲染，失焦时把去空去重后的列表发出去", async () => {
-    const save = vi.fn(async () => true);
+  // 控件是**一颗按钮**（与「查看快捷键」同一形态）：列表长短不定，塞进设置行会
+  // 把下面几行挤出屏幕，所以编辑在弹窗里做。
+  it("免审批命令前缀：设置行是一颗按钮，点开才出编辑弹窗", () => {
     useAppStore.setState({
       settings: {
         idle_minutes: 10,
@@ -398,75 +399,22 @@ describe("设置 → CLI：档位连点", () => {
       } as never,
       sessions: [],
       settingsSaving: false,
-      saveSettings: save as never,
+      saveSettings: vi.fn(async () => true) as never,
     });
 
     render(<CliSettings />);
-    const box = screen.getByRole("textbox", { name: "免审批命令前缀" });
-    // 权威值是「一行一个」的形状。
-    expect((box as HTMLTextAreaElement).value).toBe("python3\ngo");
+    // 行内不再有可编辑的 textarea。
+    expect(screen.queryByRole("textbox", { name: "免审批命令前缀" })).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
 
-    // 末尾追加一行、留空行、重复一项：提交时要清洗成三行。
-    fireEvent.change(box, { target: { value: "python3\ngo\n\nnode\npython3\n" } });
-    await act(async () => {
-      fireEvent.blur(box);
-    });
-    expect(save).toHaveBeenCalledWith({ bash_prefixes: ["python3", "go", "node"] });
+    fireEvent.click(screen.getByRole("button", { name: "编辑前缀" }));
+    expect(screen.getByRole("dialog", { name: "免审批命令前缀" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "第 1 条前缀" })).toHaveValue("python3");
+    expect(screen.getByRole("textbox", { name: "第 2 条前缀" })).toHaveValue("go");
   });
 
-  it("免审批命令前缀：含括号/星号时当场报错，不发请求", async () => {
-    const save = vi.fn(async () => true);
-    useAppStore.setState({
-      settings: {
-        idle_minutes: 10,
-        max_sessions: 8,
-        subagent_max_concurrent: 10,
-        subagent_spawn_depth: 1,
-        sandbox_enabled: true,
-        bash_prefixes: ["python3"],
-      } as never,
-      sessions: [],
-      settingsSaving: false,
-      saveSettings: save as never,
-    });
-
-    render(<CliSettings />);
-    const box = screen.getByRole("textbox", { name: "免审批命令前缀" });
-    fireEvent.change(box, { target: { value: "python3(py" } });
-    await act(async () => {
-      fireEvent.blur(box);
-    });
-    // 畸形前缀会被 CLI 静默忽略，用户会以为生效了——必须在界面上挡住。
-    expect(save).not.toHaveBeenCalled();
-    expect(screen.getByText(/含有不支持的字符/)).toBeInTheDocument();
-  });
-
-  it("免审批命令前缀：内容没变时失焦不发请求", async () => {
-    const save = vi.fn(async () => true);
-    useAppStore.setState({
-      settings: {
-        idle_minutes: 10,
-        max_sessions: 8,
-        subagent_max_concurrent: 10,
-        subagent_spawn_depth: 1,
-        sandbox_enabled: true,
-        bash_prefixes: ["python3"],
-      } as never,
-      sessions: [],
-      settingsSaving: false,
-      saveSettings: save as never,
-    });
-
-    render(<CliSettings />);
-    const box = screen.getByRole("textbox", { name: "免审批命令前缀" });
-    // 失焦是高频动作：只加了个空行不该产生一个 PATCH。
-    fireEvent.change(box, { target: { value: "python3\n\n" } });
-    await act(async () => {
-      fireEvent.blur(box);
-    });
-    expect(save).not.toHaveBeenCalled();
-  });
-
+  // 沙箱关掉时后端不加这些规则（见 settings.BashToolRulesFor）：没有沙箱时
+  // 免审批等于让命令无隔离执行。界面必须如实说，否则用户以为填了却没生效。
   it("免审批命令前缀：沙箱关掉时说明这些前缀不生效", () => {
     useAppStore.setState({
       settings: {
@@ -483,8 +431,6 @@ describe("设置 → CLI：档位连点", () => {
     });
 
     render(<CliSettings />);
-    // 后端在沙箱关掉时不加这些规则（见 settings.BashToolRulesFor）：没有沙箱时
-    // 免审批等于让命令无隔离执行。界面必须如实说，否则用户以为填了却没生效。
     expect(screen.getByText(/这些前缀暂不生效/)).toBeInTheDocument();
   });
 

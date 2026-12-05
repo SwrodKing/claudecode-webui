@@ -10,9 +10,11 @@ import {
   resolvePermissionMode,
   sandboxModesUsable,
 } from "../../../lib/permissionModes";
+import { Button } from "../../common/Button";
 import { Select } from "../../common/Select";
 import { permissionModeIcon } from "../../common/PermissionModeIcon";
 import { askConfirm } from "../../common/SystemDialogs";
+import { BashPrefixDialog } from "./BashPrefixDialog";
 import { SettingRow, SettingRows } from "./Section";
 import { normalizeSessionMode, setSessionModePref, useSessionModePref } from "../../../lib/sessionMode";
 
@@ -69,6 +71,8 @@ export function CliSettings() {
   const saving = useAppStore((s) => s.settingsSaving);
   const saveSettings = useAppStore((s) => s.saveSettings);
   const [savedAt, setSavedAt] = useState<number | null>(null);
+  /** 前缀编辑弹窗：列表长短不定，编辑放在弹窗里（与「查看快捷键」同一形态）。 */
+  const [prefixesOpen, setPrefixesOpen] = useState(false);
 
   const save = async (patch: Parameters<typeof saveSettings>[0]) => {
     const ok = await saveSettings(patch);
@@ -442,132 +446,37 @@ export function CliSettings() {
             （`--allowedTools` 是进程启动参数），但性质最特殊——它不改变沙箱边界，
             只改「问不问人」。所以放在最后，配一段说清代价的说明。
             **不要把它挪到「命令沙箱」旁边**：那里紧挨着「默认权限」，而档位集合由
-            沙箱开关决定，插进去会拆散那一对（见本组件顶部的顺序说明）。 */}
+            沙箱开关决定，插进去会拆散那一对（见本组件顶部的顺序说明）。
+            控件是一颗按钮（与「查看快捷键」同一形态）：列表长短不定，一行一项
+            塞进设置行会把下面几行挤出屏幕，所以编辑在弹窗里做。 */}
         <SettingRow
-          stacked
           title={t("免审批命令前缀", "Pre-approved command prefixes")}
           desc={
-            <>
-              {t(
-                "命中这些前缀的 Bash 命令不再弹审批，命令仍在沙箱内执行。",
-                "Bash commands matching these prefixes run without a prompt; they still run inside the sandbox.",
-              )}
-              <br />
-              {t(
-                "一行一个，只写程序名，不要括号或星号。改完只对新建会话生效。",
-                "One per line, program name only — no brackets or wildcards. Applies to new sessions only.",
-              )}
-              {sandboxOff && (
-                <>
-                  <br />
-                  {/* 沙箱关掉时后端**不加**这些规则（见 main.go 的注入点）：没有沙箱时
-                      一份 allow 规则就是「免审批 + 无隔离」，实测能直接写穿工作区外。
-                      这里必须如实说，否则用户会以为填了却没生效。 */}
-                  <span className="text-amber-700 dark:text-amber-400">
-                    {t(
-                      "当前命令沙箱已关闭，这些前缀暂不生效——没有沙箱时免审批等于让命令无隔离执行。",
-                      "The command sandbox is off, so these prefixes are not applied: without the sandbox, skipping the prompt would run commands with no isolation.",
-                    )}
-                  </span>
-                </>
-              )}
-            </>
+            sandboxOff ? (
+              // 沙箱关掉时后端**不加**这些规则（见 main.go 的注入点）：没有沙箱时
+              // 一份 allow 规则就是「免审批 + 无隔离」，实测能直接写穿工作区外。
+              // 这里必须如实说，否则用户会以为填了却没生效。
+              <span className="text-amber-700 dark:text-amber-400">
+                {t(
+                  "命令沙箱已关闭，这些前缀暂不生效。",
+                  "The command sandbox is off, so these prefixes are not applied.",
+                )}
+              </span>
+            ) : undefined
           }
         >
-          <BashPrefixEditor
-            value={settings?.bash_prefixes ?? []}
-            onSave={(next) => save({ bash_prefixes: next })}
-            saving={saving}
-          />
+          <Button size="sm" onClick={() => setPrefixesOpen(true)}>
+            {t("编辑前缀", "Edit prefixes")}
+          </Button>
         </SettingRow>
       </SettingRows>
-    </div>
-  );
-}
 
-/**
- * 「免审批命令前缀」的编辑框：一行一个，可拉高度。
- *
- * **为什么是一个 textarea 而不是标签列表**：前缀是纯程序名（`python3`、`go`），
- * 用户要么从别处粘一批、要么改一个字母。标签列表要配套「+ 添加」与每项一个删除键，
- * 为一串单行字符串摆那么多控件不划算；textarea 还能直接对齐 `settings.json` 里的形状。
- *
- * 保存时机是**失焦 / 回车**，不是每次按键：这是要拼进 `--allowedTools` 的值，
- * 打 `pytho` 的中间态没必要落盘（每次落盘都是一个 PATCH）。
- */
-function BashPrefixEditor({
-  value,
-  onSave,
-  saving,
-}: {
-  value: string[];
-  onSave: (next: string[]) => Promise<boolean>;
-  saving: boolean;
-}) {
-  const t = useT();
-  const [draft, setDraft] = useState(() => value.join("\n"));
-  const [error, setError] = useState<string | null>(null);
-  // 权威值变了要跟上（保存回来后端清洗过的值、或别处改了设置）。
-  // 用 join 后的字符串比较，避免每次 render 都因为新数组引用重置草稿。
-  const authoritative = value.join("\n");
-  useEffect(() => {
-    setDraft(authoritative);
-  }, [authoritative]);
-
-  const commit = () => {
-    const lines = draft
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    // 后端也会清洗一遍，这里先挡一道是为了让错误当场可见（不用等一个 PATCH 往返）。
-    const bad = lines.find((s) => /[(),:*"'\\]/.test(s));
-    if (bad) {
-      setError(t(`「${bad}」含有不支持的字符：只写程序名，不要括号、冒号或星号`, `"${bad}" has unsupported characters — program name only`));
-      return;
-    }
-    setError(null);
-    // 去重（保序）：后端也会去，但这里先做，用户才看得到「粘了两遍」被收成一条。
-    const next = [...new Set(lines)];
-    // 顺序无关、内容相同就不发请求：失焦是高频动作。
-    if (next.join("\n") === authoritative) {
-      // 草稿里可能留着空行或重复项，即使不发请求也要把它规整成权威形状。
-      setDraft(authoritative);
-      return;
-    }
-    void onSave(next).then((ok) => {
-      // 保存失败时 store 里的值没变，草稿要回到真实生效的那一份。
-      if (!ok) setDraft(authoritative);
-    });
-  };
-
-  return (
-    <div className="min-w-0">
-      <textarea
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={commit}
-        onKeyDown={(e) => {
-          // 回车用于换行（一行一个），提交走 Ctrl/Cmd+Enter 或失焦。
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-            e.preventDefault();
-            e.currentTarget.blur();
-          }
-        }}
-        spellCheck={false}
-        rows={4}
-        aria-label={t("免审批命令前缀", "Pre-approved command prefixes")}
-        placeholder={t("一行一个，例如 python3", "One per line, e.g. python3")}
-        className="h-24 w-full resize-y rounded-lg border border-line-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] leading-relaxed text-ink outline-none placeholder:text-faint focus:border-brand/60"
+      <BashPrefixDialog
+        open={prefixesOpen}
+        onClose={() => setPrefixesOpen(false)}
+        value={settings?.bash_prefixes ?? []}
+        onSave={(next) => save({ bash_prefixes: next })}
       />
-      {(error || saving) && (
-        <div className="mt-1 flex items-center gap-2">
-          {error ? (
-            <span className="text-[11px] text-danger">{error}</span>
-          ) : (
-            <span className="text-[11px] text-muted">{t("保存中…", "Saving…")}</span>
-          )}
-        </div>
-      )}
     </div>
   );
 }

@@ -84,6 +84,53 @@ describe("Dialog 叠加", () => {
   });
 });
 
+// 回归：嵌套弹窗（设置抽屉里再开一个编辑弹窗）。
+//
+// 内层面板是挂在 body 上的 Portal，不在外层面板的 DOM 里；React 事件却仍沿组件树
+// 冒泡到外层遮罩，而外层用 `panelRef.contains(target)` 判断「点在外面」——点内层
+// 弹窗的任何一个像素都会把外层一起关掉（设置页会当着用户的面消失，截图复现过）。
+describe("Dialog 嵌套", () => {
+  it("点内层弹窗不会关掉外层", () => {
+    const closeLower = vi.fn();
+    const closeUpper = vi.fn();
+    render(
+      <>
+        <Dialog open onClose={closeLower} label="外层" title="外层">
+          <p>lower</p>
+        </Dialog>
+        <Dialog open onClose={closeUpper} label="内层" title="内层">
+          <button type="button">inner</button>
+        </Dialog>
+      </>,
+    );
+
+    fireEvent.mouseDown(screen.getByRole("button", { name: "inner" }));
+    expect(closeLower).not.toHaveBeenCalled();
+    expect(closeUpper).not.toHaveBeenCalled();
+  });
+
+  it("点内层遮罩仍然只关内层", () => {
+    const closeLower = vi.fn();
+    const closeUpper = vi.fn();
+    render(
+      <>
+        <Dialog open onClose={closeLower} label="外层" title="外层">
+          <p>lower</p>
+        </Dialog>
+        <Dialog open onClose={closeUpper} label="内层" title="内层">
+          <p>inner</p>
+        </Dialog>
+      </>,
+    );
+
+    // 内层遮罩：挂着内层面板的那个 `.fixed`。
+    const upperOverlay = screen.getByRole("dialog", { name: "内层" }).parentElement as HTMLElement;
+    fireEvent.mouseDown(upperOverlay);
+    expect(closeUpper).toHaveBeenCalled();
+    expect(closeLower).not.toHaveBeenCalled();
+  });
+});
+
 describe("Dialog 的居中模式", () => {
   it("centered 时移动端也居中、四角圆角（不再从底部升起）", () => {
     const { baseElement } = render(
