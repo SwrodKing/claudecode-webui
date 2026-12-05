@@ -70,17 +70,9 @@ export function TokenGate({ onSaved, stale = false }: { onSaved: () => void; sta
           {/* 与左侧栏共用同一个品牌图标（claude-code.svg），不再套色块：
               logo 本身就是陶土色，叠在 brand 底上会糊成一块。 */}
           <BrandMark size={42} />
-          <div>
-            <h1 className="text-[17px] font-semibold tracking-tight text-ink">
-              {t("访问受密码保护", "Password protected")}
-            </h1>
-            <p className="mt-1 text-[12px] leading-relaxed text-muted">
-              {t(
-                "这个端口启用了访问鉴权。请输入访问密码后继续。",
-                "This port requires authentication. Enter the access password to continue.",
-              )}
-            </p>
-          </div>
+          <h1 className="text-[17px] font-semibold tracking-tight text-ink">
+            {t("访问受密码保护", "Password protected")}
+          </h1>
         </div>
 
         <form

@@ -284,12 +284,6 @@ export function SkillImportDialog({ open, onClose, target, onTargetChange, exist
             </Button>
           )}
         </div>
-        <p className="text-[10.5px] leading-relaxed text-faint">
-          {t(
-            "选文件夹时只收每个技能目录里的 SKILL.md；直接选文件支持任意 .md。同名技能会被覆盖。",
-            "Folder picks only take each skill's SKILL.md; file picks accept any .md. Existing skills with the same name are overwritten.",
-          )}
-        </p>
 
         <input
           ref={fileRef}
@@ -360,10 +354,6 @@ export function SkillImportDialog({ open, onClose, target, onTargetChange, exist
             })}
           </div>
         )}
-
-        <p className="text-[10.5px] leading-relaxed text-faint">
-          {t("技能改完立即生效，无需重开会话。", "Skills apply immediately, no restart needed.")}
-        </p>
       </div>
     </Dialog>
   );
