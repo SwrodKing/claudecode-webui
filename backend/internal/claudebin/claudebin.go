@@ -334,6 +334,24 @@ func (m *Manager) CancelInstall() error {
 	return nil
 }
 
+// ClearJob 清掉最近一次安装任务的状态快照（前端「清除下载记录」）。
+//
+// 只清终态：任务还在跑时清掉它，进度条与「取消安装」就没有承载体了，而安装
+// 本身仍在后台继续——界面会停在「什么都没发生」，用户既看不到进度也停不下来。
+// 这里不碰任何磁盘内容：装好的版本目录归 Delete，任务记录只是给人看的一行状态。
+func (m *Manager) ClearJob() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.job == nil {
+		return nil
+	}
+	if !isFinal(m.job.Phase) {
+		return ErrBusy
+	}
+	m.job = nil
+	return nil
+}
+
 // Delete 删除一个已安装但未生效的版本目录。
 //
 // 生效版本不能删：它可能是下一次新建会话要用的二进制。仍在运行的会话由网关

@@ -451,6 +451,13 @@ interface AppState {
   installClaude: (version: string, source?: string) => Promise<boolean>;
   /** 取消正在进行的安装；没有任务时后端幂等返回当前状态。 */
   cancelClaudeInstall: () => Promise<boolean>;
+  /**
+   * 清掉最近一次安装任务的记录（部署页「清除下载记录」）。
+   *
+   * 只清终态：任务还在跑时后端回 409，前端如实报出来——清掉那条进度等于把
+   * 一次仍在进行的下载在界面上抹掉，用户既看不到进度也点不到「取消安装」。
+   */
+  clearClaudeJob: () => Promise<boolean>;
   /** 删除一个已安装且未生效的版本。 */
   deleteClaudeVersion: (version: string) => Promise<boolean>;
   setClaudeActive: (version: string) => Promise<boolean>;
@@ -2244,6 +2251,18 @@ export const useAppStore = create<AppState>()((set, get) => ({
     set({ claudeError: null });
     try {
       const st = await apiFetch<ClaudeStatus>("/api/claude/cancel", { method: "POST" });
+      set({ claude: st });
+      return true;
+    } catch (e) {
+      set({ claudeError: errText(e) });
+      return false;
+    }
+  },
+
+  clearClaudeJob: async () => {
+    set({ claudeError: null });
+    try {
+      const st = await apiFetch<ClaudeStatus>("/api/claude/job/clear", { method: "POST" });
       set({ claude: st });
       return true;
     } catch (e) {

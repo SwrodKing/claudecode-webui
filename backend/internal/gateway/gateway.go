@@ -348,6 +348,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/claude/check", s.authed(s.handleClaudeCheck))
 	s.mux.HandleFunc("POST /api/claude/install", s.authed(s.handleClaudeInstall))
 	s.mux.HandleFunc("POST /api/claude/cancel", s.authed(s.handleClaudeCancel))
+	s.mux.HandleFunc("POST /api/claude/job/clear", s.authed(s.handleClaudeJobClear))
 	s.mux.HandleFunc("DELETE /api/claude/version", s.authed(s.handleClaudeDelete))
 	s.mux.HandleFunc("POST /api/claude/active", s.authed(s.handleClaudeActive))
 	s.mux.HandleFunc("POST /api/claude/source", s.authed(s.handleClaudeSource))

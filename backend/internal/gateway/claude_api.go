@@ -20,6 +20,8 @@ type ClaudeDeployer interface {
 	Check(ctx context.Context) (claudebin.CheckResult, error)
 	StartInstall(version, source string) error
 	CancelInstall() error
+	// ClearJob 清掉最近一次已完成/失败/取消的安装记录（前端「清除下载记录」）。
+	ClearJob() error
 	Delete(version string) error
 	SetActive(version string) error
 	SetSource(source string) error
@@ -116,6 +118,25 @@ func (s *Server) handleClaudeCancel(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.d.Claude.CancelInstall(); err != nil {
 		writeErr(w, "取消安装失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, s.claudeStatus())
+}
+
+// handleClaudeJobClear 清掉最近一次安装任务的记录；没有任务时也返回当前状态（幂等）。
+//
+// 只清终态。任务还在跑时不放开：那条进度是「能不能取消安装」的载体，抹掉它等于
+// 让一次仍在进行的下载在界面上彻底消失。
+func (s *Server) handleClaudeJobClear(w http.ResponseWriter, r *http.Request) {
+	if !s.requireDeploy(w) {
+		return
+	}
+	if err := s.d.Claude.ClearJob(); err != nil {
+		if errors.Is(err, claudebin.ErrBusy) {
+			writeErr(w, "安装任务还在进行，不能清除记录", http.StatusConflict)
+			return
+		}
+		writeErr(w, "清除下载记录失败: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, s.claudeStatus())

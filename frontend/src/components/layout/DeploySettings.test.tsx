@@ -12,6 +12,7 @@ const loadClaudeStatus = vi.fn();
 const checkClaudeUpdate = vi.fn();
 const installClaude = vi.fn();
 const cancelClaudeInstall = vi.fn();
+const clearClaudeJob = vi.fn();
 const deleteClaudeVersion = vi.fn();
 const setClaudeActive = vi.fn();
 const setClaudeSource = vi.fn();
@@ -35,6 +36,7 @@ beforeEach(() => {
   checkClaudeUpdate.mockReset();
   installClaude.mockReset().mockResolvedValue(true);
   cancelClaudeInstall.mockReset().mockResolvedValue(true);
+  clearClaudeJob.mockReset().mockResolvedValue(true);
   deleteClaudeVersion.mockReset().mockResolvedValue(true);
   setClaudeActive.mockReset().mockResolvedValue(true);
   setClaudeSource.mockReset().mockResolvedValue(true);
@@ -45,6 +47,7 @@ beforeEach(() => {
     checkClaudeUpdate,
     installClaude,
     cancelClaudeInstall,
+    clearClaudeJob,
     deleteClaudeVersion,
     setClaudeActive,
     setClaudeSource,
@@ -137,6 +140,38 @@ describe("DeploySettings", () => {
     render(<DeploySettings />);
     fireEvent.click(screen.getByRole("button", { name: /取消安装/ }));
     await waitFor(() => expect(cancelClaudeInstall).toHaveBeenCalled());
+    // 进行中不给「清除下载记录」：那条进度是取消按钮的承载体。
+    expect(screen.queryByRole("button", { name: "清除下载记录" })).toBeNull();
+  });
+
+  // 「下载记录」是 job 那一行状态：装完之后它会一直挂在页面上，得能自己清掉。
+  it("安装完成后可以清除下载记录", async () => {
+    useAppStore.setState({
+      claude: {
+        ...STATUS,
+        job: {
+          version: "2.1.325",
+          source: "npmmirror",
+          phase: "done",
+          downloaded: 100,
+          total: 100,
+          started_at: "2026-11-16T10:00:00Z",
+        },
+      },
+    });
+    render(<DeploySettings />);
+    fireEvent.click(screen.getByRole("button", { name: "清除下载记录" }));
+    await waitFor(() => expect(clearClaudeJob).toHaveBeenCalled());
+  });
+
+  // 「检查更新」是「安装与更新」那一块的动作，不是整页的：它查的是 registry
+  // 有什么可装、可升级，页头那颗离它作用的两行隔着整份已安装清单。
+  it("检查更新长在「安装与更新」里，不在页头", () => {
+    render(<DeploySettings />);
+    const button = screen.getByRole("button", { name: /检查更新/ });
+    const section = button.closest("section")!;
+    expect(within(section).getByText("安装与更新")).toBeTruthy();
+    expect(within(section).getByText("下载源")).toBeTruthy();
   });
 
   it("展示安装进度与失败原因", () => {

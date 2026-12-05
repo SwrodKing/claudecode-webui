@@ -97,6 +97,7 @@ export function DeploySettings() {
   const checkClaudeUpdate = useAppStore((s) => s.checkClaudeUpdate);
   const installClaude = useAppStore((s) => s.installClaude);
   const cancelClaudeInstall = useAppStore((s) => s.cancelClaudeInstall);
+  const clearClaudeJob = useAppStore((s) => s.clearClaudeJob);
   const deleteClaudeVersion = useAppStore((s) => s.deleteClaudeVersion);
   const setClaudeActive = useAppStore((s) => s.setClaudeActive);
   const setClaudeSource = useAppStore((s) => s.setClaudeSource);
@@ -111,6 +112,8 @@ export function DeploySettings() {
   const [checking, setChecking] = useState(false);
   const [picked, setPicked] = useState("");
   const [installing, setInstalling] = useState(false);
+  /** 清除下载记录在请求中：按钮期间禁用，避免连点发出两条清空请求。 */
+  const [clearing, setClearing] = useState(false);
 
   useEffect(() => {
     void loadClaudeStatus();
@@ -171,6 +174,20 @@ export function DeploySettings() {
   };
 
   const pct = job && job.total > 0 ? Math.min(100, Math.round((job.downloaded / job.total) * 100)) : 0;
+
+  /**
+   * 清除下载记录。**不弹确认**：它只抹掉一行状态，「装好的版本」与磁盘上的东西
+   * 一个都不动——相比之下删版本会真的删目录、结束对话，那才需要二次确认。
+   */
+  const clearJob = async () => {
+    setClearing(true);
+    try {
+      await clearClaudeJob();
+    } finally {
+      setClearing(false);
+    }
+  };
+
   // 可安装列表：优先用「检查更新」的结果；没查过就只给最新版（后端的状态里
   // `latest` 是上一次检查的缓存，进程刚起来时可能为空）。
   const candidates = versions.length > 0 ? versions : latest ? [latest] : [];
@@ -181,28 +198,19 @@ export function DeploySettings() {
 
   return (
     <div className="mx-auto max-w-2xl pb-2">
-      {/* 页头：这一页唯一一个跨分区的动作（检查更新）钉在右边。
-          它不能用「安装与更新」那一块的按钮代替——没装任何版本时最需要它，
-          而那时安装区里一个可选项都没有。 */}
-      <div className="flex items-start gap-3">
-        <div className="min-w-0 flex-1">
-          <h3 className="text-[15px] font-semibold text-ink">{t("部署", "Deployment")}</h3>
-          <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
-            {t(
-              "claude 二进制按版本安装在本机，切换只影响之后新建的会话。",
-              "claude binaries are installed per version on this machine; switching only affects conversations started afterwards.",
-            )}
-          </p>
-        </div>
-        <Button
-          size="sm"
-          variant="secondary"
-          icon={<IconRefresh size={13} />}
-          disabled={checking || busy}
-          onClick={() => void check()}
-        >
-          {checking ? t("检查中…", "Checking…") : t("检查更新", "Check for updates")}
-        </Button>
+      {/* 页头只留标题与一句说明：**「检查更新」不在这里**。
+          它是「安装与更新」那一块的动作（查的是 registry 有什么可装、可升级），
+          钉在页头右上角时读起来像整页的全局动作，离它真正作用的那两行（下载源 /
+          要安装的版本）隔着整份已安装清单。没装任何版本时也不影响：那一块本来就
+          给得出「检查更新」，而顶部提示块会说清「会话起不来、去哪装」。 */}
+      <div className="min-w-0">
+        <h3 className="text-[15px] font-semibold text-ink">{t("部署", "Deployment")}</h3>
+        <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
+          {t(
+            "claude 二进制按版本安装在本机，切换只影响之后新建的会话。",
+            "claude binaries are installed per version on this machine; switching only affects conversations started afterwards.",
+          )}
+        </p>
       </div>
 
       {/* 需要行动的两种状态各占一块，**已安装且已是最新时这里什么都不画**：
@@ -312,8 +320,23 @@ export function DeploySettings() {
         </Section>
 
         {/* 下载源与「选哪个版本装」是同一件事的两半（源只影响下载），所以并进同一块：
-            分成两个 Section 时中间隔着一条分隔线，读起来像两个互不相关的设置。 */}
-        <Section title={t("安装与更新", "Install & update")}>
+            分成两个 Section 时中间隔着一条分隔线，读起来像两个互不相关的设置。
+            **「检查更新」也在这块里**：它查的是「registry 有什么可装、可升级」，
+            与下面这两行是同一件事，钉在页头右上角只会让它离作用对象隔着整份清单。 */}
+        <Section
+          title={t("安装与更新", "Install & update")}
+          actions={
+            <Button
+              size="sm"
+              variant="secondary"
+              icon={<IconRefresh size={13} />}
+              disabled={checking || busy}
+              onClick={() => void check()}
+            >
+              {checking ? t("检查中…", "Checking…") : t("检查更新", "Check for updates")}
+            </Button>
+          }
+        >
           <SettingRows>
             <SettingRow
               title={t("下载源", "Download source")}
@@ -333,7 +356,7 @@ export function DeploySettings() {
               title={t("要安装的版本", "Version to install")}
               desc={
                 candidates.length === 0
-                  ? t("还没有可安装的版本列表，先点右上角「检查更新」。", "No installable versions yet — use “Check for updates” at the top right first.")
+                  ? t("还没有可安装的版本列表，先点上面「检查更新」。", "No installable versions yet — use “Check for updates” above first.")
                   : t(`共 ${candidates.length} 个可选版本`, `${candidates.length} available`)
               }
             >
@@ -384,21 +407,39 @@ export function DeploySettings() {
                   {phaseLabel(job.phase, t)}
                 </StatusPill>
                 <span className="font-mono text-[11.5px] text-ink">{job.version}</span>
-                {job.total > 0 && job.phase !== "error" && (
-                  <span className="ml-auto font-mono text-[10.5px] text-faint">
-                    {formatBytes(job.downloaded)} / {formatBytes(job.total)}
-                  </span>
-                )}
-                {busy && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    icon={<IconClose size={13} />}
-                    onClick={() => void cancelClaudeInstall()}
-                  >
-                    {t("取消安装", "Cancel")}
-                  </Button>
-                )}
+                {/* 右端这一组（字节数 + 动作）整体 `ml-auto`。
+                    **不要把 `ml-auto` 分开挂在两个子元素上**：flex 会把剩余空间在两处
+                    均分，字节数会被推到中间去。 */}
+                <div className="ml-auto flex items-center gap-2">
+                  {job.total > 0 && job.phase !== "error" && (
+                    <span className="font-mono text-[10.5px] text-faint">
+                      {formatBytes(job.downloaded)} / {formatBytes(job.total)}
+                    </span>
+                  )}
+                  {busy ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={<IconClose size={13} />}
+                      onClick={() => void cancelClaudeInstall()}
+                    >
+                      {t("取消安装", "Cancel")}
+                    </Button>
+                  ) : (
+                    // 终态才给「清除记录」：进行中那条进度是「取消安装」的承载体，
+                    // 清掉它等于让一次仍在跑的下载从界面上消失。
+                    <button
+                      type="button"
+                      onClick={() => void clearJob()}
+                      disabled={clearing}
+                      className="rounded-md p-1.5 text-muted transition hover:bg-black/5 hover:text-ink disabled:opacity-30 dark:hover:bg-white/10"
+                      aria-label={t("清除下载记录", "Clear download record")}
+                      title={t("清除下载记录", "Clear download record")}
+                    >
+                      <IconTrash size={13} />
+                    </button>
+                  )}
+                </div>
               </div>
               {job.phase !== "error" && job.phase !== "cancelled" && (
                 <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-black/[0.07] dark:bg-white/10">

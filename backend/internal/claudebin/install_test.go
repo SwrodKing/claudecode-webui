@@ -7,6 +7,7 @@ import (
 	"crypto/sha512"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -362,6 +363,75 @@ func TestCancelInstall(t *testing.T) {
 	// 没有任务时取消是幂等的。
 	if err := m.CancelInstall(); err != nil {
 		t.Fatalf("无任务时 CancelInstall 应幂等: %v", err)
+	}
+}
+
+// 「清除下载记录」只在终态成立：任务进行中时清掉它，进度条与「取消安装」就没有
+// 承载体了，而下载仍在后台继续——界面会停在「什么都没发生」。
+func TestClearJob(t *testing.T) {
+	const version = "2.1.325"
+	tgz := fakeTgz(t, version)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var srv *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("/@anthropic-ai/claude-code-linux-x64/"+version, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"name":    "@anthropic-ai/claude-code-linux-x64",
+			"version": version,
+			"dist": map[string]any{
+				"tarball":   srv.URL + "/pkg.tgz",
+				"integrity": integrityOf(tgz),
+				"size":      len(tgz),
+			},
+		})
+	})
+	mux.HandleFunc("/pkg.tgz", func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-release
+		_, _ = w.Write(tgz)
+	})
+	srv = httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	m, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	m.platform = "linux-x64"
+	m.registries[SourceNpmmirror] = srv.URL
+
+	// 没有任务时清空是幂等的。
+	if err := m.ClearJob(); err != nil {
+		t.Fatalf("无任务时 ClearJob 应幂等: %v", err)
+	}
+
+	if err := m.StartInstall(version, ""); err != nil {
+		t.Fatalf("StartInstall: %v", err)
+	}
+	<-started
+	// 进行中：不许清，否则那条进度与「取消安装」一起消失。
+	if err := m.ClearJob(); !errors.Is(err, ErrBusy) {
+		t.Fatalf("进行中的任务应拒绝清除，实际 err=%v", err)
+	}
+	if st := m.Status(); st.Job == nil {
+		t.Fatal("拒绝清除后 job 不能丢")
+	}
+
+	if err := m.CancelInstall(); err != nil {
+		t.Fatalf("CancelInstall: %v", err)
+	}
+	job := waitJob(t, m)
+	close(release)
+	if job.Phase != PhaseCancelled {
+		t.Fatalf("取消后 phase=%s（err=%s）", job.Phase, job.Error)
+	}
+	// 终态：可以清，清完状态里就没有 job 了。
+	if err := m.ClearJob(); err != nil {
+		t.Fatalf("终态下 ClearJob 应成功: %v", err)
+	}
+	if st := m.Status(); st.Job != nil {
+		t.Fatalf("清除后 job 应为空，实际 %+v", st.Job)
 	}
 }
 

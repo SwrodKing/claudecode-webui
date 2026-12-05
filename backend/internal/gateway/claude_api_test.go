@@ -20,6 +20,8 @@ type fakeDeploy struct {
 	activeErr  error
 	installed  []string
 	cancelled  int
+	cleared    int
+	clearErr   error
 	deleted    []string
 	deleteErr  error
 	// onDelete 在真正删除前调用，用来断言「进程已经结束」这个顺序。
@@ -44,6 +46,16 @@ func (f *fakeDeploy) StartInstall(version, source string) error {
 
 func (f *fakeDeploy) CancelInstall() error {
 	f.cancelled++
+	return nil
+}
+
+func (f *fakeDeploy) ClearJob() error {
+	if f.clearErr != nil {
+		return f.clearErr
+	}
+	f.cleared++
+	// 真实现清完记录后 Status 里就没有 job 了；fake 跟着一起变，前端断言才对得上。
+	f.status.Job = nil
 	return nil
 }
 
@@ -98,6 +110,7 @@ func TestClaudeRoutesRequireToken(t *testing.T) {
 		{http.MethodPost, "/api/claude/check"},
 		{http.MethodPost, "/api/claude/install"},
 		{http.MethodPost, "/api/claude/cancel"},
+		{http.MethodPost, "/api/claude/job/clear"},
 		{http.MethodDelete, "/api/claude/version"},
 		{http.MethodPost, "/api/claude/active"},
 		{http.MethodPost, "/api/claude/source"},
@@ -184,6 +197,33 @@ func TestClaudeCancel(t *testing.T) {
 	}
 	if f.cancelled != 1 {
 		t.Fatalf("取消未透传: %d", f.cancelled)
+	}
+}
+
+func TestClaudeJobClear(t *testing.T) {
+	f := &fakeDeploy{}
+	srv := withDeploy(t, f)
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, authedRequest(http.MethodPost, "/api/claude/job/clear", ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("清除失败: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if f.cleared != 1 {
+		t.Fatalf("清除未透传: %d", f.cleared)
+	}
+}
+
+// 任务还在跑时不放开：那条进度是「取消安装」的载体，抹掉它等于让一次仍在进行的
+// 下载在界面上彻底消失。
+func TestClaudeJobClearRejectsRunning(t *testing.T) {
+	f := &fakeDeploy{clearErr: claudebin.ErrBusy}
+	srv := withDeploy(t, f)
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, authedRequest(http.MethodPost, "/api/claude/job/clear", ""))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("进行中的任务应 409，实际 %d", rec.Code)
 	}
 }
 
