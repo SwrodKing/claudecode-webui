@@ -94,11 +94,11 @@ describe("SkillsSettings", () => {
   });
 
   // 移动端是单列：技能列表长过一屏、编辑区又跟在它下面，而功能区的页面容器
-  // （`SETTINGS_PANE_FLEX`）本身不带滚动。滚动必须落在这一页的根节点上，
+  // （`SETTINGS_PANE_FLEX`）本身不带滚动。滚动必须落在这一页的滚动容器上，
   // 否则手指划在列表上什么都不会动（截图复现过）。
-  it("根节点是移动端的滚动容器，桌面才把滚动交还给两栏各自", () => {
-    const { container } = render(<SkillsSettings cwd="/work" />);
-    const root = container.firstElementChild as HTMLElement;
+  it("滚动容器在移动端自己滚，桌面才把滚动交还给两栏各自", () => {
+    render(<SkillsSettings cwd="/work" />);
+    const root = screen.getByTestId("skills-scroll");
     expect(root.className.split(/\s+/)).toContain("overflow-y-auto");
     expect(root.className.split(/\s+/)).toContain("md:overflow-hidden");
     // 列表那一列在移动端不再自成一个滚动容器（高度等于内容，划它不会有反应），
@@ -115,23 +115,25 @@ describe("SkillsSettings", () => {
   // `SETTINGS_PANE_FLEX`（外层）时滚动条会停在离面板右沿 16/32px 的位置，
   // 看起来就像内容右边多画了一条空白（截图复现过，MCP / 模型页同一个坑）。
   it("右内边距长在滚动容器上，滚动条贴着面板右沿", () => {
-    const { container } = render(<SkillsSettings cwd="/work" />);
-    const root = container.firstElementChild as HTMLElement;
-    const classes = root.className.split(/\s+/);
+    render(<SkillsSettings cwd="/work" />);
+    const classes = screen.getByTestId("skills-scroll").className.split(/\s+/);
     expect(classes).toContain("pr-4");
     expect(classes).toContain("md:pr-8");
   });
 
-  // 顶栏这一排和 MCP / 模型 / 自动化任务同一套：只有「新建」是主题色主按钮，
-  // 刷新与导入是次要动作。尺寸统一 sm，图标 13。
-  it("顶栏动作：新建是主题色，刷新/导入不是", () => {
+  // 顶栏这一排整体动作搬进了页头（整页视图没有页脚）：刷新 / 导入 是次要动作、
+  // 新建是主题色主按钮，三颗同一套尺寸与图标大小。
+  it("页头动作：新建是主题色，刷新/导入是次要按钮", () => {
     render(<SkillsSettings cwd="/work" />);
-    const classes = (name: string) => screen.getByRole("button", { name }).className.split(/\s+/);
+    const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+    const classes = (name: string) => button(name).className.split(/\s+/);
     expect(classes("新建")).toContain("bg-brand");
     expect(classes("刷新")).not.toContain("bg-brand");
     expect(classes("导入")).not.toContain("bg-brand");
     for (const name of ["新建", "刷新", "导入"]) {
       expect(classes(name)).toContain("px-2.5");
+      // 三颗都长在页头里，正文里不再有一排按钮。
+      expect(button(name).closest("header")).not.toBeNull();
     }
   });
 

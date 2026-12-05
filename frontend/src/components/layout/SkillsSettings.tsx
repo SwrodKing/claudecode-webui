@@ -16,6 +16,8 @@ import { Button } from "../common/Button";
 import { Select } from "../common/Select";
 import { askConfirm } from "../common/SystemDialogs";
 import { IconClose, IconDownload, IconPlus, IconRefresh, IconTrash, IconWrench } from "../common/Icons";
+import { PageShell } from "./FeaturePage";
+import { SETTINGS_PANE_FLEX } from "./settings/SettingsSurface";
 import { SkillImportDialog } from "./SkillImportDialog";
 
 /** 新建技能时的骨架：description 是 claude 判断「何时自动加载」的唯一依据。 */
@@ -28,7 +30,17 @@ description: 说明这个技能做什么、什么时候该用它。
 1. 
 `;
 
-export function SkillsSettings({ cwd }: { cwd: string }) {
+export function SkillsSettings({
+  cwd,
+  onClose,
+  onOpenSidebar,
+}: {
+  cwd: string;
+  /** 回到对话（整页视图没有遮罩）。 */
+  onClose?: () => void;
+  /** 移动端抽屉入口。 */
+  onOpenSidebar?: () => void;
+}) {
   const t = useT();
   const data = useSkillsStore((s) => s.data);
   const doc = useSkillsStore((s) => s.doc);
@@ -214,232 +226,259 @@ export function SkillsSettings({ cwd }: { cwd: string }) {
   );
 
   return (
-    // pb 给底部按钮留出呼吸空间与安全区：这一页是满高 flex，按钮行原本紧贴弹窗下沿。
+    // 技能页自己渲染 PageShell（与模型 / MCP 页同一套）：三颗整体动作摆在页头右侧，
+    // 正文里不再有标题行和那句 SKILL.md 说明——页头已经写着「技能中心」，
+    // 说明又把两栏往下压了一截。
     //
-    // **滚动归谁**：桌面是两栏，左栏自己滚（`overflow-y-auto`）、右栏的 textarea 自己滚，
-    // 所以根节点必须 `md:overflow-hidden`；移动端是单列——左边那一整列技能长过一屏，
-    // 右栏又跟在它下面，而 `SETTINGS_PANE_FLEX` 是不带滚动的满高 flex，**根节点不滚就
-    // 谁也滚不动**（技能列表那一层 `shrink-0` 高度等于内容、永远没有溢出，手指划它
-    // 等于划在一张静态图上）。所以移动端把整页交给根节点滚、桌面再把这条关掉。
+    // 正文那层 `SETTINGS_PANE_FLEX` 不带滚动，滚动归下面这个 div：桌面是两栏
+    // （左栏自己滚、右栏 textarea 自己滚），所以 `md:overflow-hidden`；移动端是单列，
+    // 列表长过一屏、右栏又跟在它下面，**根节点不滚就谁也滚不动**（技能列表那一层
+    // 高度等于内容、永远没有溢出，手指划它等于划在一张静态图上）。所以移动端把整页
+    // 交给根节点滚、桌面再把这条关掉。
+    //
     // `pr-4 md:pr-8` 与左内边距（`SETTINGS_PANE_FLEX` 的 `pl-4 md:pl-8`）完全对称：
     // 桌面这一层 `md:overflow-hidden` 不滚（左右两栏各自滚），没有滚动条要算宽度。
     // 必须给在**滚动容器自己**身上：给在外层就变成「滚动条离面板右沿还有一段空白」，
     // 看着像多画了一条。移动端这层会滚，是 overlay 滚动条（压在内容上 8px），
     // 16px 的右内边距正好容下它，文字不会被压。
-    <div className="dsh-scroll flex h-full min-h-0 flex-col overflow-y-auto pr-4 pb-[calc(env(safe-area-inset-bottom,0px)+16px)] md:overflow-hidden md:pr-8 md:pb-5">
-      {/* 工具条允许换行：360px 上下三颗按钮已经贴边，再窄一点就会被裁掉半颗。 */}
-      <div className="flex flex-wrap items-center gap-2 gap-y-1.5">
-        <h3 className="text-[15px] font-semibold text-ink">{t("技能", "Skills")}</h3>
-        <span className="text-[10.5px] text-faint">{data.personal.length + data.project.length + data.synced.length}</span>
-        <div className="ml-auto flex items-center gap-1.5">
-          <Button size="sm" variant="ghost" icon={<IconRefresh size={13} />} onClick={() => void load(target)} disabled={busy}>
-            {t("刷新", "Refresh")}
+    <PageShell
+      title={t("技能中心", "Skills")}
+      onClose={onClose}
+      onOpenSidebar={onOpenSidebar}
+      bodyClassName={SETTINGS_PANE_FLEX}
+      // 三颗动作摆页头：整页视图没有页脚，钉在正文顶部就是「滚下去之后要翻回来
+      // 才能刷新/导入」。与 MCP 页的「添加」、模型页的「保存」同一个位置。
+      // 样式统一到一套：刷新 / 导入 是次要动作（描边），新建是主题色主按钮；
+      // 尺寸、圆角、图标（13）都走 `Button`，不要在页头手写按钮串。
+      //
+      // 窄屏只留图标：页头是固定 `h-14` 且不换行，360px 宽里标题 + 三颗带文字的
+      // 按钮 + 关闭键放不下，标题会被压成省略号。文字用 `hidden sm:inline` 收掉，
+      // 无障碍名改由 `aria-label` 给（图标本身没有可读文本）。
+      actions={
+        <>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<IconRefresh size={13} />}
+            aria-label={t("刷新", "Refresh")}
+            onClick={() => void load(target)}
+            disabled={busy}
+          >
+            <span className="hidden sm:inline">{t("刷新", "Refresh")}</span>
           </Button>
           <Button
             size="sm"
             variant="secondary"
             icon={<IconDownload size={13} />}
+            aria-label={t("导入", "Import")}
             onClick={() => {
               setImportNotice(null);
               setImportOpen(true);
             }}
             disabled={busy}
           >
-            {t("导入", "Import")}
+            <span className="hidden sm:inline">{t("导入", "Import")}</span>
           </Button>
-          <Button size="sm" variant="primary" icon={<IconPlus size={13} />} onClick={startCreate} disabled={busy}>
-            {t("新建", "New")}
-          </Button>
-        </div>
-      </div>
-      <p className="mt-1 text-[11px] leading-relaxed text-muted">
-        {t(
-          "技能就是 SKILL.md：Claude 按 description 自动调用，也可以直接输入 /名字。改完当前会话即生效，无需重启。",
-          "A skill is a SKILL.md: Claude invokes it from the description, or you type /name. Changes apply live, no restart.",
-        )}
-      </p>
-      {error && <p className="mt-2 rounded-lg bg-danger/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-danger">{error}</p>}
-      {importNotice && (
-        <div
-          className={`mt-2 flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed ${
-            importNotice.failed.length > 0
-              ? "border-amber-200 bg-amber-50 text-warn dark:border-amber-900/60 dark:bg-amber-950/30"
-              : "border-line bg-panel/60 text-muted"
-          }`}
-        >
-          <div className="min-w-0 flex-1">
-            <p>
-              {importNotice.ok > 0
-                ? t(`已导入 ${importNotice.ok} 个技能`, `Imported ${importNotice.ok} skill(s)`)
-                : t("没有导入成功", "Nothing was imported")}
-              {importNotice.failed.length > 0 ? t(`，${importNotice.failed.length} 个失败`, `, ${importNotice.failed.length} failed`) : ""}
-            </p>
-            {importNotice.failed.length > 0 && (
-              <ul className="mt-0.5 space-y-0.5">
-                {importNotice.failed.map((item, i) => (
-                  <li key={`${item.label}-${i}`} className="break-words">
-                    {item.label}: <span className="text-danger">{item.error}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-          <button
-            type="button"
-            aria-label={t("关闭提示", "Dismiss")}
-            onClick={() => setImportNotice(null)}
-            className="shrink-0 rounded p-0.5 text-faint transition hover:bg-black/5 hover:text-ink"
+          <Button
+            size="sm"
+            variant="primary"
+            icon={<IconPlus size={13} />}
+            aria-label={t("新建", "New")}
+            onClick={startCreate}
+            disabled={busy}
           >
-            <IconClose size={12} />
-          </button>
-        </div>
-      )}
+            <span className="hidden sm:inline">{t("新建", "New")}</span>
+          </Button>
+        </>
+      }
+    >
+      <div
+        data-testid="skills-scroll"
+        className="dsh-scroll flex min-h-0 flex-1 flex-col overflow-y-auto pr-4 pb-[calc(env(safe-area-inset-bottom,0px)+16px)] md:overflow-hidden md:pr-8 md:pb-5"
+      >
+        {error && <p className="mb-2 rounded-lg bg-danger/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-danger">{error}</p>}
+        {importNotice && (
+          <div
+            className={`mt-2 flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] leading-relaxed ${
+              importNotice.failed.length > 0
+                ? "border-amber-200 bg-amber-50 text-warn dark:border-amber-900/60 dark:bg-amber-950/30"
+                : "border-line bg-panel/60 text-muted"
+            }`}
+          >
+            <div className="min-w-0 flex-1">
+              <p>
+                {importNotice.ok > 0
+                  ? t(`已导入 ${importNotice.ok} 个技能`, `Imported ${importNotice.ok} skill(s)`)
+                  : t("没有导入成功", "Nothing was imported")}
+                {importNotice.failed.length > 0 ? t(`，${importNotice.failed.length} 个失败`, `, ${importNotice.failed.length} failed`) : ""}
+              </p>
+              {importNotice.failed.length > 0 && (
+                <ul className="mt-0.5 space-y-0.5">
+                  {importNotice.failed.map((item, i) => (
+                    <li key={`${item.label}-${i}`} className="break-words">
+                      {item.label}: <span className="text-danger">{item.error}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <button
+              type="button"
+              aria-label={t("关闭提示", "Dismiss")}
+              onClick={() => setImportNotice(null)}
+              className="shrink-0 rounded p-0.5 text-faint transition hover:bg-black/5 hover:text-ink"
+            >
+              <IconClose size={12} />
+            </button>
+          </div>
+        )}
 
-      {/* 移动端这一层不参与「填满剩余高度」：根节点在滚，给它 flex-1 等于让下面
-          那栏被压成 0 高、再把内容溢出到滚动区外面。桌面（md）才恢复两栏的满高布局。 */}
-      <div className="mt-3 flex flex-col gap-3 md:min-h-0 md:flex-1 md:flex-row">
-        {/* 移动端这一列不设自己的滚动（高度等于内容，永远不溢出）；桌面那栏才有固定
-            高度、才需要 `overflow-y-auto`。留一个空的滚动容器在 iOS 上只会让人以为
-            「划了没反应」。 */}
-        <div className="dsh-scroll shrink-0 pb-4 md:w-[218px] md:overflow-y-auto md:border-r md:border-line md:pr-3">
-          {group(t("个人", "Personal"), t("所有会话可见，存在数据目录里", "All sessions, stored in the data dir"), data.personal, "personal")}
-          {group(t("项目", "Project"), t("跟着仓库走，可提交共享", "Shipped with the repo, commit to share"), data.project, "project")}
-          {data.synced.length > 0 &&
-            group(t("claude.ai 同步", "Synced from claude.ai"), t("只读，在 claude.ai 上改", "Read-only, edit on claude.ai"), data.synced, "synced")}
-        </div>
+        {/* 移动端这一层不参与「填满剩余高度」：根节点在滚，给它 flex-1 等于让下面
+            那栏被压成 0 高、再把内容溢出到滚动区外面。桌面（md）才恢复两栏的满高布局。 */}
+        <div className="mt-3 flex flex-col gap-3 md:min-h-0 md:flex-1 md:flex-row">
+          {/* 移动端这一列不设自己的滚动（高度等于内容，永远不溢出）；桌面那栏才有固定
+              高度、才需要 `overflow-y-auto`。留一个空的滚动容器在 iOS 上只会让人以为
+              「划了没反应」。 */}
+          <div className="dsh-scroll shrink-0 pb-4 md:w-[218px] md:overflow-y-auto md:border-r md:border-line md:pr-3">
+            {group(t("个人", "Personal"), t("所有会话可见，存在数据目录里", "All sessions, stored in the data dir"), data.personal, "personal")}
+            {group(t("项目", "Project"), t("跟着仓库走，可提交共享", "Shipped with the repo, commit to share"), data.project, "project")}
+            {data.synced.length > 0 &&
+              group(t("claude.ai 同步", "Synced from claude.ai"), t("只读，在 claude.ai 上改", "Read-only, edit on claude.ai"), data.synced, "synced")}
+          </div>
 
-        <div className="flex min-w-0 flex-col md:min-h-0 md:flex-1">
-          {creating ? (
-            <>
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  autoFocus
-                  value={nameDraft}
-                  onChange={(e) => setNameDraft(e.target.value)}
-                  placeholder={t("技能名（会成为 /命令名）", "Skill name (becomes /command)")}
-                  className="min-w-0 flex-1 rounded-lg border border-line-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-ink outline-none focus:border-brand/60"
-                />
-                <div className="w-[7.5rem] shrink-0">
-                  <Select
-                    ariaLabel={t("作用域", "Scope")}
-                    value={createScope}
-                    onChange={(v) => setCreateScope(v as SkillScope)}
-                    options={[
-                      { value: "personal", label: t("个人", "Personal") },
-                      { value: "project", label: t("项目", "Project") },
-                    ]}
+          <div className="flex min-w-0 flex-col md:min-h-0 md:flex-1">
+            {creating ? (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    autoFocus
+                    value={nameDraft}
+                    onChange={(e) => setNameDraft(e.target.value)}
+                    placeholder={t("技能名（会成为 /命令名）", "Skill name (becomes /command)")}
+                    className="min-w-0 flex-1 rounded-lg border border-line-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-ink outline-none focus:border-brand/60"
                   />
-                </div>
-                {createScope === "project" && (
-                  <div className="w-[11rem] shrink-0">
+                  <div className="w-[7.5rem] shrink-0">
                     <Select
-                      ariaLabel={t("目标工作区", "Target workspace")}
-                      value={target}
-                      onChange={chooseTarget}
-                      options={options}
-                      placeholder={t("先选工作区", "Pick a workspace")}
+                      ariaLabel={t("作用域", "Scope")}
+                      value={createScope}
+                      onChange={(v) => setCreateScope(v as SkillScope)}
+                      options={[
+                        { value: "personal", label: t("个人", "Personal") },
+                        { value: "project", label: t("项目", "Project") },
+                      ]}
                     />
                   </div>
+                  {createScope === "project" && (
+                    <div className="w-[11rem] shrink-0">
+                      <Select
+                        ariaLabel={t("目标工作区", "Target workspace")}
+                        value={target}
+                        onChange={chooseTarget}
+                        options={options}
+                        placeholder={t("先选工作区", "Pick a workspace")}
+                      />
+                    </div>
+                  )}
+                </div>
+                {createScope === "project" && (
+                  <p className="mt-1 truncate font-mono text-[10.5px] text-faint" title={target ? `${target}/.claude/skills` : ""}>
+                    {target
+                      ? t(`写入 ${target}/.claude/skills`, `Writes to ${target}/.claude/skills`)
+                      : t("先选一个工作区，才能建项目技能", "Pick a workspace first to create project skills")}
+                  </p>
                 )}
-              </div>
-              {createScope === "project" && (
-                <p className="mt-1 truncate font-mono text-[10.5px] text-faint" title={target ? `${target}/.claude/skills` : ""}>
-                  {target
-                    ? t(`写入 ${target}/.claude/skills`, `Writes to ${target}/.claude/skills`)
-                    : t("先选一个工作区，才能建项目技能", "Pick a workspace first to create project skills")}
-                </p>
-              )}
-              <textarea
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                spellCheck={false}
-                className="dsh-scroll mt-2 min-h-[220px] flex-1 resize-none rounded-lg border border-line-strong bg-canvas p-2.5 font-mono text-[11.5px] leading-relaxed text-ink outline-none focus:border-brand/60"
-              />
-              <div className="mt-2 flex items-center gap-2">
-                <Button size="sm" variant="primary" onClick={() => void submit()} disabled={busy || !nameDraft.trim()}>
-                  {t("创建", "Create")}
-                </Button>
-                <Button size="sm" variant="ghost" onClick={cancel}>
-                  {t("取消", "Cancel")}
-                </Button>
-              </div>
-            </>
-          ) : doc ? (
-            <>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <span className="font-mono text-[12.5px] font-medium text-ink">/{doc.name}</span>
-                <span className="text-[10.5px] text-faint">
-                  {doc.scope === "personal" ? t("个人", "Personal") : doc.scope === "project" ? t("项目", "Project") : t("同步", "Synced")}
-                </span>
-                <span className="truncate font-mono text-[10.5px] text-faint" title={doc.path}>
-                  {doc.path}
-                </span>
-                <span className="ml-auto text-[10.5px] text-faint">
-                  {busy ? t("保存中…", "Saving…") : dirty ? t("未保存", "Unsaved") : savedAt ? t("已保存", "Saved") : ""}
-                </span>
-              </div>
-              <textarea
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                readOnly={readOnly}
-                spellCheck={false}
-                className="dsh-scroll mt-2 min-h-[220px] flex-1 resize-none rounded-lg border border-line-strong bg-canvas p-2.5 font-mono text-[11.5px] leading-relaxed text-ink outline-none focus:border-brand/60 read-only:opacity-70"
-              />
-              <div className="mt-2 flex items-center gap-2">
-                <Button size="sm" variant="primary" onClick={() => void submit()} disabled={busy || readOnly || !dirty}>
-                  {t("保存", "Save")}
-                </Button>
-                {!readOnly && (
-                  <Button size="sm" variant="ghost" icon={<IconTrash size={13} />} onClick={() => void confirmRemove()} disabled={busy}>
-                    {t("删除", "Delete")}
+                <textarea
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  spellCheck={false}
+                  className="dsh-scroll mt-2 min-h-[220px] flex-1 resize-none rounded-lg border border-line-strong bg-canvas p-2.5 font-mono text-[11.5px] leading-relaxed text-ink outline-none focus:border-brand/60"
+                />
+                <div className="mt-2 flex items-center gap-2">
+                  <Button size="sm" variant="primary" onClick={() => void submit()} disabled={busy || !nameDraft.trim()}>
+                    {t("创建", "Create")}
                   </Button>
-                )}
-                {/* 打开技能后要有退出去的地方：这里原先只有保存/删除，读完想收起编辑器
-                    只能去点左边别的技能，或者整页退出去再进来。
-                    按钮跟着「有没有动过」变：没改是「关闭」（读一眼就走），改过了是
-                    「取消」（意思是要丢掉这些改动）。改过时不再套一层确认框——按钮本身
-                    已经说清了会发生什么，再问一遍就是让人点两次。 */}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  icon={<IconClose size={13} />}
-                  onClick={() => (dirty ? cancel() : closeDoc())}
-                >
-                  {dirty ? t("取消", "Cancel") : t("关闭", "Close")}
-                </Button>
-                <span className="ml-auto text-[10.5px] text-faint">{readOnly ? t("该来源只读", "Read-only source") : ""}</span>
+                  <Button size="sm" variant="ghost" onClick={cancel}>
+                    {t("取消", "Cancel")}
+                  </Button>
+                </div>
+              </>
+            ) : doc ? (
+              <>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="font-mono text-[12.5px] font-medium text-ink">/{doc.name}</span>
+                  <span className="text-[10.5px] text-faint">
+                    {doc.scope === "personal" ? t("个人", "Personal") : doc.scope === "project" ? t("项目", "Project") : t("同步", "Synced")}
+                  </span>
+                  <span className="truncate font-mono text-[10.5px] text-faint" title={doc.path}>
+                    {doc.path}
+                  </span>
+                  <span className="ml-auto text-[10.5px] text-faint">
+                    {busy ? t("保存中…", "Saving…") : dirty ? t("未保存", "Unsaved") : savedAt ? t("已保存", "Saved") : ""}
+                  </span>
+                </div>
+                <textarea
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  readOnly={readOnly}
+                  spellCheck={false}
+                  className="dsh-scroll mt-2 min-h-[220px] flex-1 resize-none rounded-lg border border-line-strong bg-canvas p-2.5 font-mono text-[11.5px] leading-relaxed text-ink outline-none focus:border-brand/60 read-only:opacity-70"
+                />
+                <div className="mt-2 flex items-center gap-2">
+                  <Button size="sm" variant="primary" onClick={() => void submit()} disabled={busy || readOnly || !dirty}>
+                    {t("保存", "Save")}
+                  </Button>
+                  {!readOnly && (
+                    <Button size="sm" variant="ghost" icon={<IconTrash size={13} />} onClick={() => void confirmRemove()} disabled={busy}>
+                      {t("删除", "Delete")}
+                    </Button>
+                  )}
+                  {/* 打开技能后要有退出去的地方：这里原先只有保存/删除，读完想收起编辑器
+                      只能去点左边别的技能，或者整页退出去再进来。
+                      按钮跟着「有没有动过」变：没改是「关闭」（读一眼就走），改过了是
+                      「取消」（意思是要丢掉这些改动）。改过时不再套一层确认框——按钮本身
+                      已经说清了会发生什么，再问一遍就是让人点两次。 */}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={<IconClose size={13} />}
+                    onClick={() => (dirty ? cancel() : closeDoc())}
+                  >
+                    {dirty ? t("取消", "Cancel") : t("关闭", "Close")}
+                  </Button>
+                  <span className="ml-auto text-[10.5px] text-faint">{readOnly ? t("该来源只读", "Read-only source") : ""}</span>
+                </div>
+              </>
+            ) : (
+              <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-line-strong px-6 py-10 text-center">
+                <IconWrench size={18} className="text-faint" />
+                <p className="text-[12px] text-muted">{t("从左边选一个技能，或新建一个", "Pick a skill on the left, or create one")}</p>
+                <p className="max-w-sm text-[10.5px] leading-relaxed text-faint">
+                  {t("个人技能对所有会话生效；项目技能跟着仓库走。", "Personal skills apply to every session; project skills travel with the repo.")}
+                </p>
               </div>
-            </>
-          ) : (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-line-strong px-6 py-10 text-center">
-              <IconWrench size={18} className="text-faint" />
-              <p className="text-[12px] text-muted">{t("从左边选一个技能，或新建一个", "Pick a skill on the left, or create one")}</p>
-              <p className="max-w-sm text-[10.5px] leading-relaxed text-faint">
-                {t("个人技能对所有会话生效；项目技能跟着仓库走。", "Personal skills apply to every session; project skills travel with the repo.")}
-              </p>
-            </div>
-          )}
+            )}
+          </div>
         </div>
+        <SkillImportDialog
+          open={importOpen}
+          onClose={() => setImportOpen(false)}
+          onImported={(results: SkillImportResult[]) => {
+            setImportNotice({
+              ok: results.filter((r) => r.ok).length,
+              failed: results
+                .filter((r) => !r.ok)
+                .map((r) => ({ label: r.name || r.path || t("未知技能", "Unknown skill"), error: r.error || t("未知原因", "Unknown error") })),
+            });
+          }}
+          target={target}
+          onTargetChange={chooseTarget}
+          existing={{
+            personal: data.personal.map((s) => s.name),
+            project: data.project.map((s) => s.name),
+          }}
+          workspaces={workspaces}
+        />
       </div>
-      <SkillImportDialog
-        open={importOpen}
-        onClose={() => setImportOpen(false)}
-        onImported={(results: SkillImportResult[]) => {
-          setImportNotice({
-            ok: results.filter((r) => r.ok).length,
-            failed: results
-              .filter((r) => !r.ok)
-              .map((r) => ({ label: r.name || r.path || t("未知技能", "Unknown skill"), error: r.error || t("未知原因", "Unknown error") })),
-          });
-        }}
-        target={target}
-        onTargetChange={chooseTarget}
-        existing={{
-          personal: data.personal.map((s) => s.name),
-          project: data.project.map((s) => s.name),
-        }}
-        workspaces={workspaces}
-      />
-    </div>
+    </PageShell>
   );
 }

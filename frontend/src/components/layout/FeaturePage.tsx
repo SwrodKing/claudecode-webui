@@ -9,7 +9,7 @@ import { lazy, Suspense, type ReactNode } from "react";
 import { useT } from "../../lib/i18n";
 import type { FeatureKey } from "../../lib/sidebarFeatures";
 import { IconClose, IconPanel } from "../common/Icons";
-import { SETTINGS_PANE_FLEX, SETTINGS_PANE_SCROLL } from "./settings/SettingsSurface";
+import { SETTINGS_PANE_SCROLL } from "./settings/SettingsSurface";
 
 const ModelsSettings = lazy(() => import("./settings/ModelsSettings").then((m) => ({ default: m.ModelsSettings })));
 const PluginsSettings = lazy(() => import("./PluginsSettings").then((m) => ({ default: m.PluginsSettings })));
@@ -105,8 +105,8 @@ export function FeaturePage({
       </Suspense>
     );
   }
-  // 模型页与 MCP 页自己渲染 PageShell（页头右侧各有一个整体动作：保存 / 添加），
-  // 这里不再套一层外壳——套两层会出现两个标题、两倍内边距。
+  // 模型 / MCP / 技能三页自己渲染 PageShell（页头右侧各有一组整体动作：保存 / 添加 /
+  // 刷新·导入·新建），这里不再套一层外壳——套两层会出现两个标题、两倍内边距。
   if (view === "models") {
     return (
       <Suspense fallback={null}>
@@ -121,18 +121,20 @@ export function FeaturePage({
       </Suspense>
     );
   }
-
-  const title =
-    view === "plugins" ? t("插件", "Plugins") : t("技能中心", "Skills");
-
-  // 滚动归谁：技能页自己就是 flex 列、内部有滚动区；插件页是一整段普通内容
-  // （根节点只有 `space-y-3`），必须由外层给滚动容器——否则内容超出视口就再也够不到。
-  const bodyClassName = view === "plugins" ? SETTINGS_PANE_SCROLL : SETTINGS_PANE_FLEX;
-
-  return (
-    <PageShell title={title} onClose={onClose} onOpenSidebar={onOpenSidebar} bodyClassName={bodyClassName}>
+  if (view === "skills") {
+    return (
       <Suspense fallback={null}>
-        {view === "plugins" ? <PluginsSettings cwd={cwd} /> : <SkillsSettings cwd={cwd} />}
+        <SkillsSettings cwd={cwd} onClose={onClose} onOpenSidebar={onOpenSidebar} />
+      </Suspense>
+    );
+  }
+
+  // 插件页是一整段普通内容（根节点只有 `space-y-3`），必须由外层给滚动容器——
+  // 否则内容超出视口就再也够不到。
+  return (
+    <PageShell title={t("插件", "Plugins")} onClose={onClose} onOpenSidebar={onOpenSidebar} bodyClassName={SETTINGS_PANE_SCROLL}>
+      <Suspense fallback={null}>
+        <PluginsSettings cwd={cwd} />
       </Suspense>
     </PageShell>
   );

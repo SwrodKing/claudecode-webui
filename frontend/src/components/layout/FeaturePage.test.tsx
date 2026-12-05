@@ -33,7 +33,9 @@ describe("功能区整页视图", () => {
     unmount();
 
     render(<FeaturePage view="skills" cwd="" onClose={() => {}} />);
-    expect(screen.getByRole("heading", { name: "技能中心" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // 技能页也自己渲染 PageShell（页头右侧是刷新/导入/新建），同样是懒加载的 chunk。
+    expect(await screen.findByRole("heading", { name: "技能中心" })).toBeInTheDocument();
   });
 
   // 模型页从设置页签整页搬过来：页面自己不再画「模型」标题，标题只由 PageShell 给一份。
