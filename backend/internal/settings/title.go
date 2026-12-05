@@ -121,6 +121,9 @@ func titleSystemPrompt(hasCurrentTitle bool) string {
 		// ` ```json {"title":…} `、`**标题：** \`新闻与天气查询\``）。
 		"Return only the title text and nothing else: plain text on one line, in plain language, with no quotes, prefix, explanation, Markdown, XML, or terminal control codes. No code is allowed.",
 		"Use plain text only: no JSON, no code fences, no backticks, no bold or italic markers, no bullet points, no headings, no labels.",
+		// 行首 `#` 是上一轮实测漏掉的一类：它把标题写成 Markdown heading，
+		// 而 `#` 还会挡住后面所有基于行首的判定（元描述前缀的 `^` 锚点）。
+		"Start the line with the title text itself — do not prefix it with #, -, *, +, 1., > or any other markup.",
 		// 标签行：「新标题建议：」单独一行、标题在下一行。
 		"Do not write a label such as \"Title:\", \"New title:\" or \"新标题建议：\" before the title, and do not put the title on a second line.",
 		// 元描述前缀：这里说「会话标题」本身而不是内容，是模型最容易犯的一类。
@@ -173,30 +176,31 @@ func frameTitleInput(messages []string, currentTitle string) string {
 //     `{"title":"…"}`，还会套一层 ```json 围栏。直接解析它——不解析的话
 //     逐行取到的第一行就是 ` ```json `（实测存成了这个标题）。
 //     完整 JSON 解析失败时（被 max_tokens 截断）再用正则从残缺文本里捞 `"title": "…"`。
-//  2. **纯文本**：逐行跳过空行、代码围栏行、纯标签行（`新标题建议：`）、
-//     纯元描述行（`Claude Code 自动生成会话标题：`），取第一行有正文的。
+//  2. **纯文本**：逐行清洗，取第一行洗完后还有正文的。空行、代码围栏、JSON 残片、
+//     纯标签行（`新标题建议：`）、纯元描述行（`Claude Code 自动生成会话标题：`）
+//     都会在这一步变成空串而被跳过。
 //
-// 两条路的产物都走同一套 `cleanTitleLine`：压空白 → 剥星号强调/引号 →
-// 剥行首标签 → 剥元描述前缀。最后按字符截断。
+// 两条路都走 `cleanTitleLine`，最后按字符截断。
 func titleFromOutput(text string) string {
 	text = cleanTitleText(text)
 	line := titleFromJSON(text)
-	if line == "" {
+	if line != "" {
+		line = cleanTitleLine(line)
+	} else {
 		for _, item := range strings.Split(text, "\n") {
 			item = strings.TrimSpace(item)
 			// 代码围栏与 JSON 残片都不是标题：` ```json `、`{`、`"title": "…",`。
 			if item == "" || isFenceLine(item) || isJSONFragment(item) {
 				continue
 			}
-			item = strings.TrimSpace(stripEmphasis(item))
-			if item == "" || isTitleLabel(item) || isMetaOnly(item) {
-				continue
+			// 逐行清洗后再判断：这样「标签行」「元描述行」「纯 Markdown 行」都自然
+			// 洗成空串被跳过，不必在循环里再排一遍判定顺序（排错了就会漏）。
+			if candidate := cleanTitleLine(item); candidate != "" {
+				line = candidate
+				break
 			}
-			line = item
-			break
 		}
 	}
-	line = cleanTitleLine(line)
 	if line == "" {
 		return ""
 	}
@@ -209,19 +213,92 @@ func titleFromOutput(text string) string {
 
 // cleanTitleLine 是一行原始输出的共用收尾（JSON 路径与纯文本路径都用它）。
 //
-// 顺序有讲究：**先剥行内标记，再认标签**。实测模型会输出
-// `**标题：** 新闻与天气查询`（标签被局部加粗、标题被反引号包住，
-// 见 `stripInlineMarkers`）。先认标签的话，行首是 `**` 而不是「标题」，
-// `titleLabelPrefix` 匹配不到，整行就被当成标题存了下去（侧栏里显示成一串星号）。
-// 剥完标记再认，这一行变成 `标题： 新闻与天气查询`，标签与反引号都按预期去掉。
+// **顺序有讲究**：先剥各种标记，再认标签，最后做「还有没有 Markdown 残留」的
+// 兜底判定。理由都来自实测：
+//
+//   - `**标题：** 新闻与天气查询`：行首是 `**` 而不是「标题」，先认标签就认不到，
+//     整行连同星号被存成标题。所以必须先剥行内标记（见 stripInlineMarkers）；
+//   - `# 会话标题更新`：`#` 是**行首单侧前缀**（不再是成对标记），不剥掉的话
+//     连 `titleMetaPrefix` 的 `^` 锚点都匹配不上，元描述判定一起失效。
+//     所以再加一层 stripBlockMarkers；
+//   - 两者会互相嵌套（`## **标题**：x`），所以要循环剥到稳定。
+//
+// 洗完仍为空、仍是纯元描述、或**还残留 Markdown 块级语法**时返回空串，
+// 调用方按「生成失败」处理、保留旧标题（见 hasResidualMarkup）。
 func cleanTitleLine(line string) string {
-	line = strings.TrimSpace(stripEmphasis(strings.TrimSpace(line)))
-	line = strings.Join(strings.Fields(line), " ")
-	line = stripInlineMarkers(line)
-	line = stripQuotes(line)
+	line = strings.TrimSpace(line)
+	for i := 0; i < 4; i++ {
+		next := strings.TrimSpace(stripEmphasis(line))
+		next = strings.Join(strings.Fields(next), " ")
+		next = stripInlineMarkers(next)
+		next = stripBlockMarkers(next)
+		if next == line {
+			break
+		}
+		line = next
+	}
+	line = strings.TrimSpace(stripQuotes(line))
 	line = stripTitleLabel(line)
 	line = stripMetaPrefix(line)
-	return strings.TrimSpace(line)
+	line = strings.TrimSpace(line)
+	if line == "" || isMetaOnly(line) || hasResidualMarkup(line) {
+		return ""
+	}
+	return line
+}
+
+// hasResidualMarkup 报告洗完的一行是否**还带着 Markdown 语法特征**。
+//
+// 这是「白名单式收尾」：剥完已知前缀后，只要还看得出是标记语法，就判定这次生成
+// 失败、保留旧标题，而不是把半截语法塞进侧栏。宁可标题不更新，也不要列表里出现
+// `# 会话标题更新` 这种一眼就是格式垃圾的东西。
+//
+// 只查**残留**（剥完还剩下的），所以不会误伤正常标题：`修复 *.go 的匹配` 里的
+// 单个 `*` 不是残留（stripBlockMarkers 只认行首 `*` + 空白），`C# 迁移` 里的
+// `#` 不在行首。
+func hasResidualMarkup(line string) bool {
+	s := strings.TrimSpace(line)
+	if s == "" {
+		return false
+	}
+	if titleHeadingPrefix.MatchString(s) || titleBulletPrefix.MatchString(s) ||
+		titleOrderedPrefix.MatchString(s) || titleQuotePrefix.MatchString(s) ||
+		titleTablePrefix.MatchString(s) {
+		return true
+	}
+	// 未配对的强调/代码标记：成对的已被剥掉，剩下的说明剥不动（`**` 落单）。
+	if strings.Contains(s, "**") {
+		return true
+	}
+	return strings.Count(s, "`")%2 != 0
+}
+
+// stripBlockMarkers 去掉行首的 Markdown 块级前缀，以及标题式行尾的 `#`：
+//
+//	# 会话标题更新        ATX 标题
+//	- 会话标题更新        无序列表
+//	1. 会话标题更新       有序列表
+//	> 会话标题更新        引用
+//	会话标题更新 #        「闭合式」ATX 标题的行尾标记
+//
+// 全部要求**标记后面跟空白**，这是 Markdown 自己的规则，也是不误伤的依据：
+// `#1 优先级排序`（`#` 后是数字）、`-1 修复`、`1.5 版本兼容`、`C# 项目迁移`
+// 都不会被当成标记。
+func stripBlockMarkers(line string) string {
+	s := strings.TrimSpace(line)
+	for i := 0; i < 6; i++ {
+		next := titleHeadingPrefix.ReplaceAllString(s, "")
+		next = titleBulletPrefix.ReplaceAllString(next, "")
+		next = titleOrderedPrefix.ReplaceAllString(next, "")
+		next = titleQuotePrefix.ReplaceAllString(next, "")
+		next = titleHeadingSuffix.ReplaceAllString(next, "")
+		next = strings.TrimSpace(next)
+		if next == s {
+			break
+		}
+		s = next
+	}
+	return s
 }
 
 // stripInlineMarkers 去掉行内的成对强调与代码标记：`**粗体**`、“ `代码` “。
@@ -355,6 +432,16 @@ var (
 	titleBoldUnder = regexp.MustCompile(`__(.+?)__`)
 	// 行内反引号代码 `` `x` `` / ``` ``x`` ```（只取内容）。
 	titleCodeSpan = regexp.MustCompile("`{1,3}([^`]+)`{1,3}")
+	// Markdown 块级前缀。**标记后必须跟空白或行尾**才算语法（`#1`、`-1`、`1.5`、`C#` 不算）。
+	// 行尾也要认：模型有时只回一个 `#`（整行就是标记），那时它洗完应当是空串。
+	titleHeadingPrefix = regexp.MustCompile(`^#{1,6}(?:\s+|$)`)
+	titleBulletPrefix  = regexp.MustCompile(`^[-*+•](?:\s+|$)`)
+	titleOrderedPrefix = regexp.MustCompile(`^\d{1,3}[.)](?:\s+|$)`)
+	titleQuotePrefix   = regexp.MustCompile(`^>(?:\s+|$)`)
+	// 「闭合式」ATX 标题的行尾标记：`会话标题 #`。
+	titleHeadingSuffix = regexp.MustCompile(`\s+#{1,6}$`)
+	// 表格行（`| a | b |`）：一旦出现就几乎不可能是标题，直接判残留。
+	titleTablePrefix = regexp.MustCompile(`^\|.*\|$`)
 )
 
 // cleanTitleText 先删控制序列再删控制字符：顺序反了会把 ESC 留下、把后面的正文一起吃掉。
