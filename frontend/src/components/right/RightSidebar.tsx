@@ -121,6 +121,37 @@ export function useViewportWidth(): number {
   return viewport;
 }
 
+/**
+ * 把标签条横向滚到「目标标签完整可见」。
+ *
+ * 为什么要它：标签条藏了滚动条（`dsh-scroll-none`），而新开的终端 / 文件标签接在
+ * 最右——窄栏里开出来立刻就露不全（甚至整个在视野外），界面上看起来就是
+ * 「点了一下没反应」。切到某个标签也算「我要看它」。
+ *
+ * 三条口径：
+ *   - **只走最小距离**，已经在视野里就一动不动——否则用户手动滚去翻别的标签，
+ *     随便一次重渲染就被拽回来；
+ *   - 停留边距随「标签宽 vs 容器宽」收敛：标签几乎占满整条时还留边距，左右两侧
+ *     会互相顶，滚来滚去永远差那几像素；
+ *   - 侧栏收起时是 `display:none`（量到 0 宽），直接跳过；`prefers-reduced-motion`
+ *     下不做动画——要的是「看得见」，不是滑一下。
+ */
+export function revealTabInStrip(strip: HTMLElement | null, el: HTMLElement | null, pad = 6): boolean {
+  if (!strip || !el || strip.clientWidth <= 0) return false;
+  const box = strip.getBoundingClientRect();
+  const tab = el.getBoundingClientRect();
+  const edge = Math.min(pad, Math.max(0, (box.width - tab.width) / 2));
+  let delta = 0;
+  if (tab.left < box.left + edge) delta = tab.left - box.left - edge;
+  else if (tab.right > box.right - edge) delta = tab.right - box.right + edge;
+  if (Math.abs(delta) < 1) return false;
+  const target = Math.max(0, strip.scrollLeft + delta);
+  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false;
+  if (!reduce && typeof strip.scrollTo === "function") strip.scrollTo({ left: target, behavior: "smooth" });
+  else strip.scrollLeft = target;
+  return true;
+}
+
 const KIND_ICON = {
   files: IconFolder,
   git: IconGitBranch,
@@ -292,6 +323,29 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     if (!cwd || tabsCwd !== cwd) return;
     saveRightTabs({ cwd, tabs, activeA, activeB, split });
   }, [cwd, tabsCwd, tabs, activeA, activeB, split]);
+
+  /**
+   * 选中的标签自己滚进视野。
+   *
+   * 新开的终端 / 文件标签接在标签条最右，窄栏里一开出来就是半截（或者整条都在
+   * 视野外），而滚动条是藏起来的——看起来就是「点了没反应」。从对话里点「查看子代理」
+   * 打开的标签同理。所以在**激活项变化之后**做一次最小距离的横向滚动。
+   *
+   * 只在激活项 / 标签集合 / 分栏 / 可见性变化时跑，**不跟着宽度拖动跑**：
+   * 拖宽度时每帧都滚一下会把用户手动滚到的位置一直拽回来。
+   * 侧栏收起时量到 0 宽，`revealTabInStrip` 自己会跳过；重新可见时这里补一次。
+   */
+  useEffect(() => {
+    for (const pane of ["a", "b"] as PaneId[]) {
+      const strip = pane === "a" ? tabStripA.current : tabStripB.current;
+      const id = activeOf(pane);
+      if (!strip || !id) continue;
+      revealTabInStrip(strip, strip.querySelector<HTMLElement>(`[data-tab-id="${id}"]`));
+    }
+    // activeOf / paneOf 是渲染期的纯函数，它们的输入（tabs / activeA / activeB /
+    // splitActive）都在下面这份依赖里，不需要单独列。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabs, activeA, activeB, splitActive, visible]);
 
   // 窗口缩到不再停靠、或者拖到放不下两栏时合回一栏：移动端是全屏抽屉，
   // 300px 的面板里两栏各只剩一百多像素。
@@ -742,6 +796,8 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
             return (
               <span
                 key={tab.id}
+                // 给「选中标签滚进视野」定位用（见 `revealTabInStrip` 的调用处）。
+                data-tab-id={tab.id}
                 className={`flex shrink-0 items-center rounded-lg text-[12px] ${
                   on ? "bg-panel-strong font-medium text-ink" : "text-muted hover:bg-black/[0.03] hover:text-ink"
                 }`}

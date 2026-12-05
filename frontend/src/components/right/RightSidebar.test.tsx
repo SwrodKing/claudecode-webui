@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { RightSidebar, RightSidebarDock, clampWidth } from "./RightSidebar";
+import { RightSidebar, RightSidebarDock, clampWidth, revealTabInStrip } from "./RightSidebar";
 import { useSidebarStore } from "../../store/useSidebarStore";
 import { useAppStore } from "../../store/useAppStore";
 
@@ -225,6 +225,126 @@ describe("RightSidebar 标签页", () => {
 
     expect(strip.scrollLeft).toBe(0); // 不再被换算成横向
     expect(event.defaultPrevented).toBe(false); // 放行，滚轮去滚下面的面板
+  });
+});
+
+// 标签条藏了滚动条，新开的标签又接在最右：窄栏里一开出来就是半截，看起来像
+// 「点了没反应」。所以选中的标签要自己滚进视野——只走最小距离，且只在这一刻滚，
+// 不跟着宽度拖动 / 重渲染一直拽。
+describe("revealTabInStrip", () => {
+  type Rect = { left: number; right: number; width: number };
+  const box = (left: number, width: number): Rect => ({ left, right: left + width, width });
+
+  /** 造一个可写 `scrollLeft` 的容器（jsdom 没有布局，`scrollLeft` 是只读的 0）。 */
+  function makeStrip(width: number, scrollLeft = 0) {
+    const el = document.createElement("div");
+    let left = scrollLeft;
+    const calls: { left: number; behavior?: string }[] = [];
+    Object.defineProperty(el, "clientWidth", { value: width, configurable: true });
+    Object.defineProperty(el, "getBoundingClientRect", { value: () => box(0, width), configurable: true });
+    Object.defineProperty(el, "scrollLeft", {
+      get: () => left,
+      set: (v: number) => {
+        left = v;
+      },
+      configurable: true,
+    });
+    el.scrollTo = ((options: ScrollToOptions) => {
+      calls.push({ left: options.left ?? 0, behavior: options.behavior });
+      left = options.left ?? 0;
+    }) as typeof el.scrollTo;
+    return { el, calls, at: () => left };
+  }
+
+  function makeTab(left: number, width: number) {
+    const el = document.createElement("span");
+    Object.defineProperty(el, "getBoundingClientRect", { value: () => box(left, width), configurable: true });
+    return el;
+  }
+
+  it("已经在视野里就一动不动", () => {
+    const { el, calls } = makeStrip(200);
+    expect(revealTabInStrip(el, makeTab(30, 90))).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("右边露不全时最小距离滚过去，动画是平滑的", () => {
+    const { el, calls, at } = makeStrip(200);
+    expect(revealTabInStrip(el, makeTab(150, 110))).toBe(true);
+    // 200(容器右沿) - 260(标签右沿) + 6(停靠边距)
+    expect(calls).toEqual([{ left: 66, behavior: "smooth" }]);
+    expect(at()).toBe(66);
+  });
+
+  it("左边被切掉时往回滚", () => {
+    const { el, calls } = makeStrip(200, 100);
+    // 标签左沿 -20（已被容器的左沿切掉）：-20 - 0 - 6
+    revealTabInStrip(el, makeTab(-20, 80));
+    expect(calls).toEqual([{ left: 74, behavior: "smooth" }]);
+  });
+
+  it("标签比容器还宽时不留边距（否则左右互相顶，永远差几像素）", () => {
+    const { el, calls } = makeStrip(200);
+    revealTabInStrip(el, makeTab(0, 240));
+    expect(calls).toEqual([{ left: 40, behavior: "smooth" }]);
+  });
+
+  it("收起侧栏（量到 0 宽）时不动，也不报错", () => {
+    const { el, calls } = makeStrip(0);
+    expect(revealTabInStrip(el, makeTab(10, 90))).toBe(false);
+    expect(revealTabInStrip(null, makeTab(10, 90))).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("prefers-reduced-motion 下直接跳过去，不做动画", () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes("prefers-reduced-motion"),
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const { el, calls, at } = makeStrip(200);
+      revealTabInStrip(el, makeTab(150, 110));
+      expect(calls).toHaveLength(0);
+      expect(at()).toBe(66);
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
+  it("打开标签后（选中的那个在视野外）自动滚过去", async () => {
+    setup();
+    openTerminal();
+    openStart();
+    const strip = screen.getByRole("button", { name: /^bash$/ }).closest(".dsh-scroll-none") as HTMLElement;
+    expect(strip).not.toBeNull();
+
+    // jsdom 没有布局：容器钉成 0..120，每个标签 80 宽、按 DOM 顺序排在 idx*80 处。
+    const rect = (left: number, width: number) => ({ left, right: left + width, width, top: 0, bottom: 0, height: 0, x: left, y: 0, toJSON: () => ({}) }) as DOMRect;
+    const original = Element.prototype.getBoundingClientRect;
+    Object.defineProperty(strip, "clientWidth", { value: 120, configurable: true });
+    const scrollTo = vi.fn();
+    Object.defineProperty(strip, "scrollTo", { value: scrollTo, configurable: true });
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      if (this === strip) return rect(0, 120);
+      const tabs = [...document.querySelectorAll("[data-tab-id]")];
+      const at = tabs.indexOf(this);
+      return at < 0 ? rect(0, 0) : rect(at * 80, 80);
+    };
+    try {
+      // 已经在开始页了，直接开第二个终端：它接在第一颗后面、落在容器外。
+      openTerminal();
+      // 第二个标签 80..160，容器右沿 120：160 - 120 + 6
+      await waitFor(() => expect(scrollTo).toHaveBeenCalledWith({ left: 46, behavior: "smooth" }));
+    } finally {
+      Element.prototype.getBoundingClientRect = original;
+    }
   });
 });
 
