@@ -175,6 +175,13 @@ type Server struct {
 	transcriptProbeMu sync.Mutex
 	transcriptProbes  map[string]bool
 
+	// titleMu/titleSeq/titleJobs 串行化「同一条对话的标题生成」。
+	//
+	// every-prompt 模式下，用户连发两条消息会让两个请求同时在飞；慢的旧请求
+	// 回来时必须被丢弃，否则旧标题会盖掉新标题（DSH 的 supersede/revision 同理）。
+	titleMu   sync.Mutex
+	titleJobs map[string]*titleJob
+
 	// tcp 是直连 TCP 端口的监听状态：端口来自设置，保存后可运行期换端口。
 	tcp tcpState
 	// tcpOpMu 串行化「改端口/开关 + 落盘」这一整段：两个标签页同时保存时，

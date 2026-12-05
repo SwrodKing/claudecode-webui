@@ -413,3 +413,61 @@ func TestSetPermissionModePersists(t *testing.T) {
 		t.Fatalf("覆盖失败：%q", rec.PermissionMode)
 	}
 }
+
+func TestAutoTitleRespectsUserPin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conversations.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := s.Touch("c1", "/w"); err != nil {
+		t.Fatalf("Touch: %v", err)
+	}
+
+	// 第一次自动标题：没有用户标题，可以写。
+	changed, err := s.SetAutoTitle("c1", "自动标题")
+	if err != nil || !changed {
+		t.Fatalf("SetAutoTitle = %v, %v", changed, err)
+	}
+	rec, _ := s.Get("c1")
+	if rec.Title != "自动标题" || rec.TitleSource != TitleSourceAuto {
+		t.Fatalf("自动标题记录 = %+v", rec)
+	}
+	if TitlePinned(rec) {
+		t.Fatal("auto 标题不应被当成 pinned")
+	}
+
+	// 自动标题可以继续更新。
+	if changed, err := s.SetAutoTitle("c1", "新的自动标题"); err != nil || !changed {
+		t.Fatalf("更新自动标题 = %v, %v", changed, err)
+	}
+
+	// 用户手动改名后，自动标题不能再覆盖。
+	if err := s.Rename("c1", "用户标题"); err != nil {
+		t.Fatalf("Rename: %v", err)
+	}
+	if changed, err := s.SetAutoTitle("c1", "迟到的自动标题"); err != nil || changed {
+		t.Fatalf("用户标题被覆盖 = %v, %v", changed, err)
+	}
+	if rec, _ := s.Get("c1"); rec.Title != "用户标题" || rec.TitleSource != TitleSourceUser {
+		t.Fatalf("用户标题记录 = %+v", rec)
+	}
+
+	// 清空标题后来源一起清掉，下一次自动标题可以重新接手。
+	if err := s.Rename("c1", ""); err != nil {
+		t.Fatalf("Rename(empty): %v", err)
+	}
+	if changed, err := s.SetAutoTitle("c1", "重新生成"); err != nil || !changed {
+		t.Fatalf("清空后自动标题 = %v, %v", changed, err)
+	}
+}
+
+func TestLegacyTitleWithoutSourceIsPinned(t *testing.T) {
+	// 老记录只有 title、没有 title_source：不能把用户改过的名字当成自动标题覆盖。
+	if !TitlePinned(Record{Title: "老标题"}) {
+		t.Fatal("老记录的非空标题应当按 pinned 处理")
+	}
+	if TitlePinned(Record{}) {
+		t.Fatal("空标题不应 pinned")
+	}
+}

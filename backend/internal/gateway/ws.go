@@ -566,6 +566,11 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 					// 推一次，别让别的设备在整轮跑完之前一直看到「新对话」。
 					s.watchFirstTranscript(id)
 				}
+				// AI 标题：首条消息（first-prompt）或每条消息（every-prompt）后
+				// 直接请求对话模型，不等 CLI、不等回合结束。插话不算「用户发了一轮」。
+				if cmd.Priority == "" {
+					s.maybeGenerateTitle(id, info.Provider, info.Model, cmd.Text, !hadTranscript)
+				}
 			}
 		}
 	case "interrupt":

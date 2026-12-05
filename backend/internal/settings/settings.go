@@ -291,6 +291,37 @@ func ValidSubagentSpawnDepth(n int) bool {
 // ValidTCPPort 判断端口是否在可监听范围内。
 func ValidTCPPort(port int) bool { return port >= MinTCPPort && port <= MaxTCPPort }
 
+// 会话标题的生成节奏。标题由后端直接请求对话模型生成，不经过 CLI：
+//
+//   - first-prompt（默认）：只在首条用户消息后生成一次；
+//   - every-prompt：每条用户消息后重新评估，只有主话题实质变化时才改标题。
+//
+// 没有「关闭」档：标题生成是列表可读性的一部分，关掉只会退回「首条消息截断」。
+const (
+	TitleCadenceFirstPrompt = "first-prompt"
+	TitleCadenceEveryPrompt = "every-prompt"
+	DefaultTitleCadence     = TitleCadenceFirstPrompt
+)
+
+// 标题请求的预算，直接对齐 DSH 的 first-prompt/all-prompts 配置：
+// 5 个英文词 / 10 个 CJK 字、4KB 输入、32 个输出 token、5 秒超时。
+//
+// 这里不发送 thinking 参数：Anthropic 各代模型对 {type:"disabled"} 的接受度不一致，
+// 自建中转更不可控。对话模型若是推理模型，32 token 可能先被思考吃掉，请求按
+// max_tokens 失败、保留旧标题——与 DSH 的「失败保留 fallback」同一约定。
+const (
+	TitleTargetWords         = 5
+	TitleTargetCJKCharacters = 10
+	TitleMaxInputBytes       = 4096
+	TitleMaxOutputTokens     = 32
+	TitleTimeout             = 5 * time.Second
+)
+
+// ValidTitleCadence 判断标题节奏是否合法。
+func ValidTitleCadence(v string) bool {
+	return v == TitleCadenceFirstPrompt || v == TitleCadenceEveryPrompt
+}
+
 // SupportedLocales / SupportedEfforts 是配置校验白名单。
 var (
 	SupportedLocales = []string{"zh", "en"}
@@ -401,6 +432,9 @@ type Settings struct {
 	PermissionMode            string `json:"permission_mode"`
 	AutoCompactWindow         string `json:"auto_compact_window"`
 	DisableUnknownModelWindow bool   `json:"disable_unknown_model_window"`
+	// TitleCadence 是会话标题的生成节奏（first-prompt / every-prompt）。
+	// 空串按默认值处理（老配置）。
+	TitleCadence string `json:"title_cadence"`
 
 	// SandboxEnabled 是命令沙箱开关（见 DefaultSandboxEnabled）。
 	//
@@ -474,6 +508,8 @@ type Public struct {
 	PermissionMode            string `json:"permission_mode"`
 	AutoCompactWindow         string `json:"auto_compact_window"`
 	DisableUnknownModelWindow bool   `json:"disable_unknown_model_window"`
+	// TitleCadence 永远给出确定的合法值。
+	TitleCadence string `json:"title_cadence"`
 
 	// SandboxEnabled 是命令沙箱开关（永远给出确定的布尔值，不是指针）。
 	SandboxEnabled bool `json:"sandbox_enabled"`
@@ -555,6 +591,7 @@ type Patch struct {
 	PermissionMode            *string          `json:"permission_mode"`
 	AutoCompactWindow         *string          `json:"auto_compact_window"`
 	DisableUnknownModelWindow *bool            `json:"disable_unknown_model_window"`
+	TitleCadence              *string          `json:"title_cadence"`
 	// SandboxEnabled 是命令沙箱开关；nil = 不改。
 	SandboxEnabled *bool `json:"sandbox_enabled"`
 	// BashPrefixes 是免审批的 Bash 命令前缀；nil = 不改（空切片 = 清空）。
@@ -613,6 +650,9 @@ func Open(path string) (*Store, error) {
 
 // normalizePreferences 给老配置补上界面偏好默认值。
 func normalizePreferences(v *Settings) {
+	if !ValidTitleCadence(v.TitleCadence) {
+		v.TitleCadence = DefaultTitleCadence
+	}
 	if !containsString(SupportedLocales, v.Locale) {
 		v.Locale = DefaultLocale
 	}
@@ -887,6 +927,14 @@ func (v Settings) SubagentSpawnDepthValue() int {
 	return v.SubagentSpawnDepth
 }
 
+// TitleCadenceValue 返回标题生成节奏；手改配置留下的非法值回落默认档。
+func (v Settings) TitleCadenceValue() string {
+	if !ValidTitleCadence(v.TitleCadence) {
+		return DefaultTitleCadence
+	}
+	return v.TitleCadence
+}
+
 // Provider 按 id 查找提供商。
 func (v Settings) Provider(id string) (Provider, bool) {
 	for _, p := range v.Providers {
@@ -1086,6 +1134,7 @@ func (s *Store) Public() Public {
 		BashPrefixes:              BashPrefixesValue(cur.BashPrefixes),
 		AutoCompactWindow:         cur.AutoCompactWindow,
 		DisableUnknownModelWindow: cur.DisableUnknownModelWindow,
+		TitleCadence:              cur.TitleCadenceValue(),
 		Locale:                    cur.Locale,
 		FontSize:                  cur.FontSize,
 		ProxyURL:                  cur.ProxyURL,
@@ -1167,6 +1216,14 @@ func (s *Store) Apply(p Patch) (Public, error) {
 	}
 	if p.DisableUnknownModelWindow != nil {
 		next.DisableUnknownModelWindow = *p.DisableUnknownModelWindow
+	}
+	if p.TitleCadence != nil {
+		cadence := strings.TrimSpace(*p.TitleCadence)
+		if !ValidTitleCadence(cadence) {
+			s.mu.Unlock()
+			return Public{}, fmt.Errorf("settings: 标题生成节奏 %q 不合法", cadence)
+		}
+		next.TitleCadence = cadence
 	}
 	if p.SandboxEnabled != nil {
 		v := *p.SandboxEnabled

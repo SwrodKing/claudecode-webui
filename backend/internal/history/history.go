@@ -300,6 +300,94 @@ func summarize(path, project string) Session {
 	return s
 }
 
+// TitleMessages 返回一份转录里可用于生成标题的人类消息正文，按时间顺序。
+//
+// 过滤规则与 summarize 的标题口径一致：sidechain / meta、本地命令回显、中断标记、
+// 后台任务通知、附图注解、压缩续接提示都不算「人说的话」。budget 是累计正文的
+// 字节上限；超过时返回 truncated=true，调用方应保留旧标题（与 DSH 的
+// maxInputBytes 行为一致：不截断输入）。cliTitle 是转录里 CLI 自己写的名字
+// （custom-title 优先于 ai-title）；非空表示这条对话已经有权威标题，自动标题
+// 不应再覆盖它。
+func TitleMessages(projectsDir, id string, budget int) ([]string, string, bool, error) {
+	path, err := findTranscript(projectsDir, id)
+	if err != nil {
+		return nil, "", false, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, "", false, err
+	}
+	defer f.Close()
+
+	var out []string
+	var cliCustom, cliAI string
+	total := 0
+	lines := 0
+	truncated := false
+	err = scanLines(f, 4<<20, func(line []byte) bool {
+		// 与列表摘要取标题同一个上限：长对话不会因为「正文没到 4KB」而把整份
+		// 转录读一遍。标题只是尽力而为，前缀 + 当前消息已经足够。
+		lines++
+		if lines > maxTitleScanLines {
+			return false
+		}
+		var l transcriptLine
+		if json.Unmarshal(line, &l) != nil {
+			return true
+		}
+		if l.CustomTitle != "" {
+			cliCustom = l.CustomTitle
+		}
+		if l.AiTitle != "" {
+			cliAI = l.AiTitle
+		}
+		if l.IsSidechain || l.IsMeta {
+			return true
+		}
+		text, ok := titleEligibleUserText(l)
+		if !ok {
+			return true
+		}
+		if budget > 0 && total+len(text) > budget {
+			truncated = true
+			return false
+		}
+		out = append(out, text)
+		total += len(text)
+		return true
+	})
+	if err != nil {
+		return nil, "", false, err
+	}
+	cliTitle := cliCustom
+	if cliTitle == "" {
+		cliTitle = cliAI
+	}
+	return out, cliTitle, truncated, nil
+}
+
+// titleEligibleUserText 取出「可以拿来当标题输入」的 user 行正文。
+//
+// 与 summarize 里那串过滤是同一口径（同一份转录、同一批注入行）。这里不再数
+// 消息数，只关心正文，所以 tool_result / 纯图片行（extractText 为空）直接跳过。
+func titleEligibleUserText(l transcriptLine) (string, bool) {
+	if l.Type != "user" {
+		return "", false
+	}
+	if isInjectedUserRow(l.IsCompactSummary, l.IsVisibleInTranscriptOnly) {
+		return "", false
+	}
+	text := extractText(l.Message.Content)
+	if isLocalCommandEcho(text) || isInterruptMarker(text) || isTaskNotification(text) || isImageAnnotation(text) {
+		return "", false
+	}
+	text = stripContinuation(text)
+	if text == "" {
+		return "", false
+	}
+	return text, true
+}
+
 // scanLines 逐行读取并回调 fn；fn 返回 false 时停止。
 //
 // 单行超过 limit 时只丢弃这一行、继续读后面的行。原先用 bufio.Scanner：

@@ -27,6 +27,23 @@ func (s *Server) BroadcastConversationsChanged() {
 	s.d.Hub.Broadcast(systemTopic, WireEvent{Kind: "conversations.changed"})
 }
 
+// BroadcastConversationTitle 推一条「某条对话的标题变了」，只带 id 与标题。
+//
+// 自动标题在 every-prompt 下可能每条消息都变；走 `conversations.changed` 会让
+// 每个连接重扫一遍全部转录（NAS 上随对话数线性变贵），而这里只需要改一行。
+// 与 `session.title` 的分工：那条走会话 topic、由 CLI 的改名事件触发；这条走
+// 系统通道，让没打开该对话的标签页也能就地更新侧栏那一行。
+func (s *Server) BroadcastConversationTitle(id, title string) {
+	if s.d.Hub == nil || id == "" || title == "" {
+		return
+	}
+	data, err := json.Marshal(map[string]string{"id": id, "title": title})
+	if err != nil {
+		return
+	}
+	s.d.Hub.Broadcast(systemTopic, WireEvent{Kind: "conversation.title", Data: data})
+}
+
 // BroadcastSessionAttention 推一条「这条对话现在有几条审批挂起」。
 //
 // 与 `permission` / `permission.resolved` 那两条分开：它们走会话 topic，只发给

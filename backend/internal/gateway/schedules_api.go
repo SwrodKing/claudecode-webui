@@ -716,7 +716,13 @@ func (s *Server) NoteSessionTitle(sid string, data json.RawMessage) {
 		}
 	}
 	if cur, ok := s.d.Conversations.Get(sid); ok && cur.Title == title {
-		return // 同一个名字重复上报：CLI 明确要求当作没变化
+		// 同一个名字重复上报：CLI 明确要求当作没变化。但如果这个名字此前是
+		// 自动标题，用户又在终端里显式改成了同一个字，仍然要 pin 住——否则
+		// 下一次 every-prompt 还能把它改掉。
+		if cur.TitleSource == conversation.TitleSourceAuto {
+			_ = s.d.Conversations.Rename(sid, title)
+		}
+		return
 	}
 	if err := s.d.Conversations.Rename(sid, title); err != nil {
 		return

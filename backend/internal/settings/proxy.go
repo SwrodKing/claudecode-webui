@@ -3,6 +3,7 @@ package settings
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"ccweb/backend/internal/netproxy"
 )
@@ -32,7 +33,13 @@ func currentProxy() string {
 // 复用 DefaultTransport 的默认参数（DialContext / TLS 握手超时等）再覆盖 Proxy，
 // 不要手写一个零值 Transport：那样会丢掉连接池与超时默认值。
 func proxyClient() *http.Client {
+	return proxyClientWithTimeout(ProbeTimeout)
+}
+
+// proxyClientWithTimeout 同 proxyClient，但允许调用方指定整体超时。
+// 标题请求只有 5 秒预算，不能沿用探测的 15 秒。
+func proxyClientWithTimeout(timeout time.Duration) *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = netproxy.Func(currentProxy())
-	return &http.Client{Timeout: ProbeTimeout, Transport: tr}
+	return &http.Client{Timeout: timeout, Transport: tr}
 }

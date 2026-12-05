@@ -57,8 +57,9 @@
 - **两个来源，CLI 优先**：转录里的 `custom-title`（终端 `/rename`、IDE 插件、`--name`、
   别的客户端 `rename_session` 都会写）、其次 `ai-title`，都没有才退回首条 user 消息的
   前 80 字（`history.summarize`）。同一份转录可能有多行标题，**取最后一行**。
-  应用元数据里的 `conversations.title`（用户在本界面重命名 / 下面那条事件写的）比两者
-  都优先——`GET /api/conversations` 的合并顺序是「metadata 覆盖 history」。
+  应用元数据里的 `conversations.title`（用户在本界面重命名 / 后端自动标题 / 下面那条
+  事件写的）比两者都优先——`GET /api/conversations` 的合并顺序是「metadata 覆盖
+  history」。`title_source` 决定它还能不能被自动标题覆盖（见下面「实现」）。
 - **`system/session_title_changed` 只代表「别处改了名字」**：CLI 的 schema 注释写得很清楚，
   它 announce 的是会话名、**不是 AI 生成的标题**（`given_by` 也不在我们的帧里）。
   接它是为了让在终端里改的名字能进侧栏；不接的话不只是「看不见」，用户在这边再改一次名，
@@ -67,15 +68,32 @@
   重复帧当作没变化）→ `KindSessionTitle` → `gateway.NoteSessionTitle` 写
   `conversation.Rename` → 推 `conversations.changed`。前端另有一条 `session.title`
   就地改本地那一行，省掉一次全量重拉（它要重扫全部转录）。
-- **自动 AI 标题在 `-p` stream-json 模式下不会产生**（2.1.329 实测）：
-  跑完整一轮，既不写 `ai-title` 行，也不发 `session_title_changed`；用 mock 端点确认
-  CLI 的 `generate_session_title` 控制请求本身是可用的，但只在交互式/宿主驱动的路径上触发。
-  另外它走 structured outputs（`output_config.format`），自建中转原样返回纯文本时
-  CLI 一律判 null（`[claude-code:unrecognized_model] query_source=generate_session_title`）。
-  **所以「标题变成模型总结」不能指望接 CLI，要 ccweb 自己发一次请求**（当前未实现，
-  见下一条）。
-- **要做自动总结标题**的话：首轮结束（`session.state=ready` + 已有转录）时由后端发一次
-  小请求，结果写 `conversation.Rename`；**用户手动改过名的不能再覆盖**（`Record.Title`
-  非空就跳过），失败静默保留首条消息标题，出站请求必须接 `netproxy`。
-  别把它做成同步等结果——那会把一份本来能秒开的列表拖成几秒。
+- **自动 AI 标题不走 CLI**（2.1.329 实测）：`-p stream-json` 跑完整轮既不写
+  `ai-title` 行，也不发 `session_title_changed`；CLI 的 `generate_session_title`
+  控制请求只在交互式/宿主驱动的路径上自动触发，而且它走 structured outputs
+  （`output_config.format`），自建中转原样返回纯文本时一律判 null
+  （`[claude-code:unrecognized_model] query_source=generate_session_title`）。
+  所以 ccweb 自己直接 POST `{ChatBaseURL}/v1/messages`，只要纯文本输出。
+- **实现（`gateway/title.go` + `settings/title.go`）**：
+  - 触发点在 `ws.go` 的 `prompt` 分支，用户消息写进 stdin 后异步发请求，**不等回合结束**；
+  - 两种节奏（设置 → CLI → 会话标题，只有这两档、没有关闭）：
+    `first-prompt`（默认，仅 `!hadTranscript`）与 `every-prompt`（每条正常消息；
+    插话 `priority=now` 不算）；
+  - 模型复用**该对话记录的** `Provider` / `Model`（`conversation.Record`），不另设标题模型；
+  - 预算对齐 DSH：目标 5 词语 / 10 个 CJK 字；`maxInputBytes=4096`、
+    `maxOutputTokens=32`、`timeout=5s`；超预算**直接失败保留旧标题**，不截断；
+  - `every-prompt` 的输入是该转录里所有合格人类消息（`history.TitleMessages`，
+    过滤规则与 `summarize` 的标题口径一致）加上刚发出的这条；超 4KB 保留旧标题；
+  - **`Record.TitleSource` 区分 `user` / `auto`**：手动改名、终端 `/rename`、
+    定时任务/分叉预设标题都是 `user`（pinned），自动标题不得覆盖；老记录
+    `Title` 非空但无来源时按 pinned 处理。清空标题会一起清来源，下一轮可重新接手；
+  - **每条对话一个 revision + AbortController**：新 prompt 取消旧请求，写回前
+    校验仍是当前 job；慢的旧请求即使忽略取消也不能提交（对齐 DSH 的 supersede）；
+  - 已有自动标题时作为 `currentTitle` 交给模型，并要求「仍然准确就原样返回」；
+    追问、同主题补充、谢谢、继续不构成改标题理由；
+  - 标题变化推系统通道的 `conversation.title {id,title}`，前端**就地改一行**，
+    不推 `conversations.changed`——every-prompt 下那会让每个连接重扫全部转录；
+  - 失败只记一条日志（不带消息正文/密钥），保留首条消息兜底标题；不自动重试。
+  - 出站必须复用 `Provider.ChatBaseURL()` / `NormalizeAuth` / `proxyClientWithTimeout`，
+    不要手写第二套地址、认证与代理规则。
 

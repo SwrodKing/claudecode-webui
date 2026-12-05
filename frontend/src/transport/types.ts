@@ -505,6 +505,8 @@ export interface PublicSettings {
   bash_prefixes?: string[];
   auto_compact_window: string;
   disable_unknown_model_window: boolean;
+  /** 会话标题生成节奏：first-prompt（默认）或 every-prompt。 */
+  title_cadence?: string;
   /** 主题不在服务端：只缓存在浏览器（localStorage）。 */
   locale?: "zh" | "en" | string;
   font_size?: number;

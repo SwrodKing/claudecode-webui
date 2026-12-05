@@ -193,6 +193,11 @@ unix socket 而失败）前端两千多个用例根本不会跑。
 - [ ] 转录回放是否过滤 sidechain/meta，并保留原始时间戳？被截断（20k 行 / 16MB）时有没有提示？
 - [ ] 动手碰 `user` 行/用量/标题的地方，是否也挡了**压缩后的续接提示**
       （`isCompactSummary` / `isVisibleInTranscriptOnly` / 正文前缀，见坑库 frontend-streaming）？
+- [ ] 动了会话标题？`conversation.Record.TitleSource` 的 `user` / `auto` 语义是否仍然成立
+      （手动改名、终端 `/rename`、定时任务/分叉预设都是 pinned；自动标题只能覆盖空标题或
+      `auto`）？`every-prompt` 是否仍有 revision/supersede，旧请求晚回来会不会盖掉新标题？
+      标题输入是否仍按 `history.TitleMessages` 过滤、≤4096 字节、≤32 输出 token、5 秒超时
+      （见坑库 schedule-titles）？
 - [ ] 新增「进行中」类提示时是否配了**收尾**（`clearOngoing`）？会不会压缩/命令结束后
       永远挂着一条「正在…」？
 - [ ] 新增「还在等某个状态自己变好」的提示时，那个状态**有没有可能永远不会出现**？

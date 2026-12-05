@@ -55,3 +55,32 @@ describe("session.title（别处改名）", () => {
     expect(list.find((c) => c.id === other)?.title).toBe("另一条");
   });
 });
+
+describe("conversation.title（后端自动标题）", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useAppStore.setState({
+      activeId: SID,
+      conversations: [{ id: SID, cwd: "/w", title: "第一句话", messages: 3 }] as never,
+      workspaces: [],
+      sessions: [],
+      items: {},
+      conns: {},
+      error: null,
+    });
+  });
+
+  it("按 id 就地更新侧栏那一行，不依赖会话 topic", () => {
+    useAppStore.getState().applyEvent("", {
+      kind: "conversation.title",
+      data: { id: SID, title: "自动生成的标题" },
+    });
+    expect(useAppStore.getState().conversations[0]?.title).toBe("自动生成的标题");
+  });
+
+  it("空标题或缺少 id 时不动列表", () => {
+    useAppStore.getState().applyEvent("", { kind: "conversation.title", data: { id: SID, title: "  " } });
+    useAppStore.getState().applyEvent("", { kind: "conversation.title", data: { title: "没有 id" } });
+    expect(useAppStore.getState().conversations[0]?.title).toBe("第一句话");
+  });
+});

@@ -172,6 +172,7 @@ export function normalizeSettings(s: PublicSettings | null): PublicSettings | nu
     locale: s.locale || "zh",
     font_size: s.font_size || 15,
     proxy_url: s.proxy_url || "",
+    title_cadence: s.title_cadence || "first-prompt",
     idle_minutes: s.idle_minutes || 10,
     max_sessions: s.max_sessions || 8,
     subagent_max_concurrent: s.subagent_max_concurrent || 10,

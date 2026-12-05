@@ -196,6 +196,8 @@ export interface SettingsPatch {
   bash_prefixes?: string[];
   auto_compact_window?: string;
   disable_unknown_model_window?: boolean;
+  /** 会话标题生成节奏：first-prompt（默认）或 every-prompt。 */
+  title_cadence?: string;
   locale?: string;
   font_size?: number;
   proxy_url?: string;
@@ -969,6 +971,7 @@ function openSystemChannel(): void {
       if (
         ev.kind === "claude.update" ||
         ev.kind === "conversations.changed" ||
+        ev.kind === "conversation.title" ||
         ev.kind === "git.changed" ||
         ev.kind === "session.attention"
       ) {
@@ -3472,6 +3475,18 @@ export const useAppStore = create<AppState>()((set, get) => ({
       case "conversations.changed": {
         // 定时任务在后台新建/改动了对话：拉一次列表，别让侧栏停在旧状态。
         void get().refreshConversations();
+        return;
+      }
+      case "conversation.title": {
+        // 后端自动标题只改一行。与 `conversations.changed` 分开：every-prompt
+        // 下标题可能频繁变化，让所有连接重扫全部转录太贵（见坑库 schedule-titles）。
+        const data = ev.data as { id?: string; title?: string } | undefined;
+        const id = data?.id?.trim();
+        const title = data?.title?.trim();
+        if (!id || !title) return;
+        set((s) => ({
+          conversations: s.conversations.map((c) => (c.id === id ? { ...c, title } : c)),
+        }));
         return;
       }
       case "git.changed": {

@@ -1395,3 +1395,35 @@ func TestBashToolRulesForRequiresSandbox(t *testing.T) {
 		t.Fatalf("空前缀应返回 nil，得到 %v", got)
 	}
 }
+
+func TestTitleCadenceDefaultAndApply(t *testing.T) {
+	s, _ := openTemp(t)
+	if got := s.Get().TitleCadenceValue(); got != DefaultTitleCadence {
+		t.Fatalf("默认标题节奏 = %q, want %q", got, DefaultTitleCadence)
+	}
+	if got := s.Public().TitleCadence; got != DefaultTitleCadence {
+		t.Fatalf("Public 默认标题节奏 = %q", got)
+	}
+
+	if _, err := s.Apply(Patch{TitleCadence: strPtr(TitleCadenceEveryPrompt)}); err != nil {
+		t.Fatalf("Apply(every-prompt): %v", err)
+	}
+	if got := s.Public().TitleCadence; got != TitleCadenceEveryPrompt {
+		t.Fatalf("标题节奏 = %q", got)
+	}
+
+	// 没有「关闭」档：非法值必须在保存前被挡住。
+	if _, err := s.Apply(Patch{TitleCadence: strPtr("off")}); err == nil {
+		t.Fatal("非法标题节奏应当报错")
+	}
+	if got := s.Get().TitleCadence; got != TitleCadenceEveryPrompt {
+		t.Fatalf("失败的补丁不应改动设置: %q", got)
+	}
+
+	// 手改配置文件留下的脏值在 Open 时回落默认值。
+	raw := Settings{TitleCadence: "whatever"}
+	normalizePreferences(&raw)
+	if raw.TitleCadence != DefaultTitleCadence {
+		t.Fatalf("脏值未回落: %q", raw.TitleCadence)
+	}
+}

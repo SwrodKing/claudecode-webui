@@ -25,14 +25,31 @@ var ErrNotFound = errors.New("conversation: 对话不存在")
 
 const fileVersion = 1
 
+// 标题来源。它决定自动标题能不能覆盖已有标题：
+//   - user：用户在界面上改名、终端 /rename、定时任务/分叉预设的名字，pinned；
+//   - auto：ccweb 自己生成的 AI 标题，可以随对话继续更新。
+//
+// 老记录没有这个字段：Title 非空且来源为空时按 user 处理（不能把用户改过的名字
+// 当成自动标题覆盖掉）。
+const (
+	// TitleSourceUser 表示用户/预设显式定的标题，自动标题不得覆盖。
+	TitleSourceUser = "user"
+	// TitleSourceAuto 表示 ccweb 自动生成的标题，后续消息可以更新它。
+	TitleSourceAuto = "auto"
+)
+
 // Record 是一条对话的应用级状态。
 type Record struct {
 	ID string `json:"id"`
 	// Cwd 是对话启动时的工作目录；用来按工作区分组与恢复。
 	Cwd string `json:"cwd"`
-	// Title 是用户重命名后的标题；空表示沿用转录里的首条消息。
-	Title    string `json:"title,omitempty"`
-	Archived bool   `json:"archived,omitempty"`
+	// Title 是界面上的标题（用户重命名或后端自动生成，由 TitleSource 区分）；
+	// 空表示沿用转录里的首条消息。
+	Title string `json:"title,omitempty"`
+	// TitleSource 说明 Title 是谁写的（user / auto）。空串是旧记录或预设标题，
+	// 与 Title 非空一起按 pinned 处理；Title 为空时空串表示还没有任何标题。
+	TitleSource string `json:"title_source,omitempty"`
+	Archived    bool   `json:"archived,omitempty"`
 	// Pinned 是侧栏的「置顶」：只影响列表排序（置顶的排在同组最前），
 	// 不参与 LastFor 的自动恢复——置顶不是「默认打开哪一条」。
 	Pinned    bool      `json:"pinned,omitempty"`
@@ -358,6 +375,9 @@ func (s *Store) SetForkedFrom(id, from string) error {
 }
 
 // Rename 设置自定义标题；空标题表示恢复转录标题。
+//
+// 非空标题一律标记为 user：这是用户显式改的名字，自动标题不能再覆盖它。
+// 清空标题时把来源一起清掉，下一次自动生成（如果 cadence 允许）可以重新接手。
 func (s *Store) Rename(id, title string) error {
 	return s.mutate(func(f *storedFile) error {
 		rec, ok := f.Records[id]
@@ -365,9 +385,61 @@ func (s *Store) Rename(id, title string) error {
 			return ErrNotFound
 		}
 		rec.Title = strings.TrimSpace(title)
+		if rec.Title == "" {
+			rec.TitleSource = ""
+		} else {
+			rec.TitleSource = TitleSourceUser
+		}
 		f.Records[id] = rec
 		return nil
 	})
+}
+
+// TitlePinned 报告一条记录的标题是否已经由用户（或预设）确定，自动标题不得覆盖。
+//
+// 老记录没有 title_source：只要标题非空就按 pinned 处理。自动标题自己写的记录
+// 来源是 auto，可以继续更新。
+func TitlePinned(rec Record) bool {
+	if rec.TitleSource == TitleSourceUser {
+		return true
+	}
+	if rec.TitleSource == TitleSourceAuto {
+		return false
+	}
+	return strings.TrimSpace(rec.Title) != ""
+}
+
+// SetAutoTitle 写入自动生成的标题；返回是否真的改了。
+//
+// 与 Rename 不同，它只在标题没有被 pin 住时生效：用户在请求飞行途中改了名、
+// 或者这条对话是带预设标题的定时任务/分叉，结果都会被丢弃。这个判断放在 store
+// 的读改写里，避免「先 Get 再 Rename」之间被另一个请求插进来。
+func (s *Store) SetAutoTitle(id, title string) (bool, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return false, nil
+	}
+	// 先做一次无锁预检：大多数 every-prompt 请求会返回同一个标题，
+	// 不该为此重写整份 conversations.json。
+	if cur, ok := s.Get(id); ok && (cur.Deleted || cur.SupersededBy != "" || TitlePinned(cur) || cur.Title == title) {
+		return false, nil
+	}
+	changed := false
+	err := s.mutate(func(f *storedFile) error {
+		rec, ok := f.Records[id]
+		if !ok {
+			return ErrNotFound
+		}
+		if rec.Deleted || rec.SupersededBy != "" || TitlePinned(rec) || rec.Title == title {
+			return nil
+		}
+		rec.Title = title
+		rec.TitleSource = TitleSourceAuto
+		f.Records[id] = rec
+		changed = true
+		return nil
+	})
+	return changed, err
 }
 
 // SetArchived 归档/取消归档一条对话。
