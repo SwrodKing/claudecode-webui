@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { ChatPane, CONN_BAR_DELAY } from "./ChatPane";
+import { ChatPane } from "./ChatPane";
 import { useAppStore } from "../../store/useAppStore";
 import { askConfirm } from "../common/SystemDialogs";
 import type { ConversationInfo, SessionInfo } from "../../transport/types";
@@ -41,7 +41,7 @@ function setup(activeId: string | null, conversations: ConversationInfo[], sessi
     currentWorkspace: "/data/ws",
     workspaces: [{ path: "/data/ws", name: "ws", created_at: "2026-01-01T00:00:00Z" }],
   } as never);
-  render(
+  const { container } = render(
     <ChatPane
       onToggleSidebar={() => {}}
       onAddWorkspace={() => {}}
@@ -49,6 +49,7 @@ function setup(activeId: string | null, conversations: ConversationInfo[], sessi
       onToggleRight={() => {}}
     />,
   );
+  return { container };
 }
 
 beforeEach(() => {
@@ -93,6 +94,46 @@ describe("ChatPane 新对话布局", () => {
 
     setup("c2", [conv({ id: "c2", messages: 4, title: "已有对话" })], [session("c2")]);
     expect(screen.queryByTestId("hero-dots")).not.toBeInTheDocument();
+  });
+
+  // 历史还在回放时**不能**用居中外壳：居中外壳把输入框摆在页面正中，回放一结束就切到
+  // 贴底布局——用户打开一条旧对话时，输入框先出现在最上面、再「啪」地掉到最下面
+  // （用户截图报的就是这个）。回放通常只有几十到一两百毫秒，那一跳比什么都显眼。
+  it("历史回放期间用贴底布局，输入框不跑到最上面", () => {
+    setup("c1", [conv({ messages: 4 })], [session("c1")]);
+    act(() => {
+      useAppStore.setState({ replayingHistory: { c1: true } } as never);
+    });
+    // 居中页的两件标志物都不该出现：品牌口号与工作区选择器。
+    expect(screen.queryByText("前往思想前沿")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "工作区" })).not.toBeInTheDocument();
+  });
+
+  // 贴底布局靠消息区那格 `flex-1` 把输入框推到底部。回放期间若把整块消息区都从
+  // DOM 里拿掉（不只是不画内容），输入框会直接贴在页头下面——「打开历史对话，
+  // 输入框跑到最上面」正是这么来的。所以回放期间**消息区占位必须在**。
+  it("历史回放期间消息区仍然占位（否则输入框贴到页头下面）", () => {
+    const { container } = setup("c1", [conv({ messages: 4 })], [session("c1")]);
+    const scroller = () => container.querySelector(".min-h-0.flex-1.overflow-hidden");
+    expect(scroller()).not.toBeNull();
+    act(() => {
+      useAppStore.setState({ replayingHistory: { c1: true } } as never);
+    });
+    expect(scroller()).not.toBeNull();
+    // 占位盒子里不画消息（不摆「开始新的对话」这句错话）。
+    expect(screen.queryByText("开始新的对话")).toBeNull();
+  });
+
+  // `starting` 的语义是「claude 进程在起」，界面据此写「正在启动 Claude…」（输入框
+  // 与「新对话」按钮还会跟着禁用）。打开一条已停止的对话不 spawn，所以回放期间
+  // **一个字都不该说**——用户截图报的就是「进入一条旧对话先显示正在启动 Claude…」。
+  it("历史回放期间不写「正在启动 Claude…」，输入框照常可用", () => {
+    setup("c1", [conv({ messages: 4 })], [session("c1")]);
+    act(() => {
+      useAppStore.setState({ replayingHistory: { c1: true }, starting: false } as never);
+    });
+    expect(screen.queryByText("正在启动 Claude…")).toBeNull();
+    expect(screen.getByLabelText("消息输入框")).not.toBeDisabled();
   });
 });
 
@@ -150,72 +191,32 @@ describe("ChatPane 回合计时", () => {
   });
 });
 
-describe("ChatPane 连接横幅", () => {
-  // 自动重连期间**不出任何横幅**：它是浮在对话区上方的一行，插进去会把消息区顶短、
-  // 消失时又长回来，而握手 / 重连都只有几秒。只有自动重连用尽（failed）与连接被
-  // 关闭（closed）才出红条 + 重连按钮。
+describe("ChatPane 没有连接横幅", () => {
+  // 打开一条对话不再起进程（见 store 的 `openConversation`），所以「连不上」不是这一页
+  // 会遇到的常态：进程要么在发消息时刚起、要么压根没起。`closed` 是「这条对话的进程
+  // 没在跑」——那是正常状态，不是错误，界面不该为它出红条 + 「重连」按钮。
   afterEach(() => {
     vi.useRealTimers();
   });
 
-  it("自动重连期间不插横幅", () => {
-    vi.useFakeTimers();
+  it.each(["connecting", "reconnecting", "failed", "closed"])("连接状态 %s 都不出横幅", (state) => {
     setup("c1", [conv({ messages: 2 })], [session("c1")]);
     act(() => {
-      useAppStore.setState({ conns: { c1: { state: "connecting" } } } as never);
+      useAppStore.setState({ conns: { c1: { state, attempt: 3 } } } as never);
     });
-    act(() => {
-      vi.advanceTimersByTime(CONN_BAR_DELAY * 5);
-    });
-    expect(screen.queryByText(/连接/)).not.toBeInTheDocument();
-    act(() => {
-      useAppStore.setState({ conns: { c1: { state: "reconnecting", attempt: 2 } } } as never);
-    });
-    act(() => {
-      vi.advanceTimersByTime(CONN_BAR_DELAY * 5);
-    });
-    expect(screen.queryByText(/连接/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /重连/ })).toBeNull();
+    expect(screen.queryByText(/连接已关闭/)).toBeNull();
+    expect(screen.queryByText(/重试 .* 次仍未成功/)).toBeNull();
   });
 
-  it("自动重连用尽才出红条与重连按钮", () => {
-    vi.useFakeTimers();
-    setup("c1", [conv({ messages: 2 })], [session("c1")]);
-    act(() => {
-      useAppStore.setState({ conns: { c1: { state: "failed", attempt: 3 } } } as never);
-    });
-    expect(screen.queryByText(/连接/)).not.toBeInTheDocument();
-    act(() => {
-      vi.advanceTimersByTime(CONN_BAR_DELAY + 100);
-    });
-    expect(screen.getByText(/重试 3 次仍未成功/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /重连/ })).toBeInTheDocument();
-  });
-
-  it("连上以后不残留横幅", () => {
-    vi.useFakeTimers();
-    setup("c1", [conv({ messages: 2 })], [session("c1")]);
-    act(() => {
-      useAppStore.setState({ conns: { c1: { state: "failed", attempt: 3 } } } as never);
-    });
-    act(() => {
-      vi.advanceTimersByTime(CONN_BAR_DELAY + 100);
-    });
-    expect(screen.getByText(/重试 3 次仍未成功/)).toBeInTheDocument();
-    act(() => {
-      useAppStore.setState({ conns: { c1: { state: "open" } } } as never);
-    });
-    act(() => {
-      vi.advanceTimersByTime(CONN_BAR_DELAY + 100);
-    });
-    expect(screen.queryByText(/重试 3 次仍未成功/)).not.toBeInTheDocument();
-  });
-
-  it("连接被关闭是终态，立刻说", () => {
-    setup("c1", [conv({ messages: 2 })], [session("c1")]);
-    act(() => {
-      useAppStore.setState({ conns: { c1: { state: "closed" } } } as never);
-    });
-    expect(screen.getByText(/连接已关闭/)).toBeInTheDocument();
+  // 进程没在跑时发送必须**可点**：点下去 store 会先 startSession 再发。
+  // 按连接状态禁用等于「永远发不出第一条消息」。
+  it("没有连接时输入框仍可用（发送时才起进程）", () => {
+    setup("c1", [conv({ messages: 2 })], []);
+    const box = screen.getByLabelText("消息输入框");
+    expect(box).not.toBeDisabled();
+    fireEvent.change(box, { target: { value: "你好" } });
+    expect(screen.getByRole("button", { name: "发送" })).not.toBeDisabled();
   });
 });
 
@@ -279,7 +280,7 @@ describe("ChatPane 目录未授权", () => {
     expect(screen.queryByText(/重试 .* 次仍未成功/)).not.toBeInTheDocument();
   });
 
-  it("输入框说真话：不再写「正在重连…」", () => {
+  it("输入框说真话：目录未授权，不说「正在重连…」", () => {
     setupBlocked();
     expect(screen.queryByPlaceholderText("正在重连…")).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText("该目录未授权，添加为工作区后才能继续对话")).toBeInTheDocument();

@@ -52,6 +52,9 @@
     `Ensure` 只保留给旧客户端按目录兜底。后端预热与前端同时恢复时必须靠 createMu 去重。
     唯一的例外是**新建后还没发过消息、claude 那边没有转录**的对话：它走
     `manager.StartFresh`（同一个 UUID 作 `--session-id`），id 不变、`--resume` 不参与。
+    **前端只在「发消息」时才发起这次 resume**：`openConversation` 只回放转录、不发
+    `POST /api/session`（打开是「看」不是「跑」，否则每点开一条历史对话就 spawn 一个
+    常驻进程）。起进程的入口只有 `store.startSession`（发送时）与侧栏菜单的「重开」。
 13. **右侧栏的所有路径都必须过授权**。`/api/fs/*`、`/api/git/*`、`/ws/terminal` 都先校验
     `cwd` 在授权目录内；相对路径解析符号链接后仍要留在工作区内。原始字节预览只放行
     图片/PDF 白名单，并带 `CSP: sandbox`——不要让工作区的 HTML/SVG 以同源页面执行脚本。
@@ -189,6 +192,9 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       `activeId === null` 要区分「用户要新对话」与「什么都没有」——靠 `ccweb-new-chat`
       标记（`openNewChatDraft` 写、`setActive` 清），否则刷新一次就被「打开最近一条」接走。
       发首条消息不许走 `ensureSession`（它是「打开该目录最近一条」）。
+      **打开一条既有对话也不许起进程**：`openConversation` 只回放转录；`POST /api/session`
+      只在 `sendPrompt` → `startSession` 里发。别把「看一眼旧对话」写成 spawn。
+      历史回放期间用贴底布局（`centered` 只认 `newChat`），否则输入框会从页面正中跳到最下面。
 - [ ] 改了 `/` 指令清单？内置只认 `lib/commands.PINNED_COMMANDS`（`compact`/`context`/`usage`），
       技能继续从 CLI 回包读非 builtin 项、**不要静态化**。加白名单前先确认那条命令是
       CLI 本地处理、且不碰会话 id / 不写盘 / 不改 manager meta（见坑库 mention-tasks）。

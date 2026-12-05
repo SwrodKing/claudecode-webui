@@ -43,7 +43,6 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		"settings_file":      s.d.Cfg.SettingsFile,
 		"workspaces_file":    s.d.Cfg.WorkspacesFile,
 		"conversations_file": s.d.Cfg.ConversationsFile,
-		"auto_start":         s.d.Cfg.AutoStart,
 		"current_workspace": func() string {
 			if s.d.Workspaces == nil {
 				return ""

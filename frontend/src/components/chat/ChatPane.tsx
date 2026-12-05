@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import { useSidebarStore } from "../../store/useSidebarStore";
 import { Composer } from "./Composer";
@@ -27,7 +27,7 @@ import { sessionToMarkdown } from "../../lib/sessionExport";
 import { copyText } from "../../lib/clipboard";
 import { downloadFile, sessionLogName } from "../../lib/download";
 import { useLocale, useT } from "../../lib/i18n";
-import { BrandMark, IconAlert, IconRetry } from "../common/Icons";
+import { BrandMark, IconAlert } from "../common/Icons";
 import { askConfirm } from "../common/SystemDialogs";
 import { backgroundTasks, subagentsOnly } from "../../lib/backgroundTasks";
 import { runningTool } from "../../lib/process";
@@ -45,15 +45,6 @@ interface Props {
   rightOpen: boolean;
   onToggleRight: () => void;
 }
-
-/**
- * 红色「连不上」横幅的延迟（毫秒）。
- *
- * 只在自动重连用尽（`failed`）之后才用得上：那时握手已经试过 3 次，横幅立刻出现也
- * 不会跟「历史刚上屏」抢那一帧；留这点延迟只是为了让同一次重连里的状态抖动
- * （failed → 用户点了重试 → open）不至于闪一下红条。测试里直接挪这个值。
- */
-export const CONN_BAR_DELAY = 400;
 
 /**
  * 「这条会话还没有消息」的空数组。
@@ -91,7 +82,6 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   const inits = useAppStore((s) => s.inits);
   const states = useAppStore((s) => s.states);
   const modes = useAppStore((s) => s.modes);
-  const conns = useAppStore((s) => s.conns);
   const blockedRef = useAppStore((s) => s.blocked);
   const replayingHistory = useAppStore((s) => s.replayingHistory);
   const settings = useAppStore((s) => s.settings);
@@ -108,7 +98,6 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   const selectModel = useAppStore((s) => s.selectModel);
   const setPermissionMode = useAppStore((s) => s.setPermissionMode);
   const replyPermission = useAppStore((s) => s.replyPermission);
-  const retryConnection = useAppStore((s) => s.retryConnection);
   const info = useAppStore((s) => s.info);
   const openWorkspaceInFiles = useAppStore((s) => s.openWorkspaceInFiles);
   const openConversation = useAppStore((s) => s.openConversation);
@@ -136,13 +125,14 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   const settling = Boolean(activeId && replayingHistory[activeId]);
   const newChat = !settling && isNewChat(conversation, contentItemCount(itemList));
   /**
-   * 布局用哪一套。
+   * 布局用哪一套：**只有真正的新对话页**用居中外壳。
    *
-   * `settling` 必须和「新对话页」用**同一套居中外壳**：切到贴底（`newChat === false`）
-   * 会让输入框从页面中间「啪」地跳到最下面——那正是这条要消除的跳动，只是换了个方向。
-   * 内容仍然是空的（消息区与 hero 都不渲染），等转录回来再一次性落定。
+   * `settling`（历史还在回放）刻意**不**居中：居中外壳把输入框摆在页面正中，而回放
+   * 一结束就切到贴底布局——用户打开一条旧对话时，输入框先出现在最上面、再「啪」地
+   * 掉到最下面。回放通常只有几十毫秒到一两百毫秒，这一跳比「先闪一下新对话页」更刺眼。
+   * 现在回放期间直接用贴底外壳、消息区留空，落定后消息一次性铺上来，输入框原地不动。
    */
-  const centered = newChat || settling;
+  const centered = newChat;
   const session = useMemo(() => {
     if (liveSession) return liveSession;
     if (!conversation) return null;
@@ -203,34 +193,16 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   const sandbox = useAppStore((s) => s.sandbox);
   const sandboxMissing = sandbox?.available === false;
 
-  const conn = activeId ? (conns[activeId] ?? { state: "idle" as const }) : { state: "idle" as const };
-  // cwd 不在任何授权工作区里：没有连接、也没有红条（那条只在 `failed` / `closed` 出），
-  // 所以单独一条横幅说清原因 + 一个「添加为工作区」。见 store 的 `blocked`。
+  // cwd 不在任何授权工作区里：没有进程、没有连接，所以单独一条横幅说清原因 +
+  // 一个「添加为工作区」。见 store 的 `blocked`。
+  //
+  // **这一页没有任何连接横幅**：打开一条对话不再起进程（见 store 的
+  // `openConversation`），所以「连不上」不是这里会遇到的常态——进程要么在发消息时
+  // 刚起、要么压根没起。`closed` 是「这条对话的进程没在跑」，那是**正常状态**
+  // （用户只是打开看历史），不是错误；要跑就发一条消息。
   const blocked = activeId ? blockedRef[activeId] : undefined;
   const state = activeId ? (states[activeId] ?? session?.state ?? "idle") : "idle";
   const busy = state === "busy";
-
-  // 顶部那条横条**只在真的连不上时出现**：自动重连（`connecting` / `reconnecting`）
-  // 不给任何横幅。
-  //
-  // 一是它会顶：它是 `flex` 列里 `shrink-0` 的一行，插进去把 `flex-1` 的消息区压短、
-  // 消失时又长回来——打开一条既有对话、或者手机切一次网络，界面就上下抖一下。
-  // 二是它没必要：握手通常几十毫秒，自动重连最多 3 次 / 不到 4 秒，这段时间输入框
-  // 的提示已经写着「正在重连…」。真正需要用户动手的只有两种结局——自动重连用尽
-  // （`failed`）与连接被关闭（`closed`，进程结束 / 主动断开），那才是红条 + 重试按钮。
-  const [connBarArmed, setConnBarArmed] = useState(false);
-  // **useLayoutEffect**：`connBarArmed` 是跨对话共享的 state，切对话时要在**绘制前**
-  // 就按新对话的状态重置。用 useEffect 的话首帧仍带着上一条对话的值（比如它刚
-  // closed），红条会闪一下并把 `flex-1` 的消息区顶一顶，随后才收掉。
-  useLayoutEffect(() => {
-    setConnBarArmed(conn.state === "closed");
-    if (conn.state !== "failed") return;
-    const timer = window.setTimeout(() => setConnBarArmed(true), CONN_BAR_DELAY);
-    return () => window.clearTimeout(timer);
-  }, [conn.state, activeId]);
-  // 渲染时再核一遍当前状态：状态刚变 `failed` 的那一帧 effect 还没跑，
-  // 只认 `connBarArmed` 会让红条晚一帧才出来。
-  const showConnBar = conn.state === "failed" ? connBarArmed : conn.state === "closed";
   // 本回合的起点取「最后一条用户消息的时间」：local 插入与转录回放都带时间戳，
   // 不再另存一份「回合开始时间」，免得重连、切对话后两份状态对不上。
   // **插话不是起点**：它并进当前回合（与 `lib/process.turnSpans` 同一套锚点），
@@ -452,10 +424,11 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   };
 
   /**
-   * 「添加为工作区」：把这条对话的 cwd 登记成授权目录，然后照常打开它。
+   * 「添加为工作区」：把这条对话的 cwd 登记成授权目录，然后重新打开它。
    *
    * 走 store 的 `authorizeWorkspace`（探测 → 写不进去才请飞牛授权 → 登记），与
-   * 历史记录页同一套；成功后 `openConversation` 会把 `blocked` 撤掉并真的 resume。
+   * 历史记录页同一套；成功后 `openConversation` 会把 `blocked` 撤掉（历史本来就在
+   * 屏幕上，进程仍然等用户发消息时才起）。
    * 失败原因**只说一次**：飞牛授权被取消 / 宿主报错由这里 toast，登记本身失败时
    * `addWorkspace` 已经把原因写进全局错误条（`shown`），这里安静收场。
    */
@@ -470,33 +443,27 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
 
   const canSend = Boolean(activeId || currentWorkspace);
   const disabled = starting || !canSend;
-  const sendBlocked = Boolean(activeId) && conn.state !== "open";
-  // 连接已经不会自己恢复了：自动重连用尽（`failed`）或被主动关闭（`closed`）。
-  // 这两种状态上方都有红条 + 「重连」按钮，输入框的提示要指过去——继续写「正在重连…」
-  // 是假话，用户会一直等一个不会发生的事。
-  const connLost = conn.state === "failed" || conn.state === "closed";
-  // 「还在重连」只在真的在重连时说：`connecting` / `reconnecting` 才配这句话。
-  // `idle` 是「这条对话根本没有连接」——cwd 未授权时就是它（见上方 `blocked`），
-  // 那时进程压根没起来，写「正在重连…」等于让用户等一件不会发生的事。
-  // **必须先于 `connLost` 判定**：`idle` 与 `failed` 互斥，两档各说各的。
-  const connHint = blocked
-    ? blocked.text
-    : connLost
-      ? t("连接已断开，点上方「重连」重试", "Disconnected; use Reconnect above")
-      : conn.state === "idle"
-        ? t("连接未就绪", "Connection not ready")
-        : t("正在重连…", "Reconnecting…");
+  /**
+   * 发送被挡住的原因——**只有「目录未授权」这一种**。
+   *
+   * 以前还包含「WS 没连上」，因为打开对话就会起进程、连接状态决定能不能写 stdin。
+   * 现在打开对话不起进程（见 store 的 `openConversation`），`conns[id]` 缺席是
+   * **常态**：进程要么还没起、要么起于发消息那一刻。那时发送必须**可点**——点下去
+   * `sendPrompt` 会先 `startSession` 再发。按连接状态禁用等于「永远发不出第一条消息」。
+   */
+  const sendBlocked = Boolean(activeId) && Boolean(blocked);
+  /**
+   * 「为什么发不出去」的那句话。**只有真挡住发送时才说**：`sendBlocked` 只认目录未授权，
+   * 所以这里也只可能是那一句。进程没在跑不是理由（发送会自动把它拉起来），写成
+   * 提示会让用户以为要先做点什么。
+   */
+  const connHint = blocked ? blocked.text : undefined;
   const placeholder = !currentWorkspace
     ? t("先添加一个授权目录", "Add an authorized directory first")
     : starting
       ? t("正在启动 Claude…", "Starting Claude…")
       : newChat
-        ? activeId && sendBlocked
-          ? // 新对话页正在起进程：说的是「启动」；只有连接真的断了才改口。
-            connLost
-            ? connHint
-            : t("正在启动 Claude…", "Starting Claude…")
-          : t("输入消息即可开始", "Type a message to start")
+        ? t("输入消息即可开始", "Type a message to start")
         : sendBlocked
           ? connHint
           : undefined;
@@ -659,10 +626,10 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
       />
 
       {/* cwd 未授权：**不是**断线。这类对话（测试期留下的、工作区被移除之后的历史）
-          `POST /api/session` 必然 403，进程起不来，所以既没有 `conns` 也没有红条——
-          不说这一条的话，输入框会一直停在「正在重连…」，界面里没有任何可点的东西。
+          发消息时 `POST /api/session` 必然 403，进程起不来——不说这一条的话，用户
+          只会看到「发送失败」，界面里没有任何可点的东西。
           只给一个入口：把目录登记成工作区（走与历史记录页同一套探测 / 飞牛授权），
-          登记完照常 resume。**不自动登记**：点开一条旧对话就把目录加回白名单
+          登记完照常打开。**不自动登记**：点开一条旧对话就把目录加回白名单
           等于绕过用户的意图，这个按钮才是最清楚的问法。 */}
       {activeId && blocked && (
         <div className="flex shrink-0 items-center gap-2 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-warn md:px-4 dark:border-amber-900/50 dark:bg-amber-950/25">
@@ -678,34 +645,6 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
             className="ml-auto flex shrink-0 items-center gap-1 rounded-full border border-current/20 px-2 py-0.5 font-medium hover:bg-black/5 disabled:opacity-50"
           >
             {t("添加为工作区", "Add as workspace")}
-          </button>
-        </div>
-      )}
-
-      {/* 红条只有两种结局会走到这里：自动重连用尽（`failed`）与连接被关闭
-          （`closed`）。自动重连期间**不显示任何横幅**，理由见上面 `showConnBar`。 */}
-      {activeId && showConnBar && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-danger md:px-4 dark:border-rose-900/50 dark:bg-rose-950/30">
-          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-danger" />
-          <span className="min-w-0 truncate">
-            {conn.state === "closed"
-              ? t("连接已关闭", "Connection closed")
-              : t(
-                  conn.attempt
-                    ? `连接已断开，重试 ${conn.attempt} 次仍未成功`
-                    : "连接已断开",
-                  conn.attempt
-                    ? `Disconnected; ${conn.attempt} retries failed`
-                    : "Disconnected",
-                )}
-          </span>
-          <button
-            type="button"
-            onClick={() => activeId && retryConnection(activeId)}
-            className="ml-auto flex shrink-0 items-center gap-1 rounded-full border border-current/20 px-2 py-0.5 font-medium hover:bg-black/5"
-          >
-            <IconRetry size={11} />
-            {t("重连", "Reconnect")}
           </button>
         </div>
       )}
@@ -745,17 +684,21 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
         </div>
       )}
 
-      {/* `settling`（历史回放中）两个分支都不渲染：既不摆居中 hero（那是有内容
-          旧对话的错误结论），也不摆 MessageList（它会显示「开始新的对话」这句
-          同样错误的话）。空那么一下，比「闪一下再跳」诚实。 */}
-      {activeId && !newChat && !settling && (
+      {/* `settling`（历史回放中）：消息区**照样占位**（`flex-1` 的空盒子），只是不画
+          内容——既不摆居中 hero（那是有内容旧对话的错误结论），也不摆 MessageList
+          （它会显示「开始新的对话」这句同样错误的话）。
+          **占位这一格不能省**：贴底布局靠它把输入框推到底部，不渲染的话输入框会直接
+          贴在页头下面（「打开历史对话，输入框跑到最上面」正是这么来的）。 */}
+      {activeId && !newChat && (
         <div className="min-h-0 flex-1 overflow-hidden">
-          {/* 工具卡片里的文件路径：登记请求 + **打开右侧栏**。只登记不打开的话，
-              侧栏收着时没有人消费那条请求（`RightSidebarDock` 要 open 才挂载），
-              用户点了一个看起来能点的路径却什么都没发生。 */}
-          <ToolOpenFileContext.Provider value={openFileInSidebar}>
-            <MessageList items={itemList} resetKey={activeId ?? undefined} empty={t("开始新的对话", "Start a new conversation")} />
-          </ToolOpenFileContext.Provider>
+          {!settling && (
+            /* 工具卡片里的文件路径：登记请求 + **打开右侧栏**。只登记不打开的话，
+               侧栏收着时没有人消费那条请求（`RightSidebarDock` 要 open 才挂载），
+               用户点了一个看起来能点的路径却什么都没发生。 */
+            <ToolOpenFileContext.Provider value={openFileInSidebar}>
+              <MessageList items={itemList} resetKey={activeId ?? undefined} empty={t("开始新的对话", "Start a new conversation")} />
+            </ToolOpenFileContext.Provider>
+          )}
         </div>
       )}
 
@@ -789,7 +732,9 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
       )}
 
       {/* 新对话（含刚点「新对话」、一条消息都没发的空会话）：输入框居中（参照 DSH
-          的新对话页），上方是品牌与工作区选择器；已经有消息时才回到贴底布局。 */}
+          的新对话页），上方是品牌与工作区选择器；已经有消息时才回到贴底布局。
+          历史回放中（`settling`）**也用贴底那一套**：居中外壳会在回放结束时把输入框
+          从页面正中甩到最下面，而回放往往只有几十毫秒，那一跳比什么都显眼。 */}
       <div
         className={
           centered
@@ -901,7 +846,6 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
           <Composer
             disabled={disabled}
             sendBlocked={sendBlocked}
-            connLost={connLost}
             connHint={connHint}
             starting={starting}
             // `/` 与「+ → 指令」的候选：内置只认本部署的固定白名单，技能来自 CLI 回包

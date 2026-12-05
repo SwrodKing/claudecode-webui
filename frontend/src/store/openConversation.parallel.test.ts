@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// 打开**已停止**的既有对话时，转录不能等 claude 拉起：`POST /api/session`
-// 要 spawn 子进程再等 `initialize` 握手，冷启动那几秒里消息区一直是空的
-// （界面只剩「正在启动 Claude…」，看起来像对话被弄丢了）。
-// 历史是磁盘上的 jsonl，跟进程无关，所以两条请求并行，历史先铺出来。
+// **打开对话只回放历史**：转录是磁盘上的 jsonl，跟子进程无关。
+//
+// 以前这里的重点是「转录与起会话并行」，因为打开会 `POST /api/session` 把进程拉起来。
+// 现在打开根本不起进程（见 store 的 `openConversation`），那一层并行也就没有了：
+// 打开 = 一次转录请求 + 切工作区。进程留到 `startSession`（发送那一刻）。
 const transcript = {
   id: "c1",
   cwd: "/w",
@@ -19,11 +20,10 @@ const transcript = {
 
 const conv = { id: "c1", cwd: "/w", title: "旧对话", messages: 2 };
 
-// `releaseSession` 让 `/api/session` 停在「claude 正在拉起」的那一刻，
-// 用来断言这期间转录已经渲染出来了。
 const h = vi.hoisted(() => ({
   calls: [] as string[],
-  releaseSession: null as null | (() => void),
+  /** 让转录请求停在半路，用来断言「历史还没到」那一刻的界面状态。 */
+  transcriptGate: null as null | (() => void),
 }));
 
 vi.mock("../lib/runtime", async (importOriginal) => {
@@ -32,14 +32,14 @@ vi.mock("../lib/runtime", async (importOriginal) => {
     ...actual,
     apiFetch: vi.fn(async (path: string) => {
       h.calls.push(path);
-      if (path.startsWith("/api/history/transcript")) return transcript;
-      if (path.startsWith("/api/sessions")) return { sessions: [] };
-      if (path.startsWith("/api/session")) {
+      if (path.startsWith("/api/history/transcript")) {
         await new Promise<void>((resolve) => {
-          h.releaseSession = resolve;
+          h.transcriptGate = resolve;
         });
-        return { id: "c1", cwd: "/w" };
+        return transcript;
       }
+      if (path.startsWith("/api/sessions")) return { sessions: [] };
+      if (path === "/api/session") return { id: "c1", cwd: "/w" };
       if (path.startsWith("/api/conversations")) return { conversations: [conv] };
       return {};
     }),
@@ -48,133 +48,86 @@ vi.mock("../lib/runtime", async (importOriginal) => {
 
 const { useAppStore } = await import("./useAppStore");
 
-describe("openConversation：转录与起会话并行", () => {
-  beforeEach(() => {
-    h.calls.length = 0;
-    h.releaseSession = null;
-    useAppStore.setState({
-      activeId: null,
-      conversations: [conv] as never,
-      workspaces: [],
-      sessions: [],
-      items: {},
-      error: null,
-      starting: false,
-      // 不真的开 WS：这条用例只关心「历史什么时候到」。
-      connect: (() => undefined) as never,
-    });
-  });
+function seed() {
+  h.calls.length = 0;
+  h.transcriptGate = null;
+  useAppStore.setState({
+    activeId: null,
+    conversations: [conv] as never,
+    workspaces: [],
+    sessions: [],
+    items: {},
+    error: null,
+    starting: false,
+    toast: null,
+    connect: (() => undefined) as never,
+    disconnect: (() => undefined) as never,
+  } as never);
+}
 
-  it("claude 还没拉起时就已经把转录铺好了", async () => {
+describe("openConversation：只回放历史", () => {
+  beforeEach(seed);
+
+  it("转录铺进消息流，且不发 /api/session", async () => {
     const opening = useAppStore.getState().openConversation("c1");
 
-    // 转录请求在起会话之前就发出去了（不是等 /api/session 回来才发）。
-    const iTranscript = h.calls.findIndex((p) => p.startsWith("/api/history/transcript"));
-    const iSession = h.calls.findIndex((p) => p === "/api/session");
-    expect(iTranscript).toBeGreaterThanOrEqual(0);
-    expect(iSession).toBeGreaterThan(iTranscript);
-
-    // 会话那条还挂在一个没 resolve 的 promise 上（= 正在等 initialize 握手）。
     await vi.waitFor(() => {
-      expect((useAppStore.getState().items.c1 ?? []).length).toBe(2);
+      expect(h.transcriptGate).not.toBeNull();
     });
-    const mid = useAppStore.getState();
-    expect(h.releaseSession).not.toBeNull();
-    expect(mid.starting).toBe(true);
-    expect((mid.items.c1 ?? []).map((i) => i.kind)).toEqual(["user", "assistant"]);
-
-    h.releaseSession?.();
+    h.transcriptGate?.();
     await expect(opening).resolves.toBe(true);
-    expect((useAppStore.getState().items.c1 ?? []).length).toBe(2);
+
+    expect((useAppStore.getState().items.c1 ?? []).map((i) => i.kind)).toEqual(["user", "assistant"]);
+    expect(h.calls).not.toContain("/api/session");
     expect(useAppStore.getState().starting).toBe(false);
   });
 });
 
 describe("openConversation：历史记录页的「先收起」回调", () => {
-  beforeEach(() => {
-    h.calls.length = 0;
-    h.releaseSession = null;
-    useAppStore.setState({
-      activeId: null,
-      conversations: [conv] as never,
-      workspaces: [],
-      sessions: [],
-      items: {},
-      error: null,
-      starting: false,
-      connect: (() => undefined) as never,
-    });
-  });
+  beforeEach(seed);
 
-  it("onHistory 在 claude 拉起之前就触发，且此时历史已经在 items 里", async () => {
-    const seen: { items: number; starting: boolean }[] = [];
+  it("onHistory 在历史铺好时触发一次，此时 items 已经有内容", async () => {
+    const seen: number[] = [];
     const opening = useAppStore.getState().openConversation("c1", false, () => {
-      const s = useAppStore.getState();
-      seen.push({ items: (s.items.c1 ?? []).length, starting: s.starting });
+      seen.push((useAppStore.getState().items.c1 ?? []).length);
     });
 
-    await vi.waitFor(() => {
-      expect(seen.length).toBe(1);
-    });
-    // `/api/session` 还挂在握手上：界面已经是「有历史 + 正在启动」，不是空对话。
-    expect(h.releaseSession).not.toBeNull();
-    expect(seen[0]).toEqual({ items: 2, starting: true });
-
-    h.releaseSession?.();
+    h.transcriptGate?.();
     await opening;
-    expect(seen.length).toBe(1);
+    expect(seen).toEqual([2]);
   });
 });
 
 describe("openConversation：并发与意图序号", () => {
-  beforeEach(() => {
-    h.calls.length = 0;
-    h.releaseSession = null;
-    useAppStore.setState({
-      activeId: null,
-      conversations: [conv] as never,
-      workspaces: [],
-      sessions: [],
-      items: {},
-      error: null,
-      starting: false,
-      toast: null,
-      connect: (() => undefined) as never,
-    });
-  });
+  beforeEach(seed);
 
   // 双击侧栏同一行（或一次点击 + 一次回车）会打进两次 openConversation：
-  // 第二次走「已经在起」的分支，它从不写 starting:false，而第一次的 finally
-  // 又因为序号变了跳过清理 —— `starting` 就此永久为 true，输入框与「新对话」
-  // 一起禁用，只能靠再打开另一条对话自愈。
-  it("同一条对话被并发打开时 starting 最终会落回 false", async () => {
+  // 第二次走「已经在开」的分支，两次都要正常收尾（历史回调各一次、`starting` 不被
+  // 点亮——这条路径根本不起进程）。
+  it("同一条对话被并发打开时两次都能收尾", async () => {
     const first = useAppStore.getState().openConversation("c1");
     const second = useAppStore.getState().openConversation("c1");
     await vi.waitFor(() => {
-      expect(h.releaseSession).not.toBeNull();
+      expect(h.transcriptGate).not.toBeNull();
     });
-    h.releaseSession?.();
+    h.transcriptGate?.();
     await Promise.all([first, second]);
     expect(useAppStore.getState().starting).toBe(false);
+    expect(useAppStore.getState().replayingHistory.c1).toBeUndefined();
   });
 
-  // 归档一条正在「拉起中」的对话：迟到的回包不能把它设回 activeId，更不能连上去
-  // ——`connect` 之后 `recoverSession` 会按 --resume 把刚结束的进程重新拉起来。
-  it("open 期间归档：迟到的回包不再抢回 activeId，也不建连接", async () => {
-    const connect = vi.fn();
-    useAppStore.setState({ connect: connect as never });
-
+  // 打开期间归档：迟到的转录回放不能把 activeId 抢回去。
+  it("open 期间归档：迟到的回包不再抢回 activeId", async () => {
     const opening = useAppStore.getState().openConversation("c1");
     await vi.waitFor(() => {
-      expect(h.releaseSession).not.toBeNull();
+      expect(h.transcriptGate).not.toBeNull();
     });
     await useAppStore.getState().archiveConversation("c1", true);
     expect(useAppStore.getState().activeId).toBeNull();
 
-    h.releaseSession?.();
+    h.transcriptGate?.();
     await opening;
     expect(useAppStore.getState().activeId).toBeNull();
-    expect(connect).not.toHaveBeenCalled();
     expect(useAppStore.getState().starting).toBe(false);
   });
 
@@ -190,41 +143,22 @@ describe("openConversation：并发与意图序号", () => {
   });
 });
 
-// 同一个 id 被并发打开时，第二个调用方（历史记录页）只该等**转录落定**，
-// 不该等整个 initialize 握手——否则用户还是被扣在列表上几秒。
-describe("openConversation：并发打开时历史回调不等握手", () => {
-  beforeEach(() => {
-    h.calls.length = 0;
-    h.releaseSession = null;
-    useAppStore.setState({
-      activeId: null,
-      conversations: [conv] as never,
-      workspaces: [],
-      sessions: [],
-      items: {},
-      error: null,
-      starting: false,
-      connect: (() => undefined) as never,
-    });
-  });
+// 同一个 id 被并发打开时，第二个调用方（历史记录页）只等**转录落定**，
+// 不该等任何别的东西——现在也确实没有别的要等了（不起进程）。
+describe("openConversation：并发打开时历史回调", () => {
+  beforeEach(seed);
 
-  it("第二个调用方的 onHistory 在 /api/session 回包之前就触发", async () => {
+  it("两个调用方都能拿到历史回调", async () => {
+    let second = false;
     const first = useAppStore.getState().openConversation("c1");
-    let fired = false;
-    const second = useAppStore.getState().openConversation("c1", false, () => {
-      fired = true;
+    const secondCall = useAppStore.getState().openConversation("c1", false, () => {
+      second = true;
     });
 
-    await vi.waitFor(() => {
-      expect((useAppStore.getState().items.c1 ?? []).length).toBe(2);
-    });
-    await vi.waitFor(() => {
-      expect(fired).toBe(true);
-    });
-    // 会话还挂在握手上：这个时刻触发，才叫「不等子进程」。
-    expect(h.releaseSession).not.toBeNull();
+    h.transcriptGate?.();
+    await Promise.all([first, secondCall]);
 
-    h.releaseSession?.();
-    await Promise.all([first, second]);
+    expect(second).toBe(true);
+    expect((useAppStore.getState().items.c1 ?? []).length).toBe(2);
   });
 });

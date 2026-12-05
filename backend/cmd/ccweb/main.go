@@ -375,67 +375,18 @@ func main() {
 	scheduleRunner := schedule.NewRunner(scheduleStore, srv.DeliverScheduledTask, logger)
 	srv.SetScheduleRunner(scheduleRunner)
 
-	// APP 启动预热：恢复当前工作区最近的一条对话，而不是新建一条空对话。
-	// 前端仍会按自己保存的 active id 选择；这里只是让首屏更快，manager.Resume
-	// 对同一 id 会直接复用已存在的进程。
-	if cfg.AutoStart {
-		go func() {
-			cwd := wsStore.AutoStartPath()
-			if cwd == "" {
-				return
-			}
-			id, resumeCwd := "", ""
-			// 只预热真的有转录的对话：元数据可能留着一份没有 jsonl 的条目
-			// （历史上 resume 时会 touch，见「空对话不要落元数据」），拿它去
-			// --resume 只会让 CLI 退出，还白起一个进程。
-			if rec, ok := convStore.LastFor(cwd); ok && history.TranscriptExists(historyDir, rec.ID) {
-				id = rec.ID
-				resumeCwd = rec.Cwd
-			} else if latest, ok := latestTranscript(historyDir, cwd, func(id string) bool {
-				rec, exists := convStore.Get(id)
-				return exists && (rec.Deleted || rec.Archived)
-			}); ok {
-				// 首次升级：把 claude 已有的转录收养进对话列表。
-				if err := convStore.Ensure(conversation.Record{
-					ID: latest.ID, Cwd: latest.Cwd, Title: latest.Title,
-					CreatedAt: latest.UpdatedAt, LastActive: latest.UpdatedAt,
-					// 收养的是**已有历史**：它最后一次对话活动就是转录的最后一条。
-					LastMessageAt: latest.UpdatedAt,
-				}); err != nil {
-					logger.Printf("收养历史对话失败（%s）: %v", latest.ID, err)
-					return
-				}
-				id = latest.ID
-				resumeCwd = latest.Cwd
-			}
-			if id == "" || resumeCwd == "" {
-				return
-			}
-			// 预热也按这条对话原本的模式起来：极简对话被预热成标准模式的话，
-			// 用户回到那一页会发现「工具突然全回来了」。
-			mode := manager.ModeStandard
-			permMode := ""
-			// 模型也按这条对话记录的那份起：全局 Selected 只决定新建会话，
-			// 预热成别的模型会让「上次用 DeepSeek 的那条」悄悄换一家。
-			ref := manager.ModelRef{}
-			if rec, ok := convStore.Get(id); ok {
-				if rec.Mode != "" {
-					mode = manager.NormalizeMode(rec.Mode)
-				}
-				// 权限档位同样是启动参数（沙箱配置由它推导）：预热成别的档位，
-				// 用户回来会发现「仅查看」那条对话能写文件了。
-				permMode = rec.PermissionMode
-				if rec.Model != "" {
-					ref = manager.ModelRef{Provider: rec.Provider, Model: rec.Model, Effort: rec.Effort, Set: true}
-				}
-			}
-			if _, err := mgr.ResumeWithModel(id, resumeCwd, ref, permMode, mode); err != nil {
-				logger.Printf("恢复对话失败（%s）: %v", id, err)
-				return
-			}
-			wsStore.Touch(cwd)
-		}()
-	}
+	// **启动时不预热任何对话**（没有 `CCWEB_AUTO_START` 了）。
+	//
+	// 以前这里会挑当前工作区「最近一条」对话直接 `mgr.ResumeWithModel` 把进程拉起来，
+	// 理由只是「让首屏更快」。代价与「打开历史 = 看，不是跑」直接冲突：重启一次
+	// （升级、改配置、NAS 重启）就凭空起一个约 176MB 的常驻进程，占掉一格常驻槽位，
+	// 而用户可能几小时都不会碰那条对话——它随后还要靠空闲回收才能清掉。
+	// 现在进程只在**发消息**时起（前端 `store.startSession`），或侧栏菜单里显式的
+	// 「重开」。首屏只是转录回放，那是磁盘上的 jsonl，本来就不需要进程。
+	//
+	// 顺带删掉的还有「首次升级收养 claude 已有转录」那条分支：`GET /api/conversations`
+	// 本来就会把磁盘上每一份转录列出来（`handleListConversations` 第 1 步），
+	// 不需要预热来顺手收养。
 
 	// 后台定时检查 claude 新版本：启动即查一次，之后每小时一次；有新版时
 	// 通过系统通道推给打开的面板（侧栏点亮更新提示）。
@@ -515,26 +466,6 @@ func migrateConversationID(conv *conversation.Store, from, to string, notify fun
 	if notify != nil {
 		notify()
 	}
-}
-
-// latestTranscript 返回 cwd 下最近更新的 claude 转录；用于把旧版本留下的
-// 历史对话一次性收养进 conversation 元数据。
-
-func latestTranscript(projectsDir, cwd string, skip func(string) bool) (history.Session, bool) {
-	list, err := history.List(projectsDir)
-	if err != nil {
-		return history.Session{}, false
-	}
-	for _, h := range list {
-		if h.Cwd != cwd && !strings.HasPrefix(h.Cwd, strings.TrimRight(cwd, "/")+"/") {
-			continue
-		}
-		if skip != nil && skip(h.ID) {
-			continue
-		}
-		return h, true
-	}
-	return history.Session{}, false
 }
 
 // probeClaudeVersion 取一次 `claude --version` 用于 /api/info 展示；失败不阻塞启动。

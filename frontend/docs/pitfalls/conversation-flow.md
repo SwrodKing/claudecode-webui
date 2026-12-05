@@ -5,12 +5,15 @@
 2. **`lib/normalize` 的「替换而非追加」不能退化**。流式增量与完整消息是两套数据，
    追加会导致每句话重复显示。
 
-16. **对话 id 是稳定 UUID**：新建由后端生成并同时用于 `--session-id`；打开旧对话必须
-    `POST /api/session {resume:id}`，不能用 ensure/create 顶替。localStorage 的
-    `ccweb-active-session` 存的就是这个 id。
+16. **对话 id 是稳定 UUID**：新建由后端生成并同时用于 `--session-id`；打开旧对话
+    **要起进程时**必须 `POST /api/session {resume:id}`（走 `store.startSession`），
+    不能用 ensure/create 顶替。localStorage 的 `ccweb-active-session` 存的就是这个 id。
+    **打开 ≠ 起进程**：`openConversation` 只回放历史，`POST /api/session` 只在发消息时发
+    （见下面规则 17 的那一段）。
 
-17. **打开对话先回放 transcript 再连 WS**：`--resume` 不会回放历史；`openConversation`
-    会读 `/api/history/transcript` 并用 `applyCLI(items,line,timestamp)` 折叠。
+17. **打开对话先回放 transcript**（历史是磁盘上的 jsonl，与子进程无关）：
+    `openConversation` 读 `/api/history/transcript` 并用
+    `applyCLI(items,line,timestamp)` 折叠。
     **「要不要回放」只认 `hydrated`（本次页面生命周期里这个 id 回放过没有），不要看
     `items[id]` 是否为空，也不要用对话元数据（`messages` / `title`）预判**：
     - 另一台设备上正在跑的对话，本机列表可能还是旧的（`messages: 0`、`title: ""`）；
@@ -20,13 +23,8 @@
     - 合并用 `mergeReplayed(next, items[id])`（转录为主、本地更晚的条目接在后面），
       所以「重复回放会叠成两份」的前提已经不存在了；真没有转录时后端回 404，
       一次请求的代价远小于丢一段对话。
-    **转录与 `POST /api/session` 并行，不等 claude 拉起**：`--resume` 要 spawn 子进程再等
-    `initialize` 握手，冷启动几秒里只回放历史会让人盯着「正在启动 Claude…」看空屏；转录是
-    磁盘上的 jsonl，跟进程无关（会话起不来的 catch 分支早就是这么做的）。顺序仍是
-    「历史与进程并行 → 两边都落定 → 再 `connect`」，WS 连接排在后面，实时事件不会插进
-    回放中间。`openConversation` 的第三个参数 `onHistory` 在历史铺好（含「本地已有 items」
-    与「没有转录」两种立即返回）时触发一次——历史记录页靠它先收起自己，让用户在对话区
-    看历史、子进程在后台继续握手。
+    `openConversation` 的第三个参数 `onHistory` 在历史铺好（含「本地已有 items」
+    与「没有转录」两种立即返回）时触发一次——历史记录页靠它先收起自己。
     **首次连上「正在跑」的会话要重读一次转录**（`refreshHistoryAfterAttach`）：
     回放读的是 t0 的磁盘快照，`connect` 是握手之后（t1）才建立的，t0..t1 之间 CLI
     产生的内容既不在快照里、也没有水位可补（第一次连上只对齐序号）。表现就是
@@ -40,41 +38,49 @@
     store 就没有交汇点了，`applyCLI` 只按内容块重建、不跟已有历史比——同一条回答会
     显示两遍（有回归用例）。`settle` 在这里必须是 **false**：会话还在跑，此刻的流式
     气泡是正在进行的那条消息，收掉它会让正文在完整版本顶上来之前先闪一下空白。
-    **顶部那条横条只在「真的连不上」时出现，自动重连期间一条都不画**：
-    自动重连（`connecting` / `reconnecting`）最多 3 次、合计不到 4 秒（`SESSION_RETRY`），
-    这段时间输入框提示已经写着「正在重连…」。横幅是 `flex` 列里 `shrink-0` 的一行，
-    插进去会把 `flex-1` 的消息区压短、消失时又长回来——手机切一次网络、进程重启一次，
-    界面就上下抖一下，而用户并没有任何可做的事。所以只有两种结局出**红条 + 重连按钮**：
-    `failed`（自动重连用尽）与 `closed`（进程结束 / 主动断开）。`closed` 立刻显示，
-    `failed` 过 `CONN_BAR_DELAY` 才显示（重连成功后同一帧里收起，不闪）。
-    **重连成功失败都不弹 toast**：红条已经在说同一件事，两条并列只是同一句话两遍。
-    **重试次数有限**：无限退避的代价是「界面一直转、用户永远不知道它是不是真的连不上」；
-    用尽之后必须停下来把结论（红条 + 重连按钮）交出去，等下一次用户动作或网络恢复
-    （`retryNow` 在放弃之后会重新给满一轮预算，没放弃时不清零——否则切前台就把上限续上了）。
-    **系统通道（`/ws` 不带 id）反过来不设上限**（`SYSTEM_RETRY`，退避放到 10 秒）：它跟
+    **打开对话只回放历史，不起进程**：`openConversation` 只拉
+    `/api/history/transcript` + 切工作区，**不再 `POST /api/session`**。理由：打开是
+    「看」不是「跑」——以前每点开一条历史对话就 spawn 一个约 176MB 的常驻进程（切十次
+    对话就是十个，全占着常驻槽位），而用户可能只想翻一眼三个月前那段对话。
+    进程只在**发消息**时起（`sendPrompt` → `store.startSession`，幂等：已经在跑就直接
+    接上 WS）与侧栏菜单里显式的「重开」。
+    例外是**进程已经在跑**（`sessions` 里有它，别的设备刚起过 / 本机没关过）：那时
+    `openConversation` 接上 WS，界面才看得到这一轮的实时流。
+    **布局不能因为「历史还在回放」就居中**：`settling`（`replayingHistory[sid]`）期间
+    必须用**贴底**外壳。居中外壳把输入框摆在页面正中，回放一结束就切到贴底——用户
+    打开一条旧对话时，输入框先出现在最上面、再「啪」地掉到最下面（用户截图报过）。
+    回放通常只有几十到一两百毫秒，那一跳比「先闪一下新对话页」刺眼得多。
+    `centered` 只认 `newChat`。
+    **没有顶部连接横幅**（删掉了红条 + 「重连」按钮，`CONN_BAR_DELAY` 一并删除）：
+    `closed` 是「这条对话的进程没在跑」，那是**正常状态**（用户只是打开看历史），不是
+    错误；要跑就发一条消息。`failed` 也不在这里重起进程——`connect` 的 `onStatus`
+    只对 `open` 做事（核对会话列表），不再 `recoverSession` → `--resume`，否则等于
+    「看一眼旧对话就在后台 spawn 一个」。
+    `recoverSession` 现在只做一件事：后端确实没有这个会话了 → 断开那条连不上的 WS、
+    对齐 `sessions`。**不把人踢回新对话页**，也不自动挑下一条（那是「打开即起进程」
+    时代的逻辑）。
+    **`sendBlocked` 只认「目录未授权」**，不认连接状态：`conns[sid]` 缺席是常态
+    （进程还没起 / 起于发消息那一刻），按它禁用输入框等于「永远发不出第一条消息」。
+    **系统通道（`/ws` 不带 id）不设重试上限**（`SYSTEM_RETRY`，退避放到 10 秒）：它跟
     对话无关，长期离线之后必须自己接上，否则更新提示与别的设备新建的对话永远收不到。
-    **同一套判据要贯穿所有「还在重连吗」的旁路**：输入框提示（`Composer` 的 `connLost`）
-    在 `failed` / `closed` 时改口成「点上方『重连』重试」；`waitForOpen` 见到 `failed`
-    立刻返回而不再空等超时。少一处，用户就会在「连接已经不会自己好了」之后还继续
-    等一句假话。
-    **「没有连接」不等于「正在重连」**（`conns[sid]` 缺席 = `idle`）：有一种对话压根
-    不会有连接——cwd 不在任何授权工作区里（测试期留下的会话、工作区被移除之后的历史，
-    也就是侧栏「其他对话」那一组）。`POST /api/session {resume}` 对它们必然 403
-    （后端 `ensureCwdAuthorizedReal`），进程没起来，于是既没有 WS 也没有红条，
-    界面只剩一句永远在说的「正在重连…」，用户既等不到也点不到任何东西（截图复现过）。
-    现在这条结论落在 `store.blocked[sid]`（`{cwd, text}`）：
+    会话通道仍是有限重试（`SESSION_RETRY`，3 次 / 不到 4 秒），但用尽之后只是停下来
+    ——没有横幅、也不自动重起进程，下一次发送或 `retryNow`（`online` / 页面重新可见）
+    会再试。
+    **「目录未授权」的结论在发送时才出现**：`openConversation` 不发 `/api/session`，
+    所以翻历史时不会知道目录没授权。它落在 `store.blocked[sid]`（`{cwd, text}`），
+    由 `startSession` 的 403 写入：
     - **判据来自后端那句 403**（`lib/conversations.UNAUTHORIZED_CWD_MARKER` 认
       「目录未授权」），**不要自己看 `workspaceFor(conv.cwd) === ""` 推**：没有工作区
       列表的部署（老配置 / 单测装配）里后端是放行的，前端自己推会把那种部署下每一条
       对话都判成未授权。历史照旧回放（与「会话起不来 ≠ 历史读不到」同一条）。
     - 对话区出**黄条 + 「添加为工作区」**（`ChatPane` 的 blocked 分支），输入框提示
-      直接用 `blocked.text`（`Composer` 的 `connHint`，它优先于 `connLost` /
-      「正在重连…」两档）。**不自动登记工作区**：这是用户自己删掉或从没授权过的目录，
+      直接用 `blocked.text`（`Composer` 的 `connHint`），发送按钮禁用。
+      **不自动登记工作区**：这是用户自己删掉或从没授权过的目录，
       点开一条旧对话就把它加回白名单等于绕过他的意图，按钮才是最清楚的问法。
     - 按钮走 `store.authorizeWorkspace`（探测可写 → 写不进去才请飞牛授权 → 登记），
       历史记录页那条「未授权目录自动添加授权」用的是**同一份**；两个入口各写一套的话，
       「什么时候会弹飞牛授权页」迟早两边不一致。成功后 `openConversation` 撤掉
-      `blocked` 并照常 resume。
+      `blocked`（进程仍然等用户发消息时才起）。
     **只有「当前那条 socket」的 onclose 才驱动重连**：重连之前那条迟到的 onclose 会在
     新连接已经 open 之后到达，那时再生一轮的话，`openSocket` 会把活着的 socket 覆盖掉
     （泄漏一条连接、心跳也跟着停）。

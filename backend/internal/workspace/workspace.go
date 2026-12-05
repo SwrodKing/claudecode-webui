@@ -158,21 +158,6 @@ func (s *Store) Current() string {
 	return ""
 }
 
-// AutoStartPath 返回适合启动会话的目录：优先当前工作区；它被移动/卸载时
-// 退到第一个仍存在的授权目录；一个可用的都没有时返回空串。
-func (s *Store) AutoStartPath() string {
-	cur := s.Current()
-	if st, err := os.Stat(cur); cur != "" && err == nil && st.IsDir() {
-		return cur
-	}
-	for _, e := range s.List() {
-		if e.Exists {
-			return e.Path
-		}
-	}
-	return ""
-}
-
 // Paths 返回全部授权目录路径，供网关做 cwd 校验。
 func (s *Store) Paths() []string {
 	s.mu.RLock()

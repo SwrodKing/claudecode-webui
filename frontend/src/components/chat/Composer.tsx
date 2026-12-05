@@ -45,21 +45,14 @@ import type { QueuedPrompt } from "../../lib/queue";
 
 interface Props {
   disabled: boolean;
-  /** 连接断开时只禁用发送，保留输入框里的草稿与焦点。 */
+  /** 这条对话发不出去（目录未授权）：只禁用发送，保留输入框里的草稿与焦点。 */
   sendBlocked: boolean;
-  /**
-   * 连接已经不会自己恢复了（自动重连用尽 `failed`，或会话进程结束 `closed`）。
-   * 此时再说「正在重连…」是假的——只有用户点上方的红条里那颗「重连」才会再试一次，
-   * 输入框的提示必须照实说。
-   */
-  connLost?: boolean;
   /**
    * 「为什么发不出去」的那句话，由 `ChatPane` 统一算（它在手边有全部上下文：
    * 连接状态、这条对话的 cwd 有没有授权、是不是新对话页正在起进程）。
    *
-   * 只给 `sendBlocked` 那一档用。传了就以它为准——否则 Composer 只能按
-   * `connLost` 二选一（「点上方重连」/「正在重连…」），而「这条对话的目录根本
-   * 没授权」既不是断线也不会重连，说成「正在重连…」是假话。
+   * 只给 `sendBlocked` 那一档用——「这条对话的目录根本没授权」不是断线也不会重连，
+   * 说成「正在重连…」是假话。
    */
   connHint?: string;
   starting: boolean;
@@ -114,7 +107,6 @@ interface Props {
 export function Composer({
   disabled,
   sendBlocked,
-  connLost = false,
   connHint,
   starting,
   commands,
@@ -783,9 +775,7 @@ export function Composer({
     ? t("正在启动 Claude…", "Starting Claude…")
     : sendBlocked
       ? // 调用方给了说法就用它（目录未授权既不是断线、也不会自己重连）。
-        (connHint ?? (connLost
-          ? t("连接已断开，点上方「重连」重试", "Disconnected; use Reconnect above")
-          : t("正在重连…", "Reconnecting…")))
+        (connHint ?? t("这条对话暂时发不出去", "This conversation cannot send right now"))
       : disabled
         ? (placeholder ?? t("连接未就绪", "Connection not ready"))
         : t("输入消息，/ 命令，@ 文件", "Message, / commands, @ files");

@@ -616,16 +616,17 @@ describe("Composer 发送结果", () => {
     expect(textarea().value).toBe("在线吗");
   });
 
-  // 输入框的提示要照实说：自动重连用尽之后再说「正在重连…」是假话，那时只有用户点
-  // 上方的「重连」才会再试一次（红条与按钮在 ChatPane 里，提示也跟着指过去）。
-  it("重连用尽之后提示改成「点上方重连」", () => {
-    setup({ sendBlocked: true, connLost: true });
-    expect(screen.getByPlaceholderText("连接已断开，点上方「重连」重试")).toBeInTheDocument();
+  // 发不出去时要说清为什么：目录未授权既不是断线、也不会自己重连，
+  // 提示语由 ChatPane 算好传进来（`connHint`），Composer 只负责摆出来。
+  it("sendBlocked 时提示用调用方给的说法", () => {
+    setup({ sendBlocked: true, connHint: "该目录未授权，添加为工作区后才能继续对话" });
+    expect(screen.getByPlaceholderText("该目录未授权，添加为工作区后才能继续对话")).toBeInTheDocument();
   });
 
-  it("重连进行中提示「正在重连…」", () => {
+  it("sendBlocked 但没给说法时不编一句「正在重连…」", () => {
     setup({ sendBlocked: true });
-    expect(screen.getByPlaceholderText("正在重连…")).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("正在重连…")).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText("这条对话暂时发不出去")).toBeInTheDocument();
   });
 });
 

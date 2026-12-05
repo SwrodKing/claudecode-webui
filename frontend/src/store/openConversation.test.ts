@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-// 会话起不来（claude 没装 / 版本被删 / 409）时，转录仍然要回放：
-// 历史是磁盘上的 jsonl，跟子进程没有关系。曾经 catch 分支直接 return，
-// 界面显示「开始新的对话」，看起来像整个对话丢了。
+// **打开对话 = 只回放历史，不起进程。**
+//
+// 以前这里会 `POST /api/session {resume}` 把 claude 拉起来，代价是每点开一条历史对话
+// 就 spawn 一个约 176MB 的常驻进程（切十次对话就是十个，都占着常驻槽位），而用户可能
+// 只是想翻一眼三个月前那段对话。进程现在只在**发消息**时起（`startSession`）。
 const transcript = {
   id: "c1",
   cwd: "/w",
@@ -19,7 +21,7 @@ const transcript = {
 const calls: string[] = [];
 /** `/api/session` 的失败原因：默认「claude 没装」，用例可以换成 403 目录未授权。 */
 let sessionError = "manager: claudebin: 未安装 claude";
-/** `true` 时 `/api/session` 成功（用于验「重新打开成功要撤掉 blocked」）。 */
+/** `true` 时 `/api/session` 成功。 */
 let sessionOk = false;
 
 vi.mock("../lib/runtime", async (importOriginal) => {
@@ -29,10 +31,11 @@ vi.mock("../lib/runtime", async (importOriginal) => {
     apiFetch: vi.fn(async (path: string) => {
       calls.push(path);
       if (path.startsWith("/api/history/transcript")) return transcript;
-      if (path.startsWith("/api/session")) {
-        if (path === "/api/session" && sessionOk) return { id: "c1", cwd: "/w", state: "idle" };
+      if (path === "/api/session") {
+        if (sessionOk) return { id: "c1", cwd: "/w", state: "idle" };
         throw new Error(sessionError);
       }
+      if (path.startsWith("/api/sessions")) return { sessions: [] };
       return {};
     }),
   };
@@ -40,7 +43,7 @@ vi.mock("../lib/runtime", async (importOriginal) => {
 
 const { useAppStore } = await import("./useAppStore");
 
-describe("openConversation：会话启动失败", () => {
+describe("openConversation：只回放历史，不起进程", () => {
   beforeEach(() => {
     calls.length = 0;
     sessionError = "manager: claudebin: 未安装 claude";
@@ -54,27 +57,68 @@ describe("openConversation：会话启动失败", () => {
       blocked: {},
       error: null,
       starting: false,
+      connect: (() => undefined) as never,
+      disconnect: (() => undefined) as never,
     });
   });
 
-  it("仍然回放转录，并保留失败原因", async () => {
+  it("回放转录，一条 POST /api/session 都不发", async () => {
     const ok = await useAppStore.getState().openConversation("c1");
 
-    expect(ok).toBe(false);
+    expect(ok).toBe(true);
     const s = useAppStore.getState();
-    const items = s.items.c1 ?? [];
-    expect(items.map((i) => i.kind)).toEqual(["user", "assistant"]);
-    expect(items[1]).toMatchObject({ kind: "assistant", text: "旧回答" });
-    expect(s.error).toContain("未安装 claude");
+    expect((s.items.c1 ?? []).map((i) => i.kind)).toEqual(["user", "assistant"]);
+    expect(s.activeId).toBe("c1");
+    // 关键断言：打开一条对话不该 spawn 任何东西。
+    expect(calls).not.toContain("/api/session");
     expect(calls.some((p) => p.startsWith("/api/history/transcript"))).toBe(true);
   });
 
-  // 目录未授权（`gateway.ensureCwdAuthorized` 的 403）不是「断线」：进程根本没起来，
-  // 所以没有连接、也没有红条。这条结论必须摆进 `blocked`，让对话区说清原因并给出
-  // 「添加为工作区」的入口——留在全局错误条里的话，输入框会永远写着「正在重连…」。
+  // 进程已经在跑（别的设备刚起过、本机还没关过）：接上 WS 才能看到这一轮的实时流。
+  it("进程已经在跑时接上连接", async () => {
+    const connect = vi.fn();
+    useAppStore.setState({ sessions: [{ id: "c1", cwd: "/w", state: "busy" }] as never, connect: connect as never });
+
+    await useAppStore.getState().openConversation("c1");
+
+    expect(connect).toHaveBeenCalledWith("c1");
+    expect(calls).not.toContain("/api/session");
+  });
+
+  it("进程没在跑时不建连接（打开只是看历史）", async () => {
+    const connect = vi.fn();
+    useAppStore.setState({ connect: connect as never });
+
+    await useAppStore.getState().openConversation("c1");
+
+    expect(connect).not.toHaveBeenCalled();
+  });
+});
+
+// 目录未授权（`gateway.ensureCwdAuthorized` 的 403）要到**发送时**才会被发现：
+// 打开对话不发 `/api/session`。那时结论必须摆进 `blocked`，让对话区说清原因并给出
+// 「添加为工作区」的入口——留在全局错误条里的话，用户不知道该往哪点。
+describe("startSession：起进程时才发现目录未授权", () => {
+  beforeEach(() => {
+    calls.length = 0;
+    sessionError = "manager: claudebin: 未安装 claude";
+    sessionOk = false;
+    useAppStore.setState({
+      activeId: "c1",
+      conversations: [{ id: "c1", cwd: "/w", title: "旧对话", messages: 2 }] as never,
+      workspaces: [],
+      sessions: [],
+      items: {},
+      blocked: {},
+      error: null,
+      starting: false,
+      connect: (() => undefined) as never,
+    });
+  });
+
   it("目录未授权走 blocked 横幅，而不是全局错误条", async () => {
     sessionError = "目录未授权：请先在左侧「工作区」里添加该目录";
-    const ok = await useAppStore.getState().openConversation("c1");
+    const ok = await useAppStore.getState().startSession("c1");
 
     expect(ok).toBe(false);
     const s = useAppStore.getState();
@@ -82,25 +126,35 @@ describe("openConversation：会话启动失败", () => {
     expect(s.blocked.c1?.text).toContain("未授权");
     // 原因已经在横幅里说了，错误条不再重复一遍。
     expect(s.error).toBeNull();
-    // 历史照旧回放。
-    expect((s.items.c1 ?? []).length).toBe(2);
   });
 
-  // 目录加回工作区之后再打开同一条：旧的结论要撤掉，否则横幅会一直挂在那儿。
-  //
-  // 撤的时机是「这次 open 真的起来了」（`clients.get(id).ready` → 直接走
-  // 已连接分支）或「进了 resume 流程之前」。这条用例走的是后者之后成功的那条：
-  // 让 `/api/session` 成功，断言 `blocked` 不再残留。
-  it("重新打开成功时撤掉 blocked", async () => {
-    useAppStore.setState({
-      blocked: { c1: { cwd: "/w", text: "旧结论" } },
-      // 不真开 WS（测试环境没有后端）。
-      connect: (() => undefined) as never,
-    });
+  it("其它原因（claude 未安装）走全局错误条", async () => {
+    const ok = await useAppStore.getState().startSession("c1");
+
+    expect(ok).toBe(false);
+    expect(useAppStore.getState().error).toContain("未安装 claude");
+    expect(useAppStore.getState().blocked.c1).toBeUndefined();
+  });
+
+  it("起来之后撤掉旧的 blocked 结论", async () => {
+    useAppStore.setState({ blocked: { c1: { cwd: "/w", text: "旧结论" } } } as never);
     sessionOk = true;
-    const ok = await useAppStore.getState().openConversation("c1");
+    const ok = await useAppStore.getState().startSession("c1");
+
     expect(ok).toBe(true);
     expect(useAppStore.getState().blocked.c1).toBeUndefined();
+  });
+
+  // 进程已经在跑：直接接上，不重复 spawn（`openConversation` 之后紧接着发送是常态）。
+  it("进程已经在跑时不重复 spawn", async () => {
+    const connect = vi.fn();
+    useAppStore.setState({ sessions: [{ id: "c1", cwd: "/w", state: "ready" }] as never, connect: connect as never });
+
+    const ok = await useAppStore.getState().startSession("c1");
+
+    expect(ok).toBe(true);
+    expect(connect).toHaveBeenCalledWith("c1");
+    expect(calls).not.toContain("/api/session");
   });
 });
 
@@ -130,8 +184,7 @@ describe("openConversation：从历史页找回被 /clear 取代的对话", () =
     const ok = await useAppStore.getState().openConversation("c1");
     expect(ok).toBe(true);
     // 断言的那条是「找不到这条对话」——它只会在两份列表都没命中时出现。
-    // （列表/会话接口在这个 fixture 里是半 mock 的，别的错误不在本用例范围内。）
-    expect(useAppStore.getState().error).not.toContain("不存在");
+    expect(useAppStore.getState().error ?? "").not.toContain("不存在");
     expect(useAppStore.getState().activeId).toBe("c1");
     // 转录照常回放：这是「找回」的实质。
     expect((useAppStore.getState().items.c1 ?? []).length).toBe(2);

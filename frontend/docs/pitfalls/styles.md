@@ -594,7 +594,7 @@
   后端 `handleCreateSession` 的 resume 分支读 `conversations.json` 里那份
   `provider/model/effort`（`manager.ModelRef`），**不读全局 `selected`**：所以重开一条
   已有对话不会把它的模型换成别处刚选的那一个。涉及「按同一 id 重新拉起」的后端路径
-  （改代理重启、定时投递、启动预热、分叉、MCP 回调）现在都走同一份记录。
+  （改代理重启、定时投递、分叉、MCP 回调）现在都走同一份记录。
   它还有三条必须守住的性质：① **同一 id 只跑一份**（`restartPromises`，连点两次模型菜单
   时两次 DELETE+POST 会互相关掉对方刚起的进程）；② **DELETE 的 404 不算失败**（进程可能
   已被空闲回收或别的设备关掉，照样要按同一 id 拉起来）；③ **起不来要把状态放回 `closed`**

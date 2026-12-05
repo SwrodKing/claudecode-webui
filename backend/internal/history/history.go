@@ -204,7 +204,7 @@ func summarize(path, project string) Session {
 	// 同一份转录可能出现多行，按出现顺序取最后一个。
 	var cliCustom, cliAI string
 	// 时间戳与消息数要看整份转录：只读头部 5000 行会让长对话的「最近活跃」
-	// 停在第 5000 行那一刻，侧栏排序与自动预热都会选错。
+	// 停在第 5000 行那一刻，侧栏排序都会选错。
 	_ = scanLines(f, 4<<20, func(line []byte) bool {
 		lines++
 		if lines > maxScanLines {

@@ -77,7 +77,6 @@ location /app/ccweb/ {
 | `CCWEB_CLAUDE_HOME` | `$DATA_DIR/claude` | 派给 claude 子进程的 HOME（登录态与转录落在这里） |
 | `CCWEB_CLAUDE_VERSIONS` | `$DATA_DIR/claude/versions` | 托管 claude 的版本目录（每个版本一个子目录；部署页可删除未生效版本） |
 | `CCWEB_PROJECTS_ROOT` | `$HOME` | 首次启动时自动授权的默认目录 |
-| `CCWEB_AUTO_START` | `1` | 启动后恢复当前工作区最近一条对话（`0/false` 关闭；没有对话则不新建） |
 | `CCWEB_PERMISSION_MODE` | 空 | 新会话默认权限模式 |
 | `CCWEB_MODEL` | 空 | 新会话默认模型 |
 | `CCWEB_TERMINAL_SHELL` | 空 | 右侧栏内置终端使用的 shell；空则依次尝试 `$SHELL` / `bash` / `sh` |
@@ -97,7 +96,7 @@ location /app/ccweb/ {
 - 每个工作区行有「更多」（重命名 / 在文件夹显示 / 删除工作区）和「＋」（在该工作区新建对话）；
 - 点工作区时自动打开它最近活跃的对话；没有对话才新建一条；
 - 对话创建只允许落在授权目录（及其子目录）内，直接调 API 传别的路径会得到 403；
-- 目录被移动/卸载时列表会标记「不可用」，`CCWEB_AUTO_START` 会退到第一个仍存在的目录。
+- 目录被移动/卸载时列表会标记「不可用」，当前工作区会退到第一个仍存在的目录。
 
 相关接口（都需要鉴权）：`GET /api/fs/list` 浏览目录、`POST /api/fs/mkdir` 新建单层文件夹、
 `POST /api/workspaces/rename` 只改显示名（不动真实路径）。
@@ -176,11 +175,18 @@ AI 生成提交信息——这些要么依赖它的宿主事件日志，要么�
 > `--resume` 只恢复上下文，不会把历史消息重新推到 stdout；所以转录回放是必需的，
 > 不能只靠 CLI 输出重建界面。
 
-## APP 启动预热
+## 进程何时启动
 
-`CCWEB_AUTO_START=1`（默认）时，进程启动后异步恢复当前工作区最近的一条对话
-（而不是新建空对话）。前端仍会按自己保存的 active id 选择；`manager.Resume` 对同一
-id 会复用进程，重复调用不会多起 claude。没有历史对话时后端不做任何事，由前端创建第一条。
+**打开一条对话不起 claude 进程**。进入会话只做两件事：读磁盘上的转录（
+`GET /api/history/transcript`）把它铺进消息区、切换当前工作区。进程只在三种时机起：
+
+- 用户**发消息**（前端 `store.startSession` → `POST /api/session {resume}`）；
+- 侧栏对话菜单里显式的「重开」；
+- 定时任务到点投递。
+
+重启 ccweb（升级、改配置、NAS 重启）**不会**拉起任何对话——没有预热，也没有
+`CCWEB_AUTO_START`。首屏只是转录回放，那是磁盘上的 jsonl，本来就不需要进程。
+常驻进程的清理仍然由「设置 → CLI」的常驻会话数与空闲回收负责。
 
 ## 设置页
 

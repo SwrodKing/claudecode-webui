@@ -26,7 +26,6 @@ const baseInfo = {
   claude_home: "/tmp/data/claude",
   settings_file: "/tmp/data/settings.json",
   workspaces_file: "/tmp/data/workspaces.json",
-  auto_start: false,
   current_workspace: "/tmp",
   auth_required: false,
   auth_mode: "none",

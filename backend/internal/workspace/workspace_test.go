@@ -217,31 +217,6 @@ func TestTouchPrefersLongestWorkspace(t *testing.T) {
 	}
 }
 
-func TestAutoStartPathFallsBackToExisting(t *testing.T) {
-	root := t.TempDir()
-	parent := filepath.Join(root, "work")
-	child := filepath.Join(parent, "proj")
-	if err := os.MkdirAll(child, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	s, err := Open(filepath.Join(root, "ws.json"), parent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Add(child); err != nil {
-		t.Fatal(err)
-	}
-	if got := s.AutoStartPath(); got != child {
-		t.Fatalf("AutoStartPath = %q, want %q", got, child)
-	}
-	if err := os.Remove(child); err != nil {
-		t.Fatal(err)
-	}
-	if got := s.AutoStartPath(); got != parent {
-		t.Fatalf("当前目录消失后应退回父目录，实际 %q", got)
-	}
-}
-
 func TestRenameOnlyChangesDisplayName(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "proj")

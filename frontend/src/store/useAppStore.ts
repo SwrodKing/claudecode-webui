@@ -140,7 +140,6 @@ export interface InfoResponse {
   settings_file: string;
   workspaces_file: string;
   conversations_file?: string;
-  auto_start: boolean;
   current_workspace: string;
   auth_required: boolean;
   /** 本次连接的鉴权方式：环境变量令牌 / TCP 访问密码 / 不需要。 */
@@ -319,10 +318,11 @@ interface AppState {
    * 起不来的对话**为什么**起不来，`blocked[sid]`。
    *
    * 目前只放一种情况：后端回「目录未授权」（会话 cwd 不在任何已授权工作区里）。
-   * 那时进程根本没起，也就没有连接——`conns[sid]` 是空的，界面若按「不在 open 就是
-   * 在重连」显示，就会永远停在「正在重连…」，而上方那条红条（只在 `failed` /
-   * `closed` 出）也不会出现，用户既等不到也点不到任何东西。
-   * 存成一句已翻译好的文案：它由 `openConversation` 写入，渲染时直接摆。
+   * 这条结论在**发消息时**才会出现（`startSession` 的 403）——打开对话不发
+   * `/api/session`（见 `openConversation`），所以翻历史时不会知道目录没授权。
+   * 那时进程根本没起，也就没有连接，界面必须单独说清原因并给出「添加为工作区」
+   * 的入口，否则用户只看到「发送失败」。
+   * 存成一句已翻译好的文案：它由 `startSession` 写入，渲染时直接摆。
    */
   blocked: Record<string, { cwd: string; text: string }>;
   /**
@@ -526,13 +526,33 @@ interface AppState {
    */
   materializeNewChat: () => Promise<string | null>;
   /**
-   * 打开一条既有对话。
+   * 打开一条既有对话：**只回放历史，不起进程**。
    *
-   * `onHistory` 在「转录已经铺进消息流」时调用一次，**早于 claude 拉起**——
-   * 历史是磁盘上的 jsonl，跟子进程无关（见 openConversation 里的并行那一段）。
-   * 历史记录页借此先把自己收起来，让用户在对话区看历史，而不是盯着列表等握手。
+   * 历史是磁盘上的 jsonl，跟子进程无关。打开一条对话是「看」不是「跑」——进来看
+   * 历史不该凭空 spawn 一个 176MB 的常驻进程（切十次对话就是十个），也不该把
+   * 一条在别的设备上跑着的对话在本机再拉一份。进程只在两种时机起：
+   * ① 用户真的发消息（`sendPrompt` → `startSession`）；② 侧栏菜单里显式的「重开」。
+   *
+   * 例外是**进程已经在跑**（`sessions` 里有它，别的设备刚起过 / 本机没关过）：
+   * 那时接上 WS，界面才能看到这一轮的实时流。
+   *
+   * `onHistory` 在「转录已经铺进消息流」时调用一次，历史记录页借此收起自己。
    */
   openConversation: (id: string, force?: boolean, onHistory?: () => void) => Promise<boolean>;
+  /**
+   * 按对话 id 把 claude 进程拉起来并接上 WS（**发送消息时**才调用）。
+   *
+   * 返回 true 表示连接可用（可以往 stdin 写）；false 表示起不来，原因已经落在
+   * `blocked`（目录未授权，带入口的黄条）或全局错误条里。
+   *
+   * `mode` 只给「空对话首次起进程」用：新对话页上选的那一档还没落到任何地方
+   * （没有进程、没有记录），必须在 spawn 这一刻带下去。已有内容的对话不传，
+   * 沿用 `conv.mode`（后端也是记录优先）。
+   *
+   * 进程已经在跑时直接返回 true（幂等）：`openConversation` 之后紧接着发送是常态，
+   * 那条路径不该再发一次 `POST /api/session`。
+   */
+  startSession: (id: string, mode?: SessionMode) => Promise<boolean>;
   renameConversation: (id: string, title: string) => Promise<boolean>;
   /**
    * 归档 / 取消归档。
@@ -567,7 +587,6 @@ interface AppState {
   openNewChatDraft: () => void;
   connect: (id: string) => void;
   disconnect: (id: string) => void;
-  retryConnection: (id: string) => void;
 
   sendPrompt: (
     text: string,
@@ -878,7 +897,22 @@ function flushLive(sid: string): void {
   for (const ev of buffered) useAppStore.getState().applyEvent(sid, ev);
 }
 
+/**
+ * 正在**回放历史**的对话（`openConversation`）。同一 id 被并发打开时第二次只等它。
+ *
+ * **只装回放，不装起进程**：`openConversation` 现在不 spawn（见那里的注释），而
+ * `startSession` 要起进程——两者混用一张表的话，「点开一条对话、趁转录还在读就发消息」
+ * 会命中这条回放的 promise、拿到 true，但进程根本没起（随后 `waitForOpen` 超时，
+ * 界面报「连接尚未就绪」）。见下面 `spawnPromises`。
+ */
 const resumePromises = new Map<string, Promise<boolean>>();
+/**
+ * 正在**起进程**的对话（`startSession`）。
+ *
+ * 与 `resumePromises` 分开的理由见上：一张表同时表示「历史在读」与「进程在起」，
+ * 调用方分不清等来的是哪一件事。这里只给 `startSession` 用。
+ */
+const spawnPromises = new Map<string, Promise<boolean>>();
 /** 正在重开的会话：连点两次模型菜单、或档位重开与手动重启撞在一起时只做一次。 */
 const restartPromises = new Map<string, Promise<boolean>>();
 /** 正在发待发送队首的会话：结果事件与 ready 事件可能挨着到，不加锁会连发两条。 */
@@ -927,17 +961,21 @@ let toastTimer: number | null = null;
 // 的对话重新拉起来（那条 open 的 connect 不在 seq 保护里）。
 let openSeq = 0;
 
-// startingCount 是 `starting` 的来源：新建与打开可能同时进行（用户在启动期间点了别的
+// startingCount 是 `starting` 的来源：新建与起进程可能同时进行（用户在启动期间点了别的
 // 对话），布尔值会互相覆盖——一方结束就把另一方的「启动中」也关掉，或者反过来永久
 // 卡在 true（输入框与「新对话」按钮一起禁用，只能靠再开一条对话自愈）。
+//
+// **`starting` 只表示「claude 进程在起」**，界面据此写「正在启动 Claude…」。打开一条
+// 已有对话**不算**：那条路径只回放磁盘上的转录、不 spawn（见 `openConversation`），
+// 挂上它会让「进入一条已停止的对话」先闪一句「正在启动 Claude…」——进程压根没起来。
+// 回放中那一档是另一个状态（`replayingHistory`，只压布局、不禁用输入框）。
 let startingCount = 0;
 
 /**
  * 每条正在打开的对话「历史已经铺好」的那个 promise。
  *
- * 同一个 id 被并发打开时，第二次走的是「已经在起」的分支：它以前要等**整个握手**
- * 才回调 `onHistory`，于是历史记录页会一直转圈等子进程——而这条 commit 的目的正是
- * 不让用户等子进程。有这张表，第二个调用方可以只等转录那一步。
+ * 同一个 id 被并发打开时，第二次走的是「已经在开」的分支：它只等转录那一步，
+ * 不重复发请求。历史记录页靠它先收起自己。
  */
 const historyPromises = new Map<string, Promise<void>>();
 
@@ -1403,38 +1441,26 @@ function syncMissedEvents(
 }
 
 /**
- * 服务端重启后旧会话 id 已消失：WebSocket 会一直重连到 404。
- * 重试若干次后核对一次会话列表，旧 id 不在就切到当前工作区的 ensure 会话。
+ * 会话通道连不上时核对一次：**只把「进程没了」这个事实落到界面上，不重启进程**。
+ *
+ * 以前这里会按 `--resume` 把进程重新拉起来，甚至退到同工作区的下一条对话 / 新建一条
+ * ——那是「打开对话就起进程」时代的逻辑。现在进程只在发消息时起（见 `startSession`），
+ * 用户正在看一条**已停止**的对话时后台悄悄 spawn 一个进程，与「不发送就不拉起」的
+ * 约定直接冲突。
+ *
+ * 所以这里只做两件事：① 后端确实没有这个会话了 → 断开那条连不上的 WS、把会话列表
+ * 对齐；② 界面上这条对话保持打开（历史还在、可以继续发消息，发的时候 `startSession`
+ * 会重新起进程）。**不把人踢回新对话页**，也不自动挑下一条。
  */
 async function recoverSession(id: string, get: () => AppState): Promise<void> {
   if (recovering.has(id)) return;
   recovering.add(id);
   try {
     const r = await apiFetch<{ sessions: SessionInfo[] }>("/api/sessions");
-    if ((r.sessions ?? []).some((s) => s.id === id)) return;
-
-    const conv = get().conversations.find((c) => c.id === id);
-    const cwd = conv?.cwd || get().sessions.find((s) => s.id === id)?.cwd || get().currentWorkspace;
+    const list = r.sessions ?? [];
+    if (list.some((s) => s.id === id)) return;
     get().disconnect(id);
-    useAppStore.setState({ sessions: r.sessions ?? [] });
-    if (get().activeId !== id) return;
-
-    // 后端重启后进程没了，但对话 id 是稳定的：先用同一个 id 恢复。
-    if (conv) {
-      const ok = await get().openConversation(id, true);
-      if (ok) return;
-    }
-    get().openNewChatDraft();
-    if (!cwd) return;
-    // 恢复失败（转录被删/目录不可用）：退到同工作区下一条，再不行新建。
-    const root = conv ? workspaceFor(conv.cwd, get().workspaces) || conv.cwd : cwd;
-    const next = get()
-      .conversations.filter((c) => c.id !== id && !c.archived && belongs(c.cwd, root))
-      .sort((a, b) => timeValue(conversationTime(b)) - timeValue(conversationTime(a)))[0];
-    if (next) {
-      if (await get().openConversation(next.id, true)) return;
-    }
-    await get().createSession(cwd);
+    useAppStore.setState({ sessions: list });
   } catch {
     // 网络还没恢复：留给下一轮重试
   } finally {
@@ -1541,6 +1567,13 @@ async function applyBlankChatMode(get: () => AppState): Promise<void> {
       // 只在「还是新对话」时动手：已经有内容说明模式早就定死，那时悄悄换掉它
       // 等于把用户正在跑的对话改了形态（`isNewChat` 与居中布局、侧栏 blank 行同一套判据）。
       if (!isNewChat(conv, contentItemCount(get().items[id]))) return;
+      /**
+       * **没有存活进程就什么都不用做**：模式是进程启动参数，没有进程就没有要改的东西。
+       * 这一档会在真正起进程时带下去（`startSession` 的 `mode`，见 `sendPrompt`），
+       * 所以「切档 → 再发消息」起出来的就是新那一档，中间不必为了一个还不存在的
+       * 进程先 spawn 一个再重启一次。
+       */
+      if (!get().sessions.some((s) => s.id === id)) return;
       const want = resolveNewChatMode();
       // 空对话按约定不落元数据，那时以进程报的那份为准（与 sendPrompt 里的判断同源）。
       if (normalizeSessionMode(conv?.mode ?? get().sessions.find((s) => s.id === id)?.mode) === want) return;
@@ -2744,8 +2777,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
     const pending = resumePromises.get(id);
     if (pending) {
-      // 同一条对话正在起：历史由那次负责回放。这里只等**转录落定**就回调，不等
-      // 整个握手——否则历史记录页会一直停在列表上等子进程（正是 191d4df 要消除的等待）。
+      // 同一条对话正在回放：历史由那次负责。这里只等**转录落定**就回调。
       const history = historyPromises.get(id);
       if (history) await history.catch(() => undefined);
       notifyHistory();
@@ -2760,75 +2792,133 @@ export const useAppStore = create<AppState>()((set, get) => ({
      */
     const proveBlank = isNewChat(conv, contentItemCount(get().items[id]));
     const promise = (async () => {
-      startingCount += 1;
+      // **不点亮 `starting`**：它表示「claude 进程在起」，而这条路径不 spawn。
+      // 挂上它的话，进入一条已停止的对话会先闪一句「正在启动 Claude…」（输入框与
+      // 「新对话」按钮还会跟着禁用），而进程其实要等用户发消息才起。
+      // 回放中那一档由 `replayingHistory` 表达（只压布局），见下面的 set。
       set((s) => ({
-        starting: true,
         error: null,
         ...(proveBlank ? {} : { replayingHistory: { ...s.replayingHistory, [id]: true } }),
       }));
-      // 转录是磁盘上的 jsonl，跟子进程无关：**与起会话并行**拉，先把历史铺出来，
-      // 别让用户盯着「正在启动 Claude…」等 `--resume` 的 initialize 握手（冷启动
-      // 要等 spawn + 握手，几秒钟里消息区是空的）。两边都完成才继续——WS 连接、
-      // activeId 复位仍然排在后面，实时事件不会插进回放中间。
-      const transcript = loadTranscript();
-      historyPromises.set(id, transcript);
       try {
-        const info = await apiFetch<SessionInfo>("/api/session", {
-          method: "POST",
-          // 带上这条对话的模式：后端以 conversations.json 里记的为准，**没有记录时**
-          // （还没发过消息的空对话——它按约定不落元数据）才用这里这个。不传的话，
-          // 一条极简的空对话被空闲回收之后重开就悄悄退回标准模式了。
-          body: JSON.stringify({ cwd: conv.cwd, resume: id, mode: conv.mode }),
-        });
-        await Promise.all([get().refreshSessions(), get().refreshConversations(), transcript]);
+        // **只回放历史，不起进程**：打开一条对话是「看」，不是「跑」。
+        //
+        // 以前这里会 `POST /api/session {resume}` 把 claude 拉起来，代价是每点开一条
+        // 历史对话就 spawn 一个约 176MB 的常驻进程（切十次对话就是十个，都占着常驻
+        // 槽位），而用户可能只是想翻一眼三个月前那段对话。进程现在只在**发消息**时
+        // 起（`sendPrompt` → `startSession`），或用户显式点「重开」。
+        //
+        // 唯一需要接 WS 的情形是**进程已经在跑**（别的设备刚起过、本机还没关过）：
+        // 那时接上去才能看到这一轮的实时流，否则界面只有磁盘上的历史。
+        const transcript = loadTranscript();
+        historyPromises.set(id, transcript);
+        await transcript;
+        const live = get().sessions.some((s) => s.id === id);
         // 只有这仍是用户最后一次意图时才改 activeId / 建连接：用户可能已经点了别的
-        // 对话、新建了一条、或者把这条归档了。这时再 connect 会留下一条对已归档对话
-        // 的重连循环，`recoverSession` 还会按 `--resume` 把进程重新拉起来。
+        // 对话、新建了一条、或者把这条归档了。
         if (seq === openSeq) {
-          get().setActive(info.id);
-          get().connect(info.id);
+          get().setActive(id);
+          if (live) get().connect(id);
         }
         return true;
       } catch (e) {
-        // 会话起不来（claude 未安装 / 版本被删 / 并发冲突返回 409）不等于历史读不到：
-        // 转录是磁盘上的 jsonl，跟进程无关。先回放历史再报错——否则用户看到的是
-        // 「开始新的对话」，像是整个对话被弄丢了。并行那次已经发出去过（不回放）
-        // 就不再补一次请求，等它落定即可。
-        await transcript;
-        // 迟到的失败不要盖在当前对话上：用户可能已经切到别的对话，
-        // 那条红条会显得是「正在看的这条起不来」。
-        if (seq === openSeq) {
-          const reason = errText(e);
-          // 「目录未授权」要摆成对话区里那条带入口的横幅，**不是**一条转瞬即逝的
-          // 全局错误条：它不会自己好，用户必须把目录加进工作区，而那条横幅上就有
-          // 按钮。其余原因（claude 未安装 / 409）照旧走错误条。
-          if (reason.includes(UNAUTHORIZED_CWD_MARKER)) {
-            set((s) => ({
-              blocked: {
-                ...s.blocked,
-                [id]: {
-                  cwd: conv.cwd,
-                  text: tr(get().settings?.locale, UNAUTHORIZED_CWD_NOTICE_ZH, UNAUTHORIZED_CWD_NOTICE_EN),
-                },
-              },
-            }));
-          } else {
-            set({ error: reason });
-          }
-        }
+        // 转录读不到（磁盘故障 / 权限）不等于对话没了：报出来，但界面仍停在
+        // 这条对话上（activeId 已经设过），用户可以点「添加为工作区」之类补救。
+        if (seq === openSeq) set({ error: errText(e) });
         return false;
       } finally {
         resumePromises.delete(id);
         historyPromises.delete(id);
-        startingCount = Math.max(0, startingCount - 1);
+        // 只撤回放标记，不碰 `starting`（这次没点亮它；碰了会把别处正在起的那次关掉）。
         set((s) => {
           const next = { ...s.replayingHistory };
           delete next[id];
-          return { replayingHistory: next, ...(startingCount === 0 ? { starting: false } : {}) };
+          return { replayingHistory: next };
         });
       }
     })();
     resumePromises.set(id, promise);
+    return promise;
+  },
+
+  startSession: async (id, mode) => {
+    /**
+     * 按对话 id 把进程拉起来（**发送消息时**才走到这里）。
+     *
+     * 与 `openConversation` 的分工：那边只管历史（磁盘上的 jsonl），这边才 spawn。
+     * 两条理由：① 打开历史不该占常驻槽位（见 `openConversation` 的注释）；
+     * ② 起进程要定下五个启动参数（cwd / 模型 / 提供商 / 推理档位 / 权限档位 / 模式），
+     *    用户可能只是在翻旧对话，没理由为它做这些决定。
+     *
+     * 幂等：进程已经在跑就直接接上 WS 返回 true——`openConversation` 之后紧接着发送
+     * 是常态，那条路径不该再发一次 `POST /api/session`。
+     */
+    const conv =
+      get().conversations.find((c) => c.id === id) ?? get().supersededConversations.find((c) => c.id === id);
+    if (!conv) {
+      set({ error: "对话不存在或已被删除" });
+      return false;
+    }
+    // 进程已经在跑（`sessions` 是后端的存活会话列表）：直接接上，不重复 spawn。
+    if (get().sessions.some((s) => s.id === id)) {
+      if (!clients.get(id)) get().connect(id);
+      return true;
+    }
+    // 同一条对话正在起：等那次的结果，别起第二个进程。
+    //
+    // **查 `spawnPromises` 而不是 `resumePromises`**：后者装的是「历史正在读」，
+    // 拿到 true 只说明转录铺好了、进程一个都没起。混用的话，「点开一条对话、
+    // 趁转录还在读就发消息」会静默不发（随后 `waitForOpen` 超时报「连接尚未就绪」）。
+    const pending = spawnPromises.get(id);
+    if (pending) return pending;
+    // 起之前先撤掉旧的「目录未授权」结论：真起不来会重新写回。
+    if (get().blocked[id]) {
+      set((s) => {
+        const next = { ...s.blocked };
+        delete next[id];
+        return { blocked: next };
+      });
+    }
+    const promise = (async () => {
+      startingCount += 1;
+      set({ starting: true, error: null });
+      try {
+        const info = await apiFetch<SessionInfo>("/api/session", {
+          method: "POST",
+          // 带上这条对话的模式：后端以 conversations.json 里记的为准，**没有记录时**
+          // （还没发过消息的空对话——它按约定不落元数据）才用这里这个。
+          body: JSON.stringify({ cwd: conv.cwd, resume: id, mode: mode ?? conv.mode }),
+        });
+        await Promise.all([get().refreshSessions(), get().refreshConversations()]);
+        // 用户可能已经切走：仍然接上（发送方还在等这条连接），但不去抢 activeId。
+        get().connect(info.id);
+        return true;
+      } catch (e) {
+        const reason = errText(e);
+        // 「目录未授权」要摆成对话区里那条带入口的横幅，**不是**一条转瞬即逝的
+        // 全局错误条：它不会自己好，用户必须把目录加进工作区，而那条横幅上就有
+        // 按钮。其余原因（claude 未安装 / 409）照旧走错误条。
+        if (reason.includes(UNAUTHORIZED_CWD_MARKER)) {
+          set((s) => ({
+            blocked: {
+              ...s.blocked,
+              [id]: {
+                cwd: conv.cwd,
+                text: tr(get().settings?.locale, UNAUTHORIZED_CWD_NOTICE_ZH, UNAUTHORIZED_CWD_NOTICE_EN),
+              },
+            },
+          }));
+        } else {
+          set({ error: reason });
+        }
+        return false;
+      } finally {
+        spawnPromises.delete(id);
+        startingCount = Math.max(0, startingCount - 1);
+        if (startingCount === 0) set({ starting: false });
+      }
+    })();
+    spawnPromises.set(id, promise);
     return promise;
   },
 
@@ -3240,13 +3330,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
               /* refreshSessions 已把错误放进 state */
             });
         }
-        if (status === "failed") {
-          // 自动重连用尽（3 次 / 不到 4 秒）。两个可能：服务端没起来（网络断了、
-          // 网关在升级）或这个会话进程已经被回收——后者只有问一次才知道，问到就按
-          // `--resume` 把进程拉起来，界面不用等人点重试。真的连不上时它会失败返回，
-          // 红色横幅留在那儿等用户动手。
-          void recoverSession(id, get);
-        }
+        // `failed`（自动重连用尽）**不在这里重起进程**：连不上只说明那条 WS 没握手成，
+        // 而进程是否还在由 `refreshSessions` 那份列表回答（`open` 分支已经在核对了）。
+        // 早先这里会 `recoverSession` → `--resume` 把进程拉起来，等于「看一眼旧对话
+        // 就在后台 spawn 一个」——现在进程只在发消息时起。
       },
     });
     clients.set(id, client);
@@ -3256,16 +3343,6 @@ export const useAppStore = create<AppState>()((set, get) => ({
   disconnect: (id) => {
     clients.get(id)?.close();
     clients.delete(id);
-  },
-
-  retryConnection: (id) => {
-    const client = clients.get(id);
-    if (client) {
-      client.retryNow();
-      return;
-    }
-    // 进程已被回收/关闭时没有 client，直接按对话 id 重新 resume。
-    if (get().conversations.some((c) => c.id === id)) void get().openConversation(id, true);
   },
 
   // 返回「这条消息是否真的发出去了」：输入框据此决定要不要清空草稿。
@@ -3295,22 +3372,34 @@ export const useAppStore = create<AppState>()((set, get) => ({
     /**
      * 兜底：把这一档落到进程上。
      *
-     * 新建路径（`materializeNewChat`）不存在这个问题——它就是把 `resolveNewChatMode()`
-     * 作为 `mode` 发给后端的那一刻。这里只兜**遗留空壳**：旧版本点「+」时就 spawn 了
-     * 一个按当时偏好起的进程，用户在胶囊上改档之后，那条进程的 `--bare` 与界面不符。
-     * 判据与主路径同一套（`isNewChat` + 进程报的模式）：已经有内容的对话模式早已
-     * 定死，那时悄悄换掉它等于把用户正在跑的对话改了形态。
+     * 两条路分开：
+     *   - **没有存活进程**（常态：打开一条已停止的对话只回放了历史）：不需要重开，
+     *     直接把这一档交给 `startSession` 带下去——它就是「起进程」的那一刻。
+     *   - **有存活进程**（遗留空壳：旧版本点「+」时就 spawn 了）：进程按当时偏好起，
+     *     用户在胶囊上改档之后它的 `--bare` 与界面不符，只能按同一 id 重开一次。
+     *     判据与主路径同一套（`isNewChat` + 进程报的模式）：已经有内容的对话模式早已
+     *     定死，那时悄悄换掉它等于把用户正在跑的对话改了形态。
      */
     const conv = get().conversations.find((c) => c.id === id);
-    if (isNewChat(conv, contentItemCount(get().items[id]))) {
-      if (normalizeSessionMode(conv?.mode ?? get().sessions.find((s) => s.id === id)?.mode) !== want) {
-        await applyBlankChatMode(get);
-        // 还是没换过来（重开失败 / 版本不支持 `--bare`）：别把消息喂进那条档位
-        // 不对的进程——界面上写着极简，模型却拿着 MCP 与全量工具。原因已经由
-        // `applyBlankChatMode` 放进 error 了。
-        const now = get().conversations.find((c) => c.id === id);
-        if (normalizeSessionMode(now?.mode ?? get().sessions.find((s) => s.id === id)?.mode) !== want) {
-          return false;
+    const blank = isNewChat(conv, contentItemCount(get().items[id]));
+    // 空对话要用哪一档起：新对话页上选的那一档（`want`），否则沿用记录里的。
+    let startMode: SessionMode | undefined;
+    if (blank) {
+      const running = get().sessions.some((s) => s.id === id);
+      const reported = normalizeSessionMode(conv?.mode ?? get().sessions.find((s) => s.id === id)?.mode);
+      if (reported !== want) {
+        if (running) {
+          await applyBlankChatMode(get);
+          // 还是没换过来（重开失败 / 版本不支持 `--bare`）：别把消息喂进那条档位
+          // 不对的进程——界面上写着极简，模型却拿着 MCP 与全量工具。原因已经由
+          // `applyBlankChatMode` 放进 error 了。
+          const now = get().conversations.find((c) => c.id === id);
+          if (normalizeSessionMode(now?.mode ?? get().sessions.find((s) => s.id === id)?.mode) !== want) {
+            return false;
+          }
+        } else {
+          // 没有进程可重开：这一档等会儿起进程时带下去。
+          startMode = want;
         }
       }
       // 这一档只属于刚刚那次新建：用完清回 null，下一张新对话页才会回到设置里那档
@@ -3318,15 +3407,21 @@ export const useAppStore = create<AppState>()((set, get) => ({
       set({ newChatMode: null });
     }
     if (!clients.get(id)) {
-      // 进程被空闲回收后 active 仍在：发送前先按对话 id 恢复。
-      const ok = await get().openConversation(id, true);
+      /**
+       * **进程还没起**（打开一条已停止的对话 = 只回放了历史，见 `openConversation`）：
+       * 发送这一刻才 spawn。
+       *
+       * 走 `startSession` 而不是 `openConversation(id, true)`：后者现在是「回放历史」，
+       * 里面不再有 `POST /api/session`（那是「看一眼旧对话就 spawn 一个进程」的来源）。
+       */
+      const ok = await get().startSession(id, startMode);
       if (!ok) return false;
     }
     if (!clients.get(id)?.ready) {
       // 刚 resume / 新建的会话，HTTP 已经返回但 WS 还在握手；等它真正 open 再发。
       const ok = await waitForOpen(id);
       if (!ok) {
-        set({ error: "连接尚未就绪，请点对话区上方的「重连」重试" });
+        set({ error: "连接尚未就绪，请再发送一次重试" });
         return false;
       }
     }
@@ -3544,6 +3639,12 @@ export const useAppStore = create<AppState>()((set, get) => ({
     // 只动当前这条：档位是逐对话的（`conversations.json` 的 permission_mode），
     // 用户在 A 里切档不该把 B 里正在跑的一轮打断。别的对话下次被拉起时
     // 按它自己记录的档位起，本来就各是各的。
+    //
+    // **没有存活进程就不重开**：沙箱配置是进程启动参数，没有进程就没有要改的东西；
+    // 档位已经落进记录，下次 `startSession` 起进程时自然按它来。反过来做的话，
+    // 「在一条已停止的对话上切档」会凭空 spawn 一个进程——与「只在发消息时起进程」
+    // 的约定冲突。
+    if (!get().sessions.some((s) => s.id === id)) return;
     await get().restartSession(id);
   },
 
@@ -4155,6 +4256,7 @@ export function __resetSyncState(): void {
   // 打开中 / 重开中的会话闸门：留下一个 pending 的 promise，下一个用例走
   // 「这条已经在起了」的分支，于是根本不发请求、断言拿不到调用记录。
   resumePromises.clear();
+  spawnPromises.clear();
   restartPromises.clear();
   // 正在发待发送队首：留下的标记会让下一次 flushQueued 直接 return false。
   flushing.clear();

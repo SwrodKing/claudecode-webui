@@ -11,7 +11,7 @@ func TestLoadDefaults(t *testing.T) {
 	for _, k := range []string{
 		"ADMIN_SOCK", "BASEURL", "AUTH_TOKEN", "PROJECTS_ROOT",
 		"DATA_DIR", "HOME", "PERMISSION_MODE", "MODEL",
-		"WORKSPACES_FILE", "AUTO_START",
+		"WORKSPACES_FILE",
 	} {
 		t.Setenv(EnvPrefix+k, "")
 	}
@@ -56,7 +56,6 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv(EnvPrefix+"PERMISSION_MODE", "acceptEdits")
 	t.Setenv(EnvPrefix+"MODEL", "sonnet")
 	t.Setenv(EnvPrefix+"DATA_DIR", "/var/lib/ccweb")
-	t.Setenv(EnvPrefix+"AUTO_START", "false")
 
 	cfg := Load("v2")
 	if cfg.AdminSock != "/run/ccweb/app.sock" {
@@ -81,21 +80,5 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if cfg.WorkspacesFile != "/var/lib/ccweb/workspaces.json" {
 		t.Fatalf("WorkspacesFile = %q", cfg.WorkspacesFile)
-	}
-	if cfg.AutoStart {
-		t.Fatal("AUTO_START=false 应关闭自动启动")
-	}
-}
-
-func TestLoadIgnoresBadNumbers(t *testing.T) {
-	// 环境变量里的非法数字不能把路径类配置打回空值。
-	t.Setenv(EnvPrefix+"DATA_DIR", "/var/lib/ccweb")
-	t.Setenv(EnvPrefix+"AUTO_START", "not-a-bool")
-	cfg := Load("v")
-	if cfg.DataDir != "/var/lib/ccweb" {
-		t.Fatalf("DataDir = %q", cfg.DataDir)
-	}
-	if !cfg.AutoStart {
-		t.Fatal("无法识别的布尔值应回退默认值")
 	}
 }

@@ -211,7 +211,7 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   `provider/model/effort` 记在它自己的 `conversations.json` 记录里，`PATCH /api/conversations`
   写入（前端切换时会一并把 `selected` 更新成这份，供下一张新对话页使用，但别的已有对话
   不受影响）；所有「按同一 id 重新拉起」的路径（resume、空闲回收后打开、改代理批量重启、
-  定时投递、启动预热、分叉、MCP 回调）都必须用 `conversationModelRef` / `resume` 分支里
+  定时投递、分叉、MCP 回调）都必须用 `conversationModelRef` / `resume` 分支里
   记录的那份（`manager.ModelRef`），**不能回落到全局 `selected`**——否则在 A 里换一次模型，
   列表里每一条重开时都会跟着换。
 - 界面偏好 `locale`（zh/en）、`font_size`（12–20）、
@@ -280,7 +280,7 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   用量快照（`usage`）是前端从 CLI 的 `usage` 算好的几个数字，后端不解释内容，只校验
   是合法 JSON 且 ≤ 2KB（`SetUsage`），随对话一起读写。
   删除先结束进程、再删转录（`history.DeleteTranscript`：主 jsonl + 会话目录），
-  最后写墓碑；`LastFor`/列表/自动预热都必须跳过 deleted/archived。
+  最后写墓碑；`LastFor`/列表都必须跳过 deleted/archived。
   先删文件的话 CLI 收尾时会把它重新建出来，所以 `Manager.Close` 必须在前（它会等进程退出）。
   老版本软删除留下的残骸（墓碑在、转录也还在）由
   `GET /api/conversations/orphans` 列出、`POST /api/conversations/orphans/purge` 清掉
@@ -322,9 +322,11 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
 - `--resume` 不会回放 transcript；`GET /api/history/transcript` 返回原始事件行，
   前端用 `applyCLI` 回放并保留 `timestamp`。`history.LoadTranscript` 过滤
   `isSidechain`/`isMeta` 与 queue-operation 等非消息类型，最多保留最近 20k 行/16MB。
-- `CCWEB_AUTO_START` 预热只做 Resume，不新建；没有对话时留给前端创建。
-  选中的记录必须先过 `history.TranscriptExists`：元数据里可能留着没有转录的条目，
-  拿它去 resume 只会让 CLI 退出，还白起一个进程。
+- **后端没有任何「启动预热」**（`CCWEB_AUTO_START` 已删除）：进程启动后不恢复、
+  不 `--resume` 任何对话。以前那个预热块会在每次重启时把「当前工作区最近一条」拉起来
+  ——重启一次就凭空多一个约 176MB 的常驻进程，而用户可能几小时都不碰那条对话。
+  起进程的入口只有前端发消息（`POST /api/session {resume}`）、侧栏的「重开」与定时任务投递。
+  **不要把它加回来**：那与「打开历史 = 看，不是跑」直接冲突。
 
 ## 5.3 右侧栏后端（`fsapi` / `gitctl` / `terminal`）
 
@@ -523,7 +525,7 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   socket 不存在与「token 每次现读」。
 - 附件：`protocol.UserMessage` 负责 image/document/text content block；`gateway/ws.go`
   的 `decodeAttachments` 负责类型/大小/UTF-8 校验。WS 单帧上限 16MB，前端总附件 10MB。
-- `workspace` 的种子、增删、嵌套最长匹配、`Allows/ AutoStartPath` 必须有表驱动测试。
+- `workspace` 的种子、增删、嵌套最长匹配、`Allows` 必须有表驱动测试。
 - 对话：`conversation` 覆盖 Touch/重命名/归档/删除/嵌套 cwd/持久化；`history` 覆盖 transcript
   过滤与尾部截断；网关覆盖列表合并、删除隐藏、resume 鉴权/目录校验。
 - 右侧栏：`fsapi` 覆盖路径穿越、符号链接逃逸、隐藏文件、截断与二进制；`gitctl` 覆盖

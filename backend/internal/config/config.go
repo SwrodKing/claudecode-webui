@@ -71,9 +71,6 @@ type Config struct {
 	// BrowserDir 是内置浏览器运行时（固定版本 playwright 包 + 内核）的根目录
 	// （CCWEB_BROWSER_DIR）。MCP 子命令 `ccweb mcp-browser` 读同一份路径。
 	BrowserDir string
-	// AutoStart 为 true 时，进程启动后恢复当前工作区最近的一条对话（CCWEB_AUTO_START）；
-	// 没有历史对话时不新建，由前端创建第一条。
-	AutoStart bool
 	// PermissionMode 是新建会话的默认权限模式（CCWEB_PERMISSION_MODE）。
 	PermissionMode string
 	// Model 是新建会话的默认模型（CCWEB_MODEL），空表示用 CLI 默认。
@@ -233,21 +230,6 @@ func ParseArgsDebug(args []string) DebugArg {
 	return out
 }
 
-// envBool 解析布尔型环境变量；空值取默认，无法识别时也取默认。
-func envBool(key string, def bool) bool {
-	v := strings.ToLower(strings.TrimSpace(EnvOr(key, "")))
-	switch v {
-	case "":
-		return def
-	case "1", "true", "yes", "on":
-		return true
-	case "0", "false", "no", "off":
-		return false
-	default:
-		return def
-	}
-}
-
 // Load 解析环境变量并返回配置。version 由调用方注入。
 func Load(version string) Config {
 	home := os.Getenv("HOME")
@@ -280,7 +262,6 @@ func Load(version string) Config {
 		ConversationsFile: EnvOr("CONVERSATIONS_FILE", filepath.Join(dataDir, "conversations.json")),
 		SchedulesFile:     EnvOr("SCHEDULES_FILE", filepath.Join(dataDir, "schedules.json")),
 		BrowserDir:        EnvOr("BROWSER_DIR", filepath.Join(dataDir, "browser")),
-		AutoStart:         envBool("AUTO_START", true),
 		PermissionMode:    EnvOr("PERMISSION_MODE", ""),
 		Model:             EnvOr("MODEL", ""),
 		TerminalShell:     EnvOr("TERMINAL_SHELL", ""),

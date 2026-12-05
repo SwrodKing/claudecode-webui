@@ -578,7 +578,7 @@ func TestConversationsRequireAuthAndRejectBadTranscriptID(t *testing.T) {
 // `No conversation found with session ID: <id>`：
 //  1. `--resume` 找不到转录，CLI 直接退出，initialize 失败 → 界面弹红条；
 //  2. touch 把这条空对话写进 conversations.json，于是后端重启、进程没了之后，
-//     AutoStart 与前端仍然会按这个 id 去 resume——永远起不来。
+//     前端仍然会按这个 id 去 resume——永远起不来。
 func TestResumeEmptyConversationStartsFreshWithSameID(t *testing.T) {
 	srv, mgr := newTestServer(t, "")
 	store := withConversationStore(t, srv)

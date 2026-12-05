@@ -120,7 +120,7 @@
   读取点是 `handleCreateSession`——记录里有就用记录里的，为空（老对话）才用请求里的，
   与 `Record.Mode` 同一条规则。**其余「按同一 id 重新拉起进程」的路径也要走
   `conversationPermissionMode`**：改代理后的批量重启、定时任务投递、MCP 回调把被回收
-  的会话拉起来、启动预热——漏一处那条路径就会把档位换回全局默认。
+  的会话拉起来——漏一处那条路径就会把档位换回全局默认。
   PATCH 的取值要过 `manager.IsValidPermissionMode`：认不出的值落盘之后，下一次拉起
   进程要么被静默折成 default（用户以为自己选了「仅查看」），要么让会话起不来。
   它**不推** `conversations.changed`（切对话就会改它，不值得让所有连接重扫转录）。

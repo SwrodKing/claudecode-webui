@@ -156,8 +156,16 @@ src/
   `pointer-events-none` 不挡点按。**不要用它报错误**——错误走 `error` 那条（要用户处理、
   带关闭键、不自动收）；也不要为一句提示去弹 `Dialog`。
   再次 `showToast` 会覆盖上一条并重新计时（`seq` 区分，旧计时器不会收掉新的）。
-- **对话列表**存 `conversations`（后端合并转录+元数据+live），`openConversation(id)` 负责
-  `--resume`、切换工作区、回放 transcript、连接 WS；组件不要自己调 `/api/session`。
+- **对话列表**存 `conversations`（后端合并转录+元数据+live）。**打开对话只回放历史，
+  不起进程**：`openConversation(id)` 拉 `/api/history/transcript`、切工作区，**不发
+  `POST /api/session`**——打开是「看」不是「跑」，以前每点开一条历史对话就 spawn 一个
+  约 176MB 的常驻进程（切十次就是十个，全占常驻槽位）。进程只在**发消息**时起
+  （`sendPrompt` → `store.startSession`，幂等）与侧栏菜单显式的「重开」。
+  例外：进程已经在跑（`sessions` 里有它）时 `openConversation` 接上 WS，实时流才看得到。
+  组件不要自己调 `/api/session`。
+  **顶部没有连接横幅**：`closed` 是「这条对话的进程没在跑」，那是正常状态不是错误；
+  红条 + 「重连」按钮已删（`CONN_BAR_DELAY` 一并删）。`sendBlocked` 只认「目录未授权」，
+  不认连接状态——`conns[sid]` 缺席是常态，按它禁用等于永远发不出第一条消息。
 - 新建对话用 `createSession`；空对话等首条 prompt 才由后端落元数据，前端不要提前 touch。
   **`createSession` 只摆「草稿态新对话页」，不 spawn、不生成 id**：进函数就
   `openNewChatDraft()`（`activeId = null` + 写 `ccweb-new-chat` 标记）。claude 进程与
@@ -258,6 +266,9 @@ src/
   只可能落在新对话页上，压住只会白等一次往返（DSH 的 `summaryBlank === true` 同理）。
   settling 期间**两个分支都不渲染**：居中 hero 是错的结论，`MessageList` 会显示
   「开始新的对话」这句同样错的话——空那么一下比「闪一下再跳」诚实。
+  **settling 用贴底外壳，`centered` 只认 `newChat`**：居中外壳把输入框摆在页面正中，
+  回放一结束就切到贴底——打开一条旧对话时输入框先出现在最上面、再「啪」地掉到最下面
+  （用户截图报过）。回放通常只有几十到一两百毫秒，那一跳比「先闪一下新对话页」刺眼。
   与 `starting` 分开：后者是「进程在起」（输入框禁用），这里是「内容还没到」。
 - **新对话页换工作区时草稿不跟着走**（`startConversationIn` 刻意不 `moveDraft`）：
   `draftKeyFor` 的约定是「别让两个目录共用同一份草稿」，按 `ws:<目录>` 分桶就是为了
@@ -272,6 +283,8 @@ src/
   `Composer` 一起垂直居中（`flex-1` + `my-auto`，内容过高时回落成可滚动，不会裁掉顶部），
   已经有消息时才回到贴底布局。**判定要看对话元数据，不能只看 items 是否为空**：
   打开旧对话时转录是异步拉回来的，只看 items 会让每次点开历史对话先闪一下新对话页。
+  **历史回放期间（`settling`）用贴底，不居中**：居中外壳会在回放结束时把输入框从页面
+  正中甩到最下面（见上面那条）。
   上方 `WorkspacePicker` 选中工作区走既有的 `startConversationIn`（切当前工作区 +
   在该目录新建对话）：只切不建会让首条消息落到旧对话里，用户明明选了工作区却进了旧对话。
   **新对话页上 `sendPrompt` 也必须走 `createSession`**（不是 `ensureSession`）：后者的
