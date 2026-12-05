@@ -200,6 +200,9 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
   const attention = useAppStore((s) => s.attention);
   const doneIds = useAppStore((s) => s.doneIds);
   const starting = useAppStore((s) => s.starting);
+  // 草稿态新对话页开着没有：据此在**当前工作区**那一组插一条「新对话」行
+  // （它不在后端列表里，见 renderDraftRow）。
+  const newChatDraft = useAppStore((s) => s.newChatDraft);
   const openConversation = useAppStore((s) => s.openConversation);
   const createSession = useAppStore((s) => s.createSession);
   const closeSession = useAppStore((s) => s.closeSession);
@@ -1050,6 +1053,48 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
     );
   };
 
+  /**
+   * 「草稿态新对话页」那一行。
+   *
+   * 点「+」之后新对话页**没有进程、也没有对话 id**（见 `store.createSession`），
+   * 所以它在后端列表里根本不存在。不在这里补一行的话，用户点完「+」看到侧栏
+   * 一点变化都没有，像是没生效。
+   *
+   * 与 `renderConversation` 分开写而不是造一条假的 `ConversationInfo` 塞进列表：
+   *   - 假记录会流进排序、拖拽、菜单、归档/置顶那些**都需要对话 id** 的路径，
+   *     每处都得再加一道「这是假的」的判断，漏一处就是一次 404；
+   *   - 这一行不可拖拽、没有管理菜单、也不参与「最近更新」排序（它就钉在组首）。
+   *
+   * 只画在**当前工作区**那组：草稿态的 cwd 就是 `currentWorkspace`（新建时按它落地），
+   * 画到别的工作区下面等于撒谎。
+   */
+  const renderDraftRow = () => (
+    <div
+      className="group/session side-row relative gap-1"
+      // 它就是「当前打开的对话」：`activeId` 为 null 时居中布局显示的正是在这一页。
+      data-active
+      data-new-chat-draft
+    >
+      <button
+        type="button"
+        onClick={() => {
+          // 已经站在这张页上（`activeId` 为 null），点了只需把对话区露出来、收起抽屉。
+          endHover();
+          onOpenChat?.();
+          onClose?.();
+        }}
+        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        // 与页头那颗「新对话」按钮区分开：两者都叫「新对话」，读屏与测试都分不清。
+        aria-label={t("新对话（尚未发送）", "New chat (no messages yet)")}
+      >
+        {/* 状态点空着：草稿态没有进程，画任何颜色的点都是假的（灰点会被读成
+            「未运行的对话」，而这条对话还不存在）。 */}
+        <span className="h-[14px] w-[14px] shrink-0" />
+        <span className="side-title-scroll truncate text-[12px] text-ink">{t("新对话", "New chat")}</span>
+      </button>
+    </div>
+  );
+
   const startNewChat = () => {
     if (starting) return;
     if (!currentWorkspace) {
@@ -1516,7 +1561,10 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
           if (g.path === FLAT_KEY) {
             return (
               <div key={FLAT_KEY} className="mb-1">
-                {g.conversations.length === 0 && (
+                {/* 草稿态新对话页不属于任何工作区组（它没有 cwd 记录），单列表下放最前，
+                    与分组模式里「钉在组首」同一个位置。 */}
+                {newChatDraft && !query.trim() && renderDraftRow()}
+                {g.conversations.length === 0 && !newChatDraft && (
                   <p className="px-2 py-1.5 text-[11px] text-faint">{t("暂无对话", "No conversations")}</p>
                 )}
                 {g.conversations.map((c) => renderConversation(c, FLAT_KEY, true))}
@@ -1646,7 +1694,10 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
 
               {open && (
                 <div className="mb-1 ml-2 border-l border-line pl-1.5">
-                  {g.conversations.length === 0 && (
+                  {/* 草稿态新对话页钉在**当前工作区**那组的最前（落地时用的就是它的 cwd）。
+                      搜索时不摆：那一行不是「匹配到的对话」，混在结果里会让人以为它一直在。 */}
+                  {newChatDraft && isCurrent && !query.trim() && renderDraftRow()}
+                  {g.conversations.length === 0 && !(newChatDraft && isCurrent) && (
                     <p className="px-2 py-1.5 text-[11px] text-faint">
                       {isCurrent && starting ? t("正在启动 Claude…", "Starting Claude…") : t("暂无对话", "No conversations")}
                     </p>

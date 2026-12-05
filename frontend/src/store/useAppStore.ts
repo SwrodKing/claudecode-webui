@@ -235,6 +235,18 @@ interface AppState {
   currentWorkspace: string;
   workspaceBusy: boolean;
   starting: boolean;
+  /**
+   * 某条对话的历史正在从磁盘回放（`openConversation` 的转录请求在途）。
+   *
+   * 只用来**压住新对话页的居中布局**：转录还没回来时消息流是空的，`isNewChat`
+   * 会把一条有内容的旧对话误判成空对话，界面先闪一下居中 hero、再「啪」地跳回
+   * 贴底布局。DSH 把这一档叫 `settling`（`ConversationMainPanel` 里
+   * `loading && blank && 摘要还没证明是空的`），同一个问题同一个解法。
+   *
+   * 与 `starting` 分开：`starting` 是「进程在起」（输入框要禁用），这里是
+   * 「内容还没到」（输入框照常，只是别下结论说这是新对话）。
+   */
+  replayingHistory: Record<string, boolean>;
 
   projects: ProjectEntry[];
   sessions: SessionInfo[];
@@ -336,6 +348,17 @@ interface AppState {
   newChatMode: SessionMode | null;
   /** 在新对话页上改这一档（只改本地，不落 localStorage）；传 null 清掉临时选择。 */
   setNewChatMode: (mode: SessionMode | null) => void;
+  /**
+   * 「草稿态新对话页」现在开着没有（= `activeId === null` 且用户明确要新对话）。
+   *
+   * 为什么需要一个响应式字段，而不是让侧栏去读 localStorage：侧栏要据此插一条
+   * **虚拟的「新对话」行**——否则点了「+」之后工作区里什么都没有，看起来像没反应。
+   * localStorage 不是 store 的一部分，读它不会触发重渲染。
+   *
+   * 与 `ccweb-new-chat` 那个持久化标记**同一个事实的两份表示**：这个给本次渲染用，
+   * 那个给刷新之后用；写入点只有 `openNewChatDraft` / `setActive` 两处，不会漂。
+   */
+  newChatDraft: boolean;
   /**
    * 每个会话的实时用量（上下文 / 缓存命中 / 输出速度）。
    * 只从 CLI 真实给出的 usage 派生，见 lib/usage 的说明。
@@ -474,17 +497,34 @@ interface AppState {
   focusRequest: number;
   /** 请 Composer 把焦点放到输入框（光标移到末尾）。 */
   requestFocusComposer: () => void;
-  /** 打开目录下最近一条对话；createIfEmpty=false 时没有对话就保持空态，不新建。 */
+  /**
+   * 打开 `cwd` 下**最近一条**对话；`createIfEmpty=false` 时连一条对话都没有就保持
+   * 空态（不新建）。只给「切到一个工作区，顺手接上它上次那条」用（`addWorkspace`、
+   * `removeWorkspace`）。
+   *
+   * **不要在「新对话页上发首条消息」时用它**：那会把话投进工作区里最近的那条旧对话
+   * （用户以为在开新对话，实际在旧上下文里接着说）。发送走 `createSession`。
+   */
   ensureSession: (cwd?: string, createIfEmpty?: boolean) => Promise<SessionInfo | null>;
   /**
-   * 在 `cwd` 里新建一条对话（或复用同目录已有的空壳）。
+   * 进入一张新对话页（**不 spawn、不占会话槽位**）。
    *
-   * `mode` 是会话模式（standard / minimal，见 `lib/sessionMode`）：它是进程启动参数
-   * （后端 `--bare`），所以只能在这里给——对话一旦开始就固定下来。
-   * 不传则用新对话页上临时选的那一档（`newChatMode`），再没有才用本机默认
-   * （设置 → CLI，localStorage）。
+   * 只把界面摆到「还没开始的新对话」：`activeId` 置空、记住这个意图（刷新后仍停在这儿）、
+   * 收掉别处遗留的空壳。claude 进程与对话 id 都要等首条消息（`materializeNewChat`）。
+   *
+   * `mode` 是会话模式（standard / minimal）：它是 `--bare` 启动参数，所以在落地那一刻
+   * 才用到——这里只用来决定「要不要复用一条模式不符的空壳」。
+   * 不传则用新对话页上临时选的那一档（`newChatMode`），再没有才用本机默认。
    */
   createSession: (cwd?: string, mode?: SessionMode) => Promise<void>;
+  /**
+   * 把「草稿态新对话页」变成一条真正的会话：**发第一条消息时**调用。
+   *
+   * 五个进程启动参数在这一刻才定下来（cwd / 模式取当前状态，模型 / 提供商 / 推理档位 /
+   * 权限档位早已写进全局设置），所以在这之前改选择器都不需要重启进程。
+   * 已经在一条会话上时直接返回它的 id（幂等）。
+   */
+  materializeNewChat: () => Promise<string | null>;
   /**
    * 打开一条既有对话。
    *
@@ -523,6 +563,8 @@ interface AppState {
   /** 关掉进程再按同一 id `--resume` 拉起来，上下文留在转录里。 */
   restartSession: (id: string, mode?: SessionMode) => Promise<boolean>;
   setActive: (id: string | null) => void;
+  /** 回到「还没开始的新对话页」（`activeId` 置空，并记住这个意图供刷新后恢复）。 */
+  openNewChatDraft: () => void;
   connect: (id: string) => void;
   disconnect: (id: string) => void;
   retryConnection: (id: string) => void;
@@ -1040,6 +1082,36 @@ function writeActiveId(id: string | null): void {
 }
 
 /**
+ * 「用户此刻停在一张还没开始的新对话页上」这个状态的持久化标记。
+ *
+ * 为什么需要它：新对话页是 `activeId === null`，而 `null` 同时也可以表示「什么都没有」。
+ * 首屏 `bootstrap` 分不清这两者，于是会去打开当前工作区最近的一条对话——用户按了
+ * 「新对话」、刷新一下就被拉进一条旧对话里，白等一次 `--resume` 冷启动。
+ *
+ * 存 `ACTIVE_KEY` 本身不行：那个键的值要么是会话 id、要么没有，写不进「新」这个语义。
+ * 所以单独一个键，与 `ACTIVE_KEY` **互斥写入**：`setActive(id)` 时清掉它，
+ * 进新对话页时只置它。
+ */
+const DRAFT_NEW_KEY = "ccweb-new-chat";
+
+function readDraftNewChat(): boolean {
+  try {
+    return localStorage.getItem(DRAFT_NEW_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeDraftNewChat(on: boolean): void {
+  try {
+    if (on) localStorage.setItem(DRAFT_NEW_KEY, "1");
+    else localStorage.removeItem(DRAFT_NEW_KEY);
+  } catch {
+    // 隐私模式忽略
+  }
+}
+
+/**
  * 把用量快照写进对话元数据（conversations.json）。
  *
  * 失败不打扰用户：这只是底部统计的缓存，实时数据仍然在 store 里。
@@ -1352,8 +1424,7 @@ async function recoverSession(id: string, get: () => AppState): Promise<void> {
       const ok = await get().openConversation(id, true);
       if (ok) return;
     }
-    get().setActive(null);
-    writeActiveId(null);
+    get().openNewChatDraft();
     if (!cwd) return;
     // 恢复失败（转录被删/目录不可用）：退到同工作区下一条，再不行新建。
     const root = conv ? workspaceFor(conv.cwd, get().workspaces) || conv.cwd : cwd;
@@ -1462,7 +1533,10 @@ async function applyBlankChatMode(get: () => AppState): Promise<void> {
      */
     for (let attempt = 0; attempt < 3; attempt++) {
       const id = get().activeId;
-      if (!id) return; // 还没有空壳：等 createSession 按这一档新建
+      // 草稿态新对话页（没有 id、也没有进程）：模式会在 `materializeNewChat` 落地时
+      // 由 `resolveNewChatMode()` 带给后端，这里什么都不用做——切档天然零成本。
+      // 下面这条分支只服务**遗留空壳**（旧版本建出来的、带着活进程的那种）。
+      if (!id) return;
       const conv = get().conversations.find((c) => c.id === id);
       // 只在「还是新对话」时动手：已经有内容说明模式早就定死，那时悄悄换掉它
       // 等于把用户正在跑的对话改了形态（`isNewChat` 与居中布局、侧栏 blank 行同一套判据）。
@@ -1522,6 +1596,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
   currentWorkspace: "",
   workspaceBusy: false,
   starting: false,
+  // 历史回放在途的会话（见 `replayingHistory` 的注释）。
+  replayingHistory: {},
   projects: [],
   sessions: [],
   conversations: [],
@@ -1543,6 +1619,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
   modes: {},
   // null = 没在新对话页上临时选过，用设置里那一档（见 `newChatMode` 的注释）。
   newChatMode: null,
+  // 草稿态新对话页开着没有（见 `newChatDraft` 的注释）。首屏由 bootstrap 决定。
+  newChatDraft: false,
   usage: {},
   loading: false,
   error: null,
@@ -1632,7 +1710,16 @@ export const useAppStore = create<AppState>()((set, get) => ({
         if (info.claude_installed === false) return;
 
         // 优先恢复上次打开且未归档的对话；否则当前工作区最近的一条；
-        // 都没有（或已被归档/删除）才开一条新对话。
+        // 都没有（或已被归档/删除）才进入新对话页。
+        //
+        // **先看「上次停在草稿态新对话页」这个标记**：它比 `saved` 优先，否则用户
+        // 按了「新对话」、刷新一下就被「打开最近一条」接走，白等一次 `--resume` 冷启动。
+        // 这个标记只在我们自己摆出草稿态时写（`openNewChatDraft`），站到任何一条真实
+        // 对话上就清掉（`setActive`），所以两者不会互相干扰。
+        if (readDraftNewChat()) {
+          get().openNewChatDraft();
+          return;
+        }
         const saved = readActiveId();
         const savedConv = conversationList.find((c) => c.id === saved && !c.archived);
         const pick = savedConv ?? latestConversation(workspacePayload.current, conversationList);
@@ -1641,7 +1728,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
           return;
         }
         if (workspacePayload.current) {
-          await get().createSession(workspacePayload.current);
+          // 一条对话都没有（首次使用）：摆出新对话页，**不 spawn**——等用户发第一条消息。
+          get().openNewChatDraft();
         }
       } catch (e) {
         set({ loading: false, error: errText(e) });
@@ -2165,8 +2253,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       } else if (!r.current && previous) {
         const active = get().activeId;
         if (active) get().disconnect(active);
-        get().setActive(null);
-        writeActiveId(null);
+        get().openNewChatDraft();
       }
       return true;
     } catch (e) {
@@ -2204,6 +2291,17 @@ export const useAppStore = create<AppState>()((set, get) => ({
       set({ error: "请先添加并选择一个授权目录" });
       return;
     }
+    /**
+     * **草稿不跟着走**——`draftKeyFor` 那条约定的原话是「别让两个目录共用同一份
+     * 草稿」，换成另一件事说：新对话页按工作区分桶，就是为了让 A 里打了一半的字
+     * 不出现在 B 的新对话页上。
+     *
+     * 曾经照 DSH 的 `selectWorkspace` 在这里 `moveDraft` 过（它换工作区时会把草稿
+     * 连附件一起搬到新会话），但那不成立：DSH 的空会话**有真实 id**，它搬的是
+     * 「同一个会话换归属」；我们没有 id，搬的就是「A 的草稿覆盖到 B」——用户切回 A
+     * 一看，刚才打的话没了，而 B 里莫名多出一段不属于它的文字。
+     * 切走再切回来，两边各自的草稿都还在，这才是分桶该有的行为。
+     */
     // 先切当前工作区，否则侧栏高亮和会话归属会跟新对话错位。
     if (target !== get().currentWorkspace) {
       set({ workspaceBusy: true, error: null });
@@ -2355,30 +2453,44 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
     if (!createIfEmpty) {
       // 切到一个还没有对话的工作区：保持空态，由用户点「+」或直接输入消息再创建。
-      get().setActive(null);
-      writeActiveId(null);
+      get().openNewChatDraft();
       return null;
     }
+    // 没有历史对话、也不该保持空态（`createIfEmpty`）：进入草稿态新对话页。
+    // **不再 spawn**——「切到一个空工作区」本来就不该起一个没人用的进程。
+    // 返回 null 是正确的：此刻确实没有会话，调用方（`addWorkspace` /
+    // `removeWorkspace`）只关心界面落在哪里。
     await get().createSession(dir);
-    const id = get().activeId;
-    if (!id) return null;
-    return get().sessions.find((s) => s.id === id) ?? { id, cwd: dir, state: "starting" };
+    return null;
   },
 
   createSession: async (cwd, mode) => {
-    // 模式是进程启动参数，所以在这里定下来。优先级：显式参数 → 新对话页上选的那一档
-    // （`newChatMode`）→ 本机默认。**读 newChatMode 而不是直接读本机偏好**：胶囊上的
-    // 选择只属于这一次新建，改它不该顺手改掉设置页里的默认档。
-    // 复用已有空壳时不改它的模式（那条进程已经按某个模式起来了）。
+    /**
+     * 「新对话」= 进入一张**还没有 claude 进程、也还没有会话 id** 的新对话页。
+     *
+     * 以前这里会立刻 `POST /api/session` 把进程起起来。代价有三块，现在都不再付：
+     *   ① 每按一次「+」就 spawn 一个约 176MB 的常驻进程，只为等一句还没打的消息；
+     *      它占「常驻会话数」的一格，关标签页之后变成没人管的空壳（实测库里攒下了
+     *      6 条无转录、无标题、无消息时间的记录）；
+     *   ② 起进程就得定下**四个进程启动参数**（模型 / 提供商 / 推理档位 / 权限档位 /
+     *      会话模式），于是在这张页上每动一次选择器都触发 `restartSession`——先关
+     *      进程再重启，几秒钟白等，还可能打断别的东西；
+     *   ③ 空对话不落元数据（见 AGENTS「空对话不要落元数据」），可一旦拿到 id，
+     *      权限档位那类 PATCH 就会把它写成一条 `--resume` 不起来的幽灵记录。
+     *
+     * 现在只有**发第一条消息**才落地（见 `materializeNewChat`）。在那之前：没有进程、
+     * 没有 id、选择器只写全局设置（`selectModel` / `setPermissionMode` 本来就有
+     * 「没有活跃会话就只存设置」那条分支），于是切档完全不重启——因为没东西可重启。
+     *
+     * **已有的空壳仍然复用**（旧版本留下的）：它们带着一个活进程，不进去的话用户
+     * 会同时看到两条「新对话」。这条路径会自然消亡——新版本不再产生空壳。
+     */
     const sessionMode = resolveNewChatMode(mode);
-    // 连点「新对话」时复用同一个创建任务，避免一次点击起两个 claude。
+    // 连点「新对话」或「新建等待中再次点击」：等落地任务收尾，避免两次 POST 起两个进程。
     if (createTask) {
       const created = await createTask.catch(() => null);
       const dir = cwd || get().currentWorkspace;
-      // 等待期间用户可能切了工作区：把旧目录的会话当结果返回，会让界面高亮的
-      // 工作区与实际打开的对话对不上。这种情况按新目录再建一次（此时已无人占用）。
-      if (created && (!dir || created.cwd === dir)) return;
-      return get().createSession(dir, sessionMode);
+      if (created && (!dir || created.cwd === dir) && get().activeId) return;
     }
     const dir = cwd || get().currentWorkspace;
     if (!dir) {
@@ -2386,39 +2498,18 @@ export const useAppStore = create<AppState>()((set, get) => ({
       return;
     }
     const previousId = get().activeId;
-    /**
-     * **全局只有一条新对话**：这里已经有空壳就直接进去，不再建新的。
-     *
-     * 以前只判「当前打开的那条正好是空对话」，于是从一条有内容的对话上连点几次
-     * 「新对话」/ 工作区行尾的「+」会堆出一串同名空对话（截图复现过），每一条都
-     * 占一个常驻会话槽位，用户还得自己一条条删。
-     * `blankConversations` 用的判定与侧栏 blank 行、对话区居中布局完全同一套
-     * （元数据 + 本机消息流），所以「看起来是同一条新对话」和「点进来是不是它」一致。
-     */
     // 判「本机有没有内容」用 `contentItemCount` 而不是条数：一条 error / system
-    // 提示不是谁说过话，按它算的话空对话挨过一次红字就再也复用不到，
-    // 每点一次「新对话」都多堆一条同名空壳（见 lib/titles 的注释）。
+    // 提示不是谁说过话，按它算的话空对话挨过一次红字就再也复用不到。
     const itemCount = (id: string) => contentItemCount(get().items[id]);
     const { reusable, stale: staleAll } = blankConversations(dir, get().conversations, itemCount);
     /**
-     * 空壳的模式与本机偏好不一致时**不能复用**它。
-     *
-     * 模式是进程启动参数，复用等于「进了那条按另一个模式起的对话」，用户在新对话页
-     * 选的档位会被静默忽略（界面写着极简，模型却能调 MCP）。把它当空壳收掉、在目标
-     * 目录新建一条，正是「换工作区」那条逻辑的同一个做法——空壳没有转录、没有标题，
-     * 收掉等于彻底消失。
+     * 空壳的模式与本机偏好不一致时**不能复用**它：模式是进程启动参数，复用等于
+     * 「进了那条按另一个模式起的对话」，用户在新对话页选的档位会被静默忽略。
      */
     const reusableMode = normalizeSessionMode(reusable?.mode);
     const stale = reusable && reusableMode !== sessionMode ? [...staleAll, reusable] : staleAll;
     const reuse = reusable && reusableMode === sessionMode ? reusable : null;
-    /**
-     * 别的工作区留下的空壳：这次操作之后一并收掉。
-     *
-     * **不能跨工作区复用**——空壳的 cwd 是它创建时那个目录，拿它去接 A 的活会让
-     * claude 在 B 里跑（后端对 cwd 与记录不符的 resume 直接回 409）。所以正确做法
-     * 是在目标目录新建（或复用本目录那条），再把别处的空壳关掉：它们没有转录、
-     * 没有标题，结束后后端列表连展示都不展示，等于彻底消失。
-     */
+    /** 别的工作区留下的空壳：进新对话页时一并收掉（它们没有转录、收掉等于消失）。 */
     const reclaim = () => {
       for (const c of stale) {
         if (c.id !== get().activeId) void get().closeSession(c.id);
@@ -2428,75 +2519,94 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // 已经站在这条空对话上：再点一次是 no-op（不然会先关连接再重连，界面闪一下）。
       if (reuse.id === previousId && clients.get(reuse.id)?.ready) {
         reclaim();
-        // 这条路径不经过下面的 finally，临时档位要在这里一并清掉：不清的话，
-        // 在新对话页上选过一次极简、随后又点了「复用空壳」，那一档会一直留着，
-        // 下一张新对话页看起来像「默认改成极简了」。
         set({ newChatMode: null });
         return;
       }
-      // 站在「新对话页」（activeId 为空，草稿按工作区分桶）打过的字不能因为这次
-      // 换来一个 id 就看不见了——与新建后那次 moveDraft 同一个理由。
+      // 站在「新对话页」（草稿按工作区分桶）打过的字不能因为这次换来一个 id 就看不见。
       moveDraft(draftKeyFor(null, dir), reuse.id);
-      // **与新建路径同一条规矩：先把「新对话页」摆出来再等后端**。`openConversation`
-      // 要 `POST /api/session {resume}`（进程被回收过时还要冷启动握手），这期间
-      // 停在旧对话上用户会以为点击没生效。摆的是同一张新对话页（activeId 为空），
-      // id 到手时不重排、不闪。
-      if (previousId && previousId !== reuse.id) get().setActive(null);
+      // 与新建那条同一条规矩：先把「新对话页」摆出来再等后端（openConversation 要
+      // `--resume`，进程被回收过时还有冷启动握手）。
+      if (previousId && previousId !== reuse.id) get().openNewChatDraft();
       const opened = await get().openConversation(reuse.id);
-      // 起不来就放回原来那条：与新建失败的回滚同一条理由（别把原对话藏起来）。
+      // 起不来就放回原来那条：别把原对话藏起来。
       if (!opened && previousId && get().activeId === null) get().setActive(previousId);
       if (opened) reclaim();
-      // 同上面那条 no-op 分支：复用路径不进 finally，临时档位在这里清。
       set({ newChatMode: null });
       return;
     }
-    // 用户的意图变成「新建」：正在进行的 open 不能再改 activeId / 建连接。
+    /**
+     * 纯草稿态：**什么都不 spawn**。
+     *
+     * 正在进行的 open 必须作废，否则慢 `--resume` 回来会把 activeId 又设回去、
+     * `connect` 上去，用户看到的是「点了新对话，几秒后却跳进旧对话」。
+     */
     openSeq += 1;
+    get().openNewChatDraft();
+    // 草稿、`@` 补全的根跟着变（`draftKeyFor(null, dir)`），首条消息落地时迁到新 id。
+    reclaim();
+    set({ error: null });
+  },
+
+  /**
+   * 把「草稿态新对话页」变成一条真正的会话：**发第一条消息时**才走这里。
+   *
+   * 五个进程启动参数在这一刻才定下来，全部来自当前状态，所以在这之前无论用户
+   * 怎么改选择器都不需要重启（也没有东西可重启）：
+   *   - `cwd` / `mode`：`currentWorkspace` 与 `resolveNewChatMode()`（新对话页的胶囊）；
+   *   - 模型 / 提供商 / 推理档位 / 权限档位：**已经在全局设置里**——新对话页上的
+   *     选择器走的是 `saveSettings`（没有活跃会话时的既有分支），后端 `createWith`
+   *     在没有 `ref.Set` 时正是从 `settings` 取这几项。所以请求体不需要多带字段。
+   *
+   * 返回新会话 id；失败返回 null（错误已写进 `error`）。
+   */
+  materializeNewChat: async () => {
+    const live = get().activeId;
+    if (live) return live;
+    // 已经有一次落地在跑：等它，别起第二个进程。
+    if (createTask) {
+      const info = await createTask.catch(() => null);
+      if (info?.id) return info.id;
+    }
+    const dir = get().currentWorkspace;
+    if (!dir) {
+      set({ error: "请先添加并选择一个授权目录" });
+      return null;
+    }
+    const sessionMode = resolveNewChatMode();
     startingCount += 1;
     set({ starting: true, error: null });
-    // **先把「新对话页」摆出来**：`POST /api/session` 要 spawn 子进程再等
-    // `initialize` 握手（冷启动几秒），这期间如果还停在旧对话上，用户会以为点击
-    // 没生效——而旧对话的内容并不是他要的。对话 id 由后端生成，这里先让 activeId
-    // 为空：那正是「还没开始的新对话」这个状态，居中布局 + 工作区选择器与 id 到手
-    // 之后的空对话完全一样，所以 id 到达时不会有任何重排/闪动。
-    // 草稿、`@` 补全的根都跟着变（`draftKeyFor(null, dir)` → 拿到 id 之后由
-    // 下面的 `moveDraft` 迁过去），不会把旧对话的草稿串到新对话里。
-    if (previousId) get().setActive(null);
     const task = (async (): Promise<SessionInfo | null> => {
       try {
         const info = await apiFetch<SessionInfo>("/api/session", {
           method: "POST",
           body: JSON.stringify({ cwd: dir, mode: sessionMode }),
         });
-        await Promise.all([get().refreshSessions(), get().refreshConversations()]);
-        // 「新对话页」的草稿是按工作区存的（那时还没有 id）：会话一建好就把它
-        // 迁到新 id 下，否则键一换、输入框里的字就被新 id 的空草稿顶掉了。
+        // 会话列表要重建（新会话 live）；对话列表也要（后端在首条消息前后会推）。
+        // 只等会话列表：对话列表在 NAS 上要重扫全部转录（秒级），首条消息不该等它。
+        await get().refreshSessions();
+        void get().refreshConversations();
+        // 草稿键从「按工作区分桶」迁到新 id，否则输入框里的字会被新 id 的空草稿顶掉。
         moveDraft(draftKeyFor(null, dir), info.id);
         get().setActive(info.id);
         get().connect(info.id);
-        // **别处留下的空壳一并收掉**：会话是全局唯一的，这次已经在目标目录建好了，
-        // 其它工作区那些既没转录、也不在眼前，留着只占常驻槽位。放在成功之后：
-        // 起不来时回滚到原来那条，不能让它已经被关掉。
-        reclaim();
         return info;
       } catch (e) {
-        // 起不来就回到点「新对话」之前那条：上面已经先把新对话页摆出来了，
-        // 留在那儿等于把原来那段对话藏起来（错误条能看见，但对话不见了）。
-        // 用户中途自己切走（activeId 已经不是空）时不抢回来。
-        if (previousId && get().activeId === null) get().setActive(previousId);
+        // 起不来就退回草稿态（用户还在那张页上，字也还在），别把他扔到一个空页上
+        // 连错误都看不懂。
         set({ error: errText(e) });
         return null;
       } finally {
         startingCount = Math.max(0, startingCount - 1);
-        // 新建结束就把新对话页的临时档位清掉：那一档只属于刚刚这一次新建，
-        // 留着的话下一张新对话页会带着上一次的选择，看起来像改了全局设置。
-        // 清成 null 而不是抄一份当前偏好——抄一份的话设置页之后改的默认档进不来。
         if (startingCount === 0) set({ starting: false, newChatMode: null });
       }
     })();
     createTask = task;
-    await task;
-    if (createTask === task) createTask = null;
+    try {
+      const info = await task;
+      return info?.id ?? null;
+    } finally {
+      if (createTask === task) createTask = null;
+    }
   },
 
   openConversation: async (id, force = false, onHistory) => {
@@ -2641,9 +2751,21 @@ export const useAppStore = create<AppState>()((set, get) => ({
       notifyHistory();
       return pending;
     }
+    /**
+     * 要不要摆出 `settling`（历史回放中，先别下结论）。
+     *
+     * 豁免条件对齐 DSH 的 `summaryBlank === true`：对话列表**已经**证明这条是空对话
+     * （`messages === 0` 且没有标题、本机也没有消息流）时，它只可能落在新对话页上，
+     * 压住不回放只会让整列白等一次往返——那正是「启动时自动选中」的闪烁。
+     */
+    const proveBlank = isNewChat(conv, contentItemCount(get().items[id]));
     const promise = (async () => {
       startingCount += 1;
-      set({ starting: true, error: null });
+      set((s) => ({
+        starting: true,
+        error: null,
+        ...(proveBlank ? {} : { replayingHistory: { ...s.replayingHistory, [id]: true } }),
+      }));
       // 转录是磁盘上的 jsonl，跟子进程无关：**与起会话并行**拉，先把历史铺出来，
       // 别让用户盯着「正在启动 Claude…」等 `--resume` 的 initialize 握手（冷启动
       // 要等 spawn + 握手，几秒钟里消息区是空的）。两边都完成才继续——WS 连接、
@@ -2699,7 +2821,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
         resumePromises.delete(id);
         historyPromises.delete(id);
         startingCount = Math.max(0, startingCount - 1);
-        if (startingCount === 0) set({ starting: false });
+        set((s) => {
+          const next = { ...s.replayingHistory };
+          delete next[id];
+          return { replayingHistory: next, ...(startingCount === 0 ? { starting: false } : {}) };
+        });
       }
     })();
     resumePromises.set(id, promise);
@@ -2787,7 +2913,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // 并 `connect` 上去（`recoverSession` 据此把进程重新拉起来）。
       if (archived && wasActive) {
         openSeq += 1;
-        get().setActive(null);
+        get().openNewChatDraft();
       }
     };
     /**
@@ -2908,10 +3034,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
           .conversations.filter((c) => c.id !== id && !c.archived && belongs(c.cwd, root))
           .sort((a, b) => timeValue(conversationTime(b)) - timeValue(conversationTime(a)))[0];
         if (next) await get().openConversation(next.id);
-        else {
-          get().setActive(null);
-          writeActiveId(null);
-        }
+        else get().openNewChatDraft();
       }
       return true;
     } catch (e) {
@@ -2947,18 +3070,12 @@ export const useAppStore = create<AppState>()((set, get) => ({
         .conversations.filter((c) => !targets.includes(c.id) && !c.archived && belongs(c.cwd, root))
         .sort((a, b) => timeValue(conversationTime(b)) - timeValue(conversationTime(a)))[0];
       if (next) await get().openConversation(next.id);
-      else {
-        get().setActive(null);
-        writeActiveId(null);
-      }
+      else get().openNewChatDraft();
       // 落点没打开成功（进程起不来等）时 activeId 还停在要删的那条上：
       // 直接置空，别让后面每一轮 `deleteConversation` 各自再挑一次下一条
       // （挑出来的可能也在名单里，等于白起一个进程再删掉）。
       const still = get().activeId;
-      if (still && targets.includes(still)) {
-        get().setActive(null);
-        writeActiveId(null);
-      }
+      if (still && targets.includes(still)) get().openNewChatDraft();
     }
     let done = 0;
     for (const id of targets) {
@@ -3079,6 +3196,23 @@ export const useAppStore = create<AppState>()((set, get) => ({
       return { activeId: id, doneIds: next };
     });
     writeActiveId(id);
+    // 两个标记互斥：站在一条真实对话上就不能再是「新对话页」。
+    writeDraftNewChat(false);
+    if (id) set({ newChatDraft: false });
+  },
+
+  /**
+   * 回到「还没开始的新对话页」：`activeId` 置空 + 记住这个意图（刷新后还停在这儿）。
+   *
+   * 不要直接 `setActive(null)` 代替它：那样刷新一次就会被 `bootstrap` 的
+   * 「打开最近一条」接走（见 `DRAFT_NEW_KEY` 的注释）。
+   */
+  openNewChatDraft: () => {
+    // `newChatDraft` 是给侧栏看的（它据此插一条虚拟的「新对话」行）；localStorage 那份
+    // 是给刷新之后看的。两者必须在同一处写，否则「刷新前有那行、刷新后没有」。
+    set({ activeId: null, newChatDraft: true });
+    writeActiveId(null);
+    writeDraftNewChat(true);
   },
 
   connect: (id) => {
@@ -3138,8 +3272,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
   // 之前是 void，发送失败（WS 重连中）也照样清空，用户的提示词与附件就没了。
   sendPrompt: async (text, attachments = [], attachmentLabel = "附件：", opts) => {
     if (!text.trim() && attachments.length === 0) return false;
-    // 这一档必须在**任何** `createSession` 之前读出来：那条路径结束时会把它清回
-    // null（临时选择只属于一次新建），之后再读就只剩本机偏好了。
+    // 这一档必须在**任何**落地之前读出来：落地结束时会把 `newChatMode` 清回 null
+    // （临时选择只属于一次新建），之后再读就只剩本机偏好了。
     const want = resolveNewChatMode();
     // 刚点「新对话」时 active 还没切过去：等创建完成，避免把消息发给上一个对话。
     if (createTask) {
@@ -3148,17 +3282,22 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
     let id = get().activeId;
     if (!id) {
-      const info = await get().ensureSession();
-      id = info?.id ?? null;
+      /**
+       * 站在「新对话页」上发首条消息 = **现在才落地**（spawn + 生成 id）。
+       *
+       * `materializeNewChat` 而不是 `createSession`：后者只负责把界面摆到草稿态
+       * （不 spawn）。也不能走 `ensureSession()`——它的第一步是「打开该目录最近一条
+       * 对话」，于是归档后输入的第一句话会被静默投进旧对话（曾经的 bug）。
+       */
+      id = await get().materializeNewChat();
     }
     if (!id) return false;
     /**
      * 兜底：把这一档落到进程上。
      *
-     * 主路径是 `setNewChatMode` 在**点选那一刻**就重开（见 `applyBlankChatMode`），
-     * 这里只兜两种情况——空壳是点选之后才建出来的（`ensureSession` 刚建、bootstrap
-     * 晚到），以及上一轮重开失败用户直接重按了回车。
-     *
+     * 新建路径（`materializeNewChat`）不存在这个问题——它就是把 `resolveNewChatMode()`
+     * 作为 `mode` 发给后端的那一刻。这里只兜**遗留空壳**：旧版本点「+」时就 spawn 了
+     * 一个按当时偏好起的进程，用户在胶囊上改档之后，那条进程的 `--bare` 与界面不符。
      * 判据与主路径同一套（`isNewChat` + 进程报的模式）：已经有内容的对话模式早已
      * 定死，那时悄悄换掉它等于把用户正在跑的对话改了形态。
      */

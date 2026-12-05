@@ -17,6 +17,8 @@ import { workspaceFor } from "../../lib/conversations";
 import { waitingConversations, waitingNoticeParts } from "../../lib/attention";
 import { canRevealInFnos, fnosHostAvailable } from "../../lib/fnos";
 import { isNewChat } from "../../lib/newChat";
+import { visibleCommands } from "../../lib/commands";
+import { isMinimalMode } from "../../lib/sessionMode";
 import { contentItemCount } from "../../lib/titles";
 import { isTurnHead } from "../../lib/model";
 import type { Item } from "../../lib/model";
@@ -91,6 +93,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   const modes = useAppStore((s) => s.modes);
   const conns = useAppStore((s) => s.conns);
   const blockedRef = useAppStore((s) => s.blocked);
+  const replayingHistory = useAppStore((s) => s.replayingHistory);
   const settings = useAppStore((s) => s.settings);
   const usage = useAppStore((s) => s.usage);
   const starting = useAppStore((s) => s.starting);
@@ -122,7 +125,24 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   // 第二个参数用 `contentItemCount` 而不是 `itemList.length`：一条 error / system
   // 提示不是对话内容，按它算「已经有消息」的话，空对话挨过一次红字就会掉回贴底
   // 布局，而它其实还没开始（与侧栏 blank 行、store 的复用判定同一套口径）。
-  const newChat = isNewChat(conversation, contentItemCount(itemList));
+  /**
+   * 历史还在回放：**先别下结论说这是新对话**（对齐 DSH 的 `settling`）。
+   *
+   * 转录是异步拉的，回来之前 `itemList` 是空的，`isNewChat` 会把一条有内容的旧
+   * 对话误判成空对话——界面先闪一下居中的新对话页，再「啪」地跳回贴底布局。
+   * 这一档由 `store.openConversation` 维护，并且**对已证明是空对话的豁免**
+   * （那种对话只可能落在新对话页上，压住只会白等一次往返）。
+   */
+  const settling = Boolean(activeId && replayingHistory[activeId]);
+  const newChat = !settling && isNewChat(conversation, contentItemCount(itemList));
+  /**
+   * 布局用哪一套。
+   *
+   * `settling` 必须和「新对话页」用**同一套居中外壳**：切到贴底（`newChat === false`）
+   * 会让输入框从页面中间「啪」地跳到最下面——那正是这条要消除的跳动，只是换了个方向。
+   * 内容仍然是空的（消息区与 hero 都不渲染），等转录回来再一次性落定。
+   */
+  const centered = newChat || settling;
   const session = useMemo(() => {
     if (liveSession) return liveSession;
     if (!conversation) return null;
@@ -725,7 +745,10 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
         </div>
       )}
 
-      {activeId && !newChat && (
+      {/* `settling`（历史回放中）两个分支都不渲染：既不摆居中 hero（那是有内容
+          旧对话的错误结论），也不摆 MessageList（它会显示「开始新的对话」这句
+          同样错误的话）。空那么一下，比「闪一下再跳」诚实。 */}
+      {activeId && !newChat && !settling && (
         <div className="min-h-0 flex-1 overflow-hidden">
           {/* 工具卡片里的文件路径：登记请求 + **打开右侧栏**。只登记不打开的话，
               侧栏收着时没有人消费那条请求（`RightSidebarDock` 要 open 才挂载），
@@ -769,7 +792,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
           的新对话页），上方是品牌与工作区选择器；已经有消息时才回到贴底布局。 */}
       <div
         className={
-          newChat
+          centered
             ? "dsh-scroll relative flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-[calc(env(safe-area-inset-bottom,0px)+24px)] pt-6 md:px-6"
             : "relative shrink-0 px-3 pb-[calc(env(safe-area-inset-bottom,0px)+8px)] pt-2 md:px-6 md:pb-4"
         }
@@ -852,7 +875,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
           {newChat && (
             <div className="mb-2 flex flex-wrap items-center gap-1.5">
               {/* 换工作区 = 在该目录开一条新对话：只切当前工作区会让首条消息落到
-                  ensureSession 的「恢复最近对话」上，用户选了工作区却进了旧对话。 */}
+                  该目录最近的那条旧对话里，用户选了工作区却进了旧对话。 */}
               <WorkspacePicker
                 workspaces={workspaces}
                 current={currentWorkspace}
@@ -881,7 +904,10 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
             connLost={connLost}
             connHint={connHint}
             starting={starting}
-            commands={init?.commands ?? []}
+            // `/` 与「+ → 指令」的候选：内置只认本部署的固定白名单，技能来自 CLI 回包
+            // （见 `lib/commands.visibleCommands`）。零进程的新对话页上 `init` 还没有，
+            // 于是只剩白名单——那正是这一页真实可用的东西。
+            commands={visibleCommands(init?.commands ?? [], isMinimalMode(conversation?.mode ?? liveSession?.mode))}
             busy={busy}
             queued={queued}
             placeholder={placeholder}

@@ -43,9 +43,12 @@ function seed() {
 describe("草稿跟着对话走", () => {
   beforeEach(() => seed());
 
-  it("新会话建好后，新对话页按工作区存的草稿迁到新 id 下", async () => {
+  // 「新对话页」是 `activeId === null` 的草稿态（`createSession` 不 spawn）；
+  // 发首条消息时才落地（`materializeNewChat`），草稿键在那一刻迁到新 id。
+  it("会话落地后，新对话页按工作区存的草稿迁到新 id 下", async () => {
     writeDraft("ws:/w", "还没建会话时打的字");
     await useAppStore.getState().createSession("/w");
+    await useAppStore.getState().materializeNewChat();
 
     expect(useAppStore.getState().activeId).toBe("new-1");
     // 键换了字不能丢：Composer 会按新 id 读草稿。
@@ -57,6 +60,7 @@ describe("草稿跟着对话走", () => {
     writeDraft("c1", "c1 的草稿");
     writeDraft("ws:/w", "新对话页的草稿");
     await useAppStore.getState().createSession("/w");
+    await useAppStore.getState().materializeNewChat();
     expect(readDraft("c1")).toBe("c1 的草稿");
   });
 

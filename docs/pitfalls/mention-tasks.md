@@ -35,6 +35,20 @@
   `__remote-workflow`（描述写着 "server-launched sessions only"）。它们只该由服务端
   下发的会话调用，用户在这边敲出来做的是另一件事。按 CLI 自己的分界 `__` 前缀过滤，
   不维护第二份名单（那份清单随版本漂移）。`/` 与 `+ → 指令` **两个入口都走它**。
+- **内置指令只显示本部署白名单，技能继续现读**（`lib/commands.visibleCommands`）：
+  `initialize` 回包会报几十条内置命令（2.1.337 实测 52 条），绝大多数对这个部署没意义
+  （cloud 会话 / design / plugin 作者工具 / workflow 脚本），而且**清单随版本漂移**。
+  界面已经自带专门入口的东西不该在这里重复：模型与推理档位有胶囊、改名有自动标题、
+  MCP / 配置 / 插件有设置页。白名单只有三条——`compact` / `context` / `usage`，
+  都实测是 **CLI 本地处理**（不发模型请求、不写盘、不换会话 id、不改 manager meta），
+  且界面上没有等价入口（`/context` 的价值是**归因**：谁在吃上下文，底栏的用量只给总数）。
+  **明确排除**：`clear`（换会话 id，走 `session.replaced` 那条长链路）、
+  `init`（生成 `CLAUDE.md`；CLI 只在**项目没有 CLAUDE.md 时**才把 `AGENTS.md` 当项目指令
+  加载——本仓库正是这种布局，一敲就让那 21KB 约定失效）、`model`/`effort`（有胶囊；
+  且 `/model` 只改 CLI 进程，manager 的 `metas[id].Model` 不跟着变，`refreshSessions`
+  之后界面退回旧值）、`rename`（自动标题接管）。
+  **技能不能静态化**：那 8 条来自 `~/.claude/skills` 等磁盘目录，用户装删就变。
+  极简模式（`--bare`）下一律为空——CLI 本身就不报命令、技能也不加载。
 - **`COMMAND_LABELS` 要跟得上 CLI 的命令集**：`/` 菜单列全量之后，没收录的命令会露出
   CLI 的英文长句（`Use this skill to configure the Claude Code harness via setti…`）。
   2.1.329 实测的完整命令名可以直接从二进制里捞：

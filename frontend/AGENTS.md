@@ -159,13 +159,42 @@ src/
 - **对话列表**存 `conversations`（后端合并转录+元数据+live），`openConversation(id)` 负责
   `--resume`、切换工作区、回放 transcript、连接 WS；组件不要自己调 `/api/session`。
 - 新建对话用 `createSession`；空对话等首条 prompt 才由后端落元数据，前端不要提前 touch。
-  **`createSession` 先摆「新对话页」再等 id**：`POST /api/session` 要 spawn 子进程再等
-  `initialize` 握手，这几秒里如果还停在旧对话上，用户会以为点了没反应。所以进函数就
-  `setActive(null)`——那正是「还没开始的新对话」（`lib/newChat.isNewChat(null, 0)`）：
-  居中布局与工作区选择器都在，与 id 到手之后的空对话**完全一样**，id 到达时不重排、不闪。
-  草稿跟着换桶（`draftKeyFor(null, 目录)`），拿到 id 后由 `moveDraft` 迁过去。
-  建不起来时 `catch` 里把 `activeId` 放回原来那条（且只在没人抢先切走时），
-  否则用户会被留在一个空的新对话页上、原来那段对话被藏起来。
+  **`createSession` 只摆「草稿态新对话页」，不 spawn、不生成 id**：进函数就
+  `openNewChatDraft()`（`activeId = null` + 写 `ccweb-new-chat` 标记）。claude 进程与
+  对话 id 都要等**首条消息**（`materializeNewChat`）。为什么：
+  ① 每按一次「+」就 spawn 一个约 176MB 的常驻进程、占一格常驻槽位，关标签页后变成
+  没人管的空壳（实测攒下 6 条无转录/无标题/无消息时间的记录）；
+  ② 起进程就得定下模型/提供商/推理档位/权限档位/会话模式五个启动参数，于是在这张页上
+  每改一次选择器都要 `restartSession`（先关进程再重启，几秒白等）；
+  ③ 一旦拿到 id，权限档位那类 PATCH 就会把空对话写成 `--resume` 不起来的幽灵记录。
+  零 id 期间**四个选择器天然免费**：`selectModel` / `setPermissionMode` 本来就有
+  「没有活跃会话就只写 settings」的分支，后端 `createWith` 在没有 `ref.Set` 时正是从
+  `settings` 取这几项——所以请求体不需要多带字段，`newChatMode` 走 `mode` 字段。
+  **侧栏要有一条虚拟的「新对话」行**（`Sidebar.renderDraftRow`，由 `store.newChatDraft`
+  驱动）：草稿态在**后端列表里根本不存在**（没有进程、没有 id），不补这一行的话用户点完
+  「+」看到侧栏毫无变化、像没生效。它钉在**当前工作区**那组最前（落地用的就是该 cwd），
+  不可拖拽、没有管理菜单、不参与「最近更新」排序；搜索时不摆。
+  **不要造一条假的 `ConversationInfo` 塞进 `conversations`**：它会流进排序、拖拽、菜单、
+  归档/置顶那些都需要真实对话 id 的路径，漏一处就是一次 404。
+  `newChatDraft` 与 localStorage 的 `ccweb-new-chat` 是**同一个事实的两份表示**（前者给
+  本次渲染、后者给刷新），只在 `openNewChatDraft` / `setActive` 两处写，别另起写入点。
+  **`bootstrap` 必须认 `ccweb-new-chat` 标记**：不认的话刷新一次就会被「打开最近一条」
+  接走（`activeId === null` 分不清「用户要新对话」与「什么都没有」）。
+  这个标记与 `ccweb-active-session` **互斥写入**：`setActive(id)` 清掉它。
+  旧版本留下的空壳仍然复用（否则用户会同时看到两条「新对话」），那条路径会随空壳消亡。
+  `ensureSession` 只服务 `addWorkspace` / `removeWorkspace` 的「切工作区顺手接上上次那条」，
+  **不要在「新对话页上发消息」时用它**（它会打开该目录最近一条旧对话）。
+- **`/` 指令只显示本部署白名单 + 技能**（`lib/commands.visibleCommands`）：
+  CLI 的 `initialize` 会报几十条内置命令（2.1.337 实测 52 条），绝大多数对这个部署没意义
+  （cloud 会话 / design / plugin 作者工具 / workflow），而且**清单随版本漂移**。白名单是
+  `compact` / `context` / `usage`（都实测是 CLI 本地处理：不花模型、不写盘、不换会话 id、
+  不改 manager meta），界面上没有等价入口。**明确排除**：`clear`（换会话 id，走
+  `session.replaced` 长链路）、`init`（生成 `CLAUDE.md`，而 CLI 只在**项目没有
+  CLAUDE.md 时**才把 `AGENTS.md` 当项目指令加载——本仓库正是这种布局）、`model`/`effort`
+  （有胶囊；且 `/model` 只改 CLI 进程，manager 的 `metas[id].Model` 不跟着变）、
+  `rename`（自动标题接管）、`config`/`mcp`/`doctor`（有设置页）。
+  **技能必须继续从 CLI 回包读非 builtin 项**：它们来自磁盘、会随用户装删变，静态化必然过期。
+  极简模式（`--bare`）下一律为空（CLI 本身就不给命令，技能也不加载）。
 - **工作区行本身就是展开/收起开关**，不要再放单独的箭头按钮；点击**只展开/收起**，
   不切当前工作区、更不替用户打开那个目录的最近一条对话（点一下想看列表却进了旧对话）。
   换工作区只有两条路：点具体对话（`openConversation` 自己会切）或点行尾「+」新建。
@@ -196,9 +225,10 @@ src/
   「新建了但一条消息都没发」的对话，分成两份：
   - `reusable`：cwd **就是**目标工作区的那条 → 直接进去（`openConversation`）、不再新建；
     正站在这条空对话上再点一次才是 no-op（先关连接再重连会让界面闪一下）。
-  - `stale`：其它工作区的空壳，以及本工作区多出来的堆叠 → **新建/复用成功之后逐个
+  - `stale`：其它工作区的空壳，以及本工作区多出来的堆叠 → **进入新对话页时逐个
     `closeSession` 掉**。它们没有转录、没有标题，结束后后端列表连展示都不展示
     （`handleListConversations` 跳过「无转录 + 无标题 + 没在跑」），等于彻底消失。
+    （新版本不再产生空壳，这条只服务旧版本留下的那些。）
   **空壳不能跨工作区复用**：它的 cwd 是创建时那个目录，拿它去接另一个目录的活会让 claude
   在错的地方跑（后端 `handleCreateSession` 对 cwd 与记录不符的 resume 直接回 409）。所以
   「全局唯一」是靠**收掉别处的**达成的，不是靠复用别处的。
@@ -209,9 +239,10 @@ src/
   「两边都没有 cwd」是「无从比较」，拿它当「就是这里」会复用错对话。
   `openConversation` 会自动切当前工作区，所以工作区行尾「+」那条入口也不必自己再判一次
   （它已经先切了）。
-  走这条「进去」的路径要和新建那条**同样先摆「新对话页」再等后端**（`setActive(null)` +
-  失败回滚到原来那条）：`openConversation` 也可能要冷启动握手，停在旧对话上用户会以为
-  点击没生效。
+  走这条「进去」的路径要和新建那条**同样先摆「新对话页」再等后端**（`openNewChatDraft()`
+  + 失败回滚到原来那条）：`openConversation` 也可能要冷启动握手，停在旧对话上用户会以为
+  点击没生效。**不要用 `setActive(null)` 代替 `openNewChatDraft()`**：前者不会写
+  `ccweb-new-chat` 标记，刷新后会被 `bootstrap` 的「打开最近一条」接走。
   以前只判「当前打开的那条正好是空对话」，于是从一条有内容的对话上连点几次「新对话」/
   工作区行尾的「+」就会堆出一串同名空对话（截图复现过），每一条都占一个常驻会话槽位。
   两个边界不能省：① **只在成功之后收**——放在 `POST /api/session` 之前，失败回滚过去
@@ -219,14 +250,34 @@ src/
   `isNewChat(undefined, 0)` 去判一个查不到的 id——那是 true（「刚创建、还没落元数据」），
   会把一条有内容的对话关掉。
   有内容的对话任何情况下都不自动关（这条一直没变）。
+- **历史回放期间不下「这是新对话」的结论**（`ChatPane` 的 `settling`，对齐 DSH 的
+  `ConversationMainPanel` 同名字段）：`openConversation` 的转录是异步拉的，回来之前
+  `itemList` 是空的，`isNewChat` 会把**有内容的旧对话**误判成空对话——界面先闪一下
+  居中 hero、再「啪」地跳回贴底布局。标记由 `store.replayingHistory` 维护，
+  **对已证明是空对话的豁免**（`messages === 0` 且无标题、本机也无消息流）：那种对话
+  只可能落在新对话页上，压住只会白等一次往返（DSH 的 `summaryBlank === true` 同理）。
+  settling 期间**两个分支都不渲染**：居中 hero 是错的结论，`MessageList` 会显示
+  「开始新的对话」这句同样错的话——空那么一下比「闪一下再跳」诚实。
+  与 `starting` 分开：后者是「进程在起」（输入框禁用），这里是「内容还没到」。
+- **新对话页换工作区时草稿不跟着走**（`startConversationIn` 刻意不 `moveDraft`）：
+  `draftKeyFor` 的约定是「别让两个目录共用同一份草稿」，按 `ws:<目录>` 分桶就是为了
+  这个。A 里打了一半切到 B，B 的新对话页必须是空的，切回 A 时那份还在。
+  **别照 DSH 的 `selectWorkspace` 去搬**：它搬的是「同一个会话换归属」（DSH 的空会话
+  **有真实 id**），我们没有 id，搬的就是「A 的草稿覆盖到 B」——A 的字消失、B 里多出
+  一段不属于它的文字。实测踩过：切过去草稿整段跟过去，用户当场报「这样不对」。
+  拿到 id 之后那次 `moveDraft(draftKeyFor(null, dir) → id)` 是另一件事（同一目录内
+  键的迁移），那条要保留。
 - **新建对话页居中**（参照 DSH）：只要当前对话还没开始（`lib/newChat.ts` 的 `isNewChat`：
   没有 activeId，或对话 `messages === 0 && !title` 且 items 为空）`ChatPane` 就把品牌 / 工作区选择器 /
   `Composer` 一起垂直居中（`flex-1` + `my-auto`，内容过高时回落成可滚动，不会裁掉顶部），
   已经有消息时才回到贴底布局。**判定要看对话元数据，不能只看 items 是否为空**：
   打开旧对话时转录是异步拉回来的，只看 items 会让每次点开历史对话先闪一下新对话页。
   上方 `WorkspacePicker` 选中工作区走既有的 `startConversationIn`（切当前工作区 +
-  在该目录新建对话）：只切不建会让首条消息落到 `ensureSession` 的「恢复最近对话」上，
-  用户明明选了工作区却进了旧对话。
+  在该目录新建对话）：只切不建会让首条消息落到旧对话里，用户明明选了工作区却进了旧对话。
+  **新对话页上 `sendPrompt` 也必须走 `createSession`**（不是 `ensureSession`）：后者的
+  语义是「打开这个目录最近一条对话」，归档当前对话（activeId 被置空、摆出新对话页）之后
+  输入的第一句话会因此被投进工作区里最近的那条旧对话。`ensureSession` 只留给
+  `addWorkspace` / `removeWorkspace` 那两处「切工作区时顺手接上它上次那条」。
 - **右侧栏桌面全屏与分栏**：`RightSidebar` 的 `fullscreen` 只存浏览器
   （`ccweb-right-fullscreen`），只在停靠（`docked`）时生效；全屏用 `fixed inset-0 w-full`
   盖住对话区，对话区只 hidden 不卸载。分栏状态是 `tabs[].pane` + `activeA/activeB`，

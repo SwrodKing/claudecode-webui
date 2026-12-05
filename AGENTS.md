@@ -184,6 +184,14 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       `backend/internal/gateway/connectors.go` 的名单是否同步？两侧对不上时表现是
       「装上了但每次调用都弹审批」，不会报错。
 - [ ] 流式路径是否仍满足「替换而非追加」？
+- [ ] 碰了「打开 / 新建对话」？**新对话页是草稿态**（`createSession` 不 spawn、无 id，
+      首条消息才 `materializeNewChat`）。别把 `createSession` 当成「立刻起进程」用；
+      `activeId === null` 要区分「用户要新对话」与「什么都没有」——靠 `ccweb-new-chat`
+      标记（`openNewChatDraft` 写、`setActive` 清），否则刷新一次就被「打开最近一条」接走。
+      发首条消息不许走 `ensureSession`（它是「打开该目录最近一条」）。
+- [ ] 改了 `/` 指令清单？内置只认 `lib/commands.PINNED_COMMANDS`（`compact`/`context`/`usage`），
+      技能继续从 CLI 回包读非 builtin 项、**不要静态化**。加白名单前先确认那条命令是
+      CLI 本地处理、且不碰会话 id / 不写盘 / 不改 manager meta（见坑库 mention-tasks）。
 - [ ] 对话恢复是否用稳定 UUID `--resume`？空对话/归档/删除是否会被误恢复？
       改了「哪些对话进列表」的过滤（墓碑、归档、superseded）时是否**同时想过历史记录页**？
       它和侧栏读同一个接口、同一份 store 列表——只在一处挡掉，就是「用户在界面上

@@ -10,6 +10,69 @@
 import type { CommandInfo } from "../transport/types";
 
 /**
+ * 本部署**固定展示**的内置指令：不查 CLI、不随版本漂移。
+ *
+ * 为什么有个白名单：CLI 的 `initialize` 回包会给出几十条内置命令（2.1.337 实测 52 条），
+ * 其中绝大多数对这个部署没意义（cloud 会话、design 项目、plugin 作者工具、
+ * workflow 脚本…），而且**清单本身随版本漂移**。而这个界面已经自带专门入口的东西
+ * 不该在这里重复出现：模型与推理档位有胶囊、改名有自动标题、MCP / 配置 / 插件
+ * 有设置页。两处入口必然漂移（同 `commandKind` 那条注释的道理）。
+ *
+ * 入选的三条全是 CLI **本地处理**的（实测不发模型请求、不写磁盘、不换会话 id、
+ * 不改 manager 的 meta），而且界面上没有等价入口：
+ *   - `compact`：压缩上下文。长对话必需；自动压缩只在阈值触发，手动这一档不可替代。
+ *   - `context`：上下文占用**归因**（系统提示 / 工具 / MCP / 技能 / 记忆文件各多少）。
+ *     底栏那个用量只给总数，回答不了「技能在偷我多少上下文」「AGENTS.md 到底加载了没」。
+ *   - `usage`：会话花费与时长，CLI 是唯一可靠来源。
+ *
+ * **明确排除的**（每条都有具体理由，别顺手加回来）：
+ *   - `clear`：CLI 会换会话 id，要走 `session.replaced` → `conversation.Rekey` 那条
+ *     长链路（见坑库 frontend-streaming）。把它做成高频入口，风险不对等。
+ *   - `init`：生成 `CLAUDE.md`。CLI 在**项目没有 CLAUDE.md 时**才把 `AGENTS.md`
+ *     当项目指令加载——本仓库正是这种布局，一敲 `/init` 就会让那 21KB 约定失效。
+ *   - `model` / `effort`：胶囊已经覆盖；且 `/model` 只改 CLI 进程，manager 的
+ *     `metas[id].Model` 不会跟着变（只有 WS 的 `model` 控制请求会调 `NoteModelSwitch`），
+ *     `refreshSessions` 之后界面会退回旧值。
+ *   - `rename`：自动标题已经接管；`config` / `mcp` / `doctor` / `plugins`：有专门设置页。
+ */
+export const PINNED_COMMANDS: CommandInfo[] = [
+  {
+    name: "compact",
+    builtin: true,
+    description: "Free up context by summarizing the conversation so far",
+  },
+  {
+    name: "context",
+    builtin: true,
+    description: "Show current context usage",
+  },
+  {
+    name: "usage",
+    builtin: true,
+    description: "Show session cost, plan usage, and what's contributing to your limits",
+  },
+];
+
+/**
+ * 把固定白名单与「这个会话实际有的东西」合成一份给界面用的清单。
+ *
+ * 三个来源各管一段，**不能互相顶替**：
+ *   - 内置：只认 `PINNED_COMMANDS`，不再信 CLI 报的那 52 条（它们随版本漂移、
+ *     且大部分对本部署无意义）；
+ *   - 技能：来自 CLI 回包的**非 builtin** 项（用户/项目/插件装的技能，2.1.337 实测
+ *     8 条）。它们来自磁盘、会随用户操作变，必须现读，不能静态化；
+ *   - 极简模式（`--bare`）：CLI 一条命令都不给，技能也不加载（实测 initialize 的
+ *     `commands` 是空的）。这里**无条件**返回空，不依赖调用方传对：
+ *     极简下这些指令按下去要么没有对象（压缩、上下文占用），要么 CLI 根本不认识。
+ */
+export function visibleCommands(cliCommands: CommandInfo[], minimal: boolean): CommandInfo[] {
+  if (minimal) return [];
+  const skills = cliCommands.filter((c) => commandKind(c) === "skill");
+  const taken = new Set(skills.map((c) => c.name));
+  return [...skills, ...PINNED_COMMANDS.filter((c) => !taken.has(c.name))];
+}
+
+/**
  * 这份命令清单里哪些是**给用户看的**。
  *
  * CLI 的 `initialize` 回包会带上它自己 `isHidden: true` 的内部命令（2.1.329 实测：
