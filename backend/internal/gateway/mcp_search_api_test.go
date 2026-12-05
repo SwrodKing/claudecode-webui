@@ -93,8 +93,7 @@ func TestSearchStatusNeverLeaksPlainKey(t *testing.T) {
 	srv, _ := newTestServer(t, "secret")
 	withMcp(t, srv)
 	key := "sk-search-abcdefgh-1234567890"
-	enabled := true
-	if _, err := srv.d.Settings.Apply(settings.Patch{SearchAPIKey: &key, SearchEnabled: &enabled}); err != nil {
+	if _, err := srv.d.Settings.Apply(settings.Patch{SearchAPIKey: &key}); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	rec := mcpReq(t, srv, http.MethodGet, "/api/search", "secret", "")
@@ -159,8 +158,8 @@ func TestProbeOnlyAcceptsSavedServers(t *testing.T) {
 func TestEnsureSearchMCPRegistersWhenEnabled(t *testing.T) {
 	srv, _ := newTestServer(t, "secret")
 	withMcp(t, srv)
-	key, enabled := "sk-search-key", true
-	if _, err := srv.d.Settings.Apply(settings.Patch{SearchAPIKey: &key, SearchEnabled: &enabled}); err != nil {
+	key := "sk-search-key"
+	if _, err := srv.d.Settings.Apply(settings.Patch{SearchAPIKey: &key}); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if err := srv.EnsureSearchMCP(); err != nil {
@@ -186,7 +185,8 @@ func TestEnsureSearchMCPRegistersWhenEnabled(t *testing.T) {
 		t.Fatalf("注册形态不对: %+v", found)
 	}
 
-	// 状态里仍然回 attached：界面用它说一句「已注册 / 未注册」，但不再给按钮。
+	// 状态里仍然回 attached：它是后端维护的事实，界面不再据此显示「已注册」，
+	// 但「有没有真的写进配置」仍是排障时要看的东西。
 	rec := mcpReq(t, srv, http.MethodGet, "/api/search", "secret", "")
 	var status struct {
 		Attached bool `json:"attached"`
@@ -204,8 +204,8 @@ func TestEnsureSearchMCPRegistersWhenEnabled(t *testing.T) {
 func TestEnsureSearchMCPRepairsLegacyEntry(t *testing.T) {
 	srv, _ := newTestServer(t, "secret")
 	withMcp(t, srv)
-	key, enabled := "sk-search-key", true
-	if _, err := srv.d.Settings.Apply(settings.Patch{SearchAPIKey: &key, SearchEnabled: &enabled}); err != nil {
+	key := "sk-search-key"
+	if _, err := srv.d.Settings.Apply(settings.Patch{SearchAPIKey: &key}); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if _, err := srv.d.Mcp.Save("", mcp.Server{
@@ -232,27 +232,29 @@ func TestEnsureSearchMCPRepairsLegacyEntry(t *testing.T) {
 	}
 }
 
-// 关掉搜索就要把这条服务摘掉：留着它，模型照样看得见两个工具，
-// 点进去只会得到「内置搜索未启用」，等于把开关做成了半成品。
+// 清空密钥就要把这条服务摘掉：留着它，模型照样看得见两个工具，
+// 点进去只会得到「没有配置密钥」，等于把开关做成了半成品。
+//
+// 「清空密钥」是内置搜索唯一的关闭方式（见 EnsureSearchMCP 的注释）。
 func TestEnsureSearchMCPRemovesWhenDisabled(t *testing.T) {
 	srv, _ := newTestServer(t, "secret")
 	withMcp(t, srv)
-	key, enabled := "sk-search-key", true
-	if _, err := srv.d.Settings.Apply(settings.Patch{SearchAPIKey: &key, SearchEnabled: &enabled}); err != nil {
+	key := "sk-search-key"
+	if _, err := srv.d.Settings.Apply(settings.Patch{SearchAPIKey: &key}); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if err := srv.EnsureSearchMCP(); err != nil {
 		t.Fatalf("EnsureSearchMCP: %v", err)
 	}
-	off := false
-	if _, err := srv.d.Settings.Apply(settings.Patch{SearchEnabled: &off}); err != nil {
+	clear := true
+	if _, err := srv.d.Settings.Apply(settings.Patch{SearchClearKey: &clear}); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if err := srv.EnsureSearchMCP(); err != nil {
 		t.Fatalf("EnsureSearchMCP: %v", err)
 	}
 	if _, err := srv.d.Mcp.Find("", mcp.ScopeUser, mcpSearchServer); !errors.Is(err, mcp.ErrNotFound) {
-		t.Fatalf("关掉之后不该还在配置里: %v", err)
+		t.Fatalf("清空密钥之后不该还在配置里: %v", err)
 	}
 	// 再关一次不能报错（启动时幂等调用）。
 	if err := srv.EnsureSearchMCP(); err != nil {
@@ -265,8 +267,8 @@ func TestEnsureSearchMCPRemovesWhenDisabled(t *testing.T) {
 func TestEnsureSearchMCPLeavesFreshEntryAlone(t *testing.T) {
 	srv, _ := newTestServer(t, "secret")
 	userConfig := withMcp(t, srv)
-	key, enabled := "sk-search-key", true
-	if _, err := srv.d.Settings.Apply(settings.Patch{SearchAPIKey: &key, SearchEnabled: &enabled}); err != nil {
+	key := "sk-search-key"
+	if _, err := srv.d.Settings.Apply(settings.Patch{SearchAPIKey: &key}); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if err := srv.EnsureSearchMCP(); err != nil {
@@ -293,8 +295,8 @@ func TestEnsureSearchMCPLeavesFreshEntryAlone(t *testing.T) {
 func TestBuiltinSearchMcpCannotBeEditedOrDeleted(t *testing.T) {
 	srv, _ := newTestServer(t, "secret")
 	withMcp(t, srv)
-	key, enabled := "sk-search-key", true
-	if _, err := srv.d.Settings.Apply(settings.Patch{SearchAPIKey: &key, SearchEnabled: &enabled}); err != nil {
+	key := "sk-search-key"
+	if _, err := srv.d.Settings.Apply(settings.Patch{SearchAPIKey: &key}); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if err := srv.EnsureSearchMCP(); err != nil {
@@ -408,16 +410,16 @@ func TestBuiltinScheduleMcpCannotBeEditedOrDeleted(t *testing.T) {
 	}
 }
 
-// 在 MCP 页把 `ccweb-web` 停用之后，搜索面板不能再写「已注册」。
+// 在 MCP 页把 `ccweb-web` 停用之后，搜索面板要说「已停用」而不是「没配」。
 //
 // `List` 会把停用暂存里的条目一起列出来（界面要能看到并重新启用），所以「列表里有这一条」
-// 不等于「claude 连得上」。判错的两个后果都很直接：面板上写着「已注册，要关就点停用」，
-// 而它早就关了；会话工具规则还会照旧禁掉 WebSearch/WebFetch，模型一条联网工具都不剩。
+// 不等于「claude 连得上」。判错的两个后果都很直接：界面写着「已就绪」，而它早就关了；
+// 会话工具规则还会照旧禁掉 WebSearch/WebFetch，模型一条联网工具都不剩。
 func TestSearchStatusDistinguishesDisabled(t *testing.T) {
 	srv, _ := newTestServer(t, "secret")
 	withMcp(t, srv)
-	key, enabled := "sk-search-key", true
-	if _, err := srv.d.Settings.Apply(settings.Patch{SearchAPIKey: &key, SearchEnabled: &enabled}); err != nil {
+	key := "sk-search-key"
+	if _, err := srv.d.Settings.Apply(settings.Patch{SearchAPIKey: &key}); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if err := srv.EnsureSearchMCP(); err != nil {
@@ -460,7 +462,7 @@ func TestSearchStatusDistinguishesDisabled(t *testing.T) {
 	if !found {
 		t.Fatalf("停用暂存里的服务仍要出现在列表里（界面靠它重新启用）: %+v", payload.User)
 	}
-	if _, deny := SessionToolRules(payload.User, true); len(deny) != 0 {
+	if _, deny := SessionToolRules(payload.User); len(deny) != 0 {
 		t.Fatalf("停用之后不能继续禁内置搜索工具: %v", deny)
 	}
 }

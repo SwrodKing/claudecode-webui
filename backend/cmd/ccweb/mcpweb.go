@@ -241,8 +241,11 @@ func callTool(name string, rawArgs json.RawMessage) toolContent {
 	if err != nil {
 		return errResult("读取设置失败: " + err.Error())
 	}
-	if !cur.SearchEnabled {
-		return errResult("内置搜索未启用：请在「设置 → MCP → 内置搜索」里打开并填写密钥")
+	// 没有密钥就是没启用：这条服务理论上已被 EnsureSearchMCP 摘掉，但子进程可能比
+	// 摘除动作活得久（会话启动时就连上了），所以这里仍要说清原因——模型能据此让用户
+	// 去填密钥，而不是干等一个永远不出现的工具结果。
+	if strings.TrimSpace(cur.SearchAPIKey) == "" {
+		return errResult("内置搜索没有配置密钥：请在「设置 → MCP → 内置搜索」里填好并保存")
 	}
 	base, key, count := cur.SearchBaseURL, cur.SearchAPIKey, cur.SearchCount
 

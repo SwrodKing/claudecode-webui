@@ -61,7 +61,6 @@ beforeEach(() => {
       return Promise.resolve({
         base_url: "https://api.deepseek.com/v1/tools",
         search_count: 10,
-        search_enabled: false,
         search_api_key_set: false,
         search_api_key_masked: "",
         attached: false,
@@ -158,10 +157,10 @@ describe("McpSettings", () => {
         return Promise.resolve({
           base_url: "https://api.deepseek.com/v1/tools",
           search_count: 10,
-          search_enabled: false,
           search_api_key_set: false,
           search_api_key_masked: "",
           attached: false,
+          disabled: false,
           server_name: "ccweb-web",
           command: "/bin/ccweb",
           mcp_supported: true,

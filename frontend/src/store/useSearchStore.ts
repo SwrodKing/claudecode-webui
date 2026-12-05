@@ -1,9 +1,12 @@
 // 「设置 → MCP → 内置搜索」的数据层。
 //
 // 内置搜索 = DeepSeek 的 Search / Fetch API，通过本二进制的 `mcp-web` 子命令
-// 暴露成 MCP 工具。这里只管两件事：读状态、存配置（注册状态由后端 Maintain，
-// 保存配置时会一并同步，界面只显示「已注册 / 未注册」）。
-// 密钥不在前端落盘也不回显明文，只回脱敏值；空输入 = 沿用旧值。
+// 暴露成 MCP 工具。这里只管三件事：读状态、存配置、打一次测试。
+//
+// **没有单独的启停接口**：填了密钥就是启用、清空（`clear_key`）就是关掉，
+// 注册由后端随保存一并同步（见 EnsureSearchMCP）。要临时关掉又不丢密钥，
+// 走 MCP 页的「停用」——那是 MCP 的通用语义，不是这里的第二个开关。
+// 密钥不在前端落盘也不回显，只回是否已设置；空输入 = 沿用旧值。
 import { create } from "zustand";
 import { apiFetch } from "../lib/runtime";
 import { errText } from "../lib/errors";
@@ -14,7 +17,6 @@ export interface SearchPatch {
   api_key?: string;
   clear_key?: boolean;
   count?: number;
-  enabled?: boolean;
 }
 
 interface SearchState {

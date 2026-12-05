@@ -289,16 +289,20 @@ export interface PluginDetailsPayload {
 export interface SearchStatus {
   base_url: string;
   search_count: number;
-  search_enabled: boolean;
   search_api_key_set: boolean;
   search_api_key_masked: string;
-  /** 用户级 MCP 配置里**真的有**这条内置服务（由后端 EnsureSearchMCP 维护）。 */
+  /**
+   * 用户级 MCP 配置里**真的有**这条内置服务（由后端 EnsureSearchMCP 维护）。
+   *
+   * 界面不据此显示「已注册」——注册是用户改不了的事，填了密钥就会发生。
+   * 它只在「有密钥却不在配置里」这种异常态下用来给一句补救提示。
+   */
   attached: boolean;
   /**
    * 这条服务被「停用」摘进了本应用的暂存（不在 claude 的配置里，会话连不上）。
    *
    * 与 `attached` 互斥：`mcp` 列表里两者都会出现，只按「列表里有这一条」判会把它算成
-   * 已注册，面板上就会写着「已注册，要关就点停用」——而它早就关了。
+   * 已注册。这个是**要显示**的：它是用户亲手做的、也能一键恢复的状态。
    */
   disabled: boolean;
   server_name: string;

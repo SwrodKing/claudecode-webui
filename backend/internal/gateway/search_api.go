@@ -19,16 +19,17 @@ import (
 // 安装，本项目没有那条链路；MCP 反而是它已经管起来的东西。
 //
 // 这里的接口分工：
-//   - GET  /api/search          读配置 + 是否已注册（不返回密钥明文）
-//   - POST /api/search/config   保存基地址/密钥/条数/开关（复用 settings 的校验），
+//   - GET  /api/search          读配置 + 是否被停用（不返回密钥明文）
+//   - POST /api/search/config   保存基地址/密钥/条数（复用 settings 的校验），
 //     保存后立刻 EnsureSearchMCP 同步一次注册状态
 //   - POST /api/search/test     用已保存的配置真打一次，验证网关到底支不支持
 //
-// **没有 attach / detach**：这条服务与自动化任务、内置浏览器一样由本应用维护
-// （`EnsureSearchMCP`），界面上只剩「启用」与 MCP 页的「停用」两个开关。
-// 曾经有手工的「注册到 Claude / 移除」两颗按钮，于是同一份用户级配置有了两个入口：
-// MCP 页能删、面板能注册，删掉之后 search_enabled 还是 true、会话规则还放行那两个工具，
-// 但服务不存在——表现就是「搜索莫名其妙不能用」。
+// **没有 attach / detach，也没有「启用」开关**：这条服务与自动化任务、内置浏览器
+// 一样由本应用维护（`EnsureSearchMCP`），开关就是「填没填密钥」。曾经同时存在过
+// 手工注册按钮和一个 `search_enabled` 布尔，于是同一份配置有三个入口：MCP 页能删、
+// 面板能注册、开关还能单独关——任意组合都能造出「服务在、密钥在、工具却拒绝执行」
+// 这种只能翻代码才解释得清的状态。要临时关掉不丢密钥，用 MCP 页的「停用」（那是
+// MCP 的通用语义，把整条服务摘进暂存），不要在这里再造一个开关。
 
 // mcpSearchServer 是写进 claude 的 mcpServers 的键名。
 const mcpSearchServer = "ccweb-web"
@@ -45,7 +46,7 @@ var (
 	}
 )
 
-// SearchToolRules 返回内置搜索启用时该加到会话上的工具规则：允许面板自己的两个
+// SearchToolRules 返回内置搜索注册后该加到会话上的工具规则：允许面板自己的两个
 // 搜索工具、禁止 claude 内置的 WebSearch/WebFetch。
 //
 // 为什么要在会话参数里做，而不是让用户去改 settings.json：
@@ -54,7 +55,7 @@ var (
 //     实测 --disallowedTools 会把它们从延迟名单里一并抹掉，模型看不到也就不会试。
 //   - MCP 工具默认要过 can_use_tool 审批。每搜一次弹一次审批（或被拒一次）之后，
 //     模型就学会不用它了。允许列表让搜索像 Read 一样直接可用——代价是它会自己花钱，
-//     所以调用方必须先确认「用户真的启用了搜索」。
+//     所以调用方必须先确认「这条服务真的在配置里」（有密钥才会注册，见 SessionToolRules）。
 //
 // 规则随会话进程启动而定：注册/取消注册之后新建的会话才生效，与 MCP server 本身的
 // 生命周期一致（都是会话启动时连接的）。
@@ -65,14 +66,14 @@ func SearchToolRules() (allow, deny []string) {
 type searchStatus struct {
 	BaseURL   string `json:"base_url"`
 	Count     int    `json:"search_count"`
-	Enabled   bool   `json:"search_enabled"`
 	KeySet    bool   `json:"search_api_key_set"`
 	KeyMasked string `json:"search_api_key_masked"`
-	// Attached 表示用户级配置里**真的有**这条服务（claude 能连上）。界面只用它说一句
-	// 状态，注册/移除不再由用户点（见 EnsureSearchMCP）。
+	// Attached 表示用户级配置里**真的有**这条服务（claude 能连上）。
+	// 界面不用它说「已注册」——注册由后端维护，用户改不了也不该关心；
+	// 只有 Disabled 这个「用户亲手停用过」的状态要回给界面（那是他能改的）。
 	Attached bool `json:"attached"`
 	// Disabled 表示这条服务被「停用」摘进了本应用的暂存（不在 claude 的配置里）。
-	// 它和 Attached 互斥，界面据此说「已停用（去用户级列表里启用）」而不是「已注册」。
+	// 它和 Attached 互斥，界面据此说「已停用（去用户级列表里启用）」。
 	Disabled bool `json:"disabled"`
 	// ServerName / Command 供界面显示「注册成了什么、用的哪个二进制」。
 	ServerName string `json:"server_name"`
@@ -94,7 +95,6 @@ func (s *Server) searchStatus() searchStatus {
 	out := searchStatus{
 		BaseURL: cur.SearchBaseURL,
 		Count:   cur.SearchCount,
-		Enabled: cur.SearchEnabled,
 		KeySet:  cur.SearchAPIKey != "",
 		// 与设置页其它密钥同一套脱敏（settings.Mask）：同一个密钥在两处显示成
 		// 两种样子，用户会以为存的是两把不同的钥匙。
@@ -141,7 +141,6 @@ func (s *Server) handleSaveSearch(w http.ResponseWriter, r *http.Request) {
 		APIKey   *string `json:"api_key"`
 		ClearKey *bool   `json:"clear_key"`
 		Count    *int    `json:"count"`
-		Enabled  *bool   `json:"enabled"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil {
 		writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
@@ -152,13 +151,12 @@ func (s *Server) handleSaveSearch(w http.ResponseWriter, r *http.Request) {
 		SearchAPIKey:   body.APIKey,
 		SearchClearKey: body.ClearKey,
 		SearchCount:    body.Count,
-		SearchEnabled:  body.Enabled,
 	}); err != nil {
 		writeErr(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	// 启用/改密钥/关掉都要立刻同步注册状态：否则要么等到下次重启才生效（用户以为
-	// 开关没用），要么服务还在、密钥已经换了（工具照旧失败）。
+	// 换密钥/清空钥匙/改基地址都要立刻同步注册：否则要么等到下次重启才生效，
+	// 要么服务还在、密钥已经换了（工具照旧失败）。是否注册完全看「有没有密钥」。
 	if err := s.EnsureSearchMCP(); err != nil {
 		// 配置已经落盘了，这里必须说清楚是哪一步失败，不能让人以为保存没生效。
 		writeErr(w, "配置已保存，但同步 MCP 注册失败: "+err.Error(), http.StatusInternalServerError)
@@ -206,9 +204,9 @@ func (s *Server) handleTestSearch(w http.ResponseWriter, r *http.Request) {
 // EnsureSearchMCP 把内置搜索同步成用户级 MCP 服务（幂等）。
 //
 // 与自动化任务 / 内置浏览器同一套：这条配置归本应用所有，启动时与每次保存设置后
-// 都对齐一次，界面上只剩「启用」与 MCP 页的「停用」两个开关。
+// 都对齐一次。**唯一的开关是「有没有密钥」**——填了即注册，清空即摘掉。
+// 临时关掉又不想重填密钥，走 MCP 页的「停用」（那会把条目录入暂存，重启后保持）。
 //
-// 启用且填了密钥 → 写进配置（带 alwaysLoad，见下）；否则从配置里删掉。
 // 判定「要不要写」不看配置里有没有，而是逐字段比对——老版本注册的条目没有
 // alwaysLoad，只有比对才会被这次启动顺手修好，而不是永远留一颗「重新注册」按钮。
 func (s *Server) EnsureSearchMCP() error {
@@ -216,7 +214,7 @@ func (s *Server) EnsureSearchMCP() error {
 		return nil
 	}
 	cur := s.d.Settings.Get()
-	if !cur.SearchEnabled || cur.SearchAPIKey == "" {
+	if cur.SearchAPIKey == "" {
 		// 不存在也算成功（Delete 对 ErrNotFound 之外才报错）。
 		if err := s.d.Mcp.Delete("", mcp.ScopeUser, mcpSearchServer); err != nil && !errors.Is(err, mcp.ErrNotFound) {
 			return err

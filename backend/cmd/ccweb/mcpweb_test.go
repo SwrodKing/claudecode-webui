@@ -25,14 +25,13 @@ func writeSettingsBody(t *testing.T, body map[string]any) string {
 	return path
 }
 
-// writeSettings 造一份基本的搜索配置。
-func writeSettings(t *testing.T, enabled bool, base, key string) {
+// writeSettings 造一份基本的搜索配置。有没有密钥就是开没开（没有第二个开关）。
+func writeSettings(t *testing.T, base, key string) {
 	t.Helper()
 	writeSettingsBody(t, map[string]any{
 		"search_base_url": base,
 		"search_api_key":  key,
 		"search_count":    5,
-		"search_enabled":  enabled,
 	})
 }
 
@@ -102,11 +101,13 @@ func TestNotificationsAndUnknownMethods(t *testing.T) {
 	}
 }
 
-func TestSearchToolDisabled(t *testing.T) {
-	writeSettings(t, false, "http://127.0.0.1:1", "k")
+// 没有密钥就是没启用（内置搜索没有第二个开关）：服务理论上已被 EnsureSearchMCP
+// 摘掉，但子进程可能比摘除动作活得久（会话启动时就连上了），所以仍要给可读原因。
+func TestMissingKeyExplainsItself(t *testing.T) {
+	writeSettings(t, "http://127.0.0.1:1", "")
 	res := call(t, toolWebSearch, map[string]any{"query": "x"})
-	if !res.IsError || !strings.Contains(textOf(res), "未启用") {
-		t.Fatalf("未启用时应给出可读错误: %+v", res)
+	if !res.IsError || !strings.Contains(textOf(res), "密钥") {
+		t.Fatalf("缺密钥应说明: %+v", res)
 	}
 }
 
@@ -120,7 +121,7 @@ func TestSearchToolSuccess(t *testing.T) {
 		]}`))
 	}))
 	defer srv.Close()
-	writeSettings(t, true, srv.URL, "secret")
+	writeSettings(t, srv.URL, "secret")
 
 	res := call(t, toolWebSearch, map[string]any{"query": "deepseek 新闻"})
 	if res.IsError {
@@ -145,19 +146,11 @@ func TestFetchToolReturnsMarkdown(t *testing.T) {
 		_, _ = w.Write([]byte("# 标题\n\n正文"))
 	}))
 	defer srv.Close()
-	writeSettings(t, true, srv.URL, "k")
+	writeSettings(t, srv.URL, "k")
 
 	res := call(t, toolWebFetch, map[string]any{"url": "https://example.com/a"})
 	if res.IsError || !strings.Contains(textOf(res), "正文") {
 		t.Fatalf("抓取结果 = %+v", res)
-	}
-}
-
-func TestMissingKeyExplainsItself(t *testing.T) {
-	writeSettings(t, true, "http://127.0.0.1:1", "")
-	res := call(t, toolWebSearch, map[string]any{"query": "x"})
-	if !res.IsError || !strings.Contains(textOf(res), "密钥") {
-		t.Fatalf("缺密钥应说明: %+v", res)
 	}
 }
 
@@ -194,7 +187,6 @@ func TestSearchUsesConfiguredProxy(t *testing.T) {
 		"search_base_url": "http://upstream.invalid/v1/tools",
 		"search_api_key":  "k",
 		"search_count":    3,
-		"search_enabled":  true,
 		"proxy_url":       proxy.URL,
 	})
 	search.SetProxySource(proxySource())

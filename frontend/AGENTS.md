@@ -83,7 +83,7 @@ src/
   store/useSidebarStore.ts 右侧栏数据（文件树/Git/预览，所有 fetch 收敛在这里）
   store/useSkillsStore.ts  设置页技能数据（/api/skills 的列表与正文）
   store/useMcpStore.ts     设置页 MCP 数据（/api/mcp 的列表、探测结果、停用开关）
-  store/useSearchStore.ts  内置搜索数据（/api/search 的配置、测试结果、注册状态）
+  store/useSearchStore.ts  内置搜索数据（/api/search 的配置、测试结果、停用状态）
   store/useBrowserStore.ts 内置浏览器运行时数据（/api/browser 的安装/进度/内核可用性）
   store/usePluginStore.ts  设置页插件数据（/api/plugins 的列表/任务轮询/详情）
   store/useDirsStore.ts    设置页「目录」数据（飞牛已授权目录的列表/撤销）

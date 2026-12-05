@@ -993,8 +993,7 @@ func TestSearchSettingsDefaultsAndPatch(t *testing.T) {
 	base := "https://gw.example.com/api/v1/tools/"
 	key := "sk-test-1"
 	count := 20
-	enabled := true
-	pub, err := s.Apply(Patch{SearchBaseURL: &base, SearchAPIKey: &key, SearchCount: &count, SearchEnabled: &enabled})
+	pub, err := s.Apply(Patch{SearchBaseURL: &base, SearchAPIKey: &key, SearchCount: &count})
 	if err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
@@ -1005,8 +1004,8 @@ func TestSearchSettingsDefaultsAndPatch(t *testing.T) {
 	if !pub.SearchAPIKeySet || pub.SearchAPIKeyMask != Mask(key) {
 		t.Fatalf("密钥脱敏 = %q / set=%v", pub.SearchAPIKeyMask, pub.SearchAPIKeySet)
 	}
-	if pub.SearchCount != 20 || !pub.SearchEnabled {
-		t.Fatalf("条数/开关 = %d/%v", pub.SearchCount, pub.SearchEnabled)
+	if pub.SearchCount != 20 {
+		t.Fatalf("条数 = %d", pub.SearchCount)
 	}
 	// 落盘后重新打开仍在。
 	re, err := Open(path)
@@ -1029,6 +1028,53 @@ func TestSearchSettingsDefaultsAndPatch(t *testing.T) {
 	pub, err = s.Apply(Patch{SearchClearKey: &clearTrue})
 	if err != nil || pub.SearchAPIKeySet {
 		t.Fatalf("clear_search_key 没生效: %v %v", err, pub.SearchAPIKeySet)
+	}
+}
+
+// 老配置里的 `search_enabled` 开关要按原意收掉：关掉过的人不该在升级后被
+// 悄悄打开并开始花搜索费。
+func TestOpenRetiresSearchEnabledFlag(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		flag    bool
+		wantKey string
+	}{
+		{name: "开着", flag: true, wantKey: "sk-keep"},
+		{name: "关着", flag: false, wantKey: ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "settings.json")
+			body, _ := json.Marshal(map[string]any{
+				"search_base_url": "https://api.deepseek.com/v1/tools",
+				"search_api_key":  "sk-keep",
+				"search_count":    10,
+				"search_enabled":  c.flag,
+			})
+			if err := os.WriteFile(path, body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s, err := Open(path)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			if got := s.Get().SearchAPIKey; got != c.wantKey {
+				t.Fatalf("密钥 = %q，想要 %q", got, c.wantKey)
+			}
+			if s.Get().LegacySearchEnabled != nil {
+				t.Fatal("残键应当被清掉，不该继续留在内存态里")
+			}
+			// 落盘一次之后老键就不该再出现在文件里（否则每次启动都要重新判定一遍）。
+			if _, err := s.Apply(Patch{}); err != nil {
+				t.Fatalf("Apply: %v", err)
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), "search_enabled") {
+				t.Fatalf("写回后仍留着 search_enabled: %s", raw)
+			}
+		})
 	}
 }
 

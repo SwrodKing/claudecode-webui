@@ -482,10 +482,21 @@ type Settings struct {
 
 	// 内置搜索（DeepSeek Search / Fetch API）。密钥与对话用的密钥分开：
 	// 搜索按次计费，不能指望用户愿意把对话密钥复用出去。
+	//
+	// **没有「启用」布尔**：填了密钥就是启用，清空密钥就是关掉。曾经有一个
+	// `search_enabled` 与之并存，于是「有没有密钥」和「开没开」是两件事，界面上
+	// 一颗开关、MCP 页一颗停用，任意组合都会留下「服务在、密钥在、工具却拒绝执行」
+	// 这种只能靠翻代码才解释得清的状态。临时关掉不丢密钥仍可以走 MCP 页的「停用」
+	// （把整条服务摘进暂存，那本就是 MCP 的通用语义）。
 	SearchBaseURL string `json:"search_base_url"`
 	SearchAPIKey  string `json:"search_api_key"`
 	SearchCount   int    `json:"search_count"`
-	SearchEnabled bool   `json:"search_enabled"`
+
+	// LegacySearchEnabled 只用于读旧配置：旧版把「固定搜索开关」单独存一份，
+	// 现在启用与否就是「有没有密钥」。读到 false 且确实填了密钥，Open 时清空密钥
+	// （见 retireSearchEnabled）——语义仍然是「用户当时没启用」，只是不能再从
+	// 一个开关去表达它；读到 true 则什么都不用做（有密钥即启用）。
+	LegacySearchEnabled *bool `json:"search_enabled,omitempty"`
 
 	// 以下字段已废弃，仅用于把旧配置迁移成 provider；迁移后会被清空。
 	LegacyBaseURL   string `json:"base_url,omitempty"`
@@ -536,7 +547,6 @@ type Public struct {
 	SearchAPIKeySet  bool   `json:"search_api_key_set"`
 	SearchAPIKeyMask string `json:"search_api_key_masked"`
 	SearchCount      int    `json:"search_count"`
-	SearchEnabled    bool   `json:"search_enabled"`
 
 	// TCP 直连访问。密码摘要永不回传，只回「是否已设置」。
 	TCPEnabled     bool `json:"tcp_enabled"`
@@ -614,7 +624,6 @@ type Patch struct {
 	SearchAPIKey   *string `json:"search_api_key"`
 	SearchClearKey *bool   `json:"search_clear_key"`
 	SearchCount    *int    `json:"search_count"`
-	SearchEnabled  *bool   `json:"search_enabled"`
 }
 
 // Store 是带锁的内存态 + 磁盘持久化。
@@ -646,6 +655,25 @@ func Open(path string) (*Store, error) {
 	}
 	normalizePreferences(&s.cur)
 	return s, nil
+}
+
+// retireSearchEnabled 收掉已废弃的 `search_enabled` 开关。
+//
+// 现在「启用内置搜索」就是「填了搜索密钥」，没有第二个维度。老配置里那个布尔有两种
+// 残留，各自的意思不一样：
+//   - `true`：本来就在用 → 有密钥即启用，什么都不用做；
+//   - `false` 且填着密钥：用户明确关掉过（比如嫌按次计费）。合并成「有密钥即启用」
+//     会把它**悄悄打开并开始花钱**，所以这里清空密钥——语义保持「没启用」，代价是
+//     用户想再开时得重新填一次。
+//
+// 残键只在内存态里清掉；文件里的那一行要等下一次 Apply 落盘才消失（Open 自己不写盘）。
+// 这没关系：迁移是幂等的，重启多少次都得到同一个结果。
+func retireSearchEnabled(v *Settings) {
+	flag := v.LegacySearchEnabled
+	v.LegacySearchEnabled = nil
+	if flag != nil && !*flag {
+		v.SearchAPIKey = ""
+	}
 }
 
 // normalizePreferences 给老配置补上界面偏好默认值。
@@ -720,6 +748,7 @@ func normalizePreferences(v *Settings) {
 	if v.SearchCount < SearchMinCount || v.SearchCount > SearchMaxCount {
 		v.SearchCount = DefaultSearchCount
 	}
+	retireSearchEnabled(v)
 	if v.ProxyURL != "" {
 		// 校验不过一律丢弃：手改配置留下的 `socks5://…` 会让 claude 每一轮都报
 		// `UnsupportedProxyProtocol`（见 NormalizeProxyURL），比直连更糟。
@@ -1150,7 +1179,6 @@ func (s *Store) Public() Public {
 		SearchAPIKeySet:           cur.SearchAPIKey != "",
 		SearchAPIKeyMask:          Mask(cur.SearchAPIKey),
 		SearchCount:               cur.SearchCount,
-		SearchEnabled:             cur.SearchEnabled,
 		Path:                      s.path,
 	}
 	for _, p := range cur.Providers {
@@ -1344,9 +1372,6 @@ func (s *Store) Apply(p Patch) (Public, error) {
 			return Public{}, fmt.Errorf("settings: 搜索结果数必须在 %d–%d 之间", SearchMinCount, SearchMaxCount)
 		}
 		next.SearchCount = n
-	}
-	if p.SearchEnabled != nil {
-		next.SearchEnabled = *p.SearchEnabled
 	}
 
 	// 选中的提供商被删掉时清空选择，避免悬空引用。

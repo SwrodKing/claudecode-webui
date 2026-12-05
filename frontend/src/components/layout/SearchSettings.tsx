@@ -4,9 +4,10 @@
 // `ccweb mcp-web` 子命令，由它去调网关的 /search 与 /fetch。
 // 一次搜索是一次 HTTP 请求，不额外花模型回合；密钥与对话用的分开填。
 //
-// **这一块没有「注册 / 移除」按钮**：这条服务与自动化任务、内置浏览器一样由后端维护
-// （`EnsureSearchMCP`），启用开关就是它的开关。以前那两个按钮让同一份用户级配置有了
-// 两个入口——MCP 页能删、这里能注册，删完设置里还写着「已启用」，工具却没了。
+// **这一块没有「注册 / 移除」，也没有单独的启停开关**：这条服务与自动化任务、
+// 内置浏览器一样由后端维护（`EnsureSearchMCP`），开关就是「填没填密钥」。以前
+// 注册按钮与一个 `search_enabled` 布尔同时存在，同一份配置有了三个入口，删完
+// 设置里还写着「已启用」而工具已经没了——那正是要避免的状态。
 import { useEffect, useState } from "react";
 import { NO_AUTOFILL } from "../../lib/autofill";
 import { useT } from "../../lib/i18n";
@@ -47,18 +48,20 @@ export function SearchSettings() {
     setCount(String(status.search_count));
   }, [status]);
 
-  const enabled = status?.search_enabled ?? false;
+  const ready = status?.search_api_key_set ?? false;
 
-  // 折叠成一行时要能看出「现在是什么状态」：否则收起来之后既不知道开没开，
-  // 也看不出有没有注册到 Claude，用户还得点开确认一遍，省空间的代价就白付了。
-  // 启停状态不重复写一遍——右边那颗按钮的文案（启用 / 已启用）已经说明了这件事。
-  // 状态还没读到时不写「未注册」——那是把「不知道」说成了「没配」。
-  // 停用与已注册是两个不同的答案：前者在 MCP 页被摘进了本应用的暂存，会话连不上。
+  // 折叠成一行时要能看出「现在是什么状态」：否则收起来之后既不知道配没配好，
+  // 用户还得点开确认一遍，省空间的代价就白付了。
+  //
+  // 只报用户能改变的那件事（有没有密钥 / 是不是被停用）：
+  //  - 不报「已注册」——注册由后端维护，用户既改不了也不该关心（填了密钥就会注册，
+  //    这是同一件事的两种说法）；
+  //  - 状态还没读到时不写「未配置」——那是把「不知道」说成了「没配」。
+  // 「已停用」必须留着：它和「没密钥」是两个不同的答案，前者点一下就能恢复，
+  // 后者要去填密钥；混成一句话，用户就查不到「搜索为什么没了」。
   const summary = status
     ? [
-        ...(status.mcp_supported
-          ? [status.attached ? t("已注册", "Registered") : status.disabled ? t("已停用", "Disabled") : t("未注册", "Not registered")]
-          : []),
+        ...(status.disabled ? [t("已停用", "Disabled")] : ready ? [t("已就绪", "Ready")] : [t("未配置密钥", "No API key")]),
         ...(error ? [t("出错", "Error")] : []),
       ].join(" · ")
     : "";
@@ -80,30 +83,21 @@ export function SearchSettings() {
   return (
     // 折叠成一行：这块是「设置 → MCP」页最上面的一块，但它只有配好之后才需要动，
     // 平时占掉的大半屏把下面的服务列表推到了看不见的地方（手机上尤其明显）。
-    // 用库里已有的 Collapsible（与工具卡片、思考过程同一套外观与键盘行为），
-    // 摘要报状态、右侧留启停按钮——收起时既看得出开没开，也不用点开才能启用。
+    // 用库里已有的 Collapsible（与工具卡片、思考过程同一套外观与键盘行为）。
+    //
+    // **标题行右侧没有启停开关**：填了密钥就是启用、清空就是关掉，那颗按钮与
+    // 表单里的「保存 / 清除密钥」是同一件事的第三种说法（见下面的说明文字）。
     <div className="mb-5">
       <Collapsible
         title={t("内置搜索（DeepSeek）", "Built-in search (DeepSeek)")}
         icon={<IconGlobe size={13} />}
         summary={summary}
         tone="muted"
-        actions={
-          <Button
-            size="sm"
-            variant={enabled ? "primary" : "secondary"}
-            disabled={busy}
-            aria-pressed={enabled}
-            onClick={() => void save({ enabled: !enabled })}
-          >
-            {enabled ? t("已启用", "Enabled") : t("启用", "Enable")}
-          </Button>
-        }
       >
         <p className="mb-2 text-[11px] leading-relaxed text-muted">
           {t(
-            "走 DeepSeek 的 Search / Fetch API：一次搜索是一次 HTTP 请求，不额外花模型回合。一次请求最多 50 条。",
-            "Uses the DeepSeek Search / Fetch API: one search is one HTTP request, no extra model turn. Up to 50 results per request.",
+            "走官方 DeepSeek 或中转网关的 Search / Fetch API：一次搜索是一次 HTTP 请求，不额外花模型回合。一次请求最多 50 条。",
+            "Uses the official DeepSeek or a relay gateway Search / Fetch API: one search is one HTTP request, no extra model turn. Up to 50 results per request.",
           )}
         </p>
 
@@ -171,35 +165,35 @@ export function SearchSettings() {
           )}
         </div>
 
-        {/* 「已注册」这一档不写任何说明：折叠头部的摘要已经报过「已注册」，
-            展开后再解释一遍注册到哪个文件、要关去哪儿关，只会把表单挤长。 */}
-        {status && !status.attached && (
+        {/* 这里只说「现在为什么用不了 / 还能怎么改」，不再解释注册细节：
+            注册由后端维护，填密钥即注册、清空即摘掉——那是同一件事的两种说法。 */}
+        {status && (
           <div className="mt-3 border-t border-line pt-2 text-[11px] leading-relaxed text-muted">
             {!status.mcp_supported ? (
               <span>{t("这套部署没有启用 MCP 管理，无法注册到 Claude。", "MCP management is not enabled in this deployment.")}</span>
             ) : status.disabled ? (
               // 用户在 MCP 页点过「停用」：配置已经摘进本应用的暂存，会话连不上。
-              // 这一行不能写「已注册」——那会让「搜索为什么用不了」变成一个谜。
+              // 这一行不能写「已就绪」——那会让「搜索为什么用不了」变成一个谜。
               <span className="text-warn">
                 {t(
                   "已停用——下面的用户级列表里「启用」它，搜索工具才会重新接上。",
                   "Disabled — use Enable on it in the user-scope list below to bring the search tools back.",
                 )}
               </span>
-            ) : enabled && status.search_api_key_set ? (
-              // 启用且有密钥却不在配置里：正常路径上不会停在这（保存即同步）。
+            ) : ready && !status.attached ? (
+              // 有密钥却不在配置里：正常路径上不会停在这（保存即同步）。
               // 说清楚怎么补，而不是留一句「正在注册」永远转下去。
               <span className="text-warn">
                 {t(
-                  "已启用，但这条服务还不在 MCP 配置里——再保存一次即可补上。",
-                  "Enabled, but the server is not in the MCP config yet — save once more to add it.",
+                  "密钥已保存，但这条服务还不在 MCP 配置里——再保存一次即可补上。",
+                  "The key is saved but the server is not in the MCP config yet — save once more to add it.",
                 )}
               </span>
             ) : (
               <span>
                 {t(
-                  "启用并保存密钥后，会自动注册成 ccweb-web（下面用户级列表里能看到它）。",
-                  "Enabling it with a saved key registers ccweb-web automatically (it then shows up in the user-scope list below).",
+                  "填好密钥并保存即启用；清空密钥即关掉。想临时关掉又不丢密钥，去下面的用户级列表里「停用」。",
+                  "Saving a key enables it; clearing the key turns it off. To switch it off without losing the key, use Disable in the user-scope list below.",
                 )}
               </span>
             )}

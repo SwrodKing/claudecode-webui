@@ -297,7 +297,7 @@ func main() {
 		if err != nil {
 			return nil, nil
 		}
-		allow, deny = gateway.SessionToolRules(payload.User, store.Get().SearchEnabled)
+		allow, deny = gateway.SessionToolRules(payload.User)
 		// 官方连接器（Notion / Linear / 企业微信 / 腾讯会议 / 飞书 / 钉钉）也预先放行：
 		// 腾讯会议一条就有 36 个工具，逐个弹审批等于让用户放弃这个能力。
 		// 只放行目录里登记过、且真的在配置里的用户级服务。

@@ -16,22 +16,25 @@ func TestSessionToolRulesIgnoresDisabledServers(t *testing.T) {
 	schedule := mcp.Server{Name: ScheduleMCPServer, Scope: mcp.ScopeUser, Disabled: true}
 	browser := mcp.Server{Name: BrowserMCPServer, Scope: mcp.ScopeUser, Disabled: true}
 
-	allow, deny := SessionToolRules([]mcp.Server{search, schedule, browser}, true)
+	allow, deny := SessionToolRules([]mcp.Server{search, schedule, browser})
 	if len(allow) != 0 || len(deny) != 0 {
 		t.Fatalf("停用的服务不该产生任何规则: allow=%v deny=%v", allow, deny)
 	}
 
 	// 项目级条目（同名）同样不算：规则只认用户级那几条内置服务。
 	project := mcp.Server{Name: SearchMCPServer, Scope: mcp.ScopeProject}
-	if allow, deny := SessionToolRules([]mcp.Server{project}, true); len(allow) != 0 || len(deny) != 0 {
+	if allow, deny := SessionToolRules([]mcp.Server{project}); len(allow) != 0 || len(deny) != 0 {
 		t.Fatalf("项目级同名条目不该产生规则: allow=%v deny=%v", allow, deny)
 	}
 }
 
-// 启用中的内置搜索：放行两个 MCP 工具，同时禁掉会被它抢选择的原生工具。
+// 注册中的内置搜索：放行两个 MCP 工具，同时禁掉会被它抢选择的原生工具。
+//
+// 「在配置里」就是唯一条件——内置搜索没有第二个开关了，没密钥时 EnsureSearchMCP
+// 已经把这条摘掉，走进来的必然是启用中的。
 func TestSessionToolRulesForActiveSearch(t *testing.T) {
 	user := []mcp.Server{{Name: SearchMCPServer, Scope: mcp.ScopeUser}}
-	allow, deny := SessionToolRules(user, true)
+	allow, deny := SessionToolRules(user)
 	if len(allow) != len(searchAllowedTools) {
 		t.Fatalf("allow = %v", allow)
 	}
@@ -43,12 +46,6 @@ func TestSessionToolRulesForActiveSearch(t *testing.T) {
 	if len(deny) != 2 || deny[0] != "WebSearch" || deny[1] != "WebFetch" {
 		t.Fatalf("deny = %v", deny)
 	}
-
-	// 总开关关掉时搜索那条一条规则都不加：否则内置的 WebSearch/WebFetch 被挡掉、
-	// 换上的 mcp 工具又因为 `search_enabled=false` 自己拒绝执行。
-	if allow, deny := SessionToolRules(user, false); len(allow) != 0 || len(deny) != 0 {
-		t.Fatalf("搜索没启用时不该有任何规则: allow=%v deny=%v", allow, deny)
-	}
 }
 
 // 自动化任务与内置浏览器的工具同样「注册了才放行」——每一步都弹审批的话，
@@ -58,7 +55,7 @@ func TestSessionToolRulesForScheduleAndBrowser(t *testing.T) {
 		{Name: ScheduleMCPServer, Scope: mcp.ScopeUser},
 		{Name: BrowserMCPServer, Scope: mcp.ScopeUser},
 	}
-	allow, deny := SessionToolRules(user, false)
+	allow, deny := SessionToolRules(user)
 	if len(deny) != 0 {
 		t.Fatalf("搜索没注册时不该有 deny: %v", deny)
 	}
