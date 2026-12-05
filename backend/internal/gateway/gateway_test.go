@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1531,5 +1532,153 @@ func TestResumeSessionFallsBackToRequestedMode(t *testing.T) {
 	}
 	if mgr.lastMode != manager.ModeMinimal {
 		t.Fatalf("mode = %q，记录里没有时应当用请求里带的 minimal", mgr.lastMode)
+	}
+}
+
+// 退出时必须关掉 unix listener：net.UnixListener 的 unlink 只在 Close 时发生，
+// 而 ccweb 的退出路径是 os.Exit（不跑 defer）。不关的话 socket 文件会留在磁盘上、
+// 却没有任何进程在听——前置网关连上去被拒，用户看到 502 且只能靠重启恢复。
+// 见 docs/pitfalls/gateway-socket.md。
+func TestCloseUnixRemovesSocketFile(t *testing.T) {
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "app.sock")
+
+	s, _ := newTestServer(t, "tok")
+	s.d.Cfg.AdminSock = sock
+
+	done := make(chan error, 1)
+	go func() { done <- s.ListenAndServe() }()
+
+	// 等 socket 文件出现（ListenAndServe 前半段是同步的，起 listener 后阻塞在 Serve）。
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(sock); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("socket 文件未出现")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	s.CloseUnix()
+
+	// Close 之后内核会 unlink，文件必须消失。
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(sock); os.IsNotExist(err) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("CloseUnix 之后 socket 文件仍在: %s", sock)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// 启动时不能无条件删 socket：文件可能属于另一个还活着的实例。
+// 无条件 Remove 会让两个进程互相踩，最终留下一个没人听的孤儿文件。
+func TestListenAndServeRefusesWhenSocketTaken(t *testing.T) {
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "app.sock")
+
+	// 占用 socket，模拟「已有实例在跑」。
+	holder, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("占位 listener: %v", err)
+	}
+	defer holder.Close()
+
+	s, _ := newTestServer(t, "tok")
+	s.d.Cfg.AdminSock = sock
+
+	err = s.ListenAndServe()
+	if err == nil {
+		t.Fatal("socket 已被监听时不应启动成功")
+	}
+	if !strings.Contains(err.Error(), "已被其他进程监听") {
+		t.Fatalf("错误信息应说明实例冲突，得到: %v", err)
+	}
+	// 关键：占位者的文件不能被删掉。
+	if _, statErr := os.Stat(sock); statErr != nil {
+		t.Fatalf("不应删掉别人的 socket 文件: %v", statErr)
+	}
+}
+
+// 死文件（没人听）必须能被接管：这是「上次被 SIGKILL」的正常恢复路径。
+func TestListenAndServeTakesOverStaleSocket(t *testing.T) {
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "app.sock")
+
+	// 造一个死文件：listen 后直接 Close（不 unlink 用 SetUnlinkOnClose(false)）。
+	stale, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("造死文件: %v", err)
+	}
+	if ul, ok := stale.(*net.UnixListener); ok {
+		ul.SetUnlinkOnClose(false)
+	}
+	_ = stale.Close()
+
+	if _, err := os.Stat(sock); err != nil {
+		t.Fatalf("死文件应保留在磁盘上: %v", err)
+	}
+
+	s, _ := newTestServer(t, "tok")
+	s.d.Cfg.AdminSock = sock
+
+	done := make(chan error, 1)
+	go func() { done <- s.ListenAndServe() }()
+	defer s.CloseUnix()
+
+	// 必须能接管并真正在听。
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if c, err := net.Dial("unix", sock); err == nil {
+			_ = c.Close()
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("未能接管死文件")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// 优雅退出时 CloseUnix 会关掉 listener，Serve 随即以 net.ErrClosed 返回。
+// 那必须当作正常结束（返回 nil）：否则每次退出都会多一条「服务退出: use of
+// closed network connection」日志、并以退出码 1 结束，掩盖真正的启动失败。
+func TestCloseUnixMakesListenAndServeExitCleanly(t *testing.T) {
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "app.sock")
+
+	s, _ := newTestServer(t, "tok")
+	s.d.Cfg.AdminSock = sock
+
+	done := make(chan error, 1)
+	go func() { done <- s.ListenAndServe() }()
+
+	// 等它真的在听。
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if c, err := net.Dial("unix", sock); err == nil {
+			_ = c.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("未开始监听")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	s.CloseUnix()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("CloseUnix 触发的退出应是干净结束，得到错误: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("CloseUnix 之后 ListenAndServe 未返回")
 	}
 }

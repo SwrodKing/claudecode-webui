@@ -407,12 +407,18 @@ func main() {
 	startAttachSweep(watchCtx, attachStore, logger)
 
 	// 收到 TERM/INT 时优雅退出：关掉全部子进程，避免 claude 变孤儿。
+	//
+	// 退出前必须关 listener：`os.Exit` 不跑 defer，也不等内核回收——
+	// net.UnixListener 的 unlink 只发生在 Close 那一刻。不关的话 socket 文件
+	// 留在磁盘上，而它已经没有任何进程在听；前置网关连上去必被拒，
+	// 用户看到的就是「Bad Gateway」、且只能靠重启应用恢复。
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
 	go func() {
 		<-stop
 		stopWatch()
 		mgr.CloseAll()
+		srv.CloseUnix()
 		os.Exit(0)
 	}()
 

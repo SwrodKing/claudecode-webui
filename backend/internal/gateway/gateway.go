@@ -11,6 +11,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"ccweb/backend/internal/agent/manager"
@@ -191,6 +193,10 @@ type Server struct {
 	// tcpOpMu 串行化「改端口/开关 + 落盘」这一整段：两个标签页同时保存时，
 	// 不能让监听和 settings.json 各自保留不同请求的结果。
 	tcpOpMu sync.Mutex
+
+	// unixLn 是当前 unix socket 的 listener，只用于退出时 Close（触发 unlink）。
+	// 见 CloseUnix：不关它的话 socket 文件会留在磁盘上却没人听。
+	unixLn net.Listener
 
 	// debug 是调试通道（--debug / CCWEB_DEBUG_ADDR）的监听状态。
 	// 它与 tcp 完全独立：开关来自启动参数、只在启动时确定，运行期不改也不关。
@@ -487,6 +493,47 @@ func (s *Server) authed(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// unixProbeTimeout 是「启动前探测 socket 是否已被别人监听」的等待上限。
+//
+// 只为区分死文件与活 listener：本地 unix connect 要么立刻成功，要么立刻被拒，
+// 给 timeout 只是防一个半死不活的 listener 把启动卡住。
+const unixProbeTimeout = 2 * time.Second
+
+// isStaleSockErr 判断探测失败是否属于「文件在、但没人听」。
+//
+// 这两种才是可以安全 Remove 的死文件。其它错误（权限不足、父目录不可达）必须
+// 直接报出去：把它们当死文件去删，只会让真正的配置问题变成一句误导性的
+// 「监听 xxx 失败」。
+func isStaleSockErr(err error) bool {
+	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT)
+}
+
+// setUnixListener 记下 unix listener，供退出时 Close。
+func (s *Server) setUnixListener(ln net.Listener) {
+	s.tcp.mu.Lock()
+	s.unixLn = ln
+	s.tcp.mu.Unlock()
+}
+
+// CloseUnix 关闭 unix socket 并让内核 unlink 文件。
+//
+// 必须在 `os.Exit` **之前**调用：`os.Exit` 不执行 defer，listener 来不及关，
+// 文件就留在磁盘上——它没有主人，任何 connect 都被拒（ECONNREFUSED），
+// 前置网关的 /app/ClaudeCode 因此一路 502，直到下次成功启动把它覆盖掉。
+//
+// Close 之后的 unlink 是 net.UnixListener 的默认行为（SetUnlinkOnClose 未显式
+// 关掉）。所以这里只需 Close，不要额外 `os.Remove`：那会删掉可能已经属于
+// 新实例的文件。
+func (s *Server) CloseUnix() {
+	s.tcp.mu.Lock()
+	ln := s.unixLn
+	s.unixLn = nil
+	s.tcp.mu.Unlock()
+	if ln != nil {
+		_ = ln.Close()
+	}
+}
+
 // ListenAndServe 先起 unix socket（阻塞），再起 TCP 端口（后台）。
 //
 // TCP 监听失败不退出进程：那样用户连设置页都进不去改端口。失败只记日志，
@@ -496,7 +543,19 @@ func (s *Server) ListenAndServe() error {
 	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
 		return fmt.Errorf("gateway: 创建 socket 目录: %w", err)
 	}
-	// 上次进程残留的 socket 文件会让 Listen 直接失败。
+	// 先探活再决定要不要删：文件存在 ≠ 没人听。
+	//
+	// 不能无条件 `os.Remove`：那个文件可能是**另一个还活着的进程**的 listener。
+	// 删掉它之后对方的 Close 会把新文件一起 unlink（net.UnixListener 默认
+	// SetUnlinkOnClose），两条入口同时指向空路径，前置网关拿到 ECONNREFUSED
+	// → 用户看到 502，且只能靠重启恢复。
+	if c, err := net.DialTimeout("unix", sock, unixProbeTimeout); err == nil {
+		_ = c.Close()
+		return fmt.Errorf("gateway: %s 已被其他进程监听（同一数据目录只允许一个实例）", sock)
+	} else if !isStaleSockErr(err) {
+		return fmt.Errorf("gateway: 探测 %s: %w", sock, err)
+	}
+	// 走到这里说明是死文件（上次进程被 SIGKILL、或退出时没 unlink），清掉重建。
 	if err := os.Remove(sock); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("gateway: 清理旧 socket: %w", err)
 	}
@@ -507,6 +566,7 @@ func (s *Server) ListenAndServe() error {
 	if err := os.Chmod(sock, 0o660); err != nil {
 		s.log.Printf("chmod socket 失败: %v", err)
 	}
+	s.setUnixListener(ln)
 	// 端口访问默认关闭；开启后才监听。绑定失败不退出进程：用户还要进设置页改端口。
 	if s.d.Settings != nil {
 		if enabled, _ := s.d.Settings.TCPAccess(); enabled {
@@ -533,7 +593,15 @@ func (s *Server) ListenAndServe() error {
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	return srv.Serve(ln)
+	err = srv.Serve(ln)
+	// CloseUnix 关掉 listener 之后 Serve 会以 ErrClosed 返回。那是正常退出
+	// （信号处理里先 CloseUnix 再 os.Exit），不是故障：把它当错误报出去会让
+	// 每次优雅退出都多一条「服务退出: use of closed network connection」、
+	// 并且以退出码 1 结束，掩盖真正的启动失败。
+	if errors.Is(err, net.ErrClosed) || errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
