@@ -675,14 +675,74 @@ func (s *Server) NoteSessionReplaced(from, to string) {
 // 对话在那边永远停在「新对话 + 转圈」，任务投递出去的对话更是没人看得到。
 //
 // 只认记过的会话：没记过的普通对话，用户正看着它，没必要让每个连接都去重扫一遍转录。
+//
+// **同时收 CLI 报上来的权限模式**（`system/status` / 每回合的 `system/init` 都带
+// `permissionMode`）。不接的后果是「批准计划 → 模式变了但记录还是 plan → 空闲回收
+// 后重开又变只读」，用户看到的是「明明批准过了它又开始规划」。
 func (s *Server) NoteSessionState(sid string, data json.RawMessage) {
 	var payload struct {
 		State string `json:"state"`
+		Mode  string `json:"mode"`
 	}
-	if err := json.Unmarshal(data, &payload); err != nil || payload.State != session.StateReady {
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return
+	}
+	// 模式是会话级事实，与「这一轮结束没有」无关：先落它，再判 state。
+	if payload.Mode != "" {
+		s.noteReportedPermissionMode(sid, payload.Mode)
+	}
+	if payload.State != session.StateReady {
 		return
 	}
 	s.finishPendingTurn(sid)
+}
+
+// noteReportedPermissionMode 把 CLI 报上来的权限模式并进对话记录。
+//
+// 只在**真的变了**时写盘：`conversations.json` 的每次 mutate 都是「整份复制 +
+// 原子替换全部记录」，而 `system/init` 每个回合都带一遍同一个 mode——无条件写就是
+// 每轮一次全量落盘。
+//
+// 只写已有记录：空对话按约定不落元数据（见 AGENTS 4.4），那条路径上冒出一条记录
+// 会让「新对话」变成「有记录的对话」，再点「+」就多堆一条同名空行。
+//
+// 值要过 `manager.IsValidPermissionMode`：认不出的值落盘之后，下一次拉起进程要么被
+// 静默折成 default（用户以为自己选了「仅查看」），要么让会话起不来。
+//
+// **组合档不能被原生值覆盖**（这条是硬要求，`TestComposedModeIsNotOverwrittenByNativeValue`
+// 钉着）：`workspaceEdit` 发给 CLI 的是 `acceptEdits`、`readOnly` 是 `dontAsk`，
+// CLI 报回来的也是折算后的原生值。原样写回记录的话，下一次重开就按 `acceptEdits`
+// 起进程——**沙箱那一半整个丢了**（界面写着「工作区内修改」，进程实际是「接受编辑」
+// + 无沙箱，也就是工作区外也能写）。所以记录里是组合档、而报回来的正好是它的折算值时，
+// 保留组合档不动。
+func (s *Server) noteReportedPermissionMode(sid, mode string) {
+	if sid == "" || s.d.Conversations == nil {
+		return
+	}
+	if !manager.IsValidPermissionMode(mode) {
+		return
+	}
+	rec, ok := s.d.Conversations.Get(sid)
+	if !ok {
+		return
+	}
+	// 报回来的原生值正好是记录里那一档的折算结果 = 宿主自己发起的那次切换，
+	// 记录里的组合档才是真值（沙箱配置挂在它上面）。与 session.resolveReportedMode
+	// 同一条判据，只是那边比的是「上一次请求」，这边比的是「记录」——进程按记录
+	// 启动时 requestedMode 是空的，那边折不动，只能在这里挡。
+	if session.ClaudePermissionMode(rec.PermissionMode) == mode && rec.PermissionMode != mode {
+		return
+	}
+	if rec.PermissionMode == mode {
+		return
+	}
+	if err := s.d.Conversations.SetPermissionMode(sid, mode); err != nil {
+		return
+	}
+	// 别的设备据此把下拉对齐到新模式：不推的话它们那边还停在旧档位，而进程已经换了。
+	// 用轻量的 `conversation.mode`（只改一行），不是 `conversations.changed`
+	// （会让每个连接重扫全部转录）。
+	s.BroadcastConversationMode(sid, mode)
 }
 
 // NoteSessionTitle 收的是 CLI 报上来的会话名（`system/session_title_changed`）：

@@ -43,7 +43,7 @@ import { askConfirm } from "../common/SystemDialogs";
 import {
   isDangerousPermissionMode,
   permissionModeWarning,
-  permissionModesFor,
+  permissionModeOptionsFor,
   sandboxModesUsable,
   sandboxProfile,
 } from "../../lib/permissionModes";
@@ -370,7 +370,7 @@ export function Composer({
 
   // 补全列表和「+ → 指令」共用同一份中文说明，别一个中文一个英文。
   // `kind` 决定分段（指令 / 技能），两个入口用同一个判据，菜单不会一处一个样。
-  // `label` 是那三条内置指令的中文短名（「压缩」），技能没有——见 `labels.commandLabel`。
+  // `label` 是白名单内置指令的中文短名（「压缩」），技能没有——见 `labels.commandLabel`。
   const suggestionRows = useMemo(
     () =>
       suggestions.map((c) => ({
@@ -1121,7 +1121,7 @@ export function Composer({
               onChange={(next) => void changeMode(next)}
               disabled={disabled}
               leading={permissionModeIcon(permissionMode || "default", 13)}
-              options={permissionModesFor(sandboxUsable).map((m) => ({
+              options={permissionModeOptionsFor(permissionMode || "default", sandboxUsable).map((m) => ({
                 value: m,
                 label: permissionLabel(m, locale),
                 // 输入框工具条这份菜单**不带说明行**（对齐 DSH 的权限菜单）：它每一轮

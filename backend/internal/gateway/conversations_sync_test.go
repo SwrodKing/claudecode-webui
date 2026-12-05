@@ -440,3 +440,168 @@ func TestExistingTranscriptDoesNotProbe(t *testing.T) {
 		t.Fatalf("已经有转录的对话不该再起探针，得到 %+v", events)
 	}
 }
+
+// CLI 报上来的权限模式要并进对话记录。
+//
+// 不接的后果（实测踩过）：批准计划 → CLI 回到 default → 记录仍是 plan →
+// 空闲回收后 `handleCreateSession` 按记录把 `--permission-mode plan` 传回去，
+// 于是重开又变只读，用户看到的是「明明批准过了它又开始规划」。
+func TestReportedPermissionModeIsPersisted(t *testing.T) {
+	srv, _, conv, id := newSyncFixture(t)
+	if err := conv.Touch(id, srv.d.ProjectsRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.SetPermissionMode(id, "plan"); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.NoteSessionState(id, json.RawMessage(`{"state":"busy","mode":"default"}`))
+
+	got, ok := conv.Get(id)
+	if !ok {
+		t.Fatal("对话记录不见了")
+	}
+	if got.PermissionMode != "default" {
+		t.Fatalf("PermissionMode = %q，期望 default", got.PermissionMode)
+	}
+}
+
+// 模式变了要推一条轻量的 `conversation.mode`（只改一行），而不是
+// `conversations.changed`（那会让每个连接重扫一遍全部转录）。
+func TestReportedPermissionModeBroadcasts(t *testing.T) {
+	srv, _, conv, id := newSyncFixture(t)
+	if err := conv.Touch(id, srv.d.ProjectsRoot); err != nil {
+		t.Fatal(err)
+	}
+	rec := &recClient{}
+	srv.d.Hub.Subscribe(systemTopic, rec)
+
+	srv.NoteSessionState(id, json.RawMessage(`{"state":"busy","mode":"readOnly"}`))
+
+	events := rec.take()
+	if len(events) != 1 || events[0].Kind != "conversation.mode" {
+		t.Fatalf("应推 1 条 conversation.mode，得到 %+v", events)
+	}
+	var payload struct {
+		ID   string `json:"id"`
+		Mode string `json:"permission_mode"`
+	}
+	if err := json.Unmarshal(events[0].Data, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.ID != id || payload.Mode != "readOnly" {
+		t.Fatalf("载荷 = %+v", payload)
+	}
+}
+
+// 同一个模式重复报（每回合的 system/init 都带一遍）不能重复写盘、重复推送：
+// `conversations.json` 每次 mutate 都是整份复制 + 原子替换全部记录。
+func TestSameReportedModeIsNotRewritten(t *testing.T) {
+	srv, _, conv, id := newSyncFixture(t)
+	if err := conv.Touch(id, srv.d.ProjectsRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.SetPermissionMode(id, "workspaceEdit"); err != nil {
+		t.Fatal(err)
+	}
+	rec := &recClient{}
+	srv.d.Hub.Subscribe(systemTopic, rec)
+
+	for i := 0; i < 3; i++ {
+		srv.NoteSessionState(id, json.RawMessage(`{"state":"busy","mode":"workspaceEdit"}`))
+	}
+	if events := rec.take(); len(events) != 0 {
+		t.Fatalf("同一个模式不该重复推送，得到 %+v", events)
+	}
+}
+
+// 空对话没有记录：模式上报不该顺手造一条（那会让「新对话」变成有记录的对话，
+// 再点「+」就多堆一条同名空行）。
+func TestReportedModeDoesNotCreateRecord(t *testing.T) {
+	srv, _, conv, id := newSyncFixture(t)
+
+	srv.NoteSessionState(id, json.RawMessage(`{"state":"busy","mode":"plan"}`))
+
+	if _, ok := conv.Get(id); ok {
+		t.Fatal("不该为没有记录的对话造元数据")
+	}
+}
+
+// 认不出的模式不落盘：它落进记录之后，下一次拉起进程要么被静默折成 default，
+// 要么让会话起不来（见 manager.IsValidPermissionMode）。
+func TestUnknownReportedModeIsIgnored(t *testing.T) {
+	srv, _, conv, id := newSyncFixture(t)
+	if err := conv.Touch(id, srv.d.ProjectsRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.SetPermissionMode(id, "workspaceEdit"); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.NoteSessionState(id, json.RawMessage(`{"state":"busy","mode":"nonsense"}`))
+
+	got, _ := conv.Get(id)
+	if got.PermissionMode != "workspaceEdit" {
+		t.Fatalf("认不出的模式不该落盘，得到 %q", got.PermissionMode)
+	}
+}
+
+// 组合档不能被 CLI 报回来的原生值覆盖。
+//
+// `workspaceEdit` 发给 CLI 的是 `acceptEdits`、`readOnly` 是 `dontAsk`，CLI 报回来
+// 的也是折算后的原生值。原样写回记录的话，下一次重开就按 `acceptEdits` 起进程——
+// **沙箱那一半整个丢了**（界面写着「工作区内修改」，进程实际无沙箱，工作区外也能写）。
+//
+// 这一条与 `session.resolveReportedMode` 是同一件事的两面：那边比的是「上一次请求」，
+// 进程按记录启动时 requestedMode 是空的、折不动，只能在这一层挡。
+func TestComposedModeIsNotOverwrittenByNativeValue(t *testing.T) {
+	cases := []struct {
+		stored, reported string
+	}{
+		{"workspaceEdit", "acceptEdits"},
+		{"readOnly", "dontAsk"},
+	}
+	for _, c := range cases {
+		srv, _, conv, id := newSyncFixture(t)
+		if err := conv.Touch(id, srv.d.ProjectsRoot); err != nil {
+			t.Fatal(err)
+		}
+		if err := conv.SetPermissionMode(id, c.stored); err != nil {
+			t.Fatal(err)
+		}
+
+		srv.NoteSessionState(id, json.RawMessage(`{"state":"busy","mode":"`+c.reported+`"}`))
+
+		got, _ := conv.Get(id)
+		if got.PermissionMode != c.stored {
+			t.Fatalf("记录 %q 被原生值 %q 覆盖成了 %q", c.stored, c.reported, got.PermissionMode)
+		}
+	}
+}
+
+// 但真换了档（原生档之间，或模型 ExitPlanMode 报的 plan）要照常落盘：
+// 上面那条只挡「报回来的正好是记录里那一档的折算结果」。
+func TestGenuineModeChangeIsPersisted(t *testing.T) {
+	cases := []struct{ stored, reported, want string }{
+		{"plan", "default", "default"},              // 批准计划后 CLI 回到 default
+		{"workspaceEdit", "plan", "plan"},           // 模型自己 EnterPlanMode
+		{"default", "acceptEdits", "acceptEdits"},   // 原生档之间互切
+		{"readOnly", "bypassPermissions", "bypassPermissions"},
+	}
+	for _, c := range cases {
+		srv, _, conv, id := newSyncFixture(t)
+		if err := conv.Touch(id, srv.d.ProjectsRoot); err != nil {
+			t.Fatal(err)
+		}
+		if err := conv.SetPermissionMode(id, c.stored); err != nil {
+			t.Fatal(err)
+		}
+
+		srv.NoteSessionState(id, json.RawMessage(`{"state":"busy","mode":"`+c.reported+`"}`))
+
+		got, _ := conv.Get(id)
+		if got.PermissionMode != c.want {
+			t.Fatalf("记录 %q 收到 %q 应变成 %q，实际 %q", c.stored, c.reported, c.want, got.PermissionMode)
+		}
+	}
+}

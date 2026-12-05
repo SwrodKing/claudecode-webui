@@ -444,7 +444,7 @@ interface AppState {
    * 时兜底。
    *
    * 结果按 cwd 存在 `diskSkills` 里：同一个工作区反复开新对话页不该反复打这个接口。
-   * 失败静默（菜单只剩三条内置指令，与改造前一致），不占全局错误条——它是个锦上添花
+   * 失败静默（菜单只剩白名单那几条内置指令，与改造前一致），不占全局错误条——它是个锦上添花
    * 的数据源，坏了不影响对话。
    *
    * `force` 跳过缓存，留给「设置 → 技能」装删之后的显式刷新；目前没有调用方传它，
@@ -2116,7 +2116,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       const all = [...(data.personal ?? []), ...(data.synced ?? []), ...(data.project ?? [])];
       set((s) => ({ diskSkills: { ...s.diskSkills, [cwd]: diskSkillCommands(all) } }));
     } catch {
-      // 静默：这是给 `/` 菜单兜底的数据源，读不到就只剩三条内置指令（改造前就是这样）。
+      // 静默：这是给 `/` 菜单兜底的数据源，读不到就只剩白名单那几条内置指令（改造前就是这样）。
       //
       // **失败不写缓存**：最常见的失败是「目录还没授权」（`authorizedCwd` 回 4xx），
       // 而那是**可恢复**的——用户添加工作区之后应该还能读出来。写进空数组就等于
@@ -3950,6 +3950,23 @@ export const useAppStore = create<AppState>()((set, get) => ({
         if (!id || !title) return;
         set((s) => ({
           conversations: s.conversations.map((c) => (c.id === id ? { ...c, title } : c)),
+        }));
+        return;
+      }
+      case "conversation.mode": {
+        // 后端把 CLI 报上来的权限模式并进了对话记录。与 `conversations.changed`
+        // 分开：模式可能在模型自己 EnterPlanMode / ExitPlanMode 时变化，让所有连接
+        // 重扫全部转录太贵（同 `conversation.title` 那条的理由）。
+        //
+        // 只改记录那一份；「当前显示的档位」仍以 `modes`（会话 topic 的
+        // `session.state`）为准——两条路都能到，但这条让**没打开该对话**的标签页
+        // 也不会停在旧档位。
+        const data = ev.data as { id?: string; permission_mode?: string } | undefined;
+        const id = data?.id?.trim();
+        const mode = data?.permission_mode?.trim();
+        if (!id || !mode) return;
+        set((s) => ({
+          conversations: s.conversations.map((c) => (c.id === id ? { ...c, permission_mode: mode } : c)),
         }));
         return;
       }

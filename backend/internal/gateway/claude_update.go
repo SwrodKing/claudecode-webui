@@ -27,6 +27,25 @@ func (s *Server) BroadcastConversationsChanged() {
 	s.d.Hub.Broadcast(systemTopic, WireEvent{Kind: "conversations.changed"})
 }
 
+// BroadcastConversationMode 推一条「某条对话的权限模式变了」，只带 id 与模式。
+//
+// 与 `conversation.title` 同一条理由：走 `conversations.changed` 会让每个连接重扫
+// 一遍全部转录，而这里只需要改一行。触发源是 CLI 自己报的模式变化（模型调
+// EnterPlanMode / ExitPlanMode、别处切的档），前端据此把下拉对齐到进程的真值。
+//
+// **必须去重**（调用方在落盘前已经判过「真的变了」）：`system/init` 每个回合都带
+// 一遍同一个 mode，无条件推就是每轮一次全量刷新。
+func (s *Server) BroadcastConversationMode(id, mode string) {
+	if s.d.Hub == nil || id == "" || mode == "" {
+		return
+	}
+	data, err := json.Marshal(map[string]string{"id": id, "permission_mode": mode})
+	if err != nil {
+		return
+	}
+	s.d.Hub.Broadcast(systemTopic, WireEvent{Kind: "conversation.mode", Data: data})
+}
+
 // BroadcastConversationTitle 推一条「某条对话的标题变了」，只带 id 与标题。
 //
 // 自动标题在 every-prompt 下可能每条消息都变；走 `conversations.changed` 会让

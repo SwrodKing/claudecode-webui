@@ -486,16 +486,28 @@ describe("Composer 权限模式", () => {
   it("沙箱开启时菜单换成工作区那两档，原生 default/acceptEdits 不再出现", () => {
     setupMode();
     fireEvent.click(screen.getByLabelText(/^权限模式/));
-    // 两档新增模式 + 计划 + 完全权限。
+    // 两档新增模式 + 完全权限。**计划模式不在菜单里**（已撤档，见
+    // lib/permissionModes 的 PLAN_PERMISSION_MODE）：沙箱那一半没给它配，
+    // CLI 的只读只写在提示词里，菜单留着它就是承诺一件进程做不到的事。
     expect(screen.getByRole("option", { name: /^仅查看/ })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /^工作区内修改/ })).toBeInTheDocument();
-    expect(screen.getByRole("option", { name: /^计划模式/ })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /^完全权限/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /^计划模式/ })).toBeNull();
     // 原生那两档在这一套里没有位置：它们在 Bash 上照样逐条审批，
     // 与「工作区内修改」摆在一起只会让人以为「接受编辑」就是免审批。
     expect(screen.queryByRole("option", { name: /^接受编辑/ })).toBeNull();
     expect(screen.queryByRole("option", { name: /^默认模式/ })).toBeNull();
     expect(screen.queryByRole("option", { name: /^不询问/ })).toBeNull();
+  });
+
+  // 撤出菜单 ≠ 不认得它：老对话的记录里可能还躺着 plan，CLI 也可能自己报 plan
+  // （模型调 EnterPlanMode）。那时下拉要如实显示这一档，不能折成「工作区内修改」
+  // ——后者承诺工作区内免审批，而进程实际只读。
+  it("当前模式是 plan 时下拉仍显示它（不折成别的档）", () => {
+    setupMode({ permissionMode: "plan" });
+    expect(screen.getByLabelText(/^权限模式/)).toHaveAccessibleName("权限模式 计划模式");
+    fireEvent.click(screen.getByLabelText(/^权限模式/));
+    expect(screen.getByRole("option", { name: /^计划模式/ })).toBeInTheDocument();
   });
 
   it("沙箱关闭时退回 CLI 原生那几档，工作区两档不出现", () => {
@@ -515,7 +527,7 @@ describe("Composer 权限模式", () => {
     fireEvent.click(screen.getByLabelText(/^权限模式/));
     expect(screen.queryByText("能看能跑只读命令，写文件会被拒绝")).toBeNull();
     expect(screen.queryByText("工作区内改文件、跑命令都不问；越界时问你")).toBeNull();
-    for (const name of [/^仅查看/, /^工作区内修改/, /^计划模式/, /^完全权限/]) {
+    for (const name of [/^仅查看/, /^工作区内修改/, /^完全权限/]) {
       const option = screen.getByRole("option", { name });
       expect(option.querySelector("svg")).not.toBeNull();
     }
@@ -534,8 +546,8 @@ describe("Composer 权限模式", () => {
   it("安全模式直接切换，不弹窗", () => {
     const { onPermissionMode } = setupMode();
     fireEvent.click(screen.getByLabelText(/^权限模式/));
-    fireEvent.click(screen.getByRole("option", { name: /^计划模式/ }));
-    expect(onPermissionMode).toHaveBeenCalledWith("plan");
+    fireEvent.click(screen.getByRole("option", { name: /^仅查看/ }));
+    expect(onPermissionMode).toHaveBeenCalledWith("readOnly");
     expect(screen.queryByText(/切换到「/)).toBeNull();
   });
 });

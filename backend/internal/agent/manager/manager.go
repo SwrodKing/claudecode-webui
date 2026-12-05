@@ -86,6 +86,13 @@ const (
 //   - bypassPermissions 不进沙箱：它的语义就是「跳出」，套上沙箱等于让它名不副实；
 //   - plan / dontAsk / default 这些原生档保持原样，不注入沙箱 —— 用户选它们
 //     要的就是它们本来的语义。
+//
+// **plan 这一条是它的短板，不是它的优点**：CLI 对 plan 的只读只写在系统提示词里
+// （`Plan mode is active … you MUST NOT make any edits`），没有系统调用层的拦截，
+// 模型不照做就没人拦。所以界面上**不再提供这一档**（见 lib/permissionModes 的
+// PLAN_PERMISSION_MODE）：菜单留着它就是承诺一件进程做不到的事。这里仍然返回 nil，
+// 因为「模型自己 EnterPlanMode」这条路径还在，而给 plan 套上 workspaceEdit 那套
+// （autoAllowBashIfSandboxed）反而会让只读阶段免审批跑命令。
 func sandboxFor(permissionMode, workspaceRoot string, enabled bool) *process.Sandbox {
 	if !enabled {
 		return nil

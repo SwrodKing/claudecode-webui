@@ -143,9 +143,9 @@ describe("设置 → CLI", () => {
       screen.getByRole("button", { name: "默认权限" }).click();
     });
     await act(async () => {
-      screen.getByRole("option", { name: /^计划模式/ }).click();
+      screen.getByRole("option", { name: /^仅查看/ }).click();
     });
-    expect(saveSettings).toHaveBeenCalledWith({ permission_mode: "plan" });
+    expect(saveSettings).toHaveBeenCalledWith({ permission_mode: "readOnly" });
   });
 
   // 图标与输入框工具条那一份是同一套映射：两处菜单摆在一起时同一档得是同一个形状。
@@ -157,11 +157,24 @@ describe("设置 → CLI", () => {
     expect(trigger.querySelector("svg")).not.toBeNull();
 
     fireEvent.click(trigger);
-    for (const name of [/^仅查看/, /^工作区内修改/, /^计划模式/, /^完全权限/]) {
+    // 计划模式不在菜单里（已撤档，见 lib/permissionModes 的 PLAN_PERMISSION_MODE）。
+    for (const name of [/^仅查看/, /^工作区内修改/, /^完全权限/]) {
       expect(screen.getByRole("option", { name }).querySelector("svg")).not.toBeNull();
     }
+    expect(screen.queryByRole("option", { name: /^计划模式/ })).toBeNull();
     // 设置页这一份仍然带说明行（与对话框那份的差别就在这里）。
     expect(screen.getByText("能看能跑只读命令，写文件会被拒绝")).toBeInTheDocument();
+  });
+
+  // 撤档之前选过 plan 的配置里还躺着它：设置页要如实显示，不能折成别的档
+  // （折了就是让界面撒谎——「工作区内修改」承诺免审批，而进程实际只读）。
+  it("配置里仍停在 plan 时下拉如实显示它，而不是折成别的档", () => {
+    useAppStore.setState({ settings: { permission_mode: "plan", sandbox_enabled: true } as never });
+    render(<CliSettings />);
+    const trigger = screen.getByRole("button", { name: "默认权限" });
+    expect(trigger).toHaveTextContent("计划模式");
+    fireEvent.click(trigger);
+    expect(screen.getByRole("option", { name: /^计划模式/ })).toBeInTheDocument();
   });
 
   // 危险档位设成默认同样要二次确认（与输入框工具条那条同一套判定）。

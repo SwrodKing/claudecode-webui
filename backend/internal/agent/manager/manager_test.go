@@ -413,7 +413,12 @@ func TestSandboxFor(t *testing.T) {
 		t.Fatalf("完全权限不该带沙箱：%+v", sb)
 	}
 
-	// 原生档位保持原样：用户选 default / plan 要的就是它们本来的语义。
+	// 原生档位保持原样：用户选 default / acceptEdits / dontAsk 要的就是它们本来的语义。
+	//
+	// **plan 不带沙箱是它的短板**（不是设计上的优点）：CLI 对 plan 的只读只写在
+	// 系统提示词里，没有系统调用层的拦截。所以界面上不再提供这一档（见
+	// lib/permissionModes 的 PLAN_PERMISSION_MODE）——「模型自己 EnterPlanMode」
+	// 那条路径还在，而给它套上 workspaceEdit 那套会让只读阶段免审批跑命令。
 	for _, mode := range []string{"default", "acceptEdits", "plan", "dontAsk"} {
 		if sb := sandboxFor(mode, root, true); sb != nil {
 			t.Fatalf("%s 是 CLI 原生档位，不该被套上沙箱：%+v", mode, sb)

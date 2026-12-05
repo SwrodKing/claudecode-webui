@@ -6,7 +6,7 @@ import {
   isDangerousPermissionMode,
   permissionModeHint,
   permissionModeWarning,
-  permissionModesFor,
+  permissionModeOptionsFor,
   resolvePermissionMode,
   sandboxModesUsable,
 } from "../../../lib/permissionModes";
@@ -280,12 +280,17 @@ export function CliSettings() {
             ariaLabel={t("默认权限", "Default permission")}
             // 默认值可能停在另一套集合里的档位（例如关掉沙箱后仍是「工作区内修改」），
             // 那时要回落默认档，否则下拉会显示一个列表里没有的项。
+            // **`plan` 例外**：撤出菜单后老配置里可能还躺着它，如实显示而不是折成
+            // 别的档（见 resolvePermissionMode 的注释）。
             value={resolvePermissionMode(settings?.permission_mode, sandboxUsable)}
             onChange={(next) => void changeDefaultMode(next)}
             // 图标与对话框里那一份是同一套（`permissionModeIcon`）：两处菜单摆在一起时
             // 同一档就得是同一个形状，否则「仅查看」在两个入口看起来像两件东西。
             leading={permissionModeIcon(resolvePermissionMode(settings?.permission_mode, sandboxUsable), 13)}
-            options={permissionModesFor(sandboxUsable).map((m) => ({
+            options={permissionModeOptionsFor(
+              resolvePermissionMode(settings?.permission_mode, sandboxUsable),
+              sandboxUsable,
+            ).map((m) => ({
               value: m,
               label: permissionLabel(m, locale),
               hint: permissionModeHint(m, locale),

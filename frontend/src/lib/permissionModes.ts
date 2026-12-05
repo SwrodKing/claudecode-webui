@@ -7,9 +7,13 @@
 //     在 Bash 上照样逐条审批，摆在一起只会让人以为「接受编辑」就是免审批。
 //   - 沙箱关：退回旧行为，只留 CLI 原生那几档。
 //
-// 「计划」两套都有：它有 ExitPlanMode 的专用 UI（PlanCard / 审批面板里渲染整份
-// Markdown 计划），删掉那套界面就废了；而且它的语义（先出计划再确认）与其它档
-// 不重叠。
+// **「计划」不在任何一套菜单里**（两套都撤掉了，见 PLAN_PERMISSION_MODE 的注释）：
+// 它承诺的「强制只读」兑现不了 —— 沙箱那一半压根没给 plan 配（manager.sandboxFor
+// 对 plan 返回 nil），CLI 的只读只写在提示词里，模型不遵守就没人拦。留一个菜单项
+// 等于让界面承诺一件进程做不到的事，比少一档更糟（与 sandbox.md 同一条标准）。
+//
+// 专属 UI 全部保留：模型仍可能自己调 ExitPlanMode / EnterPlanMode，那两张卡片
+// （PlanCard / 审批面板的 Markdown 计划）照常渲染。撤的只是「用户手动选这一档」。
 
 import type { Locale } from "./i18n";
 
@@ -19,10 +23,26 @@ import type { Locale } from "./i18n";
  * `workspaceEdit` / `readOnly` 是本项目新增的组合档（见 backend 的
  * manager.ModeWorkspaceEdit / ModeReadOnly），不是 claude 原生的权限模式。
  */
-export const SANDBOX_PERMISSION_MODES = ["readOnly", "workspaceEdit", "plan", "bypassPermissions"] as const;
+export const SANDBOX_PERMISSION_MODES = ["readOnly", "workspaceEdit", "bypassPermissions"] as const;
 
 /** 沙箱关闭时可选的档位：claude 原生那几档。 */
-export const NATIVE_PERMISSION_MODES = ["default", "acceptEdits", "plan", "dontAsk", "bypassPermissions"] as const;
+export const NATIVE_PERMISSION_MODES = ["default", "acceptEdits", "dontAsk", "bypassPermissions"] as const;
+
+/**
+ * 计划模式：**不在菜单里，但代码里仍要认它**。
+ *
+ * 三处仍然要认它：
+ *   1. 老对话的记录里可能还躺着 `permission_mode: "plan"`（撤档之前选的）——
+ *      `resolvePermissionMode` 原样返回它、`permissionModeOptionsFor` 把它补进选项，
+ *      否则 `Select` 拿不到选中项、下拉看着是空的；
+ *   2. CLI 会自己报 `plan`（模型调 EnterPlanMode、或 `--permission-mode plan`
+ *      重开一条老对话），`foldReportedMode` 要原样透出它；
+ *   3. 后端 `manager.IsValidPermissionMode` 仍认它 —— 上面两条都要求这个值
+ *      能落盘、能被 `--permission-mode` 接受。
+ *
+ * 它不是「隐藏开关」：界面没有任何入口能选到它，`permissionModesFor` 也不含它。
+ */
+export const PLAN_PERMISSION_MODE = "plan";
 
 /** 需要标红 + 二次确认的模式。 */
 export const DANGEROUS_PERMISSION_MODES = ["dontAsk", "bypassPermissions"] as const;
@@ -31,9 +51,35 @@ export function isDangerousPermissionMode(mode: string | undefined): boolean {
   return mode === "dontAsk" || mode === "bypassPermissions";
 }
 
-/** 按沙箱开关取档位列表。 */
+/** 按沙箱开关取档位列表（= 菜单里能选的）。 */
 export function permissionModesFor(sandboxEnabled: boolean): readonly string[] {
   return sandboxEnabled ? SANDBOX_PERMISSION_MODES : NATIVE_PERMISSION_MODES;
+}
+
+/**
+ * 下拉要渲染的档位：菜单那套 **+ `plan`**（当当前值就是它时）。
+ *
+ * 为什么不能直接把当前值折成别的档：老对话的记录里可能还躺着 `plan`（撤档之前
+ * 选的），CLI 也可能自己报 `plan`（模型调 EnterPlanMode）。折成「工作区内修改」
+ * 就是「界面说的与进程做的相反」——那一档承诺工作区内免审批，而进程实际在只读。
+ * 宁可让下拉里临时多出一项、把真相显示出来。
+ *
+ * **只补 `plan`，不补别的**：其它不在本套集合里的值（`default` / `acceptEdits` /
+ * `dontAsk`）是「这一档在当前配置下不可用」，`resolvePermissionMode` 已经把它们
+ * 回落成本套的默认档了——再补进来就是让菜单里冒出本不该有的选项。
+ *
+ * 这一项**只有当前值等于它时才会出现**，所以用户永远没法从一个干净的状态「选到」
+ * plan —— 菜单默认那份（`permissionModesFor`）里没有它。
+ */
+export function permissionModeOptionsFor(
+  current: string | undefined,
+  sandboxEnabled: boolean,
+): readonly string[] {
+  const modes = permissionModesFor(sandboxEnabled);
+  if (current === PLAN_PERMISSION_MODE && !modes.includes(PLAN_PERMISSION_MODE)) {
+    return [...modes, PLAN_PERMISSION_MODE];
+  }
+  return modes;
 }
 
 /**
@@ -56,10 +102,17 @@ export function sandboxModesUsable(enabled: boolean, available: boolean | undefi
  *
  * 设置页的默认值可能停在另一套集合里的值（用户关掉沙箱之后默认值仍是
  * `workspaceEdit`）。这时下拉不能显示一个列表里没有的项，要回落第一档。
+ *
+ * **唯一的例外是 `plan`**：它不在任何一套菜单里（见 PLAN_PERMISSION_MODE），
+ * 但它代表进程此刻真的在计划模式（老对话的记录 / 模型自己 EnterPlanMode）。
+ * 折成别的档就是让界面撒谎——「工作区内修改」承诺工作区内免审批，而进程实际
+ * 只读。调用方要用 `permissionModeOptionsFor` 把它补进菜单项，否则 `Select`
+ * 拿不到选中项、下拉看着是空的。
  */
 export function resolvePermissionMode(mode: string | undefined, sandboxEnabled: boolean): string {
   const modes = permissionModesFor(sandboxEnabled);
   if (mode && modes.includes(mode)) return mode;
+  if (mode === PLAN_PERMISSION_MODE) return mode;
   return defaultPermissionMode(sandboxEnabled);
 }
 

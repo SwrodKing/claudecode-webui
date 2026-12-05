@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   isDangerousPermissionMode,
   NATIVE_PERMISSION_MODES,
+  PLAN_PERMISSION_MODE,
   permissionModeHint,
+  permissionModeOptionsFor,
   permissionModeWarning,
   permissionModesFor,
   resolvePermissionMode,
@@ -49,9 +51,28 @@ describe("权限档位随沙箱开关切换", () => {
     expect(SANDBOX_PERMISSION_MODES).not.toContain("default");
     expect(SANDBOX_PERMISSION_MODES).not.toContain("acceptEdits");
     expect(SANDBOX_PERMISSION_MODES).not.toContain("dontAsk");
-    // 计划两套都有：它有 ExitPlanMode 的专用 UI，且语义不与别的档重叠。
-    expect(SANDBOX_PERMISSION_MODES).toContain("plan");
-    expect(NATIVE_PERMISSION_MODES).toContain("plan");
+  });
+
+  it("计划模式两套菜单里都没有（撤档）", () => {
+    // 撤档的理由：沙箱那一半没给 plan 配（manager.sandboxFor 对 plan 返回 nil），
+    // CLI 的只读只写在提示词里 —— 菜单留着它就是承诺一件进程做不到的事。
+    expect(SANDBOX_PERMISSION_MODES).not.toContain(PLAN_PERMISSION_MODE);
+    expect(NATIVE_PERMISSION_MODES).not.toContain(PLAN_PERMISSION_MODE);
+    expect(permissionModesFor(true)).not.toContain(PLAN_PERMISSION_MODE);
+    expect(permissionModesFor(false)).not.toContain(PLAN_PERMISSION_MODE);
+  });
+
+  it("当前值是不在菜单里的 plan 时，把它补进选项（否则下拉空选中项）", () => {
+    // 老对话记录里可能还躺着 plan：折成「工作区内修改」就是让界面撒谎
+    // （那一档承诺工作区内免审批，而进程实际只读）。
+    expect(resolvePermissionMode("plan", true)).toBe("plan");
+    expect(resolvePermissionMode("plan", false)).toBe("plan");
+    expect(permissionModeOptionsFor("plan", true)).toEqual([...SANDBOX_PERMISSION_MODES, "plan"]);
+    expect(permissionModeOptionsFor("plan", false)).toEqual([...NATIVE_PERMISSION_MODES, "plan"]);
+    // 当前值本来就在菜单里时不多出任何项（干净的菜单，用户选不到 plan）。
+    expect(permissionModeOptionsFor("workspaceEdit", true)).toEqual(SANDBOX_PERMISSION_MODES);
+    expect(permissionModeOptionsFor("", true)).toEqual(SANDBOX_PERMISSION_MODES);
+    expect(permissionModeOptionsFor(undefined, false)).toEqual(NATIVE_PERMISSION_MODES);
   });
 
   it("沙箱关闭时退回原生档位", () => {

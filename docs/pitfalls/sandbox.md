@@ -160,14 +160,46 @@
   却没有沙箱」的怪档）。**回落值也不该是「列表第一项」**：那会把「仅查看」当默认，
   新对话一开就写不了文件。
 - **两套档位跟着开关走**（`lib/permissionModes`）：
-  - 开（默认）：仅查看 / 工作区内修改 / 计划 / 完全权限；
-  - 关：默认 / 接受编辑 / 计划 / 不询问 / 完全权限（= 原生那几档）。
+  - 开（默认）：仅查看 / 工作区内修改 / 完全权限；
+  - 关：默认 / 接受编辑 / 不询问 / 完全权限（= 原生那几档）。
   原生 `default` / `acceptEdits` 在开启那套里**不出现**：它们在 Bash 上照样逐条审批，
   与「工作区内修改」摆在一起只会让人以为「接受编辑」就是免审批。
-  **计划两套都保留**：它有 `ExitPlanMode` 的专用 UI（`PlanCard` + 审批面板渲染整份
-  计划），删掉那套界面就废了，语义也不与别的档重叠。
+- **「计划」两套菜单都撤掉了，但代码里仍认得它**（`PLAN_PERMISSION_MODE`）。
+  撤档的理由不是界面不好看，是**它承诺的东西兑现不了**：`sandboxFor` 对 `plan`
+  返回 nil（原生档不注入沙箱），CLI 对 plan 的只读只写在系统提示词里
+  （`Plan mode is active … you MUST NOT make any edits`），**没有系统调用层的拦截**
+  ——模型不照做就没人拦。菜单留一项等于让界面承诺一件进程做不到的事，
+  与本节其它「界面说的与进程做的相反」是同一条标准。
+  - **专属 UI 全部保留**：模型仍会自己调 `ExitPlanMode` / `EnterPlanMode`
+    （CLI 2.1.33x 的延迟工具名单里有这两个），`PlanCard` 与审批面板里的
+    Markdown 计划照常渲染。撤的只是「用户手动选这一档」这个入口。
+  - **三处仍必须认 `plan`**：① 老对话记录里可能还躺着 `permission_mode: "plan"`
+    （撤档之前选的）；② CLI 自己会报 `plan`（模型 EnterPlanMode、或
+    `--permission-mode plan` 重开一条老记录）；③ 后端 `manager.IsValidPermissionMode`
+    仍认它——上面两条都要求这个值能落盘、能被 `--permission-mode` 接受。
+  - **不在菜单里 ≠ 可以折成别的档**：`resolvePermissionMode` 对 `plan` 原样返回。
+    折成「工作区内修改」就是在撒谎（那档承诺工作区内免审批，而进程实际只读），
+    并且会让下拉「空选中项」问题变成「显示了一个错档」。下拉的选项走
+    `permissionModeOptionsFor`：当前值真是 `plan` 时把它补进列表，其余情况不多给。
+    **只补 `plan`**：`default` / `acceptEdits` / `dontAsk` 是「当前配置下不可用」，
+    该回落成本套默认档，补进去就是让菜单里冒出本不该有的选项。
+- **CLI 报上来的模式要落盘**（`gateway.noteReportedPermissionMode`）。
+  踩过：批准计划 → CLI 回到 `default` → 记录仍是 `plan` → 空闲回收后
+  `handleCreateSession` 按记录把 `--permission-mode plan` 传回去 → **重开又变只读**，
+  用户看到的是「明明批准过了它又开始规划」。
+  - 入口是 `NoteSessionState`（原本只认 `state`），现在同一帧里的 `mode` 也接。
+  - **必须去重**：`system/init` 每个回合都带一遍同一个 `mode`，而
+    `conversations.json` 的每次 mutate 都是「整份复制 + 原子替换全部记录」，
+    无条件写就是每轮一次全量落盘。
+  - **只写已有记录**：空对话按约定不落元数据（AGENTS 4.4），顺手造一条会让
+    「新对话」变成「有记录的对话」，再点「+」就多堆一条同名空行。
+  - 值要过 `manager.IsValidPermissionMode`：认不出的值落盘之后，下一次拉起进程
+    要么被静默折成 default，要么让会话起不来。
+  - 推送走轻量的 **`conversation.mode`**（只改一行，与 `conversation.title` 同一条
+    理由），**不是 `conversations.changed`**——后者会让每个连接重扫全部转录。
 - **档位集合变化时当前值可能不在新集合里**（关掉沙箱后默认值仍是 `workspaceEdit`）：
   下拉一律走 `resolvePermissionMode` 回落第一档，否则会显示一个列表里没有的项。
+  **`plan` 是唯一例外**（见上一条）。
 - **`settings.sandbox_enabled` 是 `*bool`**：nil = 老配置没这个字段 → 按开启处理。
   用普通 bool 的零值会把「没配过」和「用户显式关掉」混成一个，升级之后所有人都会发现
   沙箱被悄悄关了。`Public` 里回的是确定的布尔值。
