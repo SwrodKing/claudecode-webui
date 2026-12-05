@@ -1693,7 +1693,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
               </div>
 
               {open && (
-                <div className="mb-1 ml-2 border-l border-line pl-1.5">
+                <div className="mb-1">
                   {/* 草稿态新对话页钉在**当前工作区**那组的最前（落地时用的就是它的 cwd）。
                       搜索时不摆：那一行不是「匹配到的对话」，混在结果里会让人以为它一直在。 */}
                   {newChatDraft && isCurrent && !query.trim() && renderDraftRow()}
