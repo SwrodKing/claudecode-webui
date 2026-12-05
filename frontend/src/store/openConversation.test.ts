@@ -103,3 +103,37 @@ describe("openConversation：会话启动失败", () => {
     expect(useAppStore.getState().blocked.c1).toBeUndefined();
   });
 });
+
+// 被 `/clear` 取代的旧历史只存在于 `supersededConversations`（历史记录页那一份）。
+// 点开它就是「找回」：只查 `conversations` 会让这条唯一入口报「对话不存在」。
+describe("openConversation：从历史页找回被 /clear 取代的对话", () => {
+  beforeEach(() => {
+    calls.length = 0;
+    sessionOk = true;
+    useAppStore.setState({
+      activeId: null,
+      conversations: [],
+      supersededConversations: [
+        { id: "c1", cwd: "/w", title: "清空前", messages: 5, archived: false, live: false, superseded_by: "c2" },
+      ] as never,
+      workspaces: [],
+      sessions: [],
+      items: {},
+      blocked: {},
+      error: null,
+      starting: false,
+      connect: (() => undefined) as never,
+    });
+  });
+
+  it("在 supersededConversations 里也能打开，不报「不存在」", async () => {
+    const ok = await useAppStore.getState().openConversation("c1");
+    expect(ok).toBe(true);
+    // 断言的那条是「找不到这条对话」——它只会在两份列表都没命中时出现。
+    // （列表/会话接口在这个 fixture 里是半 mock 的，别的错误不在本用例范围内。）
+    expect(useAppStore.getState().error).not.toContain("不存在");
+    expect(useAppStore.getState().activeId).toBe("c1");
+    // 转录照常回放：这是「找回」的实质。
+    expect((useAppStore.getState().items.c1 ?? []).length).toBe(2);
+  });
+});

@@ -132,6 +132,18 @@
   `ccweb-active-session` 一起换。
   用户从历史记录点回旧 id 时，`Touch` 会清掉 `superseded_by`——他显式回到了那份历史，
   不该再被藏起来。
+- **但「从历史记录点回旧 id」这条路曾经根本不存在**：`handleListConversations` 不带
+  参数就是侧栏视图，而侧栏与历史记录页读的是**同一个接口、同一份 store 列表**，于是
+  `delete(byID, id)` 把两条视图一起挡掉了——代码注释写着「历史记录里还能翻到」，实际
+  翻不到。误触一次 `/clear` 之后旧转录完完整整躺在磁盘上，界面上能看到的只有「对话没了」。
+  现在：接口支持 `?include_superseded=1`（照 `git_api` 的 `staged` 用 `strconv.ParseBool`，
+  非法值按「不含」处理），历史页带它、侧栏**永远不带**；store 在同一份回包里按
+  `superseded_by` 拆两路——`conversations`（侧栏、新对话页、断线恢复都读它）与
+  `supersededConversations`（只有历史页读）。**不要在渲染层再过滤一遍**：那也是「同一个
+  规则写两处」，拆点只有一个（`refreshConversations`）。
+  两个容易漏的消费点：① `openConversation` 必须**两份列表都查**，只查 `conversations`
+  会把这条唯一的找回入口报成「对话不存在或已被删除」；② 历史页那条「已归档禁止点开」
+  的拦截要用这一页自己的行（被取代的那条不受限，点开就是恢复）。
 - **换 id 之后，事件必须按新 id 走**（`session.CurrentID`）：
   `Session.ID` 是**创建时**的 id，`/clear` 之后不变（它是三张登记表与外部按 id 找会话的键）；
   「现在叫什么」由 `CurrentID()` 持锁回答。manager 的 emit 闭包里**不能捕获创建时的 id**，

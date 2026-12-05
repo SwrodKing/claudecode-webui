@@ -275,3 +275,58 @@ describe("HistoryPage 多选删除", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "删除 1 条" })).toBeInTheDocument());
   });
 });
+
+// 误触 `/clear` 之后，旧转录还在磁盘上但侧栏不列它。这一页是唯一的找回入口：
+// 请求要带 include_superseded，行上要说清来历，点开就等于「回到清空前那份」。
+describe("HistoryPage 被 /clear 取代的旧历史", () => {
+  const refreshConversations = vi.fn(async () => {});
+  const openConversation = vi.fn(async () => true);
+
+  beforeEach(() => {
+    localStorage.clear();
+    refreshConversations.mockClear();
+    openConversation.mockClear();
+    useAppStore.setState({
+      workspaces: [{ path: cwd, name: "demo", last_used: "", exists: true }],
+      conversations: [
+        { id: "c-new", cwd, title: "清空后", created_at: "", last_active: "2026-01-02T00:00:00Z", messages: 1, archived: false, live: false },
+      ],
+      supersededConversations: [
+        {
+          id: "c-old",
+          cwd,
+          title: "清空前",
+          created_at: "",
+          last_active: "2026-01-01T00:00:00Z",
+          messages: 9,
+          archived: false,
+          live: false,
+          superseded_by: "c-new",
+        },
+      ],
+      refreshConversations,
+      openConversation,
+    });
+  });
+
+  it("进页面就带 include_superseded 拉一次列表", () => {
+    render(<HistoryPage onClose={() => {}} />);
+    expect(refreshConversations).toHaveBeenCalledWith(true);
+  });
+
+  it("两条都列出来，旧的那条标注「被 /clear 清空前」", () => {
+    render(<HistoryPage onClose={() => {}} />);
+    expect(screen.getByText("清空后")).toBeInTheDocument();
+    expect(screen.getByText("清空前")).toBeInTheDocument();
+    // 标注与时间挤在同一行元信息里，所以按子串匹配（整行还有「N 天前 · 」）。
+    expect(screen.getByText(/被 \/clear 清空前的历史/)).toBeInTheDocument();
+  });
+
+  // 这就是「找回」本身：点开走 openConversation，后端 Touch 会清掉墓碑，
+  // 之后它自己回到侧栏。所以这里**不能**被归档规则顺手拦掉。
+  it("点旧的那条会真的打开它", async () => {
+    render(<HistoryPage onClose={() => {}} />);
+    fireEvent.click(screen.getByText("清空前"));
+    await waitFor(() => expect(openConversation).toHaveBeenCalledWith("c-old", false, expect.any(Function)));
+  });
+});

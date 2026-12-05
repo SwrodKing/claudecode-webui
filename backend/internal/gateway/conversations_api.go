@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -71,6 +72,13 @@ type conversationEntry struct {
 	Pending int `json:"pending,omitempty"`
 	// Usage 是前端存的用量快照（上下文 / 缓存命中 / tok/s），重开对话时用来还原底部统计。
 	Usage json.RawMessage `json:"usage,omitempty"`
+	// SupersededBy 非空表示这条是「被 `/clear` 取代的旧历史」（指向清空后的新 id）。
+	//
+	// 只有带 `include_superseded=1` 的请求（历史记录页）才会拿到这些条目：它们
+	// 不进侧栏，但**必须能在历史记录里找到并点回去**——用户的 `/clear` 常常是误触，
+	// 而旧转录完完整整躺在磁盘上，藏起来等于告诉他「对话没了」。
+	// 打开一次就恢复：`Store.Touch` 会清掉那个标记（见 handleCreateSession）。
+	SupersededBy string `json:"superseded_by,omitempty"`
 }
 
 // handleListConversations 合并 claude 转录、应用元数据和当前存活会话。
@@ -80,8 +88,16 @@ type conversationEntry struct {
 func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request) {
 	byID := make(map[string]*conversationEntry)
 	deleted := make(map[string]bool)
-	// superseded 是「被 /clear 取代的旧历史」：记录还在（历史记录里能翻到），
-	// 但侧栏不列——旧转录仍在磁盘上，不挡的话会与清空后的那条并列出现。
+	// superseded 是「被 /clear 取代的旧历史」：记录还在，但**侧栏不列**——旧转录
+	// 仍在磁盘上，不挡的话会与清空后的那条并列出现。
+	//
+	// 历史记录页要能看见它们（`include_superseded=1`）：用户的 `/clear` 常常是误触，
+	// 那份转录完完整整躺在磁盘上，藏起来等于告诉他「对话没了」。同一个接口的两种
+	// 视图，不是第二个接口——两边要用同一套转录摘要、归档状态与 pending 合并逻辑。
+	includeSuperseded := false
+	if raw := r.URL.Query().Get("include_superseded"); raw != "" {
+		includeSuperseded, _ = strconv.ParseBool(raw)
+	}
 	superseded := make(map[string]bool)
 	// withTranscript 记住哪些 id 是 claude 真的写过转录的（第 1 步扫出来的）。
 	withTranscript := make(map[string]bool)
@@ -143,12 +159,23 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 				deleted[rec.ID] = true
 				delete(byID, rec.ID)
 			}
-			// 被 `/clear` 取代的旧历史：记录留着（历史记录里还能翻到），但不再
-			// 出现在侧栏。不留这一步的话，旧转录仍在磁盘上、标题也还在，第 1 步
-			// 扫转录会把「清空前」那条重新列出来，侧栏同时出现两条。
+			// 被 `/clear` 取代的旧历史：记录留着（`include_superseded=1` 时历史记录
+			// 里能翻到），但不再出现在侧栏。不留这一步的话，旧转录仍在磁盘上、
+			// 标题也还在，第 1 步扫转录会把「清空前」那条重新列出来，侧栏同时出现两条。
 			if rec.SupersededBy != "" {
 				superseded[rec.ID] = true
-				delete(byID, rec.ID)
+				if includeSuperseded {
+					e.SupersededBy = rec.SupersededBy
+					// 墓碑记录只存「认得出来是哪条」的最小信息（见 `Rekey`），时间戳沿用
+					// 原记录的 `created_at`。没有转录摘要时靠它兜底，别让这一行以 1970 年
+					// 参与排序（下面组装时还有一条同样的兜底，两处都要留：那条只在
+					// `LastActive` 为零时才动手）。
+					if e.LastMessageAt.IsZero() {
+						e.LastMessageAt = rec.LastActive
+					}
+				} else {
+					delete(byID, rec.ID)
+				}
 			}
 		}
 	}
@@ -204,8 +231,11 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 		// 这类条目是历史上 resume 时 touch 出来的（空对话没有 jsonl），永远
 		// --resume 不起来——留在侧栏里就是点一次报一次「No conversation found」。
 		// 只是不展示：记录本身还在，真写了转录或改了名就会自己回来。
+		//
+		// `SupersededBy` 非空的额外放行：墓碑记录只存最小信息（见 `Rekey`），
+		// 它的转录可能已被手工清掉，但它就是这条视图存在的理由。
 		if !e.Live && !withTranscript[e.ID] && e.Messages == 0 &&
-			strings.TrimSpace(e.Title) == "" && !e.Pinned && !e.Archived {
+			strings.TrimSpace(e.Title) == "" && !e.Pinned && !e.Archived && e.SupersededBy == "" {
 			continue
 		}
 		if e.CreatedAt.IsZero() {

@@ -40,6 +40,7 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
   const archiveConversation = useAppStore((s) => s.archiveConversation);
   const deleteConversation = useAppStore((s) => s.deleteConversation);
   const deleteConversations = useAppStore((s) => s.deleteConversations);
+  const superseded = useAppStore((s) => s.supersededConversations);
   const [query, setQuery] = useState("");
   const [busyCwd, setBusyCwd] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -52,16 +53,33 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
   const [purging, setPurging] = useState(false);
 
   // 每次进入这一页都现查一次：页面是挂载即进来、离开即卸载，天然没有「关掉再打开」的残留。
+  //
+  // **要带 include_superseded**：被 `/clear` 取代的旧历史不进侧栏（否则「清空前 /
+  // 清空后」两条并列），但它们必须在这一页找得到——用户的 `/clear` 常常是误触，
+  // 而那份转录完完整整躺在磁盘上。store 收下这个参数时会把那几条**分到另一个数组**
+  // （`supersededConversations`），侧栏那份 `conversations` 仍然只有清空后那条。
+  //
+  // 离开时必须**显式传 `false` 切回去**：不传 = 沿用当前视图（推送与重连都是无参
+  // 调用，那一页开着时不能被它们抹掉），所以复位只能由这里做。否则关掉历史页之后
+  // 整个会话期间侧栏都在拉 `include_superseded`（多一次解析、且埋着「哪天后端
+  // 忘了拆两路，清空前那条就回侧栏」的雷）。
   useEffect(() => {
-    void refreshConversations();
+    void refreshConversations(true);
+    return () => {
+      void useAppStore.getState().refreshConversations(false);
+    };
   }, [refreshConversations]);
 
+  // 这一页要两份都列：正常对话 + 被 `/clear` 取代的旧历史（后者带 `superseded_by`，
+  // 行上标出来，点开就等于「我就是要回到清空前那份」）。
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     return sortByRecent(
-      conversations.filter((c) => !q || (c.title || "").toLowerCase().includes(q) || c.cwd.toLowerCase().includes(q)),
+      [...conversations, ...superseded].filter(
+        (c) => !q || (c.title || "").toLowerCase().includes(q) || c.cwd.toLowerCase().includes(q),
+      ),
     );
-  }, [conversations, query]);
+  }, [conversations, superseded, query]);
 
   // 搜索把某几条筛掉时，把它们从选择里摘掉：删除只处理「看得见且打了勾」的那些。
   // 留着不可见的选中项，按钮上的数字就与屏幕上勾着的对不上——用户会删掉自己
@@ -90,6 +108,14 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
   };
 
   const titleOf = (c: ConversationInfo) => c.title || t("新对话", "New chat");
+
+  /**
+   * 按 id 找这一页列出的行（含被 `/clear` 取代的那几条）。
+   *
+   * 两份数组分开查而不是复用 `rows`：`rows` 是搜索过滤后的结果，拿它做「这一行
+   * 是否归档」的判定等于让规则跟着搜索框变——而这两件事本来就无关。
+   */
+  const findRow = (id: string) => conversations.find((c) => c.id === id) ?? superseded.find((c) => c.id === id);
 
   const archiveLabel = (c: ConversationInfo) => (c.archived ? t("取消归档", "Unarchive") : t("归档", "Archive"));
 
@@ -139,7 +165,10 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
     if (busyCwd) return;
     // 已归档的对话不能进入（对齐 DSH）：这一页本来就会列出归档项（筛选「全部 / 仅已归档」），
     // 点进去等于把刚归档的那条又拉回对话区。要打开得先取消归档 —— 行尾那颗图章按钮。
-    if (conversations.find((c) => c.id === id)?.archived) {
+    //
+    // **被 `/clear` 取代的那条不受此限**：它不进侧栏，这一页是唯一的入口，而「点开」
+    // 正是恢复它的方式（后端 `Touch` 清掉墓碑）。按归档规则拦掉等于永远找不回来。
+    if (findRow(id)?.archived) {
       showToast(t(ARCHIVED_NOTICE_ZH, ARCHIVED_NOTICE_EN));
       return;
     }
@@ -160,7 +189,9 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
           return;
         }
       }
-      await refreshConversations();
+      // 带 include_superseded：这一页还没关（打开失败时用户会留在这儿），
+      // 用默认参数刷一次会把被 `/clear` 取代的那些行从眼前抹掉。
+      await refreshConversations(true);
       // 转录与 claude 拉起是并行的（历史是磁盘上的 jsonl，跟子进程无关）：
       // 历史一上屏就把这一页收掉，让用户在对话区看历史，子进程在后台继续握手。
       // 起不来由对话区的错误条报，不必把用户扣在列表上等。
@@ -171,7 +202,7 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
     }
   };
 
-  const menuConv = menu ? conversations.find((c) => c.id === menu.id) : undefined;
+  const menuConv = menu ? findRow(menu.id) : undefined;
   /** 任何一条正在进行的工作都锁住整页交互（与原「正在切换…」同一口径）。 */
   const locked = Boolean(busyCwd) || purging;
 
@@ -278,12 +309,20 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
                   </span>
                 )}
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[12.5px] text-ink">{titleOf(c)}</span>
+                  <span className={`block truncate text-[12.5px] ${c.superseded_by ? "text-muted" : "text-ink"}`}>
+                    {titleOf(c)}
+                  </span>
                   <span className="mt-0.5 block truncate text-[10px] text-faint">
                     {relativeTime(conversationTime(c), Date.now(), locale)}
                     {" · "}
-                    {/* 归档状态原本占右栏一行，现在并进这条元信息里，给操作按钮让位。 */}
-                    {c.archived ? t("已归档", "Archived") : t(`${c.messages} 条`, `${c.messages} msgs`)}
+                    {/* 归档状态原本占右栏一行，现在并进这条元信息里，给操作按钮让位。
+                        被 `/clear` 取代的那条要在这里说清来历，否则一行「已归档 / 12 条」旁边
+                        还有一条同名的，用户不知道点哪条。 */}
+                    {c.superseded_by
+                      ? t("被 /clear 清空前的历史", "Before /clear")
+                      : c.archived
+                        ? t("已归档", "Archived")
+                        : t(`${c.messages} 条`, `${c.messages} msgs`)}
                   </span>
                 </span>
               </button>

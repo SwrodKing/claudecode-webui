@@ -239,6 +239,14 @@ interface AppState {
   projects: ProjectEntry[];
   sessions: SessionInfo[];
   conversations: ConversationInfo[];
+  /**
+   * 只在历史记录页有意义：被 `/clear` 取代的旧历史（`superseded_by` 非空）。
+   *
+   * **刻意与 `conversations` 分开存**：侧栏、新对话页、断线恢复全都读上面那一份，
+   * 把它们混进去就得在每个消费点各写一遍过滤（漏一个就是「清空前那条又回到侧栏」）。
+   * 代价是同一份请求结果按标记拆两路——`refreshConversations` 是唯一的写入点。
+   */
+  supersededConversations: ConversationInfo[];
   activeId: string | null;
 
   items: Record<string, Item[]>;
@@ -390,7 +398,15 @@ interface AppState {
   setClaudeSource: (source: string) => Promise<boolean>;
 
   refreshSessions: () => Promise<void>;
-  refreshConversations: () => Promise<void>;
+  /**
+   * 重建侧栏那份对话列表（`state.conversations`）。
+   *
+   * `includeSuperseded` 只给历史记录页用：它要看见「被 `/clear` 取代的旧历史」，
+   * 否则误触一次 `/clear` 之后旧转录就再没有任何入口（磁盘上还好好的）。
+   * **显式传参 = 切视图并记住；不传 = 沿用当前视图**——推送与重连都无参调用，
+   * 历史页开着的时候不能因为它们把那几行抹掉。历史页卸载时传 `false` 切回侧栏视图。
+   */
+  refreshConversations: (includeSuperseded?: boolean) => Promise<void>;
   refreshWorkspaces: () => Promise<void>;
   addWorkspace: (path: string, open?: boolean) => Promise<boolean>;
   removeWorkspace: (path: string) => Promise<boolean>;
@@ -1384,6 +1400,16 @@ let focusRequestSeq = 0;
 let conversationsSeq = 0;
 
 /**
+ * 当前视图要不要「被 `/clear` 取代的旧历史」（历史记录页 = true，其余 = false）。
+ *
+ * 让它是个记忆着上次选择的值，而不是每次调用都必传：这个函数**还会被推送和重连
+ * 无参调用**（`conversations.changed`、WS 重连、删除之后）。用户在历史记录页上时
+ * 来一条推送，无参那次按「侧栏视图」去拉，就会把那几行从他眼皮底下抹掉——而它们
+ * 一条都没少。所以：**显式传参 = 切视图（并记住），不传 = 沿用当前视图**。
+ */
+let conversationsIncludeSuperseded = false;
+
+/**
  * 这条新对话页最终会用哪一档起进程。
  *
  * 优先级与 `createSession` 完全一致（显式参数 → `newChatMode` → 本机偏好），
@@ -1499,6 +1525,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   projects: [],
   sessions: [],
   conversations: [],
+  supersededConversations: [],
   activeId: null,
   items: {},
   subagentItems: {},
@@ -2041,16 +2068,26 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
-  refreshConversations: async () => {
+  refreshConversations: async (includeSuperseded?: boolean) => {
+    // 显式传参就是「切视图」：干掉历史页时由它的卸载 effect 传 `false` 切回去。
+    // 不传沿用当前视图，理由见 `conversationsIncludeSuperseded` 的注释。
+    if (includeSuperseded !== undefined) conversationsIncludeSuperseded = includeSuperseded;
+    const wantSuperseded = conversationsIncludeSuperseded;
     // 每次请求带一个单调序号，只认最后一次发出去的结果。
     // 这个函数现在被系统通道、`conversations.changed`、WS 重连一起调用，很容易并发：
     // 先发的那次（比如删除前）晚回来，就会把已经删掉的对话又摆回侧栏。
     const seq = ++conversationsSeq;
     const askedAt = Date.now();
     try {
-      const r = await apiFetch<{ conversations: ConversationInfo[] }>("/api/conversations");
+      const r = await apiFetch<{ conversations: ConversationInfo[] }>(
+        wantSuperseded ? "/api/conversations?include_superseded=1" : "/api/conversations",
+      );
       if (seq !== conversationsSeq) return;
-      const list = r.conversations ?? [];
+      // 同一份回包里按 `superseded_by` 拆两路：侧栏只认清空后的那条，历史页两条都要。
+      // 拆在这里（唯一写入点）而不是让各组件的 filter 各自记一遍规则。
+      const all = r.conversations ?? [];
+      const list = wantSuperseded ? all.filter((c) => !c.superseded_by) : all;
+      const superseded = wantSuperseded ? all.filter((c) => c.superseded_by) : [];
       // 审批条数跟着列表整份对齐：列表是唯一知道「从没打开过的对话」的地方。
       // 但请求发出之后到达的 `session.attention` 比这份快照新，逐条比对时刻后
       // 保留较新的那份；列表里没有的 id 顺手丢掉（对话被删/归档之后不留残值）。
@@ -2066,7 +2103,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       for (const id of [...attentionAt.keys()]) {
         if (!ids.has(id)) attentionAt.delete(id);
       }
-      set({ conversations: list, attention: next });
+      set({ conversations: list, supersededConversations: superseded, attention: next });
     } catch (e) {
       if (seq !== conversationsSeq) return;
       set({ error: errText(e) });
@@ -2466,7 +2503,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
     const seq = ++openSeq;
     // 新对话还在创建时先等它落定，避免创建完成后的 setActive 覆盖用户新选的对话。
     if (createTask) await createTask.catch(() => null);
-    const conv = get().conversations.find((c) => c.id === id);
+    // **两份列表都要查**：被 `/clear` 取代的旧历史只存在于 `supersededConversations`
+    // （历史记录页那一份），而「点开它」正是恢复动作——后端 `Touch` 会把墓碑清掉，
+    // 它随后自己回到侧栏。只查 `conversations` 的话这里会报「对话不存在或已被删除」，
+    // 于是历史页里那唯一一条找回入口点了没反应。
+    const conv =
+      get().conversations.find((c) => c.id === id) ??
+      get().supersededConversations.find((c) => c.id === id);
     if (!conv) {
       set({ error: "对话不存在或已被删除" });
       return false;
@@ -3989,6 +4032,7 @@ export function __resetSyncState(): void {
   recovering.clear();
   bootstrapPromise = null;
   conversationsSeq = 0;
+  conversationsIncludeSuperseded = false;
   modeSyncTask = null;
   // 几种「请某某做一件事」的请求序号：只增不减，跨用例不清没有害处，
   // 但清了才与「刚进页面」的状态一致（`scrollRequest` 这类值本身也由各用例 setState 置空）。

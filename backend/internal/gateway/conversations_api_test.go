@@ -245,6 +245,124 @@ func TestListHidesTranscriptLessGhostConversation(t *testing.T) {
 	}
 }
 
+// `/clear` 让 claude 换了会话 id：旧 id 上留 `superseded_by` 墓碑，侧栏不列它
+// （否则「清空前 / 清空后」两条并列），但**历史记录页必须能翻到**。
+//
+// 实测代价：误触 `/clear` 之后旧转录完完整整躺在磁盘上，两个视图都把入口挡掉，
+// 用户能看到的只有「对话没了」。所以列表加了 `include_superseded`。
+func TestListSupersededOnlyInHistoryView(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	store := withConversationStore(t, srv)
+	root := srv.d.ProjectsRoot
+	oldID := "44444444-1111-4222-8333-555555555555"
+	newID := "44444444-2222-4333-8444-555555555555"
+	writeTranscript(t, srv.d.HistoryDir, oldID, root)
+	if err := store.Touch(oldID, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Rename(oldID, "清空前那条"); err != nil {
+		t.Fatal(err)
+	}
+
+	list := func(query string) map[string]struct {
+		Title        string `json:"title"`
+		SupersededBy string `json:"superseded_by"`
+	} {
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/conversations"+query, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Conversations []struct {
+				ID           string `json:"id"`
+				Title        string `json:"title"`
+				SupersededBy string `json:"superseded_by"`
+			} `json:"conversations"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		out := make(map[string]struct {
+			Title        string `json:"title"`
+			SupersededBy string `json:"superseded_by"`
+		}, len(body.Conversations))
+		for _, c := range body.Conversations {
+			out[c.ID] = struct {
+				Title        string `json:"title"`
+				SupersededBy string `json:"superseded_by"`
+			}{Title: c.Title, SupersededBy: c.SupersededBy}
+		}
+		return out
+	}
+
+	if err := store.Rekey(oldID, newID); err != nil {
+		t.Fatalf("Rekey: %v", err)
+	}
+	// 迁移之后旧 id 只留一份最小墓碑（**没有转录摘要里的标题**），新 id 才是活的那条。
+	if got, ok := store.Get(oldID); !ok || got.SupersededBy != newID {
+		t.Fatalf("旧 id 上应当留指向新对话的墓碑: %+v (ok=%v)", got, ok)
+	}
+
+	// 侧栏视图（不带参数）：被取代的旧历史不出现。
+	// （测试装配里的 fakeMgr 还挂着一条 sess-1，只看我们这两条。）
+	if got := list(""); len(got[oldID].Title)+len(got[newID].Title) == 0 || got[oldID].Title != "" {
+		t.Fatalf("侧栏不该出现清空前那条: %+v", got)
+	} else if got[newID].Title != "清空前那条" {
+		t.Fatalf("侧栏要保留清空后那条: %+v", got)
+	}
+
+	// 历史记录页：两条都在，旧的那条带 superseded_by 指回新 id。
+	hist := list("?include_superseded=1")
+	if _, ok := hist[oldID]; !ok {
+		t.Fatalf("历史记录里应当有被取代的旧历史: %+v", hist)
+	}
+	if hist[oldID].SupersededBy != newID {
+		t.Fatalf("旧条目的 superseded_by = %q，期望 %q", hist[oldID].SupersededBy, newID)
+	}
+	if hist[oldID].Title != "清空前那条" {
+		t.Fatalf("旧条目要带上墓碑里的标题（否则历史页只剩一串 uuid）: %+v", hist[oldID])
+	}
+	// 新条目不能带标记：它是「清空后」那条正常对话。
+	if hist[newID].SupersededBy != "" {
+		t.Fatalf("清空后的那条不该带 superseded_by: %+v", hist[newID])
+	}
+
+	// 值本身不合法时按「不含」处理：别让 `?include_superseded=maybe` 变成 500。
+	if got := list("?include_superseded=maybe"); got[oldID].SupersededBy != "" {
+		t.Fatalf("非法取值应按默认（不含）处理: %+v", got)
+	}
+}
+
+// 打开被取代的旧对话 = 用户显式回到那份历史：`Touch` 清掉墓碑，它重新进侧栏。
+func TestResumeSupersededConversationClearsTombstone(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	store := withConversationStore(t, srv)
+	root := srv.d.ProjectsRoot
+	oldID := "55555555-1111-4222-8333-666666666666"
+	newID := "55555555-2222-4333-8444-666666666666"
+	writeTranscript(t, srv.d.HistoryDir, oldID, root)
+	if err := store.Touch(oldID, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Rekey(oldID, newID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.Get(oldID); got.SupersededBy == "" {
+		t.Fatal("前置条件：旧 id 应当带墓碑")
+	}
+
+	body := `{"resume":"` + oldID + `","cwd":"` + root + `"}`
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/session", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/api/session code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got, _ := store.Get(oldID); got.SupersededBy != "" {
+		t.Fatalf("打开之后墓碑应当被清掉: %+v", got)
+	}
+}
+
 func TestForkConversation(t *testing.T) {
 	srv, _ := newTestServer(t, "")
 	store := withConversationStore(t, srv)

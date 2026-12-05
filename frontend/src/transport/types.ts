@@ -773,6 +773,14 @@ export interface ConversationInfo {
    * 实时变化由系统通道的 `session.attention` 补。
    */
   pending?: number;
+  /**
+   * 非空表示这条是「被 `/clear` 取代的旧历史」，值是清空之后的新对话 id。
+   *
+   * **只有历史记录页的请求会带它回来**（`?include_superseded=1`）：侧栏那份列表
+   * 仍然是清空后只留一条。用户误触 `/clear` 之后，旧转录完完整整躺在磁盘上，
+   * 历史页是唯一能翻回去的地方；点开一次就恢复（后端 `Touch` 清掉标记）。
+   */
+  superseded_by?: string;
 }
 
 /** /api/history/transcript 的回放数据；lines 是 claude 原始事件行。 */
