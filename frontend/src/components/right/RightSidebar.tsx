@@ -27,8 +27,10 @@ import {
   loadRightTabs,
   maxFileSeq,
   maxTermSeq,
+  moveTabTo,
   restoreTabs,
   saveRightTabs,
+  tabInsertSlot,
   type RightPane as PaneId,
   type RightTab as Tab,
   type RightTabKind as TabKind,
@@ -68,6 +70,12 @@ const SPLIT_DEFAULT = 0.5;
 /** 分两栏所需的最小面板宽度（两栏各 280px）。不够时先试着把面板撑宽，
  *  视口也放不下就不给分栏入口——两栏各一百多像素连标签都排不下。 */
 const SPLIT_MIN_WIDTH = 560;
+/** 标签拖拽的启动阈值：鼠标走出这么远才算拖，不误伤「点一下切过去」。 */
+const TAB_DRAG_THRESHOLD = 5;
+/** 手指按住多久算「把标签拿起来」。
+ *  标签条本身是横向滚动容器（`overflow-x-auto`），不先长按就分不清「拖标签」与
+ *  「滚这一排标签」——手指一按上就进拖拽的话，标签一多横滑就废了。 */
+const TAB_LONG_PRESS_MS = 400;
 export const RIGHT_MIN_WIDTH = 300;
 const RIGHT_MAX_WIDTH = 680;
 const RIGHT_DEFAULT_WIDTH = 380;
@@ -161,6 +169,44 @@ const KIND_ICON = {
   /** 文件标签的图标按扩展名给（`FileIcon`），这个只是兜底。 */
   file: IconFolder,
 } as const;
+
+/**
+ * 标签拖拽的按键状态（从按下到松手，一次一个）。
+ *
+ * 只记「正在拖谁」与「当前落点」：插槽是按 DOM 现量的（`tabInsertSlot`），
+ * 拖动中不落盘、不改 `tabs`——落位在松手那一刻一次性发生，所以中途取消
+ * 不需要回滚任何状态。
+ */
+interface TabDragState {
+  /** 被拖的标签。 */
+  id: string;
+  /** 它属于哪一栏：落点只在这一栏的标签里算。 */
+  pane: PaneId;
+  /** 按下点，用来判启动阈值。 */
+  startX: number;
+  startY: number;
+  pointerId: number;
+  /** 按下时命中的那颗标签（指针捕获挂在它身上）。 */
+  el: HTMLElement;
+  /** 等长按到点的定时器（触摸才有，鼠标为 null）。 */
+  timer: number | null;
+  /** 已经「拿起来」了：这之后每次 move 才算拖拽。 */
+  active: boolean;
+  /** 拿起来之后真的动过没有：长按到点但一步没挪就松手，那仍是一次点击。 */
+  moved: boolean;
+  /** 真手指：只有它要等长按，也只有它需要挡 touchmove。 */
+  finger: boolean;
+  /** 当前落点（插槽 + 提示线位置）；`null` = 没有落点（已在原处 / 离开了标签条）。 */
+  hint: { slot: number; left: number } | null;
+}
+
+/** 拖动中要画的那点东西：只留渲染用得上的字段。 */
+interface TabDragView {
+  id: string;
+  pane: PaneId;
+  /** 提示线的横坐标（标签条内容坐标）；`null` = 还没算出落点。 */
+  left: number | null;
+}
 
 interface DockProps {
   /** 用户是否打开着右侧栏。 */
@@ -258,6 +304,18 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   const subagentView = useAppStore((s) => s.subagentView);
   const activeSession = useAppStore((s) => s.activeId);
   const handledSubagent = useRef(0);
+
+  /**
+   * 标签重排的拖动状态（`null` = 没在拖）。
+   *
+   * 用 Pointer Events 而不是 HTML5 DnD：手机上 `dragstart` 根本不触发，而右侧栏在
+   * 手机上是全屏抽屉、标签条就在最上面——那正是最想调整顺序的地方。与左侧栏的
+   * 工作区拖拽同一套做法（那边是上下排，这里是横排，还要多一条长按，见下面）。
+   */
+  const [tabDrag, setTabDrag] = useState<TabDragView | null>(null);
+  const tabPress = useRef<TabDragState | null>(null);
+  /** 拖动结束后浏览器还会补一次 click：吞掉它，别顺手把标签又切一遍。 */
+  const tabSuppressClick = useRef(false);
 
   /** 标签实际落在哪一栏：不分栏时所有标签都按 `a` 渲染。 */
   const paneOf = (tab: Tab): PaneId => (splitActive ? tab.pane : "a");
@@ -692,6 +750,283 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     else setActiveB((cur) => (cur === id ? fallback : cur));
   };
 
+  /* ── 标签重排（拖动换顺序）────────────────────────────────────────────────
+   *
+   * 只改**同一栏内**的相对顺序：跨栏拖标签等于把面板搬到另一栏，而文件 / Git /
+   * 子代理的 id 带栏后缀、面板按 id 挂载，搬家会连终端 PTY 一起重挂（等于 SIGHUP
+   * 掉 shell）。跨栏换位置走「分栏 / 并回左栏」，不做拖拽。
+   *
+   * 落位只在松手那一刻发生（拖动中只画提示线）：拖回原处、松手在标签条之外、
+   * 指针被系统收回，都不需要回滚任何东西——拖动期间根本没改过 `tabs`。
+   * （与左侧栏的工作区拖拽同一条口径。那边有 Esc 取消，这里没有：指针拖拽的
+   * 取消一律交给「拖出标签条」与 `pointercancel`，键盘退出不是它的退出方式。）
+   *
+   * 两种启动方式：
+   *   - 鼠标 / 手写笔：按下后移动超过 5px 就开始拖（不误伤「点一下切过去」）；
+   *   - 触摸：**先长按 400ms**。标签条本身是横向滚动容器，一按上就进拖拽的话，
+   *     标签一多就没法横滑了；长按之前手指移出 10px 一律按「在滚动」处理。
+   * ---------------------------------------------------------------------- */
+
+  /**
+   * 把这一栏的 `id` 挪到第 `slot` 个缝隙。
+   *
+   * 写的是 `tabs` 的**整体顺序**（这一栏占用的那几个位置换成新顺序，另一栏的元素原位
+   * 不动）：面板按 `tab.id` 做 key，所以重排不会让任何面板重挂——终端继续活着。
+   */
+  const moveTabWithin = (pane: PaneId, id: string, slot: number) => {
+    setTabs((prev) => {
+      const ids = prev.filter((tab) => paneOf(tab) === pane).map((tab) => tab.id);
+      const next = moveTabTo(ids, id, slot);
+      if (next.every((tabId, index) => tabId === ids[index])) return prev;
+      const byId = new Map(prev.map((tab) => [tab.id, tab]));
+      let at = 0;
+      return prev.map((tab) => (paneOf(tab) === pane ? (byId.get(next[at++]) ?? tab) : tab));
+    });
+  };
+
+  /**
+   * 指针下方的落点：插槽下标 + 提示线画在哪（**标签条内容坐标**，所以横向滚出去
+   * 之后线仍然跟在标签旁边）。没有落点时返回 null。
+   *
+   * 三种情况不打落点（与 dsh 的 `hitTest` 同一条口径）：
+   *   - 指针离开了这一栏的标签条；
+   *   - 这一栏没有标签（拖动中不可能，但空栏时 `[0]` 会炸）；
+   *   - 落点还是被拖那颗的**左边或右边那个缝隙**——松手不会有任何变化，画线等于
+   *     预告一件不会发生的事。
+   */
+  const dropHintAt = (pane: PaneId, tabId: string, x: number, y: number): { slot: number; left: number } | null => {
+    const strip = pane === "a" ? tabStripA.current : tabStripB.current;
+    if (!strip) return null;
+    const box = strip.getBoundingClientRect();
+    // 纵向给一点余量：标签行只有 56px 高，拖到面板内容上一点点不该立刻丢掉落点。
+    if (x < box.left - 12 || x > box.right + 12 || y < box.top - 10 || y > box.bottom + 12) return null;
+    const nodes = Array.from(strip.querySelectorAll<HTMLElement>("[data-tab-id]"));
+    if (nodes.length === 0) return null;
+    const rects = nodes.map((el) => el.getBoundingClientRect());
+    const slot = tabInsertSlot(rects, x);
+    const self = nodes.findIndex((el) => el.dataset.tabId === tabId);
+    if (self >= 0 && (slot === self || slot === self + 1)) return null;
+    // 视口坐标 → 内容坐标：这层是滚动容器，绝对定位的子元素就画在内容坐标上。
+    const toContent = (viewportX: number) => viewportX - box.left + strip.scrollLeft;
+    const left =
+      slot >= rects.length
+        ? toContent(rects[rects.length - 1].right)
+        : toContent(rects[slot].left) - 3;
+    return { slot, left };
+  };
+
+  /** 长按到点（或鼠标越过阈值）：把标签「拿起来」。 */
+  const beginTabDrag = () => {
+    const press = tabPress.current;
+    if (!press || press.active) return;
+    press.active = true;
+    if (press.timer !== null) window.clearTimeout(press.timer);
+    press.timer = null;
+    // 指针移出标签条也要继续收 move：不 capture 的话拖到面板上就断线了。
+    try {
+      press.el.setPointerCapture(press.pointerId);
+    } catch {
+      /* 老 WebView 没有 pointer capture：window 上的监听兜着 */
+    }
+    // 触摸上「拿起来了」要有回执：400ms 已经长到足以让人怀疑没生效。
+    if (press.finger) {
+      try {
+        navigator.vibrate?.(12);
+      } catch {
+        /* 某些 WebView 里调用会抛 */
+      }
+    }
+    window.getSelection()?.removeAllRanges();
+    setTabDrag({ id: press.id, pane: press.pane, left: null });
+  };
+
+  const onTabPointerDown = (event: ReactPointerEvent<HTMLSpanElement>, tab: Tab, pane: PaneId) => {
+    // 鼠标 / 手写笔只认主键；`button` 对触摸恒为 0。
+    if (event.pointerType !== "touch" && event.button !== 0) return;
+    // 已经有别的指针在拖（多指）：不要顶掉那一个，否则第一根手指松手时
+    // 会按第二个 press 的落点提交。
+    if (tabPress.current?.active) return;
+    tabSuppressClick.current = false;
+    const finger = event.pointerType === "touch";
+    tabPress.current = {
+      id: tab.id,
+      pane,
+      startX: event.clientX,
+      startY: event.clientY,
+      pointerId: event.pointerId,
+      el: event.currentTarget,
+      timer: finger ? window.setTimeout(beginTabDrag, TAB_LONG_PRESS_MS) : null,
+      active: false,
+      moved: false,
+      finger,
+      hint: null,
+    };
+  };
+
+  /**
+   * 一次按下的收尾。
+   *
+   * `commit=false`（指针取消、窗口失焦、元素卸载）一律不落位：提示线是「松手会插到
+   * 这里」的预告，不是「已经插进去了」。
+   */
+  const endTabPress = (commit: boolean) => {
+    const press = tabPress.current;
+    tabPress.current = null;
+    if (!press) return;
+    if (press.timer !== null) window.clearTimeout(press.timer);
+    try {
+      press.el.releasePointerCapture(press.pointerId);
+    } catch {
+      /* 没有 capture 过 */
+    }
+    // 长按到点但一步没挪（或根本没进拖拽）：这仍是一次点击，别把切标签吞掉。
+    if (!press.active || !press.moved) {
+      setTabDrag(null);
+      return;
+    }
+    if (commit && press.hint !== null) moveTabWithin(press.pane, press.id, press.hint.slot);
+    setTabDrag(null);
+    // 松手后浏览器还会补一次 click：吞掉它，别顺手又切一次标签。
+    // 新的一次按下会把它复位，不必靠超时精确到毫秒。
+    tabSuppressClick.current = true;
+    window.setTimeout(() => {
+      tabSuppressClick.current = false;
+    }, 120);
+  };
+
+  /**
+   * 拖到标签条两端时跟着横向滚一点。
+   *
+   * 窄栏（默认 380px）里四个标签就可能溢出，不滚的话「把最左边的拖到最右边」根本
+   * 够不着——拖出标签条又等于取消。这里只在**收到 move** 时滚（不像左侧栏那样开
+   * rAF 循环）：拖动时手本来就在动，静止不了。
+   */
+  const scrollStripAtEdge = (pane: PaneId, x: number) => {
+    const strip = pane === "a" ? tabStripA.current : tabStripB.current;
+    if (!strip) return;
+    const box = strip.getBoundingClientRect();
+    const EDGE = 24;
+    const delta = x < box.left + EDGE ? -Math.ceil((box.left + EDGE - x) / 2) : x > box.right - EDGE ? Math.ceil((x - (box.right - EDGE)) / 2) : 0;
+    if (delta === 0) return;
+    const max = strip.scrollWidth - strip.clientWidth;
+    if (max <= 0) return;
+    strip.scrollLeft = Math.max(0, Math.min(max, strip.scrollLeft + delta));
+  };
+
+  /** 拖动中的指针移动：判阈值 / 更新落点。鼠标与触摸走同一条，只是启动方式不同。 */
+  const onTabPointerMove = (event: { pointerId: number; clientX: number; clientY: number; buttons: number }) => {
+    const press = tabPress.current;
+    if (!press || press.pointerId !== event.pointerId) return;
+    if (!press.active) {
+      // 没有按键还收到 move = 上一次的 pointerup 丢了（拖出窗口、拖拽中弹了右键菜单、
+      // 期间布局变化导致元素重挂）：不复位的话之后**鼠标只是划过标签**就会被当成拖拽。
+      // 与宽度分隔线、左侧栏工作区拖拽同一条规则。
+      if (event.buttons === 0) {
+        if (press.timer !== null) window.clearTimeout(press.timer);
+        tabPress.current = null;
+        return;
+      }
+      const dx = Math.abs(event.clientX - press.startX);
+      const dy = Math.abs(event.clientY - press.startY);
+      if (press.timer !== null) {
+        // 触摸：手指先动了就按「在横滑这一排标签」处理，取消长按。
+        if (dx > 10 || dy > 10) {
+          window.clearTimeout(press.timer);
+          press.timer = null;
+          tabPress.current = null;
+        }
+        return;
+      }
+      if (dx < TAB_DRAG_THRESHOLD && dy < TAB_DRAG_THRESHOLD) return;
+      beginTabDrag();
+    }
+    press.moved = true;
+    // 先滚再算落点：滚完标签的实际位置变了，提示线要按新的算。
+    scrollStripAtEdge(press.pane, event.clientX);
+    press.hint = dropHintAt(press.pane, press.id, event.clientX, event.clientY);
+    const left = press.hint?.left ?? null;
+    setTabDrag((prev) => {
+      if (!prev) return prev;
+      // 每帧都来：提示线位置没变（还差不到半像素）就别触发重渲染。
+      if (Math.abs((prev.left ?? 0) - (left ?? 0)) < 0.5) return prev;
+      return { ...prev, left };
+    });
+  };
+
+  /**
+   * 每帧都指向最新的拖拽处理函数。
+   *
+   * window 上的监听只挂一次（挂一次才不会在拖动中途把监听换掉），但它们要用**此刻**
+   * 的 `tabs` / `splitActive`：`moveTabWithin` 里的 `paneOf` 读的是渲染期的分栏状态，
+   * 钉死在挂载那一刻的话，「先分栏、再拖标签」会按「没有分栏」去算落点与归属，
+   * 把另一栏的标签也一起卷进来。
+   */
+  const handlers = useRef({ move: onTabPointerMove, end: endTabPress });
+  useEffect(() => {
+    handlers.current = { move: onTabPointerMove, end: endTabPress };
+  });
+
+  /**
+   * 指针的后续事件**全部挂在 window 上**（与 dsh 的 `followPointer` 同一套）：
+   * 标签自己只收 `pointerdown`。挂在标签上的话，`setPointerCapture` 失败的老 WebView
+   * 里指针一离开那颗标签就断了，而这里本来就要求「拖到别的标签上」。
+   *
+   * `setPointerCapture` 仍然要调：它让指针在拖出窗口时也不丢，而且能让浏览器把
+   * 指针交给这一颗标签（`cursor: grabbing` 之类的视觉才跟得住）。
+   *
+   * 四种收尾的语义不同：`pointerup` 是**用户真的松手**（照常落位），`pointercancel`
+   * 与窗口失焦是**这次拖动作废**（不落位）。漏一次就会留下一个永远不清的 `tabDrag`
+   * （标签一直半透明、document 上挡 touchmove 的监听还挂着，整页划不动），所以除了
+   * 这三条，还有一条清定时器的卸载兜底。
+   */
+  useEffect(() => {
+    const move = (event: PointerEvent) => {
+      if (tabPress.current !== null) handlers.current.move(event);
+    };
+    const lostWindow = () => {
+      if (tabPress.current !== null) handlers.current.end(false);
+    };
+    // 只认发起这次按下的那个指针：多指时第二根手指抬起不该结束这次拖拽。
+    const up = (event: PointerEvent) => {
+      if (tabPress.current?.pointerId === event.pointerId) handlers.current.end(true);
+    };
+    const cancel = (event: PointerEvent) => {
+      if (tabPress.current?.pointerId === event.pointerId) handlers.current.end(false);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    window.addEventListener("blur", lostWindow);
+    return () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      window.removeEventListener("blur", lostWindow);
+    };
+    // 只挂一次：处理函数经 `handlers` 取当帧那一份，监听不必反复重挂。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** 拖动期间必须在 document 上挡掉 touchmove：拿起来之后手指一移动，浏览器仍会
+   *  试着横滑这一排标签，落点就跟着跳。`{ passive: false }` 才拦得住。 */
+  useEffect(() => {
+    if (!tabDrag || !tabPress.current?.finger) return;
+    const stop = (event: TouchEvent) => {
+      if (event.cancelable) event.preventDefault();
+    };
+    document.addEventListener("touchmove", stop, { passive: false });
+    return () => document.removeEventListener("touchmove", stop);
+  }, [tabDrag]);
+
+  /** 组件卸载时把「等长按到点」的定时器收掉，别让它在已卸载的侧栏上 setState。 */
+  useEffect(() => {
+    return () => {
+      const press = tabPress.current;
+      if (press?.timer != null) window.clearTimeout(press.timer);
+      tabPress.current = null;
+    };
+  }, []);
+
   /** 把当前栏分成两栏：A 栏保持原样，B 栏从开始页起步，焦点交给 B。
    *  面板不够宽（默认 380px）时先把面板撑到能放下两栏再分——用户点的是「分栏」，
    *  不是「分栏然后每栏一百多像素」。视口也放不下时按钮本身就不出现（`canSplit`）。 */
@@ -777,6 +1112,9 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     const list = tabs.filter((tab) => paneOf(tab) === pane);
     const current = activeOf(pane);
     const last = pane === "a" ? !splitActive : true;
+    /** 这一栏正在拖时的那条提示线：**画在标签之间**（绝对定位，不参与排版，
+     *  所以拖到哪都不会把别的标签挤动一下）。 */
+    const caretLeft = tabDrag?.pane === pane ? tabDrag.left : null;
     return (
       <div
         onPointerDown={() => setFocused(pane)}
@@ -785,7 +1123,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
       >
         <div
           ref={pane === "a" ? tabStripA : tabStripB}
-          className="dsh-scroll-none flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overscroll-x-contain px-1.5"
+          className="dsh-scroll-none relative flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overscroll-x-contain px-1.5"
         >
           {current === "" && <span className="shrink-0 px-1.5 text-[12.5px] font-medium text-ink">{t("开始", "Start")}</span>}
           {list.map((tab) => {
@@ -793,18 +1131,24 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
             // 文件标签用自己的文件图标（按扩展名给颜色），一眼看出开的是什么。
             const isFile = tab.kind === "file";
             const on = tab.id === current;
+            const dragging = tabDrag?.id === tab.id;
             return (
               <span
                 key={tab.id}
                 // 给「选中标签滚进视野」定位用（见 `revealTabInStrip` 的调用处）。
                 data-tab-id={tab.id}
+                onPointerDown={(event) => onTabPointerDown(event, tab, pane)}
                 className={`flex shrink-0 items-center rounded-lg text-[12px] ${
                   on ? "bg-panel-strong font-medium text-ink" : "text-muted hover:bg-black/[0.03] hover:text-ink"
-                }`}
+                }${dragging ? " cursor-grabbing select-none opacity-50" : ""}`}
               >
                 <button
                   type="button"
-                  onClick={() => setActiveFor(pane, tab.id)}
+                  onClick={() => {
+                    // 拖动松手后浏览器还会补一次 click：那一下只该结束拖拽，不切标签。
+                    if (tabSuppressClick.current) return;
+                    setActiveFor(pane, tab.id);
+                  }}
                   aria-pressed={on}
                   className="flex max-w-[9rem] items-center gap-1.5 py-1.5 pl-2 pr-1"
                   title={tab.label}
@@ -818,6 +1162,9 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
                 </button>
                 <button
                   type="button"
+                  // 从 × 上按下不该起拖：那是一次「关掉这个标签」，
+                  // 按这里起拖的话松手会变成「换个位置」而标签还开着。
+                  onPointerDown={(event) => event.stopPropagation()}
                   onClick={() => closeTab(tab.id)}
                   className="mr-1 rounded p-0.5 text-faint hover:bg-black/5 hover:text-danger"
                   aria-label={t(`关闭 ${tab.label}`, `Close ${tab.label}`)}
@@ -828,6 +1175,16 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
               </span>
             );
           })}
+          {/* 落点提示线：绝对定位，不参与排版（插在标签之间会把别的标签挤动一下），
+              位置换算成标签条的**内容坐标**，所以横向滚出去之后它仍贴着那个标签。 */}
+          {caretLeft !== null && (
+            <span
+              data-tab-caret=""
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-full bg-brand"
+              style={{ left: caretLeft }}
+            />
+          )}
         </div>
         {/* 固定动作区（不跟着标签横向滚动）。
             `+` = 回到开始页，不是下拉菜单：四个入口已经在那四张卡片上，再摆一份

@@ -908,3 +908,242 @@ describe("RightSidebar 分栏与文件标签", () => {
     expect(screen.getByLabelText("分栏")).toBeInTheDocument();
   });
 });
+
+// 标签拖拽重排：Pointer Events（手机上没有 dragstart），鼠标越过 5px 阈值起拖，
+// 触摸先长按 400ms（标签条本身是横向滚动容器，一按上就抢会毁掉横滑）。
+// 落位只在松手那一刻发生；拖动中只有一条提示线。
+describe("标签拖拽重排", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useSidebarStore.setState({ openRequest: null, cwd: "/w" });
+    useAppStore.setState({ subagentView: null, activeId: "sess-1" });
+    Object.defineProperty(window, "innerWidth", { value: 1600, configurable: true, writable: true });
+    vi.useRealTimers();
+  });
+
+  /**
+   * jsdom 不做布局：每条标签条都是 `0..stripWidth`，栏内每个标签 100 宽、按栏内
+   * 顺序排在 idx*100 处（**按所属那一条标签条分别算**：分栏时两栏各从 0 起，
+   * 否则 A 栏的标签会把 B 栏的坐标挤到右边去）。
+   */
+  function stubLayout(stripWidth = 600, tabWidth = 100) {
+    const rect = (left: number, width: number) =>
+      ({ left, right: left + width, width, top: 0, bottom: 40, height: 40, x: left, y: 0, toJSON: () => ({}) }) as DOMRect;
+    const original = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      if (this.matches(".dsh-scroll-none")) return rect(0, stripWidth);
+      const strip = this.closest?.(".dsh-scroll-none");
+      const tabs = strip ? [...strip.querySelectorAll("[data-tab-id]")] : [];
+      const at = tabs.indexOf(this);
+      return at < 0 ? rect(0, 0) : rect(at * tabWidth, tabWidth);
+    };
+    return () => {
+      Element.prototype.getBoundingClientRect = original;
+    };
+  }
+
+  function tabOrder(): string[] {
+    // 拖动中的提示线也是一颗 `<span data-tab-caret>`，按 data-tab-id 取才是标签顺序。
+    return [...document.querySelectorAll("[data-tab-id]")].map((el) => el.getAttribute("data-tab-id") ?? "");
+  }
+
+  const tabEl = (name: RegExp) => screen.getByRole("button", { name }).parentElement as HTMLElement;
+
+  it("鼠标拖动换顺序，松手才落位", () => {
+    const restore = stubLayout();
+    try {
+      render(<RightSidebar cwd="/w" onClose={() => {}} />);
+      openFiles(); // files-a
+      openStart();
+      openGit(); // git-a
+      expect(tabOrder()).toEqual(["files-a", "git-a"]);
+
+      const from = tabEl(/^文件$/);
+      fireEvent.pointerDown(from, { pointerId: 1, button: 0, buttons: 1, clientX: 10, clientY: 20, pointerType: "mouse" });
+      // 阈值之内：还只是「按下」，不画提示线、不动顺序
+      fireEvent.pointerMove(from, { pointerId: 1, buttons: 1, clientX: 12, clientY: 20 });
+      expect(document.querySelector("[data-tab-caret]")).toBeNull();
+      expect(tabOrder()).toEqual(["files-a", "git-a"]);
+
+      // 越过 git-a 的中线（150）：插到它后面
+      fireEvent.pointerMove(from, { pointerId: 1, buttons: 1, clientX: 180, clientY: 20 });
+      expect(document.querySelector("[data-tab-caret]")).not.toBeNull();
+      // 拖动中顺序不变（松手才落位）
+      expect(tabOrder()).toEqual(["files-a", "git-a"]);
+
+      fireEvent.pointerUp(from, { pointerId: 1, clientX: 180, clientY: 20 });
+      expect(tabOrder()).toEqual(["git-a", "files-a"]);
+      expect(document.querySelector("[data-tab-caret]")).toBeNull();
+
+      // 新顺序落盘：刷新页面接回来的还是拖过的这一份。
+      const saved = JSON.parse(localStorage.getItem("ccweb-right-tabs") ?? "{}") as { tabs?: { id: string }[] };
+      expect(saved.tabs?.map((tab) => tab.id)).toEqual(["git-a", "files-a"]);
+    } finally {
+      restore();
+    }
+  });
+
+  it("拖到标签条之外松手不改顺序", () => {
+    const restore = stubLayout();
+    try {
+      render(<RightSidebar cwd="/w" onClose={() => {}} />);
+      openFiles();
+      openStart();
+      openGit();
+      const from = tabEl(/^文件$/);
+      fireEvent.pointerDown(from, { pointerId: 1, button: 0, buttons: 1, clientX: 10, clientY: 20, pointerType: "mouse" });
+      fireEvent.pointerMove(from, { pointerId: 1, buttons: 1, clientX: 180, clientY: 20 });
+      // 拖到下面的面板上（y 远超标签行）：没有落点
+      fireEvent.pointerMove(from, { pointerId: 1, buttons: 1, clientX: 180, clientY: 400 });
+      expect(document.querySelector("[data-tab-caret]")).toBeNull();
+      fireEvent.pointerUp(from, { pointerId: 1, clientX: 180, clientY: 400 });
+      expect(tabOrder()).toEqual(["files-a", "git-a"]);
+    } finally {
+      restore();
+    }
+  });
+
+  // 点一下切标签不能被拖拽吞掉：位移不到阈值就松手，仍是一次点击。
+  it("没越过阈值的一次点击照旧切标签", () => {
+    const restore = stubLayout();
+    try {
+      render(<RightSidebar cwd="/w" onClose={() => {}} />);
+      openFiles();
+      openStart();
+      openGit(); // git-a 是当前标签
+      const files = tabEl(/^文件$/);
+      fireEvent.pointerDown(files, { pointerId: 1, button: 0, buttons: 1, clientX: 10, clientY: 20, pointerType: "mouse" });
+      fireEvent.pointerUp(files, { pointerId: 1, clientX: 10, clientY: 20 });
+      fireEvent.click(screen.getByRole("button", { name: /^文件$/ }));
+      expect(screen.getByRole("button", { name: /^文件$/ }).getAttribute("aria-pressed")).toBe("true");
+    } finally {
+      restore();
+    }
+  });
+
+  // 触摸：先长按 400ms 才「拿起来」。不加这一条的话，手指按在标签行上下滑会被当成拖拽，
+  // 而标签条本身是横向滚动容器——标签一多就再也不动横滑了。
+  it("触摸要先长按：手指先滑走就按横滑处理，不进入拖拽", () => {
+    vi.useFakeTimers();
+    const restore = stubLayout();
+    try {
+      render(<RightSidebar cwd="/w" onClose={() => {}} />);
+      openFiles();
+      openStart();
+      openGit();
+      const from = tabEl(/^文件$/);
+      fireEvent.pointerDown(from, { pointerId: 2, buttons: 1, clientX: 10, clientY: 20, pointerType: "touch" });
+      // 手指立刻横滑 30px：取消长按
+      fireEvent.pointerMove(from, { pointerId: 2, buttons: 1, clientX: 40, clientY: 20, pointerType: "touch" });
+      act(() => {
+        vi.advanceTimersByTime(600);
+      });
+      // 之后拖到 git-a 后面也不该有提示线（长按已经被取消）
+      fireEvent.pointerMove(from, { pointerId: 2, buttons: 1, clientX: 180, clientY: 20, pointerType: "touch" });
+      expect(document.querySelector("[data-tab-caret]")).toBeNull();
+      fireEvent.pointerUp(from, { pointerId: 2, clientX: 180, clientY: 20 });
+      expect(tabOrder()).toEqual(["files-a", "git-a"]);
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("触摸长按到点之后可以拖（带震动回执）", () => {
+    vi.useFakeTimers();
+    const vibrate = vi.fn();
+    Object.defineProperty(navigator, "vibrate", { value: vibrate, configurable: true });
+    const restore = stubLayout();
+    try {
+      render(<RightSidebar cwd="/w" onClose={() => {}} />);
+      openFiles();
+      openStart();
+      openGit();
+      const from = tabEl(/^文件$/);
+      fireEvent.pointerDown(from, { pointerId: 2, buttons: 1, clientX: 10, clientY: 20, pointerType: "touch" });
+      act(() => {
+        vi.advanceTimersByTime(450);
+      });
+      expect(vibrate).toHaveBeenCalled();
+      fireEvent.pointerMove(from, { pointerId: 2, buttons: 1, clientX: 180, clientY: 20, pointerType: "touch" });
+      expect(document.querySelector("[data-tab-caret]")).not.toBeNull();
+      fireEvent.pointerUp(from, { pointerId: 2, clientX: 180, clientY: 20 });
+      expect(tabOrder()).toEqual(["git-a", "files-a"]);
+    } finally {
+      restore();
+      delete (navigator as { vibrate?: unknown }).vibrate;
+      vi.useRealTimers();
+    }
+  });
+
+  // 落点还是自己左右两个缝隙时不该画线：那是「松手不会有任何变化」的地方，
+  // 画出来等于预告一件不会发生的事（dsh 的 hitTest 同样返回 undefined）。
+  it("落点等于自己原位时不画提示线", () => {
+    const restore = stubLayout();
+    try {
+      render(<RightSidebar cwd="/w" onClose={() => {}} />);
+      openFiles();
+      openStart();
+      openGit();
+      const from = tabEl(/^文件$/);
+      fireEvent.pointerDown(from, { pointerId: 1, button: 0, buttons: 1, clientX: 90, clientY: 20, pointerType: "mouse" });
+      // 拖到 40（第一个标签中线之前）→ 插槽 0，就是它自己那格
+      fireEvent.pointerMove(from, { pointerId: 1, buttons: 1, clientX: 40, clientY: 20 });
+      expect(document.querySelector("[data-tab-caret]")).toBeNull();
+      // 再拖到 90（插槽 1，它自己右边那个缝隙）→ 还是原位
+      fireEvent.pointerMove(from, { pointerId: 1, buttons: 1, clientX: 90, clientY: 20 });
+      expect(document.querySelector("[data-tab-caret]")).toBeNull();
+      fireEvent.pointerUp(from, { pointerId: 1, clientX: 90, clientY: 20 });
+      expect(tabOrder()).toEqual(["files-a", "git-a"]);
+    } finally {
+      restore();
+    }
+  });
+
+  // 分栏时两栏各一条标签条：落点只在被拖那一栏里算。window 上的监听只挂一次，
+  // 若把挂载那一刻的 `splitActive` 钉死在里面，「先分栏、再拖」就会按「没有分栏」
+  // 去算——两栏的标签被当成同一排。
+  it("分栏之后拖动仍只动自己那一栏", () => {
+    const restore = stubLayout(260, 100);
+    try {
+      render(<RightSidebar cwd="/w" onClose={() => {}} />);
+      openFiles(); // A 栏
+      fireEvent.click(screen.getByLabelText("分栏"));
+      fireEvent.click(screen.getByRole("button", { name: /^Git/ })); // B 栏：git-b
+      // 两栏各有一颗「回到开始页」：要的是 B 栏那颗（DOM 里 A 栏的在前）。
+      fireEvent.click(screen.getAllByRole("button", { name: "回到开始页" })[1]);
+      fireEvent.click(screen.getByRole("button", { name: /执行轨迹/ })); // B 栏再来一个：trace-b
+
+      const from = tabEl(/^Git$/);
+      fireEvent.pointerDown(from, { pointerId: 1, button: 0, buttons: 1, clientX: 10, clientY: 20, pointerType: "mouse" });
+      // 拖到 B 栏第二个标签之后
+      fireEvent.pointerMove(from, { pointerId: 1, buttons: 1, clientX: 180, clientY: 20 });
+      fireEvent.pointerUp(from, { pointerId: 1, clientX: 180, clientY: 20 });
+
+      // A 栏的文件标签没被卷进来：B 栏自己换了顺序，A 栏仍是 files-a
+      expect(tabOrder()).toEqual(["files-a", "trace-b", "git-b"]);
+    } finally {
+      restore();
+    }
+  });
+
+  // 拖动后浏览器还会补一次 click：那一下只该结束拖拽，不切标签。
+  it("拖动松手补的那次 click 不切标签", () => {
+    const restore = stubLayout();
+    try {
+      render(<RightSidebar cwd="/w" onClose={() => {}} />);
+      openFiles();
+      openStart();
+      openGit(); // git-a 当前
+      const from = tabEl(/^文件$/);
+      fireEvent.pointerDown(from, { pointerId: 1, button: 0, buttons: 1, clientX: 10, clientY: 20, pointerType: "mouse" });
+      fireEvent.pointerMove(from, { pointerId: 1, buttons: 1, clientX: 180, clientY: 20 });
+      fireEvent.pointerUp(from, { pointerId: 1, clientX: 180, clientY: 20 });
+      fireEvent.click(screen.getByRole("button", { name: /^文件$/ }));
+      // git-a 仍是当前标签（松手补的那次 click 被吞掉）
+      expect(screen.getByRole("button", { name: /^Git$/ }).getAttribute("aria-pressed")).toBe("true");
+    } finally {
+      restore();
+    }
+  });
+});

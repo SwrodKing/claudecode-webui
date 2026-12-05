@@ -4,9 +4,11 @@ import {
   loadRightTabs,
   maxFileSeq,
   maxTermSeq,
+  moveTabTo,
   parseRightTabs,
   restoreTabs,
   saveRightTabs,
+  tabInsertSlot,
   type RightTabsState,
 } from "./rightTabs";
 
@@ -241,5 +243,56 @@ describe("文件标签（一个文件一个）", () => {
       { activeSession: null, label },
     );
     expect(restored!.tabs[0]!.label).toBe("main.go");
+  });
+});
+
+// 标签拖动重排的两个纯函数（与 dsh 的 dockkit 同一条口径：插槽是标签之间的缝隙，
+// 按含被拖那一个计数；落位时先摘掉自己再插）。
+describe("tabInsertSlot", () => {
+  // 三个标签：0..80、80..160、160..240，中线在 40 / 120 / 200。
+  const rects = [
+    { left: 0, width: 80 },
+    { left: 80, width: 80 },
+    { left: 160, width: 80 },
+  ];
+
+  it("按标签的水平中线判插槽", () => {
+    expect(tabInsertSlot(rects, 0)).toBe(0);
+    expect(tabInsertSlot(rects, 39)).toBe(0);
+    expect(tabInsertSlot(rects, 40)).toBe(1); // 正好压在第一个的中线上 → 它后面
+    expect(tabInsertSlot(rects, 119)).toBe(1);
+    expect(tabInsertSlot(rects, 200)).toBe(3); // 越过最后一个的中线 → 末尾
+    expect(tabInsertSlot(rects, 999)).toBe(3);
+  });
+
+  it("没有标签（空栏）时只有第 0 个插槽", () => {
+    expect(tabInsertSlot([], 123)).toBe(0);
+  });
+});
+
+describe("moveTabTo", () => {
+  const ids = ["files-a", "git-a", "term-1"];
+
+  it("往下拖：插槽要减一格（先摘掉自己再找落点）", () => {
+    // 把第一个拖到 term-1 右边（插槽 3）：摘掉自己后 term-1 在下标 1，插到它后面 = 2
+    expect(moveTabTo(ids, "files-a", 3)).toEqual(["git-a", "term-1", "files-a"]);
+    // 拖到 git-a 前面（插槽 1）：原位，不变
+    expect(moveTabTo(ids, "files-a", 1)).toEqual(ids);
+  });
+
+  it("往上拖：插槽直接用（自己那格已经被摘掉了）", () => {
+    expect(moveTabTo(ids, "term-1", 0)).toEqual(["term-1", "files-a", "git-a"]);
+    expect(moveTabTo(ids, "git-a", 0)).toEqual(["git-a", "files-a", "term-1"]);
+  });
+
+  it("插在自己左右两个缝隙上等于没动", () => {
+    expect(moveTabTo(ids, "git-a", 1)).toEqual(ids);
+    expect(moveTabTo(ids, "git-a", 2)).toEqual(ids);
+  });
+
+  it("越界的插槽夹回合法区间，认不出的 id 原样返回", () => {
+    expect(moveTabTo(ids, "files-a", 99)).toEqual(["git-a", "term-1", "files-a"]);
+    expect(moveTabTo(ids, "files-a", -5)).toEqual(ids);
+    expect(moveTabTo(ids, "nope", 2)).toEqual(ids);
   });
 });

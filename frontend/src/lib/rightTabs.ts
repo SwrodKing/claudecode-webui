@@ -198,6 +198,42 @@ export function restoreTabs(saved: RightTabsState | null, ctx: RestoreContext): 
   };
 }
 
+/**
+ * 拖动中的落点插槽：按每个标签的水平中线算「插到第几个前面」。
+ *
+ * 与 dsh 的 `dockkit` 同一条口径（`insertionIndex`）：插槽是**标签之间的缝隙**，
+ * 按这一栏**所有**标签计数（被拖的那一个也算在内）——所以「插在自己左边或右边那个
+ * 缝隙」算出来还是自己的位置，落位时不会有任何变化。
+ *
+ * `rects` 是拖动中现量的 DOM：它们随数据变、随滚动变，不能缓存。
+ */
+export function tabInsertSlot(rects: readonly { left: number; width: number }[], x: number): number {
+  let slot = 0;
+  for (const rect of rects) {
+    if (x < rect.left + rect.width / 2) break;
+    slot += 1;
+  }
+  return slot;
+}
+
+/**
+ * 把 `id` 挪到插槽 `slot`，返回**同一栏**的新顺序。
+ *
+ * `slot` 按含被拖那一个计数（见 `tabInsertSlot`）：先摘掉自己再插，所以目标是
+ * 「它右边的缝隙」时要减一格，否则往下拖会多走一位、往上拖会少走一位。
+ * 顺序没变时原样返回（调用方据此判断要不要 setState）。
+ */
+export function moveTabTo(ids: readonly string[], id: string, slot: number): string[] {
+  const from = ids.indexOf(id);
+  const next = [...ids];
+  if (from < 0) return next;
+  const to = Math.max(0, Math.min(ids.length - 1, slot > from ? slot - 1 : slot));
+  if (to === from) return next;
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved);
+  return next;
+}
+
 /** 存档里终端标签的最大序号：新终端接着往后编号，不撞上已经恢复的那几个。 */
 export function maxTermSeq(tabs: readonly RightTab[]): number {
   let max = 0;
