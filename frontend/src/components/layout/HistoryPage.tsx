@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import type { ConversationInfo } from "../../transport/types";
-import { relativeTime } from "../../lib/labels";
+import { relativeTime, conversationTitle } from "../../lib/labels";
 import { ARCHIVED_NOTICE_EN, ARCHIVED_NOTICE_ZH, conversationTime, sortByRecent } from "../../lib/conversations";
 import { useLocale, useT } from "../../lib/i18n";
 import { PageShell } from "./FeaturePage";
@@ -70,16 +70,24 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
     };
   }, [refreshConversations]);
 
+  // 与侧栏同一套口径（`lib/labels.conversationTitle`）：有消息但转录里没有可命名的
+  // 正文（只发了图片 / PDF）显示「未命名」，一条消息都没有的才是「新对话」。
+  // 放在 `rows` 之前：搜索框也要能按这两个占位词搜到。
+  const titleOf = useCallback(
+    (c: ConversationInfo) => conversationTitle(c.title, undefined, locale, c.messages),
+    [locale],
+  );
+
   // 这一页要两份都列：正常对话 + 被 `/clear` 取代的旧历史（后者带 `superseded_by`，
   // 行上标出来，点开就等于「我就是要回到清空前那份」）。
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
     return sortByRecent(
       [...conversations, ...superseded].filter(
-        (c) => !q || (c.title || "").toLowerCase().includes(q) || c.cwd.toLowerCase().includes(q),
+        (c) => !q || titleOf(c).toLowerCase().includes(q) || c.cwd.toLowerCase().includes(q),
       ),
     );
-  }, [conversations, superseded, query]);
+  }, [conversations, superseded, query, titleOf]);
 
   // 搜索把某几条筛掉时，把它们从选择里摘掉：删除只处理「看得见且打了勾」的那些。
   // 留着不可见的选中项，按钮上的数字就与屏幕上勾着的对不上——用户会删掉自己
@@ -106,8 +114,6 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
       return next;
     });
   };
-
-  const titleOf = (c: ConversationInfo) => c.title || t("新对话", "New chat");
 
   /**
    * 按 id 找这一页列出的行（含被 `/clear` 取代的那几条）。

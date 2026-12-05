@@ -1545,6 +1545,41 @@ function resolveNewChatMode(explicit?: SessionMode | null): SessionMode {
   return normalizeSessionMode(explicit ?? useAppStore.getState().newChatMode ?? sessionModePref());
 }
 
+/**
+ * 把一条对话**就地**写进列表（不在就插到最前）。列表那一行必须在刷新回来之前
+ * 就已经存在，否则侧栏会空一拍——`materializeNewChat` 用它接住「草稿行撤掉、
+ * 真实行还没到」的那个窗口（理由写在那里）。
+ *
+ * **不走 `conversationsSeq`**：这不是一次列表快照，只是一行的即时投影。后续
+ * `refreshConversations` 会整份覆盖它（那时标题、消息数才准）。
+ *
+ * 已存在时只补空字段、不覆盖：`conversations.changed` 推送与刷新可能同时在路上，
+ * 谁也不该把更全的那份盖成「标题为空、消息数为 0」。
+ */
+function upsertConversation(id: string, row: ConversationInfo) {
+  useAppStore.setState((s) => {
+    const at = s.conversations.findIndex((c) => c.id === id);
+    if (at < 0) return { conversations: [row, ...s.conversations] };
+    const cur = s.conversations[at];
+    const merged: ConversationInfo = {
+      ...cur,
+      title: cur.title || row.title,
+      messages: Math.max(cur.messages ?? 0, row.messages ?? 0),
+      live: row.live ?? cur.live,
+      state: row.state ?? cur.state,
+      cwd: cur.cwd || row.cwd,
+      provider: cur.provider ?? row.provider,
+      model: cur.model ?? row.model,
+      effort: cur.effort ?? row.effort,
+      mode: cur.mode ?? row.mode,
+      permission_mode: cur.permission_mode ?? row.permission_mode,
+    };
+    const next = [...s.conversations];
+    next[at] = merged;
+    return { conversations: next };
+  });
+}
+
 /** 正在跑的那条「把新对话页的档位落到进程上」的收敛任务（见 `applyBlankChatMode`）。 */
 let modeSyncTask: Promise<void> | null = null;
 
@@ -2685,10 +2720,38 @@ export const useAppStore = create<AppState>()((set, get) => ({
         // 会话列表要重建（新会话 live）；对话列表也要（后端在首条消息前后会推）。
         // 只等会话列表：对话列表在 NAS 上要重扫全部转录（秒级），首条消息不该等它。
         await get().refreshSessions();
-        void get().refreshConversations();
         // 草稿键从「按工作区分桶」迁到新 id，否则输入框里的字会被新 id 的空草稿顶掉。
         moveDraft(draftKeyFor(null, dir), info.id);
+        // 先 `setActive`：它把草稿行撤掉（`newChatDraft` → false），紧接着下面那行
+        // 补上真实的一行。两步在同一个同步段里，中间不渲染——顺序反了会有一帧
+        // 两条「新对话」并排（草稿行还在，真实行已经插进去）。
         get().setActive(info.id);
+        /**
+         * **乐观插入这一行**，不等 `/api/conversations`：它是唯一权威来源，但一次
+         * 往返（NAS 上要重扫全部转录，实测几百毫秒到秒级）期间列表里什么都没有。
+         * 草稿行已经撤掉、真实那一行又还没到，用户看到的就是「新对话」原地消失、
+         * 过一会儿再冒出一行标题，中间那一帧工作区组还会写「暂无对话」。
+         *
+         * 标题与「有没有消息」都先按空的算（新对话就是空的），随后那次
+         * `refreshConversations` 会整份覆盖成后端那份（标题来自转录首条消息）。
+         */
+        upsertConversation(info.id, {
+          id: info.id,
+          cwd: info.cwd || dir,
+          title: "",
+          created_at: info.created_at ?? new Date().toISOString(),
+          last_active: info.last_active ?? new Date().toISOString(),
+          messages: 0,
+          archived: false,
+          live: true,
+          state: info.state,
+          provider: info.provider,
+          model: info.model,
+          effort: info.effort,
+          mode: info.mode ?? sessionMode,
+          permission_mode: info.permission_mode,
+        });
+        void get().refreshConversations();
         get().connect(info.id);
         return info;
       } catch (e) {

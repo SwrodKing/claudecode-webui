@@ -19,6 +19,13 @@ const h = vi.hoisted(() => ({
   // 时得把空壳也放进去——只在 setState 里给它不够，`refreshConversations` 会立刻用
   // 这里的响应把列表盖回去。
   list: null as null | unknown[],
+  /**
+   * `/api/conversations` 的闸门：resolve 之前列表刷新一直挂着。
+   *
+   * 用它复现「新对话刚落地、列表还没回来」那个窗口：那段时间此前侧栏里既没有
+   * 草稿行（`setActive` 已经撤掉）也没有真实行（后端清单还没到）。
+   */
+  listGate: null as null | Promise<void>,
 }));
 
 vi.mock("../lib/runtime", async (importOriginal) => {
@@ -33,7 +40,10 @@ vi.mock("../lib/runtime", async (importOriginal) => {
         return created;
       }
       if (path.startsWith("/api/sessions")) return { sessions: [created] };
-      if (path.startsWith("/api/conversations")) return { conversations: h.list ?? [conv] };
+      if (path.startsWith("/api/conversations")) {
+        if (h.listGate) await h.listGate;
+        return { conversations: h.list ?? [conv] };
+      }
       return {};
     }),
   };
@@ -47,6 +57,7 @@ function reset() {
   h.bodies.length = 0;
   h.fail = false;
   h.list = null;
+  h.listGate = null;
   localStorage.clear();
   resetSessionModeCache();
   useAppStore.setState({
@@ -174,6 +185,49 @@ describe("materializeNewChat：发首条消息时才落地", () => {
     const id = await useAppStore.getState().materializeNewChat();
     expect(id).toBe("c1");
     expect(sessionPosts()).toBe(0);
+  });
+
+  /**
+   * 落地那一刻列表里必须已经有这一行，否则侧栏会空一拍：草稿行随 `setActive`
+   * 撤掉，而 `/api/conversations` 还没回来（NAS 上要重扫全部转录）。用户看到的是
+   * 「新对话」原地消失 → 冒出一行标题，中间那一帧工作区组还会写「暂无对话」。
+   */
+  it("会话建好就立刻出现在列表里（不等 /api/conversations）", async () => {
+    await useAppStore.getState().createSession();
+    let release: () => void = () => undefined;
+    h.listGate = new Promise<void>((r) => {
+      release = r;
+    });
+
+    // 只跑到「拿到会话、还没等列表回来」那一刻：`refreshSessions` 也是 await，
+    // 所以在这里等着看中途的列表状态。
+    const pending = useAppStore.getState().materializeNewChat();
+    // `setActive("c2")` 与乐观插入在同一个同步段里（列表刷新是 void 出去的），
+    // 所以等到 activeId 变过去，就正好停在「行已插入、列表还没回来」那一刻。
+    await vi.waitFor(() => expect(useAppStore.getState().activeId).toBe("c2"));
+
+    // 列表刷新还挂着：这一行也必须已经在了，且形态是「空对话」（不是空白）。
+    const row = useAppStore.getState().conversations.find((c) => c.id === "c2");
+    expect(row).toMatchObject({ id: "c2", cwd: "/w", title: "", messages: 0, live: true });
+    // 新对话页的标记已经撤掉（站到真实对话上了）。
+    expect(useAppStore.getState().newChatDraft).toBe(false);
+    // 而且**只有一条**：草稿行与真实行不能同时出现（顺序反了就会有一帧两条）。
+    expect(useAppStore.getState().conversations.filter((c) => c.messages === 0 && !c.title)).toHaveLength(1);
+
+    release();
+    await pending;
+  });
+
+  // 刷新晚回来时标题要跟上，而且不能因为乐观插入把整行盖成空的。
+  it("列表刷新回来后标题与消息数按后端那份走", async () => {
+    await useAppStore.getState().createSession();
+    h.list = [{ id: "c2", cwd: "/w", title: "第一句话", messages: 2, created_at: "", last_active: "2026-01-02T00:00:00Z", archived: false, live: true }];
+
+    await useAppStore.getState().materializeNewChat();
+    await vi.waitFor(() => {
+      const row = useAppStore.getState().conversations.find((c) => c.id === "c2");
+      expect(row?.title).toBe("第一句话");
+    });
   });
 
   it("新对话页上选了极简：落地按极简起，且不改设置里的默认档", async () => {

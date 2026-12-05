@@ -45,7 +45,7 @@ export function waitingConversations(input: {
     out.push({
       id: c.id,
       count,
-      title: conversationTitle(c.title, undefined, input.locale),
+      title: conversationTitle(c.title, undefined, input.locale, c.messages),
       lastActive: timeValue(conversationTime(c)),
     });
   }

@@ -39,6 +39,23 @@ describe("HistoryPage", () => {
     expect(screen.getByText("会话乙")).toBeInTheDocument();
   });
 
+  // 只发了图片的对话没有标题（后端不拿 id 兜底）：这一页也要显示「未命名」，
+  // 与侧栏那一行对得上，而且能按它搜到——否则那一行看起来像坏数据。
+  it("没有标题但有消息的行显示「未命名」", () => {
+    useAppStore.setState({
+      conversations: [
+        { id: "c-img", cwd, title: "", created_at: "", last_active: "2026-01-03T00:00:00Z", messages: 2, archived: false, live: false },
+      ],
+    });
+    render(<HistoryPage onClose={() => {}} />);
+    expect(screen.getByText("未命名")).toBeInTheDocument();
+    // 不能显示成 id。
+    expect(screen.queryByText("c-img")).toBeNull();
+
+    fireEvent.change(screen.getByPlaceholderText("搜索历史会话"), { target: { value: "未命名" } });
+    expect(screen.getByText("未命名")).toBeInTheDocument();
+  });
+
   // 底部多了「共 N 条对话」和一颗与右上角重复的「关闭」按钮，全是噪音：
   // 计数随搜索变化没有意义，关闭已有 × / Esc / 遮罩三条路。
   it("底部没有计数与多余的关闭按钮，只剩右上角那颗关闭", () => {

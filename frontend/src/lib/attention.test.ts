@@ -49,15 +49,26 @@ describe("waitingConversations", () => {
     ]);
   });
 
-  it("没有标题时回落「新对话」，不会给出一行空名字", () => {
+  // 横幅上的名字要能和侧栏那一行对得上：有消息但转录里没有可命名的正文（只发了
+  // 图片 / PDF）显示「未命名」；一条消息都没有的才是「新对话」。
+  it("没有标题时按有没有消息回落「未命名 / 新对话」，不会给出一行空名字", () => {
     const got = waitingConversations({
-      conversations: [conv({ id: "a" })],
+      conversations: [conv({ id: "a", messages: 0 })],
       activeId: null,
       perms: { a: [{}] },
       attention: {},
       locale: "zh",
     });
     expect(got[0].title).toBe("新对话");
+
+    const imagesOnly = waitingConversations({
+      conversations: [conv({ id: "a", messages: 2 })],
+      activeId: null,
+      perms: { a: [{}] },
+      attention: {},
+      locale: "zh",
+    });
+    expect(imagesOnly[0].title).toBe("未命名");
   });
 });
 

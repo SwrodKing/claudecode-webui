@@ -9,6 +9,14 @@ import type { ConversationInfo } from "../transport/types";
  * 判断依据是**对话元数据**，不是 items 是否为空：打开历史对话时转录是异步
  * 拉回来的，只看 items 会让每次点开旧对话都先闪一下新对话页。
  * 刚创建、还没落元数据的会话（conversation 为 null）算新对话。
+ *
+ * 两个条件都不能省：
+ *   - `messages === 0` 是内容判据。**不能只看标题**：只发了图片 / PDF 的对话
+ *     转录里没有可命名的正文、标题为空（`history.summarize` 不再拿 id 兜底），
+ *     但它确实发过消息，按「没标题就是空对话」判会让它永久停留在新对话布局里。
+ *   - `!title` 是意图判据：定时任务、分叉会先落一条**带预设标题、还没有消息**的
+ *     记录，那种不是「用户要开的新对话」。少了这一条，`blankConversations` 会把
+ *     它们当成可复用的空壳收走（`createSession` 会删掉 stale 的那些）。
  */
 export function isNewChat(
   conversation: Pick<ConversationInfo, "messages" | "title"> | null | undefined,
@@ -27,7 +35,7 @@ export function isNewChat(
  * no-op，于是从一条有内容的对话上连点几次「+」（或者中途切去别的对话再点回来）
  * 就会堆出一串同名「新对话」，每一条都占着一个常驻会话槽位。
  *
- * 判定复用 `isNewChat`：元数据 `messages === 0` 且没有标题，再叠加本机有没有
+ * 判定复用 `isNewChat`：元数据 `messages === 0`，再叠加本机有没有
  * 消息流（首条消息刚发出、列表还没刷回来的那几百毫秒里，元数据仍是 0）。
  * `cwd` 按工作区精确匹配（去尾部斜杠），不是 `belongs`：子目录里建出来的对话
  * 复用过来会让新对话的 cwd 悄悄换个目录。

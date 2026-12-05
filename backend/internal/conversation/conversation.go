@@ -139,12 +139,51 @@ func Open(path string) (*Store, error) {
 			s.cur.Records = make(map[string]Record)
 		}
 		s.cur.Version = fileVersion
+		dropped := dropIDTitles(s.cur.Records)
+		// 只有真的清了东西才回写：打开时多一次 fsync 没必要，
+		// 而这份文件在 NAS 上很常见是「刚启动的第一个请求」。
+		if dropped > 0 {
+			if err := writeFile(s.path, s.cur); err != nil {
+				// 回写失败不影响本次运行（内存里已经是干净的），下次启动再试一次。
+				return s, nil
+			}
+		}
 	case errors.Is(err, os.ErrNotExist):
 		s.cur = storedFile{Version: fileVersion, Records: make(map[string]Record)}
 	default:
 		return nil, fmt.Errorf("conversation: 读取 %s: %w", path, err)
 	}
 	return s, nil
+}
+
+// dropIDTitles 清掉「标题就是自己的 id」的脏数据，返回清掉的条数。
+//
+// 这种记录是历史的产物：旧版本 `history.summarize` 在转录里找不到可命名的正文时
+// 拿文件名（= 会话 id）当标题，`ensureConversation` 又把它当成「用户定的标题」
+// 收养进 conversations.json。收养时没有 `title_source`，而 `TitlePinned` 对
+// 「无来源 + 标题非空」按 pinned 处理——于是那条对话**永久**卡在 UUID 上：
+// 界面上显示一串 id，而且自动标题再也写不进去。
+//
+// 会话 id 是 UUID：`Title` 恰好等于 `ID` 不可能是用户改的名字。清掉之后标题回到
+// 「没有」，下一次发消息就能重新拿到自动标题，拿不到也只会显示「未命名」。
+//
+// `title_source: user` 的记录不动：那是真有人显式写下的名字，哪怕它长得像 id
+// （用户真的把标题粘成一串 uuid 也是他的自由）。
+func dropIDTitles(records map[string]Record) int {
+	n := 0
+	for id, rec := range records {
+		if rec.TitleSource == TitleSourceUser {
+			continue
+		}
+		if strings.TrimSpace(rec.Title) != id {
+			continue
+		}
+		rec.Title = ""
+		rec.TitleSource = ""
+		records[id] = rec
+		n++
+	}
+	return n
 }
 
 // Path 返回持久化文件路径。

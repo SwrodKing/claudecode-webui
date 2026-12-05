@@ -144,7 +144,13 @@ func TestListUsesLastTitleLine(t *testing.T) {
 	}
 }
 
-func TestListFallsBackToFileNameForTitle(t *testing.T) {
+// 找不到任何可当标题的正文时**留空**，绝不能拿文件名（= 会话 id）兜底。
+//
+// 用户截图报过两种「界面上显示一串 UUID」：只发了图片的对话（extractText 是空串），
+// 以及新对话刚发出首条消息、CLI 还没把 user 行写进 jsonl 的那个窗口
+// （`watchFirstTranscript` 正好在此时广播列表变更）。占位文案由前端决定
+// （有内容 → 未命名，没有内容 → 新对话），后端只负责说「还没有标题」。
+func TestListLeavesTitleEmptyWithoutUserText(t *testing.T) {
 	root := t.TempDir()
 	writeJSONL(t, filepath.Join(root, "p", "only-id.jsonl"),
 		`{"type":"assistant","timestamp":"2026-11-01T00:00:00Z","message":{"role":"assistant","content":"只有助手消息"}}`)
@@ -153,8 +159,31 @@ func TestListFallsBackToFileNameForTitle(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("条数 = %d", len(got))
 	}
-	if got[0].Title != "only-id" {
-		t.Fatalf("Title = %q, 应回退为文件名", got[0].Title)
+	if got[0].Title != "" {
+		t.Fatalf("Title = %q, 没有可命名的正文时应留空（不能回落成文件名）", got[0].Title)
+	}
+	if got[0].ID != "only-id" {
+		t.Fatalf("ID = %q, id 本身仍然要有", got[0].ID)
+	}
+}
+
+// 只发了图片的对话：消息要计数，标题留空（界面显示「未命名」）。
+func TestListImageOnlyKeepsTitleEmpty(t *testing.T) {
+	root := t.TempDir()
+	id := "f540600e-8922-45f2-9594-bafe945be73b"
+	writeJSONL(t, filepath.Join(root, "p", id+".jsonl"),
+		`{"type":"user","cwd":"/tmp","sessionId":"`+id+`","timestamp":"2026-12-05T13:13:43Z","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAA"}}]}}`,
+		`{"type":"assistant","sessionId":"`+id+`","timestamp":"2026-12-05T13:13:50Z","message":{"role":"assistant","content":[{"type":"text","text":"这张图没有任何内容"}]}}`,
+	)
+	got, _ := List(root)
+	if len(got) != 1 {
+		t.Fatalf("条数 = %d", len(got))
+	}
+	if got[0].Title != "" {
+		t.Fatalf("Title = %q, 纯图片对话不能拿 id 当标题", got[0].Title)
+	}
+	if got[0].Messages != 2 {
+		t.Fatalf("Messages = %d, want 2（图片提问与回答都算）", got[0].Messages)
 	}
 }
 

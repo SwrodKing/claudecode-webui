@@ -28,6 +28,15 @@ describe("isNewChat", () => {
     expect(isNewChat({ messages: 0, title: "我的对话" }, 0)).toBe(false);
     expect(isNewChat({ messages: 0, title: "   " }, 0)).toBe(true);
   });
+
+  /**
+   * 只发了图片 / PDF 的对话：没有标题（后端不再拿 id 兜底），但确实发过消息。
+   * 按「没标题就是空对话」判会让它永久停在居中布局里，还会被当成可复用的空壳。
+   */
+  it("有消息但没有标题（只发了图片）不算新对话", () => {
+    expect(isNewChat({ messages: 2, title: "" }, 0)).toBe(false);
+    expect(isNewChat({ messages: 1, title: undefined as unknown as string }, 0)).toBe(false);
+  });
 });
 
 describe("blankConversations：全局只有一条新对话", () => {

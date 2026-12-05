@@ -37,6 +37,32 @@ describe("labels", () => {
     expect(conversationTitle("", [])).toBe("新对话");
   });
 
+  /**
+   * 只发了图片 / PDF 的对话：转录里没有可命名的正文（后端 `summarize` 不再拿 id
+   * 兜底），但它确实发过消息。按「新对话」显示会让用户以为这条没发出去，
+   * 而且它和真正的空对话（可以复用、可以删掉）是两回事。
+   */
+  it("有消息但没有可命名的正文时显示「未命名」，不是「新对话」", () => {
+    const imageOnly: Item[] = [
+      { id: "1", seq: 0, ts: 0, kind: "user", text: "", images: [{ name: "shot.png", mediaType: "image/png", data: "AA" }] },
+      { id: "2", seq: 1, ts: 1, kind: "assistant", text: "这张图没有任何内容", streaming: false },
+    ];
+    expect(conversationTitle("", imageOnly, "zh", 2)).toBe("未命名");
+    expect(conversationTitle("", imageOnly, "en", 2)).toBe("Untitled");
+    // 一条消息都没有的才是「新对话」。
+    expect(conversationTitle("", [], "zh", 0)).toBe("新对话");
+    // 有文字就还是用文字，与 messages 无关。
+    expect(conversationTitle("", "看看这张图", "zh", 2)).toBe("看看这张图");
+  });
+
+  /**
+   * 用户手改的名字永远优先——哪怕它长得像 id（旧版本会把 id 写成标题，
+   * 那种脏数据由后端在打开时清掉，前端不猜）。
+   */
+  it("自定义标题优先于「未命名」", () => {
+    expect(conversationTitle("我的标题", [], "zh", 5)).toBe("我的标题");
+  });
+
   it("relativeTime 覆盖分钟/小时/天", () => {
     const now = Date.parse("2026-01-02T00:00:00Z");
     expect(relativeTime("2026-01-01T23:59:30Z", now)).toBe("刚刚");

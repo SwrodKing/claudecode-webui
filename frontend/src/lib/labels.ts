@@ -22,7 +22,7 @@ export function sessionTitle(cwd: string, items: Item[] | undefined, locale: Loc
 }
 
 /**
- * 对话标题：自定义标题 > 首条用户消息 > “新对话”。
+ * 对话标题：自定义标题 > 首条用户消息 >（有内容但没文字）“未命名” > “新对话”。
  *
  * `firstUser` 是**首条用户消息的正文**（不是 items 数组）：侧栏不该为了算一个标题
  * 去订阅整份 `items`——那样任何会话的任何一帧流式增量都会把整个侧栏重渲染一遍
@@ -30,16 +30,25 @@ export function sessionTitle(cwd: string, items: Item[] | undefined, locale: Loc
  * 结果是字符串，订阅层按字符串比较，流式期间一次都不变。
  *
  * 传 items 的重载保留给「手里本来就有整份消息流」的调用方（对话区、导出）。
+ *
+ * **`messages` 是「未命名」与「新对话」的分界**（对齐 DSH）：只发了图片 / PDF 的
+ * 对话没有任何可命名的正文，侧栏要显示「未命名」——按「新对话」显示的话，用户会
+ * 以为这条没发出去（它明明有内容），而且它和真正的空对话是两回事：后者可以复用、
+ * 可以删掉，前者只是一条还没起上名的真实对话。
+ * 一条消息都没有的才是「新对话」。`messages` 省略时按「没有内容」处理：这样老调用方
+ * 与单测保持原来的行为，只有真正知道消息数的地方才会看到「未命名」。
  */
 export function conversationTitle(
   title: string | undefined,
   items: Item[] | string | undefined,
   locale: Locale = "zh",
+  messages = 0,
 ): string {
   const custom = title?.trim();
   if (custom) return custom;
   const first = typeof items === "string" ? items : firstUserText(items);
   if (first) return truncate(first, 48);
+  if (messages > 0) return tr(locale, "未命名", "Untitled");
   return tr(locale, "新对话", "New chat");
 }
 

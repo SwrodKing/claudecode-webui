@@ -431,7 +431,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
     const q = query.trim().toLowerCase();
     const matches = (c: ConversationInfo, groupName: string) =>
       !q ||
-      conversationTitle(c.title, sigFirstUser(sigs[c.id]), locale).toLowerCase().includes(q) ||
+      conversationTitle(c.title, sigFirstUser(sigs[c.id]), locale, c.messages).toLowerCase().includes(q) ||
       c.cwd.toLowerCase().includes(q) ||
       groupName.toLowerCase().includes(q);
 
@@ -1173,7 +1173,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
     onClose?.();
   };
 
-  const titleOf = (c: ConversationInfo) => conversationTitle(c.title, sigFirstUser(sigs[c.id]), locale);
+  const titleOf = (c: ConversationInfo) => conversationTitle(c.title, sigFirstUser(sigs[c.id]), locale, c.messages);
 
   /**
    * 这条对话的「分叉自」原标题；不是分叉、或原对话已经不在列表里时返回 undefined。

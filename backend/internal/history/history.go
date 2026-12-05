@@ -294,9 +294,18 @@ func summarize(path, project string) Session {
 	} else if cliAI != "" {
 		s.Title = truncate(cliAI, 80)
 	}
-	if s.Title == "" {
-		s.Title = strings.TrimSuffix(filepath.Base(path), ".jsonl")
-	}
+	// 仍然没有标题就**留空**，不要拿文件名（= 会话 id）兜底。
+	//
+	// 这里曾经写 `s.Title = strings.TrimSuffix(filepath.Base(path), ".jsonl")`，
+	// 于是 UI 里出现了两种「显示 id」：
+	//   ① 只发了图片/PDF 的对话——`extractText` 是空串，没有可命名的正文，
+	//      标题就永久停在 UUID 上（`maybeGenerateTitle` 对空正文也直接返回，
+	//      连自动标题都不会有）；
+	//   ② 新对话发出首条消息后的那个窗口——CLI 还没把首条 user 行写进 jsonl，
+	//      摘要扫不到正文，`watchFirstTranscript` 恰好在此时广播列表变更，
+	//      侧栏就从「新对话」闪一下 UUID 再变成标题。
+	// 空串的含义是明确的（「还没有标题」），由前端决定占位文案：
+	// 有内容但没有文字可命名 →「未命名」，一条消息都没有 →「新对话」。
 	return s
 }
 

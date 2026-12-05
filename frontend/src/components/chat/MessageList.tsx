@@ -832,9 +832,9 @@ export function MessageList({
     if (forkId === "") return undefined;
     return (row: number) => {
       const st = useAppStore.getState();
-      const all = st.conversations.map((c) => conversationTitle(c.title, undefined, locale));
+      const all = st.conversations.map((c) => conversationTitle(c.title, undefined, locale, c.messages));
       const self = st.conversations.find((c) => c.id === forkId);
-      const source = conversationTitle(self?.title, undefined, locale);
+      const source = conversationTitle(self?.title, undefined, locale, self?.messages ?? 0);
       void st.forkConversation(forkId, forkTitle(source, all, locale), row + 1);
     };
   }, [forkId, locale]);

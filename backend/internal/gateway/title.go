@@ -26,6 +26,9 @@ func (s *Server) maybeGenerateTitle(id, providerID, model, text string, first bo
 	if s.d.Conversations == nil || s.d.Settings == nil || id == "" {
 		return
 	}
+	// 正文为空（只发了图片 / PDF）时不起标题请求：标题只能从文字来，拿附件名让模型
+	// 编一个名字反而更差。那种对话在界面上显示「未命名」（见前端 `conversationTitle`），
+	// 用户在输入框里补一句话之后标题就会正常生成。
 	if strings.TrimSpace(text) == "" || isSlashCommandText(text) {
 		return
 	}

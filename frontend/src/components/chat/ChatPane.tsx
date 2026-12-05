@@ -257,7 +257,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   // 只看「最后一条帧」，一个跑了 3 分钟的 bash 会被误报成「上游 180s 没有响应」。
   const waitingUpstream = useMemo(() => runningTool(itemList) === undefined, [itemList]);
   const title = session || conversation
-    ? conversationTitle(conversation?.title, itemList, locale)
+    ? conversationTitle(conversation?.title, itemList, locale, conversation?.messages ?? 0)
     : t("新对话", "New chat");
 
   useEffect(() => {

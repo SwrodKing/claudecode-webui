@@ -140,3 +140,38 @@
   - 出站必须复用 `Provider.ChatBaseURL()` / `NormalizeAuth` / `proxyClientWithTimeout`，
     不要手写第二套地址、认证与代理规则。
 
+- **没有可命名的正文时标题留空，绝不拿 id 兜底**（用户截图报过两次，同一个根因）。
+  `history.summarize` 从前在结尾写 `s.Title = strings.TrimSuffix(filepath.Base(path), ".jsonl")`，
+  而转录文件名就是会话 id，于是界面上出现一串 UUID：
+  - **只发了图片 / PDF 的对话**：`extractText` 是空串（`image` / `tool_result` 块都没有
+    `text`），没有可命名正文 → 永久停在 id 上；`maybeGenerateTitle` 对空正文也直接
+    return，连自动标题都不会有。现在是空标题 + 前端占位「未命名」
+    （`lib/labels.conversationTitle` 的第四个参数 `messages > 0`）。
+  - **新对话发出首条消息后的闪一下**：CLI 把首条 user 行写进 jsonl 之前，
+    `watchFirstTranscript` 探到文件存在就广播 `conversations.changed`，那一次摘要里
+    还没有正文 → 标题退回文件名 → 侧栏从「新对话」闪一下 UUID 再变成标题。
+    留空之后这个窗口显示的是「新对话」，不会再有过渡态。
+  回归路径：`history_test.go` 的 `TestListLeavesTitleEmptyWithoutUserText` /
+  `TestListImageOnlyKeepsTitleEmpty`，`labels.test.ts` 的「有消息但没有可命名的正文」。
+- **旧版本写坏的 `title == id` 记录要在 `conversation.Open` 里清掉**
+  （`dropIDTitles`）。那种记录是「文件名兜底 + `ensureConversation` 收养」两件事凑出来的，
+  收养时没有 `title_source`，`TitlePinned` 对「无来源 + 标题非空」按 pinned 处理，
+  于是**永久**卡在 UUID 上、自动标题再也写不进去。`title_source: user` 的不动
+  （用户真把标题粘成一串 uuid 也是他的自由）。清完只在真的改了时才回写一次。
+- **「有消息但没有标题」不等于「新对话」**：前端 `isNewChat` 必须同时看
+  `messages === 0` 与标题为空。少了 `messages` 那个条件，纯图片对话会永久停在居中
+  布局、侧栏不摆操作按钮，还会被 `blankConversations` 当成可复用空壳（`createSession`
+  会删掉 stale 的那些）。少了标题那个条件，定时任务 / 分叉先落的「带预设标题、还没有
+  消息」的记录会被当空壳收走。
+- **新对话落地那一刻，列表里必须已经有这一行（乐观插入）**。
+  `materializeNewChat` 拿到 id 后会 `setActive(id)`，而草稿行只在
+  `newChatDraft === true` 时渲染（`setActive` 先把它清掉）——真实那一行却要等
+  `GET /api/conversations` 回来（要先扫全部转录，NAS 上几百毫秒到秒级）。
+  于是侧栏「新对话」原地消失、过一会儿再冒出一行标题，中间那一帧还会因为组里
+  暂时为空而写「暂无对话」。修法是拿到会话后立刻 `upsertConversation` 插一行
+  （标题空、`messages: 0`、`live: true`），列表刷新随后整份覆盖它。
+  `upsertConversation` **只补空字段、取 `messages` 较大值**：推送与刷新是两条
+  并发的路，谁也不该把更全的那份盖回「空标题、0 条消息」。它也不碰
+  `conversationsSeq`——那不是一次快照。
+  回归路径：`createSession.test.ts` 的「会话建好就立刻出现在列表里」与
+  「列表刷新回来后标题与消息数按后端那份走」（用 `h.listGate` 卡住刷新复现窗口）。

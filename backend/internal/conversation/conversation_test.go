@@ -3,6 +3,7 @@ package conversation
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -469,5 +470,61 @@ func TestLegacyTitleWithoutSourceIsPinned(t *testing.T) {
 	}
 	if TitlePinned(Record{}) {
 		t.Fatal("空标题不应 pinned")
+	}
+}
+
+// 「标题就是自己的 id」是旧版本留下的脏数据：`history.summarize` 找不到可命名的
+// 正文时拿文件名兜底，`ensureConversation` 又把它当成用户标题收养进来。收养时没有
+// `title_source`，于是 `TitlePinned` 判它 pinned——自动标题再也写不进去，界面上
+// 永久显示一串 UUID（用户截图报过）。打开时必须清掉并回写。
+func TestOpenDropsIDTitle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conversations.json")
+	id := "f540600e-8922-45f2-9594-bafe945be73b"
+	// 直接写一份旧版本留下的文件（title == id、没有 title_source）。
+	raw := `{"version":1,"records":{"` + id + `":{"id":"` + id + `","cwd":"/tmp","title":"` + id + `","created_at":"2026-12-05T13:13:43+08:00","last_active":"2026-12-05T13:13:43+08:00"}}}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, ok := s.Get(id)
+	if !ok {
+		t.Fatal("记录不应消失")
+	}
+	if rec.Title != "" || rec.TitleSource != "" {
+		t.Fatalf("标题应被清空: title=%q source=%q", rec.Title, rec.TitleSource)
+	}
+	// 清掉之后自动标题要能接手（旧值会被 TitlePinned 挡掉）。
+	if changed, err := s.SetAutoTitle(id, "这张图是空白的"); err != nil || !changed {
+		t.Fatalf("清空后自动标题 = %v, %v", changed, err)
+	}
+
+	// 回写过：重新打开时已经是干净的，不需要再动。
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := again.Get(id); got.Title != "这张图是空白的" || got.TitleSource != TitleSourceAuto {
+		t.Fatalf("回写后的记录 = %+v", got)
+	}
+}
+
+// 用户真把标题粘成一串 uuid 也是他的自由：`title_source: user` 的记录不动。
+func TestOpenKeepsUserTitleLookingLikeID(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conversations.json")
+	id := "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	raw := `{"version":1,"records":{"` + id + `":{"id":"` + id + `","cwd":"/tmp","title":"` + id + `","title_source":"user"}}}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := s.Get(id); rec.Title != id {
+		t.Fatalf("用户标题被清掉了: %q", rec.Title)
 	}
 }
