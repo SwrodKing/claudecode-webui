@@ -33,22 +33,13 @@ describe("设置 → CLI", () => {
     });
   });
 
-  it("各项都在：默认权限、并发子代理、递归深度、命令沙箱、常驻会话数、空闲回收、会话标题", () => {
+  it("各项都在：默认权限、并发子代理、递归深度、命令沙箱、常驻会话数、空闲回收", () => {
     render(<CliSettings />);
-    for (const title of ["默认权限", "并发子代理", "子代理递归深度", "命令沙箱", "常驻会话数", "空闲回收", "会话标题"]) {
+    for (const title of ["默认权限", "并发子代理", "子代理递归深度", "命令沙箱", "常驻会话数", "空闲回收"]) {
       expect(screen.getByText(title)).toBeInTheDocument();
     }
-  });
-
-  it("会话标题走下拉，选中「每条消息」落 title_cadence", async () => {
-    render(<CliSettings />);
-    await act(async () => {
-      screen.getByRole("button", { name: "会话标题" }).click();
-    });
-    await act(async () => {
-      screen.getByRole("option", { name: "每条消息" }).click();
-    });
-    expect(saveSettings).toHaveBeenCalledWith({ title_cadence: "every-prompt" });
+    // 会话标题与 CLI 无关（宿主直接请求模型，不改进程启动参数），住在「通用」。
+    expect(screen.queryByText("会话标题")).toBeNull();
   });
 
   // 子代理那两项是**唯一要新建会话才生效**的两项（其余改完立刻生效），所以排在最末：
@@ -60,13 +51,12 @@ describe("设置 → CLI", () => {
       (el) => el.className.includes("border-b") && el.className.includes("last:border-b-0"),
     );
     const titles = rows.map((row) => row.firstElementChild?.textContent ?? "");
-    expect(titles).toHaveLength(9);
-    expect(titles[5]).toContain("会话标题");
-    expect(titles[6]).toContain("并发子代理");
-    expect(titles[7]).toContain("子代理递归深度");
+    expect(titles).toHaveLength(8);
+    expect(titles[5]).toContain("并发子代理");
+    expect(titles[6]).toContain("子代理递归深度");
     // 前缀豁免在最后：它同属「只作用于新建会话」的一组，但性质最特殊
     // （不改沙箱边界，只改问不问人），所以单独排在页尾。
-    expect(titles[8]).toContain("免审批命令前缀");
+    expect(titles[7]).toContain("免审批命令前缀");
   });
 
   // 沙箱开关是**进程启动参数**：改它必须重开存活的会话，所以先确认。

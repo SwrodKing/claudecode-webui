@@ -35,7 +35,7 @@ describe("设置 → 通用", () => {
     render(<GeneralSettings />);
     // 「自定义」那一行的简短说明：换的是哪句话 + 长度口径，一句说完。
     expect(screen.getByText("计时行的那句等待文案；6–12 个字符，汉字算 2 个。")).toBeInTheDocument();
-    for (const title of ["外观", "语言", "字号", "过程展示", "收起时机", "收起后的回复", "繁忙时的发送行为", "自定义"]) {
+    for (const title of ["外观", "语言", "字号", "会话标题", "过程展示", "收起时机", "收起后的回复", "繁忙时的发送行为", "自定义"]) {
       expect(screen.getByText(title)).toBeInTheDocument();
     }
     // 说明跟着当前值走：默认「标准」档的说明文字。
@@ -69,6 +69,22 @@ describe("设置 → 通用", () => {
 
     expect(localStorage.getItem("ccweb-busy-enter")).toBe("steer");
     expect(screen.getByText(/回合进行中发送＝立刻并入本轮/)).toBeInTheDocument();
+  });
+
+  // 会话标题紧跟在字号下面（用户要求的位置）：它与 CLI 无关——宿主直接请求
+  // 对话模型，不改任何进程启动参数，所以不属于「设置 → CLI」。
+  it("会话标题排在字号之后，选中「每条消息」落 title_cadence", async () => {
+    render(<GeneralSettings />);
+    const rows = screen.getAllByText(/^(字号|会话标题|过程展示)$/).map((el) => el.textContent);
+    expect(rows).toEqual(["字号", "会话标题", "过程展示"]);
+
+    await act(async () => {
+      screen.getByRole("button", { name: "会话标题" }).click();
+    });
+    await act(async () => {
+      screen.getByRole("option", { name: "每条消息" }).click();
+    });
+    expect(saveSettings).toHaveBeenCalledWith({ title_cadence: "every-prompt" });
   });
 
   it("字号用 ± 按钮，落的是 font_size 补丁", async () => {
