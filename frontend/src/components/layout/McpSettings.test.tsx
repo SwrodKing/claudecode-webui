@@ -172,10 +172,14 @@ describe("McpSettings", () => {
     });
     setup();
 
-    await screen.findByText("/bin/ccweb mcp-schedule");
+    // 内置服务的 command 是本应用自己的可执行文件绝对路径（`selfPath()`），
+    // 摘要只留文件名 + 子命令：那串安装位置对用户没有用处，截图/录屏时却是泄漏。
+    const summary = await screen.findByText("ccweb mcp-schedule");
+    expect(summary).toBeInTheDocument();
+    expect(screen.queryByText("/bin/ccweb mcp-schedule")).toBeNull();
     expect(screen.getByText("内置")).toBeInTheDocument();
     // 按行断言：内置那一行只有探测与停用，没有编辑/删除。
-    const row = screen.getByText("/bin/ccweb mcp-schedule").closest(".rounded-xl") as HTMLElement;
+    const row = summary.closest(".rounded-xl") as HTMLElement;
     expect(within(row).getByRole("button", { name: "探测" })).toBeInTheDocument();
     expect(within(row).getByRole("button", { name: "停用" })).toBeInTheDocument();
     expect(within(row).queryByRole("button", { name: "编辑" })).toBeNull();

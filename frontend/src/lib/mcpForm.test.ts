@@ -67,6 +67,18 @@ describe("summarize", () => {
   it("远程只给地址", () => {
     expect(summarize({ ...base, type: "http", url: "https://x/mcp" })).toBe("https://x/mcp");
   });
+
+  // 内置服务的 command 是本应用自己的可执行文件路径（`Ensure*MCP` 里的 selfPath()）：
+  // 摆出来等于在设置页上写安装位置，用户改不了、看了也没用，截图/录屏时却是泄漏。
+  it("内置服务只留文件名，不泄露安装路径", () => {
+    expect(summarize({ ...base, builtin: true, command: "/vol1/@appcenter/ClaudeCode/bin/ccweb", args: ["mcp-web"] })).toBe("ccweb mcp-web");
+    // 解析不出目录时（相对路径）原样显示，不做假处理。
+    expect(summarize({ ...base, builtin: true, command: "ccweb", args: ["mcp-schedule"] })).toBe("ccweb mcp-schedule");
+  });
+
+  it("用户自己加的服务照旧显示完整命令", () => {
+    expect(summarize({ ...base, command: "/opt/tools/run.sh", args: ["--stdio"] })).toBe("/opt/tools/run.sh --stdio");
+  });
 });
 
 describe("validateDraft", () => {

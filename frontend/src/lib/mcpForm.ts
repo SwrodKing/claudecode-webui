@@ -80,10 +80,26 @@ export function formatPairs(map: Record<string, string> | undefined): string {
     .join("\n");
 }
 
+/**
+ * 摘要里显示的命令。
+ *
+ * 用户自己加的服务原样显示（`npx`、`uvx`、他自己写的绝对路径都是他填的、也需要据此
+ * 认出是哪一条）。**内置服务只留文件名**：`ccweb-web` / `ccweb-browser` /
+ * `ccweb-schedule` 的 command 是本应用自己的可执行文件绝对路径（`Ensure*MCP` 里的
+ * `selfPath()`），把这串安装位置摊在设置页上对用户没有任何用处，截图、录屏、
+ * 远程求助时却会漏出去。
+ */
+function commandLabel(s: McpServer): string {
+  const cmd = s.command ?? "";
+  if (!s.builtin) return cmd;
+  const idx = Math.max(cmd.lastIndexOf("/"), cmd.lastIndexOf("\\"));
+  return idx >= 0 ? cmd.slice(idx + 1) : cmd;
+}
+
 /** 一行摘要：`stdio · npx -y @playwright/mcp`、`http · https://…`。 */
 export function summarize(s: McpServer): string {
   if (s.type === "stdio") {
-    return [s.command ?? "", ...(s.args ?? [])].filter(Boolean).join(" ");
+    return [commandLabel(s), ...(s.args ?? [])].filter(Boolean).join(" ");
   }
   return s.url ?? "";
 }
