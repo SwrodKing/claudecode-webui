@@ -62,11 +62,17 @@
     CLI 原文）；
     " / " 仍由用户键入触发补全。从飞牛挑中的图片/PDF 走 `readHostFile`（`POST /api/fs/host-file`，
     后端只放行这两类）转成附件，其余类型只把路径写进消息——不要在前端读任意宿主文件。
+    **没有 CLI 进程时技能用磁盘兜底**：`commands` 来自 `initialize` 回包，而进程只在
+    发消息时起（`openConversation` 不 spawn），所以新对话页 / 刚打开的历史对话上 `init`
+    是空的。这时 `visibleCommands` 的第三参用 `GET /api/skills` 读到的磁盘技能
+    （store 的 `diskSkills[cwd]`，按 cwd 缓存，`ChatPane` 在 `init === undefined` 时拉一次）。
+    判据是 `undefined`（没有回包）vs `[]`（CLI 说一条都没有：极简模式、或
+    `skillOverrides` 全关）——后者不能拿磁盘补，那会列出点不动的行。
     **`/` 补全与 `+ → 指令` 是同一份 `commands`，不能各自过滤**：菜单本身就是「这个会话
     有哪些指令」的答案，`/` 侧截断（曾经 `.slice(0, 8)`）会让人以为某条指令不存在，而
     `+` 菜单里明明有。匹配与排序在 `lib/commands.matchCommands`（前缀命中优先于子串命中，
     空查询给全部）；`↑↓` 选、`Enter` 填入、`Esc` 只关这一次，`Tab` 不拦（这里没有下钻）。
-    **技能与内置指令分成两段**（`lib/commands` 的 `commandKind` + `sortSkillsFirst`，
+    **指令与技能分成两段**（`lib/commands` 的 `commandKind` + `sortCommands`，
     两个入口共用）：判据只看 CLI 回包里的 `builtin` 字段——CLI 自己的 schema 写着
     「True when the command is Claude Code's own; absent for a command defined by a
     user, project, plugin or MCP server」，2.1.333 实测 `initialize` 里内置 52 条都带
@@ -81,10 +87,18 @@
     （描述换成技能自己的、带 `hostLineRunsOwn`、不带 `builtin`），内置那条不再出现
     （2.1.333 实测）。schema 里 "Rows can share a name" 讲的是 schema 的通用能力，
     别照着它去做去重/下标化。
-    分组**只改顺序、不改集合**：前缀命中仍然优先于子串命中，每组内部保持 CLI 给的顺序，
+    分组**只改顺序、不改集合**：指令（白名单三条）在前、技能在后（与 DSH 一致，否则技能
+    名字前缀一多就把 `/compact` 挤出一屏）；前缀命中仍然优先于子串命中，每组内部保持原顺序，
     所以「敲 `/co` 找 compact」的行为不变；只有一段候选时**不画**分段标题（多一行标题
     只是白占高度），分段标题同时给到 `ul` 的 `aria-label`（读屏拿不到那行视觉标题）。
     高亮按**名字**记而不是下标——敲字会让列表变短，下标一挪就落到别的指令上。
+    **行首有图标 + 中文短名**（`components/chat/commandIcons.tsx` 与 `labels.commandLabel`，
+    两个入口共用）：白名单三条各有一枚图标、短名写「压缩 compact」这样（中文含义 + 实际要
+    敲的名字，对齐 DSH）；技能统一一颗星、**不配短名**——名字来自磁盘、随时装删，硬编映射
+    必然过期，臆造的中文只会比原名更难认。英文界面不给短名（`/compact` 本身就是英文）。
+    **滚动跟随的 effect 依赖只许是 `highlight`**：`Composer` 的「候选变了回第一行」也必须
+    按内容签名（`名字列表 join`）而不是数组引用——`ChatPane` 每渲染一次都现算 `visibleCommands()`，
+    按引用做依赖就是「思维链每来一帧把菜单弹回顶部一次」（用户报的原现象）。
     **列表只许纵向滚**：`overflow-y-auto` 单独写时另一轴会被 CSS 算成 `auto`，长
     `argumentHint`（`[...]` 那种）一超宽整块列表就横着滚，必须显式
     `overflow-x-hidden`。行内是「指令名 `shrink-0` 永不截断 + 参数提示与说明

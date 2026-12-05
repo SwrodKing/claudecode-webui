@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { commandKind, commandQuery, matchCommands, sortSkillsFirst, userCommands } from "./commands";
+import { commandKind, commandQuery, matchCommands, sortCommands, userCommands } from "./commands";
 import { commandsChanged } from "./normalize";
 import type { CommandInfo } from "../transport/types";
 
@@ -77,7 +77,7 @@ describe("userCommands", () => {
   });
 });
 
-describe("commandKind / sortSkillsFirst", () => {
+describe("commandKind / sortCommands", () => {
   // 判据只看 CLI 的 `builtin` 字段：`~/.claude/skills`、`.claude/commands` 来的条目
   // 没有这个字段（2.1.333 实测），内置命令都带 `true`。
   const builtin = (name: string): CommandInfo => ({ name, description: `${name} 的说明`, builtin: true });
@@ -89,19 +89,19 @@ describe("commandKind / sortSkillsFirst", () => {
     expect(commandKind({ name: "my-skill", builtin: false })).toBe("skill");
   });
 
-  it("技能排在内置之前，各自保持原顺序", () => {
-    const all = [builtin("compact"), command("my-skill"), builtin("model"), command("another-skill")];
-    expect(sortSkillsFirst(all).map((c) => c.name)).toEqual([
-      "my-skill",
-      "another-skill",
+  it("内置排在技能之前，各自保持原顺序", () => {
+    const all = [command("my-skill"), builtin("compact"), command("another-skill"), builtin("model")];
+    expect(sortCommands(all).map((c) => c.name)).toEqual([
       "compact",
       "model",
+      "my-skill",
+      "another-skill",
     ]);
   });
 
   it("`/` 补全的分组不改变「有没有这一条」，只改顺序", () => {
-    const all = [builtin("compact"), command("my-skill"), builtin("model")];
-    expect(matchCommands(all, "/").map((c) => c.name)).toEqual(["my-skill", "compact", "model"]);
+    const all = [command("my-skill"), builtin("compact"), builtin("model")];
+    expect(matchCommands(all, "/").map((c) => c.name)).toEqual(["compact", "model", "my-skill"]);
     // 前缀命中仍然优先于子串命中，分组不能把它压下去。
     expect(matchCommands(all, "/mod").map((c) => c.name)).toEqual(["model"]);
   });
@@ -119,6 +119,6 @@ describe("commandKind / sortSkillsFirst", () => {
       ],
     });
     expect(fresh).toBeDefined();
-    expect(sortSkillsFirst(fresh!).map((c) => c.name)).toEqual(["late-skill", "clear"]);
+    expect(sortCommands(fresh!).map((c) => c.name)).toEqual(["clear", "late-skill"]);
   });
 });

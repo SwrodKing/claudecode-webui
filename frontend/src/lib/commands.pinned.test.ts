@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PINNED_COMMANDS, matchCommands, visibleCommands } from "./commands";
+import { PINNED_COMMANDS, diskSkillCommands, matchCommands, visibleCommands } from "./commands";
 import type { CommandInfo } from "../transport/types";
 
 // CLI 回包里那 60 条（2.1.337 实测）压成代表性的几条：
@@ -46,6 +46,88 @@ describe("visibleCommands：内置走白名单，技能走 CLI", () => {
     expect(list.filter((c) => c.name === "compact")).toHaveLength(1);
     // 保留技能那一份（它带真实描述）。
     expect(list.find((c) => c.name === "compact")?.description).toBe("某个同名技能");
+  });
+
+  it("指令在前、技能在后（对齐 DSH 的第一屏）", () => {
+    // 技能常常带名字前缀（`vue-` / `vercel-`），排在前面时会把三条内置整个挤出一屏。
+    expect(visibleCommands(cli, false).map((c) => c.name)).toEqual([
+      "compact",
+      "context",
+      "usage",
+      "vue-best-practices",
+    ]);
+  });
+});
+
+describe("visibleCommands：没有 CLI 进程时用磁盘技能兜底", () => {
+  const disk: CommandInfo[] = [
+    { name: "vue-best-practices", description: "Vue guidance" },
+    { name: "vue-testing-best-practices", description: "Vue testing" },
+  ];
+
+  it("init 还没有（新对话页 / 刚打开的历史对话）时列出磁盘技能", () => {
+    // 回归：以前这里只剩三条内置指令，用户会以为技能丢了（截图报的就是这个）。
+    expect(visibleCommands(undefined, false, disk).map((c) => c.name)).toEqual([
+      "compact",
+      "context",
+      "usage",
+      "vue-best-practices",
+      "vue-testing-best-practices",
+    ]);
+  });
+
+  it("有 CLI 回包时一律以 CLI 为准，磁盘那份不参与", () => {
+    // CLI 才知道插件技能、MCP 提示词、`skillOverrides` 关掉了哪些；拿磁盘去补会补出
+    // 点不动的行。这里 CLI 只报一条技能，磁盘那条多的就不能出现。
+    const names = visibleCommands([{ name: "from-cli-skill", description: "" }], false, disk).map((c) => c.name);
+    expect(names).toContain("from-cli-skill");
+    expect(names).not.toContain("vue-best-practices");
+  });
+
+  it("CLI 回了内置、但没回技能（技能全关）时也不拿磁盘补", () => {
+    // `--bare` 之外的另一种情形：CLI 正常起来了但一条技能都没加载（被 skillOverrides
+    // 关掉、或项目里本来没有）。这时磁盘上还躺着文件，以磁盘补就是「列出来点不动」。
+    const names = visibleCommands(cli, false, disk).map((c) => c.name);
+    expect(names).not.toContain("vue-testing-best-practices");
+  });
+
+  it("极简模式下磁盘兜底也不生效——CLI 根本不认这些指令", () => {
+    expect(visibleCommands(undefined, true, disk)).toEqual([]);
+  });
+
+  it("磁盘技能与白名单同名时不重复", () => {
+    const list = visibleCommands(undefined, false, [{ name: "compact", description: "同名技能" }]);
+    expect(list.filter((c) => c.name === "compact")).toHaveLength(1);
+  });
+});
+
+describe("diskSkillCommands：/api/skills 的条目折成菜单项", () => {
+  it("只取名字与描述，且不带 builtin（否则会被分到「指令」组）", () => {
+    const out = diskSkillCommands([{ name: "vue-best-practices", description: "Vue 指导" }]);
+    expect(out).toEqual([{ name: "vue-best-practices", description: "Vue 指导" }]);
+    expect(out[0].builtin).toBeUndefined();
+  });
+
+  it("跳过读不出来的（invalid）——CLI 自己也不会加载它", () => {
+    const out = diskSkillCommands([
+      { name: "good", description: "ok" },
+      { name: "broken", description: "", invalid: "SKILL.md 是符号链接" },
+    ]);
+    expect(out.map((c) => c.name)).toEqual(["good"]);
+  });
+
+  it("同名去重（个人 / synced / 项目三处可能撞名）", () => {
+    const out = diskSkillCommands([
+      { name: "dup", description: "个人" },
+      { name: "dup", description: "项目" },
+    ]);
+    expect(out).toHaveLength(1);
+    // 后出现的覆盖先出现的：调用方按 personal → synced → project 排，项目最具体。
+    expect(out[0].description).toBe("项目");
+  });
+
+  it("空描述给 undefined 而不是空串（菜单据此不画那一段）", () => {
+    expect(diskSkillCommands([{ name: "no-desc", description: "" }])[0].description).toBeUndefined();
   });
 });
 

@@ -27,6 +27,11 @@
   敲出空格就不再是补全，那已经是在发指令了，菜单必须让位。
   高亮按**名字**记而不是下标（敲字会让列表变短，下标一挪就落到别的指令上），
   候选变多超过一屏时同样要 `scrollIntoView({block:"nearest"})` 跟随。
+  **那条 `scrollIntoView` 的 effect 依赖只许是 `highlight`**：`rows` 每渲染一次都可能是
+  新数组（`ChatPane` 现算 `visibleCommands()`，`matchCommands` 再 `map` 一层），把它放进
+  依赖就等于「上层一重渲染就把高亮行滚到中间」。同理 `Composer` 里「候选变了回第一行」
+  的依赖是 `suggestionRows.map(c => c.name).join("\n")` 这个**内容签名**，不是数组引用——
+  曾经按引用做依赖，思维链每来一帧就把正翻着的菜单弹回顶部一次（用户报的现象）。
   列表**只许纵向滚**：`overflow-y-auto` 单独写时另一轴被 CSS 算成 `auto`，长参数提示
   一超宽就整块横着滚，必须显式 `overflow-x-hidden`；指令名 `shrink-0` 不截断，
   参数提示与说明 `min-w-0 truncate` 吃剩余宽度。
@@ -49,6 +54,26 @@
   之后界面退回旧值）、`rename`（自动标题接管）。
   **技能不能静态化**：那 8 条来自 `~/.claude/skills` 等磁盘目录，用户装删就变。
   极简模式（`--bare`）下一律为空——CLI 本身就不报命令、技能也不加载。
+- **没有 CLI 进程时，技能用磁盘兜底**（`visibleCommands(cliCommands, minimal, diskSkills)`）：
+  `commands` 来自 `initialize` 回包，而进程**只在发消息时起**（见 store 的
+  `openConversation`），于是新对话页和刚打开的历史对话上 `init` 是空的——菜单只剩三条
+  内置，用户会以为技能丢了（实测截图报的就是这个）。兜底数据来自 `GET /api/skills`
+  （后端 `internal/skills`，与「设置 → 技能」同一个接口，已过 `authorizedCwd`），
+  store 按 cwd 缓存在 `diskSkills[cwd]`，`ChatPane` 只在 `init === undefined` 时拉一次。
+  **判据是 `cliCommands` 是否 `undefined`，不是空数组**：`undefined` = 还没有回包，
+  `[]` = CLI 说了「一条都没有」（极简模式、或技能被 `skillOverrides` 全关掉）——
+  后者拿磁盘去补就是列出点不动的行。`diskSkillCommands` 跳过 `invalid` 条目、
+  按名字去重（个人 / `synced` / 项目三处可能撞名）、**不带 `builtin`**（否则会被
+  分进「指令」组）。插件技能与 MCP 提示词只有 CLI 知道，兜底阶段会缺——这是有意的，
+  稀有性换「不列出点不动的东西」。
+- **菜单里「指令」在上、「技能」在下**（`sortCommands`，与 DSH 一致）：
+  白名单那三条是日常高频操作，技能是磁盘上装出来的一大批、名字还常带前缀
+  （`vue-` / `vercel-`），反过来时第一屏全是技能，`/compact` 反而要往下翻。
+  行首的图标与中文短名也按这条分：三条各有一枚专属图标，技能统一一颗星
+  （`components/chat/commandIcons.tsx`），短名只有「压缩 / 上下文 / 用量」三条
+  （`labels.commandLabel`，英文界面返回空——那一面 `/compact` 本身就是英文）。
+  **不要给技能猜中文短名**：名字来自磁盘、随时装删，硬编一张映射表必然过期，
+  而且「vue-best-practices → Vue 最佳实践」这类臆造只会比原名更难认。
 - **`COMMAND_LABELS` 要跟得上 CLI 的命令集**：`/` 菜单列全量之后，没收录的命令会露出
   CLI 的英文长句（`Use this skill to configure the Claude Code harness via setti…`）。
   2.1.329 实测的完整命令名可以直接从二进制里捞：

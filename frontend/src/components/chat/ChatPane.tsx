@@ -10,7 +10,7 @@ import { UsageStats } from "./UsageStats";
 import { TopBar } from "../layout/TopBar";
 import { PermissionPanel } from "../permission/PermissionPanel";
 import { AskUserQuestionPanel } from "../permission/AskUserQuestionPanel";
-import type { ModelSpec, PermissionPayload } from "../../transport/types";
+import type { CommandInfo, ModelSpec, PermissionPayload } from "../../transport/types";
 import { conversationTitle } from "../../lib/labels";
 import { foldReportedMode, resolvePermissionMode, sandboxModesUsable } from "../../lib/permissionModes";
 import { workspaceFor } from "../../lib/conversations";
@@ -53,6 +53,14 @@ interface Props {
  * 新引用，`useMemo` 与 zustand 的相等判定双双失效（同 `TopBar` 的 `EMPTY_ACTIONS`）。
  */
 const EMPTY_ITEMS: Item[] = [];
+
+/**
+ * 「这个工作区没有磁盘技能」的空数组。
+ *
+ * 与 `EMPTY_ITEMS` 同一条理由：selector 里现造 `[]` 会让每次 store 变更都得到
+ * 一个新引用，`visibleCommands` 与下游的 `useMemo` 全部失效（菜单高亮也会被重置）。
+ */
+const EMPTY_COMMANDS: CommandInfo[] = [];
 
 export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleRight }: Props) {
   const t = useT();
@@ -146,6 +154,13 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
       last_active: conversation.last_active,
     };
   }, [liveSession, conversation]);
+  /**
+   * 这一页的 cwd：技能读取与 `/` 补全的根都用它。
+   *
+   * 新对话还没 cwd 时用当前工作区——草稿与工作区选择器本来就是按它分桶的，技能也
+   * 该是「我选中的这个工作区有哪些」。
+   */
+  const cwdOfPane = session?.cwd ?? currentWorkspace;
   // 正文图片的放大查看：会话 cwd 决定相对路径的解析基准，图片本体走 /api/fs/raw。
   const [lightbox, setLightbox] = useState<{ src: string; alt: string; rel?: string } | null>(null);
   const requestOpenFile = useSidebarStore((s) => s.requestOpenFile);
@@ -176,6 +191,25 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   const bgTasks = useMemo(() => backgroundTasks(itemList, liveTasks), [itemList, liveTasks]);
   const stopTask = useAppStore((s) => s.stopTask);
   const init = activeId ? inits[activeId] : undefined;
+  /**
+   * 这个工作区磁盘上的技能——只在 `init` 缺席时给 `/` 菜单兜底。
+   *
+   * 订阅的是**这一格**（`diskSkills[cwd]`），不是整份 Record：别的设备在别的工作区
+   * 装技能时不该把这一页重渲染一遍。
+   */
+  const diskSkills = useAppStore((s) => (cwdOfPane ? s.diskSkills[cwdOfPane] : undefined)) ?? EMPTY_COMMANDS;
+  const loadDiskSkills = useAppStore((s) => s.loadDiskSkills);
+  // 依赖只看「有没有回包」，不看 `init` 对象本身：那一份会在流式期间被整体替换，
+  // 按对象做依赖就是每来一帧跑一次这个 effect（虽然里面第一条就 return，但没必要）。
+  const hasInit = init !== undefined;
+  useEffect(() => {
+    // 已经有 CLI 回包就不必读盘：那份才是真源（还带着插件技能与开关状态）。
+    // 等哪个会话真的把 init 丢了（换工作区、重开），这个 effect 会再来一次。
+    if (hasInit) return;
+    if (!cwdOfPane) return;
+    // 缓存命中时 store 里会直接返回，不发请求——所以这里不必自己判 `undefined`。
+    void loadDiskSkills(cwdOfPane);
+  }, [cwdOfPane, hasInit, loadDiskSkills]);
   // 这个会话里连不上的 MCP 服务。**只在这里说**：设置 → MCP 的探测只回答
   // 「这条配置能不能起来」，回答不了「这个会话实际用了哪些、哪个没连上」——
   // 少了这条，用户只能从「工具调不通」倒推。
@@ -856,10 +890,17 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
             sendBlocked={sendBlocked}
             connHint={connHint}
             starting={starting}
-            // `/` 与「+ → 指令」的候选：内置只认本部署的固定白名单，技能来自 CLI 回包
-            // （见 `lib/commands.visibleCommands`）。零进程的新对话页上 `init` 还没有，
-            // 于是只剩白名单——那正是这一页真实可用的东西。
-            commands={visibleCommands(init?.commands ?? [], isMinimalMode(conversation?.mode ?? liveSession?.mode))}
+            // `/` 与「+ → 指令」的候选：内置只认本部署的固定白名单（见
+            // `lib/commands.visibleCommands`）。技能这一档分两条路：
+            //   - 有 initialize 回包 → 一律以 CLI 为准（它才知道插件技能、MCP 提示词、
+            //     `skillOverrides` 关掉了哪些）；
+            //   - 还没有回包（新对话页、刚打开的历史对话，进程都还没起）→ 用磁盘上读到的
+            //     那一份兜底，否则菜单只剩三条内置，用户会以为技能丢了。
+            commands={visibleCommands(
+              init?.commands,
+              isMinimalMode(conversation?.mode ?? liveSession?.mode),
+              diskSkills,
+            )}
             busy={busy}
             queued={queued}
             placeholder={placeholder}

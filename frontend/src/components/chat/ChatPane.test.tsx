@@ -137,6 +137,55 @@ describe("ChatPane 新对话布局", () => {
   });
 });
 
+describe("ChatPane 指令菜单的技能来源", () => {
+  /**
+   * 把磁盘技能预置进 store 的缓存。
+   *
+   * 预置之后 `loadDiskSkills` 会在缓存那一层直接返回（`diskSkills[cwd] !== undefined`），
+   * 不打任何请求——测试环境里本来也没有 `fetch`。
+   */
+  const seed = (cwd: string, skills: { name: string; description?: string }[]) => {
+    useAppStore.setState({ diskSkills: { [cwd]: skills } } as never);
+  };
+  /** 打开 `/` 菜单并读回候选里的技能名（不含三条内置）。 */
+  const openAndReadNames = () => {
+    fireEvent.change(screen.getByLabelText("消息输入框"), { target: { value: "/" } });
+    const list = screen.getByLabelText("指令候选");
+    return [...list.querySelectorAll("li .font-mono")].map((n) => n.textContent?.replace(/^\//, "") ?? "");
+  };
+
+  // 回归：`init` 要等进程起来才有，而新对话页与刚打开的历史对话都还没有进程——
+  // 那时菜单只剩三条内置，用户会以为技能丢了（实测截图报的就是这个）。
+  it("没有 initialize 回包时，用磁盘上读到的技能兜底", () => {
+    seed("/data/ws", [
+      { name: "vue-best-practices", description: "Vue guidance" },
+      { name: "vue-testing-best-practices", description: "Vue testing" },
+    ]);
+    setup("c1", [conv({ messages: 0 })], [session("c1")]);
+
+    const names = openAndReadNames();
+    expect(names).toEqual(
+      expect.arrayContaining(["compact", "context", "usage", "vue-best-practices", "vue-testing-best-practices"]),
+    );
+    // 指令仍然在前（与 DSH 一致），技能在后面。
+    expect(names.indexOf("compact")).toBeLessThan(names.indexOf("vue-best-practices"));
+  });
+
+  it("有 initialize 回包时以 CLI 为准，磁盘那份不参与", () => {
+    seed("/data/ws", [{ name: "disk-only-skill", description: "" }]);
+    setup("c1", [conv({ messages: 4 })], [session("c1")]);
+    act(() => {
+      useAppStore.setState({
+        inits: { c1: { commands: [{ name: "cli-skill", description: "" }] } },
+      } as never);
+    });
+
+    const names = openAndReadNames();
+    expect(names).toContain("cli-skill");
+    expect(names).not.toContain("disk-only-skill");
+  });
+});
+
 describe("ChatPane 回合计时", () => {
   function setupTurn(state: "busy" | "ready") {
     useAppStore.setState({

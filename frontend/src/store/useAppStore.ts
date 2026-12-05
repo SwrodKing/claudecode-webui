@@ -54,6 +54,7 @@ import { foldReportedMode } from "../lib/permissionModes";
 import type {
   ClaudeCheck,
   ClaudeStatus,
+  CommandInfo,
   ConversationInfo,
   FsAccess,
   FsListing,
@@ -66,6 +67,7 @@ import type {
   SandboxStatus,
   Selection,
   SessionInfo,
+  SkillsPayload,
   SubagentState,
   TranscriptPayload,
   WireAttachment,
@@ -74,6 +76,7 @@ import type {
   WorkspacesPayload,
 } from "../transport/types";
 import { normalizeSettings } from "../lib/providerForm";
+import { diskSkillCommands } from "../lib/commands";
 import {
   archiveBlockersOf,
   archiveWarning,
@@ -228,6 +231,19 @@ interface AppState {
    * 而权限菜单只能给原生那几档。所以这个值要在启动时拉一次，供菜单与部署页共用。
    */
   sandbox: SandboxStatus | null;
+  /**
+   * 磁盘上的技能，按工作区缓存：`diskSkills[cwd]`。
+   *
+   * **只在没有 initialize 回包时用它**（新对话页 / 刚打开的历史对话都还没有进程）。
+   * 有 CLI 回包时 `visibleCommands` 一律以 CLI 为准——它才知道插件技能、MCP 提示词
+   * 与 `skillOverrides` 的开关状态。
+   *
+   * 值里存的是已经折好的 `CommandInfo[]`（`lib/commands.diskSkillCommands`），
+   * 组件拿到就能直接拼进菜单，不用再碰 `SkillEntry` 的形状。
+   * 缺键表示「这个 cwd 还没拉过」，与「拉过但是空的」用 `undefined` / `[]` 区分——
+   * 前者要发请求，后者不该反复发。
+   */
+  diskSkills: Record<string, CommandInfo[]>;
 
   workspaces: WorkspaceEntry[];
   workspaceRoot: string;
@@ -410,6 +426,18 @@ interface AppState {
   checkClaudeUpdate: () => Promise<ClaudeCheck | null>;
   /** 拉一次沙箱依赖状态（启动时、部署页打开时）。失败静默：它只影响菜单档位。 */
   loadSandboxStatus: () => Promise<void>;
+  /**
+   * 拉一次某个工作区的技能清单（磁盘上的 `SKILL.md`），供 `/` 菜单在**没有 CLI 进程**
+   * 时兜底。
+   *
+   * 结果按 cwd 存在 `diskSkills` 里：同一个工作区反复开新对话页不该反复打这个接口。
+   * 失败静默（菜单只剩三条内置指令，与改造前一致），不占全局错误条——它是个锦上添花
+   * 的数据源，坏了不影响对话。
+   *
+   * `force` 跳过缓存，留给「设置 → 技能」装删之后的显式刷新；目前没有调用方传它，
+   * 缓存的实际失效点是**页面重载**。
+   */
+  loadDiskSkills: (cwd: string, force?: boolean) => Promise<void>;
   /** 安装托管 bwrap；成功返回 true。 */
   installSandbox: () => Promise<boolean>;  /** 触发后台安装并轮询进度；成功返回 true。 */
   installClaude: (version: string, source?: string) => Promise<boolean>;
@@ -1521,6 +1549,15 @@ function resolveNewChatMode(explicit?: SessionMode | null): SessionMode {
 let modeSyncTask: Promise<void> | null = null;
 
 /**
+ * 正在拉磁盘技能的工作区（`loadDiskSkills` 的并发去重）。
+ *
+ * `ChatPane` 的 effect 会随 `init` 变化重跑，`init` 到位之前连着翻几页就会各发一次
+ * 同一份请求；后回来的那个只是把同样的内容再写一遍。放模块级而不是 state：它不参与
+ * 渲染，进了 state 就是每次存取都触发一轮无关的重渲染。
+ */
+const inflightDiskSkills = new Set<string>();
+
+/**
  * 把新对话页上刚选的那一档**立刻**落到进程上（按同一个对话 id 重开）。
  *
  * 为什么不在「发第一条消息」时才做：新对话页几乎总已经站着一条空壳——首屏
@@ -1624,6 +1661,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   claude: null,
   claudeError: null,
   sandbox: null,
+  diskSkills: {},
   workspaces: [],
   workspaceRoot: "",
   currentWorkspace: "",
@@ -1996,6 +2034,36 @@ export const useAppStore = create<AppState>()((set, get) => ({
     } catch {
       // 静默：拿不到状态只影响「部署页能不能显示依赖」，不该弹错误条。
       // 沙箱开没开由 settings.sandbox_enabled 说了算，与这里的探测无关。
+    }
+  },
+
+  loadDiskSkills: async (cwd, force = false) => {
+    // 没有 cwd（还没选工作区）就没法算项目技能；个人技能照理能读，但菜单上的技能
+    // 本来就要跟着工作区走，为一个空工作区去读一份再换掉只是多一次闪烁。
+    if (!cwd) return;
+    if (!force && get().diskSkills[cwd] !== undefined) return;
+    // 同一个 cwd 的并发请求要合并：`ChatPane` 的 effect 会随 `init` 变化重跑，
+    // 而 `init` 到位之前连着翻几页就会各发一次，最后一个回来的覆盖前面的，
+    // 中间那几次纯属浪费（NAS 上读盘不算快）。
+    if (inflightDiskSkills.has(cwd)) return;
+    inflightDiskSkills.add(cwd);
+    try {
+      // 不带 cwd 时后端只回个人 + synced；带上才连同 `<cwd>/.claude/skills` 一起读。
+      // 与「设置 → 技能」走同一个接口（`internal/gateway.skills_api`），它已经过了
+      // `authorizedCwd`——cwd 没授权时后端会 4xx，这里静默吞掉即可。
+      const data = await apiFetch<SkillsPayload>(`/api/skills?cwd=${encodeURIComponent(cwd)}`);
+      const all = [...(data.personal ?? []), ...(data.synced ?? []), ...(data.project ?? [])];
+      set((s) => ({ diskSkills: { ...s.diskSkills, [cwd]: diskSkillCommands(all) } }));
+    } catch {
+      // 静默：这是给 `/` 菜单兜底的数据源，读不到就只剩三条内置指令（改造前就是这样）。
+      //
+      // **失败不写缓存**：最常见的失败是「目录还没授权」（`authorizedCwd` 回 4xx），
+      // 而那是**可恢复**的——用户添加工作区之后应该还能读出来。写进空数组就等于
+      // 把结论钉死，而 `cwd` 没变、effect 不会重跑，只能刷新页面才恢复。
+      // 不写缓存也不会打爆接口：`ChatPane` 那个 effect 的依赖是
+      // `[cwdOfPane, hasInit, loadDiskSkills]`，失败后三者都没变，它不会重跑。
+    } finally {
+      inflightDiskSkills.delete(cwd);
     }
   },
 

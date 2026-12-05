@@ -63,14 +63,14 @@ src/
   lib/sessionBuckets.ts 按会话 id 分桶的状态操作：moveKey（/clear 换 id）/ dropKey /
                        purgeSessionBuckets（删对话时清 14 个桶）。清单是「类型即清单」，
                        加新的 per-session 状态时类型检查会逼你登记
-  lib/labels.ts        界面词汇表 / claude 指令中文说明（conversationTitle 等）
+  lib/labels.ts        界面词汇表 / claude 指令中文说明与行首短名（conversationTitle 等）
   lib/titles.ts        侧栏的消息流投影（items → 每会话一行签名，避免订阅整份 items）
   lib/mcpForm.ts       MCP 表单转换：参数/环境变量的文本互转、校验、一行摘要
   lib/skillsImport.ts  技能导入：从文件/相对路径推断技能名、文件类型判定、名字合法性（镜像后端）
   lib/plugins.ts       插件响应兜底、目录查询串、id 拆分（纯函数）
   lib/fnos.ts          飞牛宿主桥接：目录授权（authorizeUserFile）+ 回包归一化（纯函数部分可测）
   lib/mention.ts       输入框 `@` 引用语法：token 检测/格式化/替换/面包屑（纯函数，对齐 DSH grammar）
-  lib/commands.ts      输入框 `/` 指令补全：查询串判定 + 前缀优先排序（纯函数）
+  lib/commands.ts      输入框 `/` 指令补全：查询串判定 + 前缀优先排序 + 指令/技能分段（纯函数）
   lib/heroDots.ts      新对话页背景人像点阵：base64 位图 → 圆点（覆盖率 8 档，纯函数）
   lib/heroDots.data.ts 点阵数据（**生成物**，由 scripts/README.md 的步骤从一张立绘转出）
   assets/claude-code.svg 品牌图标：左侧栏 / 鉴权页品牌标记 + 浏览器标签页图标（index.html 的 favicon）

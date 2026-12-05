@@ -628,6 +628,23 @@ export function IconArchive(props: Props) {
   );
 }
 
+/**
+ * 收拢：两条箭头指向中间那条线。
+ *
+ * `/compact`（压缩上下文）用它。**别拿 `IconDownload` 顶替**：那一枚是「导出/下载」，
+ * 在会话菜单里读作「把对话存下来」，而这条指令做的是把上下文收小——两个方向的语义。
+ * 也别用 `IconArchive`：那是「归档」（收起来不再看），压缩完之后对话还要接着用。
+ */
+export function IconCollapse(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M4 12h16" />
+      <path d="m8 6.5 4 4 4-4" />
+      <path d="m8 17.5 4-4 4 4" />
+    </Svg>
+  );
+}
+
 export function IconPencil(props: Props) {
   return (
     <Svg {...props}>

@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from "react";
 import type { CommandInfo, WireAttachment } from "../../transport/types";
 import { useAppStore } from "../../store/useAppStore";
-import { commandDescription, permissionLabel } from "../../lib/labels";
-import { commandKind, matchCommands, sortSkillsFirst, userCommands } from "../../lib/commands";
+import { commandDescription, commandLabel, permissionLabel } from "../../lib/labels";
+import { commandKind, matchCommands, sortCommands, userCommands } from "../../lib/commands";
 import { canPickFnos, fnosHostAvailable, pickFnosFiles } from "../../lib/fnos";
 import { applyMention, formatMention, mentionPath, type MentionToken } from "../../lib/mention";
 import { MentionMenu } from "./MentionMenu";
 import { CommandMenu } from "./CommandMenu";
+import { commandIcon } from "./commandIcons";
 import { useMention, type MentionKeyEvent } from "./useMention";
 import { readDraft, writeDraft } from "../../lib/drafts";
 import { resolveBusySubmit, useBusyEnter } from "../../lib/busyEnter";
@@ -235,12 +236,14 @@ export function Composer({
   const suggestions = useMemo(() => matchCommands(commands, text), [text, commands]);
 
   // 补全列表和「+ → 指令」共用同一份中文说明，别一个中文一个英文。
-  // `kind` 决定分段（技能 / 内置指令），两个入口用同一个判据，菜单不会一处一个样。
+  // `kind` 决定分段（指令 / 技能），两个入口用同一个判据，菜单不会一处一个样。
+  // `label` 是那三条内置指令的中文短名（「压缩」），技能没有——见 `labels.commandLabel`。
   const suggestionRows = useMemo(
     () =>
       suggestions.map((c) => ({
         name: c.name,
         argumentHint: c.argumentHint,
+        label: commandLabel(c.name, locale),
         desc: commandDescription(c.name, c.description, locale),
         kind: commandKind(c),
       })),
@@ -252,11 +255,21 @@ export function Composer({
   const [commandHighlight, setCommandHighlight] = useState("");
   const [commandDismissed, setCommandDismissed] = useState("");
   const commandIndex = suggestionRows.findIndex((c) => c.name === commandHighlight);
+  /**
+   * 候选集合的**内容**签名（名字 + 顺序），不是数组引用。
+   *
+   * `commands` 是上层现算的数组（`ChatPane` 每次渲染都调一次 `visibleCommands`），
+   * 引用每帧都变；按引用做依赖就等于「上层每重渲染一次，高亮重置回第一行」。而
+   * `CommandMenu` 会把高亮行 `scrollIntoView`——于是思维链每来一帧，正翻着的菜单
+   * 就被弹回顶部一次。这里只认集合本身有没有变。
+   */
+  const commandSetKey = useMemo(() => suggestionRows.map((c) => c.name).join("\n"), [suggestionRows]);
   // 候选集合变了（敲字 / 命令列表刷新）就回到第一行：`↑↓` 之前总得有个起点。
-  // 依赖用 `suggestionRows` 的身份而不是高亮值，否则 ↑↓ 自己会把高亮重置掉。
+  // 依赖用签名而不是 `suggestionRows` 的身份，否则 ↑↓ 的成果撑不过下一次重渲染。
   useEffect(() => {
     setCommandHighlight(suggestionRows[0]?.name ?? "");
-  }, [suggestionRows]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [commandSetKey]);
 
   // Esc 关掉的是「这一串正文」的补全：正文一变（哪怕又敲回一模一样的 `/`）就重新弹。
   // 与 `@` 菜单的 `dismissed` 同一个道理：它约束的是一次交互，不是一个位置——
@@ -624,17 +637,21 @@ export function Composer({
     },
   ];
 
-  // 「+ → 指令」与 `/` 补全同一份候选、同一个分段（`lib/commands` 的 `sortSkillsFirst`
-  // + `commandKind`）：技能在前、内置在后，`Menu` 只在 `group` 变化处画一次标题。
+  // 「+ → 指令」与 `/` 补全同一份候选、同一个分段（`lib/commands` 的 `sortCommands`
+  // + `commandKind`）：指令在前、技能在后，`Menu` 只在 `group` 变化处画一次标题。
   // 两边顺序不一致的话，同一条指令会在一处排在第一屏、另一处要翻半天。
-  const commandItems: MenuItem[] = sortSkillsFirst(userCommands(commands)).map((c) => {
+  // 行首图标与中文短名两个入口也一致（`CommandMenu` 里是同一套映射）。
+  const commandItems: MenuItem[] = sortCommands(userCommands(commands)).map((c) => {
     const desc = commandDescription(c.name, c.description, locale);
+    const label = commandLabel(c.name, locale);
     return {
       id: `cmd:${c.name}`,
       group: commandKind(c) === "skill" ? t("技能", "Skills") : t("指令", "Commands"),
+      icon: commandIcon(c.name, commandKind(c)),
       label: (
         <span className="flex min-w-0 items-baseline gap-2">
-          <span className="shrink-0 font-mono text-ink">/{c.name}</span>
+          {label && <span className="shrink-0 text-ink">{label}</span>}
+          <span className={`shrink-0 font-mono ${label ? "text-muted" : "text-ink"}`}>/{c.name}</span>
           {desc && <span className="min-w-0 truncate text-[10.5px] text-faint">{desc}</span>}
         </span>
       ),

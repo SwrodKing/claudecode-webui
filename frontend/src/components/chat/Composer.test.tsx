@@ -170,15 +170,18 @@ describe("Composer 添加菜单", () => {
 describe("Composer 指令补全", () => {
   const textarea = () => screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
   const rows = () => within(screen.getByLabelText("指令候选")).getAllByRole("listitem");
-  /** 高亮行是 `aria-current="true"` 的那一条；取它第一个 span（`/名字`）。 */
-  const activeName = () =>
-    screen
-      .getByLabelText("指令候选")
-      .querySelector('[aria-current="true"] span')
-      ?.textContent?.replace(/^\//, "") ?? "";
+  /**
+   * 一行里 `/<名字>` 那一段的正文。
+   *
+   * 不能按「第几个 span」取：行首是图标（`<svg>`，包在 span 里），名字那一列又是
+   * 中文短名 + `/名字` 两个 span 并排（对齐 DSH）。`font-mono` 只落在名字那一个上。
+   */
+  const nameOf = (row: Element | null) =>
+    row?.querySelector(".font-mono")?.textContent?.replace(/^\//, "") ?? "";
+  /** 高亮行是 `aria-current="true"` 的那一条。 */
+  const activeName = () => nameOf(screen.getByLabelText("指令候选").querySelector('[aria-current="true"]'));
   /** 列表里每一行的指令名（按渲染顺序）。 */
-  const rowNames = () =>
-    rows().map((row) => row.querySelector("span")?.textContent?.replace(/^\//, "") ?? "");
+  const rowNames = () => rows().map((row) => nameOf(row));
 
   it("补全列表用中文说明，而不是 CLI 的英文长句", () => {
     setup({
@@ -313,7 +316,7 @@ describe("Composer 指令补全", () => {
     }
   });
 
-  it("技能与内置指令分成两段，技能排在前面", () => {
+  it("指令与技能分成两段，指令排在前面", () => {
     setup({
       commands: [
         { name: "compact", description: "", builtin: true },
@@ -323,9 +326,9 @@ describe("Composer 指令补全", () => {
     });
     fireEvent.change(textarea(), { target: { value: "/" } });
 
-    // 两段：技能那段先渲染，高亮也从技能的第一条开始。
-    expect(rowNames()).toEqual(["vercel-react-best-practices", "compact", "model"]);
-    expect(activeName()).toBe("vercel-react-best-practices");
+    // 两段：指令那段先渲染（对齐 DSH 的第一屏），高亮也从第一行开始。
+    expect(rowNames()).toEqual(["compact", "model", "vercel-react-best-practices"]);
+    expect(activeName()).toBe("compact");
     expect(screen.getByText("技能")).toBeInTheDocument();
     expect(screen.getByText("指令")).toBeInTheDocument();
   });
@@ -336,6 +339,45 @@ describe("Composer 指令补全", () => {
 
     expect(screen.queryByText("技能")).toBeNull();
     expect(screen.queryByText("指令")).toBeNull();
+  });
+
+  it("上层重渲染不会把已经翻下去的高亮弹回第一条", () => {
+    // 回归：`ChatPane` 每次渲染都现算一份 `visibleCommands()` 数组，`Composer` 若按
+    // 数组**引用**做「候选变了就回第一行」的依赖，就会在每一次上层重渲染（思维链每来
+    // 一帧就是一次）把 ↑↓ 的成果抹掉，`CommandMenu` 跟着 `scrollIntoView` 把列表滚回
+    // 顶部。依赖必须是候选集合的**内容签名**。
+    const commands = Array.from({ length: 20 }, (_, i) => ({
+      name: `skill-${i}`,
+      description: "",
+    }));
+    const { rerender } = render(composerEl({ commands }));
+    const input = textarea();
+    fireEvent.change(input, { target: { value: "/" } });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(activeName()).toBe("skill-2");
+
+    // 换一份内容相同、身份不同的数组：等价于上层重渲染。
+    rerender(composerEl({ commands: commands.map((c) => ({ ...c })) }));
+    expect(activeName()).toBe("skill-2");
+  });
+
+  it("内置指令行首带中文短名，技能行只有名字", () => {
+    setup({
+      commands: [
+        { name: "compact", description: "", builtin: true },
+        { name: "my-skill", description: "" },
+      ],
+    });
+    fireEvent.change(textarea(), { target: { value: "/" } });
+
+    const [builtinRow, skillRow] = rows();
+    // 「压缩 compact」：中文含义在前，实际要敲的名字在后（对齐 DSH）。
+    expect(builtinRow.textContent).toContain("压缩");
+    expect(builtinRow.textContent).toContain("/compact");
+    // 技能没有短名表可依（名字来自磁盘、随时装删），不画半截中文。
+    expect(skillRow.textContent).toContain("/my-skill");
+    expect(skillRow.textContent).not.toContain("压缩");
   });
 
   it("自装同名技能顶掉内置那条，并按技能归类", () => {
@@ -369,12 +411,14 @@ describe("Composer 指令补全", () => {
     // 只写 overflow-y-auto 时另一轴会被算成 auto，于是整块列表横着滚；
     // overflow-x-hidden 必须显式写出来。
     expect(screen.getByLabelText("指令候选").className).toContain("overflow-x-hidden");
-    // 指令名永不截断；参数提示与说明吃剩余宽度并截断。
+    // 指令名那一列永不截断（`shrink-0` 落在「短名 + /名字」这一格上）；
+    // 参数提示与说明吃剩余宽度并截断。
     const row = screen.getByLabelText("指令候选").querySelector("li button")!;
-    const spans = row.querySelectorAll("span");
-    expect(spans[0].className).toContain("shrink-0");
-    expect(spans[1].className).toContain("truncate");
-    expect(spans[2].className).toContain("truncate");
+    const nameCol = row.querySelector(".items-baseline");
+    const hint = row.querySelector(".items-baseline + span");
+    expect(nameCol?.className).toContain("shrink-0");
+    expect(hint?.className).toContain("truncate");
+    expect(row.querySelector(".ml-auto")?.className).toContain("truncate");
   });
 });
 
