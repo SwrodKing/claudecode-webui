@@ -1815,28 +1815,33 @@ export const useAppStore = create<AppState>()((set, get) => ({
         // 而首屏的安装引导已经把话说清楚了。
         if (info.claude_installed === false) return;
 
-        // 优先恢复上次打开且未归档的对话；否则当前工作区最近的一条；
-        // 都没有（或已被归档/删除）才进入新对话页。
+        // 只恢复**上次打开的那条**（`ccweb-active-session`），且必须仍未归档。
+        //
+        // **没有「回落到当前工作区最近一条」这一步**：那条回落会让「记忆里的对话已经
+        // 不存在/被归档/被删」变成「悄悄站进另一条旧对话」，用户在里面接着说的时候
+        // 上下文是别人的。首屏说不清「你上次在哪」就摆新对话页——那是唯一一个
+        // 「什么都没替你猜」的状态，要进旧对话用户自己点一下就行。
+        // `ensureSession` 的「打开该目录最近一条」是另一回事（切工作区顺手接上），
+        // 别把两条混起来。
         //
         // **先看「上次停在草稿态新对话页」这个标记**：它比 `saved` 优先，否则用户
-        // 按了「新对话」、刷新一下就被「打开最近一条」接走，白等一次 `--resume` 冷启动。
+        // 按了「新对话」、刷新一下就被旧对话接走（`openNewChatDraft` 同时清掉了
+        // `ACTIVE_KEY`，不认这个标记的话 `saved` 为空也会走到下面同样的结果，
+        // 但语序上必须先判它：将来若有人把回落加回来，这里也不能被绕过）。
         // 这个标记只在我们自己摆出草稿态时写（`openNewChatDraft`），站到任何一条真实
         // 对话上就清掉（`setActive`），所以两者不会互相干扰。
         if (readDraftNewChat()) {
           get().openNewChatDraft();
           return;
         }
-        const saved = readActiveId();
-        const savedConv = conversationList.find((c) => c.id === saved && !c.archived);
-        const pick = savedConv ?? latestConversation(workspacePayload.current, conversationList);
-        if (pick) {
-          await get().openConversation(pick.id);
+        const savedConv = conversationList.find((c) => c.id === readActiveId() && !c.archived);
+        if (savedConv) {
+          await get().openConversation(savedConv.id);
           return;
         }
-        if (workspacePayload.current) {
-          // 一条对话都没有（首次使用）：摆出新对话页，**不 spawn**——等用户发第一条消息。
-          get().openNewChatDraft();
-        }
+        // 没有可恢复的对话（首次使用 / 上次那条已归档或删除）：摆出新对话页，
+        // **不 spawn**——等用户发第一条消息。
+        if (workspacePayload.current) get().openNewChatDraft();
       } catch (e) {
         set({ loading: false, error: errText(e) });
       } finally {

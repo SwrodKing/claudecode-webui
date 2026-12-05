@@ -190,7 +190,10 @@ unix socket 而失败）前端两千多个用例根本不会跑。
 - [ ] 碰了「打开 / 新建对话」？**新对话页是草稿态**（`createSession` 不 spawn、无 id，
       首条消息才 `materializeNewChat`）。别把 `createSession` 当成「立刻起进程」用；
       `activeId === null` 要区分「用户要新对话」与「什么都没有」——靠 `ccweb-new-chat`
-      标记（`openNewChatDraft` 写、`setActive` 清），否则刷新一次就被「打开最近一条」接走。
+      标记（`openNewChatDraft` 写、`setActive` 清）。
+      **首屏只恢复上次打开的那条**（未归档），恢复不出来就摆新对话页；**没有
+      「回落到当前工作区最近一条」**——那会让「记忆里的对话已不存在」变成悄悄站进
+      另一条旧对话（见 frontend/docs/pitfalls/conversation-flow.md）。
       发首条消息不许走 `ensureSession`（它是「打开该目录最近一条」）。
       **打开一条既有对话也不许起进程**：`openConversation` 只回放转录；`POST /api/session`
       只在 `sendPrompt` → `startSession` 里发。别把「看一眼旧对话」写成 spawn。

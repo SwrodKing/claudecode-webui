@@ -186,12 +186,16 @@ src/
   归档/置顶那些都需要真实对话 id 的路径，漏一处就是一次 404。
   `newChatDraft` 与 localStorage 的 `ccweb-new-chat` 是**同一个事实的两份表示**（前者给
   本次渲染、后者给刷新），只在 `openNewChatDraft` / `setActive` 两处写，别另起写入点。
-  **`bootstrap` 必须认 `ccweb-new-chat` 标记**：不认的话刷新一次就会被「打开最近一条」
-  接走（`activeId === null` 分不清「用户要新对话」与「什么都没有」）。
+  **`bootstrap` 只恢复「上次打开的那条」**（`ccweb-active-session`，且必须未归档），
+  **没有「回落到当前工作区最近一条」这一步**：那条回落会把「记忆里的对话已经不存在 /
+  被归档 / 被删」变成「悄悄站进另一条旧对话」，用户接着说的时候上下文是别人的。
+  恢复不出来就摆新对话页（`openNewChatDraft`，刷新后还停在这儿）。
+  `bootstrap` 同时必须认 `ccweb-new-chat` 标记，且**先判它**：`activeId === null`
+  分不清「用户要新对话」与「什么都没有」，不认的话刷新一次就换了落点。
   这个标记与 `ccweb-active-session` **互斥写入**：`setActive(id)` 清掉它。
   旧版本留下的空壳仍然复用（否则用户会同时看到两条「新对话」），那条路径会随空壳消亡。
-  `ensureSession` 只服务 `addWorkspace` / `removeWorkspace` 的「切工作区顺手接上上次那条」，
-  **不要在「新对话页上发消息」时用它**（它会打开该目录最近一条旧对话）。
+  `ensureSession` 只服务 `addWorkspace` / `removeWorkspace` 的「切工作区顺手接上上次那条」
+  ——「打开该目录最近一条」只在这里成立；**不要在「新对话页上发消息」时用它**。
 - **`/` 指令只显示本部署白名单 + 技能**（`lib/commands.visibleCommands`）：
   CLI 的 `initialize` 会报几十条内置命令（2.1.337 实测 52 条），绝大多数对这个部署没意义
   （cloud 会话 / design / plugin 作者工具 / workflow），而且**清单随版本漂移**。白名单是
@@ -250,7 +254,7 @@ src/
   走这条「进去」的路径要和新建那条**同样先摆「新对话页」再等后端**（`openNewChatDraft()`
   + 失败回滚到原来那条）：`openConversation` 也可能要冷启动握手，停在旧对话上用户会以为
   点击没生效。**不要用 `setActive(null)` 代替 `openNewChatDraft()`**：前者不会写
-  `ccweb-new-chat` 标记，刷新后会被 `bootstrap` 的「打开最近一条」接走。
+  `ccweb-new-chat` 标记，刷新后会被 `bootstrap` 按「记忆」换成另一条落点。
   以前只判「当前打开的那条正好是空对话」，于是从一条有内容的对话上连点几次「新对话」/
   工作区行尾的「+」就会堆出一串同名空对话（截图复现过），每一条都占一个常驻会话槽位。
   两个边界不能省：① **只在成功之后收**——放在 `POST /api/session` 之前，失败回滚过去
