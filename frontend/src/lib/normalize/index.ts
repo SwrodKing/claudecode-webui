@@ -9,14 +9,14 @@
 
 import { isInjectedUserRow } from "../continuation";
 import type { Item } from "../model";
-import { goalRowWorthShowing, goalStatusOf, queuedCommandOf } from "../transcriptRows";
+import { goalRowWorthShowing, goalStatusOf, isTaskNotification, queuedCommandOf } from "../transcriptRows";
 import type { UsageSnapshot } from "../usage";
 import { asRecord, nextId, seqOf } from "./raw";
 import { applyAssistant, type ApplyOptions } from "./assistant";
 import { applyResult } from "./result";
 import { applyStreamEvent } from "./stream";
 import { applySystem, resetText } from "./system";
-import { applyTaskEvent, applyToolProgress } from "./task";
+import { applyTaskEvent, applyTaskNotification, applyToolProgress } from "./task";
 import { applyUser } from "./user";
 
 // 公开面：原先从单个 normalize.ts 导出的那些符号，这里原样再导出一次——
@@ -117,6 +117,17 @@ export function applyCLI(
           ...goal,
         },
       ];
+    }
+    // **后台子代理的通知也走这条 attachment 形态**（实测 2.1.337）：`run_in_background`
+    // 的 Agent，其结论只以 `attachment/queued_command` 的**字符串 prompt** 落盘，而且
+    // 转录里**没有**对应的 user 行。回放时必须交给 `applyTaskNotification` 折进卡片，
+    // 否则卡片停在 `running`、再由 `settleSubagents` 收成「已停止」——**刷新之后所有
+    // 后台子代理都变成已停止**（实时流没事，那条路走 `system/task_*`）。
+    //
+    // 判据用 `isTaskNotification` 而不是「是不是插话」：两者共用同一种 attachment，
+    // 只有内容不一样。通知不是用户说的话，绝不能画成用户气泡。
+    if (isTaskNotification(queued.text)) {
+      return applyTaskNotification(items, queued.text, at);
     }
     return [
       ...items,

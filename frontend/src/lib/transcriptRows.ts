@@ -282,12 +282,26 @@ export function interjectedPromptRows(lines: unknown[], uuids?: readonly string[
  * 回放时要把它**还原成一条用户气泡**：它承载的是用户亲手打的那句话，只是 CLI
  * 换了个地方写。不还原的话，界面上就少一条用户消息，而下面模型的回答还在——
  * 读起来像模型在自言自语。
+ *
+ * **`prompt` 有两种形态，都要认**（实测 2.1.337）：
+ *   - 数组：`[{"type":"text","text":"…"}]`——用户亲手打的插话走这种；
+ *   - **字符串**：CLI 自己注入的 `<task-notification>` 走这种。
+ * 只认数组时通知会被判成「不是插话」，一路掉到 `applyCLI` 的 attachment 分支末尾被
+ * 整条丢掉：子代理卡片停在 `running`，再由 `settleSubagents` 收成「已停止」——
+ * 表现就是**刷新之后所有子代理都变成已停止**（实时流里是好的，因为那条路走
+ * `applyTaskEvent`）。所以字符串形态必须在这里识别出来，交给调用方去认通知。
  */
 export function queuedCommandOf(row: Record<string, unknown> | undefined): { text: string; sourceUUID: string } | undefined {
   if (!row || row.type !== "attachment") return undefined;
   const att = row.attachment as Record<string, unknown> | undefined;
   if (!att || att.type !== "queued_command") return undefined;
   const prompt = att.prompt;
+  // 字符串形态：CLI 注入的任务通知（<task-notification>）与少数系统提示走这里。
+  if (typeof prompt === "string") {
+    const text = prompt.trim();
+    if (!text) return undefined;
+    return { text, sourceUUID: str(att.source_uuid) };
+  }
   const blocks = Array.isArray(prompt) ? prompt : [];
   const text = blocks
     .map((b) => (b && typeof b === "object" ? str((b as Record<string, unknown>).text) : ""))

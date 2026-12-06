@@ -3385,8 +3385,95 @@ describe("转录回放里的插话判定", () => {
     expect(turnSpans(items, true)).toHaveLength(1);
   });
 
-  it("别的 attachment 类型不受影响（deferred_tools_record 等不进消息流）", () => {
+  // **后台子代理的通知走的就是这种 attachment**，而且 `prompt` 是**字符串**不是数组
+  // （实测 2.1.337：`{"type":"attachment","attachment":{"type":"queued_command",
+  // "prompt":"<task-notification>…","source_uuid":"…"}}`，转录里**没有**对应的 user 行）。
+  // 只认数组形态时，这条 attachment 会被 attachment 分支整条丢掉：卡片停在 `running`，
+  // 再由 `settleSubagents` 收成「已停止」——表现是**刷新之后所有后台子代理都变成已停止**
+  // （实时流没事，那条路走 `system/task_*`）。用户报过一次，这条用例钉住。
+  it("字符串形态的 queued_command（后台子代理通知）折进卡片，不画成气泡", () => {
+    const noticeText = [
+      "<task-notification>",
+      "<task-id>agent-bg-1</task-id>",
+      "<tool-use-id>tu-bg-1</tool-use-id>",
+      "<status>completed</status>",
+      '<summary>Agent "审计 README" finished</summary>',
+      "</task-notification>",
+    ].join("\n");
     const lines = [
+      user("派个子代理", "2026-12-02T04:30:00.000Z", "u-1"),
+      {
+        type: "assistant",
+        timestamp: "2026-12-02T04:30:01.000Z",
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "tu-bg-1",
+              name: "Agent",
+              input: { description: "审计 README", run_in_background: true },
+            },
+          ],
+        },
+      },
+      // 后台 Agent 的 tool_result 只是启动回执（没有 <usage>），不代表跑完。
+      {
+        type: "user",
+        timestamp: "2026-12-02T04:30:02.000Z",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "tu-bg-1",
+              content: "Async agent launched successfully.\nagentId: agent-bg-1",
+            },
+          ],
+        },
+      },
+      {
+        type: "attachment",
+        uuid: "att-notice",
+        timestamp: "2026-12-02T04:35:00.000Z",
+        attachment: { type: "queued_command", prompt: noticeText, source_uuid: "u-2" },
+      },
+    ];
+    let items: Item[] = [];
+    lines.forEach((line) => {
+      items = applyCLI(items, line, Date.parse((line as { timestamp?: string }).timestamp ?? "") || 1, undefined, { replay: true });
+    });
+    // 通知绝不能变成用户气泡（它不是用户说的话）。
+    const users = items.filter((it) => it.kind === "user");
+    expect(users).toHaveLength(1);
+    expect((users[0] as { text: string }).text).toBe("派个子代理");
+    // 结论折进了那张卡片。
+    const card = items.find((it) => it.kind === "tool") as { subagent?: { status?: string } };
+    expect(card.subagent?.status).toBe("completed");
+    // 并且留了一条唤醒条（completed 算新的一轮）。
+    expect(items.some((it) => it.kind === "wake")).toBe(true);
+  });
+
+  it("字符串形态但不是通知时（老形态的插话正文）仍按插话处理", () => {
+    const lines = [
+      user("第一问", "2026-12-02T04:30:00.000Z", "u-1"),
+      {
+        type: "attachment",
+        uuid: "att-x",
+        timestamp: "2026-12-02T04:30:05.000Z",
+        attachment: { type: "queued_command", prompt: "顺便跑一下 lint", source_uuid: "u-2" },
+      },
+    ];
+    let items: Item[] = [];
+    lines.forEach((line) => {
+      items = applyCLI(items, line, Date.parse((line as { timestamp?: string }).timestamp ?? "") || 1, undefined, { replay: true });
+    });
+    const users = items.filter((it) => it.kind === "user") as Array<{ text: string; interjected?: boolean }>;
+    expect(users).toHaveLength(2);
+    expect(users[1]).toMatchObject({ text: "顺便跑一下 lint", interjected: true });
+  });
+
+  it("别的 attachment 类型不受影响（deferred_tools_record 等不进消息流）", () => {    const lines = [
       user("问", "2026-12-02T04:30:00.000Z", "u-1"),
       { type: "attachment", uuid: "a1", attachment: { type: "deferred_tools_record", entries: [] } },
     ];

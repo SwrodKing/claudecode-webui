@@ -140,7 +140,10 @@
 - **「进行中」的提示必须配收尾**（`clearOngoing`），「还在等某状态」的提示要问
   「那个状态会不会永远不出现」。
 - **实时流里会造出「刷新之后就消失」的东西的，就不该在实时流里造**（典型：回合进行中的
-  `task_notification`、`owned_by_subagent` 的任务帧）。见坑库 subagents。
+  `task_notification`、`owned_by_subagent` 的任务帧）。反过来同样成立：**实时流里正确的、
+  回放里丢了**同样是 bug，症状是「刷新之后状态变了」（典型：后台子代理的通知在转录里是
+  `attachment/queued_command` 的**字符串** prompt，只认数组形态就会整条丢掉、全部子代理
+  变成「已停止」）。见坑库 subagents。
 - **模型 / 提供商 / 推理档位 / 权限档位 / 会话模式都是逐对话的**，重开任何已有对话都读
   `conversations.json` 里的记录，不能回落全局默认。见坑库 session-modes / sandbox。
 

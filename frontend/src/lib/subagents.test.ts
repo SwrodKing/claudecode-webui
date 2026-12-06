@@ -9,6 +9,7 @@ import {
   subagentLastAction,
   subagentProgressLine,
   subagentTokensUsed,
+  subagentTypeLabel,
   type SubagentEntry,
 } from "./subagents";
 import type { Item, ToolItem } from "./model";
@@ -350,5 +351,26 @@ describe("mergeSubagentChat（子代理对话的合并）", () => {
     const only: Item[] = [user("t0", "派发的话")];
     expect(mergeSubagentChat([], only)).toEqual(only);
     expect(mergeSubagentChat(only, [])).toEqual(only);
+  });
+});
+
+describe("subagentTypeLabel（列表第二行要不要露类型）", () => {
+  // 实测全库 165 条 Agent 调用：general-purpose 157 条、fork 8 条。默认档摆出来
+  // 就是每行重复一遍同样的五个字母，用户报的原话是「没意义的步骤」。
+  it("默认档 general-purpose 不显示", () => {
+    expect(subagentTypeLabel("general-purpose")).toBeUndefined();
+  });
+
+  it("有区分度的类型照常显示（fork / Explore / 自定义）", () => {
+    expect(subagentTypeLabel("fork")).toBe("fork");
+    expect(subagentTypeLabel("Explore")).toBe("Explore");
+    expect(subagentTypeLabel("my-custom-agent")).toBe("my-custom-agent");
+  });
+
+  it("空值与纯空白不显示，前后空白会被裁掉", () => {
+    expect(subagentTypeLabel(undefined)).toBeUndefined();
+    expect(subagentTypeLabel("")).toBeUndefined();
+    expect(subagentTypeLabel("   ")).toBeUndefined();
+    expect(subagentTypeLabel("  fork  ")).toBe("fork");
   });
 });

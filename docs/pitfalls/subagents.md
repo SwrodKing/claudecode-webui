@@ -204,11 +204,20 @@
   审批面板据此标「来自子代理 X」并能跳过去。丢掉它，用户就分不清是谁在申请权限。
 - **页头的「子智能体 N」从消息流现算**（`lib/subagents.ts` 的 `subagentEntries`），
   不额外存一份状态；点开列表用 `showSubagent` 打开右侧栏标签。
+- **列表第二行只摆「有区分度」的子代理类型**（`subagents.subagentTypeLabel`）：
+  跑完时那一行的内容是 `sub.type` 回落，而实测全库 165 条 Agent 调用里 **157 条都是
+  `general-purpose`**（唯一另一档是 8 条 `fork`）。把它摆在每一行下面等于每行重复一遍
+  同样的五个字母——用户报的原话是「任务结束后还会显示 general-purpose 这种没意义的步骤」。
+  所以默认档返回 `undefined`，那一行只剩标题与右侧指标（token / 耗时）；
+  `fork` 之类照常显示。三处共用这一个判定：页头列表、`AgentCard` 副标题、
+  右栏子代理面板的副标题——**别在别处再写一遍 `general-purpose` 的白名单**，
+  以后 CLI 真的加了 `Explore` / `Plan`，它们应当自动露出来而不是被同一条黑名单吃掉。
+  运行中那一档不受影响：它显示的是「此刻在做什么」（`subagentProgressLine`）。
 - **后台子代理（`run_in_background`）的状态有两条独立来源，缺一不可**：
   ① `tool_result` 只是一条**启动回执**（`Async agent launched successfully.` + `agentId:`，
   **没有 `<usage>`**）——它必须判成 `running`。早先「有 agentId 就算 completed」，
   于是卡片一出现就是绿点，「运行中转圈」那一档永远看不到（截图复现过）。
-  ② 真正的结论随 `<task-notification>` user 行到达，而那条行**同时是转录里唯一的一份**
+  ② 真正的结论随 `<task-notification>` 到达，而那条通知**同时是转录里唯一的一份**
   （主 jsonl 没有 `system/task_*` 行，实测整份转录里一条 system 都没有）。所以
   `isTaskNotification` 不能把它直接丢掉，要先 `applyTaskNotification` 折进卡片
   （`<status>` → status、`<summary>`、`<usage>`，按 `tool-use-id` 匹配、回落 `<task-id>`；
@@ -219,6 +228,19 @@
   `transcriptRows.opensTurn` 与后端推进 busy 的那处）。留了就会凭空多出一个
   「后台命令已停止」的唤醒框，刷新之后又消失。
   少了这一步，回放历史时那条子代理永远停在「运行中」。
+  **通知在转录里不是 user 行，是 `attachment/queued_command`，而且 `prompt` 是字符串**
+  （2026-12 实测 2.1.337，用户报「刷新后三个后台子代理全变成已停止」）：
+  ```json
+  {"type":"attachment","attachment":{"type":"queued_command",
+   "prompt":"<task-notification>\n<task-id>…", "source_uuid":"…"}}
+  ```
+  而**插话**用的也是同一种 attachment，只是 `prompt` 是 `[{type:"text",text:…}]` 数组。
+  所以 `transcriptRows.queuedCommandOf` **两种形态都要认**：只认数组时，
+  `applyCLI` 的 attachment 分支会把它当成「既不是插话也不是 goal」整条丢掉 →
+  卡片停在 `running` → 再由 `settleSubagents` 收成「已停止」。判据是内容
+  （`isTaskNotification`）而不是形状：通知绝不能画成用户气泡。
+  **实时流没有这个坑**（那条路走 `system/task_*`），所以症状只出现在刷新之后。
+  回归：`normalize.test.ts` 的「字符串形态的 queued_command」两条用例。
   **同步子代理不受影响**：它的 tool_result 带 `<usage>`，照旧判完成。
   ③ **被中断（TaskStop）的子代理连通知都不写**——上面那条 `<task-notification>`
   只在子代理**自己跑完**时才产生。所以重开对话后它们既没有结论、也没有通知，

@@ -177,8 +177,25 @@ export function subagentProgressLine(
 }
 
 /**
- * 这个子代理**消耗**了多少 token。
+ * 子代理的**类型**值不值得摆在列表第二行。
  *
+ * 实测（全库 165 条 Agent 调用）：`general-purpose` 占 157 条、`fork` 8 条。
+ * 也就是说这一栏**几乎永远**是同一个值——摆在每一行下面就是每行重复一遍同样的
+ * 五个字母，用户报的原话是「任务结束后还会显示 general-purpose 这种没意义的步骤」。
+ *
+ * 所以只有**真的有区分度**的类型才露出来：`general-purpose` 是默认档，返回 undefined
+ * 让那一行只剩标题（运行中那一档本来就是「此刻在做什么」，不受影响）。以后 CLI 真加了
+ * 别的内置类型（`Explore` / `Plan` 之类），它们自动就会被显示出来。
+ */
+export function subagentTypeLabel(type: string | undefined): string | undefined {
+  const t = type?.trim();
+  if (!t) return undefined;
+  if (t === "general-purpose") return undefined;
+  return t;
+}
+
+/**
+ * 这个子代理**消耗**了多少 token。
  * 只认累计值（`consumedTokens`）：CLI 的 `totalTokens` 是「最后一次请求的上下文有多大」，
  * 拿它当消耗会小看一到两个数量级（实测 97 次请求的审查子代理：232K 对 16.4M）。
  * 累计值有两个来源、同口径：实时由后端扫子代理转录（重启后），或 `settleSubagents`

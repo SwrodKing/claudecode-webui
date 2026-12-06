@@ -5,7 +5,7 @@ import type { Item } from "../../lib/model";
 import type { SubagentTranscriptPayload } from "../../transport/types";
 import { MessageList } from "../chat/MessageList";
 import { useT } from "../../lib/i18n";
-import { mergeSubagentChat } from "../../lib/subagents";
+import { mergeSubagentChat, subagentTypeLabel } from "../../lib/subagents";
 import { useAppStore } from "../../store/useAppStore";
 
 /**
@@ -187,8 +187,10 @@ export function SubagentPanel({ sessionId, agentId }: { sessionId: string; agent
     );
   }
 
+  // `agentType` 走 `subagentTypeLabel` 过滤：`general-purpose`（全库 157/165）是默认档，
+  // 摆在这里等于每一条子代理的面板顶上都写同一句没信息量的话。
   const subtitle = [
-    meta?.agentType,
+    subagentTypeLabel(meta?.agentType),
     typeof meta?.spawnDepth === "number" ? t(`深度 ${meta.spawnDepth}`, `depth ${meta.spawnDepth}`) : undefined,
     meta?.finished ? t("已结束", "finished") : undefined,
   ]

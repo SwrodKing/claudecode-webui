@@ -4,7 +4,7 @@ import { IconChat, IconStop, IconSubagent } from "../common/Icons";
 import type { SubagentInfo, ToolItem } from "../../lib/model";
 import { formatTokens } from "../../lib/usage";
 import { formatDuration } from "../../lib/elapsed";
-import { endedElapsed, subagentLastAction, subagentProgressLine, subagentStatusOf, subagentTokensUsed } from "../../lib/subagents";
+import { endedElapsed, subagentLastAction, subagentProgressLine, subagentStatusOf, subagentTokensUsed, subagentTypeLabel } from "../../lib/subagents";
 import { useT } from "../../lib/i18n";
 import { useAppStore } from "../../store/useAppStore";
 import { ToolImages } from "./ToolImages";
@@ -144,7 +144,7 @@ export function AgentCard({ item }: { item: ToolItem }) {
       item={item}
       icon={<IconSubagent size={14} className="text-brand" />}
       title={agentTitle(item, t)}
-      subtitle={[type, sub?.background ? t("后台", "Background") : ""].filter(Boolean).join(" · ")}
+      subtitle={[subagentTypeLabel(type), sub?.background ? t("后台", "Background") : ""].filter(Boolean).join(" · ")}
       status={{ label: statusLabel, className: tone[status].className, tone: tone[status].tone }}
     >
       <AgentBody item={item} />

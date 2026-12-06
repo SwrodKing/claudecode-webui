@@ -30,17 +30,31 @@ describe("AgentCard", () => {
     useAppStore.setState({ subagentView: null });
   });
 
-  it("显示描述、类型、状态与用量", () => {
+  it("显示描述、状态与用量；默认类型 general-purpose 不占副标题", () => {
     render(<AgentCard item={agentTool()} />);
     // 标题行写成「创建子智能体 <描述>」：只写描述的话，读者分不出这是模型派了一个
     // 子智能体还是它自己说了一句话。
     expect(screen.getByText("创建子智能体 probe child")).toBeInTheDocument();
-    expect(screen.getByText("general-purpose")).toBeInTheDocument();
+    // **默认档不显示**：全库 165 条 Agent 调用里 157 条都是 general-purpose，
+    // 摆在每张卡片的副标题上就是每张卡片都重复一遍同样的五个字母（用户报的
+    // 「没意义的步骤」）。有区分度的类型仍显示 —— 见下一条用例。
+    expect(screen.queryByText("general-purpose")).toBeNull();
     expect(screen.getByText("运行中…")).toBeInTheDocument();
     expect(screen.getByText("1.9K tokens 消耗")).toBeInTheDocument();
     expect(screen.getByText("3 次工具")).toBeInTheDocument();
     // 子代理耗时同样走分:秒（2.5s → 00:03，四舍五入）。
     expect(screen.getByText("00:03")).toBeInTheDocument();
+  });
+
+  it("有区分度的子代理类型仍显示在副标题上", () => {
+    render(
+      <AgentCard
+        item={agentTool({
+          subagent: { taskId: "t1", agentId: "a1", type: "fork", description: "probe child", status: "running" },
+        })}
+      />,
+    );
+    expect(screen.getByText(/fork/)).toBeInTheDocument();
   });
 
   // 重启后 CLI 的结束通知已经不在了（它只出现在 stdout 上）：用量只剩 token 数、

@@ -4,7 +4,7 @@ import type { SessionInfo } from "../../transport/types";
 import { useT } from "../../lib/i18n";
 import { formatElapsed } from "../../lib/elapsed";
 import { formatTokens } from "../../lib/usage";
-import { subagentElapsed, subagentLastAction, subagentProgressLine, subagentTokensUsed, type SubagentEntry } from "../../lib/subagents";
+import { subagentElapsed, subagentLastAction, subagentProgressLine, subagentTokensUsed, subagentTypeLabel, type SubagentEntry } from "../../lib/subagents";
 import { useAppStore } from "../../store/useAppStore";
 import type { BackgroundTaskEntry } from "../../lib/backgroundTasks";
 import { Menu } from "../common/Menu";
@@ -284,11 +284,16 @@ export function TopBar({ session, title, subagents, onOpenSubagent, backgroundTa
             // 描述解析器，那条帧每次都回落到派发任务时那句话，于是列表从派发之后就定住
             // 到结束（截图复现过）。第三参 `liveActions` 是子代理自己转发过来的最后一次
             // 工具调用，兜住这一档（见 `subagentProgressLine`）。
-            // 跑完就没有进度可说了——那时类型才是更有用的信息。
+            //
+            // 跑完之后第二行**不显示 `general-purpose`**：实测全库 165 条子代理调用里
+            // 157 条都是这个值（唯一另一档是 `fork`），把它摆在每一行下面等于每行都重复
+            // 一遍同样的五个字母——用户报的原话就是「任务结束后还会显示 general-purpose
+            // 这种没意义的步骤」。只有**真的有区分度**的类型才露出来（`fork` 之类），
+            // 其余返回 undefined，那一行自然只剩标题与右侧指标。
             meta:
               (sub.status === "running"
                 ? subagentProgressLine(sub, liveActions[sub.agentId], sub.description)
-                : undefined) ?? sub.type,
+                : undefined) ?? subagentTypeLabel(sub.type),
             icon: <SubagentMark status={sub.status} />,
             hint: subagentHint(sub, now, liveTokens?.[sub.agentId]),
             onSelect: () => onOpenSubagent(sub.agentId, sub.label),
