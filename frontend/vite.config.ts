@@ -37,6 +37,26 @@ export default defineConfig({
    */
   define: {
     "import.meta.env.CCWEB_BUILD_TAG": JSON.stringify(buildTag),
+    /**
+     * 取证版把 React 也换成**开发构建**。
+     *
+     * 只关掉我们自己的压缩是不够的：`react-dom/client.js` 是按
+     * `process.env.NODE_ENV` 二选一 require 的，而 Vite 在 production 模式下把这个
+     * 变量替换成 `"production"`、把 else 分支整个 DCE 掉——于是无论 `minify` 怎么设，
+     * 打进包的永远是 `react-dom-client.production.js`。实测表现是：栈里我们自己的
+     * 函数名是全的（`flushStreamQueue` / `applyEvent`），可错误文案仍然是那句不可读的
+     * `Minified React error #185`，排查只完成了一半。
+     *
+     * 开发版多出来的东西正是这条 bug 需要的：
+     *   - `getRootForUpdatedFiber` 里那条**只告警不崩页**的
+     *     `nestedPassiveUpdateCount` 检查，会打印「useEffect 的依赖每次渲染都变」，
+     *     并带上组件栈——#185 真正想说的是这件事，而生产版只会整页白屏；
+     *   - 组件栈里的真组件名（生产版这里是 `Unknown`）。
+     *
+     * **只在 diag 里开**：开发版 React 有双调用（StrictMode）、act 告警、体积翻倍，
+     * 而且它会改变渲染时序——正式包里绝不能出现。
+     */
+    ...(diag ? { "process.env.NODE_ENV": JSON.stringify("development") } : {}),
   },
   build: {
     outDir: "dist",

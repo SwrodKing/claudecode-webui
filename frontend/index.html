@@ -54,6 +54,94 @@
         // Vite 没替换（直接开 dist/index.html、或构建脚本换了）时不能把这串占位符
         // 当成版本号报出去——那会让人以为真的叫这个名字。
         if (BUILD_TAG.indexOf("%CCWEB_BUILD_TAG") === 0) BUILD_TAG = "未标注";
+        /**
+         * 最近 N 条 console 告警的环形缓冲（**必须在任何模块加载之前装上**）。
+         *
+         * 为什么要接 console：React 对「嵌套更新」给出两档完全不同的信息——
+         *   - 超限后**崩掉整棵树**的那一条，只会带一句 `Maximum update depth exceeded`
+         *     和一条**指向触发点**的栈（实测是 `ws.onmessage → applyEvent`，那只是
+         *     恰好撞上阈值的帧，不是原因）；
+         *   - 真正有用的那一条走 `console.error`、**不崩页**：开发版 React 在
+         *     `nestedPassiveUpdateCount` 超限时打印「a component calls setState inside
+         *     useEffect, but useEffect either doesn't have a dependency array, or one
+         *     of the dependencies changes on every render」，并带上组件栈。
+         *
+         * 用户不会为了一次偶发白屏去开 devtools，而崩溃之后那条告警早就滚出屏了。
+         * 这里把它留在内存里，随诊断卡片一起交出来。
+         *
+         * 三条边界：
+         *   - **只留 error / warn**：`console.log` 量大且无关，截进来只是噪音；
+         *   - **原样转发**：包一层不能改变「打开 devtools 能不能看见」；
+         *   - **自身绝不抛**：这段跑在兜底路径上，它一出错就什么都交不出来了。
+         */
+        var LOG_RING = [];
+        var LOG_RING_MAX = 40;
+        /** 把一个 console 实参变成可粘贴的一行。Error 只留顶部几帧，否则一条就撑满卡片。 */
+        function describeArg(a) {
+          try {
+            if (a === null) return "null";
+            if (a === undefined) return "undefined";
+            if (typeof a === "string") return a;
+            if (a && a.stack) return String(a.stack).split("\n").slice(0, 6).join("\n");
+            if (typeof a === "object") return JSON.stringify(a);
+            return String(a);
+          } catch (e) {
+            return Object.prototype.toString.call(a);
+          }
+        }
+        (function () {
+          var methods = ["error", "warn"];
+          for (var i = 0; i < methods.length; i++) {
+            (function (name) {
+              var orig = console[name];
+              if (typeof orig !== "function") return;
+              console[name] = function () {
+                try {
+                  var args = arguments;
+                  /**
+                   * 把 `%s` / `%d` / `%o` 占位符按实参替换掉。
+                   *
+                   * React 的开发版告警全是这种形状（`An update to %s inside a test…`
+                   * 配一个组件名），不替换的话诊断里就是一句留着 `%s` 的半截话，
+                   * 正好丢掉「是哪个组件」这个唯一有价值的信息。
+                   */
+                  var text = "";
+                  var extra = [];
+                  var next = 0;
+                  if (typeof args[0] === "string") {
+                    text = String(args[0]).replace(/%[sdioOc%]/g, function (tok) {
+                      if (tok === "%%") return "%";
+                      var v = args[++next];
+                      if (v === undefined) return tok;
+                      if (v && typeof v === "object") {
+                        try {
+                          return JSON.stringify(v);
+                        } catch (e4) {
+                          return Object.prototype.toString.call(v);
+                        }
+                      }
+                      return String(v);
+                    });
+                    for (var k2 = next + 1; k2 < args.length; k2++) extra.push(describeArg(args[k2]));
+                  } else {
+                    for (var k3 = 0; k3 < args.length; k3++) extra.push(describeArg(args[k3]));
+                  }
+                  var line = name + ": " + text + (extra.length > 0 ? (text ? " " : "") + extra.join(" ") : "");
+                  if (line.length > 1600) line = line.slice(0, 1600) + "…";
+                  LOG_RING.push(line);
+                  if (LOG_RING.length > LOG_RING_MAX) LOG_RING.shift();
+                } catch (e1) {
+                  /* 环形缓冲自身绝不能让页面更坏 */
+                }
+                try {
+                  return orig.apply(console, arguments);
+                } catch (e3) {
+                  /* 原方法自己挂了也不拦 */
+                }
+              };
+            })(methods[i]);
+          }
+        })();
         // 这里只能用 textContent 拼内容，绝不能拼 innerHTML：detail 来自未捕获的
         // 异常信息 / 资源地址，而异常信息里可能带着工作区里的文件名、git stderr
         // 或服务端报文——当成 HTML 解析就等于让工作区内容在本应用的同源里执行
@@ -142,6 +230,15 @@
             /* 隐私模式下读不到 */
           }
           if (stack) lines.push("", stack);
+          /**
+           * 最近的 console 告警**排在栈之后**：栈回答「在哪抛」，告警回答「为什么会抛」。
+           * 对 #185 这一类尤其关键——崩溃点（`ws.onmessage → applyEvent`）只是撞上阈值
+           * 的那一帧，真凶是此前反复触发嵌套更新的那个 effect，只有 React 的告警点名它。
+           */
+          if (LOG_RING.length > 0) {
+            lines.push("", "console 告警（最近 " + LOG_RING.length + " 条，新的在后）:");
+            for (var k = 0; k < LOG_RING.length; k++) lines.push(LOG_RING[k]);
+          }
           return lines.join("\n");
         }
 
