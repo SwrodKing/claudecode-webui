@@ -144,7 +144,7 @@ func NormalizeNpmMirror(raw string) (string, error) {
 		return "", fmt.Errorf("settings: 不支持的 npm 镜像协议 %q（支持 http/https）", u.Scheme)
 	}
 	if u.Host == "" {
-		return "", errors.New("settings: npm 镜像源缺少主机，例如 "+DefaultNpmMirror)
+		return "", errors.New("settings: npm 镜像源缺少主机，例如 " + DefaultNpmMirror)
 	}
 	// 去尾斜杠：`…/npm/` 与 `…/npm` 对 npm 等价，但界面上两个值应当显示成同一个。
 	return strings.TrimRight(raw, "/"), nil
@@ -350,18 +350,49 @@ const (
 	DefaultTitleCadence     = TitleCadenceFirstPrompt
 )
 
-// 标题请求的预算，直接对齐 DSH 的 first-prompt/all-prompts 配置：
+// 标题请求的预算，对齐 DSH 的 first-prompt/all-prompts 配置：
 // 5 个英文词 / 10 个 CJK 字、4KB 输入、32 个输出 token、5 秒超时。
 //
-// 这里不发送 thinking 参数：Anthropic 各代模型对 {type:"disabled"} 的接受度不一致，
-// 自建中转更不可控。对话模型若是推理模型，32 token 可能先被思考吃掉，请求按
-// max_tokens 失败、保留旧标题——与 DSH 的「失败保留 fallback」同一约定。
+// **两次尝试**（见 `GenerateTitle`）：第一次带 `thinking: {type: "disabled"}`，
+// 让推理模型把整个 32 token 预算留给标题本身；被拒（4xx）或输出仍被思考吃光时
+// 去掉该参数、把预算放大到 `TitleRetryOutputTokens` 再试一次。
+//
+// 为什么不「只带 disabled」：实测 2026-12（4 个提供商 6 个模型，每个变体各 3 次）
+// `cn:hy4flash-free` **忽略**这个参数、照样吐 thinking，于是 32 token 全被吃光——
+// 不带参数时 3/3 成功，带了反而 0/3。不退回就等于把一个能用的模型改坏。
+//
+// 为什么不「只放大 token」：`deepseek/deepseek-flash` 不带参数时 1/3 成功
+// （out=57 全是思考），带 disabled 3/3、输出 3 个 token。放大到 256 能救，
+// 但每次白烧 50 倍 token，而这个请求是每条新对话都要发一次的。
+//
+// 不用 `output_config.effort`：实测在 wb2api 上 5 秒超时、在 deepseek 上照旧
+// 先吐 thinking 再被 max_tokens 截断，两个端点都不认这个降级开关。
 const (
 	TitleTargetWords         = 5
 	TitleTargetCJKCharacters = 10
 	TitleMaxInputBytes       = 4096
 	TitleMaxOutputTokens     = 32
-	TitleTimeout             = 5 * time.Second
+	// TitleRetryOutputTokens 是退回「不带 thinking」时的输出预算：模型会把思考与
+	// 标题一起挤进这个数（实测 thinking 常在 50–280 token），32 不够。
+	TitleRetryOutputTokens = 256
+	// TitleMaxBytes 是自动标题的**硬上限，按 UTF-8 字节算**（80 字节 ≈ 26 个 CJK 字）。
+	// 对齐 DSH 的 `maxTitleBytes: 80`（`@deepseek-ai/dsh-session-title` 的默认配置）。
+	//
+	// 为什么必须有这道上限：提示词里写着「目标 10 个 CJK 字」，但模型并不总听。
+	// 实测 2026-12 的三种真实形态（都在本库里）——
+	//   - 44 字，**把用户那句首条消息原样抄回来**（那句本身就是一句像标题的话）；
+	//   - 62 字，模型把自己的改名理由写进标题（「原标题只覆盖了第一条消息；新标题把
+	//     三项改动…都纳入」）；
+	//   - 89 字，模型把对输入的**分析**当标题输出（「这个 JSON 里没有任何『如何生成
+	//     标题』的规则——currentTitle 是结果…」）。
+	// 三者都通过了 `titleFromOutput` 的清洗（首行、无标记、长度在旧的 120 字以内），
+	// 于是被当成有效标题存了下来——用户看到的是一条「没变」或「像解释」的标题。
+	//
+	// 按**字节**而不是字符：CJK 一个字 3 字节，按字符算的上限对中文宽了 3 倍。
+	// DSH 也是按字节（`truncateTitleUtf8`），这里跟它一致，两边口径才对得上。
+	TitleMaxBytes = 80
+	// TitleTimeout 是**单次尝试**的上限，两次尝试合计最多 2×TitleTimeout。
+	TitleTimeout = 5 * time.Second
 )
 
 // ValidTitleCadence 判断标题节奏是否合法。
@@ -666,16 +697,16 @@ type Patch struct {
 	// SandboxEnabled 是命令沙箱开关；nil = 不改。
 	SandboxEnabled *bool `json:"sandbox_enabled"`
 	// BashPrefixes 是免审批的 Bash 命令前缀；nil = 不改（空切片 = 清空）。
-	BashPrefixes          *[]string `json:"bash_prefixes"`
-	Locale                *string   `json:"locale"`
-	FontSize              *int      `json:"font_size"`
-	ProxyURL              *string   `json:"proxy_url"`
+	BashPrefixes *[]string `json:"bash_prefixes"`
+	Locale       *string   `json:"locale"`
+	FontSize     *int      `json:"font_size"`
+	ProxyURL     *string   `json:"proxy_url"`
 	// NpmMirror 是注入 claude 子进程的 npm 镜像源；nil = 不改（空串 = 不注入）。
-	NpmMirror             *string   `json:"npm_mirror"`
-	IdleMinutes           *int      `json:"idle_minutes"`
-	MaxSessions           *int      `json:"max_sessions"`
-	SubagentMaxConcurrent *int      `json:"subagent_max_concurrent"`
-	SubagentSpawnDepth    *int      `json:"subagent_spawn_depth"`
+	NpmMirror             *string `json:"npm_mirror"`
+	IdleMinutes           *int    `json:"idle_minutes"`
+	MaxSessions           *int    `json:"max_sessions"`
+	SubagentMaxConcurrent *int    `json:"subagent_max_concurrent"`
+	SubagentSpawnDepth    *int    `json:"subagent_spawn_depth"`
 
 	TCPEnabled  *bool   `json:"tcp_enabled"`
 	TCPPort     *int    `json:"tcp_port"`

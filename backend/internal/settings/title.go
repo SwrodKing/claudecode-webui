@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // ErrTitleInputTooLarge 表示标题请求的输入超过 DSH 同款上限。
@@ -16,17 +17,135 @@ import (
 // 指向一个过时的话题。自动生成失败就保留旧标题，等下一次输入回到预算内。
 var ErrTitleInputTooLarge = errors.New("settings: title input exceeds limit")
 
-// 标题输出接受的最大长度（按字符算）。模型被要求只产 5 词 / 10 个 CJK 字，
-// 这里只是防御性上限，与网关的 normalizeTitle 保持一致。
+// 标题输出的**兜底字符上限**。模型被要求只产 5 词 / 10 个 CJK 字；真正生效的是
+// `TitleMaxBytes`（80 字节，按 UTF-8 算），这里只防一个极端情况：模型吐出一长串
+// 单字节字符（纯 ASCII 的 80 字节能装 80 个字，仍然远超「5 个英文词」）。
+// 与网关 `normalizeTitle` 的 120 字上限保持一致——那是**用户手动改名**的上限，
+// 不该因为自动标题收窄而跟着变小。
 const maxTitleRunes = 120
 
-// GenerateTitle 直接向提供商发一次 Anthropic Messages 请求，生成会话标题。
+// clampTitle 把标题收到 `TitleMaxBytes` 字节以内，不切断 UTF-8 码点。
+//
+// 与 DSH 的 `truncateTitleUtf8` 同一条规则（逐码点累加、超预算就停）。顺序是
+// **先按字符上限、再按字节上限**：前者防纯 ASCII 的长句，后者防 CJK 的长句。
+//
+// 为什么不在超预算时返回空（当成失败保留旧标题）：那条路会让「模型多说了半句」
+// 变成「标题完全不变」，而用户看到的是「标题没更新」——正是这次要修的现象。
+// 截短至少还给出了一个能用的标题，且截短后的内容仍然是这条对话的开头。
+func clampTitle(title string) string {
+	r := []rune(title)
+	if len(r) > maxTitleRunes {
+		r = r[:maxTitleRunes]
+		title = string(r)
+	}
+	if len(title) <= TitleMaxBytes {
+		return strings.TrimSpace(title)
+	}
+	// 逐码点累加，超预算就停：`cut` 始终落在码点边界上，所以 title[:cut] 一定是
+	// 合法 UTF-8（不能按字节直接切，中文一个字 3 字节，切在中间就是乱码）。
+	cut := 0
+	for _, ch := range title {
+		n := utf8.RuneLen(ch)
+		if n < 0 {
+			n = utf8.RuneError
+		}
+		if cut+n > TitleMaxBytes {
+			break
+		}
+		cut += n
+	}
+	head := title[:cut]
+	// 断点：先找标点/空白，找不到就硬切。
+	//
+	// 中文没有空格，DSH 那种「按词截断」（`fallbackMaxWords: 5`）用不上，只能按
+	// 标点断。实测三条问题记录里，最近的标点常常在 40 字节开外——那时宁可硬切，
+	// 也不能为了找个标点把标题砍掉一半（标题短到看不出在说什么更糟）。
+	// 所以窗口给到 24 字节（约 8 个 CJK 字），仍找不到就接受硬切。
+	if at := lastBreak(head, 24); at > 0 {
+		head = head[:at]
+	}
+	// **两条路都要过这一关**：标点断点也可能落在开括号之后
+	// （`…甲乙（子丑，` 断在逗号上，括号仍不闭合）。
+	head = dropUnclosedBracket(head)
+	return strings.TrimSpace(head)
+}
+
+// dropUnclosedBracket 把「切在开括号里」的尾部去掉。
+//
+// 硬切最常见的坏形态是 `…把三项改动（删除状态`：开括号没有对应的收尾括号，
+// 看着像渲染坏了。把最后一个未闭合的开括号及其后面全部丢掉即可——标题本来就是
+// 从前往后读的，砍掉一个未闭合的分句不影响理解。
+//
+// 只在**确实没有收尾括号**时才动手；正常闭合的括号原样保留。
+func dropUnclosedBracket(head string) string {
+	depth := 0
+	openAt := -1
+	for i, ch := range head {
+		switch ch {
+		case '（', '(', '【', '[':
+			depth++
+			openAt = i
+		case '）', ')', '】', ']':
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	if depth == 0 || openAt <= 0 {
+		return head
+	}
+	return head[:openAt]
+}
+
+// lastBreak 在 head 的末尾 window 字节内找一个可断开的边界，返回字节下标。
+//
+// 找不到返回 0（调用方自己决定怎么硬切）。按 rune 逐个往回退：UTF-8 里按字节
+// 回退可能落在某个字的中间，只能以码点为步长。
+func lastBreak(head string, window int) int {
+	r := []rune(head)
+	back := 0
+	for i := len(r) - 1; i >= 0; i-- {
+		back += utf8.RuneLen(r[i])
+		if back > window {
+			return 0
+		}
+		if isTitleBreak(r[i]) {
+			// 断在 r[i] **之前**，所以返回前 i 个码点的字节长度。
+			return len(string(r[:i]))
+		}
+	}
+	return 0
+}
+
+// isTitleBreak 判断一个字符是否适合作为标题的断开点。
+//
+// 收尾括号之后也算：`…（删除状态灯）` 断在 `）` 之后比断在 `（` 里面好。
+func isTitleBreak(ch rune) bool {
+	switch ch {
+	case ' ', '\t', '，', '。', '、', '；', '：', '！', '？', ',', '.', ';', ':', '!', '?',
+		'）', ')', '】', ']', '」', '』':
+		return true
+	}
+	return false
+}
+
+// GenerateTitle 向提供商发请求生成会话标题，最多尝试两次。
 //
 // 不经过 claude CLI：CLI 的标题走 structured outputs，自建中转经常不认；
 // 这里只要纯文本，任何能正常对话的 Anthropic 兼容端点都能用。
 //
 // messages 是按时间顺序的合格人类消息；first-prompt 只传首条，every-prompt
 // 传全部。currentTitle 非空时把它一并交给模型，并要求「仍然准确就原样返回」。
+//
+// **两次尝试的顺序**（理由与实测数据见 `settings.go` 的预算注释）：
+//
+//  1. `thinking: {type:"disabled"}` + 32 token：推理模型把整个预算留给标题，
+//     实测输出 3–9 token，既快又不烧钱；
+//  2. 去掉 thinking + 256 token：模型不认这个参数时（忽略它、或 4xx 拒绝）
+//     仍有退路。忽略它的时候思考会吃掉 32 token，所以这一档必须放大预算。
+//
+// 第 2 次只在第 1 次「值得再试」时发生（`titleRetryable`）：输入超预算、
+// 鉴权失败这类错误重试也是同样的结果，白等一个 5 秒超时。
 func GenerateTitle(ctx context.Context, p Provider, model string, messages []string, currentTitle string) (string, error) {
 	if strings.TrimSpace(model) == "" {
 		return "", errors.New("settings: title model is empty")
@@ -40,16 +159,75 @@ func GenerateTitle(ctx context.Context, p Provider, model string, messages []str
 		return "", ErrTitleInputTooLarge
 	}
 
-	payload, err := json.Marshal(map[string]any{
+	title, err := generateTitleOnce(ctx, p, model, input, currentTitle, true, TitleMaxOutputTokens)
+	if err == nil || !titleRetryable(err) {
+		return title, err
+	}
+	// **调用方取消**才放弃重试：那说明这条对话已经被关掉/被新 prompt 顶掉了，
+	// 再发一次只是白烧 token。注意不能写成「ctx 有错就放弃」——`generateTitleOnce`
+	// 内部给每次尝试套了自己的 5 秒超时，超时恰恰是最该退回重试的一类失败。
+	if ctx.Err() != nil {
+		return "", err
+	}
+	return generateTitleOnce(ctx, p, model, input, currentTitle, false, TitleRetryOutputTokens)
+}
+
+// titleRetryable 判断第一次尝试的失败值不值得换参数再试一次。
+//
+// 不重试的两类（重试也是同样的结果，只会白等一个 5 秒超时）：
+//   - `ErrTitleInputTooLarge`：输入没变，第二次一样超；
+//   - 鉴权 / 配额（401/403/429）：换参数救不了。
+//
+// 其余都重试——尤其是 **200 但被 max_tokens 截断**（模型忽略了 disabled）、
+// **4xx 参数不被接受**（`thinking.type: unknown variant`，实测 422）与网络/超时。
+//
+// `stop_reason` 是 refusal / pause_turn 这类也照重试：第一档带的是 `thinking:
+// disabled`，模型在这个参数下拒答、换个参数说不定就正常了，代价只是一次请求。
+func titleRetryable(err error) bool {
+	if err == nil || errors.Is(err, ErrTitleInputTooLarge) {
+		return false
+	}
+	var statusErr *titleHTTPError
+	if errors.As(err, &statusErr) {
+		switch statusErr.status {
+		case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+			return false
+		}
+	}
+	return true
+}
+
+// titleHTTPError 带上状态码，供 `titleRetryable` 判定；正文仍然只截 200 字节。
+type titleHTTPError struct {
+	status int
+	body   string
+}
+
+func (e *titleHTTPError) Error() string {
+	return fmt.Sprintf("settings: title request HTTP %d: %s", e.status, e.body)
+}
+
+// generateTitleOnce 发一次请求并解析结果。
+//
+// disableThinking 为真时带上 `thinking: {type:"disabled"}`；maxTokens 是该次的
+// 输出预算（第一次 32，退回时 256）。
+func generateTitleOnce(ctx context.Context, p Provider, model, input, currentTitle string, disableThinking bool, maxTokens int) (string, error) {
+	fields := map[string]any{
 		"model":      model,
-		"max_tokens": TitleMaxOutputTokens,
+		"max_tokens": maxTokens,
 		"system":     titleSystemPrompt(currentTitle != ""),
 		"messages": []map[string]any{{
 			"role":    "user",
 			"content": input,
 		}},
 		"stream": false,
-	})
+	}
+	// 只放 `disabled` 这一种取值：它是 Anthropic 的官方形态，实测被部分端点
+	// 接受（同一条输入输出从 50 token 降到 5）。被忽略或被拒绝时由外层那次重试兜底。
+	if disableThinking {
+		fields["thinking"] = map[string]any{"type": "disabled"}
+	}
+	payload, err := json.Marshal(fields)
 	if err != nil {
 		return "", err
 	}
@@ -65,7 +243,7 @@ func GenerateTitle(ctx context.Context, p Provider, model string, messages []str
 		return "", fmt.Errorf("settings: title request: %w", err)
 	}
 	if status < 200 || status >= 300 {
-		return "", fmt.Errorf("settings: title request HTTP %d: %s", status, snippet(body))
+		return "", &titleHTTPError{status: status, body: snippet(body)}
 	}
 
 	var resp struct {
@@ -204,11 +382,7 @@ func titleFromOutput(text string) string {
 	if line == "" {
 		return ""
 	}
-	r := []rune(line)
-	if len(r) > maxTitleRunes {
-		r = r[:maxTitleRunes]
-	}
-	return strings.TrimSpace(string(r))
+	return clampTitle(line)
 }
 
 // cleanTitleLine 是一行原始输出的共用收尾（JSON 路径与纯文本路径都用它）。

@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 )
 
 func TestGenerateTitleRequestAndParse(t *testing.T) {
@@ -46,6 +48,12 @@ func TestGenerateTitleRequestAndParse(t *testing.T) {
 	}
 	if gotBody["max_tokens"] != float64(TitleMaxOutputTokens) {
 		t.Fatalf("max_tokens = %v", gotBody["max_tokens"])
+	}
+	// 第一次尝试固定带 `thinking: {type:"disabled"}`：推理模型据此把整个预算
+	// 留给标题（实测输出从 50 token 降到 5）。
+	thinking, _ := gotBody["thinking"].(map[string]any)
+	if thinking["type"] != "disabled" {
+		t.Fatalf("第一次请求应带 thinking.disabled，实际 %v", gotBody["thinking"])
 	}
 	system, _ := gotBody["system"].(string)
 	if !strings.Contains(system, "5 words") || !strings.Contains(system, "10 CJK") {
@@ -85,7 +93,6 @@ func TestGenerateTitleRejectsBadOutputs(t *testing.T) {
 		name string
 		body string
 	}{
-		{name: "max tokens", body: `{"content":[{"type":"text","text":"很长的标题"}],"stop_reason":"max_tokens"}`},
 		{name: "tool use", body: `{"content":[{"type":"tool_use","id":"t"}],"stop_reason":"tool_use"}`},
 		{name: "empty", body: `{"content":[],"stop_reason":"end_turn"}`},
 		{name: "blank text", body: `{"content":[{"type":"text","text":"  \n "}],"stop_reason":"end_turn"}`},
@@ -100,6 +107,122 @@ func TestGenerateTitleRejectsBadOutputs(t *testing.T) {
 				t.Fatal("应当报错")
 			}
 		})
+	}
+}
+
+// max_tokens 截断是**可重试**的：模型可能忽略了 thinking.disabled，退回一档
+// （不带 thinking + 更大预算）就能拿到标题。这正是 `cn:hy4flash-free` 的形态。
+func TestGenerateTitleRetriesWhenThinkingIgnored(t *testing.T) {
+	var attempts []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(b, &body)
+		attempts = append(attempts, body)
+		// 第一次：思考吃光 32 token，没有正文。
+		if len(attempts) == 1 {
+			_, _ = w.Write([]byte(`{"content":[{"type":"thinking"}],"stop_reason":"max_tokens"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"找1篇新闻"}],"stop_reason":"end_turn"}`))
+	}))
+	defer srv.Close()
+
+	title, err := GenerateTitle(context.Background(), Provider{BaseURL: srv.URL}, "m", []string{"/goal 找1篇新闻"}, "")
+	if err != nil {
+		t.Fatalf("第二次应成功: %v", err)
+	}
+	if title != "找1篇新闻" {
+		t.Fatalf("title = %q", title)
+	}
+	if len(attempts) != 2 {
+		t.Fatalf("应重试一次，实际请求 %d 次", len(attempts))
+	}
+	if _, ok := attempts[0]["thinking"]; !ok {
+		t.Fatal("第一次应带 thinking")
+	}
+	if _, ok := attempts[1]["thinking"]; ok {
+		t.Fatal("退回的那次必须去掉 thinking，否则同样的参数会再失败一次")
+	}
+	if attempts[1]["max_tokens"] != float64(TitleRetryOutputTokens) {
+		t.Fatalf("退回的预算应为 %d，实际 %v", TitleRetryOutputTokens, attempts[1]["max_tokens"])
+	}
+}
+
+// 参数被拒（实测 deepseek 对 thinking.type 的非法取值回 422）也要退回重试：
+// 那正是「这个端点不认 disabled」的信号。
+func TestGenerateTitleRetriesOnRejectedThinking(t *testing.T) {
+	var attempts []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(b, &body)
+		attempts = append(attempts, body)
+		if len(attempts) == 1 {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"invalid_request_error","message":"thinking.type: unknown variant"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"修复登录崩溃"}],"stop_reason":"end_turn"}`))
+	}))
+	defer srv.Close()
+
+	title, err := GenerateTitle(context.Background(), Provider{BaseURL: srv.URL}, "m", []string{"登录崩了"}, "")
+	if err != nil {
+		t.Fatalf("第二次应成功: %v", err)
+	}
+	if title != "修复登录崩溃" {
+		t.Fatalf("title = %q", title)
+	}
+	if len(attempts) != 2 {
+		t.Fatalf("应重试一次，实际 %d 次", len(attempts))
+	}
+}
+
+// 鉴权 / 配额 / 输入超预算重试也是同样的结果：只能白等一个超时，不重试。
+func TestGenerateTitleDoesNotRetryHopelessErrors(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+	}{
+		{name: "unauthorized", status: http.StatusUnauthorized},
+		{name: "forbidden", status: http.StatusForbidden},
+		{name: "rate limited", status: http.StatusTooManyRequests},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(`{"error":{"message":"nope"}}`))
+			}))
+			defer srv.Close()
+			if _, err := GenerateTitle(context.Background(), Provider{BaseURL: srv.URL}, "m", []string{"hi"}, ""); err == nil {
+				t.Fatal("应当报错")
+			}
+			if calls != 1 {
+				t.Fatalf("不该重试，实际请求 %d 次", calls)
+			}
+		})
+	}
+}
+
+func TestTitleRetryable(t *testing.T) {
+	if titleRetryable(nil) {
+		t.Fatal("nil 不该重试")
+	}
+	if titleRetryable(ErrTitleInputTooLarge) {
+		t.Fatal("输入超预算不该重试")
+	}
+	if !titleRetryable(&titleHTTPError{status: http.StatusUnprocessableEntity}) {
+		t.Fatal("参数被拒应重试")
+	}
+	if !titleRetryable(errors.New("settings: title output reached max_tokens")) {
+		t.Fatal("被 max_tokens 截断应重试")
+	}
+	if !titleRetryable(context.DeadlineExceeded) {
+		t.Fatal("超时应重试")
 	}
 }
 
@@ -217,6 +340,104 @@ func TestTitleFromOutput(t *testing.T) {
 	}
 }
 
+// 自动标题的字节硬上限（`TitleMaxBytes`，对齐 DSH 的 `maxTitleBytes: 80`）。
+//
+// 回归的是三条真实记录：模型把首条消息原样抄回来（44 字）、把自己的改名理由
+// 写进标题（62 字）、把对输入的分析当标题（60 字）。三者都通过了 `titleFromOutput`
+// 的清洗，于是「标题没变」或「标题像解释」被当成有效标题存了下来。
+func TestTitleFromOutputClampsToByteBudget(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		// want 为空表示只校验上限，不校验具体内容（断点位置依赖标点分布）。
+		want string
+	}{
+		{
+			name: "原句照抄",
+			in:   "目前运行中的对话的排序是会被模型输出最新步骤不断刷新，dsh-npm是怎么设计的？先看看",
+			want: "目前运行中的对话的排序是会被模型输出最新步骤不断刷新",
+		},
+		{
+			name: "模型写改名理由",
+			in:   "原标题只覆盖了第一条消息；新标题把三项改动（删除状态灯、移动检查更新按钮、支持清除下载记录）都纳入，仍保持在 16 字以内。",
+			want: "原标题只覆盖了第一条消息；新标题把三项改动",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := titleFromOutput(tc.in)
+			if len(got) > TitleMaxBytes {
+				t.Fatalf("超出 %d 字节预算：%d 字节 %q", TitleMaxBytes, len(got), got)
+			}
+			if tc.want != "" && got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			if !utf8.ValidString(got) {
+				t.Fatalf("截断切坏了 UTF-8：%q", got)
+			}
+		})
+	}
+}
+
+// 硬切不能把「（删除状态」这种半个括号留在标题里。
+func TestClampTitleDropsUnclosedBracket(t *testing.T) {
+	// 80 字节 ≈ 26 个 CJK 字，让开括号正好落在预算内侧。
+	in := "把三项改动都纳入：删除状态灯、移动检查更新按钮、支持清除下载记录（也就是这一长串不该被切一半"
+	got := clampTitle(in)
+	if len(got) > TitleMaxBytes {
+		t.Fatalf("超出预算：%d 字节", len(got))
+	}
+	if strings.Contains(got, "（") && !strings.Contains(got, "）") {
+		t.Fatalf("留下了未闭合的开括号：%q", got)
+	}
+	if !utf8.ValidString(got) {
+		t.Fatalf("截断切坏了 UTF-8：%q", got)
+	}
+}
+
+// 标点断点也可能落在开括号**之后**（`…甲乙（子丑，` 断在逗号上），
+// 那时括号同样不闭合——两条路径都要过 `dropUnclosedBracket`。
+func TestClampTitleDropsUnclosedBracketAfterPunctuationBreak(t *testing.T) {
+	in := "一二三四五六七八九十一二三四五六七八九十甲乙（子丑，寅卯辰巳午未申酉戌亥更多更多更多"
+	got := clampTitle(in)
+	if len(got) > TitleMaxBytes {
+		t.Fatalf("超出预算：%d 字节", len(got))
+	}
+	if strings.Contains(got, "（") && !strings.Contains(got, "）") {
+		t.Fatalf("标点断点之后留下了未闭合的开括号：%q", got)
+	}
+	if !utf8.ValidString(got) {
+		t.Fatalf("截断切坏了 UTF-8：%q", got)
+	}
+}
+
+// 正常长度（含 10 个 CJK 字的理想输出）一个字都不该动。
+func TestClampTitleKeepsShortTitles(t *testing.T) {
+	for _, s := range []string{
+		"dsh-npm 会话排序设计",
+		"修复登录崩溃",
+		"修复登录崩溃：正则匹配失败",
+		"Fix the login crash on submit",
+		"新闻检索：找 1 篇新闻",
+	} {
+		if got := clampTitle(s); got != s {
+			t.Fatalf("clampTitle(%q) = %q，短标题不该被改", s, got)
+		}
+	}
+}
+
+// 纯 ASCII 的长句由 `maxTitleRunes` 兜住，不会因为字节预算宽而放过。
+func TestClampTitleCapsAsciiRunes(t *testing.T) {
+	in := strings.Repeat("word ", 100) // 500 字节、远超两个上限
+	got := clampTitle(in)
+	if len([]rune(got)) > maxTitleRunes {
+		t.Fatalf("超出 %d 字上限：%d 字", maxTitleRunes, len([]rune(got)))
+	}
+	if len(got) > TitleMaxBytes {
+		t.Fatalf("超出 %d 字节预算：%d 字节", TitleMaxBytes, len(got))
+	}
+}
+
 func assertTitleInputContains(t *testing.T, body map[string]any, want string) {
 	t.Helper()
 	messages, _ := body["messages"].([]any)
@@ -227,5 +448,52 @@ func assertTitleInputContains(t *testing.T, body map[string]any, want string) {
 	content, _ := msg["content"].(string)
 	if !strings.Contains(content, want) {
 		t.Fatalf("title input 缺少 %q: %q", want, content)
+	}
+}
+
+// 调用方已经取消（对话被关掉 / 被新 prompt 顶掉）时不再重试：再发一次只是白烧 token。
+func TestGenerateTitleStopsRetryingWhenCanceled(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(`{"content":[{"type":"thinking"}],"stop_reason":"max_tokens"}`))
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := GenerateTitle(ctx, Provider{BaseURL: srv.URL}, "m", []string{"hi"}, ""); err == nil {
+		t.Fatal("应当报错")
+	}
+	// 取消发生在发请求之前时，第一次请求本身就打不出去（0 次）；打出去了也只会 1 次。
+	// 关键是**不能变成 2 次**——那说明退回那一档又白烧了一轮。
+	if calls > 1 {
+		t.Fatalf("取消后不该重试，实际请求 %d 次", calls)
+	}
+}
+
+// 单次尝试超时（不是调用方取消）要退回重试——这是最常见的真实失败之一。
+func TestGenerateTitleRetriesOnAttemptTimeout(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			// 第一次拖过 TitleTimeout，让这次尝试自己超时。
+			time.Sleep(TitleTimeout + 200*time.Millisecond)
+			return
+		}
+		_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"修复登录崩溃"}],"stop_reason":"end_turn"}`))
+	}))
+	defer srv.Close()
+
+	title, err := GenerateTitle(context.Background(), Provider{BaseURL: srv.URL}, "m", []string{"登录崩了"}, "")
+	if err != nil {
+		t.Fatalf("超时后退回那次应成功: %v", err)
+	}
+	if title != "修复登录崩溃" {
+		t.Fatalf("title = %q", title)
+	}
+	if calls != 2 {
+		t.Fatalf("应重试一次，实际 %d 次", calls)
 	}
 }

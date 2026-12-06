@@ -85,6 +85,21 @@
   - 模型复用**该对话记录的** `Provider` / `Model`（`conversation.Record`），不另设标题模型；
   - 预算对齐 DSH：目标 5 词语 / 10 个 CJK 字；`maxInputBytes=4096`、
     `maxOutputTokens=32`、`timeout=5s`；超预算**直接失败保留旧标题**，不截断；
+  - **两次尝试，先关思考再放大预算**（`GenerateTitle`）：
+    ① `thinking: {type:"disabled"}` + 32 token → ② 去掉 thinking + 256 token。
+    第 2 次只在值得重试时发生（`titleRetryable`：`max_tokens` 截断、4xx 参数被拒、
+    超时都算；401/403/429 与输入超预算不算）。
+    **别只留其中一档**，实测 2026-12（4 个提供商 6 个模型，每档各 3 次）两个方向
+    各有一个反例：
+    - `cn:hy4flash-free` **忽略** `thinking.disabled`、照样吐 thinking，32 token 全被
+      吃掉 → 带它 0/3，不带它 3/3。只留第 ① 档等于把一个能用的模型改坏；
+    - `deepseek/deepseek-flash` 不带参数时 1/3（`out=57` 全是思考），带 disabled 3/3
+      且只输出 3 个 token。只留第 ② 档能跑，但每条新对话白烧 50 倍 token。
+    两档串起来之后 6 个模型 × 5 次 = 30/30 全成功。
+    拒绝时端点回的是**明确的** 422（`thinking.type: unknown variant … expected one of
+    adaptive, enabled, disabled`），所以「参数不被接受」是可识别的，不必靠猜。
+  - **不要用 `output_config.effort` 做降级**：实测 wb2api 上直接 5 秒超时、
+    deepseek 上照旧先吐 thinking 再被 `max_tokens` 截断，两个端点都不认这个开关。
   - `every-prompt` 的输入是该转录里所有合格人类消息（`history.TitleMessages`，
     过滤规则与 `summarize` 的标题口径一致）加上刚发出的这条；超 4KB 保留旧标题；
   - **`Record.TitleSource` 区分 `user` / `auto`**：手动改名、终端 `/rename`、
@@ -96,7 +111,8 @@
     追问、同主题补充、谢谢、继续不构成改标题理由；
   - 标题变化推系统通道的 `conversation.title {id,title}`，前端**就地改一行**，
     不推 `conversations.changed`——every-prompt 下那会让每个连接重扫全部转录；
-  - 失败只记一条日志（不带消息正文/密钥），保留首条消息兜底标题；不自动重试。
+  - 失败只记一条日志（不带消息正文/密钥），保留首条消息兜底标题；**两档都失败才记**，
+    不在失败之后无限重试（只有上面那一次参数退回，没有退避队列）。
   - **输出清洗是必须的，提示词挡不住**（实测中转模型很爱先写一行「新标题建议：」
     再在下一行才写标题）。`titleFromOutput` 按 DSH 的 `titleFromOutput` +
     `normalizeSessionTitle` 同一思路做四步：删控制序列/C0-C1/零宽与方向符 →
@@ -106,6 +122,25 @@
     只认「…标题建议 / title / new title」这种明确标签，光秃秃的「新标题」不当标签，
     否则正常标题会被误丢。控制字符那段必须用 `\x{...}` 写，C1 区间的字节转义会让
     `regexp.MustCompile` 直接 panic（invalid UTF-8）。
+  - **字节硬上限 80（`TitleMaxBytes`）是最后一道，必须有**（对齐 DSH 的
+    `maxTitleBytes: 80`）。提示词写着「目标 10 个 CJK 字」，模型并不总听。实测
+    2026-12 三种真实形态，全都通过了上面那串清洗、被当成有效标题存了下来：
+    - 44 字，**把用户那句首条消息原样抄回来**（那句本身就是一句像标题的话）；
+    - 62 字，模型把自己的改名理由写进标题（「原标题只覆盖了第一条消息；新标题把
+      三项改动…都纳入」）；
+    - 60 字，模型把对输入的**分析**当标题（「这个 JSON 里没有任何『如何生成标题』
+      的规则——currentTitle 是结果…」）。
+    症状是「标题没变」或「标题像解释」。**别指望「判定标题像不像原句」这种启发式**
+    ——模型 15 次里有 14 次给的是合格短标题，只有偶然一次照抄，按内容判会误伤。
+    按长度收就够：`clampTitle` 先按 `maxTitleRunes`(120) 防纯 ASCII 长句，再按
+    `TitleMaxBytes`(80) 防 CJK 长句，**按 UTF-8 字节而不是字符**（CJK 一字 3 字节，
+    按字符算对中文宽 3 倍，DSH 的 `truncateTitleUtf8` 也是按字节）。
+    超预算时**截短而不是返回空**：返回空等于「标题完全不变」，正是要修的现象。
+    断点先找标点/空白（窗口 24 字节，中文没有空格，DSH 的 `fallbackMaxWords: 5`
+    那套用不上），找不到就硬切、再用 `dropUnclosedBracket` 去掉「切在 `（` 里」
+    那半段——否则标题里会留下 `…把三项改动（删除状态`。
+    注意 `gateway.normalizeTitle` 的 `maxTitleRunes` 是**用户手动改名**的上限，
+    与这里无关，别跟着一起收窄。
   - **元描述前缀单独一层**（实测）：模型会输出
     `Claude Code 自动生成会话标题：动态更新实现与设置项调整`——前半截是它在说
     「我要给你起名」，不是标题，而且它带产品名、不带标签词，`titleLabelOnly`

@@ -583,9 +583,9 @@ func TestComposedModeIsNotOverwrittenByNativeValue(t *testing.T) {
 // 上面那条只挡「报回来的正好是记录里那一档的折算结果」。
 func TestGenuineModeChangeIsPersisted(t *testing.T) {
 	cases := []struct{ stored, reported, want string }{
-		{"plan", "default", "default"},              // 批准计划后 CLI 回到 default
-		{"workspaceEdit", "plan", "plan"},           // 模型自己 EnterPlanMode
-		{"default", "acceptEdits", "acceptEdits"},   // 原生档之间互切
+		{"plan", "default", "default"},            // 批准计划后 CLI 回到 default
+		{"workspaceEdit", "plan", "plan"},         // 模型自己 EnterPlanMode
+		{"default", "acceptEdits", "acceptEdits"}, // 原生档之间互切
 		{"readOnly", "bypassPermissions", "bypassPermissions"},
 	}
 	for _, c := range cases {
