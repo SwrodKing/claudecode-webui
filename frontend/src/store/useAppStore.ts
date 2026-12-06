@@ -2922,8 +2922,21 @@ export const useAppStore = create<AppState>()((set, get) => ({
     // error / system 提示不是谁说过话，按它 touch 等于给空对话补一条元数据
     // （AGENTS 4.4 的幽灵条目）。
     if (conv.messages > 0 || conv.title || contentItemCount(get().items[id]) > 0) {
+      /**
+       * 只有「墓碑」需要回列表：后端 `Touch` 会清掉 `superseded_by`，这条被 `/clear`
+       * 取代的旧历史要重新出现在侧栏里，所以得重拉一次。
+       *
+       * 其余情况一次 `touch` 只改 `last_active`，而那份时间**前端不显示、也不参与
+       * 排序**（侧栏那一行的时间与顺序走 `lib/conversations.conversationTime()`）。
+       * 无条件刷新换不到界面上任何变化，代价却是每次打开对话都多打一次
+       * `/api/conversations`——后端那条要扫一遍转录目录、逐份 stat；冷启动时它紧跟在
+       * 首屏那次列表请求后面，等于把同一份列表取两遍。
+       */
+      const wasSuperseded = Boolean(conv.superseded_by);
       void apiFetch("/api/conversations", { method: "PATCH", body: JSON.stringify({ id, touch: true }) })
-        .then(() => get().refreshConversations())
+        .then(() => {
+          if (wasSuperseded) get().refreshConversations();
+        })
         .catch(() => undefined);
     }
 

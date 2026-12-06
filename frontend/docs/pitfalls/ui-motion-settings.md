@@ -250,9 +250,18 @@
     WorkspaceDialog / FeaturePage 一律 `lazy()` + `Suspense`，不要改回静态 import——
     这几块占了首屏包体的一半（实测主 chunk 604 KB → 382 KB，gzip 173 KB → 118 KB）。
     模态用 `useLazyMount`：**首次打开才挂载，之后保持挂载**，关闭再打开不会丢表单状态。
+    **`lazy()` 只推迟到「第一次渲染」，不推迟到「第一次可见」**：光包一层 `Suspense`
+    而不门住，模块照样在首屏下载并求值——组件自己 `if (!open) return null` 挡不了这一步。
+    `RightSidebarDock` 踩过：它自己 `mounted=false` 就返回 null，于是「首次打开才拉取」
+    只写在注释里，实测 95 KB 的 chunk（文件 / Git / 子代理面板）跟着每一次冷启动一起下。
+    四个按需面板一律 `{mounted && <X/>}`（`settingsMounted` / `workspaceMounted` /
+    `viewMounted` / `rightMounted`）。
     **所有 hook 必须在 `if (!open) return null` 之前**：关闭时组件仍挂载、只是早返回 null，
     少渲染一条 hook 就是 React #300（「Rendered fewer hooks than expected」），
     用户看到的是整屏「界面出错了」。`WorkspaceDialog` 踩过一次，有回归用例钉住。
+    **语法高亮的预热同理，跟着「有没有对话」走**：入口无条件 `warmUpHighlighting()` 会让
+    新对话页也下一份 396 KB（gzip 77 KB）的引擎与语法。现在挂在 `App` 的 `activeId`
+    上（`App.tsx`），代码块本身仍按需触发。
 
 26. **设置页的导航在移动端是横向滚动条**（桌面是竖列）：七项在 360px 宽里放不下，
     切页签后把当前项 `scrollIntoView({ block: "nearest", inline: "nearest" })` 滚进视野

@@ -18,7 +18,9 @@ const transcript = {
   ],
 };
 
-const calls: string[] = [];
+/** 记录每次 apiFetch 的 `method + path`：`touch` 用的 PATCH 与列表 GET 是同一个路径，
+ *  只看 path 分不出「拉列表」和「写状态」。 */
+const calls: { method: string; path: string }[] = [];
 /** `/api/session` 的失败原因：默认「claude 没装」，用例可以换成 403 目录未授权。 */
 let sessionError = "manager: claudebin: 未安装 claude";
 /** `true` 时 `/api/session` 成功。 */
@@ -28,8 +30,8 @@ vi.mock("../lib/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/runtime")>();
   return {
     ...actual,
-    apiFetch: vi.fn(async (path: string) => {
-      calls.push(path);
+    apiFetch: vi.fn(async (path: string, init?: RequestInit) => {
+      calls.push({ method: init?.method ?? "GET", path });
       if (path.startsWith("/api/history/transcript")) return transcript;
       if (path === "/api/session") {
         if (sessionOk) return { id: "c1", cwd: "/w", state: "idle" };
@@ -70,8 +72,27 @@ describe("openConversation：只回放历史，不起进程", () => {
     expect((s.items.c1 ?? []).map((i) => i.kind)).toEqual(["user", "assistant"]);
     expect(s.activeId).toBe("c1");
     // 关键断言：打开一条对话不该 spawn 任何东西。
-    expect(calls).not.toContain("/api/session");
-    expect(calls.some((p) => p.startsWith("/api/history/transcript"))).toBe(true);
+    expect(calls.some((c) => c.path === "/api/session")).toBe(false);
+    expect(calls.some((c) => c.path.startsWith("/api/history/transcript"))).toBe(true);
+  });
+
+  /**
+   * `touch` 只改 `last_active`，而那份时间前端不显示、也不参与排序（侧栏走
+   * `conversationTime()`）。以前每次打开对话都会跟着重拉一遍整份列表：冷启动时它
+   * 紧跟在首屏那次 `/api/conversations` 后面，后端要把转录目录再扫一遍、逐份 stat。
+   * 只有「墓碑」（`superseded_by`）才需要回列表——那条用例在下面。
+   */
+  it("touch 之后不再整份重拉列表", async () => {
+    await useAppStore.getState().openConversation("c1");
+    // PATCH 是 fire-and-forget（`void ... .then`），把微任务与定时器让过去再看。
+    await new Promise((r) => setTimeout(r, 0));
+
+    const touched = calls.some((c) => c.method === "PATCH" && c.path === "/api/conversations");
+    const listGets = calls.filter(
+      (c) => c.method === "GET" && c.path.startsWith("/api/conversations"),
+    );
+    expect(touched).toBe(true);
+    expect(listGets).toHaveLength(0);
   });
 
   // 进程已经在跑（别的设备刚起过、本机还没关过）：接上 WS 才能看到这一轮的实时流。
@@ -82,7 +103,7 @@ describe("openConversation：只回放历史，不起进程", () => {
     await useAppStore.getState().openConversation("c1");
 
     expect(connect).toHaveBeenCalledWith("c1");
-    expect(calls).not.toContain("/api/session");
+    expect(calls.some((c) => c.path === "/api/session")).toBe(false);
   });
 
   it("进程没在跑时不建连接（打开只是看历史）", async () => {
@@ -154,7 +175,7 @@ describe("startSession：起进程时才发现目录未授权", () => {
 
     expect(ok).toBe(true);
     expect(connect).toHaveBeenCalledWith("c1");
-    expect(calls).not.toContain("/api/session");
+    expect(calls.some((c) => c.path === "/api/session")).toBe(false);
   });
 });
 
@@ -178,6 +199,19 @@ describe("openConversation：从历史页找回被 /clear 取代的对话", () =
       starting: false,
       connect: (() => undefined) as never,
     });
+  });
+
+  /**
+   * 墓碑是唯一的例外：后端 `Touch` 会清掉 `superseded_by`，这条历史要从历史记录页
+   * 回到侧栏，所以这一次**必须**重拉列表。
+   */
+  it("墓碑被 touch 清掉后重拉列表", async () => {
+    await useAppStore.getState().openConversation("c1");
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(
+      calls.some((c) => c.method === "GET" && c.path.startsWith("/api/conversations")),
+    ).toBe(true);
   });
 
   it("在 supersededConversations 里也能打开，不报「不存在」", async () => {

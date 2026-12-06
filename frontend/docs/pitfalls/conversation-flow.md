@@ -38,6 +38,14 @@
     store 就没有交汇点了，`applyCLI` 只按内容块重建、不跟已有历史比——同一条回答会
     显示两遍（有回归用例）。`settle` 在这里必须是 **false**：会话还在跑，此刻的流式
     气泡是正在进行的那条消息，收掉它会让正文在完整版本顶上来之前先闪一下空白。
+    **`touch` 之后不要无条件重拉列表**：打开一条有内容的对话会
+    `PATCH /api/conversations {touch}`，后端只改 `last_active`（「默认恢复哪一条」用），
+    而那份时间**前端不显示、也不参与排序**（侧栏走 `conversationTime()`）。只有
+    `superseded_by` 非空（`/clear` 的墓碑）时才需要刷新——`Touch` 会清掉那个标记、
+    让这条历史回到侧栏。无条件刷新等于每次打开对话多打一次 `/api/conversations`，
+    后端要扫一遍转录目录并逐份 stat；冷启动时它紧跟在首屏那次列表请求后面，是白付的。
+    回归用例：`openConversation.test.ts` 的「touch 之后不再整份重拉列表」/
+    「墓碑被 touch 清掉后重拉列表」。
     **打开对话只回放历史，不起进程**：`openConversation` 只拉
     `/api/history/transcript` + 切工作区，**不再 `POST /api/session`**。理由：打开是
     「看」不是「跑」——以前每点开一条历史对话就 spawn 一个约 176MB 的常驻进程（切十次

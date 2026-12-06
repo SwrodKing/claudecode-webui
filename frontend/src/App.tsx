@@ -5,6 +5,7 @@ import { applyPreferences, clampFont, watchSystemTheme } from "./lib/theme";
 import { installAutofillGuard } from "./lib/autofill";
 import { I18nProvider, useT } from "./lib/i18n";
 import { detectPlatform, resolveShortcut, shortcutDomContext } from "./lib/shortcuts";
+import { warmUpHighlighting } from "./lib/highlight";
 import { Sidebar } from "./components/layout/Sidebar";
 import { ChatPane } from "./components/chat/ChatPane";
 import { ClaudeInstallPrompt } from "./components/layout/ClaudeInstallPrompt";
@@ -120,6 +121,15 @@ function AppShell() {
   const settingsMounted = useLazyMount(settingsOpen);
   const workspaceMounted = useLazyMount(workspaceOpen);
   const viewMounted = useLazyMount(view !== null);
+  /**
+   * 右侧栏同理：**首次打开才拉取它的 chunk**。
+   *
+   * `lazy()` 只推迟到「第一次渲染」，不推迟到「第一次可见」——无条件渲染
+   * `<RightSidebarDock>` 时，它自己虽然 `mounted=false` 直接 return null，但模块
+   * （文件 / Git / 子代理面板，95 KB）已经下载并求值了。冷启动实测它和入口 619 KB
+   * 一起进首屏，而打开一条对话一次都不需要它。
+   */
+  const rightMounted = useLazyMount(rightOpen);
 
   // 聊天里点「查看对话」：右侧栏可能还没开，这里替用户打开。
   useEffect(() => {
@@ -129,6 +139,19 @@ function AppShell() {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap, tokenEpoch]);
+
+  /**
+   * 语法高亮的首次编译（约 0.3s）放到空闲时做：否则它会落在「正文里第一块代码要
+   * 渲染」的那一帧上，表现是正文先出一段白、再刷成有色。
+   *
+   * **只在真的有对话要显示时预热**。入口无条件预热的话，新对话页也会下这份引擎
+   * 与三套语法（实测 396 KB 原始 / 77 KB gzip），而那张页面上一条消息都没有——
+   * 冷启动首屏白付 27% 的 JS 传输。发第一条消息时 `activeId` 才出现，那时预热不迟；
+   * 代码块本身也仍然会按需触发（`highlightLines` 在引擎缺席时自己发起加载）。
+   */
+  useEffect(() => {
+    if (activeId) warmUpHighlighting();
+  }, [activeId]);
 
   useEffect(() => {
     try {
@@ -374,7 +397,9 @@ function AppShell() {
           收起侧栏、或者功能区整页视图盖住它时**都只隐藏**（`display: none`）：
           卸载等于 SIGHUP 掉里面的终端 shell，标签与当前选中项也一并丢失。 */}
       <Suspense fallback={null}>
-        <RightSidebarDock open={rightOpen} covered={view !== null} cwd={rightCwd} onClose={() => setRightOpen(false)} />
+        {rightMounted && (
+          <RightSidebarDock open={rightOpen} covered={view !== null} cwd={rightCwd} onClose={() => setRightOpen(false)} />
+        )}
       </Suspense>
 
       <Suspense fallback={null}>
