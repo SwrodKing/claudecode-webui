@@ -84,6 +84,60 @@
   建连**之前**先查 `GET /api/terminal/slots`（挂 `s.authed`），满了直接给出
   「已达上限 N，请先关闭不再使用的终端」，并且不发起那条注定被拒的连接；
   查不到（老后端 / 网络抖动）时放行，交给 WS 自己报错。
+- **「在右侧栏同步渲染 claude 的 TUI」这件事不成立，别再试着做**（2026-12 调研，实测 2.1.337）：
+  TUI 不是一种输出格式，它是 CLI 的**另一个前端**，与 `--print` 互斥。主会话跑的是
+  `-p --input-format stream-json --output-format stream-json`（`agent/process.Args`），
+  help 里那三个参数都标着 *only works with --print*；`--print` 下**没有 TUI 渲染器**，
+  吐的是 NDJSON 行。所以「把主进程的输出喂给 TUI」没有输入源——真要同步只能让主会话改跑
+  交互模式，那 stream-json 双向通道、`can_use_tool` 审批、插话队列、结构化工具卡片全部作废。
+  在 PTY 里起一个 `claude --resume <同一 id>` 只能得到**启动那一刻的快照**：
+  - 主进程之后再说一句，TUI 屏幕**一个字节都不更新**（实测 8 秒内新增 86 字节，全是 pty
+    应答）；TUI 里说的话主进程也**看不见**（内存里没有）。两者是两个独立的上下文。
+  - 但两边**写的是同一份 jsonl**：重启任何一方 `--resume`，模型会把两边的消息都读进来。
+    实测让主进程记住「紫色大象」、TUI 里说「蓝色鲸鱼」，再重启主进程问「有几个暗号」，
+    它答「两个……它们现在就在这个会话的上下文里」。**串味是不可逆的**（转录已经落盘），
+    并发写本身不会撕坏行（0 坏行），所以这个坑不会有报错提示。
+  - 只 `--resume` 不说话**不写盘**（147705 → 147705 字节），「打开看一眼」是安全的。
+  - 另外三个会直接卡住人的点：① **workspace trust** 对话框（主会话走 `-p` 时跳过，TUI 不跳，
+    ccweb 的会话目录基本都没勾过 `hasTrustDialogAccepted`）；② 每次启动弹
+    **「Detected a custom API key」**，默认选中 *No (recommended)*，不答一句都跑不出来
+    （根治要往用户 `.claude.json` 写 `customApiKeyResponses.approved`，与「不写用户配置」
+    冲突）；③ 停靠宽度 380px ≈ 44 列，实测能跑但底部状态栏被截成
+    `⏵⏵automodeon(shift+tabtocycle)·…`。`--ax-screen-reader` 能去掉边框装饰，但那是另一套观感。
+  **需要 TUI 的场合走现成终端**（`HOME=$CCWEB_DATA_DIR/claude $CCWEB_DATA_DIR/claude/versions/<版本>/claude --resume <id>`，
+  见 frontend/AGENTS.md 那条关于 session id 的说明）——零代码、用户自己关掉就没了。
+  若以后要做成标签，范围应当是「复用 `internal/terminal` 的 PTY + 现有 WS 协议，只把
+  shell 换成 claude」，**不是**新协议，也**不是**让主会话改跑交互模式；界面上必须写明
+  「这里的对话会与主对话分叉，且会写进同一份转录」。
+- **反过来的问题「用 TUI 渲染我们已经在渲染的同一份输出」也不成立，而且方向是退化的**
+  （同日实测）：`stream-json` 才是数据源，TUI 只是它的另一个消费者。拿 TUI 去画同一份，
+  等于把已结构化的 NDJSON 退化成 ANSI 字符流，信息只会变少。逐块对照过 TUI 屏幕，
+  每一块在帧里都有对应字段（2.1.337 + 第三方提供商）：
+  `global:deepseek-v4.1-flash · API Usage Billing` ← `system/init.model`；
+  `● high · /effort` ← `init.effort`；`⏵⏵ auto mode on (shift+tab to cycle)` ←
+  `init.permissionMode`；`⎿ 1 agent type available` / `⎿ 5 skills available` ←
+  `init.agents` / `init.skills`；`(6s · ↓1 tokens)` ← `stream_event.usage` + 本地计时；
+  `✻ Cooked for 6s · done 2:53 PM` ← `result.duration_ms`。至于 `✻ Zigzagging…` /
+  `Cooked` 这类 spinner 动词是 CLI 本地随机的装饰，**不是数据**，照抄过来只是噪音。
+  反向损失则一大堆：工具卡片、diff 红绿行、审批面板（`can_use_tool` 的编辑后运行）、
+  图片灯箱、执行轨迹泳道、`@` 文件引用、点路径开右侧栏、复制单条回答、全文搜索——
+  在 xterm 里全是不可点的字符，窄栏 44 列还要折行。
+  **TUI 真正独占的只有两类，且都不是渲染问题**（在 `-p` 下实测 10 个斜杠命令）：
+  - 交互式选择器（`/config` 的开关面板、`/theme` 预览）：它们是**写配置**的入口，
+    不是输出；设置页已经有等价物。
+  - `/login` 的 OAuth 流程：**这是真实缺口**，但当前部署走第三方提供商 + API key
+    （`settings.json` 的 `auth: x-api-key` / `bearer`），不依赖 OAuth；只有要接官方订阅
+    登录时才成问题，而那是「登录入口」需求。
+  其余命令在 `-p` 下都能拿到正文，**不需要 TUI**：`/context`、`/config`、`/cost`、
+  `/mcp`、`/agents` 直接回 markdown；`/status`、`/login`、`/theme`、`/help`、`/hooks`
+  一律回 `/xxx isn't available in this environment.`（同样是可读的
+  `result` 正文，不是静默失败）。`/doctor` 未探到（脚本超时），结论未经验证、不要引用。
+  顺带一条旁证：`claude agents` 自己就提供 `--json`，
+  CLI 的方向是往非交互给接口，不是反过来。
+  **真痛点是「我们丢掉了什么」时，做法是原始帧查看器，不是 TUI**：`applyCLI` 的
+  `default: return items` 会静默丢掉没接的 `system/*` 子类型（见根 AGENTS 自查那条）。
+  在消息上加「看这条的原始 JSON」折叠项、或给右侧栏加个「事件流」标签，几十行、
+  不碰渲染架构，才对应那个需求。
 - **Git 支持工作区内的多个仓库与嵌套仓库**：`GET /api/git/repos` 分两遍扫（对齐
   dsh-better-sidebar 的 `repoRoots`）：先按深度 3 从**授权的工作区**往下找仓库（命中即停），
   再对每个仓库浅扫 3 层，把子模块 / 独立检出这类**仓库里的仓库**单独列出来（`nested`）。
