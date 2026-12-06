@@ -51,6 +51,34 @@ describe("taskEntries", () => {
     ]);
   });
 
+  it("TaskList 里已删的 id 不会被写回来", () => {
+    // 实测转录（2.1.337）：删除与 TaskList 是同一批并发发出的，快照可能是删除前那一刻
+    // 拍的；逐行 upsert 会把刚删掉的条目复活，面板上一直挂着一条早就没了的任务。
+    const items: Item[] = [
+      t({ input: { subject: "写后端" }, result: "Task #1 created successfully" }),
+      t({ name: "TaskUpdate", input: { taskId: "1", status: "deleted" }, result: "Updated task #1 deleted" }),
+      t({ name: "TaskList", result: "#1 [pending] 写后端" }),
+    ];
+    expect(taskEntries(items)).toEqual([]);
+  });
+
+  it("删除之后迟到的 TaskCreate 也不会复活条目", () => {
+    const items: Item[] = [
+      t({ input: { subject: "写后端" }, result: "Task #1 created successfully" }),
+      t({ name: "TaskUpdate", input: { taskId: "1", status: "deleted" }, result: "Updated task #1 deleted" }),
+      t({ input: { subject: "迟到的重复帧" }, result: "Task #1 created successfully" }),
+    ];
+    expect(taskEntries(items)).toEqual([]);
+  });
+
+  it("墓碑只挡删除之后的写入，删前建的任务照常显示", () => {
+    const items: Item[] = [
+      t({ name: "TaskUpdate", input: { taskId: "9", status: "deleted" }, result: "Updated task #9 deleted" }),
+      t({ input: { subject: "写后端" }, result: "Task #1 created successfully" }),
+    ];
+    expect(taskEntries(items).map((e) => [e.id, e.subject])).toEqual([["1", "写后端"]]);
+  });
+
   it("statusChange 兜底：入参没写状态时取结构化结果里的新值", () => {
     const items: Item[] = [
       t({ input: { subject: "写后端" }, result: "Task #1 created successfully" }),
@@ -143,5 +171,114 @@ describe("taskStatus", () => {
     expect(taskStatus("completed")).toBe("completed");
     expect(taskStatus("deleted")).toBeUndefined();
     expect(taskStatus(undefined)).toBeUndefined();
+  });
+});
+
+/** 用户亲手发的一条（`isTurnHead` 认它是一轮的开头）。 */
+function ask(id: string, seq: number): Item {
+  return { id, seq, ts: 0, kind: "user", text: "继续" };
+}
+
+// 生命周期对齐 DSH 的 `todos` 投影（dsh-tool-todo/src/index.ts 的 `turn/start` 清空）：
+// 刚做完的这一轮留着看结果，下一轮开始就清场；未完成的项一直留着。
+describe("已完成项的收场（对齐 DSH 的 turn/start）", () => {
+  it("本轮完成的照常显示", () => {
+    const items: Item[] = [
+      ask("u1", 0),
+      t({ input: { subject: "写后端" }, result: "Task #1 created successfully" }),
+      t({ name: "TaskUpdate", input: { taskId: "1", status: "completed" }, result: "Updated task #1 status" }),
+    ];
+    expect(taskEntries(items).map((e) => [e.id, e.status])).toEqual([["1", "completed"]]);
+  });
+
+  it("下一轮开始后，上一轮完成的项不再进面板", () => {
+    const items: Item[] = [
+      ask("u1", 0),
+      t({ input: { subject: "写后端" }, result: "Task #1 created successfully" }),
+      t({ name: "TaskUpdate", input: { taskId: "1", status: "completed" }, result: "Updated task #1 status" }),
+      ask("u2", 9),
+    ];
+    expect(taskEntries(items)).toEqual([]);
+  });
+
+  it("未完成的项跨轮保留（长期任务的全部价值）", () => {
+    const items: Item[] = [
+      ask("u1", 0),
+      t({ input: { subject: "写后端" }, result: "Task #1 created successfully" }),
+      ask("u2", 5),
+      ask("u3", 9),
+    ];
+    expect(taskEntries(items).map((e) => [e.id, e.subject])).toEqual([["1", "写后端"]]);
+  });
+
+  it("上一轮完成 + 本轮新开：只显示本轮那些，已完成的老任务不累积", () => {
+    // 这是实测暴露的那个问题：Tasks API 的 id 跨轮自增、永不清理，做了两轮之后标题
+    // 会变成「9 已完成 · 1 进行中」，那个数字不再有信息量。
+    const items: Item[] = [
+      ask("u1", 0),
+      t({ input: { subject: "老任务" }, result: "Task #1 created successfully" }),
+      t({ name: "TaskUpdate", input: { taskId: "1", status: "completed" }, result: "Updated task #1 status" }),
+      ask("u2", 5),
+      t({ input: { subject: "新任务" }, result: "Task #2 created successfully" }),
+    ];
+    expect(taskEntries(items).map((e) => [e.id, e.subject, e.status])).toEqual([["2", "新任务", "pending"]]);
+  });
+
+  it("同一条任务「完成 → 又退回未完成 → 再完成」跟着最后一轮的轮次走", () => {
+    const items: Item[] = [
+      ask("u1", 0),
+      t({ input: { subject: "写后端" }, result: "Task #1 created successfully" }),
+      t({ name: "TaskUpdate", input: { taskId: "1", status: "completed" }, result: "Updated task #1 status" }),
+      ask("u2", 5),
+      t({ name: "TaskUpdate", input: { taskId: "1", status: "in_progress" }, result: "Updated task #1 status" }),
+    ];
+    // 回到 in_progress 就回到「未完成」，跨轮继续显示。
+    expect(taskEntries(items).map((e) => [e.id, e.status])).toEqual([["1", "in_progress"]]);
+  });
+
+  it("插话不开新一轮，不会把刚做完的清单提前收掉", () => {
+    const items: Item[] = [
+      ask("u1", 0),
+      t({ input: { subject: "写后端" }, result: "Task #1 created successfully" }),
+      t({ name: "TaskUpdate", input: { taskId: "1", status: "completed" }, result: "Updated task #1 status" }),
+      { id: "u2", seq: 5, ts: 0, kind: "user", text: "顺便", interjected: true } as Item,
+    ];
+    expect(taskEntries(items).map((e) => e.id)).toEqual(["1"]);
+  });
+
+  it("TodoWrite 的整份快照不受这条过滤影响（它自己就是完整列表）", () => {
+    const items: Item[] = [
+      ask("u1", 0),
+      t({ name: "TodoWrite", input: { todos: [{ content: "读代码", status: "completed" }] } }),
+      ask("u2", 9),
+      t({ name: "TodoWrite", input: { todos: [{ content: "改实现", status: "in_progress" }] } }),
+    ];
+    expect(taskEntries(items).map((e) => [e.subject, e.status])).toEqual([["改实现", "in_progress"]]);
+  });
+});
+
+describe("「完成于第几轮」只认变成那一刻", () => {
+  // 审查时抓到的：`put` 当初「看见 completed 就记成当前轮」，于是第 3 轮随手查一次
+  // TaskList（它会把第 1 轮做完的老任务原样再报一遍），老任务就翻回面板上了。
+  it("之后某轮只是查了一次 TaskList，不会把早已完成的项翻回来", () => {
+    const items: Item[] = [
+      ask("u1", 0),
+      t({ input: { subject: "老任务" }, result: "Task #1 created successfully" }),
+      t({ name: "TaskUpdate", input: { taskId: "1", status: "completed" }, result: "Updated task #1 status" }),
+      ask("u2", 5),
+      ask("u3", 9),
+      t({ name: "TaskList", result: "#1 [completed] 老任务" }),
+    ];
+    expect(taskEntries(items)).toEqual([]);
+  });
+
+  it("本轮完成的项被 TaskList 再报一次时仍然是本轮的", () => {
+    const items: Item[] = [
+      ask("u1", 0),
+      t({ input: { subject: "写后端" }, result: "Task #1 created successfully" }),
+      t({ name: "TaskUpdate", input: { taskId: "1", status: "completed" }, result: "Updated task #1 status" }),
+      t({ name: "TaskList", result: "#1 [completed] 写后端" }),
+    ];
+    expect(taskEntries(items).map((e) => e.id)).toEqual(["1"]);
   });
 });

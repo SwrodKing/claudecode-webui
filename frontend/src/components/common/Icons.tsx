@@ -406,6 +406,22 @@ export function IconGauge(props: Props) {
 }
 
 /**
+ * 清单：两个方框 + 两条横线（任务面板的标题图标，对齐 DSH 的 `checklist-outline`）。
+ *
+ * 用方框而不是 DSH 那种圆点：这个面板的每一行**本身就是**圆点/对勾，
+ * 标题再用圆形标记会和行内的状态标记糊成一片。
+ */
+export function IconChecklist(props: Props) {
+  return (
+    <Svg {...props}>
+      <rect x="3" y="4" width="5.5" height="5.5" rx="1.4" />
+      <rect x="3" y="14.5" width="5.5" height="5.5" rx="1.4" />
+      <path d="M12 6.75h9M12 17.25h9" />
+    </Svg>
+  );
+}
+
+/**
  * 靶心：`/goal` 的目标状态条用它。
  *
  * 语义要的是「有一个明确的目标」，不是「完成了一件事」——所以是靶子，不是对勾

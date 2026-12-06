@@ -13,6 +13,7 @@
 //   `Updated task #<id> updated fields`
 //   TaskList 一行一条：`#1 [pending] 写后端 fsapi [blocked by #1, #2]`
 import type { Item } from "./model";
+import { isTurnHead } from "./model";
 
 export type TaskStatus = "pending" | "in_progress" | "completed";
 
@@ -105,27 +106,69 @@ function todoEntries(it: Extract<Item, { kind: "tool" }>): TaskEntry[] | null {
 }
 
 /**
- * 按消息顺序重放，得到这份对话当前的任务列表。
+ * 按消息顺序重放，得到这份对话**该显示**的任务列表。
  *
  * 幂等：同一条消息重复到达（重连回放、CLI 重试）不会多出条目。
  * 删除走 TaskUpdate 的 `status: "deleted"`，不是自己发明的状态。
+ *
+ * **已完成项只保留本轮刚完成的**——生命周期对齐 DSH 的 `todos` 投影
+ * （`dsh-tool-todo/src/index.ts`：`turn/start` 一到就把整份投影置 null），
+ * 也就是「刚做完的这一轮留着看结果，下一轮开始就清场」。DSH 靠整表快照做到这件事，
+ * 这里靠函数末尾那条过滤，效果相同。
+ *
+ * **未完成的项不受这条影响**，一直留着：坑库把这份清单定位成长期任务（午休回来还得
+ * 看到还剩什么）。DSH 那边未完成的也会被 `turn/start` 清掉，但那是它整表快照的必然
+ * 结果（模型下一轮会用新的完整列表重建）；我们没有那个重建动作，照搬会直接丢任务。
  */
 export function taskEntries(items: Item[]): TaskEntry[] {
   let list: TaskEntry[] = [];
-  for (const it of items) {
-    if (it.kind !== "tool") continue;
+  // 已删 id 的墓碑：模型常把 TaskUpdate 与 TaskList 放在同一批 tool_use 里并发发出，
+  // 于是**先于删除执行**的那次 TaskList 快照仍带着这个任务、结果却可能后到，
+  // 逐行 upsert 就会把刚删掉的条目复活（实测转录里 #4 就是这样一直挂在面板上）。
+  // 不能改成「按 TaskList 快照剪枝」：并发建出的任务可能晚于快照执行，
+  // 那样会反过来误删。墓碑只挡「同一 id 再被写回来」，与删除的先后无关。
+  const deleted = new Set<string>();
+  // 每条任务**是在第几轮变成 completed 的**。面板只保留「本轮完成的」，见函数末尾。
+  const doneTurn = new Map<string, number>();
+  // `turns` = 到目前为止开过几轮。轮数只数 `isTurnHead`（插话并进当前回合，拿它算一轮
+  // 会让面板在多设备插话时提前收场）。
+  let turns = 0;
 
+  /**
+   * 写一条进去，并记下「它在第几轮变成 completed」。
+   *
+   * **只在「变成」的那一刻记，不是看见 completed 就记**：`TaskList` / `TaskGet` 会把
+   * 一条早就完成的任务原样再报一遍，按当前轮号覆盖的话，第 3 轮随手查一次清单就能把
+   * 第 1 轮做完的老任务翻回面板上（实测踩过）。状态退回未完成则把记录撤掉，
+   * 之后再次完成会重新记成那一刻的轮次。
+   */
+  const put = (entry: TaskEntry): void => {
+    upsert(list, entry);
+    if (entry.status !== "completed") doneTurn.delete(entry.id);
+    else if (!doneTurn.has(entry.id)) doneTurn.set(entry.id, turns);
+  };
+
+  for (const it of items) {
+    if (isTurnHead(it)) {
+      turns += 1;
+      continue;
+    }
+    if (it.kind !== "tool") continue;
     if (it.name === "TodoWrite") {
       // TodoWrite 是**整份快照**，空数组也是有效输入：模型收尾时就是用它把列表清空的，
       // 把 [] 当无效会让旧任务一直挂在面板上（任务早就做完了）。
       const snapshot = todoEntries(it);
-      if (snapshot) list = snapshot;
+      if (!snapshot) continue;
+      list = snapshot;
+      doneTurn.clear();
+      for (const e of snapshot) if (e.status === "completed") doneTurn.set(e.id, turns);
       continue;
     }
-
     if (it.name === "TaskCreate") {
       const entry = createdEntry(it);
-      if (entry) upsert(list, entry);
+      // 已删 id 不再复活：CLI 的任务 id 是自增的，不会复用，同一 id 再出现只可能是
+      // 一条迟到的旧消息（重连回放重放了删除之前的那段）。
+      if (entry && !deleted.has(entry.id)) put(entry);
       continue;
     }
 
@@ -134,14 +177,16 @@ export function taskEntries(items: Item[]): TaskEntry[] {
       const id = str(input.taskId) || str(rec(it.structured)?.taskId) || (it.result ?? "").match(UPDATED_ID)?.[1] || "";
       if (!id) continue;
       if (str(input.status) === "deleted") {
+        deleted.add(id);
         list = list.filter((e) => e.id !== id);
         continue;
       }
+      if (deleted.has(id)) continue;
       const existing = list.find((e) => e.id === id);
       const status = taskStatus(input.status) ?? taskStatus(rec(rec(it.structured)?.statusChange)?.to);
       const subject = str(input.subject) || existing?.subject || "";
       if (!subject) continue;
-      upsert(list, {
+      put({
         id,
         subject,
         status: status ?? existing?.status ?? "pending",
@@ -152,11 +197,13 @@ export function taskEntries(items: Item[]): TaskEntry[] {
     }
 
     if (it.name === "TaskList") {
-      // TaskList 是快照视图：逐行 upsert，不删本地多出来的（可能是别的列表 id）。
+      // TaskList 是快照视图：逐行 upsert，不删本地多出来的（可能是别的列表 id），
+      // 但**已删的 id 不许写回来**——快照可能是删除之前那一刻拍的（见上面 deleted）。
       for (const line of (it.result ?? "").split("\n")) {
         const m = line.trim().match(LIST_LINE);
         if (!m) continue;
-        upsert(list, {
+        if (deleted.has(m[1])) continue;
+        put({
           id: m[1],
           subject: m[3].trim(),
           status: m[2] as TaskStatus,
@@ -165,7 +212,10 @@ export function taskEntries(items: Item[]): TaskEntry[] {
       }
     }
   }
-  return list;
+  // 上一轮及更早完成的项不再进面板（对齐 DSH 的 `turn/start` 清空语义）。
+  // Tasks API 没有整表快照，`TaskCreate` 只增不减，所以「清空」只能在这里按完成轮次过滤：
+  // 不滤的话做了几轮之后标题就是「9 已完成 · 1 进行中」，那个数字不再有信息量。
+  return list.filter((e) => e.status !== "completed" || doneTurn.get(e.id) === turns);
 }
 
 export function taskCounts(entries: TaskEntry[]): TaskCounts {

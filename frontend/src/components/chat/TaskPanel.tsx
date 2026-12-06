@@ -1,17 +1,34 @@
-// 对话里的任务面板（对齐 DSH 的任务清单）：标题一行报数量（已完成 / 进行中 / 待完成），
-// 默认收起，展开才是带状态的清单，贴在输入框上方。
+// 对话里的任务面板（对齐 DSH 的 `TodoPanel`）：图标 + 「任务」+ 一行数量，默认收起，
+// 展开才是带状态的清单，贴在输入框上方。
 //
 // 数据全部来自消息流（`lib/tasks.ts`），组件不存任务状态：面板因此天然跟着对话走、
 // 回放转录时也是同一份结果，不需要额外接口。
+//
+// 三件事都与 DSH 对齐，但**结论各有一处不同**，别照抄它的组件：
+//   - 状态标记用 `StateDot`：进行中是**转圈**（`ongoing`），不再是静态色点。这是全应用
+//     「在跑」的唯一视觉语言（侧栏对话行、子代理、顶栏都用它），任务面板没理由另讲一套。
+//   - 每一行**另带一句状态文字**（已完成 / 进行中 / 待完成）。DSH 只把状态放在
+//     `aria-label` 里，界面上靠颜色和形状区分——这边的圆点是 10px 的，浅色下
+//     「进行中」与「待完成」两档的直径一样、只差颜色，靠颜色认状态不行。
+//   - 完成项不划线（DSH 也不划）：灰字 + 对勾已经区分得开，划线会让一屏已完成的任务
+//     看着像被作废。
 import { useMemo, useState } from "react";
 import type { Item } from "../../lib/model";
-import { taskCounts, taskEntries } from "../../lib/tasks";
+import { taskCounts, taskEntries, type TaskStatus } from "../../lib/tasks";
 import { useT } from "../../lib/i18n";
-import { IconCheck, IconChevronRight } from "../common/Icons";
+import { IconChecklist, IconChevronRight } from "../common/Icons";
+import { StateDot, type StateDotState } from "../common/StateDot";
 
 interface Props {
   items: Item[];
 }
+
+/** 任务状态 → 状态标记（与 `TopBar` 的子代理标记同一套语义）。 */
+const TASK_DOT: Record<TaskStatus, StateDotState> = {
+  in_progress: "ongoing",
+  completed: "done",
+  pending: "off",
+};
 
 export function TaskPanel({ items }: Props) {
   const t = useT();
@@ -38,42 +55,51 @@ export function TaskPanel({ items }: Props) {
         className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11.5px] text-muted hover:bg-panel-strong/60 hover:text-ink"
         aria-expanded={open}
       >
-        <IconChevronRight size={13} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
+        <IconChecklist size={13} className="shrink-0 text-faint" />
         <span className="shrink-0 font-medium">{t("任务", "Tasks")}</span>
-        <span className="min-w-0 truncate text-[10.5px] text-faint">{summary}</span>
+        <span className="min-w-0 flex-1 truncate text-[10.5px] text-faint">{summary}</span>
+        <IconChevronRight size={13} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
       </button>
       {open && (
         <ul className="dsh-scroll max-h-60 space-y-1 overflow-y-auto border-t border-line px-3 py-2">
-          {entries.map((e) => (
-            <li key={e.id} className="flex items-start gap-2 text-[11.5px] leading-snug">
-              {e.status === "completed" ? (
-                <IconCheck size={12} className="mt-[1px] shrink-0 text-ok" />
-              ) : (
-                <span
-                  className={`mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full ${
-                    e.status === "in_progress" ? "bg-brand" : "bg-line"
-                  }`}
-                  aria-hidden="true"
-                />
-              )}
-              <span
-                className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${
-                  e.status === "completed"
-                    ? "text-faint"
-                    : e.status === "in_progress"
-                      ? "text-ink"
-                      : "text-muted"
-                }`}
-              >
-                {e.status === "in_progress" && e.activeForm ? e.activeForm : e.subject}
-              </span>
-              {e.blockedBy.length > 0 && e.status !== "completed" && (
-                <span className="shrink-0 text-[10.5px] text-faint">
-                  {t(`等待 #${e.blockedBy.join(", #")}`, `waiting on #${e.blockedBy.join(", #")}`)}
+          {entries.map((e) => {
+            const done = e.status === "completed";
+            // 进行中优先显示 `activeForm`（「正在写后端 fsapi」比「写后端 fsapi」更像
+            // 此刻发生的事），其余显示标题本身。
+            const label = e.status === "in_progress" && e.activeForm ? e.activeForm : e.subject;
+            const status = t(
+              { completed: "已完成", in_progress: "进行中", pending: "待完成" }[e.status],
+              { completed: "done", in_progress: "in progress", pending: "to do" }[e.status],
+            );
+            return (
+              <li key={e.id} className="flex items-start gap-2 text-[11.5px] leading-snug">
+                {/* 状态点是装饰：它表达的意思由下面那句状态文字说出来，
+                    屏幕阅读器读两遍没有意义。 */}
+                <span className="mt-[3px] flex shrink-0" aria-hidden="true">
+                  <StateDot state={TASK_DOT[e.status]} size={e.status === "in_progress" ? 12 : 10} />
                 </span>
-              )}
-            </li>
-          ))}
+                <span
+                  className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${
+                    done ? "text-faint" : e.status === "in_progress" ? "text-ink" : "text-muted"
+                  }`}
+                >
+                  {label}
+                </span>
+                {e.blockedBy.length > 0 && !done && (
+                  <span className="shrink-0 text-[10.5px] text-faint">
+                    {t(`等待 #${e.blockedBy.join(", #")}`, `waiting on #${e.blockedBy.join(", #")}`)}
+                  </span>
+                )}
+                <span
+                  className={`shrink-0 text-[10.5px] ${
+                    e.status === "in_progress" ? "text-brand" : "text-faint"
+                  }`}
+                >
+                  {status}
+                </span>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>
