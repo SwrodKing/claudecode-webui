@@ -133,23 +133,6 @@ export function isHostImagePath(path: string): boolean {
 }
 
 /**
- * 工具入参里的文件路径。
- *
- * 三种键都要认：`file_path`（Read / Edit / Write 的常规写法）、`path`（部分工具与
- * MCP 的写法）、`notebook_path`（NotebookRead / NotebookEdit）。只认第一个的话，
- * 笔记本类工具会显示成一行没有路径的「读取笔记本」。
- */
-export function filePathOf(input: unknown): string {
-  if (!input || typeof input !== "object") return "";
-  const obj = input as Record<string, unknown>;
-  for (const key of ["file_path", "path", "notebook_path"]) {
-    const value = obj[key];
-    if (typeof value === "string" && value.trim() !== "") return value.trim();
-  }
-  return "";
-}
-
-/**
  * 工作区外的图片：问后端要字节，就地弹窗预览。
  *
  * **为什么不交给飞牛宿主**（`openFnosFile`）：思维链里那些 `/tmp/123.png`、

@@ -2,10 +2,11 @@ import { useMemo } from "react";
 import { Collapsible } from "../common/Collapsible";
 import { IconWrench } from "../common/Icons";
 import { buildDiff, fileToolDiff } from "../../lib/diff";
+import { toolPathOf } from "../../lib/filePath";
 import type { ToolItem } from "../../lib/model";
 import { toolLabel } from "../../lib/tools";
 import { useT } from "../../lib/i18n";
-import { ToolFileRow, filePathOf } from "./ToolFileRow";
+import { ToolFileRow } from "./ToolFileRow";
 import { ToolImages } from "./ToolImages";
 import { ToolShell } from "./ToolShell";
 
@@ -55,7 +56,7 @@ export function EditCard({ item }: { item: ToolItem }) {
   const t = useT();
   // 与紧凑行共用 `fileToolDiff`：两处各算一次必然漂移（收起后增删行会消失）。
   const diff = useMemo(() => fileToolDiff(item), [item]);
-  const path = filePathOf(item.input);
+  const path = toolPathOf(item.input);
   return (
     <ToolShell
       item={item}

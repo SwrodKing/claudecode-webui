@@ -1159,3 +1159,60 @@ describe("轨迹跳转落在过程组上", () => {
     expect(spy).toHaveBeenCalled();
   });
 });
+
+/**
+ * 本轮文件变动卡片（参照 DSH 的 turn-tail 改动卡）：
+ * 挂在**轮末**，且与「过程收起」无关——它是这一轮的结果，不是过程。
+ */
+describe("本轮文件变动卡片", () => {
+  function editTurn(): Item[] {
+    return [
+      userItem(1),
+      {
+        id: "t1",
+        seq: 1,
+        ts: 0,
+        kind: "tool",
+        toolUseId: "tu1",
+        name: "Edit",
+        input: { file_path: "/w/a.ts", old_string: "a", new_string: "a\nb" },
+        result: "ok",
+        doneAt: 1,
+      } as Item,
+      assistantItem(2),
+    ];
+  }
+
+  it("轮结束且改过文件：卡片出现在这一轮末尾，整轮过程收起时也还在", () => {
+    render(<MessageList items={editTurn()} />);
+    expect(screen.getByText("已编辑 a.ts")).toBeInTheDocument();
+    // 默认（onComplete）收起了这一轮的过程，卡片不受影响。
+    expect(screen.getByText(/已完成/)).toBeInTheDocument();
+  });
+
+  it("这一轮还在跑就不画：计数每步都在变", () => {
+    setSessionRunning(true);
+    render(<MessageList items={editTurn()} />);
+    expect(screen.queryByText(/已编辑/)).toBeNull();
+  });
+
+  it("子代理面板（changedFiles=false）不画：同一批改动已经算进主轮", () => {
+    render(<MessageList items={editTurn()} changedFiles={false} />);
+    expect(screen.queryByText(/已编辑/)).toBeNull();
+  });
+
+  it("历史轮不画：卡片只属于最新一轮", () => {
+    // 第一轮改过文件，但它已经不是「本轮」——卡片点开只能看到当前磁盘上的文件，
+    // 不是那一轮的快照，所以整张卡不出现（那一轮的补丁在它自己的 Edit 卡片里）。
+    render(
+      <MessageList
+        items={[
+          ...editTurn(),
+          { id: "u2", seq: 9, ts: 0, kind: "user", text: "继续" },
+          { id: "a2", seq: 10, ts: 0, kind: "assistant", text: "好", streaming: false },
+        ]}
+      />,
+    );
+    expect(screen.queryByText(/已编辑/)).toBeNull();
+  });
+});

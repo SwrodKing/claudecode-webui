@@ -3,6 +3,7 @@ import { IconChat, IconFile, IconFileText, IconSubagent, IconTerminal, IconWrenc
 import { useT } from "../../lib/i18n";
 import { toolCallTitle, toolSummary } from "../../lib/tools";
 import { fileToolDiff } from "../../lib/diff";
+import { toolPathOf } from "../../lib/filePath";
 import { AgentBody, AgentCard, agentTitle } from "./AgentCard";
 import { AskQuestionBody, AskQuestionCard, askStatus } from "./AskQuestionCard";
 import { BashBody, BashCard } from "./BashCard";
@@ -11,7 +12,7 @@ import { GenericBody, GenericCard } from "./GenericCard";
 import { PlanBody, PlanCard, planStatus } from "./PlanCard";
 import { ReadBody, ReadCard, MultiEditBody, MultiEditCard } from "./ReadCard";
 import { WriteBody, WriteCard } from "./WriteCard";
-import { ToolFileRow, filePathOf } from "./ToolFileRow";
+import { ToolFileRow } from "./ToolFileRow";
 import { ToolShell } from "./ToolShell";
 import type { ToolRegistration } from "./types";
 
@@ -75,7 +76,7 @@ export function ToolCardHost({ item, dense = false }: { item: ToolItem; dense?: 
   const title = reg ? reg.title(item, t) : toolCallTitle(item.name, t);
   // 文件类工具的摘要就是路径：放进可点的 `ToolFileRow`（带体积与增删行），
   // 否则紧凑模式下这一行只显示一串点了没反应的绝对路径。
-  const filePath = FILE_ROW_TOOLS.has(item.name) ? filePathOf(item.input) : "";
+  const filePath = FILE_ROW_TOOLS.has(item.name) ? toolPathOf(item.input) : "";
   // MCP 调用只报工具名、不报参数：`mcp__ccweb-web__web_fetch` 后面再挂一串
   // `· {"query":"…"}` 既读不出什么，还把这一行剩下的宽度全占了。工具名本身
   // 已经说明这一步在调用谁（`toolLabel` 去掉 `mcp__<服务>__` 前缀）。

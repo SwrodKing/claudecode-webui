@@ -7,8 +7,9 @@ import { toolLabel } from "../../lib/tools";
 import { languageForPath } from "../../lib/highlight";
 import { useT } from "../../lib/i18n";
 import { CopyCodeButton } from "./CopyCodeButton";
-import { ToolFileRow, filePathOf } from "./ToolFileRow";
+import { ToolFileRow } from "./ToolFileRow";
 import { fileToolDiff } from "../../lib/diff";
+import { toolPathOf } from "../../lib/filePath";
 import { ToolImages } from "./ToolImages";
 import { ToolShell } from "./ToolShell";
 
@@ -78,7 +79,7 @@ export function MultiEditBody({ item }: { item: ToolItem }) {
 export function MultiEditCard({ item }: { item: ToolItem }) {
   const t = useT();
   const diff = useMemo(() => fileToolDiff(item), [item]);
-  const path = filePathOf(item.input);
+  const path = toolPathOf(item.input);
   return (
     <ToolShell
       item={item}
@@ -104,7 +105,7 @@ export function ReadBody({ item }: { item: ToolItem }) {
   // 语法按**文件路径**推断（`main.go` → Go、`README.md` → Markdown）：Read 的结果
   // 就是一份文件正文，围栏那条「模型自己写了语言标记」的路在这里没有——不推断的话
   // 读什么代码都是灰字一片。
-  const lang = languageForPath(filePathOf(item.input) ?? "");
+  const lang = languageForPath(toolPathOf(item.input) ?? "");
   return (
     <div className="space-y-2 px-3 py-2.5">
       <Collapsible
@@ -135,7 +136,7 @@ export function ReadBody({ item }: { item: ToolItem }) {
 
 export function ReadCard({ item }: { item: ToolItem }) {
   const t = useT();
-  const path = filePathOf(item.input);
+  const path = toolPathOf(item.input);
   // Read 读图时，卡片的路径点开就该看到那张图（字节已在 `item.images` 里）。
   const image = item.images?.[0];
   const imageSrc = image ? `data:${image.mediaType};base64,${image.data}` : undefined;

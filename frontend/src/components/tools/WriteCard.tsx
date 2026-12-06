@@ -2,10 +2,11 @@ import { useMemo } from "react";
 import { Collapsible } from "../common/Collapsible";
 import { IconWrench } from "../common/Icons";
 import { fileToolDiff, writeDiff } from "../../lib/diff";
+import { toolPathOf } from "../../lib/filePath";
 import type { ToolItem } from "../../lib/model";
 import { toolLabel } from "../../lib/tools";
 import { useT } from "../../lib/i18n";
-import { ToolFileRow, filePathOf } from "./ToolFileRow";
+import { ToolFileRow } from "./ToolFileRow";
 import { ToolImages } from "./ToolImages";
 import { ToolShell } from "./ToolShell";
 
@@ -45,7 +46,7 @@ export function WriteBody({ item }: { item: ToolItem }) {
 export function WriteCard({ item }: { item: ToolItem }) {
   const t = useT();
   const diff = useMemo(() => fileToolDiff(item), [item]);
-  const path = filePathOf(item.input);
+  const path = toolPathOf(item.input);
 
   return (
     <ToolShell

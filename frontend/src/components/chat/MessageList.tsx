@@ -24,6 +24,7 @@ import { isAnsweredAsk } from "../../lib/askQuestion";
 import { IconAlert, IconChevronDown, IconSpark } from "../common/Icons";
 import { useLocale, useT } from "../../lib/i18n";
 import { activeTurnIndex, turnsOf, windowStart, type Turn } from "../../lib/turns";
+import { turnChanges, type TurnChanges } from "../../lib/turnChanges";
 import {
   buildProcessRows,
   collapsedTurns,
@@ -46,6 +47,7 @@ import { forkTitle } from "../../lib/forkTitle";
 import { TurnCollapse } from "./TurnCollapse";
 import { WakeRow } from "./WakeRow";
 import { GoalRow } from "./GoalRow";
+import { ChangedFilesCard } from "./ChangedFilesCard";
 
 /**
  * 这一行是不是「过程」（收起时要藏掉的东西）。
@@ -280,6 +282,7 @@ const TurnRows = memo(function TurnRows({
   dividers,
   collapsed,
   dense,
+  latestChanges,
   onToggleTurn,
   onFork,
 }: {
@@ -299,6 +302,14 @@ const TurnRows = memo(function TurnRows({
    */
   collapsed: boolean[];
   dense: boolean;
+  /**
+   * **最新一轮**的文件改动汇总（`lib/turnChanges`）；`null` 表示它没改文件。
+   *
+   * 只画尾轮、不画历史轮，理由见 `MessageList` 里那条 `latestChanges` 的注释：
+   * 历史轮的卡片点开只能看到**当前磁盘**上的文件（我们没有按轮保存的 diff 快照），
+   * 那是拿旧轮的名义展示新内容。历史轮的过程里照旧有 `Edit` 卡片可查当时的补丁。
+   */
+  latestChanges: TurnChanges | null;
   onToggleTurn: (key: string, collapsed: boolean) => void;
   /** 「从这条回复分叉」；不传就不渲染那颗按钮（子代理面板不传）。 */
   onFork?: (row: number) => void;
@@ -309,6 +320,7 @@ const TurnRows = memo(function TurnRows({
       {spans.map((span, index) => {
         const isCollapsed = collapsed[index];
         const turnRows = rows[index];
+        const isTail = index === spans.length - 1;
         /**
          * 收起/展开那一行（DSH 的「已完成，用时 …」）。
          *
@@ -445,6 +457,15 @@ const TurnRows = memo(function TurnRows({
               }
               return <Fragment key={entry.key}>{content}</Fragment>;
             })}
+            {/* 本轮文件变动卡片：挂在**最新一轮的最后**（DSH 的 turn-tail 位置），
+                与过程收没收无关——它是这一轮的结果，不是过程。两条不画的条件：
+                ① 不是尾轮（历史轮，见 `latestChanges` 的注释）；
+                ② 这一轮没结束——那一刻计数还在变，结算卡会随着每一步工具调用跳数字。 */}
+            {isTail && span.finished && latestChanges !== null && (
+              <div className={dense ? "mt-3" : undefined}>
+                <ChangedFilesCard changes={latestChanges} />
+              </div>
+            )}
           </Fragment>
         );
       })}
@@ -459,6 +480,7 @@ export function MessageList({
   running: runningProp,
   cwd: cwdProp,
   forkable = true,
+  changedFiles = true,
 }: {
   items: Item[];
   empty?: string;
@@ -487,6 +509,18 @@ export function MessageList({
    * 截断分叉——按钮点了只会分叉主对话，语义完全不对。
    */
   forkable?: boolean;
+  /**
+   * 是否在**最新一轮**末尾画「本轮文件变动」卡片（`ChangedFilesCard`）。默认画（主对话区）。
+   *
+   * 历史轮不画：卡片的数据来自工具调用（不是按轮的 diff 快照），点开只能看到当前磁盘
+   * 上的文件，等于拿旧轮的名义展示新内容（详见 `latestChanges` 的注释）。
+   *
+   * **子代理面板必须传 `false`**：子代理的 Write / Edit 同时也在主轮的工具流里，
+   * 主轮的汇总已经算过它们；在子代理面板再画一张，同一批文件会被报两遍，而且
+   * 「本轮」在子代理面板里指的是子代理自己那份转录。参照 DSH：改动卡只挂在
+   * 主对话的 turn tail 上。
+   */
+  changedFiles?: boolean;
 }) {
   const t = useT();
   const locale = useLocale();
@@ -860,6 +894,26 @@ export function MessageList({
     () => spans.map((span) => buildProcessRows(shown.slice(span.start, span.end), grouping)),
     [spans, shown, grouping],
   );
+  /**
+   * **最新一轮**的文件改动汇总（`lib/turnChanges`）；历史轮不画，也不扫。
+   *
+   * 为什么只要尾轮：
+   *   - 我们的数据是工具调用推出来的，没有按轮保存的 diff 快照。历史轮的卡片点开只能
+   *     打开右侧栏里**当前**的文件，而它可能已经被后面的轮次改写——那是一个看起来能
+   *     「回顾那一轮」、实际给出别的内容的入口。历史轮真正的那份补丁仍在它的
+   *     `Edit` 卡片里（点开过程就能看）。
+   *   - 顺带省掉整段历史的逐帧重扫：流式输出时只需要盯最后一轮。
+   *
+   * 代价：用户发出下一条消息后，上一轮的卡片消失（它不再是「本轮」）。这正是这个卡片
+   * 的语义，消失的时机也正好落在「发消息、滚到底」那一刻。
+   *
+   * `changedFiles === false`（子代理面板）时**不扫**：卡片本来就不画。
+   */
+  const latestChanges = useMemo<TurnChanges | null>(() => {
+    if (!changedFiles) return null;
+    const tail = spans[spans.length - 1];
+    return tail ? turnChanges(shown.slice(tail.start, tail.end), cwd) : null;
+  }, [changedFiles, spans, shown, cwd]);
   /**
    * 每条回答该复制的整轮正文（`lib/process.replyCopy`）：只有本轮最终回答拿得到值，
    * 过渡正文拿不到——它们也就不用渲染复制按钮。
@@ -1561,6 +1615,7 @@ export function MessageList({
               dividers={dividers}
               collapsed={collapsed}
               dense={dense}
+              latestChanges={latestChanges}
               onToggleTurn={toggleTurn}
               onFork={forkFromReply}
             />

@@ -210,6 +210,9 @@ export function SubagentPanel({ sessionId, agentId }: { sessionId: string; agent
           // 子代理没有自己的转录文件可以截断分叉：这颗按钮在这里点了只会分叉主对话，
           // 语义完全不对，直接不给。
           forkable={false}
+          // 子代理的 Write / Edit 也在主轮的工具流里，主轮的改动卡已经算过；这里再画
+          // 一张就是同一批文件报两遍（见 `MessageList.changedFiles` 的注释）。
+          changedFiles={false}
         />
       </div>
     </div>

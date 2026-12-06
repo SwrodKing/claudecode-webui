@@ -82,3 +82,23 @@ export function baseName(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? path;
 }
+
+/**
+ * 工具入参里的文件路径。
+ *
+ * 三种键都要认：`file_path`（Read / Edit / Write 的常规写法）、`path`（部分工具与
+ * MCP 的写法）、`notebook_path`（NotebookRead / NotebookEdit）。只认第一个的话，
+ * 笔记本类工具会显示成一行没有路径的「读取笔记本」。
+ *
+ * 放在 `lib/` 而不是某张卡片的组件文件里：工具卡片（`ToolFileRow`）与本轮改动汇总
+ * （`lib/turnChanges`）都要用它，后者是纯函数、不能反过来 import 组件。
+ */
+export function toolPathOf(input: unknown): string {
+  if (!input || typeof input !== "object") return "";
+  const obj = input as Record<string, unknown>;
+  for (const key of ["file_path", "path", "notebook_path"]) {
+    const value = obj[key];
+    if (typeof value === "string" && value.trim() !== "") return value.trim();
+  }
+  return "";
+}
