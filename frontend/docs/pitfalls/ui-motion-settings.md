@@ -129,7 +129,11 @@
     **权限模式菜单没有「空模式」**：`""` 与 `default` 在 CLI 侧等价（不传参数就是 default），
     以前并排列出「标准模式 / 默认模式」两项，既重复、选中空值还会让后端报「mode 为空」。
     **列哪些档位由沙箱开关决定**（`permissionModesFor` / `sandboxModesUsable`，见根 AGENTS 坑库
-    [`4.27`](../../../docs/pitfalls/sandbox.md)）：沙箱开着时是「仅查看 / 工作区内修改 / 计划 / 完全权限」，关掉退回原生那五档。
+    [`4.27`](../../../docs/pitfalls/sandbox.md)）：沙箱开着时是「仅查看 / 工作区内修改 / 完全权限」，
+    关掉退回原生那四档（默认 / 接受编辑 / 不询问 / 完全权限）。
+    **「计划」两套菜单里都没有**（撤档的理由见 4.27）：它承诺的强制只读进程层面做不到。
+    但 `resolvePermissionMode` / `permissionModeOptionsFor` 仍要认得 `plan`——老记录里可能
+    还躺着它、CLI 也会自己报它，那时下拉要把它补进选项，否则 `Select` 拿不到选中项。
     当前值一律走 `resolvePermissionMode` 回落到**当前那一套**集合里——沙箱开关一变，
     老记录里的组合档就不在菜单里了，`Select` 拿到列表外的 value 会一个选中项都不显示。
     **每个选项带一句 `hint`**（`permissionModeHint`）：这几档单看名字分不清差别

@@ -50,7 +50,10 @@
     不要落到对话探测（白等 15 秒，原因还会变成 POST 的错误）。
   - 失败时 `attempts` 要把每条路径的状态与说明都带上（前端逐条列出来），
     只报最后一条的话，用户看不出「列表不在对话 base 底下」这件事。
-- **鉴权不再按协议分叉**：`x-api-key` 与 `Authorization: Bearer` 是同时可用的两种凭据
-  （不是二选一），`doAuth` 都发；列表 401 时仍用同一把密钥换 Bearer 重试一次。
+- **鉴权按「认证方式」只发一个头**（`doAuth`）：`x-api-key` 与 `Authorization: Bearer`
+  是二选一，由 `Provider.Auth` 决定——同一把密钥两个头都塞会让这个选择失去意义，也与对话
+  路径不一致（CLI 只发一个头）。**只有拉列表 / 探测时**才在被 401/403 拒后换另一种头重试
+  一次，结论经 `AuthInfo.SwitchedTo`（探测是 `ProbeResult.auth_switched_to`）带回界面，
+  提示用户把「认证方式」改过来——对话没有重试的机会。
   Gemini 的 `x-goog-api-key` 随协议一起删掉了。
 

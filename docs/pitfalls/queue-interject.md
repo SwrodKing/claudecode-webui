@@ -100,11 +100,17 @@
   中间这段空档 `running=false`，前端的 `turnSpans` 就把**唤醒轮已经吐出来的正文**当成
   收尾——思考与工具被折进「已完成」那一行，等 init 到了又铺开。用户看到的就是
   「子代理回报唤醒之后，主任务的思考过程又被收起了」（截图复现过）。
-  所以 `session` 在 `protocol.IsTaskNotificationOf(raw, "completed","failed","stopped","killed")`
-  且当前是 `StateReady` 时立刻 `setState(StateBusy)`。
-  **只认真正结束的状态**：`task_progress` / `task_updated` 是进行中的事件，把它们当成
-  新一轮开始，等待子代理的那一整段都会被算成「正在跑」，收起行永远不出现
-  （`TestTaskProgressDoesNotMarkBusy` 钉住这一条）。
+  所以 `session` 在 `protocol.IsTaskNotificationOf(raw, "completed", "failed")` 且当前是
+  `StateReady` 时立刻 `setState(StateBusy)`。
+  **只认 `completed` / `failed` 这两种**：只有它们真的会让 CLI 开一轮去回答那个回报。
+  `stopped` **不能算**——它来自 `stop_task`（用户点停止）与「上个会话残留任务」的补发，
+  实测 2.1.337 两种都只发 `task_updated` / `task_notification` / `background_tasks_changed`，
+  **没有新 init、没有正文、没有 result**；推进 busy 之后没有任何东西来收尾，状态永久卡在
+  busy（计时器一直走、停止键一直在，只能重启进程）。外部 kill 进程走的是 `failed`。
+  `killed` 只出现在 `task_updated.patch` 里、从不出现在 `task_notification`，列进去是条死条件。
+  **`task_progress` / `task_updated` 同样不算**：把它们当成新一轮开始，等待子代理的那一整段
+  都会被算成「正在跑」，收起行永远不出现（`TestTaskProgressDoesNotMarkBusy`、
+  `TestTaskNotificationStoppedDoesNotMarkBusy` 钉住这两条）。
   这和上一条是同一个 bug 的两半：**状态必须在「新一轮实际开始」的那一刻就翻**，
   晚一帧前端就会把中间那段真空期误判成收尾。
 

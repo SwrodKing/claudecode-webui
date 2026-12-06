@@ -92,11 +92,16 @@
   流式追加只重渲染最后一条；行上带 `content-visibility: auto` + `contain-intrinsic-size`，
   离屏行不参与布局绘制。**不做自己算高度的虚拟列表**：消息高度差异太大，容易抖，
   也会破坏浏览器查找与锚点。
-  **估算高度必须按行类型给**（`OFFSCREEN_TEXT` 120px / `OFFSCREEN_ROW` 32px）：统一用
-  120px 估一行 28px 的紧凑行时，展开一组 80 行会让滚动高度虚高 2000+px，随着行真正渲染
-  一路回缩——手机上表现就是「内容加载不过来 + 位置乱跳」。**过程组内部不做离屏跳过**
-  （`MessageRow` 的 `offscreen={false}`）：那一整块是用户主动展开的，行又便宜，
-  跳过只会让展开瞬间的高度反复回算。
+  **离屏跳过只给密集的单行过程行**（`OFFSCREEN_ROW`，`contain-intrinsic-size: auto 32px`）：
+  它们的高度稳定在一行（~28px），32px 的占位与真实值几乎一致，滚动中不会来回回缩。
+  **正文气泡与卡片不加**（原来那份 `OFFSCREEN_TEXT` / `contain-intrinsic-size: auto 120px`
+  已删）：一条回答可能是 60px，也可能是一张 2000px 的代码块或表格，估算必然差很远；
+  估算被真实高度替换时滚动高度会变、位置跟着跳，新进入视口的那一行还得在滚动帧里现算
+  布局——表现就是「滚起来上下的消息慢半拍」。条数窗口（`VISIBLE_STEP`）已经把 DOM
+  压住了，气泡这边交给浏览器自己的离屏绘制跳过。**不要为了「省一点」把正文重新加回
+  离屏跳过**，也不要再按行类型编估算高度。
+  **过程组内部也不做离屏跳过**（`MessageRow` 的 `offscreen={false}`）：那一整块是用户
+  主动展开的，行又便宜，跳过只会让展开瞬间的高度反复回算。
 - **对话区右侧有轮次刻度**（`MessageList` + `lib/turns.ts`）：每条用户消息一个刻度，
   点一下跳到那一轮（被 80 条窗口截掉时会先展开再滚），当前轮用强调色加宽；悬停变宽、
   `title` 显示该轮首行。刻度出现时（≥2 轮）隐藏原生滚动条并给内容留 `pr-9`，
@@ -427,9 +432,9 @@
     按距离判会当作「用户往上翻了」把跟随悄悄关掉——表现是「滚着滚着突然不跟了，得手动点
     一次回到底部」。现在只有 `scrollTop` 变小（往上滚）才停、滚动到底才恢复。
   - **`useFollowGrowth` 不自己按几何算贴底**：它只认调用方给的 `shouldFollow`
-    （`MessageList` 传 `stick`、`ProcessGroup` 传自己的 `bodyStick`）。在
-    `ResizeObserver` 回调里现算 `scrollHeight - scrollTop - clientHeight` 必然得出
-    「不贴底」（内容变高的瞬间 `scrollHeight` 已经变大、`scrollTop` 还没动），于是永远不跟。
+    （`MessageList` 传的是 `follow.following`）。在 `ResizeObserver` 回调里现算
+    `scrollHeight - scrollTop - clientHeight` 必然得出「不贴底」（内容变高的瞬间
+    `scrollHeight` 已经变大、`scrollTop` 还没动），于是永远不跟。
   - **滚动容器自身的高度变化也要重新贴底**（`MessageList` 的 ResizeObserver）：输入区上方的
     审批卡片、任务清单、「少女祈祷中」计时行出现/消失都会挤占它的高度。高度一变，`scrollTop`
     停在原处就不再是最底部（内容没动、视口变矮了），表现是「回到底部」按钮自己冒出来、还带个

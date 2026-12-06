@@ -48,7 +48,13 @@ export interface RightTabsState {
 }
 
 const STORAGE_KEY = "ccweb-right-tabs";
-/** 与后端 maxTerminals 一致：一个进程最多 8 个终端。 */
+/**
+ * 一个页面最多开几个终端标签。
+ *
+ * **不是后端的那个数**：后端 `gateway.maxTerminals` = 32 是「同一进程」的槽位，
+ * 多设备、分栏加起来共享；这里是单页面自己愿摆几排标签。别把两边改成同一个常量
+ * （改一边看不出问题，另一边的上限就跟着漂）。
+ */
 export const MAX_TERMINALS = 8;
 /** 存档本身的份数上限（只防一份被写坏的存档把界面撑爆）。 */
 const MAX_TABS = 32;

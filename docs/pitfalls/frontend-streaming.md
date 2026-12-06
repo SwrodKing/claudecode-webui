@@ -198,8 +198,11 @@
   `result` 里再给同一段原因——`applyResult` 若发现最后一条回答带 `apiError` 且已包含
   该原因，就不再重复。③ 模型拒答（refusal）的 result 是 `subtype:"success" + is_error:true`，
   `ResultBar` **不能把 "success" 当失败子类型展示**；`error_max_structured_output_retries`
-  已补中文。④ 进程异常退出目前只有「连接已关闭」横幅 + 重连按钮，没有退出原因
-  （`Session` 拿不到退出码，要说得更细得先让 Transport 暴露进程状态）。
+  已补中文。④ 进程异常退出**界面上什么都不显示**：`closed` 被当成正常状态（「这条对话的
+  进程没在跑」），没有横幅、没有重连按钮（见
+  [frontend/docs/pitfalls/conversation-flow.md](../../frontend/docs/pitfalls/conversation-flow.md)
+  规则 28 与 `frontend/AGENTS.md` 第 3 节）；也**没有退出原因**可用——`Session` 拿不到退出码，
+  要说得更细得先让 Transport 暴露进程状态。
 - **tool_result 里的图片不能当文本渲染**：base64 塞进 `<pre>` 会糊满整屏。
   `textOfContent` 只给 `[图片 image/png，约 12 KB]` 占位，图片本体进 `ToolItem.images`
   由卡片画缩略图（只放行 png/jpeg/gif/webp，单张 ≤ 4MB）。

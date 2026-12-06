@@ -99,7 +99,8 @@ src/
                        / Zoomable（ZoomBar + ZoomableImage：图片缩放条与按 zoom 撑开的图）
   components/layout/   Sidebar（工作区/对话列表）/ HoverPreview（悬浮概览外壳）/ ConversationPreview、WorkspacePreview（会话/工作区的概览内容）/ TopBar / TokenGate（访问鉴权页）/ SettingsDrawer（只留导航壳）
                        / AuthCallbackPage（飞牛授权回调页，不挂应用壳层）
-                       / FeaturePage（功能区整页视图外壳 PageShell + 模型/插件/MCP/技能四页）
+                       / FeaturePage（功能区整页视图的外壳与分派：模型 / MCP / 技能三页自己渲染
+                       PageShell，插件页由这里包一层，调度页与历史页各自渲染）
                        / SchedulePage（自动化任务）/ HistoryPage（历史记录）
                        / WorkspaceDialog / ModelsSettings / SkillsSettings / PluginsSettings / McpSettings / SearchSettings / BrowserSettings / DeploySettings
                        / ClaudeInstallPrompt
@@ -464,8 +465,11 @@ src/
   灰条目不是一类。走 `store.restartSession(id)`：按同一 id
   `close → POST /api/session {resume:id}`，转录与上下文都不丢；还没发过消息的空对话走新建
   分支（`restartSession` 自己判断；换 id 时不抢焦点，见下）。**必须 `askConfirm` 二次确认**，文案写明「正在进行的一轮
-  会被中断」——这里和切推理等级不同：那条会等这一轮 `result` 再重开（不在 busy 时杀进程），
-  这里是用户主动叫的重启，确认就立刻动手。空对话重开必然换 id，`setActive`/`connect` 只在
+  会被中断」。切推理等级也一样：那条在改了档位之后**立刻**按同一 id 重开（只有
+  `none` / `restart` 两种判定，**没有「等这一轮结束再重开」这一档**，见
+  `lib/providerForm.effortApply` 与 `frontend/docs/pitfalls/styles.md`）——
+  延迟重开是逐会话状态，和逐对话的档位一叠加就会让别的对话挂上一条假提示。
+  空对话重开必然换 id，`setActive`/`connect` 只在
   `activeId === id` 时才做：从侧栏重启一条**后台**的空对话，不该把正在看的那条顶掉。
 - **侧栏状态标记**（`lib/conversations.conversationStatus`，优先级从高到低）：待审批 →
   强调色圆点；进程 `busy`/`starting` → 进度环；完成但没看过 → 绿点；活跃但空闲 → 不画点；

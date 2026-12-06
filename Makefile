@@ -45,15 +45,17 @@ release: ## 发布构建
 
 # 取证版：**只用于排障，不要发布**。
 #
-# `CCWEB_DIAG_BUILD=1` 让 vite 不压缩、保留函数名并生成 sourcemap，用来复现
-# 「偶发白屏 + Minified React error #185」这类只有在生产产物里才出现、又因为压缩
-# 而完全读不出组件名的 bug。装上这份、重现一次，诊断块里的栈就带真名字。
+# `CCWEB_DIAG_BUILD=1` 让 vite 不压缩、保留函数名并生成 sourcemap，**并把 React 换成
+# 开发构建**——只关掉我们自己的压缩是不够的：react-dom 按 `process.env.NODE_ENV` 二选一
+# 引入，正式构建里打进包的永远是 production 版，错误文案仍是那句不可读的
+# `Minified React error #185`。开发版才带「useEffect 依赖每次都变」的告警与真组件名。
+# 装上这份、重现一次，诊断块里的栈就带真名字。
 #
 # 两条边界（见 frontend/vite.config.ts 的文件头）：
 #   - 产物 16MB（正式版约 2MB 的 dist，打进二进制约 20MB → 约 60MB）；
 #   - `.map` 里是完整源码，且后端把 `assets/*` 的缓存设成 immutable 一年——
 #     任何能访问前端的人都能下到它。拿到栈之后立刻重新 `make release` 覆盖掉。
-diag: ## 取证版构建（不压缩 + sourcemap，别发布）
+diag: ## 取证版构建（不压缩 + sourcemap + React 开发构建，别发布）
 	$(MAKE) build LDFLAGS="-X main.version=$(V)-diag" CCWEB_DIAG_BUILD=1
 
 frontend:

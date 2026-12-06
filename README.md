@@ -4,7 +4,7 @@
 baseurl 前缀反代到 unix socket，同时可直连一个 TCP 端口（默认 3141，根路径、不需要 baseurl）。
 后端常驻 claude 子进程，通过 `stream-json` 协议双向转发，
 主对话区不做终端模拟，全部是结构化渲染（消息流 / 工具卡片 / diff / 审批面板）。
-右侧栏额外提供工作区文件树、Git 面板与一个真正跑在 PTY 上的 bash 终端。
+右侧栏额外提供工作区文件树、Git 面板、执行轨迹与一个真正跑在 PTY 上的 bash 终端。
 
 ## 它解决什么问题
 
@@ -59,7 +59,9 @@ location /app/ccweb/ {
   关闭端口访问会断开所有 TCP 连接；
 - 密码要求：至少 8 位，同时包含字母与数字，不含控制字符；
 - 密码与页面内容都走明文 HTTP，跨不可信网络时请在前面加一层 HTTPS 反代；
-- 服务重启后登录会话失效（令牌只在内存里），需要重新输入密码；
+- 登录会话落盘（`access_sessions.json`，只存令牌的 SHA-256），**重启/升级不掉登录**；
+  有效期在「设置 → 访问」里配（12–72 小时，默认 24），改完对已登录设备也立刻生效。
+  改密码会让旧会话立刻失效；关闭端口访问不会清会话（关一下再开不用重输）；
 - 想只绑定某个网卡时用 `CCWEB_TCP_HOST=127.0.0.1`（默认绑定所有网卡）。
 
 ## 环境变量
@@ -74,15 +76,20 @@ location /app/ccweb/ {
 | `CCWEB_SETTINGS_FILE` | `$DATA_DIR/settings.json` | 持久化配置（含第三方端点、密钥与界面偏好），权限 0600 |
 | `CCWEB_WORKSPACES_FILE` | `$DATA_DIR/workspaces.json` | 授权目录与当前工作区，权限 0600 |
 | `CCWEB_CONVERSATIONS_FILE` | `$DATA_DIR/conversations.json` | 对话元数据（归档/删除/重命名/最近活跃），权限 0600 |
-| `CCWEB_CLAUDE_HOME` | `$DATA_DIR/claude` | 派给 claude 子进程的 HOME（登录态与转录落在这里） |
+| `CCWEB_CLAUDE_HOME` | `$DATA_DIR/claude` | 派给 claude 子进程的 HOME（登录态与转录落在这里）；旧变量 `CCWEB_HOME` 仍认，优先于它 |
 | `CCWEB_CLAUDE_VERSIONS` | `$DATA_DIR/claude/versions` | 托管 claude 的版本目录（每个版本一个子目录；部署页可删除未生效版本） |
+| `CCWEB_SCHEDULES_FILE` | `$DATA_DIR/schedules.json` | 自动化任务的持久化文件（`ccweb mcp-schedule` 读同一份） |
+| `CCWEB_BROWSER_DIR` | `$DATA_DIR/browser` | 内置浏览器运行时（固定版本 playwright + 内核）的根目录 |
 | `CCWEB_PROJECTS_ROOT` | `$HOME` | 首次启动时自动授权的默认目录 |
-| `CCWEB_PERMISSION_MODE` | 空 | 新会话默认权限模式 |
-| `CCWEB_MODEL` | 空 | 新会话默认模型 |
+| `CCWEB_PERMISSION_MODE` | 空 | 新会话默认权限模式（设置里没值时用它） |
+| `CCWEB_MODEL` | 空 | 新会话默认模型（设置里没值时用它） |
 | `CCWEB_TERMINAL_SHELL` | 空 | 右侧栏内置终端使用的 shell；空则依次尝试 `$SHELL` / `bash` / `sh` |
+| `CCWEB_TRIM_SOCKET` | `/var/run/trim_open_gateway_apiscope.socket` | 飞牛应用开放 API 的 apiscope unix socket（用于「已授权目录」） |
+| `CCWEB_DEBUG_ADDR` | 空（关闭） | 调试模式监听地址（等价于 `--debug`）：**强制只绑回环**、免访问密码但仍校验 `CCWEB_AUTH_TOKEN`，见 `docs/pitfalls/debug-mode.md` |
 
 常驻会话上限不在环境变量里：它和空闲回收、TCP 端口一样是**设置项**，在「设置 → CLI」
-里调（默认 8，范围 6–12；单会话约 176 MB 内存）。
+里调（常驻会话数默认 8、范围 6–12、步进 2；空闲回收默认 10 分钟、范围 5–60、步进 5；
+单会话约 176 MB 内存）。
 
 ## 工作区与授权目录
 
@@ -94,31 +101,38 @@ location /app/ccweb/ {
 - 添加时会先请飞牛把该目录的 ACL 授予应用用户（`authorizeUserFile`），用户取消就不登记。
   降级说明：脱离飞牛宿主（直连端口 / 本地开发）时跳过授权，按旧行为直接登记；
 - 每个工作区行有「更多」（重命名 / 在文件夹显示 / 删除工作区）和「＋」（在该工作区新建对话）；
-- 点工作区时自动打开它最近活跃的对话；没有对话才新建一条；
+- 点工作区行只**展开/收起**那一组的会话列表，不切当前工作区、也不替你打开旧对话；
+  换工作区只有两条路：点该组里的具体对话，或点行尾「＋」在该目录新建；
 - 对话创建只允许落在授权目录（及其子目录）内，直接调 API 传别的路径会得到 403；
-- 目录被移动/卸载时列表会标记「不可用」，当前工作区会退到第一个仍存在的目录。
+- 目录被移动/卸载时列表会标记「不可用」；当前工作区只在**被移除**时才切到列表里第一个
+  仍授权的目录（挂载点暂时消失不会自动换，NAS 的挂载常晚于服务启动）；
 
 相关接口（都需要鉴权）：`GET /api/fs/list` 浏览目录、`POST /api/fs/mkdir` 新建单层文件夹、
 `POST /api/workspaces/rename` 只改显示名（不动真实路径）。
 
-## 右侧栏：文件 / Git / 终端
+## 右侧栏：文件 / Git / 执行轨迹 / 终端
 
 对话区右上角的侧栏按钮（桌面和移动端都有）打开右侧栏。没开标签时是「开始页」——
-工作区文件 / Git / 新建终端三张卡片；文件与 Git 各占一个标签（单例），终端每个会话
-各占一个标签（`+` 菜单新建），标签自带 × 关闭，切走只隐藏不卸载：
+工作区文件 / Git / 执行轨迹 / 新建终端几张卡片；文件、Git 与轨迹是单例，每个文件一个
+标签，终端每次新建，标签自带 × 关闭、可**拖动换顺序**，切走只隐藏不卸载（终端 PTY 不会
+被重挂）。桌面还能**全屏**（铺满视口）与**分两栏**（两栏各自一排标签），移动端抽屉没有
+这两项。
 
 ### 文件
 
 - 工作区文件树按目录**懒加载**，默认隐藏点文件，可一键显示；
-- 点文件进入只读预览：文本（带行号，最多渲染 3000 行）、Markdown、图片、PDF；
-- 文本预览上限 1MB，超出会明确提示截断；二进制文件只显示大小与「新窗口打开」；
-- 每行有「更多」菜单；在飞牛宿主里是「在文件夹显示 / 复制路径 / 文件详情」，
-  不在宿主只留「复制路径」；
+- 点文件进入只读预览：文本（带行号，最多渲染 3000 行）、Markdown、HTML、图片、PDF，
+  以及 **Office OOXML**（docx/xlsx/pptx 就地解析，含 docm/xlsm/pptm）；
+  Markdown 与 HTML 可以切换「源码 / 渲染」两视图，HTML 的渲染视图跑在 sandbox iframe 里；
+- 文本预览上限 1MB，超出会明确提示截断；老格式 .doc/.xls/.ppt 与其它二进制只显示大小；
+  「新窗口打开」只在**图片 / PDF** 上出现（后端原始字节白名单就这两类）；
+- 每行有「更多」菜单：**引用到对话**、**下载**与**复制路径**在任何环境都有；在飞牛宿主里
+  再加「用默认应用打开 / 在文件夹显示 / 文件详情」；
 - 树只读，不做上传/重命名/删除——写操作交给 Claude 或终端。
 
 ### Git
 
-- 变更按 **Merge / Staged / Changes** 分组；同一个文件两侧都有改动（`MM`）会分别出现在两组，
+- 变更按 **合并冲突（Merge）/ 已暂存（Staged）/ 更改（Changes）** 分组；同一个文件两侧都有改动（`MM`）会分别出现在两组，
   行数徽标各算各的，不重复相加；
 - 点文件看 unified diff；行内按钮 stage / unstage / 丢弃工作区改动（丢弃需确认）；
 - 提交框支持 `Ctrl/⌘ + Enter`；只提交已暂存内容，冲突未解决时禁用；
@@ -133,17 +147,30 @@ location /app/ccweb/ {
 **没有**移植 dsh-better-sidebar 的多 worktree 切换、revert/cherry-pick 和
 AI 生成提交信息——这些要么依赖它的宿主事件日志，要么会把无头面板变成容易误操作的入口。
 
+### 执行轨迹
+
+把这条对话折成「一轮一条时间线」：模型请求 / 工具调用 / 子代理 / 事件四条泳道，
+用户输入是每条时间线开头的正文（不是一条泳道）。段与段之间的空隙**不填**——那要么是
+CLI 在两次请求之间调度，要么是上游还没吐字，画成某个实体就等于把「没测到」说成了
+「测到了」。点一段跳到对话区对应位置。
+
 ### 终端
 
 - 真正分配 PTY 的交互式 shell（`xterm.js` 只负责渲染），cwd 就是当前工作区；
-- 切换页签不会杀进程，关闭右侧栏会 SIGHUP 结束 shell（面板底部有提示）；
-- 每个连接一个终端，单进程最多 8 个；WebSocket 输出走二进制帧，ANSI 序列不会被 JSON 转义破坏；
+- 切换页签、收起整条右侧栏都只隐藏不卸载，终端 PTY 与跑着的命令继续活着；
+  关掉那个终端标签（或刷新页面）才 SIGHUP 结束 shell；
+- 一个页面最多开 **8 个终端标签**（后端对同一进程的上限是 32 槽位，多设备共享；
+  满了前端会先查 `/api/terminal/slots` 再说一句「先关掉一些」，不发起注定被拒的连接）；
+  WebSocket 输出走二进制帧，ANSI 序列不会被 JSON 转义破坏；
 - **仅 Linux**：PTY 依赖 `/dev/ptmx`，其他平台会显示明确的「不支持」提示；
 - shell 可用 `CCWEB_TERMINAL_SHELL` 指定。
 
 ### 安全边界
 
 - 所有 `/api/fs/*`、`/api/git/*` 都要求鉴权；`/ws/terminal` 走 `?token=`；
+  （调试模式 `--debug` 是唯一例外：它只绑回环、免访问密码但仍校验 `CCWEB_AUTH_TOKEN`，
+  且 `/api/fs/list`、`/api/fs/mkdir` 在那条通道上不受工作区围栏约束——所以它只用于排障，
+  `0.0.0.0` 之类的监听地址会被强制改写成 `127.0.0.1`，见 `docs/pitfalls/debug-mode.md`）；
 - `cwd` 必须落在已授权工作区内，相对路径解析符号链接后仍要留在工作区内；
 - Git 只调系统 `git` CLI，不经 shell，路径前加 `--literal-pathspecs`，rev/hash/分支前加
   `--end-of-options`；提交沿用用户全局 git 身份，从不设置 `user.name/email`；
@@ -164,17 +191,20 @@ AI 生成提交信息——这些要么依赖它的宿主事件日志，要么�
 
 行为：
 
-- 进入前端优先恢复上次打开的对话（localStorage）；没有则选当前工作区最近活跃的一条；
-- 上次的对话被归档/删除、或工作区一条对话都没有时，自动新建一条空对话；
-- 列表支持重命名、归档/取消归档、删除；「删除」会结束正在运行的进程并删掉磁盘上的转录
-  （含子代理记录），不可撤销；归档只从当前视图收起，转录保持不动；
+- 进入前端**只恢复上次打开的那条**（`ccweb-active-session`，且必须未归档）；
+  恢复不出来就摆新对话页。**没有「回落到当前工作区最近一条」**——那会让「记忆里的对话
+  已经不存在」变成悄悄站进另一条旧对话，接着说的时候上下文是别人的；
+- 当成新对话页时（`+`、或上次那条已被归档/删除）刷新后仍停在新对话页，不会被旧对话接走；
+- 列表支持重命名、归档/取消归档、置顶、分叉、删除；「删除」会结束正在运行的进程并删掉
+  磁盘上的转录（含子代理记录），不可撤销；归档只从当前视图收起，转录保持不动；
 - 历史记录页可以进「多选」批量删除（勾几条删几条，不提供全选）；
 - 历史记录页底部有「残留转录」一块：升级前用旧版本删掉的对话只在 `conversations.json`
   里留了墓碑、转录一直留在磁盘上，这块把它们列出来（带体积）供你决定是否清理。
   没有这类残骸时整块不显示；
 - 列表视图可分组（按工作区 / 树 / 单列表）、排序（手动 / 最近更新）、筛选已归档；
   手动排序支持拖拽与「更多」菜单里的上移/下移。视图偏好只存浏览器；
-- 空闲回收或后端重启后，点对话条目会用同一 id 恢复；切换工作区会打开该工作区最近的对话。
+- 空闲回收或后端重启后，点对话条目会用同一 id 恢复；侧栏行的时间与排序只看
+  `last_message_at`（用户自己说的话），打开一条历史对话不会把它顶到最前。
 
 > `--resume` 只恢复上下文，不会把历史消息重新推到 stdout；所以转录回放是必需的，
 > 不能只靠 CLI 输出重建界面。
@@ -198,8 +228,20 @@ AI 生成提交信息——这些要么依赖它的宿主事件日志，要么�
 模型、插件、MCP、技能中心、自动化任务与历史记录不在这里，它们是左侧栏功能区的整页视图
 （**模型排在功能区第一位**）：
 
-- **通用**：新建会话的默认权限模式（置顶）、主题（浅色 / 深色 / 跟随系统）、
-  界面语言（简体中文 / English）、会话字号（12–20px）；修改写入 `settings.json`。
+- **通用**：主题（浅色 / 深色 / 跟随系统，只存本机）、界面语言（简体中文 / English）、
+  会话字号（12–20px）、会话标题的生成节奏（首条消息 / 每条消息）、过程展示与收起时机、
+  繁忙时的发送行为（排队 / 插话，只存本机），最底部还有「自定义」——换掉计时行那句
+  「少女祈祷中」（显示宽度 6–12，汉字算 2，只存本机）。
+  主题、语言与这几项本机偏好都**不进** `settings.json`（语言与字号另有服务端一份给
+  首屏用），跨设备各看各的。
+- **CLI**：自上而下是默认会话模式（标准 / 极简；极简 = `--bare` 启动参数，工具只剩
+  Bash/Edit/Read、不加载 CLAUDE.md/技能/插件/MCP，**对话开始后就改不了**）、
+  **默认权限**（新建会话用哪一档）与
+  **命令沙箱开关**（两行紧挨着，档位集合跟沙箱走，见 `docs/pitfalls/sandbox.md`）、
+  常驻会话数（默认 8，范围 6–12，步进 2）、空闲回收（默认 10 分钟，范围 5–60，步进 5）、
+  子代理并发上限与递归深度，
+  最后是免审批命令前缀。页头写明：默认模式、默认权限与子代理那两项**只作用于新建会话**，
+  其余立即生效。
 - **加速**：两件事——为 claude 子进程设置 HTTP / HTTPS 代理（**只支持 http:// 与 https://**），
   以及指定 claude 里 npm / npx 使用的 **npm 镜像源**。两者都是进程启动环境变量，保存后
   `POST /api/settings/proxy` 会重启所有运行中的 claude 会话立即生效；
@@ -214,8 +256,10 @@ AI 生成提交信息——这些要么依赖它的宿主事件日志，要么�
   claude 的启动环境，让 claude 里跑的 npm / npx（比如用 `npx` 拉起的 MCP 服务器）也走国内源；
   也可选腾讯云 / 华为云 / 官方 registry，或选「不指定」跟随 claude 自己的 `.npmrc`。
   它**与「部署」页的下载源无关**：那边只管 claude 二进制从哪下载。
-- **模型**（左侧栏功能区第一项）：管理提供商。新建提供商时可以先从**预置提供商**里选（Anthropic、DeepSeek、
-  Z.AI、Kimi、Qwen、MiniMax、小米、OpenRouter 等 20+ 家），自动填 ID 与 Base URL；
+- **模型**（左侧栏功能区第一项）：管理提供商。新建提供商时可以先从**预置提供商**里选
+  （Anthropic、DeepSeek、Moonshot AI(Kimi)、Qwen、MiniMax、小米、Z.AI、OpenRouter、
+  Vercel AI Gateway、Cloudflare AI Gateway、GitHub Copilot、Fireworks、OpenCode 等 23 家，
+  含各自的国内/套餐变体），自动填 ID 与 Base URL；
   也可以选「自定义」手动填写 ID。预置只收录 **Anthropic 兼容端点**——原生 API 是
   OpenAI / Gemini / Bedrock 的服务这里注定跑不通，因此不在目录里。提供商列表在只有一个时默认展开、多个时默认折叠。每个模型可配置显示名（留空跟随模型 ID）、
   **推理强度档位**（`low` / `medium` / `high` / `xhigh` / `max`）和**图片输入支持**，
@@ -233,7 +277,11 @@ AI 生成提交信息——这些要么依赖它的宿主事件日志，要么�
   最大输出注入 `CLAUDE_CODE_MAX_OUTPUT_TOKENS`。
   聊天页的档位列表还会多出「默认」一档（见下一节）：它不传 `--effort`，推理等级由 API 自己决定。
   选中的档位作为 `--effort` 传给 claude 进程；切换档位后当前会话会按**同一 id 重开**
-  （`--resume`，上下文保留），进行中则等这一轮结束后再重开。
+  （`--resume`，上下文保留）。**没有「等这一轮结束再重开」这一档**：确认即立刻重开
+  （会中断正在进行的一轮，所以先弹二次确认）；档位没变或没有活着的进程时不问。
+  **模型 / 提供商 / 推理档位都是逐对话的**：在一条已有对话里选只改这一条（先落进
+  `conversations.json`，再重开），并顺手把它更新成「下一张新对话页的默认值」——
+  不会回头改别的已有对话。重开任何对话都读它自己那份记录，不回落全局默认。
 - **429 / 额度耗尽快速失败**：后端给 claude 注入 `CLAUDE_CODE_MAX_RETRIES=2`、
   `CLAUDE_CODE_OVERLOADED_RETRY_MAX_WAIT_MS=5000` 与
   `CLAUDE_CODE_NONSTREAMING_TIMEOUT_RETRIES=0`，避免 CLI 默认重试 10 次、约 2.5 分钟后
@@ -245,7 +293,10 @@ AI 生成提交信息——这些要么依赖它的宿主事件日志，要么�
   有工具在本地跑时不提示（那时本来就没有上游帧）。
 - **部署**：从 npm 平台包按版本下载 claude（x64 / arm64 / musl 自动匹配），可选
   npmmirror、腾讯云、华为云或官方 registry；下载后按官方 `dist.integrity`（sha512）校验，
-  镜像被换包会直接失败；安装中可以取消，临时目录会被清理。
+  镜像被换包会直接失败；安装中可以取消，临时目录会被清理。这一页还负责**命令沙箱的依赖**
+  （bubblewrap）：「工作区内修改」与「仅查看」两档靠它实现，装上之后沙箱会自动开启。
+  沙箱与权限档位的关系见 `docs/pitfalls/sandbox.md`——**沙箱只自动放行 Bash**，
+  Write/Edit 仍由权限档位判定。
 - **技能**（左侧栏功能区）：读写 SKILL.md——个人技能（对所有会话生效，落在 `CCWEB_CLAUDE_HOME/.claude/skills`）
   与项目技能（跟着当前工作区走）；claude.ai 同步来的技能只读。改完热加载，无需重启会话。
 - **MCP**（左侧栏功能区）：管理 claude 的两份 MCP 配置（用户级 `$CCWEB_CLAUDE_HOME/.claude.json`、
@@ -264,6 +315,13 @@ AI 生成提交信息——这些要么依赖它的宿主事件日志，要么�
 即 claude 原始转录）；设置入口只在侧栏底部。浏览器标题默认
 `Claude Code`，进入会话后显示当前会话名称；对话结束只显示耗时，不再显示花费。
 
+### 快捷键
+
+全部固定键位，速查面板本身是 `Mod+/`（`Mod`：macOS ⌘，其余 Ctrl）。其余一律
+`Mod+Alt+字母`（新建对话、收起侧栏、右侧栏、聚焦输入框、设置、中断本轮、字号 ±）——
+浏览器与飞牛宿主占掉了大量 `Mod+字母` / `Mod+数字` / `Mod+Shift+字母`。终端里不接管
+（`.xterm` 里 `Mod+Alt+` 常是转义前缀），输入法组合期与 AltGr 也不触发。
+
 ### 插话与待发送队列
 
 claude 干活时（回合进行中）你照样可以接着说话：
@@ -279,7 +337,9 @@ claude 干活时（回合进行中）你照样可以接着说话：
   工具挪不动或模型正在写正文时，它会改为中断这一轮再把消息读进去。
 - 中断（Esc / 停止按钮）或这一轮报错时，队列**不会**替你继续发，消息留在列表里，
   由你决定手动发还是删——按 Esc 的意图是停手，不该顺手把排队的消息灌进去。
-- 队列跟着对话走（切到别的对话不会串台），上限 8 条，只存在内存里（刷新页面会丢，和草稿一致）。
+- 队列跟着对话走（切到别的对话不会串台），上限 8 条，只存在内存里（刷新页面会丢）。
+  **输入框正文与附件相反**：正文按对话存浏览器本地、附件清单也存本地而字节存服务端，
+  刷新 / webview 被回收之后都还在。
 
 ### 附件
 
@@ -290,7 +350,15 @@ claude 干活时（回合进行中）你照样可以接着说话：
 - 文本文件：单文件 1MB，服务端按 UTF-8 校验后作为文本块附加；
 - 所有附件合计 10MB；WebSocket 帧上限已相应提高到 16MB。
 
-不支持的类型、超过限制或非 UTF-8 文本会在输入框上方直接报错。
+不支持的类型、超过限制或非 UTF-8 文本会在输入框上方直接报错。草稿的正文留在浏览器，
+附件的字节存在服务端（`$CCWEB_DATA_DIR/attachments`），所以刷新 / 切对话之后图还在。
+
+### 任务清单
+
+模型用 `TaskCreate` / `TaskUpdate` / `TaskList`（或 `TodoWrite`）时，对话区会出现一块
+可收起的任务面板：标题只报「已完成 · 进行中 · 待完成」的数量，展开才是清单。
+面板**从消息流现算**、不读磁盘上的 task 文件——读盘会把别的对话留下的任务一起翻出来。
+已完成项只保留本轮刚完成的，下一轮开始就清场。见 `docs/pitfalls/mention-tasks.md`。
 
 ## 第三方模型 / 中继接入
 
@@ -346,11 +414,15 @@ Qwen / MiniMax / 小米等的 `/anthropic` 路径），或者你自己架一层�
   「跳过权限」需要会话启动时带上能力开关 `--allow-dangerously-skip-permissions`
   （只是允许运行中切过去，不会以该模式启动），本应用给每个会话都带上；
   旧版本 CLI 没有这个开关时切换会报错并显示原因。
-  还没有活着的进程时（新对话、会话已结束），切换会写进「设置 → 通用 → 默认权限」，
-  建会话时生效。
+  还没有活着的进程时（新对话、会话已结束），切换会写进「设置 → CLI → 默认权限」，
+  建会话时生效；**计划模式不在菜单里**（它承诺的强制只读进程层面做不到，见
+  `docs/pitfalls/sandbox.md`），但模型自己调 `EnterPlanMode` 时计划卡片照常渲染。
 - **同一提供商内**切换：直接对当前会话发 `set_model`，立即生效，无需重开；
+  **例外是容量声明变了**（上下文窗口 / 最大输出不同）：那两个值在进程启动时就注入成
+  环境变量，所以同样会重开一次，界面也会先确认。
 - **跨提供商**切换（含会话创建时还没选模型的情况）：地址与密钥在进程启动时就固定了，
-  界面会**自动关闭并按相同目录重建会话**，随后正常对话。本轮正在运行时不允许切换。
+  所以按**同一 id** `close → POST /api/session {resume}` 重开（不是新建对话）。
+  界面先二次确认——重开会中断正在进行的一轮。
 
 > 早期版本用「default/opus/sonnet/haiku 四个别名槽位」手动映射，那套已废弃：
 > 现在只有「已添加模型 + 当前选中」，不再需要手填别名。
@@ -361,11 +433,18 @@ Qwen / MiniMax / 小米等的 `/anthropic` 路径），或者你自己架一层�
 
 ```
 $CCWEB_DATA_DIR/
-  ccweb.sock          # 唯一监听入口
-  settings.json       # 设置 + 界面偏好（0600）
-  workspaces.json     # 授权目录 + 当前工作区（0600）
-  conversations.json  # 对话元数据：标题/归档/删除/最近活跃（0600）
-  claude/             # claude 的 HOME：登录态、~/.claude/projects 转录
+  ccweb.sock            # 唯一监听入口（TCP 端口另开，不落文件）
+  settings.json         # 设置 + 界面偏好（0600）
+  workspaces.json       # 授权目录 + 当前工作区（0600）
+  conversations.json    # 对话元数据：标题/归档/置顶/删除/最近活跃（0600）
+  schedules.json        # 自动化任务（0600）
+  access_sessions.json  # TCP 登录会话（只存令牌的 SHA-256，0600）
+  mcp-disabled.json     # MCP「停用」暂存（不删配置，只是摘出 claude 的名单）
+  attachments/          # 草稿附件字节（内容寻址 sha256 + TTL 回收）
+  sandbox/              # 命令沙箱依赖 bubblewrap 的托管安装目录
+  browser/              # 内置浏览器运行时（playwright/<版本>/ + 内核）
+  plugins-available.json # 插件目录缓存（可随时重建）
+  claude/               # claude 的 HOME：登录态、~/.claude/projects 转录、versions/<版本>/
 ```
 
 会话转录读 `$CCWEB_CLAUDE_HOME/.claude/projects/**/*.jsonl`；侧栏的归档/重命名等状态
@@ -401,35 +480,51 @@ cd frontend && npm run dev    # Vite 开发服务器，需自行把 /api 与 /ws
 
 ```
 backend/
-  cmd/ccweb/            进程入口（配置装配、信号、emit 接线）
+  cmd/ccweb/            进程入口（配置装配、信号、emit 接线）+ MCP 子命令
+                        （ccweb mcp-web / mcp-browser / mcp-schedule）
   internal/
     config/             环境变量 → Config
     gateway/            unix socket、baseurl 剥离、路由、WS 升级、SPA
     wsframe/            最小 WebSocket 帧编解码（零第三方依赖）
     hub/                会话事件订阅与广播
+    atomicfile/         临时文件 + fsync + rename 的原子替换
     agent/              子域：claude 进程与会话
       protocol/         stream-json NDJSON 编解码与消息构造
       process/          定位 claude、参数拼装、环境净化、进程启动
       session/          单会话状态机（握手 / 轮次 / 审批 / 中断）
       manager/          会话池、上限、空闲回收
     history/            读取 ~/.claude/projects/**/*.jsonl（摘要 + 转录回放 + 子代理旁路转录）
-    conversation/       对话元数据（conversations.json：归档/删除/重命名/最近活跃/用量快照）
+    conversation/       对话元数据（conversations.json：归档/置顶/删除/重命名/最近活跃/用量快照）
+    attachstore/        草稿附件字节：内容寻址（sha256）+ 引用计数 + TTL 回收
     project/            工作目录枚举与校验、目录浏览器
     workspace/          授权目录与当前工作区（workspaces.json）
-    settings/           持久化配置（提供商/模型/密钥/界面偏好/代理）+ 端点探测
-    fsapi/              右侧栏文件树 / 预览的路径围栏
-    gitctl/             右侧栏 Git 面板（系统 git CLI）
+    envpath/            PATH 兜底（进程与子进程）
+    netproxy/           把「当前代理设置」翻译成 outbound 的 Transport
+    settings/           持久化配置（提供商/模型/密钥/界面偏好/代理/沙箱）+ 端点探测
+    fsapi/              右侧栏文件树 / 预览 / 原始字节的路径围栏
+    gitctl/             右侧栏 Git 面板（系统 git CLI，含 WatchSet 推送）
     terminal/           右侧栏 Linux PTY 终端
     claudebin/          claude 版本管理（npm 平台包下载、sha512 校验、切换）
+    browserbin/         内置浏览器运行时（固定版本 playwright + 内核，runner.mjs）
+    sandboxbin/         命令沙箱依赖 bubblewrap 的探测与托管安装
     skills/             技能管理（个人 + 项目 SKILL.md，synced 只读）
-    authz/              Bearer / query token 鉴权
+    mcp/                MCP 配置（用户级 .claude.json / 项目级 .mcp.json）
+    plugin/             插件与 marketplace（驱动 claude plugin --json）
+    search/             内置搜索客户端（DeepSeek Search / Fetch）
+    schedule/           自动化任务（只算时间、存任务、回调投递）
+    trimapi/            飞牛应用开放 API（apiscope unix socket）
+    authz/              通道鉴权：令牌 / PBKDF2 密码摘要 / TCP 登录会话
     webui/              前端产物内嵌（go:embed）
 frontend/
   src/transport/        线上协议类型 + WebSocket 客户端（含内置终端的二进制帧客户端）
-  src/lib/              纯函数：消息归一化、diff、路径解析、i18n、主题、用量换算、子代理收集
-  src/store/            zustand 全局状态（对话 / 右侧栏 / 技能）
+  src/lib/              纯函数：消息归一化、diff、路径解析、i18n、主题、用量换算、
+                        子代理收集、执行轨迹、代码高亮、Office 解析
+  src/store/            zustand 全局状态（对话 / 右侧栏 / 技能 / MCP / 插件 / 搜索 / 浏览器）
   src/components/       布局 / 聊天 / 工具卡片 / 审批 / 右侧栏 / 设置分页
 ```
+
+分层职责与「可以依赖/禁止依赖」见 [backend/AGENTS.md](backend/AGENTS.md) 与
+[docs/architecture.md](docs/architecture.md)。
 
 ## 协议要点（做二次开发必读）
 

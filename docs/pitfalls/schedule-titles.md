@@ -79,7 +79,7 @@
   所以 ccweb 自己直接 POST `{ChatBaseURL}/v1/messages`，只要纯文本输出。
 - **实现（`gateway/title.go` + `settings/title.go`）**：
   - 触发点在 `ws.go` 的 `prompt` 分支，用户消息写进 stdin 后异步发请求，**不等回合结束**；
-  - 两种节奏（设置 → CLI → 会话标题，只有这两档、没有关闭）：
+  - 两种节奏（**设置 → 通用** → 会话标题，只有这两档、没有关闭）：
     `first-prompt`（默认，仅 `!hadTranscript`）与 `every-prompt`（每条正常消息；
     插话 `priority=now` 不算）；
   - 模型复用**该对话记录的** `Provider` / `Model`（`conversation.Record`），不另设标题模型；

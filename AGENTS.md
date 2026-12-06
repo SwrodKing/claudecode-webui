@@ -46,10 +46,17 @@
    `/api/info` 的 `auth_required`/`auth_mode`/`channel` 必须按本次请求的通道回答，不能给全局答案。
 9. **日志只在异常/失败时输出**。不要加启动横幅、例行生命周期日志。
 10. **不提交构建产物**：`bin/`、`frontend/dist/`、`embed/assets/`、`.gocache/` 等见 `.gitignore`。
-11. **会话 cwd 必须在授权目录内**。`POST /api/session` / `/api/session/ensure` 都要过
-    `workspace.Allows`；`CCWEB_PROJECTS_ROOT` 是默认授权目录，不是任意路径的通行证。
-12. **恢复对话用 `manager.Resume`**（同一 id 去重），不要用 `Ensure`/`Create` 造新会话；
-    `Ensure` 只保留给旧客户端按目录兜底。后端预热与前端同时恢复时必须靠 createMu 去重。
+11. **会话 cwd 必须在授权目录内**。`POST /api/session` / `/api/session/ensure` 都走
+    `ensureCwdAuthorizedReal`（先 `EvalSymlinks`，再 `ensureCwdAuthorized`）。后者放行的
+    是 **`workspace.Allows` 或「正好等于 `CCWEB_PROJECTS_ROOT` 这个根目录」**——即
+    PROJECTS_ROOT 确实是一条例外，但它只豁免根目录本身、不豁免它下面任意子目录。
+12. **恢复对话用 `manager.ResumeWithModel`**（`Resume` 只是它的薄包装），不要用
+    `Ensure`/`Create` 造新会话。**去重不在 Resume 里**：`ResumeWithModel` 只做「已在跑就
+    返回现有 info」，真正的串行化在 `createOnce`（跨入口用 `"id:"+id` 键，按目录兜底用
+    `"cwd:"+abs`），所以新增起进程的入口要复用这两个键、别自己加锁。
+    `POST /api/session/ensure` 与 `Manager.Ensure` **目前没有前端调用方**
+    （`store.ensureSession` 是前端本地逻辑，不是这个接口），只剩单测在打，属待清理残留。
+    **后端没有启动预热**：`CCWEB_AUTO_START` 与 `main.go` 那个预热块已删，别加回来。
     唯一的例外是**新建后还没发过消息、claude 那边没有转录**的对话：它走
     `manager.StartFresh`（同一个 UUID 作 `--session-id`），id 不变、`--resume` 不参与。
     **前端只在「发消息」时才发起这次 resume**：`openConversation` 只回放转录、不发
@@ -68,7 +75,9 @@
     不要用「按 cwd ensure 一个新的」来恢复旧对话——那会造出新对话、丢掉上下文。
     **唯一的例外是 `/clear`**（claude 自己换了会话 id，见
     [docs/pitfalls/frontend-streaming.md](docs/pitfalls/frontend-streaming.md) 的 `conversation_reset`）：
-    我们跟着它走（`KindSessionReplaced` → `conversation.Rekey`，旧 id 留 `superseded_by` 墓碑）。
+    我们跟着它走，**四处一起改名**——`manager.Rename`（会话键）、`hub.Rekey`（订阅）、
+    定时任务 store 的 `RekeyConversation`、`conversation.Rekey`（`conversations.json`，
+    旧 id 留 `superseded_by` 墓碑）。漏任何一处都会出现「有的地方还认识旧 id」。
 17. **禁止模型回退**。`settings.Env()` 固定注入 `CLAUDE_CODE_NO_MODEL_FALLBACK=1`。
     CLI 会在好几条路径上悄悄换模型（可用性回退链、consent gate 替换、拒答回退）。
     界面上写着「当前模型」就必须真的是那个模型。
@@ -93,8 +102,8 @@
 
 | 文件 | 覆盖域（原 4.x） |
 |---|---|
-| [protocol-approval.md](docs/pitfalls/protocol-approval.md) | 协议时序 4.1 · 审批链路 4.2 · 模型提问 4.2.1 · CLI 撤回审批 4.2.2 · keep_alive 4.2.3 · 跨对话审批提示 4.2.4 · Go 侧坑 4.3 |
-| [persistence-replay.md](docs/pitfalls/persistence-replay.md) | 对话持久化 4.4 · WS 重连补事件（sync/replay）4.4.1 |
+| [protocol-approval.md](docs/pitfalls/protocol-approval.md) | 协议时序 4.1 · 审批链路 4.2 · 模型提问 4.2.1 · CLI 撤回审批 4.2.2 · keep_alive 4.2.3 · 跨对话审批提示 4.2.4 |
+| [persistence-replay.md](docs/pitfalls/persistence-replay.md) | Go 侧坑 4.3 · 对话持久化 4.4 · WS 重连补事件（sync/replay）4.4.1 |
 | [sidebar-terminal.md](docs/pitfalls/sidebar-terminal.md) | 右侧栏 / 终端 / Git 面板 / 文件预览 4.5 |
 | [fnos-acl.md](docs/pitfalls/fnos-acl.md) | 工作区 ACL 4.6 · 从飞牛选择文件 4.6.1 · 已授权目录 4.6.2 |
 | [frontend-streaming.md](docs/pitfalls/frontend-streaming.md) | 前端流式渲染 / system 帧 / 用量 / 主题 / 代码块 / `/clear` 换 id 4.7 |
@@ -114,6 +123,9 @@
 | [debug-mode.md](docs/pitfalls/debug-mode.md) | 调试模式 4.25 |
 | [shortcuts.md](docs/pitfalls/shortcuts.md) | 应用级快捷键 4.26 |
 | [sandbox.md](docs/pitfalls/sandbox.md) | 命令沙箱与权限档位 4.27 |
+
+前端侧的 41 条规则按主题拆在 [frontend/docs/pitfalls/](frontend/docs/pitfalls/)（8 份文件），
+索引表在 [frontend/AGENTS.md](frontend/AGENTS.md) 第 2 节。**改到前端哪个域就读哪份**，别只看这一张表。
 
 几条横切的高频规则（在任何域都可能碰到）：
 
@@ -137,7 +149,7 @@
 ```bash
 make dev                 # 开发构建 → bin/ccweb
 make release V=1.0.0     # 发布构建（-s -w）
-make diag                # 取证版：不压缩 + sourcemap（排障用，别发布，见 frontend/docs/pitfalls/security-rendering.md 规则 6）
+make diag                # 取证版：不压缩 + sourcemap + React 开发构建（别发布，见 security-rendering.md 6.2）
 make test                # 后端 + 前端全部测试
 make vet && make fmt
 make clean
@@ -209,7 +221,7 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       再也看不到那份还在磁盘上的转录」（`/clear` 踩过，见坑库 frontend-streaming）。
 - [ ] 侧栏那一行的时间/排序是否走了 `conversationTime()`（`last_message_at`）？
       拿 `last_active` 显示或排序就是把「打开历史对话 → 变刚刚 + 顶到最前」装回去
-      （两条时间轴，见坑库 conversations-sync）。
+      （三条时间轴，见坑库 conversations-sync）。
 - [ ] 是否新增了会被静默吞掉的 `system/*` 子类型？只有结构化字段（`api_retry`、`hook_response`、
       `status` 的压缩态）的那些**必须显式接**，否则就是「界面毫无反应」的一类 bug。
 - [ ] 转录回放是否过滤 sidechain/meta，并保留原始时间戳？被截断（20k 行 / 16MB）时有没有提示？
@@ -254,12 +266,14 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       （会话启动参数），**只改「问不问人」不改沙箱边界**，所以**沙箱关掉时必须整份失效**
       （`BashToolRulesFor` 的门）——没有沙箱时一份 allow 规则就是「免审批 + 无隔离」，
       实测能直接写穿工作区外。预填名单里不能有 `sed`（会盖掉 CLI 自带的 `sed -i`
-      危险检查），前缀里的括号/冒号/星号会拼出被 CLI 静默忽略的畸形规则（见坑库 sandbox）。
+      危险检查），前缀里的括号/冒号/星号会拼出被 CLI 静默忽略的畸形规则；**空格也不行**
+      ——`--allowedTools` 是逗号拼接的单个参数，`git status` 这种带空格的前缀在 CLI 那边会被
+      切分成两条规则、结果两条都失效（见坑库 sandbox）。
 - [ ] 是否补了测试（纯函数优先，组件用 Testing Library）？
 - [ ] `make test` 与 `npx tsc --noEmit` 是否都通过？
 - [ ] 排查「偶发白屏 / React #185」时，是否改用 `make diag` 取证版拿可读栈？
       生产包的栈只有 `index-abc.js:2626:7`，看不出是哪个组件；兜底页上的
-      「复制诊断信息」带构建标识与调用栈（见 frontend/docs/pitfalls/security-rendering.md 规则 6）。
+      「复制诊断信息」带构建标识与调用栈（见坑库 [security-rendering.md](frontend/docs/pitfalls/security-rendering.md) 6.1、6.2）。
       **取证版不要发布**：16M 产物 + `.map` 里有完整源码，而后端把 `assets/*`
       缓存成 immutable 一年。
 

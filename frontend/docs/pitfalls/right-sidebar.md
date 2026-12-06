@@ -101,7 +101,7 @@
    `sandbox=""` 同时禁掉脚本与 `allow-same-origin`，页面拿到的是不透明源，读不到本页
    localStorage（token 在那儿），也发不出同源请求；**内容走已经取回的文本，不走
    `/api/fs/raw`**——那条路的后端白名单只有图片/PDF，也不该为了预览把 `text/html` 变成一个
-   同源 URL。不要改用 `dangerouslySetInnerHTML`（规则 6，见 docs/pitfalls/security-rendering.md）。源码视图复用行号渲染，
+   同源 URL。不要改用 `dangerouslySetInnerHTML`（规则 6，见 [security-rendering.md](security-rendering.md)）。源码视图复用行号渲染，
    「仅渲染前 3000 行」的提示只在真的显示源码时出现。
    **源码行的长行默认按面板宽度折行**（`whitespace-pre-wrap` + `[overflow-wrap:anywhere]`，
    容器不要 `min-w-max`）：右侧栏宽度是拖出来的，窄栏里横向滚动条基本没法用；

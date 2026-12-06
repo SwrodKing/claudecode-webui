@@ -152,9 +152,10 @@
     会话直接失败。
 - **沙箱开关与默认权限要一起改**（后端 `handleApplySandbox` 用同一个 `Apply` 落下两个
   字段），但**只收敛落在另一套里的档位**（`manager.ResolveDefaultPermissionMode`，
-  前端 `resolvePermissionMode` 的镜像）：两套共有的 `plan` / `bypassPermissions` 是
-  用户显式选过的，切一下沙箱就被换掉等于吃掉他的选择（截图报过）。只剩另一套里才有
-  的档位才回落——开 → `workspaceEdit`，关 → `default`。
+  前端 `resolvePermissionMode` 的镜像）：`bypassPermissions`（两套都有）与 `plan`
+  （两套都没有，但老记录与 CLI 上报里仍会出现）是用户显式选过的，切一下沙箱就被换掉
+  等于吃掉他的选择（截图报过）。只剩另一套里才有的档位才回落——开 → `workspaceEdit`，
+  关 → `default`。
   不收敛的话，关掉沙箱后默认权限里躺着 `workspaceEdit`，它不在那一套集合里，
   下拉只能显示回落值，而下次新建会话仍按那条记录起（沙箱已关，成了「工作区内修改
   却没有沙箱」的怪档）。**回落值也不该是「列表第一项」**：那会把「仅查看」当默认，

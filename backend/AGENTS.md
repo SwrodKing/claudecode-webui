@@ -194,7 +194,7 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   `CLAUDE_CODE_AUTO_COMPACT_WINDOW` 是独立的全局设置，两者可同时存在。
   新增字段时保持老配置（只有 `models: ["id"]`）可读。
 - 推理强度没有控制请求，只在 `process.Args` 里用 `--effort` 固定；已有会话改强度
-  只能提示「新会话生效」，不要假装热切换。
+  只能按同一 id 重开进程（见下面「改档位靠重开会话」那条），**不要假装热切换**。
 - **档位只有两种来源**：模型声明的 `reasoning_efforts` 与界面自带的「默认」（`Selection.Effort`
   为空，不向 API 声明）。**没有每模型「默认强度」配置**，未选择就是「默认」——
   `DefaultEffort()` 不再回落到 `reasoning_efforts[0]`，旧配置里的
@@ -363,7 +363,10 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
 - `terminal` 在 Linux 上用 `/dev/ptmx` 自建 PTY；非 Linux 返回 `ErrUnsupported`。
   终端进程与 WS 连接同生命周期，`Close` 先 SIGHUP 整个会话，2 秒后 SIGKILL。
   PTY 输出必须走 WS 二进制帧，上行命令才用 JSON 文本。
-- 单进程最多 `maxTerminals`（8）个终端，槽位在升级 WS 前占用；超限直接 429。
+- 单进程最多 `maxTerminals`（32）个终端，槽位在升级 WS 前占用；超限直接 429，
+  前端建连前先查 `GET /api/terminal/slots` 给出可读提示。**前端标签数另有一道上限**
+  （`lib/rightTabs.MAX_TERMINALS` = 8，一个页面最多 8 个标签），与后端那 32 个槽位不是
+  同一个数——后者是「多设备加起来」的池子，别把两边改成同一个常量。
 
 ## 6. 网关规则（`internal/gateway`）
 
@@ -483,11 +486,11 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   `POST /api/conversations/fork`（复制出新会话，需过 `ensureCwdAuthorizedReal` 与转录存在性检查）、
   `DELETE /api/conversations?id=`（结束进程 + 删转录 + 写墓碑）、`GET /api/history/transcript?id=`（回放）。
   老版本软删除残骸：`GET /api/conversations/orphans`、`POST /api/conversations/orphans/purge`。
-- **两条时间轴别合并**：`Record.LastActive` 是「最后一次打开」（只由 `Touch` 推进，
+- **时间轴别合并**：`Record.LastActive` 是「最后一次打开」（只由 `Touch` 推进，
   只给 `LastFor` 选默认恢复哪一条）；`Record.LastMessageAt` 是「最后一次对话活动」
   （由 `NoteMessage` 推进，列表行的时间与排序**只用它**）。打开一条历史对话不推进
   后者——否则点一次它就变「刚刚」、还跑到列表最前，历史时间全部丢失。详见坑库
-  [conversations-sync](../docs/pitfalls/conversations-sync.md) 的「两条时间轴」一节。
+  [conversations-sync](../docs/pitfalls/conversations-sync.md) 的「三条时间轴」一节。
 - 预览路由：`GET /api/history/preview?id=` 返回会话最近一问一答（按需接口；前端的概览卡片
   现在只报标题/路径/状态，不展示正文，这条路由保留给以后或外部调用）。
   `history.LoadPreview` 只读转录尾部 64KB、跳过 sidechain/meta 与本地命令回显，

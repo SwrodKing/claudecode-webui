@@ -212,8 +212,12 @@
   （主 jsonl 没有 `system/task_*` 行，实测整份转录里一条 system 都没有）。所以
   `isTaskNotification` 不能把它直接丢掉，要先 `applyTaskNotification` 折进卡片
   （`<status>` → status、`<summary>`、`<usage>`，按 `tool-use-id` 匹配、回落 `<task-id>`；
-  `killed`/`stopped`/`cancelled` 记成 `stopped` 而不是失败），**然后留一条 `wake`**
-  （它同时是新的一轮，见上面那条）。
+  `killed`/`stopped`/`cancelled` 记成 `stopped` 而不是失败），**再看它开不开新一轮**：
+  只有 `completed` / `failed`（以及认不出 status 的）才留一条 `wake` 并切轮；
+  `stopped` **只折状态、不留任何消息项、不切轮**（`normalize/task.ts` 那句
+  `if (status === "stopped" && !opensTurn(t)) return folded`，同口径在
+  `transcriptRows.opensTurn` 与后端推进 busy 的那处）。留了就会凭空多出一个
+  「后台命令已停止」的唤醒框，刷新之后又消失。
   少了这一步，回放历史时那条子代理永远停在「运行中」。
   **同步子代理不受影响**：它的 tool_result 带 `<usage>`，照旧判完成。
   ③ **被中断（TaskStop）的子代理连通知都不写**——上面那条 `<task-notification>`
