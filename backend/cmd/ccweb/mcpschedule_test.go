@@ -197,3 +197,16 @@ func TestMCPScheduleToolDefs(t *testing.T) {
 		}
 	}
 }
+
+// instructions 是这条服务对模型说话的唯一位置（工具描述只说单个工具怎么用）。
+// 少了它，「别只在正文里答应提醒」这类跨工具的约定就没人说。
+func TestMCPScheduleHandshakeCarriesInstructions(t *testing.T) {
+	resp, ok := handleScheduleRPC(rpcRequest{ID: json.RawMessage(`1`), Method: "initialize"})
+	if !ok {
+		t.Fatal("initialize 没有回包")
+	}
+	result, _ := resp.Result.(map[string]any)
+	if s, _ := result["instructions"].(string); s != scheduleInstructions {
+		t.Fatalf("initialize 必须带 instructions: %q", s)
+	}
+}

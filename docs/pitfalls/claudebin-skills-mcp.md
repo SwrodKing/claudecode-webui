@@ -138,6 +138,13 @@
   `mcpForm.summarize` 对 `builtin` 条目只留文件名（`ccweb mcp-web`）；用户自己加的服务
   照旧整条显示（那是他填的，他得能认出来）。摘要不是唯一的泄漏面：探测失败时
   stderr 原文（可能带同样的路径）仍会照实显示，那是排障必需。
+- **内置服务的 `initialize` 必须带 `instructions`**：`mcp_instructions_delta` 那条注入列的
+  不是「连上了哪几个 MCP」，而是**哪几个 MCP 在握手时给了 `instructions`**。缺了这个字段
+  的服务在「上下文注入」里根本不出现（补之前实测 362 条 delta 里 354 条只有
+  `["ccweb-browser"]`、7 条 `["a2a","ccweb-browser"]`、1 条 `["a2a"]`，从来没有
+  web/schedule——而同一份转录的 `prompt_snapshot.tools` 里三个服务的工具都在）。
+  工具 `description` 只说单个工具怎么用，跨工具的约定（「别只在正文里答应提醒」
+  「搜索不可用时用浏览器兜底」）只能写在这里。三条内置服务都写了，新增服务时别漏。
 - 服务名会成为工具前缀 `mcp__<名字>__<工具>`，所以名字只允许 `[A-Za-z0-9._-]`；工具卡片
   仍然靠 `GenericCard` 兜底渲染，不要为某个 server 写专用卡片。
 

@@ -26,6 +26,15 @@
   `SetProxySource` 不会继承过来（`http.ProxyFromEnvironment` 只读启动时的环境变量）。
 - **定位 `settings.json` 复用 `config.Load`**，不要手拼路径、更不要用相对路径兜底：
   子进程的 cwd 是用户的工作区，`data/settings.json` 会去读工作区里那份文件。
+- **`initialize` 的 `instructions` 也要写**（`webInstructions`）：MCP 工具的 `description`
+  只说得清「单个工具怎么用」，说不清「这个工具顶替了谁」。会话参数里
+  `--disallowedTools WebSearch,WebFetch` 把内置那两个抹掉了，模型只看得见「工具没了」，
+  看不见原因。所以 `instructions` 里写清：这是替代品，以及调用失败时改用内置浏览器兜底。
+  **「没配密钥就用浏览器」那半句不能只写在这里**：没密钥时整条服务被摘掉，这段文字
+  不存在，见坑库 browser.md 的同名条目。
+- **内置搜索没配密钥 → 这条服务被摘掉 → 它的 instructions 也不存在**：模型那边看到的
+  是「一条联网工具都没有」，最容易的反应是凭记忆答。兜底提示放在
+  `ccweb-browser` 的 instructions 里（那条服务永远在）。
 - **MCP 工具默认是"延迟加载"的（2.1.325 起）**：默认开着 tool search，MCP 工具**不进**
   请求的 `tools` 数组，只在一条 system-reminder 里**一行一个裸名字**列出来（内置
   `WebSearch`/`WebFetch` 也在同一份名单里，实测 12 个工具 + `ToolSearch` +

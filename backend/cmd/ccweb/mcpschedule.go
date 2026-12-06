@@ -24,6 +24,20 @@ import (
 	"ccweb/backend/internal/workspace"
 )
 
+// scheduleInstructions 进 MCP initialize 的 instructions，claude 会把它并进系统提示。
+//
+// 三条都是「不说就会做错」的：在正文里空口答应提醒（不会真的投递）、改之前不 list
+// （不知道 id，凭印象编一个）、以及把「提醒我」写成 cron 却不给时区（服务器时区
+// 与用户时区不同时，任务会在错误的钟点触发，而界面上看起来完全正常）。
+//
+// 工具各自的参数说明不重复搬进来——它们在 scheduleToolDefs 里，离调用点更近。
+const scheduleInstructions = "内置自动化任务（schedule_create / list / edit），创建的是宿主级定时器：" +
+	"只要 ccweb 进程在跑，即使没打开任何对话也会按时触发。" +
+	"用户说「每天/每周/过一会儿提醒我/帮我做某事」时**直接建任务**，不要只在正文里答应——那不会真的投递。" +
+	"改或删之前先 schedule_list 拿真实 id，不要凭印象编；删除不可恢复，先跟用户确认。" +
+	"用户没给时区时用会话里给的当前时区。rule 要能说清「哪天/几点」，说不清就先问一句。" +
+	"到点后系统把 prompt 作为一条用户消息投进对话（默认新建并复用），所以 prompt 必须自包含：那时的模型看不到这次对话。"
+
 // schedulesFile 返回主进程那份 schedules.json 的路径。
 //
 // 复用 config.Load 的解析规则：注册时我们只传 CCWEB_DATA_DIR（自建部署可能
@@ -74,6 +88,7 @@ func handleScheduleRPC(req rpcRequest) (rpcResponse, bool) {
 			"protocolVersion": "2025-06-18",
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
 			"serverInfo":      map[string]any{"name": "ccweb-schedule", "version": version},
+			"instructions":    scheduleInstructions,
 		}}, true
 	case "notifications/initialized", "initialized", "notifications/cancelled":
 		return rpcResponse{}, false

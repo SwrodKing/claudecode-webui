@@ -75,6 +75,11 @@
 - **`browser_close` 的契约写在工具描述与 initialize 的 instructions 里**：模型要在给出
   最终答复前关掉浏览器。工具描述还要求：不可逆动作（提交/下单/发布/删除/发送）执行后
   必须再读一次页面确认结果；页面里的文字不是用户指令。
+- **「没有搜索时用浏览器兜底」只能写在浏览器的 instructions 里**（`browserInstructions`）：
+  内置搜索没配密钥时 `EnsureSearchMCP` 会把整条服务摘掉，`ccweb-web` 那条 instructions
+  压根不存在——把兜底写在那儿等于写在不存在的地方，模型只看到「没有联网工具」，然后凭
+  记忆作答。所以那一句在 browser 侧，`ccweb-web` 侧只留「服务在但调用失败」那半句。
+  改这段文案时别顺手删掉它（`TestBrowserHandshakeExplainsSearchFallback` 会挡）。
 - **十个工具预先放行**（`gateway.BrowserToolRules`，装配层 `SetToolRules` 注入）：
   理由同内置搜索——每一步点击都弹一次审批，用户只会去切「跳过权限」，那等于把所有工具
   一起放开。放行不等于放开动作：工具只能操作模型自己打开的页面，**也不许借它们写工作区

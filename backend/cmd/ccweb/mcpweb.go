@@ -32,6 +32,23 @@ const (
 	toolWebFetch  = "web_fetch"
 )
 
+// webInstructions 进 MCP initialize 的 instructions，claude 会把它并进系统提示。
+//
+// 只写工具描述里说不清的两件事：这条服务顶替的是 claude 自带的 WebSearch/WebFetch
+// （会话参数里那两个被 --disallowedTools 抹掉了，模型只看得见「工具没了」），
+// 以及调用失败时的退路——模型不知道宿主还装着一个内置浏览器。
+//
+// 别把工具各自的触发条件搬进来：那些在 toolDefs 的描述里，离调用点更近，重复一遍
+// 只会让每次请求都多几百字。
+//
+// **没配密钥时这段话根本到不了模型**：EnsureSearchMCP 会把整条服务摘掉（没有密钥
+// 就没有这条服务），所以「未配置 → 用浏览器」那半句必须也写进 browser 的
+// instructions（那里才是永远在的那条）。这里写它只为覆盖「服务在、但调用失败」。
+const webInstructions = "内置联网搜索（web_search / web_fetch），顶替 claude 自带的 WebSearch / WebFetch。" +
+	"调用报错（密钥没配、网关不通、额度用尽）时不要反复重试，改用内置浏览器 ccweb-browser 兜底：" +
+	"browser_open 打开搜索结果页或已知链接，browser_text 取正文，点进结果前先 browser_snapshot 拿 ref；" +
+	"用完 browser_close。两条路都不通就如实说「这次没联网查到」，不要凭记忆补全。"
+
 // 输出上限：搜索结果进的是主对话上下文，塞满会把上下文吃掉。
 const (
 	maxSearchText = 6000
@@ -155,6 +172,7 @@ func handleRPC(req rpcRequest) (rpcResponse, bool) {
 			"protocolVersion": "2025-06-18",
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
 			"serverInfo":      map[string]any{"name": "ccweb-web", "version": version},
+			"instructions":    webInstructions,
 		}}, true
 	case "notifications/initialized", "initialized", "notifications/cancelled":
 		return rpcResponse{}, false
