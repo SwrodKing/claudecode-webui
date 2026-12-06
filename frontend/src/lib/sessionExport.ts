@@ -1,6 +1,6 @@
 // 把当前会话导出为 Markdown（右上角「更多」菜单用）。
 // 不含费用信息：对话结束的统计里已经去掉了花费，导出也保持一致。
-import { wakeLabel } from "./model";
+import { goalLabel, wakeLabel } from "./model";
 import type { Item } from "./model";
 import { tr, type Locale } from "./i18n";
 
@@ -97,6 +97,12 @@ export function sessionToMarkdown({ title, cwd, items, locale = "zh", now = new 
         // 子代理的整份报告，塞进 Markdown 会让导出文件翻好几倍，而正文里主任务
         // 已经把它消化成结论了。要看原文的场合是界面里点开那条横条。
         lines.push(`> ${wakeLabel(item, locale)}`, "");
+        break;
+      case "goal":
+        // `/goal` 的目标状态：一句话引用块，带上条件原文（那才是这条的意义）。
+        // 判定理由另起一行——它是「为什么没达成」的唯一解释，塞进同一行会读成条件的一部分。
+        lines.push(`> ${goalLabel(item, locale)}: ${item.condition}`, "");
+        if (item.reason) lines.push(`> ${tr(locale, "理由", "Reason")}: ${item.reason}`, "");
         break;
       default:
         break;

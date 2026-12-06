@@ -69,10 +69,35 @@ export function applySystem(items: Item[], m: Raw, at: number): Item[] {
   }
 
   // Stop hook 的汇总：整条只有结构化字段，`hookErrors` 非空才值得说。
+  //
+  // **绝大多数是 `/goal` 的判定器**（实测 2.1.337：全库 8 次带错误的
+  // `stop_hook_summary` 全在设了目标的会话里）。判定器是个小模型，要求它只回
+  // `{"ok": bool, "reason": str}`；它回了别的（空、散文、截断的 JSON），CLI 就会依次
+  // 换模型重试（`tengu_hook_next_model`），全都失败才落到这里。
+  //
+  // 但**不能断言「一定是 goal」**：`/goal` 注册的就是一条普通的
+  // `{type:"prompt", prompt:条件}` Stop hook（CLI 的 `n9a`），用户自己在 settings 里
+  // 配的 prompt hook 形态完全相同、也会落进这条汇总。所以措辞说「停止检查」而不是
+  // 「目标判定」，只在能确定是 goal 时才提目标。
+  //
+  // 也不能把原文摊给用户：`Schema validation failed: [{"expected": "boolean",
+  // "code": "invalid_type", "path": ["ok"], …}]` 是 zod 的内部结构，用户读到只会
+  // 以为 ccweb 坏了。要如实说的是三件事——**哪个环节失败、这一轮会怎样、怎么办**。
+  // 原始报错留在 `title` 里（排查时要看得到），正文只给一句人话。
   if (m.subtype === "stop_hook_summary") {
     const errors = Array.isArray(m.hookErrors) ? m.hookErrors.filter((e) => typeof e === "string") : [];
     if (errors.length === 0) return items;
-    return pushSystem(items, at, "stop_hook_summary", `Stop hook 出错：${errors.join("；")}`);
+    const raw = errors.join("；");
+    // 判定模型回的不是它要的那个 JSON：这是唯一一种「hook 自己坏了」的形态，
+    // 其余（超时、上游 429）都是环境问题，照原文说更准。
+    const verdictBroken = errors.some((e) => /JSON validation failed|Schema validation failed/i.test(e));
+    // 判定失败在 CLI 里是 `{kind:"retry", cause:"goal_check"}`：自动退避重试，目标
+    // **不会**因此被清掉（清掉只有 `failed:true` 那条「不可能达成」）。
+    const text = verdictBroken
+      ? "停止检查失败：判定模型没有返回合法的 JSON，这一轮的条件检查没有生效（CLI 已自动换模型重试过）。" +
+        "设置的目标不会因此丢失，下一轮会再试；如果反复出现，说明当前提供商的模型不适合做判定，可以 /goal clear 后手动继续。"
+      : `Stop hook 出错：${raw}`;
+    return pushSystem(items, at, "stop_hook_summary", text, verdictBroken ? raw : undefined);
   }
 
   // 上下文压缩是回合之间真实发生过的事，转录里也有；不显示的话用户会以为
@@ -109,9 +134,24 @@ export function applySystem(items: Item[], m: Raw, at: number): Item[] {
   return items;
 }
 
-/** 追加一条 system 文本（清掉 ANSI：hook 输出与进度条会带颜色与光标控制）。 */
-function pushSystem(items: Item[], at: number, subtype: string | undefined, text: string): Item[] {
-  return [...items, { id: nextId(), seq: seqOf(items), ts: at, kind: "system", subtype, text }];
+/**
+ * 追加一条 system 文本（清掉 ANSI：hook 输出与进度条会带颜色与光标控制）。
+ *
+ * `title` 是「悬停才看」的原文（排查用）：像 Stop hook 的 zod 报错那种几十行 JSON，
+ * 摊在正文里会把对话撑满、也读不懂，但它确实是唯一能定位问题的一手信息——不能删，
+ * 只能挪到悬停里。
+ */
+function pushSystem(
+  items: Item[],
+  at: number,
+  subtype: string | undefined,
+  text: string,
+  title?: string,
+): Item[] {
+  return [
+    ...items,
+    { id: nextId(), seq: seqOf(items), ts: at, kind: "system", subtype, text, ...(title ? { title } : {}) },
+  ];
 }
 
 /**

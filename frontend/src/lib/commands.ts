@@ -18,12 +18,19 @@ import type { CommandInfo } from "../transport/types";
  * 不该在这里重复出现：模型与推理档位有胶囊、改名有自动标题、MCP / 配置 / 插件
  * 有设置页。两处入口必然漂移（同 `commandKind` 那条注释的道理）。
  *
- * 入选的三条全是 CLI **本地处理**的（实测不发模型请求、不写磁盘、不换会话 id、
- * 不改 manager 的 meta），而且界面上没有等价入口：
+ * 入选的都是**日常会用、且界面上没有等价入口**的内置指令。前三条还额外满足
+ * 「CLI 本地处理」（实测不发模型请求、不写磁盘、不换会话 id、不改 manager 的 meta）：
  *   - `compact`：压缩上下文。长对话必需；自动压缩只在阈值触发，手动这一档不可替代。
  *   - `context`：上下文占用**归因**（系统提示 / 工具 / MCP / 技能 / 记忆文件各多少）。
  *     底栏那个用量只给总数，回答不了「技能在偷我多少上下文」「AGENTS.md 到底加载了没」。
  *   - `usage`：会话花费与时长，CLI 是唯一可靠来源。
+ *   - `goal`：**这一条不是本地处理**——它是会话级 Stop hook，每轮结束由另一个小模型
+ *     判定条件满足没有（会真的发请求、花 token）。收它的理由只有一条：**界面上没有
+ *     等价入口**，而它是「让 Claude 一直干到做完」的唯一开关（自动化的连续执行全靠它）。
+ *     它的状态在 `attachment/goal_status` 里，前端已接（`GoalItem` / `GoalRow`）——
+ *     **没有那份渲染时不要把它加回来**：那会变成「按下去之后状态永远看不见」。
+ *     判据放宽这一条的代价是它比其他三条贵——知道这一点就够了，界面上不再加提示词
+ *     （菜单那一行只有中文短名与一句说明，多写一句就挤了）。
  *
  * **明确排除的**（每条都有具体理由，别顺手加回来）：
  *   - `clear`：CLI 会换会话 id，要走 `session.replaced` → `conversation.Rekey` 那条
@@ -51,6 +58,19 @@ export const PINNED_COMMANDS: CommandInfo[] = [
     builtin: true,
     description: "Show session cost, plan usage, and what's contributing to your limits",
   },
+  {
+    // 与 CLI 的 `goalNonInteractive` 定义对齐。注意它在 CLI 里是
+    // `get isHidden(){ return !isInteractive() }`——非交互宿主上才可见，而我们的
+    // initialize 回包里它**不一定出现**，所以必须走白名单而不是等 CLI 报上来
+    // （见上面那段注释）。
+    //
+    // **不带 `argumentHint`**：CLI 那边写的是 `[<condition> | clear]`，但菜单里
+    // 那一列是给「还有别的参数要填」的命令用的，`/goal` 多这一截只是噪音——用户点它
+    // 之后自然会在输入框里写条件。条件怎么写、怎么清掉，走 `description` 说清就够了。
+    name: "goal",
+    builtin: true,
+    description: "Set a goal — keep working until the condition is met",
+  },
 ];
 
 /**
@@ -65,7 +85,7 @@ export const PINNED_COMMANDS: CommandInfo[] = [
  *     `commands` 是空的）。这里**无条件**返回空，不依赖调用方传对：
  *     极简下这些指令按下去要么没有对象（压缩、上下文占用），要么 CLI 根本不认识。
  *
- * 顺序是**内置在前、技能在后**（`sortCommands` 也是这个方向）：内置只有三条，是
+ * 顺序是**内置在前、技能在后**（`sortCommands` 也是这个方向）：内置只有几条，是
  * 打开菜单就要看见的那几个；技能是磁盘上装出来的一大批，排在后面。反过来时第一屏
  * 全是技能名，`/compact` 反而要往下翻——而技能通常带名字前缀（`vue-` / `vercel-`），
  * 一旦超过一屏就把指令整个挤出去了。
@@ -77,7 +97,7 @@ export const PINNED_COMMANDS: CommandInfo[] = [
  *
  * 为什么要有磁盘兜底：技能就在 `<claude home>/.claude/skills` 与
  * `<cwd>/.claude/skills`，后端 `internal/skills` 本来就是读它的（设置 → 技能那页）。
- * 没有进程时菜单只剩三条内置，用户会以为技能没了（实测截图就是这么报的）。
+ * 没有进程时菜单只剩白名单那几条内置，用户会以为技能没了（实测截图就是这么报的）。
  */
 export function visibleCommands(
   cliCommands: CommandInfo[] | undefined,

@@ -4,6 +4,7 @@
 // 先经 lib/normalize 归一成这里的 Item，组件只认 Item。
 // 这样做的好处是工具卡片、流式去重、tool_use↔tool_result 配对都收敛在纯函数里，可单测。
 import type { UsageSnapshot } from "./usage";
+import { tr, type Locale } from "./i18n";
 
 export interface BaseItem {
   id: string;
@@ -243,6 +244,14 @@ export interface SystemItem extends BaseItem {
   kind: "system";
   subtype?: string;
   text: string;
+  /**
+   * 悬停才看的原文（排查用）。
+   *
+   * 有些系统提示的正文是人话，原始载荷却是一坨机器结构（典型：Stop hook 的 zod
+   * 报错，几十行 `{"expected":"boolean","path":["ok"]…}`）。摊在正文里读不懂也撑满
+   * 对话，但它确实是唯一能定位问题的一手信息，所以挪到这里而不是删掉。
+   */
+  title?: string;
 }
 
 /**
@@ -341,6 +350,69 @@ export interface WakeItem extends BaseItem {
   text: string;
 }
 
+/**
+ * `/goal` 的目标状态（`attachment/goal_status`）。
+ *
+ * CLI 的会话级 Stop hook：每轮结束时由**另一个小模型**判定「用户设的那个条件满足了
+ * 没有」，判定结果写成这条 attachment（结构与各种形态见
+ * `transcriptRows.goalStatusOf` 的表）。它既不是用户说的话，也不是过程行——它说的是
+ * **这条对话的目标现在怎么样了**，所以单列一种 Item，渲染成一条状态横条
+ * （`components/chat/GoalRow`）。
+ *
+ * **只画判定结果**：`sentinel` 那条（设 / 清目标的回执）不进 Item——条件原文已经在
+ * 用户那条 `/goal …` 气泡里，再画一条就是同一句话说两遍。见
+ * `transcriptRows.goalRowWorthShowing`。
+ *
+ * **来源只有磁盘转录**：stream-json 不下发 attachment（实测 2.1.337，见
+ * `transcriptRows.goalStatusOf`）。两条路都从转录读——打开对话时整份回放，
+ * 回合结束时由 `lib/transcript.tailGoalItems` 补末尾几条。
+ *
+ * **它不该进「轮」的切分**：状态行跟着回合末尾出现，按它切轮就会把一轮的收尾劈开。
+ * 轮锚点那几处（`turns.turnsOf` / `process.turnSpans`）只认 `wake` 与 `user`，
+ * 这里保持不参与即可；标题与摘要同理（`labels` / `trace` 只看正文）。
+ */
+export interface GoalItem extends BaseItem {
+  kind: "goal";
+  /** 用户设的条件原文，人话，直接显示。 */
+  condition: string;
+  /** 终态：达成了。 */
+  met: boolean;
+  /** 状态快照行（设 / 清目标的回执）。这类不进 Item，字段留着是为了类型完整。 */
+  sentinel: boolean;
+  /** 判定器说不可能达成（CLI 会顺手清掉目标，这条就是它的收尾）。 */
+  failed: boolean;
+  /** 判定器的理由（未达成 / 不可能达成时都有）。 */
+  reason?: string;
+  /** 终态那条带的统计（可缺；有就显示）。 */
+  iterations?: number;
+  durationMs?: number;
+  tokens?: number;
+}
+
+/**
+ * 目标状态条上那句话。
+ *
+ * 三档，**全是判定结果**（快照行根本不进 Item，见 `transcriptRows.goalRowWorthShowing`）：
+ *   - `failed` → 「目标无法达成」（CLI 随后清掉目标，这是它的收尾）；
+ *   - `met` → 「目标已达成」；
+ *   - 其余 → 「本轮未达成，继续」。
+ *
+ * 判序不能反：`failed` 与 `met` 理论上互斥，但 CLI 的 failed 行带的是 `met:false`，
+ * 先看 `met` 也能对；先看 `failed` 是为了让「判定器说不可能」优先于任何统计字段。
+ *
+ * **`sentinel` 分支不能加回来**：那是「设 / 清目标」的回执，条件原文已经在用户那条
+ * `/goal …` 气泡里，再画一条就是同一句话说两遍。CLI 自己的 TUI 也是
+ * `if(a.sentinel){return null}`。
+ */
+export function goalLabel(
+  item: Pick<GoalItem, "met" | "failed">,
+  locale: Locale | string | undefined = "zh",
+): string {
+  if (item.failed) return tr(locale, "目标无法达成", "Goal can't be achieved");
+  if (item.met) return tr(locale, "目标已达成", "Goal met");
+  return tr(locale, "本轮未达成，继续", "Not met yet, still going");
+}
+
 export type Item =
   | UserItem
   | AssistantItem
@@ -350,7 +422,8 @@ export type Item =
   | InterruptItem
   | ResultItem
   | ErrorItem
-  | WakeItem;
+  | WakeItem
+  | GoalItem;
 
 /**
  * 这个任务是不是子代理（Agent 工具起的），而不是后台命令 / MCP 调用。

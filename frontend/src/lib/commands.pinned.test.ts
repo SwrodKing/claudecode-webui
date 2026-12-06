@@ -54,6 +54,7 @@ describe("visibleCommands：内置走白名单，技能走 CLI", () => {
       "compact",
       "context",
       "usage",
+      "goal",
       "vue-best-practices",
     ]);
   });
@@ -71,6 +72,7 @@ describe("visibleCommands：没有 CLI 进程时用磁盘技能兜底", () => {
       "compact",
       "context",
       "usage",
+      "goal",
       "vue-best-practices",
       "vue-testing-best-practices",
     ]);
@@ -132,9 +134,15 @@ describe("diskSkillCommands：/api/skills 的条目折成菜单项", () => {
 });
 
 describe("PINNED_COMMANDS 的入选约束", () => {
-  it("三条都在，且都标 builtin（排序时落在「指令」组）", () => {
-    expect(PINNED_COMMANDS.map((c) => c.name)).toEqual(["compact", "context", "usage"]);
+  it("四条都在，且都标 builtin（排序时落在「指令」组）", () => {
+    expect(PINNED_COMMANDS.map((c) => c.name)).toEqual(["compact", "context", "usage", "goal"]);
     expect(PINNED_COMMANDS.every((c) => c.builtin === true)).toBe(true);
+  });
+
+  it("`goal` 不带 argumentHint——菜单里那一列是给「还有别的参数要填」的命令用的", () => {
+    // CLI 原字段是 `[<condition> | clear]`，摆在 `/goal` 后面只是噪音：用户点它之后
+    // 自然会在输入框里写条件。
+    expect(PINNED_COMMANDS.find((c) => c.name === "goal")?.argumentHint).toBeUndefined();
   });
 
   // 这几条都碰会话 id / 磁盘写 / manager meta，白名单里不能有它们。
@@ -151,6 +159,7 @@ describe("PINNED_COMMANDS 的入选约束", () => {
       "compact",
       "context",
       "usage",
+      "goal",
     ]);
     expect(matchCommands(visibleCommands([], false), "/co").map((c) => c.name)).toEqual([
       "compact",

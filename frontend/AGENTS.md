@@ -203,8 +203,11 @@ src/
 - **`/` 指令只显示本部署白名单 + 技能**（`lib/commands.visibleCommands`）：
   CLI 的 `initialize` 会报几十条内置命令（2.1.337 实测 52 条），绝大多数对这个部署没意义
   （cloud 会话 / design / plugin 作者工具 / workflow），而且**清单随版本漂移**。白名单是
-  `compact` / `context` / `usage`（都实测是 CLI 本地处理：不花模型、不写盘、不换会话 id、
-  不改 manager meta），界面上没有等价入口。**明确排除**：`clear`（换会话 id，走
+  `compact` / `context` / `usage` / `goal`。前三条实测是 CLI 本地处理（不花模型、不写盘、
+  不换会话 id、不改 manager meta），界面上没有等价入口；`goal` 是唯一例外——会话级
+  Stop hook，每轮真的发请求花 token，收它只因为界面上没有等价入口，且**必须同时有
+  `GoalRow` 那份 `attachment/goal_status` 渲染**（否则按下去之后状态永远看不见）。
+  **明确排除**：`clear`（换会话 id，走
   `session.replaced` 长链路）、`init`（生成 `CLAUDE.md`，而 CLI 只在**项目没有
   CLAUDE.md 时**才把 `AGENTS.md` 当项目指令加载——本仓库正是这种布局）、`model`/`effort`
   （有胶囊；且 `/model` 只改 CLI 进程，manager 的 `metas[id].Model` 不跟着变）、

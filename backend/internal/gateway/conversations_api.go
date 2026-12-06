@@ -1073,6 +1073,43 @@ func (s *Server) handleHistoryRows(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"rows": rows})
 }
 
+// 一次补读最多从转录尾部读多少字节 / 返回多少条判定结果。
+//
+// 目标判定紧跟在最后一轮后面（实测转录里它与 `stop_hook_summary` 同毫秒），512KB 足够
+// 覆盖「一轮里几十张工具卡片」的极端情况；再大就退化成了整份扫描，那正是这里要避开的。
+const (
+	tailGoalBytes = 512 << 10
+	tailGoalLimit = 8
+)
+
+// handleHistoryGoalTail 只从转录**末尾**取最近的目标判定结果（`/goal`）。
+//
+// 为什么需要这个接口：`/goal` 的判定结果只写在磁盘转录里——stream-json 不下发
+// attachment（实测 2.1.337，判定成功与失败的会话都验过）。前端因此只能「刷新之后
+// 才看到目标已达成」，而那次刷新要走整份转录回放。
+//
+// 前端在**回合结束**时调它一次（与 `locateRows` 同一时机），把结果接在消息流后面。
+// 与 `/api/history/transcript` 的分工：那个是「打开对话」时的整份回放，这个只回答
+// 「刚才那一轮有没有写下判定结果」，**不扫整份文件**（见 `history.TailGoalStatuses`）。
+func (s *Server) handleHistoryGoalTail(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		writeErr(w, "missing id", http.StatusBadRequest)
+		return
+	}
+	lines, err := history.TailGoalStatuses(s.d.HistoryDir, id, tailGoalBytes, tailGoalLimit)
+	if err != nil {
+		if errors.Is(err, history.ErrTranscriptNotFound) {
+			// 转录还没落盘（刚新建的对话第一轮还在跑）：这不是错误，就是「暂时没有」。
+			writeJSON(w, map[string]any{"lines": []any{}})
+			return
+		}
+		writeErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"lines": lines})
+}
+
 // maxLocateKeys 是一次定位请求能带的 key 上限。
 //
 // 一轮对话里「还没有行号的条目」最多几十条；给到 500 已经远超正常用量，

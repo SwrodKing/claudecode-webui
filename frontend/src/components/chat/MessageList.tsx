@@ -45,6 +45,7 @@ import { conversationTitle } from "../../lib/labels";
 import { forkTitle } from "../../lib/forkTitle";
 import { TurnCollapse } from "./TurnCollapse";
 import { WakeRow } from "./WakeRow";
+import { GoalRow } from "./GoalRow";
 
 /**
  * 这一行是不是「过程」（收起时要藏掉的东西）。
@@ -231,9 +232,19 @@ const MessageRow = memo(function MessageRow({
       // 后台任务唤醒了这一轮。它**不占用户气泡**（渲染成气泡就是一坨 XML），也不是
       // 过程（收起时不能藏——它是轮首的锚点），所以是独立的一条横条。
       return <WakeRow item={item} />;
+    case "goal":
+      // `/goal` 的目标状态（CLI 每轮结束的判定）。同一条路由:**不进用户气泡**（用户那句
+      // `/goal …` 已经是气泡了），也不进过程收起（它是「这条对话现在挂着一个什么目标」
+      // 的常驻状态，折起来就看不见了）。
+      return <GoalRow item={item} />;
     case "system":
       return (
-        <pre className="overflow-x-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl border border-line bg-panel px-3 py-2 font-mono text-[11px] leading-relaxed text-muted">
+        <pre
+          // 原始载荷（`title`）只给悬停看：像 Stop hook 的 zod 报错那种几十行 JSON，
+          // 摊在正文里读不懂、还把对话撑满，但排查时又确实要看。
+          title={item.title}
+          className="overflow-x-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl border border-line bg-panel px-3 py-2 font-mono text-[11px] leading-relaxed text-muted"
+        >
           {item.text}
         </pre>
       );

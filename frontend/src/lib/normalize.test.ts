@@ -23,8 +23,9 @@ import {
 } from "./normalize";
 
 import type { Item } from "./model";
-import { wakeLabel } from "./model";
+import { goalLabel, wakeLabel } from "./model";
 import { turnSpans } from "./process";
+import { itemsFromTranscript } from "./transcript";
 import { subagentsOnly } from "./backgroundTasks";
 
 function assistantText(text: string) {
@@ -443,6 +444,33 @@ describe("本地命令回显", () => {
     const text = "<command-name>/model</command-name>\n这条是我想问的";
     expect(isLocalCommandEcho(text)).toBe(false);
     expect(applyCLI([], userText(text))).toHaveLength(1);
+  });
+
+  it("`assistant` 通道的本地命令回执也丢弃（`/goal` 的 `Goal set:` 就是它）", () => {
+    // 回归（实测截图）：实时流里 CLI 把 `/goal` 的结果包成一条 assistant 帧
+    // （`model: "<synthetic>"` + `local_command_source`），`applyAssistant` 不认识它，
+    // 界面上就多出一条模型"说的" `Goal set: 找1篇新闻`——**刷新后消失**（转录里它是
+    // `system/local_command`，被下面的分支丢掉）。
+    const line = {
+      type: "assistant",
+      local_command_source: "<local-command-stdout>Goal set: 找1篇新闻</local-command-stdout>",
+      message: {
+        role: "assistant",
+        model: "<synthetic>",
+        content: [{ type: "text", text: "Goal set: 找1篇新闻" }],
+      },
+    };
+    expect(applyCLI([], line as never)).toEqual([]);
+  });
+
+  it("普通 assistant 帧带别的 local_command_source 也按回显处理", () => {
+    // `/model` / `/clear` 同理：回执都不该当成模型正文。
+    const line = {
+      type: "assistant",
+      local_command_source: "<local-command-stdout>Set model to `x`</local-command-stdout>",
+      message: { role: "assistant", content: [{ type: "text", text: "Set model to `x`" }] },
+    };
+    expect(applyCLI([], line as never)).toEqual([]);
   });
 
   it("system 通道的命令回显也丢弃", () => {
@@ -2995,7 +3023,40 @@ describe("system 消息里的可显示状态", () => {
       hookErrors: ["JSON validation failed"],
     });
     expect(bad).toHaveLength(1);
-    expect((bad[0] as { text: string }).text).toContain("JSON validation failed");
+    // 原始报错挪到 title（悬停看），正文说人话。
+    expect((bad[0] as { title?: string }).title).toBe("JSON validation failed");
+  });
+
+  it("判定器返回非法 JSON 时，正文说人话、原始 zod 报错只进 title", () => {
+    // 回归（实测截图）：正文里摊着 `Schema validation failed: [{"expected":"boolean",
+    // "path":["ok"],"message":"Invalid input: expected boolean, received undefined"}]`，
+    // 用户只会以为 ccweb 坏了。全库 8 次都出现在设了目标的会话里，但措辞不能断言
+    // 一定是 goal（用户自配的 prompt Stop hook 形态相同）。
+    const raw =
+      'Schema validation failed: [\n  {\n    "expected": "boolean",\n    "code": "invalid_type",\n' +
+      '    "path": [\n      "ok"\n    ],\n    "message": "Invalid input: expected boolean, received undefined"\n  }\n]';
+    const items = applyCLI([], { type: "system", subtype: "stop_hook_summary", hookErrors: [raw] });
+    const text = (items[0] as { text: string }).text;
+    expect(text).not.toContain("expected");
+    expect(text).not.toContain("invalid_type");
+    expect(text).toContain("停止检查失败");
+    // 三件事要说清：判定没生效、目标不会丢、怎么办。
+    expect(text).toContain("没有生效");
+    expect(text).toContain("不会因此丢失");
+    expect(text).toContain("/goal clear");
+    expect((items[0] as { title?: string }).title).toBe(raw);
+  });
+
+  it("别的 Stop hook 错误（超时 / 上游 429）照原文说，不套「停止检查失败」", () => {
+    const items = applyCLI([], {
+      type: "system",
+      subtype: "stop_hook_summary",
+      hookErrors: ["Hook evaluator API error: 429"],
+    });
+    const text = (items[0] as { text: string }).text;
+    expect(text).toContain("429");
+    expect(text).not.toContain("停止检查失败");
+    expect((items[0] as { title?: string }).title).toBeUndefined();
   });
 
   // 模型回退在 ccweb 里已经用 CLAUDE_CODE_NO_MODEL_FALLBACK 关掉了，但旧版本 /
@@ -3487,5 +3548,161 @@ describe("实时流的 stopped 通知：不切轮，但要留一条灰条", () =
       status: "completed", summary: "Background command done",
     } as never);
     expect(items.some((i) => i.kind === "wake")).toBe(true);
+  });
+});
+
+/**
+ * `/goal` 的目标状态（`attachment/goal_status`）。
+ *
+ * 结构取自真实转录（2.1.337，`entrypoint: "sdk-cli"`，就是本项目这条通道）：
+ *
+ *   {"type":"attachment","attachment":{"type":"goal_status",
+ *    "met":false,"sentinel":true,"condition":"分阶段找50篇新闻"}}
+ *
+ * 四种形态的字段组合见 `transcriptRows.goalStatusOf` 那张表。
+ */
+describe("normalize：/goal 的目标状态", () => {
+  const goalRow = (att: Record<string, unknown>) =>
+    ({ type: "attachment", attachment: { type: "goal_status", ...att } }) as never;
+  const goalItems = (items: Item[]) => items.filter((it) => it.kind === "goal") as Extract<Item, { kind: "goal" }>[];
+
+  it("快照行（设 / 清目标的回执）不产出 Item——条件已经在用户气泡里", () => {
+    // 回归（实测截图）：横幅与用户气泡并排重复同一句话。CLI 自己的 TUI 对 sentinel
+    // 行也是直接 `return null`。
+    expect(applyCLI([], goalRow({ met: false, sentinel: true, condition: "分阶段找50篇新闻" }))).toEqual([]);
+    // `/goal clear` 写的 {met:true, sentinel:true} 同样是回执（哨兵构造函数里 met 的
+    // 位置含义是「目标还算不算数」），也不能画成「目标已达成」。
+    expect(applyCLI([], goalRow({ met: true, sentinel: true, condition: "分阶段找50篇新闻" }))).toEqual([]);
+  });
+
+  it("达成行进 Item，并带上 CLI 给的统计", () => {
+    const items = applyCLI(
+      [],
+      goalRow({ met: true, sentinel: false, condition: "找满 50 篇", iterations: 7, durationMs: 900000, tokens: 134900 }),
+    );
+    const [goal] = goalItems(items);
+    expect(goal.met).toBe(true);
+    expect(goal.iterations).toBe(7);
+    expect(goal.durationMs).toBe(900000);
+    expect(goal.tokens).toBe(134900);
+    expect(goalLabel(goal, "zh")).toBe("目标已达成");
+  });
+
+  it("既没达成也不是快照 → 本轮未达成（判定器给的 reason 要带上）", () => {
+    const items = applyCLI(
+      [],
+      goalRow({ met: false, sentinel: false, condition: "写完全部测试", reason: "还有 3 个文件没写" }),
+    );
+    const [goal] = goalItems(items);
+    expect(goal.reason).toBe("还有 3 个文件没写");
+    expect(goalLabel(goal, "zh")).toBe("本轮未达成，继续");
+    expect(goalLabel(goal, "en")).toBe("Not met yet, still going");
+  });
+
+  it("failed（判定器说不可能达成）单独一档，并带 reason", () => {
+    // CLI 在 failed 之后会清掉 activeGoal——这条就是目标的收尾，不是「继续」。
+    const items = applyCLI(
+      [],
+      goalRow({
+        met: false,
+        sentinel: false,
+        failed: true,
+        condition: "等一个不会出现的文件",
+        reason: "impossible",
+        iterations: 3,
+      }),
+    );
+    const [goal] = goalItems(items);
+    expect(goal.failed).toBe(true);
+    expect(goal.reason).toBe("impossible");
+    expect(goalLabel(goal, "zh")).toBe("目标无法达成");
+    expect(goalLabel(goal, "en")).toBe("Goal can't be achieved");
+  });
+
+  it("没有 condition 的行不算目标状态（别造一条空横条）", () => {
+    const items = applyCLI([], goalRow({ met: true, sentinel: false }));
+    expect(goalItems(items)).toEqual([]);
+  });
+
+  it("别的 attachment 不受影响（仍然被过滤掉）", () => {
+    const items = applyCLI([], { type: "attachment", attachment: { type: "some_future_thing" } } as never);
+    expect(items).toEqual([]);
+  });
+
+  it("插话那条 attachment 照旧还原成用户气泡", () => {
+    // 同一个入口分了两条路，别让 goal 的接入把 queued_command 挤掉。
+    const items = applyCLI([], {
+      type: "attachment",
+      attachment: { type: "queued_command", prompt: [{ type: "text", text: "补一句" }], source_uuid: "u1" },
+    } as never);
+    expect(items).toHaveLength(1);
+    expect(items[0].kind).toBe("user");
+  });
+
+  it("`/goal <条件>` 的包装行还原成用户气泡（刷新后不能只剩横幅）", () => {
+    // 回归（实测截图）：CLI 把所有斜杠命令都写成 `<command-name>/x</command-name>`
+    // 包装的 user 行，`isLocalCommandEcho` 把 `/goal` 一起丢了。于是刷新前有气泡
+    // 没横幅、刷新后有横幅没气泡——用户会以为自己的提问被吞了。
+    const wrapped =
+      "<command-name>/goal</command-name>\n            <command-message>goal</command-message>\n" +
+      "            <command-args>分阶段找10篇新闻</command-args>";
+    const items = applyCLI([], { type: "user", message: { role: "user", content: wrapped } } as never);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ kind: "user", text: "/goal 分阶段找10篇新闻" });
+  });
+
+  it("`/goal` 不带参数时还原成 `/goal`（回显里没有 args）", () => {
+    const wrapped =
+      "<command-name>/goal</command-name>\n            <command-message>goal</command-message>\n" +
+      "            <command-args></command-args>";
+    const items = applyCLI([], { type: "user", message: { role: "user", content: wrapped } } as never);
+    expect(items[0]).toMatchObject({ kind: "user", text: "/goal" });
+  });
+
+  it("别的斜杠命令包装仍然整条丢掉（`/model`、`/compact` 没有信息量）", () => {
+    for (const name of ["model", "compact", "clear"]) {
+      const wrapped = `<command-name>/${name}</command-name>\n<command-message>${name}</command-message>\n<command-args></command-args>`;
+      const items = applyCLI([], { type: "user", message: { role: "user", content: wrapped } } as never);
+      expect(items, name).toEqual([]);
+    }
+  });
+
+  it("`/goal` 包装行算一轮的开始（否则这一轮的耗时并进上一轮）", () => {
+    const wrapped =
+      "<command-name>/goal</command-name>\n<command-message>goal</command-message>\n<command-args>找新闻</command-args>";
+    const rows = [
+      { type: "user", message: { role: "user", content: "先问一句" }, uuid: "u1", timestamp: "2026-12-05T23:00:00.000Z" },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "答" }], usage: { input_tokens: 10, output_tokens: 5 } }, uuid: "a1", timestamp: "2026-12-05T23:00:05.000Z" },
+      { type: "user", message: { role: "user", content: wrapped }, uuid: "u2", timestamp: "2026-12-05T23:00:30.000Z" },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "开始" }], usage: { input_tokens: 20, output_tokens: 8 } }, uuid: "a2", timestamp: "2026-12-05T23:00:40.000Z" },
+    ];
+    const turns = turnsFromTranscript(rows as never);
+    expect(turns).toHaveLength(2);
+    // 第二轮的耗时从 `/goal` 那一行算起（10 秒），不是从上一轮提问算（40 秒）。
+    expect(turns[1].turn.durationMs).toBe(10_000);
+  });
+
+  it("不切轮：判定结果跟着回合末尾出现，不是轮首锚点", () => {
+    // 按它切轮会把一轮的收尾劈成两半（见 GoalItem 的注释）。
+    const items = applyCLI([], { type: "user", message: { role: "user", content: "/goal 找新闻" } } as never);
+    const after = applyCLI(items, goalRow({ met: false, sentinel: false, condition: "找新闻" }));
+    expect(turnSpans(after).length).toBe(turnSpans(items).length);
+  });
+
+  it("转录回放走同一条路径（itemsFromTranscript 也能出 goal）", () => {
+    // 实时与回放必须是同一份口径，否则「刷新之后目标条就没了」。
+    const rows = [
+      { type: "user", message: { role: "user", content: "/goal 找新闻" }, uuid: "r1", timestamp: "2026-12-05T23:06:00.000Z" },
+      {
+        type: "attachment",
+        attachment: { type: "goal_status", met: true, sentinel: false, condition: "找新闻", iterations: 3 },
+        uuid: "r2",
+        timestamp: "2026-12-05T23:06:40.000Z",
+      },
+    ];
+    // `itemsFromTranscript` 收的是 `TranscriptPayload`（`{ lines, rows?, ... }`），
+    // 不是裸行数组——传裸数组进去 `tr.lines ?? []` 是空的，什么都不会出来。
+    const items = itemsFromTranscript({ lines: rows } as never);
+    expect(goalItems(items).map((g) => g.condition)).toEqual(["找新闻"]);
   });
 });

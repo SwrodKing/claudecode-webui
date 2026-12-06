@@ -11,7 +11,7 @@
 import { create } from "zustand";
 import { apiFetch, setToken } from "../lib/runtime";
 import { errText } from "../lib/errors";
-import { itemsFromTranscript } from "../lib/transcript";
+import { itemsFromTranscript, tailGoalItems } from "../lib/transcript";
 import { LOCATE_BATCH, applyRows, pendingRowKeys } from "./rowLocate";
 import {
   appendError,
@@ -1288,6 +1288,46 @@ async function locateRows(id: string): Promise<void> {
     if (!live) return {};
     const next = applyRows(live, rows);
     return next === live ? {} : { items: { ...s.items, [id]: next } };
+  });
+}
+
+/**
+ * 回合结束时补读一次磁盘转录，把**刚写下的**「只在磁盘上」的那几行接进消息流。
+ *
+ * 为什么需要它：`/goal` 的判定横幅与「停止检查失败」**刷新之后才出现**，不刷新永远
+ * 看不到（实测截图报的就是这两个）。根源是 stream-json 根本不下发 `goal_status`
+ * 与 `stop_hook_summary`（判定成功与失败的会话都实测过，带 `--include-hook-events`
+ * 也一样），那份数据只在磁盘转录里。它们又恰好写在回合彻底结束的那一刻，所以这是
+ * 唯一能拿到它们的时机。
+ *
+ * 与 `locateRows` 一样只读、只补，**不重读整份转录**：整份重放要重排顺序 / 时间戳 /
+ * 用量，是这套代码最容易出错的地方。这里只取末尾的判定结果，接在本地流后面。
+ *
+ * 失败静默：下一轮结束或重开对话时会再试；界面只是少一条横幅，没有别的损失。
+ */
+async function attachTailGoal(id: string): Promise<void> {
+  const cur = useAppStore.getState().items[id];
+  if (!cur || cur.length === 0) return;
+  let lines: unknown[];
+  try {
+    const res = await apiFetch<{ lines?: unknown[] }>(
+      `/api/history/goal-tail?id=${encodeURIComponent(id)}`,
+    );
+    lines = res?.lines ?? [];
+  } catch {
+    return;
+  }
+  if (lines.length === 0) return;
+  useAppStore.setState((s) => {
+    const live = s.items[id];
+    if (!live) return {};
+    const add = tailGoalItems(lines, live);
+    if (add.length === 0) return {};
+    // 正在跑下一轮时别把横幅插到它中间：只在「本地流末尾」追加，seq 接着排。
+    // 这段很短的窗口里用户已经发了下一条消息的话，横幅会落在那条消息之后——
+    // 那是它的真实时刻，不该硬挪到前面。
+    let seq = live.reduce((max, it) => Math.max(max, it.seq ?? 0), 0) + 1;
+    return { items: { ...s.items, [id]: [...live, ...add.map((it) => ({ ...it, seq: seq++ }))] } };
   });
 }
 
@@ -4405,6 +4445,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
         // 回合结束就有转录了：把这一轮实时条目的行号补齐，「从这条回复分叉」
         // 立刻可用，不必等用户刷新页面（见 store/rowLocate）。
         if (isTurnResult(ev.data)) void locateRows(sid);
+        // `/goal` 的判定结果、Stop hook 的失败汇总都只写在磁盘转录里（stream-json
+        // 不下发这两档，见 `tailGoalItems` 的注释），而它们就产生在这一刻——不补读
+        // 的话「目标已达成 / 停止检查失败」要刷新页面才出现。
+        if (isTurnResult(ev.data)) void attachTailGoal(sid);
         // 这一轮正常结束：把待发送的队首发出去。被中断 / 出错时留在队列里
         // （shouldFlushAfter 的判定与理由见 lib/queue.ts）。
         if (shouldFlushAfter(ev.data)) void get().flushQueued(sid);

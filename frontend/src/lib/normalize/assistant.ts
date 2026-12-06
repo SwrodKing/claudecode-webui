@@ -13,6 +13,8 @@ import { takeStreamingThoughts } from "./stream";
 
 import { isTaskCall } from "./task";
 
+import { isLocalCommandEcho } from "../transcriptRows";
+
 /**
  * applyCLI 的调用方式选项。
  *
@@ -53,6 +55,19 @@ export function applyAssistant(items: Item[], m: Raw, at: number): Item[] {
   const message = asRecord(m.message);
   const content = message?.content;
   const blocks = Array.isArray(content) ? content : [];
+  // **本地命令的回执**：CLI 把 `/goal`、`/model` 这类命令的结果包成一条
+  // `assistant` 帧发上来，`model` 是 `"<synthetic>"`、另带 `local_command_source`
+  // （正文本体，形如 `<local-command-stdout>Goal set: …</local-command-stdout>`）。
+  // 实测 2.1.337：`/goal` 的这条在实时流里有、转录里没有（转录写成
+  // `system/local_command`，那条被 `applySystem` 当回显丢掉）。
+  //
+  // 不挡的话界面上会多出一条模型"说的" `Goal set: 找1篇新闻`——它不是模型的话，
+  // 而且**刷新后消失**（用户实测截图报的就是这个）。
+  //
+  // 与 `applyUser` 里对 `<command-name>` 包装的处理配套：那里把用户的 `/goal <条件>`
+  // 还原成气泡，这里把 CLI 的回执丢掉。条件原文在气泡里，两处不会各说各话。
+  const lcs = typeof m.local_command_source === "string" ? m.local_command_source : "";
+  if (lcs !== "" && isLocalCommandEcho(lcs)) return items;
   // 这条消息是哪次请求的产物：轨迹面板按它标泳道（同一轮里换过模型时两条清晰可辨）。
   // 不走流式增量那条路——`content_block_delta` 里没有模型名，只能等完整消息。
   const model = typeof message?.model === "string" ? message.model : "";

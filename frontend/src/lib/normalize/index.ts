@@ -9,7 +9,7 @@
 
 import { isInjectedUserRow } from "../continuation";
 import type { Item } from "../model";
-import { queuedCommandOf } from "../transcriptRows";
+import { goalRowWorthShowing, goalStatusOf, queuedCommandOf } from "../transcriptRows";
 import type { UsageSnapshot } from "../usage";
 import { asRecord, nextId, seqOf } from "./raw";
 import { applyAssistant, type ApplyOptions } from "./assistant";
@@ -24,6 +24,7 @@ import { applyUser } from "./user";
 export { __resetIds, stripAnsi } from "./raw";
 export { textOfContent, imagesOfContent, isTurnResult, commandsChanged } from "./content";
 export { settleStreaming } from "./stream";
+export { applySystem } from "./system";
 export { settleSubagents, subagentFrame, subagentFromResult } from "./task";
 export type { ApplyOptions } from "./assistant";
 export { appendUser, appendPromptEcho } from "./user";
@@ -90,7 +91,33 @@ export function applyCLI(
    */
   if (m.type === "attachment") {
     const queued = queuedCommandOf(m);
-    if (!queued) return items;
+    if (!queued) {
+      /**
+       * `/goal` 的目标状态（`attachment/goal_status`）——**同一条路径再分一次**。
+       *
+       * 它不是插话，但同样只以 attachment 的形式出现。**只画判定结果**（未达成 /
+       * 达成 / 不可能达成）：`sentinel` 那条是「设 / 清目标」的回执，条件原文已经在
+       * 用户那条 `/goal …` 气泡里（见 `applyUser` 的还原分支），再画一条就是同一句话
+       * 说两遍（实测截图报的正是横幅与气泡并排重复）。CLI 自己的 TUI 也是
+       * `if(a.sentinel){return null}`。
+       *
+       * **来源是磁盘转录**：stream-json 不下发 attachment（实测 2.1.337，见
+       * `transcriptRows.goalStatusOf` 的注释）。打开对话时走这里（整份回放）；回合
+       * 结束时由 `lib/transcript.tailGoalItems` 单独补一次，所以不必刷新页面。
+       */
+      const goal = goalStatusOf(m);
+      if (!goal || !goalRowWorthShowing(goal)) return items;
+      return [
+        ...items,
+        {
+          id: nextId(),
+          seq: seqOf(items),
+          ts: at,
+          kind: "goal",
+          ...goal,
+        },
+      ];
+    }
     return [
       ...items,
       {

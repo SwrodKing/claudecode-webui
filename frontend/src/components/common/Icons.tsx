@@ -405,6 +405,22 @@ export function IconGauge(props: Props) {
   );
 }
 
+/**
+ * 靶心：`/goal` 的目标状态条用它。
+ *
+ * 语义要的是「有一个明确的目标」，不是「完成了一件事」——所以是靶子，不是对勾
+ * （`IconCheck` 表示已完成，达成与进行中都用它会让两种状态长得一样）。
+ */
+export function IconTarget(props: Props) {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="8.5" />
+      <circle cx="12" cy="12" r="4.6" />
+      <circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}
+
 export function IconCheck(props: Props) {
   return (
     <Svg {...props}>

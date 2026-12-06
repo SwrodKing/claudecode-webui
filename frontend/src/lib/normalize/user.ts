@@ -12,6 +12,7 @@ import {
   isInterruptMarker,
   isLocalCommandEcho,
   isTaskNotification,
+  userSlashCommandText,
 } from "../transcriptRows";
 
 import type { ApplyOptions } from "./assistant";
@@ -130,6 +131,33 @@ export function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions 
       });
     }
     return out;
+  }
+
+  // 用户真的敲的那条斜杠命令（`/goal <条件>`）先还原成气泡。
+  //
+  // CLI 把**所有**斜杠命令都写成 `<command-name>/x</command-name>` 包装的 user 行，
+  // 其中绝大多数（`/model`、`/clear`、`/compact`）在界面上有等价入口、用户敲的那句
+  // 也没有信息量，按回显丢掉是对的。但 `/goal <条件>` 不一样：**条件原文是用户写的，
+  // 别处一个字都看不到**（`goal_status` attachment 只有它的一份副本，而且只在回放里
+  // 出现）。丢掉之后刷新页面，整条对话就以「目标已设定」横幅开头——用户会以为自己
+  // 的提问被吞了（实测截图报的就是这个：刷新前有气泡没横幅，刷新后有横幅没气泡）。
+  //
+  // 名单在 `transcriptRows.USER_INPUT_COMMANDS`，判据与 `PINNED_COMMANDS` 同一条：
+  // 「界面上有没有等价入口」。
+  const slash = userSlashCommandText(textOfContent(content));
+  if (slash !== undefined) {
+    if (!opts.replay && echoAlreadyShown(items, slash)) return items;
+    return [
+      ...items,
+      {
+        id: nextId(),
+        seq: seqOf(items),
+        ts: at,
+        kind: "user",
+        text: slash,
+        ...(opts.interjected ? { interjected: true } : {}),
+      },
+    ];
   }
 
   // 本地命令回显（/model 之类的 stdout、斜杠命令包装）整条丢弃：

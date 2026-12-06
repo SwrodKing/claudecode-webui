@@ -894,7 +894,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
             //   - 有 initialize 回包 → 一律以 CLI 为准（它才知道插件技能、MCP 提示词、
             //     `skillOverrides` 关掉了哪些）；
             //   - 还没有回包（新对话页、刚打开的历史对话，进程都还没起）→ 用磁盘上读到的
-            //     那一份兜底，否则菜单只剩三条内置，用户会以为技能丢了。
+            //     那一份兜底，否则菜单只剩白名单那几条，用户会以为技能丢了。
             commands={visibleCommands(
               init?.commands,
               isMinimalMode(conversation?.mode ?? liveSession?.mode),

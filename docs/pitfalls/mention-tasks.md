@@ -44,9 +44,11 @@
   `initialize` 回包会报几十条内置命令（2.1.337 实测 52 条），绝大多数对这个部署没意义
   （cloud 会话 / design / plugin 作者工具 / workflow 脚本），而且**清单随版本漂移**。
   界面已经自带专门入口的东西不该在这里重复：模型与推理档位有胶囊、改名有自动标题、
-  MCP / 配置 / 插件有设置页。白名单只有三条——`compact` / `context` / `usage`，
-  都实测是 **CLI 本地处理**（不发模型请求、不写盘、不换会话 id、不改 manager meta），
+  MCP / 配置 / 插件有设置页。白名单是四条——`compact` / `context` / `usage` / `goal`。
+  前三条实测是 **CLI 本地处理**（不发模型请求、不写盘、不换会话 id、不改 manager meta），
   且界面上没有等价入口（`/context` 的价值是**归因**：谁在吃上下文，底栏的用量只给总数）。
+  `goal` 是**唯一的例外**（会话级 Stop hook，每轮都发请求），收它只因为界面上没有等价
+  入口，且必须配 `GoalRow` 那份状态渲染——理由见本节末尾那条。
   **明确排除**：`clear`（换会话 id，走 `session.replaced` 那条长链路）、
   `init`（生成 `CLAUDE.md`；CLI 只在**项目没有 CLAUDE.md 时**才把 `AGENTS.md` 当项目指令
   加载——本仓库正是这种布局，一敲就让那 21KB 约定失效）、`model`/`effort`（有胶囊；
@@ -56,7 +58,7 @@
   极简模式（`--bare`）下一律为空——CLI 本身就不报命令、技能也不加载。
 - **没有 CLI 进程时，技能用磁盘兜底**（`visibleCommands(cliCommands, minimal, diskSkills)`）：
   `commands` 来自 `initialize` 回包，而进程**只在发消息时起**（见 store 的
-  `openConversation`），于是新对话页和刚打开的历史对话上 `init` 是空的——菜单只剩三条
+  `openConversation`），于是新对话页和刚打开的历史对话上 `init` 是空的——菜单只剩白名单那几条
   内置，用户会以为技能丢了（实测截图报的就是这个）。兜底数据来自 `GET /api/skills`
   （后端 `internal/skills`，与「设置 → 技能」同一个接口，已过 `authorizedCwd`），
   store 按 cwd 缓存在 `diskSkills[cwd]`，`ChatPane` 只在 `init === undefined` 时拉一次。
@@ -119,9 +121,76 @@
 - **任务清单工具固定进 `--allowedTools`**（`manager.sessionToolRules`）：一轮里可能被改写
   十几次，落进审批面板就是十几张卡，用户会先放弃这个能力；它们只写 claude HOME 下的
   `tasks/*.json`，不碰工作区。
-- **`/goal` 是另一套东西，界面还没接**：它是 session 级的 prompt Stop hook（每轮结束由一个
-  独立的小模型判定条件是否满足），状态只写在转录的 attachment 消息里
+- **`/goal` 是另一套东西**：它是 session 级的 prompt Stop hook（每轮结束由一个独立的小模型
+  判定条件是否满足），状态写在转录的 attachment 消息里
   （`{type:"attachment", attachment:{type:"goal_status", met, sentinel, condition}}`），
-  达成时的条目另带 `iterations`/`durationMs`/`tokens`。要接得先确认 stream-json 会不会
-  把这条 attachment 转发给客户端——没验证过之前不要凭 `/goal` 的用户消息猜状态。
+  达成时的条目另带 `iterations`/`durationMs`/`tokens`。
+  - **stream-json 不下发 attachment，也不下发 `stop_hook_summary`**（实测 2.1.337：
+    `--input-format stream-json --output-format stream-json` 跑 `/goal`，输出里
+    `type: "attachment"` **一条都没有**，判定成功那轮也没有；`stop_hook_summary` 同
+    待遇——**带 `--include-hook-events` 也一样没有**。SDK 的 `SDKMessage` 联合类型里
+    也没有这两档。所以「目标已达成」与「停止检查失败」都只能靠磁盘转录
+    （下面那条「回合结束时补读」就是为此）。实时那一轮界面上看到的是 CLI 的本地命令
+    回执（`assistant` 帧带 `local_command_source`，正文 `Goal set: …`，**要丢掉**）。
+    **别为了「实时也要有」去猜**——真实来源就是磁盘转录，其余都是编的。
+  - **回合结束时补读一次，别等刷新**（`store/useAppStore.attachTailGoal` →
+    `lib/transcript.tailGoalItems`）。判定结果恰好写在回合彻底结束那一刻（转录里紧跟
+    最后一条 assistant、与 `stop_hook_summary` 同毫秒），所以挂在 `isTurnResult`
+    那个时机上、与 `locateRows` 并排。不补的话「目标已达成」横幅**刷新之后才出现**
+    （用户实测截图报的就是这个）。
+    后端走 `GET /api/history/goal-tail`（`history.TailGoalStatuses`），**只读文件尾部
+    512KB**、从后往前收 `isTailOnlyRow` 认可的两种行（非 sentinel 的 `goal_status`、
+    带 `hookErrors` 的 `stop_hook_summary`）；**不要改用 `LoadTranscript`**——
+    那个扫整份转录（20k 行 / 16MB）并解每一行的 JSON，每轮调一次太重。
+    按「条件 + 结论 + 时刻」去重——判定失败会连续写好几条（CLI 退避重试），逐条
+    接上去会刷出一串一样的横幅。
+  - **`sentinel` 行里的 `met` 不是「达没达成」**：CLI 的哨兵构造函数是
+    `XGn(met, cond)`，`met` 那个位置的含义是「这个目标还算不算数」（读取方 `JGn`
+    正是 `if(met || failed) return null`）。所以：
+    - `{met:false, sentinel:true}` = 设目标；
+    - `{met:true, sentinel:true}` = **`/goal clear` 写的**（`ezn` 复用 `XGn(!0, cond)`）。
+      按 `met` 念成「已达成」是彻头彻尾的假话。
+  - **三种判定结果都要接**（CLI 二进制里哨兵之外只有两个写入点）：未达成
+    （`met:false` + `reason`，Stop hook 判定）、达成（`met:true` + `iterations`/
+    `durationMs`/`tokens`）、不可能达成（`met:false, failed:true`，CLI 随后清掉目标，
+    这条就是收尾）。`reason` 要显示——它是「为什么没达成」的唯一解释。
+    文案三档见 `model.goalLabel`。
+  - **哨兵行是「设 / 清目标」的回执，不渲染**（`transcriptRows.goalRowWorthShowing`
+    挡掉；CLI 自己的 TUI 也是 `if(a.sentinel){return null}`）。它只在设 / 清那一刻写
+    一条（九份真实转录里每份恰好一条），不是每轮刷新。
+  - **实时流里那条 `Goal set: …` 是 CLI 的命令回执，要丢掉**（`applyAssistant`：
+    `local_command_source` 命中 `isLocalCommandEcho` 就整帧跳过）。实测它是一条
+    `assistant` 帧、`model: "<synthetic>"`、正文就是回执本体；不挡的话界面上多出一条
+    模型"说的" `Goal set: …`，而且**刷新后消失**（转录里它写成 `system/local_command`，
+    被 `applySystem` 丢掉）——用户实测截图报的就是这个。
+  - **`/goal <条件>` 的包装行必须还原成用户气泡**（`transcriptRows.USER_INPUT_COMMANDS`
+    → `applyUser`）。CLI 把**所有**斜杠命令都写成 `<command-name>/x</command-name>` +
+    `<command-args>` 的 user 行，`isLocalCommandEcho` 原本把它们整条丢掉——对 `/model`
+    是对的（有等价入口、敲它没信息量），对 `/goal <条件>` 是错的：**条件原文是用户写的，
+    别处一个字都没有**。丢掉之后刷新页面，整条对话以横幅开头、用户的提问凭空消失
+    （实测截图报的「刷新前有气泡没横幅，刷新后有横幅没气泡」就是这个）。名单只收
+    `/goal`，别顺手加 `/compact` / `/clear`——那会让界面上多出一条按下去什么都没发生的
+    气泡。这类行同时要算**一轮的开始**（`isPromptRow`），否则这一轮的耗时并进上一轮。
+  - 前端 `lib/transcriptRows.goalStatusOf` → `normalize/index.ts` 的 `attachment` 分支 →
+    （回放）/ `lib/transcript.tailGoalItems`（回合结束补读）→
+    `GoalItem` → `components/chat/GoalRow`（一行状态条，**不折叠、不切回合**：
+    `isTurnHead` 不认它，否则每轮都会多出一条「你」的分隔）。
+  - **后端回放要放行**：`history.LoadTranscript` 的 `switch meta.Type` 只认
+    `user`/`assistant`/`system`/`result`，`attachment` 落进 `default` 就被丢掉，
+    刷新后状态条消失。`goal_status` 在 switch 之前单独放行（`TestLoadTranscriptKeepsGoalStatus`）。
+  - **`goal` 进了 `PINNED_COMMANDS`**，但它**不满足「CLI 本地处理」那条入选判据**（会真的
+    发请求、花 token）。收它的理由只有「界面上没有等价入口」。
+  - **判定器经常回不出合法 JSON**（实测 2.1.337：全库 8 次带错误的
+    `stop_hook_summary` 全在设了目标的会话里，`preventedContinuation: false`，也就是
+    **一次都没拦住**）。原因不在 ccweb：判定器是个小模型，CLI 要求它只回
+    `{"ok": bool, "reason": str}`，回了空 / 散文 / 截断的 JSON 就先换模型重试
+    （`tengu_hook_next_model`），全失败才写这条汇总。
+  - **判定失败不会清掉目标**：CLI 把它记成 `{kind:"retry", cause:"goal_check"}` 并退避
+    重试；清掉目标只有「判定器说不可能达成」（`failed:true`）那条路。
+  - **界面措辞**：`normalize/system.ts` 对 `stop_hook_summary` 里的
+    `JSON validation failed` / `Schema validation failed` 单独一套人话（「停止检查
+    失败…这一轮的条件检查没有生效…目标不会因此丢失」），原始 zod 报错挪进
+    `SystemItem.title` 只给悬停看。**不要断言「一定是 goal」**——`/goal` 注册的就是
+    一条普通的 `{type:"prompt", prompt:条件}` Stop hook（CLI 的 `n9a`），用户自己在
+    settings 里配的 prompt hook 形态完全相同。
 

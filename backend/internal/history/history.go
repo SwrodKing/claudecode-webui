@@ -1137,6 +1137,35 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool) (Transcript, err
 		if meta.Type == "user" && isInjectedUserRow(meta.IsCompactSummary, meta.IsVisibleInTranscriptOnly) {
 			return true
 		}
+		// `/goal` 的目标状态（`attachment/goal_status`）。实测 2.1.337 的四种形态：
+		//
+		//   {"type":"attachment","attachment":{"type":"goal_status",
+		//    "met":false,"sentinel":true,"condition":"分阶段找50篇新闻"}}      ← 快照（设/清）
+		//   {"...","met":false,"condition":"…","reason":"…"}                   ← 本轮未达成
+		//   {"...","met":true,"condition":"…","iterations":7,"tokens":134900}  ← 达成
+		//   {"...","met":false,"failed":true,"condition":"…","reason":"…"}     ← 不可能达成
+		//
+		// 它**只以 attachment 的形式存在**：用户敲的 `/goal …` 在转录里是
+		// `<command-name>` 包装（前端 `isLocalCommandEcho` 丢掉），CLI 回显的
+		// `Goal set: …` 是 `system/local_command`（同样丢掉）。而下面那个 switch 的
+		// `default` 会把所有 attachment 丢掉，不放行的话目标状态条在实时流里看得见、
+		// 一刷新就没了——同一个「实时造得出来、回放造不出来」的坑（见 AGENTS 的横切规则）。
+		//
+		// 只放行这一种：别的 attachment（`deferred_tools_record` 之类）仍然丢掉，
+		// 它们的量可能不小，而且前端也不渲染。
+		if meta.Type == "attachment" && meta.Attachment.Type == "goal_status" {
+			copied := append(json.RawMessage(nil), line...)
+			out.Lines = append(out.Lines, copied)
+			out.Rows = append(out.Rows, row)
+			total += len(copied)
+			for len(out.Lines) > maxTranscriptLines || (total > maxTranscriptBytes && len(out.Lines) > 1) {
+				total -= len(out.Lines[0])
+				out.Lines = out.Lines[1:]
+				out.Rows = out.Rows[1:]
+				out.Truncated = true
+			}
+			return true
+		}
 		switch meta.Type {
 		case "user", "assistant", "system", "result":
 		default:
@@ -1771,4 +1800,105 @@ func LocateRows(projectsDir, id string, keys []string) (map[string]int, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// TailGoalStatuses 从转录**末尾**读出「只在磁盘上、实时流不下发」的那几行。
+//
+// 目前两种，都验证过 stream-json **不会**发给我们（实测 2.1.337，判定失败与判定
+// 成功两类会话各跑过，带不带 `--include-hook-events` 都一样）：
+
+//   - `attachment/goal_status`（非 sentinel 的那些 = 判定结果）；
+//   - `system/stop_hook_summary`（hook 汇总，带不带 hookErrors 都只有它）。
+//
+// 于是界面只能靠「刷新页面整份回放」才看得到——这正是用户报的「目标已达成 / 停止
+// 检查失败都要刷新才出现」。前端在**回合结束**时调这个接口补一次。
+//
+// 为什么单独一条路径，不复用 `LoadTranscript`：那个会把整份转录扫一遍（最多 20k 行 /
+// 16MB）、解每一行的 JSON、还要算行号与子代理状态。这里每轮对话结束都会被调一次，
+// 拿整份扫描只为末尾几行不划算。
+//
+// 从文件尾往前读 `tailBytes`，按行切开、从后往前收；读不全时返回已收到的部分，
+// **不报错**：调用方只是少一两条提示，下一轮结束会再试。
+func TailGoalStatuses(projectsDir, id string, tailBytes int64, limit int) ([]json.RawMessage, error) {
+	if !validSessionID(id) {
+		return nil, ErrTranscriptNotFound
+	}
+	path, err := findTranscript(projectsDir, id)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	size := st.Size()
+	start := int64(0)
+	if tailBytes > 0 && size > tailBytes {
+		start = size - tailBytes
+	}
+	buf := make([]byte, size-start)
+	// ReadAt 读短（尾部那点不足一个块）时返回 io.EOF，但 buf 里已经是全部内容。
+	if _, err := f.ReadAt(buf, start); err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	lines := bytes.Split(buf, []byte("\n"))
+	// 起点可能切在一行中间：丢掉第一段（除非我们就是从文件头开始读的）。
+	if start > 0 && len(lines) > 0 {
+		lines = lines[1:]
+	}
+	out := make([]json.RawMessage, 0, limit)
+	for i := len(lines) - 1; i >= 0 && len(out) < limit; i-- {
+		line := bytes.TrimSpace(lines[i])
+		if len(line) == 0 {
+			continue
+		}
+		// 先做一个便宜的字节预筛：这两串都在 JSON 里以 `"type":"…"` 的形式出现。
+		if !bytes.Contains(line, []byte("goal_status")) && !bytes.Contains(line, []byte("stop_hook_summary")) {
+			continue
+		}
+		if !isTailOnlyRow(line) {
+			continue
+		}
+		out = append(out, json.RawMessage(append([]byte(nil), line...)))
+	}
+	// 倒着收进来的，正回去（调用方按时间顺序接在消息流后面）。
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	return out, nil
+}
+
+// isTailOnlyRow 判断这一行是不是「只写磁盘、实时流不下发」的那种，且值得补。
+//
+// 两处过滤都不是多余的：
+//   - `goal_status` 的 **sentinel** 行是「设 / 清目标」的回执，条件原文已经在用户的
+//     `/goal …` 气泡里（`applyUser` 还原），补回去就是同一句话说两遍；
+//   - `stop_hook_summary` **没有 hookErrors 就不值得说**：正常的 Stop hook 每轮都会
+//     写一条，全是空数组，补回去只会在消息流末尾刷一串空提示。
+func isTailOnlyRow(line []byte) bool {
+	var probe struct {
+		Type       string `json:"type"`
+		Subtype    string `json:"subtype"`
+		Attachment struct {
+			Type     string `json:"type"`
+			Sentinel bool   `json:"sentinel"`
+		} `json:"attachment"`
+		HookErrors []string `json:"hookErrors"`
+	}
+	if err := json.Unmarshal(line, &probe); err != nil {
+		return false
+	}
+	switch probe.Type {
+	case "attachment":
+		return probe.Attachment.Type == "goal_status" && !probe.Attachment.Sentinel
+	case "system":
+		return probe.Subtype == "stop_hook_summary" && len(probe.HookErrors) > 0
+	default:
+		return false
+	}
 }

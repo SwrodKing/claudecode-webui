@@ -198,9 +198,11 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       **打开一条既有对话也不许起进程**：`openConversation` 只回放转录；`POST /api/session`
       只在 `sendPrompt` → `startSession` 里发。别把「看一眼旧对话」写成 spawn。
       历史回放期间用贴底布局（`centered` 只认 `newChat`），否则输入框会从页面正中跳到最下面。
-- [ ] 改了 `/` 指令清单？内置只认 `lib/commands.PINNED_COMMANDS`（`compact`/`context`/`usage`），
-      技能继续从 CLI 回包读非 builtin 项、**不要静态化**。加白名单前先确认那条命令是
-      CLI 本地处理、且不碰会话 id / 不写盘 / 不改 manager meta（见坑库 mention-tasks）。
+- [ ] 改了 `/` 指令清单？内置只认 `lib/commands.PINNED_COMMANDS`
+      （`compact`/`context`/`usage`/`goal`），技能继续从 CLI 回包读非 builtin 项、
+      **不要静态化**。加白名单前先确认那条命令是 CLI 本地处理、且不碰会话 id / 不写盘 /
+      不改 manager meta；`goal` 是唯一例外（它会真的花 token，收它只是因为界面上没有
+      等价入口，且必须配 `GoalRow` 那份渲染，见坑库 mention-tasks）。
 - [ ] 对话恢复是否用稳定 UUID `--resume`？空对话/归档/删除是否会被误恢复？
       改了「哪些对话进列表」的过滤（墓碑、归档、superseded）时是否**同时想过历史记录页**？
       它和侧栏读同一个接口、同一份 store 列表——只在一处挡掉，就是「用户在界面上

@@ -372,7 +372,7 @@ export function commandDescription(name: string, description: string | undefined
 /**
  * 菜单行首的**中文短名**（对齐 DSH 的「⭕ 压缩 compact」那一行：中文含义 + 实际要敲的名字）。
  *
- * 只收录本部署固定展示的那三条内置指令。理由与 `PINNED_COMMANDS` 相同：菜单里
+ * 只收录本部署固定展示的那几条内置指令。理由与 `PINNED_COMMANDS` 相同：菜单里
  * 出现的技能来自磁盘、用户随时装删，**没有**一张能覆盖它们的短名表——现造一个
  * 「vue-best-practices → Vue 最佳实践」的映射只会比英文原名更难认。收录不到就返回
  * 空串，菜单只画 `/名字`，不会出现半截中文。
@@ -384,6 +384,7 @@ const COMMAND_SHORT: Record<string, string> = {
   compact: "压缩",
   context: "上下文",
   usage: "用量",
+  goal: "目标",
 };
 
 /** 菜单行首的中文短名；没收录或界面是英文时返回空串，调用方据此不画。 */

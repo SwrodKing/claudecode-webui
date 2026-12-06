@@ -13,12 +13,15 @@ import type { TranscriptPayload } from "../transport/types";
 import type { Item } from "./model";
 import {
   applyCLI,
+  applySystem,
   attachTurnUsage,
   interjectedPromptRows,
   prependSystem,
   settleSubagents,
   turnsFromTranscript,
 } from "./normalize";
+import { nextId, str } from "./normalize/raw";
+import { goalRowWorthShowing, goalStatusOf } from "./transcriptRows";
 
 /**
  * 把 `/api/history/transcript` 的原始事件行折成渲染用的消息列表。
@@ -70,4 +73,63 @@ export function itemsFromTranscript(tr: TranscriptPayload): Item[] {
   // 这段对话本来就这么短。
   if (tr.truncated) next = prependSystem(next, "更早的消息已被省略（只保留最近一段转录）");
   return next;
+}
+
+/**
+ * 把 `/api/history/goal-tail` 取回的**末尾几条**判定结果折成 Item，去掉本地已有的。
+ *
+ * **为什么需要这条专用路径**：`/goal` 的判定结果（`attachment/goal_status`）
+ * **只存在于磁盘转录里**——stream-json 不下发 attachment（实测 2.1.337：判定失败的
+ * 会话与判定成功的会话各跑一次 `--output-format stream-json`，`type:"attachment"`
+ * 一条都没有；SDK 的 `SDKMessage` 联合类型里也没有这一档）。于是「目标已达成」
+ * 那条横幅**刷新之后才有**，不刷新永远看不到（用户实测截图报的就是这个）。
+ *
+ * 判定结果恰好写在回合彻底结束的那一刻（转录里它紧跟着最后一条 assistant、与
+ * `stop_hook_summary` 同毫秒），所以「回合结束时补读一次」的时机是对的。
+ *
+ * **不重读整份转录**：那要重排顺序 / 时间戳 / 用量，是这套代码最容易出错的地方
+ * （同 `locateRows` 那条注释）。后端只读文件尾部（`history.TailGoalStatuses`），
+ * 这里只回答「末尾有没有新的判定结果」，由调用方接在本地流后面。
+ *
+ * 按「条件 + 结论 + 时刻」去重：判定失败会连续写好几次（CLI 退避重试），逐条接
+ * 上去会刷出一串一模一样的横幅。
+ */
+export function tailGoalItems(lines: readonly unknown[], local: readonly Item[]): Item[] {
+  // 去重按「同一行」而不是按 item 身份：实时流里没有这些行，所以本地已有的只可能
+  // 来自上一次补读；用 subtype + 内容 + 时刻做键就够了。
+  const seen = new Set(
+    local.map((it) => {
+      if (it.kind === "goal") return `goal\u0000${it.condition}\u0000${it.met}\u0000${it.failed}\u0000${it.ts}`;
+      if (it.kind === "system") return `system\u0000${it.subtype}\u0000${it.text}\u0000${it.ts}`;
+      return "";
+    }),
+  );
+  const out: Item[] = [];
+  for (const raw of lines) {
+    const row = raw as Record<string, unknown>;
+    const parsed = typeof row.timestamp === "string" ? Date.parse(row.timestamp) : Number.NaN;
+    const ts = Number.isFinite(parsed) ? parsed : Date.now();
+    // 两行各走各的：`goal_status` 在 `normalize/index.ts` 的 attachment 分支里折成
+    // `GoalItem`（`applySystem` 不认识它）；`stop_hook_summary` 走 `applySystem`
+    // ——那里已经有人话措辞（zod 报错挪进 title），**别在本地再写一份**，两份必然漂移。
+    const rendered =
+      str(row.type) === "attachment"
+        ? (() => {
+            const goal = goalStatusOf(row);
+            return goal && goalRowWorthShowing(goal) ? [{ kind: "goal" as const, ...goal, id: "", seq: 0, ts }] : [];
+          })()
+        : applySystem([], row, ts);
+    for (const it of rendered) {
+      const key =
+        it.kind === "goal"
+          ? `goal\u0000${it.condition}\u0000${it.met}\u0000${it.failed}\u0000${it.ts}`
+          : it.kind === "system"
+            ? `system\u0000${it.subtype}\u0000${it.text}\u0000${it.ts}`
+            : "";
+      if (key === "" || seen.has(key)) continue;
+      seen.add(key);
+      out.push({ ...it, id: nextId(), seq: 0 });
+    }
+  }
+  return out;
 }

@@ -32,6 +32,48 @@ export function isLocalCommandEcho(text: string): boolean {
   return localCommandEchoRE.test(t);
 }
 
+// `<command-name>/goal</command-name>` + `<command-args>分阶段找10篇新闻</command-args>`
+// 这层包装：CLI 把**用户真的敲的那条斜杠命令**也写成一条 user 行（与 `/model` 那种
+// 「纯回显」不同，用户输入本身是这次交互的唯一实体）。
+const commandNameRE = /<command-name>\s*\/?([^<\s]+)\s*<\/command-name>/;
+const commandArgsRE = /<command-args>([\s\S]*?)<\/command-args>/;
+
+/**
+ * 把 `<command-name>/x</command-name>…<command-args>y</command-args>` 还原成 `/x y`。
+ *
+ * 只给**回显里唯一实体是用户输入**的那几条命令用（见 `USER_INPUT_COMMANDS`），
+ * 其余斜杠命令仍然整条丢弃。
+ */
+export function slashCommandText(text: string): string | undefined {
+  const name = commandNameRE.exec(text)?.[1];
+  if (!name) return undefined;
+  const args = (commandArgsRE.exec(text)?.[1] ?? "").trim();
+  return args ? `/${name} ${args}` : `/${name}`;
+}
+
+/**
+ * 这些斜杠命令的包装行要**还原成用户气泡**，不能按本地命令回显丢掉。
+ *
+ * 判据是「界面上有没有等价入口」，与 `lib/commands.PINNED_COMMANDS` 同一条：
+ *   - `/model`：设置页有模型选择器，用户敲的那句没有信息量 → 继续丢；
+ *   - `/clear`：按钮就在页头 → 继续丢；
+ *   - `/compact`：菜单里能点，但**用户敲它本身不是内容**（压缩没有参数）→ 继续丢；
+ *   - `/goal <条件>`：条件原文是用户写的、**别处一个字都看不到**（`goal_status`
+ *     attachment 只有 `condition` 字段的副本，而它只在回放里出现），不还原的话
+ *     刷新后整条对话以「目标已设定」横幅开头，用户会以为自己的提问丢了。
+ *
+ * **只收「用户输入本身就是内容」的那一条**。不要顺手把 `/compact` 之类加进来：
+ * 那会让界面上多出一条「/compact」气泡，而它按下去什么都没发生。
+ */
+const USER_INPUT_COMMANDS = new Set(["goal"]);
+
+/** 这条包装行是不是「用户输入本身是内容」的斜杠命令（是就返回还原后的正文）。 */
+export function userSlashCommandText(text: string): string | undefined {
+  const name = commandNameRE.exec(text)?.[1];
+  if (!name || !USER_INPUT_COMMANDS.has(name)) return undefined;
+  return slashCommandText(text);
+}
+
 // 后台命令 / 子代理结束时，CLI 会往对话里写一条**普通 user 行**：
 //
 //	<task-notification>
@@ -130,6 +172,11 @@ function str(v: unknown): string {
   return typeof v === "string" ? v : "";
 }
 
+/** 可选的正数：CLI 只在该有值的行上写它，缺省 / 非法一律 undefined（界面上就不显示）。 */
+function num(v: unknown): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;
+}
+
 function contentText(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -159,6 +206,9 @@ export function isPromptRow(line: Record<string, unknown>): boolean {
   }
   const text = splitContinuation(contentText(content)).rest;
   if (text.trim() === "") return false;
+  // `/goal <条件>` 的包装行**是**一轮的开始（`applyUser` 会把它还原成气泡）：
+  // 不认的话这一轮的耗时与用量会被并进上一轮，界面上「1 轮」而实际已经两轮。
+  if (userSlashCommandText(text) !== undefined) return true;
   return (
     !isLocalCommandEcho(text) &&
     !isInterruptMarker(text) &&
@@ -246,4 +296,91 @@ export function queuedCommandOf(row: Record<string, unknown> | undefined): { tex
     .trim();
   if (!text) return undefined;
   return { text, sourceUUID: str(att.source_uuid) };
+}
+
+/**
+ * `/goal` 的目标状态行（`attachment/goal_status`）。
+ *
+ * CLI 的会话级 Stop hook：每轮结束时由**另一个小模型**判定那个条件满足了没有，判定结果
+ * 就写成这条 attachment。**它有四种形态，语义各不相同**（2.1.337 的 CLI 二进制里
+ * 只有四个写入点，逐条核对过）：
+ *
+ * | 字段 | 谁写的 | 含义 | 我们渲染吗 |
+ * |---|---|---|---|
+ * | `sentinel:true, met:false` | `ZGn`（`/goal <条件>`）/ `TFt` | 设目标的**回执** | **不渲染** |
+ * | `sentinel:true, met:true` | `ezn`（`/goal clear`） | 清目标的**回执** | **不渲染** |
+ * | `met:false` + `reason` | Stop hook 判定未满足 | 「本轮未达成，继续」 | 渲染 |
+ * | `met:true` + `iterations`/`durationMs`/`tokens` | 判定满足 | 「目标已达成」 | 渲染 |
+ * | `met:false, failed:true` + 同上 | 判定器说**不可能达成** | 「目标无法达成」 | 渲染 |
+ *
+ * **sentinel 行是回执，不是状态**：它只在「设 / 清」那一刻写一条（实测 2.1.337 九份
+ * 真实转录里每份恰好一条），而不是每轮刷新。既然用户敲的 `/goal <条件>` 已经被
+ * `applyUser` 还原成气泡（条件原文就在气泡里），再画一条横幅就是同一句话说两遍——
+ * 实测截图报的就是这个：横幅与气泡并排重复。CLI 自己的 TUI 也正是这么做的
+ * （`if(a.sentinel){return null}`）。
+ *
+ * **`sentinel` 行里的 `met` 不能当「达没达成」读**：那个位置的含义是「这个目标还算不算
+ * 数」（读取方 `JGn` 就是 `if(met || failed) return null`）。`/goal clear` 写的就是
+ * `{met:true, sentinel:true}`。这条即便将来要渲染也必须先看 `sentinel` 再看 `met`。
+ *
+ * **它只出现在转录里，stream-json 不下发**（实测 2.1.337：`--input-format
+ * stream-json --output-format stream-json` 跑一次 `/goal`，152 行输出里
+ * `type: "attachment"` 一条都没有；SDK 的 `SDKMessage` 联合类型里也没有 attachment
+ * 这一档）。所以来源只有磁盘转录，两条路都从那里读：打开对话时整份回放
+ * （`history.LoadTranscript` 放行 → 前端 `applyCLI`）、回合结束时补读末尾
+ * （`GET /api/history/goal-tail` → `lib/transcript.tailGoalItems`）。
+ *
+ * 返回 `undefined` 表示「不是这类行」——调用方据此走原来的过滤，别把别的 attachment
+ * 顺手当成目标状态。
+ */
+export interface GoalStatus {
+  condition: string;
+  /** 终态判定：达成了。**sentinel 行里这个字段没有「达成」的意思**，见上表。 */
+  met: boolean;
+  /** 状态快照行（设 / 清目标的回执），不是终态判定。这类不渲染，见上表。 */
+  sentinel: boolean;
+  /** 判定器说这个条件不可能达成（CLI 会把 activeGoal 清掉，目标就此结束）。 */
+  failed: boolean;
+  /** 判定器给的理由（未达成 / 不可能达成时都有；达成时也可能带）。 */
+  reason?: string;
+  iterations?: number;
+  durationMs?: number;
+  tokens?: number;
+}
+
+export function goalStatusOf(row: Record<string, unknown> | undefined): GoalStatus | undefined {
+  if (!row || row.type !== "attachment") return undefined;
+  const att = row.attachment as Record<string, unknown> | undefined;
+  if (!att || att.type !== "goal_status") return undefined;
+  // 没有 condition 就没法显示（它是这条提示的唯一实体）；当成未知行放过。
+  const condition = str(att.condition).trim();
+  if (!condition) return undefined;
+  const reason = str(att.reason).trim();
+  return {
+    condition,
+    met: att.met === true,
+    sentinel: att.sentinel === true,
+    failed: att.failed === true,
+    reason: reason || undefined,
+    iterations: num(att.iterations),
+    durationMs: num(att.durationMs),
+    tokens: num(att.tokens),
+  };
+}
+
+/**
+ * 这条 `goal_status` 值不值得画成一条横条。
+ *
+ * **sentinel 行不画**：它是「设目标 / 清目标」那一刻的回执，条件原文已经在用户那条
+ * `/goal …` 气泡里了，再画一条就是同一句话说两遍（实测截图报的正是横幅与气泡并排
+ * 重复）。CLI 自己的 TUI 对 sentinel 行也是直接 `return null`。
+ *
+ * 值得画的是**判定结果**：本轮未达成（带 reason）、达成（带统计）、不可能达成。
+ * 这三种都不对应任何一条用户消息，别处看不到。
+ *
+ * 与 `goalStatusOf` 分开：解析层只回答「这是什么」，要不要画是展示决策，两件事
+ * 各自可测。
+ */
+export function goalRowWorthShowing(goal: GoalStatus): boolean {
+  return !goal.sentinel;
 }

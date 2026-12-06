@@ -284,6 +284,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/history", s.authed(s.handleListHistory))
 	s.mux.HandleFunc("GET /api/history/transcript", s.authed(s.handleHistoryTranscript))
 	s.mux.HandleFunc("GET /api/history/rows", s.authed(s.handleHistoryRows))
+	s.mux.HandleFunc("GET /api/history/goal-tail", s.authed(s.handleHistoryGoalTail))
 	s.mux.HandleFunc("GET /api/history/subagent", s.authed(s.handleHistorySubagent))
 	s.mux.HandleFunc("GET /api/history/subagent-usage", s.authed(s.handleSubagentUsage))
 	s.mux.HandleFunc("GET /api/history/export", s.authed(s.handleHistoryExport))

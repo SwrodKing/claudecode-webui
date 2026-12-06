@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -273,6 +274,45 @@ func TestLoadTranscriptKeepsAbsorbedInterjection(t *testing.T) {
 	}
 	// user 行 + queued_command + assistant；queue-operation 与别的 attachment 仍丢掉。
 	want := []string{"user/u-1", "attachment/att-1", "assistant/"}
+	if len(kept) != len(want) {
+		t.Fatalf("保留行 = %v，期望 %v", kept, want)
+	}
+	for i := range want {
+		if kept[i] != want[i] {
+			t.Fatalf("保留行 = %v，期望 %v", kept, want)
+		}
+	}
+}
+
+// `/goal` 的目标状态只以 attachment 的形式存在（用户那句 `/goal …` 是另一条普通
+// user 行）。类型白名单不认它的话，目标状态条**实时看得见、一刷新就没了**——
+// 同一个「实时造得出来、回放造不出来」的坑（实测 2.1.337）。
+func TestLoadTranscriptKeepsGoalStatus(t *testing.T) {
+	root := t.TempDir()
+	id := "55555555-6666-4777-8888-999999999999"
+	writeJSONL(t, filepath.Join(root, "p", id+".jsonl"),
+		`{"type":"user","uuid":"u-1","message":{"role":"user","content":"/goal 分阶段找50篇新闻"}}`,
+		`{"type":"attachment","uuid":"att-goal","attachment":{"type":"goal_status","met":false,"sentinel":true,"condition":"分阶段找50篇新闻"}}`,
+		// 别的 attachment 仍然丢掉：量可能不小，而且前端不渲染。
+		`{"type":"attachment","uuid":"att-other","attachment":{"type":"deferred_tools_record","entries":[]}}`,
+		`{"type":"assistant","uuid":"a-1","message":{"role":"assistant","content":[{"type":"text","text":"好的"}]}}`,
+	)
+	tr, err := LoadTranscript(root, id)
+	if err != nil {
+		t.Fatalf("LoadTranscript: %v", err)
+	}
+	var kept []string
+	for _, line := range tr.Lines {
+		var rec struct {
+			Type string `json:"type"`
+			UUID string `json:"uuid"`
+		}
+		if err := json.Unmarshal(line, &rec); err != nil {
+			t.Fatalf("非法 JSON: %v", err)
+		}
+		kept = append(kept, rec.Type+"/"+rec.UUID)
+	}
+	want := []string{"user/u-1", "attachment/att-goal", "assistant/a-1"}
 	if len(kept) != len(want) {
 		t.Fatalf("保留行 = %v，期望 %v", kept, want)
 	}
@@ -1412,5 +1452,68 @@ func TestTranscriptSizeCountsMainAndSessionDir(t *testing.T) {
 	}
 	if got := TranscriptSize(root, "../p/victim"); got != 0 {
 		t.Fatalf("非法 id 应为 0，得到 %d", got)
+	}
+}
+
+func TestTailGoalStatusesReadsTailOnly(t *testing.T) {
+	root := t.TempDir()
+	id := "77777777-8888-4999-8aaa-bbbbbbbbbbbb"
+	// 前面塞一大段无关内容，证明它不会被「需要读完全文」才算对。
+	filler := make([]string, 0, 200)
+	for i := 0; i < 200; i++ {
+		filler = append(filler, `{"type":"assistant","uuid":"a-`+strconv.Itoa(i)+`","message":{"content":[{"type":"text","text":"`+strings.Repeat("x", 400)+`"}]}}`)
+	}
+	lines := append(filler,
+		`{"type":"attachment","uuid":"att-set","attachment":{"type":"goal_status","met":false,"sentinel":true,"condition":"找1篇新闻"}}`,
+		`{"type":"attachment","uuid":"att-met","timestamp":"2026-12-06T06:00:48.997Z","attachment":{"type":"goal_status","met":true,"condition":"找1篇新闻","reason":"找到了","iterations":1,"tokens":1156}}`,
+	)
+	writeJSONL(t, filepath.Join(root, "p", id+".jsonl"), lines...)
+
+	got, err := TailGoalStatuses(root, id, 64<<10, 8)
+	if err != nil {
+		t.Fatalf("TailGoalStatuses: %v", err)
+	}
+	// sentinel 那条是「设目标」的回执，不返回；只有判定结果。
+	if len(got) != 1 {
+		t.Fatalf("拿到 %d 条，期望 1 条：%v", len(got), got)
+	}
+	if !strings.Contains(string(got[0]), `"met":true`) {
+		t.Fatalf("返回的不是达成那条: %s", got[0])
+	}
+}
+
+func TestTailGoalStatusesIncludesHookSummaryWithErrors(t *testing.T) {
+	root := t.TempDir()
+	id := "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	writeJSONL(t, filepath.Join(root, "p", id+".jsonl"),
+		// 正常的 Stop hook 每轮都会写一条空的，补回去只会刷一串空提示。
+		`{"type":"system","subtype":"stop_hook_summary","hookErrors":[],"timestamp":"2026-12-06T06:00:49.001Z"}`,
+		`{"type":"system","subtype":"stop_hook_summary","hookErrors":["JSON validation failed"],"timestamp":"2026-12-06T06:00:50.001Z"}`,
+	)
+	got, err := TailGoalStatuses(root, id, 64<<10, 8)
+	if err != nil {
+		t.Fatalf("TailGoalStatuses: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("拿到 %d 条，期望只补带错误那条：%v", len(got), got)
+	}
+	if !strings.Contains(string(got[0]), "JSON validation failed") {
+		t.Fatalf("补回来的不是带错误那条: %s", got[0])
+	}
+}
+
+func TestTailGoalStatusesEmptyWhenNothingAtTail(t *testing.T) {
+	root := t.TempDir()
+	id := "99999999-aaaa-4bbb-8ccc-dddddddddddd"
+	writeJSONL(t, filepath.Join(root, "p", id+".jsonl"),
+		`{"type":"user","uuid":"u-1","message":{"role":"user","content":"你好"}}`,
+	)
+	got, err := TailGoalStatuses(root, id, 64<<10, 8)
+	if err != nil {
+		t.Fatalf("TailGoalStatuses: %v", err)
+	}
+	// 没有 goal 就是空——前端据此不补任何横幅，也不该报错。
+	if len(got) != 0 {
+		t.Fatalf("期望空，实际 %v", got)
 	}
 }

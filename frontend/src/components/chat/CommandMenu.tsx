@@ -7,7 +7,7 @@
 // 因此必须有滚动跟随——`max-h-56` 装不下几十条指令，不跟随的话键盘能选到看不见的行。
 //
 // 候选按「指令 / 技能」**分两段**（`lib/commands.commandKind`），内置在前、技能在后
-// （对齐 DSH：它第一屏就是 compact / permission / model / export）。内置那三条是高频
+// （对齐 DSH：它第一屏就是 compact / permission / model / export）。内置那几条是高频
 // 操作，技能是磁盘上装出来的一大批，排前面会把指令整个挤出一屏。分组只影响渲染
 // 顺序，不改变「有没有这一条」——`↑↓` 走的是渲染顺序，所以高亮仍然连续。
 
@@ -19,7 +19,7 @@ export interface CommandRow {
   name: string;
   desc: string;
   argumentHint?: string;
-  /** 那三条内置指令的中文短名（「压缩」）；技能没有，空串。 */
+  /** 白名单内置指令的中文短名（「压缩」）；技能没有，空串。 */
   label: string;
   /** 技能（用户装的）还是 CLI 内置指令；只用于分段，不影响能不能选。 */
   kind: "skill" | "builtin";
