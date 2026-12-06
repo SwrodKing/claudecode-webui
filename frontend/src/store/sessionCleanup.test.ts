@@ -1,14 +1,27 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const h = vi.hoisted(() => ({
+  /** 下一次 `DELETE /api/session` 抛什么（null = 成功）。 */
+  failWith: null as null | unknown,
+}));
+
 vi.mock("../lib/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/runtime")>();
-  return { ...actual, apiFetch: vi.fn(async () => ({ conversations: [], sessions: [] })) };
+  return {
+    ...actual,
+    apiFetch: vi.fn(async (path: string, init?: { method?: string }) => {
+      if (init?.method === "DELETE" && path.startsWith("/api/session") && h.failWith) throw h.failWith;
+      return { conversations: [], sessions: [] };
+    }),
+  };
 });
 
 const { useAppStore } = await import("./useAppStore");
+const { ApiError } = await import("../lib/runtime");
 
 describe("会话清理", () => {
   beforeEach(() => {
+    h.failWith = null;
     useAppStore.setState({
       activeId: null,
       conversations: [],
@@ -63,6 +76,29 @@ describe("会话清理", () => {
     const s = useAppStore.getState();
     expect(s.perms.s1).toEqual([]);
     expect(s.states.s1).toBe("closed");
+  });
+
+  // 结束一个已经不存在的进程 = 它已经结束了。这条以前会把后端那句
+  // `manager: 会话 … 不存在` 报成红条：`reclaim` 会点名从没起过进程的空壳，
+  // 于是每点一次「新对话」都弹一次。
+  it("进程本来就不在（404）不算失败，不报红条", async () => {
+    h.failWith = new ApiError(404, "manager: 会话 ghost 不存在", {
+      error: "manager: 会话 ghost 不存在",
+    });
+
+    await useAppStore.getState().closeSession("ghost");
+
+    expect(useAppStore.getState().error).toBeNull();
+    // 收尾照做：界面按「没在跑」对齐。
+    expect(useAppStore.getState().states.ghost).toBe("closed");
+  });
+
+  it("真失败（500）照样报出来", async () => {
+    h.failWith = new ApiError(500, "结束进程失败", { error: "结束进程失败" });
+
+    await useAppStore.getState().closeSession("s2");
+
+    expect(useAppStore.getState().error).toBe("结束进程失败");
   });
 });
 

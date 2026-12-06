@@ -153,6 +153,23 @@ describe("createSession：复用工作区里已有的空壳", () => {
     expect(closeSession).toHaveBeenCalledWith("s1");
   });
 
+  // `DELETE /api/session` 只能结束进程：对一条没有进程的空壳发它必定 404，而且
+  // 那条记录照样留在列表里——于是每点一次「新对话」就重复点名、重复报红条。
+  it("没有进程的空壳不去点 DELETE（会 404，且关不掉）", async () => {
+    const closeSession = vi.fn(async () => {});
+    const shell = { id: "s3", cwd: "/b", title: "", messages: 0, archived: false, live: false };
+    h.list = [conv, shell];
+    useAppStore.setState({
+      conversations: [conv, shell] as never,
+      closeSession: closeSession as never,
+    });
+
+    await useAppStore.getState().createSession("/w");
+
+    expect(useAppStore.getState().activeId).toBeNull();
+    expect(closeSession).not.toHaveBeenCalled();
+  });
+
   // 反过来这一侧更要命：有内容的对话永远不能被顺手关掉。
   it("别的工作区那条有内容就不动它", async () => {
     const closeSession = vi.fn(async () => {});

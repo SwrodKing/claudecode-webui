@@ -10,7 +10,7 @@
 
 import { create } from "zustand";
 import { apiFetch, setToken } from "../lib/runtime";
-import { errText } from "../lib/errors";
+import { errText, httpStatusOf } from "../lib/errors";
 import { itemsFromTranscript, tailGoalItems } from "../lib/transcript";
 import { LOCATE_BATCH, applyRows, pendingRowKeys } from "./rowLocate";
 import {
@@ -2723,10 +2723,19 @@ export const useAppStore = create<AppState>()((set, get) => ({
     const reusableMode = normalizeSessionMode(reusable?.mode);
     const stale = reusable && reusableMode !== sessionMode ? [...staleAll, reusable] : staleAll;
     const reuse = reusable && reusableMode === sessionMode ? reusable : null;
-    /** 别的工作区留下的空壳：进新对话页时一并收掉（它们没有转录、收掉等于消失）。 */
+    /**
+     * 别的工作区留下的空壳：进新对话页时一并收掉（它们没有转录、收掉等于消失）。
+     *
+     * **只关 `live` 的那些**：这条路径发的是 `DELETE /api/session`，它只能结束进程。
+     * 没有进程的空壳（后端重启过、被空闲回收过，或者压根是别的设备 / 旧版本留下的
+     * 记录）发了必定 404，而且**关不掉**——列表里那一行由转录与元数据决定，跟进程
+     * 无关，下一次点「新对话」它还会被算进 stale，于是同一个 id 反复被点名、反复
+     * 报错。`live` 为假的空壳本来就不该出现在侧栏（`handleListConversations` 跳过
+     * 「无转录 + 无标题 + 没在跑」），留着也无害。
+     */
     const reclaim = () => {
       for (const c of stale) {
-        if (c.id !== get().activeId) void get().closeSession(c.id);
+        if (c.id !== get().activeId && c.live) void get().closeSession(c.id);
       }
     };
     if (reuse) {
@@ -3399,7 +3408,12 @@ export const useAppStore = create<AppState>()((set, get) => ({
     try {
       await apiFetch(`/api/session?id=${encodeURIComponent(id)}`, { method: "DELETE" });
     } catch (e) {
-      set({ error: errText(e) });
+      // 「会话不存在」（404）不是失败：结束一个已经不在跑的进程，结果就是它不在跑。
+      // 这条路径有两个常客——空闲回收 / 别的设备已经关掉，以及**从来没起过进程**的
+      // 空壳（`reclaim` 会挨个点名）。以前一律报红条，于是点一次「新对话」就弹一条
+      // `manager: 会话 … 不存在`，而那条空壳下次还会被算进 stale，反复报。
+      // `restartSession` 早就按同一口径处理（见那里 DELETE 那段的注释）。
+      if (httpStatusOf(e) !== 404) set({ error: errText(e) });
     }
     get().disconnect(id);
     // 进程已经结束：审批、状态、用量快照都作废；消息历史保留（下次打开会重新回放）。

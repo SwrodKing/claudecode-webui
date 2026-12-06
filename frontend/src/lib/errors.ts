@@ -12,3 +12,16 @@
 export function errText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
+
+/**
+ * 取一个 HTTP 错误的状态码；不是 HTTP 错误（网络故障、本地抛的 Error）时返回 `null`。
+ *
+ * **按形状判、不用 `instanceof ApiError`**：好几个 store / 组件测试整体 mock 了
+ * `lib/runtime`，那里没有 `ApiError` 这个导出，`x instanceof undefined` 会抛
+ * TypeError，把一次本该安静的判定变成一句 JS 崩溃（同 `conversations.archiveBlockersOf`）。
+ */
+export function httpStatusOf(e: unknown): number | null {
+  if (!e || typeof e !== "object") return null;
+  const status = (e as { status?: unknown }).status;
+  return typeof status === "number" ? status : null;
+}
