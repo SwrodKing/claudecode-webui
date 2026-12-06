@@ -11,7 +11,8 @@
 import { create } from "zustand";
 import { apiFetch, setToken } from "../lib/runtime";
 import { errText, httpStatusOf } from "../lib/errors";
-import { itemsFromTranscript, tailGoalItems } from "../lib/transcript";
+import { flattenInjectionSets, itemsFromTranscript, tailGoalItems } from "../lib/transcript";
+import { nextId } from "../lib/normalize/raw";
 import { LOCATE_BATCH, applyRows, pendingRowKeys } from "./rowLocate";
 import {
   appendError,
@@ -20,6 +21,7 @@ import {
   appendUser,
   applyCLI,
   commandsChanged,
+  isTurnInit,
   isTurnResult,
   mergeReplayed,
   settleSubagents,
@@ -44,7 +46,7 @@ import {
   rebindDraftAttachments,
 } from "../lib/draftAttachmentStore";
 import { userBubblePayload } from "../lib/attachments";
-import type { Item } from "../lib/model";
+import type { InjectItem, Item } from "../lib/model";
 import {
   UNAUTHORIZED_CWD_MARKER,
   UNAUTHORIZED_CWD_NOTICE_EN,
@@ -66,6 +68,8 @@ import type {
   FsPickListing,
   HostFile,
   InitPayload,
+  InjectionSet,
+  InjectionSummary,
   LiveTask,
   PermissionPayload,
   PublicSettings,
@@ -1335,6 +1339,100 @@ async function attachTailGoal(id: string): Promise<void> {
     // 那是它的真实时刻，不该硬挪到前面。
     let seq = live.reduce((max, it) => Math.max(max, it.seq ?? 0), 0) + 1;
     return { items: { ...s.items, [id]: [...live, ...add.map((it) => ({ ...it, seq: seq++ }))] } };
+  });
+}
+
+/**
+ * 一轮开始时**轮询**磁盘转录，把这一轮刚写下的上下文注入接进消息流。
+ *
+ * **必须轮询，不能读一次**（实测 2.1.337，这是第一版踩的坑）：`system/init` 到达的
+ * 那一瞬间（0.483s）转录里 **attachment 是 0 条**，10 条注入要到 0.574s 才落盘——
+ * init 比它们早约 90ms。读一次必然读到空，然后永久放弃，于是「刷新之后才看得见」。
+ *
+ * 时间线（同一份转录实测）：
+ *
+ *	0.483s  system/init 到达      ← 此刻读：只有 api-request-route 一行
+ *	0.574s  10 条 attachment 落盘  ← 这里才有东西
+ *	3.19s   第一个 stream_event    ← 模型开始吐字
+ *
+ * 所以注入仍然比正文早 2.6 秒，只要等到它落盘就能立刻显示。
+ *
+ * 轮询策略：50ms 一次、最多 3 秒（60 次），**一拿到非空结果就停**。60 次是因为
+ * 首轮注入要等 CLI 拼完整个 system prompt（实测 0.57s），压缩后重建会慢一点；
+ * 3 秒之后还没等到就当这一轮没有——那通常是真的没有（60% 的后续轮复用上一轮）。
+ *
+ * 为什么不能只靠 init 帧的内容：init 里只有能力清单（22 个技能**名字**、38 个工具名），
+ * 而注入是「这次真塞了什么」——`instructions`（AGENTS.md 全文）、`sandbox_instructions`
+ * 在 init 里一个字都没有。
+ */
+async function attachInjections(id: string): Promise<void> {
+  // 同一轮里 init 可能来两次（插话交棒），别开两条轮询抢着往同一个列表里塞。
+  if (injectPolls.has(id)) return;
+  injectPolls.add(id);
+  try {
+    const started = Date.now();
+    while (Date.now() - started < INJECT_POLL_TIMEOUT_MS) {
+      if (!useAppStore.getState().items[id]) return; // 会话已被关掉
+      const added = await fetchInjectionAdded(id);
+      if (added.length > 0) {
+        applyInjections(id, added);
+        return;
+      }
+      await sleep(INJECT_POLL_INTERVAL_MS);
+    }
+  } finally {
+    injectPolls.delete(id);
+  }
+}
+
+/** 一次补读最多等多久（毫秒）。 */
+const INJECT_POLL_TIMEOUT_MS = 3_000;
+/** 轮询间隔（毫秒）：注入在 init 之后约 90ms 落盘，50ms 够它在第一次或第二次命中。 */
+const INJECT_POLL_INTERVAL_MS = 50;
+
+/** 正在轮询的会话 id，防同一轮里重复起轮询。 */
+const injectPolls = new Set<string>();
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function fetchInjectionAdded(id: string): Promise<InjectionSummary[]> {
+  try {
+    const res = await apiFetch<{ sets?: InjectionSet[] }>(
+      `/api/history/injections?id=${encodeURIComponent(id)}`,
+    );
+    return flattenInjectionSets(res?.sets ?? []);
+  } catch {
+    return [];
+  }
+}
+
+/** 把补读到的注入接进消息流（已经有的行号跳过）。 */
+function applyInjections(id: string, added: InjectionSummary[]): void {
+  useAppStore.setState((s) => {
+    const live = s.items[id];
+    if (!live) return {};
+    // 已经有的行号不重复插：轮询命中的那一批里可能包含上一轮的就绪状态。
+    const known = new Set(live.filter((it): it is InjectItem => it.kind === "inject").map((it) => it.row));
+    const fresh = added.filter((inj) => !known.has(inj.row));
+    if (fresh.length === 0) return {};
+    // 插在**消息流末尾**而不是按 row 归位：实时流里这一轮的 user 气泡刚由本地乐观
+    // 插入，而注入的 row 是磁盘行号、比本地条目的行号大得多，按 row 插会一路插到最后
+    // ——结果一样，但中间那条判断会让人以为要归位。这里直接追加更直白。
+    let seq = live.reduce((max, it) => Math.max(max, it.seq ?? 0), 0) + 1;
+    const items: InjectItem[] = fresh.map((inj) => ({
+      id: nextId(),
+      seq: seq++,
+      ts: Date.now(),
+      kind: "inject",
+      row: inj.row,
+      injectType: inj.type,
+      role: inj.role,
+      size: inj.size,
+      names: inj.names,
+    }));
+    return { items: { ...s.items, [id]: [...live, ...items] } };
   });
 }
 
@@ -4469,8 +4567,19 @@ export const useAppStore = create<AppState>()((set, get) => ({
         // 一轮结束时给「没在看的对话」打上完成标记：正在看的对话结果就在眼前，
         // 再挂一个绿点只会让人以为自己漏了什么。
         const finished = get().activeId !== sid && isTurnResult(ev.data);
-        // usage 只在 CLI 真的给出数字时更新（stream_event 的 message_start/delta、
-        // 以及 result）；不认识的形状保持原样。
+        // 新的一轮开始（`system/init`）：启动注入补读。
+        //
+        // **init 只是个起跑信号，不能就地读一次**：init 到达那一刻（0.483s）转录里
+        // attachment 还是 0 条，10 条注入要到 0.574s 才落盘——早约 90ms。读一次就
+        // 放弃的话，用户永远只能刷新之后才看见注入（第一版就是这么错的）。所以
+        // `attachInjections` 内部是轮询：「等到落盘」而不是「读到就完」。
+        //
+        // 为什么不等 `result`：第一个 `stream_event` 要 3.19s 才来，注入比它早 2.6 秒。
+        // 等 result（那一轮结束）等于让「这一轮准备了什么」整整晚一轮出现。
+        //
+        // **不挂在 WS 连上时**：`session.snapshot` 那条路径已经有整份转录回放
+        // （`injection_sets` 就在里面），再补读一次只是重复扫一遍文件。
+        if (isTurnInit(ev.data)) void attachInjections(sid);
         const usage = applyUsageMessage(get().usage[sid], ev.data);
         // 把这一路攒下的用量快照带进 applyCLI：result 的整轮口径里没有生成耗时，
         // 回答下面那行 tok/s（本回合的 Σ输出 ÷ Σ生成耗时）只能从流式阶段借
@@ -4507,6 +4616,14 @@ export const useAppStore = create<AppState>()((set, get) => ({
 export function connState(s: AppState, id: string | null): ConnInfo {
   if (!id) return { state: "idle" };
   return s.conns[id] ?? { state: "idle" };
+}
+
+/**
+ * 仅供测试：直接触发一次「注入补读」。轮询由 `system/init` 帧驱动，而 store 的
+ * 单测不跑完整的 WS 事件循环，所以把入口开出来。
+ */
+export async function __attachInjectionsForTest(id: string): Promise<void> {
+  await attachInjections(id);
 }
 
 /**
@@ -4567,6 +4684,9 @@ export function __resetSyncState(): void {
   scrollRequestSeq = 0;
   focusRequestSeq = 0;
   persistedUsage.clear();
+  // 注入轮询的「正在跑」标记：残留会让下一个用例的 attachInjections 直接 return，
+  // 而那个用例正是在验「轮询会不会真的等到东西」。
+  injectPolls.clear();
   // toast 的计时器要真的撤销，否则它会在这个文件跑完之后还挂着一条 setTimeout。
   if (toastTimer !== null) {
     window.clearTimeout(toastTimer);

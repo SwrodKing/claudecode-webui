@@ -1114,6 +1114,38 @@ const (
 	tailGoalLimit = 8
 )
 
+// injectionTailTurns 是一次补读回多少轮的注入清单。
+//
+// 一次发送顶多引出一次立即的新轮（插话交棒时 CLI 会「先把这一轮收尾、再开一轮」），
+// 4 轮足够覆盖「发送 + 交棒 + 后台唤醒」；再多只是把同样的空集重复回一遍。
+const injectionTailTurns = 4
+
+// handleHistoryInjections 返回**末尾几轮**的上下文注入清单。
+//
+// 为什么需要这条接口（而不是只靠 `/api/history/transcript`）：注入只写在磁盘转录里
+// （stream-json 不下发 attachment，实测 2.1.337），而打开对话时的整份回放发生在
+// **发送之前**——用户刚发完一条消息时，这一轮新写进去的注入在界面上一片空白。
+// 前端在收到第一条 `system/init` 时调它一次，那时注入已经落盘约 0.1 秒了
+// （实测：init 0.50s 到、attachment 0.57s 落盘，比第一个 `stream_event` 早 2.6 秒）。
+func (s *Server) handleHistoryInjections(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		writeErr(w, "missing id", http.StatusBadRequest)
+		return
+	}
+	sets, err := history.TailInjections(s.d.HistoryDir, id, injectionTailTurns)
+	if err != nil {
+		if errors.Is(err, history.ErrTranscriptNotFound) {
+			// 转录还没落盘（刚新建的对话第一轮还在跑）：不是错误，就是「暂时没有」。
+			writeJSON(w, map[string]any{"sets": []any{}})
+			return
+		}
+		writeErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"sets": sets})
+}
+
 // handleHistoryGoalTail 只从转录**末尾**取最近的目标判定结果（`/goal`）。
 //
 // 为什么需要这个接口：`/goal` 的判定结果只写在磁盘转录里——stream-json 不下发
@@ -1147,3 +1179,36 @@ func (s *Server) handleHistoryGoalTail(w http.ResponseWriter, r *http.Request) {
 // 一轮对话里「还没有行号的条目」最多几十条；给到 500 已经远超正常用量，
 // 再大就是在拿这个只读接口当扫描器用。
 const maxLocateKeys = 500
+
+// injectionBodyRow 上限：行号是物理行号，一份转录最多 2 万行（`maxTranscriptLines`），
+// 给到位是为了让越界值直接 400，而不是白扫一遍文件。
+const injectionBodyRowLimit = 200_000
+
+// handleHistoryInjectionBody 按物理行号取一条注入的正文（展开注入行时调）。
+//
+// 为什么要单独一条接口：正文的量很大（`instructions` 是整份 AGENTS.md，25 KB；
+// `hook_additional_context` 实测最大 101 KB），随转录一起下发会让每次打开对话多传
+// 几百 KB，而绝大多数展开操作都不会发生。摘要随转录走、正文按行号现取。
+func (s *Server) handleHistoryInjectionBody(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		writeErr(w, "missing id", http.StatusBadRequest)
+		return
+	}
+	rowText := strings.TrimSpace(r.URL.Query().Get("row"))
+	row, err := strconv.Atoi(rowText)
+	if rowText == "" || err != nil || row < 0 || row > injectionBodyRowLimit {
+		writeErr(w, "invalid row", http.StatusBadRequest)
+		return
+	}
+	body, err := history.LoadInjectionBody(s.d.HistoryDir, id, row)
+	if err != nil {
+		if errors.Is(err, history.ErrTranscriptNotFound) {
+			writeErr(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, body)
+}

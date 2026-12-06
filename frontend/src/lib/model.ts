@@ -413,6 +413,98 @@ export function goalLabel(
   return tr(locale, "本轮未达成，继续", "Not met yet, still going");
 }
 
+/**
+ * 一条「上下文注入」：用户发出消息之后、模型开始回答之前，CLI 往 prompt 里塞进去的
+ * 那些东西（环境说明、技能清单、AGENTS.md 全文、沙箱边界、日期……）。
+ *
+ * **只有元数据，没有正文**，这是刻意的取舍：正文的量很大（单条 `instructions` 是整份
+ * AGENTS.md，15 KB；`hook_additional_context` 最大 100 KB），而这一条目存在的意义是
+ * 「让用户看见这一刻有东西被塞进去了」，不是让它把正文再念一遍。要看正文另开接口。
+ *
+ * **来源只有磁盘转录**：stream-json 不下发 attachment（实测 2.1.337，与 `goal_status`
+ * 同一道墙，见 `transcriptRows.goalStatusOf`）。前端在收到 `system/init` 时起一个
+ * 短轮询（`store.attachInjections`）：init 到达时注入还没落盘（早约 90ms），等它
+ * 出现即可——仍比模型第一个字早 2.6 秒（实测）。
+ *
+ * **它是「过程」而不是独立一条**（`isProcessItem` 认它）：一轮收起时它跟着收，
+ * 整组只有注入时组头说「已注入上下文」。对齐 DSH 的 `ProcessActivity` 里的 `context`。
+ */
+export interface InjectItem extends BaseItem {
+  kind: "inject";
+  /**
+   * CLI 给这次注入的类型名（`environment` / `skill_listing` / `instructions` …）。
+   *
+   * 它是**开集**：2.1.330 才有 `mcp_instructions_delta`、2.1.335 才有
+   * `sandbox_instructions`，新版还会加。只有三类会上界面（见 `lib/injection`），
+   * 其余的条目照样进 Item、只是不渲染——这样将来放开某类不用改数据通路。
+   */
+  injectType: string;
+  /** 线上落在哪个角色里（`system` / `user`）。空表示 CLI 没写。 */
+  role?: string;
+  /** 正文的字节数（`rendered` 的真实体积，不是整行 JSON 的大小）。 */
+  size: number;
+  /**
+   * 这条注入**自己写着的**结构化名单（不从正文解析）。
+   *
+   * 只有单独成行的三类才有（见 `lib/injection.INJECT_STANDALONE`）：连了哪几个 MCP
+   * 服务、装了哪几个技能、载入了哪几份 AGENTS.md。名字本身就是信息——压成一个
+   * 字节数等于把它们丢了。
+   */
+  names?: string[];
+}
+
+/**
+ * 一次注入的**来源**标签：谁把它塞进来的。
+ *
+ * 对齐 DSH 的 `contextProducer`：**行标题恒定是「上下文注入」**，可变的那一段是
+ * 「来源」。所以这里返回的是来源（文件路径 / 技能清单 / 会话标识 / 沙箱规则…），
+ * 不是「种类名」——把 `environment` / `date` / `model` 各起一个中文名，展开后是
+ * 十行各不相同的标题，读者反而看不出它们是一类东西。
+ *
+ * **认不出的类型原样显示**，不能回落到「未知」：CLI 加新类型比我们改代码快，
+ * 显示 `remote_session_change` 至少能让人搜到它是什么。
+ */
+export function injectLabel(item: Pick<InjectItem, "injectType">, locale: Locale | string | undefined = "zh"): string {
+  switch (item.injectType) {
+    case "environment":
+      return tr(locale, "工作环境", "Environment");
+    case "model":
+      return tr(locale, "模型信息", "Model");
+    case "deferred_tools_delta":
+      return tr(locale, "工具清单", "Tool catalog");
+    case "agent_listing_delta":
+      return tr(locale, "子代理清单", "Subagent catalog");
+    case "mcp_instructions_delta":
+      return tr(locale, "MCP 说明", "MCP instructions");
+    case "skill_listing":
+      return tr(locale, "技能清单", "Skill catalog");
+    case "instructions":
+      return tr(locale, "项目说明文件", "Project instructions");
+    case "session_context":
+      return tr(locale, "仓库状态", "Repository state");
+    case "date":
+      return tr(locale, "日期", "Date");
+    case "remote_session_change":
+      return tr(locale, "提交署名", "Commit attribution");
+    case "sandbox_instructions":
+      return tr(locale, "沙箱规则", "Sandbox rules");
+    case "task_reminder":
+      return tr(locale, "任务工具提示", "Task tool hint");
+    case "edited_text_file":
+      return tr(locale, "文件变更", "File changed");
+    case "hook_additional_context":
+      return tr(locale, "Hook 附加内容", "Hook context");
+    case "compact_file_reference":
+      return tr(locale, "压缩后文件引用", "Compacted file reference");
+    case "file":
+      return tr(locale, "文件内容", "File content");
+    case "command_permissions":
+      return tr(locale, "命令权限", "Command permissions");
+    default:
+      return item.injectType;
+  }
+}
+
 export type Item =
   | UserItem
   | AssistantItem
@@ -423,7 +515,8 @@ export type Item =
   | ResultItem
   | ErrorItem
   | WakeItem
-  | GoalItem;
+  | GoalItem
+  | InjectItem;
 
 /**
  * 这个任务是不是子代理（Agent 工具起的），而不是后台命令 / MCP 调用。

@@ -9,8 +9,8 @@
 // 三处调用方（首次打开回放 / 断线重连 resync / 首次连上正在跑的会话时补读）
 // 走的是同一条路径，所以只有这一份实现。
 
-import type { TranscriptPayload } from "../transport/types";
-import type { Item } from "./model";
+import type { InjectionSet, InjectionSummary, TranscriptPayload } from "../transport/types";
+import type { InjectItem, Item } from "./model";
 import {
   applyCLI,
   applySystem,
@@ -20,7 +20,7 @@ import {
   settleSubagents,
   turnsFromTranscript,
 } from "./normalize";
-import { nextId, str } from "./normalize/raw";
+import { nextId, seqOf, str } from "./normalize/raw";
 import { goalRowWorthShowing, goalStatusOf } from "./transcriptRows";
 
 /**
@@ -62,6 +62,10 @@ export function itemsFromTranscript(tr: TranscriptPayload): Item[] {
       if (next[i].row === undefined) next[i] = { ...next[i], row };
     }
   });
+  // 上下文注入的摘要：让「用户发出消息 → 模型开始回答」之间真的有东西被塞进去这件事
+  // 在界面上看得见。**必须在逐行归一之后合**：它要按 `row` 插回原位，而 `row` 只在
+  // 上面那个循环跑完才齐；插在中间会让后面每一行的 `row` 都被挤偏一格。
+  next = mergeInjections(next, flattenInjectionSets(tr.injection_sets));
   // 转录里没有 result 行（claude 只把 result 写 stdout），所以「本轮耗时 ·
   // 输出 tok」必须从 assistant / api-request 行自己推，否则刷新后全丢。
   next = attachTurnUsage(next, turnsFromTranscript(tr.lines ?? [], tr.interjected_uuids));
@@ -73,6 +77,68 @@ export function itemsFromTranscript(tr: TranscriptPayload): Item[] {
   // 这段对话本来就这么短。
   if (tr.truncated) next = prependSystem(next, "更早的消息已被省略（只保留最近一段转录）");
   return next;
+}
+
+/**
+ * 把按轮分组的注入清单摊平成一串摘要（`Added` 为空的轮不产生任何条目）。
+ *
+ * 分组本身在**这一步之后就丢了**：前端是按 `row` 把摘要插回消息流的原位的，
+ * 而「这一轮有几项」由过程分组（`lib/process.buildProcessRows`）自己数出来。
+ * 留一份分组只会多一个会和消息流不同步的副本。
+ *
+ * **空组是正常的、也是要承认的**：60% 的后续轮一条注入都没有（CLI 复用上一轮的
+ * shape，不重写）。那种轮摊平之后什么都不产出，界面上也就什么都不画——正是要的。
+ */
+export function flattenInjectionSets(sets: readonly InjectionSet[] | undefined): InjectionSummary[] {
+  if (!sets || sets.length === 0) return [];
+  const out: InjectionSummary[] = [];
+  for (const set of sets) {
+    for (const inj of set.added ?? []) out.push(inj);
+  }
+  return out;
+}
+
+/**
+ * 把后端的注入摘要按**物理行号**插回消息流。
+ *
+ * 为什么按行号而不是按时间：注入行与回放行的 `ts` 可能同毫秒（`environment` 与紧跟
+ * 它的 `date` 一起写），按时间排会互相穿插；`row` 是磁盘上的真实次序，唯一可靠。
+ *
+ * 插在「第一个 `row` 比它大的条目之前」——注入行本身**不在** `Lines` 里（后端只给
+ * 摘要），所以它永远不会与某个已有条目同 row。
+ *
+ * 拿到的已经是**去重后的新增项**（后端按「同类型同正文在整个会话里出现过」过滤），
+ * 所以这里不需要再判重复。
+ */
+export function mergeInjections(items: Item[], injections: readonly InjectionSummary[] | undefined): Item[] {
+  if (!injections || injections.length === 0) return items;
+  // 摘要已经是磁盘顺序（后端按物理行号扫描），但仍按 row 排一遍：将来后端若改成
+  // 分段扫描，顺序就不再天然成立，而这里排一次是免费的。
+  const sorted = [...injections].sort((a, b) => a.row - b.row);
+  const out: Item[] = [];
+  let cursor = 0;
+  for (const inj of sorted) {
+    while (cursor < items.length && (items[cursor].row ?? -1) < inj.row) {
+      out.push(items[cursor]);
+      cursor += 1;
+    }
+    const item: InjectItem = {
+      id: nextId(),
+      seq: seqOf(out),
+      ts: items[cursor]?.ts ?? items[out.length - 1]?.ts ?? Date.now(),
+      row: inj.row,
+      kind: "inject",
+      injectType: inj.type,
+      role: inj.role,
+      size: inj.size,
+      names: inj.names,
+    };
+    out.push(item);
+  }
+  // 剩下的原样接上。
+  for (; cursor < items.length; cursor += 1) out.push(items[cursor]);
+  // seq 必须重排：插进去的条目让后面的序号全变了，而 `lib/turns` 拿 seq 当稳定标识。
+  return out.map((it, index) => (it.seq === index ? it : { ...it, seq: index }));
 }
 
 /**

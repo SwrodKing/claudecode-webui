@@ -11,7 +11,7 @@ import {
   type ReactNode,
   type WheelEvent as ReactWheelEvent,
 } from "react";
-import { isTurnHead } from "../../lib/model";
+import { isTurnHead, type InjectItem } from "../../lib/model";
 import type { Item, ToolItem } from "../../lib/model";
 import { AssistantBubble } from "./AssistantBubble";
 import { ResultBar } from "./ResultBar";
@@ -47,6 +47,7 @@ import { forkTitle } from "../../lib/forkTitle";
 import { TurnCollapse } from "./TurnCollapse";
 import { WakeRow } from "./WakeRow";
 import { GoalRow } from "./GoalRow";
+import { InjectGroup } from "./InjectRow";
 import { ChangedFilesCard } from "./ChangedFilesCard";
 
 /**
@@ -162,6 +163,13 @@ const MessageRow = memo(function MessageRow({
 }) {
   const t = useT();
   /**
+   * 这条消息流属于哪条对话——只有「注入行展开时按行号回源拉正文」用得上。
+   *
+   * 从 store 现取而不是逐层传 prop：`MessageRow` 是 memo 化的，多一个会变的 prop
+   * 会让每一条消息跟着重渲染（与 `storeCwd` / `forkId` 同一个理由与该口径）。
+   */
+  const storeSessionId = useAppStore((s) => s.activeId ?? "");
+  /**
    * 只有紧凑过程行才挂 `content-visibility: auto`，而且它们**不挂入场动画**。
    *
    * 正文气泡 / 完整卡片的高度是**不可估**的（一行字 vs 一张两千像素的代码块），
@@ -239,6 +247,14 @@ const MessageRow = memo(function MessageRow({
       // `/goal …` 已经是气泡了），也不进过程收起（它是「这条对话现在挂着一个什么目标」
       // 的常驻状态，折起来就看不见了）。
       return <GoalRow item={item} />;
+    case "inject":
+      // 上下文注入（环境说明 / 技能清单 / AGENTS.md 全文…）。它是**过程**的一部分
+      // （`isProcessItem` 认它）：一轮收起时跟着收，整组只有注入时组头说「已注入上下文」
+      // ——对齐 DSH 的 `ProcessActivity` 里的 `context`。
+      //
+      // 单条注入落到这里说明它没被折进组（只有一条时才会这样）：用同样的
+      // `InjectGroup` 渲染，保证「一条」与「一组里的一条」长得一样。
+      return <InjectGroup items={[item]} sessionId={storeSessionId} />;
     case "system":
       return (
         <pre
@@ -314,6 +330,13 @@ const TurnRows = memo(function TurnRows({
   /** 「从这条回复分叉」；不传就不渲染那颗按钮（子代理面板不传）。 */
   onFork?: (row: number) => void;
 }) {
+  /**
+   * 注入行展开时要按行号回源拉正文，得知道这条消息流属于哪条对话。
+   *
+   * 与 `MessageRow` 里那个 `storeSessionId` 同一个口径（从 store 现取而不是逐层传
+   * prop：这块是 memo 的，多一个会变的 prop 会让整屏跟着重建）。
+   */
+  const storeSessionId = useAppStore((s) => s.activeId ?? "");
 
   return (
     <div className={dense ? "" : "space-y-5"}>
@@ -365,6 +388,15 @@ const TurnRows = memo(function TurnRows({
               if (entry.type === "item" && hiddenReplies?.has(entry.item.id)) return null;
               let row: ReactNode = null;
               if (entry.type === "process") {
+                // 纯注入的一组**不套 ProcessGroup**：它要的是「至多三行」（MCP 说明 /
+                // 技能清单 / 项目说明文件各一行），而不是「一行组头 + 点开看十项」。
+                // 两层的交互不一样，塞进同一个组件会把「组头」和「行标题」混成一件事。
+                //
+                // `buildProcessRows` 只给「整组都是注入」的连续段造 process 条目
+                // （见那里 `allInject` 的门），所以这里 `every` 与 `some` 等价——
+                // 用 `every` 是为了与那边的判据逐字对应，将来那边放宽也不会在这里
+                // 把工具行误塞进 InjectGroup。
+                const allInject = entry.items.every((it) => it.kind === "inject");
                 row = (
                   <div
                     key={entry.key}
@@ -374,6 +406,9 @@ const TurnRows = memo(function TurnRows({
                     // 那看起来像点错了。展开时子行各自的 `data-item-id` 会先命中。
                     data-item-ids={entry.items.map((item) => item.id).join(" ")}
                   >
+                    {allInject ? (
+                      <InjectGroup items={entry.items as InjectItem[]} sessionId={storeSessionId} />
+                    ) : (
                     <ProcessGroup
                       items={entry.items}
                       // 组头写「正在…」还是「已…」：本组里有工具还没拿到结果，**且**这一轮还没收尾。
@@ -388,6 +423,7 @@ const TurnRows = memo(function TurnRows({
                         </div>
                       ))}
                     </ProcessGroup>
+                    )}
                   </div>
                 );
               } else if (entry.type === "thinking") {

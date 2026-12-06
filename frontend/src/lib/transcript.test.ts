@@ -200,4 +200,94 @@ describe("itemsFromTranscript 的转录行号", () => {
     expect(system).toBeDefined();
     expect(system?.row).toBeUndefined();
   });
+
+  /**
+   * 上下文注入的摘要：**按物理行号**插回原位（不是按时间——注入行与其后的
+   * `date` 可能同毫秒）。后端按轮分组下发（`injection_sets`），因为 60% 的后续轮
+   * 一条注入都没有——那个「空组」本身就是要承认的事实。
+   */
+  it("把按轮分组的注入摊平后按行号插回原位，且不改已有条目的 row", () => {
+    const items = itemsFromTranscript(
+      payload(
+        [
+          // 行号 1: 用户提问 / 2: environment / 3: instructions / 9: 回答
+          userLine("问"),
+          assistantLine("答"),
+        ],
+        {
+          rows: [1, 9],
+          injection_sets: [
+            {
+              turn: 0,
+              added: [
+                { row: 2, type: "environment", role: "system", size: 240 },
+                { row: 3, type: "instructions", role: "user", size: 15900 },
+              ],
+            },
+          ],
+        },
+      ),
+    );
+    expect(items.map((i) => i.kind)).toEqual(["user", "inject", "inject", "assistant"]);
+    expect(items[1]).toMatchObject({ kind: "inject", injectType: "environment", size: 240, row: 2 });
+    // role 是 `user` 的那条**不是用户气泡**：`instructions` 的正文是整份 AGENTS.md。
+    expect(items[2]).toMatchObject({ kind: "inject", injectType: "instructions", role: "user" });
+    expect(items.filter((i) => i.kind === "user")).toHaveLength(1);
+    // 已有条目自己的行号保持不变（分叉按钮靠它定位磁盘行）。
+    expect(items.map((i) => i.row)).toEqual([1, 2, 3, 9]);
+  });
+
+  // 注入条目的 seq 必须重排：`lib/turns` 拿 seq 当稳定标识，插进去之后不排就会撞。
+  it("插入注入条目后 seq 连续", () => {
+    const items = itemsFromTranscript(
+      payload([userLine("问"), assistantLine("答")], {
+        rows: [1, 9],
+        injection_sets: [{ turn: 0, added: [{ row: 2, type: "date", role: "system", size: 87 }] }],
+      }),
+    );
+    expect(items.map((i) => i.seq)).toEqual([0, 1, 2]);
+  });
+
+  /**
+   * **空组不产出任何条目**：CLI 复用上一轮的 shape 时不重写注入，实测 714 个后续轮里
+   * 60% 是这种。界面据此什么都不画——这正是「后续轮没变化不渲染」的实现。
+   */
+  it("空组（沿用上一轮）不插任何条目", () => {
+    const items = itemsFromTranscript(
+      payload([userLine("问"), assistantLine("答")], {
+        rows: [1, 2],
+        injection_sets: [{ turn: 0 }, { turn: 1 }, { turn: 2, added: [] }],
+      }),
+    );
+    expect(items.map((i) => i.kind)).toEqual(["user", "assistant"]);
+  });
+
+  // 老后端不返回 injection_sets：一切照常，不能因此丢条或抛错。
+  it("没有 injection_sets 时行为不变", () => {
+    const items = itemsFromTranscript(payload([userLine("问"), assistantLine("答")], { rows: [1, 2] }));
+    expect(items.map((i) => i.kind)).toEqual(["user", "assistant"]);
+  });
+
+  /**
+   * 四类注入带**结构化名单**（连了哪几个 MCP 服务 / 装了哪几个技能 / 载入了哪几份
+   * AGENTS.md / 能用哪几种子代理）：名单是它们能单独成行的理由，必须原样带进 Item。
+   */
+  it("names 原样带进 Item（单独成行的四类靠它）", () => {
+    const items = itemsFromTranscript(
+      payload([userLine("问")], {
+        rows: [1],
+        injection_sets: [
+          {
+            turn: 0,
+            added: [
+              { row: 2, type: "skill_listing", role: "system", size: 8619, names: ["a", "b"] },
+              { row: 3, type: "instructions", role: "user", size: 26325, names: ["/w/AGENTS.md"] },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(items[1]).toMatchObject({ kind: "inject", injectType: "skill_listing", names: ["a", "b"] });
+    expect(items[2]).toMatchObject({ kind: "inject", injectType: "instructions", names: ["/w/AGENTS.md"] });
+  });
 });

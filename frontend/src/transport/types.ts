@@ -858,6 +858,47 @@ export interface TranscriptPayload {
    * 老会话没有这份名单：那时插话算新一轮。
    */
   interjected_uuids?: string[];
+  /**
+   * 上下文注入清单，**按轮分组**（后端 `history.InjectionSet`）：用户发出消息到模型
+   * 开始回答之间，CLI 往 prompt 里塞进去的那些东西。
+   *
+   * **只有元数据，没有正文**（正文的量太大，见 `history.Injection` 的注释）。
+   * `row` 与 `rows` 是同一套物理行号坐标系，前端按它把摘要插回原位。
+   *
+   * **`added` 为空的轮是正常的**（60% 的后续轮如此）：CLI 复用上一轮的 shape、
+   * 不重写注入，那种轮界面上什么都不画。
+   *
+   * 老后端不返回这个字段：那时界面上没有注入提示，其余一切照常。
+   */
+  injection_sets?: InjectionSet[];
+}
+
+/** 一轮的注入清单（见 `TranscriptPayload.injection_sets`）。 */
+export interface InjectionSet {
+  /** 这一轮的序号（0 基，按 user 行切）。 */
+  turn: number;
+  /** 这一轮新写入的注入摘要；**空表示沿用上一轮，没有新增**。 */
+  added?: InjectionSummary[];
+}
+
+/** 一条上下文注入的摘要（见 `InjectionSet.added`）。 */
+export interface InjectionSummary {
+  /** jsonl 里的物理行号（与 `TranscriptPayload.rows` 同一套坐标系）。 */
+  row: number;
+  /** CLI 给的类型名（开集，见 `lib/model.injectLabel`）。 */
+  type: string;
+  /** 线上落在哪个角色里（`system` / `user`）；可能缺。 */
+  role?: string;
+  /** 正文的字节数。 */
+  size: number;
+  /**
+   * 这条注入自己写着的**结构化名单**（不从正文解析）：连了哪几个 MCP 服务、
+   * 装了哪几个技能、载入了哪几份 AGENTS.md。
+   *
+   * 只有界面单独成行的三类才有它（见 `lib/injection.INJECT_STANDALONE`）——
+   * 其余类型没有实体名，界面上完全不渲染。
+   */
+  names?: string[];
 }
 
 /** 一个子代理的收尾状态（见 TranscriptPayload.subagents）。 */

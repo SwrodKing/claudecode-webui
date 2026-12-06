@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Item, ThinkingItem, ToolItem } from "./model";
+import type { InjectItem, Item, ThinkingItem, ToolItem } from "./model";
 import {
   buildProcessRows,
   collapsedTurns,
@@ -28,6 +28,14 @@ const tool = (id: string, name = "Bash", result?: string): ToolItem => ({
   ...(result !== undefined ? { result } : {}),
 });
 const reply = (id: string): Item => ({ id, seq: 0, ts: 0, kind: "assistant", text: id, streaming: false });
+const inject = (id: string, injectType = "environment"): InjectItem => ({
+  id,
+  seq: 0,
+  ts: 0,
+  kind: "inject",
+  injectType,
+  size: 100,
+});
 
 describe("toolCategory", () => {
   it("按「用户在做什么」归类，未收录的落到 tools", () => {
@@ -797,5 +805,42 @@ describe("turnSpans 把唤醒通知当轮锚点", () => {
     const hidden = hiddenReplyIds(items, [false, false]);
     expect(hidden.has("a1")).toBe(false);
     expect(hidden.has("a2")).toBe(false);
+  });
+});
+
+describe("上下文注入（对齐 DSH 的 context 分类）", () => {
+  it("注入算过程：一轮收起时跟着收，不会留在界面上", () => {
+    // 不认的话，收起之后那几行注入提示还在，看起来像没收干净。
+    expect(isProcessItem(inject("i1"))).toBe(true);
+  });
+
+  it("整组只有注入时组头说「已注入上下文」", () => {
+    const items = [inject("i1"), inject("i2", "skill_listing")];
+    expect(groupTitle(items, "done", "zh")).toBe("已注入上下文");
+    expect(groupTitle(items, "done", "en")).toBe("Injected context");
+    // 不能退回「已完成分析」——模型这会儿什么都没分析。
+    expect(groupTitle(items, "done", "zh")).not.toBe("已完成分析");
+  });
+
+  it("纯注入的一组**在任何档位**都成组（十行逐条摊开太吵）", () => {
+    // 标准档（group=false）也不拆开：工具卡片平铺有意义（每步的命令/路径不同），
+    // 注入平铺没有——十行的来源与体积几乎一模一样。
+    for (const group of [true, false]) {
+      const rows = buildProcessRows([inject("i1"), inject("i2"), inject("i3")], group);
+      expect(rows, `group=${group}`).toHaveLength(1);
+      expect(rows[0].type).toBe("process");
+    }
+  });
+
+  it("混着工具时注入是透明的：组头说的是工具干了什么", () => {
+    // 「已注入上下文并读取了文件」读起来像注入是模型干的事，其实是 CLI 发请求前做的。
+    const items = [inject("i1"), tool("t1", "Read", "done")];
+    expect(groupCategories(items).map((c) => c.category)).toEqual(["read"]);
+    expect(groupTitle(items, "done", "zh")).toBe("已读取文件");
+  });
+
+  it("注入不会把自己算成「有工具在跑」", () => {
+    // 组头与 ChatPane 的「上游 Ns 没有响应」都读这个判定。
+    expect(runningTool([inject("i1")])).toBeUndefined();
   });
 });

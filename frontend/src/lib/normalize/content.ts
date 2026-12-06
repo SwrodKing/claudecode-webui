@@ -96,6 +96,24 @@ export function isTurnResult(msg: unknown): boolean {
 }
 
 /**
+ * 这条 CLI 消息是不是「一轮开始」（`system/init`）。
+ *
+ * 它不只在进程启动时出现：回合进行中写进 stdin 的用户消息（插话）如果没赶上本轮，
+ * CLI 会在 `result` 之后再发一条 init，把那条消息当成新的一轮跑。后端
+ * `session.handleLine` 也认这一条（`protocol.IsTurnInit`），**但不是同一个信号**：
+ * 那边只管状态机（`ready → busy`），这里管的是「该开始等注入落盘了」——注意 init
+ * 到达时注入**还没**落盘（实测早约 90ms），所以是起一个轮询而不是就地读一次。
+ *
+ * 两条 init 之间字段几乎完全相同（实测 2.1.337：只有 `uuid` 与 `written_at` 变），
+ * 所以**不要**拿 init 去回答「这一轮注入了什么」——它回答的是「这条会话有哪些能力」。
+ * 注入只有磁盘上有（见 `InjectItem`）。
+ */
+export function isTurnInit(msg: unknown): boolean {
+  const m = asRecord(msg);
+  return m?.type === "system" && m.subtype === "init";
+}
+
+/**
  * `system/commands_changed` 的斜杠命令列表；不是这条消息就返回 undefined。
  *
  * CLI 的语义是**替换**整份缓存列表（会话中途发现新技能、加载了插件都会推它）。

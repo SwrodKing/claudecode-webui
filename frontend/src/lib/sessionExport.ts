@@ -104,6 +104,11 @@ export function sessionToMarkdown({ title, cwd, items, locale = "zh", now = new 
         lines.push(`> ${goalLabel(item, locale)}: ${item.condition}`, "");
         if (item.reason) lines.push(`> ${tr(locale, "理由", "Reason")}: ${item.reason}`, "");
         break;
+      case "inject":
+        // 上下文注入摘要：**默认不导出**。它是「界面上的提示」，不是对话内容；
+        // 导出文件是给人读的，混进几十行「注入：工作环境 240 B」只会稀释正文。
+        // 要看注入清单的场合是界面里点开那一行。
+        break;
       default:
         break;
     }

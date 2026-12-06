@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -320,6 +322,234 @@ func TestLoadTranscriptKeepsGoalStatus(t *testing.T) {
 		if kept[i] != want[i] {
 			t.Fatalf("保留行 = %v，期望 %v", kept, want)
 		}
+	}
+}
+
+// **逐字重复的注入不进清单**：CLI 在上下文没变时也会重写 `environment`（实测一份
+// 转录里 66 次、去重后只有 7 种）。滤掉之后，「这一轮没变化」就是 `Added` 为空——
+// 前端据此什么都不画。
+//
+// 判据是「同类型 + 同正文在整个会话里出现过」：跨轮、跨间隔都算。只比紧邻的上一条
+// 不够——实测那些重复往往被 `task_reminder` 之类的注入隔开。
+func TestInjectionRepeatsCollapse(t *testing.T) {
+	root := t.TempDir()
+	id := "88888888-9999-4aaa-bbbb-cccccccccccc"
+	env := `{"type":"attachment","renderedRole":"system","rendered":[{"content":"git: master"}],"attachment":{"type":"environment"}}`
+	writeJSONL(t, filepath.Join(root, "p", id+".jsonl"),
+		`{"type":"user","message":{"role":"user","content":"一"}}`,
+		env, env, env,
+		// 中间隔一条别的注入：仍然算重复（见上面「跨间隔也折叠」的理由）。
+		`{"type":"attachment","renderedRole":"system","rendered":[{"content":"今天"}],"attachment":{"type":"date"}}`,
+		env,
+	)
+	tr, err := LoadTranscript(root, id)
+	if err != nil {
+		t.Fatalf("LoadTranscript: %v", err)
+	}
+	var got []string
+	for _, inj := range tr.InjectionSets[0].Added {
+		got = append(got, inj.Type)
+	}
+	// 隔开也算重复：`environment` 的重复往往被别的注入隔开（实测 66 条里 27 条同一段
+	// 文字，中间夹着 `task_reminder`）。只比紧邻的话那些全算新增，界面上还是几十行。
+	if want := []string{"environment", "date"}; !slices.Equal(got, want) {
+		t.Fatalf("清单 = %v，期望 %v（同类型同内容一律折叠）", got, want)
+	}
+	// 内容变了就是新的。
+	writeJSONL(t, filepath.Join(root, "p", id+".jsonl"),
+		`{"type":"user","message":{"role":"user","content":"一"}}`,
+		env,
+		`{"type":"attachment","renderedRole":"system","rendered":[{"content":"git: dev"}],"attachment":{"type":"environment"}}`,
+	)
+	tr, err = LoadTranscript(root, id)
+	if err != nil {
+		t.Fatalf("LoadTranscript: %v", err)
+	}
+	if n := len(tr.InjectionSets[0].Added); n != 2 {
+		t.Fatalf("内容变了之后的清单 = %d 条，期望 2", n)
+	}
+}
+
+// 上下文注入（`attachment` + `rendered`）只下发**摘要**：类型、角色、正文字节数、
+// 物理行号。正文本身不进 `Lines`——单条 `instructions` 就是整份 AGENTS.md（15 KB），
+// 塞进 20k 行 / 16MB 的回放窗口会把用户的对话挤掉，而那个窗口是**从头部剪**的。
+//
+// 同时钉住三件事：行号与 `Rows` 同坐标系、`environment` 的逐字重复要折叠、
+// 插话与 `prompt_snapshot` 不进来（它们各有自己的渲染路径）。
+func TestLoadTranscriptInjectionSummaries(t *testing.T) {
+	root := t.TempDir()
+	id := "66666666-7777-4888-9999-aaaaaaaaaaaa"
+	env := `{"type":"attachment","uuid":"att-env","renderedRole":"system","rendered":[{"content":"<system-reminder>\ngit: master\n</system-reminder>"}],"attachment":{"type":"environment"}}`
+	writeJSONL(t, filepath.Join(root, "p", id+".jsonl"),
+		`{"type":"queue-operation","operation":"enqueue"}`,
+		`{"type":"user","uuid":"u-1","message":{"role":"user","content":"问题"}}`,
+		env,
+		`{"type":"attachment","uuid":"att-skills","renderedRole":"system","rendered":[{"content":"技能清单正文"}],"attachment":{"type":"skill_listing","isInitial":true}}`,
+		// 用户消息里的 AGENTS.md 全文：role 是 user，但**绝不能画成用户气泡**。
+		`{"type":"attachment","uuid":"att-ctx","renderedRole":"user","rendered":[{"content":"AGENTS.md 全文"}],"attachment":{"type":"instructions"}}`,
+		// 逐字重复的 environment → duplicate。
+		env,
+		// 这三种各有自己的通路，不算「注入」。
+		`{"type":"attachment","uuid":"att-q","rendered":[{"content":"插话"}],"attachment":{"type":"queued_command","source_uuid":"u-2"}}`,
+		`{"type":"attachment","uuid":"att-goal","attachment":{"type":"goal_status","condition":"条件"}}`,
+		`{"type":"attachment","uuid":"att-snap","attachment":{"type":"prompt_snapshot","systemPrompt":["x"]}}`,
+		`{"type":"assistant","uuid":"a-1","message":{"role":"assistant","content":[{"type":"text","text":"答"}]}}`,
+	)
+	tr, err := LoadTranscript(root, id)
+	if err != nil {
+		t.Fatalf("LoadTranscript: %v", err)
+	}
+	var injs []Injection
+	for _, set := range tr.InjectionSets {
+		injs = append(injs, set.Added...)
+	}
+	// 全部落在第 0 轮（文件里只有一条 user 行）。
+	if len(tr.InjectionSets) != 1 || tr.InjectionSets[0].Turn != 0 {
+		t.Fatalf("分组 = %+v，期望只有 turn 0 一组", tr.InjectionSets)
+	}
+	got := []string{}
+	for _, inj := range injs {
+		got = append(got, fmt.Sprintf("%d/%s/%s/%d", inj.Row, inj.Type, inj.Role, inj.Size))
+	}
+	want := []string{
+		// 物理行号：0 queue-operation、1 user、2 env、3 skill_listing、4 instructions、
+		// 5 env（逐字重复的那条，**不进清单**）。
+		// Size 是**正文的字节数**（不是字符数）：中文一个字 3 字节。
+		"2/environment/system/48",
+		"3/skill_listing/system/18",
+		"4/instructions/user/16",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("注入摘要 = %v，期望 %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("注入摘要 = %v，期望 %v", got, want)
+		}
+	}
+	// 摘要**不进**回放行：`Lines`/`Rows` 仍是原先那 4 条（user / 插话 / goal / assistant），
+	// 行号不许漂移。
+	if len(tr.Lines) != 4 || len(tr.Rows) != 4 {
+		t.Fatalf("回放行数 = %d/%d，期望 4/4（摘要不能混进 Lines）", len(tr.Lines), len(tr.Rows))
+	}
+	if wantRows := []int{1, 6, 7, 9}; !slices.Equal(tr.Rows, wantRows) {
+		t.Fatalf("Rows = %v，期望 %v（物理行号不能因为注入摘要而错位）", tr.Rows, wantRows)
+	}
+}
+
+// 实时补读（`TailInjections`）：按轮分组，**空组也要回**——「这一轮没有新增」
+// 本身是事实，前端据此决定不画任何东西。
+//
+// 实测 714 个后续轮里 60% 是这个形态（CLI 复用上一轮的 shape，不重写注入）。
+func TestTailInjectionsGroupsByTurn(t *testing.T) {
+	root := t.TempDir()
+	id := "77777777-8888-4999-aaaa-bbbbbbbbbbbb"
+	inject := func(row int, typ, body string) string {
+		return fmt.Sprintf(`{"type":"attachment","uuid":"att-%d","renderedRole":"system","rendered":[{"content":%q}],"attachment":{"type":%q}}`, row, body, typ)
+	}
+	writeJSONL(t, filepath.Join(root, "p", id+".jsonl"),
+		// 轮 0：一次完整的首轮装配。
+		`{"type":"user","uuid":"u-1","message":{"role":"user","content":"第一问"}}`,
+		inject(1, "environment", "git: master"),
+		inject(2, "skill_listing", "技能"),
+		`{"type":"assistant","uuid":"a-1","message":{"role":"assistant","content":[{"type":"text","text":"答"}]}}`,
+		// 工具回包也是一条 user 行，但它**不是一轮的开始**。
+		`{"type":"user","uuid":"tr-1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}`,
+		inject(3, "task_reminder", "任务提醒"),
+		// 轮 1：**一条注入都没有**（复用上一轮）。
+		`{"type":"user","uuid":"u-2","message":{"role":"user","content":"第二问"}}`,
+		`{"type":"assistant","uuid":"a-2","message":{"role":"assistant","content":[{"type":"text","text":"答2"}]}}`,
+	)
+	sets, err := TailInjections(root, id, 4)
+	if err != nil {
+		t.Fatalf("TailInjections: %v", err)
+	}
+	if len(sets) != 2 {
+		t.Fatalf("分组数 = %d，期望 2（%+v）", len(sets), sets)
+	}
+	// 工具回包不能把轮 0 切成两轮：三条注入都在 turn 0 里。
+	if sets[0].Turn != 0 || len(sets[0].Added) != 3 {
+		t.Fatalf("turn 0 = %+v，期望 3 条注入", sets[0])
+	}
+	if sets[1].Turn != 1 || len(sets[1].Added) != 0 {
+		t.Fatalf("turn 1 = %+v，期望空组（沿用上一轮）", sets[1])
+	}
+	// wantTurns 截的是**末尾**几轮。
+	sets, err = TailInjections(root, id, 1)
+	if err != nil {
+		t.Fatalf("TailInjections(1): %v", err)
+	}
+	if len(sets) != 1 || sets[0].Turn != 1 {
+		t.Fatalf("wantTurns=1 时 = %+v，期望只留 turn 1", sets)
+	}
+	// **行号必须与该条注入自己的正文对得上**：提交前踩过 `defer total++` 的坑，
+	// 整份清单错位一格，症状是每一行展开都拉到它**前一条**注入的正文
+	// （MCP 说明显示子代理清单、技能清单显示 MCP 说明，最后一行落到
+	// `prompt_snapshot` 上、压根没有 rendered，于是显示「正文不可用」）。
+	for _, set := range sets {
+		for _, inj := range set.Added {
+			body, err := LoadInjectionBody(root, id, inj.Row)
+			if err != nil {
+				t.Fatalf("row %d 取不到正文: %v", inj.Row, err)
+			}
+			if body.Type != inj.Type {
+				t.Fatalf("row %d 取到的是 %s 的正文，期望 %s（行号错位）", inj.Row, body.Type, inj.Type)
+			}
+		}
+	}
+}
+
+// 正文按行号取（`LoadInjectionBody`）：摘要随转录走、正文展开时才拉。
+//
+// 按**行号**而不是类型名：同一类型一份转录里会出现几十次（`environment` 66 次），
+// 按类型只能拿到最后一条，而用户点的可能是中间那条。
+func TestLoadInjectionBodyByRow(t *testing.T) {
+	root := t.TempDir()
+	id := "99999999-aaaa-4bbb-cccc-dddddddddddd"
+	writeJSONL(t, filepath.Join(root, "p", id+".jsonl"),
+		`{"type":"user","message":{"role":"user","content":"问题"}}`,
+		`{"type":"attachment","renderedRole":"system","rendered":[{"content":"第一段"}],"attachment":{"type":"environment"}}`,
+		`{"type":"attachment","renderedRole":"user","rendered":[{"content":"# AGENTS\n规则正文"}],"attachment":{"type":"instructions","files":[{"path":"/w/AGENTS.md","type":"Project"},{"path":"/w/sub/AGENTS.md"}]}}`,
+		`{"type":"attachment","renderedRole":"system","rendered":[{"content":"第二段"}],"attachment":{"type":"environment"}}`,
+	)
+	// 取**中间**那条环境（行 1），不是最后一条（行 3）——只按类型取会取错。
+	body, err := LoadInjectionBody(root, id, 1)
+	if err != nil {
+		t.Fatalf("LoadInjectionBody: %v", err)
+	}
+	if body.Text != "第一段" || body.Type != "environment" {
+		t.Fatalf("按行取 = %q/%q，期望「第一段」/environment", body.Text, body.Type)
+	}
+	// `instructions` 要带出它载入了哪些文件：「注入了哪几个文件」比「注入了多少字节」有用。
+	body, err = LoadInjectionBody(root, id, 2)
+	if err != nil {
+		t.Fatalf("LoadInjectionBody(instructions): %v", err)
+	}
+	if body.Role != "user" {
+		t.Fatalf("role = %q，期望 user", body.Role)
+	}
+	if want := []string{"/w/AGENTS.md", "/w/sub/AGENTS.md"}; !slices.Equal(body.Files, want) {
+		t.Fatalf("files = %v，期望 %v", body.Files, want)
+	}
+	// 行号对不上（文件被压缩改写）：404，界面说「正文不可用」。
+	if _, err := LoadInjectionBody(root, id, 99); !errors.Is(err, ErrTranscriptNotFound) {
+		t.Fatalf("越界行号 err = %v，期望 ErrTranscriptNotFound", err)
+	}
+	// 超长正文按**字符**截断（不是字节：中文一个字 3 字节，按字节切会切出半个字）。
+	long := strings.Repeat("汉", maxInjectionBody+50)
+	writeJSONL(t, filepath.Join(root, "p", id+".jsonl"),
+		`{"type":"user","message":{"role":"user","content":"问题"}}`,
+		fmt.Sprintf(`{"type":"attachment","rendered":[{"content":%q}],"attachment":{"type":"hook_additional_context"}}`, long),
+	)
+	body, err = LoadInjectionBody(root, id, 1)
+	if err != nil {
+		t.Fatalf("LoadInjectionBody(long): %v", err)
+	}
+	if !body.Truncated || body.Total != maxInjectionBody+50 {
+		t.Fatalf("超长正文 truncated=%v total=%d，期望 true/%d", body.Truncated, body.Total, maxInjectionBody+50)
+	}
+	if n := len([]rune(body.Text)); n != maxInjectionBody {
+		t.Fatalf("截断后 %d 字符，期望 %d", n, maxInjectionBody)
 	}
 }
 

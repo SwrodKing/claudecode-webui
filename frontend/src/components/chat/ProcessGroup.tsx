@@ -5,6 +5,7 @@ import {
   IconFile,
   IconFolder,
   IconGlobe,
+  IconInject,
   IconSearch,
   IconSliders,
   IconSpark,
@@ -29,6 +30,7 @@ const ICONS: Record<ToolCategory, (props: { size?: number; className?: string })
   ask: IconChat,
   tools: IconWrench,
   analysis: IconSpark,
+  context: IconInject,
 };
 
 /**

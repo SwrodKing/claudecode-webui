@@ -1,0 +1,129 @@
+import { useCallback, useEffect, useState } from "react";
+import { IconChevronRight, IconInject } from "../common/Icons";
+import { useT } from "../../lib/i18n";
+import { injectLabel, type InjectItem } from "../../lib/model";
+import { apiFetch } from "../../lib/runtime";
+import { injectRowGroups } from "../../lib/injection";
+
+/**
+ * 一整组「上下文注入」：**至多三行**（MCP 说明 / 技能清单 / 项目说明文件）。
+ *
+ * 形状对齐 DSH 的 `ContextInjectionRow`：**行标题恒定**（这里是三类各自的固定标题），
+ * 行上不挂摘要——摘要会说「22 个」「等 2 个」，那是把名单压成一个数字之后再换个说法，
+ * 点开就能看到真实名单，没有必要先在行上复述一遍。
+ *
+ * 其余类型的注入**完全不渲染**（理由见 `lib/injection.ts`）。
+ *
+ * 展开某一行 = 该行条目按物理行号回源拉正文，正文块直接铺开（单条最大 100 KB，
+ * 不随转录下发）。
+ */
+export function InjectGroup({ items, sessionId }: { items: InjectItem[]; sessionId?: string }) {
+  const groups = injectRowGroups(items);
+  return (
+    <div className="space-y-0.5">
+      {groups.map((group) => (
+        <InjectGroupRow key={group.type} group={group} sessionId={sessionId} />
+      ))}
+    </div>
+  );
+}
+
+/** 一行注入：标题 + 展开看正文。 */
+function InjectGroupRow({
+  group,
+  sessionId,
+}: {
+  group: ReturnType<typeof injectRowGroups>[number];
+  sessionId?: string;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+
+  return (
+    <div>
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="group flex w-full items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-left text-[11px] text-faint hover:bg-panel-strong/60 hover:text-muted"
+      >
+        <IconChevronRight size={11} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
+        <IconInject size={11} className="shrink-0" />
+        <span className="shrink-0">{t("上下文注入", "Context injection")}</span>
+        {/* 与 DSH 的 `.sep` 同一个形状：2px 圆点，让两段可读内容分开，不进无障碍名。 */}
+        <span aria-hidden className="size-0.5 shrink-0 rounded-full bg-faint" />
+        <span className="min-w-0 flex-1 truncate text-muted">{injectLabel({ injectType: group.type })}</span>
+      </button>
+      {open && (
+        <div className="space-y-1 pb-1 pl-[19px]">
+          {group.items.map((item) => (
+            <InjectBody key={item.id} item={item} sessionId={sessionId} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 一条注入的展开体：**只有正文块**，不列名单、不写来源。 */
+function InjectBody({ item, sessionId }: { item: InjectItem; sessionId?: string }) {
+  const t = useT();
+  const [body, setBody] = useState<InjectionBody | null>(null);
+  const [state, setState] = useState<"idle" | "loading" | "missing">("idle");
+
+  const load = useCallback(async () => {
+    // 没有行号（老数据、或本轮还没有物理行号）就没法按行取正文。
+    if (item.row === undefined || !sessionId) {
+      setState("missing");
+      return;
+    }
+    setState("loading");
+    try {
+      const res = await apiFetch<InjectionBody>(
+        `/api/history/injection-body?id=${encodeURIComponent(sessionId)}&row=${item.row}`,
+      );
+      setBody(res ?? null);
+      setState(res?.text ? "idle" : "missing");
+    } catch {
+      // 404 是常态：文件可能已被压缩改写（行号对不上）。界面说「正文不可用」比报错好。
+      setBody(null);
+      setState("missing");
+    }
+  }, [item.row, sessionId]);
+
+  useEffect(() => {
+    // 只在第一次展开时拉；收起再展开不重复请求。
+    if (state === "idle" && body === null) void load();
+  }, [state, body, load]);
+
+  if (state === "loading") {
+    return <p className="text-[10.5px] text-faint">{t("正在读取正文…", "Loading body…")}</p>;
+  }
+  if (state === "missing" || !body?.text) {
+    return <p className="text-[10.5px] text-faint">{t("正文不可用（转录已被改写）", "Body unavailable (transcript was rewritten)")}</p>;
+  }
+  return (
+    <>
+      <pre className="dsh-scroll max-h-[141px] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-panel-strong/60 px-3 py-2 font-mono text-[11px] leading-relaxed text-muted">
+        {body.text}
+      </pre>
+      {body.truncated && (
+        <p className="text-[10px] text-faint">
+          {t(`已截断（原文 ${body.total} 字符）`, `Truncated (${body.total} chars)`)}
+        </p>
+      )}
+    </>
+  );
+}
+
+/** 一条注入的正文（`GET /api/history/injection-body` 的回包，见后端 `history.InjectionBody`）。 */
+interface InjectionBody {
+  row: number;
+  type: string;
+  role?: string;
+  text: string;
+  truncated?: boolean;
+  total?: number;
+  /** 涉及的文件路径（`instructions` 才有）。 */
+  files?: string[];
+}

@@ -31,7 +31,17 @@ export type ToolCategory =
   | "plan"
   | "ask"
   | "tools"
-  | "analysis";
+  | "analysis"
+  /**
+   * 上下文注入（`InjectItem`）。对齐 DSH 的 `ProcessActivity` 里的 `context`：
+   * **一组成员全是注入时才计这一类**，混在工具调用里则是透明的（见 `groupCategories`）。
+   *
+   * 理由是「组头要说人话」：一轮里「读了 3 个文件 + 注入环境说明」时，组头写
+   * 「已读取文件」就够了，把「已注入上下文」并列进去只会稀释它；而只有注入的那一组
+   * （一次请求发出前的 10 项配置）必须有个名字，否则组头会退回「已完成分析」——那
+   * 是假话，模型这会儿什么都没分析。
+   */
+  | "context";
 
 const CATEGORY_BY_TOOL: Record<string, ToolCategory> = {
   Read: "read",
@@ -110,6 +120,11 @@ const CATEGORY_TEXT: Record<ToolCategory, { running: [string, string]; done: [st
   ask: { running: ["正在向你提问", "Asking you"], done: ["向你提出了问题", "Asked you"] },
   tools: { running: ["正在调用工具", "Calling tools"], done: ["已调用工具", "Called tools"] },
   analysis: { running: ["正在分析请求", "Analyzing the request"], done: ["已完成分析", "Finished analyzing"] },
+  // **只有「已完成」那一档会被读到**：注入是 CLI 在请求发出前就拼进 prompt 的，
+  // 没有「正在进行中」这种状态（DSH 的
+  // `RunningProcessActivity = Exclude<ProcessActivity, 'context'>` 是同一条）。
+  // `running` 那份永远走不到，写成同值只是为了让这张表类型完整。
+  context: { running: ["已注入上下文", "Injected context"], done: ["已注入上下文", "Injected context"] },
 };
 
 export type ProcessEntry =
@@ -187,7 +202,10 @@ export function isStopResult(result: Item): boolean {
  * 气泡由 `MessageList` 另外从同一个 Item 派生，**别为了气泡把它从过程里摘出去**。
  */
 export function isProcessItem(item: Item): boolean {
-  return item.kind === "tool" || item.kind === "thinking";
+  // 注入也算过程：它和思考 / 工具一样是「模型为这一轮做了哪些准备」的一部分，
+  // 收起时该跟着一起收（对齐 DSH：`context` 就是 `ProcessActivity` 的一个分类）。
+  // 不认的话，一轮收起之后界面上仍会留着那几行注入提示，看起来像没收干净。
+  return item.kind === "tool" || item.kind === "thinking" || item.kind === "inject";
 }
 
 /**
@@ -210,7 +228,21 @@ export function buildProcessRows(items: Item[], group = true): ProcessEntry[] {
       const run = items.slice(i, end + 1);
       // 纯思考的连续块合并成一行就够了（见下面的 thinking 分支），成组只给「有工具」的过程：
       // 一整组只有「已完成分析」四个字，不如直接显示思考行 + 首行预览。
-      if (group && run.length >= 2 && run.some((it) => it.kind === "tool")) {
+      //
+      // **纯注入的一组永远成组**（不看档位）：一次请求前会连着写十项注入（环境 / 技能 /
+      // AGENTS.md 全文 / 沙箱规则…），逐条摊开就是十行，而它们说的是同一件事——
+      // 「这一轮准备了什么」。DSH 也是这个口径：`processActivity` 里一整组全是 context
+      // 时只出一个 `context` 计数，组头一句「已注入上下文」，点开才看逐项。
+      //
+      // 与工具组不同，这里**不传 `group` 门**：`group` 是「简洁档才折组」的开关，而
+      // 标准档把十行注入平铺出来不是「更多信息」，是十行几乎一样的旁注。工具卡片平铺
+      // 有意义（每一步的命令、路径各不相同、要单独看），注入平铺没有。
+      //
+      // `思考 + 注入` 那种混合不成组：组头拼不出人话——注入不计入类别计数，组头会
+      // 退回「已完成分析」。
+      const allInject = run.every((it) => it.kind === "inject");
+      const hasTool = run.some((it) => it.kind === "tool");
+      if (run.length >= 2 && (allInject || (group && hasTool))) {
         rows.push({ type: "process", key: `process-${item.id}`, start: i, items: run });
         i = end + 1;
         continue;
@@ -249,6 +281,14 @@ export function groupCategories(items: Item[]): Array<{ category: ToolCategory; 
     if (current) current.count += 1;
     else counts.set(category, { count: 1, first: index });
   });
+  // 注入只在**整组都是注入**时算一类（对齐 DSH 的
+  // `nodes.every(node => node.kind === 'context')`）。混着工具时它是一个透明的
+  // 旁注：工具组头说的是「读了什么、跑了什么」，把「已注入上下文」并列进去只会
+  // 稀释它。而纯注入的那一组必须有个名字，否则组头退回「已完成分析」——模型这会
+  // 儿什么都没分析。
+  if (items.length > 0 && items.every((item) => item.kind === "inject")) {
+    counts.set("context", { count: items.length, first: 0 });
+  }
   return [...counts.entries()]
     .sort((a, b) => b[1].count - a[1].count || a[1].first - b[1].first)
     .map(([category, value]) => ({ category, count: value.count }));
