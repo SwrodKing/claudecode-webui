@@ -237,6 +237,31 @@ func summarize(path, project string) Session {
 		}
 		switch l.Type {
 		case "user", "assistant":
+			// `/goal <条件>` 的包装行要**还原成用户说的话**，不能按本地命令回显丢掉
+			// （名单见 `userInputCommands`，与前端 `transcriptRows.USER_INPUT_COMMANDS`
+			// 是同一份）。条件原文是用户写的，别处一个字都没有。
+			//
+			// 不还原的后果就是「刷新之后变未命名」：这份转录里唯一一条 user 行被
+			// 当成回显跳过 → `s.Title` 停在空串 → 前端 `conversationTitle` 拿到
+			// 「有消息、没标题」，显示「未命名」。而刷新前侧栏用的是本地消息流里
+			// 首条用户气泡（`applyUser` 已经还原成 `/goal 找1篇新闻`），两边对不上。
+			// 实测 2026-12-06：两条 `/goal 找1篇新闻` 的对话在侧栏一条显示原文、
+			// 一条显示「未命名」，转录里各只有一行 `<command-name>/goal</command-name>`。
+			if l.Type == "user" {
+				// 压缩续接提示等注入行先挡掉：它们的正文偶尔也以 `<` 开头（拼接形态），
+				// 不能让下面那个还原分支抢在它前面。
+				if isInjectedUserRow(l.IsCompactSummary, l.IsVisibleInTranscriptOnly) {
+					return true
+				}
+				if restored, ok := userInputCommandText(extractText(l.Message.Content)); ok {
+					s.Messages++
+					if !titleDone && lines <= maxTitleScanLines {
+						s.Title = truncate(restored, 80)
+						titleDone = true
+					}
+					return true
+				}
+			}
 			// 本地斜杠命令的回显（/model 的 `<local-command-stdout>`、`<command-name>`
 			// 包装）也被写成 user 行。它们既不该计数，更不能当会话标题——否则列表里
 			// 会出现一条叫 "Set model to `x`" 的对话。
@@ -387,6 +412,11 @@ func titleEligibleUserText(l transcriptLine) (string, bool) {
 		return "", false
 	}
 	text := extractText(l.Message.Content)
+	// `/goal <条件>` 先还原成用户敲的那句话（与 summarize 同一份名单）：不还原的话
+	// every-prompt 节奏下这条对话永远拿不到条件原文当标题输入。
+	if restored, ok := userInputCommandText(text); ok {
+		return restored, true
+	}
 	if isLocalCommandEcho(text) || isInterruptMarker(text) || isTaskNotification(text) || isImageAnnotation(text) {
 		return "", false
 	}
@@ -479,6 +509,60 @@ func isLocalCommandEcho(text string) bool {
 		return false
 	}
 	return localCommandEchoRE.MatchString(t)
+}
+
+// commandNameRE / commandArgsRE 从斜杠命令的包装行里取出名字与参数。
+//
+// CLI 把**所有**斜杠命令都写成同一种 user 行：
+//
+//	<command-name>/goal</command-name>
+//	<command-message>goal</command-message>
+//	<command-args>找1篇新闻</command-args>
+var (
+	commandNameRE = regexp.MustCompile(`<command-name>\s*/?([^<\s]+)\s*</command-name>`)
+	commandArgsRE = regexp.MustCompile(`(?s)<command-args>(.*?)</command-args>`)
+)
+
+// userInputCommands 是「用户输入本身就是内容」的斜杠命令名单。
+//
+// 与前端 `lib/transcriptRows.USER_INPUT_COMMANDS` 是同一份，**两边都要改**。
+// 判据是「界面上有没有等价入口」：`/model`、`/clear`、`/compact` 都有，敲的那句
+// 没有信息量，继续按回显丢掉；`/goal <条件>` 没有——条件原文只有这里一份。
+//
+// 后端为什么也要这份：`summarize` 的标题口径是「首条 user 行的正文」，而 `/goal`
+// 的包装行整条被 `isLocalCommandEcho` 跳过，于是这条对话在列表里没有标题。
+// 自动标题（`maybeGenerateTitle`）失败时（实测 2.1.337 + 中转：`max_tokens`
+// 截断、5 秒超时各出现过）就只剩空标题 → 前端显示「未命名」，而刷新前侧栏用的是
+// 本地消息流里那条已经还原过的气泡。两份口径必须一致。
+var userInputCommands = map[string]bool{"goal": true}
+
+// userInputCommandText 把包装行还原成 `/x y`；不是名单里的命令时返回 ok=false。
+//
+// 与前端 `userSlashCommandText` 同一份名单、同一条还原规则（`/x` + 参数）。**但这里
+// 多一道「整条消息必须就是那个包装行」**（`localCommandEchoRE` 兜住）：用户正文里
+// 顺口贴了一段命令回显、后面接着自己的话时，那是一条正常提问，该原样当标题，
+// 不该被还原成一条斜杠命令。前端不需要这道判定——它那边同一条消息里还有用户自己
+// 的文字，`applyUser` 的正文分支本来就会把它当普通气泡显示。
+func userInputCommandText(text string) (string, bool) {
+	t := strings.TrimSpace(text)
+	if !strings.HasPrefix(t, "<") {
+		return "", false
+	}
+	m := commandNameRE.FindStringSubmatch(t)
+	if m == nil || !userInputCommands[m[1]] {
+		return "", false
+	}
+	// 包装行必须占满整条消息（见上面的函数注释）。
+	if !localCommandEchoRE.MatchString(t) {
+		return "", false
+	}
+	name := m[1]
+	if a := commandArgsRE.FindStringSubmatch(t); a != nil {
+		if args := strings.TrimSpace(a[1]); args != "" {
+			return "/" + name + " " + args, true
+		}
+	}
+	return "/" + name, true
 }
 
 // interruptMarkerRE 与前端 lib/normalize.ts 的规则保持一致：回合被中断时 CLI 会往

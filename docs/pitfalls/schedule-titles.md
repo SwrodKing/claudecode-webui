@@ -57,6 +57,9 @@
 - **两个来源，CLI 优先**：转录里的 `custom-title`（终端 `/rename`、IDE 插件、`--name`、
   别的客户端 `rename_session` 都会写）、其次 `ai-title`，都没有才退回首条 user 消息的
   前 80 字（`history.summarize`）。同一份转录可能有多行标题，**取最后一行**。
+  「首条 user 消息」这一档要过 `history.userInputCommands` 的还原（`/goal <条件>` 的
+  包装行算用户说的话，`/model` 那类回显不算）——与前端 `USER_INPUT_COMMANDS` 同一份名单。
+  漏了这一步、自动标题又失败一次，侧栏就显示「未命名」（见 mention-tasks 的 `/goal` 一节）。
   应用元数据里的 `conversations.title`（用户在本界面重命名 / 后端自动标题 / 下面那条
   事件写的）比两者都优先——`GET /api/conversations` 的合并顺序是「metadata 覆盖
   history」。`title_source` 决定它还能不能被自动标题覆盖（见下面「实现」）。

@@ -171,6 +171,15 @@
     （实测截图报的「刷新前有气泡没横幅，刷新后有横幅没气泡」就是这个）。名单只收
     `/goal`，别顺手加 `/compact` / `/clear`——那会让界面上多出一条按下去什么都没发生的
     气泡。这类行同时要算**一轮的开始**（`isPromptRow`），否则这一轮的耗时并进上一轮。
+  - **后端 `history` 也要这份名单**（`history.userInputCommands` + `userInputCommandText`，
+    前端 `USER_INPUT_COMMANDS` 的镜像，**两边都要改**）。`summarize` 的标题口径是
+    「首条 user 行的正文」，`titleEligibleUserText` 是 every-prompt 的标题输入；这两处
+    都先过 `isLocalCommandEcho`，所以 `/goal …` 包装行会被整条丢掉。只修前端的话，
+    刷新后侧栏标题来自后端那个**空串**，而自动标题只要失败一次（实测 2.1.337 + 中转：
+    `title output reached max_tokens`、5 秒超时各出现过）就没有兜底——`conversationTitle`
+    拿到「有消息、没标题」就显示「未命名」，而刷新前用的是本地气泡，两边对不上。
+    实测 2026-12-06：两条 `/goal 找1篇新闻` 的对话在侧栏一条显示原文、一条「未命名」。
+    `history/preview.go`（悬浮预览的用户一栏）同一个坑，三处共用 `userInputCommandText`。
   - 前端 `lib/transcriptRows.goalStatusOf` → `normalize/index.ts` 的 `attachment` 分支 →
     （回放）/ `lib/transcript.tailGoalItems`（回合结束补读）→
     `GoalItem` → `components/chat/GoalRow`（一行状态条，**不折叠、不切回合**：

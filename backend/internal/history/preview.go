@@ -79,6 +79,12 @@ func LoadPreview(projectsDir, id string) (Preview, error) {
 		case "user":
 			// 压缩续接提示与用户那句话拼在一起时只要后半截（见 history.stripContinuation）。
 			text := stripContinuation(extractText(l.Message.Content))
+			// `/goal <条件>` 的包装行要还原成用户敲的那句话（与 summarize / 回放同一份
+			// 名单）：整条按回显丢掉的话，悬浮预览里这条对话的「用户」一栏是空的。
+			if restored, ok := userInputCommandText(text); ok {
+				out.User = truncate(restored, previewUserMax)
+				continue
+			}
 			// 中断标记也是 CLI 写的合成 user 行，不是用户说的话。
 			// 附图注解（`[Image: …]`）同理：转录里它通常带 isMeta 已被挡掉，
 			// 但实时流上的同一帧没有 isMeta（见 history.isImageAnnotation），

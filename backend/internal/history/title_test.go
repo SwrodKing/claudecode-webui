@@ -1,6 +1,7 @@
 package history
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -74,5 +75,75 @@ func TestTitleMessagesBudget(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, []string{"12345"}) {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// `/goal <条件>` 的包装行要还原成用户说的话，而不是按本地命令回显丢掉。
+//
+// 回归的是「刷新之后侧栏变未命名」：这份转录里唯一一条 user 行如果被当成回显，
+// `summarize` 的标题就停在空串，自动标题又失败时前端只能显示「未命名」；
+// 而刷新前侧栏用的是本地消息流里那条已经还原过的气泡，两边对不上。
+func TestGoalCommandRowRestoresAsTitle(t *testing.T) {
+	root := t.TempDir()
+	goalRow := `<command-name>/goal</command-name>` + "\n" +
+		`            <command-message>goal</command-message>` + "\n" +
+		`            <command-args>找1篇新闻</command-args>`
+	goalJSON, err := json.Marshal(goalRow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeJSONL(t, filepath.Join(root, "p", "goal.jsonl"),
+		`{"type":"attachment","attachment":{"type":"goal_status","met":false,"sentinel":true,"condition":"找1篇新闻"}}`,
+		`{"type":"user","cwd":"/tmp/w","sessionId":"goal","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":`+string(goalJSON)+`}}`,
+		`{"type":"assistant","cwd":"/tmp/w","sessionId":"goal","timestamp":"2026-01-01T00:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"好的"}]}}`,
+	)
+	got, err := List(root)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("应只有一条会话: %v", got)
+	}
+	if got[0].Title != "/goal 找1篇新闻" {
+		t.Fatalf("标题应还原成用户敲的那句话，实际 %q", got[0].Title)
+	}
+	// 它同样是用户说过的一句话：要计数，否则这条对话会被当成「没有内容」。
+	if got[0].Messages != 2 {
+		t.Fatalf("消息数应为 2，实际 %d", got[0].Messages)
+	}
+
+	msgs, _, _, err := TitleMessages(root, "goal", 1<<20)
+	if err != nil {
+		t.Fatalf("TitleMessages: %v", err)
+	}
+	if !reflect.DeepEqual(msgs, []string{"/goal 找1篇新闻"}) {
+		t.Fatalf("标题输入应还原成用户那句话，实际 %q", msgs)
+	}
+}
+
+// 不在名单里的斜杠命令仍然整条丢掉（`/model` 有等价入口，敲它没有信息量）。
+func TestUserInputCommandTextOnlyGoal(t *testing.T) {
+	wrap := func(name, args string) string {
+		return `<command-name>/` + name + `</command-name>` + "\n" +
+			`<command-message>` + name + `</command-message>` + "\n" +
+			`<command-args>` + args + `</command-args>`
+	}
+	if got, ok := userInputCommandText(wrap("goal", "找1篇新闻")); !ok || got != "/goal 找1篇新闻" {
+		t.Fatalf("goal 应还原，实际 %q ok=%v", got, ok)
+	}
+	if got, ok := userInputCommandText(wrap("goal", "")); !ok || got != "/goal" {
+		t.Fatalf("无参数时也要还原，实际 %q ok=%v", got, ok)
+	}
+	for _, name := range []string{"model", "clear", "compact"} {
+		if got, ok := userInputCommandText(wrap(name, "")); ok {
+			t.Fatalf("%s 不该还原，实际 %q", name, got)
+		}
+	}
+	// 用户正文里贴了这段包装（前后还有自己的话）：不是纯包装行，不还原。
+	if _, ok := userInputCommandText(wrap("goal", "x") + "\n这条是我想问的"); ok {
+		t.Fatal("带正文的混合行不该还原")
+	}
+	if _, ok := userInputCommandText("帮我看看 /goal 怎么用"); ok {
+		t.Fatal("普通正文不该命中")
 	}
 }
