@@ -14,7 +14,7 @@
 //     看着像被作废。
 import { useMemo, useState } from "react";
 import type { Item } from "../../lib/model";
-import { taskCounts, taskEntries, type TaskStatus } from "../../lib/tasks";
+import { taskCounts, taskDisplayEntries, type TaskStatus } from "../../lib/tasks";
 import { useT } from "../../lib/i18n";
 import { IconChecklist, IconChevronRight } from "../common/Icons";
 import { StateDot, type StateDotState } from "../common/StateDot";
@@ -32,7 +32,9 @@ const TASK_DOT: Record<TaskStatus, StateDotState> = {
 
 export function TaskPanel({ items }: Props) {
   const t = useT();
-  const entries = useMemo(() => taskEntries(items), [items]);
+  // 展示用列表：`taskEntries` 是忠实投影（模型说过什么），`taskDisplayEntries` 再把
+  // 「跨轮没再被认领的 in_progress」降级成待完成——否则没收尾的任务会一直转圈。
+  const entries = useMemo(() => taskDisplayEntries(items), [items]);
   const counts = useMemo(() => taskCounts(entries), [entries]);
   // 默认收起（对齐 DSH）：面板常驻在输入框上方，一行数量足够回答「还剩多少」，
   // 想看细节再点开——展开着会一直挤占输入区。

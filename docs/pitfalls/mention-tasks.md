@@ -122,14 +122,37 @@
   每行**另带一句状态文字**——10px 的圆点在浅色下「进行中」与「待完成」同直径、只差
   颜色，靠颜色认状态不行。**完成项不划线**：灰字 + 对勾已经区分得开，划线会让一屏
   已完成的任务看着像被作废。
-- **已完成项只保留本轮刚完成的**（对齐 DSH 的 `todos` 投影，
-  `dsh-tool-todo/src/index.ts` 的 `if (event.type === 'turn/start') return null`）：
-  「刚做完的这一轮留着看结果，下一轮开始就清场」。DSH 靠 `todo_write` 的整表快照
-  做到这件事，我们没有那个重建动作，只能在重放末尾按完成轮次过滤。**未完成的项
-  一直留着**（坑库把这份清单定位成长期任务；照搬 DSH 的清空会直接丢任务）。
+- **已完成项只保留本轮刚完成的**（对齐 DSH 的 `todos` 投影）：
+  「刚做完的这一轮留着看结果，下一轮开始就清场」。**未完成的项一直留着**（坑库把这
+  份清单定位成长期任务；照搬 DSH 的清空会直接丢任务）。
   - **「完成于第几轮」只记状态变成 completed 的那一刻**，不是看见 completed 就记：
     `TaskList` / `TaskGet` 会把早就完成的任务原样再报一遍，按当前轮号覆盖的话，
     第 3 轮随手查一次清单就能把第 1 轮做完的老任务翻回面板上（审查时抓到，有回归测试）。
+- **`in_progress` 必须有收场条件，否则永远转圈**（`tasks.taskDisplayEntries`）。
+  实测：模型把任务设成 in_progress 之后**很多情况下不会**再回来改成 completed——
+  本仓库自己那一轮的 #1 / #3 在第 1、2 轮设成 in_progress，之后 14 轮没动过，
+  面板永远写着「2 进行中」、两行圆点一直转（用户报的原话：跨轮的任务清单还在转圈）。
+- **DSH 为什么不会这样：它走整表快照，不是它更聪明**。
+  `@deepseek-ai/dsh-tool-todo/lib/index.js` 的 `sessionProjections.register` 是：
+  ```js
+  apply: (state, event) => {
+    if (event.type === "todo/write") return event.data.todos;
+    if (event.type === "turn/start") return null;   // 开轮即清空
+    return state;
+  }
+  ```
+  而 `todo_write` 的入参说明是「The COMPLETE task list, replacing any previous list」——
+  模型每轮必须重写整张表，于是上一轮没收尾的 in_progress 在下一轮开头整体消失。
+  （所以 DSH 的残留只可能出现在「这一轮已经 `todo_write` 过、但这轮还没结束」的窗口里。）
+- **我们不能照搬「整份置空」**：ccweb 用增量 upsert（`TaskCreate` 只增不减、也不会被
+  重发），整份清空等于把用户剩下的任务直接删掉。补的收场条件是**只降级展示**：
+  `taskEntries` 保持忠实投影（模型最后说过什么就报什么），`taskDisplayEntries` 再把
+  「最后一次被 task 工具写到之后又开过轮、却仍停在 in_progress」的那些降级成待完成。
+  - 本轮设的 in_progress 照常转圈；本轮又被 `TaskUpdate` / `TaskGet` 认领过的恢复转圈。
+  - 拿不到「最后写到是哪一轮」的记录（TaskList 快照补出来的、老数据）时**不动**：
+    宁可继续转圈，也不要把真在跑的任务画成没在跑。
+  - **别把这条下沉到 `taskEntries`**：那一层是「CLI 说了什么」的投影，一旦在那里
+    改状态，任何拿它做别的用途的地方（以后要导出清单、要算依赖）都会读到假数据。
 - **已删任务会被并发的 TaskList 复活**：删除与 `TaskList` 常在同一批 `tool_use` 里
   并发发出，先于删除执行的那次快照仍带着该任务、结果却后到，逐行 upsert 就把它写回来
   （实测转录里 #4 一直挂在面板上）。解法是记一份已删 id 的墓碑，三条写入路径都跳过它。

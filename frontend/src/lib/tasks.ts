@@ -229,3 +229,91 @@ export function taskCounts(entries: TaskEntry[]): TaskCounts {
   }
   return { total: entries.length, inProgress, pending, completed };
 }
+
+/**
+ * 任务面板的**展示用**列表：把「跨轮卡住的 `in_progress`」降级成待完成。
+ *
+ * 为什么需要这一步：模型把任务设成 `in_progress` 之后，**很多情况下不会**再回来把它
+ * 改成 `completed`。实测本仓库自己那一轮：#1 / #3 在第 1、2 轮设成 in_progress，
+ * 之后整整 14 轮没动过，面板于是永远写着「2 进行中」、两行圆点一直转圈——而那一轮
+ * 早就结束了（用户报的就是这个）。
+ *
+ * **只影响展示，不改数据**：`taskEntries` 仍然如实给出模型最后说过的状态（那是忠实
+ * 投影，别在这一层撒谎）；这里只回答「现在还要不要画成『正在跑』」。判据是
+ * 「最后一次被 task 工具写到之后，又开过轮没有」——开过，就说明那一轮收了尾却没更新
+ * 状态，降级成静止的待完成。
+ *
+ * **DSH 那边不会出现这个状态**，不是它做得更好，是它走了另一条数据模型：`todos`
+ * 是**整表快照**投影（`@deepseek-ai/dsh-tool-todo/lib/index.js` 的
+ * `sessionProjections.register`）：
+ *
+ * ```js
+ * apply: (state, event) => {
+ *   if (event.type === "todo/write") return event.data.todos;
+ *   if (event.type === "turn/start") return null;   // 开轮即清空
+ *   return state;
+ * }
+ * ```
+ *
+ * 而 `todo_write` 的入参说明是「The COMPLETE task list, replacing any previous list」，
+ * 模型每轮必须重写整张表。所以「上一轮没收尾的 in_progress」在下一轮开头就整体消失了。
+ * 我们为了保住「未完成的长期任务」（坑库的定位）走了增量 upsert，就得自己补上这个
+ * 收场条件——**别改成照搬 turn/start 整份置空**：`TaskCreate` 只增不减、也不会被重发，
+ * 整份清空等于把用户剩下的任务直接删掉。
+ */
+export function taskDisplayEntries(items: Item[]): TaskEntry[] {
+  const entries = taskEntries(items);
+  // 与 `taskEntries` 内的轮计数同一口径（都数 `isTurnHead`）：插话并进当前回合，
+  // 拿它算一轮会让面板提前收场。
+  let turns = 0;
+  for (const it of items) if (isTurnHead(it)) turns += 1;
+  const touched = lastTouchedTurn(items);
+  return entries.map((e) => {
+    if (e.status !== "in_progress") return e;
+    const at = touched.get(e.id);
+    // 拿不到记录（TaskList 快照补出来的、或老数据）时不动它：宁可继续转圈，
+    // 也不要把一条真的在跑的任务画成没在跑。
+    if (at === undefined || at >= turns) return e;
+    return { ...e, status: "pending" as TaskStatus };
+  });
+}
+
+/**
+ * 每条任务**最后一次被 task 工具写到**是第几轮（`taskDisplayEntries` 用）。
+ *
+ * 与 `taskEntries` 里的 `doneTurn` 不同：那个只记「变成 completed 的那一刻」（防的是
+ * `TaskList` 把老任务翻回来），这里记「最后任何一次写到」，因为判的是
+ * 「这一轮之后它还有没有被认领过」。
+ *
+ * `TaskGet` 也算「写到」：模型去看一眼某条任务，说明它还在处理那份清单。
+ */
+function lastTouchedTurn(items: Item[]): Map<string, number> {
+  const out = new Map<string, number>();
+  let turns = 0;
+  const touch = (id: string) => {
+    if (id) out.set(id, turns);
+  };
+  for (const it of items) {
+    if (isTurnHead(it)) {
+      turns += 1;
+      continue;
+    }
+    if (it.kind !== "tool") continue;
+    const input = rec(it.input) ?? {};
+    if (it.name === "TodoWrite") {
+      // 整份快照：位置即身份，每一条都算被这一轮写到过（与 `todoEntries` 同一套 id）。
+      const todos = input.todos;
+      if (Array.isArray(todos)) todos.forEach((_, i) => touch(`todo-${i}`));
+      continue;
+    }
+    if (it.name !== "TaskCreate" && it.name !== "TaskUpdate" && it.name !== "TaskGet") continue;
+    touch(
+      str(input.taskId) ||
+        str(rec(it.structured)?.taskId) ||
+        (it.result ?? "").match(CREATED_ID)?.[1] ||
+        (it.result ?? "").match(UPDATED_ID)?.[1] ||
+        "",
+    );
+  }
+  return out;
+}

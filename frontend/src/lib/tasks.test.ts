@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Item, ToolItem } from "./model";
-import { taskCounts, taskEntries, taskStatus } from "./tasks";
+import { taskCounts, taskDisplayEntries, taskEntries, taskStatus } from "./tasks";
 
 function tool(over: Partial<ToolItem> = {}): ToolItem {
   return {
@@ -288,5 +288,66 @@ describe("「完成于第几轮」只认变成那一刻", () => {
 describe("空消息流", () => {
   it("taskEntries([]) 返回空数组", () => {
     expect(taskEntries([])).toEqual([]);
+  });
+});
+
+// 用户报的「跨轮的任务清单还在转圈」：模型把任务设成 in_progress 之后常常**不回来**
+// 改成 completed，而 in_progress 原本没有任何收场条件（completed 才有轮次过滤），
+// 于是那两行永远写着「进行中」、圆点一直转。
+// DSH 不会出现这个状态，是因为它走整表快照（turn/start 整份置 null）；
+// 我们走增量 upsert 保住长期任务，就得自己补这个收场条件。
+describe("跨轮卡住的 in_progress 降级成待完成（只影响展示）", () => {
+  const created = () => t({ input: { subject: "写后端" }, result: "Task #1 created successfully" });
+
+  it("本轮设的 in_progress 照常转圈", () => {
+    const items: Item[] = [
+      ask("u1", 0),
+      created(),
+      t({ name: "TaskUpdate", input: { taskId: "1", status: "in_progress" }, result: "Updated task #1 status" }),
+    ];
+    expect(taskDisplayEntries(items).map((e) => e.status)).toEqual(["in_progress"]);
+  });
+
+  it("上一轮设的 in_progress、本轮没再动过 → 降级为待完成", () => {
+    const items: Item[] = [
+      ask("u1", 0),
+      created(),
+      t({ name: "TaskUpdate", input: { taskId: "1", status: "in_progress" }, result: "Updated task #1 status" }),
+      ask("u2", 9), // 下一轮开始，模型没回来收尾
+    ];
+    // 忠实投影仍然是 in_progress（taskEntries 不改数据）
+    expect(taskEntries(items).map((e) => e.status)).toEqual(["in_progress"]);
+    // 但面板不该继续转圈
+    expect(taskDisplayEntries(items).map((e) => e.status)).toEqual(["pending"]);
+    expect(taskCounts(taskDisplayEntries(items)).inProgress).toBe(0);
+  });
+
+  it("本轮又被认领一次（TaskUpdate / TaskGet）→ 恢复转圈", () => {
+    const items: Item[] = [
+      ask("u1", 0),
+      created(),
+      t({ name: "TaskUpdate", input: { taskId: "1", status: "in_progress" }, result: "Updated task #1 status" }),
+      ask("u2", 9),
+      t({ name: "TaskGet", input: { taskId: "1" }, result: "Task #1: 写后端" }),
+    ];
+    expect(taskDisplayEntries(items).map((e) => e.status)).toEqual(["in_progress"]);
+  });
+
+  it("pending / completed 不受这条影响", () => {
+    const items: Item[] = [
+      ask("u1", 0),
+      created(),
+      t({ input: { subject: "写前端" }, result: "Task #2 created successfully" }),
+      ask("u2", 9),
+    ];
+    const shown = taskDisplayEntries(items);
+    expect(shown.map((e) => [e.id, e.status])).toEqual([
+      ["1", "pending"],
+      ["2", "pending"],
+    ]);
+  });
+
+  it("空消息流返回空数组（面板直接 .map，不能是 undefined）", () => {
+    expect(taskDisplayEntries([])).toEqual([]);
   });
 });
