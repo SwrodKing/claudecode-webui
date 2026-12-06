@@ -28,13 +28,19 @@ func withConversationStore(t *testing.T, srv *Server) *conversation.Store {
 
 func writeTranscript(t *testing.T, root, id, cwd string) {
 	t.Helper()
+	writeTranscriptLines(t, root, id,
+		`{"type":"user","cwd":"`+cwd+`","sessionId":"`+id+`","timestamp":"2026-11-16T01:00:00Z","message":{"role":"user","content":"第一条消息"}}`,
+		`{"type":"assistant","sessionId":"`+id+`","timestamp":"2026-11-16T01:01:00Z","message":{"role":"assistant","content":[{"type":"text","text":"收到"}]}}`,
+	)
+}
+
+// writeTranscriptLines 按给定的行写一份转录（路径与 writeTranscript 一致：
+// `<HistoryDir>/-tmp-work/<id>.jsonl`）。
+func writeTranscriptLines(t *testing.T, root, id string, lines ...string) {
+	t.Helper()
 	path := filepath.Join(root, "-tmp-work", id+".jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
-	}
-	lines := []string{
-		`{"type":"user","cwd":"` + cwd + `","sessionId":"` + id + `","timestamp":"2026-11-16T01:00:00Z","message":{"role":"user","content":"第一条消息"}}`,
-		`{"type":"assistant","sessionId":"` + id + `","timestamp":"2026-11-16T01:01:00Z","message":{"role":"assistant","content":[{"type":"text","text":"收到"}]}}`,
 	}
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -1230,6 +1236,113 @@ func TestTouchDoesNotReorderOrRestampList(t *testing.T) {
 	}
 	if rec, _ := store.Get(older); !rec.LastMessageAt.Equal(oldAt) {
 		t.Fatalf("记录里的 last_message_at 被 touch 改了: %v", rec.LastMessageAt)
+	}
+}
+
+// 列表那一行的时间与顺序**只看用户自己说的话**：模型输出不推进它。
+//
+// 症状（用户报的）：三条同时在跑的对话，侧栏三行「刚刚」来回洗牌。根因是列表的
+// `last_message_at` 抄的是转录最后一行的时间，而那一行在一轮里几乎永远是助手正文
+// 或工具回包——每次 `conversations.changed` 都按「模型吐到哪」重算一遍全部行。
+//
+// 口径对齐 DSH：`updatedAt = max(createdAt, lastPromptAt)`，`lastPromptAt` 只在
+// `user/message && source.kind === 'user'` 时推进。回归守卫在
+// `history.TestSummarizeTracksLastUserMessageNotModelOutput`，这条钉的是**网关组装**
+// 有没有把那个字段接上（曾经接的是 `h.UpdatedAt`）。
+func TestListTimeIgnoresModelOutput(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	root := srv.d.ProjectsRoot
+	id := "cccccccc-1111-4222-8333-444444444444"
+	// 10:00 用户说了话，之后模型又跑了 9 分钟（转录一直在长）。
+	writeTranscriptLines(t, srv.d.HistoryDir, id,
+		`{"type":"user","sessionId":"`+id+`","cwd":"`+root+`","timestamp":"2026-12-04T10:00:00Z","message":{"role":"user","content":"跑一下测试"}}`,
+		`{"type":"assistant","sessionId":"`+id+`","timestamp":"2026-12-04T10:09:00Z","message":{"role":"assistant","content":[{"type":"text","text":"跑完了"}]}}`,
+	)
+
+	var body struct {
+		Conversations []struct {
+			ID            string    `json:"id"`
+			CreatedAt     time.Time `json:"created_at"`
+			LastMessageAt time.Time `json:"last_message_at"`
+		} `json:"conversations"`
+	}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/conversations", nil))
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	var row *struct {
+		ID            string    `json:"id"`
+		CreatedAt     time.Time `json:"created_at"`
+		LastMessageAt time.Time `json:"last_message_at"`
+	}
+	for i := range body.Conversations {
+		if body.Conversations[i].ID == id {
+			row = &body.Conversations[i]
+		}
+	}
+	if row == nil {
+		t.Fatalf("对话没进列表: %s", rec.Body.String())
+	}
+	if got := row.LastMessageAt.Format("2006-01-02T15:04:05Z"); got != "2026-12-04T10:00:00Z" {
+		t.Fatalf("last_message_at = %s, want 用户那句话的时间（模型输出不该推进它）", got)
+	}
+	// created_at 必须是第一行，不是最后一行——否则前端的
+	// `max(created_at, last_message_at)` 退化成一个值。
+	if got := row.CreatedAt.Format("2006-01-02T15:04:05Z"); got != "2026-12-04T10:00:00Z" {
+		t.Fatalf("created_at = %s, want 转录第一行的时间", got)
+	}
+}
+
+// 一条还没说过话的新对话（只有创建时间、没有 last_message_at）不能排到最后：
+// 排序用 `max(created_at, last_message_at)`，创建时间就是它的位置。
+//
+// 这里同时钉住「**不**回落到 last_active」：那条对话刚被点开过（last_active 很新），
+// 如果还按打开时间兜底，它会顶到最前——正是这次拆掉的东西。
+func TestBlankConversationSortsByCreatedAtNotLastActive(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	store := withConversationStore(t, srv)
+	root := srv.d.ProjectsRoot
+	// old：很久以前说过话。
+	oldID := "dddddddd-1111-4222-8333-444444444444"
+	writeTranscript(t, srv.d.HistoryDir, oldID, root)
+	oldAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := store.Ensure(conversation.Record{
+		ID: oldID, Cwd: root, CreatedAt: oldAt, LastActive: oldAt, LastMessageAt: oldAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// blank：刚建的空对话，没说过话，但刚被点开过（LastActive = 现在）。
+	blankID := "eeeeeeee-1111-4222-8333-444444444444"
+	blankAt := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+	if err := store.Ensure(conversation.Record{
+		ID: blankID, Cwd: root, CreatedAt: blankAt,
+		LastActive: time.Now(), // 刚刚打开
+		Title:      "空对话",      // 有标题才不会被「幽灵条目」过滤掉
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/conversations", nil))
+	var body struct {
+		Conversations []struct {
+			ID            string    `json:"id"`
+			LastMessageAt time.Time `json:"last_message_at"`
+		} `json:"conversations"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, c := range body.Conversations {
+		if c.ID == oldID || c.ID == blankID {
+			order = append(order, c.ID)
+		}
+	}
+	// blank 的创建时间（12-04）晚于 old 的最后说话（01-01），所以它在前。
+	if len(order) != 2 || order[0] != blankID || order[1] != oldID {
+		t.Fatalf("顺序 = %v, want [blank old]（按 max(created_at, last_message_at)）", order)
 	}
 }
 

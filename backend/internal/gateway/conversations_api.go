@@ -31,14 +31,20 @@ type conversationEntry struct {
 	// 对话内容一个字都没变，按它排序会让每点开一条就把它顶到最前、时间显示成
 	// 「刚刚」，再也看不出这条对话真正结束在什么时候。
 	LastActive time.Time `json:"last_active"`
-	// LastMessageAt 是侧栏那一行显示、并且据此排序的时间：最后一次对话活动
-	// （用户发消息 / 转录里最后一条消息）。
+	// LastMessageAt 是**用户自己说的最后一句话**的时间：侧栏那一行显示、
+	// 并且据此排序的时间（与 `CreatedAt` 取 max，见 `conversationListTime`）。
 	//
-	// 三者取最大：应用元数据记的用户消息时间（`Record.LastMessageAt`，发消息那一
-	// 刻就更新，不必等转录落盘）、转录自己的 `UpdatedAt`（老对话没有元数据）、
-	// 创建时间。**一条还没说过话的空对话没有任何消息时间**（下面组装时回落到
-	// `last_active`，就是用户说的「新对话用进程/打开时间兜底」），否则它会排到
-	// 1970 年那一头。
+	// 两个来源取较大者：应用元数据记的用户消息时间（`Record.LastMessageAt`，发消息
+	// 那一刻就更新，不必等转录落盘）、转录里最后一条用户消息（`history.Session.
+	// LastUserMessageAt`，老对话没有元数据字段时兜底）。
+	//
+	// **它不含模型输出、也不含打开时间**：助手正文、思考、工具回包、子代理、CLI
+	// 注入的提醒都不推进它。对齐 DSH 的 `sessionListMetadata.lastPromptAt`——那里
+	// 也只在 `user/message && source.kind === 'user'` 时推进，否则一轮跑 10 分钟
+	// 的对话每吐一个工具就重新排一次序。
+	//
+	// 零值表示「这条对话里还没有人说过话」（新建的空对话 / 只有助手行的老转录），
+	// 排序时用 `CreatedAt` 兜底。**不要回落到 `LastActive`**。
 	LastMessageAt time.Time `json:"last_message_at,omitzero"`
 	Messages      int       `json:"messages"`
 	Archived      bool      `json:"archived"`
@@ -110,17 +116,21 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 		return e
 	}
 
-	// 1) claude 转录：标题、消息数、最后更新时间。
+	// 1) claude 转录：标题、消息数、创建时间、最后一句用户消息时间。
 	if hist, err := history.List(s.d.HistoryDir); err == nil {
 		for _, h := range hist {
 			e := ensure(h.ID)
 			e.Cwd = h.Cwd
 			e.Title = h.Title
 			e.Messages = h.Messages
-			e.CreatedAt = h.UpdatedAt
-			// 转录里最后一条消息的时间就是「最后一次对话活动」：老对话（元数据里
-			// 还没这个字段）靠它兜底。**不写 last_active**——那不是打开时间。
-			e.LastMessageAt = h.UpdatedAt
+			// 创建时间取转录第一行，**不是** `h.UpdatedAt`：后者是整份 jsonl 的
+			// 最后活动时间，拿它当创建时间会让「创建」永远等于「最后活动」，
+			// 前端 `max(created_at, last_message_at)` 那个公式直接退化成一个值。
+			e.CreatedAt = h.CreatedAt
+			// 侧栏那一行的时间只认用户自己说的话（`h.LastUserMessageAt`）：
+			// 助手正文、工具回包、子代理都不推进它。老对话（元数据里还没这个字段）
+			// 靠它兜底。**不写 last_active**——那不是打开时间。
+			e.LastMessageAt = h.LastUserMessageAt
 			withTranscript[h.ID] = true
 		}
 	}
@@ -135,7 +145,14 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 			if rec.Title != "" {
 				e.Title = rec.Title
 			}
-			if rec.CreatedAt.After(e.CreatedAt) || e.CreatedAt.IsZero() {
+			// 创建时间**取较早的那个非零值**，不是较晚的。
+			//
+			// 转录里的 `CreatedAt` 是真实创建时刻；元数据里的 `rec.CreatedAt`
+			// 在「收养一条老转录」时是**收养那一刻**（`Ensure` 只在字段为空时
+			// 写 `time.Now()`），比真实创建晚得多。取较晚的话，一条 1 月的对话
+			// 被 11 月收养后会带着 11 月的创建时间参与排序，比它真实的最后一句
+			// 用户消息还新——它就被顶到最前面，而内容一个字都没变。
+			if e.CreatedAt.IsZero() || (!rec.CreatedAt.IsZero() && rec.CreatedAt.Before(e.CreatedAt)) {
 				e.CreatedAt = rec.CreatedAt
 			}
 			if rec.LastActive.After(e.LastActive) {
@@ -166,13 +183,11 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 				superseded[rec.ID] = true
 				if includeSuperseded {
 					e.SupersededBy = rec.SupersededBy
-					// 墓碑记录只存「认得出来是哪条」的最小信息（见 `Rekey`），时间戳沿用
-					// 原记录的 `created_at`。没有转录摘要时靠它兜底，别让这一行以 1970 年
-					// 参与排序（下面组装时还有一条同样的兜底，两处都要留：那条只在
-					// `LastActive` 为零时才动手）。
-					if e.LastMessageAt.IsZero() {
-						e.LastMessageAt = rec.LastActive
-					}
+					// 这里**不再补 `LastMessageAt`**：墓碑记录只存最小信息
+					// （见 `conversation.Rekey`），它带着原始 `created_at`，
+					// 而排序/显示走 `conversationListTime` 的
+					// `max(created_at, last_message_at)`——补一份等于把同一个值
+					// 写两遍，还让「这条对话没人说过话」这件事看不出来。
 				} else {
 					delete(byID, rec.ID)
 				}
@@ -244,22 +259,36 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 		if e.LastActive.IsZero() {
 			e.LastActive = e.CreatedAt
 		}
-		// 一条从来没发过消息的对话（新建的空对话）没有 LastMessageAt：
-		// **回落到进程/打开时间**，让它在列表里仍有先后，而不是退到 1970 年。
-		if e.LastMessageAt.IsZero() {
-			e.LastMessageAt = e.LastActive
-		}
+		// **不再把 `LastMessageAt` 回落到 `LastActive`**：一条从来没说过话的对话
+		// （新建的空对话）就该按创建时间排（`conversationListTime` 会补上），
+		// 回落到打开时间等于把「点开看一眼」又算回排序里，正是这次要拆掉的东西。
 		out = append(out, *e)
 	}
 	// 列表按「最后一次对话活动」排，**不是按打开时间**：点开一条旧对话不该把它
 	// 顶到最前（它就是 `LastMessageAt` 存在的理由）。
 	sort.Slice(out, func(i, j int) bool {
-		if !out[i].LastMessageAt.Equal(out[j].LastMessageAt) {
-			return out[i].LastMessageAt.After(out[j].LastMessageAt)
+		a, b := conversationListTime(&out[i]), conversationListTime(&out[j])
+		if !a.Equal(b) {
+			return a.After(b)
 		}
 		return out[i].ID < out[j].ID
 	})
 	writeJSON(w, map[string]any{"conversations": out})
+}
+
+// conversationListTime 是列表排序用的那一列时间：`max(created_at, last_message_at)`。
+//
+// 与前端 `lib/conversations.conversationTime` 是同一个公式（对齐 DSH 的
+// `updatedAt = max(header.createdAt, sessionListMetadata.lastPromptAt)`）。
+// 两个分量都**不含打开时间、也不含模型输出**：
+//   - `CreatedAt`：转录第一行 / 元数据 / 进程启动三者取到的最早创建时刻，
+//     保证「一条还没说过话的新对话」排在最前，而不是退到 1970 年；
+//   - `LastMessageAt`：用户自己说的最后一句话（`history.userRowText` 口径）。
+func conversationListTime(e *conversationEntry) time.Time {
+	if e.LastMessageAt.After(e.CreatedAt) {
+		return e.LastMessageAt
+	}
+	return e.CreatedAt
 }
 
 // maxTitleRunes 是对话标题的长度上限（按字符算，不是字节）。
@@ -843,12 +872,15 @@ func (s *Server) ensureConversation(id string) (conversation.Record, bool) {
 				ID:    id,
 				Cwd:   h.Cwd,
 				Title: h.Title,
-				// 收养一条历史转录：创建时间与「最后一次对话活动」都取转录的最后
-				// 一条消息时间。`LastActive`（打开时间）同样取它——刚被收养的对话
-				// 就是用户此刻在看的这条，它当然是最新被打开的。
-				CreatedAt:     h.UpdatedAt,
+				// 收养一条历史转录：**创建时间取转录第一行**（不是最后一行——
+				// 那会让一条老对话带着「今天」的创建时间参与排序）。
+				// `LastMessageAt` 取用户自己说的最后一句话；一条只有助手行 /
+				// 注入行的转录这里是零值，由列表那边用 `CreatedAt` 兜底。
+				// `LastActive`（打开时间）取转录的最后活动：刚被收养的对话就是
+				// 用户此刻在看的这条，它当然是最新被打开的。
+				CreatedAt:     h.CreatedAt,
 				LastActive:    h.UpdatedAt,
-				LastMessageAt: h.UpdatedAt,
+				LastMessageAt: h.LastUserMessageAt,
 			}
 			if err := s.d.Conversations.Ensure(rec); err != nil {
 				return conversation.Record{}, false

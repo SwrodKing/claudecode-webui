@@ -33,9 +33,11 @@ describe("waitingConversations", () => {
   });
 
   it("按最近活跃倒序，两个来源取较大值（本地卡片与后端推送短暂不一致时不藏起来）", () => {
+    // 排序走 `conversationTime()` = `max(created_at, last_message_at)`，**不看
+    // `last_active`**：这两条都有消息，所以给 `last_message_at`。
     const list = [
-      conv({ id: "a", title: "A", last_active: "2026-01-02T00:00:00Z" }),
-      conv({ id: "b", title: "B", last_active: "2026-01-03T00:00:00Z" }),
+      conv({ id: "a", title: "A", last_message_at: "2026-01-02T00:00:00Z" }),
+      conv({ id: "b", title: "B", last_message_at: "2026-01-03T00:00:00Z" }),
     ];
     const got = waitingConversations({
       conversations: list,

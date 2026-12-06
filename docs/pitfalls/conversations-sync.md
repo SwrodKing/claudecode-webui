@@ -39,30 +39,51 @@
 - 装配层的 `Server.BroadcastConversationsChanged` 是**唯一**出口（`broadcastXxx` 那份
   重复实现已合并），`Hub` 为 nil 时静默返回（单测/无面板部署）。
 
-## 两条时间轴：打开 ≠ 说话（`last_active` / `last_message_at`）
+## 三条时间轴：创建 / 打开 / 说话
 
 - **症状**：点一下任何历史对话，它立刻显示成「刚刚」并跑到工作区最上面。翻一遍历史，
   所有对话的真实时间就全被「我什么时候点过它」覆盖了，排序也变成「浏览顺序」。
+- **第二个症状**：几条对话同时在跑时，侧栏那几行「刚刚」来回洗牌——每跑完一条就
+  全表重排一次。根因是「最后一次对话活动」抄的是转录最后一行的时间，而那一行在一轮里
+  几乎永远是助手正文或工具回包（实测一份真实转录里 `tool_result` 占 user 行的 97%）。
 - **根因是同一个字段兼了两份职责**：`last_active` 既当「默认恢复哪一条」又当
   「侧栏那一行显示/排序的时间」。打开与发消息都写它，于是打开就等于说话。
-- **现在拆成两条轴**（对齐 DSH 的 `updatedAt = max(createdAt, lastPromptAt)`，
-  它的 `api-session/activity` **只在** `session/event.type === 'user/message' &&
-  data.source.kind === 'user'` 时发射，打开会话不发）：
-  - `Record.LastActive`：最后一次**打开**。只由 `Touch` 推进，只用于 `LastFor`
-    （默认恢复哪一条）；**不是**列表显示/排序的依据。
-  - `Record.LastMessageAt`：最后一次**对话活动**。只由 `NoteMessage` 推进
+- **现在拆成三条轴**（对齐 DSH：`updatedAt = max(header.createdAt,
+  sessionListMetadata.lastPromptAt)`，它的 `api-session/activity` **只在**
+  `session/event.type === 'user/message' && data.source.kind === 'user'` 时发射，
+  打开会话不发）：
+  - `history.Session.CreatedAt`：转录里第一个带时间戳的行（在 sidechain/meta 过滤
+    **之前**取，它是「这份转录什么时候开始」的事实）。原来列表的 `created_at` 是抄
+    `UpdatedAt` 的，于是「创建时间」恒等于「最后活动时间」，
+    `max(created_at, last_message_at)` 那个公式直接退化成一个值。
+  - `history.Session.LastUserMessageAt`：用户自己说的最后一句话。判据
+    `history.userRowText` 与标题口径同源：sidechain/meta、本地命令回显、中断标记、
+    `task-notification`、图片注解、压缩续接提示都不算；`/goal <条件>` 的包装行
+    **算**（还原成用户那句话）。只有 `tool_result` 的行不算，只发了图片 / 附件、
+    没有文字的提问**算**（两者的 `extractText` 都是空串，必须按内容块类型分开）。
+  - `Record.LastActive`：最后一次**打开**。由 `Touch` 推进（打开对话时），
+    `NoteMessage` 发消息时也顺带刷一次（刚说过话的对话当然也是刚打开过的）。
+    它**不参与任何服务端排序**——首屏恢复读的是浏览器 localStorage 的
+    `ccweb-active-session`，`conversation.Store.LastFor` 已经删掉（没有生产调用方）。
+  - `Record.LastMessageAt`：最后一次**用户发消息**。只由 `NoteMessage` 推进
     （`ws.go` 的 prompt 分支、`schedules_api.go` 的定时投递），且只前进不后退。
-    列表行的时间与排序全部用它。
-- **列表行的 `last_message_at` 取三个来源的最大值**：元数据里的 `LastMessageAt`
-  （发消息那一刻就写了，不等转录落盘）、转录的 `UpdatedAt`（老对话没有元数据字段
-  时兜底）、创建时间。**都没有就是空**——新建的空对话还没说过话，前端回落到
-  `last_active`（用户要的「新对话用进程时间兜底」），后端在列表里也会回落成
-  `LastActive`，不会退到 1970 年、也不会因此排到最末。
+- **列表行的 `last_message_at` 取两个来源的最大值**：元数据里的 `Record.LastMessageAt`
+  （发消息那一刻就写了，不等转录落盘）与转录的 `LastUserMessageAt`（老对话没有元数据
+  字段时兜底）。`live` / `state` 只是附加信息，**不参与排序**——进程在跑不代表这一行
+  的时间该变，它的状态由状态点表示。
+- **排序与显示用 `max(created_at, last_message_at)`**，两边同一份公式：
+  后端 `gateway.conversationListTime`，前端 `lib/conversations.conversationTime`。
+  **都不要回落到 `last_active`**：那会把「点开看一眼」又算回排序里。零值也不回落到
+  `UpdatedAt`（等于把模型输出算回来），而是用 `CreatedAt`。
 - **前端只认 `lib/conversations.conversationTime()`**（侧栏、悬浮卡、历史记录页、
   「同工作区下一条」、`waitingConversations` 都走它）。新代码里写
-  `c.last_active` 当显示时间就是把这个 bug 装回去。
+  `c.last_active` 当显示时间就是把这个 bug 装回去；写 `c.updated_at` 是把第二个 bug
+  装回去。
 - **发送时的乐观更新写 `last_message_at`**（`store.sendPrompt`），不写 `last_active`：
   用户刚说完一句话，这一行确实该到顶；打开旧对话则两者都不动。
+- **观感变了**：改完之后，一条跑了 10 分钟的长任务在列表里显示的是「10 分钟前」
+  （你最后一次说话的时刻），不是「刚刚」。这是 DSH 的行为，也更诚实——「刚刚」
+  的定义是「你刚说了话」，不是「模型还在吐字」。
 
 ## 归档一条还有活在跑的对话要先挡一下
 

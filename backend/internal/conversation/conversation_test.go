@@ -16,8 +16,8 @@ func TestTouchRenameArchiveDeleteAndReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := s.LastFor("/work"); ok {
-		t.Fatal("空存储不应有最近对话")
+	if n := len(s.List()); n != 0 {
+		t.Fatalf("空存储应有 0 条记录，得到 %d", n)
 	}
 	if err := s.Touch("id-1", "/work/a"); err != nil {
 		t.Fatal(err)
@@ -25,14 +25,15 @@ func TestTouchRenameArchiveDeleteAndReload(t *testing.T) {
 	if err := s.Touch("id-2", "/work/a"); err != nil {
 		t.Fatal(err)
 	}
-	// 确保 id-2 更晚，作为最近对话。
+	// 确保 id-2 更晚（LastActive 只前进不后退，两次 Touch 之间有间隔才看得出先后）。
 	time.Sleep(2 * time.Millisecond)
 	if err := s.Touch("id-2", "/work/a"); err != nil {
 		t.Fatal(err)
 	}
-	rec, ok := s.LastFor("/work")
-	if !ok || rec.ID != "id-2" {
-		t.Fatalf("LastFor = %+v, %v", rec, ok)
+	first, _ := s.Get("id-1")
+	second, ok := s.Get("id-2")
+	if !ok || !second.LastActive.After(first.LastActive) {
+		t.Fatalf("id-2 应比 id-1 更晚打开: %v vs %v", second.LastActive, first.LastActive)
 	}
 	if err := s.Rename("id-2", "  自定义标题  "); err != nil {
 		t.Fatal(err)
@@ -40,8 +41,8 @@ func TestTouchRenameArchiveDeleteAndReload(t *testing.T) {
 	if err := s.SetArchived("id-2", true); err != nil {
 		t.Fatal(err)
 	}
-	if rec, ok := s.LastFor("/work"); ok && rec.ID == "id-2" {
-		t.Fatal("归档后不应再被 LastFor 选中")
+	if rec, _ := s.Get("id-2"); !rec.Archived {
+		t.Fatal("归档没有落库")
 	}
 	if err := s.SetArchived("id-2", false); err != nil {
 		t.Fatal(err)
@@ -57,7 +58,7 @@ func TestTouchRenameArchiveDeleteAndReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec, ok = again.Get("id-2")
+	rec, ok := again.Get("id-2")
 	if !ok || rec.Title != "自定义标题" || rec.LastActive.IsZero() {
 		t.Fatalf("reload = %+v, %v", rec, ok)
 	}
@@ -152,9 +153,9 @@ func TestSetPinned(t *testing.T) {
 	if rec, _ := s.Get("a"); !rec.Pinned {
 		t.Fatal("置顶没有落库")
 	}
-	// 置顶只是排序偏好：自动恢复（LastFor）不受影响。
-	if rec, ok := s.LastFor("/work"); !ok || rec.ID != "a" {
-		t.Fatalf("LastFor = %+v, %v", rec, ok)
+	// 置顶只是排序偏好，不碰两条时间轴里的任何一条。
+	if rec, _ := s.Get("a"); !rec.LastMessageAt.IsZero() || rec.LastActive.IsZero() {
+		t.Fatalf("置顶不该改时间戳: %+v", rec)
 	}
 	// Ensure 只补空字段，不能把用户状态冲掉。
 	if err := s.Ensure(Record{ID: "a", Cwd: "/work"}); err != nil {
@@ -176,12 +177,15 @@ func TestSetPinned(t *testing.T) {
 	}
 }
 
-func TestLastForNestedAndUpdateMeta(t *testing.T) {
-	s, err := Open(filepath.Join(t.TempDir(), "conversations.json"))
+// UpdateMeta 记下这条对话用的模型（provider / model / effort），并跟着记录落盘。
+//
+// 这条原来挂在 `LastFor` 上（它顺手验证了「同工作区的子目录也能命中」）。`LastFor`
+// 已删（首屏恢复改读 localStorage，它没有生产调用方），这里改用 `Get` 直接钉住
+// 元数据本身——那才是这条用例真正关心的东西。
+func TestUpdateMetaPersists(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conversations.json")
+	s, err := Open(path)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Touch("a", "/work"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Touch("b", "/work/sub"); err != nil {
@@ -190,12 +194,20 @@ func TestLastForNestedAndUpdateMeta(t *testing.T) {
 	if err := s.UpdateMeta("b", "p", "m", "high"); err != nil {
 		t.Fatal(err)
 	}
-	rec, ok := s.LastFor("/work")
-	if !ok || rec.ID != "b" || rec.Provider != "p" || rec.Model != "m" || rec.Effort != "high" {
-		t.Fatalf("LastFor = %+v, %v", rec, ok)
+	rec, ok := s.Get("b")
+	if !ok || rec.Provider != "p" || rec.Model != "m" || rec.Effort != "high" {
+		t.Fatalf("UpdateMeta = %+v, %v", rec, ok)
 	}
-	if _, ok := s.LastFor("/other"); ok {
-		t.Fatal("无关目录不应命中")
+	if err := s.UpdateMeta("missing", "p", "m", "high"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateMeta missing = %v", err)
+	}
+
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok := again.Get("b"); !ok || rec.Model != "m" {
+		t.Fatalf("元数据没有持久化: %+v, %v", rec, ok)
 	}
 }
 
@@ -310,12 +322,12 @@ func TestRekeyMovesRecord(t *testing.T) {
 	if _, ok := s2.Get("new"); !ok {
 		t.Fatal("迁移没有落盘")
 	}
+	// 被取代的那条要留一个能认出来的墓碑：列表靠 `superseded_by` 把它从侧栏里
+	// 排除掉（历史记录页仍能翻到）。墓碑不能带 `last_message_at`——它没说过话。
 	if old, ok := s2.Get("old"); !ok || old.SupersededBy != "new" {
 		t.Fatal("墓碑没有落盘")
-	}
-	// 被取代的那条不能是「默认恢复哪一条」。
-	if last, ok := s2.LastFor("/work"); ok && last.ID == "old" {
-		t.Fatal("被 /clear 取代的历史不该成为默认恢复目标")
+	} else if !old.LastMessageAt.IsZero() {
+		t.Fatalf("墓碑不该带消息时间（否则会以「刚说过话」参与排序）: %+v", old)
 	}
 }
 

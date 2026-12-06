@@ -141,6 +141,14 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
    * 现在回放期间直接用贴底外壳、消息区留空，落定后消息一次性铺上来，输入框原地不动。
    */
   const centered = newChat;
+  /**
+   * 这一页的会话信息：有常驻进程就用进程报的那份，否则用列表行投影一份。
+   *
+   * 投影里只留**这一页真的会读**的字段（cwd / state / 模型三件套）。不要顺手把
+   * `last_active` 也塞进来：那是「打开时间」，侧栏的时间与排序走
+   * `conversationTime()`（`max(created_at, last_message_at)`），这里放一份没人读的
+   * 副本只会让下一个人以为它参与了什么。
+   */
   const session = useMemo(() => {
     if (liveSession) return liveSession;
     if (!conversation) return null;
@@ -151,7 +159,6 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
       provider: conversation.provider,
       model: conversation.model,
       effort: conversation.effort,
-      last_active: conversation.last_active,
     };
   }, [liveSession, conversation]);
   /**

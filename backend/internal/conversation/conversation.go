@@ -51,25 +51,30 @@ type Record struct {
 	TitleSource string `json:"title_source,omitempty"`
 	Archived    bool   `json:"archived,omitempty"`
 	// Pinned 是侧栏的「置顶」：只影响列表排序（置顶的排在同组最前），
-	// 不参与 LastFor 的自动恢复——置顶不是「默认打开哪一条」。
+	// 不是「默认打开哪一条」。
 	Pinned    bool      `json:"pinned,omitempty"`
 	Deleted   bool      `json:"deleted,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
-	// LastActive 是最后一次**打开**这条对话的时间，决定 `LastFor` 默认恢复哪一条。
+	// LastActive 是最后一次**打开**这条对话的时间。
 	//
 	// **它不是侧栏那一行显示/排序用的时间**（那是 `LastMessageAt`）。区别是必需的：
 	// 打开一条历史对话只是「用户点进来看看」，对话内容一个字都没变，把它顶到列表
 	// 最前、时间显示成「刚刚」，就再也看不出这条对话真正的最后一句是什么时候说的
 	// （对齐 DSH：列表行的 `updatedAt = max(createdAt, lastPromptAt)`，打开会话不发
 	// `api-session/activity`）。
+	//
+	// 它现在**不参与任何服务端排序**：首屏恢复读的是浏览器 localStorage 里的
+	// `ccweb-active-session`，列表排序用 `max(created_at, last_message_at)`
+	// （`gateway.conversationListTime`）。留着它是为了「你上次打开的是哪条」
+	// 这个事实本身——它与「哪条最新」是两个问题，将来做多设备同步恢复时要用。
 	LastActive time.Time `json:"last_active"`
 	// LastMessageAt 是最后一次**用户发消息**的时间，也就是侧栏显示并据此排序的时间。
 	//
 	// 只有用户真的说了一句话才推进它（`NoteMessage`）；打开、切换、流式输出、
-	// 工具返回都不算。空对话（还没发过消息）没有这个值，列表会回落到 `LastActive`。
+	// 工具返回都不算。零值表示「这条对话里还没人说过话」，列表用 `CreatedAt` 兜底。
 	//
-	// 为什么不直接用转录的 `UpdatedAt`：那份时间覆盖整份 jsonl（含助手回复），
-	// 且转录被截断/写盘延迟时会漂；两者取较大值才是「最后一次对话活动」。
+	// 为什么不用转录的 `UpdatedAt`：那份时间覆盖整份 jsonl（含助手回复与工具回包），
+	// 一轮跑多久它就往前走多久——拿它排序等于按「模型吐到第几个工具」排。
 	LastMessageAt time.Time `json:"last_message_at,omitzero"`
 	Provider      string    `json:"provider,omitempty"`
 	Model         string    `json:"model,omitempty"`
@@ -243,7 +248,7 @@ func (s *Store) Ensure(rec Record) error {
 	})
 }
 
-// Touch 记一次「打开」：刷新 `LastActive`（`LastFor` 默认恢复哪一条），
+// Touch 记一次「打开」：刷新 `LastActive`（「你上次打开的是哪条」），
 // **不动 `LastMessageAt`**——打开历史对话不该把它顶到列表最前、也不该把它的时间
 // 显示成「刚刚」。首次出现时创建记录。
 //
@@ -275,8 +280,7 @@ func (s *Store) Touch(id, cwd string) error {
 // 那里只在 `session/event.type === 'user/message' && data.source.kind === 'user'`
 // 时发射，打开/选中会话一律不发，所以行上的「刚刚」永远指「最后一句用户消息」。
 //
-// 顺带刷新 `LastActive`：用户刚在这条对话里说过话，它就是最近的活跃会话，
-// `LastFor` 的自动恢复也该选它。
+// 顺带刷新 `LastActive`：用户刚在这条对话里说过话，它也是「最近打开过的」那条。
 //
 // 仅用于**已有转录/记录**的对话：`Ensure`/`Touch` 先落元数据（那一步之前绝不能
 // 造记录，否则空对话会留下 `--resume` 不起来的幽灵条目）。
@@ -577,7 +581,8 @@ func (s *Store) Rekey(oldID, newID string) error {
 		f.Records[newID] = rec
 		// 旧 id 留一份墓碑，指向新对话。旧转录还在磁盘上、标题也还在，不留的话
 		// 列表会把「清空前」那条重新扫出来，侧栏同时出现两条。
-		// 时间戳沿用原记录，`LastFor` 之类的「最近活跃」判定不会因为它多算一条。
+		// 时间戳沿用原记录：墓碑只是一个「认得出来是哪条」的最小信息，
+		// 它不该因为 /clear 这一次动作就显得比原来更新。
 		f.Records[oldID] = Record{
 			ID:           oldID,
 			Cwd:          rec.Cwd,
@@ -588,37 +593,6 @@ func (s *Store) Rekey(oldID, newID string) error {
 		}
 		return nil
 	})
-}
-
-// LastFor 返回 cwd（或它的子目录）下最近活跃、未归档、未删除的对话。
-// 按最长工作区匹配由调用方保证；这里只要求 cwd 相等或位于其下。
-func (s *Store) LastFor(cwd string) (Record, bool) {
-	cwd = filepath.Clean(cwd)
-	if cwd == "" || cwd == "." {
-		return Record{}, false
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	var best Record
-	found := false
-	for _, rec := range s.cur.Records {
-		if rec.Deleted || rec.Archived || rec.Cwd == "" {
-			continue
-		}
-		// 被 /clear 取代的那份历史不参与「默认恢复哪一条」：它是旧上下文。
-		if rec.SupersededBy != "" {
-			continue
-		}
-		inside := rec.Cwd == cwd || strings.HasPrefix(rec.Cwd, cwd+string(filepath.Separator))
-		if !inside {
-			continue
-		}
-		if !found || rec.LastActive.After(best.LastActive) {
-			best = rec
-			found = true
-		}
-	}
-	return best, found
 }
 
 // mutate 串行读改写；写盘成功后才发布内存态。

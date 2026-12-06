@@ -51,17 +51,25 @@ export function timeValue(iso: string | undefined): number {
 /**
  * 侧栏那一行显示、并且据此排序的**对话时间**（ISO 字符串）。
  *
- * 规则：`last_message_at`（最后一次对话活动）优先，没有就回落到 `last_active`
- * （最后一次打开）。后者是为了「还没发过消息的新对话」——它没有任何消息时间，
- * 但用户刚刚新建/打开过它，列表里得有个先后，这就是用户说的「用进程时间兜底」。
+ * 规则：`max(created_at, last_message_at)`，对齐 DSH 的
+ * `updatedAt = max(header.createdAt, sessionListMetadata.lastPromptAt)`。
  *
- * **不要改用 `last_active`**：那是打开时间，每点开一条历史对话它就变成「刚刚」，
- * 同时把这条顶到列表最前。对齐 DSH 的 `updatedAt = max(createdAt, lastPromptAt)`：
- * 只有用户真的说了话才推进它。
+ * 两个分量都不含**打开时间**、也不含**模型输出**：
+ * - `last_message_at` 是用户自己说的最后一句话（后端 `history.userRowText` 口径：
+ *   助手正文、思考、工具回包、子代理、CLI 注入的提醒都不算）；
+ * - `created_at` 只用来给「还没说过话的新对话」一个位置，否则它会退到 1970 年。
+ *
+ * **不要回落到 `last_active`**（那是打开时间）：每点开一条历史对话它就变成
+ * 「刚刚」并顶到列表最前，翻一遍历史，所有对话的真实时间就全被浏览顺序覆盖了。
+ * 也**不要回落到转录的最后一行时间**：那等于按「模型吐到第几个工具」排序，
+ * 一轮跑几分钟的对话会不停把自己刷到最前。
+ *
+ * 与后端 `gateway.conversationListTime` 是同一个公式，两边都要改。
  */
-export function conversationTime(c: Pick<ConversationInfo, "last_active" | "last_message_at">): string {
+export function conversationTime(c: Pick<ConversationInfo, "created_at" | "last_message_at">): string {
   const at = c.last_message_at;
-  return at && at.trim() !== "" ? at : c.last_active;
+  if (!at || at.trim() === "") return c.created_at;
+  return timeValue(c.created_at) > timeValue(at) ? c.created_at : at;
 }
 
 export function sortByRecent(conversations: ConversationInfo[]): ConversationInfo[] {

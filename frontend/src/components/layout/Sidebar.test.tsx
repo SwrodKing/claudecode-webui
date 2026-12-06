@@ -1644,16 +1644,22 @@ describe("Sidebar 会话行的时间", () => {
     expect(screen.getByText("5 天前")).toBeInTheDocument();
   });
 
-  // 还没发过消息的新对话没有任何消息时间：回落到打开时间兜底，不能显示成空。
-  it("新对话没有 last_message_at 时用 last_active 兜底", () => {
+  // 还没说过话的新对话没有 `last_message_at`：用**创建时间**兜底（不是打开时间）。
+  //
+  // 曾经回落到 `last_active`，理由是「用户刚新建过它，得有个先后」。现在不用了：
+  // `created_at` 本身就是那个「刚新建」的时刻，而回落到打开时间会把「点开看一眼」
+  // 又算回排序里——那正是这次拆掉的语义。
+  it("新对话没有 last_message_at 时用 created_at 兜底，不看 last_active", () => {
     useAppStore.setState({
       conversations: [
         {
           id: "blank",
           cwd,
           title: "",
-          created_at: "2026-01-01T00:00:00Z",
-          last_active: new Date(Date.now() - 3 * 60_000).toISOString(),
+          // 3 分钟前创建
+          created_at: new Date(Date.now() - 3 * 60_000).toISOString(),
+          // 刚刚被点开过：这个值不该被用于显示
+          last_active: new Date().toISOString(),
           messages: 0,
           archived: false,
           live: true,
@@ -1661,7 +1667,7 @@ describe("Sidebar 会话行的时间", () => {
       ],
     });
     renderSidebar();
-    // 打开时间是 3 分钟前：直接显示出来，说明兜底生效了（不是空白、也不是「刚刚」）。
+    expect(screen.queryByText("刚刚")).toBeNull();
     expect(screen.getByText("3 分钟前")).toBeInTheDocument();
   });
 });

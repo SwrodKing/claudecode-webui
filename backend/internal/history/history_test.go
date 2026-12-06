@@ -1180,6 +1180,92 @@ func TestSummarizeCountsToolResultAndImageOnlyRows(t *testing.T) {
 	}
 }
 
+// 侧栏那一行的时间只认**用户自己说的话**：模型输出（助手正文 / 思考 / 工具回包 /
+// 子代理）与 CLI 注入的提醒都不推进它。
+//
+// 症状（用户报的）：三条同时在跑的对话，侧栏三行「刚刚」来回洗牌。根因是列表的
+// `last_message_at` 抄的是转录最后一行的时间，而那一行在一轮里几乎永远是工具回包。
+// 实测一份真实转录里 tool_result 占 user 行的 97%，按它推进时间就等于按「模型调到
+// 第几个工具」排序。
+//
+// 口径对齐 DSH 的 `sessionListMetadata.lastPromptAt`：只在
+// `event.type === 'user/message' && data.source.kind === 'user'` 时推进。
+func TestSummarizeTracksLastUserMessageNotModelOutput(t *testing.T) {
+	dir := t.TempDir()
+	id := "5b5b5b5b-1111-4222-8333-444444444444"
+	path := filepath.Join(dir, "p", id+".jsonl")
+	writeJSONL(t, path,
+		// 10:00 用户说了第一句话。
+		`{"type":"user","sessionId":"`+id+`","cwd":"/w","message":{"role":"user","content":"看看这个仓库"},"timestamp":"2026-12-04T10:00:00Z"}`,
+		`{"type":"assistant","sessionId":"`+id+`","message":{"role":"assistant","content":[{"type":"text","text":"好的"}]},"timestamp":"2026-12-04T10:00:05Z"}`,
+		// 之后模型自己跑了 9 分钟：工具调用 + 回包 + 思考，全都不该推进时间。
+		`{"type":"assistant","sessionId":"`+id+`","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu1","name":"Read"}]},"timestamp":"2026-12-04T10:03:00Z"}`,
+		`{"type":"user","sessionId":"`+id+`","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"文件内容"}]},"timestamp":"2026-12-04T10:03:01Z"}`,
+		`{"type":"assistant","sessionId":"`+id+`","message":{"role":"assistant","content":[{"type":"thinking","thinking":"再查一下"}]},"timestamp":"2026-12-04T10:06:00Z"}`,
+		// 后台任务通知也是 CLI 注入的 user 行，不算人说的话。
+		`{"type":"user","sessionId":"`+id+`","message":{"role":"user","content":"<task-notification>\n<task-id>b0zuipvpk</task-id>\n</task-notification>"},"timestamp":"2026-12-04T10:07:00Z"}`,
+		// 子代理的行同理（isSidechain）。
+		`{"type":"user","isSidechain":true,"sessionId":"`+id+`","message":{"role":"user","content":"子代理的悄悄话"},"timestamp":"2026-12-04T10:08:00Z"}`,
+		// 最后一条助手正文：转录的 UpdatedAt 会走到这里。
+		`{"type":"assistant","sessionId":"`+id+`","message":{"role":"assistant","content":[{"type":"text","text":"查完了"}]},"timestamp":"2026-12-04T10:09:00Z"}`,
+	)
+
+	s := summarize(path, "p")
+	wantUser := "2026-12-04T10:00:00Z"
+	if got := s.LastUserMessageAt.Format("2006-01-02T15:04:05Z"); got != wantUser {
+		t.Fatalf("LastUserMessageAt = %s, want %s（模型输出与注入行都不该推进它）", got, wantUser)
+	}
+	// UpdatedAt 仍是「最后一行」，它没被删掉、只是不再用于排序。
+	wantAny := "2026-12-04T10:09:00Z"
+	if got := s.UpdatedAt.Format("2006-01-02T15:04:05Z"); got != wantAny {
+		t.Fatalf("UpdatedAt = %s, want %s（它仍是整份转录的最后活动）", got, wantAny)
+	}
+	// CreatedAt 是第一行，不是最后一行——否则「创建时间」永远等于「最后活动」，
+	// 前端 max(created_at, last_message_at) 会退化成一个值。
+	if got := s.CreatedAt.Format("2006-01-02T15:04:05Z"); got != wantUser {
+		t.Fatalf("CreatedAt = %s, want %s", got, wantUser)
+	}
+}
+
+// 只发了图片 / 附件、没有文字的提问**算用户说了话**（正文是空串，但时间要推进）；
+// 只有 tool_result 的行不算。两者的 `extractText` 都是空串，必须按内容块类型分开。
+func TestSummarizeImageOnlyCountsAsUserMessageButToolResultDoesNot(t *testing.T) {
+	dir := t.TempDir()
+	id := "6c6c6c6c-1111-4222-8333-444444444444"
+	path := filepath.Join(dir, "p", id+".jsonl")
+	writeJSONL(t, path,
+		`{"type":"user","sessionId":"`+id+`","message":{"role":"user","content":"先问一句"},"timestamp":"2026-12-04T09:00:00Z"}`,
+		// 只发图（没有 text block）
+		`{"type":"user","sessionId":"`+id+`","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAA"}}]},"timestamp":"2026-12-04T09:10:00Z"}`,
+		// 工具回包：时间更晚，但不能推进
+		`{"type":"user","sessionId":"`+id+`","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"工具输出"}]},"timestamp":"2026-12-04T09:20:00Z"}`,
+	)
+	s := summarize(path, "p")
+	want := "2026-12-04T09:10:00Z"
+	if got := s.LastUserMessageAt.Format("2006-01-02T15:04:05Z"); got != want {
+		t.Fatalf("LastUserMessageAt = %s, want %s（纯图片提问要算，tool_result 不算）", got, want)
+	}
+}
+
+// 只有助手行 / 只有注入行的转录没有任何「用户说的话」：LastUserMessageAt 留零值，
+// 由列表那边用 CreatedAt 兜底。**不能回落成 UpdatedAt**，那等于把模型输出算回来。
+func TestSummarizeNoUserMessageLeavesZero(t *testing.T) {
+	dir := t.TempDir()
+	id := "7d7d7d7d-1111-4222-8333-444444444444"
+	path := filepath.Join(dir, "p", id+".jsonl")
+	writeJSONL(t, path,
+		`{"type":"user","isMeta":true,"sessionId":"`+id+`","message":{"role":"user","content":"系统提醒"},"timestamp":"2026-12-04T09:00:00Z"}`,
+		`{"type":"assistant","sessionId":"`+id+`","message":{"role":"assistant","content":[{"type":"text","text":"自言自语"}]},"timestamp":"2026-12-04T09:05:00Z"}`,
+	)
+	s := summarize(path, "p")
+	if !s.LastUserMessageAt.IsZero() {
+		t.Fatalf("LastUserMessageAt = %v, want 零值", s.LastUserMessageAt)
+	}
+	if got := s.CreatedAt.Format("2006-01-02T15:04:05Z"); got != "2026-12-04T09:00:00Z" {
+		t.Fatalf("CreatedAt = %s, want 第一行的时间", got)
+	}
+}
+
 func TestScanTranscriptDropsContinuationRows(t *testing.T) {
 	root := t.TempDir()
 	id := "77777777-8888-4999-aaaa-bbbbbbbbbbbb"

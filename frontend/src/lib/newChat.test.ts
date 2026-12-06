@@ -99,10 +99,12 @@ describe("blankConversations：全局只有一条新对话", () => {
   });
 
   // 历史遗留的堆叠（旧版本连点出来的）进最近那条，其余交给 reclaim 收掉。
+  // 排序走 `conversationTime()` = `max(created_at, last_message_at)`：空对话
+  // 没有 `last_message_at`，位置由 `created_at` 决定（**不是** `last_active`）。
   it("同一工作区堆了多条时取最近那条，其余进 stale", () => {
     const r = blankConversations("/w", [
-      conv("old", { last_active: "2026-01-01T00:00:00Z" }),
-      conv("new", { last_active: "2026-01-05T00:00:00Z" }),
+      conv("old", { created_at: "2026-01-01T00:00:00Z" }),
+      conv("new", { created_at: "2026-01-05T00:00:00Z" }),
     ]);
     expect(r.reusable?.id).toBe("new");
     expect(r.stale.map((c) => c.id)).toEqual(["old"]);

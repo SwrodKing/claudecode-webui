@@ -94,15 +94,21 @@ describe("conversations", () => {
     expect(timeValue("2026-01-05T02:00:00Z")).toBe(Date.parse("2026-01-05T02:00:00Z"));
   });
 
-  // 侧栏那一行显示/排序用的是 `last_message_at`（最后一次对话活动），不是
-  // `last_active`（最后一次打开）。拆开它们的理由见 conversationTime 的注释。
-  it("conversationTime 优先取 last_message_at，没有才回落到 last_active", () => {
-    expect(conversationTime({ last_active: "2026-03-01T00:00:00Z", last_message_at: "2026-01-01T00:00:00Z" })).toBe(
-      "2026-01-01T00:00:00Z",
+  // 侧栏那一行显示/排序用的是 `max(created_at, last_message_at)`，两个分量都不含
+  // 打开时间（`last_active`）、也不含模型输出。对齐 DSH 的
+  // `updatedAt = max(header.createdAt, sessionListMetadata.lastPromptAt)`。
+  it("conversationTime = max(created_at, last_message_at)", () => {
+    // 正常情况：说过话之后，创建时间在前、最后一句用户消息在后 → 取后者。
+    expect(conversationTime({ created_at: "2026-01-01T00:00:00Z", last_message_at: "2026-03-01T00:00:00Z" })).toBe(
+      "2026-03-01T00:00:00Z",
     );
-    // 还没发过消息的新对话没有 last_message_at：回落到打开时间兜底。
-    expect(conversationTime({ last_active: "2026-03-01T00:00:00Z" })).toBe("2026-03-01T00:00:00Z");
-    expect(conversationTime({ last_active: "2026-03-01T00:00:00Z", last_message_at: "" })).toBe(
+    // 两个相等（第一句话就是刚建的）→ 同一个值。
+    expect(conversationTime({ created_at: "2026-03-01T00:00:00Z", last_message_at: "2026-03-01T00:00:00Z" })).toBe(
+      "2026-03-01T00:00:00Z",
+    );
+    // 还没说过话的新对话没有 last_message_at：用创建时间兜底（**不是** last_active）。
+    expect(conversationTime({ created_at: "2026-03-01T00:00:00Z" })).toBe("2026-03-01T00:00:00Z");
+    expect(conversationTime({ created_at: "2026-03-01T00:00:00Z", last_message_at: "" })).toBe(
       "2026-03-01T00:00:00Z",
     );
   });
@@ -110,16 +116,40 @@ describe("conversations", () => {
   /**
    * 回归：点开一条旧对话之后，它**不能**跑到列表最前、时间也不能变成「刚刚」。
    *
-   * 这就是用户报的那个问题——打开动作只推进 `last_active`（默认恢复哪一条），
-   * 而侧栏用的是 `last_message_at`，所以排序与显示都该原地不动。
+   * 打开动作只推进 `last_active`（默认恢复哪一条），而侧栏用的是
+   * `max(created_at, last_message_at)`，所以排序与显示都该原地不动。
    */
   it("sortByRecent 不因「刚打开过」把旧对话顶到最前", () => {
-    const opened = conv("opened", "/w", "2026-12-04T00:00:00Z");
-    opened.last_message_at = "2026-01-01T00:00:00Z"; // 十一个月前真的说过话
-    const recent = conv("recent", "/w", "2026-11-01T00:00:00Z");
-    recent.last_message_at = "2026-12-03T00:00:00Z";
+    // opened：11 个月前创建、11 个月前说过话，刚刚被点开（last_active = 现在）。
+    const opened: ConversationInfo = {
+      ...conv("opened", "/w", "2026-01-01T00:00:00Z"),
+      last_active: "2026-12-04T00:00:00Z",
+    };
+    // recent：昨天说过话。
+    const recent: ConversationInfo = {
+      ...conv("recent", "/w", "2026-11-01T00:00:00Z"),
+      created_at: "2026-11-01T00:00:00Z",
+      last_message_at: "2026-12-03T00:00:00Z",
+    };
     expect(sortByRecent([opened, recent]).map((c) => c.id)).toEqual(["recent", "opened"]);
     expect(conversationTime(opened)).toBe("2026-01-01T00:00:00Z");
+  });
+
+  /**
+   * 回归：**模型输出不推动排序**（用户报的「三行『刚刚』来回洗牌」）。
+   *
+   * 这条在纯函数层面只能钉住「函数根本不看 `last_active`」——真正的回归守卫在
+   * 后端 `history.Session.LastUserMessageAt` 的口径上（见
+   * `history_test.TestSummarizeTracksLastUserMessageNotModelOutput`）。
+   */
+  it("conversationTime 完全忽略 last_active", () => {
+    const c: ConversationInfo = {
+      ...conv("a", "/w", "2026-12-04T10:00:00Z"),
+      created_at: "2026-12-04T09:00:00Z",
+      last_active: "2026-12-04T23:59:00Z", // 刚刚被点开
+      last_message_at: "2026-12-04T10:00:00Z", // 最后一次说话是上午
+    };
+    expect(conversationTime(c)).toBe("2026-12-04T10:00:00Z");
   });
 });
 

@@ -34,12 +34,33 @@ const (
 
 // Session 是一条历史会话的摘要。
 type Session struct {
-	ID        string    `json:"id"`
-	Cwd       string    `json:"cwd"`
-	Title     string    `json:"title"`
+	ID    string `json:"id"`
+	Cwd   string `json:"cwd"`
+	Title string `json:"title"`
+	// UpdatedAt 是转录里**任意一行**的最后时间：整份 jsonl 的最后活动。
+	//
+	// **它不是侧栏那一行显示/排序用的时间**（那是 LastUserMessageAt）。它是
+	// 「这份转录最后被写过」的事实，留给「孤儿转录按磁盘最近活动排」「收养老对话
+	// 时估一个时间」这类场合。拿它当消息时间会让模型吐的每一行都推动侧栏排序。
 	UpdatedAt time.Time `json:"updated_at"`
-	Messages  int       `json:"messages"`
-	Project   string    `json:"project"`
+	// CreatedAt 是转录里第一行的时间（CLI 建会话那一刻）。
+	//
+	// 之前列表里的 created_at 是从 UpdatedAt 抄的，于是「创建时间」实际等于
+	// 「最后活动时间」，`max(created_at, last_message_at)` 这类公式直接退化。
+	CreatedAt time.Time `json:"created_at,omitzero"`
+	// LastUserMessageAt 是**用户自己说的最后一句话**的时间：侧栏那一行显示、
+	// 并且据此排序的时间。
+	//
+	// 口径对齐 DSH 的 `sessionListMetadata.lastPromptAt`（那边只在
+	// `event.type === 'user/message' && data.source.kind === 'user'` 时推进）：
+	// 助手正文、思考、工具调用与回包、子代理、CLI 注入的提醒都不推进它。
+	// 判据见 `userRowText`，与标题口径是同一份。
+	//
+	// 一条从来没说过话的对话（只有助手行 / 只有注入行）这里是零值，由调用方回落
+	// 到 `CreatedAt`——不要回落到 `UpdatedAt`，那等于把模型输出又算回来。
+	LastUserMessageAt time.Time `json:"last_user_message_at,omitzero"`
+	Messages          int       `json:"messages"`
+	Project           string    `json:"project"`
 }
 
 type transcriptLine struct {
@@ -220,6 +241,15 @@ func summarize(path, project string) Session {
 		if l.AiTitle != "" {
 			cliAI = l.AiTitle
 		}
+		// 创建时间取**第一个带时间戳的行**，在 sidechain/meta 过滤**之前**：
+		// 它是「这份转录什么时候开始」的事实，与那一行是不是主消息无关。
+		// 放在过滤之后的话，一份以 `isMeta` 提醒开头的转录会把创建时间推到
+		// 第二行，而 `queue-operation` 之类没有 type 的行又会被整条跳过。
+		if s.CreatedAt.IsZero() {
+			if ts, err := time.Parse(time.RFC3339Nano, l.Timestamp); err == nil {
+				s.CreatedAt = ts
+			}
+		}
 		// 子代理消息与系统提醒不算主消息，也不能当标题——回放那边同样过滤。
 		if l.IsSidechain || l.IsMeta {
 			return true
@@ -233,6 +263,13 @@ func summarize(path, project string) Session {
 		if ts, err := time.Parse(time.RFC3339Nano, l.Timestamp); err == nil {
 			if ts.After(s.UpdatedAt) {
 				s.UpdatedAt = ts
+			}
+			// 侧栏那一行的时间只认用户自己说的话（见 `userRowText`）。
+			// **不能挪到下面 switch 的 user 分支里**：那里有一串提前 return，
+			// 好几个分支（本地命令回显、中断标记、后台任务通知）都是 user 行，
+			// 一旦挪进去，那些行的判定散落在各处、迟早漏一条。
+			if _, ok := userRowText(l); ok {
+				s.LastUserMessageAt = ts
 			}
 		}
 		switch l.Type {
@@ -425,6 +462,64 @@ func titleEligibleUserText(l transcriptLine) (string, bool) {
 		return "", false
 	}
 	return text, true
+}
+
+// userRowText 判定一行是不是「用户自己说的话」，并给出它的正文（可能为空串）。
+//
+// **与 `titleEligibleUserText` 的区别只有一条**：只发了图片 / 附件、没有文字的那条
+// 提问也算用户说的话（正文是空串）。两件事的判据本来就该分开：
+//   - 标题需要正文，没文字就没法当标题 → `titleEligibleUserText` 返回 false；
+//   - 时间只需要「他说了话」这个事实 → 这里返回 true，调用方照样推进时间戳。
+//
+// 反过来 `tool_result` 必须返回 false：它也是 user 行、`extractText` 也是空串，
+// 但它是工具回包，不是人说的（实测一份真实转录里 tool_result 占 user 行的 97%，
+// 按它推进时间就等于按「模型调到第几个工具」排序）。
+func userRowText(l transcriptLine) (string, bool) {
+	if l.Type != "user" {
+		return "", false
+	}
+	if isInjectedUserRow(l.IsCompactSummary, l.IsVisibleInTranscriptOnly) {
+		return "", false
+	}
+	text := extractText(l.Message.Content)
+	if restored, ok := userInputCommandText(text); ok {
+		return restored, true
+	}
+	if isLocalCommandEcho(text) || isInterruptMarker(text) || isTaskNotification(text) || isImageAnnotation(text) {
+		return "", false
+	}
+	text = stripContinuation(text)
+	if text != "" {
+		return text, true
+	}
+	// 走到这里只有两种可能：正文抽不出文字（图片 / 附件提问），或者只有 tool_result。
+	// 后者不是人说的话——按内容块类型分开，不要按「文本为空」一刀切。
+	if hasToolResultOnly(l.Message.Content) {
+		return "", false
+	}
+	return "", true
+}
+
+// hasToolResultOnly 报告这一行的内容块是不是**只有** tool_result（工具回包）。
+//
+// 混排（`tool_result` + `text`）按「有文字」处理：那种形状是 CLI 把工具回包与
+// 用户/系统追加的一句话写进了同一行，里面确实有要给人看的话。
+func hasToolResultOnly(raw json.RawMessage) bool {
+	var blocks []struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		return false
+	}
+	if len(blocks) == 0 {
+		return false
+	}
+	for _, b := range blocks {
+		if b.Type != "tool_result" {
+			return false
+		}
+	}
+	return true
 }
 
 // scanLines 逐行读取并回调 fn；fn 返回 false 时停止。
