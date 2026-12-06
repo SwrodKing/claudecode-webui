@@ -150,6 +150,26 @@ describe("批量删除", () => {
     expect(useAppStore.getState().activeId).toBe("keep");
   });
 
+  it("整批只刷新一次列表（也意味着摘要缓存只整份回写一次）", async () => {
+    const refreshConversations = vi.fn(async () => {});
+    useAppStore.setState({
+      activeId: null,
+      conversations: [
+        { id: "a", cwd: "/w", title: "甲", messages: 1, archived: false, last_active: "2026-01-03T00:00:00Z" },
+        { id: "b", cwd: "/w", title: "乙", messages: 1, archived: false, last_active: "2026-01-02T00:00:00Z" },
+        { id: "c", cwd: "/w", title: "丙", messages: 1, archived: false, last_active: "2026-01-01T00:00:00Z" },
+      ] as never,
+      refreshConversations,
+    });
+
+    await useAppStore.getState().deleteConversations(["a", "b"]);
+
+    // 逐条刷新 = N 次 /api/conversations + N 次整份缓存回写，这里钉住只刷一次。
+    expect(refreshConversations).toHaveBeenCalledTimes(1);
+    // 循环期间靠本地摘行保持界面一致，不用等最后那次刷新。
+    expect(useAppStore.getState().conversations.map((c) => c.id)).toEqual(["c"]);
+  });
+
   it("空名单什么都不做（不会误删当前对话）", async () => {
     const openConversation = vi.fn(async () => true);
     useAppStore.setState({ activeId: "a", conversations: [{ id: "a", cwd: "/w", title: "甲", messages: 1 }] as never, openConversation });

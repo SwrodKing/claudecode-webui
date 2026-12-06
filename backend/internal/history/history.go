@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -100,13 +101,18 @@ type summaryEntry struct {
 // summaryCache 按路径缓存列表摘要。列表接口（`GET /api/conversations` /
 // `GET /api/history`）每次都把 projectsDir 下**每一份** jsonl 扫一遍（逐行 JSON
 // 解码，单份上限 maxScanLines 行），在 NAS 上随对话数量与转录长度线性变贵——
-// 实测 40 份 × 20000 行约 2.2s，而归档/取消归档这类操作后面就挂着一次列表重建。
+// 实测 40 份 × 20000 行（407 MB）要 8.5s，而这条请求正是冷启动首屏的唯一耗时来源。
 // 键是绝对路径，条目在一份转录消失时随 List 一起清掉（按目录前缀 + 本次是否见到）。
+//
+// 进程重启后由 `summary_disk.go` 从数据目录把上一份摘要灌回来（只 stat、不重扫），
+// 所以「重启一次慢 10 秒」不会随历史增长而反复出现。
 var summaryCache = struct {
 	mu    sync.Mutex
 	m     map[string]summaryEntry
 	hits  int
 	scans int
+	// dirty 表示内存里比磁盘新（本次进程扫过或删过条目），List 结束时才回写一次。
+	dirty bool
 }{m: map[string]summaryEntry{}}
 
 // cachedSummary 命中复用，未命中返回 false（调用方自己 summarize）。
@@ -132,6 +138,7 @@ func storeSummary(path string, info os.FileInfo, sess Session) {
 	inode, ctime := fileIdentity(info)
 	summaryCache.m[path] = summaryEntry{modTime: info.ModTime(), size: info.Size(), inode: inode, ctime: ctime, sess: sess}
 	summaryCache.scans++
+	summaryCache.dirty = true
 }
 
 // pruneSummaryCache 清掉本次没见到的条目（转录被删 / 目录被改名）。
@@ -142,10 +149,15 @@ func pruneSummaryCache(dir string, seen map[string]bool) {
 	prefix := filepath.Clean(dir) + string(filepath.Separator)
 	summaryCache.mu.Lock()
 	defer summaryCache.mu.Unlock()
+	removed := false
 	for p := range summaryCache.m {
 		if strings.HasPrefix(p, prefix) && !seen[p] {
 			delete(summaryCache.m, p)
+			removed = true
 		}
+	}
+	if removed {
+		summaryCache.dirty = true
 	}
 }
 
@@ -156,10 +168,94 @@ func summaryStats() (hits, scans int) {
 	return summaryCache.hits, summaryCache.scans
 }
 
+// listCall 是一次进行中的列表扫描。
+//
+// 同一目录**同一时刻只跑一次**：启动预热（`WarmSummaryCache`）与前端请求会撞在一起
+// ——前端那次必须等预热，而不是自己再扫一遍（两台设备同时打开就是两份并行扫描，
+// 在 NAS 上是纯重复的读盘 + JSON 解码）。
+type listCall struct {
+	done chan struct{}
+	out  []Session
+	err  error
+}
+
+var listInflight = struct {
+	mu sync.Mutex
+	m  map[string]*listCall
+}{m: map[string]*listCall{}}
+
+// beginList 登记一次扫描。owner=true 表示调用方负责真正去扫并调用 finishList；
+// owner=false 表示已有一次在跑，等它的结果即可。
+func beginList(projectsDir string) (call *listCall, owner bool) {
+	listInflight.mu.Lock()
+	defer listInflight.mu.Unlock()
+	if c, ok := listInflight.m[projectsDir]; ok {
+		return c, false
+	}
+	c := &listCall{done: make(chan struct{})}
+	listInflight.m[projectsDir] = c
+	return c, true
+}
+
+func finishList(projectsDir string, c *listCall, out []Session, err error) {
+	listInflight.mu.Lock()
+	c.out, c.err = out, err
+	if listInflight.m[projectsDir] == c {
+		delete(listInflight.m, projectsDir)
+	}
+	listInflight.mu.Unlock()
+	// 结果先写好再 close：等待方 `<-done` 之后读到的一定是完整结果。
+	close(c.done)
+}
+
 // List 扫描 projectsDir 下所有转录，返回按更新时间倒序的会话摘要。
 //
 // 摘要按「路径 + mtime + size」缓存（见 summaryCache）：文件没变就不重扫。
+// 同一目录的并发调用共享同一次扫描（见 listCall）。
 func List(projectsDir string) ([]Session, error) {
+	call, owner := beginList(projectsDir)
+	if !owner {
+		<-call.done
+		return call.out, call.err
+	}
+	out, err := listOnce(projectsDir)
+	finishList(projectsDir, call, out, err)
+	return out, err
+}
+
+// WarmSummaryCache 在**启动时**后台跑一次列表扫描，把工作从「第一个前端请求」
+// 挪到进程启动：落盘缓存会被灌回内存，需要重扫的那几份也在这里扫掉。
+//
+// 三条边界：
+//   - **只读转录 + 写摘要缓存**，不 spawn 任何 claude 进程，与「后端没有启动预热」
+//     （那条说的是会话进程）不是一回事；
+//   - **同步登记、异步扫描**：先 `beginList` 占住这一次扫描，后端才开始监听，于是
+//     随后到达的前端请求只会**搭车等待**这一次，不会自己再发起一遍；
+//   - 失败只记一行日志：列表请求自己还会再试，功能不受影响。
+func WarmSummaryCache(projectsDir string) {
+	if projectsDir == "" {
+		return
+	}
+	call, owner := beginList(projectsDir)
+	if !owner {
+		return
+	}
+	go func() {
+		out, err := listOnce(projectsDir)
+		finishList(projectsDir, call, out, err)
+		if err != nil {
+			log.Printf("history: 启动预热列表摘要失败（首个列表请求会现场重试）: %v", err)
+		}
+	}()
+}
+
+// listOnce 是一次真正的扫描（预热与 List 共用）。
+func listOnce(projectsDir string) ([]Session, error) {
+	// 先把上次进程留下的摘要灌回内存（没有就是空操作），结束时把有变化的写回去。
+	// 两件事都只在这里做：扫描是摘要缓存的唯一入口。
+	primeSummaryCacheFromDisk()
+	defer flushSummaryDisk()
+
 	entries, err := os.ReadDir(projectsDir)
 	if err != nil {
 		if os.IsNotExist(err) {

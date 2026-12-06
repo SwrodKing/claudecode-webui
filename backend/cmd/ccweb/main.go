@@ -211,6 +211,19 @@ func main() {
 	// 那一份——它由 ClaudeHome 算出来，与子进程看到的 HOME 一定一致。
 	historyDir := cfg.HistoryDir
 
+	// 列表摘要缓存落盘。冷启动首屏卡的就是 `GET /api/conversations` 里的
+	// `history.List`（逐份转录整份扫），而摘要缓存以前只在内存里——重启后第一台
+	// 打开前端的设备要等几秒到十几秒（「正在连接服务…」），之后其余设备才快。
+	// 落到数据目录之后，重启只需要逐份 stat、只重扫变过的那几份。
+	// **写盘失败不影响请求**：那只是退化成下次启动重新扫一遍。
+	history.SetSummaryCacheFile(filepath.Join(cfg.DataDir, "history-summaries.json"))
+
+	// 启动时在**后台**预热一次列表摘要（同步登记、异步扫描，不等它跑完就开始监听）。
+	// 这样冷启动后的第一个 `/api/conversations` 只是**搭车等**这次扫描，不会自己
+	// 再发起一遍；有落盘缓存时它读到缓存、只做 stat，通常几毫秒。
+	// 只读转录 + 写缓存，不 spawn 任何会话进程。
+	history.WarmSummaryCache(historyDir)
+
 	var mgrRef atomic.Pointer[manager.Manager]
 	var srvRef atomic.Pointer[gateway.Server]
 	mgr := manager.New(cfg, resolveClaude, store, func(sid string, ev session.Event) {

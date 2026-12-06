@@ -331,6 +331,23 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   已在跑就复用）② 只有「有转录，或已经有元数据」才 `touchConversation`（新建的空对话不落记录，
   已有记录打开时照常刷新最近活跃）③ `GET /api/conversations` 不展示
   「没有转录 + 没有标题 + 没在跑」的条目（记录保留）。
+- **列表摘要缓存必须落盘**（`history.SetSummaryCacheFile` → `CCWEB_DATA_DIR/history-summaries.json`）。
+  `GET /api/conversations` 走 `history.List`，它会把**每一份**转录从头扫一遍（逐行 JSON 解码，
+  单份上限 20000 行）：实测 40 份 × 20000 行（407 MB）要 8.5s，而这条是冷启动首屏的**唯一**
+  耗时来源——第一台打开前端的设备「正在连接服务…」十几秒，之后其余设备几乎瞬间（内存缓存热了）。
+  落盘之后重启只逐份 stat，只重扫 mtime/size/inode/ctime 变过的那几份（实测重启后首次请求
+  8.7s → 1.5ms；改一份转录 → 0.26s）。**改 `summarize` 的口径（标题/计数/时间轴）必须 bump
+  `summaryDiskSchema`**，否则老缓存会把旧结果一直带下去且没有任何东西纠正它。
+  写盘走 `atomicfile` 的 `BestEffort`：它是可再生的缓存，丢了重扫一次即可，不影响请求。
+  整份回写由 `summaryDisk.writeMu` 串行化，并受 `summaryFlushMinInterval`（1s）合并：
+  批量删除/连续新建在 1 秒内只写一次，dirty 留到下一个 List 补写。前端的批量删除
+  （`deleteConversations`）也**只在最后刷新一次列表**，不要改回逐条 `refreshConversations()`
+  ——那会让同一份缓存被整份重写 N 次。
+  **启动时还要在后台跑一次** `history.WarmSummaryCache(historyDir)`（同步登记、异步扫描，
+  不等它跑完就开始监听）：第一个 `/api/conversations` 只**搭车等**这一次扫描，不会自己
+  再发起一遍；同一目录的并发 `List` 由 single-flight 合并（两台设备同时打开只有一份扫描）。
+  这一条与「后端没有启动预热」**不冲突**：那条说的是不替用户 spawn / `--resume` 会话进程，
+  这里只读转录、写摘要缓存。
 - `--resume` 不会回放 transcript；`GET /api/history/transcript` 返回原始事件行，
   前端用 `applyCLI` 回放并保留 `timestamp`。`history.LoadTranscript` 过滤
   `isSidechain`/`isMeta` 与 queue-operation 等非消息类型，最多保留最近 20k 行/16MB。

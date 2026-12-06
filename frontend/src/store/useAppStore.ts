@@ -619,7 +619,14 @@ interface AppState {
    *   省略 / 0 表示复制整份。
    */
   forkConversation: (id: string, title?: string, atSeq?: number) => Promise<boolean>;
-  deleteConversation: (id: string) => Promise<boolean>;
+  /**
+   * 删除一条对话。
+   *
+   * `skipRefresh` 只给批量删除用：逐条刷新会让 `/api/conversations` 被调 N 次，
+   * 后端每删一份转录都要整份回写摘要缓存（400 条约 177 KB/次）。批量路径由
+   * `deleteConversations` 在循环结束后统一刷一次。
+   */
+  deleteConversation: (id: string, opts?: { skipRefresh?: boolean }) => Promise<boolean>;
   /**
    * 批量删除（历史记录页的多选）。逐条串行走 `deleteConversation`，
    * 返回成功删除的条数；失败的留在列表里。
@@ -3328,7 +3335,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
-  deleteConversation: async (id) => {
+  deleteConversation: async (id, opts) => {
     const conv = get().conversations.find((c) => c.id === id);
     try {
       await apiFetch(`/api/conversations?id=${encodeURIComponent(id)}`, { method: "DELETE" });
@@ -3359,7 +3366,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
         purgeSession(buckets, id);
         return buckets;
       });
-      await get().refreshConversations();
+      if (opts?.skipRefresh) {
+        // 批量路径：先在本地摘掉这一行，循环结束后由 `deleteConversations` 统一刷新。
+        // 这样界面上那一行立刻消失，而列表接口与摘要缓存都只重建一次。
+        set((s) => ({ conversations: s.conversations.filter((c) => c.id !== id) }));
+      } else {
+        await get().refreshConversations();
+      }
       if (get().activeId === id) {
         openSeq += 1; // 同归档：作废在途的 open
         const root = conv ? workspaceFor(conv.cwd, get().workspaces) || conv.cwd : get().currentWorkspace;
@@ -3412,8 +3425,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
     let done = 0;
     for (const id of targets) {
-      if (await get().deleteConversation(id)) done += 1;
+      if (await get().deleteConversation(id, { skipRefresh: true })) done += 1;
     }
+    // **整批只刷一次**：逐条刷新会让后端每删一份转录都整份回写摘要缓存，
+    // 50 条就是 50 次 `/api/conversations` + 50 次 ~177 KB 的写。
+    await get().refreshConversations();
     return done;
   },
 
