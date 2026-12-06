@@ -14,7 +14,15 @@ import { gitIssueOf, type GitIssue } from "../lib/gitIssue";
 import { pickRepo } from "../lib/workspace";
 import { useSidebarStore } from "./useSidebarStore";
 import { acquireGitWatch, subscribeGitChanged } from "./gitWatch";
-import type { GitBranches, GitCommit, GitLogEntry, GitRepo, GitStatus } from "../transport/types";
+import type { GitBranches, GitCommit, GitLogEntry, GitLogPage, GitRepo, GitStatus } from "../transport/types";
+
+/**
+ * 历史每页条数。
+ *
+ * 一页要够用（打开历史页不需要先点一次「加载更多」），又不能一开面板就走一条
+ * 大仓库的 `git log`：60 条在 380px 宽的侧栏里已经是四屏左右。
+ */
+const LOG_PAGE = 60;
 
 /**
  * 失败的分类（后端认得出来时才有）。
@@ -42,6 +50,10 @@ export interface GitRepoState {
   gitIssue: GitIssue | null;
   branches: GitBranches | null;
   log: GitLogEntry[];
+  /** 历史页的「查看分支」过滤：完整 refname，空串 = 所有分支。 */
+  logBranch: string;
+  /** 后面还有没有下一页（后端多取一条判定）。 */
+  logHasMore: boolean;
   logLoading: boolean;
   logError: string;
   /** 当前仓库的 log 是否已经取过（空仓库也算取过）。 */
@@ -55,7 +67,11 @@ export interface GitRepoState {
    *  调用方据此决定要不要继续拉分支与历史（`git.changed` 的收尾要用它）。 */
   refreshGit: () => Promise<GitStatus | null>;
   loadBranches: () => Promise<void>;
+  /** 重置成第一页（换分支 / 换仓库 / 有提交之后）。 */
   loadLog: () => Promise<void>;
+  /** 追加下一页（滚动到底时触发）；重复的提交按 hash 丢掉，没有更多时是 no-op。 */
+  loadMoreLog: () => Promise<void>;
+  setLogBranch: (ref: string) => void;
   loadDiff: (path: string, staged: boolean) => Promise<string>;
   showCommit: (hash: string) => Promise<GitCommit>;
   stage: (path?: string) => Promise<boolean>;
@@ -86,6 +102,8 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
   const [gitIssue, setGitIssue] = useState<GitIssue | null>(null);
   const [branches, setBranches] = useState<GitBranches | null>(null);
   const [log, setLog] = useState<GitLogEntry[]>([]);
+  const [logBranch, setLogBranchState] = useState("");
+  const [logHasMore, setLogHasMore] = useState(false);
   const [logLoading, setLogLoading] = useState(false);
   const [logError, setLogError] = useState("");
   const [logLoaded, setLogLoaded] = useState(false);
@@ -100,6 +118,16 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
   const epochRef = useRef(0);
   const statusInFlight = useRef<{ key: string; promise: Promise<GitStatus | null> } | null>(null);
   const logInFlight = useRef<{ key: string; promise: Promise<void> } | null>(null);
+  /** 历史请求的代：换分支 / 换仓库时递增，在路上的那一页直接作废。 */
+  const logSeq = useRef(0);
+  /** 追加页正在路上。底部哨兵会重复触发，两个请求共用一个 skip 就是同一段来两次。 */
+  const logAppending = useRef(false);
+  const logRef = useRef(log);
+  logRef.current = log;
+  const logBranchRef = useRef(logBranch);
+  logBranchRef.current = logBranch;
+  const logHasMoreRef = useRef(logHasMore);
+  logHasMoreRef.current = logHasMore;
 
   const target = useCallback(() => repoRef.current || cwdRef.current, []);
 
@@ -166,26 +194,45 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
     }
   }, [target]);
 
-  const loadLog = useCallback(async () => {
+  /**
+   * 取一页历史。
+   *
+   * `skip` 是「已经拿到的条数」而不是页号：中间有提交被删/rebase 时，按页号取会
+   * 整页错位、按条数取最多重复一条（追加时按 hash_full 去重）。
+   * 返回 null 表示这一页已经作废（换了仓库 / 换了分支 / 有更新的一页在路上）。
+   */
+  const fetchLogPage = useCallback(async (skip: number, seq: number): Promise<GitLogPage | null> => {
     const at = epochRef.current;
     const dir = target();
+    if (!dir) return null;
+    const query = new URLSearchParams({ cwd: dir, count: String(LOG_PAGE), skip: String(skip) });
+    const branch = logBranchRef.current;
+    if (branch) query.set("branch", branch);
+    const payload = await apiFetch<GitLogPage>(`/api/git/log?${query.toString()}`);
+    if (seq !== logSeq.current || epochRef.current !== at || target() !== dir) return null;
+    return payload;
+  }, [target]);
+
+  const loadLog = useCallback(async () => {
+    const dir = target();
     if (!dir) return;
-    const key = `${at}:${dir}`;
+    const key = `${epochRef.current}:${dir}:${logBranchRef.current}`;
     if (logInFlight.current?.key === key) return logInFlight.current.promise;
+    const seq = ++logSeq.current;
     setLogLoading(true);
     setLogError("");
     const slot: { key: string; promise: Promise<void> } = { key, promise: Promise.resolve() };
     const promise = (async () => {
       try {
-        const query = new URLSearchParams({ cwd: dir, count: "30" });
-        const payload = await apiFetch<{ entries: GitLogEntry[] }>(`/api/git/log?${query.toString()}`);
-        if (epochRef.current !== at || target() !== dir) return;
+        const payload = await fetchLogPage(0, seq);
+        if (payload === null) return;
         setLog(payload.entries ?? []);
+        setLogHasMore(Boolean(payload.has_more));
         setLogLoading(false);
         setLogError("");
         setLogLoaded(true);
       } catch (reason) {
-        if (epochRef.current !== at || target() !== dir) return;
+        if (seq !== logSeq.current) return;
         const message = errText(reason);
         setLogLoading(false);
         setLogError(message);
@@ -205,17 +252,75 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
     slot.promise = promise;
     logInFlight.current = slot;
     return promise;
-  }, [target]);
+  }, [fetchLogPage, target]);
+
+  /**
+   * 追加下一页。
+   *
+   * 去重按 `hash_full`：翻页期间仓库里新落一笔提交，后一页的 `skip` 就会往前错一格，
+   * 上一页的最后一条会再来一次——留着它界面上就是同一条提交出现两次、泳道也接错。
+   */
+  const loadMoreLog = useCallback(async () => {
+    const dir = target();
+    if (!dir || logAppending.current || !logHasMoreRef.current || logRef.current.length === 0) return;
+    logAppending.current = true;
+    const seq = logSeq.current;
+    setLogLoading(true);
+    setLogError("");
+    try {
+      const payload = await fetchLogPage(logRef.current.length, seq);
+      if (payload === null) return;
+      const seen = new Set(logRef.current.map((entry) => entry.hash_full || entry.hash));
+      const extra = (payload.entries ?? []).filter((entry) => !seen.has(entry.hash_full || entry.hash));
+      if (extra.length > 0) setLog((prev) => [...prev, ...extra]);
+      setLogHasMore(Boolean(payload.has_more));
+    } catch (reason) {
+      if (seq !== logSeq.current) return;
+      setLogError(errText(reason));
+    } finally {
+      logAppending.current = false;
+      if (seq === logSeq.current) setLogLoading(false);
+    }
+  }, [fetchLogPage, target]);
+
+  /**
+   * 换「查看哪个分支」。
+   *
+   * 只清列表并把 `logLoaded` 归零，真正的请求交给 GitPanel 那个「历史页可见才拉」
+   * 的 effect——在这里直接发请求的话，切走标签后的那次选择也会跑一条 git log。
+   */
+  const setLogBranch = useCallback((ref: string) => {
+    if (ref === logBranchRef.current) return;
+    logSeq.current += 1;
+    logAppending.current = false;
+    logBranchRef.current = ref;
+    logInFlight.current = null;
+    setLogBranchState(ref);
+    setLog([]);
+    setLogHasMore(false);
+    setLogLoading(false);
+    setLogError("");
+    setLogLoaded(false);
+  }, []);
 
   // 换仓库 / 换工作区：清掉上一份数据，再按新目标拉一次状态与分支。
   // 依赖只有 cwd 与 repo，effect 里用的动作只读 ref，不会自触发。
   useEffect(() => {
     epochRef.current += 1;
+    logSeq.current += 1;
+    logAppending.current = false;
+    // 这几个 ref 是「下一次请求立刻读到」的那份：只等 setState 再渲染回来，
+    // 中间若有 git.changed 触发 loadLog，就会拿旧仓库的分支去问新仓库。
+    logBranchRef.current = "";
+    logHasMoreRef.current = false;
+    logInFlight.current = null;
     setGit(null);
     setGitLoading(false);
     setGitError("");
     setBranches(null);
     setLog([]);
+    setLogBranchState("");
+    setLogHasMore(false);
     setLogLoading(false);
     setLogError("");
     setLogLoaded(false);
@@ -395,6 +500,8 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
     gitIssue,
     branches,
     log,
+    logBranch,
+    logHasMore,
     logLoading,
     logError,
     logLoaded,
@@ -404,6 +511,8 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
     refreshGit,
     loadBranches,
     loadLog,
+    loadMoreLog,
+    setLogBranch,
     loadDiff,
     showCommit,
     stage,

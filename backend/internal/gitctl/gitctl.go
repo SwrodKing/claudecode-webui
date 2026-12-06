@@ -96,10 +96,44 @@ type CommitDetail struct {
 	Diff        string   `json:"diff"`
 }
 
-// BranchList 是本地分支清单。
+// BranchRef 是分支查看下拉里的一项。
+//
+// Ref 是完整 refname：历史按它取 tip（`--end-of-options` 之后原样传，不做名字拼接），
+// Remote 只影响界面的图标与分组——远程分支能看不能切，checkout 走的仍然是 Names。
+type BranchRef struct {
+	Ref    string `json:"ref"`
+	Name   string `json:"name"`
+	Remote bool   `json:"remote,omitempty"`
+}
+
+// BranchList 是分支清单。
+//
+// Names 只放**本地分支**（当前分支在最前）：它是底栏那颗切换分支胶囊的选项，
+// 把 origin/xxx 摆进去等于给「切到分离 HEAD」开一个入口。Refs 是历史页的查看
+// 过滤选项，本地 + 远程都在里头。
 type BranchList struct {
-	Current string   `json:"current"`
-	Names   []string `json:"names"`
+	Current string      `json:"current"`
+	Names   []string    `json:"names"`
+	Refs    []BranchRef `json:"refs"`
+}
+
+// LogOptions 是历史页的一次查询：翻页 + 「只看某个分支」。
+type LogOptions struct {
+	// Count 每页条数；0 取默认值，上限 200。
+	Count int
+	// Skip 已经拿到的条数（翻页游标）。
+	Skip int
+	// Branch 是完整 ref（refs/heads/x 或 refs/remotes/origin/x）；空串 = 所有分支。
+	Branch string
+}
+
+// LogPage 是一页历史。
+//
+// HasMore 靠「多取一条」判定，不另外数一遍：同一份输出里定边界，最后一条恰好排满
+// 一页时列表底部才不会永远挂着一颗「加载更多」。
+type LogPage struct {
+	Entries []LogEntry `json:"entries"`
+	HasMore bool       `json:"has_more,omitempty"`
 }
 
 // CommandError 是一次 git 失败；Message 优先取 stderr，便于前端直接展示。
@@ -310,34 +344,96 @@ func cleanHash(hash string) (string, error) {
 	return hash, nil
 }
 
-// Log 返回最近的提交；count 默认 30，最多 100。
-func Log(ctx context.Context, cwd string, count, skip int) ([]LogEntry, error) {
+// 历史页的取数边界。
+const (
+	defaultLogPage = 60
+	maxLogPage     = 200
+	// 翻页游标上限：再往下翻，git 每次都要把整条历史重走一遍，而面板不是历史浏览器。
+	maxLogSkip = 10000
+)
+
+// Log 返回一页提交（默认 60 条，最多 200）。
+//
+// 排序固定 `--topo-order`：泳道图要求「子提交一定排在父提交之前」，而默认的日期序
+// 在 rebase / 时区混乱的仓库上不满足这一条，画出来的线会连到还没出现的提交上。
+func Log(ctx context.Context, cwd string, opts LogOptions) (LogPage, error) {
 	root, err := repoRoot(ctx, cwd)
 	if err != nil {
-		return nil, err
+		return LogPage{}, err
 	}
+	count := opts.Count
 	if count <= 0 {
-		count = 30
+		count = defaultLogPage
 	}
-	if count > 100 {
-		count = 100
+	if count > maxLogPage {
+		count = maxLogPage
 	}
+	skip := opts.Skip
 	if skip < 0 {
 		skip = 0
 	}
-	raw, err := run(ctx, root, "log", "--all", "--topo-order",
-		"-n", strconv.Itoa(count), "--skip", strconv.Itoa(skip), "--decorate=short",
-		"--pretty=format:%h%x1f%s%x1f%an%x1f%ai%x1f%H%x1f%D%x1f%P")
+	if skip > maxLogSkip {
+		return LogPage{}, errors.New("git: 历史已翻到 10000 条上限")
+	}
+	// -n 多取一条：这一页还有没有下一条，只能由同一份输出说了算。
+	args := []string{"log", "--topo-order",
+		"-n", strconv.Itoa(count + 1), "--skip", strconv.Itoa(skip), "--decorate=short",
+		"--pretty=format:%h%x1f%s%x1f%an%x1f%ai%x1f%H%x1f%D%x1f%P"}
+	if opts.Branch == "" {
+		args = append(args, "--all")
+	} else {
+		ref, err := knownBranchRef(ctx, root, opts.Branch)
+		if err != nil {
+			return LogPage{}, err
+		}
+		// 历史只从这一条 ref 的 tip 往下走，不再叠 --all。
+		args = append(args, "--end-of-options", ref)
+	}
+	raw, err := run(ctx, root, args...)
 	if err != nil {
 		if IsNotRepo(err) || strings.Contains(strings.ToLower(err.Error()), "does not have any commits") {
-			return []LogEntry{}, nil
+			return LogPage{Entries: []LogEntry{}}, nil
 		}
-		return nil, err
+		return LogPage{}, err
 	}
-	return parseLog(raw), nil
+	entries := parseLog(raw)
+	hasMore := len(entries) > count
+	if hasMore {
+		entries = entries[:count]
+	}
+	return LogPage{Entries: entries, HasMore: hasMore}, nil
 }
 
-// ListBranches 返回本地分支，当前分支排在最前。
+/**
+ * knownBranchRef 校验「查看某个分支」传进来的 ref，并原样返回。
+ *
+ * 先对形状（必须是 refs/heads/ 或 refs/remotes/ 开头，没有空白与 `..`／`@{`），
+ * 再对着一份 for-each-ref 核对它真的存在。两道都要：
+ *   - 只对形状不做核对，删掉的分支会让 git 回一句英文的 `ambiguous argument`；
+ *   - 只核对不校验形状，`refs/heads/../../x` 这类串会先被 git 归一化再匹配上别的 ref。
+ * 前缀白名单本身也挡住了「以 `-` 开头被当成选项」这件事，`--end-of-options` 只是第二道。
+ */
+func knownBranchRef(ctx context.Context, root, ref string) (string, error) {
+	if !strings.HasPrefix(ref, "refs/heads/") && !strings.HasPrefix(ref, "refs/remotes/") {
+		return "", errors.New("git: 未知分支")
+	}
+	if len(ref) > 1024 || strings.ContainsRune(ref, 0) ||
+		strings.ContainsAny(ref, " \t\r\n") || strings.Contains(ref, "..") || strings.Contains(ref, "@{") {
+		return "", errors.New("git: 未知分支")
+	}
+	raw, err := run(ctx, root, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes")
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(raw, "\n") {
+		if line == ref {
+			return ref, nil
+		}
+	}
+	return "", errors.New("git: 未知分支")
+}
+
+// ListBranches 返回分支清单：Names 是本地分支（当前分支最前），Refs 含远程分支。
 func ListBranches(ctx context.Context, cwd string) (BranchList, error) {
 	root, err := repoRoot(ctx, cwd)
 	if err != nil {
@@ -347,25 +443,52 @@ func ListBranches(ctx context.Context, cwd string) (BranchList, error) {
 	if raw, err := run(ctx, root, "symbolic-ref", "--short", "-q", "HEAD"); err == nil {
 		current = strings.TrimSpace(raw)
 	}
-	raw, err := run(ctx, root, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+	// 一次取全：refname / symref。`refs/remotes/origin/HEAD` 这类符号引用不是一条
+	// 真分支（它指向 origin/master），列进下拉就是同一根树枝出现两次。
+	//
+	// 短名自己裁、不用 `%(refname:short)`：那个在「本地也有个叫 origin/master 的分支」
+	// 之类的情况下会加长成 `remotes/origin/master` 来消歧义，而下拉里要的名字应当与
+	// `git log --decorate` 的 `%D` 长得一样（远程是 `origin/master`），两处对不上就
+	// 分不清胶囊和选项说的是不是同一条分支。
+	raw, err := run(ctx, root, "for-each-ref", "--format=%(refname)%1f%(symref)", "refs/heads", "refs/remotes")
 	if err != nil {
 		return BranchList{}, err
 	}
 	names := make([]string, 0, 8)
+	refs := make([]BranchRef, 0, 8)
 	seen := make(map[string]bool)
 	if current != "" {
 		names = append(names, current)
 		seen[current] = true
 	}
 	for _, line := range strings.Split(raw, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || seen[line] {
+		if line == "" {
 			continue
 		}
-		names = append(names, line)
-		seen[line] = true
+		parts := strings.SplitN(line, "\x1f", 2)
+		if len(parts) < 2 || parts[1] != "" {
+			continue
+		}
+		ref := parts[0]
+		remote := strings.HasPrefix(ref, "refs/remotes/")
+		short := strings.TrimPrefix(ref, "refs/heads/")
+		if remote {
+			short = strings.TrimPrefix(ref, "refs/remotes/")
+		}
+		if ref == "" || short == "" {
+			continue
+		}
+		refs = append(refs, BranchRef{Ref: ref, Name: short, Remote: remote})
+		if remote {
+			continue
+		}
+		if seen[short] {
+			continue
+		}
+		names = append(names, short)
+		seen[short] = true
 	}
-	return BranchList{Current: current, Names: names}, nil
+	return BranchList{Current: current, Names: names, Refs: refs}, nil
 }
 
 // Checkout 切换到已有本地分支。

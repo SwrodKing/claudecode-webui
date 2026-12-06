@@ -177,12 +177,12 @@ func TestStageCommitUnstageAndDiscard(t *testing.T) {
 	if err := Commit(ctx, dir, "add b"); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
-	entries, err := Log(ctx, dir, 5, 0)
+	page, err := Log(ctx, dir, LogOptions{Count: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) == 0 || entries[0].Subject != "add b" {
-		t.Fatalf("log = %+v", entries)
+	if len(page.Entries) == 0 || page.Entries[0].Subject != "add b" {
+		t.Fatalf("log = %+v", page.Entries)
 	}
 
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("changed\n"), 0o600); err != nil {
@@ -226,10 +226,11 @@ func TestCommitDetails(t *testing.T) {
 	runGitTest(t, dir, "commit", "-qm", "标题行", "-m", "第一段正文\n\n第二段正文")
 
 	ctx := context.Background()
-	entries, err := Log(ctx, dir, 5, 0)
-	if err != nil || len(entries) == 0 {
-		t.Fatalf("log = %+v, %v", entries, err)
+	page, err := Log(ctx, dir, LogOptions{Count: 5})
+	if err != nil || len(page.Entries) == 0 {
+		t.Fatalf("log = %+v, %v", page.Entries, err)
 	}
+	entries := page.Entries
 	got, err := CommitDetails(ctx, dir, entries[0].Hash)
 	if err != nil {
 		t.Fatalf("CommitDetails: %v", err)
@@ -260,6 +261,138 @@ func TestCommitDetails(t *testing.T) {
 	// 非法的 hash 必须在跑 git 之前挡掉。
 	if _, err := CommitDetails(ctx, dir, "--upload-pack=x"); err == nil {
 		t.Fatal("非法 hash 应报错")
+	}
+}
+
+// 历史页的两件事：翻页边界（has_more）与「只看某个分支」。
+func TestLogPaginationAndBranchFilter(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("没有 git")
+	}
+	dir := t.TempDir()
+	runGitTest(t, dir, "init", "-q")
+	runGitTest(t, dir, "config", "user.email", "test@example.com")
+	runGitTest(t, dir, "config", "user.name", "Test")
+	commit := func(name string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(name+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, dir, "add", ".")
+		runGitTest(t, dir, "commit", "-qm", name)
+	}
+	commit("a")
+	commit("b")
+	// 从第一个提交拉一条分叉：master 上再走一步，topic 上另走一步。
+	runGitTest(t, dir, "checkout", "-q", "-b", "topic", "HEAD~1")
+	commit("c-topic")
+	runGitTest(t, dir, "checkout", "-q", "master")
+	commit("d-master")
+
+	ctx := context.Background()
+	first, err := Log(ctx, dir, LogOptions{Count: 2})
+	if err != nil {
+		t.Fatalf("Log: %v", err)
+	}
+	if len(first.Entries) != 2 || !first.HasMore {
+		t.Fatalf("第一页 = %d 条 hasMore=%v", len(first.Entries), first.HasMore)
+	}
+	second, err := Log(ctx, dir, LogOptions{Count: 2, Skip: 2})
+	if err != nil {
+		t.Fatalf("Log(skip=2): %v", err)
+	}
+	// 4 笔提交、每页 2 条：第二页正好排满，`-n 3 --skip 2` 只回 2 条，所以
+	// has_more 为 false 才是对的——翻到底了。
+	if len(second.Entries) != 2 || second.HasMore {
+		t.Fatalf("第二页 = %d 条 hasMore=%v", len(second.Entries), second.HasMore)
+	}
+	// 两页之间不能有重复：skip 是按已拿到的条数走的，不是按页号。
+	seen := map[string]bool{}
+	for _, e := range append(first.Entries, second.Entries...) {
+		if seen[e.HashFull] {
+			t.Fatalf("翻页拿到了重复提交: %s", e.HashFull)
+		}
+		seen[e.HashFull] = true
+	}
+	last, err := Log(ctx, dir, LogOptions{Count: 2, Skip: 4})
+	if err != nil {
+		t.Fatalf("Log(skip=4): %v", err)
+	}
+	if last.HasMore || len(last.Entries) != 0 {
+		t.Fatalf("翻过末尾应当空且没有更多: %+v", last.Entries)
+	}
+	if len(first.Entries)+len(second.Entries) != 4 {
+		t.Fatalf("两页合计 %d 条，want 4（两个分支各两笔）",
+			len(first.Entries)+len(second.Entries))
+	}
+
+	// 只看 topic：master 独有的 d-master 不该出现。
+	only, err := Log(ctx, dir, LogOptions{Count: 20, Branch: "refs/heads/topic"})
+	if err != nil {
+		t.Fatalf("Log(topic): %v", err)
+	}
+	subjects := make([]string, 0, len(only.Entries))
+	for _, e := range only.Entries {
+		subjects = append(subjects, e.Subject)
+	}
+	joined := strings.Join(subjects, ",")
+	if !strings.Contains(joined, "c-topic") {
+		t.Fatalf("topic 的历史里没有自己的提交: %s", joined)
+	}
+	if strings.Contains(joined, "d-master") {
+		t.Fatalf("按分支过滤后仍然混进了别的分支: %s", joined)
+	}
+
+	// 形状不对或不存在都必须挡在 git 之前（否则界面收到的是一句英文原文）。
+	for _, bad := range []string{
+		"master",
+		"refs/heads/gone",
+		"refs/heads/../../etc",
+		"refs/heads/a b",
+		"--all",
+	} {
+		if _, err := Log(ctx, dir, LogOptions{Count: 5, Branch: bad}); err == nil {
+			t.Fatalf("branch=%q 应报错", bad)
+		}
+	}
+
+	branches, err := ListBranches(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if branches.Current != "master" || len(branches.Names) != 2 {
+		t.Fatalf("branches = %+v", branches)
+	}
+	// Names 只放本地分支（切换用），Refs 是历史页的查看选项，两者都带完整 ref。
+	found := false
+	for _, ref := range branches.Refs {
+		if ref.Ref == "refs/heads/topic" && ref.Name == "topic" && !ref.Remote {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("Refs 里没有 refs/heads/topic: %+v", branches.Refs)
+	}
+
+	// 远程分支：Ref 是完整 refname，名字不带 `remotes/` 前缀（与 `%D` 里的写法一致），
+	// 而且**不能**混进 Names——那是切换分支的选项，切到远程只会得到分离 HEAD。
+	runGitTest(t, dir, "update-ref", "refs/remotes/origin/master", "HEAD")
+	branches, err = ListBranches(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := false
+	for _, ref := range branches.Refs {
+		if ref.Ref == "refs/remotes/origin/master" {
+			remote = ref.Name == "origin/master" && ref.Remote
+		}
+	}
+	if !remote {
+		t.Fatalf("Refs 里没有 origin/master: %+v", branches.Refs)
+	}
+	for _, name := range branches.Names {
+		if strings.Contains(name, "/") {
+			t.Fatalf("Names 里混进了远程分支: %+v", branches.Names)
+		}
 	}
 }
 

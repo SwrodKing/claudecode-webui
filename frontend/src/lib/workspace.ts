@@ -441,6 +441,51 @@ export function refsLabel(refs: string): string {
     .join(", ");
 }
 
+/** 提交行上的一个 ref 胶囊（本地分支 / 远程分支 / 标签 / 当前 HEAD）。 */
+export interface RefPill {
+  name: string;
+  kind: "head" | "local" | "remote" | "tag";
+  /** 这个胶囊对应的就是**当前工作区所在的分支**（`HEAD -> x` 里的 x）。 */
+  current: boolean;
+}
+
+/**
+ * 把 `git log --decorate=short` 的 `%D` 拆成胶囊。
+ *
+ * 三种写法要分开认：`HEAD -> main`（HEAD 折进当前分支，见 dsh 的 refPills——
+ * 单独摆一颗 HEAD 等于同一件事写两遍）、`tag: v1`（标签）、以及裸名字。
+ * 本地/远程靠**调用方给的分支清单**判：`origin/main` 与本地分支 `a/b` 长得一样，
+ * 按「有没有斜杠」猜一定猜错。
+ * 分离 HEAD 时 git 只给一个裸 `HEAD`，那时才让它单独成颗胶囊。
+ *
+ * 名字里带逗号的分支会让 `%D`（用 ", " 分隔）本身就有歧义——显示层接受这点，
+ * 与既有的 `refsLabel` 同一口径；不影响任何 git 命令。
+ */
+export function refPills(refs: string, remotes: ReadonlySet<string> = new Set()): RefPill[] {
+  const items = refs
+    .split(",")
+    .map((r) => r.trim())
+    .filter(Boolean);
+  const atHead = items.includes("HEAD");
+  const pills: RefPill[] = [];
+  for (const item of items) {
+    if (item === "HEAD") continue;
+    if (item.startsWith("HEAD -> ")) {
+      pills.push({ name: item.slice("HEAD -> ".length), kind: "head", current: true });
+      continue;
+    }
+    if (item.startsWith("tag: ")) {
+      pills.push({ name: item.slice("tag: ".length), kind: "tag", current: false });
+      continue;
+    }
+    pills.push({ name: item, kind: remotes.has(item) ? "remote" : "local", current: false });
+  }
+  if (atHead && !pills.some((pill) => pill.current)) {
+    pills.unshift({ name: "HEAD", kind: "head", current: true });
+  }
+  return pills;
+}
+
 /** 工作区里的仓库项（与 transport/types 的 GitRepo 同形，这里只依赖最小字段）。 */
 export interface RepoRef {
   path: string;

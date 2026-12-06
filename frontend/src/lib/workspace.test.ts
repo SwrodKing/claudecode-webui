@@ -11,6 +11,7 @@ import {
   pickRepo,
   previewKind,
   repoLabels,
+  refPills,
   refsLabel,
   statusOfXY,
 } from "./workspace";
@@ -228,6 +229,20 @@ describe("preview/format helpers", () => {
 
   it("refs 去掉 HEAD 前缀", () => {
     expect(refsLabel("HEAD -> main, origin/main")).toBe("main, origin/main");
+  });
+
+  it("ref 胶囊：HEAD 折进当前分支，标签与远程各自成档", () => {
+    expect(refPills("HEAD -> master, origin/master, origin/HEAD, tag: v1.0", new Set(["origin/master", "origin/HEAD"]))).toEqual([
+      { name: "master", kind: "head", current: true },
+      { name: "origin/master", kind: "remote", current: false },
+      { name: "origin/HEAD", kind: "remote", current: false },
+      { name: "v1.0", kind: "tag", current: false },
+    ]);
+    // 分离 HEAD：`%D` 里只有一个裸 HEAD，那时才让它单独成颗胶囊。
+    expect(refPills("HEAD")).toEqual([{ name: "HEAD", kind: "head", current: true }]);
+    // 没有分支清单时不能按「有没有斜杠」猜远程：一律按本地。
+    expect(refPills("a/b")).toEqual([{ name: "a/b", kind: "local", current: false }]);
+    expect(refPills("")).toEqual([]);
   });
 });
 

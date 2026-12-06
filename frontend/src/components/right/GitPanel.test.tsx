@@ -438,3 +438,123 @@ describe("Git 故障的提示", () => {
     expect(screen.queryByText(/fatal: not a git repository/)).toBeNull();
   });
 });
+
+// 历史页的三件事：提交图泳道（含 ref 胶囊）、翻页（含去重）、「查看分支」过滤。
+const logEntry = (n: number, extra: Partial<Record<string, unknown>> = {}) => ({
+  hash: `c${n}`,
+  hash_full: `c${n}full`,
+  parents: n > 1 ? [`c${n - 1}full`] : [],
+  subject: `提交 ${n}`,
+  author: "dev",
+  date: "2026-12-06 03:14:00 +0800",
+  refs: "",
+  ...extra,
+});
+
+const BRANCHES = {
+  current: "master",
+  names: ["master", "feature"],
+  refs: [
+    { ref: "refs/heads/master", name: "master" },
+    { ref: "refs/heads/feature", name: "feature" },
+    { ref: "refs/remotes/origin/master", name: "origin/master", remote: true },
+  ],
+};
+
+describe("GitPanel 提交图", () => {
+  it("历史行画出泳道与圆点，ref 按本地/远程/标签分档", async () => {
+    apiFetch.mockImplementation(async (path: string): Promise<unknown> => {
+      const url = new URL(path, "http://localhost");
+      if (url.pathname.endsWith("/api/git/status")) return { is_repo: true, branch: "master", entries: [] };
+      if (url.pathname.endsWith("/api/git/branches")) return BRANCHES;
+      if (url.pathname.endsWith("/api/git/log")) {
+        return {
+          entries: [
+            logEntry(3, { parents: ["c2full", "sidefull"], refs: "HEAD -> master, origin/master, tag: v1" }),
+            logEntry(2),
+            logEntry(1),
+          ],
+        };
+      }
+      return {};
+    });
+
+    const { container } = render(<GitPanel cwd={CWD} active />);
+    fireEvent.click(await screen.findByRole("button", { name: /历史/ }));
+    const mergeRow = await screen.findByTitle(/c3 提交 3/);
+
+    // 三个提交行各一个圆点；合并那行至少画出一条线（第一父是同道直落）。
+    for (const n of [3, 2, 1]) {
+      const row = screen.getByTitle(new RegExp(`c${n} 提交 ${n}`));
+      expect(row.querySelectorAll("circle")).toHaveLength(1);
+    }
+    expect(mergeRow.querySelectorAll("path").length).toBeGreaterThan(0);
+    expect(container.querySelectorAll("svg path").length).toBeGreaterThan(0);
+    // HEAD 折进当前分支，不单独成一颗胶囊。
+    expect(screen.queryByTitle("HEAD")).toBeNull();
+    expect(screen.getByTitle("origin/master")).toBeInTheDocument();
+    expect(screen.getByTitle("v1")).toBeInTheDocument();
+  });
+
+  it("滚到底之前的「加载更多」追加下一页，并按 hash 去重", async () => {
+    const logQueries: string[] = [];
+    apiFetch.mockImplementation(async (path: string): Promise<unknown> => {
+      const url = new URL(path, "http://localhost");
+      if (url.pathname.endsWith("/api/git/status")) return { is_repo: true, branch: "master", entries: [] };
+      if (url.pathname.endsWith("/api/git/branches")) return BRANCHES;
+      if (url.pathname.endsWith("/api/git/log")) {
+        logQueries.push(url.search);
+        const skip = Number(url.searchParams.get("skip") ?? "0");
+        // 第二页故意把上一页的最后一条再来一次：翻页期间新落提交时 skip 会往前错一格。
+        return skip === 0
+          ? { entries: [logEntry(3), logEntry(2)], has_more: true }
+          : { entries: [logEntry(2), logEntry(1)], has_more: false };
+      }
+      return {};
+    });
+
+    render(<GitPanel cwd={CWD} active />);
+    fireEvent.click(await screen.findByRole("button", { name: /历史/ }));
+    await screen.findByText("提交 3");
+
+    fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
+    await screen.findByText("提交 1");
+
+    // 重复的那条只留一份，且不会把同一段再画一行。
+    expect(screen.getAllByText("提交 2")).toHaveLength(1);
+    // 到底了就不再摆按钮。
+    expect(screen.queryByRole("button", { name: "加载更多" })).toBeNull();
+    expect(logQueries.some((q) => q.includes("skip=2"))).toBe(true);
+  });
+
+  it("「查看分支」只换视图，不发 checkout", async () => {
+    const logQueries: string[] = [];
+    apiFetch.mockImplementation(async (path: string): Promise<unknown> => {
+      const url = new URL(path, "http://localhost");
+      if (url.pathname.endsWith("/api/git/status")) return { is_repo: true, branch: "master", entries: [] };
+      if (url.pathname.endsWith("/api/git/branches")) return BRANCHES;
+      if (url.pathname.endsWith("/api/git/log")) {
+        logQueries.push(url.search);
+        const branch = url.searchParams.get("branch");
+        if (branch === "refs/heads/feature") {
+          return { entries: [logEntry(9, { subject: "feature 的提交" })] };
+        }
+        return { entries: [logEntry(3), logEntry(2)] };
+      }
+      return { ok: true };
+    });
+
+    render(<GitPanel cwd={CWD} active />);
+    fireEvent.click(await screen.findByRole("button", { name: /历史/ }));
+    await screen.findByText("提交 3");
+
+    fireEvent.click(screen.getByRole("button", { name: "查看分支历史" }));
+    fireEvent.click(screen.getByRole("option", { name: "feature" }));
+
+    await screen.findByText("feature 的提交");
+    expect(screen.queryByText("提交 3")).toBeNull();
+    expect(logQueries.some((q) => q.includes("branch=refs%2Fheads%2Ffeature"))).toBe(true);
+    // 看历史不是切分支：一次 checkout 请求都不该有。
+    expect(apiFetch.mock.calls.some(([p]) => String(p).includes("/api/git/checkout"))).toBe(false);
+  });
+});

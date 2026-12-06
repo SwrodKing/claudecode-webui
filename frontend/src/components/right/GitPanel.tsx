@@ -9,13 +9,16 @@ import {
   lineCountParts,
   parseDiffFiles,
   parseUnifiedDiff,
+  refPills,
   refsLabel,
   repoLabels,
   type ChangeRow,
   type DiffFile,
   type DiffLine,
   type GitTone,
+  type RefPill,
 } from "../../lib/workspace";
+import { edgePath, graphWidth, laneX, layoutGraph, LANE_COLORS } from "../../lib/gitGraph";
 import { useGitRepo } from "../../store/useGitRepo";
 import { useSidebarStore } from "../../store/useSidebarStore";
 import { acquireGitWatch } from "../../store/gitWatch";
@@ -23,7 +26,7 @@ import { Select } from "../common/Select";
 import { FileIcon } from "../common/FileIcon";
 import { askConfirm } from "../common/SystemDialogs";
 import { Markdown } from "../common/Markdown";
-import type { GitCommit, GitLineCounts, GitLogEntry } from "../../transport/types";
+import type { GitBranchRef, GitCommit, GitLineCounts, GitLogEntry } from "../../transport/types";
 import {
   IconCheck,
   IconChevronLeft,
@@ -98,6 +101,8 @@ export function GitPanel({ cwd, active }: Props) {
     gitIssue,
     branches,
     log,
+    logBranch,
+    logHasMore,
     logLoading,
     logError,
     logLoaded,
@@ -106,6 +111,8 @@ export function GitPanel({ cwd, active }: Props) {
     selectRepo,
     refreshGit,
     loadLog,
+    loadMoreLog,
+    setLogBranch,
     loadDiff,
     showCommit,
     stage,
@@ -192,6 +199,20 @@ export function GitPanel({ cwd, active }: Props) {
     for (const row of [...groups.conflicts, ...groups.staged, ...groups.unstaged]) paths.add(row.entry.path);
     return paths.size;
   }, [groups]);
+
+  /** 历史页「查看分支」的选项：本地 + 远程。老后端只给 names 时按本地分支兜底。 */
+  const historyBranches = useMemo<GitBranchRef[]>(
+    () =>
+      branches?.refs?.length
+        ? branches.refs
+        : (branches?.names ?? []).map((name) => ({ ref: `refs/heads/${name}`, name })),
+    [branches],
+  );
+  /** 判断 `%D` 里的一个名字是远程分支还是本地分支（不能按有没有斜杠猜）。 */
+  const remoteNames = useMemo(
+    () => new Set(historyBranches.filter((item) => item.remote).map((item) => item.name)),
+    [historyBranches],
+  );
 
   const openChange = async (row: ChangeRow, staged: boolean) => {
     const seq = diffSeq.current + 1;
@@ -487,6 +508,27 @@ export function GitPanel({ cwd, active }: Props) {
             </div>
           )}
 
+          {/* 历史页的分支过滤：只看某一条分支的历史，与底栏「切换分支」是两件事
+              （那个会 checkout，这个只换视图）。放在列表上方、只在历史页出现。 */}
+          {repo && mode === "history" && (
+            <div className="flex shrink-0 items-center gap-1.5 border-b border-line px-2 py-1.5">
+              <IconGitBranch size={12} className="shrink-0 text-muted" />
+              <span className="min-w-0 max-w-[13rem]">
+                <Select
+                  variant="ghost"
+                  className="max-w-full text-[11.5px] text-ink"
+                  ariaLabel={t("查看分支历史", "Branch to view")}
+                  value={logBranch}
+                  onChange={setLogBranch}
+                  options={[
+                    { value: "", label: t("所有分支", "All branches") },
+                    ...historyBranches.map((item) => ({ value: item.ref, label: item.name })),
+                  ]}
+                />
+              </span>
+            </div>
+          )}
+
           <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto">
             {!git && gitLoading && <p className="px-3 py-3 text-[11.5px] text-faint">{t("读取 Git 状态…", "Loading git status…")}</p>}
             {git && !repo && (
@@ -554,7 +596,10 @@ export function GitPanel({ cwd, active }: Props) {
               <HistoryList
                 entries={log}
                 loading={logLoading}
+                hasMore={logHasMore}
                 error={logError}
+                remotes={remoteNames}
+                onLoadMore={() => void loadMoreLog()}
                 onOpen={(entry) => void openCommit(entry)}
               />
             )}
@@ -733,8 +778,87 @@ function ChangeGroup({ title, rows, side, busy, active, onOpen, onStage, onUnsta
   );
 }
 
-function HistoryList({ entries, loading, error, onOpen }: { entries: GitLogEntry[]; loading: boolean; error: string; onOpen: (entry: GitLogEntry) => void }) {
+/** 历史行的固定高度：泳道图的纵向坐标必须每行一致，否则线接不上。 */
+const HISTORY_ROW_HEIGHT = 36;
+/** 一列最多画多少条泳道：再多的分支挤在一起已经不可读，宁可让列宽收住。 */
+const HISTORY_MAX_LANES = 10;
+
+/**
+ * 泳道配色（`styles.css` 的 `--c-lane-0..4`）。
+ *
+ * 必须是字面量类名组成的数组：Tailwind 只扫描源码里的完整 token，拼出来的
+ * `stroke-lane-${n}` 一个都生成不出来，界面上就是一张灰线。
+ */
+const LANE_STROKE = ["stroke-lane-0", "stroke-lane-1", "stroke-lane-2", "stroke-lane-3", "stroke-lane-4"] as const;
+const LANE_FILL = ["fill-lane-0", "fill-lane-1", "fill-lane-2", "fill-lane-3", "fill-lane-4"] as const;
+
+const laneTone = (colorIndex: number) => ((colorIndex % LANE_COLORS) + LANE_COLORS) % LANE_COLORS;
+
+/** ref 胶囊：当前的、本地的、远程的、标签各一档；当前那颗前面带一个对勾。 */
+function RefBadge({ pill }: { pill: RefPill }) {
+  const tone =
+    pill.kind === "head"
+      ? "bg-brand/12 text-brand"
+      : pill.kind === "tag"
+        ? "border border-line-strong text-faint"
+        : pill.kind === "remote"
+          ? "bg-panel-strong text-faint"
+          : "bg-panel-strong text-muted";
+  return (
+    <span
+      className={`flex max-w-[7.5rem] shrink items-center gap-0.5 truncate rounded-full px-1.5 text-[9.5px] leading-[14px] ${tone}`}
+      title={pill.name}
+    >
+      {pill.current && <IconCheck size={9} className="shrink-0" />}
+      <span className="truncate">{pill.name}</span>
+    </span>
+  );
+}
+
+interface HistoryListProps {
+  entries: GitLogEntry[];
+  loading: boolean;
+  hasMore: boolean;
+  error: string;
+  /** 远程分支名字集合：判 `%D` 里的名字是远程还是本地（不能按斜杠猜）。 */
+  remotes: ReadonlySet<string>;
+  onLoadMore: () => void;
+  onOpen: (entry: GitLogEntry) => void;
+}
+
+/**
+ * 历史列表：提交图泳道 + ref 胶囊 + 翻页。
+ *
+ * 泳道在**整个已加载前缀**上重算（`layoutGraph` 保证前缀稳定）：只算新来的一页，
+ * 穿过这一页的线会从半空中开始。翻页到底时 `IntersectionObserver` 自动追加，
+ * 同时保留一颗「加载更多」——没有观察者（jsdom / 老 WebView）时它是唯一入口。
+ */
+function HistoryList({ entries, loading, hasMore, error, remotes, onLoadMore, onOpen }: HistoryListProps) {
   const t = useT();
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const rows = useMemo(
+    () => layoutGraph(entries.map((entry) => ({ hashFull: entry.hash_full || entry.hash, parents: entry.parents ?? [] }))),
+    [entries],
+  );
+  const lanes = Math.min(HISTORY_MAX_LANES, Math.max(1, ...rows.map((row) => row.laneCount)));
+  const width = graphWidth(lanes);
+
+  // 滚到底自动翻页。`entries.length` 进依赖是为了「一页还没把屏幕填满」时重新挂观察者
+  // ——哨兵一直在视口里，不重挂就不会再触发；`loading` 期间不挂，避免同一次追加发两遍。
+  useEffect(() => {
+    if (!hasMore || loading) return;
+    const node = sentinelRef.current;
+    if (!node || typeof IntersectionObserver !== "function") return;
+    const observer = new IntersectionObserver(
+      (list) => {
+        if (list.some((item) => item.isIntersecting)) onLoadMore();
+      },
+      { rootMargin: "160px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasMore, loading, entries.length, onLoadMore]);
+
   if (loading && entries.length === 0) {
     return <p className="px-3 py-3 text-[11.5px] text-faint">{t("读取提交历史…", "Loading history…")}</p>;
   }
@@ -751,30 +875,72 @@ function HistoryList({ entries, loading, error, onOpen }: { entries: GitLogEntry
   }
   return (
     <div className="py-1">
-      {entries.map((entry) => (
-        <button
-          key={entry.hash_full || entry.hash}
-          type="button"
-          onClick={() => onOpen(entry)}
-          title={`${entry.hash} ${entry.subject}`}
-          className="flex w-full items-start gap-2 px-2.5 py-1.5 text-left hover:bg-black/[0.035]"
-        >
-          <span className="mt-[3px] shrink-0 rounded bg-panel-strong px-1 py-0.5 font-mono text-[9.5px] text-muted">
-            {entry.hash}
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[11.5px] text-ink">{entry.subject || t("（无提交信息）", "(no subject)")}</span>
-            <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[9.5px] text-faint">
-              <span className="truncate">{entry.author}</span>
-              <span className="shrink-0">·</span>
-              <span className="shrink-0">{entry.date.slice(0, 16)}</span>
-              {entry.refs && (
-                <span className="min-w-0 truncate rounded-full bg-brand/10 px-1.5 text-brand">{refsLabel(entry.refs)}</span>
-              )}
+      {entries.map((entry, index) => {
+        const row = rows[index];
+        const tone = laneTone(row?.colorIndex ?? 0);
+        const pills = entry.refs ? refPills(entry.refs, remotes) : [];
+        return (
+          <button
+            key={entry.hash_full || entry.hash}
+            type="button"
+            onClick={() => onOpen(entry)}
+            title={`${entry.hash} ${entry.subject || entry.hash}`}
+            className="flex w-full items-center gap-1.5 pl-1 pr-2.5 text-left hover:bg-black/[0.035]"
+            style={{ height: HISTORY_ROW_HEIGHT }}
+          >
+            <svg
+              width={width}
+              height={HISTORY_ROW_HEIGHT}
+              viewBox={`0 0 ${width} ${HISTORY_ROW_HEIGHT}`}
+              className="shrink-0"
+              aria-hidden="true"
+            >
+              {row?.segments.map((segment, i) => (
+                <path
+                  key={i}
+                  d={edgePath(segment, laneX, HISTORY_ROW_HEIGHT)}
+                  fill="none"
+                  strokeWidth={1.5}
+                  className={LANE_STROKE[laneTone(segment.colorIndex)]}
+                />
+              ))}
+              <circle cx={laneX(row?.lane ?? 0)} cy={HISTORY_ROW_HEIGHT / 2} r={3} className={LANE_FILL[tone]} />
+            </svg>
+            <span className="min-w-0 flex-1">
+              <span className="flex min-w-0 items-center gap-1">
+                {pills.map((pill) => (
+                  <RefBadge key={`${pill.kind}:${pill.name}`} pill={pill} />
+                ))}
+                <span className="truncate text-[11.5px] leading-[15px] text-ink">
+                  {entry.subject || t("（无提交信息）", "(no subject)")}
+                </span>
+              </span>
+              <span className="flex min-w-0 items-center gap-1 text-[9.5px] leading-[13px] text-faint">
+                <span className="shrink-0 font-mono">{entry.hash}</span>
+                <span className="shrink-0">·</span>
+                <span className="truncate">{entry.author}</span>
+                <span className="shrink-0">·</span>
+                <span className="shrink-0">{entry.date.slice(0, 16)}</span>
+              </span>
             </span>
-          </span>
-        </button>
-      ))}
+          </button>
+        );
+      })}
+      {error && (
+        <p className="px-3 py-2 text-[10.5px] leading-relaxed text-danger">{error}</p>
+      )}
+      {hasMore && (
+        <div ref={sentinelRef} className="flex justify-center px-3 py-2">
+          <button
+            type="button"
+            onClick={onLoadMore}
+            disabled={loading}
+            className="rounded-md border border-line-strong px-2.5 py-1 text-[11px] text-ink hover:bg-panel-strong disabled:opacity-40"
+          >
+            {loading ? t("加载中…", "Loading…") : t("加载更多", "Load more")}
+          </button>
+        </div>
+      )}
     </div>
   );
 }

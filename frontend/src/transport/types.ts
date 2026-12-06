@@ -709,6 +709,12 @@ export interface GitLogEntry {
   refs: string;
 }
 
+/** 一页提交历史（`GET /api/git/log`）：`has_more` 决定底部还要不要「加载更多」。 */
+export interface GitLogPage {
+  entries: GitLogEntry[];
+  has_more?: boolean;
+}
+
 /** 一次提交的详情：元数据 + 补丁（`GET /api/git/show`）。 */
 export interface GitCommit extends GitLogEntry {
   /** 完整正文（`%B`，首行就是 subject）。 */
@@ -718,9 +724,19 @@ export interface GitCommit extends GitLogEntry {
   diff: string;
 }
 
+/** 分支查看下拉里的一项；`ref` 是完整 refname，直接当 `/api/git/log` 的 branch 传。 */
+export interface GitBranchRef {
+  ref: string;
+  name: string;
+  remote?: boolean;
+}
+
 export interface GitBranches {
   current: string;
+  /** 本地分支（切换用；当前分支在第一个）。 */
   names: string[];
+  /** 本地 + 远程分支（历史页的查看过滤；老后端可能没有这一项）。 */
+  refs?: GitBranchRef[];
 }
 
 /** 侧栏对话列表的一行（后端合并转录 + 元数据 + 实时会话）。 */

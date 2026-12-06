@@ -30,6 +30,13 @@
   --color-cmd: var(--c-cmd);
   --color-cmd-ink: var(--c-cmd-ink);
   --color-cmd-dim: var(--c-cmd-dim);
+  /* Git 提交图的泳道配色：5 档（`lib/gitGraph.LANE_COLORS`）。深色下另给一套提亮的，
+     不靠透明度叠——一条线穿在另一条线上面时，半透明会让交叉点看起来是第三种颜色。 */
+  --color-lane-0: var(--c-lane-0);
+  --color-lane-1: var(--c-lane-1);
+  --color-lane-2: var(--c-lane-2);
+  --color-lane-3: var(--c-lane-3);
+  --color-lane-4: var(--c-lane-4);
   --radius-panel: var(--r-panel);
   --radius-card: var(--r-card);
   --shadow-soft: var(--sh-soft);
@@ -71,6 +78,13 @@
   --c-cmd: var(--c-code);
   --c-cmd-ink: #1a7f37;
   --c-cmd-dim: #4a9c62;
+  /* 提交图的 5 条泳道：第一档就是强调色（当前分支常常落在第一条线上），
+     其余四档取彼此拉得开的色相，保证相邻两条线不糊成一团。 */
+  --c-lane-0: #d97757;
+  --c-lane-1: #2f7ec2;
+  --c-lane-2: #2f9e44;
+  --c-lane-3: #8b5cf6;
+  --c-lane-4: #c99a06;
   /* 语法着色（shiki 的 css-variables 主题，见 `lib/highlight.ts`）。
      浅色取的是「在白底上读得清、又不会跳出来抢正文」的饱和度一档：
      关键字品红、字符串绿、函数紫、常量蓝、注释灰。 */
@@ -124,6 +138,12 @@
   --c-cmd: #0b0d10;
   --c-cmd-ink: #4ed17e;
   --c-cmd-dim: #2f7d4e;
+  /* 深色泳道：同一组色相整体提亮，暗底上才有对比度。 */
+  --c-lane-0: #e58f70;
+  --c-lane-1: #4dabf7;
+  --c-lane-2: #69db7c;
+  --c-lane-3: #b197fc;
+  --c-lane-4: #fbbf24;
   /* 深色下的语法着色：同一组色相，整体提亮两档（与 DSH 的暗色 shiki 调色板同值）。 */
   --shiki-foreground: var(--c-code-ink);
   --shiki-background: var(--c-code);

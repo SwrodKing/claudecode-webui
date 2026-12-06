@@ -230,6 +230,10 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       「上游 Ns 没有响应」（见坑库 frontend-streaming）。
 - [ ] 新增右侧栏路由是否过了 `authorizedCwd` / 路径围栏？raw 预览是否仍在白名单？
 - [ ] 右侧栏标签切走、收起整条侧栏时是否都只隐藏不卸载（终端 PTY 不能被杀）？Git 是否仍只 pull？
+- [ ] 碰了历史页 / 提交图？泳道布局是**前缀稳定**的纯函数（`lib/gitGraph.ts`）：
+      行高是常量、悬空父提交占着泳道、颜色归属两条规则、`--topo-order` 不能换成日期序；
+      `branch` 参数是完整 refname 且过 `for-each-ref` 白名单；「查看分支」不等于 checkout
+      （见坑库 sidebar-terminal）。
 - [ ] 终端是否仍走二进制帧、多开时每个标签各自一条 WS？
 - [ ] 改动了待发送队列的投递时机？确认仍然只有「正常结束的 result」触发自动发送（中断/报错不发）。
 - [ ] 碰了草稿附件？**清单在 localStorage、字节在服务端**（`lib/draftAttachments.ts` +

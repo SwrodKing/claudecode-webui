@@ -13,6 +13,11 @@
   「详情 / 差异」分页（`changes/CommitDetails.tsx`）与按文件折叠的差异列表
   （`diff/DiffFiles.tsx`、`diff/rows.ts` 的 `parseUnifiedDiff` / `displayPath`）同样是
   按思路重写（`GitPanel.CommitView`、`lib/workspace.parseDiffFiles`），未复制其代码。
+- 提交图：`frontend/src/lib/gitGraph.ts` 移植自该项目 `src/client/changes/graph-layout.ts`
+  （按 `0.34.0-alpha.3` 读取）的泳道布局与边路径算法——几何、颜色归属规则与「翻页前缀
+  稳定」的约束一致，只改了类型写法与注释口径；历史的翻页/分支过滤接口
+  （`src/git-graph.ts` 的 `cursor` / `snapshot`）只借了**取数口径**（多取一条判
+  `has_more`、`--topo-order`），没有搬它的整份指纹游标实现。
 
 ```text
 MIT License

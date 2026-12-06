@@ -208,7 +208,10 @@ func (s *Server) handleGitShow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, commit)
 }
 
-// handleGitLog 返回最近提交。
+// handleGitLog 返回一页提交历史（count/skip 翻页，branch 只看某个分支）。
+//
+// `branch` 是完整 ref（refs/heads/x / refs/remotes/origin/x），由 gitctl 对
+// 仓库里的真实分支做白名单核对——这里不做字符串清洗。
 func (s *Server) handleGitLog(w http.ResponseWriter, r *http.Request) {
 	cwd, ok := s.gitExecCwd(w, r)
 	if !ok {
@@ -216,15 +219,19 @@ func (s *Server) handleGitLog(w http.ResponseWriter, r *http.Request) {
 	}
 	count, _ := strconv.Atoi(r.URL.Query().Get("count"))
 	skip, _ := strconv.Atoi(r.URL.Query().Get("skip"))
-	entries, err := gitctl.Log(r.Context(), cwd, count, skip)
+	page, err := gitctl.Log(r.Context(), cwd, gitctl.LogOptions{
+		Count:  count,
+		Skip:   skip,
+		Branch: r.URL.Query().Get("branch"),
+	})
 	if err != nil {
 		writeGitError(w, err)
 		return
 	}
-	writeJSON(w, map[string]any{"entries": entries})
+	writeJSON(w, page)
 }
 
-// handleGitBranches 返回本地分支清单。
+// handleGitBranches 返回分支清单（本地 + 远程）。
 func (s *Server) handleGitBranches(w http.ResponseWriter, r *http.Request) {
 	cwd, ok := s.gitExecCwd(w, r)
 	if !ok {
