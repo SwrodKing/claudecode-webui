@@ -282,3 +282,11 @@ describe("「完成于第几轮」只认变成那一刻", () => {
     expect(taskEntries(items).map((e) => e.id)).toEqual(["1"]);
   });
 });
+
+// 空消息流是合法输入（新建对话、还没发过消息、回放结果为空），必须是空数组而不是
+// undefined/null：面板那边直接拿返回值做 .length / .map，错了就是整块渲染崩。
+describe("空消息流", () => {
+  it("taskEntries([]) 返回空数组", () => {
+    expect(taskEntries([])).toEqual([]);
+  });
+});

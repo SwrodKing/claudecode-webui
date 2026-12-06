@@ -115,9 +115,54 @@
   （`Task #<id> created successfully`、`Updated task #<id> …`、TaskList 的
   `#1 [pending] 标题 [blocked by #1]`），`tool_use_result` 的结构化字段
   （`taskId` / `statusChange.to`）优先。`TodoWrite` 是整份快照，出现就替换列表。
-- **面板默认收起**（`components/chat/TaskPanel`，对齐 DSH）：标题只报数量
-  「已完成 · 进行中 · 待完成」（那一档为 0 就不出现），展开才是清单。**完成项不划线**——
-  灰字 + 对勾已经区分得开，划线会让一屏已完成的任务看着像被作废。
+- **面板默认收起**（`components/chat/TaskPanel`，对齐 DSH）：标题只报图标 + 数量
+  「已完成 · 进行中 · 待完成」（那一档为 0 就不出现），展开才是清单。行内状态标记用
+  `StateDot`（进行中是转圈的进度环，与侧栏对话行 / 子代理 / 顶栏同一套语言），并且
+  每行**另带一句状态文字**——10px 的圆点在浅色下「进行中」与「待完成」同直径、只差
+  颜色，靠颜色认状态不行。**完成项不划线**：灰字 + 对勾已经区分得开，划线会让一屏
+  已完成的任务看着像被作废。
+- **已完成项只保留本轮刚完成的**（对齐 DSH 的 `todos` 投影，
+  `dsh-tool-todo/src/index.ts` 的 `if (event.type === 'turn/start') return null`）：
+  「刚做完的这一轮留着看结果，下一轮开始就清场」。DSH 靠 `todo_write` 的整表快照
+  做到这件事，我们没有那个重建动作，只能在重放末尾按完成轮次过滤。**未完成的项
+  一直留着**（坑库把这份清单定位成长期任务；照搬 DSH 的清空会直接丢任务）。
+  - **「完成于第几轮」只记状态变成 completed 的那一刻**，不是看见 completed 就记：
+    `TaskList` / `TaskGet` 会把早就完成的任务原样再报一遍，按当前轮号覆盖的话，
+    第 3 轮随手查一次清单就能把第 1 轮做完的老任务翻回面板上（审查时抓到，有回归测试）。
+- **已删任务会被并发的 TaskList 复活**：删除与 `TaskList` 常在同一批 `tool_use` 里
+  并发发出，先于删除执行的那次快照仍带着该任务、结果却后到，逐行 upsert 就把它写回来
+  （实测转录里 #4 一直挂在面板上）。解法是记一份已删 id 的墓碑，三条写入路径都跳过它。
+  **不要改成「按快照剪枝」**——并发建出的任务可能晚于快照执行，那会反过来误删。
+
+### 为什么「模型基本不用任务清单」（实测 2.1.337，别重复试）
+
+现象：362 份转录里 173 份有工具调用，**只有 2 份用过任务工具**，还都是用户明确
+要求「测试任务清单」时。换 deepseek / glm / 混元三个模型都一样。
+
+- **根因是 CLI 的延迟工具机制（`shouldDefer`），不是我们的配置**。四个任务工具都在
+  会话开头那条 `deferred_tools_delta` 里，`addedLines` **只有裸名字、没有描述**
+  （17 个：Cron 系 + DesignSync + Enter/ExitPlanMode + Enter/ExitWorktree + Monitor +
+  NotebookEdit + PushNotification + SendMessage + TaskCreate/Get/List/Stop/Update）。
+  模型必须主动 `ToolSearch` 才能拿到 schema。看到「TaskCreate」四个字，它不会联想到
+  「我该用它规划多步骤任务」。
+- **`CLAUDE_CODE_ENABLE_TODO_TOOLS=1` 是必要的、但只管「存在」**。`cwe()` 的门是
+  `模型在白名单里 || 变量为真`；白名单 `uKi` 全是 Anthropic 官方模型
+  （claude-opus-4-7 及更早、sonnet-4-5/4-6、haiku-4-5）。跑中转模型时全靠这个变量。
+- **四条「让它不 defer」的路都试过，全不通**（别再试）：
+  - `settings.non_deferrable_builtins`（`h$()` 里那条用户可配的来源）：实测 delta 仍 17 条；
+  - `--tools` 显式点名任务工具：**不改变 defer 名单**，而且会把工具集限死成点名的那几个；
+  - `tengu_shiny_stardust`（`$zd()`）：服务端 feature gate，本地改不了；
+  - `--allowedTools`：只影响审批，与 defer 无关。
+- **极简模式（`--bare`）永远没有任务清单**：它的工具集合是封闭的，`--tools` /
+  `--allowedTools` 都补不进去（`process.go` 的 `Minimal` 注释里早就记了，这次复核仍然成立）。
+- **`--append-system-prompt` 强制提示也无效**：实测 10 轮（无提示 5 + 硬提示「三步以上
+  必须先 ToolSearch 再 TaskCreate」5），**建清单 0/10**。提示确实送达了（用
+  `CODEWORD_MARKER_ZZZ99` 标记在请求体里搜到 3 次），是模型判断「这点事直接做更快」。
+- **唯一有效的是用户明说**。要求「用任务清单来做」，三个模型都立刻
+  `ToolSearch → TaskCreate`，15 条任务全部建成。
+- **全量 `--tools` 的代价**（顺带实测，供参考）：无工具 3,509 tok、只有 Bash 5,193、
+  全量 28 个 11,381——**每个工具约 1,700 tok 前缀**，且不解决 defer。别为这个改代码。
+
 - **任务清单工具固定进 `--allowedTools`**（`manager.sessionToolRules`）：一轮里可能被改写
   十几次，落进审批面板就是十几张卡，用户会先放弃这个能力；它们只写 claude HOME 下的
   `tasks/*.json`，不碰工作区。
