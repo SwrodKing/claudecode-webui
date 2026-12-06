@@ -106,6 +106,7 @@ func TestFetchModelsLargeResponseNotTruncated(t *testing.T) {
 }
 
 func TestCapacityParsing(t *testing.T) {
+	// 只有 default、没有 supported 时才退回 default。
 	el := map[string]any{
 		"context_window": map[string]any{"default": float64(300000)},
 		"limit":          map[string]any{"output": float64(64000)},
@@ -115,6 +116,41 @@ func TestCapacityParsing(t *testing.T) {
 	}
 	if got := maxOutputTokensOf(el); got != 64000 {
 		t.Fatalf("maxOutputTokensOf = %d，期望 64000", got)
+	}
+
+	// 对象形态的窗口取 supported 的最大值（见 contextLengthOf 的注释）。
+	contextCases := []struct {
+		name string
+		el   map[string]any
+		want int
+	}{
+		{"supported 最大值", map[string]any{
+			"context_window": map[string]any{"default": float64(300000), "supported": []any{float64(300000), float64(1000000)}},
+		}, 1000000},
+		{"supported 降序也取最大", map[string]any{
+			"context_window": map[string]any{"default": float64(300000), "supported": []any{float64(960000), float64(600000), float64(300000)}},
+		}, 960000},
+		{"supported 混非法值只跳过该元素", map[string]any{
+			"context_window": map[string]any{"default": float64(300000), "supported": []any{"1M", float64(0), float64(-1), float64(600000)}},
+		}, 600000},
+		{"supported 为空数组退回 default", map[string]any{
+			"context_window": map[string]any{"default": float64(300000), "supported": []any{}},
+		}, 300000},
+		{"supported 是标量退回 default", map[string]any{
+			"context_window": map[string]any{"default": float64(300000), "supported": float64(1000000)},
+		}, 300000},
+		{"context_length 标量优先于对象", map[string]any{
+			"context_length": float64(1000000),
+			"context_window": map[string]any{"default": float64(300000)},
+		}, 1000000},
+		{"limit.context", map[string]any{"limit": map[string]any{"context": float64(200000)}}, 200000},
+	}
+	for _, c := range contextCases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := contextLengthOf(c.el); got != c.want {
+				t.Fatalf("contextLengthOf = %d，期望 %d", got, c.want)
+			}
+		})
 	}
 
 	cases := []struct {

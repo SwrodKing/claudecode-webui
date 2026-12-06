@@ -316,9 +316,9 @@ describe("模型页凭证输入框的自动填充", () => {
     await act(async () => {
       fireEvent.click(await screen.findByRole("option", { name: "Xiaomi" }));
     });
-    // Bearer 预置会自动展开高级设置；没收起时才需要点一下。
-    const advanced = screen.queryByRole("button", { name: "高级设置（认证方式）" });
-    if (advanced) {
+    // Bearer 预置会自动展开高级设置；文案固定，展开与否看 aria-expanded。
+    const advanced = screen.getByRole("button", { name: "高级设置（认证方式）" });
+    if (advanced.getAttribute("aria-expanded") !== "true") {
       await act(async () => {
         fireEvent.click(advanced);
       });
@@ -368,8 +368,8 @@ describe("模型页凭证输入框的自动填充", () => {
       fireEvent.click(screen.getByRole("button", { name: "验证模型" }));
     });
     expect(await screen.findByText(/认证方式已改成 Bearer/)).toBeTruthy();
-    const advanced = screen.queryByRole("button", { name: "高级设置（认证方式）" });
-    if (advanced) {
+    const advanced = screen.getByRole("button", { name: "高级设置（认证方式）" });
+    if (advanced.getAttribute("aria-expanded") !== "true") {
       await act(async () => {
         fireEvent.click(advanced);
       });
@@ -452,6 +452,72 @@ describe("模型页凭证输入框的自动填充", () => {
       fireEvent.click(screen.getByRole("button", { name: "验证模型" }));
     });
     expect(await screen.findByText(/模型 v-model 不可用/)).toBeTruthy();
+  });
+
+  // 卡片头部只读标题（ID 与显示名的编辑挪进了展开区）。头部必须回答「这是哪家」：
+  // 显示名优先、留空就回落到 ID——与保存时的回落（`buildProviderPatches` 的
+  // `name || id`、后端 `mergeProviders`）同一套规则。
+  describe("卡片头部与身份字段", () => {
+    const settingsWith = (provider: Record<string, unknown>) =>
+      ({
+        providers: [{ base_url: "https://gw.example", models: [], model_meta: {}, ...provider }],
+        selected: { provider: String(provider.id ?? "gw"), model: "", effort: "" },
+        permission_mode: "default",
+        locale: "zh",
+        font_size: 15,
+      }) as never;
+
+    it("显示名留空时头部显示提供商 ID", async () => {
+      useAppStore.setState({ settings: settingsWith({ id: "workbuddy", name: "" }), info: null, settingsSaving: false });
+      await act(async () => {
+        render(<ModelsSettings />);
+      });
+      const header = screen.getByRole("button", { name: "收起提供商" }).parentElement as HTMLElement;
+      expect(header.textContent).toBe("workbuddy0 个模型");
+      // 显示名输入框的占位符也回落成 ID，用户能看出「空着就是它」。
+      expect(screen.getByLabelText("显示名").getAttribute("placeholder")).toBe("workbuddy");
+    });
+
+    it("有显示名时头部只显示显示名", async () => {
+      useAppStore.setState({ settings: settingsWith({ id: "workbuddy", name: "中转网关" }), info: null, settingsSaving: false });
+      await act(async () => {
+        render(<ModelsSettings />);
+      });
+      const header = screen.getByRole("button", { name: "收起提供商" }).parentElement as HTMLElement;
+      expect(header.textContent).toContain("中转网关");
+      // 头部只有一个名字：ID 不再跟着重复一遍（它在展开区的输入框里）。
+      expect(header.textContent).not.toContain("workbuddy");
+    });
+
+    // ID 是配置键：后端按它匹配旧记录，改 ID 等于删旧建新、密钥跟不过去。
+    // 所以保存后连输入框都不留，而不是给一个「看着能改、其实改不了」的只读框。
+    it("已保存的卡片没有提供商 ID 输入框", async () => {
+      useAppStore.setState({ settings: settingsWith({ id: "gw", name: "网关" }), info: null, settingsSaving: false });
+      await act(async () => {
+        render(<ModelsSettings />);
+      });
+      expect(screen.queryByText("提供商 ID（必填）")).toBeNull();
+      expect(screen.queryByLabelText("提供商 ID")).toBeNull();
+      expect(screen.getByLabelText("显示名")).toHaveValue("网关");
+    });
+
+    it("新建提供商的 ID 可编辑，空值时提示必填", async () => {
+      useAppStore.setState({ settings: settingsWith({ id: "gw", name: "网关" }), info: null, settingsSaving: false });
+      await act(async () => {
+        render(<ModelsSettings />);
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "添加提供商" }));
+      });
+      const idInput = screen.getByLabelText("提供商 ID");
+      expect(idInput).toHaveValue("");
+      expect(idInput.getAttribute("aria-required")).toBe("true");
+      // 空 ID 时「添加」后的保存会被拦下，提示里点名 ID 必填。
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "保存" }));
+      });
+      expect(await screen.findByText(/提供商 ID 不能为空/)).toBeInTheDocument();
+    });
   });
 
   // 右侧那圈空白：右内边距给在**滚动容器自己**身上，不能留在外层

@@ -535,12 +535,24 @@ func decodeItems(items []any) []Model {
 }
 
 // contextLengthOf 从常见的几个字段里取上下文窗口。
+//
+// **对象形态要取 `supported` 的最大值，不能取 `default`**：像 wb2api 这类网关
+// 对每个模型都回 `{"default":300000,"supported":[300000,1000000]}`，`default`
+// 是「客户端没声明窗口时网关替你选哪一档」，`supported` 的最大值才是模型能力
+// 上限。拿 default 当容量会把 1M 的模型记成 300K，再经
+// `CLAUDE_CODE_MAX_CONTEXT_TOKENS` 注入 CLI——CLI 就按 300K 提前压缩。
+// （对照：DSH 的 `dsh-llm-pi-ai/src/discovery.ts` 的 `capacity()` 只认标量，
+// 对象一律当「没声明」，于是回落到它自己的 1M 默认值，碰巧是对的。）
 func contextLengthOf(el map[string]any) int {
 	for _, k := range []string{"context_length", "context_window", "contextWindow", "max_input_tokens"} {
 		if n, ok := el[k].(float64); ok && n > 0 {
 			return int(n)
 		}
 		if obj, ok := el[k].(map[string]any); ok {
+			if n := maxLevel(obj["supported"]); n > 0 {
+				return n
+			}
+			// 没有 supported 时才退回 default：部分网关只报档位不报上限。
 			if n, ok := obj["default"].(float64); ok && n > 0 {
 				return int(n)
 			}
@@ -552,6 +564,26 @@ func contextLengthOf(el map[string]any) int {
 		}
 	}
 	return 0
+}
+
+// maxLevel 取 `supported` 数组里最大的正整数；认不出时返回 0。
+//
+// 数组里偶尔混着非法值（字符串、0、负数），跳过它们而不是整体放弃——
+// 丢一个元素不该让整条模型掉回「未声明窗口」。
+func maxLevel(v any) int {
+	arr, ok := v.([]any)
+	if !ok {
+		return 0
+	}
+	max := 0
+	for _, item := range arr {
+		n, ok := item.(float64)
+		if !ok || n <= 0 || int(n) <= max {
+			continue
+		}
+		max = int(n)
+	}
+	return max
 }
 
 // maxOutputTokensOf 从常见的几个字段里取最大输出 token 数。

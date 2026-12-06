@@ -56,4 +56,17 @@
   一次，结论经 `AuthInfo.SwitchedTo`（探测是 `ProbeResult.auth_switched_to`）带回界面，
   提示用户把「认证方式」改过来——对话没有重试的机会。
   Gemini 的 `x-goog-api-key` 随协议一起删掉了。
+- **`context_window` 是对象时取 `supported` 的最大值、不是 `default`**（`contextLengthOf`）：
+  wb2api 这类网关对每个模型都回
+  `"context_window":{"default":300000,"supported":[300000,1000000]}`，
+  `default` 是「客户端没声明窗口时网关替你选哪一档」，`supported` 的最大值才是模型能力
+  上限。拿 default 当容量会把 1M 的模型记成 300K，这条值再经 `settings.Env()` 注入
+  `CLAUDE_CODE_MAX_CONTEXT_TOKENS`，CLI 就按 300K 提前压缩——界面上只是显示小了一档，
+  行为上却真的少了一半上下文。`supported` 缺失或不是数组时才退回 `default`（有的网关只
+  报档位不报上限）。
+  - 对照 DSH：`dsh-llm-pi-ai/src/discovery.ts` 的 `capacity()` **只认标量**，对象一律当
+    「没声明」，于是回落到它自己的 `DEFAULT_CONTEXT_WINDOW = 1_000_000`——它显示 1M 不是
+    因为解析对了，而是默认值碰巧等于上限。所以「DSH 显示 1M」不能作为我们解析正确的证据。
+  - 同一份响应里 `context_length` / `limit.context` 这类**标量**优先于对象形态，
+    它们的语义就是上限。
 

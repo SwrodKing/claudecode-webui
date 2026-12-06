@@ -296,6 +296,14 @@ function ProviderCard({
   // 这张卡片对应的预置：新建时看下拉，编辑已保存的看 ID（预置选择器只出现在新建卡片上）。
   const preset = findProviderPreset(presetId);
   const presetForLocal = preset ?? findProviderPreset(provider.id);
+  /**
+   * 卡片头部显示的名字：显示名优先，留空就显示 ID。
+   *
+   * 与保存时的回落一致（`buildProviderPatches` 的 `name || id`、后端
+   * `mergeProviders` 的 `Name == "" → Name = id`）——三处都是「空 = 跟随 ID」，
+   * 否则会出现「卡片上写着 A、存进去叫 B」。
+   */
+  const displayName = provider.name.trim() || provider.id.trim() || t("未命名提供商", "Unnamed provider");
   const hasBase = provider.baseUrl.trim() !== "";
   const hasKey = provider.apiKey.trim() !== "" || saved?.api_key_set === true;
   /**
@@ -441,26 +449,11 @@ function ProviderCard({
   return (
     <div className="overflow-hidden rounded-xl border border-line bg-canvas">
       <div className="flex items-center gap-2 border-b border-line bg-panel/50 px-3 py-2.5">
-        {provider.isNew ? (
-          <input {...NO_AUTOFILL}
-            value={provider.id}
-            onChange={(e) => onChange({ id: e.target.value })}
-            placeholder={t("提供商 ID", "Provider ID")}
-            aria-label={t("提供商 ID", "Provider ID")}
-            className="w-28 shrink-0 rounded-md border border-line-strong bg-canvas px-1.5 py-0.5 font-mono text-[10.5px] text-ink outline-none focus:border-brand/60"
-          />
-        ) : (
-          <span className="max-w-[8rem] shrink-0 truncate rounded bg-panel-strong px-1.5 py-0.5 font-mono text-[10px] text-muted" title={provider.id}>
-            {provider.id}
-          </span>
-        )}
-        <input {...NO_AUTOFILL}
-          value={provider.name}
-          onChange={(e) => onChange({ name: e.target.value })}
-          placeholder={provider.id || t("显示名（留空跟随 ID）", "Display name (blank follows ID)")}
-          aria-label={t("显示名", "Display name")}
-          className="min-w-0 flex-1 bg-transparent text-[13px] font-semibold text-ink outline-none placeholder:font-normal placeholder:text-faint"
-        />
+        {/* 头部只留一个名字：有显示名就显示名、留空就 ID（与保存时的回落一致，
+            见 `displayName`）。ID 是配置键，不在这里重复一遍。 */}
+        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink" title={displayName}>
+          {displayName}
+        </span>
         <span className="shrink-0 rounded-full border border-line px-2 py-0.5 text-[10px] text-muted">
           {provider.models.length} {t("个模型", "models")}
         </span>
@@ -473,6 +466,8 @@ function ProviderCard({
       </div>
 
       {expanded && <div className="space-y-2.5 px-3 py-3">
+        {/* 预置排在最前：选它会同时改写 ID / 显示名 / 地址 / 认证方式，摆在那些字段
+            后面等于「先手填一遍、再被覆盖一遍」。 */}
         {provider.isNew && (
           <label className="block">
             <span className="block text-[10.5px] text-faint">{t("预置提供商", "Provider preset")}</span>
@@ -492,6 +487,44 @@ function ProviderCard({
             )}
           </label>
         )}
+
+        <div className={provider.isNew ? "grid grid-cols-2 gap-2" : "block"}>
+          {/* 只有还没保存的卡片才给 ID 输入框：已保存的 ID 是配置键
+              （`settings.json` 的 `providers[].id`），后端 `mergeProviders` 按它匹配旧记录，
+              改 ID 等于删旧建新、已存的密钥跟不过去。所以保存后这个输入框整个消失，
+              不留一个「看着能改、其实改不了」的只读框。 */}
+          {provider.isNew && (
+            <label className="block">
+              <span className="block text-[10.5px] text-faint">{t("提供商 ID（必填）", "Provider ID (required)")}</span>
+              <input {...NO_AUTOFILL}
+                value={provider.id}
+                onChange={(e) => onChange({ id: e.target.value })}
+                placeholder={preset?.id || "workbuddy"}
+                aria-label={t("提供商 ID", "Provider ID")}
+                aria-required
+                className={`mt-0.5 w-full rounded-lg border bg-canvas px-2 py-1.5 font-mono text-[11.5px] outline-none focus:border-brand/60 ${provider.id.trim() ? "border-line-strong" : "border-warn/60"}`}
+              />
+            </label>
+          )}
+          <label className="block">
+            <span className="block text-[10.5px] text-faint">{t("显示名", "Display name")}</span>
+            <input {...NO_AUTOFILL}
+              value={provider.name}
+              onChange={(e) => onChange({ name: e.target.value })}
+              placeholder={provider.id || t("留空显示提供商 ID", "Blank shows the provider ID")}
+              aria-label={t("显示名", "Display name")}
+              className="mt-0.5 w-full rounded-lg border border-line-strong bg-canvas px-2 py-1.5 text-[11.5px] text-ink outline-none focus:border-brand/60"
+            />
+          </label>
+        </div>
+        <p className="text-[10px] leading-relaxed text-faint">
+          {provider.isNew
+            ? t(
+              "ID 是配置里的键名，保存后不能再改；显示名只是给人看的，留空就等于 ID。",
+              "The ID is the configuration key and cannot change after saving; the display name is cosmetic and falls back to the ID.",
+            )
+            : t("显示名留空就等于提供商 ID。", "A blank display name falls back to the provider ID.")}
+        </p>
 
         <label className="block">
           <span className="block text-[10.5px] text-faint">{t("API 地址", "API base URL")}</span>
@@ -531,8 +564,16 @@ function ProviderCard({
           </p>
         </label>
 
-        <button type="button" onClick={() => setAdvanced((v) => !v)} className="text-[10.5px] text-muted underline-offset-2 hover:text-ink hover:underline">
-          {advanced ? t("收起高级设置", "Hide advanced") : t("高级设置（认证方式）", "Advanced (auth method)")}
+        {/* 折叠开关用箭头报状态，不靠下划线暗示可点：文案固定成「高级设置（认证方式）」，
+            展开/收起由 `aria-expanded` 与箭头朝向表达，读屏和肉眼看到的是同一件事。 */}
+        <button
+          type="button"
+          onClick={() => setAdvanced((v) => !v)}
+          aria-expanded={advanced}
+          className="-ml-1 flex items-center gap-1 rounded-md px-1 py-0.5 text-[10.5px] text-muted hover:bg-black/5 hover:text-ink"
+        >
+          <IconChevronDown size={12} className={advanced ? "rotate-180 transition-transform" : "transition-transform"} />
+          {t("高级设置（认证方式）", "Advanced (auth method)")}
         </button>
         {advanced && (
           <>
