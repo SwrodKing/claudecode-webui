@@ -283,6 +283,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/git/pull", s.authed(s.handleGitPull))
 	s.mux.HandleFunc("GET /api/history", s.authed(s.handleListHistory))
 	s.mux.HandleFunc("GET /api/history/transcript", s.authed(s.handleHistoryTranscript))
+	// 转录里被外置的图片字节（内容寻址，可长期缓存）。见 history/images.go。
+	s.mux.HandleFunc("GET /api/history/image", s.authed(s.handleHistoryImage))
 	s.mux.HandleFunc("GET /api/history/rows", s.authed(s.handleHistoryRows))
 	s.mux.HandleFunc("GET /api/history/goal-tail", s.authed(s.handleHistoryGoalTail))
 	s.mux.HandleFunc("GET /api/history/injections", s.authed(s.handleHistoryInjections))

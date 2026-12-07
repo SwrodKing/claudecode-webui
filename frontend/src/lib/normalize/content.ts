@@ -71,7 +71,14 @@ const MAX_TOOL_IMAGES = 8;
 
 const MAX_TOOL_IMAGE_BYTES = 4 << 20;
 
-/** 抽出 tool_result 里的图片，交给卡片渲染缩略图（文本侧只留占位符）。 */
+/**
+ * 抽出 tool_result 里的图片，交给卡片渲染缩略图（文本侧只留占位符）。
+ *
+ * **两种形态**：本地实时流里是内联 base64；转录回放时后端把 `data` 清空、补了
+ * `ccweb_sha256`（见 backend `history/images.go`），图片本体走 `/api/history/image`。
+ * 判据是「有 data 或 有 ref」——只认 data 的话，刷新之后所有工具卡片里的图
+ * 都会消失（而实时流里看得见，属于「刷新就没了」那一类）。
+ */
 export function imagesOfContent(content: unknown): ToolImage[] {
   if (!Array.isArray(content)) return [];
   const out: ToolImage[] = [];
@@ -82,10 +89,14 @@ export function imagesOfContent(content: unknown): ToolImage[] {
     const src = asRecord(block.source);
     const mediaType = typeof src?.media_type === "string" ? src.media_type : "";
     const data = typeof src?.data === "string" ? src.data : "";
-    if (!IMAGE_MEDIA_TYPES.has(mediaType) || !data) continue;
-    // 超限的图不往前端塞，避免一条工具结果把标签页内存撑爆。
-    if (data.length * 0.75 > MAX_TOOL_IMAGE_BYTES) continue;
-    out.push({ mediaType, data });
+    const ref = typeof src?.ccweb_sha256 === "string" ? src.ccweb_sha256 : "";
+    if (!IMAGE_MEDIA_TYPES.has(mediaType) || (data === "" && ref === "")) continue;
+    // 超限的图不往前端塞，避免一条工具结果把标签页内存撑爆。外置的不占内存
+    // （浏览器自己管缓存），所以只对内联那份判。
+    if (data !== "" && data.length * 0.75 > MAX_TOOL_IMAGE_BYTES) continue;
+    const image: ToolImage = { mediaType, data };
+    if (ref !== "") image.ref = ref;
+    out.push(image);
   }
   return out;
 }

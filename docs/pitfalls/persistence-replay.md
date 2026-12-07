@@ -23,6 +23,26 @@
   `/api/history/transcript` 读 jsonl，再用前端 `applyCLI` 回放。别指望连上 WS 就有旧消息。
 - **转录回放必须保留时间戳**：`applyCLI(items, msg, at)` 的第三参数用于历史行；
   不传则用 `Date.now()`，会让所有旧消息显示成“刚刚”。
+- **转录里的内联图片必须外置，判据是「有 ref」不是「data 非空」**：claude 把用户
+  发的截图与工具 Read 进来的图片**整份 base64 写进 jsonl**（实测本机 583 份转录里
+  453 处、共 103 MB；单条对话里图片能占一半以上）。而 **base64 几乎压不动**——
+  6.3 MB 的转录 gzip 后 1.98 MB，把图换成引用只剩 0.67 MB。
+  后端回放时（`history/images.go`）把 `source.data` 清空、补 `ccweb_sha256`，字节落到
+  **会话旁路目录** `<project>/<session>/images/<sha>`，前端 `<img>` 走
+  `GET /api/history/image`（内容寻址 → `immutable` 缓存一年，刷新/重进/翻回去都不再重传）。
+  四条都不能省：
+  - **递归处理**：工具结果里的图片嵌在 `user → content[i](tool_result) → content[j]`，
+    实测 52 张走这条路，只处理顶层会漏一半；
+  - **`data` 清空而不是删字段**：前端 `userImagesOf` / `imagesOfContent` 要求 `data` 是
+    字符串才继续，删掉会让图片整个消失；
+  - **落盘失败保持内联**：宁可多传几 MB，也不能让这条消息在界面上没了；
+  - **落在会话旁路目录**：`DeleteTranscript` 会 `RemoveAll` 整棵树、`cloneSidecar` 分叉时
+    整份复制，图片自动跟着走，不用另写清理与分叉逻辑。
+  前端两份镜像（`normalize/user.ts` 的 `userImagesOf` 与 `normalize/content.ts` 的
+  `imagesOfContent`）**判据必须一致**：只认 `data` 的话，刷新之后用户气泡与工具卡片里的
+  图会一起消失（实时流里看得见），典型「实时造得出来、回放造不出来」。
+  渲染统一走 `lib/imageRef.imageSrcOf`（外置优先、缺会话 id 时不画），别在组件里各写一份三元。
+  回归：`history/images_test.go` + `gateway/history_image_test.go` + `lib/imageRef.test.ts`。
 - **空对话不要落元数据**：新建后还没首条消息时，后端只在 manager 列表里展示；
   首条 prompt 成功才 `conversation.Touch`。否则后端重启后会出现无法 `--resume` 的幽灵条目。
   **恢复（`POST /api/session {resume}`）也不例外**：以前只要带 `resume` 就 touch，于是

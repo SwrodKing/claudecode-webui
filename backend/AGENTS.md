@@ -21,7 +21,9 @@ internal/agent/session    单会话状态机（握手/轮次/审批/中断）。
                      拆文件不改 API、不动依赖；**不要拆成子包**——Session 有二十多个
                      带锁的内部字段，拆包就得公开它们或到处加访问器，两种都更差。
 internal/agent/manager    会话池、上限、空闲回收
-internal/history     转录摘要 + 按 id 回放原始事件行 + 子代理旁路转录
+internal/history     转录摘要 + 按 id 回放原始事件行 + 子代理旁路转录 + 内联图片外置
+                     （images.go：回放时把 base64 换成内容地址，字节落会话旁路目录，
+                     见 docs/pitfalls/persistence-replay.md）
 internal/project     工作目录枚举/校验、目录浏览器
 internal/workspace   授权目录 + 当前工作区（workspaces.json）
 internal/conversation 对话元数据（conversations.json：归档/置顶/删除/重命名/最近活跃）

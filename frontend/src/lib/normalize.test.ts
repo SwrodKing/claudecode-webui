@@ -664,6 +664,18 @@ describe("tool_result 里的图片", () => {
       imagesOfContent([{ type: "image", source: { type: "base64", media_type: "image/svg+xml", data: "AA" } }]),
     ).toHaveLength(0);
   });
+
+  // 与用户气泡同一个坑：回放时 `data` 是空串，只认 data 的话所有工具卡片里的图
+  // 在刷新之后都会消失（实时流里看得见、刷新就没了）。
+  it("外置的工具结果图片（data 为空 + ccweb_sha256）仍然认出来", () => {
+    const ref = "b".repeat(64);
+    const images = imagesOfContent([
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "", ccweb_sha256: ref } },
+    ]);
+    expect(images).toHaveLength(1);
+    expect(images[0].ref).toBe(ref);
+    expect(images[0].data).toBe("");
+  });
 });
 
 describe("附件回放", () => {
@@ -712,6 +724,39 @@ describe("附件回放", () => {
     expect(user.text).toBe("");
     expect(user.images).toHaveLength(1);
     expect(user.images?.[0].mediaType).toBe("image/jpeg");
+  });
+
+  // 转录回放时后端把图片外置了（`data` 清空 + `ccweb_sha256`，见 backend
+  // `history/images.go`）。**判据必须是「有 ref」而不是「data 非空」**：后者在回放里
+  // 恒为空，按它判会让用户发过的截图在刷新之后全部消失。
+  it("外置图片（data 为空 + ccweb_sha256）仍然进 item.images，并带上 ref", () => {
+    const ref = "a".repeat(64);
+    const items = applyCLI([], {
+      type: "user",
+      message: {
+        role: "user",
+        content: [
+          { type: "text", text: "看图" },
+          { type: "image", source: { type: "base64", media_type: "image/png", data: "", ccweb_sha256: ref } },
+        ],
+      },
+    });
+    const user = items[0] as Extract<Item, { kind: "user" }>;
+    expect(user.images).toHaveLength(1);
+    expect(user.images?.[0].data).toBe("");
+    expect(user.images?.[0].ref).toBe(ref);
+  });
+
+  it("内联图片不带 ref 字段（本地发的消息走 data URL）", () => {
+    const items = applyCLI([], {
+      type: "user",
+      message: {
+        role: "user",
+        content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "AA" } }],
+      },
+    });
+    const user = items[0] as Extract<Item, { kind: "user" }>;
+    expect(user.images?.[0].ref).toBeUndefined();
   });
 
   it("PDF 附件仍然写一行占位（只有图片进气泡）", () => {

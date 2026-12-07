@@ -1136,7 +1136,10 @@ func LoadTranscript(projectsDir, id string) (Transcript, error) {
 	}
 	defer f.Close()
 	// 主转录里丢掉 sidechain 行：子代理的消息不能混进主消息流。
-	tr, err := scanTranscript(f, id, false)
+	//
+	// 图片外置的落点与会话旁路目录同级（`<project>/<session>/images/`），
+	// 所以 `DeleteTranscript` 删会话目录时它们跟着走、`cloneSidecar` 分叉时跟着复制。
+	tr, err := scanTranscript(f, id, false, newImageStore(filepath.Join(filepath.Dir(path), id)))
 	if err != nil {
 		return Transcript{}, err
 	}
@@ -1707,7 +1710,7 @@ func isToolResultRow(line []byte) bool {
 //
 // keepSidechain 在两种调用里相反：主转录要丢掉 sidechain（那是子代理的话），
 // 而子代理自己的转录文件里每一行都带 isSidechain，正是要保留的内容。
-func scanTranscript(r io.Reader, id string, keepSidechain bool) (Transcript, error) {
+func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageStore) (Transcript, error) {
 	out := Transcript{ID: id, Lines: make([]json.RawMessage, 0, 128), Rows: make([]int, 0, 128)}
 	total := 0
 	// physical 是**文件里的物理行号**（0 基，含被过滤掉的行）：`Rows` 要用它，
@@ -1831,6 +1834,15 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool) (Transcript, err
 		}
 		// line 的底层数组会被复用，必须复制后再保留。
 		copied := append(json.RawMessage(nil), line...)
+		// 内联图片外置（见 images.go）：把 `source.data` 换成内容地址，字节落到
+		// 会话旁路目录，前端改用 `/api/history/image` 取。**在复制之后、入账之前**：
+		// 截断按 `total` 算字节预算，先外置才能让「16 MB 窗口」装下更多真正的消息
+		// （以前一张截图就吃掉几 MB 配额，把更早的文字挤出回放范围）。
+		if images != nil {
+			if lean, changed := externalizeLine(copied, images); changed {
+				copied = lean
+			}
+		}
 		out.Lines = append(out.Lines, copied)
 		out.Rows = append(out.Rows, row)
 		total += len(copied)
@@ -2518,7 +2530,10 @@ func LoadSubagentTranscript(projectsDir, sessionID, agentID string) (SubagentTra
 	}
 	defer f.Close()
 
-	tr, err := scanTranscript(f, agentID, true)
+	// 子代理转录里的图片也外置：它们落在**主会话**的 `images/` 下（与主转录共用一份
+	// 内容寻址目录），所以 `ImagePath(projectsDir, sessionID, sha)` 对两边都成立，
+	// 删除 / 分叉也只需处理会话目录一处。
+	tr, err := scanTranscript(f, agentID, true, newImageStore(filepath.Join(filepath.Dir(path), sessionID)))
 	if err != nil {
 		return SubagentTranscript{}, err
 	}

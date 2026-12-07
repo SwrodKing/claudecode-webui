@@ -45,6 +45,23 @@ export function useToolCwd(): string {
 }
 
 /**
+ * 当前消息流属于哪条对话。
+ *
+ * 工具卡片里的图片有两种形态：实时流里是内联 base64，转录回放时后端把字节外置、
+ * 只留一个 sha256 引用（见 backend `history/images.go`），那时拼地址要会话 id。
+ *
+ * 走 context 而不是逐层传 prop：`ToolCardHost` 的卡片是 memo 化的，多一个会变的
+ * prop 会让整批卡片跟着重渲染。默认空串——外置图片在这种情况下不渲染（宁可少画
+ * 一张，也不要拼出一个必然 404 的地址）。
+ */
+export const ToolSessionIdContext = createContext<string>("");
+
+/** 读当前对话 id；没有 provider 时是空串。 */
+export function useToolSessionId(): string {
+  return useContext(ToolSessionIdContext);
+}
+
+/**
  * 「在右侧栏打开这个文件」的落点。
  *
  * 默认只往 `useSidebarStore` 里登记一条请求；**主对话区要换成 ChatPane 给的那一版**：

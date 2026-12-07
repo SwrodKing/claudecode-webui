@@ -29,6 +29,8 @@ src/
   lib/providerForm.ts  提供商/模型元数据表单转换
   lib/providerCatalog.ts 预置第三方提供商目录（对齐 DSH 的 pi-ai catalog）
   lib/attachments.ts   附件类型/大小/读取
+  lib/imageRef.ts      转录图片的地址解析：内联 base64 与「外置内容地址」统一成 src
+                       （回放时后端把图片外置，见 backend history/images.go）
   lib/draftAttachments.ts 草稿附件**清单**（按对话存 localStorage；字节在服务端，
                         与 drafts.ts 同一个键，别让两边规则漂移）
   lib/draftAttachmentStore.ts 草稿附件字节的存取（/api/attachments；失败一律静默降级）

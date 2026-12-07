@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1066,6 +1067,69 @@ func (s *Server) handleHistoryTranscript(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, tr)
+}
+
+// handleHistoryImage 返回转录里被外置的一张图片的原始字节。
+//
+// 为什么要这条接口：转录里的图片是 claude 内联写成 base64 的（实测全库 453 处、
+// 共 103 MB），而 base64 几乎压不动——打开一条对话要传的那几 MB 里大头就是图片。
+// 后端在回放时把它们落到会话旁路目录（见 history/images.go），前端 `<img>` 直接
+// 指向这里，浏览器按内容地址缓存，刷新 / 重进都不再重传。
+//
+// 三条约束：
+//   - **内容寻址**（文件名就是 sha256），所以可以 `immutable` 缓存一年：同一个 URL
+//     的字节永远不会变；
+//   - ref 只接受 64 位十六进制，拼路径前挡住 `../`（见 `history.ImagePath`）；
+//   - 与 `/api/fs/raw` 同一条规矩：**类型白名单 + `CSP: sandbox`**，不让工作区外的
+//     内容以同源页面执行脚本。这里的字节来自转录，理论上受控，但转录可能被手改。
+func (s *Server) handleHistoryImage(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
+	if id == "" || ref == "" {
+		writeErr(w, "missing id or ref", http.StatusBadRequest)
+		return
+	}
+	path, err := history.ImagePath(s.d.HistoryDir, id, ref)
+	if err != nil {
+		if errors.Is(err, history.ErrTranscriptNotFound) {
+			writeErr(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	// 先按内容嗅探媒体类型，再核对白名单：文件名是 sha，没有扩展名可依据。
+	head := make([]byte, 512)
+	n, _ := f.Read(head)
+	ctype := http.DetectContentType(head[:n])
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		writeErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	mediaType := strings.TrimSpace(strings.SplitN(ctype, ";", 2)[0])
+	if !allowedRawTypes[mediaType] {
+		writeErr(w, "该文件类型不支持内嵌预览", http.StatusUnsupportedMediaType)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", ctype)
+	h.Set("X-Content-Type-Options", "nosniff")
+	// 内容寻址 = 字节永不改变，可以放心让浏览器长期缓存。
+	h.Set("Cache-Control", "public, max-age=31536000, immutable")
+	h.Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'")
+	h.Set("Content-Disposition", "inline")
+	http.ServeContent(w, r, ref, info.ModTime(), f)
 }
 
 // handleHistoryRows 把一串行身份（CLI 每行的 `uuid`）换成物理行号。

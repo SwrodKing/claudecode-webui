@@ -18,7 +18,7 @@ import { ResultBar } from "./ResultBar";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { UserBubble } from "./UserBubble";
 import { ToolCardHost } from "../tools/ToolCardHost";
-import { ToolCwdContext } from "../tools/ToolFileRow";
+import { ToolCwdContext, ToolSessionIdContext, useToolSessionId } from "../tools/ToolFileRow";
 import { AskReplyBubble } from "../tools/AskReplyBubble";
 import { isAnsweredAsk } from "../../lib/askQuestion";
 import { IconAlert, IconChevronDown, IconSpark } from "../common/Icons";
@@ -170,6 +170,14 @@ const MessageRow = memo(function MessageRow({
    */
   const storeSessionId = useAppStore((s) => s.activeId ?? "");
   /**
+   * 图片地址要用的会话 id（**口径与 `storeSessionId` 不同**）。
+   *
+   * 上面那个是「注入行按行号回源」用的，口径是 `activeId`；外置图片的字节落在
+   * **这份消息流所属会话**的旁路目录下，口径必须是 `resetKey ?? activeId`
+   * （见 `MessageList` 里 Provider 的取值）。用错 id 的表现是图片 404。
+   */
+  const imagesSessionId = useToolSessionId();
+  /**
    * 只有紧凑过程行才挂 `content-visibility: auto`，而且它们**不挂入场动画**。
    *
    * 正文气泡 / 完整卡片的高度是**不可估**的（一行字 vs 一张两千像素的代码块），
@@ -190,7 +198,7 @@ const MessageRow = memo(function MessageRow({
     case "user":
       return (
         <div {...box(false)}>
-          <UserBubble text={item.text} ts={item.ts} images={item.images} />
+          <UserBubble text={item.text} ts={item.ts} images={item.images} sessionId={imagesSessionId} />
         </div>
       );
     case "assistant":
@@ -818,6 +826,13 @@ export function MessageList({
    * 与 `cwd` 同一口径取 `resetKey ?? activeId`：这份消息流属于哪条对话，分叉就分哪条。
    */
   const forkId = useAppStore((s) => (forkable ? resetKey ?? s.activeId ?? "" : ""));
+  /**
+   * 消息流里图片要用的会话 id（外置图片的地址靠它拼）。
+   *
+   * **与 `forkId` 分开取**：`forkId` 在子代理面板是空串（那边不能分叉），但子代理
+   * 的消息流里同样有外置图片，拼地址需要的是主会话 id（`resetKey` 传的正是它）。
+   */
+  const sessionIdForImages = useAppStore((s) => resetKey ?? s.activeId ?? "");
   /**
    * 用户手动开合过的轮：键是轮头（用户消息 / 唤醒条）的 id，值是「要不要展开」。
    * 记下来之后自动逻辑不再改它——点开历史轮就该一直开着。
@@ -1596,6 +1611,7 @@ export function MessageList({
 
   return (
     <ToolCwdContext.Provider value={cwd}>
+    <ToolSessionIdContext.Provider value={sessionIdForImages}>
     <div className="relative h-full">
       <div
         ref={scroller}
@@ -1741,6 +1757,7 @@ export function MessageList({
         </button>
       )}
     </div>
+    </ToolSessionIdContext.Provider>
     </ToolCwdContext.Provider>
   );
 }

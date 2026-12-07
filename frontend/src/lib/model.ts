@@ -37,6 +37,17 @@ export interface UserImage {
   mediaType: string;
   /** 纯 base64（不含 data URL 前缀）；渲染时按 mediaType 拼成 data URL。 */
   data: string;
+  /**
+   * 外置图片的内容地址（64 位 sha256）。
+   *
+   * 转录回放时后端会把 `source.data` 清空、补上这个字段（见 backend
+   * `history/images.go`）：图片字节落在会话旁路目录里，`<img>` 走
+   * `/api/history/image` 取，浏览器按内容地址长期缓存。
+   *
+   * **有它时 `data` 是空串**，渲染必须优先用它——否则用户发过的截图会显示成一张
+   * 破图。本地刚发的消息（还没回放）仍然只有 `data`。
+   */
+  ref?: string;
 }
 
 export interface UserItem extends BaseItem {
@@ -183,6 +194,13 @@ export interface SubagentInfo {
 export interface ToolImage {
   mediaType: string;
   data: string;
+  /**
+   * 外置图片的内容地址（64 位 sha256），语义同 `UserImage.ref`。
+   *
+   * 转录回放时后端把 `data` 清空并补上它；渲染优先用它，别拿空 `data` 拼
+   * data URL（那样会得到一张 `data:image/png;base64,` 的破图）。
+   */
+  ref?: string;
 }
 
 export interface ToolItem extends BaseItem {

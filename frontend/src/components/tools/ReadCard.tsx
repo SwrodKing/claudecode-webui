@@ -7,8 +7,9 @@ import { toolLabel } from "../../lib/tools";
 import { languageForPath } from "../../lib/highlight";
 import { useT } from "../../lib/i18n";
 import { CopyCodeButton } from "./CopyCodeButton";
-import { ToolFileRow } from "./ToolFileRow";
+import { ToolFileRow, useToolSessionId } from "./ToolFileRow";
 import { fileToolDiff } from "../../lib/diff";
+import { imageSrcOf } from "../../lib/imageRef";
 import { toolPathOf } from "../../lib/filePath";
 import { ToolImages } from "./ToolImages";
 import { ToolShell } from "./ToolShell";
@@ -136,10 +137,12 @@ export function ReadBody({ item }: { item: ToolItem }) {
 
 export function ReadCard({ item }: { item: ToolItem }) {
   const t = useT();
+  const sessionId = useToolSessionId();
   const path = toolPathOf(item.input);
-  // Read 读图时，卡片的路径点开就该看到那张图（字节已在 `item.images` 里）。
+  // Read 读图时，卡片的路径点开就该看到那张图（字节在 `item.images` 里，或者
+  // 转录回放时已经外置成内容地址——两种都走 `imageSrcOf`）。
   const image = item.images?.[0];
-  const imageSrc = image ? `data:${image.mediaType};base64,${image.data}` : undefined;
+  const imageSrc = image ? imageSrcOf(image, sessionId) : undefined;
   return (
     <ToolShell
       item={item}
