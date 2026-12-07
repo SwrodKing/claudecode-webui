@@ -22,14 +22,19 @@ import { LoadingDots } from "./components/common/LoadingDots";
 // 挂载本身仍由 `RightSidebarDock` 门住（首次打开才渲染子树）：模块常加载，
 // 但文件树 / Git 的请求不该在侧栏没打开时就发出去。
 import { RightSidebarDock } from "./components/right/RightSidebar";
+// 设置抽屉同理：点「设置」是打开应用后最先做的事之一，懒加载的代价（两趟 chunk、
+// 切页签闪白）比它省下的 19 KB 显眼得多。理由写在下面那段注释里。
+import { SettingsDrawer } from "./components/layout/SettingsDrawer";
 import type { FeatureKey } from "./lib/sidebarFeatures";
 
-// 首屏只留壳层。设置抽屉（含全部设置页与提供商目录）、两个对话框、功能区整页视图
-// 都在第一次打开时按需拉取——它们加起来占掉首屏包体的大半，
-// 而打开对话本身一次都不需要。
-const SettingsDrawer = lazy(() =>
-  import("./components/layout/SettingsDrawer").then((m) => ({ default: m.SettingsDrawer })),
-);
+// 设置抽屉**静态 import，进入口包**：它和右侧栏同理——点「设置」是打开应用后最先
+// 做的事之一，而 `lazy()` 让这一次点击要串行等两趟 chunk（先抽屉壳、再页面），
+// 中间那段时间界面上什么都不发生。实测把抽屉与 7 个页面一起收进入口包多 19 KB
+// （gzip），换来的是「点开即出、切页签不闪白」。
+// 挂载仍由 `settingsMounted` 门住（首次打开才渲染子树）：模块常加载，
+// 但各页 `useEffect` 里的请求不该在抽屉没打开时就发出去。
+// 仍然 `lazy()` 的是**真正重且低频**的两处：工作区对话框与功能区整页视图
+// （模型 / 插件 / MCP / 技能四页加起来 150 KB+，打开对话一次都不需要）。
 const WorkspaceDialog = lazy(() =>
   import("./components/layout/WorkspaceDialog").then((m) => ({ default: m.WorkspaceDialog })),
 );
@@ -39,7 +44,7 @@ const FeaturePage = lazy(() =>
   import("./components/layout/FeaturePage").then((m) => ({ default: m.FeaturePage })),
 );
 
-/** 首次打开后才挂载，之后保持挂载：配合 lazy，关闭再打开不会丢表单状态。 */
+/** 首次打开后才挂载，之后保持挂载：关闭再打开不会丢表单状态、也不会重跑各页的拉取。 */
 function useLazyMount(flag: boolean): boolean {
   const [mounted, setMounted] = useState(flag);
   useEffect(() => {
@@ -401,10 +406,13 @@ function AppShell() {
         <RightSidebarDock open={rightOpen} covered={view !== null} cwd={rightCwd} onClose={() => setRightOpen(false)} />
       )}
 
+      {/* 设置抽屉不再包 `Suspense`：它是静态 import，没有要等的东西。
+          `settingsMounted` 仍门住子树（首次打开才渲染），各页的请求因此不会
+          在抽屉没打开时就发出去。工作区对话框仍是 lazy，单独给它一层。 */}
+      {settingsMounted && (
+        <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} initialTab={settingsTab} />
+      )}
       <Suspense fallback={null}>
-        {settingsMounted && (
-          <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} initialTab={settingsTab} />
-        )}
         {workspaceMounted && <WorkspaceDialog open={workspaceOpen} onClose={() => setWorkspaceOpen(false)} />}
       </Suspense>
       {/* 一个版本都没装：后端能起来，但开不了会话，首屏直接把人送到部署页 */}

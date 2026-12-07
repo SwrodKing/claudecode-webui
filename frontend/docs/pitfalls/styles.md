@@ -678,6 +678,22 @@
     **禁止 `window.confirm` / `window.prompt` / `window.alert`**。
   - 按钮统一 `components/common/Button.tsx`（primary/secondary/ghost/danger + sm/md），
     新代码不要再复制 `bg-brand px-4 py-2 …` 这类串。
+  - **设置页的骨架与控件只有一份**（`components/layout/settings/Section.tsx`）：
+    `SettingsPage`（页头：标题 15px 半粗 + 一句说明 + 右侧状态位）、`Section` /
+    `SettingRow` / `SettingRows`（分区与行）、`Segmented`（两三项并排选）、
+    `Stepper`（`− 值 +`）、`SaveStatus`（保存中 / 已保存）、`SETTINGS_INPUT`（输入框类名）。
+    **新增设置页先看这里有没有现成的**：这一轮之前，字号 / 常驻会话数 / 空闲回收 /
+    登录有效期各写了一份步进器（圆角 8 与 10、边框有无、禁用态 hover 各不相同），
+    输入框也是每页一串手写的 `rounded-lg border border-line-strong bg-canvas …`，
+    同一页里并排两个控件就能看出不是一套东西。
+  - **设置页的页头必须有那句说明**（`SettingsPage` 的 `desc`）：dsh 的每个设置页都有一句
+    「这一页在管什么」，缺了它读者得先扫完所有行才知道自己在哪一页。文案只写**范围**，
+    不重复行说明里的细节（行说明已经写在那儿了）。
+  - **`Stepper` 在档位上算，不是 `值 ± 步长`**：配置文件被手改成 7（步长 5）时，
+    加一次要落到 10 而不是 12。单位一般摆在控件外面（`px` / `个` / `分钟`）；
+    只有单位必须与数值连读的那一档（登录有效期的「24 小时」）用 `format`，
+    让它们成为同一个文本节点——分成两个 span 时 `getByText("24 小时")` 找不到，
+    读屏也会念成「24 小时」两段。
 - `document.title` 默认 `Claude Code`，有活动会话时跟随会话名；结果条不显示费用。
 - **右上角「更多」只有「复制会话为 Markdown / 下载 Session 日志」**：设置入口只在侧栏底部，
   不要再往这个菜单里加设置（曾经重复过一次）。下载走 `lib/download.ts`（token 放头里），

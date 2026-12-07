@@ -246,21 +246,30 @@
       不吞的话拖完会把这一组展开/收起，或者弹出「工作区操作」菜单；新的一次
       `pointerdown` 会复位它，不靠超时精确到毫秒。
 
-25. **首屏只留壳层，重的面板按需加载**：`App.tsx` 对 SettingsDrawer /
-    WorkspaceDialog / FeaturePage 一律 `lazy()` + `Suspense`，不要改回静态 import——
-    这几块占了首屏包体的一半（实测主 chunk 604 KB → 382 KB，gzip 173 KB → 118 KB）。
-    **右侧栏是唯一的例外，它是静态 import**（`App.tsx` 文件头）：它是对话区旁边的
-    常驻停靠区，开着侧栏工作时每次冷启动都要用，95 KB（gzip 28 KB）那趟 chunk 往返
-    换不来首屏收益，反而让「打开侧栏」多一次等白。**只有里面的 `TerminalView` 仍
-    `lazy()`**（xterm 339 KB，真的开终端才下）；三个 Office 渲染器同理各自一个 chunk。
-    改这条时别顺手把 `TerminalView` 也提到静态 import。
+25. **首屏只留壳层，重且低频的面板按需加载**：`App.tsx` 对 WorkspaceDialog /
+    FeaturePage 一律 `lazy()` + `Suspense`，不要改回静态 import——功能区那四页
+    （模型 / 插件 / MCP / 技能）加起来 150 KB+，而打开对话一次都不需要。
+    **有两处静态 import 的例外，都是「高频 + 轻」**：
+    - **右侧栏**（`App.tsx` 文件头）：对话区旁边的常驻停靠区，开着侧栏工作时每次冷启动
+      都要用，95 KB（gzip 28 KB）那趟 chunk 往返换不来首屏收益，反而让「打开侧栏」
+      多一次等白。**只有里面的 `TerminalView` 仍 `lazy()`**（xterm 339 KB，真的开终端
+      才下）；三个 Office 渲染器同理各自一个 chunk。改这条时别顺手把 `TerminalView`
+      也提到静态 import。
+    - **设置抽屉**（`SettingsDrawer` 连同七个页面）：点「设置」是打开应用后最先做的事
+      之一。以前它是 `lazy`、七个页面又各自 `lazy` 且 `SettingsPane` 的 fallback 是
+      `null`，于是**第一次点开要串行等两趟 chunk（界面上什么都不发生），之后每切一次
+      页签还要空一帧**。合并进入口包实测 +19 KB（gzip 227 → 246 KB），换掉的是这两处
+      割裂——比它省下的那份流量显眼得多。**不要改回 lazy**。
+      它挡请求靠的仍是 `settingsMounted` + `visited`（见下），不是靠 chunk。
     模态用 `useLazyMount`：**首次打开才挂载，之后保持挂载**，关闭再打开不会丢表单状态。
     **`lazy()` 只推迟到「第一次渲染」，不推迟到「第一次可见」**：光包一层 `Suspense`
     而不门住，模块照样在首屏下载并求值——组件自己 `if (!open) return null` 挡不了这一步。
     `RightSidebarDock` 踩过：它自己 `mounted=false` 就返回 null，于是「首次打开才拉取」
     只写在注释里，实测 95 KB 的 chunk（文件 / Git / 子代理面板）跟着每一次冷启动一起下。
     三个按需面板一律 `{mounted && <X/>}`（`settingsMounted` / `workspaceMounted` /
-    `viewMounted`）。**右侧栏的 `rightMounted` 也留着，但它门的是「子树」不是「代码」**：
+    `viewMounted`）。**`settingsMounted` 在抽屉常加载之后仍然要留**：模块进包不等于
+    子树该渲染——各页 `useEffect` 一挂载就发请求（目录列表、claude 状态、沙箱状态）。
+    **右侧栏的 `rightMounted` 同理，它门的是「子树」不是「代码」**：
     `FilesPanel` 一挂载就拉根目录、`GitPanel` 一挂载就起仓库状态与 3 秒轮询，
     侧栏没打开就发这些请求等于每次冷启动白拉一趟文件树。
     **所有 hook 必须在 `if (!open) return null` 之前**：关闭时组件仍挂载、只是早返回 null，
@@ -275,12 +284,17 @@
     （对齐 DSH 的 navCell）——从侧栏「有更新」直接落到「部署 / 访问 / 关于」时，
     选中项可能整颗在屏幕外，用户看不到「现在在哪一页」。调用前判一下 `scrollIntoView`
     是否存在（jsdom / 老 WebView 没有）。
-    **设置页按页签懒加载**：`SettingsDrawer` 只剩导航壳（外壳是
-    `settings/SettingsSurface.tsx` 的 `SettingsSurface` + `SettingsPane`），每页在自己首次
-    被访问时挂载（`visited` 集合）并动态 import。各页 `useEffect` 一挂载就发请求，全部常驻
-    会让「打开设置」变成一次并发拉取。
-    新增页签照这个模式加，不要写成「全部渲染 + hidden」。
+    **设置页的代码常加载、挂载仍按页签**：`SettingsDrawer` 只剩导航壳（外壳是
+    `settings/SettingsSurface.tsx` 的 `SettingsSurface` + `SettingsPane`），七个页面
+    都是静态 import；每页仍在**首次被访问时**才挂载（`visited` 集合）。两件事分开：
+    代码进包（切页签不再等 chunk、不再闪白），子树按需（各页 `useEffect` 一挂载就发请求，
+    全部常驻会让「打开设置」变成一次并发拉取）。
+    新增页签照这个模式加，不要写成「全部渲染 + hidden」，也不要改回 `lazy()`。
     `Section`（分区标题 + 说明）统一在 `settings/Section.tsx`，不要再在页面里各写一份。
+    **导航列与内容区要能一眼分开**：左列铺一层极淡的底（`bg-panel/50`），选中项是
+    「抬起的白块」（`bg-canvas shadow-sm` + 品牌色图标），未选中项透明。整块面板同色时，
+    导航看起来只是「一列靠左的文字」，分组感全靠那条竖线撑；而选中项只换文字颜色时，
+    深色主题下几乎分不出选中与未选中（这是 `Segmented` 同样要避免的形态）。
     **设置项优先用 `SettingRow` 排成一行一项**（对齐 DSH 的 Setting-Cell）：左边标题 + 说明、
     右边控件，分隔线画在行上（`py-4`，约 73px 一行）；不要把一个设置竖着摞成
     「标题 / 说明 / 控件」三层——那正是「密度太低」的来源。枚举项用 `Select variant="pill"`

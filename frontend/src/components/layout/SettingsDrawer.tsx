@@ -1,21 +1,37 @@
-import { lazy, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import { useT } from "../../lib/i18n";
-import { Section } from "./settings/Section";
+import { Section, SettingsPage } from "./settings/Section";
 import { SettingsPane, SettingsSurface } from "./settings/SettingsSurface";
+import { AccelerateSettings } from "./settings/AccelerateSettings";
+import { AccessSettings } from "./settings/AccessSettings";
+import { CliSettings } from "./settings/CliSettings";
+import { DirsSettings } from "./settings/DirsSettings";
+import { GeneralSettings } from "./settings/GeneralSettings";
+import { DeploySettings } from "./DeploySettings";
 import { BrandMark, IconDownload, IconFolder, IconGauge, IconGitHub, IconInfo, IconLock, IconSettings, IconTerminal } from "../common/Icons";
 
 // 技能 / 模型 / 插件 / MCP 四页的入口都已移到左侧栏功能区（整页视图，见 FeaturePage），
-// 这里只留应用自身的设置。加页签照旧：类型、nav、Pane 各一行，页面自己 lazy 加载。
+// 这里只留应用自身的设置。加页签照旧：类型、nav、Pane 各一行。
+//
+// **这七页不再 `lazy()`**：懒加载在这里只省下 19 KB（gzip），代价是每切一次页签都要
+// 等一趟 chunk，而 `SettingsPane` 的 `Suspense` fallback 是 null——中间那一下是整块
+// 内容区凭空消失再出现，比多下载 19 KB 显眼得多。**仍然门住的是「挂载」**（下面的
+// `visited`）：各页 `useEffect` 一挂载就发请求（目录列表、claude 状态、沙箱状态），
+// 全部常驻会让「打开设置」变成一次并发拉取。
 type Tab = "general" | "cli" | "dirs" | "proxy" | "deploy" | "access" | "about";
 
-// 每页一个 chunk：打开设置只看得到当前这一页。
-const GeneralSettings = lazy(() => import("./settings/GeneralSettings").then((m) => ({ default: m.GeneralSettings })));
-const CliSettings = lazy(() => import("./settings/CliSettings").then((m) => ({ default: m.CliSettings })));
-const AccelerateSettings = lazy(() => import("./settings/AccelerateSettings").then((m) => ({ default: m.AccelerateSettings })));
-const DeploySettings = lazy(() => import("./DeploySettings").then((m) => ({ default: m.DeploySettings })));
-const AccessSettings = lazy(() => import("./settings/AccessSettings").then((m) => ({ default: m.AccessSettings })));
-const DirsSettings = lazy(() => import("./settings/DirsSettings").then((m) => ({ default: m.DirsSettings })));
+/**
+ * 某一页这一帧要不要渲染。
+ *
+ * **不能只写 `visited.has(tab)`**：`setTab` 与 `setVisited` 是两次状态更新，
+ * 首次点进某一页时，第一帧里 `tab` 已经变了、`visited` 还没跟上，内容区于是整块空一下
+ * （实测第一帧 `content.children` 是空数组）。把当前页签也算进去，挂载与切换落在
+ * 同一次渲染里。**已经访问过的页签之后只 hidden 不卸载**，滚动位置与表单状态都留着。
+ */
+export function paneMounted(current: Tab, tab: Tab, visited: ReadonlySet<Tab>): boolean {
+  return current === tab || visited.has(tab);
+}
 
 export function SettingsDrawer({
   open,
@@ -29,8 +45,12 @@ export function SettingsDrawer({
 }) {
   const t = useT();
   const [tab, setTab] = useState<Tab>(initialTab ?? "general");
-  // 打开过的页才挂载：各页的 useEffect 一挂载就发请求（技能、插件目录、MCP、搜索），
-  // 全部常驻会让「打开设置」变成一次并发拉取，插件目录首次还可能联网十几秒。
+  // 打开过的页才挂载：各页的 useEffect 一挂载就发请求（目录列表、claude 状态、
+  // 沙箱状态），全部常驻会让「打开设置」变成一次并发拉取。代码已经常加载了
+  // （静态 import），这里挡的只是**请求**。
+  //
+  // 它只负责「切走之后还留着」，不负责「当前这一页要不要渲染」——当前页签在下面
+  // 的 `mount` 里另有判断，两者是 `或` 的关系（见那段注释）。
   const [visited, setVisited] = useState<Set<Tab>>(() => new Set([initialTab ?? "general"]));
 
   // 每次打开都按入口指定的页签重置：否则上次停在「模型」，
@@ -64,10 +84,13 @@ export function SettingsDrawer({
     <SettingsSurface open={open} onClose={onClose} title={t("设置", "Settings")}>
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         {/* 桌面端导航宽 136px（w-34）：192px 时那列文字只占一半、留白过大，
-            分隔线离内容太远；标签最长只有两个字（MCP 三个），收窄后仍然一行放得下。 */}
+            分隔线离内容太远；标签最长只有两个字（MCP 三个），收窄后仍然一行放得下。
+            左列底色用 `bg-panel/50` 而不是纯白：整块面板与内容区同色时，导航看起来
+            只是「一列靠左的文字」，分组感全靠那条竖线撑；铺一层极淡的底之后，
+            「左导航 / 右内容」才是一眼能分出的两个面（对齐 dsh 的 panel + nav 两段）。 */}
         <nav
           ref={navRef}
-          className="flex shrink-0 gap-1 overflow-x-auto border-b border-line px-2 py-2 md:w-34 md:flex-col md:border-b-0 md:border-r md:px-2.5 md:py-3"
+          className="flex shrink-0 gap-1 overflow-x-auto border-b border-line bg-panel/50 px-2 py-2 md:w-34 md:flex-col md:border-b-0 md:border-r md:px-2.5 md:py-3"
         >
           <NavItem active={tab === "general"} icon={<IconSettings size={16} />} onClick={() => setTab("general")}>
             {t("通用", "General")}
@@ -93,25 +116,27 @@ export function SettingsDrawer({
         </nav>
 
         <div className="min-h-0 flex-1">
-          <SettingsPane active={tab === "general"} mount={visited.has("general")}>
+          {/* 挂载条件走 `paneMounted`（当前页签 **或** 访问过）：写成 `visited.has(x)` 时，
+              首次点进某一页的那一帧内容区是空的，有回归用例钉住。 */}
+          <SettingsPane active={tab === "general"} mount={paneMounted(tab, "general", visited)}>
             <GeneralSettings />
           </SettingsPane>
-          <SettingsPane active={tab === "cli"} mount={visited.has("cli")}>
+          <SettingsPane active={tab === "cli"} mount={paneMounted(tab, "cli", visited)}>
             <CliSettings />
           </SettingsPane>
-          <SettingsPane active={tab === "dirs"} mount={visited.has("dirs")}>
+          <SettingsPane active={tab === "dirs"} mount={paneMounted(tab, "dirs", visited)}>
             <DirsSettings />
           </SettingsPane>
-          <SettingsPane active={tab === "proxy"} mount={visited.has("proxy")}>
+          <SettingsPane active={tab === "proxy"} mount={paneMounted(tab, "proxy", visited)}>
             <AccelerateSettings />
           </SettingsPane>
-          <SettingsPane active={tab === "deploy"} mount={visited.has("deploy")}>
+          <SettingsPane active={tab === "deploy"} mount={paneMounted(tab, "deploy", visited)}>
             <DeploySettings />
           </SettingsPane>
-          <SettingsPane active={tab === "access"} mount={visited.has("access")}>
+          <SettingsPane active={tab === "access"} mount={paneMounted(tab, "access", visited)}>
             <AccessSettings />
           </SettingsPane>
-          <SettingsPane active={tab === "about"} mount={visited.has("about")}>
+          <SettingsPane active={tab === "about"} mount={paneMounted(tab, "about", visited)}>
             <AboutSettings />
           </SettingsPane>
         </div>
@@ -125,7 +150,13 @@ export function AboutSettings() {
   const info = useAppStore((s) => s.info);
   const version = info?.version ? `v${info.version}` : "";
   return (
-    <div className="mx-auto max-w-2xl space-y-7">
+    <SettingsPage
+      title={t("关于", "About")}
+      desc={t(
+        "把本地 claude CLI 包成可视化 Web 控制台。",
+        "A visual console for the local claude CLI.",
+      )}
+    >
       <div className="flex items-start gap-3">
         <BrandMark size={40} className="shrink-0 text-ink" />
         <div className="min-w-0">
@@ -148,8 +179,8 @@ export function AboutSettings() {
 
       <p className="text-[12.5px] leading-relaxed text-ink-2">
         {t(
-          "把本地 claude CLI 包成可视化 Web 控制台：消息、思考、工具卡片、diff 与审批全部结构化渲染。",
-          "A visual console for the local claude CLI: messages, thinking, tool cards, diffs and approvals rendered structurally.",
+          "消息、思考、工具卡片、diff 与审批全部结构化渲染，不做终端模拟。",
+          "Messages, thinking, tool cards, diffs and approvals are rendered structurally — no terminal emulation.",
         )}
       </p>
 
@@ -172,8 +203,7 @@ export function AboutSettings() {
           </li>
         </ul>
       </Section>
-
-    </div>
+    </SettingsPage>
   );
 }
 
@@ -184,8 +214,10 @@ function NavItem({ active, icon, onClick, children }: { active: boolean; icon: R
       type="button"
       onClick={onClick}
       aria-current={active ? "page" : undefined}
-      className={`flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-[12.5px] transition ${
-        active ? "bg-panel-strong font-medium text-ink" : "text-muted hover:bg-black/5 hover:text-ink"
+      className={`flex shrink-0 items-center gap-2 rounded-[10px] px-3 py-2 text-[12.5px] transition ${
+        active
+          ? "bg-canvas font-medium text-ink shadow-sm dark:bg-line-strong"
+          : "text-muted hover:bg-black/[0.04] hover:text-ink dark:hover:bg-white/[0.06]"
       }`}
     >
       <span className={active ? "text-brand" : ""}>{icon}</span>

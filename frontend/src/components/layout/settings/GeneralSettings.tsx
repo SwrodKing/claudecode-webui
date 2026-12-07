@@ -20,44 +20,10 @@ import { BUSY_ENTER_BEHAVIORS, setBusyEnter, useBusyEnter, type BusyEnterBehavio
 import { detectPlatform, keyboardHint, keysOf } from "../../../lib/shortcuts";
 import { Button } from "../../common/Button";
 import { Select } from "../../common/Select";
-import { SettingRow, SettingRows } from "./Section";
+import { SaveStatus, Segmented, SETTINGS_INPUT, SETTINGS_INPUT_INVALID, SettingRow, SettingRows, SettingsPage, Stepper } from "./Section";
 
 const THEMES = ["light", "dark", "system"] as const;
 const LOCALES = ["zh", "en"] as const;
-
-/** 分段控件（外观 / 语言）：两三项用不到下拉，直接并排更少一次点击。 */
-function Segmented<T extends string>({
-  value,
-  items,
-  ariaLabel,
-  onChange,
-}: {
-  value: T;
-  items: readonly { value: T; label: string }[];
-  ariaLabel: string;
-  onChange: (next: T) => void;
-}) {
-  return (
-    <div role="group" aria-label={ariaLabel} className="inline-flex rounded-lg border border-line-strong p-0.5">
-      {items.map((item) => {
-        const active = value === item.value;
-        return (
-          <button
-            key={item.value}
-            type="button"
-            aria-pressed={active}
-            onClick={() => onChange(item.value)}
-            className={`whitespace-nowrap rounded-md px-2.5 py-1 text-[12px] ${
-              active ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
-            }`}
-          >
-            {item.label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
 
 export function GeneralSettings() {
   const t = useT();
@@ -84,8 +50,7 @@ export function GeneralSettings() {
    */
   const [pendingFontSize, setPendingFontSize] = useState<number | null>(null);
   const shownFontSize = pendingFontSize ?? fontSize;
-  const bumpFontSize = (delta: number) => {
-    const next = Math.min(20, Math.max(12, shownFontSize + delta));
+  const applyFontSize = (next: number) => {
     if (next === shownFontSize) return;
     setPendingFontSize(next);
     void save({ font_size: next }).then(() => setPendingFontSize(null));
@@ -163,16 +128,14 @@ export function GeneralSettings() {
         );
 
   return (
-    <div className="mx-auto max-w-2xl">
-      <div className="flex items-center gap-2">
-        <h3 className="text-[15px] font-semibold text-ink">{t("通用设置", "General")}</h3>
-        {(saving || savedAt) && (
-          <span className="ml-auto text-[10.5px] text-faint">
-            {saving ? t("保存中…", "Saving…") : t("已保存", "Saved")}
-          </span>
-        )}
-      </div>
-
+    <SettingsPage
+      title={t("通用设置", "General")}
+      desc={t(
+        "外观、字号与会话里怎么展示过程。这一页大多只作用于本机浏览器，改完立刻生效。",
+        "Appearance, text size, and how a turn is laid out. Most of these are local to this browser and apply immediately.",
+      )}
+      status={<SaveStatus saving={saving} saved={savedAt !== null} />}
+    >
       <SettingRows>
         <SettingRow title={t("外观", "Appearance")} desc={t("选择浅色、深色，或跟随系统。", "Choose light, dark, or follow the system.")}>
           <Segmented
@@ -224,27 +187,14 @@ export function GeneralSettings() {
           }
         >
           <div className="flex items-center gap-1.5">
-            <div className="inline-flex items-center rounded-lg bg-panel dark:bg-panel-strong">
-              <button
-                type="button"
-                onClick={() => bumpFontSize(-1)}
-                disabled={shownFontSize <= 12}
-                className="h-8 w-8 rounded-l-lg text-[13px] text-muted hover:bg-panel-strong hover:text-ink disabled:opacity-30 dark:hover:bg-line disabled:hover:bg-transparent"
-                aria-label={t("减小字号", "Decrease font size")}
-              >
-                −
-              </button>
-              <span className="w-8 text-center font-mono text-[12.5px] text-ink tabular-nums">{shownFontSize}</span>
-              <button
-                type="button"
-                onClick={() => bumpFontSize(1)}
-                disabled={shownFontSize >= 20}
-                className="h-8 w-8 rounded-r-lg text-[13px] text-muted hover:bg-panel-strong hover:text-ink disabled:opacity-30 dark:hover:bg-line disabled:hover:bg-transparent"
-                aria-label={t("增大字号", "Increase font size")}
-              >
-                +
-              </button>
-            </div>
+            <Stepper
+              value={shownFontSize}
+              min={12}
+              max={20}
+              onChange={applyFontSize}
+              decreaseLabel={t("减小字号", "Decrease font size")}
+              increaseLabel={t("增大字号", "Increase font size")}
+            />
             <span className="text-[11.5px] text-muted">px</span>
           </div>
         </SettingRow>
@@ -326,7 +276,7 @@ export function GeneralSettings() {
                 type="password"
                 value={token}
                 onChange={(e) => setTokenDraft(e.target.value)}
-                className="min-w-0 flex-1 rounded-lg border border-line-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] outline-none focus:border-brand/60"
+                className={`min-w-0 flex-1 font-mono ${SETTINGS_INPUT}`}
                 placeholder="CCWEB_AUTH_TOKEN"
               />
               <button
@@ -402,9 +352,7 @@ export function GeneralSettings() {
               aria-label={t("自定义", "Custom")}
               aria-invalid={labelInvalid || undefined}
               placeholder={t("少女祈祷中", "Waiting on Claude")}
-              className={`w-40 rounded-lg border bg-canvas py-1.5 pl-2.5 pr-10 text-[12px] outline-none focus:border-brand/60 ${
-                labelInvalid ? "border-warn/70" : "border-line-strong"
-              }`}
+              className={`w-40 pr-10 ${SETTINGS_INPUT} ${labelInvalid ? SETTINGS_INPUT_INVALID : ""}`}
             />
             {labelDraft.trim() !== "" && (
               <span
@@ -419,6 +367,6 @@ export function GeneralSettings() {
           </div>
         </SettingRow>
       </SettingRows>
-    </div>
+    </SettingsPage>
   );
 }

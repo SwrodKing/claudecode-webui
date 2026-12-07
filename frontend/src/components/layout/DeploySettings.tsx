@@ -30,7 +30,7 @@ import {
   IconTrash,
 } from "../common/Icons";
 import type { ClaudeJobPhase, ClaudeSource, ClaudeVersion } from "../../transport/types";
-import { Section, SettingRow, SettingRows } from "./settings/Section";
+import { Section, SettingRow, SettingRows, SettingsPage } from "./settings/Section";
 
 const SOURCES: { value: ClaudeSource; zh: string; en: string }[] = [
   { value: "npmmirror", zh: "阿里云镜像", en: "Alibaba Cloud mirror" },
@@ -197,27 +197,18 @@ export function DeploySettings() {
   const pickedInstalled = installed.some((v) => v.version === installVersion);
 
   return (
-    <div className="mx-auto max-w-2xl pb-2">
-      {/* 页头只留标题与一句说明：**「检查更新」不在这里**。
-          它是「安装与更新」那一块的动作（查的是 registry 有什么可装、可升级），
-          钉在页头右上角时读起来像整页的全局动作，离它真正作用的那两行（下载源 /
-          要安装的版本）隔着整份已安装清单。没装任何版本时也不影响：那一块本来就
-          给得出「检查更新」，而顶部提示块会说清「会话起不来、去哪装」。 */}
-      <div className="min-w-0">
-        <h3 className="text-[15px] font-semibold text-ink">{t("部署", "Deployment")}</h3>
-        <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
-          {t(
-            "claude 二进制按版本安装在本机，切换只影响之后新建的会话。",
-            "claude binaries are installed per version on this machine; switching only affects conversations started afterwards.",
-          )}
-        </p>
-      </div>
-
+    <SettingsPage
+      title={t("部署", "Deployment")}
+      desc={t(
+        "claude 二进制按版本安装在本机，切换只影响之后新建的会话。",
+        "claude binaries are installed per version on this machine; switching only affects conversations started afterwards.",
+      )}
+    >
       {/* 需要行动的两种状态各占一块，**已安装且已是最新时这里什么都不画**：
           那种情况下这一页唯一的信息是「跑的是哪个版本」，而下面清单的第一行
           （带「使用中」徽章）已经说了。再摆一张状态卡就是同一句话在同一屏出现两次。 */}
       {installed.length === 0 && !busy ? (
-        <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-warn/40 bg-warn/[0.07] px-3 py-2.5">
+        <div className="flex items-start gap-2.5 rounded-xl border border-warn/40 bg-warn/[0.07] px-3 py-2.5">
           <IconAlert size={14} className="mt-0.5 shrink-0 text-warn" />
           <div className="min-w-0 text-[11.5px] leading-relaxed text-ink">
             <div className="font-medium">{t("尚未安装任何版本", "No version installed")}</div>
@@ -230,7 +221,7 @@ export function DeploySettings() {
           </div>
         </div>
       ) : outdated ? (
-        <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-brand/35 bg-brand-soft px-3 py-2.5">
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-brand/35 bg-brand-soft px-3 py-2.5">
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-brand/15 text-brand">
             <IconDownload size={14} />
           </span>
@@ -246,7 +237,7 @@ export function DeploySettings() {
         </div>
       ) : null}
 
-      <div className="mt-5 space-y-5">
+      <div className="space-y-6">
         <Section
           title={t("已安装版本", "Installed versions")}
           desc={t(
@@ -524,6 +515,6 @@ export function DeploySettings() {
           )}
         </Section>
       </div>
-    </div>
+    </SettingsPage>
   );
 }

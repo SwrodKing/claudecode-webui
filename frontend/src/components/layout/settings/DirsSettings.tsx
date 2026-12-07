@@ -9,6 +9,7 @@ import { useDirsStore } from "../../../store/useDirsStore";
 import { Button } from "../../common/Button";
 import { askConfirm } from "../../common/SystemDialogs";
 import { IconAlert, IconFolder, IconPlus, IconRefresh, IconTrash } from "../../common/Icons";
+import { SettingsPage } from "./Section";
 
 /**
  * 「设置 → 目录」：飞牛授权给本应用的目录。
@@ -134,19 +135,25 @@ export function DirsSettings() {
   };
 
   return (
-    <div className="flex w-full min-w-0 flex-col gap-3">
-      <div className="flex items-center gap-2">
-        <h3 className="min-w-0 flex-1 truncate text-[14px] font-semibold text-ink">{t("已授权目录", "Authorized folders")}</h3>
-        <Button variant="ghost" size="sm" onClick={() => void load()} disabled={loading}>
-          <IconRefresh size={14} className={loading ? "opacity-50" : ""} />
-          {t("刷新", "Refresh")}
-        </Button>
-        <Button variant="primary" size="sm" onClick={() => void add()} disabled={adding}>
-          <IconPlus size={14} />
-          {t("添加目录", "Add folder")}
-        </Button>
-      </div>
-
+    <SettingsPage
+      title={t("已授权目录", "Authorized folders")}
+      desc={t(
+        "claude 只能在这些目录里读写文件与执行命令；不在列表里的路径会被拒绝。",
+        "Claude may only read, write and run commands inside these folders; anything else is refused.",
+      )}
+      status={
+        <>
+          <Button variant="ghost" size="sm" onClick={() => void load()} disabled={loading}>
+            <IconRefresh size={14} className={loading ? "opacity-50" : ""} />
+            {t("刷新", "Refresh")}
+          </Button>
+          <Button variant="primary" size="sm" onClick={() => void add()} disabled={adding}>
+            <IconPlus size={14} />
+            {t("添加目录", "Add folder")}
+          </Button>
+        </>
+      }
+    >
       {notice && <p className="text-[11.5px] leading-relaxed text-muted">{notice}</p>}
 
       {error && (
@@ -194,6 +201,6 @@ export function DirsSettings() {
           ))}
         </ul>
       )}
-    </div>
+    </SettingsPage>
   );
 }
