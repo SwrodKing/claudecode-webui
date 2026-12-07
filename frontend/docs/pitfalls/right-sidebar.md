@@ -163,8 +163,9 @@
 
    - `OfficePane` 是外壳：用 `store.readBytes`（→ `GET /api/fs/blob`）取字节，再渲染
      `React.lazy` 的 `DocxPreview` / `XlsxPreview` / `PptxPreview`。**三个渲染器各自一个
-     chunk**，`OfficePane` 本身很轻、静态 import 到 `FilesPanel` 没问题（FilesPanel 在
-     右侧栏 chunk 里）。不要为了「少一个文件」把 docx-preview 这类重库提到静态 import。
+     chunk**，`OfficePane` 本身很轻、静态 import 到 `FilesPanel` 没问题（右侧栏整体是
+     静态 import 进入口包的，见 ui-motion-settings 规则 25）。不要为了「少一个文件」把
+     docx-preview 这类重库提到静态 import。
    - `FilePreview` 里**先判 Office 类型、再判 `file.binary`**：Office 文件的 binary 一定是
      true，顺序反了显示成「二进制文件，不支持文本预览」。
    - **docx 用 docx-preview**（样式还原值得体积，只解析不执行宏/不取外部关系）；它的

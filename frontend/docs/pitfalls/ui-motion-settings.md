@@ -246,16 +246,23 @@
       不吞的话拖完会把这一组展开/收起，或者弹出「工作区操作」菜单；新的一次
       `pointerdown` 会复位它，不靠超时精确到毫秒。
 
-25. **首屏只留壳层，重的面板按需加载**：`App.tsx` 对 SettingsDrawer / RightSidebar /
+25. **首屏只留壳层，重的面板按需加载**：`App.tsx` 对 SettingsDrawer /
     WorkspaceDialog / FeaturePage 一律 `lazy()` + `Suspense`，不要改回静态 import——
     这几块占了首屏包体的一半（实测主 chunk 604 KB → 382 KB，gzip 173 KB → 118 KB）。
+    **右侧栏是唯一的例外，它是静态 import**（`App.tsx` 文件头）：它是对话区旁边的
+    常驻停靠区，开着侧栏工作时每次冷启动都要用，95 KB（gzip 28 KB）那趟 chunk 往返
+    换不来首屏收益，反而让「打开侧栏」多一次等白。**只有里面的 `TerminalView` 仍
+    `lazy()`**（xterm 339 KB，真的开终端才下）；三个 Office 渲染器同理各自一个 chunk。
+    改这条时别顺手把 `TerminalView` 也提到静态 import。
     模态用 `useLazyMount`：**首次打开才挂载，之后保持挂载**，关闭再打开不会丢表单状态。
     **`lazy()` 只推迟到「第一次渲染」，不推迟到「第一次可见」**：光包一层 `Suspense`
     而不门住，模块照样在首屏下载并求值——组件自己 `if (!open) return null` 挡不了这一步。
     `RightSidebarDock` 踩过：它自己 `mounted=false` 就返回 null，于是「首次打开才拉取」
     只写在注释里，实测 95 KB 的 chunk（文件 / Git / 子代理面板）跟着每一次冷启动一起下。
-    四个按需面板一律 `{mounted && <X/>}`（`settingsMounted` / `workspaceMounted` /
-    `viewMounted` / `rightMounted`）。
+    三个按需面板一律 `{mounted && <X/>}`（`settingsMounted` / `workspaceMounted` /
+    `viewMounted`）。**右侧栏的 `rightMounted` 也留着，但它门的是「子树」不是「代码」**：
+    `FilesPanel` 一挂载就拉根目录、`GitPanel` 一挂载就起仓库状态与 3 秒轮询，
+    侧栏没打开就发这些请求等于每次冷启动白拉一趟文件树。
     **所有 hook 必须在 `if (!open) return null` 之前**：关闭时组件仍挂载、只是早返回 null，
     少渲染一条 hook 就是 React #300（「Rendered fewer hooks than expected」），
     用户看到的是整屏「界面出错了」。`WorkspaceDialog` 踩过一次，有回归用例钉住。

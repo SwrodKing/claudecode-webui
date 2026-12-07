@@ -226,7 +226,9 @@ interface DockProps {
  * 所以这里用 `display: none` 保留整棵子树，PTY 与跑着的命令继续活着；`visible` 传
  * false 让 Git 面板停掉 3 秒一次的订阅——看不见的屏幕上不该继续跑 git。
  *
- * 首次打开前不挂载（`RightSidebar` 是懒加载 chunk，没开过就不该下载）。
+ * 首次打开前不挂载。代码本身是**常加载**的（`App.tsx` 静态 import 它），
+ * 门在这里的是子树：面板一挂载就发请求（文件树拉根目录、Git 起仓库状态与轮询），
+ * 侧栏没打开时不该发。
  */
 export function RightSidebarDock({ open, covered, cwd, onClose }: DockProps) {
   const [mounted, setMounted] = useState(open);
