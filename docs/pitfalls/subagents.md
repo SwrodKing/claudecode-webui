@@ -299,6 +299,13 @@
   三处消费方共用这一份：`backgroundTasks`（归哪个页头列表）、`subagentsOnly`（页头
   「子智能体 N」数几个）、`normalize.wakeSummaryFor`（触发条上写「子代理」还是
   别的角色）——**别用 `background` 代替**，两类都带那个字段。
+  - **轨迹泳道是第四处**（`lib/trace.isSubagentCall`）：它曾经写成「卡片带 `subagent`
+    就算子代理」，于是 `Bash` + `run_in_background`（实时 `task_started` 折进那张卡的
+    `taskType` 是 `local_bash`）在轨迹里占了一条**子代理**泳道、还带一个点开是空的
+    「对话」按钮，而刷新之后回放拿不到 `task_*` 行、同一次调用落回工具泳道——
+    又一条「实时里造出刷新就消失的东西」。**新增一个「这是不是子代理」的判断时，
+    一律走 `isSubagentTask`，不要就地看 `item.subagent` 是否存在**：那个字段的含义
+    只是「这张卡有任务状态」，不是「这是子代理」。
   - **缺 taskType 时不再一律当子代理**（用户截图指出过）：实时帧上的 `task_type`
     常常没有，一条被插话挪到后台的 MCP 调用（CLI 的回执是
     `MCP tool "…" was moved to the background as task …`）就会顶着

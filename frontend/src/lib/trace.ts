@@ -17,8 +17,9 @@
 // 把它画成某个实体就等于把「没测到」说成了「测到了」。
 import { formatDuration } from "./elapsed";
 import type { Item, ToolItem } from "./model";
-import { wakeLabel } from "./model";
+import { isSubagentTask, wakeLabel } from "./model";
 import { toolCategory, turnSpans, type ToolCategory } from "./process";
+import { isAgentToolName } from "./subagents";
 import { toolSummary } from "./tools";
 
 /** 泳道：用户输入 / 模型请求 / 工具调用 / 子代理 / 事件。 */
@@ -111,10 +112,18 @@ function eventDetail(item: Item): string | undefined {
   return undefined;
 }
 
-/** 是不是子代理调用（`Agent` / `Task`，以及带子代理状态的卡片）。 */
+/**
+ * 是不是子代理调用（`Agent` / `Task`）。
+ *
+ * **判据必须与 `model.isSubagentTask` 同一份**（页头的 `subagentsOnly`、
+ * `backgroundTasks`、`wakeSummaryFor` 都用它）。这里曾经写成「卡片带 `subagent`
+ * 就算子代理」，于是 `Bash` + `run_in_background`（实时 `task_started` 会把
+ * `taskType: "local_bash"` 折进那张卡）在轨迹里占了一条**子代理**泳道、还给了一个点开
+ * 是空的「对话」按钮，而刷新之后回放拿不到 `task_*` 行、同一次调用落回工具泳道
+ * ——正是「实时里造出刷新就消失的东西」（用户截图指出）。
+ */
 function isSubagentCall(item: ToolItem): boolean {
-  if (item.subagent) return true;
-  return item.name === "Agent" || item.name === "Task";
+  return isSubagentTask(item.subagent?.taskType, isAgentToolName(item.name));
 }
 
 /** 事件标记：压缩、报错、中断这些「发生过但没有时长」的东西。 */

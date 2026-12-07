@@ -167,6 +167,64 @@ describe("traceTurns", () => {
     expect(span.end).toBe(32_000);
   });
 
+  // 用户截图报过：一条 `Bash` + `run_in_background` 在轨迹里占了**子代理**泳道、
+  // 还带一个点开是空的「对话」按钮；刷新之后（回放没有 task_* 行）它又落回工具泳道。
+  // 判据必须与页头同一份（`model.isSubagentTask`），不是「卡片带 subagent 就算」。
+  it("后台命令不算子代理：它进工具泳道，也不给 agentId", () => {
+    const turns = traceTurns(
+      list(
+        user("u1", 1_000),
+        assistant("a1", 2_000, "跑个后台命令"),
+        tool("t1", 2_000, 2_096, {
+          name: "Bash",
+          toolUseId: "tu-bash",
+          input: { command: "sleep 2", run_in_background: true },
+          task: true,
+          subagent: {
+            taskId: "task-bg",
+            agentId: "task-bg",
+            status: "running",
+            background: true,
+            taskType: "local_bash",
+            description: "后台命令测试",
+          },
+        }),
+      ),
+      false,
+    );
+    const spans = turns[0].spans;
+    expect(spans.filter((s) => s.lane === "subagent")).toHaveLength(0);
+    const span = spans.find((s) => s.lane === "tool")!;
+    expect(span.label).toBe("Bash");
+    expect(span.agentId).toBeUndefined();
+    expect(turns[0].subagentCount).toBe(0);
+  });
+
+  it("缺 taskType 时靠工具名分：Bash 不是子代理，Agent 是", () => {
+    const turns = traceTurns(
+      list(
+        user("u1", 1_000),
+        assistant("a1", 2_000, "并行开两个"),
+        tool("t1", 2_000, 2_100, {
+          name: "Bash",
+          input: { command: "ls", run_in_background: true },
+          subagent: { taskId: "task-bg", status: "running", background: true },
+        }),
+        tool("t2", 2_000, 2_100, {
+          name: "Agent",
+          input: { description: "查依赖" },
+          subagent: { taskId: "task-sub", agentId: "agent-sub", status: "running", background: true },
+        }),
+      ),
+      false,
+    );
+    const lanes = turns[0].spans.map((s) => s.lane);
+    expect(lanes).toContain("tool");
+    expect(turns[0].spans.filter((s) => s.lane === "subagent")).toHaveLength(1);
+    expect(turns[0].spans.find((s) => s.lane === "subagent")!.agentId).toBe("agent-sub");
+    expect(turns[0].subagentCount).toBe(1);
+  });
+
   it("系统事件画成零时长的标记（压缩、报错不会凭空占一段时间）", () => {
     const turns = traceTurns(
       list(
