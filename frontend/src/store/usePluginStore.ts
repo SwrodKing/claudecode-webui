@@ -30,7 +30,6 @@ interface AvailableView {
   loading: boolean;
   query: string;
   market: string;
-  hideInstalled: boolean;
   fetchedAt?: string;
   note?: string;
 }
@@ -42,7 +41,6 @@ const EMPTY_AVAILABLE: AvailableView = {
   loading: false,
   query: "",
   market: "",
-  hideInstalled: false,
 };
 
 interface PluginsState {
@@ -66,8 +64,14 @@ interface PluginsState {
   showMoreAvailable: () => Promise<void>;
   setAvailQuery: (q: string) => void;
   setAvailMarket: (market: string) => void;
-  setAvailHideInstalled: (hide: boolean) => void;
-  install: (id: string, marketplace: string, scope: string) => Promise<void>;
+  /**
+   * 安装插件。
+   *
+   * `cwd` 只在项目级时有意义，且**由调用方指定**：项目级配置写进
+   * `<工作区>/.claude/settings.json`，而「当前对话在哪个工作区」只是个默认值——
+   * 多工作区下经常要把插件装到另一个仓库（与 MCP / 技能两页同一条规矩）。
+   */
+  install: (id: string, marketplace: string, scope: string, cwd?: string) => Promise<void>;
   setEnabled: (id: string, scope: string, enabled: boolean) => Promise<void>;
   update: (id: string, scope: string) => Promise<void>;
   uninstall: (id: string, scope: string, keepData: boolean) => Promise<void>;
@@ -139,7 +143,6 @@ export const usePluginStore = create<PluginsState>((set, get) => {
       const qs = availableQuery({
         q: avail.query,
         market: avail.market,
-        hideInstalled: avail.hideInstalled,
         offset,
         limit: AVAILABLE_PAGE_SIZE,
       });
@@ -216,13 +219,9 @@ export const usePluginStore = create<PluginsState>((set, get) => {
       void fetchAvailable(false);
     },
 
-    setAvailHideInstalled: (hide) => {
-      set({ avail: { ...get().avail, hideInstalled: hide } });
-      void fetchAvailable(false);
-    },
-
-    install: async (id, marketplace, scope) => {
-      const cwd = scope === "project" ? get().cwd : "";
+    install: async (id, marketplace, scope, cwdOverride) => {
+      // 项目级必须落到一个具体工作区：调用方给了就用它，没给才回落到当前对话的 cwd。
+      const cwd = scope === "project" ? (cwdOverride ?? get().cwd) : "";
       // id 里已经带 `@市场`：再传 marketplace 会把「市场名」当来源发给 CLI（它只认
       // owner/repo|https|路径）。只有调用方明确给的是一个来源时才带上。
       const fromSource = marketplace !== "" && /[/:]/.test(marketplace) ? marketplace : "";

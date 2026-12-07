@@ -23,7 +23,8 @@ describe("功能区整页视图", () => {
 
     render(<FeaturePage view="plugins" cwd="" onClose={() => {}} />);
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(screen.getByRole("heading", { name: "插件" })).toBeInTheDocument();
+    // 插件页自己渲染 PageShell（页头右侧是「刷新」），同样是懒加载的 chunk。
+    expect(await screen.findByRole("heading", { name: "插件" })).toBeInTheDocument();
     unmount();
 
     render(<FeaturePage view="mcp" cwd="" onClose={() => {}} />);
@@ -63,10 +64,10 @@ describe("功能区整页视图", () => {
     expect(container.querySelector(".border-t")).toBeNull();
   });
 
-  it("页头的关闭按钮回到对话区", () => {
+  it("页头的关闭按钮回到对话区", async () => {
     const onClose = vi.fn();
     render(<FeaturePage view="plugins" cwd="" onClose={onClose} />);
-    fireEvent.click(screen.getByRole("button", { name: "关闭" }));
+    fireEvent.click(await screen.findByRole("button", { name: "关闭" }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 

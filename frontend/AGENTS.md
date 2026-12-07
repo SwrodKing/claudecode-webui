@@ -100,11 +100,16 @@ src/
                        / Zoomable（ZoomBar + ZoomableImage：图片缩放条与按 zoom 撑开的图）
   components/layout/   Sidebar（工作区/对话列表）/ HoverPreview（悬浮概览外壳）/ ConversationPreview、WorkspacePreview（会话/工作区的概览内容）/ TopBar / TokenGate（访问鉴权页）/ SettingsDrawer（只留导航壳；**常加载**，不 lazy——切页签不再等 chunk，见 docs/pitfalls/ui-motion-settings.md 规则 25）
                        / AuthCallbackPage（飞牛授权回调页，不挂应用壳层）
-                       / FeaturePage（功能区整页视图的外壳与分派：模型 / MCP / 技能三页自己渲染
-                       PageShell，插件页由这里包一层，调度页与历史页各自渲染）
+                       / FeaturePage（功能区整页视图的外壳与分派：模型 / 插件 / MCP / 技能四页自己渲染
+                       PageShell，调度页与历史页各自渲染）
                        / SchedulePage（自动化任务）/ HistoryPage（历史记录）
                        / WorkspaceDialog / ModelsSettings / SkillsSettings / PluginsSettings / McpSettings / SearchSettings / BrowserSettings / DeploySettings
                        / ClaudeInstallPrompt
+  components/layout/plugins/  插件页的分块（布局对齐 DSH 的插件页：页头页签 + 两个独立视图）：
+                       PluginsSettings（壳：页头动作、页签、job 状态、详情切换）/ InstalledTab（已安装，按作用域分组 + 行内开关）
+                       / MarketTab（插件市场：搜索 + 市场来源按钮，来源面板就地展开）
+                       / InstallDialog（点「安装」时弹：选用户级/项目级，项目级再选工作区）
+                       / PluginRow（两页共用的行外壳与标签）/ PluginDetailsView（页内详情视图，不叠模态，只有改插件的动作、没有启停）
   components/layout/settings/  设置页分区：GeneralSettings / CliSettings（子代理限制排在最末、常驻会话数与空闲回收）/ DirsSettings（飞牛已授权目录）/ AccelerateSettings（「加速」页：代理 + npm 镜像源，两项都是会话启动环境变量）/ AccessSettings（TCP 端口与访问密码）/ BashPrefixDialog（免审批命令前缀的编辑弹窗：一行一项 + 标题区三颗按钮）/ Section（设置页的公共骨架与控件：SettingsPage 页头 / SettingRow·SettingRows 行式设置项 / Section 分区 / Segmented 分段 / Stepper 步进器 / SaveStatus 保存状态 / SETTINGS_INPUT 输入框类名——**新增设置页先看这里有没有现成的**，别再各写一份）
   components/chat/     ChatPane / MessageList / Composer / bubbles / ThinkingBlock / ModelMenu
                        / ChangedFilesCard（**最新一轮**轮末的「已编辑 N 个文件」卡，历史轮不画；

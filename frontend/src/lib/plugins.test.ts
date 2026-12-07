@@ -33,11 +33,10 @@ describe("availableQuery", () => {
     expect(availableQuery({})).toBe(`offset=0&limit=${AVAILABLE_PAGE_SIZE}`);
   });
 
-  it("带上搜索、市场与「只看未安装」", () => {
-    const qs = availableQuery({ q: " git commit ", market: "m", hideInstalled: true, offset: 40 });
+  it("带上搜索与市场筛选", () => {
+    const qs = availableQuery({ q: " git commit ", market: "m", offset: 40 });
     expect(qs).toContain("q=git+commit");
     expect(qs).toContain("market=m");
-    expect(qs).toContain("hide_installed=1");
     expect(qs).toContain("offset=40");
   });
 

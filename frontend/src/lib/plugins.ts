@@ -47,7 +47,6 @@ export const AVAILABLE_PAGE_SIZE = 20;
 export function availableQuery(opts: {
   q?: string;
   market?: string;
-  hideInstalled?: boolean;
   offset?: number;
   limit?: number;
 }): string {
@@ -55,7 +54,6 @@ export function availableQuery(opts: {
   const q = (opts.q ?? "").trim();
   if (q) qs.set("q", q);
   if (opts.market) qs.set("market", opts.market);
-  if (opts.hideInstalled) qs.set("hide_installed", "1");
   qs.set("offset", String(Math.max(0, opts.offset ?? 0)));
   qs.set("limit", String(opts.limit ?? AVAILABLE_PAGE_SIZE));
   return qs.toString();
