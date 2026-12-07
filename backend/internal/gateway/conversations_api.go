@@ -1049,15 +1049,39 @@ func (s *Server) handleHistoryExport(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// 一次回放默认回几轮。
+//
+// **为什么按轮而不是按条数 / 字节**：用户读的单位是轮。按条数切会把一轮切成两半
+// （前端 `lib/turns.windowStart` 也守着同一条）；按字节切更糟，切点完全随机。
+//
+// 取 8：实测这台机器上一轮平均几十条 item、几十 KB，8 轮足够让最近的工作全在首屏里，
+// 而 60 轮以上的老对话也不会白白多传几十倍。**这不是「取多少历史」的上限**——
+// 「加载更早」每次再要 8 轮，直到文件头。
+const defaultPageTurns = 8
+
 // handleHistoryTranscript 返回一次对话的原始事件行，前端用与实时流相同的
-// normalize 逻辑回放。id 只允许 UUID 字符，不能拼路径。
+// normalize 逻辑回放。
+//
+// id 只允许 UUID 字符，不能拼路径。
+//
+// 两个可选查询参数控制**尾部窗口**（见 history.scanOptions）：
+//   - `turns`：这一页最多几轮（默认 8，上限 200）；传 0 表示整份。
+//   - `before`：物理行号游标，只回它之前的行（「加载更早」用）。
+//
+// 响应里 `turns` 始终是**整份**轮清单，与窗口无关——前端靠它画刻度条、跳转到
+// 还没加载的轮。
 func (s *Server) handleHistoryTranscript(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.URL.Query().Get("id"))
 	if id == "" {
 		writeErr(w, "missing id", http.StatusBadRequest)
 		return
 	}
-	tr, err := history.LoadTranscript(s.d.HistoryDir, id)
+	opts, err := pageOptions(r)
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	tr, err := history.LoadTranscriptPage(s.d.HistoryDir, id, opts)
 	if err != nil {
 		if errors.Is(err, history.ErrTranscriptNotFound) {
 			writeErr(w, err.Error(), http.StatusNotFound)
@@ -1067,6 +1091,37 @@ func (s *Server) handleHistoryTranscript(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, tr)
+}
+
+// maxPageTurns 是 `turns` 参数的上限。
+//
+// 不设的话一次请求能把整份大转录要走（那条路仍然有 `maxTranscriptLines` / 16 MB
+// 兜底，但配额是给「真的需要」的场景留的，不是给一个随手写的查询参数）。200 轮
+// 远超任何正常阅读窗口。
+const maxPageTurns = 200
+
+// pageOptions 解析 `turns` / `before` 两个查询参数。
+//
+// 缺省（都不给）= 分页默认值；显式 `turns=0` = 整份（导出、调试、老客户端）。
+// **非法值报 400 而不是静默忽略**：把 `turns=abc` 当成默认值会让「为什么我要求
+// 整份却只拿到 8 轮」变成一个查不出来的问题。
+func pageOptions(r *http.Request) (history.ScanOptions, error) {
+	opts := history.ScanOptions{PageTurns: defaultPageTurns}
+	if raw := strings.TrimSpace(r.URL.Query().Get("turns")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 || n > maxPageTurns {
+			return opts, fmt.Errorf("turns 非法（0–%d）", maxPageTurns)
+		}
+		opts.PageTurns = n
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("before")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 || n > injectionBodyRowLimit {
+			return opts, fmt.Errorf("before 非法（0–%d）", injectionBodyRowLimit)
+		}
+		opts.Before = n
+	}
+	return opts, nil
 }
 
 // handleHistoryImage 返回转录里被外置的一张图片的原始字节。

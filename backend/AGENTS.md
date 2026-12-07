@@ -24,6 +24,9 @@ internal/agent/manager    会话池、上限、空闲回收
 internal/history     转录摘要 + 按 id 回放原始事件行 + 子代理旁路转录 + 内联图片外置
                      （images.go：回放时把 base64 换成内容地址，字节落会话旁路目录，
                      见 docs/pitfalls/persistence-replay.md）
+                     + 分页（window.go：尾部按轮切窗口，切点必须落在轮首）
+                     + 整份轮清单（turnoutline.go：对齐 DSH 的 turnOutline，
+                       `Transcript.Turns` 与窗口无关，刻度条靠它）
 internal/project     工作目录枚举/校验、目录浏览器
 internal/workspace   授权目录 + 当前工作区（workspaces.json）
 internal/conversation 对话元数据（conversations.json：归档/置顶/删除/重命名/最近活跃）

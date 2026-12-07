@@ -22,6 +22,7 @@ src/
   lib/transcriptRows.ts 转录行的判定（是否提问 / 插话 / 注入行），normalize 与 usage 共用
   lib/transcript.ts    转录 → 消息流（itemsFromTranscript）：逐行归一 + 轮用量回填
                        + 子代理结算 + 截断提示（打开/重连/补读三条路径共用）
+                       + prependOlderPage（分页「加载更早」：接旧页并重排 seq）
   lib/diff.ts          Edit 卡片的 diff 构造
   lib/runtime.ts       baseurl / token / fetch 封装
   lib/i18n.tsx         极简双语（useT(中文, English)）

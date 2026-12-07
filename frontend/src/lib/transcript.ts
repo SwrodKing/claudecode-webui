@@ -29,6 +29,9 @@ import { goalRowWorthShowing, goalStatusOf } from "./transcriptRows";
  * 步骤依次是：逐行归一（带 `replay` 标记）、回填每轮用量、结算子代理、标注截断。
  * 顺序不能换——用量要靠归一之后的列表定位「这一轮最后一条回答」，子代理结算
  * 要能找到对应的工具卡片。
+ *
+ * **只处理给定的这一页**：分页之后 `tr.lines` 只有尾部几轮，窗口外的轮没有行、
+ * 也就没有任何东西可折。接更早的一页见 `prependOlderPage`。
  */
 export function itemsFromTranscript(tr: TranscriptPayload): Item[] {
   let next: Item[] = [];
@@ -68,6 +71,10 @@ export function itemsFromTranscript(tr: TranscriptPayload): Item[] {
   next = mergeInjections(next, flattenInjectionSets(tr.injection_sets));
   // 转录里没有 result 行（claude 只把 result 写 stdout），所以「本轮耗时 ·
   // 输出 tok」必须从 assistant / api-request 行自己推，否则刷新后全丢。
+  //
+  // 分页之后 `turnsFromTranscript` 只看得到**这一页**的轮：窗口外的轮在这里一行都
+  // 没有，也就推不出任何用量。那是正确的——那些轮的用量本来就没随这一页下发，
+  // 翻到更早那一页时会各自算各自的。
   next = attachTurnUsage(next, turnsFromTranscript(tr.lines ?? [], tr.interjected_uuids));
   // 子代理的收尾状态只在 `subagents/*.meta.json` 里：主转录没有 `system/task_*`，
   // 被中断（TaskStop）的那些连 `<task-notification>` 都不写——不在这里结算，
@@ -77,6 +84,28 @@ export function itemsFromTranscript(tr: TranscriptPayload): Item[] {
   // 这段对话本来就这么短。
   if (tr.truncated) next = prependSystem(next, "更早的消息已被省略（只保留最近一段转录）");
   return next;
+}
+
+/**
+ * 把「更早的一页」接在已有消息流**前面**（分页的「加载更早」）。
+ *
+ * 为什么不直接 `[...older, ...existing]`：两边的 `seq` 都是在各自那份 `items` 上
+ * 从 0 数出来的，接起来就有两套重复的号。`lib/turns` 拿 `seq` 当稳定标识（刻度条
+ * 跳转、`windowStart` 的锚点），重复的号会让「点第 5 轮」跳到别的轮上。
+ *
+ * 所以接完**统一重排**：`seq` 按最终顺序 0..n-1 重新编号。`id` 不用管——它是
+ * 模块级的自增计数器 `nextId()`，全局唯一，两份拼起来也不会撞。
+ *
+ * `older` 里可能有与 `existing` 重复的条目（交界处：同一轮的前半段被分到两页）。
+ * 按 `id` 去重，保留**更早那一份**——它才是这条消息第一次出现的位置。
+ */
+export function prependOlderPage(older: Item[], existing: Item[]): Item[] {
+  if (older.length === 0) return existing;
+  if (existing.length === 0) return older;
+  const seen = new Set(older.map((it) => it.id));
+  const merged = [...older, ...existing.filter((it) => !seen.has(it.id))];
+  // 只在真的需要时造新数组：没有变化的条目沿用原对象，`MessageRow` 的 memo 才不失效。
+  return merged.map((it, index) => (it.seq === index ? it : { ...it, seq: index }));
 }
 
 /**
@@ -109,12 +138,41 @@ export function flattenInjectionSets(sets: readonly InjectionSet[] | undefined):
  *
  * 拿到的已经是**去重后的新增项**（后端按「同类型同正文在整个会话里出现过」过滤），
  * 所以这里不需要再判重复。
+ *
+ * ## 分页之后必须丢掉窗口外的摘要
+ *
+ * 后端按**整份**会话来扫注入清单（去重规则是「整个会话里出现过没有」，只看窗口会让
+ * 重复判断失真）。分页时 `lines` 只有尾部几轮，于是清单里有一大堆**早于窗口的 row**。
+ *
+ * 那些 row 在 `items` 里找不到落点，上面的循环会把它们全部插在第一条之前——典型症状
+ * 是**刷新之后，首轮的「上下文注入 · MCP 说明 / 技能清单 / 项目说明文件」变成一堆
+ * 独立条目，看起来像单独的一轮**（用户截图报过）。
+ *
+ * 所以只保留 `row >= minRow` 那一段：`minRow` 取消息流里最小的 row（窗口首行的
+ * 物理行号）。**上界不设**——注入行常常写在轮首**之后**（行号比这一轮的任何回放行
+ * 都大，因为它本身不在 `Lines` 里），拿 `maxRow` 当上界会把这轮自己的注入也滤掉
+ * （实测：`rows:[1]` 的窗口把 row 2/3 的 `skill_listing` / `instructions` 全丢了，
+ * 界面上首轮的注入整块消失）。
+ *
+ * 被窗口**后**丢掉的那几行（`PageTurns` 裁掉的是前面几轮，不影响这里）不属于这种情况：
+ * 那些轮的 row 本来就 ≤ `minRow`，已经被下界挡住了。
+ *
+ * `items` 里一条 row 都没有时（老后端 / 纯运行时条目）退回旧行为：那时整份下发，
+ * 清单本来就只含窗口内的东西。
  */
 export function mergeInjections(items: Item[], injections: readonly InjectionSummary[] | undefined): Item[] {
   if (!injections || injections.length === 0) return items;
+  // 窗口的物理行号**下界**。
+  let minRow = Number.POSITIVE_INFINITY;
+  for (const it of items) {
+    if (it.row === undefined) continue;
+    if (it.row < minRow) minRow = it.row;
+  }
+  const inWindow = Number.isFinite(minRow) ? injections.filter((inj) => inj.row >= minRow) : injections;
+  if (inWindow.length === 0) return items;
   // 摘要已经是磁盘顺序（后端按物理行号扫描），但仍按 row 排一遍：将来后端若改成
   // 分段扫描，顺序就不再天然成立，而这里排一次是免费的。
-  const sorted = [...injections].sort((a, b) => a.row - b.row);
+  const sorted = [...inWindow].sort((a, b) => a.row - b.row);
   const out: Item[] = [];
   let cursor = 0;
   for (const inj of sorted) {

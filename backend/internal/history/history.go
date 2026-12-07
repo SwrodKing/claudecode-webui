@@ -1002,6 +1002,55 @@ type Transcript struct {
 	// 按轮打包而不是给一个大列表：CLI 对没变的注入**不重写**，60% 的后续轮一条
 	// attachment 都没有。逐条下发时前端分不清「这一轮没注入」与「还没读到」。
 	InjectionSets []InjectionSet `json:"injection_sets,omitempty"`
+	// Turns 是**整份对话**的轮清单（对齐 DSH 的 `turnOutline`）。
+	//
+	// 与 `Lines` 的关系：`Lines` 可能只是尾部窗口（见 `Before`），而轮清单永远是整份
+	// 的——没有它，分页之后刻度条与「跳到某一轮」就只能看见已加载的那几轮，用户
+	// 会以为更早的对话不存在。
+	//
+	// **比 `Lines` 更早的轮也要在里面**：清单只带预览（提问首行 / 回答首行，各有
+	// 字符上限），体积与轮数线性相关（实测 50 轮约 6 KB），换掉的是「整份转录」。
+	Turns []TurnOutline `json:"turns,omitempty"`
+	// MoreBefore 表示 `Lines` 前面还有没下发的行（`Before` 生效了）。
+	// 前端据此显示「加载更早」，并记住 `Before` 当作下一页的游标。
+	MoreBefore bool `json:"more_before,omitempty"`
+	// FirstSeq 是 `Lines[0]` 在**整份回放序列**里的序号（0 基）。
+	//
+	// 窗口从中间开始时它不为 0。前端拿 `TurnOutline.Seq - FirstSeq` 换算成窗口内
+	// 下标（`Seq` 与它同一套坐标系，见 `TurnOutline`）。老后端不返回它 → 前端按 0
+	// 处理，那时整份下发、两者本来相等。
+	FirstSeq int `json:"first_seq,omitempty"`
+	// FirstRow 是 `Lines[0]` 的物理行号；下一页的 `before` 游标就用它。
+	//
+	// **不直接用 `Rows[0]` 是有意的**：`Rows` 是可选字段（老后端没有），而游标不能
+	// 因此退化成 0（那会让「加载更早」永远停在第一页、无限重复同一段）。
+	FirstRow int `json:"first_row,omitempty"`
+}
+
+// TurnOutline 是轮清单里的一条：整份对话里每一轮都要有，**不管它的行有没有下发**。
+//
+// 字段刻意只留「跳转与预览」用得上的：`Seq` 是这一轮第一个可回放行在**整份转录
+// 坐标系**里的下标（0 基，与 `Transcript.Rows` 同一套语义，但不含被过滤的行号——
+// 它是回放序号，不是物理行号），`Row` 是物理行号（分页游标与分叉都用它）。
+type TurnOutline struct {
+	// Index 是轮号（0 基，按轮首 user 行数）。
+	Index int `json:"index"`
+	// Seq 是这一轮在**完整回放序列**里的起始下标：前端拿它当「跳到这一轮」的目标。
+	//
+	// **不是 `Lines` 的下标**：分页之后 `Lines` 从中间开始，两者的偏移差就是
+	// `Lines[0]` 的 `Seq`。前端用 `Seq - firstSeq` 换算成窗口内的位置。
+	Seq int `json:"seq"`
+	// Row 是这一轮轮首行在 jsonl 里的**物理行号**（0 基）。
+	//
+	// 分页游标用它：`before` 传「上一页第一轮的 Row」，后端就从那一行往前取。
+	// 用物理行号而不是回放序号，是因为后端必须能在不重建整份回放的前提下找到切点。
+	Row int `json:"row"`
+	// Prompt 是提问的首行摘要（空白折叠、50 字符上限），没有可读提问时为空串
+	// （只发了图片的轮、纯命令回显的轮）。
+	Prompt string `json:"prompt,omitempty"`
+	// Reply 是这一轮**最后一条带正文的助手消息**的首行摘要（120 字符上限）。
+	// 轮还在跑或者被中断、没有任何正文时为空串。
+	Reply string `json:"reply,omitempty"`
 }
 
 // interjectionsFile 是插话记账文件的名字，与转录同目录（`<project>/<session>/`）。
@@ -1119,10 +1168,24 @@ var (
 	maxTranscriptBytes = 16 << 20
 )
 
-// LoadTranscript 按会话 id 找到转录并读取可回放的行。
+// LoadTranscript 按会话 id 找到转录并读取可回放的行（整份）。
 //
 // id 来自历史列表 / 对话元数据，只接受字母数字与 '-' '_'，不能拼路径。
+//
+// **整份**是「不分页」那条路：内部测试、导出、以及没有给窗口参数的调用方。前端打开
+// 对话走的是 `LoadTranscriptPage`（只回尾部几轮）。
 func LoadTranscript(projectsDir, id string) (Transcript, error) {
+	return LoadTranscriptPage(projectsDir, id, ScanOptions{})
+}
+
+// LoadTranscriptPage 按 id 读一份转录，只回**尾部窗口**（见 `ScanOptions`）。
+//
+// 与 `LoadTranscript` 是同一个实现，区别只在窗口参数：`opts` 零值时两者完全等价，
+// 所以不存在「分页路径与整份路径行为不一致」这类问题。
+//
+// **轮清单永远是整份**：即使 `PageTurns` 只给 3 轮，`Turns` 里也有全部轮，前端才能
+// 从刻度条跳到还没加载的轮。
+func LoadTranscriptPage(projectsDir, id string, opts ScanOptions) (Transcript, error) {
 	if !validSessionID(id) {
 		return Transcript{}, ErrTranscriptNotFound
 	}
@@ -1139,7 +1202,7 @@ func LoadTranscript(projectsDir, id string) (Transcript, error) {
 	//
 	// 图片外置的落点与会话旁路目录同级（`<project>/<session>/images/`），
 	// 所以 `DeleteTranscript` 删会话目录时它们跟着走、`cloneSidecar` 分叉时跟着复制。
-	tr, err := scanTranscript(f, id, false, newImageStore(filepath.Join(filepath.Dir(path), id)))
+	tr, err := scanTranscript(f, id, false, newImageStore(filepath.Join(filepath.Dir(path), id)), opts)
 	if err != nil {
 		return Transcript{}, err
 	}
@@ -1710,12 +1773,16 @@ func isToolResultRow(line []byte) bool {
 //
 // keepSidechain 在两种调用里相反：主转录要丢掉 sidechain（那是子代理的话），
 // 而子代理自己的转录文件里每一行都带 isSidechain，正是要保留的内容。
-func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageStore) (Transcript, error) {
+func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageStore, opts ScanOptions) (Transcript, error) {
 	out := Transcript{ID: id, Lines: make([]json.RawMessage, 0, 128), Rows: make([]int, 0, 128)}
-	total := 0
+	// win 累积窗口内容并守住行数 / 字节上限（见 window.go）。
+	win := newWindow(opts)
 	// physical 是**文件里的物理行号**（0 基，含被过滤掉的行）：`Rows` 要用它，
 	// 而 `out.Lines` 的下标是「回放序号」，两者不能混。
 	physical := 0
+	// turns 收整份轮清单：**不管这一轮的行有没有下发**。分页之后 `Lines` 只有尾部，
+	// 而清单必须完整——否则用户以为更早的对话不存在。
+	turns := newTurnCollector()
 	// injections 跟着这次扫描一起积累：注入摘要与回放行走的是同一份文件、同一个
 	// 物理行号坐标系，分开扫两遍只会让两份结果漂移。
 	injections := newInjectionScanner(0)
@@ -1764,32 +1831,67 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageSto
 		if out.Cwd == "" && meta.Cwd != "" {
 			out.Cwd = meta.Cwd
 		}
+		// **序号先记下来**：不管这一行最终收不收，它都在整份回放序列里占一格。
+		// 轮清单的 `Seq` 与窗口的 `FirstSeq` 用的是同一个计数器，漏计一格就让
+		// 刻度条整体错位。
+		seq := win.seqOf()
 		// 轮首 user 行推进轮号（注入按轮分组，见 `InjectionSet`）。判据与前端
 		// `isPromptRow` 的轮切分对齐：工具回包与 meta / 压缩续接行都不算新一轮——
 		// 用错了会让「有工具调用的那一轮」被切成好几段，界面上一轮变成多轮。
-		if meta.Type == "user" && !meta.IsMeta && !meta.IsCompactSummary &&
-			!meta.IsVisibleInTranscriptOnly && !meta.IsSidechain && !isToolResultRow(line) {
+		//
+		// **轮清单与注入清单在同一条判据上分叉**：轮清单要整份（含窗口外的轮），
+		// 注入只收窗口内的。`isTurnStart` 是唯一的判据来源，别在两处各写一遍。
+		turnStart := isTurnStartRow(meta.Type, meta.IsMeta, meta.IsCompactSummary,
+			meta.IsVisibleInTranscriptOnly, meta.IsSidechain, line)
+		if turnStart {
 			injections.turnStart()
 		}
+		// 窗口外（`before` 之外）的行：轮清单照样要记（见下），但**行与注入都不下发**。
+		stale := win.gated(row)
 		// 上下文注入的摘要（见 `Injection`）。**放在所有过滤之前**：这些行本来就是
 		// `attachment`，后面那个 switch 会整类丢掉；而插话 / 目标状态虽然也是
 		// attachment，却各有自己的渲染路径，由 `injectionScanner` 排除。
 		// 摘要**不在 `Transcript` 上逐条回传**，按轮打包见 `InjectionSets`。
-		injections.observe(meta.Attachment.Type, meta.RenderedRole, meta.Rendered, attachmentOf(line), row)
+		//
+		// **窗口外的注入一条都不能收**：前端 `mergeInjections` 是按 `row` 把它们插回
+		// 消息流原位的，而窗口里根本没有那些 row——它们会被一股脑插在**第一行之前**，
+		// 变成一堆独立条目（典型症状：分页之后刷新，首轮的「上下文注入 · MCP 说明」
+		// 等三行被渲染成单独的一轮）。注入只对**这一页真的下发了的行**有意义。
+		if !stale {
+			injections.observe(meta.Attachment.Type, meta.RenderedRole, meta.Rendered, attachmentOf(line), row)
+		}
+		if turnStart {
+			// `seq` 是这一轮在整份序列里的起点，`row` 是物理行号。
+			// `win.beginTurn` 记的是窗口内的下标（按轮裁剪要用），所以只有窗口内的
+			// 轮才登记——窗口外的轮本来就不在 `win.lines` 里。
+			if !stale {
+				win.beginTurn()
+			}
+			turns.turnStart(seq, row)
+			turns.setPrompt(lineText(line))
+		}
+		// 助手正文：记下这一轮**最新**一条的预览（轮到结尾才落定，见 `turnCollector`）。
+		//
+		// **必须放在 `stale` 早退之前**：轮清单是整份的，窗口外那几轮也要有回答
+		// 预览——否则「还有 11 轮没加载」的悬停卡片里只有提问、没有回答，与窗口内
+		// 的轮长得不一样（同一个字段在两处语义不同，是最容易留下误解的那种不一致）。
+		// 轮还在跑 / 被中断时 `pendingReply` 是空串，`settleReply` 会跳过。
+		//
+		// **但 sidechain 与 meta 必须挡掉**（`isTurnStartRow` 之外还要单独判一次）：
+		// 子代理的回答写在同一份文件里，只带 `isSidechain: true`。不挡的话「这一轮
+		// 答了什么」会变成子代理说的话——界面上显示一句与实际回答无关的摘要，
+		// 而主对话的真实回答被它盖掉（`setReply` 取的是最新一条）。
+		if meta.Type == "assistant" && !meta.IsSidechain && !meta.IsMeta {
+			turns.setReply(lineText(line))
+		}
+		if stale {
+			return true
+		}
 		// 被吸收的插话：只要 source_uuid 出现在插话记账里就放行。判据用记账文件
 		// （`interjected` 在下面才读得到，这里先按类型收下，真正的判定在前端——
 		// 后端不该为了这一条把记账文件提前读进来，而 attachment 行本身量很小）。
 		if meta.Type == "attachment" && meta.Attachment.Type == "queued_command" && meta.Attachment.SourceUUID != "" {
-			copied := append(json.RawMessage(nil), line...)
-			out.Lines = append(out.Lines, copied)
-			out.Rows = append(out.Rows, row)
-			total += len(copied)
-			for len(out.Lines) > maxTranscriptLines || (total > maxTranscriptBytes && len(out.Lines) > 1) {
-				total -= len(out.Lines[0])
-				out.Lines = out.Lines[1:]
-				out.Rows = out.Rows[1:]
-				out.Truncated = true
-			}
+			win.push(line, row, seq)
 			return true
 		}
 		if meta.IsMeta || (meta.IsSidechain && !keepSidechain) {
@@ -1815,16 +1917,7 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageSto
 		// 只放行这一种：别的 attachment（`deferred_tools_record` 之类）仍然丢掉，
 		// 它们的量可能不小，而且前端也不渲染。
 		if meta.Type == "attachment" && meta.Attachment.Type == "goal_status" {
-			copied := append(json.RawMessage(nil), line...)
-			out.Lines = append(out.Lines, copied)
-			out.Rows = append(out.Rows, row)
-			total += len(copied)
-			for len(out.Lines) > maxTranscriptLines || (total > maxTranscriptBytes && len(out.Lines) > 1) {
-				total -= len(out.Lines[0])
-				out.Lines = out.Lines[1:]
-				out.Rows = out.Rows[1:]
-				out.Truncated = true
-			}
+			win.push(line, row, seq)
 			return true
 		}
 		switch meta.Type {
@@ -1832,35 +1925,49 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageSto
 		default:
 			return true
 		}
-		// line 的底层数组会被复用，必须复制后再保留。
-		copied := append(json.RawMessage(nil), line...)
-		// 内联图片外置（见 images.go）：把 `source.data` 换成内容地址，字节落到
-		// 会话旁路目录，前端改用 `/api/history/image` 取。**在复制之后、入账之前**：
-		// 截断按 `total` 算字节预算，先外置才能让「16 MB 窗口」装下更多真正的消息
-		// （以前一张截图就吃掉几 MB 配额，把更早的文字挤出回放范围）。
-		if images != nil {
-			if lean, changed := externalizeLine(copied, images); changed {
-				copied = lean
-			}
-		}
-		out.Lines = append(out.Lines, copied)
-		out.Rows = append(out.Rows, row)
-		total += len(copied)
-		// 截断时**两片一起剪**：`Rows` 与 `Lines` 必须严格一一对应，只剪一边就
-		// 会让行号整体错位（那正是「点第 12 行分叉，出来开头第 12 行」的成因）。
-		for len(out.Lines) > maxTranscriptLines || (total > maxTranscriptBytes && len(out.Lines) > 1) {
-			total -= len(out.Lines[0])
-			out.Lines = out.Lines[1:]
-			out.Rows = out.Rows[1:]
-			out.Truncated = true
-		}
+		// line 的底层数组会被复用，必须复制后再保留（`win.push` 内部会复制）。
+		// 内联图片外置（见 images.go）：先改再收，截断预算算的是外置之后的体积。
+		lean := externalizeOrKeep(line, images)
+		win.push(lean, row, seq)
 		return true
 	})
 	if err != nil {
 		return Transcript{}, err
 	}
 	out.InjectionSets = injections.sets
+	out.Turns = turns.finish()
+	win.result(&out)
 	return out, nil
+}
+
+// isTurnStartRow 判断这一行是不是「一轮的开始」。
+//
+// **这是轮切分的唯一判据来源**：注入清单、轮清单、列表摘要三处都用它，别在两处各
+// 写一遍（漏一条的表现是「有工具调用的那一轮被切成几段」，界面上轮次与用量全错）。
+//
+// 与前端 `lib/transcriptRows.isPromptRow` 是同一条规则的两份镜像：**两边都要改**。
+func isTurnStartRow(typ string, isMeta, isCompactSummary, isVisibleInTranscriptOnly, isSidechain bool, line []byte) bool {
+	if typ != "user" || isMeta || isCompactSummary || isVisibleInTranscriptOnly || isSidechain {
+		return false
+	}
+	return !isToolResultRow(line)
+}
+
+// externalizeOrKeep 把内联图片换成内容地址；没有图片或没改成时返回原行。
+//
+// 单独抽出来是为了让调用点读起来是「一行代码」——`scanTranscript` 那段已经很长，
+// 再嵌一个 `if changed` 就看不到主线了。
+func externalizeOrKeep(line []byte, images *imageStore) []byte {
+	if images == nil {
+		return line
+	}
+	// 先复制：`line` 的底层数组会被 `scanLines` 复用，直接交给 `externalizeLine`
+	// 再收进窗口时，窗口里留下的可能是被下一行覆盖过的内容。
+	copied := append([]byte(nil), line...)
+	if lean, changed := externalizeLine(copied, images); changed {
+		return lean
+	}
+	return copied
 }
 
 // maxInjectionBody 是一次正文回传的上限（**字符数**，不是字节）。
@@ -2533,7 +2640,7 @@ func LoadSubagentTranscript(projectsDir, sessionID, agentID string) (SubagentTra
 	// 子代理转录里的图片也外置：它们落在**主会话**的 `images/` 下（与主转录共用一份
 	// 内容寻址目录），所以 `ImagePath(projectsDir, sessionID, sha)` 对两边都成立，
 	// 删除 / 分叉也只需处理会话目录一处。
-	tr, err := scanTranscript(f, agentID, true, newImageStore(filepath.Join(filepath.Dir(path), sessionID)))
+	tr, err := scanTranscript(f, agentID, true, newImageStore(filepath.Join(filepath.Dir(path), sessionID)), ScanOptions{})
 	if err != nil {
 		return SubagentTranscript{}, err
 	}

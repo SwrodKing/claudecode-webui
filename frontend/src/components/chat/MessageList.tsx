@@ -834,6 +834,15 @@ export function MessageList({
    */
   const sessionIdForImages = useAppStore((s) => resetKey ?? s.activeId ?? "");
   /**
+   * 历史分页状态（游标 / 有没有更早的一页 / 整份轮清单）。
+   *
+   * `pageId` 与 `sessionIdForImages` 同一口径：这份消息流属于哪条对话，就翻哪条
+   * 的历史。订阅整格而不是整份 Record：别的对话翻页时不该让这一页重渲染。
+   */
+  const pageId = sessionIdForImages;
+  const page = useAppStore((s) => (pageId ? s.historyPages[pageId] : undefined));
+  const loadOlderPage = useAppStore((s) => s.loadOlderPage);
+  /**
    * 用户手动开合过的轮：键是轮头（用户消息 / 唤醒条）的 id，值是「要不要展开」。
    * 记下来之后自动逻辑不再改它——点开历史轮就该一直开着。
    */
@@ -1592,7 +1601,27 @@ export function MessageList({
     // 展开更早的消息会把视口上方整段变高：先把视线所在的那一行记下来，
     // 展开后由「内容变化」那个 layout effect 按它还原。
     captureAnchor();
-    setLimit((n) => n + VISIBLE_STEP);
+    /**
+     * 两级「更早」，按顺序都要照顾：
+     *
+     *  ① **本地还有没显示的行**（`hidden > 0`）：先把窗口放大，这一步不联网。
+     *     一份转录的尾部几轮就可能超过 `VISIBLE_STEP`，那时「加载更早」只是
+     *     「把已经下载好的多显示几条」。
+     *  ② **本地已经到底了，但后端还有更早的页**（`page.more`）：回后端要一页。
+     *     分页引入前这里就是死路——按钮消失或点了没反应。
+     *
+     * 顺序不能反：先要一页再放大窗口的话，新页会被 `VISIBLE_STEP` 的窗口挡在
+     * 外面，用户看到的是「点了、转了一下、什么都没出现」。
+     */
+    if (hidden > 0) {
+      setLimit((n) => n + VISIBLE_STEP);
+      return;
+    }
+    if (!page?.more || page.loading) return;
+    void loadOlderPage(pageId).then((loaded) => {
+      // 装上了就把窗口放到「装进来的条数 + 一屏」，否则新内容仍在窗口之外。
+      if (loaded > 0) setLimit((n) => n + loaded);
+    });
   };
 
   if (items.length === 0) {
@@ -1647,14 +1676,25 @@ export function MessageList({
             间距——两层各管一段，缺一层就会有一处贴在一起。
           */}
           <div className={dense ? "" : "space-y-5"}>
-            {hidden > 0 && (
+            {/* 「加载更早」有两个来源，按 `loadEarlier` 里的顺序判：
+                  ① 本地窗口还没放满（`hidden > 0`）——不联网，只是多显示几条；
+                  ② 本地到底了但后端还有更早的页（`page.more`）——回后端要一页。
+                两者都没有时整块不渲染（不再摆一个点了没反应的按钮）。 */}
+            {(hidden > 0 || page?.more) && (
               <div className={`flex justify-center ${dense ? "mt-3" : ""}`}>
                 <button
                   type="button"
                   onClick={loadEarlier}
-                  className="rounded-full border border-line-strong bg-canvas px-3 py-1 chat-secondary text-muted transition hover:bg-panel-strong hover:text-ink"
+                  disabled={page?.loading === true}
+                  className="rounded-full border border-line-strong bg-canvas px-3 py-1 chat-secondary text-muted transition hover:bg-panel-strong hover:text-ink disabled:opacity-60"
                 >
-                  {t(`加载更早的 ${Math.min(VISIBLE_STEP, hidden)} 条`, `Load ${Math.min(VISIBLE_STEP, hidden)} earlier`)}
+                  {page?.loading
+                    ? t("正在加载更早的消息", "Loading earlier")
+                    : hidden > 0
+                      ? t(`加载更早的 ${Math.min(VISIBLE_STEP, hidden)} 条`, `Load ${Math.min(VISIBLE_STEP, hidden)} earlier`)
+                      : /* 本地已经没有可显示的了，这一页得回后端要。不写条数——
+                           还没取回来，写一个数字就是编的。 */
+                        t("加载更早的消息", "Load earlier")}
                 </button>
               </div>
             )}
@@ -1678,13 +1718,36 @@ export function MessageList({
       </div>
 
       {/* 刻度栏只在 md 以上出现：手机上那 20px 是从正文里硬挤出来的，3px 高的
-          刻度也不好点，横向滑动还容易误触。手机上保留原生滚动条作为「还能滚」的提示。 */}
+          刻度也不好点，横向滑动还容易误触。手机上保留原生滚动条作为「还能滚」的提示。
+
+          **只画已加载的轮**：刻度条靠 DOM 测量（`turnTops`）画当前位置、靠点击跳转，
+          而窗口外的轮在页面上没有元素——画出来会是一批点了没反应的刻度。
+          更早的轮通过「加载更早」一页页翻上来，翻上来之后自然会多出对应的刻度。 */}
       {turns.length >= 2 && (
         <div
           data-testid="turn-rail"
           className="pointer-events-none absolute bottom-16 right-1 top-6 hidden w-5 items-center justify-center md:flex"
         >
           <div className="dsh-scroll-none pointer-events-auto flex max-h-full flex-col items-end gap-[3px] overflow-y-auto py-1 pr-0.5">
+            {/* 顶部那一小格是「还有更早的内容没加载」的提示：它不可点（点了也没
+                东西可跳），只把余量说出来，免得用户以为这段对话只有现在这些。
+
+                **按轮数算，但不冒充精确值**：`page.turns` 是整份轮清单、
+                `turns` 是已加载的轮；两者相减就是还没加载的轮数。但「还有更早的」
+                也可能只是同一轮的尾巴被窗口挡着（这时差值是 0），所以差值为 0 时
+                说「还有更早的内容」而不是「还有 0 轮」——一个 0 会让提示显得荒诞。 */}
+            {page?.more && (
+              <span
+                data-testid="turn-rail-more"
+                title={(() => {
+                  const notLoaded = (page.turns?.length ?? 0) - turns.length;
+                  return notLoaded > 0
+                    ? t(`还有 ${notLoaded} 轮没加载`, `${notLoaded} earlier turns not loaded`)
+                    : t("还有更早的内容没加载", "Earlier content not loaded");
+                })()}
+                className="mb-1 h-[3px] w-2.5 shrink-0 rounded-full bg-line-strong"
+              />
+            )}
             {turns.map((turn, index) => (
               <button
                 key={turn.id}

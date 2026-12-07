@@ -11,7 +11,7 @@
 import { create } from "zustand";
 import { apiFetch, setToken } from "../lib/runtime";
 import { errText, httpStatusOf } from "../lib/errors";
-import { flattenInjectionSets, itemsFromTranscript, tailGoalItems } from "../lib/transcript";
+import { flattenInjectionSets, itemsFromTranscript, prependOlderPage, tailGoalItems } from "../lib/transcript";
 import { nextId } from "../lib/normalize/raw";
 import { LOCATE_BATCH, applyRows, pendingRowKeys } from "./rowLocate";
 import {
@@ -79,6 +79,7 @@ import type {
   SkillsPayload,
   SubagentState,
   TranscriptPayload,
+  TurnOutline,
   WireAttachment,
   WireEvent,
   WorkspaceEntry,
@@ -273,6 +274,18 @@ interface AppState {
    * 「内容还没到」（输入框照常，只是别下结论说这是新对话）。
    */
   replayingHistory: Record<string, boolean>;
+  /**
+   * 历史分页的游标与轮清单：`historyPages[sid]`。
+   *
+   * 后端只回尾部几轮（`turns` 参数），更早的按需再要。「加载更早」要两样东西：
+   *   - `before`：下一页的游标（上一页 `first_row`），没有它就会重复拉同一段；
+   *   - `turns`：**整份**轮清单，刻度条与「跳到某一轮」要用它——窗口外的轮在
+   *     `items` 里没有条目，只有这份清单知道它们存在。
+   *
+   * 与 `items` 分开存：`items` 是渲染模型（几百条 memo 化的行），这份只有几十个
+   * 小对象。混在一起的话，翻页时整份 `items` 的引用会变，所有行跟着重渲染。
+   */
+  historyPages: Record<string, HistoryPage>;
 
   projects: ProjectEntry[];
   sessions: SessionInfo[];
@@ -604,6 +617,16 @@ interface AppState {
    */
   openConversation: (id: string, force?: boolean, onHistory?: () => void) => Promise<boolean>;
   /**
+   * 往前再要一页历史（分页的「加载更早」）。
+   *
+   * 与 `MessageList` 原来的「就地展开更多条」不同：那个只是把已经下载好的 items
+   * 多显示几十条，**一条新数据都不拉**。分页之后转录只下了尾部几轮，更早的内容
+   * 根本不在浏览器里，必须回后端要。
+   *
+   * 返回装上几条；0 表示没有更早的了（后端回空页或者游标已经到 0）。
+   */
+  loadOlderPage: (id: string) => Promise<number>;
+  /**
    * 按对话 id 把 claude 进程拉起来并接上 WS（**发送消息时**才调用）。
    *
    * 返回 true 表示连接可用（可以往 stdin 写）；false 表示起不来，原因已经落在
@@ -794,6 +817,23 @@ const windowTimedOut = new Set<string>();
  * 的首条用户消息推出来的）。只有刷新整页（store 重建、这张表清空）才恢复。
  */
 const hydrated = new Map<string, number>();
+
+/** 一条对话的历史分页状态（见 `historyPages`）。 */
+export interface HistoryPage {
+  /**
+   * 下一页的 `before` 游标：当前已加载部分**第一行的物理行号**。
+   *
+   * 0 表示已经到文件头（没有更早的了）。后端按这个值往前取，所以它是
+   * 「已加载范围的左边界」，不是「下一页的第一行」。
+   */
+  before: number;
+  /** 还有没有更早的（后端 `more_before`）。 */
+  more: boolean;
+  /** **整份**轮清单（与已加载的行无关）。刻度条、跳转都靠它。 */
+  turns: TurnOutline[];
+  /** 正在拉更早的一页（防重复点、给按钮上 loading）。 */
+  loading: boolean;
+}
 /**
  * 首次连上一条**正在跑**的会话时，重新读一次转录，把「回放快照」与「订阅建立」
  * 之间的空隙补上。
@@ -1884,6 +1924,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
   starting: false,
   // 历史回放在途的会话（见 `replayingHistory` 的注释）。
   replayingHistory: {},
+  // 分页游标与整份轮清单，见 `historyPages` 的注释。**不进 localStorage**：
+  // 它描述的是「这一份转录现在加载到哪」，刷新后重新拉首屏就对了。
+  historyPages: {},
   projects: [],
   sessions: [],
   conversations: [],
@@ -3093,21 +3136,35 @@ export const useAppStore = create<AppState>()((set, get) => ({
         // 刚发的消息、还没刷新到的 `messages`/`title`），那样会把整份历史跳过去。
         // 真没有转录时后端回 404，一次请求的代价远小于丢一段对话。
         try {
+          // **分页**：后端只回尾部几轮（`DEFAULT_PAGE_TURNS`），更早的按需再要。
+          // 不带参数就是「最近几轮 + 整份轮清单」——首屏要的就是这个。
           const tr = await apiFetch<TranscriptPayload>(`/api/history/transcript?id=${encodeURIComponent(id)}`);
           if ((get().items[id] ?? []).length > 0 && hydrated.has(id)) return;
           const next = itemsFromTranscript(tr);
           // 转录里带着 usage（assistant 行），重开对话时据此还原底部统计；
           // 转录算不出的 API 耗时 / 窗口，用上次持久化的快照补。实时快照不覆盖。
           const snap = mergeUsage(conv.usage, usageFromTranscript(tr.lines ?? [], tr.interjected_uuids));
+          // 分页游标与轮清单：**即使这一页为空也要记**（空对话的 more 是 false，
+          // 记下来才能立刻知道「没有更早的了」，不必等用户点一次才发现）。
+          const page: HistoryPage = {
+            before: tr.first_row ?? 0,
+            more: Boolean(tr.more_before),
+            turns: tr.turns ?? [],
+            loading: false,
+          };
           if (next.length > 0) {
             set((s) => ({
               // 已经由实时帧落地的那几条也并进来：转录为主，本地更晚的条目接在后面。
               items: { ...s.items, [id]: mergeReplayed(next, s.items[id] ?? []) },
+              historyPages: { ...s.historyPages, [id]: page },
               ...(snap && !s.usage[id] ? { usage: { ...s.usage, [id]: snap } } : {}),
             }));
             hydrated.set(id, Date.now());
+          } else {
+            // 转录为空（刚建的对话还没有内容）时不记 `hydrated`：下一次进入再试一次。
+            // 但分页状态要记——它带着整份轮清单，界面靠它判断「有没有更早的」。
+            set((s) => ({ historyPages: { ...s.historyPages, [id]: page } }));
           }
-          // 转录为空（刚建的对话还没有内容）时不记：下一次进入再试一次。
         } catch {
           // 新对话还没有转录；实时 WS 会补上后续消息。不记 `hydrated`——下次打开
           // 转录已经存在（另一台设备发过消息），那时必须回放。
@@ -3210,6 +3267,61 @@ export const useAppStore = create<AppState>()((set, get) => ({
     })();
     resumePromises.set(id, promise);
     return promise;
+  },
+
+  loadOlderPage: async (id) => {
+    /**
+     * 往前再要一页（分页的「加载更早」）。
+     *
+     * 三个必须处理的点：
+     *   ① **游标来自 store，不来自 dom**：`historyPages[id].before` 是已加载部分的
+     *      左边界。用错（比如拿 `items[0].row`）就会重复拉同一段，表现是「点了
+     *      半天，内容原地踏步」。
+     *   ② **追加而不是替换**：新页接在 `items[id]` 前面，`seq` 要重排（见
+     *      `prependOlderPage`）——两套从 0 起的编号混在一起会让刻度条指错轮。
+     *   ③ **去重按 `row`**：交界处那一轮可能被分到两页（后端按轮切，但插话 /
+     *      attachment 之类的零散行可能落在边界两侧），按行号去重最直接。
+     *
+     * 失败不弹红条：这是「往上翻」的附带动作，用户还可以重试；错误留在 console
+     * 就够，横幅会打断阅读（与滚动加载一贯的做法一致）。
+     */
+    const page = get().historyPages[id];
+    if (!page || page.loading) return 0;
+    // `before === 0` 表示已经到文件头。不挡的话每次点都会把整个文件重扫一遍、
+    // 回一份和现在一样的页。
+    if (page.before === 0 || !page.more) return 0;
+
+    set((s) => ({ historyPages: { ...s.historyPages, [id]: { ...page, loading: true } } }));
+    try {
+      const tr = await apiFetch<TranscriptPayload>(
+        `/api/history/transcript?id=${encodeURIComponent(id)}&before=${page.before}`,
+      );
+      const older = itemsFromTranscript(tr);
+      const olderSeqs = new Set(tr.rows ?? []);
+      set((s) => {
+        const existing = s.items[id] ?? [];
+        // 交界处去重：新页里那些行号已经在本地的条目不要重复插进来。`row` 是物理
+        // 行号（`itemsFromTranscript` 逐行写上的），比按内容比可靠。
+        const deduped = existing.filter((it) => it.row === undefined || !olderSeqs.has(it.row));
+        const nextPage: HistoryPage = {
+          before: tr.first_row ?? 0,
+          more: Boolean(tr.more_before),
+          // 轮清单永远是整份的，这里直接覆盖（后端每页都回全量）。
+          turns: tr.turns ?? page.turns,
+          loading: false,
+        };
+        // 一页都没拉到（后端说没有更早的了）：把游标归零，免得下次再点同一个请求。
+        if (older.length === 0) nextPage.before = 0;
+        return {
+          items: { ...s.items, [id]: prependOlderPage(older, deduped) },
+          historyPages: { ...s.historyPages, [id]: nextPage },
+        };
+      });
+      return older.length;
+    } catch {
+      set((s) => ({ historyPages: { ...s.historyPages, [id]: { ...page, loading: false } } }));
+      return 0;
+    }
   },
 
   startSession: async (id, mode) => {

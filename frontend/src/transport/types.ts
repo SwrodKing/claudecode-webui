@@ -829,6 +829,31 @@ export interface TranscriptPayload {
   lines: unknown[];
   truncated?: boolean;
   /**
+   * `lines[0]` 在**整份回放序列**里的序号（0 基）。
+   *
+   * 分页之后窗口从中间开始，它就不为 0。`turns[].seq` 与它同一套坐标系，
+   * 换算成窗口内下标要用 `seq - first_seq`。
+   *
+   * 老后端不返回这个字段：那时整份下发、两者本来相等，按 0 处理即可。
+   */
+  first_seq?: number;
+  /**
+   * `lines[0]` 的**物理行号**；「加载更早」把它当 `before` 游标传回去。
+   *
+   * 不能拿 `rows[0]` 代替：`rows` 是可选字段（老后端没有），退化成 0 会让
+   * 「加载更早」永远停在第一页、无限重复同一段。
+   */
+  first_row?: number;
+  /** 还有没有更早的行（`first_row > 0`）。 */
+  more_before?: boolean;
+  /**
+   * **整份**对话的轮清单（与 `lines` 的窗口无关）。
+   *
+   * 刻度条、轮号、跳转都靠它：`lines` 只带最近几轮，没有这份清单的话更早的轮在
+   * 界面上等于不存在。
+   */
+  turns?: TurnOutline[];
+  /**
    * 与 `lines` 一一对应的**物理行号**（jsonl 文件里的第几行，0 基）。
    *
    * 数的是文件里的**所有**行，包括被过滤掉的 sidechain / meta：实测一条 3427 行的
@@ -873,8 +898,26 @@ export interface TranscriptPayload {
   injection_sets?: InjectionSet[];
 }
 
-/** 一轮的注入清单（见 `TranscriptPayload.injection_sets`）。 */
-export interface InjectionSet {
+/**
+ * 轮清单里的一条（对应后端 `history.TurnOutline`，对齐 DSH 的 `turnOutline`）。
+ *
+ * 字段刻意只留「跳转与预览」用得上的：清单是**每次回放都下发**的，长度直接乘轮数
+ * （实测 50 轮约 6 KB），换掉的是整份转录。
+ */
+export interface TurnOutline {
+  /** 轮号（0 基，按轮首 user 行数）。 */
+  index: number;
+  /** 这一轮在**整份回放序列**里的起始下标；减 `first_seq` 得窗口内位置。 */
+  seq: number;
+  /** 这一轮轮首行的物理行号（分页游标用）。 */
+  row: number;
+  /** 提问的首行摘要；只发了图片 / 纯命令回显的轮是空串。 */
+  prompt?: string;
+  /** 这一轮最后一条带正文的助手消息的首行摘要；还在跑或被中断时是空串。 */
+  reply?: string;
+}
+
+/** 一轮的注入清单（见 `TranscriptPayload.injection_sets`）。 */export interface InjectionSet {
   /** 这一轮的序号（0 基，按 user 行切）。 */
   turn: number;
   /** 这一轮新写入的注入摘要；**空表示沿用上一轮，没有新增**。 */
