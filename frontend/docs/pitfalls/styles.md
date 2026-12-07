@@ -700,7 +700,10 @@
     只有单位必须与数值连读的那一档（登录有效期的「24 小时」）用 `format`，
     让它们成为同一个文本节点——分成两个 span 时 `getByText("24 小时")` 找不到，
     读屏也会念成「24 小时」两段。
-- `document.title` 默认 `Claude Code`，有活动会话时跟随会话名；结果条不显示费用。
+- `document.title` 与页头 `h1` 都直接用 `ChatPane` 算出的那个 `title`（`conversationTitle`），
+  **不再按「有没有进程」分别回落品牌名**：新对话页没有进程，回落写成「Claude Code」时
+  页头与标签页写着产品名、居中页面写着「新对话」，同一页两个名字。`index.html` 里那份
+  `<title>Claude Code</title>` 只是首帧兜底，挂载后立刻被覆盖。结果条不显示费用。
 - **右上角「更多」只有「复制会话为 Markdown / 下载 Session 日志」**：设置入口只在侧栏底部，
   不要再往这个菜单里加设置（曾经重复过一次）。下载走 `lib/download.ts`（token 放头里），
   后端是 `GET /api/history/export`，返回的 zip 里是 claude 原始转录，不经二次加工。

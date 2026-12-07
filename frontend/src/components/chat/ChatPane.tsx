@@ -277,9 +277,12 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
     ? conversationTitle(conversation?.title, itemList, locale, conversation?.messages ?? 0)
     : t("新对话", "New chat");
 
+  // 标题栏跟着这一页的名字走，**包括新对话页**：没有进程时旧写法回落到品牌名
+  // 「Claude Code」，于是刚点「新建对话」看到的页头/标签页是产品名，而不是
+  // 「新对话」——与居中页面上那句「新对话」自相矛盾（`title` 那边已经算好了）。
   useEffect(() => {
-    document.title = session ? title : "Claude Code";
-  }, [session, title]);
+    document.title = title;
+  }, [title]);
 
   // 只认 store 里的 perms：回复成功才会从那里删掉，失败时卡片保留。
   // 组件里再存一份 dismissed 曾导致「跨会话共享 request_id 就永久吞掉新审批」。

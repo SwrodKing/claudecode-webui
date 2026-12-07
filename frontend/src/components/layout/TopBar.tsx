@@ -252,7 +252,11 @@ export function TopBar({ session, title, subagents, onOpenSubagent, backgroundTa
         </button>
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
-            <h1 className="truncate text-[14px] font-semibold text-ink">{session ? title : "Claude Code"}</h1>
+            {/* 标题直接用传进来的 `title`，**不再按 `session` 回落到品牌名**：
+                新对话页还没有进程（`session === null`），回落就会在页头写着
+                「Claude Code」，而下面的居中页面写着「新对话」——同一页两个名字。
+                `session` 仍然管复制/下载与子代理那几处的可用性，与本行无关。 */}
+            <h1 className="truncate text-[14px] font-semibold text-ink">{title}</h1>
           </div>
         </div>
 

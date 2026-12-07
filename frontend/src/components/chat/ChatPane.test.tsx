@@ -110,6 +110,21 @@ describe("ChatPane 新对话布局", () => {
     expect(screen.queryByRole("button", { name: "工作区" })).not.toBeInTheDocument();
   });
 
+  // 页头与标签页的标题必须跟这一页的名字走：新对话页**没有进程**（`session` 为 null），
+  // 旧写法按「有没有进程」回落到品牌名，于是页头写着「Claude Code」、居中页面写着
+  // 「新对话」，同一页两个名字（用户截图报过）。
+  it("新对话页的页头与 document.title 都是「新对话」", () => {
+    setup(null, []);
+    expect(document.title).toBe("新对话");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("新对话");
+    cleanup();
+
+    // 刚点「新建对话」、还没发消息（有会话行与进程）也是同一结果。
+    setup("c1", [conv({ messages: 0 })], [session("c1")]);
+    expect(document.title).toBe("新对话");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("新对话");
+  });
+
   // 贴底布局靠消息区那格 `flex-1` 把输入框推到底部。回放期间若把整块消息区都从
   // DOM 里拿掉（不只是不画内容），输入框会直接贴在页头下面——「打开历史对话，
   // 输入框跑到最上面」正是这么来的。所以回放期间**消息区占位必须在**。
