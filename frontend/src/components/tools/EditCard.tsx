@@ -25,7 +25,7 @@ export function EditBody({ item }: { item: ToolItem }) {
   return (
     <>
       {diff ? (
-        <div className="max-h-80 overflow-auto py-1 font-mono text-[11.5px] leading-[1.6]">
+        <div className="max-h-80 overflow-auto py-1 font-mono chat-secondary leading-[1.6]">
           {diff.lines.map((l, i) => (
             <div key={i} className={`flex ${tone[l.type]}`}>
               <span className="w-6 shrink-0 select-none text-center opacity-60">
@@ -38,7 +38,7 @@ export function EditBody({ item }: { item: ToolItem }) {
       ) : (
         <div className="px-3 py-2.5">
           <Collapsible title={t("变更内容", "Changes")} summary={t("无结构化补丁", "No structured patch")}>
-            <pre className="overflow-x-auto text-[11.5px]">{item.result ?? t("（等待结果）", "(waiting for result)")}</pre>
+            <pre className="overflow-x-auto chat-secondary">{item.result ?? t("（等待结果）", "(waiting for result)")}</pre>
           </Collapsible>
         </div>
       )}

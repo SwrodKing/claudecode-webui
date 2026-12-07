@@ -136,7 +136,7 @@ export function CodeBlock({ code, lang, trailing, className = "", preClassName =
   return (
     <div className={`max-w-full overflow-hidden rounded-xl border border-line bg-code ${className}`}>
       <div className="flex items-center gap-2 border-b border-line/70 bg-code-banner px-3 py-1.5">
-        <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-muted" title={lang ?? ""}>
+        <span className="min-w-0 flex-1 truncate font-mono chat-sub text-muted" title={lang ?? ""}>
           {lang ?? ""}
         </span>
         <CopyCodeButton text={body} label={t("复制代码", "Copy code")} />

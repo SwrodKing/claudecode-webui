@@ -68,7 +68,7 @@ export function ProcessGroup({
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-[11.5px] text-muted hover:bg-panel-strong/60 hover:text-ink"
+        className="flex w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-left chat-secondary text-muted hover:bg-panel-strong/60 hover:text-ink"
       >
         <IconChevronRight size={12} className={`shrink-0 text-faint transition-transform ${open ? "rotate-90" : ""}`} />
         <Icon size={12} className="shrink-0" />

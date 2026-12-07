@@ -49,7 +49,7 @@ export function BashBody({ item }: Props) {
             `.cmd-scroll` 只写 `overscroll-behavior-x`，纵轴走浏览器默认的滚动链——
             别再挂「纵向换算成横向」那一套，换算就得 `preventDefault`，纵向一起没了。
             **不要写 `overflow-y-visible`**：`overflow-x: auto` 会把它算回 `auto`，纯噪音。 */}
-        <pre className="cmd-scroll min-w-0 flex-1 overflow-x-auto pb-2.5 text-[12px] leading-relaxed text-cmd-ink">
+        <pre className="cmd-scroll min-w-0 flex-1 overflow-x-auto pb-2.5 chat-reading leading-relaxed text-cmd-ink">
           <code>
             <CommandSource command={command} />
           </code>
@@ -66,7 +66,7 @@ export function BashBody({ item }: Props) {
             actions={<CopyCodeButton text={item.result} label={t("复制输出", "Copy output")} />}
           >
             <pre
-              className={`max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11.5px] leading-relaxed ${
+              className={`max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary leading-relaxed ${
                 item.isError ? "text-danger" : "text-ink-2"
               }`}
             >

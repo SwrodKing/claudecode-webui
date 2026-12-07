@@ -54,7 +54,7 @@ export function ImageLightbox({
       panelClassName="h-full md:h-[82vh] md:max-w-[900px]"
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2">
-        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted" title={rel ?? title}>
+        <span className="min-w-0 flex-1 truncate font-mono chat-tertiary text-muted" title={rel ?? title}>
           {rel ?? title}
         </span>
         {onOpenSidebar !== undefined && (

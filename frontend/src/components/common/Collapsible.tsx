@@ -115,13 +115,13 @@ export function Collapsible({
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="flex w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-[11.5px] text-muted hover:bg-panel-strong/60 hover:text-ink"
+          className="flex w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-left chat-secondary text-muted hover:bg-panel-strong/60 hover:text-ink"
           aria-expanded={open}
         >
           <IconChevronRight size={12} className={`shrink-0 text-faint transition-transform ${open ? "rotate-90" : ""}`} />
           {icon && <span className="shrink-0">{icon}</span>}
           <span className="shrink-0 truncate">{title}</span>
-          {summaryCell("text-[10.5px]")}
+          {summaryCell("chat-caption")}
         </button>
         {open && <div className="px-2 pb-1.5 pt-1">{children}</div>}
       </div>
@@ -134,7 +134,7 @@ export function Collapsible({
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
-          className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left text-[11.5px] font-medium text-muted hover:bg-panel-strong/60 hover:text-ink"
+          className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left chat-secondary font-medium text-muted hover:bg-panel-strong/60 hover:text-ink"
           aria-expanded={open}
         >
           <IconChevronRight size={13} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />

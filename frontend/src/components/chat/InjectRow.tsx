@@ -45,7 +45,7 @@ function InjectGroupRow({
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="group flex w-full items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-left text-[11px] text-faint hover:bg-panel-strong/60 hover:text-muted"
+        className="group flex w-full items-center gap-1.5 rounded-lg px-1.5 py-0.5 text-left chat-tertiary text-faint hover:bg-panel-strong/60 hover:text-muted"
       >
         <IconChevronRight size={11} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
         <IconInject size={11} className="shrink-0" />
@@ -97,14 +97,14 @@ function InjectBody({ item, sessionId }: { item: InjectItem; sessionId?: string 
   }, [state, body, load]);
 
   if (state === "loading") {
-    return <p className="text-[10.5px] text-faint">{t("正在读取正文…", "Loading body…")}</p>;
+    return <p className="chat-caption text-faint">{t("正在读取正文…", "Loading body…")}</p>;
   }
   if (state === "missing" || !body?.text) {
-    return <p className="text-[10.5px] text-faint">{t("正文不可用（转录已被改写）", "Body unavailable (transcript was rewritten)")}</p>;
+    return <p className="chat-caption text-faint">{t("正文不可用（转录已被改写）", "Body unavailable (transcript was rewritten)")}</p>;
   }
   return (
     <>
-      <pre className="dsh-scroll max-h-[141px] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-panel-strong/60 px-3 py-2 font-mono text-[11px] leading-relaxed text-muted">
+      <pre className="dsh-scroll max-h-[141px] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-panel-strong/60 px-3 py-2 font-mono chat-tertiary leading-relaxed text-muted">
         {body.text}
       </pre>
       {body.truncated && (

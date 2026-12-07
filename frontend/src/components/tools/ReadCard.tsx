@@ -37,7 +37,7 @@ export function MultiEditBody({ item }: { item: ToolItem }) {
     return (
       <div className="px-3 py-2.5">
         <Collapsible title={t("变更内容", "Changes")} summary={t("没有读到编辑内容", "No edits")}>
-          <pre className="overflow-x-auto text-[11.5px]">{item.result ?? t("（等待结果）", "(waiting for result)")}</pre>
+          <pre className="overflow-x-auto chat-secondary">{item.result ?? t("（等待结果）", "(waiting for result)")}</pre>
         </Collapsible>
       </div>
     );
@@ -45,7 +45,7 @@ export function MultiEditBody({ item }: { item: ToolItem }) {
 
   return (
     <>
-      <div className="max-h-80 overflow-auto py-1 font-mono text-[11.5px] leading-[1.6]">
+      <div className="max-h-80 overflow-auto py-1 font-mono chat-secondary leading-[1.6]">
         {edits.map((edit, index) => (
           <div key={index} className={index > 0 ? "border-t border-line/70 pt-1" : undefined}>
             {edit.old.split("\n").map((line, i) => (
@@ -114,7 +114,7 @@ export function ReadBody({ item }: { item: ToolItem }) {
         actions={text !== "" ? <CopyCodeButton text={text} label={t("复制内容", "Copy contents")} /> : undefined}
       >
         {text === "" ? (
-          <pre className="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11.5px] leading-relaxed text-ink-2">
+          <pre className="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary leading-relaxed text-ink-2">
             {t("（等待结果）", "(waiting for result)")}
           </pre>
         ) : (
@@ -125,7 +125,7 @@ export function ReadBody({ item }: { item: ToolItem }) {
             lang={lang}
             banner={false}
             frame={false}
-            preClassName="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11.5px]"
+            preClassName="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary"
           />
         )}
       </Collapsible>

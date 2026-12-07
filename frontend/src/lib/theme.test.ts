@@ -69,6 +69,17 @@ describe("主题只缓存在浏览器", () => {
     expect(document.documentElement.style.getPropertyValue("--chat-font-size")).toBe("16px");
   });
 
+  // 只写一根轴：代码字号、次级档、标题阶梯全在 CSS 里由它派生（styles.css）。
+  // 这里再写一次 `--code-font-size` 就会与 index.html 的启动脚本各算一份，
+  // 改下限时漏一处就是「刷新一下字变大」。
+  it("只写 --chat-font-size，其余档位由 CSS 派生", () => {
+    applyPreferences({ locale: "zh", font_size: 18 } as never);
+    const root = document.documentElement;
+    expect(root.style.getPropertyValue("--chat-font-size")).toBe("18px");
+    expect(root.style.getPropertyValue("--code-font-size")).toBe("");
+    expect(root.style.getPropertyValue("--chat-font-size-secondary")).toBe("");
+  });
+
   it("watchSystemTheme 只在偏好为 system 时回调", () => {
     const calls: number[] = [];
     const stop = watchSystemTheme(() => calls.push(1));

@@ -72,6 +72,19 @@ describe("Markdown 块级结构", () => {
     const blocks = parseBlocks("前\n\n---\n\n> 引用");
     expect(blocks.map((b) => b.type)).toEqual(["para", "hr", "quote"]);
   });
+
+  // 字号设置是一根轴（styles.css 的 --chat-font-size）：标题、表格、代码块
+  // 必须跟着走，不能再写死 px——写死时 20px 正文配 19px 标题，标题比正文还小。
+  // 这里钉住「用了哪几个档位类」，具体像素由 CSS 派生，jsdom 算不出来。
+  it("标题与表格走字号轴的档位类，不写死 px", () => {
+    const { container } = render(<Markdown text={"# 一级\n\n## 二级\n\n| a |\n|---|\n| 1 |\n"} />);
+    const h1 = container.querySelector("h1")!;
+    const h2 = container.querySelector("h2")!;
+    expect(h1.className).toContain("chat-heading-1");
+    expect(h2.className).toContain("chat-heading-2");
+    expect(h1.className).not.toMatch(/text-\[\d/);
+    expect(container.querySelector("table")!.className).toContain("chat-sub");
+  });
 });
 
 describe("Markdown 长内容不撑破消息区", () => {

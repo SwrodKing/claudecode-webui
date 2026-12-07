@@ -8,6 +8,36 @@
 - Tailwind v4（`@tailwindcss/vite` + `@import "tailwindcss"`），无 `tailwind.config.js`。
 - 颜色用语义令牌（`bg-canvas/panel/ink/line/brand`），强调色 `#D97757`；不要写死 slate/blue。
 - 深色主题只认 `<html data-theme="dark">`；系统跟随在 `lib/theme.ts` 解析后写入。
+- **对话区字号是一根轴，不是一堆 px**（`styles.css` 的 `--chat-font-size` 那一组，
+  对齐 DSH 的 `--dsh-content-font-size`）：
+  - **只有一个入口**：`lib/theme.ts` 的 `applyPreferences` 与 `index.html` 的启动脚本
+    各写一次 `--chat-font-size`，**其余档位全部由 CSS 派生**。以前代码块字号在 JS 里
+    再算一遍（`font - 2.5`），与启动脚本各算一份——改下限时漏一处就是「刷新一下字变大」。
+    `theme.test.ts` 钉住「只写这一根轴，别的不写」。
+  - **档位类是唯一写法**：`.chat-text`（正文/输入框）、`.chat-secondary`（工具行标题与
+    摘要、折叠行、工具输出正文）、`.chat-reading`（思考正文、命令块、详细卡片头）、
+    `.chat-tertiary`（工具行里的等宽路径、注入行、计时行）、`.chat-caption`（时间戳、
+    用量、状态、体积与增删行）、`.chat-sub`（表格、改动卡标题、代码块语言标签）、
+    `.chat-code`（代码正文）。**新增文本先选档，不要写 `text-[11.5px]`**。
+    改造前这些是散在 20 多个组件里的写死 px，字号设置只对 `.chat-text` 生效。
+  - **标题阶梯用「基准 px + delta」，不要 em 连乘**（`--chat-h1..6` =
+    `calc(基准px + var(--chat-font-delta))`）：15px 正文时仍是 19/17/15.5/14/13/12.5
+    （与改造前逐像素一致），20px 正文时 h1 是 24px。写死档位时**20px 正文配 19px h1，
+    标题比正文还小**——这就是要修的那个症状。
+  - **思考块靠重定义变量整条降档**（`.chat-reading` 覆盖 `--chat-h*` / `--code-font-size` /
+    `--chat-font-size-sub`），不要再回到六条 `[&_h1]:text-[13px]` 任意变体：
+    任意变体的特异性高于单 class 的档位类，字号一改就整片不跟。
+  - **`.chat-text` 的字号带 `:not()` 排除**：`Markdown` 根节点恒带 `chat-text`，
+    思考块再叠一个 `chat-reading`，两者同在 `@layer components`，靠源码先后决定谁赢
+    是脆的（挪一下顺序就静默回归）。所以 `.chat-text` 只在**没有**更具体的档位类时
+    才给字号，`line-height` 照旧一直给。
+  - **10px 那档徽标故意不跟**（问答卡片的 header、附件体积、`CommandMenu` 的角标）：
+    那是标签不是句子，跟着放大只会挤掉内容。`Menu` / `Select` / `ModelMenu` 这类
+    **浮层**同理——它们跟界面字号，不跟对话字号（DSH 的 PopupSelect 也是固定档）。
+  - 字号范围仍是 12–20（`settings.MinFontSize/MaxFontSize` + `lib/theme.clampFont` +
+    `index.html` 的夹取），**没有**对齐 DSH 的 10–22：中文界面下 10px 正文不可读。
+    各档位另有下限（次级 11、阅读 11.5、三级 10.5、注释 10、代码 10），
+    正文调到 12 时不会跌到 8.5px。
 - **代码块跟随主题，不写死深色**（`common/CodeBlock.tsx` + `lib/highlight.ts`，对齐 DSH 的
   `CodeBlock` 与 shiki 调色板）：
   - 底色/前景走令牌 `bg-code` / `text-code-ink` / `bg-code-banner`（`styles.css` 的
@@ -145,9 +175,10 @@
     界面上，而思考经常就是在罗列文件与结论，恰恰是 Markdown 用得最多的那几处。
     **`italic` 不能加回来**：思考常常几十段，整片斜体在中文下几乎不可读（中文没有真正的
     斜体字形，浏览器只是把字机械倾斜，笔画糊在一起），而且 `*强调*` 本来就该是斜体，
-    全篇斜体之后强调就没意义了。「这是推理不是结论」由**字号（12px）+ `text-muted`** 表达。
+    全篇斜体之后强调就没意义了。「这是推理不是结论」由**降一档的字号（`.chat-reading`，
+    15px 正文时 12px）+ `text-muted`** 表达。
     `Markdown` 因此多了一个 `className`（字号必须写在**根节点自己**身上才盖得住
-    `.chat-text`，外层套一个 `text-[12px]` 是无效的）与 `trailing`（流式光标要挂在
+    `.chat-text`，外层套一个字号类是无效的）与 `trailing`（流式光标要挂在
     **最后一个块内部**，当兄弟节点挂进来会多占一行）。**七种块全都要落在内部**——
     段落 / 标题 / 列表项 / 引用好办，代码块要放进 **`<code>`**（放 `<pre>` 外面算兄弟），
     表格与分隔线放进块内部的一行 `span`（往最后一行塞节点等于往表格里插一个不是

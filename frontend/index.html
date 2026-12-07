@@ -23,8 +23,10 @@
           root.dataset.themePreference = pref;
           var font = parseInt(localStorage.getItem("ccweb-font-size") || "15", 10);
           if (!(font >= 12 && font <= 20)) font = 15;
+          // 只写这一根轴，其余档位在 styles.css 里派生（与 lib/theme.ts 同一口径）。
+          // 这里再算一遍代码字号会让「改下限」在两处各改一次，漏一处就是启动时与
+          // 设置同步后字号不同——正是那种「刷新一下字变大」的闪动。
           root.style.setProperty("--chat-font-size", font + "px");
-          root.style.setProperty("--code-font-size", Math.max(10, font - 2.5) + "px");
           root.lang = localStorage.getItem("ccweb-locale") || "zh";
         } catch (e) {
           document.documentElement.dataset.theme = "light";

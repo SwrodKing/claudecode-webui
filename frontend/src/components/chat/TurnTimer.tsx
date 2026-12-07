@@ -87,7 +87,7 @@ export function TurnTimer({ startedAt, sessionId = null, watchSilence = true, cl
     // 这一行整条用主题色（文案 / 秒数 / 状态提示一起）：它表达的是「这一轮还在跑」，
     // 灰细字在深色底上几乎看不见，读起来像一条排版残渣。别把秒数和提示再退回
     // `text-muted` / `text-faint`——同一行里三种灰度只会让人以为是三块不同的信息。
-    <div className={`flex items-center gap-1.5 text-[11px] text-brand ${className}`}>
+    <div className={`flex items-center gap-1.5 chat-tertiary text-brand ${className}`}>
       <BookLoader size={16} />
       <span className="min-w-0 truncate">{custom || t("少女祈祷中", "Waiting on Claude")}</span>
       <span className="font-mono tabular-nums">{formatElapsed(now - startedAt)}</span>

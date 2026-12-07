@@ -232,7 +232,7 @@ const MessageRow = memo(function MessageRow({
             : t("已中断", "Interrupted");
       return (
         <div className="flex justify-center py-0.5">
-          <span className="rounded-full border border-line bg-panel px-2 py-0.5 text-[10.5px] text-muted">
+          <span className="rounded-full border border-line bg-panel px-2 py-0.5 chat-caption text-muted">
             {label}
           </span>
         </div>
@@ -261,14 +261,14 @@ const MessageRow = memo(function MessageRow({
           // 原始载荷（`title`）只给悬停看：像 Stop hook 的 zod 报错那种几十行 JSON，
           // 摊在正文里读不懂、还把对话撑满，但排查时又确实要看。
           title={item.title}
-          className="overflow-x-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl border border-line bg-panel px-3 py-2 font-mono text-[11px] leading-relaxed text-muted"
+          className="overflow-x-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl border border-line bg-panel px-3 py-2 font-mono chat-tertiary leading-relaxed text-muted"
         >
           {item.text}
         </pre>
       );
     case "error":
       return (
-        <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] text-danger dark:border-rose-900/60 dark:bg-rose-950/30">
+        <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 chat-reading text-danger dark:border-rose-900/60 dark:bg-rose-950/30">
           <IconAlert size={15} className="mt-0.5 shrink-0" />
           <span className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{item.text}</span>
         </div>
@@ -1586,8 +1586,8 @@ export function MessageList({
         <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-soft text-brand">
           <IconSpark size={23} />
         </span>
-        <p className="text-[15px] font-medium text-ink">{empty ?? t("开始新的对话", "Start a new conversation")}</p>
-        <p className="max-w-sm text-[12px] leading-relaxed text-muted">
+        <p className="chat-text font-medium text-ink">{empty ?? t("开始新的对话", "Start a new conversation")}</p>
+        <p className="max-w-sm chat-secondary leading-relaxed text-muted">
           {t("在下方输入消息。Claude 会在当前工作区里读取文件、执行命令，并把每一步结构化展示出来。", "Type below. Claude reads files, runs commands and renders each step structurally.")}
         </p>
       </div>
@@ -1636,7 +1636,7 @@ export function MessageList({
                 <button
                   type="button"
                   onClick={loadEarlier}
-                  className="rounded-full border border-line-strong bg-canvas px-3 py-1 text-[11.5px] text-muted transition hover:bg-panel-strong hover:text-ink"
+                  className="rounded-full border border-line-strong bg-canvas px-3 py-1 chat-secondary text-muted transition hover:bg-panel-strong hover:text-ink"
                 >
                   {t(`加载更早的 ${Math.min(VISIBLE_STEP, hidden)} 条`, `Load ${Math.min(VISIBLE_STEP, hidden)} earlier`)}
                 </button>

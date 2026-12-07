@@ -68,8 +68,11 @@ export function applyPreferences(settings: PublicSettings | null): void {
 
   applyTheme(themePreference());
   root.lang = locale;
+  // 只写这一根轴：代码字号、次级档、Markdown 标题阶梯全在 CSS 里由它派生
+  // （styles.css 的 `--chat-font-delta` / `--chat-font-size-secondary`）。
+  // 以前这里再算一遍 `font - 2.5` 写进 `--code-font-size`，与 index.html 的启动
+  // 脚本各算一份，改下限时必然漏一处。
   root.style.setProperty("--chat-font-size", `${font}px`);
-  root.style.setProperty("--code-font-size", `${Math.max(10, font - 2.5)}px`);
 
   cacheSet(FONT_KEY, String(font));
   cacheSet(LOCALE_KEY, locale);

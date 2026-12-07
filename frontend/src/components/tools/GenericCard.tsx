@@ -21,12 +21,12 @@ export function GenericBody({ item }: { item: ToolItem }) {
           lang="json"
           banner={false}
           frame={false}
-          preClassName="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11.5px]"
+          preClassName="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary"
         />
       </Collapsible>
       {item.result !== undefined && (
         <Collapsible title={t("结果", "Result")} summary={preview(item.result)}>
-          <pre className="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11.5px] leading-relaxed text-ink-2">
+          <pre className="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary leading-relaxed text-ink-2">
             {item.result}
           </pre>
         </Collapsible>

@@ -202,12 +202,22 @@ export function GeneralSettings() {
           title={t("字号", "Font size")}
           desc={
             <>
-              {t("仅调整会话内容与输入框的字号。", "Adjusts conversation and composer text only.")}
-              {/* 预览挂在说明下面：单独占一行会让这一项比别的行高出一截。 */}
-              <span className="mt-1 flex items-baseline gap-1.5">
-                <span className="shrink-0 text-[10.5px] text-faint">{t("预览", "Preview")}</span>
+              {t(
+                "会话正文与输入框的字号；工具行、思考、代码块与标题按同一根轴联动。",
+                "Conversation and composer text; tool rows, reasoning, code and headings follow the same axis.",
+              )}
+              {/* 预览挂在说明下面：单独占一行会让这一项比别的行高出一截。
+                  预览里叠三档，让「联动」是看得见的：正文 / 工具行 / 代码块
+                  各挂一个档位类，拖 ± 时三行一起变。 */}
+              <span className="mt-1 flex flex-col gap-0.5">
                 <span className="chat-text min-w-0 truncate text-muted">
                   {t("Claude 会在当前工作区读取文件并执行命令。", "Claude reads files and runs commands in the current workspace.")}
+                </span>
+                <span className="chat-secondary min-w-0 truncate text-faint">
+                  {t("读取 src/App.tsx · 运行 npm test", "Read src/App.tsx · ran npm test")}
+                </span>
+                <span className="chat-code min-w-0 truncate font-mono text-faint">
+                  {"npm test -- --watch=false"}
                 </span>
               </span>
             </>

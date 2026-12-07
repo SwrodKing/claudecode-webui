@@ -352,13 +352,19 @@ export function parseBlocks(text: string): Block[] {
   return out;
 }
 
-const HEADING_SIZE = [
-  "text-[19px]",
-  "text-[17px]",
-  "text-[15.5px]",
-  "text-[14px]",
-  "text-[13px]",
-  "text-[12.5px]",
+/**
+ * 标题阶梯走 CSS 变量（styles.css 的 `.chat-heading-*`），基准是**正文 + 固定偏移**：
+ * 字号设置调到 20 时 h1 是 24px 而不是固定在 19px——写死档位时标题会比正文还小。
+ * 思考块（`.chat-reading`）重定义那六个变量，把整条阶梯压到正文附近，不用再挂
+ * 六条 `[&_h1]:text-[…]` 任意变体。
+ */
+const HEADING_CLASS = [
+  "chat-heading-1",
+  "chat-heading-2",
+  "chat-heading-3",
+  "chat-heading-4",
+  "chat-heading-5",
+  "chat-heading-6",
 ];
 
 function renderBlock(b: Block, key: number, media: MarkdownMedia | null, trailing?: ReactNode): ReactNode {
@@ -379,7 +385,7 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null, trailin
     case "heading": {
       // 标题也要能断：模型常把一长串路径 / 文件名写在标题里，`text-ink` 那几档字号
       // 更大，撑破的宽度也更明显。
-      const cls = `font-semibold text-ink [overflow-wrap:anywhere] ${HEADING_SIZE[Math.min(Math.max(b.level, 1), 6) - 1]}`;
+      const cls = `font-semibold text-ink [overflow-wrap:anywhere] ${HEADING_CLASS[Math.min(Math.max(b.level, 1), 6) - 1]}`;
       const children = renderInline(b.text, `h${key}`, media);
       const Tag = (`h${b.level}` as "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
       return (
@@ -419,7 +425,7 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null, trailin
         // 外层消息区已经 `overflow-x-hidden`，所以滚动只发生在这张表自己的容器里。
         <div key={key}>
           <div className="max-w-full overflow-x-auto">
-            <table className="min-w-full border-collapse text-[12.5px]">
+            <table className="chat-sub min-w-full border-collapse">
               <thead>
                 <tr>
                   {b.head.map((cell, j) => (
@@ -504,10 +510,10 @@ export function plainText(md: string): string {
 /**
  * 极简 Markdown：块级结构 + 行内标记，全部走 React 节点，不碰 dangerouslySetInnerHTML。
  *
- * `className` 加在根节点上，用来覆盖默认的正文排版（思考过程是 12px 的灰色小字，
- * 与回答正文的 15px 不是一档）。`chat-text` 的字号写在**根节点自己身上**，所以
- * 光在外层套一个 `text-[12px]` 压不住它——必须从这里传进去（Tailwind 的 utilities
- * 层排在 components 之后，同元素的 `text-[12px]` 才盖得住 `.chat-text`）。
+ * `className` 加在根节点上，用来覆盖默认的正文排版（思考过程是次级阅读档的灰色小字，
+ * 与回答正文不是一档）。`chat-text` 的字号写在**根节点自己身上**，所以光在外层套
+ * 一个 `text-[…]` 压不住它——必须从这里传进去（Tailwind 的 utilities 层排在
+ * components 之后，同元素的字号类才盖得住 `.chat-text`）。
  *
  * `trailing` 挂在**最后一个块的内侧**，不另起一个块：流式光标要贴在正文末尾，
  * 作为兄弟节点挂进来会多占一行（`space-y-3` 的间距加上块级盒子），看起来像文末

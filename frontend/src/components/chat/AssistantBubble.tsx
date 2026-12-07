@@ -89,7 +89,7 @@ export function AssistantBubble({
       {/* 复制、分叉与本轮用量常驻可见，不再只靠 group-hover：触屏没有 hover，
           手机上等于没有入口。这行始终占高度，出现与否不会让消息上下跳。 */}
       {!streaming && (canCopy || canFork || parts.length > 0) && (
-        <div className="mt-1 flex items-center gap-1 text-[10.5px] text-faint">
+        <div className="mt-1 flex items-center gap-1 chat-caption text-faint">
           {canCopy && <CopyButton text={copyText ?? text} label={t("复制回复", "Copy reply")} />}
           {canFork && onFork && <ForkButton onFork={onFork} label={t("从这条回复分叉", "Fork from this reply")} />}
           {parts.length > 0 && (

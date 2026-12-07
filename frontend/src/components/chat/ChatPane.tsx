@@ -672,7 +672,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
           登记完照常打开。**不自动登记**：点开一条旧对话就把目录加回白名单
           等于绕过用户的意图，这个按钮才是最清楚的问法。 */}
       {activeId && blocked && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-warn md:px-4 dark:border-amber-900/50 dark:bg-amber-950/25">
+        <div className="flex shrink-0 items-center gap-2 border-b border-amber-200 bg-amber-50 px-3 py-1.5 chat-tertiary text-warn md:px-4 dark:border-amber-900/50 dark:bg-amber-950/25">
           <IconAlert size={13} className="shrink-0" />
           <span className="min-w-0 flex-1 truncate" title={blocked.cwd}>
             {blocked.text}
@@ -700,7 +700,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
       {/* 两个条件其实等价（`notice` 只在列表非空时非空），并列写是为了让 TS 收窄
           `firstWaiting`，省掉下面的非空断言。 */}
       {notice && firstWaiting && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-brand/30 bg-brand-soft px-3 py-1.5 text-[11px] text-brand md:px-4">
+        <div className="flex shrink-0 items-center gap-2 border-b border-brand/30 bg-brand-soft px-3 py-1.5 chat-tertiary text-brand md:px-4">
           <IconAlert size={13} className="shrink-0" />
           {/* 三段分开排：只有**标题**那一段让位（`min-w-0 truncate`），
               前后的固定文案 `shrink-0`。整句一起 `truncate` 时，标题（首条用户消息，
@@ -746,7 +746,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
           不给关闭键）。它说的是「环境少了一个可执行文件」，而权限菜单已经因此退出
           原生那几档——不说清的话，用户只会觉得「工作区内修改这个选项怎么没了」。 */}
       {sandboxMissing && (
-        <div className="mx-auto flex w-full max-w-[820px] items-start gap-2 px-4 pb-1 text-[11px] text-warn md:px-6">
+        <div className="mx-auto flex w-full max-w-[820px] items-start gap-2 px-4 pb-1 chat-tertiary text-warn md:px-6">
           <IconAlert size={13} className="mt-0.5 shrink-0" />
           <span className="min-w-0">
             {t(
@@ -760,7 +760,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
       {/* 这个会话里连不上的 MCP 服务。MCP 是会话启动时连接的，改完配置要重开会话，
           所以这里不给「重试」，只说清是哪个、什么状态。 */}
       {brokenMcp.length > 0 && (
-        <div className="mx-auto flex w-full max-w-[820px] items-start gap-2 px-4 pb-1 text-[11px] text-warn md:px-6">
+        <div className="mx-auto flex w-full max-w-[820px] items-start gap-2 px-4 pb-1 chat-tertiary text-warn md:px-6">
           <IconAlert size={13} className="mt-0.5 shrink-0" />
           <span className="min-w-0">
             {t(
@@ -858,7 +858,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
                   都不写：正在起进程——输入框占位符与底栏左边已经写着「正在启动 Claude…」；
                   已经就绪——占位符写着「输入消息即可开始」。口号下面空着更好看。 */}
               {!currentWorkspace && (
-                <p className="max-w-md text-[11.5px] leading-relaxed text-muted">
+                <p className="max-w-md chat-secondary leading-relaxed text-muted">
                   {t("授权一个目录作为工作区，Claude 会在其中读写文件、执行命令。", "Authorize a directory as a workspace; Claude will read, write and run commands there.")}
                 </p>
               )}

@@ -41,7 +41,7 @@ export function UserBubble({ text, ts, images = [] }: { text: string; ts?: numbe
         )}
         {text && <div className="whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</div>}
       </div>
-      <div className="flex items-center gap-1.5 pr-1 text-[10.5px] text-faint">
+      <div className="flex items-center gap-1.5 pr-1 chat-caption text-faint">
         {/* 不是当天时这里会带上月日，别让它折成两行（`whitespace-nowrap`）。 */}
         {typeof ts === "number" && ts > 0 && (
           <span className="whitespace-nowrap tabular-nums">{clockTime(ts, locale)}</span>

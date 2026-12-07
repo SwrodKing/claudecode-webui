@@ -28,7 +28,7 @@ const COLLAPSED_ROWS = 4;
 /** 增删行：与工具卡片里的口径一致（`+N` 绿、`−N` 红，两个数都显示）。 */
 function Counts({ added, removed }: { added: number; removed: number }) {
   return (
-    <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] leading-4">
+    <span className="flex shrink-0 items-center gap-1.5 font-mono chat-caption leading-4">
       <span className="text-ok">+{added}</span>
       <span className="text-danger">−{removed}</span>
     </span>
@@ -83,7 +83,7 @@ export function ChangedFilesCard({ changes }: { changes: TurnChanges }) {
         {single ? <IconFile size={16} /> : <IconFileText size={16} />}
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="truncate text-[12.5px] leading-5 font-medium text-ink">{title}</span>
+        <span className="chat-sub truncate leading-5 font-medium text-ink">{title}</span>
         <span className="mt-0.5 flex items-center gap-1.5">
           <Counts added={changes.added} removed={changes.removed} />
         </span>
@@ -113,7 +113,7 @@ export function ChangedFilesCard({ changes }: { changes: TurnChanges }) {
             const path = (
               // 路径从开头省略、优先保留文件名（`.path-start-ellipsis`）：同一轮里
               // 一条条文件常常只差最后一段，截尾会变成一整列分不清的目录名。
-              <span className="path-start-ellipsis min-w-0 flex-1 text-[11.5px] leading-4 text-ink-2" title={file.path}>
+              <span className="path-start-ellipsis min-w-0 flex-1 chat-secondary leading-4 text-ink-2" title={file.path}>
                 <span>{file.display}</span>
               </span>
             );
@@ -145,7 +145,7 @@ export function ChangedFilesCard({ changes }: { changes: TurnChanges }) {
           type="button"
           aria-expanded={expanded}
           onClick={() => setExpanded((v) => !v)}
-          className="flex min-h-11 w-full items-center gap-1 border-t border-line px-3.5 py-2 text-left text-[11.5px] text-muted transition hover:bg-panel-strong/60 md:min-h-0"
+          className="flex min-h-11 w-full items-center gap-1 border-t border-line px-3.5 py-2 text-left chat-secondary text-muted transition hover:bg-panel-strong/60 md:min-h-0"
         >
           <span>{expanded ? t("收起", "Collapse") : t(`全部 ${changes.files.length} 个文件`, `All ${changes.files.length} files`)}</span>
           {expanded ? <IconChevronUp size={13} /> : <IconChevronDown size={13} />}

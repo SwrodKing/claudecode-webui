@@ -319,7 +319,7 @@ export function ToolFileRow({ path, cwd, diff, imageSrc, settled = true }: ToolF
           // 前缀是最不重要的部分，真正要看的是文件名；反过来截尾的话一行只剩目录。
           // 它同时是按钮：`truncate` 与 `.path-start-ellipsis` 都写 `overflow: hidden`
           // 与 `text-overflow`，两者条件等价，取后者的方向逻辑。
-          className="path-start-ellipsis min-w-0 max-w-[46vw] shrink border-b border-dashed border-line-strong text-left font-mono text-[11px] text-muted transition hover:border-brand hover:text-brand md:max-w-[380px]"
+          className="path-start-ellipsis min-w-0 max-w-[46vw] shrink border-b border-dashed border-line-strong text-left font-mono chat-tertiary text-muted transition hover:border-brand hover:text-brand md:max-w-[380px]"
           // `title` 给完整路径：折成相对之后，工作区前缀就看不见了。
           title={t(`${path}\n点击打开`, `${path}\nClick to open`)}
           aria-label={t(`打开 ${shown}`, `Open ${shown}`)}
@@ -327,13 +327,13 @@ export function ToolFileRow({ path, cwd, diff, imageSrc, settled = true }: ToolF
           <span>{shown}</span>
         </button>
       ) : (
-        <span className="path-start-ellipsis min-w-0 shrink font-mono text-[11px] text-muted" title={path}>
+        <span className="path-start-ellipsis min-w-0 shrink font-mono chat-tertiary text-muted" title={path}>
           <span>{shown}</span>
         </span>
       )}
-      {sizeText && <span className="shrink-0 text-[10.5px] text-faint">{sizeText}</span>}
+      {sizeText && <span className="shrink-0 chat-caption text-faint">{sizeText}</span>}
       {diff && counts && (
-        <span className="shrink-0 text-[10.5px]">
+        <span className="shrink-0 chat-caption">
           {diff.added > 0 && <span className="text-ok">+{diff.added}</span>}
           {diff.added > 0 && diff.removed > 0 && " "}
           {diff.removed > 0 && <span className="text-danger">−{diff.removed}</span>}
