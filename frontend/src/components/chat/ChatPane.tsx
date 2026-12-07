@@ -4,6 +4,7 @@ import { useSidebarStore } from "../../store/useSidebarStore";
 import { Composer } from "./Composer";
 import { TaskPanel } from "./TaskPanel";
 import { MessageList } from "./MessageList";
+import { HistoryLoading } from "./HistoryLoading";
 import { SelectionQuote } from "./SelectionQuote";
 import { TurnTimer } from "./TurnTimer";
 import { ModePicker, WorkspacePicker } from "./WorkspacePicker";
@@ -734,13 +735,18 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
       )}
 
       {/* `settling`（历史回放中）：消息区**照样占位**（`flex-1` 的空盒子），只是不画
-          内容——既不摆居中 hero（那是有内容旧对话的错误结论），也不摆 MessageList
+          消息——既不摆居中 hero（那是有内容旧对话的错误结论），也不摆 MessageList
           （它会显示「开始新的对话」这句同样错误的话）。
           **占位这一格不能省**：贴底布局靠它把输入框推到底部，不渲染的话输入框会直接
-          贴在页头下面（「打开历史对话，输入框跑到最上面」正是这么来的）。 */}
+          贴在页头下面（「打开历史对话，输入框跑到最上面」正是这么来的）。
+          回放期间**给一句话**（`HistoryLoading`，延迟 200ms 才出现）：一条 6 MB 的
+          转录要等本机读盘 + 传输 + 归化，端口通道还没有前置 nginx 压缩，这段白等
+          以前是彻底无声的。快过 200ms 的不显示，避免每次打开都闪一下。 */}
       {activeId && !newChat && (
         <div className="min-h-0 flex-1 overflow-hidden" ref={quoteScope}>
-          {!settling && (
+          {settling ? (
+            <HistoryLoading />
+          ) : (
             /* 工具卡片里的文件路径：登记请求 + **打开右侧栏**。只登记不打开的话，
                侧栏收着时没有人消费那条请求（`RightSidebarDock` 要 open 才挂载），
                用户点了一个看起来能点的路径却什么都没发生。 */

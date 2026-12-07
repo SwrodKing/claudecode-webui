@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ChatPane } from "./ChatPane";
+import { HISTORY_LOADING_DELAY_MS } from "./HistoryLoading";
 import { useAppStore } from "../../store/useAppStore";
 import { askConfirm } from "../common/SystemDialogs";
 import type { ConversationInfo, SessionInfo } from "../../transport/types";
@@ -122,6 +123,47 @@ describe("ChatPane 新对话布局", () => {
     expect(scroller()).not.toBeNull();
     // 占位盒子里不画消息（不摆「开始新的对话」这句错话）。
     expect(screen.queryByText("开始新的对话")).toBeNull();
+  });
+
+  // 回放期间给一句话（`HistoryLoading`，延迟 200ms 才出现）：以前这段白等是
+  // 彻底无声的——一条 6 MB 转录在端口通道上要等好几秒，界面上一个字都没有。
+  it("历史回放期间挂上加载提示（过了阈值才显示）", () => {
+    // fake timers 必须**在挂载之前**开：`HistoryLoading` 的定时器是在 mount 那一刻
+    // 注册的，挂完再开只对之后的定时器生效，推进时间也点不着它（踩过一次）。
+    // 用完立刻还原——`MessageList` 与滚动跟随都靠真实计时器。
+    vi.useFakeTimers();
+    try {
+      setup("c1", [conv({ messages: 4 })], [session("c1")]);
+      act(() => {
+        useAppStore.setState({ replayingHistory: { c1: true } } as never);
+      });
+      // 刚挂载时不显示：快过阈值的回放不该闪一行字再消失。
+      expect(screen.queryByTestId("history-loading")).toBeNull();
+      // 也不该是 MessageList（items 为空时它会写「开始新的对话」这句错话）。
+      expect(document.querySelector('[data-testid="message-scroller"]')).toBeNull();
+
+      // 推进过阈值才出现——这一半才是「回放期间有话说」。
+      act(() => {
+        vi.advanceTimersByTime(HISTORY_LOADING_DELAY_MS + 10);
+      });
+      expect(screen.getByTestId("history-loading")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("回放结束后立刻换回消息列表，不留占位", async () => {
+    setup("c1", [conv({ messages: 4 })], [session("c1")]);
+    act(() => {
+      useAppStore.setState({ replayingHistory: { c1: true } } as never);
+    });
+    act(() => {
+      useAppStore.setState({ replayingHistory: {} } as never);
+    });
+    // 占位换回 MessageList：本用例的 items 是空的，所以落到的就是它的空态文案
+    // （回放填了真实 items 时自然就是消息流，这里只钉「不再挂在 settling 上」）。
+    await waitFor(() => expect(screen.getByText("开始新的对话")).toBeInTheDocument());
+    expect(screen.queryByTestId("history-loading")).toBeNull();
   });
 
   // `starting` 的语义是「claude 进程在起」，界面据此写「正在启动 Claude…」（输入框

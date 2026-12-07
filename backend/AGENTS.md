@@ -391,6 +391,24 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   与直连 TCP 端口（**默认关闭**，开启后默认 3141、根路径、不注入 baseurl）。两份根 handler
   分别是 `Handler()` / `TCPHandler()`，通道与有效 baseurl 放在 request context 里
   （`channelOf(r)` / `s.baseOf(r)`）；SPA 的 `<base>` 与 `/api/info` 都按请求回答。
+- **响应压缩在应用自己这一层**（`compress.go`，包在 `channelHandler` 的**最外层**，
+  三路入口共用）。以前完全靠前置网关代劳——飞牛 nginx 开了 gzip，但**端口通道前面
+  没有 nginx**，同一个应用走局域网点进来时转录（6–17 MB）与入口 JS（813 KB）都是
+  裸着过去的，那正是「重进前端白屏等很久」最刺眼的一条。三条边界，缺一不可：
+  - **只压白名单类型**（`compressibleTypes`：json / js / css / html / svg / text）。
+    `/api/fs/raw`、`/api/fs/download`、`/api/fs/blob`、`/api/history/export` 走
+    `http.ServeContent` / `io.Copy`，有 Range 与 Content-Length 语义，套一层压缩会
+    同时破坏两者；图片/zip/字体本来也压不动。判据取**内容类型**不取路径，谁改走
+    别的类型就自动不压。
+  - **`Upgrade: websocket` 的请求整条绕过**：`upgradeWebSocket` 用的是直接类型断言
+    `w.(http.Hijacker)`，包装层一挡就是 500。只给 `Unwrap()` 不够——那救得了
+    `http.ResponseController`，救不了直接断言。
+  - **小于 1 KB 不压**（`minCompressBytes`，与 DSH webserver 默认值一致）：错误体、
+    空列表压完比原文还大。判定在第一次 `Write` 之前才落地（`gzipResponseWriter.commit`），
+    不假设 handler 先设 header 再 `WriteHeader` 的顺序。
+  **`Vary: Accept-Encoding` 对可压类型无条件加**（哪怕这次没压）：中间缓存必须知道
+  同一 URL 有两种表示。
+
 - 鉴权路由：`POST /api/auth/login`（密码或环境变量令牌换会话令牌）、
   `POST /api/auth/logout`（只吊销请求自带的会话令牌；无令牌也 200）。两者都不挂 `s.authed`。
 - **鉴权按通道判定**：`s.authed` 与两条 WS handler 都传 `channelOf(r)`。

@@ -123,6 +123,9 @@ src/
                        / UsageStats（轮数 / 总量 / 速度 + 占用环**整块一个按钮**，点开用量弹层）
                        / ResultBar / WorkspacePicker
                        / HeroDotsBackdrop（新对话页背景人像点阵：延迟→渐入→停留→渐出→移除）
+                       / HistoryLoading（历史回放的占位提示：**延迟 200ms** 才出现，
+                         快过阈值的回放不闪；不是骨架——历史行高度差异太大，见
+                         docs/pitfalls/conversation-flow.md 规则 17）
   components/tools/    ToolCardHost（注册表）/ AgentCard / BashCard / EditCard / AskQuestionCard（提问回放）
                        / AskReplyBubble（已作答的提问：问题 + 我的回答渲染成用户气泡）
                        / GenericCard（兜底）

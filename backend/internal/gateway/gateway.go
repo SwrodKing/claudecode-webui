@@ -409,7 +409,10 @@ func (s *Server) DebugHandler() http.Handler {
 // base_url 都由它决定。
 func (s *Server) channelHandler(ch authz.Channel, base string) http.Handler {
 	base = strings.TrimRight(base, "/")
-	h := withBaseURL(base, s.mux)
+	// 压缩包在**最外层**（`withBaseURL` 之外）：它与通道、前缀无关，三路入口
+	// （unix / TCP / debug）都要。端口通道前面没有 nginx，少了这层，同一个应用
+	// 走局域网进来时转录与入口 JS 是裸着过去的。见 compress.go 的文件头。
+	h := withResponseCompression(withBaseURL(base, s.mux))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(r.Context(), channelKey{}, ch)
 		ctx = context.WithValue(ctx, baseKey{}, base)
