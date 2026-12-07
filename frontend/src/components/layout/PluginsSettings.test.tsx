@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { PluginsSettings } from "./PluginsSettings";
 import { stopPluginPolling, usePluginStore } from "../../store/usePluginStore";
 import { useAppStore } from "../../store/useAppStore";
@@ -147,6 +147,31 @@ describe("PluginsSettings · 已安装", () => {
   });
 
   // 重装也要过安装确认框：作用域在那里选，装之前能看见「装到哪」。
+  // 点开详情要起一次 CLI（几百毫秒到几秒），所以视图先切过去、数据后到：
+  // 点下去立刻看到详情页骨架，而不是盯着一个没反应的列表。
+  it("点名字立刻切进详情页，数据后到", async () => {
+    let resolveDetails: (v: PluginDetailsPayload) => void = () => {};
+    apiFetch.mockImplementation((path: string) => {
+      if (path.startsWith("/api/plugins/details")) {
+        return new Promise<PluginDetailsPayload>((resolve) => {
+          resolveDetails = resolve;
+        });
+      }
+      if (path.startsWith("/api/plugins/available")) return Promise.resolve(pageOf(catalog, path.split("?")[1] ?? ""));
+      return Promise.resolve(listPayload);
+    });
+    render(<PluginsSettings cwd="/ws" />);
+    fireEvent.click(await screen.findByRole("button", { name: "查看「hello@pt-market」详情" }));
+
+    // 回包还没到，详情视图已经在屏幕上（列表让位，返回按钮在）。
+    expect(screen.getByText("返回")).toBeTruthy();
+    expect(screen.getByText("hello@pt-market")).toBeTruthy();
+    expect(screen.getByText("读取中…")).toBeTruthy();
+
+    await act(async () => resolveDetails(DETAILS));
+    expect(await screen.findByText(/Component inventory/)).toBeTruthy();
+  });
+
   it("详情里重装会先弹安装确认框，默认落在它原来的作用域", async () => {
     render(<PluginsSettings cwd="/ws" />);
     fireEvent.click(await screen.findByRole("button", { name: "查看「hello@pt-market」详情" }));
@@ -165,9 +190,8 @@ describe("PluginsSettings · 已安装", () => {
     });
   });
 
-  // 内置插件（`@builtin`）：CLI 的 update 必然回 not_found、uninstall 必然回 not_installed，
-  // 所以行内菜单里不该有这两项；停用有效，必须留着。
-  it("内置插件的行内菜单只有详情，没有更新/卸载", async () => {
+  // 行内没有「更多」菜单：更新 / 卸载都在详情页里，而内置插件连那些都没有。
+  it("内置插件的行只有开关，没有更多菜单", async () => {
     const builtinPayload: PluginsPayload = {
       ...PAYLOAD,
       installed: [
@@ -191,25 +215,17 @@ describe("PluginsSettings · 已安装", () => {
     expect(screen.getByText("内置")).toBeTruthy();
     expect(screen.queryByText("unknown")).toBeNull();
     expect(screen.getByRole("switch", { name: "停用「cc-plugin-verbs@builtin」" })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
-    const menu = await screen.findByRole("menu");
-    expect(within(menu).getByText("详情")).toBeTruthy();
-    expect(within(menu).queryByText("更新")).toBeNull();
-    expect(within(menu).queryByText("卸载")).toBeNull();
+    expect(screen.queryByRole("button", { name: "更多操作" })).toBeNull();
   });
 
-  it("非内置插件的行内菜单有详情 / 更新 / 卸载", async () => {
+  it("非内置插件的行也只有开关：更新/卸载在详情页里", async () => {
     render(<PluginsSettings cwd="/ws" />);
     await screen.findByText("hello");
-    fireEvent.click(screen.getByRole("button", { name: "更多操作" }));
-    const menu = await screen.findByRole("menu");
-    expect(within(menu).getByText("详情")).toBeTruthy();
-    expect(within(menu).getByText("更新")).toBeTruthy();
-    expect(within(menu).getByText("卸载")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "更多操作" })).toBeNull();
+    expect(screen.queryByText("更新")).toBeNull();
+    expect(screen.queryByText("卸载")).toBeNull();
   });
 
-  // 详情页只有「改这个插件」的动作；启停统一在列表行的开关上，详情页不再出现第二处。
   it("内置插件的详情页没有任何动作按钮", async () => {
     listPayload = {
       ...PAYLOAD,

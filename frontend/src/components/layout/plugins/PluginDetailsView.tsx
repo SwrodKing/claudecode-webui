@@ -92,14 +92,18 @@ export function PluginDetailsView({
         </p>
       )}
 
-      <dl className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-        {facts.map(([label, n]) => (
-          <div key={label} className="rounded-[10px] border border-line bg-panel/60 px-2.5 py-2">
-            <dt className="text-[10px] text-faint">{label}</dt>
-            <dd className="mt-0.5 text-[13px] text-ink">{n}</dd>
-          </div>
-        ))}
-      </dl>
+      {/* 组件清单四项：加载中不画。这时的值全是占位 0，画出来会被当成
+          「这个插件什么都没有」，而真正的清单还在路上。 */}
+      {!loading && (
+        <dl className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+          {facts.map(([label, n]) => (
+            <div key={label} className="rounded-[10px] border border-line bg-panel/60 px-2.5 py-2">
+              <dt className="text-[10px] text-faint">{label}</dt>
+              <dd className="mt-0.5 text-[13px] text-ink">{n}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
 
       {payload.inspect.dir && (
         <div className="break-all rounded-[10px] border border-line bg-panel/60 px-2.5 py-1.5 font-mono text-[10px] text-faint">
@@ -107,9 +111,12 @@ export function PluginDetailsView({
         </div>
       )}
 
-      {loading && <p className="text-[11px] text-muted">{t("读取中…", "Loading…")}</p>}
-
-      {payload.details.text ? (
+      {/* 加载中只给一句「读取中…」：这时的 payload 是占位值（清单为空、
+          `inspect.found` 为 false），接着往下走会同时画出「读不到清单」那句，
+          与本页实际还没读完互相矛盾。 */}
+      {loading ? (
+        <p className="py-6 text-center text-[11px] text-muted">{t("读取中…", "Loading…")}</p>
+      ) : payload.details.text ? (
         // 自动换行而不是横向滚动：这是给人读的清单，右侧被切掉一半最容易误会成「显示不全」。
         <pre className="dsh-scroll max-h-80 overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words rounded-[10px] border border-line bg-code p-3 font-mono text-[10.5px] leading-relaxed text-code-ink">
           {payload.details.text}

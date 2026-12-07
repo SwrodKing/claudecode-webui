@@ -12,6 +12,10 @@
 //   - 没有「只看未安装」：官方源里几千条本来就都没装，勾上和不勾几乎一样；而它的
 //     代价是让人以为「列表少了东西」。
 //   - 没有「N 个 · 目录已缓存」：条数是内部指标，用户真正关心的是搜索能不能找到。
+//
+// **市场行点不进详情**：市场条目的清单大多读不到（缓存里没有对应目录、也没装过），
+// 点开只有一个「读不到清单」的空页与四个 0，还白等一次 `claude plugin details`。
+// 装之前要看清单，装完到「已安装」里点进去看真的那份。
 
 import { useState } from "react";
 import { useT } from "../../../lib/i18n";
@@ -37,7 +41,6 @@ export function MarketTab({
   onAddMarketplace,
   onUpdateMarketplace,
   onRemoveMarketplace,
-  onDetails,
   availableNote,
 }: {
   installed: PluginEntry[];
@@ -61,7 +64,6 @@ export function MarketTab({
   onAddMarketplace: (source: string) => Promise<void>;
   onUpdateMarketplace: (name: string) => void;
   onRemoveMarketplace: (m: PluginMarketplace) => void;
-  onDetails: (id: string) => void;
   availableNote?: string;
 }) {
   const t = useT();
@@ -221,8 +223,6 @@ export function MarketTab({
                 key={`${item.marketplace}:${item.plugin_id}`}
                 title={item.name}
                 titleTitle={item.plugin_id}
-                openLabel={t(`查看「${item.name}」详情`, `Open details for "${item.name}"`)}
-                onOpen={() => onDetails(item.plugin_id)}
                 tags={
                   <>
                     {item.marketplace && <PluginTag>@{item.marketplace}</PluginTag>}

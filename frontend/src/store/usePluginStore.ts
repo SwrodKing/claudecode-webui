@@ -248,7 +248,10 @@ export const usePluginStore = create<PluginsState>((set, get) => {
     },
 
     openDetails: async (id) => {
-      set({ loadingDetails: true, error: null });
+      // **先切到详情视图，再等数据**：`claude plugin details` 要起一次 CLI（实测几百
+      // 毫秒到几秒），先把页面换过去、给一份占位骨架，点下去立刻有反馈；等回包到了
+      // 原地填上，不闪、也不用用户盯着一个没反应的列表。
+      set({ details: EMPTY_DETAILS(id), loadingDetails: true, error: null });
       try {
         const payload = await apiFetch<PluginDetailsPayload>(`/api/plugins/details?id=${encodeURIComponent(id)}`);
         set({ details: payload, loadingDetails: false });
@@ -261,6 +264,15 @@ export const usePluginStore = create<PluginsState>((set, get) => {
     setError: (msg) => set({ error: msg }),
   };
 });
+
+/** 详情页的占位内容：只用于「已点开、还没拿到回包」那一小段。 */
+function EMPTY_DETAILS(id: string): PluginDetailsPayload {
+  return {
+    id,
+    details: { text: "", skills: 0, agents: 0, hooks: 0, mcp_servers: 0 },
+    inspect: { found: false, dir: "", hooks: false, mcp_servers: false, commands: 0, skills: 0 },
+  };
+}
 
 /** 测试与登出时清掉挂在模块上的定时器。 */
 export function stopPluginPolling(): void {

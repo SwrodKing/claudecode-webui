@@ -3,16 +3,16 @@
 // 与市场分开之后，这一页只回答「我现在有什么」。安装入口不在这里——那属于市场页，
 // 两件事混在一页正是之前那种「装了没装分不清」的来源。
 //
+// 行尾只有一颗开关：启停是这一页唯一的高频动作。更新 / 卸载 / 重装都在详情页里
+// （点名字进去），不再额外挂一个「更多」菜单——菜单里只有「详情」一项时，那一栏
+// 只是把同一个动作摆了两遍。
+//
 // 内置插件（`@builtin`）没有版本也没有来源：update 必然回 not_found、uninstall 必然
-// 回 not_installed，所以它们的行尾只有开关与详情。
+// 回 not_installed，所以它们的详情页里没有任何动作按钮。
 
-import { useState } from "react";
 import { useT } from "../../../lib/i18n";
 import { splitPluginID } from "../../../lib/plugins";
-import { Button } from "../../common/Button";
-import { Menu, type MenuItem } from "../../common/Menu";
 import { Switch } from "../../common/Switch";
-import { IconMore, IconTrash } from "../../common/Icons";
 import type { PluginEntry } from "../../../transport/types";
 import { PluginRow, PluginTag } from "./PluginRow";
 
@@ -39,74 +39,18 @@ function groupByScope(installed: PluginEntry[]): { scope: string; rows: PluginEn
     .filter((g) => g.rows.length > 0);
 }
 
-/** 行尾的「更多」：详情 / 更新 / 卸载。 */
-function RowMenu({
-  entry,
-  busy,
-  onDetails,
-  onUpdate,
-  onUninstall,
-}: {
-  entry: PluginEntry;
-  busy: boolean;
-  onDetails: () => void;
-  onUpdate: () => void;
-  onUninstall: () => void;
-}) {
-  const t = useT();
-  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const items: MenuItem[] = [
-    { id: "details", label: t("详情", "Details"), onSelect: onDetails },
-    // 内置插件不在任何市场里：这两个动作必然失败，不给入口。
-    ...(entry.builtin
-      ? []
-      : [
-          { id: "update", label: t("更新", "Update"), disabled: busy, onSelect: onUpdate },
-          {
-            id: "uninstall",
-            label: t("卸载", "Uninstall"),
-            danger: true,
-            disabled: busy,
-            icon: <IconTrash size={12} />,
-            onSelect: onUninstall,
-          },
-        ]),
-  ];
-  return (
-    <>
-      <Button
-        size="sm"
-        variant="ghost"
-        aria-label={t("更多操作", "More actions")}
-        aria-haspopup="menu"
-        aria-expanded={anchor !== null}
-        disabled={busy}
-        onClick={(e) => setAnchor(anchor ? null : e.currentTarget)}
-        icon={<IconMore size={14} />}
-      >
-        {""}
-      </Button>
-      <Menu open={anchor !== null} anchor={anchor} items={items} onClose={() => setAnchor(null)} />
-    </>
-  );
-}
-
 export function InstalledTab({
   installed,
   loaded,
   busy,
   onDetails,
   onToggle,
-  onUpdate,
-  onUninstall,
 }: {
   installed: PluginEntry[];
   loaded: boolean;
   busy: boolean;
   onDetails: (id: string) => void;
   onToggle: (entry: PluginEntry) => void;
-  onUpdate: (entry: PluginEntry) => void;
-  onUninstall: (entry: PluginEntry) => void;
 }) {
   const t = useT();
 
@@ -163,24 +107,15 @@ export function InstalledTab({
                   }
                   description={p.project_path ? <span className="font-mono text-[11px]">{p.project_path}</span> : undefined}
                   trailing={
-                    <>
-                      <Switch
-                        checked={p.enabled}
-                        disabled={busy}
-                        label={t(
-                          `${p.enabled ? "停用" : "启用"}「${p.id}」`,
-                          `${p.enabled ? "Disable" : "Enable"} "${p.id}"`,
-                        )}
-                        onChange={() => onToggle(p)}
-                      />
-                      <RowMenu
-                        entry={p}
-                        busy={busy}
-                        onDetails={() => onDetails(p.id)}
-                        onUpdate={() => onUpdate(p)}
-                        onUninstall={() => onUninstall(p)}
-                      />
-                    </>
+                    <Switch
+                      checked={p.enabled}
+                      disabled={busy}
+                      label={t(
+                        `${p.enabled ? "停用" : "启用"}「${p.id}」`,
+                        `${p.enabled ? "Disable" : "Enable"} "${p.id}"`,
+                      )}
+                      onChange={() => onToggle(p)}
+                    />
                   }
                 />
               );

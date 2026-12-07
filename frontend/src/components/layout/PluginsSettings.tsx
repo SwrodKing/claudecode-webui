@@ -279,8 +279,6 @@ export function PluginsSettings({
                     busy={busy}
                     onDetails={(id) => void openDetails(id)}
                     onToggle={toggle}
-                    onUpdate={(p) => void update(p.id, p.scope)}
-                    onUninstall={(p) => void confirmUninstall(p)}
                   />
                 ) : (
                   <MarketTab
@@ -299,7 +297,6 @@ export function PluginsSettings({
                     }}
                     onUpdateMarketplace={(name) => void marketplace("update", { name })}
                     onRemoveMarketplace={(m) => void marketplace("remove", { name: m.name })}
-                    onDetails={(id) => void openDetails(id)}
                     availableNote={data.available_note}
                   />
                 )}
