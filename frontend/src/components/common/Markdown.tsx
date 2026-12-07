@@ -229,6 +229,26 @@ const UL_RE = /^(\s*)[-*+]\s+(.*)$/;
 const OL_RE = /^(\s*)\d{1,9}[.)]\s+(.*)$/;
 const FENCE_RE = /^```([\w+-]*)\s*$/;
 
+/**
+ * 没写语言标记的围栏，够不够格挂一条「只有复制」的工具条。
+ *
+ * 为什么要有这条线：模型常把一整段「贴到别处就能用」的东西单开一个围栏丢出来
+ * （提示词、检查清单、待办、配置片段，见截图里那段 `/tmp/ccweb-wake-test` 的
+ * 测试指令）。这种块在界面上是一整屏的灰底正文，**唯一的用途就是被复制走**，
+ * 却因为没有语言标记而连复制入口都没有——只能长按拖选，手机上几乎没法做。
+ *
+ * 另一头是噪音：正文里随手写的一行 ` ``` ` 跟着两行示意文字，本来就是正文的
+ * 一部分，给它摆一条空带子只是徒增一条横线（坑库 styles 那条规则说的是这个场景）。
+ * 两者的区别就是「大块」，所以按行数 / 字符数划一条线：**≥ 3 行或 ≥ 120 字符**
+ * 才算。两个条件任一满足即可——长的单行（一整条命令、一长串 flag）同样要能复制。
+ */
+export function fenceBanner(lang: string | undefined, content: string): boolean {
+  if (lang) return true;
+  const text = content.replace(/\n$/, "");
+  if (text.trim() === "") return false;
+  return text.split("\n").length >= 3 || text.length >= 120;
+}
+
 function splitRow(line: string): string[] {
   let s = line.trim();
   if (s.startsWith("|")) s = s.slice(1);
@@ -378,9 +398,17 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null, trailin
         //
         // 底色/前景与语法着色都在 `CodeBlock` 里：走主题令牌 + `--shiki-token-*`
         // 变量，不再写死深色（浅色主题下那块黑板是踩过的坑）。
-        // 围栏没有语言标记时不挂那条工具条（`banner`）：正文里随手写的一行
-        // ` ``` ` 后面跟着两行示意文字，摆一条「空语言 + 复制」的带子只是噪音。
-        <CodeBlock key={key} code={b.content} lang={b.lang} trailing={trailing} banner={Boolean(b.lang)} />
+        // 工具条（语言 + 复制）默认只在标了语言时挂：正文里随手写的一行 ` ``` `
+        // 后面跟着两行示意文字，摆一条空带子只是噪音。但**大块的无语言围栏**要挂
+        // ——那种块就是一段等着被粘贴走的东西（提示词 / 清单），没有复制入口等于
+        // 只能长按拖选。判据见 `fenceBanner`。
+        <CodeBlock
+          key={key}
+          code={b.content}
+          lang={b.lang}
+          trailing={trailing}
+          banner={fenceBanner(b.lang, b.content)}
+        />
       );
     case "heading": {
       // 标题也要能断：模型常把一长串路径 / 文件名写在标题里，`text-ink` 那几档字号

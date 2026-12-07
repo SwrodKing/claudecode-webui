@@ -67,7 +67,12 @@ interface Props {
   className?: string;
   /** `pre` 的额外样式（限高 / 压字号）。 */
   preClassName?: string;
-  /** 关掉顶部语言带（只有代码、没有复制）。 */
+  /**
+   * 关掉顶部语言带（只有代码、没有复制）。
+   *
+   * 默认值按「有没有语言标记」定：标了语言给语言带，没标不给。要让**没标语言**的
+   * 围栏也带复制入口（正文里那种一大段贴进去就能用的提示词 / 清单），显式传 `true`。
+   */
   banner?: boolean;
   /**
    * 是否画外框（圆角 / 边框 / 底色）。
@@ -85,6 +90,10 @@ interface Props {
  *
  * `banner` 默认开：语言标记 + 复制。**没有语言标记时仍然给复制按钮**——从对话里
  * 复制一段命令，比「先长按再拖选」省事得多。
+ *
+ * 唯一的例外是「没有语言标记、又只有一两行」：那是正文里随手写的一行 ` ``` `
+ * 跟着两行示意文字，摆一条只有复制图标的空带子只是噪音。判断在 `Markdown` 那边
+ * （`fenceBanner`），这里只认结果。
  */
 export function CodeBlock({ code, lang, trailing, className = "", preClassName = "", banner = true, frame = true }: Props) {
   const t = useT();
@@ -136,10 +145,14 @@ export function CodeBlock({ code, lang, trailing, className = "", preClassName =
   return (
     <div className={`max-w-full overflow-hidden rounded-xl border border-line bg-code ${className}`}>
       <div className="flex items-center gap-2 border-b border-line/70 bg-code-banner px-3 py-1.5">
+        {/* 没写语言标记时左边不能留空：一条只有右侧一个图标的空带子看起来像渲染坏了。
+            参照 dsh 的 `CodeToolbar`（`supportsHighlighting(lang) ? lang : labels.codeLabel`），
+            这里给一个「文本」，复制按钮的可访问名也跟着从「复制代码」换成「复制文本」——
+            那一块内容本来就不是代码。 */}
         <span className="min-w-0 flex-1 truncate font-mono chat-sub text-muted" title={lang ?? ""}>
-          {lang ?? ""}
+          {lang ?? t("文本", "Text")}
         </span>
-        <CopyCodeButton text={body} label={t("复制代码", "Copy code")} />
+        <CopyCodeButton text={body} label={lang ? t("复制代码", "Copy code") : t("复制文本", "Copy text")} />
       </div>
       {/* 外层已经给圆角与边框，`pre` 只负责滚动。 */}
       <pre className={`chat-code ${scroller} rounded-none border-0 bg-code p-3 text-code-ink leading-relaxed ${preClassName}`}>

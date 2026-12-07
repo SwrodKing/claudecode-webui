@@ -41,7 +41,7 @@ src/
   lib/access.ts        端口访问的端口范围校验（1025–65535，与后端 settings 一致）
   lib/download.ts      带鉴权的文件下载（fetch → blob → <a download>，token 走头）
   lib/newChat.ts       「新对话」判定（按对话元数据，不是 items 是否为空）
-  lib/drafts.ts        输入框草稿（按对话存 localStorage，重进前端不丢；只存正文）
+  lib/drafts.ts        输入框草稿（按对话存 localStorage，重进前端不丢；正文 + 引用块两格）
   lib/askQuestion.ts   模型提问（AskUserQuestion）：解析 questions、推荐标记、提交自检、答案编码，
                         以及从 tool_result（人话或 JSON）读回答案并折成逐题问答（纯函数）
   lib/askDrafts.ts     模型提问的作答草稿（按 request_id 存 localStorage，切对话/重载不丢）
@@ -75,6 +75,7 @@ src/
   lib/plugins.ts       插件响应兜底、目录查询串、id 拆分（纯函数）
   lib/fnos.ts          飞牛宿主桥接：目录授权（authorizeUserFile）+ 回包归一化（纯函数部分可测）
   lib/mention.ts       输入框 `@` 引用语法：token 检测/格式化/替换/面包屑（纯函数，对齐 DSH grammar）
+  lib/selectionQuote.ts 选中正文 → 引用 chip（`> ` 摘要/全文/序列化）+ 用户消息里的引用识别（纯函数）
   lib/commands.ts      输入框 `/` 指令补全：查询串判定 + 前缀优先排序 + 指令/技能分段（纯函数）
   lib/heroDots.ts      新对话页背景人像点阵：base64 位图 → 圆点（覆盖率 8 档，纯函数）
   lib/heroDots.data.ts 点阵数据（**生成物**，由 scripts/README.md 的步骤从一张立绘转出）
@@ -115,6 +116,9 @@ src/
                        / ChangedFilesCard（**最新一轮**轮末的「已编辑 N 个文件」卡，历史轮不画；
                          数据来自 lib/turnChanges）
                        / MentionMenu（@ 候选菜单）/ useMention（候选拉取、防抖与键盘仲裁）
+                       / SelectionQuote（选中正文后浮出的「引用文本」：portal 浮层 + 选区定位，
+                         只认 `data-quote-source` 里的选区；引用落到 store 的 quoteRequest）
+                       / QuoteChip（输入卡里那枚引用：品牌色摘要 + 悬停/点击看全文 + 删除键）
                        / ImageLightbox（正文图片放大）
                        / UsageStats（轮数 / 总量 / 速度 + 占用环**整块一个按钮**，点开用量弹层）
                        / ResultBar / WorkspacePicker

@@ -5,11 +5,13 @@ import { commandDescription, commandLabel, permissionLabel } from "../../lib/lab
 import { commandKind, matchCommands, sortCommands, userCommands } from "../../lib/commands";
 import { canPickFnos, fnosHostAvailable, pickFnosFiles } from "../../lib/fnos";
 import { applyMention, formatMention, mentionPath, type MentionToken } from "../../lib/mention";
+import { serializeDraft } from "../../lib/selectionQuote";
 import { MentionMenu } from "./MentionMenu";
 import { CommandMenu } from "./CommandMenu";
+import { QuoteChip } from "./QuoteChip";
 import { commandIcon } from "./commandIcons";
 import { useMention, type MentionKeyEvent } from "./useMention";
-import { readDraft, writeDraft } from "../../lib/drafts";
+import { readDraft, readDraftContent, writeDraftContent } from "../../lib/drafts";
 import {
   readDraftAttachments,
   writeDraftAttachments,
@@ -165,6 +167,24 @@ export function Composer({
   // 当前模式的显示名：窄屏下触发器只留图标，这个字符串还要给 aria-label 用。
   const modeLabel = permissionLabel(permissionMode || "default", locale);
   const [text, setText] = useState("");
+  /**
+   * 这一格草稿引用的正文块（`QuoteChip` 一列）。
+   *
+   * 与正文**分开存**：引用不是 textarea 里的 `> ` 文本，而是输入卡里的一排 chip
+   * （主题色、悬停看全文、带删除）。发送时才拼成 Markdown 引用块（`serializeDraft`），
+   * 模型看到的和手写 `> ` 一字不差。理由见 `lib/selectionQuote` 顶部那段。
+   */
+  const [quotes, setQuotes] = useState<string[]>([]);
+  /**
+   * 正文与引用的「此刻值」，给落盘与请求消费用。
+   *
+   * 为什么不能只用 state 闭包：`updateText` / `updateQuotes` 是**同一次渲染**里定的
+   * 两个函数，闭包里的 `text` / `quotes` 是那次渲染的值。同一帧里先打字再删引用
+   * （或反过来），第二次写盘拿到的就是上一次的旧值，正文或引用会退回一版。
+   * ref 在 setter 里同步更新，两者永远一致。
+   */
+  const textRef = useRef(text);
+  const quotesRef = useRef(quotes);
   // 光标是 `@` 补全的唯一输入：token 从光标往前扫，移动光标就要重新判断。
   const [caret, setCaret] = useState(0);
   const [files, setFiles] = useState<PendingAttachment[]>([]);
@@ -187,6 +207,8 @@ export function Composer({
   const skipCaretSync = useRef(false);
   // 上一次处理过的「引用到对话」请求（seq 单调递增，消费一次即止）。
   const lastMentionSeq = useRef(0);
+  // 同上，「引用选中文本」的请求。
+  const lastQuoteSeq = useRef(0);
   // 上一次处理过的「聚焦输入框」请求（同上，只去重、不清空）。
   const lastFocusSeq = useRef(0);
   const focusRequest = useAppStore((s) => s.focusRequest);
@@ -201,6 +223,8 @@ export function Composer({
   const sandboxUsable = sandboxModesUsable(sandboxEnabled, sandboxAvailable);
   const mentionRequest = useAppStore((s) => s.mentionRequest);
   const consumeMentionRequest = useAppStore((s) => s.consumeMentionRequest);
+  const quoteRequest = useAppStore((s) => s.quoteRequest);
+  const consumeQuoteRequest = useAppStore((s) => s.consumeQuoteRequest);
   // 落盘用的是「当前这一格属于哪条对话」：切对话的瞬间 text 还是旧内容，
   // 必须靠 ref 而不是 state 拼 key，否则会把 A 的草稿写进 B。
   const draftKeyRef = useRef(draftKey);
@@ -226,7 +250,14 @@ export function Composer({
   const cancelledUploads = useRef(new Set<string>());
   useEffect(() => {
     draftKeyRef.current = draftKey;
-    setText(draftKey ? readDraft(draftKey) : "");
+    // 正文与引用一起读：它们同属这一格草稿（引用也得跟对话走，切回来还在）。
+    const draft = draftKey ? readDraftContent(draftKey) : { text: "", quotes: [] };
+    setText(draft.text);
+    setQuotes(draft.quotes);
+    // 换格时同步 ref：`updateText` / `updateQuotes` 下一个事件就可能被调用，
+    // 那时闭包里的 state 还是上一格的。
+    textRef.current = draft.text;
+    quotesRef.current = draft.quotes;
     // 换对话后光标位置来自上一份正文，继续用会在新草稿里命中一个假的 `@` token。
     setCaret(0);
     setFileError(null);
@@ -260,10 +291,28 @@ export function Composer({
     })();
   }, [draftKey]);
 
-  /** 唯一的改文本入口：写 state + 落盘（空正文会被 drafts 当成删除）。 */
+  /**
+   * 唯一的落盘入口：正文与引用一起写。
+   *
+   * **必须一起写**：`writeDraftContent` 是整份覆盖，只写一半就等于把另一半抹成旧值
+   * （引用空着时尤其明显——正文还在、引用没了）。两个 setter 都走这里。
+   */
+  const persistDraft = (nextText: string, nextQuotes: string[]) => {
+    textRef.current = nextText;
+    quotesRef.current = nextQuotes;
+    writeDraftContent(draftKeyRef.current, { text: nextText, quotes: nextQuotes });
+  };
+
+  /** 唯一的改文本入口：写 state + 落盘（正文与引用都空时才删掉这条草稿）。 */
   const updateText = (next: string) => {
     setText(next);
-    writeDraft(draftKeyRef.current, next);
+    persistDraft(next, quotesRef.current);
+  };
+
+  /** 改引用列表：写 state + 落盘。 */
+  const updateQuotes = (next: string[]) => {
+    setQuotes(next);
+    persistDraft(textRef.current, next);
   };
 
   /**
@@ -446,11 +495,13 @@ export function Composer({
 
   const preview = files.find((f) => f.id === previewId && f.kind === "image") ?? null;
 
-  /** 输入框里有没有东西（正文或附件）：决定进行中时主按钮是「发送」还是「中断」。 */
-  const hasDraft = Boolean(text.trim()) || files.length > 0;
+  /** 输入框里有没有东西（正文、引用或附件）：决定进行中时主按钮是「发送」还是「中断」。 */
+  const hasDraft = Boolean(text.trim()) || quotes.length > 0 || files.length > 0;
 
   const submit = async (accelerated = false) => {
-    const value = text.trim();
+    // 真正发出去的正文 = 引用块 + 正文（见 `lib/selectionQuote.serializeDraft`）。
+    // 输入框里只有引用、没写问题时也发得出去：那正是「把这段拿去看看」的用法。
+    const value = serializeDraft({ text, quotes }).trim();
     // 发送期间用户可能切到别的对话：草稿要清的永远是「发出这条」的对话，
     // 输入框要不要清则要看它是否还是当前这条（否则会抹掉别人刚恢复的草稿）。
     const sendKey = draftKeyRef.current;
@@ -478,8 +529,8 @@ export function Composer({
       afterKey && afterKey !== sendKey && readDraft(sendKey) === "" && readDraft(afterKey) === text
         ? afterKey
         : "";
-    writeDraft(sendKey, "");
-    if (movedTo) writeDraft(movedTo, "");
+    writeDraftContent(sendKey, { text: "", quotes: [] });
+    if (movedTo) writeDraftContent(movedTo, { text: "", quotes: [] });
     // 附件清单与正文同步清：这条消息已经带着这些附件发出去了，留在清单里会让
     // 下次打开这条对话时输入框又长出几个「已经发过的附件」。服务端的引用也一并
     // 释放。
@@ -489,7 +540,16 @@ export function Composer({
     // 草稿，真正的引用就留在旧键上没人管（要等 30 天 TTL 才清）。
     writeDraftAttachments(sendKey, []);
     if (movedTo) writeDraftAttachments(movedTo, []);
-    if (!afterKey || afterKey === sendKey || movedTo) setText("");
+    if (!afterKey || afterKey === sendKey || movedTo) {
+      setText("");
+      // 引用跟正文一起清：它们已经随这条消息发出去了，留在输入卡上等于「下一句还带着
+      // 这段引用」——用户按 Enter 接着写下一条，会莫名其妙又引一遍。
+      setQuotes([]);
+      // ref 一起清：不清的话紧接着打到输入框里的第一个字会带着刚发出去的那份
+      // 正文/引用落盘，发出去的内容又被写回草稿。
+      textRef.current = "";
+      quotesRef.current = [];
+    }
     setCaret(0);
     persistFiles([], files, sendKey);
     setFileError(null);
@@ -727,6 +787,37 @@ export function Composer({
     const value = `${snippet} `;
     applyDraft(`${text.slice(0, start)}${value}${text.slice(end)}`, start + value.length);
   }, [mentionRequest, cwd, text, consumeMentionRequest]);
+
+  /**
+   * 对话区「引用文本」：把选中的正文挂成输入卡里的一枚引用 chip。
+   *
+   * **不写进 textarea**：引用要是主题色、要能悬停看全文、要能一键删掉，textarea 一个
+   * 都做不到（它只有一种颜色、没有 atom 节点）。所以引用存在 `quotes` 里、渲染在输入框
+   * 上面一排，发送时才拼成 Markdown 引用块（见 `lib/selectionQuote` 顶部那段）。
+   *
+   * 挂上之后把焦点交给输入框：引用的下一步永远是「接着写自己的问题」。光标位置不用管
+   * ——引用不在正文里，正文里那个光标仍在用户离开的地方。
+   *
+   * 同一段文字重复引用直接忽略（连点两下「引用文本」不该出现两枚一样的 chip）。
+   *
+   * **落盘不能写在 `setQuotes` 的 updater 里**：`main.tsx` 挂着 `<StrictMode>`，updater
+   * 会被调用两次，写盘这种副作用会跟着跑两遍（而且 updater 必须纯）。所以先按闭包里的
+   * `quotes` 算出下一份，再 `setQuotes` + 落盘——引用列表只由本组件改，闭包里的值就是
+   * 最新的；`text` 同理（引用不动正文）。
+   */
+  useEffect(() => {
+    if (!quoteRequest || quoteRequest.seq <= lastQuoteSeq.current) return;
+    lastQuoteSeq.current = quoteRequest.seq;
+    consumeQuoteRequest();
+    const incoming = quoteRequest.text;
+    const current = quotesRef.current;
+    if (!current.includes(incoming)) {
+      const next = [...current, incoming];
+      setQuotes(next);
+      persistDraft(textRef.current, next);
+    }
+    ref.current?.focus();
+  }, [quoteRequest, consumeQuoteRequest]);
 
   /**
    * 快捷键「聚焦输入框」（`Mod+Alt+E`）。
@@ -967,6 +1058,20 @@ export function Composer({
       )}
 
       <div ref={cardRef} className="composer-card px-3 pb-2.5 pt-2">
+        {/* 引用：对话区选中正文后挂上来的 chip。放在输入框**上方**（与待发送队列、
+            附件同一块区域），因为它属于「这条消息要带上的上下文」，不是正文的一部分。
+            chip 自己管主题色摘要、悬停全文与删除键（见 `QuoteChip`）。 */}
+        {quotes.length > 0 && (
+          <div className="mb-2 flex flex-wrap gap-1.5">
+            {quotes.map((q, i) => (
+              <QuoteChip
+                key={`${i}:${q.slice(0, 24)}`}
+                text={q}
+                onRemove={() => updateQuotes(quotes.filter((_, j) => j !== i))}
+              />
+            ))}
+          </div>
+        )}
         {/* 待发送：回合进行中提交的消息。放在输入框上方；点正文就地改，右侧箭头立刻发。 */}
         {queued.length > 0 && (
           <div className="mb-2 rounded-lg border border-line bg-panel/40">

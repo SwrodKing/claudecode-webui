@@ -529,6 +529,18 @@ interface AppState {
   requestMention: (path: string, kind: "file" | "dir") => void;
   consumeMentionRequest: () => void;
   /**
+   * 「引用选中文本」的请求（带单调递增 seq）：对话区选中正文 → 浮出的「引用文本」
+   * → Composer 把那段正文挂成输入卡里的一枚引用 chip。
+   *
+   * 与 `mentionRequest` 同一条路（seq 去重、消费方清空），只是内容是正文而不是路径。
+   * 中间的组件（`ChatPane` → `Composer`）不必再传一层 prop：它不是业务数据，
+   * 是一次一次性的编辑请求。
+   */
+  quoteRequest: { seq: number; text: string } | null;
+  /** 请 Composer 把这段正文挂成引用 chip（发送时展开成 `> ` 引用块）。 */
+  requestQuote: (text: string) => void;
+  consumeQuoteRequest: () => void;
+  /**
    * 「把对话滚到这一条」的请求（右侧栏轨迹面板 → 对话区，带单调递增 seq）。
    *
    * 只由 `requestScrollToItem` 写入，不消费、不清空：消费方是 `MessageList`，
@@ -1675,6 +1687,9 @@ let subagentViewSeq = 0;
  */
 let mentionRequestSeq = 0;
 
+/** 「引用选中文本」的序号：同一段文字连引两次值没变（同 `mentionRequestSeq`）。 */
+let quoteRequestSeq = 0;
+
 /** 轨迹面板「跳到某一步」的序号：同一步点第二次值没变，只有 seq 能触发重放。 */
 let scrollRequestSeq = 0;
 
@@ -2720,6 +2735,18 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
 
   consumeMentionRequest: () => set({ mentionRequest: null }),
+
+  quoteRequest: null,
+
+  requestQuote: (text) => {
+    // 空白选区没有可引的内容：调用方（`SelectionQuote`）已经挡过一道，这里再挡一次
+    // 是因为它是公共入口，别让一条空请求在输入卡上顶出一枚空 chip。
+    if (text.trim() === "") return;
+    quoteRequestSeq += 1;
+    set({ quoteRequest: { seq: quoteRequestSeq, text } });
+  },
+
+  consumeQuoteRequest: () => set({ quoteRequest: null }),
 
   scrollRequest: null,
 
@@ -4681,6 +4708,7 @@ export function __resetSyncState(): void {
   // 但清了才与「刚进页面」的状态一致（`scrollRequest` 这类值本身也由各用例 setState 置空）。
   subagentViewSeq = 0;
   mentionRequestSeq = 0;
+  quoteRequestSeq = 0;
   scrollRequestSeq = 0;
   focusRequestSeq = 0;
   persistedUsage.clear();

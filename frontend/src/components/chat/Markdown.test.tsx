@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { Markdown, MarkdownMediaContext, parseBlocks, renderInline, splitFences } from "../common/Markdown";
+import { Markdown, MarkdownMediaContext, fenceBanner, parseBlocks, renderInline, splitFences } from "../common/Markdown";
 
 describe("splitFences", () => {
   it("分隔代码块与正文", () => {
@@ -134,6 +134,30 @@ describe("Markdown 长内容不撑破消息区", () => {
     expect(withLang.querySelector("button")).not.toBeNull();
     const { container: plain } = render(<Markdown text={"```\n随便几行\n```"} />);
     expect(plain.querySelector("button")).toBeNull();
+  });
+
+  // 但**大块**的无语言围栏要挂复制：模型常把一整段「贴到别处就能用」的提示词 /
+  // 清单单开一个围栏丢出来（截图里那段 ccweb-wake-test 的指令），那种块唯一
+  // 的用途就是被复制走。左边写「文本」，按钮的可访问名跟着换。
+  it("大块的无语言围栏也给复制按钮，标签写「文本」", () => {
+    const prompt = "请在 /tmp/x 下做一次测试，严格按顺序：\n\n1. 起后台任务\n2. 继续做前台的事\n3. 总结";
+    const { container } = render(<Markdown text={"```\n" + prompt + "\n```"} />);
+    expect(container.textContent).toContain("文本");
+    expect(screen.getByRole("button", { name: "复制文本" })).toBeInTheDocument();
+  });
+
+  it("fenceBanner：标了语言一律给，没标的按块大小判", () => {
+    // 标了语言：无论多短都给（那是代码，复制是主用途）。
+    expect(fenceBanner("ts", "const a = 1;")).toBe(true);
+    // 没标语言的两三行示意文字：不给（坑库 styles 那条「空工具条是噪音」）。
+    expect(fenceBanner(undefined, "随便几行")).toBe(false);
+    expect(fenceBanner(undefined, "一行\n两行")).toBe(false);
+    // 三行以上 / 超长单行：给。
+    expect(fenceBanner(undefined, "一\n二\n三")).toBe(true);
+    expect(fenceBanner(undefined, "x".repeat(120))).toBe(true);
+    expect(fenceBanner(undefined, "x".repeat(119))).toBe(false);
+    // 空白围栏不占一条带子。
+    expect(fenceBanner(undefined, "\n\n\n")).toBe(false);
   });
 });
 

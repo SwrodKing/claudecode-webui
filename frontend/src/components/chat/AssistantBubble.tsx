@@ -82,7 +82,9 @@ export function AssistantBubble({
   const canFork = Boolean(onFork) && !streaming && text.trim() !== "";
   return (
     <div className="relative">
-      <div className="text-ink">
+      {/* `data-quote-source`：这段是「模型说的话」，选中它才该出现「引用文本」
+          （见 `SelectionQuote` 的说明）。工具卡片、代码块不带这个标记。 */}
+      <div className="text-ink" data-quote-source>
         <Markdown text={text} />
         {streaming && <span className="ml-0.5 inline-block h-3.5 w-1.5 translate-y-0.5 rounded-sm bg-brand opacity-80" />}
       </div>

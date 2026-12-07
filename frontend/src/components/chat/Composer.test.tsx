@@ -1299,3 +1299,91 @@ describe("Composer 引用到对话", () => {
     await waitFor(() => expect(textarea().value).toBe("@docs/ @/vol1/other/a.png "));
   });
 });
+
+describe("Composer 引用选中文本", () => {
+  const textarea = () => screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
+
+  it("引用挂成 chip，不写进 textarea", async () => {
+    setup({ cwd: "/ws" });
+
+    act(() => {
+      useAppStore.getState().requestQuote("被引用的一段\n第二行");
+    });
+
+    const chip = await screen.findByRole("button", { name: /^引用：/ });
+    // chip 上是压成一行的摘要，不是原文的多行
+    expect(chip.textContent).toBe("被引用的一段 第二行");
+    expect(textarea().value).toBe("");
+    expect(useAppStore.getState().quoteRequest).toBeNull();
+  });
+
+  it("多段引用各挂一枚 chip，重复的忽略", async () => {
+    setup({ cwd: "/ws" });
+
+    act(() => {
+      useAppStore.getState().requestQuote("第一段");
+    });
+    await screen.findByRole("button", { name: "引用：第一段" });
+
+    act(() => {
+      useAppStore.getState().requestQuote("第二段");
+    });
+    await screen.findByRole("button", { name: "引用：第二段" });
+
+    act(() => {
+      useAppStore.getState().requestQuote("第一段");
+    });
+    expect(screen.getAllByRole("button", { name: /^引用：/ })).toHaveLength(2);
+  });
+
+  it("删除键把那一枚 chip 摘掉", async () => {
+    setup({ cwd: "/ws" });
+    act(() => {
+      useAppStore.getState().requestQuote("要被删掉的引用");
+    });
+    await screen.findByRole("button", { name: "引用：要被删掉的引用" });
+
+    fireEvent.click(screen.getByRole("button", { name: "移除引用" }));
+    expect(screen.queryByRole("button", { name: /^引用：/ })).toBeNull();
+  });
+
+  it("发送时把引用展开成 Markdown 引用块，正文在前还是后按约定（引用在前）", async () => {
+    const onSend = vi.fn(async () => true);
+    setup({ cwd: "/ws", onSend });
+    fireEvent.change(textarea(), { target: { value: "我的问题：" } });
+
+    act(() => {
+      useAppStore.getState().requestQuote("被引用的一段");
+    });
+    await screen.findByRole("button", { name: "引用：被引用的一段" });
+
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    await waitFor(() =>
+      expect(onSend).toHaveBeenCalledWith("> 被引用的一段\n\n我的问题：", [], undefined),
+    );
+  });
+
+  it("只有引用、没有正文也发得出去", async () => {
+    const onSend = vi.fn(async () => true);
+    setup({ cwd: "/ws", onSend });
+
+    act(() => {
+      useAppStore.getState().requestQuote("只有引用");
+    });
+    await screen.findByRole("button", { name: "引用：只有引用" });
+
+    fireEvent.keyDown(textarea(), { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("> 只有引用", [], undefined));
+  });
+
+  it("空白引用不挂 chip（不顶出空的引用块）", async () => {
+    setup({ cwd: "/ws" });
+    act(() => {
+      useAppStore.getState().requestQuote("   ");
+    });
+    // requestQuote 自己就把空白挡掉了：连请求都不产生。
+    expect(useAppStore.getState().quoteRequest).toBeNull();
+    expect(screen.queryByRole("button", { name: /^引用：/ })).toBeNull();
+    expect(textarea().value).toBe("");
+  });
+});

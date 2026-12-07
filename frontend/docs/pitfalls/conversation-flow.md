@@ -344,3 +344,65 @@
      `@查询`（`pickFromFnos(mention)` 的那条分支）。
    `cwd` 由 `ChatPane` 传（会话 cwd，新对话时是当前工作区）；空串时菜单只剩飞牛行（若在宿主内）。
 
+
+35. **选中正文 → 「引用文本」→ 输入卡里的引用 chip → 发送时展开成 Markdown 引用块**
+   （`components/chat/SelectionQuote.tsx` + `QuoteChip.tsx` + `lib/selectionQuote.ts`，
+   对齐 DSH 的 `@deepseek-ai/dsh-message-quotes` 与 primitives 的 `QuotePreview`）：
+   在回答/用户气泡里选中一段文字，浮出一枚胶囊按钮，点它把那段话**挂成输入卡里的一枚
+   chip**（主题色、悬停看全文、带删除键）。**这不是复制**：复制是系统手势，这条补的是
+   「把刚才那段话拉回来当上下文」。
+
+   **引用不是 textarea 里的 `> ` 文本**（这是最关键的一条设计决定）：textarea 只有一种
+   颜色、没有 atom 节点，既不支持「引用主题色 + 正文正文色」，也不支持一键删除与悬停全
+   文。要做就得换成富文本编辑器（对齐 dsh 的 Lexical 那套），代价远大于收益。所以：
+   引用存在 `quotes` 数组里、画成 chip，正文仍在 textarea，两格分开落盘
+   （`lib/drafts` 的 `DraftContent`），**发送那一刻**才拼成 Markdown 引用块
+   （`serializeDraft`：引用在前、正文在后，中间空一行）。模型看到的东西与手写 `> `
+   一字不差。**不要退回到「插一段 `> ` 文本」**——那会同时丢掉颜色、删除与全文。
+
+   十道边界，每条都对应一次实测故障：
+   - **只认 `data-quote-source` 里的选区**（回答气泡 `AssistantBubble`、用户气泡
+     `UserBubble` 的正文容器上）。工具卡片、审批面板、代码块里的选中不冒按钮——引用一段
+     终端输出再贴回去，只会把上下文撑大。也不要改成「不在卡片里」这类反向排除：每加一种
+     卡片就得再改一次。
+   - **起止端点必须在同一个 `[data-quote-source]` 里**（`quotable`）：拖过两个气泡
+     （从这条回答尾巴拖到下一条开头）不算，那一截在转录里没有对应物。
+   - **拖选过程中不冒**（`mousedown` → 收起、`mouseup` → 才 `sync()`）：不然按钮贴着
+     光标乱跳，还会读到 `getSelection()` 的中间态。
+   - **按钮的 `mousedown`/`pointerdown` 必须 `preventDefault`**：否则浏览器在 `click`
+     之前先清掉选区，点下去读到的是空串。
+   - **浮层是 `position: fixed` + 视口坐标**（portal 到 body，对话区 `overflow-y-auto`
+     会裁掉它）：滚动 / resize 就收起，否则它停在原地指一段已经滚走的文字。流式输出时
+     对话区一直在自动贴底，这条尤其常触发。
+   - **触屏也要出，而且摆在选区下方**：手机长按选择时系统的「拷贝/查询」条挂在选区
+     **上方**，我们再插一枚就会和它重叠。判据 `lib/pointer.hasTouchPointer()`，只影响
+     摆位、不影响是否出现（曾经一度整个跳过触屏，等于手机上根本没这个功能）。
+   - **`Range.getClientRects` 要探存在性**：老 WebKit 没有它、jsdom 缺 `getClientRects`
+     或 `getBoundingClientRect` 之一，直接调用会抛异常，浮层再也出不来（单测里踩过）。
+   - **chip 的全文浮层用 hover + focus + 点击三路**：触屏没有 hover，键盘/读屏聚焦也要
+     能看到全文；点 chip 就地钉住、再点收起。摘要在 chip 上只有一行（`quoteSummary`
+     压空白 + 截断 32 字），完整原文只在浮层里。
+   - **chip 与浮层之间要补「桥」，且离开 chip 后延时收起**：两者之间隔着 6px 的缝，
+     而浮层是 portal 出去的兄弟节点——鼠标从 chip 往上移进浮层时必然先 `mouseleave`，
+     当场卸掉浮层，用户根本滚不到里面的正文（实测：「想滚动全文，一往上移就消失」）。
+     两步一起做：① 定位层铺到 chip 边上、展开方向留 `POPOVER_GAP` 的**透明内边距**当桥
+     （`pointer-events-none` 不吃指针，只有里面的面板接收）；② `mouseleave` 后 **120ms**
+     才关，期间移进浮层就取消（`cancelClose`）。只做 ① 不够——指针斜着走、
+     或从 chip 到浮层的对角线仍可能落空；只做 ② 会在缝上「闪一下再出现」。
+     `pinned`（触屏点开）不参与延时关闭。
+   - **向上展开用 `bottom` 锚定，不许用 `top`**（`popoverPosition`，纯函数、有单测）：
+     浮层高度要等内容渲染才知道，拿 `top = chip.top - 估算高度` 摆就飘；实测写成
+     `top = MARGIN`（视口顶端）时，屏幕底部的引用 chip 一点，全文浮层直接跑到**整页最上
+     面**去（用户截图报过）。`bottom = 视口高 - chip.top` 让容器底边贴住 chip 顶边、向上
+     自然长，高度未知也准（那 6px 的视觉缝由上面的桥补，不靠坐标）。**两个方向只能给一个**：`top` 与 `bottom` 同时写会把元素在
+     纵向上拉满整列，那是同一个症状的另一个变体（`common/Menu.anchoredPosition` 也是
+     这个约定）。
+   - **引用要跟着草稿走**：正文与引用一起写盘（`writeDraftContent`）、一起搬
+     （`moveDraft`）、一起清（发送后 `setQuotes([])`）。只引用了引用块、正文还空着时
+     **不能**当成空草稿删掉——那是用户最不想丢的一格。发送后不清引用的话，用户按 Enter
+     接着写下一条，会莫名其妙又引一遍。
+   - **用户消息里的引用块要单独排版**（`UserBubble` 的 `UserText` + `splitQuotes`）：
+     `>` 原样摆给人看是把语法当内容。没有引用的消息**仍然走原来那一整段
+     `whitespace-pre-wrap`**（逐字一致，包括行首空格）——顺手规范化一下就会让绝大多数
+     消息的换行/缩进开始漂。识别要**跳过围栏**：用户贴一段 shell/Markdown 代码时，
+     `echo hi > out.txt` 里的 `>` 不是引用（dsh 那份识别不看围栏，这一步是我们加的）。

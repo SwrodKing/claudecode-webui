@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import { useSidebarStore } from "../../store/useSidebarStore";
 import { Composer } from "./Composer";
 import { TaskPanel } from "./TaskPanel";
 import { MessageList } from "./MessageList";
+import { SelectionQuote } from "./SelectionQuote";
 import { TurnTimer } from "./TurnTimer";
 import { ModePicker, WorkspacePicker } from "./WorkspacePicker";
 import { UsageStats } from "./UsageStats";
@@ -189,6 +190,14 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   }, [requestOpenFile, rightOpen, onToggleRight]);
   // 切对话时收起灯箱：它是"上一个对话里那张图"的临时状态，留着会盖住新对话。
   useEffect(() => setLightbox(null), [activeId]);
+  /**
+   * 「选中正文 → 引用文本」的作用域（只有消息区里的选区才算）。
+   *
+   * 挂在这一层（而不是 `MessageList` 内部）是**故意的**：`MessageList` 是 memo 化的，
+   * 给它加一个会变的 prop 等于把整屏消息重建一次；而这一层本来每次渲染都在。
+   */
+  const quoteScope = useRef<HTMLDivElement>(null);
+  const requestQuote = useAppStore((s) => s.requestQuote);
   // 待发送队列跟着对话走：换对话就换一批（后端在回合结束时自动发队首）。
   const queued = activeId ? (queuedMap[activeId] ?? []) : [];
   // 页头两个入口：子代理（有对话可看）与后台操作（只能中止），都从消息流现算。
@@ -730,7 +739,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
           **占位这一格不能省**：贴底布局靠它把输入框推到底部，不渲染的话输入框会直接
           贴在页头下面（「打开历史对话，输入框跑到最上面」正是这么来的）。 */}
       {activeId && !newChat && (
-        <div className="min-h-0 flex-1 overflow-hidden">
+        <div className="min-h-0 flex-1 overflow-hidden" ref={quoteScope}>
           {!settling && (
             /* 工具卡片里的文件路径：登记请求 + **打开右侧栏**。只登记不打开的话，
                侧栏收着时没有人消费那条请求（`RightSidebarDock` 要 open 才挂载），
@@ -993,6 +1002,10 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
         </div>
       </div>
     </div>
+    {/* 选中对话正文 → 浮出「引用文本」→ 挂成输入卡里的一枚引用 chip（发送时才展开成
+        Markdown 引用块）。挂在最外层（不是消息区里）：它 portal 到 body，作用域靠 ref
+        传进去。没有活跃会话时不挂——那种时候没有可插入的输入框。 */}
+    {activeId && <SelectionQuote scope={quoteScope} disabled={disabled} onQuote={requestQuote} />}
     <ImageLightbox
       // 换图/重开时重置缩放：组件在 src 为空时只 return null，state 还留着
       key={lightbox?.src ?? ""}
