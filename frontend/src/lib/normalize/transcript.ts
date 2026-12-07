@@ -7,7 +7,7 @@ import type { Item, TurnUsage } from "../model";
 
 import { interjectedPromptRows, isPromptRow, isTaskNotification, opensTurn } from "../transcriptRows";
 
-import { type UsageSnapshot, cacheHitRate, contextTokens, totalsFromUsage } from "../usage";
+import { type UsageSnapshot, cacheHitRate, contextTokens, messageID, totalsFromUsage } from "../usage";
 
 import { textOfContent } from "./content";
 
@@ -52,6 +52,12 @@ export function turnsFromTranscript(lines: unknown[], interjectedUUIDs?: readonl
   // 插话由宿主机记账（`interjected_uuids`），不做任何推断——转录里区分不出来，
   // 见 transcriptRows.interjectedPromptRows 的注释（启发式在真实数据上 100% 误判）。
   const interjected = interjectedPromptRows(lines, interjectedUUIDs);
+  // **同一条消息写多行**：CLI 按内容块一行一行落盘，每行都带整条 message 的 usage
+  // （实测 546 条 assistant 行只有 327 个 `message.id`）。按行累加会把这一轮算成
+  // 真实值的 1.5–2.3 倍——回答下面那行「本轮 1.4M tok」刷新之后变成 2.6M，正是
+  // 这个原因（与 `lib/usage.usageFromTranscript` 同一套去重，两处必须一致：
+  // 一处去重一处不去，回答那行与底栏会话累计就会各说各话）。
+  const seenMessages = new Set<string>();
 
   const closeTurn = () => {
     if (promptAt === undefined || !last) return;
@@ -115,9 +121,16 @@ export function turnsFromTranscript(lines: unknown[], interjectedUUIDs?: readonl
       const apiMs = at !== undefined && requestAt !== undefined && at >= requestAt ? at - requestAt : undefined;
       requestAt = undefined;
       if (!totals) continue;
-      turnIn += contextTokens(totals);
-      turnOut += totals.output;
-      if (apiMs !== undefined) turnApiMs += apiMs;
+      // 同一条消息的后续内容块行：`last` 照旧更新（同一个值，上下文占用取它没问题），
+      // 但累计值不能再加一遍。
+      const id = messageID(line);
+      const counted = id !== undefined && seenMessages.has(id);
+      if (id !== undefined) seenMessages.add(id);
+      if (!counted) {
+        turnIn += contextTokens(totals);
+        turnOut += totals.output;
+        if (apiMs !== undefined) turnApiMs += apiMs;
+      }
       last = {
         ts: at ?? last?.ts ?? 0,
         usage: {

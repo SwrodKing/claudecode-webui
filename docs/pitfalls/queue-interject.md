@@ -32,6 +32,15 @@
   而「仅最终回答」按合并后的轮切，会藏掉上一轮真正的结论。
   老的会话没有那份记账文件 → 名单为空 → 插话算新一轮（少认一次只是观感退化成两段）。
   详见 `frontend/AGENTS.md`。
+- **后端读转录时必须让 `rendered[].content` 两种形态都能解**（`history.renderedBlock` 的
+  `UnmarshalJSON`）：插话那一行的 `rendered[0].content` 是**块数组**
+  `[{"type":"text","text":"…"}]`，其余注入是**字符串**。早先声明成 `string`，于是插话行
+  **整行 unmarshal 失败**、`scanTranscript` 直接丢掉它——用户亲手打的插话刷新之后消失
+  （用户报的原话「之前还正常的」），同一行里的 `attachment.source_uuid` 也跟着没了：
+  `interjectedPromptRows` 连「它是不是插话」都无从判断。全库 422 份转录里 33 行踩到，
+  **全是 `queued_command`**。回归：`history_test.go` 的
+  `TestLoadTranscriptKeepsInterjectionWithBlockRendered`（修复前它报
+  「保留行 = [user/u-1 assistant/a-1]」）。
 - **`prompt.echo` 广播必须紧跟写 stdin，排在所有磁盘记账之前；去重要能跨过「刚落地的
   交棒 result」**（两半是一个 bug，拆开修任何一半都会复发）：
   插话打断一个正在跑的回合时（模型正在写正文、工具挪不进后台），CLI **几毫秒内**就发

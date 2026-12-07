@@ -26,6 +26,7 @@ import type { Item } from "./model";
 import { goalLabel, wakeLabel } from "./model";
 import { turnSpans } from "./process";
 import { itemsFromTranscript } from "./transcript";
+import { usageFromTranscript } from "./usage";
 import { subagentsOnly } from "./backgroundTasks";
 
 function assistantText(text: string) {
@@ -2180,6 +2181,85 @@ describe("转录回放的回合用量", () => {
     expect(answers[1].turn).toMatchObject({ durationMs: 9000 });
     expect(answers[2].turn).toMatchObject({ durationMs: 3000 });
   });
+
+  // **同一条 assistant 消息在转录里会写成好几行**：CLI 按内容块一行一行落盘，
+  // 每行都带**整条 message 的 usage**（实测一份真实转录 546 条 assistant 行只有
+  // 327 个 `message.id`，同一条最多 4 行，usage 逐字相同）。
+  //
+  // 按行累加的话，回放算出来的「本轮消耗」是真实值的 1.5–2.3 倍——用户看到的就是
+  // 「回答下面那行 1.4M tok，刷新之后变成 2.6M」（截图报过）。会话累计同理，而且
+  // 它还会随 `PATCH /api/conversations {usage}` 把虚高的数写回磁盘，之后每次都错。
+  //
+  // 实时路径不受影响：它按 `result.usage`（CLI 已经去重过的整轮汇总）累加。
+  it("同一条消息写多行时只算一次（否则刷新后本轮消耗翻倍）", () => {
+    const usage = { input_tokens: 100, output_tokens: 200, cache_read_input_tokens: 900, cache_creation_input_tokens: 0 };
+    const dup = [
+      { type: "user", timestamp: "2026-01-02T00:00:00.000Z", message: { role: "user", content: "问" } },
+      { type: "api-request", timestamp: "2026-01-02T00:00:01.000Z" },
+      // 同一条消息的三行（每行一个内容块），usage 完全一样。
+      {
+        type: "assistant",
+        timestamp: "2026-01-02T00:00:03.000Z",
+        message: { id: "msg_1", role: "assistant", content: [{ type: "thinking", thinking: "想" }], usage },
+      },
+      {
+        type: "assistant",
+        timestamp: "2026-01-02T00:00:03.000Z",
+        message: { id: "msg_1", role: "assistant", content: [{ type: "text", text: "正文" }], usage },
+      },
+      {
+        type: "assistant",
+        timestamp: "2026-01-02T00:00:03.000Z",
+        message: { id: "msg_1", role: "assistant", content: [{ type: "tool_use", id: "tu1", name: "Read", input: {} }], usage },
+      },
+    ];
+    const turns = turnsFromTranscript(dup);
+    expect(turns).toHaveLength(1);
+    // 只算一次：输入 100 + 缓存 900，输出 200。
+    expect(turns[0].turn.usage).toMatchObject({ turnInputTokens: 1000, outputTokens: 200 });
+
+    const snap = usageFromTranscript(dup);
+    expect(snap?.sessionInputTokens).toBe(1000);
+    expect(snap?.sessionOutputTokens).toBe(200);
+    expect(snap?.turnInputTokens).toBe(1000);
+    expect(snap?.contextTokens).toBe(1000);
+
+    // 第二条消息（另一次请求）照常累加：去重只合并「同一条消息的多行」。
+    const two = [
+      ...dup,
+      { type: "api-request", timestamp: "2026-01-02T00:00:05.000Z" },
+      {
+        type: "assistant",
+        timestamp: "2026-01-02T00:00:07.000Z",
+        message: {
+          id: "msg_2",
+          role: "assistant",
+          content: [{ type: "text", text: "答" }],
+          usage: { input_tokens: 7, output_tokens: 3 },
+        },
+      },
+    ];
+    expect(usageFromTranscript(two)?.sessionInputTokens).toBe(1007);
+    expect(turnsFromTranscript(two)[0].turn.usage).toMatchObject({ turnInputTokens: 1007, outputTokens: 203 });
+  });
+
+  // 没有 `message.id` 的极老转录照旧逐行累加：宁可多算，也不能把整段历史判成 0。
+  it("没有 message.id 的老转录不去重", () => {
+    const snap = usageFromTranscript([
+      { type: "user", timestamp: "2026-01-02T00:00:00.000Z", message: { role: "user", content: "问" } },
+      {
+        type: "assistant",
+        timestamp: "2026-01-02T00:00:03.000Z",
+        message: { role: "assistant", content: [{ type: "text", text: "答" }], usage: { input_tokens: 10, output_tokens: 1 } },
+      },
+      {
+        type: "assistant",
+        timestamp: "2026-01-02T00:00:04.000Z",
+        message: { role: "assistant", content: [{ type: "text", text: "答2" }], usage: { input_tokens: 20, output_tokens: 2 } },
+      },
+    ]);
+    expect(snap?.sessionInputTokens).toBe(30);
+  });
 });
 
 describe("用户中断", () => {
@@ -3450,8 +3530,13 @@ describe("转录回放里的插话判定", () => {
     // 结论折进了那张卡片。
     const card = items.find((it) => it.kind === "tool") as { subagent?: { status?: string } };
     expect(card.subagent?.status).toBe("completed");
-    // 并且留了一条唤醒条（completed 算新的一轮）。
-    expect(items.some((it) => it.kind === "wake")).toBe(true);
+    // **这种形态的通知不开轮**：转录里 CLI 只把「回合进行中收到、并进当前回合」的通知
+    // 写成 attachment/queued_command（`queue-operation` 的 remove 记
+    // `reason: "absorbed_mid_turn"`），真开了新轮的一定有 `<task-notification>` user 行。
+    // 全库实测：168 条 attachment 通知与 82 条 user 行通知的 task-id 零重叠。
+    // 造 wake 的话正在跑的一轮会被从中间劈开（用户截图：「这条通知唤醒了本轮」横在
+    // 一轮还在跑的中间）。实时路径按 `currentTurnSettled` 判、轮内一条都不造。
+    expect(items.some((it) => it.kind === "wake")).toBe(false);
   });
 
   it("字符串形态但不是通知时（老形态的插话正文）仍按插话处理", () => {

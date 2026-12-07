@@ -1479,8 +1479,62 @@ func (s *injectionScanner) current() *InjectionSet {
 
 // renderedBlock 是 `rendered` 数组里的一块。CLI 现在只放 `content`，
 // 但数组形态意味着以后可能加别的字段，所以只声明要用的那个。
+//
+// **`content` 有两种形态，两种都必须认**（2026-12 实测 2.1.337）：
+//
+//	"content": "# Environment update\n…"                    ← 绝大多数注入
+//	"content": [{"type":"text","text":"…"}, …]              ← 插话（queued_command）
+//
+// 早先把它声明成 `string`，于是插话那一行**整行 unmarshal 失败**，`scanTranscript`
+// 的 `if json.Unmarshal(line, &meta) != nil { return true }` 直接把这一行丢掉：
+// 用户亲手打的那句插话在回放里消失（刷新前有、刷新后没有），而同一行里的
+// `attachment.source_uuid` 也跟着没了——插话记账认不出它，连「它是不是插话」都无从判断。
+// 全库 422 份转录里 33 行踩到，全都是 `queued_command`。
+//
+// 所以这里自己解：字符串原样收，数组按 `text` 块拼起来。**不认识的值不报错**
+// （`null` / 数字之类照旧当空串）——一行解析失败丢掉的是整条对话里的一条消息，
+// 代价远大于少一段注入正文。
 type renderedBlock struct {
-	Content string `json:"content"`
+	Content string
+}
+
+// UnmarshalJSON 同时接受字符串与 `[{type,text}]` 两种 `content`。
+func (b *renderedBlock) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Content json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	b.Content = renderedText(raw.Content)
+	return nil
+}
+
+// renderedText 把 `content` 的两种形态折成一段文本；认不出的形态返回空串。
+func renderedText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &blocks) == nil {
+		var sb strings.Builder
+		for _, block := range blocks {
+			// 非 text 块（图片之类）在注入里没有出现过，也没有可读正文，跳过。
+			if block.Type != "" && block.Type != "text" {
+				continue
+			}
+			sb.WriteString(block.Text)
+		}
+		return sb.String()
+	}
+	return ""
 }
 
 // 不参与渲染的 attachment：它们各有自己的通路，把它们算进「注入」会让界面重复。

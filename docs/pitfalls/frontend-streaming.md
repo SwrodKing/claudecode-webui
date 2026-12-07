@@ -241,6 +241,15 @@
   （踩过一次）。`result` 只用来补窗口、整轮输出、**整轮输入（`turnInputTokens`，即「本轮
   消耗」）** 与 API 耗时；`plausibleContext` 再把「超过窗口」的存量值判为无效（旧版本写进
   `conversations.json` 的坏快照也靠它清掉）。
+  **转录回放必须按 `message.id` 去重**（`usageFromTranscript` / `turnsFromTranscript` 各一份，
+  两处都要改）：CLI 把**同一条 assistant 消息按内容块写多行**，每行都带**整条 message 的
+  usage**。实测一份真实转录 546 条 assistant 行只有 327 个 id、同一条最多重复 4 次，usage
+  逐字相同（全库 25817 组重复的 usage 全部一致）。不去重的话回放算出来的数与实时对不上，
+  而且**每次路径漂移的方向都不一样**：本轮消耗虚高 1.5–2.3 倍（用户报的「回答那行 1.4M，
+  刷新之后 2.6M」），会话累计同样虚高——它还会随 `PATCH /api/conversations {usage}` 把
+  虚高的数写回磁盘，之后每次打开都错。判据是 `messageID`（没有 id 的老转录照旧逐行累加，
+  宁可多算也不能把历史判成 0）。**交叉验证的口径是 `cost-state.modelUsage`**：CLI 自己记的
+  那份累计输入侧与去重后的转录逐字节相等（实测 63,131,792 = 63,131,792）。
   **分母取「当前这个模型在设置里声明的窗口」，CLI 报的作兜底**（`ChatPane` 的
   `windowFromSettings`）。窗口是**进程启动参数**：`settings.Env()` 按进程启动那一刻选中的
   模型注入 `CLAUDE_CODE_MAX_CONTEXT_TOKENS`，CLI 的 `modelUsage.contextWindow` 报的就是它。

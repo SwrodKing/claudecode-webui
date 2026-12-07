@@ -241,6 +241,15 @@
   （`isTaskNotification`）而不是形状：通知绝不能画成用户气泡。
   **实时流没有这个坑**（那条路走 `system/task_*`），所以症状只出现在刷新之后。
   回归：`normalize.test.ts` 的「字符串形态的 queued_command」两条用例。
+  **这种形态的通知不能造 `wake`**（`applyCLI` 传 `absorbed: true`）：CLI 只在
+  「回合进行中收到、并进当前回合」时才写这条 attachment（`queue-operation` 的 `remove`
+  记 `reason: "absorbed_mid_turn"`），**不写 `<task-notification>` user 行**；真开了新轮的
+  一定有一条 user 行。全库实测：168 条 attachment 通知与 82 条 user 行通知的 task-id
+  **零重叠**，attachment 那 168 条全部是 absorbed。回放路径无条件造 wake 的话，正在跑的
+  一轮会被从中间劈开：前半截挂上「已完成，用时 N 分 N 秒」、后半截带着「这条通知唤醒了
+  本轮」重新开始——而这一轮明明还在跑（用户截图报的就是这个）。这与实时路径按
+  `currentTurnSettled` 判、轮内一条都不造是**同一个规则的两份镜像**，两边对不上的表现
+  就是「刷新之后轮次结构变了」。
   **同步子代理不受影响**：它的 tool_result 带 `<usage>`，照旧判完成。
   ③ **被中断（TaskStop）的子代理连通知都不写**——上面那条 `<task-notification>`
   只在子代理**自己跑完**时才产生。所以重开对话后它们既没有结论、也没有通知，

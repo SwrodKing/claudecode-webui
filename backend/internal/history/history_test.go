@@ -325,6 +325,69 @@ func TestLoadTranscriptKeepsGoalStatus(t *testing.T) {
 	}
 }
 
+// **`rendered[].content` 有两种形态，两种都必须能解**（实测 2.1.337）：
+//
+//	"content": "…"                  ← 绝大多数注入
+//	"content": [{"type":"text",…}]  ← 插话（queued_command）
+//
+// 早先把它声明成 `string`，插话那一行**整行 unmarshal 失败**，`scanTranscript` 直接
+// 丢掉它：用户亲手打的插话刷新之后消失，同一行里的 `attachment.source_uuid` 也跟着
+// 没了。全库 422 份转录里 33 行踩到，全是 queued_command。
+func TestLoadTranscriptKeepsInterjectionWithBlockRendered(t *testing.T) {
+	root := t.TempDir()
+	id := "66666666-7777-4888-8999-aaaaaaaaaaaa"
+	writeJSONL(t, filepath.Join(root, "p", id+".jsonl"),
+		`{"type":"user","uuid":"u-1","message":{"role":"user","content":"第一问"}}`,
+		// 关键：rendered[0].content 是**块数组**，不是字符串。
+		`{"type":"attachment","uuid":"att-1","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"顺便跑一下 lint"}],"source_uuid":"u-2","humanTurn":true},"rendered":[{"content":[{"type":"text","text":"<system-reminder>\nThe user sent a new message while you were working:\n顺便跑一下 lint\n</system-reminder>"}]}],"renderedRole":"system"}`,
+		`{"type":"assistant","uuid":"a-1","message":{"role":"assistant","content":[{"type":"text","text":"好的"}]}}`,
+	)
+	tr, err := LoadTranscript(root, id)
+	if err != nil {
+		t.Fatalf("LoadTranscript: %v", err)
+	}
+	var kept []string
+	for _, line := range tr.Lines {
+		var rec struct {
+			Type string `json:"type"`
+			UUID string `json:"uuid"`
+		}
+		if err := json.Unmarshal(line, &rec); err != nil {
+			t.Fatalf("非法 JSON: %v", err)
+		}
+		kept = append(kept, rec.Type+"/"+rec.UUID)
+	}
+	want := []string{"user/u-1", "attachment/att-1", "assistant/a-1"}
+	if len(kept) != len(want) {
+		t.Fatalf("保留行 = %v，期望 %v（插话那一行不能被整行丢掉）", kept, want)
+	}
+	for i := range want {
+		if kept[i] != want[i] {
+			t.Fatalf("保留行 = %v，期望 %v", kept, want)
+		}
+	}
+}
+
+// 字符串形态的 `rendered[].content`（绝大多数注入）照旧能读出正文。
+func TestInjectionBodyFromStringRendered(t *testing.T) {
+	root := t.TempDir()
+	id := "77777777-8888-4999-8aaa-bbbbbbbbbbbb"
+	writeJSONL(t, filepath.Join(root, "p", id+".jsonl"),
+		`{"type":"user","message":{"role":"user","content":"问"}}`,
+		`{"type":"attachment","attachment":{"type":"instructions","files":[{"path":"/w/AGENTS.md"}]},"rendered":[{"content":"项目说明正文"}],"renderedRole":"user"}`,
+	)
+	body, err := LoadInjectionBody(root, id, 1)
+	if err != nil {
+		t.Fatalf("LoadInjectionBody: %v", err)
+	}
+	if body.Text != "项目说明正文" {
+		t.Fatalf("正文 = %q", body.Text)
+	}
+	if body.Type != "instructions" || len(body.Files) != 1 {
+		t.Fatalf("body = %+v", body)
+	}
+}
+
 // **逐字重复的注入不进清单**：CLI 在上下文没变时也会重写 `environment`（实测一份
 // 转录里 66 次、去重后只有 7 种）。滤掉之后，「这一轮没变化」就是 `Added` 为空——
 // 前端据此什么都不画。

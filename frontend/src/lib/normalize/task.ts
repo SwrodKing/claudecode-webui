@@ -38,8 +38,15 @@ const NOTIFY_STATUS: Record<string, SubagentInfo["status"]> = {
  * **新的一轮**（真实转录里 `turnPosition.turnIndex` 在这里递增、`promptIndex` 不变）。
  * 丢掉的话这几段会被并进上一个回合，界面上就是「主任务暂时收尾时挂上『已完成』并
  * 收起思考 → 子代理回报后又重新铺开」，中间那段过渡正文的用量还留在旧轮下面。
+ *
+ * **但「被吸收进当前回合」的那种不开轮**（`absorbed`，见下面的注释）。
  */
-export function applyTaskNotification(items: Item[], text: string, at: number): Item[] {
+export function applyTaskNotification(
+  items: Item[],
+  text: string,
+  at: number,
+  opts: { absorbed?: boolean } = {},
+): Item[] {
   const t = text.trim();
   const status = NOTIFY_STATUS[tagValue(t, "status") ?? ""];
   const toolUseId = tagValue(t, "tool-use-id");
@@ -84,6 +91,10 @@ export function applyTaskNotification(items: Item[], text: string, at: number): 
   // 转录里零记录）——于是灰条刷新后就消失，违反「实时不造刷新后会消失的东西」。
   // 停掉的状态在 `folded` 的工具卡片上已经有了。
   if (status === "stopped" && !opensTurn(t)) return folded;
+
+  // **被吸收进当前回合的那种通知不开轮**（`opts.absorbed`，见
+  // `normalize/index.ts` 里 attachment 分支的注释）：它只折进卡片，不造 wake。
+  if (opts.absorbed) return folded;
 
   return [
     ...folded,

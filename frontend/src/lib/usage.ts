@@ -806,6 +806,16 @@ export function usageFromTranscript(lines: unknown[], interjectedUUIDs?: readonl
   // 插话不切轮：它并进当前回合，不是新的一轮。名单来自宿主机记账
   // （`interjected_uuids`），不做推断——见 transcriptRows.interjectedPromptRows。
   const interjected = interjectedPromptRows(lines, interjectedUUIDs);
+  // **同一条消息在转录里会出现好几行**：CLI 按内容块一行一行写，每行都带着
+  // **整条 message 的 usage**（实测一份转录 546 条 assistant 行只有 327 个
+  // `message.id`，同一条最多重复 4 次，usage 逐字相同）。不去重的话，回放算出来的
+  // 「本轮消耗」是真实值的 1.5–2.3 倍——实时看 1.4M、刷新之后变成 2.6M（用户截图报的
+  // 就是这个）。实时路径不受影响：它按 `result.usage` 的整轮汇总累加，CLI 那边已经
+  // 去重过了。
+  //
+  // 键是 `message.id`（与后端 `subagentTotalTokens` 同一套去重口径）；没有 id 的
+  // 老转录照旧逐行累加——宁可多算，也不能把整段历史的用量判成 0。
+  const seenMessages = new Set<string>();
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     if (!line || typeof line !== "object") continue;
@@ -837,9 +847,15 @@ export function usageFromTranscript(lines: unknown[], interjectedUUIDs?: readonl
         lastRequestAt !== undefined && Number.isFinite(ts) && ts >= lastRequestAt ? ts - lastRequestAt : undefined;
       lastRequestAt = undefined;
       if (!t) continue;
+      // 同一条消息的后续内容块行：上下文与 thinking 照旧更新（它们描述的是「最近一次
+      // 请求」，重复写一遍是同一个值），但累计值不能再加一遍。
+      const id = messageID(m);
+      const counted = id !== undefined && seenMessages.has(id);
+      if (id !== undefined) seenMessages.add(id);
       lastTotals = t;
       // 真的发过一次请求：它的输入侧才是新的上下文，压缩留下的那个数作废。
       compactedTokens = undefined;
+      if (counted) continue;
       turnInput += contextTokens(t);
       turnOutput += t.output;
       sessionInput += contextTokens(t);
