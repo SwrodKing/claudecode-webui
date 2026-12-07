@@ -1011,8 +1011,11 @@ type Transcript struct {
 	// **比 `Lines` 更早的轮也要在里面**：清单只带预览（提问首行 / 回答首行，各有
 	// 字符上限），体积与轮数线性相关（实测 50 轮约 6 KB），换掉的是「整份转录」。
 	Turns []TurnOutline `json:"turns,omitempty"`
-	// MoreBefore 表示 `Lines` 前面还有没下发的行（`Before` 生效了）。
-	// 前端据此显示「加载更早」，并记住 `Before` 当作下一页的游标。
+	// MoreBefore 表示 `Lines` 前面还有**没下发的可回放行**：「加载更早」的开关。
+	//
+	// **判据是「窗口被裁过」，不是「首行物理行号 > 0」**（见 window.go 的 `moreBefore`）：
+	// 文件开头那几条记账行（`api-request-route` / `queue-operation`）回放时整类过滤，
+	// 单轮对话也会因此长出「加载更早」按钮，点下去只有一份空页。
 	MoreBefore bool `json:"more_before,omitempty"`
 	// FirstSeq 是 `Lines[0]` 在**整份回放序列**里的序号（0 基）。
 	//
@@ -1619,7 +1622,7 @@ var injectionExcluded = map[string]bool{
 
 // attachmentOf 从一整行里取出 `attachment` 对象原样的 JSON。
 //
-// 不能把它当成 `meta` 结构体里的又一个字段（``json:"attachment"`）一起解：它与那个
+// 不能把它当成 `meta` 结构体里的又一个字段（`json:"attachment"`）一起解：它与那个
 // 已有的 `Attachment struct{...}` 同名同标签，encoding/json 只填其中一个、另一个
 // 静默留空（实测症状是「名单全丢，连插话 / goal_status 的放行都失效」）。
 func attachmentOf(line []byte) json.RawMessage {

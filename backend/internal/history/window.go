@@ -62,6 +62,18 @@ type window struct {
 	// **只有它**对应 `Transcript.Truncated`：那才是「更早的永远拿不到」。
 	// 按 `PageTurns` 裁掉的轮不算——它们还能用 `before` 再要回来。
 	droppedByLimit bool
+	// moreBefore 表示窗口前面**有被丢弃的可回放行**（只由 `dropFront` 置真）。
+	//
+	// **不能拿 `rows[0] > 0` 判**：物理行号里还包含被回放过滤掉的行
+	// （`api-request-route` / `queue-operation` / `isMeta` 的注入行之类）。一份只有
+	// 一轮的转录，开头常有两三条这种行，于是 `rows[0]` 是 2——按它判就会给首屏
+	// 一个「加载更早的消息」按钮，而前面根本没有可回放的内容，点了只会回一份空白
+	// （实测：19 行文件里前 3 行都是记账行，单轮对话也显示「加载更早」）。
+	//
+	// 反过来，「窗口首行之前确实还有内容」这件事**只有一条途径**：已经收进窗口的
+	// 行被 `trimTurns` / `trimLimit` 从前面丢掉了。`Before` 游标挡掉的是**后面**
+	// 的行（它是上界），与被过滤的行一样，都不构成「还有更早的」。
+	moreBefore bool
 	// bytes 是窗口当前占用的字节数（含被外置后的行）。
 	bytes int
 }
@@ -151,6 +163,9 @@ func (w *window) dropFront(n int) {
 	if n <= 0 || n > len(w.lines) {
 		return
 	}
+	// 丢掉的都是**已经收进窗口的可回放行**，所以前面确实还有内容——这正是
+	// `moreBefore` 唯一的真来源（见字段注释）。
+	w.moreBefore = true
 	for i := 0; i < n; i++ {
 		w.bytes -= len(w.lines[i])
 	}
@@ -169,12 +184,18 @@ func (w *window) result(out *Transcript) {
 	out.Lines = w.lines
 	out.Rows = w.rows
 	out.FirstSeq = w.firstSeq
-	// `MoreBefore` 的判据是**这一页第一行的物理行号**，不是「有没有带 before」。
+	// `MoreBefore` 的判据是「窗口前面有没有被丢掉的**可回放**行」，不是
+	// 「这一页首行的物理行号 > 0」、也不是「有没有带 before」：
 	//
-	// 带了 before 不代表前面还有东西：用户一路翻到文件头再翻一次，`Before` 仍是
-	// 上一页的游标，而结果已经从第 0 行开始了——那时再报「还有更早的」会让前端
-	// 一直显示一个点了没反应的按钮（每次都回同一页，永远到不了头）。
-	out.MoreBefore = len(w.lines) > 0 && w.rows[0] > 0
+	//   - 按物理行号判会把文件开头那几条记账行（`api-request-route` /
+	//     `queue-operation`，回放时被过滤）当成「更早的内容」，单轮对话也长出
+	//     「加载更早」按钮，点了只能拿到空页。
+	//   - 按请求参数判：用户一路翻到文件头再翻一次，`Before` 仍是上一页的游标，
+	//     结果已经从第 0 行开始——那时再报「还有更早的」会让前端一直显示一个
+	//     点了没反应的按钮（每次都回同一页，永远到不了头）。
+	//
+	// 唯一可靠的信号是 `dropFront`：只有窗口真的丢了东西，前面才有东西可要。
+	out.MoreBefore = w.moreBefore
 	if len(w.lines) > 0 {
 		out.FirstRow = w.rows[0]
 	}

@@ -844,7 +844,13 @@ export interface TranscriptPayload {
    * 「加载更早」永远停在第一页、无限重复同一段。
    */
   first_row?: number;
-  /** 还有没有更早的行（`first_row > 0`）。 */
+  /**
+   * 还有没有更早的**可回放**内容。
+   *
+   * **不是** `first_row > 0`：物理行号里含被回放整类过滤的记账行
+   * （`api-request-route` / `queue-operation`），文件开头那几条会让单轮对话也
+   * 报 true。后端按「窗口被裁过」判（`window.dropFront`），前端只管信它。
+   */
   more_before?: boolean;
   /**
    * **整份**对话的轮清单（与 `lines` 的窗口无关）。

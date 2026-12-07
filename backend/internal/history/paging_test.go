@@ -352,3 +352,51 @@ func TestFirstSeqAfterTurnTrim(t *testing.T) {
 		t.Fatalf("第 3 轮 Seq = %d，期望 8", tr.Turns[2].Seq)
 	}
 }
+
+// **文件开头的记账行不算「更早的内容」**：`more_before` 的判据是「窗口前面有没有
+// 被丢掉的**可回放**行」，不是「首行物理行号 > 0」。
+//
+// 一份转录的开头几乎总是两三条 `api-request-route` / `queue-operation`（回放时整类
+// 过滤）。按物理行号判的话，**单轮对话**也会长出「加载更早的消息」按钮，而前面
+// 一条可回放的行都没有——点下去要么回一份空页、要么把同一页再拉一遍。用户截图报的
+// 就是「刷新之后首轮气泡上方多出「加载更早的消息」，哪来的更早消息」。
+func TestMoreBeforeIgnoresLeadingFilteredRows(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "proj")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := "cccc1111-2222-4333-8444-555555555555"
+	lines := []string{
+		// 三条被回放过滤的记账行（真实转录的常态，实测 96 行里有 4 条）。
+		`{"type":"api-request-route","sessionId":"` + id + `"}`,
+		`{"type":"queue-operation","sessionId":"` + id + `"}`,
+		`{"type":"queue-operation","sessionId":"` + id + `"}`,
+		`{"type":"user","sessionId":"` + id + `","timestamp":"2026-01-01T00:00:00Z","uuid":"u-0","message":{"role":"user","content":"唯一的一轮"}}`,
+		`{"type":"assistant","sessionId":"` + id + `","timestamp":"2026-01-01T00:00:01Z","uuid":"a-0","message":{"role":"assistant","content":[{"type":"text","text":"答"}]}}`,
+	}
+	if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tr, err := LoadTranscriptPage(root, id, ScanOptions{PageTurns: 8})
+	if err != nil {
+		t.Fatalf("LoadTranscriptPage: %v", err)
+	}
+	if tr.FirstRow == 0 {
+		t.Fatal("前提没成立：窗口首行的物理行号应当 > 0（前面有记账行）")
+	}
+	if tr.MoreBefore {
+		t.Fatalf("前面只有被过滤的记账行，不该报 MoreBefore（FirstRow=%d）", tr.FirstRow)
+	}
+
+	// 反向：真的还有更早的轮时仍然要报。
+	root2, id2 := writeTurns(t, 4)
+	tail, err := LoadTranscriptPage(root2, id2, ScanOptions{PageTurns: 1})
+	if err != nil {
+		t.Fatalf("LoadTranscriptPage: %v", err)
+	}
+	if !tail.MoreBefore {
+		t.Fatal("按轮裁掉了前 3 轮，应当报 MoreBefore")
+	}
+}
