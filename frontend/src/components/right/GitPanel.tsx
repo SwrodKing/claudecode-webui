@@ -19,7 +19,7 @@ import {
   type GitTone,
   type RefPill,
 } from "../../lib/workspace";
-import { edgePath, graphWidth, laneX, layoutGraph, LANE_COLORS } from "../../lib/gitGraph";
+import { edgePath, graphWidth, laneX, layoutGraph, LANE_COLORS, type GraphLayoutRow } from "../../lib/gitGraph";
 import { placePreview, type PreviewPlacement } from "../../lib/previewPlacement";
 import { useGitRepo } from "../../store/useGitRepo";
 import { useSidebarStore } from "../../store/useSidebarStore";
@@ -782,35 +782,22 @@ function ChangeGroup({ title, rows, side, busy, active, onOpen, onStage, onUnsta
 }
 
 /**
- * 历史行的两种高度（像素）。
+ * 历史行的最小高度（像素）与泳道几何。
  *
  * 泳道的纵向坐标是「这一行的 0 / 0.5 / 1」，所以**每行的 SVG height 必须等于这一行
- * 按钮的 height**。满足这一条，行高就可以不同：所有拐弯都在行内完成，行与行之间是
- * 纯竖直的线，两个盒子上下相邻时自然接上。`layoutGraph` 只输出泳道与线段、不碰高度，
- * 前缀稳定性也不受影响。
+ * 按钮最终渲染出来的 height**。行高不是常量：ref 胶囊多到一行装不下时会折行，
+ * 行就跟着长高。两件事靠同一个机制保证——
  *
- * 只有一颗 ref 胶囊时与标题同行；两颗以上时胶囊单独占一行、标题下移，行高要跟着
- * 长出来——挤在同一行只能靠截断，而截断的分支名（`origin/…`、`mas…`）看不出是哪条
- * 分支，那正是这里不想给的答案。
+ * 1. 行按钮的高度由**内容**决定（`minHeight` 只兜底一个下限）；
+ * 2. SVG **绝对定位**、按 `ResizeObserver` 实测出来的行高画。
+ *
+ * 第 2 条是关键：SVG 若留在 flex 流里，它的 height 会反过来撑高行，实测值又变、
+ * 又撑高……量出来永远对不上（表现为线接不上或越滚越高）。绝对定位把它从布局里摘出去，
+ * 循环就断了。`layoutGraph` 只输出泳道与线段、不碰高度，前缀稳定性不受影响。
  */
 const HISTORY_ROW_HEIGHT = 36;
-const HISTORY_ROW_HEIGHT_STACKED = 52;
 /** 一列最多画多少条泳道：再多的分支挤在一起已经不可读，宁可让列宽收住。 */
 const HISTORY_MAX_LANES = 10;
-
-/**
- * 行上的胶囊最多摆几颗。
- *
- * 名字要完整（不截断），所以只能限制**颗数**：四五颗长名字并排在 300px 的面板里根本
- * 放不下，宁可摆前四颗加一颗 `+N`，也不把每颗都截成 `origin/…`。完整名单在悬停
- * 预览卡里（那颗 `+N` 就是「其余的去卡片里看」的提示）。
- */
-const HISTORY_MAX_PILLS = 4;
-
-/** 这一行要画多高：两个以上 ref 胶囊时多出一条胶囊行。 */
-function historyRowHeight(pillCount: number): number {
-  return pillCount >= 2 ? HISTORY_ROW_HEIGHT_STACKED : HISTORY_ROW_HEIGHT;
-}
 
 /**
  * 泳道配色（`styles.css` 的 `--c-lane-0..4`）。
@@ -824,24 +811,30 @@ const LANE_FILL = ["fill-lane-0", "fill-lane-1", "fill-lane-2", "fill-lane-3", "
 const laneTone = (colorIndex: number) => ((colorIndex % LANE_COLORS) + LANE_COLORS) % LANE_COLORS;
 
 /**
- * ref 胶囊：当前的、本地的、远程的、标签各一档；当前那颗前面带一个对勾。
+ * ref 胶囊：一律主题色，名字**永远完整**。
  *
- * **名字默认不截**（旧版有 `max-w-[7.5rem]` 硬上限，`origin/master` 直接变成
- * `origin…`，行上看不出是哪条分支）。放不下时靠 `min-w-0` + `truncate` 收成省略号，
- * 而不用固定宽度——那样大半颗胶囊的宽度都浪费在短名字上。颗数由
- * `HISTORY_MAX_PILLS` 封顶，其余进悬停卡片。
+ * 三件事都不能改回去：
+ * - **不参与收缩**（`shrink-0`）。以前它和标题都是默认的 `flex-shrink:1`，标题一长，
+ *   空间就从两边按比例同时收——`master` 被压成 `mas…`。现在收缩全部交给标题
+ *   （行里那个 `flex-1` + `truncate`），胶囊一个字母都不让。
+ * - **放不下就折行，不截断**（`whitespace-nowrap` + 外层 `flex-wrap`）：整行占满之前
+ *   每颗都完整；真的挤到下一行，行高跟着长（见 `HISTORY_ROW_HEIGHT` 那段说明）。
+ *   唯一的例外是**单个名字比整行还宽**（`origin/…-2026` 这种几十字符的分支）：
+ *   `max-w-full` 把它收到行宽、内部 `truncate` 兜底，否则整行横向溢出、把滚动条挤出来。
+ *   那种名字的完整写法在悬停预览卡里。
+ * - **不分档配色**：本地 / 远程 / 标签 / 当前分支全用主题色，当前那颗靠前面的对勾
+ *   区分。灰阶四档在浅色下几乎看不出边界，还像是四种不同的语义。
+ *
+ * `wide` 只给悬停卡片用：卡片把宽度上限放到 `100vw`，行里被 `max-w-full` 收掉的
+ * 那颗超长名字到这里才真的完整。卡片自身的 left/width 已按视口算过，不会溢出去。
  */
-function RefBadge({ pill }: { pill: RefPill }) {
-  const tone =
-    pill.kind === "head"
-      ? "bg-brand/12 text-brand"
-      : pill.kind === "tag"
-        ? "border border-line-strong text-faint"
-        : pill.kind === "remote"
-          ? "bg-panel-strong text-faint"
-          : "bg-panel-strong text-muted";
+function RefBadge({ pill, wide = false }: { pill: RefPill; wide?: boolean }) {
   return (
-    <span className={`flex min-w-0 shrink items-center gap-0.5 rounded-full px-1.5 text-[9.5px] leading-[14px] ${tone}`}>
+    <span
+      className={`flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-brand/12 px-1.5 text-[9.5px] leading-[14px] text-brand ${
+        wide ? "max-w-[100vw]" : "max-w-full"
+      }`}
+    >
       {pill.current && <IconCheck size={9} className="shrink-0" />}
       <span className="min-w-0 truncate">{pill.name}</span>
     </span>
@@ -909,10 +902,11 @@ function CommitHoverPreview({ anchor, entry, pills }: { anchor: HTMLElement; ent
       </p>
       {pills.length > 0 && (
         <div className="mt-1.5 flex flex-wrap items-center gap-1">
-          {/* 卡片不限颗数、`flex-wrap` 会换行，所以这里的名字真能完整显示——
-              行上被 `+N` 收掉的那几颗正是为它们准备的。 */}
+          {/* 卡片是行上截断的兜底：行里只有「单个名字比整行还宽」那一颗会被
+              `max-w-full` 收掉，所以卡片的宽度上限要给得比行宽更宽——`100vw` 撑到
+              视口（卡片自己已经按视口算过 left/width，不会溢出）。 */}
           {pills.map((pill) => (
-            <RefBadge key={`${pill.kind}:${pill.name}`} pill={pill} />
+            <RefBadge key={`${pill.kind}:${pill.name}`} pill={pill} wide />
           ))}
         </div>
       )}
@@ -927,6 +921,110 @@ function CommitHoverPreview({ anchor, entry, pills }: { anchor: HTMLElement; ent
   );
 }
 
+interface HistoryRowProps {
+  entry: GitLogEntry;
+  row: GraphLayoutRow | undefined;
+  tone: number;
+  graphWidth: number;
+  pills: RefPill[];
+  /** 胶囊单独占一行（两颗以上）。 */
+  stacked: boolean;
+  onOpen: (entry: GitLogEntry) => void;
+  onEnter: (event: ReactPointerEvent<HTMLButtonElement>, entry: GitLogEntry) => void;
+  onLeave: () => void;
+  onFocus: () => void;
+}
+
+/**
+ * 一条提交行。**高度由内容决定**，SVG 按实测高度绝对定位画在左边。
+ *
+ * 为什么不能让 SVG 留在流里、用固定高度把行钉住：ref 胶囊一行装不下时要折行，
+ * 一行 4 颗长标签在 300px 面板里会占两行，钉死高度就会把它们裁掉（那正是
+ * 「标记要显示完整」要解决的）。所以反过来——内容占多高、行就多高，泳道图去适配它。
+ *
+ * `ResizeObserver` 量的是**外层按钮**的高度，SVG 绝对定位不参与那次测量，因此
+ * 不会出现「SVG 高度撑高行高 → 实测变大 → 再撑高」的回环。
+ */
+function HistoryRow({ entry, row, tone, graphWidth, pills, stacked, onOpen, onEnter, onLeave, onFocus }: HistoryRowProps) {
+  const t = useT();
+  const ref = useRef<HTMLButtonElement | null>(null);
+  const [height, setHeight] = useState(HISTORY_ROW_HEIGHT);
+
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const measure = () => setHeight(node.getBoundingClientRect().height || HISTORY_ROW_HEIGHT);
+    measure();
+    if (typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <button
+      ref={ref}
+      type="button"
+      onClick={() => onOpen(entry)}
+      // 悬停预览替代原生 `title`：原生提示弹在鼠标正下方、会盖住下面几条提交，
+      // 也装不下完整分支名与完整 hash。`aria-label` 给读屏与找不到卡片的场景兜底。
+      aria-label={`${entry.hash} ${entry.subject || entry.hash}`}
+      onPointerEnter={(e) => onEnter(e, entry)}
+      onPointerLeave={onLeave}
+      onFocus={onFocus}
+      // `relative` 是 SVG 的定位基准；`minHeight` 只兜底一个下限（没有胶囊的行也
+      // 不会比原来矮）；左侧 padding 让出泳道宽度。
+      className="relative flex w-full items-center gap-1.5 py-1 pr-2.5 text-left hover:bg-black/[0.035]"
+      style={{ minHeight: HISTORY_ROW_HEIGHT, paddingLeft: graphWidth + 4 }}
+    >
+      <svg
+        width={graphWidth}
+        height={height}
+        viewBox={`0 0 ${graphWidth} ${height}`}
+        className="pointer-events-none absolute left-0 top-0"
+        aria-hidden="true"
+      >
+        {row?.segments.map((segment, i) => (
+          <path
+            key={i}
+            d={edgePath(segment, laneX, height)}
+            fill="none"
+            strokeWidth={1.5}
+            className={LANE_STROKE[laneTone(segment.colorIndex)]}
+          />
+        ))}
+        <circle cx={laneX(row?.lane ?? 0)} cy={height / 2} r={3} className={LANE_FILL[tone]} />
+      </svg>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        {stacked && (
+          // **折行不截断**：一行放得下就一行（那是最常见的形态），放不下就换行、
+          // 行高自己长。胶囊是 `shrink-0`，一个字母都不会被压掉。
+          <span className="flex min-w-0 flex-wrap items-center gap-1">
+            {pills.map((pill) => (
+              <RefBadge key={`${pill.kind}:${pill.name}`} pill={pill} />
+            ))}
+          </span>
+        )}
+        <span className="flex min-w-0 items-center gap-1">
+          {!stacked && pills.map((pill) => <RefBadge key={`${pill.kind}:${pill.name}`} pill={pill} />)}
+          {/* `flex-1` 不能省：胶囊是 `shrink-0`，标题必须是那个唯一让位的元素，
+              否则整行溢出面板、把右边的滚动条挤出去。 */}
+          <span className="min-w-0 flex-1 truncate text-[11.5px] leading-[15px] text-ink">
+            {entry.subject || t("（无提交信息）", "(no subject)")}
+          </span>
+        </span>
+        <span className="flex min-w-0 items-center gap-1 text-[9.5px] leading-[13px] text-faint">
+          <span className="shrink-0 font-mono">{entry.hash}</span>
+          <span className="shrink-0">·</span>
+          <span className="truncate">{entry.author}</span>
+          <span className="shrink-0">·</span>
+          <span className="shrink-0">{entry.date.slice(0, 16)}</span>
+        </span>
+      </span>
+    </button>
+  );
+}
+
 /**
  * 历史列表：提交图泳道 + ref 胶囊 + 翻页。
  *
@@ -934,9 +1032,9 @@ function CommitHoverPreview({ anchor, entry, pills }: { anchor: HTMLElement; ent
  * 穿过这一页的线会从半空中开始。翻页到底时 `IntersectionObserver` 自动追加，
  * 同时保留一颗「加载更多」——没有观察者（jsdom / 老 WebView）时它是唯一入口。
  *
- * **行高随 ref 胶囊的颗数变化（见 `historyRowHeight`）**：一两颗时与标题同行，
- * 两颗以上时胶囊单独占一行、标题下移。SVG 的 `height` 必须与按钮的 `height` 同一个数
- * ——拐弯全在行内完成，行与行之间是纯竖直的线，高矮不同的盒子相邻也照样接得上。
+ * **行高由内容决定、每行不一定一样**（见 `HistoryRow`）：只有一颗 ref 胶囊时它与标题
+ * 同行（36px 起），两颗以上时胶囊单独占一行，标签再多就折行、行继续长高。泳道 SVG 按
+ * 每行实测高度画，拐弯全在行内完成，行与行之间是纯竖直的线，高矮不同的盒子相邻也接得上。
  */
 function HistoryList({ entries, loading, hasMore, error, remotes, onLoadMore, onOpen }: HistoryListProps) {
   const t = useT();
@@ -1020,73 +1118,23 @@ function HistoryList({ entries, loading, hasMore, error, remotes, onLoadMore, on
         const row = rows[index];
         const tone = laneTone(row?.colorIndex ?? 0);
         const pills = entry.refs ? refPills(entry.refs, remotes) : [];
-        // 两颗以上就把胶囊单独摆一行：挤在标题前面只能靠截断，而截断的 `origin/…`
-        // 看不出是哪条分支——那正是「标记要显示完整」想解决的问题。
+        // 两颗以上就把胶囊单独摆一行：和标题挤在同一行时，标题一长就会把胶囊压成
+        // `mas…`——「标记要显示完整」正是要解决这个。
         const stacked = pills.length >= 2;
-        const height = historyRowHeight(pills.length);
         return (
-          <button
+          <HistoryRow
             key={entry.hash_full || entry.hash}
-            type="button"
-            onClick={() => onOpen(entry)}
-            // 悬停预览替代原生 `title`：原生提示弹在鼠标正下方、会盖住下面几条提交，
-            // 也装不下完整分支名与完整 hash。`aria-label` 给读屏与找不到卡片的场景兜底。
-            aria-label={`${entry.hash} ${entry.subject || entry.hash}`}
-            onPointerEnter={(e) => armHover(e, entry)}
-            onPointerLeave={endHover}
+            entry={entry}
+            row={row}
+            tone={tone}
+            graphWidth={width}
+            pills={pills}
+            stacked={stacked}
+            onOpen={onOpen}
+            onEnter={armHover}
+            onLeave={endHover}
             onFocus={() => setHover(null)}
-            className="flex w-full items-center gap-1.5 pl-1 pr-2.5 text-left hover:bg-black/[0.035]"
-            style={{ height }}
-          >
-            <svg
-              width={width}
-              height={height}
-              viewBox={`0 0 ${width} ${height}`}
-              className="shrink-0"
-              aria-hidden="true"
-            >
-              {row?.segments.map((segment, i) => (
-                <path
-                  key={i}
-                  d={edgePath(segment, laneX, height)}
-                  fill="none"
-                  strokeWidth={1.5}
-                  className={LANE_STROKE[laneTone(segment.colorIndex)]}
-                />
-              ))}
-              <circle cx={laneX(row?.lane ?? 0)} cy={height / 2} r={3} className={LANE_FILL[tone]} />
-            </svg>
-            {/* 胶囊行与标题行都要能放得下：`justify-center` 让 36px 的行保持原来的
-                两行居中，52px 的行把三段（胶囊 / 标题 / 元信息）匀开。 */}
-            <span className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-              {stacked && (
-                <span className="flex items-center gap-1">
-                  {pills.slice(0, HISTORY_MAX_PILLS).map((pill) => (
-                    <RefBadge key={`${pill.kind}:${pill.name}`} pill={pill} />
-                  ))}
-                  {pills.length > HISTORY_MAX_PILLS && (
-                    <span className="shrink-0 rounded-full bg-panel-strong px-1.5 text-[9.5px] leading-[14px] text-faint">
-                      +{pills.length - HISTORY_MAX_PILLS}
-                    </span>
-                  )}
-                </span>
-              )}
-              <span className="flex min-w-0 items-center gap-1">
-                {!stacked &&
-                  pills.map((pill) => <RefBadge key={`${pill.kind}:${pill.name}`} pill={pill} />)}
-                <span className="truncate text-[11.5px] leading-[15px] text-ink">
-                  {entry.subject || t("（无提交信息）", "(no subject)")}
-                </span>
-              </span>
-              <span className="flex min-w-0 items-center gap-1 text-[9.5px] leading-[13px] text-faint">
-                <span className="shrink-0 font-mono">{entry.hash}</span>
-                <span className="shrink-0">·</span>
-                <span className="truncate">{entry.author}</span>
-                <span className="shrink-0">·</span>
-                <span className="shrink-0">{entry.date.slice(0, 16)}</span>
-              </span>
-            </span>
-          </button>
+          />
         );
       })}
       {hover && <CommitHoverPreview anchor={hover.anchor} entry={hover.entry} pills={refPills(hover.entry.refs, remotes)} />}

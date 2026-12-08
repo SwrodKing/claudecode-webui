@@ -490,13 +490,46 @@ describe("GitPanel 提交图", () => {
     }
     expect(mergeRow.querySelectorAll("path").length).toBeGreaterThan(0);
     expect(container.querySelectorAll("svg path").length).toBeGreaterThan(0);
-    // 三颗胶囊要完整显示：胶囊单独占一行（标题下移），名字不截断。
-    expect(within(mergeRow).getByText("master")).toBeInTheDocument();
-    expect(within(mergeRow).getByText("origin/master")).toBeInTheDocument();
-    expect(within(mergeRow).getByText("v1")).toBeInTheDocument();
-    expect(mergeRow.style.height).toBe("52px");
+    // 三颗胶囊要完整显示、名字不截断，且不与标题挤在同一行（标题下移一行）。
+    // 行高由内容决定（jsdom 没有布局，量不到真实高度），这里断言结构：
+    // 胶囊们在一个独立于标题的容器里。
+    const pillRow = within(mergeRow).getByText("master").parentElement!.parentElement!;
+    expect(pillRow.contains(within(mergeRow).getByText("提交 3"))).toBe(false);
+    for (const name of ["master", "origin/master", "v1"]) {
+      expect(within(pillRow).getByText(name)).toBeInTheDocument();
+    }
+    // 名字不许被压短：胶囊本身不可收（`shrink-0`），也不再有自己的宽度上限
+    // （`max-w-full` 只是「不超出整行」这条兜底，不是 7.5rem 那种永久上限）。
+    const badge = within(mergeRow).getByText("origin/master").parentElement!;
+    expect(badge.className).toContain("shrink-0");
+    expect(badge.className).not.toContain("max-w-[7.5rem]");
+    // 一律主题色，不再按本地 / 远程 / 标签分档。
+    expect(badge.className).toContain("text-brand");
     // HEAD 折进当前分支，不单独成一颗胶囊。
     expect(screen.queryByText("HEAD")).toBeNull();
+  });
+
+  // 曾用 `HISTORY_MAX_PILLS = 4` 封顶、其余收成 `+N`；实测 5 颗以上仍会被平均压成
+  // `v…` / `release…`。现在一颗都不省：全摆出来，放不下就折行（行高自己长）。
+  it("ref 再多也一颗不折叠：全摆出来、不含 +N", async () => {
+    const refs = "HEAD -> master, origin/master, origin/HEAD, v1.0, v2.0, release/2026-12-08";
+    apiFetch.mockImplementation(async (path: string): Promise<unknown> => {
+      const url = new URL(path, "http://localhost");
+      if (url.pathname.endsWith("/api/git/status")) return { is_repo: true, branch: "master", entries: [] };
+      if (url.pathname.endsWith("/api/git/branches")) return BRANCHES;
+      if (url.pathname.endsWith("/api/git/log")) return { entries: [logEntry(3, { refs })] };
+      return {};
+    });
+
+    render(<GitPanel cwd={CWD} active />);
+    fireEvent.click(await screen.findByRole("button", { name: /历史/ }));
+    const row = await screen.findByRole("button", { name: "c3 提交 3" });
+
+    for (const name of ["master", "origin/master", "origin/HEAD", "v1.0", "v2.0", "release/2026-12-08"]) {
+      expect(within(row).getByText(name)).toBeInTheDocument();
+    }
+    // `+N` 折叠已经删掉：行里不该再出现这种计数胶囊。
+    expect(within(row).queryByText(/^\+\d+$/)).toBeNull();
   });
 
   it("悬停一行弹预览卡：完整分支名、作者、精确时间与完整 hash", async () => {
