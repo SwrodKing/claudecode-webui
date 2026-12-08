@@ -11,6 +11,7 @@ import {
   type TraceTurn,
 } from "../../lib/trace";
 import type { Item } from "../../lib/model";
+import { sessionRunning } from "../../lib/conversations";
 import { useAppStore } from "../../store/useAppStore";
 import { IconChevronRight } from "../common/Icons";
 
@@ -124,8 +125,10 @@ export function TracePanel({ active = true, onJump }: { active?: boolean; onJump
   const items = useAppStore((s) => (active && sid ? s.items[sid] ?? EMPTY : EMPTY));
   const running = useAppStore((s) => {
     if (!active) return false;
-    const st = s.states[sid ?? ""];
-    return st === "busy" || st === "starting";
+    const id = sid ?? "";
+    // 与 `MessageList` 同一口径（`states` 优先、`sessions` 兜底）：只读 `states` 时，
+    // 进入一条正在跑的对话会先按「已结束」算一遍轨迹，等快照到了再重排。
+    return sessionRunning(s.states[id], s.sessions.find((row) => row.id === id)?.state);
   });
   const requestScrollToItem = useAppStore((s) => s.requestScrollToItem);
   const showSubagent = useAppStore((s) => s.showSubagent);

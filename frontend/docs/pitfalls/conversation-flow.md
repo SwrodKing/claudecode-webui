@@ -100,6 +100,26 @@
     **只有「当前那条 socket」的 onclose 才驱动重连**：重连之前那条迟到的 onclose 会在
     新连接已经 open 之后到达，那时再生一轮的话，`openSocket` 会把活着的 socket 覆盖掉
     （泄漏一条连接、心跳也跟着停）。
+    **「这一轮在不在跑」要看两个来源，`states[sid]` 缺席不等于空闲**
+    （`lib/conversations.sessionRunning(state, sessionState)`，唯一入口）：
+    `states` 是会话通道（`session.snapshot` / `session.state`）给的**实时刻**值，
+    `sessions` 是 `/api/sessions` 的列表快照（首屏就拿到了）。进入一条**别的设备正在跑**
+    的对话时，转录先回放完、界面已经在画，而快照要等 WS 握手才到——那段空档里只读
+    `states` 就判成「会话空闲」，而回放出来的转录**没有 result 行**，
+    `lib/process.turnSpans` 的尾轮只剩「会话在不在跑」这一个判据，于是尾轮被当成已结束：
+    收起行闪一下「已完成」、轮末「已编辑 N 个文件」卡闪一下，等快照到达再整个推翻
+    （用户截图报过「进入进行中的对话时有一瞬间显示已完成并渲染了轮末编辑卡片」）。
+    **但要问清是哪个问题**——两个问法差一个 `starting`，混用必出错：
+    - 「**那一轮算不算已结束**」（`MessageList` 的收起行 / 改动卡 / 过程组头、
+      `TracePanel` 的轨迹）：`starting` 也要算「在跑」。进程正在起、这一轮还没开跑，
+      先把它判成已结束就是这次要修的那个闪。
+    - 「**有没有东西可以中断**」（`App` 的中断快捷键）：只认 `busy`。`starting` 时手里
+      没有任何可丢的东西（与后端 `ArchiveBlockers` 同一档）。
+    `ChatPane` 的 `busy` 是第三种（输入框禁用与否），它要的也是「不能发」，同样只认
+    `busy`。曾经 `ChatPane` / `App` 读 `states` 有 `sessions` 回落、`MessageList` /
+    `TracePanel` 漏了，于是症状只在消息区可见。
+    回归：`MessageList.test.tsx` 的「进入进行中的对话（states 还没同步）」、
+    `conversations.test.ts` 的 `sessionRunning` 三条。
 
 18. **列表标题**走 `conversationTitle(自定义标题, items, locale)`：自定义 > 首条用户消息 >
     “新对话”。不要用目录名当空对话标题。

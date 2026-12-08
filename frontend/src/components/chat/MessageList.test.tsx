@@ -17,7 +17,7 @@ import { useAppStore } from "../../store/useAppStore";
  * 不能靠扫列表猜）。默认按「空闲」处理，需要「进行中」的用例自己调。
  */
 function setSessionRunning(running: boolean) {
-  useAppStore.setState({ activeId: "s1", states: { s1: running ? "busy" : "ready" } });
+  useAppStore.setState({ activeId: "s1", states: { s1: running ? "busy" : "ready" }, sessions: [] });
 }
 
 beforeEach(() => {
@@ -1213,6 +1213,53 @@ describe("本轮文件变动卡片", () => {
         ]}
       />,
     );
+    expect(screen.queryByText(/已编辑/)).toBeNull();
+  });
+});
+
+/**
+ * 进入一条**还在跑**的对话时，尾轮必须从第一帧就按「进行中」渲染。
+ *
+ * 根因：`running` 只读 `states[sid]`，而它在 `session.snapshot` 之后才有值。
+ * 转录回放到渲染这段窗口里它是空的 → `turnSpans(items, false)` 把尾轮判成
+ * 「会话空闲 ⇒ 历史轮次 ⇒ 已结束」（回放里没有 result 行，这是它唯一的判据），
+ * 于是收起行「已完成」与本轮改动卡闪一下，等快照到了再推翻。
+ */
+describe("进入进行中的对话（states 还没同步）", () => {
+  function runningTurn(): Item[] {
+    return [
+      userItem(1),
+      { id: "t1", seq: 1, ts: 0, kind: "thinking", text: "在看代码" },
+      {
+        id: "t2",
+        seq: 2,
+        ts: 0,
+        kind: "tool",
+        toolUseId: "tu2",
+        name: "Edit",
+        input: { file_path: "/w/a.ts", old_string: "a", new_string: "a\nb" },
+      } as Item,
+      assistantItem(3),
+    ];
+  }
+
+  it("states 缺席但 sessions 说 busy：不许出现「已完成」", () => {
+    useAppStore.setState({
+      activeId: "s1",
+      states: {},
+      sessions: [{ id: "s1", cwd: "/w", state: "busy" }],
+    });
+    render(<MessageList items={runningTurn()} />);
+    expect(screen.queryByRole("button", { name: /已完成/ })).toBeNull();
+  });
+
+  it("states 缺席但 sessions 说 busy：不许画本轮改动卡", () => {
+    useAppStore.setState({
+      activeId: "s1",
+      states: {},
+      sessions: [{ id: "s1", cwd: "/w", state: "busy" }],
+    });
+    render(<MessageList items={runningTurn()} />);
     expect(screen.queryByText(/已编辑/)).toBeNull();
   });
 });

@@ -105,6 +105,11 @@ function AppShell() {
   // 「中断本轮」与速查面板里灰掉那一行都要知道这一轮在不在跑。取法与 `ChatPane`
   // 同一条（`states` 是会话级真源，`sessions` 那份是列表里的快照）；两边都缺时按
   // 空闲算——宁可让那颗键静默无效，也不能让它中断一个不存在的回合。
+  //
+  // **这里只认 `busy`，不认 `starting`**：`starting` 是「进程在起、这一轮还没开始」，
+  // 手里没有任何可以中断的东西。`MessageList` 那边要的是另一个问法（那一轮算不算
+  // 已结束，`starting` 也算没结束），所以走 `lib/conversations.sessionRunning`——
+  // 两者**不是同一个问题**，别为了「统一口径」把这里的判据也放宽。
   const activeState = useAppStore((s) =>
     s.activeId ? (s.states[s.activeId] ?? s.sessions.find((row) => row.id === s.activeId)?.state ?? "idle") : "idle",
   );

@@ -235,6 +235,30 @@ export function archiveWarning(activity: ArchiveBlocker[], locale: Locale | stri
   );
 }
 
+/**
+ * 这条会话此刻**在不在跑**：`states[sid]` 优先，缺省回落到 `sessions` 里那份快照。
+ *
+ * 两处都要看，因为它们是两个时刻的同一件事：
+ *   - `states` 是会话通道（`session.snapshot` / `session.state`）给的**实时刻**值；
+ *   - `sessions` 是 `/api/sessions` 列表快照，跟着 `refreshSessions` 走。
+ *
+ * **`states` 缺席不等于空闲**：进入一条别的设备正在跑的对话时，先是转录回放到渲染，
+ * 快照要等 WS 握手之后才到。那段空档里只读 `states` 会把尾轮判成「已结束」——回放
+ * 出来的转录没有 result 行，`lib/process.turnSpans` 对尾轮只剩「会话在不在跑」这一个
+ * 判据。症状是收起行闪一下「已完成」、轮末改动卡闪一下再被推翻（用户截图报过）。
+ *
+ * 判据是「忙着或正在起」——有意包含 `starting`：那一轮**还没开始**，界面上不能先把它
+ * 判成已结束。反过来，**要中断它**的场景（`App` 的快捷键）只认 `busy`：`starting` 时手里
+ * 没有可中断的东西。两者不是同一个问题，那边不要改成调这个函数。
+ */
+export function sessionRunning(
+  state: string | undefined,
+  sessionState: string | undefined,
+): boolean {
+  const st = state ?? sessionState;
+  return st === "busy" || st === "starting";
+}
+
 export type ConversationStatus = "approval" | "ongoing" | "done" | "active" | "off";
 
 export function conversationStatus(input: {
@@ -248,7 +272,7 @@ export function conversationStatus(input: {
   done: boolean;
 }): ConversationStatus {
   if (input.pending > 0) return "approval";
-  if (input.live && (input.state === "busy" || input.state === "starting")) return "ongoing";
+  if (input.live && sessionRunning(input.state, undefined)) return "ongoing";
   if (input.done) return "done";
   return input.live ? "active" : "off";
 }

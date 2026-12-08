@@ -43,6 +43,7 @@ import { useAppStore } from "../../store/useAppStore";
 import { ProcessGroup } from "./ProcessGroup";
 import { forkPointOf } from "./ForkButton";
 import { conversationTitle } from "../../lib/labels";
+import { sessionRunning } from "../../lib/conversations";
 import { forkTitle } from "../../lib/forkTitle";
 import { TurnCollapse } from "./TurnCollapse";
 import { WakeRow } from "./WakeRow";
@@ -798,9 +799,22 @@ export function MessageList({
    * 按它判断的话重开一个旧对话会让最新一轮永远保持展开。
    */
   const folded = useFoldedReplies();
+  /**
+   * 「这份消息流此刻在不在跑」。
+   *
+   * **不能只读 `states[sid]`**：它是会话通道给的实时刻值，进入一条正在跑的对话时要等
+   * WS 握手 + `session.snapshot` 才有。在那之前 `states` 是空的，而转录已经回放完毕、
+   * 界面已经在画——`turnSpans(items, false)` 会把尾轮判成「会话空闲 ⇒ 历史轮 ⇒ 已结束」
+   * （回放出来的转录没有 result 行，那是它唯一的判据），于是收起行闪一下「已完成」、
+   * 轮末改动卡闪一下，等快照到达再推翻。
+   *
+   * 回落顺序与 `ChatPane` / `App` 一致：`states` 优先，`sessions` 列表快照兜底
+   * （`/api/sessions` 在首屏就拿到了，覆盖「别的设备正在跑、本机刚打开」）。
+   * `starting` 也算在跑——那一轮只是还没开跑，界面不能先把它判成已结束。
+   */
   const storeRunning = useAppStore((s) => {
-    const st = s.states[s.activeId ?? ""];
-    return st === "busy" || st === "starting";
+    const id = s.activeId ?? "";
+    return sessionRunning(s.states[id], s.sessions.find((row) => row.id === id)?.state);
   });
   const running = runningProp ?? storeRunning;
   /**
