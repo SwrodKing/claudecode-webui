@@ -87,6 +87,9 @@ export function OfficeSettings() {
   }, [running, load]);
 
   const installed = status?.installed ?? false;
+  // 字体状态可能缺席（没接字体管理器）：缺席时按「已装」处理，不显示那一栏，
+  // 免得给一个永远装不上的提示。
+  const fontsInstalled = status?.fonts ? status.fonts.installed : true;
   const stale = status?.stale_versions ?? [];
   const backend = status?.backend ?? "";
   // Python 库现在归「运行时」页管（托管 CPython + venv），引擎归这一页。
@@ -272,6 +275,50 @@ export function OfficeSettings() {
                   : t("在「设置 → 运行时」里安装（托管 CPython + 那几个库）", "Install under Settings → Runtimes (hosted CPython + libs)")}
               </div>
             </div>
+          </div>
+        )}
+
+        {/* 中文字体：引擎装好但字体没装时，中文文档整页是豆腐块（□）。
+            这一栏与引擎分开写，因为两者可以各自成功/失败。 */}
+        {installed && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-line bg-panel/40 px-2.5 py-1.5">
+            <span className="text-[12px] font-medium text-ink">
+              {t("中文字体（Noto Serif / Sans CJK SC）", "Chinese fonts (Noto Serif / Sans CJK SC)")}
+            </span>
+            <span className="ml-auto flex items-center gap-1 text-[11px]">
+              {fontsInstalled ? (
+                <>
+                  <IconCheck size={12} className="text-brand" />
+                  <span className="text-muted">{t("已安装", "Installed")}</span>
+                </>
+              ) : (
+                <>
+                  <IconAlert size={12} className="text-warn" />
+                  <span className="text-warn">{t("未安装", "Not installed")}</span>
+                </>
+              )}
+            </span>
+            <div className="w-full break-words font-mono text-[10px] text-faint">
+              {fontsInstalled
+                ? `${status?.fonts?.version ?? ""} · ${humanSize(status?.fonts?.size_bytes ?? 0)}`
+                : t("宋体 / 楷体 / 微软雅黑这类中文字体不在系统里，中文会显示成方块。", "No Chinese typefaces on this machine — Chinese text renders as tofu blocks.")}
+            </div>
+          </div>
+        )}
+
+        {/* 字体没装：**必须说清后果与补救**。装引擎时是一起装的，所以走到这里
+            通常意味着那次字体下载失败（网络/镜像），或者引擎是旧版本装的。 */}
+        {installed && !fontsInstalled && (
+          <div className="mt-2 flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-warn dark:border-amber-900/60 dark:bg-amber-950/30">
+            <IconAlert size={12} className="mt-0.5 shrink-0" />
+            <span className="min-w-0 break-words">
+              {status?.fonts?.error
+                ? t(`字体安装失败：${status.fonts.error}。重新点「下载并启用」会重试。`, `Font install failed: ${status.fonts.error}. Clicking "Download and enable" retries it.`)
+                : t(
+                    "字体没装：中文文档会整页显示成方块（□）。重新点「下载并启用」会补装一次。",
+                    "Fonts are missing: Chinese documents render as tofu blocks (□). Clicking \"Download and enable\" installs them.",
+                  )}
+            </span>
           </div>
         )}
 

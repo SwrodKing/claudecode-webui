@@ -131,6 +131,22 @@ type Status struct {
 	Running bool `json:"running"`
 	// SizeBytes 是当前版本运行时占用的字节数（0 表示没装或还没算）。
 	SizeBytes int64 `json:"size_bytes"`
+	// Fonts 是中文字体的状态（没接字体管理器时为 nil）。
+	//
+	// **单独一栏而不是塞进 Installed**：引擎是引擎、字体是字体。引擎装好、
+	// 字体没装时中文文档会整页豆腐块，而 Installed 仍然为真——那正是需要
+	// 分别说出来的情况。
+	Fonts *FontStatus `json:"fonts,omitempty"`
+}
+
+// FontStatus 是字体管理器状态的镜像（避免 officebin 的 JSON 直接依赖另一个包的
+// 字段名：那边改字段不会静默改变这里的接口形状）。
+type FontStatus struct {
+	Version   string `json:"version"`
+	Installed bool   `json:"installed"`
+	Running   bool   `json:"running"`
+	Error     string `json:"error,omitempty"`
+	SizeBytes int64  `json:"size_bytes"`
 }
 
 // Manager 管理一份托管运行时。并发安全。
@@ -148,6 +164,11 @@ type Manager struct {
 	// 为 nil 时（单测装配）退回系统 PATH —— 只读调用不受影响，但安装决策
 	// 必须走托管那份。
 	runtimes RuntimeProvider
+	// fonts 是托管的中文字体（internal/officefonts）。为 nil 时（单测装配）
+	// 不加 --font-directory，行为与没有这个特性之前一致。
+	fonts FontProvider
+	// fontErr 是上一次字体安装失败的原因（引擎装成功、字体没装上时要能说出来）。
+	fontErr string
 	// probing 保证同一时刻只跑一次自检。
 	probing atomic.Bool
 
@@ -191,6 +212,25 @@ type RuntimeProvider interface {
 type PyPkgRef struct {
 	Name    string
 	Version string
+}
+
+// FontProvider 是 officebin 需要 officefonts 提供的那一个回答。
+//
+// 抽成接口：单测不想为了「取一个目录列表」去准备 90MB 字体。
+type FontProvider interface {
+	// FontDirs 是当前可用的字体目录（没装时为空切片）。
+	FontDirs() []string
+	// Install 下载并安装字体（阻塞，由 ctx 控制取消）。
+	Install(ctx context.Context) error
+	// FontsStatus 是给状态接口的快照。
+	FontsStatus() (version string, installed, running bool, lastErr string, sizeBytes int64)
+}
+
+// SetFonts 接上托管字体的提供者（装配层调用一次）。
+func (m *Manager) SetFonts(p FontProvider) {
+	m.mu.Lock()
+	m.fonts = p
+	m.mu.Unlock()
 }
 
 // SetRuntimes 接上托管运行时的提供者（装配层调用一次）。
@@ -422,6 +462,16 @@ func (m *Manager) Status() Status {
 			st.Phase = snap.phase
 		}
 		st.Error = snap.err
+	}
+	if m.fonts != nil {
+		version, installed, running, lastErr, size := m.fonts.FontsStatus()
+		st.Fonts = &FontStatus{
+			Version:   version,
+			Installed: installed,
+			Running:   running,
+			Error:     lastErr,
+			SizeBytes: size,
+		}
 	}
 	return st
 }

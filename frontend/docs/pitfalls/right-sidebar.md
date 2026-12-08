@@ -227,7 +227,16 @@
      各偏移 `-l·scaleX / -t·scaleY`」逐轴算。**放大后必须显式 `maxWidth/maxHeight: none`**：
      Tailwind preflight 给 `img` 设了 `max-width: 100%`，不放开的话放大被压回框宽，
      裁剪变成「整张图缩进框里」（实测只剩壁纸那两条灰边）。
-   - **三种 Office 预览的底部都有「非完整渲染」**（`data-office-partial`）：三个解析器
+   - **谁来画一份 Office 文件只有一份判定**（`lib/workspace` 的 `officeRenderer`）：
+     Word / 演示文档装了内置 LibreOffice 引擎就走引擎（`/api/fs/office` 转成 PDF，
+     浏览器自带阅读器），没装才退回上面这些内置解析器；**表格永远走内置解析器**
+     （按列读数字，PDF 里的表格既不能对齐也点不了）。回退不是错误、必须说出来，
+     且引擎渲染时**不再说**「非完整渲染」（那对 PDF 是假话）。
+     完整口径见 [office-preview.md](../../../docs/pitfalls/office-preview.md)。
+     引擎那一路由 **pdf.js 画 canvas**（不是 iframe + 浏览器阅读器：Android WebView
+     会把引擎 PDF 的中文整段丢掉），底栏不放任何东西（页数 / 缺字体 / 下载）。
+   - **三种内置解析的底部都有「非完整渲染」**（`data-office-partial`，只在
+     真的用了内置解析器时出现）：三个解析器
      都只还原「一眼能看见什么」，动画/图表/阴影/精确字体度量各有缺口。放在**底部**是
      因为顶栏要留给动作（源码 / 换行 / 新窗口），而它是「看的时候心里有数」的长效说明，
      不是要点的东西；底部那条正是移动端安全区，横排一行也不会被文件名挤掉。

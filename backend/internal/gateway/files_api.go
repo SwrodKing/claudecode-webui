@@ -304,10 +304,13 @@ func (s *Server) handleFsFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, file)
 }
 
-// officePreviewExts 是前端能在浏览器里就地渲染的 Office 扩展名（OOXML 三类 + 宏变体）。
+// officePreviewExts 是**前端解析器**能吃的 Office 扩展名（OOXML 三类 + 宏变体）。
 //
-// 老格式（.doc/.xls/.ppt）是 OLE 复合文档，浏览器端没有可用的解析库，不列进来：
-// 它们继续走 /api/fs/file 的 binary 占位 + 下载。
+// 这是 `/api/fs/blob` 的白名单，与 `/api/fs/office`（引擎转 PDF）**不是同一份名单**：
+// 那边由 `officepreview.Exts` 定义，多出老格式与 ODF（.doc/.ppt/.odt/.odp）——
+// 那些浏览器端没有可信解析器，只有引擎读得动，拿字节给前端是没用的。
+// 两条路各有自己的名单，别为了「少一份」把它们合并：合并之后必然有一边拿到
+// 自己处理不了的东西。
 var officePreviewExts = map[string]bool{
 	".docx": true, ".docm": true,
 	".xlsx": true, ".xlsm": true,

@@ -1,15 +1,16 @@
 import { useState } from "react";
 import { useT } from "../../lib/i18n";
 import { rawFileUrl } from "../../lib/runtime";
-import { formatBytes, previewKind } from "../../lib/workspace";
+import { formatBytes, officeRenderer, previewKind } from "../../lib/workspace";
 import { setPreviewWrap, usePreviewWrap } from "../../lib/previewWrap";
+import { useOfficeEngineStore } from "../../store/useOfficeEngineStore";
 import type { FsFile } from "../../transport/types";
 import { Markdown } from "../common/Markdown";
 import { WrapToggle } from "../common/WrapToggle";
 import { ZoomBar, ZoomableImage } from "../common/Zoomable";
 import { IconChevronLeft, IconCode, IconExternal, IconType } from "../common/Icons";
 import { FileIcon } from "../common/FileIcon";
-import { OfficePane } from "./preview/OfficePane";
+import { EngineUnavailableNote, OfficePane } from "./preview/OfficePane";
 
 /** 预览最多渲染的行数（细节见 `MAX_PREVIEW_LINES` 处那条注释）。 */
 const MAX_PREVIEW_LINES = 3000;
@@ -75,6 +76,13 @@ export function FilePreview({ cwd, path, file, loading, error, onBack }: Preview
   // 它的 `binary` 一定为 true，先判类型再判 binary。
   const isOffice = kind === "docx" || kind === "xlsx" || kind === "pptx";
   const textLike = !isOffice && kind !== "image" && kind !== "pdf";
+  // Word / 演示文档由谁来画（引擎 PDF / 内置解析器 / 引擎缺席时报提示）。
+  // 判定只有一份（lib/workspace 的 officeRenderer），这里读它是为了两件事：
+  // ①「非完整渲染」那条提示只在真的用了内置解析器时才成立；
+  // ② 只有引擎能读的老格式在引擎缺席时不该硬塞一份残缺解析结果。
+  const engineUsable = useOfficeEngineStore((s) => s.usable);
+  const renderer = isOffice ? officeRenderer(name, { engineUsable: engineUsable !== false }) : null;
+  const enginePending = isOffice && engineUsable === null && renderer === "engine";
   // 源码行的长行默认按面板宽度折行（whitespace-pre-wrap + overflow-wrap:anywhere）：
   // 右侧栏宽度是拖出来的，窄栏里的横向滚动条基本没法用。只写 break-words 不够，
   // 它在无空格的长串（base64 / 长路径 / 长 URL）上不给断点。
@@ -91,6 +99,12 @@ export function FilePreview({ cwd, path, file, loading, error, onBack }: Preview
   // overflow-hidden，滚动条既没用又会被误认成「这里能滚」。缩放条与滚动容器共用这一个
   // 判断（两处各写一遍条件，改一处漏一处时图片会既没有缩放条也拖不动）。
   const imageView = kind === "image" && file !== null && !loading && !error;
+  // 引擎那一路（pdf.js 画的 canvas）**自己就是滚动容器**：它要按容器宽度算 canvas 尺寸，
+  // 外层再套一层 `overflow-auto` 会量到一个「已经滚动过的」宽度，而且两条滚动条互相抢。
+  // 但也不能 `overflow-hidden`——20 页的内容会被裁成一屏。所以它既不在滚动容器里，
+  // 也不被裁：`flex-1 min-h-0` 把高度交给它，滚动由它自己那条 `overflow-auto` 负责。
+  const enginePdf = renderer === "engine" && file !== null && !loading && !error;
+  const clipped = imageView;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -149,7 +163,17 @@ export function FilePreview({ cwd, path, file, loading, error, onBack }: Preview
         )}
       </div>
 
-      <div className={imageView ? "min-h-0 flex-1 overflow-hidden" : "dsh-scroll min-h-0 flex-1 overflow-auto"}>
+      <div
+        className={
+          enginePdf
+            ? // 引擎那一路把它自己的滚动容器（`OfficePdf` 的根节点）撑满整个剩余高度：
+              // 外层只做 flex 布局，既不滚动也不裁切。
+              "flex min-h-0 flex-1 flex-col"
+            : clipped
+              ? "min-h-0 flex-1 overflow-hidden"
+              : "dsh-scroll min-h-0 flex-1 overflow-auto"
+        }
+      >
         {loading && <p className="px-3 py-3 text-[11.5px] text-faint">{t("读取文件…", "Loading file…")}</p>}
         {error && (
           <div className="m-3 rounded-lg border border-danger/25 bg-danger/[0.06] px-2.5 py-2 text-[11.5px] leading-relaxed text-danger">
@@ -159,7 +183,11 @@ export function FilePreview({ cwd, path, file, loading, error, onBack }: Preview
         {file && !loading && !error && (
           <>
             {isOffice ? (
-              <OfficePane cwd={cwd} path={path} kind={kind} name={name} />
+              renderer === "unavailable" ? (
+                <EngineUnavailableNote cwd={cwd} path={path} name={name} />
+              ) : (
+                <OfficePane cwd={cwd} path={path} kind={kind} name={name} />
+              )
             ) : file.binary && kind !== "image" && kind !== "pdf" ? (
               <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">
                 <FileIcon name={name} size={26} />
@@ -237,9 +265,16 @@ export function FilePreview({ cwd, path, file, loading, error, onBack }: Preview
         )}
       </div>
       {imageView && <ZoomBar zoom={zoom} onChange={setZoom} />}
-      {isOffice && (
-        // 「非完整渲染」是事实陈述，不是免责声明：三种 Office 解析器都只还原
-        // 「一眼能看见什么」，动画/图表/阴影/精确字体度量各有缺口。
+      {/*
+        「非完整渲染」只在**真的用了内置解析器**时才成立：引擎渲染出来的 PDF 与桌面
+        打开一致，那时说「动画、图表与精确字体度量可能不一致」是假话（引擎那一路
+        自己会在底部报「缺字体 / 完整渲染 · N 页」，见 OfficePane 的 EngineNotes）。
+        `enginePending` 是「还没问到引擎状态」的那一瞬间，也按引擎算，避免底部
+        先闪一句「非完整」再消失。
+      */}
+      {isOffice && renderer === "builtin" && !enginePending && (
+        // 事实陈述，不是免责声明：内置解析器只还原「一眼能看见什么」，
+        // 动画/图表/阴影/精确字体度量各有缺口。
         //
         // 放**底部**：顶栏要留给动作（源码/换行/新窗口），而这条提示是「看的时候
         // 心里有数」的长效说明，不是要点的东西。底部那条正是移动端的安全区，

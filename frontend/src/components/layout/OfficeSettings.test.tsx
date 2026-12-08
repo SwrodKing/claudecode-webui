@@ -31,6 +31,8 @@ function status(patch: Partial<OfficeStatus> = {}): OfficeStatus {
       packages: { "python-docx": "1.2.0", openpyxl: "3.1.5", "python-pptx": "1.0.2" },
       size_bytes: 70 << 20,
     },
+    // 字体默认已装：老用例不该因为新增的「字体未装」提示而失败。
+    fonts: { version: "20240730+repack1-1", installed: true, running: false, size_bytes: 83 << 20 },
     ...patch,
   };
 }
@@ -127,6 +129,28 @@ describe("OfficeSettings", () => {
     // 旧版本号会在提示条与清理按钮里各出现一次，所以用 getAllByText。
     expect(screen.getAllByText(/0\.2\.0/).length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: /清理旧版本（0\.2\.0）/ })).toBeTruthy();
+  });
+
+  // 引擎装好但字体没装：中文文档会整页豆腐块，而引擎状态仍是「已就绪」。
+  // 这一栏必须单独说出来，否则用户只会觉得「这功能渲染不对」。
+  it("引擎已装但字体没装时给出提示与补救办法", () => {
+    mount({
+      installed: true,
+      backend: "native",
+      fonts: { version: "20240730+repack1-1", installed: false, running: false, size_bytes: 0 },
+    });
+    expect(screen.getByText(/未安装/)).toBeTruthy();
+    // 两处都会说「方块」：字体那一行的说明，以及下方那条带补救办法的黄条。
+    expect(screen.getAllByText(/方块/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText(/重新点「下载并启用」/)).toBeTruthy();
+  });
+
+  // 字体装好了就该说已安装，且不再挂那条黄色提示。
+  it("字体装好时显示版本与占用", () => {
+    mount({ installed: true, backend: "native" });
+    expect(screen.getByText(/Noto Serif \/ Sans CJK SC/)).toBeTruthy();
+    expect(screen.getByText(/20240730\+repack1-1/)).toBeTruthy();
+    expect(screen.queryByText(/方块/)).toBeNull();
   });
 
   it("安装中显示取消按钮，而不是再给一个下载按钮", () => {

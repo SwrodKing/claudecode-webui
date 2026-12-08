@@ -1,0 +1,209 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"ccweb/backend/internal/officepreview"
+)
+
+// fakePreviewer 顶掉真的引擎转换（网关测试不该去起 260MB 的 LibreOffice）。
+type fakePreviewer struct {
+	enabled bool
+	// pdf 是转换产出的字节；为空表示「报 errCode」。
+	pdf      string
+	err      error
+	calls    int
+	lastArgs string
+	missing  []string
+	pages    int
+}
+
+func (f *fakePreviewer) Enabled() bool { return f.enabled }
+
+func (f *fakePreviewer) Convert(_ context.Context, input string) (officepreview.Result, error) {
+	f.calls++
+	f.lastArgs = input
+	if f.err != nil {
+		return officepreview.Result{}, f.err
+	}
+	dir := filepath.Dir(input)
+	// 落一个「缓存」到同目录下：真实实现落在缓存目录里，这里只要一个可读的路径。
+	out := filepath.Join(dir, ".preview.pdf")
+	if err := os.WriteFile(out, []byte(f.pdf), 0o600); err != nil {
+		return officepreview.Result{}, err
+	}
+	return officepreview.Result{
+		Path:         out,
+		ModTime:      time.Now().Unix(),
+		MissingFonts: f.missing,
+		PageCount:    f.pages,
+	}, nil
+}
+
+// putDoc 在工作区根下造一份文档，返回相对路径。
+func putDoc(t *testing.T, root, rel, body string) {
+	t.Helper()
+	full := filepath.Join(root, rel)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatalf("建目录: %v", err)
+	}
+	if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
+		t.Fatalf("写文件: %v", err)
+	}
+}
+
+// 引擎不可用时这条路必须回 503：前端据此**退回**内置解析器，所以这不能是一个
+// 「像 500 那样的错误」，否则界面会把「这台机器没装可选运行时」说成「文件坏了」。
+func TestFsOfficeUnavailable(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	putDoc(t, srv.d.ProjectsRoot, "a.docx", "x")
+
+	// 没接转换器（单测装配 / 老部署）。
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, authedRequest(http.MethodGet,
+		"/api/fs/office?cwd="+srv.d.ProjectsRoot+"&path=a.docx", ""))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("没有转换器时应 503，得到 %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 接了，但引擎没装。
+	srv.d.OfficePreview = &fakePreviewer{enabled: false}
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, authedRequest(http.MethodGet,
+		"/api/fs/office?cwd="+srv.d.ProjectsRoot+"&path=a.docx", ""))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("引擎不可用时应 503，得到 %d", rec.Code)
+	}
+}
+
+// 转换成功：回 PDF，并带上「缺字体 / 页数」这两个界面要显示的信息。
+func TestFsOfficeConvert(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	putDoc(t, srv.d.ProjectsRoot, "报告.docx", "x")
+	preview := &fakePreviewer{enabled: true, pdf: "%PDF-1.4 test", missing: []string{"Courier", "Noto Sans CJK SC"}, pages: 12}
+	srv.d.OfficePreview = preview
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, authedRequest(http.MethodGet,
+		"/api/fs/office?cwd="+srv.d.ProjectsRoot+"&path="+url.QueryEscape("报告.docx"), ""))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/pdf" {
+		t.Fatalf("Content-Type = %q", ct)
+	}
+	// 与 /api/fs/raw 同一条规矩：inline 的内容一律沙箱兜住。
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") {
+		t.Fatalf("CSP 应带 sandbox，得到 %q", csp)
+	}
+	if got := rec.Header().Get("X-Office-Page-Count"); got != "12" {
+		t.Fatalf("页数头 = %q", got)
+	}
+	if got := rec.Header().Get("X-Office-Missing-Fonts"); !strings.Contains(got, "Courier") {
+		t.Fatalf("缺字体头 = %q", got)
+	}
+	if preview.calls != 1 {
+		t.Fatalf("转换器应被调用一次，得到 %d", preview.calls)
+	}
+}
+
+// 表格不走这条路：前端仍用内置解析器（表格渲染这一轮不动）。
+func TestFsOfficeRejectsSpreadsheet(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	putDoc(t, srv.d.ProjectsRoot, "表.xlsx", "x")
+	preview := &fakePreviewer{enabled: true, pdf: "%PDF"}
+	srv.d.OfficePreview = preview
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, authedRequest(http.MethodGet,
+		"/api/fs/office?cwd="+srv.d.ProjectsRoot+"&path="+url.QueryEscape("表.xlsx"), ""))
+	if rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("xlsx 应 415，得到 %d", rec.Code)
+	}
+	if preview.calls != 0 {
+		t.Fatalf("不该为此起一次引擎（%d 次）", preview.calls)
+	}
+}
+
+// 围栏：cwd 不在授权目录里一律 403，且**不能先转再拒**（那等于给了任意读文件的旁路）。
+func TestFsOfficeRequiresAuthorizedCwd(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	outside := t.TempDir()
+	putDoc(t, outside, "secret.docx", "x")
+	preview := &fakePreviewer{enabled: true, pdf: "%PDF"}
+	srv.d.OfficePreview = preview
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, authedRequest(http.MethodGet,
+		"/api/fs/office?cwd="+outside+"&path=secret.docx", ""))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("未授权目录应 403，得到 %d", rec.Code)
+	}
+	if preview.calls != 0 {
+		t.Fatalf("未授权目录不该发生转换（%d 次）", preview.calls)
+	}
+
+	// 符号链接逃逸同样挡住：工作区里一个 link -> 外部目录。
+	link := filepath.Join(srv.d.ProjectsRoot, "link")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("建符号链接失败（环境不支持）: %v", err)
+	}
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, authedRequest(http.MethodGet,
+		"/api/fs/office?cwd="+srv.d.ProjectsRoot+"&path=link/secret.docx", ""))
+	if rec.Code == http.StatusOK {
+		t.Fatal("符号链接逃逸不该成功")
+	}
+}
+
+// 未鉴权一律 401：这条接口读工作区文件，与 /api/fs/raw、/api/fs/blob 同一条边界。
+func TestFsOfficeNeedsAuth(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	srv.d.OfficePreview = &fakePreviewer{enabled: true, pdf: "%PDF"}
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet,
+		"/api/fs/office?cwd="+srv.d.ProjectsRoot+"&path=a.docx", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("未鉴权应 401，得到 %d", rec.Code)
+	}
+}
+
+// 引擎报错要如实带出来，不能吞成「转换失败」四个字。
+func TestFsOfficePropagatesError(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	putDoc(t, srv.d.ProjectsRoot, "a.docx", "x")
+	srv.d.OfficePreview = &fakePreviewer{enabled: true, err: errors.New("officepreview: 转换失败: 文档已加密")}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, authedRequest(http.MethodGet,
+		"/api/fs/office?cwd="+srv.d.ProjectsRoot+"&path=a.docx", ""))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("引擎失败应 500，得到 %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "文档已加密") {
+		t.Fatalf("原因没带出来: %s", rec.Body.String())
+	}
+}
+
+// 超时按 504 回，并说清「去下载」，而不是让前端一直转圈。
+func TestFsOfficeTimeout(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	putDoc(t, srv.d.ProjectsRoot, "a.docx", "x")
+	srv.d.OfficePreview = &fakePreviewer{enabled: true, err: context.DeadlineExceeded}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, authedRequest(http.MethodGet,
+		"/api/fs/office?cwd="+srv.d.ProjectsRoot+"&path=a.docx", ""))
+	if rec.Code != http.StatusGatewayTimeout {
+		t.Fatalf("超时应 504，得到 %d", rec.Code)
+	}
+}

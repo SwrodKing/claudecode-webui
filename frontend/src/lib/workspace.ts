@@ -358,12 +358,22 @@ export function asAddedDiff(text: string): string {
 
 export type FilePreviewKind = "markdown" | "html" | "image" | "pdf" | "text" | "docx" | "xlsx" | "pptx";
 
+/**
+ * Office 预览的两种来源。
+ *
+ * `engine` 是内置 LibreOffice 引擎（`/api/fs/office` 转出来的 PDF，浏览器自带阅读器显示），
+ * `builtin` 是前端解析器（docx-preview / 自写 pptx）。引擎不可用时是**回退**，不是错误：
+ * 装引擎是可选的，没装的人仍然要能看到文档内容。
+ */
+export type OfficeEngine = "engine" | "builtin";
+
 const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"]);
 /**
  * 能在浏览器里就地解析的 Office OOXML 类型（含宏变体）。
  *
- * 老格式 .doc/.xls/.ppt 是 OLE 复合文档，没有可用且可信的前端解析器，
- * 它们继续落到 "text" → 后端判 binary → 「二进制文件，请下载」。
+ * `docx` / `pptx` 这两个 kind **只是「这是一份 Word / 演示文档」**，不代表用哪个渲染器：
+ * 引擎装了走引擎（见 `OfficePane`），没装才退回前端解析器。`xlsx` 不走引擎
+ * （表格要按列读，PDF 里的表格既不能对齐也点不了）。
  * 后端 `/api/fs/blob` 的白名单必须与这里逐项一致。
  */
 const OFFICE_EXT: Record<string, FilePreviewKind> = {
@@ -373,7 +383,60 @@ const OFFICE_EXT: Record<string, FilePreviewKind> = {
   xlsm: "xlsx",
   pptx: "pptx",
   pptm: "pptx",
+  // 老格式与 ODF：浏览器端没有可信解析器，**只有引擎能渲染**。
+  // 引擎不可用时它们退回「二进制文件」占位（与加这个特性之前一致），
+  // 而不是显示一份残缺的解析结果——那等于告诉用户「你的文档就长这样」。
+  doc: "docx",
+  odt: "docx",
+  ppt: "pptx",
+  odp: "pptx",
 };
+
+/**
+ * 只能由引擎渲染的扩展名。
+ *
+ * 这几个没有前端解析器：`OfficePane` 在引擎不可用时给出「安装引擎 / 下载查看」，
+ * 而不是硬塞一份 docx-preview 的输出（它对 OLE 老格式与 ODF 直接抛错）。
+ */
+const ENGINE_ONLY_EXT = new Set(["doc", "odt", "ppt", "odp"]);
+
+/** 这个文件是不是「只有引擎能渲染」的那一类（老 OLE 格式与 ODF）。 */
+export function needsOfficeEngine(name: string): boolean {
+  return ENGINE_ONLY_EXT.has(extensionOf(name));
+}
+
+/**
+ * 引擎渲染能接受的扩展名（与后端 `officepreview.Exts` 必须逐项一致）。
+ *
+ * 表格**不在**这里：`preview/XlsxPreview` 仍是表格的唯一渲染器。
+ */
+const ENGINE_EXT = new Set([
+  "doc", "docx", "docm", "odt",
+  "ppt", "pptx", "pptm", "odp",
+]);
+
+/** 这个扩展名能不能交给内置引擎渲染。 */
+export function enginePreviewable(name: string): boolean {
+  return ENGINE_EXT.has(extensionOf(name));
+}
+
+/**
+ * 一份 Office 文件该由谁来画。**这是唯一判定**，`OfficePane` 与 `FilePreview`
+ * 都读它（后者据此决定底部那条「非完整渲染」提示还成不成立）。
+ *
+ *   engine      引擎可用 → PDF（完整版式）
+ *   builtin     内置解析器（docx-preview / 自写 pptx / 表格）
+ *   unavailable 只有引擎能读、而引擎不在（老格式与 ODF）：给下载与安装提示
+ */
+export type OfficeRenderer = "engine" | "builtin" | "unavailable";
+
+export function officeRenderer(name: string, opts: { engineUsable: boolean }): OfficeRenderer {
+  // 表格永远是内置解析器：右侧栏要按列读，PDF 里的表格既不能对齐也点不了。
+  if (previewKind(name) === "xlsx") return "builtin";
+  if (!enginePreviewable(name)) return "builtin";
+  if (!opts.engineUsable) return needsOfficeEngine(name) ? "unavailable" : "builtin";
+  return "engine";
+}
 const TEXT_EXT = new Set([
   "txt", "md", "markdown", "json", "jsonl", "yaml", "yml", "toml", "ini", "conf", "env", "log",
   "go", "ts", "tsx", "js", "jsx", "mjs", "cjs", "css", "scss", "less", "html", "htm", "xml", "svg",

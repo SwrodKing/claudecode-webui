@@ -2,6 +2,30 @@
 
 本项目以 Apache License 2.0 发布。下列第三方作品以各自许可证使用；本文件保留其版权与许可声明。
 
+## Noto CJK（Noto Serif CJK / Noto Sans CJK）
+
+- 项目：Google Noto CJK（`fonts-noto-cjk`）
+- 许可证：SIL Open Font License 1.1
+- 使用方式：运行期由 `backend/internal/officefonts` 从 Debian 镜像下载
+  `fonts-noto-cjk` 包（钉住版本、校验 SHA-256），抽出 SC face 放进数据目录，
+  再由内置 LibreOffice 引擎的 `--font-directory` 加载。**不随本仓库分发**，
+  也不嵌入二进制；包里的 LICENSE 与版权声明随字体一起落在
+  `CCWEB_OFFICE_DIR/fonts/<版本>/`（Debian 包内自带 `copyright`）。
+- 为什么需要它：NAS 上通常没有任何中文衬线字体，而中文 Office 文档都用宋体/楷体；
+  缺字体时 LibreOffice 渲染出整页豆腐块（□）。详见 `docs/pitfalls/office-preview.md` 4.28.1.3。
+
+## pdfjs-dist
+
+- 项目：`mozilla/pdf.js`（npm 包 `pdfjs-dist`）
+- 许可证：Apache-2.0
+- 使用方式：右侧栏的 Office 预览会把内置 LibreOffice 引擎转出来的 PDF 用 pdf.js
+  画到 canvas（`frontend/src/lib/pdfRender.ts`）。**不内联、不 fork**，按 npm 包
+  原样作为懒加载 chunk 使用；worker 由 Vite 的 `?url` 打成独立文件。
+- 为什么需要它：引擎导出的 PDF 把中文写成「简单 TrueType + 自定义单字节码」，
+  Android 的 PdfRenderer 只按字体 cmap 查字形，查不到就整段中文空白；pdf.js 会
+  回退读 `/ToUnicode`，在 Android WebView 上也完整。详见
+  `docs/pitfalls/office-preview.md` 4.28.1.1。
+
 ## dsh-better-sidebar
 
 - 项目：`omdsh-dev/DSH-better-sidebar`

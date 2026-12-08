@@ -198,3 +198,43 @@ func TestStartInstallRejectsUnsupported(t *testing.T) {
 		t.Fatal("没有引擎包时应报错")
 	}
 }
+
+// fakeFonts 顶掉真的字体管理器（不需要 90MB 字体）。
+type fakeFonts struct{ dirs []string }
+
+func (f fakeFonts) FontDirs() []string           { return f.dirs }
+func (f fakeFonts) Install(_ context.Context) error { return nil }
+func (f fakeFonts) FontsStatus() (string, bool, bool, string, int64) {
+	return "test", len(f.dirs) > 0, false, "", 0
+}
+
+// **`capabilities` 不能带 `--font-directory`**：它的参数校验是严格的
+// （`capabilities accepts only --json.`），多给一个就整条失败，而自检也走这条命令
+// ——界面于是显示「运行时文件都在，但引擎启动失败」，引擎其实好好的。
+// 实测踩过：给所有子命令统一追加字体目录，整个 Office 功能当场不可用。
+func TestFontArgsOnlyForLayoutSubcommands(t *testing.T) {
+	m := &Manager{}
+	m.SetFonts(fakeFonts{dirs: []string{"/fonts/x"}})
+
+	if got := m.fontArgs("capabilities"); len(got) != 0 {
+		t.Fatalf("capabilities 不该带字体参数，得到 %v", got)
+	}
+	for _, sub := range []string{"render", "convert", "recalculate"} {
+		got := m.fontArgs(sub)
+		if len(got) != 2 || got[0] != "--font-directory" || got[1] != "/fonts/x" {
+			t.Fatalf("%s 应带 --font-directory /fonts/x，得到 %v", sub, got)
+		}
+	}
+	// 没接字体管理器、或字体没装时一律不带（行为与加这个特性之前一致）。
+	m2 := &Manager{}
+	for _, sub := range []string{"render", "convert", "recalculate"} {
+		if got := m2.fontArgs(sub); len(got) != 0 {
+			t.Fatalf("没有字体管理器时 %s 不该带参数，得到 %v", sub, got)
+		}
+	}
+	m3 := &Manager{}
+	m3.SetFonts(fakeFonts{dirs: nil})
+	if got := m3.fontArgs("render"); len(got) != 0 {
+		t.Fatalf("字体没装时不该带参数，得到 %v", got)
+	}
+}

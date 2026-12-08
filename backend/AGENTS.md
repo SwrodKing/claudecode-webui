@@ -40,6 +40,15 @@ internal/settings    持久化配置（第三方端点/密钥/模型）+ 端点�
 internal/claudebin   claude 版本管理：npm 平台包下载、sha512 校验、按版本目录隔离与切换
 internal/browserbin  内置浏览器运行时：固定版本 playwright 包与 Chromium 内核的下载、
                      启动自检、状态（`ccweb mcp-browser` 用它启动 runner.mjs）
+internal/officebin   内置 Office 引擎：npm 装 libreoffice-kit + 预编译引擎，驱动
+                     `dsoffice`（render / convert / recalculate）。装好才注册 MCP 服务
+internal/officefonts  中文字体：下载 Debian fonts-noto-cjk、抽出 SC face（TTC → 独立 OTF）、
+                     校验字族名。不装的话中文文档整页豆腐块，而引擎的 missingFonts
+                     会说「没缺」（见根 AGENTS 坑库 [`4.28`](../docs/pitfalls/office-preview.md)）
+internal/officepreview 右侧栏 Office 预览：把 Word / 演示文档用上面那个引擎转成 PDF，
+                     带磁盘缓存（键含文件指纹与引擎版本）、并发合并与体积回收。
+                     引擎缺席时回 ErrNoEngine，网关答 503、前端退回内置解析器
+                     （见根 AGENTS 坑库 [`4.28`](../docs/pitfalls/office-preview.md)）
 internal/skills      技能管理：SKILL.md 的列出/读写/删除（个人 + 项目，synced 只读）
 internal/mcp         MCP 配置：用户级 .claude.json / 项目级 .mcp.json 的读写、停用暂存、连通性探测
 internal/plugin      插件与 marketplace：驱动 `claude plugin --json`（真源是 CLI，不碰状态文件）

@@ -124,6 +124,12 @@ type Deps struct {
 	// 为 nil 时 Office 相关路由返回 503（这条服务本身是「装好才注册」，所以
 	// 为 nil 时也不会被写进 claude 的配置）。
 	Office *officebin.Manager
+	// OfficePreview 把 Word / 演示文档用上面那个引擎转成 PDF 给右侧栏预览。
+	//
+	// 与 Office 分开一路：Office 回答「引擎装没装、怎么装」，这里回答「把这份
+	// 文件转出来」。为 nil 或引擎不可用时，/api/fs/office 回 503，前端退回
+	// 内置解析器（docx-preview / 自写 pptx）。
+	OfficePreview OfficePreviewer
 	// Sandbox 管理命令沙箱依赖 bubblewrap 的探测与安装；为 nil 时相关路由返回 503。
 	Sandbox *sandboxbin.Manager
 	// Plugins 通过 `claude plugin` 管理插件与 marketplace；为 nil 时相关路由返回 503。
@@ -370,6 +376,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/office/cancel", s.authed(s.handleOfficeCancel))
 	s.mux.HandleFunc("POST /api/office/prune", s.authed(s.handleOfficePrune))
 	s.mux.HandleFunc("DELETE /api/office", s.authed(s.handleOfficeRemove))
+	// 右侧栏 Office 预览：把工作区里的 Word / 演示文档用引擎转成 PDF。
+	// 与 `/api/fs/raw`（图片/PDF 原件）、`/api/fs/blob`（Office 原始字节）并列的
+	// 第三条预览通道——它回的是**转出来的 PDF**，前端塞进 iframe。
+	// 挂 authed：它读工作区文件，和另两条同一条边界。
+	s.mux.HandleFunc("GET /api/fs/office", s.authed(s.handleFsOffice))
 	// 命令沙箱依赖（bubblewrap）：状态与安装。沙箱开关本身走
 	// `POST /api/sandbox/config`（保存 + 按新配置重启存活会话）——**不要**让它退回
 	// `PUT /api/settings`：那条路是所有设置页共用的，绝不能顺手重启会话。

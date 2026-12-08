@@ -1257,6 +1257,26 @@ export interface OfficeStatus {
   python: OfficePython;
   /** 引擎装成功、Python 库没装上时的一句原因；空表示没有这个问题。 */
   python_error?: string;
+  /**
+   * 中文字体（Noto Serif/Sans CJK SC）的状态。
+   *
+   * **单独一栏而不是并进 installed**：引擎是引擎、字体是字体。引擎装好、
+   * 字体没装时中文文档会整页豆腐块（LibreOffice 的替换链只认字族名能解析到的
+   * 字体，而 NAS 上通常没有中文衬线字体），而 `installed` 仍然为真。
+   * 没接字体管理器时这个字段缺席。
+   */
+  fonts?: OfficeFonts;
+}
+
+/** 托管中文字体的快照（`OfficeStatus.fonts`）。 */
+export interface OfficeFonts {
+  /** 钉住的 fonts-noto-cjk 包版本。 */
+  version: string;
+  installed: boolean;
+  running: boolean;
+  /** 最近一次安装失败的原因。 */
+  error?: string;
+  size_bytes: number;
 }
 
 /** 托管 Python 库的快照（`OfficeStatus.python`）。 */

@@ -35,6 +35,8 @@ import (
 	"ccweb/backend/internal/hub"
 	"ccweb/backend/internal/mcp"
 	"ccweb/backend/internal/officebin"
+	"ccweb/backend/internal/officefonts"
+	"ccweb/backend/internal/officepreview"
 	"ccweb/backend/internal/plugin"
 	"ccweb/backend/internal/runtimebin"
 	"ccweb/backend/internal/sandboxbin"
@@ -242,6 +244,23 @@ func main() {
 	officeMgr.SetRuntimes(runtimeAdapter{runtimeMgr})
 	browserMgr.SetRuntimes(runtimeMgr)
 
+	// 内置 Office 要用的中文字体（Noto Serif/Sans CJK SC）：跟着引擎一起装，
+	// 装在 OfficeDir 下的 fonts/ 里，由引擎的 `--font-directory` 传给 LibreOffice。
+	// 不装的话中文文档整页豆腐块（见 internal/officefonts 的包注释）。
+	fontsMgr, err := officefonts.Open(cfg.OfficeDir)
+	if err != nil {
+		logger.Printf("启动失败: 初始化 Office 字体目录: %v", err)
+		os.Exit(1)
+	}
+	officeMgr.SetFonts(fontsMgr)
+
+	// 右侧栏的 Office 预览：把 Word / 演示文档用同一个引擎转成 PDF。
+	// 缓存目录与运行时目录分开（见 config.OfficePreviewDir）：那边是「装什么引擎」，
+	// 这边是**可再生**的产物，满了自动回收，删掉只影响下次重转。
+	officePreview := officepreview.New(officeMgr, cfg.OfficePreviewDir)
+	// 字体版本进预览缓存键：装上中文字体之后，旧的（豆腐块）缓存必须失效。
+	officePreview.SetFonts(fontsMgr)
+
 	// 插件与 marketplace：真源是 CLI 自己维护的状态文件，只能 spawn 它来读写。
 	pluginMgr := plugin.New(resolveClaude, cfg.ClaudeHome)
 
@@ -410,9 +429,12 @@ func main() {
 		Mcp:      mcpMgr,
 		Browser:  browserMgr,
 		Office:   officeMgr,
-		Runtimes: runtimeMgr,
-		Sandbox:  sandboxMgr,
-		Plugins:  pluginMgr,
+		// 右侧栏 Office 预览（引擎 → PDF）。引擎没装时 Enabled() 为假，
+		// `/api/fs/office` 回 503，前端退回内置解析器。
+		OfficePreview: officePreview,
+		Runtimes:      runtimeMgr,
+		Sandbox:       sandboxMgr,
+		Plugins:       pluginMgr,
 		// 飞牛「已授权目录」只能由服务端经 apiscope socket 查/删；
 		// token 由飞牛在启动 cmd/main 时注入，这里传函数每次现读。
 		Dirs: trimapi.New(cfg.TrimSocket, cfg.TrimAppName, cfg.TrimToken),

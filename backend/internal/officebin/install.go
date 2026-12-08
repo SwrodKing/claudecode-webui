@@ -219,10 +219,44 @@ func (m *Manager) install(ctx context.Context, job *installJob) error {
 		return err
 	}
 
+	// **中文字体跟着引擎一起装**。不装的话中文文档整页是豆腐块（LibreOffice
+	// 的替换链只认字族名能解析到的字体，而 NAS 上通常没有中文衬线字体）。
+	//
+	// 失败**不**让整次安装失败：引擎本身是好的，能看英文文档、能转格式；
+	// 把「字体没装上」说成「引擎装失败」会让人放弃一个其实已经能用的功能。
+	// 字体自己的状态接口会如实报出来，设置页据此给一颗「补装字体」的按钮。
+	if err := m.installFonts(ctx, job); err != nil {
+		m.setFontErr(err)
+	}
+
 	// Python 库**不在这里装**：它们现在归 internal/runtimebin 管（托管 CPython
 	// + venv，见那边的包注释）。这里只管引擎这一件事，职责单一好排障：
 	// 「引擎起了但渲染失败」与「库没装所以生成不了」是两个完全不同的问题。
 	return nil
+}
+
+// installFonts 中转给字体管理器（它自己管下载与校验）。
+func (m *Manager) installFonts(ctx context.Context, job *installJob) error {
+	m.mu.Lock()
+	fonts := m.fonts
+	m.mu.Unlock()
+	if fonts == nil {
+		// 单测装配：没有字体管理器就不装。
+		return nil
+	}
+	m.setPhase(job, PhaseInstalling, "正在下载中文字体（约 57MB）")
+	return fonts.Install(ctx)
+}
+
+// setFontErr 记下字体安装失败的原因（状态接口要能说出来）。
+func (m *Manager) setFontErr(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err != nil {
+		m.fontErr = err.Error()
+		return
+	}
+	m.fontErr = ""
 }
 
 // fetchIntegrity 取每个包指定版本的 dist.integrity，缺一个就整体失败。
@@ -481,7 +515,16 @@ func (m *Manager) runCLIRaw(ctx context.Context, args ...string) CLIRun {
 	if !m.Installed() {
 		return CLIRun{Err: ErrNotInstalled}
 	}
-	cmd := exec.CommandContext(ctx, node, append([]string{m.CLIPath()}, args...)...)
+	// 字体目录放在子命令**之后**：dsoffice 的 parseArgs 允许选项与子命令交错，
+	// 但跟在子命令后面最直观（也避免与 `--input` 这类同名参数混淆）。
+	// 子命令名取第一个不以 `-` 开头的参数之外的**首位**参数（调用方一律把子命令
+	// 放在第一个，见 officepreview 与 mcpoffice）。
+	var sub string
+	if len(args) > 0 {
+		sub = args[0]
+	}
+	full := append(append([]string{}, args...), m.fontArgs(sub)...)
+	cmd := exec.CommandContext(ctx, node, append([]string{m.CLIPath()}, full...)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Env = m.runEnv()
 	var out, errb strings.Builder
@@ -521,6 +564,42 @@ func (m *Manager) runCLI(ctx context.Context, args ...string) (string, string, e
 		return stdout, "", errors.New(truncateLine(detail, 400))
 	}
 	return stdout, caps.Runtime.Backend, nil
+}
+
+// fontArgs 返回要追加到 dsoffice 命令行的字体目录参数。
+//
+// **必须走 `--font-directory`，不能靠宿主 fontconfig**：引擎会给每次调用准备一份
+// 私有 fonts.conf，注释里写明「不声明字体目录，宿主字体被排除」（实测改
+// ~/.config/fontconfig 完全不生效）。中文字体装上之后，引擎只看得见这里给的目录。
+//
+// **但只有会排版的子命令才能带**：`capabilities` 的参数校验是严格的
+// （`capabilities accepts only --json.`），多给一个 `--font-directory` 会让自检
+// 直接失败，界面就变成「运行时文件都在，但引擎启动失败」——而引擎其实好好的。
+// 实测踩过：给所有子命令统一追加，整个 Office 功能当场不可用。
+//
+// 三条排版命令都要带：render / convert / recalculate。缺一条就会出现
+// 「预览正常、导出 PDF 是豆腐块」这种自相矛盾的结果。
+func (m *Manager) fontArgs(subcommand string) []string {
+	switch subcommand {
+	case "render", "convert", "recalculate":
+	default:
+		return nil
+	}
+	m.mu.Lock()
+	fonts := m.fonts
+	m.mu.Unlock()
+	if fonts == nil {
+		return nil
+	}
+	dirs := fonts.FontDirs()
+	if len(dirs) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(dirs)*2)
+	for _, d := range dirs {
+		out = append(out, "--font-directory", d)
+	}
+	return out
 }
 
 // runEnv 是给 dsoffice 的环境。
