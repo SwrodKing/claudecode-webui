@@ -32,6 +32,7 @@ import (
 	"ccweb/backend/internal/conversation"
 	"ccweb/backend/internal/hub"
 	"ccweb/backend/internal/mcp"
+	"ccweb/backend/internal/officebin"
 	"ccweb/backend/internal/plugin"
 	"ccweb/backend/internal/sandboxbin"
 	"ccweb/backend/internal/schedule"
@@ -115,6 +116,14 @@ type Deps struct {
 	// Browser 管理内置浏览器的 playwright 运行时与内核（下载/状态）；
 	// 为 nil 时浏览器相关路由返回 503（内置服务的注册与工具不受影响）。
 	Browser *browserbin.Manager
+	// Runtimes 是托管的 node / Python（internal/runtimebin）：
+	// 内置浏览器与 Office 都靠它，而不是靠系统 PATH 里碰巧存在的那一份。
+	// 为 nil 时各功能退回系统 PATH（单测装配），生产必须接上。
+	Runtimes RuntimeStatus
+	// Office 管理内置 Office 的 libreoffice-kit 运行时与引擎（下载/状态）；
+	// 为 nil 时 Office 相关路由返回 503（这条服务本身是「装好才注册」，所以
+	// 为 nil 时也不会被写进 claude 的配置）。
+	Office *officebin.Manager
 	// Sandbox 管理命令沙箱依赖 bubblewrap 的探测与安装；为 nil 时相关路由返回 503。
 	Sandbox *sandboxbin.Manager
 	// Plugins 通过 `claude plugin` 管理插件与 marketplace；为 nil 时相关路由返回 503。
@@ -348,6 +357,19 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/browser", s.authed(s.handleBrowserRemove))
 	// 清理升级后留下的旧版本目录（当前版本保留）。
 	s.mux.HandleFunc("POST /api/browser/prune", s.authed(s.handleBrowserPrune))
+	// 托管语言运行时（Node.js + Python）：内置浏览器、Office 引擎与模型生成
+	// 文档用的 Python 库都靠它，不再依赖系统 PATH 里碰巧存在的那一份。
+	s.mux.HandleFunc("GET /api/runtimes", s.authed(s.handleRuntimesStatus))
+	s.mux.HandleFunc("POST /api/runtimes/install", s.authed(s.handleRuntimesInstall))
+	s.mux.HandleFunc("POST /api/runtimes/cancel", s.authed(s.handleRuntimesCancel))
+	s.mux.HandleFunc("DELETE /api/runtimes", s.authed(s.handleRuntimesRemove))
+	// 内置 Office：libreoffice-kit 运行时（渲染 / 转格式 / 重算公式）。
+	// 与浏览器那组同一形态，只是**装好之后才注册 MCP 服务**（见 office_api.go）。
+	s.mux.HandleFunc("GET /api/office", s.authed(s.handleOfficeStatus))
+	s.mux.HandleFunc("POST /api/office/install", s.authed(s.handleOfficeInstall))
+	s.mux.HandleFunc("POST /api/office/cancel", s.authed(s.handleOfficeCancel))
+	s.mux.HandleFunc("POST /api/office/prune", s.authed(s.handleOfficePrune))
+	s.mux.HandleFunc("DELETE /api/office", s.authed(s.handleOfficeRemove))
 	// 命令沙箱依赖（bubblewrap）：状态与安装。沙箱开关本身走
 	// `POST /api/sandbox/config`（保存 + 按新配置重启存活会话）——**不要**让它退回
 	// `PUT /api/settings`：那条路是所有设置页共用的，绝不能顺手重启会话。

@@ -1215,6 +1215,65 @@ export interface BrowserStatus {
 }
 
 /**
+ * 内置 Office 运行时的状态快照（`GET /api/office`）。
+ *
+ * 与 BrowserStatus 是两条独立的功能，不共用类型：Office 没有「内核列表」这一层
+ * （只有一个预编译引擎），却有 browser 没有的「引擎后端」（native / wasm）。
+ */
+export interface OfficeStatus {
+  /** 运行时根目录（用户可以据此手工清理）。 */
+  root: string;
+  /** 固定的 libreoffice-kit 版本（CLI 与 Node API 都在这个包里）。 */
+  kit_version: string;
+  /** 固定预编译引擎包的版本（与 kit 版本不同步，kit 自己锁的是它）。 */
+  engine_version: string;
+  /** 当前平台对应的引擎包名；空表示这平台没有预编译引擎。 */
+  engine_package: string;
+  /** kit 与引擎都在磁盘上。 */
+  installed: boolean;
+  /** 解析到的 node / npm；空表示没找到。 */
+  node_path: string;
+  node_version: string;
+  npm_path: string;
+  /** 自检拿到的引擎后端：native / wasm / unavailable / ""（还没测）。 */
+  backend: string;
+  /** "" | downloading | installing | done | error | cancelled */
+  phase: string;
+  /** 当前动作（「正在下载 Office 引擎 …」），进度条上方那行字。 */
+  note: string;
+  error: string;
+  /** 磁盘上**别的** kit 版本目录（升级 ccweb 之后留下的）。 */
+  stale_versions: string[];
+  running: boolean;
+  /** 当前版本占用的字节数（0 表示没装）。 */
+  size_bytes: number;
+  /**
+   * 托管的 Python 库（生成 docx/xlsx/pptx 用）。
+   *
+   * 与引擎是**两件事**：引擎管「看效果 / 转格式 / 算公式」，Python 库管「生成」。
+   * 物理上它们在**同一次安装**里一起落盘（一次点击装齐），但状态要能分开看——
+   * 引擎装上了、库没装上时，「能不能生成」的答案是不行。
+   */
+  python: OfficePython;
+  /** 引擎装成功、Python 库没装上时的一句原因；空表示没有这个问题。 */
+  python_error?: string;
+}
+
+/** 托管 Python 库的快照（`OfficeStatus.python`）。 */
+export interface OfficePython {
+  installed: boolean;
+  /** 我们自己定的运行时版本号（改它 = 让所有人重装）。 */
+  version: string;
+  /** 托管解释器路径；未安装时为空。 */
+  python: string;
+  /** 建 venv 用的基础 python3；空表示这台机器没有可用 Python。 */
+  base_python: string;
+  /** 固定的包表（名字 → 版本）。 */
+  packages: Record<string, string>;
+  size_bytes: number;
+}
+
+/**
  * 命令沙箱依赖（bubblewrap）的状态。
  *
  * 开关本身是设置项（`settings.sandbox_enabled`），这里只回答「这台机器上装没装、
@@ -1234,4 +1293,51 @@ export interface SandboxStatus {
   dir: string;
   /** 不可用的原因，可直接显示。 */
   note: string;
+}
+
+/**
+ * 托管语言运行时的状态快照（`GET /api/runtimes`）。
+ *
+ * 这两样东西以前都靠系统 PATH 里碰巧存在的那一份：node 来自应用商店的
+ * nodejs_v24（卸了就让内置浏览器与 Office 引擎全残），python3 来自 Debian 的
+ * EXTERNALLY-MANAGED 解释器（模型 pip 装什么都得 --break-system-packages）。
+ * 现在钉版本、校验摘要、落在数据目录下，**不回退系统**。
+ */
+export interface RuntimesStatus {
+  root: string;
+  /** 这台机器能不能托管（目前只支持 linux x64/arm64）。 */
+  supported: boolean;
+  node: RuntimeNode;
+  python: RuntimePython;
+  /** "" | downloading | extracting | installing | done | error | cancelled */
+  phase: string;
+  note: string;
+  error: string;
+  running: boolean;
+  /** 「该装而没装」——对话页顶部据此挂常驻提示。 */
+  needed: boolean;
+}
+
+export interface RuntimeNode {
+  version: string;
+  installed: boolean;
+  path: string;
+  /** 官方 tarball 自带的 npm。 */
+  npm_path: string;
+  /** `node -v` 的实测输出；与 version 对得上才可信。 */
+  version_actual: string;
+  size_bytes: number;
+}
+
+export interface RuntimePython {
+  uv_version: string;
+  py_version: string;
+  /** uv 可执行路径。 */
+  uv_path: string;
+  installed: boolean;
+  path: string;
+  /** Office 那几个库所在的 venv 解释器——模型该用的就是它。 */
+  venv: string;
+  venv_installed: boolean;
+  size_bytes: number;
 }

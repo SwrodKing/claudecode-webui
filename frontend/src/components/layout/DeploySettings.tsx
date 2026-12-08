@@ -29,15 +29,9 @@ import {
   IconRefresh,
   IconTrash,
 } from "../common/Icons";
-import type { ClaudeJobPhase, ClaudeSource, ClaudeVersion } from "../../transport/types";
+import type { ClaudeJobPhase, ClaudeVersion } from "../../transport/types";
 import { Section, SettingRow, SettingRows, SettingsPage } from "./settings/Section";
-
-const SOURCES: { value: ClaudeSource; zh: string; en: string }[] = [
-  { value: "npmmirror", zh: "阿里云镜像", en: "Alibaba Cloud mirror" },
-  { value: "tencent", zh: "腾讯云镜像", en: "Tencent Cloud mirror" },
-  { value: "huawei", zh: "华为云镜像", en: "Huawei Cloud mirror" },
-  { value: "official", zh: "官方 npm registry", en: "Official npm registry" },
-];
+import { SOURCES } from "./settings/sources";
 
 /** 阶段 → 文案。phase 是后端定义的字符串，映射不到时原样显示。 */
 function phaseLabel(phase: ClaudeJobPhase, t: (zh: string, en: string) => string): string {

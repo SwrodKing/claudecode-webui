@@ -9,7 +9,19 @@ import { CliSettings } from "./settings/CliSettings";
 import { DirsSettings } from "./settings/DirsSettings";
 import { GeneralSettings } from "./settings/GeneralSettings";
 import { DeploySettings } from "./DeploySettings";
-import { BrandMark, IconDownload, IconFolder, IconGauge, IconGitHub, IconInfo, IconLock, IconSettings, IconTerminal } from "../common/Icons";
+import { RuntimesSettings } from "./RuntimesSettings";
+import {
+  BrandMark,
+  IconCode,
+  IconDownload,
+  IconFolder,
+  IconGauge,
+  IconGitHub,
+  IconInfo,
+  IconLock,
+  IconSettings,
+  IconTerminal,
+} from "../common/Icons";
 
 // 技能 / 模型 / 插件 / MCP 四页的入口都已移到左侧栏功能区（整页视图，见 FeaturePage），
 // 这里只留应用自身的设置。加页签照旧：类型、nav、Pane 各一行。
@@ -19,7 +31,7 @@ import { BrandMark, IconDownload, IconFolder, IconGauge, IconGitHub, IconInfo, I
 // 内容区凭空消失再出现，比多下载 19 KB 显眼得多。**仍然门住的是「挂载」**（下面的
 // `visited`）：各页 `useEffect` 一挂载就发请求（目录列表、claude 状态、沙箱状态），
 // 全部常驻会让「打开设置」变成一次并发拉取。
-type Tab = "general" | "cli" | "dirs" | "proxy" | "deploy" | "access" | "about";
+type Tab = "general" | "cli" | "dirs" | "proxy" | "deploy" | "runtimes" | "access" | "about";
 
 /**
  * 某一页这一帧要不要渲染。
@@ -107,6 +119,9 @@ export function SettingsDrawer({
           <NavItem active={tab === "deploy"} icon={<IconDownload size={16} />} onClick={() => setTab("deploy")}>
             {t("部署", "Deployment")}
           </NavItem>
+          <NavItem active={tab === "runtimes"} icon={<IconCode size={16} />} onClick={() => setTab("runtimes")}>
+            {t("运行时", "Runtimes")}
+          </NavItem>
           <NavItem active={tab === "access"} icon={<IconLock size={16} />} onClick={() => setTab("access")}>
             {t("访问", "Access")}
           </NavItem>
@@ -132,6 +147,9 @@ export function SettingsDrawer({
           </SettingsPane>
           <SettingsPane active={tab === "deploy"} mount={paneMounted(tab, "deploy", visited)}>
             <DeploySettings />
+          </SettingsPane>
+          <SettingsPane active={tab === "runtimes"} mount={paneMounted(tab, "runtimes", visited)}>
+            <RuntimesSettings />
           </SettingsPane>
           <SettingsPane active={tab === "access"} mount={paneMounted(tab, "access", visited)}>
             <AccessSettings />

@@ -804,3 +804,20 @@ describe("沙箱依赖缺失的提示", () => {
     expect(screen.queryByText(/未安装命令沙箱依赖/)).toBeNull();
   });
 });
+
+describe("托管运行时缺失的提示", () => {
+  // 与沙箱那条同一个理由：内置浏览器与 Office 的工具还在列表里，调用时才报
+  // 「找不到 node」。不挂一条常驻横幅，用户只会以为工具坏了，而真相是
+  // 「环境少了一块、去设置里装一次就好」。
+  it("运行时缺失时挂常驻横幅", () => {
+    useAppStore.setState({ runtimesMissing: true } as never);
+    setup("c1", [conv({ messages: 1 })], [session("c1")]);
+    expect(screen.getByText(/托管运行时未安装（Node\.js \/ Python）/)).toBeInTheDocument();
+  });
+
+  it("运行时就绪时不渲染那条横幅", () => {
+    useAppStore.setState({ runtimesMissing: false } as never);
+    setup("c1", [conv({ messages: 1 })], [session("c1")]);
+    expect(screen.queryByText(/托管运行时未安装/)).toBeNull();
+  });
+});

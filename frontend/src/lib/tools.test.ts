@@ -163,6 +163,40 @@ describe("toolLabel", () => {
     expect(toolLabel("mcp__ccweb__schedule_create", zh)).toBe("新建自动化任务");
     expect(toolLabel("mcp__ccweb__schedule_edit", zh)).toBe("修改自动化任务");
   });
+
+  // 内置 Office 的四个工具（与 backend/cmd/ccweb/mcpoffice.go 的常量表一一对应）。
+  //
+  // 这一步最要紧的是别让「渲染」被读成「生成」：这条服务的工具**都只读不写**
+  // （渲染成图片、转格式、重算公式），生成文档是 Python 库在 Bash 里跑的脚本。
+  // 所以四个名字里没有「生成」「写入」「创建」这类词。
+  it("Office 的五个工具各有中文说法", () => {
+    expect(toolLabel("mcp__ccweb-office__office_create", zh)).toBe("生成 Office 文档");
+    expect(toolLabel("mcp__ccweb-office__office_render", zh)).toBe("渲染文档预览");
+    expect(toolLabel("mcp__ccweb-office__office_convert", zh)).toBe("转换文档格式");
+    expect(toolLabel("mcp__ccweb-office__office_recalculate", zh)).toBe("重算表格公式");
+    expect(toolLabel("mcp__ccweb-office__office_env", zh)).toBe("检查 Office 环境");
+  });
+
+  // 只有 office_create 会产出文件；另外三个是只读的（渲染 / 转格式 / 重算），
+  // 它们的名字里出现「生成」会让用户以为调一下就有新文件。
+  it("只读工具的名字里不含「生成」", () => {
+    for (const name of [
+      "mcp__ccweb-office__office_render",
+      "mcp__ccweb-office__office_convert",
+      "mcp__ccweb-office__office_recalculate",
+      "mcp__ccweb-office__office_env",
+    ]) {
+      const label = toolLabel(name, zh);
+      for (const word of ["生成", "创建", "写入", "新建"]) {
+        expect(label.includes(word)).toBe(false);
+      }
+    }
+  });
+
+  // 表里没有的 Office 工具（以后加了新的）仍旧回短名，不猜。
+  it("Office 表里没有的工具仍回短名", () => {
+    expect(toolLabel("mcp__ccweb-office__office_unknown", zh)).toBe("office_unknown");
+  });
 });
 
 describe("toolCallTitle", () => {
@@ -183,6 +217,13 @@ describe("toolCallTitle", () => {
   it("MCP 与未收录的工具补「调用工具」", () => {
     expect(toolCallTitle("mcp__fs__stat", zh)).toBe("调用工具 stat");
     expect(toolCallTitle("SomeFutureTool", zh)).toBe("调用工具 SomeFutureTool");
+  });
+
+  // 收录过的 MCP 工具自己就是一句人话，不该再叠一层「调用工具」。
+  it("收录过的 MCP 工具不加「调用工具」前缀", () => {
+    expect(toolCallTitle("mcp__ccweb-office__office_render", zh)).toBe("渲染文档预览");
+    expect(toolCallTitle("mcp__ccweb-office__office_env", zh)).toBe("检查 Office 环境");
+    expect(toolCallTitle("mcp__ccweb-browser__browser_open", zh)).toBe("打开网页");
   });
 
   // 收录过短名的 MCP 工具不补前缀：`联网搜索` 已经是一句「在做什么」。

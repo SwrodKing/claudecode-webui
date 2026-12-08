@@ -73,6 +73,7 @@ import type {
   LiveTask,
   PermissionPayload,
   PublicSettings,
+  RuntimesStatus,
   SandboxStatus,
   Selection,
   SessionInfo,
@@ -243,6 +244,13 @@ interface AppState {
    * 而权限菜单只能给原生那几档。所以这个值要在启动时拉一次，供菜单与部署页共用。
    */
   sandbox: SandboxStatus | null;
+  /**
+   * 托管运行时（Node.js + Python）是否缺失。
+   *
+   * 只在**缺**的时候有值（null = 都好、或还没查）。对话页据此挂常驻横幅，
+   * 与沙箱那条同形态：它们说的都是「环境少了一块，某个能力已经退化」。
+   */
+  runtimesMissing: boolean;
   /**
    * 磁盘上的技能，按工作区缓存：`diskSkills[cwd]`。
    *
@@ -456,6 +464,8 @@ interface AppState {
   checkClaudeUpdate: () => Promise<ClaudeCheck | null>;
   /** 拉一次沙箱依赖状态（启动时、部署页打开时）。失败静默：它只影响菜单档位。 */
   loadSandboxStatus: () => Promise<void>;
+  /** 查一次托管运行时（Node.js / Python）；缺失时挂横幅 + 首次提示。 */
+  loadRuntimesStatus: () => Promise<void>;
   /**
    * 拉一次某个工作区的技能清单（磁盘上的 `SKILL.md`），供 `/` 菜单在**没有 CLI 进程**
    * 时兜底。
@@ -1916,6 +1926,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   claude: null,
   claudeError: null,
   sandbox: null,
+  runtimesMissing: false,
   diskSkills: {},
   workspaces: [],
   workspaceRoot: "",
@@ -2031,6 +2042,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
         // 沙箱依赖同理：它决定权限菜单给哪一套档位，拿不到就按「不可用」处理，
         // 菜单会退回原生那几档（那是能跑的那一套）。
         void get().loadSandboxStatus();
+        // 托管运行时（Node.js + Python）：缺了不会让面板坏掉，但内置浏览器与
+        // Office 会静默不可用。与沙箱同一形态——首屏查一次，缺了挂横幅。
+        void get().loadRuntimesStatus();
         // 后端每小时查一次新版本，有更新就通过系统通道推过来。
         openSystemChannel();
 
@@ -2298,6 +2312,31 @@ export const useAppStore = create<AppState>()((set, get) => ({
     } catch {
       // 静默：拿不到状态只影响「部署页能不能显示依赖」，不该弹错误条。
       // 沙箱开没开由 settings.sandbox_enabled 说了算，与这里的探测无关。
+    }
+  },
+
+  loadRuntimesStatus: async () => {
+    try {
+      const st = await apiFetch<RuntimesStatus>("/api/runtimes");
+      // 平台不支持时不提示「去装」——那按钮点了必然失败，只说事实（这一句
+      // 由设置页负责），对话页不必挂横幅。
+      const missing = st.supported && st.needed;
+      const prev = get().runtimesMissing;
+      set({ runtimesMissing: missing });
+      // 与沙箱同一条策略：**只在本次页面生命周期里第一次发现时弹一次**。
+      // 部署页/设置页会反复刷新这个状态，每次都弹就是噪音；常驻的那份提示
+      // 交给对话页顶部的横幅（ChatPane 的 runtimesMissing）。
+      if (missing && !prev) {
+        get().showToast(
+          tr(
+            get().settings?.locale,
+            "托管运行时未安装：内置浏览器与 Office 暂不可用（设置 → 运行时 可安装）",
+            "Hosted runtimes are not installed, so the built-in browser and Office are unavailable (install under Settings → Runtimes)",
+          ),
+        );
+      }
+    } catch {
+      // 静默：拿不到状态只影响横幅，不该弹错误条。
     }
   },
 

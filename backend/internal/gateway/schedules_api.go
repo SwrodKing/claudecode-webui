@@ -54,6 +54,10 @@ var builtinUserMcpServers = map[string]bool{
 	mcpCcwebServer:   true,
 	BrowserMCPServer: true,
 	mcpSearchServer:  true,
+	// 内置 Office：与另三条同一档（配置由 EnsureOfficeMCP 维护，界面不给删除），
+	// 但它**只在运行时装好后存在**——没装时 EnsureOfficeMCP 会把它摘掉，
+	// 所以界面上看不到这一条，直到用户在 MCP 卡里点「下载并启用」。
+	OfficeMCPServer: true,
 }
 
 // isBuiltinMcp 报告某条服务是否由 ccweb 自己维护（只有用户级的这几条）。

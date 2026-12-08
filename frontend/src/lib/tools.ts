@@ -89,6 +89,15 @@ const MCP_TOOL_LABELS: Record<string, string> = {
   schedule_list: "列出自动化任务",
   schedule_create: "新建自动化任务",
   schedule_edit: "修改自动化任务",
+  // 内置 Office（`backend/cmd/ccweb/mcpoffice.go` 的常量表，五个一个不多一个不少）。
+  // 同样是本项目自己的服务：工具名与行为一一对应，不存在同名不同义的风险。
+  // 名字要能把「生成」与「看」分开：模型与用户都会以为 render 能产文件，
+  // 而它只把**已有**文件渲染成图片。会产出文件的只有 office_create。
+  office_create: "生成 Office 文档",
+  office_render: "渲染文档预览",
+  office_convert: "转换文档格式",
+  office_recalculate: "重算表格公式",
+  office_env: "检查 Office 环境",
 };
 
 /**

@@ -243,6 +243,10 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   // 订阅而不是 getState：探测结果异步到达，用 getState 时这一页不会跟着重渲染。
   const sandbox = useAppStore((s) => s.sandbox);
   const sandboxMissing = sandbox?.available === false;
+  // 托管运行时（Node.js + Python）缺失：内置浏览器与 Office 会静默不可用
+  // （它们的工具还在列表里，调用时报「找不到 node」）。与沙箱那条同形态——
+  // 说的都是「环境少了一块，某个能力已经退化」，而不是「有个操作失败了」。
+  const runtimesMissing = useAppStore((s) => s.runtimesMissing);
 
   // cwd 不在任何授权工作区里：没有进程、没有连接，所以单独一条横幅说清原因 +
   // 一个「添加为工作区」。见 store 的 `blocked`。
@@ -775,6 +779,22 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
             {t(
               "未安装命令沙箱依赖 bubblewrap，工作区内免审批已关闭。请到「设置 → 部署」里安装。",
               "The command sandbox dependency bubblewrap is not installed, so workspace auto-approval is off. Install it under Settings → Deploy.",
+            )}
+          </span>
+        </div>
+      )}
+
+      {/* 托管运行时缺失：常驻在沙箱那条下面，同样一行正文、不给关闭键。
+          为什么必须常驻：用户看不到「浏览器打不开」「Office 生成不了」的**原因**，
+          只会以为工具坏了。而这两个能力是装完一次就一直好、卸载之后反复坏的，
+          「去设置里装」这句话得一直挂在那儿。 */}
+      {runtimesMissing && (
+        <div className="mx-auto flex w-full max-w-[820px] items-start gap-2 px-4 pb-1 chat-tertiary text-warn md:px-6">
+          <IconAlert size={13} className="mt-0.5 shrink-0" />
+          <span className="min-w-0">
+            {t(
+              "托管运行时未安装（Node.js / Python）：内置浏览器与 Office 暂不可用。请到「设置 → 运行时」里安装。",
+              "Hosted runtimes (Node.js / Python) are not installed, so the built-in browser and Office are unavailable. Install them under Settings → Runtimes.",
             )}
           </span>
         </div>
