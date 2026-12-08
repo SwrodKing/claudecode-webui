@@ -40,12 +40,20 @@ const TOOL_LABELS: Record<string, string> = {
   KillBash: "结束命令",
   WebSearch: "搜索网页",
   WebFetch: "访问网页",
+  // 工具的延迟加载机制（2.1.325 起，MCP 工具默认藏在它后面，见坑库
+  // search-browser-oauth）。它本身是内置工具、语义稳定，实测本机转录里有 32 次调用；
+  // 不收录时标题是「调用工具 ToolSearch」——那一行看起来像「调了个叫 ToolSearch 的
+  // 外部工具」，而这其实是模型在**找工具**。摘要留空，见 `rawToolSummary` 的同名分支。
+  ToolSearch: "查找工具",
   Skill: "调用技能",
   TodoWrite: "更新计划",
   TaskCreate: "新建任务",
   TaskUpdate: "更新任务",
   TaskList: "列出任务",
   TaskGet: "查看任务",
+  // 多会话：列出本机的子代理与对等会话（`SendMessage` 那套「名字 + 6 位 ref」的来源）。
+  // 不收录时标题是「调用工具 ListAgents」——读起来像在调一个叫 ListAgents 的外部工具。
+  ListAgents: "列出子代理",
 };
 
 /**
@@ -147,6 +155,13 @@ function rawToolSummary(item: ToolItem): string {
     case "TaskGet":
       return text(input.taskId) ? `#${text(input.taskId)}` : "";
     case "TaskList":
+      return "";
+    // 工具的延迟加载：**摘要留空**。标题已经写了「查找到 N 个工具」，而 query 是模型
+    // 自己拼的检索式（`select:Read,Bash,Edit,…` 常常几十个名字），挂在步骤行上会把
+    // 整行占满还读不出结论。以前它靠兜底分支漏出来（入参里只有一个字符串参数），
+    // 那是巧合而不是设计。要看原始 query 就展开卡片——卡片上现在只留清单，
+    // 真正的排障入口是兜底卡片的参数块。
+    case "ToolSearch":
       return "";
     // 计划模式：一行摘要取计划里第一句正文（跳过 Markdown 标题）。
     case "ExitPlanMode": {

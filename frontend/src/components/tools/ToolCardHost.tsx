@@ -1,5 +1,5 @@
 import type { ToolItem } from "../../lib/model";
-import { IconChat, IconFile, IconFileText, IconSubagent, IconTerminal, IconWrench } from "../common/Icons";
+import { IconChat, IconFile, IconFileText, IconSearch, IconSubagent, IconTerminal, IconWrench } from "../common/Icons";
 import { useT } from "../../lib/i18n";
 import { toolCallTitle, toolSummary } from "../../lib/tools";
 import { fileToolDiff } from "../../lib/diff";
@@ -14,7 +14,9 @@ import { PlanBody, PlanCard, planStatus } from "./PlanCard";
 import { PresentFilesBody, PresentFilesCard, presentStatusOf, presentTitle } from "./PresentFilesCard";
 import { ReadBody, ReadCard, MultiEditBody, MultiEditCard } from "./ReadCard";
 import { WriteBody, WriteCard } from "./WriteCard";
+import { ListAgentsBodyLive, ListAgentsCard, listAgentsStatus, listAgentsTitle } from "./ListAgentsCard";
 import { ToolFileRow } from "./ToolFileRow";
+import { ToolSearchBody, ToolSearchCard, toolSearchStatus, toolSearchTitle } from "./ToolSearchCard";
 import { ToolShell } from "./ToolShell";
 import type { ToolRegistration } from "./types";
 
@@ -56,6 +58,12 @@ const registry: Record<string, ToolRegistration> = {
   // 交付文件声明（后端 `ccweb mcp-ccweb` 的 present_files）：入参是文件清单，
   // 兜底卡片会把它摊成一块 JSON。轮末那张汇总卡是另一个组件（DeliveredFilesCard）。
   [PRESENT_FILES_TOOL]: { icon: IconFile, title: presentTitle, status: presentStatusOf, Card: PresentFilesCard, Body: PresentFilesBody },
+  // 工具的延迟加载：入参是 `{query, max_results}`，结果是 `tool_reference` 块数组。
+  // 兜底卡片会把它摊成一块 JSON，而这一行要回答的只是「查到了哪些工具」。
+  ToolSearch: { icon: IconSearch, title: toolSearchTitle, status: toolSearchStatus, Card: ToolSearchCard, Body: ToolSearchBody },
+  // 多会话：列出本机的子代理与对等会话（`tool_use_result.sections` 是结构化的）。
+  // 兜底卡片会把 CLI 那段排版文本整段塞进来，开头一句自我说明就没有信息量。
+  ListAgents: { icon: IconSubagent, title: listAgentsTitle, status: listAgentsStatus, Card: ListAgentsCard, Body: ListAgentsBodyLive },
   // 计划模式的最后一步：入参是一整份 Markdown 计划，按兜底卡片渲染等于让人读 JSON。
   ExitPlanMode: { icon: IconFileText, title: (_item, t) => t("计划", "Plan"), status: planStatus, Card: PlanCard, Body: PlanBody },
   // 模型中途的提问：实时作答在审批位置的 AskUserQuestionPanel，这张卡片只做回放

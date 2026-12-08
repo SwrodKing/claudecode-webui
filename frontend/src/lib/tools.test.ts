@@ -99,6 +99,10 @@ describe("toolLabel", () => {
     expect(toolLabel("Edit", zh)).toBe("编辑");
     expect(toolLabel("Write", zh)).toBe("写入");
     expect(toolLabel("Grep", zh)).toBe("搜索内容");
+    // 工具的延迟加载是内置工具（2.1.325 起 MCP 工具默认藏在它后面），语义稳定，
+    // 所以收录；不收录时那一行是「调用工具 ToolSearch」，看着像在调一个叫
+    // ToolSearch 的外部工具，而它其实是在**找工具**。
+    expect(toolLabel("ToolSearch", zh)).toBe("查找工具");
     // **没收录的工具回落原名**（`Delete` 曾经被「以为 CLI 偶尔会有」收进表里，
     // 而 2.1.3xx 的工具集里并没有它）。未知工具走 `GenericCard` 兜底，
     // 要加名字得先确认那一版真的存在这个工具。
@@ -136,6 +140,7 @@ describe("toolCallTitle", () => {
     expect(toolCallTitle("Bash", zh)).toBe("运行命令");
     expect(toolCallTitle("Read", zh)).toBe("读取");
     expect(toolCallTitle("WebSearch", zh)).toBe("搜索网页");
+    expect(toolCallTitle("ToolSearch", zh)).toBe("查找工具");
   });
 
   // MCP 与版本漂移带来的新工具只剩一个裸名字：不加前缀，读者看不出这一行是

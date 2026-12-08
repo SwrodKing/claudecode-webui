@@ -419,6 +419,17 @@
     那一行读起来像一句自然语言，而「子智能体」在页头与右栏标签里已经是固定说法。
     **前缀只加在标题上**：`agentLabel`（按钮、`showSubagent` 的标签、右栏标签页标题）不带头，
     那里写「创建子智能体 …」既长又不像一个名字。
+    - **`ToolSearch` 要收录，不能让它走兜底**（用户截图报过）：它是 CLI 的内置工具
+      （2.1.325 起 MCP 工具默认延迟加载，模型先 `ToolSearch` 才拿到 schema，见坑库
+      search-browser-oauth），不收录时那一行是「调用工具 ToolSearch」——读起来像在调一个
+      叫 ToolSearch 的外部工具，而它其实是模型在**找工具**。现在叫「查找工具」。
+      收录门槛不变（「确认过那一版真的存在」）：本机转录里 32 次调用、`ToolSearch` 也是
+      内建延迟加载机制本身，不是推测出来的名字。
+      **摘要留空**（`rawToolSummary` 显式 `return ""`）：query 是模型自己拼的检索式
+      （`select:Read,Bash,Edit,…` 常常几十个名字），挂在步骤行上会把整行占满还读不出
+      结论。以前它从兜底分支漏出来（入参里只有一个字符串参数），那是巧合不是设计。
+      它的 `tool_result` 是 `tool_reference` 块（没有 `text`），`textOfContent` 会把它
+      JSON 化——所以有专属卡片（`ToolSearchCard`）把 `matches` 列成清单，卡片上只留清单。
     标题带了前缀之后，**判「摘要与标题重复」要认 `title.endsWith(" " + summary)`**
     （外加完全相等的老口径），不能再只按相等比——否则摘要那一半会在标题后面再写一遍
     （`调用工具 web_fetch  web_fetch`）。前缀与摘要之间那个空格不能省：少了它，
