@@ -214,6 +214,9 @@ describe("preview/format helpers", () => {
     expect(previewKind("legacy.odp")).toBe("pptx");
     // 表格引擎这一轮不动：.xls 仍走「二进制文件，请下载」。
     expect(previewKind("legacy.xls")).toBe("text");
+    // 分隔符文件默认按表格看（源码视图仍可切）。
+    expect(previewKind("账单.csv")).toBe("csv");
+    expect(previewKind("导出.TSV")).toBe("csv");
   });
 
   // 谁来画一份 Office 文件是**唯一判定**：引擎在不在决定 Word / 演示文档走 PDF 还是

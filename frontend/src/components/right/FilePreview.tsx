@@ -11,6 +11,7 @@ import { ZoomBar, ZoomableImage } from "../common/Zoomable";
 import { IconChevronLeft, IconCode, IconExternal, IconType } from "../common/Icons";
 import { FileIcon } from "../common/FileIcon";
 import { EngineUnavailableNote, OfficePane } from "./preview/OfficePane";
+import CsvPreview from "./preview/CsvPreview";
 
 /** 预览最多渲染的行数（细节见 `MAX_PREVIEW_LINES` 处那条注释）。 */
 const MAX_PREVIEW_LINES = 3000;
@@ -64,11 +65,11 @@ export function FilePreview({ cwd, path, file, loading, error, onBack }: Preview
   const rawUrl = rawFileUrl(cwd, path);
   // 原始字节预览只放行图片/PDF（后端白名单），其它类型点开会拿到 415，不如不摆这个入口。
   const rawAllowed = kind === "image" || kind === "pdf";
-  // md / html 既能看源码又能渲染：默认都先给源码——打开一个文件时先看它到底写了
-  // 什么，比直接吃一份渲染结果更安全（渲染是显式的第二下）。其余类型只有一种看法，
-  // 不摆切换按钮。
-  const togglable = kind === "markdown" || kind === "html";
-  const [view, setView] = useState<"render" | "source">("source");
+  // md / html / csv 既能看源码又能渲染：默认 md 与 html 先给源码——打开一个文件
+  // 时先看它到底写了什么，比直接吃一份渲染结果更安全（渲染是显式的第二下）。
+  // csv 反过来默认给表格：一屏逗号没有任何信息量，而表格就是它本来的样子。
+  const togglable = kind === "markdown" || kind === "html" || kind === "csv";
+  const [view, setView] = useState<"render" | "source">(kind === "csv" ? "render" : "source");
   const showSource = !togglable || view === "source";
   // 自动换行（默认开，状态在模块级：`key={path}` 重挂时不该弹回默认值）。
   const wrap = usePreviewWrap();
@@ -230,6 +231,11 @@ export function FilePreview({ cwd, path, file, loading, error, onBack }: Preview
                 title={name}
                 className="h-full min-h-[420px] w-full border-0 bg-white"
               />
+            ) : kind === "csv" && !showSource ? (
+              // 分隔符文件走的是已经取回的文本（后端校验过 UTF-8），不是字节：
+              // 编码不对时 `/api/fs/file` 会把它标成二进制，界面上就是一句
+              // 「二进制文件」，而不是一屏乱码。切到「看源码」还能看原始字节的样子。
+              <CsvPreview text={file.content} name={name} />
             ) : (
               // 容器与代码行一起切：折行时容器不能 `min-w-max`，否则整块按最长行撑开、
               // 横向滚动条一出现折行就失效（与 GitPanel 的 DiffBody 同一条）。
@@ -271,8 +277,13 @@ export function FilePreview({ cwd, path, file, loading, error, onBack }: Preview
         自己会在底部报「缺字体 / 完整渲染 · N 页」，见 OfficePane 的 EngineNotes）。
         `enginePending` 是「还没问到引擎状态」的那一瞬间，也按引擎算，避免底部
         先闪一句「非完整」再消失。
+
+        **表格不走这一条**：`kind === "xlsx"` 时 `renderer` 恒为 `builtin`，但表格
+        本来就没有动画，而图表与条件格式由 `HiddenNote` 按**这份文件真的有什么**
+        逐项说清楚——在这里再补一句「图表可能不一致」，对一份纯数据表是假话，
+        对一份有图表的表则是把「有什么」降级成「可能有什么」。两句话都更差。
       */}
-      {isOffice && renderer === "builtin" && !enginePending && (
+      {isOffice && renderer === "builtin" && kind !== "xlsx" && !enginePending && (
         // 事实陈述，不是免责声明：内置解析器只还原「一眼能看见什么」，
         // 动画/图表/阴影/精确字体度量各有缺口。
         //

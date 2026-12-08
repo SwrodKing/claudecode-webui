@@ -176,6 +176,13 @@
      不引 SheetJS（npm 停在 0.18.5，有原型污染漏洞，7.5MB）与 pptx-preview（闭源混淆包）。
      边界写死在解析层（200 行 × 50 列 / 100 页 / 单元格 300 字符），超了提示下载；
      解析不执行公式、不访问外部关系，公式没有缓存值时显示 `=B2-C2` 本身。
+   - **表格的渲染与解析分开**：`lib/xlsx.ts` 只出数据（`XlsxSheet`），
+     `preview/SheetTable.tsx` 负责画。拆开的理由是 **csv / tsv 也用它**——另写一份
+     会立刻出现两套口径（一个修了列字母表头、另一个没修）。`CsvPreview` 从
+     `/api/fs/file` 拿**文本**（后端校验过 UTF-8），不走 `/api/fs/blob`。
+     数字格式走 `lib/numfmt.ts`（`0.125` + `0.0%` → `12.5%`），不套格式时退回原值。
+     表格的坑（sticky 与 overflow 的冲突、冻结格要自己加背景、1904 日期、隐藏行列）
+     记在 [office-preview.md 4.28.4](../../../docs/pitfalls/office-preview.md)。
    - **pptx 按每页自己的坐标画**（`lib/pptx.ts` → `PptxElement`，`PptxPreview` 渲染）：
      不再把 `txBody` 抽成一段文字流——那样位置、字号、颜色、图片框全丢，读起来跟幻灯片
      没关系。实测三份真实演示文稿（14/23/35 页）：**slide 自己的 XML 里 178 个形状只有

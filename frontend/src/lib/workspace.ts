@@ -356,7 +356,7 @@ export function asAddedDiff(text: string): string {
   return lines.map((line) => `+${line}`).join("\n");
 }
 
-export type FilePreviewKind = "markdown" | "html" | "image" | "pdf" | "text" | "docx" | "xlsx" | "pptx";
+export type FilePreviewKind = "markdown" | "html" | "image" | "pdf" | "text" | "docx" | "xlsx" | "pptx" | "csv";
 
 /**
  * Office 预览的两种来源。
@@ -452,6 +452,9 @@ export function previewKind(name: string): FilePreviewKind {
   if (ext === "html" || ext === "htm") return "html";
   if (IMAGE_EXT.has(ext)) return "image";
   if (ext === "pdf") return "pdf";
+  // 分隔符文件默认按表格看：这类文件几乎都是「一张表」，用源码预览看一屏逗号
+  // 毫无用处。仍然保留「看源码」的切换（`togglable`），编码可疑时那是唯一的出路。
+  if (ext === "csv" || ext === "tsv") return "csv";
   const office = OFFICE_EXT[ext];
   if (office) return office;
   if (TEXT_EXT.has(ext) || ext === "") return "text";
