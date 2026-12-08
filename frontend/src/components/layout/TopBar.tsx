@@ -7,6 +7,7 @@ import { formatTokens } from "../../lib/usage";
 import { subagentElapsed, subagentLastAction, subagentProgressLine, subagentTokensUsed, subagentTypeLabel, type SubagentEntry } from "../../lib/subagents";
 import { useAppStore } from "../../store/useAppStore";
 import type { BackgroundTaskEntry } from "../../lib/backgroundTasks";
+import { isMinimalMode } from "../../lib/sessionMode";
 import { Menu } from "../common/Menu";
 import { CommandSource } from "../common/CommandSource";
 import { StateDot, type StateDotState } from "../common/StateDot";
@@ -18,6 +19,7 @@ import {
   IconMore,
   IconPanel,
   IconSidebarRight,
+  IconSpark,
   IconSubagent,
   IconStopOutline,
   IconTerminal,
@@ -64,6 +66,18 @@ function SubagentMark({ status }: { status: SubagentEntry["status"] }) {
  * 列表关着的时候每次 store 变更都会认为「变了」，白白把页头重画一遍。
  */
 const EMPTY_ACTIONS: Record<string, string> = {};
+
+/** 标题与模式标签之间的间距（`gap-2`）。判定宽度时要算进去，否则最后几像素判反。 */
+const TITLE_GAP = 8;
+
+/**
+ * 标题至少留多宽才肯把模式标签摆出来（px）。
+ *
+ * 约等于 5 个 14px 中文字（中文字宽≈字号）。再窄的标题已经读不出是哪条对话，那时
+ * 标签让位。它是**下限**而不是分界——标题更长时按这个保底，不跟着标题一起涨（长标题
+ * 本来就该截断，不该因此把标签收掉）。
+ */
+const TITLE_MIN_WIDTH = 72;
 
 /**
  * 菜单开着时每秒走一次的时钟。
@@ -155,6 +169,18 @@ interface Props {
   /** 中止一次后台操作；`taskId` 为空表示后端也查不到（按钮不给）。 */
   onStopTask?: (taskId: string) => void;
   title: string;
+  /**
+   * 这条对话的会话模式（standard / minimal），标题右侧那枚只读标签用。
+   *
+   * **只说明「现在跑在哪一档」，不是切换入口**：模式是进程启动参数（`--bare`），
+   * CLI 没有能改它的控制请求（见坑库 session-modes）。想换档只能新建一条对话，
+   * 那颗胶囊在**新对话页**（`ChatPane` 的 `ModePicker`）。所以这里用 `span` 而不是
+   * `button`——摆一颗点了没反应的按钮比不摆更糟。
+   *
+   * 不给（`undefined`）时整枚标签不渲染：新对话页已经有胶囊了，页头再写一遍
+   * 是同一个信息出现两次（`ChatPane` 只在 `!newChat` 时传）。
+   */
+  mode?: string;
   onToggleSidebar: () => void;
   onCopySession: () => Promise<boolean>;
   /** 导出这次会话的原始日志（zip）；返回是否成功。 */
@@ -167,8 +193,53 @@ interface Props {
 }
 
 
-export function TopBar({ session, title, subagents, onOpenSubagent, backgroundTasks = [], onStopTask, onToggleSidebar, onCopySession, onDownloadSession, rightOpen, onToggleRight, showReveal, onRevealWorkspace }: Props) {
+export function TopBar({ session, title, mode, subagents, onOpenSubagent, backgroundTasks = [], onStopTask, onToggleSidebar, onCopySession, onDownloadSession, rightOpen, onToggleRight, showReveal, onRevealWorkspace }: Props) {
   const t = useT();
+  const minimal = isMinimalMode(mode);
+  const titleRow = useRef<HTMLDivElement>(null);
+  const modeTag = useRef<HTMLSpanElement>(null);
+  /**
+   * 模式标签放不放得下。
+   *
+   * **判据是「这一格真的还有位置吗」，不是某个写死的分界**。第一版写的是
+   * `@max-[20rem]:hidden`（容器 320px 以下就藏），实测错得很典型：标题那一格
+   * 只有 ~190px 时，标题 6 个字 84px + 标签 64px + 间距 8px = 156px 明明放得下，
+   * 标签却被整枚挡掉（用户截图报的就是这个）。而任何写死的分界都只在某个字号 +
+   * 某种语言下成立——英文文案更长、字号可调、右侧按钮个数也会变。
+   *
+   * 现在实测两个数：标签自己的宽度、标题的**自然宽度**（`scrollWidth`；
+   * 带 `truncate` 时 `clientWidth` 只剩可用宽度，读不出「这段字本来要多宽」）。
+   * 判据见 `need` 那一行：占位 = 标签 + 间距 + min(标题自然宽, `TITLE_MIN_WIDTH`)。
+   *   - 标题短（「新对话」）→ 占位跟着变小，标签更容易留下；
+   *   - 标题长 → 按 `TITLE_MIN_WIDTH` 保底，**不因为标题长就把标签收掉**：长标题本来
+   *     就该截断，拿它当理由藏掉模式，等于「标题长的对话永远看不到模式」。
+   */
+  const [tagFits, setTagFits] = useState(true);
+  useLayoutEffect(() => {
+    const row = titleRow.current;
+    if (!row) return;
+    const measure = () => {
+      const tag = modeTag.current;
+      const titleEl = row.firstElementChild as HTMLElement | null;
+      if (!tag || !titleEl) return;
+      // 标签被上一次判定藏起来时量到 0：先摘掉 `hidden` 量，再原样放回。
+      // 两次都在同一个 layout effect 里做完，浏览器不会画出中间态。
+      const hidden = tag.classList.contains("hidden");
+      if (hidden) tag.classList.remove("hidden");
+      const tagW = Math.ceil(tag.getBoundingClientRect().width);
+      const titleNatural = Math.ceil(titleEl.scrollWidth);
+      if (hidden) tag.classList.add("hidden");
+      const need = tagW + TITLE_GAP + Math.min(titleNatural, TITLE_MIN_WIDTH);
+      setTagFits(Math.floor(row.getBoundingClientRect().width) >= need);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    // 观察**这一格**而不是视口：右侧按钮数量（子智能体 / 后台操作 / 飞牛）、
+    // 两侧栏的抽屉、分屏都会改变它的宽度，而视口可能一点没变。
+    const ro = new ResizeObserver(measure);
+    ro.observe(row);
+    return () => ro.disconnect();
+  }, [mode, title, minimal, t]);
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const [subAnchor, setSubAnchor] = useState<HTMLElement | null>(null);
   const [taskAnchor, setTaskAnchor] = useState<HTMLElement | null>(null);
@@ -251,12 +322,39 @@ export function TopBar({ session, title, subagents, onOpenSubagent, backgroundTa
           <IconPanel size={18} />
         </button>
         <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-2">
+          {/* 这一层是模式标签那套实测宽度的测量目标（`titleRow`，见上面的
+              `tagFits`）。它不写死任何阈值——判据全在那段 layout effect 里。 */}
+          <div
+            ref={titleRow}
+            className="flex min-w-0 items-center gap-2"
+          >
             {/* 标题直接用传进来的 `title`，**不再按 `session` 回落到品牌名**：
                 新对话页还没有进程（`session === null`），回落就会在页头写着
                 「Claude Code」，而下面的居中页面写着「新对话」——同一页两个名字。
                 `session` 仍然管复制/下载与子代理那几处的可用性，与本行无关。 */}
             <h1 className="truncate text-[14px] font-semibold text-ink">{title}</h1>
+            {/* 会话模式（对齐 DSH：标题右侧一枚灰字）。**只读**——见 Props.mode 那段：
+                模式是启动参数，这里没有可点的东西，所以是 `span` 而不是 `button`。
+                放不下才整枚消失：它是注脚，标题才是内容。 */}
+            {mode && (
+              <span
+                ref={modeTag}
+                className={`flex shrink-0 items-center gap-1 text-[11.5px] ${tagFits ? "" : "hidden"} ${
+                  minimal ? "text-brand" : "text-muted"
+                }`}
+                title={
+                  minimal
+                    ? t("极简模式：仅 Bash 与文件读写，不加载 MCP、技能、hook 与 CLAUDE.md", "Minimal: Bash and file tools only; no MCP, skills, hooks or CLAUDE.md")
+                    : t("标准模式：全部工具与能力", "Standard: all tools and capabilities")
+                }
+              >
+                <IconSpark size={12} className="shrink-0 opacity-70" />
+                {/* 不套 `truncate`：整枚标签是 `shrink-0` 的，它的宽度**不参与**
+                    收缩——让位的是左边那个 `truncate` 的标题。给这里的文字加截断
+                    只会让它永远轮不上生效，却看起来像处理过溢出。 */}
+                <span className="whitespace-nowrap">{minimal ? t("极简模式", "Minimal") : t("标准模式", "Standard")}</span>
+              </span>
+            )}
           </div>
         </div>
 

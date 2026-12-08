@@ -46,6 +46,84 @@ describe("TopBar 侧栏开关", () => {
   });
 });
 
+describe("TopBar 会话模式标签", () => {
+  /**
+   * jsdom 不做布局：所有元素的 `getBoundingClientRect` 都是 0，`scrollWidth` 也是 0。
+   * 判据要读「这一格多宽 / 标签多宽 / 标题本来多宽」，只能把这三个数喂进去。
+   *
+   * 桩写在 `HTMLElement.prototype` 上、按标签名分派：行是 DIV、标题是 H1、
+   * 标签是带 `title` 的 SPAN。**不要**按 class 分派——类名一改测试就静默读到 0，
+   * 而 0 宽时行为是「放得下」，用例会假过。
+   */
+  function stubMetrics({ room, tagW, titleNatural }: { room: number; tagW: number; titleNatural: number }) {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const w = this.tagName === "SPAN" ? tagW : room;
+      return { width: w, height: 20, top: 0, left: 0, right: w, bottom: 20, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+    });
+    vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.tagName === "H1" ? titleNatural : 0;
+    });
+  }
+
+  afterEach(() => vi.restoreAllMocks());
+
+  // 对齐 DSH：标题右侧一枚灰字说明这条对话跑在哪一档。**只读**——模式是 `--bare`
+  // 启动参数，CLI 没有能改它的控制请求（见坑库 session-modes），所以摆一颗点了没反应
+  // 的按钮比不摆更糟，这里必须是 span。
+  it("给了 mode 就显示在标题右侧，且不是按钮", () => {
+    stubMetrics({ room: 400, tagW: 64, titleNatural: 200 });
+    render(bar({ mode: "standard" }));
+    const tag = screen.getByTitle(/标准模式/);
+    expect(tag).toHaveTextContent("标准模式");
+    expect(tag.tagName).toBe("SPAN");
+    expect(tag.className).not.toContain("hidden");
+    // 标题在前、标签在后（「标题右侧」）。
+    expect(tag.previousElementSibling?.tagName).toBe("H1");
+    expect(screen.queryByRole("button", { name: /标准模式/ })).toBeNull();
+  });
+
+  it("极简模式有自己的文案", () => {
+    stubMetrics({ room: 400, tagW: 64, titleNatural: 200 });
+    render(bar({ mode: "minimal" }));
+    expect(screen.getByTitle(/极简模式/)).toHaveTextContent("极简模式");
+  });
+
+  // 新对话页不给这个值：那一页已经有选择用的胶囊，页头再写一遍就是两处来源。
+  it("不给 mode 时整枚标签不渲染", () => {
+    render(bar());
+    expect(screen.queryByText(/标准模式|极简模式/)).toBeNull();
+  });
+
+  // 用户截图报的就是这条：标题格只剩 ~190px 时，标签 64 + 间距 8 + 4 个字 72 = 144
+  // 明明放得下，第一版用 `@max-[20rem]:hidden`（容器 320px）把它整枚挡掉了。
+  it("位置够就用，哪怕这一格比 20rem 窄得多", () => {
+    stubMetrics({ room: 190, tagW: 64, titleNatural: 300 });
+    render(bar({ mode: "standard" }));
+    expect(screen.getByTitle(/标准模式/).className).not.toContain("hidden");
+  });
+
+  // 长标题不该把标签挤掉：它带 `truncate`，本来就该截断。
+  it("标题很长而这一格只有一个下限宽度时，仍然显示", () => {
+    stubMetrics({ room: 150, tagW: 64, titleNatural: 900 });
+    render(bar({ mode: "standard" }));
+    expect(screen.getByTitle(/标准模式/).className).not.toContain("hidden");
+  });
+
+  // 标题短（「新对话」这类）时占用更少，标签留得下来的门更宽。
+  it("标题越短越容易留得下", () => {
+    stubMetrics({ room: 130, tagW: 64, titleNatural: 48 });
+    render(bar({ mode: "standard", title: "短" }));
+    expect(screen.getByTitle(/标准模式/).className).not.toContain("hidden");
+  });
+
+  // 真挤到标题快没了（窄屏 + 右侧栏抽出来），标签整枚让位：注脚让位给内容。
+  it("位置真的不够时整枚收起", () => {
+    stubMetrics({ room: 100, tagW: 64, titleNatural: 900 });
+    render(bar({ mode: "standard" }));
+    expect(screen.getByTitle(/标准模式/).className).toContain("hidden");
+  });
+});
+
 describe("TopBar 子智能体", () => {
   // 实时用量存在全局 store 里：每例结束清掉，别渗到下一个用例（断言失败时也要清）。
   afterEach(() => useAppStore.setState({ subagentTokens: {} }));

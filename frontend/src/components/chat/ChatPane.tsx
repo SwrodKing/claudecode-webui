@@ -669,6 +669,11 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
         backgroundTasks={bgTasks}
         onStopTask={stopTask}
         title={title}
+        // 页头那枚只读模式标签的取值：**已有对话**才给。新对话页不给——那里已有
+        // `ModePicker`（用户的**选择**），页头再写一份就是同一件事两个来源，而它们
+        // 此刻正好可能不同（胶囊刚改、进程还没重开）。
+        // 取法沿用「记录优先、再落到进程报的」：与列表接口、`/` 指令过滤同一套口径。
+        mode={newChat ? undefined : (conversation?.mode ?? liveSession?.mode)}
         onToggleSidebar={onToggleSidebar}
         onDownloadSession={downloadSession}
         onCopySession={copySession}
