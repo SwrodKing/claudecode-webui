@@ -77,6 +77,56 @@ describe("turnChanges", () => {
     expect(changes.files[0]).toMatchObject({ added: 3, removed: 1 });
   });
 
+  // 新建的判据只有 `tool_use_result.type === "create"`（覆盖已有文件是 "update"，
+  // 另带 originalFile）。`removed === 0` 说明不了什么——纯插入的 Edit 同样是 0 删除。
+  it("结构化结果说 create 才算新建，update 不算", () => {
+    const changes = turnChanges(
+      [
+        tool({
+          id: "t1",
+          toolUseId: "u1",
+          name: "Write",
+          input: { file_path: `${CWD}/新建.md`, content: "a\nb\n" },
+          structured: { type: "create", filePath: `${CWD}/新建.md`, content: "a\nb\n", originalFile: null },
+        }),
+        tool({
+          id: "t2",
+          toolUseId: "u2",
+          name: "Write",
+          input: { file_path: `${CWD}/覆盖.md`, content: "c\n" },
+          structured: { type: "update", filePath: `${CWD}/覆盖.md`, originalFile: "old" },
+        }),
+        // 纯插入（0 删除）但没有任何结构化结果：不猜。
+        tool({ id: "t3", toolUseId: "u3", input: { file_path: `${CWD}/插入.ts`, old_string: "x", new_string: "x\ny" } }),
+      ],
+      CWD,
+    )!;
+    expect(changes.total).toBe(3);
+    expect(changes.created).toBe(1);
+    expect(changes.files.find((f) => f.display === "新建.md")!.created).toBe(true);
+    expect(changes.files.find((f) => f.display === "覆盖.md")!.created).toBeUndefined();
+    expect(changes.files.find((f) => f.display === "插入.ts")!.created).toBeUndefined();
+  });
+
+  it("先建后改仍是新建", () => {
+    const changes = turnChanges(
+      [
+        tool({
+          id: "t1",
+          toolUseId: "u1",
+          name: "Write",
+          input: { file_path: `${CWD}/a.md`, content: "x\n" },
+          structured: { type: "create", filePath: `${CWD}/a.md` },
+        }),
+        tool({ id: "t2", toolUseId: "u2", input: { file_path: `${CWD}/a.md`, old_string: "x", new_string: "x\ny" } }),
+      ],
+      CWD,
+    )!;
+    expect(changes.total).toBe(1);
+    expect(changes.created).toBe(1);
+    expect(changes.files[0]!.created).toBe(true);
+  });
+
   it("失败 / 还没返回的调用不算改动", () => {
     const changes = turnChanges(
       [

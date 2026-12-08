@@ -10,9 +10,9 @@
 //     的唯一提示）；
 //   - **点开**分三条：工作区内的普通文件 → 右侧栏文件标签的预览；图片 → 就地弹窗
 //     放大（与用户气泡里的图片同一条路，工作区外的图也一样：字节走
-//     `/api/fs/host-file`，见下面 `loadOutsideImage`——宿主打不开 `/tmp` 里的文件，
-//     端口访问时页面甚至根本不在宿主里）；工作区外的非图片 → 飞牛宿主里的文件管理器
-//     （宿主外就明说打不开，不假装打开了）；
+//     `/api/fs/host-file`）；工作区外的非图片 → 飞牛宿主里的文件管理器
+//     （宿主外就明说打不开，不假装打开了）。三条落点本身在 `useFileOpener` 里
+//     ——轮末的交付卡用的是同一份；
 //   - 虚线底边（`border-b border-dashed`）是「这里可以点」的视觉语言，与正文里的
 //     链接一致；**只画在路径这几个字下面**，不能画到整行上——整行里还有展开/收起，
 //     底边一横到那边就会让人以为点哪里都是开文件。
@@ -20,16 +20,13 @@
 // 体积走 `/api/fs/stat`（只 stat，不读内容）：文件卡片在长对话里一次能出几十张，
 // 为了一个「1 KB」去 `/api/fs/file` 读整份文件是本末倒置。拿不到就**不显示**，
 // 不拿 0 或「—」占位——那些看起来像「文件是空的」。
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { apiFetch, rawFileUrl } from "../../lib/runtime";
-import { absolutePath, baseName, relativeToWorkspace, withinWorkspace } from "../../lib/filePath";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
+import { apiFetch } from "../../lib/runtime";
+import { relativeToWorkspace, withinWorkspace } from "../../lib/filePath";
 import { countText, type DiffResult } from "../../lib/diff";
-import { extensionOf, formatBytes } from "../../lib/workspace";
+import { formatBytes } from "../../lib/workspace";
 import { useT } from "../../lib/i18n";
-import { useAppStore } from "../../store/useAppStore";
-import { useSidebarStore } from "../../store/useSidebarStore";
-import { ImageLightbox } from "../chat/ImageLightbox";
-import { fnosHostAvailable, openFnosFile } from "../../lib/fnos";
+import { useFileOpener } from "./useFileOpener";
 
 /**
  * 当前消息流的会话工作区根目录。
@@ -124,52 +121,6 @@ export function resetFileStatCache(): void {
   statPending.clear();
 }
 
-/**
- * 图片扩展名（只用来判断「点开要不要就地放图」）。
- * 真正能不能显示仍由后端按字节复核，判断错了最多是弹窗里报一次错。
- */
-const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"]);
-
-/** 路径是不是图片。 */
-export function isImagePath(path: string): boolean {
-  return IMAGE_EXT.has(extensionOf(baseName(path)));
-}
-
-/**
- * 能经 `/api/fs/host-file` 取回字节的图片扩展名。
- *
- * 后端 `hostFileTypes` 只放行 png/jpg/jpeg/gif/webp（bmp/ico 在 `IMAGE_EXT` 里是因为
- * `/api/fs/raw` 认它们）。工作区外的 bmp/ico 因此退回宿主那条路——摆一个点了必然
- * 报「文件内容不是图片」的预览入口，比走宿主更糟。
- */
-const HOST_IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
-
-/** 路径是不是「能经 host-file 取字节」的图片。 */
-export function isHostImagePath(path: string): boolean {
-  return HOST_IMAGE_EXT.has(extensionOf(baseName(path)));
-}
-
-/**
- * 工作区外的图片：问后端要字节，就地弹窗预览。
- *
- * **为什么不交给飞牛宿主**（`openFnosFile`）：思维链里那些 `/tmp/123.png`、
- * `/tmp/claude-xxx/…` 本来就是模型工作时的临时路径，宿主那边要么看不到（沙箱 / 别的
- * 容器）、要么打开是另一台设备上的应用；而端口访问（TCP 通道）时页面根本不在宿主里，
- * 摆一个必然报「当前不在飞牛宿主中」的入口等于把图彻底堵死。图片本来就是「看一眼」
- * 的场景，弹窗是这里唯一说得通的落点——同一张卡片的正文里，缩略图单击也是弹窗。
- *
- * 走 `/api/fs/host-file`：它是全项目唯一一条**不受工作区围栏约束**的图片/PDF 读取
- * 接口（后端按扩展名 + 内容嗅探双重复核、限 8MB），正好是「工作区外的一张图」。
- * **不要为此放宽 `/api/fs/raw` 的围栏**：那条是给工作区文件内嵌预览用的。
- */
-async function loadOutsideImage(
-  path: string,
-  read: (path: string) => Promise<{ media_type: string; data: string }>,
-): Promise<string> {
-  const file = await read(path);
-  return `data:${file.media_type};base64,${file.data}`;
-}
-
 export interface ToolFileRowProps {
   /** 工具入参里的路径（模型通常给绝对路径）。 */
   path: string;
@@ -205,21 +156,15 @@ export interface ToolFileRowProps {
 export function ToolFileRow({ path, cwd, diff, imageSrc, settled = true }: ToolFileRowProps) {
   const t = useT();
   const contextCwd = useToolCwd();
-  const openFile = useContext(ToolOpenFileContext);
-  const requestOpenFile = useSidebarStore((s) => s.requestOpenFile);
-  const readHostFile = useAppStore((s) => s.readHostFile);
-  const showToast = useAppStore((s) => s.showToast);
   const [size, setSize] = useState<number | null>(null);
-  const [preview, setPreview] = useState(false);
-  // 工作区外的图片按需取字节（见 `loadOutsideImage`）：拿到的 data URL 连路径一起
-  // 缓存住，关掉灯箱再点一次不必重下一遍；路径变了那一份就作废（卡片可能被复用）。
-  const [fetched, setFetched] = useState<{ path: string; src: string } | null>(null);
-  const fetching = useRef(false);
 
   const base = (cwd ?? contextCwd) || "";
   const shown = useMemo(() => relativeToWorkspace(path, base), [path, base]);
   const inside = withinWorkspace(path, base);
-  const clickable = base !== "" && path !== "";
+  // 「点开去哪」的三条落点（工作区内 → 右侧栏 / 工作区外的图片 → 就地弹窗 /
+  // 工作区外的其它 → 飞牛宿主）全在 `useFileOpener` 里：交付卡用的是同一份，
+  // 两处各写一遍必然漂移成「工具卡片点得开、交付卡点了没反应」。
+  const { clickable, activate, lightbox } = useFileOpener(path, base, imageSrc);
 
   useEffect(() => {
     if (!base || !path || !inside) return;
@@ -245,78 +190,6 @@ export function ToolFileRow({ path, cwd, diff, imageSrc, settled = true }: ToolF
 
   const sizeText = formatBytes(size ?? undefined);
   const counts = diff ? countText(diff.added, diff.removed) : "";
-  // 点开时能直接给 <img> 的地址：工具结果里的字节优先，其次磁盘上那份（工作区内
-  // 走 /api/fs/raw），工作区外只有点了才去取（`fetched`）。
-  const outsideImage = !inside && imageSrc === undefined && isHostImagePath(path);
-  let imageUrl: string | null = imageSrc ?? null;
-  if (imageUrl === null && inside && isImagePath(path)) {
-    imageUrl = rawFileUrl(base, relativeToWorkspace(path, base));
-  }
-  if (imageUrl === null && outsideImage && fetched?.path === path) {
-    imageUrl = fetched.src;
-  }
-
-  const activate = () => {
-    if (imageUrl !== null) {
-      setPreview(true);
-      return;
-    }
-    if (!base) return;
-    if (inside) {
-      // 侧栏的 `/api/fs/file` 只接受**工作区内相对路径**（后端 cleanRel 拒绝绝对路径），
-      // 所以这里交出去的一定是折好的相对写法，不是工具入参里那个绝对路径。
-      // 主对话区给的那一版会顺手打开侧栏；子代理面板等场景退回只登记请求。
-      const rel = relativeToWorkspace(path, base);
-      if (openFile) openFile(rel);
-      else requestOpenFile(rel);
-      return;
-    }
-    if (outsideImage) {
-      // 工作区外的图片：后端取字节，就地弹窗（理由见 `loadOutsideImage`）。
-      // 正在取的这一次不再触发第二次请求——连点两下会白下一遍。
-      if (fetching.current) return;
-      const abs = absolutePath(path, base);
-      if (!abs) return;
-      fetching.current = true;
-      void (async () => {
-        try {
-          const src = await loadOutsideImage(abs, readHostFile);
-          setFetched({ path, src });
-          setPreview(true);
-        } catch (e) {
-          showToast(
-            t(
-              `图片打不开：${e instanceof Error ? e.message : String(e)}`,
-              `Cannot open the image: ${e instanceof Error ? e.message : String(e)}`,
-            ),
-          );
-        } finally {
-          fetching.current = false;
-        }
-      })();
-      return;
-    }
-    // 工作区外的非图片：后端的文件围栏拒绝读它，能做的只有把路径交给飞牛宿主——
-    // 与 DSH 的 `openFile`（交宿主按扩展名挑默认应用）是同一条路。
-    // `openFnosFile` 自己会在宿主不支持直接打开时退成「在文件夹里显示」，
-    // 所以这里不再为 fallback 多弹一次提示。
-    void (async () => {
-      const abs = absolutePath(path, base);
-      if (!abs) return;
-      if (!fnosHostAvailable()) {
-        showToast(t("该文件在工作区外，当前不在飞牛宿主中，无法打开", "Outside the workspace; open it from fnOS."));
-        return;
-      }
-      const r = await openFnosFile(abs);
-      if (!r.ok) {
-        showToast(
-          r.reason === "bridge"
-            ? t("飞牛宿主连接不可用，请稍后重试", "The fnOS host is not responding; retry later")
-            : t(`打开失败：${r.reason ?? "未知错误"}`, `Open failed: ${r.reason ?? "unknown error"}`),
-        );
-      }
-    })();
-  };
 
   return (
     <span className="flex min-w-0 items-center gap-1.5" data-tool-file>
@@ -356,24 +229,7 @@ export function ToolFileRow({ path, cwd, diff, imageSrc, settled = true }: ToolF
           {diff.removed > 0 && <span className="text-danger">−{diff.removed}</span>}
         </span>
       )}
-      {preview && imageUrl !== null && (
-        <ImageLightbox
-          src={imageUrl}
-          alt={path}
-          {...(inside && imageSrc === undefined
-            ? {
-                rel: relativeToWorkspace(path, base),
-                onOpenSidebar: () => {
-                  const rel = relativeToWorkspace(path, base);
-                  if (openFile) openFile(rel);
-                  else requestOpenFile(rel);
-                  setPreview(false);
-                },
-              }
-            : {})}
-          onClose={() => setPreview(false)}
-        />
-      )}
+      {lightbox}
     </span>
   );
 }

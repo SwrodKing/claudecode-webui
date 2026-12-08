@@ -347,3 +347,39 @@ describe("工具名的中文标题", () => {
     expect(screen.getByText("看看临时目录")).toBeInTheDocument();
   });
 });
+
+// 交付文件声明（后端 `ccweb mcp-ccweb` 的 present_files）：兜底卡片会把
+// `{files:[{path,description}]}` 摊成一块 JSON，而这条调用在过程里只说明「交付了什么」。
+describe("present_files 卡片", () => {
+  const present = (files: unknown, over: Partial<ToolItem> = {}) =>
+    tool({
+      name: "mcp__ccweb__present_files",
+      input: { files },
+      result: "已声明以下文件为本轮交付",
+      doneAt: 1,
+      ...over,
+    });
+
+  it("单文件标题写文件名，正文给出路径与说明", () => {
+    render(
+      <ToolCardHost
+        item={present([{ path: "/w/out/账单.xlsx", description: "本月账单" }])}
+      />,
+    );
+    expect(screen.getByText("交付 账单.xlsx")).toBeInTheDocument();
+    expect(screen.getByText("已声明")).toBeInTheDocument();
+    // 详细模式的卡片不折叠：正文（路径 + 说明）直接就在。
+    expect(screen.getByText("/w/out/账单.xlsx")).toBeInTheDocument();
+    expect(screen.getByText("本月账单")).toBeInTheDocument();
+  });
+
+  it("多文件标题写个数", () => {
+    render(<ToolCardHost item={present([{ path: "/w/a.docx" }, { path: "/w/b.png" }])} />);
+    expect(screen.getByText("交付 2 个文件")).toBeInTheDocument();
+  });
+
+  it("失败时状态写「声明失败」，不写「完成」", () => {
+    render(<ToolCardHost item={present([{ path: "/w/a.docx" }], { isError: true, result: "文件不存在" })} />);
+    expect(screen.getByText("声明失败")).toBeInTheDocument();
+  });
+});

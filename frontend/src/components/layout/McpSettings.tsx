@@ -9,8 +9,8 @@
 //   3. 探测只针对已保存的服务，命令写错了（PATH 里没有 npx 之类）会在这里报出来。
 //
 // 这一页**自己渲染 `PageShell`**（与模型页同一套）：页头右侧是「添加」——它是这一页
-// 唯一的整体动作，而正文里的分组（内置搜索 / 内置浏览器 / 自动化任务 / 用户级 /
-// 项目级）都可以长到一屏以外，钉在正文顶部等于滚下去之后要一路翻回来才能加一条。
+// 唯一的整体动作，而正文里的分组（内置搜索 / 内置浏览器 / 官方连接器 / 内置增强 /
+// 用户级 / 项目级）都可以长到一屏以外，钉在正文顶部等于滚下去之后要一路翻回来才能加一条。
 
 import { useEffect, useRef, useState } from "react";
 import { NO_AUTOFILL } from "../../lib/autofill";
@@ -24,7 +24,7 @@ import { Button } from "../common/Button";
 import { Dialog } from "../common/Dialog";
 import { Select } from "../common/Select";
 import { askConfirm } from "../common/SystemDialogs";
-import { IconAlert, IconClock, IconPlus, IconRefresh, IconTrash } from "../common/Icons";
+import { IconAlert, IconClock, IconFile, IconPlus, IconRefresh, IconTrash, IconWrench } from "../common/Icons";
 import { Collapsible } from "../common/Collapsible";
 import { PageShell } from "./FeaturePage";
 import { SETTINGS_PANE_FLEX } from "./settings/SettingsSurface";
@@ -214,7 +214,7 @@ export function McpSettings({
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => void setEnabled(srv.scope, srv.name, srv.disabled)}>
                 {srv.disabled ? t("启用", "Enable") : t("停用", "Disable")}
               </Button>
-              {/* 内置服务（自动化任务的 ccweb-schedule）只留探测与启停：配置由后端每次启动
+              {/* 内置服务（ccweb 自己那条 `ccweb`）只留探测与启停：配置由后端每次启动
                   写回，改完下次启动又变回去、删掉下次启动又长出来。想临时关掉用「停用」——
                   那个状态留在本应用的暂存文件里，重启后保持。 */}
               {!srv.builtin && (
@@ -298,25 +298,53 @@ export function McpSettings({
         <SearchSettings />
         <BrowserSettings />
         {/* 官方连接器：内置能力那一排的第四块，形态与前两块一致（默认收起、
-            一行标题 + 摘要）。它放在「自动化任务」之前 —— 用户来这一页最常做的事
+            一行标题 + 摘要）。它放在「内置增强」之前 —— 用户来这一页最常做的事
             就是接一个现成的服务，而前两块是「配一次就不动」的本机能力。 */}
         <ConnectorSettings />
-        {/* 自动化任务：与上面两块同一排「内置能力」，也是一块默认收起的折叠块——
-            这一排的样子必须一致（一行标题 + 摘要，点开才看内容），否则第三块像
-            贴错了位置。但它只有说明：任务在侧栏的「自动化任务」页里建、在用户级
-            列表里停用，所以没有 actions、没有表单。
-            **摘要留空**：服务名 ccweb-schedule 在下面的用户级列表里已经出现过一次，
-            写在这里只是把内部名字重复给用户看，而他在这张卡上改不了任何东西。 */}
-        <div className="mb-5" data-mcp-card="schedule">
+        {/* 内置增强（服务名 `ccweb`）：与上面几块同一排「内置能力」，也是一块默认
+            收起、带摘要的折叠块——这一排的样子必须一致（一行标题 + 摘要，点开才看
+            内容），否则这一块像贴错了位置。但它只有说明：没有 actions、没有表单，
+            也**没有启停**（这条服务由启动流程维护，停用入口在下面的用户级列表里）。
+
+            **标题写得宽一点是有意的**（原来叫「自动化任务」）：这条服务现在装着
+            自动化任务三个工具 + 交付文件声明（`present_files`），以后还会继续往里
+            加别的通用增强。标题若跟着当前那两件事起名，每加一个工具就得再改一次，
+            而用户刚学会的位置又换了个名字。所以标题只说「这是 ccweb 自己给模型补的
+            能力」，具体有哪几样在展开的正文里逐条讲。
+            **摘要留空**：服务名 ccweb 在下面的用户级列表里已经出现过一次，写在这里
+            只是把内部名字重复给用户看，而他在这张卡上改不了任何东西。 */}
+        <div className="mb-5" data-mcp-card="ccweb">
           <Collapsible
-            title={t("自动化任务", "Scheduled tasks")}
-            icon={<IconClock size={13} />}
+            title={t("内置增强（ccweb）", "Built-in tools (ccweb)")}
+            icon={<IconWrench size={13} />}
             tone="muted"
           >
-            <p className="text-[11px] leading-relaxed text-muted">
+            {/* 逐条列：每条一句「模型能做什么」+ 用户在哪儿看得见它的结果。
+                以后加工具就在这个列表里加一条，不用动标题。 */}
+            <ul className="space-y-1.5 text-[11px] leading-relaxed text-muted">
+              <li className="flex gap-1.5">
+                <IconClock size={12} className="mt-[3px] shrink-0" />
+                <span className="min-w-0">
+                  {t(
+                    "自动化任务：说一句「每天早上 9 点提醒我」，它就落成一条任务，到点由本应用把消息发进指定的对话（新建一条，或接着某条聊）。",
+                    "Scheduled tasks: “remind me every day at 9” becomes a task, and the app delivers the message into a conversation when it is due (new or resumed).",
+                  )}
+                </span>
+              </li>
+              <li className="flex gap-1.5">
+                <IconFile size={12} className="mt-[3px] shrink-0" />
+                <span className="min-w-0">
+                  {t(
+                    "交付文件：模型做出 Office 文档 / 表格 / PPT / 图片 / PDF 这类成品时会声明一次，轮末那张「交付 N 个文件」卡据此列出它们——这类文件没有增删行，不会出现在「已编辑 N 个文件」卡里。",
+                    "Delivered files: when the model produces a document, spreadsheet, deck, image or PDF it declares it once, and the “N files delivered” card at the end of the turn lists them — those files have no line counts, so they never appear in the “edited N files” card.",
+                  )}
+                </span>
+              </li>
+            </ul>
+            <p className="mt-2 text-[10.5px] leading-relaxed text-faint">
               {t(
-                "让模型按时间办事：说一句「每天早上 9 点提醒我」，它就落成一条任务，到点由本应用把消息发进指定的对话（新建一条，或接着某条聊）。",
-                "Runs work on a schedule: “remind me every day at 9” becomes a task, and the app delivers the message into a conversation when it is due (new or resumed).",
+                "这条服务由 ccweb 随启动自动注册，不能编辑或删除；要临时关掉，在下面的用户级列表里「停用」。",
+                "ccweb registers this server on startup; it cannot be edited or removed. To switch it off temporarily, use “Disable” in the user-scope list below.",
               )}
             </p>
           </Collapsible>

@@ -25,6 +25,7 @@ import { IconAlert, IconChevronDown, IconSpark } from "../common/Icons";
 import { useLocale, useT } from "../../lib/i18n";
 import { activeTurnIndex, turnsOf, windowStart, type Turn } from "../../lib/turns";
 import { turnChanges, type TurnChanges } from "../../lib/turnChanges";
+import { turnDeliveries, type TurnDeliveries } from "../../lib/deliveries";
 import {
   buildProcessRows,
   collapsedTurns,
@@ -50,6 +51,7 @@ import { WakeRow } from "./WakeRow";
 import { GoalRow } from "./GoalRow";
 import { InjectGroup } from "./InjectRow";
 import { ChangedFilesCard } from "./ChangedFilesCard";
+import { DeliveredFilesCard } from "./DeliveredFilesCard";
 
 /**
  * 这一行是不是「过程」（收起时要藏掉的东西）。
@@ -308,6 +310,7 @@ const TurnRows = memo(function TurnRows({
   collapsed,
   dense,
   latestChanges,
+  latestDeliveries,
   onToggleTurn,
   onFork,
 }: {
@@ -335,6 +338,14 @@ const TurnRows = memo(function TurnRows({
    * 那是拿旧轮的名义展示新内容。历史轮的过程里照旧有 `Edit` 卡片可查当时的补丁。
    */
   latestChanges: TurnChanges | null;
+  /**
+   * **最新一轮**的交付文件汇总（`lib/deliveries`，来自模型声明的 `present_files`）。
+   *
+   * 与 `latestChanges` 同一套「只画尾轮」的理由（见上），但它是**另一张卡**：
+   * Office / 图片 / PDF 没有增删行可报，混进「已编辑 N 个文件」里会让一半的行没有数字。
+   * 两张卡上下排（DSH 在 turn tail 上并列两个组件是同一个布局）。
+   */
+  latestDeliveries: TurnDeliveries | null;
   onToggleTurn: (key: string, collapsed: boolean) => void;
   /** 「从这条回复分叉」；不传就不渲染那颗按钮（子代理面板不传）。 */
   onFork?: (row: number) => void;
@@ -502,13 +513,15 @@ const TurnRows = memo(function TurnRows({
               }
               return <Fragment key={entry.key}>{content}</Fragment>;
             })}
-            {/* 本轮文件变动卡片：挂在**最新一轮的最后**（DSH 的 turn-tail 位置），
-                与过程收没收无关——它是这一轮的结果，不是过程。两条不画的条件：
+            {/* 本轮结算的两张卡：代码改动（带增删行）+ 交付文件（Office/图片/PDF，
+                没有行数）。挂在**最新一轮的最后**（DSH 的 turn-tail 位置），与过程收没
+                收无关——它们是这一轮的结果，不是过程。两条不画的条件：
                 ① 不是尾轮（历史轮，见 `latestChanges` 的注释）；
                 ② 这一轮没结束——那一刻计数还在变，结算卡会随着每一步工具调用跳数字。 */}
-            {isTail && span.finished && latestChanges !== null && (
-              <div className={dense ? "mt-3" : undefined}>
-                <ChangedFilesCard changes={latestChanges} />
+            {isTail && span.finished && (latestChanges !== null || latestDeliveries !== null) && (
+              <div className={(dense ? "mt-3 " : "") + "flex flex-col gap-2"}>
+                {latestChanges !== null && <ChangedFilesCard changes={latestChanges} />}
+                {latestDeliveries !== null && <DeliveredFilesCard deliveries={latestDeliveries} />}
               </div>
             )}
           </Fragment>
@@ -987,6 +1000,18 @@ export function MessageList({
     if (!changedFiles) return null;
     const tail = spans[spans.length - 1];
     return tail ? turnChanges(shown.slice(tail.start, tail.end), cwd) : null;
+  }, [changedFiles, spans, shown, cwd]);
+  /**
+   * **最新一轮**的交付文件汇总（`lib/deliveries`）；历史轮不画，也不扫。
+   *
+   * 与 `latestChanges` 同一套理由（只扫尾轮、`changedFiles === false` 时不扫）。
+   * 数据源不同：它只认模型调用的 `present_files`（见 `lib/deliveries` 顶上那段），
+   * 不按扩展名从 Write/Edit 里猜——猜出来的「交付」会把调试截图、中间产物一起算进去。
+   */
+  const latestDeliveries = useMemo<TurnDeliveries | null>(() => {
+    if (!changedFiles) return null;
+    const tail = spans[spans.length - 1];
+    return tail ? turnDeliveries(shown.slice(tail.start, tail.end), cwd) : null;
   }, [changedFiles, spans, shown, cwd]);
   /**
    * 每条回答该复制的整轮正文（`lib/process.replyCopy`）：只有本轮最终回答拿得到值，
@@ -1722,6 +1747,7 @@ export function MessageList({
               collapsed={collapsed}
               dense={dense}
               latestChanges={latestChanges}
+              latestDeliveries={latestDeliveries}
               onToggleTurn={toggleTurn}
               onFork={forkFromReply}
             />

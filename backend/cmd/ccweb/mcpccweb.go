@@ -1,8 +1,18 @@
-// 内置 MCP 自动化任务服务：`ccweb mcp-schedule`。
+// 内置 MCP 服务：`ccweb mcp-ccweb`。
 //
-// 让模型能直接建提醒（「每天 9 点提醒我看天气」），而不必先让用户去面板里点。
-// 它和主进程共用数据目录下的 schedules.json：Store 每次操作前按 mtime 重新加载，
-// 所以两边交替写不会互相覆盖（见 internal/schedule/store.go）。
+// 它是 ccweb 自己的**通用增强**工具集，不是某一个功能域的附属物：
+//   - 自动化任务三种工具（schedule_create / list / edit）：让模型直接建提醒，
+//     不必先让用户去面板里点。它和主进程共用数据目录下的 schedules.json：Store
+//     每次操作前按 mtime 重新加载，所以两边交替写不会互相覆盖（见
+//     internal/schedule/store.go）。
+//   - present_files：模型声明「这一轮交付了哪些文件」。轮末的交付卡读它——卡片
+//     要显示 Office 文档、图片、PDF 这类**没有增删行**的产物，而我们唯一可靠的
+//     来源就是模型自己说（按扩展名在 Write/Edit 里猜，Bash 生成的文件一个都看不到）。
+//
+// 为什么合成一条服务而不是各占一条：它们都是「ccweb 替模型补的能力」、都由启动
+// 流程无条件注册、都没有用户开关，分成两条只会让设置页多一行、让
+// `SessionToolRules` 多一个分支。名字因此从 `ccweb-schedule` 收敛成 `ccweb`
+// （旧名由 `EnsureCcwebMCP` 在启动时摘掉，见 internal/gateway/schedules_api.go）。
 //
 // 协议与 `ccweb mcp-web` 完全一致：stdio 上换行分隔的 JSON-RPC 2.0，
 // **stdout 只能放协议帧**，日志一律走 stderr。
@@ -24,19 +34,26 @@ import (
 	"ccweb/backend/internal/workspace"
 )
 
-// scheduleInstructions 进 MCP initialize 的 instructions，claude 会把它并进系统提示。
+// ccwebInstructions 进 MCP initialize 的 instructions，claude 会把它并进系统提示。
 //
 // 三条都是「不说就会做错」的：在正文里空口答应提醒（不会真的投递）、改之前不 list
 // （不知道 id，凭印象编一个）、以及把「提醒我」写成 cron 却不给时区（服务器时区
 // 与用户时区不同时，任务会在错误的钟点触发，而界面上看起来完全正常）。
 //
-// 工具各自的参数说明不重复搬进来——它们在 scheduleToolDefs 里，离调用点更近。
-const scheduleInstructions = "内置自动化任务（schedule_create / list / edit），创建的是宿主级定时器：" +
+// 工具各自的参数说明不重复搬进来——它们在 ccwebToolDefs 里，离调用点更近。
+const ccwebInstructions = "内置自动化任务（schedule_create / list / edit），创建的是宿主级定时器：" +
 	"只要 ccweb 进程在跑，即使没打开任何对话也会按时触发。" +
 	"用户说「每天/每周/过一会儿提醒我/帮我做某事」时**直接建任务**，不要只在正文里答应——那不会真的投递。" +
 	"改或删之前先 schedule_list 拿真实 id，不要凭印象编；删除不可恢复，先跟用户确认。" +
 	"用户没给时区时用会话里给的当前时区。rule 要能说清「哪天/几点」，说不清就先问一句。" +
-	"到点后系统把 prompt 作为一条用户消息投进对话（默认新建并复用），所以 prompt 必须自包含：那时的模型看不到这次对话。"
+	"到点后系统把 prompt 作为一条用户消息投进对话（默认新建并复用），所以 prompt 必须自包含：那时的模型看不到这次对话。" +
+	// 交付文件的约定：模型不说，界面就只能从 Write/Edit 的扩展名猜，Bash 生成的
+	// docx/png 一个都看不到。所以把它写进「跨工具的约定」这一段。
+	"\n\n" +
+	"交付文件（present_files）：做出用户**要拿去用**的成品（Office 文档、表格、PPT、图片、PDF、导出包）时调一次，" +
+	"轮末的交付卡据此列出它们——那些文件没有增删行，不会出现在「已编辑 N 个文件」里，不声明就等于没交付。" +
+	"只声明这一轮真正新做/改好的成品，不要把中间产物（调试截图、临时脚本、测试用的图）列进去；" +
+	"源码改动不需要声明，Write/Edit 已经自动进改动卡。文件必须已经存在。"
 
 // schedulesFile 返回主进程那份 schedules.json 的路径。
 //
@@ -50,8 +67,8 @@ func openScheduleStore() (*schedule.Store, error) {
 	return schedule.Open(schedulesFile())
 }
 
-// runMCPSchedule 是子命令入口。
-func runMCPSchedule() int {
+// runMCPCcweb 是子命令入口。
+func runMCPCcweb() int {
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 0, 64<<10), 4<<20)
 	out := bufio.NewWriter(os.Stdout)
@@ -67,18 +84,18 @@ func runMCPSchedule() int {
 			writeRPC(out, rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "解析失败: " + err.Error()}})
 			continue
 		}
-		if resp, ok := handleScheduleRPC(req); ok {
+		if resp, ok := handleCcwebRPC(req); ok {
 			writeRPC(out, resp)
 		}
 	}
 	if err := in.Err(); err != nil {
-		fmt.Fprintf(os.Stderr, "ccweb mcp-schedule: 读取 stdin: %v\n", err)
+		fmt.Fprintf(os.Stderr, "ccweb mcp-ccweb: 读取 stdin: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-func handleScheduleRPC(req rpcRequest) (rpcResponse, bool) {
+func handleCcwebRPC(req rpcRequest) (rpcResponse, bool) {
 	id := req.ID
 	isNotification := len(req.ID) == 0
 
@@ -87,8 +104,8 @@ func handleScheduleRPC(req rpcRequest) (rpcResponse, bool) {
 		return rpcResponse{ID: id, Result: map[string]any{
 			"protocolVersion": "2025-06-18",
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
-			"serverInfo":      map[string]any{"name": "ccweb-schedule", "version": version},
-			"instructions":    scheduleInstructions,
+			"serverInfo":      map[string]any{"name": "ccweb", "version": version},
+			"instructions":    ccwebInstructions,
 		}}, true
 	case "notifications/initialized", "initialized", "notifications/cancelled":
 		return rpcResponse{}, false
@@ -98,14 +115,14 @@ func handleScheduleRPC(req rpcRequest) (rpcResponse, bool) {
 		}
 		return rpcResponse{ID: id, Result: map[string]any{}}, true
 	case "tools/list":
-		return rpcResponse{ID: id, Result: map[string]any{"tools": scheduleToolDefs()}}, true
+		return rpcResponse{ID: id, Result: map[string]any{"tools": ccwebToolDefs()}}, true
 	case "tools/call":
 		var params struct {
 			Name      string          `json:"name"`
 			Arguments json.RawMessage `json:"arguments"`
 		}
 		_ = json.Unmarshal(req.Params, &params)
-		return rpcResponse{ID: id, Result: callScheduleTool(params.Name, params.Arguments)}, true
+		return rpcResponse{ID: id, Result: callCcwebTool(params.Name, params.Arguments)}, true
 	default:
 		if isNotification {
 			return rpcResponse{}, false
@@ -114,11 +131,11 @@ func handleScheduleRPC(req rpcRequest) (rpcResponse, bool) {
 	}
 }
 
-// scheduleToolDefs 返回三个工具。
+// ccwebToolDefs 返回这条服务的工具清单（自动化任务三个 + 交付文件一个）。
 //
 // 描述要写触发条件（这条服务是 alwaysLoad，描述原样进请求体）：模型需要知道
 // 「用户说每天几点要做什么」就该调 schedule_create，而不是只在正文里答应。
-func scheduleToolDefs() []map[string]any {
+func ccwebToolDefs() []map[string]any {
 	ruleProps := map[string]any{
 		"kind": map[string]any{
 			"type":        "string",
@@ -190,12 +207,58 @@ func scheduleToolDefs() []map[string]any {
 				"additionalProperties": false,
 			},
 		},
+		{
+			// 交付文件声明。语义对齐 DSH 的 `present`（同一个东西），名字加 `_files`
+			// 后缀：MCP 工具在卡片标题里只显示后半截，光一个 `present` 读不出它要的是
+			// 文件路径。
+			"name": "present_files",
+			"description": "声明这一轮交付给用户的成品文件（Office 文档 / 表格 / PPT / 图片 / PDF / 导出包）。" +
+				"轮末的「交付」卡据此列出它们；**不调用就等于没交付**——那类文件没有增删行，" +
+				"不会出现在「已编辑 N 个文件」卡里。源码改动不用声明，Write/Edit 已经自动进改动卡。" +
+				"只列这一轮真正新做/改好的成品（通常 1-2 个，最多 8 个），" +
+				"不要把中间产物（调试截图、临时脚本、测试用的图）算进去。" +
+				"文件必须已经存在；相对路径按会话工作目录解析，也可以给工作区外的绝对路径。" +
+				"用户需要更早就看到这些文件时，在正文里直接给路径，不必提前调用本工具。",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"files": map[string]any{
+						"type":     "array",
+						"minItems": 1,
+						"maxItems": maxPresentFiles,
+						"items": map[string]any{
+							"type":                 "object",
+							"additionalProperties": false,
+							"required":             []string{"path"},
+							"properties": map[string]any{
+								"path": map[string]any{
+									"type":        "string",
+									"description": "已存在的文件路径；相对路径按会话工作目录解析",
+								},
+								"description": map[string]any{
+									"type":        "string",
+									"description": "一句话说明它是什么（例如「本月账单汇总表」），显示在卡片标题下",
+								},
+							},
+						},
+					},
+				},
+				"required":             []string{"files"},
+				"additionalProperties": false,
+			},
+		},
 	}
 }
 
-// callScheduleTool 执行一次调用。错误一律作为工具结果（isError）返回，
+// callCcwebTool 执行一次调用。错误一律作为工具结果（isError）返回，
 // 模型看得见原因才能自己改参数。
-func callScheduleTool(name string, rawArgs json.RawMessage) toolContent {
+//
+// **`present_files` 走在这里之前**：它不碰 schedules.json，也不该因为「任务库读不出来」
+// 而失败（那条错误与交付文件毫无关系，模型只会照着它去修一个不存在的问题）。
+func callCcwebTool(name string, rawArgs json.RawMessage) toolContent {
+	if name == toolPresentFiles {
+		return presentFiles(rawArgs)
+	}
 	store, err := openScheduleStore()
 	if err != nil {
 		return errResult("读取自动化任务失败: " + err.Error())
@@ -432,4 +495,103 @@ func describeRule(r schedule.Rule) string {
 		return "cron " + r.Cron
 	}
 	return r.Kind
+}
+
+// present_files：模型声明这一轮交付了哪些文件。
+const (
+	toolPresentFiles = "present_files"
+	// maxPresentFiles 是单次调用能声明的文件数上限。与 DSH 的 `maxFiles: 8` 同一个
+	// 量级：一次交付超过这个数就不像「成品」了，而卡片本身也只折叠展示。
+	maxPresentFiles = 8
+)
+
+// presentFiles 只做校验与回执，**不写任何状态**。
+//
+// 为什么不留一份落盘记录：卡片的数据来源是转录里的这次 tool_use（入参就是文件清单），
+// 前端回放历史对话时同样读得到。再存一份等于多一个可能与转录不一致的真源，而它
+// 没有任何增量信息（见 `frontend/src/lib/deliveries.ts` 顶上那段「数据来源」）。
+//
+// **整批 fail-closed**（任一项不合格就整次调用失败），不是「跳过坏的、留下好的」。
+// 这条是实测出来的：卡片画的是**入参**，不是回执——部分成功时坏路径已经被后端剔掉，
+// 但它在入参里，于是卡片上会出现一个点了必然 404 的条目（同时模型读到的回执说
+// 「以下项没有算进去」，两边对不上）。与 DSH 的 `present` 同一个口径：那里也是
+// 一个文件不合格就整个调用抛 `FsError`。
+//
+// 校验只做「路径非空 / 文件存在 / 是普通文件」三件事：
+//   - 工作区围栏**不在这里做**。交付文件可以是工作区外的（`/tmp` 里的导出包、
+//     Downloads 里的表格），卡片点开时前端按「在工作区内 → 右侧栏预览；否则 →
+//     宿主文件管理器」分流（`ToolFileRow` 已经这么做）。在这里挡掉只会让
+//     「模型交付了、界面说没有」。
+//   - 这里挡的只是「说了但根本不存在」，那是模型最容易犯的错（拼错路径、
+//     以为上一次写成功了），早一步告诉它比让用户在卡片上点开一个 404 好。
+func presentFiles(raw json.RawMessage) toolContent {
+	var args struct {
+		Files []struct {
+			Path        string `json:"path"`
+			Description string `json:"description"`
+		} `json:"files"`
+	}
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return errResult("参数解析失败: " + err.Error())
+	}
+	if len(args.Files) == 0 {
+		return errResult("files 不能为空：至少给一个已存在的文件路径")
+	}
+	if len(args.Files) > maxPresentFiles {
+		return errResult(fmt.Sprintf("一次最多声明 %d 个文件，收到 %d 个", maxPresentFiles, len(args.Files)))
+	}
+	var lines []string
+	var problems []string
+	seen := make(map[string]bool, len(args.Files))
+	for _, f := range args.Files {
+		raw := strings.TrimSpace(f.Path)
+		if raw == "" {
+			problems = append(problems, "有一项没有 path")
+			continue
+		}
+		// 相对路径按**本进程的 cwd** 解析。MCP 子进程由 claude 在会话工作区里起，
+		// 所以这里的 cwd 就是会话工作目录（与 DSH 的 present 同一个口径）。
+		abs := raw
+		if !filepath.IsAbs(abs) {
+			cwd, err := os.Getwd()
+			if err != nil {
+				problems = append(problems, raw+"：无法确定工作目录")
+				continue
+			}
+			abs = filepath.Join(cwd, abs)
+		}
+		abs = filepath.Clean(abs)
+		if seen[abs] {
+			continue
+		}
+		seen[abs] = true
+		info, err := os.Stat(abs)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				problems = append(problems, raw+"：文件不存在（先写出来再声明）")
+			} else {
+				problems = append(problems, raw+"：读不到（"+err.Error()+"）")
+			}
+			continue
+		}
+		if info.IsDir() {
+			problems = append(problems, raw+"：是一个目录，不是文件")
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			problems = append(problems, raw+"：不是普通文件")
+			continue
+		}
+		line := abs
+		if d := strings.TrimSpace(f.Description); d != "" {
+			line += " — " + d
+		}
+		lines = append(lines, line)
+	}
+	if len(problems) > 0 {
+		return errResult("这次声明整体作废（卡片画的是入参，所以不能只跳过坏的那几项）：\n" +
+			strings.Join(problems, "\n") +
+			"\n把不合格的项去掉或先补出来，再重新调用一次。")
+	}
+	return okResult(fmt.Sprintf("已声明以下文件为本轮交付（界面在轮末的「交付」卡里列出）：\n%s", strings.Join(lines, "\n")))
 }

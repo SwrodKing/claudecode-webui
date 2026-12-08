@@ -78,7 +78,7 @@ location /app/ccweb/ {
 | `CCWEB_CONVERSATIONS_FILE` | `$DATA_DIR/conversations.json` | 对话元数据（归档/删除/重命名/最近活跃），权限 0600 |
 | `CCWEB_CLAUDE_HOME` | `$DATA_DIR/claude` | 派给 claude 子进程的 HOME（登录态与转录落在这里）；旧变量 `CCWEB_HOME` 仍认，优先于它 |
 | `CCWEB_CLAUDE_VERSIONS` | `$DATA_DIR/claude/versions` | 托管 claude 的版本目录（每个版本一个子目录；部署页可删除未生效版本） |
-| `CCWEB_SCHEDULES_FILE` | `$DATA_DIR/schedules.json` | 自动化任务的持久化文件（`ccweb mcp-schedule` 读同一份） |
+| `CCWEB_SCHEDULES_FILE` | `$DATA_DIR/schedules.json` | 自动化任务的持久化文件（`ccweb mcp-ccweb` 读同一份） |
 | `CCWEB_BROWSER_DIR` | `$DATA_DIR/browser` | 内置浏览器运行时（固定版本 playwright + 内核）的根目录 |
 | `CCWEB_PROJECTS_ROOT` | `$HOME` | 首次启动时自动授权的默认目录 |
 | `CCWEB_PERMISSION_MODE` | 空 | 新会话默认权限模式（设置里没值时用它） |
@@ -301,7 +301,7 @@ CLI 在两次请求之间调度，要么是上游还没吐字，画成某个实�
   与项目技能（跟着当前工作区走）；claude.ai 同步来的技能只读。改完热加载，无需重启会话。
 - **MCP**（左侧栏功能区）：管理 claude 的两份 MCP 配置（用户级 `$CCWEB_CLAUDE_HOME/.claude.json`、
   项目级 `<工作区>/.mcp.json`），可探测连通性、临时停用；改完重开会话生效。
-  这一页还有两块内置能力：
+  这一页还有几块内置能力：
   - **内置搜索**（可选配密钥）：启用后自动注册成用户级 `ccweb-web`，给模型 `web_search` / `web_fetch`；
   - **内置浏览器**：注册成用户级 `ccweb-browser`，模型可以打开网页、取正文、点按填表、
     截图、执行页面脚本。运行时（固定 Playwright 1.65.2 + Chromium 159 无头内核）
@@ -309,6 +309,13 @@ CLI 在两次请求之间调度，要么是上游还没吐字，画成某个实�
     能不能真正启动。无头浏览器一个进程常占几百 MB，
     所以模型被要求在给出最终答复前调用 `browser_close`；忘了也会在空闲 90 秒后自动回收，
     会话结束（MCP 进程退出）时一并收掉。
+  - **内置增强**（`ccweb`，无开关、启动时自动注册）：
+    - 自动化任务三个工具（`schedule_create` / `schedule_list` / `schedule_edit`）；
+    - 交付文件声明（`present_files`）：模型做出 Office 文档 / 图片 / PDF 这类成品时声明一次，
+      轮末会多出一张「交付 N 个文件」卡——那类文件没有增删行，进不了「已编辑 N 个文件」卡。
+
+    这条服务往后还会继续加通用增强，所以设置页那张卡的标题只说「内置增强（ccweb）」，
+    具体有哪几样在展开的正文里逐条列。
 - 设置页不再展示运行环境 / 数据目录等诊断信息。
 
 右上角「更多」是下拉菜单：「复制会话为 Markdown」与「下载 Session 日志」（zip，
@@ -481,7 +488,7 @@ cd frontend && npm run dev    # Vite 开发服务器，需自行把 /api 与 /ws
 ```
 backend/
   cmd/ccweb/            进程入口（配置装配、信号、emit 接线）+ MCP 子命令
-                        （ccweb mcp-web / mcp-browser / mcp-schedule）
+                        （ccweb mcp-web / mcp-browser / mcp-ccweb）
   internal/
     config/             环境变量 → Config
     gateway/            unix socket、baseurl 剥离、路由、WS 升级、SPA

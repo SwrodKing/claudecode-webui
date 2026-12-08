@@ -24,13 +24,30 @@ import { ToolOpenFileContext } from "../tools/ToolFileRow";
 
 /** 折叠前显示几行（与 DSH 的 `COLLAPSED_ROWS` 一致：整卡高度在一屏里说得清）。 */
 const COLLAPSED_ROWS = 4;
-
-/** 增删行：与工具卡片里的口径一致（`+N` 绿、`−N` 红，两个数都显示）。 */
+/**
+ * 增删行：与工具卡片里的口径一致（`+N` 绿、`−N` 红）。
+ *
+ * **为 0 的一侧不显示**（与 `lib/diff.countText` / `lib/workspace.lineCountParts`
+ * 同一条口径）：`+67 −0` 里的那个 `−0` 没有任何信息，只让「这个文件只加了行」
+ * 这件事看起来像「删了 0 行」——而删 0 行不是一种改动。新建文件尤其全是这种形态。
+ * 两侧都是 0 时整块不出现（调用方据此不占位）。
+ */
 function Counts({ added, removed }: { added: number; removed: number }) {
+  if (added === 0 && removed === 0) return null;
   return (
     <span className="flex shrink-0 items-center gap-1.5 font-mono chat-caption leading-4">
-      <span className="text-ok">+{added}</span>
-      <span className="text-danger">−{removed}</span>
+      {added > 0 && <span className="text-ok">+{added}</span>}
+      {removed > 0 && <span className="text-danger">−{removed}</span>}
+    </span>
+  );
+}
+
+/** 「新建」标记：写它之前这个文件不存在（判据见 `lib/turnChanges.isCreatedResult`）。 */
+function CreatedBadge() {
+  const t = useT();
+  return (
+    <span className="shrink-0 rounded bg-brand/10 px-1 py-px text-[10px] leading-[15px] text-brand">
+      {t("新建", "New")}
     </span>
   );
 }
@@ -83,7 +100,15 @@ export function ChangedFilesCard({ changes }: { changes: TurnChanges }) {
         {single ? <IconFile size={16} /> : <IconFileText size={16} />}
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
-        <span className="chat-sub truncate leading-5 font-medium text-ink">{title}</span>
+        <span className="flex min-w-0 items-center gap-1.5">
+          <span className="chat-sub truncate leading-5 font-medium text-ink">{title}</span>
+          {/* 单文件时行上没有「新建」标记的位置（这张卡只有一个文件，标题就是它），
+              所以标记落在标题旁；多文件时逐行标，标题只报个数。 */}
+          {single?.created === true && <CreatedBadge />}
+          {single === undefined && changes.created > 0 && (
+            <span className="shrink-0 chat-caption text-faint">{t(`含 ${changes.created} 个新建`, `${changes.created} new`)}</span>
+          )}
+        </span>
         <span className="mt-0.5 flex items-center gap-1.5">
           <Counts added={changes.added} removed={changes.removed} />
         </span>
@@ -113,8 +138,11 @@ export function ChangedFilesCard({ changes }: { changes: TurnChanges }) {
             const path = (
               // 路径从开头省略、优先保留文件名（`.path-start-ellipsis`）：同一轮里
               // 一条条文件常常只差最后一段，截尾会变成一整列分不清的目录名。
-              <span className="path-start-ellipsis min-w-0 flex-1 chat-secondary leading-4 text-ink-2" title={file.path}>
-                <span>{file.display}</span>
+              <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                <span className="path-start-ellipsis min-w-0 chat-secondary leading-4 text-ink-2" title={file.path}>
+                  <span>{file.display}</span>
+                </span>
+                {file.created === true && <CreatedBadge />}
               </span>
             );
             return (

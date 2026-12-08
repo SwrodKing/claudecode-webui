@@ -13,7 +13,7 @@ import (
 // WebSearch/WebFetch，而放行的 mcp__ccweb-web__* 根本不存在，模型一条联网工具都不剩。
 func TestSessionToolRulesIgnoresDisabledServers(t *testing.T) {
 	search := mcp.Server{Name: SearchMCPServer, Scope: mcp.ScopeUser, Disabled: true}
-	schedule := mcp.Server{Name: ScheduleMCPServer, Scope: mcp.ScopeUser, Disabled: true}
+	schedule := mcp.Server{Name: CcwebMCPServer, Scope: mcp.ScopeUser, Disabled: true}
 	browser := mcp.Server{Name: BrowserMCPServer, Scope: mcp.ScopeUser, Disabled: true}
 
 	allow, deny := SessionToolRules([]mcp.Server{search, schedule, browser})
@@ -48,18 +48,18 @@ func TestSessionToolRulesForActiveSearch(t *testing.T) {
 	}
 }
 
-// 自动化任务与内置浏览器的工具同样「注册了才放行」——每一步都弹审批的话，
+// ccweb 内置工具（自动化任务 + 交付声明）与浏览器工具同样「注册了才放行」——每一步都弹审批的话，
 // 用户只会去切「跳过权限」，那等于把所有工具一起放开。
 func TestSessionToolRulesForScheduleAndBrowser(t *testing.T) {
 	user := []mcp.Server{
-		{Name: ScheduleMCPServer, Scope: mcp.ScopeUser},
+		{Name: CcwebMCPServer, Scope: mcp.ScopeUser},
 		{Name: BrowserMCPServer, Scope: mcp.ScopeUser},
 	}
 	allow, deny := SessionToolRules(user)
 	if len(deny) != 0 {
 		t.Fatalf("搜索没注册时不该有 deny: %v", deny)
 	}
-	want := len(ScheduleToolRules()) + len(BrowserToolRules())
+	want := len(CcwebToolRules()) + len(BrowserToolRules())
 	if len(allow) != want {
 		t.Fatalf("allow 应有 %d 条，实际 %d: %v", want, len(allow), allow)
 	}

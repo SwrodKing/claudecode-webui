@@ -66,7 +66,7 @@ type Config struct {
 	// （CCWEB_CONVERSATIONS_FILE）。
 	ConversationsFile string
 	// SchedulesFile 是自动化任务的持久化路径（CCWEB_SCHEDULES_FILE）。
-	// MCP 子命令 `ccweb mcp-schedule` 读的是同一份文件。
+	// MCP 子命令 `ccweb mcp-ccweb` 读的是同一份文件。
 	SchedulesFile string
 	// BrowserDir 是内置浏览器运行时（固定版本 playwright 包 + 内核）的根目录
 	// （CCWEB_BROWSER_DIR）。MCP 子命令 `ccweb mcp-browser` 读同一份路径。

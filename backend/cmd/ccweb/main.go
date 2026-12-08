@@ -54,9 +54,11 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "mcp-web" {
 		os.Exit(runMCPWeb())
 	}
-	// `ccweb mcp-schedule` 是自动化任务的模型入口（schema 与建/改逻辑都在子命令里）。
-	if len(os.Args) > 1 && os.Args[1] == "mcp-schedule" {
-		os.Exit(runMCPSchedule())
+	// `ccweb mcp-ccweb` 是 ccweb 自己的通用增强入口：自动化任务三种工具 + 交付文件
+	// 声明（schema 与实现都在子命令里）。旧名 `mcp-schedule` 不再接受——旧配置由
+	// `EnsureCcwebMCP` 在启动时摘掉，留一个只认旧名的分支就多一条永远测不到的路径。
+	if len(os.Args) > 1 && os.Args[1] == "mcp-ccweb" {
+		os.Exit(runMCPCcweb())
 	}
 	// `ccweb mcp-browser` 是内置浏览器的模型入口：MCP 协议在这里，浏览器交给
 	// 随包释放的 runner.mjs（node + playwright）驱动，运行时由 browserbin 托管。
@@ -375,10 +377,11 @@ func main() {
 	}, logger)
 	srvRef.Store(srv)
 
-	// 自动化任务的模型入口：注册成用户级 MCP 服务（幂等，配置没变就不动 .claude.json）。
+	// ccweb 自己的通用工具入口（自动化任务 + 交付文件声明）：注册成用户级 MCP 服务
+	// （幂等，配置没变就不动 .claude.json；顺带把改名前的 `ccweb-schedule` 摘掉）。
 	// 失败只记日志：注册不上不影响面板自己用，最多是模型看不到那几个工具。
-	if err := srv.EnsureScheduleMCP(); err != nil {
-		logger.Printf("注册自动化任务 MCP 失败: %v", err)
+	if err := srv.EnsureCcwebMCP(); err != nil {
+		logger.Printf("注册内置 ccweb MCP 失败: %v", err)
 	}
 	// 内置浏览器：同样注册成用户级服务（运行时没装也能注册，工具会提示去设置里安装）。
 	if err := srv.EnsureBrowserMCP(); err != nil {

@@ -2,14 +2,14 @@
 
 > 从根 AGENTS.md「踩过的坑」拆出。这里的每一条都已在代码里修好——**别改回去**。
 
-## 自动化任务（`internal/schedule` + `/api/schedules` + `ccweb mcp-schedule`）
+## 自动化任务（`internal/schedule` + `/api/schedules` + `ccweb mcp-ccweb`）
 
 - **宿主级，不是 claude 的 cron**：claude 自己的 `CronCreate` / `ScheduleWakeup` / `/loop`
   是 **session-scoped**（二进制里 SDK 字段的原话：`cron tasks … that will wake this session
   later`），只能在原会话被唤醒，没有跨会话列表、暂停/恢复、运行记录，也不能新建对话。
   所以调度、存储、投递目标都由宿主负责；claude 只负责收到消息后干活。
 - **一份文件 `schedules.json`**（`CCWEB_SCHEDULES_FILE`，默认在数据目录）。`Store` 每次操作前
-  按 `mtime`/`size` 重新加载——主进程与 `ccweb mcp-schedule` 子命令是两个进程，只读一次
+  按 `mtime`/`size` 重新加载——主进程与 `ccweb mcp-ccweb` 子命令是两个进程，只读一次
   启动快照会互相覆盖。写盘仍是 tmp + rename；`Update` 在落盘失败时回滚内存。
 - **规则 7 种 + cron**：once / minutes / hours / daily / weekdays / weekly / monthly / cron
   （5 字段，支持 `*/n`、区间、列表；日与周同时受限时按标准 cron 取「或」）。**刻意不引
@@ -40,11 +40,16 @@
   （pause / resume / run）、`GET /api/schedules/deliveries`，全部 `s.authed`。
   工作区没授权回 403（与 `/api/session` 一致），修改带 `expected_updated_at` 做乐观并发。
   「立即执行」在 goroutine 里跑并**立即返回**：投递要起会话、写 stdin，不能挂在 HTTP 请求上。
-- **模型入口是 MCP**（`ccweb mcp-schedule`，工具 `schedule_create` / `schedule_list` /
-  `schedule_edit`），不是 plugin。启动时 `EnsureScheduleMCP` 幂等注册到用户级
-  `mcpServers`（配置没变就不写 `.claude.json`），带 `alwaysLoad`（延迟加载只发裸名字，
-  模型认不出这是「建提醒」），并在 `SetToolRules` 里放行这三个工具——否则每建一条
-  弹一次审批，模型很快就学会不碰它。工作区默认取子进程 cwd（会话就在用户的工作区里）。
+- **模型入口是 MCP**（`ccweb mcp-ccweb`，服务名 `ccweb`，工具 `schedule_create` /
+  `schedule_list` / `schedule_edit` + `present_files`），不是 plugin。启动时
+  `EnsureCcwebMCP` 幂等注册到用户级 `mcpServers`（配置没变就不写 `.claude.json`），
+  带 `alwaysLoad`（延迟加载只发裸名字，模型认不出这是「建提醒」），并在
+  `SessionToolRules` 里放行这几个工具——否则每建一条弹一次审批，模型很快就学会不碰它。
+  工作区默认取子进程 cwd（会话就在用户的工作区里）。
+- **服务名从 `ccweb-schedule` 收敛成 `ccweb`**（它现在还带交付文件声明，往后还会有别的
+  通用增强）。旧名由同一个 `EnsureCcwebMCP` 在启动时 `Delete` 掉：内容完全由本应用生成、
+  用户也不能编辑，没有要搬迁的数据。**别把旧名加回 `builtinUserMcpServers`**——那是
+  「这个键名由我们维护」的名单，留着旧名等于承认它会一直存在。
 - **界面**：侧栏「自动化任务」入口在**「历史记录」之上**（展开态与收起态都有），
   打开后是整页视图（`SchedulePage`，而非弹窗）——列表 + 编辑两态：列表按计划时间排序、带状态与规则摘要；编辑页有名称/内容/
   执行位置/关联工作区/运行时间（引导式控件 + cron 文本框）、保存/暂停恢复/立即执行/删除、

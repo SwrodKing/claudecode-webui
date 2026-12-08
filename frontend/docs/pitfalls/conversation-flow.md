@@ -434,3 +434,28 @@
      `whitespace-pre-wrap`**（逐字一致，包括行首空格）——顺手规范化一下就会让绝大多数
      消息的换行/缩进开始漂。识别要**跳过围栏**：用户贴一段 shell/Markdown 代码时，
      `echo hi > out.txt` 里的 `>` 不是引用（dsh 那份识别不看围栏，这一步是我们加的）。
+
+42. **轮末是两张卡，不是一张**（`ChangedFilesCard` + `DeliveredFilesCard`，上下排，
+    与 DSH 在 turn tail 上并列两个组件同一个布局）。数据源不同，别合并：
+    - 改动卡读 `lib/turnChanges`（文件工具调用的入参与 `structuredPatch`），逐行带
+      `+N −N`；**为 0 的一侧不显示**（`+67 −0` 里的那个 `−0` 没有任何信息，而删 0 行
+      不是一种改动），两侧都 0 时整块不出现。
+    - 「新建」标记只认 `tool_use_result.type === "create"`（覆盖已有文件是 `"update"`，
+      另带 `originalFile`）。**不要用 `removed === 0` 判新建**——纯插入的 Edit 同样是
+      0 删除；也不要用工具名，`Write` 既能新建也能覆盖。拿不到结构化结果时**不标**，
+      标错比不标更糟。
+    - 交付卡读 `lib/deliveries`，只认模型调用的 `mcp__ccweb__present_files`
+      （后端 `ccweb mcp-ccweb` 子命令）。**不要按扩展名从 Write/Edit 里猜交付**：
+      Bash / python-docx / pandoc 做出来的 Office 文档在 Write/Edit 里一个都看不到，
+      而猜出来的「交付」会把调试截图、临时脚本一起算进去。Office / 图片 / PDF 没有
+      增删行，硬塞进改动卡会让「已编辑 N 个文件」里一半的行没有数字。
+    - 两张卡都只画**最新一轮**、都在 `span.finished` 之后（理由见 `latestChanges`
+      的注释：历史轮点开只能看到当前磁盘上的文件）。`changedFiles={false}`
+      （子代理面板）时两张都不画也不扫。
+    - **点开文件只有一份实现**（`components/tools/useFileOpener`）：工作区内 → 右侧栏
+      预览；工作区外的图片 → 取字节就地弹窗；工作区外的其它 → 飞牛宿主。工具卡片的
+      路径与交付卡的方卡都调它。曾经交付卡自己写了一份「只有工作区内才做成按钮」的
+      版本，结果是「同一份文件在工具卡片里点得开、在交付卡里点了没反应」。
+    - 服务名是 `ccweb`（原来叫 `ccweb-schedule`，启动时 `EnsureCcwebMCP` 把旧名
+      `Delete` 掉）。**改名时前后端要一起动**：`lib/deliveries.PRESENT_FILES_TOOL`
+      与 `ToolCardHost` 的注册表键都写死了 `mcp__ccweb__present_files`。

@@ -1201,6 +1201,63 @@ describe("本轮文件变动卡片", () => {
     expect(screen.queryByText(/已编辑/)).toBeNull();
   });
 
+  it("交付声明单独一张卡，与改动卡上下排", () => {
+    const items: Item[] = [
+      userItem(1),
+      {
+        id: "t1",
+        seq: 1,
+        ts: 0,
+        kind: "tool",
+        toolUseId: "tu1",
+        name: "Edit",
+        input: { file_path: "/w/a.ts", old_string: "a", new_string: "a\nb" },
+        result: "ok",
+        doneAt: 1,
+      } as Item,
+      {
+        id: "t2",
+        seq: 2,
+        ts: 0,
+        kind: "tool",
+        toolUseId: "tu2",
+        name: "mcp__ccweb__present_files",
+        input: { files: [{ path: "/w/out/账单.xlsx", description: "本月账单" }] },
+        result: "已声明以下文件为本轮交付",
+        doneAt: 2,
+      } as Item,
+      assistantItem(3),
+    ];
+    const { container } = render(<MessageList items={items} />);
+    // 两张卡都在，且改动卡在前、交付卡在后。
+    expect(screen.getByText("已编辑 a.ts")).toBeInTheDocument();
+    expect(screen.getByText("交付 1 个文件")).toBeInTheDocument();
+    const changed = container.querySelector("[data-changed-files]")!;
+    const delivered = container.querySelector("[data-delivered-files]")!;
+    expect(changed.compareDocumentPosition(delivered) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("只声明交付、没改文件时只画交付卡", () => {
+    const items: Item[] = [
+      userItem(1),
+      {
+        id: "t1",
+        seq: 1,
+        ts: 0,
+        kind: "tool",
+        toolUseId: "tu1",
+        name: "mcp__ccweb__present_files",
+        input: { files: [{ path: "/w/out/a.pptx" }] },
+        result: "ok",
+        doneAt: 1,
+      } as Item,
+      assistantItem(2),
+    ];
+    const { container } = render(<MessageList items={items} />);
+    expect(screen.getByText("交付 1 个文件")).toBeInTheDocument();
+    expect(container.querySelector("[data-changed-files]")).toBeNull();
+  });
+
   it("历史轮不画：卡片只属于最新一轮", () => {
     // 第一轮改过文件，但它已经不是「本轮」——卡片点开只能看到当前磁盘上的文件，
     // 不是那一轮的快照，所以整张卡不出现（那一轮的补丁在它自己的 Edit 卡片里）。

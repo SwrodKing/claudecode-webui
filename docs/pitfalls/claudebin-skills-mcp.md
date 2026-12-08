@@ -125,14 +125,14 @@
 - **「读整份配置 → 改 → 写回」必须串行**（`Manager.mu`）：两个标签页同时增删会互相覆盖，
   表现为「删了一条，另一条还在」。
 - **改完不会热加载**：MCP server 在会话启动时连接，界面与文档都要说「重开会话才生效」。
-- **内置服务只留探测与启停**（自动化任务的 `ccweb-schedule`）：`EnsureScheduleMCP` 每次启动
+- **内置服务只留探测与启停**（ccweb 自己那条 `ccweb`）：`EnsureCcwebMCP` 每次启动
   都会把它写回 `.claude.json`，所以「编辑 / 删除」必然是假的——改完下次启动被覆盖、删掉下次
-  启动又原样长回来，中间那段时间只是让模型白丢那三个工具。`GET /api/mcp` 给它打 `builtin`
+  启动又原样长回来，中间那段时间只是让模型白丢那几个工具。`GET /api/mcp` 给它打 `builtin`
   标记（网关算，`internal/mcp` 不认识「哪些名字是内置的」），前端据此不给编辑/删除按钮，
   `POST /api/mcp` 与 `DELETE /api/mcp` 也都回 409。想临时关掉用「停用」（写进暂存文件，
   重启后保持）。内置搜索同样在 `builtinUserMcpServers` 里，但它的日常开关不是这里——
   填没填搜索密钥就决定了它注不注册（见坑库 4.12）。
-- **内置服务的摘要不显示可执行文件路径**：`ccweb-web` / `ccweb-browser` / `ccweb-schedule`
+- **内置服务的摘要不显示可执行文件路径**：`ccweb-web` / `ccweb-browser` / `ccweb`
   的 `command` 是 `Ensure*MCP` 里的 `selfPath()`（本应用自己的绝对路径），摆到设置页上
   等于把安装位置写进界面——用户改不了、看了也没用，截图/录屏/远程求助时却是泄漏。
   `mcpForm.summarize` 对 `builtin` 条目只留文件名（`ccweb mcp-web`）；用户自己加的服务

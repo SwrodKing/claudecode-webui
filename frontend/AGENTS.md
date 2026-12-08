@@ -61,7 +61,8 @@ src/
   lib/dragImage.ts     手动排序的拖影：自己造一块与行同宽的替身交给 setDragImage
   lib/subagents.ts     从消息流收集子代理（页头计数 / 审批归属，纯函数）
   lib/turns.ts         「轮」的切分与视口所在轮（对话区刻度跳转，纯函数）
-  lib/turnChanges.ts   本轮文件改动汇总：文件工具调用 → 改动卡数据（逐文件增删、去重，纯函数）
+  lib/turnChanges.ts   本轮文件改动汇总：文件工具调用 → 改动卡数据（逐文件增删、去重、新建判定，纯函数）
+  lib/deliveries.ts    本轮交付文件汇总：模型声明的 present_files → 交付卡数据（去重，纯函数）
   lib/trace.ts         执行轨迹：Item → 逐轮时间线（泳道/段/子代理/事件，纯函数）
   lib/usage.ts         用量换算：上下文/缓存命中/tok/s（只从 CLI 的 usage 派生）
   lib/workspace.ts     文件路径/porcelain 分组/unified diff 解析（纯函数）
@@ -118,7 +119,10 @@ src/
   components/layout/settings/  设置页分区：GeneralSettings / CliSettings（子代理限制排在最末、常驻会话数与空闲回收）/ DirsSettings（飞牛已授权目录）/ AccelerateSettings（「加速」页：代理 + npm 镜像源，两项都是会话启动环境变量）/ AccessSettings（TCP 端口与访问密码）/ BashPrefixDialog（免审批命令前缀的编辑弹窗：一行一项 + 标题区三颗按钮）/ Section（设置页的公共骨架与控件：SettingsPage 页头 / SettingRow·SettingRows 行式设置项 / Section 分区 / Segmented 分段 / Stepper 步进器 / SaveStatus 保存状态 / SETTINGS_INPUT 输入框类名——**新增设置页先看这里有没有现成的**，别再各写一份）
   components/chat/     ChatPane / MessageList / Composer / bubbles / ThinkingBlock / ModelMenu
                        / ChangedFilesCard（**最新一轮**轮末的「已编辑 N 个文件」卡，历史轮不画；
-                         数据来自 lib/turnChanges）
+                         数据来自 lib/turnChanges。为 0 的一侧不显示、新建的行带「新建」标）
+                       / DeliveredFilesCard（同一位置的第二张卡：「交付 N 个文件」，Office/图片/PDF
+                         没有增删行，与改动卡上下排；数据来自 lib/deliveries，只认模型声明的
+                         mcp__ccweb__present_files，不按扩展名猜）
                        / MentionMenu（@ 候选菜单）/ useMention（候选拉取、防抖与键盘仲裁）
                        / SelectionQuote（选中正文后浮出的「引用文本」：portal 浮层 + 选区定位，
                          只认 `data-quote-source` 里的选区；引用落到 store 的 quoteRequest）
@@ -130,7 +134,8 @@ src/
                        / HistoryLoading（历史回放的占位提示：**延迟 200ms** 才出现，
                          快过阈值的回放不闪；不是骨架——历史行高度差异太大，见
                          docs/pitfalls/conversation-flow.md 规则 17）
-  components/tools/    ToolCardHost（注册表）/ AgentCard / BashCard / EditCard / AskQuestionCard（提问回放）
+  components/tools/    ToolCardHost（注册表）/ useFileOpener（点开文件的三条落点：右侧栏 / 就地弹窗 / 宿主）
+                       / ToolFileRow / PresentFilesCard（交付声明）/ AgentCard / BashCard / EditCard / AskQuestionCard（提问回放）
                        / AskReplyBubble（已作答的提问：问题 + 我的回答渲染成用户气泡）
                        / GenericCard（兜底）
   components/permission/ PermissionPanel（按钮由 permission_suggestions 决定）
@@ -145,14 +150,14 @@ src/
 
 ## 2. 不可破坏的约定
 
-41 条规则按主题拆在 [`docs/pitfalls/`](docs/pitfalls/)（每条都已在代码里修好——**别改回去**）。
+42 条规则按主题拆在 [`docs/pitfalls/`](docs/pitfalls/)（每条都已在代码里修好——**别改回去**）。
 改到哪个域先读哪份；编号沿用拆分前的规则号，git blame 仍可对照。
 
 | 文件 | 覆盖域（原规则号） |
 |---|---|
 | [security-rendering.md](docs/pitfalls/security-rendering.md) | 路径运行期解析 1 · GenericCard 兜底 3 · 未知类型忽略 4 · XSS 与白屏诊断兜底 6 |
 | [global-prefs.md](docs/pitfalls/global-prefs.md) | 凭据只存 localStorage 5 · 文案走 useT() 与 hover 媒体查询 7 · 主题与强调色 8 |
-| [conversation-flow.md](docs/pitfalls/conversation-flow.md) | 替换而非追加 2 · 对话 id 稳定 16 · 先回放再连 WS 17 · 列表标题 18 · 归档刷新 19 · 待发送队列 24 · 会话起不来≠历史丢 28 · 正文图片 29 · 草稿 30 · @ 文件引用 34 |
+| [conversation-flow.md](docs/pitfalls/conversation-flow.md) | 替换而非追加 2 · 对话 id 稳定 16 · 先回放再连 WS 17 · 列表标题 18 · 归档刷新 19 · 待发送队列 24 · 会话起不来≠历史丢 28 · 正文图片 29 · 草稿 30 · @ 文件引用 34 · 轮末两张卡 42 |
 | [workspace-fnos.md](docs/pitfalls/workspace-fnos.md) | 添加授权目录 20 · 飞牛「设置 → 目录」31 |
 | [right-sidebar.md](docs/pitfalls/right-sidebar.md) | 开始页+标签页 13（含请求走 store 14、MM 分组 15）· 文件图标 21 · 飞牛打开工作区 32 · 源码↔渲染预览 33 · 指针与持久化 35 |
 | [ui-motion-settings.md](docs/pitfalls/ui-motion-settings.md) | 强调色 9 · 安全区 10 · 动画三处 11 · 添加菜单 12 · 危险权限标红 22 · 侧栏分组排序 23 · 按需加载 25 · 设置页导航 26 · 键盘焦点 27 |

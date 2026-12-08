@@ -81,7 +81,7 @@ type Options struct {
 	//
 	// 与本项目其它能力的关系（**界面上不挂提示条**，能力面写在模式菜单的描述里，
 	// 见根 AGENTS.md 坑库 docs/pitfalls/session-modes.md（4.24）；这里只是给改代码的人看清楚代价）：
-	//   - 内置搜索 / 自动化任务 / 内置浏览器（三个 `ccweb-*` MCP 服务）全部不可用；
+	//   - 内置搜索 / 内置增强 / 内置浏览器（三个 `ccweb-*` MCP 服务）全部不可用；
 	//   - `--allowedTools` 里那些 MCP 工具名仍然照传不误，只是没有对应服务，不会报错；
 	//   - 任务清单工具（TaskCreate…）**加不回来**：`--bare` 的集合是封闭的，
 	//     `--tools`/`--allowedTools` 都补不进去（实测）；

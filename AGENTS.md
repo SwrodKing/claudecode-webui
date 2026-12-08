@@ -137,6 +137,9 @@
   前后端有同一规则的两份镜像时（`isTaskNotification` / `isImageAnnotation` /
   `localWork` / `wakeSummaryFor` 等）**两边都要改**。见坑库 persistence-replay 与
   frontend-streaming。
+- **轮末是两张卡**：改动（`+N −N`，为 0 的一侧不显示、新建带标）与交付
+  （Office/图片/PDF，只认模型声明的 `present_files`）。别合并，也别按扩展名猜交付。
+  见坑库 frontend/docs/pitfalls/conversation-flow.md 规则 42。
 - **「进行中」的提示必须配收尾**（`clearOngoing`），「还在等某状态」的提示要问
   「那个状态会不会永远不出现」。
 - **实时流里会造出「刷新之后就消失」的东西的，就不该在实时流里造**（典型：回合进行中的
@@ -225,6 +228,9 @@ unix socket 而失败）前端两千多个用例根本不会跑。
 - [ ] 侧栏那一行的时间/排序是否走了 `conversationTime()`（`last_message_at`）？
       拿 `last_active` 显示或排序就是把「打开历史对话 → 变刚刚 + 顶到最前」装回去
       （三条时间轴，见坑库 conversations-sync）。
+- [ ] 碰了轮末的两张卡（改动 / 交付）？为 0 的一侧是否仍不显示、新建标记是否仍只认
+      `tool_use_result.type === "create"`、交付是否仍只认 `present_files`（别按扩展名猜）？
+      见坑库 frontend/docs/pitfalls/conversation-flow.md 规则 42。
 - [ ] 是否新增了会被静默吞掉的 `system/*` 子类型？只有结构化字段（`api_retry`、`hook_response`、
       `status` 的压缩态）的那些**必须显式接**，否则就是「界面毫无反应」的一类 bug。
 - [ ] 转录回放是否过滤 sidechain/meta，并保留原始时间戳？被截断（20k 行 / 16MB）时有没有提示？
