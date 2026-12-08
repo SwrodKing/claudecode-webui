@@ -65,6 +65,7 @@ src/
   lib/trace.ts         执行轨迹：Item → 逐轮时间线（泳道/段/子代理/事件，纯函数）
   lib/usage.ts         用量换算：上下文/缓存命中/tok/s（只从 CLI 的 usage 派生）
   lib/workspace.ts     文件路径/porcelain 分组/unified diff 解析（纯函数）
+  lib/previewPlacement.ts 悬停预览卡的落点：优先右侧、放不下翻到左侧、纵向夹在视口内（纯函数）
   lib/markdownMedia.ts 正文媒体地址解析：`![](路径)` 归一化成工作区相对路径（纯函数）
   lib/highlight.ts     语法高亮（shiki + CSS 变量调色板、语言别名、懒加载语法、预算，纯函数优先）
   lib/conversations.ts 对话归属/最近对话排序（纯函数）

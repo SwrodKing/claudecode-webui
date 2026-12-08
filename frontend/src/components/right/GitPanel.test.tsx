@@ -167,7 +167,7 @@ describe("提交详情与差异分页", () => {
   const openCommit = async () => {
     render(<GitPanel cwd={CWD} active />);
     fireEvent.click(screen.getByRole("button", { name: /历史/ }));
-    fireEvent.click(await screen.findByTitle(/abc1234 标题行/));
+    fireEvent.click(await screen.findByRole("button", { name: "abc1234 标题行" }));
     await screen.findByText("标题行");
   };
 
@@ -481,19 +481,53 @@ describe("GitPanel 提交图", () => {
 
     const { container } = render(<GitPanel cwd={CWD} active />);
     fireEvent.click(await screen.findByRole("button", { name: /历史/ }));
-    const mergeRow = await screen.findByTitle(/c3 提交 3/);
+    const mergeRow = await screen.findByRole("button", { name: "c3 提交 3" });
 
     // 三个提交行各一个圆点；合并那行至少画出一条线（第一父是同道直落）。
     for (const n of [3, 2, 1]) {
-      const row = screen.getByTitle(new RegExp(`c${n} 提交 ${n}`));
+      const row = screen.getByRole("button", { name: `c${n} 提交 ${n}` });
       expect(row.querySelectorAll("circle")).toHaveLength(1);
     }
     expect(mergeRow.querySelectorAll("path").length).toBeGreaterThan(0);
     expect(container.querySelectorAll("svg path").length).toBeGreaterThan(0);
+    // 三颗胶囊要完整显示：胶囊单独占一行（标题下移），名字不截断。
+    expect(within(mergeRow).getByText("master")).toBeInTheDocument();
+    expect(within(mergeRow).getByText("origin/master")).toBeInTheDocument();
+    expect(within(mergeRow).getByText("v1")).toBeInTheDocument();
+    expect(mergeRow.style.height).toBe("52px");
     // HEAD 折进当前分支，不单独成一颗胶囊。
-    expect(screen.queryByTitle("HEAD")).toBeNull();
-    expect(screen.getByTitle("origin/master")).toBeInTheDocument();
-    expect(screen.getByTitle("v1")).toBeInTheDocument();
+    expect(screen.queryByText("HEAD")).toBeNull();
+  });
+
+  it("悬停一行弹预览卡：完整分支名、作者、精确时间与完整 hash", async () => {
+    apiFetch.mockImplementation(async (path: string): Promise<unknown> => {
+      const url = new URL(path, "http://localhost");
+      if (url.pathname.endsWith("/api/git/status")) return { is_repo: true, branch: "master", entries: [] };
+      if (url.pathname.endsWith("/api/git/branches")) return BRANCHES;
+      if (url.pathname.endsWith("/api/git/log")) {
+        return { entries: [logEntry(3, { refs: "HEAD -> master, origin/master" })] };
+      }
+      return {};
+    });
+
+    render(<GitPanel cwd={CWD} active />);
+    fireEvent.click(await screen.findByRole("button", { name: /历史/ }));
+    const row = await screen.findByRole("button", { name: "c3 提交 3" });
+
+    // 触屏没有 hover：手指点一下之后没有「离开」事件，弹出来就再也收不掉，一律不弹。
+    fireEvent.pointerEnter(row, { pointerType: "touch" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.pointerEnter(row, { pointerType: "mouse" });
+
+    // 220ms 之后才弹（划过列表时不该一路闪卡片）。
+    const tip = await screen.findByRole("tooltip");
+    expect(tip).toHaveTextContent("提交 3");
+    expect(tip).toHaveTextContent("c3full");
+    // 行上的原生 `title` 已撤掉（它弹在鼠标正下方、会盖住下一条提交）。
+    expect(row).not.toHaveAttribute("title");
+
+    fireEvent.pointerLeave(row);
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("滚到底之前的「加载更多」追加下一页，并按 hash 去重", async () => {

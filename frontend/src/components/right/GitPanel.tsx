@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { createPortal } from "react-dom";
 import { useT } from "../../lib/i18n";
 import { copyText } from "../../lib/clipboard";
 import { relativeTime } from "../../lib/labels";
@@ -19,10 +20,12 @@ import {
   type RefPill,
 } from "../../lib/workspace";
 import { edgePath, graphWidth, laneX, layoutGraph, LANE_COLORS } from "../../lib/gitGraph";
+import { placePreview, type PreviewPlacement } from "../../lib/previewPlacement";
 import { useGitRepo } from "../../store/useGitRepo";
 import { useSidebarStore } from "../../store/useSidebarStore";
 import { acquireGitWatch } from "../../store/gitWatch";
 import { Select } from "../common/Select";
+import { PORTAL_ATTR } from "../common/Menu";
 import { FileIcon } from "../common/FileIcon";
 import { askConfirm } from "../common/SystemDialogs";
 import { Markdown } from "../common/Markdown";
@@ -778,10 +781,36 @@ function ChangeGroup({ title, rows, side, busy, active, onOpen, onStage, onUnsta
   );
 }
 
-/** 历史行的固定高度：泳道图的纵向坐标必须每行一致，否则线接不上。 */
+/**
+ * 历史行的两种高度（像素）。
+ *
+ * 泳道的纵向坐标是「这一行的 0 / 0.5 / 1」，所以**每行的 SVG height 必须等于这一行
+ * 按钮的 height**。满足这一条，行高就可以不同：所有拐弯都在行内完成，行与行之间是
+ * 纯竖直的线，两个盒子上下相邻时自然接上。`layoutGraph` 只输出泳道与线段、不碰高度，
+ * 前缀稳定性也不受影响。
+ *
+ * 只有一颗 ref 胶囊时与标题同行；两颗以上时胶囊单独占一行、标题下移，行高要跟着
+ * 长出来——挤在同一行只能靠截断，而截断的分支名（`origin/…`、`mas…`）看不出是哪条
+ * 分支，那正是这里不想给的答案。
+ */
 const HISTORY_ROW_HEIGHT = 36;
+const HISTORY_ROW_HEIGHT_STACKED = 52;
 /** 一列最多画多少条泳道：再多的分支挤在一起已经不可读，宁可让列宽收住。 */
 const HISTORY_MAX_LANES = 10;
+
+/**
+ * 行上的胶囊最多摆几颗。
+ *
+ * 名字要完整（不截断），所以只能限制**颗数**：四五颗长名字并排在 300px 的面板里根本
+ * 放不下，宁可摆前四颗加一颗 `+N`，也不把每颗都截成 `origin/…`。完整名单在悬停
+ * 预览卡里（那颗 `+N` 就是「其余的去卡片里看」的提示）。
+ */
+const HISTORY_MAX_PILLS = 4;
+
+/** 这一行要画多高：两个以上 ref 胶囊时多出一条胶囊行。 */
+function historyRowHeight(pillCount: number): number {
+  return pillCount >= 2 ? HISTORY_ROW_HEIGHT_STACKED : HISTORY_ROW_HEIGHT;
+}
 
 /**
  * 泳道配色（`styles.css` 的 `--c-lane-0..4`）。
@@ -794,7 +823,14 @@ const LANE_FILL = ["fill-lane-0", "fill-lane-1", "fill-lane-2", "fill-lane-3", "
 
 const laneTone = (colorIndex: number) => ((colorIndex % LANE_COLORS) + LANE_COLORS) % LANE_COLORS;
 
-/** ref 胶囊：当前的、本地的、远程的、标签各一档；当前那颗前面带一个对勾。 */
+/**
+ * ref 胶囊：当前的、本地的、远程的、标签各一档；当前那颗前面带一个对勾。
+ *
+ * **名字默认不截**（旧版有 `max-w-[7.5rem]` 硬上限，`origin/master` 直接变成
+ * `origin…`，行上看不出是哪条分支）。放不下时靠 `min-w-0` + `truncate` 收成省略号，
+ * 而不用固定宽度——那样大半颗胶囊的宽度都浪费在短名字上。颗数由
+ * `HISTORY_MAX_PILLS` 封顶，其余进悬停卡片。
+ */
 function RefBadge({ pill }: { pill: RefPill }) {
   const tone =
     pill.kind === "head"
@@ -805,12 +841,9 @@ function RefBadge({ pill }: { pill: RefPill }) {
           ? "bg-panel-strong text-faint"
           : "bg-panel-strong text-muted";
   return (
-    <span
-      className={`flex max-w-[7.5rem] shrink items-center gap-0.5 truncate rounded-full px-1.5 text-[9.5px] leading-[14px] ${tone}`}
-      title={pill.name}
-    >
+    <span className={`flex min-w-0 shrink items-center gap-0.5 rounded-full px-1.5 text-[9.5px] leading-[14px] ${tone}`}>
       {pill.current && <IconCheck size={9} className="shrink-0" />}
-      <span className="truncate">{pill.name}</span>
+      <span className="min-w-0 truncate">{pill.name}</span>
     </span>
   );
 }
@@ -826,22 +859,130 @@ interface HistoryListProps {
   onOpen: (entry: GitLogEntry) => void;
 }
 
+/** 悬浮预览卡的宽度与高度估算（高度只用来决定会不会溢出视口，内容多了在卡内滚动）。 */
+const PREVIEW_WIDTH = 300;
+const PREVIEW_HEIGHT = 150;
+/** 悬停多久才弹卡片：划过列表时不该一路闪卡片（与左侧栏的概览同一个节奏）。 */
+const PREVIEW_DELAY_MS = 220;
+
+/**
+ * 历史行的悬浮预览：一次提交的身份信息。
+ *
+ * 为什么不用原生 `title`：它会弹在鼠标正下方、压住下面几条提交，字数也被浏览器
+ * 截成一行多；而这里要同时显示**完整的分支名**（行上两颗以上时只能截断）、
+ * 完整 hash、作者与精确时间。所以做成一张贴在行侧边的小卡片。
+ *
+ * 定位走 `lib/previewPlacement.placePreview`（优先放右边、放不下翻到左边）：
+ * 列表一行挨一行，往下弹等于盖住下一条提交。
+ */
+function CommitHoverPreview({ anchor, entry, pills }: { anchor: HTMLElement; entry: GitLogEntry; pills: RefPill[] }) {
+  const t = useT();
+  const [pos, setPos] = useState<PreviewPlacement | null>(null);
+
+  // 面板宽度变了要重新算落点（右侧栏可拖动）；**滚轮不跟随**：列表一滚就直接收卡片
+  // （见 `HistoryList` 里那条 scroll 监听），与左侧栏概览的口径一致——滚到别的行上时
+  // 卡片还停在原地，比没有卡片更让人困惑。
+  useLayoutEffect(() => {
+    const update = () => {
+      setPos(
+        placePreview(anchor.getBoundingClientRect(), PREVIEW_WIDTH, PREVIEW_HEIGHT, {
+          width: window.innerWidth,
+          height: window.innerHeight,
+        }),
+      );
+    };
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, [anchor]);
+
+  if (!pos) return null;
+  return createPortal(
+    <div
+      role="tooltip"
+      {...{ [PORTAL_ATTR]: "" }}
+      style={{ left: pos.left, top: pos.top, width: pos.width, maxHeight: pos.maxHeight }}
+      className="pointer-events-none fixed z-[70] overflow-y-auto rounded-xl border border-line bg-canvas p-2.5 shadow-soft"
+    >
+      <p className="break-words text-[12px] font-medium leading-snug text-ink">
+        {entry.subject || t("（无提交信息）", "(no subject)")}
+      </p>
+      {pills.length > 0 && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-1">
+          {/* 卡片不限颗数、`flex-wrap` 会换行，所以这里的名字真能完整显示——
+              行上被 `+N` 收掉的那几颗正是为它们准备的。 */}
+          {pills.map((pill) => (
+            <RefBadge key={`${pill.kind}:${pill.name}`} pill={pill} />
+          ))}
+        </div>
+      )}
+      <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 text-[10.5px] text-faint">
+        <span className="text-ink-2">{entry.author}</span>
+        {/* 完整时间（含时区）：卡片存在的意义之一就是不看 `2026-12-06 11:5…` 猜是哪天。 */}
+        <span className="font-mono text-[10px]">{entry.date}</span>
+      </p>
+      <p className="mt-1 break-all font-mono text-[10.5px] text-faint">{entry.hash_full || entry.hash}</p>
+    </div>,
+    document.body,
+  );
+}
+
 /**
  * 历史列表：提交图泳道 + ref 胶囊 + 翻页。
  *
  * 泳道在**整个已加载前缀**上重算（`layoutGraph` 保证前缀稳定）：只算新来的一页，
  * 穿过这一页的线会从半空中开始。翻页到底时 `IntersectionObserver` 自动追加，
  * 同时保留一颗「加载更多」——没有观察者（jsdom / 老 WebView）时它是唯一入口。
+ *
+ * **行高随 ref 胶囊的颗数变化（见 `historyRowHeight`）**：一两颗时与标题同行，
+ * 两颗以上时胶囊单独占一行、标题下移。SVG 的 `height` 必须与按钮的 `height` 同一个数
+ * ——拐弯全在行内完成，行与行之间是纯竖直的线，高矮不同的盒子相邻也照样接得上。
  */
 function HistoryList({ entries, loading, hasMore, error, remotes, onLoadMore, onOpen }: HistoryListProps) {
   const t = useT();
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const hoverTimer = useRef<number | null>(null);
+  const [hover, setHover] = useState<{ entry: GitLogEntry; anchor: HTMLElement } | null>(null);
   const rows = useMemo(
     () => layoutGraph(entries.map((entry) => ({ hashFull: entry.hash_full || entry.hash, parents: entry.parents ?? [] }))),
     [entries],
   );
   const lanes = Math.min(HISTORY_MAX_LANES, Math.max(1, ...rows.map((row) => row.laneCount)));
   const width = graphWidth(lanes);
+
+  const cancelHover = () => {
+    if (hoverTimer.current) {
+      window.clearTimeout(hoverTimer.current);
+      hoverTimer.current = null;
+    }
+  };
+
+  /** 悬停 220ms 才弹卡片；触屏没有 hover，一律不弹。 */
+  const armHover = (event: ReactPointerEvent<HTMLButtonElement>, entry: GitLogEntry) => {
+    if (event.pointerType !== "mouse") return;
+    cancelHover();
+    const anchor = event.currentTarget;
+    hoverTimer.current = window.setTimeout(() => setHover({ entry, anchor }), PREVIEW_DELAY_MS);
+  };
+
+  const endHover = () => {
+    cancelHover();
+    setHover(null);
+  };
+
+  // 列表滚动 / 换一页之后，卡片攥着的 anchor 可能已经挪位或脱离文档，直接收掉。
+  // 卸载时也要收定时器：220ms 后对已卸载的组件 setState 会留下一个悬空闭包。
+  useEffect(() => {
+    if (!hover) return;
+    const close = () => setHover(null);
+    window.addEventListener("scroll", close, true);
+    return () => window.removeEventListener("scroll", close, true);
+  }, [hover]);
+  useEffect(() => () => cancelHover(), []);
+  useEffect(() => {
+    cancelHover();
+    setHover(null);
+  }, [entries]);
 
   // 滚到底自动翻页。`entries.length` 进依赖是为了「一页还没把屏幕填满」时重新挂观察者
   // ——哨兵一直在视口里，不重挂就不会再触发；`loading` 期间不挂，避免同一次追加发两遍。
@@ -879,38 +1020,60 @@ function HistoryList({ entries, loading, hasMore, error, remotes, onLoadMore, on
         const row = rows[index];
         const tone = laneTone(row?.colorIndex ?? 0);
         const pills = entry.refs ? refPills(entry.refs, remotes) : [];
+        // 两颗以上就把胶囊单独摆一行：挤在标题前面只能靠截断，而截断的 `origin/…`
+        // 看不出是哪条分支——那正是「标记要显示完整」想解决的问题。
+        const stacked = pills.length >= 2;
+        const height = historyRowHeight(pills.length);
         return (
           <button
             key={entry.hash_full || entry.hash}
             type="button"
             onClick={() => onOpen(entry)}
-            title={`${entry.hash} ${entry.subject || entry.hash}`}
+            // 悬停预览替代原生 `title`：原生提示弹在鼠标正下方、会盖住下面几条提交，
+            // 也装不下完整分支名与完整 hash。`aria-label` 给读屏与找不到卡片的场景兜底。
+            aria-label={`${entry.hash} ${entry.subject || entry.hash}`}
+            onPointerEnter={(e) => armHover(e, entry)}
+            onPointerLeave={endHover}
+            onFocus={() => setHover(null)}
             className="flex w-full items-center gap-1.5 pl-1 pr-2.5 text-left hover:bg-black/[0.035]"
-            style={{ height: HISTORY_ROW_HEIGHT }}
+            style={{ height }}
           >
             <svg
               width={width}
-              height={HISTORY_ROW_HEIGHT}
-              viewBox={`0 0 ${width} ${HISTORY_ROW_HEIGHT}`}
+              height={height}
+              viewBox={`0 0 ${width} ${height}`}
               className="shrink-0"
               aria-hidden="true"
             >
               {row?.segments.map((segment, i) => (
                 <path
                   key={i}
-                  d={edgePath(segment, laneX, HISTORY_ROW_HEIGHT)}
+                  d={edgePath(segment, laneX, height)}
                   fill="none"
                   strokeWidth={1.5}
                   className={LANE_STROKE[laneTone(segment.colorIndex)]}
                 />
               ))}
-              <circle cx={laneX(row?.lane ?? 0)} cy={HISTORY_ROW_HEIGHT / 2} r={3} className={LANE_FILL[tone]} />
+              <circle cx={laneX(row?.lane ?? 0)} cy={height / 2} r={3} className={LANE_FILL[tone]} />
             </svg>
-            <span className="min-w-0 flex-1">
+            {/* 胶囊行与标题行都要能放得下：`justify-center` 让 36px 的行保持原来的
+                两行居中，52px 的行把三段（胶囊 / 标题 / 元信息）匀开。 */}
+            <span className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+              {stacked && (
+                <span className="flex items-center gap-1">
+                  {pills.slice(0, HISTORY_MAX_PILLS).map((pill) => (
+                    <RefBadge key={`${pill.kind}:${pill.name}`} pill={pill} />
+                  ))}
+                  {pills.length > HISTORY_MAX_PILLS && (
+                    <span className="shrink-0 rounded-full bg-panel-strong px-1.5 text-[9.5px] leading-[14px] text-faint">
+                      +{pills.length - HISTORY_MAX_PILLS}
+                    </span>
+                  )}
+                </span>
+              )}
               <span className="flex min-w-0 items-center gap-1">
-                {pills.map((pill) => (
-                  <RefBadge key={`${pill.kind}:${pill.name}`} pill={pill} />
-                ))}
+                {!stacked &&
+                  pills.map((pill) => <RefBadge key={`${pill.kind}:${pill.name}`} pill={pill} />)}
                 <span className="truncate text-[11.5px] leading-[15px] text-ink">
                   {entry.subject || t("（无提交信息）", "(no subject)")}
                 </span>
@@ -926,6 +1089,7 @@ function HistoryList({ entries, loading, hasMore, error, remotes, onLoadMore, on
           </button>
         );
       })}
+      {hover && <CommitHoverPreview anchor={hover.anchor} entry={hover.entry} pills={refPills(hover.entry.refs, remotes)} />}
       {error && (
         <p className="px-3 py-2 text-[10.5px] leading-relaxed text-danger">{error}</p>
       )}
