@@ -14,6 +14,7 @@ import {
 import { isTurnHead, type InjectItem } from "../../lib/model";
 import type { Item, ToolItem } from "../../lib/model";
 import { AssistantBubble } from "./AssistantBubble";
+import { ApiErrorCard } from "./ApiErrorCard";
 import { ResultBar } from "./ResultBar";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { UserBubble } from "./UserBubble";
@@ -205,6 +206,18 @@ const MessageRow = memo(function MessageRow({
         </div>
       );
     case "assistant":
+      // CLI 包装的 API 错误（`isApiErrorMessage`，normalize 标了 `apiError`）不是模型
+      // 说的话：按错误卡片渲染（与 ResultBar 的失败原因共用 `ApiErrorCard`），不进正文
+      // 气泡——气泡意味着「模型的回答」，还会让人把网关返回的 JSON 当正文读。
+      // 引用 / 复制 / 分叉天然不会出现：`data-quote-source` 只在 AssistantBubble 上，
+      // `replyCopy` 与 copies 的过滤口径都跳过 `apiError`。
+      if (item.apiError) {
+        return (
+          <div {...box(false)}>
+            <ApiErrorCard text={item.text} />
+          </div>
+        );
+      }
       return (
         <div {...box(false)}>
           <AssistantBubble

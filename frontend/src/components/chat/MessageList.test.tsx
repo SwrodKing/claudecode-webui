@@ -447,6 +447,55 @@ describe("MessageList 复制入口", () => {
   });
 });
 
+describe("MessageList API 错误消息", () => {
+  // CLI 把网关 / 上游的报错包装成一条 assistant 消息（`isApiErrorMessage`，normalize
+  // 标了 `apiError`）。它不是模型的回答：不能渲染成正文气泡（让人把网关的 JSON 当
+  // 正文读），也不能给复制 / 分叉——它不是「模型说了什么」。
+  const apiError = (text: string): Item => ({
+    id: "ae1",
+    seq: 0,
+    ts: 0,
+    kind: "assistant",
+    text,
+    streaming: false,
+    apiError: true,
+  });
+  const user = (): Item => ({ id: "u1", seq: 0, ts: 0, kind: "user", text: "问题" });
+  const answer = (text: string): Item => ({ id: "a1", seq: 0, ts: 0, kind: "assistant", text, streaming: false });
+  const done: Item = { id: "r1", seq: 0, ts: 0, kind: "result", durationMs: 9000 };
+  const GATEWAY_429 =
+    'API Error: Request rejected (429) · {"code":6004,"msg":"您的使用量已超出频率限制，将在 2026-12-09 12:00:40 UTC+8 重置，您也可以切换其他模型继续使用。","requestId":"01a2563721d403dc0a4ded43c843baa8","resetAt":1796788840,"extra":{"resetAt":1796788840}}';
+
+  it("API 错误按错误卡片渲染，不进正文气泡", () => {
+    setSessionRunning(false);
+    render(<MessageList items={[user(), apiError(GATEWAY_429), done]} />);
+    // 认出来的字段各自成行，而不是把整段 JSON 铺开。
+    expect(screen.getByText("上游报错")).toBeInTheDocument();
+    expect(screen.getByText("HTTP 429")).toBeInTheDocument();
+    // msg 是正文里那一段，用函数匹配器避开「子串也命中」的歧义。
+    expect(screen.getByText((_, el) => el?.tagName === "P" && /您的使用量已超出频率限制/.test(el.textContent ?? ""))).toBeInTheDocument();
+    expect(screen.getByText("01a2563721d403dc0a4ded43c843baa8")).toBeInTheDocument();
+    // 不在回答气泡的引用容器里（它不是模型说的话）。
+    expect(screen.getByText("01a2563721d403dc0a4ded43c843baa8").closest("[data-quote-source]")).toBeNull();
+  });
+
+  it("整段 JSON 不摊在正文里（字段已拆开，不再折一份原文）", () => {
+    setSessionRunning(false);
+    const { container } = render(<MessageList items={[user(), apiError(GATEWAY_429), done]} />);
+    // 键名与转义字符一个都不该出现在界面上。
+    expect(container.textContent).not.toContain('"requestId"');
+    expect(container.textContent).not.toContain('"code"');
+    expect(screen.queryByText("原始响应")).toBeNull();
+  });
+
+  it("API 错误不拿复制按钮，也不影响正常回答的复制入口", () => {
+    setSessionRunning(false);
+    render(<MessageList items={[user(), answer("正常回答"), apiError("API Error: 429 rate limit"), done]} />);
+    // 只有正常回答那一条给复制入口（API 错误不是「模型说了什么」）。
+    expect(screen.getAllByRole("button", { name: "复制回复" })).toHaveLength(1);
+  });
+});
+
 describe("MessageList 过程展示", () => {
   const thinking = (text: string): Item => ({ id: "th1", seq: 0, ts: 0, kind: "thinking", text });
   const read = (): Item => ({

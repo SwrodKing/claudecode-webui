@@ -173,6 +173,44 @@
 - **`result` 的失败原因必须显示**：CLI 把「API Error: 400 …」「达到最大轮数」放在
   `result.result` / `result.errors` 里。成功回合的 `result` 与最后一条 assistant 正文重复，
   只在 `is_error` 时渲染，别整段照抄。
+- **上游报错要拆字段，不能整段原样贴**：CLI 包装的那句正文是
+  `API Error: <人话> · <JSON 载荷>`，载荷里才是要读的东西（原因 `msg`、报障用的
+  `requestId`、配额重置时刻 `resetAt`）。原样渲染的结果是「一坨转义过的 JSON 占半屏」，
+  而真正该看到的「使用量已超出频率限制」埋在中间（用户截图报的就是这个，第一版只加了个
+  红框、字段没拆，被当场指出来）。现在走 `lib/apiError`（纯函数）+ `ApiErrorCard`：
+  - 两种形状都认：第三方兼容网关的平铺信封（`code`/`msg`/`requestId`/`resetAt`）与
+    Anthropic 原生（`{"type":"error","error":{type,message}}`）。**不写死某一家网关**。
+  - `resetAt` 载荷里是**十位秒**，当毫秒用会显示 1970 年；`code:6004` 这类业务码不能被
+    当成 HTTP 状态码。界面上的重置时刻标「本地时间」——网关 `msg` 里那个是它自己的时区。
+  - `API Error: 400 bad request` 这种没有载荷的，状态码单独成胶囊、正文只留 `bad request`
+    （不把 400 说两遍）。
+  - `isApiErrorMessage` 那条 assistant 消息**不是模型的回答**：`MessageList` 单独分支渲染，
+    不进 `AssistantBubble`（否则它会被选区引用当成「模型说的话」，也会出现在导出的
+    「## Claude」下面）。`hiddenReplyIds` / `replyDividerIds` 也把它排除在「正文段」之外
+    ——算进去的话轮末挂一条报错会把真正的回答当成过渡正文藏掉，收起态下只剩一张错误卡片。
+  - 同一个错从两条路进来（这条 assistant 消息、`result.result`），**两处共用同一个组件**
+    （`ResultBar` 也用它），否则「同一个错在界面上的样子取决于它是从哪条帧来的」。
+  - **按类别给「该怎么办」**（`ApiErrorKind`：auth / quota / rate_limit / context /
+    server / network / unknown）。同一句 `Request rejected` 对这几件事的处置完全不同，
+    只摆原话等于什么都没说。分类顺序**不能重排**：
+    ① 认证优先（403 也可能是「额度用尽」，但用户该查密钥不是充值）；
+    ② 配额只认明确说法（402 / `insufficient_quota` / 「余额不足」「请充值」）；
+    ③ **限流排在「用量超出」类关键词之前**，且 `resetAt` 存在就判限流——截图那条 429
+    正文写着「您的使用量已超出频率限制」，字面像配额，但**有重置窗口就说明等得及**，
+    按配额处置会让用户去做一件没用的事；
+    ④ 上下文超限；⑤ 5xx / 连不上。认不出来落 `unknown`，原文照样显示。
+  - **限流的等待时间报相对量**（「可重试 · 约 42 分钟」），不自己算绝对时刻：服务端
+    `resetAt` 是绝对时刻，两台设备时钟差几分钟就显示成两个不同的「几点重置」。
+    倒计时锚在浏览器渲染时刻（`useRemaining` 的 `Date.now()` + 30 秒定时器），
+    不信任宿主时钟——对齐 DSH 的 retry 倒计时。上游 `msg` 原文里的时刻照常显示（那是
+    它说的话），只是我们不再另算一个。
+  - **认证类错误不回显上游原文**：provider 的 AUTH 消息常回显密钥的一部分「帮忙排查」，
+    但那是凭据——进了界面状态就可能被截图、被导出、被复制。`parseApiError` 把
+    `message` / `headline` / `payload` 一起清空（`headline` 也要清：`invalid api key
+    sk-…` 正是从载荷前面那半句漏出去的），诊断价值由 `status` / `code` / `requestId`
+    承担；摘要走 `apiErrorSummary`（它自己兜住「没有 message」，**不要**在调用方写
+    `info.message ?? info.raw`，那会把凭据又捞回来）。对齐 DSH 的
+    `if (code === 'AUTH') message = ''`。
 - **中断不是失败，中断标记也不是用户消息**：用户按停止时 CLI 会往流里写一条合成的 user 消息
   `[Request interrupted by user]`（工具执行中是 `… for tool use`；进程/会话被结束时是
   `[Request interrupted: …]` / `[Agent call interrupted: …]`），随后把这一轮判成

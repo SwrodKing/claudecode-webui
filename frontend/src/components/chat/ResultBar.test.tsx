@@ -17,9 +17,23 @@ describe("ResultBar", () => {
         }}
       />,
     );
-    expect(screen.getByText("API Error: 400 bad request")).toBeTruthy();
+    // 上游报错走 ApiErrorCard：状态码与人话分开，不再是一整段裸文本。
+    expect(screen.getByText("HTTP 400")).toBeTruthy();
+    expect(screen.getByText("bad request")).toBeTruthy();
     expect(screen.getByText("执行中出错")).toBeTruthy();
     expect(screen.getByText("本轮出错")).toBeTruthy();
+  });
+
+  // 不是上游报错的原因（CLI 自己的失败说明、模型拒答）照旧原样展示，
+  // 不能被塞进「上游报错」卡片里。
+  it("非上游原因原样展示，不套错误卡片", () => {
+    render(
+      <ResultBar
+        item={{ id: "r9", seq: 0, ts: 0, kind: "result", isError: true, text: "达到了最大轮数上限，请继续" }}
+      />,
+    );
+    expect(screen.getByText("达到了最大轮数上限，请继续")).toBeTruthy();
+    expect(screen.queryByText("上游报错")).toBeNull();
   });
 
   it("成功回合什么都不显示：耗时已经在回答下面那一行，不再重复一个胶囊", () => {

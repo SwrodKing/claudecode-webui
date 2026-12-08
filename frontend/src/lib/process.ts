@@ -447,7 +447,10 @@ export function replyDividerIds(done: Item[], hidden?: Set<string>, settled = tr
       crossed = true;
       continue;
     }
-    if (item.kind !== "assistant" || !item.text.trim()) continue;
+    // `apiError` 不是模型说的话（见 `lib/model` 的字段说明）：它不占「正文段」的位置。
+    // 算进来的话，一轮末尾挂一条上游报错就会让真正的回答变成「过渡正文」——
+    // 收起态下被藏掉，界面上只剩一张错误卡片。
+    if (item.kind !== "assistant" || item.apiError || !item.text.trim()) continue;
     if (hidden?.has(item.id)) continue;
     replies.push(item.id);
     hadProcessBefore.push(crossed);
@@ -518,7 +521,10 @@ export function hiddenReplyIds(items: Item[], collapsed: readonly boolean[]): Se
     const replies: Item[] = [];
     for (let i = start; i < end; i += 1) {
       const item = items[i];
-      if (item.kind === "assistant" && item.text.trim()) replies.push(item);
+      // `apiError` 不算正文段（与 `replyDividerIds` 同一个理由）：它是「这轮没跑成」的
+      // 提示，不是模型的输出。算进来的话，末尾挂一条报错就会把真正的回答当成过渡正文
+      // 藏起来，收起态下只剩一张错误卡片。
+      if (item.kind === "assistant" && !item.apiError && item.text.trim()) replies.push(item);
     }
     for (const reply of replies.slice(0, -1)) hidden.add(reply.id);
   });

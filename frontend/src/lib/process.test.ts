@@ -305,6 +305,25 @@ describe("hiddenReplyIds（仅最终回答）", () => {
     expect(hidden(items, true).size).toBe(0);
   });
 
+  // 上游报错挂在轮末时，真正的回答不能因为「后面还有一条」被当成过渡正文藏掉——
+  // 收起态下界面上就只剩一张错误卡片了。
+  it("CLI 包装的 API 错误不算正文段：真正的回答照留", () => {
+    const apiError: Item = {
+      id: "e1",
+      seq: 0,
+      ts: 0,
+      kind: "assistant",
+      text: "API Error: 429",
+      streaming: false,
+      apiError: true,
+    };
+    const items = [user("u1"), say("a1"), tool("t1"), apiError];
+    expect(hidden(items, true).size).toBe(0);
+    // 报错之前还有一段过渡正文、之后才是最终回答：照常只藏前一段。
+    const items2 = [user("u2"), say("b1"), apiError, say("b2")];
+    expect([...hidden(items2, true)]).toEqual(["b1"]);
+  });
+
   it("只有一条回答的轮次不动", () => {
     const items = [user("u1"), say("a1")];
     expect(hidden(items, true).size).toBe(0);
@@ -704,6 +723,25 @@ describe("replyDividerIds（最终回答前面的分隔线）", () => {
     const turn: Item[] = [blank, thinking("t1"), reply("a1")];
     // a0 不算一段正文，a1 因此是唯一可见段。
     expect(replyDividerIds(turn).size).toBe(0);
+  });
+
+  // 轮末挂着一条上游报错时，它不能顶替「最终回答」的位置——否则分隔线会画到
+  // 错误卡片前面，真正的回答变成「过渡正文」。
+  it("CLI 包装的 API 错误不算正文段", () => {
+    const apiError: Item = {
+      id: "e1",
+      seq: 0,
+      ts: 0,
+      kind: "assistant",
+      text: "API Error: 429",
+      streaming: false,
+      apiError: true,
+    };
+    // 过渡正文 → 思考 → 最终回答 → 报错：线仍画在最终回答上。
+    const turn: Item[] = [reply("a1"), thinking("t1"), reply("a2"), apiError];
+    expect([...replyDividerIds(turn)]).toEqual(["a2"]);
+    // 只有报错、没有别的正文段：一段正文都没有，不画线。
+    expect(replyDividerIds([apiError]).size).toBe(0);
   });
 
   it("被「仅最终回答」藏掉的回复不参与判断", () => {
