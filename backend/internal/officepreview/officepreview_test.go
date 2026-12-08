@@ -466,3 +466,117 @@ func mustStat(t *testing.T, path string) os.FileInfo {
 	}
 	return info
 }
+
+// 超过 cacheMaxAge 没被访问的条目要删——**不看总量**。
+//
+// 这条挡的是「失效条目永远占地方」：文件被删/改名、引擎或字体升级之后的旧键
+// 再也不会被命中，但也没有人删它（实测：字体版本进键之后一批豆腐块 PDF 就那么躺着）。
+func TestTrimCacheDropsAgedEntries(t *testing.T) {
+	dir := t.TempDir()
+	c := New(&fakeRunner{ready: true}, dir)
+
+	old := filepath.Join(dir, "old-1-1-v-v.pdf")
+	if err := os.WriteFile(old, []byte("%PDF"), 0o600); err != nil {
+		t.Fatalf("写旧缓存: %v", err)
+	}
+	oldJSON := strings.TrimSuffix(old, ".pdf") + ".json"
+	if err := os.WriteFile(oldJSON, []byte("{}"), 0o600); err != nil {
+		t.Fatalf("写旧元信息: %v", err)
+	}
+	fresh := filepath.Join(dir, "fresh-1-1-v-v.pdf")
+	if err := os.WriteFile(fresh, []byte("%PDF"), 0o600); err != nil {
+		t.Fatalf("写新缓存: %v", err)
+	}
+	// 把 old 的时间推到 cacheMaxAge 之外。
+	aged := time.Now().Add(-cacheMaxAge - time.Hour)
+	if err := os.Chtimes(old, aged, aged); err != nil {
+		t.Fatalf("改 mtime: %v", err)
+	}
+	if err := os.Chtimes(oldJSON, aged, aged); err != nil {
+		t.Fatalf("改 mtime: %v", err)
+	}
+
+	c.Trim()
+
+	if _, err := os.Stat(old); err == nil {
+		t.Fatal("超过年龄上限的条目应当被删（哪怕总量很小）")
+	}
+	if _, err := os.Stat(oldJSON); err == nil {
+		t.Fatal("旁挂元信息应当跟着删")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatalf("新条目不该被删: %v", err)
+	}
+}
+
+// 十分钟宽限：刚写进去的（哪怕已经超过年龄上限的伪造时间）不动——网关拿到的
+// 只是一个路径，可能还没 open。现实中两者不会同时成立（30 天 >> 10 分钟），
+// 这条守的是「宽限优先于年龄」这个顺序。
+func TestTrimCacheRespectsGraceWindow(t *testing.T) {
+	dir := t.TempDir()
+	c := New(&fakeRunner{ready: true}, dir)
+	fresh := filepath.Join(dir, "just-written.pdf")
+	if err := os.WriteFile(fresh, []byte("%PDF"), 0o600); err != nil {
+		t.Fatalf("写缓存: %v", err)
+	}
+	c.Trim()
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatalf("刚写的条目不该被删: %v", err)
+	}
+}
+
+// 启动时的 Trim 要顺手收掉崩溃/取消留下的 job-* 临时目录。
+func TestTrimCacheRemovesStaleJobDirs(t *testing.T) {
+	dir := t.TempDir()
+	c := New(&fakeRunner{ready: true}, dir)
+	job := filepath.Join(dir, "job-123456")
+	if err := os.MkdirAll(job, 0o755); err != nil {
+		t.Fatalf("建临时目录: %v", err)
+	}
+	c.Trim()
+	if _, err := os.Stat(job); err == nil {
+		t.Fatal("残留的 job-* 目录应当被删")
+	}
+}
+
+// Clear 清空缓存目录（卸载引擎时调用），但不碰用户手工放进去的别的东西。
+func TestClearRemovesCacheButNotForeignFiles(t *testing.T) {
+	dir := t.TempDir()
+	c := New(&fakeRunner{ready: true}, dir)
+	for _, name := range []string{"a-1-1-v-v.pdf", "a-1-1-v-v.json"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatalf("写 %s: %v", name, err)
+		}
+	}
+	foreign := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(foreign, []byte("hand-made"), 0o600); err != nil {
+		t.Fatalf("写外部文件: %v", err)
+	}
+	job := filepath.Join(dir, "job-abc")
+	if err := os.MkdirAll(job, 0o755); err != nil {
+		t.Fatalf("建临时目录: %v", err)
+	}
+
+	if err := c.Clear(); err != nil {
+		t.Fatalf("Clear: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("读目录: %v", err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if len(names) != 1 || names[0] != "notes.txt" {
+		t.Fatalf("清空后只该剩 notes.txt，实际 %v", names)
+	}
+}
+
+// 目录不存在时 Clear 不算失败（第一次就点卸载）。
+func TestClearOnMissingDir(t *testing.T) {
+	c := New(&fakeRunner{ready: true}, filepath.Join(t.TempDir(), "never-created"))
+	if err := c.Clear(); err != nil {
+		t.Fatalf("目录不存在时 Clear 应当成功，得到 %v", err)
+	}
+}

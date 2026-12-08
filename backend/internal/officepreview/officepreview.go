@@ -62,6 +62,17 @@ const (
 	cacheTrimBytes = 192 << 20
 )
 
+// cacheMaxAge 是单条缓存的**年龄上限**（30 天没被访问过就删）。
+//
+// 为什么光有总量上限不够：只在「又转了一次」时才跑回收，所以
+//   - 用户看完一份文档、之后再也不开 Office 文件 → 目录永远不清；
+//   - 文件被删/改名、引擎或字体升级之后，旧键的条目**再也不会被命中**，
+//     但也没人删它（实测：字体版本进键之后，一批豆腐块 PDF 就那么躺着）。
+//
+// 30 天是取舍：再打开一份一个月前的文档要重转一次（实测 1–6 秒），
+// 而失效条目不至于长期占地。**改这个值要同时想过**「用户把它当常用参考文档吗」。
+const cacheMaxAge = 30 * 24 * time.Hour
+
 // maxConcurrent 是同时进行的转换数上限。
 //
 // 每次转换都起一个 node + LibreOffice（实测并发两份能跑通，各占几百 MB），
@@ -403,10 +414,17 @@ func (c *Converter) hit(key string) (Result, bool) {
 	return res, true
 }
 
-// trimCache 在缓存超过上限时按 mtime 从旧到新删到 cacheTrimBytes 以下。
+// trimCache 回收缓存：先按年龄淘汰，再按总量从旧到新削到 cacheTrimBytes 以下。
+//
+// 两条规则是**独立**的：
+//   - 年龄：超过 cacheMaxAge 没被访问的一律删（失效条目就靠这条收掉）；
+//   - 总量：超过 cacheMaxBytes 时继续按 mtime 削。
 //
 // 只碰 `.pdf` / `.json` 与残留的 `job-*` 目录：缓存目录里本该只有这些，
 // 万一用户手工放过别的东西，也不替人做决定。
+//
+// `keep` 是本次刚写进去的那个键：它可能是全新的（访问时间回拨不了），
+// 但即便如此也不删——网关拿到的只是一个路径，可能还没 open。
 func (c *Converter) trimCache(keep string) {
 	entries, err := os.ReadDir(c.dir)
 	if err != nil {
@@ -440,18 +458,36 @@ func (c *Converter) trimCache(keep string) {
 		total += info.Size()
 		items = append(items, item{path: full, size: info.Size(), mod: info.ModTime().UnixNano()})
 	}
+	// 刚从缓存里取出来正在用的那几份不能被回收：网关拿到的只是一个路径，
+	// 它可能还没 open。留十分钟的宽限，回收只动「明显已经凉了」的条目。
+	recentCutoff := time.Now().Add(-10 * time.Minute).UnixNano()
+	ageCutoff := time.Now().Add(-cacheMaxAge).UnixNano()
+	sort.Slice(items, func(i, j int) bool { return items[i].mod < items[j].mod })
+
+	// 第一轮：年龄。**不受总量影响**——过期就该走，哪怕目录还很空。
+	for _, it := range items {
+		if it.mod > ageCutoff || it.mod > recentCutoff {
+			continue
+		}
+		if strings.TrimSuffix(filepath.Base(it.path), ".pdf") == keep {
+			continue
+		}
+		if err := os.Remove(it.path); err != nil {
+			continue
+		}
+		_ = os.Remove(strings.TrimSuffix(it.path, ".pdf") + ".json")
+		total -= it.size
+	}
+
 	if total <= cacheMaxBytes {
 		return
 	}
-	// 刚从缓存里取出来正在用的那几份不能被回收：网关拿到的只是一个路径，
-	// 它可能还没 open。留十分钟的宽限，回收只动「明显已经凉了」的条目。
-	cutoff := time.Now().Add(-10 * time.Minute).UnixNano()
-	sort.Slice(items, func(i, j int) bool { return items[i].mod < items[j].mod })
+	// 第二轮：总量，从旧到新削。
 	for _, it := range items {
 		if total <= cacheTrimBytes {
 			return
 		}
-		if strings.TrimSuffix(filepath.Base(it.path), ".pdf") == keep || it.mod > cutoff {
+		if strings.TrimSuffix(filepath.Base(it.path), ".pdf") == keep || it.mod > recentCutoff {
 			continue
 		}
 		if err := os.Remove(it.path); err != nil {
@@ -462,6 +498,44 @@ func (c *Converter) trimCache(keep string) {
 		_ = os.Remove(strings.TrimSuffix(it.path, ".pdf") + ".json")
 		total -= it.size
 	}
+}
+
+// Trim 主动跑一次回收（启动时、卸载引擎时调用）。
+//
+// 为什么需要它单独存在：trimCache 只在「转换成功之后」被调用，所以
+// 「用户看完就再也没打开过 Office 文件」的那台机器上，缓存永远不清。
+// 启动时跑一次，把年龄超限与残留临时目录先收掉。
+func (c *Converter) Trim() { c.trimCache("") }
+
+// Clear 清空整个缓存目录（卸载引擎 / 清理旧版本时调用）。
+//
+// 卸载之后这些 PDF 再没有任何用处：它们只有那个引擎才生成得出来，而
+// 缓存目录又不在 CCWEB_OFFICE_DIR 里（它是 CCWEB_OFFICE_PREVIEW_DIR），
+// 「删掉运行时」不会顺带删到它——用户看到的就是「我都卸载了还占着地方」。
+//
+// 只删 `.pdf` / `.json` 与 `job-*` 目录，不动别的文件（与 trimCache 同一条口径）。
+func (c *Converter) Clear() error {
+	entries, err := os.ReadDir(c.dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("officepreview: 读取缓存目录: %w", err)
+	}
+	for _, e := range entries {
+		full := filepath.Join(c.dir, e.Name())
+		if e.IsDir() {
+			if strings.HasPrefix(e.Name(), "job-") {
+				_ = os.RemoveAll(full)
+			}
+			continue
+		}
+		if !strings.HasSuffix(e.Name(), ".pdf") && !strings.HasSuffix(e.Name(), ".json") {
+			continue
+		}
+		_ = os.Remove(full)
+	}
+	return nil
 }
 
 // truncate 按 rune 截断一行文本（引擎的错误栈可能很长，界面只显示第一段）。

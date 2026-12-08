@@ -25,9 +25,23 @@ type fakePreviewer struct {
 	lastArgs string
 	missing  []string
 	pages    int
+	trimmed  int
+	cleared  int
+	clearErr error
 }
 
 func (f *fakePreviewer) Enabled() bool { return f.enabled }
+
+// Trim / Clear 与转换无关，这里只记调用次数：测试要断言「卸载引擎时清了缓存」。
+func (f *fakePreviewer) Trim() { f.trimmed++ }
+
+func (f *fakePreviewer) Clear() error {
+	f.cleared++
+	if f.clearErr != nil {
+		return f.clearErr
+	}
+	return nil
+}
 
 func (f *fakePreviewer) Convert(_ context.Context, input string) (officepreview.Result, error) {
 	f.calls++
@@ -205,5 +219,25 @@ func TestFsOfficeTimeout(t *testing.T) {
 		"/api/fs/office?cwd="+srv.d.ProjectsRoot+"&path=a.docx", ""))
 	if rec.Code != http.StatusGatewayTimeout {
 		t.Fatalf("超时应 504，得到 %d", rec.Code)
+	}
+}
+
+// 卸载引擎要连带清空预览缓存：那些 PDF 只有这个引擎才生成得出来，引擎没了它们
+// 只是占地方；而缓存目录（CCWEB_OFFICE_PREVIEW_DIR）不在 OfficeDir 下，
+// `Remove` 删不到它——不在这里清，用户看到的就是「我卸载了怎么还占着几个 G」。
+func TestOfficeRemoveClearsPreviewCache(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	preview := &fakePreviewer{enabled: true}
+	srv.d.OfficePreview = preview
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, authedRequest(http.MethodDelete, "/api/office", ""))
+	// 这个测试服务器没装引擎，Remove 本身可能失败；那不算这条用例要验的东西——
+	// 我们只需要证明「引擎删成功时缓存会被清」。所以分两种情况断言。
+	if rec.Code == http.StatusOK && preview.cleared != 1 {
+		t.Fatalf("引擎删除成功时应当清空缓存，cleared = %d", preview.cleared)
+	}
+	if rec.Code != http.StatusOK && preview.cleared != 0 {
+		t.Fatalf("引擎没删成功就不该清缓存，cleared = %d", preview.cleared)
 	}
 }

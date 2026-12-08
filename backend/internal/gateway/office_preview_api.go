@@ -36,6 +36,11 @@ type OfficePreviewer interface {
 	Enabled() bool
 	// Convert 把工作区里的绝对路径转成 PDF，返回缓存里的那份。
 	Convert(ctx context.Context, input string) (officepreview.Result, error)
+	// Trim 跑一次缓存回收（启动时调用：只靠「转换成功之后」回收的话，
+	// 用户看完就再没开过 Office 文件的那台机器上缓存永远不清）。
+	Trim()
+	// Clear 清空缓存（卸载引擎时调用：缓存目录不在 OfficeDir 下，Remove 删不到它）。
+	Clear() error
 }
 
 // officePreviewTimeout 是一次转换的等待上限。

@@ -260,6 +260,10 @@ func main() {
 	officePreview := officepreview.New(officeMgr, cfg.OfficePreviewDir)
 	// 字体版本进预览缓存键：装上中文字体之后，旧的（豆腐块）缓存必须失效。
 	officePreview.SetFonts(fontsMgr)
+	// 启动时先回收一次：转换成功之后的回收只在「又用了 Office 预览」时才跑，
+	// 而失效条目（文件已删/改、引擎升级后的旧键）恰恰产生于「之后不再使用」。
+	// 放 goroutine：它要遍历一个可能上千条的目录，不该拖慢启动。
+	go officePreview.Trim()
 
 	// 插件与 marketplace：真源是 CLI 自己维护的状态文件，只能 spawn 它来读写。
 	pluginMgr := plugin.New(resolveClaude, cfg.ClaudeHome)
