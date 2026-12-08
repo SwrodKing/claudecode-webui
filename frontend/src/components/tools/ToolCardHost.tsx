@@ -16,6 +16,7 @@ import { ReadBody, ReadCard, MultiEditBody, MultiEditCard } from "./ReadCard";
 import { WriteBody, WriteCard } from "./WriteCard";
 import { ListAgentsBodyLive, ListAgentsCard, listAgentsStatus, listAgentsTitle } from "./ListAgentsCard";
 import { ToolFileRow } from "./ToolFileRow";
+import { mcpToolIcon } from "./toolIcon";
 import { ToolSearchBody, ToolSearchCard, toolSearchStatus, toolSearchTitle } from "./ToolSearchCard";
 import { ToolShell } from "./ToolShell";
 import type { ToolRegistration } from "./types";
@@ -87,6 +88,9 @@ export function ToolCardHost({ item, dense = false }: { item: ToolItem; dense?: 
   // 因为「没自己的卡片」就在紧凑行里露出英文原名，而只认得出名字的那些要有
   // 「调用工具」前缀（见 `lib/tools.toolCallTitle`）。
   const title = reg ? reg.title(item, t) : toolCallTitle(item.name, t);
+  // 图标：注册过的用自己的；没注册的 MCP 工具看 `mcpToolIcon`（联网 / 浏览器 / 自动化
+  // 各有专属一枚），都没有才回扳手。
+  const Icon = reg?.icon ?? mcpToolIcon(item.name) ?? IconWrench;
   // 文件类工具的摘要就是路径：放进可点的 `ToolFileRow`（带体积与增删行），
   // 否则紧凑模式下这一行只显示一串点了没反应的绝对路径。
   const filePath = FILE_ROW_TOOLS.has(item.name) ? toolPathOf(item.input) : "";
@@ -98,7 +102,7 @@ export function ToolCardHost({ item, dense = false }: { item: ToolItem; dense?: 
     <ToolShell
       item={item}
       dense
-      icon={reg ? <reg.icon size={13} /> : <IconWrench size={13} />}
+      icon={<Icon size={13} />}
       title={title}
       subtitle={
         filePath !== ""

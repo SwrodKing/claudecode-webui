@@ -343,6 +343,36 @@ describe("工具名的中文标题", () => {
     expect(screen.queryByText(/browser_/)).toBeNull();
   });
 
+  // 三组 MCP 工具各有专属图标：一屏里不靠读字也能分出「联网 / 浏览器 / 自动化」。
+  // 断言钉的是每枚图标独有的那段 path（`Icons.tsx` 里各 `Icon` 的 `d`），
+  // 比「有没有 svg」能区分出到底画的是哪一枚。
+  it("三组 MCP 工具各有专属图标，不是通用扳手", () => {
+    const { container: web } = render(
+      <ToolCardHost dense item={tool({ name: "mcp__ccweb-web__web_search", input: {} })} />,
+    );
+    // IconGlobe：那条经线弧。
+    expect(web.querySelector('path[d^="M3.5 12h17"]')).not.toBeNull();
+
+    const { container: browser } = render(
+      <ToolCardHost dense item={tool({ name: "mcp__ccweb-browser__browser_click", input: {} })} />,
+    );
+    // IconMonitor：底座与支架。
+    expect(browser.querySelector('path[d="M8 21h8M12 17v4"]')).not.toBeNull();
+
+    const { container: schedule } = render(
+      <ToolCardHost dense item={tool({ name: "mcp__ccweb__schedule_create", input: {} })} />,
+    );
+    // IconClock：指针。
+    expect(schedule.querySelector('path[d="M12 7.5V12l3 2"]')).not.toBeNull();
+  });
+
+  // 没收录的 MCP 工具仍回扳手：不知道是什么就画通用图标，不猜。
+  it("未收录的 MCP 工具用扳手图标", () => {
+    const { container } = render(<ToolCardHost dense item={tool({ name: "mcp__fs__stat", input: {} })} />);
+    // IconWrench 的那条 `d`。
+    expect(container.querySelector('path[d^="M14.7 6.3"]')).not.toBeNull();
+  });
+
   // 子代理那一行前面是角色词，后面跟任务描述：只写描述的话，读起来像模型自己
   // 说了一句话。描述仍只在同一个位置出现一次（摘要与标题重复时不重复渲染）。
   it("子代理步骤写成「创建子智能体 <描述>」", () => {
