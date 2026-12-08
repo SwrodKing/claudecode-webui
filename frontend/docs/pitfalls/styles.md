@@ -411,14 +411,26 @@
     - 路径从 `ToolFileRow.filePathOf` 取（`file_path` → `path` → `notebook_path`），
       只认第一个的话笔记本类工具会显示成一行没有路径的「编辑笔记本」。
   - **只认得出名字的工具要写「调用工具」前缀，子代理写「创建子智能体」**（`lib/tools.toolCallTitle`
-    + `AgentCard.agentTitle`）：MCP 工具（`mcp__…`，显示时只留最后一段）与 CLI 版本漂移带来的
+    + `AgentCard.agentTitle`）：MCP 工具（`mcp__…`，**未收录时**只留最后一段）与 CLI 版本漂移带来的
     新工具在标题位上**只有一个裸名字**——`web_fetch` / `SomeFutureTool` 看不出这是模型调了一个
-    工具，而不是它自己说了个词。收录过的工具（`TOOL_LABELS`）不加：它们本来就是一句人话
-    （`运行命令` / `读取` / `编辑`），再叠「调用工具」是同一件事说两遍，还从后面的摘要里扣掉
+    工具，而不是它自己说了个词。收录过的工具不加前缀：它们本来就是一句人话
+    （`运行命令` / `读取` / `编辑` / `联网搜索`），再叠「调用工具」是同一件事说两遍，还从后面的摘要里扣掉
     四个字的宽度。子代理那边加的是角色词（`创建子智能体 审查后端`）：只写任务描述的话，
     那一行读起来像一句自然语言，而「子智能体」在页头与右栏标签里已经是固定说法。
     **前缀只加在标题上**：`agentLabel`（按钮、`showSubagent` 的标签、右栏标签页标题）不带头，
     那里写「创建子智能体 …」既长又不像一个名字。
+    - **MCP 工具另有一张短名表**（`lib/tools.MCP_TOOL_LABELS`），别往 `TOOL_LABELS` 里塞：
+      后者是「CLI 内置工具」的清单（收录门槛是「确认过那一版真的存在」），MCP 工具是装上去的
+      服务，名字不归我们定义。查表键是**短名**（`web_search` / `browser_click` /
+      `schedule_create`），所以换服务名不影响。
+      只收语义明确的：`web_search` / `web_fetch` 是内置 `WebSearch` / `WebFetch` 的替代品；
+      `browser_*`（10 个，见 `backend/cmd/ccweb/mcpbrowser.go` 的常量表）与 `schedule_*`
+      （3 个，见 `internal/gateway/schedules_api.go`）是本项目自己的服务，工具名与行为一一对应。
+      第三方服务里名字像不代表行为像，猜错会让标题写一句假话——没收录的照旧回短名
+      （`调用工具 stat`）。
+    - **`lib/subagents.subagentLastAction` 那边仍只截短名**：它在 Zustand 的 selector 里算
+      （拿不到 `t`），拼的是子代理那一行的「此刻在做什么」，不是主流程的步骤标题。
+      两处措辞不同是刻意的，别为了「统一」把 i18n 拖进 selector。
     - **`ToolSearch` 要收录，不能让它走兜底**（用户截图报过）：它是 CLI 的内置工具
       （2.1.325 起 MCP 工具默认延迟加载，模型先 `ToolSearch` 才拿到 schema，见坑库
       search-browser-oauth），不收录时那一行是「调用工具 ToolSearch」——读起来像在调一个

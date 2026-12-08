@@ -57,15 +57,60 @@ const TOOL_LABELS: Record<string, string> = {
 };
 
 /**
+ * MCP 工具的**短名** → 中文显示名（`mcp__ccweb-web__web_search` → `web_search` → 「联网搜索」）。
+ *
+ * 为什么单列一张表而不是塞进 `TOOL_LABELS`：那张表是「CLI 内置工具」的清单
+ * （收录门槛是「确认过那一版真的存在」），MCP 工具是用户装的服务，名字不归我们定义。
+ * 与 `lib/process.MCP_CATEGORY` 同一条思路，**只收语义明确的那些**：
+ *
+ *   - `web_search` / `web_fetch` 是内置 `WebSearch` / `WebFetch` 的替代品（会话里甚至用
+ *     `--disallowedTools WebSearch,WebFetch` 把它们换掉，见坑库 search-browser-oauth）；
+ *   - `ccweb-browser` 那一组是本项目自己的服务（`backend/cmd/ccweb/mcpbrowser*.go`），
+ *     工具名与行为一一对应，不存在「同名不同义」的风险。
+ *
+ * 不收的照旧显示短名（`调用工具 stat`）：第三方服务里名字像不代表行为像，
+ * 猜错会让标题写一句假话。
+ */
+const MCP_TOOL_LABELS: Record<string, string> = {
+  web_search: "联网搜索",
+  web_fetch: "网页抓取",
+  // 内置浏览器（`MCP_TOOL_LABELS` 的收录理由见上）。动词开头，读起来是「这一步在做什么」。
+  browser_open: "打开网页",
+  browser_close: "关闭浏览器",
+  browser_click: "点击元素",
+  browser_type: "填写输入",
+  browser_press: "按键",
+  browser_screenshot: "网页截图",
+  browser_snapshot: "页面快照",
+  browser_text: "读取网页正文",
+  browser_eval: "执行页面脚本",
+  browser_status: "浏览器状态",
+  // 自动化任务的三个工具（与 `present_files` 同在 `ccweb` 服务下）。
+  schedule_list: "列出自动化任务",
+  schedule_create: "新建自动化任务",
+  schedule_edit: "修改自动化任务",
+};
+
+/**
  * 工具显示名；`t` 就是 `useT()` 给的那个（中文 / 英文双串）。
  *
- * **MCP 工具只留最后一段**（`mcp__ccweb-web__web_fetch` → `web_fetch`）：整串前缀
+ * **MCP 工具默认只留最后一段**（`mcp__ccweb-web__web_fetch` → `web_fetch`）：整串前缀
  * `mcp__<服务>__` 占掉标题几乎全部宽度，而「哪一步在做什么」看的是工具名本身。
  * 完整名字留在卡片的 `title` 悬停里（见 `ToolCardHost`），需要时仍查得到归属。
- * 与 `lib/subagents.subagentLastAction` 同一套口径——两处各写一份必然对不上。
+ * 语义明确的那些（`MCP_TOOL_LABELS`）给中文名：`联网搜索` / `网页抓取` / `点击元素` /
+ * `新建自动化任务`——叫 `web_search` / `browser_click` 只让人多猜一层。
+ *
+ * 注意 `lib/subagents.subagentLastAction` 那边**仍然只截短名**：它在 Zustand 的
+ * selector 里算（拿不到 `t`），拼的是子代理那一行的「此刻在做什么」，不是主流程的
+ * 步骤标题。两处措辞不同是刻意的，别为了「统一」把 i18n 拖进 selector。
  */
 export function toolLabel(name: string, t: (zh: string, en?: string) => string): string {
-  if (name.startsWith("mcp__")) return mcpShortName(name);
+  if (name.startsWith("mcp__")) {
+    const short = mcpShortName(name);
+    const zh = MCP_TOOL_LABELS[short];
+    // 英文界面回短名（`web_search` 就是最短说明，与内置 `Bash` / `Read` 同一条口径）。
+    return zh ? t(zh, short) : short;
+  }
   const zh = TOOL_LABELS[name];
   return zh ? t(zh, name) : name;
 }
@@ -77,12 +122,15 @@ export function toolLabel(name: string, t: (zh: string, en?: string) => string):
  * 再加「调用工具」只是同义重复，还从后面的摘要里扣掉四个字的宽度。而 MCP 工具
  * 与 CLI 版本漂移带来的新工具只剩下一个裸名字（`web_fetch` / `SomeFutureTool`），
  * 读者看不出这一行是「模型调用了某个工具」。所以规则是：
- *   - 收录过 → 原样（`toolLabel`）；
- *   - MCP / 未收录 → `调用工具 web_fetch`。
+ *   - 内置收录过 → 原样（`toolLabel`）；
+ *   - MCP 收录过短名 → 也原样（`联网搜索` 同样是「在做什么」，不是术语）；
+ *   - 其余 MCP / 未收录 → `调用工具 web_fetch`。
  * 英文同理（`Call tool web_fetch`）——`Bash` / `Read` 在英文界面上本来就是最短说明。
  */
 export function toolCallTitle(name: string, t: (zh: string, en?: string) => string): string {
-  const known = !name.startsWith("mcp__") && TOOL_LABELS[name] !== undefined;
+  const known = name.startsWith("mcp__")
+    ? MCP_TOOL_LABELS[mcpShortName(name)] !== undefined
+    : TOOL_LABELS[name] !== undefined;
   const label = toolLabel(name, t);
   return known ? label : `${t("调用工具", "Call tool")} ${label}`;
 }

@@ -309,14 +309,38 @@ describe("工具名的中文标题", () => {
 
   // MCP 工具的整串前缀会吃掉标题几乎全部宽度；参数也不显示——这一行只回答
   // 「调用了谁」。完整名字留在卡片的 title 悬停里。
+  //
+  // 用 `stat` 而不是 `web_fetch`：后者已经收录了短名（收成「网页抓取」，见
+  // `lib/tools.MCP_TOOL_LABELS`），拿它测「未收录的工具补前缀」已经不对题。
   it("MCP 调用只显示工具名，不显示参数", () => {
-    render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-web__web_fetch", input: { url: "https://x.test" } })} />);
-    // MCP 工具名同样是「只认得出名字」的那一档：前面补「调用工具」。
-    const name = screen.getByText("调用工具 web_fetch");
+    render(<ToolCardHost dense item={tool({ name: "mcp__fs__stat", input: { path: "/w/a.txt" } })} />);
+    // 未收录的 MCP 工具是「只认得出名字」的那一档：前面补「调用工具」。
+    const name = screen.getByText("调用工具 stat");
     expect(name).toBeInTheDocument();
     // 完整名字在悬停提示里，仍查得到归属。
-    expect(name.getAttribute("title")).toBe("mcp__ccweb-web__web_fetch");
-    expect(screen.queryByText(/https:\/\/x\.test/)).toBeNull();
+    expect(name.getAttribute("title")).toBe("mcp__fs__stat");
+    expect(screen.queryByText(/\/w\/a\.txt/)).toBeNull();
+  });
+
+  // 联网工具给中文名：这条服务本来就是内置 WebSearch/WebFetch 的替代品。
+  it("MCP 的联网工具写成「联网搜索」「网页抓取」", () => {
+    render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-web__web_search", input: { query: "新闻" } })} />);
+    expect(screen.getByText("联网搜索")).toBeInTheDocument();
+    // MCP 调用的摘要照旧被清空（`ToolCardHost` 里 `name.startsWith("mcp__") ? ""`）：
+    // 标题换成中文名不等于把参数也摆上来。
+    expect(screen.queryByText("新闻")).toBeNull();
+    render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-web__web_fetch", input: { url: "https://x.test" } })} />);
+    expect(screen.getByText("网页抓取")).toBeInTheDocument();
+    expect(screen.queryByText("https://x.test")).toBeNull();
+  });
+
+  // 内置浏览器的每一步也是一句人话，不是一串 `browser_*`。
+  it("浏览器操作写成中文说法", () => {
+    render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-browser__browser_click", input: {} })} />);
+    expect(screen.getByText("点击元素")).toBeInTheDocument();
+    render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-browser__browser_screenshot", input: {} })} />);
+    expect(screen.getByText("网页截图")).toBeInTheDocument();
+    expect(screen.queryByText(/browser_/)).toBeNull();
   });
 
   // 子代理那一行前面是角色词，后面跟任务描述：只写描述的话，读起来像模型自己
@@ -337,9 +361,12 @@ describe("工具名的中文标题", () => {
 
   // 45% 的上限是给**摘要**留位置用的。右边那一格是空的时候还按它卡，标题就先被截成
   // 「调用工具 browser_screensh…」，而右侧一片空白（截图复现过）。
+  //
+  // 用 `browser_future` 而不是 `browser_screenshot`：后者已经收录了短名（「网页截图」，
+  // 见 `lib/tools.MCP_TOOL_LABELS`），拿它测「未收录的工具补前缀」不对题。
   it("没有摘要时标题占满整行，不被 45% 提前截断", () => {
-    render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-browser__browser_screenshot", input: {} })} />);
-    const title = screen.getByText("调用工具 browser_screenshot");
+    render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-browser__browser_future", input: {} })} />);
+    const title = screen.getByText("调用工具 browser_future");
     expect(title.className).toContain("flex-1");
     expect(title.className).not.toContain("max-w-[45%]");
   });

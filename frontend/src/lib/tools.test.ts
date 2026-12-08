@@ -124,9 +124,44 @@ describe("toolLabel", () => {
   // 看的是工具名本身；完整名字留在卡片的 title 悬停里。
   it("MCP 工具只留最后一段名字", () => {
     expect(toolLabel("mcp__fs__stat", zh)).toBe("stat");
-    expect(toolLabel("mcp__ccweb-web__web_fetch", zh)).toBe("web_fetch");
     // 不是这个形状时原样返回，不要硬切。
     expect(toolLabel("mcp__malformed", zh)).toBe("mcp__malformed");
+  });
+
+  // 语义与内置工具一一对应的那几个给中文名：这条服务本来就是内置 `WebSearch` 的
+  // 替代品（会话里 `--disallowedTools WebSearch,WebFetch` 把它们换掉了）。
+  it("MCP 的联网工具给中文名", () => {
+    expect(toolLabel("mcp__ccweb-web__web_search", zh)).toBe("联网搜索");
+    expect(toolLabel("mcp__ccweb-web__web_fetch", zh)).toBe("网页抓取");
+    // 别的服务里的同名工具一视同仁：认的是短名。
+    expect(toolLabel("mcp__a2a__web_search", zh)).toBe("联网搜索");
+  });
+
+  // 内置浏览器那一组是本项目自己的服务，工具名与行为一一对应（见
+  // `backend/cmd/ccweb/mcpbrowser.go` 的常量表，10 个一个不多一个不少）。
+  it("内置浏览器的操作各有中文说法", () => {
+    expect(toolLabel("mcp__ccweb-browser__browser_open", zh)).toBe("打开网页");
+    expect(toolLabel("mcp__ccweb-browser__browser_close", zh)).toBe("关闭浏览器");
+    expect(toolLabel("mcp__ccweb-browser__browser_click", zh)).toBe("点击元素");
+    expect(toolLabel("mcp__ccweb-browser__browser_type", zh)).toBe("填写输入");
+    expect(toolLabel("mcp__ccweb-browser__browser_press", zh)).toBe("按键");
+    expect(toolLabel("mcp__ccweb-browser__browser_screenshot", zh)).toBe("网页截图");
+    expect(toolLabel("mcp__ccweb-browser__browser_snapshot", zh)).toBe("页面快照");
+    expect(toolLabel("mcp__ccweb-browser__browser_text", zh)).toBe("读取网页正文");
+    expect(toolLabel("mcp__ccweb-browser__browser_eval", zh)).toBe("执行页面脚本");
+    expect(toolLabel("mcp__ccweb-browser__browser_status", zh)).toBe("浏览器状态");
+  });
+
+  // 收录只认短名：没进表的一律回短名（`调用工具 stat`），不猜。
+  it("表里没有的 MCP 工具仍回短名", () => {
+    expect(toolLabel("mcp__ccweb-browser__browser_future", zh)).toBe("browser_future");
+  });
+
+  // 自动化任务的三个工具（与 `present_files` 同在 `ccweb` 服务下，名字认的是短名）。
+  it("自动化任务的三个工具各有中文说法", () => {
+    expect(toolLabel("mcp__ccweb__schedule_list", zh)).toBe("列出自动化任务");
+    expect(toolLabel("mcp__ccweb__schedule_create", zh)).toBe("新建自动化任务");
+    expect(toolLabel("mcp__ccweb__schedule_edit", zh)).toBe("修改自动化任务");
   });
 });
 
@@ -146,12 +181,20 @@ describe("toolCallTitle", () => {
   // MCP 与版本漂移带来的新工具只剩一个裸名字：不加前缀，读者看不出这一行是
   // 「模型调用了一个工具」。
   it("MCP 与未收录的工具补「调用工具」", () => {
-    expect(toolCallTitle("mcp__ccweb-web__web_fetch", zh)).toBe("调用工具 web_fetch");
+    expect(toolCallTitle("mcp__fs__stat", zh)).toBe("调用工具 stat");
     expect(toolCallTitle("SomeFutureTool", zh)).toBe("调用工具 SomeFutureTool");
+  });
+
+  // 收录过短名的 MCP 工具不补前缀：`联网搜索` 已经是一句「在做什么」。
+  it("收录过的 MCP 工具不加前缀", () => {
+    expect(toolCallTitle("mcp__ccweb-web__web_search", zh)).toBe("联网搜索");
+    expect(toolCallTitle("mcp__ccweb-web__web_fetch", zh)).toBe("网页抓取");
   });
 
   it("英文界面同样区分两档", () => {
     expect(toolCallTitle("Bash", en)).toBe("Bash");
-    expect(toolCallTitle("mcp__ccweb-web__web_fetch", en)).toBe("Call tool web_fetch");
+    expect(toolCallTitle("mcp__fs__stat", en)).toBe("Call tool stat");
+    // 收录过的 MCP 短名在英文界面回短名（`web_search` 就是最短说明）。
+    expect(toolCallTitle("mcp__ccweb-web__web_search", en)).toBe("web_search");
   });
 });
