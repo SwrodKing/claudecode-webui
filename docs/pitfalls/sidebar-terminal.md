@@ -12,13 +12,13 @@
 - **服务端先发 `error`/`exit` 再关连接时，前端不能把状态覆盖成 `closed`**：`TerminalConnection`
   记住最后一次状态，保留真正的失败原因。
 - **右侧栏是「开始页 + 标签页」**（对齐 DSH）：没开标签时是开始页（工作区文件 / Git /
-  执行轨迹 / 新建终端四张卡片，两列网格），**不要自动开「文件」标签**；点卡片才开标签。
-  顶部一排标签，文件 / Git / 轨迹各是单例（已开就切过去），
+  执行轨迹 / 新建终端 / 浏览器五张卡片，两列网格），**不要自动开「文件」标签**；点卡片才开标签。
+  顶部一排标签，文件 / Git / 轨迹 / 浏览器各是单例（已开就切过去），
   终端**每个会话各占一个标签**（`bash`、`bash 2`…），**每个文件也各占一个标签**
   （`file` 种类，标题是文件名、图标按扩展名给：从对话里点文件路径或图片灯箱的
   「在右侧栏打开」都开它，同一个文件再点只切回去。**不要退回「文件」标签里的预览态**
   ——那会把树临时换掉、第二个文件顶掉第一个，翻不回去），标签自带 × 关闭。
-  顶部 `+` **不是菜单，是回到开始页**（`active === ""` 即开始页）：四个入口已经在那四张
+  顶部 `+` **不是菜单，是回到开始页**（`active === ""` 即开始页）：五个入口已经在那五张
   卡片上，再摆一份下拉菜单等于同一件事两个入口。开始页自己不显示 `+`（点了不会有变化）。
   **开始页只是盖在标签面板上面一层**，标签面板照旧只隐藏不卸载（理由同上一条：
   终端里挂着 PTY）；「关掉所有标签回开始页」与「点 `+` 回开始页」是两种状态。
@@ -44,6 +44,65 @@
     所在的轮、必要时扩大「最近 N 条」窗口，再滚过去；目标被「仅最终回答」藏掉时退到这一轮
     的轮头。请求**不由消费方清空**（子代理标签里那份 `MessageList` 也是同一个 store 的
     消费者，谁先挂载谁清掉的话主对话就永远收不到这次跳转），只按 seq 去重。
+- **浏览器标签是 iframe，不是反向代理 / 不是无头浏览器**（`components/right/BrowserPanel`
+  + `lib/browserUrl.ts`）：右侧栏第五张卡片，顶部后退 / 前进 / 刷新 + 地址栏，下面是网页。
+  五条口径，别改：
+  - **不引第二种内核、不加第三种监听、不做 `/api/browser/proxy`**。反向代理要剥
+    `X-Frame-Options` / `frame-ancestors`、重写绝对路径与 cookie 域，还会把「服务端替
+    任何人取任意 URL」做成一个必须自己防 SSRF 的入口；无头浏览器那里已经有
+    `internal/browserbin`（给模型用的），而它对 NAS 是几百 MB 常驻，与坑库
+    「不要改成常驻浏览器」相冲突。
+  - **地址来自模型输出，统一过 `normalizeBrowserUrl`**：只放行 http(s)，`javascript:` /
+    `data:` / `file:` 一律拒绝。存档（localStorage）也是不可信输入，恢复时同样归一化，
+    认不出就丢掉这条标签——不要把那条串塞进 `iframe src`。
+  - **没写协议时按主机补，而且 IP 与域名补的不一样**：域名补 `https`，IP / IPv6 /
+    `localhost` / 单标签主机名（`nas:5000`）补 `http`。局域网设备与开发服务器几乎都没有
+    证书，给它们补 https 的结果是「明明开着的服务打不开」，而错误页上完全看不出是协议
+    猜错了。判据是「主机名里有没有点号」+ IPv4/IPv6 字面量，不要退回「一律 https」。
+    另外 IPv4 必须**单独一条正则**：域名那条要求末段 ≥2 个字母，`192.168.1.5` 会被它
+    整条拒掉（用户看到的是「输 IP 没反应」）。地址栏**始终显示协议**（只去末尾斜杠）：
+    `http://` 与 `https://` 是两个结果不同的地址，那是用户唯一能看出区别的地方。
+  - **iframe 必须带 `sandbox`，且必须给 `allow-same-origin`**（2026-12 修正，别改回去）：
+    不给它时文档处于**不透明源**（`origin=null`），`localStorage` 与 `document.cookie`
+    一访问就抛 `SecurityError`（实测 Chromium 159），而 Next.js 那类应用启动时就读
+    localStorage —— 整页崩成
+    「Application error: a client-side exception has occurred」，且页面里自己什么都说
+    不出来。代价是同源 + `allow-scripts` 是 sandbox 的已知逃逸口（页面里的脚本能摘掉
+    自己那个 iframe 的 sandbox），所以**本应用自身的地址一律不许进 iframe**：入口统一过
+    `canFrameUrl`（`lib/browserUrl`），`isSameOriginAsApp` 按 `window.location.origin`
+    （含端口）比。这条判定是整套安全边界的全部依据，三处调用方（`Markdown` 的
+    `InlineLink`、`BrowserPanel.submit`、`RightSidebar.openBrowserTab`）一个都不能漏。
+  - **30x 由 iframe 自己跟随**（浏览器行为），但**地址栏不会跟着变**：跨域下
+    `contentWindow.location` 不可读（`SecurityError`），拿不到最终地址。所以地址栏的语义
+    是「你请求的地址」，不是「当前渲染的地址」——别为了「跟着跳」去加 `fetch` 预检，
+    那会把每个页面加载两次，还会丢掉 iframe 自己的 cookie 与 POST 语义。
+  - **「正在打开」必须有收尾**：真的挂住的请求（对端不回）永远不来 `load`，只等事件
+    就是一条永远转的圈（`BROWSER_LOAD_TIMEOUT_MS` 12 秒兜底）。注意**被拒绝嵌入的
+    站点仍会派发一次 `load`**（实测 Chromium 159：`X-Frame-Options: DENY` 的 GitHub
+    在 524ms 时给了 load，内核渲染的是一张空错误页）——所以「加载完了」不能当成
+    「看到内容了」，也**判定不了**「拒绝嵌入」与「加载慢」（跨域下 `contentDocument`
+    与 resource timing 一律不可读，沙箱下连 `contentWindow` 属性都拿不到）。
+    界面因此**不在工具栏下面摆常驻横幅**：只在网页区域内盖一条措辞「如果这里是空白」
+    的小提示，每次导航摆一次、由用户点掉。实测（2026-12）：GitHub / 知乎 / 微博 /
+    百度拒绝，腾讯新闻 / 网易 / 掘金可以。
+  - **网页区域的底色跟主题**：容器与 iframe 都走 `bg-canvas`，并且 iframe 要显式
+    `color-scheme: normal`。实测（Chromium 159）**不设**时 iframe 继承
+    `<html data-theme="dark">` 的 `color-scheme: dark`，而内核那张「拒绝嵌入」错误页
+    在 dark 下是**白底**的（深色侧栏里白一块）；`light` / `normal` 下它是**透明画布**，
+    空白处露出元素自己的背景 —— 正好是主题色。站点正文自己的配色改不了，别试图反色。
+  - **对话里的链接落在这里**（`Markdown` 的 `InlineLink` + `store.requestOpenUrl`）：
+    拦的是 http(s)，`mailto:` / 相对路径 / 修饰键点击（Ctrl/⌘/Shift）与右键仍然交给
+    浏览器。**浏览器标签是单例**（每栏一份，与文件 / Git 同一套 `scopedId`）：再点一条
+    链接是换页而不是再开一个 iframe。换工作区时**不收掉**它（网页与 cwd 无关）。
+    **有一个本机开关**（`lib/linkOpen`，设置 → 通用 →「链接在侧栏打开」，默认开）：
+    关掉之后 `ChatPane.openLinkInBrowser` 返回 `false`，正文的 `<a>` 按自己的
+    `target=_blank` 走浏览器新标签页（= 这条功能之前的行为）。它是**本机偏好**、
+    不进 settings.json（与主题 / 过程展示 / 繁忙时的发送行为同一类），且必须让
+    `ChatPane` 在**点击那一刻**读（`linkOpen()`），不能渲染期取值——否则改完设置要
+    刷新页面才生效。
+  - 后退 / 前进走 `travel`（只挪指针），**不能复用 `apply`**：`pushHistory` 会把「后退」
+    当成一次新导航，右边的将来被截断、历史里多出一格（`a → b → a`），按一次后退前进
+    立刻灰掉。刷新走独立的 `reload` 计数（改 `key` 重挂），同一地址重设 `src` 浏览器会短路。
 - **收起整条右侧栏也只隐藏**（`RightSidebarDock`）：`App` 里 `rightOpen` 为 false 时渲染的是
   `<div class="hidden">`，不是不挂载。移动端关抽屉是高频动作，卸载会把顶部标签、当前选中的
   那个、文件预览与终端 PTY 一起丢掉——用户看到的就是「关一下侧栏，标签全没了」；

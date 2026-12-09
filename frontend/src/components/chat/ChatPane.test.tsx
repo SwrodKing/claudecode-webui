@@ -6,6 +6,8 @@ import { useAppStore } from "../../store/useAppStore";
 import { askConfirm } from "../common/SystemDialogs";
 import type { ConversationInfo, SessionInfo } from "../../transport/types";
 import { resetBusyEnterCache, setBusyEnter } from "../../lib/busyEnter";
+import { resetLinkOpenCache, setLinkOpen } from "../../lib/linkOpen";
+import { useSidebarStore } from "../../store/useSidebarStore";
 
 vi.mock("../common/SystemDialogs", () => ({ askConfirm: vi.fn(), askPrompt: vi.fn() }));
 
@@ -59,6 +61,9 @@ beforeEach(() => {
   // 「繁忙时的发送行为」是模块级缓存的偏好：每个用例从默认的「排队」开始。
   localStorage.removeItem("ccweb-busy-enter");
   resetBusyEnterCache();
+  // 「链接在侧栏打开」同理：默认开。
+  localStorage.removeItem("ccweb-link-open");
+  resetLinkOpenCache();
 });
 
 describe("ChatPane 新对话布局", () => {
@@ -240,6 +245,56 @@ describe("ChatPane 指令菜单的技能来源", () => {
     const names = openAndReadNames();
     expect(names).toContain("cli-skill");
     expect(names).not.toContain("disk-only-skill");
+  });
+});
+
+// 对话里链接的去处由「设置 → 通用 → 链接在侧栏打开」决定：开（默认）走右侧栏的
+// 浏览器标签，关掉退回浏览器新标签页（这条功能之前的行为）。
+describe("ChatPane 正文链接的去处", () => {
+  function setupLink() {
+    useSidebarStore.setState({ openRequest: null, openUrlRequest: null, cwd: "/data/ws" });
+    useAppStore.setState({
+      activeId: "c1",
+      conversations: [conv({ messages: 2 })],
+      sessions: [session("c1")],
+      items: {
+        c1: [
+          { id: "u1", seq: 0, ts: 1, kind: "user", text: "看这条", streaming: false },
+          { id: "a1", seq: 1, ts: 2, kind: "assistant", text: "见 [文档](https://example.com/a)", streaming: false },
+        ],
+      },
+      perms: {},
+      inits: {},
+      states: { c1: "ready" },
+      conns: {},
+      usage: {},
+      starting: false,
+      // 历史回放那一档是**跨用例残留**的（store 是模块级的，别的用例会把它置真）：
+      // 留着的话消息区只画占位、不画正文，这条用例就点不到链接。
+      replayingHistory: {},
+      currentWorkspace: "/data/ws",
+      workspaces: [{ path: "/data/ws", name: "ws", created_at: "2026-01-01T00:00:00Z" }],
+    } as never);
+    const onToggleRight = vi.fn();
+    render(
+      <ChatPane onToggleSidebar={() => {}} onAddWorkspace={() => {}} rightOpen={false} onToggleRight={onToggleRight} />,
+    );
+    return { onToggleRight };
+  }
+
+  it("默认：点正文链接登记「在浏览器打开」的请求，并打开右侧栏", () => {
+    const { onToggleRight } = setupLink();
+    fireEvent.click(screen.getByText("文档"));
+    expect(useSidebarStore.getState().openUrlRequest?.url).toBe("https://example.com/a");
+    expect(onToggleRight).toHaveBeenCalled();
+  });
+
+  it("关掉开关：不登记请求、也不开侧栏，交回浏览器", () => {
+    setLinkOpen("browser");
+    const { onToggleRight } = setupLink();
+    fireEvent.click(screen.getByText("文档"));
+    expect(useSidebarStore.getState().openUrlRequest).toBeNull();
+    expect(onToggleRight).not.toHaveBeenCalled();
   });
 });
 

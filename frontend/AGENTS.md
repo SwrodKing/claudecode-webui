@@ -37,6 +37,8 @@ src/
   lib/draftAttachmentStore.ts 草稿附件字节的存取（/api/attachments；失败一律静默降级）
   lib/queue.ts         待发送（插话）队列：入队/删除/编辑/队首、何时能自动发
   lib/busyEnter.ts     「繁忙时的发送行为」偏好：Enter／发送按钮与 Ctrl/⌘+Enter 各用一档（只存本机）
+  lib/linkOpen.ts      「对话里的链接怎么打开」偏好：右侧栏浏览器标签（默认）／浏览器新标签页
+                       （只存本机；`ChatPane` 在点击那一刻读，改完立刻生效）
   lib/shortcuts.ts     应用级快捷键（固定键位）：键位表、物理键解析、浮层/终端/输入法判定（纯函数 + 单测）
   lib/autofill.ts      全局禁用浏览器/密码管理器自动填充（App 挂载时补属性）
   lib/clipboard.ts     复制文本（Clipboard API → execCommand 回退）
@@ -70,6 +72,9 @@ src/
   lib/terminalTouch.ts 内置终端的触摸滚动：单指纵向拖动 → scrollLines（备用屏发方向键）；
                        补的是 xterm 6 的回归，见 ../../../docs/pitfalls/sidebar-terminal.md
   lib/markdownMedia.ts 正文媒体地址解析：`![](路径)` 归一化成工作区相对路径（纯函数）
+  lib/browserUrl.ts   右侧栏「浏览器」标签的地址归一化：只放行 http(s)、没写协议时
+                      域名补 https / IP 与本机补 http、拒绝本应用同源地址（canFrameUrl）、
+                      标签标题取主机名（纯函数；对话里的链接与 iframe src 都过它）
   lib/highlight.ts     语法高亮（shiki + CSS 变量调色板、语言别名、懒加载语法、预算，纯函数优先）
   lib/conversations.ts 对话归属/最近对话排序（纯函数）
   lib/sessionBuckets.ts 按会话 id 分桶的状态操作：moveKey（/clear 换 id）/ dropKey /

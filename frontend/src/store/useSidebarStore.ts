@@ -69,6 +69,18 @@ interface SidebarState {
    */
   consumeOpenFile: () => void;
 
+  /**
+   * 正文里点了一条链接的请求（「在右侧栏的浏览器标签里打开」）。
+   *
+   * 与 `openRequest` 同一条形状（单调 `seq` + 一次性消费），理由也一样：消费方
+   * （`RightSidebar`）关掉再打开会重新挂载、`ref` 归零，不留序号就会重放一遍。
+   * 分开两个键而不是复用 `openRequest`：文件那条的负载是**工作区相对路径**，
+   * 这条是**绝对 URL**，混在一个类型里等于让每个消费方都去猜这是哪一种。
+   */
+  openUrlRequest: { url: string; seq: number } | null;
+  requestOpenUrl: (url: string) => void;
+  consumeOpenUrl: () => void;
+
   loadRepos: () => Promise<void>;
 }
 
@@ -84,6 +96,8 @@ interface SidebarState {
  * 序号只需要「同一个引用里严格递增」，**绝不能回退**。
  */
 let openSeq = 0;
+/** 「在浏览器里打开」的序号源：与 `openSeq` 同一条规则（只增不减），独立计数。 */
+let openUrlSeq = 0;
 /** 切 cwd 时递增；迟到的响应发现 epoch 变了就直接丢弃。 */
 let epoch = 0;
 /** 刷新/隐藏开关时递增；只用于丢弃过期的目录树响应。 */
@@ -100,6 +114,7 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   repos: [],
   cwdRepo: "",
   openRequest: null,
+  openUrlRequest: null,
 
   setCwd: async (cwd) => {
     /**
@@ -236,6 +251,18 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   consumeOpenFile: () => {
     if (get().openRequest === null) return;
     set({ openRequest: null });
+  },
+
+  requestOpenUrl: (url) => {
+    const target = url.trim();
+    if (!target) return;
+    openUrlSeq += 1;
+    set({ openUrlRequest: { url: target, seq: openUrlSeq } });
+  },
+
+  consumeOpenUrl: () => {
+    if (get().openUrlRequest === null) return;
+    set({ openUrlRequest: null });
   },
 
 }));

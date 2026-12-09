@@ -436,6 +436,92 @@ describe("RightSidebar 换工作区", () => {
     expect(screen.queryByText(/FILE-TAB/)).toBeNull();
     expect(screen.queryByRole("button", { name: "a.ts" })).toBeNull();
   });
+
+  // 网页与工作区无关：用户正在看的那篇文章不该因为切了个目录就被关掉
+  // （它也是唯一一个「重新加载才有内容」的标签，关掉等于让人从头再翻一遍）。
+  it("换工作区保留浏览器标签", () => {
+    const onClose = vi.fn();
+    const r = render(<RightSidebar cwd="/w" onClose={onClose} />);
+    act(() => {
+      useSidebarStore.setState({ openUrlRequest: { url: "https://example.com/a", seq: 1 } });
+    });
+    expect(screen.getByLabelText("地址栏")).toBeInTheDocument();
+
+    r.rerender(<RightSidebar cwd="/w2" onClose={onClose} />);
+    expect(screen.getByLabelText("地址栏")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^example\.com/ })).toBeInTheDocument();
+  });
+});
+
+describe("RightSidebar 浏览器标签", () => {
+  beforeEach(() => {
+    useSidebarStore.setState({ openRequest: null, openUrlRequest: null, cwd: "/w" });
+  });
+
+  /**
+   * 开始页那张卡片。
+   *
+   * 按描述文字找而不是按标题：空面板的**标签**也叫「浏览器」（还没有地址，
+   * 没有主机名可写），开过一次之后这两个同名按钮会同时出现在 DOM 里
+   * （标签只隐藏不卸载）。
+   */
+  const openBrowser = () => fireEvent.click(screen.getByRole("button", { name: /打开网页/ }));
+
+  it("开始页有「浏览器」卡片，点开是一个空面板（还没有地址）", () => {
+    setup();
+    expect(screen.getByRole("button", { name: /^浏览器/ })).toBeInTheDocument();
+    openBrowser();
+    expect(screen.getByLabelText("地址栏")).toBeInTheDocument();
+    expect(screen.getByText("在地址栏输入网址")).toBeInTheDocument();
+  });
+
+  it("浏览器标签是单例：再点一次卡片只切回去", () => {
+    setup();
+    openBrowser();
+    openStart();
+    openBrowser();
+    expect(screen.getAllByLabelText("地址栏")).toHaveLength(1);
+  });
+
+  // 对话里的链接落在这里：登记请求 → 侧栏把它变成浏览器标签。
+  it("「在浏览器打开」的请求开标签并导航", async () => {
+    setup();
+    act(() => {
+      useSidebarStore.getState().requestOpenUrl("https://news.qq.com/rain/a/1");
+    });
+    await waitFor(() => expect(screen.getByLabelText("地址栏")).toBeInTheDocument());
+    const box = document.querySelector("iframe") as HTMLIFrameElement;
+    expect(box.getAttribute("src")).toBe("https://news.qq.com/rain/a/1");
+    // 标题是主机名（右侧栏窄，整条 URL 会被截成认不出来的样子）。
+    expect(screen.getByRole("button", { name: /^news\.qq\.com/ })).toBeInTheDocument();
+    // 一次性请求：消费掉之后不再重放。
+    expect(useSidebarStore.getState().openUrlRequest).toBeNull();
+  });
+
+  it("同一栏再点一条链接：换页而不是再开一个标签", async () => {
+    setup();
+    act(() => {
+      useSidebarStore.getState().requestOpenUrl("https://a.example/1");
+    });
+    await waitFor(() => expect(screen.getByLabelText("地址栏")).toBeInTheDocument());
+    act(() => {
+      useSidebarStore.getState().requestOpenUrl("https://b.example/2");
+    });
+    await waitFor(() =>
+      expect((document.querySelector("iframe") as HTMLIFrameElement).getAttribute("src")).toBe("https://b.example/2"),
+    );
+    expect(screen.getAllByLabelText("地址栏")).toHaveLength(1);
+  });
+
+  // 地址来自模型输出：`javascript:` 一旦塞进 iframe src 就等于在应用同源里跑脚本。
+  it("认不出的地址不会塞进 iframe", async () => {
+    setup();
+    act(() => {
+      useSidebarStore.getState().requestOpenUrl("javascript:alert(1)");
+    });
+    await waitFor(() => expect(screen.getByLabelText("地址栏")).toBeInTheDocument());
+    expect(document.querySelector("iframe")).toBeNull();
+  });
 });
 
 describe("RightSidebar 刷新后恢复标签", () => {

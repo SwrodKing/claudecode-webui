@@ -36,7 +36,8 @@ import { runningTool } from "../../lib/process";
 import { formatTokens, type UsageSnapshot } from "../../lib/usage";
 import { draftKeyFor } from "../../lib/drafts";
 import { useBusyEnter } from "../../lib/busyEnter";
-import { MarkdownMediaContext, type MarkdownMedia } from "../common/Markdown";
+import { linkOpen, opensInBrowserTab } from "../../lib/linkOpen";
+import { MarkdownLinkContext, MarkdownMediaContext, type MarkdownMedia } from "../common/Markdown";
 import { ImageLightbox } from "./ImageLightbox";
 import { ToolCwdContext, ToolOpenFileContext } from "../tools/ToolFileRow";
 import { HeroDotsBackdrop } from "./HeroDotsBackdrop";
@@ -173,6 +174,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   // 正文图片的放大查看：会话 cwd 决定相对路径的解析基准，图片本体走 /api/fs/raw。
   const [lightbox, setLightbox] = useState<{ src: string; alt: string; rel?: string } | null>(null);
   const requestOpenFile = useSidebarStore((s) => s.requestOpenFile);
+  const requestOpenUrl = useSidebarStore((s) => s.requestOpenUrl);
   const media = useMemo<MarkdownMedia | null>(() => {
     const cwd = session?.cwd;
     if (!cwd) return null;
@@ -189,6 +191,26 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
     requestOpenFile(path);
     if (!rightOpen) onToggleRight();
   }, [requestOpenFile, rightOpen, onToggleRight]);
+
+  /**
+   * 正文里的链接 → **右侧栏的「浏览器」标签**（不是新标签页、也不是系统浏览器）。
+   *
+   * 与 `openFileInSidebar` 同一条顺序：先登记请求、再开侧栏——`RightSidebarDock`
+   * 要 open 才挂载，挂载之后才消费那条请求，倒过来就什么都不发生。
+   *
+   * **设置 → 通用 →「链接打开方式」关掉时走另一条**：返回 `false`，让正文里的
+   * `<a>` 按它自己的 `target=_blank` 走浏览器新标签页（改造之前的行为）。
+   *
+   * 返回 `false` 时正文里的 `<a>` 会按原样走浏览器（相对路径、`mailto:`、
+   * 认不出的地址也归那条路，见 `Markdown` 的 `InlineLink`）。
+   */
+  const openLinkInBrowser = useCallback((url: string) => {
+    if (!url) return false;
+    if (!opensInBrowserTab(linkOpen())) return false;
+    requestOpenUrl(url);
+    if (!rightOpen) onToggleRight();
+    return true;
+  }, [requestOpenUrl, rightOpen, onToggleRight]);
   // 切对话时收起灯箱：它是"上一个对话里那张图"的临时状态，留着会盖住新对话。
   useEffect(() => setLightbox(null), [activeId]);
   /**
@@ -665,6 +687,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
 
   return (
     <MarkdownMediaContext.Provider value={media}>
+    <MarkdownLinkContext.Provider value={openLinkInBrowser}>
     <div className="flex h-full min-h-0 flex-col bg-canvas">
       <TopBar
         session={session}
@@ -1052,6 +1075,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
         setLightbox(null);
       }}
     />
+    </MarkdownLinkContext.Provider>
     </MarkdownMediaContext.Provider>
   );
 }

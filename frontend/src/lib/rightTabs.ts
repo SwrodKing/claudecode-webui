@@ -16,7 +16,9 @@
 //   - **localStorage 里的东西不可信**：id / kind / pane 一律按 kind + pane 重建，
 //     不照抄存档里的串；份数、终端数量、比例都夹在合法区间里。
 
-export type RightTabKind = "files" | "git" | "terminal" | "subagent" | "trace" | "file";
+import { browserTabLabel, normalizeBrowserUrl } from "./browserUrl";
+
+export type RightTabKind = "files" | "git" | "terminal" | "subagent" | "trace" | "file" | "browser";
 /** 分栏后的两栏；不分栏时所有标签都算在 `a` 栏。 */
 export type RightPane = "a" | "b";
 
@@ -37,6 +39,15 @@ export interface RightTab {
    * 看到的是同一个面板被反复替换，翻不回去刚才那个。
    */
   path?: string;
+  /**
+   * 浏览器标签：打开时的地址（**已经归一化过**，见 `lib/browserUrl`）。
+   *
+   * 它与文件标签不同，**一个标签就够**：标签自己记着当前页（`BrowserPanel` 的
+   * 前进后退历史），对话里点第二条链接再开一个新标签，等于每点一条就多一个
+   * 装着网页的 iframe（每个都是一整页站点资源，NAS 与手机都吃不消）。
+   * 所以地址变了就切过去并刷新那一份，标签本身不动。
+   */
+  url?: string;
 }
 
 export interface RightTabsState {
@@ -58,7 +69,7 @@ const STORAGE_KEY = "ccweb-right-tabs";
 export const MAX_TERMINALS = 8;
 /** 存档本身的份数上限（只防一份被写坏的存档把界面撑爆）。 */
 const MAX_TABS = 32;
-const KINDS: readonly RightTabKind[] = ["files", "git", "terminal", "subagent", "trace", "file"];
+const KINDS: readonly RightTabKind[] = ["files", "git", "terminal", "subagent", "trace", "file", "browser"];
 const TERM_ID = /^term-(\d{1,4})$/;
 const FILE_ID = /^file-(\d{1,4})$/;
 
@@ -106,6 +117,13 @@ function parseTab(raw: unknown): RightTab | null {
       sessionId,
       agentId,
     };
+  }
+  if (v.kind === "browser") {
+    // 地址要重新归一化：存档是**不可信输入**，而且旧版本可能存过一个现在看不上的
+    // 协议（`javascript:`）。归一化不过就丢掉这条标签，别让一个空壳标签留在条上。
+    const url = normalizeBrowserUrl(text(v.url, 4096));
+    if (!url) return null;
+    return { id: `browser-${v.pane}`, kind: "browser", label: browserTabLabel(url), pane: v.pane, url };
   }
   // 文件 / Git / 轨迹在每一栏各占一份：id 由 kind + pane 决定，标题按当前语言给
   // （调用方填，见 `restoreTabs`），存档里那一份可能是切换语言之前的。

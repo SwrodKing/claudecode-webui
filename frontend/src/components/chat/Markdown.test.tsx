@@ -1,6 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { Markdown, MarkdownMediaContext, fenceBanner, parseBlocks, renderInline, splitFences } from "../common/Markdown";
+import {
+  Markdown,
+  MarkdownLinkContext,
+  MarkdownMediaContext,
+  fenceBanner,
+  parseBlocks,
+  renderInline,
+  splitFences,
+} from "../common/Markdown";
 
 describe("splitFences", () => {
   it("分隔代码块与正文", () => {
@@ -55,6 +63,58 @@ describe("Markdown 块级结构", () => {
   it("拒绝 javascript: 链接", () => {
     const { container } = render(<Markdown text={"[x](javascript:alert(1))"} />);
     expect(container.querySelector("a")).toBeNull();
+  });
+
+  // 对话区提供 `MarkdownLinkContext` 之后，点链接改成在右侧栏的浏览器标签里打开
+  // ——手机从 WebView 里被丢去系统浏览器，回来还得重新找回这条对话。
+  describe("链接去处", () => {
+    const renderWith = (text: string, onLink: (url: string) => boolean) =>
+      render(
+        <MarkdownLinkContext.Provider value={onLink}>
+          <Markdown text={text} />
+        </MarkdownLinkContext.Provider>,
+      );
+
+    it("有处理函数时拦下 http(s) 链接、不再新开标签页", () => {
+      const open = vi.fn(() => true);
+      const { container } = renderWith("见 [文档](https://example.com/a)", open);
+      const a = container.querySelector("a")!;
+      // `target=_blank` 仍然留着：右键「在新标签页打开」「复制链接」靠它。
+      expect(a.getAttribute("target")).toBe("_blank");
+      fireEvent.click(a);
+      expect(open).toHaveBeenCalledWith("https://example.com/a");
+    });
+
+    it("没有处理函数时保持原样（新标签页）", () => {
+      const { container } = render(<Markdown text={"见 [文档](https://example.com)"} />);
+      const a = container.querySelector("a")!;
+      fireEvent.click(a);
+      // jsdom 不会真的导航，但事件不该被拦掉（拦了就等于点了没反应）。
+      expect(a.getAttribute("href")).toBe("https://example.com");
+    });
+
+    it("相对路径与 mailto 不交给浏览器标签（那里显示不了）", () => {
+      const open = vi.fn(() => true);
+      const { container } = renderWith("[本地](./a.md) [写信](mailto:a@b.c)", open);
+      for (const a of Array.from(container.querySelectorAll("a"))) fireEvent.click(a);
+      expect(open).not.toHaveBeenCalled();
+    });
+
+    it("修饰键点击留给浏览器（新标签页 / 新窗口是用户的明确意图）", () => {
+      const open = vi.fn(() => true);
+      const { container } = renderWith("[文档](https://example.com)", open);
+      fireEvent.click(container.querySelector("a")!, { metaKey: true });
+      fireEvent.click(container.querySelector("a")!, { ctrlKey: true });
+      fireEvent.click(container.querySelector("a")!, { shiftKey: true });
+      expect(open).not.toHaveBeenCalled();
+    });
+
+    it("远程图片的链接也走同一条路", () => {
+      const open = vi.fn(() => true);
+      const { container } = renderWith("![封面](https://example.com/a.png)", open);
+      fireEvent.click(container.querySelector("a")!);
+      expect(open).toHaveBeenCalledWith("https://example.com/a.png");
+    });
   });
 
   it("斜体与删除线", () => {

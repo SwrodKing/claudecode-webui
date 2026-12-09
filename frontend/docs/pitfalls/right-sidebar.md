@@ -3,11 +3,11 @@
 > 从 frontend/AGENTS.md「不可破坏的约定」拆出（规则 13、21、32、33、35）。每一条都已在代码里修好——**别改回去**。
 
 13. **右侧栏是「开始页 + 标签页」**：没有标签时显示开始页——工作区文件 / Git /
-    执行轨迹 / 新建终端四张卡片，**不要自动打开「文件」标签**；栅格用**容器查询**（`@container` +
+    执行轨迹 / 新建终端 / 浏览器五张卡片，**不要自动打开「文件」标签**；栅格用**容器查询**（`@container` +
     `@min-[21rem]:grid-cols-2`）而不是视口断点：右侧栏宽度是拖出来的，与 viewport 无关，
     窄了排成一列，否则描述会被折成「浏览工作区文 / 件」这种断字。描述仍要短到一行放得下；
-    点卡片才开标签。顶部一排标签（文件 / Git / 轨迹 / 每个终端各一个），
-    标签自带 × 关闭；文件、Git 与轨迹是单例，终端每次都新建（上限 8，标签名 `bash`、`bash 2`…）。
+    点卡片才开标签。顶部一排标签（文件 / Git / 轨迹 / 浏览器 / 每个终端各一个），
+    标签自带 × 关闭；文件、Git、轨迹与浏览器是单例，终端每次都新建（上限 8，标签名 `bash`、`bash 2`…）。
     **轨迹标签不新起数据源**：`TracePanel` 只消费 `items[activeId]`，经 `lib/trace.traceTurns`
     折成「一轮一条时间线」。三条口径别改（详见根 AGENTS 坑库 [`4.5`](../../../docs/pitfalls/sidebar-terminal.md)）：模型请求的落盘判定要把
     `tool_use` 算进去、工具耗时认 `ToolItem.doneAt`（不是 `ts`）、段间空隙**不填**。
@@ -65,6 +65,26 @@
     页面跳转，应用页面被顶掉、WS 跟着断开重连（踩过）。`<a>` 也带不上 Authorization 头，
     token 只能放 query；blob 路径不会把大文件读进内存（超限自动退回 iframe），
     目录仍由后端打包成 zip，前端不自己遍历。
+    **浏览器标签**（`components/right/BrowserPanel` + `lib/browserUrl.ts`）：
+    地址**统一过 `normalizeBrowserUrl`**（只放行 http(s)；`javascript:` / `data:` / `file:`
+    一律拒绝，模型输出不可信，存档也不可信）。**没写协议时域名补 https、IP / 本机 /
+    单标签主机名补 http**（局域网服务没有证书，补错就是「明明开着却打不开」），地址栏
+    始终显示协议。iframe 必须带 `sandbox`，且**必须给 `allow-same-origin`**：不给时文档是
+    不透明源，`localStorage` 一访问就 `SecurityError`，Next.js 那类站点整页崩成
+    `Application error`。代价（同源 + 脚本可摘掉自己的 sandbox）由「**本应用自身的地址
+    不许进 iframe**」挡着，入口统一过 `canFrameUrl`（三处调用方一个都不能漏）。
+    它是每栏一份的**单例**——对话里再点一条链接是换页（历史在
+    `BrowserPanel` 里），不是再开一个 iframe。被 `X-Frame-Options` 拒掉的站点**仍会
+    派发一次 `load`**（渲染的是空错误页），所以「加载完了」不等于「看到内容了」，
+    「正在打开」的收尾只能靠 12 秒超时（`BROWSER_LOAD_TIMEOUT_MS`）兜「真的挂住」；
+    **判定不了**「拒绝嵌入」与「很慢」——工具条下面**不要摆常驻横幅**，只在网页区域内
+    盖一条措辞「如果这里是空白」的提示（每次导航摆一次、用户点掉即收）。
+    网页区域底色走 `bg-canvas`，iframe 还要显式 `color-scheme: normal`：内核的错误页
+    在 `dark` 下是白底那张图，`light`/`normal` 下才是透明画布。
+    **30x 由 iframe 自己跟随**，但跨域下 `contentWindow.location` 不可读，地址栏停在
+    「你请求的地址」——别为了让它跟着跳去加 `fetch` 预检（每个页面会加载两次）。
+    后退 / 前进只挪历史指针（`travel`），**不要复用会入栈的 `apply`**；刷新靠独立的
+    `reload` 计数改 `key`（同一地址重设 `src` 浏览器会短路）。完整口径见根坑库 4.5。
 14. 文件树/Git 面板的所有请求走 `useSidebarStore`；路径使用后端返回的 POSIX 相对路径，
     不要自己拼绝对路径。切换工作区由 `RightSidebar` 统一 `setCwd`，子面板不要重复调用。
 15. Git 的 `MM` 文件必须同时出现在暂存与更改两组，各自用本侧行数；不要把两侧相加。

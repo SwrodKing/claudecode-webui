@@ -1,4 +1,5 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { canFrameUrl } from "../../lib/browserUrl";
 import { isPreviewableImage, resolveMedia } from "../../lib/markdownMedia";
 import { rawFileUrl } from "../../lib/runtime";
 import { CodeBlock } from "./CodeBlock";
@@ -28,6 +29,19 @@ export interface MarkdownMedia {
 }
 
 export const MarkdownMediaContext = createContext<MarkdownMedia | null>(null);
+
+/**
+ * 正文里 `<a>` 的去处。
+ *
+ * 默认（没有 provider）是 `target=_blank`：浏览器开一个新标签页。对话区提供它之后，
+ * 点链接改成**在右侧栏的浏览器标签里打开**——这才是「应用内浏览器」的意义，
+ * 不然手机从 WebView 里被丢去系统浏览器，回来还得重新找回这条对话。
+ *
+ * 只拦**能交给浏览器标签的地址**（`canFrameUrl`：http/https 且不是本应用自身）。
+ * 相对路径、`mailto:`、以及指向本应用自己的地址一律不动，仍按 `<a>` 原本的语义走
+ * ——后者不能进 iframe 的原因见 `lib/browserUrl` 的 `isSameOriginAsApp`。
+ */
+export const MarkdownLinkContext = createContext<((url: string) => boolean) | null>(null);
 
 /** 按 ``` 围栏切分文本；未闭合的围栏按普通文本处理，避免整段丢失。 */
 export function splitFences(text: string): Segment[] {
@@ -129,19 +143,47 @@ function renderImage(alt: string, src: string, media: MarkdownMedia | null, key:
     const href = target.kind === "remote" ? target.url : undefined;
     if (!href) return <span key={key}>{raw}</span>;
     return (
-      <a
-        key={key}
-        href={href}
-        target="_blank"
-        rel="noreferrer noopener"
-        className="text-brand underline decoration-brand/40 underline-offset-2 hover:decoration-brand"
-      >
+      <InlineLink key={key} href={href}>
         {alt || src}
-      </a>
+      </InlineLink>
     );
   }
   // 解析不了就退回字面文本：宁可显示原文，也不要生成一个点开 404 的链接。
   return <span key={key}>{raw}</span>;
+}
+
+/**
+ * 正文里的一条链接。
+ *
+ * 默认行为是浏览器的 `target=_blank`（新标签页）；对话区通过 `MarkdownLinkContext`
+ * 装了一个处理函数之后，http(s) 链接改成在右侧栏的浏览器标签里打开。
+ *
+ * 两条必须守住的细节：
+ *   - **只拦 http(s)**：`mailto:`、相对路径、锚点交给浏览器本身，界面里没有对应的
+ *     容器可以显示它们；
+ *   - **`onClick` 里 `preventDefault` 之前先问「有没有人接」**：没人接时不能拦，
+ *     拦了就等于一个点了没反应的链接。
+ * 三种「我自己来开」的意图仍然交给浏览器：新窗口打开（移动端是系统的「长按 /
+ * 新标签」）、按住修饰键（Ctrl/⌘ 点击是新标签、Shift 是新窗口）。
+ */
+function InlineLink({ href, children }: { href: string; children: ReactNode }) {
+  const open = useContext(MarkdownLinkContext);
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer noopener"
+      className="text-brand underline decoration-brand/40 underline-offset-2 hover:decoration-brand"
+      onClick={(event) => {
+        if (!open || !canFrameUrl(href)) return;
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        open(href);
+      }}
+    >
+      {children}
+    </a>
+  );
 }
 
 /** 行内 `code`、图片、**bold**、*italic*、~~del~~、[链接](url)，不做 HTML 注入。 */
@@ -179,15 +221,9 @@ export function renderInline(s: string, keyPrefix = "i", media: MarkdownMedia | 
       const href = link ? safeHref(link[2]) : undefined;
       if (link && href) {
         out.push(
-          <a
-            key={key}
-            href={href}
-            target="_blank"
-            rel="noreferrer noopener"
-            className="text-brand underline decoration-brand/40 underline-offset-2 hover:decoration-brand"
-          >
+          <InlineLink key={key} href={href}>
             {renderInline(link[1], key, media)}
-          </a>,
+          </InlineLink>,
         );
       } else {
         out.push(<span key={key}>{token}</span>);

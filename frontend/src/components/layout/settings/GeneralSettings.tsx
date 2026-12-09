@@ -17,8 +17,10 @@ import {
 } from "../../../lib/viewMode";
 import { isValidWaitLabel, setWaitLabel, useWaitLabel, waitLabelWidth, WAIT_LABEL_MAX } from "../../../lib/waitLabel";
 import { BUSY_ENTER_BEHAVIORS, setBusyEnter, useBusyEnter, type BusyEnterBehavior } from "../../../lib/busyEnter";
+import { setLinkOpen, useLinkOpen } from "../../../lib/linkOpen";
 import { detectPlatform, keyboardHint, keysOf } from "../../../lib/shortcuts";
 import { Button } from "../../common/Button";
+import { Switch } from "../../common/Switch";
 import { Select } from "../../common/Select";
 import { Segmented, SETTINGS_INPUT, SETTINGS_INPUT_INVALID, SettingRow, SettingRows, SettingsPage, Stepper } from "./Section";
 import { useSettingsSaveToast } from "./SettingsToast";
@@ -64,6 +66,8 @@ export function GeneralSettings() {
   // 回合进行中的发送行为（对齐 DSH 的「繁忙时的发送行为」）：Enter 与发送按钮共用一档，
   // Ctrl/⌘+Enter 永远用另一档。只存本机，和过程展示同理。
   const busyEnter = useBusyEnter();
+  // 对话里的链接去处（只存本机，与过程展示同理）。
+  const linkTarget = useLinkOpen();
   // 速查面板的开关住在 store 里（`App` 挂的那一份要能从这里打开）。
   const setShortcutsOpen = useAppStore((s) => s.setShortcutsOpen);
   // 键帽按接收输入的设备给：NAS 是 Linux，但用户可能在 mac 上开这个页面。
@@ -308,6 +312,19 @@ export function GeneralSettings() {
               label: behavior === "queue" ? t("排队发送", "Queue") : t("插话发送", "Steer"),
             }))}
             menuWidth={140}
+          />
+        </SettingRow>
+
+        {/* 对话里的链接去处：默认在右侧栏的「浏览器」标签里打开（对话不离开当前页），
+            关掉就退回浏览器新标签页——那是这条功能之前的行为。只存本机。 */}
+        <SettingRow
+          title={t("链接在侧栏打开", "Open links in sidebar")}
+          desc={t("对话里的链接在右侧栏的浏览器标签里打开。", "Links in the chat open in the sidebar browser tab.")}
+        >
+          <Switch
+            label={t("链接在侧栏打开", "Open links in sidebar")}
+            checked={linkTarget === "tab"}
+            onChange={(next) => setLinkOpen(next ? "tab" : "browser")}
           />
         </SettingRow>
 
