@@ -143,7 +143,22 @@ function subagentSettled(item: ToolItem): boolean {
  * `running` 是「这条会话此刻在不在跑」（与 `turnSpans` 同一个口径）；`now` 只影响
  * 还在跑的轮次与工具的长度，纯函数便于单测。
  */
-export function traceTurns(items: Item[], running = true, now = Date.now()): TraceTurn[] {
+export function traceTurns(
+  items: Item[],
+  running = true,
+  now = Date.now(),
+  /**
+   * **整份**轮清单（后端 `turns`，与分页窗口无关）。
+   *
+   * 分页时窗口的第一轮往往是**半截**的：它的轮首 user 行在更早那一页里，`items`
+   * 里根本没有 → `prompt` 为空、`durationMs` 从窗口首条算起（于是显示「+0ms」），
+   * 界面上就是「这一轮没有用户输入」+ 一堆 0 毫秒的步骤（用户截图报的正是这个）。
+   *
+   * 这里只用来**补第一轮的提问预览**：轮清单里那条 `prompt` 是后端从整份日志里
+   * 取的，正是缺的那一句。其余轮次仍按 `items` 算（它们是完整的）。
+   */
+  outline?: readonly { seq: number; prompt?: string }[],
+): TraceTurn[] {
   const spans = turnSpans(items, running);
   const out: TraceTurn[] = [];
 
@@ -310,13 +325,27 @@ export function traceTurns(items: Item[], running = true, now = Date.now()): Tra
     }
 
     outSpans.sort((a, b) => a.start - b.start || a.end - b.end);
+    // 分页窗口的第一轮常常是半截的：它的轮首 user 行在更早那一页里，`items` 里
+    // 根本没有，于是 `prompt` 空着、界面上写「这一轮没有用户输入」。用整份轮清单
+    // 里对应的那一条补上（后端从完整日志取的，正是缺的那一句）。
+    //
+    // **对齐方式**：窗口是整份转录的**尾部** N 轮（后端按轮切，切点必在轮首），
+    // 所以窗口第 i 轮 = 清单倒数第 (total - i) 轮。这里只处理 index 0。
+    //
+    // **只补空的**：窗口内完整的轮次仍以 `items` 为准——那是这一页的真实内容，
+    // 而轮清单的 prompt 是截断过的预览。
+    let outlinePrompt = "";
+    if (index === 0 && !prompt && outline && outline.length > spans.length) {
+      const offset = outline.length - spans.length;
+      outlinePrompt = (outline[offset]?.prompt ?? "").trim();
+    }
     out.push({
       index,
       start,
       end: Math.max(turnEnd, start + 1),
       finished: span.finished,
       durationMs: span.durationMs,
-      prompt,
+      prompt: prompt || clip(outlinePrompt, DETAIL_MAX),
       model: model || undefined,
       spans: outSpans,
       toolCount,

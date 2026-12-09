@@ -134,7 +134,10 @@ export function TracePanel({ active = true, onJump }: { active?: boolean; onJump
   const showSubagent = useAppStore((s) => s.showSubagent);
 
   const now = useNow(active && running);
-  const turns = useMemo(() => traceTurns(items, running, now), [items, running, now]);
+  // **整份**轮清单（后端给的，与分页窗口无关）。只用来补窗口第一轮的提问预览：
+  // 那一轮常常是半截的（轮首 user 行在更早的页里），不补就显示「这一轮没有用户输入」。
+  const outline = useAppStore((s) => (sid ? s.historyPages[sid]?.turns : undefined));
+  const turns = useMemo(() => traceTurns(items, running, now, outline), [items, running, now, outline]);
   /** null = 跟着最后一轮走；点过总览条之后就固定在看那一轮。 */
   const [selected, setSelected] = useState<number | null>(null);
   const index = Math.min(selected ?? turns.length - 1, Math.max(0, turns.length - 1));

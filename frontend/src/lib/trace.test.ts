@@ -319,3 +319,39 @@ describe("normalize 为轨迹补的两个字段", () => {
     expect(items[0]).toMatchObject({ kind: "assistant", model: "claude-opus-4-1" });
   });
 });
+
+// 分页窗口的第一轮常是半截的：它的轮首 user 行在更早那一页里，`items` 里没有。
+// 不补的话界面上写「这一轮没有用户输入」+ 一堆 0 毫秒的步骤（用户截图报的正是这个）。
+describe("traceTurns 用整份轮清单补首轮提问", () => {
+  const items = [
+    { id: "i1", seq: 0, ts: 1000, kind: "tool", toolUseId: "t1", name: "Agent", input: {}, result: "ok", doneAt: 1000 },
+    { id: "i2", seq: 1, ts: 1000, kind: "assistant", text: "结论", streaming: false },
+  ] as never[];
+
+  it("窗口首轮缺提问时，从整份清单补上", () => {
+    // 整份 3 轮，窗口只有最后 1 轮 → 对齐到 outline[2]。
+    const outline = [
+      { seq: 0, prompt: "第一问" },
+      { seq: 10, prompt: "第二问" },
+      { seq: 20, prompt: "第三问" },
+    ];
+    const turns = traceTurns(items, false, 2000, outline);
+    expect(turns).toHaveLength(1);
+    expect(turns[0].prompt).toBe("第三问");
+  });
+
+  it("窗口里本来就有提问时不覆盖（以这一页为准）", () => {
+    const withPrompt = [
+      { id: "u1", seq: 0, ts: 900, kind: "user", text: "窗口里的提问" },
+      ...items,
+    ] as never[];
+    const outline = [{ seq: 0, prompt: "整份清单里的" }];
+    const turns = traceTurns(withPrompt, false, 2000, outline);
+    expect(turns[0].prompt).toBe("窗口里的提问");
+  });
+
+  it("没有整份清单时行为不变", () => {
+    const turns = traceTurns(items, false, 2000);
+    expect(turns[0].prompt).toBe("");
+  });
+});
