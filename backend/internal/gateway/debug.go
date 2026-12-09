@@ -83,7 +83,20 @@ func (s *Server) serveDebug() http.Handler {
 		// `/_debug` 是这条通道独有的诊断端点：它在 mux **之外**拦下来，所以主入口
 		// （unix socket / TCP 端口）上请求同一路径仍然是 SPA 回退，不会多出一个
 		// 未鉴权的诊断口。
+		//
+		// **但它仍然要过令牌校验**：约定 1 的第 ③ 条是「免访问密码，**但仍校验
+		// `CCWEB_AUTH_TOKEN`**」。以前这里直接调 handleDebugInfo，于是配了令牌的部署
+		// 上同一进程的 `/api/info` 要 401，而 `/_debug` 裸着回 200——NAS 是多用户宿主，
+		// 「只绑回环」只挡住局域网，挡不住同机其它 uid 去读宿主路径、工作区、
+		// 数据目录与 claude 二进制位置。
+		//
+		// 走的是 `s.authed` 同一条 Guard.Check：调试通道的 `Required` 只认环境变量
+		// 令牌（密码规则按通道判定，`authz.ChannelDebug` 不参与 TCP 的会话表）。
 		if r.URL.Path == "/_debug" {
+			if !s.d.Guard.Check(channelOf(r), r.Header.Get("Authorization"), r.URL.Query().Get("token")) {
+				writeErr(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
 			s.handleDebugInfo(w, r)
 			return
 		}

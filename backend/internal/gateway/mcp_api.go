@@ -534,6 +534,11 @@ func maskMcpHeaders(payload *mcp.Payload) {
 func maskServerSecrets(list *[]mcp.Server) {
 	for i := range *list {
 		maskHeaders((*list)[i].Headers)
+		// **env 也是凭据**：stdio 服务的密钥惯例就是放环境变量（`GITHUB_TOKEN`
+		// 这类），而 `mcp.Server.Env` 是正常配置项。只掩 headers 的话，任何拿到
+		// 访问密码的人一拉 `GET /api/mcp` 就能看见全部 token——这正是 headers
+		// 那条规矩要挡的事，只是换了个位置。
+		maskHeaders((*list)[i].Env)
 		(*list)[i].URL = maskURLSecrets((*list)[i].URL)
 	}
 }
@@ -710,18 +715,21 @@ func mergeMcpHeaders(in, old map[string]string) map[string]string {
 // 在 mcp.Manager.Save 之前调用：Save 只认识「这一份就是最终内容」，把掩码留在里面
 // 会真的写成六个圆点，下一次会话就用这个假 token 去连。
 func (s *Server) restoreMcpSecrets(cwd string, in mcp.Server) mcp.Server {
-	if len(in.Headers) == 0 && !strings.Contains(in.URL, mcpSecretMask) {
+	if len(in.Headers) == 0 && len(in.Env) == 0 && !strings.Contains(in.URL, mcpSecretMask) {
 		return in
 	}
-	var old map[string]string
+	var oldHeaders, oldEnv map[string]string
 	var oldURL string
 	if prev, err := s.d.Mcp.Find(cwd, in.Scope, in.Name); err == nil {
-		old = prev.Headers
+		oldHeaders = prev.Headers
+		oldEnv = prev.Env
 		oldURL = prev.URL
 	}
 	if strings.Contains(in.URL, mcpSecretMask) {
 		in.URL = mergeURLSecrets(in.URL, oldURL)
 	}
-	in.Headers = mergeMcpHeaders(in.Headers, old)
+	in.Headers = mergeMcpHeaders(in.Headers, oldHeaders)
+	// env 与 headers 同一套双向语义（`redacted` = 沿用旧值、空值 = 删除这项）。
+	in.Env = mergeMcpHeaders(in.Env, oldEnv)
 	return in
 }

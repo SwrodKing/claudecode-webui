@@ -327,3 +327,61 @@ func TestMcpAuthCallbackRevivesReclaimedSession(t *testing.T) {
 		t.Fatalf("应该尝试用元数据重新拉起这条会话, code=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+// stdio 服务的凭据惯例放 env，同样不能明文回给浏览器。
+//
+// 回归用例（真实缺陷）：maskServerSecrets 以前只掩 Headers 与 URL，Env 原样回。
+// 任何拿到访问密码的人一拉 GET /api/mcp 就能看见 GITHUB_TOKEN 这类真值——
+// 而 headers 那条规矩（「这个页面在局域网里」）对 env 完全一样。
+func TestMcpEnvIsMaskedButRestored(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	user := withMcp(t, srv)
+	cfg := map[string]any{"mcpServers": map[string]any{
+		"github": map[string]any{
+			"type":    "stdio",
+			"command": "npx",
+			"args":    []string{"-y", "@x/mcp"},
+			"env":     map[string]string{"GITHUB_TOKEN": "ghp_realvalue"},
+		},
+	}}
+	b, _ := json.Marshal(cfg)
+	if err := os.MkdirAll(filepath.Dir(user), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(user, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 列表：不得出现真值，应出现掩码。
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/mcp", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "ghp_realvalue") {
+		t.Fatalf("env 凭据泄漏到响应里: %s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), mcpSecretMask) {
+		t.Fatalf("env 应回掩码: %s", rec.Body.String())
+	}
+
+	// 保存时把掩码换回真值，否则会话拿六个字母去连、下一次就 401。
+	body := `{"server":{"name":"github","scope":"user","type":"stdio","command":"npx",
+		"args":["-y","@x/mcp"],"env":{"GITHUB_TOKEN":"` + mcpSecretMask + `"},"config_path":"","disabled":false}}`
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/mcp", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("保存失败 code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// 落盘的必须还是真值。
+	raw, err := os.ReadFile(user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "ghp_realvalue") {
+		t.Fatalf("落盘的 env 应被还原成真值: %s", raw)
+	}
+	if strings.Contains(string(raw), mcpSecretMask) {
+		t.Fatalf("掩码被当成真值写盘了: %s", raw)
+	}
+}

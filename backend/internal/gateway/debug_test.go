@@ -207,3 +207,37 @@ func TestDebugInfoOnlyOnDebugChannel(t *testing.T) {
 		}
 	}
 }
+
+// `/_debug` 在 mux 之外拦截，但**仍要校验环境变量令牌**。
+//
+// 回归用例（真实缺陷）：serveDebug 以前对 `/_debug` 直接调 handleDebugInfo，完全
+// 绕过 Guard.Check。于是配了 CCWEB_AUTH_TOKEN 的部署上，同一进程的 /api/info 要
+// 401，而 /_debug 裸着回 200——NAS 是多用户宿主，「只绑回环」挡不住同机其它 uid
+// 去读工作区、数据目录与 claude 二进制位置。约定 1 第 ③ 条写的就是「免访问密码，
+// 但仍校验 CCWEB_AUTH_TOKEN」。
+func TestDebugInfoRequiresEnvToken(t *testing.T) {
+	srv, _ := newTestServer(t, "tok-123")
+
+	// 无凭据 → 401
+	rec := httptest.NewRecorder()
+	srv.serveDebug().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/_debug", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("配了令牌时 /_debug 应 401，得到 %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 带对令牌 → 200（查询参数，浏览器 curl 最常用的形态）
+	rec = httptest.NewRecorder()
+	srv.serveDebug().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/_debug?token=tok-123", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("带对令牌应 200，得到 %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Bearer 头同样认
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/_debug", nil)
+	req.Header.Set("Authorization", "Bearer tok-123")
+	srv.serveDebug().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Bearer 令牌应 200，得到 %d", rec.Code)
+	}
+}
