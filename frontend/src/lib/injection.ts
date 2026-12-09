@@ -49,6 +49,20 @@ export interface InjectRowGroup {
 }
 
 /**
+ * 剥掉注入正文外层的 `<system-reminder>` 包裹，只留里面的 Markdown。
+ *
+ * CLI 把每一段注入都塞进这对标签里（实测三类 76 条全都是「首行开、末行闭」各一次）。
+ * 标签是给模型看的边界标记，不是内容：展开时把它当正文摆出来，读者先看到一坨尖括号，
+ * 而正文按 Markdown 渲染之后它还会被当成一行普通文字夹在标题前面。
+ *
+ * **只剥首尾那一对**：正文内部偶尔也会出现 `<system-reminder>`（AGENTS.md 里就有
+ * 讲这套机制的文字），全局替换会把正文吃掉。
+ */
+export function stripSystemReminder(text: string): string {
+  return text.replace(/^\s*<system-reminder>\s*/, "").replace(/\s*<\/system-reminder>\s*$/, "").trim();
+}
+
+/**
  * 把一组注入条目折成**至多三行**。
  *
  * 不在 `INJECT_STANDALONE` 里的类型直接丢弃：它们没有可读的实体名，

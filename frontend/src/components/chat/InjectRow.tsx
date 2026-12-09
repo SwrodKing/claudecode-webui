@@ -3,7 +3,8 @@ import { IconChevronRight, IconInject } from "../common/Icons";
 import { useT } from "../../lib/i18n";
 import { injectLabel, type InjectItem } from "../../lib/model";
 import { apiFetch } from "../../lib/runtime";
-import { injectRowGroups } from "../../lib/injection";
+import { injectRowGroups, stripSystemReminder } from "../../lib/injection";
+import { Markdown } from "../common/Markdown";
 
 /**
  * 一整组「上下文注入」：**至多三行**（MCP 说明 / 技能清单 / 项目说明文件）。
@@ -14,7 +15,7 @@ import { injectRowGroups } from "../../lib/injection";
  *
  * 其余类型的注入**完全不渲染**（理由见 `lib/injection.ts`）。
  *
- * 展开某一行 = 该行条目按物理行号回源拉正文，正文块直接铺开（单条最大 100 KB，
+ * 展开某一行 = 该行条目按物理行号回源拉正文，正文按 Markdown 铺开（单条最大 2 万字符，
  * 不随转录下发）。
  */
 export function InjectGroup({ items, sessionId }: { items: InjectItem[]; sessionId?: string }) {
@@ -104,9 +105,21 @@ function InjectBody({ item, sessionId }: { item: InjectItem; sessionId?: string 
   }
   return (
     <>
-      <pre className="dsh-scroll max-h-[141px] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-panel-strong/60 px-3 py-2 font-mono chat-tertiary leading-relaxed text-muted">
-        {body.text}
-      </pre>
+      {/* 正文是 Markdown（技能清单是 `- 名字: 描述` 列表、AGENTS.md 整份是标题 + 围栏），
+          外层还裹着 CLI 的 `<system-reminder>` 边界标记。按等宽纯文本铺开时，读者看到的是
+          「一坨尖括号 + 一堆没排版的标记」，与思考块里同样内容的观感差一截。
+          所以走同一个 `common/Markdown`，只把边界标记剥掉（`stripSystemReminder`）。
+
+          限高从 141px 提到 280px：141 是按 10.5px 等宽正文定的（约 8 行），换成 11.5px
+          Markdown 之后标题与列表间距把行数压到 4 行左右，展开一次几乎什么都看不到。 */}
+      <div className="dsh-scroll max-h-[280px] overflow-auto rounded-lg bg-panel-strong/60 px-3 py-2">
+        <Markdown
+          text={stripSystemReminder(body.text)}
+          // 字号走「阅读」档（与思考正文同一档）：这里是要读的正文，不是工具行那种 chrome。
+          // `text-muted` 留着——注入是背景信息，不该和回答正文抢同一档颜色。
+          className="chat-reading leading-relaxed text-muted [&_strong]:text-ink-2 [&_h1]:text-ink-2 [&_h2]:text-ink-2 [&_h3]:text-ink-2"
+        />
+      </div>
       {body.truncated && (
         <p className="text-[10px] text-faint">
           {t(`已截断（原文 ${body.total} 字符）`, `Truncated (${body.total} chars)`)}

@@ -119,10 +119,28 @@ describe("展开后只显示正文块", () => {
       />,
     );
     fireEvent.click(screen.getByRole("button"));
-    await waitFor(() => expect(screen.getByText(/# AGENTS.md/)).toBeInTheDocument());
+    // 正文按 Markdown 渲染：`# AGENTS.md` 是一级标题，不是带井号的原文。
+    await waitFor(() => expect(screen.getByRole("heading", { name: "AGENTS.md" })).toBeInTheDocument());
+    expect(screen.queryByText(/# AGENTS\.md/)).toBeNull();
     expect(screen.queryByText("/w/AGENTS.md")).toBeNull();
     expect(screen.queryByText(/用户消息|user message/)).toBeNull();
     expect(screen.queryByText(/instructions · /)).toBeNull();
+  });
+
+  /**
+   * 正文外层裹着 CLI 的 `<system-reminder>` 边界标记（实测三类 76 条全都是首尾各一次）。
+   * 那是给模型看的边界，不是内容：不剥掉就会在标题前面多出一行尖括号。
+   */
+  it("剥掉 <system-reminder> 包裹，只渲染里面的 Markdown", async () => {
+    vi.mocked(apiFetch).mockResolvedValue({
+      row: 8,
+      type: "mcp_instructions_delta",
+      text: "<system-reminder>\n# MCP Server Instructions\n\n## ccweb\n\n正文\n</system-reminder>",
+    });
+    render(<InjectGroup items={[item({ injectType: "mcp_instructions_delta", row: 8 })]} sessionId="s1" />);
+    fireEvent.click(screen.getByRole("button"));
+    await waitFor(() => expect(screen.getByRole("heading", { name: "MCP Server Instructions" })).toBeInTheDocument());
+    expect(screen.queryByText(/system-reminder/)).toBeNull();
   });
 
   it("正文被截断时说明原文长度", async () => {

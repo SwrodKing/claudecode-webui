@@ -3,7 +3,7 @@
 // 取舍见 `lib/injection.ts` 的注释。这里钉住四条最容易退化的口径：
 // 只有这三类、固定顺序、空的类型不出现、同一类型合并去重。
 import { describe, expect, it } from "vitest";
-import { INJECT_STANDALONE, injectRowGroups, isStandaloneInjection } from "./injection";
+import { INJECT_STANDALONE, injectRowGroups, isStandaloneInjection, stripSystemReminder } from "./injection";
 import type { InjectItem } from "./model";
 
 const item = (over: Partial<InjectItem> = {}): InjectItem => ({
@@ -83,5 +83,21 @@ describe("injectRowGroups", () => {
 
   it("空输入产出空数组", () => {
     expect(injectRowGroups([])).toEqual([]);
+  });
+});
+
+describe("stripSystemReminder", () => {
+  it("剥掉首尾那一对包裹，留里面的 Markdown", () => {
+    expect(stripSystemReminder("<system-reminder>\n# 标题\n\n正文\n</system-reminder>")).toBe("# 标题\n\n正文");
+  });
+
+  it("没有包裹时原样返回（老数据 / 别的形态）", () => {
+    expect(stripSystemReminder("# 标题\n正文")).toBe("# 标题\n正文");
+  });
+
+  it("只剥首尾那一对，正文内部的同名标签留着", () => {
+    // AGENTS.md 里就有讲这套机制的文字；全局替换会把正文吃掉。
+    const text = "<system-reminder>\n提到 <system-reminder> 的正文\n</system-reminder>";
+    expect(stripSystemReminder(text)).toBe("提到 <system-reminder> 的正文");
   });
 });
