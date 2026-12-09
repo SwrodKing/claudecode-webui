@@ -285,8 +285,23 @@ func (o Options) settingsJSON() string {
 //   - CLAUDECODE / CLAUDE_CODE_ENTRYPOINT：由 CLI 注入，留着可能让子进程以为自己在
 //     另一个 Claude Code 会话里，从而改变启动行为。
 //
-// 注意：**不能**剔除 ANTHROPIC_BASE_URL / ANTHROPIC_API_KEY —— 通过自定义中转
-// 访问正是本项目的核心能力，必须原样继承。
+// **ANTHROPIC_* 的规则是「凭据一律由设置层决定」**：
+//
+// ANTHROPIC_BASE_URL / ANTHROPIC_MODEL / 三个别名变量**不在这里剔除**——选中提供商
+// 时 `settings.Env()` 会把它们追加在继承环境之后，同名后者生效，所以中转地址照旧
+// 由设置页说了算；未选提供商时继承值继续生效（「什么都没配、直接用宿主机环境」
+// 这一档仍然可用）。
+//
+// 但两个**凭据**变量（ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN）必须剔除，这是安全
+// 边界而不是「谁生效」的问题：`settings.Env()` 只在选中的提供商**填了密钥**时才写
+// 一个。不剔除的话，「用户配了个自建/本地端点、故意不填密钥」这一档会让子进程带着
+// `ANTHROPIC_BASE_URL=<第三方>` + 继承来的宿主机官方 key 去请求——**官方 key 被发给
+// 了那个端点**。剔除之后这一档就是「一个密钥都没有」，与界面上「没填」一致。
+//
+// 代价（明确的取舍，接受）：**选中了提供商但没填密钥**、同时又指望用宿主机环境变量
+// 补上密钥的部署，会认证失败。这类部署需要把密钥填进设置页——否则我们无法区分
+// 「用户故意不填」与「用户忘了填」，而前者的后果是把凭据交给第三方。
+// 未选提供商（`Env()` 一个都不注入）时同样如此，此时应当填一个提供商。
 var strippedEnvKeys = map[string]bool{
 	"CLAUDECODE":             true,
 	"CLAUDE_CODE_ENTRYPOINT": true,
@@ -297,6 +312,12 @@ var strippedEnvKeys = map[string]bool{
 	// 子代理模型由设置页（模型页按提供商选）统一注入。继承值会让「不指定」的
 	// 设置被宿主环境悄悄盖掉——界面上写着跟随主对话，实际却跑在别的模型上。
 	"CLAUDE_CODE_SUBAGENT_MODEL": true,
+	// FORCE 会连用户 agent 定义里写死的 model 一起盖掉（见 settings.Env 的注释），
+	// 继承来的更不该生效：设置页从没提供过这一档，它只可能来自宿主环境。
+	"CLAUDE_CODE_SUBAGENT_MODEL_FORCE": true,
+	// 凭据与端点一律由设置层决定（见上面的说明）。空值 = 用户没填 = 不该有凭据。
+	"ANTHROPIC_API_KEY":    true,
+	"ANTHROPIC_AUTH_TOKEN": true,
 	// 代理由设置页统一控制：空 = 直连，不能悄悄继承宿主机代理。
 	"HTTP_PROXY":         true,
 	"HTTPS_PROXY":        true,

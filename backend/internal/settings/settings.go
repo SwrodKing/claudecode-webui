@@ -1160,6 +1160,13 @@ func (v Settings) Env() []string {
 		}
 		// 对话始终走 Anthropic Messages，密钥放进哪个环境变量由认证方式决定：
 		// CLI 只认这两个变量，各自绑一个请求头（x-api-key / Authorization）。
+		//
+		// **只注入二选一的那一个**（见 backend/AGENTS.md 5.1：AUTH_TOKEN 压过
+		// API_KEY，两个都写会让认证头变成不确定的那一个）。
+		//
+		// 「用户配了自建端点、故意不填密钥」这一档不在这里处理：那时一个都不写，
+		// 但继承来的宿主机 `ANTHROPIC_API_KEY` 会被 `process.CleanEnv` 剔除掉
+		// （见 strippedEnvKeys）——否则官方 key 会被发给那个第三方端点。
 		if p.APIKey != "" {
 			if NormalizeAuth(p.Auth) == AuthBearer {
 				out = append(out, "ANTHROPIC_AUTH_TOKEN="+p.APIKey)
