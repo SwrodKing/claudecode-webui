@@ -1549,16 +1549,41 @@ function dropArchiveQueue(id: string) {
  * 也不能复用那里的短路（本地已有 items 就直接返回）——正是因为它有一份残缺的
  * 本地列表才需要重建。
  */
+/**
+ * 从一次**分页**转录响应折出用量快照。
+ *
+ * 两个来源分工明确：
+ *   - `usageFromTranscript(..., { partial: true })` 给「最近一次请求 / 本回合」那几档
+ *     （上下文占用、缓存命中、本轮输出）——它们只看尾巴，一页就够；
+ *   - `tr.usage` 给「会话累计」——后端在已经要读一遍整份 jsonl 的时候顺带 fold 出来，
+ *     **与窗口无关**。
+ *
+ * 为什么不能只靠前端算：分页只回最近 8 轮，拿这一页算会话总量得到的是零头
+ * （实测一条真实对话 105.3M → 30.6M）。对齐 DSH 的 `sessionStats` 投影：
+ * 整份统计由 host 算好整值下发。
+ *
+ * `tr.usage` 缺席（老后端 / 一次请求都没有）时就不给累计，让持久化快照兜底——
+ * 宁可不显示，也不显示一个只有零头的假数字。
+ */
+function usageFromPage(tr: TranscriptPayload): UsageSnapshot | undefined {
+  const base = usageFromTranscript(tr.lines ?? [], tr.interjected_uuids, { partial: true });
+  if (!tr.usage) return base;
+  // base 为 undefined（这一页没有可用的 assistant 行）时也要能给出累计：
+  // 用后端那份补一个最小快照，contextTokens 从 `last_input` 取。
+  const total: UsageSnapshot = {
+    ...(base ?? { contextTokens: tr.usage.last_input ?? 0 }),
+    sessionInputTokens: tr.usage.input_tokens || undefined,
+    sessionOutputTokens: tr.usage.output_tokens || undefined,
+  };
+  return total;
+}
+
 async function replayTranscript(id: string, get: () => AppState): Promise<void> {
   const conv = get().conversations.find((c) => c.id === id);
   try {
     const tr = await apiFetch<TranscriptPayload>(`/api/history/transcript?id=${encodeURIComponent(id)}`);
     const next = itemsFromTranscript(tr);
-    // 这也是分页请求（没带 turns），会话累计只覆盖这一页 → 见 usageFromTranscript 的 partial。
-    const base = mergeUsage(
-      conv?.usage,
-      usageFromTranscript(tr.lines ?? [], tr.interjected_uuids, { partial: true }),
-    );
+    const base = mergeUsage(conv?.usage, usageFromPage(tr));
     // 断线重连的 resync 不能用磁盘那份整份覆盖内存里的速度样本：这一轮刚量到的
     // 那几次请求磁盘上还没有（transcript 里没有 genMs），覆盖后速度计会退回上一轮。
     const live = get().usage[id];
@@ -1615,11 +1640,7 @@ async function refreshHistoryAfterAttach(id: string, floor: number): Promise<voi
       historyRefresh.delete(id);
       settleBuffered(id, floor);
       const conv = useAppStore.getState().conversations.find((c) => c.id === id);
-      // 同上：分页请求，累计只覆盖这一页。
-      const snap = mergeUsage(
-        conv?.usage,
-        usageFromTranscript(tr.lines ?? [], tr.interjected_uuids, { partial: true }),
-      );
+      const snap = mergeUsage(conv?.usage, usageFromPage(tr));
       useAppStore.setState((s) => ({
         // `settle` 必须是 false：这条会话**还在跑**，此刻的流式气泡是正在进行的那条
         // 消息，不是「上一轮留下的光标」。收掉它的话，同一段正文被转录里的完整版本
@@ -3188,18 +3209,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
           const tr = await apiFetch<TranscriptPayload>(`/api/history/transcript?id=${encodeURIComponent(id)}`);
           if ((get().items[id] ?? []).length > 0 && hydrated.has(id)) return;
           const next = itemsFromTranscript(tr);
-          // 转录里带着 usage（assistant 行），重开对话时据此还原底部统计；
-          // 转录算不出的 API 耗时 / 窗口，用上次持久化的快照补。实时快照不覆盖。
-          //
-          // **`partial`**：这一份是分页结果（默认只回最近 8 轮），「会话累计」只覆盖
-          // 这一页。不声明的话它会冒充总量、把持久化快照里那份完整的值覆盖掉——
-          // 实测打开一条老对话后底栏累计从 105.3M 掉到 30.6M（用户报的「总用量被
-          // 减掉了」就是这个）。声明之后分页只提供「最近一次请求 / 本回合」那几档，
-          // 累计仍由持久化那份说话。
-          const snap = mergeUsage(
-            conv.usage,
-            usageFromTranscript(tr.lines ?? [], tr.interjected_uuids, { partial: true }),
-          );
+          const snap = mergeUsage(conv.usage, usageFromPage(tr));
           // 分页游标与轮清单：**即使这一页为空也要记**（空对话的 more 是 false，
           // 记下来才能立刻知道「没有更早的了」，不必等用户点一次才发现）。
           const page: HistoryPage = {

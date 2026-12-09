@@ -860,6 +860,20 @@ export interface TranscriptPayload {
    */
   turns?: TurnOutline[];
   /**
+   * **整份**转录的累计用量（后端 fold 出来，与 `lines` 的窗口无关）。
+   *
+   * 为什么不能前端自己算：回放是分页的（默认只回最近 8 轮），`usageFromTranscript`
+   * 只能看到这一页 → 会话累计会掉到零头（实测一条真实对话 105.3M 变成 30.6M，
+   * 用户看到的是「总用量凭空少了一大半」）。
+   *
+   * 对齐 DSH 的做法（`session-stats` 的 `sessionStats` 投影）：这类「整份统计」
+   * 由 host 侧算好、整值下发，客户端分了多少页都不影响它。同一套投影里还有
+   * `turns`（轮清单）与 `subagents`（子代理清单），理由完全相同。
+   *
+   * 一次请求都没有时后端不给这个字段（不是给 0）。
+   */
+  usage?: SessionUsage;
+  /**
    * 与 `lines` 一一对应的**物理行号**（jsonl 文件里的第几行，0 基）。
    *
    * 数的是文件里的**所有**行，包括被过滤掉的 sidechain / meta：实测一条 3427 行的
@@ -910,6 +924,21 @@ export interface TranscriptPayload {
  * 字段刻意只留「跳转与预览」用得上的：清单是**每次回放都下发**的，长度直接乘轮数
  * （实测 50 轮约 6 KB），换掉的是整份转录。
  */
+/**
+ * 一条对话**整份**转录的累计用量（后端 `history.SessionUsage`）。
+ *
+ * 只放原始数字：派生指标（百分比、tok/s）取决于窗口与耗时，前端自己算，
+ * 抄一份过来只会多一处会漂移的副本。
+ */
+export interface SessionUsage {
+  /** 所有请求的输入侧之和（含缓存读写）——这就是「消耗」。 */
+  input_tokens: number;
+  /** 所有请求的输出之和。 */
+  output_tokens: number;
+  /** 最后一条 assistant 的输入侧：最近一次请求的上下文有多大。 */
+  last_input?: number;
+}
+
 export interface TurnOutline {
   /** 轮号（0 基，按轮首 user 行数）。 */
   index: number;

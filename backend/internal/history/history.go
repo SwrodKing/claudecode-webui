@@ -1011,6 +1011,14 @@ type Transcript struct {
 	// **比 `Lines` 更早的轮也要在里面**：清单只带预览（提问首行 / 回答首行，各有
 	// 字符上限），体积与轮数线性相关（实测 50 轮约 6 KB），换掉的是「整份转录」。
 	Turns []TurnOutline `json:"turns,omitempty"`
+	// Usage 是**整份**转录的累计用量，与 `Lines` 的窗口无关。
+	//
+	// 与 `Turns` 同一个理由：回放是分页的（默认最近 8 轮），而「这条对话一共花了
+	// 多少 token」必须覆盖整份。让前端拿一页去算会话总量，得到的只是零头——
+	// 实测一条真实对话整份 105.3M、8 轮窗口 30.6M，界面上显示的累计因此掉了三分之二。
+	//
+	// 一次请求都没有时省略（不是 0）：前端据此走「没有这个字段」的老路，不显示累计。
+	Usage *SessionUsage `json:"usage,omitempty"`
 	// MoreBefore 表示 `Lines` 前面还有**没下发的可回放行**：「加载更早」的开关。
 	//
 	// **判据是「窗口被裁过」，不是「首行物理行号 > 0」**（见 window.go 的 `moreBefore`）：
@@ -1795,9 +1803,15 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageSto
 	// injections 跟着这次扫描一起积累：注入摘要与回放行走的是同一份文件、同一个
 	// 物理行号坐标系，分开扫两遍只会让两份结果漂移。
 	injections := newInjectionScanner(0)
+	// usage 同理：**整份**累计用量。分页只影响下发多少行，不影响这里——前端拿到的
+	// 一页算不出会话总量（见 usage.go 的说明）。
+	usage := newUsageFold()
 	err := scanLines(r, 8<<20, func(line []byte) bool {
 		row := physical
 		physical++
+		// 用量要在**所有过滤之前**喂：它按 message.id 去重、只看 assistant 行，
+		// 与「这一行会不会下发」无关。
+		usage.observe(line)
 		var meta struct {
 			Type        string `json:"type"`
 			IsSidechain bool   `json:"isSidechain"`
@@ -1945,6 +1959,7 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageSto
 	}
 	out.InjectionSets = injections.sets
 	out.Turns = turns.finish()
+	out.Usage = usage.result()
 	win.result(&out)
 	return out, nil
 }
