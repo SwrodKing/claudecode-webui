@@ -1052,3 +1052,42 @@ describe("messageTokens", () => {
     expect(messageTokens(null)).toBeUndefined();
   });
 });
+
+// 分页拿到的一页**不能冒充会话累计**。
+//
+// 回归用例（真实缺陷）：打开一条老对话时 openConversation 拉的是分页转录（默认只回
+// 最近 8 轮），usageFromTranscript 只遍历那一页 → sessionInputTokens 只有一页的量
+// （实测 30.6M），而 mergeUsage 里 live 优先，于是把持久化快照里完整的 105.3M
+// 覆盖掉了。用户看到「子代理消失后总用量从 90M 掉到 32M」。
+describe("usageFromTranscript（分页）", () => {
+  const page = [
+    { type: "user", message: { role: "user", content: "hi" } },
+    {
+      type: "assistant",
+      message: { usage: { input_tokens: 100, cache_read_input_tokens: 900, output_tokens: 5 } },
+    },
+  ];
+
+  it("partial 时不产出会话累计，只留最近一次请求与本回合", () => {
+    const snap = usageFromTranscript(page, undefined, { partial: true })!;
+    expect(snap.sessionInputTokens).toBeUndefined();
+    expect(snap.sessionOutputTokens).toBeUndefined();
+    // 尾巴那几档不受影响
+    expect(snap.contextTokens).toBe(1000);
+    expect(snap.outputTokens).toBe(5);
+    expect(snap.turnInputTokens).toBe(1000);
+  });
+
+  it("整份转录照旧给会话累计", () => {
+    const snap = usageFromTranscript(page)!;
+    expect(snap.sessionInputTokens).toBe(1000);
+    expect(snap.sessionOutputTokens).toBe(5);
+  });
+
+  it("partial 的结果不会覆盖持久化快照里的完整累计", () => {
+    const persisted = { contextTokens: 1000, sessionInputTokens: 105_300_000, sessionOutputTokens: 119_164 };
+    const merged = mergeUsage(persisted, usageFromTranscript(page, undefined, { partial: true }))!;
+    expect(merged.sessionInputTokens).toBe(105_300_000);
+    expect(merged.sessionOutputTokens).toBe(119_164);
+  });
+});

@@ -1554,7 +1554,11 @@ async function replayTranscript(id: string, get: () => AppState): Promise<void> 
   try {
     const tr = await apiFetch<TranscriptPayload>(`/api/history/transcript?id=${encodeURIComponent(id)}`);
     const next = itemsFromTranscript(tr);
-    const base = mergeUsage(conv?.usage, usageFromTranscript(tr.lines ?? [], tr.interjected_uuids));
+    // 这也是分页请求（没带 turns），会话累计只覆盖这一页 → 见 usageFromTranscript 的 partial。
+    const base = mergeUsage(
+      conv?.usage,
+      usageFromTranscript(tr.lines ?? [], tr.interjected_uuids, { partial: true }),
+    );
     // 断线重连的 resync 不能用磁盘那份整份覆盖内存里的速度样本：这一轮刚量到的
     // 那几次请求磁盘上还没有（transcript 里没有 genMs），覆盖后速度计会退回上一轮。
     const live = get().usage[id];
@@ -1611,7 +1615,11 @@ async function refreshHistoryAfterAttach(id: string, floor: number): Promise<voi
       historyRefresh.delete(id);
       settleBuffered(id, floor);
       const conv = useAppStore.getState().conversations.find((c) => c.id === id);
-      const snap = mergeUsage(conv?.usage, usageFromTranscript(tr.lines ?? [], tr.interjected_uuids));
+      // 同上：分页请求，累计只覆盖这一页。
+      const snap = mergeUsage(
+        conv?.usage,
+        usageFromTranscript(tr.lines ?? [], tr.interjected_uuids, { partial: true }),
+      );
       useAppStore.setState((s) => ({
         // `settle` 必须是 false：这条会话**还在跑**，此刻的流式气泡是正在进行的那条
         // 消息，不是「上一轮留下的光标」。收掉它的话，同一段正文被转录里的完整版本
@@ -3182,7 +3190,16 @@ export const useAppStore = create<AppState>()((set, get) => ({
           const next = itemsFromTranscript(tr);
           // 转录里带着 usage（assistant 行），重开对话时据此还原底部统计；
           // 转录算不出的 API 耗时 / 窗口，用上次持久化的快照补。实时快照不覆盖。
-          const snap = mergeUsage(conv.usage, usageFromTranscript(tr.lines ?? [], tr.interjected_uuids));
+          //
+          // **`partial`**：这一份是分页结果（默认只回最近 8 轮），「会话累计」只覆盖
+          // 这一页。不声明的话它会冒充总量、把持久化快照里那份完整的值覆盖掉——
+          // 实测打开一条老对话后底栏累计从 105.3M 掉到 30.6M（用户报的「总用量被
+          // 减掉了」就是这个）。声明之后分页只提供「最近一次请求 / 本回合」那几档，
+          // 累计仍由持久化那份说话。
+          const snap = mergeUsage(
+            conv.usage,
+            usageFromTranscript(tr.lines ?? [], tr.interjected_uuids, { partial: true }),
+          );
           // 分页游标与轮清单：**即使这一页为空也要记**（空对话的 more 是 false，
           // 记下来才能立刻知道「没有更早的了」，不必等用户点一次才发现）。
           const page: HistoryPage = {
