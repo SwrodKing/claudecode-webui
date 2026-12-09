@@ -314,10 +314,25 @@ export function TracePanel({ active = true, onJump }: { active?: boolean; onJump
         <div className="mt-3 border-t border-line pt-2">
           <div className="mb-1 flex items-center justify-between text-[10.5px] text-faint">
             <span>{t("步骤", "Steps")}</span>
-            <span>{t(`${turn.spans.length} 步`, `${turn.spans.length} steps`)}</span>
+            <span>
+              {turn.unloaded
+                ? t(`共 ${turn.toolCount} 次工具`, `${turn.toolCount} tools`)
+                : t(`${turn.spans.length} 步`, `${turn.spans.length} steps`)}
+            </span>
           </div>
-          <div className="space-y-0.5">
-            {turn.spans.map((span) => {
+          {/* 这一轮的行不在当前分页窗口里（`unloaded`）：上面的统计是真的
+              （后端整份扫描算的），明细要翻到那一页才有。不写这一句的话，
+              空表格会读成「这一轮什么都没干」。 */}
+          {turn.unloaded ? (
+            <p className="px-1.5 py-1 text-[11px] leading-relaxed text-faint">
+              {t(
+                "这一轮的消息还没加载（在更早的分页里）。对话区往上翻到那一轮即可看到明细。",
+                "This turn's messages aren't loaded yet (it's in an earlier page). Scroll up in the chat to see the details.",
+              )}
+            </p>
+          ) : (
+            <div className="space-y-0.5">
+              {turn.spans.map((span) => {
               const lane = LANES.find((l) => l.key === span.lane);
               const offset = Math.max(0, span.start - turn.start);
               const dur = span.end - span.start;
@@ -345,7 +360,8 @@ export function TracePanel({ active = true, onJump }: { active?: boolean; onJump
                 </button>
               );
             })}
-          </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

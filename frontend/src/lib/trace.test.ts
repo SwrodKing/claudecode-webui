@@ -320,38 +320,47 @@ describe("normalize 为轨迹补的两个字段", () => {
   });
 });
 
-// 分页窗口的第一轮常是半截的：它的轮首 user 行在更早那一页里，`items` 里没有。
-// 不补的话界面上写「这一轮没有用户输入」+ 一堆 0 毫秒的步骤（用户截图报的正是这个）。
-describe("traceTurns 用整份轮清单补首轮提问", () => {
+// 分页窗口之外那几轮也要出现在轨迹里，且带真实统计。
+//
+// 回归用例（用户截图）：轨迹显示「共 15 轮」，但窗口只有尾部 8 轮 —— 前面几轮
+// 在列表里根本不存在，刻度条上点进去一片空白；窗口第一轮还是半截的，于是写
+// 「（这一轮没有用户输入）」+ 一堆 +0ms。整份轮清单（后端 turns）知道这些，
+// 用它补齐。
+describe("traceTurns 用整份轮清单补齐窗口外的轮", () => {
   const items = [
     { id: "i1", seq: 0, ts: 1000, kind: "tool", toolUseId: "t1", name: "Agent", input: {}, result: "ok", doneAt: 1000 },
     { id: "i2", seq: 1, ts: 1000, kind: "assistant", text: "结论", streaming: false },
   ] as never[];
 
-  it("窗口首轮缺提问时，从整份清单补上", () => {
-    // 整份 3 轮，窗口只有最后 1 轮 → 对齐到 outline[2]。
+  it("窗口外的轮补成 unloaded 条目，带整份统计", () => {
     const outline = [
-      { seq: 0, prompt: "第一问" },
-      { seq: 10, prompt: "第二问" },
-      { seq: 20, prompt: "第三问" },
+      { seq: 0, prompt: "第一问", tools: 5, subagents: 1 },
+      { seq: 10, prompt: "第二问", tools: 3, subagents: 0 },
+      { seq: 20, prompt: "第三问", tools: 2, subagents: 2 },
     ];
     const turns = traceTurns(items, false, 2000, outline);
-    expect(turns).toHaveLength(1);
-    expect(turns[0].prompt).toBe("第三问");
+    // 3 轮：前 2 轮 unloaded，最后 1 轮是窗口里的。
+    expect(turns).toHaveLength(3);
+    expect(turns[0].unloaded).toBe(true);
+    expect(turns[0].prompt).toBe("第一问");
+    expect(turns[0].toolCount).toBe(5);
+    expect(turns[0].subagentCount).toBe(1);
+    expect(turns[0].spans).toEqual([]);
+    // 窗口内那轮 index 要跟着后移，否则轮号重叠。
+    expect(turns[2].index).toBe(2);
+    expect(turns[2].unloaded).toBeUndefined();
   });
 
-  it("窗口里本来就有提问时不覆盖（以这一页为准）", () => {
-    const withPrompt = [
-      { id: "u1", seq: 0, ts: 900, kind: "user", text: "窗口里的提问" },
-      ...items,
-    ] as never[];
-    const outline = [{ seq: 0, prompt: "整份清单里的" }];
-    const turns = traceTurns(withPrompt, false, 2000, outline);
-    expect(turns[0].prompt).toBe("窗口里的提问");
+  it("清单与窗口等长时行为不变（没有 unloaded）", () => {
+    const turns = traceTurns(items, false, 2000, [{ seq: 0, prompt: "只有一轮" }]);
+    expect(turns).toHaveLength(1);
+    expect(turns[0].unloaded).toBeUndefined();
+    expect(turns[0].prompt).toBe("只有一轮");
   });
 
   it("没有整份清单时行为不变", () => {
     const turns = traceTurns(items, false, 2000);
+    expect(turns).toHaveLength(1);
     expect(turns[0].prompt).toBe("");
   });
 });

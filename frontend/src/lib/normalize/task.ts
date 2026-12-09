@@ -241,6 +241,8 @@ export function seedMissingSubagents(
         agent_id: string;
         tool_use_id?: string;
         description?: string;
+        /** 这次调用根本没起来（没有转录目录，CLI 直接回 is_error）。 */
+        failed?: boolean;
       }>
     | undefined,
   at: number,
@@ -258,9 +260,15 @@ export function seedMissingSubagents(
 
   const extra: Item[] = [];
   for (const s of states) {
-    if (!s.agent_id) continue;
-    if (knownAgents.has(s.agent_id)) continue;
+    // **失败的那条没有 agent_id**（CLI 只回了 is_error），只能靠 tool_use_id 认。
+    // 以前这里 `if (!s.agent_id) continue` 把它整条跳过了——那正是「页头列表少
+    // 一个子代理」的另一半原因。
+    if (!s.agent_id && !(s.failed && s.tool_use_id)) continue;
+    if (s.agent_id && knownAgents.has(s.agent_id)) continue;
     if (s.tool_use_id && knownTools.has(s.tool_use_id)) continue;
+    // 身份键：有 agentId 用 agentId，没有（失败）用 tool_use_id 占位，
+    // 这样 `subagentEntries` 的去重键非空、卡片能进列表。
+    const key = s.agent_id || s.tool_use_id || "";
     extra.push({
       id: nextId(),
       seq: 0, // 下面统一重排
@@ -271,7 +279,13 @@ export function seedMissingSubagents(
       // 而卡片本身也要有 `subagent` 才会进页头列表。
       name: "Agent",
       input: s.description ? { description: s.description } : {},
-      subagent: { taskId: s.agent_id, agentId: s.agent_id, status: "running" },
+      subagent: {
+        taskId: s.agent_id || key,
+        // 失败的没有 agentId：留空表示「没有可查看的子代理对话」，
+        // `AgentBody` 的 `sub?.agentId &&` 门会挡住那颗按钮。
+        ...(s.agent_id ? { agentId: s.agent_id } : {}),
+        status: s.failed ? "failed" : "running",
+      },
       task: true,
       placeholder: true,
     });
@@ -293,6 +307,8 @@ export function settleSubagents(
         tokens?: number;
         total_tokens?: number;
         ended_at?: number;
+        /** 这次调用根本没起来（见 seedMissingSubagents 的说明）。 */
+        failed?: boolean;
       }>
     | undefined,
 ): Item[] {
@@ -321,7 +337,14 @@ export function settleSubagents(
     // 在 claude 那边是同一个值（`task_id 就是 agentId`，见 AGENTS 4.8）。
     if (!next.agentId && state.agent_id) next = { ...next, agentId: state.agent_id };
     if (!next.taskId && state.agent_id) next = { ...next, taskId: state.agent_id };
-    if (state.finished && next.status === "running") next = { ...next, status: "stopped" as const };
+    // **启动失败的不算「已停止」**：`failed` 是「它根本没跑起来」，而 `stopped` 是
+    // 「跑过、被中断」。两者在界面上一个是红点、一个是主题色点，不能混。
+    // （`state.failed` 由后端从主转录的 Agent 调用里补出来，见 history.mergeAgentCalls。）
+    if ("failed" in state && state.failed === true) {
+      if (next.status !== "failed") next = { ...next, status: "failed" as const };
+    } else if (state.finished && next.status === "running") {
+      next = { ...next, status: "stopped" as const };
+    }
     // 用量/收尾时刻在**重启之后**只能从子代理转录恢复：后台子代理的 usage 只在
     // stdout 的 task_notification 里，而主转录那条 <task-notification> 不带 <usage>。
     //

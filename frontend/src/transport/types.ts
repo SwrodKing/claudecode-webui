@@ -950,6 +950,15 @@ export interface TurnOutline {
   prompt?: string;
   /** 这一轮最后一条带正文的助手消息的首行摘要；还在跑或被中断时是空串。 */
   reply?: string;
+  /**
+   * 这一轮的工具调用次数与子代理个数（后端整份扫描的副产物，**与分页窗口无关**）。
+   *
+   * 为什么必须由后端给：轨迹面板按 `items` 切轮，分页时窗口外那几轮一条行都没有
+   * ——界面上于是显示「3 次工具 · 3 个子代理」却一行步骤都列不出来（用户截图报的
+   * 就是这个：计数有、步骤区空、全 `+0ms`）。
+   */
+  tools?: number;
+  subagents?: number;
 }
 
 /** 一轮的注入清单（见 `TranscriptPayload.injection_sets`）。 */export interface InjectionSet {
@@ -1006,6 +1015,16 @@ export interface SubagentState {
   total_tokens?: number;
   /** 子代理转录最后一行的时刻（unix 毫秒）：重启后算「跑了多久」用它。 */
   ended_at?: number;
+  /**
+   * 这次 Agent 调用**根本没有起来**（CLI 直接回了 is_error）。
+   *
+   * 典型是并发子代理打满上限（`Concurrent subagent limit reached. …`）。这种调用
+   * 没有 agentId、没有转录目录，按 `subagents/*.jsonl` 枚举永远找不到它——只有
+   * 后端从主转录的 `tool_use` 里补。`agent_id` 为空，前端靠 `tool_use_id` 认领卡片。
+   */
+  failed?: boolean;
+  /** 这一条确实是 `Agent` / `Task` 调用（前端据此分「子代理」与「后台操作」）。 */
+  agent_call?: boolean;
 }
 
 /** 子代理转录旁的 meta.json（读不到时后端不带这个字段）。 */
