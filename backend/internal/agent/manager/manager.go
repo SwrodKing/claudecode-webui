@@ -289,8 +289,12 @@ type Manager struct {
 
 	// capMu/caps 缓存「某个 claude 二进制是否认识某个参数」：面板能切换版本，
 	// 给旧版本传未知参数会直接起不来，所以探测一次并缓存。
-	capMu sync.Mutex
-	caps  map[string]bool
+	//
+	// capInflight 让同一个 (二进制, 参数) 的并发探测合并成一次：冷启动时一次点开
+	// 6 条对话会各自探测 5 个 flag，不合并就是 30 个 `claude --help` 同时跑。
+	capMu       sync.Mutex
+	caps        map[string]bool
+	capInflight map[string]chan struct{}
 
 	closing chan struct{}
 }

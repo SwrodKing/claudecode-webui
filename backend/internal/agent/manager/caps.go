@@ -23,13 +23,38 @@ func (m *Manager) supportsFlag(bin, flag string) bool {
 		m.capMu.Unlock()
 		return v
 	}
+	// **同一个 flag 的并发探测要合并**：冷启动时用户可能一次点开 6 条对话，每个
+	// createOnce 各自探测 5 个 flag。不合并的话会同时拉起最多 30 个
+	// `claude --help`（Bun 打包的单文件，每个几百毫秒、瞬时内存翻几倍），任何
+	// 一个因内存压力失败，那一次会话就少一个能力（不缓存失败，但这一次已经生效）。
+	if inflight, ok := m.capInflight[key]; ok {
+		m.capMu.Unlock()
+		<-inflight
+		m.capMu.Lock()
+		v := m.caps[key]
+		m.capMu.Unlock()
+		return v
+	}
+	ch := make(chan struct{})
+	if m.capInflight == nil {
+		m.capInflight = map[string]chan struct{}{}
+	}
+	m.capInflight[key] = ch
 	m.capMu.Unlock()
+
+	defer func() {
+		m.capMu.Lock()
+		delete(m.capInflight, key)
+		m.capMu.Unlock()
+		close(ch)
+	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, bin, "--help").CombinedOutput()
 	ok := err == nil && strings.Contains(string(out), flag)
 	if err != nil {
+		// 探测本身失败不缓存（见文件头）：等待者读到的也是零值 false，但下次会重试。
 		return false
 	}
 
