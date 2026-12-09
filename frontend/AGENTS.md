@@ -67,6 +67,8 @@ src/
   lib/usage.ts         用量换算：上下文/缓存命中/tok/s（只从 CLI 的 usage 派生）
   lib/workspace.ts     文件路径/porcelain 分组/unified diff 解析（纯函数）
   lib/previewPlacement.ts 悬停预览卡的落点：优先右侧、放不下翻到左侧、纵向夹在视口内（纯函数）
+  lib/terminalTouch.ts 内置终端的触摸滚动：单指纵向拖动 → scrollLines（备用屏发方向键）；
+                       补的是 xterm 6 的回归，见 ../../../docs/pitfalls/sidebar-terminal.md
   lib/markdownMedia.ts 正文媒体地址解析：`![](路径)` 归一化成工作区相对路径（纯函数）
   lib/highlight.ts     语法高亮（shiki + CSS 变量调色板、语言别名、懒加载语法、预算，纯函数优先）
   lib/conversations.ts 对话归属/最近对话排序（纯函数）

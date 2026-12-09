@@ -1090,9 +1090,53 @@ pre {
   padding: 6px 8px;
 }
 
+/* **`touch-action` 必须写在宿主上，不能省**：xterm 6 的 viewport 换成了
+   VS Code 的 `ScrollableElement`，`.xterm-viewport` 里没有内容、不是原生滚动
+   容器（`scrollHeight === clientHeight`），手指拖动不会被浏览器翻译成任何滚动。
+   默认 `auto` 下浏览器把单指纵向拖动当自己的 pan：我们的 `touchmove` 会被
+   `touchcancel` 收走，同时页面跟着回弹（rubber-band），表现为「终端纹丝不动、
+   整页在动」。改成 `pinch-zoom` 只关掉单指平移，双指缩放照常——单指手势交回
+   `lib/terminalTouch` 处理。
+   **不要写 `none`**：那会连双指缩放一起关掉，而这个容器在手机上常常是整屏。
+   桌面端（鼠标/触控板）不受影响，它们本来就不走 touch 事件。 */
+.ccweb-term {
+  touch-action: pinch-zoom;
+}
+
 .ccweb-term .xterm-viewport {
   background: transparent !important;
   scrollbar-width: thin;
+}
+
+/* **滚动条滑块必须自己画一遍，否则它会贴着文字**（截图复现过：右侧那条灰滑块
+   紧挨着正文，窄栏 + 长路径时几乎黏在一起）。
+
+   为什么会贴：xterm 6 的 viewport 是 VS Code 的 `ScrollableElement`，它给纵向
+   滚动条留的是一条 **14px 的槽**（`Viewport.ts` 的 `verticalScrollbarSize`，
+   取 `overviewRuler.width || 14`，与 `FitAddon.proposeDimensions` 里扣掉的那个
+   14 是同一个数），滑块默认占满这 14px 的**左**缘、直角、贴着文字。
+   给 `.xterm` 加右 padding 解决不了：FitAddon 是按
+   `floor((内容宽 − padding − 14) / 格宽)` 算列数的，**取整余数（0~格宽）落在
+   哪里是随机的**——实测同一个面板宽，文字右边缘到槽左缘的距离可以是 3px，也可以
+   是 7px。所以「有时候挤有时候不挤」，靠 padding 调永远调不稳。
+
+   现在把滑块收成 8px（与全站 `.dsh-scroll` 同宽）、**靠槽的右缘**、圆角：
+   槽左缘到滑块左缘固定留出 6px，加上上面那段取整余数，最小也有 6px 的视觉间距。
+   `right: 0` 而不是 `left: 0` 是关键——滑块贴左缘就是原来那副「压着字」的样子。
+
+   **`!important` 不能删**：滑块的 `left/top/width/height` 是 `FastDomNode` 直接
+   写在内联 style 上的（`abstractScrollbar._createSlider` / `verticalScrollbar._updateSlider`
+   每次滚动都会重写 `width` 与 `top`）。我们要改的是**没有被内联覆盖的那两个**
+   ——`left`/`right` 内联里只有 `left: 0`，`width` 内联里是 14，所以 `left`、`right`、
+   `width` 三样都得 `!important` 才压得住；`top`/`height` 交给库自己算（那是滑块
+   长度与位置，动它会算错滚动比例）。
+   宽度 8px 也意味着**滑块不能太窄到点不中**：8px 是 `.dsh-scroll` 的既有宽度，
+   桌面端用得上；触摸端靠 `lib/terminalTouch` 的整屏拖动滚动，不依赖拖滑块。 */
+.ccweb-term .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  left: auto !important;
+  right: 0 !important;
+  width: 8px !important;
+  border-radius: 999px;
 }
 
 /* 键盘焦点必须看得见。

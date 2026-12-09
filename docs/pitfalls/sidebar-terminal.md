@@ -85,6 +85,66 @@
   建连**之前**先查 `GET /api/terminal/slots`（挂 `s.authed`），满了直接给出
   「已达上限 N，请先关闭不再使用的终端」，并且不发起那条注定被拒的连接；
   查不到（老后端 / 网络抖动）时放行，交给 WS 自己报错。
+- **触摸滚动要自己接管，DSH 也没有**（`lib/terminalTouch.ts` + `.ccweb-term` 的
+  `touch-action`）。xterm **6.0.0 起**把 viewport 换成了 VS Code 的
+  `ScrollableElement`（`src/browser/Viewport.ts`，PR #5096）：`.xterm-viewport` 从此只是
+  一个空壳 div，**不是原生滚动容器**（`scrollHeight === clientHeight`），`scrollLines()`
+  直接写 Scrollable 的内部位置。而库里唯一的触摸实现是 `vs/base/browser/touch.ts` 的
+  `Gesture`（把手指拖动派发成 `-xterm-gesturechange` 自定义事件），它的注册入口
+  `Gesture.addTarget()` **在整个库里没有调用方**——于是「手指拖终端」什么都不会发生，
+  滚轮与拖滚动条照常。上游已确认是回归（xtermjs/xterm.js#5489），修复挂在 **7.0.0**
+  里程碑（PR #5685，尚未发布）。
+  **别去 DSH 里找做法**：`dsh-client-ui-sidebar-terminal` 同样锁 `^6.0.0`（0.2.2-rc.5 与
+  最新的 0.2.3-alpha.4 都是），产物里一样是 `SmoothScrollableElement` + 无 `addTarget`
+  调用方，移动端一样滚不动——它只是没为这件事写代码，不是另有一套。
+  三条口径别改：
+  - **`touch-action: pinch-zoom` 写在宿主 `.ccweb-term` 上**（不是 `.xterm-viewport`，
+    也不是 `none`）。默认 `auto` 下浏览器把单指纵向拖动当自己的 pan：我们的
+    `touchmove` 被 `touchcancel` 收走、整页跟着回弹，表现是「终端纹丝不动、页面在动」。
+    `none` 会连双指缩放一起关掉，而这个容器在手机上常常是整屏。
+  - **有 slop（8px）**：小于它的手势一律当点击，否则点终端聚焦、唤出软键盘全废。
+    越过 slop 的那一段要整段算进累计量，不足一格的余量留到下一段（别每段清零，
+    慢速拖动会丢一半距离）。
+  - **备用屏（vim / tmux / less）发方向键，不滚 scrollback**：备用屏没有回滚缓冲，
+    `scrollLines()` 是空操作；xterm 自己的滚轮在 `!buffer.hasScrollback` 时也是发
+    `ESC[A` / `ESC[B`（应用光标键模式下是 SS3 的 `ESC OA` / `ESC OB`，判据是
+    `modes.applicationCursorKeysMode`）。判据**必须**是
+    `buffer.active.type === "alternate"`，不能照抄 `hasScrollback`——普通缓冲区里行数
+    还没超过一屏时它同样是 false，照抄会在 shell 提示符上把上箭头（历史）打进去。
+    **`term.input(key, false)` 的第二个参数不能省**：`input()` 默认
+    `wasUserInput = true`，置真会让 xterm 当成读者在打字——`scrollOnUserInput`
+    （默认 true）把视口拽回底部、`_writeBuffer.handleUserInput()` 重排写入队列。
+    滚动手势不是输入，与滚轮产生的方向键同一口径。
+    已知取舍：tmux 开了 mouse mode 时它期待的是滚轮鼠标报告（button 64/65），
+    我们发的是方向键（与桌面端滚轮在备用屏上的表现一致）。要补这一条得自己拼
+    SGR 序列，而鼠标协议状态没有公开读法；等 xterm 7 的官方修复（#5685）落地后
+    整段代码都该删掉。
+  - **落在滚动条上的手势不接管**（`isOnScrollbar`）：xterm 6 的滑块自己有
+    `pointerdown` → `GlobalPointerMoveMonitor` 的拖拽逻辑
+    （`abstractScrollbar._sliderPointerDown`），而触摸同样会产生 pointer 事件。
+    不排除的话「按在滑块上拖」会被两边同时处理——滑块被拖走的同时我们又按位移发
+    `scrollLines()`，两次写入抢同一个位置，表现为「一拖就跳一下」。
+- **终端滚动条滑块要自己收窄并靠右，加 padding 没用**（`styles.css` 的
+  `.ccweb-term .xterm-scrollable-element > .scrollbar.vertical > .slider`）。默认滑块
+  **14px 宽、直角、贴着文字**：xterm 6 给纵向滚动条留的是一条 14px 的槽
+  （`Viewport.ts` 的 `verticalScrollbarSize`，取 `overviewRuler.width || 14`，与
+  `FitAddon.proposeDimensions` 里扣掉的那个 14 是同一个数），滑块占满这 14px 的
+  **左**缘。用户截图里那条灰滑块几乎黏在长路径上。
+  **加 `.xterm` 的右 padding 解决不了**：FitAddon 是按
+  `floor((内容宽 − padding − 14) / 格宽)` 算列数的，**取整余数（0~格宽）落在哪里是
+  随机的**——实测同一套样式下，面板宽 300/360/420/480px 时文字右缘到槽左缘只有
+  3px，320/380/440px 时是 7px。所以「有时候挤有时候不挤」，调 padding 永远调不稳。
+  现在把滑块收成 **8px**（与全站 `.dsh-scroll` 同宽）、`right: 0`（**靠槽右缘**，
+  贴左缘就是原来那副压着字的样子）、圆角；槽左缘到滑块左缘固定留 6px。实测 11 种
+  面板宽（300~500px）间距都是 6 / 8 / 11px，最小值从 3px 抬到 6px。
+  **`left` / `right` / `width` 三样都必须 `!important`**：滑块的几何是
+  `FastDomNode` 直接写在内联 style 上的（`abstractScrollbar._createSlider` 写
+  `left:0` 与 `width`，`verticalScrollbar._updateSlider` 每次滚动重写 `width`/`top`），
+  不 `!important` 压不住。**`top`/`height` 不要碰**——那是滑块长度与位置，动它会算错
+  滚动比例。
+  滑块颜色在 `TerminalView.currentTheme()` 里接 `--c-scroll` / `--c-scroll-hover`：
+  不设 `scrollbarSlider*` 时 xterm 用「前景色 20% 透明」兜底，浅色下几乎看不见、
+  深色下偏白，与旁边面板的滚动条不是一组灰。
 - **「在右侧栏同步渲染 claude 的 TUI」这件事不成立，别再试着做**（2026-12 调研，实测 2.1.337）：
   TUI 不是一种输出格式，它是 CLI 的**另一个前端**，与 `--print` 互斥。主会话跑的是
   `-p --input-format stream-json --output-format stream-json`（`agent/process.Args`），
