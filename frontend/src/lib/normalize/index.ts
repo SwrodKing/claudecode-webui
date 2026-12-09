@@ -22,7 +22,7 @@ import { applyUser } from "./user";
 // 公开面：原先从单个 normalize.ts 导出的那些符号，这里原样再导出一次——
 // 调用方一个都不用改，这是这次拆分的硬约束。
 export { __resetIds, stripAnsi } from "./raw";
-export { textOfContent, imagesOfContent, isTurnResult, isTurnInit, commandsChanged } from "./content";
+export { textOfContent, imagesOfContent, isTurnResult, isTurnInit, commandsChanged, moreTurnsQueued } from "./content";
 export { settleStreaming } from "./stream";
 export { applySystem } from "./system";
 export { settleSubagents, seedMissingSubagents, subagentFrame, subagentFromResult } from "./task";

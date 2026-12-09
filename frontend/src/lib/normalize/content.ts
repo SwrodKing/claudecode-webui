@@ -107,6 +107,23 @@ export function isTurnResult(msg: unknown): boolean {
 }
 
 /**
+ * 这条 `result` 之后 CLI 还要接着跑（它手上还压着用户的消息）。
+ *
+ * 实测（2.1.337）`queued_turn_count` 是**唯一**能把「插话打断本轮」和「用户按 Esc」
+ * 区分开的字段：前者的 result 与后者逐字相同（`is_error:true` +
+ * `error_during_execution` + `terminal_reason:"aborted_streaming"` + 同一条
+ * `[ede_diagnostic]` 诊断），只有这一个数不为 0。
+ *
+ * 所以凡是「这一轮是不是真结束了」的判定都要让一步：`lib/process.handoffResult`
+ * （收起行）、`lib/queue.shouldFlushAfter`（待发送队列）、store 的完成标记。
+ * 各自只看自己需要的那一面，但判据必须是这一个。
+ */
+export function moreTurnsQueued(msg: unknown): boolean {
+  const n = asRecord(msg)?.queued_turn_count;
+  return typeof n === "number" && n > 0;
+}
+
+/**
  * 这条 CLI 消息是不是「一轮开始」（`system/init`）。
  *
  * 它不只在进程启动时出现：回合进行中写进 stdin 的用户消息（插话）如果没赶上本轮，

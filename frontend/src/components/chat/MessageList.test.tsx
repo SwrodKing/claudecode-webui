@@ -917,6 +917,76 @@ describe("MessageList 收起时机", () => {
     expect(screen.getByText("插话后的思考")).toBeInTheDocument();
   });
 
+  // 实测（2.1.337）：插话落在模型正在写正文/思考时，CLI 直接中断本轮并发一条
+  // **跟用户按 Esc 逐字相同**的 result（is_error + error_during_execution +
+  // aborted_streaming + 同一段诊断），只多一个 `queued_turn_count:1`。
+  // 只按 isError/subtype 判的话，收起行会挂出来「已完成，用时 11 秒」、约 1 秒后
+  // 被 init 推翻——用户截图报的就是这个。
+  it("插话打断本轮的那条 result 带队列数：收起行不出现、过程一直铺开", () => {
+    setSessionRunning(true);
+    const bridge: Item = {
+      id: "r1",
+      seq: 0,
+      ts: 0,
+      kind: "result",
+      durationMs: 11000,
+      isError: false,
+      subtype: "interrupt",
+      queuedTurns: 1,
+    };
+    const items: Item[] = [
+      user("u1"),
+      thinking(),
+      bash(),
+      { id: "i1", seq: 0, ts: 0, kind: "user", text: "和国际新闻", interjected: true },
+      bridge,
+    ];
+    const { rerender } = render(<MessageList items={items} />);
+    expect(screen.queryByRole("button", { name: /已完成/ })).toBeNull();
+    expect(screen.getByText("ls -la")).toBeInTheDocument();
+
+    // 新一轮跑起来：照旧铺开，没有折起再展开的跳变。
+    rerender(
+      <MessageList items={[...items, { id: "th2", seq: 0, ts: 0, kind: "thinking", text: "插话后的思考" }]} />,
+    );
+    expect(screen.queryByRole("button", { name: /已完成/ })).toBeNull();
+    expect(screen.getByText("插话后的思考")).toBeInTheDocument();
+  });
+
+  // 用户截图那一次的真实形状（实测 2.1.337）：插话落在模型正在写正文时，CLI 先把
+  // **被打断前已生成的那段正文**以完整 assistant 帧补发下来，而它排在本地插话气泡
+  // 之后（本地气泡是乐观插入、插话那一刻就落地了）：
+  //
+  //     user(问题) → assistant(过渡正文) → user(插话) → assistant(被截断的正文) → result
+  //
+  // 收起行照样不能出现——交棒判定要越过最后那段 assistant 继续往前找插话。
+  it("插话落在写正文：被打断的正文排在插话之后，收起行仍不出现", () => {
+    setSessionRunning(true);
+    const bridge: Item = {
+      id: "r1",
+      seq: 0,
+      ts: 0,
+      kind: "result",
+      durationMs: 11000,
+      isError: true,
+      subtype: "error_during_execution",
+      queuedTurns: 1,
+    };
+    const items: Item[] = [
+      user("u1"),
+      thinking(),
+      bash(),
+      { id: "i1", seq: 0, ts: 0, kind: "user", text: "来点国内新闻", interjected: true },
+      // 被打断前已经生成、由 CLI 补发下来的那段正文。
+      { id: "a-cut", seq: 0, ts: 0, kind: "assistant", text: "我先搜一下国内要闻", streaming: false },
+      bridge,
+    ];
+    render(<MessageList items={items} />);
+    expect(screen.queryByRole("button", { name: /已完成/ })).toBeNull();
+    expect(screen.getByText("ls -la")).toBeInTheDocument();
+    expect(screen.getByText("我先搜一下国内要闻")).toBeInTheDocument();
+  });
+
   it("跑到一半永远不收，哪怕选的是「完成时收起」", () => {
     setSessionRunning(true);
     render(<MessageList items={[user("u1"), thinking(), read(), bash(), answer]} />);

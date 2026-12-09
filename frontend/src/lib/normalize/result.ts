@@ -100,6 +100,11 @@ export function applyResult(items: Item[], m: Raw, at: number, usageHint?: Usage
       durationMs: typeof m.duration_ms === "number" ? m.duration_ms : undefined,
       isError,
       subtype: interrupted ? "interrupt" : typeof m.subtype === "string" ? m.subtype : undefined,
+      // 收尾时还压着几条用户消息（见 `ResultItem.queuedTurns`）：插话打断本轮的那条
+      // result 就靠它把自己和「用户按了 Esc」区分开，`handoffResult` 读这一个数。
+      ...(typeof m.queued_turn_count === "number" && m.queued_turn_count > 0
+        ? { queuedTurns: m.queued_turn_count }
+        : {}),
       text: text || undefined,
       denials,
       usage,

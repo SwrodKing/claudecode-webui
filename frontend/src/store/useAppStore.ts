@@ -23,6 +23,7 @@ import {
   commandsChanged,
   isTurnInit,
   isTurnResult,
+  moreTurnsQueued,
   mergeReplayed,
   settleSubagents,
   subagentFrame,
@@ -4771,7 +4772,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
         }
         // 一轮结束时给「没在看的对话」打上完成标记：正在看的对话结果就在眼前，
         // 再挂一个绿点只会让人以为自己漏了什么。
-        const finished = get().activeId !== sid && isTurnResult(ev.data);
+        //
+        // **插话交棒那种 result 不算**：CLI 手上还压着用户的消息（`queued_turn_count > 0`），
+        // 几十毫秒后就开新一轮。按它打标记的话，侧栏那行会在插话的瞬间闪一下绿点、
+        // 随后被 init 推回「进行中」——与对话区收起行闪「已完成」是同一个根因。
+        const finished = get().activeId !== sid && isTurnResult(ev.data) && !moreTurnsQueued(ev.data);
         // 新的一轮开始（`system/init`）：启动注入补读。
         //
         // **init 只是个起跑信号，不能就地读一次**：init 到达那一刻（0.483s）转录里

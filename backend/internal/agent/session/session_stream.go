@@ -104,9 +104,12 @@ func (s *Session) handleLine(line []byte) {
 		// 这一帧不标 ready：前端的发送键、计时行、收起行、待发送队列全都读这个状态，
 		// 标了就会先闪一下「已完成 / 可以发送」，然后被 init 推翻（实测约 1 秒）。
 		//
-		// 出错 / 被中断的 result 是真的停了（用户按 Esc、API 报错）：照常标 ready，
-		// 否则界面会一直以为还在跑。
-		if !s.takeInterjected() || resultStopped(env.Raw) {
+		// 出错 / 被中断的 result 通常是真的停了（用户按 Esc、API 报错）：照常标 ready，
+		// 否则界面会一直以为还在跑。**但「插话打断本轮」走的是同一条出错形状**——
+		// 见 `protocol.QueuedTurnCount`：两者除 `queued_turn_count` 外逐字相同，
+		// 所以这里必须再让那个字段把插话那一支捞回来，否则 `takeInterjected` 的
+		// 「插话之后又来了一条 result」豁免会被 `resultStopped` 整条吃掉。
+		if !s.takeInterjected() || (resultStopped(env.Raw) && protocol.QueuedTurnCount(env.Raw) == 0) {
 			s.setState(StateReady)
 		}
 		s.emitData(KindCLI, env.Raw)

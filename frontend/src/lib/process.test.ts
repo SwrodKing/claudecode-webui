@@ -663,6 +663,8 @@ describe("插话不切轮", () => {
   });
 
   // 出错 / 被中断的 result 是真的停了：收起行该出来，哪怕它紧挨着一条插话。
+  // **但 `queuedTurns > 0` 是例外**——那是「插话把本轮打断、下一条马上跑」的形状，
+  // 与用户按 Esc 逐字相同、只有这一个字段能区分（见下一条用例）。
   it("插话之后紧跟的 result 若是出错/中断，这一轮确实结束", () => {
     for (const extra of [{ isError: true }, { subtype: "interrupt" }]) {
       const spans = turnSpans(
@@ -673,11 +675,117 @@ describe("插话不切轮", () => {
     }
   });
 
+  // 实测（2.1.337）：插话落在模型正在写正文/思考时，CLI 直接中断本轮并发一条
+  // **长得跟用户按 Esc 一模一样**的 result，几十毫秒后开新一轮：
+  //
+  //   插话打断：is_error:true + error_during_execution + aborted_streaming + queued_turn_count:1
+  //   用户 Esc：同上，但 queued_turn_count:0
+  //
+  // 只有这一个字段能区分。按 isError/subtype 一律当「真停了」的话，插话那一刻
+  // 收起行会挂出来、约 1 秒后被 init 推翻——正是用户截图报的「短暂显示已完成」。
+  it("插话打断本轮的那条 result 带队列数：不算结束，收起行不闪", () => {
+    const bridge: Item = {
+      id: "r1",
+      seq: 0,
+      ts: 0,
+      kind: "result",
+      isError: true,
+      subtype: "error_during_execution",
+      queuedTurns: 1,
+    };
+    const spans = turnSpans([user("u1"), thinking("t1"), user("i1", true), bridge], true);
+    expect(spans).toHaveLength(1);
+    expect(spans[0].finished).toBe(false);
+
+    // 用户真的按了 Esc（同一条 result，队列里没有消息）：收起行照常出来。
+    const stopped: Item = { ...bridge, queuedTurns: undefined };
+    expect(turnSpans([user("u1"), thinking("t1"), user("i1", true), stopped], true)[0].finished).toBe(true);
+  });
+
+  // `queuedTurns > 0` 不等于「紧挨着插话」：用户在一轮结束时连发两条普通消息，
+  // 第一条的 result 也带 queued_turn_count:1，而它后面没有插话——那一轮确实跑完了。
+  it("队列里有下一条、但后面没有插话：这一轮照样算结束", () => {
+    const bridge: Item = {
+      id: "r1",
+      seq: 0,
+      ts: 0,
+      kind: "result",
+      isError: true,
+      subtype: "error_during_execution",
+      queuedTurns: 1,
+    };
+    const spans = turnSpans([user("u1"), thinking("t1"), reply("a1"), bridge], true);
+    expect(spans[0].finished).toBe(true);
+  });
+
   it("插话之后还有内容才收尾：那是这一轮真的跑完了", () => {
     const spans = turnSpans(
       [user("u1"), thinking("t1"), user("i1", true), reply("a1"), result("r1", 9000)],
       true,
     );
+    expect(spans[0].finished).toBe(true);
+  });
+
+  // **实测 2.1.337 的最常见形态**（用户截图那一次就是它）：插话落在模型正在写正文时，
+  // CLI 先把**被打断前已经生成的那段正文**以完整 assistant 帧补发下来，而它排在本地
+  // 插话气泡之后（本地气泡是乐观插入、插话那一刻就落地了）。消息流因此是
+  //
+  //     user(问题) → user(插话) → assistant(被截断的正文) → result(queued_turn_count:1)
+  //
+  // 按「往前撞到 assistant 就 return false」判，交棒认不出来，收起行照样闪一下。
+  it("插话落在写正文时：被打断的正文排在插话之后，仍认出交棒", () => {
+    const bridge: Item = {
+      id: "r1",
+      seq: 0,
+      ts: 0,
+      kind: "result",
+      isError: true,
+      subtype: "error_during_execution",
+      queuedTurns: 1,
+      durationMs: 11000,
+    };
+    const spans = turnSpans([user("u1"), thinking("t1"), user("i1", true), reply("a-cut"), bridge], true);
+    expect(spans).toHaveLength(1);
+    expect(spans[0].finished).toBe(false);
+
+    // 同一条流，队列里没有消息（用户按了 Esc，CLI 也补发了半截正文）：这一轮真的停了。
+    const stopped: Item = { ...bridge, queuedTurns: undefined };
+    expect(turnSpans([user("u1"), thinking("t1"), user("i1", true), reply("a-cut"), stopped], true)[0].finished).toBe(
+      true,
+    );
+  });
+
+  // 越过 assistant 只发生在「队列里还压着消息」时。插话之后**又调了工具**说明这一轮
+  // 在插话之后真的干过活——那是第①分支（本轮被 absorb、接着跑），不能越过工具去认交棒。
+  it("插话之后又跑了工具：不越过工具去认交棒", () => {
+    const bridge: Item = {
+      id: "r1",
+      seq: 0,
+      ts: 0,
+      kind: "result",
+      isError: true,
+      subtype: "error_during_execution",
+      queuedTurns: 1,
+    };
+    const spans = turnSpans([user("u1"), user("i1", true), tool("x1"), bridge], true);
+    expect(spans[0].finished).toBe(true);
+  });
+
+  // 另一种「插话 + assistant + 队列数」的组合，但它**不是**被打断：
+  // 插话之后这一轮真的把回答写完了，队列里还压着下一条（`success`，队列数 1）。
+  // 那条 assistant 是真回答，越过它去认交棒会让收起行永远不出现。
+  it("插话之后真跑完了、只是队列里还有下一条：算结束", () => {
+    const done: Item = {
+      id: "r1",
+      seq: 0,
+      ts: 0,
+      kind: "result",
+      subtype: "success",
+      isError: false,
+      queuedTurns: 1,
+      durationMs: 9000,
+    };
+    const spans = turnSpans([user("u1"), user("i1", true), reply("a-real"), done], true);
     expect(spans[0].finished).toBe(true);
   });
 });

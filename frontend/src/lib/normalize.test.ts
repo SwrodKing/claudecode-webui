@@ -2442,6 +2442,30 @@ describe("用户中断", () => {
     items = applyCLI(items, { type: "result", subtype: "error_during_execution", is_error: true, result: "API Error: 500" });
     expect(items[items.length - 1]).toMatchObject({ kind: "result", isError: true });
   });
+
+  // 实测（2.1.337）：插话打断本轮时 CLI 发的 result 与用户按 Esc 的那条**逐字相同**
+  // （is_error / subtype / terminal_reason / 诊断文本全都一样），只多一个
+  // `queued_turn_count`。这里把它原样带进 ResultItem，`lib/process.handoffResult`
+  // 靠它把这条交棒从「用户停手」里捞回来——丢了字段，收起行还会闪一下「已完成」。
+  it("result 的 queued_turn_count 进 ResultItem（交棒判定要用）", () => {
+    const items = applyCLI([], {
+      type: "result",
+      subtype: "error_during_execution",
+      is_error: true,
+      terminal_reason: "aborted_streaming",
+      // 实测真实帧里 errors 装的就是这条诊断（与用户按 Esc 的那条一字不差）。
+      errors: ["[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null"],
+      queued_turn_count: 1,
+    });
+    expect(items[0]).toMatchObject({ kind: "result", isError: false, subtype: "interrupt", queuedTurns: 1 });
+  });
+
+  it("队列数为 0 或缺席时不带这个字段", () => {
+    for (const extra of [{ queued_turn_count: 0 }, {}]) {
+      const items = applyCLI([], { type: "result", subtype: "success", ...extra });
+      expect((items[0] as Extract<Item, { kind: "result" }>).queuedTurns).toBeUndefined();
+    }
+  });
 });
 
 describe("上游 API 错误", () => {

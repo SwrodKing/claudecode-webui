@@ -750,6 +750,63 @@ func TestInterjectFollowedByErrorResultSettles(t *testing.T) {
 	}
 }
 
+// 插话落在模型正在写正文/思考时，CLI 直接中断本轮并发一条**长得跟用户按 Esc 一模一样**
+// 的 result，几十毫秒后开新一轮（实测 2.1.337）：
+//
+//	插话打断：is_error:true + error_during_execution + aborted_streaming + queued_turn_count:1
+//	用户 Esc：同上，但 queued_turn_count:0
+//
+// `resultStopped` 眼里这两条没有区别，于是状态会被标回 ready——界面先闪一下「已完成」
+// 再被紧随其后的 init 推翻（用户截图报的正是这个）。`QueuedTurnCount` 是唯一的区分。
+func TestInterjectPreemptedResultKeepsBusy(t *testing.T) {
+	sess, fc, _ := startSession(t)
+	defer sess.Close()
+
+	if err := sess.Prompt("开始干活"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	fc.next()
+	if err := sess.PromptInterject("顺便看一眼日志", nil); err != nil {
+		t.Fatalf("PromptInterject: %v", err)
+	}
+	fc.next()
+	// 交棒 result：形状与用户 Esc 逐字相同，只有队列数不为 0。
+	fc.send(map[string]any{
+		"type": "result", "subtype": "error_during_execution", "is_error": true,
+		"terminal_reason": "aborted_streaming", "queued_turn_count": 1,
+	})
+	time.Sleep(50 * time.Millisecond)
+	if got := sess.State(); got != StateBusy {
+		t.Fatalf("插话打断本轮的 result 之后 state = %q, want busy（界面会闪一下「已完成」）", got)
+	}
+
+	// 新一轮跑到真结束：状态放开。
+	fc.send(map[string]any{"type": "system", "subtype": "init"})
+	fc.send(map[string]any{"type": "assistant", "message": map[string]any{"content": []any{}}})
+	fc.send(map[string]any{"type": "result", "subtype": "success"})
+	waitState(t, sess, StateReady)
+}
+
+// 同一条 result，队列里没有消息（用户按 Esc）：那是真的停手，状态必须回到 ready。
+func TestInterjectEscResultSettles(t *testing.T) {
+	sess, fc, _ := startSession(t)
+	defer sess.Close()
+
+	if err := sess.Prompt("开始干活"); err != nil {
+		t.Fatalf("Prompt: %v", err)
+	}
+	fc.next()
+	if err := sess.PromptInterject("顺便看一眼日志", nil); err != nil {
+		t.Fatalf("PromptInterject: %v", err)
+	}
+	fc.next()
+	fc.send(map[string]any{
+		"type": "result", "subtype": "error_during_execution", "is_error": true,
+		"terminal_reason": "aborted_streaming", "queued_turn_count": 0,
+	})
+	waitState(t, sess, StateReady)
+}
+
 // 用户「插一句、紧接着又发一条」：后一条普通 prompt 不能把插话标记清掉。
 // 清了的话 CLI 为插话发的那条交棒 result 会被当成真结束——界面先闪一下「已完成」
 // 再被新一轮推翻，正是这个标记要解决的现象。

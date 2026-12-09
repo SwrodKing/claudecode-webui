@@ -315,6 +315,18 @@ export interface ResultItem extends BaseItem {
   /** CLI 的结果子类型，例如 error_max_turns。 */
   subtype?: string;
   denials?: unknown[];
+  /**
+   * 这条 result 收尾时，CLI 手上还压着几条**用户发起的**消息等着跑（`queued_turn_count`）。
+   *
+   * 它是「这一轮完了、但下一轮马上开始」的唯一可靠信号，而插话打断当前回合时的那条
+   * result 恰好就是这个形状：`is_error:true` + `error_during_execution` +
+   * `terminal_reason:"aborted_streaming"` + `queued_turn_count:1`。用户自己按 Esc 时
+   * 前面三项逐字相同，只有这个数是 0（实测 2.1.337）。
+   *
+   * 所以「这一轮到底结没结束」不能只看 `isError`/`subtype`（见 `lib/process.handoffResult`
+   * 与后端 `protocol.QueuedTurnCount`）。缺省（0 / 未下发）按 0 处理。
+   */
+  queuedTurns?: number;
   /** 本回合的用量快照（转录回放时靠它还原上下文/tok/s，见 lib/usage）。 */
   usage?: UsageSnapshot;
 }
