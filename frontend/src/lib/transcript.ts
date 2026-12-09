@@ -155,6 +155,29 @@ export function flattenInjectionSets(sets: readonly InjectionSet[] | undefined):
 }
 
 /**
+ * 给一条插进去的注入摘要挑一个时刻。
+ *
+ * 注入行本身**不在 `Lines` 里**（后端只给摘要），没有自己的时间戳，只能借相邻条目的：
+ * 落点处那一条（`items[cursor]`，在注入之后、同一时刻写盘），或者它前面那条
+ * （`out[out.length - 1]`，含刚插进去的注入）。
+ *
+ * **`out[out.length - 1]` 与 `items[out.length - 1]` 是两个东西**：输出里已经插进了
+ * 前面那些注入，下标对不上输入数组。以前这里写的是 `items[out.length - 1]`——拿输出
+ * 下标去索引输入数组。前面已经插过注入、末尾又来一条时那个下标越界成 `undefined`，
+ * 于是回落到 `Date.now()`，也就是**这一页被解析的时刻**，比转录里任何一行都晚。
+ *
+ * 而 `mergeReplayed` 拿「转录最后一条的 ts」当分界线切本地条目：分界线被抬到未来，
+ * 刚发出去的那条用户气泡就被当成「转录已收录的旧条目」丢掉——用户看到的是
+ * 「横幅显现一遍，然后自己的消息被吞掉，刷新之后才回来」。
+ *
+ * 所以这里**永远不返回 `Date.now()`**：借不到就返回 0（只有整页一条行都没有时才
+ * 可能），让注入排在前面，而不是把分界线抬到未来。
+ */
+function injectAt(items: Item[], cursor: number, out: Item[]): number {
+  return items[cursor]?.ts ?? out[out.length - 1]?.ts ?? 0;
+}
+
+/**
  * 把后端的注入摘要按**物理行号**插回消息流。
  *
  * 为什么按行号而不是按时间：注入行与回放行的 `ts` 可能同毫秒（`environment` 与紧跟
@@ -210,7 +233,7 @@ export function mergeInjections(items: Item[], injections: readonly InjectionSum
     const item: InjectItem = {
       id: nextId(),
       seq: seqOf(out),
-      ts: items[cursor]?.ts ?? items[out.length - 1]?.ts ?? Date.now(),
+      ts: injectAt(items, cursor, out),
       row: inj.row,
       kind: "inject",
       injectType: inj.type,

@@ -164,3 +164,66 @@ describe("mergeInjections 只插窗口内的摘要", () => {
     expect(merged.filter((it) => it.kind === "inject")).toHaveLength(1);
   });
 });
+
+describe("注入行不能借用「现在」当时刻", () => {
+  /**
+   * 回归用例（用户报的「手动压缩上下文后，发送消息时，上下文已压缩的灰色横幅会显现
+   * 一遍然后吞掉用户消息气泡，需要刷新一遍才正常」）。
+   *
+   * `mergeInjections` 给注入行挑时刻时写成了 `items[out.length - 1]`——**拿输出数组的
+   * 下标去索引输入数组**。那个下标只有在**输出比输入长**时才会越界，也就是
+   * 「前面已经插过注入、这一条又落在窗口尾部」的组合（手动压缩之后正好是这样：
+   * 压缩边界那一段带一串 `attachment` 注入，最后一条比任何回放行都晚）。
+   *
+   * 越界成 `undefined` 后回落到 `Date.now()`，也就是**这一页被解析的时刻**，比转录
+   * 里任何一行都晚。而 `mergeReplayed` 拿「转录最后一条的 ts」当分界线切本地条目：
+   * 分界线被抬到未来，刚发出去的用户气泡就被当成「转录已收录的旧条目」丢掉。
+   */
+  it("先插过注入、再有一条落在尾部时，末尾那条不借「现在」", () => {
+    // 前提：两条注入插在最后一行的前面（输出因此比输入长），第三条落在尾部。
+    const merged = itemsFromTranscript(
+      payload([userLine("问"), assistantLine("答")], {
+        rows: [10, 20],
+        injection_sets: [
+          {
+            turn: 0,
+            added: [
+              { row: 11, type: "environment", size: 10 },
+              { row: 12, type: "skill_listing", size: 10, names: ["a"] },
+              // row 30 比任何回放行都晚：它插在列表末尾，而 `cursor` 已经走完。
+              { row: 30, type: "instructions", size: 10 },
+            ],
+          },
+        ],
+      }),
+    );
+    const injected = merged.filter((it) => it.kind === "inject");
+    expect(injected).toHaveLength(3);
+    // **每一条**都必须落在这一页的时间范围里，而不是"现在"。
+    // 末尾那条正是旧实现取到 `Date.now()` 的地方（此时 `out` 已经比 `items` 长，
+    // `items[out.length - 1]` 越界成 undefined）。
+    const pageEnd = merged[merged.length - 1].ts;
+    for (const it of injected) {
+      expect(Math.abs(it.ts - pageEnd)).toBeLessThan(60_000);
+    }
+    // 顺带钉住「分界线不会被抬到未来」：这才是吞掉用户气泡的直接原因。
+    expect(pageEnd).toBeLessThan(Date.now());
+  });
+
+  it("整页只有一个时刻时，尾部注入沿用它", () => {
+    const merged = itemsFromTranscript(
+      payload([userLine("问")], {
+        rows: [10],
+        injection_sets: [
+          { turn: 0, added: [
+            { row: 11, type: "environment", size: 10 },
+            { row: 30, type: "instructions", size: 10 },
+          ] },
+        ],
+      }),
+    );
+    const injected = merged.filter((it) => it.kind === "inject");
+    expect(injected).toHaveLength(2);
+    for (const it of injected) expect(it.ts).toBe(merged[0].ts);
+  });
+});
