@@ -17,10 +17,9 @@ import {
 } from "../../../lib/viewMode";
 import { isValidWaitLabel, setWaitLabel, useWaitLabel, waitLabelWidth, WAIT_LABEL_MAX } from "../../../lib/waitLabel";
 import { BUSY_ENTER_BEHAVIORS, setBusyEnter, useBusyEnter, type BusyEnterBehavior } from "../../../lib/busyEnter";
-import { setLinkOpen, useLinkOpen } from "../../../lib/linkOpen";
+import { LINK_TARGETS, setLinkOpen, useLinkOpen, type LinkOpenTarget } from "../../../lib/linkOpen";
 import { detectPlatform, keyboardHint, keysOf } from "../../../lib/shortcuts";
 import { Button } from "../../common/Button";
-import { Switch } from "../../common/Switch";
 import { Select } from "../../common/Select";
 import { Segmented, SETTINGS_INPUT, SETTINGS_INPUT_INVALID, SettingRow, SettingRows, SettingsPage, Stepper } from "./Section";
 import { useSettingsSaveToast } from "./SettingsToast";
@@ -131,6 +130,17 @@ export function GeneralSettings() {
       : t(
           "回合进行中发送＝排队，等本轮结束后自动发出；Ctrl/⌘+Enter 改为立刻插话。",
           "While a turn runs, sending queues and is delivered when the turn ends; Ctrl/⌘+Enter interjects right away.",
+        );
+  // 链接去处这一行的说明跟着当前值走：两档的差别只有一句话能说清（同一页还是新页面）。
+  const linkTargetHint =
+    linkTarget === "tab"
+      ? t(
+          "点对话里的链接，在右侧栏的浏览器标签里打开，不离开当前页。",
+          "Links in the chat open in the sidebar browser tab, without leaving this page.",
+        )
+      : t(
+          "点对话里的链接，在浏览器的新标签页里打开。",
+          "Links in the chat open in a new browser tab.",
         );
 
   return (
@@ -316,15 +326,21 @@ export function GeneralSettings() {
         </SettingRow>
 
         {/* 对话里的链接去处：默认在右侧栏的「浏览器」标签里打开（对话不离开当前页），
-            关掉就退回浏览器新标签页——那是这条功能之前的行为。只存本机。 */}
+            也可以选浏览器新标签页——那是这条功能之前的行为。只存本机。 */}
         <SettingRow
-          title={t("链接在侧栏打开", "Open links in sidebar")}
-          desc={t("对话里的链接在右侧栏的浏览器标签里打开。", "Links in the chat open in the sidebar browser tab.")}
+          title={t("链接打开方式", "Where links open")}
+          desc={linkTargetHint}
         >
-          <Switch
-            label={t("链接在侧栏打开", "Open links in sidebar")}
-            checked={linkTarget === "tab"}
-            onChange={(next) => setLinkOpen(next ? "tab" : "browser")}
+          <Select
+            variant="pill"
+            ariaLabel={t("链接打开方式", "Where links open")}
+            value={linkTarget}
+            onChange={(next) => setLinkOpen(next as LinkOpenTarget)}
+            options={LINK_TARGETS.map((target) => ({
+              value: target,
+              label: target === "tab" ? t("侧栏标签", "Sidebar tab") : t("浏览器标签页", "Browser tab"),
+            }))}
+            menuWidth={148}
           />
         </SettingRow>
 

@@ -94,9 +94,13 @@
     拦的是 http(s)，`mailto:` / 相对路径 / 修饰键点击（Ctrl/⌘/Shift）与右键仍然交给
     浏览器。**浏览器标签是单例**（每栏一份，与文件 / Git 同一套 `scopedId`）：再点一条
     链接是换页而不是再开一个 iframe。换工作区时**不收掉**它（网页与 cwd 无关）。
-    **有一个本机开关**（`lib/linkOpen`，设置 → 通用 →「链接在侧栏打开」，默认开）：
-    关掉之后 `ChatPane.openLinkInBrowser` 返回 `false`，正文的 `<a>` 按自己的
-    `target=_blank` 走浏览器新标签页（= 这条功能之前的行为）。它是**本机偏好**、
+    **有一个本机偏好**（`lib/linkOpen`，设置 → 通用 →「链接打开方式」，默认「侧栏标签」，
+    另一档「浏览器标签页」）：选后者时 `ChatPane.openLinkInBrowser` 返回 `false`，正文的
+    `<a>` 按自己的 `target=_blank` 走浏览器新标签页（= 这条功能之前的行为）。
+    **`InlineLink` 必须「先问有没有人接、接了才 `preventDefault`」**（`if (open(href))
+    event.preventDefault()`）：顺序反过来就是「点了没反应」——处理函数返回 `false` 时
+    点击已经被拦掉，又没有任何地方去开它（实测过，`Markdown.test.tsx` 的
+    「处理函数返回 false 时不拦」钉着这一条）。它是**本机偏好**、
     不进 settings.json（与主题 / 过程展示 / 繁忙时的发送行为同一类），且必须让
     `ChatPane` 在**点击那一刻**读（`linkOpen()`），不能渲染期取值——否则改完设置要
     刷新页面才生效。

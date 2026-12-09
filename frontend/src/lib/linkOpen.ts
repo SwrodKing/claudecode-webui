@@ -14,6 +14,13 @@ const KEY = "ccweb-link-open";
 /** `tab` = 右侧栏的浏览器标签（默认）；`browser` = 浏览器新标签页（改造之前的行为）。 */
 export type LinkOpenTarget = "tab" | "browser";
 
+/**
+ * 两档的顺序就是下拉菜单里的顺序（默认档在前）。
+ *
+ * 用切片而不是枚举：`GeneralSettings` 要按它渲染下拉项，多一档时只改这里。
+ */
+export const LINK_TARGETS = ["tab", "browser"] as const satisfies readonly LinkOpenTarget[];
+
 export const DEFAULT_LINK_OPEN: LinkOpenTarget = "tab";
 
 /** localStorage 是不可信输入：不认识的值一律折回默认档。 */

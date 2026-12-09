@@ -81,15 +81,29 @@ describe("Markdown 块级结构", () => {
       const a = container.querySelector("a")!;
       // `target=_blank` 仍然留着：右键「在新标签页打开」「复制链接」靠它。
       expect(a.getAttribute("target")).toBe("_blank");
-      fireEvent.click(a);
+      const event = fireEvent.click(a);
       expect(open).toHaveBeenCalledWith("https://example.com/a");
+      // 接住了才拦：`fireEvent.click` 返回 false 表示 defaultPrevented。
+      expect(event).toBe(false);
+    });
+
+    // 处理函数返回 `false` = 「我不接这条」（用户把链接去处设成了浏览器）。
+    // 这时**必须不拦**，否则点击被吞掉、又没人去开它 —— 用户看到的就是「点了没反应」。
+    it("处理函数返回 false 时不拦，交回浏览器", () => {
+      const open = vi.fn(() => false);
+      const { container } = renderWith("见 [文档](https://example.com/a)", open);
+      const a = container.querySelector("a")!;
+      const event = fireEvent.click(a);
+      expect(open).toHaveBeenCalled();
+      expect(event).toBe(true); // 没被 preventDefault
     });
 
     it("没有处理函数时保持原样（新标签页）", () => {
       const { container } = render(<Markdown text={"见 [文档](https://example.com)"} />);
       const a = container.querySelector("a")!;
-      fireEvent.click(a);
+      const event = fireEvent.click(a);
       // jsdom 不会真的导航，但事件不该被拦掉（拦了就等于点了没反应）。
+      expect(event).toBe(true);
       expect(a.getAttribute("href")).toBe("https://example.com");
     });
 

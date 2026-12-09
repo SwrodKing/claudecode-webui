@@ -73,27 +73,32 @@ describe("设置 → 通用", () => {
     expect(screen.getByText(/回合进行中发送＝立刻并入本轮/)).toBeInTheDocument();
   });
 
-  // 对话里链接的去处：默认在右侧栏的浏览器标签里打开；关掉退回浏览器新标签页
+  // 对话里链接的去处：默认在右侧栏的浏览器标签里打开；也可以选浏览器新标签页
   // （那是这条功能之前的行为）。只存本机，不调后端。
-  it("链接在侧栏打开：默认开，关掉写本机偏好", async () => {
+  it("链接打开方式：默认侧栏标签，选浏览器标签页写本机偏好", async () => {
     render(<GeneralSettings />);
-    const sw = screen.getByRole("switch", { name: "链接在侧栏打开" });
-    expect(sw.getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("button", { name: "链接打开方式" }).textContent).toContain("侧栏标签");
+    expect(screen.getByText(/在右侧栏的浏览器标签里打开/)).toBeInTheDocument();
 
     await act(async () => {
-      sw.click();
+      screen.getByRole("button", { name: "链接打开方式" }).click();
     });
+    await act(async () => {
+      screen.getByRole("option", { name: "浏览器标签页" }).click();
+    });
+
     expect(localStorage.getItem("ccweb-link-open")).toBe("browser");
-    expect(screen.getByRole("switch", { name: "链接在侧栏打开" }).getAttribute("aria-checked")).toBe("false");
+    // 说明跟着当前值走。
+    expect(screen.getByText(/在浏览器的新标签页里打开/)).toBeInTheDocument();
     // 本机偏好，不进 settings.json。
     expect(saveSettings).not.toHaveBeenCalled();
   });
 
   // 位置：紧挨在「快捷键」上一行（用户点名）。
-  it("链接在侧栏打开排在快捷键上一行", () => {
+  it("链接打开方式排在快捷键上一行", () => {
     render(<GeneralSettings />);
-    const titles = screen.getAllByText(/^(链接在侧栏打开|快捷键)$/).map((el) => el.textContent);
-    expect(titles).toEqual(["链接在侧栏打开", "快捷键"]);
+    const titles = screen.getAllByText(/^(链接打开方式|快捷键)$/).map((el) => el.textContent);
+    expect(titles).toEqual(["链接打开方式", "快捷键"]);
   });
 
   // 会话标题紧跟在字号下面（用户要求的位置）：它与 CLI 无关——宿主直接请求

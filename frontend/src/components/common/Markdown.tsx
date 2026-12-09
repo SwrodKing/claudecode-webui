@@ -158,13 +158,14 @@ function renderImage(alt: string, src: string, media: MarkdownMedia | null, key:
  * 默认行为是浏览器的 `target=_blank`（新标签页）；对话区通过 `MarkdownLinkContext`
  * 装了一个处理函数之后，http(s) 链接改成在右侧栏的浏览器标签里打开。
  *
- * 两条必须守住的细节：
+ * 三条必须守住的细节：
  *   - **只拦 http(s)**：`mailto:`、相对路径、锚点交给浏览器本身，界面里没有对应的
  *     容器可以显示它们；
- *   - **`onClick` 里 `preventDefault` 之前先问「有没有人接」**：没人接时不能拦，
- *     拦了就等于一个点了没反应的链接。
- * 三种「我自己来开」的意图仍然交给浏览器：新窗口打开（移动端是系统的「长按 /
- * 新标签」）、按住修饰键（Ctrl/⌘ 点击是新标签、Shift 是新窗口）。
+ *   - **先问「有没有人接」，接了才 `preventDefault`**：顺序反过来就是「点了没反应」
+ *     ——处理函数返回 `false`（用户把链接去处设成了浏览器）时，点击已经被拦掉，
+ *     又没有任何地方去开它；
+ *   - 三种「我自己来开」的意图仍然交给浏览器：新窗口打开（移动端是系统的「长按 /
+ *     新标签」）、按住修饰键（Ctrl/⌘ 点击是新标签、Shift 是新窗口）。
  */
 function InlineLink({ href, children }: { href: string; children: ReactNode }) {
   const open = useContext(MarkdownLinkContext);
@@ -177,8 +178,9 @@ function InlineLink({ href, children }: { href: string; children: ReactNode }) {
       onClick={(event) => {
         if (!open || !canFrameUrl(href)) return;
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        open(href);
+        // `open` 返回 `true` 才算「我接住了」；返回 `false` 时**不拦**，让浏览器
+        // 按 `href` + `target=_blank` 照常打开。
+        if (open(href)) event.preventDefault();
       }}
     >
       {children}
