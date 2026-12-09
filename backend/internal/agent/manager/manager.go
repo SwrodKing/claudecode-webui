@@ -662,15 +662,7 @@ func (m *Manager) Info(id string) (Info, bool) {
 	if !ok {
 		return Info{}, false
 	}
-	info := infoOf(s)
-	if mt, ok := m.metas[id]; ok {
-		info.Provider = mt.Provider
-		info.Model = mt.Model
-		info.Effort = mt.Effort
-		info.Mode = mt.Mode
-		info.PermissionMode = mt.PermissionMode
-	}
-	return info, true
+	return m.infoWithMeta(id, s), true
 }
 
 // NoteModelSwitch 记下一次**运行中**的模型热切换（WS 的 `model` 控制请求）。
@@ -723,14 +715,7 @@ func (m *Manager) infoByID(id string) (Info, bool) {
 	if !ok || s.State() == session.StateClosed {
 		return Info{}, false
 	}
-	info := infoOf(s)
-	if mt, ok := m.metas[id]; ok {
-		info.Provider = mt.Provider
-		info.Model = mt.Model
-		info.Effort = mt.Effort
-		info.Mode = mt.Mode
-	}
-	return info, true
+	return m.infoWithMeta(id, s), true
 }
 
 // findByCwd 返回该目录下最近活跃的存活会话。
@@ -969,12 +954,10 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 		return Info{}, err
 	}
 
-	info := infoOf(sess)
-	info.Provider = cfgSet.Selected.Provider
-	info.Model = model
-	info.Effort = effort
-	info.Mode = mode
-	return info, nil
+	// 返回值也要带 meta：fork 的网关路径靠 `info.PermissionMode` 把档位落进新对话的
+	// 记录（见 handleForkConversation），这里漏了它，分叉出来的「仅查看」对话下一次
+	// 被拉起就回落全局默认——无沙箱、可写，而界面上仍写着只读。
+	return m.infoWithMeta(id, sess), nil
 }
 
 // SessionsUsing 返回从 bin 启动、仍在运行的会话 id（按字典序，便于比对）。
@@ -1043,14 +1026,7 @@ func (m *Manager) List() []Info {
 		if s.State() == session.StateClosed {
 			continue
 		}
-		info := infoOf(s)
-		if mt, ok := m.metas[id]; ok {
-			info.Provider = mt.Provider
-			info.Model = mt.Model
-			info.Effort = mt.Effort
-			info.Mode = mt.Mode
-		}
-		out = append(out, info)
+		out = append(out, m.infoWithMeta(id, s))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out
@@ -1248,6 +1224,25 @@ func infoOf(s *session.Session) Info {
 		CreatedAt:  s.CreatedAt,
 		LastActive: s.LastActive(),
 	}
+}
+
+// infoWithMeta 在 infoOf 之上补 meta 里的启动参数。调用方必须持 m.mu。
+//
+// **四个出口必须共用它**：Info / infoByID / List / createWith 以前各写一遍
+// 「Provider/Model/Effort/Mode」，于是 `PermissionMode` 在 createWith、infoByID、
+// List 里都漏了。后果不是显示问题：网关 `handleForkConversation` 拿
+// `info.PermissionMode` 落盘，那个字段恒为空 → 分叉出来的「仅查看」对话重开时
+// 回落全局默认（无沙箱、可写）。新增 meta 字段时只改这一处，四个出口自动一致。
+func (m *Manager) infoWithMeta(id string, s *session.Session) Info {
+	info := infoOf(s)
+	if mt, ok := m.metas[id]; ok {
+		info.Provider = mt.Provider
+		info.Model = mt.Model
+		info.Effort = mt.Effort
+		info.Mode = mt.Mode
+		info.PermissionMode = mt.PermissionMode
+	}
+	return info
 }
 
 // newUUID 生成 RFC 4122 v4 UUID；claude 的 --session-id 要求这个格式。
