@@ -137,6 +137,17 @@ func (s *Session) handleLine(line []byte) {
 				// 这条必须投到**旧** topic：订阅者还没搬（搬订阅是上层处理完这条之后
 				// 的事），按新 id 发就没人收得到。
 				s.emitTo(prev, KindSessionReplaced, map[string]any{"from": prev, "to": sid})
+				// **旧会话的挂起审批随 /clear 一起作废**。
+				//
+				// 不作废的话：那张卡会随 `session.snapshot` 的 permissions 一直重放
+				// （刷新 / 重连都回来），用户点了「允许」也只是往 stdin 写一条 CLI
+				// 早已不再等待的 control_response；而 `PendingPermissions()` 恒非空，
+				// `GET /api/conversations` 的 pending 与侧栏那行的「等待确认」徽标
+				// **永久挂着**，除非用户去中断或关会话。
+				//
+				// `clearPermissions` 本身已经会逐条广播 `permission.resolved`，前端
+				// 正好据此撤卡——所以这里只差这一次调用。
+				s.clearPermissions()
 			}
 		}
 		// 别处改了会话名（终端 `/rename`、IDE 插件、`--name`、别的客户端）。

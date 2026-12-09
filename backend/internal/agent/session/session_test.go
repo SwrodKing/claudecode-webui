@@ -2128,3 +2128,55 @@ func TestTaskNotificationFailedMarksBusy(t *testing.T) {
 	})
 	waitState(t, sess, StateBusy)
 }
+
+// `/clear` 换 id 时，旧会话的挂起审批必须一起作废。
+//
+// 回归用例（真实缺陷）：noteCLISession 返回 changed 的分支只发了
+// session.replaced，没动审批表。于是那张卡会随 session.snapshot 一直重放
+// （刷新 / 重连都回来），用户点「允许」只是往 stdin 写一条 CLI 早已不再等待的
+// control_response；而 PendingPermissions() 恒非空，GET /api/conversations 的
+// pending 与侧栏那行的「等待确认」徽标**永久挂着**。
+func TestSessionReplacedClearsPendingPermissions(t *testing.T) {
+	sess, fc, rec := startSession(t)
+	defer sess.Close()
+
+	// 先挂一条审批（CLI 正等回包）。
+	fc.send(map[string]any{
+		"type":       "control_request",
+		"request_id": "p-clear",
+		"request": map[string]any{
+			"subtype":   "can_use_tool",
+			"tool_name": "Bash",
+			"input":     map[string]any{"command": "rm -rf /tmp/x"},
+		},
+	})
+	if _, ok := rec.wait(KindPermission, 2*time.Second); !ok {
+		t.Fatal("没收到审批请求")
+	}
+	if got := len(sess.PendingPermissions()); got != 1 {
+		t.Fatalf("挂起审批应有 1 条，得到 %d", got)
+	}
+
+	// `/clear`：CLI 换会话 id。
+	fc.send(map[string]any{
+		"type":       "system",
+		"subtype":    "init",
+		"session_id": "cleared-x",
+		"tools":      []any{},
+	})
+	if _, ok := rec.wait(KindSessionReplaced, 2*time.Second); !ok {
+		t.Fatal("没收到 session.replaced")
+	}
+
+	// 审批表必须清空，且逐条广播 permission.resolved（前端据此撤卡）。
+	if got := len(sess.PendingPermissions()); got != 0 {
+		t.Fatalf("/clear 之后挂起审批应清空，仍有 %d 条", got)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && rec.count(KindPermissionResolved) == 0 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if rec.count(KindPermissionResolved) == 0 {
+		t.Fatal("没有广播 permission.resolved，前端那张卡会永远挂着")
+	}
+}
