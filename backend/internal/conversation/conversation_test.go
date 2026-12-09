@@ -339,6 +339,59 @@ func TestRekeyMissingIsErrNotFound(t *testing.T) {
 	}
 }
 
+// 墓碑必须连启动参数一起搬：它是「从历史记录页点回来」那条恢复路径的唯一元数据。
+//
+// 回归用例（真实缺陷）：Rekey 以前只搬 Cwd/Title/CreatedAt，Provider/Model/Effort/
+// Mode/PermissionMode 全丢。用户从历史页点回清空前那条继续聊时，handleCreateSession
+// 读到 PermissionMode 为空 → 回落全局默认 → 一条承诺「仅查看」的对话重开之后
+// 能写文件，模型也换成另一家；而 Touch 会清掉 SupersededBy，从此永久按全局默认起。
+func TestRekeyTombstoneKeepsLaunchParams(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conversations.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Ensure(Record{
+		ID:             "old",
+		Cwd:            "/work",
+		Title:          "只读审查",
+		Provider:       "relay",
+		Model:          "m1",
+		Effort:         "high",
+		Mode:           "minimal",
+		PermissionMode: "readOnly",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Rekey("old", "new"); err != nil {
+		t.Fatalf("Rekey: %v", err)
+	}
+
+	old, ok := s.Get("old")
+	if !ok {
+		t.Fatal("旧 id 上应当留墓碑")
+	}
+	if old.PermissionMode != "readOnly" {
+		t.Fatalf("墓碑丢了权限档位（重开时会回落全局默认、变成可写）: %+v", old)
+	}
+	if old.Provider != "relay" || old.Model != "m1" || old.Effort != "high" || old.Mode != "minimal" {
+		t.Fatalf("墓碑丢了模型/模式: %+v", old)
+	}
+	if old.SupersededBy != "new" {
+		t.Fatalf("墓碑仍要指向新对话: %+v", old)
+	}
+
+	// 落盘之后也要在：重启进程后「点回历史」走的是磁盘那份。
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloaded, _ := s2.Get("old")
+	if reloaded.PermissionMode != "readOnly" || reloaded.Model != "m1" {
+		t.Fatalf("落盘后墓碑丢了启动参数: %+v", reloaded)
+	}
+}
+
 // 新 id 上已经有独立记录时**不能覆盖**：那说明用户重新打开过它，
 // 盖掉等于吞并对方的标题/置顶/归档状态。
 func TestRekeyDoesNotOverwriteExisting(t *testing.T) {

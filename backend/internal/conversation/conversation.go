@@ -583,13 +583,24 @@ func (s *Store) Rekey(oldID, newID string) error {
 		// 列表会把「清空前」那条重新扫出来，侧栏同时出现两条。
 		// 时间戳沿用原记录：墓碑只是一个「认得出来是哪条」的最小信息，
 		// 它不该因为 /clear 这一次动作就显得比原来更新。
+		//
+		// **启动参数也要搬过去**（Provider/Model/Effort/Mode/PermissionMode）：
+		// 墓碑会被「从历史记录页点回来」这条路径当成恢复依据——`Touch` 会清掉
+		// `SupersededBy`，之后这条记录就长期是这条对话的唯一元数据。以前只搬
+		// Cwd/Title/CreatedAt，于是重开时读到的档位与模型全是空 → 回落全局默认：
+		// 一条承诺「仅查看」的对话重开之后能写文件，模型也换成另一家。
 		f.Records[oldID] = Record{
-			ID:           oldID,
-			Cwd:          rec.Cwd,
-			Title:        rec.Title,
-			CreatedAt:    rec.CreatedAt,
-			LastActive:   rec.CreatedAt,
-			SupersededBy: newID,
+			ID:             oldID,
+			Cwd:            rec.Cwd,
+			Title:          rec.Title,
+			CreatedAt:      rec.CreatedAt,
+			LastActive:     rec.CreatedAt,
+			SupersededBy:   newID,
+			Provider:       rec.Provider,
+			Model:          rec.Model,
+			Effort:         rec.Effort,
+			Mode:           rec.Mode,
+			PermissionMode: rec.PermissionMode,
 		}
 		return nil
 	})
