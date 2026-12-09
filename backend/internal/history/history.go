@@ -1223,6 +1223,12 @@ func LoadTranscriptPage(projectsDir, id string, opts ScanOptions) (Transcript, e
 // 返回的是 `subagentStates` 的子集，字段名与转录里的 `subagents[]` 完全一致，
 // 前端拿它喂同一个 `settleSubagents`。
 func LoadSubagentUsage(projectsDir, id string) ([]SubagentState, error) {
+	// 与兄弟函数同一条围栏：id 直接拼进路径，不校验就能把读路径带出 projects 目录
+	// （LoadTranscriptPage / LoadSubagentTranscript / ImagePath / TranscriptPath
+	// 都做了这件事，只有这里漏了）。
+	if !validSessionID(id) {
+		return nil, ErrTranscriptNotFound
+	}
 	path, err := findTranscript(projectsDir, id)
 	if err != nil {
 		return nil, err
