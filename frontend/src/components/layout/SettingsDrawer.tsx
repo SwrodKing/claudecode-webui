@@ -171,8 +171,8 @@ export function AboutSettings() {
     <SettingsPage
       title={t("关于", "About")}
       desc={t(
-        "把本地 claude CLI 包成可视化 Web 控制台。",
-        "A visual console for the local claude CLI.",
+        "把本地 claude CLI 包成可视化 Web 界面，消息、思考、工具卡片、diff 与审批全部结构化渲染。",
+        "Wraps the local claude CLI in a visual web UI — messages, thinking, tool cards, diffs and approvals all rendered structurally.",
       )}
     >
       <div className="flex items-start gap-3">
@@ -194,13 +194,6 @@ export function AboutSettings() {
           {version && <p className="text-[11.5px] text-muted">{version}</p>}
         </div>
       </div>
-
-      <p className="text-[12.5px] leading-relaxed text-ink-2">
-        {t(
-          "消息、思考、工具卡片、diff 与审批全部结构化渲染，不做终端模拟。",
-          "Messages, thinking, tool cards, diffs and approvals are rendered structurally — no terminal emulation.",
-        )}
-      </p>
 
       <Section
         title={t("致谢", "Credits")}

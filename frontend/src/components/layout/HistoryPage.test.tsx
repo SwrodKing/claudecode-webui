@@ -203,7 +203,10 @@ describe("HistoryPage 多选删除", () => {
 
   it("默认没有多选态，也没有「全选」这类入口", () => {
     render(<HistoryPage onClose={() => {}} />);
-    expect(screen.getByRole("button", { name: "多选" })).toBeInTheDocument();
+    const select = screen.getByRole("button", { name: "多选" });
+    // 它是一颗**有边框的次按钮**：页头右侧那颗 × 是图标，光秃秃的灰字会看着像一条
+    // 与关闭键同级的说明文字，而不是「能点、会进入下一个模式」的入口。
+    expect(select.className).toContain("border-line-strong");
     // 「全选」不存在——这是刻意的，别加回来。
     expect(screen.queryByRole("button", { name: /全选/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /^删除 \d+ 条$/ })).toBeNull();

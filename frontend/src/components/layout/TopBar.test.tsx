@@ -319,6 +319,20 @@ describe("TopBar 后台操作", () => {
     expect(screen.queryByLabelText(/子智能体 3 个/)).toBeNull();
   });
 
+  it("每一行的标记是转圈（进行中），不是静态圆点", () => {
+    render(bar({ backgroundTasks: bg() }));
+    fireEvent.click(screen.getByLabelText("后台操作 2 个进行中"));
+
+    // 这个列表里只有还在跑的任务，标记必须显示「还在转」，与子智能体列表同一套语汇。
+    const marks = [screen.getByText("npm test"), screen.getByText("看不到 task_id 的后台命令")].map(
+      (el) => el.closest("button")!.querySelector("[data-state]")!,
+    );
+    for (const mark of marks) {
+      expect(mark.getAttribute("data-state")).toBe("ongoing");
+      expect(mark.classList.contains("state-dot-spinner")).toBe(true);
+    }
+  });
+
   it("每一行都带运行时间（由启动时刻算，不依赖进度事件）", () => {
     render(bar({ backgroundTasks: bg() }));
     fireEvent.click(screen.getByLabelText("后台操作 2 个进行中"));

@@ -234,7 +234,7 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
             </Button>
           </>
         ) : (
-          <Button variant="ghost" size="sm" disabled={locked || rows.length === 0} onClick={() => setSelecting(true)}>
+          <Button variant="secondary" size="sm" disabled={locked || rows.length === 0} onClick={() => setSelecting(true)}>
             {t("多选", "Select")}
           </Button>
         )

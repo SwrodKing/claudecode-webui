@@ -438,7 +438,10 @@ export function TopBar({ session, title, mode, subagents, onOpenSubagent, backgr
             return {
               id,
               label: task.label,
-              icon: <span className="h-1.5 w-1.5 rounded-full bg-brand" />,
+              // 运行中用转圈：这个列表里**只有还在跑的任务**（跑完就消失），
+              // 一颗常量圆点读起来像「状态未知」，而转圈是全站「进行中」的唯一视觉语言
+              // （与子智能体行、侧栏对话行同一套），和上一行的子代理标记也对得上。
+              icon: <StateDot state="ongoing" size={11} />,
               // 运行时间在行尾一直走（每秒），点开详情里还有一份带「已运行」标签的。
               hint: formatElapsed(now - task.startedAt),
               // 点一行**就地展开**详情，不关菜单：这是「看一眼它在跑什么」的动作，
