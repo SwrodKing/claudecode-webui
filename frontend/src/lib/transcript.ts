@@ -17,11 +17,28 @@ import {
   attachTurnUsage,
   interjectedPromptRows,
   prependSystem,
+  seedMissingSubagents,
   settleSubagents,
   turnsFromTranscript,
 } from "./normalize";
 import { nextId, seqOf, str } from "./normalize/raw";
 import { goalRowWorthShowing, goalStatusOf } from "./transcriptRows";
+
+/**
+ * 转录里最后一个可用时间戳（毫秒）。补建的占位卡用它当 `ts`。
+ *
+ * 为什么不用 `Date.now()`：占位卡会出现在消息流最前面（它比这一页更早），
+ * 拿「现在」当时间会让轨迹面板把它算成「刚刚跑过」、耗时为负。拿这一页最后一条
+ * 的时间是「不晚于已知内容」的保守估计。
+ */
+function lastTimestampOf(lines: unknown[]): number | undefined {
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const rec = lines[i] as { timestamp?: unknown } | null | undefined;
+    const ts = rec && typeof rec.timestamp === "string" ? Date.parse(rec.timestamp) : Number.NaN;
+    if (Number.isFinite(ts)) return ts;
+  }
+  return undefined;
+}
 
 /**
  * 把 `/api/history/transcript` 的原始事件行折成渲染用的消息列表。
@@ -79,6 +96,16 @@ export function itemsFromTranscript(tr: TranscriptPayload): Item[] {
   // 子代理的收尾状态只在 `subagents/*.meta.json` 里：主转录没有 `system/task_*`，
   // 被中断（TaskStop）的那些连 `<task-notification>` 都不写——不在这里结算，
   // 重开对话后页头会一直给它们转圈。
+  //
+  // **先补卡再结算**：`tr.subagents` 是按 `subagents/*.jsonl` 枚举的、与分页无关，
+  // 而发起子代理的那次 Agent 调用可能落在**更早的页**里（默认只回最近 8 轮）。
+  // 不补的话页头「子智能体 N」入口整个不出现，翻到更早那页才冒出来（用户报的
+  // 「加载完整对话后子代理都出现了」）。`settleSubagents` 只能给已有卡片补状态，
+  // 所以补卡必须单独一步、且在它之前。
+  const seedAt = typeof tr.lines?.length === "number" && tr.lines.length > 0
+    ? (lastTimestampOf(tr.lines) ?? Date.now())
+    : Date.now();
+  next = seedMissingSubagents(next, tr.subagents, seedAt);
   next = settleSubagents(next, tr.subagents);
   // 后端只回放最近 20k 行 / 16MB；被截断时必须说出来，否则用户会以为
   // 这段对话本来就这么短。

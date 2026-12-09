@@ -219,6 +219,70 @@ function tagValue(text: string, tag: string): string | undefined {
  *    后端这份 `states` 本来就有 `agent_id` / `tool_use_id` / `total_tokens`，
  *    足够把卡片补成完整的一份。
  */
+/**
+ * 把「后端知道、但消息流里没有卡片」的子代理补成占位卡片。
+ *
+ * 为什么需要：`settleSubagents` 只能给**已有卡片**补状态，而页头的子代理列表
+ * （`subagentsOnly`）是从消息流里的 Agent 卡片推导的。打开一条老对话时拿到的是
+ * **分页转录**（默认最近 8 轮），发起子代理的那次 Agent 调用很可能在更早的页里
+ * ——于是页头那个「子智能体 N」入口整个不出现，翻到更早的那一页才冒出来。
+ *
+ * 后端 `/api/history/subagent-usage` 是按 `subagents/*.jsonl` 枚举的，**与分页无关**，
+ * 所以它知道全部子代理。这里按它补一张占位卡（`placeholder: true`，与
+ * `applyTaskEvent` 造的那种同形），`settleSubagents` 随后会把状态折进去。
+ *
+ * **只在回放路径用**：实时流里 Agent 的 `tool_use` 一定会自己到，凭空补卡会让
+ * 同一张卡出现两次（或者 timing 早于真实调用）。
+ */
+export function seedMissingSubagents(
+  items: Item[],
+  states:
+    | ReadonlyArray<{
+        agent_id: string;
+        tool_use_id?: string;
+        description?: string;
+      }>
+    | undefined,
+  at: number,
+): Item[] {
+  if (!states || states.length === 0) return items;
+  // 已有的子代理身份：agent_id 与 tool_use_id 两套都收（老卡片可能只有其中一套）。
+  const knownAgents = new Set<string>();
+  const knownTools = new Set<string>();
+  for (const it of items) {
+    if (it.kind !== "tool") continue;
+    if (it.toolUseId) knownTools.add(it.toolUseId);
+    if (it.subagent?.agentId) knownAgents.add(it.subagent.agentId);
+    if (it.subagent?.taskId) knownAgents.add(it.subagent.taskId);
+  }
+
+  const extra: Item[] = [];
+  for (const s of states) {
+    if (!s.agent_id) continue;
+    if (knownAgents.has(s.agent_id)) continue;
+    if (s.tool_use_id && knownTools.has(s.tool_use_id)) continue;
+    extra.push({
+      id: nextId(),
+      seq: 0, // 下面统一重排
+      ts: at,
+      kind: "tool",
+      toolUseId: s.tool_use_id ?? "",
+      // 名字必须是 Agent：`subagentEntries` 靠 `isAgentToolName(it.name)` 判角色，
+      // 而卡片本身也要有 `subagent` 才会进页头列表。
+      name: "Agent",
+      input: s.description ? { description: s.description } : {},
+      subagent: { taskId: s.agent_id, agentId: s.agent_id, status: "running" },
+      task: true,
+      placeholder: true,
+    });
+  }
+  if (extra.length === 0) return items;
+  // 接在**最前面**：这些子代理都比当前这一页更早（它们不在页里才需要补），
+  // 摆到尾部会让它们看起来是刚刚才发起的。
+  const out = [...extra, ...items];
+  return out.map((it, index) => (it.seq === index ? it : { ...it, seq: index }));
+}
+
 export function settleSubagents(
   items: Item[],
   states:

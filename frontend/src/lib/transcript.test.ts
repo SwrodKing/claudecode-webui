@@ -291,3 +291,45 @@ describe("itemsFromTranscript 的转录行号", () => {
     expect(items[2]).toMatchObject({ kind: "inject", injectType: "instructions", names: ["/w/AGENTS.md"] });
   });
 });
+
+// 分页转录里没有 Agent 卡片时，仍要把后端知道的子代理补进来。
+//
+// 回归用例（真实缺陷）：`tr.subagents` 是按 subagents/*.jsonl 枚举的、与分页无关，
+// 而发起子代理的那次 Agent 调用可能落在更早的页里（默认只回最近 8 轮）。不补的话
+// 页头「子智能体 N」入口整个不出现，翻到更早那页才冒出来——用户原话是「加载完整
+// 对话后子代理都出现了」。
+describe("itemsFromTranscript 的子代理补建", () => {
+  it("这一页没有 Agent 卡片时，按后端 subagents 补出占位卡", () => {
+    const items = itemsFromTranscript(
+      payload([userLine("第一问"), assistantLine("第一答")], {
+        subagents: [
+          { agent_id: "a1", tool_use_id: "call_1", description: "审查后端", finished: true, total_tokens: 1234 },
+        ],
+      }),
+    );
+    const cards = items.filter((it) => it.kind === "tool");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ name: "Agent", toolUseId: "call_1" });
+    expect(cards[0].kind === "tool" && cards[0].subagent?.agentId).toBe("a1");
+    // 占位卡要排在最前面：它比这一页更早。
+    expect(items[0].kind).toBe("tool");
+  });
+
+  it("这一页已经有那张卡时不重复补", () => {
+    const agentLine = {
+      type: "assistant",
+      timestamp: "2026-03-01T10:00:03.000Z",
+      message: {
+        id: "msg-agent",
+        role: "assistant",
+        content: [{ type: "tool_use", id: "call_1", name: "Agent", input: { description: "审查后端" } }],
+      },
+    };
+    const items = itemsFromTranscript(
+      payload([userLine("第一问"), agentLine], {
+        subagents: [{ agent_id: "a1", tool_use_id: "call_1", description: "审查后端", finished: true }],
+      }),
+    );
+    expect(items.filter((it) => it.kind === "tool")).toHaveLength(1);
+  });
+});
