@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -124,30 +125,61 @@ func (c *turnCollector) countTools(line []byte) {
 	}
 }
 
-// agentCalls 收集整份转录里的 `Agent` / `Task` 调用（tool_use_id + 描述）。
+// agentCalls 收集整份转录里与子代理有关的**两个事实**：谁发起了、最后到底怎么了。
 //
 // 为什么要单独收集：`subagentStates` 按 `subagents/*.jsonl` 枚举，而**启动失败**的
 // 那次调用根本没有转录目录（CLI 直接回 is_error），于是它永远不在那份清单里。
 // 分页又常常把它翻出窗口——两头都够不着，页头的子代理列表就少一条（用户截图报的
 // 「子代理列表还是会缺东西」）。
 //
-// 只收「谁发起的」；成败与状态在 `LoadTranscriptPage` 合并时判。
+// 为什么要**结论**（`agentOutcome`）：子代理的成败只写在 `<task-notification>` 那条
+// user 行里（见 `applyTaskNotification`），而它落在哪一页是随机的。翻出窗口之后，
+// 前端只能靠 `subagentStates` 的 `finished`，而那是**收尾 ≠ 成功**的保守值——三个
+// 早就跑完的子代理全都显示成「已停止」（用户截图：状态灯不是绿的）。与用量、轮清单
+// 同一个道理：**结论是整份文件的投影，不该随分页漂移**。
+//
+// 两者都只在这一趟全扫里顺手收（`scanTranscript` 本来就要读完整份文件）。
 type agentCalls struct {
 	calls []agentCallRef
+	// outcomes 是每个子代理**最后一条**通知的结论，键是 task-id（= agentId）。
+	//
+	// 后到的覆盖先到的：同一个子代理可以失败一次、被 `SendMessage` 续上之后再成功
+	// （实测 a543aa… 08:01 failed → 08:06 completed），两条通知都要认，最后一条才算。
+	outcomes map[string]agentOutcome
 }
 
 type agentCallRef struct {
 	toolUseID   string
 	description string
+	// startedAt 是那条 `tool_use` 所在行的时刻（unix 毫秒）。
+	//
+	// 前端的占位卡以前拿「这一页最后一行」当发起时刻，于是运行时长算成 0 秒
+	// （截图里的 `41.7M/0s`）。真实时刻只在主转录的这条行上。
+	startedAt int64
+}
+
+// agentOutcome 是一条 `<task-notification>` 给出的结论。
+type agentOutcome struct {
+	toolUseID string
+	// status 是通知里的原词：completed / failed / stopped / killed …
+	// 归一化交给前端（`NOTIFY_STATUS` 那张表在那边，实时与回放共用）。
+	status string
 }
 
 func (a *agentCalls) observe(line []byte) {
+	// 通知的**结论**：整条消息就是一段扁平 XML（见 isTaskNotification）。
+	//
+	// 粗筛放在最前面：绝大多数行不含这个子串，省掉一次整行 JSON 解码。
+	if bytes.Contains(line, []byte("<task-notification>")) {
+		a.observeNotification(line)
+	}
 	if !bytes.Contains(line, []byte(`"tool_use"`)) {
 		return
 	}
 	var probe struct {
-		Type    string `json:"type"`
-		Message struct {
+		Type      string `json:"type"`
+		Timestamp string `json:"timestamp"`
+		Message   struct {
 			Content []struct {
 				Type  string `json:"type"`
 				Name  string `json:"name"`
@@ -161,12 +193,80 @@ func (a *agentCalls) observe(line []byte) {
 	if json.Unmarshal(line, &probe) != nil || probe.Type != "assistant" {
 		return
 	}
+	var at int64
+	if ts, err := time.Parse(time.RFC3339Nano, probe.Timestamp); err == nil {
+		at = ts.UnixMilli()
+	}
 	for _, b := range probe.Message.Content {
 		if b.Type != "tool_use" || (b.Name != "Agent" && b.Name != "Task") {
 			continue
 		}
-		a.calls = append(a.calls, agentCallRef{toolUseID: b.ID, description: b.Input.Description})
+		a.calls = append(a.calls, agentCallRef{
+			toolUseID:   b.ID,
+			description: b.Input.Description,
+			startedAt:   at,
+		})
 	}
+}
+
+// observeNotification 从一条 `<task-notification>` user 行里读出这次任务的结论。
+//
+// **只认 user 行里「整条消息就是这一个块」的那种**（`isTaskNotification` 同一份判据）：
+// 同一种 XML 也会以 `attachment/queued_command` 的形态出现在被 `absorbed_mid_turn`
+// 吸收的通知里，那是同一条通知的**没开轮**副本、结论相同，多认一遍也无害；但用户
+// 正文里顺口贴了这段 XML 时绝不能当成结论——判据里的「整条消息」限定挡的正是它。
+func (a *agentCalls) observeNotification(line []byte) {
+	var l transcriptLine
+	if json.Unmarshal(line, &l) != nil {
+		return
+	}
+	var text string
+	if l.Type == "user" {
+		text = extractText(l.Message.Content)
+	} else if l.Type == "attachment" {
+		var att struct {
+			Attachment struct {
+				Type   string          `json:"type"`
+				Prompt json.RawMessage `json:"prompt"`
+			} `json:"attachment"`
+		}
+		if json.Unmarshal(line, &att) != nil || att.Attachment.Type != "queued_command" {
+			return
+		}
+		text = extractText(att.Attachment.Prompt)
+	}
+	if !isTaskNotification(text) {
+		return
+	}
+	taskID := tagText(text, "task-id")
+	if taskID == "" {
+		return
+	}
+	if a.outcomes == nil {
+		a.outcomes = make(map[string]agentOutcome)
+	}
+	// 后到的覆盖先到的：同一个子代理可以失败一次、被 `SendMessage` 续上之后再成功。
+	a.outcomes[taskID] = agentOutcome{
+		toolUseID: tagText(text, "tool-use-id"),
+		status:    tagText(text, "status"),
+	}
+}
+
+// tagText 取 `<tag>…</tag>` 里的文本（任务通知是一份扁平 XML，不需要通用解析器）。
+//
+// 与前端 `lib/normalize/task.ts` 的 `tagValue` 同一份口径。
+func tagText(text, tag string) string {
+	open := "<" + tag + ">"
+	i := strings.Index(text, open)
+	if i < 0 {
+		return ""
+	}
+	rest := text[i+len(open):]
+	j := strings.Index(rest, "</"+tag+">")
+	if j < 0 {
+		return ""
+	}
+	return strings.TrimSpace(rest[:j])
 }
 
 // turnPromptOf 取一条轮首行的**可读提问预览**。

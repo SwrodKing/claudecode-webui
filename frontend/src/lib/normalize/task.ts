@@ -243,6 +243,10 @@ export function seedMissingSubagents(
         description?: string;
         /** 这次调用根本没起来（没有转录目录，CLI 直接回 is_error）。 */
         failed?: boolean;
+        /** `<task-notification>` 的结论（后端整份扫描时记下的）。 */
+        status?: string;
+        /** 发起这次调用的时刻（unix 毫秒）。 */
+        started_at?: number;
       }>
     | undefined,
   at: number,
@@ -269,10 +273,19 @@ export function seedMissingSubagents(
     // 身份键：有 agentId 用 agentId，没有（失败）用 tool_use_id 占位，
     // 这样 `subagentEntries` 的去重键非空、卡片能进列表。
     const key = s.agent_id || s.tool_use_id || "";
+    // **状态以通知为准**：`failed` 只是「根本没起来」，有结论时用它——结论区分
+    // 得了 completed 与 stopped/killed，而 `failed` 与「已收尾」都分不出。
+    //
+    // 这条不是锦上添花：`<task-notification>` 落在哪一页是随机的，翻出窗口之后
+    // 这里就是唯一知道「它到底跑成没有」的地方（用户截图：三个跑完的子代理，
+    // 灯不是绿的）。
+    const status = NOTIFY_STATUS[s.status ?? ""] ?? (s.failed ? "failed" : "running");
     extra.push({
       id: nextId(),
       seq: 0, // 下面统一重排
-      ts: at,
+      // 发起时刻：后端从主转录那条 `tool_use` 上取。**不能拿 `at`**——那是「这一页
+      // 最后一行」的时刻，用它算运行时长会得到 0 秒或负数（截图里的 `41.7M/0s`）。
+      ts: s.started_at && s.started_at > 0 ? s.started_at : at,
       kind: "tool",
       toolUseId: s.tool_use_id ?? "",
       // 名字必须是 Agent：`subagentEntries` 靠 `isAgentToolName(it.name)` 判角色，
@@ -284,7 +297,7 @@ export function seedMissingSubagents(
         // 失败的没有 agentId：留空表示「没有可查看的子代理对话」，
         // `AgentBody` 的 `sub?.agentId &&` 门会挡住那颗按钮。
         ...(s.agent_id ? { agentId: s.agent_id } : {}),
-        status: s.failed ? "failed" : "running",
+        status,
       },
       task: true,
       placeholder: true,
@@ -309,6 +322,8 @@ export function settleSubagents(
         ended_at?: number;
         /** 这次调用根本没起来（见 seedMissingSubagents 的说明）。 */
         failed?: boolean;
+        /** `<task-notification>` 的结论（见 SubagentState.status）。 */
+        status?: string;
       }>
     | undefined,
 ): Item[] {
@@ -340,7 +355,16 @@ export function settleSubagents(
     // **启动失败的不算「已停止」**：`failed` 是「它根本没跑起来」，而 `stopped` 是
     // 「跑过、被中断」。两者在界面上一个是红点、一个是主题色点，不能混。
     // （`state.failed` 由后端从主转录的 Agent 调用里补出来，见 history.mergeAgentCalls。）
-    if ("failed" in state && state.failed === true) {
+    //
+    // **有通知结论时一律以结论为准**（`completed` / `failed` / `stopped` …）：这是
+    // 唯一说得出「到底跑成没有」的地方，而 `finished` 只是「它不会再产出内容」的
+    // 保守值。以前只知道 `finished`，于是三个早就跑完的子代理在重开对话后全都变成
+    // 「已停止」——灯不绿（用户截图报的）。结论现在由后端整份扫描时记下、随页下发
+    // （见 `SubagentState.Status`），与分页无关。
+    const outcome = NOTIFY_STATUS[state.status ?? ""];
+    if (outcome) {
+      if (next.status !== outcome) next = { ...next, status: outcome };
+    } else if ("failed" in state && state.failed === true) {
       if (next.status !== "failed") next = { ...next, status: "failed" as const };
     } else if (state.finished && next.status === "running") {
       next = { ...next, status: "stopped" as const };

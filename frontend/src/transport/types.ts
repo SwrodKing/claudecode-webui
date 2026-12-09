@@ -1025,6 +1025,25 @@ export interface SubagentState {
   failed?: boolean;
   /** 这一条确实是 `Agent` / `Task` 调用（前端据此分「子代理」与「后台操作」）。 */
   agent_call?: boolean;
+  /**
+   * `<task-notification>` 里那句结论（`completed` / `failed` / `stopped` / `killed` …）。
+   *
+   * **成败在磁盘上只有这一处**，而那条 user 行落在哪一页是随机的。分页把它翻出
+   * 窗口之后，前端只剩 `finished` 可用，而那是「收尾 ≠ 成功」的保守值——三个早就
+   * 跑完的子代理全都显示成「已停止」、灯不绿（用户截图报的）。所以后端整份扫描时
+   * 顺手记下结论，随这一页一起下发。
+   *
+   * 原样给、不在后端归一：状态词表（`normalize/task.ts` 的 `NOTIFY_STATUS`）是
+   * 实时与回放共用的那一张，多一份镜像就是又一次「两个说法」。
+   */
+  status?: string;
+  /**
+   * 发起这次 Agent 调用的时刻（unix 毫秒，主转录那条 `tool_use` 的时刻）。
+   *
+   * 给补建的占位卡用：拿「这一页最后一行」当发起时刻会算出 0 秒（截图里的
+   * `41.7M/0s`）。真实时刻只有主转录里有。
+   */
+  started_at?: number;
 }
 
 /** 子代理转录旁的 meta.json（读不到时后端不带这个字段）。 */

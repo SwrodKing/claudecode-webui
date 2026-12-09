@@ -1024,6 +1024,11 @@ type Transcript struct {
 	// 不直接下发（字段是内部用的），由 `LoadTranscriptPage` 拿去和 `subagents/`
 	// 那份清单合并——失败的那些没有转录目录，只有这里能知道它们存在过。
 	AgentCalls []agentCallRef `json:"-"`
+	// AgentOutcomes 是整份转录里每条 `<task-notification>` 给出的结论（键是 task-id）。
+	//
+	// 同样不直接下发：由 `LoadTranscriptPage` 并进 `Subagents[].Status`。它落在哪一页
+	// 是随机的，而结论必须与分页无关（见 `SubagentState.Status`）。
+	AgentOutcomes map[string]agentOutcome `json:"-"`
 	// MoreBefore 表示 `Lines` 前面还有**没下发的可回放行**：「加载更早」的开关。
 	//
 	// **判据是「窗口被裁过」，不是「首行物理行号 > 0」**（见 window.go 的 `moreBefore`）：
@@ -1201,6 +1206,22 @@ type SubagentState struct {
 	// 前端 `subagentsOnly` 靠它把「子代理」与「后台操作」分开；补建卡片时也需要它
 	// ——只有 Agent 调用才该进页头那个列表。
 	AgentCall bool `json:"agent_call,omitempty"`
+	// Status 是 `<task-notification>` 里那句结论（completed / failed / stopped / killed …）。
+	//
+	// **为什么非得由后端给**：子代理的成败在磁盘上只有这一处（主转录没有 `system/task_*`
+	// 行），而那条 user 行落在哪一页是随机的。翻出窗口之后前端只剩 `Finished`
+	// 可用，而它是**收尾 ≠ 成功**的保守值——三个早就跑完的子代理全都显示成「已停止」、
+	// 状态灯不是绿的（用户截图报的正是这个）。与用量、轮清单同一个道理：成败是整份
+	// 文件的投影，不该随分页漂移。
+	//
+	// 原样下发、不在后端归一：状态词表（`NOTIFY_STATUS`）在实时与回放两条路径上共用
+	// 前端那一张，多一份镜像就是又一次「两个说法」。
+	Status string `json:"status,omitempty"`
+	// StartedAt 是发起这次 Agent 调用的时刻（unix 毫秒，主转录那条 `tool_use` 的时刻）。
+	//
+	// 给补建的占位卡用：以前拿「这一页最后一行」当发起时刻，于是运行时长算成 0 秒
+	// （截图里的 `41.7M/0s`）。真实时刻只有主转录里有。
+	StartedAt int64 `json:"started_at,omitempty"`
 }
 
 // 回放上限：太长会把浏览器和 JSON 响应一起拖垮，只保留最近的一段。
@@ -1247,22 +1268,27 @@ func LoadTranscriptPage(projectsDir, id string, opts ScanOptions) (Transcript, e
 	if err != nil {
 		return Transcript{}, err
 	}
-	tr.Subagents = mergeAgentCalls(subagentStates(filepath.Dir(path), id), tr.AgentCalls)
+	tr.Subagents = mergeAgentCalls(subagentStates(filepath.Dir(path), id), tr.AgentCalls, tr.AgentOutcomes)
 	tr.AgentCalls = nil
+	tr.AgentOutcomes = nil
 	tr.InterjectedUUIDs = loadInterjections(filepath.Dir(path), id)
 	return tr, nil
 }
 
-// mergeAgentCalls 把「主转录里的 Agent 调用」并进 `subagents/` 枚举出来的那份清单。
+// mergeAgentCalls 把「主转录里的 Agent 调用与任务通知」并进 `subagents/` 枚举出来的那份清单。
 //
-// 两件事：
+// 三件事：
 //  1. **补上启动失败的那些**：它们没有转录目录（CLI 直接回 is_error，典型是并发
 //     子代理打满上限），`subagentStates` 永远枚举不到。分页又常把它们翻出窗口，
 //     于是页头的子代理列表少一条（用户截图报的「子代理列表还是会缺东西」）。
 //  2. 给每条打上 `AgentCall` 标记：前端靠它区分「子代理」与「后台操作」。
+//  3. **补上结论与发起时刻**：`<task-notification>` 那条 user 行落在哪一页是随机的，
+//     翻出窗口之后前端只剩「已收尾」这个保守值，三个跑完的子代理全显示「已停止」。
+//     见 `SubagentState.Status`。
 //
-// 已有转录的那条**不覆盖**它的状态（那份更权威），只补标记与缺失的描述。
-func mergeAgentCalls(states []SubagentState, calls []agentCallRef) []SubagentState {
+// 有转录目录的那条：**状态以通知为准**（它是唯一说得出成败的地方），
+// `finished` / 用量仍以转录为准（那份更完整）。没有转录目录的：按启动失败处理。
+func mergeAgentCalls(states []SubagentState, calls []agentCallRef, outcomes map[string]agentOutcome) []SubagentState {
 	byTool := make(map[string]int, len(states))
 	for i := range states {
 		states[i].AgentCall = true
@@ -1275,6 +1301,9 @@ func mergeAgentCalls(states []SubagentState, calls []agentCallRef) []SubagentSta
 			if states[i].Description == "" {
 				states[i].Description = c.description
 			}
+			if states[i].StartedAt == 0 {
+				states[i].StartedAt = c.startedAt
+			}
 			continue
 		}
 		// 没有转录目录 = 这次调用根本没起来。**没有 agentId**（CLI 没给），
@@ -1285,7 +1314,40 @@ func mergeAgentCalls(states []SubagentState, calls []agentCallRef) []SubagentSta
 			Finished:    true,
 			Failed:      true,
 			AgentCall:   true,
+			StartedAt:   c.startedAt,
 		})
+	}
+	// 结论按 task-id（= agentId）挂上去。通知早于/晚于 `subagents/` 目录出现都可能，
+	// 所以这一步单独走一遍，不塞进上面的循环里。
+	//
+	// **没有匹配到 Agent 调用的通知直接丢掉**：同一种 `<task-notification>` 也发给
+	// 后台命令与 MCP 调用，它们本来就不该出现在这份子代理清单里。
+	if len(outcomes) == 0 {
+		return states
+	}
+	byAgent := make(map[string]int, len(states))
+	byToolID := make(map[string]int, len(states))
+	for i := range states {
+		if states[i].AgentID != "" {
+			byAgent[states[i].AgentID] = i
+		}
+		if states[i].ToolUseID != "" {
+			byToolID[states[i].ToolUseID] = i
+		}
+	}
+	for taskID, o := range outcomes {
+		// 先按 task-id（= agentId）认，认不到再按 tool_use_id——meta.json 没写出来
+		// 时那条子代理可能没有 tool_use_id。两条身份键通知上都带着，取哪条都能认上。
+		i, ok := byAgent[taskID]
+		if !ok && o.toolUseID != "" {
+			i, ok = byToolID[o.toolUseID]
+		}
+		if !ok {
+			continue
+		}
+		if o.status != "" {
+			states[i].Status = o.status
+		}
 	}
 	return states
 }
@@ -1874,8 +1936,10 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageSto
 	// usage 同理：**整份**累计用量。分页只影响下发多少行，不影响这里——前端拿到的
 	// 一页算不出会话总量（见 usage.go 的说明）。
 	usage := newUsageFold()
-	// calls 收集整份转录里的 Agent 调用：**启动失败**的那些没有转录目录，
-	// `subagentStates` 枚举不到，只能从这里补（见 agentCalls 的注释）。
+	// calls 收集整份转录里的 Agent 调用**与任务通知的结论**：启动失败的那些没有
+	// 转录目录（`subagentStates` 枚举不到），而结论只写在 `<task-notification>`
+	// 那条 user 行里、落在哪一页是随机的。两头都只能从整份扫描里补
+	// （见 agentCalls 的注释）。
 	calls := &agentCalls{}
 	err := scanLines(r, 8<<20, func(line []byte) bool {
 		row := physical
@@ -2038,6 +2102,7 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageSto
 	out.Turns = turns.finish()
 	out.Usage = usage.result()
 	out.AgentCalls = calls.calls
+	out.AgentOutcomes = calls.outcomes
 	win.result(&out)
 	return out, nil
 }

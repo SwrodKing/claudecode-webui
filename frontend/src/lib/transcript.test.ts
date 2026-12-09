@@ -332,4 +332,46 @@ describe("itemsFromTranscript 的子代理补建", () => {
     );
     expect(items.filter((it) => it.kind === "tool")).toHaveLength(1);
   });
+
+  /**
+   * 回归用例（用户截图：「已完成的三个子代理状态灯怎么不是绿的」）。
+   *
+   * 成败只写在 `<task-notification>` 那条 user 行里，而它落在哪一页是随机的。
+   * 分页把它翻出窗口之后，前端只剩 `finished`（收尾 ≠ 成功），于是三个早就跑完的
+   * 子代理全被收成「已停止」——主题色点，看着像被打断。
+   *
+   * 后端现在整份扫描时记下结论（`subagents[].status`），这里按它画绿点。
+   */
+  it("窗口外的子代理按后端给的结论画绿点，而不是「已停止」", () => {
+    const items = itemsFromTranscript(
+      payload([userLine("第一问"), assistantLine("第一答")], {
+        subagents: [
+          {
+            agent_id: "a1",
+            tool_use_id: "call_1",
+            description: "审查后端",
+            finished: true,
+            status: "completed",
+            started_at: Date.parse("2026-03-01T10:00:00.000Z"),
+          },
+        ],
+      }),
+    );
+    const card = items.find((it) => it.kind === "tool");
+    expect(card && card.kind === "tool" && card.subagent?.status).toBe("completed");
+    // 发起时刻来自后端（拿「这一页最后一行」会算成 0 秒）。
+    expect(card?.ts).toBe(Date.parse("2026-03-01T10:00:00.000Z"));
+  });
+
+  it("结论是 failed 时画红点（不是「已停止」）", () => {
+    const items = itemsFromTranscript(
+      payload([userLine("第一问")], {
+        subagents: [
+          { agent_id: "a1", tool_use_id: "call_1", description: "审查", finished: true, status: "failed" },
+        ],
+      }),
+    );
+    const card = items.find((it) => it.kind === "tool");
+    expect(card && card.kind === "tool" && card.subagent?.status).toBe("failed");
+  });
 });

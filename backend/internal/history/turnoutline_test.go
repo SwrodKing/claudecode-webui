@@ -122,12 +122,61 @@ func TestSubagentsIncludeFailedAgentCalls(t *testing.T) {
 // 有转录目录的那条不能被「主转录里的同名调用」覆盖成 failed。
 func TestMergeAgentCallsKeepsRealState(t *testing.T) {
 	states := []SubagentState{{AgentID: "a1", ToolUseID: "t1", Description: "真的"}}
-	got := mergeAgentCalls(states, []agentCallRef{{toolUseID: "t1", description: "主转录里的"}})
+	got := mergeAgentCalls(states, []agentCallRef{{toolUseID: "t1", description: "主转录里的", startedAt: 123}}, nil)
 	if len(got) != 1 {
 		t.Fatalf("不该新增条目: %+v", got)
 	}
 	if got[0].Failed || got[0].AgentID != "a1" || got[0].Description != "真的" {
 		t.Fatalf("已有转录的那条被改坏了: %+v", got[0])
+	}
+	// 发起时刻仍然要补：它只写在主转录那条 tool_use 上。
+	if got[0].StartedAt != 123 {
+		t.Fatalf("应补上发起时刻: %+v", got[0])
+	}
+}
+
+// 结论（`<task-notification>`）必须随转录下发，且与分页无关。
+//
+// 回归用例（用户截图「三个已完成的子代理状态灯不是绿的」）：成败只写在
+// `<task-notification>` 那条 user 行里，而它落在哪一页是随机的。翻出窗口之后前端
+// 只剩 `finished`（收尾 ≠ 成功），于是三个跑完的子代理全显示成「已停止」。
+func TestSubagentOutcomeSurvivesPagination(t *testing.T) {
+	const ts = "2026-03-01T10:00:"
+	lines := []string{
+		userLine("第一问", ts+"00Z"),
+		assistantToolLine("msg-1", ts+"01Z", "Agent"),
+		// 通知落在更早的页里（下面用 `Before` 把它挡在窗口外）。
+		`{"type":"user","uuid":"u-notif","timestamp":"` + ts + `02Z","message":{"role":"user","content":"<task-notification>\n<task-id>tu-msg-1</task-id>\n<tool-use-id>tu-msg-1</tool-use-id>\n<status>completed</status>\n<summary>Agent \"跑完了\" finished</summary>\n</task-notification>"}}`,
+		userLine("第二问", ts+"03Z"),
+		userLine("第三问", ts+"04Z"),
+		userLine("第四问", ts+"05Z"),
+	}
+	dir, sid := writeTranscript(t, lines)
+
+	// 只回最后一轮：那条通知（第 3 行）被窗口挡在外面。
+	tr, err := LoadTranscriptPage(dir, sid, ScanOptions{Before: 4, PageTurns: 1})
+	if err != nil {
+		t.Fatalf("LoadTranscriptPage: %v", err)
+	}
+	for _, l := range tr.Lines {
+		if strings.Contains(string(l), "<task-notification>") {
+			t.Fatalf("这一页不该包含通知行（前提没成立，测不到要测的东西）")
+		}
+	}
+	var got *SubagentState
+	for i := range tr.Subagents {
+		if tr.Subagents[i].ToolUseID == "tu-msg-1" {
+			got = &tr.Subagents[i]
+		}
+	}
+	if got == nil {
+		t.Fatalf("窗口外的 Agent 调用应仍出现在 subagents 里: %+v", tr.Subagents)
+	}
+	if got.Status != "completed" {
+		t.Fatalf("结论必须与分页无关，得到 %q（前端会因此画成「已停止」）", got.Status)
+	}
+	if got.StartedAt == 0 {
+		t.Fatal("应带上发起时刻（否则占位卡的运行时长算成 0 秒）")
 	}
 }
 
