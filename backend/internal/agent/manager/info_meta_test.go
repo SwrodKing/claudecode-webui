@@ -70,3 +70,35 @@ func TestInfoWithMetaWithoutMeta(t *testing.T) {
 		t.Fatalf("没有 meta 时不该编造字段: %+v", info)
 	}
 }
+
+// createOnce 的清理必须在 defer 里：fn panic 时不能让同 key 的等待者永久阻塞。
+//
+// 回归用例（真实缺陷）：delete(m.creating, key) 与 close(cur.done) 以前都写在
+// fn() 之后，panic 展开时两者都不执行 → 该 key 永久残留，之后所有同 id / 同 cwd 的
+// Resume / StartFresh / Ensure 都卡在 <-prev.done 上（没有超时），HTTP 请求永久
+// 挂起、该 id 再也起不来进程，只能重启 ccweb。
+func TestCreateOncePanicDoesNotBlockWaiters(t *testing.T) {
+	m := &Manager{creating: map[string]*pendingCreate{}}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = m.createOnce("id:x", func() (Info, error) {
+			panic("boom")
+		})
+	}()
+	<-done
+
+	// key 必须已经摘掉：再调一次应当**重新执行 fn**，而不是卡在旧的 done 上。
+	ran := false
+	_, err := m.createOnce("id:x", func() (Info, error) {
+		ran = true
+		return Info{}, nil
+	})
+	if !ran {
+		t.Fatal("panic 之后同 key 的调用卡住了（key 没被摘掉）")
+	}
+	if err != nil {
+		t.Fatalf("第二次调用不该报错: %v", err)
+	}
+}

@@ -445,6 +445,16 @@ func (m *Manager) Rename(oldID, newID string) bool {
 }
 
 // createOnce 让同一个 key（会话 id 或目录）的并发创建共享一次结果。
+// createOnce 让同一个 key（会话 id 或目录）的并发创建共享一次结果。
+//
+// **清理必须在 defer 里做**：`fn` 可能 panic（`process.Args` 里的 mustMarshal、
+// 将来的 nil 解引用都算）。以前 delete 与 close(done) 都写在 fn() 之后，panic 展开
+// 时两者都不执行 → `m.creating[key]` 永久残留 → 之后所有同 id / 同 cwd 的
+// Resume / StartFresh / Ensure 都卡在 `<-prev.done` 上（没有超时），HTTP 请求永久
+// 挂起，该 id 再也起不来进程，只能重启 ccweb。
+//
+// panic 本身照旧向上抛（那是编程错误，不该被吞），但走到这里的等待者会被放行、
+// 拿到零值 Info 与 errCreatePanicked。
 func (m *Manager) createOnce(key string, fn func() (Info, error)) (Info, error) {
 	m.createMu.Lock()
 	if prev, ok := m.creating[key]; ok {
@@ -456,12 +466,18 @@ func (m *Manager) createOnce(key string, fn func() (Info, error)) (Info, error) 
 	m.creating[key] = cur
 	m.createMu.Unlock()
 
-	cur.info, cur.err = fn()
-
-	m.createMu.Lock()
-	delete(m.creating, key)
-	m.createMu.Unlock()
-	close(cur.done)
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				cur.info, cur.err = Info{}, fmt.Errorf("manager: 创建会话时发生 panic: %v", r)
+			}
+			m.createMu.Lock()
+			delete(m.creating, key)
+			m.createMu.Unlock()
+			close(cur.done)
+		}()
+		cur.info, cur.err = fn()
+	}()
 	return cur.info, cur.err
 }
 
