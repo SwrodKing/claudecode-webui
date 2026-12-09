@@ -24,6 +24,15 @@ describe("normalizeBashPrefixes", () => {
     },
   );
 
+  // 空白必须挡住：--allowedTools 是逗号拼接的单个参数，`git status` 会被 CLI 切成
+  // 两条规则、结果两条都失效，而界面上显示「已保存」——静默失效比报错更难查。
+  // 与后端 settings.NormalizeBashPrefixes 是同一份规则，两边要一起改。
+  it.each(["git status", "go  test", "npm\trun"])("挡住带空白的前缀：%s", (value) => {
+    const result = normalizeBashPrefixes([value]);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toEqual({ kind: "unsafe", value });
+  });
+
   it("单条超长报错并给出是哪一条", () => {
     const value = "a".repeat(MAX_BASH_PREFIX_LEN + 1);
     const result = normalizeBashPrefixes([value]);

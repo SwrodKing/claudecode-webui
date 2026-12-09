@@ -226,6 +226,11 @@ var DefaultBashPrefixes = []string{
 // 挡 `:` `(` `)` `,` `*` 是因为它们会改变规则语义——`Bash(a:b:*)` 与
 // `Bash(a,*)` 都不是用户想表达的东西，`*` 更是通配。空列表是合法的
 // （用户把默认值全删了，那就是「一条都不豁免」）。
+//
+// **空白同样要挡**（`git status` 这种写法最自然，也最容易踩）：`--allowedTools`
+// 是**逗号拼接的单个参数**（见 process.Args），规则串里再出现空格，CLI 那边会把它
+// 当成两条规则切开，结果**两条都失效**——界面上显示「已保存」，实际一条都没生效，
+// 用户只会以为 CLI 不认。
 func NormalizeBashPrefixes(in []string) ([]string, error) {
 	out := make([]string, 0, len(in))
 	seen := make(map[string]struct{}, len(in))
@@ -237,8 +242,8 @@ func NormalizeBashPrefixes(in []string) ([]string, error) {
 		if len(v) > MaxBashPrefixLen {
 			return nil, fmt.Errorf("settings: 命令前缀 %q 超过 %d 个字符", v, MaxBashPrefixLen)
 		}
-		if strings.ContainsAny(v, "(),:*\"'\\") {
-			return nil, fmt.Errorf("settings: 命令前缀 %q 含有不支持的字符（不要写括号、冒号、星号或引号，只写程序名）", v)
+		if strings.ContainsAny(v, " \t\n\r(),:*\"'\\") {
+			return nil, fmt.Errorf("settings: 命令前缀 %q 含有不支持的字符（只写程序名，不要带空格、括号、冒号、星号或引号）", v)
 		}
 		if _, dup := seen[v]; dup {
 			continue
