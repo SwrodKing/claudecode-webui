@@ -1,21 +1,23 @@
 // 设置页的骨架与控件。通用 / CLI / 目录 / 加速 / 部署 / 访问 / 关于共用同一份，
-// 别再各写一遍页头与「保存中 / 已保存」。
+// 别再各写一遍页头。
 //
 // 分三类：
-//   - `SettingsPage`：一页的骨架（标题 + 一句说明 + 右上状态 + 内容列）；
+//   - `SettingsPage`：一页的骨架（标题 + 一句说明 + 右侧页级动作 + 内容列）；
 //   - `Section` / `SettingRow` / `SettingRows`：页内的分区与行；
-//   - `Segmented` / `Stepper` / `SaveStatus`：行右侧那几种重复出现的控件。
+//   - `Segmented` / `Stepper`：行右侧那几种重复出现的控件。
 //
 // 尺寸口径（对齐 DSH 的 settings）：页头标题 15px 半粗、说明 11.5px；行标题 13px 中等、
 // 说明 11.5px；控件高 32px（h-8）、圆角 10px。**新增控件先看这里有没有现成的**：
 // 以前字号 / 常驻会话数 / 空闲回收三处各写了一份步进器，圆角、边框与禁用态各不相同。
+//
+// **保存状态不在这里**：它原来是页头右端那颗 `SaveStatus`，被内容列挤到边角上、
+// 面板窄时连字都看不见（用户报的「有时被遮挡」）。现在走弹窗内容区顶部那条 toast，
+// 见 `settings/SettingsToast` 的 `useSettingsSaveToast`。
 
 import type { ReactNode } from "react";
-import { useT } from "../../../lib/i18n";
-import { IconCheck } from "../../common/Icons";
 
 /**
- * 一页设置的骨架：左边标题 + 一句说明，右边可选状态（保存中 / 已保存、页级动作）。
+ * 一页设置的骨架：左边标题 + 一句说明，右边可选页级动作。
  *
  * `desc` 只放**这一页在管什么**，不重复行说明里的细节——dsh 的每个设置页都有一句
  * 这样的开场，缺了它读者得先扫完所有行才知道自己在哪一页。
@@ -28,7 +30,7 @@ export function SettingsPage({
 }: {
   title: string;
   desc?: ReactNode;
-  /** 页头右端：保存状态或页级动作（目录页的「刷新 / 添加目录」）。 */
+  /** 页头右端：**页级动作**（目录页的「刷新 / 添加目录」）。保存状态不占这个位置。 */
   status?: ReactNode;
   children: ReactNode;
 }) {
@@ -128,44 +130,6 @@ export const SETTINGS_INPUT =
 
 /** 出错态覆盖：与 `SETTINGS_INPUT` 一起用，边框换成警示色。 */
 export const SETTINGS_INPUT_INVALID = "border-warn/70 focus:border-warn";
-
-/**
- * 保存状态：页头右端那一小颗。**只在真的发生过保存时出现**（`saved`），
- * 常驻一颗「已保存」等于在页面上永远摆一句没有信息量的话。
- *
- * 用 `role="status"` 而不是纯文字：保存失败时这一块会被错误提示取代，
- * 读屏用户需要知道状态变过。
- *
- * `savedLabel` 给「保存顺带做了别的事」的页用（加速页保存会重开会话，
- * 只说「已保存」会漏掉那件事）。
- */
-export function SaveStatus({
-  saving,
-  saved,
-  savedLabel,
-  savingLabel,
-}: {
-  saving: boolean;
-  saved: boolean;
-  savedLabel?: string;
-  savingLabel?: string;
-}) {
-  const t = useT();
-  if (!saving && !saved) return null;
-  return (
-    <span
-      role="status"
-      className="inline-flex items-center gap-1 rounded-full bg-panel px-2 py-0.5 text-[10.5px] text-muted dark:bg-panel-strong"
-    >
-      {saving ? (
-        <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-brand" />
-      ) : (
-        <IconCheck size={11} className="text-ok" />
-      )}
-      {saving ? (savingLabel ?? t("保存中…", "Saving…")) : (savedLabel ?? t("已保存", "Saved"))}
-    </span>
-  );
-}
 
 /**
  * 分段控件（外观 / 语言）：两三项用不到下拉，直接并排更少一次点击。

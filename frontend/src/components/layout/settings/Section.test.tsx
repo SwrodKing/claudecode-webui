@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { SaveStatus, Segmented, SettingRow, SettingRows, SettingsPage, Stepper } from "./Section";
+import { Segmented, SettingRow, SettingRows, SettingsPage, Stepper } from "./Section";
 
-// 这一份是设置页的公共骨架：页头、行、以及三种重复出现的控件。
+// 这一份是设置页的公共骨架：页头、行、以及重复出现的控件。
+// 保存状态**不在这里**（它从页头挪到了弹窗顶部的 toast，见 SettingsToast.test.tsx）。
 // 以前字号 / 常驻会话数 / 空闲回收 / 登录有效期各写了一份步进器，圆角、边框与
 // 禁用态都不一致；这里钉住合并后那一条的行为，避免又被人复制出去。
 
@@ -31,27 +32,6 @@ describe("设置页骨架", () => {
     expect(screen.getByText("选浅色或深色")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "控件" })).toBeInTheDocument();
     expect(container.querySelector(".border-t")).not.toBeNull();
-  });
-});
-
-describe("SaveStatus", () => {
-  // 没保存过就什么都不画：常驻一颗「已保存」等于永远摆一句没有信息量的话。
-  it("既没在保存也没保存过时不渲染", () => {
-    const { container } = render(<SaveStatus saving={false} saved={false} />);
-    expect(container).toBeEmptyDOMElement();
-  });
-
-  it("保存中与已保存各一句，且是 status 角色", () => {
-    const { rerender } = render(<SaveStatus saving saved={false} />);
-    expect(screen.getByRole("status")).toHaveTextContent("保存中…");
-    rerender(<SaveStatus saving={false} saved />);
-    expect(screen.getByRole("status")).toHaveTextContent("已保存");
-  });
-
-  // 加速页保存会顺带重开会话，只说「已保存」会漏掉那件事。
-  it("可以换文案", () => {
-    render(<SaveStatus saving={false} saved savedLabel="已保存并重启 Claude" />);
-    expect(screen.getByRole("status")).toHaveTextContent("已保存并重启 Claude");
   });
 });
 

@@ -710,7 +710,11 @@
   - **设置页的骨架与控件只有一份**（`components/layout/settings/Section.tsx`）：
     `SettingsPage`（页头：标题 15px 半粗 + 一句说明 + 右侧状态位）、`Section` /
     `SettingRow` / `SettingRows`（分区与行）、`Segmented`（两三项并排选）、
-    `Stepper`（`− 值 +`）、`SaveStatus`（保存中 / 已保存）、`SETTINGS_INPUT`（输入框类名）。
+    `Stepper`（`− 值 +`）、`SETTINGS_INPUT`（输入框类名）。
+    **保存状态不在页头**：以前页头右端那颗 `SaveStatus` 会被内容列挤到边角上、面板窄时
+    看不见，现在走弹窗内容区顶部那条 toast（`settings/SettingsToast` 的
+    `useSettingsSaveToast`）。回执**只在弹窗里**——全局 `Toast` 是 `z-[46]`、`Dialog` 是
+    `z-50`，抽屉打开时它整条压在弹窗底下。
     **新增设置页先看这里有没有现成的**：这一轮之前，字号 / 常驻会话数 / 空闲回收 /
     登录有效期各写了一份步进器（圆角 8 与 10、边框有无、禁用态 hover 各不相同），
     输入框也是每页一串手写的 `rounded-lg border border-line-strong bg-canvas …`，

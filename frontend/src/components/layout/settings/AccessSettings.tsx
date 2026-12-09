@@ -17,7 +17,8 @@ import {
 import { Button } from "../../common/Button";
 import { IconAlert, IconCheck, IconEye, IconEyeOff } from "../../common/Icons";
 import { Switch } from "../../common/Switch";
-import { SaveStatus, Section, SETTINGS_INPUT, SETTINGS_INPUT_INVALID, SettingRow, SettingRows, SettingsPage, Stepper } from "./Section";
+import { Section, SETTINGS_INPUT, SETTINGS_INPUT_INVALID, SettingRow, SettingRows, SettingsPage, Stepper } from "./Section";
+import { useSettingsSaveToast } from "./SettingsToast";
 
 /**
  * 「设置 → 访问」：TCP 端口访问开关、端口与访问密码。
@@ -55,7 +56,9 @@ export function AccessSettings() {
   const [ttl, setTTL] = useState(savedTTL);
   const [pwd, setPwd] = useState("");
   const [showPwd, setShowPwd] = useState(false);
-  const [savedAt, setSavedAt] = useState<number | null>(null);
+  // 保存回执走弹窗内容区顶部那条；页面里那条 `notice` 留着——它是「端口访问已关闭」
+  // 这类要一直挂着看的话，与看过就过去的回执不是一类。
+  const saveToast = useSettingsSaveToast(saving);
   const [notice, setNotice] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -113,7 +116,7 @@ export function AccessSettings() {
       setSaveError(useAppStore.getState().error ?? t("保存失败，请重试。", "Save failed. Try again."));
       return;
     }
-    setSavedAt(Date.now());
+    saveToast.saved();
 
     // 正在用 TCP 访问时改密码：旧会话立刻失效，用刚输入的密码换一个新令牌，
     // 否则下一个请求就 401、看起来像「保存把自己锁在门外」。
@@ -146,7 +149,6 @@ export function AccessSettings() {
         "本机的 unix socket 入口免密；这里的开关只决定是否额外开一个 TCP 端口，以及登录它的方式。",
         "The local unix socket entry needs no password; this page only decides whether an extra TCP port is opened, and how signing in works.",
       )}
-      status={<SaveStatus saving={saving} saved={savedAt !== null} />}
     >
       {/* 调试通道：只绑回环、免访问密码，由启动参数 `--debug` /
           CCWEB_DEBUG_ADDR 打开。**必须在这里说一句**——否则密码看上去「没生效」，
@@ -182,7 +184,6 @@ export function AccessSettings() {
               checked={enabled}
               onChange={(v) => {
                 setEnabled(v);
-                setSavedAt(null);
                 setSaveError(null);
               }}
               label={t("启用端口访问", "Enable port access")}
@@ -201,7 +202,6 @@ export function AccessSettings() {
               value={port}
               onChange={(e) => {
                 setPort(e.target.value.replace(/[^\d]/g, ""));
-                setSavedAt(null);
                 setSaveError(null);
               }}
               inputMode="numeric"
@@ -237,7 +237,6 @@ export function AccessSettings() {
                 step={LOGIN_TTL_STEP}
                 onChange={(next) => {
                   setTTL(clampLoginTTL(next));
-                  setSavedAt(null);
                   setSaveError(null);
                 }}
                 decreaseLabel={t("缩短登录有效期", "Shorten login validity")}
@@ -272,7 +271,6 @@ export function AccessSettings() {
             value={pwd}
             onChange={(e) => {
               setPwd(e.target.value);
-              setSavedAt(null);
               setSaveError(null);
             }}
             autoComplete="new-password"

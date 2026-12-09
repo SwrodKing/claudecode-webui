@@ -3,6 +3,7 @@ import { useAppStore } from "../../store/useAppStore";
 import { useT } from "../../lib/i18n";
 import { Section, SettingsPage } from "./settings/Section";
 import { SettingsPane, SettingsSurface } from "./settings/SettingsSurface";
+import { SettingsPaneActive, SettingsToastProvider, SettingsToastViewport } from "./settings/SettingsToast";
 import { AccelerateSettings } from "./settings/AccelerateSettings";
 import { AccessSettings } from "./settings/AccessSettings";
 import { CliSettings } from "./settings/CliSettings";
@@ -94,71 +95,95 @@ export function SettingsDrawer({
 
   return (
     <SettingsSurface open={open} onClose={onClose} title={t("设置", "Settings")}>
-      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-        {/* 桌面端导航宽 136px（w-34）：192px 时那列文字只占一半、留白过大，
-            分隔线离内容太远；标签最长只有两个字（MCP 三个），收窄后仍然一行放得下。
-            左列底色用 `bg-panel/50` 而不是纯白：整块面板与内容区同色时，导航看起来
-            只是「一列靠左的文字」，分组感全靠那条竖线撑；铺一层极淡的底之后，
-            「左导航 / 右内容」才是一眼能分出的两个面（对齐 dsh 的 panel + nav 两段）。 */}
-        <nav
-          ref={navRef}
-          className="flex shrink-0 gap-1 overflow-x-auto border-b border-line bg-panel/50 px-2 py-2 md:w-34 md:flex-col md:border-b-0 md:border-r md:px-2.5 md:py-3"
-        >
-          <NavItem active={tab === "general"} icon={<IconSettings size={16} />} onClick={() => setTab("general")}>
-            {t("通用", "General")}
-          </NavItem>
-          <NavItem active={tab === "cli"} icon={<IconTerminal size={16} />} onClick={() => setTab("cli")}>
-            {t("CLI", "CLI")}
-          </NavItem>
-          <NavItem active={tab === "dirs"} icon={<IconFolder size={16} />} onClick={() => setTab("dirs")}>
-            {t("目录", "Folders")}
-          </NavItem>
-          <NavItem active={tab === "proxy"} icon={<IconGauge size={16} />} onClick={() => setTab("proxy")}>
-            {t("加速", "Speed")}
-          </NavItem>
-          <NavItem active={tab === "deploy"} icon={<IconDownload size={16} />} onClick={() => setTab("deploy")}>
-            {t("部署", "Deployment")}
-          </NavItem>
-          <NavItem active={tab === "runtimes"} icon={<IconCode size={16} />} onClick={() => setTab("runtimes")}>
-            {t("运行时", "Runtimes")}
-          </NavItem>
-          <NavItem active={tab === "access"} icon={<IconLock size={16} />} onClick={() => setTab("access")}>
-            {t("访问", "Access")}
-          </NavItem>
-          <NavItem active={tab === "about"} icon={<IconInfo size={16} />} onClick={() => setTab("about")}>
-            {t("关于", "About")}
-          </NavItem>
-        </nav>
+      {/* toast 宿主放在这里（面板内容区之内、导航之外）：保存回执落在**内容区顶部**，
+          既不随页面滚动跑掉，也不再像以前页头那颗一样被挤到边角上。
+          它比面板自身低一层，所以不会浮到导航或标题栏上面。 */}
+      <SettingsToastProvider>
+        <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+          {/* 桌面端导航宽 136px（w-34）：192px 时那列文字只占一半、留白过大，
+              分隔线离内容太远；标签最长只有两个字（MCP 三个），收窄后仍然一行放得下。
+              左列底色用 `bg-panel/50` 而不是纯白：整块面板与内容区同色时，导航看起来
+              只是「一列靠左的文字」，分组感全靠那条竖线撑；铺一层极淡的底之后，
+              「左导航 / 右内容」才是一眼能分出的两个面（对齐 dsh 的 panel + nav 两段）。 */}
+          <nav
+            ref={navRef}
+            className="flex shrink-0 gap-1 overflow-x-auto border-b border-line bg-panel/50 px-2 py-2 md:w-34 md:flex-col md:border-b-0 md:border-r md:px-2.5 md:py-3"
+          >
+            <NavItem active={tab === "general"} icon={<IconSettings size={16} />} onClick={() => setTab("general")}>
+              {t("通用", "General")}
+            </NavItem>
+            <NavItem active={tab === "cli"} icon={<IconTerminal size={16} />} onClick={() => setTab("cli")}>
+              {t("CLI", "CLI")}
+            </NavItem>
+            <NavItem active={tab === "dirs"} icon={<IconFolder size={16} />} onClick={() => setTab("dirs")}>
+              {t("目录", "Folders")}
+            </NavItem>
+            <NavItem active={tab === "proxy"} icon={<IconGauge size={16} />} onClick={() => setTab("proxy")}>
+              {t("加速", "Speed")}
+            </NavItem>
+            <NavItem active={tab === "deploy"} icon={<IconDownload size={16} />} onClick={() => setTab("deploy")}>
+              {t("部署", "Deployment")}
+            </NavItem>
+            <NavItem active={tab === "runtimes"} icon={<IconCode size={16} />} onClick={() => setTab("runtimes")}>
+              {t("运行时", "Runtimes")}
+            </NavItem>
+            <NavItem active={tab === "access"} icon={<IconLock size={16} />} onClick={() => setTab("access")}>
+              {t("访问", "Access")}
+            </NavItem>
+            <NavItem active={tab === "about"} icon={<IconInfo size={16} />} onClick={() => setTab("about")}>
+              {t("关于", "About")}
+            </NavItem>
+          </nav>
 
-        <div className="min-h-0 flex-1">
-          {/* 挂载条件走 `paneMounted`（当前页签 **或** 访问过）：写成 `visited.has(x)` 时，
-              首次点进某一页的那一帧内容区是空的，有回归用例钉住。 */}
-          <SettingsPane active={tab === "general"} mount={paneMounted(tab, "general", visited)}>
-            <GeneralSettings />
-          </SettingsPane>
-          <SettingsPane active={tab === "cli"} mount={paneMounted(tab, "cli", visited)}>
-            <CliSettings />
-          </SettingsPane>
-          <SettingsPane active={tab === "dirs"} mount={paneMounted(tab, "dirs", visited)}>
-            <DirsSettings />
-          </SettingsPane>
-          <SettingsPane active={tab === "proxy"} mount={paneMounted(tab, "proxy", visited)}>
-            <AccelerateSettings />
-          </SettingsPane>
-          <SettingsPane active={tab === "deploy"} mount={paneMounted(tab, "deploy", visited)}>
-            <DeploySettings />
-          </SettingsPane>
-          <SettingsPane active={tab === "runtimes"} mount={paneMounted(tab, "runtimes", visited)}>
-            <RuntimesSettings />
-          </SettingsPane>
-          <SettingsPane active={tab === "access"} mount={paneMounted(tab, "access", visited)}>
-            <AccessSettings />
-          </SettingsPane>
-          <SettingsPane active={tab === "about"} mount={paneMounted(tab, "about", visited)}>
-            <AboutSettings />
-          </SettingsPane>
+          {/* 内容区这一层就是 toast 的定位块（`relative`）：回执落在它的顶部，
+              不会跟着页面一起滚走。 */}
+          <div className="relative min-h-0 flex-1">
+            <SettingsToastViewport />
+            {/* 挂载条件走 `paneMounted`（当前页签 **或** 访问过）：写成 `visited.has(x)` 时，
+                首次点进某一页的那一帧内容区是空的，有回归用例钉住。 */}
+            <SettingsPane active={tab === "general"} mount={paneMounted(tab, "general", visited)}>
+              <SettingsPaneActive active={tab === "general"}>
+                <GeneralSettings />
+              </SettingsPaneActive>
+            </SettingsPane>
+            <SettingsPane active={tab === "cli"} mount={paneMounted(tab, "cli", visited)}>
+              <SettingsPaneActive active={tab === "cli"}>
+                <CliSettings />
+              </SettingsPaneActive>
+            </SettingsPane>
+            <SettingsPane active={tab === "dirs"} mount={paneMounted(tab, "dirs", visited)}>
+              <SettingsPaneActive active={tab === "dirs"}>
+                <DirsSettings />
+              </SettingsPaneActive>
+            </SettingsPane>
+            <SettingsPane active={tab === "proxy"} mount={paneMounted(tab, "proxy", visited)}>
+              <SettingsPaneActive active={tab === "proxy"}>
+                <AccelerateSettings />
+              </SettingsPaneActive>
+            </SettingsPane>
+            <SettingsPane active={tab === "deploy"} mount={paneMounted(tab, "deploy", visited)}>
+              <SettingsPaneActive active={tab === "deploy"}>
+                <DeploySettings />
+              </SettingsPaneActive>
+            </SettingsPane>
+            <SettingsPane active={tab === "runtimes"} mount={paneMounted(tab, "runtimes", visited)}>
+              <SettingsPaneActive active={tab === "runtimes"}>
+                <RuntimesSettings />
+              </SettingsPaneActive>
+            </SettingsPane>
+            <SettingsPane active={tab === "access"} mount={paneMounted(tab, "access", visited)}>
+              <SettingsPaneActive active={tab === "access"}>
+                <AccessSettings />
+              </SettingsPaneActive>
+            </SettingsPane>
+            <SettingsPane active={tab === "about"} mount={paneMounted(tab, "about", visited)}>
+              <SettingsPaneActive active={tab === "about"}>
+                <AboutSettings />
+              </SettingsPaneActive>
+            </SettingsPane>
+          </div>
         </div>
-      </div>
+      </SettingsToastProvider>
     </SettingsSurface>
   );
 }

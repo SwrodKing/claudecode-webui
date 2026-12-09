@@ -15,7 +15,8 @@ import { Select } from "../../common/Select";
 import { permissionModeIcon } from "../../common/PermissionModeIcon";
 import { askConfirm } from "../../common/SystemDialogs";
 import { BashPrefixDialog } from "./BashPrefixDialog";
-import { SaveStatus, SETTINGS_INPUT, SettingRow, SettingRows, SettingsPage, Stepper } from "./Section";
+import { SETTINGS_INPUT, SettingRow, SettingRows, SettingsPage, Stepper } from "./Section";
+import { useSettingsNotice, useSettingsSaveToast } from "./SettingsToast";
 import { normalizeSessionMode, setSessionModePref, useSessionModePref } from "../../../lib/sessionMode";
 
 /** 空闲回收的步进与范围（分钟），与后端 settings.Min/Max/StepIdleMinutes 对齐。 */
@@ -61,7 +62,6 @@ export function CliSettings() {
   // 沙箱依赖的探测结果（「设置 → 部署」里安装）。开关与依赖是两件事：
   // 缺 bwrap 时后端会在启动时把开关关掉，界面这里也要说清为什么。
   const sandbox = useAppStore((s) => s.sandbox);
-  const showToast = useAppStore((s) => s.showToast);
   const applySandbox = useAppStore((s) => s.applySandbox);
   // 存活的会话数：切换沙箱要重开它们，确认框得说清「会打断几个对话」。
   const liveSessions = useAppStore((s) => s.sessions);
@@ -70,13 +70,15 @@ export function CliSettings() {
   const settings = useAppStore((s) => s.settings);
   const saving = useAppStore((s) => s.settingsSaving);
   const saveSettings = useAppStore((s) => s.saveSettings);
-  const [savedAt, setSavedAt] = useState<number | null>(null);
+  // 保存回执走弹窗内容区顶部那条，不再占页头右端。
+  const saveToast = useSettingsSaveToast(saving);
+  const notify = useSettingsNotice();
   /** 前缀编辑弹窗：列表长短不定，编辑放在弹窗里（与「查看快捷键」同一形态）。 */
   const [prefixesOpen, setPrefixesOpen] = useState(false);
 
   const save = async (patch: Parameters<typeof saveSettings>[0]) => {
     const ok = await saveSettings(patch);
-    if (ok) setSavedAt(Date.now());
+    if (ok) saveToast.saved();
     return ok;
   };
 
@@ -96,7 +98,7 @@ export function CliSettings() {
     // 依赖缺失时不允许打开：后端会照旧把沙箱关掉（启动检测），
     // 界面上留着「开启」只会让人以为它生效了。
     if (on && sandbox?.available === false) {
-      showToast(tr(locale, "请先在「设置 → 部署」里安装沙箱依赖", "Install the sandbox dependency under Settings → Deploy first"));
+      notify(tr(locale, "请先在「设置 → 部署」里安装沙箱依赖", "Install the sandbox dependency under Settings → Deploy first"));
       return;
     }
     if (liveSessions.length > 0) {
@@ -223,7 +225,6 @@ export function CliSettings() {
         "默认会话模式、默认权限与最末的子代理两项都只作用于新建的会话；其余几项改完立刻生效。",
         "Default mode, default permission and the subagent limits at the end only apply to new sessions; the rest take effect immediately.",
       )}
-      status={<SaveStatus saving={saving} saved={savedAt !== null} />}
     >
       <SettingRows>
         {/* 默认会话模式：只存本机（与主题、过程展示同一类），只决定**新对话页**

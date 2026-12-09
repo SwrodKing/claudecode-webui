@@ -118,7 +118,7 @@ src/
                        / MarketTab（插件市场：搜索 + 市场来源按钮，来源面板就地展开）
                        / InstallDialog（点「安装」时弹：选用户级/项目级，项目级再选工作区）
                        / PluginRow（两页共用的行外壳与标签）/ PluginDetailsView（页内详情视图，不叠模态，只有改插件的动作、没有启停）
-  components/layout/settings/  设置页分区：GeneralSettings / CliSettings（子代理限制排在最末、常驻会话数与空闲回收）/ DirsSettings（飞牛已授权目录）/ AccelerateSettings（「加速」页：代理 + npm 镜像源，两项都是会话启动环境变量）/ AccessSettings（TCP 端口与访问密码）/ BashPrefixDialog（免审批命令前缀的编辑弹窗：一行一项 + 标题区三颗按钮）/ Section（设置页的公共骨架与控件：SettingsPage 页头 / SettingRow·SettingRows 行式设置项 / Section 分区 / Segmented 分段 / Stepper 步进器 / SaveStatus 保存状态 / SETTINGS_INPUT 输入框类名——**新增设置页先看这里有没有现成的**，别再各写一份）
+  components/layout/settings/  设置页分区：GeneralSettings / CliSettings（子代理限制排在最末、常驻会话数与空闲回收）/ DirsSettings（飞牛已授权目录）/ AccelerateSettings（「加速」页：代理 + npm 镜像源，两项都是会话启动环境变量）/ AccessSettings（TCP 端口与访问密码）/ BashPrefixDialog（免审批命令前缀的编辑弹窗：一行一项 + 标题区三颗按钮）/ Section（设置页的公共骨架与控件：SettingsPage 页头 / SettingRow·SettingRows 行式设置项 / Section 分区 / Segmented 分段 / Stepper 步进器 / SETTINGS_INPUT 输入框类名——**新增设置页先看这里有没有现成的**，别再各写一份）/ SettingsToast（弹窗内容区顶部的保存回执：useSettingsSaveToast 保存中→已保存、useSettingsNotice 一句话说明；没有宿主时自动退回全局 Toast）
   components/chat/     ChatPane / MessageList / Composer / bubbles / ThinkingBlock / ModelMenu
                        / ChangedFilesCard（**最新一轮**轮末的「已编辑 N 个文件」卡，历史轮不画；
                          数据来自 lib/turnChanges。为 0 的一侧不显示、新建的行带「新建」标）

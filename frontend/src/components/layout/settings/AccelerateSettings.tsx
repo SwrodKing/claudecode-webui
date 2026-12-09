@@ -7,7 +7,8 @@ import { npmMirrorChoices, npmMirrorLabel, NPM_MIRROR_DEFAULT } from "../../../l
 import { askConfirm } from "../../common/SystemDialogs";
 import { IconCheck } from "../../common/Icons";
 import { Select } from "../../common/Select";
-import { SaveStatus, Section, SETTINGS_INPUT, SettingRow, SettingRows, SettingsPage } from "./Section";
+import { Section, SETTINGS_INPUT, SettingRow, SettingRows, SettingsPage } from "./Section";
+import { useSettingsSaveToast } from "./SettingsToast";
 
 /**
  * 「设置 → 加速」：让 claude 的出站全部走国内可达的通道。
@@ -32,14 +33,16 @@ export function AccelerateSettings() {
   // 下拉不是空白（空白会被读成「没设置」，而默认值其实是阿里云）。
   const savedMirror = settings ? settings.npm_mirror ?? NPM_MIRROR_DEFAULT : NPM_MIRROR_DEFAULT;
   const [mirror, setMirror] = useState(savedMirror);
-  const [savedAt, setSavedAt] = useState<number | null>(null);
+  // 保存回执走弹窗内容区顶部那条（顺带重开会话这件事要在文案里说出来）。
+  const saveToast = useSettingsSaveToast(saving, {
+    savingLabel: t("保存并重启中…", "Saving and restarting…"),
+  });
   const [localError, setLocalError] = useState<string | null>(null);
   const issue = proxyUrlIssue(url);
 
   useEffect(() => {
     setUrl(settings?.proxy_url ?? "");
     setMirror(savedMirror);
-    setSavedAt(null);
     setLocalError(null);
   }, [settings?.proxy_url, savedMirror]);
 
@@ -60,7 +63,7 @@ export function AccelerateSettings() {
     }
     setLocalError(null);
     const result = await applyProxy(url.trim(), mirror);
-    if (result.ok) setSavedAt(Date.now());
+    if (result.ok) saveToast.saved(t("已保存并重启 Claude", "Saved and restarted Claude"));
     else if (result.warning) setLocalError(result.warning);
   };
 
@@ -71,14 +74,6 @@ export function AccelerateSettings() {
         "为 claude 子进程、右侧栏的 git 拉取以及面板自己的请求设置 HTTP / HTTPS 代理，并指定 claude 里 npm / npx 使用的镜像源。两者都是进程启动参数，改完需要重开会话。",
         "Set an HTTP / HTTPS proxy for the claude subprocess, the sidebar's git pull and the panel's own requests, and pick the npm mirror used by npm / npx inside claude. Both are process startup settings, so sessions must be reopened.",
       )}
-      status={
-        <SaveStatus
-          saving={saving}
-          saved={savedAt !== null}
-          savingLabel={t("保存并重启中…", "Saving and restarting…")}
-          savedLabel={t("已保存并重启 Claude", "Saved and restarted Claude")}
-        />
-      }
     >
       <Section title={t("网络代理", "Network proxy")}>
         <SettingRow
@@ -90,7 +85,6 @@ export function AccelerateSettings() {
             value={url}
             onChange={(e) => {
               setUrl(e.target.value);
-              setSavedAt(null);
               setLocalError(null);
             }}
             placeholder="http://127.0.0.1:7890"
@@ -124,7 +118,6 @@ export function AccelerateSettings() {
               ariaLabel={t("镜像源", "Mirror")}
               onChange={(v) => {
                 setMirror(v);
-                setSavedAt(null);
                 setLocalError(null);
               }}
               // 手改配置填了私有 registry 时，下拉也要能显示它——否则触发器上是空白，

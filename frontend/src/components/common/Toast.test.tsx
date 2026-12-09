@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen } from "@testing-library/react";
 import { Toast } from "./Toast";
+import { TOAST_BOX } from "./toastStyle";
 import { TOAST_MS, useAppStore } from "../../store/useAppStore";
 
 describe("Toast", () => {
@@ -35,6 +36,19 @@ describe("Toast", () => {
       vi.advanceTimersByTime(200);
     });
     expect(screen.getByRole("status")).toBeEmptyDOMElement();
+  });
+
+  // 全站只有一套 toast 外观：主题色底 + 白字。以前这里用 `bg-ink text-canvas`，
+  // 深色主题下是一块灰底浅字，浮在设置抽屉那层 `bg-canvas` 上几乎看不出来。
+  // 设置弹窗里那条（`layout/settings/SettingsToast`）共用同一个 `TOAST_BOX`。
+  it("外观是主题色底 + 白字，与设置弹窗里那条共用一份", () => {
+    useAppStore.setState({ toast: null });
+    render(<Toast />);
+    act(() => useAppStore.getState().showToast("一句话"));
+    const box = screen.getByText("一句话");
+    expect(box.className).toContain("bg-brand");
+    expect(box.className).toContain("text-white");
+    expect(box.className).toContain(TOAST_BOX);
   });
 
   // 连点两处：后一条覆盖前一条，并且从新的一条重新计时（旧计时器不能把它提前收掉）。

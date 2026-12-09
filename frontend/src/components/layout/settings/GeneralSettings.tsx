@@ -20,7 +20,8 @@ import { BUSY_ENTER_BEHAVIORS, setBusyEnter, useBusyEnter, type BusyEnterBehavio
 import { detectPlatform, keyboardHint, keysOf } from "../../../lib/shortcuts";
 import { Button } from "../../common/Button";
 import { Select } from "../../common/Select";
-import { SaveStatus, Segmented, SETTINGS_INPUT, SETTINGS_INPUT_INVALID, SettingRow, SettingRows, SettingsPage, Stepper } from "./Section";
+import { Segmented, SETTINGS_INPUT, SETTINGS_INPUT_INVALID, SettingRow, SettingRows, SettingsPage, Stepper } from "./Section";
+import { useSettingsSaveToast } from "./SettingsToast";
 
 const THEMES = ["light", "dark", "system"] as const;
 const LOCALES = ["zh", "en"] as const;
@@ -31,12 +32,13 @@ export function GeneralSettings() {
   const info = useAppStore((s) => s.info);
   const saving = useAppStore((s) => s.settingsSaving);
   const saveSettings = useAppStore((s) => s.saveSettings);
+  // 保存回执走弹窗内容区顶部那条（页面窄 / 内容长时页头那颗会被挤到看不见）。
+  const saveToast = useSettingsSaveToast(saving);
   const [token, setTokenDraft] = useState(getToken());
-  const [savedAt, setSavedAt] = useState<number | null>(null);
 
   const save = async (patch: Parameters<typeof saveSettings>[0]) => {
     const ok = await saveSettings(patch);
-    if (ok) setSavedAt(Date.now());
+    if (ok) saveToast.saved();
   };
 
   // 主题只存在浏览器：进页面读缓存，切换直接写 DOM + localStorage，不调后端。
@@ -134,7 +136,6 @@ export function GeneralSettings() {
         "外观、字号与会话里怎么展示过程。这一页大多只作用于本机浏览器，改完立刻生效。",
         "Appearance, text size, and how a turn is laid out. Most of these are local to this browser and apply immediately.",
       )}
-      status={<SaveStatus saving={saving} saved={savedAt !== null} />}
     >
       <SettingRows>
         <SettingRow title={t("外观", "Appearance")} desc={t("选择浅色、深色，或跟随系统。", "Choose light, dark, or follow the system.")}>
