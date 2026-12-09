@@ -3,9 +3,9 @@
 // 两条路的分工：
 //
 //	docx / pptx（+ .doc/.ppt/.odt/.odp）
-//	    引擎装了 → `/api/fs/office` 转成 PDF，塞进浏览器自带阅读器（可选中、可搜索、
-//	    可翻页，与桌面打开一致）；引擎没装 → 回退到内置解析器（docx-preview /
-//	    自写 pptx，只还原「一眼看得见什么」）。
+//	    引擎装了 → `/api/fs/office` 转成 PDF，由 pdf.js 画到 canvas（与桌面打开一致；
+//	    中文在 Android WebView 上也不会空白，见 docs/pitfalls/office-preview.md 4.28.1.1）；
+//	    引擎没装 → 回退到内置解析器（docx-preview / 自写 pptx，只还原「一眼看得见什么」）。
 //	xlsx
 //	    永远走前端解析器：右侧栏要的是按列读一张表，PDF 里的表格既不能对齐也点不了。
 //	    表格渲染这一轮不动。

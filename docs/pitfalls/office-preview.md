@@ -9,7 +9,7 @@
 
 | 情况 | 渲染器 | 界面 |
 |---|---|---|
-| 引擎可用，docx / pptx / doc / ppt / odt / odp | `engine` | `/api/fs/office` 转出的 PDF，浏览器自带阅读器；底部报「完整渲染 · N 页」或「缺字体」 |
+| 引擎可用，docx / pptx / doc / ppt / odt / odp | `engine` | `/api/fs/office` 转出的 PDF，由 **pdf.js 画到 canvas**（见 4.28.1.1）；底部报「完整渲染 · N 页」或「缺字体」 |
 | 引擎可用，xlsx / xlsm / csv / tsv | `builtin` | 前端解析器（**表格这一轮不动引擎**） |
 | 引擎不可用，docx / pptx / docm / pptm | `builtin` | 前端解析器；顶部一条「未启用引擎，这里是内置解析」 |
 | 引擎不可用，doc / ppt / odt / odp | `unavailable` | 「需要引擎」+ 下载；**不硬塞一份残缺解析** |
@@ -107,13 +107,48 @@ PDF 中文**整段空白**，有时还会触发浏览器的「下载 PDF」。
 
 ### pdf.js 的接入口径
 
+- **走 `pdfjs-dist/legacy/build/`，不走包根**。这不是「求稳」的偏好，是硬门槛差异：
+
+  | 构建 | 最低浏览器 | 依据 |
+  |---|---|---|
+  | `build/`（包根） | Chrome / Android WebView **145**、Safari 26.2 | 直接调 `Map.prototype.getOrInsertComputed`（Baseline 2026-02），库里**不带** polyfill |
+  | `legacy/build/` | Chrome / Android WebView **119**、Firefox **121**、Safari 17.4 | 自带 core-js（36 个模块），地板是 `Promise.withResolvers` |
+
+  逐项剥离 API 实测（删一个 API 再跑一次完整链路 getDocument → render → cleanup →
+  destroy）：legacy 的 core-js 会补 `getOrInsertComputed` / `fromBase64` / `toBase64` /
+  `fromHex` / `toHex` / `Iterator` helpers / `Set` 集合运算 / `Promise.try`；
+  **`Promise.withResolvers` 不在它的 polyfill 清单里**，剥掉就抛
+  `withResolvers is not a function`——所以 119 是它的真实地板，不是推算。
+  主构建在同样条件下直接抛 `getOrInsertComputed is not a function`（145 以下的
+  WebView 就是这样）。
+
+  **`structuredClone` 与 `AbortSignal.any` 也不在 legacy 的 polyfill 清单里**（上一版
+  这条写错了）。它们没把地板抬高，是因为门槛本来就低：`structuredClone` 是
+  Chrome 98 / Safari 15.4，`AbortSignal.any` 是 Chrome 116 / Safari 17.4——都 ≤ 119；
+  而且实测同时剥掉这两个 + `getOrInsertComputed` + `fromBase64/toBase64`，
+  只留 `withResolvers`，完整渲染链路仍然 OK（它们分别只在标注编辑器、打印存储、
+  `RendererWorker` 的字体克隆、`TouchManager` 上用到，都不在「打开一份 PDF 并画一页」
+  这条路上）。**别因为这条就以为它们是安全的**：哪天接了批注/表单/触摸手势，
+  这三个就重新变成硬门槛了。
+
+  另有一条版本差异值得记着：pdf.js **5.7 的 legacy 连 `withResolvers` 都补**（带
+  `es.promise.with-resolvers` 这个 core-js 模块），6.x 的 legacy 少了这一个模块。
+  所以从 5.7 升到 6 时，「换 legacy」是必须做的事，不换就等于把地板从 145 以下
+  直接抬到 145。
+
+- **库与 worker 必须同一档**：`legacy/build/pdf.mjs` 配 `legacy/build/pdf.worker.min.mjs?url`。
+  混着用等于让两边对同一份 API 基线做不同假设。改一处就两处一起改。
+- **体积代价**（实测产物）：入口 `assets/pdf-*.js` 500KB（gzip 153KB，主构建是
+  444KB/134KB）、worker `1.33MB`（主构建 1.27MB）。
 - **懒加载**：`lib/pdfRender.loadPdfjs()` 只在第一次打开 Office 文档时 import，
-  worker 走 `pdfjs-dist/build/pdf.worker.min.mjs?url`（产物理是 1.2MB 独立文件，
-  **不要内联**进主 chunk）。产物里的 `assets/pdf-CF1upwsF.js` 约 409KB（gzip 122KB）。
+  worker 走 Vite 的 `?url` 打成独立文件（**不要内联**进主 chunk）。
 - **字节要拷一份**：pdf.js 会把 `ArrayBuffer` **转移**给 worker，转移之后调用方手里
   那份就是空的。`openPdf` 里 `bytes.slice(0)` 就是这件事。
 - **别引 cmaps / standard_fonts**：引擎的 PDF 自带字体子集，`useSystemFonts: false`
   即可，不必把 2.5MB 的 cmaps 打进产物。
+- **`render()` 传 `canvas` 而不是 `canvasContext`**：6.x 里 `canvasContext` 只剩
+  「向后兼容」的地位，而且传了它就必须把 `canvas` 显式置 null。`renderPage` 传
+  `{ canvas, viewport }` 即可；自己铺白底那一步仍然要留着（`background` 默认不填）。
 - **宽度量到 0 就不要画**：`renderPage` 拿 0 去算会退回 `scale = dpr`，画出一张
   35×45 的缩略图，界面看起来像「每页一条白线」（实测）。所以量不到就等下一帧再量，
   `renderPage` 自己也直接报错而不是画一张小图。

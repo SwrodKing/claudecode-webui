@@ -18,8 +18,26 @@
 //
 // 代价：多一个懒加载 chunk（首次打开 Office 文档才下载），以及**文字不能选中**——
 // 画到 canvas 上就没有文本层。这是明确取舍：能看全 > 能选中。要选中时用户可以下载。
+//
+// ── 为什么走 `legacy/build/` 而不是包根 ──────────────────────────────────────
+// pdf.js 6 的**主构建**硬要求 `Map.prototype.getOrInsertComputed`（Baseline 2026-02：
+// Chrome / Android WebView 145+、Safari 26.2+），库里**不带**这个 polyfill——145 以下的
+// WebView 一打开 Office 预览就抛 `getOrInsertComputed is not a function`。
+// `legacy/build/` 那份自带 core-js（36 个模块），逐项剥离 API 实测（剥一个跑一次完整渲染）：
+//   getOrInsertComputed / fromBase64 / toBase64 / fromHex / toHex / Iterator helpers /
+//   Set 集合运算 / Promise.try —— 都能自己补上；**`Promise.withResolvers` 没补**。
+// 所以 legacy 的地板就是它：Chrome / Android WebView 119+、Firefox 121+、Safari 17.4+。
+// （`structuredClone` / `AbortSignal.any` 也不在它的 polyfill 清单里，但门槛分别是
+//  Chrome 98 / 116，都低于 119，且不在「打开并画一页」这条路上。）
+// 代价是入口 +64KB（gzip +20KB）、worker +55KB（gzip +17KB）。
+//
+// **库与 worker 必须是同一档**：主构建的库配 legacy 的 worker（或反过来）会让两边对
+// 同一份 API 基线做出不同假设。改这里就要一起改下面那行 worker 路径。
 
 import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
+
+/** 打包时真正 import 的那一份（legacy = 自带 core-js 的宽兼容构建）。 */
+type PdfjsModule = typeof import("pdfjs-dist/legacy/build/pdf.mjs");
 
 /**
  * 跨 chunk 的单例：pdf.js 的 worker 起一次就够了。
@@ -27,16 +45,17 @@ import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
  * 为什么不在 `OfficePdf` 里建：右侧栏每开一个标签就建一份 worker，两个标签就是两个
  * worker（每个几十 MB）；而且 pdf.js 的文档加载有缓存，同一份字节重复打开应当复用。
  */
-let pdfjsPromise: Promise<typeof import("pdfjs-dist")> | null = null;
+let pdfjsPromise: Promise<PdfjsModule> | null = null;
 
 /** 懒加载 pdf.js 并接好 worker（只做一次）。 */
-export async function loadPdfjs(): Promise<typeof import("pdfjs-dist")> {
+export async function loadPdfjs(): Promise<PdfjsModule> {
   if (pdfjsPromise) return pdfjsPromise;
   pdfjsPromise = (async () => {
-    const lib = await import("pdfjs-dist");
+    const lib = await import("pdfjs-dist/legacy/build/pdf.mjs");
     // worker 走 Vite 的 `?url`：产物里是独立文件，浏览器按需下载并在 worker 里跑。
-    // 不用 CDN、也不内联（1.2MB 的 worker 内联进主 chunk 等于让首屏为它买单）。
-    const workerUrl = (await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
+    // 不用 CDN、也不内联（1.3MB 的 worker 内联进主 chunk 等于让首屏为它买单）。
+    // 路径必须与上面同档（legacy），见文件头的说明。
+    const workerUrl = (await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url")).default;
     lib.GlobalWorkerOptions.workerSrc = workerUrl;
     return lib;
   })();
@@ -108,10 +127,14 @@ export async function renderPage(
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("canvas 2d context 不可用");
   // 白底：PDF 页面是纸，不跟主题令牌走（深色模式下把纸改黑等于改了别人的文件）。
+  // pdf.js 自己在 `beginDrawing` 里也会按 `background`（默认 #ffffff）铺一层，
+  // 这里显式铺一次是为了「渲染之前那几帧」也不闪黑。
   ctx.save();
   ctx.fillStyle = "#fff";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.restore();
-  await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+  // 传 `canvas` 而不是 `canvasContext`：pdf.js 6 把后者降级成「向后兼容」，
+  // 而且传它时 `canvas` 必须显式给 null（`RenderParameters.canvas` 是必填的）。
+  await page.render({ canvas, viewport }).promise;
   page.cleanup();
 }

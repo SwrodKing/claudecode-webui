@@ -361,7 +361,7 @@ export type FilePreviewKind = "markdown" | "html" | "image" | "pdf" | "text" | "
 /**
  * Office 预览的两种来源。
  *
- * `engine` 是内置 LibreOffice 引擎（`/api/fs/office` 转出来的 PDF，浏览器自带阅读器显示），
+ * `engine` 是内置 LibreOffice 引擎（`/api/fs/office` 转出来的 PDF，由 pdf.js 画到 canvas），
  * `builtin` 是前端解析器（docx-preview / 自写 pptx）。引擎不可用时是**回退**，不是错误：
  * 装引擎是可选的，没装的人仍然要能看到文档内容。
  */

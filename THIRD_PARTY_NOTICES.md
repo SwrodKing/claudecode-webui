@@ -21,6 +21,10 @@
 - 使用方式：右侧栏的 Office 预览会把内置 LibreOffice 引擎转出来的 PDF 用 pdf.js
   画到 canvas（`frontend/src/lib/pdfRender.ts`）。**不内联、不 fork**，按 npm 包
   原样作为懒加载 chunk 使用；worker 由 Vite 的 `?url` 打成独立文件。
+  用的是包内的 `legacy/build/` 那一份（自带 core-js 的宽兼容构建，最低
+  Chrome / Android WebView 119）：主构建要求 `Map.prototype.getOrInsertComputed`
+  （Chrome 145+）且不带 polyfill，老 WebView 会直接报错。见
+  `docs/pitfalls/office-preview.md` 4.28.1.1。
 - 为什么需要它：引擎导出的 PDF 把中文写成「简单 TrueType + 自定义单字节码」，
   Android 的 PdfRenderer 只按字体 cmap 查字形，查不到就整段中文空白；pdf.js 会
   回退读 `/ToUnicode`，在 Android WebView 上也完整。详见

@@ -236,7 +236,7 @@
      裁剪变成「整张图缩进框里」（实测只剩壁纸那两条灰边）。
    - **谁来画一份 Office 文件只有一份判定**（`lib/workspace` 的 `officeRenderer`）：
      Word / 演示文档装了内置 LibreOffice 引擎就走引擎（`/api/fs/office` 转成 PDF，
-     浏览器自带阅读器），没装才退回上面这些内置解析器；**表格永远走内置解析器**
+     由 pdf.js 画到 canvas），没装才退回上面这些内置解析器；**表格永远走内置解析器**
      （按列读数字，PDF 里的表格既不能对齐也点不了）。回退不是错误、必须说出来，
      且引擎渲染时**不再说**「非完整渲染」（那对 PDF 是假话）。
      完整口径见 [office-preview.md](../../../docs/pitfalls/office-preview.md)。
