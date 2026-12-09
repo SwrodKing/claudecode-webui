@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { applyCLI } from "./normalize";
+import { subagentsOnly } from "./backgroundTasks";
 import {
+  subagentStatusOf,
   endedElapsed,
   mergeSubagentChat,
   runningSubagents,
@@ -372,5 +375,65 @@ describe("subagentTypeLabel（列表第二行要不要露类型）", () => {
     expect(subagentTypeLabel("")).toBeUndefined();
     expect(subagentTypeLabel("   ")).toBeUndefined();
     expect(subagentTypeLabel("  fork  ")).toBe("fork");
+  });
+});
+
+// 创建失败的 Agent 调用也必须带 subagent，且三处消费者口径一致。
+//
+// 回归用例（用户实测报告）：并发子代理打满上限时 CLI 只回
+// `Concurrent subagent limit reached. …`——既没有 agentId 也没有 <usage>，
+// subagentFromResult 以前直接返回 undefined。于是那张卡片永远不带 subagent：
+//   - 页头子代理列表（要求 it.subagent）→ 永远不出现；
+//   - 详细卡片（subagentStatusOf(undefined)）→ 永远显示「运行中…」；
+//   - 紧凑行（落到 ToolShell 的 isError 分支）→ 显示「失败」。
+// 同一件事实三种说法，用户看到的是「刷新前没有、刷新后出现了」。
+describe("创建失败的子代理", () => {
+  const FAIL_TEXT =
+    "Concurrent subagent limit reached. You can run 3 subagents at once. Do not retry.";
+
+  function failedAgentItems() {
+    // 真实形态：assistant 的 tool_use + user 的 tool_result(is_error)。
+    const use = {
+      type: "assistant",
+      message: {
+        id: "msg-1",
+        role: "assistant",
+        content: [
+          { type: "tool_use", id: "call_03", name: "Agent", input: { description: "审查后端子进程与运行时" } },
+        ],
+      },
+    };
+    const result = {
+      type: "user",
+      message: {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "call_03", is_error: true, content: FAIL_TEXT }],
+      },
+    };
+    return applyCLI(applyCLI([], use), result);
+  }
+
+  it("失败回执也要建出 subagent，状态是 failed", () => {
+    const items = failedAgentItems();
+    const card = items.find((it) => it.kind === "tool");
+    expect(card?.kind).toBe("tool");
+    if (card?.kind !== "tool") throw new Error("没有卡片");
+    expect(card.subagent).toBeDefined();
+    expect(card.subagent?.status).toBe("failed");
+    // 没有 agentId：不给「查看对话」的错觉（AgentBody 的 sub?.agentId 门会挡住）。
+    expect(card.subagent?.agentId).toBeUndefined();
+  });
+
+  it("它会进页头的子代理列表（不再是「页头没有、卡片说失败」）", () => {
+    const entries = subagentsOnly(failedAgentItems());
+    expect(entries).toHaveLength(1);
+    expect(entries[0].status).toBe("failed");
+    expect(entries[0].label).toBe("审查后端子进程与运行时");
+  });
+
+  it("详细卡片不再假报运行中", () => {
+    const card = failedAgentItems().find((it) => it.kind === "tool");
+    if (card?.kind !== "tool") throw new Error("没有卡片");
+    expect(subagentStatusOf(card.subagent)).toBe("failed");
   });
 });

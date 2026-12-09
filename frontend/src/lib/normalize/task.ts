@@ -784,11 +784,25 @@ const ASYNC_LAUNCH_RE = /Async agent launched successfully/;
  * **只有带 `<usage>` 才算跑完**：`run_in_background` 的 Agent 一启动就回一条
  * 只带 agentId 的回执，把它判成 completed 会让卡片一出现就是绿点，真实的
  * status/usage 稍后才随 `<task-notification>` 到达（见 applyTaskNotification）。
+ *
+ * **失败的那一次也必须有 `subagent`**（`isError`），哪怕它既没有 agentId 也没有
+ * usage——例如并发子代理打满上限时 CLI 只回一句
+ * `Concurrent subagent limit reached. …`。以前这里两者都没有就返回 undefined，
+ * 于是那张卡片**永远不带 subagent**，三处消费者各猜一个答案：
+ *   - 页头子代理列表（`subagents.ts` 要求 `it.subagent`）→ 永远不出现；
+ *   - 详细卡片（`AgentCard` 走 `subagentStatusOf(undefined)`）→ 永远「运行中…」；
+ *   - 紧凑行（`Agent` 注册项没有 status 字段，落到 `ToolShell` 的 isError 分支）
+ *     → 显示「失败」。
+ * 同一件事实三种说法，用户看到的就是「刷新前没有、刷新后出现了」。
+ * 现在统一成「失败」，且因为有了 subagent，它也会进页头列表（可标红）。
+ * `agentId` 留空表示「没有可查看的子代理对话」——`AgentBody` 的
+ * `sub?.agentId &&` 门已经挡住那颗按钮。
  */
 export function subagentFromResult(text: string, isError: boolean): Partial<SubagentInfo> | undefined {
   const idMatch = AGENT_ID_RE.exec(text);
   const usageMatch = SUBAGENT_USAGE_RE.exec(text);
-  if (!idMatch && !usageMatch) return undefined;
+  // 失败时即使认不出 agentId / usage 也要建一个：见上面那段。
+  if (!idMatch && !usageMatch && !isError) return undefined;
   const launched = !usageMatch && ASYNC_LAUNCH_RE.test(text);
   const out: Partial<SubagentInfo> = {
     status: isError ? "failed" : launched ? "running" : "completed",
