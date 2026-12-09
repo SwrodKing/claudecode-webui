@@ -4,6 +4,7 @@ package session
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"ccweb/backend/internal/agent/protocol"
 )
@@ -39,6 +40,25 @@ func (s *Session) noteRequestedMode(mode string) {
 	s.modeMu.Lock()
 	s.requestedMode = mode
 	s.modeMu.Unlock()
+}
+
+// NoteLaunchMode 记下**进程启动时**用的那一档（折算前，即项目的组合档）。
+//
+// 由 manager 在 create 时按本次启动参数调用一次。
+//
+// 为什么需要它：`resolveReportedMode` 只在 `requestedMode` 非空时才折回组合档，
+// 而 `requestedMode` 以前只在 `SetPermissionMode` 里赋值——也就是「用户在这次会话
+// 里手动切过」才有。但**进程按记录启动**是更常见的一档：对话记着「仅查看」，
+// 进程以 `--permission-mode dontAsk` + `denyWrite` 起来，CLI 之后每个回合的
+// `system/init` 都报 `dontAsk`。`want` 是空串 → 原样返回 `dontAsk` → 网关
+// `noteReportedPermissionMode` 把**原生值**写进 conversations.json → 下一次重开
+// 按 `dontAsk` 起，`sandboxFor("dontAsk")` 返回 nil：**denyWrite 与
+// autoAllowBash 整个消失，工作区变成可写**，而界面下拉仍显示「仅查看」。
+//
+// 这正是坑库 sandbox.md「组合档不能被原生值覆盖」要挡的那一类，原来的判据只挡了
+// 「记录已经是组合档」，挡不住「记录还是空的」这个启动窗口。
+func (s *Session) NoteLaunchMode(mode string) {
+	s.noteRequestedMode(strings.TrimSpace(mode))
 }
 
 // resolveReportedMode 把 CLI 报回来的原生模式折回界面上的档位。

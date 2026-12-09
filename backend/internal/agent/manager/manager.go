@@ -933,6 +933,11 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 	if resumeID == "" && !fork {
 		sess.MarkFresh()
 	}
+	// 把「启动时用的是哪一档」告诉会话：`resolveReportedMode` 靠它把 CLI 报回来的
+	// 原生值折回项目档位。不告诉的话，进程按「仅查看」（--permission-mode dontAsk）
+	// 起来、首回合 init 报 dontAsk，网关会把原生值写进 conversations.json，下一次
+	// 重开就没有沙箱了——而界面仍显示「仅查看」（见 NoteLaunchMode 的注释）。
+	sess.NoteLaunchMode(permissionMode)
 
 	m.mu.Lock()
 	m.sessions[id] = sess
