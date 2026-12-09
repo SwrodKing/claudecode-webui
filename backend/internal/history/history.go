@@ -1019,6 +1019,11 @@ type Transcript struct {
 	//
 	// 一次请求都没有时省略（不是 0）：前端据此走「没有这个字段」的老路，不显示累计。
 	Usage *SessionUsage `json:"usage,omitempty"`
+	// AgentCalls 是整份转录里所有 `Agent` / `Task` 调用（含**启动失败**的）。
+	//
+	// 不直接下发（字段是内部用的），由 `LoadTranscriptPage` 拿去和 `subagents/`
+	// 那份清单合并——失败的那些没有转录目录，只有这里能知道它们存在过。
+	AgentCalls []agentCallRef `json:"-"`
 	// MoreBefore 表示 `Lines` 前面还有**没下发的可回放行**：「加载更早」的开关。
 	//
 	// **判据是「窗口被裁过」，不是「首行物理行号 > 0」**（见 window.go 的 `moreBefore`）：
@@ -1062,6 +1067,17 @@ type TurnOutline struct {
 	// Reply 是这一轮**最后一条带正文的助手消息**的首行摘要（120 字符上限）。
 	// 轮还在跑或者被中断、没有任何正文时为空串。
 	Reply string `json:"reply,omitempty"`
+	// Tools / Subagents 是这一轮的**工具调用次数**与**子代理个数**。
+	//
+	// 为什么要后端算：轨迹面板按 `Lines` 切轮，而分页时窗口外那几轮一条行都没有
+	// ——界面于是显示「3 次工具 · 3 个子代理」却一行步骤都列不出来（用户截图报的
+	// 就是这个：计数有、步骤空、全 `+0ms`）。这两个数是整份扫描的副产物，
+	// 与窗口无关，所以由这里给。
+	//
+	// **口径**：`Tools` 数的是 `tool_use` 块（同一轮里重复调同一个工具算多次）；
+	// `Subagents` 数的是 `Agent` / `Task` 调用（与前端 `subagentsOnly` 同一判据）。
+	Tools     int `json:"tools,omitempty"`
+	Subagents int `json:"subagents,omitempty"`
 }
 
 // interjectionsFile 是插话记账文件的名字，与转录同目录（`<project>/<session>/`）。
@@ -1171,6 +1187,20 @@ type SubagentState struct {
 	// 后台子代理的 tool_result 只是启动回执，拿它当结束时刻会算出 0 秒；主转录里也
 	// 没有 task_* 帧。转录尾部的时刻是磁盘上唯一还留着的收尾时间。
 	EndedAt int64 `json:"ended_at,omitempty"`
+	// Failed 表示这次 Agent 调用**根本没有起来**（CLI 直接回了 is_error）。
+	//
+	// 典型是并发子代理打满上限：`Concurrent subagent limit reached. …`。这种调用
+	// **没有 agentId、没有转录目录**，所以按 `subagents/*.jsonl` 枚举永远找不到它
+	// ——以前它只存在于主转录的那一行 tool_use 里，分页把它翻出窗口之后，页头的
+	// 子代理列表就少一条（用户截图报的「子代理列表还是会缺东西」）。
+	//
+	// 有这条之后，前端可以从整份 `subagents` 里把它补成一张「失败」卡。
+	Failed bool `json:"failed,omitempty"`
+	// AgentCall 表示这一条确实是 `Agent` / `Task` 调用（而非后台命令）。
+	//
+	// 前端 `subagentsOnly` 靠它把「子代理」与「后台操作」分开；补建卡片时也需要它
+	// ——只有 Agent 调用才该进页头那个列表。
+	AgentCall bool `json:"agent_call,omitempty"`
 }
 
 // 回放上限：太长会把浏览器和 JSON 响应一起拖垮，只保留最近的一段。
@@ -1217,9 +1247,47 @@ func LoadTranscriptPage(projectsDir, id string, opts ScanOptions) (Transcript, e
 	if err != nil {
 		return Transcript{}, err
 	}
-	tr.Subagents = subagentStates(filepath.Dir(path), id)
+	tr.Subagents = mergeAgentCalls(subagentStates(filepath.Dir(path), id), tr.AgentCalls)
+	tr.AgentCalls = nil
 	tr.InterjectedUUIDs = loadInterjections(filepath.Dir(path), id)
 	return tr, nil
+}
+
+// mergeAgentCalls 把「主转录里的 Agent 调用」并进 `subagents/` 枚举出来的那份清单。
+//
+// 两件事：
+//  1. **补上启动失败的那些**：它们没有转录目录（CLI 直接回 is_error，典型是并发
+//     子代理打满上限），`subagentStates` 永远枚举不到。分页又常把它们翻出窗口，
+//     于是页头的子代理列表少一条（用户截图报的「子代理列表还是会缺东西」）。
+//  2. 给每条打上 `AgentCall` 标记：前端靠它区分「子代理」与「后台操作」。
+//
+// 已有转录的那条**不覆盖**它的状态（那份更权威），只补标记与缺失的描述。
+func mergeAgentCalls(states []SubagentState, calls []agentCallRef) []SubagentState {
+	byTool := make(map[string]int, len(states))
+	for i := range states {
+		states[i].AgentCall = true
+		if states[i].ToolUseID != "" {
+			byTool[states[i].ToolUseID] = i
+		}
+	}
+	for _, c := range calls {
+		if i, ok := byTool[c.toolUseID]; ok {
+			if states[i].Description == "" {
+				states[i].Description = c.description
+			}
+			continue
+		}
+		// 没有转录目录 = 这次调用根本没起来。**没有 agentId**（CLI 没给），
+		// 前端靠 tool_use_id 认领卡片。
+		states = append(states, SubagentState{
+			ToolUseID:   c.toolUseID,
+			Description: c.description,
+			Finished:    true,
+			Failed:      true,
+			AgentCall:   true,
+		})
+	}
+	return states
 }
 
 // LoadSubagentUsage 只取某个会话下各子代理的**累计消耗**与收尾状态。
@@ -1806,12 +1874,16 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageSto
 	// usage 同理：**整份**累计用量。分页只影响下发多少行，不影响这里——前端拿到的
 	// 一页算不出会话总量（见 usage.go 的说明）。
 	usage := newUsageFold()
+	// calls 收集整份转录里的 Agent 调用：**启动失败**的那些没有转录目录，
+	// `subagentStates` 枚举不到，只能从这里补（见 agentCalls 的注释）。
+	calls := &agentCalls{}
 	err := scanLines(r, 8<<20, func(line []byte) bool {
 		row := physical
 		physical++
 		// 用量要在**所有过滤之前**喂：它按 message.id 去重、只看 assistant 行，
 		// 与「这一行会不会下发」无关。
 		usage.observe(line)
+		calls.observe(line)
 		var meta struct {
 			Type        string `json:"type"`
 			IsSidechain bool   `json:"isSidechain"`
@@ -1891,7 +1963,7 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageSto
 				win.beginTurn()
 			}
 			turns.turnStart(seq, row)
-			turns.setPrompt(lineText(line))
+			turns.setPrompt(turnPromptOf(line))
 		}
 		// 助手正文：记下这一轮**最新**一条的预览（轮到结尾才落定，见 `turnCollector`）。
 		//
@@ -1906,6 +1978,11 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageSto
 		// 而主对话的真实回答被它盖掉（`setReply` 取的是最新一条）。
 		if meta.Type == "assistant" && !meta.IsSidechain && !meta.IsMeta {
 			turns.setReply(lineText(line))
+			// 工具与子代理计数同样要覆盖整份（窗口外那几轮也要有）：
+			// 轨迹面板按 `Lines` 切轮，分页时窗口外那几轮一条行都没有，界面上就
+			// 只剩一个「3 次工具 · 3 个子代理」的标题、步骤区空空（用户截图报的）。
+			// 放在 `stale` 早退之前，理由与 setReply 完全相同。
+			turns.countTools(line)
 		}
 		if stale {
 			return true
@@ -1960,6 +2037,7 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageSto
 	out.InjectionSets = injections.sets
 	out.Turns = turns.finish()
 	out.Usage = usage.result()
+	out.AgentCalls = calls.calls
 	win.result(&out)
 	return out, nil
 }

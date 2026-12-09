@@ -1,6 +1,7 @@
 package history
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"unicode/utf8"
@@ -73,6 +74,120 @@ func (c *turnCollector) setPrompt(text string) {
 		return
 	}
 	c.turns[c.cur].Prompt = truncatePreview(text, turnPromptMax)
+}
+
+// noteTool 记一次工具调用（`tool_use` 块）。
+//
+// `agent` 为真时同时算一个子代理（`Agent` / `Task` 调用，与前端 `subagentsOnly`
+// 同一判据）。这两个计数是**整份扫描**的副产物，与回放窗口无关——分页之后窗口外
+// 那几轮一条行都没有，前端算不出它们，界面上就变成「3 次工具 · 3 个子代理」但
+// 步骤列不出来（用户截图报的正是这个）。
+func (c *turnCollector) noteTool(agent bool) {
+	if c.cur < 0 {
+		return
+	}
+	c.turns[c.cur].Tools++
+	if agent {
+		c.turns[c.cur].Subagents++
+	}
+}
+
+// countTools 从一条 assistant 行里数出 `tool_use` 块（顺带认出 Agent 调用）。
+//
+// 解析失败或没有 tool_use 就什么都不做——这条路径每行都会走，不能因为一行坏 JSON
+// 就中断整份扫描。
+func (c *turnCollector) countTools(line []byte) {
+	if c.cur < 0 {
+		return
+	}
+	// 粗筛：绝大多数 assistant 行是纯正文。
+	if !bytes.Contains(line, []byte(`"tool_use"`)) {
+		return
+	}
+	var probe struct {
+		Message struct {
+			Content []struct {
+				Type string `json:"type"`
+				Name string `json:"name"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(line, &probe) != nil {
+		return
+	}
+	for _, b := range probe.Message.Content {
+		if b.Type != "tool_use" {
+			continue
+		}
+		// `Agent` / `Task` 是子代理工具（与前端 `isAgentToolName` 同一份口径）。
+		c.noteTool(b.Name == "Agent" || b.Name == "Task")
+	}
+}
+
+// agentCalls 收集整份转录里的 `Agent` / `Task` 调用（tool_use_id + 描述）。
+//
+// 为什么要单独收集：`subagentStates` 按 `subagents/*.jsonl` 枚举，而**启动失败**的
+// 那次调用根本没有转录目录（CLI 直接回 is_error），于是它永远不在那份清单里。
+// 分页又常常把它翻出窗口——两头都够不着，页头的子代理列表就少一条（用户截图报的
+// 「子代理列表还是会缺东西」）。
+//
+// 只收「谁发起的」；成败与状态在 `LoadTranscriptPage` 合并时判。
+type agentCalls struct {
+	calls []agentCallRef
+}
+
+type agentCallRef struct {
+	toolUseID   string
+	description string
+}
+
+func (a *agentCalls) observe(line []byte) {
+	if !bytes.Contains(line, []byte(`"tool_use"`)) {
+		return
+	}
+	var probe struct {
+		Type    string `json:"type"`
+		Message struct {
+			Content []struct {
+				Type  string `json:"type"`
+				Name  string `json:"name"`
+				ID    string `json:"id"`
+				Input struct {
+					Description string `json:"description"`
+				} `json:"input"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(line, &probe) != nil || probe.Type != "assistant" {
+		return
+	}
+	for _, b := range probe.Message.Content {
+		if b.Type != "tool_use" || (b.Name != "Agent" && b.Name != "Task") {
+			continue
+		}
+		a.calls = append(a.calls, agentCallRef{toolUseID: b.ID, description: b.Input.Description})
+	}
+}
+
+// turnPromptOf 取一条轮首行的**可读提问预览**。
+//
+// 不能直接用 `lineText`（那是原始正文）：轮首行不一定是人说的话——后台任务结束时
+// CLI 会往对话里写一条 `<task-notification>` **普通 user 行**，它同样算一轮的开头。
+// 直接取原文的话，轨迹与「还有 N 轮」的悬停卡片里就出现一整段 XML
+// （用户截图报过：`<task-notification> <task-id>a9de4b09…`）。
+//
+// 判据必须与列表摘要 / 前端 `applyUser` 同一份：`userRowText` 已经挡了
+// task-notification / 本地命令回显 / 中断标记 / 图片注解，并把 `/goal <条件>`
+// 还原成用户敲的那句。这里只是把它套到原始行上。
+func turnPromptOf(line []byte) string {
+	var l transcriptLine
+	if json.Unmarshal(line, &l) != nil {
+		return lineText(line)
+	}
+	if text, ok := userRowText(l); ok {
+		return text
+	}
+	return ""
 }
 
 // setReply 记下这一轮**最新**一条助手正文的预览（轮到结尾才落定）。
