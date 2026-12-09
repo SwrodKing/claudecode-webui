@@ -28,6 +28,14 @@ import (
 	"path/filepath"
 )
 
+// ErrDirSync 表示「文件已经替换成功，但目录项没落到盘上」。
+//
+// rename 保证的是「不会读到半截」，目录 fsync 保证的是「掉电后新内容还在」——
+// 这是两件不同的事。把它们混成一个 error，调用方只能报「保存失败」，而磁盘上
+// 的内容其实已经是新的（内存缓存也是）。用这个哨兵区分开，调用方可以按
+// 「已写入、但可能不抗掉电」处置（例如提示重试一次，或只记一条日志）。
+var ErrDirSync = errors.New("atomicfile: 文件已写入，但目录同步失败（可能不抗掉电）")
+
 // DefaultPerm 是「调用方没指定权限」时的落点。
 //
 // 取 0600 而不是 0644：本包的绝大多数调用方写的是应用自己的持久化文件
@@ -115,7 +123,14 @@ func Write(path string, data []byte, opts Options) error {
 	if opts.BestEffort {
 		return nil
 	}
-	return syncDir(dir)
+	if err := syncDir(dir); err != nil {
+		// **文件其实已经替换成功了**，这里失败的只是「目录项有没有落到盘上」。
+		// 两种情况对调用方的意义完全不同：返回一个普通 error，调用方会当成
+		// 「这次没写成功」报给用户，而磁盘上的内容已经是新的（内存缓存也是新的）。
+		// 用 ErrDirSync 标出来，调用方可以按「已写入、但可能不抗掉电」处置。
+		return fmt.Errorf("%w: %v", ErrDirSync, err)
+	}
+	return nil
 }
 
 // WriteJSON 把 v 序列化成缩进 JSON（结尾带换行）后原子写入 path。
