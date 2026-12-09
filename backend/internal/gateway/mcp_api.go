@@ -389,10 +389,16 @@ func (s *Server) handleMcpAuth(w http.ResponseWriter, r *http.Request) {
 // 所以把它降级成一句 note 而不是整体报错。
 func (s *Server) handleMcpAuthCallback(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		// ID/Name 是发起方自己知道的（同一个浏览器里完成的授权）；回调页只有 URL，
-		// 它从 URL 的 state 反查——两条路都走，谁先给用谁。
-		ID          string `json:"id"`
-		Name        string `json:"name"`
+		// **只接受 callback_url，不接受调用方自带的 id / name**。
+		//
+		// 这两条曾经被接受（「同一个浏览器里完成的授权，发起方自己知道 id」），但那
+		// 让整条路由的鉴权前提失效：它不挂 `s.authed`（手机扫码那台设备没有我们的
+		// 登录令牌），安全性本来全靠 state——而「请求里有 id 就不查 state」等于把
+		// state 绕过去了。于是任何人无需密码即可 `POST {id: <已知 UUID>, name: x,
+		// callback_url: ...}`，让 mcpSessionForAuth 按 `--resume` 把那条对话的
+		// claude 进程拉起来（每个约 176MB），既能耗尽常驻会话槽，也能把别人没在看
+		// 的对话唤醒。**前端从来只发 callback_url**（见 McpCallbackPage），所以这条
+		// 分支没有任何生产调用方，纯攻击面。
 		CallbackURL string `json:"callback_url"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
@@ -404,25 +410,24 @@ func (s *Server) handleMcpAuthCallback(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, "缺少 callback_url", http.StatusBadRequest)
 		return
 	}
+	// 一律拿 state 反查发起授权的会话：这是这条路由唯一的身份来源。
 	state := oauthStateOf(callback)
-	if body.ID == "" {
-		// 回调页那条路：拿 state 找回发起授权的会话。
-		p, ok := s.mcpAuth.peek(state)
-		if !ok {
-			writeErr(w, "这次授权已过期或无法识别（请回到设置里重新发起）", http.StatusGone)
-			return
-		}
-		body.ID, body.Name = p.ID, p.Name
-	}
-	sess, ok := s.mcpSessionForAuth(w, body.ID)
+	p, ok := s.mcpAuth.peek(state)
 	if !ok {
+		writeErr(w, "这次授权已过期或无法识别（请回到设置里重新发起）", http.StatusGone)
 		return
 	}
-	if !mcp.ValidName(body.Name) {
+	// 服务名来自 state 表（服务端自己记的），不是请求体——先校验再碰会话，
+	// 顺序与「先算会话再验名字」相反：注定要被拒的请求不该去起进程。
+	if !mcp.ValidName(p.Name) {
 		writeErr(w, "非法的服务名", http.StatusBadRequest)
 		return
 	}
-	if err := sess.MCPSubmitOAuthCallback(body.Name, callback); err != nil {
+	sess, ok := s.mcpSessionForAuth(w, p.ID)
+	if !ok {
+		return
+	}
+	if err := sess.MCPSubmitOAuthCallback(p.Name, callback); err != nil {
 		// state 对不上时 CLI 会说「belongs to a different sign-in attempt」，
 		// 这条表里的那一条还留着——用户可以再点一次授权。
 		writeErr(w, err.Error(), http.StatusBadGateway)
@@ -431,7 +436,7 @@ func (s *Server) handleMcpAuthCallback(w http.ResponseWriter, r *http.Request) {
 	// 兑现了才删：失败的那次留着还能重试。
 	s.mcpAuth.take(state)
 	out := map[string]any{"ok": true}
-	if err := sess.MCPReconnect(body.Name); err != nil {
+	if err := sess.MCPReconnect(p.Name); err != nil {
 		out["note"] = "授权已完成，但重连失败：" + err.Error()
 	}
 	writeJSON(w, out)
