@@ -69,6 +69,13 @@ internal/webui       go:embed 前端产物
 - 导出的类型/函数必须有文档注释，首行以名字开头。
 - 并发：共享状态用 `sync.Mutex` + 明确的字段注释；**不要在持锁时做 I/O**
   （`manager.reapIdle` 就是先在锁内收集受害者再在锁外关闭）。
+  **已知的一处例外**：`session.emitTo` 在 `emitMu` 内调上层回调，而装配层的回调会
+  做磁盘记账（`conversations.json` 整份重写 + 两次 fsync、插话落盘），这条链路跑在
+  **读循环**上。数据目录在网络盘 / 磁盘满 / fsync 卡住时，读循环会停止 `sc.Scan()`，
+  CLI 的 stdout 管道被写满 → 整轮无帧，界面报「上游 N 秒没有响应」，而真相是我们在
+  等磁盘。修它需要把「广播顺序」与「磁盘记账」解耦（单消费者队列），试过一版：
+  `emit` 改成异步后 4 个既有测试的同步假设被打破（它们依赖「emit 返回即已广播」）。
+  真要动就先给 `Session` 加一个「等待队列排空」的测试钩子，别直接改。
 - 超时：所有网络/进程写操作都要有上限（`writeTimeout`、`InitTimeout`、`WriteDeadline`）。
 - 日志：只记失败/降级，`log.Printf` 不要出现在正常路径。
 
@@ -301,12 +308,14 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
 - 新建会话生成 UUID，同时作为 manager id 与 claude `--session-id`；恢复用同一个 UUID
   `--resume`。`Manager.Resume` 对已在运行的 id 直接返回现有 info，并在 createMu 内串行化。
 - `conversation.Store` 只存应用增量（标题/归档/置顶/删除/last_active/模型/用量快照），转录仍由 claude 写。
-  `pinned` 只是侧栏排序偏好（前端 `pinnedFirst` 用），后端不替它排序、也不让它影响
-  `LastFor` 的自动恢复；PATCH `/api/conversations {id,pinned}` 改，列表原样带出去。
+  `pinned` 只是侧栏排序偏好（前端 `pinnedFirst` 用），后端不替它排序；PATCH
+  `/api/conversations {id,pinned}` 改，列表原样带出去。
+  （`LastFor` 已删掉、没有生产调用方：首屏恢复哪一条由前端 `ccweb-active-session`
+  决定，后端不再替它挑。别把这个函数加回来。）
   用量快照（`usage`）是前端从 CLI 的 `usage` 算好的几个数字，后端不解释内容，只校验
   是合法 JSON 且 ≤ 2KB（`SetUsage`），随对话一起读写。
   删除先结束进程、再删转录（`history.DeleteTranscript`：主 jsonl + 会话目录），
-  最后写墓碑；`LastFor`/列表都必须跳过 deleted/archived。
+  最后写墓碑；列表必须跳过 deleted/archived。
   先删文件的话 CLI 收尾时会把它重新建出来，所以 `Manager.Close` 必须在前（它会等进程退出）。
   老版本软删除留下的残骸（墓碑在、转录也还在）由
   `GET /api/conversations/orphans` 列出、`POST /api/conversations/orphans/purge` 清掉
@@ -535,8 +544,9 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   `POST /api/conversations/fork`（复制出新会话，需过 `ensureCwdAuthorizedReal` 与转录存在性检查）、
   `DELETE /api/conversations?id=`（结束进程 + 删转录 + 写墓碑）、`GET /api/history/transcript?id=`（回放）。
   老版本软删除残骸：`GET /api/conversations/orphans`、`POST /api/conversations/orphans/purge`。
-- **时间轴别合并**：`Record.LastActive` 是「最后一次打开」（只由 `Touch` 推进，
-  只给 `LastFor` 选默认恢复哪一条）；`Record.LastMessageAt` 是「最后一次对话活动」
+- **时间轴别合并**：`Record.LastActive` 是「最后一次打开」（只由 `Touch` 推进；
+  `LastFor` 已删，现在没有任何生产读方，留着只是为了别让旧逻辑被误当成「还在用」）；
+  `Record.LastMessageAt` 是「最后一次对话活动」
   （由 `NoteMessage` 推进，列表行的时间与排序**只用它**）。打开一条历史对话不推进
   后者——否则点一次它就变「刚刚」、还跑到列表最前，历史时间全部丢失。详见坑库
   [conversations-sync](../docs/pitfalls/conversations-sync.md) 的「三条时间轴」一节。

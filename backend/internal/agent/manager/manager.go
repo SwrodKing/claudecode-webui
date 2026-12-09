@@ -1025,6 +1025,14 @@ func (m *Manager) CloseSessionsUsing(bin string) []string {
 }
 
 // Get 按 id 取会话。
+//
+// **口径与 `List` / `infoByID` 不同：这里连已退出的会话也返回**（它只查 map，
+// 不看 State）。这是刻意的——`Get` 的调用方多数是「我要对这个会话对象做一件事」
+// （回审批、停任务、读挂起表、归档活动清单），进程刚退出但对象还在的那一刻，
+// 那些操作要么无害、要么能给出更准确的原因；而 `List` / `infoByID` 回答的是
+// 「这条对话现在活着吗」，必须把 closed 当不存在。
+//
+// 新增调用方前先想清楚要哪一个：要「活着吗」用 `infoByID`，要「这个对象」用 `Get`。
 func (m *Manager) Get(id string) (*session.Session, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
