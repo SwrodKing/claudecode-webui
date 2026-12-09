@@ -401,7 +401,94 @@ func (s *Store) Sweep() (int, error) {
 	}
 	// 删字节放到锁外（见 DropKey 的说明）。
 	s.removeObjects(orphans)
-	return len(orphans), nil
+	// 索引外的孤儿字节：索引损坏过、或历史上某次 removeObjects 与 Put 撞在
+	// 一起（内容寻址的 ABA）都会留下「磁盘有、索引没有」的 blob。只按 idx.Entries
+	// 遍历的回收**永远看不到它们**，于是它们会永久占着数据目录。
+	//
+	// 只删超过 ttl 的：刚写进 blob、索引还没落盘的那一份必须留住，否则
+	// 「上传成功但刷新就没了」。
+	orphanCount := s.sweepOrphanObjects(cutoff)
+	return len(orphans) + orphanCount, nil
+}
+
+// sweepOrphanObjects 删掉「磁盘上有、索引里没有」且修改时间早于 cutoff 的 blob。
+//
+// 为什么要这一步：`Sweep` 的主体只遍历 `idx.Entries`，索引里没有条目的字节不在
+// 清理范围内。索引损坏（loadLocked 返回空表）之后全部历史字节都会落进这一类——
+// 只有目录扫描能把它们捞回来。这也让 `loadLocked` 那句「会被 Sweep 清掉」终于成立。
+//
+// 目录结构是 `<root>/blobs/<sha前两位>/<sha>`（见 objectPath），所以要两层遍历；
+// 文件名就是 64 位小写 hex，不带扩展名。
+//
+// 按**修改时间**判而不是索引里的 At：这类字节没有索引条目，没有别的时刻可用。
+func (s *Store) sweepOrphanObjects(cutoff int64) int {
+	// 先拍一份「索引里有哪些 id」，避免在扫描期间反复取锁。
+	s.mu.Lock()
+	idx, err := s.loadLocked()
+	if err != nil {
+		s.mu.Unlock()
+		return 0
+	}
+	known := make(map[string]struct{}, len(idx.Entries))
+	for id := range idx.Entries {
+		// 索引里的 id 是 `sha256:<hex>`，磁盘上是裸 hex。
+		if hexPart, ok := strings.CutPrefix(id, "sha256:"); ok {
+			known[hexPart] = struct{}{}
+		}
+	}
+	s.mu.Unlock()
+
+	blobs := filepath.Join(s.root, "blobs")
+	shards, err := os.ReadDir(blobs)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, shard := range shards {
+		if !shard.IsDir() {
+			continue
+		}
+		dir := filepath.Join(blobs, shard.Name())
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			// 只认规范的 64 位小写 hex：别的东西（临时文件、手工放进来的）不碰。
+			if len(name) != 64 || !isLowerHex(name) {
+				continue
+			}
+			if _, ok := known[name]; ok {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			// 刚写进 blob、索引还没落盘的那一份必须留住，否则「上传成功但刷新就没了」。
+			if info.ModTime().UnixMilli() > cutoff {
+				continue
+			}
+			if err := os.Remove(filepath.Join(dir, name)); err == nil {
+				removed++
+			}
+		}
+	}
+	return removed
+}
+
+// isLowerHex 判断字符串是否全为小写十六进制字符（与 objectPath 的校验同一口径）。
+func isLowerHex(s string) bool {
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // Stats 返回当前占用（份数与总字节），给「设置 → 数据」这类界面用。
@@ -432,15 +519,36 @@ func (s *Store) loadLocked() (*indexFile, error) {
 		return idx, nil
 	}
 	if err := json.Unmarshal(data, idx); err != nil {
-		// 索引坏了不该让整个功能瘫掉：当成空表重建（字节还在磁盘上，只是没人引用，
-		// 会被 Sweep 按过期清掉）。记不了日志（本包不持有 logger），交给调用方
-		// 从错误里判断——这里返回空表而不是错误，因为「读不出索引」比「没有附件」更糟。
+		// 索引坏了仍让功能继续（返回空表而不是错误，因为「读不出索引」比「没有附件」
+		// 更糟），但**必须先把坏文件留档**：
+		//
+		// 曾经只返回空表就完事，后果是下一次 Put 的 saveLocked 用「只有这一条」的索引
+		// 原子覆盖，**所有历史附件的 Refs 一起消失**——用户看到「昨天贴的图全没了」。
+		// 留一份 `.corrupt` 至少让数据可人工找回，也给排查留了实物。
+		//
+		// 原来的注释还写着「字节会被 Sweep 按过期清掉」，那是错的：Sweep 只遍历
+		// idx.Entries，索引里没有的条目永远不在清理范围内。孤儿字节现在由
+		// `sweepOrphanObjects` 按目录扫描兜底（见 Sweep）。
+		s.quarantineIndexLocked()
 		return &indexFile{Version: indexVersion, Entries: map[string]indexEntry{}}, nil
 	}
 	if idx.Entries == nil {
 		idx.Entries = map[string]indexEntry{}
 	}
 	return idx, nil
+}
+
+// quarantineIndexLocked 把解析失败的索引改名留档，避免下一次写盘把它覆盖掉。
+//
+// 改名而不是拷贝：索引随后会被 saveLocked 用新内容重写，留副本占双份空间没有意义。
+// 失败不影响调用方（本包不持 logger，只能尽力而为）。
+func (s *Store) quarantineIndexLocked() {
+	dst := s.index + ".corrupt"
+	// 已经有旧的留档就不再覆盖它：那可能是上一次损坏时更完整的一份。
+	if _, err := os.Stat(dst); err == nil {
+		dst = fmt.Sprintf("%s.corrupt.%d", s.index, s.now().UnixMilli())
+	}
+	_ = os.Rename(s.index, dst)
 }
 
 // saveLocked 原子写索引。调用方必须持锁。

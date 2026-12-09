@@ -17,6 +17,15 @@ func newTestStore(t *testing.T) *Store {
 	return s
 }
 
+// newTestStoreAt 与 newTestStore 相同，但把「当前时刻」固定成调用方给的值，
+// 给需要让 mtime 落在 ttl 外/内的用例用。
+func newTestStoreAt(t *testing.T, now time.Time) *Store {
+	t.Helper()
+	s := New(t.TempDir(), 0)
+	s.now = func() time.Time { return now }
+	return s
+}
+
 func TestPutGet内容寻址(t *testing.T) {
 	s := newTestStore(t)
 	id, err := s.Put("s1", "a.txt", "text/plain", []byte("hello"))
@@ -288,6 +297,96 @@ func Test索引损坏时退回空表(t *testing.T) {
 	// 还能继续写
 	if _, err := s.Put("s1", "b.txt", "text/plain", []byte("b")); err != nil {
 		t.Fatalf("坏索引之后应当还能写：%v", err)
+	}
+}
+
+// 索引损坏时必须先把坏文件留档，否则下一次写盘会把它整份覆盖。
+//
+// 回归用例（真实缺陷）：旧实现解析失败只返回空表，随后 Put 的 saveLocked 用「只有
+// 这一条」的索引原子覆盖 → 所有历史附件的 Refs 一起消失，用户看到「昨天贴的图全
+// 没了」，而且没有任何留档可供人工找回。
+func Test索引损坏时留档而不是直接覆盖(t *testing.T) {
+	s := newTestStore(t)
+	if _, err := s.Put("s1", "a.txt", "text/plain", []byte("a")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	broken := []byte("{不是 json")
+	if err := os.WriteFile(s.index, broken, 0o600); err != nil {
+		t.Fatalf("写坏索引: %v", err)
+	}
+	// 触发一次 loadLocked + saveLocked
+	if _, err := s.Put("s1", "b.txt", "text/plain", []byte("b")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	got, err := os.ReadFile(s.index + ".corrupt")
+	if err != nil {
+		t.Fatalf("坏索引应留档为 %s.corrupt: %v", s.index, err)
+	}
+	if string(got) != string(broken) {
+		t.Fatalf("留档内容被改了：%q", got)
+	}
+}
+
+// Sweep 必须能回收「磁盘上有、索引里没有」的孤儿字节。
+//
+// 回归用例（真实缺陷）：旧实现只遍历 idx.Entries，索引损坏后全部历史字节都不在
+// 清理范围内，永久占着数据目录（原注释却写着「会被 Sweep 按过期清掉」）。
+func TestSweep回收索引外的孤儿字节(t *testing.T) {
+	now := time.Unix(1000000, 0)
+	s := newTestStoreAt(t, now)
+	id, err := s.Put("s1", "a.txt", "text/plain", []byte("a"))
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	path, err := s.objectPath(id)
+	if err != nil {
+		t.Fatalf("objectPath: %v", err)
+	}
+	// 把索引弄坏：这一份字节从此「磁盘有、索引没有」。
+	if err := os.WriteFile(s.index, []byte("{坏了"), 0o600); err != nil {
+		t.Fatalf("写坏索引: %v", err)
+	}
+	// 时间推到 ttl 之后（文件 mtime 是刚才写的，用超长 ttl 让它一定过期）
+	s.ttl = time.Second
+	old := now.Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatalf("改 mtime: %v", err)
+	}
+
+	n, err := s.Sweep()
+	if err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+	if n == 0 {
+		t.Fatal("孤儿字节一次都没被回收")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("孤儿字节应当被删掉，实际还在: %v", err)
+	}
+}
+
+// 刚写进 blob、索引还没落盘的字节不能被 Sweep 当成孤儿删掉。
+func TestSweep不删刚写的孤儿字节(t *testing.T) {
+	now := time.Unix(1000000, 0)
+	s := newTestStoreAt(t, now)
+	id, err := s.Put("s1", "a.txt", "text/plain", []byte("a"))
+	if err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	path, err := s.objectPath(id)
+	if err != nil {
+		t.Fatalf("objectPath: %v", err)
+	}
+	if err := os.WriteFile(s.index, []byte("{坏了"), 0o600); err != nil {
+		t.Fatalf("写坏索引: %v", err)
+	}
+	s.ttl = time.Hour
+	// mtime 保持「刚刚」，在 ttl 之内
+	if _, err := s.Sweep(); err != nil {
+		t.Fatalf("Sweep: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("ttl 之内的字节不该被删: %v", err)
 	}
 }
 
