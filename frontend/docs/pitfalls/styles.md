@@ -442,6 +442,26 @@
       结论。以前它从兜底分支漏出来（入参里只有一个字符串参数），那是巧合不是设计。
       它的 `tool_result` 是 `tool_reference` 块（没有 `text`），`textOfContent` 会把它
       JSON 化——所以有专属卡片（`ToolSearchCard`）把 `matches` 列成清单，卡片上只留清单。
+    - **内置工具名单要跟着 CLI 版本补齐**（用户截图报过「调用工具 TaskStop」）：2.1.337
+      的工具集里后面这些也在实际调用中出现，`TOOL_LABELS` 一次收全——`TaskStop`（后台任务
+      的中止；`KillShell` / `KillBash` 是它的旧名）、`SendMessage` / `ListAgents`（多会话
+      那一对）、`EnterPlanMode` / `EnterWorktree` / `ExitWorktree`、`CronCreate` /
+      `CronDelete` / `CronList`、`ScheduleWakeup`、`Workflow`、`ReportFindings`、
+      `Monitor`、`PushNotification`、`WaitForMcpServers`、`ListMcpResourcesTool` /
+      `ReadMcpResourceTool` / `ReadMcpResourceDirTool`、`PowerShell`、`DesignSync`。
+      **`Cron*` 与 `MCP_TOOL_LABELS.schedule_*` 措辞必须分开**：后者是本项目的自动化任务
+      （设置页有界面、落 `schedules.json`，叫「自动化任务」），前者只活在 CLI 会话里
+      （叫「定时任务」）。两件事写成一个词，用户会去设置页找一条根本不存在的任务。
+      收录门槛不变：名单来自本机 `~/.claude/projects/*/*.jsonl` 的 `init` 行
+      （`tools` 数组 + `ToolSearch` 的 `tool_reference` 清单），不是照着文档猜的。
+      **`TaskOutput` 不要收**：2.1.337 已删（CLI 自己的提示是
+      "the TaskOutput tool was removed"，读后台输出改用 `Read`），留着只会多一条没人
+      会命中的名字。
+      **这三条摘要也要在 `rawToolSummary` 里显式接**，别让它们走兜底——
+      兜底取的是「第一个字符串参数」：`Workflow` 会吐 `script`（整份 JS 的前 160
+      字符）、`CronCreate` 会吐 `cron`（`0 9 * * *`，读者要自己反推几点跑什么）、
+      `SendMessage` 会吐 `to`（只有收件人，看不出发了什么）、`ReportFindings` 会先撞
+      `level`（`high`）而不是 `findings.length`。三档都空时留白，不要退回兜底。
     标题带了前缀之后，**判「摘要与标题重复」要认 `title.endsWith(" " + summary)`**
     （外加完全相等的老口径），不能再只按相等比——否则摘要那一半会在标题后面再写一遍
     （`调用工具 web_fetch  web_fetch`）。前缀与摘要之间那个空格不能省：少了它，

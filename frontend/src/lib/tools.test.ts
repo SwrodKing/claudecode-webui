@@ -55,6 +55,38 @@ describe("toolSummary", () => {
     expect(toolSummary(tool({ name: "Agent", input: { prompt: "第一行\n第二行" } }))).toBe("第一行");
   });
 
+  // 工作流的第一个字符串参数是 `script`：走兜底的话，整份 JS 脚本的头 160 个字符会
+  // 贴在步骤行上——那是一段读不出结论的代码。
+  it("Workflow 取名字 / 标题 / 说明，绝不吐脚本", () => {
+    const script = "export const meta = { name: 'review' };\nconst a = await agent('…');";
+    expect(toolSummary(tool({ name: "Workflow", input: { script, name: "代码审查" } }))).toBe("代码审查");
+    expect(toolSummary(tool({ name: "Workflow", input: { script, title: "审查后端" } }))).toBe("审查后端");
+    expect(toolSummary(tool({ name: "Workflow", input: { script, description: "逐个文件过一遍" } }))).toBe("逐个文件过一遍");
+    // 三档都没有时留白，而不是把脚本贴上来。
+    expect(toolSummary(tool({ name: "Workflow", input: { script } }))).toBe("");
+  });
+
+  // `findings` 是数组：兜底会取到 `level`（`high`），那不是「查到几条」。
+  it("ReportFindings 给条数", () => {
+    expect(toolSummary(tool({ name: "ReportFindings", input: { level: "high", findings: [{}, {}, {}] } }))).toBe("[3]");
+    // 空数组 = 什么都没查出来（审查通过），标题本身就是结论，不挂摘要。
+    expect(toolSummary(tool({ name: "ReportFindings", input: { level: "high", findings: [] } }))).toBe("high");
+  });
+
+  it("SendMessage 给「收件人 · 摘要」", () => {
+    expect(
+      toolSummary(tool({ name: "SendMessage", input: { to: "reviewer", summary: "查一下后端", message: "全文" } })),
+    ).toBe("reviewer · 查一下后端");
+  });
+
+  // 入参第一位是 `cron`（`0 9 * * *`）：兜底会给那个五字段表达式，而真正要说的是
+  // 「这条定时任务要干什么」。
+  it("CronCreate 给那句 prompt，不是 cron 表达式", () => {
+    expect(
+      toolSummary(tool({ name: "CronCreate", input: { cron: "0 9 * * *", prompt: "每天跑一遍 smoke test\n第二行", recurring: true } })),
+    ).toBe("每天跑一遍 smoke test");
+  });
+
   // 一条 `python -c "…"` 能有几万字符：CSS 的 truncate 只是视觉截断，
   // 文本照样整段进 DOM 与可访问性树，所以出口必须统一截断。
   it("已知工具的长入参同样会截断", () => {
@@ -107,6 +139,40 @@ describe("toolLabel", () => {
     // 而 2.1.3xx 的工具集里并没有它）。未知工具走 `GenericCard` 兜底，
     // 要加名字得先确认那一版真的存在这个工具。
     expect(toolLabel("Delete", zh)).toBe("Delete");
+  });
+
+  // 2.1.337 的工具集里确认存在、且界面上确实会出现的那些（用户截图报过
+  // 「调用工具 TaskStop」）。收录它们是同一件事：一个裸工具名对着中文界面
+  // 说明不了「这一步在做什么」。
+  it("后台任务 / 多会话 / 计划模式 / 定时任务都有中文说法", () => {
+    expect(toolLabel("TaskStop", zh)).toBe("结束任务");
+    expect(toolLabel("SendMessage", zh)).toBe("发送消息");
+    expect(toolLabel("ListAgents", zh)).toBe("列出子代理");
+    expect(toolLabel("EnterPlanMode", zh)).toBe("进入计划模式");
+    expect(toolLabel("EnterWorktree", zh)).toBe("进入工作树");
+    expect(toolLabel("ExitWorktree", zh)).toBe("退出工作树");
+    expect(toolLabel("CronCreate", zh)).toBe("新建定时任务");
+    expect(toolLabel("CronDelete", zh)).toBe("删除定时任务");
+    expect(toolLabel("CronList", zh)).toBe("列出定时任务");
+    expect(toolLabel("ScheduleWakeup", zh)).toBe("安排下次唤醒");
+    expect(toolLabel("Workflow", zh)).toBe("运行工作流");
+    expect(toolLabel("ReportFindings", zh)).toBe("报告审查结果");
+    expect(toolLabel("Monitor", zh)).toBe("监视后台输出");
+    expect(toolLabel("PushNotification", zh)).toBe("发送提醒");
+    expect(toolLabel("WaitForMcpServers", zh)).toBe("等待 MCP 服务");
+    expect(toolLabel("ListMcpResourcesTool", zh)).toBe("列出 MCP 资源");
+    expect(toolLabel("ReadMcpResourceTool", zh)).toBe("读取 MCP 资源");
+    expect(toolLabel("ReadMcpResourceDirTool", zh)).toBe("读取 MCP 资源目录");
+    // Windows 上才有，但转录可能是从别处同步来的。
+    expect(toolLabel("PowerShell", zh)).toBe("运行命令");
+  });
+
+  // CLI 自己的定时任务与本项目的 `schedule_*` 服务是两件事，措辞不能撞车
+  // （那三个叫「自动化任务」，在设置页有界面；这三个只活在 CLI 会话里）。
+  it("CLI 的定时任务不叫「自动化任务」", () => {
+    for (const name of ["CronCreate", "CronDelete", "CronList"]) {
+      expect(toolLabel(name, zh)).not.toContain("自动化");
+    }
   });
 
   // 英文用户看 `Bash` / `Read` 就是最短的说明，翻成 "Run command" 反而和官方文档对不上。

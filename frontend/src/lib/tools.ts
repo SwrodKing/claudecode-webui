@@ -54,6 +54,45 @@ const TOOL_LABELS: Record<string, string> = {
   // 多会话：列出本机的子代理与对等会话（`SendMessage` 那套「名字 + 6 位 ref」的来源）。
   // 不收录时标题是「调用工具 ListAgents」——读起来像在调一个叫 ListAgents 的外部工具。
   ListAgents: "列出子代理",
+  // 后台任务：`task_id` 由启动那次调用给出（后台命令 / 后台子代理都算）。
+  // `KillShell` / `KillBash` 是它的旧名（CLI 自己的别名表把它映射到 TaskStop）。
+  TaskStop: "结束任务",
+  // 多会话的另一半：给某个子代理 / 对等会话发消息（名字来自 `ListAgents`）。
+  SendMessage: "发送消息",
+  // 计划模式的前半截。`ExitPlanMode` 有自己的卡片（标题「计划」），进入这一步没有，
+  // 不收录时那一行是「调用工具 EnterPlanMode」——像在调一个外部的同名工具。
+  EnterPlanMode: "进入计划模式",
+  // 工作树（本仓库约定 18 禁止开分支建 worktree，但别的项目 / 用户明说时会用到）。
+  EnterWorktree: "进入工作树",
+  ExitWorktree: "退出工作树",
+  // **CLI 自己的定时任务**，与本项目的 `schedule_*` MCP 服务（`MCP_TOOL_LABELS` 那三个）
+  // 不是一回事：那三个在设置页有界面、落 `schedules.json`，这三个只活在 CLI 会话里。
+  // 所以这边写「定时任务」，与那边的「自动化任务」区分开。
+  CronCreate: "新建定时任务",
+  CronDelete: "删除定时任务",
+  CronList: "列出定时任务",
+  // `/loop` 的动态唤醒：给「下一次自己」定个闹钟，不是定时任务。
+  ScheduleWakeup: "安排下次唤醒",
+  // 工作流：脚本编排一批子代理，后台跑完再发 `task-notification`。
+  Workflow: "运行工作流",
+  // 代码审查结果上报（`findings` 数组交给宿主 UI 渲染，正文里不再重复一遍）。
+  ReportFindings: "报告审查结果",
+  // 后台监视器：脚本每输出一行算一个事件（`tail -f` 那类长跑命令）。
+  Monitor: "监视后台输出",
+  // 桌面 / 手机推送：模型主动「戳一下」用户。
+  PushNotification: "发送提醒",
+  // CLI 内置的 MCP 资源读取（与上面本项目那三组 MCP **服务**无关，这里读的是 MCP
+  // 服务器暴露的资源）。语义由名字直接给出，不存在猜错的风险。
+  WaitForMcpServers: "等待 MCP 服务",
+  ListMcpResourcesTool: "列出 MCP 资源",
+  ReadMcpResourceTool: "读取 MCP 资源",
+  ReadMcpResourceDirTool: "读取 MCP 资源目录",
+  // Windows 上的 shell 工具（NAS 上不会出现；从别处同步来的转录里可能有）。
+  PowerShell: "运行命令",
+  // claude.ai 的 design-system 项目（读 / 改）。它出现在本机 `ToolSearch` 的
+  // `tool_reference` 清单里，所以是这一版真的会下发的工具；不过要有 claude.ai 登录
+  // 才真能用，多数会话里它一直躺在延迟工具名单里。
+  DesignSync: "同步设计系统",
 };
 
 /**
@@ -181,6 +220,7 @@ function rawToolSummary(item: ToolItem): string {
   switch (item.name) {
     case "Bash":
     case "BashOutput":
+    case "PowerShell":
       // `description` 是模型自己写的「这条命令在做什么」，比命令首行可读得多：
       // 命令常是 `cd … && grep -rn …` 这种一开始看不出目的的长链，而摘要就是
       // 这一步的意图。没带 description 时才退回命令首行（本机 966 条 Bash 调用里
@@ -240,6 +280,24 @@ function rawToolSummary(item: ToolItem): string {
       const first = Array.isArray(input.questions) ? input.questions[0] : undefined;
       return first && typeof first === "object" ? text((first as Record<string, unknown>).question) : "";
     }
+    // 工作流：**绝不能走兜底**。它的第一个字符串参数是 `script`，整份 JS 脚本会被
+    // 截成 160 个字符的乱码贴在步骤行上。名字 → 标题 → 说明，三档都空时留白。
+    case "Workflow": {
+      return text(input.name) || text(input.title) || text(input.description);
+    }
+    // 审查结果：`findings` 是数组，兜底会返回 `level`（`high`）——那不是结论的数量。
+    case "ReportFindings": {
+      const findings = Array.isArray(input.findings) ? input.findings.length : 0;
+      return findings > 0 ? `[${findings}]` : text(input.level);
+    }
+    // 发消息：兜底会取第一个字符串参数 `to`（收件人），读者却看不出「发了什么」。
+    // 收件人 + 一句话摘要，与 `ListAgents` 那一行的 `名字 + 6 位 ref` 对得上。
+    case "SendMessage":
+      return join(text(input.to), text(input.summary) || firstLine(text(input.message)));
+    // 新建定时任务：兜底会取第一个字符串参数 `cron`（`0 9 * * *`）——读者要从五个
+    // 字段反推「几点跑什么」，而真正要说的是那条 prompt。与 `TaskCreate` 同一口径。
+    case "CronCreate":
+      return firstLine(text(input.prompt));
     default:
       return fallback(input);
   }
