@@ -536,6 +536,10 @@ export interface PublicSettings {
   tcp_port?: number;
   /** 密码只回「是否已设置」，摘要与明文都不下发。 */
   tcp_password_set?: boolean;
+  /** 最近一次 TCP 监听失败原因。 */
+  tcp_error?: string;
+  /** 当前是否支持端口访问（unix socket 网关模式下支持动态开启）。 */
+  tcp_supported?: boolean;
   /**
    * TCP 登录会话的有效期（小时，默认 24，范围 12–72、步进 12）。
    *
@@ -1095,11 +1099,19 @@ export interface BrowserKernel {
 export interface BrowserStatus {
   /** 运行时根目录（用户可以据此手工清理）。 */
   root: string;
+  /** 平替字段（2026-12-09）：本应用自带驱动，不再依赖 node。 */
+  engine?: string;
+  runner?: string;
+  needs_node?: boolean;
+  mcp_server?: { name: string; command: string; args: string[]; tools: string[] };
   /** 固定的 playwright 包版本。 */
   playwright: string;
   /** runner 脚本与全部内核就绪。 */
   installed: boolean;
-  /** 解析到的 node；空表示没找到。 */
+  /** 当前内核版本（chrome-headless-shell）。 */
+  version?: string;
+  build?: string;
+  /** 解析到的 node；空表示没找到（本应用已不依赖 node，恒为空是正常）。 */
   node_path: string;
   node_version: string;
   kernels: BrowserKernel[];

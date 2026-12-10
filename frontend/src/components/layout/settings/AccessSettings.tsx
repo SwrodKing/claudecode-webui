@@ -178,6 +178,18 @@ export function AccessSettings() {
       )}
 
       <div className="border-b border-line pb-6">
+        {/* 不支持时（极简 tcp 模式/无补丁）明确说明，而不是给一个点了没用的开关 */}
+        {settings && settings.tcp_supported === false && (
+          <p className="mb-2 flex items-start gap-1.5 rounded-lg border border-line-strong bg-panel-strong px-3 py-2 text-[11px] leading-relaxed text-muted">
+            <IconAlert size={13} className="mt-[2px] shrink-0" />
+            <span className="min-w-0 break-words">
+              {t(
+                "本部署未开放端口访问（仅通过飞牛网关的 unix socket 入口提供服务）。",
+                "Port access is not available in this deployment; the service is only reachable through the fnOS gateway unix socket.",
+              )}
+            </span>
+          </p>
+        )}
         <div className="flex items-center justify-between gap-3">
           <span className="text-[12.5px] font-medium text-ink">{t("启用端口访问", "Enable port access")}</span>
           <Switch
