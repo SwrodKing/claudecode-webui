@@ -5,6 +5,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Composer } from "./Composer";
+import { pressKey, typeInto } from "../../test/composerInput";
 import { readDraftAttachments, writeDraftAttachments } from "../../lib/draftAttachments";
 import { resetBusyEnterCache } from "../../lib/busyEnter";
 
@@ -70,7 +71,7 @@ function composerEl(overrides: Partial<ComposerProps> = {}) {
   );
 }
 
-const textarea = () => screen.getByLabelText("消息输入框");
+const textarea = () => screen.getByLabelText("消息输入框") as HTMLElement;
 const png = () => new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" });
 
 beforeEach(() => {
@@ -189,8 +190,8 @@ describe("草稿附件的持久化", () => {
 
     render(composerEl({ draftKey: "s1", onSend }));
     await screen.findByText("shot.png");
-    fireEvent.change(textarea(), { target: { value: "看这张图" } });
-    fireEvent.keyDown(textarea(), { key: "Enter" });
+    typeInto("看这张图");
+    pressKey({ key: "Enter" });
 
     await waitFor(() => expect(onSend).toHaveBeenCalled());
     expect(readDraftAttachments("s1")).toEqual([]);
@@ -256,7 +257,7 @@ describe("草稿附件的持久化", () => {
     });
     // 等附件真的进了输入框（读文件是异步的），再按 Enter
     expect(await screen.findByText("shot.png")).toBeInTheDocument();
-    fireEvent.keyDown(textarea(), { key: "Enter" });
+    pressKey({ key: "Enter" });
     await waitFor(() => expect(onSend).toHaveBeenCalled());
     // 发送之后上传才回来
     await act(async () => {

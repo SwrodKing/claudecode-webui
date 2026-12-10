@@ -21,6 +21,14 @@ export const MAX_DRAFT_ENTRIES = 20;
 /** 草稿的保留时长：太久没动过的直接丢，不占着配额。 */
 export const DRAFT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
+/**
+ * 混排内容的一块：一段正文，或一段引用。
+ *
+ * **定义在这里而不是 `composerValue.ts`**：草稿是这个类型的第一持有者（落盘要它），
+ * 而 `composerValue` 本来就依赖 `drafts`。反过来定义就是循环依赖。
+ */
+export type ComposerBlock = { kind: "text"; text: string } | { kind: "quote"; text: string };
+
 export interface DraftEntry {
   text: string;
   /**
@@ -43,9 +51,44 @@ export interface DraftEntry {
  * 兼容性：老草稿没这个字段（读出来就是 `[]`），新代码写回时会补上；`text` 里如果曾经
  * 手打过 `> ` 引用行，它与 `quotes` 无关，照旧当正文。
  */
+export interface DraftEntry {
+  text: string;
+  /**
+   * 这一格草稿引用的正文块（每项是一段待展开的引用原文）。
+   *
+   * 与 `blocks` 的分工：`blocks` 记**位置**，这里只是引用原文的清单。为兼容
+   * 「只认 quotes 的老读者」而留着，新代码读草稿一律优先用 `blocks`。
+   */
+  quotes?: string[];
+  /**
+   * 混排内容的块序列（`lib/composerValue` 的 `ComposerBlock[]`）。
+   *
+   * **位置全靠它**：正文与引用混排时，`text` 只能是展开后的纯文本（引用变成 `> `
+   * 行），单靠 `text` + `quotes` 还原不出「引用夹在两段正文中间」——重进前端会
+   * 变成「引用在前、正文在后」（实测）。老草稿没有这个字段，读出来是 `undefined`。
+   */
+  blocks?: ComposerBlock[];
+  /** 最后一次编辑时间（unix ms）：决定淘汰顺序。 */
+  at: number;
+}
+
+/**
+ * 一条草稿里「属于正文那一格」的部分：正文 + 引用块 + 混排位置。
+ *
+ * **引用是编辑器里的行内 atom**（见 `lib/composerValue` 与 `QuoteNode`），不是
+ * `>` 文本，所以不能混在 `text` 里——混进去的话切对话重进前端，芯片会变成一串
+ * 裸 `> ` 行躺在输入框里。三格各管一段：
+ * - `text`：展开后的纯文本，兼容只认字符串的老路径；
+ * - `quotes`：引用原文清单，给不需要位置的地方用；
+ * - `blocks`：真正的还原依据（位置、顺序）。
+ *
+ * 兼容性：老草稿没有后两个字段（读出来是 `[]` / `undefined`），调用方要能退化成
+ * 「只有正文」。`text` 里如果曾经手打过 `> ` 引用行，它与这两个字段无关，照旧当正文。
+ */
 export interface DraftContent {
   text: string;
   quotes: string[];
+  blocks?: ComposerBlock[];
 }
 
 type DraftMap = Record<string, DraftEntry>;
@@ -71,12 +114,17 @@ export function pruneDraftMap(map: DraftMap | null | undefined, now: number = Da
   for (const [key, entry] of Object.entries(map ?? {})) {
     if (!key || !entry || typeof entry.text !== "string") continue;
     const quotes = cleanQuotes(entry.quotes);
-    // 「空草稿」是**正文和引用都空**：只引用了两段话、还没写问题，这也是一条草稿，
-    // 不能因为正文是空串就丢掉（那正是用户最不想丢的那一种）。
-    if (entry.text.trim() === "" && quotes.length === 0) continue;
+    const blocks = cleanBlocks(entry.blocks);
+    // 「空草稿」是**正文、引用、块全都空**：只引用了两段话、还没写问题，这也是一条
+    // 草稿，不能因为正文是空串就丢掉（那正是用户最不想丢的那一种）。
+    if (entry.text.trim() === "" && quotes.length === 0 && blocks === undefined) continue;
     const at = Number.isFinite(entry.at) ? entry.at : 0;
     if (now - at > DRAFT_MAX_AGE_MS) continue;
-    rows.push([key, quotes.length === 0 ? { text: entry.text, at } : { text: entry.text, quotes, at }]);
+    // 只写有内容的字段：空数组 / 空块序列不落盘，省配额也让老读者看不出差别。
+    const row: DraftEntry = { text: entry.text, at };
+    if (quotes.length > 0) row.quotes = quotes;
+    if (blocks !== undefined) row.blocks = blocks;
+    rows.push([key, row]);
   }
   // 新的在前：超出上限时淘汰的必须是老草稿。
   rows.sort((a, b) => b[1].at - a[1].at);
@@ -99,6 +147,30 @@ function cleanQuotes(quotes: unknown): string[] {
     out.push(item);
   }
   return out;
+}
+
+/**
+ * 清洗块序列：只留形状正确的项。
+ *
+ * 与 `cleanQuotes` 同一个理由——同一个 localStorage 可能被手改、被别的版本写过。
+ * 坏项**丢弃而不是整份作废**：一条坏块不该让整条草稿消失。
+ */
+function cleanBlocks(blocks: unknown): ComposerBlock[] | undefined {
+  if (!Array.isArray(blocks)) return undefined;
+  const out: ComposerBlock[] = [];
+  for (const item of blocks) {
+    if (!item || typeof item !== "object") continue;
+    const { kind, text } = item as { kind?: unknown; text?: unknown };
+    if (typeof text !== "string") continue;
+    if (kind === "quote") {
+      if (text.trim() === "") continue;
+      out.push({ kind: "quote", text });
+    } else if (kind === "text") {
+      if (text === "") continue;
+      out.push({ kind: "text", text });
+    }
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 function readMap(): DraftMap {
@@ -134,7 +206,10 @@ export function readDraftContent(key: string, now: number = Date.now()): DraftCo
   const entry = readMap()[key];
   if (!entry) return { text: "", quotes: [] };
   if (now - entry.at > DRAFT_MAX_AGE_MS) return { text: "", quotes: [] };
-  return { text: entry.text, quotes: cleanQuotes(entry.quotes) };
+  const out: DraftContent = { text: entry.text, quotes: cleanQuotes(entry.quotes) };
+  const blocks = cleanBlocks(entry.blocks);
+  if (blocks !== undefined) out.blocks = blocks;
+  return out;
 }
 
 /**
@@ -160,7 +235,8 @@ export function writeDraftContent(key: string, content: DraftContent, now: numbe
   if (!key) return;
   const map = readMap();
   const quotes = cleanQuotes(content.quotes);
-  const empty = content.text.trim() === "" && quotes.length === 0;
+  const blocks = cleanBlocks(content.blocks);
+  const empty = content.text.trim() === "" && quotes.length === 0 && blocks === undefined;
   if (empty) {
     if (!(key in map)) return;
     delete map[key];
@@ -168,7 +244,10 @@ export function writeDraftContent(key: string, content: DraftContent, now: numbe
     return;
   }
   if (content.text.length > MAX_DRAFT_CHARS) return;
-  map[key] = quotes.length === 0 ? { text: content.text, at: now } : { text: content.text, quotes, at: now };
+  const entry: DraftEntry = { text: content.text, at: now };
+  if (quotes.length > 0) entry.quotes = quotes;
+  if (blocks !== undefined) entry.blocks = blocks;
+  map[key] = entry;
   writeMap(pruneDraftMap(map, now));
 }
 
@@ -195,8 +274,13 @@ export function moveDraft(from: string, to: string, now: number = Date.now()): v
   if (!entry) return;
   delete map[from];
   if (!(to in map)) {
+    // 原样搬（含 `blocks`）：新对话落到真实 id 之后，混排位置不能丢。
     const quotes = cleanQuotes(entry.quotes);
-    map[to] = quotes.length === 0 ? { text: entry.text, at: now } : { text: entry.text, quotes, at: now };
+    const blocks = cleanBlocks(entry.blocks);
+    const moved: DraftEntry = { text: entry.text, at: now };
+    if (quotes.length > 0) moved.quotes = quotes;
+    if (blocks !== undefined) moved.blocks = blocks;
+    map[to] = moved;
   }
   writeMap(pruneDraftMap(map, now));
 }

@@ -354,14 +354,25 @@
    语法、格式化、替换、面包屑全在 `lib/mention.ts`（纯函数、有单测），组件里不要再写一套正则。
    `@` 只在**行首或空白之后**触发（`user@example.com` 不弹菜单），含空格的路径用 `@"…"`，
    目录引用以 `/` 结尾且**引号保持打开**（`@"my dir/`）——这是 Tab 能继续下钻的前提。
-   四条交互边界：
+   六条交互边界：
    - **键盘先交给菜单仲裁**（`mention.handleKey(e)` 在 `onKeyDown` 最前面）：`Tab` 进目录、
      `Enter` 引用、`↑↓` 选候选、`Esc` 关闭；菜单开着时这几个键都要 `preventDefault`，
      否则 Tab 把焦点移走、Enter 会把半截 `@查询` 发出去。选中后插入的是正文 `@相对路径`，
      文件内容仍由模型自己用 Read 读，不要改成附件。
-   - **光标是唯一输入**：`mentionAt(text, caret)` 从光标往前扫，所以 textarea 的
-     `onChange`（带 `selectionStart`）、`onSelect`、`onClick`、`onKeyUp` 都要同步 caret；
-     换对话（`draftKey` 变了）时 caret 要归零，否则会在新草稿里命中一个假 token。
+   - **光标是唯一输入**：`mentionAt(text, caret)` 从光标往前扫。富文本编辑器里 caret
+     由 `ComposerEditor` 的 `onCaret` 统一上报（选区一变就报；旧 textarea 实现里是
+     `onChange`/`onSelect`/`onClick`/`onKeyUp` 四路）；换对话（`draftKey` 变了）时 caret
+     要归零，否则会在新草稿里命中一个假 token。
+   - **点菜单行/箭头不许把焦点从输入框移走**（用户报的「点目录的进入按钮，选择器就
+     关了」）：`MentionMenu` 的 `keepFocus` 必须**同时挂 `pointerdown` 与 `mousedown`**。
+     只拦 `mousedown` 的话，触屏与部分 WebView 不派发它，按下时浏览器照样把焦点移走
+     ——焦点一走，Lexical 的选区就不再指向编辑器，token 判不到，菜单当场收起（正文其实
+     已经换成 `@目录/`，看起来像「点了没用」）。与 `common/Menu.useDismiss` 同一条规则。
+   - **整份替换正文之后，光标要由重建自己落**（`ComposerEditor.$applyBlocks` 在树内
+     建好末尾选区）：`applyDraft` 之外再调一次 `setCaret(pos)` 不解决问题——重建在下一次
+     提交里跑，外部设的选区会被换掉。落错的症状是「进入目录后菜单留着、却不往下钻」：
+     caret 停在旧长度上，`mentionAt` 只扫到 `@`（query 空），于是不去拉这一层的内容。
+     这一条与上一条是两个**独立的**失败点，只修一个都不够。
    - **候选还在路上时不许插入旧行**：`loading` 期间 `pick`/`drill` 直接返回、Enter 被吞掉
      （唯一例外是与查询无关的「从飞牛选择」行——它只在飞牛宿主里出现）。请求经 store 的
      `completePaths(cwd, query, signal)`，防抖 120ms 并在下一次按键时 abort；组件不直接 fetch。
@@ -380,13 +391,35 @@
    chip**（主题色、悬停看全文、带删除键）。**这不是复制**：复制是系统手势，这条补的是
    「把刚才那段话拉回来当上下文」。
 
-   **引用不是 textarea 里的 `> ` 文本**（这是最关键的一条设计决定）：textarea 只有一种
-   颜色、没有 atom 节点，既不支持「引用主题色 + 正文正文色」，也不支持一键删除与悬停全
-   文。要做就得换成富文本编辑器（对齐 dsh 的 Lexical 那套），代价远大于收益。所以：
-   引用存在 `quotes` 数组里、画成 chip，正文仍在 textarea，两格分开落盘
-   （`lib/drafts` 的 `DraftContent`），**发送那一刻**才拼成 Markdown 引用块
-   （`serializeDraft`：引用在前、正文在后，中间空一行）。模型看到的东西与手写 `> `
-   一字不差。**不要退回到「插一段 `> ` 文本」**——那会同时丢掉颜色、删除与全文。
+   **引用是编辑器里的行内 atom，与正文混排**（这条设计决定改过一次，别改回去）：
+   现在是富文本编辑器（Lexical，对齐 dsh 的 `dsh-message-quotes`），引用是 `QuoteNode`
+   这个行内 DecoratorNode——可以插在正文任意位置、和前后文字同一段、一键删除、悬停看
+   全文、主题色。**旧的实现**（输入卡顶部一排 chip + 正文留在 textarea）已经被删掉：
+   那套把引用位置固定在顶部，做不到「引用一段 → 接着写 → 再引一段」这种自然写法。
+   - **为什么不再用 textarea**：textarea 只有一种颜色、没有节点，画不出「文字中间夹一枚
+     彩色芯片」，更做不了一键删除与悬停全文。这不是代价取舍，是做不到。
+   - **引用的数据形状**：`lib/composerValue` 的 `ComposerValue`（一个 `blocks` 序列，
+     每块是 `text` 或 `quote`）。草稿落盘时 `text` 存「展开后的 prompt 文本」、`quotes`
+     存引用原文（这样刷新/切对话回来能还原成行内 atom，不必解析 Markdown——解析会与
+     用户手打的 `> ` 混淆）。**旧草稿里那排顶部引用直接丢弃**（用户明确选择），正文保留。
+   - **发出去 = 编辑器内容的纯文本投影**：`blocksToPrompt` 按阅读顺序把引用展开成
+     `> ` 引用块、正文原样。**位置由用户决定**（引用插在光标处）——不再有「引用固定
+     在最前」。没有引用时**正文原样**（不 trim），有引用时去掉块首尾空白（块之间本来
+     就用 `\n\n` 连接，多敲的空行不该变成连续空行）。
+   - **`Enter` 发送要在 Lexical 之前接管**：`KEY_DOWN_COMMAND` 用 `COMMAND_PRIORITY_HIGH`
+     注册，`@`/`/` 菜单先仲裁，`Enter`（无 Shift）才发送；Shift+Enter 交给默认换行。
+   - **键盘回调走 ref，effect 只依赖 `editor`**：`onKey`/`onChange` 在调用方是内联箭头，
+     放进依赖等于每次渲染都注销重注册，而按键处理恰好发生在同一轮渲染里——空窗期盖住
+     下一次按键，表现是「有时 ↑↓ 完全不动、有时又能动」。
+   - **原生 `KeyboardEvent` 有两种适配不能做**：`{ ...event }`（getter 展开成
+     `undefined`，`key` 认不出来）与 `Object.create(event)`（WebIDL getter 校验
+     `this` 是实例，直接抛 `'get key' called on an object that is not a valid instance`，
+     异常被 Lexical 吞掉＝按了没反应）。要显式读字段重新构造。
+   - **`setPlainCaret` 必须带 `skip-dom-selection` tag**：否则紧随的一次重渲染
+     （`onCaret` → `setCaret` → render）会按旧 DOM 选区同步回来，把光标打回 0——表现为
+     连点两次「引用到对话」的第二段插到第一段前面。
+   - **列表项（待发送队列的就地编辑框）仍是 textarea**：它不是主输入框、不需要混排。
+     测试里那些 `fireEvent.change(编辑框)` 是对的，别一并换成富文本辅助。
 
    十一道边界，每条都对应一次实测故障：
    - **只认 `data-quote-source` 里的选区**（回答气泡 `AssistantBubble`、用户气泡
@@ -439,10 +472,18 @@
      自然长，高度未知也准（那 6px 的视觉缝由上面的桥补，不靠坐标）。**两个方向只能给一个**：`top` 与 `bottom` 同时写会把元素在
      纵向上拉满整列，那是同一个症状的另一个变体（`common/Menu.anchoredPosition` 也是
      这个约定）。
-   - **引用要跟着草稿走**：正文与引用一起写盘（`writeDraftContent`）、一起搬
-     （`moveDraft`）、一起清（发送后 `setQuotes([])`）。只引用了引用块、正文还空着时
-     **不能**当成空草稿删掉——那是用户最不想丢的一格。发送后不清引用的话，用户按 Enter
-     接着写下一条，会莫名其妙又引一遍。
+   - **引用要跟着草稿走，而且位置也要落盘**：`writeDraftContent` 写 `text` + `quotes`
+     **+ `blocks`** 三格、`moveDraft` 原样搬、发送后 `applyValue({ blocks: [] })` 清。
+     只引用了引用块、正文还空着时**不能**当成空草稿删掉——那是用户最不想丢的一格。
+     **`blocks` 是位置的唯一来源**：`text` 只能是展开后的纯文本（引用变成 `> ` 行），
+     单靠 `text` + `quotes` 还原不出「引用夹在两段正文中间」，重进前端会变成
+     「引用在前、正文在后」（实测，混排的核心价值当场丢掉）。读取优先级：
+     `blocks` → 只有正文（**旧草稿的 `quotes` 按约定丢弃**，不硬塞回正文）。
+   - **光标下标的口径必须与 `blocksText` 一致**（`plainCaretOfState` /
+     `$setPlainCaretInState`）：**引用节点不占位**，正文块之间算一个 `\n\n`。
+     按 `getTextContent()` 累加会把引用块也算进长度——引用之后敲 `@` 得到
+     `caret=2` 而正文长度是 6，`mentionAt` 判不出 token，**菜单根本弹不出来**
+     （实测）。这两个函数都以 `blocksText` 为唯一口径，改一个必须改另一个。
    - **用户消息里的引用块要单独排版**（`UserBubble` 的 `UserText` + `splitQuotes`）：
      `>` 原样摆给人看是把语法当内容。没有引用的消息**仍然走原来那一整段
      `whitespace-pre-wrap`**（逐字一致，包括行首空格）——顺手规范化一下就会让绝大多数

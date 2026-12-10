@@ -26,7 +26,18 @@ interface Props {
   onCrumb: (query: string) => void;
 }
 
-/** 点行时不抢焦点：焦点一旦离开 textarea，键盘仲裁就断了。 */
+/**
+ * 点行/点箭头时不抢焦点：焦点一旦离开编辑器，键盘仲裁与 `@` token 判定就断了。
+ *
+ * **`pointerdown` 与 `mousedown` 都要拦**（与 `common/Menu.useDismiss` 同一条规则）：
+ * - 只拦 `mousedown` 的话，触屏与部分 WebView 不派发它，按下时浏览器照样把焦点从
+ *   输入框移走——用户报的「点目录的进入按钮，选择器就关了」就是这么来的：
+ *   焦点一走，Lexical 的选区就不再指向编辑器，`mentionAt(text, caret)` 拿不到 token，
+ *   菜单随之收起（正文其实已经换成 `@docs/`，看起来像「点了没用」）；
+ * - 只拦 `pointerdown` 也不行：老 WebKit 没有 PointerEvent。
+ *
+ * `preventDefault` 是这里的全部手段：按钮自己的 `click` 不受影响。
+ */
 const keepFocus = (event: { preventDefault: () => void }) => event.preventDefault();
 
 export function MentionMenu({
@@ -61,7 +72,7 @@ export function MentionMenu({
           <button
             type="button"
             onClick={() => onCrumb("")}
-            onMouseDown={keepFocus}
+            onPointerDown={keepFocus} onMouseDown={keepFocus}
             className="rounded px-1 py-0.5 hover:bg-panel-strong hover:text-ink"
           >
             {t("工作区", "Workspace")}
@@ -72,7 +83,7 @@ export function MentionMenu({
               <button
                 type="button"
                 onClick={() => onCrumb(crumb.query)}
-                onMouseDown={keepFocus}
+                onPointerDown={keepFocus} onMouseDown={keepFocus}
                 className="max-w-[10rem] truncate rounded px-1 py-0.5 hover:bg-panel-strong hover:text-ink"
               >
                 {crumb.label}
@@ -97,7 +108,7 @@ export function MentionMenu({
                 <button
                   type="button"
                   onClick={() => onPick(index)}
-                  onMouseDown={keepFocus}
+                  onPointerDown={keepFocus} onMouseDown={keepFocus}
                   aria-current={active ? "true" : undefined}
                   className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-[12px] text-ink"
                   title={row.kind === "fnos" ? undefined : row.path}
@@ -132,7 +143,7 @@ export function MentionMenu({
                   <button
                     type="button"
                     onClick={() => onDrill(index)}
-                    onMouseDown={keepFocus}
+                    onPointerDown={keepFocus} onMouseDown={keepFocus}
                     aria-label={t(`进入 ${row.name}`, `Open ${row.name}`)}
                     title={t("进入这个目录", "Open this folder")}
                     className="mr-1 inline-grid h-[18px] w-[18px] shrink-0 place-items-center rounded text-muted hover:bg-line hover:text-ink"

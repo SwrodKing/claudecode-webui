@@ -475,13 +475,54 @@ pre {
   font-size: var(--chat-font-size);
 }
 
+/*
+ * 富文本编辑区（`ComposerEditor` 的 ContentEditable）。
+ *
+ * `field-sizing: content` 对 contentEditable **不生效**（它只适用于表单控件），所以
+ * 高度改用「按内容撑开 + 上限封顶」：`max-height` 配合外层滚动，行为与原来的 textarea
+ * 一致（超过 168px 就在输入框内部滚）。
+ *
+ * `white-space: pre-wrap` 不能省：用户敲的换行、缩进都是正文的一部分，`contenteditable`
+ * 默认会把连续空格与换行折叠掉。
+ */
+.composer-editable {
+  min-height: 26px;
+  max-height: 168px;
+  overflow-y: auto;
+  outline: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--chat-font-size);
+}
+
+/* 空段落也要占一行高：否则在第一段打回车时光标会「贴到上一行」。 */
+.composer-editable .composer-paragraph {
+  min-height: 1.5em;
+}
+
+.composer-editable .composer-paragraph:empty::before {
+  content: "\200b";
+}
+
+/*
+ * 行内引用芯片的宿主节点。
+ *
+ * Lexical 给 `DecoratorNode` 造的是一个块级 `<span>`（`createDOM` 里显式设的
+ * `inline-quote-slot`）；这里再声明一次 `display: inline` 把它钉住——只要它变成块级，
+ * 芯片就会另起一行，与前后文字的混排立刻断掉。
+ */
+.composer-editable .inline-quote-slot {
+  display: inline;
+}
+
 .composer-textarea::placeholder {
   color: var(--c-faint);
 }
 
 /* iOS 对 <16px 的输入框会在聚焦时放大页面。 */
 @media (pointer: coarse) {
-  .composer-textarea {
+  .composer-textarea,
+  .composer-editable {
     font-size: max(16px, var(--chat-font-size));
   }
 }

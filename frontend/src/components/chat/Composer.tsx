@@ -1,14 +1,14 @@
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { CommandInfo, WireAttachment } from "../../transport/types";
 import { useAppStore } from "../../store/useAppStore";
 import { commandDescription, commandLabel, permissionLabel } from "../../lib/labels";
 import { commandKind, matchCommands, sortCommands, userCommands } from "../../lib/commands";
 import { canPickFnos, fnosHostAvailable, pickFnosFiles } from "../../lib/fnos";
 import { applyMention, formatMention, mentionPath, type MentionToken } from "../../lib/mention";
-import { serializeDraft } from "../../lib/selectionQuote";
+import { blocksToPrompt, blocksText, fromDraftForEditor, hasContent, quoteTextsOf, type ComposerValue } from "../../lib/composerValue";
+import { ComposerEditor, type ComposerEditorHandle, type ComposerKeyEvent } from "./ComposerEditor";
 import { MentionMenu } from "./MentionMenu";
 import { CommandMenu } from "./CommandMenu";
-import { QuoteChip } from "./QuoteChip";
 import { commandIcon } from "./commandIcons";
 import { useMention, type MentionKeyEvent } from "./useMention";
 import { readDraft, readDraftContent, writeDraftContent } from "../../lib/drafts";
@@ -168,23 +168,55 @@ export function Composer({
   const modeLabel = permissionLabel(permissionMode || "default", locale);
   const [text, setText] = useState("");
   /**
-   * 这一格草稿引用的正文块（`QuoteChip` 一列）。
+   * 输入框的混排内容：正文与引用**按位置**排在一起（`lib/composerValue`）。
    *
-   * 与正文**分开存**：引用不是 textarea 里的 `> ` 文本，而是输入卡里的一排 chip
-   * （主题色、悬停看全文、带删除）。发送时才拼成 Markdown 引用块（`serializeDraft`），
-   * 模型看到的和手写 `> ` 一字不差。理由见 `lib/selectionQuote` 顶部那段。
+   * 这是本次改造的核心：引用不再是「输入卡顶部一排 chip」，而是落在正文里的
+   * 行内 atom（见 `QuoteNode` 与 `ComposerEditor`）——可以插在句子中间、前后接着写、
+   * 一键删除、悬停看全文。发出去的文本由 `blocksToPrompt` 按阅读顺序拼出来。
+   *
+   * `text` 这一格仍然保留：它是**无引用时的正文投影**，给 `@` token 检测与「正文
+   * 空不空」这些只关心文字的路径用（`mentionAt` 是纯文本函数）。两者由 `updateValue`
+   * 一起更新，不会漂。
    */
-  const [quotes, setQuotes] = useState<string[]>([]);
+  const [value, setValue] = useState<ComposerValue>({ blocks: [] });
+  /**
+   * 外部换内容的序号：切对话、发送后清空、程序化插入之后用它让编辑器重建。
+   *
+   * **不能用 `value` 本身驱动编辑器**：用户每敲一个字 `value` 都变，编辑器会随之
+   * 重建、光标跳回开头。这里只在「外部要换掉整份内容」时才递增（与 `ComposerEditor`
+   * 的 `revision` 约定一致）。
+   */
+  const [valueRevision, setValueRevision] = useState(0);
   /**
    * 正文与引用的「此刻值」，给落盘与请求消费用。
    *
-   * 为什么不能只用 state 闭包：`updateText` / `updateQuotes` 是**同一次渲染**里定的
-   * 两个函数，闭包里的 `text` / `quotes` 是那次渲染的值。同一帧里先打字再删引用
-   * （或反过来），第二次写盘拿到的就是上一次的旧值，正文或引用会退回一版。
-   * ref 在 setter 里同步更新，两者永远一致。
+   * 为什么不能只用 state 闭包：同一个事件里可能先改正文再改引用，第二次写盘拿到的
+   * 会是上一次的旧值。ref 在 setter 里同步更新，两者永远一致。
    */
   const textRef = useRef(text);
-  const quotesRef = useRef(quotes);
+  const valueRef = useRef(value);
+  // 编辑器实例（程序化插入引用、聚焦、清空都走它）。
+  const editorRef = useRef<ComposerEditorHandle | null>(null);
+  /**
+   * 测试辅助：把编辑器句柄挂到 `globalThis` 上，供 `test/composerInput` 取用。
+   *
+   * **生产代码不 import 任何测试模块**（那会把测试辅助打进产物，是否被 tree-shake
+   * 掉完全取决于打包器）。这里只是往全局对象上写一个字段，`MODE` 不是 `test` 时
+   * 整段条件恒假、字段也不会存在。
+   */
+  useEffect(() => {
+    if (import.meta.env.MODE !== "test") return;
+    const g = globalThis as { __ccwebComposerEditor?: ComposerEditorHandle | null };
+    // 用 getter 而不是一次性快照：本组件挂载时子组件的 effect 还没跑完，
+    // `editorRef.current` 此刻是 null；等到测试真的去取句柄时它才有值。
+    Object.defineProperty(g, "__ccwebComposerEditor", {
+      configurable: true,
+      get: () => editorRef.current,
+    });
+    return () => {
+      delete (g as { __ccwebComposerEditor?: unknown }).__ccwebComposerEditor;
+    };
+  }, []);
   // 光标是 `@` 补全的唯一输入：token 从光标往前扫，移动光标就要重新判断。
   const [caret, setCaret] = useState(0);
   const [files, setFiles] = useState<PendingAttachment[]>([]);
@@ -251,13 +283,18 @@ export function Composer({
   useEffect(() => {
     draftKeyRef.current = draftKey;
     // 正文与引用一起读：它们同属这一格草稿（引用也得跟对话走，切回来还在）。
+    // **旧草稿里那排顶部引用直接丢弃**（`fromDraftContent`），只保留正文：升级后
+    // 它们不再有对应位置，硬塞进正文开头会让用户在不知情时多引用一段话。
     const draft = draftKey ? readDraftContent(draftKey) : { text: "", quotes: [] };
-    setText(draft.text);
-    setQuotes(draft.quotes);
-    // 换格时同步 ref：`updateText` / `updateQuotes` 下一个事件就可能被调用，
-    // 那时闭包里的 state 还是上一格的。
-    textRef.current = draft.text;
-    quotesRef.current = draft.quotes;
+    const restored = fromDraftForEditor(draft);
+    const restoredText = blocksText(restored);
+    setText(restoredText);
+    setValue(restored);
+    // 让编辑器按这份内容重建（切对话）。
+    setValueRevision((n) => n + 1);
+    // 换格时同步 ref：下一个事件就可能被调用，那时闭包里的 state 还是上一格的。
+    textRef.current = restoredText;
+    valueRef.current = restored;
     // 换对话后光标位置来自上一份正文，继续用会在新草稿里命中一个假的 `@` token。
     setCaret(0);
     setFileError(null);
@@ -292,27 +329,64 @@ export function Composer({
   }, [draftKey]);
 
   /**
-   * 唯一的落盘入口：正文与引用一起写。
+   * 唯一的落盘入口：混排内容一起写。
    *
-   * **必须一起写**：`writeDraftContent` 是整份覆盖，只写一半就等于把另一半抹成旧值
-   * （引用空着时尤其明显——正文还在、引用没了）。两个 setter 都走这里。
+   * **必须整份写**：`writeDraftContent` 是覆盖式，只写一半就等于把另一半抹成旧值。
+   * 落盘的 `quotes` 字段存的是**发出去时的引用展开文本**（`blocksToPrompt` 已经把它们
+   * 排好位置了），所以草稿正文 = 混排的 prompt 文本；引用位置在「块序列」里另外记一份
+   * （`ComposerValue` 的 blocks 在内存与重建时用），这样刷新后既保住混排又能原样还原。
+   *
+   * 取舍说明：localStorage 里存的是 `text`（含 `> ` 引用块）+ `quotes`（原始引用段）。
+   * 后者只为了「还原成行内 atom」时不必再解析 Markdown。多存一份原始引用是值得的：
+   * 解析 `> ` 会与用户手打的引用块混淆。
    */
-  const persistDraft = (nextText: string, nextQuotes: string[]) => {
+  const persistDraft = (nextValue: ComposerValue) => {
+    const nextText = blocksText(nextValue);
+    valueRef.current = nextValue;
     textRef.current = nextText;
-    quotesRef.current = nextQuotes;
-    writeDraftContent(draftKeyRef.current, { text: nextText, quotes: nextQuotes });
+    writeDraftContent(draftKeyRef.current, {
+      text: nextText,
+      quotes: quoteTextsOf(nextValue),
+      // **位置靠 blocks**：只存 `text` + `quotes` 的话，重进前端会还原成
+      // 「引用在前、正文在后」（实测），混排顺序就此丢失。
+      blocks: nextValue.blocks,
+    });
   };
 
-  /** 唯一的改文本入口：写 state + 落盘（正文与引用都空时才删掉这条草稿）。 */
+  /**
+   * 编辑器上报的内容变化：写 state + 落盘。
+   *
+   * 这是用户输入、引用插入/删除的唯一入口（编辑器是「内容」的真源）。
+   */
+  const onEditorChange = (next: ComposerValue) => {
+    setValue(next);
+    // `text` 只作为「无引用时的正文投影」给 `@` 检测用：它必须与编辑器里的正文一致，
+    // 否则 `@` token 的 caret 下标会算错。`$readBlocks` 已经把引用拆成单独的块，
+    // 这里的拼接与 `mentionAt` 看到的文本是同一份。
+    setText(blocksText(next));
+    persistDraft(next);
+  };
+
+  /** 改「纯正文」（斜杠命令菜单、程序化替换整段文字）：走编辑器，保证两边一致。 */
   const updateText = (next: string) => {
-    setText(next);
-    persistDraft(next, quotesRef.current);
+    // 斜杠命令是「整条正文换成 /name」：清掉引用、只留这段文字。
+    const nextValue: ComposerValue = next.trim() === "" ? { blocks: [] } : { blocks: [{ kind: "text", text: next }] };
+    applyValue(nextValue);
   };
 
-  /** 改引用列表：写 state + 落盘。 */
-  const updateQuotes = (next: string[]) => {
-    setQuotes(next);
-    persistDraft(textRef.current, next);
+  /** 把整份内容换掉（切对话恢复、清空、斜杠命令替换）。 */
+  const applyValue = (next: ComposerValue) => {
+    setValue(next);
+    setText(blocksText(next));
+    valueRef.current = next;
+    textRef.current = blocksText(next);
+    writeDraftContent(draftKeyRef.current, {
+      text: blocksText(next),
+      quotes: quoteTextsOf(next),
+      blocks: next.blocks,
+    });
+    // 编辑器按新内容重建（用户此刻的焦点与光标由编辑器自己收尾）。
+    setValueRevision((n) => n + 1);
   };
 
   /**
@@ -386,12 +460,8 @@ export function Composer({
     }
   };
 
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 168)}px`;
-  }, [text]);
+  // 主输入框的自增高交给编辑器自己（`contentEditable` 不能设 `height`，
+  // 旧 textarea 那套 `scrollHeight` 手法在这里没有意义——见 `.composer-editable`）。
 
   useEffect(() => {
     const el = editRef.current;
@@ -496,26 +566,27 @@ export function Composer({
   const preview = files.find((f) => f.id === previewId && f.kind === "image") ?? null;
 
   /** 输入框里有没有东西（正文、引用或附件）：决定进行中时主按钮是「发送」还是「中断」。 */
-  const hasDraft = Boolean(text.trim()) || quotes.length > 0 || files.length > 0;
+  const hasDraft = hasContent(value) || files.length > 0;
 
   const submit = async (accelerated = false) => {
-    // 真正发出去的正文 = 引用块 + 正文（见 `lib/selectionQuote.serializeDraft`）。
+    // 真正发出去的正文 = 按阅读顺序拼出来的混排文本（引用展开成 `> ` 块）。
     // 输入框里只有引用、没写问题时也发得出去：那正是「把这段拿去看看」的用法。
-    const value = serializeDraft({ text, quotes }).trim();
+    const raw = blocksToPrompt(value);
+    const outgoing = raw.trim();
     // 发送期间用户可能切到别的对话：草稿要清的永远是「发出这条」的对话，
     // 输入框要不要清则要看它是否还是当前这条（否则会抹掉别人刚恢复的草稿）。
     const sendKey = draftKeyRef.current;
     // sendBlocked = 会话还没就绪 / WS 未打开。按钮的 disabled 里本来就有它，
     // 但 Enter 直接走 submit，不在这里拦一道就会出现「按了没反应还把草稿清了」。
-    if ((!value && files.length === 0) || disabled || sendBlocked) return;
+    if ((!outgoing && files.length === 0) || disabled || sendBlocked) return;
     const wire = files.map(toWireAttachment);
     // 投递方式由「繁忙时的发送行为」决定（`lib/busyEnter.resolveBusySubmit`）：
     // 回合进行中 Enter / 主按钮走偏好那一档、Ctrl/⌘+Enter 走另一档；队列里还压着
     // 消息时新消息一律排队尾，否则会插到前面那条之前。
     const mode = resolveBusySubmit(busyEnter, { busy, accelerated, queued: queued.length });
     if (mode === "queue") {
-      if (!onQueue(value, wire)) return;
-    } else if (!(await onSend(value, wire, mode === "steer" ? { priority: "now" } : undefined))) {
+      if (!onQueue(outgoing, wire)) return;
+    } else if (!(await onSend(outgoing, wire, mode === "steer" ? { priority: "now" } : undefined))) {
       return; // 失败：草稿与已读入内存的附件原样保留
     }
     // 发送期间草稿的格子可能已经换了：新对话页的第一条消息会让 store 在 `onSend` 里
@@ -526,7 +597,7 @@ export function Composer({
     // 逐字等于这次发出的正文——用户在这期间自己新打的字、别的对话自己的草稿都不会命中。
     const afterKey = draftKeyRef.current;
     const movedTo =
-      afterKey && afterKey !== sendKey && readDraft(sendKey) === "" && readDraft(afterKey) === text
+      afterKey && afterKey !== sendKey && readDraft(sendKey) === "" && readDraft(afterKey) === raw
         ? afterKey
         : "";
     writeDraftContent(sendKey, { text: "", quotes: [] });
@@ -541,26 +612,34 @@ export function Composer({
     writeDraftAttachments(sendKey, []);
     if (movedTo) writeDraftAttachments(movedTo, []);
     if (!afterKey || afterKey === sendKey || movedTo) {
-      setText("");
-      // 引用跟正文一起清：它们已经随这条消息发出去了，留在输入卡上等于「下一句还带着
+      // 混排内容一起清：引用已随这条消息发出去，留在输入框里等于「下一句还带着
       // 这段引用」——用户按 Enter 接着写下一条，会莫名其妙又引一遍。
-      setQuotes([]);
+      applyValue({ blocks: [] });
       // ref 一起清：不清的话紧接着打到输入框里的第一个字会带着刚发出去的那份
-      // 正文/引用落盘，发出去的内容又被写回草稿。
+      // 内容落盘，发出去的内容又被写回草稿。
       textRef.current = "";
-      quotesRef.current = [];
+      valueRef.current = { blocks: [] };
+      editorRef.current?.clear();
     }
     setCaret(0);
     persistFiles([], files, sendKey);
     setFileError(null);
-    const el = ref.current;
-    if (el) {
-      el.style.height = "auto";
-      // 手机上把软键盘收起来：消息已经交出去了（直接发或进待发送队列），而键盘还占着
-      // 半屏——挡住的正是刚发出去的那条与随后的回复。桌面不 blur：按 Enter 之后
-      // 接着打下一句是常态，收掉焦点就得再点一次输入框才回得来。
-      // 判据是**指针精度**而不是宽度断点：平板横屏够宽，但仍然是触屏、一样是软键盘。
-      if (hasTouchPointer()) el.blur();
+    // 手机上把软键盘收起来：消息已经交出去了（直接发或进待发送队列），而键盘还占着
+    // 半屏——挡住的正是刚发出去的那条与随后的回复。桌面不 blur：按 Enter 之后
+    // 接着打下一句是常态，收掉焦点就得再点一次输入框才回得来。
+    // 判据是**指针精度**而不是宽度断点：平板横屏够宽，但仍然是触屏、一样是软键盘。
+    //
+    // **放在清空之后、且排一个微任务**：`applyValue` 会触发编辑器重建，重建那一次
+    // 提交会把焦点交回输入框（Lexical 认为「内容变了、光标该在编辑区」）。当场
+    // `blur()` 会被这次提交覆盖——实测「触屏进队列」那条键盘又弹回来。等这次提交
+    // 落定再收焦点，才是用户看到的那一刻。
+    if (hasTouchPointer()) {
+      const focused = document.activeElement;
+      queueMicrotask(() => {
+        if (focused instanceof HTMLElement) focused.blur();
+        const root = document.querySelector('.composer-editable') as HTMLElement | null;
+        if (document.activeElement instanceof HTMLElement && document.activeElement === root) root.blur();
+      });
     }
   };
 
@@ -674,41 +753,87 @@ export function Composer({
    *
    * 只接管**带文件**的剪贴板：纯文本粘贴原样交给浏览器（`clipboardFiles` 返回空）。
    * 图片/PDF/文本的校验与「+ → 本地文件」完全一致（`addFiles` 里的同一套上限）。
+   *
+   * **走 `clipboardFiles(dataTransfer)` 而不是直接读 `files`**：从文件管理器复制来的
+   * 那一类常常只出现在 `items` 里（`files` 为空），直接读 `files` 会漏掉它们——
+   * 这正是 `clipboardFiles` 存在的理由。
    */
-  const pasteFiles = (event: ClipboardEvent<HTMLTextAreaElement>) => {
-    const pasted = clipboardFiles(event.clipboardData);
+  const pasteFiles = (data: DataTransfer | null | undefined) => {
+    const pasted = clipboardFiles(data);
     if (pasted.length === 0) return;
-    event.preventDefault();
     void addFiles(pasted.map((file) => withPastedName(file)));
   };
 
-  /** 用一段新正文替换输入框，并把光标放到指定位置（补全插入、飞牛路径回填都走这里）。 */
+  /**
+   * 用一段新正文替换输入框，并把光标放到指定位置（补全插入、飞牛路径回填都走这里）。
+   *
+   * 走编辑器重建（`applyValue` + `setCaret`）：这条路径是「整条正文被换掉」的语义
+   * （`@查询` 被选中路径顶掉、斜杠命令填进正文），原地插入反而会留下一截查询串。
+   * 引用在重建时**不保留**——这几个动作都只有用户正在敲的那段正文参与。
+   */
+  /**
+   * 用一段新正文替换输入框，并把光标放到指定位置（`@` 补全进入目录、斜杠命令、
+   * 飞牛路径回填都走这里）。
+   *
+   * 走编辑器重建（`applyValue` 会递增 `revision`，编辑器据此整棵重建）：这条路径是
+   * 「整条正文被换掉」的语义（`@查询` 被选中路径顶掉、`/名字` 填进正文），原地插入
+   * 反而会留下一截查询串。
+   *
+   * **必须同步走完「重建 → 聚焦 → 落光标」，不能排到下一帧**：`applyValue` 的重建
+   * 这次提交会让编辑器把焦点交出去（旧段落被替换、可编辑节点换了一批）。等
+   * `requestAnimationFrame` 再聚焦时，用户点的那一下（比如 `@` 菜单的「进入目录」）
+   * 已经把焦点给了别处，`@` 的 token 判定读到「选区不在编辑器里」——菜单就此关掉
+   * （用户报的「点进入按钮菜单就没了」）。这里连续做：先把焦点拿回来、再重建、再
+   * 落光标、最后再确认一次焦点，中间不给别的事件插进来。
+   */
+  /**
+   * 用一段新正文替换输入框（`@` 补全进入目录/选文件、斜杠命令、飞牛路径回填）。
+   *
+   * 走编辑器重建（`applyValue` 递增 `revision`）：这些动作都是「整条正文被换掉」，
+   * 原地插入反而会留下半截查询串。
+   *
+   * **光标由重建负责，这里不再补 `setCaret`**：编辑器重建时会把选区建在新内容的
+   * 末尾（见 `$applyBlocks`）。在这里再设一次 `setCaret(pos)` 不解决问题——重建是
+   * 在下一次提交里跑的，那时外面设的光标已经被换掉；真正起作用的是 `applyBlocks`
+   * 里那次「在树内建选区」。
+   *
+   * **`focus()` 要放在重建之前**：重建会替换可编辑节点，焦点可能随之丢失；而
+   * `@` 补全靠「选区仍在编辑器里」判断 token，焦点一走菜单就关（用户报的
+   * 「点目录的进入按钮，选择器就关了」）。
+   */
   const applyDraft = (next: string, pos: number) => {
-    updateText(next);
+    const handle = editorRef.current;
+    handle?.focus();
+    applyValue(next.trim() === "" ? { blocks: [] } : { blocks: [{ kind: "text", text: next }] });
+    // UI 侧的 caret 跟着更新（`@` token 检测用它）；编辑器里的真实选区由重建建好。
     setCaret(pos);
-    requestAnimationFrame(() => {
-      const el = ref.current;
-      if (!el) return;
-      el.focus();
-      el.setSelectionRange(pos, pos);
-    });
   };
 
-  /** 在光标处插入片段（命令、路径引用），并把光标停在片段之后。 */
+  /**
+   * 在光标处插入片段（命令、路径引用），并把光标停在片段之后。
+   *
+   * 命令式插入：不重建整棵树，所以**用户已经排好的引用与光标位置都保住**。
+   *
+   * **插入之后立刻同步光标**（不等 `requestAnimationFrame`）：`insertText` 走的是
+   * 编辑器里**当前选区**，而选区在插入后由 Lexical 异步更新。紧接着再来一次插入
+   * （右侧栏连点两次「引用到对话」、或 `@` 选完文件马上又被程序化插一段）时，
+   * 第二次读到的还是插入前的旧选区，片段会插到第一次的前面（实测：顺序反了）。
+   * 同步 `setCaret(handle.getCaret())` 把选区钉在插入点之后，第二次就接在它后面。
+   */
   const insertAtCaret = (snippet: string) => {
-    const el = ref.current;
-    // 以 DOM 里的当前值为准而不是闭包里的 text：上面几个流程会先程序化改写正文，
-    // 紧接着（同一轮事件里）再插入时，闭包里的 text 还是旧的，插入点会算错。
-    const current = el ? el.value : text;
-    const start = el?.selectionStart ?? current.length;
-    const end = el?.selectionEnd ?? current.length;
-    updateText(`${current.slice(0, start)}${snippet}${current.slice(end)}`);
-    requestAnimationFrame(() => {
-      const pos = start + snippet.length;
-      el?.focus();
-      el?.setSelectionRange(pos, pos);
-      setCaret(pos);
-    });
+    const handle = editorRef.current;
+    if (!handle) {
+      // 编辑器还没挂上（理论上不会：输入卡一直挂着）：退回整份替换。
+      applyDraft(`${text}${snippet}`, text.length + snippet.length);
+      return;
+    }
+    handle.insertText(snippet);
+    // **不要再调 `handle.setCaret(...)`**：`insertText` 内部已经把光标落定在片段之后
+    // （见 `ComposerEditor` 的 `insertText`：插入 + 下一次 update 里定位）。在外面
+    // 再读一次 `getCaret()` 并重设，等于用「插入前读到的那次状态」覆盖它——实测
+    // 会让连点两次「引用到对话」的第二段跑到第一段前面。
+    setCaret(handle.getCaret());
+    handle.focus();
   };
 
   /**
@@ -780,43 +905,46 @@ export function Composer({
     consumeMentionRequest();
     const snippet = formatMention(mentionPath(mentionRequest.path, cwd), mentionRequest.kind);
     if (snippet === undefined) return;
-    const el = ref.current;
-    const focused = el !== null && document.activeElement === el;
-    const start = focused ? (el.selectionStart ?? text.length) : text.length;
-    const end = focused ? (el.selectionEnd ?? start) : text.length;
-    const value = `${snippet} `;
-    applyDraft(`${text.slice(0, start)}${value}${text.slice(end)}`, start + value.length);
-  }, [mentionRequest, cwd, text, consumeMentionRequest]);
+    // 输入框有焦点就插在光标处，没有就落到末尾——用户的目光还在右侧栏，此时没有
+    // 「当前光标」可言。走编辑器的命令式插入，保住已经排好的引用。
+    //
+    // **从这里读句柄，不要依赖 `insertAtCaret` 的闭包**（这个 effect 的依赖里
+    // 没有它）：effect 只在首次渲染 + 请求到来时跑，闭包里那个 `insertAtCaret`
+    // 可能是「编辑器还没挂上」那一版，于是走 `applyDraft` 整份替换——那会把
+    // 前一段插入的内容按旧文本重写，表现为「第二段跑到第一段前面」。
+    const handle = editorRef.current;
+    if (!handle) {
+      applyDraft(`${text}${snippet} `, text.length + snippet.length + 1);
+      return;
+    }
+    handle.insertText(`${snippet} `);
+    setCaret(handle.getCaret());
+  }, [mentionRequest, cwd, consumeMentionRequest, text]);
 
   /**
-   * 对话区「引用文本」：把选中的正文挂成输入卡里的一枚引用 chip。
+   * 对话区「引用文本」：把选中的正文插到**光标处**，与正文混排。
    *
-   * **不写进 textarea**：引用要是主题色、要能悬停看全文、要能一键删掉，textarea 一个
-   * 都做不到（它只有一种颜色、没有 atom 节点）。所以引用存在 `quotes` 里、渲染在输入框
-   * 上面一排，发送时才拼成 Markdown 引用块（见 `lib/selectionQuote` 顶部那段）。
+   * 这是与旧实现最本质的区别：以前引用挂在输入卡顶部一排 chip 上（位置固定在顶部，
+   * 和正文分属两个存储），现在它是编辑器里的一个行内 atom（`QuoteNode`）——落在
+   * 用户此刻的光标位置，前后文字留在原处，可以「引用一段 → 接着写 → 再引一段」。
    *
-   * 挂上之后把焦点交给输入框：引用的下一步永远是「接着写自己的问题」。光标位置不用管
-   * ——引用不在正文里，正文里那个光标仍在用户离开的地方。
+   * 插完把焦点交给输入框：引用的下一步永远是「接着写自己的问题」。光标此时就在
+   * 引用之后，用户可以直接敲字。
    *
-   * 同一段文字重复引用直接忽略（连点两下「引用文本」不该出现两枚一样的 chip）。
-   *
-   * **落盘不能写在 `setQuotes` 的 updater 里**：`main.tsx` 挂着 `<StrictMode>`，updater
-   * 会被调用两次，写盘这种副作用会跟着跑两遍（而且 updater 必须纯）。所以先按闭包里的
-   * `quotes` 算出下一份，再 `setQuotes` + 落盘——引用列表只由本组件改，闭包里的值就是
-   * 最新的；`text` 同理（引用不动正文）。
+   * **同一段文字重复引用直接忽略**（连点两下「引用文本」不该插两枚一样的芯片）。
+   * 判据是当前混排内容里有没有完全相同的引用块——引用块可以在任意位置，所以要扫全。
    */
   useEffect(() => {
     if (!quoteRequest || quoteRequest.seq <= lastQuoteSeq.current) return;
     lastQuoteSeq.current = quoteRequest.seq;
     consumeQuoteRequest();
     const incoming = quoteRequest.text;
-    const current = quotesRef.current;
-    if (!current.includes(incoming)) {
-      const next = [...current, incoming];
-      setQuotes(next);
-      persistDraft(textRef.current, next);
+    const exists = valueRef.current.blocks.some((b) => b.kind === "quote" && b.text === incoming);
+    if (!exists) {
+      // 命令式插入：走编辑器，落在光标处，不重建整棵树（重建会丢掉用户此刻的光标）。
+      editorRef.current?.insertQuote(incoming);
     }
-    ref.current?.focus();
+    editorRef.current?.focus();
   }, [quoteRequest, consumeQuoteRequest]);
 
   /**
@@ -830,12 +958,13 @@ export function Composer({
   useEffect(() => {
     if (focusRequest <= 0 || focusRequest === lastFocusSeq.current) return;
     lastFocusSeq.current = focusRequest;
-    const el = ref.current;
-    if (!el) return;
-    el.focus();
-    const end = el.value.length;
-    el.setSelectionRange(end, end);
-    setCaret(end);
+    const handle = editorRef.current;
+    if (!handle) return;
+    handle.focus();
+    // 光标放到末尾：这与旧的 textarea 行为一致（`setSelectionRange(end, end)`），
+    // 只是这里要先把「末尾」换算成纯文本下标。
+    handle.setCaret(handle.getText().length);
+    setCaret(handle.getCaret());
   }, [focusRequest]);
 
   // 不在飞牛宿主里（独立浏览器 / TCP 直连端口）就别摆一个点了必然报错的入口；
@@ -1058,20 +1187,6 @@ export function Composer({
       )}
 
       <div ref={cardRef} className="composer-card px-3 pb-2.5 pt-2">
-        {/* 引用：对话区选中正文后挂上来的 chip。放在输入框**上方**（与待发送队列、
-            附件同一块区域），因为它属于「这条消息要带上的上下文」，不是正文的一部分。
-            chip 自己管主题色摘要、悬停全文与删除键（见 `QuoteChip`）。 */}
-        {quotes.length > 0 && (
-          <div className="mb-2 flex flex-wrap gap-1.5">
-            {quotes.map((q, i) => (
-              <QuoteChip
-                key={`${i}:${q.slice(0, 24)}`}
-                text={q}
-                onRemove={() => updateQuotes(quotes.filter((_, j) => j !== i))}
-              />
-            ))}
-          </div>
-        )}
         {/* 待发送：回合进行中提交的消息。放在输入框上方；点正文就地改，右侧箭头立刻发。 */}
         {queued.length > 0 && (
           <div className="mb-2 rounded-lg border border-line bg-panel/40">
@@ -1141,50 +1256,34 @@ export function Composer({
           disabled={disabled}
           onChange={(e) => void pickFiles(e.target.files)}
         />
-        <textarea
-          ref={ref}
-          rows={1}
-          value={text}
-          disabled={disabled}
-          onChange={(e) => {
-            updateText(e.target.value);
-            setCaret(e.target.selectionStart ?? e.target.value.length);
-          }}
-          onPaste={pasteFiles}
-          // 光标决定 `@` token 的范围：点一下、按方向键都要重新判断（不然菜单会
-          // 停留在上一个位置的候选上）。onSelect 覆盖选中变化，这两个覆盖光标。
-          onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
-          onClick={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
-          onKeyUp={(e) => {
-            if (skipCaretSync.current) {
-              skipCaretSync.current = false;
-              return;
-            }
-            setCaret(e.currentTarget.selectionStart ?? 0);
-          }}
-          onKeyDown={(e) => {
+        <ComposerEditor
+          handleRef={editorRef}
+          initial={value}
+          revision={valueRevision}
+          value={value}
+          onChange={onEditorChange}
+          onSubmit={(accelerated) => void submit(accelerated)}
+          onKey={(e: ComposerKeyEvent) => {
             // `@` 菜单开着时先由它仲裁：↑↓ 选候选、Tab 进目录、Enter 引用、Esc 关闭。
             // 两者的 token 语法互斥（`@` 后允许有正文，`/` 只在整条正文是 `/名字` 时才成立），
             // 但顺序仍要固定，免得两边都认领同一次 Esc。
             if (mention.handleKey(e)) {
               skipCaretSync.current = true;
-              return;
+              return true;
             }
             if (handleCommandKey(e)) {
               skipCaretSync.current = true;
-              return;
+              return true;
             }
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              // 主手势（Enter / 发送按钮）与 Ctrl/⌘+Enter 各用一档发送行为
-              // （设置 → 通用「繁忙时的发送行为」；空闲时两者都是「现在就发」，只有
-              // 队列里压着暂停的消息时主手势排在队尾，免得插到前面那条之前）。
-              void submit(e.ctrlKey || e.metaKey);
-            }
+            return false;
           }}
+          onPasteFiles={pasteFiles}
+          // 编辑器报光标位置：`@` 补全的 token 检测依赖它。旧 textarea 实现里是
+          // `onSelect` / `onClick` / `onKeyUp` 三处同步，现在统一由编辑器上报。
+          onCaret={setCaret}
+          disabled={disabled}
           placeholder={hint}
-          aria-label={t("消息输入框", "Message input")}
-          className="composer-textarea chat-text w-full bg-transparent px-1 leading-6 text-ink outline-none placeholder:text-faint disabled:cursor-not-allowed"
+          ariaLabel={t("消息输入框", "Message input")}
         />
 
         {/* 工具条是容器查询的容器：权限模式按钮按**这一行的宽度**折叠文本（不是视口），

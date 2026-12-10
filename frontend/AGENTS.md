@@ -88,6 +88,11 @@ src/
   lib/fnos.ts          飞牛宿主桥接：目录授权（authorizeUserFile）+ 回包归一化（纯函数部分可测）
   lib/mention.ts       输入框 `@` 引用语法：token 检测/格式化/替换/面包屑（纯函数，对齐 DSH grammar）
   lib/selectionQuote.ts 选中正文 → 引用 chip（`> ` 摘要/全文/序列化）+ 用户消息里的引用识别（纯函数）
+  lib/composerValue.ts 输入框的混排内容模型：草稿 ↔ block 序列 ↔ 发出去的 prompt（纯函数）。
+                       引用**与正文混排**（行内 atom），不再是挂在输入卡顶部的独立列表
+  test/composerInput.ts 输入框的测试辅助：在富文本编辑器里打字/插引用/放光标/按键。
+                       走编辑器自己的命令式接口（与产品中程序化插入同一条路径），
+                       因为 jsdom 走不通真实的 contentEditable 输入链路
   lib/commands.ts      输入框 `/` 指令补全：查询串判定 + 前缀优先排序 + 指令/技能分段（纯函数）
   lib/heroDots.ts      新对话页背景人像点阵：base64 位图 → 圆点（覆盖率 8 档，纯函数）
   lib/heroDots.data.ts 点阵数据（**生成物**，由 scripts/README.md 的步骤从一张立绘转出）
@@ -133,7 +138,13 @@ src/
                        / MentionMenu（@ 候选菜单）/ useMention（候选拉取、防抖与键盘仲裁）
                        / SelectionQuote（选中正文后浮出的「引用文本」：portal 浮层 + 选区定位，
                          只认 `data-quote-source` 里的选区；引用落到 store 的 quoteRequest）
-                       / QuoteChip（输入卡里那枚引用：品牌色摘要 + 悬停/点击看全文 + 删除键）
+                       / QuoteChip（那一枚引用芯片：品牌色摘要 + 悬停/点击看全文 + 删除键。
+                         `inline` 变体是它作为**编辑器行内 atom** 的形态，与前后文字同排）
+                       / ComposerEditor（输入框的富文本编辑器：Lexical 一个 decorator 节点
+                         = 一枚引用。正文与引用**混排**，引用插在光标处。Enter 发送、
+                         Shift+Enter 换行；`@`/`/` 菜单的键盘仲裁先于编辑器）
+                       / QuoteNode（行内引用节点：`isInline()`、`exportJSON` 带原文、
+                         `getTextContent()` 展开成 `> ` 引用块——发送路径靠它拿到正确文本）
                        / ImageLightbox（正文图片放大）
                        / UsageStats（轮数 / 总量 / 速度 + 占用环**整块一个按钮**，点开用量弹层）
                        / ResultBar / WorkspacePicker

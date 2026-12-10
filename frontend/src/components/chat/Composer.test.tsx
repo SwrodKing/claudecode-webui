@@ -5,6 +5,7 @@ import { moveDraft, readDraft, writeDraft } from "../../lib/drafts";
 import { resetBusyEnterCache, setBusyEnter } from "../../lib/busyEnter";
 import { useAppStore } from "../../store/useAppStore";
 import { SystemDialogs } from "../common/SystemDialogs";
+import { caretToEnd, inputText, lastEditor, pressKey, quoteInto, typeInto } from "../../test/composerInput";
 
 const pickFnosFiles = vi.fn();
 const canPickFnos = vi.fn();
@@ -94,8 +95,7 @@ describe("Composer 添加菜单", () => {
 
     fireEvent.click(screen.getByRole("menuitem", { name: /compact/ }));
 
-    const input = screen.getByRole("textbox", { name: "消息输入框" }) as HTMLTextAreaElement;
-    expect(input.value).toBe("/compact ");
+    expect(inputText()).toBe("/compact ");
   });
 
   it("从飞牛选中图片时读成附件", async () => {
@@ -126,8 +126,7 @@ describe("Composer 添加菜单", () => {
       fireEvent.click(screen.getByRole("menuitem", { name: /从飞牛选择/ }));
     });
 
-    const input = screen.getByRole("textbox", { name: "消息输入框" }) as HTMLTextAreaElement;
-    expect(input.value).toBe("/vol1/1000/docs/notes.md\n");
+    expect(inputText()).toBe("/vol1/1000/docs/notes.md\n");
     expect(readHostFile).not.toHaveBeenCalled();
   });
 
@@ -168,7 +167,6 @@ describe("Composer 添加菜单", () => {
 });
 
 describe("Composer 指令补全", () => {
-  const textarea = () => screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
   const rows = () => within(screen.getByLabelText("指令候选")).getAllByRole("listitem");
   /**
    * 一行里 `/<名字>` 那一段的正文。
@@ -192,7 +190,7 @@ describe("Composer 指令补全", () => {
         },
       ],
     });
-    fireEvent.change(screen.getByLabelText("消息输入框"), { target: { value: "/si" } });
+    typeInto("/si");
 
     expect(screen.getByText("精简改动过的代码")).toBeInTheDocument();
     expect(screen.queryByText(/Skill — Review/)).toBeNull();
@@ -202,7 +200,7 @@ describe("Composer 指令补全", () => {
     // 曾经 `.slice(0, 8)`：`+ → 指令` 里有的指令在 `/` 菜单里找不到。
     const many = Array.from({ length: 20 }, (_, i) => ({ name: `skill-${i}`, description: "" }));
     setup({ commands: many });
-    fireEvent.change(textarea(), { target: { value: "/" } });
+    typeInto("/");
 
     expect(rows()).toHaveLength(20);
     expect(screen.getByText("/skill-19")).toBeInTheDocument();
@@ -216,7 +214,7 @@ describe("Composer 指令补全", () => {
         { name: "config-help", description: "" },
       ],
     });
-    fireEvent.change(textarea(), { target: { value: "/config" } });
+    typeInto("/config");
 
     // `config` 想找的是 config-help；update-config 只是子串命中，不能排在它前面。
     expect(rowNames()).toEqual(["config-help", "update-config"]);
@@ -230,17 +228,16 @@ describe("Composer 指令补全", () => {
         { name: "model", description: "" },
       ],
     });
-    const input = textarea();
-    fireEvent.change(input, { target: { value: "/" } });
+    typeInto("/");
     expect(activeName()).toBe("compact");
 
-    fireEvent.keyDown(input, { key: "ArrowDown" });
+    pressKey({ key: "ArrowDown" });
     expect(activeName()).toBe("model");
-    fireEvent.keyDown(input, { key: "ArrowUp" });
+    pressKey({ key: "ArrowUp" });
     expect(activeName()).toBe("compact");
 
-    fireEvent.keyDown(input, { key: "Enter" });
-    expect(input.value).toBe("/compact ");
+    pressKey({ key: "Enter" });
+    expect(inputText()).toBe("/compact ");
   });
 
   it("↑ 在第一条时绕到末条", () => {
@@ -250,62 +247,57 @@ describe("Composer 指令补全", () => {
         { name: "model", description: "" },
       ],
     });
-    const input = textarea();
-    fireEvent.change(input, { target: { value: "/" } });
+    typeInto("/");
 
-    fireEvent.keyDown(input, { key: "ArrowUp" });
+    pressKey({ key: "ArrowUp" });
     expect(activeName()).toBe("model");
   });
 
   it("Esc 关掉菜单后不发送，正文原样保留", async () => {
     const onSend = vi.fn().mockResolvedValue(true);
     setup({ commands: [{ name: "compact", description: "" }], onSend });
-    const input = textarea();
-    fireEvent.change(input, { target: { value: "/" } });
-    fireEvent.keyDown(input, { key: "Escape" });
+    typeInto("/");
+    pressKey({ key: "Escape" });
     expect(screen.queryByLabelText("指令候选")).toBeNull();
-    expect(input.value).toBe("/");
+    expect(inputText()).toBe("/");
 
     // Esc 只关这一次：接着敲字（正文变了）菜单就该重新出现。
-    fireEvent.change(input, { target: { value: "/m" } });
+    typeInto("/m");
     expect(screen.getByLabelText("指令候选")).toBeInTheDocument();
     expect(onSend).not.toHaveBeenCalled();
   });
 
   it("Esc 之后删回同一个 /，菜单照样能再打开", () => {
     setup({ commands: [{ name: "compact", description: "" }] });
-    const input = textarea();
-    fireEvent.change(input, { target: { value: "/" } });
-    fireEvent.keyDown(input, { key: "Escape" });
+    typeInto("/");
+    pressKey({ key: "Escape" });
     expect(screen.queryByLabelText("指令候选")).toBeNull();
 
     // 敲一个字再退格删回来：正文又变成一模一样的 `/`，不能被当成「还关着」。
-    fireEvent.change(input, { target: { value: "/m" } });
-    fireEvent.change(input, { target: { value: "/" } });
+    typeInto("/m");
+    typeInto("/");
     expect(screen.getByLabelText("指令候选")).toBeInTheDocument();
   });
 
   it("敲出空格后菜单让位，Enter 照常发送", async () => {
     const onSend = vi.fn().mockResolvedValue(true);
     setup({ commands: [{ name: "compact", description: "" }], onSend });
-    const input = textarea();
-    fireEvent.change(input, { target: { value: "/compact " } });
+    typeInto("/compact ");
     expect(screen.queryByLabelText("指令候选")).toBeNull();
 
-    fireEvent.keyDown(input, { key: "Enter" });
+    pressKey({ key: "Enter" });
     expect(onSend).toHaveBeenCalledWith("/compact", [], undefined);
   });
 
   it("高亮行被滚进视野（指令多到超出一屏时键盘才看得见）", () => {
     const many = Array.from({ length: 20 }, (_, i) => ({ name: `skill-${i}`, description: "" }));
     setup({ commands: many });
-    const input = textarea();
-    fireEvent.change(input, { target: { value: "/" } });
+    typeInto("/");
 
     const spy = vi.fn();
     Element.prototype.scrollIntoView = spy;
     try {
-      fireEvent.keyDown(input, { key: "ArrowDown" });
+      pressKey({ key: "ArrowDown" });
       expect(spy).toHaveBeenCalled();
       // 滚的是高亮那一条（skill-1），不是列表顶部的 skill-0。
       const scrolled = spy.mock.instances[0] as HTMLElement;
@@ -324,7 +316,7 @@ describe("Composer 指令补全", () => {
         { name: "model", description: "", builtin: true },
       ],
     });
-    fireEvent.change(textarea(), { target: { value: "/" } });
+    typeInto("/");
 
     // 两段：指令那段先渲染（对齐 DSH 的第一屏），高亮也从第一行开始。
     expect(rowNames()).toEqual(["compact", "model", "vercel-react-best-practices"]);
@@ -335,7 +327,7 @@ describe("Composer 指令补全", () => {
 
   it("只有一档时不画分段标题（多一行标题只是白占高度）", () => {
     setup({ commands: [{ name: "compact", description: "", builtin: true }] });
-    fireEvent.change(textarea(), { target: { value: "/" } });
+    typeInto("/");
 
     expect(screen.queryByText("技能")).toBeNull();
     expect(screen.queryByText("指令")).toBeNull();
@@ -351,10 +343,9 @@ describe("Composer 指令补全", () => {
       description: "",
     }));
     const { rerender } = render(composerEl({ commands }));
-    const input = textarea();
-    fireEvent.change(input, { target: { value: "/" } });
-    fireEvent.keyDown(input, { key: "ArrowDown" });
-    fireEvent.keyDown(input, { key: "ArrowDown" });
+    typeInto("/");
+    pressKey({ key: "ArrowDown" });
+    pressKey({ key: "ArrowDown" });
     expect(activeName()).toBe("skill-2");
 
     // 换一份内容相同、身份不同的数组：等价于上层重渲染。
@@ -369,7 +360,7 @@ describe("Composer 指令补全", () => {
         { name: "my-skill", description: "" },
       ],
     });
-    fireEvent.change(textarea(), { target: { value: "/" } });
+    typeInto("/");
 
     const [builtinRow, skillRow] = rows();
     // 「压缩 compact」：中文含义在前，实际要敲的名字在后（对齐 DSH）。
@@ -388,7 +379,7 @@ describe("Composer 指令补全", () => {
     setup({
       commands: [{ name: "compact", description: "" }],
     });
-    fireEvent.change(textarea(), { target: { value: "/" } });
+    typeInto("/");
 
     expect(rowNames()).toEqual(["compact"]);
     // 只有技能一档：不画分段标题（画了也只是「技能」一个孤零零的标题）。
@@ -406,7 +397,7 @@ describe("Composer 指令补全", () => {
         },
       ],
     });
-    fireEvent.change(textarea(), { target: { value: "/" } });
+    typeInto("/");
 
     // 只写 overflow-y-auto 时另一轴会被算成 auto，于是整块列表横着滚；
     // overflow-x-hidden 必须显式写出来。
@@ -554,7 +545,6 @@ describe("Composer 权限模式", () => {
 
 
 describe("Composer 草稿", () => {
-  const textarea = () => screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
 
   beforeEach(() => {
     localStorage.clear();
@@ -562,21 +552,48 @@ describe("Composer 草稿", () => {
 
   it("重进前端（组件重新挂载）后草稿还在", () => {
     const first = setup({ draftKey: "s1" });
-    fireEvent.change(textarea(), { target: { value: "打了半天的提示词" } });
+    typeInto("打了半天的提示词");
     expect(readDraft("s1")).toBe("打了半天的提示词");
     first.unmount();
 
     setup({ draftKey: "s1" });
-    expect(textarea().value).toBe("打了半天的提示词");
+    expect(inputText()).toBe("打了半天的提示词");
+  });
+
+  it("混排顺序在重进前端后原样保住（引用夹在两段正文中间）", () => {
+    // 只存「正文 + 引用清单」的话，重进之后会变成「引用在前、正文在后」——那条
+    // 旧实现把混排的核心价值（位置）丢在了落盘这一步。位置全靠 `blocks`。
+    const first = setup({ draftKey: "s1" });
+    typeInto("先看这段 ");
+    quoteInto("引文");
+    // 光标此刻在引用之后，接着打就是「正文 → 引用 → 正文」。
+    act(() => lastEditor().insertText("你看呢"));
+    const before = JSON.stringify(lastEditor().getValue());
+    first.unmount();
+
+    setup({ draftKey: "s1" });
+    expect(JSON.stringify(lastEditor().getValue())).toBe(before);
+  });
+
+  it("升级前的旧草稿：正文保留，那排顶部引用按约定丢弃", () => {
+    // 老格式是 `{ text, quotes }`（没有 `blocks`）。旧顶排 chip 没有位置信息，
+    // 硬塞进正文开头会让用户在不知情时多引用一段话——用户明确选择丢弃。
+    localStorage.setItem(
+      "ccweb-drafts",
+      JSON.stringify({ s1: { text: "旧草稿的正文", quotes: ["旧引用"], at: Date.now() } }),
+    );
+    setup({ draftKey: "s1" });
+    expect(inputText()).toBe("旧草稿的正文");
+    expect(lastEditor().getValue().blocks.some((b) => b.kind === "quote")).toBe(false);
   });
 
   it("发送成功后草稿一并清掉，不留空壳", async () => {
     const onSend = vi.fn().mockResolvedValue(true);
     setup({ onSend, draftKey: "s1" });
-    fireEvent.change(textarea(), { target: { value: "你好" } });
-    fireEvent.keyDown(textarea(), { key: "Enter" });
+    typeInto("你好");
+    pressKey({ key: "Enter" });
 
-    await waitFor(() => expect(textarea().value).toBe(""));
+    await waitFor(() => expect(inputText()).toBe(""));
     expect(readDraft("s1")).toBe("");
   });
 
@@ -584,19 +601,19 @@ describe("Composer 草稿", () => {
     writeDraft("s1", "属于 s1");
     writeDraft("s2", "属于 s2");
     const { rerender } = render(composerEl({ draftKey: "s1" }));
-    expect(textarea().value).toBe("属于 s1");
+    expect(inputText()).toBe("属于 s1");
 
     rerender(composerEl({ draftKey: "s2" }));
-    expect(textarea().value).toBe("属于 s2");
+    expect(inputText()).toBe("属于 s2");
 
     rerender(composerEl({ draftKey: "s1" }));
-    expect(textarea().value).toBe("属于 s1");
+    expect(inputText()).toBe("属于 s1");
   });
 
   it("还没建会话（按工作区存的草稿）也照样恢复", () => {
     writeDraft("ws:/work", "新对话页打的字");
     setup({ draftKey: "ws:/work" });
-    expect(textarea().value).toBe("新对话页打的字");
+    expect(inputText()).toBe("新对话页打的字");
   });
 
   // 草稿只存正文（见 lib/drafts.ts 的文件头）：附件是 File/base64，既落不了盘也不该
@@ -604,10 +621,9 @@ describe("Composer 草稿", () => {
   // 对话里（用户报的「粘贴的图片草稿在切换任意对话时都在输入框」）。
   it("切对话时输入框里的图片附件一并清掉", async () => {
     const { rerender } = render(composerEl({ draftKey: "s1" }));
-    const input = screen.getByLabelText("消息输入框");
     const png = new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" });
     await act(async () => {
-      fireEvent.paste(input, { clipboardData: { items: [], files: [png] } });
+      fireEvent.paste(screen.getByLabelText("消息输入框") as HTMLElement, { clipboardData: { items: [], files: [png] } });
     });
     expect(await screen.findByText("shot.png")).toBeInTheDocument();
 
@@ -631,63 +647,61 @@ describe("Composer 草稿", () => {
     const { rerender } = render(composerEl({ draftKey: "ws:/work", onSend }, onSend));
     rerenderWithNewKey = () => rerender(composerEl({ draftKey: "s-new", onSend }, onSend));
 
-    fireEvent.change(textarea(), { target: { value: text } });
-    fireEvent.keyDown(textarea(), { key: "Enter" });
+    typeInto(text);
+    pressKey({ key: "Enter" });
 
     await waitFor(() => expect(onSend).toHaveBeenCalled());
-    await waitFor(() => expect(textarea().value).toBe(""));
+    await waitFor(() => expect(inputText()).toBe(""));
     expect(readDraft("s-new")).toBe("");
   });
 });
 
 describe("Composer 发送结果", () => {
-  const textarea = () => screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
 
   it("发送失败时保留草稿与附件，不清空输入框", async () => {
     const onSend = vi.fn().mockResolvedValue(false);
     setup({ onSend });
-    fireEvent.change(textarea(), { target: { value: "这段提示词不能丢" } });
-    fireEvent.keyDown(textarea(), { key: "Enter" });
+    typeInto("这段提示词不能丢");
+    pressKey({ key: "Enter" });
 
     await waitFor(() => expect(onSend).toHaveBeenCalled());
-    expect(textarea().value).toBe("这段提示词不能丢");
+    expect(inputText()).toBe("这段提示词不能丢");
   });
 
   it("发送成功后才清空输入框", async () => {
     const onSend = vi.fn().mockResolvedValue(true);
     setup({ onSend });
-    fireEvent.change(textarea(), { target: { value: "你好" } });
-    fireEvent.keyDown(textarea(), { key: "Enter" });
+    typeInto("你好");
+    pressKey({ key: "Enter" });
 
-    await waitFor(() => expect(textarea().value).toBe(""));
+    await waitFor(() => expect(inputText()).toBe(""));
   });
 
   it("会话未就绪（sendBlocked）时 Enter 不发请求", () => {
     const onSend = vi.fn().mockResolvedValue(true);
     setup({ onSend, sendBlocked: true });
-    fireEvent.change(textarea(), { target: { value: "在线吗" } });
-    fireEvent.keyDown(textarea(), { key: "Enter" });
+    typeInto("在线吗");
+    pressKey({ key: "Enter" });
 
     expect(onSend).not.toHaveBeenCalled();
-    expect(textarea().value).toBe("在线吗");
+    expect(inputText()).toBe("在线吗");
   });
 
   // 发不出去时要说清为什么：目录未授权既不是断线、也不会自己重连，
   // 提示语由 ChatPane 算好传进来（`connHint`），Composer 只负责摆出来。
   it("sendBlocked 时提示用调用方给的说法", () => {
     setup({ sendBlocked: true, connHint: "该目录未授权，添加为工作区后才能继续对话" });
-    expect(screen.getByPlaceholderText("该目录未授权，添加为工作区后才能继续对话")).toBeInTheDocument();
+    expect(screen.getByLabelText("消息输入框")).toHaveAttribute("aria-placeholder", "该目录未授权，添加为工作区后才能继续对话");
   });
 
   it("sendBlocked 但没给说法时不编一句「正在重连…」", () => {
     setup({ sendBlocked: true });
-    expect(screen.queryByPlaceholderText("正在重连…")).not.toBeInTheDocument();
-    expect(screen.getByPlaceholderText("这条对话暂时发不出去")).toBeInTheDocument();
+    expect(screen.getByLabelText("消息输入框")).not.toHaveAttribute("aria-placeholder", "正在重连…");
+    expect(screen.getByLabelText("消息输入框")).toHaveAttribute("aria-placeholder", "这条对话暂时发不出去");
   });
 });
 
 describe("Composer 发送后收起软键盘", () => {
-  const textarea = () => screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
 
   /** 桩成「有没有精确指针」那一份判定（`lib/pointer` 只看 `matches`）。 */
   function stubPointer(fine: boolean) {
@@ -705,8 +719,9 @@ describe("Composer 发送后收起软键盘", () => {
     vi.unstubAllGlobals();
   });
 
+  /** 点一下输入框（真实交互里点它才聚焦，`@` 补全与 Enter 发送都要求焦点在里面）。 */
   const focusInput = () => {
-    const el = textarea();
+    const el = screen.getByLabelText("消息输入框") as HTMLElement;
     el.focus();
     expect(document.activeElement).toBe(el);
     return el;
@@ -717,23 +732,25 @@ describe("Composer 发送后收起软键盘", () => {
     const onSend = vi.fn().mockResolvedValue(true);
     setup({ onSend });
     const el = focusInput();
-    fireEvent.change(el, { target: { value: "你好" } });
-    fireEvent.keyDown(el, { key: "Enter" });
+    typeInto("你好");
+    pressKey({ key: "Enter" });
 
     await waitFor(() => expect(onSend).toHaveBeenCalled());
     await waitFor(() => expect(document.activeElement).not.toBe(el));
   });
 
-  it("触屏：进待发送队列之后同样收起键盘", () => {
+  it("触屏：进待发送队列之后同样收起键盘", async () => {
     stubPointer(false);
     const onQueue = vi.fn(() => true);
     setup({ busy: true, onQueue });
     const el = focusInput();
-    fireEvent.change(el, { target: { value: "改成不用 lodash" } });
-    fireEvent.keyDown(el, { key: "Enter" });
+    typeInto("改成不用 lodash");
+    pressKey({ key: "Enter" });
 
     expect(onQueue).toHaveBeenCalled();
-    expect(document.activeElement).not.toBe(el);
+    // 收焦点排在清空之后的微任务里（编辑器重建那次提交会把焦点还回输入框，
+    // 见 `submit` 里的说明），所以这里等一拍。
+    await waitFor(() => expect(document.activeElement).not.toBe(el));
   });
 
   it("发送失败（草稿保留）不动焦点", async () => {
@@ -741,8 +758,8 @@ describe("Composer 发送后收起软键盘", () => {
     const onSend = vi.fn().mockResolvedValue(false);
     setup({ onSend });
     const el = focusInput();
-    fireEvent.change(el, { target: { value: "这段提示词不能丢" } });
-    fireEvent.keyDown(el, { key: "Enter" });
+    typeInto("这段提示词不能丢");
+    pressKey({ key: "Enter" });
 
     await waitFor(() => expect(onSend).toHaveBeenCalled());
     expect(document.activeElement).toBe(el);
@@ -752,17 +769,16 @@ describe("Composer 发送后收起软键盘", () => {
     stubPointer(true);
     const onSend = vi.fn().mockResolvedValue(true);
     setup({ onSend });
-    const el = focusInput();
-    fireEvent.change(el, { target: { value: "你好" } });
-    fireEvent.keyDown(el, { key: "Enter" });
+    focusInput();
+    typeInto("你好");
+    pressKey({ key: "Enter" });
 
-    await waitFor(() => expect(textarea().value).toBe(""));
-    expect(document.activeElement).toBe(textarea());
+    await waitFor(() => expect(inputText()).toBe(""));
+    expect(document.activeElement).toBe(screen.getByLabelText("消息输入框"));
   });
 });
 
 describe("Composer 待发送队列", () => {
-  const textarea = () => screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
   const queuedItem = { id: "q1", text: "改成不用 lodash", attachments: [], label: "附件：", ts: 1 };
 
   it("回合进行中 Enter 只入队：不写 stdin，也不清空成没提交", () => {
@@ -770,13 +786,13 @@ describe("Composer 待发送队列", () => {
     const onQueue = vi.fn(() => true);
     setup({ onSend, onQueue, busy: true });
 
-    fireEvent.change(textarea(), { target: { value: "改成不用 lodash" } });
-    fireEvent.keyDown(textarea(), { key: "Enter" });
+    typeInto("改成不用 lodash");
+    pressKey({ key: "Enter" });
 
     expect(onQueue).toHaveBeenCalledWith("改成不用 lodash", []);
     expect(onSend).not.toHaveBeenCalled();
     // 已交给队列，草稿清空（内容在输入框上方的待发送里）。
-    expect(textarea().value).toBe("");
+    expect(inputText()).toBe("");
   });
 
   it("Ctrl+Enter 才是立刻插话", () => {
@@ -784,8 +800,8 @@ describe("Composer 待发送队列", () => {
     const onQueue = vi.fn(() => true);
     setup({ onSend, onQueue, busy: true });
 
-    fireEvent.change(textarea(), { target: { value: "先别改测试" } });
-    fireEvent.keyDown(textarea(), { key: "Enter", ctrlKey: true });
+    typeInto("先别改测试");
+    pressKey({ key: "Enter", ctrlKey: true });
 
     // 进行中的 Ctrl+Enter 必须标 priority=now：不带的话 CLI 只会等这一轮收尾。
     expect(onSend).toHaveBeenCalledWith("先别改测试", [], { priority: "now" });
@@ -806,6 +822,7 @@ describe("Composer 待发送队列", () => {
     setup({ busy: true, queued: [queuedItem], onEditQueued, onEditingQueued });
 
     fireEvent.click(screen.getByText("改成不用 lodash"));
+    // 待发送队列的就地编辑框仍是普通 textarea（它不是主输入框，不需要混排）。
     const editor = screen.getByLabelText("编辑待发送消息") as HTMLTextAreaElement;
     expect(editor.value).toBe("改成不用 lodash");
     // 编辑期间要让后端按住自动发送，别把改到一半的旧文本发出去。
@@ -818,7 +835,7 @@ describe("Composer 待发送队列", () => {
     expect(screen.queryByLabelText("编辑待发送消息")).toBeNull();
     expect(onEditingQueued).toHaveBeenLastCalledWith(null);
     // 正文编辑不影响主输入框的草稿。
-    expect(textarea().value).toBe("");
+    expect(inputText()).toBe("");
   });
 
   it("Shift+Enter 换行、Esc 取消不保存", () => {
@@ -826,8 +843,9 @@ describe("Composer 待发送队列", () => {
     setup({ busy: true, queued: [queuedItem], onEditQueued });
 
     fireEvent.click(screen.getByText("改成不用 lodash"));
-    const editor = screen.getByLabelText("编辑待发送消息") as HTMLTextAreaElement;
 
+    // 队列编辑框自己处理 Enter / Esc（主输入框的 `pressKey` 打不到它）。
+    const editor = screen.getByLabelText("编辑待发送消息") as HTMLTextAreaElement;
     fireEvent.keyDown(editor, { key: "Enter", shiftKey: true });
     expect(onEditQueued).not.toHaveBeenCalled();
     expect(screen.getByLabelText("编辑待发送消息")).toBeInTheDocument();
@@ -904,7 +922,7 @@ describe("Composer 待发送队列", () => {
     expect(screen.queryByRole("button", { name: "发送并排队" })).toBeNull();
     expect(screen.getByRole("button", { name: "中断本轮" })).toBeInTheDocument();
 
-    fireEvent.change(textarea(), { target: { value: "哈喽" } });
+    typeInto("哈喽");
     const send = screen.getByRole("button", { name: "发送并排队" });
     expect(screen.getByRole("button", { name: "中断本轮" })).toBeInTheDocument();
 
@@ -912,16 +930,16 @@ describe("Composer 待发送队列", () => {
     // 点发送 = 排队（不是立刻写 stdin），点完草稿清空、本轮继续跑。
     expect(onQueue).toHaveBeenCalledWith("哈喽", []);
     expect(onSend).not.toHaveBeenCalled();
-    expect(textarea().value).toBe("");
+    expect(inputText()).toBe("");
     expect(screen.getByRole("button", { name: "中断本轮" })).toBeInTheDocument();
   });
 
   it("进行中草稿清空后，发送按钮收起、只剩中断", () => {
     setup({ busy: true });
-    fireEvent.change(textarea(), { target: { value: "写点什么" } });
+    typeInto("写点什么");
     expect(screen.getByRole("button", { name: "发送并排队" })).toBeInTheDocument();
 
-    fireEvent.change(textarea(), { target: { value: "   " } });
+    typeInto("   ");
     expect(screen.queryByRole("button", { name: "发送并排队" })).toBeNull();
     expect(screen.getByRole("button", { name: "中断本轮" })).toBeInTheDocument();
   });
@@ -941,7 +959,6 @@ describe("Composer 待发送队列", () => {
 // 「繁忙时的发送行为」（设置 → 通用的那一行）：Enter 与右下角发送按钮共用一档，
 // Ctrl/⌘+Enter 永远用另一档。默认排队（与加入这条偏好之前一致），切到插话后两个手势互换。
 describe("Composer 繁忙时的发送行为", () => {
-  const textarea = () => screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
 
   it("偏好插话：Enter 直接写 stdin（priority=now），不经过队列", async () => {
     setBusyEnter("steer");
@@ -949,9 +966,9 @@ describe("Composer 繁忙时的发送行为", () => {
     const onQueue = vi.fn(() => true);
     setup({ onSend, onQueue, busy: true });
 
-    fireEvent.change(textarea(), { target: { value: "先别改测试" } });
+    typeInto("先别改测试");
     await act(async () => {
-      fireEvent.keyDown(textarea(), { key: "Enter" });
+      pressKey({ key: "Enter" });
     });
 
     expect(onSend).toHaveBeenCalledWith("先别改测试", [], { priority: "now" });
@@ -964,8 +981,8 @@ describe("Composer 繁忙时的发送行为", () => {
     const onQueue = vi.fn(() => true);
     setup({ onSend, onQueue, busy: true });
 
-    fireEvent.change(textarea(), { target: { value: "改成不用 lodash" } });
-    fireEvent.keyDown(textarea(), { key: "Enter", ctrlKey: true });
+    typeInto("改成不用 lodash");
+    pressKey({ key: "Enter", ctrlKey: true });
 
     expect(onQueue).toHaveBeenCalledWith("改成不用 lodash", []);
     expect(onSend).not.toHaveBeenCalled();
@@ -977,7 +994,7 @@ describe("Composer 繁忙时的发送行为", () => {
     const onQueue = vi.fn(() => true);
     setup({ onSend, onQueue, busy: true });
 
-    fireEvent.change(textarea(), { target: { value: "哈喽" } });
+    typeInto("哈喽");
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "发送并插话" }));
     });
@@ -994,16 +1011,16 @@ describe("Composer 繁忙时的发送行为", () => {
     const paused = [{ id: "q1", text: "旧的", attachments: [], label: "附件：", ts: 1 }];
     setup({ onSend, onQueue, busy: false, queued: paused });
 
-    fireEvent.change(textarea(), { target: { value: "新的" } });
+    typeInto("新的");
     await act(async () => {
-      fireEvent.keyDown(textarea(), { key: "Enter" });
+      pressKey({ key: "Enter" });
     });
     expect(onQueue).toHaveBeenCalledWith("新的", []);
     expect(onSend).not.toHaveBeenCalled();
 
-    fireEvent.change(textarea(), { target: { value: "立刻发" } });
+    typeInto("立刻发");
     await act(async () => {
-      fireEvent.keyDown(textarea(), { key: "Enter", ctrlKey: true });
+      pressKey({ key: "Enter", ctrlKey: true });
     });
     expect(onSend).toHaveBeenCalledWith("立刻发", [], undefined);
   });
@@ -1013,9 +1030,9 @@ describe("Composer 繁忙时的发送行为", () => {
     const onSend = vi.fn().mockResolvedValue(true);
     setup({ onSend, busy: false });
 
-    fireEvent.change(textarea(), { target: { value: "第一句" } });
+    typeInto("第一句");
     await act(async () => {
-      fireEvent.keyDown(textarea(), { key: "Enter" });
+      pressKey({ key: "Enter" });
     });
 
     expect(onSend).toHaveBeenCalledWith("第一句", [], undefined);
@@ -1036,13 +1053,11 @@ describe("Composer @ 文件引用", () => {
     })),
   });
 
-  /** 输入正文并把光标放到末尾（fireEvent.change 不保证 selectionStart）。 */
+  /** 输入正文并把光标放到末尾（`@` 补全要从行尾开始敲才能命中 token）。 */
   const typeAtEnd = (value: string) => {
-    const input = screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value } });
-    input.setSelectionRange(value.length, value.length);
-    fireEvent.select(input);
-    return input;
+    typeInto(value);
+    caretToEnd();
+    return screen.getByLabelText("消息输入框") as HTMLElement;
   };
 
   beforeEach(() => {
@@ -1084,11 +1099,11 @@ describe("Composer @ 文件引用", () => {
       .mockResolvedValueOnce(listing([{ path: "src/main.go", type: "file" }]));
     setup({ cwd: "/ws" });
 
-    const input = typeAtEnd("@");
+    typeAtEnd("@");
     await screen.findByText("src/");
-    fireEvent.keyDown(input, { key: "Tab" });
+    pressKey({ key: "Tab" });
 
-    expect(input.value).toBe("@src/");
+    expect(inputText()).toBe("@src/");
     expect(await screen.findByText("main.go")).toBeInTheDocument();
     expect(completePaths).toHaveBeenLastCalledWith("/ws", "src/", expect.anything());
   });
@@ -1098,24 +1113,46 @@ describe("Composer @ 文件引用", () => {
     const onSend = vi.fn().mockResolvedValue(true);
     setup({ cwd: "/ws", onSend });
 
-    const input = typeAtEnd("@REA");
+    typeAtEnd("@REA");
     await screen.findByText("README.md");
-    fireEvent.keyDown(input, { key: "Enter" });
+    pressKey({ key: "Enter" });
 
-    expect(input.value).toBe("@README.md ");
+    // 用 `waitFor`：插入（`applyDraft` → 重建）是异步提交的，全量并发跑时偶尔
+    // 断言赶在重建落地之前（实测：`expected '@REA' to be '@README.md '`）。
+    await waitFor(() => expect(inputText()).toBe("@README.md "));
     expect(onSend).not.toHaveBeenCalled();
   });
 
-  it("点目录行的 Tab 提示同样进入该目录", async () => {
+  it("点目录行的 Tab 提示同样进入该目录，且菜单继续列这一层", async () => {
     completePaths
       .mockResolvedValueOnce(listing([{ path: "src", type: "dir" }]))
-      .mockResolvedValueOnce(listing([]));
+      .mockResolvedValueOnce(listing([{ path: "src/main.go", type: "file" }]));
     setup({ cwd: "/ws" });
 
-    const input = typeAtEnd("@s");
+    typeAtEnd("@s");
     fireEvent.click(await screen.findByRole("button", { name: "进入 src" }));
 
-    expect(input.value).toBe("@src/");
+    expect(inputText()).toBe("@src/");
+    // **菜单必须还在、并且真的往下钻了一层**：进入目录只是把查询串换成这一层。
+    // 用户报过「点进入按钮选择器就关了」——原来的用例只断言了正文，把这条漏了。
+    // 两个失败点各对应一处修复：
+    // ① 焦点被按钮抢走（`pointerdown` 没拦）→ 菜单直接关；
+    // ② 重建后 caret 落回 0/旧长度 → token 判不到 `@src/`，菜单留着但不换层。
+    expect(screen.getByLabelText("文件引用候选")).toBeInTheDocument();
+    expect(await screen.findByText("main.go")).toBeInTheDocument();
+    expect(completePaths).toHaveBeenLastCalledWith("/ws", "src/", expect.anything());
+  });
+
+  it("按下进入按钮时不让焦点离开输入框（触屏/WebView 不派发 mousedown）", async () => {
+    completePaths.mockResolvedValueOnce(listing([{ path: "src", type: "dir" }]));
+    setup({ cwd: "/ws" });
+
+    typeAtEnd("@s");
+    const enter = await screen.findByRole("button", { name: "进入 src" });
+    // `pointerdown` 的默认行为会被拦掉（否则焦点离开编辑器，`@` token 判定失效，
+    // 菜单当场收起）。`fireEvent` 返回 false 表示这次事件已被 preventDefault。
+    expect(fireEvent.pointerDown(enter)).toBe(false);
+    expect(fireEvent.mouseDown(enter)).toBe(false);
   });
 
   it("Esc 关掉菜单后 Enter 照常发送原文", async () => {
@@ -1123,12 +1160,12 @@ describe("Composer @ 文件引用", () => {
     const onSend = vi.fn().mockResolvedValue(true);
     setup({ cwd: "/ws", onSend });
 
-    const input = typeAtEnd("@x");
+    typeAtEnd("@x");
     await screen.findByText("README.md");
-    fireEvent.keyDown(input, { key: "Escape" });
+    pressKey({ key: "Escape" });
     expect(screen.queryByText("README.md")).toBeNull();
 
-    fireEvent.keyDown(input, { key: "Enter" });
+    pressKey({ key: "Enter" });
     expect(onSend).toHaveBeenCalledWith("@x", [], undefined);
   });
 
@@ -1137,10 +1174,10 @@ describe("Composer @ 文件引用", () => {
     pickFnosFiles.mockResolvedValue({ state: "ok", paths: ["/vol1/1000/docs/notes.md"] });
     setup({ cwd: "/ws" });
 
-    const input = typeAtEnd("@no");
+    typeAtEnd("@no");
     fireEvent.click(await screen.findByRole("button", { name: /从飞牛选择/ }));
 
-    await waitFor(() => expect(input.value).toBe("@/vol1/1000/docs/notes.md\n"));
+    await waitFor(() => expect(inputText()).toBe("@/vol1/1000/docs/notes.md\n"));
     expect(pickFnosFiles).toHaveBeenCalled();
     expect(readHostFile).not.toHaveBeenCalled();
   });
@@ -1155,28 +1192,28 @@ describe("Composer @ 文件引用", () => {
     const onSend = vi.fn().mockResolvedValue(true);
     setup({ cwd: "/ws", onSend });
 
-    const input = typeAtEnd("@");
+    typeAtEnd("@");
     await screen.findByText("src/");
 
     const rows = within(screen.getByLabelText("文件引用候选")).getAllByRole("listitem");
     expect(rows[0]).toHaveTextContent("从飞牛选择");
     // 敲完 `@` 直接回车是引用第一个文件，不能被带进飞牛选择器。
-    fireEvent.keyDown(input, { key: "Enter" });
+    pressKey({ key: "Enter" });
     expect(pickFnosFiles).not.toHaveBeenCalled();
-    expect(input.value).toBe("@src/ ");
+    expect(inputText()).toBe("@src/ ");
   });
 
   it("Esc 关掉后删掉 @ 重新敲，菜单能再打开", async () => {
     completePaths.mockResolvedValue(listing([{ path: "README.md", type: "file" }]));
     setup({ cwd: "/ws" });
 
-    const input = typeAtEnd("@");
+    typeAtEnd("@");
     await screen.findByText("README.md");
-    fireEvent.keyDown(input, { key: "Escape" });
+    pressKey({ key: "Escape" });
     expect(screen.queryByText("README.md")).toBeNull();
 
     // 删掉再敲：同一个位置、同一个查询串，tokenKey 与上次完全一样。
-    typeAtEnd("");
+    typeInto("");
     typeAtEnd("@");
 
     expect(await screen.findByText("README.md")).toBeInTheDocument();
@@ -1184,16 +1221,16 @@ describe("Composer @ 文件引用", () => {
 });
 
 describe("Composer 粘贴图片", () => {
-  const paste = (input: HTMLElement, items: unknown[], files: File[]) =>
-    fireEvent.paste(input, { clipboardData: { items, files } });
+  /** 往输入框里粘贴（items 是 dataTransfer 的项，files 是同时带的文件）。 */
+  const paste = (items: unknown[], files: File[]) =>
+    fireEvent.paste(screen.getByLabelText("消息输入框") as HTMLElement, { clipboardData: { items, files } });
 
   it("截图粘贴直接变成附件，没有文件名时补一个", async () => {
     setup();
-    const input = screen.getByLabelText("消息输入框");
     const png = new File([new Uint8Array([137, 80, 78, 71])], "", { type: "image/png" });
 
     await act(async () => {
-      paste(input, [{ kind: "file", getAsFile: () => png }], []);
+      paste([{ kind: "file", getAsFile: () => png }], []);
     });
 
     expect(await screen.findByText(/^clipboard-\d{8}-\d{6}\.png$/)).toBeInTheDocument();
@@ -1202,11 +1239,10 @@ describe("Composer 粘贴图片", () => {
 
   it("带名字的文件沿用原名", async () => {
     setup();
-    const input = screen.getByLabelText("消息输入框");
     const png = new File([new Uint8Array([137, 80, 78, 71])], "shot.png", { type: "image/png" });
 
     await act(async () => {
-      paste(input, [], [png]);
+      paste([], [png]);
     });
 
     expect(await screen.findByText("shot.png")).toBeInTheDocument();
@@ -1214,9 +1250,8 @@ describe("Composer 粘贴图片", () => {
 
   it("纯文本粘贴不产生附件", () => {
     setup();
-    const input = screen.getByLabelText("消息输入框");
 
-    paste(input, [{ kind: "string", getAsFile: () => null }], []);
+    paste([{ kind: "string", getAsFile: () => null }], []);
 
     expect(screen.queryByText(/^clipboard-/)).toBeNull();
     expect(screen.queryByLabelText(/^移除 /)).toBeNull();
@@ -1225,10 +1260,9 @@ describe("Composer 粘贴图片", () => {
 
 describe("Composer 附件预览", () => {
   const pasteImage = async (name: string, type = "image/png") => {
-    const input = screen.getByLabelText("消息输入框");
     const file = new File([new Uint8Array([137, 80, 78, 71])], name, { type });
     await act(async () => {
-      fireEvent.paste(input, { clipboardData: { items: [], files: [file] } });
+      fireEvent.paste(screen.getByLabelText("消息输入框") as HTMLElement, { clipboardData: { items: [], files: [file] } });
     });
   };
 
@@ -1260,10 +1294,9 @@ describe("Composer 附件预览", () => {
 
   it("非图片附件不给预览按钮", async () => {
     setup();
-    const input = screen.getByLabelText("消息输入框");
     const file = new File([new TextEncoder().encode("hello")], "notes.txt", { type: "text/plain" });
     await act(async () => {
-      fireEvent.paste(input, { clipboardData: { items: [], files: [file] } });
+      fireEvent.paste(screen.getByLabelText("消息输入框") as HTMLElement, { clipboardData: { items: [], files: [file] } });
     });
 
     expect(await screen.findByText("notes.txt")).toBeInTheDocument();
@@ -1272,8 +1305,6 @@ describe("Composer 附件预览", () => {
 });
 
 describe("Composer 引用到对话", () => {
-  const textarea = () => screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
-
   it("把绝对路径折成相对会话 cwd 的 @ 引用并消费请求", async () => {
     setup({ cwd: "/ws" });
 
@@ -1281,7 +1312,7 @@ describe("Composer 引用到对话", () => {
       useAppStore.getState().requestMention("/ws/src/main.go", "file");
     });
 
-    await waitFor(() => expect(textarea().value).toBe("@src/main.go "));
+    await waitFor(() => expect(inputText()).toBe("@src/main.go "));
     expect(useAppStore.getState().mentionRequest).toBeNull();
   });
 
@@ -1291,17 +1322,16 @@ describe("Composer 引用到对话", () => {
     act(() => {
       useAppStore.getState().requestMention("/ws/docs", "dir");
     });
-    await waitFor(() => expect(textarea().value).toBe("@docs/ "));
+    await waitFor(() => expect(inputText()).toBe("@docs/ "));
 
     act(() => {
       useAppStore.getState().requestMention("/vol1/other/a.png", "file");
     });
-    await waitFor(() => expect(textarea().value).toBe("@docs/ @/vol1/other/a.png "));
+    await waitFor(() => expect(inputText()).toBe("@docs/ @/vol1/other/a.png "));
   });
 });
 
 describe("Composer 引用选中文本", () => {
-  const textarea = () => screen.getByLabelText("消息输入框") as HTMLTextAreaElement;
 
   it("引用挂成 chip，不写进 textarea", async () => {
     setup({ cwd: "/ws" });
@@ -1313,7 +1343,7 @@ describe("Composer 引用选中文本", () => {
     const chip = await screen.findByRole("button", { name: /^引用：/ });
     // chip 上是压成一行的摘要，不是原文的多行
     expect(chip.textContent).toBe("被引用的一段 第二行");
-    expect(textarea().value).toBe("");
+    expect(inputText()).toBe("");
     expect(useAppStore.getState().quoteRequest).toBeNull();
   });
 
@@ -1347,17 +1377,40 @@ describe("Composer 引用选中文本", () => {
     expect(screen.queryByRole("button", { name: /^引用：/ })).toBeNull();
   });
 
-  it("发送时把引用展开成 Markdown 引用块，正文在前还是后按约定（引用在前）", async () => {
+  it("发送时把引用展开成 Markdown 引用块，位置就是它在输入框里的位置", async () => {
     const onSend = vi.fn(async () => true);
     setup({ cwd: "/ws", onSend });
-    fireEvent.change(textarea(), { target: { value: "我的问题：" } });
+    typeInto("我的问题：");
 
     act(() => {
       useAppStore.getState().requestQuote("被引用的一段");
     });
     await screen.findByRole("button", { name: "引用：被引用的一段" });
 
-    fireEvent.keyDown(textarea(), { key: "Enter" });
+    pressKey({ key: "Enter" });
+    // **引用落在光标处**（用户已经打完「我的问题：」，光标在末尾），所以顺序是
+    // 「正文在前、引用在后」。旧实现把引用固定摆在最前面（正文分开存），
+    // 混排之后位置由用户决定——「先引用再提问」就把引用打在前面。
+    await waitFor(() =>
+      expect(onSend).toHaveBeenCalledWith("我的问题：\n\n> 被引用的一段", [], undefined),
+    );
+  });
+
+  it("先引用再打字：引用在前、正文在后（与用户看到的顺序一致）", async () => {
+    const onSend = vi.fn(async () => true);
+    setup({ cwd: "/ws", onSend });
+
+    // 空输入框里先引，再接着打问题——这是「引用一下，然后问我」的自然写法。
+    act(() => {
+      useAppStore.getState().requestQuote("被引用的一段");
+    });
+    await screen.findByRole("button", { name: "引用：被引用的一段" });
+    // 光标此刻在引用之后（插入把光标放到片段末尾），接着打就是「引用 + 问题」。
+    act(() => {
+      lastEditor().insertText("\n\n我的问题：");
+    });
+
+    pressKey({ key: "Enter" });
     await waitFor(() =>
       expect(onSend).toHaveBeenCalledWith("> 被引用的一段\n\n我的问题：", [], undefined),
     );
@@ -1372,7 +1425,7 @@ describe("Composer 引用选中文本", () => {
     });
     await screen.findByRole("button", { name: "引用：只有引用" });
 
-    fireEvent.keyDown(textarea(), { key: "Enter" });
+    pressKey({ key: "Enter" });
     await waitFor(() => expect(onSend).toHaveBeenCalledWith("> 只有引用", [], undefined));
   });
 
@@ -1384,6 +1437,6 @@ describe("Composer 引用选中文本", () => {
     // requestQuote 自己就把空白挡掉了：连请求都不产生。
     expect(useAppStore.getState().quoteRequest).toBeNull();
     expect(screen.queryByRole("button", { name: /^引用：/ })).toBeNull();
-    expect(textarea().value).toBe("");
+    expect(inputText()).toBe("");
   });
 });

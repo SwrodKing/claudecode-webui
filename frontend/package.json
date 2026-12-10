@@ -11,11 +11,15 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@lexical/react": "^0.54.0",
+    "@lexical/selection": "^0.54.0",
+    "@lexical/utils": "^0.54.0",
     "@trimjs/web-app": "^0.7.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "docx-preview": "^0.4.1",
     "fflate": "^0.8.4",
+    "lexical": "^0.54.0",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

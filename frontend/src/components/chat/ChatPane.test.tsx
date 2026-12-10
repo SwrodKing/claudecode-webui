@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { ChatPane } from "./ChatPane";
 import { HISTORY_LOADING_DELAY_MS } from "./HistoryLoading";
 import { useAppStore } from "../../store/useAppStore";
+import { typeInto } from "../../test/composerInput";
 import { askConfirm } from "../common/SystemDialogs";
 import type { ConversationInfo, SessionInfo } from "../../transport/types";
 import { resetBusyEnterCache, setBusyEnter } from "../../lib/busyEnter";
@@ -211,7 +212,7 @@ describe("ChatPane 指令菜单的技能来源", () => {
   };
   /** 打开 `/` 菜单并读回候选里的技能名（不含三条内置）。 */
   const openAndReadNames = () => {
-    fireEvent.change(screen.getByLabelText("消息输入框"), { target: { value: "/" } });
+    typeInto("/");
     const list = screen.getByLabelText("指令候选");
     return [...list.querySelectorAll("li .font-mono")].map((n) => n.textContent?.replace(/^\//, "") ?? "");
   };
@@ -375,8 +376,9 @@ describe("ChatPane 没有连接横幅", () => {
   it("没有连接时输入框仍可用（发送时才起进程）", () => {
     setup("c1", [conv({ messages: 2 })], []);
     const box = screen.getByLabelText("消息输入框");
-    expect(box).not.toBeDisabled();
-    fireEvent.change(box, { target: { value: "你好" } });
+    // contentEditable 的输入框没有 `disabled`，禁用态由 `aria-disabled` 表达。
+    expect(box).not.toHaveAttribute("aria-disabled", "true");
+    typeInto("你好");
     expect(screen.getByRole("button", { name: "发送" })).not.toBeDisabled();
   });
 });
@@ -443,8 +445,8 @@ describe("ChatPane 目录未授权", () => {
 
   it("输入框说真话：目录未授权，不说「正在重连…」", () => {
     setupBlocked();
-    expect(screen.queryByPlaceholderText("正在重连…")).not.toBeInTheDocument();
-    expect(screen.getByPlaceholderText("该目录未授权，添加为工作区后才能继续对话")).toBeInTheDocument();
+    expect(screen.getByLabelText("消息输入框")).not.toHaveAttribute("aria-placeholder", "正在重连…");
+    expect(screen.getByLabelText("消息输入框")).toHaveAttribute("aria-placeholder", "该目录未授权，添加为工作区后才能继续对话");
   });
 });
 

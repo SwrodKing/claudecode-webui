@@ -120,10 +120,23 @@ export function QuoteMarkIcon({ size = 13 }: { size?: number }) {
  *
  * `onRemove` 不传就是只读的（已发送消息里的引用，如果将来要在气泡里也用这个组件）；
  * 输入卡里必须传——没有删除键的引用只能靠清空整个输入框甩掉，那是灾难。
+ *
+ * `inline`：芯片是**编辑器里的行内 atom**（`QuoteNode`），要和前后文字待在同一行。
+ * 这时外层从 `div`（块级，会另起一行）换成 `span` + `inline-flex` + 基线对齐——块级
+ * 容器塞在段落中间会让前后文字各断一次行，混排就没了。浮层仍是 `position: fixed`
+ * 的 portal，与形态无关，两种用法共用同一套定位。
  */
-export function QuoteChip({ text, onRemove }: { text: string; onRemove?: () => void }) {
+export function QuoteChip({
+  text,
+  onRemove,
+  inline = false,
+}: {
+  text: string;
+  onRemove?: () => void;
+  inline?: boolean;
+}) {
   const t = useT();
-  const anchor = useRef<HTMLDivElement>(null);
+  const anchor = useRef<HTMLSpanElement>(null);
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<Pos | null>(null);
   // 点开（触屏）与 hover（桌面）共用一个「要不要显示」；鼠标离开时只关 hover 那一路。
@@ -188,9 +201,13 @@ export function QuoteChip({ text, onRemove }: { text: string; onRemove?: () => v
   useEffect(() => cancelClose, []);
 
   return (
-    <div
+    <span
       ref={anchor}
-      className="relative flex max-w-full items-center gap-1 rounded-lg border border-brand/25 bg-brand-soft px-2 py-1 chat-secondary text-brand"
+      className={`max-w-full items-center gap-1 rounded-lg border border-brand/25 bg-brand-soft px-2 py-0.5 chat-secondary text-brand ${
+        // 行内形态：`inline-flex` + `align-middle` 让它贴着文字基线排在一行中间。
+        // 不能用 `align-baseline`：芯片比文字高，基线对齐会把它往下拽半截。
+        inline ? "inline-flex align-middle" : "relative flex py-1"
+      }`}
       // hover 与 focus-within 都展开：桌面移过来就看，键盘/读屏聚焦也能看。
       onMouseEnter={() => {
         cancelClose();
@@ -284,7 +301,7 @@ export function QuoteChip({ text, onRemove }: { text: string; onRemove?: () => v
           </div>,
           document.body,
         )}
-    </div>
+    </span>
   );
 }
 
