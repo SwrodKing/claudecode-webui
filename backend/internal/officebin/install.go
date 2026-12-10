@@ -481,16 +481,48 @@ func killGroup(cmd *exec.Cmd) {
 // 结论落在 m.backend 上（不落盘：capabilities 只要几百毫秒，每次启动重测一次
 // 比「读一份可能是别的机器写的结论」更可信）。
 func (m *Manager) selfTest(ctx context.Context) {
-	m.probing.Store(true)
-	defer m.probing.Store(false)
-	_, backend, err := m.runCLI(ctx, "capabilities")
+	m.probe(ctx, true)
+}
+
+// Probe 返回引擎后端（native / wasm / unavailable / ""），必要时当场测一次。
+//
+// 为什么要有它：`backend` 只存在内存里，而 `mcp-office` 是 claude 每次会话
+// 拉起的**新进程**——`Open` 里那次自检是后台 goroutine，`office_env` 经常在它
+// 跑完之前就被调用，于是模型读到「后端 未检测通过」，很容易理解成「引擎坏了」，
+// 转而去 Bash 手搓 Python（那正是这个工具要避免的事）。这里同步补一次。
+func (m *Manager) Probe(ctx context.Context) string {
+	return m.probe(ctx, false)
+}
+
+// probe 是 selfTest / Probe 的共同实现。
+//
+// force=false 时已有结论就直接返回：一次自检要付一次引擎冷启动（实测
+// 0.15–3 秒），而 Open 的后台自检与 office_env 的同步探测很容易撞在一起。
+func (m *Manager) probe(ctx context.Context, force bool) string {
+	m.probing.Lock()
+	defer m.probing.Unlock()
+
 	m.mu.Lock()
+	cur := m.backend
+	m.mu.Unlock()
+	if cur != "" && !force {
+		return cur
+	}
+
+	_, backend, err := m.runCLI(ctx, "capabilities")
+	// 调用方超时（office_env 那个 20 秒上限）不等于引擎坏：不能把结论落成
+	// unavailable，否则下一次调用会照着这个错误结论说「起不来」。
+	if ctx.Err() != nil {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if err != nil {
 		m.backend = "unavailable"
 	} else {
 		m.backend = backend
 	}
-	m.mu.Unlock()
+	return m.backend
 }
 
 // CLIRun 是一次 dsoffice 调用的结果。Stdout 是 CLI 自己打的 JSON（**成功与失败都是

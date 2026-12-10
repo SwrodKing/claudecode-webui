@@ -35,7 +35,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"ccweb/backend/internal/envpath"
@@ -170,7 +169,10 @@ type Manager struct {
 	// fontErr 是上一次字体安装失败的原因（引擎装成功、字体没装上时要能说出来）。
 	fontErr string
 	// probing 保证同一时刻只跑一次自检。
-	probing atomic.Bool
+	//
+	// 用互斥量而不是 atomic.Bool：Probe 是**同步**调用，抢不到锁的调用方应该
+	// 等前一次跑完拿到结论，而不是拿到一个「正在探测」的空结论再自己测一遍。
+	probing sync.Mutex
 
 	nodeOnce    sync.Once
 	nodePath    string

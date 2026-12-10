@@ -91,6 +91,12 @@ const (
 // 又足够短到不让磁盘被历史渲染图堆满——每次渲染 8 张 PNG，实测 1–2MB。
 const officeScratchMaxAge = 24 * time.Hour
 
+// officeEnvProbeTimeout 是 office_env 同步补测引擎后端的上限。
+//
+// 正常一次 capabilities 是 0.15–3 秒；引擎起不来时会一直卡到它自己超时，
+// 那样这次 tools/call 就白等了。超时后按「未确认」措辞回答，不谎称好坏。
+const officeEnvProbeTimeout = 20 * time.Second
+
 // 一次渲染允许返回的图片张数与总字节上限。
 //
 // 与前端 `MAX_TOOL_IMAGES`（8 张 / 单张 4MB）对齐：多出来的图会在 normalize 那一层
@@ -104,18 +110,25 @@ const (
 // officeInstructions 进 MCP initialize 的 instructions，claude 会把它并进系统提示。
 //
 // 写的都是「不说就会做错」的约定，不是功能介绍（工具描述里已有的不重复）：
-//   - 生成用 Python 库、看效果用 office_render（这是整套设计的分工，模型自己想不到）；
+//   - 生成用 office_create、看效果用 office_render（这是整套设计的分工，模型自己想不到）；
 //   - pptx 改完**必须**渲染：python-pptx 读不出溢出、重叠、对比度；
 //   - 输出的临时文件要用 shell 复制，不能就地改输入（工具不写工作区文件）；
-//   - 公式别自己算：openpyxl 写了公式不等于算出了值。
+//   - 公式别自己算：openpyxl 写了公式不等于算出了值；
+//   - **不支持什么要写清楚**：模型的默认策略是「先试一下」，而 office_create 的
+//     schema 里没有的字段，它要么自己发明一个（被 additionalProperties 拒掉，
+//     白跑一轮），要么以为是自己参数写错了、反复重试。一份明确的边界清单比
+//     「复杂版式做不到」这句笼统的话省得多。
 const officeInstructions = "内置 Office 能力：office_create（生成）、office_render（渲染成图片看效果）、office_convert（转格式 / 导出 PDF）、office_recalculate（重算公式）、office_env（查工具链状态）。基于预编译 LibreOffice 引擎，不需要系统装 LibreOffice。" +
 	"**要生成 docx / xlsx / pptx 就用 office_create**：给结构化内容（kind + blocks/sheets/slides），不要自己写 Python。" +
-	"它已经处理好中文字体、表头样式、三种格式的基本版式。复杂版式（母版、嵌套 SmartArt、自定义主题）它做不到，那种需求才改用 Bash 跑 Python 脚本。" +
+	"它已经处理好中文字体、表头样式、三种格式的基本版式。" +
+	"**office_create 只覆盖「正文 / 标题 / 列表 / 表格 / 分页 / 图表」这几样**：docx 不支持插图、页眉页脚、目录、脚注、超链接、有序列表；xlsx 不支持合并单元格、单元格图表、数据透视；pptx 不支持母版、自定义主题、SmartArt、图片。" +
+	"这些需求**不要反复重试 office_create**（schema 里没有对应字段，加不进去），改用 Bash 跑 Python 脚本（python-docx / python-pptx 已装好），或者告诉用户这一版做不到。" +
 	"**做完要看**：office_create 只管内容与结构，读不出换行溢出、元素重叠、对比度；改过幻灯片内容或用户要求的是观感（字号、对齐、配色、间距、是否溢出）时，用 office_render 把那一页渲染出来看一遍再交付。" +
 	"**不要就地改输入**：office_convert / office_recalculate 返回的是临时文件，用 shell 复制到目标位置；输入文件永远不被修改。" +
 	"**公式**：office_create 写进 xlsx 的公式不会因为保存就有了值，需要计算后的数字时调 office_recalculate 再读回。" +
 	"**旧格式**：.doc/.xls/.ppt 不能被 python 库读取，先用 office_convert 转成新格式再编辑。" +
-	"渲染失败（整页全透明或空白而内容本该有）时不要假装成功：如实说「内容与结构检查通过，视觉检查未完成」。"
+	"渲染失败（整页全透明或空白而内容本该有）时不要假装成功：如实说「内容与结构检查通过，视觉检查未完成」。" +
+	"**工具报「未安装」时不要去 pip install**：先调 office_env 看是引擎缺还是 Python 库缺，把「设置 → MCP → 内置 Office」这个入口告诉用户。"
 
 // 文件扩展名 → 文档族。与 officebin 所用 CLI 的判据一致（扩展名决定文档类别）。
 var officeFamilies = map[string]string{
@@ -347,11 +360,11 @@ func officeToolDefs() []map[string]any {
 			// （实测 7 分钟、每条命令闪一次审批、还可能被 PEP 668 挡住），
 			// 或者干脆吐一份 Markdown 当交付。两条都不该发生。
 			"name": toolOfficeEnv,
-			"description": "查这台机器上 Office 工具链的状态：Python 解释器路径、python-docx / openpyxl / python-pptx 装没装。\n" +
-				"**要生成 docx / xlsx / pptx 之前先调它**：返回 `python` 就直接用那个解释器跑脚本（PATH 里已经有它，一般 `python3` 也行）；" +
-				"返回「未安装」就告诉用户去「设置 → MCP → 内置 Office」点「安装 Python 库」，不要自己 pip install —— " +
+			"description": "查这台机器上 Office 工具链的状态：引擎装没装、Python 解释器在哪、python-docx / openpyxl / python-pptx 装没装。\n" +
+				"**调用任何 Office 工具之前先调它**，尤其是要生成文档时——它同时回答「生成」与「渲染」两条路各自能不能走。\n" +
+				"它缺什么就去「设置 → MCP → 内置 Office」点对应的安装按钮，**不要自己 pip install**：" +
 				"系统 Python 是 EXTERNALLY-MANAGED（装什么都要 --break-system-packages），现场装一遍实测要 7 分钟且每一步都弹审批。\n" +
-				"也用于回答「这些能力到底能不能用」。",
+				"也用于回答用户问「这些能力到底能不能用」。",
 			"inputSchema": map[string]any{
 				"type":                 "object",
 				"properties":           map[string]any{},
@@ -367,7 +380,9 @@ func officeToolDefs() []map[string]any {
 				"- pptx：`slides`（layout / title / subtitle / bullets / chart / table / notes）\n" +
 				"文字里用 `**加粗**` 标记（只支持这一种样式）。中文字体已经处理好，不用管。\n" +
 				"**生成完调 office_render 看一眼**：这个工具只管内容与结构，读不出换行溢出、元素重叠、对比度。\n" +
-				"复杂版式（母版、嵌套 SmartArt、自定义主题）它做不到——那种需求改用 Bash 跑 Python 脚本。",
+				"**做不了**（schema 里没有这些字段，别试）：docx 插图 / 页眉页脚 / 目录 / 脚注 / 超链接 / 有序列表；" +
+				"xlsx 合并单元格 / 单元格图表 / 数据透视；pptx 母版 / 自定义主题 / SmartArt / 图片。" +
+				"这些需求改用 Bash 跑 Python 脚本（python-docx / python-pptx 已装好），或如实告诉用户这一版做不到。",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -967,14 +982,40 @@ func (r *officeRunner) env(rawArgs json.RawMessage) toolContent {
 	var b strings.Builder
 	b.WriteString("Office 工具链状态\n\n")
 
+	// backend 在下面「一句话结论」里还要用，所以声明在函数级。
+	// 只有已安装时才有意义；没装时保持空串，结论按「引擎不可用」算。
+	var backend string
+
 	// 引擎（看 / 转 / 算）
 	if st.Installed {
-		backend := st.Backend
-		if backend == "" || backend == "unavailable" {
-			backend = "未检测通过"
+		// **不要拿 Status().Backend 的空值说「未检测通过」**：那个字段只存在
+		// 内存里，而 mcp-office 是每个会话新拉起的进程，Open 里的自检是后台
+		// goroutine——office_env 常常在它跑完之前就被调用。空值的意思是「还没
+		// 测过」，不是「测了没通过」。模型会把后者读成「引擎坏了」，然后放弃
+		// 工具去 Bash 手搓。这里同步补测一次，结论要么是真后端名，要么是
+		// unavailable（那才是真的起不来）。
+		backend = st.Backend
+		if backend == "" {
+			// 单给一个上限：引擎冷启动实测 0.15–3 秒，起不来时不应该把这次
+			// tools/call 一起拖到 MCP 自己的超时。
+			pctx, cancel := context.WithTimeout(r.ctx, officeEnvProbeTimeout)
+			backend = r.mgr.Probe(pctx)
+			cancel()
 		}
-		fmt.Fprintf(&b, "引擎：已安装（libreoffice-kit %s，engine %s，后端 %s）\n", st.KitVersion, st.EngineVersion, backend)
-		b.WriteString("  可用工具：office_render（渲染成图片看效果）、office_convert（转格式 / 导出 PDF）、office_recalculate（重算公式）\n")
+		switch backend {
+		case "unavailable":
+			fmt.Fprintf(&b, "引擎：已安装但**起不来**（libreoffice-kit %s，engine %s）\n", st.KitVersion, st.EngineVersion)
+			b.WriteString("  office_render / office_convert / office_recalculate 现在调用会失败。\n")
+			b.WriteString("  常见原因：预编译引擎链接的系统库版本不够（glibc 太旧）。让用户重装一次运行时；仍失败就报给用户，不要自己去找系统 LibreOffice。\n")
+		case "":
+			// 补测超时：如实说「没测出来」，不要说「未通过」。
+			fmt.Fprintf(&b, "引擎：已安装（libreoffice-kit %s，engine %s，后端未在 %s 内测出）\n",
+				st.KitVersion, st.EngineVersion, officeEnvProbeTimeout)
+			b.WriteString("  这不代表引擎有问题：直接用 office_render / office_convert 试一次，真起不来那条调用会给出准确错误。\n")
+		default:
+			fmt.Fprintf(&b, "引擎：已安装（libreoffice-kit %s，engine %s，后端 %s）\n", st.KitVersion, st.EngineVersion, backend)
+			b.WriteString("  可用工具：office_render（渲染成图片看效果）、office_convert（转格式 / 导出 PDF）、office_recalculate（重算公式）\n")
+		}
 	} else {
 		b.WriteString("引擎：**未安装**——office_render / office_convert / office_recalculate 都不可用。\n")
 		b.WriteString("  让用户去「设置 → MCP → 内置 Office」点「下载并启用」。\n")
@@ -1002,13 +1043,14 @@ func (r *officeRunner) env(rawArgs json.RawMessage) toolContent {
 
 	// 一句话结论，方便模型直接转述。
 	pyOK := r.runtimes != nil && r.runtimes.Status().Python.VenvInstalled
+	engineOK := st.Installed && backend != "unavailable"
 	switch {
-	case st.Installed && pyOK:
+	case engineOK && pyOK:
 		b.WriteString("\n结论：生成 + 查看 + 转格式都能做。")
-	case !st.Installed && !pyOK:
+	case !engineOK && !pyOK:
 		b.WriteString("\n结论：Office 能力全都没有装，需要先装运行时。")
 	case pyOK:
-		b.WriteString("\n结论：能生成文档，但看不了效果（引擎没装）。改版式时只能靠 Python 库自检。")
+		b.WriteString("\n结论：能生成文档，但看不了效果（引擎没装或起不来）。改版式时只能靠 Python 库自检。")
 	default:
 		b.WriteString("\n结论：能看 / 转已有文档，但生成不了新文档（Python 库没装）。")
 	}

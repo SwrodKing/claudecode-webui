@@ -104,6 +104,28 @@ func TestOfficeHandshakeExplainsDivision(t *testing.T) {
 	}
 }
 
+// 能力边界必须写在 instructions 里，而且要**点名到具体特性**。
+//
+// 只写一句「复杂版式做不到」时，模型面对「做个带图的报告」会先试 office_create，
+// 发现 schema 里没有 image 字段，要么自己发明一个（被 additionalProperties 拒掉，
+// 白跑一轮），要么以为参数写错了、反复重试。写清楚「不支持什么」才省得掉这几轮。
+func TestOfficeInstructionsSpellOutLimits(t *testing.T) {
+	r := &officeRunner{}
+	resp, _ := r.handleRPC(rpcRequest{ID: json.RawMessage(`1`), Method: "initialize"})
+	res := resp.Result.(map[string]any)
+	ins := res["instructions"].(string)
+	// 三种格式各挑一个最常被要求的、而生成器确实没有的能力。
+	for _, want := range []string{"插图", "合并单元格", "SmartArt"} {
+		if !strings.Contains(ins, want) {
+			t.Fatalf("instructions 没有点明不支持的 %q:\n%s", want, ins)
+		}
+	}
+	// 还得给出「那该怎么办」，否则模型只知道此路不通。
+	if !strings.Contains(ins, "Python 脚本") {
+		t.Fatalf("instructions 说了做不到，却没说替代路径:\n%s", ins)
+	}
+}
+
 // 未安装时三个工具都要给出「去哪儿装」，而不是一句内部错误。
 func TestOfficeToolsTellWhereToInstall(t *testing.T) {
 	// 指向一个空运行时目录：Installed() 为 false，走的正是「没装」那条分支。
