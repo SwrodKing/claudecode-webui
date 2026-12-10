@@ -18,7 +18,7 @@ export function WriteBody({ item }: { item: ToolItem }) {
   return (
     <>
       {diff ? (
-        <div className="max-h-80 overflow-auto py-1 font-mono text-[11.5px] leading-[1.6]">
+        <div className="max-h-80 overflow-auto py-1 font-mono chat-secondary leading-[1.6]">
           {diff.lines.map((l, i) => (
             <div key={i} className="flex bg-emerald-50 text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300">
               <span className="w-6 shrink-0 select-none text-center opacity-60">+</span>
@@ -29,7 +29,7 @@ export function WriteBody({ item }: { item: ToolItem }) {
       ) : (
         <div className="px-3 py-2.5">
           <Collapsible title={t("变更内容", "Changes")} summary={t("没有读到写入内容", "No content")}>
-            <pre className="overflow-x-auto text-[11.5px]">{item.result ?? t("（等待结果）", "(waiting for result)")}</pre>
+            <pre className="overflow-x-auto chat-secondary">{item.result ?? t("（等待结果）", "(waiting for result)")}</pre>
           </Collapsible>
         </div>
       )}

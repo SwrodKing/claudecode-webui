@@ -66,11 +66,25 @@ type Config struct {
 	// （CCWEB_CONVERSATIONS_FILE）。
 	ConversationsFile string
 	// SchedulesFile 是自动化任务的持久化路径（CCWEB_SCHEDULES_FILE）。
-	// MCP 子命令 `ccweb mcp-schedule` 读的是同一份文件。
+	// MCP 子命令 `ccweb mcp-ccweb` 读的是同一份文件。
 	SchedulesFile string
 	// BrowserDir 是内置浏览器运行时（固定版本 playwright 包 + 内核）的根目录
 	// （CCWEB_BROWSER_DIR）。MCP 子命令 `ccweb mcp-browser` 读同一份路径。
 	BrowserDir string
+	// OfficeDir 是内置 Office 运行时（固定版本 libreoffice-kit + 预编译引擎）的根目录
+	// （CCWEB_OFFICE_DIR）。MCP 子命令 `ccweb mcp-office` 读同一份路径。
+	OfficeDir string
+	// OfficePreviewDir 是右侧栏 Office 预览（引擎转出来的 PDF）的缓存目录
+	// （CCWEB_OFFICE_PREVIEW_DIR）。
+	//
+	// 与 OfficeDir 分开：那边是**装什么引擎**（升级/删除由设置页管），这边是
+	// **转出来什么**（可再生、满了自动回收）。混在同一个目录里时，「删掉运行时」
+	// 会顺手把用户刚看过的文档缓存一起带走，而「清理缓存」又可能碰到引擎文件。
+	OfficePreviewDir string
+	// RuntimeDir 是托管语言运行时（Node.js 与 Python）的根目录
+	// （CCWEB_RUNTIME_DIR）。内置浏览器、Office 引擎、以及模型写 Office 脚本
+	// 用的 python 库都在这里——它们不再依赖系统 PATH 里碰巧存在的那一份。
+	RuntimeDir string
 	// PermissionMode 是新建会话的默认权限模式（CCWEB_PERMISSION_MODE）。
 	PermissionMode string
 	// Model 是新建会话的默认模型（CCWEB_MODEL），空表示用 CLI 默认。
@@ -262,6 +276,9 @@ func Load(version string) Config {
 		ConversationsFile: EnvOr("CONVERSATIONS_FILE", filepath.Join(dataDir, "conversations.json")),
 		SchedulesFile:     EnvOr("SCHEDULES_FILE", filepath.Join(dataDir, "schedules.json")),
 		BrowserDir:        EnvOr("BROWSER_DIR", filepath.Join(dataDir, "browser")),
+		OfficeDir:         EnvOr("OFFICE_DIR", filepath.Join(dataDir, "office")),
+		OfficePreviewDir:  EnvOr("OFFICE_PREVIEW_DIR", filepath.Join(dataDir, "office-preview")),
+		RuntimeDir:        EnvOr("RUNTIME_DIR", filepath.Join(dataDir, "runtime")),
 		PermissionMode:    EnvOr("PERMISSION_MODE", ""),
 		Model:             EnvOr("MODEL", ""),
 		TerminalShell:     EnvOr("TERMINAL_SHELL", ""),

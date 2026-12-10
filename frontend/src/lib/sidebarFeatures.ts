@@ -8,10 +8,10 @@
 // 而不是让老用户的侧栏永远少几项。
 import { useSyncExternalStore } from "react";
 
-export type FeatureKey = "models" | "plugins" | "mcp" | "skills" | "history";
+export type FeatureKey = "models" | "plugins" | "mcp" | "skills" | "schedules" | "history";
 
 /** 功能区与「更多」菜单的顺序。 */
-export const FEATURE_KEYS: readonly FeatureKey[] = ["models", "plugins", "mcp", "skills", "history"];
+export const FEATURE_KEYS: readonly FeatureKey[] = ["models", "plugins", "mcp", "skills", "schedules", "history"];
 
 /** 取消固定的偏好键（值是被隐藏的入口 id 数组）。 */
 const HIDDEN_KEY = "ccweb2-sidebar-feature-hidden";

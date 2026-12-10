@@ -30,7 +30,6 @@ interface AvailableView {
   loading: boolean;
   query: string;
   market: string;
-  hideInstalled: boolean;
   fetchedAt?: string;
   note?: string;
 }
@@ -42,7 +41,6 @@ const EMPTY_AVAILABLE: AvailableView = {
   loading: false,
   query: "",
   market: "",
-  hideInstalled: false,
 };
 
 interface PluginsState {
@@ -66,8 +64,14 @@ interface PluginsState {
   showMoreAvailable: () => Promise<void>;
   setAvailQuery: (q: string) => void;
   setAvailMarket: (market: string) => void;
-  setAvailHideInstalled: (hide: boolean) => void;
-  install: (id: string, marketplace: string, scope: string) => Promise<void>;
+  /**
+   * 安装插件。
+   *
+   * `cwd` 只在项目级时有意义，且**由调用方指定**：项目级配置写进
+   * `<工作区>/.claude/settings.json`，而「当前对话在哪个工作区」只是个默认值——
+   * 多工作区下经常要把插件装到另一个仓库（与 MCP / 技能两页同一条规矩）。
+   */
+  install: (id: string, marketplace: string, scope: string, cwd?: string) => Promise<void>;
   setEnabled: (id: string, scope: string, enabled: boolean) => Promise<void>;
   update: (id: string, scope: string) => Promise<void>;
   uninstall: (id: string, scope: string, keepData: boolean) => Promise<void>;
@@ -139,7 +143,6 @@ export const usePluginStore = create<PluginsState>((set, get) => {
       const qs = availableQuery({
         q: avail.query,
         market: avail.market,
-        hideInstalled: avail.hideInstalled,
         offset,
         limit: AVAILABLE_PAGE_SIZE,
       });
@@ -216,13 +219,9 @@ export const usePluginStore = create<PluginsState>((set, get) => {
       void fetchAvailable(false);
     },
 
-    setAvailHideInstalled: (hide) => {
-      set({ avail: { ...get().avail, hideInstalled: hide } });
-      void fetchAvailable(false);
-    },
-
-    install: async (id, marketplace, scope) => {
-      const cwd = scope === "project" ? get().cwd : "";
+    install: async (id, marketplace, scope, cwdOverride) => {
+      // 项目级必须落到一个具体工作区：调用方给了就用它，没给才回落到当前对话的 cwd。
+      const cwd = scope === "project" ? (cwdOverride ?? get().cwd) : "";
       // id 里已经带 `@市场`：再传 marketplace 会把「市场名」当来源发给 CLI（它只认
       // owner/repo|https|路径）。只有调用方明确给的是一个来源时才带上。
       const fromSource = marketplace !== "" && /[/:]/.test(marketplace) ? marketplace : "";
@@ -249,7 +248,10 @@ export const usePluginStore = create<PluginsState>((set, get) => {
     },
 
     openDetails: async (id) => {
-      set({ loadingDetails: true, error: null });
+      // **先切到详情视图，再等数据**：`claude plugin details` 要起一次 CLI（实测几百
+      // 毫秒到几秒），先把页面换过去、给一份占位骨架，点下去立刻有反馈；等回包到了
+      // 原地填上，不闪、也不用用户盯着一个没反应的列表。
+      set({ details: EMPTY_DETAILS(id), loadingDetails: true, error: null });
       try {
         const payload = await apiFetch<PluginDetailsPayload>(`/api/plugins/details?id=${encodeURIComponent(id)}`);
         set({ details: payload, loadingDetails: false });
@@ -262,6 +264,15 @@ export const usePluginStore = create<PluginsState>((set, get) => {
     setError: (msg) => set({ error: msg }),
   };
 });
+
+/** 详情页的占位内容：只用于「已点开、还没拿到回包」那一小段。 */
+function EMPTY_DETAILS(id: string): PluginDetailsPayload {
+  return {
+    id,
+    details: { text: "", skills: 0, agents: 0, hooks: 0, mcp_servers: 0 },
+    inspect: { found: false, dir: "", hooks: false, mcp_servers: false, commands: 0, skills: 0 },
+  };
+}
 
 /** 测试与登出时清掉挂在模块上的定时器。 */
 export function stopPluginPolling(): void {

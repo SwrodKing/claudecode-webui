@@ -17,47 +17,15 @@ import {
 } from "../../../lib/viewMode";
 import { isValidWaitLabel, setWaitLabel, useWaitLabel, waitLabelWidth, WAIT_LABEL_MAX } from "../../../lib/waitLabel";
 import { BUSY_ENTER_BEHAVIORS, setBusyEnter, useBusyEnter, type BusyEnterBehavior } from "../../../lib/busyEnter";
+import { LINK_TARGETS, setLinkOpen, useLinkOpen, type LinkOpenTarget } from "../../../lib/linkOpen";
 import { detectPlatform, keyboardHint, keysOf } from "../../../lib/shortcuts";
 import { Button } from "../../common/Button";
 import { Select } from "../../common/Select";
-import { SettingRow, SettingRows } from "./Section";
+import { Segmented, SETTINGS_INPUT, SETTINGS_INPUT_INVALID, SettingRow, SettingRows, SettingsPage, Stepper } from "./Section";
+import { useSettingsSaveToast } from "./SettingsToast";
 
 const THEMES = ["light", "dark", "system"] as const;
 const LOCALES = ["zh", "en"] as const;
-
-/** 分段控件（外观 / 语言）：两三项用不到下拉，直接并排更少一次点击。 */
-function Segmented<T extends string>({
-  value,
-  items,
-  ariaLabel,
-  onChange,
-}: {
-  value: T;
-  items: readonly { value: T; label: string }[];
-  ariaLabel: string;
-  onChange: (next: T) => void;
-}) {
-  return (
-    <div role="group" aria-label={ariaLabel} className="inline-flex rounded-lg border border-line-strong p-0.5">
-      {items.map((item) => {
-        const active = value === item.value;
-        return (
-          <button
-            key={item.value}
-            type="button"
-            aria-pressed={active}
-            onClick={() => onChange(item.value)}
-            className={`whitespace-nowrap rounded-md px-2.5 py-1 text-[12px] ${
-              active ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
-            }`}
-          >
-            {item.label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
 
 export function GeneralSettings() {
   const t = useT();
@@ -65,12 +33,13 @@ export function GeneralSettings() {
   const info = useAppStore((s) => s.info);
   const saving = useAppStore((s) => s.settingsSaving);
   const saveSettings = useAppStore((s) => s.saveSettings);
+  // 保存回执走弹窗内容区顶部那条（页面窄 / 内容长时页头那颗会被挤到看不见）。
+  const saveToast = useSettingsSaveToast(saving);
   const [token, setTokenDraft] = useState(getToken());
-  const [savedAt, setSavedAt] = useState<number | null>(null);
 
   const save = async (patch: Parameters<typeof saveSettings>[0]) => {
     const ok = await saveSettings(patch);
-    if (ok) setSavedAt(Date.now());
+    if (ok) saveToast.saved();
   };
 
   // 主题只存在浏览器：进页面读缓存，切换直接写 DOM + localStorage，不调后端。
@@ -84,8 +53,7 @@ export function GeneralSettings() {
    */
   const [pendingFontSize, setPendingFontSize] = useState<number | null>(null);
   const shownFontSize = pendingFontSize ?? fontSize;
-  const bumpFontSize = (delta: number) => {
-    const next = Math.min(20, Math.max(12, shownFontSize + delta));
+  const applyFontSize = (next: number) => {
     if (next === shownFontSize) return;
     setPendingFontSize(next);
     void save({ font_size: next }).then(() => setPendingFontSize(null));
@@ -97,6 +65,8 @@ export function GeneralSettings() {
   // 回合进行中的发送行为（对齐 DSH 的「繁忙时的发送行为」）：Enter 与发送按钮共用一档，
   // Ctrl/⌘+Enter 永远用另一档。只存本机，和过程展示同理。
   const busyEnter = useBusyEnter();
+  // 对话里的链接去处（只存本机，与过程展示同理）。
+  const linkTarget = useLinkOpen();
   // 速查面板的开关住在 store 里（`App` 挂的那一份要能从这里打开）。
   const setShortcutsOpen = useAppStore((s) => s.setShortcutsOpen);
   // 键帽按接收输入的设备给：NAS 是 Linux，但用户可能在 mac 上开这个页面。
@@ -161,18 +131,26 @@ export function GeneralSettings() {
           "回合进行中发送＝排队，等本轮结束后自动发出；Ctrl/⌘+Enter 改为立刻插话。",
           "While a turn runs, sending queues and is delivered when the turn ends; Ctrl/⌘+Enter interjects right away.",
         );
+  // 链接去处这一行的说明跟着当前值走：两档的差别只有一句话能说清（同一页还是新页面）。
+  const linkTargetHint =
+    linkTarget === "tab"
+      ? t(
+          "点对话里的链接，在右侧栏的浏览器标签里打开，不离开当前页。",
+          "Links in the chat open in the sidebar browser tab, without leaving this page.",
+        )
+      : t(
+          "点对话里的链接，在浏览器的新标签页里打开。",
+          "Links in the chat open in a new browser tab.",
+        );
 
   return (
-    <div className="mx-auto max-w-2xl">
-      <div className="flex items-center gap-2">
-        <h3 className="text-[15px] font-semibold text-ink">{t("通用设置", "General")}</h3>
-        {(saving || savedAt) && (
-          <span className="ml-auto text-[10.5px] text-faint">
-            {saving ? t("保存中…", "Saving…") : t("已保存", "Saved")}
-          </span>
-        )}
-      </div>
-
+    <SettingsPage
+      title={t("通用设置", "General")}
+      desc={t(
+        "外观、字号与会话里怎么展示过程。这一页大多只作用于本机浏览器，改完立刻生效。",
+        "Appearance, text size, and how a turn is laid out. Most of these are local to this browser and apply immediately.",
+      )}
+    >
       <SettingRows>
         <SettingRow title={t("外观", "Appearance")} desc={t("选择浅色、深色，或跟随系统。", "Choose light, dark, or follow the system.")}>
           <Segmented
@@ -202,39 +180,36 @@ export function GeneralSettings() {
           title={t("字号", "Font size")}
           desc={
             <>
-              {t("仅调整会话内容与输入框的字号。", "Adjusts conversation and composer text only.")}
-              {/* 预览挂在说明下面：单独占一行会让这一项比别的行高出一截。 */}
-              <span className="mt-1 flex items-baseline gap-1.5">
-                <span className="shrink-0 text-[10.5px] text-faint">{t("预览", "Preview")}</span>
+              {t(
+                "会话正文与输入框的字号；工具行、思考、代码块与标题按同一根轴联动。",
+                "Conversation and composer text; tool rows, reasoning, code and headings follow the same axis.",
+              )}
+              {/* 预览挂在说明下面：单独占一行会让这一项比别的行高出一截。
+                  预览里叠三档，让「联动」是看得见的：正文 / 工具行 / 代码块
+                  各挂一个档位类，拖 ± 时三行一起变。 */}
+              <span className="mt-1 flex flex-col gap-0.5">
                 <span className="chat-text min-w-0 truncate text-muted">
                   {t("Claude 会在当前工作区读取文件并执行命令。", "Claude reads files and runs commands in the current workspace.")}
+                </span>
+                <span className="chat-secondary min-w-0 truncate text-faint">
+                  {t("读取 src/App.tsx · 运行 npm test", "Read src/App.tsx · ran npm test")}
+                </span>
+                <span className="chat-code min-w-0 truncate font-mono text-faint">
+                  {"npm test -- --watch=false"}
                 </span>
               </span>
             </>
           }
         >
           <div className="flex items-center gap-1.5">
-            <div className="inline-flex items-center rounded-lg bg-panel dark:bg-panel-strong">
-              <button
-                type="button"
-                onClick={() => bumpFontSize(-1)}
-                disabled={shownFontSize <= 12}
-                className="h-8 w-8 rounded-l-lg text-[13px] text-muted hover:bg-panel-strong hover:text-ink disabled:opacity-30 dark:hover:bg-line disabled:hover:bg-transparent"
-                aria-label={t("减小字号", "Decrease font size")}
-              >
-                −
-              </button>
-              <span className="w-8 text-center font-mono text-[12.5px] text-ink tabular-nums">{shownFontSize}</span>
-              <button
-                type="button"
-                onClick={() => bumpFontSize(1)}
-                disabled={shownFontSize >= 20}
-                className="h-8 w-8 rounded-r-lg text-[13px] text-muted hover:bg-panel-strong hover:text-ink disabled:opacity-30 dark:hover:bg-line disabled:hover:bg-transparent"
-                aria-label={t("增大字号", "Increase font size")}
-              >
-                +
-              </button>
-            </div>
+            <Stepper
+              value={shownFontSize}
+              min={12}
+              max={20}
+              onChange={applyFontSize}
+              decreaseLabel={t("减小字号", "Decrease font size")}
+              increaseLabel={t("增大字号", "Increase font size")}
+            />
             <span className="text-[11.5px] text-muted">px</span>
           </div>
         </SettingRow>
@@ -316,7 +291,7 @@ export function GeneralSettings() {
                 type="password"
                 value={token}
                 onChange={(e) => setTokenDraft(e.target.value)}
-                className="min-w-0 flex-1 rounded-lg border border-line-strong bg-canvas px-2.5 py-1.5 font-mono text-[12px] outline-none focus:border-brand/60"
+                className={`min-w-0 flex-1 font-mono ${SETTINGS_INPUT}`}
                 placeholder="CCWEB_AUTH_TOKEN"
               />
               <button
@@ -347,6 +322,25 @@ export function GeneralSettings() {
               label: behavior === "queue" ? t("排队发送", "Queue") : t("插话发送", "Steer"),
             }))}
             menuWidth={140}
+          />
+        </SettingRow>
+
+        {/* 对话里的链接去处：默认在右侧栏的「浏览器」标签里打开（对话不离开当前页），
+            也可以选浏览器新标签页——那是这条功能之前的行为。只存本机。 */}
+        <SettingRow
+          title={t("链接打开方式", "Where links open")}
+          desc={linkTargetHint}
+        >
+          <Select
+            variant="pill"
+            ariaLabel={t("链接打开方式", "Where links open")}
+            value={linkTarget}
+            onChange={(next) => setLinkOpen(next as LinkOpenTarget)}
+            options={LINK_TARGETS.map((target) => ({
+              value: target,
+              label: target === "tab" ? t("侧栏标签", "Sidebar tab") : t("浏览器标签页", "Browser tab"),
+            }))}
+            menuWidth={148}
           />
         </SettingRow>
 
@@ -392,9 +386,7 @@ export function GeneralSettings() {
               aria-label={t("自定义", "Custom")}
               aria-invalid={labelInvalid || undefined}
               placeholder={t("少女祈祷中", "Waiting on Claude")}
-              className={`w-40 rounded-lg border bg-canvas py-1.5 pl-2.5 pr-10 text-[12px] outline-none focus:border-brand/60 ${
-                labelInvalid ? "border-warn/70" : "border-line-strong"
-              }`}
+              className={`w-40 pr-10 ${SETTINGS_INPUT} ${labelInvalid ? SETTINGS_INPUT_INVALID : ""}`}
             />
             {labelDraft.trim() !== "" && (
               <span
@@ -409,6 +401,6 @@ export function GeneralSettings() {
           </div>
         </SettingRow>
       </SettingRows>
-    </div>
+    </SettingsPage>
   );
 }

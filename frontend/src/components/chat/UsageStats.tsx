@@ -187,14 +187,14 @@ export function UsageStats({ snap, turns, tools, events }: StatsProps) {
           >
             {pct !== undefined && (
               <>
-                <div className="mb-1.5 flex items-baseline justify-between text-[11.5px] font-medium text-ink">
+                <div className="mb-1.5 flex items-baseline justify-between chat-secondary font-medium text-ink">
                   <span>{t("上下文占用", "Context usage")}</span>
                   <span className="tabular-nums">{pct}%</span>
                 </div>
                 <div className="mb-2 h-1.5 w-full overflow-hidden rounded-full bg-panel-strong">
                   <div className={`h-full rounded-full ${barTone}`} style={{ width: `${pct}%` }} />
                 </div>
-                <div className="space-y-1 text-[11px]">
+                <div className="space-y-1 chat-tertiary">
                   <Row label={t("已用", "Used")}>
                     {formatTokens(snap.contextTokens)}
                     {snap.contextWindow ? ` / ${formatTokens(snap.contextWindow)}` : ""}
@@ -205,7 +205,7 @@ export function UsageStats({ snap, turns, tools, events }: StatsProps) {
 
             {/* 一块整体：上面是会话累计（合计 / 输入 / 输出），下面是最近一次请求的缓存明细
                 （未命中 / 读取 / 写入 / 命中）。中间不切分隔线，也不挂分组标题。 */}
-            <div className={`${pct !== undefined ? "mt-1.5 border-t border-line pt-1.5" : ""} space-y-1 text-[11px]`}>
+            <div className={`${pct !== undefined ? "mt-1.5 border-t border-line pt-1.5" : ""} space-y-1 chat-tertiary`}>
               {session.total > 0 && (
                 <>
                   <Row label={t("合计", "Total")}>{formatTokens(session.total)} tok</Row>
@@ -226,7 +226,7 @@ export function UsageStats({ snap, turns, tools, events }: StatsProps) {
             {(tps !== undefined || totals) && (
               <>
                 <div className="my-1.5 h-px bg-line" />
-                <div className="space-y-1 text-[11px]">
+                <div className="space-y-1 chat-tertiary">
                   {tps !== undefined && (
                     <Row label={t("生成速度", "Throughput")}>{formatSpeed(tps)} tok/s</Row>
                   )}

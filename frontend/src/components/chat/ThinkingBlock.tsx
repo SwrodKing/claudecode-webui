@@ -109,18 +109,13 @@ export function ThinkingBlock({
       <Markdown
         text={text}
         // 根节点上覆盖排版：`chat-text` 把正文字号写在根节点自己身上，光在外层套
-        // `text-[12px]` 压不住（Tailwind utilities 层在同元素上才盖得过 components）。
-        // 里面几档也得跟着收：代码块有自己的 `.chat-code` 字号、标题与表格在
-        // `Markdown` 里写着更大的固定档位——12px 的思考正文里冒出 19px 的标题或
-        // 12.5px 的表，读起来像把别的消息贴了进来。都走 `[&_x]` 任意变体（class +
-        // 元素，特异性高于那些单 class 的固定档位，不依赖生成顺序）。
-        className={
-          "text-[12px] leading-relaxed text-muted " +
-          "[&_.chat-code]:text-[11px] [&_strong]:text-ink-2 " +
-          "[&_h1]:text-[13px] [&_h1]:text-ink-2 [&_h2]:text-[13px] [&_h2]:text-ink-2 " +
-          "[&_h3]:text-[12.5px] [&_h3]:text-ink-2 [&_h4]:text-[12px] [&_h5]:text-[12px] " +
-          "[&_h6]:text-[12px] [&_table]:text-[11.5px]"
-        }
+        // 一个字号类压不住（Tailwind utilities 层在同元素上才盖得过 components）。
+        // `chat-reading` 一处收掉整条阶梯——它同时把 `.chat-code` 与 `.chat-heading-*`
+        // 读的变量压到正文附近（见 styles.css）。以前是六个 `[&_h1]:text-[…]`
+        // 任意变体，字号设置一改就全漂了。
+        // **`text-ink-2` 得留着**：那是颜色不是字号，`chat-reading` 只管字号；
+        // 标题在推理正文里是「提到的东西」而不是结论，跟正文同色会抢戏。
+        className="chat-reading leading-relaxed text-muted [&_strong]:text-ink-2 [&_h1]:text-ink-2 [&_h2]:text-ink-2 [&_h3]:text-ink-2"
         trailing={
           streaming ? (
             <span className="ml-0.5 inline-block h-3 w-1.5 translate-y-0.5 rounded-sm bg-brand opacity-80" />

@@ -32,6 +32,15 @@
   而「仅最终回答」按合并后的轮切，会藏掉上一轮真正的结论。
   老的会话没有那份记账文件 → 名单为空 → 插话算新一轮（少认一次只是观感退化成两段）。
   详见 `frontend/AGENTS.md`。
+- **后端读转录时必须让 `rendered[].content` 两种形态都能解**（`history.renderedBlock` 的
+  `UnmarshalJSON`）：插话那一行的 `rendered[0].content` 是**块数组**
+  `[{"type":"text","text":"…"}]`，其余注入是**字符串**。早先声明成 `string`，于是插话行
+  **整行 unmarshal 失败**、`scanTranscript` 直接丢掉它——用户亲手打的插话刷新之后消失
+  （用户报的原话「之前还正常的」），同一行里的 `attachment.source_uuid` 也跟着没了：
+  `interjectedPromptRows` 连「它是不是插话」都无从判断。全库 422 份转录里 33 行踩到，
+  **全是 `queued_command`**。回归：`history_test.go` 的
+  `TestLoadTranscriptKeepsInterjectionWithBlockRendered`（修复前它报
+  「保留行 = [user/u-1 assistant/a-1]」）。
 - **`prompt.echo` 广播必须紧跟写 stdin，排在所有磁盘记账之前；去重要能跨过「刚落地的
   交棒 result」**（两半是一个 bug，拆开修任何一半都会复发）：
   插话打断一个正在跑的回合时（模型正在写正文、工具挪不进后台），CLI **几毫秒内**就发
@@ -60,7 +69,44 @@
   自动发送**（`lib/queue.shouldFlushAfter`：`is_error` 或 subtype 带 interrupt/abort/cancel 时不发）。
   被中断 / 出错时队列留着，面板上的箭头按钮可以手动逐条发。**不要用 `session.state ready` 或
   切对话去触发**：状态事件在 `result` 之前到达，分不清是正常结束还是中断，会把用户按 Esc 时
-  暂停的队列偷偷放出去。
+  暂停的队列偷偷放出去。**`queued_turn_count > 0` 同样不发**（`moreTurnsQueued`）：CLI 手上还
+  压着用户的消息，这一轮是让位给下一条，把队首插进去就排在它前面了（见下一条）。
+- **「插话打断本轮」那条 `result` 与「用户按 Esc」逐字相同，只有 `queued_turn_count` 能区分**
+  （实测 2.1.337；这是「插话时先闪一下『已完成』再跳回正常」那个老 bug 的真正根因）：
+  - 插话落在模型正在写正文/思考时，CLI 直接中断本轮、几十毫秒后开新一轮，发的是
+    `{"is_error":true,"subtype":"error_during_execution","terminal_reason":"aborted_streaming",
+    "errors":["[ede_diagnostic] result_type=user …"],"queued_turn_count":1}`；
+  - 用户自己按 Esc 是**同一个形状**，只有 `queued_turn_count:0`；
+  - 落在工具调用之间（能后台化）时是 `subtype:success` + `is_error:false` +
+    `terminal_reason:aborted_tools` + `queued_turn_count:1`，但那一轮会接着跑，不是两条 result。
+
+  所以任何「这一轮到此为止」的判定都不能只看 `isError` / `subtype`：
+  - 后端 `session.handleLine` 的 result 分支：`resultStopped` 要**再让 `protocol.QueuedTurnCount` 一票**，
+    否则 `takeInterjected` 的交棒豁免被整个吃掉，状态被标回 ready；
+  - 前端 `lib/process.handoffResult`：`queuedTurns > 0` 越过「出错/中断不算交棒」那条排除；
+  - 前端 `lib/queue.shouldFlushAfter`、store 的 `doneIds` 完成标记：同样不发 / 不打标记。
+  **但 `queued_turn_count > 0` 不等于「紧挨着插话」**：用户在一轮结束时连发两条普通消息，
+  第一条的 result 也带 `1`，而那一轮确实跑完了——`handoffResult` 仍要求往前找到的那一条是插话。
+- **插话落在「模型正在写正文」时，被打断的那段正文排在插话气泡之后**（`handoffResult` 必须越过它）：
+  CLI 会把中断前已经生成的部分以**完整 `assistant` 帧**补发下来，而本地插话气泡是乐观插入、
+  插话那一刻就落地了。实测 2.1.337 的消息流是
+
+      user(问题) → user(插话, 本地) → assistant(被截断的正文) → result(queued_turn_count:1)
+
+  （时间戳：插话 8.00s 发出、补发的 assistant 8.03s、交棒 result 8.05s。）
+  按「往前撞到 `assistant` 就 `return false`」判，交棒认不出来，收起行照样闪一下——
+  **这正是用户截图报的那一次**。所以要越过它继续往前找轮头那条插话。
+  **但只在 result 自己就是中断形状时才越过**（`isError || subtype 带 interrupt/abort/cancel`）：
+  「插话之后这一轮真跑完了、队列里还压着下一条」也是 `queued_turn_count > 0`，但那条
+  result 是 `success`、那条 assistant 是**真回答**——越过它会让收起行永远不出现。
+  同理**工具/思考不越过**：那种形态走的是「本轮被 absorb、接着跑」那一支。
+  回归：`process.test.ts` 的「插话落在写正文时：被打断的正文排在插话之后」、
+  「插话之后又跑了工具：不越过工具去认交棒」、「插话之后真跑完了、只是队列里还有下一条」，
+  以及 `MessageList.test.tsx` 的同名用例。
+- **其余回归路径**：`session_test.go` 的 `TestInterjectPreemptedResultKeepsBusy` /
+  `TestInterjectEscResultSettles`、`protocol_test.go` 的 `TestQueuedTurnCount`、
+  `process.test.ts` 的「插话打断本轮的那条 result 带队列数」、
+  `queue.test.ts` 的「CLI 那边还排着消息时不发」。
 - **队列跟着对话走**：`queued[sid]`，`activeId` 不是它时不发（切回来再看）。上限 8 条、只在内存里
   （刷新页面会丢）。删对话时 `purgeSession` 一并清掉。**输入框正文相反**：按对话存 localStorage
   （`lib/drafts.ts`），重进前端还在——会话建好时把「新对话页」按工作区存的那份迁到新 id 下，

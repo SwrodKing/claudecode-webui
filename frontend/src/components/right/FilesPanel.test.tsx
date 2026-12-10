@@ -4,6 +4,7 @@ import { FilesPanel } from "./FilesPanel";
 import { resetPreviewWrap } from "../../lib/previewWrap";
 import { useSidebarStore } from "../../store/useSidebarStore";
 import { useAppStore } from "../../store/useAppStore";
+import { useOfficeEngineStore } from "../../store/useOfficeEngineStore";
 
 /** 文件树请求：按相对目录返回不同的子项，用来验证「刷新后展开状态还在」。 */
 const { apiFetch } = vi.hoisted(() => ({
@@ -38,6 +39,14 @@ vi.mock("../../lib/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/runtime")>();
   return { ...actual, apiFetch };
 });
+
+// pdf.js 要 worker + canvas，jsdom 里跑不了：这里只桩「打开文档」，用来证明
+// 「引擎那条路真的接上了」（而不是退回内置解析器）。
+const { pdfjsOpen } = vi.hoisted(() => ({ pdfjsOpen: vi.fn(async () => ({ doc: {}, pages: 2, close: () => {} })) }));
+vi.mock("../../lib/pdfRender", () => ({
+  openPdf: pdfjsOpen,
+  renderPage: vi.fn(async () => {}),
+}));
 
 const downloadFromUrl = vi.fn(async (_url: string, _name: string) => {});
 const downloadInFrame = vi.fn((_url: string) => {});
@@ -542,7 +551,10 @@ describe("Office 预览的「非完整渲染」提示", () => {
     });
   });
 
-  it.each(["ppt.pptx", "doc.docx", "sheet.xlsx"])("%s 底部带「非完整渲染」", async (name) => {
+  // 「非完整渲染」只在**真的用了内置解析器**时成立。引擎没装时 Word / 演示文档
+  // 都退回内置解析器，这条提示必须还在（它说的正是退化的原因之一）。
+  it.each(["ppt.pptx", "doc.docx"])("%s 引擎不在时底部带「非完整渲染」", async (name) => {
+    useOfficeEngineStore.setState({ usable: false, probe: async () => {} });
     render(<FilesPanel cwd={CWD} active pending={{ path: `office/${name}`, seq: 1 }} />);
     const note = await screen.findByText(/非完整渲染|Partial render/);
     expect(note).toBeTruthy();
@@ -551,6 +563,31 @@ describe("Office 预览的「非完整渲染」提示", () => {
     expect(note.closest("[data-office-partial]")).toBeTruthy();
     // 它是这一列的最后一块：正文在上、它在最下。
     expect(note.parentElement!.lastElementChild).toBe(note.closest("[data-office-partial]"));
+  });
+
+  // 表格**不带**这条：它本来就没有动画，而图表 / 条件格式由 `HiddenNote` 按
+  // 「这份文件真的有什么」逐项说清楚。在这里再补一句「图表可能不一致」，对一份
+  // 纯数据表是假话，对一份有图表的表则把「有什么」降级成「可能有什么」。
+  it("表格不带「非完整渲染」，改用逐项说明", async () => {
+    useOfficeEngineStore.setState({ usable: false, probe: async () => {} });
+    render(<FilesPanel cwd={CWD} active pending={{ path: "office/sheet.xlsx", seq: 1 }} />);
+    // 等到解析真的跑过（空字节会落到「无法解析表格」），再断言提示不在。
+    await screen.findByText(/无法解析表格|Cannot parse spreadsheet/);
+    expect(screen.queryByText(/非完整渲染|Partial render/)).toBeNull();
+  });
+
+  // 引擎渲染出来的 PDF 与桌面打开一致，那时再说「动画、图表与精确字体度量可能不一致」
+  // 是假话。表格没走引擎，所以它仍然带这条提示（表格渲染这一轮不动）。
+  it("引擎可用时 Word / 演示文档不再说「非完整渲染」", async () => {
+    useOfficeEngineStore.setState({
+      usable: true,
+      probe: async () => {},
+      convert: async () => ({ status: "ok", bytes: new ArrayBuffer(4), missingFonts: [], pageCount: 3 }),
+    });
+    render(<FilesPanel cwd={CWD} active pending={{ path: "office/doc.docx", seq: 1 }} />);
+    // 等到 pdf.js 那条路真的接上了（说明走的是引擎），再断言提示不在。
+    await waitFor(() => expect(pdfjsOpen).toHaveBeenCalled());
+    expect(screen.queryByText(/非完整渲染|Partial render/)).toBeNull();
   });
 
   it("非 Office 文件不带这颗提示", async () => {

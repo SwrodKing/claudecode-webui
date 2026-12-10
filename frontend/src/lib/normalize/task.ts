@@ -38,8 +38,15 @@ const NOTIFY_STATUS: Record<string, SubagentInfo["status"]> = {
  * **新的一轮**（真实转录里 `turnPosition.turnIndex` 在这里递增、`promptIndex` 不变）。
  * 丢掉的话这几段会被并进上一个回合，界面上就是「主任务暂时收尾时挂上『已完成』并
  * 收起思考 → 子代理回报后又重新铺开」，中间那段过渡正文的用量还留在旧轮下面。
+ *
+ * **但「被吸收进当前回合」的那种不开轮**（`absorbed`，见下面的注释）。
  */
-export function applyTaskNotification(items: Item[], text: string, at: number): Item[] {
+export function applyTaskNotification(
+  items: Item[],
+  text: string,
+  at: number,
+  opts: { absorbed?: boolean } = {},
+): Item[] {
   const t = text.trim();
   const status = NOTIFY_STATUS[tagValue(t, "status") ?? ""];
   const toolUseId = tagValue(t, "tool-use-id");
@@ -84,6 +91,10 @@ export function applyTaskNotification(items: Item[], text: string, at: number): 
   // 转录里零记录）——于是灰条刷新后就消失，违反「实时不造刷新后会消失的东西」。
   // 停掉的状态在 `folded` 的工具卡片上已经有了。
   if (status === "stopped" && !opensTurn(t)) return folded;
+
+  // **被吸收进当前回合的那种通知不开轮**（`opts.absorbed`，见
+  // `normalize/index.ts` 里 attachment 分支的注释）：它只折进卡片，不造 wake。
+  if (opts.absorbed) return folded;
 
   return [
     ...folded,
@@ -208,6 +219,97 @@ function tagValue(text: string, tag: string): string | undefined {
  *    后端这份 `states` 本来就有 `agent_id` / `tool_use_id` / `total_tokens`，
  *    足够把卡片补成完整的一份。
  */
+/**
+ * 把「后端知道、但消息流里没有卡片」的子代理补成占位卡片。
+ *
+ * 为什么需要：`settleSubagents` 只能给**已有卡片**补状态，而页头的子代理列表
+ * （`subagentsOnly`）是从消息流里的 Agent 卡片推导的。打开一条老对话时拿到的是
+ * **分页转录**（默认最近 8 轮），发起子代理的那次 Agent 调用很可能在更早的页里
+ * ——于是页头那个「子智能体 N」入口整个不出现，翻到更早的那一页才冒出来。
+ *
+ * 后端 `/api/history/subagent-usage` 是按 `subagents/*.jsonl` 枚举的，**与分页无关**，
+ * 所以它知道全部子代理。这里按它补一张占位卡（`placeholder: true`，与
+ * `applyTaskEvent` 造的那种同形），`settleSubagents` 随后会把状态折进去。
+ *
+ * **只在回放路径用**：实时流里 Agent 的 `tool_use` 一定会自己到，凭空补卡会让
+ * 同一张卡出现两次（或者 timing 早于真实调用）。
+ */
+export function seedMissingSubagents(
+  items: Item[],
+  states:
+    | ReadonlyArray<{
+        agent_id: string;
+        tool_use_id?: string;
+        description?: string;
+        /** 这次调用根本没起来（没有转录目录，CLI 直接回 is_error）。 */
+        failed?: boolean;
+        /** `<task-notification>` 的结论（后端整份扫描时记下的）。 */
+        status?: string;
+        /** 发起这次调用的时刻（unix 毫秒）。 */
+        started_at?: number;
+      }>
+    | undefined,
+  at: number,
+): Item[] {
+  if (!states || states.length === 0) return items;
+  // 已有的子代理身份：agent_id 与 tool_use_id 两套都收（老卡片可能只有其中一套）。
+  const knownAgents = new Set<string>();
+  const knownTools = new Set<string>();
+  for (const it of items) {
+    if (it.kind !== "tool") continue;
+    if (it.toolUseId) knownTools.add(it.toolUseId);
+    if (it.subagent?.agentId) knownAgents.add(it.subagent.agentId);
+    if (it.subagent?.taskId) knownAgents.add(it.subagent.taskId);
+  }
+
+  const extra: Item[] = [];
+  for (const s of states) {
+    // **失败的那条没有 agent_id**（CLI 只回了 is_error），只能靠 tool_use_id 认。
+    // 以前这里 `if (!s.agent_id) continue` 把它整条跳过了——那正是「页头列表少
+    // 一个子代理」的另一半原因。
+    if (!s.agent_id && !(s.failed && s.tool_use_id)) continue;
+    if (s.agent_id && knownAgents.has(s.agent_id)) continue;
+    if (s.tool_use_id && knownTools.has(s.tool_use_id)) continue;
+    // 身份键：有 agentId 用 agentId，没有（失败）用 tool_use_id 占位，
+    // 这样 `subagentEntries` 的去重键非空、卡片能进列表。
+    const key = s.agent_id || s.tool_use_id || "";
+    // **状态以通知为准**：`failed` 只是「根本没起来」，有结论时用它——结论区分
+    // 得了 completed 与 stopped/killed，而 `failed` 与「已收尾」都分不出。
+    //
+    // 这条不是锦上添花：`<task-notification>` 落在哪一页是随机的，翻出窗口之后
+    // 这里就是唯一知道「它到底跑成没有」的地方（用户截图：三个跑完的子代理，
+    // 灯不是绿的）。
+    const status = NOTIFY_STATUS[s.status ?? ""] ?? (s.failed ? "failed" : "running");
+    extra.push({
+      id: nextId(),
+      seq: 0, // 下面统一重排
+      // 发起时刻：后端从主转录那条 `tool_use` 上取。**不能拿 `at`**——那是「这一页
+      // 最后一行」的时刻，用它算运行时长会得到 0 秒或负数（截图里的 `41.7M/0s`）。
+      ts: s.started_at && s.started_at > 0 ? s.started_at : at,
+      kind: "tool",
+      toolUseId: s.tool_use_id ?? "",
+      // 名字必须是 Agent：`subagentEntries` 靠 `isAgentToolName(it.name)` 判角色，
+      // 而卡片本身也要有 `subagent` 才会进页头列表。
+      name: "Agent",
+      input: s.description ? { description: s.description } : {},
+      subagent: {
+        taskId: s.agent_id || key,
+        // 失败的没有 agentId：留空表示「没有可查看的子代理对话」，
+        // `AgentBody` 的 `sub?.agentId &&` 门会挡住那颗按钮。
+        ...(s.agent_id ? { agentId: s.agent_id } : {}),
+        status,
+      },
+      task: true,
+      placeholder: true,
+    });
+  }
+  if (extra.length === 0) return items;
+  // 接在**最前面**：这些子代理都比当前这一页更早（它们不在页里才需要补），
+  // 摆到尾部会让它们看起来是刚刚才发起的。
+  const out = [...extra, ...items];
+  return out.map((it, index) => (it.seq === index ? it : { ...it, seq: index }));
+}
+
 export function settleSubagents(
   items: Item[],
   states:
@@ -218,6 +320,10 @@ export function settleSubagents(
         tokens?: number;
         total_tokens?: number;
         ended_at?: number;
+        /** 这次调用根本没起来（见 seedMissingSubagents 的说明）。 */
+        failed?: boolean;
+        /** `<task-notification>` 的结论（见 SubagentState.status）。 */
+        status?: string;
       }>
     | undefined,
 ): Item[] {
@@ -246,7 +352,23 @@ export function settleSubagents(
     // 在 claude 那边是同一个值（`task_id 就是 agentId`，见 AGENTS 4.8）。
     if (!next.agentId && state.agent_id) next = { ...next, agentId: state.agent_id };
     if (!next.taskId && state.agent_id) next = { ...next, taskId: state.agent_id };
-    if (state.finished && next.status === "running") next = { ...next, status: "stopped" as const };
+    // **启动失败的不算「已停止」**：`failed` 是「它根本没跑起来」，而 `stopped` 是
+    // 「跑过、被中断」。两者在界面上一个是红点、一个是主题色点，不能混。
+    // （`state.failed` 由后端从主转录的 Agent 调用里补出来，见 history.mergeAgentCalls。）
+    //
+    // **有通知结论时一律以结论为准**（`completed` / `failed` / `stopped` …）：这是
+    // 唯一说得出「到底跑成没有」的地方，而 `finished` 只是「它不会再产出内容」的
+    // 保守值。以前只知道 `finished`，于是三个早就跑完的子代理在重开对话后全都变成
+    // 「已停止」——灯不绿（用户截图报的）。结论现在由后端整份扫描时记下、随页下发
+    // （见 `SubagentState.Status`），与分页无关。
+    const outcome = NOTIFY_STATUS[state.status ?? ""];
+    if (outcome) {
+      if (next.status !== outcome) next = { ...next, status: outcome };
+    } else if ("failed" in state && state.failed === true) {
+      if (next.status !== "failed") next = { ...next, status: "failed" as const };
+    } else if (state.finished && next.status === "running") {
+      next = { ...next, status: "stopped" as const };
+    }
     // 用量/收尾时刻在**重启之后**只能从子代理转录恢复：后台子代理的 usage 只在
     // stdout 的 task_notification 里，而主转录那条 <task-notification> 不带 <usage>。
     //
@@ -709,11 +831,25 @@ const ASYNC_LAUNCH_RE = /Async agent launched successfully/;
  * **只有带 `<usage>` 才算跑完**：`run_in_background` 的 Agent 一启动就回一条
  * 只带 agentId 的回执，把它判成 completed 会让卡片一出现就是绿点，真实的
  * status/usage 稍后才随 `<task-notification>` 到达（见 applyTaskNotification）。
+ *
+ * **失败的那一次也必须有 `subagent`**（`isError`），哪怕它既没有 agentId 也没有
+ * usage——例如并发子代理打满上限时 CLI 只回一句
+ * `Concurrent subagent limit reached. …`。以前这里两者都没有就返回 undefined，
+ * 于是那张卡片**永远不带 subagent**，三处消费者各猜一个答案：
+ *   - 页头子代理列表（`subagents.ts` 要求 `it.subagent`）→ 永远不出现；
+ *   - 详细卡片（`AgentCard` 走 `subagentStatusOf(undefined)`）→ 永远「运行中…」；
+ *   - 紧凑行（`Agent` 注册项没有 status 字段，落到 `ToolShell` 的 isError 分支）
+ *     → 显示「失败」。
+ * 同一件事实三种说法，用户看到的就是「刷新前没有、刷新后出现了」。
+ * 现在统一成「失败」，且因为有了 subagent，它也会进页头列表（可标红）。
+ * `agentId` 留空表示「没有可查看的子代理对话」——`AgentBody` 的
+ * `sub?.agentId &&` 门已经挡住那颗按钮。
  */
 export function subagentFromResult(text: string, isError: boolean): Partial<SubagentInfo> | undefined {
   const idMatch = AGENT_ID_RE.exec(text);
   const usageMatch = SUBAGENT_USAGE_RE.exec(text);
-  if (!idMatch && !usageMatch) return undefined;
+  // 失败时即使认不出 agentId / usage 也要建一个：见上面那段。
+  if (!idMatch && !usageMatch && !isError) return undefined;
   const launched = !usageMatch && ASYNC_LAUNCH_RE.test(text);
   const out: Partial<SubagentInfo> = {
     status: isError ? "failed" : launched ? "running" : "completed",

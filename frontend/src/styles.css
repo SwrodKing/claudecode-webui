@@ -102,9 +102,50 @@
   --r-panel: 20px;
   --r-card: 14px;
   --sh-soft: 0 1px 2px rgba(16, 24, 40, 0.04), 0 10px 28px rgba(16, 24, 40, 0.07);
+  /* ---- 对话区字号轴（对齐 DSH 的 --dsh-content-font-size 那根轴） ----
+     只有一个入口：`--chat-font-size` 由 `lib/theme.ts` / `index.html` 按设置写入，
+     其余档位全部由它**派生**。以前代码块字号是 JS 里再算一遍（`font - 2.5`）、
+     工具行与思考正文各写死一个 px，结果字号调到 20 时正文 20px、Markdown 标题
+     还是 19px（标题比正文小），调到 12 时工具行 11.5px 几乎不动。
+     **新增档位不许再写死 px**：挂 `.chat-text` / `.chat-secondary` / `.chat-reading` /
+     `.chat-tertiary` / `.chat-caption` / `.chat-code` 之一，标题阶梯用
+     `calc(基准px + var(--chat-font-delta))`。只有 10px 那档徽标（问答卡片的 header、
+     附件体积）保持固定：那是标签不是句子，跟着放大只会挤掉内容。 */
   --chat-font-size: 15px;
   --chat-line-height: 1.75;
-  --code-font-size: 12.5px;
+  /* 标题阶梯的加性偏移：DSH 用「基准 px + delta」而不是 em 连乘，大字号下
+     相对增幅才不会失控（20px 正文配 24px 标题，不是 25.3px）。 */
+  --chat-font-delta: calc(var(--chat-font-size) - 15px);
+  /* 次级一档：工具行标题/摘要、折叠标题、工具输出正文。
+     默认 11.5px（与改造前逐像素一致），下限 11px——12px 正文时若按比例跌到
+     8.5px 就不可读了。 */
+  --chat-font-size-secondary: max(11px, calc(var(--chat-font-size) - 3.5px));
+  /* 次级阅读正文（思考正文 / 命令块 / 详细卡片头）：默认 12px，下限 11.5px。 */
+  --chat-font-size-reading: max(11.5px, calc(var(--chat-font-size) - 3px));
+  /* 三级：工具行里的等宽路径 / 注入行 / 计时行。默认 11px，下限 10.5px。
+     与次级差 0.5px——它们本来就只差半档，但语义不同：那是「这一步在做什么」，
+     这是「对哪条路径 / 哪段时间」。 */
+  --chat-font-size-tertiary: max(10.5px, calc(var(--chat-font-size) - 4px));
+  /* 注释档：时间戳、用量、状态标签、体积与增删行。默认 10.5px，下限 10px。
+     它们紧贴在正文/工具行下面，正文放大而它们不动会显得割裂；但它们是**注释**，
+     所以按「次级减一档」派生而不是按正文比例缩（DSH 的 StatsPills /
+     MessageIconActions / TurnUsagePanel 都是 `secondary - 1px`）。
+     **真正微小的徽标（10px 那档：问答卡片的 header、附件体积）不跟**：
+     那是标签不是句子，跟着放大只会挤掉内容。 */
+  --chat-font-size-caption: max(10px, calc(var(--chat-font-size-secondary) - 1px));
+  /* Markdown 标题阶梯：15px 正文时为 19 / 17 / 15.5 / 14 / 13 / 12.5。
+     思考块用 `.chat-reading` 把这六个变量整体压到正文附近（见下）。 */
+  --chat-h1: calc(19px + var(--chat-font-delta));
+  --chat-h2: calc(17px + var(--chat-font-delta));
+  --chat-h3: calc(15.5px + var(--chat-font-delta));
+  --chat-h4: calc(14px + var(--chat-font-delta));
+  --chat-h5: calc(13px + var(--chat-font-delta));
+  --chat-h6: calc(12.5px + var(--chat-font-delta));
+  /* 紧凑档：Markdown 表格、改动卡的标题、代码块的语言标签。默认 12.5px（正文 -2.5），
+     下限 11px。 */
+  --chat-font-size-sub: max(11px, calc(var(--chat-font-size) - 2.5px));
+  /* 代码字号：默认 12.5px，下限 10px。 */
+  --code-font-size: max(10px, calc(var(--chat-font-size) - 2.5px));
 }
 
 /* data-theme 由前端按「主题偏好 + 系统外观」解析后写到 <html>。 */
@@ -614,9 +655,85 @@ pre {
     }
   }
 
+  /* 正文档。`line-height` 一直给；字号只在这行**没有**更具体的档位类时才给——
+     `Markdown` 的根节点恒带 `chat-text`，思考块再叠一个 `chat-reading`，
+     两者同在 components 层，靠源码先后决定谁赢是脆的（挪一下顺序就静默回归）。
+     显式排除之后，档位类怎么加都能盖住。 */
   .chat-text {
-    font-size: var(--chat-font-size);
     line-height: var(--chat-line-height);
+  }
+
+  .chat-text:not(.chat-secondary):not(.chat-reading):not(.chat-tertiary):not(.chat-caption):not(.chat-sub):not(.chat-code) {
+    font-size: var(--chat-font-size);
+  }
+
+  /* 次级一档：工具行标题/摘要、折叠行、工具输出正文。
+     这些以前各写一个 `text-[11.5px]`，字号设置对它们完全无效。 */
+  .chat-secondary {
+    font-size: var(--chat-font-size-secondary);
+  }
+
+  /* 次级阅读正文：思考正文、命令块、详细卡片头。
+     与上一档只差 0.5px，但语义不同——那是「行 chrome」，这是「要读的字」，
+     所以分开留档，免得以后有人把思考正文和工具行一起调。 */
+  .chat-reading {
+    font-size: var(--chat-font-size-reading);
+    /* 思考块里的标题阶梯整体压到正文附近（原来写死 13/13/12.5/12/12/12）。
+       覆盖的是 `.chat-heading-*` 读的那组变量，不用再在 JSX 里挂六条
+       `[&_h1]:text-[…]` 任意变体。 */
+    --chat-h1: calc(var(--chat-font-size-reading) + 1px);
+    --chat-h2: calc(var(--chat-font-size-reading) + 1px);
+    --chat-h3: calc(var(--chat-font-size-reading) + 0.5px);
+    --chat-h4: var(--chat-font-size-reading);
+    --chat-h5: var(--chat-font-size-reading);
+    --chat-h6: var(--chat-font-size-reading);
+    /* 思考里的代码块再收一档（原来是 `[&_.chat-code]:text-[11px]`）：
+       12px 的推理正文里塞 12.5px 的代码块，代码看着比推理还重。 */
+    --code-font-size: max(10px, calc(var(--chat-font-size-reading) - 1px));
+    /* 表格同理（原来是 `[&_table]:text-[11.5px]`）。 */
+    --chat-font-size-sub: calc(var(--chat-font-size-reading) - 0.5px);
+  }
+
+  /* Markdown 标题阶梯：正文 + 固定偏移（15px 时 19/17/15.5/14/13/12.5，
+     与改造前逐像素一致）。**不要写成 em 连乘**：20px 正文配 25.3px 标题，
+     大字号下相对增幅失控；DSH 的 markdown 阶梯同样是「基准 px + delta」。 */
+  .chat-heading-1 {
+    font-size: var(--chat-h1);
+  }
+
+  .chat-heading-2 {
+    font-size: var(--chat-h2);
+  }
+
+  .chat-heading-3 {
+    font-size: var(--chat-h3);
+  }
+
+  .chat-heading-4 {
+    font-size: var(--chat-h4);
+  }
+
+  .chat-heading-5 {
+    font-size: var(--chat-h5);
+  }
+
+  .chat-heading-6 {
+    font-size: var(--chat-h6);
+  }
+
+  /* 三级：工具行里的等宽路径 / 注入行 / 计时行。 */
+  .chat-tertiary {
+    font-size: var(--chat-font-size-tertiary);
+  }
+
+  /* 注释档：时间戳 / 用量 / 状态 / 体积与增删行。 */
+  .chat-caption {
+    font-size: var(--chat-font-size-caption);
+  }
+
+  /* 紧凑档：表格、改动卡标题、代码块语言标签。 */
+  .chat-sub {
+    font-size: var(--chat-font-size-sub);
   }
 
   .chat-code {
@@ -973,9 +1090,53 @@ pre {
   padding: 6px 8px;
 }
 
+/* **`touch-action` 必须写在宿主上，不能省**：xterm 6 的 viewport 换成了
+   VS Code 的 `ScrollableElement`，`.xterm-viewport` 里没有内容、不是原生滚动
+   容器（`scrollHeight === clientHeight`），手指拖动不会被浏览器翻译成任何滚动。
+   默认 `auto` 下浏览器把单指纵向拖动当自己的 pan：我们的 `touchmove` 会被
+   `touchcancel` 收走，同时页面跟着回弹（rubber-band），表现为「终端纹丝不动、
+   整页在动」。改成 `pinch-zoom` 只关掉单指平移，双指缩放照常——单指手势交回
+   `lib/terminalTouch` 处理。
+   **不要写 `none`**：那会连双指缩放一起关掉，而这个容器在手机上常常是整屏。
+   桌面端（鼠标/触控板）不受影响，它们本来就不走 touch 事件。 */
+.ccweb-term {
+  touch-action: pinch-zoom;
+}
+
 .ccweb-term .xterm-viewport {
   background: transparent !important;
   scrollbar-width: thin;
+}
+
+/* **滚动条滑块必须自己画一遍，否则它会贴着文字**（截图复现过：右侧那条灰滑块
+   紧挨着正文，窄栏 + 长路径时几乎黏在一起）。
+
+   为什么会贴：xterm 6 的 viewport 是 VS Code 的 `ScrollableElement`，它给纵向
+   滚动条留的是一条 **14px 的槽**（`Viewport.ts` 的 `verticalScrollbarSize`，
+   取 `overviewRuler.width || 14`，与 `FitAddon.proposeDimensions` 里扣掉的那个
+   14 是同一个数），滑块默认占满这 14px 的**左**缘、直角、贴着文字。
+   给 `.xterm` 加右 padding 解决不了：FitAddon 是按
+   `floor((内容宽 − padding − 14) / 格宽)` 算列数的，**取整余数（0~格宽）落在
+   哪里是随机的**——实测同一个面板宽，文字右边缘到槽左缘的距离可以是 3px，也可以
+   是 7px。所以「有时候挤有时候不挤」，靠 padding 调永远调不稳。
+
+   现在把滑块收成 8px（与全站 `.dsh-scroll` 同宽）、**靠槽的右缘**、圆角：
+   槽左缘到滑块左缘固定留出 6px，加上上面那段取整余数，最小也有 6px 的视觉间距。
+   `right: 0` 而不是 `left: 0` 是关键——滑块贴左缘就是原来那副「压着字」的样子。
+
+   **`!important` 不能删**：滑块的 `left/top/width/height` 是 `FastDomNode` 直接
+   写在内联 style 上的（`abstractScrollbar._createSlider` / `verticalScrollbar._updateSlider`
+   每次滚动都会重写 `width` 与 `top`）。我们要改的是**没有被内联覆盖的那两个**
+   ——`left`/`right` 内联里只有 `left: 0`，`width` 内联里是 14，所以 `left`、`right`、
+   `width` 三样都得 `!important` 才压得住；`top`/`height` 交给库自己算（那是滑块
+   长度与位置，动它会算错滚动比例）。
+   宽度 8px 也意味着**滑块不能太窄到点不中**：8px 是 `.dsh-scroll` 的既有宽度，
+   桌面端用得上；触摸端靠 `lib/terminalTouch` 的整屏拖动滚动，不依赖拖滑块。 */
+.ccweb-term .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  left: auto !important;
+  right: 0 !important;
+  width: 8px !important;
+  border-radius: 999px;
 }
 
 /* 键盘焦点必须看得见。

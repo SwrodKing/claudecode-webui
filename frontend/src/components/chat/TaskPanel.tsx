@@ -54,12 +54,12 @@ export function TaskPanel({ items }: Props) {
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11.5px] text-muted hover:bg-panel-strong/60 hover:text-ink"
+        className="flex w-full items-center gap-2 px-3 py-1.5 text-left chat-secondary text-muted hover:bg-panel-strong/60 hover:text-ink"
         aria-expanded={open}
       >
         <IconChecklist size={13} className="shrink-0 text-faint" />
         <span className="shrink-0 font-medium">{t("任务", "Tasks")}</span>
-        <span className="min-w-0 flex-1 truncate text-[10.5px] text-faint">{summary}</span>
+        <span className="min-w-0 flex-1 truncate chat-caption text-faint">{summary}</span>
         <IconChevronRight size={13} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
       </button>
       {open && (
@@ -74,7 +74,7 @@ export function TaskPanel({ items }: Props) {
               { completed: "done", in_progress: "in progress", pending: "to do" }[e.status],
             );
             return (
-              <li key={e.id} className="flex items-start gap-2 text-[11.5px] leading-snug">
+              <li key={e.id} className="flex items-start gap-2 chat-secondary leading-snug">
                 {/* 状态点是装饰：它表达的意思由下面那句状态文字说出来，
                     屏幕阅读器读两遍没有意义。 */}
                 <span className="mt-[3px] flex shrink-0" aria-hidden="true">
@@ -88,12 +88,12 @@ export function TaskPanel({ items }: Props) {
                   {label}
                 </span>
                 {e.blockedBy.length > 0 && !done && (
-                  <span className="shrink-0 text-[10.5px] text-faint">
+                  <span className="shrink-0 chat-caption text-faint">
                     {t(`等待 #${e.blockedBy.join(", #")}`, `waiting on #${e.blockedBy.join(", #")}`)}
                   </span>
                 )}
                 <span
-                  className={`shrink-0 text-[10.5px] ${
+                  className={`shrink-0 chat-caption ${
                     e.status === "in_progress" ? "text-brand" : "text-faint"
                   }`}
                 >

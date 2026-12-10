@@ -4,6 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { useT } from "../../lib/i18n";
 import { getToken } from "../../lib/runtime";
+import { attachTerminalTouchScroll } from "../../lib/terminalTouch";
 import { TerminalConnection, type TerminalPhase } from "../../transport/terminal";
 import { IconRetry } from "../common/Icons";
 
@@ -23,12 +24,20 @@ function currentTheme(): ITheme {
   const foreground = read("--c-ink", "#1a1a1a");
   const muted = read("--c-muted", "#6b7280");
   const brand = read("--c-brand", "#d97757");
+  // 滚动条滑块与全站 `.dsh-scroll` 同一组灰（`--c-scroll*`）。不设的话 xterm 用
+  // 「前景色 20% 透明」兜底，浅色下是一条几乎看不见的灰、深色下偏白，
+  // 与旁边面板的滚动条对不上（宽度已在 styles.css 收成 8px 并靠右）。
+  const scroll = read("--c-scroll", "#d6d6da");
+  const scrollHover = read("--c-scroll-hover", "#b9b9bf");
   return {
     background,
     foreground,
     cursor: brand,
     cursorAccent: background,
     selectionBackground: "rgba(217, 119, 87, 0.28)",
+    scrollbarSliderBackground: scroll,
+    scrollbarSliderHoverBackground: scrollHover,
+    scrollbarSliderActiveBackground: scrollHover,
     black: foreground,
     red: "#e5484d",
     green: "#30a46c",
@@ -87,6 +96,11 @@ function TerminalSession({ cwd, active }: { cwd: string; active: boolean }) {
     term.loadAddon(fit);
     term.open(host);
 
+    // 触摸滚动：xterm 6 的 viewport 不是原生滚动容器，库里也没有任何东西把手势
+    // 接到 `scrollLines()` 上（见 lib/terminalTouch 顶部）。桌面端拿不到 touch 事件，
+    // 挂上去是空转，所以不做 `(pointer: coarse)` 判定——触摸屏笔记本也能用。
+    const detachTouchScroll = attachTerminalTouchScroll(host, term);
+
     let disposed = false;
     let resizeTimer = 0;
     const applyFit = () => {
@@ -144,6 +158,7 @@ function TerminalSession({ cwd, active }: { cwd: string; active: boolean }) {
       window.clearTimeout(resizeTimer);
       observer.disconnect();
       themeObserver.disconnect();
+      detachTouchScroll();
       inputSub.dispose();
       resizeSub.dispose();
       fitRef.current = null;

@@ -5,6 +5,7 @@
 // 投递规则见 store.flushQueued：一条回合结束后自动发下一条；被中断 / 出错时停在队列里，
 // 由用户自己决定是「立即插话」还是删掉。
 import type { WireAttachment } from "../transport/types";
+import { moreTurnsQueued } from "./normalize/content";
 
 export interface QueuedPrompt {
   id: string;
@@ -82,9 +83,19 @@ function isRecord(v: unknown): v is Record<string, unknown> {
  * 被中断 / 出错时不自动发：用户按 Esc 是「停手」，此时替他把排队的消息发出去
  * 等于替他决定继续；API 报错时继续灌消息也只会把错误叠起来。两种情况队列都留着，
  * 界面上仍然可以逐条「立即插话」或删掉。
+ *
+ * **`queued_turn_count > 0` 一律不是终点**：CLI 手上还压着用户的消息没跑（插话打断
+ * 本轮时的 `queued_turn_count:1`，以及工具调用之间那条被吸收的插话——它的 result
+ * 是 `subtype:success` + `is_error:false`，只按下面几条判会**误判成正常结束**）。
+ * 这一轮后面还有一轮要跑，此时把队首发出去只会插到它前面。
+ *
+ * 注意本函数判的是**我们自己的**待发送队列（`store.queued`，消息还没写进 stdin），
+ * 与 CLI 那个队列是两回事——所以这里不能因为「有排队就发」，恰恰相反。
  */
 export function shouldFlushAfter(result: unknown): boolean {
   if (!isRecord(result) || result.type !== "result") return false;
+  // CLI 那边还排着消息：这一轮是让位给下一条，不是终点（见上）。
+  if (moreTurnsQueued(result)) return false;
   if (result.is_error === true) return false;
   // 中断时 CLI 只往 errors 数组里塞一段内部诊断（result.result 根本没有，见
   // lib/normalize 的同一判定（`ApplyOptions` 旁那段））：有的版本此时不把 is_error 置 true，只靠 subtype

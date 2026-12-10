@@ -22,10 +22,10 @@ import { applyUser } from "./user";
 // 公开面：原先从单个 normalize.ts 导出的那些符号，这里原样再导出一次——
 // 调用方一个都不用改，这是这次拆分的硬约束。
 export { __resetIds, stripAnsi } from "./raw";
-export { textOfContent, imagesOfContent, isTurnResult, commandsChanged } from "./content";
+export { textOfContent, imagesOfContent, isTurnResult, isTurnInit, commandsChanged, moreTurnsQueued } from "./content";
 export { settleStreaming } from "./stream";
 export { applySystem } from "./system";
-export { settleSubagents, subagentFrame, subagentFromResult } from "./task";
+export { settleSubagents, seedMissingSubagents, subagentFrame, subagentFromResult } from "./task";
 export type { ApplyOptions } from "./assistant";
 export { appendUser, appendPromptEcho } from "./user";
 export {
@@ -126,8 +126,18 @@ export function applyCLI(
     //
     // 判据用 `isTaskNotification` 而不是「是不是插话」：两者共用同一种 attachment，
     // 只有内容不一样。通知不是用户说的话，绝不能画成用户气泡。
+    //
+    // **这种形态的通知不开轮**（`absorbed: true`）：CLI 只在「回合进行中收到通知、
+    // 把它并进当前回合」时才写这条 attachment（转录里 `queue-operation` 的 `remove`
+    // 记 `reason: "absorbed_mid_turn"`），**不写 `<task-notification>` user 行**；
+    // 真的开了新轮的那种一定有一条 user 行（全库实测：168 条 attachment 通知与
+    // 82 条 user 行通知的 task-id **零重叠**，attachment 那 168 条全部是 absorbed）。
+    // 无差别造 wake 的话，正在跑的一轮会被从中间劈开：前半截挂上「已完成，用时
+    // N 分 N 秒」、后半截带着「这条通知唤醒了本轮」重新开始——而这一轮明明还在跑
+    // （用户截图报的就是这个）。**「刷新之后状态变了」的另一半**：实时路径按
+    // `currentTurnSettled` 判、轮内一条都不造，回放路径无条件造，两边因此对不上。
     if (isTaskNotification(queued.text)) {
-      return applyTaskNotification(items, queued.text, at);
+      return applyTaskNotification(items, queued.text, at, { absorbed: true });
     }
     return [
       ...items,

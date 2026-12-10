@@ -206,6 +206,16 @@ type Manager struct {
 	// 每次 spawn 一个 node 只为读版本号不值得。
 	nodeOnce    sync.Once
 	nodeVersion string
+	// runtimes 是托管的 node（internal/runtimebin）；nil 时退回系统 PATH。
+	runtimes NodeProvider
+}
+
+// NodeProvider 是 browserbin 需要 runtimebin 提供的那一个回答。
+//
+// 抽成接口：单测里不想为了「查一个路径」去装 210MB 的 node。
+type NodeProvider interface {
+	NodeBin() string
+	NodeInstalled() bool
 }
 
 // kernelCheck 是一个内核的自检结论。
@@ -293,11 +303,29 @@ func (m *Manager) RunnerPath() string {
 // 而环境里明明有一个能用的）。同理不列 `/usr/bin/node` 之类：它们本来就在默认
 // PATH 里，列出来只是把「PATH 里没有」这件事说成「有」。
 func (m *Manager) NodePath() (string, error) {
+	// **只认托管那份**（internal/runtimebin）：playwright 的内核与 npm 包都对
+	// node 版本敏感，而应用商店那份随时可能被卸载或升级。「跑的是 v24.11.0
+	// 还是 v20」必须能说出来，所以不回退系统 PATH。
+	if m.runtimes != nil {
+		if m.runtimes.NodeInstalled() {
+			return m.runtimes.NodeBin(), nil
+		}
+		return "", ErrNoNode
+	}
 	envpath.Apply()
 	if p, err := exec.LookPath("node"); err == nil {
 		return p, nil
 	}
 	return "", ErrNoNode
+}
+
+// SetRuntimes 接上托管运行时（装配层调用一次）。
+//
+// 为 nil 时退回系统 PATH：单测装配不该为了查一个路径去装 210MB 的 node。
+func (m *Manager) SetRuntimes(p NodeProvider) {
+	m.mu.Lock()
+	m.runtimes = p
+	m.mu.Unlock()
 }
 
 // NodeVersion 返回 `node -v` 的输出（解析失败时为空）。

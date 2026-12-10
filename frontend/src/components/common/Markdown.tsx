@@ -1,4 +1,5 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { canFrameUrl } from "../../lib/browserUrl";
 import { isPreviewableImage, resolveMedia } from "../../lib/markdownMedia";
 import { rawFileUrl } from "../../lib/runtime";
 import { CodeBlock } from "./CodeBlock";
@@ -28,6 +29,19 @@ export interface MarkdownMedia {
 }
 
 export const MarkdownMediaContext = createContext<MarkdownMedia | null>(null);
+
+/**
+ * 正文里 `<a>` 的去处。
+ *
+ * 默认（没有 provider）是 `target=_blank`：浏览器开一个新标签页。对话区提供它之后，
+ * 点链接改成**在右侧栏的浏览器标签里打开**——这才是「应用内浏览器」的意义，
+ * 不然手机从 WebView 里被丢去系统浏览器，回来还得重新找回这条对话。
+ *
+ * 只拦**能交给浏览器标签的地址**（`canFrameUrl`：http/https 且不是本应用自身）。
+ * 相对路径、`mailto:`、以及指向本应用自己的地址一律不动，仍按 `<a>` 原本的语义走
+ * ——后者不能进 iframe 的原因见 `lib/browserUrl` 的 `isSameOriginAsApp`。
+ */
+export const MarkdownLinkContext = createContext<((url: string) => boolean) | null>(null);
 
 /** 按 ``` 围栏切分文本；未闭合的围栏按普通文本处理，避免整段丢失。 */
 export function splitFences(text: string): Segment[] {
@@ -129,19 +143,49 @@ function renderImage(alt: string, src: string, media: MarkdownMedia | null, key:
     const href = target.kind === "remote" ? target.url : undefined;
     if (!href) return <span key={key}>{raw}</span>;
     return (
-      <a
-        key={key}
-        href={href}
-        target="_blank"
-        rel="noreferrer noopener"
-        className="text-brand underline decoration-brand/40 underline-offset-2 hover:decoration-brand"
-      >
+      <InlineLink key={key} href={href}>
         {alt || src}
-      </a>
+      </InlineLink>
     );
   }
   // 解析不了就退回字面文本：宁可显示原文，也不要生成一个点开 404 的链接。
   return <span key={key}>{raw}</span>;
+}
+
+/**
+ * 正文里的一条链接。
+ *
+ * 默认行为是浏览器的 `target=_blank`（新标签页）；对话区通过 `MarkdownLinkContext`
+ * 装了一个处理函数之后，http(s) 链接改成在右侧栏的浏览器标签里打开。
+ *
+ * 三条必须守住的细节：
+ *   - **只拦 http(s)**：`mailto:`、相对路径、锚点交给浏览器本身，界面里没有对应的
+ *     容器可以显示它们；
+ *   - **先问「有没有人接」，接了才 `preventDefault`**：顺序反过来就是「点了没反应」
+ *     ——处理函数返回 `false`（用户把链接去处设成了浏览器）时，点击已经被拦掉，
+ *     又没有任何地方去开它；
+ *   - 三种「我自己来开」的意图仍然交给浏览器：新窗口打开（移动端是系统的「长按 /
+ *     新标签」）、按住修饰键（Ctrl/⌘ 点击是新标签、Shift 是新窗口）。
+ */
+function InlineLink({ href, children }: { href: string; children: ReactNode }) {
+  const open = useContext(MarkdownLinkContext);
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer noopener"
+      className="text-brand underline decoration-brand/40 underline-offset-2 hover:decoration-brand"
+      onClick={(event) => {
+        if (!open || !canFrameUrl(href)) return;
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        // `open` 返回 `true` 才算「我接住了」；返回 `false` 时**不拦**，让浏览器
+        // 按 `href` + `target=_blank` 照常打开。
+        if (open(href)) event.preventDefault();
+      }}
+    >
+      {children}
+    </a>
+  );
 }
 
 /** 行内 `code`、图片、**bold**、*italic*、~~del~~、[链接](url)，不做 HTML 注入。 */
@@ -179,15 +223,9 @@ export function renderInline(s: string, keyPrefix = "i", media: MarkdownMedia | 
       const href = link ? safeHref(link[2]) : undefined;
       if (link && href) {
         out.push(
-          <a
-            key={key}
-            href={href}
-            target="_blank"
-            rel="noreferrer noopener"
-            className="text-brand underline decoration-brand/40 underline-offset-2 hover:decoration-brand"
-          >
+          <InlineLink key={key} href={href}>
             {renderInline(link[1], key, media)}
-          </a>,
+          </InlineLink>,
         );
       } else {
         out.push(<span key={key}>{token}</span>);
@@ -228,6 +266,26 @@ const QUOTE_RE = /^>\s?(.*)$/;
 const UL_RE = /^(\s*)[-*+]\s+(.*)$/;
 const OL_RE = /^(\s*)\d{1,9}[.)]\s+(.*)$/;
 const FENCE_RE = /^```([\w+-]*)\s*$/;
+
+/**
+ * 没写语言标记的围栏，够不够格挂一条「只有复制」的工具条。
+ *
+ * 为什么要有这条线：模型常把一整段「贴到别处就能用」的东西单开一个围栏丢出来
+ * （提示词、检查清单、待办、配置片段，见截图里那段 `/tmp/ccweb-wake-test` 的
+ * 测试指令）。这种块在界面上是一整屏的灰底正文，**唯一的用途就是被复制走**，
+ * 却因为没有语言标记而连复制入口都没有——只能长按拖选，手机上几乎没法做。
+ *
+ * 另一头是噪音：正文里随手写的一行 ` ``` ` 跟着两行示意文字，本来就是正文的
+ * 一部分，给它摆一条空带子只是徒增一条横线（坑库 styles 那条规则说的是这个场景）。
+ * 两者的区别就是「大块」，所以按行数 / 字符数划一条线：**≥ 3 行或 ≥ 120 字符**
+ * 才算。两个条件任一满足即可——长的单行（一整条命令、一长串 flag）同样要能复制。
+ */
+export function fenceBanner(lang: string | undefined, content: string): boolean {
+  if (lang) return true;
+  const text = content.replace(/\n$/, "");
+  if (text.trim() === "") return false;
+  return text.split("\n").length >= 3 || text.length >= 120;
+}
 
 function splitRow(line: string): string[] {
   let s = line.trim();
@@ -352,13 +410,19 @@ export function parseBlocks(text: string): Block[] {
   return out;
 }
 
-const HEADING_SIZE = [
-  "text-[19px]",
-  "text-[17px]",
-  "text-[15.5px]",
-  "text-[14px]",
-  "text-[13px]",
-  "text-[12.5px]",
+/**
+ * 标题阶梯走 CSS 变量（styles.css 的 `.chat-heading-*`），基准是**正文 + 固定偏移**：
+ * 字号设置调到 20 时 h1 是 24px 而不是固定在 19px——写死档位时标题会比正文还小。
+ * 思考块（`.chat-reading`）重定义那六个变量，把整条阶梯压到正文附近，不用再挂
+ * 六条 `[&_h1]:text-[…]` 任意变体。
+ */
+const HEADING_CLASS = [
+  "chat-heading-1",
+  "chat-heading-2",
+  "chat-heading-3",
+  "chat-heading-4",
+  "chat-heading-5",
+  "chat-heading-6",
 ];
 
 function renderBlock(b: Block, key: number, media: MarkdownMedia | null, trailing?: ReactNode): ReactNode {
@@ -372,14 +436,22 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null, trailin
         //
         // 底色/前景与语法着色都在 `CodeBlock` 里：走主题令牌 + `--shiki-token-*`
         // 变量，不再写死深色（浅色主题下那块黑板是踩过的坑）。
-        // 围栏没有语言标记时不挂那条工具条（`banner`）：正文里随手写的一行
-        // ` ``` ` 后面跟着两行示意文字，摆一条「空语言 + 复制」的带子只是噪音。
-        <CodeBlock key={key} code={b.content} lang={b.lang} trailing={trailing} banner={Boolean(b.lang)} />
+        // 工具条（语言 + 复制）默认只在标了语言时挂：正文里随手写的一行 ` ``` `
+        // 后面跟着两行示意文字，摆一条空带子只是噪音。但**大块的无语言围栏**要挂
+        // ——那种块就是一段等着被粘贴走的东西（提示词 / 清单），没有复制入口等于
+        // 只能长按拖选。判据见 `fenceBanner`。
+        <CodeBlock
+          key={key}
+          code={b.content}
+          lang={b.lang}
+          trailing={trailing}
+          banner={fenceBanner(b.lang, b.content)}
+        />
       );
     case "heading": {
       // 标题也要能断：模型常把一长串路径 / 文件名写在标题里，`text-ink` 那几档字号
       // 更大，撑破的宽度也更明显。
-      const cls = `font-semibold text-ink [overflow-wrap:anywhere] ${HEADING_SIZE[Math.min(Math.max(b.level, 1), 6) - 1]}`;
+      const cls = `font-semibold text-ink [overflow-wrap:anywhere] ${HEADING_CLASS[Math.min(Math.max(b.level, 1), 6) - 1]}`;
       const children = renderInline(b.text, `h${key}`, media);
       const Tag = (`h${b.level}` as "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
       return (
@@ -419,7 +491,7 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null, trailin
         // 外层消息区已经 `overflow-x-hidden`，所以滚动只发生在这张表自己的容器里。
         <div key={key}>
           <div className="max-w-full overflow-x-auto">
-            <table className="min-w-full border-collapse text-[12.5px]">
+            <table className="chat-sub min-w-full border-collapse">
               <thead>
                 <tr>
                   {b.head.map((cell, j) => (
@@ -504,10 +576,10 @@ export function plainText(md: string): string {
 /**
  * 极简 Markdown：块级结构 + 行内标记，全部走 React 节点，不碰 dangerouslySetInnerHTML。
  *
- * `className` 加在根节点上，用来覆盖默认的正文排版（思考过程是 12px 的灰色小字，
- * 与回答正文的 15px 不是一档）。`chat-text` 的字号写在**根节点自己身上**，所以
- * 光在外层套一个 `text-[12px]` 压不住它——必须从这里传进去（Tailwind 的 utilities
- * 层排在 components 之后，同元素的 `text-[12px]` 才盖得住 `.chat-text`）。
+ * `className` 加在根节点上，用来覆盖默认的正文排版（思考过程是次级阅读档的灰色小字，
+ * 与回答正文不是一档）。`chat-text` 的字号写在**根节点自己身上**，所以光在外层套
+ * 一个 `text-[…]` 压不住它——必须从这里传进去（Tailwind 的 utilities 层排在
+ * components 之后，同元素的字号类才盖得住 `.chat-text`）。
  *
  * `trailing` 挂在**最后一个块的内侧**，不另起一个块：流式光标要贴在正文末尾，
  * 作为兄弟节点挂进来会多占一行（`space-y-3` 的间距加上块级盒子），看起来像文末

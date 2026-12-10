@@ -17,8 +17,9 @@
 // 把它画成某个实体就等于把「没测到」说成了「测到了」。
 import { formatDuration } from "./elapsed";
 import type { Item, ToolItem } from "./model";
-import { wakeLabel } from "./model";
+import { isSubagentTask, wakeLabel } from "./model";
 import { toolCategory, turnSpans, type ToolCategory } from "./process";
+import { isAgentToolName } from "./subagents";
 import { toolSummary } from "./tools";
 
 /** 泳道：用户输入 / 模型请求 / 工具调用 / 子代理 / 事件。 */
@@ -70,6 +71,15 @@ export interface TraceTurn {
   spans: TraceSpan[];
   toolCount: number;
   subagentCount: number;
+  /**
+   * 这一轮的消息**没有**加载进当前窗口（分页窗口之外）。
+   *
+   * 此时 `spans` 是空的（一条行都没有，画不出步骤），但 `prompt` / `toolCount` /
+   * `subagentCount` 来自后端的整份轮清单——它们描述的是真实发生过的事，只是明细
+   * 要翻到那一页才有。界面据此说「这一轮的明细还没加载」，而不是摆一个空表格
+   * 让人以为这一轮什么都没干。
+   */
+  unloaded?: boolean;
   /** 本轮消耗（`result.usage` 的整轮累计口径；中断/回放时可能没有）。 */
   inputTokens?: number;
   outputTokens?: number;
@@ -111,10 +121,18 @@ function eventDetail(item: Item): string | undefined {
   return undefined;
 }
 
-/** 是不是子代理调用（`Agent` / `Task`，以及带子代理状态的卡片）。 */
+/**
+ * 是不是子代理调用（`Agent` / `Task`）。
+ *
+ * **判据必须与 `model.isSubagentTask` 同一份**（页头的 `subagentsOnly`、
+ * `backgroundTasks`、`wakeSummaryFor` 都用它）。这里曾经写成「卡片带 `subagent`
+ * 就算子代理」，于是 `Bash` + `run_in_background`（实时 `task_started` 会把
+ * `taskType: "local_bash"` 折进那张卡）在轨迹里占了一条**子代理**泳道、还给了一个点开
+ * 是空的「对话」按钮，而刷新之后回放拿不到 `task_*` 行、同一次调用落回工具泳道
+ * ——正是「实时里造出刷新就消失的东西」（用户截图指出）。
+ */
 function isSubagentCall(item: ToolItem): boolean {
-  if (item.subagent) return true;
-  return item.name === "Agent" || item.name === "Task";
+  return isSubagentTask(item.subagent?.taskType, isAgentToolName(item.name));
 }
 
 /** 事件标记：压缩、报错、中断这些「发生过但没有时长」的东西。 */
@@ -133,8 +151,20 @@ function subagentSettled(item: ToolItem): boolean {
  *
  * `running` 是「这条会话此刻在不在跑」（与 `turnSpans` 同一个口径）；`now` 只影响
  * 还在跑的轮次与工具的长度，纯函数便于单测。
+ *
+ * `outline` 是**整份**轮清单（后端 `turns`，与分页窗口无关）。它回答两件 `items`
+ * 答不了的事：
+ *   1. 窗口**之外**还有几轮（分页只回尾部 N 轮）——以前这些轮在轨迹里根本不存在，
+ *      刻度条上「共 15 轮」但只能翻到后 8 轮，前面点进去一片空白；
+ *   2. 窗口第一轮常常是**半截**的（轮首 user 行在更早那页里），于是 prompt 为空、
+ *      耗时从窗口首条算起，界面上是「（这一轮没有用户输入）」+ 一堆 `+0ms`。
  */
-export function traceTurns(items: Item[], running = true, now = Date.now()): TraceTurn[] {
+export function traceTurns(
+  items: Item[],
+  running = true,
+  now = Date.now(),
+  outline?: readonly { seq: number; prompt?: string; tools?: number; subagents?: number }[],
+): TraceTurn[] {
   const spans = turnSpans(items, running);
   const out: TraceTurn[] = [];
 
@@ -301,13 +331,28 @@ export function traceTurns(items: Item[], running = true, now = Date.now()): Tra
     }
 
     outSpans.sort((a, b) => a.start - b.start || a.end - b.end);
+    // 分页窗口的第一轮常常是半截的：它的轮首 user 行在更早那一页里，`items` 里
+    // 根本没有，于是 `prompt` 空着、界面上写「这一轮没有用户输入」。用整份轮清单
+    // 里对应的那一条补上（后端从完整日志取的，正是缺的那一句）。
+    //
+    // **对齐方式**：窗口是整份转录的**尾部** N 轮（后端按轮切，切点必在轮首），
+    // 所以窗口第 i 轮 = 清单第 (offset + i) 轮，offset = 清单长度 - 窗口轮数。
+    // 这里只处理 index 0（半截的只可能是窗口首轮）。
+    //
+    // **只补空的**：窗口内完整的轮次仍以 `items` 为准——那是这一页的真实内容，
+    // 而轮清单的 prompt 是截断过的预览。
+    let outlinePrompt = "";
+    if (index === 0 && !prompt && outline) {
+      const offset = Math.max(0, outline.length - spans.length);
+      outlinePrompt = (outline[offset]?.prompt ?? "").trim();
+    }
     out.push({
       index,
       start,
       end: Math.max(turnEnd, start + 1),
       finished: span.finished,
       durationMs: span.durationMs,
-      prompt,
+      prompt: prompt || clip(outlinePrompt, DETAIL_MAX),
       model: model || undefined,
       spans: outSpans,
       toolCount,
@@ -316,6 +361,40 @@ export function traceTurns(items: Item[], running = true, now = Date.now()): Tra
       outputTokens,
     });
   });
+
+  /**
+   * **窗口之外的轮也要出现在列表里**。
+   *
+   * 分页只回尾部 N 轮，而整份轮清单（`outline`）知道前面还有几轮、每轮用了多少
+   * 工具 / 起了几个子代理。以前这里只返回窗口内的轮，于是「共 N 轮」的刻度条上
+   * 前面那几轮点进去是一片空白——用户看到的是「轨迹缺东西」（截图报过）。
+   *
+   * 现在把它们补成 `unloaded` 条目：统计数字是真的（后端整份扫描算的），明细为空
+   * （那几轮的行确实没加载），界面据此说清楚。
+   */
+  if (outline && outline.length > out.length) {
+    const missing = outline.length - out.length;
+    const head: TraceTurn[] = [];
+    for (let i = 0; i < missing; i += 1) {
+      const o = outline[i];
+      head.push({
+        index: i,
+        // 时间未知：这几轮的行不在窗口里。用 0 长度而不是编一个时刻——
+        // 时间轴会把它画成一根细线，比假装知道更诚实。
+        start: 0,
+        end: 0,
+        finished: true,
+        prompt: clip((o.prompt ?? "").trim(), DETAIL_MAX),
+        spans: [],
+        toolCount: o.tools ?? 0,
+        subagentCount: o.subagents ?? 0,
+        unloaded: true,
+      });
+    }
+    // 窗口内那几轮的 index 要跟着后移，否则两张表的轮号会重叠。
+    const shifted = out.map((turn, i) => ({ ...turn, index: missing + i }));
+    return [...head, ...shifted];
+  }
 
   return out;
 }

@@ -53,7 +53,7 @@ function QuestionView({ question, answer }: { question: AskQuestion; answer: str
         {question.header && (
           <span className="rounded-full bg-panel-strong px-2 py-0.5 text-[10px] text-muted">{question.header}</span>
         )}
-        <p className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] text-[12px] font-medium text-ink">{question.question}</p>
+        <p className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] chat-reading font-medium text-ink">{question.question}</p>
       </div>
       {question.options.length > 0 && (
         <ul className="space-y-1">
@@ -67,9 +67,9 @@ function QuestionView({ question, answer }: { question: AskQuestion; answer: str
                   {chosen && <IconCheck size={9} />}
                 </span>
                 <span className="min-w-0">
-                  <span className={`text-[11.5px] ${chosen ? "font-medium text-ink" : "text-muted"}`}>{option.display}</span>
+                  <span className={`chat-secondary ${chosen ? "font-medium text-ink" : "text-muted"}`}>{option.display}</span>
                   {option.description && (
-                    <span className="ml-1 text-[10.5px] text-faint">{option.description}</span>
+                    <span className="ml-1 chat-caption text-faint">{option.description}</span>
                   )}
                 </span>
               </li>
@@ -78,17 +78,17 @@ function QuestionView({ question, answer }: { question: AskQuestion; answer: str
         </ul>
       )}
       {skipped ? (
-        <p className="text-[11.5px] text-warn">{t("已跳过这题", "Skipped")}</p>
+        <p className="chat-secondary text-warn">{t("已跳过这题", "Skipped")}</p>
       ) : (
         custom && (
-          <p className="text-[11.5px] text-ink-2">
+          <p className="chat-secondary text-ink-2">
             {t("自定义回答：", "Custom answer: ")}
             {custom}
           </p>
         )
       )}
       {!custom && question.options.length === 0 && answer === undefined && (
-        <p className="text-[11px] text-faint">{t("没有记录到答案", "No answer recorded")}</p>
+        <p className="chat-tertiary text-faint">{t("没有记录到答案", "No answer recorded")}</p>
       )}
     </div>
   );
@@ -116,7 +116,7 @@ export function AskQuestionBody({ item }: { item: ToolItem }) {
           title={t("原始结果", "Raw result")}
           summary={(item.result.split("\n").find((line) => line.trim()) ?? "").slice(0, 60)}
         >
-          <pre className="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11px] leading-relaxed text-ink-2">
+          <pre className="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-tertiary leading-relaxed text-ink-2">
             {item.result}
           </pre>
         </Collapsible>

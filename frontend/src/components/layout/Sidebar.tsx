@@ -343,14 +343,14 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
 
   const archivedCount = conversations.filter((c) => c.archived).length;
 
-  // 功能区入口：模型 / 插件 / MCP / 技能中心 / 历史记录。
-  // （自动化任务 2026-12-09 剔除——后端从未实现，留着是空入口。）
+  // 功能区入口（对齐 DSH）：模型 / 插件 / MCP / 技能中心 / 自动化任务 / 历史记录。
   // 每一项都能从「更多」里取消固定，取消后同时从展开态与收起态消失。
   const featureEntries: FeatureEntry[] = [
     { key: "models", label: t("模型", "Models"), icon: (size) => <IconSpark size={size} />, onClick: () => onOpenFeature("models") },
     { key: "plugins", label: t("插件", "Plugins"), icon: (size) => <IconPlugin size={size} />, onClick: () => onOpenFeature("plugins") },
     { key: "mcp", label: "MCP", icon: (size) => <IconGlobe size={size} />, onClick: () => onOpenFeature("mcp") },
     { key: "skills", label: t("技能中心", "Skills"), icon: (size) => <IconWrench size={size} />, onClick: () => onOpenFeature("skills") },
+    { key: "schedules", label: t("自动化任务", "Automations"), icon: (size) => <IconClock size={size} />, onClick: () => onOpenFeature("schedules") },
     { key: "history", label: t("历史记录", "History"), icon: (size) => <IconHistory size={size} />, onClick: () => onOpenFeature("history") },
   ];
   const visibleFeatures = featureEntries.filter((f) => !hiddenFeatures.has(f.key));
@@ -877,7 +877,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
      */
     const blank = isNewChat(c, sigItemCount(sigs[c.id]));
     // 吸附提示线只画在「这次真的能落下去」的那一行上：同组、不是自己、置顶状态一致。
-    const marker = drag?.over?.id === c.id ? drag?.over?.half : null;
+    const marker = drag?.over?.id === c.id ? drag.over.half : null;
     return (
       // 高亮同样画在整行上（含右侧操作组），与工作区行一致：只包住标题时，
       // 底色会在按钮前硬生生截断，当前对话看起来像被切了一刀。
@@ -1388,7 +1388,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
             「新对话」有下面那个独立按钮。 */}
         <div className="flex min-w-0 items-center gap-2">
           <BrandMark size={25} className="shrink-0 text-ink" />
-          <span className="truncate text-[15px] font-semibold tracking-tight text-ink">Claude Code 2</span>
+          <span className="truncate text-[15px] font-semibold tracking-tight text-ink">Claude Code</span>
         </div>
         <button
           type="button"
@@ -1619,7 +1619,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
                 {wsDrag?.over?.path === g.path && wsDrag.path !== g.path && (
                   <span
                     className={`side-drop-line ${
-                      wsDrag?.over?.half === "before" ? "side-drop-line-before" : "side-drop-line-after"
+                      wsDrag.over.half === "before" ? "side-drop-line-before" : "side-drop-line-after"
                     }`}
                   />
                 )}

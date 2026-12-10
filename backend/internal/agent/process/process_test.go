@@ -99,7 +99,9 @@ func TestCleanEnvStripsAndForces(t *testing.T) {
 		"CLAUDE_CODE_ENTRYPOINT=cli",
 		"ANTHROPIC_BASE_URL=http://relay.local",
 		"ANTHROPIC_API_KEY=sk-x",
+		"ANTHROPIC_AUTH_TOKEN=tok-x",
 		"CLAUDE_CODE_SUBAGENT_MODEL=haiku",
+		"CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1",
 		"PATH=/usr/bin",
 	}
 	out := CleanEnv(in, "/new/home", "/new/cwd")
@@ -114,15 +116,28 @@ func TestCleanEnvStripsAndForces(t *testing.T) {
 	if slices.Contains(out, "CLAUDE_CODE_SUBAGENT_MODEL=haiku") {
 		t.Fatalf("继承的子代理模型应被剔除: %v", out)
 	}
+	// FORCE 会连用户 agent 定义里写死的 model 一起盖掉，设置页从没提供过这一档。
+	if slices.Contains(out, "CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1") {
+		t.Fatalf("继承的子代理模型 FORCE 应被剔除: %v", out)
+	}
 	if !slices.Contains(out, "HOME=/new/home") || !slices.Contains(out, "PWD=/new/cwd") {
 		t.Fatalf("应强制注入 HOME/PWD: %v", out)
 	}
-	// 反代相关变量必须原样保留：这是本项目支持自定义中转的基础。
+	// 反代地址必须原样保留：这是本项目支持自定义中转的基础。它由 settings.Env()
+	// 按选中的提供商注入，继承值留着只会在「没选提供商」时生效，不影响选中那一档
+	// （Env() 追加在前面、同名后者生效）。
 	if !slices.Contains(out, "ANTHROPIC_BASE_URL=http://relay.local") {
 		t.Fatal("ANTHROPIC_BASE_URL 不应被剔除")
 	}
-	if !slices.Contains(out, "ANTHROPIC_API_KEY=sk-x") {
-		t.Fatal("ANTHROPIC_API_KEY 不应被剔除")
+	// **凭据必须剔除**，与上面的地址相反。理由不是「谁生效」而是安全：
+	// settings.Env() 只在提供商填了密钥时才写一个；不剔除继承值的话，
+	// 「用户配了个自建端点、故意不填密钥」会让子进程带着宿主机的官方 key
+	// 去请求那个第三方端点。剔除之后这一档就是「一个密钥都没有」。
+	if slices.Contains(out, "ANTHROPIC_API_KEY=sk-x") {
+		t.Fatalf("继承的凭据应被剔除（否则会被发给第三方端点）: %v", out)
+	}
+	if slices.Contains(out, "ANTHROPIC_AUTH_TOKEN=tok-x") {
+		t.Fatalf("继承的凭据应被剔除（否则会被发给第三方端点）: %v", out)
 	}
 	// 环境变量重复时后者生效，所以 HOME 只能出现一次。
 	if n := countPrefix(out, "HOME="); n != 1 {
@@ -343,5 +358,26 @@ func TestArgsSandboxSettings(t *testing.T) {
 	joined := strings.Join(args, " ")
 	if strings.Contains(joined, "denyWrite") || strings.Contains(joined, "allowedDomains") {
 		t.Fatalf("空配置不该输出空对象：%s", joined)
+	}
+}
+
+// 未选提供商时 settings.Env() 一个 ANTHROPIC_* 都不注入，此时继承的凭据也必须被剔除：
+// 否则「配了自建端点但没填密钥」会让宿主机官方 key 跟着发给那个端点。
+func TestCleanEnvAlwaysStripsCredentials(t *testing.T) {
+	in := []string{
+		"ANTHROPIC_BASE_URL=http://relay.local",
+		"ANTHROPIC_API_KEY=sk-official",
+		"ANTHROPIC_AUTH_TOKEN=tok-official",
+	}
+	out := CleanEnv(in, "/h", "/c")
+	for _, want := range []string{"ANTHROPIC_BASE_URL=http://relay.local"} {
+		if !slices.Contains(out, want) {
+			t.Fatalf("中转地址应保留（未选提供商时它是唯一来源）: %v", out)
+		}
+	}
+	for _, banned := range []string{"ANTHROPIC_API_KEY=sk-official", "ANTHROPIC_AUTH_TOKEN=tok-official"} {
+		if slices.Contains(out, banned) {
+			t.Fatalf("凭据一律剔除，否则会被发给第三方端点: %v", out)
+		}
 	}
 }

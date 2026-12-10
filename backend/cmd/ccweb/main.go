@@ -34,7 +34,11 @@ import (
 	"ccweb/backend/internal/history"
 	"ccweb/backend/internal/hub"
 	"ccweb/backend/internal/mcp"
+	"ccweb/backend/internal/officebin"
+	"ccweb/backend/internal/officefonts"
+	"ccweb/backend/internal/officepreview"
 	"ccweb/backend/internal/plugin"
+	"ccweb/backend/internal/runtimebin"
 	"ccweb/backend/internal/sandboxbin"
 	"ccweb/backend/internal/schedule"
 	"ccweb/backend/internal/search"
@@ -54,14 +58,22 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "mcp-web" {
 		os.Exit(runMCPWeb())
 	}
-	// `ccweb mcp-schedule` 是自动化任务的模型入口（schema 与建/改逻辑都在子命令里）。
-	if len(os.Args) > 1 && os.Args[1] == "mcp-schedule" {
-		os.Exit(runMCPSchedule())
+	// `ccweb mcp-ccweb` 是 ccweb 自己的通用增强入口：自动化任务三种工具 + 交付文件
+	// 声明（schema 与实现都在子命令里）。旧名 `mcp-schedule` 不再接受——旧配置由
+	// `EnsureCcwebMCP` 在启动时摘掉，留一个只认旧名的分支就多一条永远测不到的路径。
+	if len(os.Args) > 1 && os.Args[1] == "mcp-ccweb" {
+		os.Exit(runMCPCcweb())
 	}
 	// `ccweb mcp-browser` 是内置浏览器的模型入口：MCP 协议在这里，浏览器交给
 	// 随包释放的 runner.mjs（node + playwright）驱动，运行时由 browserbin 托管。
 	if len(os.Args) > 1 && os.Args[1] == "mcp-browser" {
 		os.Exit(runMCPBrowser())
+	}
+	// `ccweb mcp-office` 是内置 Office 能力的模型入口：渲染 / 转格式 / 重算公式，
+	// 引擎（libreoffice-kit）由 officebin 托管下载。与浏览器不同的是它**不默认注册**：
+	// 运行时 260MB，没装时每次会话启动都要等一次连接超时，所以在 MCP 卡里按需拉取。
+	if len(os.Args) > 1 && os.Args[1] == "mcp-office" {
+		os.Exit(runMCPOffice())
 	}
 	// `--debug[=地址]` 打开调试通道（只绑回环、免访问密码）。要在读配置**之前**
 	// 剥掉：它可能带一个地址值，先剥离才不会让后面的参数解析看到它。
@@ -164,6 +176,11 @@ func main() {
 	mcp.SetProxySource(proxyNow)
 	search.SetProxySource(proxyNow)
 	browserbin.SetProxySource(proxyNow)
+	// 内置 Office 的引擎包是经 npm 装的，那一步走的是 npm 自己的环境变量。
+	officebin.SetProxySource(proxyNow)
+	// 托管运行时（node / Python）：node 官方与 uv 都在 GitHub / nodejs.org 上，
+	// 国内直连常常超时。它没配代理时会回落到环境变量（见 runtimebin.proxySource）。
+	runtimebin.SetProxySource(proxyNow)
 	// 插件的下载走 CLI 内部的 git：不接代理会直接克隆失败（实测 GnuTLS 报错）。
 	plugin.SetProxySource(proxyNow)
 	// 沙箱依赖（bwrap）的下载同样是面板自己的出站请求。
@@ -198,6 +215,55 @@ func main() {
 		logger.Printf("启动失败: 初始化浏览器运行时目录: %v", err)
 		os.Exit(1)
 	}
+
+	// 内置 Office 的运行时（libreoffice-kit + 预编译 LibreOffice 引擎）：
+	// 同样下载到数据目录。与浏览器不同的是它**不默认注册成 MCP 服务**，
+	// 装好之后才写进配置（见 gateway.EnsureOfficeMCP）。
+	officeMgr, err := officebin.Open(cfg.OfficeDir)
+	if err != nil {
+		logger.Printf("启动失败: 初始化 Office 运行时目录: %v", err)
+		os.Exit(1)
+	}
+	// 托管的语言运行时（Node.js + Python）：内置浏览器与 Office 的引擎都要 node，
+	// 模型生成 Office 文档要 Python 库。**都不走系统 PATH** —— 应用商店那份
+	// nodejs_v24 被卸载就会让这两个功能全残，而系统 python3 在 Debian 12 上是
+	// EXTERNALLY-MANAGED（pip 装什么都得 --break-system-packages）。
+	runtimeMgr, err := runtimebin.Open(cfg.RuntimeDir)
+	if err != nil {
+		logger.Printf("启动失败: 初始化托管运行时目录: %v", err)
+		os.Exit(1)
+	}
+	// Office 需要的那几个库由 officebin 定义版本，runtimebin 只负责装进 venv。
+	// 两个包不互相 import（会成环），所以这里做一次转换。
+	pkgs := officebin.PyPkgs()
+	rp := make([]runtimebin.PyPkg, 0, len(pkgs))
+	for _, p := range pkgs {
+		rp = append(rp, runtimebin.PyPkg{Name: p.Name, Version: p.Version})
+	}
+	runtimeMgr.SetPyPackages(rp)
+	officeMgr.SetRuntimes(runtimeAdapter{runtimeMgr})
+	browserMgr.SetRuntimes(runtimeMgr)
+
+	// 内置 Office 要用的中文字体（Noto Serif/Sans CJK SC）：跟着引擎一起装，
+	// 装在 OfficeDir 下的 fonts/ 里，由引擎的 `--font-directory` 传给 LibreOffice。
+	// 不装的话中文文档整页豆腐块（见 internal/officefonts 的包注释）。
+	fontsMgr, err := officefonts.Open(cfg.OfficeDir)
+	if err != nil {
+		logger.Printf("启动失败: 初始化 Office 字体目录: %v", err)
+		os.Exit(1)
+	}
+	officeMgr.SetFonts(fontsMgr)
+
+	// 右侧栏的 Office 预览：把 Word / 演示文档用同一个引擎转成 PDF。
+	// 缓存目录与运行时目录分开（见 config.OfficePreviewDir）：那边是「装什么引擎」，
+	// 这边是**可再生**的产物，满了自动回收，删掉只影响下次重转。
+	officePreview := officepreview.New(officeMgr, cfg.OfficePreviewDir)
+	// 字体版本进预览缓存键：装上中文字体之后，旧的（豆腐块）缓存必须失效。
+	officePreview.SetFonts(fontsMgr)
+	// 启动时先回收一次：转换成功之后的回收只在「又用了 Office 预览」时才跑，
+	// 而失效条目（文件已删/改、引擎升级后的旧键）恰恰产生于「之后不再使用」。
+	// 放 goroutine：它要遍历一个可能上千条的目录，不该拖慢启动。
+	go officePreview.Trim()
 
 	// 插件与 marketplace：真源是 CLI 自己维护的状态文件，只能 spawn 它来读写。
 	pluginMgr := plugin.New(resolveClaude, cfg.ClaudeHome)
@@ -339,9 +405,16 @@ func main() {
 	// 十几分钟的用户会被当成「空闲」把进程收掉，回来只剩一句「连接已关闭」。
 	mgr.SetWatcher(func(id string) bool { return h.Count(id) > 0 })
 
-	// 命令沙箱依赖 bubblewrap，而 claude 只从 PATH 找它（`sandbox.bwrapPath` 只认
-	// managed settings）。托管那份装在数据目录下，这里把目录交出去。
-	mgr.SetExtraPathDirs(sandboxMgr.PathDirs)
+	// 插进 claude 子进程 PATH 的托管目录，按这个顺序：
+	//  1. 命令沙箱依赖 bubblewrap（claude 只从 PATH 找它）；
+	//  2. 托管 Python 的 bin —— 模型要靠它 `python3 script.py` 跑 python-docx /
+	//     openpyxl / python-pptx 生成文档。系统的 python3 在 Debian 12 上是
+	//     EXTERNALLY-MANAGED（pip 装什么都得 --break-system-packages），
+	//     所以这一条是「能不能生成文档」的分水岭。
+	// 每次建会话现算：用户可能刚在设置页装完，下一条新会话就该用上。
+	mgr.SetExtraPathDirs(func() []string {
+		return append(sandboxMgr.PathDirs(), runtimeMgr.PathDirs()...)
+	})
 
 	srv := gateway.New(gateway.Deps{
 		Cfg:           cfg,
@@ -359,8 +432,13 @@ func main() {
 		Skills:  skills.New(filepath.Join(cfg.ClaudeHome, ".claude", "skills")),
 		Mcp:     mcpMgr,
 		Browser: browserMgr,
-		Sandbox: sandboxMgr,
-		Plugins: pluginMgr,
+		Office:  officeMgr,
+		// 右侧栏 Office 预览（引擎 → PDF）。引擎没装时 Enabled() 为假，
+		// `/api/fs/office` 回 503，前端退回内置解析器。
+		OfficePreview: officePreview,
+		Runtimes:      runtimeMgr,
+		Sandbox:       sandboxMgr,
+		Plugins:       pluginMgr,
 		// 飞牛「已授权目录」只能由服务端经 apiscope socket 查/删；
 		// token 由飞牛在启动 cmd/main 时注入，这里传函数每次现读。
 		Dirs: trimapi.New(cfg.TrimSocket, cfg.TrimAppName, cfg.TrimToken),
@@ -375,15 +453,30 @@ func main() {
 	}, logger)
 	srvRef.Store(srv)
 
-	// 自动化任务的模型入口：注册成用户级 MCP 服务（幂等，配置没变就不动 .claude.json）。
+	// ccweb 自己的通用工具入口（自动化任务 + 交付文件声明）：注册成用户级 MCP 服务
+	// （幂等，配置没变就不动 .claude.json；顺带把改名前的 `ccweb-schedule` 摘掉）。
 	// 失败只记日志：注册不上不影响面板自己用，最多是模型看不到那几个工具。
-	if err := srv.EnsureScheduleMCP(); err != nil {
-		logger.Printf("注册自动化任务 MCP 失败: %v", err)
+	if err := srv.EnsureCcwebMCP(); err != nil {
+		logger.Printf("注册内置 ccweb MCP 失败: %v", err)
 	}
 	// 内置浏览器：同样注册成用户级服务（运行时没装也能注册，工具会提示去设置里安装）。
 	if err := srv.EnsureBrowserMCP(); err != nil {
 		logger.Printf("注册内置浏览器 MCP 失败: %v", err)
 	}
+	// 内置 Office：**只在运行时装好时**才注册（没装时这条调用会把它从配置里摘掉）。
+	// 与搜索一样是「条件性存在」的服务，区别是它的开关是「引擎在不在磁盘上」。
+	if err := srv.EnsureOfficeMCP(); err != nil {
+		logger.Printf("同步内置 Office MCP 失败: %v", err)
+	}
+	// 安装是在后台跑的，网关没有别的时机知道「现在可以注册了」。不接这个钩子，
+	// 用户点完「下载并启用」、界面写着「已就绪」，MCP 列表里却还是空的——
+	// 得等到下次重启 ccweb 才出现。钩子只报结果：注册失败不能反过来把
+	// 一次成功的安装说成失败，那是两件事。
+	officeMgr.SetReadyHook(func() {
+		if err := srv.EnsureOfficeMCP(); err != nil {
+			logger.Printf("内置 Office 安装完成，但同步 MCP 配置失败: %v", err)
+		}
+	})
 	// 内置搜索：启用且填了密钥才注册，否则删掉（界面上的「启用」就是这条服务的开关）。
 	if err := srv.EnsureSearchMCP(); err != nil {
 		logger.Printf("同步内置搜索 MCP 失败: %v", err)
@@ -520,3 +613,25 @@ func trimNewline(s string) string {
 
 // boolPtr 是「显式给一个布尔值」的小工具（设置补丁用指针区分「不改」与「改成 false」）。
 func boolPtr(v bool) *bool { return &v }
+
+// runtimeAdapter 把 runtimebin.Manager 适配成 officebin.RuntimeProvider。
+//
+// 存在的唯一理由是避免两个包互相 import（runtimebin 不该知道 Office，
+// officebin 不该知道 node 从哪来）。转换只发生在装配层，别的代码看不到它。
+type runtimeAdapter struct{ m *runtimebin.Manager }
+
+func (a runtimeAdapter) NodeBin() string     { return a.m.NodeBin() }
+func (a runtimeAdapter) NpmBin() string      { return a.m.NpmBin() }
+func (a runtimeAdapter) NodeInstalled() bool { return a.m.NodeInstalled() }
+func (a runtimeAdapter) VenvPython() string  { return a.m.VenvPython() }
+func (a runtimeAdapter) VenvInstalled() bool { return a.m.VenvInstalled() }
+func (a runtimeAdapter) PathDirs() []string  { return a.m.PathDirs() }
+
+func (a runtimeAdapter) PyPkgs() []officebin.PyPkgRef {
+	raw := a.m.PyPkgList()
+	out := make([]officebin.PyPkgRef, 0, len(raw))
+	for _, p := range raw {
+		out = append(out, officebin.PyPkgRef{Name: p.Name, Version: p.Version})
+	}
+	return out
+}

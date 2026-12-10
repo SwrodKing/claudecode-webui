@@ -11,7 +11,8 @@
 import { create } from "zustand";
 import { apiFetch, setToken } from "../lib/runtime";
 import { errText, httpStatusOf } from "../lib/errors";
-import { itemsFromTranscript, tailGoalItems } from "../lib/transcript";
+import { flattenInjectionSets, itemsFromTranscript, prependOlderPage, tailGoalItems } from "../lib/transcript";
+import { nextId } from "../lib/normalize/raw";
 import { LOCATE_BATCH, applyRows, pendingRowKeys } from "./rowLocate";
 import {
   appendError,
@@ -20,7 +21,9 @@ import {
   appendUser,
   applyCLI,
   commandsChanged,
+  isTurnInit,
   isTurnResult,
+  moreTurnsQueued,
   mergeReplayed,
   settleSubagents,
   subagentFrame,
@@ -44,7 +47,7 @@ import {
   rebindDraftAttachments,
 } from "../lib/draftAttachmentStore";
 import { userBubblePayload } from "../lib/attachments";
-import type { Item } from "../lib/model";
+import type { InjectItem, Item } from "../lib/model";
 import {
   UNAUTHORIZED_CWD_MARKER,
   UNAUTHORIZED_CWD_NOTICE_EN,
@@ -66,15 +69,19 @@ import type {
   FsPickListing,
   HostFile,
   InitPayload,
+  InjectionSet,
+  InjectionSummary,
   LiveTask,
   PermissionPayload,
   PublicSettings,
+  RuntimesStatus,
   SandboxStatus,
   Selection,
   SessionInfo,
   SkillsPayload,
   SubagentState,
   TranscriptPayload,
+  TurnOutline,
   WireAttachment,
   WireEvent,
   WorkspaceEntry,
@@ -239,6 +246,13 @@ interface AppState {
    */
   sandbox: SandboxStatus | null;
   /**
+   * 托管运行时（Node.js + Python）是否缺失。
+   *
+   * 只在**缺**的时候有值（null = 都好、或还没查）。对话页据此挂常驻横幅，
+   * 与沙箱那条同形态：它们说的都是「环境少了一块，某个能力已经退化」。
+   */
+  runtimesMissing: boolean;
+  /**
    * 磁盘上的技能，按工作区缓存：`diskSkills[cwd]`。
    *
    * **只在没有 initialize 回包时用它**（新对话页 / 刚打开的历史对话都还没有进程）。
@@ -269,6 +283,18 @@ interface AppState {
    * 「内容还没到」（输入框照常，只是别下结论说这是新对话）。
    */
   replayingHistory: Record<string, boolean>;
+  /**
+   * 历史分页的游标与轮清单：`historyPages[sid]`。
+   *
+   * 后端只回尾部几轮（`turns` 参数），更早的按需再要。「加载更早」要两样东西：
+   *   - `before`：下一页的游标（上一页 `first_row`），没有它就会重复拉同一段；
+   *   - `turns`：**整份**轮清单，刻度条与「跳到某一轮」要用它——窗口外的轮在
+   *     `items` 里没有条目，只有这份清单知道它们存在。
+   *
+   * 与 `items` 分开存：`items` 是渲染模型（几百条 memo 化的行），这份只有几十个
+   * 小对象。混在一起的话，翻页时整份 `items` 的引用会变，所有行跟着重渲染。
+   */
+  historyPages: Record<string, HistoryPage>;
 
   projects: ProjectEntry[];
   sessions: SessionInfo[];
@@ -439,6 +465,10 @@ interface AppState {
   checkClaudeUpdate: () => Promise<ClaudeCheck | null>;
   /** 拉一次沙箱依赖状态（启动时、部署页打开时）。失败静默：它只影响菜单档位。 */
   loadSandboxStatus: () => Promise<void>;
+  /** 查一次托管运行时（Node.js / Python）；缺失时挂横幅 + 首次提示。 */
+  loadRuntimesStatus: () => Promise<void>;
+  /** 用一份已拿到的运行时状态更新横幅（设置页的 store 用）。 */
+  setRuntimesMissing: (st: RuntimesStatus) => void;
   /**
    * 拉一次某个工作区的技能清单（磁盘上的 `SKILL.md`），供 `/` 菜单在**没有 CLI 进程**
    * 时兜底。
@@ -525,6 +555,18 @@ interface AppState {
   requestMention: (path: string, kind: "file" | "dir") => void;
   consumeMentionRequest: () => void;
   /**
+   * 「引用选中文本」的请求（带单调递增 seq）：对话区选中正文 → 浮出的「引用文本」
+   * → Composer 把那段正文挂成输入卡里的一枚引用 chip。
+   *
+   * 与 `mentionRequest` 同一条路（seq 去重、消费方清空），只是内容是正文而不是路径。
+   * 中间的组件（`ChatPane` → `Composer`）不必再传一层 prop：它不是业务数据，
+   * 是一次一次性的编辑请求。
+   */
+  quoteRequest: { seq: number; text: string } | null;
+  /** 请 Composer 把这段正文挂成引用 chip（发送时展开成 `> ` 引用块）。 */
+  requestQuote: (text: string) => void;
+  consumeQuoteRequest: () => void;
+  /**
    * 「把对话滚到这一条」的请求（右侧栏轨迹面板 → 对话区，带单调递增 seq）。
    *
    * 只由 `requestScrollToItem` 写入，不消费、不清空：消费方是 `MessageList`，
@@ -587,6 +629,16 @@ interface AppState {
    * `onHistory` 在「转录已经铺进消息流」时调用一次，历史记录页借此收起自己。
    */
   openConversation: (id: string, force?: boolean, onHistory?: () => void) => Promise<boolean>;
+  /**
+   * 往前再要一页历史（分页的「加载更早」）。
+   *
+   * 与 `MessageList` 原来的「就地展开更多条」不同：那个只是把已经下载好的 items
+   * 多显示几十条，**一条新数据都不拉**。分页之后转录只下了尾部几轮，更早的内容
+   * 根本不在浏览器里，必须回后端要。
+   *
+   * 返回装上几条；0 表示没有更早的了（后端回空页或者游标已经到 0）。
+   */
+  loadOlderPage: (id: string) => Promise<number>;
   /**
    * 按对话 id 把 claude 进程拉起来并接上 WS（**发送消息时**才调用）。
    *
@@ -778,6 +830,23 @@ const windowTimedOut = new Set<string>();
  * 的首条用户消息推出来的）。只有刷新整页（store 重建、这张表清空）才恢复。
  */
 const hydrated = new Map<string, number>();
+
+/** 一条对话的历史分页状态（见 `historyPages`）。 */
+export interface HistoryPage {
+  /**
+   * 下一页的 `before` 游标：当前已加载部分**第一行的物理行号**。
+   *
+   * 0 表示已经到文件头（没有更早的了）。后端按这个值往前取，所以它是
+   * 「已加载范围的左边界」，不是「下一页的第一行」。
+   */
+  before: number;
+  /** 还有没有更早的（后端 `more_before`）。 */
+  more: boolean;
+  /** **整份**轮清单（与已加载的行无关）。刻度条、跳转都靠它。 */
+  turns: TurnOutline[];
+  /** 正在拉更早的一页（防重复点、给按钮上 loading）。 */
+  loading: boolean;
+}
 /**
  * 首次连上一条**正在跑**的会话时，重新读一次转录，把「回放快照」与「订阅建立」
  * 之间的空隙补上。
@@ -1110,6 +1179,38 @@ function capacityRestartNeededFor(
   });
 }
 
+/**
+ * 用一份运行时状态更新「缺不缺」横幅与首次提示。
+ *
+ * **两处入口共用这一段**（bootstrap 的 `loadRuntimesStatus` 与设置页的
+ * `useRuntimesStore`）：它们各自都能拿到 `/api/runtimes` 的结果，而判定规则
+ * 与「只提示一次」的语义必须只有一份。设置页不回写这一段的话，装完之后设置页
+ * 写着「已安装」、对话页的横幅还挂着，要刷新一次页面才消失。
+ */
+function setRuntimesMissing(
+  st: RuntimesStatus,
+  set: (p: Partial<AppState>) => void,
+  get: () => AppState,
+): void {
+  // 平台不支持时不提示「去装」——那按钮点了必然失败，只说事实（这一句
+  // 由设置页负责），对话页不必挂横幅。
+  const missing = st.supported && st.needed;
+  const prev = get().runtimesMissing;
+  set({ runtimesMissing: missing });
+  // 与沙箱同一条策略：**只在本次页面生命周期里第一次发现时弹一次**。
+  // 设置页会反复轮询这个状态，每次都弹就是噪音；常驻的那份提示
+  // 交给对话页顶部的横幅（ChatPane 的 runtimesMissing）。
+  if (missing && !prev) {
+    get().showToast(
+      tr(
+        get().settings?.locale,
+        "托管运行时未安装：内置浏览器与 Office 暂不可用（设置 → 运行时 可安装）",
+        "Hosted runtimes are not installed, so the built-in browser and Office are unavailable (install under Settings → Runtimes)",
+      ),
+    );
+  }
+}
+
 /** 打开系统通道（幂等）。系统通道只收应用级事件（claude 更新、对话列表变化），事件交给 applyEvent 统一处理。 */
 function openSystemChannel(): void {
   if (systemClient) return;
@@ -1339,6 +1440,100 @@ async function attachTailGoal(id: string): Promise<void> {
 }
 
 /**
+ * 一轮开始时**轮询**磁盘转录，把这一轮刚写下的上下文注入接进消息流。
+ *
+ * **必须轮询，不能读一次**（实测 2.1.337，这是第一版踩的坑）：`system/init` 到达的
+ * 那一瞬间（0.483s）转录里 **attachment 是 0 条**，10 条注入要到 0.574s 才落盘——
+ * init 比它们早约 90ms。读一次必然读到空，然后永久放弃，于是「刷新之后才看得见」。
+ *
+ * 时间线（同一份转录实测）：
+ *
+ *	0.483s  system/init 到达      ← 此刻读：只有 api-request-route 一行
+ *	0.574s  10 条 attachment 落盘  ← 这里才有东西
+ *	3.19s   第一个 stream_event    ← 模型开始吐字
+ *
+ * 所以注入仍然比正文早 2.6 秒，只要等到它落盘就能立刻显示。
+ *
+ * 轮询策略：50ms 一次、最多 3 秒（60 次），**一拿到非空结果就停**。60 次是因为
+ * 首轮注入要等 CLI 拼完整个 system prompt（实测 0.57s），压缩后重建会慢一点；
+ * 3 秒之后还没等到就当这一轮没有——那通常是真的没有（60% 的后续轮复用上一轮）。
+ *
+ * 为什么不能只靠 init 帧的内容：init 里只有能力清单（22 个技能**名字**、38 个工具名），
+ * 而注入是「这次真塞了什么」——`instructions`（AGENTS.md 全文）、`sandbox_instructions`
+ * 在 init 里一个字都没有。
+ */
+async function attachInjections(id: string): Promise<void> {
+  // 同一轮里 init 可能来两次（插话交棒），别开两条轮询抢着往同一个列表里塞。
+  if (injectPolls.has(id)) return;
+  injectPolls.add(id);
+  try {
+    const started = Date.now();
+    while (Date.now() - started < INJECT_POLL_TIMEOUT_MS) {
+      if (!useAppStore.getState().items[id]) return; // 会话已被关掉
+      const added = await fetchInjectionAdded(id);
+      if (added.length > 0) {
+        applyInjections(id, added);
+        return;
+      }
+      await sleep(INJECT_POLL_INTERVAL_MS);
+    }
+  } finally {
+    injectPolls.delete(id);
+  }
+}
+
+/** 一次补读最多等多久（毫秒）。 */
+const INJECT_POLL_TIMEOUT_MS = 3_000;
+/** 轮询间隔（毫秒）：注入在 init 之后约 90ms 落盘，50ms 够它在第一次或第二次命中。 */
+const INJECT_POLL_INTERVAL_MS = 50;
+
+/** 正在轮询的会话 id，防同一轮里重复起轮询。 */
+const injectPolls = new Set<string>();
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function fetchInjectionAdded(id: string): Promise<InjectionSummary[]> {
+  try {
+    const res = await apiFetch<{ sets?: InjectionSet[] }>(
+      `/api/history/injections?id=${encodeURIComponent(id)}`,
+    );
+    return flattenInjectionSets(res?.sets ?? []);
+  } catch {
+    return [];
+  }
+}
+
+/** 把补读到的注入接进消息流（已经有的行号跳过）。 */
+function applyInjections(id: string, added: InjectionSummary[]): void {
+  useAppStore.setState((s) => {
+    const live = s.items[id];
+    if (!live) return {};
+    // 已经有的行号不重复插：轮询命中的那一批里可能包含上一轮的就绪状态。
+    const known = new Set(live.filter((it): it is InjectItem => it.kind === "inject").map((it) => it.row));
+    const fresh = added.filter((inj) => !known.has(inj.row));
+    if (fresh.length === 0) return {};
+    // 插在**消息流末尾**而不是按 row 归位：实时流里这一轮的 user 气泡刚由本地乐观
+    // 插入，而注入的 row 是磁盘行号、比本地条目的行号大得多，按 row 插会一路插到最后
+    // ——结果一样，但中间那条判断会让人以为要归位。这里直接追加更直白。
+    let seq = live.reduce((max, it) => Math.max(max, it.seq ?? 0), 0) + 1;
+    const items: InjectItem[] = fresh.map((inj) => ({
+      id: nextId(),
+      seq: seq++,
+      ts: Date.now(),
+      kind: "inject",
+      row: inj.row,
+      injectType: inj.type,
+      role: inj.role,
+      size: inj.size,
+      names: inj.names,
+    }));
+    return { items: { ...s.items, [id]: [...live, ...items] } };
+  });
+}
+
+/**
  * 等 WS 真正 open；新建会话后立刻发送消息时不能只看 HTTP 返回。
  *
  * 上限与自动重连的预算对齐（`SESSION_RETRY` 三次、合计不到 4 秒）：客户端用尽重试
@@ -1389,12 +1584,41 @@ function dropArchiveQueue(id: string) {
  * 也不能复用那里的短路（本地已有 items 就直接返回）——正是因为它有一份残缺的
  * 本地列表才需要重建。
  */
+/**
+ * 从一次**分页**转录响应折出用量快照。
+ *
+ * 两个来源分工明确：
+ *   - `usageFromTranscript(..., { partial: true })` 给「最近一次请求 / 本回合」那几档
+ *     （上下文占用、缓存命中、本轮输出）——它们只看尾巴，一页就够；
+ *   - `tr.usage` 给「会话累计」——后端在已经要读一遍整份 jsonl 的时候顺带 fold 出来，
+ *     **与窗口无关**。
+ *
+ * 为什么不能只靠前端算：分页只回最近 8 轮，拿这一页算会话总量得到的是零头
+ * （实测一条真实对话 105.3M → 30.6M）。对齐 DSH 的 `sessionStats` 投影：
+ * 整份统计由 host 算好整值下发。
+ *
+ * `tr.usage` 缺席（老后端 / 一次请求都没有）时就不给累计，让持久化快照兜底——
+ * 宁可不显示，也不显示一个只有零头的假数字。
+ */
+function usageFromPage(tr: TranscriptPayload): UsageSnapshot | undefined {
+  const base = usageFromTranscript(tr.lines ?? [], tr.interjected_uuids, { partial: true });
+  if (!tr.usage) return base;
+  // base 为 undefined（这一页没有可用的 assistant 行）时也要能给出累计：
+  // 用后端那份补一个最小快照，contextTokens 从 `last_input` 取。
+  const total: UsageSnapshot = {
+    ...(base ?? { contextTokens: tr.usage.last_input ?? 0 }),
+    sessionInputTokens: tr.usage.input_tokens || undefined,
+    sessionOutputTokens: tr.usage.output_tokens || undefined,
+  };
+  return total;
+}
+
 async function replayTranscript(id: string, get: () => AppState): Promise<void> {
   const conv = get().conversations.find((c) => c.id === id);
   try {
     const tr = await apiFetch<TranscriptPayload>(`/api/history/transcript?id=${encodeURIComponent(id)}`);
     const next = itemsFromTranscript(tr);
-    const base = mergeUsage(conv?.usage, usageFromTranscript(tr.lines ?? [], tr.interjected_uuids));
+    const base = mergeUsage(conv?.usage, usageFromPage(tr));
     // 断线重连的 resync 不能用磁盘那份整份覆盖内存里的速度样本：这一轮刚量到的
     // 那几次请求磁盘上还没有（transcript 里没有 genMs），覆盖后速度计会退回上一轮。
     const live = get().usage[id];
@@ -1451,7 +1675,7 @@ async function refreshHistoryAfterAttach(id: string, floor: number): Promise<voi
       historyRefresh.delete(id);
       settleBuffered(id, floor);
       const conv = useAppStore.getState().conversations.find((c) => c.id === id);
-      const snap = mergeUsage(conv?.usage, usageFromTranscript(tr.lines ?? [], tr.interjected_uuids));
+      const snap = mergeUsage(conv?.usage, usageFromPage(tr));
       useAppStore.setState((s) => ({
         // `settle` 必须是 false：这条会话**还在跑**，此刻的流式气泡是正在进行的那条
         // 消息，不是「上一轮留下的光标」。收掉它的话，同一段正文被转录里的完整版本
@@ -1576,6 +1800,9 @@ let subagentViewSeq = 0;
  * Composer 的 effect 不会重跑（与右侧栏 `openRequest` 同一个坑）。
  */
 let mentionRequestSeq = 0;
+
+/** 「引用选中文本」的序号：同一段文字连引两次值没变（同 `mentionRequestSeq`）。 */
+let quoteRequestSeq = 0;
 
 /** 轨迹面板「跳到某一步」的序号：同一步点第二次值没变，只有 seq 能触发重放。 */
 let scrollRequestSeq = 0;
@@ -1763,6 +1990,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   claude: null,
   claudeError: null,
   sandbox: null,
+  runtimesMissing: false,
   diskSkills: {},
   workspaces: [],
   workspaceRoot: "",
@@ -1771,6 +1999,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
   starting: false,
   // 历史回放在途的会话（见 `replayingHistory` 的注释）。
   replayingHistory: {},
+  // 分页游标与整份轮清单，见 `historyPages` 的注释。**不进 localStorage**：
+  // 它描述的是「这一份转录现在加载到哪」，刷新后重新拉首屏就对了。
+  historyPages: {},
   projects: [],
   sessions: [],
   conversations: [],
@@ -1875,6 +2106,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
         // 沙箱依赖同理：它决定权限菜单给哪一套档位，拿不到就按「不可用」处理，
         // 菜单会退回原生那几档（那是能跑的那一套）。
         void get().loadSandboxStatus();
+        // 托管运行时（Node.js + Python）：缺了不会让面板坏掉，但内置浏览器与
+        // Office 会静默不可用。与沙箱同一形态——首屏查一次，缺了挂横幅。
+        void get().loadRuntimesStatus();
         // 后端每小时查一次新版本，有更新就通过系统通道推过来。
         openSystemChannel();
 
@@ -2143,6 +2377,25 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // 静默：拿不到状态只影响「部署页能不能显示依赖」，不该弹错误条。
       // 沙箱开没开由 settings.sandbox_enabled 说了算，与这里的探测无关。
     }
+  },
+
+  loadRuntimesStatus: async () => {
+    try {
+      setRuntimesMissing(await apiFetch<RuntimesStatus>("/api/runtimes"), set, get);
+    } catch {
+      // 静默：拿不到状态只影响横幅，不该弹错误条。
+    }
+  },
+
+  /**
+   * 用一份**已经拿到**的运行时状态更新横幅（设置页的 store 直接调它）。
+   *
+   * 为什么不复用 `loadRuntimesStatus`：设置页那一路本来就是靠轮询 `/api/runtimes`
+   * 拿状态的，再打一次接口既浪费、又可能让横幅比安装进度慢一拍。共用这个方法
+   * 才能保证「缺不缺」的判定与「第一次发现弹一次」的语义只有一份。
+   */
+  setRuntimesMissing: (st: RuntimesStatus) => {
+    setRuntimesMissing(st, set, get);
   },
 
   loadDiskSkills: async (cwd, force = false) => {
@@ -2623,6 +2876,18 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   consumeMentionRequest: () => set({ mentionRequest: null }),
 
+  quoteRequest: null,
+
+  requestQuote: (text) => {
+    // 空白选区没有可引的内容：调用方（`SelectionQuote`）已经挡过一道，这里再挡一次
+    // 是因为它是公共入口，别让一条空请求在输入卡上顶出一枚空 chip。
+    if (text.trim() === "") return;
+    quoteRequestSeq += 1;
+    set({ quoteRequest: { seq: quoteRequestSeq, text } });
+  },
+
+  consumeQuoteRequest: () => set({ quoteRequest: null }),
+
   scrollRequest: null,
 
   requestScrollToItem: (itemId) => {
@@ -2968,21 +3233,33 @@ export const useAppStore = create<AppState>()((set, get) => ({
         // 刚发的消息、还没刷新到的 `messages`/`title`），那样会把整份历史跳过去。
         // 真没有转录时后端回 404，一次请求的代价远小于丢一段对话。
         try {
+          // **分页**：后端只回尾部几轮（`DEFAULT_PAGE_TURNS`），更早的按需再要。
+          // 不带参数就是「最近几轮 + 整份轮清单」——首屏要的就是这个。
           const tr = await apiFetch<TranscriptPayload>(`/api/history/transcript?id=${encodeURIComponent(id)}`);
           if ((get().items[id] ?? []).length > 0 && hydrated.has(id)) return;
           const next = itemsFromTranscript(tr);
-          // 转录里带着 usage（assistant 行），重开对话时据此还原底部统计；
-          // 转录算不出的 API 耗时 / 窗口，用上次持久化的快照补。实时快照不覆盖。
-          const snap = mergeUsage(conv.usage, usageFromTranscript(tr.lines ?? [], tr.interjected_uuids));
+          const snap = mergeUsage(conv.usage, usageFromPage(tr));
+          // 分页游标与轮清单：**即使这一页为空也要记**（空对话的 more 是 false，
+          // 记下来才能立刻知道「没有更早的了」，不必等用户点一次才发现）。
+          const page: HistoryPage = {
+            before: tr.first_row ?? 0,
+            more: Boolean(tr.more_before),
+            turns: tr.turns ?? [],
+            loading: false,
+          };
           if (next.length > 0) {
             set((s) => ({
               // 已经由实时帧落地的那几条也并进来：转录为主，本地更晚的条目接在后面。
               items: { ...s.items, [id]: mergeReplayed(next, s.items[id] ?? []) },
+              historyPages: { ...s.historyPages, [id]: page },
               ...(snap && !s.usage[id] ? { usage: { ...s.usage, [id]: snap } } : {}),
             }));
             hydrated.set(id, Date.now());
+          } else {
+            // 转录为空（刚建的对话还没有内容）时不记 `hydrated`：下一次进入再试一次。
+            // 但分页状态要记——它带着整份轮清单，界面靠它判断「有没有更早的」。
+            set((s) => ({ historyPages: { ...s.historyPages, [id]: page } }));
           }
-          // 转录为空（刚建的对话还没有内容）时不记：下一次进入再试一次。
         } catch {
           // 新对话还没有转录；实时 WS 会补上后续消息。不记 `hydrated`——下次打开
           // 转录已经存在（另一台设备发过消息），那时必须回放。
@@ -3085,6 +3362,61 @@ export const useAppStore = create<AppState>()((set, get) => ({
     })();
     resumePromises.set(id, promise);
     return promise;
+  },
+
+  loadOlderPage: async (id) => {
+    /**
+     * 往前再要一页（分页的「加载更早」）。
+     *
+     * 三个必须处理的点：
+     *   ① **游标来自 store，不来自 dom**：`historyPages[id].before` 是已加载部分的
+     *      左边界。用错（比如拿 `items[0].row`）就会重复拉同一段，表现是「点了
+     *      半天，内容原地踏步」。
+     *   ② **追加而不是替换**：新页接在 `items[id]` 前面，`seq` 要重排（见
+     *      `prependOlderPage`）——两套从 0 起的编号混在一起会让刻度条指错轮。
+     *   ③ **去重按 `row`**：交界处那一轮可能被分到两页（后端按轮切，但插话 /
+     *      attachment 之类的零散行可能落在边界两侧），按行号去重最直接。
+     *
+     * 失败不弹红条：这是「往上翻」的附带动作，用户还可以重试；错误留在 console
+     * 就够，横幅会打断阅读（与滚动加载一贯的做法一致）。
+     */
+    const page = get().historyPages[id];
+    if (!page || page.loading) return 0;
+    // `before === 0` 表示已经到文件头。不挡的话每次点都会把整个文件重扫一遍、
+    // 回一份和现在一样的页。
+    if (page.before === 0 || !page.more) return 0;
+
+    set((s) => ({ historyPages: { ...s.historyPages, [id]: { ...page, loading: true } } }));
+    try {
+      const tr = await apiFetch<TranscriptPayload>(
+        `/api/history/transcript?id=${encodeURIComponent(id)}&before=${page.before}`,
+      );
+      const older = itemsFromTranscript(tr);
+      const olderSeqs = new Set(tr.rows ?? []);
+      set((s) => {
+        const existing = s.items[id] ?? [];
+        // 交界处去重：新页里那些行号已经在本地的条目不要重复插进来。`row` 是物理
+        // 行号（`itemsFromTranscript` 逐行写上的），比按内容比可靠。
+        const deduped = existing.filter((it) => it.row === undefined || !olderSeqs.has(it.row));
+        const nextPage: HistoryPage = {
+          before: tr.first_row ?? 0,
+          more: Boolean(tr.more_before),
+          // 轮清单永远是整份的，这里直接覆盖（后端每页都回全量）。
+          turns: tr.turns ?? page.turns,
+          loading: false,
+        };
+        // 一页都没拉到（后端说没有更早的了）：把游标归零，免得下次再点同一个请求。
+        if (older.length === 0) nextPage.before = 0;
+        return {
+          items: { ...s.items, [id]: prependOlderPage(older, deduped) },
+          historyPages: { ...s.historyPages, [id]: nextPage },
+        };
+      });
+      return older.length;
+    } catch {
+      set((s) => ({ historyPages: { ...s.historyPages, [id]: { ...page, loading: false } } }));
+      return 0;
+    }
   },
 
   startSession: async (id, mode) => {
@@ -4468,9 +4800,24 @@ export const useAppStore = create<AppState>()((set, get) => ({
         }
         // 一轮结束时给「没在看的对话」打上完成标记：正在看的对话结果就在眼前，
         // 再挂一个绿点只会让人以为自己漏了什么。
-        const finished = get().activeId !== sid && isTurnResult(ev.data);
-        // usage 只在 CLI 真的给出数字时更新（stream_event 的 message_start/delta、
-        // 以及 result）；不认识的形状保持原样。
+        //
+        // **插话交棒那种 result 不算**：CLI 手上还压着用户的消息（`queued_turn_count > 0`），
+        // 几十毫秒后就开新一轮。按它打标记的话，侧栏那行会在插话的瞬间闪一下绿点、
+        // 随后被 init 推回「进行中」——与对话区收起行闪「已完成」是同一个根因。
+        const finished = get().activeId !== sid && isTurnResult(ev.data) && !moreTurnsQueued(ev.data);
+        // 新的一轮开始（`system/init`）：启动注入补读。
+        //
+        // **init 只是个起跑信号，不能就地读一次**：init 到达那一刻（0.483s）转录里
+        // attachment 还是 0 条，10 条注入要到 0.574s 才落盘——早约 90ms。读一次就
+        // 放弃的话，用户永远只能刷新之后才看见注入（第一版就是这么错的）。所以
+        // `attachInjections` 内部是轮询：「等到落盘」而不是「读到就完」。
+        //
+        // 为什么不等 `result`：第一个 `stream_event` 要 3.19s 才来，注入比它早 2.6 秒。
+        // 等 result（那一轮结束）等于让「这一轮准备了什么」整整晚一轮出现。
+        //
+        // **不挂在 WS 连上时**：`session.snapshot` 那条路径已经有整份转录回放
+        // （`injection_sets` 就在里面），再补读一次只是重复扫一遍文件。
+        if (isTurnInit(ev.data)) void attachInjections(sid);
         const usage = applyUsageMessage(get().usage[sid], ev.data);
         // 把这一路攒下的用量快照带进 applyCLI：result 的整轮口径里没有生成耗时，
         // 回答下面那行 tok/s（本回合的 Σ输出 ÷ Σ生成耗时）只能从流式阶段借
@@ -4507,6 +4854,14 @@ export const useAppStore = create<AppState>()((set, get) => ({
 export function connState(s: AppState, id: string | null): ConnInfo {
   if (!id) return { state: "idle" };
   return s.conns[id] ?? { state: "idle" };
+}
+
+/**
+ * 仅供测试：直接触发一次「注入补读」。轮询由 `system/init` 帧驱动，而 store 的
+ * 单测不跑完整的 WS 事件循环，所以把入口开出来。
+ */
+export async function __attachInjectionsForTest(id: string): Promise<void> {
+  await attachInjections(id);
 }
 
 /**
@@ -4564,9 +4919,13 @@ export function __resetSyncState(): void {
   // 但清了才与「刚进页面」的状态一致（`scrollRequest` 这类值本身也由各用例 setState 置空）。
   subagentViewSeq = 0;
   mentionRequestSeq = 0;
+  quoteRequestSeq = 0;
   scrollRequestSeq = 0;
   focusRequestSeq = 0;
   persistedUsage.clear();
+  // 注入轮询的「正在跑」标记：残留会让下一个用例的 attachInjections 直接 return，
+  // 而那个用例正是在验「轮询会不会真的等到东西」。
+  injectPolls.clear();
   // toast 的计时器要真的撤销，否则它会在这个文件跑完之后还挂着一条 setTimeout。
   if (toastTimer !== null) {
     window.clearTimeout(toastTimer);

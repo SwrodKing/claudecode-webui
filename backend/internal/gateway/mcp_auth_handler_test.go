@@ -214,6 +214,42 @@ func TestMcpAuthCallbackIsPublicButStateBound(t *testing.T) {
 	}
 }
 
+// 回调**不接受调用方自带的 id**：它不挂 s.authed，state 是唯一的身份来源。
+//
+// 回归用例（真实缺陷）：这条路由曾经在「请求里有 id」时完全跳过 state 表，于是任何人
+// 不需要访问密码就能 `POST {id: <已知 UUID>, name: x, callback_url: ...}`，让
+// mcpSessionForAuth 按 `--resume` 把那条对话的进程拉起来——既是未鉴权的进程拉起入口，
+// 也能靠并发占满常驻会话槽。判据是「带 id 也当没带」：一律回 410（state 未登记），
+// 绝不能因为请求里多了一个 id 就走得更远。
+func TestMcpAuthCallbackIgnoresCallerSuppliedID(t *testing.T) {
+	srv, _ := newTestServer(t, "secret-token")
+	withMcp(t, srv)
+
+	// 库里放一条真实对话记录：旧实现会因为「Conversations 非 nil」而走到 ResumeWithModel。
+	// 这里只要有记录就够了，进程能不能起来不重要——重要的是它**不该被走到**。
+	srv.d.Conversations = nil // 生产装配非 nil；置 nil 让旧实现停在这一步也照样能区分
+
+	body := `{"id":"11111111-1111-4111-8111-111111111111","name":"notion","callback_url":"https://nas/oauth/mcp/callback?code=abc&state=never-issued"}`
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/mcp/auth/callback", strings.NewReader(body)))
+	if rec.Code != http.StatusGone {
+		t.Fatalf("自带 id 的请求必须按未登记 state 拒绝（410），实际 %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 服务名不合法时也必须在「碰会话之前」就拒：旧实现是先 mcpSessionForAuth 再验名字，
+	// 于是非法名字也会先把进程拉起来、再回 400。
+	srv.mcpAuth.put("st", mcpPendingAuth{ID: "ghost", Name: "非法?名字"})
+	body = `{"callback_url":"https://nas/oauth/mcp/callback?code=abc&state=st"}`
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/mcp/auth/callback", strings.NewReader(body)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("state 表里是非法服务名时应 400，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "非法") && !strings.Contains(rec.Body.String(), "服务名") {
+		t.Fatalf("应说清是服务名的问题: %s", rec.Body.String())
+	}
+}
+
 // 其余 MCP 路由仍然要求鉴权（只有回调那一条是公开的）。
 func TestMcpRoutesExceptCallbackRequireAuth(t *testing.T) {
 	srv, _ := newTestServer(t, "secret-token")
@@ -289,5 +325,63 @@ func TestMcpAuthCallbackRevivesReclaimedSession(t *testing.T) {
 	}
 	if len(mgr.resumed) == 0 {
 		t.Fatalf("应该尝试用元数据重新拉起这条会话, code=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+// stdio 服务的凭据惯例放 env，同样不能明文回给浏览器。
+//
+// 回归用例（真实缺陷）：maskServerSecrets 以前只掩 Headers 与 URL，Env 原样回。
+// 任何拿到访问密码的人一拉 GET /api/mcp 就能看见 GITHUB_TOKEN 这类真值——
+// 而 headers 那条规矩（「这个页面在局域网里」）对 env 完全一样。
+func TestMcpEnvIsMaskedButRestored(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	user := withMcp(t, srv)
+	cfg := map[string]any{"mcpServers": map[string]any{
+		"github": map[string]any{
+			"type":    "stdio",
+			"command": "npx",
+			"args":    []string{"-y", "@x/mcp"},
+			"env":     map[string]string{"GITHUB_TOKEN": "ghp_realvalue"},
+		},
+	}}
+	b, _ := json.Marshal(cfg)
+	if err := os.MkdirAll(filepath.Dir(user), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(user, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 列表：不得出现真值，应出现掩码。
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/mcp", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "ghp_realvalue") {
+		t.Fatalf("env 凭据泄漏到响应里: %s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), mcpSecretMask) {
+		t.Fatalf("env 应回掩码: %s", rec.Body.String())
+	}
+
+	// 保存时把掩码换回真值，否则会话拿六个字母去连、下一次就 401。
+	body := `{"server":{"name":"github","scope":"user","type":"stdio","command":"npx",
+		"args":["-y","@x/mcp"],"env":{"GITHUB_TOKEN":"` + mcpSecretMask + `"},"config_path":"","disabled":false}}`
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/mcp", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("保存失败 code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// 落盘的必须还是真值。
+	raw, err := os.ReadFile(user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "ghp_realvalue") {
+		t.Fatalf("落盘的 env 应被还原成真值: %s", raw)
+	}
+	if strings.Contains(string(raw), mcpSecretMask) {
+		t.Fatalf("掩码被当成真值写盘了: %s", raw)
 	}
 }

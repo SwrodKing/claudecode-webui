@@ -123,8 +123,14 @@ func (s *Session) record(ev Event) Event {
 	s.replayBytes += len(ev.Data)
 	// 两头都要收：条数上限挡住"很多条小事件"，字节上限挡住"少数几条巨大事件"
 	// （一次工具结果可以是几百 KB）。切掉的都是最旧的那些。
+	//
+	// **切掉的位置要显式置零**：`s.replay = s.replay[1:]` 只是挪了切片头，底层数组
+	// 里那个槽位仍然指向被淘汰的 Event（含最多几百 KB 的 Data）。`replayBytes`
+	// 已经把这些字节扣掉了，可 GC 拿不回来——直到 append 触发一次扩容。稳态下常驻
+	// 内存是 `replayMaxBytes` 的两倍以上，一条 1MB 的 tool_result 被淘汰后仍钉着。
 	for len(s.replay) > replayMaxEvents || (s.replayBytes > replayMaxBytes && len(s.replay) > 1) {
 		s.replayBytes -= len(s.replay[0].Data)
+		s.replay[0] = Event{}
 		s.replay = s.replay[1:]
 	}
 	return ev

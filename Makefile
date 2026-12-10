@@ -14,7 +14,7 @@ FRONTEND := $(ROOT)/frontend
 EMBED    := $(BACKEND)/internal/webui/embed
 OUT      := $(ROOT)/bin/ccweb
 
-V        ?= 0.1.0
+V        ?= 1.0.0
 
 # 项目本地 Go 缓存：宿主机的 GOCACHE 往往不可写。
 GOCACHE    ?= $(ROOT)/.gocache

@@ -7,8 +7,9 @@ import { toolLabel } from "../../lib/tools";
 import { languageForPath } from "../../lib/highlight";
 import { useT } from "../../lib/i18n";
 import { CopyCodeButton } from "./CopyCodeButton";
-import { ToolFileRow } from "./ToolFileRow";
+import { ToolFileRow, useToolSessionId } from "./ToolFileRow";
 import { fileToolDiff } from "../../lib/diff";
+import { imageSrcOf } from "../../lib/imageRef";
 import { toolPathOf } from "../../lib/filePath";
 import { ToolImages } from "./ToolImages";
 import { ToolShell } from "./ToolShell";
@@ -37,7 +38,7 @@ export function MultiEditBody({ item }: { item: ToolItem }) {
     return (
       <div className="px-3 py-2.5">
         <Collapsible title={t("变更内容", "Changes")} summary={t("没有读到编辑内容", "No edits")}>
-          <pre className="overflow-x-auto text-[11.5px]">{item.result ?? t("（等待结果）", "(waiting for result)")}</pre>
+          <pre className="overflow-x-auto chat-secondary">{item.result ?? t("（等待结果）", "(waiting for result)")}</pre>
         </Collapsible>
       </div>
     );
@@ -45,7 +46,7 @@ export function MultiEditBody({ item }: { item: ToolItem }) {
 
   return (
     <>
-      <div className="max-h-80 overflow-auto py-1 font-mono text-[11.5px] leading-[1.6]">
+      <div className="max-h-80 overflow-auto py-1 font-mono chat-secondary leading-[1.6]">
         {edits.map((edit, index) => (
           <div key={index} className={index > 0 ? "border-t border-line/70 pt-1" : undefined}>
             {edit.old.split("\n").map((line, i) => (
@@ -114,7 +115,7 @@ export function ReadBody({ item }: { item: ToolItem }) {
         actions={text !== "" ? <CopyCodeButton text={text} label={t("复制内容", "Copy contents")} /> : undefined}
       >
         {text === "" ? (
-          <pre className="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11.5px] leading-relaxed text-ink-2">
+          <pre className="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary leading-relaxed text-ink-2">
             {t("（等待结果）", "(waiting for result)")}
           </pre>
         ) : (
@@ -125,7 +126,7 @@ export function ReadBody({ item }: { item: ToolItem }) {
             lang={lang}
             banner={false}
             frame={false}
-            preClassName="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11.5px]"
+            preClassName="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary"
           />
         )}
       </Collapsible>
@@ -136,10 +137,12 @@ export function ReadBody({ item }: { item: ToolItem }) {
 
 export function ReadCard({ item }: { item: ToolItem }) {
   const t = useT();
+  const sessionId = useToolSessionId();
   const path = toolPathOf(item.input);
-  // Read 读图时，卡片的路径点开就该看到那张图（字节已在 `item.images` 里）。
+  // Read 读图时，卡片的路径点开就该看到那张图（字节在 `item.images` 里，或者
+  // 转录回放时已经外置成内容地址——两种都走 `imageSrcOf`）。
   const image = item.images?.[0];
-  const imageSrc = image ? `data:${image.mediaType};base64,${image.data}` : undefined;
+  const imageSrc = image ? imageSrcOf(image, sessionId) : undefined;
   return (
     <ToolShell
       item={item}

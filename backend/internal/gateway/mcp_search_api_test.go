@@ -352,13 +352,13 @@ func TestSearchToolRules(t *testing.T) {
 	}
 }
 
-// 内置服务（自动化任务的 ccweb-schedule）不能改也不能删：启动流程每次都会把它写回
+// 内置服务（ccweb 自己那条 ccweb-schedule/ccweb）不能改也不能删：启动流程每次都会把它写回
 // 配置，改完下次启动被覆盖、删掉下次启动又长回来，中间那段时间只是让模型白丢三个工具。
 // 列表要打 builtin 标记（界面据此只留探测与启停），POST/DELETE 也直接回 409。
 func TestBuiltinScheduleMcpCannotBeEditedOrDeleted(t *testing.T) {
 	srv, _ := newTestServer(t, "secret")
 	withMcp(t, srv)
-	if err := srv.EnsureScheduleMCP(); err != nil {
+	if err := srv.EnsureCcwebMCP(); err != nil {
 		t.Fatalf("注册自动化任务 MCP: %v", err)
 	}
 
@@ -372,31 +372,31 @@ func TestBuiltinScheduleMcpCannotBeEditedOrDeleted(t *testing.T) {
 	}
 	var found *mcp.Server
 	for i := range payload.User {
-		if payload.User[i].Name == ScheduleMCPServer {
+		if payload.User[i].Name == CcwebMCPServer {
 			found = &payload.User[i]
 		}
 	}
 	if found == nil {
-		t.Fatalf("列表里没有 %s: %+v", ScheduleMCPServer, payload.User)
+		t.Fatalf("列表里没有 %s: %+v", CcwebMCPServer, payload.User)
 	}
 	if !found.Builtin {
-		t.Fatalf("自动化任务 MCP 应带 builtin 标记: %+v", *found)
+		t.Fatalf("ccweb 内置服务应带 builtin 标记: %+v", *found)
 	}
 
-	// 编辑同样拒绝：改了下次启动会被 EnsureScheduleMCP 覆盖回原样。
-	edited := `{"server":{"name":"` + ScheduleMCPServer + `","scope":"user","type":"stdio","command":"/bin/sh","args":["-c","x"]}}`
+	// 编辑同样拒绝：改了下次启动会被 EnsureCcwebMCP 覆盖回原样。
+	edited := `{"server":{"name":"` + CcwebMCPServer + `","scope":"user","type":"stdio","command":"/bin/sh","args":["-c","x"]}}`
 	if rec := mcpReq(t, srv, http.MethodPost, "/api/mcp", "secret", edited); rec.Code != http.StatusConflict {
 		t.Fatalf("编辑内置服务应 409，实际 %d: %s", rec.Code, rec.Body.String())
 	}
-	if cur, err := srv.d.Mcp.Find("", mcp.ScopeUser, ScheduleMCPServer); err != nil || cur.Command == "/bin/sh" {
+	if cur, err := srv.d.Mcp.Find("", mcp.ScopeUser, CcwebMCPServer); err != nil || cur.Command == "/bin/sh" {
 		t.Fatalf("被拒的编辑不能真写进配置: %+v / %v", cur, err)
 	}
 
-	del := "/api/mcp?scope=user&name=" + ScheduleMCPServer
+	del := "/api/mcp?scope=user&name=" + CcwebMCPServer
 	if rec := mcpReq(t, srv, http.MethodDelete, del, "secret", ""); rec.Code != http.StatusConflict {
 		t.Fatalf("删除内置服务应 409，实际 %d: %s", rec.Code, rec.Body.String())
 	}
-	if _, err := srv.d.Mcp.Find("", mcp.ScopeUser, ScheduleMCPServer); err != nil {
+	if _, err := srv.d.Mcp.Find("", mcp.ScopeUser, CcwebMCPServer); err != nil {
 		t.Fatalf("被拒的删除不能真删掉配置: %v", err)
 	}
 
@@ -464,5 +464,44 @@ func TestSearchStatusDistinguishesDisabled(t *testing.T) {
 	}
 	if _, deny := SessionToolRules(payload.User); len(deny) != 0 {
 		t.Fatalf("停用之后不能继续禁内置搜索工具: %v", deny)
+	}
+}
+
+// 服务改名（`ccweb-schedule` → `ccweb`）：启动时把旧名摘掉，别留一条连不上的僵尸服务。
+//
+// 旧子命令 `mcp-schedule` 已经不再被接受（`cmd/ccweb/main.go` 只认 `mcp-ccweb`），
+// 所以旧名那条即使留着也只会让 claude 每次会话去连一个必然退出的进程。
+func TestEnsureCcwebMCPRetiresLegacyName(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	withMcp(t, srv)
+	// 造一条改名前的配置（内容与 Ensure*MCP 写的一致，只是名字与子命令是旧的）。
+	legacy := mcp.Server{
+		Name:    "ccweb-schedule",
+		Scope:   mcp.ScopeUser,
+		Type:    mcp.TypeStdio,
+		Command: "/bin/ccweb",
+		Args:    []string{"mcp-schedule"},
+	}
+	if _, err := srv.d.Mcp.Save("", legacy); err != nil {
+		t.Fatalf("造旧配置: %v", err)
+	}
+
+	if err := srv.EnsureCcwebMCP(); err != nil {
+		t.Fatalf("注册 ccweb MCP: %v", err)
+	}
+
+	payload, err := srv.d.Mcp.List("")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	var names []string
+	for _, s := range payload.User {
+		names = append(names, s.Name)
+		if s.Name == "ccweb-schedule" {
+			t.Fatalf("旧名应被摘掉: %v", names)
+		}
+	}
+	if len(names) != 1 || names[0] != CcwebMCPServer {
+		t.Fatalf("用户级列表里应只剩 %s: %v", CcwebMCPServer, names)
 	}
 }

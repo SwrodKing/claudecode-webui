@@ -3,11 +3,13 @@
 // 纯展示：候选、高亮、面包屑都由 `useMention` 给，键盘也由它仲裁（焦点始终留在
 // textarea 里，这样 Enter/Tab 才能被统一拦截）。这里只负责画出来并把点击转回去。
 // 行的形状对齐 DSH 的 `@` 菜单：图标 + 名字 +（不在当前层时）父目录，目录行右侧给
-// 一个 Tab 提示——Tab 是进入目录，Enter 才是引用这个目录。
+// 一个**右向箭头**——箭头是「点它进去」的动作，不是键位提示。以前那里写的是 `Tab`
+// 键帽，与底栏「Tab 进入目录」重复，而且看起来像快捷键标签而不是按钮（用户误以为
+// 那一列在说明按键）。键位只在底栏说一次。
 
 import { useEffect, useRef } from "react";
 import { FolderIcon, FileIcon } from "../common/FileIcon";
-import { IconFolder } from "../common/Icons";
+import { IconChevronRight, IconFolder } from "../common/Icons";
 import { useT } from "../../lib/i18n";
 import type { MentionCrumb } from "../../lib/mention";
 import type { MentionRow } from "./useMention";
@@ -122,15 +124,20 @@ export function MentionMenu({
                   )}
                 </button>
                 {row.kind === "dir" && (
+                  // 箭头是**动作**不是提示：颜色取 `text-muted`（不是最淡的 `text-faint`），
+                  // 否则浅色下淡到看不出可点。固定 18×18 的方形热区（对齐 DSH 的
+                  // `.drill`），图标本身 13px——热区太小的话鼠标要瞄准才能点中。
+                  // hover 底色用 `line` 而不是 `panel-strong`：高亮行本身就是
+                  // `panel-strong` 底，用它做 hover 色在那一行上完全看不出来。
                   <button
                     type="button"
                     onClick={() => onDrill(index)}
                     onMouseDown={keepFocus}
                     aria-label={t(`进入 ${row.name}`, `Open ${row.name}`)}
-                    title={t("进入这个目录（Tab）", "Open this folder (Tab)")}
-                    className="mr-1 shrink-0 rounded px-1.5 py-0.5 text-[10px] text-muted hover:bg-canvas hover:text-ink"
+                    title={t("进入这个目录", "Open this folder")}
+                    className="mr-1 inline-grid h-[18px] w-[18px] shrink-0 place-items-center rounded text-muted hover:bg-line hover:text-ink"
                   >
-                    <kbd className="font-sans">Tab</kbd>
+                    <IconChevronRight size={13} />
                   </button>
                 )}
               </div>

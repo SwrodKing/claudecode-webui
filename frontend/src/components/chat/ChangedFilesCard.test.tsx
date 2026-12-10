@@ -6,18 +6,20 @@ import { ToolOpenFileContext } from "../tools/ToolFileRow";
 
 const CWD = "/w/app";
 
-function changes(files: Array<{ path: string; added: number; removed: number }>): TurnChanges {
+function changes(files: Array<{ path: string; added: number; removed: number; created?: boolean }>): TurnChanges {
   const rows = files.map((f) => ({
     path: `${CWD}/${f.path}`,
     display: f.path,
     added: f.added,
     removed: f.removed,
+    ...(f.created === true ? { created: true } : {}),
   }));
   return {
     files: rows,
     total: rows.length,
     added: rows.reduce((n, r) => n + r.added, 0),
     removed: rows.reduce((n, r) => n + r.removed, 0),
+    created: rows.filter((r) => r.created === true).length,
     cwd: CWD,
   };
 }
@@ -76,6 +78,7 @@ describe("ChangedFilesCard", () => {
       total: 1,
       added: 1,
       removed: 1,
+      created: 0,
       cwd: CWD,
     };
     render(<ChangedFilesCard changes={outside} />);
@@ -84,9 +87,39 @@ describe("ChangedFilesCard", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("总量为 0 的文件也照实显示 +0 −0（不隐藏，避免列错位）", () => {
+  // 为 0 的一侧不显示（`+67 −0` 那个 −0 没有任何信息，只让「只加了行」看起来像
+  // 「删了 0 行」）。两侧都是 0 时整块不出现——但路径照旧在，列表不错位。
+  it("为 0 的一侧不显示 −0 / +0", () => {
+    render(<ChangedFilesCard changes={changes([{ path: "src/a.ts", added: 67, removed: 0 }])} />);
+    expect(screen.getByText("+67")).toBeInTheDocument();
+    expect(screen.queryByText("−0")).toBeNull();
+  });
+
+  it("两侧都是 0 时一个数字都不显示，路径照旧", () => {
     render(<ChangedFilesCard changes={changes([{ path: "src/a.ts", added: 0, removed: 0 }])} />);
-    expect(screen.getByText("+0")).toBeInTheDocument();
-    expect(screen.getByText("−0")).toBeInTheDocument();
+    expect(screen.queryByText("+0")).toBeNull();
+    expect(screen.queryByText("−0")).toBeNull();
+    expect(screen.getByText("已编辑 a.ts")).toBeInTheDocument();
+  });
+
+  it("新建的文件行标「新建」，标题报新建个数", () => {
+    render(
+      <ChangedFilesCard
+        changes={changes([
+          { path: "src/new.ts", added: 12, removed: 0, created: true },
+          { path: "src/old.ts", added: 3, removed: 1 },
+        ])}
+      />,
+    );
+    expect(screen.getByText("已编辑 2 个文件")).toBeInTheDocument();
+    expect(screen.getByText("含 1 个新建")).toBeInTheDocument();
+    expect(screen.getByText("新建")).toBeInTheDocument();
+    expect(screen.getByText("src/new.ts")).toBeInTheDocument();
+  });
+
+  it("单文件是新建时，标记落在标题旁", () => {
+    render(<ChangedFilesCard changes={changes([{ path: "src/new.ts", added: 5, removed: 0, created: true }])} />);
+    expect(screen.getByText("已编辑 new.ts")).toBeInTheDocument();
+    expect(screen.getByText("新建")).toBeInTheDocument();
   });
 });

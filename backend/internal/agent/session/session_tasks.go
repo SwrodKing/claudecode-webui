@@ -111,7 +111,17 @@ func (s *Session) noteTaskEvent(raw json.RawMessage) {
 		SubagentType string `json:"subagent_type"`
 		Background   *bool  `json:"is_backgrounded"`
 		Ambient      *bool  `json:"ambient"`
-		Patch        struct {
+		// OwnedBySubagent 表示这个任务**是子代理发起的**（子代理内部跑的 Bash /
+		// MCP 调用）。这类任务不能进主会话的任务表：它没有对应的主消息流卡片，
+		// 中止入口指向一个用户看不见的东西，归档时的活动清单还会把它算成
+		// 「会打断 1 个后台操作」——而那个操作属于子代理，跟这条对话无关。
+		//
+		// 前端的 `applyTaskEvent` 早就按这个字段过滤（见 normalize/task.ts 的
+		// isTaskNotification 那段注释），后端这张表以前没跟上——同一条规则只做了
+		// 一半，表现就是「页头说主对话在跑，点开什么都没有」。
+		OwnedBySubagent bool   `json:"owned_by_subagent"`
+		ParentTaskID    string `json:"parent_task_id"`
+		Patch           struct {
 			Status     string `json:"status"`
 			Background *bool  `json:"is_backgrounded"`
 		} `json:"patch"`
@@ -120,6 +130,11 @@ func (s *Session) noteTaskEvent(raw json.RawMessage) {
 		return
 	}
 	if msg.TaskID == "" {
+		return
+	}
+	// 子代理内部的任务不进主表（见 OwnedBySubagent 的注释）。`parent_task_id` 非空
+	// 是同一件事的另一种写法（CLI 两个都给），认任一即可。
+	if msg.OwnedBySubagent || msg.ParentTaskID != "" {
 		return
 	}
 	done := msg.Status != "" && msg.Status != "running" ||

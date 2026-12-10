@@ -167,7 +167,7 @@ describe("提交详情与差异分页", () => {
   const openCommit = async () => {
     render(<GitPanel cwd={CWD} active />);
     fireEvent.click(screen.getByRole("button", { name: /历史/ }));
-    fireEvent.click(await screen.findByTitle(/abc1234 标题行/));
+    fireEvent.click(await screen.findByRole("button", { name: "abc1234 标题行" }));
     await screen.findByText("标题行");
   };
 
@@ -481,19 +481,86 @@ describe("GitPanel 提交图", () => {
 
     const { container } = render(<GitPanel cwd={CWD} active />);
     fireEvent.click(await screen.findByRole("button", { name: /历史/ }));
-    const mergeRow = await screen.findByTitle(/c3 提交 3/);
+    const mergeRow = await screen.findByRole("button", { name: "c3 提交 3" });
 
     // 三个提交行各一个圆点；合并那行至少画出一条线（第一父是同道直落）。
     for (const n of [3, 2, 1]) {
-      const row = screen.getByTitle(new RegExp(`c${n} 提交 ${n}`));
+      const row = screen.getByRole("button", { name: `c${n} 提交 ${n}` });
       expect(row.querySelectorAll("circle")).toHaveLength(1);
     }
     expect(mergeRow.querySelectorAll("path").length).toBeGreaterThan(0);
     expect(container.querySelectorAll("svg path").length).toBeGreaterThan(0);
+    // 三颗胶囊要完整显示、名字不截断，且不与标题挤在同一行（标题下移一行）。
+    // 行高由内容决定（jsdom 没有布局，量不到真实高度），这里断言结构：
+    // 胶囊们在一个独立于标题的容器里。
+    const pillRow = within(mergeRow).getByText("master").parentElement!.parentElement!;
+    expect(pillRow.contains(within(mergeRow).getByText("提交 3"))).toBe(false);
+    for (const name of ["master", "origin/master", "v1"]) {
+      expect(within(pillRow).getByText(name)).toBeInTheDocument();
+    }
+    // 名字不许被压短：胶囊本身不可收（`shrink-0`），也不再有自己的宽度上限
+    // （`max-w-full` 只是「不超出整行」这条兜底，不是 7.5rem 那种永久上限）。
+    const badge = within(mergeRow).getByText("origin/master").parentElement!;
+    expect(badge.className).toContain("shrink-0");
+    expect(badge.className).not.toContain("max-w-[7.5rem]");
+    // 一律主题色，不再按本地 / 远程 / 标签分档。
+    expect(badge.className).toContain("text-brand");
     // HEAD 折进当前分支，不单独成一颗胶囊。
-    expect(screen.queryByTitle("HEAD")).toBeNull();
-    expect(screen.getByTitle("origin/master")).toBeInTheDocument();
-    expect(screen.getByTitle("v1")).toBeInTheDocument();
+    expect(screen.queryByText("HEAD")).toBeNull();
+  });
+
+  // 曾用 `HISTORY_MAX_PILLS = 4` 封顶、其余收成 `+N`；实测 5 颗以上仍会被平均压成
+  // `v…` / `release…`。现在一颗都不省：全摆出来，放不下就折行（行高自己长）。
+  it("ref 再多也一颗不折叠：全摆出来、不含 +N", async () => {
+    const refs = "HEAD -> master, origin/master, origin/HEAD, v1.0, v2.0, release/2026-12-08";
+    apiFetch.mockImplementation(async (path: string): Promise<unknown> => {
+      const url = new URL(path, "http://localhost");
+      if (url.pathname.endsWith("/api/git/status")) return { is_repo: true, branch: "master", entries: [] };
+      if (url.pathname.endsWith("/api/git/branches")) return BRANCHES;
+      if (url.pathname.endsWith("/api/git/log")) return { entries: [logEntry(3, { refs })] };
+      return {};
+    });
+
+    render(<GitPanel cwd={CWD} active />);
+    fireEvent.click(await screen.findByRole("button", { name: /历史/ }));
+    const row = await screen.findByRole("button", { name: "c3 提交 3" });
+
+    for (const name of ["master", "origin/master", "origin/HEAD", "v1.0", "v2.0", "release/2026-12-08"]) {
+      expect(within(row).getByText(name)).toBeInTheDocument();
+    }
+    // `+N` 折叠已经删掉：行里不该再出现这种计数胶囊。
+    expect(within(row).queryByText(/^\+\d+$/)).toBeNull();
+  });
+
+  it("悬停一行弹预览卡：完整分支名、作者、精确时间与完整 hash", async () => {
+    apiFetch.mockImplementation(async (path: string): Promise<unknown> => {
+      const url = new URL(path, "http://localhost");
+      if (url.pathname.endsWith("/api/git/status")) return { is_repo: true, branch: "master", entries: [] };
+      if (url.pathname.endsWith("/api/git/branches")) return BRANCHES;
+      if (url.pathname.endsWith("/api/git/log")) {
+        return { entries: [logEntry(3, { refs: "HEAD -> master, origin/master" })] };
+      }
+      return {};
+    });
+
+    render(<GitPanel cwd={CWD} active />);
+    fireEvent.click(await screen.findByRole("button", { name: /历史/ }));
+    const row = await screen.findByRole("button", { name: "c3 提交 3" });
+
+    // 触屏没有 hover：手指点一下之后没有「离开」事件，弹出来就再也收不掉，一律不弹。
+    fireEvent.pointerEnter(row, { pointerType: "touch" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.pointerEnter(row, { pointerType: "mouse" });
+
+    // 220ms 之后才弹（划过列表时不该一路闪卡片）。
+    const tip = await screen.findByRole("tooltip");
+    expect(tip).toHaveTextContent("提交 3");
+    expect(tip).toHaveTextContent("c3full");
+    // 行上的原生 `title` 已撤掉（它弹在鼠标正下方、会盖住下一条提交）。
+    expect(row).not.toHaveAttribute("title");
+
+    fireEvent.pointerLeave(row);
+    expect(screen.queryByRole("tooltip")).toBeNull();
   });
 
   it("滚到底之前的「加载更多」追加下一页，并按 hash 去重", async () => {

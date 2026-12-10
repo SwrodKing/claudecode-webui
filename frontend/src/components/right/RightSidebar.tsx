@@ -10,6 +10,7 @@ import {
   IconFolder,
   IconFullscreen,
   IconGitBranch,
+  IconGlobe,
   IconPanel,
   IconPlus,
   IconSubagent,
@@ -20,8 +21,10 @@ import {
 } from "../common/Icons";
 import { SubagentPanel } from "./SubagentPanel";
 import { FileTabPanel } from "./FileTabPanel";
+import { BrowserPanel } from "./BrowserPanel";
 import { FileIcon } from "../common/FileIcon";
 import { useAppStore } from "../../store/useAppStore";
+import { browserTabLabel, canFrameUrl, normalizeBrowserUrl } from "../../lib/browserUrl";
 import {
   MAX_TERMINALS,
   loadRightTabs,
@@ -168,6 +171,7 @@ const KIND_ICON = {
   trace: IconTrace,
   /** 文件标签的图标按扩展名给（`FileIcon`），这个只是兜底。 */
   file: IconFolder,
+  browser: IconGlobe,
 } as const;
 
 /**
@@ -226,7 +230,9 @@ interface DockProps {
  * 所以这里用 `display: none` 保留整棵子树，PTY 与跑着的命令继续活着；`visible` 传
  * false 让 Git 面板停掉 3 秒一次的订阅——看不见的屏幕上不该继续跑 git。
  *
- * 首次打开前不挂载（`RightSidebar` 是懒加载 chunk，没开过就不该下载）。
+ * 首次打开前不挂载。代码本身是**常加载**的（`App.tsx` 静态 import 它），
+ * 门在这里的是子树：面板一挂载就发请求（文件树拉根目录、Git 起仓库状态与轮询），
+ * 侧栏没打开时不该发。
  */
 export function RightSidebarDock({ open, covered, cwd, onClose }: DockProps) {
   const [mounted, setMounted] = useState(open);
@@ -259,6 +265,8 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   const setCwd = useSidebarStore((s) => s.setCwd);
   const openRequest = useSidebarStore((s) => s.openRequest);
   const consumeOpenFile = useSidebarStore((s) => s.consumeOpenFile);
+  const openUrlRequest = useSidebarStore((s) => s.openUrlRequest);
+  const consumeOpenUrl = useSidebarStore((s) => s.consumeOpenUrl);
   const clearSubagentView = useAppStore((s) => s.clearSubagentView);
   // 存的是用户偏好；实际宽度每次都按当前视口收敛，窗口缩小后立刻跟着变窄。
   const [preferredWidth, setPreferredWidth] = useState(readWidth);
@@ -337,8 +345,15 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   };
 
   /** 标签标题：跟随界面语言（存档里那份是上次渲染时的语言，别照抄）。 */
-  const tabLabel = (kind: TabKind): string =>
-    kind === "files" ? t("文件", "Files") : kind === "git" ? "Git" : t("轨迹", "Trace");
+  const tabLabel = (kind: TabKind, url?: string): string =>
+    kind === "files"
+      ? t("文件", "Files")
+      : kind === "git"
+        ? "Git"
+        : kind === "browser"
+          // 浏览器标签写**主机名**：这一排里只有它需要「一眼认出是哪个站」。
+          ? browserTabLabel(url ?? "")
+          : t("轨迹", "Trace");
 
   // 从存档恢复这一排标签，**只在第一次拿到 cwd 时**做一次。
   //
@@ -466,7 +481,11 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
       //     内容却换了一棵树；而且同一个相对路径在新工作区点开时会被按「已经开着」
       //     切过去，永远看不到真正的那个文件。存档本来就是按 cwd 分开记的
       //     （`lib/rightTabs`），回到旧工作区时它自己会回来。
-      const kept = tabs.filter((tab) => tab.kind === "files" || tab.kind === "git");
+      //
+      // **浏览器标签留着**：网页与工作区无关，用户正在看的那篇文章不该因为切了个
+      // 目录就被关掉（它也是唯一一个会「重新加载」才有内容的标签，关掉等于让人
+      // 从头再翻一遍）。
+      const kept = tabs.filter((tab) => tab.kind === "files" || tab.kind === "git" || tab.kind === "browser");
       setTabs(kept);
       // 这排标签从此归新工作区：不更新的话落盘会一直被 `tabsCwd !== cwd` 挡住。
       setTabsCwd(cwd);
@@ -662,6 +681,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
       setActiveFor(target, id);
       return target;
     }
+    if (kind === "browser") return openBrowserTab("", target);
     const id = scopedId(kind, target);
     if (!tabs.some((tab) => tab.id === id)) {
       setTabs((prev) => [...prev, { id, kind, label: tabLabel(kind), pane: target }]);
@@ -673,6 +693,77 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   /** 已经处理到哪一条打开请求（按 store 里的 `seq` 去重）。 */
   const handledOpenFile = useRef(0);
   const fileSeq = useRef(0);
+
+  /**
+   * 打开浏览器标签（**每一栏各一份**，地址换了就换页而不是再开一个）。
+   *
+   * 为什么不像文件标签那样「一条链接一个标签」：每个标签背后是一整页站点的资源
+   * （图片、脚本、字体），对话里连点三条链接就是三个完整页面挂在 NAS 上跑。
+   * 而去重成「一个标签」不会丢掉任何东西——`BrowserPanel` 自己记着这一栏的
+   * 前进后退历史，往回退一步就能回到上一条。
+   */
+  const openBrowserTab = (rawUrl: string, pane?: PaneId): PaneId => {
+    const target: PaneId = splitActive ? (pane ?? focused) : "a";
+    // **本应用自身的地址不许进 iframe**（`canFrameUrl` 的另一半是「只放行 http(s)」）：
+    // iframe 带着 `allow-same-origin`，同源页面能摘掉自己的 sandbox 读走访问令牌。
+    const url = canFrameUrl(rawUrl) ? normalizeBrowserUrl(rawUrl) : null;
+    const id = scopedId("browser", target);
+    // 一次 `setTabs` 覆盖两种情形（有地址 / 没地址）：分两次写的话，空地址那条
+    // 分支得先用渲染期的 `tabs` 判重，而它可能是上一帧的值——连点两条链接时
+    // 会多出一个标签。判重一律在 updater 里做。
+    setTabs((prev) => {
+      const hit = prev.find((tab) => tab.id === id);
+      if (!url) {
+        // 认不出来的地址（`javascript:` / 相对路径）：只开一个空面板，让地址栏有
+        // 地方可以敲。不把这条串塞进 iframe。
+        return hit ? prev : [...prev, { id, kind: "browser", label: tabLabel("browser"), pane: target }];
+      }
+      // 地址变了就**换掉这个标签的内容**，但保住它在标签条里的位置：每点一条链接
+      // 就把标签搬到最右边，用户刚记住的「浏览器在第三个」就没了。
+      const label = browserTabLabel(url);
+      if (!hit) return [...prev, { id, kind: "browser", label, pane: target, url }];
+      if (hit.url === url && hit.label === label) return prev;
+      return prev.map((tab) => (tab.id === id ? { ...tab, url, label } : tab));
+    });
+    setActiveFor(target, id);
+    return target;
+  };
+
+  /** 已经处理到哪一条「在浏览器打开」的请求（与文件那条同一套 seq 去重）。 */
+  const handledOpenUrl = useRef(0);
+
+  /**
+   * 面板里换了页：把新地址写回标签（标题跟着换主机名）。
+   *
+   * **写回是必要的**：标签状态按 cwd 落盘，刷新页面之后能回到的只有标签上记着的
+   * 那个地址。不写的话「浏览器标签恢复到打开时那一页」，用户刚翻到的文章就没了。
+   * 只在 `url` / `label` 真的变了时改引用，避免 iframe 每次 load 都触发一次落盘。
+   */
+  const updateBrowserTab = (id: string, url: string) => {
+    setTabs((prev) => {
+      const hit = prev.find((tab) => tab.id === id);
+      if (!hit) return prev;
+      const label = browserTabLabel(url);
+      if (hit.url === url && hit.label === label) return prev;
+      return prev.map((tab) => (tab.id === id ? { ...tab, url, label } : tab));
+    });
+  };
+
+  /**
+   * 对话正文里的链接落到这里：**要在右侧栏的标签里打开，不是新窗口**。
+   *
+   * 与文件路径那条同一套「先登记请求、再开侧栏」：`RightSidebarDock` 要 open 才
+   * 挂载，挂载之后才读 store 里的那条请求。
+   */
+  useEffect(() => {
+    const req = openUrlRequest;
+    if (!req || req.seq <= handledOpenUrl.current) return;
+    handledOpenUrl.current = req.seq;
+    openBrowserTab(req.url);
+    consumeOpenUrl();
+    // openBrowserTab 只依赖 tabs 与 setState；seq 已保证同一个请求只处理一次。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openUrlRequest]);
   /**
    * 打开一个**文件标签**（一个文件一个标签，对齐 DSH 的 `file:` viewer）。
    *
@@ -1103,6 +1194,13 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
       icon: IconTerminal,
       tone: "text-brand",
     },
+    {
+      kind: "browser",
+      title: t("浏览器", "Browser"),
+      desc: t("打开网页与链接", "Open web pages"),
+      icon: IconGlobe,
+      tone: "text-ink-2",
+    },
   ];
 
   const style = { "--right-w": `${width}px`, "--split": `${Math.round(ratio * 10000) / 100}%` } as CSSProperties;
@@ -1417,6 +1515,12 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
                   )}
                   {tab.kind === "git" && <GitPanel cwd={cwd} active={on} />}
                   {tab.kind === "trace" && <TracePanel active={on} onJump={closeOnJump} />}
+                  {tab.kind === "browser" && (
+                    // 地址由这一层持有（标签上那份），面板自己管前进后退与 iframe。
+                    // 换工作区时**不收掉**它：网页跟 cwd 没关系，用户正在看的那篇文章
+                    // 不该因为切了个目录就没了。
+                    <BrowserPanel url={tab.url ?? ""} onNavigate={(url) => updateBrowserTab(tab.id, url)} />
+                  )}
                   {tab.kind === "subagent" && tab.agentId && (
                     <SubagentPanel sessionId={tab.sessionId ?? ""} agentId={tab.agentId} />
                   )}

@@ -32,6 +32,7 @@ import (
 	"ccweb/backend/internal/conversation"
 	"ccweb/backend/internal/hub"
 	"ccweb/backend/internal/mcp"
+	"ccweb/backend/internal/officebin"
 	"ccweb/backend/internal/plugin"
 	"ccweb/backend/internal/sandboxbin"
 	"ccweb/backend/internal/schedule"
@@ -115,6 +116,20 @@ type Deps struct {
 	// Browser 管理内置浏览器的 playwright 运行时与内核（下载/状态）；
 	// 为 nil 时浏览器相关路由返回 503（内置服务的注册与工具不受影响）。
 	Browser *browserbin.Manager
+	// Runtimes 是托管的 node / Python（internal/runtimebin）：
+	// 内置浏览器与 Office 都靠它，而不是靠系统 PATH 里碰巧存在的那一份。
+	// 为 nil 时各功能退回系统 PATH（单测装配），生产必须接上。
+	Runtimes RuntimeStatus
+	// Office 管理内置 Office 的 libreoffice-kit 运行时与引擎（下载/状态）；
+	// 为 nil 时 Office 相关路由返回 503（这条服务本身是「装好才注册」，所以
+	// 为 nil 时也不会被写进 claude 的配置）。
+	Office *officebin.Manager
+	// OfficePreview 把 Word / 演示文档用上面那个引擎转成 PDF 给右侧栏预览。
+	//
+	// 与 Office 分开一路：Office 回答「引擎装没装、怎么装」，这里回答「把这份
+	// 文件转出来」。为 nil 或引擎不可用时，/api/fs/office 回 503，前端退回
+	// 内置解析器（docx-preview / 自写 pptx）。
+	OfficePreview OfficePreviewer
 	// Sandbox 管理命令沙箱依赖 bubblewrap 的探测与安装；为 nil 时相关路由返回 503。
 	Sandbox *sandboxbin.Manager
 	// Plugins 通过 `claude plugin` 管理插件与 marketplace；为 nil 时相关路由返回 503。
@@ -283,8 +298,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/git/pull", s.authed(s.handleGitPull))
 	s.mux.HandleFunc("GET /api/history", s.authed(s.handleListHistory))
 	s.mux.HandleFunc("GET /api/history/transcript", s.authed(s.handleHistoryTranscript))
+	// 转录里被外置的图片字节（内容寻址，可长期缓存）。见 history/images.go。
+	s.mux.HandleFunc("GET /api/history/image", s.authed(s.handleHistoryImage))
 	s.mux.HandleFunc("GET /api/history/rows", s.authed(s.handleHistoryRows))
 	s.mux.HandleFunc("GET /api/history/goal-tail", s.authed(s.handleHistoryGoalTail))
+	s.mux.HandleFunc("GET /api/history/injections", s.authed(s.handleHistoryInjections))
+	s.mux.HandleFunc("GET /api/history/injection-body", s.authed(s.handleHistoryInjectionBody))
 	s.mux.HandleFunc("GET /api/history/subagent", s.authed(s.handleHistorySubagent))
 	s.mux.HandleFunc("GET /api/history/subagent-usage", s.authed(s.handleSubagentUsage))
 	s.mux.HandleFunc("GET /api/history/export", s.authed(s.handleHistoryExport))
@@ -344,6 +363,24 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/browser", s.authed(s.handleBrowserRemove))
 	// 清理升级后留下的旧版本目录（当前版本保留）。
 	s.mux.HandleFunc("POST /api/browser/prune", s.authed(s.handleBrowserPrune))
+	// 托管语言运行时（Node.js + Python）：内置浏览器、Office 引擎与模型生成
+	// 文档用的 Python 库都靠它，不再依赖系统 PATH 里碰巧存在的那一份。
+	s.mux.HandleFunc("GET /api/runtimes", s.authed(s.handleRuntimesStatus))
+	s.mux.HandleFunc("POST /api/runtimes/install", s.authed(s.handleRuntimesInstall))
+	s.mux.HandleFunc("POST /api/runtimes/cancel", s.authed(s.handleRuntimesCancel))
+	s.mux.HandleFunc("DELETE /api/runtimes", s.authed(s.handleRuntimesRemove))
+	// 内置 Office：libreoffice-kit 运行时（渲染 / 转格式 / 重算公式）。
+	// 与浏览器那组同一形态，只是**装好之后才注册 MCP 服务**（见 office_api.go）。
+	s.mux.HandleFunc("GET /api/office", s.authed(s.handleOfficeStatus))
+	s.mux.HandleFunc("POST /api/office/install", s.authed(s.handleOfficeInstall))
+	s.mux.HandleFunc("POST /api/office/cancel", s.authed(s.handleOfficeCancel))
+	s.mux.HandleFunc("POST /api/office/prune", s.authed(s.handleOfficePrune))
+	s.mux.HandleFunc("DELETE /api/office", s.authed(s.handleOfficeRemove))
+	// 右侧栏 Office 预览：把工作区里的 Word / 演示文档用引擎转成 PDF。
+	// 与 `/api/fs/raw`（图片/PDF 原件）、`/api/fs/blob`（Office 原始字节）并列的
+	// 第三条预览通道——它回的是**转出来的 PDF**，前端塞进 iframe。
+	// 挂 authed：它读工作区文件，和另两条同一条边界。
+	s.mux.HandleFunc("GET /api/fs/office", s.authed(s.handleFsOffice))
 	// 命令沙箱依赖（bubblewrap）：状态与安装。沙箱开关本身走
 	// `POST /api/sandbox/config`（保存 + 按新配置重启存活会话）——**不要**让它退回
 	// `PUT /api/settings`：那条路是所有设置页共用的，绝不能顺手重启会话。
@@ -407,7 +444,10 @@ func (s *Server) DebugHandler() http.Handler {
 // base_url 都由它决定。
 func (s *Server) channelHandler(ch authz.Channel, base string) http.Handler {
 	base = strings.TrimRight(base, "/")
-	h := withBaseURL(base, s.mux)
+	// 压缩包在**最外层**（`withBaseURL` 之外）：它与通道、前缀无关，三路入口
+	// （unix / TCP / debug）都要。端口通道前面没有 nginx，少了这层，同一个应用
+	// 走局域网进来时转录与入口 JS 是裸着过去的。见 compress.go 的文件头。
+	h := withResponseCompression(withBaseURL(base, s.mux))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := context.WithValue(r.Context(), channelKey{}, ch)
 		ctx = context.WithValue(ctx, baseKey{}, base)

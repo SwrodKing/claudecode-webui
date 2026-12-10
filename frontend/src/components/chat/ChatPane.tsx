@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import { useSidebarStore } from "../../store/useSidebarStore";
 import { Composer } from "./Composer";
 import { TaskPanel } from "./TaskPanel";
 import { MessageList } from "./MessageList";
+import { HistoryLoading } from "./HistoryLoading";
+import { SelectionQuote } from "./SelectionQuote";
 import { TurnTimer } from "./TurnTimer";
 import { ModePicker, WorkspacePicker } from "./WorkspacePicker";
 import { UsageStats } from "./UsageStats";
@@ -34,7 +36,8 @@ import { runningTool } from "../../lib/process";
 import { formatTokens, type UsageSnapshot } from "../../lib/usage";
 import { draftKeyFor } from "../../lib/drafts";
 import { useBusyEnter } from "../../lib/busyEnter";
-import { MarkdownMediaContext, type MarkdownMedia } from "../common/Markdown";
+import { linkOpen, opensInBrowserTab } from "../../lib/linkOpen";
+import { MarkdownLinkContext, MarkdownMediaContext, type MarkdownMedia } from "../common/Markdown";
 import { ImageLightbox } from "./ImageLightbox";
 import { ToolCwdContext, ToolOpenFileContext } from "../tools/ToolFileRow";
 import { HeroDotsBackdrop } from "./HeroDotsBackdrop";
@@ -171,6 +174,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   // 正文图片的放大查看：会话 cwd 决定相对路径的解析基准，图片本体走 /api/fs/raw。
   const [lightbox, setLightbox] = useState<{ src: string; alt: string; rel?: string } | null>(null);
   const requestOpenFile = useSidebarStore((s) => s.requestOpenFile);
+  const requestOpenUrl = useSidebarStore((s) => s.requestOpenUrl);
   const media = useMemo<MarkdownMedia | null>(() => {
     const cwd = session?.cwd;
     if (!cwd) return null;
@@ -187,8 +191,36 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
     requestOpenFile(path);
     if (!rightOpen) onToggleRight();
   }, [requestOpenFile, rightOpen, onToggleRight]);
+
+  /**
+   * 正文里的链接 → **右侧栏的「浏览器」标签**（不是新标签页、也不是系统浏览器）。
+   *
+   * 与 `openFileInSidebar` 同一条顺序：先登记请求、再开侧栏——`RightSidebarDock`
+   * 要 open 才挂载，挂载之后才消费那条请求，倒过来就什么都不发生。
+   *
+   * **设置 → 通用 →「链接打开方式」关掉时走另一条**：返回 `false`，让正文里的
+   * `<a>` 按它自己的 `target=_blank` 走浏览器新标签页（改造之前的行为）。
+   *
+   * 返回 `false` 时正文里的 `<a>` 会按原样走浏览器（相对路径、`mailto:`、
+   * 认不出的地址也归那条路，见 `Markdown` 的 `InlineLink`）。
+   */
+  const openLinkInBrowser = useCallback((url: string) => {
+    if (!url) return false;
+    if (!opensInBrowserTab(linkOpen())) return false;
+    requestOpenUrl(url);
+    if (!rightOpen) onToggleRight();
+    return true;
+  }, [requestOpenUrl, rightOpen, onToggleRight]);
   // 切对话时收起灯箱：它是"上一个对话里那张图"的临时状态，留着会盖住新对话。
   useEffect(() => setLightbox(null), [activeId]);
+  /**
+   * 「选中正文 → 引用文本」的作用域（只有消息区里的选区才算）。
+   *
+   * 挂在这一层（而不是 `MessageList` 内部）是**故意的**：`MessageList` 是 memo 化的，
+   * 给它加一个会变的 prop 等于把整屏消息重建一次；而这一层本来每次渲染都在。
+   */
+  const quoteScope = useRef<HTMLDivElement>(null);
+  const requestQuote = useAppStore((s) => s.requestQuote);
   // 待发送队列跟着对话走：换对话就换一批（后端在回合结束时自动发队首）。
   const queued = activeId ? (queuedMap[activeId] ?? []) : [];
   // 页头两个入口：子代理（有对话可看）与后台操作（只能中止），都从消息流现算。
@@ -233,6 +265,10 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   // 订阅而不是 getState：探测结果异步到达，用 getState 时这一页不会跟着重渲染。
   const sandbox = useAppStore((s) => s.sandbox);
   const sandboxMissing = sandbox?.available === false;
+  // 托管运行时（Node.js + Python）缺失：内置浏览器与 Office 会静默不可用
+  // （它们的工具还在列表里，调用时报「找不到 node」）。与沙箱那条同形态——
+  // 说的都是「环境少了一块，某个能力已经退化」，而不是「有个操作失败了」。
+  const runtimesMissing = useAppStore((s) => s.runtimesMissing);
 
   // cwd 不在任何授权工作区里：没有进程、没有连接，所以单独一条横幅说清原因 +
   // 一个「添加为工作区」。见 store 的 `blocked`。
@@ -267,9 +303,12 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
     ? conversationTitle(conversation?.title, itemList, locale, conversation?.messages ?? 0)
     : t("新对话", "New chat");
 
+  // 标题栏跟着这一页的名字走，**包括新对话页**：没有进程时旧写法回落到品牌名
+  // 「Claude Code」，于是刚点「新建对话」看到的页头/标签页是产品名，而不是
+  // 「新对话」——与居中页面上那句「新对话」自相矛盾（`title` 那边已经算好了）。
   useEffect(() => {
-    document.title = session ? title : "Claude Code 2";
-  }, [session, title]);
+    document.title = title;
+  }, [title]);
 
   // 只认 store 里的 perms：回复成功才会从那里删掉，失败时卡片保留。
   // 组件里再存一份 dismissed 曾导致「跨会话共享 request_id 就永久吞掉新审批」。
@@ -648,6 +687,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
 
   return (
     <MarkdownMediaContext.Provider value={media}>
+    <MarkdownLinkContext.Provider value={openLinkInBrowser}>
     <div className="flex h-full min-h-0 flex-col bg-canvas">
       <TopBar
         session={session}
@@ -656,6 +696,11 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
         backgroundTasks={bgTasks}
         onStopTask={stopTask}
         title={title}
+        // 页头那枚只读模式标签的取值：**已有对话**才给。新对话页不给——那里已有
+        // `ModePicker`（用户的**选择**），页头再写一份就是同一件事两个来源，而它们
+        // 此刻正好可能不同（胶囊刚改、进程还没重开）。
+        // 取法沿用「记录优先、再落到进程报的」：与列表接口、`/` 指令过滤同一套口径。
+        mode={newChat ? undefined : (conversation?.mode ?? liveSession?.mode)}
         onToggleSidebar={onToggleSidebar}
         onDownloadSession={downloadSession}
         onCopySession={copySession}
@@ -672,7 +717,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
           登记完照常打开。**不自动登记**：点开一条旧对话就把目录加回白名单
           等于绕过用户的意图，这个按钮才是最清楚的问法。 */}
       {activeId && blocked && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-warn md:px-4 dark:border-amber-900/50 dark:bg-amber-950/25">
+        <div className="flex shrink-0 items-center gap-2 border-b border-amber-200 bg-amber-50 px-3 py-1.5 chat-tertiary text-warn md:px-4 dark:border-amber-900/50 dark:bg-amber-950/25">
           <IconAlert size={13} className="shrink-0" />
           <span className="min-w-0 flex-1 truncate" title={blocked.cwd}>
             {blocked.text}
@@ -700,7 +745,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
       {/* 两个条件其实等价（`notice` 只在列表非空时非空），并列写是为了让 TS 收窄
           `firstWaiting`，省掉下面的非空断言。 */}
       {notice && firstWaiting && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-brand/30 bg-brand-soft px-3 py-1.5 text-[11px] text-brand md:px-4">
+        <div className="flex shrink-0 items-center gap-2 border-b border-brand/30 bg-brand-soft px-3 py-1.5 chat-tertiary text-brand md:px-4">
           <IconAlert size={13} className="shrink-0" />
           {/* 三段分开排：只有**标题**那一段让位（`min-w-0 truncate`），
               前后的固定文案 `shrink-0`。整句一起 `truncate` 时，标题（首条用户消息，
@@ -725,13 +770,18 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
       )}
 
       {/* `settling`（历史回放中）：消息区**照样占位**（`flex-1` 的空盒子），只是不画
-          内容——既不摆居中 hero（那是有内容旧对话的错误结论），也不摆 MessageList
+          消息——既不摆居中 hero（那是有内容旧对话的错误结论），也不摆 MessageList
           （它会显示「开始新的对话」这句同样错误的话）。
           **占位这一格不能省**：贴底布局靠它把输入框推到底部，不渲染的话输入框会直接
-          贴在页头下面（「打开历史对话，输入框跑到最上面」正是这么来的）。 */}
+          贴在页头下面（「打开历史对话，输入框跑到最上面」正是这么来的）。
+          回放期间**给一句话**（`HistoryLoading`，延迟 200ms 才出现）：一条 6 MB 的
+          转录要等本机读盘 + 传输 + 归化，端口通道还没有前置 nginx 压缩，这段白等
+          以前是彻底无声的。快过 200ms 的不显示，避免每次打开都闪一下。 */}
       {activeId && !newChat && (
-        <div className="min-h-0 flex-1 overflow-hidden">
-          {!settling && (
+        <div className="min-h-0 flex-1 overflow-hidden" ref={quoteScope}>
+          {settling ? (
+            <HistoryLoading />
+          ) : (
             /* 工具卡片里的文件路径：登记请求 + **打开右侧栏**。只登记不打开的话，
                侧栏收着时没有人消费那条请求（`RightSidebarDock` 要 open 才挂载），
                用户点了一个看起来能点的路径却什么都没发生。 */
@@ -746,7 +796,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
           不给关闭键）。它说的是「环境少了一个可执行文件」，而权限菜单已经因此退出
           原生那几档——不说清的话，用户只会觉得「工作区内修改这个选项怎么没了」。 */}
       {sandboxMissing && (
-        <div className="mx-auto flex w-full max-w-[820px] items-start gap-2 px-4 pb-1 text-[11px] text-warn md:px-6">
+        <div className="mx-auto flex w-full max-w-[820px] items-start gap-2 px-4 pb-1 chat-tertiary text-warn md:px-6">
           <IconAlert size={13} className="mt-0.5 shrink-0" />
           <span className="min-w-0">
             {t(
@@ -757,10 +807,26 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
         </div>
       )}
 
+      {/* 托管运行时缺失：常驻在沙箱那条下面，同样一行正文、不给关闭键。
+          为什么必须常驻：用户看不到「浏览器打不开」「Office 生成不了」的**原因**，
+          只会以为工具坏了。而这两个能力是装完一次就一直好、卸载之后反复坏的，
+          「去设置里装」这句话得一直挂在那儿。 */}
+      {runtimesMissing && (
+        <div className="mx-auto flex w-full max-w-[820px] items-start gap-2 px-4 pb-1 chat-tertiary text-warn md:px-6">
+          <IconAlert size={13} className="mt-0.5 shrink-0" />
+          <span className="min-w-0">
+            {t(
+              "托管运行时未安装（Node.js / Python）：内置浏览器与 Office 暂不可用。请到「设置 → 运行时」里安装。",
+              "Hosted runtimes (Node.js / Python) are not installed, so the built-in browser and Office are unavailable. Install them under Settings → Runtimes.",
+            )}
+          </span>
+        </div>
+      )}
+
       {/* 这个会话里连不上的 MCP 服务。MCP 是会话启动时连接的，改完配置要重开会话，
           所以这里不给「重试」，只说清是哪个、什么状态。 */}
       {brokenMcp.length > 0 && (
-        <div className="mx-auto flex w-full max-w-[820px] items-start gap-2 px-4 pb-1 text-[11px] text-warn md:px-6">
+        <div className="mx-auto flex w-full max-w-[820px] items-start gap-2 px-4 pb-1 chat-tertiary text-warn md:px-6">
           <IconAlert size={13} className="mt-0.5 shrink-0" />
           <span className="min-w-0">
             {t(
@@ -858,7 +924,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
                   都不写：正在起进程——输入框占位符与底栏左边已经写着「正在启动 Claude…」；
                   已经就绪——占位符写着「输入消息即可开始」。口号下面空着更好看。 */}
               {!currentWorkspace && (
-                <p className="max-w-md text-[11.5px] leading-relaxed text-muted">
+                <p className="max-w-md chat-secondary leading-relaxed text-muted">
                   {t("授权一个目录作为工作区，Claude 会在其中读写文件、执行命令。", "Authorize a directory as a workspace; Claude will read, write and run commands there.")}
                 </p>
               )}
@@ -993,6 +1059,10 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
         </div>
       </div>
     </div>
+    {/* 选中对话正文 → 浮出「引用文本」→ 挂成输入卡里的一枚引用 chip（发送时才展开成
+        Markdown 引用块）。挂在最外层（不是消息区里）：它 portal 到 body，作用域靠 ref
+        传进去。没有活跃会话时不挂——那种时候没有可插入的输入框。 */}
+    {activeId && <SelectionQuote scope={quoteScope} disabled={disabled} onQuote={requestQuote} />}
     <ImageLightbox
       // 换图/重开时重置缩放：组件在 src 为空时只 return null，state 还留着
       key={lightbox?.src ?? ""}
@@ -1005,6 +1075,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
         setLightbox(null);
       }}
     />
+    </MarkdownLinkContext.Provider>
     </MarkdownMediaContext.Provider>
   );
 }

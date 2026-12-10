@@ -16,8 +16,12 @@ export const MAX_BASH_PREFIX_LEN = 64;
 /**
  * 不允许出现的字符：`(` `)` `,` `:` `*` 会改变 allow 规则的语义，
  * `"` `'` `\` 会被规则解析吃掉。
+ *
+ * **空白也算**（与后端 `settings.NormalizeBashPrefixes` 同一份）：`--allowedTools`
+ * 是逗号拼接的**单个参数**，`git status` 这种带空格的前缀在 CLI 那边会被切成两条
+ * 规则、结果两条都失效——界面上显示「已保存」，实际一条都没生效。
  */
-const UNSAFE_CHARS = "(),:*\"'\\";
+const UNSAFE_CHARS = " \t\n\r(),:*\"'\\";
 
 export type BashPrefixError =
   | { kind: "unsafe"; value: string }

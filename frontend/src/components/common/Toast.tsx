@@ -1,11 +1,19 @@
 import { useAppStore } from "../../store/useAppStore";
+import { TOAST_BOX } from "./toastStyle";
 
 /**
- * 轻提示（toast）：只报一句话，`store.showToast` 弹、几秒后自己消失。
+ * 全局轻提示（toast）：只报一句话，`store.showToast` 弹、几秒后自己消失。
  *
  * 与顶部那条错误提示分开：错误要用户处理（带关闭键、不会自动收），
  * 而「已归档的对话先取消归档」这类说明看完就过去了。
  * 整块 `pointer-events-none`：它浮在输入框上方，绝不能挡住点按。
+ *
+ * 外观（主题色底 + 白字）来自 `TOAST_BOX`，与设置弹窗内那条
+ * （`layout/settings/SettingsToast`）**共用同一份**。
+ *
+ * **它压在弹窗下面**（`z-[46]` < Dialog 的 `z-50`）：所以弹窗里的保存回执不能靠它，
+ * 那条走 `SettingsToast`。不要为了「让它也看得见」把这里抬到 `z-50` 以上——
+ * 那会让一条两秒就消失的话浮在模态上面、挡住正在填的表单。
  */
 export function Toast() {
   const toast = useAppStore((s) => s.toast);
@@ -15,11 +23,7 @@ export function Toast() {
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] z-[46] flex justify-center px-3 md:bottom-6">
       <div role="status" aria-live="polite" aria-atomic="true">
-        {toast && (
-          <div className="max-w-[min(560px,100%)] animate-rise rounded-xl bg-ink px-3.5 py-2 text-[12px] leading-relaxed text-canvas shadow-xl">
-            {toast.text}
-          </div>
-        )}
+        {toast && <div className={`max-w-[min(560px,100%)] animate-rise px-3.5 py-2 text-[12px] ${TOAST_BOX}`}>{toast.text}</div>}
       </div>
     </div>
   );

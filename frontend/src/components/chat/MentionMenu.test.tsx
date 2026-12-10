@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { render } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { MentionMenu } from "./MentionMenu";
 import type { MentionRow } from "./useMention";
 
@@ -64,5 +64,22 @@ describe("MentionMenu 滚动跟随", () => {
     render(menu(-1));
 
     expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+describe("MentionMenu 目录行的进入入口", () => {
+  // 那一格以前写的是 `Tab` 键帽：与底栏「Tab 进入目录」重复，而且读起来像
+  // 快捷键标签、不像按钮（用户原话「用 tab 显示容易误导」）。箭头才是动作。
+  it("目录行给右向箭头按钮，不给 Tab 键帽", () => {
+    render(menu(-1));
+    expect(screen.getByRole("button", { name: "进入 src" })).toBeInTheDocument();
+    expect(screen.queryByText("Tab")).toBeNull();
+  });
+
+  it("文件行没有进入按钮（只有目录能进去）", () => {
+    render(menu(-1));
+    expect(screen.queryByRole("button", { name: "进入 README.md" })).toBeNull();
+    // 飞牛那一行也不是目录。
+    expect(screen.queryByRole("button", { name: "进入 fnos" })).toBeNull();
   });
 });

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { SettingsDrawer } from "./SettingsDrawer";
+import { SettingsDrawer, paneMounted } from "./SettingsDrawer";
 
 // 模型页（含凭证明文处理）已从设置页签挪到左侧栏功能区（整页视图，见 FeaturePage）：
 // 它的用例在 settings/ModelsSettings.test.tsx，这里只钉住抽屉自己的那几页。
@@ -106,5 +106,24 @@ describe("设置导航的可见性", () => {
     } finally {
       proto.scrollIntoView = original;
     }
+  });
+});
+
+// 设置抽屉常加载（不 lazy）之后，剩下的割裂点只有「首次点进某一页的那一帧」：
+// `setTab` 与 `setVisited` 是两次状态更新，`mount` 若只认 `visited.has(x)`，
+// 这一帧内容区就是空的（标题栏还在、正文闪一下空白）。
+// **钉纯函数而不是钉渲染**：`fireEvent` 被 `act()` 包着，effect 会同步冲掉，
+// jsdom 里根本看不到那一帧——曾经写成渲染断言，把实现改回旧写法也照样通过。
+describe("paneMounted", () => {
+  it("当前页签即使还没进过 visited 也要挂载", () => {
+    expect(paneMounted("cli", "cli", new Set(["general"]))).toBe(true);
+  });
+
+  it("访问过的页签切走之后仍然挂载（只 hidden，保留滚动与表单状态）", () => {
+    expect(paneMounted("general", "deploy", new Set(["general", "deploy"]))).toBe(true);
+  });
+
+  it("既不是当前页签、也没访问过的页签不挂载", () => {
+    expect(paneMounted("general", "access", new Set(["general"]))).toBe(false);
   });
 });

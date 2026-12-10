@@ -1458,6 +1458,13 @@ func TestNormalizeBashPrefixes(t *testing.T) {
 			t.Fatalf("%q 应被拒绝", bad)
 		}
 	}
+	// **空白同样要拒**：--allowedTools 是逗号拼接的单个参数，`git status` 会被 CLI
+	// 切成两条规则、两条都失效。界面上却显示「已保存」——静默失效比报错更难查。
+	for _, bad := range []string{"git status", "go  test", "npm\trun"} {
+		if _, err := NormalizeBashPrefixes([]string{bad}); err == nil {
+			t.Fatalf("带空白的前缀 %q 应被拒绝（会被 CLI 切成两条规则，两条都失效）", bad)
+		}
+	}
 	// 超长。
 	if _, err := NormalizeBashPrefixes([]string{strings.Repeat("x", MaxBashPrefixLen+1)}); err == nil {
 		t.Fatal("超长前缀应被拒绝")

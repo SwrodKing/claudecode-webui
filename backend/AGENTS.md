@@ -21,7 +21,12 @@ internal/agent/session    单会话状态机（握手/轮次/审批/中断）。
                      拆文件不改 API、不动依赖；**不要拆成子包**——Session 有二十多个
                      带锁的内部字段，拆包就得公开它们或到处加访问器，两种都更差。
 internal/agent/manager    会话池、上限、空闲回收
-internal/history     转录摘要 + 按 id 回放原始事件行 + 子代理旁路转录
+internal/history     转录摘要 + 按 id 回放原始事件行 + 子代理旁路转录 + 内联图片外置
+                     （images.go：回放时把 base64 换成内容地址，字节落会话旁路目录，
+                     见 docs/pitfalls/persistence-replay.md）
+                     + 分页（window.go：尾部按轮切窗口，切点必须落在轮首）
+                     + 整份轮清单（turnoutline.go：对齐 DSH 的 turnOutline，
+                       `Transcript.Turns` 与窗口无关，刻度条靠它）
 internal/project     工作目录枚举/校验、目录浏览器
 internal/workspace   授权目录 + 当前工作区（workspaces.json）
 internal/conversation 对话元数据（conversations.json：归档/置顶/删除/重命名/最近活跃）
@@ -35,6 +40,15 @@ internal/settings    持久化配置（第三方端点/密钥/模型）+ 端点�
 internal/claudebin   claude 版本管理：npm 平台包下载、sha512 校验、按版本目录隔离与切换
 internal/browserbin  内置浏览器运行时：固定版本 playwright 包与 Chromium 内核的下载、
                      启动自检、状态（`ccweb mcp-browser` 用它启动 runner.mjs）
+internal/officebin   内置 Office 引擎：npm 装 libreoffice-kit + 预编译引擎，驱动
+                     `dsoffice`（render / convert / recalculate）。装好才注册 MCP 服务
+internal/officefonts  中文字体：下载 Debian fonts-noto-cjk、抽出 SC face（TTC → 独立 OTF）、
+                     校验字族名。不装的话中文文档整页豆腐块，而引擎的 missingFonts
+                     会说「没缺」（见根 AGENTS 坑库 [`4.28`](../docs/pitfalls/office-preview.md)）
+internal/officepreview 右侧栏 Office 预览：把 Word / 演示文档用上面那个引擎转成 PDF，
+                     带磁盘缓存（键含文件指纹与引擎版本）、并发合并与体积回收。
+                     引擎缺席时回 ErrNoEngine，网关答 503、前端退回内置解析器
+                     （见根 AGENTS 坑库 [`4.28`](../docs/pitfalls/office-preview.md)）
 internal/skills      技能管理：SKILL.md 的列出/读写/删除（个人 + 项目，synced 只读）
 internal/mcp         MCP 配置：用户级 .claude.json / 项目级 .mcp.json 的读写、停用暂存、连通性探测
 internal/plugin      插件与 marketplace：驱动 `claude plugin --json`（真源是 CLI，不碰状态文件）
@@ -55,6 +69,13 @@ internal/webui       go:embed 前端产物
 - 导出的类型/函数必须有文档注释，首行以名字开头。
 - 并发：共享状态用 `sync.Mutex` + 明确的字段注释；**不要在持锁时做 I/O**
   （`manager.reapIdle` 就是先在锁内收集受害者再在锁外关闭）。
+  **已知的一处例外**：`session.emitTo` 在 `emitMu` 内调上层回调，而装配层的回调会
+  做磁盘记账（`conversations.json` 整份重写 + 两次 fsync、插话落盘），这条链路跑在
+  **读循环**上。数据目录在网络盘 / 磁盘满 / fsync 卡住时，读循环会停止 `sc.Scan()`，
+  CLI 的 stdout 管道被写满 → 整轮无帧，界面报「上游 N 秒没有响应」，而真相是我们在
+  等磁盘。修它需要把「广播顺序」与「磁盘记账」解耦（单消费者队列），试过一版：
+  `emit` 改成异步后 4 个既有测试的同步假设被打破（它们依赖「emit 返回即已广播」）。
+  真要动就先给 `Session` 加一个「等待队列排空」的测试钩子，别直接改。
 - 超时：所有网络/进程写操作都要有上限（`writeTimeout`、`InitTimeout`、`WriteDeadline`）。
 - 日志：只记失败/降级，`log.Printf` 不要出现在正常路径。
 
@@ -287,12 +308,14 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
 - 新建会话生成 UUID，同时作为 manager id 与 claude `--session-id`；恢复用同一个 UUID
   `--resume`。`Manager.Resume` 对已在运行的 id 直接返回现有 info，并在 createMu 内串行化。
 - `conversation.Store` 只存应用增量（标题/归档/置顶/删除/last_active/模型/用量快照），转录仍由 claude 写。
-  `pinned` 只是侧栏排序偏好（前端 `pinnedFirst` 用），后端不替它排序、也不让它影响
-  `LastFor` 的自动恢复；PATCH `/api/conversations {id,pinned}` 改，列表原样带出去。
+  `pinned` 只是侧栏排序偏好（前端 `pinnedFirst` 用），后端不替它排序；PATCH
+  `/api/conversations {id,pinned}` 改，列表原样带出去。
+  （`LastFor` 已删掉、没有生产调用方：首屏恢复哪一条由前端 `ccweb-active-session`
+  决定，后端不再替它挑。别把这个函数加回来。）
   用量快照（`usage`）是前端从 CLI 的 `usage` 算好的几个数字，后端不解释内容，只校验
   是合法 JSON 且 ≤ 2KB（`SetUsage`），随对话一起读写。
   删除先结束进程、再删转录（`history.DeleteTranscript`：主 jsonl + 会话目录），
-  最后写墓碑；`LastFor`/列表都必须跳过 deleted/archived。
+  最后写墓碑；列表必须跳过 deleted/archived。
   先删文件的话 CLI 收尾时会把它重新建出来，所以 `Manager.Close` 必须在前（它会等进程退出）。
   老版本软删除留下的残骸（墓碑在、转录也还在）由
   `GET /api/conversations/orphans` 列出、`POST /api/conversations/orphans/purge` 清掉
@@ -391,6 +414,24 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   与直连 TCP 端口（**默认关闭**，开启后默认 3141、根路径、不注入 baseurl）。两份根 handler
   分别是 `Handler()` / `TCPHandler()`，通道与有效 baseurl 放在 request context 里
   （`channelOf(r)` / `s.baseOf(r)`）；SPA 的 `<base>` 与 `/api/info` 都按请求回答。
+- **响应压缩在应用自己这一层**（`compress.go`，包在 `channelHandler` 的**最外层**，
+  三路入口共用）。以前完全靠前置网关代劳——飞牛 nginx 开了 gzip，但**端口通道前面
+  没有 nginx**，同一个应用走局域网点进来时转录（6–17 MB）与入口 JS（813 KB）都是
+  裸着过去的，那正是「重进前端白屏等很久」最刺眼的一条。三条边界，缺一不可：
+  - **只压白名单类型**（`compressibleTypes`：json / js / css / html / svg / text）。
+    `/api/fs/raw`、`/api/fs/download`、`/api/fs/blob`、`/api/history/export` 走
+    `http.ServeContent` / `io.Copy`，有 Range 与 Content-Length 语义，套一层压缩会
+    同时破坏两者；图片/zip/字体本来也压不动。判据取**内容类型**不取路径，谁改走
+    别的类型就自动不压。
+  - **`Upgrade: websocket` 的请求整条绕过**：`upgradeWebSocket` 用的是直接类型断言
+    `w.(http.Hijacker)`，包装层一挡就是 500。只给 `Unwrap()` 不够——那救得了
+    `http.ResponseController`，救不了直接断言。
+  - **小于 1 KB 不压**（`minCompressBytes`，与 DSH webserver 默认值一致）：错误体、
+    空列表压完比原文还大。判定在第一次 `Write` 之前才落地（`gzipResponseWriter.commit`），
+    不假设 handler 先设 header 再 `WriteHeader` 的顺序。
+  **`Vary: Accept-Encoding` 对可压类型无条件加**（哪怕这次没压）：中间缓存必须知道
+  同一 URL 有两种表示。
+
 - 鉴权路由：`POST /api/auth/login`（密码或环境变量令牌换会话令牌）、
   `POST /api/auth/logout`（只吊销请求自带的会话令牌；无令牌也 200）。两者都不挂 `s.authed`。
 - **鉴权按通道判定**：`s.authed` 与两条 WS handler 都传 `channelOf(r)`。
@@ -503,8 +544,9 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   `POST /api/conversations/fork`（复制出新会话，需过 `ensureCwdAuthorizedReal` 与转录存在性检查）、
   `DELETE /api/conversations?id=`（结束进程 + 删转录 + 写墓碑）、`GET /api/history/transcript?id=`（回放）。
   老版本软删除残骸：`GET /api/conversations/orphans`、`POST /api/conversations/orphans/purge`。
-- **时间轴别合并**：`Record.LastActive` 是「最后一次打开」（只由 `Touch` 推进，
-  只给 `LastFor` 选默认恢复哪一条）；`Record.LastMessageAt` 是「最后一次对话活动」
+- **时间轴别合并**：`Record.LastActive` 是「最后一次打开」（只由 `Touch` 推进；
+  `LastFor` 已删，现在没有任何生产读方，留着只是为了别让旧逻辑被误当成「还在用」）；
+  `Record.LastMessageAt` 是「最后一次对话活动」
   （由 `NoteMessage` 推进，列表行的时间与排序**只用它**）。打开一条历史对话不推进
   后者——否则点一次它就变「刚刚」、还跑到列表最前，历史时间全部丢失。详见坑库
   [conversations-sync](../docs/pitfalls/conversations-sync.md) 的「三条时间轴」一节。

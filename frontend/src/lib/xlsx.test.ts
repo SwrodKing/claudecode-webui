@@ -142,6 +142,7 @@ describe("parseXlsx", () => {
       valign: "bottom",
       fontSize: 0,
       italic: false,
+      borders: {},
     });
     // 没有任何格式的格子给 null：渲染层不必为它算一遍内联样式。
     expect(doc.sheets[0].styles[1][0]).toBeNull();
@@ -338,8 +339,9 @@ describe("parseXlsx", () => {
     // 第 2 行在文件里不存在，但要补成空行——那些行是表格的留白，压缩掉会让
     // 上下两块粘在一起；补上之后下标与 Excel 行号一一对应。
     expect(sheet.rowNumbers).toEqual([1, 2, 3]);
-    // 空行里的每一格都是空串（列被裁到两张表共有的那两列）。
-    expect(sheet.rows[1]).toEqual(["", ""]);
+    // 空行的每一格都是空（行是短数组，尾部空值不补）。渲染层按 `row[c] ?? ""`
+    // 取值，所以短数组不会让格子错位。
+    expect(sheet.rows[1]).toEqual([]);
     expect(sheet.rows[2]).toEqual(["下", "丁"]);
   });
 
@@ -372,6 +374,161 @@ describe("parseXlsx", () => {
     }));
     // A2:A2 是单格「合并」，没有跨度可画；D9 在可见行范围之外。
     expect(doc.sheets[0].merges).toEqual([{ r1: 0, c1: 0, r2: 0, c2: 1 }]);
+  });
+
+  it("数字格式代码影响显示：千分位、百分比、货币", () => {
+    // 不带格式时代码里直接 String(num)，金额与百分比列的量级会整个读错。
+    const doc = parseXlsx(zip({
+      "xl/workbook.xml": `<?xml version="1.0"?><workbook ${NS} ${R_NS}><sheets><sheet name="表" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      "xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships ${REL_NS}>
+        <Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/>
+      </Relationships>`,
+      "xl/styles.xml": `<?xml version="1.0"?><styleSheet ${NS}>
+        <numFmts count="1"><numFmt numFmtId="164" formatCode="&quot;¥&quot;#,##0.00"/></numFmts>
+        <cellXfs count="4"><xf numFmtId="0"/><xf numFmtId="3"/><xf numFmtId="10"/><xf numFmtId="164"/></cellXfs>
+      </styleSheet>`,
+      "xl/worksheets/sheet1.xml": `<?xml version="1.0"?><worksheet ${NS}><sheetData>
+        <row r="1">
+          <c r="A1"><v>1234.5</v></c>
+          <c r="B1" s="1"><v>1234567</v></c>
+          <c r="C1" s="2"><v>0.125</v></c>
+          <c r="D1" s="3"><v>1234.5</v></c>
+        </row>
+      </sheetData></worksheet>`,
+    }));
+    expect(doc.sheets[0].rows[0]).toEqual(["1234.5", "1,234,567", "12.50%", "¥1,234.50"]);
+    // 套了格式仍然是「数字」，右对齐不能丢。
+    expect(doc.sheets[0].kinds[0]).toEqual(["number", "number", "number", "number"]);
+  });
+
+  it("1904 日期系统：基准后移 1462 天", () => {
+    // Mac 版 Excel 的老默认。读漏 workbookPr 的话这类文件里每个日期都偏 4 年。
+    const parts = (date1904: string) => ({
+      "xl/workbook.xml": `<?xml version="1.0"?><workbook ${NS} ${R_NS}><workbookPr${date1904}/><sheets><sheet name="表" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      "xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships ${REL_NS}>
+        <Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/>
+      </Relationships>`,
+      "xl/styles.xml": `<?xml version="1.0"?><styleSheet ${NS}>
+        <cellXfs count="1"><xf numFmtId="14"/></cellXfs>
+      </styleSheet>`,
+      "xl/worksheets/sheet1.xml": `<?xml version="1.0"?><worksheet ${NS}><sheetData>
+        <row r="1"><c r="A1" s="0"><v>45000</v></c></row>
+      </sheetData></worksheet>`,
+    });
+    expect(parseXlsx(zip(parts(""))).sheets[0].rows[0]).toEqual(["2023-03-15"]);
+    expect(parseXlsx(zip(parts(' date1904="1"'))).sheets[0].rows[0]).toEqual(["2027-03-16"]);
+  });
+
+  it("隐藏行与隐藏列都不画，但合并区域盖住的行列要留", () => {
+    const doc = parseXlsx(zip({
+      "xl/workbook.xml": `<?xml version="1.0"?><workbook ${NS} ${R_NS}><sheets><sheet name="表" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      "xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships ${REL_NS}>
+        <Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/>
+      </Relationships>`,
+      "xl/worksheets/sheet1.xml": `<?xml version="1.0"?><worksheet ${NS}>
+        <cols><col min="2" max="2" hidden="1"/></cols>
+        <sheetData>
+          <row r="1"><c r="A1" t="inlineStr"><is><t>甲</t></is></c><c r="B1" t="inlineStr"><is><t>乙</t></is></c><c r="C1" t="inlineStr"><is><t>丙</t></is></c></row>
+          <row r="2" hidden="1"><c r="A2" t="inlineStr"><is><t>藏</t></is></c></row>
+          <row r="3"><c r="A3" t="inlineStr"><is><t>下</t></is></c></row>
+        </sheetData>
+      </worksheet>`,
+    }));
+    const sheet = doc.sheets[0];
+    // B 列被隐藏、第 2 行被隐藏：剩下的内容紧挨着。
+    expect(sheet.rows).toEqual([["甲", "丙"], ["下"]]);
+    // 列号映射要留住原来的 Excel 列号，表头才能报「C 列」而不是「B 列」。
+    expect(sheet.colNumbers).toEqual([1, 3]);
+    expect(sheet.rowNumbers).toEqual([1, 3]);
+  });
+
+  it("冻结窗格折成渲染后的行数/列数", () => {
+    const doc = parseXlsx(zip({
+      "xl/workbook.xml": `<?xml version="1.0"?><workbook ${NS} ${R_NS}><sheets><sheet name="表" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      "xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships ${REL_NS}>
+        <Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/>
+      </Relationships>`,
+      "xl/worksheets/sheet1.xml": `<?xml version="1.0"?><worksheet ${NS}>
+        <sheetViews><sheetView workbookViewId="0"><pane ySplit="1" xSplit="2" topLeftCell="C2" activePane="bottomRight" state="frozen"/></sheetView></sheetViews>
+        <sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>甲</t></is></c><c r="B1" t="inlineStr"><is><t>乙</t></is></c><c r="C1" t="inlineStr"><is><t>丙</t></is></c></row>
+          <row r="2"><c r="A2"><v>1</v></c></row></sheetData>
+      </worksheet>`,
+    }));
+    expect(doc.sheets[0].frozen).toEqual({ rows: 1, cols: 2 });
+  });
+
+  it("没有冻结窗格时是 0/0，不把老式 split 当冻结", () => {
+    const sheetXml = (view: string) => `<?xml version="1.0"?><worksheet ${NS}>
+      <sheetViews><sheetView workbookViewId="0">${view}</sheetView></sheetViews>
+      <sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>甲</t></is></c></row></sheetData>
+    </worksheet>`;
+    const build = (view: string) => parseXlsx(zip({
+      "xl/workbook.xml": `<?xml version="1.0"?><workbook ${NS} ${R_NS}><sheets><sheet name="表" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      "xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships ${REL_NS}>
+        <Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/>
+      </Relationships>`,
+      "xl/worksheets/sheet1.xml": sheetXml(view),
+    })).sheets[0].frozen;
+    expect(build("")).toEqual({ rows: 0, cols: 0 });
+    expect(build('<pane ySplit="1" topLeftCell="A2"/>')).toEqual({ rows: 0, cols: 0 });
+    expect(build('<pane ySplit="1" topLeftCell="A2" state="split"/>')).toEqual({ rows: 0, cols: 0 });
+  });
+
+  it("图表、形状与条件格式标成「有但不展示」", () => {
+    const doc = parseXlsx(zip({
+      "xl/workbook.xml": `<?xml version="1.0"?><workbook ${NS} ${R_NS}><sheets><sheet name="表" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      "xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships ${REL_NS}>
+        <Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/>
+      </Relationships>`,
+      "xl/worksheets/sheet1.xml": `<?xml version="1.0"?><worksheet ${NS} ${R_NS}><sheetData>
+        <row r="1"><c r="A1"><v>1</v></c></row>
+      </sheetData>
+      <conditionalFormatting sqref="A1"><cfRule type="cellIs" dxfId="0" priority="1"/></conditionalFormatting>
+      <drawing r:id="rId2"/></worksheet>`,
+      "xl/worksheets/_rels/sheet1.xml.rels": `<?xml version="1.0"?><Relationships ${REL_NS}><Relationship Id="rId2" Type="drawing" Target="../drawings/drawing1.xml"/></Relationships>`,
+      "xl/drawings/drawing1.xml": `<?xml version="1.0"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><xdr:twoCellAnchor><xdr:sp/></xdr:twoCellAnchor><xdr:twoCellAnchor><xdr:graphicFrame><xdr:chart/></xdr:graphicFrame></xdr:twoCellAnchor></xdr:wsDr>`,
+    }));
+    expect(doc.hidden).toEqual(["charts", "shapes", "conditionalFormatting"]);
+  });
+
+  it("只有图片的 drawing 不报「有图表」", () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const parts: Record<string, Uint8Array> = {
+      "xl/workbook.xml": new TextEncoder().encode(`<?xml version="1.0"?><workbook ${NS} ${R_NS}><sheets><sheet name="表" sheetId="1" r:id="rId1"/></sheets></workbook>`),
+      "xl/_rels/workbook.xml.rels": new TextEncoder().encode(`<?xml version="1.0"?><Relationships ${REL_NS}><Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/></Relationships>`),
+      "xl/worksheets/sheet1.xml": new TextEncoder().encode(`<?xml version="1.0"?><worksheet ${NS} ${R_NS}><sheetData>
+        <row r="1"><c r="A1" t="inlineStr"><is><t>甲</t></is></c></row>
+      </sheetData><drawing r:id="rId2"/></worksheet>`),
+      "xl/worksheets/_rels/sheet1.xml.rels": new TextEncoder().encode(`<?xml version="1.0"?><Relationships ${REL_NS}><Relationship Id="rId2" Type="drawing" Target="../drawings/drawing1.xml"/></Relationships>`),
+      "xl/drawings/drawing1.xml": new TextEncoder().encode(`<?xml version="1.0"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><xdr:twoCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:row>0</xdr:row></xdr:from><xdr:to><xdr:col>3</xdr:col><xdr:row>2</xdr:row></xdr:to><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="1" name="p"/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId1"/></xdr:blipFill></xdr:pic></xdr:twoCellAnchor></xdr:wsDr>`),
+      "xl/drawings/_rels/drawing1.xml.rels": new TextEncoder().encode(`<?xml version="1.0"?><Relationships ${REL_NS}><Relationship Id="rId1" Type="image" Target="../media/image1.png"/></Relationships>`),
+      "xl/media/image1.png": png,
+    };
+    expect(parseXlsx(zipSync(parts)).hidden).toEqual([]);
+  });
+
+  it("读单元格边框的线宽档位与颜色", () => {
+    const doc = parseXlsx(zip({
+      "xl/workbook.xml": `<?xml version="1.0"?><workbook ${NS} ${R_NS}><sheets><sheet name="表" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+      "xl/_rels/workbook.xml.rels": `<?xml version="1.0"?><Relationships ${REL_NS}>
+        <Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/>
+      </Relationships>`,
+      "xl/styles.xml": `<?xml version="1.0"?><styleSheet ${NS}>
+        <borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>
+          <border><left style="thin"><color rgb="FF0000FF"/></left><top style="medium"><color rgb="FFFF0000"/></top><bottom style="thick"/></border></borders>
+        <cellXfs count="2"><xf numFmtId="0" borderId="0"/><xf numFmtId="0" borderId="1"/></cellXfs>
+      </styleSheet>`,
+      "xl/worksheets/sheet1.xml": `<?xml version="1.0"?><worksheet ${NS}><sheetData>
+        <row r="1"><c r="A1" s="0" t="inlineStr"><is><t>无</t></is></c><c r="B1" s="1" t="inlineStr"><is><t>有</t></is></c></row>
+      </sheetData></worksheet>`,
+    }));
+    // 没有任何边的样式给 null（不为它算一遍内联样式）。
+    expect(doc.sheets[0].styles[0][0]).toBeNull();
+    expect(doc.sheets[0].styles[0][1]?.borders).toEqual({
+      left: { w: 1, c: "#0000ff" },
+      top: { w: 2, c: "#ff0000" },
+      bottom: { w: 3, c: "" },
+    });
   });
 });
 

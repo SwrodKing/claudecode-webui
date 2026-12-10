@@ -8,6 +8,9 @@ import {
   lineCountParts,
   parseDiffFiles,
   parseUnifiedDiff,
+  officeRenderer,
+  enginePreviewable,
+  needsOfficeEngine,
   pickRepo,
   previewKind,
   repoLabels,
@@ -200,12 +203,45 @@ describe("preview/format helpers", () => {
     // 无后缀/未知后缀一律先按文本试（后端再判二进制）。
     expect(previewKind("LICENSE")).toBe("text");
     expect(previewKind("data.unknownext")).toBe("text");
-    // Office OOXML 就地解析；老格式（.doc/.xls/.ppt）不认，仍走二进制占位。
+    // Office OOXML 就地解析；老格式（.doc/.ppt）与 ODF 现在也认（只能由引擎渲染，
+    // 见 officeRenderer 那组用例）：xls 仍是二进制占位（表格这一轮不动引擎）。
     expect(previewKind("方案.docx")).toBe("docx");
     expect(previewKind("报表.XLSM")).toBe("xlsx");
     expect(previewKind("deck.pptm")).toBe("pptx");
-    expect(previewKind("legacy.doc")).toBe("text");
+    expect(previewKind("legacy.doc")).toBe("docx");
+    expect(previewKind("legacy.odt")).toBe("docx");
+    expect(previewKind("legacy.ppt")).toBe("pptx");
+    expect(previewKind("legacy.odp")).toBe("pptx");
+    // 表格引擎这一轮不动：.xls 仍走「二进制文件，请下载」。
     expect(previewKind("legacy.xls")).toBe("text");
+    // 分隔符文件默认按表格看（源码视图仍可切）。
+    expect(previewKind("账单.csv")).toBe("csv");
+    expect(previewKind("导出.TSV")).toBe("csv");
+  });
+
+  // 谁来画一份 Office 文件是**唯一判定**：引擎在不在决定 Word / 演示文档走 PDF 还是
+  // 内置解析器；表格永远走内置解析器（它要按列读，PDF 里的表格点不了）。
+  it("Office 渲染器按引擎与类型分派", () => {
+    const engine = { engineUsable: true };
+    const noEngine = { engineUsable: false };
+    // 引擎可用：Word / 演示文档走引擎（含老格式与 ODF）。
+    for (const name of ["a.docx", "a.docm", "a.pptx", "a.pptm", "legacy.doc", "legacy.odt", "legacy.ppt", "legacy.odp"]) {
+      expect(officeRenderer(name, engine)).toBe("engine");
+      expect(enginePreviewable(name)).toBe(true);
+    }
+    // 引擎不可用：有内置解析器的退回内置，没有的报「需要引擎」。
+    expect(officeRenderer("a.docx", noEngine)).toBe("builtin");
+    expect(officeRenderer("a.pptx", noEngine)).toBe("builtin");
+    expect(officeRenderer("legacy.doc", noEngine)).toBe("unavailable");
+    expect(officeRenderer("legacy.odp", noEngine)).toBe("unavailable");
+    // 表格两条路都走内置解析器（这一轮不动它）。
+    expect(officeRenderer("a.xlsx", engine)).toBe("builtin");
+    expect(officeRenderer("a.xlsx", noEngine)).toBe("builtin");
+    expect(enginePreviewable("a.xlsx")).toBe(false);
+    // 非 Office 文件不归这条路管。
+    expect(enginePreviewable("a.pdf")).toBe(false);
+    expect(needsOfficeEngine("a.docx")).toBe(false);
+    expect(needsOfficeEngine("a.doc")).toBe(true);
   });
 
   it("格式化字节与行数", () => {

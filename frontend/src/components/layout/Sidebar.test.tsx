@@ -30,22 +30,28 @@ describe("Sidebar 品牌区", () => {
   // 点标题/logo 会新建对话太容易误触：品牌区只做标识，「新对话」是独立按钮。
   it("品牌区不是按钮，点了不会新建会话", () => {
     renderSidebar();
-    const brand = screen.getByText("Claude Code 2");
+    const brand = screen.getByText("Claude Code");
     expect(brand.closest("button")).toBeNull();
     expect(screen.queryByText("CONSOLE")).toBeNull();
   });
 });
 
-describe("Sidebar 功能区入口的取舍", () => {
+describe("Sidebar 自动化任务入口", () => {
   beforeEach(() => {
     useAppStore.setState({ conversations: [], workspaces: [], currentWorkspace: "", activeId: null });
   });
 
-  // 「自动化任务」入口已下线：这一版后端没有对应实现，点进去是一片空白。
-  // 用法：断言它**不在**，防止哪天被顺手加回来而不带实现。
-  it("不再有「自动化任务」入口", () => {
-    renderSidebar({ onOpenFeature: vi.fn() });
-    expect(screen.queryByRole("button", { name: "自动化任务" })).toBeNull();
+  // 自动化任务是「长期目标」类入口：和 DSH 一样放在历史记录之上（功能区第一行）。
+  it("自动化任务排在历史记录之上，点击打开面板", () => {
+    const onOpenFeature = vi.fn();
+    renderSidebar({ onOpenFeature });
+
+    const button = screen.getByRole("button", { name: "自动化任务" });
+    fireEvent.click(button);
+    expect(onOpenFeature).toHaveBeenCalledWith("schedules");
+
+    const history = screen.getByRole("button", { name: "历史记录" });
+    expect(button.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });
 
@@ -1118,12 +1124,12 @@ describe("Sidebar 功能区入口", () => {
 
     // 都在工作区列表之上（功能区在「新对话」与工作区之间），模型排第一。
     const workspaces = screen.getByText("工作区");
-    for (const name of ["模型", "插件", "MCP", "技能中心", "历史记录"]) {
+    for (const name of ["模型", "插件", "MCP", "技能中心", "自动化任务", "历史记录"]) {
       const button = screen.getByRole("button", { name });
       expect(button.compareDocumentPosition(workspaces) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
     const models = screen.getByRole("button", { name: "模型" });
-    for (const name of ["插件", "MCP", "技能中心", "历史记录"]) {
+    for (const name of ["插件", "MCP", "技能中心", "自动化任务", "历史记录"]) {
       const other = screen.getByRole("button", { name });
       expect(models.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }

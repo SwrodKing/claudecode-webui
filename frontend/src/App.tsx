@@ -14,14 +14,26 @@ import { SystemDialogs } from "./components/common/SystemDialogs";
 import { Toast } from "./components/common/Toast";
 import { BrandMark, IconClose, IconRetry } from "./components/common/Icons";
 import { LoadingDots } from "./components/common/LoadingDots";
+// 右侧栏（文件 / Git / 子代理）**静态 import，进入口包**：它是对话区旁边的常驻
+// 停靠区，用户开着侧栏工作时每次冷启动都要用，chunk 那趟往返换不来首屏收益
+// （实测 95 KB / gzip 28 KB）。终端仍按需——`TerminalView` 在 RightSidebar 里
+// 自己 `lazy()`，xterm 那 339 KB 只有真的开终端才下。
+// 挂载本身仍由 `RightSidebarDock` 门住（首次打开才渲染子树）：模块常加载，
+// 但文件树 / Git 的请求不该在侧栏没打开时就发出去。
+import { RightSidebarDock } from "./components/right/RightSidebar";
+// 设置抽屉同理：点「设置」是打开应用后最先做的事之一，懒加载的代价（两趟 chunk、
+// 切页签闪白）比它省下的 19 KB 显眼得多。理由写在下面那段注释里。
+import { SettingsDrawer } from "./components/layout/SettingsDrawer";
 import type { FeatureKey } from "./lib/sidebarFeatures";
 
-// 首屏只留壳层。设置抽屉（含全部设置页与提供商目录）、右侧栏（文件/Git/终端）、
-// 两个对话框都在第一次打开时按需拉取——它们加起来占掉首屏包体的大半，
-// 而打开对话本身一次都不需要。
-const SettingsDrawer = lazy(() =>
-  import("./components/layout/SettingsDrawer").then((m) => ({ default: m.SettingsDrawer })),
-);
+// 设置抽屉**静态 import，进入口包**：它和右侧栏同理——点「设置」是打开应用后最先
+// 做的事之一，而 `lazy()` 让这一次点击要串行等两趟 chunk（先抽屉壳、再页面），
+// 中间那段时间界面上什么都不发生。实测把抽屉与 7 个页面一起收进入口包多 19 KB
+// （gzip），换来的是「点开即出、切页签不闪白」。
+// 挂载仍由 `settingsMounted` 门住（首次打开才渲染子树）：模块常加载，
+// 但各页 `useEffect` 里的请求不该在抽屉没打开时就发出去。
+// 仍然 `lazy()` 的是**真正重且低频**的两处：工作区对话框与功能区整页视图
+// （模型 / 插件 / MCP / 技能四页加起来 150 KB+，打开对话一次都不需要）。
 const WorkspaceDialog = lazy(() =>
   import("./components/layout/WorkspaceDialog").then((m) => ({ default: m.WorkspaceDialog })),
 );
@@ -30,13 +42,8 @@ const WorkspaceDialog = lazy(() =>
 const FeaturePage = lazy(() =>
   import("./components/layout/FeaturePage").then((m) => ({ default: m.FeaturePage })),
 );
-// 右侧栏（文件/Git/终端）首次打开时才拉取；之后**关掉只隐藏不卸载**，
-// 否则关一次抽屉就把标签与终端 PTY 全丢一遍（见 RightSidebarDock）。
-const RightSidebarDock = lazy(() =>
-  import("./components/right/RightSidebar").then((m) => ({ default: m.RightSidebarDock })),
-);
 
-/** 首次打开后才挂载，之后保持挂载：配合 lazy，关闭再打开不会丢表单状态。 */
+/** 首次打开后才挂载，之后保持挂载：关闭再打开不会丢表单状态、也不会重跑各页的拉取。 */
 function useLazyMount(flag: boolean): boolean {
   const [mounted, setMounted] = useState(flag);
   useEffect(() => {
@@ -97,6 +104,11 @@ function AppShell() {
   // 「中断本轮」与速查面板里灰掉那一行都要知道这一轮在不在跑。取法与 `ChatPane`
   // 同一条（`states` 是会话级真源，`sessions` 那份是列表里的快照）；两边都缺时按
   // 空闲算——宁可让那颗键静默无效，也不能让它中断一个不存在的回合。
+  //
+  // **这里只认 `busy`，不认 `starting`**：`starting` 是「进程在起、这一轮还没开始」，
+  // 手里没有任何可以中断的东西。`MessageList` 那边要的是另一个问法（那一轮算不算
+  // 已结束，`starting` 也算没结束），所以走 `lib/conversations.sessionRunning`——
+  // 两者**不是同一个问题**，别为了「统一口径」把这里的判据也放宽。
   const activeState = useAppStore((s) =>
     s.activeId ? (s.states[s.activeId] ?? s.sessions.find((row) => row.id === s.activeId)?.state ?? "idle") : "idle",
   );
@@ -115,17 +127,14 @@ function AppShell() {
   const shortcutsOpen = useAppStore((s) => s.shortcutsOpen);
   const setShortcutsOpen = useAppStore((s) => s.setShortcutsOpen);
 
-  // 三个模态首次打开才加载代码；之后保持挂载，行为和以前一致。
+  // 三个模态首次打开才挂载；之后保持挂载，行为和以前一致。
   const settingsMounted = useLazyMount(settingsOpen);
   const workspaceMounted = useLazyMount(workspaceOpen);
   const viewMounted = useLazyMount(view !== null);
   /**
-   * 右侧栏同理：**首次打开才拉取它的 chunk**。
-   *
-   * `lazy()` 只推迟到「第一次渲染」，不推迟到「第一次可见」——无条件渲染
-   * `<RightSidebarDock>` 时，它自己虽然 `mounted=false` 直接 return null，但模块
-   * （文件 / Git / 子代理面板，95 KB）已经下载并求值了。冷启动实测它和入口 619 KB
-   * 一起进首屏，而打开一条对话一次都不需要它。
+   * 右侧栏的代码是常加载的（静态 import，见文件头），但**子树仍门在「首次打开」**：
+   * `FilesPanel` 一挂载就拉根目录、`GitPanel` 一挂载就起仓库状态与 3 秒轮询。
+   * 侧栏没打开就把这些请求发出去，等于每次冷启动白拉一趟文件树。
    */
   const rightMounted = useLazyMount(rightOpen);
 
@@ -399,17 +408,20 @@ function AppShell() {
 
       {/* 标签页由右侧栏自己管：文件 / Git / 每个终端各一个标签，切走不卸载。
           收起侧栏、或者功能区整页视图盖住它时**都只隐藏**（`display: none`）：
-          卸载等于 SIGHUP 掉里面的终端 shell，标签与当前选中项也一并丢失。 */}
-      <Suspense fallback={null}>
-        {rightMounted && (
-          <RightSidebarDock open={rightOpen} covered={view !== null} cwd={rightCwd} onClose={() => setRightOpen(false)} />
-        )}
-      </Suspense>
+          卸载等于 SIGHUP 掉里面的终端 shell，标签与当前选中项也一并丢失。
+          这里不再包 `Suspense`：右侧栏是静态 import（只有里面的 `TerminalView`
+          仍按需，它自带一层）。 */}
+      {rightMounted && (
+        <RightSidebarDock open={rightOpen} covered={view !== null} cwd={rightCwd} onClose={() => setRightOpen(false)} />
+      )}
 
+      {/* 设置抽屉不再包 `Suspense`：它是静态 import，没有要等的东西。
+          `settingsMounted` 仍门住子树（首次打开才渲染），各页的请求因此不会
+          在抽屉没打开时就发出去。工作区对话框仍是 lazy，单独给它一层。 */}
+      {settingsMounted && (
+        <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} initialTab={settingsTab} />
+      )}
       <Suspense fallback={null}>
-        {settingsMounted && (
-          <SettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} initialTab={settingsTab} />
-        )}
         {workspaceMounted && <WorkspaceDialog open={workspaceOpen} onClose={() => setWorkspaceOpen(false)} />}
       </Suspense>
 

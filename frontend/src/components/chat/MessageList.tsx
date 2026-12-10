@@ -11,20 +11,22 @@ import {
   type ReactNode,
   type WheelEvent as ReactWheelEvent,
 } from "react";
-import { isTurnHead } from "../../lib/model";
+import { isTurnHead, type InjectItem } from "../../lib/model";
 import type { Item, ToolItem } from "../../lib/model";
 import { AssistantBubble } from "./AssistantBubble";
+import { ApiErrorCard } from "./ApiErrorCard";
 import { ResultBar } from "./ResultBar";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { UserBubble } from "./UserBubble";
 import { ToolCardHost } from "../tools/ToolCardHost";
-import { ToolCwdContext } from "../tools/ToolFileRow";
+import { ToolCwdContext, ToolSessionIdContext, useToolSessionId } from "../tools/ToolFileRow";
 import { AskReplyBubble } from "../tools/AskReplyBubble";
 import { isAnsweredAsk } from "../../lib/askQuestion";
 import { IconAlert, IconChevronDown, IconSpark } from "../common/Icons";
 import { useLocale, useT } from "../../lib/i18n";
 import { activeTurnIndex, turnsOf, windowStart, type Turn } from "../../lib/turns";
 import { turnChanges, type TurnChanges } from "../../lib/turnChanges";
+import { turnDeliveries, type TurnDeliveries } from "../../lib/deliveries";
 import {
   buildProcessRows,
   collapsedTurns,
@@ -43,11 +45,14 @@ import { useAppStore } from "../../store/useAppStore";
 import { ProcessGroup } from "./ProcessGroup";
 import { forkPointOf } from "./ForkButton";
 import { conversationTitle } from "../../lib/labels";
+import { sessionRunning } from "../../lib/conversations";
 import { forkTitle } from "../../lib/forkTitle";
 import { TurnCollapse } from "./TurnCollapse";
 import { WakeRow } from "./WakeRow";
 import { GoalRow } from "./GoalRow";
+import { InjectGroup } from "./InjectRow";
 import { ChangedFilesCard } from "./ChangedFilesCard";
+import { DeliveredFilesCard } from "./DeliveredFilesCard";
 
 /**
  * 这一行是不是「过程」（收起时要藏掉的东西）。
@@ -162,6 +167,21 @@ const MessageRow = memo(function MessageRow({
 }) {
   const t = useT();
   /**
+   * 这条消息流属于哪条对话——只有「注入行展开时按行号回源拉正文」用得上。
+   *
+   * 从 store 现取而不是逐层传 prop：`MessageRow` 是 memo 化的，多一个会变的 prop
+   * 会让每一条消息跟着重渲染（与 `storeCwd` / `forkId` 同一个理由与该口径）。
+   */
+  const storeSessionId = useAppStore((s) => s.activeId ?? "");
+  /**
+   * 图片地址要用的会话 id（**口径与 `storeSessionId` 不同**）。
+   *
+   * 上面那个是「注入行按行号回源」用的，口径是 `activeId`；外置图片的字节落在
+   * **这份消息流所属会话**的旁路目录下，口径必须是 `resetKey ?? activeId`
+   * （见 `MessageList` 里 Provider 的取值）。用错 id 的表现是图片 404。
+   */
+  const imagesSessionId = useToolSessionId();
+  /**
    * 只有紧凑过程行才挂 `content-visibility: auto`，而且它们**不挂入场动画**。
    *
    * 正文气泡 / 完整卡片的高度是**不可估**的（一行字 vs 一张两千像素的代码块），
@@ -182,10 +202,22 @@ const MessageRow = memo(function MessageRow({
     case "user":
       return (
         <div {...box(false)}>
-          <UserBubble text={item.text} ts={item.ts} images={item.images} />
+          <UserBubble text={item.text} ts={item.ts} images={item.images} sessionId={imagesSessionId} />
         </div>
       );
     case "assistant":
+      // CLI 包装的 API 错误（`isApiErrorMessage`，normalize 标了 `apiError`）不是模型
+      // 说的话：按错误卡片渲染（与 ResultBar 的失败原因共用 `ApiErrorCard`），不进正文
+      // 气泡——气泡意味着「模型的回答」，还会让人把网关返回的 JSON 当正文读。
+      // 引用 / 复制 / 分叉天然不会出现：`data-quote-source` 只在 AssistantBubble 上，
+      // `replyCopy` 与 copies 的过滤口径都跳过 `apiError`。
+      if (item.apiError) {
+        return (
+          <div {...box(false)}>
+            <ApiErrorCard text={item.text} />
+          </div>
+        );
+      }
       return (
         <div {...box(false)}>
           <AssistantBubble
@@ -224,7 +256,7 @@ const MessageRow = memo(function MessageRow({
             : t("已中断", "Interrupted");
       return (
         <div className="flex justify-center py-0.5">
-          <span className="rounded-full border border-line bg-panel px-2 py-0.5 text-[10.5px] text-muted">
+          <span className="rounded-full border border-line bg-panel px-2 py-0.5 chat-caption text-muted">
             {label}
           </span>
         </div>
@@ -239,20 +271,28 @@ const MessageRow = memo(function MessageRow({
       // `/goal …` 已经是气泡了），也不进过程收起（它是「这条对话现在挂着一个什么目标」
       // 的常驻状态，折起来就看不见了）。
       return <GoalRow item={item} />;
+    case "inject":
+      // 上下文注入（环境说明 / 技能清单 / AGENTS.md 全文…）。它是**过程**的一部分
+      // （`isProcessItem` 认它）：一轮收起时跟着收，整组只有注入时组头说「已注入上下文」
+      // ——对齐 DSH 的 `ProcessActivity` 里的 `context`。
+      //
+      // 单条注入落到这里说明它没被折进组（只有一条时才会这样）：用同样的
+      // `InjectGroup` 渲染，保证「一条」与「一组里的一条」长得一样。
+      return <InjectGroup items={[item]} sessionId={storeSessionId} />;
     case "system":
       return (
         <pre
           // 原始载荷（`title`）只给悬停看：像 Stop hook 的 zod 报错那种几十行 JSON，
           // 摊在正文里读不懂、还把对话撑满，但排查时又确实要看。
           title={item.title}
-          className="overflow-x-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl border border-line bg-panel px-3 py-2 font-mono text-[11px] leading-relaxed text-muted"
+          className="overflow-x-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl border border-line bg-panel px-3 py-2 font-mono chat-tertiary leading-relaxed text-muted"
         >
           {item.text}
         </pre>
       );
     case "error":
       return (
-        <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[12px] text-danger dark:border-rose-900/60 dark:bg-rose-950/30">
+        <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 chat-reading text-danger dark:border-rose-900/60 dark:bg-rose-950/30">
           <IconAlert size={15} className="mt-0.5 shrink-0" />
           <span className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{item.text}</span>
         </div>
@@ -283,6 +323,7 @@ const TurnRows = memo(function TurnRows({
   collapsed,
   dense,
   latestChanges,
+  latestDeliveries,
   onToggleTurn,
   onFork,
 }: {
@@ -310,10 +351,25 @@ const TurnRows = memo(function TurnRows({
    * 那是拿旧轮的名义展示新内容。历史轮的过程里照旧有 `Edit` 卡片可查当时的补丁。
    */
   latestChanges: TurnChanges | null;
+  /**
+   * **最新一轮**的交付文件汇总（`lib/deliveries`，来自模型声明的 `present_files`）。
+   *
+   * 与 `latestChanges` 同一套「只画尾轮」的理由（见上），但它是**另一张卡**：
+   * Office / 图片 / PDF 没有增删行可报，混进「已编辑 N 个文件」里会让一半的行没有数字。
+   * 两张卡上下排（DSH 在 turn tail 上并列两个组件是同一个布局）。
+   */
+  latestDeliveries: TurnDeliveries | null;
   onToggleTurn: (key: string, collapsed: boolean) => void;
   /** 「从这条回复分叉」；不传就不渲染那颗按钮（子代理面板不传）。 */
   onFork?: (row: number) => void;
 }) {
+  /**
+   * 注入行展开时要按行号回源拉正文，得知道这条消息流属于哪条对话。
+   *
+   * 与 `MessageRow` 里那个 `storeSessionId` 同一个口径（从 store 现取而不是逐层传
+   * prop：这块是 memo 的，多一个会变的 prop 会让整屏跟着重建）。
+   */
+  const storeSessionId = useAppStore((s) => s.activeId ?? "");
 
   return (
     <div className={dense ? "" : "space-y-5"}>
@@ -365,6 +421,15 @@ const TurnRows = memo(function TurnRows({
               if (entry.type === "item" && hiddenReplies?.has(entry.item.id)) return null;
               let row: ReactNode = null;
               if (entry.type === "process") {
+                // 纯注入的一组**不套 ProcessGroup**：它要的是「至多三行」（MCP 说明 /
+                // 技能清单 / 项目说明文件各一行），而不是「一行组头 + 点开看十项」。
+                // 两层的交互不一样，塞进同一个组件会把「组头」和「行标题」混成一件事。
+                //
+                // `buildProcessRows` 只给「整组都是注入」的连续段造 process 条目
+                // （见那里 `allInject` 的门），所以这里 `every` 与 `some` 等价——
+                // 用 `every` 是为了与那边的判据逐字对应，将来那边放宽也不会在这里
+                // 把工具行误塞进 InjectGroup。
+                const allInject = entry.items.every((it) => it.kind === "inject");
                 row = (
                   <div
                     key={entry.key}
@@ -374,6 +439,9 @@ const TurnRows = memo(function TurnRows({
                     // 那看起来像点错了。展开时子行各自的 `data-item-id` 会先命中。
                     data-item-ids={entry.items.map((item) => item.id).join(" ")}
                   >
+                    {allInject ? (
+                      <InjectGroup items={entry.items as InjectItem[]} sessionId={storeSessionId} />
+                    ) : (
                     <ProcessGroup
                       items={entry.items}
                       // 组头写「正在…」还是「已…」：本组里有工具还没拿到结果，**且**这一轮还没收尾。
@@ -388,6 +456,7 @@ const TurnRows = memo(function TurnRows({
                         </div>
                       ))}
                     </ProcessGroup>
+                    )}
                   </div>
                 );
               } else if (entry.type === "thinking") {
@@ -457,13 +526,15 @@ const TurnRows = memo(function TurnRows({
               }
               return <Fragment key={entry.key}>{content}</Fragment>;
             })}
-            {/* 本轮文件变动卡片：挂在**最新一轮的最后**（DSH 的 turn-tail 位置），
-                与过程收没收无关——它是这一轮的结果，不是过程。两条不画的条件：
+            {/* 本轮结算的两张卡：代码改动（带增删行）+ 交付文件（Office/图片/PDF，
+                没有行数）。挂在**最新一轮的最后**（DSH 的 turn-tail 位置），与过程收没
+                收无关——它们是这一轮的结果，不是过程。两条不画的条件：
                 ① 不是尾轮（历史轮，见 `latestChanges` 的注释）；
                 ② 这一轮没结束——那一刻计数还在变，结算卡会随着每一步工具调用跳数字。 */}
-            {isTail && span.finished && latestChanges !== null && (
-              <div className={dense ? "mt-3" : undefined}>
-                <ChangedFilesCard changes={latestChanges} />
+            {isTail && span.finished && (latestChanges !== null || latestDeliveries !== null) && (
+              <div className={(dense ? "mt-3 " : "") + "flex flex-col gap-2"}>
+                {latestChanges !== null && <ChangedFilesCard changes={latestChanges} />}
+                {latestDeliveries !== null && <DeliveredFilesCard deliveries={latestDeliveries} />}
               </div>
             )}
           </Fragment>
@@ -754,9 +825,22 @@ export function MessageList({
    * 按它判断的话重开一个旧对话会让最新一轮永远保持展开。
    */
   const folded = useFoldedReplies();
+  /**
+   * 「这份消息流此刻在不在跑」。
+   *
+   * **不能只读 `states[sid]`**：它是会话通道给的实时刻值，进入一条正在跑的对话时要等
+   * WS 握手 + `session.snapshot` 才有。在那之前 `states` 是空的，而转录已经回放完毕、
+   * 界面已经在画——`turnSpans(items, false)` 会把尾轮判成「会话空闲 ⇒ 历史轮 ⇒ 已结束」
+   * （回放出来的转录没有 result 行，那是它唯一的判据），于是收起行闪一下「已完成」、
+   * 轮末改动卡闪一下，等快照到达再推翻。
+   *
+   * 回落顺序与 `ChatPane` / `App` 一致：`states` 优先，`sessions` 列表快照兜底
+   * （`/api/sessions` 在首屏就拿到了，覆盖「别的设备正在跑、本机刚打开」）。
+   * `starting` 也算在跑——那一轮只是还没开跑，界面不能先把它判成已结束。
+   */
   const storeRunning = useAppStore((s) => {
-    const st = s.states[s.activeId ?? ""];
-    return st === "busy" || st === "starting";
+    const id = s.activeId ?? "";
+    return sessionRunning(s.states[id], s.sessions.find((row) => row.id === id)?.state);
   });
   const running = runningProp ?? storeRunning;
   /**
@@ -782,6 +866,22 @@ export function MessageList({
    * 与 `cwd` 同一口径取 `resetKey ?? activeId`：这份消息流属于哪条对话，分叉就分哪条。
    */
   const forkId = useAppStore((s) => (forkable ? resetKey ?? s.activeId ?? "" : ""));
+  /**
+   * 消息流里图片要用的会话 id（外置图片的地址靠它拼）。
+   *
+   * **与 `forkId` 分开取**：`forkId` 在子代理面板是空串（那边不能分叉），但子代理
+   * 的消息流里同样有外置图片，拼地址需要的是主会话 id（`resetKey` 传的正是它）。
+   */
+  const sessionIdForImages = useAppStore((s) => resetKey ?? s.activeId ?? "");
+  /**
+   * 历史分页状态（游标 / 有没有更早的一页 / 整份轮清单）。
+   *
+   * `pageId` 与 `sessionIdForImages` 同一口径：这份消息流属于哪条对话，就翻哪条
+   * 的历史。订阅整格而不是整份 Record：别的对话翻页时不该让这一页重渲染。
+   */
+  const pageId = sessionIdForImages;
+  const page = useAppStore((s) => (pageId ? s.historyPages[pageId] : undefined));
+  const loadOlderPage = useAppStore((s) => s.loadOlderPage);
   /**
    * 用户手动开合过的轮：键是轮头（用户消息 / 唤醒条）的 id，值是「要不要展开」。
    * 记下来之后自动逻辑不再改它——点开历史轮就该一直开着。
@@ -913,6 +1013,18 @@ export function MessageList({
     if (!changedFiles) return null;
     const tail = spans[spans.length - 1];
     return tail ? turnChanges(shown.slice(tail.start, tail.end), cwd) : null;
+  }, [changedFiles, spans, shown, cwd]);
+  /**
+   * **最新一轮**的交付文件汇总（`lib/deliveries`）；历史轮不画，也不扫。
+   *
+   * 与 `latestChanges` 同一套理由（只扫尾轮、`changedFiles === false` 时不扫）。
+   * 数据源不同：它只认模型调用的 `present_files`（见 `lib/deliveries` 顶上那段），
+   * 不按扩展名从 Write/Edit 里猜——猜出来的「交付」会把调试截图、中间产物一起算进去。
+   */
+  const latestDeliveries = useMemo<TurnDeliveries | null>(() => {
+    if (!changedFiles) return null;
+    const tail = spans[spans.length - 1];
+    return tail ? turnDeliveries(shown.slice(tail.start, tail.end), cwd) : null;
   }, [changedFiles, spans, shown, cwd]);
   /**
    * 每条回答该复制的整轮正文（`lib/process.replyCopy`）：只有本轮最终回答拿得到值，
@@ -1541,7 +1653,27 @@ export function MessageList({
     // 展开更早的消息会把视口上方整段变高：先把视线所在的那一行记下来，
     // 展开后由「内容变化」那个 layout effect 按它还原。
     captureAnchor();
-    setLimit((n) => n + VISIBLE_STEP);
+    /**
+     * 两级「更早」，按顺序都要照顾：
+     *
+     *  ① **本地还有没显示的行**（`hidden > 0`）：先把窗口放大，这一步不联网。
+     *     一份转录的尾部几轮就可能超过 `VISIBLE_STEP`，那时「加载更早」只是
+     *     「把已经下载好的多显示几条」。
+     *  ② **本地已经到底了，但后端还有更早的页**（`page.more`）：回后端要一页。
+     *     分页引入前这里就是死路——按钮消失或点了没反应。
+     *
+     * 顺序不能反：先要一页再放大窗口的话，新页会被 `VISIBLE_STEP` 的窗口挡在
+     * 外面，用户看到的是「点了、转了一下、什么都没出现」。
+     */
+    if (hidden > 0) {
+      setLimit((n) => n + VISIBLE_STEP);
+      return;
+    }
+    if (!page?.more || page.loading) return;
+    void loadOlderPage(pageId).then((loaded) => {
+      // 装上了就把窗口放到「装进来的条数 + 一屏」，否则新内容仍在窗口之外。
+      if (loaded > 0) setLimit((n) => n + loaded);
+    });
   };
 
   if (items.length === 0) {
@@ -1550,8 +1682,8 @@ export function MessageList({
         <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-soft text-brand">
           <IconSpark size={23} />
         </span>
-        <p className="text-[15px] font-medium text-ink">{empty ?? t("开始新的对话", "Start a new conversation")}</p>
-        <p className="max-w-sm text-[12px] leading-relaxed text-muted">
+        <p className="chat-text font-medium text-ink">{empty ?? t("开始新的对话", "Start a new conversation")}</p>
+        <p className="max-w-sm chat-secondary leading-relaxed text-muted">
           {t("在下方输入消息。Claude 会在当前工作区里读取文件、执行命令，并把每一步结构化展示出来。", "Type below. Claude reads files, runs commands and renders each step structurally.")}
         </p>
       </div>
@@ -1560,6 +1692,7 @@ export function MessageList({
 
   return (
     <ToolCwdContext.Provider value={cwd}>
+    <ToolSessionIdContext.Provider value={sessionIdForImages}>
     <div className="relative h-full">
       <div
         ref={scroller}
@@ -1595,14 +1728,25 @@ export function MessageList({
             间距——两层各管一段，缺一层就会有一处贴在一起。
           */}
           <div className={dense ? "" : "space-y-5"}>
-            {hidden > 0 && (
+            {/* 「加载更早」有两个来源，按 `loadEarlier` 里的顺序判：
+                  ① 本地窗口还没放满（`hidden > 0`）——不联网，只是多显示几条；
+                  ② 本地到底了但后端还有更早的页（`page.more`）——回后端要一页。
+                两者都没有时整块不渲染（不再摆一个点了没反应的按钮）。 */}
+            {(hidden > 0 || page?.more) && (
               <div className={`flex justify-center ${dense ? "mt-3" : ""}`}>
                 <button
                   type="button"
                   onClick={loadEarlier}
-                  className="rounded-full border border-line-strong bg-canvas px-3 py-1 text-[11.5px] text-muted transition hover:bg-panel-strong hover:text-ink"
+                  disabled={page?.loading === true}
+                  className="rounded-full border border-line-strong bg-canvas px-3 py-1 chat-secondary text-muted transition hover:bg-panel-strong hover:text-ink disabled:opacity-60"
                 >
-                  {t(`加载更早的 ${Math.min(VISIBLE_STEP, hidden)} 条`, `Load ${Math.min(VISIBLE_STEP, hidden)} earlier`)}
+                  {page?.loading
+                    ? t("正在加载更早的消息", "Loading earlier")
+                    : hidden > 0
+                      ? t(`加载更早的 ${Math.min(VISIBLE_STEP, hidden)} 条`, `Load ${Math.min(VISIBLE_STEP, hidden)} earlier`)
+                      : /* 本地已经没有可显示的了，这一页得回后端要。不写条数——
+                           还没取回来，写一个数字就是编的。 */
+                        t("加载更早的消息", "Load earlier")}
                 </button>
               </div>
             )}
@@ -1616,6 +1760,7 @@ export function MessageList({
               collapsed={collapsed}
               dense={dense}
               latestChanges={latestChanges}
+              latestDeliveries={latestDeliveries}
               onToggleTurn={toggleTurn}
               onFork={forkFromReply}
             />
@@ -1626,13 +1771,36 @@ export function MessageList({
       </div>
 
       {/* 刻度栏只在 md 以上出现：手机上那 20px 是从正文里硬挤出来的，3px 高的
-          刻度也不好点，横向滑动还容易误触。手机上保留原生滚动条作为「还能滚」的提示。 */}
+          刻度也不好点，横向滑动还容易误触。手机上保留原生滚动条作为「还能滚」的提示。
+
+          **只画已加载的轮**：刻度条靠 DOM 测量（`turnTops`）画当前位置、靠点击跳转，
+          而窗口外的轮在页面上没有元素——画出来会是一批点了没反应的刻度。
+          更早的轮通过「加载更早」一页页翻上来，翻上来之后自然会多出对应的刻度。 */}
       {turns.length >= 2 && (
         <div
           data-testid="turn-rail"
           className="pointer-events-none absolute bottom-16 right-1 top-6 hidden w-5 items-center justify-center md:flex"
         >
           <div className="dsh-scroll-none pointer-events-auto flex max-h-full flex-col items-end gap-[3px] overflow-y-auto py-1 pr-0.5">
+            {/* 顶部那一小格是「还有更早的内容没加载」的提示：它不可点（点了也没
+                东西可跳），只把余量说出来，免得用户以为这段对话只有现在这些。
+
+                **按轮数算，但不冒充精确值**：`page.turns` 是整份轮清单、
+                `turns` 是已加载的轮；两者相减就是还没加载的轮数。但「还有更早的」
+                也可能只是同一轮的尾巴被窗口挡着（这时差值是 0），所以差值为 0 时
+                说「还有更早的内容」而不是「还有 0 轮」——一个 0 会让提示显得荒诞。 */}
+            {page?.more && (
+              <span
+                data-testid="turn-rail-more"
+                title={(() => {
+                  const notLoaded = (page.turns?.length ?? 0) - turns.length;
+                  return notLoaded > 0
+                    ? t(`还有 ${notLoaded} 轮没加载`, `${notLoaded} earlier turns not loaded`)
+                    : t("还有更早的内容没加载", "Earlier content not loaded");
+                })()}
+                className="mb-1 h-[3px] w-2.5 shrink-0 rounded-full bg-line-strong"
+              />
+            )}
             {turns.map((turn, index) => (
               <button
                 key={turn.id}
@@ -1705,6 +1873,7 @@ export function MessageList({
         </button>
       )}
     </div>
+    </ToolSessionIdContext.Provider>
     </ToolCwdContext.Provider>
   );
 }

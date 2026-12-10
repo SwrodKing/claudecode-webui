@@ -9,12 +9,12 @@ import { lazy, Suspense, type ReactNode } from "react";
 import { useT } from "../../lib/i18n";
 import type { FeatureKey } from "../../lib/sidebarFeatures";
 import { IconClose, IconPanel } from "../common/Icons";
-import { SETTINGS_PANE_SCROLL } from "./settings/SettingsSurface";
 
 const ModelsSettings = lazy(() => import("./settings/ModelsSettings").then((m) => ({ default: m.ModelsSettings })));
 const PluginsSettings = lazy(() => import("./PluginsSettings").then((m) => ({ default: m.PluginsSettings })));
 const McpSettings = lazy(() => import("./McpSettings").then((m) => ({ default: m.McpSettings })));
 const SkillsSettings = lazy(() => import("./SkillsSettings").then((m) => ({ default: m.SkillsSettings })));
+const SchedulePage = lazy(() => import("./SchedulePage").then((m) => ({ default: m.SchedulePage })));
 const HistoryPage = lazy(() => import("./HistoryPage").then((m) => ({ default: m.HistoryPage })));
 
 /**
@@ -88,7 +88,13 @@ export function FeaturePage({
   /** 移动端抽屉入口（见 PageShell）。 */
   onOpenSidebar?: () => void;
 }) {
-  const t = useT();
+  if (view === "schedules") {
+    return (
+      <Suspense fallback={null}>
+        <SchedulePage onClose={onClose} onOpenSidebar={onOpenSidebar} />
+      </Suspense>
+    );
+  }
   if (view === "history") {
     return (
       <Suspense fallback={null}>
@@ -96,8 +102,9 @@ export function FeaturePage({
       </Suspense>
     );
   }
-  // 模型 / MCP / 技能三页自己渲染 PageShell（页头右侧各有一组整体动作：保存 / 添加 /
-  // 刷新·导入·新建），这里不再套一层外壳——套两层会出现两个标题、两倍内边距。
+  // 模型 / MCP / 技能 / 插件四页自己渲染 PageShell（页头右侧各有一组整体动作：保存 /
+  // 添加 / 刷新·导入·新建 / 刷新），这里不再套一层外壳——套两层会出现两个标题、
+  // 两倍内边距，而且页头动作只能挤进正文顶部。
   if (view === "models") {
     return (
       <Suspense fallback={null}>
@@ -120,13 +127,12 @@ export function FeaturePage({
     );
   }
 
-  // 插件页是一整段普通内容（根节点只有 `space-y-3`），必须由外层给滚动容器——
-  // 否则内容超出视口就再也够不到。
+  // 插件页也自己渲染 `PageShell`（页头右侧是「刷新」，正文里是「已安装 / 插件市场」
+  // 两个页签）。以前这里替它套一层外壳，页头动作只好挤在正文顶部，而插件页的
+  // 两个页签也缺一个固定的落点。
   return (
-    <PageShell title={t("插件", "Plugins")} onClose={onClose} onOpenSidebar={onOpenSidebar} bodyClassName={SETTINGS_PANE_SCROLL}>
-      <Suspense fallback={null}>
-        <PluginsSettings cwd={cwd} />
-      </Suspense>
-    </PageShell>
+    <Suspense fallback={null}>
+      <PluginsSettings cwd={cwd} onClose={onClose} onOpenSidebar={onOpenSidebar} />
+    </Suspense>
   );
 }

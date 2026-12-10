@@ -46,9 +46,9 @@ export function AskReplyBubble({ item }: { item: ToolItem }) {
           {/* 键里带下标：模型偶尔会问两道一字不差的题（answers 因此只剩后一条）。 */}
           {replies.map((reply, index) => (
             <div key={`${index}-${reply.question.question}`}>
-              <dt className="text-[11.5px] leading-relaxed text-muted">
+              <dt className="chat-secondary leading-relaxed text-muted">
                 {reply.question.header && reply.question.header !== reply.question.question && (
-                  <span className="block text-[10.5px] text-faint">{reply.question.header}</span>
+                  <span className="block chat-caption text-faint">{reply.question.header}</span>
                 )}
                 {reply.question.question}
               </dt>
@@ -57,7 +57,7 @@ export function AskReplyBubble({ item }: { item: ToolItem }) {
           ))}
         </dl>
       </div>
-      <div className="flex items-center gap-1.5 pr-1 text-[10.5px] text-faint">
+      <div className="flex items-center gap-1.5 pr-1 chat-caption text-faint">
         {at > 0 && <span className="whitespace-nowrap tabular-nums">{clockTime(at, locale)}</span>}
         <CopyButton text={copyText(replies, t)} label={t("复制问答", "Copy Q&A")} />
       </div>

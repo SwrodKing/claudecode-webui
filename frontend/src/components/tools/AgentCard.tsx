@@ -58,7 +58,7 @@ export function AgentBody({ item }: { item: ToolItem }) {
       {((consumed !== undefined && consumed > 0) || progress) && (
         <div className="space-y-1 px-3 py-2">
           {consumed !== undefined && consumed > 0 && (
-            <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-muted">
+            <div className="flex flex-wrap items-center gap-2 chat-caption text-muted">
               <span>{t(`${formatTokens(consumed)} tokens 消耗`, `${formatTokens(consumed)} tokens used`)}</span>
               {/* 工具次数只有 CLI 的进度/结束通知才给：重启后从子代理转录恢复的那份用量
                   只有 token 数，这里不能拿 0 补齐（「0 次工具」是假数据）。耗时能用
@@ -79,7 +79,7 @@ export function AgentBody({ item }: { item: ToolItem }) {
           )}
           {/* 跑完之后不再显示这一行：那时它是最后一次工具调用，不是「在做什么」。 */}
           {progress && status === "running" && (
-            <p className="line-clamp-3 text-[11.5px] leading-relaxed text-ink-2">{progress}</p>
+            <p className="line-clamp-3 chat-secondary leading-relaxed text-ink-2">{progress}</p>
           )}
         </div>
       )}
@@ -102,14 +102,14 @@ export function AgentBody({ item }: { item: ToolItem }) {
       <div className="space-y-2 px-3 pb-2.5">
         {prompt && (
           <Collapsible title={t("任务说明", "Task prompt")} summary={preview(prompt)}>
-            <pre className="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11.5px] leading-relaxed text-ink-2">
+            <pre className="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary leading-relaxed text-ink-2">
               {prompt}
             </pre>
           </Collapsible>
         )}
         {item.result !== undefined && item.result !== "" && (
           <Collapsible title={t("结果", "Result")} summary={preview(item.result)}>
-            <pre className="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[11.5px] leading-relaxed text-ink-2">
+            <pre className="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary leading-relaxed text-ink-2">
               {item.result}
             </pre>
           </Collapsible>

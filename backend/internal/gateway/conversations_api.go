@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1048,15 +1049,39 @@ func (s *Server) handleHistoryExport(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// 一次回放默认回几轮。
+//
+// **为什么按轮而不是按条数 / 字节**：用户读的单位是轮。按条数切会把一轮切成两半
+// （前端 `lib/turns.windowStart` 也守着同一条）；按字节切更糟，切点完全随机。
+//
+// 取 8：实测这台机器上一轮平均几十条 item、几十 KB，8 轮足够让最近的工作全在首屏里，
+// 而 60 轮以上的老对话也不会白白多传几十倍。**这不是「取多少历史」的上限**——
+// 「加载更早」每次再要 8 轮，直到文件头。
+const defaultPageTurns = 8
+
 // handleHistoryTranscript 返回一次对话的原始事件行，前端用与实时流相同的
-// normalize 逻辑回放。id 只允许 UUID 字符，不能拼路径。
+// normalize 逻辑回放。
+//
+// id 只允许 UUID 字符，不能拼路径。
+//
+// 两个可选查询参数控制**尾部窗口**（见 history.scanOptions）：
+//   - `turns`：这一页最多几轮（默认 8，上限 200）；传 0 表示整份。
+//   - `before`：物理行号游标，只回它之前的行（「加载更早」用）。
+//
+// 响应里 `turns` 始终是**整份**轮清单，与窗口无关——前端靠它画刻度条、跳转到
+// 还没加载的轮。
 func (s *Server) handleHistoryTranscript(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.URL.Query().Get("id"))
 	if id == "" {
 		writeErr(w, "missing id", http.StatusBadRequest)
 		return
 	}
-	tr, err := history.LoadTranscript(s.d.HistoryDir, id)
+	opts, err := pageOptions(r)
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	tr, err := history.LoadTranscriptPage(s.d.HistoryDir, id, opts)
 	if err != nil {
 		if errors.Is(err, history.ErrTranscriptNotFound) {
 			writeErr(w, err.Error(), http.StatusNotFound)
@@ -1066,6 +1091,100 @@ func (s *Server) handleHistoryTranscript(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, tr)
+}
+
+// maxPageTurns 是 `turns` 参数的上限。
+//
+// 不设的话一次请求能把整份大转录要走（那条路仍然有 `maxTranscriptLines` / 16 MB
+// 兜底，但配额是给「真的需要」的场景留的，不是给一个随手写的查询参数）。200 轮
+// 远超任何正常阅读窗口。
+const maxPageTurns = 200
+
+// pageOptions 解析 `turns` / `before` 两个查询参数。
+//
+// 缺省（都不给）= 分页默认值；显式 `turns=0` = 整份（导出、调试、老客户端）。
+// **非法值报 400 而不是静默忽略**：把 `turns=abc` 当成默认值会让「为什么我要求
+// 整份却只拿到 8 轮」变成一个查不出来的问题。
+func pageOptions(r *http.Request) (history.ScanOptions, error) {
+	opts := history.ScanOptions{PageTurns: defaultPageTurns}
+	if raw := strings.TrimSpace(r.URL.Query().Get("turns")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 || n > maxPageTurns {
+			return opts, fmt.Errorf("turns 非法（0–%d）", maxPageTurns)
+		}
+		opts.PageTurns = n
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("before")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 || n > injectionBodyRowLimit {
+			return opts, fmt.Errorf("before 非法（0–%d）", injectionBodyRowLimit)
+		}
+		opts.Before = n
+	}
+	return opts, nil
+}
+
+// handleHistoryImage 返回转录里被外置的一张图片的原始字节。
+//
+// 为什么要这条接口：转录里的图片是 claude 内联写成 base64 的（实测全库 453 处、
+// 共 103 MB），而 base64 几乎压不动——打开一条对话要传的那几 MB 里大头就是图片。
+// 后端在回放时把它们落到会话旁路目录（见 history/images.go），前端 `<img>` 直接
+// 指向这里，浏览器按内容地址缓存，刷新 / 重进都不再重传。
+//
+// 三条约束：
+//   - **内容寻址**（文件名就是 sha256），所以可以 `immutable` 缓存一年：同一个 URL
+//     的字节永远不会变；
+//   - ref 只接受 64 位十六进制，拼路径前挡住 `../`（见 `history.ImagePath`）；
+//   - 与 `/api/fs/raw` 同一条规矩：**类型白名单 + `CSP: sandbox`**，不让工作区外的
+//     内容以同源页面执行脚本。这里的字节来自转录，理论上受控，但转录可能被手改。
+func (s *Server) handleHistoryImage(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	ref := strings.TrimSpace(r.URL.Query().Get("ref"))
+	if id == "" || ref == "" {
+		writeErr(w, "missing id or ref", http.StatusBadRequest)
+		return
+	}
+	path, err := history.ImagePath(s.d.HistoryDir, id, ref)
+	if err != nil {
+		if errors.Is(err, history.ErrTranscriptNotFound) {
+			writeErr(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	// 先按内容嗅探媒体类型，再核对白名单：文件名是 sha，没有扩展名可依据。
+	head := make([]byte, 512)
+	n, _ := f.Read(head)
+	ctype := http.DetectContentType(head[:n])
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		writeErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	mediaType := strings.TrimSpace(strings.SplitN(ctype, ";", 2)[0])
+	if !allowedRawTypes[mediaType] {
+		writeErr(w, "该文件类型不支持内嵌预览", http.StatusUnsupportedMediaType)
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", ctype)
+	h.Set("X-Content-Type-Options", "nosniff")
+	// 内容寻址 = 字节永不改变，可以放心让浏览器长期缓存。
+	h.Set("Cache-Control", "public, max-age=31536000, immutable")
+	h.Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'")
+	h.Set("Content-Disposition", "inline")
+	http.ServeContent(w, r, ref, info.ModTime(), f)
 }
 
 // handleHistoryRows 把一串行身份（CLI 每行的 `uuid`）换成物理行号。
@@ -1114,6 +1233,38 @@ const (
 	tailGoalLimit = 8
 )
 
+// injectionTailTurns 是一次补读回多少轮的注入清单。
+//
+// 一次发送顶多引出一次立即的新轮（插话交棒时 CLI 会「先把这一轮收尾、再开一轮」），
+// 4 轮足够覆盖「发送 + 交棒 + 后台唤醒」；再多只是把同样的空集重复回一遍。
+const injectionTailTurns = 4
+
+// handleHistoryInjections 返回**末尾几轮**的上下文注入清单。
+//
+// 为什么需要这条接口（而不是只靠 `/api/history/transcript`）：注入只写在磁盘转录里
+// （stream-json 不下发 attachment，实测 2.1.337），而打开对话时的整份回放发生在
+// **发送之前**——用户刚发完一条消息时，这一轮新写进去的注入在界面上一片空白。
+// 前端在收到第一条 `system/init` 时调它一次，那时注入已经落盘约 0.1 秒了
+// （实测：init 0.50s 到、attachment 0.57s 落盘，比第一个 `stream_event` 早 2.6 秒）。
+func (s *Server) handleHistoryInjections(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		writeErr(w, "missing id", http.StatusBadRequest)
+		return
+	}
+	sets, err := history.TailInjections(s.d.HistoryDir, id, injectionTailTurns)
+	if err != nil {
+		if errors.Is(err, history.ErrTranscriptNotFound) {
+			// 转录还没落盘（刚新建的对话第一轮还在跑）：不是错误，就是「暂时没有」。
+			writeJSON(w, map[string]any{"sets": []any{}})
+			return
+		}
+		writeErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"sets": sets})
+}
+
 // handleHistoryGoalTail 只从转录**末尾**取最近的目标判定结果（`/goal`）。
 //
 // 为什么需要这个接口：`/goal` 的判定结果只写在磁盘转录里——stream-json 不下发
@@ -1147,3 +1298,36 @@ func (s *Server) handleHistoryGoalTail(w http.ResponseWriter, r *http.Request) {
 // 一轮对话里「还没有行号的条目」最多几十条；给到 500 已经远超正常用量，
 // 再大就是在拿这个只读接口当扫描器用。
 const maxLocateKeys = 500
+
+// injectionBodyRow 上限：行号是物理行号，一份转录最多 2 万行（`maxTranscriptLines`），
+// 给到位是为了让越界值直接 400，而不是白扫一遍文件。
+const injectionBodyRowLimit = 200_000
+
+// handleHistoryInjectionBody 按物理行号取一条注入的正文（展开注入行时调）。
+//
+// 为什么要单独一条接口：正文的量很大（`instructions` 是整份 AGENTS.md，25 KB；
+// `hook_additional_context` 实测最大 101 KB），随转录一起下发会让每次打开对话多传
+// 几百 KB，而绝大多数展开操作都不会发生。摘要随转录走、正文按行号现取。
+func (s *Server) handleHistoryInjectionBody(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.URL.Query().Get("id"))
+	if id == "" {
+		writeErr(w, "missing id", http.StatusBadRequest)
+		return
+	}
+	rowText := strings.TrimSpace(r.URL.Query().Get("row"))
+	row, err := strconv.Atoi(rowText)
+	if rowText == "" || err != nil || row < 0 || row > injectionBodyRowLimit {
+		writeErr(w, "invalid row", http.StatusBadRequest)
+		return
+	}
+	body, err := history.LoadInjectionBody(s.d.HistoryDir, id, row)
+	if err != nil {
+		if errors.Is(err, history.ErrTranscriptNotFound) {
+			writeErr(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		writeErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, body)
+}

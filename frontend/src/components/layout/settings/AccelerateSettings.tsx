@@ -7,7 +7,8 @@ import { npmMirrorChoices, npmMirrorLabel, NPM_MIRROR_DEFAULT } from "../../../l
 import { askConfirm } from "../../common/SystemDialogs";
 import { IconCheck } from "../../common/Icons";
 import { Select } from "../../common/Select";
-import { Section, SettingRow, SettingRows } from "./Section";
+import { Section, SETTINGS_INPUT, SettingRow, SettingRows, SettingsPage } from "./Section";
+import { useSettingsSaveToast } from "./SettingsToast";
 
 /**
  * 「设置 → 加速」：让 claude 的出站全部走国内可达的通道。
@@ -32,14 +33,16 @@ export function AccelerateSettings() {
   // 下拉不是空白（空白会被读成「没设置」，而默认值其实是阿里云）。
   const savedMirror = settings ? settings.npm_mirror ?? NPM_MIRROR_DEFAULT : NPM_MIRROR_DEFAULT;
   const [mirror, setMirror] = useState(savedMirror);
-  const [savedAt, setSavedAt] = useState<number | null>(null);
+  // 保存回执走弹窗内容区顶部那条（顺带重开会话这件事要在文案里说出来）。
+  const saveToast = useSettingsSaveToast(saving, {
+    savingLabel: t("保存并重启中…", "Saving and restarting…"),
+  });
   const [localError, setLocalError] = useState<string | null>(null);
   const issue = proxyUrlIssue(url);
 
   useEffect(() => {
     setUrl(settings?.proxy_url ?? "");
     setMirror(savedMirror);
-    setSavedAt(null);
     setLocalError(null);
   }, [settings?.proxy_url, savedMirror]);
 
@@ -60,22 +63,18 @@ export function AccelerateSettings() {
     }
     setLocalError(null);
     const result = await applyProxy(url.trim(), mirror);
-    if (result.ok) setSavedAt(Date.now());
+    if (result.ok) saveToast.saved(t("已保存并重启 Claude", "Saved and restarted Claude"));
     else if (result.warning) setLocalError(result.warning);
   };
 
   return (
-    <div className="mx-auto max-w-2xl space-y-6">
-      <div>
-        <h3 className="text-[15px] font-semibold text-ink">{t("加速", "Acceleration")}</h3>
-        <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
-          {t(
-            "为 claude 子进程、右侧栏的 git 拉取以及面板自己的请求设置 HTTP / HTTPS 代理，并指定 claude 里 npm / npx 使用的镜像源。两者都是进程启动参数，改完需要重开会话。",
-            "Set an HTTP / HTTPS proxy for the claude subprocess, the sidebar's git pull and the panel's own requests, and pick the npm mirror used by npm / npx inside claude. Both are process startup settings, so sessions must be reopened.",
-          )}
-        </p>
-      </div>
-
+    <SettingsPage
+      title={t("加速", "Acceleration")}
+      desc={t(
+        "为 claude 子进程、右侧栏的 git 拉取以及面板自己的请求设置 HTTP / HTTPS 代理，并指定 claude 里 npm / npx 使用的镜像源。两者都是进程启动参数，改完需要重开会话。",
+        "Set an HTTP / HTTPS proxy for the claude subprocess, the sidebar's git pull and the panel's own requests, and pick the npm mirror used by npm / npx inside claude. Both are process startup settings, so sessions must be reopened.",
+      )}
+    >
       <Section title={t("网络代理", "Network proxy")}>
         <SettingRow
           stacked
@@ -86,18 +85,17 @@ export function AccelerateSettings() {
             value={url}
             onChange={(e) => {
               setUrl(e.target.value);
-              setSavedAt(null);
               setLocalError(null);
             }}
             placeholder="http://127.0.0.1:7890"
             spellCheck={false}
-            className="w-full rounded-lg border border-line-strong bg-canvas px-2.5 py-2 font-mono text-[12px] outline-none placeholder:text-faint focus:border-brand/60"
+            className={`w-full font-mono ${SETTINGS_INPUT}`}
             aria-label={t("代理地址", "Proxy URL")}
           />
         </SettingRow>
 
         {issue && (
-          <p className="rounded-lg bg-rose-50 px-3 py-2 text-[11px] text-danger dark:bg-rose-950/30">
+          <p className="rounded-lg bg-danger/[0.07] px-3 py-2 text-[11px] leading-relaxed text-danger">
             {issue === "scheme"
               ? t("不支持 SOCKS 代理：claude 只认 HTTP 代理，填 SOCKS 地址会直接报 UnsupportedProxyProtocol。请改用代理客户端提供的 HTTP 端口，例如 http://127.0.0.1:7890。", "SOCKS proxies are not supported: claude only speaks HTTP proxies and fails with UnsupportedProxyProtocol. Use the HTTP port your proxy client exposes, e.g. http://127.0.0.1:7890.")
               : t("代理地址无效：需要带协议与主机，例如 http://127.0.0.1:7890。", "Invalid proxy URL: include the scheme and host, e.g. http://127.0.0.1:7890.")}
@@ -120,7 +118,6 @@ export function AccelerateSettings() {
               ariaLabel={t("镜像源", "Mirror")}
               onChange={(v) => {
                 setMirror(v);
-                setSavedAt(null);
                 setLocalError(null);
               }}
               // 手改配置填了私有 registry 时，下拉也要能显示它——否则触发器上是空白，
@@ -132,23 +129,20 @@ export function AccelerateSettings() {
         </SettingRows>
       </Section>
 
-      <div className="flex items-center gap-3">
-        {(saving || savedAt) && (
-          <span className="text-[10.5px] text-faint">
-            {saving ? t("保存并重启中…", "Saving and restarting…") : t("已保存并重启 Claude", "Saved and restarted Claude")}
-          </span>
-        )}
+      <div className="flex items-center gap-3 border-t border-line pt-4">
         <button
           type="button"
           onClick={() => void save()}
           disabled={saving || issue !== null || !dirty}
-          className="ml-auto flex items-center gap-1.5 rounded-lg bg-brand px-4 py-2 text-[12px] font-medium text-white hover:bg-brand-hover disabled:opacity-40"
+          className="ml-auto flex items-center gap-1.5 rounded-[10px] bg-brand px-4 py-2 text-[12px] font-medium text-white transition hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-40"
         >
           <IconCheck size={14} />
           {t("保存并重启 Claude", "Save & restart Claude")}
         </button>
       </div>
-      {localError && <p className="rounded-lg bg-rose-50 px-3 py-2 text-[11px] text-danger dark:bg-rose-950/30">{localError}</p>}
-    </div>
+      {localError && (
+        <p className="rounded-lg bg-danger/[0.07] px-3 py-2 text-[11px] leading-relaxed text-danger">{localError}</p>
+      )}
+    </SettingsPage>
   );
 }

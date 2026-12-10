@@ -152,8 +152,7 @@ describe("restoreTabs", () => {
     expect(restoreTabs(saved, { activeSession: null, label })!.tabs).toHaveLength(1);
   });
 
-  it("一条都不剩时当作没有存档；分栏要两栏都有标签才成立", () => {
-    const onlySub = state({
+  it("一条都不剩时当作没有存档；分栏要两栏都有标签才成立", () => {    const onlySub = state({
       tabs: [{ id: "sub-s9-a9-a", kind: "subagent", label: "x", pane: "a", sessionId: "s9", agentId: "a9" }],
     });
     expect(restoreTabs(onlySub, { activeSession: "s1", label })).toBeNull();
@@ -294,5 +293,37 @@ describe("moveTabTo", () => {
     expect(moveTabTo(ids, "files-a", 99)).toEqual(["git-a", "term-1", "files-a"]);
     expect(moveTabTo(ids, "files-a", -5)).toEqual(ids);
     expect(moveTabTo(ids, "nope", 2)).toEqual(ids);
+  });
+});
+
+describe("浏览器标签", () => {
+  it("地址重新归一化，标题是主机名", () => {
+    const parsed = parseRightTabs({
+      cwd: "/w",
+      tabs: [{ id: "whatever", kind: "browser", label: "旧标题", pane: "a", url: "https://www.example.com/a/" }],
+    })!;
+    expect(parsed.tabs[0]).toEqual({
+      id: "browser-a",
+      kind: "browser",
+      label: "example.com",
+      pane: "a",
+      url: "https://www.example.com/a/",
+    });
+  });
+
+  // 存档是不可信输入：旧版本可能存过一个现在看不上的协议，而那个串会被塞进 iframe。
+  it("地址认不出就丢掉这条标签，不留空壳", () => {
+    for (const url of ["javascript:alert(1)", "./a.md", "", "/api/fs/raw?cwd=/w"]) {
+      const parsed = parseRightTabs({ cwd: "/w", tabs: [{ id: "browser-a", kind: "browser", pane: "a", url }] });
+      expect(parsed!.tabs, url).toHaveLength(0);
+    }
+  });
+
+  it("刷新后接回浏览器标签（连同地址）", () => {
+    const out = restoreTabs(
+      state({ tabs: [{ id: "browser-a", kind: "browser", label: "example.com", pane: "a", url: "https://example.com/" }] }),
+      { activeSession: null, label },
+    )!;
+    expect(out.tabs[0]).toMatchObject({ kind: "browser", url: "https://example.com/", label: "example.com" });
   });
 });

@@ -140,7 +140,7 @@ export interface McpServer {
   /** 这条配置实际写在哪个文件（排错用）。 */
   config_path: string;
   /**
-   * true = 由 ccweb 自己注册并维护（目前是自动化任务的 ccweb-schedule）。
+   * true = 由 ccweb 自己注册并维护（`ccweb` / `ccweb-browser` / `ccweb-web`）。
    *
    * 后端每次启动都会把它写回配置，所以界面不给「删除」按钮（接口也会拒绝）；
    * 想暂时关掉用「停用」，那个状态是留在本应用暂存文件里的，重启后保持。
@@ -833,6 +833,51 @@ export interface TranscriptPayload {
   lines: unknown[];
   truncated?: boolean;
   /**
+   * `lines[0]` 在**整份回放序列**里的序号（0 基）。
+   *
+   * 分页之后窗口从中间开始，它就不为 0。`turns[].seq` 与它同一套坐标系，
+   * 换算成窗口内下标要用 `seq - first_seq`。
+   *
+   * 老后端不返回这个字段：那时整份下发、两者本来相等，按 0 处理即可。
+   */
+  first_seq?: number;
+  /**
+   * `lines[0]` 的**物理行号**；「加载更早」把它当 `before` 游标传回去。
+   *
+   * 不能拿 `rows[0]` 代替：`rows` 是可选字段（老后端没有），退化成 0 会让
+   * 「加载更早」永远停在第一页、无限重复同一段。
+   */
+  first_row?: number;
+  /**
+   * 还有没有更早的**可回放**内容。
+   *
+   * **不是** `first_row > 0`：物理行号里含被回放整类过滤的记账行
+   * （`api-request-route` / `queue-operation`），文件开头那几条会让单轮对话也
+   * 报 true。后端按「窗口被裁过」判（`window.dropFront`），前端只管信它。
+   */
+  more_before?: boolean;
+  /**
+   * **整份**对话的轮清单（与 `lines` 的窗口无关）。
+   *
+   * 刻度条、轮号、跳转都靠它：`lines` 只带最近几轮，没有这份清单的话更早的轮在
+   * 界面上等于不存在。
+   */
+  turns?: TurnOutline[];
+  /**
+   * **整份**转录的累计用量（后端 fold 出来，与 `lines` 的窗口无关）。
+   *
+   * 为什么不能前端自己算：回放是分页的（默认只回最近 8 轮），`usageFromTranscript`
+   * 只能看到这一页 → 会话累计会掉到零头（实测一条真实对话 105.3M 变成 30.6M，
+   * 用户看到的是「总用量凭空少了一大半」）。
+   *
+   * 对齐 DSH 的做法（`session-stats` 的 `sessionStats` 投影）：这类「整份统计」
+   * 由 host 侧算好、整值下发，客户端分了多少页都不影响它。同一套投影里还有
+   * `turns`（轮清单）与 `subagents`（子代理清单），理由完全相同。
+   *
+   * 一次请求都没有时后端不给这个字段（不是给 0）。
+   */
+  usage?: SessionUsage;
+  /**
    * 与 `lines` 一一对应的**物理行号**（jsonl 文件里的第几行，0 基）。
    *
    * 数的是文件里的**所有**行，包括被过滤掉的 sidechain / meta：实测一条 3427 行的
@@ -862,6 +907,89 @@ export interface TranscriptPayload {
    * 老会话没有这份名单：那时插话算新一轮。
    */
   interjected_uuids?: string[];
+  /**
+   * 上下文注入清单，**按轮分组**（后端 `history.InjectionSet`）：用户发出消息到模型
+   * 开始回答之间，CLI 往 prompt 里塞进去的那些东西。
+   *
+   * **只有元数据，没有正文**（正文的量太大，见 `history.Injection` 的注释）。
+   * `row` 与 `rows` 是同一套物理行号坐标系，前端按它把摘要插回原位。
+   *
+   * **`added` 为空的轮是正常的**（60% 的后续轮如此）：CLI 复用上一轮的 shape、
+   * 不重写注入，那种轮界面上什么都不画。
+   *
+   * 老后端不返回这个字段：那时界面上没有注入提示，其余一切照常。
+   */
+  injection_sets?: InjectionSet[];
+}
+
+/**
+ * 轮清单里的一条（对应后端 `history.TurnOutline`，对齐 DSH 的 `turnOutline`）。
+ *
+ * 字段刻意只留「跳转与预览」用得上的：清单是**每次回放都下发**的，长度直接乘轮数
+ * （实测 50 轮约 6 KB），换掉的是整份转录。
+ */
+/**
+ * 一条对话**整份**转录的累计用量（后端 `history.SessionUsage`）。
+ *
+ * 只放原始数字：派生指标（百分比、tok/s）取决于窗口与耗时，前端自己算，
+ * 抄一份过来只会多一处会漂移的副本。
+ */
+export interface SessionUsage {
+  /** 所有请求的输入侧之和（含缓存读写）——这就是「消耗」。 */
+  input_tokens: number;
+  /** 所有请求的输出之和。 */
+  output_tokens: number;
+  /** 最后一条 assistant 的输入侧：最近一次请求的上下文有多大。 */
+  last_input?: number;
+}
+
+export interface TurnOutline {
+  /** 轮号（0 基，按轮首 user 行数）。 */
+  index: number;
+  /** 这一轮在**整份回放序列**里的起始下标；减 `first_seq` 得窗口内位置。 */
+  seq: number;
+  /** 这一轮轮首行的物理行号（分页游标用）。 */
+  row: number;
+  /** 提问的首行摘要；只发了图片 / 纯命令回显的轮是空串。 */
+  prompt?: string;
+  /** 这一轮最后一条带正文的助手消息的首行摘要；还在跑或被中断时是空串。 */
+  reply?: string;
+  /**
+   * 这一轮的工具调用次数与子代理个数（后端整份扫描的副产物，**与分页窗口无关**）。
+   *
+   * 为什么必须由后端给：轨迹面板按 `items` 切轮，分页时窗口外那几轮一条行都没有
+   * ——界面上于是显示「3 次工具 · 3 个子代理」却一行步骤都列不出来（用户截图报的
+   * 就是这个：计数有、步骤区空、全 `+0ms`）。
+   */
+  tools?: number;
+  subagents?: number;
+}
+
+/** 一轮的注入清单（见 `TranscriptPayload.injection_sets`）。 */export interface InjectionSet {
+  /** 这一轮的序号（0 基，按 user 行切）。 */
+  turn: number;
+  /** 这一轮新写入的注入摘要；**空表示沿用上一轮，没有新增**。 */
+  added?: InjectionSummary[];
+}
+
+/** 一条上下文注入的摘要（见 `InjectionSet.added`）。 */
+export interface InjectionSummary {
+  /** jsonl 里的物理行号（与 `TranscriptPayload.rows` 同一套坐标系）。 */
+  row: number;
+  /** CLI 给的类型名（开集，见 `lib/model.injectLabel`）。 */
+  type: string;
+  /** 线上落在哪个角色里（`system` / `user`）；可能缺。 */
+  role?: string;
+  /** 正文的字节数。 */
+  size: number;
+  /**
+   * 这条注入自己写着的**结构化名单**（不从正文解析）：连了哪几个 MCP 服务、
+   * 装了哪几个技能、载入了哪几份 AGENTS.md。
+   *
+   * 只有界面单独成行的三类才有它（见 `lib/injection.INJECT_STANDALONE`）——
+   * 其余类型没有实体名，界面上完全不渲染。
+   */
+  names?: string[];
 }
 
 /** 一个子代理的收尾状态（见 TranscriptPayload.subagents）。 */
@@ -891,6 +1019,35 @@ export interface SubagentState {
   total_tokens?: number;
   /** 子代理转录最后一行的时刻（unix 毫秒）：重启后算「跑了多久」用它。 */
   ended_at?: number;
+  /**
+   * 这次 Agent 调用**根本没有起来**（CLI 直接回了 is_error）。
+   *
+   * 典型是并发子代理打满上限（`Concurrent subagent limit reached. …`）。这种调用
+   * 没有 agentId、没有转录目录，按 `subagents/*.jsonl` 枚举永远找不到它——只有
+   * 后端从主转录的 `tool_use` 里补。`agent_id` 为空，前端靠 `tool_use_id` 认领卡片。
+   */
+  failed?: boolean;
+  /** 这一条确实是 `Agent` / `Task` 调用（前端据此分「子代理」与「后台操作」）。 */
+  agent_call?: boolean;
+  /**
+   * `<task-notification>` 里那句结论（`completed` / `failed` / `stopped` / `killed` …）。
+   *
+   * **成败在磁盘上只有这一处**，而那条 user 行落在哪一页是随机的。分页把它翻出
+   * 窗口之后，前端只剩 `finished` 可用，而那是「收尾 ≠ 成功」的保守值——三个早就
+   * 跑完的子代理全都显示成「已停止」、灯不绿（用户截图报的）。所以后端整份扫描时
+   * 顺手记下结论，随这一页一起下发。
+   *
+   * 原样给、不在后端归一：状态词表（`normalize/task.ts` 的 `NOTIFY_STATUS`）是
+   * 实时与回放共用的那一张，多一份镜像就是又一次「两个说法」。
+   */
+  status?: string;
+  /**
+   * 发起这次 Agent 调用的时刻（unix 毫秒，主转录那条 `tool_use` 的时刻）。
+   *
+   * 给补建的占位卡用：拿「这一页最后一行」当发起时刻会算出 0 秒（截图里的
+   * `41.7M/0s`）。真实时刻只有主转录里有。
+   */
+  started_at?: number;
 }
 
 /** 子代理转录旁的 meta.json（读不到时后端不带这个字段）。 */
@@ -1137,6 +1294,85 @@ export interface BrowserStatus {
 }
 
 /**
+ * 内置 Office 运行时的状态快照（`GET /api/office`）。
+ *
+ * 与 BrowserStatus 是两条独立的功能，不共用类型：Office 没有「内核列表」这一层
+ * （只有一个预编译引擎），却有 browser 没有的「引擎后端」（native / wasm）。
+ */
+export interface OfficeStatus {
+  /** 运行时根目录（用户可以据此手工清理）。 */
+  root: string;
+  /** 固定的 libreoffice-kit 版本（CLI 与 Node API 都在这个包里）。 */
+  kit_version: string;
+  /** 固定预编译引擎包的版本（与 kit 版本不同步，kit 自己锁的是它）。 */
+  engine_version: string;
+  /** 当前平台对应的引擎包名；空表示这平台没有预编译引擎。 */
+  engine_package: string;
+  /** kit 与引擎都在磁盘上。 */
+  installed: boolean;
+  /** 解析到的 node / npm；空表示没找到。 */
+  node_path: string;
+  node_version: string;
+  npm_path: string;
+  /** 自检拿到的引擎后端：native / wasm / unavailable / ""（还没测）。 */
+  backend: string;
+  /** "" | downloading | installing | done | error | cancelled */
+  phase: string;
+  /** 当前动作（「正在下载 Office 引擎 …」），进度条上方那行字。 */
+  note: string;
+  error: string;
+  /** 磁盘上**别的** kit 版本目录（升级 ccweb 之后留下的）。 */
+  stale_versions: string[];
+  running: boolean;
+  /** 当前版本占用的字节数（0 表示没装）。 */
+  size_bytes: number;
+  /**
+   * 托管的 Python 库（生成 docx/xlsx/pptx 用）。
+   *
+   * 与引擎是**两件事**：引擎管「看效果 / 转格式 / 算公式」，Python 库管「生成」。
+   * 物理上它们在**同一次安装**里一起落盘（一次点击装齐），但状态要能分开看——
+   * 引擎装上了、库没装上时，「能不能生成」的答案是不行。
+   */
+  python: OfficePython;
+  /** 引擎装成功、Python 库没装上时的一句原因；空表示没有这个问题。 */
+  python_error?: string;
+  /**
+   * 中文字体（Noto Serif/Sans CJK SC）的状态。
+   *
+   * **单独一栏而不是并进 installed**：引擎是引擎、字体是字体。引擎装好、
+   * 字体没装时中文文档会整页豆腐块（LibreOffice 的替换链只认字族名能解析到的
+   * 字体，而 NAS 上通常没有中文衬线字体），而 `installed` 仍然为真。
+   * 没接字体管理器时这个字段缺席。
+   */
+  fonts?: OfficeFonts;
+}
+
+/** 托管中文字体的快照（`OfficeStatus.fonts`）。 */
+export interface OfficeFonts {
+  /** 钉住的 fonts-noto-cjk 包版本。 */
+  version: string;
+  installed: boolean;
+  running: boolean;
+  /** 最近一次安装失败的原因。 */
+  error?: string;
+  size_bytes: number;
+}
+
+/** 托管 Python 库的快照（`OfficeStatus.python`）。 */
+export interface OfficePython {
+  installed: boolean;
+  /** 我们自己定的运行时版本号（改它 = 让所有人重装）。 */
+  version: string;
+  /** 托管解释器路径；未安装时为空。 */
+  python: string;
+  /** 建 venv 用的基础 python3；空表示这台机器没有可用 Python。 */
+  base_python: string;
+  /** 固定的包表（名字 → 版本）。 */
+  packages: Record<string, string>;
+  size_bytes: number;
+}
+
+/**
  * 命令沙箱依赖（bubblewrap）的状态。
  *
  * 开关本身是设置项（`settings.sandbox_enabled`），这里只回答「这台机器上装没装、
@@ -1156,4 +1392,73 @@ export interface SandboxStatus {
   dir: string;
   /** 不可用的原因，可直接显示。 */
   note: string;
+}
+
+/**
+ * 托管语言运行时的状态快照（`GET /api/runtimes`）。
+ *
+ * 这两样东西以前都靠系统 PATH 里碰巧存在的那一份：node 来自应用商店的
+ * nodejs_v24（卸了就让内置浏览器与 Office 引擎全残），python3 来自 Debian 的
+ * EXTERNALLY-MANAGED 解释器（模型 pip 装什么都得 --break-system-packages）。
+ * 现在钉版本、校验摘要、落在数据目录下，**不回退系统**。
+ */
+export interface RuntimesStatus {
+  root: string;
+  /** 这台机器能不能托管（目前只支持 linux x64/arm64）。 */
+  supported: boolean;
+  node: RuntimeNode;
+  python: RuntimePython;
+  /** 三个步骤各自的进度 / 错误（互不影响）。 */
+  install: RuntimeInstall;
+  /** **任一步骤**在跑——据此决定要不要轮询。 */
+  running: boolean;
+  /** 「该装而没装」——对话页顶部据此挂常驻提示。 */
+  needed: boolean;
+}
+
+/** 可独立安装的步骤。与后端 runtimebin.Target* 同值。 */
+export type RuntimeTarget = "node" | "python" | "libs";
+
+/**
+ * 某一步骤的安装快照。三步各报各的：它们下载的东西不同（node tarball /
+ * CPython 归档 / PyPI wheel），失败原因也不同。做成一条流水线时，一次库装失败
+ * 会把装好的 node 一起清掉、三行全退回「未安装」。
+ */
+export interface RuntimeJobStatus {
+  /** "" | downloading | extracting | installing | done | error | cancelled */
+  phase: string;
+  note: string;
+  error: string;
+  running: boolean;
+}
+
+export interface RuntimeInstall {
+  node: RuntimeJobStatus;
+  python: RuntimeJobStatus;
+  /** venv 里那几个 Office 库。 */
+  libs: RuntimeJobStatus;
+}
+
+export interface RuntimeNode {
+  version: string;
+  installed: boolean;
+  path: string;
+  /** 官方 tarball 自带的 npm。 */
+  npm_path: string;
+  /** `node -v` 的实测输出；与 version 对得上才可信。 */
+  version_actual: string;
+  size_bytes: number;
+}
+
+export interface RuntimePython {
+  uv_version: string;
+  py_version: string;
+  /** uv 可执行路径。 */
+  uv_path: string;
+  installed: boolean;
+  path: string;
+  /** Office 那几个库所在的 venv 解释器——模型该用的就是它。 */
+  venv: string;
+  venv_installed: boolean;
+  size_bytes: number;
 }

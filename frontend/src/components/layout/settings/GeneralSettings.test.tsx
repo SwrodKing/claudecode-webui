@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import { GeneralSettings } from "./GeneralSettings";
 import { resetWaitLabelCache, setWaitLabel, waitLabel } from "../../../lib/waitLabel";
 import { resetBusyEnterCache } from "../../../lib/busyEnter";
+import { resetLinkOpenCache } from "../../../lib/linkOpen";
 import { useAppStore } from "../../../store/useAppStore";
 
 // 通用设置现在是「一行一项」的清单（对齐 DSH 的 Setting-Cell）：左边标题 + 说明、
@@ -15,6 +16,7 @@ describe("设置 → 通用", () => {
     localStorage.clear();
     resetWaitLabelCache();
     resetBusyEnterCache();
+    resetLinkOpenCache();
     saveSettings.mockClear();
     useAppStore.setState({
       settings: {
@@ -71,10 +73,37 @@ describe("设置 → 通用", () => {
     expect(screen.getByText(/回合进行中发送＝立刻并入本轮/)).toBeInTheDocument();
   });
 
+  // 对话里链接的去处：默认在右侧栏的浏览器标签里打开；也可以选浏览器新标签页
+  // （那是这条功能之前的行为）。只存本机，不调后端。
+  it("链接打开方式：默认侧栏标签，选浏览器标签页写本机偏好", async () => {
+    render(<GeneralSettings />);
+    expect(screen.getByRole("button", { name: "链接打开方式" }).textContent).toContain("侧栏标签");
+    expect(screen.getByText(/在右侧栏的浏览器标签里打开/)).toBeInTheDocument();
+
+    await act(async () => {
+      screen.getByRole("button", { name: "链接打开方式" }).click();
+    });
+    await act(async () => {
+      screen.getByRole("option", { name: "浏览器标签页" }).click();
+    });
+
+    expect(localStorage.getItem("ccweb-link-open")).toBe("browser");
+    // 说明跟着当前值走。
+    expect(screen.getByText(/在浏览器的新标签页里打开/)).toBeInTheDocument();
+    // 本机偏好，不进 settings.json。
+    expect(saveSettings).not.toHaveBeenCalled();
+  });
+
+  // 位置：紧挨在「快捷键」上一行（用户点名）。
+  it("链接打开方式排在快捷键上一行", () => {
+    render(<GeneralSettings />);
+    const titles = screen.getAllByText(/^(链接打开方式|快捷键)$/).map((el) => el.textContent);
+    expect(titles).toEqual(["链接打开方式", "快捷键"]);
+  });
+
   // 会话标题紧跟在字号下面（用户要求的位置）：它与 CLI 无关——宿主直接请求
   // 对话模型，不改任何进程启动参数，所以不属于「设置 → CLI」。
-  it("会话标题排在字号之后，选中「每条消息」落 title_cadence", async () => {
-    render(<GeneralSettings />);
+  it("会话标题排在字号之后，选中「每条消息」落 title_cadence", async () => {    render(<GeneralSettings />);
     const rows = screen.getAllByText(/^(字号|会话标题|过程展示)$/).map((el) => el.textContent);
     expect(rows).toEqual(["字号", "会话标题", "过程展示"]);
 

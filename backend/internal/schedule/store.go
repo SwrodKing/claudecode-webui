@@ -49,7 +49,7 @@ var ErrNotFound = errors.New("schedule: 任务不存在")
 // ErrTooMany 表示任务数已达 MaxTasks。
 var ErrTooMany = fmt.Errorf("schedule: 任务数已达上限 %d 条", MaxTasks)
 
-// 字段上限：面板（HTTP 接口）与模型（`ccweb mcp-schedule`）共用同一套。
+// 字段上限：面板（HTTP 接口）与模型（`ccweb mcp-ccweb`）共用同一套。
 //
 // 两处各写一份迟早漂移：面板挡住了超长内容、模型那条路照样能写进 10 MB 的指令，
 // 而这条指令会在到点那一刻原样塞进对话上下文。
@@ -156,7 +156,7 @@ type file struct {
 // Store 是 schedules.json 的读写入口。
 //
 // 每次操作前先看文件的 mtime/size，变了就重新读一遍再改。这样两个进程能共用
-// 同一份任务：主进程在用，`ccweb mcp-schedule` 子命令（模型创建提醒）也直接写
+// 同一份任务：主进程在用，`ccweb mcp-ccweb` 子命令（模型创建提醒）也直接写
 // 这个文件；只靠启动时读一次的话，一边写完另一边会把旧内容覆盖回去。
 type Store struct {
 	mu      sync.Mutex

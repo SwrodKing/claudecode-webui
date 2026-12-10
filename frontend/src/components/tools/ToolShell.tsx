@@ -149,28 +149,28 @@ export function ToolShell({ item, icon, title, subtitle, titleHint, status, dens
             <span
               title={titleHint}
               // 有摘要 / 路径行 → 让位（45% 上限）；都没有 → 占满剩余宽度，别提前截断。
-              className={`${titleSharesRow ? "max-w-[45%] shrink-0" : "min-w-0 flex-1"} truncate text-[11.5px] font-medium ${
+              className={`${titleSharesRow ? "max-w-[45%] shrink-0" : "min-w-0 flex-1"} truncate chat-secondary font-medium ${
                 item.isError ? "text-danger" : "text-ink-2"
               }`}
             >
               {title}
             </span>
             {textSubtitle !== undefined && (
-              <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">{textSubtitle}</span>
+              <span className="min-w-0 flex-1 truncate font-mono chat-tertiary text-muted">{textSubtitle}</span>
             )}
           </button>
           {/* 节点形式的补充信息（文件路径 + 体积 + 增删行）：占住剩余宽度、**左对齐**紧跟
               在操作名之后；它内部的各段自己 `truncate`。 */}
           {subtitleNode && <span className="flex min-w-0 flex-1 justify-start">{subtitle}</span>}
           {item.progressNote && item.result === undefined && (
-            <span className="shrink-0 text-[10.5px] text-warn">{item.progressNote}</span>
+            <span className="shrink-0 chat-caption text-warn">{item.progressNote}</span>
           )}
           {/* 紧凑行**不写「完成」**：这一行是过程的游标，一屏里十几行、每行尾部都挂一个
               同样的灰字，读起来是一列噪音，而「完成了」本来就是这个列表的常态——异常
               （运行中 / 失败 / 已停止）才需要被看见，安静的那一档不该占位置。
               详细模式的卡片照旧带状态胶囊：那是单张卡片的读数，不是列表里的重复。 */}
           {badge.tone !== "ok" && (
-            <span className={`ml-auto shrink-0 text-[10.5px] ${denseTone[badge.tone]}`}>{badge.label}</span>
+            <span className={`ml-auto shrink-0 chat-caption ${denseTone[badge.tone]}`}>{badge.label}</span>
           )}
         </div>
         {open && <div className="border-t border-line/70 pt-1.5 pb-1">{children}</div>}
@@ -184,7 +184,7 @@ export function ToolShell({ item, icon, title, subtitle, titleHint, status, dens
         item.isError ? "border-rose-300 dark:border-rose-900" : "border-line"
       }`}
     >
-      <div className="flex items-center gap-2 border-b border-line bg-panel/60 px-3 py-2 text-[12px]">
+      <div className="flex items-center gap-2 border-b border-line bg-panel/60 px-3 py-2 chat-reading">
         <span className="shrink-0 text-muted">{icon}</span>
         {/* 同紧凑行：只有真的还有摘要要显示时，标题才让出那 50%。 */}
         <span
@@ -199,11 +199,11 @@ export function ToolShell({ item, icon, title, subtitle, titleHint, status, dens
           <span className="flex min-w-0 flex-1 justify-start">{subtitle}</span>
         ) : (
           textSubtitle !== undefined && (
-            <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted">{textSubtitle}</span>
+            <span className="min-w-0 flex-1 truncate font-mono chat-tertiary text-muted">{textSubtitle}</span>
           )
         )}
         {item.progressNote && item.result === undefined && (
-          <span className="min-w-0 shrink-0 truncate text-[10.5px] text-warn">{item.progressNote}</span>
+          <span className="min-w-0 shrink-0 truncate chat-caption text-warn">{item.progressNote}</span>
         )}
         <span className={`ml-auto shrink-0 rounded-full px-2 py-0.5 text-[10px] ${badge.className}`}>
           {badge.label}

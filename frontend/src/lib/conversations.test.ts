@@ -10,6 +10,7 @@ import {
   localArchiveBlockers,
   pinnedFirst,
   samePath,
+  sessionRunning,
   sortByRecent,
   timeValue,
   workspaceFor,
@@ -168,6 +169,31 @@ describe("conversationStatus", () => {
 
   it("进程已经不在时，残留的完成标记仍然显示绿点", () => {
     expect(conversationStatus({ pending: 0, live: false, done: true })).toBe("done");
+  });
+});
+
+describe("sessionRunning", () => {
+  it("busy / starting 算在跑，其余不算", () => {
+    expect(sessionRunning("busy", undefined)).toBe(true);
+    expect(sessionRunning("starting", undefined)).toBe(true);
+    expect(sessionRunning("ready", undefined)).toBe(false);
+    expect(sessionRunning("closed", undefined)).toBe(false);
+    expect(sessionRunning(undefined, undefined)).toBe(false);
+  });
+
+  it("states 缺席时回落到 sessions 那份快照", () => {
+    // 进入一条别的设备正在跑的对话：`states` 要等 WS 快照才有，这时不能判成空闲
+    // （判成空闲 ⇒ 尾轮收进「已完成」⇒ 收起行与改动卡闪一下）。
+    expect(sessionRunning(undefined, "busy")).toBe(true);
+    expect(sessionRunning(undefined, "starting")).toBe(true);
+    expect(sessionRunning(undefined, "ready")).toBe(false);
+  });
+
+  it("states 有值就以它为准，不被过时的列表快照盖掉", () => {
+    // 列表是几秒前的快照：这一轮刚刚跑完（states=ready），列表里还写着 busy。
+    expect(sessionRunning("ready", "busy")).toBe(false);
+    // 反过来：这一轮刚开跑（states=busy），列表里还是 ready。
+    expect(sessionRunning("busy", "ready")).toBe(true);
   });
 });
 

@@ -289,8 +289,12 @@ type Manager struct {
 
 	// capMu/caps 缓存「某个 claude 二进制是否认识某个参数」：面板能切换版本，
 	// 给旧版本传未知参数会直接起不来，所以探测一次并缓存。
-	capMu sync.Mutex
-	caps  map[string]bool
+	//
+	// capInflight 让同一个 (二进制, 参数) 的并发探测合并成一次：冷启动时一次点开
+	// 6 条对话会各自探测 5 个 flag，不合并就是 30 个 `claude --help` 同时跑。
+	capMu       sync.Mutex
+	caps        map[string]bool
+	capInflight map[string]chan struct{}
 
 	closing chan struct{}
 }
@@ -445,6 +449,16 @@ func (m *Manager) Rename(oldID, newID string) bool {
 }
 
 // createOnce 让同一个 key（会话 id 或目录）的并发创建共享一次结果。
+// createOnce 让同一个 key（会话 id 或目录）的并发创建共享一次结果。
+//
+// **清理必须在 defer 里做**：`fn` 可能 panic（`process.Args` 里的 mustMarshal、
+// 将来的 nil 解引用都算）。以前 delete 与 close(done) 都写在 fn() 之后，panic 展开
+// 时两者都不执行 → `m.creating[key]` 永久残留 → 之后所有同 id / 同 cwd 的
+// Resume / StartFresh / Ensure 都卡在 `<-prev.done` 上（没有超时），HTTP 请求永久
+// 挂起，该 id 再也起不来进程，只能重启 ccweb。
+//
+// panic 本身照旧向上抛（那是编程错误，不该被吞），但走到这里的等待者会被放行、
+// 拿到零值 Info 与 errCreatePanicked。
 func (m *Manager) createOnce(key string, fn func() (Info, error)) (Info, error) {
 	m.createMu.Lock()
 	if prev, ok := m.creating[key]; ok {
@@ -456,12 +470,18 @@ func (m *Manager) createOnce(key string, fn func() (Info, error)) (Info, error) 
 	m.creating[key] = cur
 	m.createMu.Unlock()
 
-	cur.info, cur.err = fn()
-
-	m.createMu.Lock()
-	delete(m.creating, key)
-	m.createMu.Unlock()
-	close(cur.done)
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				cur.info, cur.err = Info{}, fmt.Errorf("manager: 创建会话时发生 panic: %v", r)
+			}
+			m.createMu.Lock()
+			delete(m.creating, key)
+			m.createMu.Unlock()
+			close(cur.done)
+		}()
+		cur.info, cur.err = fn()
+	}()
 	return cur.info, cur.err
 }
 
@@ -662,15 +682,7 @@ func (m *Manager) Info(id string) (Info, bool) {
 	if !ok {
 		return Info{}, false
 	}
-	info := infoOf(s)
-	if mt, ok := m.metas[id]; ok {
-		info.Provider = mt.Provider
-		info.Model = mt.Model
-		info.Effort = mt.Effort
-		info.Mode = mt.Mode
-		info.PermissionMode = mt.PermissionMode
-	}
-	return info, true
+	return m.infoWithMeta(id, s), true
 }
 
 // NoteModelSwitch 记下一次**运行中**的模型热切换（WS 的 `model` 控制请求）。
@@ -723,14 +735,7 @@ func (m *Manager) infoByID(id string) (Info, bool) {
 	if !ok || s.State() == session.StateClosed {
 		return Info{}, false
 	}
-	info := infoOf(s)
-	if mt, ok := m.metas[id]; ok {
-		info.Provider = mt.Provider
-		info.Model = mt.Model
-		info.Effort = mt.Effort
-		info.Mode = mt.Mode
-	}
-	return info, true
+	return m.infoWithMeta(id, s), true
 }
 
 // findByCwd 返回该目录下最近活跃的存活会话。
@@ -948,6 +953,11 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 	if resumeID == "" && !fork {
 		sess.MarkFresh()
 	}
+	// 把「启动时用的是哪一档」告诉会话：`resolveReportedMode` 靠它把 CLI 报回来的
+	// 原生值折回项目档位。不告诉的话，进程按「仅查看」（--permission-mode dontAsk）
+	// 起来、首回合 init 报 dontAsk，网关会把原生值写进 conversations.json，下一次
+	// 重开就没有沙箱了——而界面仍显示「仅查看」（见 NoteLaunchMode 的注释）。
+	sess.NoteLaunchMode(permissionMode)
 
 	m.mu.Lock()
 	m.sessions[id] = sess
@@ -969,12 +979,10 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 		return Info{}, err
 	}
 
-	info := infoOf(sess)
-	info.Provider = cfgSet.Selected.Provider
-	info.Model = model
-	info.Effort = effort
-	info.Mode = mode
-	return info, nil
+	// 返回值也要带 meta：fork 的网关路径靠 `info.PermissionMode` 把档位落进新对话的
+	// 记录（见 handleForkConversation），这里漏了它，分叉出来的「仅查看」对话下一次
+	// 被拉起就回落全局默认——无沙箱、可写，而界面上仍写着只读。
+	return m.infoWithMeta(id, sess), nil
 }
 
 // SessionsUsing 返回从 bin 启动、仍在运行的会话 id（按字典序，便于比对）。
@@ -1017,6 +1025,14 @@ func (m *Manager) CloseSessionsUsing(bin string) []string {
 }
 
 // Get 按 id 取会话。
+//
+// **口径与 `List` / `infoByID` 不同：这里连已退出的会话也返回**（它只查 map，
+// 不看 State）。这是刻意的——`Get` 的调用方多数是「我要对这个会话对象做一件事」
+// （回审批、停任务、读挂起表、归档活动清单），进程刚退出但对象还在的那一刻，
+// 那些操作要么无害、要么能给出更准确的原因；而 `List` / `infoByID` 回答的是
+// 「这条对话现在活着吗」，必须把 closed 当不存在。
+//
+// 新增调用方前先想清楚要哪一个：要「活着吗」用 `infoByID`，要「这个对象」用 `Get`。
 func (m *Manager) Get(id string) (*session.Session, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1043,14 +1059,7 @@ func (m *Manager) List() []Info {
 		if s.State() == session.StateClosed {
 			continue
 		}
-		info := infoOf(s)
-		if mt, ok := m.metas[id]; ok {
-			info.Provider = mt.Provider
-			info.Model = mt.Model
-			info.Effort = mt.Effort
-			info.Mode = mt.Mode
-		}
-		out = append(out, info)
+		out = append(out, m.infoWithMeta(id, s))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out
@@ -1248,6 +1257,25 @@ func infoOf(s *session.Session) Info {
 		CreatedAt:  s.CreatedAt,
 		LastActive: s.LastActive(),
 	}
+}
+
+// infoWithMeta 在 infoOf 之上补 meta 里的启动参数。调用方必须持 m.mu。
+//
+// **四个出口必须共用它**：Info / infoByID / List / createWith 以前各写一遍
+// 「Provider/Model/Effort/Mode」，于是 `PermissionMode` 在 createWith、infoByID、
+// List 里都漏了。后果不是显示问题：网关 `handleForkConversation` 拿
+// `info.PermissionMode` 落盘，那个字段恒为空 → 分叉出来的「仅查看」对话重开时
+// 回落全局默认（无沙箱、可写）。新增 meta 字段时只改这一处，四个出口自动一致。
+func (m *Manager) infoWithMeta(id string, s *session.Session) Info {
+	info := infoOf(s)
+	if mt, ok := m.metas[id]; ok {
+		info.Provider = mt.Provider
+		info.Model = mt.Model
+		info.Effort = mt.Effort
+		info.Mode = mt.Mode
+		info.PermissionMode = mt.PermissionMode
+	}
+	return info
 }
 
 // newUUID 生成 RFC 4122 v4 UUID；claude 的 --session-id 要求这个格式。

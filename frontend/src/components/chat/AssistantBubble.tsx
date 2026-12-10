@@ -82,14 +82,16 @@ export function AssistantBubble({
   const canFork = Boolean(onFork) && !streaming && text.trim() !== "";
   return (
     <div className="relative">
-      <div className="text-ink">
+      {/* `data-quote-source`：这段是「模型说的话」，选中它才该出现「引用文本」
+          （见 `SelectionQuote` 的说明）。工具卡片、代码块不带这个标记。 */}
+      <div className="text-ink" data-quote-source>
         <Markdown text={text} />
         {streaming && <span className="ml-0.5 inline-block h-3.5 w-1.5 translate-y-0.5 rounded-sm bg-brand opacity-80" />}
       </div>
       {/* 复制、分叉与本轮用量常驻可见，不再只靠 group-hover：触屏没有 hover，
           手机上等于没有入口。这行始终占高度，出现与否不会让消息上下跳。 */}
       {!streaming && (canCopy || canFork || parts.length > 0) && (
-        <div className="mt-1 flex items-center gap-1 text-[10.5px] text-faint">
+        <div className="mt-1 flex items-center gap-1 chat-caption text-faint">
           {canCopy && <CopyButton text={copyText ?? text} label={t("复制回复", "Copy reply")} />}
           {canFork && onFork && <ForkButton onFork={onFork} label={t("从这条回复分叉", "Fork from this reply")} />}
           {parts.length > 0 && (

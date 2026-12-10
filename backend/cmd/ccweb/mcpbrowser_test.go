@@ -50,6 +50,26 @@ func TestBrowserToolDefsCoverRunnerCommands(t *testing.T) {
 	}
 }
 
+// 「没有搜索时用浏览器兜底」只能写在浏览器的 instructions 里：内置搜索没配密钥时
+// 整条服务被 EnsureSearchMCP 摘掉，它那条 instructions 压根不存在，模型只会看到
+// 「没有联网工具」然后凭记忆答。所以这一段是契约，不能当普通文案删掉。
+func TestBrowserHandshakeExplainsSearchFallback(t *testing.T) {
+	resp, ok := handleBrowserRPC(nil, rpcRequest{ID: json.RawMessage(`1`), Method: "initialize"})
+	if !ok {
+		t.Fatal("initialize 没有回包")
+	}
+	result, _ := resp.Result.(map[string]any)
+	s, _ := result["instructions"].(string)
+	if s != browserInstructions {
+		t.Fatalf("initialize 必须带 instructions: %q", s)
+	}
+	for _, want := range []string{"web_search", "browser_close", "browser_open", "browser_text"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("instructions 缺 %q: %q", want, s)
+		}
+	}
+}
+
 // MCP 参数用 snake_case（与另两个内置服务一致），驱动进程用 camelCase；
 // 映射写错的表现是「参数传了但没生效」，很难从错误里看出来。
 func TestBrowserArgsMapping(t *testing.T) {

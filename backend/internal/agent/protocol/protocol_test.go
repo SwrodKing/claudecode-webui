@@ -290,6 +290,41 @@ func TestIsTurnInit(t *testing.T) {
 	}
 }
 
+// TestQueuedTurnCount 钉住「这一轮完了但下一轮马上开始」的唯一信号。
+//
+// 实测 2.1.337 两条 result 逐字相同、只有这一个字段不同：
+//
+//	插话打断本轮 → is_error:true + error_during_execution + aborted_streaming + queued_turn_count:1
+//	用户按 Esc   → 同上，但 queued_turn_count:0
+//
+// 会话用它把插话的交棒从「用户停手」里捞回来（见 session.handleLine 的 result 分支）。
+func TestQueuedTurnCount(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		line string
+		want int
+	}{
+		{
+			"插话打断本轮",
+			`{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","queued_turn_count":1}`,
+			1,
+		},
+		{
+			"用户按 Esc",
+			`{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","queued_turn_count":0}`,
+			0,
+		},
+		{"字段缺席（老版本 / 诊断转录）", `{"type":"result","subtype":"success"}`, 0},
+		{"负数不是合法队列", `{"type":"result","subtype":"success","queued_turn_count":-1}`, 0},
+		{"不是 result", `{"type":"system","subtype":"init","queued_turn_count":3}`, 0},
+		{"broken", `{`, 0},
+	} {
+		if got := QueuedTurnCount([]byte(tc.line)); got != tc.want {
+			t.Fatalf("%s: QueuedTurnCount = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestInitPermissionMode(t *testing.T) {
 	if got := InitPermissionMode([]byte(`{"claude_code_version":"2.1.325","current_permission_mode":"default"}`)); got != "default" {
 		t.Fatalf("InitPermissionMode = %q", got)

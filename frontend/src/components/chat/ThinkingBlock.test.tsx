@@ -74,6 +74,20 @@ describe("ThinkingBlock 的 Markdown 渲染", () => {
     expect(container.querySelector(".italic")).toBeNull();
   });
 
+  // 思考正文比回答正文低一档，且必须**跟着字号设置走**：以前是写死的 12px +
+  // 六条 `[&_h1]:text-[13px]` 任意变体，字号调大之后思考还是 12px、里面却冒出
+  // 13px 的标题。现在整条阶梯由 `.chat-reading` 重定义变量接管。
+  it("正文挂 chat-reading 档位类，标题阶梯交给 CSS 变量", () => {
+    const { container } = render(<ThinkingBlock text={"## 小标题\n\n正文"} />);
+    fireEvent.click(screen.getByRole("button", { name: /思考/ }));
+    const root = container.querySelector(".chat-reading")!;
+    expect(root).not.toBeNull();
+    // 标题自己不再带写死的字号类（那是会跟设置脱钩的那一类）。
+    const h2 = container.querySelector("h2")!;
+    expect(h2.className).toContain("chat-heading-2");
+    expect(h2.className).not.toMatch(/text-\[\d/);
+  });
+
   // 流式光标要贴在正文末尾：作为兄弟节点挂进来会多占一行（space-y 的间距 +
   // 块级盒子），看起来像文末空了一行、光标自己浮在下面。
   it("流式光标挂在最后一个块内部", () => {

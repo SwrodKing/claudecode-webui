@@ -31,7 +31,17 @@ export type ToolCategory =
   | "plan"
   | "ask"
   | "tools"
-  | "analysis";
+  | "analysis"
+  /**
+   * 上下文注入（`InjectItem`）。对齐 DSH 的 `ProcessActivity` 里的 `context`：
+   * **一组成员全是注入时才计这一类**，混在工具调用里则是透明的（见 `groupCategories`）。
+   *
+   * 理由是「组头要说人话」：一轮里「读了 3 个文件 + 注入环境说明」时，组头写
+   * 「已读取文件」就够了，把「已注入上下文」并列进去只会稀释它；而只有注入的那一组
+   * （一次请求发出前的 10 项配置）必须有个名字，否则组头会退回「已完成分析」——那
+   * 是假话，模型这会儿什么都没分析。
+   */
+  | "context";
 
 const CATEGORY_BY_TOOL: Record<string, ToolCategory> = {
   Read: "read",
@@ -110,6 +120,11 @@ const CATEGORY_TEXT: Record<ToolCategory, { running: [string, string]; done: [st
   ask: { running: ["正在向你提问", "Asking you"], done: ["向你提出了问题", "Asked you"] },
   tools: { running: ["正在调用工具", "Calling tools"], done: ["已调用工具", "Called tools"] },
   analysis: { running: ["正在分析请求", "Analyzing the request"], done: ["已完成分析", "Finished analyzing"] },
+  // **只有「已完成」那一档会被读到**：注入是 CLI 在请求发出前就拼进 prompt 的，
+  // 没有「正在进行中」这种状态（DSH 的
+  // `RunningProcessActivity = Exclude<ProcessActivity, 'context'>` 是同一条）。
+  // `running` 那份永远走不到，写成同值只是为了让这张表类型完整。
+  context: { running: ["已注入上下文", "Injected context"], done: ["已注入上下文", "Injected context"] },
 };
 
 export type ProcessEntry =
@@ -187,7 +202,10 @@ export function isStopResult(result: Item): boolean {
  * 气泡由 `MessageList` 另外从同一个 Item 派生，**别为了气泡把它从过程里摘出去**。
  */
 export function isProcessItem(item: Item): boolean {
-  return item.kind === "tool" || item.kind === "thinking";
+  // 注入也算过程：它和思考 / 工具一样是「模型为这一轮做了哪些准备」的一部分，
+  // 收起时该跟着一起收（对齐 DSH：`context` 就是 `ProcessActivity` 的一个分类）。
+  // 不认的话，一轮收起之后界面上仍会留着那几行注入提示，看起来像没收干净。
+  return item.kind === "tool" || item.kind === "thinking" || item.kind === "inject";
 }
 
 /**
@@ -210,7 +228,21 @@ export function buildProcessRows(items: Item[], group = true): ProcessEntry[] {
       const run = items.slice(i, end + 1);
       // 纯思考的连续块合并成一行就够了（见下面的 thinking 分支），成组只给「有工具」的过程：
       // 一整组只有「已完成分析」四个字，不如直接显示思考行 + 首行预览。
-      if (group && run.length >= 2 && run.some((it) => it.kind === "tool")) {
+      //
+      // **纯注入的一组永远成组**（不看档位）：一次请求前会连着写十项注入（环境 / 技能 /
+      // AGENTS.md 全文 / 沙箱规则…），逐条摊开就是十行，而它们说的是同一件事——
+      // 「这一轮准备了什么」。DSH 也是这个口径：`processActivity` 里一整组全是 context
+      // 时只出一个 `context` 计数，组头一句「已注入上下文」，点开才看逐项。
+      //
+      // 与工具组不同，这里**不传 `group` 门**：`group` 是「简洁档才折组」的开关，而
+      // 标准档把十行注入平铺出来不是「更多信息」，是十行几乎一样的旁注。工具卡片平铺
+      // 有意义（每一步的命令、路径各不相同、要单独看），注入平铺没有。
+      //
+      // `思考 + 注入` 那种混合不成组：组头拼不出人话——注入不计入类别计数，组头会
+      // 退回「已完成分析」。
+      const allInject = run.every((it) => it.kind === "inject");
+      const hasTool = run.some((it) => it.kind === "tool");
+      if (run.length >= 2 && (allInject || (group && hasTool))) {
         rows.push({ type: "process", key: `process-${item.id}`, start: i, items: run });
         i = end + 1;
         continue;
@@ -249,6 +281,14 @@ export function groupCategories(items: Item[]): Array<{ category: ToolCategory; 
     if (current) current.count += 1;
     else counts.set(category, { count: 1, first: index });
   });
+  // 注入只在**整组都是注入**时算一类（对齐 DSH 的
+  // `nodes.every(node => node.kind === 'context')`）。混着工具时它是一个透明的
+  // 旁注：工具组头说的是「读了什么、跑了什么」，把「已注入上下文」并列进去只会
+  // 稀释它。而纯注入的那一组必须有个名字，否则组头退回「已完成分析」——模型这会
+  // 儿什么都没分析。
+  if (items.length > 0 && items.every((item) => item.kind === "inject")) {
+    counts.set("context", { count: items.length, first: 0 });
+  }
   return [...counts.entries()]
     .sort((a, b) => b[1].count - a[1].count || a[1].first - b[1].first)
     .map(([category, value]) => ({ category, count: value.count }));
@@ -407,7 +447,10 @@ export function replyDividerIds(done: Item[], hidden?: Set<string>, settled = tr
       crossed = true;
       continue;
     }
-    if (item.kind !== "assistant" || !item.text.trim()) continue;
+    // `apiError` 不是模型说的话（见 `lib/model` 的字段说明）：它不占「正文段」的位置。
+    // 算进来的话，一轮末尾挂一条上游报错就会让真正的回答变成「过渡正文」——
+    // 收起态下被藏掉，界面上只剩一张错误卡片。
+    if (item.kind !== "assistant" || item.apiError || !item.text.trim()) continue;
     if (hidden?.has(item.id)) continue;
     replies.push(item.id);
     hadProcessBefore.push(crossed);
@@ -478,7 +521,10 @@ export function hiddenReplyIds(items: Item[], collapsed: readonly boolean[]): Se
     const replies: Item[] = [];
     for (let i = start; i < end; i += 1) {
       const item = items[i];
-      if (item.kind === "assistant" && item.text.trim()) replies.push(item);
+      // `apiError` 不算正文段（与 `replyDividerIds` 同一个理由）：它是「这轮没跑成」的
+      // 提示，不是模型的输出。算进来的话，末尾挂一条报错就会把真正的回答当成过渡正文
+      // 藏起来，收起态下只剩一张错误卡片。
+      if (item.kind === "assistant" && !item.apiError && item.text.trim()) replies.push(item);
     }
     for (const reply of replies.slice(0, -1)) hidden.add(reply.id);
   });
@@ -525,24 +571,73 @@ export function replyCopy(items: Item[], id: string, finished = true): string | 
  * init 与思考」，中间那条 result 就成了「最后一条内容之后有 result」——按它判结束的话，
  * 收起行会先闪一下「已完成」再被推翻（实测约 1 秒）。
  *
- * 判据：这条 `result` 之前**紧挨着**一条插话，中间什么内容都没有。插话之后还有回答 /
- * 思考 / 工具，就说明那一段真的跑完了（那一轮的活干完了），该收就收。
+ * **两种交棒，判据不同：**
  *
- * **出错 / 被中断的 `result` 不算交棒**：那种情况下这一轮是真的停了，收起行该出来，
- * 耗时也该报。
+ * ① **插话落在工具调用之间**（本轮被 absorb）：CLI 把命令挪到后台、消息并进当前回合，
+ *    这一轮照常跑下去，直到真跑完才发 result。那种 result 是 `success` + 段里紧挨着
+ *    一条插话——按下面的「往前找第一条有内容的条目」判。
+ *
+ * ② **插话落在模型正在写正文/思考时**：CLI 直接中断本轮，发一条**长得跟用户按 Esc
+ *    一模一样**的 result，然后几十毫秒后开新一轮。实测 2.1.337 两条 result 逐字相同：
+ *
+ *        插话打断：{"is_error":true,"subtype":"error_during_execution",
+ *                   "terminal_reason":"aborted_streaming","queued_turn_count":1}
+ *        用户 Esc：{"is_error":true,"subtype":"error_during_execution",
+ *                   "terminal_reason":"aborted_streaming","queued_turn_count":0}
+ *
+ *    唯一的区分是 `queued_turn_count`（收尾时还压着几条用户消息）。按 `isError` /
+ *    subtype 一律当成「真的停了」的话，插话那一刻收起行会挂出来、1 秒后被 init 推翻
+ *    ——正是用户截图报的「短暂显示已完成」。所以 `queuedTurns > 0` 要**越过**下面
+ *    那条「出错/中断不算交棒」的排除。
+ *
+ * **但 `queuedTurns > 0` 不等于「紧挨着插话」**：用户在一轮结束时连发两条普通消息，
+ * 第一条的 result 也会带 `queued_turn_count:1`。那种情况后面**没有插话**，这一轮确实
+ * 跑完了，收起行该出来——所以仍然要求往前找到的那一条是插话。
+ *
+ * **越过 `assistant` 只在「这条 result 自己就是中断形状」时做**：插话落在模型正在写
+ * 正文时，CLI 会把**被打断前已经生成的那段正文**以完整 `assistant` 帧补发下来，而它的
+ * 到达顺序在本地插话气泡之后（本地气泡是乐观插入，插话那一刻就落地了；CLI 那条
+ * assistant 要等中断生效后才发）。实测 2.1.337 的消息流是：
+ *
+ *    user(问题) → user(插话, 本地) → assistant(被截断的正文) → result(queued_turn_count:1)
+ *
+ * 按「撞到 assistant 就 return false」判，交棒认不出来——收起行照样闪一下「已完成」，
+ * 用户截图报的就是这个。那条 assistant 属于**被打断的那一段**，不是「这一轮跑完了」，
+ * 所以这里要越过它继续往前找轮头的插话。
+ *
+ * **但只在 result 自己就是中断形状时才越过**：`queuedTurns > 0` 也出现在「插话之后
+ * 这一轮跑完了、队列里还压着下一条」的正常收尾上（那种 result 是 `success`），那条
+ * assistant 是**真回答**，越过它去认交棒会让收起行永远不出现。判据是
+ * `result.isError || looksInterrupted`——插话打断本轮的两种形态（`aborted_streaming` /
+ * `aborted_tools`）都是这个形状，而正常跑完的 `success` 不是。
+ *
+ * 越过 assistant 之后仍然**工具/思考不越过**：那种形态走的是第①分支（本轮被 absorb、
+ * 接着跑），越过它们只会把「插话之后真的干了活」也误判成交棒。
  *
  * 纯函数，`resultIndex` 是这条 result 在同一个 `items` 里的下标。
  */
 export function handoffResult(items: Item[], resultIndex: number): boolean {
   const result = items[resultIndex];
   if (result?.kind !== "result") return false;
-  if (result.isError === true) return false;
   const sub = (result.subtype ?? "").toLowerCase();
-  if (sub.includes("interrupt") || sub.includes("abort") || sub.includes("cancel")) return false;
-  // 从 result 往前找第一条「有内容」的条目：必须是插话，中间隔着思考/工具/回答都不算。
+  const looksInterrupted = sub.includes("interrupt") || sub.includes("abort") || sub.includes("cancel");
+  // 队列里还压着用户的消息：这一轮只是被打断给下一条让路，不是终点。
+  const queued = (result.queuedTurns ?? 0) > 0;
+  // 中断/出错形状：没有队列数时这就是真的停手（用户按 Esc）。
+  const cutShort = result.isError === true || looksInterrupted;
+  if (!queued && cutShort) return false;
+  // 被打断后又补发下来的那段正文排在本机气泡之后，要越过它才能找到插话。
+  const skipAssistants = queued && cutShort;
+  // 从 result 往前找第一条「有内容」的条目：必须是插话。
+  // 跨过 result 就是上一轮的事；工具/思考说明这一轮在插话之后真的干过活。
   for (let i = resultIndex - 1; i >= 0; i -= 1) {
     const item = items[i];
-    if (isProcessItem(item) || item.kind === "assistant" || item.kind === "result") return false;
+    if (item.kind === "result") return false;
+    if (isProcessItem(item)) return false;
+    if (item.kind === "assistant") {
+      if (!skipAssistants) return false;
+      continue;
+    }
     if (item.kind === "user") return item.interjected === true;
   }
   return false;

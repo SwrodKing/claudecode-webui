@@ -12,13 +12,13 @@
 - **服务端先发 `error`/`exit` 再关连接时，前端不能把状态覆盖成 `closed`**：`TerminalConnection`
   记住最后一次状态，保留真正的失败原因。
 - **右侧栏是「开始页 + 标签页」**（对齐 DSH）：没开标签时是开始页（工作区文件 / Git /
-  执行轨迹 / 新建终端四张卡片，两列网格），**不要自动开「文件」标签**；点卡片才开标签。
-  顶部一排标签，文件 / Git / 轨迹各是单例（已开就切过去），
+  执行轨迹 / 新建终端 / 浏览器五张卡片，两列网格），**不要自动开「文件」标签**；点卡片才开标签。
+  顶部一排标签，文件 / Git / 轨迹 / 浏览器各是单例（已开就切过去），
   终端**每个会话各占一个标签**（`bash`、`bash 2`…），**每个文件也各占一个标签**
   （`file` 种类，标题是文件名、图标按扩展名给：从对话里点文件路径或图片灯箱的
   「在右侧栏打开」都开它，同一个文件再点只切回去。**不要退回「文件」标签里的预览态**
   ——那会把树临时换掉、第二个文件顶掉第一个，翻不回去），标签自带 × 关闭。
-  顶部 `+` **不是菜单，是回到开始页**（`active === ""` 即开始页）：四个入口已经在那四张
+  顶部 `+` **不是菜单，是回到开始页**（`active === ""` 即开始页）：五个入口已经在那五张
   卡片上，再摆一份下拉菜单等于同一件事两个入口。开始页自己不显示 `+`（点了不会有变化）。
   **开始页只是盖在标签面板上面一层**，标签面板照旧只隐藏不卸载（理由同上一条：
   终端里挂着 PTY）；「关掉所有标签回开始页」与「点 `+` 回开始页」是两种状态。
@@ -44,6 +44,69 @@
     所在的轮、必要时扩大「最近 N 条」窗口，再滚过去；目标被「仅最终回答」藏掉时退到这一轮
     的轮头。请求**不由消费方清空**（子代理标签里那份 `MessageList` 也是同一个 store 的
     消费者，谁先挂载谁清掉的话主对话就永远收不到这次跳转），只按 seq 去重。
+- **浏览器标签是 iframe，不是反向代理 / 不是无头浏览器**（`components/right/BrowserPanel`
+  + `lib/browserUrl.ts`）：右侧栏第五张卡片，顶部后退 / 前进 / 刷新 + 地址栏，下面是网页。
+  五条口径，别改：
+  - **不引第二种内核、不加第三种监听、不做 `/api/browser/proxy`**。反向代理要剥
+    `X-Frame-Options` / `frame-ancestors`、重写绝对路径与 cookie 域，还会把「服务端替
+    任何人取任意 URL」做成一个必须自己防 SSRF 的入口；无头浏览器那里已经有
+    `internal/browserbin`（给模型用的），而它对 NAS 是几百 MB 常驻，与坑库
+    「不要改成常驻浏览器」相冲突。
+  - **地址来自模型输出，统一过 `normalizeBrowserUrl`**：只放行 http(s)，`javascript:` /
+    `data:` / `file:` 一律拒绝。存档（localStorage）也是不可信输入，恢复时同样归一化，
+    认不出就丢掉这条标签——不要把那条串塞进 `iframe src`。
+  - **没写协议时按主机补，而且 IP 与域名补的不一样**：域名补 `https`，IP / IPv6 /
+    `localhost` / 单标签主机名（`nas:5000`）补 `http`。局域网设备与开发服务器几乎都没有
+    证书，给它们补 https 的结果是「明明开着的服务打不开」，而错误页上完全看不出是协议
+    猜错了。判据是「主机名里有没有点号」+ IPv4/IPv6 字面量，不要退回「一律 https」。
+    另外 IPv4 必须**单独一条正则**：域名那条要求末段 ≥2 个字母，`192.168.1.5` 会被它
+    整条拒掉（用户看到的是「输 IP 没反应」）。地址栏**始终显示协议**（只去末尾斜杠）：
+    `http://` 与 `https://` 是两个结果不同的地址，那是用户唯一能看出区别的地方。
+  - **iframe 必须带 `sandbox`，且必须给 `allow-same-origin`**（2026-12 修正，别改回去）：
+    不给它时文档处于**不透明源**（`origin=null`），`localStorage` 与 `document.cookie`
+    一访问就抛 `SecurityError`（实测 Chromium 159），而 Next.js 那类应用启动时就读
+    localStorage —— 整页崩成
+    「Application error: a client-side exception has occurred」，且页面里自己什么都说
+    不出来。代价是同源 + `allow-scripts` 是 sandbox 的已知逃逸口（页面里的脚本能摘掉
+    自己那个 iframe 的 sandbox），所以**本应用自身的地址一律不许进 iframe**：入口统一过
+    `canFrameUrl`（`lib/browserUrl`），`isSameOriginAsApp` 按 `window.location.origin`
+    （含端口）比。这条判定是整套安全边界的全部依据，三处调用方（`Markdown` 的
+    `InlineLink`、`BrowserPanel.submit`、`RightSidebar.openBrowserTab`）一个都不能漏。
+  - **30x 由 iframe 自己跟随**（浏览器行为），但**地址栏不会跟着变**：跨域下
+    `contentWindow.location` 不可读（`SecurityError`），拿不到最终地址。所以地址栏的语义
+    是「你请求的地址」，不是「当前渲染的地址」——别为了「跟着跳」去加 `fetch` 预检，
+    那会把每个页面加载两次，还会丢掉 iframe 自己的 cookie 与 POST 语义。
+  - **「正在打开」必须有收尾**：真的挂住的请求（对端不回）永远不来 `load`，只等事件
+    就是一条永远转的圈（`BROWSER_LOAD_TIMEOUT_MS` 12 秒兜底）。注意**被拒绝嵌入的
+    站点仍会派发一次 `load`**（实测 Chromium 159：`X-Frame-Options: DENY` 的 GitHub
+    在 524ms 时给了 load，内核渲染的是一张空错误页）——所以「加载完了」不能当成
+    「看到内容了」，也**判定不了**「拒绝嵌入」与「加载慢」（跨域下 `contentDocument`
+    与 resource timing 一律不可读，沙箱下连 `contentWindow` 属性都拿不到）。
+    界面因此**不在工具栏下面摆常驻横幅**：只在网页区域内盖一条措辞「如果这里是空白」
+    的小提示，每次导航摆一次、由用户点掉。实测（2026-12）：GitHub / 知乎 / 微博 /
+    百度拒绝，腾讯新闻 / 网易 / 掘金可以。
+  - **网页区域的底色跟主题**：容器与 iframe 都走 `bg-canvas`，并且 iframe 要显式
+    `color-scheme: normal`。实测（Chromium 159）**不设**时 iframe 继承
+    `<html data-theme="dark">` 的 `color-scheme: dark`，而内核那张「拒绝嵌入」错误页
+    在 dark 下是**白底**的（深色侧栏里白一块）；`light` / `normal` 下它是**透明画布**，
+    空白处露出元素自己的背景 —— 正好是主题色。站点正文自己的配色改不了，别试图反色。
+  - **对话里的链接落在这里**（`Markdown` 的 `InlineLink` + `store.requestOpenUrl`）：
+    拦的是 http(s)，`mailto:` / 相对路径 / 修饰键点击（Ctrl/⌘/Shift）与右键仍然交给
+    浏览器。**浏览器标签是单例**（每栏一份，与文件 / Git 同一套 `scopedId`）：再点一条
+    链接是换页而不是再开一个 iframe。换工作区时**不收掉**它（网页与 cwd 无关）。
+    **有一个本机偏好**（`lib/linkOpen`，设置 → 通用 →「链接打开方式」，默认「侧栏标签」，
+    另一档「浏览器标签页」）：选后者时 `ChatPane.openLinkInBrowser` 返回 `false`，正文的
+    `<a>` 按自己的 `target=_blank` 走浏览器新标签页（= 这条功能之前的行为）。
+    **`InlineLink` 必须「先问有没有人接、接了才 `preventDefault`」**（`if (open(href))
+    event.preventDefault()`）：顺序反过来就是「点了没反应」——处理函数返回 `false` 时
+    点击已经被拦掉，又没有任何地方去开它（实测过，`Markdown.test.tsx` 的
+    「处理函数返回 false 时不拦」钉着这一条）。它是**本机偏好**、
+    不进 settings.json（与主题 / 过程展示 / 繁忙时的发送行为同一类），且必须让
+    `ChatPane` 在**点击那一刻**读（`linkOpen()`），不能渲染期取值——否则改完设置要
+    刷新页面才生效。
+  - 后退 / 前进走 `travel`（只挪指针），**不能复用 `apply`**：`pushHistory` 会把「后退」
+    当成一次新导航，右边的将来被截断、历史里多出一格（`a → b → a`），按一次后退前进
+    立刻灰掉。刷新走独立的 `reload` 计数（改 `key` 重挂），同一地址重设 `src` 浏览器会短路。
 - **收起整条右侧栏也只隐藏**（`RightSidebarDock`）：`App` 里 `rightOpen` 为 false 时渲染的是
   `<div class="hidden">`，不是不挂载。移动端关抽屉是高频动作，卸载会把顶部标签、当前选中的
   那个、文件预览与终端 PTY 一起丢掉——用户看到的就是「关一下侧栏，标签全没了」；
@@ -85,6 +148,66 @@
   建连**之前**先查 `GET /api/terminal/slots`（挂 `s.authed`），满了直接给出
   「已达上限 N，请先关闭不再使用的终端」，并且不发起那条注定被拒的连接；
   查不到（老后端 / 网络抖动）时放行，交给 WS 自己报错。
+- **触摸滚动要自己接管，DSH 也没有**（`lib/terminalTouch.ts` + `.ccweb-term` 的
+  `touch-action`）。xterm **6.0.0 起**把 viewport 换成了 VS Code 的
+  `ScrollableElement`（`src/browser/Viewport.ts`，PR #5096）：`.xterm-viewport` 从此只是
+  一个空壳 div，**不是原生滚动容器**（`scrollHeight === clientHeight`），`scrollLines()`
+  直接写 Scrollable 的内部位置。而库里唯一的触摸实现是 `vs/base/browser/touch.ts` 的
+  `Gesture`（把手指拖动派发成 `-xterm-gesturechange` 自定义事件），它的注册入口
+  `Gesture.addTarget()` **在整个库里没有调用方**——于是「手指拖终端」什么都不会发生，
+  滚轮与拖滚动条照常。上游已确认是回归（xtermjs/xterm.js#5489），修复挂在 **7.0.0**
+  里程碑（PR #5685，尚未发布）。
+  **别去 DSH 里找做法**：`dsh-client-ui-sidebar-terminal` 同样锁 `^6.0.0`（0.2.2-rc.5 与
+  最新的 0.2.3-alpha.4 都是），产物里一样是 `SmoothScrollableElement` + 无 `addTarget`
+  调用方，移动端一样滚不动——它只是没为这件事写代码，不是另有一套。
+  三条口径别改：
+  - **`touch-action: pinch-zoom` 写在宿主 `.ccweb-term` 上**（不是 `.xterm-viewport`，
+    也不是 `none`）。默认 `auto` 下浏览器把单指纵向拖动当自己的 pan：我们的
+    `touchmove` 被 `touchcancel` 收走、整页跟着回弹，表现是「终端纹丝不动、页面在动」。
+    `none` 会连双指缩放一起关掉，而这个容器在手机上常常是整屏。
+  - **有 slop（8px）**：小于它的手势一律当点击，否则点终端聚焦、唤出软键盘全废。
+    越过 slop 的那一段要整段算进累计量，不足一格的余量留到下一段（别每段清零，
+    慢速拖动会丢一半距离）。
+  - **备用屏（vim / tmux / less）发方向键，不滚 scrollback**：备用屏没有回滚缓冲，
+    `scrollLines()` 是空操作；xterm 自己的滚轮在 `!buffer.hasScrollback` 时也是发
+    `ESC[A` / `ESC[B`（应用光标键模式下是 SS3 的 `ESC OA` / `ESC OB`，判据是
+    `modes.applicationCursorKeysMode`）。判据**必须**是
+    `buffer.active.type === "alternate"`，不能照抄 `hasScrollback`——普通缓冲区里行数
+    还没超过一屏时它同样是 false，照抄会在 shell 提示符上把上箭头（历史）打进去。
+    **`term.input(key, false)` 的第二个参数不能省**：`input()` 默认
+    `wasUserInput = true`，置真会让 xterm 当成读者在打字——`scrollOnUserInput`
+    （默认 true）把视口拽回底部、`_writeBuffer.handleUserInput()` 重排写入队列。
+    滚动手势不是输入，与滚轮产生的方向键同一口径。
+    已知取舍：tmux 开了 mouse mode 时它期待的是滚轮鼠标报告（button 64/65），
+    我们发的是方向键（与桌面端滚轮在备用屏上的表现一致）。要补这一条得自己拼
+    SGR 序列，而鼠标协议状态没有公开读法；等 xterm 7 的官方修复（#5685）落地后
+    整段代码都该删掉。
+  - **落在滚动条上的手势不接管**（`isOnScrollbar`）：xterm 6 的滑块自己有
+    `pointerdown` → `GlobalPointerMoveMonitor` 的拖拽逻辑
+    （`abstractScrollbar._sliderPointerDown`），而触摸同样会产生 pointer 事件。
+    不排除的话「按在滑块上拖」会被两边同时处理——滑块被拖走的同时我们又按位移发
+    `scrollLines()`，两次写入抢同一个位置，表现为「一拖就跳一下」。
+- **终端滚动条滑块要自己收窄并靠右，加 padding 没用**（`styles.css` 的
+  `.ccweb-term .xterm-scrollable-element > .scrollbar.vertical > .slider`）。默认滑块
+  **14px 宽、直角、贴着文字**：xterm 6 给纵向滚动条留的是一条 14px 的槽
+  （`Viewport.ts` 的 `verticalScrollbarSize`，取 `overviewRuler.width || 14`，与
+  `FitAddon.proposeDimensions` 里扣掉的那个 14 是同一个数），滑块占满这 14px 的
+  **左**缘。用户截图里那条灰滑块几乎黏在长路径上。
+  **加 `.xterm` 的右 padding 解决不了**：FitAddon 是按
+  `floor((内容宽 − padding − 14) / 格宽)` 算列数的，**取整余数（0~格宽）落在哪里是
+  随机的**——实测同一套样式下，面板宽 300/360/420/480px 时文字右缘到槽左缘只有
+  3px，320/380/440px 时是 7px。所以「有时候挤有时候不挤」，调 padding 永远调不稳。
+  现在把滑块收成 **8px**（与全站 `.dsh-scroll` 同宽）、`right: 0`（**靠槽右缘**，
+  贴左缘就是原来那副压着字的样子）、圆角；槽左缘到滑块左缘固定留 6px。实测 11 种
+  面板宽（300~500px）间距都是 6 / 8 / 11px，最小值从 3px 抬到 6px。
+  **`left` / `right` / `width` 三样都必须 `!important`**：滑块的几何是
+  `FastDomNode` 直接写在内联 style 上的（`abstractScrollbar._createSlider` 写
+  `left:0` 与 `width`，`verticalScrollbar._updateSlider` 每次滚动重写 `width`/`top`），
+  不 `!important` 压不住。**`top`/`height` 不要碰**——那是滑块长度与位置，动它会算错
+  滚动比例。
+  滑块颜色在 `TerminalView.currentTheme()` 里接 `--c-scroll` / `--c-scroll-hover`：
+  不设 `scrollbarSlider*` 时 xterm 用「前景色 20% 透明」兜底，浅色下几乎看不见、
+  深色下偏白，与旁边面板的滚动条不是一组灰。
 - **「在右侧栏同步渲染 claude 的 TUI」这件事不成立，别再试着做**（2026-12 调研，实测 2.1.337）：
   TUI 不是一种输出格式，它是 CLI 的**另一个前端**，与 `--print` 互斥。主会话跑的是
   `-p --input-format stream-json --output-format stream-json`（`agent/process.Args`），
@@ -165,9 +288,40 @@
     **正在结束的那条线**（本行节点）的颜色。反过来会在分叉处把一截线涂成主线的颜色。
     还有一条更隐蔽的：新开的线**不能落在本行节点刚让开的那条泳道上**——那条道看起来空了，
     但这一行还要在上面画它自己的出边与圆点。
-  - **行高是常量（36px）**：泳道的纵向坐标是「这一行的 0 / 0.5 / 1」，两行高度不同就接不上。
-    SVG 的 `height` 与按钮的 `style.height` 必须同一个数；列宽按最大 `laneCount` 算但封顶
-    10 条泳道，不然一个八爪鱼合并会把整列撑到面板一半宽。
+  - **行高由内容决定，泳道图去适配它**（`HistoryRow`）：泳道的纵向坐标是「这一行的
+    0 / 0.5 / 1」，所以**每行 SVG 的 height 必须等于这一行按钮最终渲染的 height**。
+    行高不是常量——ref 胶囊一行放不下就折行（4 颗长标签在 300px 面板里占两行，
+    实测 9 颗能折到 144px），钉死高度就会把它们裁掉。两件事靠同一个机制保证：
+    ① 行按钮的高度由**内容**决定（`minHeight: 36` 只兜底下限）；
+    ② SVG **绝对定位**（`absolute left-0 top-0`）、按 `ResizeObserver` 实测的行高画。
+    **② 是关键**：SVG 若留在 flex 流里，它的 height 会反过来撑高行、实测值又变、
+    又撑高……量出来永远对不上（表现为线接不上或越滚越高）。绝对定位把它从布局里摘出去，
+    这个回环就断了。行高变了**不影响 `layoutGraph` 的前缀稳定性**：它只输出泳道与线段、
+    不碰像素高度。列宽按最大 `laneCount` 算但封顶 10 条泳道，不然一个八爪鱼合并会把整列
+    撑到面板一半宽。
+  - **ref 胶囊一律主题色**，本地 / 远程 / 标签 / 当前分支**不再分档配色**（旧版灰阶四档
+    在浅色下几乎看不出边界，还像四种不同语义）；当前那颗靠前面的对勾区分。
+    样式与结构写在 `RefBadge` 一处，行内与悬停卡片共用。
+  - **胶囊名字永远完整，压不短**（踩过两次，别再改回去）：
+    ① 胶囊**不能与标题抢收缩**——两者都是默认 `flex-shrink:1` 时，标题一长就从两边
+    按比例同时收，`master` 直接变成 `mas…`（用户截图报过）。现在胶囊 `shrink-0`，
+    收缩全部交给标题那一侧（`flex-1` + `truncate`）。
+    ② 多颗时不截断、不按比例收，而是**折行**（外层 `flex-wrap`，行高自己长）；
+    若强行收，5 颗以上会平均压成 `v…`／`release…`，同样读不出是哪条分支。
+    唯一的例外是**单个名字比整行还宽**（`origin/…-2026` 这种几十字符的分支）：
+    `max-w-full` 把它收到行宽、内部 `truncate` 兜底，否则整行横向溢出、把滚动条挤出来
+    ——那种名字的完整写法在悬停卡片里（卡片里那颗用 `RefBadge` 的 `wide` 档，
+    宽度上限放到 `100vw` 而不是行宽）。**不要再用 `+N` 折叠**：它的前提是「颗数封顶」，
+    与「一颗都不许省」直接冲突。
+  - **历史行的悬停提示是一张侧边预览卡，不是原生 `title`**：`title` 弹在鼠标正下方、
+    盖住下面几条提交，也装不下完整分支名与完整 hash。卡片走
+    `lib/previewPlacement.placePreview`（纯函数、有单测）：**优先放锚点右侧，右侧放不下
+    翻到左侧**，两侧都放不下就按视口收窄宽度（宁可窄，也不能整张卡跑到视口外＝悬停了
+    什么都没弹）；面板宽度变化时重新定位，**列表一滚就直接收卡片**（不跟随滚动：卡片
+    停在别的行上比没有卡片更让人困惑，与左侧栏概览同一口径）。**行上不挂 `title`**，
+    `aria-label` 保留（`${hash} ${subject}`）——读屏和找不到卡片的场景仍有兜底。
+    与左侧栏的 `layout/HoverPreview` **不是同一个外壳**：那个从 `aside` 右沿算起、永远
+    往对话区弹；右侧栏自己的预览要往面板里面翻，方向相反。
   - **泳道配色的类名必须是字面量数组**（`LANE_STROKE` / `LANE_FILL` 两个常量）：Tailwind
     只扫源码里的完整 token，`stroke-lane-${n}` 拼出来的一个都不会生成，界面上就是一张灰线。
     颜色令牌在 `styles.css` 的 `--c-lane-0..4`（浅深各一套，不靠透明度叠）。

@@ -22,6 +22,7 @@ import {
   unzipParts,
   type OoxmlParts,
 } from "./ooxml";
+import { formatValue } from "./numfmt";
 
 /** 单个工作表最大渲染行/列数：再大就不是「看一眼」了，交给下载。 */
 export const XLSX_MAX_ROWS = 200;
@@ -55,6 +56,29 @@ export interface XlsxCellStyle {
   fontSize: number;
   /** 斜体。 */
   italic: boolean;
+  /** 边框：只有文件真的画了边的那几侧才有值（`{ w: 线宽档位, c: 颜色 }`）。 */
+  borders: XlsxBorders;
+}
+
+/**
+ * 单元格边框。四侧各自独立——「表头下面一条粗线」这种结构信息全靠它，
+ * 一律画同一条细线等于把表格的分区丢掉。
+ *
+ * `w` 是线宽档位（1 细 / 2 中 / 3 粗），渲染层据此选像素宽度；
+ * `c` 是颜色（可能为空串，表示跟随主题）。
+ */
+export interface XlsxBorders {
+  top?: XlsxBorderEdge;
+  right?: XlsxBorderEdge;
+  bottom?: XlsxBorderEdge;
+  left?: XlsxBorderEdge;
+}
+
+export interface XlsxBorderEdge {
+  /** 线宽档位：1 细（thin/hair/dotted/dashed…）、2 中、3 粗。 */
+  w: 1 | 2 | 3;
+  /** 颜色 `#rrggbb`；空串表示跟随界面线条色。 */
+  c: string;
 }
 
 export interface XlsxSheet {
@@ -76,8 +100,23 @@ export interface XlsxSheet {
   rowHeights: number[];
   /** 浮动图片（已折算成网格位置）。 */
   images: XlsxImage[];
+  /** 冻结窗格：滚到中间时钉住的左上角区域（0 表示没有冻结）。 */
+  frozen: XlsxFrozen;
+  /**
+   * 每个渲染列对应的 **Excel 列号**（1 起）。
+   *
+   * 空列会被 `keptColumns` 剔掉，剔完之后网格下标 ≠ Excel 列号。列字母表头要报
+   * 「C 列」就必须有这个映射——按网格下标算会得到「B 列」这种错位的说法。
+   */
+  colNumbers: number[];
   /** 因行列上限被截断（还有内容没显示）。 */
   truncated: boolean;
+}
+
+/** 冻结的行数与列数（0 表示该方向没冻结）。 */
+export interface XlsxFrozen {
+  rows: number;
+  cols: number;
 }
 
 /** 单元格类型：只够决定对齐与等宽，不还原数字格式本身。 */
@@ -110,7 +149,18 @@ export interface XlsxMerge {
 
 export interface XlsxDoc {
   sheets: XlsxSheet[];
+  /**
+   * 文件里有、但预览不展示的内容（图表 / 条件格式 / 形状）。
+   *
+   * 这个字段存在的理由与 `FallbackNote` 同一条：**静默丢弃等于骗人**。用户在
+   * Excel 里看到一条标红的条件格式、一张柱状图，这里却只有一片素净的格子，
+   * 不说一声就会以为「表就长这样」。
+   */
+  hidden: XlsxHidden[];
 }
+
+/** 预览不展示的图表类内容。 */
+export type XlsxHidden = "charts" | "conditionalFormatting" | "shapes";
 
 /** 内置的日期/时间数字格式编号（ECMA-376 的隐式表）。 */
 const BUILTIN_DATE_FORMATS = new Set<number>([
@@ -146,9 +196,60 @@ export function parseXlsx(data: Uint8Array): XlsxDoc {
   const sheets = readSheetRefs(parts);
   const shared = readSharedStrings(parts);
   const styles = readStyles(parts);
+  const date1904 = readDate1904(parts);
   return {
-    sheets: sheets.map((ref) => readSheet(parts, ref, shared, styles)),
+    sheets: sheets.map((ref) => readSheet(parts, ref, shared, styles, date1904)),
+    hidden: readHiddenContent(parts),
   };
+}
+
+/**
+ * 文件用的是不是 **1904 日期系统**（Mac 版 Excel 的老默认）。
+ *
+ * 读漏这一个属性的症状是：这类文件里**每一个日期都偏 4 年 1 天**，而且不报错。
+ * 序列号 45000 在 1900 系统里是 2023-03-15，在 1904 系统里是 2027-03-16。
+ * Excel 自己按 `workbookPr@date1904` 决定基准，我们也必须读它。
+ */
+function readDate1904(parts: OoxmlParts): boolean {
+  const doc = parseXmlPart(parts, "xl/workbook.xml");
+  if (!doc) return false;
+  const pr = byTag(doc, "workbookPr")[0];
+  return isOn(pr?.getAttribute("date1904"));
+}
+
+/**
+ * 扫一遍「有、但我们不画」的内容。
+ *
+ * 只认**文件里真的存在**的部件（按关系找，不按目录猜），否则会对着一个纯数据
+ * 工作簿报「这里有图表」。全程 best-effort：扫不出来就当作没有，不能因为这条
+ * 提示把整份预览搞失败。
+ */
+function readHiddenContent(parts: OoxmlParts): XlsxHidden[] {
+  const found = new Set<XlsxHidden>();
+  for (const path of Object.keys(parts)) {
+    if (!/^xl\/worksheets\/sheet[^/]*\.xml$/i.test(path)) continue;
+    const doc = parseXmlPart(parts, path);
+    if (!doc) continue;
+    if (byTag(doc, "conditionalFormatting").length > 0) found.add("conditionalFormatting");
+    if (byTag(doc, "drawing").length > 0) {
+      // 有 drawing 部件不等于有图：形状、图表、图片都挂在它下面。分开看关系文件
+      // 指向谁——直接报「有图表」会在只放了一张截图的工作簿上给出假话。
+      const rels = readRels(parts, relsPathFor(path));
+      for (const target of Object.values(rels)) {
+        const part = resolvePartTarget(dirOf(path), target);
+        if (/^xl\/charts\//i.test(part)) found.add("charts");
+        else if (/^xl\/drawings\//i.test(part)) {
+          const drawing = parseXmlPart(parts, part);
+          if (!drawing) continue;
+          if (byTag(drawing, "chart").length > 0) found.add("charts");
+          // `sp` / `grpSp` 是形状（矩形、箭头、文本框），`pic` 是图片——图片我们画。
+          if (byTag(drawing, "sp").length > 0 || byTag(drawing, "grpSp").length > 0) found.add("shapes");
+        }
+      }
+    }
+  }
+  // 顺序固定，界面上那句话的措辞才不会随文件结构变化。
+  return (["charts", "shapes", "conditionalFormatting"] as const).filter((k) => found.has(k));
 }
 
 function readSheetRefs(parts: OoxmlParts): SheetRef[] {
@@ -207,6 +308,10 @@ interface CellStyle {
   align: XlsxCellStyle["align"];
   valign: XlsxCellStyle["valign"];
   fontSize: number;
+  /** 数字格式代码（`#,##0.00` 这种）。空串表示 `General`。 */
+  numFmt: string;
+  /** 边框（只含文件真的画了的那几侧）。 */
+  borders: XlsxBorders;
 }
 
 const NO_STYLE: CellStyle = {
@@ -220,7 +325,67 @@ const NO_STYLE: CellStyle = {
   align: "general",
   valign: "bottom",
   fontSize: 0,
+  numFmt: "",
+  borders: {},
 };
+
+/**
+ * 内置的数字格式代码（ECMA-376 的隐式表）。
+ *
+ * 只列「会改变显示」的那些：0-13 号是纯数字格式（`General`、`0`、`0.00`、
+ * `#,##0` …），14 号之后是日期时间与会计格式。自定义格式（164 起）走
+ * `styles.xml` 的 `<numFmt formatCode>`。
+ *
+ * 缺项时退回 `General`——那只是「少一层格式」，不会显示错值。
+ */
+const BUILTIN_NUM_FORMATS: Record<number, string> = {
+  0: "General",
+  1: "0",
+  2: "0.00",
+  3: "#,##0",
+  4: "#,##0.00",
+  5: '"$"#,##0_);("$"#,##0)',
+  6: '"$"#,##0_);[Red]("$"#,##0)',
+  7: '"$"#,##0.00_);("$"#,##0.00)',
+  8: '"$"#,##0.00_);[Red]("$"#,##0.00)',
+  9: "0%",
+  10: "0.00%",
+  11: "0.00E+00",
+  12: "# ?/?",
+  13: "# ??/??",
+  37: "#,##0_);(#,##0)",
+  38: "#,##0_);[Red](#,##0)",
+  39: "#,##0.00_);(#,##0.00)",
+  40: "#,##0.00_);[Red](#,##0.00)",
+  41: '_(* #,##0_);_(* (#,##0);_(* "-"_);_(@_)',
+  42: '_("$"* #,##0_);_("$"* (#,##0);_("$"* "-"_);_(@_)',
+  43: '_(* #,##0.00_);_(* (#,##0.00);_(* "-"??_);_(@_)',
+  44: '_("$"* #,##0.00_);_("$"* (#,##0.00);_("$"* "-"??_);_(@_)',
+  48: "##0.0E+0",
+  49: "@",
+};
+
+/** `<border>` 的边 → 线宽档位与颜色。 */
+const BORDER_WIDTH: Record<string, 1 | 2 | 3> = {
+  thin: 1, hair: 1, dotted: 1, dashed: 1, dashDot: 1, dashDotDot: 1, slantDashDot: 1,
+  medium: 2, mediumDashed: 2, mediumDashDot: 2, mediumDashDotDot: 2,
+  thick: 3, double: 3,
+};
+
+function readBorders(border: Element | undefined, theme: string[], indexed: string[]): XlsxBorders {
+  if (!border) return {};
+  const out: XlsxBorders = {};
+  for (const [side, key] of [["left", "left"], ["right", "right"], ["top", "top"], ["bottom", "bottom"]] as const) {
+    const edge = byTag(border, side)[0];
+    if (!edge) continue;
+    const style = edge.getAttribute("style") ?? "";
+    const w = BORDER_WIDTH[style];
+    if (!w) continue;
+    const color = byTag(edge, "color")[0];
+    out[key] = { w, c: color ? colorValue(color, theme, indexed) : "" };
+  }
+  return out;
+}
 
 function readStyles(parts: OoxmlParts): CellStyle[] {
   const doc = parseXmlPart(parts, "xl/styles.xml");
@@ -237,18 +402,16 @@ function readStyles(parts: OoxmlParts): CellStyle[] {
   const fonts = fontsRoot ? byTag(fontsRoot, "font").map((font) => readFont(font, theme, indexed)) : [];
   const fillsRoot = byTag(doc, "fills")[0];
   const fills = fillsRoot ? byTag(fillsRoot, "fill").map((fill) => readFill(fill, theme, indexed)) : [];
+  const bordersRoot = byTag(doc, "borders")[0];
+  const borders = bordersRoot ? byTag(bordersRoot, "border") : [];
   const xfs = byTag(doc, "cellXfs")[0];
   if (!xfs) return [];
   return byTag(xfs, "xf").map((xf) => {
     const id = Number(xf.getAttribute("numFmtId") ?? "0");
-    let date = false;
-    if (Number.isFinite(id)) {
-      if (BUILTIN_DATE_FORMATS.has(id)) date = true;
-      else {
-        const code = custom[id];
-        date = code ? looksLikeDateFormat(code) : false;
-      }
-    }
+    const code = Number.isFinite(id) ? custom[id] ?? BUILTIN_NUM_FORMATS[id] ?? "" : "";
+    // 「是不是日期」仍然按格式串判：内置编号表与自定义格式共用同一条规则，
+    // 不维护第二份日期编号清单（那种清单一定会漏掉某个区域变体）。
+    const date = Number.isFinite(id) && (BUILTIN_DATE_FORMATS.has(id) || (code !== "" && looksLikeDateFormat(code)));
     const font = fonts[Number(xf.getAttribute("fontId") ?? "")] ?? {};
     const fill = fills[Number(xf.getAttribute("fillId") ?? "")] ?? "";
     const alignment = byTag(xf, "alignment")[0];
@@ -263,6 +426,9 @@ function readStyles(parts: OoxmlParts): CellStyle[] {
       align: readAlign(alignment?.getAttribute("horizontal")),
       valign: readVAlign(alignment?.getAttribute("vertical")),
       fontSize: font.size ?? 0,
+      // `General` 与空串是同一件事：不套格式。
+      numFmt: date || code === "General" ? "" : code,
+      borders: readBorders(borders[Number(xf.getAttribute("borderId") ?? "")], theme, indexed),
     };
   });
 }
@@ -508,12 +674,19 @@ function looksLikeDateFormat(code: string): boolean {
   return /[ymdhs]/.test(cleaned);
 }
 
-function readSheet(parts: OoxmlParts, ref: SheetRef, shared: string[], styles: CellStyle[]): XlsxSheet {
+function readSheet(
+  parts: OoxmlParts,
+  ref: SheetRef,
+  shared: string[],
+  styles: CellStyle[],
+  date1904: boolean,
+): XlsxSheet {
   const doc = parseXmlPart(parts, ref.part);
   if (!doc) {
     return {
       name: ref.name, rows: [], kinds: [], styles: [], rowNumbers: [],
-      merges: [], colWidths: [], rowHeights: [], images: [], truncated: false,
+      merges: [], colWidths: [], rowHeights: [], images: [],
+      frozen: { rows: 0, cols: 0 }, colNumbers: [], truncated: false,
     };
   }
   const rows: string[][] = [];
@@ -521,6 +694,7 @@ function readSheet(parts: OoxmlParts, ref: SheetRef, shared: string[], styles: C
   const cellStyles: (XlsxCellStyle | null)[][] = [];
   const rowNumbers: number[] = [];
   const rowHeights: number[] = [];
+  const hiddenRows = new Set<number>();
   let truncated = false;
 
   // 直接遍历 live 的 HTMLCollection，不先 Array.from：十万行的 sheet 会白建一个
@@ -534,7 +708,7 @@ function readSheet(parts: OoxmlParts, ref: SheetRef, shared: string[], styles: C
   // 压缩之后上下两块粘在一起，看起来像同一张表。补空行还能让 `rows` 的下标与
   // Excel 行号一一对应，渲染层不必再查 `rowNumbers`。
   const push = (node: Element) => {
-    const row = readRow(node, shared, styles);
+    const row = readRow(node, shared, styles, date1904);
     if (row.truncated) truncated = true;
     const declared = Number(node.getAttribute("r") ?? "");
     const prev = rowNumbers.length > 0 ? rowNumbers[rowNumbers.length - 1] : 0;
@@ -556,6 +730,9 @@ function readSheet(parts: OoxmlParts, ref: SheetRef, shared: string[], styles: C
       truncated = true;
       return;
     }
+    // 隐藏行照常解析（合并区域、图片锚点都要靠它占位），只记下网格下标，
+    // 由 `keptRows` 统一剔除——在 push 里就跳过的话，行号与下标会脱节。
+    if (isOn(node.getAttribute("hidden"))) hiddenRows.add(rows.length);
     rows.push(row.cells);
     kinds.push(row.kinds);
     cellStyles.push(row.styles);
@@ -595,6 +772,7 @@ function readSheet(parts: OoxmlParts, ref: SheetRef, shared: string[], styles: C
     cellStyles.pop();
     rowNumbers.pop();
     rowHeights.pop();
+    hiddenRows.delete(rows.length);
   }
   // 合并区域按 **Excel 行号** 给，折成网格下标要过 `rowNumbers`（见 `readMerges`）。
   const merges = readMerges(doc, rowNumbers);
@@ -607,69 +785,91 @@ function readSheet(parts: OoxmlParts, ref: SheetRef, shared: string[], styles: C
     rawImages.reduce((max, img) => Math.max(max, img.c2 + 1), 0),
   );
   const colWidths = readColWidths(doc, colCount);
+  const hiddenCols = readHiddenCols(doc, colCount);
   // **整列为空就整列去掉**：表里常有一批只被设过格式、从没有内容的列（A 列、
   // 右侧的辅助列），它们占着列宽却一个字都没有，把能读的几列挤到只能缩放看。
   // 只有「全空、不在合并区域里、也没有图片压在上面」才去掉。
-  const keep = keptColumns(rows, merges, rawImages, colCount);
+  //
+  // 隐藏列同样剔掉：Excel 里看不见的辅助列/中间计算列，预览里摆出来与「对照
+  // Excel 看」的目的正好相反。合并区域盖住的隐藏列保留——少了它标题会断在半路。
+  const keep = keptColumns(rows, merges, rawImages, colCount, hiddenCols);
   // 没设行高的行用默认值（Excel 默认 13.5 磅 ≈ 18px），上下留一点内边距。
   const defaultHeight = readDefaultRowHeight(doc);
   const heights = rowHeights.map((h) => (h > 0 ? h : defaultHeight));
-  if (keep.length < colCount) {
-    // 行是「短数组」（尾部空格已经裁掉），越界要补默认值，否则会留下 undefined。
-    const pick = <T,>(row: T[], fill: T) => keep.map((c) => row[c] ?? fill);
-    const remap = new Map<number, number>();
-    keep.forEach((c, i) => remap.set(c, i));
-    // 图片定位要的是「旧列号 → 新列号」，用数组更直接（-1 = 这一列被去掉了）。
-    const colRemap = new Array<number>(colCount).fill(-1);
-    keep.forEach((c, i) => { colRemap[c] = i; });
-    return {
-      name: ref.name,
-      rows: rows.map((row) => pick(row, "")),
-      kinds: kinds.map((row) => pick(row, "text" as XlsxCellKind)),
-      styles: cellStyles.map((row) => pick(row, null)),
-      rowNumbers,
-      merges: merges
-        .map((m) => ({
-          r1: m.r1,
-          r2: m.r2,
-          c1: remap.get(m.c1) ?? -1,
-          c2: remap.get(m.c2) ?? -1,
-        }))
-        .filter((m) => m.c1 >= 0 && m.c2 >= 0),
-      colWidths: pick(colWidths, 72),
-      rowHeights: heights,
-      // 列被剔除过，图片的列下标也要跟着换。图片的右边界常常落在被剔掉的空白列上，
-      // 那时不能整张丢掉——退到「这个方向上最后一个还在的列」（见 `remapCol`）。
-      images: rawImages
-        .map((img) => ({
-          ...img,
-          c1: remapCol(colRemap, img.c1),
-          c2: remapCol(colRemap, img.c2),
-        }))
-        .filter((img) => img.c1 >= 0 && img.c2 >= img.c1),
-      truncated,
-    };
-  }
+  const keptRows = keptRowIndexes(rows, merges, rawImages, hiddenRows);
+  // 列号是 **Excel 列号（1 起）**：列被剔掉之后网格下标会往前挪，表头要报
+  // 「C 列」就只能从这里取，不能拿网格下标 +1。
+  const colNumbers = keep.map((c) => c + 1);
+  const remap = new Map<number, number>();
+  keep.forEach((c, i) => remap.set(c, i));
+  const rowRemap = new Map<number, number>();
+  keptRows.forEach((r, i) => rowRemap.set(r, i));
+  const colRemap = new Array<number>(colCount).fill(-1);
+  keep.forEach((c, i) => { colRemap[c] = i; });
+  // 行是「短数组」（尾部空格已经裁掉），越界要补默认值，否则会留下 undefined。
+  // 剔完列之后再按行裁一次尾部空值：中间被剔掉的列会留下 `""`，但**行尾**的
+  // 空值仍然是「这一行到这儿就没了」，留着会让每行都一样长、表格右侧多出一片空列。
+  // 三个数组按同一个长度切，`rows` / `kinds` / `styles` 的下标才对得上。
+  const trimLength = (row: string[]) => {
+    let n = row.length;
+    while (n > 0 && row[n - 1] === "") n -= 1;
+    return n;
+  };
+  const pick = <T,>(row: T[], fill: T, width: number): T[] => {
+    const out: T[] = [];
+    for (let i = 0; i < width; i += 1) out.push(row[keep[i]] ?? fill);
+    return out;
+  };
+  // 长度按**原始行**算（`rows[r]` 是原始列下标），再夹到剔完之后的列数：
+  // 尾部那个非空格子可能正好落在被剔掉的列上，那时它不该再撑出一列空位。
+  const widths = keptRows.map((r) => Math.min(trimLength(rows[r] ?? []), keep.length));
+
   return {
     name: ref.name,
-    rows,
-    kinds,
-    styles: cellStyles,
-    rowNumbers,
-    merges,
-    colWidths,
-    rowHeights: heights,
-    images: rawImages,
+    rows: keptRows.map((r, i) => pick(rows[r] ?? [], "", widths[i])),
+    kinds: keptRows.map((r, i) => pick(kinds[r] ?? [], "text" as XlsxCellKind, widths[i])),
+    styles: keptRows.map((r, i) => pick(cellStyles[r] ?? [], null, widths[i])),
+    rowNumbers: keptRows.map((r) => rowNumbers[r] ?? r + 1),
+    merges: merges
+      .map((m) => ({
+        r1: rowRemap.get(m.r1) ?? -1,
+        r2: rowRemap.get(m.r2) ?? -1,
+        c1: remap.get(m.c1) ?? -1,
+        c2: remap.get(m.c2) ?? -1,
+      }))
+      .filter((m) => m.r1 >= 0 && m.r2 >= 0 && m.c1 >= 0 && m.c2 >= 0),
+    colWidths: pick(colWidths, 72, keep.length),
+    rowHeights: keptRows.map((r) => heights[r] ?? defaultHeight),
+    // 列被剔除过，图片的列下标也要跟着换。图片的右边界常常落在被剔掉的空白列上，
+    // 那时不能整张丢掉——退到「这个方向上最后一个还在的列」（见 `remapCol`）。
+    // 行同理：图片锚在隐藏行上时退到上一行。
+    images: rawImages
+      .map((img) => ({
+        ...img,
+        r1: remapRow(rowRemap, img.r1),
+        r2: remapRow(rowRemap, img.r2),
+        c1: remapCol(colRemap, img.c1),
+        c2: remapCol(colRemap, img.c2),
+      }))
+      .filter((img) => img.r1 >= 0 && img.r2 >= img.r1 && img.c1 >= 0 && img.c2 >= img.c1),
+    frozen: readFrozen(doc, colNumbers, keptRows.map((r) => rowNumbers[r] ?? r + 1)),
+    colNumbers,
     truncated,
   };
 }
 
 /**
- * 哪些列值得画：有内容的，或者落在某个合并区域里的。
+ * 哪些列要画：有内容的、落在合并区域里的、图片压着的，且**不是隐藏列**。
  *
  * 合并区域要整段保留——跨列标题的右半截是空的，但少了它标题就断在半路。
  */
-function keptColumns(rows: string[][], merges: XlsxMerge[], images: XlsxImage[], colCount: number): number[] {
+function keptColumns(
+  rows: string[][],
+  merges: XlsxMerge[],
+  images: XlsxImage[],
+  colCount: number,
+  hidden: Set<number>,
+): number[] {
   const used = new Set<number>();
   for (const row of rows) {
     row.forEach((v, c) => {
@@ -684,9 +884,100 @@ function keptColumns(rows: string[][], merges: XlsxMerge[], images: XlsxImage[],
   for (const img of images) {
     for (let c = img.c1; c <= img.c2; c += 1) used.add(c);
   }
+  // 隐藏列只在「合并区域 / 图片还指着它」时留下——那些内容不能因为列被隐藏就消失。
+  const pinned = new Set<number>();
+  for (const m of merges) {
+    for (let c = m.c1; c <= m.c2; c += 1) pinned.add(c);
+  }
+  for (const img of images) {
+    for (let c = img.c1; c <= img.c2; c += 1) pinned.add(c);
+  }
   const out: number[] = [];
-  for (let c = 0; c < colCount; c += 1) if (used.has(c)) out.push(c);
+  for (let c = 0; c < colCount; c += 1) {
+    if (hidden.has(c) && !pinned.has(c)) continue;
+    if (used.has(c)) out.push(c);
+  }
   return out;
+}
+
+/**
+ * 哪些行要画：隐藏行剔掉，但**合并区域与图片压着的行**要留。
+ *
+ * 与 `keptColumns` 同一条口径：隐藏是「作者在 Excel 里折叠起来了」，而合并/图片
+ * 是「这块地方有内容」。只按 `hidden` 剔，一张合并了隐藏行的表会把标题整条弄丢。
+ */
+function keptRowIndexes(
+  rows: string[][],
+  merges: XlsxMerge[],
+  images: XlsxImage[],
+  hidden: Set<number>,
+): number[] {
+  const pinned = new Set<number>();
+  for (const m of merges) {
+    for (let r = m.r1; r <= m.r2; r += 1) pinned.add(r);
+  }
+  for (const img of images) {
+    for (let r = img.r1; r <= img.r2; r += 1) pinned.add(r);
+  }
+  const out: number[] = [];
+  for (let r = 0; r < rows.length; r += 1) {
+    if (hidden.has(r) && !pinned.has(r)) continue;
+    out.push(r);
+  }
+  return out;
+}
+
+/** 读 `<col hidden="1">`，展开成「哪些网格列被隐藏」。 */
+function readHiddenCols(doc: Document, colCount: number): Set<number> {
+  const out = new Set<number>();
+  for (const col of byTag(doc, "col")) {
+    if (!isOn(col.getAttribute("hidden"))) continue;
+    const min = Number(col.getAttribute("min") ?? "");
+    const max = Number(col.getAttribute("max") ?? "");
+    if (!Number.isFinite(min) || !Number.isFinite(max)) continue;
+    for (let c = Math.max(1, min); c <= Math.min(max, colCount); c += 1) out.add(c - 1);
+  }
+  return out;
+}
+
+/**
+ * 读冻结窗格（`<sheetView><pane ySplit="1" topLeftCell="A2" .../>`）。
+ *
+ * 冻结的是「前 N 行 / 前 N 列」。注意 `topLeftCell` 给的是**冻结区右下角的下一格**，
+ * 拿它当冻结行数会多钉一行——所以只认 `ySplit` / `xSplit` 两个数字。
+ *
+ * 冻结行数/列数要折成**渲染后的网格下标**：隐藏行列与空列被剔掉之后，
+ * 「冻结前 1 行」在渲染层未必还是第 1 行。折不出来就不钉（宁可少钉，不能钉错）。
+ */
+function readFrozen(doc: Document, colNumbers: number[], rowNumbers: number[]): XlsxFrozen {
+  const pane = byTag(doc, "pane")[0];
+  if (!pane) return { rows: 0, cols: 0 };
+  const state = pane.getAttribute("state") ?? "";
+  // `frozenSplit` 是「冻结但允许调整」，一样按冻结处理；`split` 是老式的窗口分割，
+  // 它不是钉住，别当成冻结。
+  if (state !== "frozen" && state !== "frozenSplit") return { rows: 0, cols: 0 };
+  const ySplit = Number(pane.getAttribute("ySplit") ?? "0");
+  const xSplit = Number(pane.getAttribute("xSplit") ?? "0");
+  const frozenRows = Number.isInteger(ySplit) && ySplit > 0 ? ySplit : 0;
+  const frozenCols = Number.isInteger(xSplit) && xSplit > 0 ? xSplit : 0;
+  // 冻结的是「Excel 的前 N 行/列」，折算成渲染后还剩几个：隐藏掉的不算。
+  const rows = frozenRows === 0 ? 0 : rowNumbers.filter((n) => n <= frozenRows).length;
+  const cols = frozenCols === 0 ? 0 : colNumbers.filter((n) => n <= frozenCols).length;
+  return { rows, cols };
+}
+
+/**
+ * 旧行号 → 新行号。落点被剔掉（隐藏行）时往上退到最近一个还在的行。
+ *
+ * 图片锚在隐藏行上时不能整张丢掉——那是「一块有内容的地方」，不是「折叠起来的
+ * 辅助数据」。往上找不到（整段都在顶部被剔掉）才返回 -1。
+ */
+function remapRow(rowRemap: Map<number, number>, row: number): number {
+  for (let r = row; r >= 0; r -= 1) {
+    const hit = rowRemap.get(r);
+    if (hit !== undefined) return hit;
+  }
+  return -1;
 }
 
 /** 磅 → 像素（96 DPI）。行高与字号都走这一条。 */
@@ -896,6 +1187,7 @@ function readRow(
   row: Element,
   shared: string[],
   styles: CellStyle[],
+  date1904: boolean,
 ): {
   cells: string[];
   kinds: XlsxCellKind[];
@@ -922,7 +1214,7 @@ function readRow(
       kinds.push("text");
       cellStyles.push(null);
     }
-    const value = cellValue(cell, shared, styles);
+    const value = cellValue(cell, shared, styles, date1904);
     cells[index] = value.text;
     kinds[index] = value.kind;
     cellStyles[index] = value.style;
@@ -943,9 +1235,10 @@ function styleOf(cell: Element, styles: CellStyle[]): CellStyle {
 
 /** 解析出来的样式 → 渲染层用的那份；全是默认值时给 null，省一次对象与一次 style 合并。 */
 function publicStyle(style: CellStyle): XlsxCellStyle | null {
+  const noBorder = Object.keys(style.borders).length === 0;
   const plain =
     !style.bold && !style.italic && !style.fill && !style.color && !style.wrap &&
-    style.align === "general" && style.valign === "bottom" && style.fontSize === 0;
+    style.align === "general" && style.valign === "bottom" && style.fontSize === 0 && noBorder;
   if (plain) return null;
   return {
     bold: style.bold,
@@ -957,6 +1250,7 @@ function publicStyle(style: CellStyle): XlsxCellStyle | null {
     valign: style.valign,
     fontSize: style.fontSize,
     italic: style.italic,
+    borders: style.borders,
   };
 }
 
@@ -964,6 +1258,7 @@ function cellValue(
   cell: Element,
   shared: string[],
   styles: CellStyle[],
+  date1904: boolean,
 ): { text: string; kind: XlsxCellKind; style: XlsxCellStyle | null } {
   const style = styleOf(cell, styles);
   const out = publicStyle(style);
@@ -995,8 +1290,11 @@ function cellValue(
     default: {
       const num = Number(raw);
       if (!Number.isFinite(num)) return { text: clip(raw), kind: "text", style: out };
-      if (style.date) return { text: formatExcelDate(num), kind: "date", style: out };
-      return { text: clip(formatNumber(num)), kind: "number", style: out };
+      if (style.date) return { text: formatExcelDate(num, date1904), kind: "date", style: out };
+      // 数字格式代码只影响显示：`0.125` 配 `0.0%` 要显示成 `12.5%`，而不是 `0.125`。
+      // 不套格式（`General`）时走 `formatValue` 的 `General` 分支，顺带把
+      // `0.30000000000000004` 这类浮点噪声抹掉。
+      return { text: clip(formatValue(num, style.numFmt)), kind: "number", style: out };
     }
   }
 }
@@ -1007,28 +1305,23 @@ function clip(text: string): string {
   return `${oneLine.slice(0, MAX_CELL_CHARS)}…`;
 }
 
-/**
- * 数字去掉浮点噪声（0.30000000000000004）。
- *
- * 只对 1e10 以下的小数做 round：`num * 1e10` 超过 2^53 后会把自己的精度吃掉，
- * 大数原样交给 `String()`（>=1e21 时是科学计数法，可接受）。
- */
-function formatNumber(num: number): string {
-  if (Number.isInteger(num)) return String(num);
-  if (Math.abs(num) >= 1e10) return String(num);
-  return String(Math.round(num * 1e10) / 1e10);
-}
+
+
 
 /**
  * Excel 序列号 → 文本。
  *
  * 基准是 1899-12-30（Excel 把 1900-02-29 当成存在的日期，这个基准已经把偏差吃掉）。
  * 序列号小于 1 表示只有时间。
+ *
+ * `date1904` 是 Mac 版 Excel 的老日期系统（`workbookPr date1904="1"`）：基准整体
+ * 后移 1462 天。读漏它的话，这类文件里**每一个日期都偏 4 年 1 天**，而且不报错。
  */
-export function formatExcelDate(serial: number): string {
+export function formatExcelDate(serial: number, date1904 = false): string {
   if (!Number.isFinite(serial)) return "";
   const ms = Math.round(serial * 86400000);
-  const date = new Date(Date.UTC(1899, 11, 30) + ms);
+  const epoch = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
+  const date = new Date(epoch + ms);
   const pad = (n: number) => String(n).padStart(2, "0");
   const ymd = `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
   const hms = `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;

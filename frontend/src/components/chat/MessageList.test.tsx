@@ -17,7 +17,7 @@ import { useAppStore } from "../../store/useAppStore";
  * 不能靠扫列表猜）。默认按「空闲」处理，需要「进行中」的用例自己调。
  */
 function setSessionRunning(running: boolean) {
-  useAppStore.setState({ activeId: "s1", states: { s1: running ? "busy" : "ready" } });
+  useAppStore.setState({ activeId: "s1", states: { s1: running ? "busy" : "ready" }, sessions: [] });
 }
 
 beforeEach(() => {
@@ -447,6 +447,55 @@ describe("MessageList 复制入口", () => {
   });
 });
 
+describe("MessageList API 错误消息", () => {
+  // CLI 把网关 / 上游的报错包装成一条 assistant 消息（`isApiErrorMessage`，normalize
+  // 标了 `apiError`）。它不是模型的回答：不能渲染成正文气泡（让人把网关的 JSON 当
+  // 正文读），也不能给复制 / 分叉——它不是「模型说了什么」。
+  const apiError = (text: string): Item => ({
+    id: "ae1",
+    seq: 0,
+    ts: 0,
+    kind: "assistant",
+    text,
+    streaming: false,
+    apiError: true,
+  });
+  const user = (): Item => ({ id: "u1", seq: 0, ts: 0, kind: "user", text: "问题" });
+  const answer = (text: string): Item => ({ id: "a1", seq: 0, ts: 0, kind: "assistant", text, streaming: false });
+  const done: Item = { id: "r1", seq: 0, ts: 0, kind: "result", durationMs: 9000 };
+  const GATEWAY_429 =
+    'API Error: Request rejected (429) · {"code":6004,"msg":"您的使用量已超出频率限制，将在 2026-12-09 12:00:40 UTC+8 重置，您也可以切换其他模型继续使用。","requestId":"01a2563721d403dc0a4ded43c843baa8","resetAt":1796788840,"extra":{"resetAt":1796788840}}';
+
+  it("API 错误按错误卡片渲染，不进正文气泡", () => {
+    setSessionRunning(false);
+    render(<MessageList items={[user(), apiError(GATEWAY_429), done]} />);
+    // 认出来的字段各自成行，而不是把整段 JSON 铺开。
+    expect(screen.getByText("上游报错")).toBeInTheDocument();
+    expect(screen.getByText("HTTP 429")).toBeInTheDocument();
+    // msg 是正文里那一段，用函数匹配器避开「子串也命中」的歧义。
+    expect(screen.getByText((_, el) => el?.tagName === "P" && /您的使用量已超出频率限制/.test(el.textContent ?? ""))).toBeInTheDocument();
+    expect(screen.getByText("01a2563721d403dc0a4ded43c843baa8")).toBeInTheDocument();
+    // 不在回答气泡的引用容器里（它不是模型说的话）。
+    expect(screen.getByText("01a2563721d403dc0a4ded43c843baa8").closest("[data-quote-source]")).toBeNull();
+  });
+
+  it("整段 JSON 不摊在正文里（字段已拆开，不再折一份原文）", () => {
+    setSessionRunning(false);
+    const { container } = render(<MessageList items={[user(), apiError(GATEWAY_429), done]} />);
+    // 键名与转义字符一个都不该出现在界面上。
+    expect(container.textContent).not.toContain('"requestId"');
+    expect(container.textContent).not.toContain('"code"');
+    expect(screen.queryByText("原始响应")).toBeNull();
+  });
+
+  it("API 错误不拿复制按钮，也不影响正常回答的复制入口", () => {
+    setSessionRunning(false);
+    render(<MessageList items={[user(), answer("正常回答"), apiError("API Error: 429 rate limit"), done]} />);
+    // 只有正常回答那一条给复制入口（API 错误不是「模型说了什么」）。
+    expect(screen.getAllByRole("button", { name: "复制回复" })).toHaveLength(1);
+  });
+});
+
 describe("MessageList 过程展示", () => {
   const thinking = (text: string): Item => ({ id: "th1", seq: 0, ts: 0, kind: "thinking", text });
   const read = (): Item => ({
@@ -868,6 +917,76 @@ describe("MessageList 收起时机", () => {
     expect(screen.getByText("插话后的思考")).toBeInTheDocument();
   });
 
+  // 实测（2.1.337）：插话落在模型正在写正文/思考时，CLI 直接中断本轮并发一条
+  // **跟用户按 Esc 逐字相同**的 result（is_error + error_during_execution +
+  // aborted_streaming + 同一段诊断），只多一个 `queued_turn_count:1`。
+  // 只按 isError/subtype 判的话，收起行会挂出来「已完成，用时 11 秒」、约 1 秒后
+  // 被 init 推翻——用户截图报的就是这个。
+  it("插话打断本轮的那条 result 带队列数：收起行不出现、过程一直铺开", () => {
+    setSessionRunning(true);
+    const bridge: Item = {
+      id: "r1",
+      seq: 0,
+      ts: 0,
+      kind: "result",
+      durationMs: 11000,
+      isError: false,
+      subtype: "interrupt",
+      queuedTurns: 1,
+    };
+    const items: Item[] = [
+      user("u1"),
+      thinking(),
+      bash(),
+      { id: "i1", seq: 0, ts: 0, kind: "user", text: "和国际新闻", interjected: true },
+      bridge,
+    ];
+    const { rerender } = render(<MessageList items={items} />);
+    expect(screen.queryByRole("button", { name: /已完成/ })).toBeNull();
+    expect(screen.getByText("ls -la")).toBeInTheDocument();
+
+    // 新一轮跑起来：照旧铺开，没有折起再展开的跳变。
+    rerender(
+      <MessageList items={[...items, { id: "th2", seq: 0, ts: 0, kind: "thinking", text: "插话后的思考" }]} />,
+    );
+    expect(screen.queryByRole("button", { name: /已完成/ })).toBeNull();
+    expect(screen.getByText("插话后的思考")).toBeInTheDocument();
+  });
+
+  // 用户截图那一次的真实形状（实测 2.1.337）：插话落在模型正在写正文时，CLI 先把
+  // **被打断前已生成的那段正文**以完整 assistant 帧补发下来，而它排在本地插话气泡
+  // 之后（本地气泡是乐观插入、插话那一刻就落地了）：
+  //
+  //     user(问题) → assistant(过渡正文) → user(插话) → assistant(被截断的正文) → result
+  //
+  // 收起行照样不能出现——交棒判定要越过最后那段 assistant 继续往前找插话。
+  it("插话落在写正文：被打断的正文排在插话之后，收起行仍不出现", () => {
+    setSessionRunning(true);
+    const bridge: Item = {
+      id: "r1",
+      seq: 0,
+      ts: 0,
+      kind: "result",
+      durationMs: 11000,
+      isError: true,
+      subtype: "error_during_execution",
+      queuedTurns: 1,
+    };
+    const items: Item[] = [
+      user("u1"),
+      thinking(),
+      bash(),
+      { id: "i1", seq: 0, ts: 0, kind: "user", text: "来点国内新闻", interjected: true },
+      // 被打断前已经生成、由 CLI 补发下来的那段正文。
+      { id: "a-cut", seq: 0, ts: 0, kind: "assistant", text: "我先搜一下国内要闻", streaming: false },
+      bridge,
+    ];
+    render(<MessageList items={items} />);
+    expect(screen.queryByRole("button", { name: /已完成/ })).toBeNull();
+    expect(screen.getByText("ls -la")).toBeInTheDocument();
+    expect(screen.getByText("我先搜一下国内要闻")).toBeInTheDocument();
+  });
+
   it("跑到一半永远不收，哪怕选的是「完成时收起」", () => {
     setSessionRunning(true);
     render(<MessageList items={[user("u1"), thinking(), read(), bash(), answer]} />);
@@ -1201,6 +1320,63 @@ describe("本轮文件变动卡片", () => {
     expect(screen.queryByText(/已编辑/)).toBeNull();
   });
 
+  it("交付声明单独一张卡，与改动卡上下排", () => {
+    const items: Item[] = [
+      userItem(1),
+      {
+        id: "t1",
+        seq: 1,
+        ts: 0,
+        kind: "tool",
+        toolUseId: "tu1",
+        name: "Edit",
+        input: { file_path: "/w/a.ts", old_string: "a", new_string: "a\nb" },
+        result: "ok",
+        doneAt: 1,
+      } as Item,
+      {
+        id: "t2",
+        seq: 2,
+        ts: 0,
+        kind: "tool",
+        toolUseId: "tu2",
+        name: "mcp__ccweb__present_files",
+        input: { files: [{ path: "/w/out/账单.xlsx", description: "本月账单" }] },
+        result: "已声明以下文件为本轮交付",
+        doneAt: 2,
+      } as Item,
+      assistantItem(3),
+    ];
+    const { container } = render(<MessageList items={items} />);
+    // 两张卡都在，且改动卡在前、交付卡在后。
+    expect(screen.getByText("已编辑 a.ts")).toBeInTheDocument();
+    expect(screen.getByText("交付 1 个文件")).toBeInTheDocument();
+    const changed = container.querySelector("[data-changed-files]")!;
+    const delivered = container.querySelector("[data-delivered-files]")!;
+    expect(changed.compareDocumentPosition(delivered) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("只声明交付、没改文件时只画交付卡", () => {
+    const items: Item[] = [
+      userItem(1),
+      {
+        id: "t1",
+        seq: 1,
+        ts: 0,
+        kind: "tool",
+        toolUseId: "tu1",
+        name: "mcp__ccweb__present_files",
+        input: { files: [{ path: "/w/out/a.pptx" }] },
+        result: "ok",
+        doneAt: 1,
+      } as Item,
+      assistantItem(2),
+    ];
+    const { container } = render(<MessageList items={items} />);
+    expect(screen.getByText("交付 1 个文件")).toBeInTheDocument();
+    expect(container.querySelector("[data-changed-files]")).toBeNull();
+  });
+
   it("历史轮不画：卡片只属于最新一轮", () => {
     // 第一轮改过文件，但它已经不是「本轮」——卡片点开只能看到当前磁盘上的文件，
     // 不是那一轮的快照，所以整张卡不出现（那一轮的补丁在它自己的 Edit 卡片里）。
@@ -1213,6 +1389,53 @@ describe("本轮文件变动卡片", () => {
         ]}
       />,
     );
+    expect(screen.queryByText(/已编辑/)).toBeNull();
+  });
+});
+
+/**
+ * 进入一条**还在跑**的对话时，尾轮必须从第一帧就按「进行中」渲染。
+ *
+ * 根因：`running` 只读 `states[sid]`，而它在 `session.snapshot` 之后才有值。
+ * 转录回放到渲染这段窗口里它是空的 → `turnSpans(items, false)` 把尾轮判成
+ * 「会话空闲 ⇒ 历史轮次 ⇒ 已结束」（回放里没有 result 行，这是它唯一的判据），
+ * 于是收起行「已完成」与本轮改动卡闪一下，等快照到了再推翻。
+ */
+describe("进入进行中的对话（states 还没同步）", () => {
+  function runningTurn(): Item[] {
+    return [
+      userItem(1),
+      { id: "t1", seq: 1, ts: 0, kind: "thinking", text: "在看代码" },
+      {
+        id: "t2",
+        seq: 2,
+        ts: 0,
+        kind: "tool",
+        toolUseId: "tu2",
+        name: "Edit",
+        input: { file_path: "/w/a.ts", old_string: "a", new_string: "a\nb" },
+      } as Item,
+      assistantItem(3),
+    ];
+  }
+
+  it("states 缺席但 sessions 说 busy：不许出现「已完成」", () => {
+    useAppStore.setState({
+      activeId: "s1",
+      states: {},
+      sessions: [{ id: "s1", cwd: "/w", state: "busy" }],
+    });
+    render(<MessageList items={runningTurn()} />);
+    expect(screen.queryByRole("button", { name: /已完成/ })).toBeNull();
+  });
+
+  it("states 缺席但 sessions 说 busy：不许画本轮改动卡", () => {
+    useAppStore.setState({
+      activeId: "s1",
+      states: {},
+      sessions: [{ id: "s1", cwd: "/w", state: "busy" }],
+    });
+    render(<MessageList items={runningTurn()} />);
     expect(screen.queryByText(/已编辑/)).toBeNull();
   });
 });

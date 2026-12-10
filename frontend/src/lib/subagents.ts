@@ -87,7 +87,11 @@ export function subagentEntries(items: Item[]): SubagentEntry[] {
   for (const it of items) {
     if (it.kind !== "tool" || !it.subagent) continue;
     const sub = it.subagent;
-    const agentId = sub.agentId ?? sub.taskId;
+    // 身份键：正常子代理是 agentId（= taskId）；**创建失败的那一次两者都没有**
+    // （CLI 只回一句 "Concurrent subagent limit reached…"，没有 agentId），
+    // 此时回落 `tool_use_id`——它至少能让这一条在列表里站住、并有稳定的 key。
+    // 缺了这道兜底，失败条目会被整条跳过，表现为「页头没有它、对话流卡片却红着」。
+    const agentId = sub.agentId || sub.taskId || it.toolUseId;
     if (!agentId || out.some((e) => e.agentId === agentId)) continue;
     const input = (it.input ?? {}) as Record<string, unknown>;
     const description = sub.description || text(input.description);

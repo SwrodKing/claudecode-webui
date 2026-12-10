@@ -48,14 +48,14 @@ export function WakeRow({ item }: { item: WakeItem }) {
         // 没有原文时整行不可点：它仍然是一条轮次刻度，只是没有可下钻的东西。
         disabled={!hasText}
         onClick={() => setOpen((v) => !v)}
-        className="flex w-full items-center gap-2 px-3 py-2 text-left text-[11.5px] text-muted transition enabled:hover:text-ink"
+        className="flex w-full items-center gap-2 px-3 py-2 text-left chat-secondary text-muted transition enabled:hover:text-ink"
       >
         <Icon size={13} className="shrink-0" />
         <span className="min-w-0 flex-1 truncate [overflow-wrap:anywhere]">{label}</span>
         {/* `ts <= 0` 是「不知道」的占位：照渲染会写出「1970年1月1日 08:00」，
             比留白更糟。 */}
         {item.ts > 0 && (
-          <span className="shrink-0 tabular-nums text-[10.5px] text-faint">{clockTime(item.ts, locale)}</span>
+          <span className="shrink-0 tabular-nums chat-caption text-faint">{clockTime(item.ts, locale)}</span>
         )}
         {hasText && (
           <IconChevronDown
@@ -66,10 +66,10 @@ export function WakeRow({ item }: { item: WakeItem }) {
       </button>
       {hasText && open && (
         <div className="border-t border-line px-3 py-2">
-          <p className="mb-1 text-[10.5px] text-faint">
+          <p className="mb-1 chat-caption text-faint">
             {t("这条通知唤醒了本轮，下面是它的原文。", "This notification woke the turn; the original text is below.")}
           </p>
-          <pre className="dsh-scroll max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-[10.5px] leading-relaxed text-ink-2">
+          <pre className="dsh-scroll max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-caption leading-relaxed text-ink-2">
             {item.text}
           </pre>
         </div>

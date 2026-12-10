@@ -42,4 +42,23 @@ describe("UserBubble", () => {
     expect(container.querySelectorAll("img")).toHaveLength(2);
     expect(container.querySelector(".whitespace-pre-wrap")).toBeNull();
   });
+
+  // 「引用文本」插进来的是 Markdown 引用块（每行 `> `）：那是语法，不能原样摆给人看。
+  it("引用块单独排版，正文不显示 > 前缀", () => {
+    const { container } = render(<UserBubble text={"问个问题：\n\n> 被引用的一段\n> 第二行\n\n你看呢"} />);
+    const quote = container.querySelector("blockquote");
+    expect(quote?.textContent).toBe("被引用的一段\n第二行");
+    expect(container.textContent).not.toContain(">");
+  });
+
+  it("没有引用的消息仍是一整段 pre-wrap 正文（渲染与改造前一致）", () => {
+    const { container } = render(<UserBubble text={"  缩进的正文\n第二行"} />);
+    expect(container.querySelector("blockquote")).toBeNull();
+    expect(container.querySelector(".whitespace-pre-wrap")?.textContent).toBe("  缩进的正文\n第二行");
+  });
+
+  it("气泡正文带 data-quote-source（只有这里能选中引用）", () => {
+    const { container } = render(<UserBubble text="你好" />);
+    expect(container.querySelector(".chat-text")?.hasAttribute("data-quote-source")).toBe(true);
+  });
 });

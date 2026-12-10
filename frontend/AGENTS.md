@@ -22,6 +22,7 @@ src/
   lib/transcriptRows.ts 转录行的判定（是否提问 / 插话 / 注入行），normalize 与 usage 共用
   lib/transcript.ts    转录 → 消息流（itemsFromTranscript）：逐行归一 + 轮用量回填
                        + 子代理结算 + 截断提示（打开/重连/补读三条路径共用）
+                       + prependOlderPage（分页「加载更早」：接旧页并重排 seq）
   lib/diff.ts          Edit 卡片的 diff 构造
   lib/runtime.ts       baseurl / token / fetch 封装
   lib/i18n.tsx         极简双语（useT(中文, English)）
@@ -29,11 +30,15 @@ src/
   lib/providerForm.ts  提供商/模型元数据表单转换
   lib/providerCatalog.ts 预置第三方提供商目录（对齐 DSH 的 pi-ai catalog）
   lib/attachments.ts   附件类型/大小/读取
+  lib/imageRef.ts      转录图片的地址解析：内联 base64 与「外置内容地址」统一成 src
+                       （回放时后端把图片外置，见 backend history/images.go）
   lib/draftAttachments.ts 草稿附件**清单**（按对话存 localStorage；字节在服务端，
                         与 drafts.ts 同一个键，别让两边规则漂移）
   lib/draftAttachmentStore.ts 草稿附件字节的存取（/api/attachments；失败一律静默降级）
   lib/queue.ts         待发送（插话）队列：入队/删除/编辑/队首、何时能自动发
   lib/busyEnter.ts     「繁忙时的发送行为」偏好：Enter／发送按钮与 Ctrl/⌘+Enter 各用一档（只存本机）
+  lib/linkOpen.ts      「对话里的链接怎么打开」偏好：右侧栏浏览器标签（默认）／浏览器新标签页
+                       （只存本机；`ChatPane` 在点击那一刻读，改完立刻生效）
   lib/shortcuts.ts     应用级快捷键（固定键位）：键位表、物理键解析、浮层/终端/输入法判定（纯函数 + 单测）
   lib/autofill.ts      全局禁用浏览器/密码管理器自动填充（App 挂载时补属性）
   lib/clipboard.ts     复制文本（Clipboard API → execCommand 回退）
@@ -41,7 +46,7 @@ src/
   lib/access.ts        端口访问的端口范围校验（1025–65535，与后端 settings 一致）
   lib/download.ts      带鉴权的文件下载（fetch → blob → <a download>，token 走头）
   lib/newChat.ts       「新对话」判定（按对话元数据，不是 items 是否为空）
-  lib/drafts.ts        输入框草稿（按对话存 localStorage，重进前端不丢；只存正文）
+  lib/drafts.ts        输入框草稿（按对话存 localStorage，重进前端不丢；正文 + 引用块两格）
   lib/askQuestion.ts   模型提问（AskUserQuestion）：解析 questions、推荐标记、提交自检、答案编码，
                         以及从 tool_result（人话或 JSON）读回答案并折成逐题问答（纯函数）
   lib/askDrafts.ts     模型提问的作答草稿（按 request_id 存 localStorage，切对话/重载不丢）
@@ -58,11 +63,18 @@ src/
   lib/dragImage.ts     手动排序的拖影：自己造一块与行同宽的替身交给 setDragImage
   lib/subagents.ts     从消息流收集子代理（页头计数 / 审批归属，纯函数）
   lib/turns.ts         「轮」的切分与视口所在轮（对话区刻度跳转，纯函数）
-  lib/turnChanges.ts   本轮文件改动汇总：文件工具调用 → 改动卡数据（逐文件增删、去重，纯函数）
+  lib/turnChanges.ts   本轮文件改动汇总：文件工具调用 → 改动卡数据（逐文件增删、去重、新建判定，纯函数）
+  lib/deliveries.ts    本轮交付文件汇总：模型声明的 present_files → 交付卡数据（去重，纯函数）
   lib/trace.ts         执行轨迹：Item → 逐轮时间线（泳道/段/子代理/事件，纯函数）
   lib/usage.ts         用量换算：上下文/缓存命中/tok/s（只从 CLI 的 usage 派生）
   lib/workspace.ts     文件路径/porcelain 分组/unified diff 解析（纯函数）
+  lib/previewPlacement.ts 悬停预览卡的落点：优先右侧、放不下翻到左侧、纵向夹在视口内（纯函数）
+  lib/terminalTouch.ts 内置终端的触摸滚动：单指纵向拖动 → scrollLines（备用屏发方向键）；
+                       补的是 xterm 6 的回归，见 ../../../docs/pitfalls/sidebar-terminal.md
   lib/markdownMedia.ts 正文媒体地址解析：`![](路径)` 归一化成工作区相对路径（纯函数）
+  lib/browserUrl.ts   右侧栏「浏览器」标签的地址归一化：只放行 http(s)、没写协议时
+                      域名补 https / IP 与本机补 http、拒绝本应用同源地址（canFrameUrl）、
+                      标签标题取主机名（纯函数；对话里的链接与 iframe src 都过它）
   lib/highlight.ts     语法高亮（shiki + CSS 变量调色板、语言别名、懒加载语法、预算，纯函数优先）
   lib/conversations.ts 对话归属/最近对话排序（纯函数）
   lib/sessionBuckets.ts 按会话 id 分桶的状态操作：moveKey（/clear 换 id）/ dropKey /
@@ -75,6 +87,7 @@ src/
   lib/plugins.ts       插件响应兜底、目录查询串、id 拆分（纯函数）
   lib/fnos.ts          飞牛宿主桥接：目录授权（authorizeUserFile）+ 回包归一化（纯函数部分可测）
   lib/mention.ts       输入框 `@` 引用语法：token 检测/格式化/替换/面包屑（纯函数，对齐 DSH grammar）
+  lib/selectionQuote.ts 选中正文 → 引用 chip（`> ` 摘要/全文/序列化）+ 用户消息里的引用识别（纯函数）
   lib/commands.ts      输入框 `/` 指令补全：查询串判定 + 前缀优先排序 + 指令/技能分段（纯函数）
   lib/heroDots.ts      新对话页背景人像点阵：base64 位图 → 圆点（覆盖率 8 档，纯函数）
   lib/heroDots.data.ts 点阵数据（**生成物**，由 scripts/README.md 的步骤从一张立绘转出）
@@ -93,28 +106,43 @@ src/
   store/usePluginStore.ts  设置页插件数据（/api/plugins 的列表/任务轮询/详情）
   store/useDirsStore.ts    设置页「目录」数据（飞牛已授权目录的列表/撤销）
   store/useModelsStore.ts  设置页「模型」的两个问答：拉可用目录（全局单份）、单模型验证
-  components/common/   共享 UI 原语：Dialog / SystemDialogs / Select / Menu / Button / Icons / StateDot
+  components/common/   共享 UI 原语：Dialog / SystemDialogs / Select / Menu / Button / Switch（设置页的开关，只有这一份）/ Icons / StateDot
                        / Collapsible（折叠块）/ FileIcon（按扩展名给颜色的文件图标 + 文件夹图标）
                        / ErrorBoundary（渲染异常兜底，挂在 main.tsx 最外层）
                        / LoadingDots（首屏加载态末尾三颗依次亮起的点，见 docs/pitfalls/ui-motion-settings.md 规则 11）
                        / Zoomable（ZoomBar + ZoomableImage：图片缩放条与按 zoom 撑开的图）
-  components/layout/   Sidebar（工作区/对话列表）/ HoverPreview（悬浮概览外壳）/ ConversationPreview、WorkspacePreview（会话/工作区的概览内容）/ TopBar / TokenGate（访问鉴权页）/ SettingsDrawer（只留导航壳）
+  components/layout/   Sidebar（工作区/对话列表）/ HoverPreview（悬浮概览外壳）/ ConversationPreview、WorkspacePreview（会话/工作区的概览内容）/ TopBar / TokenGate（访问鉴权页）/ SettingsDrawer（只留导航壳；**常加载**，不 lazy——切页签不再等 chunk，见 docs/pitfalls/ui-motion-settings.md 规则 25）
                        / AuthCallbackPage（飞牛授权回调页，不挂应用壳层）
-                       / FeaturePage（功能区整页视图的外壳与分派：模型 / MCP / 技能三页自己渲染
-                       PageShell，插件页由这里包一层，调度页与历史页各自渲染）
+                       / FeaturePage（功能区整页视图的外壳与分派：模型 / 插件 / MCP / 技能四页自己渲染
+                       PageShell，调度页与历史页各自渲染）
                        / SchedulePage（自动化任务）/ HistoryPage（历史记录）
                        / WorkspaceDialog / ModelsSettings / SkillsSettings / PluginsSettings / McpSettings / SearchSettings / BrowserSettings / DeploySettings
                        / ClaudeInstallPrompt
-  components/layout/settings/  设置页分区：GeneralSettings / CliSettings（子代理限制排在最末、常驻会话数与空闲回收）/ DirsSettings（飞牛已授权目录）/ AccelerateSettings（「加速」页：代理 + npm 镜像源，两项都是会话启动环境变量）/ AccessSettings（TCP 端口与访问密码）/ BashPrefixDialog（免审批命令前缀的编辑弹窗：一行一项 + 标题区三颗按钮）/ Section（共用分区标题 + SettingRow/SettingRows 行式设置项）
+  components/layout/plugins/  插件页的分块（布局对齐 DSH 的插件页：页头页签 + 两个独立视图）：
+                       PluginsSettings（壳：页头动作、页签、job 状态、详情切换）/ InstalledTab（已安装，按作用域分组 + 行内开关）
+                       / MarketTab（插件市场：搜索 + 市场来源按钮，来源面板就地展开）
+                       / InstallDialog（点「安装」时弹：选用户级/项目级，项目级再选工作区）
+                       / PluginRow（两页共用的行外壳与标签）/ PluginDetailsView（页内详情视图，不叠模态，只有改插件的动作、没有启停）
+  components/layout/settings/  设置页分区：GeneralSettings / CliSettings（子代理限制排在最末、常驻会话数与空闲回收）/ DirsSettings（飞牛已授权目录）/ AccelerateSettings（「加速」页：代理 + npm 镜像源，两项都是会话启动环境变量）/ AccessSettings（TCP 端口与访问密码）/ BashPrefixDialog（免审批命令前缀的编辑弹窗：一行一项 + 标题区三颗按钮）/ Section（设置页的公共骨架与控件：SettingsPage 页头 / SettingRow·SettingRows 行式设置项 / Section 分区 / Segmented 分段 / Stepper 步进器 / SETTINGS_INPUT 输入框类名——**新增设置页先看这里有没有现成的**，别再各写一份）/ SettingsToast（弹窗内容区顶部的保存回执：useSettingsSaveToast 保存中→已保存、useSettingsNotice 一句话说明；没有宿主时自动退回全局 Toast）
   components/chat/     ChatPane / MessageList / Composer / bubbles / ThinkingBlock / ModelMenu
                        / ChangedFilesCard（**最新一轮**轮末的「已编辑 N 个文件」卡，历史轮不画；
-                         数据来自 lib/turnChanges）
+                         数据来自 lib/turnChanges。为 0 的一侧不显示、新建的行带「新建」标）
+                       / DeliveredFilesCard（同一位置的第二张卡：「交付 N 个文件」，Office/图片/PDF
+                         没有增删行，与改动卡上下排；数据来自 lib/deliveries，只认模型声明的
+                         mcp__ccweb__present_files，不按扩展名猜）
                        / MentionMenu（@ 候选菜单）/ useMention（候选拉取、防抖与键盘仲裁）
+                       / SelectionQuote（选中正文后浮出的「引用文本」：portal 浮层 + 选区定位，
+                         只认 `data-quote-source` 里的选区；引用落到 store 的 quoteRequest）
+                       / QuoteChip（输入卡里那枚引用：品牌色摘要 + 悬停/点击看全文 + 删除键）
                        / ImageLightbox（正文图片放大）
                        / UsageStats（轮数 / 总量 / 速度 + 占用环**整块一个按钮**，点开用量弹层）
                        / ResultBar / WorkspacePicker
                        / HeroDotsBackdrop（新对话页背景人像点阵：延迟→渐入→停留→渐出→移除）
-  components/tools/    ToolCardHost（注册表）/ AgentCard / BashCard / EditCard / AskQuestionCard（提问回放）
+                       / HistoryLoading（历史回放的占位提示：**延迟 200ms** 才出现，
+                         快过阈值的回放不闪；不是骨架——历史行高度差异太大，见
+                         docs/pitfalls/conversation-flow.md 规则 17）
+  components/tools/    ToolCardHost（注册表）/ useFileOpener（点开文件的三条落点：右侧栏 / 就地弹窗 / 宿主）
+                       / ToolFileRow / PresentFilesCard（交付声明）/ AgentCard / BashCard / EditCard / AskQuestionCard（提问回放）
                        / AskReplyBubble（已作答的提问：问题 + 我的回答渲染成用户气泡）
                        / GenericCard（兜底）
   components/permission/ PermissionPanel（按钮由 permission_suggestions 决定）
@@ -129,14 +157,14 @@ src/
 
 ## 2. 不可破坏的约定
 
-41 条规则按主题拆在 [`docs/pitfalls/`](docs/pitfalls/)（每条都已在代码里修好——**别改回去**）。
+42 条规则按主题拆在 [`docs/pitfalls/`](docs/pitfalls/)（每条都已在代码里修好——**别改回去**）。
 改到哪个域先读哪份；编号沿用拆分前的规则号，git blame 仍可对照。
 
 | 文件 | 覆盖域（原规则号） |
 |---|---|
 | [security-rendering.md](docs/pitfalls/security-rendering.md) | 路径运行期解析 1 · GenericCard 兜底 3 · 未知类型忽略 4 · XSS 与白屏诊断兜底 6 |
 | [global-prefs.md](docs/pitfalls/global-prefs.md) | 凭据只存 localStorage 5 · 文案走 useT() 与 hover 媒体查询 7 · 主题与强调色 8 |
-| [conversation-flow.md](docs/pitfalls/conversation-flow.md) | 替换而非追加 2 · 对话 id 稳定 16 · 先回放再连 WS 17 · 列表标题 18 · 归档刷新 19 · 待发送队列 24 · 会话起不来≠历史丢 28 · 正文图片 29 · 草稿 30 · @ 文件引用 34 |
+| [conversation-flow.md](docs/pitfalls/conversation-flow.md) | 替换而非追加 2 · 对话 id 稳定 16 · 先回放再连 WS 17 · 列表标题 18 · 归档刷新 19 · 待发送队列 24 · 会话起不来≠历史丢 28 · 正文图片 29 · 草稿 30 · @ 文件引用 34 · 轮末两张卡 42 |
 | [workspace-fnos.md](docs/pitfalls/workspace-fnos.md) | 添加授权目录 20 · 飞牛「设置 → 目录」31 |
 | [right-sidebar.md](docs/pitfalls/right-sidebar.md) | 开始页+标签页 13（含请求走 store 14、MM 分组 15）· 文件图标 21 · 飞牛打开工作区 32 · 源码↔渲染预览 33 · 指针与持久化 35 |
 | [ui-motion-settings.md](docs/pitfalls/ui-motion-settings.md) | 强调色 9 · 安全区 10 · 动画三处 11 · 添加菜单 12 · 危险权限标红 22 · 侧栏分组排序 23 · 按需加载 25 · 设置页导航 26 · 键盘焦点 27 |

@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ChatPane } from "./ChatPane";
+import { HISTORY_LOADING_DELAY_MS } from "./HistoryLoading";
 import { useAppStore } from "../../store/useAppStore";
 import { askConfirm } from "../common/SystemDialogs";
 import type { ConversationInfo, SessionInfo } from "../../transport/types";
 import { resetBusyEnterCache, setBusyEnter } from "../../lib/busyEnter";
+import { resetLinkOpenCache, setLinkOpen } from "../../lib/linkOpen";
+import { useSidebarStore } from "../../store/useSidebarStore";
 
 vi.mock("../common/SystemDialogs", () => ({ askConfirm: vi.fn(), askPrompt: vi.fn() }));
 
@@ -58,6 +61,9 @@ beforeEach(() => {
   // 「繁忙时的发送行为」是模块级缓存的偏好：每个用例从默认的「排队」开始。
   localStorage.removeItem("ccweb2-busy-enter");
   resetBusyEnterCache();
+  // 「链接在侧栏打开」同理：默认开。
+  localStorage.removeItem("ccweb-link-open");
+  resetLinkOpenCache();
 });
 
 describe("ChatPane 新对话布局", () => {
@@ -109,6 +115,21 @@ describe("ChatPane 新对话布局", () => {
     expect(screen.queryByRole("button", { name: "工作区" })).not.toBeInTheDocument();
   });
 
+  // 页头与标签页的标题必须跟这一页的名字走：新对话页**没有进程**（`session` 为 null），
+  // 旧写法按「有没有进程」回落到品牌名，于是页头写着「Claude Code」、居中页面写着
+  // 「新对话」，同一页两个名字（用户截图报过）。
+  it("新对话页的页头与 document.title 都是「新对话」", () => {
+    setup(null, []);
+    expect(document.title).toBe("新对话");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("新对话");
+    cleanup();
+
+    // 刚点「新建对话」、还没发消息（有会话行与进程）也是同一结果。
+    setup("c1", [conv({ messages: 0 })], [session("c1")]);
+    expect(document.title).toBe("新对话");
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("新对话");
+  });
+
   // 贴底布局靠消息区那格 `flex-1` 把输入框推到底部。回放期间若把整块消息区都从
   // DOM 里拿掉（不只是不画内容），输入框会直接贴在页头下面——「打开历史对话，
   // 输入框跑到最上面」正是这么来的。所以回放期间**消息区占位必须在**。
@@ -122,6 +143,47 @@ describe("ChatPane 新对话布局", () => {
     expect(scroller()).not.toBeNull();
     // 占位盒子里不画消息（不摆「开始新的对话」这句错话）。
     expect(screen.queryByText("开始新的对话")).toBeNull();
+  });
+
+  // 回放期间给一句话（`HistoryLoading`，延迟 200ms 才出现）：以前这段白等是
+  // 彻底无声的——一条 6 MB 转录在端口通道上要等好几秒，界面上一个字都没有。
+  it("历史回放期间挂上加载提示（过了阈值才显示）", () => {
+    // fake timers 必须**在挂载之前**开：`HistoryLoading` 的定时器是在 mount 那一刻
+    // 注册的，挂完再开只对之后的定时器生效，推进时间也点不着它（踩过一次）。
+    // 用完立刻还原——`MessageList` 与滚动跟随都靠真实计时器。
+    vi.useFakeTimers();
+    try {
+      setup("c1", [conv({ messages: 4 })], [session("c1")]);
+      act(() => {
+        useAppStore.setState({ replayingHistory: { c1: true } } as never);
+      });
+      // 刚挂载时不显示：快过阈值的回放不该闪一行字再消失。
+      expect(screen.queryByTestId("history-loading")).toBeNull();
+      // 也不该是 MessageList（items 为空时它会写「开始新的对话」这句错话）。
+      expect(document.querySelector('[data-testid="message-scroller"]')).toBeNull();
+
+      // 推进过阈值才出现——这一半才是「回放期间有话说」。
+      act(() => {
+        vi.advanceTimersByTime(HISTORY_LOADING_DELAY_MS + 10);
+      });
+      expect(screen.getByTestId("history-loading")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("回放结束后立刻换回消息列表，不留占位", async () => {
+    setup("c1", [conv({ messages: 4 })], [session("c1")]);
+    act(() => {
+      useAppStore.setState({ replayingHistory: { c1: true } } as never);
+    });
+    act(() => {
+      useAppStore.setState({ replayingHistory: {} } as never);
+    });
+    // 占位换回 MessageList：本用例的 items 是空的，所以落到的就是它的空态文案
+    // （回放填了真实 items 时自然就是消息流，这里只钉「不再挂在 settling 上」）。
+    await waitFor(() => expect(screen.getByText("开始新的对话")).toBeInTheDocument());
+    expect(screen.queryByTestId("history-loading")).toBeNull();
   });
 
   // `starting` 的语义是「claude 进程在起」，界面据此写「正在启动 Claude…」（输入框
@@ -183,6 +245,56 @@ describe("ChatPane 指令菜单的技能来源", () => {
     const names = openAndReadNames();
     expect(names).toContain("cli-skill");
     expect(names).not.toContain("disk-only-skill");
+  });
+});
+
+// 对话里链接的去处由「设置 → 通用 → 链接在侧栏打开」决定：开（默认）走右侧栏的
+// 浏览器标签，关掉退回浏览器新标签页（这条功能之前的行为）。
+describe("ChatPane 正文链接的去处", () => {
+  function setupLink() {
+    useSidebarStore.setState({ openRequest: null, openUrlRequest: null, cwd: "/data/ws" });
+    useAppStore.setState({
+      activeId: "c1",
+      conversations: [conv({ messages: 2 })],
+      sessions: [session("c1")],
+      items: {
+        c1: [
+          { id: "u1", seq: 0, ts: 1, kind: "user", text: "看这条", streaming: false },
+          { id: "a1", seq: 1, ts: 2, kind: "assistant", text: "见 [文档](https://example.com/a)", streaming: false },
+        ],
+      },
+      perms: {},
+      inits: {},
+      states: { c1: "ready" },
+      conns: {},
+      usage: {},
+      starting: false,
+      // 历史回放那一档是**跨用例残留**的（store 是模块级的，别的用例会把它置真）：
+      // 留着的话消息区只画占位、不画正文，这条用例就点不到链接。
+      replayingHistory: {},
+      currentWorkspace: "/data/ws",
+      workspaces: [{ path: "/data/ws", name: "ws", created_at: "2026-01-01T00:00:00Z" }],
+    } as never);
+    const onToggleRight = vi.fn();
+    render(
+      <ChatPane onToggleSidebar={() => {}} onAddWorkspace={() => {}} rightOpen={false} onToggleRight={onToggleRight} />,
+    );
+    return { onToggleRight };
+  }
+
+  it("默认：点正文链接登记「在浏览器打开」的请求，并打开右侧栏", () => {
+    const { onToggleRight } = setupLink();
+    fireEvent.click(screen.getByText("文档"));
+    expect(useSidebarStore.getState().openUrlRequest?.url).toBe("https://example.com/a");
+    expect(onToggleRight).toHaveBeenCalled();
+  });
+
+  it("关掉开关：不登记请求、也不开侧栏，交回浏览器", () => {
+    setLinkOpen("browser");
+    const { onToggleRight } = setupLink();
+    fireEvent.click(screen.getByText("文档"));
+    expect(useSidebarStore.getState().openUrlRequest).toBeNull();
+    expect(onToggleRight).not.toHaveBeenCalled();
   });
 });
 
@@ -745,5 +857,22 @@ describe("沙箱依赖缺失的提示", () => {
     } as never);
     setup("c1", [conv({ messages: 1 })], [session("c1")]);
     expect(screen.queryByText(/未安装命令沙箱依赖/)).toBeNull();
+  });
+});
+
+describe("托管运行时缺失的提示", () => {
+  // 与沙箱那条同一个理由：内置浏览器与 Office 的工具还在列表里，调用时才报
+  // 「找不到 node」。不挂一条常驻横幅，用户只会以为工具坏了，而真相是
+  // 「环境少了一块、去设置里装一次就好」。
+  it("运行时缺失时挂常驻横幅", () => {
+    useAppStore.setState({ runtimesMissing: true } as never);
+    setup("c1", [conv({ messages: 1 })], [session("c1")]);
+    expect(screen.getByText(/托管运行时未安装（Node\.js \/ Python）/)).toBeInTheDocument();
+  });
+
+  it("运行时就绪时不渲染那条横幅", () => {
+    useAppStore.setState({ runtimesMissing: false } as never);
+    setup("c1", [conv({ messages: 1 })], [session("c1")]);
+    expect(screen.queryByText(/托管运行时未安装/)).toBeNull();
   });
 });

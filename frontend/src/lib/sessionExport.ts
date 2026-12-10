@@ -3,6 +3,7 @@
 import { goalLabel, wakeLabel } from "./model";
 import type { Item } from "./model";
 import { tr, type Locale } from "./i18n";
+import { parseApiError, apiErrorSummary } from "./apiError";
 
 function fence(content: string, lang = ""): string {
   const ticks = content.includes("```") ? "````" : "```";
@@ -50,6 +51,18 @@ export function sessionToMarkdown({ title, cwd, items, locale = "zh", now = new 
         break;
       }
       case "assistant":
+        // CLI 包装的上游报错（`apiError`）不是模型说的话：导出里也不该顶着「Claude」
+        // 的标题、把网关的 JSON 当正文贴进去。带上解析出来的人话与请求 id；认证类错误
+        // 的原文已被 `parseApiError` 清空（防凭据随导出文件外流）。
+        if (item.apiError) {
+          const info = parseApiError(item.text);
+          // 状态码由 `apiErrorSummary` 自己带上（`认证失败 (HTTP 401)`），这里不要再拼一遍。
+          lines.push(`> ${tr(locale, "上游报错", "Upstream error")}: ${apiErrorSummary(info, locale)}`, "");
+          if (info.requestId !== undefined) {
+            lines.push(`> ${tr(locale, "请求 ID", "Request ID")}: \`${info.requestId}\``, "");
+          }
+          break;
+        }
         lines.push(`## Claude`, "", item.text, "");
         break;
       case "thinking":
@@ -103,6 +116,11 @@ export function sessionToMarkdown({ title, cwd, items, locale = "zh", now = new 
         // 判定理由另起一行——它是「为什么没达成」的唯一解释，塞进同一行会读成条件的一部分。
         lines.push(`> ${goalLabel(item, locale)}: ${item.condition}`, "");
         if (item.reason) lines.push(`> ${tr(locale, "理由", "Reason")}: ${item.reason}`, "");
+        break;
+      case "inject":
+        // 上下文注入摘要：**默认不导出**。它是「界面上的提示」，不是对话内容；
+        // 导出文件是给人读的，混进几十行「注入：工作环境 240 B」只会稀释正文。
+        // 要看注入清单的场合是界面里点开那一行。
         break;
       default:
         break;

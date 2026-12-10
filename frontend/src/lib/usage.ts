@@ -782,7 +782,35 @@ function isPromptLine(m: Record<string, unknown>): boolean {
  * 实测值随快照持久化（`PATCH /api/conversations {usage}`），重开对话由 `mergeUsage`
  * 优先取那份；转录这边只报 token 与墙钟耗时。
  */
-export function usageFromTranscript(lines: unknown[], interjectedUUIDs?: readonly string[]): UsageSnapshot | undefined {
+/**
+ * `usageFromTranscript` 的选项。
+ *
+ * `partial`：拿到的 `lines` 只是转录的**一页**（默认分页只回最近 8 轮），不是整份。
+ * 此时「会话累计」只覆盖这一页，**绝不能当成会话总量返回**——否则它会作为
+ * `live.sessionInputTokens` 覆盖掉持久化快照里那份完整的值（见 mergeUsage），
+ * 界面上的累计消耗会凭空掉到三分之一（实测 105.3M → 30.6M）。
+ * 打开一条老对话后 `openConversation` 传的就是分页结果。
+ */
+export interface UsageFromTranscriptOptions {
+  partial?: boolean;
+}
+
+/**
+ * 从转录行还原用量快照。
+ *
+ * 两个口径要分清：
+ *   - **「最近一次请求」与「本回合」**（上下文占用、缓存命中、本轮输出）只看尾巴，
+ *     一页就够，分页不影响；
+ *   - **「会话累计」**（`sessionInputTokens` / `sessionOutputTokens`）必须覆盖整份
+ *     转录。分页时（`opts.partial`）一律不产出这两个字段，让持久化快照里那份完整的
+ *     值兜底；持久化那份也没有时（老对话第一次在新版本里打开）界面宁可不显示累计，
+ *     也不要显示一个只有零头的假数字。
+ */
+export function usageFromTranscript(
+  lines: unknown[],
+  interjectedUUIDs?: readonly string[],
+  opts: UsageFromTranscriptOptions = {},
+): UsageSnapshot | undefined {
   let lastTotals: UsageTotals | undefined;
   let thinking: number | undefined;
   let prevApiMs = 0;
@@ -806,6 +834,16 @@ export function usageFromTranscript(lines: unknown[], interjectedUUIDs?: readonl
   // 插话不切轮：它并进当前回合，不是新的一轮。名单来自宿主机记账
   // （`interjected_uuids`），不做推断——见 transcriptRows.interjectedPromptRows。
   const interjected = interjectedPromptRows(lines, interjectedUUIDs);
+  // **同一条消息在转录里会出现好几行**：CLI 按内容块一行一行写，每行都带着
+  // **整条 message 的 usage**（实测一份转录 546 条 assistant 行只有 327 个
+  // `message.id`，同一条最多重复 4 次，usage 逐字相同）。不去重的话，回放算出来的
+  // 「本轮消耗」是真实值的 1.5–2.3 倍——实时看 1.4M、刷新之后变成 2.6M（用户截图报的
+  // 就是这个）。实时路径不受影响：它按 `result.usage` 的整轮汇总累加，CLI 那边已经
+  // 去重过了。
+  //
+  // 键是 `message.id`（与后端 `subagentTotalTokens` 同一套去重口径）；没有 id 的
+  // 老转录照旧逐行累加——宁可多算，也不能把整段历史的用量判成 0。
+  const seenMessages = new Set<string>();
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
     if (!line || typeof line !== "object") continue;
@@ -837,9 +875,15 @@ export function usageFromTranscript(lines: unknown[], interjectedUUIDs?: readonl
         lastRequestAt !== undefined && Number.isFinite(ts) && ts >= lastRequestAt ? ts - lastRequestAt : undefined;
       lastRequestAt = undefined;
       if (!t) continue;
+      // 同一条消息的后续内容块行：上下文与 thinking 照旧更新（它们描述的是「最近一次
+      // 请求」，重复写一遍是同一个值），但累计值不能再加一遍。
+      const id = messageID(m);
+      const counted = id !== undefined && seenMessages.has(id);
+      if (id !== undefined) seenMessages.add(id);
       lastTotals = t;
       // 真的发过一次请求：它的输入侧才是新的上下文，压缩留下的那个数作废。
       compactedTokens = undefined;
+      if (counted) continue;
       turnInput += contextTokens(t);
       turnOutput += t.output;
       sessionInput += contextTokens(t);
@@ -864,6 +908,10 @@ export function usageFromTranscript(lines: unknown[], interjectedUUIDs?: readonl
   // 压缩之后还没发过新请求：上下文占用按压缩后的实际大小报（见上面 compactedTokens）。
   const compacted = compactedTokens !== undefined;
   if (!lastTotals && apiMs === undefined && !compacted) return undefined;
+  // 分页拿到的一页**不能冒充会话累计**：那会让 mergeUsage 用「只有零头」的 live 值
+  // 覆盖掉持久化快照里完整的会话总量（实测打开老对话后 105.3M 掉到 30.6M）。
+  // 「最近一次请求」与「本回合」这两档只看尾巴，一页足够，照常返回。
+  const sessionTotals = !opts.partial;
   return {
     contextTokens: compacted ? compactedTokens! : lastTotals ? contextTokens(lastTotals) : 0,
     // 命中率与三项明细描述的是「最近一次请求」，压缩之后它们已经过时，不给。
@@ -871,8 +919,12 @@ export function usageFromTranscript(lines: unknown[], interjectedUUIDs?: readonl
     ...(compacted || !lastTotals ? {} : inputParts(lastTotals)),
     outputTokens: turnOutput,
     turnInputTokens: turnInput,
-    sessionInputTokens: sessionInput || undefined,
-    sessionOutputTokens: sessionOutput || undefined,
+    ...(sessionTotals
+      ? {
+          sessionInputTokens: sessionInput || undefined,
+          sessionOutputTokens: sessionOutput || undefined,
+        }
+      : {}),
     thinkingTokens: thinking,
     apiMs,
     contextWindow: window,

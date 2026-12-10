@@ -134,7 +134,7 @@ func TestStorePersists(t *testing.T) {
 }
 
 // 两个进程共用一份文件：一边写完，另一边下一次操作必须看得见。
-// （`ccweb mcp-schedule` 子命令就是这么和主进程共存的。）
+// （`ccweb mcp-ccweb` 子命令就是这么和主进程共存的。）
 func TestStoreSeesOtherWriter(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "schedules.json")

@@ -1,6 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
-import { Markdown, MarkdownMediaContext, parseBlocks, renderInline, splitFences } from "../common/Markdown";
+import {
+  Markdown,
+  MarkdownLinkContext,
+  MarkdownMediaContext,
+  fenceBanner,
+  parseBlocks,
+  renderInline,
+  splitFences,
+} from "../common/Markdown";
 
 describe("splitFences", () => {
   it("分隔代码块与正文", () => {
@@ -57,6 +65,72 @@ describe("Markdown 块级结构", () => {
     expect(container.querySelector("a")).toBeNull();
   });
 
+  // 对话区提供 `MarkdownLinkContext` 之后，点链接改成在右侧栏的浏览器标签里打开
+  // ——手机从 WebView 里被丢去系统浏览器，回来还得重新找回这条对话。
+  describe("链接去处", () => {
+    const renderWith = (text: string, onLink: (url: string) => boolean) =>
+      render(
+        <MarkdownLinkContext.Provider value={onLink}>
+          <Markdown text={text} />
+        </MarkdownLinkContext.Provider>,
+      );
+
+    it("有处理函数时拦下 http(s) 链接、不再新开标签页", () => {
+      const open = vi.fn(() => true);
+      const { container } = renderWith("见 [文档](https://example.com/a)", open);
+      const a = container.querySelector("a")!;
+      // `target=_blank` 仍然留着：右键「在新标签页打开」「复制链接」靠它。
+      expect(a.getAttribute("target")).toBe("_blank");
+      const event = fireEvent.click(a);
+      expect(open).toHaveBeenCalledWith("https://example.com/a");
+      // 接住了才拦：`fireEvent.click` 返回 false 表示 defaultPrevented。
+      expect(event).toBe(false);
+    });
+
+    // 处理函数返回 `false` = 「我不接这条」（用户把链接去处设成了浏览器）。
+    // 这时**必须不拦**，否则点击被吞掉、又没人去开它 —— 用户看到的就是「点了没反应」。
+    it("处理函数返回 false 时不拦，交回浏览器", () => {
+      const open = vi.fn(() => false);
+      const { container } = renderWith("见 [文档](https://example.com/a)", open);
+      const a = container.querySelector("a")!;
+      const event = fireEvent.click(a);
+      expect(open).toHaveBeenCalled();
+      expect(event).toBe(true); // 没被 preventDefault
+    });
+
+    it("没有处理函数时保持原样（新标签页）", () => {
+      const { container } = render(<Markdown text={"见 [文档](https://example.com)"} />);
+      const a = container.querySelector("a")!;
+      const event = fireEvent.click(a);
+      // jsdom 不会真的导航，但事件不该被拦掉（拦了就等于点了没反应）。
+      expect(event).toBe(true);
+      expect(a.getAttribute("href")).toBe("https://example.com");
+    });
+
+    it("相对路径与 mailto 不交给浏览器标签（那里显示不了）", () => {
+      const open = vi.fn(() => true);
+      const { container } = renderWith("[本地](./a.md) [写信](mailto:a@b.c)", open);
+      for (const a of Array.from(container.querySelectorAll("a"))) fireEvent.click(a);
+      expect(open).not.toHaveBeenCalled();
+    });
+
+    it("修饰键点击留给浏览器（新标签页 / 新窗口是用户的明确意图）", () => {
+      const open = vi.fn(() => true);
+      const { container } = renderWith("[文档](https://example.com)", open);
+      fireEvent.click(container.querySelector("a")!, { metaKey: true });
+      fireEvent.click(container.querySelector("a")!, { ctrlKey: true });
+      fireEvent.click(container.querySelector("a")!, { shiftKey: true });
+      expect(open).not.toHaveBeenCalled();
+    });
+
+    it("远程图片的链接也走同一条路", () => {
+      const open = vi.fn(() => true);
+      const { container } = renderWith("![封面](https://example.com/a.png)", open);
+      fireEvent.click(container.querySelector("a")!);
+      expect(open).toHaveBeenCalledWith("https://example.com/a.png");
+    });
+  });
+
   it("斜体与删除线", () => {
     const { container } = render(<Markdown text={"这是 *强调* 和 ~~删掉~~ 的内容"} />);
     expect(container.querySelector("em")?.textContent).toBe("强调");
@@ -71,6 +145,19 @@ describe("Markdown 块级结构", () => {
   it("parseBlocks 识别分割线与引用", () => {
     const blocks = parseBlocks("前\n\n---\n\n> 引用");
     expect(blocks.map((b) => b.type)).toEqual(["para", "hr", "quote"]);
+  });
+
+  // 字号设置是一根轴（styles.css 的 --chat-font-size）：标题、表格、代码块
+  // 必须跟着走，不能再写死 px——写死时 20px 正文配 19px 标题，标题比正文还小。
+  // 这里钉住「用了哪几个档位类」，具体像素由 CSS 派生，jsdom 算不出来。
+  it("标题与表格走字号轴的档位类，不写死 px", () => {
+    const { container } = render(<Markdown text={"# 一级\n\n## 二级\n\n| a |\n|---|\n| 1 |\n"} />);
+    const h1 = container.querySelector("h1")!;
+    const h2 = container.querySelector("h2")!;
+    expect(h1.className).toContain("chat-heading-1");
+    expect(h2.className).toContain("chat-heading-2");
+    expect(h1.className).not.toMatch(/text-\[\d/);
+    expect(container.querySelector("table")!.className).toContain("chat-sub");
   });
 });
 
@@ -121,6 +208,30 @@ describe("Markdown 长内容不撑破消息区", () => {
     expect(withLang.querySelector("button")).not.toBeNull();
     const { container: plain } = render(<Markdown text={"```\n随便几行\n```"} />);
     expect(plain.querySelector("button")).toBeNull();
+  });
+
+  // 但**大块**的无语言围栏要挂复制：模型常把一整段「贴到别处就能用」的提示词 /
+  // 清单单开一个围栏丢出来（截图里那段 ccweb-wake-test 的指令），那种块唯一
+  // 的用途就是被复制走。左边写「文本」，按钮的可访问名跟着换。
+  it("大块的无语言围栏也给复制按钮，标签写「文本」", () => {
+    const prompt = "请在 /tmp/x 下做一次测试，严格按顺序：\n\n1. 起后台任务\n2. 继续做前台的事\n3. 总结";
+    const { container } = render(<Markdown text={"```\n" + prompt + "\n```"} />);
+    expect(container.textContent).toContain("文本");
+    expect(screen.getByRole("button", { name: "复制文本" })).toBeInTheDocument();
+  });
+
+  it("fenceBanner：标了语言一律给，没标的按块大小判", () => {
+    // 标了语言：无论多短都给（那是代码，复制是主用途）。
+    expect(fenceBanner("ts", "const a = 1;")).toBe(true);
+    // 没标语言的两三行示意文字：不给（坑库 styles 那条「空工具条是噪音」）。
+    expect(fenceBanner(undefined, "随便几行")).toBe(false);
+    expect(fenceBanner(undefined, "一行\n两行")).toBe(false);
+    // 三行以上 / 超长单行：给。
+    expect(fenceBanner(undefined, "一\n二\n三")).toBe(true);
+    expect(fenceBanner(undefined, "x".repeat(120))).toBe(true);
+    expect(fenceBanner(undefined, "x".repeat(119))).toBe(false);
+    // 空白围栏不占一条带子。
+    expect(fenceBanner(undefined, "\n\n\n")).toBe(false);
   });
 });
 

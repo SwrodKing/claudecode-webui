@@ -64,7 +64,7 @@ export function TurnCollapse({
         type="button"
         aria-expanded={open}
         onClick={onToggle}
-        className="flex w-full items-center gap-1 py-1.5 text-left text-[12px] text-muted hover:text-ink"
+        className="flex w-full items-center gap-1 py-1.5 text-left chat-reading text-muted hover:text-ink"
       >
         <span className="shrink-0">{label}</span>
         {/* 收起＝朝右（「这一点还有东西」），展开＝朝下：`IconChevronDown` 转 -90°。 */}

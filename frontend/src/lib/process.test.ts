@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Item, ThinkingItem, ToolItem } from "./model";
+import type { InjectItem, Item, ThinkingItem, ToolItem } from "./model";
 import {
   buildProcessRows,
   collapsedTurns,
@@ -28,6 +28,14 @@ const tool = (id: string, name = "Bash", result?: string): ToolItem => ({
   ...(result !== undefined ? { result } : {}),
 });
 const reply = (id: string): Item => ({ id, seq: 0, ts: 0, kind: "assistant", text: id, streaming: false });
+const inject = (id: string, injectType = "environment"): InjectItem => ({
+  id,
+  seq: 0,
+  ts: 0,
+  kind: "inject",
+  injectType,
+  size: 100,
+});
 
 describe("toolCategory", () => {
   it("按「用户在做什么」归类，未收录的落到 tools", () => {
@@ -295,6 +303,25 @@ describe("hiddenReplyIds（仅最终回答）", () => {
   it("空白回答不参与：只有一条有正文时不会被隐藏", () => {
     const items = [user("u1"), say("a0", "   "), say("a1")];
     expect(hidden(items, true).size).toBe(0);
+  });
+
+  // 上游报错挂在轮末时，真正的回答不能因为「后面还有一条」被当成过渡正文藏掉——
+  // 收起态下界面上就只剩一张错误卡片了。
+  it("CLI 包装的 API 错误不算正文段：真正的回答照留", () => {
+    const apiError: Item = {
+      id: "e1",
+      seq: 0,
+      ts: 0,
+      kind: "assistant",
+      text: "API Error: 429",
+      streaming: false,
+      apiError: true,
+    };
+    const items = [user("u1"), say("a1"), tool("t1"), apiError];
+    expect(hidden(items, true).size).toBe(0);
+    // 报错之前还有一段过渡正文、之后才是最终回答：照常只藏前一段。
+    const items2 = [user("u2"), say("b1"), apiError, say("b2")];
+    expect([...hidden(items2, true)]).toEqual(["b1"]);
   });
 
   it("只有一条回答的轮次不动", () => {
@@ -636,6 +663,8 @@ describe("插话不切轮", () => {
   });
 
   // 出错 / 被中断的 result 是真的停了：收起行该出来，哪怕它紧挨着一条插话。
+  // **但 `queuedTurns > 0` 是例外**——那是「插话把本轮打断、下一条马上跑」的形状，
+  // 与用户按 Esc 逐字相同、只有这一个字段能区分（见下一条用例）。
   it("插话之后紧跟的 result 若是出错/中断，这一轮确实结束", () => {
     for (const extra of [{ isError: true }, { subtype: "interrupt" }]) {
       const spans = turnSpans(
@@ -646,11 +675,117 @@ describe("插话不切轮", () => {
     }
   });
 
+  // 实测（2.1.337）：插话落在模型正在写正文/思考时，CLI 直接中断本轮并发一条
+  // **长得跟用户按 Esc 一模一样**的 result，几十毫秒后开新一轮：
+  //
+  //   插话打断：is_error:true + error_during_execution + aborted_streaming + queued_turn_count:1
+  //   用户 Esc：同上，但 queued_turn_count:0
+  //
+  // 只有这一个字段能区分。按 isError/subtype 一律当「真停了」的话，插话那一刻
+  // 收起行会挂出来、约 1 秒后被 init 推翻——正是用户截图报的「短暂显示已完成」。
+  it("插话打断本轮的那条 result 带队列数：不算结束，收起行不闪", () => {
+    const bridge: Item = {
+      id: "r1",
+      seq: 0,
+      ts: 0,
+      kind: "result",
+      isError: true,
+      subtype: "error_during_execution",
+      queuedTurns: 1,
+    };
+    const spans = turnSpans([user("u1"), thinking("t1"), user("i1", true), bridge], true);
+    expect(spans).toHaveLength(1);
+    expect(spans[0].finished).toBe(false);
+
+    // 用户真的按了 Esc（同一条 result，队列里没有消息）：收起行照常出来。
+    const stopped: Item = { ...bridge, queuedTurns: undefined };
+    expect(turnSpans([user("u1"), thinking("t1"), user("i1", true), stopped], true)[0].finished).toBe(true);
+  });
+
+  // `queuedTurns > 0` 不等于「紧挨着插话」：用户在一轮结束时连发两条普通消息，
+  // 第一条的 result 也带 queued_turn_count:1，而它后面没有插话——那一轮确实跑完了。
+  it("队列里有下一条、但后面没有插话：这一轮照样算结束", () => {
+    const bridge: Item = {
+      id: "r1",
+      seq: 0,
+      ts: 0,
+      kind: "result",
+      isError: true,
+      subtype: "error_during_execution",
+      queuedTurns: 1,
+    };
+    const spans = turnSpans([user("u1"), thinking("t1"), reply("a1"), bridge], true);
+    expect(spans[0].finished).toBe(true);
+  });
+
   it("插话之后还有内容才收尾：那是这一轮真的跑完了", () => {
     const spans = turnSpans(
       [user("u1"), thinking("t1"), user("i1", true), reply("a1"), result("r1", 9000)],
       true,
     );
+    expect(spans[0].finished).toBe(true);
+  });
+
+  // **实测 2.1.337 的最常见形态**（用户截图那一次就是它）：插话落在模型正在写正文时，
+  // CLI 先把**被打断前已经生成的那段正文**以完整 assistant 帧补发下来，而它排在本地
+  // 插话气泡之后（本地气泡是乐观插入、插话那一刻就落地了）。消息流因此是
+  //
+  //     user(问题) → user(插话) → assistant(被截断的正文) → result(queued_turn_count:1)
+  //
+  // 按「往前撞到 assistant 就 return false」判，交棒认不出来，收起行照样闪一下。
+  it("插话落在写正文时：被打断的正文排在插话之后，仍认出交棒", () => {
+    const bridge: Item = {
+      id: "r1",
+      seq: 0,
+      ts: 0,
+      kind: "result",
+      isError: true,
+      subtype: "error_during_execution",
+      queuedTurns: 1,
+      durationMs: 11000,
+    };
+    const spans = turnSpans([user("u1"), thinking("t1"), user("i1", true), reply("a-cut"), bridge], true);
+    expect(spans).toHaveLength(1);
+    expect(spans[0].finished).toBe(false);
+
+    // 同一条流，队列里没有消息（用户按了 Esc，CLI 也补发了半截正文）：这一轮真的停了。
+    const stopped: Item = { ...bridge, queuedTurns: undefined };
+    expect(turnSpans([user("u1"), thinking("t1"), user("i1", true), reply("a-cut"), stopped], true)[0].finished).toBe(
+      true,
+    );
+  });
+
+  // 越过 assistant 只发生在「队列里还压着消息」时。插话之后**又调了工具**说明这一轮
+  // 在插话之后真的干过活——那是第①分支（本轮被 absorb、接着跑），不能越过工具去认交棒。
+  it("插话之后又跑了工具：不越过工具去认交棒", () => {
+    const bridge: Item = {
+      id: "r1",
+      seq: 0,
+      ts: 0,
+      kind: "result",
+      isError: true,
+      subtype: "error_during_execution",
+      queuedTurns: 1,
+    };
+    const spans = turnSpans([user("u1"), user("i1", true), tool("x1"), bridge], true);
+    expect(spans[0].finished).toBe(true);
+  });
+
+  // 另一种「插话 + assistant + 队列数」的组合，但它**不是**被打断：
+  // 插话之后这一轮真的把回答写完了，队列里还压着下一条（`success`，队列数 1）。
+  // 那条 assistant 是真回答，越过它去认交棒会让收起行永远不出现。
+  it("插话之后真跑完了、只是队列里还有下一条：算结束", () => {
+    const done: Item = {
+      id: "r1",
+      seq: 0,
+      ts: 0,
+      kind: "result",
+      subtype: "success",
+      isError: false,
+      queuedTurns: 1,
+      durationMs: 9000,
+    };
+    const spans = turnSpans([user("u1"), user("i1", true), reply("a-real"), done], true);
     expect(spans[0].finished).toBe(true);
   });
 });
@@ -696,6 +831,25 @@ describe("replyDividerIds（最终回答前面的分隔线）", () => {
     const turn: Item[] = [blank, thinking("t1"), reply("a1")];
     // a0 不算一段正文，a1 因此是唯一可见段。
     expect(replyDividerIds(turn).size).toBe(0);
+  });
+
+  // 轮末挂着一条上游报错时，它不能顶替「最终回答」的位置——否则分隔线会画到
+  // 错误卡片前面，真正的回答变成「过渡正文」。
+  it("CLI 包装的 API 错误不算正文段", () => {
+    const apiError: Item = {
+      id: "e1",
+      seq: 0,
+      ts: 0,
+      kind: "assistant",
+      text: "API Error: 429",
+      streaming: false,
+      apiError: true,
+    };
+    // 过渡正文 → 思考 → 最终回答 → 报错：线仍画在最终回答上。
+    const turn: Item[] = [reply("a1"), thinking("t1"), reply("a2"), apiError];
+    expect([...replyDividerIds(turn)]).toEqual(["a2"]);
+    // 只有报错、没有别的正文段：一段正文都没有，不画线。
+    expect(replyDividerIds([apiError]).size).toBe(0);
   });
 
   it("被「仅最终回答」藏掉的回复不参与判断", () => {
@@ -797,5 +951,42 @@ describe("turnSpans 把唤醒通知当轮锚点", () => {
     const hidden = hiddenReplyIds(items, [false, false]);
     expect(hidden.has("a1")).toBe(false);
     expect(hidden.has("a2")).toBe(false);
+  });
+});
+
+describe("上下文注入（对齐 DSH 的 context 分类）", () => {
+  it("注入算过程：一轮收起时跟着收，不会留在界面上", () => {
+    // 不认的话，收起之后那几行注入提示还在，看起来像没收干净。
+    expect(isProcessItem(inject("i1"))).toBe(true);
+  });
+
+  it("整组只有注入时组头说「已注入上下文」", () => {
+    const items = [inject("i1"), inject("i2", "skill_listing")];
+    expect(groupTitle(items, "done", "zh")).toBe("已注入上下文");
+    expect(groupTitle(items, "done", "en")).toBe("Injected context");
+    // 不能退回「已完成分析」——模型这会儿什么都没分析。
+    expect(groupTitle(items, "done", "zh")).not.toBe("已完成分析");
+  });
+
+  it("纯注入的一组**在任何档位**都成组（十行逐条摊开太吵）", () => {
+    // 标准档（group=false）也不拆开：工具卡片平铺有意义（每步的命令/路径不同），
+    // 注入平铺没有——十行的来源与体积几乎一模一样。
+    for (const group of [true, false]) {
+      const rows = buildProcessRows([inject("i1"), inject("i2"), inject("i3")], group);
+      expect(rows, `group=${group}`).toHaveLength(1);
+      expect(rows[0].type).toBe("process");
+    }
+  });
+
+  it("混着工具时注入是透明的：组头说的是工具干了什么", () => {
+    // 「已注入上下文并读取了文件」读起来像注入是模型干的事，其实是 CLI 发请求前做的。
+    const items = [inject("i1"), tool("t1", "Read", "done")];
+    expect(groupCategories(items).map((c) => c.category)).toEqual(["read"]);
+    expect(groupTitle(items, "done", "zh")).toBe("已读取文件");
+  });
+
+  it("注入不会把自己算成「有工具在跑」", () => {
+    // 组头与 ChatPane 的「上游 Ns 没有响应」都读这个判定。
+    expect(runningTool([inject("i1")])).toBeUndefined();
   });
 });

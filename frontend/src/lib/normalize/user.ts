@@ -65,6 +65,10 @@ const USER_IMAGE_TYPES: Record<string, string> = {
  * CLI 的 image block 只有字节、没有文件名，回放时补 `image-N.<扩展名>`；
  * 只认 base64 内联，`source.type === "url"` 一律跳过——那会让界面去第三方拉图，
  * 等于把「这条消息被看过」暴露出去。
+ *
+ * **两种形态**：转录回放时后端把 `data` 清空、补了 `ccweb_sha256`（见 backend
+ * `history/images.go`），那时图片本体走 `/api/history/image`。判据是「有 ref」，
+ * 不是「data 非空」——后者在回放里恒为空，按它判会把用户发过的截图全丢掉。
  */
 function userImagesOf(blocks: unknown[]): UserImage[] {
   const out: UserImage[] = [];
@@ -75,8 +79,12 @@ function userImagesOf(blocks: unknown[]): UserImage[] {
     const mediaType = typeof source?.media_type === "string" ? source.media_type.toLowerCase() : "";
     const ext = USER_IMAGE_TYPES[mediaType];
     const data = typeof source?.data === "string" ? source.data : "";
-    if (ext === undefined || data === "") continue;
-    out.push({ name: `image-${out.length + 1}.${ext}`, mediaType, data });
+    const ref = typeof source?.ccweb_sha256 === "string" ? source.ccweb_sha256 : "";
+    if (ext === undefined || (data === "" && ref === "")) continue;
+    const image: UserImage = { name: `image-${out.length + 1}.${ext}`, mediaType, data };
+    // 只有外置的才带 ref：本地发的消息没有它，`imageSrcOf` 会退回 data URL。
+    if (ref !== "") image.ref = ref;
+    out.push(image);
   }
   return out;
 }

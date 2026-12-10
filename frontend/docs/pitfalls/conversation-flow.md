@@ -58,6 +58,14 @@
     必须用**贴底**外壳。居中外壳把输入框摆在页面正中，回放一结束就切到贴底——用户
     打开一条旧对话时，输入框先出现在最上面、再「啪」地掉到最下面（用户截图报过）。
     回放通常只有几十到一两百毫秒，那一跳比「先闪一下新对话页」刺眼得多。
+    **但贴底不等于一片空白**：`settling` 期间消息区要挂 `HistoryLoading`
+    （`components/chat/HistoryLoading.tsx`），**延迟 200 ms 才出现**。那条路径拉的是
+    整份 jsonl（实测一条真实对话 6.1 MB，最大的 17 MB），本机读盘 270 ms、端口通道
+    没有前置 nginx 压缩还要多等一倍以上；以前这段时间界面上**一个字都没有**，
+    读起来就是「点了一下，什么都没发生」。延迟是为了不闪：快过 200 ms 的回放不该
+    出现一行字再消失。**不要换成骨架气泡**——历史里每条消息高度差异极大（一行文字
+    vs 几百行 diff），假骨架承诺了一个不会出现的布局，回放结束时整屏跳一次。
+    回归：`HistoryLoading.test.tsx` + `ChatPane.test.tsx` 的两条 settling 用例。
     `centered` 只认 `newChat`。
     **没有顶部连接横幅**（删掉了红条 + 「重连」按钮，`CONN_BAR_DELAY` 一并删除）：
     `closed` 是「这条对话的进程没在跑」，那是**正常状态**（用户只是打开看历史），不是
@@ -92,6 +100,26 @@
     **只有「当前那条 socket」的 onclose 才驱动重连**：重连之前那条迟到的 onclose 会在
     新连接已经 open 之后到达，那时再生一轮的话，`openSocket` 会把活着的 socket 覆盖掉
     （泄漏一条连接、心跳也跟着停）。
+    **「这一轮在不在跑」要看两个来源，`states[sid]` 缺席不等于空闲**
+    （`lib/conversations.sessionRunning(state, sessionState)`，唯一入口）：
+    `states` 是会话通道（`session.snapshot` / `session.state`）给的**实时刻**值，
+    `sessions` 是 `/api/sessions` 的列表快照（首屏就拿到了）。进入一条**别的设备正在跑**
+    的对话时，转录先回放完、界面已经在画，而快照要等 WS 握手才到——那段空档里只读
+    `states` 就判成「会话空闲」，而回放出来的转录**没有 result 行**，
+    `lib/process.turnSpans` 的尾轮只剩「会话在不在跑」这一个判据，于是尾轮被当成已结束：
+    收起行闪一下「已完成」、轮末「已编辑 N 个文件」卡闪一下，等快照到达再整个推翻
+    （用户截图报过「进入进行中的对话时有一瞬间显示已完成并渲染了轮末编辑卡片」）。
+    **但要问清是哪个问题**——两个问法差一个 `starting`，混用必出错：
+    - 「**那一轮算不算已结束**」（`MessageList` 的收起行 / 改动卡 / 过程组头、
+      `TracePanel` 的轨迹）：`starting` 也要算「在跑」。进程正在起、这一轮还没开跑，
+      先把它判成已结束就是这次要修的那个闪。
+    - 「**有没有东西可以中断**」（`App` 的中断快捷键）：只认 `busy`。`starting` 时手里
+      没有任何可丢的东西（与后端 `ArchiveBlockers` 同一档）。
+    `ChatPane` 的 `busy` 是第三种（输入框禁用与否），它要的也是「不能发」，同样只认
+    `busy`。曾经 `ChatPane` / `App` 读 `states` 有 `sessions` 回落、`MessageList` /
+    `TracePanel` 漏了，于是症状只在消息区可见。
+    回归：`MessageList.test.tsx` 的「进入进行中的对话（states 还没同步）」、
+    `conversations.test.ts` 的 `sessionRunning` 三条。
 
 18. **列表标题**走 `conversationTitle(自定义标题, items, locale)`：自定义 > 首条用户消息 >
     “新对话”。不要用目录名当空对话标题。
@@ -344,3 +372,90 @@
      `@查询`（`pickFromFnos(mention)` 的那条分支）。
    `cwd` 由 `ChatPane` 传（会话 cwd，新对话时是当前工作区）；空串时菜单只剩飞牛行（若在宿主内）。
 
+
+35. **选中正文 → 「引用文本」→ 输入卡里的引用 chip → 发送时展开成 Markdown 引用块**
+   （`components/chat/SelectionQuote.tsx` + `QuoteChip.tsx` + `lib/selectionQuote.ts`，
+   对齐 DSH 的 `@deepseek-ai/dsh-message-quotes` 与 primitives 的 `QuotePreview`）：
+   在回答/用户气泡里选中一段文字，浮出一枚胶囊按钮，点它把那段话**挂成输入卡里的一枚
+   chip**（主题色、悬停看全文、带删除键）。**这不是复制**：复制是系统手势，这条补的是
+   「把刚才那段话拉回来当上下文」。
+
+   **引用不是 textarea 里的 `> ` 文本**（这是最关键的一条设计决定）：textarea 只有一种
+   颜色、没有 atom 节点，既不支持「引用主题色 + 正文正文色」，也不支持一键删除与悬停全
+   文。要做就得换成富文本编辑器（对齐 dsh 的 Lexical 那套），代价远大于收益。所以：
+   引用存在 `quotes` 数组里、画成 chip，正文仍在 textarea，两格分开落盘
+   （`lib/drafts` 的 `DraftContent`），**发送那一刻**才拼成 Markdown 引用块
+   （`serializeDraft`：引用在前、正文在后，中间空一行）。模型看到的东西与手写 `> `
+   一字不差。**不要退回到「插一段 `> ` 文本」**——那会同时丢掉颜色、删除与全文。
+
+   十道边界，每条都对应一次实测故障：
+   - **只认 `data-quote-source` 里的选区**（回答气泡 `AssistantBubble`、用户气泡
+     `UserBubble` 的正文容器上）。工具卡片、审批面板、代码块里的选中不冒按钮——引用一段
+     终端输出再贴回去，只会把上下文撑大。也不要改成「不在卡片里」这类反向排除：每加一种
+     卡片就得再改一次。
+   - **起止端点必须在同一个 `[data-quote-source]` 里**（`quotable`）：拖过两个气泡
+     （从这条回答尾巴拖到下一条开头）不算，那一截在转录里没有对应物。
+   - **拖选过程中不冒**（`mousedown` → 收起、`mouseup` → 才 `sync()`）：不然按钮贴着
+     光标乱跳，还会读到 `getSelection()` 的中间态。
+   - **按钮的 `mousedown`/`pointerdown` 必须 `preventDefault`**：否则浏览器在 `click`
+     之前先清掉选区，点下去读到的是空串。
+   - **浮层是 `position: fixed` + 视口坐标**（portal 到 body，对话区 `overflow-y-auto`
+     会裁掉它）：滚动 / resize 就收起，否则它停在原地指一段已经滚走的文字。流式输出时
+     对话区一直在自动贴底，这条尤其常触发。
+   - **触屏也要出，而且摆在选区下方**：手机长按选择时系统的「拷贝/查询」条挂在选区
+     **上方**，我们再插一枚就会和它重叠。判据 `lib/pointer.hasTouchPointer()`，只影响
+     摆位、不影响是否出现（曾经一度整个跳过触屏，等于手机上根本没这个功能）。
+   - **`Range.getClientRects` 要探存在性**：老 WebKit 没有它、jsdom 缺 `getClientRects`
+     或 `getBoundingClientRect` 之一，直接调用会抛异常，浮层再也出不来（单测里踩过）。
+   - **chip 的全文浮层用 hover + focus + 点击三路**：触屏没有 hover，键盘/读屏聚焦也要
+     能看到全文；点 chip 就地钉住、再点收起。摘要在 chip 上只有一行（`quoteSummary`
+     压空白 + 截断 32 字），完整原文只在浮层里。
+   - **chip 与浮层之间要补「桥」，且离开 chip 后延时收起**：两者之间隔着 6px 的缝，
+     而浮层是 portal 出去的兄弟节点——鼠标从 chip 往上移进浮层时必然先 `mouseleave`，
+     当场卸掉浮层，用户根本滚不到里面的正文（实测：「想滚动全文，一往上移就消失」）。
+     两步一起做：① 定位层铺到 chip 边上、展开方向留 `POPOVER_GAP` 的**透明内边距**当桥
+     （`pointer-events-none` 不吃指针，只有里面的面板接收）；② `mouseleave` 后 **120ms**
+     才关，期间移进浮层就取消（`cancelClose`）。只做 ① 不够——指针斜着走、
+     或从 chip 到浮层的对角线仍可能落空；只做 ② 会在缝上「闪一下再出现」。
+     `pinned`（触屏点开）不参与延时关闭。
+   - **向上展开用 `bottom` 锚定，不许用 `top`**（`popoverPosition`，纯函数、有单测）：
+     浮层高度要等内容渲染才知道，拿 `top = chip.top - 估算高度` 摆就飘；实测写成
+     `top = MARGIN`（视口顶端）时，屏幕底部的引用 chip 一点，全文浮层直接跑到**整页最上
+     面**去（用户截图报过）。`bottom = 视口高 - chip.top` 让容器底边贴住 chip 顶边、向上
+     自然长，高度未知也准（那 6px 的视觉缝由上面的桥补，不靠坐标）。**两个方向只能给一个**：`top` 与 `bottom` 同时写会把元素在
+     纵向上拉满整列，那是同一个症状的另一个变体（`common/Menu.anchoredPosition` 也是
+     这个约定）。
+   - **引用要跟着草稿走**：正文与引用一起写盘（`writeDraftContent`）、一起搬
+     （`moveDraft`）、一起清（发送后 `setQuotes([])`）。只引用了引用块、正文还空着时
+     **不能**当成空草稿删掉——那是用户最不想丢的一格。发送后不清引用的话，用户按 Enter
+     接着写下一条，会莫名其妙又引一遍。
+   - **用户消息里的引用块要单独排版**（`UserBubble` 的 `UserText` + `splitQuotes`）：
+     `>` 原样摆给人看是把语法当内容。没有引用的消息**仍然走原来那一整段
+     `whitespace-pre-wrap`**（逐字一致，包括行首空格）——顺手规范化一下就会让绝大多数
+     消息的换行/缩进开始漂。识别要**跳过围栏**：用户贴一段 shell/Markdown 代码时，
+     `echo hi > out.txt` 里的 `>` 不是引用（dsh 那份识别不看围栏，这一步是我们加的）。
+
+42. **轮末是两张卡，不是一张**（`ChangedFilesCard` + `DeliveredFilesCard`，上下排，
+    与 DSH 在 turn tail 上并列两个组件同一个布局）。数据源不同，别合并：
+    - 改动卡读 `lib/turnChanges`（文件工具调用的入参与 `structuredPatch`），逐行带
+      `+N −N`；**为 0 的一侧不显示**（`+67 −0` 里的那个 `−0` 没有任何信息，而删 0 行
+      不是一种改动），两侧都 0 时整块不出现。
+    - 「新建」标记只认 `tool_use_result.type === "create"`（覆盖已有文件是 `"update"`，
+      另带 `originalFile`）。**不要用 `removed === 0` 判新建**——纯插入的 Edit 同样是
+      0 删除；也不要用工具名，`Write` 既能新建也能覆盖。拿不到结构化结果时**不标**，
+      标错比不标更糟。
+    - 交付卡读 `lib/deliveries`，只认模型调用的 `mcp__ccweb__present_files`
+      （后端 `ccweb mcp-ccweb` 子命令）。**不要按扩展名从 Write/Edit 里猜交付**：
+      Bash / python-docx / pandoc 做出来的 Office 文档在 Write/Edit 里一个都看不到，
+      而猜出来的「交付」会把调试截图、临时脚本一起算进去。Office / 图片 / PDF 没有
+      增删行，硬塞进改动卡会让「已编辑 N 个文件」里一半的行没有数字。
+    - 两张卡都只画**最新一轮**、都在 `span.finished` 之后（理由见 `latestChanges`
+      的注释：历史轮点开只能看到当前磁盘上的文件）。`changedFiles={false}`
+      （子代理面板）时两张都不画也不扫。
+    - **点开文件只有一份实现**（`components/tools/useFileOpener`）：工作区内 → 右侧栏
+      预览；工作区外的图片 → 取字节就地弹窗；工作区外的其它 → 飞牛宿主。工具卡片的
+      路径与交付卡的方卡都调它。曾经交付卡自己写了一份「只有工作区内才做成按钮」的
+      版本，结果是「同一份文件在工具卡片里点得开、在交付卡里点了没反应」。
+    - 服务名是 `ccweb`（原来叫 `ccweb-schedule`，启动时 `EnsureCcwebMCP` 把旧名
+      `Delete` 掉）。**改名时前后端要一起动**：`lib/deliveries.PRESENT_FILES_TOOL`
+      与 `ToolCardHost` 的注册表键都写死了 `mcp__ccweb__present_files`。

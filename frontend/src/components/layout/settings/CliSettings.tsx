@@ -15,7 +15,8 @@ import { Select } from "../../common/Select";
 import { permissionModeIcon } from "../../common/PermissionModeIcon";
 import { askConfirm } from "../../common/SystemDialogs";
 import { BashPrefixDialog } from "./BashPrefixDialog";
-import { SettingRow, SettingRows } from "./Section";
+import { SETTINGS_INPUT, SettingRow, SettingRows, SettingsPage, Stepper } from "./Section";
+import { useSettingsNotice, useSettingsSaveToast } from "./SettingsToast";
 import { normalizeSessionMode, setSessionModePref, useSessionModePref } from "../../../lib/sessionMode";
 
 /** 空闲回收的步进与范围（分钟），与后端 settings.Min/Max/StepIdleMinutes 对齐。 */
@@ -61,7 +62,6 @@ export function CliSettings() {
   // 沙箱依赖的探测结果（「设置 → 部署」里安装）。开关与依赖是两件事：
   // 缺 bwrap 时后端会在启动时把开关关掉，界面这里也要说清为什么。
   const sandbox = useAppStore((s) => s.sandbox);
-  const showToast = useAppStore((s) => s.showToast);
   const applySandbox = useAppStore((s) => s.applySandbox);
   // 存活的会话数：切换沙箱要重开它们，确认框得说清「会打断几个对话」。
   const liveSessions = useAppStore((s) => s.sessions);
@@ -70,13 +70,15 @@ export function CliSettings() {
   const settings = useAppStore((s) => s.settings);
   const saving = useAppStore((s) => s.settingsSaving);
   const saveSettings = useAppStore((s) => s.saveSettings);
-  const [savedAt, setSavedAt] = useState<number | null>(null);
+  // 保存回执走弹窗内容区顶部那条，不再占页头右端。
+  const saveToast = useSettingsSaveToast(saving);
+  const notify = useSettingsNotice();
   /** 前缀编辑弹窗：列表长短不定，编辑放在弹窗里（与「查看快捷键」同一形态）。 */
   const [prefixesOpen, setPrefixesOpen] = useState(false);
 
   const save = async (patch: Parameters<typeof saveSettings>[0]) => {
     const ok = await saveSettings(patch);
-    if (ok) setSavedAt(Date.now());
+    if (ok) saveToast.saved();
     return ok;
   };
 
@@ -96,7 +98,7 @@ export function CliSettings() {
     // 依赖缺失时不允许打开：后端会照旧把沙箱关掉（启动检测），
     // 界面上留着「开启」只会让人以为它生效了。
     if (on && sandbox?.available === false) {
-      showToast(tr(locale, "请先在「设置 → 部署」里安装沙箱依赖", "Install the sandbox dependency under Settings → Deploy first"));
+      notify(tr(locale, "请先在「设置 → 部署」里安装沙箱依赖", "Install the sandbox dependency under Settings → Deploy first"));
       return;
     }
     if (liveSessions.length > 0) {
@@ -183,15 +185,13 @@ export function CliSettings() {
     });
   };
 
-  // 常驻会话数：6–12，步进 2（6/8/10/12 四档）。与空闲回收同一套算法——
-  // 先把手改出来的非档位值归到最近的档位，再挪一档，而不是「当前值 ± 2」。
+  // 常驻会话数：6–12，步进 2（6/8/10/12 四档）。档位归并交给 `Stepper`（它在
+  // `step` 的整数倍上算），这里只负责「先记本地递进值、再排队保存」。
   const maxSessions = settings?.max_sessions || 8;
   const [pendingSessions, setPendingSessions] = useState<number | null>(null);
   const shownSessions = pendingSessions ?? maxSessions;
   const bumpSeq = useRef(0);
-  const bumpSessions = (delta: number) => {
-    const index = Math.round(shownSessions / SESSIONS_STEP) + delta;
-    const next = Math.min(SESSIONS_MAX, Math.max(SESSIONS_MIN, index * SESSIONS_STEP));
+  const setSessionsFromStepper = (next: number) => {
     if (next === shownSessions) return;
     const seq = ++bumpSeq.current;
     setPendingSessions(next);
@@ -208,14 +208,8 @@ export function CliSettings() {
   const idleMinutes = settings?.idle_minutes || 10;
   const [pendingIdle, setPendingIdle] = useState<number | null>(null);
   const shownIdle = pendingIdle ?? idleMinutes;
-  /**
-   * 每次按键挪一档。**在 5 的整数倍上算档位**，而不是 `shownIdle + delta`：
-   * 配置文件被手改成 7 这类不在档位上的值时，加一次要落到 10 而不是 12。
-   */
   const idleSeq = useRef(0);
-  const bumpIdle = (delta: number) => {
-    const index = Math.round(shownIdle / IDLE_STEP) + delta;
-    const next = Math.min(IDLE_MAX, Math.max(IDLE_MIN, index * IDLE_STEP));
+  const setIdleFromStepper = (next: number) => {
     if (next === shownIdle) return;
     const seq = ++idleSeq.current;
     setPendingIdle(next);
@@ -225,22 +219,13 @@ export function CliSettings() {
   };
 
   return (
-    <div className="mx-auto max-w-2xl">
-      <div className="flex items-center gap-2">
-        <h3 className="text-[15px] font-semibold text-ink">{t("CLI 设置", "CLI")}</h3>
-        {(saving || savedAt) && (
-          <span className="ml-auto text-[10.5px] text-faint">
-            {saving ? t("保存中…", "Saving…") : t("已保存", "Saved")}
-          </span>
-        )}
-      </div>
-      <p className="mt-1 text-[11px] leading-relaxed text-muted">
-        {t(
-          "默认会话模式、默认权限与最末的子代理两项都只作用于新建的会话；其余几项改完立刻生效。",
-          "Default mode, default permission and the subagent limits at the end only apply to new sessions; the rest take effect immediately.",
-        )}
-      </p>
-
+    <SettingsPage
+      title={t("CLI 设置", "CLI")}
+      desc={t(
+        "默认会话模式、默认权限与最末的子代理两项都只作用于新建的会话；其余几项改完立刻生效。",
+        "Default mode, default permission and the subagent limits at the end only apply to new sessions; the rest take effect immediately.",
+      )}
+    >
       <SettingRows>
         {/* 默认会话模式：只存本机（与主题、过程展示同一类），只决定**新对话页**
             默认选中哪一档。已经在跑的对话不受影响——模式是 `--bare` 启动参数，
@@ -342,27 +327,15 @@ export function CliSettings() {
           )}
         >
           <div className="flex items-center gap-1.5">
-            <div className="inline-flex items-center rounded-lg bg-panel dark:bg-panel-strong">
-              <button
-                type="button"
-                onClick={() => bumpSessions(-1)}
-                disabled={shownSessions <= SESSIONS_MIN}
-                className="h-8 w-8 rounded-l-lg text-[13px] text-muted hover:bg-panel-strong hover:text-ink disabled:opacity-30 dark:hover:bg-line disabled:hover:bg-transparent"
-                aria-label={t("减少常驻会话数", "Decrease resident sessions")}
-              >
-                −
-              </button>
-              <span className="w-8 text-center font-mono text-[12.5px] text-ink tabular-nums">{shownSessions}</span>
-              <button
-                type="button"
-                onClick={() => bumpSessions(1)}
-                disabled={shownSessions >= SESSIONS_MAX}
-                className="h-8 w-8 rounded-r-lg text-[13px] text-muted hover:bg-panel-strong hover:text-ink disabled:opacity-30 dark:hover:bg-line disabled:hover:bg-transparent"
-                aria-label={t("增加常驻会话数", "Increase resident sessions")}
-              >
-                +
-              </button>
-            </div>
+            <Stepper
+              value={shownSessions}
+              min={SESSIONS_MIN}
+              max={SESSIONS_MAX}
+              step={SESSIONS_STEP}
+              onChange={setSessionsFromStepper}
+              decreaseLabel={t("减少常驻会话数", "Decrease resident sessions")}
+              increaseLabel={t("增加常驻会话数", "Increase resident sessions")}
+            />
             <span className="text-[11.5px] text-muted">{t("个", "sessions")}</span>
           </div>
         </SettingRow>
@@ -372,27 +345,15 @@ export function CliSettings() {
           desc={t("会话闲置这么久了就结束进程，下次打开会重新接上。", "End the process after this much idle time; reopening reconnects it.")}
         >
           <div className="flex items-center gap-1.5">
-            <div className="inline-flex items-center rounded-lg bg-panel dark:bg-panel-strong">
-              <button
-                type="button"
-                onClick={() => bumpIdle(-1)}
-                disabled={shownIdle <= IDLE_MIN}
-                className="h-8 w-8 rounded-l-lg text-[13px] text-muted hover:bg-panel-strong hover:text-ink disabled:opacity-30 dark:hover:bg-line disabled:hover:bg-transparent"
-                aria-label={t("缩短空闲回收", "Decrease idle timeout")}
-              >
-                −
-              </button>
-              <span className="w-8 text-center font-mono text-[12.5px] text-ink tabular-nums">{shownIdle}</span>
-              <button
-                type="button"
-                onClick={() => bumpIdle(1)}
-                disabled={shownIdle >= IDLE_MAX}
-                className="h-8 w-8 rounded-r-lg text-[13px] text-muted hover:bg-panel-strong hover:text-ink disabled:opacity-30 dark:hover:bg-line disabled:hover:bg-transparent"
-                aria-label={t("延长空闲回收", "Increase idle timeout")}
-              >
-                +
-              </button>
-            </div>
+            <Stepper
+              value={shownIdle}
+              min={IDLE_MIN}
+              max={IDLE_MAX}
+              step={IDLE_STEP}
+              onChange={setIdleFromStepper}
+              decreaseLabel={t("缩短空闲回收", "Decrease idle timeout")}
+              increaseLabel={t("延长空闲回收", "Increase idle timeout")}
+            />
             <span className="text-[11.5px] text-muted">{t("分钟", "min")}</span>
           </div>
         </SettingRow>
@@ -423,7 +384,7 @@ export function CliSettings() {
               if (e.key === "Enter") e.currentTarget.blur();
             }}
             aria-label={t("并发子代理", "Concurrent subagents")}
-            className="w-20 rounded-lg border border-line-strong bg-canvas px-2.5 py-1.5 text-center font-mono text-[12px] text-ink outline-none focus:border-brand/60"
+            className={`w-20 text-center font-mono ${SETTINGS_INPUT}`}
           />
         </SettingRow>
 
@@ -482,6 +443,6 @@ export function CliSettings() {
         value={settings?.bash_prefixes ?? []}
         onSave={(next) => save({ bash_prefixes: next })}
       />
-    </div>
+    </SettingsPage>
   );
 }

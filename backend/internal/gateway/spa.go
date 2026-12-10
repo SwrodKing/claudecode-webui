@@ -45,6 +45,14 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// **`/api/` 前缀同样不回退**：API 路径永远不是 SPA 路由。打错一个字母（或旧版
+	// 前端调一个已删除的接口）时，回退成 index.html 会让前端 `apiFetch` 去
+	// `res.json()` 解析一段 HTML，报「Unexpected token '<'」——既看不出是 404，
+	// 也让「接口不存在」和「服务端出错」混成同一类。
+	if strings.HasPrefix(p, "api/") {
+		http.NotFound(w, r)
+		return
+	}
 
 	// 其余（前端路由）才回退到 index.html。
 	b, err := fs.ReadFile(root, "index.html")

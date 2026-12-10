@@ -552,11 +552,22 @@ func TestBarePrefixServesIndexWithoutRedirect(t *testing.T) {
 func TestUnknownRoute(t *testing.T) {
 	useSPAFS(t, "<html><head></head><body>app</body></html>")
 	srv, _ := newTestServer(t, "")
+
+	// **`/api/` 前缀不回退到 SPA**：API 路径永远不是前端路由。打错一个字母（或
+	// 旧版前端调一个已删除的接口）时回退成 index.html，会让前端 apiFetch 去
+	// res.json() 解析一段 HTML，报「Unexpected token '<'」——既看不出是 404，
+	// 也让「接口不存在」与「服务端出错」混成同一类。
 	rec := httptest.NewRecorder()
-	// /api/xxx 未注册 → 落到 SPA；前端路由应回退到 index.html。
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/xxx", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("未知 API 路由应 404，得到 %d", rec.Code)
+	}
+
+	// 真正的前端路由（无扩展名、不在 api/ 下）才回退到 index.html。
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/some/spa/route", nil))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("code = %d", rec.Code)
+		t.Fatalf("前端路由应回退到 index.html，得到 %d", rec.Code)
 	}
 	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/html") {
 		t.Fatalf("Content-Type = %q", ct)

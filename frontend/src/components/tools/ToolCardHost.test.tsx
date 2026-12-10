@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ToolCardHost } from "./ToolCardHost";
 import type { ToolItem } from "../../lib/model";
+import { useAppStore } from "../../store/useAppStore";
 
 const copyText = vi.fn();
 
@@ -12,6 +13,9 @@ vi.mock("../../lib/clipboard", () => ({
 beforeEach(() => {
   copyText.mockReset();
   copyText.mockResolvedValue(true);
+  // `ListAgents` 的卡片会读 store 里的实时消息流（子代理名字与状态）：
+  // 不清掉就会读到上一条用例留下的会话。
+  useAppStore.setState({ activeId: null, items: {} });
 });
 
 function tool(over: Partial<ToolItem> = {}): ToolItem {
@@ -305,14 +309,68 @@ describe("工具名的中文标题", () => {
 
   // MCP 工具的整串前缀会吃掉标题几乎全部宽度；参数也不显示——这一行只回答
   // 「调用了谁」。完整名字留在卡片的 title 悬停里。
+  //
+  // 用 `stat` 而不是 `web_fetch`：后者已经收录了短名（收成「网页抓取」，见
+  // `lib/tools.MCP_TOOL_LABELS`），拿它测「未收录的工具补前缀」已经不对题。
   it("MCP 调用只显示工具名，不显示参数", () => {
-    render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-web__web_fetch", input: { url: "https://x.test" } })} />);
-    // MCP 工具名同样是「只认得出名字」的那一档：前面补「调用工具」。
-    const name = screen.getByText("调用工具 web_fetch");
+    render(<ToolCardHost dense item={tool({ name: "mcp__fs__stat", input: { path: "/w/a.txt" } })} />);
+    // 未收录的 MCP 工具是「只认得出名字」的那一档：前面补「调用工具」。
+    const name = screen.getByText("调用工具 stat");
     expect(name).toBeInTheDocument();
     // 完整名字在悬停提示里，仍查得到归属。
-    expect(name.getAttribute("title")).toBe("mcp__ccweb-web__web_fetch");
-    expect(screen.queryByText(/https:\/\/x\.test/)).toBeNull();
+    expect(name.getAttribute("title")).toBe("mcp__fs__stat");
+    expect(screen.queryByText(/\/w\/a\.txt/)).toBeNull();
+  });
+
+  // 联网工具给中文名：这条服务本来就是内置 WebSearch/WebFetch 的替代品。
+  it("MCP 的联网工具写成「联网搜索」「网页抓取」", () => {
+    render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-web__web_search", input: { query: "新闻" } })} />);
+    expect(screen.getByText("联网搜索")).toBeInTheDocument();
+    // MCP 调用的摘要照旧被清空（`ToolCardHost` 里 `name.startsWith("mcp__") ? ""`）：
+    // 标题换成中文名不等于把参数也摆上来。
+    expect(screen.queryByText("新闻")).toBeNull();
+    render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-web__web_fetch", input: { url: "https://x.test" } })} />);
+    expect(screen.getByText("网页抓取")).toBeInTheDocument();
+    expect(screen.queryByText("https://x.test")).toBeNull();
+  });
+
+  // 内置浏览器的每一步也是一句人话，不是一串 `browser_*`。
+  it("浏览器操作写成中文说法", () => {
+    render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-browser__browser_click", input: {} })} />);
+    expect(screen.getByText("点击元素")).toBeInTheDocument();
+    render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-browser__browser_screenshot", input: {} })} />);
+    expect(screen.getByText("网页截图")).toBeInTheDocument();
+    expect(screen.queryByText(/browser_/)).toBeNull();
+  });
+
+  // 三组 MCP 工具各有专属图标：一屏里不靠读字也能分出「联网 / 浏览器 / 自动化」。
+  // 断言钉的是每枚图标独有的那段 path（`Icons.tsx` 里各 `Icon` 的 `d`），
+  // 比「有没有 svg」能区分出到底画的是哪一枚。
+  it("三组 MCP 工具各有专属图标，不是通用扳手", () => {
+    const { container: web } = render(
+      <ToolCardHost dense item={tool({ name: "mcp__ccweb-web__web_search", input: {} })} />,
+    );
+    // IconGlobe：那条经线弧。
+    expect(web.querySelector('path[d^="M3.5 12h17"]')).not.toBeNull();
+
+    const { container: browser } = render(
+      <ToolCardHost dense item={tool({ name: "mcp__ccweb-browser__browser_click", input: {} })} />,
+    );
+    // IconMonitor：底座与支架。
+    expect(browser.querySelector('path[d="M8 21h8M12 17v4"]')).not.toBeNull();
+
+    const { container: schedule } = render(
+      <ToolCardHost dense item={tool({ name: "mcp__ccweb__schedule_create", input: {} })} />,
+    );
+    // IconClock：指针。
+    expect(schedule.querySelector('path[d="M12 7.5V12l3 2"]')).not.toBeNull();
+  });
+
+  // 没收录的 MCP 工具仍回扳手：不知道是什么就画通用图标，不猜。
+  it("未收录的 MCP 工具用扳手图标", () => {
+    const { container } = render(<ToolCardHost dense item={tool({ name: "mcp__fs__stat", input: {} })} />);
+    // IconWrench 的那条 `d`。
+    expect(container.querySelector('path[d^="M14.7 6.3"]')).not.toBeNull();
   });
 
   // 子代理那一行前面是角色词，后面跟任务描述：只写描述的话，读起来像模型自己
@@ -333,9 +391,12 @@ describe("工具名的中文标题", () => {
 
   // 45% 的上限是给**摘要**留位置用的。右边那一格是空的时候还按它卡，标题就先被截成
   // 「调用工具 browser_screensh…」，而右侧一片空白（截图复现过）。
+  //
+  // 用 `browser_future` 而不是 `browser_screenshot`：后者已经收录了短名（「网页截图」，
+  // 见 `lib/tools.MCP_TOOL_LABELS`），拿它测「未收录的工具补前缀」不对题。
   it("没有摘要时标题占满整行，不被 45% 提前截断", () => {
-    render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-browser__browser_screenshot", input: {} })} />);
-    const title = screen.getByText("调用工具 browser_screenshot");
+    render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-browser__browser_future", input: {} })} />);
+    const title = screen.getByText("调用工具 browser_future");
     expect(title.className).toContain("flex-1");
     expect(title.className).not.toContain("max-w-[45%]");
   });
@@ -345,5 +406,221 @@ describe("工具名的中文标题", () => {
     const title = screen.getByText("运行命令");
     expect(title.className).toContain("max-w-[45%]");
     expect(screen.getByText("看看临时目录")).toBeInTheDocument();
+  });
+});
+
+// 工具的延迟加载（`ToolSearch`）：兜底卡片会把 `tool_reference` 块摊成一块 JSON，
+// 而这条调用在过程里只说明「查了哪些工具、查到了没有」。
+describe("ToolSearch 卡片", () => {
+  const search = (over: Partial<ToolItem> = {}) =>
+    tool({ name: "ToolSearch", input: { query: "web_search", max_results: 5 }, ...over });
+
+  it("详细模式只逐条列出查到的工具，标题写个数", () => {
+    render(
+      <ToolCardHost
+        item={search({
+          input: { query: "web search fetch", max_results: 5 },
+          result: JSON.stringify([{ type: "tool_reference", tool_name: "mcp__ccweb-web__web_search" }]),
+          structured: { matches: ["mcp__ccweb-web__web_search"], total_deferred_tools: 16 },
+          doneAt: 1,
+        })}
+      />,
+    );
+    expect(screen.getByText("查找到 1 个工具")).toBeInTheDocument();
+    // MCP 工具拆成「工具名 + 服务名」：只看 web_search 分不清是内置搜索还是第三方的。
+    expect(screen.getByText("web_search")).toBeInTheDocument();
+    expect(screen.getByText("ccweb-web")).toBeInTheDocument();
+    // **卡片上只剩清单**：查询串、max_results、延迟工具总数、结果原文都不显示。
+    expect(screen.queryByText(/web search fetch/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/最多 5 个/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/16 个延迟加载的工具/)).not.toBeInTheDocument();
+  });
+
+  // 没找到时正文为空（状态胶囊已经写了「没找到」），不摆原因说明、不摆原始结果。
+  it("没找到时只标「没找到」，正文不渲染任何说明", () => {
+    render(
+      <ToolCardHost
+        item={search({
+          input: { query: "playwright browser screenshot", max_results: 5 },
+          result: "No matching deferred tools found.",
+          structured: {
+            matches: [],
+            failed_mcp_servers: [{ name: "plugin:playwright:playwright", error: "Skipping connection" }],
+          },
+          doneAt: 1,
+        })}
+      />,
+    );
+    expect(screen.getByText("查找工具 · 无匹配")).toBeInTheDocument();
+    expect(screen.getByText("没找到")).toBeInTheDocument();
+    expect(screen.queryByText(/没连上/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/No matching deferred tools/)).not.toBeInTheDocument();
+    expect(screen.queryByText("plugin:playwright:playwright")).not.toBeInTheDocument();
+  });
+
+  // 紧凑行（用户截图里那一行）：标题要是一句人话，不是「调用工具 ToolSearch」，
+  // 后面也不挂 query 摘要（`select:Read,Bash,…` 会把整行占满还读不出结论）。
+  it("紧凑行标题写「查找工具」，不带「调用工具」前缀、不带 query 摘要", () => {
+    render(
+      <ToolCardHost
+        dense
+        item={search({
+          input: { query: "select:Read,Bash,Edit,Write", max_results: 30 },
+          result: "[]",
+          doneAt: 1,
+        })}
+      />,
+    );
+    expect(screen.queryByText("调用工具 ToolSearch")).not.toBeInTheDocument();
+    expect(screen.getByText("查找工具 · 无匹配")).toBeInTheDocument();
+    expect(screen.queryByText(/select:Read/)).not.toBeInTheDocument();
+  });
+});
+
+// 多会话（`ListAgents`）：兜底卡片会把 CLI 那段排版文本整段塞进来，开头一句
+// 「This session is tmp-d7 [2f3aab] — …」占掉大半屏，而真正的清单是结构化的。
+describe("ListAgents 卡片", () => {
+  const listAgents = (over: Partial<ToolItem> = {}) => tool({ name: "ListAgents", input: {}, ...over });
+
+  const twoSections = {
+    sections: [
+      {
+        kind: "subagents",
+        total: 2,
+        rows: [
+          { id: "a48fda72b7189b96f", type: "general-purpose", status: "running" },
+          { id: "a6c95220760718866", type: "fork", status: "completed" },
+        ],
+      },
+      {
+        kind: "sessions",
+        total: 1,
+        rows: [{ name: "claudecode-webui-31", ref: "4cad54", type: "interactive", status: "idle" }],
+      },
+    ],
+  };
+
+  // CLI 只给内部 id，模型派活时说的那句话在本会话的 Agent 卡片上：卡片要把它映射成
+  // 人话名字。**状态不跟着变**——那条调用记的是「那一刻」谁在跑（用户明确要求）。
+  it("子代理显示 Agent 卡片上的描述，状态保持快照", () => {
+    useAppStore.setState({
+      activeId: "s1",
+      items: {
+        s1: [
+          {
+            id: "a1",
+            seq: 0,
+            ts: 0,
+            kind: "tool",
+            toolUseId: "tu-a1",
+            name: "Agent",
+            input: { description: "Summarize toolSearch.ts" },
+            subagent: {
+              taskId: "a48fda72b7189b96f",
+              agentId: "a48fda72b7189b96f",
+              status: "completed",
+              description: "Summarize toolSearch.ts",
+            },
+          },
+        ],
+      },
+    });
+    render(<ToolCardHost item={listAgents({ structured: twoSections, result: "…", doneAt: 1 })} />);
+    // 名字来自 Agent 卡片，不是那串内部 id。
+    expect(screen.getByText("Summarize toolSearch.ts")).toBeInTheDocument();
+    expect(screen.queryByText("a48fda72b7189b96f")).not.toBeInTheDocument();
+    // 状态是快照：Agent 卡片已经 completed，这一行照旧写 running（调用那一刻的事实）。
+    expect(screen.getByText("运行中")).toBeInTheDocument();
+  });
+
+  it("详细模式逐条列出子代理与对等会话，标题写个数", () => {
+    render(<ToolCardHost item={listAgents({ structured: twoSections, result: "…", doneAt: 1 })} />);
+    expect(screen.getByText("列出 3 个子代理 / 会话")).toBeInTheDocument();
+    // 查不到对应 Agent 卡片时退回 id（宁可显示内部 id，也不要凭空编名字）。
+    expect(screen.getByText("a48fda72b7189b96f")).toBeInTheDocument();
+    expect(screen.getByText("a6c95220760718866")).toBeInTheDocument();
+    expect(screen.getByText("claudecode-webui-31")).toBeInTheDocument();
+    expect(screen.getByText("[4cad54]")).toBeInTheDocument();
+    // `general-purpose` 是默认类型，写出来只是占位置；`fork` 才值得标。
+    expect(screen.queryByText("general-purpose")).not.toBeInTheDocument();
+    expect(screen.getByText("fork")).toBeInTheDocument();
+    // 状态是中文人话。
+    expect(screen.getByText("运行中")).toBeInTheDocument();
+    expect(screen.getByText("已完成")).toBeInTheDocument();
+    expect(screen.getByText("空闲")).toBeInTheDocument();
+  });
+
+  // 与 ToolSearch 同一口径：正文只剩清单，CLI 的原文与自我说明都不显示。
+  it("不显示 CLI 的排版原文与自我说明", () => {
+    render(
+      <ToolCardHost
+        item={listAgents({
+          structured: twoSections,
+          result:
+            "This session is claudecode-webui-0a [799a95] — the name other sessions use to message it (it is not listed below; a message to it would be a message to yourself).\n\nSubagents (2):\n…",
+          doneAt: 1,
+        })}
+      />,
+    );
+    expect(screen.queryByText(/This session is/)).not.toBeInTheDocument();
+  });
+
+  // 一个都没有时正文为空，状态写「没有」——不摆一句 No reachable agents。
+  it("没有代理时只标「没有」，正文不渲染", () => {
+    render(
+      <ToolCardHost
+        item={listAgents({
+          structured: { sections: [], listing: "No reachable agents — no other Claude session is running on this machine right now." },
+          result: "No reachable agents — no other Claude session is running on this machine right now.",
+          doneAt: 1,
+        })}
+      />,
+    );
+    expect(screen.getByText("列出子代理 · 没有")).toBeInTheDocument();
+    expect(screen.getByText("没有")).toBeInTheDocument();
+    expect(screen.queryByText(/No reachable agents/)).not.toBeInTheDocument();
+  });
+
+  // 紧凑行：标题是人话，不是「调用工具 ListAgents」。
+  it("紧凑行标题写「列出子代理」，不带「调用工具」前缀", () => {
+    render(<ToolCardHost dense item={listAgents({ structured: twoSections, result: "…", doneAt: 1 })} />);
+    expect(screen.queryByText("调用工具 ListAgents")).not.toBeInTheDocument();
+    expect(screen.getByText("列出 3 个子代理 / 会话")).toBeInTheDocument();
+  });
+});
+
+// 交付文件声明（后端 `ccweb mcp-ccweb` 的 present_files）：兜底卡片会把
+// `{files:[{path,description}]}` 摊成一块 JSON，而这条调用在过程里只说明「交付了什么」。
+describe("present_files 卡片", () => {
+  const present = (files: unknown, over: Partial<ToolItem> = {}) =>
+    tool({
+      name: "mcp__ccweb__present_files",
+      input: { files },
+      result: "已声明以下文件为本轮交付",
+      doneAt: 1,
+      ...over,
+    });
+
+  it("单文件标题写文件名，正文给出路径与说明", () => {
+    render(
+      <ToolCardHost
+        item={present([{ path: "/w/out/账单.xlsx", description: "本月账单" }])}
+      />,
+    );
+    expect(screen.getByText("交付 账单.xlsx")).toBeInTheDocument();
+    expect(screen.getByText("已声明")).toBeInTheDocument();
+    // 详细模式的卡片不折叠：正文（路径 + 说明）直接就在。
+    expect(screen.getByText("/w/out/账单.xlsx")).toBeInTheDocument();
+    expect(screen.getByText("本月账单")).toBeInTheDocument();
+  });
+
+  it("多文件标题写个数", () => {
+    render(<ToolCardHost item={present([{ path: "/w/a.docx" }, { path: "/w/b.png" }])} />);
+    expect(screen.getByText("交付 2 个文件")).toBeInTheDocument();
+  });
+
+  it("失败时状态写「声明失败」，不写「完成」", () => {
+    render(<ToolCardHost item={present([{ path: "/w/a.docx" }], { isError: true, result: "文件不存在" })} />);
+    expect(screen.getByText("声明失败")).toBeInTheDocument();
   });
 });

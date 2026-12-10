@@ -422,6 +422,39 @@ func IsTurnInit(raw []byte) bool {
 	return msg.Type == TypeSystem && msg.Subtype == "init"
 }
 
+// QueuedTurnCount 读出 result 里的 `queued_turn_count`：这条 result 收尾时，
+// CLI 手上还压着几条**用户发起的**消息等着跑（实测 2.1.337）。
+//
+// 它是「这一轮完了，但下一轮马上开始」的**唯一**可靠信号，恰好是插话打断当前回合时
+// 那条 result 的形状：
+//
+//	插话落在模型正在写正文/思考时  →  {"is_error":true,
+//	                                   "subtype":"error_during_execution",
+//	                                   "terminal_reason":"aborted_streaming",
+//	                                   "queued_turn_count":1}
+//	用户自己按 Esc                  →  同上，但 "queued_turn_count":0
+//
+// 两者其余字段逐字相同（连 `errors` 里那条 `[ede_diagnostic] result_type=user` 都一样），
+// 所以任何按 `is_error` / subtype / 诊断文本做的判定都**必然**把插话的交棒当成用户停手
+// （界面先闪一下「已完成」再被紧随其后的 init 推翻，实测约 1 秒）。
+//
+// 同理适用于 `terminal_reason: aborted_tools`（插话落在工具调用之间、命令被挪到后台）
+// 与 `success`（正常收尾但队列里还压着消息）—— 只要是「后面还排着用户的消息」，
+// 这一轮就不是终点。
+func QueuedTurnCount(raw []byte) int {
+	var msg struct {
+		Type            string `json:"type"`
+		QueuedTurnCount int    `json:"queued_turn_count"`
+	}
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		return 0
+	}
+	if msg.Type != TypeResult || msg.QueuedTurnCount <= 0 {
+		return 0
+	}
+	return msg.QueuedTurnCount
+}
+
 // IsTaskEvent 判断一条 system 消息是不是后台任务的生命周期事件。
 //
 // 这几种 subtype 描述的是「一个后台任务」（子代理、后台命令、MCP 调用），

@@ -85,7 +85,7 @@ export function formatPairs(map: Record<string, string> | undefined): string {
  *
  * 用户自己加的服务原样显示（`npx`、`uvx`、他自己写的绝对路径都是他填的、也需要据此
  * 认出是哪一条）。**内置服务只留文件名**：`ccweb-web` / `ccweb-browser` /
- * `ccweb-schedule` 的 command 是本应用自己的可执行文件绝对路径（`Ensure*MCP` 里的
+ * `ccweb` 的 command 是本应用自己的可执行文件绝对路径（`Ensure*MCP` 里的
  * `selfPath()`），把这串安装位置摊在设置页上对用户没有任何用处，截图、录屏、
  * 远程求助时却会漏出去。
  */

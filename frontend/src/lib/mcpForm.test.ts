@@ -73,7 +73,7 @@ describe("summarize", () => {
   it("内置服务只留文件名，不泄露安装路径", () => {
     expect(summarize({ ...base, builtin: true, command: "/vol1/@appcenter/ClaudeCode/bin/ccweb", args: ["mcp-web"] })).toBe("ccweb mcp-web");
     // 解析不出目录时（相对路径）原样显示，不做假处理。
-    expect(summarize({ ...base, builtin: true, command: "ccweb", args: ["mcp-schedule"] })).toBe("ccweb mcp-schedule");
+    expect(summarize({ ...base, builtin: true, command: "ccweb", args: ["mcp-ccweb"] })).toBe("ccweb mcp-ccweb");
   });
 
   it("用户自己加的服务照旧显示完整命令", () => {

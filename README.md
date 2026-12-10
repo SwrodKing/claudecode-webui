@@ -78,7 +78,7 @@ location /app/ccweb/ {
 | `CCWEB_CONVERSATIONS_FILE` | `$DATA_DIR/conversations.json` | 对话元数据（归档/删除/重命名/最近活跃），权限 0600 |
 | `CCWEB_CLAUDE_HOME` | `$DATA_DIR/claude` | 派给 claude 子进程的 HOME（登录态与转录落在这里）；旧变量 `CCWEB_HOME` 仍认，优先于它 |
 | `CCWEB_CLAUDE_VERSIONS` | `$DATA_DIR/claude/versions` | 托管 claude 的版本目录（每个版本一个子目录；部署页可删除未生效版本） |
-| `CCWEB_SCHEDULES_FILE` | `$DATA_DIR/schedules.json` | 自动化任务的持久化文件（`ccweb mcp-schedule` 读同一份） |
+| `CCWEB_SCHEDULES_FILE` | `$DATA_DIR/schedules.json` | 自动化任务的持久化文件（`ccweb mcp-ccweb` 读同一份） |
 | `CCWEB_BROWSER_DIR` | `$DATA_DIR/browser` | 内置浏览器运行时（固定版本 playwright + 内核）的根目录 |
 | `CCWEB_PROJECTS_ROOT` | `$HOME` | 首次启动时自动授权的默认目录 |
 | `CCWEB_PERMISSION_MODE` | 空 | 新会话默认权限模式（设置里没值时用它） |
@@ -110,11 +110,11 @@ location /app/ccweb/ {
 相关接口（都需要鉴权）：`GET /api/fs/list` 浏览目录、`POST /api/fs/mkdir` 新建单层文件夹、
 `POST /api/workspaces/rename` 只改显示名（不动真实路径）。
 
-## 右侧栏：文件 / Git / 执行轨迹 / 终端
+## 右侧栏：文件 / Git / 执行轨迹 / 终端 / 浏览器
 
 对话区右上角的侧栏按钮（桌面和移动端都有）打开右侧栏。没开标签时是「开始页」——
-工作区文件 / Git / 执行轨迹 / 新建终端几张卡片；文件、Git 与轨迹是单例，每个文件一个
-标签，终端每次新建，标签自带 × 关闭、可**拖动换顺序**，切走只隐藏不卸载（终端 PTY 不会
+工作区文件 / Git / 执行轨迹 / 新建终端 / 浏览器几张卡片；文件、Git、轨迹与浏览器是单例，
+每个文件一个标签，终端每次新建，标签自带 × 关闭、可**拖动换顺序**，切走只隐藏不卸载（终端 PTY 不会
 被重挂）。桌面还能**全屏**（铺满视口）与**分两栏**（两栏各自一排标签），移动端抽屉没有
 这两项。
 
@@ -165,6 +165,31 @@ CLI 在两次请求之间调度，要么是上游还没吐字，画成某个实�
 - **仅 Linux**：PTY 依赖 `/dev/ptmx`，其他平台会显示明确的「不支持」提示；
 - shell 可用 `CCWEB_TERMINAL_SHELL` 指定。
 
+### 浏览器
+
+- 顶部一排后退 / 前进 / 刷新 + 地址栏，下面是网页（一个 **sandbox iframe**）。sandbox
+  **必须**带 `allow-same-origin`：不带时文档是不透明源，`localStorage` 一访问就
+  `SecurityError`，Next.js 那类站点会整页崩成 `Application error`。代价（同源 + 脚本
+  能摘掉自己的 sandbox）由「**本应用自身的地址不许进 iframe**」这条挡着；
+- **对话正文里的链接**点一下就在这一栏打开，不开新标签页、也不把人丢去系统浏览器；
+  按住 `Ctrl/⌘/Shift` 点击、或者右键「在新标签页打开」仍然交给浏览器。
+  「设置 → 通用 → **链接打开方式**」可选「侧栏标签」（默认）或「浏览器标签页」；
+  选后者时点链接回到浏览器新标签页——那是这条功能之前的行为，也给「登录态页面在
+  iframe 里用不了」留了出口；
+- 地址栏可以自己敲，**没写协议会自动补**：域名补 `https://`，IP / IPv6 / `localhost` /
+  单标签主机名（`nas:5000`）补 `http://` —— 局域网设备几乎没有证书，补 https 只会
+  「明明开着的服务打不开」。地址栏**始终显示完整地址（含协议）**：`http://` 与
+  `https://` 打不打得开是两回事，这是用户唯一能看出区别的地方。
+  `javascript:` / `data:` / `file:` 一律拒绝；
+- **重定向 / 30x 由 iframe 自己跟随**（浏览器行为，不用我们处理），302 到哪儿就渲染
+  哪儿。但跨域下 `contentWindow.location` 不可读，所以**地址栏停在发起时的那个地址**，
+  不会跟着跳到重定向后的最终地址——地址栏因此是「你请求的地址」，不是「当前渲染的地址」；
+- 网页跑在 iframe 里，所以**不少站点会把空白页还给你**（`X-Frame-Options` /
+  `frame-ancestors`：实测 GitHub、知乎、微博、百度都不行，新闻站一般可以）。跨域下
+  界面读不到原因（错误页与正常页一样不可读），所以网页区域内会出现一条「如果这里是空白
+  …」的小提示（点掉即收、换页再出现），出口是工具条最右那颗「在系统浏览器打开」。
+  网页区域的底色跟随主题；站点正文自己的配色由站点决定。
+
 ### 安全边界
 
 - 所有 `/api/fs/*`、`/api/git/*` 都要求鉴权；`/ws/terminal` 走 `?token=`；
@@ -176,6 +201,8 @@ CLI 在两次请求之间调度，要么是上游还没吐字，画成某个实�
   `--end-of-options`；提交沿用用户全局 git 身份，从不设置 `user.name/email`；
 - 图片 / PDF 的原始字节预览有类型白名单并带 `CSP: sandbox`，HTML/SVG 只能当文本看，
   避免工作区文件以同源页面身份执行脚本读到 token。
+- 右侧栏的「浏览器」只是同源页面里的一个 **sandbox iframe**（不给 `allow-same-origin`），
+  没有第三种监听端口、也没有反向代理；网页里的脚本拿不到 token、发不出同源请求。
 
 ## 对话持久化与恢复
 
@@ -229,7 +256,7 @@ CLI 在两次请求之间调度，要么是上游还没吐字，画成某个实�
 （**模型排在功能区第一位**）：
 
 - **通用**：主题（浅色 / 深色 / 跟随系统，只存本机）、界面语言（简体中文 / English）、
-  会话字号（12–20px）、会话标题的生成节奏（首条消息 / 每条消息）、过程展示与收起时机、
+  会话字号（12–20px，正文/输入框/工具行/思考/代码块/标题按同一根轴联动）、会话标题的生成节奏（首条消息 / 每条消息）、过程展示与收起时机、
   繁忙时的发送行为（排队 / 插话，只存本机），最底部还有「自定义」——换掉计时行那句
   「少女祈祷中」（显示宽度 6–12，汉字算 2，只存本机）。
   主题、语言与这几项本机偏好都**不进** `settings.json`（语言与字号另有服务端一份给
@@ -301,7 +328,7 @@ CLI 在两次请求之间调度，要么是上游还没吐字，画成某个实�
   与项目技能（跟着当前工作区走）；claude.ai 同步来的技能只读。改完热加载，无需重启会话。
 - **MCP**（左侧栏功能区）：管理 claude 的两份 MCP 配置（用户级 `$CCWEB_CLAUDE_HOME/.claude.json`、
   项目级 `<工作区>/.mcp.json`），可探测连通性、临时停用；改完重开会话生效。
-  这一页还有两块内置能力：
+  这一页还有几块内置能力：
   - **内置搜索**（可选配密钥）：启用后自动注册成用户级 `ccweb-web`，给模型 `web_search` / `web_fetch`；
   - **内置浏览器**：注册成用户级 `ccweb-browser`，模型可以打开网页、取正文、点按填表、
     截图、执行页面脚本。运行时（固定 Playwright 1.65.2 + Chromium 159 无头内核）
@@ -309,6 +336,13 @@ CLI 在两次请求之间调度，要么是上游还没吐字，画成某个实�
     能不能真正启动。无头浏览器一个进程常占几百 MB，
     所以模型被要求在给出最终答复前调用 `browser_close`；忘了也会在空闲 90 秒后自动回收，
     会话结束（MCP 进程退出）时一并收掉。
+  - **内置增强**（`ccweb`，无开关、启动时自动注册）：
+    - 自动化任务三个工具（`schedule_create` / `schedule_list` / `schedule_edit`）；
+    - 交付文件声明（`present_files`）：模型做出 Office 文档 / 图片 / PDF 这类成品时声明一次，
+      轮末会多出一张「交付 N 个文件」卡——那类文件没有增删行，进不了「已编辑 N 个文件」卡。
+
+    这条服务往后还会继续加通用增强，所以设置页那张卡的标题只说「内置增强（ccweb）」，
+    具体有哪几样在展开的正文里逐条列。
 - 设置页不再展示运行环境 / 数据目录等诊断信息。
 
 右上角「更多」是下拉菜单：「复制会话为 Markdown」与「下载 Session 日志」（zip，
@@ -481,7 +515,7 @@ cd frontend && npm run dev    # Vite 开发服务器，需自行把 /api 与 /ws
 ```
 backend/
   cmd/ccweb/            进程入口（配置装配、信号、emit 接线）+ MCP 子命令
-                        （ccweb mcp-web / mcp-browser / mcp-schedule）
+                        （ccweb mcp-web / mcp-browser / mcp-ccweb）
   internal/
     config/             环境变量 → Config
     gateway/            unix socket、baseurl 剥离、路由、WS 升级、SPA

@@ -123,6 +123,7 @@
 | [debug-mode.md](docs/pitfalls/debug-mode.md) | 调试模式 4.25 |
 | [shortcuts.md](docs/pitfalls/shortcuts.md) | 应用级快捷键 4.26 |
 | [sandbox.md](docs/pitfalls/sandbox.md) | 命令沙箱与权限档位 4.27 |
+| [office-preview.md](docs/pitfalls/office-preview.md) | Office 预览（引擎 / 内置解析器）4.28 |
 
 前端侧的 41 条规则按主题拆在 [frontend/docs/pitfalls/](frontend/docs/pitfalls/)（8 份文件），
 索引表在 [frontend/AGENTS.md](frontend/AGENTS.md) 第 2 节。**改到前端哪个域就读哪份**，别只看这一张表。
@@ -137,6 +138,9 @@
   前后端有同一规则的两份镜像时（`isTaskNotification` / `isImageAnnotation` /
   `localWork` / `wakeSummaryFor` 等）**两边都要改**。见坑库 persistence-replay 与
   frontend-streaming。
+- **轮末是两张卡**：改动（`+N −N`，为 0 的一侧不显示、新建带标）与交付
+  （Office/图片/PDF，只认模型声明的 `present_files`）。别合并，也别按扩展名猜交付。
+  见坑库 frontend/docs/pitfalls/conversation-flow.md 规则 42。
 - **「进行中」的提示必须配收尾**（`clearOngoing`），「还在等某状态」的提示要问
   「那个状态会不会永远不出现」。
 - **实时流里会造出「刷新之后就消失」的东西的，就不该在实时流里造**（典型：回合进行中的
@@ -225,6 +229,20 @@ unix socket 而失败）前端两千多个用例根本不会跑。
 - [ ] 侧栏那一行的时间/排序是否走了 `conversationTime()`（`last_message_at`）？
       拿 `last_active` 显示或排序就是把「打开历史对话 → 变刚刚 + 顶到最前」装回去
       （三条时间轴，见坑库 conversations-sync）。
+- [ ] 碰了右侧栏的 Office 预览？判定是否仍走 `lib/workspace` 的 `officeRenderer`
+      （唯一入口，`OfficePane` 与 `FilePreview` 共用）？引擎那一路是否仍由 **pdf.js 画
+      canvas**（**不要改回 iframe + 浏览器阅读器**：Android WebView 会把引擎 PDF 的中文
+      整段丢掉，也不要再靠 `navigator.pdfViewerEnabled` 检测——它在 Android WebView 上
+      根本不实现）？引擎渲染时底部那条「非完整渲染」与底栏（页数 / 缺字体 / 下载）
+      是否仍**都不出现**、回退内置解析时是否仍有一条解释？表格是否仍走内置解析器
+      （这一条是取舍，不是没做完）？后端 `/api/fs/office` 的引擎缺席是否仍回 **503**
+      （不是 500——装引擎是可选动作）？**中文字体**是否仍随引擎一起装、并仍通过
+      `--font-directory` 传给引擎（不能改宿主 fontconfig：引擎的私有 fonts.conf
+      明确排除宿主字体）；TTC 是否仍**抽出 SC face** 再放（直接喂 TTC 会选成日文
+      变体，而三种参数都纠正不了）？见坑库 office-preview 4.28.1.3。
+- [ ] 碰了轮末的两张卡（改动 / 交付）？为 0 的一方是否仍不显示、新建标记是否仍只认
+      `tool_use_result.type === "create"`、交付是否仍只认 `present_files`（别按扩展名猜）？
+      见坑库 frontend/docs/pitfalls/conversation-flow.md 规则 42。
 - [ ] 是否新增了会被静默吞掉的 `system/*` 子类型？只有结构化字段（`api_retry`、`hook_response`、
       `status` 的压缩态）的那些**必须显式接**，否则就是「界面毫无反应」的一类 bug。
 - [ ] 转录回放是否过滤 sidechain/meta，并保留原始时间戳？被截断（20k 行 / 16MB）时有没有提示？

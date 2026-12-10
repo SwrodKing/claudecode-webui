@@ -42,7 +42,7 @@ export function GoalRow({ item }: { item: GoalItem }) {
   ].filter(Boolean);
 
   return (
-    <div className={`rounded-xl border px-3 py-2 text-[11.5px] ${tone}`}>
+    <div className={`rounded-xl border px-3 py-2 chat-secondary ${tone}`}>
       <div className="flex items-center gap-2">
         <IconTarget size={13} className={`shrink-0 ${done ? "text-brand" : failed ? "text-danger" : ""}`} />
         <span className={`shrink-0 font-medium ${labelTone}`}>{goalLabel(item, locale)}</span>
@@ -55,7 +55,7 @@ export function GoalRow({ item }: { item: GoalItem }) {
         )}
       </div>
       {item.reason && (
-        <div className="mt-1 pl-[21px] text-[11px] text-muted [overflow-wrap:anywhere]">
+        <div className="mt-1 pl-[21px] chat-tertiary text-muted [overflow-wrap:anywhere]">
           {t("理由：", "Reason: ")}
           {item.reason}
         </div>

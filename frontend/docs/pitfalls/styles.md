@@ -8,6 +8,36 @@
 - Tailwind v4（`@tailwindcss/vite` + `@import "tailwindcss"`），无 `tailwind.config.js`。
 - 颜色用语义令牌（`bg-canvas/panel/ink/line/brand`），强调色 `#D97757`；不要写死 slate/blue。
 - 深色主题只认 `<html data-theme="dark">`；系统跟随在 `lib/theme.ts` 解析后写入。
+- **对话区字号是一根轴，不是一堆 px**（`styles.css` 的 `--chat-font-size` 那一组，
+  对齐 DSH 的 `--dsh-content-font-size`）：
+  - **只有一个入口**：`lib/theme.ts` 的 `applyPreferences` 与 `index.html` 的启动脚本
+    各写一次 `--chat-font-size`，**其余档位全部由 CSS 派生**。以前代码块字号在 JS 里
+    再算一遍（`font - 2.5`），与启动脚本各算一份——改下限时漏一处就是「刷新一下字变大」。
+    `theme.test.ts` 钉住「只写这一根轴，别的不写」。
+  - **档位类是唯一写法**：`.chat-text`（正文/输入框）、`.chat-secondary`（工具行标题与
+    摘要、折叠行、工具输出正文）、`.chat-reading`（思考正文、命令块、详细卡片头）、
+    `.chat-tertiary`（工具行里的等宽路径、注入行、计时行）、`.chat-caption`（时间戳、
+    用量、状态、体积与增删行）、`.chat-sub`（表格、改动卡标题、代码块语言标签）、
+    `.chat-code`（代码正文）。**新增文本先选档，不要写 `text-[11.5px]`**。
+    改造前这些是散在 20 多个组件里的写死 px，字号设置只对 `.chat-text` 生效。
+  - **标题阶梯用「基准 px + delta」，不要 em 连乘**（`--chat-h1..6` =
+    `calc(基准px + var(--chat-font-delta))`）：15px 正文时仍是 19/17/15.5/14/13/12.5
+    （与改造前逐像素一致），20px 正文时 h1 是 24px。写死档位时**20px 正文配 19px h1，
+    标题比正文还小**——这就是要修的那个症状。
+  - **思考块靠重定义变量整条降档**（`.chat-reading` 覆盖 `--chat-h*` / `--code-font-size` /
+    `--chat-font-size-sub`），不要再回到六条 `[&_h1]:text-[13px]` 任意变体：
+    任意变体的特异性高于单 class 的档位类，字号一改就整片不跟。
+  - **`.chat-text` 的字号带 `:not()` 排除**：`Markdown` 根节点恒带 `chat-text`，
+    思考块再叠一个 `chat-reading`，两者同在 `@layer components`，靠源码先后决定谁赢
+    是脆的（挪一下顺序就静默回归）。所以 `.chat-text` 只在**没有**更具体的档位类时
+    才给字号，`line-height` 照旧一直给。
+  - **10px 那档徽标故意不跟**（问答卡片的 header、附件体积、`CommandMenu` 的角标）：
+    那是标签不是句子，跟着放大只会挤掉内容。`Menu` / `Select` / `ModelMenu` 这类
+    **浮层**同理——它们跟界面字号，不跟对话字号（DSH 的 PopupSelect 也是固定档）。
+  - 字号范围仍是 12–20（`settings.MinFontSize/MaxFontSize` + `lib/theme.clampFont` +
+    `index.html` 的夹取），**没有**对齐 DSH 的 10–22：中文界面下 10px 正文不可读。
+    各档位另有下限（次级 11、阅读 11.5、三级 10.5、注释 10、代码 10），
+    正文调到 12 时不会跌到 8.5px。
 - **代码块跟随主题，不写死深色**（`common/CodeBlock.tsx` + `lib/highlight.ts`，对齐 DSH 的
   `CodeBlock` 与 shiki 调色板）：
   - 底色/前景走令牌 `bg-code` / `text-code-ink` / `bg-code-banner`（`styles.css` 的
@@ -38,6 +68,12 @@
     幻灯片，等这一轮写完再着色。
   - **标了语言才有那条「语言 + 复制」的工具条**（`CodeBlock` 的 `banner`）：正文里随手写的
     一行 ` ``` ` 后面跟两行示意文字，摆一条空工具条只是噪音。
+    但**大块的无语言围栏也要给**（`Markdown.fenceBanner`：≥ 3 行或 ≥ 120 字符）：模型常把
+    一整段「贴到别处就能用」的提示词 / 清单单开一个围栏丢出来，那种块的唯一用途就是被复制走，
+    没有按钮就只能长按拖选（手机上几乎没法做）。这种块左边写「文本」、按钮叫「复制文本」
+    ——对齐 dsh 的 `CodeToolbar`（`supportsHighlighting(lang) ? lang : labels.codeLabel`），
+    空着一条只有右侧图标的带子看起来像渲染坏了。**判据不要退化成「无语言一律挂」**：
+    那条噪音规则针对的正是两三行的示意文字。
   - **命令行用绿字，底色沿用代码块**（`--c-cmd*`，参照 dsh 的终端语义）：命令是
     「一行能拿去执行的东西」，绿字让它在卡片里一眼可辨；浅色下是**浅灰底深绿字**
     （`--c-cmd: var(--c-code)` / `#1a7f37`，对比度约 5:1），深色下是**黑底亮绿字**
@@ -145,9 +181,10 @@
     界面上，而思考经常就是在罗列文件与结论，恰恰是 Markdown 用得最多的那几处。
     **`italic` 不能加回来**：思考常常几十段，整片斜体在中文下几乎不可读（中文没有真正的
     斜体字形，浏览器只是把字机械倾斜，笔画糊在一起），而且 `*强调*` 本来就该是斜体，
-    全篇斜体之后强调就没意义了。「这是推理不是结论」由**字号（12px）+ `text-muted`** 表达。
+    全篇斜体之后强调就没意义了。「这是推理不是结论」由**降一档的字号（`.chat-reading`，
+    15px 正文时 12px）+ `text-muted`** 表达。
     `Markdown` 因此多了一个 `className`（字号必须写在**根节点自己**身上才盖得住
-    `.chat-text`，外层套一个 `text-[12px]` 是无效的）与 `trailing`（流式光标要挂在
+    `.chat-text`，外层套一个字号类是无效的）与 `trailing`（流式光标要挂在
     **最后一个块内部**，当兄弟节点挂进来会多占一行）。**七种块全都要落在内部**——
     段落 / 标题 / 列表项 / 引用好办，代码块要放进 **`<code>`**（放 `<pre>` 外面算兄弟），
     表格与分隔线放进块内部的一行 `span`（往最后一行塞节点等于往表格里插一个不是
@@ -374,14 +411,57 @@
     - 路径从 `ToolFileRow.filePathOf` 取（`file_path` → `path` → `notebook_path`），
       只认第一个的话笔记本类工具会显示成一行没有路径的「编辑笔记本」。
   - **只认得出名字的工具要写「调用工具」前缀，子代理写「创建子智能体」**（`lib/tools.toolCallTitle`
-    + `AgentCard.agentTitle`）：MCP 工具（`mcp__…`，显示时只留最后一段）与 CLI 版本漂移带来的
+    + `AgentCard.agentTitle`）：MCP 工具（`mcp__…`，**未收录时**只留最后一段）与 CLI 版本漂移带来的
     新工具在标题位上**只有一个裸名字**——`web_fetch` / `SomeFutureTool` 看不出这是模型调了一个
-    工具，而不是它自己说了个词。收录过的工具（`TOOL_LABELS`）不加：它们本来就是一句人话
-    （`运行命令` / `读取` / `编辑`），再叠「调用工具」是同一件事说两遍，还从后面的摘要里扣掉
+    工具，而不是它自己说了个词。收录过的工具不加前缀：它们本来就是一句人话
+    （`运行命令` / `读取` / `编辑` / `联网搜索`），再叠「调用工具」是同一件事说两遍，还从后面的摘要里扣掉
     四个字的宽度。子代理那边加的是角色词（`创建子智能体 审查后端`）：只写任务描述的话，
     那一行读起来像一句自然语言，而「子智能体」在页头与右栏标签里已经是固定说法。
     **前缀只加在标题上**：`agentLabel`（按钮、`showSubagent` 的标签、右栏标签页标题）不带头，
     那里写「创建子智能体 …」既长又不像一个名字。
+    - **MCP 工具另有一张短名表**（`lib/tools.MCP_TOOL_LABELS`），别往 `TOOL_LABELS` 里塞：
+      后者是「CLI 内置工具」的清单（收录门槛是「确认过那一版真的存在」），MCP 工具是装上去的
+      服务，名字不归我们定义。查表键是**短名**（`web_search` / `browser_click` /
+      `schedule_create`），所以换服务名不影响。
+      只收语义明确的：`web_search` / `web_fetch` 是内置 `WebSearch` / `WebFetch` 的替代品；
+      `browser_*`（10 个，见 `backend/cmd/ccweb/mcpbrowser.go` 的常量表）与 `schedule_*`
+      （3 个，见 `internal/gateway/schedules_api.go`）是本项目自己的服务，工具名与行为一一对应。
+      第三方服务里名字像不代表行为像，猜错会让标题写一句假话——没收录的照旧回短名
+      （`调用工具 stat`）。
+    - **`lib/subagents.subagentLastAction` 那边仍只截短名**：它在 Zustand 的 selector 里算
+      （拿不到 `t`），拼的是子代理那一行的「此刻在做什么」，不是主流程的步骤标题。
+      两处措辞不同是刻意的，别为了「统一」把 i18n 拖进 selector。
+    - **`ToolSearch` 要收录，不能让它走兜底**（用户截图报过）：它是 CLI 的内置工具
+      （2.1.325 起 MCP 工具默认延迟加载，模型先 `ToolSearch` 才拿到 schema，见坑库
+      search-browser-oauth），不收录时那一行是「调用工具 ToolSearch」——读起来像在调一个
+      叫 ToolSearch 的外部工具，而它其实是模型在**找工具**。现在叫「查找工具」。
+      收录门槛不变（「确认过那一版真的存在」）：本机转录里 32 次调用、`ToolSearch` 也是
+      内建延迟加载机制本身，不是推测出来的名字。
+      **摘要留空**（`rawToolSummary` 显式 `return ""`）：query 是模型自己拼的检索式
+      （`select:Read,Bash,Edit,…` 常常几十个名字），挂在步骤行上会把整行占满还读不出
+      结论。以前它从兜底分支漏出来（入参里只有一个字符串参数），那是巧合不是设计。
+      它的 `tool_result` 是 `tool_reference` 块（没有 `text`），`textOfContent` 会把它
+      JSON 化——所以有专属卡片（`ToolSearchCard`）把 `matches` 列成清单，卡片上只留清单。
+    - **内置工具名单要跟着 CLI 版本补齐**（用户截图报过「调用工具 TaskStop」）：2.1.337
+      的工具集里后面这些也在实际调用中出现，`TOOL_LABELS` 一次收全——`TaskStop`（后台任务
+      的中止；`KillShell` / `KillBash` 是它的旧名）、`SendMessage` / `ListAgents`（多会话
+      那一对）、`EnterPlanMode` / `EnterWorktree` / `ExitWorktree`、`CronCreate` /
+      `CronDelete` / `CronList`、`ScheduleWakeup`、`Workflow`、`ReportFindings`、
+      `Monitor`、`PushNotification`、`WaitForMcpServers`、`ListMcpResourcesTool` /
+      `ReadMcpResourceTool` / `ReadMcpResourceDirTool`、`PowerShell`、`DesignSync`。
+      **`Cron*` 与 `MCP_TOOL_LABELS.schedule_*` 措辞必须分开**：后者是本项目的自动化任务
+      （设置页有界面、落 `schedules.json`，叫「自动化任务」），前者只活在 CLI 会话里
+      （叫「定时任务」）。两件事写成一个词，用户会去设置页找一条根本不存在的任务。
+      收录门槛不变：名单来自本机 `~/.claude/projects/*/*.jsonl` 的 `init` 行
+      （`tools` 数组 + `ToolSearch` 的 `tool_reference` 清单），不是照着文档猜的。
+      **`TaskOutput` 不要收**：2.1.337 已删（CLI 自己的提示是
+      "the TaskOutput tool was removed"，读后台输出改用 `Read`），留着只会多一条没人
+      会命中的名字。
+      **这三条摘要也要在 `rawToolSummary` 里显式接**，别让它们走兜底——
+      兜底取的是「第一个字符串参数」：`Workflow` 会吐 `script`（整份 JS 的前 160
+      字符）、`CronCreate` 会吐 `cron`（`0 9 * * *`，读者要自己反推几点跑什么）、
+      `SendMessage` 会吐 `to`（只有收件人，看不出发了什么）、`ReportFindings` 会先撞
+      `level`（`high`）而不是 `findings.length`。三档都空时留白，不要退回兜底。
     标题带了前缀之后，**判「摘要与标题重复」要认 `title.endsWith(" " + summary)`**
     （外加完全相等的老口径），不能再只按相等比——否则摘要那一半会在标题后面再写一遍
     （`调用工具 web_fetch  web_fetch`）。前缀与摘要之间那个空格不能省：少了它，
@@ -647,7 +727,30 @@
     **禁止 `window.confirm` / `window.prompt` / `window.alert`**。
   - 按钮统一 `components/common/Button.tsx`（primary/secondary/ghost/danger + sm/md），
     新代码不要再复制 `bg-brand px-4 py-2 …` 这类串。
-- `document.title` 默认 `Claude Code`，有活动会话时跟随会话名；结果条不显示费用。
+  - **设置页的骨架与控件只有一份**（`components/layout/settings/Section.tsx`）：
+    `SettingsPage`（页头：标题 15px 半粗 + 一句说明 + 右侧状态位）、`Section` /
+    `SettingRow` / `SettingRows`（分区与行）、`Segmented`（两三项并排选）、
+    `Stepper`（`− 值 +`）、`SETTINGS_INPUT`（输入框类名）。
+    **保存状态不在页头**：以前页头右端那颗 `SaveStatus` 会被内容列挤到边角上、面板窄时
+    看不见，现在走弹窗内容区顶部那条 toast（`settings/SettingsToast` 的
+    `useSettingsSaveToast`）。回执**只在弹窗里**——全局 `Toast` 是 `z-[46]`、`Dialog` 是
+    `z-50`，抽屉打开时它整条压在弹窗底下。
+    **新增设置页先看这里有没有现成的**：这一轮之前，字号 / 常驻会话数 / 空闲回收 /
+    登录有效期各写了一份步进器（圆角 8 与 10、边框有无、禁用态 hover 各不相同），
+    输入框也是每页一串手写的 `rounded-lg border border-line-strong bg-canvas …`，
+    同一页里并排两个控件就能看出不是一套东西。
+  - **设置页的页头必须有那句说明**（`SettingsPage` 的 `desc`）：dsh 的每个设置页都有一句
+    「这一页在管什么」，缺了它读者得先扫完所有行才知道自己在哪一页。文案只写**范围**，
+    不重复行说明里的细节（行说明已经写在那儿了）。
+  - **`Stepper` 在档位上算，不是 `值 ± 步长`**：配置文件被手改成 7（步长 5）时，
+    加一次要落到 10 而不是 12。单位一般摆在控件外面（`px` / `个` / `分钟`）；
+    只有单位必须与数值连读的那一档（登录有效期的「24 小时」）用 `format`，
+    让它们成为同一个文本节点——分成两个 span 时 `getByText("24 小时")` 找不到，
+    读屏也会念成「24 小时」两段。
+- `document.title` 与页头 `h1` 都直接用 `ChatPane` 算出的那个 `title`（`conversationTitle`），
+  **不再按「有没有进程」分别回落品牌名**：新对话页没有进程，回落写成「Claude Code」时
+  页头与标签页写着产品名、居中页面写着「新对话」，同一页两个名字。`index.html` 里那份
+  `<title>Claude Code</title>` 只是首帧兜底，挂载后立刻被覆盖。结果条不显示费用。
 - **右上角「更多」只有「复制会话为 Markdown / 下载 Session 日志」**：设置入口只在侧栏底部，
   不要再往这个菜单里加设置（曾经重复过一次）。下载走 `lib/download.ts`（token 放头里），
   后端是 `GET /api/history/export`，返回的 zip 里是 claude 原始转录，不经二次加工。

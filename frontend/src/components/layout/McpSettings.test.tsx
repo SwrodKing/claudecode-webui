@@ -101,25 +101,32 @@ describe("McpSettings", () => {
     expect(classes).toContain("md:pr-6");
   });
 
-  // 自动化任务这一块只回答「这是个啥」：任务在侧栏那页建、在用户级列表里停用，
-  // 所以它没有启停/编辑，也没有表单。折叠形态与上面两块内置能力保持一致（默认收起），
-  // 否则这一排里第三块的样子像是贴错了位置。
-  it("自动化任务是同款折叠块：默认收起，只有说明", async () => {
+  // 内置增强（服务名 `ccweb`）这一块只回答「这是个啥」：服务由启动流程维护、
+  // 开关在下面的用户级列表里，所以它没有启停/编辑，也没有表单。折叠形态与上面
+  // 几块内置能力保持一致（默认收起），否则这一排里它的样子像是贴错了位置。
+  //
+  // **标题不跟着当前那些工具起名**：这条服务现在装着自动化任务 + 交付文件声明，
+  // 以后还会继续加，标题跟着工具名走就得每加一个改一次。
+  it("内置增强是同款折叠块：默认收起，逐条说明它给模型补了什么", async () => {
     setup();
     await screen.findByText("github");
-    const card = document.querySelector('[data-mcp-card="schedule"]') as HTMLElement;
+    const card = document.querySelector('[data-mcp-card="ccweb"]') as HTMLElement;
     expect(card).not.toBeNull();
-    const header = within(card).getByRole("button", { name: /自动化任务/ });
+    const header = within(card).getByRole("button", { name: /内置增强/ });
     // 收起态：一行标题，正文不渲染（与内置搜索、内置浏览器一致）。
-    // 摘要留空——服务名 ccweb-schedule 在下面的用户级列表里已经出现过一次，
+    // 摘要留空——服务名 ccweb 在下面的用户级列表里已经出现过一次，
     // 而这张卡上用户改不了任何东西。
     expect(header).toHaveAttribute("aria-expanded", "false");
-    expect(header).not.toHaveTextContent("ccweb-schedule");
     expect(card).not.toHaveTextContent(/到点由本应用把消息发进指定的对话/);
+    expect(card).not.toHaveTextContent(/轮末那张/);
 
     fireEvent.click(header);
     expect(header).toHaveAttribute("aria-expanded", "true");
+    // 两条能力都要讲到：自动化任务与交付文件。
     expect(card).toHaveTextContent(/到点由本应用把消息发进指定的对话/);
+    expect(card).toHaveTextContent(/交付 N 个文件/);
+    // 并说清它由谁维护、想关掉去哪儿关。
+    expect(card).toHaveTextContent(/自动注册，不能编辑或删除/);
     // 展开后也只有那颗折叠按钮：没有启停、探测、编辑、删除。
     expect(within(card).getAllByRole("button")).toHaveLength(1);
     expect(within(card).queryByRole("button", { name: /启用|停用|探测|编辑|删除/ })).toBeNull();
@@ -140,15 +147,15 @@ describe("McpSettings", () => {
     await waitFor(() => expect(apiFetch).toHaveBeenCalledWith("/api/mcp?cwd=%2Fdata%2Fws", undefined));
   });
 
-  // 自动化任务的 ccweb-schedule 由 ccweb 每次启动写回配置：改完下次启动被覆盖、
+  // ccweb 自己那条内置服务由 ccweb 每次启动写回配置：改完下次启动被覆盖、
   // 删掉下次启动又长回来。所以这一行只留探测与启停，没有编辑/删除。
   it("内置服务只留探测与启停，普通服务照旧有编辑与删除", async () => {
     const builtin = {
-      name: "ccweb-schedule",
+      name: "ccweb",
       scope: "user",
       type: "stdio",
       command: "/bin/ccweb",
-      args: ["mcp-schedule"],
+      args: ["mcp-ccweb"],
       always_load: true,
       builtin: true,
       disabled: false,
@@ -174,9 +181,9 @@ describe("McpSettings", () => {
 
     // 内置服务的 command 是本应用自己的可执行文件绝对路径（`selfPath()`），
     // 摘要只留文件名 + 子命令：那串安装位置对用户没有用处，截图/录屏时却是泄漏。
-    const summary = await screen.findByText("ccweb mcp-schedule");
+    const summary = await screen.findByText("ccweb mcp-ccweb");
     expect(summary).toBeInTheDocument();
-    expect(screen.queryByText("/bin/ccweb mcp-schedule")).toBeNull();
+    expect(screen.queryByText("/bin/ccweb mcp-ccweb")).toBeNull();
     expect(screen.getByText("内置")).toBeInTheDocument();
     // 按行断言：内置那一行只有探测与停用，没有编辑/删除。
     const row = summary.closest(".rounded-xl") as HTMLElement;

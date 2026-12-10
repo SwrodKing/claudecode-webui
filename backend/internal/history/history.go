@@ -878,6 +878,84 @@ func truncate(s string, n int) string {
 // ErrTranscriptNotFound 表示按 id 找不到转录文件。
 var ErrTranscriptNotFound = errors.New("history: 找不到该对话的转录")
 
+// Injection 是一条「上下文注入」的摘要（转录里的 `type:"attachment"` + `rendered`）。
+//
+// **只有元数据，没有正文**：CLI 把每次拼 prompt 塞进去的东西都写成一条 attachment，
+// `rendered[0].content` 就是那段正文（实测 2.1.337，与 `api-request-blob` 里的真实
+// message 逐字一致）。但它的量很大——单条 `instructions`（AGENTS.md 全文）15 KB、
+// `hook_additional_context` 最大 100 KB，一份转录去重后中位仍有 **279 KB**（实测 195 份）。
+// 正文进不了 `Lines`（那会把用户的对话挤出 20k 行 / 16MB 的回放窗口，而窗口是
+// **从头部剪**的），展开时另走 `GET /api/history/injection-body`。
+//
+// 界面上它是**过程组的一类**（对齐 DSH 的 `ProcessActivity` 里的 `context`）：
+// 一整组里只有注入时组头说「已注入上下文」，混在工具调用里则是透明的。
+//
+// **Row 的坐标系与 `Transcript.Rows` 相同**（物理行号，含被过滤的行）：摘要与
+// 回放行一一对应，前端按 row 把它们插回原位。只给 row 不给下标，理由见 `Rows` 的注释。
+type Injection struct {
+	// Row 是这条注入在 jsonl 里的物理行号（与 `Rows` 同一套坐标系）。
+	Row int `json:"row"`
+	// Type 是 attachment 的类型（`environment` / `skill_listing` / `instructions` …）。
+	Type string `json:"type"`
+	// Role 是这条注入在线上落在哪个角色里（`system` / `user`）；空表示 CLI 没写。
+	//
+	// 它决定「这是系统侧提醒还是塞进用户消息里的东西」：`instructions` 的 role 是
+	// `user`，而它的正文是整份 AGENTS.md——渲染时**绝不能**画成用户气泡。
+	Role string `json:"role,omitempty"`
+	// Size 是 `rendered` 正文的字节数（不是整行 JSON：整行还含 CLI 自己的记账字段，
+	// 会大 2–3 倍，那个数字对用户没有意义）。
+	Size int `json:"size"`
+	// Names 是这条注入**自己写着的**结构化名单（不从正文里解析）。
+	//
+	// 只有界面上**单独成行**的三类才带它——因为它们各自有可读的实体名，
+	// 而不是只有一句「注入了 8 KB」：
+	//
+	//   - `mcp_instructions_delta` → `addedNames`：连上了哪几个 MCP 服务；
+	//   - `skill_listing`         → `names`：装了哪几个技能；
+	//   - `instructions`          → `files[].path`：载入了哪几份 AGENTS.md。
+	//
+	// 其余类型（`environment` / `date` / `task_reminder` / `agent_listing_delta` …）
+	// 界面上**完全不渲染**，见前端 `lib/injection`。
+	Names []string `json:"names,omitempty"`
+}
+
+// InjectionSet 是一轮里的注入清单，只回**新增的那部分**。
+//
+// 为什么按轮打包而不是逐条：CLI 对没变的注入**不重写**（下一次 `api-request` 带
+// `base` 指向上一次的 shape），实测 714 个后续轮里 **60% 一条 attachment 都没有**。
+// 逐条下发时前端无法区分「这一轮没有注入」与「还没读到」，只能按轮给一个明确的空集。
+//
+// `Added` 为空就是「本轮沿用上一轮的上下文，没有新增」——这是最常见的形态，
+// 界面据此不画任何东西。
+type InjectionSet struct {
+	// Turn 是这一轮的序号（0 基，按 user 行切）。前端拿它对齐到消息流里的轮次。
+	Turn int `json:"turn"`
+	// Added 是这一轮新写入的注入摘要（可能为空）。
+	Added []Injection `json:"added,omitempty"`
+}
+
+// InjectionBody 是一条注入的正文（按物理行号取）。
+//
+// **只有展开时才拉**：正文的量很大（`instructions` 是整份 AGENTS.md、
+// `hook_additional_context` 实测 101 KB），随转录一起下发会让每次打开对话多传几百 KB
+// ——而绝大多数展开操作都不会发生。所以摘要随转录走、正文按行号现取。
+type InjectionBody struct {
+	// Row 是这条注入的物理行号（与 `Injection.Row` 同一个坐标系）。
+	Row int `json:"row"`
+	// Type 是 attachment 的类型名。
+	Type string `json:"type"`
+	// Role 是线上落在哪个角色里（`system` / `user`）。
+	Role string `json:"role,omitempty"`
+	// Text 是 `rendered` 的正文（多块按原顺序拼接）。
+	Text string `json:"text"`
+	// Truncated 表示正文超长被截断（`Total` 是截断前的字符数）。
+	Truncated bool `json:"truncated,omitempty"`
+	Total     int  `json:"total,omitempty"`
+	// Files 是这条注入**涉及的文件路径**（`instructions` 才有：它一次载入多份
+	// AGENTS.md）。「注入了哪几个文件」比「注入了多少字节」有用得多。
+	Files []string `json:"files,omitempty"`
+}
+
 // Transcript 是一次对话的原始事件行，供前端按与实时 CLI 相同的
 // normalize 逻辑回放。Lines 已过滤 sidechain / meta 行，按原始顺序排列。
 type Transcript struct {
@@ -914,6 +992,97 @@ type Transcript struct {
 	// 老会话没有这份文件时为空——那时插话会被当成新一轮（宁可少认，也不要把两轮
 	// 折成一整轮、把上一轮的回答藏掉）。
 	InterjectedUUIDs []string `json:"interjected_uuids,omitempty"`
+	// InjectionSets 是本次对话**按轮分组**的上下文注入清单（见 `InjectionSet`）。
+	// **与 `Lines` / `Rows` 彼此独立**——它们各用各的坐标系，但都只是「读一遍这份
+	// jsonl」的副产物。
+	//
+	// 不进 `Lines` 的两个理由：正文体积（会把对话挤出回放窗口）、行号一一对应的
+	// 约束（插进去就得同时改 `Rows`，那是分叉按钮定位的命根子）。
+	//
+	// 按轮打包而不是给一个大列表：CLI 对没变的注入**不重写**，60% 的后续轮一条
+	// attachment 都没有。逐条下发时前端分不清「这一轮没注入」与「还没读到」。
+	InjectionSets []InjectionSet `json:"injection_sets,omitempty"`
+	// Turns 是**整份对话**的轮清单（对齐 DSH 的 `turnOutline`）。
+	//
+	// 与 `Lines` 的关系：`Lines` 可能只是尾部窗口（见 `Before`），而轮清单永远是整份
+	// 的——没有它，分页之后刻度条与「跳到某一轮」就只能看见已加载的那几轮，用户
+	// 会以为更早的对话不存在。
+	//
+	// **比 `Lines` 更早的轮也要在里面**：清单只带预览（提问首行 / 回答首行，各有
+	// 字符上限），体积与轮数线性相关（实测 50 轮约 6 KB），换掉的是「整份转录」。
+	Turns []TurnOutline `json:"turns,omitempty"`
+	// Usage 是**整份**转录的累计用量，与 `Lines` 的窗口无关。
+	//
+	// 与 `Turns` 同一个理由：回放是分页的（默认最近 8 轮），而「这条对话一共花了
+	// 多少 token」必须覆盖整份。让前端拿一页去算会话总量，得到的只是零头——
+	// 实测一条真实对话整份 105.3M、8 轮窗口 30.6M，界面上显示的累计因此掉了三分之二。
+	//
+	// 一次请求都没有时省略（不是 0）：前端据此走「没有这个字段」的老路，不显示累计。
+	Usage *SessionUsage `json:"usage,omitempty"`
+	// AgentCalls 是整份转录里所有 `Agent` / `Task` 调用（含**启动失败**的）。
+	//
+	// 不直接下发（字段是内部用的），由 `LoadTranscriptPage` 拿去和 `subagents/`
+	// 那份清单合并——失败的那些没有转录目录，只有这里能知道它们存在过。
+	AgentCalls []agentCallRef `json:"-"`
+	// AgentOutcomes 是整份转录里每条 `<task-notification>` 给出的结论（键是 task-id）。
+	//
+	// 同样不直接下发：由 `LoadTranscriptPage` 并进 `Subagents[].Status`。它落在哪一页
+	// 是随机的，而结论必须与分页无关（见 `SubagentState.Status`）。
+	AgentOutcomes map[string]agentOutcome `json:"-"`
+	// MoreBefore 表示 `Lines` 前面还有**没下发的可回放行**：「加载更早」的开关。
+	//
+	// **判据是「窗口被裁过」，不是「首行物理行号 > 0」**（见 window.go 的 `moreBefore`）：
+	// 文件开头那几条记账行（`api-request-route` / `queue-operation`）回放时整类过滤，
+	// 单轮对话也会因此长出「加载更早」按钮，点下去只有一份空页。
+	MoreBefore bool `json:"more_before,omitempty"`
+	// FirstSeq 是 `Lines[0]` 在**整份回放序列**里的序号（0 基）。
+	//
+	// 窗口从中间开始时它不为 0。前端拿 `TurnOutline.Seq - FirstSeq` 换算成窗口内
+	// 下标（`Seq` 与它同一套坐标系，见 `TurnOutline`）。老后端不返回它 → 前端按 0
+	// 处理，那时整份下发、两者本来相等。
+	FirstSeq int `json:"first_seq,omitempty"`
+	// FirstRow 是 `Lines[0]` 的物理行号；下一页的 `before` 游标就用它。
+	//
+	// **不直接用 `Rows[0]` 是有意的**：`Rows` 是可选字段（老后端没有），而游标不能
+	// 因此退化成 0（那会让「加载更早」永远停在第一页、无限重复同一段）。
+	FirstRow int `json:"first_row,omitempty"`
+}
+
+// TurnOutline 是轮清单里的一条：整份对话里每一轮都要有，**不管它的行有没有下发**。
+//
+// 字段刻意只留「跳转与预览」用得上的：`Seq` 是这一轮第一个可回放行在**整份转录
+// 坐标系**里的下标（0 基，与 `Transcript.Rows` 同一套语义，但不含被过滤的行号——
+// 它是回放序号，不是物理行号），`Row` 是物理行号（分页游标与分叉都用它）。
+type TurnOutline struct {
+	// Index 是轮号（0 基，按轮首 user 行数）。
+	Index int `json:"index"`
+	// Seq 是这一轮在**完整回放序列**里的起始下标：前端拿它当「跳到这一轮」的目标。
+	//
+	// **不是 `Lines` 的下标**：分页之后 `Lines` 从中间开始，两者的偏移差就是
+	// `Lines[0]` 的 `Seq`。前端用 `Seq - firstSeq` 换算成窗口内的位置。
+	Seq int `json:"seq"`
+	// Row 是这一轮轮首行在 jsonl 里的**物理行号**（0 基）。
+	//
+	// 分页游标用它：`before` 传「上一页第一轮的 Row」，后端就从那一行往前取。
+	// 用物理行号而不是回放序号，是因为后端必须能在不重建整份回放的前提下找到切点。
+	Row int `json:"row"`
+	// Prompt 是提问的首行摘要（空白折叠、50 字符上限），没有可读提问时为空串
+	// （只发了图片的轮、纯命令回显的轮）。
+	Prompt string `json:"prompt,omitempty"`
+	// Reply 是这一轮**最后一条带正文的助手消息**的首行摘要（120 字符上限）。
+	// 轮还在跑或者被中断、没有任何正文时为空串。
+	Reply string `json:"reply,omitempty"`
+	// Tools / Subagents 是这一轮的**工具调用次数**与**子代理个数**。
+	//
+	// 为什么要后端算：轨迹面板按 `Lines` 切轮，而分页时窗口外那几轮一条行都没有
+	// ——界面于是显示「3 次工具 · 3 个子代理」却一行步骤都列不出来（用户截图报的
+	// 就是这个：计数有、步骤空、全 `+0ms`）。这两个数是整份扫描的副产物，
+	// 与窗口无关，所以由这里给。
+	//
+	// **口径**：`Tools` 数的是 `tool_use` 块（同一轮里重复调同一个工具算多次）；
+	// `Subagents` 数的是 `Agent` / `Task` 调用（与前端 `subagentsOnly` 同一判据）。
+	Tools     int `json:"tools,omitempty"`
+	Subagents int `json:"subagents,omitempty"`
 }
 
 // interjectionsFile 是插话记账文件的名字，与转录同目录（`<project>/<session>/`）。
@@ -1023,6 +1192,36 @@ type SubagentState struct {
 	// 后台子代理的 tool_result 只是启动回执，拿它当结束时刻会算出 0 秒；主转录里也
 	// 没有 task_* 帧。转录尾部的时刻是磁盘上唯一还留着的收尾时间。
 	EndedAt int64 `json:"ended_at,omitempty"`
+	// Failed 表示这次 Agent 调用**根本没有起来**（CLI 直接回了 is_error）。
+	//
+	// 典型是并发子代理打满上限：`Concurrent subagent limit reached. …`。这种调用
+	// **没有 agentId、没有转录目录**，所以按 `subagents/*.jsonl` 枚举永远找不到它
+	// ——以前它只存在于主转录的那一行 tool_use 里，分页把它翻出窗口之后，页头的
+	// 子代理列表就少一条（用户截图报的「子代理列表还是会缺东西」）。
+	//
+	// 有这条之后，前端可以从整份 `subagents` 里把它补成一张「失败」卡。
+	Failed bool `json:"failed,omitempty"`
+	// AgentCall 表示这一条确实是 `Agent` / `Task` 调用（而非后台命令）。
+	//
+	// 前端 `subagentsOnly` 靠它把「子代理」与「后台操作」分开；补建卡片时也需要它
+	// ——只有 Agent 调用才该进页头那个列表。
+	AgentCall bool `json:"agent_call,omitempty"`
+	// Status 是 `<task-notification>` 里那句结论（completed / failed / stopped / killed …）。
+	//
+	// **为什么非得由后端给**：子代理的成败在磁盘上只有这一处（主转录没有 `system/task_*`
+	// 行），而那条 user 行落在哪一页是随机的。翻出窗口之后前端只剩 `Finished`
+	// 可用，而它是**收尾 ≠ 成功**的保守值——三个早就跑完的子代理全都显示成「已停止」、
+	// 状态灯不是绿的（用户截图报的正是这个）。与用量、轮清单同一个道理：成败是整份
+	// 文件的投影，不该随分页漂移。
+	//
+	// 原样下发、不在后端归一：状态词表（`NOTIFY_STATUS`）在实时与回放两条路径上共用
+	// 前端那一张，多一份镜像就是又一次「两个说法」。
+	Status string `json:"status,omitempty"`
+	// StartedAt 是发起这次 Agent 调用的时刻（unix 毫秒，主转录那条 `tool_use` 的时刻）。
+	//
+	// 给补建的占位卡用：以前拿「这一页最后一行」当发起时刻，于是运行时长算成 0 秒
+	// （截图里的 `41.7M/0s`）。真实时刻只有主转录里有。
+	StartedAt int64 `json:"started_at,omitempty"`
 }
 
 // 回放上限：太长会把浏览器和 JSON 响应一起拖垮，只保留最近的一段。
@@ -1031,10 +1230,24 @@ var (
 	maxTranscriptBytes = 16 << 20
 )
 
-// LoadTranscript 按会话 id 找到转录并读取可回放的行。
+// LoadTranscript 按会话 id 找到转录并读取可回放的行（整份）。
 //
 // id 来自历史列表 / 对话元数据，只接受字母数字与 '-' '_'，不能拼路径。
+//
+// **整份**是「不分页」那条路：内部测试、导出、以及没有给窗口参数的调用方。前端打开
+// 对话走的是 `LoadTranscriptPage`（只回尾部几轮）。
 func LoadTranscript(projectsDir, id string) (Transcript, error) {
+	return LoadTranscriptPage(projectsDir, id, ScanOptions{})
+}
+
+// LoadTranscriptPage 按 id 读一份转录，只回**尾部窗口**（见 `ScanOptions`）。
+//
+// 与 `LoadTranscript` 是同一个实现，区别只在窗口参数：`opts` 零值时两者完全等价，
+// 所以不存在「分页路径与整份路径行为不一致」这类问题。
+//
+// **轮清单永远是整份**：即使 `PageTurns` 只给 3 轮，`Turns` 里也有全部轮，前端才能
+// 从刻度条跳到还没加载的轮。
+func LoadTranscriptPage(projectsDir, id string, opts ScanOptions) (Transcript, error) {
 	if !validSessionID(id) {
 		return Transcript{}, ErrTranscriptNotFound
 	}
@@ -1048,13 +1261,95 @@ func LoadTranscript(projectsDir, id string) (Transcript, error) {
 	}
 	defer f.Close()
 	// 主转录里丢掉 sidechain 行：子代理的消息不能混进主消息流。
-	tr, err := scanTranscript(f, id, false)
+	//
+	// 图片外置的落点与会话旁路目录同级（`<project>/<session>/images/`），
+	// 所以 `DeleteTranscript` 删会话目录时它们跟着走、`cloneSidecar` 分叉时跟着复制。
+	tr, err := scanTranscript(f, id, false, newImageStore(filepath.Join(filepath.Dir(path), id)), opts)
 	if err != nil {
 		return Transcript{}, err
 	}
-	tr.Subagents = subagentStates(filepath.Dir(path), id)
+	tr.Subagents = mergeAgentCalls(subagentStates(filepath.Dir(path), id), tr.AgentCalls, tr.AgentOutcomes)
+	tr.AgentCalls = nil
+	tr.AgentOutcomes = nil
 	tr.InterjectedUUIDs = loadInterjections(filepath.Dir(path), id)
 	return tr, nil
+}
+
+// mergeAgentCalls 把「主转录里的 Agent 调用与任务通知」并进 `subagents/` 枚举出来的那份清单。
+//
+// 三件事：
+//  1. **补上启动失败的那些**：它们没有转录目录（CLI 直接回 is_error，典型是并发
+//     子代理打满上限），`subagentStates` 永远枚举不到。分页又常把它们翻出窗口，
+//     于是页头的子代理列表少一条（用户截图报的「子代理列表还是会缺东西」）。
+//  2. 给每条打上 `AgentCall` 标记：前端靠它区分「子代理」与「后台操作」。
+//  3. **补上结论与发起时刻**：`<task-notification>` 那条 user 行落在哪一页是随机的，
+//     翻出窗口之后前端只剩「已收尾」这个保守值，三个跑完的子代理全显示「已停止」。
+//     见 `SubagentState.Status`。
+//
+// 有转录目录的那条：**状态以通知为准**（它是唯一说得出成败的地方），
+// `finished` / 用量仍以转录为准（那份更完整）。没有转录目录的：按启动失败处理。
+func mergeAgentCalls(states []SubagentState, calls []agentCallRef, outcomes map[string]agentOutcome) []SubagentState {
+	byTool := make(map[string]int, len(states))
+	for i := range states {
+		states[i].AgentCall = true
+		if states[i].ToolUseID != "" {
+			byTool[states[i].ToolUseID] = i
+		}
+	}
+	for _, c := range calls {
+		if i, ok := byTool[c.toolUseID]; ok {
+			if states[i].Description == "" {
+				states[i].Description = c.description
+			}
+			if states[i].StartedAt == 0 {
+				states[i].StartedAt = c.startedAt
+			}
+			continue
+		}
+		// 没有转录目录 = 这次调用根本没起来。**没有 agentId**（CLI 没给），
+		// 前端靠 tool_use_id 认领卡片。
+		states = append(states, SubagentState{
+			ToolUseID:   c.toolUseID,
+			Description: c.description,
+			Finished:    true,
+			Failed:      true,
+			AgentCall:   true,
+			StartedAt:   c.startedAt,
+		})
+	}
+	// 结论按 task-id（= agentId）挂上去。通知早于/晚于 `subagents/` 目录出现都可能，
+	// 所以这一步单独走一遍，不塞进上面的循环里。
+	//
+	// **没有匹配到 Agent 调用的通知直接丢掉**：同一种 `<task-notification>` 也发给
+	// 后台命令与 MCP 调用，它们本来就不该出现在这份子代理清单里。
+	if len(outcomes) == 0 {
+		return states
+	}
+	byAgent := make(map[string]int, len(states))
+	byToolID := make(map[string]int, len(states))
+	for i := range states {
+		if states[i].AgentID != "" {
+			byAgent[states[i].AgentID] = i
+		}
+		if states[i].ToolUseID != "" {
+			byToolID[states[i].ToolUseID] = i
+		}
+	}
+	for taskID, o := range outcomes {
+		// 先按 task-id（= agentId）认，认不到再按 tool_use_id——meta.json 没写出来
+		// 时那条子代理可能没有 tool_use_id。两条身份键通知上都带着，取哪条都能认上。
+		i, ok := byAgent[taskID]
+		if !ok && o.toolUseID != "" {
+			i, ok = byToolID[o.toolUseID]
+		}
+		if !ok {
+			continue
+		}
+		if o.status != "" {
+			states[i].Status = o.status
+		}
+	}
+	return states
 }
 
 // LoadSubagentUsage 只取某个会话下各子代理的**累计消耗**与收尾状态。
@@ -1066,6 +1361,12 @@ func LoadTranscript(projectsDir, id string) (Transcript, error) {
 // 返回的是 `subagentStates` 的子集，字段名与转录里的 `subagents[]` 完全一致，
 // 前端拿它喂同一个 `settleSubagents`。
 func LoadSubagentUsage(projectsDir, id string) ([]SubagentState, error) {
+	// 与兄弟函数同一条围栏：id 直接拼进路径，不校验就能把读路径带出 projects 目录
+	// （LoadTranscriptPage / LoadSubagentTranscript / ImagePath / TranscriptPath
+	// 都做了这件事，只有这里漏了）。
+	if !validSessionID(id) {
+		return nil, ErrTranscriptNotFound
+	}
 	path, err := findTranscript(projectsDir, id)
 	if err != nil {
 		return nil, err
@@ -1339,19 +1640,314 @@ func subagentEnded(path string) bool {
 	return false
 }
 
+// injectionScanner 在一次扫描里积累注入摘要，并按轮分组、只留下**这一轮真正新增的**。
+//
+// 三件事一起做，因为都要看同一份文件、同一个行号坐标系：
+//
+//  1. **按轮分组**：一轮从一条 user 行开始（工具回包那条 user 行不算，见
+//     `isToolResultRow`）。60% 的后续轮没有任何新注入——那个空组本身是要承认的事实。
+//  2. **跨轮去重**：一条注入若与**前面任何一轮已经出现过的**同类型正文逐字相同，
+//     就不算新增。依据是 CLI 的增量语义：上下文没变时它压根不重写（下一次
+//     `api-request` 带 `base` 指向上一轮的 shape），写了的都是真变了的东西。
+//     实测 `environment` 是唯一高频重写的：4959 条里 4764 条是 `# Environment update`，
+//     内容是「工作目录从 A 换到 B」——那确实变了、该显示；而同一段文字反复写
+//     （`07f42b15` 那份 66 条里 27 条逐字相同）就只是噪音。
+//  3. **按类型判**：`environment` 与 `date` 各算各的，跨类型同内容不算重复。
+type injectionScanner struct {
+	// seen 是**整个会话里已经出现过的**「类型 → 正文集合」，跨轮累积、不重置：
+	// 同一条环境说明在十轮里出现十次，只有第一次算「新增」。
+	seen  map[string]map[string]bool
+	turn  int // 当前轮序号（0 基；-1 表示还没见到 user 行）
+	start int // 从第几轮开始收（实时补读只要末尾那几轮）
+	// sets 按轮攒。**`Added` 为空的轮也在里面**——「这一轮没有新增」本身就是要
+	// 回给前端的事实（60% 的后续轮如此，界面据此不画任何东西）。
+	sets []InjectionSet
+}
+
+// newInjectionScanner 建一个扫描器。`start` 是**从第几轮开始收**（实时补读时只要
+// 末尾那几轮，不必把整份历史都回给前端）；0 表示从头收。
+func newInjectionScanner(start int) *injectionScanner {
+	return &injectionScanner{turn: -1, start: start}
+}
+
+// turnStart 在见到一条轮首 user 行时推进轮号。
+func (s *injectionScanner) turnStart() {
+	s.turn++
+	if s.turn >= s.start || s.start == 0 {
+		s.sets = append(s.sets, InjectionSet{Turn: s.turn})
+	}
+}
+
+// current 返回当前轮的集合；轮号还没开始或早于 `start` 时返回 nil（丢弃）。
+func (s *injectionScanner) current() *InjectionSet {
+	if s.turn < 0 || len(s.sets) == 0 {
+		return nil
+	}
+	last := &s.sets[len(s.sets)-1]
+	if last.Turn != s.turn {
+		return nil
+	}
+	return last
+}
+
+// renderedBlock 是 `rendered` 数组里的一块。CLI 现在只放 `content`，
+// 但数组形态意味着以后可能加别的字段，所以只声明要用的那个。
+//
+// **`content` 有两种形态，两种都必须认**（2026-12 实测 2.1.337）：
+//
+//	"content": "# Environment update\n…"                    ← 绝大多数注入
+//	"content": [{"type":"text","text":"…"}, …]              ← 插话（queued_command）
+//
+// 早先把它声明成 `string`，于是插话那一行**整行 unmarshal 失败**，`scanTranscript`
+// 的 `if json.Unmarshal(line, &meta) != nil { return true }` 直接把这一行丢掉：
+// 用户亲手打的那句插话在回放里消失（刷新前有、刷新后没有），而同一行里的
+// `attachment.source_uuid` 也跟着没了——插话记账认不出它，连「它是不是插话」都无从判断。
+// 全库 422 份转录里 33 行踩到，全都是 `queued_command`。
+//
+// 所以这里自己解：字符串原样收，数组按 `text` 块拼起来。**不认识的值不报错**
+// （`null` / 数字之类照旧当空串）——一行解析失败丢掉的是整条对话里的一条消息，
+// 代价远大于少一段注入正文。
+type renderedBlock struct {
+	Content string
+}
+
+// UnmarshalJSON 同时接受字符串与 `[{type,text}]` 两种 `content`。
+func (b *renderedBlock) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Content json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	b.Content = renderedText(raw.Content)
+	return nil
+}
+
+// renderedText 把 `content` 的两种形态折成一段文本；认不出的形态返回空串。
+func renderedText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &blocks) == nil {
+		var sb strings.Builder
+		for _, block := range blocks {
+			// 非 text 块（图片之类）在注入里没有出现过，也没有可读正文，跳过。
+			if block.Type != "" && block.Type != "text" {
+				continue
+			}
+			sb.WriteString(block.Text)
+		}
+		return sb.String()
+	}
+	return ""
+}
+
+// 不参与渲染的 attachment：它们各有自己的通路，把它们算进「注入」会让界面重复。
+//
+//   - `queued_command`：插话 / 后台子代理通知，`normalize` 会还原成气泡或折进卡片；
+//   - `goal_status`：`/goal` 的判定结果，走 `GoalRow`；
+//   - `prompt_snapshot`：整个 system prompt + 28 个工具定义（单条 75 KB），
+//     它是「这次请求的完整快照」而非一次注入，CLI 也从不给它 `rendered`；
+//   - `deferred_tools_record`：CLI 自己的记账，同样从不带 `rendered`。
+var injectionExcluded = map[string]bool{
+	"queued_command":        true,
+	"goal_status":           true,
+	"prompt_snapshot":       true,
+	"deferred_tools_record": true,
+}
+
+// attachmentOf 从一整行里取出 `attachment` 对象原样的 JSON。
+//
+// 不能把它当成 `meta` 结构体里的又一个字段（`json:"attachment"`）一起解：它与那个
+// 已有的 `Attachment struct{...}` 同名同标签，encoding/json 只填其中一个、另一个
+// 静默留空（实测症状是「名单全丢，连插话 / goal_status 的放行都失效」）。
+func attachmentOf(line []byte) json.RawMessage {
+	var probe struct {
+		Attachment json.RawMessage `json:"attachment"`
+	}
+	if json.Unmarshal(line, &probe) != nil {
+		return nil
+	}
+	return probe.Attachment
+}
+
+// injectionNames 从 attachment 的**结构化字段**里取实体名单（不从正文里解析：那份
+// 正文可能有 100 KB，而且格式随 CLI 版本变）。
+//
+// 只认界面上单独成行的三类，其余返回 nil（它们完全不渲染）。
+func injectionNames(attType string, att json.RawMessage) []string {
+	if len(att) == 0 {
+		return nil
+	}
+	switch attType {
+	case "mcp_instructions_delta":
+		// `{"addedNames":["ccweb-browser"],"addedBlocks":[…]}`：连上了哪几个服务。
+		var rec struct {
+			AddedNames []string `json:"addedNames"`
+		}
+		if json.Unmarshal(att, &rec) != nil {
+			return nil
+		}
+		return compactNames(rec.AddedNames)
+	case "skill_listing":
+		// `{"names":["create-adaptable-composable",…],"skillCount":22}`：装了哪几个技能。
+		var rec struct {
+			Names []string `json:"names"`
+		}
+		if json.Unmarshal(att, &rec) != nil {
+			return nil
+		}
+		return compactNames(rec.Names)
+	case "instructions":
+		// `{"files":[{"path":"/w/AGENTS.md","type":"Project","content":"…"},…]}`：
+		// 载入了哪几份说明文件。**只给绝对路径**，压缩成 basename 会让人分不清
+		// 根目录那份与 `frontend/AGENTS.md`——它们内容完全不同。
+		var rec struct {
+			Files []struct {
+				Path string `json:"path"`
+			} `json:"files"`
+		}
+		if json.Unmarshal(att, &rec) != nil {
+			return nil
+		}
+		out := make([]string, 0, len(rec.Files))
+		for _, entry := range rec.Files {
+			if entry.Path != "" {
+				out = append(out, entry.Path)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+// compactNames 去掉空串。名单可能很长（22 个技能），但它是用户要看的东西，
+// 不截断——截断交给渲染层（它知道行宽）。
+func compactNames(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(in))
+	for _, name := range in {
+		if name = strings.TrimSpace(name); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// observe 看一行是不是「带正文的附件注入」，是就返回一条摘要。
+//
+// 判据只有「类型不在排除名单里、且真的带了非空 `rendered` 正文」——**不按类型白名单**：
+// CLI 的注入种类会随版本增减（2.1.335 才有 `sandbox_instructions`，2.1.330 才有
+// `mcp_instructions_delta`），写死名单一定会漏掉新版那几种。
+func (s *injectionScanner) observe(attType, role string, rendered []renderedBlock, att json.RawMessage, row int) (Injection, bool) {
+	if attType == "" || injectionExcluded[attType] || len(rendered) == 0 {
+		return Injection{}, false
+	}
+	// 一行的 `rendered` 通常是单块；多块时拼起来算总字节（同一段注入被拆成几块的情况
+	// 实测没出现，但按块相加不会错，取首块反而会少算）。
+	size := 0
+	var joined strings.Builder
+	for _, block := range rendered {
+		size += len(block.Content)
+		joined.WriteString(block.Content)
+	}
+	if size == 0 {
+		return Injection{}, false
+	}
+	if s.seen == nil {
+		s.seen = make(map[string]map[string]bool, 8)
+	}
+	content := joined.String()
+	byType := s.seen[attType]
+	if byType == nil {
+		byType = make(map[string]bool, 4)
+		s.seen[attType] = byType
+	}
+	// 整个会话里出现过的同一段正文就算「没变化」——不管隔了多少轮、中间夹了什么。
+	dup := byType[content]
+	byType[content] = true
+	inj := Injection{Row: row, Type: attType, Role: role, Size: size}
+	// 三类有实体名的注入带上名单（见 `Injection.Names`）：界面上它们各自单独成行。
+	if names := injectionNames(attType, att); len(names) > 0 {
+		inj.Names = names
+	}
+	// **没变化的不进清单**：它没往上下文里加任何新东西，展示出来只会让「这一轮
+	// 准备了什么」变成几十行「（同前）」。这是「后续轮没变化就不渲染」的落点——
+	// 过滤之后，一轮里若全是重复，`Added` 自然是空的，前端什么都不画。
+	if !dup {
+		if set := s.current(); set != nil {
+			set.Added = append(set.Added, inj)
+		}
+	}
+	return inj, true
+}
+
+// isToolResultRow 判断一条行是不是工具回包（`content` 里有 `tool_result` 块）。
+//
+// 工具回包也写成 `type:"user"` 的行，但它**不是一轮的开始**：把它当成轮首会让
+// 一次带十个工具调用的回答被切成十轮，「已注入上下文」也就跟着在轮中间冒出来。
+func isToolResultRow(line []byte) bool {
+	var probe struct {
+		Message struct {
+			Content []struct {
+				Type string `json:"type"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(line, &probe); err != nil {
+		return false
+	}
+	for _, block := range probe.Message.Content {
+		if block.Type == "tool_result" {
+			return true
+		}
+	}
+	return false
+}
+
 // scanTranscript 读一份 jsonl 里可回放的行。
 //
 // keepSidechain 在两种调用里相反：主转录要丢掉 sidechain（那是子代理的话），
 // 而子代理自己的转录文件里每一行都带 isSidechain，正是要保留的内容。
-func scanTranscript(r io.Reader, id string, keepSidechain bool) (Transcript, error) {
+func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageStore, opts ScanOptions) (Transcript, error) {
 	out := Transcript{ID: id, Lines: make([]json.RawMessage, 0, 128), Rows: make([]int, 0, 128)}
-	total := 0
+	// win 累积窗口内容并守住行数 / 字节上限（见 window.go）。
+	win := newWindow(opts)
 	// physical 是**文件里的物理行号**（0 基，含被过滤掉的行）：`Rows` 要用它，
 	// 而 `out.Lines` 的下标是「回放序号」，两者不能混。
 	physical := 0
+	// turns 收整份轮清单：**不管这一轮的行有没有下发**。分页之后 `Lines` 只有尾部，
+	// 而清单必须完整——否则用户以为更早的对话不存在。
+	turns := newTurnCollector()
+	// injections 跟着这次扫描一起积累：注入摘要与回放行走的是同一份文件、同一个
+	// 物理行号坐标系，分开扫两遍只会让两份结果漂移。
+	injections := newInjectionScanner(0)
+	// usage 同理：**整份**累计用量。分页只影响下发多少行，不影响这里——前端拿到的
+	// 一页算不出会话总量（见 usage.go 的说明）。
+	usage := newUsageFold()
+	// calls 收集整份转录里的 Agent 调用**与任务通知的结论**：启动失败的那些没有
+	// 转录目录（`subagentStates` 枚举不到），而结论只写在 `<task-notification>`
+	// 那条 user 行里、落在哪一页是随机的。两头都只能从整份扫描里补
+	// （见 agentCalls 的注释）。
+	calls := &agentCalls{}
 	err := scanLines(r, 8<<20, func(line []byte) bool {
 		row := physical
 		physical++
+		// 用量要在**所有过滤之前**喂：它按 message.id 去重、只看 assistant 行，
+		// 与「这一行会不会下发」无关。
+		usage.observe(line)
+		calls.observe(line)
 		var meta struct {
 			Type        string `json:"type"`
 			IsSidechain bool   `json:"isSidechain"`
@@ -1383,6 +1979,10 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool) (Transcript, err
 				Type       string `json:"type"`
 				SourceUUID string `json:"source_uuid"`
 			} `json:"attachment"`
+			// `rendered` 是 CLI 为这次注入**真正拼进 prompt 的正文**（详见 `Injection`）。
+			// 这里只取字节数与角色，正文本身用完就丢——它可能有 100 KB。
+			Rendered     []renderedBlock `json:"rendered"`
+			RenderedRole string          `json:"renderedRole"`
 		}
 		if err := json.Unmarshal(line, &meta); err != nil {
 			return true
@@ -1390,20 +1990,72 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool) (Transcript, err
 		if out.Cwd == "" && meta.Cwd != "" {
 			out.Cwd = meta.Cwd
 		}
+		// **序号先记下来**：不管这一行最终收不收，它都在整份回放序列里占一格。
+		// 轮清单的 `Seq` 与窗口的 `FirstSeq` 用的是同一个计数器，漏计一格就让
+		// 刻度条整体错位。
+		seq := win.seqOf()
+		// 轮首 user 行推进轮号（注入按轮分组，见 `InjectionSet`）。判据与前端
+		// `isPromptRow` 的轮切分对齐：工具回包与 meta / 压缩续接行都不算新一轮——
+		// 用错了会让「有工具调用的那一轮」被切成好几段，界面上一轮变成多轮。
+		//
+		// **轮清单与注入清单在同一条判据上分叉**：轮清单要整份（含窗口外的轮），
+		// 注入只收窗口内的。`isTurnStart` 是唯一的判据来源，别在两处各写一遍。
+		turnStart := isTurnStartRow(meta.Type, meta.IsMeta, meta.IsCompactSummary,
+			meta.IsVisibleInTranscriptOnly, meta.IsSidechain, line)
+		if turnStart {
+			injections.turnStart()
+		}
+		// 窗口外（`before` 之外）的行：轮清单照样要记（见下），但**行与注入都不下发**。
+		stale := win.gated(row)
+		// 上下文注入的摘要（见 `Injection`）。**放在所有过滤之前**：这些行本来就是
+		// `attachment`，后面那个 switch 会整类丢掉；而插话 / 目标状态虽然也是
+		// attachment，却各有自己的渲染路径，由 `injectionScanner` 排除。
+		// 摘要**不在 `Transcript` 上逐条回传**，按轮打包见 `InjectionSets`。
+		//
+		// **窗口外的注入一条都不能收**：前端 `mergeInjections` 是按 `row` 把它们插回
+		// 消息流原位的，而窗口里根本没有那些 row——它们会被一股脑插在**第一行之前**，
+		// 变成一堆独立条目（典型症状：分页之后刷新，首轮的「上下文注入 · MCP 说明」
+		// 等三行被渲染成单独的一轮）。注入只对**这一页真的下发了的行**有意义。
+		if !stale {
+			injections.observe(meta.Attachment.Type, meta.RenderedRole, meta.Rendered, attachmentOf(line), row)
+		}
+		if turnStart {
+			// `seq` 是这一轮在整份序列里的起点，`row` 是物理行号。
+			// `win.beginTurn` 记的是窗口内的下标（按轮裁剪要用），所以只有窗口内的
+			// 轮才登记——窗口外的轮本来就不在 `win.lines` 里。
+			if !stale {
+				win.beginTurn()
+			}
+			turns.turnStart(seq, row)
+			turns.setPrompt(turnPromptOf(line))
+		}
+		// 助手正文：记下这一轮**最新**一条的预览（轮到结尾才落定，见 `turnCollector`）。
+		//
+		// **必须放在 `stale` 早退之前**：轮清单是整份的，窗口外那几轮也要有回答
+		// 预览——否则「还有 11 轮没加载」的悬停卡片里只有提问、没有回答，与窗口内
+		// 的轮长得不一样（同一个字段在两处语义不同，是最容易留下误解的那种不一致）。
+		// 轮还在跑 / 被中断时 `pendingReply` 是空串，`settleReply` 会跳过。
+		//
+		// **但 sidechain 与 meta 必须挡掉**（`isTurnStartRow` 之外还要单独判一次）：
+		// 子代理的回答写在同一份文件里，只带 `isSidechain: true`。不挡的话「这一轮
+		// 答了什么」会变成子代理说的话——界面上显示一句与实际回答无关的摘要，
+		// 而主对话的真实回答被它盖掉（`setReply` 取的是最新一条）。
+		if meta.Type == "assistant" && !meta.IsSidechain && !meta.IsMeta {
+			turns.setReply(lineText(line))
+			// 工具与子代理计数同样要覆盖整份（窗口外那几轮也要有）：
+			// 轨迹面板按 `Lines` 切轮，分页时窗口外那几轮一条行都没有，界面上就
+			// 只剩一个「3 次工具 · 3 个子代理」的标题、步骤区空空（用户截图报的）。
+			// 放在 `stale` 早退之前，理由与 setReply 完全相同。
+			turns.countTools(line)
+		}
+		if stale {
+			return true
+		}
 		// 被吸收的插话：只要 source_uuid 出现在插话记账里就放行。判据用记账文件
 		// （`interjected` 在下面才读得到，这里先按类型收下，真正的判定在前端——
 		// 后端不该为了这一条把记账文件提前读进来，而 attachment 行本身量很小）。
 		if meta.Type == "attachment" && meta.Attachment.Type == "queued_command" && meta.Attachment.SourceUUID != "" {
-			copied := append(json.RawMessage(nil), line...)
-			out.Lines = append(out.Lines, copied)
-			out.Rows = append(out.Rows, row)
-			total += len(copied)
-			for len(out.Lines) > maxTranscriptLines || (total > maxTranscriptBytes && len(out.Lines) > 1) {
-				total -= len(out.Lines[0])
-				out.Lines = out.Lines[1:]
-				out.Rows = out.Rows[1:]
-				out.Truncated = true
-			}
+			win.push(line, row, seq)
 			return true
 		}
 		if meta.IsMeta || (meta.IsSidechain && !keepSidechain) {
@@ -1429,16 +2081,7 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool) (Transcript, err
 		// 只放行这一种：别的 attachment（`deferred_tools_record` 之类）仍然丢掉，
 		// 它们的量可能不小，而且前端也不渲染。
 		if meta.Type == "attachment" && meta.Attachment.Type == "goal_status" {
-			copied := append(json.RawMessage(nil), line...)
-			out.Lines = append(out.Lines, copied)
-			out.Rows = append(out.Rows, row)
-			total += len(copied)
-			for len(out.Lines) > maxTranscriptLines || (total > maxTranscriptBytes && len(out.Lines) > 1) {
-				total -= len(out.Lines[0])
-				out.Lines = out.Lines[1:]
-				out.Rows = out.Rows[1:]
-				out.Truncated = true
-			}
+			win.push(line, row, seq)
 			return true
 		}
 		switch meta.Type {
@@ -1446,23 +2089,192 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool) (Transcript, err
 		default:
 			return true
 		}
-		// line 的底层数组会被复用，必须复制后再保留。
-		copied := append(json.RawMessage(nil), line...)
-		out.Lines = append(out.Lines, copied)
-		out.Rows = append(out.Rows, row)
-		total += len(copied)
-		// 截断时**两片一起剪**：`Rows` 与 `Lines` 必须严格一一对应，只剪一边就
-		// 会让行号整体错位（那正是「点第 12 行分叉，出来开头第 12 行」的成因）。
-		for len(out.Lines) > maxTranscriptLines || (total > maxTranscriptBytes && len(out.Lines) > 1) {
-			total -= len(out.Lines[0])
-			out.Lines = out.Lines[1:]
-			out.Rows = out.Rows[1:]
-			out.Truncated = true
-		}
+		// line 的底层数组会被复用，必须复制后再保留（`win.push` 内部会复制）。
+		// 内联图片外置（见 images.go）：先改再收，截断预算算的是外置之后的体积。
+		lean := externalizeOrKeep(line, images)
+		win.push(lean, row, seq)
 		return true
 	})
 	if err != nil {
 		return Transcript{}, err
+	}
+	out.InjectionSets = injections.sets
+	out.Turns = turns.finish()
+	out.Usage = usage.result()
+	out.AgentCalls = calls.calls
+	out.AgentOutcomes = calls.outcomes
+	win.result(&out)
+	return out, nil
+}
+
+// isTurnStartRow 判断这一行是不是「一轮的开始」。
+//
+// **这是轮切分的唯一判据来源**：注入清单、轮清单、列表摘要三处都用它，别在两处各
+// 写一遍（漏一条的表现是「有工具调用的那一轮被切成几段」，界面上轮次与用量全错）。
+//
+// 与前端 `lib/transcriptRows.isPromptRow` 是同一条规则的两份镜像：**两边都要改**。
+func isTurnStartRow(typ string, isMeta, isCompactSummary, isVisibleInTranscriptOnly, isSidechain bool, line []byte) bool {
+	if typ != "user" || isMeta || isCompactSummary || isVisibleInTranscriptOnly || isSidechain {
+		return false
+	}
+	return !isToolResultRow(line)
+}
+
+// externalizeOrKeep 把内联图片换成内容地址；没有图片或没改成时返回原行。
+//
+// 单独抽出来是为了让调用点读起来是「一行代码」——`scanTranscript` 那段已经很长，
+// 再嵌一个 `if changed` 就看不到主线了。
+func externalizeOrKeep(line []byte, images *imageStore) []byte {
+	if images == nil {
+		return line
+	}
+	// 先复制：`line` 的底层数组会被 `scanLines` 复用，直接交给 `externalizeLine`
+	// 再收进窗口时，窗口里留下的可能是被下一行覆盖过的内容。
+	copied := append([]byte(nil), line...)
+	if lean, changed := externalizeLine(copied, images); changed {
+		return lean
+	}
+	return copied
+}
+
+// maxInjectionBody 是一次正文回传的上限（**字符数**，不是字节）。
+//
+// 与 DSH 的 `MAX_CHARS = 20_000` 取同一个量级：展开面板是个 141px 高的滚动区，
+// 再多也读不完；而 `hook_additional_context` 实测最大 101 KB，不截断会把一次点击
+// 变成一次几 MB 的传输。按字符而不是字节：中文一个字 3 字节，按字节切会切出半个字。
+const maxInjectionBody = 20_000
+
+// TailInjections 读整份转录，返回**末尾几轮**的注入清单（实时补读用）。
+//
+// 为什么不能像 `TailGoalStatuses` 那样只读尾部：注入是**按轮分组**的，而轮号只有
+// 从文件头数才准确（工具回包也是 user 行，得逐条判）。代价不大——一次发送只读一遍，
+// 而扫描本身是流式的，不保留任何行。
+//
+// **读不到就返回空**：新建的对话第一轮还在跑时转录可能只有一两条记账行，那不是错误。
+func TailInjections(projectsDir, id string, wantTurns int) ([]InjectionSet, error) {
+	empty := []InjectionSet{}
+	if !validSessionID(id) {
+		return nil, ErrTranscriptNotFound
+	}
+	path, err := findTranscript(projectsDir, id)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	sc := newInjectionScanner(0)
+	total := 0
+	err = scanLines(f, 8<<20, func(line []byte) bool {
+		// **行号必须在这一行处理完之前取**：用 `defer total++` 的话，回调返回时
+		// 计数器已经加过了，`total-1` 拿到的是「上一行」的行号——整份清单错位一格。
+		// 症状是每一行展开都拉到它**前一条**注入的正文（实测：MCP 说明那行显示的是
+		// 子代理清单、技能清单那行显示的是 MCP 说明，最后一行落到 `prompt_snapshot`
+		// 上、压根没有 `rendered`，于是显示「正文不可用」）。
+		row := total
+		total++
+		var meta struct {
+			Type                      string `json:"type"`
+			IsSidechain               bool   `json:"isSidechain"`
+			IsMeta                    bool   `json:"isMeta"`
+			IsCompactSummary          bool   `json:"isCompactSummary"`
+			IsVisibleInTranscriptOnly bool   `json:"isVisibleInTranscriptOnly"`
+			Attachment                struct {
+				Type string `json:"type"`
+			} `json:"attachment"`
+			Rendered     []renderedBlock `json:"rendered"`
+			RenderedRole string          `json:"renderedRole"`
+		}
+		if json.Unmarshal(line, &meta) != nil {
+			return true
+		}
+		if meta.Type == "user" && !meta.IsMeta && !meta.IsCompactSummary &&
+			!meta.IsVisibleInTranscriptOnly && !meta.IsSidechain && !isToolResultRow(line) {
+			sc.turnStart()
+		}
+		sc.observe(meta.Attachment.Type, meta.RenderedRole, meta.Rendered, attachmentOf(line), row)
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	sets := sc.sets
+	if len(sets) > wantTurns {
+		sets = sets[len(sets)-wantTurns:]
+	}
+	if sets == nil {
+		return empty, nil
+	}
+	return sets, nil
+}
+
+// LoadInjectionBody 按物理行号读一条注入的正文。
+//
+// 为什么按行号而不是按类型名：同一类型的注入会出现很多次（`environment` 一份转录
+// 里 66 次），按类型取只能拿到最后一条，而用户点的可能是中间那条。
+//
+// 行号对不上（文件在两次请求之间被压缩改写、或换了对话）时返回 `ErrTranscriptNotFound`，
+// 界面据此显示「正文不可用」——比报错好。
+func LoadInjectionBody(projectsDir, id string, row int) (InjectionBody, error) {
+	if !validSessionID(id) {
+		return InjectionBody{}, ErrTranscriptNotFound
+	}
+	path, err := findTranscript(projectsDir, id)
+	if err != nil {
+		return InjectionBody{}, err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return InjectionBody{}, err
+	}
+	defer f.Close()
+	var out InjectionBody
+	found := false
+	physical := 0
+	err = scanLines(f, 8<<20, func(line []byte) bool {
+		if physical != row {
+			physical++
+			return true
+		}
+		found = true
+		var rec struct {
+			Attachment struct {
+				Type  string `json:"type"`
+				Files []struct {
+					Path string `json:"path"`
+				} `json:"files"`
+			} `json:"attachment"`
+			Rendered     []renderedBlock `json:"rendered"`
+			RenderedRole string          `json:"renderedRole"`
+		}
+		if json.Unmarshal(line, &rec) != nil {
+			return false
+		}
+		var sb strings.Builder
+		for _, block := range rec.Rendered {
+			sb.WriteString(block.Content)
+		}
+		text := sb.String()
+		out = InjectionBody{Row: row, Type: rec.Attachment.Type, Role: rec.RenderedRole, Text: text}
+		for _, entry := range rec.Attachment.Files {
+			if entry.Path != "" {
+				out.Files = append(out.Files, entry.Path)
+			}
+		}
+		if runes := []rune(text); len(runes) > maxInjectionBody {
+			out.Text = string(runes[:maxInjectionBody])
+			out.Truncated = true
+			out.Total = len(runes)
+		}
+		return false // 找到了就不必再往下扫
+	})
+	if err != nil {
+		return InjectionBody{}, err
+	}
+	if !found {
+		return InjectionBody{}, ErrTranscriptNotFound
 	}
 	return out, nil
 }
@@ -1992,7 +2804,10 @@ func LoadSubagentTranscript(projectsDir, sessionID, agentID string) (SubagentTra
 	}
 	defer f.Close()
 
-	tr, err := scanTranscript(f, agentID, true)
+	// 子代理转录里的图片也外置：它们落在**主会话**的 `images/` 下（与主转录共用一份
+	// 内容寻址目录），所以 `ImagePath(projectsDir, sessionID, sha)` 对两边都成立，
+	// 删除 / 分叉也只需处理会话目录一处。
+	tr, err := scanTranscript(f, agentID, true, newImageStore(filepath.Join(filepath.Dir(path), sessionID)), ScanOptions{})
 	if err != nil {
 		return SubagentTranscript{}, err
 	}

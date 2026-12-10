@@ -1,0 +1,186 @@
+// 「点开这个文件」的三条落点 + 工作区外图片的就地弹窗。
+//
+// 为什么抽成 hook：**同一个动作有两个入口**——工具卡片标题行里的路径（`ToolFileRow`）
+// 与轮末交付卡的方卡（`DeliveredFilesCard`）。三套分支（工作区内 → 右侧栏预览 /
+// 工作区外的图片 → 取字节就地弹窗 / 工作区外的其它 → 交飞牛宿主）各写一遍必然漂移，
+// 而漂移的后果是「同一份文件在工具卡片里点得开、在交付卡里点了没反应」。
+//
+// 口径与 `lib/filePath` 配套：
+//   - **工作区内**走右侧栏文件标签的预览。`/api/fs/file` 的围栏只认工作区内**相对**
+//     路径（后端 `cleanRel` 拒绝绝对路径），所以交出去的一定是折好的相对写法。
+//     主对话区给的那一版 `openFile` 会顺手打开侧栏；子代理面板等场景退回只登记请求
+//     （侧栏收着的时候光登记是看不见的）。
+//   - **工作区外的图片**：字节走 `/api/fs/host-file`（全项目唯一一条不受工作区围栏
+//     约束的图片/PDF 读取接口），就地弹窗。不交给飞牛宿主——思维链里那些
+//     `/tmp/…/1.png` 本来就是临时路径，宿主那边要么看不到、要么打开是另一台设备上的
+//     应用；而端口访问时页面根本不在宿主里。
+//   - **工作区外的其它文件**：后端围栏拒绝读它，能做的只有把路径交给飞牛宿主
+//     （`openFnosFile` 自己会在宿主不支持直接打开时退成「在文件夹里显示」）。
+import { useContext, useRef, useState, type ReactNode } from "react";
+import { absolutePath, relativeToWorkspace, withinWorkspace } from "../../lib/filePath";
+import { rawFileUrl } from "../../lib/runtime";
+import { extensionOf } from "../../lib/workspace";
+import { useT } from "../../lib/i18n";
+import { useAppStore } from "../../store/useAppStore";
+import { useSidebarStore } from "../../store/useSidebarStore";
+import { ImageLightbox } from "../chat/ImageLightbox";
+import { fnosHostAvailable, openFnosFile } from "../../lib/fnos";
+import { ToolOpenFileContext } from "./ToolFileRow";
+
+/** 图片扩展名（只用来判断「点开要不要就地放图」）。 */
+const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"]);
+
+/**
+ * 能经 `/api/fs/host-file` 取回字节的图片扩展名。
+ *
+ * 后端 `hostFileTypes` 只放行 png/jpg/jpeg/gif/webp（bmp/ico 在 `IMAGE_EXT` 里是因为
+ * `/api/fs/raw` 认它们）。工作区外的 bmp/ico 因此退回宿主那条路——摆一个点了必然
+ * 报「文件内容不是图片」的预览入口，比走宿主更糟。
+ */
+const HOST_IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
+
+/** 文件名（含扩展名）；没有斜杠时原样返回。 */
+function nameOf(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
+
+/** 路径是不是图片。 */
+export function isImagePath(path: string): boolean {
+  return IMAGE_EXT.has(extensionOf(nameOf(path)));
+}
+
+/** 路径是不是「能经 host-file 取字节」的图片。 */
+export function isHostImagePath(path: string): boolean {
+  return HOST_IMAGE_EXT.has(extensionOf(nameOf(path)));
+}
+
+/** 工作区外图片的字节 → data URL。 */
+async function loadOutsideImage(
+  path: string,
+  read: (path: string) => Promise<{ media_type: string; data: string }>,
+): Promise<string> {
+  const file = await read(path);
+  return `data:${file.media_type};base64,${file.data}`;
+}
+
+export interface FileOpener {
+  /** 有没有可用的落点。没有工作区基准（`base === ""`）或路径为空时什么都打不开。 */
+  clickable: boolean;
+  /** 执行「点开」：按上面三条落点分流。 */
+  activate: () => void;
+  /**
+   * 就地弹窗的灯箱（只有工作区外的图片会用到）。调用方把它渲染在自己的子树里即可，
+   * 不需要时是 `null`。
+   */
+  lightbox: ReactNode;
+}
+
+/**
+ * @param path - 要打开的文件路径（模型通常给绝对路径）。
+ * @param base - 工作区根目录；空串表示不知道，此时 `clickable` 为 false。
+ * @param imageSrc - 工具结果里带出来的图片字节（data URL）。有它时点开就弹这张图，
+ *   而不是去右侧栏读磁盘——Read 读进来的是字节，磁盘上那份随时可能已经变了。
+ */
+export function useFileOpener(path: string, base: string, imageSrc?: string | undefined): FileOpener {
+  const t = useT();
+  const openFile = useContext(ToolOpenFileContext);
+  const requestOpenFile = useSidebarStore((s) => s.requestOpenFile);
+  const readHostFile = useAppStore((s) => s.readHostFile);
+  const showToast = useAppStore((s) => s.showToast);
+  const [preview, setPreview] = useState(false);
+  // 工作区外的图片按需取字节：拿到的 data URL 连路径一起缓存住，关掉灯箱再点一次
+  // 不必重下一遍；路径变了那一份就作废（卡片可能被复用）。
+  const [fetched, setFetched] = useState<{ path: string; src: string } | null>(null);
+  const fetching = useRef(false);
+
+  const inside = withinWorkspace(path, base);
+  const outsideImage = !inside && imageSrc === undefined && isHostImagePath(path);
+  // 点开时能直接给 <img> 的地址：工具结果里的字节优先，其次磁盘上那份（工作区内走
+  // /api/fs/raw），工作区外只有点了才去取（`fetched`）。
+  let imageUrl: string | null = imageSrc ?? null;
+  if (imageUrl === null && inside && isImagePath(path)) {
+    imageUrl = rawFileUrl(base, relativeToWorkspace(path, base));
+  }
+  if (imageUrl === null && outsideImage && fetched?.path === path) {
+    imageUrl = fetched.src;
+  }
+
+  const activate = () => {
+    if (imageUrl !== null) {
+      setPreview(true);
+      return;
+    }
+    if (!base) return;
+    if (inside) {
+      const rel = relativeToWorkspace(path, base);
+      if (openFile) openFile(rel);
+      else requestOpenFile(rel);
+      return;
+    }
+    if (outsideImage) {
+      // 正在取的这一次不再触发第二次请求——连点两下会白下一遍。
+      if (fetching.current) return;
+      const abs = absolutePath(path, base);
+      if (!abs) return;
+      fetching.current = true;
+      void (async () => {
+        try {
+          const src = await loadOutsideImage(abs, readHostFile);
+          setFetched({ path, src });
+          setPreview(true);
+        } catch (e) {
+          showToast(
+            t(
+              `图片打不开：${e instanceof Error ? e.message : String(e)}`,
+              `Cannot open the image: ${e instanceof Error ? e.message : String(e)}`,
+            ),
+          );
+        } finally {
+          fetching.current = false;
+        }
+      })();
+      return;
+    }
+    // 工作区外的非图片：交给飞牛宿主（按扩展名挑默认应用）。`openFnosFile` 自己会在
+    // 宿主不支持直接打开时退成「在文件夹里显示」，所以这里不再为 fallback 多弹一次提示。
+    void (async () => {
+      const abs = absolutePath(path, base);
+      if (!abs) return;
+      if (!fnosHostAvailable()) {
+        showToast(t("该文件在工作区外，当前不在飞牛宿主中，无法打开", "Outside the workspace; open it from fnOS."));
+        return;
+      }
+      const r = await openFnosFile(abs);
+      if (!r.ok) {
+        showToast(
+          r.reason === "bridge"
+            ? t("飞牛宿主连接不可用，请稍后重试", "The fnOS host is not responding; retry later")
+            : t(`打开失败：${r.reason ?? "未知错误"}`, `Open failed: ${r.reason ?? "unknown error"}`),
+        );
+      }
+    })();
+  };
+
+  const lightbox =
+    preview && imageUrl !== null ? (
+      <ImageLightbox
+        src={imageUrl}
+        alt={path}
+        {...(inside && imageSrc === undefined
+          ? {
+              rel: relativeToWorkspace(path, base),
+              onOpenSidebar: () => {
+                const rel = relativeToWorkspace(path, base);
+                if (openFile) openFile(rel);
+                else requestOpenFile(rel);
+                setPreview(false);
+              },
+            }
+          : {})}
+        onClose={() => setPreview(false)}
+      />
+    ) : null;
+
+  return { clickable: base !== "" && path !== "", activate, lightbox };
+}

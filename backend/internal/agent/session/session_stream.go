@@ -104,9 +104,12 @@ func (s *Session) handleLine(line []byte) {
 		// 这一帧不标 ready：前端的发送键、计时行、收起行、待发送队列全都读这个状态，
 		// 标了就会先闪一下「已完成 / 可以发送」，然后被 init 推翻（实测约 1 秒）。
 		//
-		// 出错 / 被中断的 result 是真的停了（用户按 Esc、API 报错）：照常标 ready，
-		// 否则界面会一直以为还在跑。
-		if !s.takeInterjected() || resultStopped(env.Raw) {
+		// 出错 / 被中断的 result 通常是真的停了（用户按 Esc、API 报错）：照常标 ready，
+		// 否则界面会一直以为还在跑。**但「插话打断本轮」走的是同一条出错形状**——
+		// 见 `protocol.QueuedTurnCount`：两者除 `queued_turn_count` 外逐字相同，
+		// 所以这里必须再让那个字段把插话那一支捞回来，否则 `takeInterjected` 的
+		// 「插话之后又来了一条 result」豁免会被 `resultStopped` 整条吃掉。
+		if !s.takeInterjected() || (resultStopped(env.Raw) && protocol.QueuedTurnCount(env.Raw) == 0) {
 			s.setState(StateReady)
 		}
 		s.emitData(KindCLI, env.Raw)
@@ -137,6 +140,17 @@ func (s *Session) handleLine(line []byte) {
 				// 这条必须投到**旧** topic：订阅者还没搬（搬订阅是上层处理完这条之后
 				// 的事），按新 id 发就没人收得到。
 				s.emitTo(prev, KindSessionReplaced, map[string]any{"from": prev, "to": sid})
+				// **旧会话的挂起审批随 /clear 一起作废**。
+				//
+				// 不作废的话：那张卡会随 `session.snapshot` 的 permissions 一直重放
+				// （刷新 / 重连都回来），用户点了「允许」也只是往 stdin 写一条 CLI
+				// 早已不再等待的 control_response；而 `PendingPermissions()` 恒非空，
+				// `GET /api/conversations` 的 pending 与侧栏那行的「等待确认」徽标
+				// **永久挂着**，除非用户去中断或关会话。
+				//
+				// `clearPermissions` 本身已经会逐条广播 `permission.resolved`，前端
+				// 正好据此撤卡——所以这里只差这一次调用。
+				s.clearPermissions()
 			}
 		}
 		// 别处改了会话名（终端 `/rename`、IDE 插件、`--name`、别的客户端）。

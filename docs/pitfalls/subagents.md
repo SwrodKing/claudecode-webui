@@ -241,6 +241,15 @@
   （`isTaskNotification`）而不是形状：通知绝不能画成用户气泡。
   **实时流没有这个坑**（那条路走 `system/task_*`），所以症状只出现在刷新之后。
   回归：`normalize.test.ts` 的「字符串形态的 queued_command」两条用例。
+  **这种形态的通知不能造 `wake`**（`applyCLI` 传 `absorbed: true`）：CLI 只在
+  「回合进行中收到、并进当前回合」时才写这条 attachment（`queue-operation` 的 `remove`
+  记 `reason: "absorbed_mid_turn"`），**不写 `<task-notification>` user 行**；真开了新轮的
+  一定有一条 user 行。全库实测：168 条 attachment 通知与 82 条 user 行通知的 task-id
+  **零重叠**，attachment 那 168 条全部是 absorbed。回放路径无条件造 wake 的话，正在跑的
+  一轮会被从中间劈开：前半截挂上「已完成，用时 N 分 N 秒」、后半截带着「这条通知唤醒了
+  本轮」重新开始——而这一轮明明还在跑（用户截图报的就是这个）。这与实时路径按
+  `currentTurnSettled` 判、轮内一条都不造是**同一个规则的两份镜像**，两边对不上的表现
+  就是「刷新之后轮次结构变了」。
   **同步子代理不受影响**：它的 tool_result 带 `<usage>`，照旧判完成。
   ③ **被中断（TaskStop）的子代理连通知都不写**——上面那条 `<task-notification>`
   只在子代理**自己跑完**时才产生。所以重开对话后它们既没有结论、也没有通知，
@@ -290,6 +299,13 @@
   三处消费方共用这一份：`backgroundTasks`（归哪个页头列表）、`subagentsOnly`（页头
   「子智能体 N」数几个）、`normalize.wakeSummaryFor`（触发条上写「子代理」还是
   别的角色）——**别用 `background` 代替**，两类都带那个字段。
+  - **轨迹泳道是第四处**（`lib/trace.isSubagentCall`）：它曾经写成「卡片带 `subagent`
+    就算子代理」，于是 `Bash` + `run_in_background`（实时 `task_started` 折进那张卡的
+    `taskType` 是 `local_bash`）在轨迹里占了一条**子代理**泳道、还带一个点开是空的
+    「对话」按钮，而刷新之后回放拿不到 `task_*` 行、同一次调用落回工具泳道——
+    又一条「实时里造出刷新就消失的东西」。**新增一个「这是不是子代理」的判断时，
+    一律走 `isSubagentTask`，不要就地看 `item.subagent` 是否存在**：那个字段的含义
+    只是「这张卡有任务状态」，不是「这是子代理」。
   - **缺 taskType 时不再一律当子代理**（用户截图指出过）：实时帧上的 `task_type`
     常常没有，一条被插话挪到后台的 MCP 调用（CLI 的回执是
     `MCP tool "…" was moved to the background as task …`）就会顶着

@@ -54,7 +54,7 @@ export function PlanBody({ item }: Props) {
 
   if (!plan) {
     return (
-      <p className="px-3 py-2.5 text-[11.5px] text-muted">
+      <p className="px-3 py-2.5 chat-secondary text-muted">
         {t("这次没有提交计划正文。", "No plan text was submitted.")}
       </p>
     );
@@ -67,7 +67,7 @@ export function PlanBody({ item }: Props) {
       </div>
       {/* 驳回时 CLI 把用户的话放在 tool_result 里：那是「为什么不通过」，必须显示。 */}
       {item.result !== undefined && item.isError && item.result.trim() !== "" && (
-        <p className="mt-2 border-t border-line pt-2 text-[11.5px] leading-relaxed text-danger">{item.result}</p>
+        <p className="mt-2 border-t border-line pt-2 chat-secondary leading-relaxed text-danger">{item.result}</p>
       )}
     </div>
   );

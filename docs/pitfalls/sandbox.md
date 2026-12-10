@@ -60,6 +60,12 @@
   - **规则语法要清洗**：含 `(` `)` `:` `,` `*` 的前缀会拼出畸形规则
     （`Bash(a(b:*))`），而 CLI 对畸形规则是**静默忽略**——用户会以为豁免生效了。
     `NormalizeBashPrefixes` 挡在 `Apply` 与 `Open` 两处。
+  - **空白也必须挡**（`git status` 这种写法最自然）：`--allowedTools` 是**逗号拼接的
+    单个参数**（`process.Args` 里 `strings.Join(..., ",")`），规则串里再出现空格，
+    CLI 会把它切成两条规则、**结果两条都失效**，而界面上显示「已保存」。这条以前
+    三处一起漏着：后端 `NormalizeBashPrefixes`、前端镜像 `lib/bashPrefix.ts` 的
+    `UNSAFE_CHARS`、以及这份文件——根 `AGENTS.md` 的自查清单里却早就写了「空格也不行」，
+    **文档领先于实现**。改这条时两侧要一起动。
   - **`bash_prefixes` 用 `*[]string`**，与 `sandbox_enabled` 同一个理由：nil 是
     「老配置没这个字段」（读的时候折成 `DefaultBashPrefixes`），空切片是「用户全删了」
     （必须尊重）。`normalizePreferences` 里**不写回**，否则两者又分不开。

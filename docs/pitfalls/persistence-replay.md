@@ -21,8 +21,74 @@
 
 - **`--resume` 不会回放历史**：claude 只把新回合写 stdout；界面历史必须靠
   `/api/history/transcript` 读 jsonl，再用前端 `applyCLI` 回放。别指望连上 WS 就有旧消息。
+- **转录回放分页：尾部窗口 + 整份轮清单**（`history/window.go`、`history/turnoutline.go`）。
+  以前一份 4.7 MB 的转录**整份**下发（16 MB 的预算根本没碰到），首屏要等它全部传完
+  才能画。现在 `GET /api/history/transcript` 默认只回**尾部 8 轮**，更早的按需再要。
+  四条不能省的规矩：
+  - **切点必须落在轮首**：切在一轮中间会让用户那句话被切走、只剩半轮思考与工具卡片
+    （前端 `lib/turns.windowStart` 守着同一条，服务端切就得在服务端守）。
+  - **轮清单永远是整份**（`turns[]`，对齐 DSH 的 `turnOutline`）：窗口外的轮在 `items`
+    里没有条目，没有这份清单的话刻度条与「跳到某一轮」都只认得已加载的那几轮，
+    用户以为更早的对话不存在。清单只带预览（提问 50 / 回答 120 字符，按**字符**截，
+    中文按字节切会切出半个字），实测 50 轮约 6 KB。
+  - **`first_seq` 与 `rows` 是两套坐标系**：`first_seq` 是窗口首行在整份**回放序列**
+    里的序号（`turns[].seq` 与它同源，前端用它换算窗口内位置）；`rows` 是**物理行号**
+    （分叉按它截磁盘上的行）。混用就是「点第 5 轮跳到第一条」或「分叉出来是文件开头」。
+  - **`more_before` 按「窗口有没有被裁过」判**（`window.dropFront` 置位），既不按
+    「首行物理行号 > 0」、也不按「有没有带 before」：前者会把文件开头那几条记账行
+    （`api-request-route` / `queue-operation`，回放整类过滤）当成「更早的内容」，**单轮
+    对话也会长出「加载更早」按钮**、点下去只有空页（实测 96 行转录前 3 行全是记账行）；
+    后者在用户翻到文件头再翻一次时仍为真，按钮永远显示、永远回同一页。
+  **「加载更早」有两级，顺序不能反**：先放大本地窗口（`hidden > 0`，不联网），
+  本地到底了才回后端要一页。反过来先要页再放大，新页会被 `VISIBLE_STEP` 的窗口挡在
+  外面，用户看到「点了、转了一下、什么都没出现」。
+  追加上来的旧页**必须重排 `seq`**（`lib/transcript.prependOlderPage`）：两边的 seq
+  都是从 0 数出来的，混在一起 `lib/turns` 的刻度跳转会指错轮。
+  **注入摘要只保留 `row >= 窗口首行`**（`lib/transcript.mergeInjections`）：后端按
+  *整份*会话扫注入（去重规则需要它），窗口外的 row 在 `items` 里找不到落点，会被
+  全插到第一条之前——症状是**刷新之后首轮的「上下文注入 · MCP 说明 / 技能清单」
+  变成一堆独立条目，看着像单独的一轮**（用户截图报过）。**上界不能设成窗口最后一行**
+  ——注入行本身不在 `Lines` 里、行号常比这一轮任何回放行都大，设了上界就把这轮自己的
+  注入整块滤掉（`rows:[1]` 的窗口会丢掉 row 2/3 的 `skill_listing` / `instructions`）。
+  **注入行的时间戳只能借相邻条目，绝不能回落到 `Date.now()`**：注入本身没有时刻，
+  以前那段写成 `items[cursor]?.ts ?? items[out.length - 1]?.ts ?? Date.now()`——拿
+  **输出数组的下标**去索引**输入数组**。前面已经插过注入、末尾又有一条时那个下标越界
+  成 `undefined`，回落到「这一页被解析的时刻」。而 `mergeReplayed` 用「转录最后一条的
+  `ts`」当分界线切本地条目：分界线被抬到未来，**刚发出去的用户气泡被当成旧条目丢掉**
+  ——手动压缩之后最明显（压缩边界那一段带一串注入，最后一条比任何回放行都晚），
+  症状是「灰色横幅显现一遍、然后自己的消息被吞掉，刷新才回来」。现在走 `injectAt`，
+  连兜底都是 0 而不是 `Date.now()`。
+  **`Truncated` 只由硬上限触发**（`maxTranscriptLines` / 16 MB），**不能由 `PageTurns`
+  触发**：前者是「更早的永远拿不到」，后者是「还能用 `before` 再要回来」，混用会让
+  19 轮的对话第一页同时说「还能加载更早」和「更早的消息已被省略」。
+  **轮预览的「回答」必须挡掉 sidechain / meta**：子代理的话写在同一份文件里，
+  `setReply` 取最新一条，不挡的话子代理最后那句会盖掉主对话的真实回答。
+  它也必须**对窗口外的轮生效**（放在 `stale` 早退之前），否则「还有 N 轮没加载」
+  的悬停卡片里只有提问、没有回答。
+  回归：`history/paging_test.go` + `lib/transcriptPaging.test.ts`（含「连点 20 次
+  走到文件头」这条端到端行为）。
 - **转录回放必须保留时间戳**：`applyCLI(items, msg, at)` 的第三参数用于历史行；
   不传则用 `Date.now()`，会让所有旧消息显示成“刚刚”。
+- **转录里的内联图片必须外置，判据是「有 ref」不是「data 非空」**：claude 把用户
+  发的截图与工具 Read 进来的图片**整份 base64 写进 jsonl**（实测本机 583 份转录里
+  453 处、共 103 MB；单条对话里图片能占一半以上）。而 **base64 几乎压不动**——
+  6.3 MB 的转录 gzip 后 1.98 MB，把图换成引用只剩 0.67 MB。
+  后端回放时（`history/images.go`）把 `source.data` 清空、补 `ccweb_sha256`，字节落到
+  **会话旁路目录** `<project>/<session>/images/<sha>`，前端 `<img>` 走
+  `GET /api/history/image`（内容寻址 → `immutable` 缓存一年，刷新/重进/翻回去都不再重传）。
+  四条都不能省：
+  - **递归处理**：工具结果里的图片嵌在 `user → content[i](tool_result) → content[j]`，
+    实测 52 张走这条路，只处理顶层会漏一半；
+  - **`data` 清空而不是删字段**：前端 `userImagesOf` / `imagesOfContent` 要求 `data` 是
+    字符串才继续，删掉会让图片整个消失；
+  - **落盘失败保持内联**：宁可多传几 MB，也不能让这条消息在界面上没了；
+  - **落在会话旁路目录**：`DeleteTranscript` 会 `RemoveAll` 整棵树、`cloneSidecar` 分叉时
+    整份复制，图片自动跟着走，不用另写清理与分叉逻辑。
+  前端两份镜像（`normalize/user.ts` 的 `userImagesOf` 与 `normalize/content.ts` 的
+  `imagesOfContent`）**判据必须一致**：只认 `data` 的话，刷新之后用户气泡与工具卡片里的
+  图会一起消失（实时流里看得见），典型「实时造得出来、回放造不出来」。
+  渲染统一走 `lib/imageRef.imageSrcOf`（外置优先、缺会话 id 时不画），别在组件里各写一份三元。
+  回归：`history/images_test.go` + `gateway/history_image_test.go` + `lib/imageRef.test.ts`。
 - **空对话不要落元数据**：新建后还没首条消息时，后端只在 manager 列表里展示；
   首条 prompt 成功才 `conversation.Touch`。否则后端重启后会出现无法 `--resume` 的幽灵条目。
   **恢复（`POST /api/session {resume}`）也不例外**：以前只要带 `resume` 就 touch，于是

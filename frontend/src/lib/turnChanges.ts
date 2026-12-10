@@ -30,6 +30,18 @@ export interface ChangedFile {
   added: number;
   /** 同上，删除行数。 */
   removed: number;
+  /**
+   * 这个文件是**本轮新建**的（写它之前不存在）。
+   *
+   * 判据是 `tool_use_result.type === "create"`：CLI 对新写出的文件会给这个字段
+   * （覆盖已有文件是 `"update"`，还带 `originalFile`）。只有它靠得住——
+   * `removed === 0` 说明不了什么（纯插入的 Edit 同样是 0 删除），工具名也不行
+   * （`Write` 既能新建也能覆盖）。
+   *
+   * 拿不到结构化结果时（老版本 CLI、或这条结果被裁剪过）保持 `undefined`：
+   * 标错比不标更糟，用户会以为那是一个刚建的文件。
+   */
+  created?: boolean;
 }
 
 /** 一张「本轮文件变动」卡片要的全部数据。 */
@@ -40,6 +52,8 @@ export interface TurnChanges {
   total: number;
   added: number;
   removed: number;
+  /** 其中新建的文件数（标题上标「含 N 个新建」）。 */
+  created: number;
   /** 汇总时用的工作区根目录：卡片据此判断「能不能在右侧栏打开这个文件」。 */
   cwd: string;
 }
@@ -63,6 +77,18 @@ function diffOf(item: ToolItem): DiffResult | null {
 }
 
 /**
+ * 这条调用的结果有没有说「这个文件是这次新建的」。
+ *
+ * CLI 的 `tool_use_result` 对文件写入会带 `type`：`create`（新建）或 `update`
+ * （覆盖 / 改写，另带 `originalFile`）。**只有 `create` 算新建**——`removed === 0`
+ * 的改动绝大多数是往已有文件里插行，工具名也分不出来（`Write` 两种都会）。
+ */
+function isCreatedResult(structured: unknown): boolean {
+  if (!structured || typeof structured !== "object") return false;
+  return (structured as Record<string, unknown>).type === "create";
+}
+
+/**
  * 汇总一轮里的文件改动。
  *
  * @param items - **一轮**的条目切片（`MessageList` 按 `TurnSpan` 切好再传）。
@@ -83,23 +109,36 @@ export function turnChanges(items: Item[], cwd: string): TurnChanges | null {
     const diff = diffOf(item);
     // 入参认不出增删（Read / Grep / Bash / MCP……）→ 不是文件改动。
     if (diff === null) continue;
+    const created = isCreatedResult(item.structured);
     // 归并键用绝对路径：`a.ts` 与 `/w/a.ts` 是同一个文件，显示写法却取决于模型怎么给。
     const key = absolutePath(path, cwd) || path;
     const prev = byPath.get(key);
     if (prev) {
       prev.added += diff.added;
       prev.removed += diff.removed;
+      // 先建后改仍是新建（第一次调用就把它造出来了）；反过来改一个老文件再 Write
+      // 也不会变新建。所以只在这里「或」一次，不覆盖成 false。
+      if (created) prev.created = true;
     } else {
       byPath.set(key, {
         path,
         display: relativeToWorkspace(path, cwd),
         added: diff.added,
         removed: diff.removed,
+        ...(created ? { created: true } : {}),
       });
     }
     added += diff.added;
     removed += diff.removed;
   }
   if (byPath.size === 0) return null;
-  return { files: [...byPath.values()], total: byPath.size, added, removed, cwd };
+  const files = [...byPath.values()];
+  return {
+    files,
+    total: files.length,
+    added,
+    removed,
+    created: files.filter((f) => f.created === true).length,
+    cwd,
+  };
 }

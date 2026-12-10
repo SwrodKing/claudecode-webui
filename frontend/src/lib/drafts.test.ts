@@ -8,7 +8,9 @@ import {
   moveDraft,
   pruneDraftMap,
   readDraft,
+  readDraftContent,
   writeDraft,
+  writeDraftContent,
 } from "./drafts";
 
 beforeEach(() => {
@@ -108,8 +110,58 @@ describe("drafts 过期与搬迁", () => {
   });
 });
 
-describe("draftKeyFor", () => {
-  it("有会话用会话 id，没有会话按工作区分桶", () => {
+describe("drafts 的引用块", () => {
+  it("正文与引用一起存、一起读", () => {
+    writeDraftContent("s1", { text: "我的问题", quotes: ["引文一", "引文二"] });
+    expect(readDraftContent("s1")).toEqual({ text: "我的问题", quotes: ["引文一", "引文二"] });
+    // readDraft 只给正文（老的调用方还在用）
+    expect(readDraft("s1")).toBe("我的问题");
+  });
+
+  it("只有引用、没有正文时草稿仍然存在（那是用户最不想丢的一格）", () => {
+    writeDraftContent("s1", { text: "", quotes: ["只有引用"] });
+    expect(readDraftContent("s1").quotes).toEqual(["只有引用"]);
+    expect(readDraft("s1")).toBe("");
+  });
+
+  it("正文与引用都空才删掉这一条", () => {
+    writeDraftContent("s1", { text: "有正文", quotes: ["有引用"] });
+    writeDraftContent("s1", { text: "   ", quotes: [] });
+    expect(readDraftContent("s1")).toEqual({ text: "", quotes: [] });
+    expect(localStorage.getItem("ccweb2-drafts")).toBeNull();
+  });
+
+  it("writeDraft 改正文时不会顺手删掉已有的引用", () => {
+    writeDraftContent("s1", { text: "起头", quotes: ["引文"] });
+    writeDraft("s1", "改过的正文");
+    expect(readDraftContent("s1")).toEqual({ text: "改过的正文", quotes: ["引文"] });
+    // 反过来：正文清空也不能把引用一起带走
+    writeDraft("s1", "");
+    expect(readDraftContent("s1")).toEqual({ text: "", quotes: ["引文"] });
+  });
+
+  it("老草稿没有 quotes 字段时读成空数组", () => {
+    localStorage.setItem("ccweb2-drafts", JSON.stringify({ s1: { text: "老格式", at: Date.now() } }));
+    expect(readDraftContent("s1")).toEqual({ text: "老格式", quotes: [] });
+  });
+
+  it("坏数据（quotes 不是字符串数组）被过滤掉，不抛错", () => {
+    localStorage.setItem(
+      "ccweb2-drafts",
+      JSON.stringify({ s1: { text: "正文", quotes: ["好的", 3, null, "   "], at: Date.now() } }),
+    );
+    expect(readDraftContent("s1").quotes).toEqual(["好的"]);
+  });
+
+  it("moveDraft 把引用一起搬到新键（新对话页 → 刚建好的会话）", () => {
+    writeDraftContent("ws:/work", { text: "还没建会话时打的字", quotes: ["引文"] });
+    moveDraft("ws:/work", "uuid-1");
+    expect(readDraftContent("uuid-1")).toEqual({ text: "还没建会话时打的字", quotes: ["引文"] });
+    expect(readDraftContent("ws:/work")).toEqual({ text: "", quotes: [] });
+  });
+});
+
+describe("draftKeyFor", () => {  it("有会话用会话 id，没有会话按工作区分桶", () => {
     expect(draftKeyFor("uuid-1", "/work")).toBe("uuid-1");
     expect(draftKeyFor(null, "/work")).toBe("ws:/work");
     expect(draftKeyFor("", "/work")).toBe("ws:/work");

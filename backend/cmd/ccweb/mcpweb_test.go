@@ -77,6 +77,11 @@ func TestHandshakeAndToolList(t *testing.T) {
 	if info["name"] != "ccweb-web" {
 		t.Fatalf("serverInfo = %v", info)
 	}
+	// instructions 会被并进系统提示，是这条服务对模型说话的唯一位置：
+	// 少了它，「搜索不可用时用浏览器兜底」这句话就没人说。
+	if s, _ := res["instructions"].(string); s != webInstructions {
+		t.Fatalf("initialize 必须带 instructions: %q", s)
+	}
 
 	resp, _ = handleRPC(rpcRequest{JSONRPC: "2.0", ID: json.RawMessage(`2`), Method: "tools/list"})
 	list, _ := resp.Result.(map[string]any)

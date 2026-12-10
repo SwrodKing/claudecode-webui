@@ -2,7 +2,7 @@
 // MCP / 技能中心）复用同一套内边距，改一处两边一起变——不要再各写一份
 // `Dialog ... panelClassName="h-[100dvh] ..."` 或一列手写的 `px-4 pt-4 md:px-8`。
 
-import { Suspense, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Dialog } from "../../common/Dialog";
 
 /** 可整页滚动的页内容（通用 / 目录 / 代理 / 部署 / 访问 / 关于 / 功能区里的插件页）。 */
@@ -50,7 +50,11 @@ export function SettingsSurface({
   );
 }
 
-/** 一页内容：没打开过的页不挂载；切走只 hidden，滚动位置与表单状态都留着。 */
+/** 一页内容：没打开过的页不挂载；切走只 hidden，滚动位置与表单状态都留着。
+ *
+ * **不再包 `Suspense`**：设置抽屉的七页现在是静态 import（见 `SettingsDrawer`），
+ * 没有要等的东西；留着一层 `fallback={null}` 只会在某些边界上把内容区整块抹掉一帧。
+ * 功能区那几页（模型 / 插件 / MCP / 技能）自己有 `Suspense`，与这里无关。 */
 export function SettingsPane({
   active,
   mount,
@@ -63,9 +67,5 @@ export function SettingsPane({
   children: ReactNode;
 }) {
   if (!mount) return null;
-  return (
-    <div className={active ? (flex ? SETTINGS_PANE_FLEX : SETTINGS_PANE_SCROLL) : "hidden"}>
-      <Suspense fallback={null}>{children}</Suspense>
-    </div>
-  );
+  return <div className={active ? (flex ? SETTINGS_PANE_FLEX : SETTINGS_PANE_SCROLL) : "hidden"}>{children}</div>;
 }
