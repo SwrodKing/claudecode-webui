@@ -1396,13 +1396,35 @@ export interface RuntimesStatus {
   supported: boolean;
   node: RuntimeNode;
   python: RuntimePython;
+  /** 三个步骤各自的进度 / 错误（互不影响）。 */
+  install: RuntimeInstall;
+  /** **任一步骤**在跑——据此决定要不要轮询。 */
+  running: boolean;
+  /** 「该装而没装」——对话页顶部据此挂常驻提示。 */
+  needed: boolean;
+}
+
+/** 可独立安装的步骤。与后端 runtimebin.Target* 同值。 */
+export type RuntimeTarget = "node" | "python" | "libs";
+
+/**
+ * 某一步骤的安装快照。三步各报各的：它们下载的东西不同（node tarball /
+ * CPython 归档 / PyPI wheel），失败原因也不同。做成一条流水线时，一次库装失败
+ * 会把装好的 node 一起清掉、三行全退回「未安装」。
+ */
+export interface RuntimeJobStatus {
   /** "" | downloading | extracting | installing | done | error | cancelled */
   phase: string;
   note: string;
   error: string;
   running: boolean;
-  /** 「该装而没装」——对话页顶部据此挂常驻提示。 */
-  needed: boolean;
+}
+
+export interface RuntimeInstall {
+  node: RuntimeJobStatus;
+  python: RuntimeJobStatus;
+  /** venv 里那几个 Office 库。 */
+  libs: RuntimeJobStatus;
 }
 
 export interface RuntimeNode {

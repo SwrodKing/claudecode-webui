@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"ccweb/backend/internal/runtimebin"
@@ -82,4 +83,92 @@ func strContains(s, sub string) bool {
 		}
 		return false
 	})()
+}
+
+// fakeRuntimes 记录被调用的目标，用来钉住「按步骤装 / 按步骤删」的语义。
+type fakeRuntimes struct {
+	installed []string
+	cancelled []string
+	removed   []string
+}
+
+func (f *fakeRuntimes) Status() runtimebin.Status { return runtimebin.Status{} }
+func (f *fakeRuntimes) StartInstall(target string) error {
+	f.installed = append(f.installed, target)
+	return nil
+}
+func (f *fakeRuntimes) Cancel(target string) error {
+	f.cancelled = append(f.cancelled, target)
+	return nil
+}
+func (f *fakeRuntimes) Remove(target string) error    { f.removed = append(f.removed, target); return nil }
+func (f *fakeRuntimes) PruneStale() ([]string, error) { return nil, nil }
+func (f *fakeRuntimes) VenvInstalled() bool           { return false }
+
+// 安装接口要按 body 的 target 分派：不解析 body 就会静默装错（或装全）。
+func TestRuntimesInstallTarget(t *testing.T) {
+	f := &fakeRuntimes{}
+	s := &Server{d: Deps{Runtimes: f}}
+	for _, target := range []string{"node", "python", "libs"} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", "/api/runtimes/install", strings.NewReader(`{"target":"`+target+`"}`))
+		s.handleRuntimesInstall(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s 应为 200，得到 %d：%s", target, w.Code, w.Body.String())
+		}
+	}
+	if len(f.installed) != 3 || f.installed[0] != "node" || f.installed[1] != "python" || f.installed[2] != "libs" {
+		t.Fatalf("target 应逐个透传，得到 %v", f.installed)
+	}
+}
+
+// 不带 body 的删除 = 全删，且先删库再删解释器与 node（与安装顺序相反）。
+func TestRuntimesRemoveAllOrder(t *testing.T) {
+	f := &fakeRuntimes{}
+	s := &Server{d: Deps{Runtimes: f}}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("DELETE", "/api/runtimes", nil)
+	s.handleRuntimesRemove(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("应为 200，得到 %d：%s", w.Code, w.Body.String())
+	}
+	want := []string{"libs", "python", "node"}
+	if len(f.removed) != len(want) {
+		t.Fatalf("全删应逐项调用，得到 %v", f.removed)
+	}
+	for i := range want {
+		if f.removed[i] != want[i] {
+			t.Fatalf("顺序应为 %v，得到 %v", want, f.removed)
+		}
+	}
+}
+
+// 带 target 的删除只删那一项。
+func TestRuntimesRemoveOne(t *testing.T) {
+	f := &fakeRuntimes{}
+	s := &Server{d: Deps{Runtimes: f}}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("DELETE", "/api/runtimes", strings.NewReader(`{"target":"libs"}`))
+	s.handleRuntimesRemove(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("应为 200，得到 %d：%s", w.Code, w.Body.String())
+	}
+	if len(f.removed) != 1 || f.removed[0] != "libs" {
+		t.Fatalf("只该删 libs，得到 %v", f.removed)
+	}
+}
+
+// 请求体坏掉要说 400，不能静默按「全装 / 全删」处理。
+func TestRuntimesBadBody(t *testing.T) {
+	f := &fakeRuntimes{}
+	s := &Server{d: Deps{Runtimes: f}}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest("POST", "/api/runtimes/install", strings.NewReader(`{"target":`))
+	s.handleRuntimesInstall(w, r)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("坏请求体应为 400，得到 %d", w.Code)
+	}
+	if len(f.installed) != 0 {
+		t.Fatalf("坏请求体不该触发安装，得到 %v", f.installed)
+	}
 }

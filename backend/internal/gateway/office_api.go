@@ -202,10 +202,13 @@ func (s *Server) handleOfficePrune(w http.ResponseWriter, r *http.Request) {
 // 抽成接口：网关单测不该为了「读一个状态」去装 210MB 的 node。
 type RuntimeStatus interface {
 	Status() runtimebin.Status
-	// StartInstall 不收下载源：源固定为阿里（见 runtimebin 的说明）。
-	StartInstall() error
-	Cancel() error
-	RemoveAll() error
+	// StartInstall 装**某一步骤**（node / python / libs），steps 各报各的状态。
+	// 不收下载源：源固定为阿里（见 runtimebin 的说明）。
+	StartInstall(target string) error
+	// Cancel 取消安装：target 为空表示全部取消。
+	Cancel(target string) error
+	// Remove 删掉某一步骤的东西（不带 target 的全删由网关逐项调用）。
+	Remove(target string) error
 	PruneStale() ([]string, error)
 	VenvInstalled() bool
 }

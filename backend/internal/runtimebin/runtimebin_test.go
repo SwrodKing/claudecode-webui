@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -73,7 +74,7 @@ func TestStatusWhenEmpty(t *testing.T) {
 	if st.Node.Version != NodeVersion || st.Python.PyVersion != PythonVersion || st.Python.UVVersion != UVVersion {
 		t.Fatalf("版本应为钉死的值：%+v", st)
 	}
-	if st.Running || st.Error != "" {
+	if st.Running || st.Install.Node.Error != "" || st.Install.Python.Error != "" || st.Install.Libs.Error != "" {
 		t.Fatalf("空闲状态不该有 running/error：%+v", st)
 	}
 	if st.Supported != Supported() {
@@ -351,5 +352,106 @@ func TestStatusNeeded(t *testing.T) {
 	_ = os.Remove(filepath.Join(m.VenvDir(), ".ready"))
 	if !m.Status().Needed {
 		t.Fatal("只缺 Python 库时 Needed 应为 true（生成文档做不了）")
+	}
+}
+
+// 三个步骤各自独立：状态按步骤给、删除只碰自己那一步。
+//
+// 守的是「一起装」那两个具体代价：
+//   - 库装失败时 node 也被清掉（用户只是点了「安装库」）；
+//   - 删库时把解释器一起删了（venv 指向它，留个死环境）。
+func TestStepsAreIndependent(t *testing.T) {
+	if !Supported() {
+		t.Skip("本平台不支持托管运行时")
+	}
+	dir := t.TempDir()
+	m, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(p string) {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 造出「三样齐全」的骨架（与 TestStatusNeeded 同一套）。
+	mk(filepath.Join(m.nodeRuntimeDir(), "bin"))
+	for _, p := range []string{m.NodeBin(), m.NpmBin()} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk(filepath.Join(m.PyRuntimeDir(), "bin"))
+	if err := os.WriteFile(m.PyBin(), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mk(filepath.Join(m.VenvDir(), "bin"))
+	if err := os.WriteFile(filepath.Join(m.VenvDir(), ".ready"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 摘要按步骤各报各的；都没在跑。
+	st := m.Status()
+	if st.Install.Node.Phase != PhaseDone || st.Install.Python.Phase != PhaseDone || st.Install.Libs.Phase != PhaseDone {
+		t.Fatalf("三样齐全时三步都应为 done：%+v", st.Install)
+	}
+	if st.Running {
+		t.Fatal("没有任务时 Running 应为 false")
+	}
+
+	// 删库：解释器与 node 都不许动。
+	if err := m.Remove(TargetLibs); err != nil {
+		t.Fatal(err)
+	}
+	st = m.Status()
+	if !st.Node.Installed || !st.Python.Installed {
+		t.Fatalf("删库不该动 node 与解释器：%+v", st)
+	}
+	if st.Python.VenvInstalled {
+		t.Fatal("删库之后 VenvInstalled 应为 false")
+	}
+	if st.Install.Libs.Phase == PhaseDone {
+		t.Fatal("删掉之后 libs 那一步不该还说 done")
+	}
+
+	// 删 node：venv 与解释器不许动。
+	if err := m.Remove(TargetNode); err != nil {
+		t.Fatal(err)
+	}
+	st = m.Status()
+	if st.Node.Installed {
+		t.Fatal("删 node 之后 NodeInstalled 应为 false")
+	}
+	if !st.Python.Installed {
+		t.Fatal("删 node 不该动 Python 解释器")
+	}
+}
+
+// 未知目标要报 ErrBadTarget，而不是静默成功（那会让界面以为装上了）。
+func TestInstallBadTarget(t *testing.T) {
+	m, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.StartInstall("sdk"); !errors.Is(err, ErrBadTarget) {
+		t.Fatalf("未知目标应为 ErrBadTarget，得到 %v", err)
+	}
+	if err := m.Remove("sdk"); !errors.Is(err, ErrBadTarget) {
+		t.Fatalf("未知目标删除应为 ErrBadTarget，得到 %v", err)
+	}
+}
+
+// 装库要先有解释器：venv 建在它上面。没有就明确报「没这步的前置」，
+// 而不是让 uv 抛一句看不懂的错（那是界面上最容易变成「装完了但没装上」的一类）。
+func TestInstallLibsNeedsPython(t *testing.T) {
+	if !Supported() {
+		t.Skip("本平台不支持托管运行时")
+	}
+	m, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.StartInstall(TargetLibs); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("没有解释器时装库应为 ErrNotReady，得到 %v", err)
 	}
 }

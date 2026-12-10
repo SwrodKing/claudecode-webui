@@ -467,6 +467,8 @@ interface AppState {
   loadSandboxStatus: () => Promise<void>;
   /** 查一次托管运行时（Node.js / Python）；缺失时挂横幅 + 首次提示。 */
   loadRuntimesStatus: () => Promise<void>;
+  /** 用一份已拿到的运行时状态更新横幅（设置页的 store 用）。 */
+  setRuntimesMissing: (st: RuntimesStatus) => void;
   /**
    * 拉一次某个工作区的技能清单（磁盘上的 `SKILL.md`），供 `/` 菜单在**没有 CLI 进程**
    * 时兜底。
@@ -1175,6 +1177,38 @@ function capacityRestartNeededFor(
     toProvider: provider,
     toModel: model,
   });
+}
+
+/**
+ * 用一份运行时状态更新「缺不缺」横幅与首次提示。
+ *
+ * **两处入口共用这一段**（bootstrap 的 `loadRuntimesStatus` 与设置页的
+ * `useRuntimesStore`）：它们各自都能拿到 `/api/runtimes` 的结果，而判定规则
+ * 与「只提示一次」的语义必须只有一份。设置页不回写这一段的话，装完之后设置页
+ * 写着「已安装」、对话页的横幅还挂着，要刷新一次页面才消失。
+ */
+function setRuntimesMissing(
+  st: RuntimesStatus,
+  set: (p: Partial<AppState>) => void,
+  get: () => AppState,
+): void {
+  // 平台不支持时不提示「去装」——那按钮点了必然失败，只说事实（这一句
+  // 由设置页负责），对话页不必挂横幅。
+  const missing = st.supported && st.needed;
+  const prev = get().runtimesMissing;
+  set({ runtimesMissing: missing });
+  // 与沙箱同一条策略：**只在本次页面生命周期里第一次发现时弹一次**。
+  // 设置页会反复轮询这个状态，每次都弹就是噪音；常驻的那份提示
+  // 交给对话页顶部的横幅（ChatPane 的 runtimesMissing）。
+  if (missing && !prev) {
+    get().showToast(
+      tr(
+        get().settings?.locale,
+        "托管运行时未安装：内置浏览器与 Office 暂不可用（设置 → 运行时 可安装）",
+        "Hosted runtimes are not installed, so the built-in browser and Office are unavailable (install under Settings → Runtimes)",
+      ),
+    );
+  }
 }
 
 /** 打开系统通道（幂等）。系统通道只收应用级事件（claude 更新、对话列表变化），事件交给 applyEvent 统一处理。 */
@@ -2347,27 +2381,21 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   loadRuntimesStatus: async () => {
     try {
-      const st = await apiFetch<RuntimesStatus>("/api/runtimes");
-      // 平台不支持时不提示「去装」——那按钮点了必然失败，只说事实（这一句
-      // 由设置页负责），对话页不必挂横幅。
-      const missing = st.supported && st.needed;
-      const prev = get().runtimesMissing;
-      set({ runtimesMissing: missing });
-      // 与沙箱同一条策略：**只在本次页面生命周期里第一次发现时弹一次**。
-      // 部署页/设置页会反复刷新这个状态，每次都弹就是噪音；常驻的那份提示
-      // 交给对话页顶部的横幅（ChatPane 的 runtimesMissing）。
-      if (missing && !prev) {
-        get().showToast(
-          tr(
-            get().settings?.locale,
-            "托管运行时未安装：内置浏览器与 Office 暂不可用（设置 → 运行时 可安装）",
-            "Hosted runtimes are not installed, so the built-in browser and Office are unavailable (install under Settings → Runtimes)",
-          ),
-        );
-      }
+      setRuntimesMissing(await apiFetch<RuntimesStatus>("/api/runtimes"), set, get);
     } catch {
       // 静默：拿不到状态只影响横幅，不该弹错误条。
     }
+  },
+
+  /**
+   * 用一份**已经拿到**的运行时状态更新横幅（设置页的 store 直接调它）。
+   *
+   * 为什么不复用 `loadRuntimesStatus`：设置页那一路本来就是靠轮询 `/api/runtimes`
+   * 拿状态的，再打一次接口既浪费、又可能让横幅比安装进度慢一拍。共用这个方法
+   * 才能保证「缺不缺」的判定与「第一次发现弹一次」的语义只有一份。
+   */
+  setRuntimesMissing: (st: RuntimesStatus) => {
+    setRuntimesMissing(st, set, get);
   },
 
   loadDiskSkills: async (cwd, force = false) => {

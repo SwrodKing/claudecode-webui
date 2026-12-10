@@ -10,7 +10,9 @@
 package gateway
 
 import (
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 
 	"ccweb/backend/internal/runtimebin"
@@ -23,6 +25,10 @@ func writeRuntimesError(w http.ResponseWriter, err error) {
 		writeErr(w, "已有安装任务在进行，请等它结束或先取消", http.StatusConflict)
 	case errors.Is(err, runtimebin.ErrUnsupported):
 		writeErr(w, "当前平台没有预编译的运行时（目前只提供 Linux x64 / arm64 的构建）", http.StatusBadRequest)
+	case errors.Is(err, runtimebin.ErrNotReady):
+		writeErr(w, "Python 解释器还没装：库装在它的 venv 里，先装 Python", http.StatusConflict)
+	case errors.Is(err, runtimebin.ErrBadTarget):
+		writeErr(w, "未知的安装目标（可选 node / python / libs）", http.StatusBadRequest)
 	case errors.Is(err, runtimebin.ErrBadSource):
 		writeErr(w, "未知的下载源", http.StatusBadRequest)
 	case errors.Is(err, runtimebin.ErrChecksum):
@@ -49,7 +55,10 @@ func (s *Server) handleRuntimesStatus(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.d.Runtimes.Status())
 }
 
-// handleRuntimesInstall 触发一次全装（后台任务，进度靠轮询 status）。
+// handleRuntimesInstall 触发**某一步骤**的安装（后台任务，进度靠轮询 status）。
+//
+// body: {"target": "node" | "python" | "libs"}。三步各自独立：下载物不同、失败
+// 原因不同，状态与错误各报各的（见 runtimebin.JobStatus）。
 //
 // **不收下载源**：源固定为阿里。少一个参数就少一类「选错了源、装到 30% 卡住」
 // 的问题，而那不是用户能自己诊断的事。
@@ -57,26 +66,48 @@ func (s *Server) handleRuntimesInstall(w http.ResponseWriter, r *http.Request) {
 	if !s.requireRuntimes(w) {
 		return
 	}
-	if err := s.d.Runtimes.StartInstall(); err != nil {
+	var body struct {
+		Target string `json:"target"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	if err := s.d.Runtimes.StartInstall(body.Target); err != nil {
 		writeRuntimesError(w, err)
 		return
 	}
 	writeJSON(w, s.d.Runtimes.Status())
 }
 
-// handleRuntimesCancel 取消进行中的安装（幂等）。
+// handleRuntimesCancel 取消进行中的安装（幂等）。body 可选：{"target": "..."}，
+// 不带 target 表示全部取消。
 func (s *Server) handleRuntimesCancel(w http.ResponseWriter, r *http.Request) {
 	if !s.requireRuntimes(w) {
 		return
 	}
-	if err := s.d.Runtimes.Cancel(); err != nil {
+	var body struct {
+		Target string `json:"target"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	if err := s.d.Runtimes.Cancel(body.Target); err != nil {
 		writeRuntimesError(w, err)
 		return
 	}
 	writeJSON(w, s.d.Runtimes.Status())
 }
 
-// handleRuntimesRemove 删掉两个运行时，并把依赖它们的 MCP 注册同步一遍。
+// handleRuntimesRemove 删掉运行时，并把依赖它们的 MCP 注册同步一遍。
+//
+// 不带 target 时删全部；带 target 时只删那一步（可选值同安装）。
+// 删 Python 库不碰解释器，删 node 不碰 venv——与分步骤安装对齐。
 //
 // 同步是必须的：Node.js 没了，Office 引擎也跑不起来（它靠 node 执行），
 // 那条 MCP 服务就成了「每次新开会话都要握手超时」的僵尸。
@@ -84,7 +115,24 @@ func (s *Server) handleRuntimesRemove(w http.ResponseWriter, r *http.Request) {
 	if !s.requireRuntimes(w) {
 		return
 	}
-	if err := s.d.Runtimes.RemoveAll(); err != nil {
+	var body struct {
+		Target string `json:"target"`
+	}
+	if r.Body != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+			writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	if body.Target == "" {
+		// 全删：先删库环境再删解释器与 node，与安装的顺序反过来。
+		for _, t := range []string{runtimebin.TargetLibs, runtimebin.TargetPython, runtimebin.TargetNode} {
+			if err := s.d.Runtimes.Remove(t); err != nil {
+				writeRuntimesError(w, err)
+				return
+			}
+		}
+	} else if err := s.d.Runtimes.Remove(body.Target); err != nil {
 		writeRuntimesError(w, err)
 		return
 	}

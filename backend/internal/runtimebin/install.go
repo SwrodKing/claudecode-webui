@@ -33,28 +33,57 @@ var maxArchiveBytes int64 = 256 << 20
 // 给 30 分钟覆盖「网慢 + 镜像慢」，超时仍然有上限。
 const installTimeout = 30 * time.Minute
 
-// StartInstall 启动一次「全装」（node + python + venv 里的库）。
+// StartInstall 启动**某一步骤**的安装（node / python / libs）。
+//
+// **三步各自独立**：下载的东西不同（node tarball、CPython 归档、PyPI wheel）、
+// 失败原因也不同，所以状态与错误各报各的。做成一条流水线时，一次 Python 库
+// 装失败会把已经装好的 node 一起清掉，界面上三行全退回「未安装」。
+// 唯二的顺序约束是：python 必须先于 libs（venv 建在托管解释器上），
+// node 与它们无关（它自带 npm）。
 //
 // **不带下载源参数**：源固定为阿里（见 runtimebin.go 的说明）。少一个参数就
 // 少一类「选错了源，装到 30% 卡住」的问题。
-func (m *Manager) StartInstall() error {
+func (m *Manager) StartInstall(target string) error {
+	if !Supported() {
+		return ErrUnsupported
+	}
+	var run func(ctx context.Context, job *installJob, pkgs []PyPkg) error
+	switch target {
+	case TargetNode:
+		run = func(ctx context.Context, job *installJob, _ []PyPkg) error {
+			return m.installNode(ctx, job)
+		}
+	case TargetPython:
+		run = func(ctx context.Context, job *installJob, _ []PyPkg) error {
+			if err := m.installUV(ctx, job); err != nil {
+				return err
+			}
+			return m.installPython(ctx, job)
+		}
+	case TargetLibs:
+		// 库装在 uv 建的 venv 里，venv 建在托管解释器上：没有解释器就没有落点。
+		// 先挡在这里，否则报出来的是 uv 的一句 "venv 失败"，看不出缺哪一步。
+		if !m.PyInstalled() {
+			return ErrNotReady
+		}
+		run = m.installVenv
+	default:
+		return ErrBadTarget
+	}
+
 	m.mu.Lock()
-	if m.job != nil && m.job.running {
+	if j := m.jobs[target]; j != nil && j.running {
 		m.mu.Unlock()
 		return ErrBusy
 	}
-	if !Supported() {
-		m.mu.Unlock()
-		return ErrUnsupported
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), installTimeout)
 	job := &installJob{phase: PhaseDownloading, running: true, cancel: cancel, note: "准备安装"}
-	m.job = job
-	// 库装在哪、装哪些，由装配层决定（Office 需要的那几个）。
+	m.jobs[target] = job
+	// 库装哪些，由装配层决定（Office 需要的那几个）。
 	pkgs := append([]PyPkg{}, m.pyPkgs...)
 	m.mu.Unlock()
 
-	go m.run(ctx, job, pkgs)
+	go m.run(ctx, job, target, pkgs, run)
 	return nil
 }
 
@@ -75,22 +104,32 @@ func (m *Manager) SetPyPackages(pkgs []PyPkg) {
 }
 
 // Cancel 取消进行中的安装（幂等）。
-func (m *Manager) Cancel() error {
+//
+// target 为空时取消**所有**在跑的步骤（界面上「全部取消」的位置就在进度条旁边，
+// 那里不该逼用户先分辨是哪一步）。
+func (m *Manager) Cancel(target string) error {
 	m.mu.Lock()
-	job := m.job
-	m.mu.Unlock()
-	if job == nil || !job.running || job.cancel == nil {
-		return nil
+	var jobs []*installJob
+	for k, j := range m.jobs {
+		if j == nil || !j.running || j.cancel == nil {
+			continue
+		}
+		if target == "" || k == target {
+			jobs = append(jobs, j)
+		}
 	}
-	job.cancel()
+	m.mu.Unlock()
+	for _, j := range jobs {
+		j.cancel()
+	}
 	return nil
 }
 
-func (m *Manager) run(ctx context.Context, job *installJob, pkgs []PyPkg) {
+func (m *Manager) run(ctx context.Context, job *installJob, target string, pkgs []PyPkg, run func(context.Context, *installJob, []PyPkg) error) {
 	if job.cancel != nil {
 		defer job.cancel()
 	}
-	err := m.installAll(ctx, job, pkgs)
+	err := run(ctx, job, pkgs)
 
 	m.mu.Lock()
 	job.running = false
@@ -104,27 +143,28 @@ func (m *Manager) run(ctx context.Context, job *installJob, pkgs []PyPkg) {
 	}
 	m.mu.Unlock()
 
-	// 失败时清掉半成品：留一棵装了一半的目录会让下一次安装看起来「已经好了」。
+	// 失败时清掉**本步骤装坏的半成品**：留一棵装了一半的目录会让下一次安装
+	// 看起来「已经好了」。别的步骤的产物一律不动——那是它们自己装好的。
+	//
+	// 只清「我们亲手解包、可能留半截」的那几样（node / uv）。解释器与 venv 由 uv
+	// 自己保证原子性（下载到临时目录再挪），装失败了**原来那份往往还在**——
+	// 一律删掉的话，「重装失败」会把还在用的解释器一起带走，那是比装不上更糟的结果。
 	if err != nil {
-		_ = os.RemoveAll(m.nodeRuntimeDir())
-		_ = os.RemoveAll(m.uvBinDir())
+		switch target {
+		case TargetNode:
+			_ = os.RemoveAll(m.nodeRuntimeDir())
+		case TargetPython:
+			_ = os.RemoveAll(m.uvBinDir())
+			if !m.PyInstalled() {
+				_ = os.RemoveAll(m.PyRuntimeDir())
+			}
+		case TargetLibs:
+			// installVenv 一开始就清了旧 venv，失败时留的是这次建了半截的那个。
+			_ = os.RemoveAll(m.VenvDir())
+		}
 		return
 	}
 	m.fireReady()
-}
-
-// installAll 依次装 node → uv → CPython → venv + 库。
-func (m *Manager) installAll(ctx context.Context, job *installJob, pkgs []PyPkg) error {
-	if err := m.installNode(ctx, job); err != nil {
-		return err
-	}
-	if err := m.installUV(ctx, job); err != nil {
-		return err
-	}
-	if err := m.installPython(ctx, job); err != nil {
-		return err
-	}
-	return m.installVenv(ctx, job, pkgs)
 }
 
 /* ---------------------------------------------------------------- node */
@@ -174,9 +214,16 @@ func (m *Manager) installNode(ctx context.Context, job *installJob) error {
 	}
 	// npm 是个指向 lib/node_modules/npm/bin/npm-cli.js 的相对符号链接，
 	// 解包时我们保留符号链接（tar.TypeSymlink 会被还原），但要确认它能跑。
+	//
+	// **必须用托管 node 显式跑 npm-cli.js**，不能直接 exec `bin/npm`：那个符号链接的
+	// 目标是 `#!/usr/bin/env node` 脚本，它会去 PATH 里找 node，而 ccweb 进程的 PATH
+	// 里通常没有托管 node（正是这个函数要装的那份）。实测裸跑会回
+	// `env: 'node': No such file or directory`（exit 127），整条安装被判失败、
+	// 刚解包的 node 又被 run() 清掉——症状是界面三项全「未安装」+ 一句 npm 跑不起来。
+	// officebin 装引擎那条同理（`node <npm> install ...`）。
 	ctx2, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	out, err := m.runCapture(ctx2, nil, m.NpmBin(), "--version")
+	out, err := m.runCapture(ctx2, m.env(), m.NodeBin(), m.NpmBin(), "--version")
 	if err != nil {
 		return fmt.Errorf("runtimebin: 托管 npm 跑不起来（%s）: %w", strings.TrimSpace(out), err)
 	}

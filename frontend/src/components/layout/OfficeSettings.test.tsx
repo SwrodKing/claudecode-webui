@@ -44,7 +44,7 @@ beforeEach(() => {
     status: {
       root: "/data/runtime",
       supported: true,
-      node: { version: "26.14.0", installed: true, path: "", npm_path: "", version_actual: "v26.14.0", size_bytes: 0 },
+      node: { version: "26.15.0", installed: true, path: "", npm_path: "", version_actual: "v26.15.0", size_bytes: 0 },
       python: {
         uv_version: "0.13.13",
         py_version: "3.14.10",
@@ -55,10 +55,12 @@ beforeEach(() => {
         venv_installed: true,
         size_bytes: 0,
       },
-      phase: "done",
-      note: "",
-      error: "",
-        running: false,
+      install: {
+        node: { phase: "done", note: "", error: "", running: false },
+        python: { phase: "done", note: "", error: "", running: false },
+        libs: { phase: "done", note: "", error: "", running: false },
+      },
+      running: false,
       needed: false,
     },
     error: null,

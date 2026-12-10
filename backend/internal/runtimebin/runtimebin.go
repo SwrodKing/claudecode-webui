@@ -58,7 +58,7 @@ import (
 // 26 是当前的 LTS 线，playwright 1.65 与 libreoffice-kit 都跑得起来
 // （后者的 engines 只要 >= 22.19）。**不跟随 latest**：本应用里跑着 playwright
 // 的内核驱动与 npm 装的引擎包，两者的 ABI 都对 node 版本敏感。
-const NodeVersion = "26.14.0"
+const NodeVersion = "26.15.0"
 
 // UVVersion 是钉住的 uv 版本（用它下载并管理 Python）。
 const UVVersion = "0.13.13"
@@ -117,8 +117,8 @@ const (
 // 升级版本时三张表一起改，runtimebin_test.go 会钉住「表里必须有本平台的项」。
 var (
 	nodeSHA256 = map[string]string{
-		"linux/amd64": "9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1",
-		"linux/arm64": "99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833915e872b",
+		"linux/amd64": "8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6",
+		"linux/arm64": "9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af",
 	}
 	// uv 的 wheel 摘要（取自 PyPI 的 simple 索引，形如 `...whl#sha256=<hex>`）。
 	// 与 node 那两张表同一口径：解出来的东西会被执行，必须校验。
@@ -131,6 +131,7 @@ var (
 
 var (
 	ErrBusy        = errors.New("runtimebin: 已有安装任务在进行")
+	ErrBadTarget   = errors.New("runtimebin: 未知的安装目标")
 	ErrUnsupported = errors.New("runtimebin: 当前平台没有预编译运行时")
 	ErrBadSource   = errors.New("runtimebin: 未知的下载源")
 	ErrNotReady    = errors.New("runtimebin: 运行时未安装")
@@ -198,17 +199,37 @@ type PythonStatus struct {
 	SizeBytes     int64 `json:"size_bytes"`
 }
 
+// JobStatus 是**某一步骤**的安装快照。
+//
+// 三个步骤（Node.js / Python / Python 库）各自独立安装、独立报错：它们下载的东西
+// 不同（node tarball / CPython 归档 / PyPI wheel），失败原因也各不相同。做成一条
+// 流水线的话，一次 Python 库装失败会把已经装好的 node 一起清掉、界面上三行全部
+// 退回「未安装」——而用户只是点了一个「安装库」。
+type JobStatus struct {
+	Phase   string `json:"phase"`
+	Note    string `json:"note"`
+	Error   string `json:"error"`
+	Running bool   `json:"running"`
+}
+
+// InstallStatus 是三个步骤各自的状态（键与 Target* 常量同名）。
+type InstallStatus struct {
+	Node   JobStatus `json:"node"`
+	Python JobStatus `json:"python"`
+	Libs   JobStatus `json:"libs"`
+}
+
 // Status 是给界面的完整快照。
 type Status struct {
 	Root string `json:"root"`
-	// Supported 为 false 时前端把两个按钮都禁掉并说明原因。
+	// Supported 为 false 时前端把三个安装按钮都禁掉并说明原因。
 	Supported bool         `json:"supported"`
 	Node      NodeStatus   `json:"node"`
 	Python    PythonStatus `json:"python"`
-	Phase     string       `json:"phase"`
-	Note      string       `json:"note"`
-	Error     string       `json:"error"`
-	Running   bool         `json:"running"`
+	// Install 是三个步骤各自的进度 / 错误（互不影响）。
+	Install InstallStatus `json:"install"`
+	// Running 表示**任一步骤**在跑——前端据此决定要不要轮询。
+	Running bool `json:"running"`
 	// Needed 表示「该装而没装」——界面据此在对话页顶部挂一条常驻提示。
 	//
 	// 由后端算而不是前端拼：这个判定要对齐后端的实际行为（没装时 PathDirs()
@@ -218,12 +239,22 @@ type Status struct {
 	Needed bool `json:"needed"`
 }
 
+// 三个可独立安装的步骤。字符串同时是接口参数与 InstallStatus 的键名。
+//
+// **依赖顺序是 python → libs**：库装在 venv 里，venv 由托管的 CPython 建出来。
+// node 与它们无关（它在自己那份 tarball 里自带 npm）。
+const (
+	TargetNode   = "node"
+	TargetPython = "python"
+	TargetLibs   = "libs"
+)
+
 // Manager 管理两个运行时。并发安全。
 type Manager struct {
 	root string
 
 	mu       sync.Mutex
-	job      *installJob
+	jobs     map[string]*installJob
 	readyHks []func()
 	// pyPkgs 是要装进 venv 的库（由装配层通过 SetPyPackages 提供）。
 	pyPkgs []PyPkg
@@ -240,6 +271,17 @@ type installJob struct {
 	err     string
 	running bool
 	cancel  context.CancelFunc
+}
+
+// stepStatus 把 job 摊成对外的快照；job 缺席时按「磁盘上装没装」给一个静态答案。
+func stepStatus(job *installJob, installed bool) JobStatus {
+	if job == nil {
+		if installed {
+			return JobStatus{Phase: PhaseDone}
+		}
+		return JobStatus{}
+	}
+	return JobStatus{Phase: job.phase, Note: job.note, Error: job.err, Running: job.running}
 }
 
 // SetProxySource 接上「当前代理」的取值函数（与其它托管组件同一条口径）。
@@ -263,7 +305,7 @@ func Open(root string) (*Manager, error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		return nil, fmt.Errorf("runtimebin: 创建运行时目录: %w", err)
 	}
-	return &Manager{root: root}, nil
+	return &Manager{root: root, jobs: map[string]*installJob{}}, nil
 }
 
 // Root 返回运行时根目录。
@@ -372,19 +414,25 @@ func (m *Manager) PathDirs() []string {
 // Status 返回当前快照。
 func (m *Manager) Status() Status {
 	m.mu.Lock()
-	var snap installJob
-	has := m.job != nil
-	if has {
-		snap = *m.job
+	var snaps map[string]installJob
+	if len(m.jobs) > 0 {
+		snaps = make(map[string]installJob, len(m.jobs))
+		for k, v := range m.jobs {
+			snaps[k] = *v
+		}
 	}
 	m.mu.Unlock()
+
+	nodeInstalled := m.NodeInstalled()
+	pyInstalled := m.PyInstalled()
+	venvInstalled := pyInstalled && m.VenvInstalled()
 
 	st := Status{
 		Root:      m.root,
 		Supported: Supported(),
 		Node: NodeStatus{
 			Version:   NodeVersion,
-			Installed: m.NodeInstalled(),
+			Installed: nodeInstalled,
 			Path:      m.NodeBin(),
 			NpmPath:   m.NpmBin(),
 		},
@@ -392,7 +440,7 @@ func (m *Manager) Status() Status {
 			UVVersion: UVVersion,
 			PyVersion: PythonVersion,
 			UVPath:    m.UVBin(),
-			Installed: m.PyInstalled(),
+			Installed: pyInstalled,
 			Path:      m.PyBin(),
 			Venv:      m.VenvPython(),
 		},
@@ -403,19 +451,23 @@ func (m *Manager) Status() Status {
 	}
 	if st.Python.Installed {
 		st.Python.SizeBytes = dirSize(m.PyRuntimeDir()) + dirSize(m.VenvDir())
-		st.Python.VenvInstalled = m.VenvInstalled()
+		st.Python.VenvInstalled = venvInstalled
 	}
 	st.Needed = st.Supported && !(st.Node.Installed && st.Python.Installed && st.Python.VenvInstalled)
-	if has {
-		st.Running = snap.running
-		if snap.phase != "" {
-			st.Phase = snap.phase
+
+	// 三步各自报各自的进度与错误（见 JobStatus 的说明）。
+	step := func(target string, installed bool) JobStatus {
+		if s, ok := snaps[target]; ok {
+			return stepStatus(&s, installed)
 		}
-		st.Note = snap.note
-		st.Error = snap.err
-	} else if st.Node.Installed && st.Python.Installed && st.Python.VenvInstalled {
-		st.Phase = PhaseDone
+		return stepStatus(nil, installed)
 	}
+	st.Install = InstallStatus{
+		Node:   step(TargetNode, st.Node.Installed),
+		Python: step(TargetPython, st.Python.Installed),
+		Libs:   step(TargetLibs, st.Python.VenvInstalled),
+	}
+	st.Running = st.Install.Node.Running || st.Install.Python.Running || st.Install.Libs.Running
 	return st
 }
 
@@ -582,27 +634,54 @@ func (m *Manager) PruneStale() ([]string, error) {
 	return stale, nil
 }
 
-// RemoveAll 删掉整个运行时目录（两个运行时一起）。
-func (m *Manager) RemoveAll() error {
+// Remove 删掉**某一步骤**的东西。
+//
+// 分步骤删是为了和分步骤装对齐：只重装 Python 库时不该把 node 也删掉，
+// 而重装 node 时也不该连带清掉 venv（那会让 Office 生成文档跟着坏掉）。
+//
+// libs 只删 venv、**不动解释器**；python 删解释器与 venv（venv 指向它，
+// 留着就是个指向空目录的坏环境）。
+func (m *Manager) Remove(target string) error {
 	if m.Busy() {
 		return ErrBusy
 	}
-	for _, p := range []string{
-		filepath.Join(m.root, "node"),
-		filepath.Join(m.root, "python"),
-	} {
+	var paths []string
+	switch target {
+	case TargetNode:
+		paths = []string{filepath.Join(m.root, "node")}
+	case TargetPython:
+		paths = []string{filepath.Join(m.root, "python")}
+	case TargetLibs:
+		paths = []string{m.VenvDir()}
+	default:
+		return ErrBadTarget
+	}
+	for _, p := range paths {
 		if err := os.RemoveAll(p); err != nil {
 			return fmt.Errorf("runtimebin: 删除运行时: %w", err)
 		}
 	}
+	if target == TargetPython {
+		// 解释器目录被删之后，缓存下来的 override 就是一条死路径。
+		// **只在删 python 时清**：删库（libs）不碰解释器，清掉它会让 PyInstalled
+		// 退回按钉死的目录名判定，补丁号不一致的机器上会误报「未安装」。
+		m.mu.Lock()
+		m.pyDirOverride = ""
+		m.mu.Unlock()
+	}
 	return nil
 }
 
-// Busy 报告是否有安装任务在跑。
+// Busy 报告是否有安装任务在跑（任一步骤）。
 func (m *Manager) Busy() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.job != nil && m.job.running
+	for _, j := range m.jobs {
+		if j.running {
+			return true
+		}
+	}
+	return false
 }
 
 // SetReadyHook 接上「安装完成」的回调（装配层用它同步 MCP 注册 / 重启提示）。
