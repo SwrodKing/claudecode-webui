@@ -355,7 +355,7 @@ export function GitPanel({ cwd, active }: Props) {
                 void selectRepo(r.root);
               }}
               title={r.path ? `${r.path}${r.nested ? t("（嵌套仓库）", " (nested repo)") : ""}` : t("工作区根", "Workspace root")}
-              className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${
+              className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] pointer-coarse:px-2.5 pointer-coarse:py-1 pointer-coarse:text-[12px] ${
                 r.root === repoRoot ? "bg-panel-strong font-medium text-ink" : "text-muted hover:bg-black/[0.03] hover:text-ink"
               }`}
             >
@@ -366,7 +366,7 @@ export function GitPanel({ cwd, active }: Props) {
         </div>
       )}
 
-      <div className="flex h-[42px] shrink-0 items-center gap-1 border-b border-line px-2">
+      <div className="flex h-[42px] shrink-0 items-center gap-1 border-b border-line px-2 pointer-coarse:h-[48px]">
         <button
           type="button"
           onClick={() => {
@@ -375,7 +375,7 @@ export function GitPanel({ cwd, active }: Props) {
             setDiff(null);
           }}
           aria-pressed={mode === "changes" && diff?.kind !== "commit"}
-          className={`rounded-md px-2 py-1 text-[11.5px] ${
+          className={`rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
             mode === "changes" && diff?.kind !== "commit" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
           }`}
         >
@@ -392,7 +392,7 @@ export function GitPanel({ cwd, active }: Props) {
             setDiff(null);
           }}
           aria-pressed={mode === "history"}
-          className={`rounded-md px-2 py-1 text-[11.5px] ${
+          className={`rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
             mode === "history" ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
           }`}
         >
@@ -402,12 +402,12 @@ export function GitPanel({ cwd, active }: Props) {
           type="button"
           onClick={pullRemote}
           disabled={busy || !git?.upstream || git?.detached || groups.conflicts.length > 0}
-          className="ml-auto rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-35"
+          className="ml-auto rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-35 pointer-coarse:p-2"
           aria-label={t("拉取", "Pull")}
           aria-busy={busy || undefined}
           title={!git?.upstream ? t("没有上游分支，无法拉取", "No upstream branch to pull") : t("拉取", "Pull")}
         >
-          <IconSync size={14} />
+          <IconSync size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
         </button>
         <button
           type="button"
@@ -415,11 +415,11 @@ export function GitPanel({ cwd, active }: Props) {
             void refreshGit();
             if (mode === "history") void loadLog();
           }}
-          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
           aria-label={t("刷新 Git 状态", "Refresh git status")}
           title={t("刷新", "Refresh")}
         >
-          <IconRetry size={14} className={gitLoading ? "opacity-50" : undefined} />
+          <IconRetry size={14} className={`pointer-coarse:h-4 pointer-coarse:w-4 ${gitLoading ? "opacity-50" : ""}`} />
         </button>
       </div>
 
@@ -489,7 +489,7 @@ export function GitPanel({ cwd, active }: Props) {
                 }}
                 rows={3}
                 placeholder={t("提交信息（Ctrl/⌘ + Enter 提交）", "Commit message (Ctrl/⌘ + Enter)")}
-                className="w-full resize-y rounded-lg border border-line-strong bg-canvas px-2 py-1.5 font-mono text-[11.5px] leading-relaxed text-ink outline-none placeholder:text-faint focus:border-brand/60"
+                className="w-full resize-y rounded-lg border border-line-strong bg-canvas px-2 py-1.5 font-mono text-[11.5px] leading-relaxed text-ink outline-none placeholder:text-faint focus:border-brand/60 pointer-coarse:px-2.5 pointer-coarse:py-2 pointer-coarse:text-[12.5px]"
               />
               <div className="mt-1.5 flex items-center gap-2">
                 <span className="min-w-0 truncate text-[10px] text-faint">
@@ -503,7 +503,7 @@ export function GitPanel({ cwd, active }: Props) {
                   type="button"
                   onClick={() => void submit()}
                   disabled={busy || !message.trim() || stagedCount === 0 || groups.conflicts.length > 0}
-                  className="ml-auto shrink-0 rounded-lg bg-ink px-3 py-1.5 text-[11.5px] font-medium text-canvas hover:opacity-90 disabled:opacity-35"
+                  className="ml-auto shrink-0 rounded-lg bg-ink px-3 py-1.5 text-[11.5px] font-medium text-canvas hover:opacity-90 disabled:opacity-35 pointer-coarse:px-3.5 pointer-coarse:py-2 pointer-coarse:text-[12.5px]"
                 >
                   {committing ? t("提交中…", "Committing…") : t("提交", "Commit")}
                 </button>
@@ -613,7 +613,7 @@ export function GitPanel({ cwd, active }: Props) {
       {repo && !diff && (
         <div className="shrink-0 border-t border-line px-2 py-1.5">
           <div className="flex items-center gap-1.5">
-            <IconGitBranch size={13} className="shrink-0 text-muted" />
+            <IconGitBranch size={13} className="shrink-0 text-muted pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
             {/* 分支胶囊按内容收窄：整行拉满会把下面一行挤成两截，也点不出「这是个下拉」。 */}
             <span className="min-w-0 max-w-[10rem]">
               <Select
@@ -659,15 +659,15 @@ function ChangeGroup({ title, rows, side, busy, active, onOpen, onStage, onUnsta
 
   return (
     <section className="border-b border-line/70">
-      <div className="sticky top-0 z-10 flex items-center gap-1 bg-canvas/95 px-2 py-1.5 backdrop-blur">
+      <div className="sticky top-0 z-10 flex items-center gap-1 bg-canvas/95 px-2 py-1.5 backdrop-blur pointer-coarse:py-2">
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
           className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
           aria-expanded={open}
         >
-          <span className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-wide text-muted">{title}</span>
-          <span className="shrink-0 rounded-full bg-panel-strong px-1.5 text-[10px] text-muted">{rows.length}</span>
+          <span className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-wide text-muted pointer-coarse:text-[12px]">{title}</span>
+          <span className="shrink-0 rounded-full bg-panel-strong px-1.5 text-[10px] text-muted pointer-coarse:text-[11px]">{rows.length}</span>
           {side !== "conflict" && (additions > 0 || deletions > 0) && (
             <span className="shrink-0 font-mono text-[9.5px]">
               <LineCounts counts={{ additions, deletions }} />
@@ -679,11 +679,11 @@ function ChangeGroup({ title, rows, side, busy, active, onOpen, onStage, onUnsta
             type="button"
             disabled={busy}
             onClick={onUnstageAll}
-            className="rounded p-1 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-40"
+            className="rounded p-1 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-40 pointer-coarse:p-1.5"
             aria-label={t("全部取消暂存", "Unstage all")}
             title={t("全部取消暂存", "Unstage all")}
           >
-            <IconMinus size={13} />
+            <IconMinus size={13} className="pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
           </button>
         )}
         {side === "unstaged" && onStageAll && (
@@ -691,11 +691,11 @@ function ChangeGroup({ title, rows, side, busy, active, onOpen, onStage, onUnsta
             type="button"
             disabled={busy}
             onClick={onStageAll}
-            className="rounded p-1 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-40"
+            className="rounded p-1 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-40 pointer-coarse:p-1.5"
             aria-label={t("全部暂存", "Stage all")}
             title={t("全部暂存", "Stage all")}
           >
-            <IconPlus size={13} />
+            <IconPlus size={13} className="pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
           </button>
         )}
       </div>
@@ -715,16 +715,16 @@ function ChangeGroup({ title, rows, side, busy, active, onOpen, onStage, onUnsta
                   type="button"
                   onClick={() => onOpen(row)}
                   title={row.entry.path}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-[3px] text-left hover:bg-black/[0.035]"
+                  className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-[3px] text-left hover:bg-black/[0.035] pointer-coarse:py-2"
                 >
-                  <FileIcon name={name} size={13} className="shrink-0" />
+                  <FileIcon name={name} size={13} className="shrink-0 pointer-coarse:h-[16px] pointer-coarse:w-[16px]" />
                   <span
-                    className={`inline-flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-[4px] border border-line-strong bg-panel font-mono text-[10px] font-semibold ${TONE_TEXT[row.status.tone]}`}
+                    className={`inline-flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-[4px] border border-line-strong bg-panel font-mono text-[10px] font-semibold pointer-coarse:h-5 pointer-coarse:w-5 ${TONE_TEXT[row.status.tone]}`}
                     aria-hidden="true"
                   >
                     {row.status.letter}
                   </span>
-                  <span className="min-w-0 truncate text-[11.5px] text-ink-2">
+                  <span className="min-w-0 truncate text-[11.5px] text-ink-2 pointer-coarse:text-[12.5px]">
                     {dir && <span className="text-faint">{dir}</span>}
                     <span className="text-ink">{name}</span>
                   </span>
@@ -740,11 +740,11 @@ function ChangeGroup({ title, rows, side, busy, active, onOpen, onStage, onUnsta
                       type="button"
                       disabled={busy}
                       onClick={() => onUnstage(row.entry.path)}
-                      className="rounded p-1 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-40"
+                      className="rounded p-1 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-40 pointer-coarse:p-1.5"
                       aria-label={`${t("取消暂存", "Unstage")} ${row.entry.path}`}
                       title={t("取消暂存", "Unstage")}
                     >
-                      <IconMinus size={12} />
+                      <IconMinus size={12} className="pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
                     </button>
                   )}
                   {side === "unstaged" && onStage && (
@@ -752,11 +752,11 @@ function ChangeGroup({ title, rows, side, busy, active, onOpen, onStage, onUnsta
                       type="button"
                       disabled={busy}
                       onClick={() => onStage(row.entry.path)}
-                      className="rounded p-1 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-40"
+                      className="rounded p-1 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-40 pointer-coarse:p-1.5"
                       aria-label={`${t("暂存", "Stage")} ${row.entry.path}`}
                       title={t("暂存", "Stage")}
                     >
-                      <IconPlus size={12} />
+                      <IconPlus size={12} className="pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
                     </button>
                   )}
                   {side === "unstaged" && onDiscard && row.entry.xy !== "??" && (
@@ -764,11 +764,11 @@ function ChangeGroup({ title, rows, side, busy, active, onOpen, onStage, onUnsta
                       type="button"
                       disabled={busy}
                       onClick={() => onDiscard(row)}
-                      className="rounded p-1 text-muted hover:bg-danger/10 hover:text-danger disabled:opacity-40"
+                      className="rounded p-1 text-muted hover:bg-danger/10 hover:text-danger disabled:opacity-40 pointer-coarse:p-1.5"
                       aria-label={`${t("丢弃改动", "Discard changes")} ${row.entry.path}`}
                       title={t("丢弃改动", "Discard changes")}
                     >
-                      <IconTrash size={12} />
+                      <IconTrash size={12} className="pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
                     </button>
                   )}
                 </div>
@@ -831,11 +831,11 @@ const laneTone = (colorIndex: number) => ((colorIndex % LANE_COLORS) + LANE_COLO
 function RefBadge({ pill, wide = false }: { pill: RefPill; wide?: boolean }) {
   return (
     <span
-      className={`flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-brand/12 px-1.5 text-[9.5px] leading-[14px] text-brand ${
+      className={`flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-full bg-brand/12 px-1.5 text-[9.5px] leading-[14px] text-brand pointer-coarse:px-2 pointer-coarse:text-[11px] pointer-coarse:leading-[17px] ${
         wide ? "max-w-[100vw]" : "max-w-full"
       }`}
     >
-      {pill.current && <IconCheck size={9} className="shrink-0" />}
+      {pill.current && <IconCheck size={9} className="shrink-0 pointer-coarse:h-3 pointer-coarse:w-3" />}
       <span className="min-w-0 truncate">{pill.name}</span>
     </span>
   );
@@ -897,7 +897,7 @@ function CommitHoverPreview({ anchor, entry, pills }: { anchor: HTMLElement; ent
       style={{ left: pos.left, top: pos.top, width: pos.width, maxHeight: pos.maxHeight }}
       className="pointer-events-none fixed z-[70] overflow-y-auto rounded-xl border border-line bg-canvas p-2.5 shadow-soft"
     >
-      <p className="break-words text-[12px] font-medium leading-snug text-ink">
+      <p className="break-words text-[12px] font-medium leading-snug text-ink pointer-coarse:text-[13px]">
         {entry.subject || t("（无提交信息）", "(no subject)")}
       </p>
       {pills.length > 0 && (
@@ -910,12 +910,12 @@ function CommitHoverPreview({ anchor, entry, pills }: { anchor: HTMLElement; ent
           ))}
         </div>
       )}
-      <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 text-[10.5px] text-faint">
+      <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 text-[10.5px] text-faint pointer-coarse:text-[11.5px]">
         <span className="text-ink-2">{entry.author}</span>
         {/* 完整时间（含时区）：卡片存在的意义之一就是不看 `2026-12-06 11:5…` 猜是哪天。 */}
-        <span className="font-mono text-[10px]">{entry.date}</span>
+        <span className="font-mono text-[10px] pointer-coarse:text-[11px]">{entry.date}</span>
       </p>
-      <p className="mt-1 break-all font-mono text-[10.5px] text-faint">{entry.hash_full || entry.hash}</p>
+      <p className="mt-1 break-all font-mono text-[10.5px] text-faint pointer-coarse:text-[11.5px]">{entry.hash_full || entry.hash}</p>
     </div>,
     document.body,
   );
@@ -974,7 +974,7 @@ function HistoryRow({ entry, row, tone, graphWidth, pills, stacked, onOpen, onEn
       onFocus={onFocus}
       // `relative` 是 SVG 的定位基准；`minHeight` 只兜底一个下限（没有胶囊的行也
       // 不会比原来矮）；左侧 padding 让出泳道宽度。
-      className="relative flex w-full items-center gap-1.5 py-1 pr-2.5 text-left hover:bg-black/[0.035]"
+      className="relative flex w-full items-center gap-1.5 py-1 pr-2.5 text-left hover:bg-black/[0.035] pointer-coarse:py-2"
       style={{ minHeight: HISTORY_ROW_HEIGHT, paddingLeft: graphWidth + 4 }}
     >
       <svg
@@ -1009,11 +1009,11 @@ function HistoryRow({ entry, row, tone, graphWidth, pills, stacked, onOpen, onEn
           {!stacked && pills.map((pill) => <RefBadge key={`${pill.kind}:${pill.name}`} pill={pill} />)}
           {/* `flex-1` 不能省：胶囊是 `shrink-0`，标题必须是那个唯一让位的元素，
               否则整行溢出面板、把右边的滚动条挤出去。 */}
-          <span className="min-w-0 flex-1 truncate text-[11.5px] leading-[15px] text-ink">
+          <span className="min-w-0 flex-1 truncate text-[11.5px] leading-[15px] text-ink pointer-coarse:text-[12.5px] pointer-coarse:leading-[17px]">
             {entry.subject || t("（无提交信息）", "(no subject)")}
           </span>
         </span>
-        <span className="flex min-w-0 items-center gap-1 text-[9.5px] leading-[13px] text-faint">
+        <span className="flex min-w-0 items-center gap-1 text-[9.5px] leading-[13px] text-faint pointer-coarse:text-[11px] pointer-coarse:leading-[15px]">
           <span className="shrink-0 font-mono">{entry.hash}</span>
           <span className="shrink-0">·</span>
           <span className="truncate">{entry.author}</span>
@@ -1184,18 +1184,18 @@ function DiffBody({ lines, busy, wrap }: DiffBodyProps) {
   }
   return (
     <>
-      <div className={`py-1 font-mono text-[11px] leading-[1.55] ${wrap ? "" : "min-w-max"}`}>
+      <div className={`py-1 font-mono text-[11px] leading-[1.55] pointer-coarse:text-[12px] pointer-coarse:leading-[1.6] ${wrap ? "" : "min-w-max"}`}>
         {shown.map((line, i) => {
           if (line.kind === "hunk") {
             return (
-              <div key={i} className={`${codeWrap} bg-brand/[0.07] px-2 py-0.5 text-[10.5px] text-brand`}>
+              <div key={i} className={`${codeWrap} bg-brand/[0.07] px-2 py-0.5 text-[10.5px] text-brand pointer-coarse:text-[11.5px]`}>
                 {line.text}
               </div>
             );
           }
           if (line.kind === "meta") {
             return (
-              <div key={i} className={`${codeWrap} px-2 py-0.5 text-[10px] text-faint`}>
+              <div key={i} className={`${codeWrap} px-2 py-0.5 text-[10px] text-faint pointer-coarse:text-[11px]`}>
                 {line.text}
               </div>
             );
@@ -1204,8 +1204,8 @@ function DiffBody({ lines, busy, wrap }: DiffBodyProps) {
           const del = line.kind === "del";
           return (
             <div key={i} className={`flex ${add ? "bg-emerald-500/[0.09]" : del ? "bg-rose-500/[0.09]" : ""}`}>
-              <span className="w-9 shrink-0 select-none pr-1.5 text-right text-[9.5px] text-faint">{line.oldNo ?? ""}</span>
-              <span className="w-9 shrink-0 select-none pr-1.5 text-right text-[9.5px] text-faint">{line.newNo ?? ""}</span>
+              <span className="w-9 shrink-0 select-none pr-1.5 text-right text-[9.5px] text-faint pointer-coarse:w-11 pointer-coarse:text-[11px]">{line.oldNo ?? ""}</span>
+              <span className="w-9 shrink-0 select-none pr-1.5 text-right text-[9.5px] text-faint pointer-coarse:w-11 pointer-coarse:text-[11px]">{line.newNo ?? ""}</span>
               <span className={`w-3 shrink-0 select-none text-center ${add ? "text-ok" : del ? "text-danger" : "text-faint"}`}>
                 {add ? "+" : del ? "−" : " "}
               </span>
@@ -1242,22 +1242,22 @@ function DiffView({ title, subtitle, text, busy, wrap, onToggleWrap, onBack }: D
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 items-start gap-1 border-b border-line px-2 py-1.5">
+      <div className="flex shrink-0 items-start gap-1 border-b border-line px-2 py-1.5 pointer-coarse:py-2">
         <button
           type="button"
           onClick={onBack}
-          className="mt-0.5 rounded-md p-1 text-muted hover:bg-black/5 hover:text-ink"
+          className="mt-0.5 rounded-md p-1 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-1.5"
           aria-label={t("返回", "Back")}
           title={t("返回", "Back")}
         >
-          <IconChevronLeft size={15} />
+          <IconChevronLeft size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
         </button>
         <div className="min-w-0 flex-1">
-          <p className="flex min-w-0 items-center gap-1.5 truncate text-[11.5px] font-medium text-ink" title={title}>
-            <FileIcon name={title} size={13} className="shrink-0" />
+          <p className="flex min-w-0 items-center gap-1.5 truncate text-[11.5px] font-medium text-ink pointer-coarse:text-[12.5px]" title={title}>
+            <FileIcon name={title} size={13} className="shrink-0 pointer-coarse:h-[16px] pointer-coarse:w-[16px]" />
             <span className="truncate">{title}</span>
           </p>
-          <p className="mt-0.5 flex items-center gap-1.5 truncate text-[9.5px] text-faint">
+          <p className="mt-0.5 flex items-center gap-1.5 truncate text-[9.5px] text-faint pointer-coarse:text-[11px]">
             <span className="truncate">{subtitle}</span>
             {lines.length > 0 && (
               <span className="shrink-0 font-mono">
@@ -1312,15 +1312,15 @@ function CommitView({ commit, busy, wrap, onToggleWrap, onBack }: CommitViewProp
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 items-center gap-1 border-b border-line px-2">
+      <div className="flex shrink-0 items-center gap-1 border-b border-line px-2 pointer-coarse:py-1">
         <button
           type="button"
           onClick={onBack}
-          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
           aria-label={t("返回", "Back")}
           title={t("返回", "Back")}
         >
-          <IconChevronLeft size={15} />
+          <IconChevronLeft size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
         </button>
         {(["details", "diff"] as const).map((id) => (
           <button
@@ -1328,7 +1328,7 @@ function CommitView({ commit, busy, wrap, onToggleWrap, onBack }: CommitViewProp
             type="button"
             onClick={() => setTab(id)}
             aria-pressed={tab === id}
-            className={`rounded-md px-2 py-1 text-[11.5px] ${
+            className={`rounded-md px-2 py-1 text-[11.5px] pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px] ${
               tab === id ? "bg-panel-strong font-medium text-ink" : "text-muted hover:text-ink"
             }`}
           >
@@ -1377,10 +1377,10 @@ function CommitDetails({
 
   return (
     <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto px-3 py-3">
-      <p className="text-[13px] font-semibold leading-relaxed text-ink">
+      <p className="text-[13px] font-semibold leading-relaxed text-ink pointer-coarse:text-[14px]">
         {commit.subject || t("（无提交信息）", "(no subject)")}
       </p>
-      <dl className="mt-3 space-y-1.5 text-[11.5px]">
+      <dl className="mt-3 space-y-1.5 text-[11.5px] pointer-coarse:text-[12.5px]">
         <div className="flex items-start gap-2">
           <dt className="w-14 shrink-0 text-faint">{t("作者", "Author")}</dt>
           <dd className="min-w-0 flex-1 break-words text-ink-2">

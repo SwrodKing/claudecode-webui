@@ -358,13 +358,21 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
           预览自己有一条标题栏（文件名 + 目录 + 体积 + 各种开关 + 返回键），两条叠在一起时
           下面那条说的是文件、上面那条说的是工作区，而它上面的三颗按钮（搜索、隐藏项、刷新）
           此刻全都作用在已经被盖住的树上——点了没有任何可见的反应。 */}
+      {/* 触屏（手机 / 平板）上这一整页大一档：行高、图标、按钮命中区。
+          判据是 `pointer: coarse` 而不是宽度断点——侧栏在 1000px 以下虽然变成浮层，
+          但窄窗口里的鼠标照样有 hover、也点得准，需要更大命中区的只有手指
+          （与 `styles.css` 里「触屏输入框 16px」同一条判据）。
+          数字口径：树行高 24px → 34px（`py-[3px]` → `py-2`）、主文字 12 → 13、
+          图标 14 → 16/18、页头 42 → 48、搜索行 38 → 44；
+          命中区：页头按钮 26 → 32（`p-1.5` → `p-2`），行尾「更多」17 → 32
+          （桌面 p-0.5，它靠 hover 才显形，触屏上一直可见、要当主按钮对待）。 */}
       {!selected && (
         <>
-        <div className="flex h-[42px] shrink-0 items-center gap-1 border-b border-line px-2">
-          <FolderIcon open size={14} className="ml-1 shrink-0" />
+        <div className="flex h-[42px] shrink-0 items-center gap-1 border-b border-line px-2 pointer-coarse:h-[48px]">
+          <FolderIcon open size={14} className="ml-1 shrink-0 pointer-coarse:h-4 pointer-coarse:w-4" />
           {/* 完整工作区路径（对齐 DSH 的文件页头）：宽度不够时从**开头**省略，
               保留末尾几段——路径越长，用户越关心的是最后那几级目录。 */}
-          <div className="path-start-ellipsis min-w-0 flex-1 text-[12px] font-medium text-ink" title={cwd} data-files-path>
+          <div className="path-start-ellipsis min-w-0 flex-1 text-[12px] font-medium text-ink pointer-coarse:text-[13px]" title={cwd} data-files-path>
             <span>{cwd}</span>
           </div>
           <div className="ml-auto flex shrink-0 items-center gap-0.5">
@@ -376,38 +384,42 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
                   return !open;
                 });
               }}
-              className={`rounded-md p-1.5 hover:bg-black/5 ${searchOpen ? "text-brand" : "text-muted hover:text-ink"}`}
+              className={`rounded-md p-1.5 hover:bg-black/5 pointer-coarse:p-2 ${searchOpen ? "text-brand" : "text-muted hover:text-ink"}`}
               aria-label={searchOpen ? t("关闭搜索", "Close search") : t("搜索工作区文件", "Search workspace files")}
               aria-pressed={searchOpen}
               title={t("搜索工作区文件", "Search workspace files")}
             >
-              <IconSearch size={14} />
+              <IconSearch size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
             </button>
             <button
               type="button"
               onClick={() => void setHidden(!hidden)}
-              className={`rounded-md p-1.5 hover:bg-black/5 ${hidden ? "text-brand" : "text-muted hover:text-ink"}`}
+              className={`rounded-md p-1.5 hover:bg-black/5 pointer-coarse:p-2 ${hidden ? "text-brand" : "text-muted hover:text-ink"}`}
               aria-label={hidden ? t("不显示隐藏文件", "Hide hidden files") : t("显示隐藏文件", "Show hidden files")}
               aria-pressed={hidden}
               title={hidden ? t("不显示隐藏文件", "Hide hidden files") : t("显示隐藏文件", "Show hidden files")}
             >
-              {hidden ? <IconEye size={14} /> : <IconEyeOff size={14} />}
+              {hidden ? (
+                <IconEye size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
+              ) : (
+                <IconEyeOff size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
+              )}
             </button>
             <button
               type="button"
               onClick={() => void reloadTree()}
-              className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+              className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
               aria-label={t("刷新文件树", "Refresh files")}
               title={t("刷新", "Refresh")}
             >
-              <IconRetry size={14} />
+              <IconRetry size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
             </button>
           </div>
         </div>
 
         {searchOpen && (
-          <div className="flex h-[38px] shrink-0 items-center gap-1.5 border-b border-line px-2">
-            <IconSearch size={13} className="shrink-0 text-faint" />
+          <div className="flex h-[38px] shrink-0 items-center gap-1.5 border-b border-line px-2 pointer-coarse:h-[44px]">
+            <IconSearch size={13} className="shrink-0 text-faint pointer-coarse:h-4 pointer-coarse:w-4" />
             <input
               ref={searchInput}
               value={query}
@@ -424,17 +436,17 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
               }}
               placeholder={t("搜索文件名称或路径", "Search file names or paths")}
               aria-label={t("搜索工作区文件", "Search workspace files")}
-              className="min-w-0 flex-1 bg-transparent text-[12px] text-ink outline-none placeholder:text-faint"
+              className="min-w-0 flex-1 bg-transparent text-[12px] text-ink outline-none placeholder:text-faint pointer-coarse:text-[13px]"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery("")}
-                className="shrink-0 rounded p-0.5 text-faint hover:bg-black/5 hover:text-ink"
+                className="shrink-0 rounded p-0.5 text-faint hover:bg-black/5 hover:text-ink pointer-coarse:p-1.5"
                 aria-label={t("清空搜索", "Clear search")}
                 title={t("清空", "Clear")}
               >
-                <IconClose size={12} />
+                <IconClose size={12} className="pointer-coarse:h-4 pointer-coarse:w-4" />
               </button>
             )}
           </div>
@@ -466,17 +478,17 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
                   type="button"
                   onClick={() => openResult(entry)}
                   title={entry.path}
-                  className="flex w-full min-w-0 items-center gap-1.5 rounded-md py-[3px] pl-2 pr-1.5 text-left transition hover:bg-black/[0.045]"
+                  className="flex w-full min-w-0 items-center gap-1.5 rounded-md py-[3px] pl-2 pr-1.5 text-left transition hover:bg-black/[0.045] pointer-coarse:py-2"
                 >
                   {entry.type === "dir" ? (
-                    <FolderIcon size={14} className="shrink-0" />
+                    <FolderIcon size={14} className="shrink-0 pointer-coarse:h-[18px] pointer-coarse:w-[18px]" />
                   ) : (
-                    <FileIcon name={entry.name} size={14} className="shrink-0" />
+                    <FileIcon name={entry.name} size={14} className="shrink-0 pointer-coarse:h-[18px] pointer-coarse:w-[18px]" />
                   )}
-                  <span className="max-w-[70%] shrink-0 truncate text-[12px] text-ink-2">{entry.name}</span>
-                  {dir && <span className="min-w-0 flex-1 truncate text-[10.5px] text-faint">{dir}</span>}
+                  <span className="max-w-[70%] shrink-0 truncate text-[12px] text-ink-2 pointer-coarse:text-[13px]">{entry.name}</span>
+                  {dir && <span className="min-w-0 flex-1 truncate text-[10.5px] text-faint pointer-coarse:text-[11.5px]">{dir}</span>}
                   {entry.type === "file" && entry.size ? (
-                    <span className="ml-auto shrink-0 text-[10px] text-faint">{formatBytes(entry.size)}</span>
+                    <span className="ml-auto shrink-0 text-[10px] text-faint pointer-coarse:text-[11px]">{formatBytes(entry.size)}</span>
                   ) : null}
                 </button>
               );
@@ -517,7 +529,11 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
               loadDir={loadDir}
               reveal={reveal}
               onOpenFile={openFile}
-              onMenu={(e, entry) => setRowMenu({ anchor: e.currentTarget, entry })}
+              onMenu={(e, entry) => {
+                // 循环开合：同一行的「⋯」再点一下要收起来（换一行则换锚点、保持开着）。
+                const anchor = e.currentTarget;
+                setRowMenu((prev) => (prev?.anchor === anchor ? null : { anchor, entry }));
+              }}
             />
           ))}
           {truncated[""] && (
@@ -607,21 +623,27 @@ function TreeNode({ entry, depth, levels, loading, errors, loadDir, reveal, onOp
         }}
         disabled={disabled}
         title={entry.path}
-        className="flex min-w-0 flex-1 items-center gap-1 rounded-md py-[3px] pr-1.5 text-left text-ink-2 transition hover:bg-black/[0.045] disabled:cursor-not-allowed disabled:opacity-40"
+        className="flex min-w-0 flex-1 items-center gap-1 rounded-md py-[3px] pr-1.5 text-left text-ink-2 transition hover:bg-black/[0.045] pointer-coarse:py-2 pointer-coarse:pr-2 disabled:cursor-not-allowed disabled:opacity-40"
         style={{ paddingLeft: 4 + depth * 13 }}
       >
-        <span className="flex w-3.5 shrink-0 items-center justify-center text-faint">
-          {isDir ? open ? <IconChevronDown size={12} /> : <IconChevronRight size={12} /> : null}
+        <span className="flex w-3.5 shrink-0 items-center justify-center text-faint pointer-coarse:w-4">
+          {isDir ? (
+            open ? (
+              <IconChevronDown size={12} className="pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
+            ) : (
+              <IconChevronRight size={12} className="pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
+            )
+          ) : null}
         </span>
         {isDir ? (
-          <FolderIcon open={open} size={14} className="shrink-0" />
+          <FolderIcon open={open} size={14} className="shrink-0 pointer-coarse:h-[18px] pointer-coarse:w-[18px]" />
         ) : (
-          <FileIcon name={entry.name} size={14} className="shrink-0" />
+          <FileIcon name={entry.name} size={14} className="shrink-0 pointer-coarse:h-[18px] pointer-coarse:w-[18px]" />
         )}
-        <span className="min-w-0 flex-1 truncate text-[12px]">{entry.name}</span>
+        <span className="min-w-0 flex-1 truncate text-[12px] pointer-coarse:text-[13px]">{entry.name}</span>
         {isDir && isLoading && <span className="shrink-0 text-[10px] text-faint">…</span>}
         {entry.type === "file" && entry.size !== undefined && (
-          <span className="shrink-0 text-[10px] text-faint">{formatBytes(entry.size)}</span>
+          <span className="shrink-0 text-[10px] text-faint pointer-coarse:text-[11px]">{formatBytes(entry.size)}</span>
         )}
         {disabled && <span className="shrink-0 text-[9.5px] text-faint">{t("链接", "link")}</span>}
       </button>
@@ -629,12 +651,12 @@ function TreeNode({ entry, depth, levels, loading, errors, loadDir, reveal, onOp
         <button
           type="button"
           onClick={(e) => onMenu(e, entry)}
-          className="mr-0.5 rounded p-0.5 text-muted opacity-100 transition hover:bg-black/5 hover:text-ink md:opacity-0 md:group-hover/entry:opacity-100 md:group-has-focus-visible/entry:opacity-100"
+          className="mr-0.5 rounded p-0.5 text-muted opacity-100 transition hover:bg-black/5 hover:text-ink pointer-coarse:p-2 md:opacity-0 md:group-hover/entry:opacity-100 md:group-has-focus-visible/entry:opacity-100"
           aria-label={`${t("更多操作", "More actions")} ${entry.name}`}
           aria-haspopup="menu"
           title={t("更多", "More")}
         >
-          <IconMore size={13} />
+          <IconMore size={13} className="pointer-coarse:h-4 pointer-coarse:w-4" />
         </button>
       )}
       </div>

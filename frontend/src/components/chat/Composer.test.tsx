@@ -669,6 +669,39 @@ describe("Composer 草稿", () => {
     expect(inputText()).toBe("新对话页打的字");
   });
 
+  // 用户在左侧栏点了那一行进来，输入框是**刚被 blur 掉的**（桌面）或者压根没转移
+  // 焦点（iOS 点 `<button>` 不给 button 焦点）。切对话要按新草稿重建编辑器，而
+  // Lexical 在那次提交里会给可编辑区补一次 `focus()`（`$updateDOMSelection` 的
+  // 「选区对得上但根元素没焦点」那一支）——手机上就是「点侧栏进对话，软键盘自己
+  // 弹起来」。重建只该换内容，用户没有表达过「我要打字」。
+  it("切对话不抢焦点：进来之后输入框仍是未聚焦的（不弹软键盘）", () => {
+    const { rerender } = render(composerEl({ draftKey: "s1" }));
+    const el = screen.getByLabelText("消息输入框") as HTMLElement;
+    el.focus();
+    typeInto("上一条的草稿");
+    el.blur();
+    expect(document.activeElement).not.toBe(el);
+
+    rerender(composerEl({ draftKey: "s2" }));
+    expect(document.activeElement).not.toBe(el);
+    // 内容照样换过去了（不聚焦 ≠ 不重建）。
+    expect(inputText()).toBe(readDraft("s2"));
+  });
+
+  // 反过来：显式要求聚焦的入口不能受影响。`ComposerEditorHandle.focus()` 走的是
+  // `editor.focus()`，那条路不带 `SKIP_SELECTION_FOCUS_TAG`。
+  //
+  // **这里只能做结构断言**：jsdom 下 `editor.focus()` 本来就不会改 `document.activeElement`
+  // （实测：连改动前的代码也一样是 BODY），断言 DOM 焦点只会写出一条永远跑不过的用例。
+  it("重建用的 skip 标记只加在换内容那一条上，显式 focus 不受影响", () => {
+    render(composerEl({ draftKey: "s1" }));
+    expect(lastEditor()).not.toBeNull();
+    const handle = (globalThis as { __ccwebComposerEditor?: { focus: () => void } }).__ccwebComposerEditor;
+    expect(handle).toBeTruthy();
+    // 句柄仍然对外暴露 focus（`Mod+Alt+E`、插入引用之后都走它）。
+    expect(typeof handle!.focus).toBe("function");
+  });
+
   // 草稿只存正文（见 lib/drafts.ts 的文件头）：附件是 File/base64，既落不了盘也不该
   // 跨对话。不清的话，在 A 里粘贴的一张截图会跟着切到 B，点发送就发到一个完全不相干的
   // 对话里（用户报的「粘贴的图片草稿在切换任意对话时都在输入框」）。
@@ -1168,10 +1201,15 @@ describe("Composer @ 文件引用", () => {
 
     typeAtEnd("@REA");
     await screen.findByText("README.md");
+    // **必须等「加载结束」，不能只等候选出现**：菜单渲染出候选的那一刻 `loading` 还是
+    // true（`.then` 里先 `setEntries`、`.finally` 才 `setLoading(false)`，两次渲染），
+    // 而 `useMention.handleKey` 在 `loading` 期间**故意吞掉 Enter**（候选未就绪时不插
+    // 旧行、也不把半截 `@查询` 发出去）。于是「候选已出现 + 立刻按 Enter」有概率落进
+    // 那个窗口：Enter 被吃掉、正文停在 `@REA`。改前改后都是约 1/10 的失败率，就是这个
+    // 竞态。底部那行提示在 `loading` 时写「加载中…」，是唯一能从外面看到的信号。
+    await screen.findByText("↑↓ 选择 · Tab 进入目录 · Enter 引用 · Esc 关闭");
     pressKey({ key: "Enter" });
 
-    // 用 `waitFor`：插入（`applyDraft` → 重建）是异步提交的，全量并发跑时偶尔
-    // 断言赶在重建落地之前（实测：`expected '@REA' to be '@README.md '`）。
     await waitFor(() => expect(inputText()).toBe("@README.md "));
     expect(onSend).not.toHaveBeenCalled();
   });

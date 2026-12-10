@@ -46,6 +46,22 @@ describe("TopBar 侧栏开关", () => {
   });
 });
 
+// 三栏的表头必须等高：左侧栏品牌行 / 这里 / 右侧栏标签条。触屏上三处一起长到 60px
+// （`pointer-coarse:h-15`），只改其中一处的话三条横线不在一条线上，一眼就看出来。
+describe("TopBar 触屏尺寸与三栏对齐", () => {
+  it("表头与左侧栏、右侧栏标签条同一档（56 → 64），标题与按钮跟着长", () => {
+    const { container } = render(bar({ title: "会话标题" }));
+    const row = container.querySelector("header > div") as HTMLElement;
+    expect(row.className).toContain("h-14");
+    expect(row.className).toContain("pointer-coarse:h-15");
+    // 水平内边距不能跟着触屏放大：它对齐的是左右两栏的左右沿。
+    expect(row.className).toContain("px-3");
+    expect(row.className).not.toContain("pointer-coarse:px-");
+    expect(container.querySelector("h1")!.className).toContain("pointer-coarse:text-[15px]");
+    expect(screen.getByLabelText("打开侧栏").className).toContain("pointer-coarse:p-2");
+  });
+});
+
 describe("TopBar 会话模式标签", () => {
   /**
    * jsdom 不做布局：所有元素的 `getBoundingClientRect` 都是 0，`scrollWidth` 也是 0。
@@ -272,6 +288,47 @@ describe("TopBar 更多菜单", () => {
 
     fireEvent.click(screen.getByLabelText("更多"));
     expect(await screen.findByRole("menuitem", { name: "已下载" })).toBeInTheDocument();
+  });
+
+  // 触发按钮必须是**循环开合**：开着的时候再点同一颗要收起来。写成
+  // `setAnchor(e.currentTarget)` 的版本只有「开」——点外部能关、点自己反而不行，
+  // 读起来就是按钮坏了（用户报的就是这一条）。
+  it("再点一次「更多」把菜单收起来（循环开合）", () => {
+    render(bar({ session: { id: "s1", cwd: "/w", state: "ready" } }));
+    const more = () => screen.getByLabelText("更多");
+
+    fireEvent.click(more());
+    expect(more().getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+
+    fireEvent.click(more());
+    expect(more().getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    // 第三次又是开：两下行为，不是「只关一次」。
+    fireEvent.click(more());
+    expect(more().getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+// 页头共有三颗「更多」性质的触发器（更多 / 子智能体 / 后台操作），行为必须一致。
+describe("TopBar 各菜单触发器都循环开合", () => {
+  it("子智能体与后台操作同一套：再点一次收起", () => {
+    render(
+      bar({
+        backgroundTasks: [
+          { taskId: "t1", toolUseId: "u1", label: "npm test", toolName: "Bash", startedAt: Date.now() },
+        ],
+      }),
+    );
+
+    for (const label of ["子智能体 2 个", "后台操作 1 个进行中"]) {
+      const trigger = () => screen.getByLabelText(label);
+      fireEvent.click(trigger());
+      expect(trigger().getAttribute("aria-expanded")).toBe("true");
+      fireEvent.click(trigger());
+      expect(trigger().getAttribute("aria-expanded")).toBe("false");
+    }
   });
 });
 

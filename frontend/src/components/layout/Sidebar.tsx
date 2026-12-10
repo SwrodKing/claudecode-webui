@@ -42,7 +42,7 @@ import {
 } from "../../lib/workspaceExpand";
 import { askConfirm, askPrompt } from "../common/SystemDialogs";
 import { copyText } from "../../lib/clipboard";
-import { Menu, type MenuItem } from "../common/Menu";
+import { Menu, toggleAnchor, type MenuItem } from "../common/Menu";
 import { StateDot } from "../common/StateDot";
 import {
   BrandMark,
@@ -380,7 +380,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
    */
   const toggleMore = (e: React.MouseEvent<HTMLButtonElement>) => {
     const anchor = e.currentTarget;
-    setMoreAnchor((prev) => (prev ? null : anchor));
+    setMoreAnchor((prev) => toggleAnchor(prev, anchor));
   };
 
   /** 会话所属工作区的显示名（单列表模式下在行首标出来）。 */
@@ -961,26 +961,26 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
           onBlur={(e) => revealTitle(e.currentTarget, false)}
           className={`flex min-w-0 flex-1 items-center gap-2 text-left ${c.archived ? "opacity-60" : ""}`}
         >
-          <span className="flex h-[14px] w-[14px] shrink-0 items-center justify-center">
+          <span className="flex h-[14px] w-[14px] shrink-0 items-center justify-center pointer-coarse:h-4 pointer-coarse:w-4">
             {status !== "active" && <StateDot state={status} />}
           </span>
           {showWorkspace && (
-            <span className="shrink-0 max-w-[38%] truncate text-[10px] text-faint">{workspaceNameOf(c.cwd)}</span>
+            <span className="shrink-0 max-w-[38%] truncate text-[10px] text-faint pointer-coarse:text-[11px]">{workspaceNameOf(c.cwd)}</span>
           )}
           {/* 标题长过一格时，悬停会让它横向滚到尾部再停下（对齐 DSH 的 title marquee）：
               分叉的编号、被截掉的问题后半句都在尾部，靠 `truncate` 永远看不见。
               滚动由 `revealTitle` 触发一次 `scrollLeft`，动画交给 CSS 的
               `scroll-behavior`（见 `styles.css` 的 `.side-title-scroll`）——
               这里一秒要重渲染很多次，别再挂逐帧 JS。 */}
-          <span className={`side-title-scroll truncate text-[12px] ${active ? "text-ink" : "text-ink-2"}`}>
+          <span className={`side-title-scroll truncate text-[12px] pointer-coarse:text-[13px] ${active ? "text-ink" : "text-ink-2"}`}>
             {titleOf(c)}
           </span>
-          {c.pinned && <IconPin size={11} className="shrink-0 text-brand" />}
+          {c.pinned && <IconPin size={11} className="shrink-0 text-brand pointer-coarse:h-3 pointer-coarse:w-3" />}
           {c.archived && (
-            <span className="shrink-0 rounded-full bg-black/[0.06] px-1 text-[9px] text-muted">{t("归档", "Archived")}</span>
+            <span className="shrink-0 rounded-full bg-black/[0.06] px-1 text-[9px] text-muted pointer-coarse:px-1.5 pointer-coarse:text-[10px]">{t("归档", "Archived")}</span>
           )}
           <span
-            className={`ml-auto shrink-0 text-[10px] text-faint ${
+            className={`ml-auto shrink-0 text-[10px] text-faint pointer-coarse:text-[11px] ${
               // 桌面端两套显示（对齐 DSH）：不悬停只露时间，悬停 / 聚焦 / 菜单打开时让位给操作按钮。
               // `hidden` 而不是 `opacity-0`：悬停后按钮组要真的把时间挤掉，否则按钮会盖在标题上。
               // 空对话只有一个「···」也一样让位——它仍然是这一行的操作入口。
@@ -1009,30 +1009,30 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
                 type="button"
                 onClick={() => void archiveConversation(c.id, !c.archived)}
                 // 已归档的行这颗是「取消归档」，用主题色与灰色的「归档」区分（与历史记录页一致）。
-                className={`hidden rounded-md p-1 transition md:inline-flex ${
+                className={`hidden rounded-md p-1 transition pointer-coarse:p-1.5 md:inline-flex ${
                   c.archived ? "text-brand hover:bg-brand/10" : "text-muted hover:bg-black/5 hover:text-ink"
                 }`}
                 aria-label={`${c.archived ? t("取消归档", "Unarchive") : t("归档", "Archive")} ${titleOf(c)}`}
                 title={c.archived ? t("取消归档", "Unarchive") : t("归档", "Archive")}
               >
-                <IconArchive size={14} />
+                <IconArchive size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
               </button>
               <button
                 type="button"
                 onClick={() => void pinConversation(c.id, !c.pinned)}
-                className={`hidden rounded-md p-1 transition hover:bg-black/5 md:inline-flex ${c.pinned ? "text-brand" : "text-muted hover:text-ink"}`}
+                className={`hidden rounded-md p-1 transition hover:bg-black/5 pointer-coarse:p-1.5 md:inline-flex ${c.pinned ? "text-brand" : "text-muted hover:text-ink"}`}
                 aria-label={`${c.pinned ? t("取消置顶", "Unpin") : t("置顶", "Pin")} ${titleOf(c)}`}
                 aria-pressed={Boolean(c.pinned)}
                 title={c.pinned ? t("取消置顶", "Unpin") : t("置顶", "Pin")}
               >
-                <IconPin size={14} />
+                <IconPin size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
               </button>
             </>
           )}
           <button
             type="button"
             onClick={(e) => openMenu(e, c)}
-            className="rounded-md p-1 text-muted transition hover:bg-black/5 hover:text-ink"
+            className="rounded-md p-1 text-muted transition hover:bg-black/5 hover:text-ink pointer-coarse:p-1.5"
             aria-label={`${t("管理对话", "Manage conversation")} ${titleOf(c)}`}
             aria-haspopup="menu"
             title={t("管理对话", "Manage conversation")}
@@ -1089,8 +1089,8 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
       >
         {/* 状态点空着：草稿态没有进程，画任何颜色的点都是假的（灰点会被读成
             「未运行的对话」，而这条对话还不存在）。 */}
-        <span className="h-[14px] w-[14px] shrink-0" />
-        <span className="side-title-scroll truncate text-[12px] text-ink">{t("新对话", "New chat")}</span>
+        <span className="h-[14px] w-[14px] shrink-0 pointer-coarse:h-4 pointer-coarse:w-4" />
+        <span className="side-title-scroll truncate text-[12px] text-ink pointer-coarse:text-[13px]">{t("新对话", "New chat")}</span>
       </button>
     </div>
   );
@@ -1128,7 +1128,9 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
     e.stopPropagation();
     // 菜单开在行外：悬浮概览让位，别让两张浮层叠在一起。
     endHover();
-    setWsMenu({ path: g.path, name: g.name, anchor: e.currentTarget });
+    // 循环开合：同一颗「⋯」再点一下要收起来。
+    const anchor = e.currentTarget;
+    setWsMenu((prev) => (prev?.anchor === anchor ? null : { path: g.path, name: g.name, anchor }));
   };
 
   const askRenameWorkspace = async (m: WsMenuState) => {
@@ -1266,7 +1268,9 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
 
   const openMenu = (e: React.MouseEvent<HTMLButtonElement>, c: ConversationInfo) => {
     e.stopPropagation();
-    setMenu({ id: c.id, anchor: e.currentTarget });
+    // 循环开合：同一颗「⋯」再点一下要收起来（换一条对话则是换锚点、保持开着）。
+    const anchor = e.currentTarget;
+    setMenu((prev) => (prev?.anchor === anchor ? null : { id: c.id, anchor }));
   };
 
   /** 右键：菜单锚在这一行上（不是那个悬停才出现的按钮），并顺手收掉悬浮预览。 */
@@ -1274,7 +1278,9 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
     e.preventDefault();
     e.stopPropagation();
     endHover();
-    setMenu({ id: c.id, anchor: e.currentTarget });
+    // 同一行再右键一次 = 收起（与「⋯」同一套循环开合）。
+    const anchor = e.currentTarget;
+    setMenu((prev) => (prev?.anchor === anchor ? null : { id: c.id, anchor }));
   };
 
   if (collapsed) {
@@ -1383,21 +1389,25 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
     <aside className="safe-top flex h-full w-full shrink-0 flex-col border-r border-line bg-panel md:w-[280px] md:pt-0">
       {/* 高度和其它两栏的表头对齐（56px），但不画分隔线：品牌区和工作区之间
           不需要一条横线，留白已经够区分。 */}
-      <div className="flex h-14 shrink-0 items-center gap-2 px-3">
+      <div className="flex h-14 shrink-0 items-center gap-2 px-3 pointer-coarse:h-15">
         {/* 品牌区只做标识，不是按钮：点标题/logo 就新建对话太容易误触，
             「新对话」有下面那个独立按钮。 */}
         <div className="flex min-w-0 items-center gap-2">
-          <BrandMark size={25} className="shrink-0 text-ink" />
-          <span className="truncate text-[15px] font-semibold tracking-tight text-ink">Claude Code</span>
+          <BrandMark size={25} className="shrink-0 text-ink pointer-coarse:h-[28px] pointer-coarse:w-[28px]" />
+          <span className="truncate text-[15px] font-semibold tracking-tight text-ink pointer-coarse:text-[16px]">Claude Code</span>
         </div>
         <button
           type="button"
           onClick={onClose ?? onToggleCollapse}
-          className="ml-auto rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+          className="ml-auto rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
           aria-label={onClose ? t("关闭侧栏", "Close sidebar") : t("收起侧栏", "Collapse sidebar")}
           title={onClose ? t("关闭", "Close") : t("收起侧栏", "Collapse sidebar")}
         >
-          {onClose ? <IconClose size={17} /> : <IconPanel size={17} />}
+          {onClose ? (
+            <IconClose size={17} className="pointer-coarse:h-[19px] pointer-coarse:w-[19px]" />
+          ) : (
+            <IconPanel size={17} className="pointer-coarse:h-[19px] pointer-coarse:w-[19px]" />
+          )}
         </button>
       </div>
 
@@ -1406,9 +1416,9 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
           type="button"
           onClick={startNewChat}
           disabled={starting}
-          className="flex w-full items-center justify-center gap-2 rounded-[10px] border border-line-strong bg-canvas py-2 text-[13px] font-medium text-ink transition hover:bg-panel-strong disabled:opacity-50"
+          className="flex w-full items-center justify-center gap-2 rounded-[10px] border border-line-strong bg-canvas py-2 text-[13px] font-medium text-ink transition hover:bg-panel-strong disabled:opacity-50 pointer-coarse:py-2.5 pointer-coarse:text-[14px]"
         >
-          <IconPlus size={15} />
+          <IconPlus size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
           {starting ? t("正在启动…", "Starting…") : t("新对话", "New conversation")}
         </button>
       </div>
@@ -1427,7 +1437,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
               className={`side-row min-w-0 flex-1 hover:text-ink ${activeFeature === f.key ? "font-medium text-ink" : "text-ink-2"}`}
             >
               {f.icon(15)}
-              <span className="truncate text-[12.5px]">{f.label}</span>
+              <span className="truncate text-[12.5px] pointer-coarse:text-[13.5px]">{f.label}</span>
             </button>
             <button
               type="button"
@@ -1435,9 +1445,9 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
               aria-pressed={true}
               aria-label={t(`取消固定 ${f.label}`, `Unpin ${f.label}`)}
               title={t("取消固定（移入更多）", "Unpin (moves to More)")}
-              className="shrink-0 rounded-md p-1.5 text-faint transition hover:bg-black/5 hover:text-ink md:opacity-0 md:focus-visible:opacity-100 md:group-hover/feature:opacity-100"
+              className="shrink-0 rounded-md p-1.5 text-faint transition hover:bg-black/5 hover:text-ink pointer-coarse:p-2 md:opacity-0 md:focus-visible:opacity-100 md:group-hover/feature:opacity-100"
             >
-              <IconPin size={13} className="text-brand" />
+              <IconPin size={13} className="text-brand pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
             </button>
           </div>
         ))}
@@ -1452,7 +1462,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
             title={t("更多", "More")}
           >
             <IconGrid size={15} />
-            <span className="text-[12.5px]">{t("更多", "More")}</span>
+            <span className="text-[12.5px] pointer-coarse:text-[13.5px]">{t("更多", "More")}</span>
           </button>
         )}
       </div>
@@ -1461,25 +1471,25 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
           section 头），不再另起一行把下面的列表整体顶下去——搜索的瞬间正读到哪一条
           不该跟着跳。高度固定 36px（DSH 的 --workspace-toolbar-height），展开与收起
           都不改变列表的起点。 */}
-      <div className="mt-4 flex h-9 items-center gap-1 px-3">
+      <div className="mt-4 flex h-9 items-center gap-1 px-3 pointer-coarse:h-11">
         {!searchOpen ? (
           <>
-            <span className="text-[12px] font-medium text-muted">{t("工作区", "Workspaces")}</span>
+            <span className="text-[12px] font-medium text-muted pointer-coarse:text-[13px]">{t("工作区", "Workspaces")}</span>
             <div className="ml-auto flex items-center gap-0.5">
               <button
                 type="button"
                 ref={searchButton}
                 onClick={() => setSearchOpen(true)}
-                className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+                className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
                 aria-label={t("搜索对话", "Search conversations")}
                 title={t("搜索", "Search")}
               >
-                <IconSearch size={15} />
+                <IconSearch size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
               </button>
               <button
                 type="button"
                 onClick={(e) => setViewAnchor((prev) => (prev ? null : e.currentTarget))}
-                className={`rounded-md p-1.5 hover:bg-black/5 ${
+                className={`rounded-md p-1.5 hover:bg-black/5 pointer-coarse:p-2 ${
                   view.group !== "workspace" || view.sort !== "recent" || view.archive !== "hide"
                     ? "text-brand"
                     : "text-muted hover:text-ink"
@@ -1489,22 +1499,22 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
                 aria-expanded={viewAnchor !== null}
                 title={t("分组、排序与筛选", "Grouping, sorting and filtering")}
               >
-                <IconSliders size={15} />
+                <IconSliders size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
               </button>
               <button
                 type="button"
                 onClick={onAddWorkspace}
-                className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+                className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
                 aria-label={t("添加工作区", "Add workspace")}
                 title={t("添加工作区", "Add workspace")}
               >
-                <IconFolderPlus size={15} />
+                <IconFolderPlus size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
               </button>
             </div>
           </>
         ) : (
           <div
-            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-line-strong bg-canvas px-2 py-1 focus-within:border-brand/60"
+            className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-line-strong bg-canvas px-2 py-1 focus-within:border-brand/60 pointer-coarse:px-2.5 pointer-coarse:py-1.5"
             // Esc 挂在包住输入框与「取消」的这一层：焦点 Tab 到「取消」上时用户仍然
             // 期待 Esc 能退出搜索。`isComposing` 必须判——中文输入法用 Esc 取消候选时
             // 也会走到这里，那一刻不该顺手把搜索关掉、把已输入的内容清空。
@@ -1514,21 +1524,21 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
               closeSearch();
             }}
           >
-            <IconSearch size={13} className="shrink-0 text-faint" />
+            <IconSearch size={13} className="shrink-0 text-faint pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
             <input
               autoFocus
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t("搜索工作区或对话", "Search workspaces or conversations")}
               aria-label={t("搜索工作区或对话", "Search workspaces or conversations")}
-              className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-faint"
+              className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-faint pointer-coarse:text-[13px]"
             />
             {/* 按钮上有可见文字「取消」就不再挂 `aria-label`：可访问名要包含可见文本
                 （WCAG 2.5.3），覆盖成「关闭搜索」会让语音控制念不出屏幕上那个词。 */}
             <button
               type="button"
               onClick={closeSearch}
-              className="shrink-0 rounded px-1 text-[11px] text-muted transition hover:bg-black/5 hover:text-ink"
+              className="shrink-0 rounded px-1 text-[11px] text-muted transition hover:bg-black/5 hover:text-ink pointer-coarse:px-1.5 pointer-coarse:py-0.5 pointer-coarse:text-[12px]"
             >
               {t("取消", "Cancel")}
             </button>
@@ -1550,9 +1560,9 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
               onClick={onAddWorkspace}
               className="mt-6 flex w-full flex-col items-center gap-2 rounded-xl border border-dashed border-line-strong px-4 py-6 text-center hover:bg-black/[0.02]"
             >
-              <IconFolder size={22} className="text-faint" />
-              <span className="text-[12px] font-medium text-ink">{t("添加工作区", "Add workspace")}</span>
-              <span className="text-[11px] leading-relaxed text-muted">{t("授权一个目录后，Claude 就能在其中工作。", "Authorize a directory and Claude can work there.")}</span>
+              <IconFolder size={22} className="text-faint pointer-coarse:h-6 pointer-coarse:w-6" />
+              <span className="text-[12px] font-medium text-ink pointer-coarse:text-[13px]">{t("添加工作区", "Add workspace")}</span>
+              <span className="text-[11px] leading-relaxed text-muted pointer-coarse:text-[12px]">{t("授权一个目录后，Claude 就能在其中工作。", "Authorize a directory and Claude can work there.")}</span>
             </button>
           ))}
 
@@ -1638,7 +1648,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
                       行的悬停底色和那个小方块对不上，会露出一块补丁。 */}
                   <span
                     data-ws-active={holdsActive ? "true" : undefined}
-                    className={`relative flex h-[15px] w-[15px] shrink-0 items-center justify-center ${
+                    className={`relative flex h-[15px] w-[15px] shrink-0 items-center justify-center pointer-coarse:h-[17px] pointer-coarse:w-[17px] ${
                       holdsActive ? "text-brand" : "text-muted"
                     }`}
                   >
@@ -1646,31 +1656,35 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
                       {/* 「其他对话」不是真目录，仍然用终端图标区分开；折叠/展开的
                           两张文件夹图只给真工作区。 */}
                       {g.path === OTHER_KEY ? (
-                        <IconTerminal size={15} data-ws-icon="other" />
+                        <IconTerminal size={15} data-ws-icon="other" className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
                       ) : open ? (
-                        <IconFolderOpen size={15} data-ws-icon="open" />
+                        <IconFolderOpen size={15} data-ws-icon="open" className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
                       ) : (
-                        <IconFolder size={15} data-ws-icon="closed" />
+                        <IconFolder size={15} data-ws-icon="closed" className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
                       )}
                     </span>
                     <span className="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity group-hover:opacity-100 group-has-focus-visible:opacity-100">
-                      {open ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
+                      {open ? (
+                        <IconChevronDown size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
+                      ) : (
+                        <IconChevronRight size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
+                      )}
                     </span>
                   </span>
-                  <span className="truncate text-[12.5px] font-medium">{g.name}</span>
-                  {!g.exists && g.path !== OTHER_KEY && <span className="shrink-0 text-[10px] text-warn">{t("不可用", "Missing")}</span>}
+                  <span className="truncate text-[12.5px] font-medium pointer-coarse:text-[13.5px]">{g.name}</span>
+                  {!g.exists && g.path !== OTHER_KEY && <span className="shrink-0 text-[10px] text-warn pointer-coarse:text-[11px]">{t("不可用", "Missing")}</span>}
                 </button>
                 {g.path !== OTHER_KEY && (
                   <>
                     <button
                       type="button"
                       onClick={(e) => openWsMenu(e, g)}
-                      className="rounded-md p-1 text-muted transition hover:bg-black/5 hover:text-ink md:opacity-0 md:group-hover:opacity-100 md:group-has-focus-visible:opacity-100"
+                      className="rounded-md p-1 text-muted transition hover:bg-black/5 hover:text-ink pointer-coarse:p-1.5 md:opacity-0 md:group-hover:opacity-100 md:group-has-focus-visible:opacity-100"
                       aria-label={`${t("工作区操作", "Workspace actions")} ${g.path}`}
                       aria-haspopup="menu"
                       title={t("更多", "More")}
                     >
-                      <IconMore size={14} />
+                      <IconMore size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
                     </button>
                     <button
                       type="button"
@@ -1682,11 +1696,11 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
                         // 移动端：抽屉里发起的「新建对话」都要让出位置，直接落到新会话上。
                         onClose?.();
                       }}
-                      className="rounded-md p-1 text-muted transition hover:bg-black/5 hover:text-ink md:opacity-0 md:group-hover:opacity-100 md:group-has-focus-visible:opacity-100"
+                      className="rounded-md p-1 text-muted transition hover:bg-black/5 hover:text-ink pointer-coarse:p-1.5 md:opacity-0 md:group-hover:opacity-100 md:group-has-focus-visible:opacity-100"
                       aria-label={`${t("在该工作区新建对话", "New conversation in this workspace")} ${g.path}`}
                       title={t("新建对话", "New conversation")}
                     >
-                      <IconPlus size={14} />
+                      <IconPlus size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
                     </button>
                   </>
                 )}
@@ -1718,7 +1732,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
                       }
                       className="side-row text-faint hover:text-ink-2"
                     >
-                      <span className="pl-[22px] text-[11.5px]">{t(`展开其余 ${hiddenCount} 个会话`, `Show ${hiddenCount} more conversations`)}</span>
+                      <span className="pl-[22px] text-[11.5px] pointer-coarse:text-[12.5px]">{t(`展开其余 ${hiddenCount} 个会话`, `Show ${hiddenCount} more conversations`)}</span>
                     </button>
                   )}
                 </div>
@@ -1736,20 +1750,20 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
             className="side-row text-brand hover:bg-brand/10"
             title={t(`有更新 ${claudeLatest}，点击去部署页安装`, `Update ${claudeLatest} available — open deployment`)}
           >
-            <IconDownload size={15} />
-            <span className="text-[12px]">{t(`有更新 ${claudeLatest}`, `Update ${claudeLatest}`)}</span>
-            <span className="ml-auto text-[10px] text-brand/80">{t("去安装", "Install")}</span>
+            <IconDownload size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
+            <span className="text-[12px] pointer-coarse:text-[13px]">{t(`有更新 ${claudeLatest}`, `Update ${claudeLatest}`)}</span>
+            <span className="ml-auto text-[10px] text-brand/80 pointer-coarse:text-[11px]">{t("去安装", "Install")}</span>
           </button>
         )}
         {authRequired && (
           <button type="button" onClick={() => void logout()} className="side-row text-muted hover:text-ink">
-            <IconLogout size={15} />
-            <span className="text-[12px]">{t("退出登录", "Sign out")}</span>
+            <IconLogout size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
+            <span className="text-[12px] pointer-coarse:text-[13px]">{t("退出登录", "Sign out")}</span>
           </button>
         )}
         <button type="button" onClick={onOpenSettings} className="side-row text-muted hover:text-ink">
-          <IconSettings size={15} />
-          <span className="text-[12px]">{t("设置", "Settings")}</span>
+          <IconSettings size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
+          <span className="text-[12px] pointer-coarse:text-[13px]">{t("设置", "Settings")}</span>
         </button>
       </div>
 

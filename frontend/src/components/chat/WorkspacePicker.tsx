@@ -13,7 +13,7 @@ import { useState } from "react";
 import type { WorkspaceEntry } from "../../transport/types";
 import { baseName } from "../../lib/labels";
 import { useT } from "../../lib/i18n";
-import { Menu, type MenuItem } from "../common/Menu";
+import { Menu, toggleAnchor, type MenuItem } from "../common/Menu";
 import { IconCheck, IconChevronDown, IconFolder, IconFolderPlus, IconSpark } from "../common/Icons";
 import { normalizeSessionMode, useSessionModePref, type SessionMode } from "../../lib/sessionMode";
 import { useAppStore } from "../../store/useAppStore";
@@ -58,7 +58,15 @@ export function WorkspacePicker({ workspaces, current, disabled = false, onPick,
       <button
         type="button"
         disabled={disabled}
-        onClick={(e) => (empty ? onAdd() : setAnchor(e.currentTarget))}
+        onClick={(e) => {
+          if (empty) {
+            onAdd();
+            return;
+          }
+          // 先同步取出再进更新函数：等更新函数真跑时事件对象已经回收（见 `toggleAnchor`）。
+          const anchor = e.currentTarget;
+          setAnchor((prev) => toggleAnchor(prev, anchor));
+        }}
         title={current || t("选择工作区", "Choose a workspace")}
         aria-label={t("工作区", "Workspace")}
         aria-haspopup={empty ? undefined : "menu"}
@@ -115,7 +123,11 @@ export function ModePicker({ disabled = false }: { disabled?: boolean }) {
       <button
         type="button"
         disabled={disabled}
-        onClick={(e) => setAnchor(e.currentTarget)}
+        onClick={(e) => {
+          // 先同步取出再进更新函数：等更新函数真跑时事件对象已经回收（见 `toggleAnchor`）。
+          const anchor = e.currentTarget;
+          setAnchor((prev) => toggleAnchor(prev, anchor));
+        }}
         title={
           minimal
             ? t("极简模式：只有 Bash 与文件读写，不加载 MCP、技能、hook 与 CLAUDE.md", "Minimal: only Bash and file tools; no MCP, skills, hooks or CLAUDE.md")

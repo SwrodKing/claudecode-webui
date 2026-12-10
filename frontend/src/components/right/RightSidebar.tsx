@@ -1223,7 +1223,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
           ref={pane === "a" ? tabStripA : tabStripB}
           className="dsh-scroll-none relative flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto overscroll-x-contain px-1.5"
         >
-          {current === "" && <span className="shrink-0 px-1.5 text-[12.5px] font-medium text-ink">{t("开始", "Start")}</span>}
+          {current === "" && <span className="shrink-0 px-1.5 text-[12.5px] font-medium text-ink pointer-coarse:text-[13.5px]">{t("开始", "Start")}</span>}
           {list.map((tab) => {
             const Icon = KIND_ICON[tab.kind];
             // 文件标签用自己的文件图标（按扩展名给颜色），一眼看出开的是什么。
@@ -1236,7 +1236,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
                 // 给「选中标签滚进视野」定位用（见 `revealTabInStrip` 的调用处）。
                 data-tab-id={tab.id}
                 onPointerDown={(event) => onTabPointerDown(event, tab, pane)}
-                className={`flex shrink-0 items-center rounded-lg text-[12px] ${
+                className={`flex shrink-0 items-center rounded-lg text-[12px] pointer-coarse:text-[13px] ${
                   on ? "bg-panel-strong font-medium text-ink" : "text-muted hover:bg-black/[0.03] hover:text-ink"
                 }${dragging ? " cursor-grabbing select-none opacity-50" : ""}`}
               >
@@ -1248,13 +1248,13 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
                     setActiveFor(pane, tab.id);
                   }}
                   aria-pressed={on}
-                  className="flex max-w-[9rem] items-center gap-1.5 py-1.5 pl-2 pr-1"
+                  className="flex max-w-[9rem] items-center gap-1.5 py-1.5 pl-2 pr-1 pointer-coarse:max-w-[11rem] pointer-coarse:py-2 pointer-coarse:pl-2.5"
                   title={tab.label}
                 >
                   {isFile ? (
-                    <FileIcon name={tab.path ?? tab.label} size={13} className="shrink-0" />
+                    <FileIcon name={tab.path ?? tab.label} size={13} className="shrink-0 pointer-coarse:h-[16px] pointer-coarse:w-[16px]" />
                   ) : (
-                    <Icon size={14} className={on ? "shrink-0 text-brand" : "shrink-0"} />
+                    <Icon size={14} className={`shrink-0 pointer-coarse:h-[17px] pointer-coarse:w-[17px] ${on ? "text-brand" : ""}`} />
                   )}
                   <span className="truncate">{tab.label}</span>
                 </button>
@@ -1264,11 +1264,11 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
                   // 按这里起拖的话松手会变成「换个位置」而标签还开着。
                   onPointerDown={(event) => event.stopPropagation()}
                   onClick={() => closeTab(tab.id)}
-                  className="mr-1 rounded p-0.5 text-faint hover:bg-black/5 hover:text-danger"
+                  className="mr-1 rounded p-0.5 text-faint hover:bg-black/5 hover:text-danger pointer-coarse:p-1.5"
                   aria-label={t(`关闭 ${tab.label}`, `Close ${tab.label}`)}
                   title={t("关闭该标签", "Close this tab")}
                 >
-                  <IconClose size={11} />
+                  <IconClose size={11} className="pointer-coarse:h-[14px] pointer-coarse:w-[14px]" />
                 </button>
               </span>
             );
@@ -1296,33 +1296,33 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
               onClick={() => setActiveFor(pane, "")}
               // 与同排的分栏 / 全屏 / 关闭同一个圆角：挪进固定动作区之后它就成了
               // 这一排里的一颗，圆角跟邻居不一致会看着像从别处掉进来的。
-              className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+              className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
               aria-label={t("回到开始页", "Back to start")}
               title={t("回到开始页", "Back to start")}
             >
-              <IconPlus size={15} />
+              <IconPlus size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
             </button>
           )}
           {pane === "a" && canSplit && !splitActive && (
             <button
               type="button"
               onClick={splitOff}
-              className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+              className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
               aria-label={t("分栏", "Split panes")}
               title={t("分成两栏", "Split into two panes")}
             >
-              <IconSplit size={15} />
+              <IconSplit size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
             </button>
           )}
           {pane === "b" && (
             <button
               type="button"
               onClick={foldPanes}
-              className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+              className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
               aria-label={t("关闭这一栏", "Close pane")}
               title={t("并回左栏", "Merge into the left pane")}
             >
-              <IconUnsplit size={15} />
+              <IconUnsplit size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
             </button>
           )}
           {/* 全屏与收起侧栏是**整块面板**的操作，永远放在最右那一栏的末尾
@@ -1331,23 +1331,27 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
             <button
               type="button"
               onClick={toggleFullscreen}
-              className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+              className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
               aria-label={fullActive ? t("退出全屏", "Exit fullscreen") : t("全屏", "Fullscreen")}
               aria-pressed={fullActive}
               title={fullActive ? t("退出全屏", "Exit fullscreen") : t("全屏显示", "Fullscreen")}
             >
-              {fullActive ? <IconExitFullscreen size={15} /> : <IconFullscreen size={15} />}
+              {fullActive ? (
+                <IconExitFullscreen size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
+              ) : (
+                <IconFullscreen size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
+              )}
             </button>
           )}
           {last && (
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+              className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
               aria-label={t("关闭右侧栏", "Close right sidebar")}
               title={t("关闭", "Close")}
             >
-              <IconClose size={16} />
+              <IconClose size={16} className="pointer-coarse:h-[18px] pointer-coarse:w-[18px]" />
             </button>
           )}
         </div>
@@ -1379,14 +1383,14 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
                 key={card.kind}
                 type="button"
                 onClick={() => openTab(card.kind, pane)}
-                className="flex h-full min-w-0 items-start gap-2.5 rounded-2xl border border-line bg-canvas px-3 py-3 text-left transition hover:border-line-strong hover:bg-panel/60"
+                className="flex h-full min-w-0 items-start gap-2.5 rounded-2xl border border-line bg-canvas px-3 py-3 text-left transition hover:border-line-strong hover:bg-panel/60 pointer-coarse:gap-3 pointer-coarse:px-3.5 pointer-coarse:py-4"
               >
-                <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-panel-strong">
-                  <Icon size={15} className={card.tone} />
+                <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-panel-strong pointer-coarse:h-9 pointer-coarse:w-9">
+                  <Icon size={15} className={`${card.tone} pointer-coarse:h-[18px] pointer-coarse:w-[18px]`} />
                 </span>
                 <span className="min-w-0">
-                  <span className="block truncate text-[12.5px] font-medium text-ink">{card.title}</span>
-                  <span className="mt-0.5 block text-[10.5px] leading-relaxed text-muted">{card.desc}</span>
+                  <span className="block truncate text-[12.5px] font-medium text-ink pointer-coarse:text-[13.5px]">{card.title}</span>
+                  <span className="mt-0.5 block text-[10.5px] leading-relaxed text-muted pointer-coarse:text-[11.5px]">{card.desc}</span>
                 </span>
               </button>
             );
@@ -1442,7 +1446,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
           title={t("拖动调整宽度，双击复位", "Drag to resize, double-click to reset")}
         />
 
-        <div className="flex h-14 shrink-0 items-stretch border-b border-line">
+        <div className="flex h-14 shrink-0 items-stretch border-b border-line pointer-coarse:h-15">
           {renderStrip("a")}
           {splitActive && <div className="w-px shrink-0 bg-line" />}
           {splitActive && renderStrip("b")}
@@ -1453,8 +1457,8 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
             <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-panel-strong text-muted">
               <IconPanel size={20} />
             </span>
-            <p className="text-[13px] font-medium text-ink">{t("还没有工作区", "No workspace yet")}</p>
-            <p className="text-[11.5px] leading-relaxed text-muted">
+            <p className="text-[13px] font-medium text-ink pointer-coarse:text-[14px]">{t("还没有工作区", "No workspace yet")}</p>
+            <p className="text-[11.5px] leading-relaxed text-muted pointer-coarse:text-[12.5px]">
               {t("先在左侧选择或添加一个授权目录，右侧栏会显示它的文件与 Git 状态。", "Choose or add an authorized directory first; this sidebar shows its files and Git state.")}
             </p>
           </div>

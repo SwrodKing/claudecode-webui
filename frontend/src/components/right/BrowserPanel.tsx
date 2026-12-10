@@ -267,26 +267,26 @@ export function BrowserPanel({ url, onNavigate }: Props) {
   return (
     <div className="flex h-full min-h-0 flex-col" data-browser-panel>
       {/* 工具条不跟随面板滚动：面板里滚的是 iframe 自己的文档，这一条永远压在顶上。 */}
-      <div className="flex h-[42px] shrink-0 items-center gap-1 border-b border-line px-1.5">
+      <div className="flex h-[42px] shrink-0 items-center gap-1 border-b border-line px-1.5 pointer-coarse:h-[48px]">
         <button
           type="button"
           onClick={() => travel(-1)}
           disabled={!back}
-          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-35 disabled:hover:bg-transparent"
+          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-35 disabled:hover:bg-transparent pointer-coarse:p-2"
           aria-label={t("后退", "Back")}
           title={t("后退", "Back")}
         >
-          <IconChevronLeft size={15} />
+          <IconChevronLeft size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
         </button>
         <button
           type="button"
           onClick={() => travel(1)}
           disabled={!forward}
-          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-35 disabled:hover:bg-transparent"
+          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-35 disabled:hover:bg-transparent pointer-coarse:p-2"
           aria-label={t("前进", "Forward")}
           title={t("前进", "Forward")}
         >
-          <IconChevronRight size={15} />
+          <IconChevronRight size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
         </button>
         <button
           type="button"
@@ -296,11 +296,11 @@ export function BrowserPanel({ url, onNavigate }: Props) {
             setReload((n) => n + 1);
           }}
           disabled={!shown}
-          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-35 disabled:hover:bg-transparent"
+          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-35 disabled:hover:bg-transparent pointer-coarse:p-2"
           aria-label={t("刷新", "Reload")}
           title={t("刷新", "Reload")}
         >
-          <IconRefresh size={14} />
+          <IconRefresh size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
         </button>
         <input
           value={draft}
@@ -328,17 +328,17 @@ export function BrowserPanel({ url, onNavigate }: Props) {
           spellCheck={false}
           placeholder={t("输入网址，回车打开", "Type a URL, press Enter")}
           aria-label={t("地址栏", "Address bar")}
-          className="min-w-0 flex-1 rounded-lg border border-line bg-panel px-2 py-1 font-mono text-[11.5px] text-ink outline-none placeholder:text-faint focus:border-brand/50"
+          className="min-w-0 flex-1 rounded-lg border border-line bg-panel px-2 py-1 font-mono text-[11.5px] text-ink outline-none placeholder:text-faint focus:border-brand/50 pointer-coarse:px-2.5 pointer-coarse:py-1.5 pointer-coarse:text-[13px]"
         />
         <button
           type="button"
           onClick={openExternal}
           disabled={!shown}
-          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-35 disabled:hover:bg-transparent"
+          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-35 disabled:hover:bg-transparent pointer-coarse:p-2"
           aria-label={t("在系统浏览器打开", "Open in system browser")}
           title={t("在系统浏览器打开", "Open in system browser")}
         >
-          <IconExternal size={14} />
+          <IconExternal size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
         </button>
         {hint === "compact" && (
           // 缩起来之后**进工具栏**，不再盖在网页上：一个「？」压在正文左下角是纯噪音
@@ -347,12 +347,12 @@ export function BrowserPanel({ url, onNavigate }: Props) {
           <button
             type="button"
             onClick={() => setHint("open")}
-            className="rounded-md p-1.5 text-faint hover:bg-black/5 hover:text-ink"
+            className="rounded-md p-1.5 text-faint hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
             aria-label={t("空白页说明", "About the blank page")}
             title={t("如果这里是空白，多半是该站点禁止被嵌入", "If this stays blank, the site probably blocks framing")}
             data-browser-blank-hint-compact
           >
-            <IconInfo size={14} />
+            <IconInfo size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
           </button>
         )}
       </div>
@@ -391,7 +391,7 @@ export function BrowserPanel({ url, onNavigate }: Props) {
               className="h-full w-full border-0 bg-canvas"
             />
             {!loaded && (
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-canvas/80 text-[12px] text-muted">
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-canvas/80 text-[12px] text-muted pointer-coarse:text-[13px]">
                 {t("正在打开…", "Loading…")}
               </div>
             )}
@@ -405,7 +405,7 @@ export function BrowserPanel({ url, onNavigate }: Props) {
               <button
                 type="button"
                 onClick={() => setHint("compact")}
-                className="absolute inset-x-2 bottom-2 rounded-xl border border-line bg-canvas/95 px-3 py-2 text-left text-[10.5px] leading-relaxed text-muted shadow-sm hover:text-ink"
+                className="absolute inset-x-2 bottom-2 rounded-xl border border-line bg-canvas/95 px-3 py-2 text-left text-[10.5px] leading-relaxed text-muted shadow-sm hover:text-ink pointer-coarse:px-3.5 pointer-coarse:py-2.5 pointer-coarse:text-[11.5px]"
                 data-browser-blank-hint
               >
                 {t(
@@ -417,8 +417,8 @@ export function BrowserPanel({ url, onNavigate }: Props) {
           </>
         ) : (
           <div className="flex h-full flex-col items-center justify-center gap-1.5 px-6 text-center">
-            <p className="text-[12.5px] font-medium text-ink">{t("在地址栏输入网址", "Enter a URL above")}</p>
-            <p className="text-[11px] leading-relaxed text-muted">
+            <p className="text-[12.5px] font-medium text-ink pointer-coarse:text-[13.5px]">{t("在地址栏输入网址", "Enter a URL above")}</p>
+            <p className="text-[11px] leading-relaxed text-muted pointer-coarse:text-[12px]">
               {t("也可以直接点对话正文里的链接，它会在这一栏打开。", "Links in the chat open here too.")}
             </p>
           </div>

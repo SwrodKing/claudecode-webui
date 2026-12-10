@@ -44,6 +44,7 @@ import {
   $flushSyncAfterUpdate,
   COMMAND_PRIORITY_HIGH,
   KEY_DOWN_COMMAND,
+  SKIP_SELECTION_FOCUS_TAG,
   type LexicalEditor,
   type ElementNode,
   type LexicalNode,
@@ -440,7 +441,17 @@ function Bridge({ handleRef, revision, value, onChange, onKey, onSubmit, onPaste
       },
       // `discrete` 让这次重建**同步落定**：切到另一条对话时用户可能立刻看到内容，
       // 晚一帧就是「切过去闪一下空输入框」。顺带让单测在 `render()` 之后读得到内容。
-      { tag: "history-merge", discrete: true },
+      //
+      // **`SKIP_SELECTION_FOCUS_TAG` 不能省**：`$updateDOMSelection` 在「DOM 选区与
+      // 目标一致、但根元素没有焦点」时会主动 `rootElement.focus()`。切对话正好是这种
+      // 情形——用户在侧栏点了那一行，输入框刚被 blur 掉（桌面）或者压根没转移焦点
+      // （iOS 点 `<button>` 不会给 button 焦点），而重建又把选区建在正文末尾（位置与
+      // 重建前一样），于是这一次提交把焦点**抢回**可编辑区。手机上表现为「点侧栏
+      // 进对话，软键盘自己弹起来」，桌面表现为「切完对话光标已经在输入框里」。
+      // 这一档要的只是**换内容**，用户没有表达过「我要打字」，不该由重建替他决定。
+      // 需要焦点的地方都是显式的（`Mod+Alt+E`、插入引用之后、点输入框），走
+      // `ComposerEditorHandle.focus()`，那条路不带这个标签。
+      { tag: ["history-merge", SKIP_SELECTION_FOCUS_TAG], discrete: true },
     );
     applying.current = false;
     // 重建之后再上报一次光标：`applying` 期间所有上报都被挡掉了，外面那个 `caret`

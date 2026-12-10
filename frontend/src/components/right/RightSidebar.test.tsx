@@ -49,6 +49,29 @@ describe("RightSidebar 开始页栅格", () => {
   });
 });
 
+// 手机 / 平板上整个右侧栏大一档（`pointer-coarse`）：标签条 56px、标签 26px 高、
+// 动作键 26px 命中区，实测都点不中。判据是「有没有精确指针」而不是宽度断点——
+// 桌面把窗口拖窄时鼠标照样点得准，把它一起放大是无谓的观感变化。
+describe("右侧栏的触屏尺寸", () => {
+  it("标签条与标签按钮带 pointer-coarse 放大规则", () => {
+    setup();
+    openFiles();
+    const strip = document.querySelector("[data-tab-id]") as HTMLElement;
+    expect(strip.className).toContain("pointer-coarse:text-[13px]");
+    expect(strip.querySelector("button")!.className).toContain("pointer-coarse:py-2");
+    // 标签条本身（`items-stretch` 那一行）也要长高，否则里面 34px 的标签被 56px 的条裁。
+    const bar = strip.closest("div.h-14") as HTMLElement;
+    expect(bar.className).toContain("pointer-coarse:h-15");
+  });
+
+  it("开始页卡片与动作键跟着放大", () => {
+    setup();
+    const card = screen.getByRole("button", { name: /工作区文件/ });
+    expect(card.className).toContain("pointer-coarse:py-4");
+    expect(card.querySelector("span")!.className).toContain("pointer-coarse:h-9");
+  });
+});
+
 describe("RightSidebar 收起侧栏", () => {
   // 移动端关抽屉是高频动作：卸载会把标签、当前选中项、终端 PTY 一起丢掉。
   // 判定看**外层壳的 class**：jsdom 不加载 Tailwind，`hidden` 不是 computed style，

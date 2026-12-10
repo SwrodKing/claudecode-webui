@@ -351,6 +351,19 @@ describe("ChatPane 回合计时", () => {
     expect(screen.getByText("Enter 插话 · Ctrl+Enter 排队")).toBeInTheDocument();
     expect(screen.queryByText("Enter 排队 · Ctrl+Enter 立即插话")).toBeNull();
   });
+
+  // 手机上底栏只剩用量：左边那格操作提示整格不渲染（`hidden sm:inline`），否则
+  // 「只有一段小字 + 用量挤在角落」两头都不好看。这里锁住「它带 `hidden sm:inline`」——
+  // jsdom 不算媒体查询，那正是能钉的地方；顺带确认用量那格没有被一起收掉。
+  it("手机上不显示操作提示，用量那句仍在", () => {
+    setupTurn("ready");
+    const hint = screen.getByText("Enter 发送 · Shift+Enter 换行");
+    expect(hint.className).toContain("hidden");
+    expect(hint.className).toContain("sm:inline");
+    // 没有 usage 快照时用量那块退化成纯文字（`summaryText`：轮数 / 事件数），仍是底栏
+    // 唯一还看得见的内容。
+    expect(screen.getByText("1 轮")).toBeInTheDocument();
+  });
 });
 
 describe("ChatPane 没有连接横幅", () => {

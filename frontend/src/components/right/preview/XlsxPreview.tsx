@@ -74,14 +74,14 @@ export default function XlsxPreview({ bytes, name }: Props) {
   return (
     <div className="min-h-full pb-[calc(env(safe-area-inset-bottom,0px)+8px)]" data-name={name}>
       {sheets.length > 1 && (
-        <div className="sticky top-0 z-10 flex flex-wrap gap-1 border-b border-line bg-panel px-2 py-1.5">
+        <div className="sticky top-0 z-10 flex flex-wrap gap-1 border-b border-line bg-panel px-2 py-1.5 pointer-coarse:py-2">
           {sheets.map((item, i) => (
             <button
               key={`${item.name}-${i}`}
               type="button"
               onClick={() => setActive(i)}
               aria-pressed={i === active}
-              className={`max-w-[12rem] truncate rounded-md px-2 py-0.5 text-[11px] ${
+              className={`max-w-[12rem] truncate rounded-md px-2 py-0.5 text-[11px] pointer-coarse:px-2.5 pointer-coarse:py-1 pointer-coarse:text-[12px] ${
                 i === active ? "bg-brand/12 text-brand" : "text-muted hover:bg-black/5 hover:text-ink"
               }`}
             >

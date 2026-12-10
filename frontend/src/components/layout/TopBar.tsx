@@ -8,7 +8,7 @@ import { subagentElapsed, subagentLastAction, subagentProgressLine, subagentToke
 import { useAppStore } from "../../store/useAppStore";
 import type { BackgroundTaskEntry } from "../../lib/backgroundTasks";
 import { isMinimalMode } from "../../lib/sessionMode";
-import { Menu } from "../common/Menu";
+import { Menu, toggleAnchor } from "../common/Menu";
 import { CommandSource } from "../common/CommandSource";
 import { StateDot, type StateDotState } from "../common/StateDot";
 import {
@@ -309,17 +309,21 @@ export function TopBar({ session, title, mode, subagents, onOpenSubagent, backgr
     resetLater(() => setDownloadState("idle"), ok ? 1200 : 2200);
   };
   return (
+    // 触屏上整条页头大一档：三栏表头必须等高等距（左侧栏的品牌行与右侧栏的标签条
+    // 在同一档 `pointer-coarse:h-15` = 60px），否则三条横线不在一条线上——那一眼就能看出来。
+    // 水平内边距 `px-3 md:px-4` **不动**：它决定的是标题与左右两栏的左右沿，
+    // 跟着触屏放大只会让标题对齐到另一条竖线。
     <header className="safe-top shrink-0 border-b border-line bg-canvas md:pt-0">
-      <div className="flex h-14 items-center gap-2 px-3 md:px-4">
+      <div className="flex h-14 items-center gap-2 px-3 pointer-coarse:h-15 md:px-4">
         {/* 只有移动端的抽屉入口：桌面收起侧栏的开关在侧栏自己的品牌行里，
             页头再摆一颗同一个图标（两颗长得一样、位置又挨着标题）只会让人分不清。 */}
         <button
           type="button"
           onClick={onToggleSidebar}
-          className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink md:hidden"
+          className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2 md:hidden"
           aria-label={t("打开侧栏", "Open sidebar")}
         >
-          <IconPanel size={18} />
+          <IconPanel size={18} className="pointer-coarse:h-5 pointer-coarse:w-5" />
         </button>
         <div className="min-w-0 flex-1">
           {/* 这一层是模式标签那套实测宽度的测量目标（`titleRow`，见上面的
@@ -332,14 +336,14 @@ export function TopBar({ session, title, mode, subagents, onOpenSubagent, backgr
                 新对话页还没有进程（`session === null`），回落就会在页头写着
                 「Claude Code」，而下面的居中页面写着「新对话」——同一页两个名字。
                 `session` 仍然管复制/下载与子代理那几处的可用性，与本行无关。 */}
-            <h1 className="truncate text-[14px] font-semibold text-ink">{title}</h1>
+            <h1 className="truncate text-[14px] font-semibold text-ink pointer-coarse:text-[15px]">{title}</h1>
             {/* 会话模式（对齐 DSH：标题右侧一枚灰字）。**只读**——见 Props.mode 那段：
                 模式是启动参数，这里没有可点的东西，所以是 `span` 而不是 `button`。
                 放不下才整枚消失：它是注脚，标题才是内容。 */}
             {mode && (
               <span
                 ref={modeTag}
-                className={`flex shrink-0 items-center gap-1 text-[11.5px] ${tagFits ? "" : "hidden"} ${
+                className={`flex shrink-0 items-center gap-1 text-[11.5px] pointer-coarse:text-[12.5px] ${tagFits ? "" : "hidden"} ${
                   minimal ? "text-brand" : "text-muted"
                 }`}
                 title={
@@ -348,7 +352,7 @@ export function TopBar({ session, title, mode, subagents, onOpenSubagent, backgr
                     : t("标准模式：全部工具与能力", "Standard: all tools and capabilities")
                 }
               >
-                <IconSpark size={12} className="shrink-0 opacity-70" />
+                <IconSpark size={12} className="shrink-0 opacity-70 pointer-coarse:h-[14px] pointer-coarse:w-[14px]" />
                 {/* 不套 `truncate`：整枚标签是 `shrink-0` 的，它的宽度**不参与**
                     收缩——让位的是左边那个 `truncate` 的标题。给这里的文字加截断
                     只会让它永远轮不上生效，却看起来像处理过溢出。 */}
@@ -361,15 +365,19 @@ export function TopBar({ session, title, mode, subagents, onOpenSubagent, backgr
         {subagents.length > 0 && (
           <button
             type="button"
-            onClick={(e) => setSubAnchor((prev) => (prev ? null : e.currentTarget))}
-            className="flex items-center gap-1 rounded-lg px-1.5 py-1 text-muted hover:bg-black/5 hover:text-ink"
+            onClick={(e) => {
+              // 先同步取出再进更新函数：等更新函数真跑时事件对象已经回收（见 `toggleAnchor`）。
+              const anchor = e.currentTarget;
+              setSubAnchor((prev) => toggleAnchor(prev, anchor));
+            }}
+            className="flex items-center gap-1 rounded-lg px-1.5 py-1 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:px-2 pointer-coarse:py-1.5"
             aria-label={t(`子智能体 ${subagents.length} 个`, `${subagents.length} subagents`)}
             aria-haspopup="menu"
             aria-expanded={subAnchor !== null}
             title={t("子智能体", "Subagents")}
           >
-            <IconSubagent size={15} />
-            <span className="text-[11.5px] font-medium">{subagents.length}</span>
+            <IconSubagent size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
+            <span className="text-[11.5px] font-medium pointer-coarse:text-[12.5px]">{subagents.length}</span>
           </button>
         )}
         <Menu
@@ -418,16 +426,18 @@ export function TopBar({ session, title, mode, subagents, onOpenSubagent, backgr
             onClick={(e) => {
               // 每次开合都从全折叠开始：上一次展开的那行不该自己又弹开。
               setExpandedTask(null);
-              setTaskAnchor((prev) => (prev ? null : e.currentTarget));
+              // 先同步取出再进更新函数：等更新函数真跑时事件对象已经回收（见 `toggleAnchor`）。
+              const anchor = e.currentTarget;
+              setTaskAnchor((prev) => toggleAnchor(prev, anchor));
             }}
-            className="flex items-center gap-1 rounded-lg px-1.5 py-1 text-brand hover:bg-brand/10"
+            className="flex items-center gap-1 rounded-lg px-1.5 py-1 text-brand hover:bg-brand/10 pointer-coarse:px-2 pointer-coarse:py-1.5"
             aria-label={t(`后台操作 ${backgroundTasks.length} 个进行中`, `${backgroundTasks.length} background tasks running`)}
             aria-haspopup="menu"
             aria-expanded={taskAnchor !== null}
             title={t("后台操作", "Background tasks")}
           >
-            <IconTerminal size={15} />
-            <span className="text-[11.5px] font-medium">{backgroundTasks.length}</span>
+            <IconTerminal size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
+            <span className="text-[11.5px] font-medium pointer-coarse:text-[12.5px]">{backgroundTasks.length}</span>
           </button>
         )}
         <Menu
@@ -482,27 +492,30 @@ export function TopBar({ session, title, mode, subagents, onOpenSubagent, backgr
           <button
             type="button"
             onClick={onRevealWorkspace}
-            className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+            className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
             aria-label={t("在飞牛文件管理器中打开工作区", "Open workspace in Files")}
             title={t("在飞牛文件管理器中打开工作区", "Open workspace in Files")}
           >
-            <IconFolder size={17} />
+            <IconFolder size={17} className="pointer-coarse:h-[19px] pointer-coarse:w-[19px]" />
           </button>
         )}
 
         <button
           type="button"
           onClick={(e) => {
-            setMenuAnchor(e.currentTarget);
+            // 循环开合：开着时再点这一颗要收起来（`toggleAnchor` 的说明）。
+            // 先同步取出再进更新函数：等更新函数真跑时事件对象已经回收。
+            const anchor = e.currentTarget;
+            setMenuAnchor((prev) => toggleAnchor(prev, anchor));
             setCopyState("idle");
           }}
-          className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+          className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
           aria-label={t("更多", "More")}
           aria-haspopup="menu"
           aria-expanded={Boolean(menuAnchor)}
           title={t("更多", "More")}
         >
-          <IconMore size={17} />
+          <IconMore size={17} className="pointer-coarse:h-[19px] pointer-coarse:w-[19px]" />
         </button>
         <Menu
           open={Boolean(menuAnchor)}
@@ -541,12 +554,12 @@ export function TopBar({ session, title, mode, subagents, onOpenSubagent, backgr
         <button
           type="button"
           onClick={onToggleRight}
-          className={`rounded-lg p-1.5 hover:bg-black/5 ${rightOpen ? "bg-panel-strong text-ink" : "text-muted hover:text-ink"}`}
+          className={`rounded-lg p-1.5 hover:bg-black/5 pointer-coarse:p-2 ${rightOpen ? "bg-panel-strong text-ink" : "text-muted hover:text-ink"}`}
           aria-label={rightOpen ? t("收起右侧栏", "Close right sidebar") : t("打开右侧栏", "Open right sidebar")}
           aria-pressed={rightOpen}
           title={rightOpen ? t("收起右侧栏", "Close right sidebar") : t("打开右侧栏", "Open right sidebar")}
         >
-          <IconSidebarRight size={17} />
+          <IconSidebarRight size={17} className="pointer-coarse:h-[19px] pointer-coarse:w-[19px]" />
         </button>
       </div>
     </header>

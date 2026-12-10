@@ -171,7 +171,7 @@ export function SubagentPanel({ sessionId, agentId }: { sessionId: string; agent
 
   if (state === "loading") {
     return (
-      <div className="flex h-full items-center justify-center text-[12px] text-muted">
+      <div className="flex h-full items-center justify-center text-[12px] text-muted pointer-coarse:text-[13px]">
         {t("正在加载子代理对话…", "Loading subagent chat…")}
       </div>
     );
@@ -179,8 +179,8 @@ export function SubagentPanel({ sessionId, agentId }: { sessionId: string; agent
   if (state === "missing") {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-1.5 px-6 text-center">
-        <p className="text-[12.5px] font-medium text-ink">{t("没有可显示的对话", "No transcript")}</p>
-        <p className="text-[11px] leading-relaxed text-muted">
+        <p className="text-[12.5px] font-medium text-ink pointer-coarse:text-[13.5px]">{t("没有可显示的对话", "No transcript")}</p>
+        <p className="text-[11px] leading-relaxed text-muted pointer-coarse:text-[12px]">
           {t("这个子代理的转录不在磁盘上（可能已被 claude 清理）。", "This subagent transcript is not on disk anymore.")}
         </p>
       </div>
@@ -198,9 +198,9 @@ export function SubagentPanel({ sessionId, agentId }: { sessionId: string; agent
     .join(" · ");
   return (
     <div className="flex h-full flex-col">
-      <div className="shrink-0 border-b border-line px-3 py-2">
-        <p className="truncate text-[12px] font-medium text-ink">{meta?.description || agentId}</p>
-        <p className="mt-0.5 truncate text-[10.5px] text-muted">{subtitle || agentId}</p>
+      <div className="shrink-0 border-b border-line px-3 py-2 pointer-coarse:py-2.5">
+        <p className="truncate text-[12px] font-medium text-ink pointer-coarse:text-[13px]">{meta?.description || agentId}</p>
+        <p className="mt-0.5 truncate text-[10.5px] text-muted pointer-coarse:text-[11.5px]">{subtitle || agentId}</p>
       </div>
       <div className="min-h-0 flex-1">
         <MessageList

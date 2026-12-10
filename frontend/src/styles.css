@@ -469,8 +469,8 @@ pre {
 
 .composer-textarea {
   field-sizing: content;
-  max-height: 168px;
-  min-height: 26px;
+  max-height: 200px;
+  min-height: 36px;
   resize: none;
   font-size: var(--chat-font-size);
 }
@@ -480,14 +480,21 @@ pre {
  *
  * `field-sizing: content` 对 contentEditable **不生效**（它只适用于表单控件），所以
  * 高度改用「按内容撑开 + 上限封顶」：`max-height` 配合外层滚动，行为与原来的 textarea
- * 一致（超过 168px 就在输入框内部滚）。
+ * 一致（超过上限就在输入框内部滚）。
+ *
+ * **`min-height` 是 36px（一行半），不是「恰好一行」**：26px 那种「刚好包住一行字」的
+ * 空输入框在手机上看着像一条细缝，点进去之前很难认出这里是要写字的地方；一行半留出
+ * 一点空白，同时第二行一开始写就能看见它已经长高了（不用猜自己有没有敲进去）。
+ * 上限（200px）与 `Composer` 的 `COMPOSER_MAX_HEIGHT` 必须同值：那个常量给
+ * **待发送队列的编辑框**（textarea）现算高度用，CSS 这边管富文本编辑器，两边
+ * 差一点就是「写到一半不长了 / 长过头又被压回去」。
  *
  * `white-space: pre-wrap` 不能省：用户敲的换行、缩进都是正文的一部分，`contenteditable`
  * 默认会把连续空格与换行折叠掉。
  */
 .composer-editable {
-  min-height: 26px;
-  max-height: 168px;
+  min-height: 36px;
+  max-height: 200px;
   overflow-y: auto;
   outline: none;
   white-space: pre-wrap;
@@ -606,6 +613,18 @@ pre {
 
   .side-row[data-active="true"] {
     background: color-mix(in srgb, var(--c-ink) 7%, transparent);
+  }
+
+  /* 触屏上侧栏每一行都长高一档（24px → 34px）。
+     **只写在这一处**：`.side-row` 是左侧栏所有行的共同壳（工作区 / 会话 / 功能区 /
+     「展开其余」/ 底部设置），逐行加 `pointer-coarse:py-*` 只会让其中几行跟着变，
+     行与行之间就出现两种高度——而它们在同一条列表里紧挨着。
+     右侧栏那几处是 Tailwind 类（那边没有这样的共同壳），判据与这里一致。 */
+  @media (pointer: coarse) {
+    .side-row {
+      padding-top: 8px;
+      padding-bottom: 8px;
+    }
   }
 
   /* 手动排序的吸附提示线（对齐 DSH）：2px 强调色横线 + 左端一颗圆点，

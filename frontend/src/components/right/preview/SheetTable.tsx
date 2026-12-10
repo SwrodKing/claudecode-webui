@@ -246,10 +246,14 @@ function ToolbarSlot({ children }: { children: ReactNode }) {
   return host ? createPortal(children, host) : null;
 }
 
+/**
+ * 这三个图标收 `className`（与 `common/Icons` 的 `Props` 同一口径），触屏上靠
+ * `pointer-coarse:h-4 pointer-coarse:w-4` 覆盖 SVG 自带的 `width/height` 属性。
+ */
 /** 「适应宽度」的图标：左右两个箭头夹着中间一条竖线。 */
-function IconFit({ size = 14 }: { size?: number }) {
+function IconFit({ size = 14, className = "" }: { size?: number; className?: string }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden>
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden className={className}>
       <path
         d="M2 8h12M2 8l2.5-2.5M2 8l2.5 2.5M14 8l-2.5-2.5M14 8l-2.5 2.5"
         stroke="currentColor"
@@ -262,9 +266,9 @@ function IconFit({ size = 14 }: { size?: number }) {
 }
 
 /** 「复制选区」的图标：两片叠起来的纸。 */
-function IconCopy({ size = 14 }: { size?: number }) {
+function IconCopy({ size = 14, className = "" }: { size?: number; className?: string }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden>
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden className={className}>
       <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
       <path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
     </svg>
@@ -272,9 +276,9 @@ function IconCopy({ size = 14 }: { size?: number }) {
 }
 
 /** 复制成功后的对勾（只出现一瞬，替代按钮内容给出反馈）。 */
-function IconCheck({ size = 14 }: { size?: number }) {
+function IconCheck({ size = 14, className = "" }: { size?: number; className?: string }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden>
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden className={className}>
       <path d="M3 8.5l3.5 3.5L13 5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
@@ -569,7 +573,7 @@ export function SheetTable({ sheet }: { sheet: XlsxSheet }) {
                 但手机上悬停不成立）。坐标按 **Excel 的写法**（C12）报，与文件对话时
                 可以直接说「C12 那格」。 */}
             <span
-              className="max-w-[10rem] truncate px-1 text-[10.5px] text-faint"
+              className="max-w-[10rem] truncate px-1 text-[10.5px] text-faint pointer-coarse:max-w-[12rem] pointer-coarse:text-[11.5px]"
               title={selectionValue(sheet, norm)}
             >
               {`${columnLetter(sheet.colNumbers[norm.c1] ?? norm.c1 + 1)}${sheet.rowNumbers[norm.r1] ?? norm.r1 + 1}`}
@@ -581,9 +585,13 @@ export function SheetTable({ sheet }: { sheet: XlsxSheet }) {
               type="button"
               onClick={() => void copySelection()}
               title={t("复制选区（制表符分隔，可直接粘进表格）", "Copy selection (tab-separated)")}
-              className="rounded-md p-1.5 text-[11px] text-muted hover:bg-black/5 hover:text-ink dark:hover:bg-white/5"
+              className="rounded-md p-1.5 text-[11px] text-muted hover:bg-black/5 hover:text-ink dark:hover:bg-white/5 pointer-coarse:p-2"
             >
-              {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+              {copied ? (
+                <IconCheck size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
+              ) : (
+                <IconCopy size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
+              )}
             </button>
           </>
         )}
@@ -592,11 +600,11 @@ export function SheetTable({ sheet }: { sheet: XlsxSheet }) {
           onClick={() => setFitChoice(!fitWidth)}
           aria-pressed={fitWidth}
           title={t("整表缩放到面板宽度", "Scale the whole sheet to the panel width")}
-          className={`rounded-md p-1.5 text-[11px] ${
+          className={`rounded-md p-1.5 text-[11px] pointer-coarse:p-2 ${
             fitWidth ? "text-brand" : "text-muted hover:bg-black/5 hover:text-ink dark:hover:bg-white/5"
           }`}
         >
-          <IconFit size={14} />
+          <IconFit size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
         </button>
       </ToolbarSlot>
       {/*

@@ -337,6 +337,24 @@ describe("Sidebar 会话行的管理入口", () => {
     expect(archiveConversation).toHaveBeenCalledWith("c-menu", true);
   });
 
+  // 「⋯」与右键都要**循环开合**：菜单开着时再点同一颗 / 再右键同一行要收起来。
+  // 写成 `setMenu({...})` 的版本只有「开」，第二下原地不动（用户报的就是这条）。
+  it("再点一次「⋯」或再右键同一行都收起菜单", () => {
+    renderSidebar();
+    const more = screen.getByRole("button", { name: "管理对话 会话甲" });
+    const row = more.parentElement!;
+
+    fireEvent.click(more);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    fireEvent.click(more);
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    fireEvent.contextMenu(row);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    fireEvent.contextMenu(row);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
   // 两套显示状态都靠 CSS：桌面默认只露时间，悬停 / 聚焦 / 菜单打开时换成「归档 · 置顶 · ⋯」；
   // 触屏没有 hover，时间与「⋯」常驻（归档/置顶只能从菜单点）。jsdom 不算媒体查询，
   // 只能钉住这一组类名，防止被改回「始终显示」或「悬停时按钮盖住标题」。
@@ -738,6 +756,34 @@ describe("Sidebar 工作区行与移动端抽屉", () => {
     expect(wsRow.className.split(/\s+/)).toContain("side-row");
     const convRow = screen.getByText("会话甲").closest(".side-row");
     expect(convRow).not.toBeNull();
+  });
+
+  // 触屏上每一行都长高一档（24 → 34px）。**这条规则只写在 `styles.css` 的
+  // `.side-row` 上**：左侧栏所有行是同一个壳，逐行加 `pointer-coarse:py-*` 时漏掉
+  // 其中一行（「展开其余」「设置」这些边缘行最容易漏），相邻两行就成了两种高度。
+  // jsdom 不跑样式表，所以这里锁住的是同一件事的另一半：这些行**都不带**逐行的
+  // padding 变体（带了就说明有人绕开了那个壳），以及它们确实都走 `.side-row`。
+  it("触屏行高统一交给 .side-row，行本身不带逐行的 padding 变体", () => {
+    useAppStore.setState({
+      conversations: [
+        {
+          id: "c-1",
+          cwd: "/w/demo",
+          title: "会话甲",
+          created_at: "",
+          last_active: "2026-01-02T00:00:00Z",
+          messages: 2,
+          archived: false,
+          live: false,
+        },
+      ],
+    });
+    const { container } = renderSidebar();
+    const rows = container.querySelectorAll(".side-row");
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(row.className).not.toContain("pointer-coarse:py-");
+    }
   });
 
   // 展开/收起一组的会话列表不是导航，抽屉不该被收掉——否则刚展开的就看不见了。

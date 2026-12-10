@@ -205,14 +205,14 @@ function TerminalSession({ cwd, active }: { cwd: string; active: boolean }) {
         {dead && (
           <div className="absolute inset-0 flex items-center justify-center bg-canvas/80 px-5 backdrop-blur-[1px]">
             <div className="w-full max-w-[300px] rounded-xl border border-line bg-canvas p-3 text-center shadow-soft">
-              <p className="text-[12px] font-medium text-ink">{statusText}</p>
-              {message && <p className="mt-1 break-words text-[10.5px] leading-relaxed text-muted">{message}</p>}
+              <p className="text-[12px] font-medium text-ink pointer-coarse:text-[13px]">{statusText}</p>
+              {message && <p className="mt-1 break-words text-[10.5px] leading-relaxed text-muted pointer-coarse:text-[11.5px]">{message}</p>}
               <button
                 type="button"
                 onClick={restart}
-                className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-ink px-3 py-1.5 text-[11.5px] font-medium text-canvas hover:opacity-90"
+                className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-ink px-3 py-1.5 text-[11.5px] font-medium text-canvas hover:opacity-90 pointer-coarse:px-3.5 pointer-coarse:py-2 pointer-coarse:text-[12.5px]"
               >
-                <IconRetry size={13} />
+                <IconRetry size={13} className="pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
                 {t("重启该终端", "Restart this terminal")}
               </button>
             </div>
@@ -222,7 +222,7 @@ function TerminalSession({ cwd, active }: { cwd: string; active: boolean }) {
       {/* 底栏在移动端是屏幕最下面那一行：不留安全区的话 Home Indicator 会压在
           「已连接 / shell / 目录」这行字上（iPhone 上直接看不见一半）。桌面端
           `env()` 为 0，`md:pb-1` 只是把 4px 的内边距写回去，与原来一致。 */}
-      <div className="shrink-0 border-t border-line px-2 pb-[calc(env(safe-area-inset-bottom,0px)+4px)] pt-1 text-[9.5px] text-faint md:pb-1">
+      <div className="shrink-0 border-t border-line px-2 pb-[calc(env(safe-area-inset-bottom,0px)+4px)] pt-1 text-[9.5px] text-faint pointer-coarse:text-[11px] md:pb-1">
         <div className="flex items-center gap-1.5">
           <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} />
           <span className="shrink-0">{statusText}</span>
@@ -233,11 +233,11 @@ function TerminalSession({ cwd, active }: { cwd: string; active: boolean }) {
           <button
             type="button"
             onClick={restart}
-            className="shrink-0 rounded p-1 hover:bg-black/5 hover:text-ink"
+            className="shrink-0 rounded p-1 hover:bg-black/5 hover:text-ink pointer-coarse:p-1.5"
             aria-label={t("重启终端", "Restart terminal")}
             title={t("重启终端", "Restart terminal")}
           >
-            <IconRetry size={11} />
+            <IconRetry size={11} className="pointer-coarse:h-[14px] pointer-coarse:w-[14px]" />
           </button>
         </div>
       </div>

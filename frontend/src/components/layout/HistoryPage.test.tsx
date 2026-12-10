@@ -174,6 +174,16 @@ describe("HistoryPage 行操作", () => {
     fireEvent.click(await screen.findByRole("menuitem", { name: /删除/ }));
     await waitFor(() => expect(deleteConversation).toHaveBeenCalledWith("c-1"));
   });
+
+  // 同一行再右键一次 = 收起（与侧栏、页头的「更多」同一套循环开合）。
+  it("同一行再右键一次收起菜单", async () => {
+    render(<HistoryPage onClose={() => {}} />);
+    const row = screen.getAllByTitle(cwd)[0];
+    fireEvent.contextMenu(row);
+    expect(await screen.findByRole("menu")).toBeInTheDocument();
+    fireEvent.contextMenu(row);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
 });
 
 // 多选删除：**只有多选，没有全选**。每一条都是磁盘上一份不可恢复的转录，

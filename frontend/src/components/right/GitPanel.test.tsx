@@ -119,6 +119,22 @@ describe("移动端底部安全区", () => {
   });
 });
 
+describe("触屏尺寸", () => {
+  // 手机 / 平板上整个右侧栏大一档：变更行 24px、行尾三颗键 22px，手指点不中。
+  // 判据是 `pointer-coarse` 而不是宽度断点（桌面把窗口拖窄时鼠标照样点得准）。
+  it("变更行、暂存键与页头都带放大规则", async () => {
+    render(<GitPanel cwd={CWD} active />);
+    const stage = await screen.findByLabelText("暂存 src/a.ts");
+    expect(stage.className).toContain("pointer-coarse:p-1.5");
+    // 行按钮（文件路径那颗）与「全部暂存」在分组头里。
+    const fileRow = screen.getByTitle("src/a.ts");
+    expect(fileRow.className).toContain("pointer-coarse:py-2");
+    expect(screen.getByLabelText("全部暂存").className).toContain("pointer-coarse:p-1.5");
+    // 页头 42 → 48，里面的下拉 / 拉取 / 刷新一起长。
+    expect(screen.getByLabelText("拉取").className).toContain("pointer-coarse:p-2");
+  });
+});
+
 describe("GitPanel 差异预览", () => {
   it("只预览，不摆任何暂存/取消暂存按钮（已暂存的文件也一样）", async () => {
     render(<GitPanel cwd={CWD} active />);

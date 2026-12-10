@@ -599,51 +599,42 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   // 三格的取数都在上面的 `stats` 里（一趟扫完，见那里的注释）。
   const { turns, tools, events } = stats;
 
-  // 繁忙时那行提示的措辞：Enter 与 Ctrl/⌘+Enter 各用一档（哪一档在 `busyEnter` 里）。
+  /**
+   * 繁忙时那行提示的措辞：Enter 与 Ctrl/⌘+Enter 各用一档（哪一档在 `busyEnter` 里）。
+   *
+   * 只有桌面端看得到这一格：手机上没有键盘组合键可打，说了也是「按不到的键」。
+   */
   const busyHint =
     busyEnter === "steer"
       ? {
           chord: "Enter 插话 · Ctrl+Enter 排队",
           chordEn: "Enter steers · Ctrl+Enter queues",
-          send: "发送＝立即插话并入本轮",
-          sendEn: "send steers into this turn",
         }
       : {
           chord: "Enter 排队 · Ctrl+Enter 立即插话",
           chordEn: "Enter queues · Ctrl+Enter interjects",
-          send: "发送＝排队等本轮结束",
-          sendEn: "send queues for this turn",
         };
 
   const footer = (
     <>
-      {/* 左边这行是操作提示：`min-w-0` + truncate 才有收缩的余地——没有 `min-w-0` 时
-          flex 子项按内容宽度撑开，右侧用量行（窄屏也不再折叠）会被挤出屏幕。 */}
-      <span className="min-w-0 flex-1 truncate">
+      {/* 左边这格是操作提示，**手机上整格不渲染**（`hidden sm:inline`）：手机上没有键盘
+          组合键，提示说的是「回车在做什么」，而那里回车是换行；「正在启动 / N 条待发送」
+          也各有别的出口（输入框占位文字、待发送那一栏自己就写着条数）。留着的结果是
+          底栏左边一段小字、右边用量挤在角落，两侧都不好看——现在手机上这一行只剩用量，
+          居中放大（见 `Composer` 的 footer 容器）。
+          `min-w-0` + truncate 是桌面端要的：没有 `min-w-0` 时 flex 子项按内容宽度撑开，
+          右侧用量行会被挤出屏幕。 */}
+      <span className="hidden min-w-0 flex-1 truncate sm:inline">
         {starting ? t("正在启动 Claude…", "Starting Claude…")
           : busy ? (
               // 「Claude 正在工作」不写：这一行左边是操作提示、右边是用量，而「在不在跑」
               // 已经由上面的计时行（少女祈祷中）和发送键的形态说清楚了，再挂一遍只是噪音。
-              <>
-                <span className="hidden sm:inline">
-                  {t(
-                    queued.length > 0 ? `${queued.length} 条待发送 · ${busyHint.chord}` : busyHint.chord,
-                    queued.length > 0 ? `${queued.length} queued · ${busyHint.chordEn}` : busyHint.chordEn,
-                  )}
-                </span>
-                {/* 手机键盘的回车是换行，只能点按钮：提示写清楚按钮的作用。 */}
-                <span className="sm:hidden">
-                  {t(
-                    queued.length > 0 ? `${queued.length} 条待发送` : busyHint.send,
-                    queued.length > 0 ? `${queued.length} queued` : busyHint.sendEn,
-                  )}
-                </span>
-              </>
+              t(
+                queued.length > 0 ? `${queued.length} 条待发送 · ${busyHint.chord}` : busyHint.chord,
+                queued.length > 0 ? `${queued.length} queued · ${busyHint.chordEn}` : busyHint.chordEn,
+              )
             ) : (
-              <>
-                <span className="hidden sm:inline">{t("Enter 发送 · Shift+Enter 换行", "Enter to send · Shift+Enter for newline")}</span>
-                <span className="sm:hidden">{t("点右下角发送 · / 唤起命令", "Tap send · / commands")}</span>
-              </>
+              t("Enter 发送 · Shift+Enter 换行", "Enter to send · Shift+Enter for newline")
             )}
       </span>
       {/* 轮数 / 总量 / 速度 / 占用**整块一个按钮**（见 UsageStats）：以前只有那颗小圈能点，

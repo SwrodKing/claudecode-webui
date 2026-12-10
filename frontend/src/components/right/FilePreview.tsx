@@ -109,23 +109,23 @@ export function FilePreview({ cwd, path, file, loading, error, onBack }: Preview
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex h-[42px] shrink-0 items-center gap-1 border-b border-line px-2">
+      <div className="flex h-[42px] shrink-0 items-center gap-1 border-b border-line px-2 pointer-coarse:h-[48px]">
         {onBack && (
           <button
             type="button"
             onClick={onBack}
-            className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+            className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
             aria-label={t("返回文件树", "Back to files")}
             title={t("返回", "Back")}
           >
-            <IconChevronLeft size={15} />
+            <IconChevronLeft size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
           </button>
         )}
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[12px] font-medium text-ink" title={path}>
+          <p className="truncate text-[12px] font-medium text-ink pointer-coarse:text-[13px]" title={path}>
             {name}
           </p>
-          <p className="truncate text-[10px] text-faint" title={path}>
+          <p className="truncate text-[10px] text-faint pointer-coarse:text-[11px]" title={path}>
             {dir ? `${dir}/` : ""}
             {file ? ` · ${formatBytes(file.size)}` : ""}
           </p>
@@ -141,12 +141,16 @@ export function FilePreview({ cwd, path, file, loading, error, onBack }: Preview
           <button
             type="button"
             onClick={() => setView((v) => (v === "render" ? "source" : "render"))}
-            className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+            className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
             aria-label={view === "source" ? t("查看渲染效果", "Show rendered view") : t("查看源码", "Show source")}
             title={view === "source" ? t("查看渲染效果", "Show rendered view") : t("查看源码", "Show source")}
             aria-pressed={view === "render"}
           >
-            {view === "source" ? <IconType size={14} /> : <IconCode size={14} />}
+            {view === "source" ? (
+              <IconType size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
+            ) : (
+              <IconCode size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
+            )}
           </button>
         )}
         {sourceText && <WrapToggle wrap={wrap} onToggle={() => setPreviewWrap(!wrap)} />}
@@ -155,11 +159,11 @@ export function FilePreview({ cwd, path, file, loading, error, onBack }: Preview
             href={rawUrl}
             target="_blank"
             rel="noreferrer"
-            className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+            className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
             aria-label={t("新窗口打开", "Open in new tab")}
             title={t("新窗口打开", "Open in new tab")}
           >
-            <IconExternal size={14} />
+            <IconExternal size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
           </a>
         )}
       </div>

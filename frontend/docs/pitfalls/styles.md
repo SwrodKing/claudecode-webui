@@ -534,6 +534,16 @@
   高度不一致时分隔线会错开 4px（截图里一眼能看出来）。新增表头不要再写
   `h-[58px]` / `h-[52px]` 这类魔法数字。**只有对话和右侧栏画 `border-b`**：
   左侧栏品牌区和工作区之间不画线（留白够了，画线反而把侧栏切成两截）。
+  **触屏上三处一起长到 60px**（`pointer-coarse:h-15`），仍然是一条线：四个位置
+  必须同时改——`Sidebar` 的品牌行、`TopBar`、`RightSidebar` 的标签条、以及
+  `PageShell`（功能区整页视图的外壳，它自己声明「与对话区共用表头高度」）。
+  漏掉任何一处，那个页面上就会有一条横线错开 8px。
+  **水平内边距不跟着触屏放大**（`px-3 md:px-4` 保持不变）：它对齐的是标题与左右两栏的
+  **左右沿**，跟着放大等于把标题对齐到另一条竖线。
+- **左侧栏的行高只改一处：`styles.css` 的 `.side-row`**（触屏 `padding-top/bottom: 8px`，
+  24 → 34px）。它是左侧栏所有行的共同壳（工作区 / 会话 / 功能区 / 「展开其余」/ 底部
+  设置），逐行加 `pointer-coarse:py-*` 时漏掉边缘那几行，同一列里就会有两种行高。
+  右侧栏没有这样的共同壳，那边是逐处 Tailwind 类，判据一致。
 - **右侧栏停靠要看视口**：`clampWidth` 除了用户拖动值与 70% 视口上限，还要给对话区留
   `MIN_CHAT_WIDTH`（420px）；视口小于 `280 + 420 + 300 = 1000px` 时改成浮层（`fixed` + 遮罩），
   不再和对话抢横向空间。不要再写死 `md:relative` 那一套。
@@ -723,6 +733,16 @@
     （再被 `MIN_PANEL_HEIGHT` 抬到 120px）封顶会让「就地展开」变成在一条缝里滚动。
     面板自身没有固定高度，放宽到 `panelMaxHeight()` 不会留下空白。
     `panelMaxHeight()` 取 80vh / 560px：60vh 在手机竖屏只有 274px，够不着普通菜单。
+  - **触发器必须是循环开合**：菜单开着时再点同一颗按钮要**收起**，不能只是「再开一次」。
+    写成 `setAnchor(e.currentTarget)` 只有「开」这一下——点外部能关、点自己反而不行，
+    读起来就是按钮坏了（用户逐条报过：页头「更多」、侧栏「⋯」、文件树行尾「⋯」）。
+    统一走 `Menu.tsx` 的 `toggleAnchor(prev, anchor)`，别各写一份 `prev ? null : anchor`
+    （那种写法还不是**同一颗**按钮才算切换：换一行触发时应该换锚点、保持开着）。
+    **`e.currentTarget` 必须先同步取出来再进更新函数**：
+    `setAnchor((prev) => toggleAnchor(prev, e.currentTarget))` 会静默失效——更新函数不是
+    在这一行执行的，等它真跑时 React 已回收事件对象，`currentTarget` 读出 `null`，
+    于是「再点一下」被当成「换锚点」，菜单原地不动。`Sidebar.toggleMore` 的注释里记过
+    同一个坑，这次在 `TopBar` 又踩了一遍（同一份代码有两种写法就是这么来的）。
   - 确认 / 输入走 `askConfirm` / `askPrompt`（`SystemDialogs` 在 `App` 挂一次），
     **禁止 `window.confirm` / `window.prompt` / `window.alert`**。
   - 按钮统一 `components/common/Button.tsx`（primary/secondary/ghost/danger + sm/md），

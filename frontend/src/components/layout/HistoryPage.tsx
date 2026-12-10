@@ -288,7 +288,9 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
                 // 多选模式下右键菜单没有意义（归档/删除各自有别的入口），
                 // 弹出来只会让人以为那两颗按钮还能用。
                 if (locked || selecting) return;
-                setMenu({ id: c.id, anchor: e.currentTarget });
+                // 同一行再右键一次 = 收起（与「更多」按钮同一套循环开合）。
+                const anchor = e.currentTarget;
+                setMenu((prev) => (prev?.anchor === anchor ? null : { id: c.id, anchor }));
               }}
             >
               <button

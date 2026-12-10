@@ -52,7 +52,7 @@ import {
   sandboxProfile,
 } from "../../lib/permissionModes";
 import { permissionModeIcon } from "../common/PermissionModeIcon";
-import { Menu, type MenuItem } from "../common/Menu";
+import { Menu, toggleAnchor, type MenuItem } from "../common/Menu";
 import { IconClock, IconClose, IconFile, IconFolder, IconPlus, IconSend, IconStop, IconTrash } from "../common/Icons";
 import { ModelMenu } from "./ModelMenu";
 import { ImageLightbox } from "./ImageLightbox";
@@ -117,6 +117,16 @@ interface Props {
  *
  * 没有「空模式」：空值与 default 等价，单列一项只会让人以为有两种默认。
  */
+
+/**
+ * 输入框（与待发送队列的编辑框）的最大高度，px。
+ *
+ * **必须与 `styles.css` 里 `.composer-editable` / `.composer-textarea` 的 `max-height`
+ * 是同一个值**：编辑器那边由 CSS 封顶（`contentEditable` 不能用 `scrollHeight` 手法
+ * 控制高度），textarea 这边由 `Math.min(scrollHeight, …)` 现算，两个数字对不上时
+ * 表现是「写到一半就不长了」或者「长过了头再被 CSS 压回去」。
+ */
+const COMPOSER_MAX_HEIGHT = 200;
 
 /** 内容地址（`sha256:<hex>`）——服务端存的附件 id；本地随机 id 不是这个形状。 */
 function isContentId(id: string): boolean {
@@ -469,7 +479,9 @@ export function Composer({
     const el = editRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 168)}px`;
+    // 上限与 `.composer-textarea` 的 `max-height` 必须是同一个值（200px，见 styles.css）：
+    // 对不上时要么写到一半就停止增高、要么长得比样式允许的还高。
+    el.style.height = `${Math.min(el.scrollHeight, COMPOSER_MAX_HEIGHT)}px`;
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
   }, [editingQueued?.id]);
@@ -1300,9 +1312,11 @@ export function Composer({
         <div className="@container mt-1.5 flex items-center gap-1 sm:gap-1.5">
           <button
             type="button"
+            // 循环开合：菜单开着时再点这颗 `+` 要收起来（`toggleAnchor` 的说明）。
             onClick={(e) => {
+              // 先同步取出再进更新函数：等更新函数真跑时事件对象已经回收（见 `toggleAnchor`）。
               const anchor = e.currentTarget;
-              setMenuAnchor((prev) => (prev ? null : anchor));
+              setMenuAnchor((prev) => toggleAnchor(prev, anchor));
             }}
             disabled={disabled}
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-muted hover:bg-panel-strong hover:text-ink disabled:opacity-40"
@@ -1409,7 +1423,14 @@ export function Composer({
         </div>
       </div>
 
-      {footer && <div className="mt-1.5 flex items-center justify-between gap-3 px-1 text-[10px] text-faint">{footer}</div>}
+      {/* 底栏：桌面端「左边操作提示 + 右边用量」两端对齐；手机上左边那格整个不渲染
+          （见 `ChatPane` 的 footer），只剩用量——这一行于是居中，并放大一档：10px 的
+          一行小字贴在最底下，手机上是整屏最小的一处字。
+          `justify-center` 只对「只剩用量」那一档成立；桌面端两边都有内容，居中会把
+          中间的空白摊成两半，读起来像两个不相关的东西。 */}
+      {footer && (
+        <div className="mt-1.5 flex items-center justify-center gap-3 px-1 text-[11.5px] text-faint sm:justify-between sm:text-[10px]">{footer}</div>
+      )}
 
       {/* 附件预览：内联图片没有工作区路径，所以不挂「在右侧栏打开」。key 按附件复位缩放。 */}
       {preview && (

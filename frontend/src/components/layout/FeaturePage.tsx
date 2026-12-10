@@ -18,8 +18,11 @@ const SchedulePage = lazy(() => import("./SchedulePage").then((m) => ({ default:
 const HistoryPage = lazy(() => import("./HistoryPage").then((m) => ({ default: m.HistoryPage })));
 
 /**
- * 整页视图的外壳：与对话区共用 `h-14` 表头高度（三栏分隔线才对得齐），
+ * 整页视图的外壳：与对话区共用表头高度（三栏分隔线才对得齐），
  * 右上角是页面自己的动作，最右侧一颗「回到对话」。
+ *
+ * **触屏上表头跟着长到 60px**（`pointer-coarse:h-15`）：左侧栏的品牌行、对话区的
+ * `TopBar`、右侧栏的标签条都在这同一档上，这里少一档就成了一条横线错开 8px 的页面。
  */
 export function PageShell({
   title,
@@ -43,28 +46,28 @@ export function PageShell({
     // 移动端铺满整个视口（左侧栏这时是抽屉），桌面端只占左侧栏右边的区域。
     <section className="flex h-full min-h-0 flex-col bg-canvas">
       <header className="safe-top shrink-0 border-b border-line bg-canvas md:pt-0">
-        <div className="flex h-14 items-center gap-2 px-3 md:px-4">
+        <div className="flex h-14 items-center gap-2 px-3 pointer-coarse:h-15 md:px-4">
           {onOpenSidebar && (
             <button
               type="button"
               onClick={onOpenSidebar}
-              className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink md:hidden"
+              className="rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2 md:hidden"
               aria-label={t("打开侧栏", "Open sidebar")}
             >
-              <IconPanel size={18} />
+              <IconPanel size={18} className="pointer-coarse:h-5 pointer-coarse:w-5" />
             </button>
           )}
-          <h1 className="min-w-0 flex-1 truncate text-[15px] font-semibold text-ink">{title}</h1>
+          <h1 className="min-w-0 flex-1 truncate text-[15px] font-semibold text-ink pointer-coarse:text-[16px]">{title}</h1>
           {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
           {onClose && (
             <button
               type="button"
               onClick={onClose}
-              className="shrink-0 rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink"
+              className="shrink-0 rounded-lg p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
               aria-label={t("关闭", "Close")}
               title={t("回到对话", "Back to chat")}
             >
-              <IconClose size={18} />
+              <IconClose size={18} className="pointer-coarse:h-5 pointer-coarse:w-5" />
             </button>
           )}
         </div>

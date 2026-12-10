@@ -145,7 +145,7 @@ export function TracePanel({ active = true, onJump }: { active?: boolean; onJump
 
   if (!sid) {
     return (
-      <div className="flex h-full items-center justify-center px-6 text-center text-[12px] text-muted">
+      <div className="flex h-full items-center justify-center px-6 text-center text-[12px] text-muted pointer-coarse:text-[13px]">
         {t("先打开一条对话，这里会显示它的轨迹。", "Open a conversation first; its trace shows up here.")}
       </div>
     );
@@ -153,7 +153,7 @@ export function TracePanel({ active = true, onJump }: { active?: boolean; onJump
 
   if (!turn) {
     return (
-      <div className="flex h-full items-center justify-center px-6 text-center text-[12px] text-muted">
+      <div className="flex h-full items-center justify-center px-6 text-center text-[12px] text-muted pointer-coarse:text-[13px]">
         {t("这条对话还没有可画的步骤。", "Nothing to plot in this conversation yet.")}
       </div>
     );
@@ -180,12 +180,12 @@ export function TracePanel({ active = true, onJump }: { active?: boolean; onJump
   return (
     <div className="flex h-full flex-col">
       {/* 轮次总览：一条会话的全部轮次按耗时占比排开，点一下切到那一轮。 */}
-      <div className="shrink-0 border-b border-line px-3 pb-2.5 pt-2">
+      <div className="shrink-0 border-b border-line px-3 pb-2.5 pt-2 pointer-coarse:pt-2.5">
         {/* 不再重复写一遍「轨迹」：标签条上已经有了。这里只留轮数，把纵向空间让给图。 */}
         <div className="flex items-center justify-end gap-2">
-          <span className="text-[10.5px] text-faint">{t(`共 ${turns.length} 轮`, `${turns.length} turns`)}</span>
+          <span className="text-[10.5px] text-faint pointer-coarse:text-[11.5px]">{t(`共 ${turns.length} 轮`, `${turns.length} turns`)}</span>
         </div>
-        <div className="mt-2 flex h-5 items-stretch gap-[2px]" role="tablist" aria-label={t("轮次", "Turns")}>
+        <div className="mt-2 flex h-5 items-stretch gap-[2px] pointer-coarse:mt-2.5 pointer-coarse:h-7 pointer-coarse:gap-1" role="tablist" aria-label={t("轮次", "Turns")}>
           {turns.map((tn) => {
             const on = tn.index === index;
             const dur = Math.max(1, tn.end - tn.start);
@@ -198,7 +198,7 @@ export function TracePanel({ active = true, onJump }: { active?: boolean; onJump
                 onClick={() => setSelected(tn.index)}
                 title={t(`第 ${tn.index + 1} 轮 · ${formatSpanMs(dur)}`, `Turn ${tn.index + 1} · ${formatSpanMs(dur)}`)}
                 style={{ flexGrow: dur, minWidth: 3 }}
-                className={`rounded-sm ${turnTone(tn)} ${on ? "opacity-100 ring-1 ring-ink/40" : "opacity-55 hover:opacity-85"}`}
+                className={`rounded-sm pointer-coarse:min-w-[5px] pointer-coarse:rounded ${turnTone(tn)} ${on ? "opacity-100 ring-1 ring-ink/40" : "opacity-55 hover:opacity-85"}`}
               />
             );
           })}
@@ -213,11 +213,11 @@ export function TracePanel({ active = true, onJump }: { active?: boolean; onJump
             onClick={() => setSelected(Math.max(0, index - 1))}
             disabled={index <= 0}
             aria-label={t("上一轮", "Previous turn")}
-            className="rounded p-0.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-30"
+            className="rounded p-0.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-30 pointer-coarse:p-1.5"
           >
-            <IconChevronRight size={13} className="rotate-180" />
+            <IconChevronRight size={13} className="rotate-180 pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
           </button>
-          <span className="text-[11px] tabular-nums text-muted">
+          <span className="text-[11px] tabular-nums text-muted pointer-coarse:text-[12px]">
             {t(`第 ${index + 1} 轮`, `Turn ${index + 1}`)} / {turns.length}
           </span>
           <button
@@ -225,15 +225,15 @@ export function TracePanel({ active = true, onJump }: { active?: boolean; onJump
             onClick={() => setSelected(Math.min(turns.length - 1, index + 1))}
             disabled={index >= turns.length - 1}
             aria-label={t("下一轮", "Next turn")}
-            className="rounded p-0.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-30"
+            className="rounded p-0.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-30 pointer-coarse:p-1.5"
           >
-            <IconChevronRight size={13} />
+            <IconChevronRight size={13} className="pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
           </button>
         </div>
-        <p className="mt-1 line-clamp-2 text-[12px] leading-snug text-ink">
+        <p className="mt-1 line-clamp-2 text-[12px] leading-snug text-ink pointer-coarse:text-[13px]">
           {turn.prompt || t("（这一轮没有用户输入）", "(no user input in this turn)")}
         </p>
-        <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10.5px] text-muted">
+        <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10.5px] text-muted pointer-coarse:text-[11.5px]">
           {turn.model && <span className="max-w-[10rem] truncate" title={turn.model}>{turn.model}</span>}
           <span className="tabular-nums">{formatSpanMs(turn.durationMs ?? totalMs)}</span>
           <span className="tabular-nums">{t(`${turn.toolCount} 次工具`, `${turn.toolCount} tools`)}</span>
@@ -253,7 +253,7 @@ export function TracePanel({ active = true, onJump }: { active?: boolean; onJump
         <div className="mt-3 space-y-1.5">
           {laneRows.map(({ lane, spans }) => (
             <div key={lane.key} className="flex gap-1.5">
-              <span className="w-8 shrink-0 pt-[2px] text-[10px] leading-tight text-faint">
+              <span className="w-8 shrink-0 pt-[2px] text-[10px] leading-tight text-faint pointer-coarse:w-10 pointer-coarse:text-[11px]">
                 {t(lane.zh, lane.en)}
               </span>
               <div className="min-w-0 flex-1 space-y-[3px]">
@@ -261,7 +261,7 @@ export function TracePanel({ active = true, onJump }: { active?: boolean; onJump
                   <div key={rowIndex} className="flex items-center gap-1">
                     {/* 不画整条轨道：段与段之间的空隙就是「没有记录的步骤」，铺一层底色
                         会把这些空隙变成「已经在跑的东西」，看图的人会以为那一整段都有事发生。 */}
-                    <div className="relative h-2.5 min-w-0 flex-1">
+                    <div className="relative h-2.5 min-w-0 flex-1 pointer-coarse:h-3.5">
                       {row.map((span) => {
                         const { left, width } = spanGeometry(span, turn);
                         // 零时长的标记（压缩、报错、中断）给一颗小点，否则 3px 的横线在
@@ -280,7 +280,7 @@ export function TracePanel({ active = true, onJump }: { active?: boolean; onJump
                               minWidth: point ? 6 : 3,
                             }}
                             className={`absolute rounded-full ${barTone(span)} ${
-                              point ? "top-[2px] h-1.5" : "top-0 h-full"
+                              point ? "top-[2px] h-1.5 pointer-coarse:top-[3px]" : "top-0 h-full"
                             }`}
                           />
                         );
@@ -293,7 +293,7 @@ export function TracePanel({ active = true, onJump }: { active?: boolean; onJump
                           key={`chat-${span.id}`}
                           type="button"
                           onClick={() => showSubagent(span.agentId!, spanText(span, t) || span.id)}
-                          className="shrink-0 rounded px-1 text-[9.5px] text-muted hover:bg-black/5 hover:text-ink"
+                          className="shrink-0 rounded px-1 text-[9.5px] text-muted hover:bg-black/5 hover:text-ink pointer-coarse:px-1.5 pointer-coarse:py-0.5 pointer-coarse:text-[11px]"
                           title={t("查看这个子代理的对话", "Open this subagent's conversation")}
                         >
                           {t("对话", "Chat")}
@@ -305,14 +305,14 @@ export function TracePanel({ active = true, onJump }: { active?: boolean; onJump
             </div>
           ))}
         </div>
-        <div className="ml-10 mt-1 flex justify-between text-[9.5px] tabular-nums text-faint">
+        <div className="ml-10 mt-1 flex justify-between text-[9.5px] tabular-nums text-faint pointer-coarse:ml-12 pointer-coarse:text-[11px]">
           <span>0</span>
           <span>{formatSpanMs(totalMs)}</span>
         </div>
 
         {/* 步骤表：与上面同一批段，按时间排序，点一行跳到对话里的那一条。 */}
         <div className="mt-3 border-t border-line pt-2">
-          <div className="mb-1 flex items-center justify-between text-[10.5px] text-faint">
+          <div className="mb-1 flex items-center justify-between text-[10.5px] text-faint pointer-coarse:text-[11.5px]">
             <span>{t("步骤", "Steps")}</span>
             <span>
               {turn.unloaded
@@ -341,20 +341,20 @@ export function TracePanel({ active = true, onJump }: { active?: boolean; onJump
                   key={span.id}
                   type="button"
                   onClick={() => jump(span)}
-                  className="flex w-full items-start gap-2 rounded-lg px-1.5 py-1 text-left hover:bg-panel-strong"
+                  className="flex w-full items-start gap-2 rounded-lg px-1.5 py-1 text-left hover:bg-panel-strong pointer-coarse:py-2"
                 >
-                  <span className="w-11 shrink-0 pt-[1px] text-[9.5px] tabular-nums text-faint">
+                  <span className="w-11 shrink-0 pt-[1px] text-[9.5px] tabular-nums text-faint pointer-coarse:w-12 pointer-coarse:text-[11px]">
                     +{formatSpanMs(offset)}
                   </span>
                   <span className={`mt-[5px] h-1.5 w-1.5 shrink-0 rounded-full ${barTone(span)}`} />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[11.5px] text-ink">
+                    <span className="block truncate text-[11.5px] text-ink pointer-coarse:text-[12.5px]">
                       {spanText(span, t) || (lane ? t(lane.zh, lane.en) : "")}
                       {span.running && <span className="ml-1 text-[9.5px] text-brand">{t("进行中", "running")}</span>}
                     </span>
-                    {span.detail && <span className="block truncate text-[10px] text-muted">{span.detail}</span>}
+                    {span.detail && <span className="block truncate text-[10px] text-muted pointer-coarse:text-[11px]">{span.detail}</span>}
                   </span>
-                  <span className="shrink-0 pt-[1px] text-[9.5px] tabular-nums text-muted">
+                  <span className="shrink-0 pt-[1px] text-[9.5px] tabular-nums text-muted pointer-coarse:text-[11px]">
                     {dur > 0 ? formatSpanMs(dur) : "—"}
                   </span>
                 </button>

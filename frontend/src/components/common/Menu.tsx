@@ -48,8 +48,19 @@ const ATTACH_MAX_HEIGHT_RATIO = 0.5;
  * 贴住某个元素（输入卡）展开时，顶部至少给它上方的表头留出的空间。
  *
  * 与对话区表头的 `h-14`（56px）对齐：菜单再长也不要压到表头上，内容在面板内部滚动。
+ * **触屏上表头长到 60px**（`pointer-coarse:h-15`），所以这条也要跟着抬一档——否则
+ * 输入卡上方的命令菜单会在触屏上压住页头最下面那几像素。取值按「表头 + 8px 间隙」给，
+ * 与桌面那一档的比例一致。
  */
 const ATTACH_TOP_MARGIN = 64;
+/** 触屏（`pointer: coarse`）下的同一档：表头 60 + 8。 */
+const ATTACH_TOP_MARGIN_COARSE = 68;
+
+/** 当前是不是触屏。读不到 `matchMedia`（jsdom）时按桌面算，与 `lib/pointer` 同口径。 */
+function coarsePointer(): boolean {
+  if (typeof window === "undefined") return false;
+  return window.matchMedia?.("(pointer: coarse)")?.matches ?? false;
+}
 
 export interface AnchoredPosition {
   left: number;
@@ -109,7 +120,8 @@ export function attachedPosition(rect: DOMRect, preferredHeight: number): Anchor
     preferredHeight,
     Math.round(panelMaxHeight() * ATTACH_MAX_HEIGHT_RATIO),
   );
-  const spaceAbove = rect.top - ATTACH_GAP - ATTACH_TOP_MARGIN;
+  const headerMargin = coarsePointer() ? ATTACH_TOP_MARGIN_COARSE : ATTACH_TOP_MARGIN;
+  const spaceAbove = rect.top - ATTACH_GAP - headerMargin;
   const spaceBelow = window.innerHeight - rect.bottom - ATTACH_GAP - VIEWPORT_MARGIN;
   // 默认朝上（不盖住输入卡）；只有上面确实塞不下、下面更宽裕时才翻到下面。
   const above = spaceAbove >= MIN_PANEL_HEIGHT || spaceAbove >= spaceBelow;
@@ -391,6 +403,32 @@ interface MenuProps {
    * 设置后 `width` / `align` 不再参与定位（触发按钮只负责开合与「点外部」判定）。
    */
   attachTo?: HTMLElement | null;
+}
+
+/**
+ * 菜单触发按钮的**循环开合**：菜单开着就关，关着就开。
+ *
+ * 每个「更多」按钮都得是这两下行为，而写成 `setAnchor(e.currentTarget)` 的版本只有
+ * 「开」：开着的时候再点一下只是把同一个 anchor 写回去一次，菜单原地不动——用户点的
+ * 是同一颗按钮，期待的是收起来（点外部能关、点自己反而不行，读起来就像按钮坏了）。
+ *
+ * **`e.currentTarget` 必须在进入更新函数之前同步取出来**：
+ *
+ * ```tsx
+ * onClick={(e) => {
+ *   const anchor = e.currentTarget;          // ← 先取
+ *   setAnchor((prev) => toggleAnchor(prev, anchor));
+ * }}
+ * ```
+ *
+ * 写成 `setAnchor((prev) => toggleAnchor(prev, e.currentTarget))` 会静默失效：更新
+ * 函数不是在这一行执行的，等它真跑时 React 已经把事件对象回收，`currentTarget`
+ * 读出来是 `null`，于是「再点一下」被当成「换一个锚点」——菜单原地不动。同一个坑
+ * 在 `Sidebar.toggleMore` 的注释里已经记过一次。
+ * 「同一颗按钮」按 DOM 节点身份判：换一颗按钮触发就是换锚点、菜单保持开着。
+ */
+export function toggleAnchor(current: HTMLElement | null, next: HTMLElement): HTMLElement | null {
+  return current === next ? null : next;
 }
 
 /**

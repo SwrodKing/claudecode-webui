@@ -140,6 +140,21 @@ describe("FilesPanel 行菜单", () => {
     expect(downloadInFrame.mock.calls[0][0]).toContain("path=src");
   });
 
+  // 每一行的「更多」也要循环开合：开着时再点同一行的要收起来。
+  it("再点一次同一行的「更多」收起菜单，换一行则换锚点并保持开着", () => {
+    render(<FilesPanel cwd={CWD} active />);
+    fireEvent.click(screen.getByLabelText("更多操作 README.md"));
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText("更多操作 README.md"));
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    fireEvent.click(screen.getByLabelText("更多操作 README.md"));
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("更多操作 src"));
+    expect(screen.getByRole("menuitem", { name: /复制文件夹路径/ })).toBeInTheDocument();
+  });
+
   it("目录的复制项叫「复制文件夹路径」", () => {
     render(<FilesPanel cwd={CWD} active />);
     fireEvent.click(screen.getByLabelText("更多操作 src"));
@@ -170,6 +185,25 @@ describe("移动端底部安全区", () => {
     const root = screen.getByText("README.md").closest("div.flex.h-full.min-h-0.flex-col") as HTMLElement;
     expect(root).toBeTruthy();
     expect(root.className).toContain("pb-[calc(env(safe-area-inset-bottom,0px)+8px)]");
+  });
+});
+
+describe("触屏下的文件页尺寸", () => {
+  // 手机上这一页的每一行都只有一根手指宽：行高 24px、图标 14px、「更多」26px，
+  // 实测点不中（截图里整列的时间戳都比行高还高）。判据是 `pointer: coarse`
+  // 而不是宽度断点——窄窗口里的鼠标照样点得准，只有手指需要更大的命中区。
+  it("树行、页头按钮与「更多」都带 pointer-coarse 放大规则", () => {
+    render(<FilesPanel cwd={CWD} active />);
+    const row = screen.getByText("README.md").closest("button") as HTMLElement;
+    expect(row.className).toContain("pointer-coarse:py-2");
+    expect(screen.getByText("README.md").className).toContain("pointer-coarse:text-[13px]");
+    expect(
+      (screen.getByLabelText("更多操作 README.md").className).includes("pointer-coarse:p-2"),
+    ).toBe(true);
+    // 页头三颗按钮的命中区与页头高度一起长，否则 48px 的条里摆着 26px 的键。
+    for (const label of ["搜索工作区文件", "不显示隐藏文件", "刷新文件树"]) {
+      expect(screen.getByLabelText(label).className).toContain("pointer-coarse:p-2");
+    }
   });
 });
 

@@ -20,7 +20,7 @@ import {
   throughput,
   type UsageSnapshot,
 } from "../../lib/usage";
-import { POPUP_PANEL, PORTAL_ATTR, useAnchoredPanel, useDismiss } from "../common/Menu";
+import { POPUP_PANEL, PORTAL_ATTR, toggleAnchor, useAnchoredPanel, useDismiss } from "../common/Menu";
 
 /** `useT()` 给出的翻译函数。 */
 type Translate = (zh: string, en?: string) => string;
@@ -50,7 +50,15 @@ function UsageRing({ percent }: { percent: number }) {
   const offset = circumference * (1 - Math.min(100, Math.max(0, percent)) / 100);
   const tone = percent >= 85 ? "text-danger" : percent >= 70 ? "text-warn" : "text-ink-2";
   return (
-    <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" className="shrink-0">
+    // 手机上底栏只剩这一行用量，圈跟着放大一档（16px）：14px 的细环配 11.5px 的字
+    // 时看不出里面填了多少。`width/height` 属性要给桌面值，靠类名压过去。
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      className="h-4 w-4 shrink-0 sm:h-3.5 sm:w-3.5"
+    >
       <circle cx="12" cy="12" r={r} fill="none" strokeWidth="3" className="stroke-line-strong" />
       <circle
         cx="12"
@@ -159,7 +167,11 @@ export function UsageStats({ snap, turns, tools, events }: StatsProps) {
     <span className="flex shrink-0 items-center tabular-nums">
       <button
         type="button"
-        onClick={(e) => setAnchor((cur) => (cur ? null : e.currentTarget))}
+        onClick={(e) => {
+          // 先同步取出再进更新函数：等更新函数真跑时事件对象已经回收（见 `toggleAnchor`）。
+          const anchor = e.currentTarget;
+          setAnchor((prev) => toggleAnchor(prev, anchor));
+        }}
         aria-haspopup="dialog"
         aria-expanded={anchor !== null}
         aria-label={label || t("用量", "Usage")}
