@@ -55,7 +55,13 @@ export function ModelMenu({ options, selectedKey, selectedEffort, disabled, onSe
   const searchRef = useRef<HTMLInputElement>(null);
 
   const selected = options.find((o) => `${o.provider}/${o.model}` === selectedKey);
-  const modelLabel = selected ? selected.spec.name || selected.model : t("未添加模型", "No models");
+  // 兜底：进程实际在用的模型可能不在 settings 的 provider 清单里（settings.json 是旧版
+  // 自举的，模型换过之后没同步）——这时必须显示**真实在跑的模型名**，不能显示
+  // 「未添加模型」误导用户（对话明明已经通了，用户以为没选模型）。
+  const fallbackModel = selectedKey ? selectedKey.split("/").slice(1).join("/") : "";
+  const modelLabel = selected
+    ? selected.spec.name || selected.model
+    : fallbackModel || t("未添加模型", "No models");
   const efforts = effortChoices(selected?.spec);
   /** 「默认」是界面自己的词，其余档位沿用设置里声明的值。 */
   const effortLabel = (effort: string) => (effort ? effortName(effort) : t("默认", "Default"));
