@@ -44,13 +44,13 @@ export function WorkspacePicker({ workspaces, current, disabled = false, onPick,
     })),
     {
       id: "__add",
-      label: t("添加授权目录…", "Add a directory…"),
+      label: t("添加工作区…", "Add a workspace…"),
       icon: <IconFolderPlus size={13} />,
       onSelect: onAdd,
     },
   ];
 
-  // 一个目录都没授权时没什么可选的，直接给「添加授权目录」入口。
+  // 一个目录都没授权时没什么可选的，直接给「添加工作区」入口。
   const empty = workspaces.length === 0;
 
   return (
@@ -66,7 +66,7 @@ export function WorkspacePicker({ workspaces, current, disabled = false, onPick,
         className="flex max-w-full items-center gap-1.5 rounded-full bg-panel-strong/70 px-2.5 py-1 text-[11.5px] text-ink-2 hover:bg-panel-strong disabled:opacity-40"
       >
         {empty ? <IconFolderPlus size={13} className="shrink-0 text-muted" /> : <IconFolder size={13} className="shrink-0 text-muted" />}
-        <span className="max-w-[12rem] truncate">{empty ? t("添加授权目录", "Add directory") : label || t("选择工作区", "Choose a workspace")}</span>
+        <span className="max-w-[12rem] truncate">{empty ? t("添加工作区", "Add workspace") : label || t("选择工作区", "Choose a workspace")}</span>
         {!empty && <IconChevronDown size={12} className="shrink-0 text-faint" />}
       </button>
       <Menu open={anchor !== null} anchor={anchor} items={items} onClose={() => setAnchor(null)} width={248} align="start" />

@@ -36,15 +36,15 @@ describe("WorkspacePicker", () => {
     expect(onPick).toHaveBeenCalledWith("/vol1/1000/workspace/app");
   });
 
-  it("菜单里带「添加授权目录…」入口", () => {
+  it("菜单里带「添加工作区…」入口", () => {
     const { onAdd } = setup();
     fireEvent.click(screen.getByRole("button", { name: "工作区" }));
 
-    fireEvent.click(screen.getByRole("menuitem", { name: /添加授权目录/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /添加工作区/ }));
     expect(onAdd).toHaveBeenCalled();
   });
 
-  it("一个目录都没授权时，点一下直接走「添加授权目录」而不是弹空菜单", () => {
+  it("一个目录都没授权时，点一下直接走「添加工作区」而不是弹空菜单", () => {
     const { onAdd } = setup({ workspaces: [], current: "" });
 
     fireEvent.click(screen.getByRole("button", { name: "工作区" }));

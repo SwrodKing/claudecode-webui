@@ -539,7 +539,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
    */
   const connHint = blocked ? blocked.text : undefined;
   const placeholder = !currentWorkspace
-    ? t("先添加一个授权目录", "Add an authorized directory first")
+    ? t("先添加一个工作区", "Add a workspace first")
     : starting
       ? t("正在启动 Claude…", "Starting Claude…")
       : newChat

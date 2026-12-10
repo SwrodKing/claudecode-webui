@@ -1495,8 +1495,8 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
                 type="button"
                 onClick={onAddWorkspace}
                 className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink"
-                aria-label={t("添加授权目录", "Add authorized directory")}
-                title={t("添加授权目录", "Add authorized directory")}
+                aria-label={t("添加工作区", "Add workspace")}
+                title={t("添加工作区", "Add workspace")}
               >
                 <IconFolderPlus size={15} />
               </button>
@@ -1551,7 +1551,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
               className="mt-6 flex w-full flex-col items-center gap-2 rounded-xl border border-dashed border-line-strong px-4 py-6 text-center hover:bg-black/[0.02]"
             >
               <IconFolder size={22} className="text-faint" />
-              <span className="text-[12px] font-medium text-ink">{t("添加授权目录", "Add authorized directory")}</span>
+              <span className="text-[12px] font-medium text-ink">{t("添加工作区", "Add workspace")}</span>
               <span className="text-[11px] leading-relaxed text-muted">{t("授权一个目录后，Claude 就能在其中工作。", "Authorize a directory and Claude can work there.")}</span>
             </button>
           ))}

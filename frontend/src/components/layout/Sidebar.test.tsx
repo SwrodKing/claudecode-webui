@@ -1565,7 +1565,7 @@ describe("Sidebar 搜索工具条", () => {
     expect(screen.getByRole("button", { name: "搜索对话" })).toHaveFocus();
   });
 
-  it("搜索没有命中时给一句「没有匹配」，不是「添加授权目录」", () => {
+  it("搜索没有命中时给一句「没有匹配」，不是「添加工作区」", () => {
     seed();
     const { container } = renderSidebar();
     fireEvent.click(screen.getByRole("button", { name: "搜索对话" }));
@@ -1573,7 +1573,7 @@ describe("Sidebar 搜索工具条", () => {
       target: { value: "zzz" },
     });
 
-    expect(screen.queryByText("添加授权目录")).toBeNull();
+    expect(screen.queryByText("添加工作区")).toBeNull();
     expect(screen.getByText("没有匹配的工作区或对话")).toBeInTheDocument();
     expect(container.querySelector("[data-workspace]")).toBeNull();
   });

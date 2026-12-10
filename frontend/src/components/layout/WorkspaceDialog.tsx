@@ -210,8 +210,8 @@ export function WorkspaceDialog({ open, onClose }: Props) {
     <Dialog
       open={open}
       onClose={onClose}
-      label={t("添加授权目录", "Add authorized directory")}
-      title={t("添加授权目录", "Add authorized directory")}
+      label={t("添加工作区", "Add workspace")}
+      title={t("添加工作区", "Add workspace")}
       size="lg"
       sheet
       bodyScroll={false}
