@@ -109,6 +109,18 @@ export const ARCHIVED_NOTICE_ZH = "已归档的对话需要先取消归档才能
 export const ARCHIVED_NOTICE_EN = "This conversation is archived; unarchive it to open";
 
 /**
+ * 正在看着的那条对话**在别的设备上**被归档 / 删除了。
+ *
+ * 与上面那句分开：那句是「你点开了一条归档的对话」（用户动作，拦在入口）；
+ * 这两句是「你看着的这条刚被别人收走」（没有用户动作，是他离开期间发生的），
+ * 所以要把「在别处」说出来，否则用户会以为是自己误触了。
+ */
+export const ARCHIVED_ELSEWHERE_ZH = "这条对话在别处被归档了";
+export const ARCHIVED_ELSEWHERE_EN = "This conversation was archived on another device";
+export const DELETED_ELSEWHERE_ZH = "这条对话在别处被删除了";
+export const DELETED_ELSEWHERE_EN = "This conversation was deleted on another device";
+
+/**
  * cwd 不在任何已授权工作区里时的那句话。
  *
  * 这种对话真的存在：测试期建的会话、工作区被移除之后留下的历史（侧栏的「其他对话」

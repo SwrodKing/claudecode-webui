@@ -69,19 +69,49 @@
     `centered` 只认 `newChat`。
     **没有顶部连接横幅**（删掉了红条 + 「重连」按钮，`CONN_BAR_DELAY` 一并删除）：
     `closed` 是「这条对话的进程没在跑」，那是**正常状态**（用户只是打开看历史），不是
-    错误；要跑就发一条消息。`failed` 也不在这里重起进程——`connect` 的 `onStatus`
-    只对 `open` 做事（核对会话列表），不再 `recoverSession` → `--resume`，否则等于
-    「看一眼旧对话就在后台 spawn 一个」。
-    `recoverSession` 现在只做一件事：后端确实没有这个会话了 → 断开那条连不上的 WS、
-    对齐 `sessions`。**不把人踢回新对话页**，也不自动挑下一条（那是「打开即起进程」
-    时代的逻辑）。
+    错误；要跑就发一条消息。连不上也**不在这里重起进程**——`connect` 的 `onStatus`
+    只对 `open` 做事（核对会话列表），不会 `--resume`，否则等于「看一眼旧对话就在后台
+    spawn 一个」。
     **`sendBlocked` 只认「目录未授权」**，不认连接状态：`conns[sid]` 缺席是常态
     （进程还没起 / 起于发消息那一刻），按它禁用输入框等于「永远发不出第一条消息」。
-    **系统通道（`/ws` 不带 id）不设重试上限**（`SYSTEM_RETRY`，退避放到 10 秒）：它跟
-    对话无关，长期离线之后必须自己接上，否则更新提示与别的设备新建的对话永远收不到。
-    会话通道仍是有限重试（`SESSION_RETRY`，3 次 / 不到 4 秒），但用尽之后只是停下来
-    ——没有横幅、也不自动重起进程，下一次发送或 `retryNow`（`online` / 页面重新可见）
-    会再试。
+    **两条通道的重连都不设次数上限**（`SESSION_RETRY` / `SYSTEM_RETRY`，退避线性
+    增长并顶在 10 秒）。会话通道曾经是「3 次 / 不到 4 秒，用尽就进 `failed` 停住」，
+    理由是「真连不上多等也没用，把结论交给用户」——而那条前提（`failed` 出红条 +
+    重试按钮）后来随横幅一起被删掉了。剩下的只有「永远不再重试」：手机锁屏 / 切网
+    回来之后界面卡在上一轮，**没有任何东西会再试一次**，用户只能刷新整页（这就是
+    「计时器走了十几分钟」那一条报障）。
+    **`retryNow` 要探活，不能只看 `readyState`**：锁屏回来最常见的是**半开连接**
+    （`OPEN` 但一个字节都不过，也不会触发 `onclose`）。旧写法 `if (readyState === OPEN)
+    return` 把「回到前台」这一下直接吞掉了，要等 20 秒后的下一轮心跳才判死。
+    现在 `retryNow` 对 OPEN 的 socket 调一次 `checkAlive()`（超过 55 秒没字节就主动
+    close，并把 `attempts` 清零——那是「连接刚坏」，不是「连不上第 N 次」，不该背上
+    已经涨到 10 秒的退避）。
+    **但正确性不能靠 WS**：界面要显示的状态由 `reconcileLive` 用 HTTP 核对，见下一条。
+    **「本机以为在跑，后端那边其实没了」必须由 HTTP 收口**（`store.reconcileLive` +
+    `lib/liveReconcile.reconcileLiveStates`）：三个触发点——WS 重连 `open`、
+    **页面重新可见 / 网络恢复**（`bindLiveReconcile`，在 `bootstrap` 里挂一次）、
+    `conversations.changed` 推送。判据只有一条：`/api/sessions`（后端从 manager 现算，
+    已退出的不列）。本地 `states[sid]` 还写着 `busy` / `starting` 而那份列表里没有它
+    → 收成 `closed`，同一次同步段里**连收四件事**：状态、悬着的流式气泡
+    （`settleStreaming`）、挂起的审批、那条永远握不上手的 WS。
+    两处豁免不能省：**WS 已 open 的**（快照就是后端此刻的状态）与**正在起 / 正在重开
+    的**（`POST /api/session` 还没把进程登记进 manager）——否则「刚发出去一条消息就被
+    判成进程没了」。
+    **不要拿本地状态去覆盖后端**：反向不成立。`states` 说 `ready`、后端说 `busy` 时，
+    以 WS 的实时帧为准（这里只收「本地 running、后端不认」那一侧）。
+    **当前打开的那条在别处被归档 / 删除**：`refreshConversations` 里判（
+    `activeConversationFate`），收在 `store.handleActiveFate`——回草稿页（归档）或落到
+    同工作区最近一条（删除），并**说一句话**（`ARCHIVED_ELSEWHERE_*` /
+    `DELETED_ELSEWHERE_*`）。判据必须是「**服务端回包曾经列出过它** → 这次没有 /
+    变成归档」这种转移（`serverConversations` 只记服务端回包，不用本地列表）：
+    首屏时列表还是空的、刚新建的那条是本地 `upsertConversation` 插进去的，按「不在
+    本地列表里」判会把它们全当成刚被删掉。**基准只由侧栏视图（不带
+    `include_superseded`）的回包维护**：历史记录页那份会带回被 `/clear` 取代的墓碑，
+    而侧栏那份永远不含墓碑——污染基准之后，用户从历史页点开一条墓碑、切回侧栏就会被
+    判成「刚被别处删除」，从一份还在磁盘上的历史里被踢走。
+    本机自己的删 / 归档走同一个列表刷新，
+    所以那两个入口会在请求期间把 id 记进 `selfMutating`——不挡的话用户自己删掉一条
+    对话会收到一句「在别处被删除」，落点还会被挑两次。
     **「目录未授权」的结论在发送时才出现**：`openConversation` 不发 `/api/session`，
     所以翻历史时不会知道目录没授权。它落在 `store.blocked[sid]`（`{cwd, text}`），
     由 `startSession` 的 403 写入：

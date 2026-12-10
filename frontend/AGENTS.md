@@ -82,6 +82,9 @@ src/
                       标签标题取主机名（纯函数；对话里的链接与 iframe src 都过它）
   lib/highlight.ts     语法高亮（shiki + CSS 变量调色板、语言别名、懒加载语法、预算，纯函数优先）
   lib/conversations.ts 对话归属/最近对话排序（纯函数）
+  lib/liveReconcile.ts 「本机以为在跑、后端其实没了」的收口判据：陈旧 running 状态
+                     （`reconcileLiveStates`）与「当前这条在别处被归档/删除」
+                     （`activeConversationFate`），纯函数 + 单测
   lib/sessionBuckets.ts 按会话 id 分桶的状态操作：moveKey（/clear 换 id）/ dropKey /
                        purgeSessionBuckets（删对话时清 14 个桶）。清单是「类型即清单」，
                        加新的 per-session 状态时类型检查会逼你登记
@@ -218,6 +221,12 @@ src/
   **顶部没有连接横幅**：`closed` 是「这条对话的进程没在跑」，那是正常状态不是错误；
   红条 + 「重连」按钮已删（`CONN_BAR_DELAY` 一并删）。`sendBlocked` 只认「目录未授权」，
   不认连接状态——`conns[sid]` 缺席是常态，按它禁用等于永远发不出第一条消息。
+  **重连不设次数上限**（两条通道都是，退避顶到 10 秒），且 `retryNow` 对 OPEN 的 socket
+  也要探活——锁屏回来常见的是半开连接（`OPEN` 但没字节、也不触发 `onclose`）。
+  **但界面状态不靠 WS**：`store.reconcileLive` 用 `/api/sessions` 核对「本机以为在跑的
+  那些后端还认不认」，触发点是 WS 重连成功、**页面重新可见 / 网络恢复**
+  （`bindLiveReconcile`）、`conversations.changed`。判据与豁免见
+  [docs/pitfalls/conversation-flow.md](docs/pitfalls/conversation-flow.md)。
 - 新建对话用 `createSession`；空对话等首条 prompt 才由后端落元数据，前端不要提前 touch。
   **`createSession` 只摆「草稿态新对话页」，不 spawn、不生成 id**：进函数就
   `openNewChatDraft()`（`activeId = null` + 写 `ccweb-new-chat` 标记）。claude 进程与

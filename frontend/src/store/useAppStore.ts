@@ -52,9 +52,14 @@ import {
   UNAUTHORIZED_CWD_MARKER,
   UNAUTHORIZED_CWD_NOTICE_EN,
   UNAUTHORIZED_CWD_NOTICE_ZH,
+  ARCHIVED_ELSEWHERE_EN,
+  ARCHIVED_ELSEWHERE_ZH,
   ARCHIVED_NOTICE_EN,
   ARCHIVED_NOTICE_ZH,
+  DELETED_ELSEWHERE_EN,
+  DELETED_ELSEWHERE_ZH,
 } from "../lib/conversations";
+import { activeConversationFate, reconcileLiveStates, type LiveStateFix } from "../lib/liveReconcile";
 import { tr } from "../lib/i18n";
 import { askConfirm } from "../components/common/SystemDialogs";
 import { ClaudeClient, SYSTEM_RETRY, type ConnStatus, type StatusDetail } from "../transport/client";
@@ -690,6 +695,13 @@ interface AppState {
   /** 关掉进程再按同一 id `--resume` 拉起来，上下文留在转录里。 */
   restartSession: (id: string, mode?: SessionMode) => Promise<boolean>;
   setActive: (id: string | null) => void;
+  /**
+   * 当前打开的那条对话在**别处**被归档 / 删除了：断开、清桶、换落点、说一句话。
+   *
+   * 只由 `refreshConversations` 在检测到那条转移时调用（判据见
+   * `lib/liveReconcile.activeConversationFate`）——它不是用户动作，不该被别处调用。
+   */
+  handleActiveFate: (id: string, kind: "archived" | "deleted") => void;
   /** 回到「还没开始的新对话页」（`activeId` 置空，并记住这个意图供刷新后恢复）。 */
   openNewChatDraft: () => void;
   connect: (id: string) => void;
@@ -1141,7 +1153,6 @@ function dropAskDrafts(perms: readonly { request_id: string }[] | undefined) {
 
 /** 正在创建的新对话；此时发送必须等它落定，不能发到上一个 active。 */
 let createTask: Promise<SessionInfo | null> | null = null;
-const recovering = new Set<string>();
 const ACTIVE_KEY = "ccweb-active-session";
 let bootstrapPromise: Promise<void> | null = null;
 /** 安装进度轮询句柄；同一时刻只允许一条轮询链。 */
@@ -1249,8 +1260,9 @@ function openSystemChannel(): void {
     },
     // 系统通道不设次数上限：它跟对话无关，长期离线（NAS 关机、手机在飞行模式）时
     // 也必须在恢复之后自己接上，否则「有新版本 / 别的设备新建了对话」永远收不到。
-    // 会话通道才是有上限的（见 `SESSION_RETRY`）——那条决定用户能否发消息，
-    // 一直重试不如把结论交出去。
+    // **会话通道现在也是无限的**（见 `SESSION_RETRY`）：那条的「用尽即停」原本靠一条
+    // 早就被删掉的红条兜着，剩下的只有「永远不再重试」。界面的正确性改由
+    // `reconcileLive` 用 HTTP 负责，WS 只管实时流。
   }, SYSTEM_RETRY);
   systemClient = client;
   client.connect();
@@ -1536,9 +1548,10 @@ function applyInjections(id: string, added: InjectionSummary[]): void {
 /**
  * 等 WS 真正 open；新建会话后立刻发送消息时不能只看 HTTP 返回。
  *
- * 上限与自动重连的预算对齐（`SESSION_RETRY` 三次、合计不到 4 秒）：客户端用尽重试
- * 之后**立刻**停下，不再空等到超时——那段时间里界面上已经挂着红条与「重连」按钮，
- * 再让这一句发送卡 8 秒，用户会以为是发送请求本身慢。
+ * 上限只包住「这一次发送」：握手正常只有几十毫秒，6 秒还连不上就说明不是慢、而是
+ * 断开了，让调用方把「连接尚未就绪，请再发送一次」这条结论交出去（消息与附件都还在
+ * 输入框里）。**不要指望客户端自己停下来**：会话通道现在是不限次数重连（见
+ * `SESSION_RETRY`），这里必须自己给一个上限，否则一次发送会一直挂着。
  */
 function waitForOpen(id: string, timeoutMs = 6_000): Promise<boolean> {
   return new Promise((resolve) => {
@@ -1760,31 +1773,159 @@ function syncMissedEvents(
 }
 
 /**
- * 会话通道连不上时核对一次：**只把「进程没了」这个事实落到界面上，不重启进程**。
+ * 把「后端已经没有这个进程了」这个事实落到界面上。
  *
- * 以前这里会按 `--resume` 把进程重新拉起来，甚至退到同工作区的下一条对话 / 新建一条
- * ——那是「打开对话就起进程」时代的逻辑。现在进程只在发消息时起（见 `startSession`），
- * 用户正在看一条**已停止**的对话时后台悄悄 spawn 一个进程，与「不发送就不拉起」的
- * 约定直接冲突。
+ * 这是「锁屏回来计时器还在走」那一类症状的收口点，所以它必须**同一次同步段**做完
+ * 四件事（分几次 set 的话中间会露出一帧「已经关了但还在转」的界面）：
  *
- * 所以这里只做两件事：① 后端确实没有这个会话了 → 断开那条连不上的 WS、把会话列表
- * 对齐；② 界面上这条对话保持打开（历史还在、可以继续发消息，发的时候 `startSession`
- * 会重新起进程）。**不把人踢回新对话页**，也不自动挑下一条。
+ *   ① `states[sid]` → `closed`。计时器（`ChatPane` 的 `busy`）、输入框禁用与否、
+ *      侧栏那一行的绿点全都读它，这一条落地界面上就不再假装在跑。
+ *   ② 悬着的流式气泡收尾（`settleStreaming`）：进程没了，不会再有 result，
+ *      留着就是一个永远在闪的光标。
+ *   ③ 挂起的审批清空：进程已退出，那张卡片再也批准不了，点下去只会得到一条失效回包。
+ *   ④ 断掉那条永远握不上手的 WS——**不然它会一直按退避重连**，并且每次 open 都
+ *      再触发一轮 `refreshSessions`。
+ *
+ * **只动 `gone` 的那些**：`gone: false`（后端报 `ready`，本地还以为在跑）只改状态，
+ * 收尾动作交给那条连接自己的 `session.state` 帧——它还在，流式气泡可能真的在写。
+ *
+ * **不重读转录**：`replayTranscript` 会整份覆盖消息流并重新走一遍 `mergeReplayed`，
+ * 而这条路可能是「空闲回收回收了一条空闲会话」（本地那份历史本来就是全的）。
+ * 真正需要补尾巴的情形由 `session.snapshot` 的 epoch/seq 判定负责，那是另一条路。
  */
-async function recoverSession(id: string, get: () => AppState): Promise<void> {
-  if (recovering.has(id)) return;
-  recovering.add(id);
+function applyLiveFixes(get: () => AppState, fixes: LiveStateFix[]): void {
+  const gone = fixes.filter((f) => f.gone);
+  if (fixes.length === 0) return;
+  for (const f of gone) {
+    // 先关连接：它的 `onStatus("closed")` 会写一次 conns，但那只是展示用的状态。
+    const client = clients.get(f.id);
+    if (client) {
+      client.close();
+      clients.delete(f.id);
+    }
+    dropAskDrafts(get().perms[f.id]);
+  }
+  useAppStore.setState((s) => {
+    const next: Partial<AppState> = {};
+    const states = { ...s.states };
+    for (const f of fixes) states[f.id] = f.state;
+    next.states = states;
+    const goneIds = new Set(gone.map((f) => f.id));
+    if (goneIds.size > 0) {
+      const conns = { ...s.conns };
+      const items = { ...s.items };
+      const perms = { ...s.perms };
+      const conversations = s.conversations.map((c) =>
+        goneIds.has(c.id) ? { ...c, live: false, state: "closed" } : c,
+      );
+      for (const id of goneIds) {
+        conns[id] = { state: "closed" };
+        const cur = items[id];
+        if (cur) items[id] = settleStreaming(cur);
+        perms[id] = [];
+      }
+      next.conns = conns;
+      next.items = items;
+      next.perms = perms;
+      next.conversations = conversations;
+    }
+    return next;
+  });
+}
+
+/**
+ * 核对一遍「本机以为在跑的那些，后端还认不认」。
+ *
+ * 三个触发点，缺一不可：
+ *   - **WS 重连成功后**（`connect` 的 `onStatus("open")`）：最常见的修复路径；
+ *   - **页面重新可见 / 网络恢复**（`bindLiveReconcile`）：锁屏回来往往连
+ *     `session.snapshot` 都还没到，而用户第一眼看到的就是那个走了几分钟的计时器；
+ *   - **`conversations.changed` 推送**：别的设备归档/删除之后，列表刷新会走这条。
+ *
+ * `connected` / `pending` 两个豁免在这里算出来：WS 刚 open 的那条是权威（它的
+ * 快照就是后端此刻的状态，`states` 由快照写），正在起的那几条 `POST /api/session`
+ * 还没把进程登记进 manager——把它们算进来就是「刚发消息就被判成进程没了」。
+ */
+async function reconcileLive(get: () => AppState): Promise<void> {
+  if (reconciling) return;
+  reconciling = true;
   try {
     const r = await apiFetch<{ sessions: SessionInfo[] }>("/api/sessions");
     const list = r.sessions ?? [];
-    if (list.some((s) => s.id === id)) return;
-    get().disconnect(id);
+    const live = list.map((s) => ({ id: s.id, state: s.state ?? "" }));
+    // **用 `alive` 而不是 `status === "open"`**：半开的连接（`readyState` 还是 OPEN，
+    // 但锁屏之后一个字节都不过）不能算「有权威快照」——而它恰恰是这条报障里最常见的
+    // 形态，按 `open` 豁免就等于把要修的那个症状豁免掉了。
+    const connected = [...clients.values()].filter((c) => c.alive).map((c) => c.id);
+    const pending = [...spawnPromises.keys(), ...restartPromises.keys()];
+    const fixes = reconcileLiveStates({
+      states: get().states,
+      live,
+      connected,
+      pending,
+    });
+    // 会话列表整份对齐：它同时是侧栏 live/state 的回落来源（`sessionRunning`）。
     useAppStore.setState({ sessions: list });
+    applyLiveFixes(get, fixes);
   } catch {
-    // 网络还没恢复：留给下一轮重试
+    // 网络没恢复：WS 那边会继续按退避重试，下一轮 `open` 会再核对一次。
   } finally {
-    recovering.delete(id);
+    reconciling = false;
   }
+}
+
+/**
+ * 仅用于测试：直接触发一次核对（真实触发点是 WS open / 页面重新可见 / 系统通道推送，
+ * 单测里都不跑完整的事件循环）。
+ */
+export async function __reconcileLiveForTest(): Promise<void> {
+  await reconcileLive(() => useAppStore.getState());
+}
+
+/** 正在核对；同一时刻只跑一份（三个触发点常常一起到）。 */
+let reconciling = false;
+
+/** 可见性 / 在线状态的监听挂没挂（进程内只挂一次）。 */
+let reconcileBound = false;
+/** 已挂上的监听本身：拆的时候要用同一个函数引用，否则 `removeEventListener` 空转。 */
+let reconcileRun: (() => void) | null = null;
+
+/**
+ * 把「页面重新可见 / 网络恢复 → 核对 + 催一次 WS」挂上（幂等，进程内常驻）。
+ *
+ * **不能只靠 `ClaudeClient` 内部那两条监听**：它只处理自己那条 socket，而这里要做的
+ * 是「拿 HTTP 问一句后端这条对话还在不在」。两者是两件事：WS 的 `retryNow` 负责
+ * 「把实时流接回来」，这条负责「把界面上那个谎收掉」——即使 socket 半开、握手还
+ * 没失败，`/api/sessions` 一样能立刻给出真相。
+ */
+export function bindLiveReconcile(get: () => AppState): void {
+  if (reconcileBound || typeof document === "undefined") return;
+  reconcileBound = true;
+  const run = (): void => {
+    if (document.visibilityState !== "visible") return;
+    void reconcileLive(get);
+    for (const client of clients.values()) client.retryNow();
+  };
+  reconcileRun = run;
+  document.addEventListener("visibilitychange", run);
+  if (typeof window !== "undefined") window.addEventListener("online", run);
+}
+
+/**
+ * 仅用于测试：拆掉上面的监听并清掉在途标记。
+ *
+ * **必须真的 `removeEventListener`**：只把 `reconcileBound` 置回 false 的话，下一个
+ * 用例再 `bindLiveReconcile` 会挂上**第二个**监听，而 `get` 闭包指向的是上一个用例
+ * 的 store 快照——表现为「跑单个文件通过、整个 suite 一起跑就乱」。
+ */
+export function __resetLiveReconcile(): void {
+  if (reconcileRun) {
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", reconcileRun);
+    if (typeof window !== "undefined") window.removeEventListener("online", reconcileRun);
+    reconcileRun = null;
+  }
+  reconcileBound = false;
+  reconciling = false;
 }
 
 /**
@@ -1827,6 +1968,26 @@ let conversationsSeq = 0;
  * 一条都没少。所以：**显式传参 = 切视图（并记住），不传 = 沿用当前视图**。
  */
 let conversationsIncludeSuperseded = false;
+
+/**
+ * 上一次**服务端回包**里出现过的对话 id（本地乐观插入的不算）。
+ *
+ * 只用来回答一个问题：「用户正看着的这条，是这次才从服务端清单里消失的，还是一直
+ * 就没在清单里」。判据必须落在服务端回包上，不能用本地 `conversations`：刚新建的
+ * 对话由 `upsertConversation` 先插进本地列表，而它要过一会儿才出现在回包里
+ * （判据与理由见 `lib/liveReconcile.activeConversationFate`）。
+ */
+const serverConversations = new Set<string>();
+
+/**
+ * 本机正在自己归档 / 删除的对话 id。
+ *
+ * `refreshConversations` 是「当前这条在别处没了」的唯一发现点，而用户在本机删 / 归档时
+ * 走的**也是同一个列表刷新**：不挡的话，用户自己删掉一条对话会收到一句「这条对话在
+ * 别处被删除了」，然后落点被选两次（`deleteConversation` 自己会挑一次，这里再挑一次）。
+ * 所以本机动作在发请求期间把 id 记在这里，判「别处」时跳过。
+ */
+const selfMutating = new Set<string>();
 
 /**
  * 这条新对话页最终会用哪一档起进程。
@@ -2071,6 +2232,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   bootstrap: async () => {
     if (bootstrapPromise) return bootstrapPromise;
+    // 页面重新可见 / 网络恢复时的核对监听：**在首屏请求之前就挂**。
+    // 挂在下面对 `claude_installed === false` 的早退之后的话，那种部署里
+    // （以及首屏请求失败时）就再也没有入口把它装上了。
+    bindLiveReconcile(get);
     bootstrapPromise = (async () => {
       set({ loading: true, error: null });
       try {
@@ -2665,7 +2830,33 @@ export const useAppStore = create<AppState>()((set, get) => ({
       for (const id of [...attentionAt.keys()]) {
         if (!ids.has(id)) attentionAt.delete(id);
       }
+      // **当前打开的那条在别处被归档 / 删除了**：只更新列表而不收口「打开着的那一页」
+      // 的话，用户停在一条后端已经不认的对话上——能看见历史、输入框也可用，
+      // 但按发送只会得到一条「对话不存在」，而计时器可能还在走（见 liveReconcile）。
+      //
+      // 判据是「**服务端回包**曾经列出过它 → 这次不列了 / 变成归档」这种转移，
+      // 不是「本地列表里没有它」（理由见 `activeConversationFate`）。
+      const active = get().activeId;
+      const fate = activeConversationFate({
+        activeId: active,
+        // 本机正在删 / 归档的那条由它自己的入口收口，不走「别处」这条路。
+        known: active !== null && serverConversations.has(active) && !selfMutating.has(active),
+        after: all,
+        keep: all.filter((c) => c.superseded_by).map((c) => c.id),
+      });
+      // 判定基准**只由侧栏视图（不带 include_superseded）的回包维护**。
+      //
+      // 拿历史页那份回包更新的话会污染基准：历史页会带回被 `/clear` 取代的墓碑，
+      // 而侧栏那份**永远**不含墓碑——用户从历史页点开一条墓碑对话、切回侧栏时，
+      // 按「基准里有它、这次不在」就会判成「刚被别处删除」，把用户从一份还在磁盘上的
+      // 历史里踢走。反过来，历史页开着时用侧栏那份基准判「普通对话被别处删了」仍然
+      // 成立（`after` 用的是这次的 `all`，墓碑那几条有 `keep` 兜着）。
+      if (!wantSuperseded) {
+        serverConversations.clear();
+        for (const c of all) serverConversations.add(c.id);
+      }
       set({ conversations: list, supersededConversations: superseded, attention: next });
+      if (fate) get().handleActiveFate(fate.id, fate.kind);
     } catch (e) {
       if (seq !== conversationsSeq) return;
       set({ error: errText(e) });
@@ -3578,7 +3769,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // 归档当前对话后回「新对话」页，不替用户挑下一条打开：那个「下一条」是按最近活跃
       // 猜的，用户归档完想停下时却会被拉进另一个对话、又起一个 claude 进程。
       // 同时作废在途的 open：慢 `--resume` 回来时会把这条刚归档的对话又设成 active
-      // 并 `connect` 上去（`recoverSession` 据此把进程重新拉起来）。
+      // 并 `connect` 上去，等于把用户刚收起的对话重新拉起来。
       if (archived && wasActive) {
         openSeq += 1;
         get().openNewChatDraft();
@@ -3635,6 +3826,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     const wasLive = target?.live ?? false;
     const wasActive = get().activeId === id;
     optimistic(wasActive);
+    selfMutating.add(id);
     try {
       await apiFetch("/api/conversations", {
         method: "PATCH",
@@ -3664,11 +3856,14 @@ export const useAppStore = create<AppState>()((set, get) => ({
       if (archived && wasActive && get().activeId === null) get().setActive(id);
       set({ error: errText(e) });
       return false;
+    } finally {
+      selfMutating.delete(id);
     }
   },
 
   deleteConversation: async (id, opts) => {
     const conv = get().conversations.find((c) => c.id === id);
+    selfMutating.add(id);
     try {
       await apiFetch(`/api/conversations?id=${encodeURIComponent(id)}`, { method: "DELETE" });
       get().disconnect(id);
@@ -3718,6 +3913,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
     } catch (e) {
       set({ error: errText(e) });
       return false;
+    } finally {
+      // 请求结束（成功或失败）就不再算「本机在动它」：失败时那一行还在列表里，
+      // 下次刷新照常按「别处」判定（用户可能在另一台设备上刚删掉它）。
+      selfMutating.delete(id);
     }
   },
 
@@ -3888,6 +4087,61 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
 
   /**
+   * 用户当前正看着的那条对话，在**别处**（别的设备 / 别的标签页）被归档或删除了。
+   *
+   * 一收到列表就收口，不要等用户按了发送才发现「对话不存在」：
+   *   - **归档**：和本机归档同一条落点——回草稿态新对话页（`openNewChatDraft`）。
+   *     不替用户挑下一条：那一条是按最近活跃猜的，可能把他拉进一段陌生上下文里。
+   *   - **删除**：同 `deleteConversation` 的落点——同工作区里最近的一条（不含归档），
+   *     没有了就摆新对话页。
+   *
+   * 三件事一件都不能省：断开那条 WS（后端已经没有这个会话，它会 404 → 无脑重试）、
+   * 清掉本机按 id 存的桶（消息流 / 审批 / 状态），以及**说一句话**——这条对话是
+   * 用户正看着的东西，它无声消失比报错更让人以为是自己点错了。
+   */
+  handleActiveFate: (id, kind) => {
+    // 只在用户还没切走时才动界面：列表刷新可能晚到（NAS 上一两秒很常见），
+    // 那期间他可能已经点开别的对话了。
+    if (get().activeId !== id) return;
+    openSeq += 1; // 作废在途的 open，别让慢 `--resume` 把它又拉回来
+    get().disconnect(id);
+    set((s) => {
+      const buckets = {
+        items: { ...s.items },
+        subagentItems: { ...s.subagentItems },
+        subagentTokens: { ...s.subagentTokens },
+        perms: { ...s.perms },
+        attention: { ...s.attention },
+        states: { ...s.states },
+        inits: { ...s.inits },
+        conns: { ...s.conns },
+        usage: { ...s.usage },
+        doneIds: { ...s.doneIds },
+        modes: { ...s.modes },
+        queued: { ...s.queued },
+        liveTasks: { ...s.liveTasks },
+        blocked: { ...s.blocked },
+      };
+      purgeSession(buckets, id);
+      return buckets;
+    });
+    const locale = get().settings?.locale;
+    if (kind === "archived") {
+      get().openNewChatDraft();
+      get().showToast(tr(locale, ARCHIVED_ELSEWHERE_ZH, ARCHIVED_ELSEWHERE_EN));
+      return;
+    }
+    get().showToast(tr(locale, DELETED_ELSEWHERE_ZH, DELETED_ELSEWHERE_EN));
+    const conv = get().conversations.find((c) => c.id === id);
+    const root = conv ? workspaceFor(conv.cwd, get().workspaces) || conv.cwd : get().currentWorkspace;
+    const next = get()
+      .conversations.filter((c) => c.id !== id && !c.archived && belongs(c.cwd, root))
+      .sort((a, b) => timeValue(conversationTime(b)) - timeValue(conversationTime(a)))[0];
+    if (next) void get().openConversation(next.id);
+    else get().openNewChatDraft();
+  },
+
+  /**
    * 回到「还没开始的新对话页」：`activeId` 置空 + 记住这个意图（刷新后还停在这儿）。
    *
    * 不要直接 `setActive(null)` 代替它：那样刷新一次就会被 `bootstrap` 的
@@ -3915,21 +4169,18 @@ export const useAppStore = create<AppState>()((set, get) => ({
           // 当前序号」之后才知道能不能补（见 applyEvent 的 session.snapshot 分支）。
           // 提前按本地水位发 sync 会有两个问题：新页面第一次连上时水位是空的，
           // 补回来的事件会和刚回放的转录叠成两份。
-          void get()
-            .refreshSessions()
-            .then(() => {
-              if (!get().sessions.some((s) => s.id === id)) {
-                void recoverSession(id, get);
-              }
-            })
-            .catch(() => {
-              /* refreshSessions 已把错误放进 state */
-            });
+          //
+          // **核对走 `reconcileLive`**（以前是「刷新列表 → 不在就 `recoverSession`」）：
+          // 那条路径在「会话还在、只是这一轮已经结束」时什么都不做，于是本地停在
+          // `busy` 的那份状态没人收——锁屏期间在别的设备上跑完／被归档／被删除之后，
+          // 计时器会一直走下去。现在它一次对齐整份会话列表，并把陈旧的 running 状态
+          // 一起收口（见 `reconcileLiveStates`）。
+          void reconcileLive(get);
         }
-        // `failed`（自动重连用尽）**不在这里重起进程**：连不上只说明那条 WS 没握手成，
-        // 而进程是否还在由 `refreshSessions` 那份列表回答（`open` 分支已经在核对了）。
-        // 早先这里会 `recoverSession` → `--resume` 把进程拉起来，等于「看一眼旧对话
-        // 就在后台 spawn 一个」——现在进程只在发消息时起。
+        // 断线重连本身不再「用尽即放弃」（`SESSION_RETRY` 是无限、退避顶到 10 秒），
+        // 所以这里没有 `failed` 收事的分支。连不上也不该在这里重起进程——那只说明
+        // 这条 WS 没握手成，进程还在不在由 `reconcileLive` 用 HTTP 回答。
+        // 早先这里会 `--resume` 把进程拉起来，等于「看一眼旧对话就在后台 spawn 一个」。
       },
     });
     clients.set(id, client);
@@ -4353,7 +4604,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
       }
       case "conversations.changed": {
         // 定时任务在后台新建/改动了对话：拉一次列表，别让侧栏停在旧状态。
+        //
+        // **顺手核对一次会话列表**：这条推送同样会由「别的设备归档 / 删除 / 跑完一轮」
+        // 触发，而那些动作往往伴随进程结束。只刷对话列表的话，本机 `states[sid]` 会
+        // 一直停在 `busy`——计时器照走、输入框不可用（用户报的就是这个）。两条请求
+        // 都是轻量的 GET，`reconcileLive` 内部也有并发闸门。
         void get().refreshConversations();
+        void reconcileLive(get);
         return;
       }
       case "conversation.title": {
@@ -4910,10 +5167,10 @@ export function __resetSyncState(): void {
   openSeq = 0;
   startingCount = 0;
   createTask = null;
-  recovering.clear();
   bootstrapPromise = null;
   conversationsSeq = 0;
   conversationsIncludeSuperseded = false;
+  serverConversations.clear();
   modeSyncTask = null;
   // 几种「请某某做一件事」的请求序号：只增不减，跨用例不清没有害处，
   // 但清了才与「刚进页面」的状态一致（`scrollRequest` 这类值本身也由各用例 setState 置空）。
@@ -4938,4 +5195,7 @@ export function __resetSyncState(): void {
     claudePollTimer = null;
   }
   __resetLiveState();
+  // 「页面重新可见 → 核对」那对监听：真的要解绑，否则下一个用例再挂一次就有了两份，
+  // 而其中一份闭包指着上一个用例的 store 快照。
+  __resetLiveReconcile();
 }
