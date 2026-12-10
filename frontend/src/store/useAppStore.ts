@@ -1983,6 +1983,17 @@ async function applyBlankChatMode(get: () => AppState): Promise<void> {
   }
 }
 
+/**
+ * 这条连接是不是已经「死了」——自动重连用尽（`failed`）或被主动关闭（`closed`）。
+ *
+ * 两种状态共同点：`ready` 永远为假、客户端也不会再自己重连。留着它只会让
+ * 「表里有对象」被误读成「连接可用」（见 `connect` 与 `sendPrompt`）。
+ * `connecting` / `reconnecting` 不算：它们正在自己重连，等它就够了。
+ */
+function isConnDead(status: ConnStatus): boolean {
+  return status === "failed" || status === "closed";
+}
+
 export const useAppStore = create<AppState>()((set, get) => ({
   info: null,
   settings: null,
@@ -3439,7 +3450,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
     // 进程已经在跑（`sessions` 是后端的存活会话列表）：直接接上，不重复 spawn。
     if (get().sessions.some((s) => s.id === id)) {
-      if (!clients.get(id)) get().connect(id);
+      // 判据是「有没有可用的连接」，不是「表里有没有对象」——
+      // 留存下来的死连接（failed/closed）必须被换掉。
+      if (!clients.get(id)?.ready) get().connect(id);
       return true;
     }
     // 同一条对话正在起：等那次的结果，别起第二个进程。
@@ -4002,7 +4015,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // （与 `createSession` 的 finally 同一条规矩）。
       set({ newChatMode: null });
     }
-    if (!clients.get(id)) {
+    const existing = clients.get(id);
+    // 判据是「连接可用」，不是「表里有对象」：clients 里可能是一条已经 failed 的死连接。
+    // 活连接直接复用，后面的发送走它；死连接先关掉再从表里摘掉，让下面重连。
+    if (!(existing && !isConnDead(existing.status))) {
+      if (existing) { existing.close(); clients.delete(id); }
       /**
        * **进程还没起**（打开一条已停止的对话 = 只回放了历史，见 `openConversation`）：
        * 发送这一刻才 spawn。
@@ -4937,5 +4954,12 @@ export function __resetSyncState(): void {
     window.clearTimeout(claudePollTimer);
     claudePollTimer = null;
   }
+  // 活连接表：上一个用例留下的客户端**连接状态仍然是 open**，
+  // 而 connect() 现在的判据是「连接可用」（readiness 优先于「表里有没有对象」），
+  // 残留的活连接会让下一个用例跳过它想测的重连路径。这里必须真关掉再清表。
+  for (const c of clients.values()) {
+    try { c.close(); } catch { /* 已关闭 */ }
+  }
+  clients.clear();
   __resetLiveState();
 }

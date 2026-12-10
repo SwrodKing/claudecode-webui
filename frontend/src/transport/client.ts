@@ -58,6 +58,17 @@ export const SESSION_RETRY: RetryPolicy = { maxAttempts: 3, maxDelayMs: 1_500 };
  */
 export const SYSTEM_RETRY: RetryPolicy = { maxAttempts: Number.POSITIVE_INFINITY, maxDelayMs: 10_000 };
 
+/**
+ * RFC 6455 的 readyState 常量。
+ *
+ * 不读 `WebSocket.OPEN` / `WebSocket.CONNECTING`：那是构造函数上的静态属性，被替换
+ * 成替身时（测试里的 FakeWS、少数 polyfill）可能不存在——那样 `readyState` 与常量
+ * 同时是 undefined，`undefined === undefined` 成立，一条从没连上的 socket 会被判成
+ * 「已就绪 / 正在连接」，症状是消息静默丢失或重连永远不启动。
+ */
+const WS_OPEN = 1;
+const WS_CONNECTING = 0;
+
 const HEARTBEAT_INTERVAL_MS = 20_000;
 const HEARTBEAT_STALE_MS = 55_000;
 
@@ -166,7 +177,7 @@ export class ClaudeClient {
   private startHeartbeat(): void {
     this.stopHeartbeat();
     this.heartbeatTimer = setInterval(() => {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+      if (!this.ws || this.ws.readyState !== WS_OPEN) return;
       if (Date.now() - this.lastMessageAt > HEARTBEAT_STALE_MS) {
         // 半开连接不会触发 onclose；主动关掉，让 onclose 走重连。
         try {
@@ -197,7 +208,7 @@ export class ClaudeClient {
   /** 立即重试（页面重新可见 / 网络恢复 / 用户点「重试」）。 */
   retryNow(): void {
     if (this.closedByUs) return;
-    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+    if (this.ws && (this.ws.readyState === WS_OPEN || this.ws.readyState === WS_CONNECTING)) {
       return;
     }
     // 放弃之后又有了新的触发（用户点重试、网络恢复、回到前台）：重新给满一轮预算。
@@ -230,7 +241,7 @@ export class ClaudeClient {
   };
 
   send(cmd: ClientCommand): boolean {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (this.ws && this.ws.readyState === WS_OPEN) {
       this.ws.send(JSON.stringify(cmd));
       return true;
     }
@@ -255,12 +266,12 @@ export class ClaudeClient {
   }
 
   get ready(): boolean {
-    return this.ws?.readyState === WebSocket.OPEN;
+    return this.ws?.readyState === WS_OPEN;
   }
 
   get status(): ConnStatus {
     if (this.closedByUs) return "closed";
-    if (this.ws?.readyState === WebSocket.OPEN) return "open";
+    if (this.ws?.readyState === WS_OPEN) return "open";
     if (this.gaveUp) return "failed";
     return this.attempts > 0 ? "reconnecting" : "connecting";
   }
