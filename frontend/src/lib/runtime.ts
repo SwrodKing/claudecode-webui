@@ -4,7 +4,17 @@
 // 后端在返回 index.html 时注入 <base href="…">，所以这里统一以 <base> 为准，
 // 前端任何请求都不得硬编码路径。
 
-const TOKEN_KEY = "ccweb2-token";
+/**
+ * 本应用在 localStorage 里占用的键前缀。
+ *
+ * 与旧版在同一台机器上共存时，两边的键必须各不相同，否则字号、主题、草稿这些
+ * 「本机偏好」会被串成同一份（见 `lib/drafts.ts` 顶部）。前缀只在这里定义一次，
+ * 需要「清掉本应用的全部本地状态」的地方（如 `ErrorBoundary` 的重置按钮）也从
+ * 这里取，别再各自写一份字面量——重命名时漏一处就是一处静默失效。
+ */
+export const KEY_PREFIX = "ccweb2-";
+
+const TOKEN_KEY = `${KEY_PREFIX}token`;
 
 /** 返回去掉尾斜杠的 baseurl 前缀（无前缀时返回空串）。 */
 export function runtimeBase(): string {

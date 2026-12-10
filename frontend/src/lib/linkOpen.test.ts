@@ -35,14 +35,14 @@ describe("读写本机偏好", () => {
   it("默认开；写进去之后读得回来", () => {
     expect(linkOpen()).toBe("tab");
     setLinkOpen("browser");
-    expect(localStorage.getItem("ccweb-link-open")).toBe("browser");
+    expect(localStorage.getItem("ccweb2-link-open")).toBe("browser");
     expect(linkOpen()).toBe("browser");
     setLinkOpen("tab");
     expect(linkOpen()).toBe("tab");
   });
 
   it("盘上被手改成一个不认识的值时回到默认档", () => {
-    localStorage.setItem("ccweb-link-open", "whatever");
+    localStorage.setItem("ccweb2-link-open", "whatever");
     resetLinkOpenCache();
     expect(linkOpen()).toBe("tab");
   });

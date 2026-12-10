@@ -87,7 +87,7 @@ describe("设置 → 通用", () => {
       screen.getByRole("option", { name: "浏览器标签页" }).click();
     });
 
-    expect(localStorage.getItem("ccweb-link-open")).toBe("browser");
+    expect(localStorage.getItem("ccweb2-link-open")).toBe("browser");
     // 说明跟着当前值走。
     expect(screen.getByText(/在浏览器的新标签页里打开/)).toBeInTheDocument();
     // 本机偏好，不进 settings.json。

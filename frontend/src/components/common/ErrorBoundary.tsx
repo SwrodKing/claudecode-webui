@@ -8,6 +8,7 @@
 
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { useT } from "../../lib/i18n";
+import { KEY_PREFIX } from "../../lib/runtime";
 import { IconAlert, IconRetry } from "./Icons";
 
 interface Labels {
@@ -43,11 +44,20 @@ class Boundary extends Component<Props, State> {
     window.location.reload();
   };
 
-  /** 清掉本地界面缓存（令牌除外）再重载：多半是某份持久化状态把组件喂坏了。 */
+  /**
+   * 清掉本地界面缓存（令牌除外）再重载：多半是某份持久化状态把组件喂坏了。
+   *
+   * **按本应用的前缀清，不是按旧版前缀清**（2026-12-10 实证）：键名统一加 `2`
+   * 之后，写死的 `ccweb-` 前缀只剩旧版残留，点下去除不掉任何一条当前设置——
+   * 表象是「点了清除、刷新后还是那样」。令牌单独按全名豁免，不能靠前缀放过
+   * （它在同一个前缀下）。前任写法 `ccweb-` + 豁免 `ccweb2-token` 是重命名
+   * 只改了一半的产物：前缀是旧的、豁免却是新的。
+   */
   private reset = () => {
     try {
+      const keep = `${KEY_PREFIX}token`;
       for (const key of Object.keys(localStorage)) {
-        if (key.startsWith("ccweb-") && key !== "ccweb2-token") localStorage.removeItem(key);
+        if (key.startsWith(KEY_PREFIX) && key !== keep) localStorage.removeItem(key);
       }
     } catch {
       // 隐私模式下 localStorage 不可用，直接重载即可

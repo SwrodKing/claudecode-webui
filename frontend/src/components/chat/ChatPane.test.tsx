@@ -62,7 +62,7 @@ beforeEach(() => {
   localStorage.removeItem("ccweb2-busy-enter");
   resetBusyEnterCache();
   // 「链接在侧栏打开」同理：默认开。
-  localStorage.removeItem("ccweb-link-open");
+  localStorage.removeItem("ccweb2-link-open");
   resetLinkOpenCache();
 });
 

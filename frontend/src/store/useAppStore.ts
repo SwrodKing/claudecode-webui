@@ -9,7 +9,7 @@
 //   - 工作区 = 已授权目录；切换工作区会打开该目录最近活跃的对话（没有才新建）。
 
 import { create } from "zustand";
-import { apiFetch, setToken } from "../lib/runtime";
+import { apiFetch, getToken as token, setToken } from "../lib/runtime";
 import { errText, httpStatusOf } from "../lib/errors";
 import { flattenInjectionSets, itemsFromTranscript, prependOlderPage, tailGoalItems } from "../lib/transcript";
 import { nextId } from "../lib/normalize/raw";
@@ -1147,13 +1147,6 @@ let bootstrapPromise: Promise<void> | null = null;
 /** 安装进度轮询句柄；同一时刻只允许一条轮询链。 */
 let claudePollTimer: number | null = null;
 
-function token(): string {
-  try {
-    return localStorage.getItem("ccweb2-token") ?? "";
-  } catch {
-    return "";
-  }
-}
 
 /** 把 `AppState` 折成 `lib/providerForm.capacityRestartNeeded` 的入参。
  *
