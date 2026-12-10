@@ -303,6 +303,38 @@ $ dsoffice capabilities --json --font-directory /path
 - **只碰 `.pdf` / `.json` / `job-*`**：用户手工放进缓存目录的别的东西不替人删。
 - 残留的 `job-*` 目录（崩溃 / 取消留下的）在每次 `Trim` / `trimCache` 里顺手收掉。
 
+## 4.28.1.5 MCP 工具的临时产物：目录名不能落在「版本目录」那一层
+
+`mcp-office` 的 render / convert / recalculate 都要一个临时父目录（`mcpoffice.go`
+的 `tempRoot`）。老版本把它建在 `<OfficeDir>/office/tmp`，而
+`officebin.staleVersions()` 的口径是「`office/` 下所有名字不等于当前版本号的目录
+都是升级留下的旧运行时」——于是：
+
+- 设置页 MCP 卡里冒出一句 **「旧版本 tmp 的运行时仍占着磁盘」**；
+- 模型每生成一份文档（`office_create` 之后必然跟一次 `office_render`）就复现一次；
+- 「清理旧版本」按钮上写着 `tmp`，点下去还会把模型刚渲染出来的图删掉。
+
+根因是**两个不相干的东西共用了一层目录**：`office/<版本>/` 是「装了什么引擎」，
+而临时产物跟版本无关。修法两条，缺一条都不算修好：
+
+| 动作 | 口径 |
+|---|---|
+| 换位置 | 临时父目录改成 `office/.tmp`（`ScratchDir()`）。**带点是判据**：`staleVersions` 跳过点开头的名字 |
+| 加回收 | `PruneScratch(24h)`，在 `runMCPOffice` 启动时调一次 |
+
+**回收不能做成「用完就删」**：`convert` / `recalculate` 的输出是**要交给模型的
+临时文件**——它得用 shell `cp` 到目标位置，而我们看不到那次 cp。所以按年龄删，
+阈值一天（模型可能几轮对话之后才回来取那份 PDF）。
+
+**回收也不能放进 `officebin.Open`**：主进程也调 `Open`，在那里清理会删掉某个
+正在跑的 `mcp-office` 进程刚写好的目录。放在每个 `mcp-office` 进程启动时刚好
+——每次 claude 会话拉起一个，频率合适，也不用单开定时器；年龄阈值保证并发的
+多个进程之间不会互删。
+
+`officebin_test.go` 的 `TestLegacyScratchDirIsNotAVersion`（tmp 不算版本、
+`PruneStale` 不删它）与 `TestPruneScratchKeepsFreshDirs`（新鲜的必须留着）
+钉住这两条。
+
 ## 4.28.2 前端要点
 
 - **PDF 用 blob URL，不用 `?token=` 当 iframe src**：那条接口要读响应头，而 token

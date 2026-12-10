@@ -84,6 +84,13 @@ const (
 	officeMaxTimeout = 5 * time.Minute
 )
 
+// officeScratchMaxAge 是临时产物（渲染图 / 转换输出）的保留时长。
+//
+// 给一天而不是「一小时」：模型可能先生成、几轮对话之后才回来 cp 那份 PDF，
+// 而 cp 走的是 shell（我们看不到）。一天足够长到不会误删还要用的东西，
+// 又足够短到不让磁盘被历史渲染图堆满——每次渲染 8 张 PNG，实测 1–2MB。
+const officeScratchMaxAge = 24 * time.Hour
+
 // 一次渲染允许返回的图片张数与总字节上限。
 //
 // 与前端 `MAX_TOOL_IMAGES`（8 张 / 单张 4MB）对齐：多出来的图会在 normalize 那一层
@@ -109,7 +116,6 @@ const officeInstructions = "内置 Office 能力：office_create（生成）、o
 	"**公式**：office_create 写进 xlsx 的公式不会因为保存就有了值，需要计算后的数字时调 office_recalculate 再读回。" +
 	"**旧格式**：.doc/.xls/.ppt 不能被 python 库读取，先用 office_convert 转成新格式再编辑。" +
 	"渲染失败（整页全透明或空白而内容本该有）时不要假装成功：如实说「内容与结构检查通过，视觉检查未完成」。"
-
 
 // 文件扩展名 → 文档族。与 officebin 所用 CLI 的判据一致（扩展名决定文档类别）。
 var officeFamilies = map[string]string{
@@ -161,6 +167,15 @@ func runMCPOffice() int {
 		mgr.SetRuntimes(runtimeAdapter{rt})
 	}
 	r := &officeRunner{mgr: mgr, runtimes: rt, ctx: ctx}
+
+	// 回收上次留下的临时产物：render / convert / recalculate 的目录**故意不当场删**
+	// （convert 的输出是要交给模型的临时文件，模型还得 cp 走），所以必须有人在
+	// 后面收。这里放在进程启动时：每个 claude 会话拉起一次 mcp-office，频率刚好，
+	// 也不用为它单开定时器。年龄阈值保证不会碰到别的进程正在写的那份。
+	//
+	// 以前没有这一步，而目录又建在 `office/tmp`（`staleVersions` 把它当成旧版本），
+	// 于是「模型每生成一份文档，MCP 卡里就多一句『旧版本 tmp 仍占着磁盘』」。
+	mgr.PruneScratch(officeScratchMaxAge)
 
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 0, 64<<10), 4<<20)
@@ -399,7 +414,7 @@ func officeToolDefs() []map[string]any {
 						"type":        "array",
 						"description": "仅 xlsx：工作表列表。",
 						"items": map[string]any{
-							"type": "object",
+							"type":     "object",
 							"required": []string{"name"},
 							"properties": map[string]any{
 								"name":   map[string]any{"type": "string", "description": "工作表名（≤31 字符，不能含 []:*?/\\）"},
@@ -430,7 +445,7 @@ func officeToolDefs() []map[string]any {
 									},
 								},
 								"chart": map[string]any{
-									"type": "object",
+									"type":     "object",
 									"required": []string{"categories", "series"},
 									"properties": map[string]any{
 										"type":       map[string]any{"type": "string", "enum": []string{"column", "bar", "line", "pie"}, "description": "图表类型，默认 column"},
@@ -438,7 +453,7 @@ func officeToolDefs() []map[string]any {
 										"series": map[string]any{
 											"type": "array",
 											"items": map[string]any{
-												"type": "object",
+												"type":     "object",
 												"required": []string{"name", "values"},
 												"properties": map[string]any{
 													"name":   map[string]any{"type": "string"},
@@ -529,10 +544,15 @@ func familyOf(path string) string {
 //   - render 要的是「还不存在的输出目录」（CLI 自己 mkdir，已存在就 EEXIST 失败）；
 //   - convert / recalculate 要的是「已存在的父目录 + 一个文件名」（CLI 只写文件）。
 //
-// 放在运行时目录下的 tmp 里而不是 /tmp：NAS 上 /tmp 常常是内存盘或很小的分区，
+// 放在运行时目录下的临时区里而不是 /tmp：NAS 上 /tmp 常常是内存盘或很小的分区，
 // 而一次导出可能有几十兆；同时它跟运行时一起被 Remove 清掉，不会长期占地。
+//
+// 目录名必须是 officebin.ScratchDir（带点的 `.tmp`）：老版本用的是 `office/tmp`，
+// 而 `staleVersions` 把 `office/` 下所有非当前版本目录都当旧版本——于是设置页
+// 冒出一句「旧版本 tmp 的运行时仍占着磁盘」，模型每次生成文档都会复现一次。
+// 回收见 PruneScratch（下面 runMCPOffice 启动时调一次）。
 func (r *officeRunner) tempRoot(prefix string) (string, error) {
-	base := filepath.Join(r.mgr.Dir(), "office", "tmp")
+	base := r.mgr.ScratchDir()
 	if err := os.MkdirAll(base, 0o755); err != nil {
 		return "", fmt.Errorf("创建临时目录: %w", err)
 	}

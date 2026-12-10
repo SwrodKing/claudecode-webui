@@ -373,6 +373,11 @@ func (m *Manager) Ready() bool {
 }
 
 // staleVersions 列出 `office/` 下除当前版本之外的目录。
+//
+// **`tmp` 不是版本**：它是 mcp-office 每次渲染 / 转换用的临时父目录（见
+// cmd/ccweb/mcpoffice.go 的 tempRoot）。老版本把它建在 `office/tmp`，于是界面上
+// 冒出一句「旧版本 tmp 的运行时仍占着磁盘」——而它跟版本毫无关系，里面是模型
+// 生成文档时留下的渲染图。这里显式排掉，`PruneStale` 也就不会拿它当版本删。
 func (m *Manager) staleVersions() []string {
 	entries, err := os.ReadDir(filepath.Join(m.dir, "office"))
 	if err != nil {
@@ -380,13 +385,61 @@ func (m *Manager) staleVersions() []string {
 	}
 	var out []string
 	for _, e := range entries {
-		if !e.IsDir() || e.Name() == KitVersion || strings.HasPrefix(e.Name(), ".") {
+		if !e.IsDir() || e.Name() == KitVersion || e.Name() == legacyScratchName || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
 		out = append(out, e.Name())
 	}
 	sort.Strings(out)
 	return out
+}
+
+// ScratchDir 是 mcp-office 放临时产物的父目录（渲染出的 PNG、转换 / 重算的输出）。
+//
+// 名字带点是有意的：`staleVersions` 跳过点开头的名字，它不会被当成「另一个版本的
+// 运行时」。同时它和 `office/<版本>/` 平级，`Remove` 删 `office/` 时一起清掉。
+func (m *Manager) ScratchDir() string { return filepath.Join(m.dir, "office", scratchDirName) }
+
+// legacyScratchName 是老版本放临时产物的目录名（`office/tmp`）。
+//
+// 保留它只是为了回收：老版本既没有回收机制、名字又不带点，升级之后那份残留
+// 永远没人删。新代码一律写 ScratchDir。
+const (
+	scratchDirName    = ".tmp"
+	legacyScratchName = "tmp"
+)
+
+// PruneScratch 删掉临时产物里超过 maxAge 的目录，返回删掉的个数。
+//
+// 为什么按年龄而不是「用完就删」：convert / recalculate 的输出是**要交给模型的
+// 临时文件**（模型得用 shell 把它 cp 到目标位置），当场删掉等于把结果弄丢。
+// 而 maxAge 之前的那批不可能还在被谁用着。
+//
+// 为什么由 mcp-office 进程自己调、而不是放进 Open：主进程也调 Open，在那里清理
+// 会删掉某个正在跑的 mcp-office 进程刚写好的目录。多进程并发回收同一份目录是
+// 安全的——年龄阈值保证了谁都不会碰到别人正在用的那份。
+func (m *Manager) PruneScratch(maxAge time.Duration) int {
+	cutoff := time.Now().Add(-maxAge)
+	removed := 0
+	for _, dir := range []string{m.ScratchDir(), filepath.Join(m.dir, "office", legacyScratchName)} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			info, ierr := e.Info()
+			if ierr != nil || info.ModTime().After(cutoff) {
+				continue
+			}
+			if os.RemoveAll(filepath.Join(dir, e.Name())) == nil {
+				removed++
+			}
+		}
+	}
+	return removed
 }
 
 // PruneStale 删掉除当前版本之外的运行时目录，返回删掉的版本号。

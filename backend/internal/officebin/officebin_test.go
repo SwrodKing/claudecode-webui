@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // EnginePackage 必须只在真的能装的平台上返回包名：返回一个装不上的名字
@@ -129,6 +130,70 @@ func TestStaleVersions(t *testing.T) {
 	}
 }
 
+// **`office/tmp` 不是版本**。
+//
+// 老版本把 mcp-office 的渲染临时目录建在 `office/tmp`，而这里把 `office/` 下所有
+// 非当前版本目录都当旧版本——于是设置页冒出一句「旧版本 tmp 的运行时仍占着磁盘」，
+// 模型每生成一份文档就复现一次。这条钉住「它不再被当成版本、也不会被 PruneStale 删」。
+func TestLegacyScratchDirIsNotAVersion(t *testing.T) {
+	dir := t.TempDir()
+	m, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "office", KitVersion), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(dir, "office", legacyScratchName)
+	if err := os.MkdirAll(legacy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if stale := m.staleVersions(); len(stale) != 0 {
+		t.Fatalf("tmp 不该被当成旧版本，得到 %v", stale)
+	}
+	if _, err := m.PruneStale(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(legacy); err != nil {
+		t.Fatalf("PruneStale 不该删临时目录: %v", err)
+	}
+}
+
+// PruneScratch 只删超龄的目录，新鲜的必须留着。
+//
+// 新鲜的不能删：convert / recalculate 的输出是**要交给模型的临时文件**（模型还得
+// 用 shell cp 走），刚写完就清等于把结果弄丢。老的必须删：不然每次渲染留 1–2MB
+// PNG，没人收就一路堆到磁盘满。
+func TestPruneScratchKeepsFreshDirs(t *testing.T) {
+	dir := t.TempDir()
+	m, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldDir := filepath.Join(m.ScratchDir(), "render-old")
+	freshDir := filepath.Join(m.ScratchDir(), "render-fresh")
+	for _, d := range []string{oldDir, freshDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 把 old 的 mtime 回拨一天以上。
+	past := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(oldDir, past, past); err != nil {
+		t.Fatal(err)
+	}
+
+	if n := m.PruneScratch(24 * time.Hour); n != 1 {
+		t.Fatalf("应只删掉一个超龄目录，得到 %d", n)
+	}
+	if _, err := os.Stat(oldDir); !os.IsNotExist(err) {
+		t.Fatalf("超龄目录没被删掉: %v", err)
+	}
+	if _, err := os.Stat(freshDir); err != nil {
+		t.Fatalf("新鲜目录被误删: %v", err)
+	}
+}
+
 // fetchIntegrity 必须拒绝没有 dist.integrity 的源，并且要真的把 scoped 包名
 // 转义进 URL（`@a/b` 不转义时元数据地址会 404，而错误信息看起来像「这个包不存在」）。
 func TestFetchIntegrity(t *testing.T) {
@@ -202,7 +267,7 @@ func TestStartInstallRejectsUnsupported(t *testing.T) {
 // fakeFonts 顶掉真的字体管理器（不需要 90MB 字体）。
 type fakeFonts struct{ dirs []string }
 
-func (f fakeFonts) FontDirs() []string           { return f.dirs }
+func (f fakeFonts) FontDirs() []string              { return f.dirs }
 func (f fakeFonts) Install(_ context.Context) error { return nil }
 func (f fakeFonts) FontsStatus() (string, bool, bool, string, int64) {
 	return "test", len(f.dirs) > 0, false, "", 0
