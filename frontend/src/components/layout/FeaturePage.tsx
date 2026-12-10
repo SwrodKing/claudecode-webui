@@ -15,7 +15,6 @@ const ModelsSettings = lazy(() => import("./settings/ModelsSettings").then((m) =
 const PluginsSettings = lazy(() => import("./PluginsSettings").then((m) => ({ default: m.PluginsSettings })));
 const McpSettings = lazy(() => import("./McpSettings").then((m) => ({ default: m.McpSettings })));
 const SkillsSettings = lazy(() => import("./SkillsSettings").then((m) => ({ default: m.SkillsSettings })));
-const SchedulePage = lazy(() => import("./SchedulePage").then((m) => ({ default: m.SchedulePage })));
 const HistoryPage = lazy(() => import("./HistoryPage").then((m) => ({ default: m.HistoryPage })));
 
 /**
@@ -90,14 +89,6 @@ export function FeaturePage({
   onOpenSidebar?: () => void;
 }) {
   const t = useT();
-
-  if (view === "schedules") {
-    return (
-      <Suspense fallback={null}>
-        <SchedulePage onClose={onClose} onOpenSidebar={onOpenSidebar} />
-      </Suspense>
-    );
-  }
   if (view === "history") {
     return (
       <Suspense fallback={null}>
