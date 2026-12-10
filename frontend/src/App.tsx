@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "./store/useAppStore";
 import { getToken } from "./lib/runtime";
 import { applyPreferences, clampFont, watchSystemTheme } from "./lib/theme";
@@ -238,7 +238,8 @@ function AppShell() {
         case "settings":
           setSidebarOpen(false);
           setSettingsTab(undefined);
-          setSettingsOpen(true);
+          // lazy 组件首次挂起不能发生在同步输入更新里（React #321）。
+          startTransition(() => setSettingsOpen(true));
           break;
         case "interrupt":
           store.interrupt();
@@ -316,12 +317,15 @@ function AppShell() {
   const openSettings = () => {
     setSidebarOpen(false);
     setSettingsTab(undefined);
-    setSettingsOpen(true);
+    // SettingsDrawer 是 lazy 组件：首次打开会在本次更新里挂起（chunk 加载）。
+    // React 19 禁止「同步离散输入的更新挂起」（#321）——不包 transition 会表现为
+    // 「第一次点击闪一下没反应，第二次才进入」。
+    startTransition(() => setSettingsOpen(true));
   };
   const openDeploy = () => {
     setSidebarOpen(false);
     setSettingsTab("deploy");
-    setSettingsOpen(true);
+    startTransition(() => setSettingsOpen(true));
   };
   const openWorkspace = () => {
     setSidebarOpen(false);
