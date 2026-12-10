@@ -13,7 +13,7 @@ import { useSyncExternalStore } from "react";
 export const BUSY_ENTER_BEHAVIORS = ["queue", "steer"] as const;
 export type BusyEnterBehavior = (typeof BUSY_ENTER_BEHAVIORS)[number];
 
-const KEY = "ccweb-busy-enter";
+const KEY = "ccweb2-busy-enter";
 
 /** 默认「排队发送」：与加入这条偏好之前的行为一致。 */
 export const DEFAULT_BUSY_ENTER_BEHAVIOR: BusyEnterBehavior = "queue";

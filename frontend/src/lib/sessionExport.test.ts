@@ -23,7 +23,7 @@ describe("sessionToMarkdown", () => {
 
   it("英文标题与空标题回落", () => {
     const md = sessionToMarkdown({ title: "", cwd: "/x", items: [], locale: "en" });
-    expect(md.startsWith("# Claude Code")).toBe(true);
+    expect(md.startsWith("# Claude Code 2")).toBe(true);
     expect(md).toContain("Workspace");
   });
 });

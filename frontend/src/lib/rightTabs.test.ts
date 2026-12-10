@@ -112,12 +112,12 @@ describe("存档读写", () => {
     // 没有工作区时既不读也不写（那份存档本来就没有意义）。
     expect(loadRightTabs("")).toBeNull();
     saveRightTabs(state({ cwd: "" }));
-    expect(localStorage.getItem("ccweb-right-tabs")).not.toBeNull();
+    expect(localStorage.getItem("ccweb2-right-tabs")).not.toBeNull();
     expect(loadRightTabs("")).toBeNull();
   });
 
   it("坏 JSON 不会把侧栏卡死", () => {
-    localStorage.setItem("ccweb-right-tabs", "{oops");
+    localStorage.setItem("ccweb2-right-tabs", "{oops");
     expect(loadRightTabs("/w")).toBeNull();
   });
 });

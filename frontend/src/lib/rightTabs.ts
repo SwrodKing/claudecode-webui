@@ -47,7 +47,7 @@ export interface RightTabsState {
   split: boolean;
 }
 
-const STORAGE_KEY = "ccweb-right-tabs";
+const STORAGE_KEY = "ccweb2-right-tabs";
 /**
  * 一个页面最多开几个终端标签。
  *

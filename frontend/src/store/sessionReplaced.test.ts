@@ -70,9 +70,9 @@ describe("session.replaced（/clear 换 id）", () => {
   });
 
   it("浏览器里存的 active id 也跟着换（否则刷新会落回旧转录）", () => {
-    localStorage.setItem("ccweb-active-session", OLD);
+    localStorage.setItem("ccweb2-active-session", OLD);
     useAppStore.getState().applyEvent(OLD, { kind: "session.replaced", data: { from: OLD, to: NEW } });
-    expect(localStorage.getItem("ccweb-active-session")).toBe(NEW);
+    expect(localStorage.getItem("ccweb2-active-session")).toBe(NEW);
   });
 
   it("看的不是这条对话时，activeId 不动", () => {

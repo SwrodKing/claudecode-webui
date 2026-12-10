@@ -9,7 +9,7 @@
 
 import type { AskDraft } from "./askQuestion";
 
-const STORAGE_KEY = "ccweb-ask-drafts";
+const STORAGE_KEY = "ccweb2-ask-drafts";
 
 /** 最多保留多少条（被提问打断的请求不会太多，超出的按最近编辑淘汰）。 */
 export const MAX_ASK_DRAFTS = 10;

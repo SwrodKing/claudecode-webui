@@ -92,13 +92,13 @@ describe("createSession：进入草稿态新对话页（不 spawn）", () => {
   it("记住「在新对话页」这个意图，刷新后还停在这儿", async () => {
     await useAppStore.getState().createSession();
     // bootstrap 靠这个键区分「草稿态新对话页」与「什么都没选」（后者会去打开最近一条）。
-    expect(localStorage.getItem("ccweb-new-chat")).toBe("1");
+    expect(localStorage.getItem("ccweb2-new-chat")).toBe("1");
   });
 
   it("站到一条真实对话上就清掉那个意图", async () => {
     await useAppStore.getState().createSession();
     useAppStore.getState().setActive("c1");
-    expect(localStorage.getItem("ccweb-new-chat")).toBeNull();
+    expect(localStorage.getItem("ccweb2-new-chat")).toBeNull();
   });
 
   it("没有当前工作区时报错，不进入草稿态", async () => {

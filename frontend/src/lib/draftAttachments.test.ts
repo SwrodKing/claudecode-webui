@@ -32,7 +32,7 @@ describe("draftAttachments 存取", () => {
     writeDraftAttachments("s1", [ref("a")]);
     writeDraftAttachments("s1", []);
     expect(readDraftAttachments("s1")).toEqual([]);
-    expect(localStorage.getItem("ccweb-draft-attachments")).toBeNull();
+    expect(localStorage.getItem("ccweb2-draft-attachments")).toBeNull();
   });
 
   it("清单的键与正文草稿同一套规则", () => {
@@ -44,7 +44,7 @@ describe("draftAttachments 存取", () => {
 
   it("空键不落盘", () => {
     writeDraftAttachments("", [ref("a")]);
-    expect(localStorage.getItem("ccweb-draft-attachments")).toBeNull();
+    expect(localStorage.getItem("ccweb2-draft-attachments")).toBeNull();
   });
 
   it("超过上限时截断而不是整条丢掉", () => {
@@ -60,13 +60,13 @@ describe("draftAttachments 存取", () => {
   });
 
   it("坏 JSON 当成没有附件", () => {
-    localStorage.setItem("ccweb-draft-attachments", "{不是 json");
+    localStorage.setItem("ccweb2-draft-attachments", "{不是 json");
     expect(readDraftAttachments("s1")).toEqual([]);
   });
 
   it("畸形条目被丢掉，合法条目保留", () => {
     localStorage.setItem(
-      "ccweb-draft-attachments",
+      "ccweb2-draft-attachments",
       JSON.stringify({
         s1: {
           at: Date.now(),

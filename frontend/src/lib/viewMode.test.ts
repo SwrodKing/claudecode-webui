@@ -46,15 +46,15 @@ describe("过程展示偏好", () => {
   it("旧版本写下的 compact/grouped 按「简洁」读（当年就是折成一行），且不改写磁盘上的值", () => {
     expect(parseProcessView("compact")).toBe("concise");
     expect(parseProcessView("grouped")).toBe("concise");
-    localStorage.setItem("ccweb-process-view", "grouped");
+    localStorage.setItem("ccweb2-process-view", "grouped");
     resetProcessViewCache();
     expect(processView()).toBe("concise");
-    expect(localStorage.getItem("ccweb-process-view")).toBe("grouped");
+    expect(localStorage.getItem("ccweb2-process-view")).toBe("grouped");
   });
 
   it("写入后落库，重新读缓存也是新值", () => {
     setProcessView("detailed");
-    expect(localStorage.getItem("ccweb-process-view")).toBe("detailed");
+    expect(localStorage.getItem("ccweb2-process-view")).toBe("detailed");
     resetProcessViewCache();
     expect(processView()).toBe("detailed");
   });
@@ -84,8 +84,8 @@ describe("收起时机", () => {
     resetCollapseTimingCache();
     setProcessView("concise");
     setCollapseTiming("onNextSend");
-    expect(localStorage.getItem("ccweb-process-view")).toBe("concise");
-    expect(localStorage.getItem("ccweb-collapse-timing")).toBe("onNextSend");
+    expect(localStorage.getItem("ccweb2-process-view")).toBe("concise");
+    expect(localStorage.getItem("ccweb2-collapse-timing")).toBe("onNextSend");
     resetCollapseTimingCache();
     expect(collapseTiming()).toBe("onNextSend");
   });
@@ -111,7 +111,7 @@ describe("收起后的回复", () => {
     localStorage.clear();
     resetFoldedRepliesCache();
     setFoldedReplies("final");
-    expect(localStorage.getItem("ccweb-folded-replies")).toBe("final");
+    expect(localStorage.getItem("ccweb2-folded-replies")).toBe("final");
     resetFoldedRepliesCache();
     expect(foldedReplies()).toBe("final");
   });

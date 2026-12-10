@@ -27,7 +27,7 @@ function baseName(path: string): string {
  * 那个按钮要读写表格自己的缩放状态，用 props 提上来就得把状态、测量、
  * ResizeObserver 一起搬进 `FilePreview`，而它只该是个壳。
  */
-export const TOOLBAR_SLOT_ID = "ccweb-preview-toolbar-slot";
+export const TOOLBAR_SLOT_ID = "ccweb2-preview-toolbar-slot";
 
 /** 所在目录（相对路径）；根目录的文件返回空串。 */
 function dirName(path: string): string {

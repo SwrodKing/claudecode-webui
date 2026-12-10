@@ -93,30 +93,30 @@ describe("waitLabel 的读写", () => {
 
   it("默认是空串（用内置文案），没有键", () => {
     expect(waitLabel()).toBe("");
-    expect(localStorage.getItem("ccweb-wait-label")).toBeNull();
+    expect(localStorage.getItem("ccweb2-wait-label")).toBeNull();
   });
 
   it("写进去的是 trim 后的值，读回来一致", () => {
     setWaitLabel("  少女祈祷  ");
-    expect(localStorage.getItem("ccweb-wait-label")).toBe("少女祈祷");
+    expect(localStorage.getItem("ccweb2-wait-label")).toBe("少女祈祷");
     expect(waitLabel()).toBe("少女祈祷");
   });
 
   it("空串等于清掉设置（不留一个空键）", () => {
     setWaitLabel("少女祈祷");
     setWaitLabel("");
-    expect(localStorage.getItem("ccweb-wait-label")).toBeNull();
+    expect(localStorage.getItem("ccweb2-wait-label")).toBeNull();
     expect(waitLabel()).toBe("");
   });
 
   it("不合法的值不会被写进盘里", () => {
     setWaitLabel("少女祈祷");
     setWaitLabel("ab");
-    expect(localStorage.getItem("ccweb-wait-label")).toBe("少女祈祷");
+    expect(localStorage.getItem("ccweb2-wait-label")).toBe("少女祈祷");
   });
 
   it("盘上已有的不合法值读出来是空串", () => {
-    localStorage.setItem("ccweb-wait-label", "claude2fast12");
+    localStorage.setItem("ccweb2-wait-label", "claude2fast12");
     expect(waitLabel()).toBe("");
   });
 });

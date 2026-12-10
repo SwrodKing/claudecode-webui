@@ -41,7 +41,7 @@ describe("模型提问的作答草稿", () => {
 
   it("旧版本写的草稿没有 refused 字段：按「没跳过」读，不能凭空变成已跳过", () => {
     localStorage.setItem(
-      "ccweb-ask-drafts",
+      "ccweb2-ask-drafts",
       JSON.stringify({ legacy: { index: 0, drafts: [{ selected: ["A"], custom: "" }], at: Date.now() } }),
     );
     expect(loadAskProgress("legacy", 1)?.drafts[0]).toEqual({ selected: ["A"], custom: "", refused: false });
@@ -51,7 +51,7 @@ describe("模型提问的作答草稿", () => {
   it("没有任何作答且停在第 1 题时不落盘", () => {
     saveAskProgress("req-empty", 0, [{ selected: [], custom: "  ", refused: false }]);
     expect(loadAskProgress("req-empty", 1)).toBeNull();
-    expect(localStorage.getItem("ccweb-ask-drafts")).toBeNull();
+    expect(localStorage.getItem("ccweb2-ask-drafts")).toBeNull();
   });
 
   it("作答被清空后删掉旧草稿，而不是留一条空记录", () => {
@@ -75,12 +75,12 @@ describe("模型提问的作答草稿", () => {
     expect(loadAskProgress(`r${MAX_ASK_DRAFTS + 2}`, 1)).not.toBeNull();
 
     const stale = { "old": { index: 0, drafts: [{ selected: [], custom: "", refused: false }], at: Date.now() - ASK_DRAFT_MAX_AGE_MS - 1 } };
-    localStorage.setItem("ccweb-ask-drafts", JSON.stringify(stale));
+    localStorage.setItem("ccweb2-ask-drafts", JSON.stringify(stale));
     expect(loadAskProgress("old", 1)).toBeNull();
   });
 
   it("坏 JSON 当没有草稿，不抛错", () => {
-    localStorage.setItem("ccweb-ask-drafts", "{ not json");
+    localStorage.setItem("ccweb2-ask-drafts", "{ not json");
     expect(loadAskProgress("req-5", 1)).toBeNull();
   });
 });

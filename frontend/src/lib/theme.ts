@@ -1,15 +1,15 @@
 // 界面偏好落到 DOM：主题、字号、语言。
 //
-// **主题只存在浏览器**（localStorage 的 ccweb-theme-pref）：每台设备各看各的，
+// **主题只存在浏览器**（localStorage 的 ccweb2-theme-pref）：每台设备各看各的，
 // 不进 settings.json；字号与语言仍然跟着服务端设置走。
 // 解析后的 light/dark 写到 <html data-theme>，CSS 令牌与 Tailwind dark: 都跟它走；
 // index.html 的启动脚本读同一份缓存，在样式加载前先定主题，避免闪白。
 
 import type { PublicSettings } from "../transport/types";
 
-const THEME_KEY = "ccweb-theme-pref";
-const FONT_KEY = "ccweb-font-size";
-const LOCALE_KEY = "ccweb-locale";
+const THEME_KEY = "ccweb2-theme-pref";
+const FONT_KEY = "ccweb2-font-size";
+const LOCALE_KEY = "ccweb2-locale";
 
 function cacheGet(key: string): string {
   try {

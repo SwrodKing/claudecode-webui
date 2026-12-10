@@ -47,7 +47,7 @@ class Boundary extends Component<Props, State> {
   private reset = () => {
     try {
       for (const key of Object.keys(localStorage)) {
-        if (key.startsWith("ccweb-") && key !== "ccweb-token") localStorage.removeItem(key);
+        if (key.startsWith("ccweb-") && key !== "ccweb2-token") localStorage.removeItem(key);
       }
     } catch {
       // 隐私模式下 localStorage 不可用，直接重载即可

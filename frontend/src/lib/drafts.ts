@@ -12,7 +12,7 @@
 // 是同一个（`draftAttachmentKeyFor` 就是本文件的 `draftKeyFor`），否则会出现
 // 「正文换了、附件没换」。待发送队列仍然只在内存里（见 lib/queue.ts）。
 
-const STORAGE_KEY = "ccweb-drafts";
+const STORAGE_KEY = "ccweb2-drafts";
 
 /** 单条草稿的字符上限：超过就不落盘（一条巨稿写失败会连累整张草稿表）。 */
 export const MAX_DRAFT_CHARS = 100_000;

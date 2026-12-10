@@ -42,7 +42,7 @@ describe("ShortcutsDialog", () => {
   // 这两句跟着「繁忙时的发送行为」设置走，写死就会与设置页说反。
   // 提示挂在行上（`title`），不是单独一行可见文字——所以按属性断言。
   it("Enter 与 Ctrl+Enter 的说法随设置变", () => {
-    localStorage.setItem("ccweb-busy-enter", "steer");
+    localStorage.setItem("ccweb2-busy-enter", "steer");
     resetBusyEnterCache();
     open();
     expect(screen.getByText("另一档发送行为")).toBeTruthy();

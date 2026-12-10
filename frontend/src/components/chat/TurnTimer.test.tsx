@@ -139,7 +139,7 @@ describe("TurnTimer 的自定义文案与配色", () => {
   });
 
   it("设置过就用自定义文案，替掉内置那句", () => {
-    localStorage.setItem("ccweb-wait-label", "少女祈祷");
+    localStorage.setItem("ccweb2-wait-label", "少女祈祷");
     resetWaitLabelCache();
     render(<TurnTimer startedAt={NOW - 5_000} />);
     expect(screen.getByText("少女祈祷")).toBeInTheDocument();
@@ -147,7 +147,7 @@ describe("TurnTimer 的自定义文案与配色", () => {
   });
 
   it("文案、秒数与沉默提示整行都是主题色", () => {
-    localStorage.setItem("ccweb-wait-label", "少女祈祷");
+    localStorage.setItem("ccweb2-wait-label", "少女祈祷");
     resetWaitLabelCache();
     const { container } = render(<TurnTimer startedAt={NOW - 32_000} sessionId="s1" />);
     const row = container.firstElementChild as HTMLElement;

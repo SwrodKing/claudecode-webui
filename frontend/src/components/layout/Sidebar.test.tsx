@@ -30,7 +30,7 @@ describe("Sidebar 品牌区", () => {
   // 点标题/logo 会新建对话太容易误触：品牌区只做标识，「新对话」是独立按钮。
   it("品牌区不是按钮，点了不会新建会话", () => {
     renderSidebar();
-    const brand = screen.getByText("Claude Code");
+    const brand = screen.getByText("Claude Code 2");
     expect(brand.closest("button")).toBeNull();
     expect(screen.queryByText("CONSOLE")).toBeNull();
   });
@@ -138,7 +138,7 @@ describe("Sidebar 分组/排序/筛选菜单", () => {
 
     expect(screen.getByText("会话乙")).toBeInTheDocument();
     expect(screen.queryByText("会话甲")).toBeNull();
-    expect(JSON.parse(localStorage.getItem("ccweb-sidebar-view") ?? "{}").archive).toBe("only");
+    expect(JSON.parse(localStorage.getItem("ccweb2-sidebar-view") ?? "{}").archive).toBe("only");
   });
 
   it("切到「单列表」后不再有工作区分组行", () => {
@@ -151,7 +151,7 @@ describe("Sidebar 分组/排序/筛选菜单", () => {
 
     expect(container.querySelector('[data-workspace="/w/demo"]')).toBeNull();
     expect(screen.getByText("会话甲")).toBeInTheDocument();
-    expect(JSON.parse(localStorage.getItem("ccweb-sidebar-view") ?? "{}").group).toBe("flat");
+    expect(JSON.parse(localStorage.getItem("ccweb2-sidebar-view") ?? "{}").group).toBe("flat");
   });
 });
 
@@ -384,7 +384,7 @@ describe("Sidebar 会话行的管理入口", () => {
   // 分不出来。已归档那一档用主题色，未归档保持灰色——两处（本侧栏与历史记录页）一致。
   it("「取消归档」用主题色，「归档」仍是灰色", () => {
     // 侧栏默认「隐藏已归档」，先切成全部可见，否则这一行根本不在列表里。
-    localStorage.setItem("ccweb-sidebar-view", JSON.stringify({ group: "workspace", sort: "recent", archive: "all" }));
+    localStorage.setItem("ccweb2-sidebar-view", JSON.stringify({ group: "workspace", sort: "recent", archive: "all" }));
     useAppStore.setState({
       conversations: [
         {
@@ -935,7 +935,7 @@ describe("Sidebar 手动排序的拖拽（对齐 DSH）", () => {
     localStorage.clear();
     resetHiddenFeaturesCache();
     resetExpandedCache();
-    localStorage.setItem("ccweb-sidebar-view", JSON.stringify({ group: "workspace", sort: "manual", archive: "hide" }));
+    localStorage.setItem("ccweb2-sidebar-view", JSON.stringify({ group: "workspace", sort: "manual", archive: "hide" }));
     useAppStore.setState({
       workspaces: [{ path: cwd, name: "demo", last_used: "", exists: true }],
       currentWorkspace: cwd,
@@ -984,7 +984,7 @@ describe("Sidebar 手动排序的拖拽（对齐 DSH）", () => {
   }
 
   function orderOf(key: string): string[] | undefined {
-    return (JSON.parse(localStorage.getItem("ccweb-session-order") ?? "{}") as Record<string, string[]>)[key];
+    return (JSON.parse(localStorage.getItem("ccweb2-session-order") ?? "{}") as Record<string, string[]>)[key];
   }
 
   function fakeDataTransfer() {
@@ -1152,7 +1152,7 @@ describe("Sidebar 功能区入口", () => {
     fireEvent.click(screen.getByRole("button", { name: "取消固定 插件" }));
 
     expect(screen.queryByRole("button", { name: "插件" })).toBeNull();
-    expect(JSON.parse(localStorage.getItem("ccweb-sidebar-feature-hidden") ?? "[]")).toEqual(["plugins"]);
+    expect(JSON.parse(localStorage.getItem("ccweb2-sidebar-feature-hidden") ?? "[]")).toEqual(["plugins"]);
     // 「更多」只在有东西被取消固定时出现。
     expect(screen.getByRole("button", { name: "更多" })).toBeInTheDocument();
 
@@ -1176,7 +1176,7 @@ describe("Sidebar 功能区入口", () => {
     // 重新固定：菜单里的行尾图钉（点击不关菜单、也不触发进入）。
     fireEvent.click(screen.getByRole("button", { name: "更多" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "固定 历史记录" }));
-    expect(JSON.parse(localStorage.getItem("ccweb-sidebar-feature-hidden") ?? "[]")).toEqual([]);
+    expect(JSON.parse(localStorage.getItem("ccweb2-sidebar-feature-hidden") ?? "[]")).toEqual([]);
 
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.getByRole("button", { name: "历史记录" })).toBeInTheDocument();
@@ -1255,7 +1255,7 @@ describe("Sidebar 已归档对话", () => {
   beforeEach(() => {
     localStorage.clear();
     // 归档的行只在「全部 / 仅已归档」筛选下出现，正好是用户能点到它的场景。
-    localStorage.setItem("ccweb-sidebar-view", JSON.stringify({ group: "workspace", sort: "recent", archive: "all" }));
+    localStorage.setItem("ccweb2-sidebar-view", JSON.stringify({ group: "workspace", sort: "recent", archive: "all" }));
     useAppStore.setState({
       activeId: null,
       currentWorkspace: "/w",
@@ -1332,7 +1332,7 @@ describe("Sidebar 工作区拖动排序", () => {
     fireEvent.pointerUp(a, { pointerType: "mouse", buttons: 0, pointerId: 1, clientX: 8, clientY: 115 });
 
     expect(order(container)).toEqual(["/w/b", "/w/c", "/w/a"]);
-    expect(JSON.parse(localStorage.getItem("ccweb-workspace-order") ?? "[]")).toEqual([
+    expect(JSON.parse(localStorage.getItem("ccweb2-workspace-order") ?? "[]")).toEqual([
       "/w/b",
       "/w/c",
       "/w/a",
@@ -1366,7 +1366,7 @@ describe("Sidebar 工作区拖动排序", () => {
     fireEvent.click(button);
 
     expect(order(container)).toEqual(paths);
-    expect(localStorage.getItem("ccweb-workspace-order")).toBeNull();
+    expect(localStorage.getItem("ccweb2-workspace-order")).toBeNull();
     expect(button).toHaveAttribute("aria-expanded", "true");
   });
 
@@ -1434,7 +1434,7 @@ describe("Sidebar 工作区拖动排序", () => {
 
     expect(container.querySelector(".opacity-50")).toBeNull();
     expect(order(container)).toEqual(paths);
-    expect(localStorage.getItem("ccweb-workspace-order")).toBeNull();
+    expect(localStorage.getItem("ccweb2-workspace-order")).toBeNull();
   });
 
   it("拖动中 pointerup 落在窗口上也能收尾（行收不到 up 的兜底）", () => {
@@ -1462,7 +1462,7 @@ describe("Sidebar 工作区拖动排序", () => {
     fireEvent.pointerUp(a, { pointerType: "mouse", buttons: 0, pointerId: 1, clientX: 8, clientY: 50 });
 
     expect(order(container)).toEqual(paths);
-    expect(localStorage.getItem("ccweb-workspace-order")).toBeNull();
+    expect(localStorage.getItem("ccweb2-workspace-order")).toBeNull();
   });
 
   // 长按到点但没挪过：那仍是一次点击。按「激活了就吞 click」处理的话，
@@ -1496,7 +1496,7 @@ describe("Sidebar 工作区拖动排序", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "上移" }));
 
     expect(order(container)).toEqual(["/w/b", "/w/a", "/w/c"]);
-    expect(JSON.parse(localStorage.getItem("ccweb-workspace-order") ?? "[]")).toEqual(["/w/b", "/w/a", "/w/c"]);
+    expect(JSON.parse(localStorage.getItem("ccweb2-workspace-order") ?? "[]")).toEqual(["/w/b", "/w/a", "/w/c"]);
   });
 
   it("首行的「上移」与末行的「下移」不可用", () => {

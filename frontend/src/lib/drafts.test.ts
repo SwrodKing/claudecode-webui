@@ -29,7 +29,7 @@ describe("drafts 存取", () => {
     writeDraft("s1", "abc");
     writeDraft("s1", "   \n\t ");
     expect(readDraft("s1")).toBe("");
-    expect(localStorage.getItem("ccweb-drafts")).toBeNull();
+    expect(localStorage.getItem("ccweb2-drafts")).toBeNull();
   });
 
   it("重复编辑只留最后一次，且溢出时先淘汰最久没动的", () => {
@@ -61,14 +61,14 @@ describe("drafts 存取", () => {
 
   it("没有 key（既没有会话也没有工作区）时不写也不读", () => {
     writeDraft("", "不该存的字");
-    expect(localStorage.getItem("ccweb-drafts")).toBeNull();
+    expect(localStorage.getItem("ccweb2-drafts")).toBeNull();
     expect(readDraft("")).toBe("");
   });
 
   it("storage 里是坏 JSON / 非对象时当没有草稿，不抛错", () => {
-    localStorage.setItem("ccweb-drafts", "{不是 json");
+    localStorage.setItem("ccweb2-drafts", "{不是 json");
     expect(readDraft("s1")).toBe("");
-    localStorage.setItem("ccweb-drafts", "\"字符串\"");
+    localStorage.setItem("ccweb2-drafts", "\"字符串\"");
     expect(readDraft("s1")).toBe("");
     // 坏数据不会让后续写入失效
     writeDraft("s1", "还能存");

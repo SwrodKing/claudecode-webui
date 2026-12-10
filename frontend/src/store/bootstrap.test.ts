@@ -7,8 +7,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConversationInfo } from "../transport/types";
 
-const ACTIVE_KEY = "ccweb-active-session";
-const DRAFT_KEY = "ccweb-new-chat";
+const ACTIVE_KEY = "ccweb2-active-session";
+const DRAFT_KEY = "ccweb2-new-chat";
 
 /** 后端那份对话列表，用例按需改。 */
 let conversations: ConversationInfo[] = [];

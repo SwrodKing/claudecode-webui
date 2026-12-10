@@ -363,7 +363,7 @@ describe("RightSidebar 停靠与宽度", () => {
   });
 
   it("窗口缩小时宽度自动收敛，不用等用户拖动", () => {
-    localStorage.setItem("ccweb-right-width", "680");
+    localStorage.setItem("ccweb2-right-width", "680");
     setViewport(1600);
     render(<RightSidebar cwd="/w" onClose={() => {}} />);
     const aside = screen.getByLabelText("工作区侧栏");
@@ -635,7 +635,7 @@ describe("RightSidebar 桌面全屏与分栏", () => {
     // 全屏时不再有宽度拖动条（宽度不再由用户值决定）。
     expect(screen.getByLabelText("调整侧栏宽度")).toHaveClass("hidden");
     // 偏好落在浏览器本地：重开侧栏仍是全屏。
-    expect(localStorage.getItem("ccweb-right-fullscreen")).toBe("1");
+    expect(localStorage.getItem("ccweb2-right-fullscreen")).toBe("1");
 
     fireEvent.click(screen.getByRole("button", { name: "退出全屏" }));
     expect(aside().className).toContain("w-[var(--right-w)]");
@@ -871,7 +871,7 @@ describe("RightSidebar 分栏与文件标签", () => {
   // 分栏状态也进存档：刷新之后两栏与各自的选中项要回来（终端仍然只是新 shell）。
   it("分栏状态随存档恢复", () => {
     localStorage.setItem(
-      "ccweb-right-tabs",
+      "ccweb2-right-tabs",
       JSON.stringify({
         cwd: "/w",
         tabs: [
@@ -893,7 +893,7 @@ describe("RightSidebar 分栏与文件标签", () => {
   // 只有一栏有标签时不接分栏：接回来是一个空着的右栏，用户还得手动并回去。
   it("存档里只有一栏的标签时不接分栏", () => {
     localStorage.setItem(
-      "ccweb-right-tabs",
+      "ccweb2-right-tabs",
       JSON.stringify({
         cwd: "/w",
         tabs: [{ id: "files-a", kind: "files", label: "文件", pane: "a" }],
@@ -976,7 +976,7 @@ describe("标签拖拽重排", () => {
       expect(document.querySelector("[data-tab-caret]")).toBeNull();
 
       // 新顺序落盘：刷新页面接回来的还是拖过的这一份。
-      const saved = JSON.parse(localStorage.getItem("ccweb-right-tabs") ?? "{}") as { tabs?: { id: string }[] };
+      const saved = JSON.parse(localStorage.getItem("ccweb2-right-tabs") ?? "{}") as { tabs?: { id: string }[] };
       expect(saved.tabs?.map((tab) => tab.id)).toEqual(["git-a", "files-a"]);
     } finally {
       restore();

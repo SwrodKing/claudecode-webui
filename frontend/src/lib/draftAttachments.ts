@@ -15,7 +15,7 @@
 
 import { draftKeyFor } from "./drafts";
 
-const STORAGE_KEY = "ccweb-draft-attachments";
+const STORAGE_KEY = "ccweb2-draft-attachments";
 
 /** 单条草稿最多挂多少个附件。与发送侧 `MAX_TOTAL_BYTES` 一起把总量兜住。 */
 export const MAX_DRAFT_ATTACHMENTS = 20;

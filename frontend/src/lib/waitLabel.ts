@@ -12,7 +12,7 @@
 // 过滤——那样计时行会毫无征兆地变回内置文案，看起来像设置丢了。
 import { useSyncExternalStore } from "react";
 
-const KEY = "ccweb-wait-label";
+const KEY = "ccweb2-wait-label";
 
 /** 宽度口径的上下限（含）：6–12 个字符，汉字算 2。 */
 export const WAIT_LABEL_MIN = 6;

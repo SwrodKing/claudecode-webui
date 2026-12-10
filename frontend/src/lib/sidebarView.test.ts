@@ -155,9 +155,9 @@ describe("localStorage 持久化", () => {
   });
 
   it("坏数据不抛错", () => {
-    localStorage.setItem("ccweb-sidebar-view", "{not json");
+    localStorage.setItem("ccweb2-sidebar-view", "{not json");
     expect(loadView()).toEqual(DEFAULT_VIEW);
-    localStorage.setItem("ccweb-session-order", JSON.stringify({ x: [1, "a", null] }));
+    localStorage.setItem("ccweb2-session-order", JSON.stringify({ x: [1, "a", null] }));
     expect(loadOrder()).toEqual({ x: ["a"] });
   });
 });

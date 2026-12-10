@@ -22,7 +22,7 @@ import { useSyncExternalStore } from "react";
 export const SESSION_MODES = ["standard", "minimal"] as const;
 export type SessionMode = (typeof SESSION_MODES)[number];
 
-const KEY = "ccweb-session-mode";
+const KEY = "ccweb2-session-mode";
 
 /** 默认标准模式：与加入这个选择之前的行为一致。 */
 export const DEFAULT_SESSION_MODE: SessionMode = "standard";

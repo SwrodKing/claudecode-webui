@@ -213,10 +213,10 @@ export function flattenWorkspaceTree(workspaces: WorkspaceEntry[]): { workspace:
   return out;
 }
 
-const VIEW_KEY = "ccweb-sidebar-view";
-const ORDER_KEY = "ccweb-session-order";
+const VIEW_KEY = "ccweb2-sidebar-view";
+const ORDER_KEY = "ccweb2-session-order";
 /** 工作区拖动排序（每台设备，按 path 存）。 */
-const WORKSPACE_ORDER_KEY = "ccweb-workspace-order";
+const WORKSPACE_ORDER_KEY = "ccweb2-workspace-order";
 
 /** 读视图偏好（localStorage 不可用时回落默认）。 */
 export function loadView(): SidebarView {

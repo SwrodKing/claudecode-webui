@@ -61,8 +61,8 @@ interface Props {
   visible?: boolean;
 }
 
-const WIDTH_KEY = "ccweb-right-width";
-const FULLSCREEN_KEY = "ccweb-right-fullscreen";
+const WIDTH_KEY = "ccweb2-right-width";
+const FULLSCREEN_KEY = "ccweb2-right-fullscreen";
 /** 分栏时每一边最少占的宽度比例：再窄连一个标签标题都放不下。 */
 const SPLIT_MIN = 0.25;
 const SPLIT_MAX = 0.75;
@@ -359,7 +359,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     setActiveA(state.activeA);
     setActiveB(state.activeB);
     setSplit(state.split);
-    // **分栏要用它自己的宽度接回来**：面板停靠宽度存在另一个键（`ccweb-right-width`，
+    // **分栏要用它自己的宽度接回来**：面板停靠宽度存在另一个键（`ccweb2-right-width`，
     // 默认 380），而 380 < `SPLIT_MIN_WIDTH`（560）——只把 `split` 置真不做别的，
     // 下面那条「放不下两栏就合回一栏」的 effect 会立刻把它并掉，存档等于没存
     // （表现就是「分栏之后刷新，分栏没了」）。与 `splitOff` 同一条处理：撑到能放下。

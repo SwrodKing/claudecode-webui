@@ -12,7 +12,7 @@ import {
   toggleHiddenFeature,
 } from "./sidebarFeatures";
 
-const KEY = "ccweb-sidebar-feature-hidden";
+const KEY = "ccweb2-sidebar-feature-hidden";
 
 describe("侧栏功能区偏好", () => {
   beforeEach(() => {

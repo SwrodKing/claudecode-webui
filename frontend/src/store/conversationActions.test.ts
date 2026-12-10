@@ -91,7 +91,7 @@ describe("归档对话", () => {
     expect(useAppStore.getState().openConversation).not.toHaveBeenCalled();
     expect(useAppStore.getState().disconnect).toHaveBeenCalledWith("c1");
     // 刷新页面后也不能又回到刚被归档的那条。
-    expect(localStorage.getItem("ccweb-active-session")).toBeNull();
+    expect(localStorage.getItem("ccweb2-active-session")).toBeNull();
     expect(JSON.parse(String(calls.find((c) => c.url === "/api/conversations")?.init?.body))).toEqual({
       id: "c1",
       archived: true,

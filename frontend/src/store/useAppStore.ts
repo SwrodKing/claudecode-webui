@@ -378,7 +378,7 @@ interface AppState {
    * **虚拟的「新对话」行**——否则点了「+」之后工作区里什么都没有，看起来像没反应。
    * localStorage 不是 store 的一部分，读它不会触发重渲染。
    *
-   * 与 `ccweb-new-chat` 那个持久化标记**同一个事实的两份表示**：这个给本次渲染用，
+   * 与 `ccweb2-new-chat` 那个持久化标记**同一个事实的两份表示**：这个给本次渲染用，
    * 那个给刷新之后用；写入点只有 `openNewChatDraft` / `setActive` 两处，不会漂。
    */
   newChatDraft: boolean;
@@ -1073,14 +1073,14 @@ function dropAskDrafts(perms: readonly { request_id: string }[] | undefined) {
 /** 正在创建的新对话；此时发送必须等它落定，不能发到上一个 active。 */
 let createTask: Promise<SessionInfo | null> | null = null;
 const recovering = new Set<string>();
-const ACTIVE_KEY = "ccweb-active-session";
+const ACTIVE_KEY = "ccweb2-active-session";
 let bootstrapPromise: Promise<void> | null = null;
 /** 安装进度轮询句柄；同一时刻只允许一条轮询链。 */
 let claudePollTimer: number | null = null;
 
 function token(): string {
   try {
-    return localStorage.getItem("ccweb-token") ?? "";
+    return localStorage.getItem("ccweb2-token") ?? "";
   } catch {
     return "";
   }
@@ -1185,7 +1185,7 @@ function writeActiveId(id: string | null): void {
  * 所以单独一个键，与 `ACTIVE_KEY` **互斥写入**：`setActive(id)` 时清掉它，
  * 进新对话页时只置它。
  */
-const DRAFT_NEW_KEY = "ccweb-new-chat";
+const DRAFT_NEW_KEY = "ccweb2-new-chat";
 
 function readDraftNewChat(): boolean {
   try {
@@ -1882,7 +1882,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         // 而首屏的安装引导已经把话说清楚了。
         if (info.claude_installed === false) return;
 
-        // 只恢复**上次打开的那条**（`ccweb-active-session`），且必须仍未归档。
+        // 只恢复**上次打开的那条**（`ccweb2-active-session`），且必须仍未归档。
         //
         // **没有「回落到当前工作区最近一条」这一步**：那条回落会让「记忆里的对话已经
         // 不存在/被归档/被删」变成「悄悄站进另一条旧对话」，用户在里面接着说的时候

@@ -50,7 +50,7 @@ describe("设置 → 通用", () => {
     await act(async () => {
       screen.getByRole("option", { name: "简洁" }).click();
     });
-    expect(localStorage.getItem("ccweb-process-view")).toBe("concise");
+    expect(localStorage.getItem("ccweb2-process-view")).toBe("concise");
     expect(screen.getByText("连续的过程折成一行摘要（已读取文件并运行了命令），点开才看每一步。")).toBeInTheDocument();
   });
 
@@ -67,7 +67,7 @@ describe("设置 → 通用", () => {
       screen.getByRole("option", { name: "插话发送" }).click();
     });
 
-    expect(localStorage.getItem("ccweb-busy-enter")).toBe("steer");
+    expect(localStorage.getItem("ccweb2-busy-enter")).toBe("steer");
     expect(screen.getByText(/回合进行中发送＝立刻并入本轮/)).toBeInTheDocument();
   });
 
@@ -120,7 +120,7 @@ describe("设置 → 通用", () => {
       fireEvent.change(input, { target: { value: "少女祈祷" } });
       fireEvent.blur(input);
     });
-    expect(localStorage.getItem("ccweb-wait-label")).toBe("少女祈祷");
+    expect(localStorage.getItem("ccweb2-wait-label")).toBe("少女祈祷");
     expect(input.value).toBe("少女祈祷");
 
     await act(async () => {
@@ -129,7 +129,7 @@ describe("设置 → 通用", () => {
     // 打了两个字母（宽度 2 < 6）：不写盘，边框标红
     expect(input.getAttribute("aria-invalid")).toBe("true");
     expect(input.className).toContain("border-warn/70");
-    expect(localStorage.getItem("ccweb-wait-label")).toBe("少女祈祷");
+    expect(localStorage.getItem("ccweb2-wait-label")).toBe("少女祈祷");
 
     await act(async () => {
       fireEvent.blur(input);
@@ -153,11 +153,11 @@ describe("设置 → 通用", () => {
     await act(async () => {
       fireEvent.blur(input);
     });
-    expect(localStorage.getItem("ccweb-wait-label")).toBe("祈祷中ab");
+    expect(localStorage.getItem("ccweb2-wait-label")).toBe("祈祷中ab");
   });
 
   it("自定义等待文案：清空等于用回内置文案", async () => {
-    localStorage.setItem("ccweb-wait-label", "少女祈祷");
+    localStorage.setItem("ccweb2-wait-label", "少女祈祷");
     resetWaitLabelCache();
     render(<GeneralSettings />);
     const input = screen.getByPlaceholderText("少女祈祷中") as HTMLInputElement;
@@ -167,7 +167,7 @@ describe("设置 → 通用", () => {
       fireEvent.change(input, { target: { value: "" } });
       fireEvent.blur(input);
     });
-    expect(localStorage.getItem("ccweb-wait-label")).toBeNull();
+    expect(localStorage.getItem("ccweb2-wait-label")).toBeNull();
   });
 });
 

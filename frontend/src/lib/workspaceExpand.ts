@@ -11,7 +11,7 @@
 import { useSyncExternalStore } from "react";
 
 /** 存的是**展开**的工作区路径数组（空数组 = 全部收起）。 */
-const EXPANDED_KEY = "ccweb-workspace-expanded";
+const EXPANDED_KEY = "ccweb2-workspace-expanded";
 
 /** localStorage 里的东西不可信：只收非空字符串，其余一律忽略。 */
 export function parseExpandedWorkspaces(raw: unknown): string[] {

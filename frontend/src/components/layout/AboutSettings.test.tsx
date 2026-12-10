@@ -10,7 +10,7 @@ describe("AboutSettings", () => {
 
   it("一句话介绍特性并显示版本", () => {
     render(<AboutSettings />);
-    expect(screen.getByText("Claude Code WebUI")).toBeInTheDocument();
+    expect(screen.getByText("Claude Code 2")).toBeInTheDocument();
     expect(screen.getByText("v1.2.3")).toBeInTheDocument();
     expect(screen.getByText(/可视化 Web 控制台/)).toBeInTheDocument();
     // 运行形态那句已经删掉，关于页只讲特性。

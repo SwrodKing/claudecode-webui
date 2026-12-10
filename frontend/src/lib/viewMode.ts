@@ -30,9 +30,9 @@ export type CollapseTiming = (typeof COLLAPSE_TIMINGS)[number];
 export const FOLDED_REPLIES = ["all", "final"] as const;
 export type FoldedReplies = (typeof FOLDED_REPLIES)[number];
 
-const VIEW_KEY = "ccweb-process-view";
-const TIMING_KEY = "ccweb-collapse-timing";
-const REPLIES_KEY = "ccweb-folded-replies";
+const VIEW_KEY = "ccweb2-process-view";
+const TIMING_KEY = "ccweb2-collapse-timing";
+const REPLIES_KEY = "ccweb2-folded-replies";
 
 /** 默认「标准」：不分组，一步一行，工具操作折成一行等用户点开（对齐 DSH 的桌面默认值）。 */
 export const DEFAULT_PROCESS_VIEW: ProcessView = "standard";

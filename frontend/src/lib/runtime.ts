@@ -4,7 +4,7 @@
 // 后端在返回 index.html 时注入 <base href="…">，所以这里统一以 <base> 为准，
 // 前端任何请求都不得硬编码路径。
 
-const TOKEN_KEY = "ccweb-token";
+const TOKEN_KEY = "ccweb2-token";
 
 /** 返回去掉尾斜杠的 baseurl 前缀（无前缀时返回空串）。 */
 export function runtimeBase(): string {

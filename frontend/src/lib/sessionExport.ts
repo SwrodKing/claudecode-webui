@@ -27,7 +27,7 @@ export interface ExportInput {
 
 export function sessionToMarkdown({ title, cwd, items, locale = "zh", now = new Date() }: ExportInput): string {
   const lines: string[] = [
-    `# ${title || "Claude Code"}`,
+    `# ${title || "Claude Code 2"}`,
     "",
     `- ${tr(locale, "工作区", "Workspace")}: \`${cwd || "-"}\``,
     `- ${tr(locale, "导出时间", "Exported")}: ${now.toLocaleString(locale === "en" ? "en-US" : "zh-CN")}`,
