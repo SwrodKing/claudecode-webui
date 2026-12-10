@@ -39,7 +39,15 @@ function repeatedByApiErrorAnswer(items: Item[], reason: string): boolean {
 
 export function applyResult(items: Item[], m: Raw, at: number, usageHint?: UsageSnapshot): Item[] {
   const denials = Array.isArray(m.permission_denials) ? (m.permission_denials as unknown[]) : [];
-  const raw = typeof m.result === "string" ? m.result : "";
+  // 三种错误载荷形态都要认：
+  //   - 原版 CLI：result.result（字符串）/ errors 数组
+  //   - 精简 CLI：**error**（字符串）——不接的话界面只显示 subtype "error"，
+  //     真正的失败原因（如「积分余额不足」）被吞掉，用户只看到三个字母（实测踩过）
+  const raw = typeof m.result === "string" && m.result !== ""
+    ? m.result
+    : typeof (m as Record<string, unknown>).error === "string"
+      ? String((m as Record<string, unknown>).error)
+      : "";
   const errors = Array.isArray(m.errors)
     ? m.errors.filter((e): e is string => typeof e === "string")
     : [];

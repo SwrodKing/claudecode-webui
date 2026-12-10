@@ -29,6 +29,15 @@ export interface BaseItem {
    * `/api/history/locate` 按 `rowKey` 补上。
    */
   row?: number;
+  /**
+   * 上游消息 id（CLI 的 `message.id`）。
+   *
+   * 精简版 CLI 流式时会对**同一条消息**连发多个「累积快照」的
+   * assistant 帧（同一 message.id，正文从「你好」→「你好！」→「你好！有什么…」
+   * 逐次增长）。没有它就只能按「逐字相同」去重，累积增长的文本会被当成新消息
+   * 追加，界面上同一句话显示好几遍。带上它，同 id 的后续快照就地替换而非追加。
+   */
+  apiMessageId?: string;
 }
 
 /** 用户气泡里的图片附件（粘贴/选中的截图，或转录回放里的 image block）。 */
