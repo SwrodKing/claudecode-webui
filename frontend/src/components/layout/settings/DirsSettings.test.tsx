@@ -12,7 +12,11 @@ vi.mock("../../../lib/fnos", () => ({
   addFnosDirAuth: (...args: unknown[]) => addFnosDirAuth(...args),
   fnosHostAvailable: () => hostAvailable(),
 }));
-vi.mock("../../common/SystemDialogs", () => ({ askConfirm: vi.fn().mockResolvedValue(true) }));
+const askPrompt = vi.fn();
+vi.mock("../../common/SystemDialogs", () => ({
+  askConfirm: vi.fn().mockResolvedValue(true),
+  askPrompt: (...args: unknown[]) => askPrompt(...args),
+}));
 
 type Handler = (path: string, init?: RequestInit) => { status?: number; body: unknown };
 
@@ -44,6 +48,7 @@ describe("设置 → 目录", () => {
     localStorage.clear();
     useDirsStore.setState({ dirs: [], protected: [], uid: null, error: null, loading: false, removing: null });
     addFnosDirAuth.mockReset();
+    askPrompt.mockReset();
     hostAvailable.mockReturnValue(true);
     document.head.querySelector("base")?.remove();
     seedInfo();
@@ -148,15 +153,40 @@ describe("设置 → 目录", () => {
     expect(await screen.findByText(/已打开飞牛授权页/)).toBeInTheDocument();
   });
 
-  // 直连端口访问（没有网关前缀）打不开 /app-auth，给一句人话而不是死链。
-  it("宿主外且没有网关前缀时不打开授权页", async () => {
+  // 直连端口访问（没有网关前缀）打不开 /app-auth。原来只摆一行「请从桌面打开」，
+  // 等于这条路是死的；现在降级到输入框，走同一条 /api/workspaces 添加通路。
+  it("直连且无网关前缀时降级为手动输入，不发授权请求", async () => {
     hostAvailable.mockReturnValue(false);
-    stubFetch(() => ({ body: { dirs: [] } }));
+    askPrompt.mockReset().mockResolvedValue("/vol2/share/photo");
+    const calls: string[] = [];
+    stubFetch((path) => {
+      calls.push(path);
+      if (path.startsWith("/api/workspaces")) return { body: { ok: true } };
+      return { body: { dirs: [] } };
+    });
     render(<DirsSettings />);
     fireEvent.click(screen.getByRole("button", { name: "添加目录" }));
 
-    expect(await screen.findByText(/直连端口访问打不开飞牛授权页/)).toBeInTheDocument();
+    await waitFor(() => expect(askPrompt).toHaveBeenCalled());
+    // 输入框给了初始路径，用户不必从零敲
+    expect(askPrompt.mock.calls[0][0]).toMatchObject({ initial: "/vol2/" });
     expect(addFnosDirAuth).not.toHaveBeenCalled();
+    await waitFor(() => expect(calls.some((p) => p.startsWith("/api/workspaces"))).toBe(true));
+  });
+
+  it("直连降级时用户取消输入就不发任何写请求", async () => {
+    hostAvailable.mockReturnValue(false);
+    askPrompt.mockReset().mockResolvedValue(null);
+    const calls: string[] = [];
+    stubFetch((path) => {
+      calls.push(path);
+      return { body: { dirs: [] } };
+    });
+    render(<DirsSettings />);
+    fireEvent.click(screen.getByRole("button", { name: "添加目录" }));
+
+    await waitFor(() => expect(askPrompt).toHaveBeenCalled());
+    expect(calls.some((p) => p.startsWith("/api/workspaces"))).toBe(false);
   });
 
   // 回调页 postMessage 回来：只认自己发起的那次 state，然后刷新。
