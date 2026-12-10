@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAppStore } from "./store/useAppStore";
 import { getToken } from "./lib/runtime";
 import { applyPreferences, clampFont, watchSystemTheme } from "./lib/theme";
@@ -8,7 +8,6 @@ import { detectPlatform, resolveShortcut, shortcutDomContext } from "./lib/short
 import { warmUpHighlighting } from "./lib/highlight";
 import { Sidebar } from "./components/layout/Sidebar";
 import { ChatPane } from "./components/chat/ChatPane";
-import { ClaudeInstallPrompt } from "./components/layout/ClaudeInstallPrompt";
 import { ShortcutsDialog } from "./components/layout/ShortcutsDialog";
 import { TokenGate } from "./components/layout/TokenGate";
 import { SystemDialogs } from "./components/common/SystemDialogs";
@@ -46,8 +45,8 @@ function useLazyMount(flag: boolean): boolean {
   return mounted || flag;
 }
 
-const COLLAPSE_KEY = "ccweb-sidebar-collapsed";
-const RIGHT_OPEN_KEY = "ccweb-right-open";
+const COLLAPSE_KEY = "ccweb2-sidebar-collapsed";
+const RIGHT_OPEN_KEY = "ccweb2-right-open";
 
 function readCollapsed(): boolean {
   try {
@@ -106,7 +105,6 @@ function AppShell() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<"general" | "proxy" | "deploy" | "access" | undefined>(undefined);
-  const [installPromptDismissed, setInstallPromptDismissed] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   /** 侧栏功能区当前打开的整页视图；null = 回到对话区。 */
   const [view, setView] = useState<FeatureKey | null>(null);
@@ -229,7 +227,8 @@ function AppShell() {
         case "settings":
           setSidebarOpen(false);
           setSettingsTab(undefined);
-          setSettingsOpen(true);
+          // 同 openSettings：lazy 组件首次挂起不能发生在同步输入更新里（React #321）。
+          startTransition(() => setSettingsOpen(true));
           break;
         case "interrupt":
           store.interrupt();
@@ -307,12 +306,17 @@ function AppShell() {
   const openSettings = () => {
     setSidebarOpen(false);
     setSettingsTab(undefined);
-    setSettingsOpen(true);
+    // SettingsDrawer 是 lazy 组件：首次打开它会在本次更新里挂起（chunk 加载）。
+    // React 19 禁止「同步离散输入的更新挂起」（error #321：A component suspended while
+    // responding to synchronous input）——直接 setSettingsOpen(true) 会让 Suspense 边界
+    // 抛错并卸载，表现为「第一次点击闪一下没反应，第二次才进入」。包一层
+    // startTransition 把这次更新降为可挂起的 transition lane。
+    startTransition(() => setSettingsOpen(true));
   };
   const openDeploy = () => {
     setSidebarOpen(false);
     setSettingsTab("deploy");
-    setSettingsOpen(true);
+    startTransition(() => setSettingsOpen(true));
   };
   const openWorkspace = () => {
     setSidebarOpen(false);
@@ -408,15 +412,7 @@ function AppShell() {
         )}
         {workspaceMounted && <WorkspaceDialog open={workspaceOpen} onClose={() => setWorkspaceOpen(false)} />}
       </Suspense>
-      {/* 一个版本都没装：后端能起来，但开不了会话，首屏直接把人送到部署页 */}
-      <ClaudeInstallPrompt
-        open={Boolean(info && info.claude_installed === false) && !installPromptDismissed}
-        onClose={() => setInstallPromptDismissed(true)}
-        onGoDeploy={() => {
-          setInstallPromptDismissed(true);
-          openDeploy();
-        }}
-      />
+
       {/* 快捷键速查（`Mod+/` 或设置 → 通用那一行）。挂在这里而不是设置抽屉里：
           抽屉关着的时候它也要能打开。 */}
       <ShortcutsDialog
