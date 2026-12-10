@@ -252,7 +252,7 @@ export function TopBar({ session, title, subagents, onOpenSubagent, backgroundTa
         </button>
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
-            <h1 className="truncate text-[14px] font-semibold text-ink">{session ? title : "Claude Code"}</h1>
+            <h1 className="truncate text-[14px] font-semibold text-ink">{session ? title : "Claude Code 2"}</h1>
           </div>
         </div>
 

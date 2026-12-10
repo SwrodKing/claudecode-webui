@@ -11,25 +11,39 @@
          避免两处图标各自漂移。构建后落到 assets/claude-code-<hash>.svg，
          由后端 rewriteBase 按运行期 baseurl 改写 href。 -->
     <link rel="icon" type="image/svg+xml" href="./src/assets/claude-code.svg" />
-    <title>Claude Code</title>
+    <title>Claude Code 2</title>
     <script>
       // 样式加载前先定主题/字号，避免深色模式闪白。设置页同步后会再次覆盖。
       (function () {
         try {
-          var pref = localStorage.getItem("ccweb-theme-pref") || "system";
+          var pref = localStorage.getItem("ccweb2-theme-pref") || "system";
           var dark = pref === "dark" || (pref === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
           var root = document.documentElement;
           root.dataset.theme = dark ? "dark" : "light";
           root.dataset.themePreference = pref;
-          var font = parseInt(localStorage.getItem("ccweb-font-size") || "15", 10);
+          var font = parseInt(localStorage.getItem("ccweb2-font-size") || "15", 10);
           if (!(font >= 12 && font <= 20)) font = 15;
           root.style.setProperty("--chat-font-size", font + "px");
           root.style.setProperty("--code-font-size", Math.max(10, font - 2.5) + "px");
-          root.lang = localStorage.getItem("ccweb-locale") || "zh";
+          root.lang = localStorage.getItem("ccweb2-locale") || "zh";
         } catch (e) {
           document.documentElement.dataset.theme = "light";
         }
       })();
+    </script>
+
+    <script>
+      // 未捕获的 Promise 错误过滤：Penpal native probe 的 ConnectionTimeout 是预期行为
+      // （桌面 iframe 里探测 native OS 必败，SDK 静默降级走 postMessage 桥）。
+      // 必须在诊断块的 unhandledrejection listener 之前注册——preventDefault 阻止诊断块把它当崩溃。
+      window.addEventListener("unhandledrejection", function (e) {
+        try {
+          var msg = (e.reason && (e.reason.message || String(e.reason))) || "";
+          if (msg.indexOf("Connection timed out after") !== -1) {
+            e.preventDefault();
+          }
+        } catch (_) {}
+      });
     </script>
   </head>
   <body>
@@ -219,7 +233,7 @@
             var prefs = [];
             for (var i = 0; i < localStorage.length; i++) {
               var key = localStorage.key(i);
-              if (!key || key.indexOf("ccweb-") !== 0 || key === "ccweb-token") continue;
+              if (!key || key.indexOf("ccweb2-") !== 0 || key === "ccweb2-token") continue;
               var val = localStorage.getItem(key) || "";
               if (val.length > 120) val = val.slice(0, 120) + "…";
               prefs.push(key + "=" + val);
@@ -376,6 +390,12 @@
           true,
         );
         window.addEventListener("unhandledrejection", function (e) {
+          // Penpal native probe 的 ConnectionTimeout 是预期行为（桌面 iframe 里探测
+          // native OS 必败，SDK 静默降级走 postMessage 桥）——不弹诊断面板。
+          try {
+            var pmsg = (e && e.reason && (e.reason.message || String(e.reason))) || "";
+            if (pmsg.indexOf("Connection timed out after") !== -1) return;
+          } catch (_) {}
           fail(
             "前端脚本出错",
             "未捕获的 Promise 错误：" + String(e && e.reason),

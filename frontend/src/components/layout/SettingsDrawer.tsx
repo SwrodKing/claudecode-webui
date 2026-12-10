@@ -130,7 +130,7 @@ export function AboutSettings() {
         <BrandMark size={40} className="shrink-0 text-ink" />
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
-            <h3 className="text-[15px] font-semibold text-ink">Claude Code WebUI</h3>
+            <h3 className="text-[15px] font-semibold text-ink">Claude Code 2</h3>
             <a
               href="https://github.com/shuangji66/claudecode-webui"
               target="_blank"

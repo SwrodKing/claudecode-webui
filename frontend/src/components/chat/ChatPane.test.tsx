@@ -56,7 +56,7 @@ beforeEach(() => {
   useAppStore.setState({ settings: null } as never);
   vi.mocked(askConfirm).mockReset();
   // 「繁忙时的发送行为」是模块级缓存的偏好：每个用例从默认的「排队」开始。
-  localStorage.removeItem("ccweb-busy-enter");
+  localStorage.removeItem("ccweb2-busy-enter");
   resetBusyEnterCache();
 });
 

@@ -268,7 +268,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
     : t("新对话", "New chat");
 
   useEffect(() => {
-    document.title = session ? title : "Claude Code";
+    document.title = session ? title : "Claude Code 2";
   }, [session, title]);
 
   // 只认 store 里的 perms：回复成功才会从那里删掉，失败时卡片保留。
