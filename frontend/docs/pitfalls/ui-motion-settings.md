@@ -109,6 +109,31 @@
     `preventDefault`——纯文本粘贴必须原样交给浏览器。读成附件的路径与「+ → 本地文件」共用
     `addFiles`（同一套类型/单文件/10MB 总量校验）；截图常常没有文件名，用
     `withPastedName` 补成 `clipboard-<时间>.png`，别让附件芯片和模型看到的附件名变成空白。
+    **`accept` 必须按平台给，Android 上只能写 MIME**（`lib/platform` 的
+    `acceptForPlatform`）：用户报过「安卓上点『本地文件/图片』没有文件选择器，但拍照、
+    录像、选图都正常」——这个组合把原因钉死在 `accept` 上。Android 把 `accept` 翻译成
+    系统的 `type=` 过滤，MIME 能映射、**纯扩展名整段丢弃**；原来那份
+    （`image/*` + 24 个扩展名）在 Android 上只剩 `image/*`，选择器里于是只有相册/相机、
+    没有「文件」入口。改成纯 MIME（`image/*,application/pdf,text/*`）后入口就回来了，
+    同时仍过滤掉视频/压缩包/安装包。**不要图省事写「全部文件」**：用户能选中后端不收的
+    类型、选完才被拒，比看不见更困惑。iOS 与桌面的扩展名是有效的，别一起改掉。
+    技能导入的两个 `input` 同一个道理，且**Android 上不能挂 `webkitdirectory`**
+    （WebView 不支持，挂上去选择器会退化成选不了东西）——那一档直接禁用按钮并给提示。
+    **Android 上主动放弃「拍照」，只保证文件选择器能打开**（这是取舍，写下来是为了
+    别有人再去「修」它）：相机入口在 Android 上不可靠，同一台设备三种环境三种结果
+    ——系统浏览器里照片 + 文件都有、飞牛 App 的 WebView 里只有文件、别人的飞牛 App 里
+    连文件都没有。`accept="image/*"`、`image/*;capture=camera`、独立 `capture` 属性
+    都试过，在那台设备的 App WebView 里**一律只落到文件选择器**：`capture` 的语义被
+    各家 WebView 改得面目全非，前端控制不了。
+    所以只保留一个 input（`ATTACHMENT_ACCEPT_ANDROID`），**不要加 `capture`**：它救
+    不回相机，反而可能把刚修好的「文件」入口挤掉（多 MIME / capture 会改变 Intent 的
+    type 与 EXTRA_MIME_TYPES，相机 provider 不匹配时文件入口也可能一起受影响）。
+    用户要图片就在文件选择器里选——它本身就能选相册里的图，拍不了照不是问题。
+    **file input 不能用 `hidden` / `display:none`**：元素退出可访问性树后，安卓 WebView
+    与 iOS Safari 会切断 `click()` 的交互（点了没反应）。用视觉隐藏（`opacity-0` +
+    零尺寸 + 绝对定位，用 `lib/platform` 的 `HIDDEN_FILE_INPUT`——**所有** file input
+    都走它，分散定义迟早漏一个（输入框附件与技能导入各有一处，漏掉的那处就是
+    「点了没反应」）。
     **附件里的图片缩略图是按钮，点开走 `ImageLightbox`**（同一份 `attachmentDataUrl` 拼
     data URL；内联图片没有工作区路径，所以不挂「在右侧栏打开」）。预览状态只存附件 id，
     从 `files` 里派生：删掉这条附件、或发送后 `files` 清空，预览自动关闭，不要另存一份快照

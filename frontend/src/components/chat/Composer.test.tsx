@@ -89,6 +89,59 @@ describe("Composer 添加菜单", () => {
     expect(screen.getByRole("menuitem", { name: /从飞牛选择/ })).toBeInTheDocument();
   });
 
+  it("附件选择器的 accept 按平台给：Android 只给 MIME（否则选择器里没有「文件」入口）", () => {
+    const original = navigator.userAgent;
+    const setUA = (v: string) => Object.defineProperty(navigator, "userAgent", { value: v, configurable: true });
+    try {
+      // 桌面：扩展名 + MIME
+      setUA("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/120");
+      const desktop = render(composerEl());
+      const desktopInput = desktop.container.querySelector('input[type="file"]') as HTMLInputElement;
+      expect(desktopInput.getAttribute("accept")).toContain(".md");
+      desktop.unmount();
+
+      // Android：只给 MIME。扩展名在 Android 上会被系统整段丢弃，于是选择器里
+      // 只剩「相册 / 相机」——用户报的「本地文件没有文件选择器」就是这个。
+      setUA("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36");
+      const android = render(composerEl());
+      const inputs = [...android.container.querySelectorAll('input[type="file"]')] as HTMLInputElement[];
+      // **只有一个 input**：Android 上主动放弃拍照（相机入口在各家 WebView 里
+      // 行为不一致、救不回来），只保证「文件选择器能打开」。用户要图片就在
+      // 文件选择器里选——它本身就能选相册里的图。
+      expect(inputs).toHaveLength(1);
+      const accept = inputs[0]!.getAttribute("accept") ?? "";
+      expect(accept).toBe("image/*,application/pdf,text/*");
+      // 一个扩展名都不能留：写了也会被丢弃，只会误导后来的人以为它在生效。
+      expect(accept.split(",").every((p) => !p.startsWith("."))).toBe(true);
+      // **不许加 capture**：它在这台设备的 App WebView 里救不回相机，
+      // 反而可能把刚修好的「文件」入口又挤掉。
+      expect(accept).not.toContain("capture");
+      android.unmount();
+    } finally {
+      setUA(original);
+    }
+  });
+
+  it("file input 不能用 hidden（display:none 会切断移动端的 click）", () => {
+    const original = navigator.userAgent;
+    const setUA = (v: string) => Object.defineProperty(navigator, "userAgent", { value: v, configurable: true });
+    try {
+      setUA("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36");
+      const { container, unmount } = render(composerEl());
+      const inputs = [...container.querySelectorAll('input[type="file"]')] as HTMLInputElement[];
+      expect(inputs.length).toBeGreaterThan(0);
+      for (const input of inputs) {
+        // `hidden` 属性 = display:none → 元素退出可访问性树，安卓 WebView / iOS Safari
+        // 会因此让 click() 失效（点了没反应）。必须用视觉隐藏。
+        expect(input.hasAttribute("hidden")).toBe(false);
+        expect(input.className).toContain("opacity-0");
+      }
+      unmount();
+    } finally {
+      setUA(original);
+    }
+  });
+
   it("点指令把 /name 插进输入框", () => {
     setup();
     openMenu();

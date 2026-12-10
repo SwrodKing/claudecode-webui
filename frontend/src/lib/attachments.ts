@@ -19,8 +19,50 @@ export interface PendingAttachment {
 
 export const MAX_TOTAL_BYTES = 10 << 20;
 
+/**
+ * 桌面 / iOS 用的 accept：扩展名 + MIME。
+ *
+ * 这两边都会为扩展名单独提供「文件」入口，所以把支持的类型全列上，选择器默认只显示
+ * 能传的那些。
+ */
 export const ATTACHMENT_ACCEPT =
   "image/*,.pdf,.txt,.md,.markdown,.json,.yaml,.yml,.toml,.go,.ts,.tsx,.js,.jsx,.css,.html,.xml,.csv,.log,.sh,.zsh,.py,.rs,.java,.c,.h,.cpp,.sql,.ini,.conf";
+
+/**
+ * **Android 用的 accept：只给 MIME，一个扩展名都不写。**
+ *
+ * Android 把 `accept` 翻译成系统的 `type=` 过滤：MIME 能映射，**纯扩展名会被整段
+ * 丢弃**。原来那份（`image/*` + 24 个扩展名）在 Android 上只剩 `image/*`，于是选择器
+ * 里只有相册 / 相机、没有「文件」入口——用户报的「安卓上本地文件没有文件选择器」
+ * 就是这个。
+ *
+ * 换成纯 MIME 之后「文件」入口回来了，同时仍过滤掉视频 / 压缩包 / 安装包。
+ * 详见 `lib/platform` 的文件头。
+ *
+ * **不要写成「全部文件」（星号斜杠星号）**：那会让用户能选中后端不收的类型，选完才
+ * 被拒，比看不见更困惑。
+ *
+ * ## 为什么 Android 上没有单独的「拍照」入口（这是取舍，且是有意的）
+ *
+ * 相机入口在 Android 上**不可靠**，实测三种环境三种结果（同一台设备）：
+ *
+ * | 环境 | 选择器里有相机吗 |
+ * |---|---|
+ * | 系统浏览器 | 有（照片 + 文件都有） |
+ * | 飞牛 App 的 WebView（本机） | 只有文件 |
+ * | 别人的飞牛 App | 连文件都没有 |
+ *
+ * 试过 `accept="image/*"`、`image/*;capture=camera`、独立 `capture` 属性，在这台
+ * 设备的 App WebView 里**都只落到文件选择器**——`capture` 的语义被各家 WebView 改得
+ * 面目全非，前端无法可靠控制。
+ *
+ * 所以**安卓上主动放弃拍照**：只保证「文件选择器能打开」，用户要图片就在里面选
+ * （系统文件选择器本身就能选相册里的图）。拍照不是这个应用的必需路径，而「选择器
+ * 打不开」是致命的。**不要再往这个 input 上加 `capture`**：它救不回相机，反而可能
+ * 把刚修好的「文件」入口又挤掉（多 MIME / capture 会改变 Intent 的 type 与
+ * EXTRA_MIME_TYPES，相机 provider 不匹配时文件入口也可能一起受影响）。
+ */
+export const ATTACHMENT_ACCEPT_ANDROID = "image/*,application/pdf,text/*";
 
 const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
 const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);

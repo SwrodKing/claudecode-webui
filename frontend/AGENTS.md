@@ -29,7 +29,12 @@ src/
   lib/theme.ts         主题/字号/语言的 DOM 应用与缓存
   lib/providerForm.ts  提供商/模型元数据表单转换
   lib/providerCatalog.ts 预置第三方提供商目录（对齐 DSH 的 pi-ai catalog）
-  lib/attachments.ts   附件类型/大小/读取
+  lib/attachments.ts   附件类型/大小/读取；`accept` 按平台取（Android 只能写 MIME，
+                       纯扩展名会被系统丢弃 → 选择器里没有「文件」入口，见 lib/platform）
+  lib/platform.ts      平台判定（纯函数，UA 可注入）与 file input 的两件套：
+                       `acceptForPlatform`（Android 只给 MIME，桌面/iOS 给扩展名 + MIME）、
+                       `HIDDEN_FILE_INPUT`（视觉隐藏的类名——**所有** file input 都用它，
+                       不能用 `hidden`，否则移动端点不动）
   lib/imageRef.ts      转录图片的地址解析：内联 base64 与「外置内容地址」统一成 src
                        （回放时后端把图片外置，见 backend history/images.go）
   lib/draftAttachments.ts 草稿附件**清单**（按对话存 localStorage；字节在服务端，

@@ -41,6 +41,46 @@ beforeEach(() => {
   pickFnosFiles.mockReset();
 });
 
+describe("SkillImportDialog 的 accept 与目录入口按平台给", () => {
+  const setUA = (v: string) => Object.defineProperty(navigator, "userAgent", { value: v, configurable: true });
+
+  it("Android：技能文件只用 MIME，文件夹按钮禁用（WebView 不支持 webkitdirectory）", () => {
+    const original = navigator.userAgent;
+    try {
+      setUA("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36");
+      setup();
+      const input = screen.getByLabelText("选择技能文件") as HTMLInputElement;
+      // 纯扩展名在 Android 上会被系统丢弃 → 选择器里没有「文件」入口
+      expect(input.getAttribute("accept")).toBe("text/*");
+      // 目录选择挂上去只会让选择器变空，干脆不给入口
+      const folder = screen.getByLabelText("选择技能文件夹") as HTMLInputElement;
+      expect(folder.hasAttribute("webkitdirectory")).toBe(false);
+      // 两个 input 都不能用 `hidden`（display:none 会让移动端切断 click()）
+      for (const el of [input, folder]) {
+        expect(el.hasAttribute("hidden")).toBe(false);
+        expect(el.className).not.toContain("hidden");
+        expect(el.className).toContain("opacity-0");
+      }
+      expect(screen.getByRole("button", { name: "选择文件夹" })).toBeDisabled();
+    } finally {
+      setUA(original);
+    }
+  });
+
+  it("桌面：技能文件带扩展名，文件夹入口可用", () => {
+    const original = navigator.userAgent;
+    try {
+      setUA("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/120");
+      setup();
+      expect(screen.getByLabelText("选择技能文件").getAttribute("accept")).toBe(".md,.markdown,text/markdown");
+      expect(screen.getByLabelText("选择技能文件夹").hasAttribute("webkitdirectory")).toBe(true);
+      expect(screen.getByRole("button", { name: "选择文件夹" })).not.toBeDisabled();
+    } finally {
+      setUA(original);
+    }
+  });
+});
+
 describe("SkillImportDialog", () => {
   it("本地文件按文件名推技能名，导入到个人技能；完成即关闭弹窗", async () => {
     const props = setup();

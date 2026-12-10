@@ -21,6 +21,7 @@ import {
 } from "../../lib/skillsImport";
 import { workspaceOptions } from "../../lib/workspaceTarget";
 import { useSkillsStore } from "../../store/useSkillsStore";
+import { HIDDEN_FILE_INPUT, acceptForPlatform, isAndroidPlatform } from "../../lib/platform";
 import type { SkillImportResult, SkillScope, WorkspaceEntry } from "../../transport/types";
 import { Button } from "../common/Button";
 import { Dialog } from "../common/Dialog";
@@ -65,6 +66,15 @@ export function SkillImportDialog({ open, onClose, target, onTargetChange, exist
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const dirRef = useRef<HTMLInputElement>(null);
+  /**
+   * 这个环境能不能选**文件夹**。
+   *
+   * `webkitdirectory` 是 Chromium/WebKit 的私有属性，Android WebView **不支持**：
+   * 挂上去之后选择器会退化成「什么都选不了」或干脆不弹。所以 Android 上直接不给这个
+   * 入口（按钮禁用 + 一句说明），让用户改走「选择文件」或「从飞牛选择」——
+   * 摆一个点了没反应的按钮比没有它更糟。
+   */
+  const canPickFolder = !isAndroidPlatform();
 
   // 每次打开都是新的一次导入：上一轮的结果与清单不应该残留。
   useEffect(() => {
@@ -272,7 +282,15 @@ export function SkillImportDialog({ open, onClose, target, onTargetChange, exist
           <Button size="sm" variant="secondary" icon={<IconFile size={13} />} onClick={() => fileRef.current?.click()} disabled={busy}>
             {t("选择文件", "Choose files")}
           </Button>
-          <Button size="sm" variant="secondary" icon={<IconFolder size={13} />} onClick={() => dirRef.current?.click()} disabled={busy}>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<IconFolder size={13} />}
+            onClick={() => dirRef.current?.click()}
+            // Android WebView 不支持目录选择：禁用而不是给一个点了没反应的按钮。
+            disabled={busy || !canPickFolder}
+            title={canPickFolder ? undefined : t("当前环境不支持选择文件夹，请改用「选择文件」", "Folder picking is unavailable here; use “Choose files” instead")}
+          >
             {t("选择文件夹", "Choose folder")}
           </Button>
           <Button size="sm" variant="secondary" icon={<IconDownload size={13} />} onClick={() => void addFromFnos()} disabled={busy}>
@@ -289,9 +307,13 @@ export function SkillImportDialog({ open, onClose, target, onTargetChange, exist
           ref={fileRef}
           type="file"
           multiple
-          accept=".md,.markdown,text/markdown"
+          // Android 上只给 MIME：纯扩展名会被系统丢弃，选择器里就没有「文件」入口
+          // （与输入框附件同一个根因，见 `lib/platform`）。`.md` 在部分系统上被识别成
+          // `text/plain`，所以 `text/*` 也要放进来——真正的判定仍由 `isSkillFile` 做。
+          accept={acceptForPlatform(".md,.markdown,text/markdown", "text/*")}
           aria-label={t("选择技能文件", "Choose skill files")}
-          className="hidden"
+          // 不能用 `hidden`：display:none 会让移动端切断 click()（见 HIDDEN_FILE_INPUT）。
+          className={HIDDEN_FILE_INPUT}
           onChange={(e) => {
             void addLocal(e.target.files, false);
             e.target.value = "";
@@ -302,9 +324,12 @@ export function SkillImportDialog({ open, onClose, target, onTargetChange, exist
           type="file"
           multiple
           aria-label={t("选择技能文件夹", "Choose skill folder")}
-          className="hidden"
+          className={HIDDEN_FILE_INPUT}
           // 目录选择：React 没有类型，用展开塞进去（Chromium/WebKit 都认）。
-          {...{ webkitdirectory: "", directory: "" }}
+          // **Android WebView 不支持 `webkitdirectory`**：挂上去之后选择器会退化成
+          // 「什么都不能选」或者干脆不弹，比不给这个入口更糟。那一档由按钮直接禁用
+          // 并给提示（见下方「选择文件夹」按钮），这里就不挂。
+          {...(canPickFolder ? { webkitdirectory: "", directory: "" } : {})}
           onChange={(e) => {
             void addLocal(e.target.files, true);
             e.target.value = "";

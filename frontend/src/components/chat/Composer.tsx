@@ -24,10 +24,12 @@ import {
 } from "../../lib/draftAttachmentStore";
 import { resolveBusySubmit, useBusyEnter } from "../../lib/busyEnter";
 import { hasTouchPointer } from "../../lib/pointer";
+import { HIDDEN_FILE_INPUT, acceptForPlatform } from "../../lib/platform";
 import { useLocale, useT } from "../../lib/i18n";
 import type { ModelOption } from "../../lib/providerForm";
 import {
   ATTACHMENT_ACCEPT,
+  ATTACHMENT_ACCEPT_ANDROID,
   MAX_TOTAL_BYTES,
   attachmentDataUrl,
   attachmentFromBase64,
@@ -1247,12 +1249,19 @@ export function Composer({
           </div>
         )}
         {fileError && <p className="mb-1.5 text-[10.5px] text-danger">{fileError}</p>}
+        {/*
+          用 `HIDDEN_FILE_INPUT`（视觉隐藏）而不是 `hidden` 属性：`hidden` / `display:none`
+          会让元素退出可访问性树，**移动端浏览器会因此切断 `click()` 的交互能力**
+          （iOS Safari、安卓 WebView 都这样）。视觉隐藏既看不到，又保住原生行为。
+        */}
         <input
           ref={fileRef}
           type="file"
           multiple
-          hidden
-          accept={ATTACHMENT_ACCEPT}
+          className={HIDDEN_FILE_INPUT}
+          // Android 上只能给 MIME（扩展名会被系统丢弃，选择器里就没有「文件」入口），
+          // 详见 `lib/platform` 与 `ATTACHMENT_ACCEPT_ANDROID`。
+          accept={acceptForPlatform(ATTACHMENT_ACCEPT, ATTACHMENT_ACCEPT_ANDROID)}
           disabled={disabled}
           onChange={(e) => void pickFiles(e.target.files)}
         />
