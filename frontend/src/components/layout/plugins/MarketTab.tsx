@@ -205,6 +205,16 @@ export function MarketTab({
               "Use “Refresh catalog” once; the catalog is cached locally afterwards. The first fetch needs network and may take a while.",
             )}
           </p>
+          {/* 「挂不挂代理都是空的」通常不是 bug，是出不去：官方目录（api.anthropic.com）
+              与 marketplace 的 git clone 在墙内都直连不通，而且 CLI 抓不到时**不报错**，
+              只回一个空 available[]——界面必须自己把这句话说出来，否则用户唯一的线索
+              只有「刷新完了，还是什么都没有」。设置路径写全，别让他去猜在哪个页面。 */}
+          <p className="mx-auto mt-2 max-w-sm text-[11.5px] leading-relaxed text-muted">
+            {t(
+              "国内网络通常拉不到：官方插件目录与 GitHub 上的市场仓库都需要代理。请先在「设置 → 加速」里填好 HTTP 代理（例如 http://127.0.0.1:7890），保存后再点「刷新目录」。",
+              "This usually fails on restricted networks: the official catalog and the GitHub marketplaces both need a proxy. Set an HTTP proxy under Settings → Acceleration (e.g. http://127.0.0.1:7890), save, then refresh again.",
+            )}
+          </p>
         </div>
       ) : avail.items.length === 0 ? (
         <p className="py-10 text-center text-[12px] text-muted">
