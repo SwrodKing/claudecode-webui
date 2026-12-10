@@ -104,6 +104,68 @@ describe("SelectionQuote", () => {
     expect(screen.queryByRole("button", { name: "引用文本" })).toBeNull();
   });
 
+  it("松手信号丢了之后，鼠标一动就自愈（不用刷新页面）", () => {
+    setup();
+    const answer = screen.getByTestId("answer");
+    // 按下，但从没收到配对的 mouseup（拖出窗口 / 右键菜单 / WebView 吞事件）：
+    // `dragging` 就卡在 true 了。残留之后每一次拖选都被吞掉，按钮再也不出现。
+    fireEvent.mouseDown(answer);
+    // 用户随手晃一下鼠标：没按着却收到 pointermove = 上一次的松手丢了。
+    // 派发到正文元素上（真实指针事件的目标就是它，冒泡到 document）。
+    act(() => {
+      fireEvent.pointerMove(answer, { buttons: 0, pointerType: "mouse" });
+    });
+    selectAll(answer);
+    expect(screen.getByRole("button", { name: "引用文本" })).toBeInTheDocument();
+  });
+
+  it("真的在拖选（按着不放）时 pointermove 不会把浮层提前放出来", () => {
+    setup();
+    const answer = screen.getByTestId("answer");
+    fireEvent.mouseDown(answer);
+    act(() => {
+      fireEvent.pointerMove(answer, { buttons: 1, pointerType: "mouse" });
+    });
+    selectAll(answer);
+    expect(screen.queryByRole("button", { name: "引用文本" })).toBeNull();
+    // 松手才冒（拖选中途贴身跟着光标跳的正是这个）。
+    act(() => {
+      document.dispatchEvent(new Event("mouseup"));
+    });
+    expect(screen.getByRole("button", { name: "引用文本" })).toBeInTheDocument();
+  });
+
+  it("拖到窗口外松手（mouseup 落在 document 之外）之后仍能引用", () => {
+    setup();
+    const answer = screen.getByTestId("answer");
+    fireEvent.mouseDown(answer);
+    // 松手发生在窗口外：document 上没有 mouseup，但浏览器会派发一次 pointerup
+    // 到 window（老 WebKit 只到 document）。这一次必须能把 dragging 收掉。
+    act(() => {
+      window.dispatchEvent(new Event("pointerup"));
+    });
+    selectAll(answer);
+    expect(screen.getByRole("button", { name: "引用文本" })).toBeInTheDocument();
+  });
+
+  it("触屏长按选择：靠 touchend 收尾，pointercancel 不算松手", () => {
+    setup();
+    const answer = screen.getByTestId("answer");
+    fireEvent.mouseDown(answer);
+    // 长按选择手势一开始浏览器就发 `pointercancel`，此后手指还在屏幕上拖选范围。
+    // 拿它当松手的话浮层会贴着手指乱跳（拖选中途不冒这条边界）。
+    act(() => {
+      window.dispatchEvent(new Event("pointercancel"));
+    });
+    selectAll(answer);
+    expect(screen.queryByRole("button", { name: "引用文本" })).toBeNull();
+    // 手指真的离开屏幕（`touchend`）才冒。
+    act(() => {
+      window.dispatchEvent(new Event("touchend"));
+    });
+    expect(screen.getByRole("button", { name: "引用文本" })).toBeInTheDocument();
+  });
+
   it("disabled 时不浮出", () => {
     const ref = createRef<HTMLDivElement>();
     render(

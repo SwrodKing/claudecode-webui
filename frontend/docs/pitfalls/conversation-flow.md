@@ -388,15 +388,29 @@
    （`serializeDraft`：引用在前、正文在后，中间空一行）。模型看到的东西与手写 `> `
    一字不差。**不要退回到「插一段 `> ` 文本」**——那会同时丢掉颜色、删除与全文。
 
-   十道边界，每条都对应一次实测故障：
+   十一道边界，每条都对应一次实测故障：
    - **只认 `data-quote-source` 里的选区**（回答气泡 `AssistantBubble`、用户气泡
      `UserBubble` 的正文容器上）。工具卡片、审批面板、代码块里的选中不冒按钮——引用一段
      终端输出再贴回去，只会把上下文撑大。也不要改成「不在卡片里」这类反向排除：每加一种
      卡片就得再改一次。
    - **起止端点必须在同一个 `[data-quote-source]` 里**（`quotable`）：拖过两个气泡
      （从这条回答尾巴拖到下一条开头）不算，那一截在转录里没有对应物。
-   - **拖选过程中不冒**（`mousedown` → 收起、`mouseup` → 才 `sync()`）：不然按钮贴着
+   - **拖选过程中不冒**（`mousedown` → 收起、松手 → 才 `sync()`）：不然按钮贴着
      光标乱跳，还会读到 `getSelection()` 的中间态。
+   - **`dragging` 的收尾必须有多条「手势结束」信号，不能只挂 `mouseup`**（用户报的
+     「用一阵子就不触发、只能刷新页面」就是这条缺了）：`mouseup` 并不总会落到
+     `document` 上——拖出窗口再松手、右键/中键按下、系统菜单抢走手势、WebView 吞事件。
+     漏一次，`dragging` 永久为 true，之后每次 `selectionchange` 都在第一行返回，
+     按钮再也不出现；而组件挂在常驻的 `ChatPane` 上不重挂，症状就是「久了就失效」。
+     四条一起做：
+     ① `mousedown` 只认主键（`event.button === 0`），右键开上下文菜单不进这一态；
+     ② 鼠标/笔认 `document` 的 `mouseup` + `window` 的 `pointerup`（窗口外松手只有后者）；
+     ③ 触屏认 `touchend` / `touchcancel`，**`pointercancel` 不算松手**——浏览器在长按
+     选择手势一开始就发它，此后手指还在屏幕上拖选，拿它当松手浮层会贴着手指乱跳
+     （与坑库 `scroll-streaming.md` 那条同一个结论）；
+     ④ `pointermove` 兜底：`buttons === 0` 还收到 move = 上一次的松手丢了，当场复位。
+     **触屏要从 ④ 里排除**（触摸没有 hover 态，WebView 合成的鼠标事件 `buttons` 常是 0，
+     按它判会把真实拖选中的 `dragging` 清掉）。
    - **按钮的 `mousedown`/`pointerdown` 必须 `preventDefault`**：否则浏览器在 `click`
      之前先清掉选区，点下去读到的是空串。
    - **浮层是 `position: fixed` + 视口坐标**（portal 到 body，对话区 `overflow-y-auto`

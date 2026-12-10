@@ -182,18 +182,63 @@ export function SelectionQuote({
       // 点在浮层自己身上不算「开始新的选区」：这里不挡住的话，按钮的 mousedown 会先把
       // 浮层收起来，随后的 click 落在一个已经卸载的节点上——按钮永远点不动（实测）。
       if (surface.current?.contains(event.target as Node)) return;
+      // 只认主键：右键在正文上开上下文菜单、中键滚动都不该进入「拖选中」这一态。
+      // 判 `button` 不判 `buttons`：多键同时按下时 `buttons` 已经有值，而拖选是主键。
+      if (event.button !== 0) return;
       dragging.current = true;
       dismiss();
     };
-    const onPointerUp = () => {
+    /**
+     * 松手：**任意一个真的「手势结束」信号**都要把 `dragging` 收掉。
+     *
+     * 这里踩过一个「用一阵子就再也不触发」的故障：以前只听 `mouseup`，而它并不总会来
+     * ——拖出窗口再松手、右键菜单/系统菜单抢走手势、WebView 吞事件。漏一次 `dragging`
+     * 就永久为 true，之后每次 `selectionchange` 都在第一行返回：按钮再也不会出现，
+     * 只有刷新页面才恢复（组件挂在常驻的 `ChatPane` 上，切对话都不重挂）。
+     *
+     * 所以按 `MessageList` / `Sidebar` 那套既有规则补齐：鼠标/笔认 `pointerup` 与
+     * `mouseup`，触屏认 `touchend` / `touchcancel`，窗口被打断（`blur`）一律收。
+     * 多收一次无害——`sync()` 只是按当前 DOM 选区重算一遍。
+     *
+     * **`pointercancel` 不算松手**（与坑库 `scroll-streaming.md` 那条同一个结论）：浏览器
+     * 在**触摸滚动一开始**、以及**长按选择手势刚开始**时就发它，此后手指还在屏幕上拖选。
+     * 拿它当松手，浮层会在拖选中途冒出来跟着手指漂——正是 `dragging` 要防的那件事。
+     * 触屏真正的松手是 `touchend`。
+     */
+    const onRelease = () => {
       if (!dragging.current) return;
       dragging.current = false;
       sync();
     };
-    const onBlur = () => dismiss();
+    /**
+     * `pointermove` 的兜底：**没按着还收到 move = 上一次的松手信号丢了**。
+     *
+     * 与 `Sidebar` 的工作区拖拽、`RightSidebar` 的分隔线同一条规则。鼠标的
+     * `pointerId` 恒定，残留的 `dragging` 会让之后每一次拖选都不再冒按钮，而且
+     * 没有任何可见症状提示用户「刷新一下就好」。
+     *
+     * **触屏排除在外**：触摸没有 hover 这一态（没按着时不会收到 move），而 WebView
+     * 合成的鼠标事件里 `buttons` 常是 0——按这条判可能在真实拖选的过程中就把
+     * `dragging` 清掉。触屏交给 `touchend` / `touchcancel`。
+     */
+    const onPointerMove = (event: PointerEvent) => {
+      if (event.pointerType === "touch") return;
+      if (event.buttons === 0) onRelease();
+    };
+    const onBlur = () => {
+      onRelease();
+      dismiss();
+    };
     document.addEventListener("selectionchange", onSelectionChange);
     document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("mouseup", onPointerUp);
+    document.addEventListener("mouseup", onRelease);
+    // 拖出窗口再松手时 `mouseup` 不落到 document 上，`pointerup` 却会派发到 window。
+    window.addEventListener("pointerup", onRelease);
+    // 触屏的松手信号：`touchend` 是手指真的离开屏幕，`touchcancel` 是系统收走手势
+    // （来电、边缘手势）——后者也不会再补 `touchend`。
+    window.addEventListener("touchend", onRelease);
+    window.addEventListener("touchcancel", onRelease);
+    document.addEventListener("pointermove", onPointerMove, true);
     window.addEventListener("blur", onBlur);
     /**
      * 滚动与改窗口尺寸就收起。
@@ -208,7 +253,11 @@ export function SelectionQuote({
     return () => {
       document.removeEventListener("selectionchange", onSelectionChange);
       document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("mouseup", onPointerUp);
+      document.removeEventListener("mouseup", onRelease);
+      window.removeEventListener("pointerup", onRelease);
+      window.removeEventListener("touchend", onRelease);
+      window.removeEventListener("touchcancel", onRelease);
+      document.removeEventListener("pointermove", onPointerMove, true);
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("scroll", dismiss, true);
       window.removeEventListener("resize", dismiss);
