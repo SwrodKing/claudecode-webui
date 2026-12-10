@@ -444,6 +444,16 @@
      ④ `pointermove` 兜底：`buttons === 0` 还收到 move = 上一次的松手丢了，当场复位。
      **触屏要从 ④ 里排除**（触摸没有 hover 态，WebView 合成的鼠标事件 `buttons` 常是 0，
      按它判会把真实拖选中的 `dragging` 清掉）。
+   - **监听不能在「ref 还是 null」时放弃注册**（用户报的第二次「引用文本无法触发，
+     不知道怎么触发的」）：`SelectionQuote` 的挂载条件是 `activeId`，而承载 `scope`
+     的那个消息区 div 还要 `!newChat`。**打开空对话 / 新建对话**时本组件先挂载、
+     `scope.current === null`，旧实现 `if (!root) return;` 当场返回——**一个监听都没
+     注册**；之后用户发了消息、div 出现，但组件不重挂（挂在常驻的 `ChatPane` 上）、
+     effect 依赖也没变，于是永久失效，只能刷新。所以监听**一律注册**，作用域在每次
+     事件里现读 `scope.current`（`sync()` 自己就有 null 分支）。
+     这也是 dsh 的教训：它把选区监听放在**宿主容器**里（`conversation.chat.text-interaction`
+     插槽），插件组件只负责渲染按钮，天生没有「组件活了但容器还没出现」的缺口。
+     我们没有插槽体系，但职责要照抄——**监听归容器/宿主，组件只渲染**。
    - **按钮的 `mousedown`/`pointerdown` 必须 `preventDefault`**：否则浏览器在 `click`
      之前先清掉选区，点下去读到的是空串。
    - **浮层是 `position: fixed` + 视口坐标**（portal 到 body，对话区 `overflow-y-auto`

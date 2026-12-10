@@ -111,8 +111,12 @@ export function SelectionQuote({
   onQuote,
 }: {
   /**
-   * 只在**这个**容器里发生的选区才算数（对话消息区）。传 ref 的 current 由调用方保证
-   * 在挂载后才非 null——本组件每次选区变化时现读，不缓存。
+   * 只在**这个**容器里发生的选区才算数（对话消息区）。
+   *
+   * **不要假设它挂载时就非 null**：调用方的挂载条件与本组件的挂载条件并不一致
+   * （`activeId` 就挂本组件，消息区 div 还要 `!newChat`），空对话/新建对话时它
+   * 先出现、容器后出现。所以 `scope.current` 一律在事件里现读，不缓存、也不拿它
+   * 做「要不要注册监听」的判断（见下面那个 effect 的说明）。
    */
   scope: React.RefObject<HTMLElement | null>;
   /** 当前不能往输入框插东西（别的对话在审批、输入框禁用等），浮层不出。 */
@@ -172,8 +176,22 @@ export function SelectionQuote({
   }, [disabled, scope]);
 
   useEffect(() => {
-    const root = scope.current;
-    if (!root) return;
+    /**
+     * **不要在这里读 `scope.current` 做判断，更不要因为它是 null 就 return。**
+     *
+     * 踩过（用户报第二次「引用文本又没法触发了，不知道怎么触发的」）：本组件的
+     * 挂载条件是 `activeId`，而承载 ref 的那个消息区 div 的条件是
+     * `activeId && !newChat`。于是「打开一条空对话 / 新建对话」时本组件先挂载、
+     * `scope.current` 还是 null，effect 当场 return —— **监听一个都没注册**。
+     * 之后用户发了消息、`newChat` 变 false、div 出现了，但本组件并没有重挂
+     * （它挂在 `ChatPane` 上，切对话都不重挂），effect 依赖也没变，于是**永久失效**，
+     * 只有刷新页面才恢复。
+     *
+     * 所以监听一律注册好，作用域在**每次事件里现读** `scope.current`。
+     * （dsh 的做法也是把监听交给宿主容器、组件只负责渲染——职责分开就不会有
+     * 「组件活了但容器还没出现」这种时序缺口。我们没有插槽体系，但可以照抄这条
+     * 职责划分：这里只借 DOM 事件，容器缺席时自然什么都不匹配。）
+     */
     const onSelectionChange = () => {
       if (dragging.current) return;
       sync();

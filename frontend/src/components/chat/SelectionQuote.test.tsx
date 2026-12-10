@@ -49,6 +49,34 @@ describe("SelectionQuote", () => {
     expect(screen.getByRole("button", { name: "引用文本" })).toBeInTheDocument();
   });
 
+  it("容器晚于组件出现（空对话 → 发消息）之后仍然能触发", () => {
+    // 踩过的坑：`SelectionQuote` 的挂载条件是 `activeId`，而承载 ref 的消息区 div
+    // 还要 `!newChat`。打开空对话时组件先挂载、ref 是 null，旧实现当场 return、
+    // 一个监听都没注册，之后永久失效——用户报的「引用文本无法触发，不知道怎么
+    // 触发的」。
+    //
+    // **关键在组件「只挂载一次、之后常驻」**：`activeId` 不变它就永远不重挂
+    // （`ChatPane` 里它挂在最外层），所以不能用 rerender 制造「重新挂载」，
+    // 那样 effect 会重跑、测不出问题。这里用同一个组件实例，只让 ref 指向的元素
+    // 后来才出现。
+    const ref = createRef<HTMLDivElement>();
+    function Host({ showScope }: { showScope: boolean }) {
+      return (
+        <>
+          {showScope && <Scope onMount={(el) => { ref.current = el; }} />}
+          <SelectionQuote scope={ref} onQuote={() => {}} />
+        </>
+      );
+    }
+    const { rerender } = render(<Host showScope={false} />);
+    expect(ref.current).toBeNull();
+
+    // 对话有了内容，消息区 div 出现（组件本身没重挂）
+    rerender(<Host showScope />);
+    selectAll(screen.getByTestId("answer"));
+    expect(screen.getByRole("button", { name: "引用文本" })).toBeInTheDocument();
+  });
+
   it("选中工具卡片里的文字不浮出（不是作者说的话）", () => {
     setup();
     selectAll(screen.getByTestId("tool-card"));
