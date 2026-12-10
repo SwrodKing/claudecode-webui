@@ -71,6 +71,10 @@ export function applyAssistant(items: Item[], m: Raw, at: number): Item[] {
   // 这条消息是哪次请求的产物：轨迹面板按它标泳道（同一轮里换过模型时两条清晰可辨）。
   // 不走流式增量那条路——`content_block_delta` 里没有模型名，只能等完整消息。
   const model = typeof message?.model === "string" ? message.model : "";
+  // 上游消息 id：精简版 CLI 会对同一条消息连发多个累积快照的 assistant 帧
+  // （同 id、正文逐次增长）。带上下文里，同 id 的后续快照应「替换」而非「追加」，
+  // 否则一句话显示好几遍（实测：你好 / 你好！ / 你好！有什么… 三条）。
+  const apiMessageId = typeof message?.id === "string" && message.id !== "" ? message.id : "";
   // 上游报错时 CLI 用一条 assistant 消息包装错误文本（`API Error: …`）。它不是模型的
   // 回答，result 里还会再给同一段原因——带上标记，result 那边据此不重复。
   // 线上字段只见 camelCase（2.1.327），snake_case 一并认，省得版本换写法时静默失效。
@@ -118,6 +122,20 @@ export function applyAssistant(items: Item[], m: Raw, at: number): Item[] {
     if (block.type === "text") {
       const text = typeof block.text === "string" ? block.text : "";
       if (!text) continue;
+      // 同一条消息（apiMessageId 相同）的累积快照：正文是它的超集/新版，就地替换
+      // 已落地的那条，而不是再追加一条。没有 apiMessageId 的普通消息保持原行为。
+      if (apiMessageId) {
+        const idx = out.findIndex((it) => it.kind === "assistant" && it.apiMessageId === apiMessageId);
+        if (idx >= 0) {
+          // 只替换文本（同一消息的多 text 块按「首次出现位置」更新，第二块起追加见下）。
+          if (prevKind === "text" && prevText === text) continue;
+          prevKind = "text";
+          prevText = text;
+          textCount += 1;
+          out[idx] = { ...out[idx], text, ts: at } as (typeof out)[number];
+          continue;
+        }
+      }
       if (prevKind === "text" && prevText === text) continue;
       prevKind = "text";
       prevText = text;
@@ -134,6 +152,7 @@ export function applyAssistant(items: Item[], m: Raw, at: number): Item[] {
           streaming: false,
           ...(apiError ? { apiError } : {}),
           ...(model ? { model } : {}),
+          ...(apiMessageId ? { apiMessageId } : {}),
         },
       ];
     } else if (block.type === "thinking" && typeof block.thinking === "string" && block.thinking.trim()) {
