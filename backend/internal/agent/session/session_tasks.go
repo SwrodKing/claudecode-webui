@@ -119,7 +119,7 @@ func (s *Session) noteTaskEvent(raw json.RawMessage) {
 		// 前端的 `applyTaskEvent` 早就按这个字段过滤（见 normalize/task.ts 的
 		// isTaskNotification 那段注释），后端这张表以前没跟上——同一条规则只做了
 		// 一半，表现就是「页头说主对话在跑，点开什么都没有」。
-		OwnedBySubagent bool `json:"owned_by_subagent"`
+		OwnedBySubagent bool   `json:"owned_by_subagent"`
 		ParentTaskID    string `json:"parent_task_id"`
 		Patch           struct {
 			Status     string `json:"status"`

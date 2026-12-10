@@ -429,10 +429,10 @@ func main() {
 		Schedules:     scheduleStore,
 		// 个人技能挂在 claude 子进程的 HOME 下：process.CleanEnv 会把 HOME 改成
 		// CCWEB_CLAUDE_HOME，所以这里不能用自己的 ~/.claude/skills。
-		Skills:   skills.New(filepath.Join(cfg.ClaudeHome, ".claude", "skills")),
-		Mcp:      mcpMgr,
-		Browser:  browserMgr,
-		Office:   officeMgr,
+		Skills:  skills.New(filepath.Join(cfg.ClaudeHome, ".claude", "skills")),
+		Mcp:     mcpMgr,
+		Browser: browserMgr,
+		Office:  officeMgr,
 		// 右侧栏 Office 预览（引擎 → PDF）。引擎没装时 Enabled() 为假，
 		// `/api/fs/office` 回 503，前端退回内置解析器。
 		OfficePreview: officePreview,
