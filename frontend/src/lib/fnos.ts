@@ -304,13 +304,26 @@ export async function pickFnosDir(params: FnosPickParams = {}): Promise<FnosPick
   const sdk = await trimReady();
   if (!sdk) return { state: "skipped", reason: "bridge" };
   try {
-    const res = await sdk.pickUserFile({
-      directory: true,
-      title: params.title,
-      okText: params.okText,
-      // 与飞牛桌面目录选择器一致的分组（不列「他人共享」，避免误授权）。
-      sidebarGroup: ["myFiles", "external", "favorites", "team"],
+    // 与 addFnosDirAuth 同一防线：宿主静默丢弃 pickUserFile 请求时 Promise 永挂，
+    // 10s 超时按取消处理（调用方 WorkspaceDialog 据此回原界面，而不是永远转圈）。
+    const PICK_TIMEOUT_MS = 10_000;
+    let pickTimer: ReturnType<typeof setTimeout> | null = null;
+    const pickTimeout = new Promise<"pick-timeout">((resolve) => {
+      pickTimer = setTimeout(() => resolve("pick-timeout"), PICK_TIMEOUT_MS);
     });
+    const pick = Promise.resolve(
+      sdk.pickUserFile({
+        directory: true,
+        title: params.title,
+        okText: params.okText,
+        // 与飞牛桌面目录选择器一致的分组（不列「他人共享」，避免误授权）。
+        sidebarGroup: ["myFiles", "external", "favorites", "team"],
+      }),
+    );
+    const res = await Promise.race([pick, pickTimeout]).finally(() => {
+      if (pickTimer) clearTimeout(pickTimer);
+    });
+    if (res === "pick-timeout") return { state: "denied", reason: "cancel" };
     return classifyPickResult(res);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
@@ -501,12 +514,35 @@ export async function addFnosDirAuth(opts: {
   const sdk = await trimReady();
   if (!sdk) return { state: "skipped", reason: "bridge" };
   try {
-    const res = await sdk.pickUserFile({
-      directory: true,
-      title: opts.title,
-      okText: opts.okText,
-      sidebarGroup: [...DIR_SIDEBAR_GROUPS],
+    // pickUserFile 依赖宿主应答（postMessage / flutter bridge）。宿主对未注册应用
+    // （trim API code=200006）或未实现的方法可能**静默丢弃请求**——Promise 永挂，
+    // 界面看起来「点了没反应」。给选择器一个硬超时：宿主选择器打开是即时的，
+    // 4 秒没应答基本就是宿主不打算应答——按取消处理，调用方降级到手动输入路径。
+    // （10s 太长：加上握手 5s，用户要等 15s 才见降级，体感就是「没反应」。）
+    const PICK_TIMEOUT_MS = 4_000;
+    let pickTimer: ReturnType<typeof setTimeout> | null = null;
+    const pickTimeout = new Promise<"pick-timeout">((resolve) => {
+      pickTimer = setTimeout(() => resolve("pick-timeout"), PICK_TIMEOUT_MS);
     });
+    const pick = sdk
+      .pickUserFile({
+        directory: true,
+        title: opts.title,
+        okText: opts.okText,
+        sidebarGroup: [...DIR_SIDEBAR_GROUPS],
+      })
+      .then(
+        (r) => r,
+        (e: unknown) => {
+          throw e instanceof Error ? e : new Error(String(e));
+        },
+      );
+    const res = await Promise.race([pick, pickTimeout]).finally(() => {
+      if (pickTimer) clearTimeout(pickTimer);
+    });
+    if (res === "pick-timeout") {
+      return { state: "skipped", reason: "bridge" };
+    }
     return classifyPickResult(res);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);

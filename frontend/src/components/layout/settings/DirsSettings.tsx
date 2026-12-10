@@ -7,7 +7,7 @@ import { isProtectedDir } from "../../../lib/dirs";
 import { useAppStore } from "../../../store/useAppStore";
 import { useDirsStore } from "../../../store/useDirsStore";
 import { Button } from "../../common/Button";
-import { askConfirm } from "../../common/SystemDialogs";
+import { askConfirm, askPrompt } from "../../common/SystemDialogs";
 import { IconAlert, IconFolder, IconPlus, IconRefresh, IconTrash } from "../../common/Icons";
 import { SettingsPage } from "./Section";
 
@@ -69,18 +69,35 @@ export function DirsSettings() {
   const add = async () => {
     if (adding) return;
     // 宿主外靠飞牛授权页（/app-auth/…）：它只在飞牛网关前缀下存在。
-    // 直连端口访问（base 为空）时打开必然是 404，先说清楚而不是给一个死链。
+    // 直连端口访问（base 为空）时打不开授权页——但手动添加通路（/api/workspaces）
+    // 在直连下完全可用，所以同样降级到输入框，而不是只摆一行提示。
     if (!fnosHostAvailable() && !runtimeBase()) {
-      setNotice(
-        t(
-          "直连端口访问打不开飞牛授权页：请从飞牛桌面或 App 打开本应用。",
-          "Direct port access cannot open the fnOS authorization page; open this app from the fnOS desktop or App.",
-        ),
-      );
+      const manual = await askPrompt({
+        title: t("手动添加授权目录", "Add folder manually"),
+        initial: "/vol2/",
+        placeholder: t("输入绝对路径，如 /vol2/media", "Enter an absolute path, e.g. /vol2/media"),
+      });
+      if (manual && manual.trim()) {
+        const added = await useAppStore.getState().addWorkspace(manual.trim(), false);
+        if (added) {
+          await load();
+          setNotice(null);
+        } else {
+          setNotice(useAppStore.getState().error ?? t("添加失败。", "Failed to add."));
+        }
+      }
       return;
     }
     setAdding(true);
     setNotice(null);
+    // 中间态即时反馈：宿主握手+选择器请求要几秒，一行字先告诉用户"点了有效果"，
+    // 免得这几秒被当成「按钮没反应」。
+    setNotice(
+      t(
+        "正在请求飞牛目录选择器…（若几秒内没有弹出，会自动切换为手动输入）",
+        "Requesting the fnOS folder picker… (falls back to manual input if nothing pops up shortly)",
+      ),
+    );
     const state = newAuthState();
     pending.current = state;
     try {
@@ -101,17 +118,62 @@ export function DirsSettings() {
         );
         return;
       }
+      if (res.state === "ok") {
+        // 飞牛官方选择器授权成功：res.path 是用户挑中的目录。授权只在 trim 侧生效
+        // （飞牛 ACL），本应用自己的 workspaces.json 没有它——不登记的话列表里
+        // 「添加了目录根本没有显示」（用户实测踩过）。登记进主 store，双视图同步。
+        const added = await useAppStore.getState().addWorkspace(res.path, false);
+        if (added) {
+          await load();
+          setNotice(t(`已授权并添加：${res.path}`, `Authorized and added: ${res.path}`));
+        } else {
+          setNotice(useAppStore.getState().error ?? t("授权成功，但登记失败，请手动添加。", "Authorized, but registration failed; please add manually."));
+        }
+        return;
+      }
       if (res.state === "skipped") {
-        setNotice(
-          res.reason === "standalone"
-            ? t("当前不在飞牛宿主中，无法发起授权。", "Not running inside fnOS, so authorization cannot start.")
-            : t("飞牛宿主桥接不可用（握手超时或不在宿主内），请刷新页面重试。", "The fnOS host bridge is unavailable; reload the page and retry."),
-        );
+        // 宿主桥接不可用（握手超时/不在宿主内）：不再只摆一行提示——降级到手动输入
+        // 路径，走 /api/workspaces 添加（与工作区对话框同一后端）。这样
+        // 「添加目录」按钮在任何环境下都有实际效果。
+        const manual = await askPrompt({
+          title: t("手动添加授权目录", "Add folder manually"),
+          initial: "/vol2/",
+          placeholder: t("输入绝对路径，如 /vol2/media", "Enter an absolute path, e.g. /vol2/media"),
+        });
+        if (manual && manual.trim()) {
+          // open=false：目录页只添加授权，不切会话（那是工作区对话框的事）。
+          const added = await useAppStore.getState().addWorkspace(manual.trim(), false);
+          if (added) {
+            await load();
+            setNotice(null);
+          } else {
+            setNotice(useAppStore.getState().error ?? t("添加失败。", "Failed to add."));
+          }
+        }
         return;
       }
       if (res.state === "denied") {
-        // 取消是用户自己的选择，不当错误报红。
-        setNotice(res.reason === "cancel" ? t("已取消授权。", "Authorization cancelled.") : res.message);
+        if (res.reason === "cancel") {
+          // 取消是用户自己的选择，不当错误报红。
+          setNotice(t("已取消授权。", "Authorization cancelled."));
+          return;
+        }
+        // 宿主明确报错（桥接不可用 / 应用未注册 / 选择器打不开）：一行小字用户根本
+        // 看不见，等于「点了没反应」。同样降级到手动输入——这条路不依赖宿主。
+        const manual = await askPrompt({
+          title: t("手动添加授权目录", "Add folder manually"),
+          initial: "/vol2/",
+          placeholder: t("输入绝对路径，如 /vol2/media", "Enter an absolute path, e.g. /vol2/media"),
+        });
+        if (manual && manual.trim()) {
+          const added = await useAppStore.getState().addWorkspace(manual.trim(), false);
+          if (added) {
+            await load();
+            setNotice(null);
+          } else {
+            setNotice(useAppStore.getState().error ?? t("添加失败。", "Failed to add."));
+          }
+        }
         return;
       }
       pending.current = null;
@@ -149,12 +211,20 @@ export function DirsSettings() {
           </Button>
           <Button variant="primary" size="sm" onClick={() => void add()} disabled={adding}>
             <IconPlus size={14} />
-            {t("添加目录", "Add folder")}
+            {adding ? t("正在请求目录选择器…", "Contacting the folder picker…") : t("添加目录", "Add folder")}
           </Button>
         </>
       }
     >
       {notice && <p className="text-[11.5px] leading-relaxed text-muted">{notice}</p>}
+      {adding && !notice && (
+        <p className="text-[11.5px] leading-relaxed text-muted">
+          {t(
+            "正在请求飞牛目录选择器（约数秒）；若宿主无应答会自动切换为手动输入。",
+            "Requesting the fnOS folder picker (a few seconds); falls back to manual input if the host does not respond.",
+          )}
+        </p>
+      )}
 
       {error && (
         <p className="flex items-start gap-1.5 rounded-lg border border-line-strong bg-panel-strong px-3 py-2 text-[11.5px] leading-relaxed text-warn">
@@ -182,9 +252,17 @@ export function DirsSettings() {
                 {path}
               </span>
               {/* 应用自己的安装/数据目录是安装包固有目录：撤销等于让进程读不到自己的
-                  二进制，后端也会拒绝，所以这里不出按钮。判定与后端同一套规则（等于 /
-                  祖先 / 子路径），不能只比相等——撤父目录同样会让应用失效。 */}
-              {!isProtectedDir(path, protectedDirs) && (
+                  二进制/数据，后端也会拒绝。之前这里直接藏按钮，用户以为是功能缺失
+                  （「这行为什么没有删除键」）——现在摆一颗禁用态按钮 + 说明，语义明确。 */}
+              {isProtectedDir(path, protectedDirs) ? (
+                <span
+                  className="shrink-0 cursor-not-allowed rounded-md p-1.5 text-faint opacity-50"
+                  aria-disabled="true"
+                  title={t("应用自身目录，不可撤销", "App's own folder; cannot be revoked")}
+                >
+                  <IconTrash size={14} />
+                </span>
+              ) : (
                 <Button
                   variant="ghost"
                   size="sm"

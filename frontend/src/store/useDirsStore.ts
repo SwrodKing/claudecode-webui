@@ -6,6 +6,7 @@
 import { create } from "zustand";
 import { apiFetch } from "../lib/runtime";
 import { errText } from "../lib/errors";
+import { useAppStore } from "./useAppStore";
 
 /** 与后端 gateway.dirsPayload 对应。 */
 export interface DirsPayload {
@@ -71,6 +72,11 @@ export const useDirsStore = create<DirsState>((set) => ({
         error: res.error ?? null,
         removing: null,
       });
+      // 联动主界面：/api/dirs 与 /api/workspaces 是同一份列表的两个视图，目录页
+      // 删掉后主界面侧栏还显示那条文件夹，两边各刷各的就会漂移。撤销成功后
+      // 同步主 store（refreshWorkspaces 拉 /api/workspaces，删除语义后端已落地）。
+      // 循环依赖安全：zustand store 对象在模块求值后才取方法，运行时才解引用。
+      await useAppStore.getState().refreshWorkspaces();
       return true;
     } catch (e) {
       set({ error: errText(e), removing: null });
