@@ -145,6 +145,13 @@ describe("收到信号就去拉（conversations.changed / claude.update）", () 
     useAppStore.getState().applyEvent("", { kind: "claude.update", data: { latest: "2.1.326" } });
     await vi.waitFor(() => expect(calls.some((p) => p.startsWith("/api/claude/status"))).toBe(true));
   });
+
+  // 设备 A 加了提供商，设备 B（没刷新）进模型页要能看见。设置原来只在 bootstrap 里
+  // 拉一次，本设备保存靠 PUT 的回包写回——别的设备既收不到通知也没有重拉的地方。
+  it("settings.changed 重拉一次设置", async () => {
+    useAppStore.getState().applyEvent("", { kind: "settings.changed" });
+    await vi.waitFor(() => expect(calls).toContain("/api/settings"));
+  });
 });
 
 describe("error", () => {

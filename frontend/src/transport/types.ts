@@ -60,6 +60,18 @@ export type WireEventKind =
   | "conversation.state"
   /** 系统通道：被盯住的那个仓库快照变了（git.watch 之后由后端推）。 */
   | "git.changed"
+  /**
+   * 系统通道：设置变了（`PUT /api/settings`、`/api/settings/proxy`、
+   * `/api/sandbox/config`、内置搜索的保存都会推）。
+   *
+   * 设置原来只在首屏 `bootstrap` 里拉一次，本设备保存靠 `PUT` 的回包写回 store——
+   * 于是「A 设备加了一个提供商」在 B 设备上永远看不见：模型页停在旧列表、对话区的
+   * 模型下拉里也没有新模型，B 必须整页刷新。与对话列表是同一类问题。
+   *
+   * **不带载荷**：设置里有密钥掩码（`Public()` 才做脱敏），推送里再抄一份就是两份
+   * 会漂移的掩码规则。前端收到就重拉一次 `GET /api/settings`。
+   */
+  | "settings.changed"
   | "pong";
 
 export interface WireEvent {

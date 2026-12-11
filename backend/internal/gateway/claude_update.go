@@ -94,6 +94,27 @@ func (s *Server) BroadcastConversationState(id, state string) {
 	s.d.Hub.Broadcast(systemTopic, WireEvent{Kind: "conversation.state", Data: data})
 }
 
+// BroadcastSettingsChanged 推一条「设置变了，你们重新拉一次」。
+//
+// 与 `claude.update` 同一条系统通道、同样只带信号不带载荷：设置里有一部分是
+// **脱敏后的密钥掩码**（`Public()` 才做这件事），在推送里再抄一份就是两份会漂移的
+// 掩码规则；而 `GET /api/settings` 本来就是现算的轻量读，一次 GET 比维护第二份
+// 序列化便宜得多。
+//
+// **为什么必须有这一条**：设置原来只在 `bootstrap` 里拉一次，本设备保存时靠
+// `PUT` 的回包写回 store。于是「A 设备加了提供商」在 B 设备上永远看不见——模型页
+// 停在旧列表，对话区的模型下拉里也没有新模型，B 必须整页刷新。这与对话列表
+// （`conversations.changed`）是同一类问题、同一条解法。
+//
+// **去重由调用方负责**（`applySettings` 比较 `Apply` 前后的 `Public()`）：
+// 保存一份与当前相同的配置时不该惊动所有在线设备。
+func (s *Server) BroadcastSettingsChanged() {
+	if s.d.Hub == nil {
+		return
+	}
+	s.d.Hub.Broadcast(systemTopic, WireEvent{Kind: "settings.changed"})
+}
+
 // BroadcastSessionAttention 推一条「这条对话现在有几条审批挂起」。
 //
 // 与 `permission` / `permission.resolved` 那两条分开：它们走会话 topic，只发给

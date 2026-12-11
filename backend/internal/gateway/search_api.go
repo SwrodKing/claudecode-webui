@@ -146,7 +146,7 @@ func (s *Server) handleSaveSearch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	if _, err := s.d.Settings.Apply(settings.Patch{
+	if _, err := s.applySettings(settings.Patch{
 		SearchBaseURL:  body.BaseURL,
 		SearchAPIKey:   body.APIKey,
 		SearchClearKey: body.ClearKey,

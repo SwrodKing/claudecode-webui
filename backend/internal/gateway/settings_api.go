@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -16,6 +17,30 @@ import (
 // handleGetSettings 返回脱敏后的配置（密钥不回传）。
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.d.Settings.Public())
+}
+
+// applySettings 是所有设置写路径的共用入口：`Settings.Apply` + 按需广播。
+//
+// **内容没变就不推**：前端有些地方会保存一份与当前完全相同的配置（重复点「保存」、
+// 切回原档位）。这时推出去等于让所有在线设备白拉一遍 `/api/settings`。比较的是
+// `Public()`（脱敏后的那份），密钥换了掩码跟着变，照样能认出来。
+//
+// **但它挡不住「连着改好几次」**：字号 16→17→18 是三次不同内容、三次推送。
+// 这是可接受的——推送只带信号，前端收到就是一次轻量 GET，而步进按钮本来就是
+// 用户手动点的低频动作（`App.tsx` 的快捷键连按也一样）。
+//
+// 广播本身由 `BroadcastSettingsChanged` 发，载荷只有信号——设置里含密钥掩码，
+// 推送里再抄一份就是两份会漂移的掩码规则。
+func (s *Server) applySettings(p settings.Patch) (settings.Public, error) {
+	before := s.d.Settings.Public()
+	pub, err := s.d.Settings.Apply(p)
+	if err != nil {
+		return pub, err
+	}
+	if !reflect.DeepEqual(before, pub) {
+		s.BroadcastSettingsChanged()
+	}
+	return pub, nil
 }
 
 // handlePutSettings 局部更新配置。
@@ -91,7 +116,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	pub, err := s.d.Settings.Apply(patch)
+	pub, err := s.applySettings(patch)
 	if err != nil {
 		if listened {
 			if prevListening && prevPort > 0 {
@@ -270,7 +295,7 @@ func (s *Server) handleApplySandbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	pub, err := s.d.Settings.Apply(settings.Patch{SandboxEnabled: &req.Enabled})
+	pub, err := s.applySettings(settings.Patch{SandboxEnabled: &req.Enabled})
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusBadRequest)
 		return
@@ -298,7 +323,7 @@ func (s *Server) handleApplyProxy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	pub, err := s.d.Settings.Apply(settings.Patch{ProxyURL: &req.ProxyURL, NpmMirror: req.NpmMirror})
+	pub, err := s.applySettings(settings.Patch{ProxyURL: &req.ProxyURL, NpmMirror: req.NpmMirror})
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusBadRequest)
 		return

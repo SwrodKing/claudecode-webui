@@ -1289,7 +1289,8 @@ function openSystemChannel(): void {
         ev.kind === "conversation.title" ||
         ev.kind === "conversation.state" ||
         ev.kind === "git.changed" ||
-        ev.kind === "session.attention"
+        ev.kind === "session.attention" ||
+        ev.kind === "settings.changed"
       ) {
         useAppStore.getState().applyEvent("", ev);
       }
@@ -1308,6 +1309,8 @@ function openSystemChannel(): void {
       }
       void useAppStore.getState().loadClaudeStatus();
       void useAppStore.getState().refreshConversations();
+      // 断线期间别的设备改的设置（新增提供商 / 换模型）不会有推送补上，重连后补拉一次。
+      void useAppStore.getState().loadSettings();
       // 断线期间的仓库变化不会有推送补上，重新连上时主动把每个订阅的仓库刷一次。
       for (const cwd of watchedGitCwds()) notifyGitChanged(cwd);
     },
@@ -2054,6 +2057,16 @@ let focusRequestSeq = 0;
 let conversationsSeq = 0;
 
 /**
+ * 设置请求的序号：`loadSettings` 只认最后一次发出去的结果，保存成功时也要 +1。
+ *
+ * 两条通道会同时改 store 里的 `settings`：`PUT` 的回包（本设备保存）与
+ * `settings.changed` 推送触发的 `GET`。没有序号的话，保存时恰好有一条 GET 在
+ * 路上，它回来就会把刚保存的提供商列表盖回旧的那份——用户看到「保存成功」，
+ * 界面却退回了保存前。
+ */
+let settingsSeq = 0;
+
+/**
  * 当前视图要不要「被 `/clear` 取代的旧历史」（历史记录页 = true，其余 = false）。
  *
  * 让它是个记忆着上次选择的值，而不是每次调用都必传：这个函数**还会被推送和重连
@@ -2428,10 +2441,16 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
 
   loadSettings: async () => {
+    // 只认最后一次发出去的结果：这条现在会被 `settings.changed` 推送、WS 重连
+    // 一起调用，而且**保存的 PUT 回包与在途的 GET 会撞车**——用户保存提供商时，
+    // 恰好有一条推送触发的 GET 还在路上，它回来就会把刚保存的值盖回旧的那份。
+    const seq = ++settingsSeq;
     try {
       const s = normalizeSettings(await apiFetch<PublicSettings>("/api/settings"));
+      if (seq !== settingsSeq) return;
       set({ settings: s });
     } catch (e) {
+      if (seq !== settingsSeq) return;
       set({ error: errText(e) });
     }
   },
@@ -2463,6 +2482,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
         method: "PUT",
         body: JSON.stringify(patch),
       });
+      // 作废在途的 `loadSettings`：它的回包比这次 PUT 旧（见 `settingsSeq`）。
+      settingsSeq += 1;
       set({ settings: normalizeSettings(s), settingsSaving: false });
       return true;
     } catch (e) {
@@ -2593,6 +2614,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
         method: "POST",
         body: JSON.stringify(body),
       });
+      // 作废在途的 `loadSettings`：它的回包比这次保存旧（见 `settingsSeq`）。
+      settingsSeq += 1;
       set({
         settings: normalizeSettings(res.settings),
         sessions: res.sessions ?? [],
@@ -4838,6 +4861,16 @@ export const useAppStore = create<AppState>()((set, get) => ({
         void reconcileLive(get);
         return;
       }
+      case "settings.changed": {
+        // 别的设备（或本机另一条通道，如内置搜索的保存）改了设置：重拉一份。
+        //
+        // 以前设置只在 `bootstrap` 里拉一次，本设备保存靠 `PUT` 的回包写回——于是
+        // 「A 设备加了提供商」在 B 设备上永远看不见（模型页停在旧列表，对话区的
+        // 模型下拉也没有新模型），只能整页刷新。与 `conversations.changed` 同一条
+        // 理由：别的设备发生了什么，必须由后端说一声。
+        void get().loadSettings();
+        return;
+      }
       case "conversation.title": {
         // 后端自动标题只改一行。与 `conversations.changed` 分开：every-prompt
         // 下标题可能频繁变化，让所有连接重扫全部转录太贵（见坑库 schedule-titles）。
@@ -5441,6 +5474,7 @@ export function __resetSyncState(): void {
   createTask = null;
   bootstrapPromise = null;
   conversationsSeq = 0;
+  settingsSeq = 0;
   conversationsIncludeSuperseded = false;
   serverConversations.clear();
   modeSyncTask = null;
