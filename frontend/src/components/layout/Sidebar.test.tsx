@@ -490,6 +490,97 @@ describe("Sidebar 会话行的管理入口", () => {
     expect(screen.queryByRole("menuitem", { name: "结束进程" })).toBeNull();
   });
 
+  // 进程没在跑时给「启动进程」：等同发送消息那一刻的 spawn——按这条对话记录里的
+  // 模型 / 提供商 / 推理档位 / 权限档位起（`startSession` 走同一套优先级）。
+  // 它不打断任何东西，所以**不弹二次确认**。
+  it("没有进程的对话可以启动进程", async () => {
+    const startSession = vi.fn(async () => true);
+    useAppStore.setState({ startSession });
+
+    renderSidebar();
+    fireEvent.click(screen.getByRole("button", { name: "管理对话 会话甲" }));
+    const item = screen.getByRole("menuitem", { name: "启动进程" });
+    // 与「重启 / 结束」同一类：动的是进程，不是列表属性。
+    expect(item.className).toContain("text-brand");
+    await act(async () => {
+      fireEvent.click(item);
+    });
+    expect(startSession).toHaveBeenCalledWith("c-menu");
+    expect(vi.mocked(askConfirm)).not.toHaveBeenCalled();
+  });
+
+  // 两条互斥：进程在跑时菜单里是「重启 / 结束」，没有「启动」。
+  it("进程在跑时不显示启动进程", () => {
+    useAppStore.setState({
+      conversations: [
+        {
+          id: "c-menu",
+          cwd: "/w/demo",
+          title: "会话甲",
+          created_at: "",
+          last_active: "2026-01-02T00:00:00Z",
+          messages: 2,
+          archived: false,
+          live: true,
+        },
+      ],
+    });
+    renderSidebar();
+    fireEvent.click(screen.getByRole("button", { name: "管理对话 会话甲" }));
+    expect(screen.queryByRole("menuitem", { name: "启动进程" })).toBeNull();
+  });
+
+  // 归档的对话不给启动：归档等价于杀进程，而且它点不进去（只弹「先取消归档」），
+  // 起了也发不了消息，只是白占一个常驻槽位。
+  it("已归档的对话不显示启动进程", () => {
+    // 归档行只在「全部 / 仅已归档」筛选下渲染（默认是隐藏归档）。
+    localStorage.setItem("ccweb-sidebar-view", JSON.stringify({ group: "workspace", sort: "recent", archive: "all" }));
+    useAppStore.setState({
+      conversations: [
+        {
+          id: "c-menu",
+          cwd: "/w/demo",
+          title: "会话甲",
+          created_at: "",
+          last_active: "2026-01-02T00:00:00Z",
+          messages: 2,
+          archived: true,
+          live: false,
+        },
+      ],
+    });
+    renderSidebar();
+    fireEvent.click(screen.getByRole("button", { name: "管理对话 会话甲" }));
+    expect(screen.queryByRole("menuitem", { name: "启动进程" })).toBeNull();
+  });
+
+  // 起不来的原因要说得出口：目录未授权时 store 只写 `blocked`，而那条黄条画在
+  // 对话区、只对当前打开的那条生效——从侧栏点后台对话的启动，不补一条 toast
+  // 就完全是「点了没反应」。
+  it("启动失败时把原因说出来", async () => {
+    const startSession = vi.fn(async () => false);
+    const showToast = vi.fn();
+    // `showToast` 是 store 上的真实现（后面「已归档对话」那组靠它断言），
+    // setState 会一直留到下一个用例：用完必须换回去。
+    const realToast = useAppStore.getState().showToast;
+    useAppStore.setState({
+      startSession,
+      showToast,
+      blocked: { "c-menu": { cwd: "/w/demo", text: "目录未授权：/w/demo" } },
+    });
+
+    try {
+      renderSidebar();
+      fireEvent.click(screen.getByRole("button", { name: "管理对话 会话甲" }));
+      await act(async () => {
+        fireEvent.click(screen.getByRole("menuitem", { name: "启动进程" }));
+      });
+      expect(showToast).toHaveBeenCalledWith("目录未授权：/w/demo");
+    } finally {
+      useAppStore.setState({ showToast: realToast, blocked: {} });
+    }
+  });
+
   // 重启会中断正在进行的一轮：先二次确认，确认后才按同一 id 重开（上下文不丢）。
   it("重启进程先二次确认，确认后才重开", async () => {
     const restartSession = vi.fn(async () => true);

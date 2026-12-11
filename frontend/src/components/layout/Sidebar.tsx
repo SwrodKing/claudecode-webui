@@ -65,6 +65,7 @@ import {
   IconPanel,
   IconPencil,
   IconPin,
+  IconPlay,
   IconPlugin,
   IconPlus,
   IconRetry,
@@ -206,6 +207,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
   const openConversation = useAppStore((s) => s.openConversation);
   const createSession = useAppStore((s) => s.createSession);
   const closeSession = useAppStore((s) => s.closeSession);
+  const startSession = useAppStore((s) => s.startSession);
   const restartSession = useAppStore((s) => s.restartSession);
   const removeWorkspace = useAppStore((s) => s.removeWorkspace);
   const renameWorkspace = useAppStore((s) => s.renameWorkspace);
@@ -1266,6 +1268,27 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
     if (ok) void closeSession(c.id);
   };
 
+  /**
+   * 启动 = **发送消息那一刻的 spawn**（`store.startSession`），不另写一套起进程逻辑。
+   *
+   * 启动参数全由后端按 `conversations.json` 里那条记录决定（provider / model / effort /
+   * 权限档位 / 会话模式），记录里没有的才回落请求与全局默认——所以这里只传 id，
+   * 不要在这里拼模型：那等于把「逐对话的设置」换成「当前界面上的设置」。
+   *
+   * **不弹二次确认**：它不打断任何东西（与重启不同），起错了随时「结束进程」。
+   *
+   * 失败原因：目录未授权时 `startSession` 只写 `blocked`（对话区那条带入口的黄条），
+   * 而黄条只画给**当前打开**的那条。从侧栏给一条**后台**对话点启动时，用户看到的
+   * 就是「点了没反应」，所以补一条 toast 把原因说出来。其余失败（claude 未安装 /
+   * 409）由 `startSession` 写全局错误条，那里已经看得见，不要再弹一遍。
+   */
+  const startProcess = async (c: ConversationInfo) => {
+    if (await startSession(c.id)) return;
+    const st = useAppStore.getState();
+    const blocked = st.blocked[c.id];
+    if (blocked && st.activeId !== c.id) showToast(blocked.text);
+  };
+
   const openMenu = (e: React.MouseEvent<HTMLButtonElement>, c: ConversationInfo) => {
     e.stopPropagation();
     // 循环开合：同一颗「⋯」再点一下要收起来（换一条对话则是换锚点、保持开着）。
@@ -1981,7 +2004,23 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
                       { id: "restart", brand: true, label: t("重启进程", "Restart process"), icon: <IconRetry size={13} className="text-brand" />, onSelect: () => void askRestart(menuConv) },
                       { id: "stop", brand: true, label: t("结束进程", "Stop process"), icon: <IconStop size={13} className="text-brand" />, onSelect: () => void askStop(menuConv) },
                     ]
-                  : []),
+                  : // 进程没在跑：给一条显式的「启动」入口（等于发送消息时那次 spawn：
+                    // 按这条对话记录里的模型 / 提供商 / 推理档位 / 权限档位 / 模式起）。
+                    //
+                    // **归档的不给**：归档在网关里等价于杀进程（见坑库 conversations-sync），
+                    // 而且归档后的对话点不进去（`openOne` 只弹一句「先取消归档」）——
+                    // 给它起一个用户看不见、也发不了消息的进程只是白占常驻槽位。
+                    menuConv.archived
+                    ? []
+                    : [
+                        {
+                          id: "start",
+                          brand: true,
+                          label: t("启动进程", "Start process"),
+                          icon: <IconPlay size={13} className="text-brand" />,
+                          onSelect: () => void startProcess(menuConv),
+                        },
+                      ]),
                 { id: "delete", label: t("删除", "Delete"), icon: <IconTrash size={13} />, danger: true, onSelect: () => void askDelete(menuConv) },
               ] satisfies MenuItem[])
             : []

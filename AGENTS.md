@@ -61,7 +61,8 @@
     `manager.StartFresh`（同一个 UUID 作 `--session-id`），id 不变、`--resume` 不参与。
     **前端只在「发消息」时才发起这次 resume**：`openConversation` 只回放转录、不发
     `POST /api/session`（打开是「看」不是「跑」，否则每点开一条历史对话就 spawn 一个
-    常驻进程）。起进程的入口只有 `store.startSession`（发送时）与侧栏菜单的「重开」。
+    常驻进程）。起进程的入口只有 `store.startSession`（发送时、侧栏菜单的「启动进程」）
+    与 `store.restartSession`（侧栏菜单的「重启进程」）。
 13. **右侧栏的所有路径都必须过授权**。`/api/fs/*`、`/api/git/*`、`/ws/terminal` 都先校验
     `cwd` 在授权目录内；相对路径解析符号链接后仍要留在工作区内。原始字节预览只放行
     图片/PDF 白名单，并带 `CSP: sandbox`——不要让工作区的 HTML/SVG 以同源页面执行脚本。

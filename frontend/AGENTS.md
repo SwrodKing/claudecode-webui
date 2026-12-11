@@ -535,6 +535,18 @@ src/
   延迟重开是逐会话状态，和逐对话的档位一叠加就会让别的对话挂上一条假提示。
   空对话重开必然换 id，`setActive`/`connect` 只在
   `activeId === id` 时才做：从侧栏重启一条**后台**的空对话，不该把正在看的那条顶掉。
+- **启动进程**：同一个菜单里，**只在 `!live` 且未归档时出现**（与「重启 / 结束」互斥：
+  进程在跑就没有东西可启动；归档等价于杀进程、归档后的对话也点不进去，给它起一个
+  发不了消息的进程只是白占常驻槽位）。走 `store.startSession(id)`——**就是发送消息时
+  那一刻的 spawn**，不另写一套起进程逻辑：启动参数由后端按 `conversations.json` 里那条
+  记录决定（provider / model / effort / permission_mode / mode），记录里没有的才回落请求
+  与全局默认（见 `handleCreateSession` 的优先级注释）。**不弹二次确认**：它不打断任何
+  东西，起错了随时「结束进程」。同样用主题色（`MenuItem.brand`，图标 `text-brand`），
+  排在「删除」之上、「重启 / 结束」原来的位置。**别改成 `restartSession`**：那条会先
+  `DELETE` 再 `POST`，对一条本来没进程的对话只是白跑一次请求，而且它的 `connecting`
+  中间态会让侧栏闪一下。**失败要说得出口**：目录未授权时 store 只写 `blocked`，而黄条
+  画在对话区、只对当前打开的那条生效——从侧栏点一条**后台**对话的启动必须补一条 toast，
+  否则就是「点了没反应」（其余失败由 `startSession` 写全局错误条，别重复弹）。
 - **侧栏状态标记**（`lib/conversations.conversationStatus`，优先级从高到低）：待审批 →
   强调色圆点；进程 `busy`/`starting` → 进度环；完成但没看过 → 绿点；活跃但空闲 → 不画点；
   没有常驻进程 → 灰点。「完成未看」由 `applyEvent` 在 `result` 到达且该对话不是当前打开的

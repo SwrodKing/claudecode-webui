@@ -149,6 +149,20 @@ export function IconStop(props: Props) {
 }
 
 /**
+ * 启动：给「启动进程」这类**没有东西可停、只有东西可起**的位置用。
+ *
+ * 与 `IconStop` 一对（实心方块 ↔ 实心三角），同样配文字标签出现，不单摆。
+ */
+export function IconPlay(props: Props) {
+  return (
+    <Svg {...props}>
+      {/* 填充 + 同色描边：描边把三个尖角磨圆，形状才和 IconStop 那颗方块同族。 */}
+      <path d="M9.4 6.6 18 12l-8.6 5.4z" fill="currentColor" strokeWidth="1.6" />
+    </Svg>
+  );
+}
+
+/**
  * 描边「中止」：给**只有图标**的位置用（菜单行尾那颗）。
  *
  * 实心的 IconStop 是配文字标签的（「停止」「结束进程」），单摆一颗 12px 实心方块
