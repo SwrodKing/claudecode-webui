@@ -638,3 +638,34 @@
     - 服务名是 `ccweb`（原来叫 `ccweb-schedule`，启动时 `EnsureCcwebMCP` 把旧名
       `Delete` 掉）。**改名时前后端要一起动**：`lib/deliveries.PRESENT_FILES_TOOL`
       与 `ToolCardHost` 的注册表键都写死了 `mcp__ccweb__present_files`。
+
+43. **Bash 卡「有没有输出」按四条判据走，顺序不能换**（`lib/bashOutput`，唯一入口）。
+    `tool_use_result` 的 `stdout` / `stderr` 是机读事实；`result` 那串文本是**界面
+    文案**——无输出时它是 `(Bash completed with no output)`，有输出时是内容本身。
+    本机 37,427 条 Bash 结果里 1,490 条是那句英文（3.9%：每 25 次命令就有一次点开
+    是个空壳）。判据（`isEmptyOutput`）：
+    1. `stdout`/`stderr` 任一非空 → **有输出**；
+    2. 文案是空串或那句哨兵 → **收掉**；
+    3. 除这两个外还有任何有值字段 → **有输出**（正文得留着）；
+    4. 都不匹配 → **收掉**（认不出的措辞 + 没有附加信息）。
+    - **2 必须排在 3 前面**。单看字段会把附加字段当成正文的替代品：实测 114 条
+      `stdout`/`stderr` 双空、带着 `returnCodeInterpretation: "No matches found"`，
+      正文仍是那句哨兵——3 排在前面的话，这个空壳 bug 就留着。
+    - **3 必须是黑名单，不能是白名单**。只认 `backgroundTaskId` /
+      `persistedOutputPath` 会漏掉 7 条 `staleReadFileStateHint`：`stdout`/`stderr`
+      双空、正文是 `[This command modified 1 file you've previously read: … Call Read
+      before editing.]`，那句提示是模型和用户唯一的线索。CLI 还在继续加字段
+      （`backgroundOutputPath` / `backgroundCwdHint` / `backgroundedToDeliverMessage` /
+      `gitOperation` 都是后来才出现的），白名单每加一个就漏一次。
+    - **布尔值不算内容**：`dangerouslyDisableSandbox` / `interrupted` 是状态位，说明
+      发生了什么，正文里没有与它对应的字节。字符串 / 数字 / 非空对象才算。
+    - **4 是给「CLI 换措辞」留的**：那时 2 失效，但「没有附加字段」说明这次调用什么
+      也没留下，收掉是对的。万一以后出现「换措辞 + 带新字段」，3 会兜住——最坏是
+      退回改动前的「1 行折叠框」，不会藏真输出。
+    - **报错的空输出照常显示正文**（`isError` 时那行说明是唯一线索，红色正文也没了）。
+      这一条在 `bashOutputOf` 里，不在 `isEmptyOutput` 里。
+    - **拿不到 `structured` 时不冒充知道**：退回「整段文本为空」这条最保守的判断。
+      两种来路：老数据，以及一条 user 行里有多个 `tool_result`（`normalize/user.ts`
+      只把 `tool_use_result` 给唯一那个，见那里的注释）。后者退化成旧行为，不是回归。
+    - 行数按真输出算（`replace(/\n+$/, "")` 后切）。实测转录里 `textOfContent`
+      不留尾随换行，这一条是防御，不是常态。
