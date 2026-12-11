@@ -240,8 +240,8 @@ export function AboutSettings() {
           <li>
             <span className="font-medium text-ink">dsh-free-search</span>
             {t(
-              " — 免费搜索引擎（DuckDuckGo / Bing）与网页抓取的实现参考（MIT）",
-              " — reference for the free search engines (DuckDuckGo / Bing) and the web-fetch rules (MIT)",
+              " — 免费搜索引擎与网页抓取的实现参考",
+              " — reference for the free search engines and the web-fetch rules",
             )}
           </li>
         </ul>

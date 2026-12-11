@@ -24,8 +24,10 @@ describe("AboutSettings", () => {
     expect(screen.getByText("DeepSeek Harness")).toBeInTheDocument();
     expect(screen.getByText("dsh-better-sidebar")).toBeInTheDocument();
     // 免费搜索与直连抓取的引擎规则、SSRF 判据都是照它写的；MIT 声明见
-    // THIRD_PARTY_NOTICES.md。
-    expect(screen.getByText("dsh-free-search")).toBeInTheDocument();
+    // THIRD_PARTY_NOTICES.md。条目只留一句说明——引擎名与许可证都收在那边，
+    // 这里不再摆一遍（关于页这一列全都是「名字 — 一句说明」的形状）。
+    const entry = screen.getByText("dsh-free-search").closest("li")!;
+    expect(entry.textContent).toBe("dsh-free-search — 免费搜索引擎与网页抓取的实现参考");
   });
 
   it("GitHub 图标在标题右侧，指向仓库、新窗口打开且带 noreferrer", () => {
