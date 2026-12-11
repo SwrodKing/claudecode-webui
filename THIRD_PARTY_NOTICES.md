@@ -120,9 +120,11 @@ SOFTWARE.
 
 ## xterm.js
 
-- 项目：`xtermjs/xterm.js`（npm：`@xterm/xterm`、`@xterm/addon-fit`）
+- 项目：`xtermjs/xterm.js`（npm：`@xterm/xterm`、`@xterm/addon-fit`、`@xterm/addon-unicode11`）
 - 许可证：MIT
 - 使用方式：右侧栏内置终端的渲染层（通过 npm 依赖引入，不修改其源码）。
+  `@xterm/addon-unicode11` 只用于换字符宽度表（emoji 与新增字符的格数），**不是**中文输入
+  的修复——输入那条路见 `frontend/src/lib/terminalIme.ts`。
 
 ```text
 Copyright (c) 2017-2019, The xterm.js authors (https://github.com/xtermjs/xterm.js)

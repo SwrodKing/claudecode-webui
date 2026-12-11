@@ -246,6 +246,31 @@ export function IconCopy(props: Props) {
   );
 }
 
+/**
+ * 清屏：方框 + 叉（与参考项目 `terminal` 的顶栏「清屏」同一个语汇）。
+ *
+ * 不用「屏幕 + 斜杠」：在 11px 上那道斜杠读起来像「禁止 / 不可用」，与「把画面清掉」
+ * 无关；方框里一个叉是全站已经出现过（关闭 / 清空）的语义。
+ */
+export function IconClear(props: Props) {
+  return (
+    <Svg {...props}>
+      <rect x="3.5" y="3.5" width="17" height="17" rx="3" />
+      <path d="M9.5 9.5 14.5 14.5M14.5 9.5 9.5 14.5" />
+    </Svg>
+  );
+}
+
+/** 粘贴：剪贴板（板身 + 顶部夹子），与「复制」（IconCopy，两张纸）区分开。 */
+export function IconPaste(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M15 4.5h2a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2h2" />
+      <rect x="9" y="2.5" width="6" height="4" rx="1.2" />
+    </Svg>
+  );
+}
+
 export function IconChat(props: Props) {
   return (
     <Svg {...props}>

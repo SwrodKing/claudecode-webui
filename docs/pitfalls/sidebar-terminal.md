@@ -193,6 +193,92 @@
     （`abstractScrollbar._sliderPointerDown`），而触摸同样会产生 pointer 事件。
     不排除的话「按在滑块上拖」会被两边同时处理——滑块被拖走的同时我们又按位移发
     `scrollLines()`，两次写入抢同一个位置，表现为「一拖就跳一下」。
+- **触屏要有辅助键栏**（`components/right/TerminalKeybar` + `lib/terminalKeypad` +
+  `lib/touchLayout`，参考 sibling 项目 `terminal` 的 `KeypadBar.vue`）：手机 / 平板上
+  只有软键盘，ESC、Tab、Ctrl、方向键一个都没有，而 shell 与 `vim` / `less` / `tmux`
+  全靠它们。两页键栏（第一页 ESC/↑/Tab/Ctrl/Alt/Shift + ←↓→ 与 `/-=".`，
+  第二页常见标点），只在触屏布局下渲染。几条别改回去：
+  - **显隐判据是「有没有触屏」，不是视口宽度**（`lib/touchLayout.isTouchLayout`）：
+    iPad 的 CSS 宽度是 768/834/1024px，全在 `md` 断点以上，按宽度收起来就是
+    「大屏触屏上什么辅助键都没有」。判据三条任一成立：窄视口（<768px）、
+    `(hover: none) and (pointer: coarse)`、**触屏平台 UA + `maxTouchPoints > 0`**——
+    最后这条兜 iPad 接妙控键盘/触控板之后把主指针改报成 `pointer: fine` 的情况
+    （真 Mac 同样是 `Macintosh` UA，但 `maxTouchPoints` 为 0）。
+  - **Ctrl / Alt 是「一次性」修饰键，Shift 是「上档锁定」**：Ctrl、Alt 发出下一个
+    字符后复位（`applyOneShotModifiers` 的 `consumed` **只要修饰键挂着就算用掉**，
+    别改成「字符被改写了才复位」，否则 Ctrl+空格 会留下一个永远挂着的 Ctrl）；
+    Shift 一直有效到再点一次，符号键与方向键一起换形态（方向键换 Home/End/PgUp/PgDn，
+    序列 `CSI H`/`CSI F`/`CSI 5~`/`CSI 6~`）。**键面文字必须与发出的字节一起换**，
+    只换颜色或只换文字都会让人按错。
+  - **按键走 `term.input()`，不要直接拿 `connection.sendInput`**：后者会绕开 `onData`
+    里那次修饰键折算，于是「软键盘打字」与「按辅助键」变成两条口径（修饰键在被绕开
+    的那条路上永远不复位）。`term.input` 的第二参数用默认值（当作读者输入），
+    这样 `scrollOnUserInput` 会把视口带到底部。
+  - **事件只挂 `pointerdown`，并且必须 `preventDefault()`**：触屏要按下即出字节
+    （等兼容 `click` 在 WebView 里可能根本不派发，与 `lib/touchTap` 同一个起因）；
+    不 `preventDefault` 则焦点从 xterm 的隐藏 textarea 移到按钮上，**软键盘当场收起来**，
+    点一下 ESC 就得再点一次终端才能接着打字。键盘（Enter / 空格）与脚本的 `click`
+    仍然生效，靠 500ms 的时间窗吞掉同一次手势里迟到的兼容 click。
+  - **只挡 `pointerdown` 不够，根节点还要挡 `touchstart`，而且必须是非 passive 的原生监听**：
+    React 把 `touchstart` 挂在根容器上时是 **passive** 的，`onTouchStart={e => e.preventDefault()}`
+    在那里只会打一条警告、什么都挡不住；而 iPad / iOS WKWebView 上，`preventDefault` 在
+    `pointerdown` 里并不足以阻止浏览器把焦点挪到按钮上——实测用户报的就是「点一下 ESC
+    键盘就收起来了」。现在组件自己在根节点上挂 `addEventListener('touchstart', …,
+    { passive: false })` 挡默认行为（手势不再被转成兼容鼠标事件，焦点也不动），
+    按键在 `pointerdown` 上已经发过；按钮上再补一条 `onMouseDown` 的 `preventDefault`，
+    覆盖桌面与没有 Pointer Events 的内核。
+  - **长按连发（方向键，100ms）的定时器在卸载时必须清掉**：切标签 / 关终端时手指
+    可能正按着某颗键，不清就会一直往已销毁的终端里发键。手指滑到键外抬起时元素的
+    `pointerup` 收不到，另有 window 级的 `pointerup` / `pointercancel` 兜底。
+  - **两页永远不并排**：参考项目在 ≥768px 时并排显示，那是因为它的终端占满整个视口；
+    这里的键栏活在右侧栏里（默认 380px，分栏后每栏约 280px），并排时每颗键只剩 23px，
+    按不准。切页靠两侧的竖长条按钮，**第一页只有「›」、第二页只有「‹」**，结构上不循环。
+  - **键色不要写成「基础类 + 覆盖类」**：Tailwind 的 utilities 谁在样式表里靠后就谁
+    生效，实测 `bg-panel-strong` 排在 `bg-brand` 之后，两份叠在一起时品牌色一点都出不来
+    （Ctrl 按下后只有字变白、底还是灰的，截图复现过）。`keyClass(tone)` 按语义各给一份
+    完整类名。
+  - **键栏在底栏下面（屏幕最下沿），安全区随之交给它**：两条 `env(safe-area-inset-bottom)`
+    叠在一起会多出一条白缝，所以触屏时底栏退回普通内边距（`TerminalView` 里那个
+    `touch ? "pb-1" : …`）。桌面端不渲染键栏，底栏仍是屏幕最下面那一行。
+- **底栏（状态行）只剩「状态 + shell + 三颗按钮」**（`TerminalView`）：状态灯与目录已拿掉，
+  按钮从左到右是清屏 / 粘贴 / 重启。三条口径：
+  - **清屏只调 `term.clear()`，不发 `Ctrl+L`**：后者要求前台进程认这个键（`vim` / `tmux` 里
+    只是重画），还会把字节写进当前行；而这个按钮要的是「把已经滚过去的输出抹掉」，
+    只有终端自己能做（`term.clear()` 连 scrollback 一起清）。参考项目也是这个做法。
+  - **粘贴必须走 `term.paste()`**，不要自己拼字符串再 `sendInput`：它会把换行归一成 `\r`、
+    按前台程序的 bracketed paste 模式加 `ESC[200~` / `ESC[201~` 边界，与桌面端 Cmd/Ctrl+V
+    （xterm 的 `handlePasteEvent`）是同一个函数，最后仍经 `onData` 发出去。自己拼的话
+    多行会被糊成一行、或者被 shell 逐行执行。
+  - **读不到剪贴板要说原因**：http 部署（非安全上下文，本项目的典型访问方式）里
+    `navigator.clipboard` 整个缺席，被拒时 `readText()` 直接 reject。此时弹一句
+    「请用系统键盘的粘贴」，并把焦点还给终端——系统键盘的粘贴只在终端有焦点时可用。
+    剪贴板确实是空的（`""`）不算失败，不弹提示。
+- **中文输入要有补发通道**（`lib/terminalIme.attachTerminalIme`）：xterm 6 的
+  `CompositionHelper` 在 `compositionend` 之后用 `setTimeout(0)` 读
+  `<textarea>.value.substring(start)` 当提交文本；部分输入法（iOS 第三方键盘、部分
+  Android WebView 上的 GBoard）在提交那一拍已经把 textarea 的内容删掉/换掉了，xterm
+  读到空串——**中文一个字节都发不出去**，而英文/数字走 `keydown`/`keypress` 完全正常，
+  于是症状正好是「终端不支持输入中文」。四条口径：
+  - **提交文本优先 `compositionend.data`**：桌面端某些输入法最后一次 `compositionupdate`
+    带的是拼音预编辑串（`jiayou`），拿它补发会在中文后面多一串拼音；只有 `end.data`
+    为空串时才退回候选文本（iOS 第三方键盘上它常为空）。
+  - **判重按「窗口内已发内容的拼接」比对**，不能逐条 `includes`：桌面端 keypress 路线会
+    逐字投递（`加`、`油`），逐条比对会判成「没发过」→ 整段再发一次 → `加油加油`。
+  - **补发窗口必须晚于 xterm 的 `setTimeout(0)`**（`IME_FLUSH_DELAY_MS` 50ms）。
+  - **组合期间让 xterm 忽略物理键盘**（`installCompositionKeyGuard` /
+    `attachCustomKeyEventHandler`）：iOS 第三方键盘输入「、」「。」会发一个非 229 的
+    `keydown`（替代码如 `\`），xterm 会据此提前结束组合、把原始键码当普通键发出去，
+    PTY 收到 `\` 而不是「、」。标志用自维护的 `composing`（`KeyboardEvent.isComposing`
+    在那些键盘上不可靠），`compositionend` 后延一拍再放行。
+- **`@xterm/addon-unicode11` 是宽度表，不是中文输入修复**：默认 Unicode 6 表下 `中`/`，`/
+  `한` 本来就是 2 格、`A` 是 1 格，加 addon 后**一模一样**，只有 `😀` 从 1 格变 2 格
+  （2026-12 实测，`terminal.cursorX` 逐字量出来的）。所以「中文打不进去」要去查上面那条
+  补发通道与焦点，别指望换 addon。**这个 addon 依赖 proposed API**：`new Terminal({…
+  allowProposedApi: true })` 不开的话 `loadAddon` 直接抛
+  `You must set the allowProposedApi option to true`，加载要放在 try/catch 里（拿不到就
+  退回默认表，终端照常可用）。
+- **终端字体栈要带 CJK 兜底**（`TerminalView` 的 `FONT_FAMILY`）：只写拉丁等宽，
+  `cat` 一个中文文件时字形可能落到某个比例字体上、或缺字体的 WebView 上直接出豆腐块。
 - **终端滚动条滑块要自己收窄并靠右，加 padding 没用**（`styles.css` 的
   `.ccweb-term .xterm-scrollable-element > .scrollbar.vertical > .slider`）。默认滑块
   **14px 宽、直角、贴着文字**：xterm 6 给纵向滚动条留的是一条 14px 的槽

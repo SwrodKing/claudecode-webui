@@ -80,6 +80,12 @@ src/
   lib/previewPlacement.ts 悬停预览卡的落点：优先右侧、放不下翻到左侧、纵向夹在视口内（纯函数）
   lib/terminalTouch.ts 内置终端的触摸滚动：单指纵向拖动 → scrollLines（备用屏发方向键）；
                        补的是 xterm 6 的回归，见 ../../../docs/pitfalls/sidebar-terminal.md
+  lib/terminalKeypad.ts 触屏辅助键栏的键码与修饰键折算：方向键/Shift 上档序列、一次性
+                       Ctrl·Alt 的字节折算（纯函数）
+  lib/terminalIme.ts   中文输入：xterm 把组合提交丢成空串时补发候选字（判重按窗口内拼接），
+                       组合期间让 xterm 忽略物理键盘（第三方键盘会把「、」打成 `\`）
+  lib/touchLayout.ts   「这是不是触屏」：窄视口 / coarse 指针 / 触屏平台 UA+maxTouchPoints
+                       三选一（**不按宽度断点摆辅助键栏**，iPad 会被判成桌面）
   lib/markdownMedia.ts 正文媒体地址解析：`![](路径)` 归一化成工作区相对路径（纯函数）
   lib/browserUrl.ts   右侧栏「浏览器」标签的地址归一化：只放行 http(s)、没写协议时
                       域名补 https / IP 与本机补 http、拒绝本应用同源地址（canFrameUrl）、
@@ -171,6 +177,7 @@ src/
   components/permission/ PermissionPanel（按钮由 permission_suggestions 决定）
                        / AskUserQuestionPanel（模型提问：翻页 + 单选多选 + 自定义回答 + 提交自检）
   components/right/    RightSidebar（标签页）/ FilesPanel / GitPanel / TerminalView / SubagentPanel
+                       / TerminalKeybar（触屏辅助键栏：两页 ESC/Tab/修饰键/方向键/符号）
                        / TracePanel（执行轨迹：轮次总览 + 泳道 + 步骤表）
 ```
 

@@ -283,6 +283,15 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       `branch` 参数是完整 refname 且过 `for-each-ref` 白名单；「查看分支」不等于 checkout
       （见坑库 sidebar-terminal）。
 - [ ] 终端是否仍走二进制帧、多开时每个标签各自一条 WS？
+- [ ] 触屏辅助键栏（`components/right/TerminalKeybar`）的显隐判据是**有没有触屏**
+      （`lib/touchLayout`），不是视口宽度（iPad 会被宽度断点判成桌面）？按键是否仍走
+      `term.input`（与终端自己的输入同一条路，修饰键只有一份折算）？根节点那条**非 passive
+      的 `touchstart`** 与按钮上的 `onMouseDown` 是否都还在（少了任何一条，点一下 ESC 焦点
+      就从 xterm 的 textarea 上跑了、软键盘当场收起）？
+- [ ] 碰了终端输入？中文能不能打进去靠的是 `lib/terminalIme` 的补发通道 + 组合期键盘守卫
+      （xterm 会把某些输入法的组合提交读成空串），**不是** `@xterm/addon-unicode11`——那个
+      addon 只换宽度表（实测 `中` 两边都是 2 格、只有 `😀` 从 1 格变 2 格），且依赖
+      `allowProposedApi: true`。见坑库 sidebar-terminal。
 - [ ] 改动了待发送队列的投递时机？确认仍然只有「正常结束的 result」触发自动发送（中断/报错不发）。
 - [ ] 碰了草稿附件？**清单在 localStorage、字节在服务端**（`lib/draftAttachments.ts` +
       `lib/draftAttachmentStore.ts` + `internal/attachstore`），两个键必须是同一个

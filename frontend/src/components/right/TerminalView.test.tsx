@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 
 // jsdom 没有 ResizeObserver（组件用它跟着容器尺寸重排终端）。
 class StubResizeObserver {
@@ -12,6 +12,7 @@ vi.stubGlobal("ResizeObserver", StubResizeObserver);
 // xterm 在 jsdom 里建不起来（canvas 尺寸测量、DOM 层都要真浏览器），这里只验证
 // 外壳与底栏的布局契约，终端实例本身用空壳顶掉。
 const terminals: Array<Record<string, unknown>> = [];
+const connections: Array<{ sendInput: ReturnType<typeof vi.fn> }> = [];
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols = 80;
@@ -22,16 +23,29 @@ vi.mock("@xterm/xterm", () => ({
     modes = { applicationCursorKeysMode: false };
     scrollLines = vi.fn();
     input = vi.fn();
+    clear = vi.fn();
+    paste = vi.fn();
+    loadAddon = vi.fn();
+    attachCustomKeyEventHandler = vi.fn();
+    /** 与真 xterm 一样暴露 unicode 版本（unicode11 addon 靠 proposed API 设它）。 */
+    unicode = { activeVersion: "6" };
+    /** 组件订阅的输入回调：测试用它模拟「软键盘敲了一个字符」。 */
+    dataHandler: ((data: string) => void) | null = null;
     constructor(options: Record<string, unknown> = {}) {
       this.options = options;
       terminals.push(this as unknown as Record<string, unknown>);
     }
-    open() {}
-    focus() {}
+    open(host?: HTMLElement) {
+      // 真 xterm 在这里建出隐藏的 `.xterm-helper-textarea`（输入法组合事件挂在它上面）。
+      const textarea = document.createElement("textarea");
+      textarea.className = "xterm-helper-textarea";
+      host?.appendChild(textarea);
+    }
+    focus = vi.fn();
     write() {}
     dispose() {}
-    loadAddon() {}
-    onData() {
+    onData(cb: (data: string) => void) {
+      this.dataHandler = cb;
       return { dispose() {} };
     }
     onResize() {
@@ -40,17 +54,42 @@ vi.mock("@xterm/xterm", () => ({
   },
 }));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class { activate() {} } }));
 vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
 vi.mock("../../transport/terminal", () => ({
   TerminalConnection: class {
+    sendInput = vi.fn();
+    constructor() {
+      connections.push(this as unknown as { sendInput: ReturnType<typeof vi.fn> });
+    }
     connect() {}
     close() {}
     resize() {}
-    sendInput() {}
   },
 }));
 
 import TerminalView from "./TerminalView";
+import { useAppStore } from "../../store/useAppStore";
+
+const realMatchMedia = window.matchMedia;
+
+/** 把「这是触屏设备」那条判据翻成真（组件读 `matchMedia` 的窄视口那一支）。 */
+function stubMedia(matches: boolean): void {
+  window.matchMedia = ((query: string) => ({
+    matches,
+    media: query,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent: () => true,
+  })) as unknown as Window["matchMedia"];
+}
+
+afterEach(() => {
+  window.matchMedia = realMatchMedia;
+});
 
 describe("TerminalView 底栏", () => {
   it("移动端底栏留出底部安全区，桌面端回落成普通内边距", () => {
@@ -100,5 +139,221 @@ describe("TerminalView 触摸滚动", () => {
     touch("touchstart", [200]);
     touch("touchmove", [200 - 36]);
     expect(term.scrollLines).not.toHaveBeenCalled();
+  });
+});
+
+describe("TerminalView 触屏辅助键栏", () => {
+  it("桌面（非触屏）不摆键栏，底栏仍是屏幕最下面那一行", () => {
+    stubMedia(false);
+    const { container } = render(<TerminalView cwd="/vol1/1000/demo" active />);
+    expect(container.querySelector("[data-terminal-keybar]")).toBeNull();
+    expect(screen.getByText("连接中…").closest("div.shrink-0")!.className).toContain(
+      "pb-[calc(env(safe-area-inset-bottom,0px)+4px)]",
+    );
+  });
+
+  it("触屏上键栏在底栏下面（拇指够得着的位置），安全区随之交给键栏", () => {
+    stubMedia(true);
+    const { container } = render(<TerminalView cwd="/vol1/1000/demo" active />);
+
+    const status = screen.getByText("连接中…").closest("div.shrink-0")!;
+    const keybar = container.querySelector("[data-terminal-keybar]")!;
+    expect(keybar).toBeTruthy();
+    // 顺序：终端 → 底栏 → 键栏。两条安全区叠在一起会多一条白缝，所以底栏退回普通内边距。
+    expect(status.nextElementSibling).toBe(keybar);
+    expect(status.className).not.toContain("safe-area-inset-bottom");
+    expect(keybar.className).toContain("pb-[calc(env(safe-area-inset-bottom,0px)+6px)]");
+  });
+
+  it("键栏按键走 term.input（与终端自己的输入同一条路）", () => {
+    stubMedia(true);
+    render(<TerminalView cwd="/vol1/1000/demo" active />);
+    const term = terminals.at(-1)! as unknown as { input: ReturnType<typeof vi.fn> };
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "ESC" }), { pointerType: "touch", button: 0 });
+    expect(term.input).toHaveBeenCalledWith("\x1b");
+  });
+
+  it("Ctrl 是一次性修饰键：随后的软键盘字符被折成控制符，然后自动复位", () => {
+    stubMedia(true);
+    render(<TerminalView cwd="/vol1/1000/demo" active />);
+    const term = terminals.at(-1)! as unknown as { dataHandler: (data: string) => void };
+    const connection = connections.at(-1)!;
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Ctrl" }), { pointerType: "touch", button: 0 });
+    expect(screen.getByRole("button", { name: "Ctrl" }).getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Ctrl" }));
+    // pointerdown 已经切过一次，同一次手势里迟到的兼容 click 不能再切回去。
+    expect(screen.getByRole("button", { name: "Ctrl" }).getAttribute("aria-pressed")).toBe("true");
+
+    // xterm 的 onData 回调在真实浏览器里由 DOM 事件触发，React 会收尾这批更新；
+    // 测试里直接调用要自己包 act。
+    act(() => term.dataHandler("c"));
+    expect(connection.sendInput).toHaveBeenLastCalledWith("\x03");
+    expect(screen.getByRole("button", { name: "Ctrl" }).getAttribute("aria-pressed")).toBe("false");
+
+    // 复位之后再敲就回到原样（软键盘没有 Shift 之类的残留影响）。
+    act(() => term.dataHandler("c"));
+    expect(connection.sendInput).toHaveBeenLastCalledWith("c");
+  });
+
+  it("Alt 走 ESC 前缀", () => {
+    stubMedia(true);
+    render(<TerminalView cwd="/vol1/1000/demo" active />);
+    const term = terminals.at(-1)! as unknown as { dataHandler: (data: string) => void };
+    const connection = connections.at(-1)!;
+
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Alt" }), { pointerType: "touch", button: 0 });
+    act(() => term.dataHandler("b"));
+    expect(connection.sendInput).toHaveBeenLastCalledWith("\x1bb");
+  });
+});
+
+describe("TerminalView 底栏操作", () => {
+  afterEach(() => {
+    // jsdom 里 `navigator.clipboard` 本来就不存在：用完把替身删掉，别漏给下一个用例。
+    delete (navigator as unknown as { clipboard?: unknown }).clipboard;
+  });
+
+  const lastTerm = () =>
+    terminals.at(-1)! as unknown as {
+      clear: ReturnType<typeof vi.fn>;
+      paste: ReturnType<typeof vi.fn>;
+      input: ReturnType<typeof vi.fn>;
+      focus: ReturnType<typeof vi.fn>;
+    };
+
+  const stubClipboard = (readText: () => Promise<string>) => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText } });
+  };
+
+  it("底栏不再摆状态灯与目录，只剩状态文案和三颗操作按钮", () => {
+    render(<TerminalView cwd="/vol1/1000/demo" active />);
+    const bar = screen.getByText("连接中…").closest("div.shrink-0")!;
+
+    // 状态灯（那颗圆点）与路径（cwd 末段 `demo`）都拿掉了——这一行只回答
+    // 「连没连上 / 是什么 shell」，再加两样东西只会把按钮挤小。
+    expect(bar.querySelector(".rounded-full")).toBeNull();
+    expect(bar.textContent).not.toContain("demo");
+    expect([...bar.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual([
+      "清屏",
+      "粘贴",
+      "重启终端",
+    ]);
+  });
+
+  it("清屏只清终端画面，不往 PTY 发字节", () => {
+    render(<TerminalView cwd="/vol1/1000/demo" active />);
+    const term = lastTerm();
+    fireEvent.click(screen.getByRole("button", { name: "清屏" }));
+    expect(term.clear).toHaveBeenCalledTimes(1);
+    // 发 `Ctrl+L` 是另一件事：要在 vim / tmux 里才「有用」，还会把字节写进当前行。
+    expect(term.input).not.toHaveBeenCalled();
+    expect(term.focus).toHaveBeenCalled();
+  });
+
+  it("粘贴走 term.paste（换行归一 + bracketed paste，与桌面端 Cmd+V 同一条路）", async () => {
+    stubClipboard(async () => "echo 你好\necho bye");
+    render(<TerminalView cwd="/vol1/1000/demo" active />);
+    const term = lastTerm();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "粘贴" }));
+    });
+    // 不自己拼字符串再 sendInput：那样多行会被糊成一行、或者被 shell 逐行执行。
+    expect(term.paste).toHaveBeenCalledWith("echo 你好\necho bye");
+  });
+
+  it("读不到剪贴板时说出口，并把焦点还给终端（系统键盘的粘贴要用它）", async () => {
+    stubClipboard(async () => {
+      throw new Error("denied");
+    });
+    const showToast = vi.fn();
+    useAppStore.setState({ showToast });
+    render(<TerminalView cwd="/vol1/1000/demo" active />);
+    const term = lastTerm();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "粘贴" }));
+    });
+    expect(term.paste).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledTimes(1);
+    expect(term.focus).toHaveBeenCalled();
+  });
+
+  it("剪贴板是空的就不算失败：不粘贴、也不弹提示", async () => {
+    stubClipboard(async () => "");
+    const showToast = vi.fn();
+    useAppStore.setState({ showToast });
+    render(<TerminalView cwd="/vol1/1000/demo" active />);
+    const term = lastTerm();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "粘贴" }));
+    });
+    expect(term.paste).not.toHaveBeenCalled();
+    expect(showToast).not.toHaveBeenCalled();
+  });
+});
+
+describe("TerminalView 中文输入", () => {
+  const lastTerm = () =>
+    terminals.at(-1)! as unknown as {
+      options: Record<string, unknown>;
+      unicode: { activeVersion: string };
+      loadAddon: ReturnType<typeof vi.fn>;
+      dataHandler: ((data: string) => void) | null;
+    };
+
+  it("加载 Unicode 11 宽度表（`term.unicode` 是 proposed API，必须开 allowProposedApi）", () => {
+    render(<TerminalView cwd="/vol1/1000/demo" active />);
+    const term = lastTerm();
+    // 不开这个开关，`loadAddon(Unicode11Addon)` 会直接抛
+    // `You must set the allowProposedApi option to true`（实测）。
+    expect(term.options.allowProposedApi).toBe(true);
+    expect(term.loadAddon).toHaveBeenCalled();
+    expect(term.unicode.activeVersion).toBe("11");
+  });
+
+  it("xterm 把自己的组合提交丢了（textarea 已被输入法清空）时，补发到 PTY", () => {
+    vi.useFakeTimers();
+    const { container } = render(<TerminalView cwd="/vol1/1000/demo" active />);
+    const textarea = container.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")!;
+    const connection = connections.at(-1)!;
+
+    act(() => {
+      textarea.dispatchEvent(new CompositionEvent("compositionstart"));
+      textarea.dispatchEvent(new CompositionEvent("compositionupdate", { data: "ni" }));
+      textarea.dispatchEvent(new CompositionEvent("compositionupdate", { data: "你" }));
+      textarea.dispatchEvent(new CompositionEvent("compositionend", { data: "你" }));
+    });
+    // 等过补发窗口（xterm 自己的投递是 setTimeout(0)）。
+    act(() => {
+      vi.advanceTimersByTime(80);
+    });
+    expect(connection.sendInput).toHaveBeenLastCalledWith("你");
+    vi.useRealTimers();
+  });
+
+  it("xterm 已经发出时不重复补发（中文变「你你」是另一种更烦人的 bug）", () => {
+    vi.useFakeTimers();
+    const { container } = render(<TerminalView cwd="/vol1/1000/demo" active />);
+    const textarea = container.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")!;
+    const connection = connections.at(-1)!;
+    const term = lastTerm();
+
+    act(() => {
+      textarea.dispatchEvent(new CompositionEvent("compositionstart"));
+      textarea.dispatchEvent(new CompositionEvent("compositionend", { data: "你" }));
+      // xterm 正常投递（走 onData）
+      term.dataHandler?.("你");
+    });
+    act(() => {
+      vi.advanceTimersByTime(80);
+    });
+    expect(connection.sendInput).toHaveBeenCalledTimes(1);
+    expect(connection.sendInput).toHaveBeenLastCalledWith("你");
+    vi.useRealTimers();
   });
 });

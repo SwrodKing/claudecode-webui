@@ -1,12 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
 import "@xterm/xterm/css/xterm.css";
 import { useT } from "../../lib/i18n";
 import { getToken } from "../../lib/runtime";
+import { attachTerminalIme, installCompositionKeyGuard } from "../../lib/terminalIme";
+import { applyOneShotModifiers, NO_MODIFIERS, type KeyModifier, type KeyModifiers } from "../../lib/terminalKeypad";
 import { attachTerminalTouchScroll } from "../../lib/terminalTouch";
+import { useTouchLayout } from "../../lib/touchLayout";
+import { useAppStore } from "../../store/useAppStore";
 import { TerminalConnection, type TerminalPhase } from "../../transport/terminal";
-import { IconRetry } from "../common/Icons";
+import { IconClear, IconPaste, IconRetry } from "../common/Icons";
+import TerminalKeybar from "./TerminalKeybar";
 
 interface Props {
   cwd: string;
@@ -15,7 +21,15 @@ interface Props {
 }
 
 const FONT_SIZE = 12.5;
-const FONT_FAMILY = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
+/**
+ * 字体栈：拉丁等宽在前，**中文/CJK 兜底在后**。
+ *
+ * 不列 CJK 家族就只剩浏览器的通用兜底：终端里 `cat` 一个中文文件时，字形可能落到
+ * 某个比例字体上（宽度还算 2 格，字形却挤在 1 格里），也可能在缺字体的 WebView 上
+ * 直接出豆腐块。这几个名字覆盖 iOS / Android / Windows / 常见 Linux 发行版。
+ */
+const FONT_FAMILY =
+  'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", monospace';
 /** xterm 配色：从当前主题令牌读取，切主题时由 MutationObserver 重新应用。 */
 function currentTheme(): ITheme {
   const style = getComputedStyle(document.documentElement);
@@ -76,6 +90,78 @@ function TerminalSession({ cwd, active }: { cwd: string; active: boolean }) {
   const [message, setMessage] = useState("");
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [shell, setShell] = useState("");
+  // 触屏辅助键栏（见 TerminalKeybar 顶部）。用 ref 镜像状态：`term.onData` 的回调
+  // 建在下面那条 effect 里，闭包拿不到最新的 state。
+  const touch = useTouchLayout();
+  const [modifiers, setModifiers] = useState<KeyModifiers>(NO_MODIFIERS);
+  const modifiersRef = useRef<KeyModifiers>(NO_MODIFIERS);
+  const termRef = useRef<Terminal | null>(null);
+  const showToast = useAppStore((state) => state.showToast);
+
+  /** 切修饰键：Ctrl / Alt 一次性、Shift 锁定（口径在 lib/terminalKeypad）。 */
+  const toggleModifier = useCallback((modifier: KeyModifier) => {
+    const next = { ...modifiersRef.current, [modifier]: !modifiersRef.current[modifier] };
+    modifiersRef.current = next;
+    setModifiers(next);
+    // 焦点还给终端：软键盘留在终端上，不然点完修饰键就得再点一次终端才能打字。
+    termRef.current?.focus();
+  }, []);
+
+  /**
+   * 辅助键栏发出的一拍字节。
+   *
+   * 走 `term.input` 而不是直接拿 connection：与终端自己的输入同一条路
+   * （`onData` → `connection.sendInput`），一次性修饰键也在那里统一消费——
+   * 键栏按键与软键盘输入的处理只有一份。
+   */
+  const sendKey = useCallback((sequence: string) => {
+    const term = termRef.current;
+    if (!term) return;
+    term.input(sequence);
+    term.focus();
+  }, []);
+
+  /**
+   * 清屏：只清 xterm 自己的画面与 scrollback，**不发任何字节给 shell**。
+   *
+   * 与「往 PTY 发 `Ctrl+L`」是两件事：后者要求前台进程认这个键（`vim` / `tmux` 里
+   * 只是重画一遍），而且会把字节写进当前行。这里要的是「把已经滚过去的输出抹掉」，
+   * 只有终端自己能做。参考项目 `terminal` 的顶栏「清屏」也是 `term.clear()`。
+   */
+  const clearScreen = () => {
+    const term = termRef.current;
+    if (!term) return;
+    term.clear();
+    term.focus();
+  };
+
+  /**
+   * 粘贴：读系统剪贴板 → `term.paste()`。
+   *
+   * **不要自己拼字符串再 `sendInput`**：`term.paste()` 会把换行归一成 `\r`、按前台
+   * 程序的 bracketed paste 模式加 `ESC[200~` / `ESC[201~` 边界，与桌面端
+   * Cmd/Ctrl+V（xterm 自己的 `handlePasteEvent`）走的是同一个函数，最后仍经
+   * `onData` 发出去。自己拼的话多行粘贴会被糊成一行、或者被 shell 逐行执行。
+   */
+  const pasteClipboard = async () => {
+    const term = termRef.current;
+    if (!term) return;
+    let text: string | null = null;
+    try {
+      // http 部署（非安全上下文，本项目的典型访问方式）里 `navigator.clipboard`
+      // 整个缺席；被拒（未授权 / 用户拒绝）时 `readText()` 直接 reject。
+      text = (await navigator.clipboard?.readText?.()) ?? null;
+    } catch {
+      text = null;
+    }
+    if (text) term.paste(text);
+    else if (text === null) {
+      // 读不到就得说出口，并把焦点还给终端——系统键盘的「粘贴」只在终端有焦点时可用。
+      // 剪贴板确实是空的（`""`）不弹提示，那不是失败。
+      showToast(t("读不到剪贴板内容，请用系统键盘的「粘贴」", "Couldn't read the clipboard — paste from the keyboard instead"));
+    }
+    term.focus();
+  };
 
   useEffect(() => {
     const host = hostRef.current;
@@ -90,11 +176,21 @@ function TerminalSession({ cwd, active }: { cwd: string; active: boolean }) {
       scrollback: 5000,
       convertEol: false,
       allowTransparency: false,
+      // Unicode 11 的 `term.unicode` 是 proposed API：不开这个开关，`loadAddon` 会直接抛
+      // `You must set the allowProposedApi option to true`（实测）。
+      allowProposedApi: true,
       theme: currentTheme(),
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
+    try {
+      term.loadAddon(new Unicode11Addon());
+      term.unicode.activeVersion = "11";
+    } catch {
+      // 拿不到就退回默认的 Unicode 6 宽度表，终端照常可用。
+    }
     term.open(host);
+    termRef.current = term;
 
     // 触摸滚动：xterm 6 的 viewport 不是原生滚动容器，库里也没有任何东西把手势
     // 接到 `scrollLines()` 上（见 lib/terminalTouch 顶部）。桌面端拿不到 touch 事件，
@@ -135,8 +231,46 @@ function TerminalSession({ cwd, active }: { cwd: string; active: boolean }) {
     });
     connection.connect();
 
-    const inputSub = term.onData((data) => connection.sendInput(data));
+    // 输入法补发的判重窗口：记下「已经发给 PTY 的内容」，`lib/terminalIme` 用它判断
+    // xterm 到底有没有把候选字发出去（判据必须按拼接比对，理由见那个文件的头部）。
+    const sentRing: string[] = [];
+    let sentTotal = 0;
+    const recordSent = (data: string) => {
+      sentRing.push(data);
+      sentTotal += 1;
+      if (sentRing.length > 64) sentRing.shift();
+    };
+    const sentSince = (mark: number) => {
+      const base = sentTotal - sentRing.length;
+      return sentRing.slice(Math.max(0, mark - base)).join("");
+    };
+
+    const inputSub = term.onData((data) => {
+      const sealed = applyOneShotModifiers(data, modifiersRef.current);
+      if (sealed.consumed) {
+        // 一次性修饰键：发出一个字符就复位。**Shift 不在这里复位**——它是键栏的
+        // 「上档锁定」，要一直有效到再点一次 Shift（软键盘自己的 Shift 不经过这里）。
+        const next = { ...modifiersRef.current, ctrl: false, alt: false };
+        modifiersRef.current = next;
+        setModifiers(next);
+      }
+      recordSent(sealed.data);
+      connection.sendInput(sealed.data);
+    });
     const resizeSub = term.onResize(({ cols, rows }) => connection.resize(cols, rows));
+
+    // 中文输入：xterm 的组合提交在部分输入法上是空串（见 `lib/terminalIme` 顶部），
+    // 这里补发它漏掉的候选字；组合期间再让 xterm 忽略物理键盘（第三方键盘会拿替代码
+    // 发 `keydown`，把「、」打成 `\`）。
+    const textarea = host.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea");
+    const detachIme = textarea
+      ? attachTerminalIme(textarea, {
+          send: (text) => connection.sendInput(text),
+          mark: () => sentTotal,
+          sentSince,
+        })
+      : () => {};
+    const detachImeGuard = textarea ? installCompositionKeyGuard(term, textarea) : () => {};
 
     const observer = new ResizeObserver(() => {
       window.clearTimeout(resizeTimer);
@@ -159,9 +293,12 @@ function TerminalSession({ cwd, active }: { cwd: string; active: boolean }) {
       observer.disconnect();
       themeObserver.disconnect();
       detachTouchScroll();
+      detachIme();
+      detachImeGuard();
       inputSub.dispose();
       resizeSub.dispose();
       fitRef.current = null;
+      termRef.current = null;
       connection.close();
       term.dispose();
     };
@@ -180,6 +317,9 @@ function TerminalSession({ cwd, active }: { cwd: string; active: boolean }) {
     setPhase("connecting");
     setMessage("");
     setExitCode(null);
+    // 重开的是一个新 shell：挂着的修饰键不能带过去（上档锁定也一样）。
+    modifiersRef.current = NO_MODIFIERS;
+    setModifiers(NO_MODIFIERS);
     setRun((n) => n + 1);
   };
 
@@ -196,8 +336,6 @@ function TerminalSession({ cwd, active }: { cwd: string; active: boolean }) {
             : phase === "unsupported"
               ? t("当前平台不支持终端", "Terminal unsupported")
               : t("终端错误", "Terminal error");
-  const dot = phase === "open" ? "bg-ok" : phase === "connecting" ? "bg-warn" : "bg-danger";
-
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="relative min-h-0 flex-1 bg-canvas">
@@ -221,26 +359,52 @@ function TerminalSession({ cwd, active }: { cwd: string; active: boolean }) {
       </div>
       {/* 底栏在移动端是屏幕最下面那一行：不留安全区的话 Home Indicator 会压在
           「已连接 / shell / 目录」这行字上（iPhone 上直接看不见一半）。桌面端
-          `env()` 为 0，`md:pb-1` 只是把 4px 的内边距写回去，与原来一致。 */}
-      <div className="shrink-0 border-t border-line px-2 pb-[calc(env(safe-area-inset-bottom,0px)+4px)] pt-1 text-[9.5px] text-faint pointer-coarse:text-[11px] md:pb-1">
+          `env()` 为 0，`md:pb-1` 只是把 4px 的内边距写回去，与原来一致。
+          **触屏上它不是最下面那一行**——辅助键栏在它下面（那是拇指够得着的位置），
+          安全区随之交给键栏，这里退回普通内边距，否则两条安全区叠成一条白缝。 */}
+      <div
+        className={`shrink-0 border-t border-line px-2 pt-1 text-[9.5px] text-faint pointer-coarse:text-[11px] ${
+          touch ? "pb-1" : "pb-[calc(env(safe-area-inset-bottom,0px)+4px)] md:pb-1"
+        }`}
+      >
         <div className="flex items-center gap-1.5">
-          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} />
           <span className="shrink-0">{statusText}</span>
           {shell && <span className="min-w-0 truncate font-mono" title={shell}>{shell.split("/").pop()}</span>}
-          <span className="ml-auto shrink-0 font-mono" title={cwd}>
-            {cwd.split("/").pop() || cwd}
-          </span>
-          <button
-            type="button"
-            onClick={restart}
-            className="shrink-0 rounded p-1 hover:bg-black/5 hover:text-ink pointer-coarse:p-1.5"
-            aria-label={t("重启终端", "Restart terminal")}
-            title={t("重启终端", "Restart terminal")}
-          >
-            <IconRetry size={11} className="pointer-coarse:h-[14px] pointer-coarse:w-[14px]" />
-          </button>
+          <div className="ml-auto flex shrink-0 items-center gap-0.5">
+            <button
+              type="button"
+              onClick={clearScreen}
+              className="shrink-0 rounded p-1 hover:bg-black/5 hover:text-ink pointer-coarse:p-1.5"
+              aria-label={t("清屏", "Clear")}
+              title={t("清屏（只清这一屏，不结束 shell）", "Clear the screen (the shell keeps running)")}
+            >
+              <IconClear size={11} className="pointer-coarse:h-[14px] pointer-coarse:w-[14px]" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void pasteClipboard()}
+              className="shrink-0 rounded p-1 hover:bg-black/5 hover:text-ink pointer-coarse:p-1.5"
+              aria-label={t("粘贴", "Paste")}
+              title={t("粘贴到终端", "Paste into the terminal")}
+            >
+              <IconPaste size={11} className="pointer-coarse:h-[14px] pointer-coarse:w-[14px]" />
+            </button>
+            <button
+              type="button"
+              onClick={restart}
+              className="shrink-0 rounded p-1 hover:bg-black/5 hover:text-ink pointer-coarse:p-1.5"
+              aria-label={t("重启终端", "Restart terminal")}
+              title={t("重启终端", "Restart terminal")}
+            >
+              <IconRetry size={11} className="pointer-coarse:h-[14px] pointer-coarse:w-[14px]" />
+            </button>
+          </div>
         </div>
       </div>
+      {/* 触屏辅助键栏：ESC / Tab / 修饰键 / 方向键 / 符号（见 TerminalKeybar 顶部）。
+          只在触屏布局下渲染，判据是「有没有触屏」而不是「窗口有多宽」——iPad 的
+          宽度 ≥ md 断点，按宽度收起来等于大屏触屏上什么都不给。 */}
+      {touch && <TerminalKeybar modifiers={modifiers} onKey={sendKey} onToggle={toggleModifier} />}
     </div>
   );
 }
