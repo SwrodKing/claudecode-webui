@@ -35,6 +35,7 @@ const sample: PublicSettings = {
   ],
   selected: { provider: "gw", model: "cn:deepseek" },
   permission_mode: "default",
+  permission_mode_no_sandbox: "default",
   auto_compact_window: "",
   disable_unknown_model_window: false,
   path: "/tmp/settings.json",

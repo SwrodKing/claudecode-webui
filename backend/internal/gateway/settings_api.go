@@ -247,11 +247,12 @@ type sandboxReq struct {
 // 与改代理同一条路（`restartAllSessions`）：沙箱配置是 claude 的**进程启动参数**
 // （`--settings` 里的 sandbox 段），没有控制请求能改它。
 //
-// 默认权限跟着收敛**只在必要时**：两套档位集合不一样（见 manager.sandboxFor 与
-// lib/permissionModes），关掉沙箱后留着 `workspaceEdit` 的话，它不在「原生那套」
-// 里，权限菜单只能显示一个回落值，而下次新建会话仍按它起——成了「工作区内修改
-// 却没有沙箱」的怪档。但**两套都有的档位不许动**：用户显式选了「计划」，切一下
-// 沙箱就被改成「工作区内修改」，那是把他的选择吃掉了。
+// 默认权限**不再跟着开关收敛**：两份默认现在各存各的（沙箱开一份、关一份，见
+// settings.DefaultPermissionMode*），切开关只挑用哪一份，不改任何一份。
+//
+// 以前是合一并且在这里收敛的（`manager.ResolveDefaultPermissionMode`），代价是
+// 用户的选择会被吃掉：关一次沙箱再打开，落在另一套里的档位全变成回落值；而且
+// 「没设过」与「设成了回落值」分不开，全新部署的默认值也就不由设置说了算。
 func (s *Server) handleApplySandbox(w http.ResponseWriter, r *http.Request) {
 	var req sandboxReq
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req); err != nil {
@@ -269,11 +270,7 @@ func (s *Server) handleApplySandbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	perm := manager.ResolveDefaultPermissionMode(s.d.Settings.Get().PermissionMode, req.Enabled)
-	pub, err := s.d.Settings.Apply(settings.Patch{
-		SandboxEnabled: &req.Enabled,
-		PermissionMode: &perm,
-	})
+	pub, err := s.d.Settings.Apply(settings.Patch{SandboxEnabled: &req.Enabled})
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusBadRequest)
 		return

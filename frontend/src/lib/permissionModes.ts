@@ -117,14 +117,40 @@ export function resolvePermissionMode(mode: string | undefined, sandboxEnabled: 
 }
 
 /**
- * 每一套档位的**默认值**：新装、或者刚切换沙箱开关时落到哪一档。
+ * 每一套档位的**内置默认值**：全新部署（用户从没在设置里动过这一套）时用哪一档。
  *
  * 不是「列表第一项」——那会把「仅查看」当默认，新对话一开就不能改文件。
  * 沙箱开着时默认「工作区内修改」（这正是加沙箱的用意：工作区内别问），
  * 关掉时退回 CLI 原生的 `default`（每步都问）。
+ *
+ * **两份默认各存各的**（`settings.permission_mode` / `permission_mode_no_sandbox`），
+ * 与后端 `settings.DefaultPermissionMode` 是同一对值。切换沙箱开关**不动任何一份**
+ * ——以前合一并收敛，用户显式选过的档位会被回落值吃掉。
  */
 export function defaultPermissionMode(sandboxEnabled: boolean): string {
   return sandboxEnabled ? "workspaceEdit" : "default";
+}
+
+/**
+ * 新建会话该用哪一档：**按当前沙箱开关取对应的那一份默认**。
+ *
+ * `settings` 的这两份都由后端解析成确定值（存过的优先，否则那一套的内置默认，
+ * 见 `settings.Public`），所以这里只需要挑一份、再按**那一套的集合**回落一次。
+ *
+ * 为什么必须按开关挑：沙箱关掉之后 `permission_mode` 里躺着的可能是
+ * `workspaceEdit` / `readOnly`——它们靠沙箱实现，此刻不可用。拿它当默认会显示成
+ * 回落值，而下一次新建会话仍按它起（成了「工作区内修改却没有沙箱」的怪档）。
+ *
+ * **按开关挑，不按「依赖装没装上」挑**：开关是用户的选择，缺 bwrap 是环境事实；
+ * 后者走 `resolvePermissionMode` 的可用性回落（调用方那一层），不该把用户为沙箱
+ * 那套选好的档位换成另一套的名字。
+ */
+export function newSessionPermissionMode(
+  settings: { permission_mode?: string; permission_mode_no_sandbox?: string } | null | undefined,
+  sandboxEnabled: boolean,
+): string {
+  const raw = sandboxEnabled ? settings?.permission_mode : settings?.permission_mode_no_sandbox;
+  return resolvePermissionMode(raw, sandboxEnabled);
 }
 
 /** 组合档 → CLI 原生档（与后端 `session.ClaudePermissionMode` 同一张表）。 */
@@ -164,7 +190,7 @@ export function foldReportedMode(reported: string | undefined, wanted: string | 
  * 「沙箱那一半变了没有」：
  *   - 仅查看 = dontAsk + denyWrite[工作区]，是**另一套沙箱**；
  *   - 工作区内修改 = acceptEdits + 沙箱自动放行；
- *   - 计划 / 完全权限 / 原生那几档都不带沙箱（完全权限甚至要跳出它）。
+ *   - 计划 / 完全权限（沙箱关着时叫「跳过权限」）/ 原生那几档都不带沙箱。
  * 「计划 → 完全权限」这种切换指纹相同，发个控制请求就够了，不必打断一轮。
  *
  * 与后端 `manager.sandboxFor` 的判断保持一致——那边决定怎么起进程，这边只决定
@@ -186,14 +212,18 @@ export function sandboxProfile(mode: string): string {
  *
  * 沙箱那两档的差别**只在越界时怎么处置**，必须说清，否则「仅查看」和
  * 「工作区内修改」看起来只是两个名字。
+ *
+ * `sandboxEnabled` 只影响 `bypassPermissions` 那一行：沙箱生效时它确实「跳出沙箱」，
+ * 没生效时就没有沙箱可跳——那句话说出去是假的（界面在说一件进程做不到的事）。
+ * 调用方按 `sandboxModesUsable` 传（开关开 **且** 依赖真的装上）。
  */
-export function permissionModeHint(mode: string, locale: Locale = "zh"): string {
+export function permissionModeHint(mode: string, locale: Locale = "zh", sandboxEnabled = true): string {
   const zh: Record<string, string> = {
     readOnly: "能看能跑只读命令，写文件会被拒绝",
     workspaceEdit: "工作区内改文件、跑命令都不问；越界时问你",
     plan: "先给方案，确认后才动手",
     dontAsk: "只执行已允许的操作，其余直接拒绝",
-    bypassPermissions: "跳过所有权限检查，也跳出沙箱",
+    bypassPermissions: sandboxEnabled ? "跳过所有权限检查，也跳出沙箱" : "跳过所有权限检查，什么都不过审批",
     default: "每次改动都问",
     acceptEdits: "改文件不问，跑命令仍要问",
   };
@@ -202,17 +232,26 @@ export function permissionModeHint(mode: string, locale: Locale = "zh"): string 
     workspaceEdit: "Edit and run commands inside the workspace without asking; asks when it goes outside",
     plan: "Plan first, act after you approve",
     dontAsk: "Runs only what your settings allow; everything else is denied",
-    bypassPermissions: "Skips every check, including the sandbox",
+    bypassPermissions: sandboxEnabled
+      ? "Skips every check, including the sandbox"
+      : "Skips every permission check, nothing is approved by a person",
     default: "Asks before every change",
     acceptEdits: "Edits without asking; commands still ask",
   };
   return (locale === "en" ? en : zh)[mode] ?? "";
 }
 
-/** 二次确认弹窗的标题与一句话说明（按模式区分，别让用户猜）。 */
+/**
+ * 二次确认弹窗的标题与一句话说明（按模式区分，别让用户猜）。
+ *
+ * `sandboxEnabled` 与 `permissionModeHint` 同一个参数、同一个理由：沙箱没生效时
+ * 那句「命令沙箱也不再启用」是假的（本来就没开），真正的风险只有一条——不再有人
+ * 过目。标题跟 `permissionLabel` 走同一个名字（没有沙箱时是「跳过权限」）。
+ */
 export function permissionModeWarning(
   mode: string,
   locale: Locale = "zh",
+  sandboxEnabled = true,
 ): { title: string; message: string } {
   if (mode === "dontAsk") {
     return locale === "en"
@@ -227,16 +266,29 @@ export function permissionModeWarning(
         };
   }
   if (mode === "bypassPermissions") {
-    return locale === "en"
+    if (locale === "en") {
+      return sandboxEnabled
+        ? {
+            title: 'Switch to "Full access"?',
+            message:
+              "Every permission check is skipped, the command sandbox is off too, and any command runs immediately — including outside the workspace. Only use this in a machine you fully trust.",
+          }
+        : {
+            title: 'Switch to "Bypass permissions"?',
+            message:
+              "Every permission check is skipped and any command runs immediately without asking anyone — including outside the workspace. Only use this in a machine you fully trust.",
+          };
+    }
+    return sandboxEnabled
       ? {
-          title: 'Switch to "Bypass permissions"?',
+          title: "切换到「完全权限」？",
           message:
-            "Every permission check is skipped, the command sandbox is off too, and any command runs immediately — including outside the workspace. Only use this in a machine you fully trust.",
+            "所有权限检查都会被跳过，命令沙箱也不再启用，任何命令都会立刻执行（包括工作区之外）。请只在完全信任的机器上使用。",
         }
       : {
           title: "切换到「跳过权限」？",
           message:
-            "所有权限检查都会被跳过，命令沙箱也不再启用，任何命令都会立刻执行（包括工作区之外）。请只在完全信任的机器上使用。",
+            "所有权限检查都会被跳过，任何命令都会立刻执行（包括工作区之外），不会再有人过目。请只在完全信任的机器上使用。",
         };
   }
   return { title: "", message: "" };

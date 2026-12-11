@@ -870,10 +870,16 @@ func TestApplySandboxRestartsLiveSessions(t *testing.T) {
 	if body.Settings.SandboxEnabled {
 		t.Fatal("开关应落成 false")
 	}
-	// 默认权限一起改：关掉沙箱之后停着 workspaceEdit 的话，它不在原生那套集合里，
-	// 权限菜单只能显示回落值，而下一次新建会话仍按它起。
-	if got := body.Settings.PermissionMode; got != "default" {
-		t.Fatalf("permission_mode = %q, want default", got)
+	// **两份默认各存各的**：切开关不动任何一份。沙箱开着那一份仍是 workspaceEdit
+	// （用户/内置默认），关掉之后用的是另一份，此刻是它的内置默认 default。
+	//
+	// 以前是合一并在这里收敛的，代价是「关一次沙箱再打开」就把用户选的档位换成了
+	// 回落值；而且「没设过」与「设成了回落值」分不开。
+	if got := body.Settings.PermissionMode; got != "workspaceEdit" {
+		t.Fatalf("沙箱那份默认不该被开关改掉: permission_mode = %q, want workspaceEdit", got)
+	}
+	if got := body.Settings.PermissionModeNoSandbox; got != "default" {
+		t.Fatalf("permission_mode_no_sandbox = %q, want default", got)
 	}
 	if len(mgr.closed) != 1 || mgr.closed[0] != id {
 		t.Fatalf("旧会话应被关闭: %v", mgr.closed)
@@ -881,7 +887,7 @@ func TestApplySandboxRestartsLiveSessions(t *testing.T) {
 	if len(mgr.resumed) != 1 || mgr.resumed[0] != id {
 		t.Fatalf("应按原对话 id 恢复: %v", mgr.resumed)
 	}
-	// 档位跟着对话走，而不是跟着刚被改掉的全局默认（这里会变成 default）。
+	// 档位跟着对话走，不是跟着全局默认。
 	if mgr.lastPermissionMode != "workspaceEdit" {
 		t.Fatalf("重开应沿用对话记录的档位，得到 %q", mgr.lastPermissionMode)
 	}
@@ -906,31 +912,47 @@ func TestApplySandboxWithoutRestartKeepsSessions(t *testing.T) {
 	}
 }
 
-// 关掉沙箱时默认权限只在**它不在原生那套里**时才回落：用户显式选了「计划」，
-// 切一下沙箱就被改成「工作区内修改」/「默认模式」等于把他的选择吃掉了。
-func TestApplySandboxKeepsSharedPermissionMode(t *testing.T) {
-	for _, tc := range []struct{ from, want string }{
-		{"plan", "plan"},
-		{"bypassPermissions", "bypassPermissions"},
-		{"workspaceEdit", "default"},
-		{"readOnly", "default"},
+// 切换沙箱开关**不改任何一份默认权限**：两份各存各的（沙箱开一份、关一份），
+// 用户在这一套里显式选过的档位切到另一套再切回来仍然还在。
+//
+// 以前是合一并在切开关时收敛的：落在另一套里的档位被换成回落值，用户的选择被吃掉。
+func TestApplySandboxKeepsSeparateDefaults(t *testing.T) {
+	for _, tc := range []struct{ stored string }{
+		{"plan"},
+		{"bypassPermissions"},
+		{"workspaceEdit"},
+		{"readOnly"},
 	} {
 		srv, _ := newTestServer(t, "")
-		if _, err := srv.d.Settings.Apply(settings.Patch{PermissionMode: &tc.from}); err != nil {
+		// 用户显式在「沙箱开着」那一行选了 tc.stored。
+		if _, err := srv.d.Settings.Apply(settings.Patch{PermissionMode: &tc.stored}); err != nil {
 			t.Fatal(err)
 		}
 		rec := httptest.NewRecorder()
 		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/sandbox/config",
 			strings.NewReader(`{"enabled":false,"restart":false}`)))
 		if rec.Code != http.StatusOK {
-			t.Fatalf("%s: code = %d: %s", tc.from, rec.Code, rec.Body.String())
+			t.Fatalf("%s: code = %d: %s", tc.stored, rec.Code, rec.Body.String())
 		}
 		var body struct {
 			Settings settings.Public `json:"settings"`
 		}
 		_ = json.Unmarshal(rec.Body.Bytes(), &body)
-		if body.Settings.PermissionMode != tc.want {
-			t.Fatalf("%s → %s，want %s", tc.from, body.Settings.PermissionMode, tc.want)
+		// 沙箱那一份原样保留（切开关不动它）。
+		if body.Settings.PermissionMode != tc.stored {
+			t.Fatalf("%s: 沙箱那份被改成了 %s", tc.stored, body.Settings.PermissionMode)
+		}
+		// 关掉之后用的是另一份：那一槽从没设过，所以是那一套的内置默认（default）。
+		if body.Settings.PermissionModeNoSandbox != "default" {
+			t.Fatalf("%s → no_sandbox = %s，want default", tc.stored, body.Settings.PermissionModeNoSandbox)
+		}
+		// 再打开：沙箱那份仍是原值，没被吃掉。
+		rec = httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/sandbox/config",
+			strings.NewReader(`{"enabled":true,"restart":false}`)))
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		if body.Settings.PermissionMode != tc.stored {
+			t.Fatalf("%s: 重新打开沙箱后那份变成了 %s", tc.stored, body.Settings.PermissionMode)
 		}
 	}
 }

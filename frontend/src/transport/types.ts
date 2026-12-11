@@ -491,7 +491,23 @@ export interface Selection {
 export interface PublicSettings {
   providers: PublicProvider[];
   selected: Selection;
+  /**
+   * **沙箱开着时**新建会话的默认权限档位（后端已解析成确定值：存过的优先，否则
+   * 那一套的内置默认 `workspaceEdit`）。
+   *
+   * 只在设置页「默认权限」里改；**对话里切档不写它**——那份逐对话的记录在
+   * `conversations.json` 的 `permission_mode` 上。写全局的话，在一条对话里切一次
+   * 就把「新建对话时用哪一档」一起改了（用户报的正是这个）。
+   */
   permission_mode: string;
+  /**
+   * **沙箱关掉时**新建会话的默认权限档位（默认 `default`）。
+   *
+   * 与 `permission_mode` 各自独立保存：两套可选的档位集合不同（见
+   * `lib/permissionModes`），合成一份就得在切开关时收敛、把用户显式选过的档位
+   * 换成回落值。切开关只决定**用哪一份**，不改任何一份。
+   */
+  permission_mode_no_sandbox: string;
   /**
    * 命令沙箱开关（默认开启）。
    *

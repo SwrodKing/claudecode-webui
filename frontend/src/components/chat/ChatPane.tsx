@@ -14,7 +14,7 @@ import { PermissionPanel } from "../permission/PermissionPanel";
 import { AskUserQuestionPanel } from "../permission/AskUserQuestionPanel";
 import type { CommandInfo, ModelSpec, PermissionPayload } from "../../transport/types";
 import { conversationTitle } from "../../lib/labels";
-import { foldReportedMode, resolvePermissionMode, sandboxModesUsable } from "../../lib/permissionModes";
+import { foldReportedMode, resolvePermissionMode, sandboxModesUsable, newSessionPermissionMode } from "../../lib/permissionModes";
 import { workspaceFor } from "../../lib/conversations";
 import { waitingConversations, waitingNoticeParts } from "../../lib/attention";
 import { canRevealInFnos, fnosHostAvailable } from "../../lib/fnos";
@@ -116,6 +116,9 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   const interrupt = useAppStore((s) => s.interrupt);
   const selectModel = useAppStore((s) => s.selectModel);
   const setPermissionMode = useAppStore((s) => s.setPermissionMode);
+  // 新对话页上临时选过的权限档位（只作用于这一次新建，见 `newChatPermission`）。
+  // 订阅而不是 getState：在那一页上换档要立刻反映到下拉的选中项。
+  const newChatPermission = useAppStore((s) => s.newChatPermission);
   const replyPermission = useAppStore((s) => s.replyPermission);
   const info = useAppStore((s) => s.info);
   const openWorkspaceInFiles = useAppStore((s) => s.openWorkspaceInFiles);
@@ -375,23 +378,31 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   // 不是设置里的全局默认。两者本来就允许不同——默认只决定新建时用哪一档。
   // 用全局默认的话，在 A 里选「仅查看」而全局默认是别的档时，折不出来、
   // 选中项就空了（用户截图报的正是这个）。
+  //
+  // 新对话页（草稿态、还没有 id）另有一份**临时选择**（`newChatPermission`）：
+  // 用户在那一页上换档，只作用于这一次新建，不写设置（见 `setPermissionMode`）。
+  // 没有它的话，这一页上换过的档位在 UI 上无处可读，下拉会退回设置里的默认值。
+  //
+  // 两份默认里该取哪一份由沙箱**开关**决定（`newSessionPermissionMode`）：关掉
+  // 沙箱后 `settings.permission_mode` 里躺着的 `workspaceEdit` 无从兑现，拿它当
+  // 默认会显示成回落值、而下一次新建仍按它起。缺依赖是另一回事——那由下面
+  // `resolvePermissionMode` 的可用性回落兜住，不该把用户为沙箱那套选的档位
+  // 换成另一套的名字。
+  const sandboxOn = settings?.sandbox_enabled ?? true;
+  const usable = sandboxModesUsable(sandboxOn, sandbox?.available);
   const wantedMode = conversation?.permission_mode;
+  const draftWanted = newChat && activeId === null ? newChatPermission : null;
+  const defaultMode = newSessionPermissionMode(settings, sandboxOn);
   const mode = activeId
-    ? foldReportedMode(modes[activeId] ?? init?.current_permission_mode, wantedMode) ||
-      wantedMode ||
-      settings?.permission_mode ||
-      ""
-    : (settings?.permission_mode ?? "");
+    ? foldReportedMode(modes[activeId] ?? init?.current_permission_mode, wantedMode) || wantedMode || defaultMode || ""
+    : draftWanted || defaultMode || "";
   // 最后再按**当前可用的那套集合**回落一次：沙箱被关掉（或依赖没装上）之后，
   // 一条老对话记录里仍可能是 `workspaceEdit` / `readOnly`，而菜单里已经没有它们
   // ——`Select` 拿到列表外的 value 就不显示选中项，下拉看上去是空的。
   //
   // 回落只影响**显示**，不回写记录：用户把沙箱关掉之后再打开，这条对话仍然按它
   // 原来那一档起来（那才是他当初的选择）。
-  const shownMode = resolvePermissionMode(
-    mode,
-    sandboxModesUsable(settings?.sandbox_enabled ?? true, sandbox?.available),
-  );
+  const shownMode = resolvePermissionMode(mode, usable);
 
   const modelOptions = useMemo(() => modelOptionsFromSettings(settings), [settings]);
   /**

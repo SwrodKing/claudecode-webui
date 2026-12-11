@@ -133,6 +133,20 @@ export function CliSettings() {
   // 默认权限：档位集合与可用性跟「命令沙箱」同一套（见 lib/permissionModes），
   // 所以这两行在这一页里紧挨着——沙箱关掉之后那两档就不在菜单里了。
   const sandboxUsable = sandboxModesUsable(settings?.sandbox_enabled ?? true, sandbox?.available);
+  /**
+   * 这一行改的是**当前开关状态对应那一份**默认档位。
+   *
+   * 两份各存各的（`permission_mode` = 沙箱开、`permission_mode_no_sandbox` = 沙箱关，
+   * 见 settings.DefaultPermissionMode*）：切开关**不动任何一份**，所以用户显式选过
+   * 的档位不会被回落值吃掉，切回去还是原来那一档。
+   *
+   * 以前只有一份、切换开关时在后端收敛，代价是「关一次沙箱再打开」就把用户选的
+   * 档位换成了回落值；而且「没设过」与「设成了回落值」分不开，全新部署的默认值
+   * 实际落在 CLI 的 `default`（每条命令都问），与这里显示的「工作区内修改」不一致。
+   */
+  const permissionField = (settings?.sandbox_enabled ?? true) && sandbox?.available !== false
+    ? ("permission_mode" as const)
+    : ("permission_mode_no_sandbox" as const);
   // 沙箱关掉时后端不加 Bash 前缀规则（见 cmd/ccweb/main.go 的注入点）：没有沙箱时
   // 一份 allow 规则就是「免审批 + 无隔离」。这里只是让界面如实说这件事。
   const sandboxOff = !(settings?.sandbox_enabled ?? true) || sandbox?.available === false;
@@ -144,9 +158,9 @@ export function CliSettings() {
    * `permissionModeWarning`），只是确认文案说「设为默认」而不是「切换」。
    */
   const changeDefaultMode = async (next: string) => {
-    const current = settings?.permission_mode ?? "";
+    const current = settings?.[permissionField] ?? "";
     if (next !== current && isDangerousPermissionMode(next)) {
-      const warn = permissionModeWarning(next, locale);
+      const warn = permissionModeWarning(next, locale, sandboxUsable);
       const ok = await askConfirm({
         title: warn.title,
         message: warn.message,
@@ -156,7 +170,7 @@ export function CliSettings() {
       });
       if (!ok) return;
     }
-    await save({ permission_mode: next });
+    await save({ [permissionField]: next });
   };
 
   /**
@@ -256,34 +270,43 @@ export function CliSettings() {
         <SettingRow
           title={t("默认权限", "Default permission")}
           desc={t(
-            "新建会话时使用的权限模式。",
-            "Permission mode for new sessions.",
+            sandboxOff
+              ? "沙箱关闭时新建会话使用的权限模式（与沙箱开启时的那一份分开保存）。"
+              : "沙箱开启时新建会话使用的权限模式（与沙箱关闭时的那一份分开保存）。",
+            sandboxOff
+              ? "Permission mode for new sessions while the sandbox is off (stored separately from the sandbox-on value)."
+              : "Permission mode for new sessions while the sandbox is on (stored separately from the sandbox-off value).",
           )}
         >
-          <Select
-            variant="pill"
-            ariaLabel={t("默认权限", "Default permission")}
-            // 默认值可能停在另一套集合里的档位（例如关掉沙箱后仍是「工作区内修改」），
-            // 那时要回落默认档，否则下拉会显示一个列表里没有的项。
-            // **`plan` 例外**：撤出菜单后老配置里可能还躺着它，如实显示而不是折成
-            // 别的档（见 resolvePermissionMode 的注释）。
-            value={resolvePermissionMode(settings?.permission_mode, sandboxUsable)}
-            onChange={(next) => void changeDefaultMode(next)}
-            // 图标与对话框里那一份是同一套（`permissionModeIcon`）：两处菜单摆在一起时
-            // 同一档就得是同一个形状，否则「仅查看」在两个入口看起来像两件东西。
-            leading={permissionModeIcon(resolvePermissionMode(settings?.permission_mode, sandboxUsable), 13)}
-            options={permissionModeOptionsFor(
-              resolvePermissionMode(settings?.permission_mode, sandboxUsable),
-              sandboxUsable,
-            ).map((m) => ({
-              value: m,
-              label: permissionLabel(m, locale),
-              hint: permissionModeHint(m, locale),
-              icon: permissionModeIcon(m),
-              danger: isDangerousPermissionMode(m),
-            }))}
-            menuWidth={240}
-          />
+          {(() => {
+            // 两份默认各存各的，这一行显示 / 保存的是**当前开关对应那一份**
+            // （`permissionField`，见上面那段注释）。切换沙箱不动任何一份。
+            const shown = resolvePermissionMode(settings?.[permissionField], sandboxUsable);
+            return (
+              <Select
+                variant="pill"
+                ariaLabel={t("默认权限", "Default permission")}
+                // 存下来的值可能不在这一套集合里（迁移后的老配置、手改的配置文件），
+                // 那时要回落这一套的默认档，否则下拉会显示一个列表里没有的项。
+                // **`plan` 例外**：撤出菜单后老配置里可能还躺着它，如实显示而不是折成
+                // 别的档（见 resolvePermissionMode 的注释）。
+                value={shown}
+                onChange={(next) => void changeDefaultMode(next)}
+                // 图标与对话框里那一份是同一套（`permissionModeIcon`）：两处菜单摆在一起时
+                // 同一档就得是同一个形状，否则「仅查看」在两个入口看起来像两件东西。
+                leading={permissionModeIcon(shown, 13)}
+                options={permissionModeOptionsFor(shown, sandboxUsable).map((m) => ({
+                  value: m,
+                  label: permissionLabel(m, locale, sandboxUsable),
+                  // 说明里的「跳出沙箱」只在真的有沙箱时才成立（见 `permissionModeHint`）。
+                  hint: permissionModeHint(m, locale, sandboxUsable),
+                  icon: permissionModeIcon(m),
+                  danger: isDangerousPermissionMode(m),
+                }))}
+                menuWidth={240}
+              />
+            );
+          })()}
         </SettingRow>
 
         {/* 命令沙箱：claude 的权限模式是按「命令种类」判的，acceptEdits 只放行文件类

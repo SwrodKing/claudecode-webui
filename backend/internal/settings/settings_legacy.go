@@ -81,3 +81,59 @@ func clearLegacy(s *Settings) {
 	s.LegacyOpus, s.LegacySonnet, s.LegacyHaiku = "", "", ""
 	s.LegacyPath, s.LegacyKnown = "", ""
 }
+
+// migratePermissionModes 把「只有一份默认权限」的老配置搬到「沙箱开 / 关各一份」。
+//
+// 老版本的 `permission_mode` 同时扮演两个角色：既是设置页那一行的值，也是切换
+// 沙箱开关时被 `manager.ResolveDefaultPermissionMode` 收敛走的那一份。所以读到
+// 一份老值时**无法**分清它是「沙箱开着时选的」还是「关着时选的」——只能按当前
+// 开关落到对应那一槽，另一槽留空（= 从没设过，按内置默认起）。
+//
+// **是「搬」不是「拷」**：老值落到「关」那一槽之后，要从「开」那一槽清掉。留着
+// 就是把一条原生档位（`acceptEdits`）当成了沙箱那套的默认值——下拉显示回落值，
+// 而新建会话按 `acceptEdits` 起（看着像「接受编辑」，实际还带着沙箱的自动放行）。
+//
+// 值本身也要按目标那一套收敛一次：老配置里可能躺着 `workspaceEdit` 而沙箱关着
+// （反过来也一样），那是「工作区内修改却没有沙箱」的怪档。
+func migratePermissionModes(s *Settings) {
+	if strings.TrimSpace(s.PermissionMode) == "" {
+		return // 从没设过：两槽都留空，按各套的内置默认起
+	}
+	// 开关没设过时按默认（开启）算。
+	if SandboxEnabledValue(s.SandboxEnabled) {
+		return // 老值天然就是「沙箱开着」那一槽，不用搬
+	}
+	if strings.TrimSpace(s.PermissionModeNoSandbox) != "" {
+		return // 已经分槽过了，别覆盖
+	}
+	s.PermissionModeNoSandbox = resolveSandboxPermissionMode(strings.TrimSpace(s.PermissionMode), false)
+	s.PermissionMode = ""
+}
+
+// 两套可选的档位集合（与前端 lib/permissionModes 的 SANDBOX_PERMISSION_MODES /
+// NATIVE_PERMISSION_MODES 同一份名单，外加两套都认的 `plan`）。
+//
+// settings 不能 import manager（那边反过来 import 它），所以这里自己列一份用于
+// **迁移期的一次性收敛**。平时的新建路径不靠它判定——那里的回落由
+// `manager.normalizePermissionMode` 与界面那一层各自负责。
+var (
+	sandboxPermissionModes = map[string]bool{
+		"readOnly": true, "workspaceEdit": true, "plan": true, "bypassPermissions": true,
+	}
+	nativePermissionModes = map[string]bool{
+		"default": true, "acceptEdits": true, "dontAsk": true, "plan": true, "bypassPermissions": true,
+	}
+)
+
+// resolveSandboxPermissionMode 把一份档位收敛到某一套集合里（不在集合里就回落
+// 那一套的内置默认）。
+func resolveSandboxPermissionMode(mode string, sandboxEnabled bool) string {
+	set := nativePermissionModes
+	if sandboxEnabled {
+		set = sandboxPermissionModes
+	}
+	if set[mode] {
+		return mode
+	}
+	return DefaultPermissionMode(sandboxEnabled)
+}

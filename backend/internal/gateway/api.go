@@ -157,7 +157,15 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	// 「用户切了仅查看 → 空闲回收 → 重开」会退回全局默认，中间那一步静默失效，
 	// 而界面上什么都没变。
 	//
-	// 记录为空（老对话）才用请求里的值，与 mode 那段同一条规则。
+	// 记录为空（老对话 / 草稿态空对话）才用请求里的值，与 mode 那段同一条规则。
+	//
+	// 请求里那份要**先校验**：它现在真的会被前端用上（新对话页上临时选的那一档，
+	// 见 store.newChatPermission）。认不出的值交给 manager 会被静默折成 `default`
+	// ——用户以为自己选了「仅查看」，进程却在另一档上跑。挡在这里，界面还能收到 400。
+	if req.PermissionMode != "" && !manager.IsValidPermissionMode(req.PermissionMode) {
+		writeErr(w, "未知的权限档位: "+req.PermissionMode, http.StatusBadRequest)
+		return
+	}
 	permissionMode := req.PermissionMode
 	// 模型选择的优先级与模式 / 权限档位同一条：
 	//   ① 记录里有的（conversations.json 的 provider/model/effort）——这是这条对话

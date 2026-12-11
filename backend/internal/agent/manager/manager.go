@@ -188,7 +188,7 @@ func IsValidPermissionMode(mode string) bool {
 	return nativePermissionModes[mode]
 }
 
-// ResolveDefaultPermissionMode 在切换沙箱开关时决定默认权限该落到哪一档。
+// ResolveDefaultPermissionMode 把**某一套集合里**的档位收敛成能用的值。
 //
 // 规则就是前端 `lib/permissionModes.resolvePermissionMode` 那一条的镜像：
 // **当前值在目标那一套集合里就保留，否则回落那一套的默认档**
@@ -199,6 +199,10 @@ func IsValidPermissionMode(mode string) bool {
 // 反过来，落在另一套里的档位必须换掉：沙箱关掉之后还留着 `workspaceEdit`，就是
 // 「工作区内修改却没有沙箱」的怪档——它不在原生那套里，权限菜单只能显示一个回落值，
 // 而下次新建会话仍按它起。
+//
+// **切换沙箱开关时不再调它来改设置**：两份默认现在各存各的（见
+// settings.DefaultPermissionMode*），切开关不动任何一份，用户的选择不会被吃掉。
+// 它只在读到一份「不属于这一套」的值时才用得上——迁移后的老配置、手改的配置文件。
 func ResolveDefaultPermissionMode(current string, sandboxEnabled bool) string {
 	mode := normalizePermissionMode(current)
 	if sandboxEnabled {
@@ -841,20 +845,33 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 	if model == "" {
 		model = m.cfg.Model
 	}
-	if permissionMode == "" {
-		permissionMode = cfgSet.PermissionMode
-	}
-	if permissionMode == "" {
-		permissionMode = m.cfg.PermissionMode
-	}
-	// 本项目的两个档位（workspaceEdit / readOnly）原样保留，空串与不认识的值折成
-	// CLI 的 default，与加沙箱之前的行为一致。
-	permissionMode = normalizePermissionMode(permissionMode)
 	// 沙箱开关每次新建都现读：改完对下一次新建生效，与常驻会话数 / 空闲回收同一条规矩。
+	//
+	// **要在挑权限档位之前读**：默认权限现在沙箱开一份、关一份（见
+	// settings.DefaultPermissionModeFor），按哪一份起进程取决于这个开关。
 	sandboxEnabled := settings.DefaultSandboxEnabled
 	if m.store != nil {
 		sandboxEnabled = m.store.SandboxEnabled()
 	}
+	if permissionMode == "" {
+		// 两份默认各管一边，用哪一份跟着沙箱开关走（见 settings.DefaultPermissionMode*）。
+		permissionMode = cfgSet.StoredDefaultPermissionMode(sandboxEnabled)
+	}
+	if permissionMode == "" {
+		// 设置里从没设过：还有 `CCWEB_PERMISSION_MODE` 这一层（README 里列着它），
+		// 再没有才落到该套的内置默认。
+		permissionMode = m.cfg.PermissionMode
+	}
+	if permissionMode == "" {
+		// 全新部署：沙箱开着 → 「工作区内修改」（这正是加沙箱的用意：工作区内别问），
+		// 关掉 → CLI 原生的「默认模式」（每步都问）。
+		// **不能落到 CLI 的 default 就算完**：沙箱那套里 `default` 不可用，
+		// 界面下拉会显示一个回落值，而进程按「每条命令都问」跑。
+		permissionMode = settings.DefaultPermissionMode(sandboxEnabled)
+	}
+	// 本项目的两个档位（workspaceEdit / readOnly）原样保留，空串与不认识的值折成
+	// CLI 的 default，与加沙箱之前的行为一致。
+	permissionMode = normalizePermissionMode(permissionMode)
 	effort := cfgSet.DefaultEffort()
 	// 先解析二进制：参数里的能力开关要按版本探测，不能盲加。
 	bin, err := m.resolve()

@@ -63,7 +63,7 @@ import { activeConversationFate, reconcileLiveStates, type LiveStateFix } from "
 import { tr } from "../lib/i18n";
 import { askConfirm } from "../components/common/SystemDialogs";
 import { ClaudeClient, SYSTEM_RETRY, type ConnStatus, type StatusDetail } from "../transport/client";
-import { foldReportedMode } from "../lib/permissionModes";
+import { foldReportedMode, newSessionPermissionMode } from "../lib/permissionModes";
 import type {
   ClaudeCheck,
   ClaudeStatus,
@@ -204,7 +204,10 @@ export interface ConnInfo extends StatusDetail {
 export interface SettingsPatch {
   providers?: unknown;
   selected?: Selection;
+  /** **沙箱开着时**新建会话的默认权限档位（设置页那一行）。 */
   permission_mode?: string;
+  /** **沙箱关着时**新建会话的默认权限档位（两份各存各的，切开关不互相覆盖）。 */
+  permission_mode_no_sandbox?: string;
   /** 命令沙箱开关（默认开启）；决定权限菜单给出哪一套档位。 */
   sandbox_enabled?: boolean;
   /**
@@ -403,6 +406,20 @@ interface AppState {
   newChatMode: SessionMode | null;
   /** 在新对话页上改这一档（只改本地，不落 localStorage）；传 null 清掉临时选择。 */
   setNewChatMode: (mode: SessionMode | null) => void;
+  /**
+   * 新对话页上临时选过的权限档位；`null` = 没选过，用设置里那一份默认。
+   *
+   * **只管这一次新建**：草稿态新对话页还没有对话 id，没有 `conversations.json`
+   * 记录可写（空对话按约定不落元数据），而写进 `settings.permission_mode` 就是
+   * 「以后所有新对话都按这一档」——用户在这一页上换一档不该改掉默认值（他报的
+   * 正是这个）。所以先记在这里，首条消息落地时作为 `permission_mode` 带给后端。
+   *
+   * 与 `newChatMode` 同一条规矩：新建结束复位回 `null`；**新建对话时不再抄一份
+   * 设置的默认**（那会让设置页改完之后这一页停在旧值上）。
+   */
+  newChatPermission: string | null;
+  /** 在新对话页上改权限档位（只改本地，不落 localStorage、不碰设置）；传 null 清掉。 */
+  setNewChatPermission: (mode: string | null) => void;
   /**
    * 「草稿态新对话页」现在开着没有（= `activeId === null` 且用户明确要新对话）。
    *
@@ -2043,6 +2060,18 @@ function resolveNewChatMode(explicit?: SessionMode | null): SessionMode {
 }
 
 /**
+ * 「新建对话时用哪一档权限」：设置里**按当前沙箱开关**取对应的那一份默认。
+ *
+ * 两份各存各的（`permission_mode` 沙箱开 / `permission_mode_no_sandbox` 沙箱关，
+ * 见 `lib/permissionModes.newSessionPermissionMode`）。折回组合档位时用它当
+ * 「界面上选的那一档」，而不是硬取 `settings.permission_mode`——沙箱关着时那一份
+ * 里躺着的可能是 `workspaceEdit` / `readOnly`，拿它折不出来。
+ */
+function defaultPermissionModeFor(settings: PublicSettings | null | undefined): string {
+  return newSessionPermissionMode(settings, settings?.sandbox_enabled ?? true);
+}
+
+/**
  * 把一条对话**就地**写进列表（不在就插到最前）。列表那一行必须在刷新回来之前
  * 就已经存在，否则侧栏会空一拍——`materializeNewChat` 用它接住「草稿行撤掉、
  * 真实行还没到」的那个窗口（理由写在那里）。
@@ -2226,6 +2255,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
   modes: {},
   // null = 没在新对话页上临时选过，用设置里那一档（见 `newChatMode` 的注释）。
   newChatMode: null,
+  // null = 没在新对话页上临时选过权限档位，用设置里那一份默认（见 `newChatPermission`）。
+  newChatPermission: null,
   // 草稿态新对话页开着没有（见 `newChatDraft` 的注释）。首屏由 bootstrap 决定。
   newChatDraft: false,
   usage: {},
@@ -2246,6 +2277,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
     set({ newChatMode: next });
     if (next !== null) void applyBlankChatMode(get);
   },
+
+  setNewChatPermission: (mode) => set({ newChatPermission: mode || null }),
 
   clearError: () => set({ error: null }),
 
@@ -3247,7 +3280,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // 已经站在这条空对话上：再点一次是 no-op（不然会先关连接再重连，界面闪一下）。
       if (reuse.id === previousId && clients.get(reuse.id)?.ready) {
         reclaim();
-        set({ newChatMode: null });
+        // 临时选的两档都只属于「上一张新对话页」：进这条空壳之后它们不再生效
+        // （空壳的档位走 `setPermissionMode` 的 blank 分支，见那里）。
+        set({ newChatMode: null, newChatPermission: null });
         return;
       }
       // 站在「新对话页」（草稿按工作区分桶）打过的字不能因为这次换来一个 id 就看不见。
@@ -3263,7 +3298,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // 起不来就放回原来那条：别把原对话藏起来。
       if (!opened && previousId && get().activeId === null) get().setActive(previousId);
       if (opened) reclaim();
-      set({ newChatMode: null });
+      set({ newChatMode: null, newChatPermission: null });
       return;
     }
     /**
@@ -3305,13 +3340,25 @@ export const useAppStore = create<AppState>()((set, get) => ({
       return null;
     }
     const sessionMode = resolveNewChatMode();
+    // 新对话页上临时选的权限档位（`newChatPermission`）：**只管这一次新建**，
+    // 没选过就不带——后端按设置里那一份默认（沙箱开 / 关各一份）起。
+    //
+    // 写进请求而不是设置：用户在草稿页换一档不该改掉「新建对话的默认权限」，
+    // 那只有设置页「默认权限」那一行能动（见 `setPermissionMode` 的注释）。
+    // 请求里的值只在**没有记录**时才被后端采用（`handleCreateSession` 记录优先），
+    // 而这正是草稿态的情形：空对话按约定不落元数据。
+    const permissionMode = get().newChatPermission || "";
     startingCount += 1;
     set({ starting: true, error: null });
     const task = (async (): Promise<SessionInfo | null> => {
       try {
         const info = await apiFetch<SessionInfo>("/api/session", {
           method: "POST",
-          body: JSON.stringify({ cwd: dir, mode: sessionMode }),
+          body: JSON.stringify({
+            cwd: dir,
+            mode: sessionMode,
+            ...(permissionMode ? { permission_mode: permissionMode } : {}),
+          }),
         });
         // 会话列表要重建（新会话 live）；对话列表也要（后端在首条消息前后会推）。
         // 只等会话列表：对话列表在 NAS 上要重扫全部转录（秒级），首条消息不该等它。
@@ -3364,7 +3411,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
         return null;
       } finally {
         startingCount = Math.max(0, startingCount - 1);
-        if (startingCount === 0) set({ starting: false, newChatMode: null });
+        // 临时选的两档都只属于这一次新建：落地结束就复位，下一张新对话页回到设置里
+        // 那两份默认（`newChatPermission` 同理，见 `setPermissionMode`）。
+        if (startingCount === 0) set({ starting: false, newChatMode: null, newChatPermission: null });
       }
     })();
     createTask = task;
@@ -3697,11 +3746,24 @@ export const useAppStore = create<AppState>()((set, get) => ({
       startingCount += 1;
       set({ starting: true, error: null });
       try {
+        /**
+         * 权限档位同样只在**空对话**时带（与 `mode` 同一条规矩）：有记录的对话后端
+         * 一律按记录起，带了也不会生效。空壳（新建后还没发过消息、按约定不落
+         * 元数据）在列表里看着是有 id 的，所以判据用 `isNewChat` 而不是「有没有 id」。
+         */
+        const draftPermission = isNewChat(conv, contentItemCount(get().items[id]))
+          ? get().newChatPermission || ""
+          : "";
         const info = await apiFetch<SessionInfo>("/api/session", {
           method: "POST",
           // 带上这条对话的模式：后端以 conversations.json 里记的为准，**没有记录时**
           // （还没发过消息的空对话——它按约定不落元数据）才用这里这个。
-          body: JSON.stringify({ cwd: conv.cwd, resume: id, mode: mode ?? conv.mode }),
+          body: JSON.stringify({
+            cwd: conv.cwd,
+            resume: id,
+            mode: mode ?? conv.mode,
+            ...(draftPermission ? { permission_mode: draftPermission } : {}),
+          }),
         });
         await Promise.all([get().refreshSessions(), get().refreshConversations()]);
         // 用户可能已经切走：仍然接上（发送方还在等这条连接），但不去抢 activeId。
@@ -4060,6 +4122,19 @@ export const useAppStore = create<AppState>()((set, get) => ({
       const conv = get().conversations.find((c) => c.id === id);
       const cwd = sess?.cwd || conv?.cwd;
       if (!cwd) return false;
+      /**
+       * 权限档位：**空对话（还没落元数据）也要重开成用户刚选的那一档**。
+       *
+       * 已有记录时不用带——后端 `handleCreateSession` 里记录优先于请求，带了也没用。
+       * 但草稿态空对话按约定不落元数据（AGENTS 4.4），后端那边只有 `req.PermissionMode`
+       * 这一条路，漏了就是「界面上切到仅查看、重开之后进程仍是工作区内修改」
+       * （沙箱配置是启动参数，这一下没带上就整段失效）。
+       *
+       * 判据用 `isNewChat`（与居中布局、侧栏 blank 行同一套）：空壳在列表里是有的
+       * （后端把 live 会话也列出来），不能只看 `conv` 在不在。
+       */
+      const blank = isNewChat(conv, contentItemCount(get().items[id]));
+      const draftPermission = blank ? get().newChatPermission || "" : "";
       // 先断开自己的 WS：重开前旧进程会广播 closed，收下它等于把界面标成已结束。
       // 同时把连接标成 connecting：重开期间发送按钮必须禁用，否则消息会写进旧管道。
       //
@@ -4098,7 +4173,15 @@ export const useAppStore = create<AppState>()((set, get) => ({
           //
           // `mode` 参数只给「新对话页换档」用（那条空对话还没有转录，用户刚在胶囊上
           // 选了另一档，重开就该按新的来）。普通重启不传，沿用 `conv.mode`。
-          body: JSON.stringify({ cwd, resume: id, mode: mode ?? conv?.mode }),
+          //
+          // `permission_mode` 只给空对话带（见上面 `draftPermission` 那段）：有记录的
+          // 对话后端一律按记录起，带了也不会生效。
+          body: JSON.stringify({
+            cwd,
+            resume: id,
+            mode: mode ?? conv?.mode,
+            ...(draftPermission ? { permission_mode: draftPermission } : {}),
+          }),
         });
         await Promise.all([get().refreshSessions(), get().refreshConversations()]);
         get().connect(info.id);
@@ -4204,7 +4287,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
   openNewChatDraft: () => {
     // `newChatDraft` 是给侧栏看的（它据此插一条虚拟的「新对话」行）；localStorage 那份
     // 是给刷新之后看的。两者必须在同一处写，否则「刷新前有那行、刷新后没有」。
-    set({ activeId: null, newChatDraft: true });
+    //
+    // `newChatPermission` 一起清掉：上一次在新对话页上临时选的权限档位不该跟到
+    // 这张新的上来（它只属于那一次新建，与 `newChatMode` 同一条规矩）。
+    set({ activeId: null, newChatDraft: true, newChatPermission: null });
     writeActiveId(null);
     writeDraftNewChat(true);
   },
@@ -4303,9 +4389,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
           startMode = want;
         }
       }
-      // 这一档只属于刚刚那次新建：用完清回 null，下一张新对话页才会回到设置里那档
-      // （与 `createSession` 的 finally 同一条规矩）。
-      set({ newChatMode: null });
+      // 这一档（连同权限档位）只属于刚刚那次新建：用完清回 null，下一张新对话页
+      // 才会回到设置里那份默认（与 `createSession` 的 finally 同一条规矩）。
+      //
+      // **权限档位也要清**：它由 `startSession` 当作 `permission_mode` 带给后端
+      // （`setPermissionMode` 在空对话上只写这一格），留着的话用户下一次在这条
+      // 已落地的对话上再切档，会有一条过期的草稿值被顺手带上。
+      set({ newChatMode: null, newChatPermission: null });
     }
     if (!clients.get(id)) {
       /**
@@ -4463,6 +4553,36 @@ export const useAppStore = create<AppState>()((set, get) => ({
     if (!mode) return;
     const id = get().activeId;
     const client = id ? clients.get(id) : undefined;
+    /**
+     * **空对话（草稿态新对话页 / 还没落元数据的空壳）另走一条路**：用户这次选择
+     * 只作用于**这一次新建**，记在 `newChatPermission`。
+     *
+     * 为什么不写设置：`settings.permission_mode` / `permission_mode_no_sandbox` 是
+     * 「新建对话时默认用哪一档」，只有设置页「默认权限」那一行能动它。这里曾经在
+     * 没有活进程时顺手 `saveSettings`，于是用户在某条对话里（或新对话页上）切一次档，
+     * 以后所有新建对话的默认值都跟着变了——用户报的正是这个。
+     *
+     * 为什么不 PATCH 记录：空对话按约定不落元数据（AGENTS 4.4），PATCH 会回 404。
+     * 这一档由 `materializeNewChat` / `startSession` / `restartSession` 在起进程时
+     * 作为 `permission_mode` 带给后端（后端只在没有记录时采用）。
+     *
+     * 判据用 `isNewChat`（与居中布局、侧栏 blank 行、空壳复用同一套）：空壳在列表里
+     * 是有 id 的，光看「有没有 id / 有没有记录」会把它们当成已有对话。
+     */
+    const blank = isNewChat(
+      id ? get().conversations.find((c) => c.id === id) ?? null : null,
+      id ? contentItemCount(get().items[id]) : 0,
+    );
+    if (blank) {
+      // 空壳可能已经有活进程（首屏 / 旧版本建出来的），那条控制请求照发——它让这一轮
+      // 的工具判定立刻对，而 `newChatPermission` 负责「进程被重开之后还是这一档」。
+      set({ newChatPermission: mode });
+      if (id && client) {
+        set((s) => ({ modes: { ...s.modes, [id]: mode } }));
+        client.send({ kind: "permission_mode", mode });
+      }
+      return;
+    }
     if (id && client) {
       // 先乐观更新：控制请求的回包在几百毫秒内就到，CLI 的 system/status 会再校正一次。
       //
@@ -4477,32 +4597,25 @@ export const useAppStore = create<AppState>()((set, get) => ({
       client.send({ kind: "permission_mode", mode });
       return;
     }
-    // 还没有活着的进程（新对话 / 会话已结束 / 正在启动）：没有 control_request
-    // 可发，档位只能落进记录里，下一次拉起进程时按它起。
-    //
-    // **两个地方都要写**：
-    //   ① `conversations.json` 里**这条对话**的记录（PATCH /api/conversations）——
-    //      它是「这条对话按哪一档重开」的唯一依据，也是界面显示选中项的来源；
-    //   ② `settings.permission_mode`——那是「新建对话时默认用哪一档」。
-    // 只写②的话，用户在这一页选的档位会变成全局默认，而这条对话的记录仍是旧档位：
-    // 重开时后端按记录起（`handleCreateSession` 里记录优先），界面上却写着刚选的那一档。
+    /**
+     * 已有对话但进程没在跑：没有 control_request 可发，档位只能落进**这条对话**的
+     * 记录，下一次拉起进程时按它起。
+     *
+     * **只写对话记录，不写设置**：两份默认各存各的（`permission_mode` /
+     * `permission_mode_no_sandbox`），要改默认值请去设置页。
+     */
     if (id) {
-      const hasRecord = get().conversations.some((c) => c.id === id);
       set((s) => ({
         modes: { ...s.modes, [id]: mode },
         conversations: s.conversations.map((c) => (c.id === id ? { ...c, permission_mode: mode } : c)),
       }));
-      // 只有后端已经有这条记录时才 PATCH：按约定，**新建还没发过消息的空对话不落
-      // 元数据**（见 AGENTS 4.4），那时 PATCH 会回 404。那种情况本来就不需要写记录
-      // ——它下一次建会话时按 `settings.permission_mode`（也就是下面那一行）起。
-      if (hasRecord) {
+      if (get().conversations.some((c) => c.id === id)) {
         void apiFetch("/api/conversations", {
           method: "PATCH",
           body: JSON.stringify({ id, permission_mode: mode }),
         }).catch((e) => set({ error: errText(e) }));
       }
     }
-    void get().saveSettings({ permission_mode: mode });
   },
 
   switchPermissionModeAndRestart: async (mode) => {
@@ -4511,18 +4624,25 @@ export const useAppStore = create<AppState>()((set, get) => ({
     get().setPermissionMode(mode);
     const id = get().activeId;
     if (!id) return;
-    /**
-     * 2) **等档位真的写进 conversations.json 再重开**。
-     *
-     * 后端 `handleCreateSession` 的顺序是「记录优先于请求里带的值」（那是那条对话
-     * 的用户选择，不能被一次带默认值的 resume 盖掉），而 `set_permission_mode`
-     * 的落盘在 WS 的另一条 goroutine 里、要等 CLI 回包（最长 ModeTimeout = 10s）。
-     * 所以「发完切档命令 → 睡 150ms → DELETE/POST」是一场竞速：记录还没写完时
-     * 重开拿到的是**旧档位**，重启出来一个沙箱配置不对的进程，而界面写着新档位。
-     * 这里直接 PATCH 一次并等回包，顺序就确定了；WS 那条落盘留着做幂等兜底
-     * （它同时也覆盖「运行中切档但不重启」的路径）。
-     */
-    if (get().conversations.some((c) => c.id === id)) {
+    // 2) **等档位真的写进 conversations.json 再重开**。
+    //
+    // 后端 `handleCreateSession` 的顺序是「记录优先于请求里带的值」（那是那条对话
+    // 的用户选择，不能被一次带默认值的 resume 盖掉），而 `set_permission_mode`
+    // 的落盘在 WS 的另一条 goroutine 里、要等 CLI 回包（最长 ModeTimeout = 10s）。
+    // 所以「发完切档命令 → 睡 150ms → DELETE/POST」是一场竞速：记录还没写完时
+    // 重开拿到的是**旧档位**，重启出来一个沙箱配置不对的进程，而界面写着新档位。
+    // 这里直接 PATCH 一次并等回包，顺序就确定了；WS 那条落盘留着做幂等兜底
+    // （它同时也覆盖「运行中切档但不重启」的路径）。
+    //
+    // **空对话（草稿态 / 还没落元数据）没有记录可 PATCH**：按约定空对话不落元数据
+    // （AGENTS 4.4），PATCH 会回 404。那一档走 `newChatPermission`，由
+    // `restartSession` 在起进程时作为 `permission_mode` 带给后端——它自己也只在
+    // 没有记录时才采用请求里那份。
+    const blank = isNewChat(
+      get().conversations.find((c) => c.id === id) ?? null,
+      contentItemCount(get().items[id]),
+    );
+    if (!blank && get().conversations.some((c) => c.id === id)) {
       try {
         await apiFetch("/api/conversations", {
           method: "PATCH",
@@ -4743,9 +4863,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
         const reported = data?.info?.mode || data?.init?.current_permission_mode;
         if (reported) {
           // 「界面上选的那一档」取**这条对话的**记录，不是全局默认（见 ChatPane 里那段）。
+          // 没有记录（草稿态空壳）才回落到设置里**当前开关对应那一份**默认：
+          // 沙箱关着时 `permission_mode` 里躺着的可能是组合档，拿它折不出来。
           const wanted =
             get().conversations.find((c) => c.id === sid)?.permission_mode ??
-            get().settings?.permission_mode;
+            defaultPermissionModeFor(get().settings);
           const mode = foldReportedMode(reported, wanted);
           // 只在真的变了时写：这个分支在每次重连都会跑，无条件 set 会触发无谓渲染。
           if (get().modes[sid] !== mode) set((s) => ({ modes: { ...s.modes, [sid]: mode } }));
@@ -4948,7 +5070,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         if (data?.mode) {
           const wanted =
             get().conversations.find((c) => c.id === sid)?.permission_mode ??
-            get().settings?.permission_mode;
+            defaultPermissionModeFor(get().settings);
           const mode = foldReportedMode(data.mode, wanted);
           set((s) => ({ modes: { ...s.modes, [sid]: mode } }));
         }

@@ -38,7 +38,14 @@ function reset() {
     usage: {},
     doneIds: {},
     modes: {},
-    settings: { providers: [], selected: { provider: "", model: "" }, permission_mode: "default" } as never,
+    newChatPermission: null,
+    settings: {
+      providers: [],
+      selected: { provider: "", model: "" },
+      permission_mode: "default",
+      permission_mode_no_sandbox: "default",
+      sandbox_enabled: true,
+    } as never,
     error: null,
   } as never);
 }
@@ -64,11 +71,30 @@ describe("权限模式", () => {
     expect(useAppStore.getState().modes.s1).toBe("plan");
   });
 
-  it("还没有活着的进程时，切换写进默认权限（建会话时生效）", async () => {
+  it("新对话页上切档：只记这一次新建，不写设置", async () => {
+    // 用户报的正是这个：对话框里的权限一改，设置里的默认值跟着变。
+    // 草稿态没有会话 id、没有可落元数据的记录，所以这次选择只作用于**这一次新建**
+    // （`newChatPermission`），首条消息落地时带给后端。
     await useAppStore.getState().setPermissionMode("plan");
+    expect(useAppStore.getState().newChatPermission).toBe("plan");
     const patch = calls.find((c) => c.url === "/api/settings" && c.init?.method === "PUT");
+    expect(patch).toBeUndefined();
+    expect(useAppStore.getState().settings?.permission_mode).toBe("default");
+  });
+
+  it("已有对话（进程没在跑）上切档：只 PATCH 这条记录，不写设置", async () => {
+    useAppStore.setState({
+      activeId: "s1",
+      conversations: [
+        { id: "s1", cwd: "/w", title: "有内容的对话", messages: 3, permission_mode: "workspaceEdit" } as never,
+      ],
+    });
+    await useAppStore.getState().setPermissionMode("readOnly");
+    const patch = calls.find((c) => c.url === "/api/conversations" && c.init?.method === "PATCH");
     expect(patch).toBeTruthy();
-    expect(JSON.parse(String(patch?.init?.body)).permission_mode).toBe("plan");
-    expect(useAppStore.getState().settings?.permission_mode).toBe("plan");
+    expect(JSON.parse(String(patch?.init?.body)).permission_mode).toBe("readOnly");
+    // **不碰设置**：那是「新建对话时默认用哪一档」，只有设置页能动它。
+    expect(calls.find((c) => c.url === "/api/settings" && c.init?.method === "PUT")).toBeUndefined();
+    expect(useAppStore.getState().settings?.permission_mode).toBe("default");
   });
 });

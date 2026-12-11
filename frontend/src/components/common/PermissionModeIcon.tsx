@@ -5,7 +5,11 @@
 // 图标是那一行里唯一还能承载差别的形状。
 //
 // 配色不在这里定：`Select` 的菜单项对危险档位统一上红色（`danger`），
-// 图标跟随 `currentColor`，所以「完全权限」的三角与文字同色。
+// 图标跟随 `currentColor`，所以「完全权限 / 跳过权限」的三角与文字同色。
+//
+// **一档两名的两个入口共用一枚图标**（`bypassPermissions`：沙箱生效时叫「完全权限」，
+// 没生效时叫「跳过权限」，见 lib/labels.permissionLabel）——它们说的其实是同一档，
+// 换名字只是因为那句「跳出沙箱」在这个配置下不成立。
 
 import type { ReactNode } from "react";
 import { IconAlert, IconEye, IconFileText, IconLock, IconPencil, IconShield } from "./Icons";

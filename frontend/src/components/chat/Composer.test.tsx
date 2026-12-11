@@ -509,7 +509,8 @@ describe("Composer 权限模式", () => {
     fireEvent.click(screen.getByLabelText(/^权限模式/));
     fireEvent.click(screen.getByRole("option", { name: /^完全权限/ }));
 
-    expect(await screen.findByText("切换到「跳过权限」？")).toBeInTheDocument();
+    // 沙箱生效时它叫「完全权限」，确认框也按这个名字问（见 lib/labels.permissionLabel）。
+    expect(await screen.findByText("切换到「完全权限」？")).toBeInTheDocument();
     expect(onPermissionMode).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByText("仍然切换"));
@@ -560,6 +561,9 @@ describe("Composer 权限模式", () => {
     expect(screen.getByRole("option", { name: /^默认模式/ })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /^接受编辑/ })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /^不询问/ })).toBeInTheDocument();
+    // 没有沙箱可跳，这一档就叫「跳过权限」（见 lib/labels.permissionLabel）。
+    expect(screen.getByRole("option", { name: /^跳过权限/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /^完全权限/ })).toBeNull();
     expect(screen.queryByRole("option", { name: /^仅查看/ })).toBeNull();
     expect(screen.queryByRole("option", { name: /^工作区内修改/ })).toBeNull();
   });

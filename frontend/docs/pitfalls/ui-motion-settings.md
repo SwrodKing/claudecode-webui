@@ -147,15 +147,23 @@
     image block 也必须保留这行占位，否则「只发了图」的消息回放时会整条消失。
     去重同样要认这种情况：只发图片时本地与回显的 `text` 都是空串，靠「两边都有 images」判定。
 
-22. **危险权限模式必须标红 + 二次确认**：`dontAsk`（不询问）与 `bypassPermissions`（跳过权限）
-    会让命令不经审批直接执行，误点一次就已经跑完了。`lib/permissionModes.ts` 是唯一判定入口，
-    下拉选项带 `danger`（触发器与菜单项都变红），切换前用 `askConfirm` 弹一句人话说明。
-    新增设置权限模式的入口也必须走同一套。
+22. **危险权限模式必须标红 + 二次确认**：`dontAsk`（不询问）与 `bypassPermissions`（沙箱生效时
+    叫「完全权限」，没生效时叫「跳过权限」，见下）会让命令不经审批直接执行，误点一次就已经跑完了。
+    `lib/permissionModes.ts` 是唯一判定入口，下拉选项带 `danger`（触发器与菜单项都变红），
+    切换前用 `askConfirm` 弹一句人话说明。新增设置权限模式的入口也必须走同一套。
+    **`bypassPermissions` 有一档两名**：这档的名字取决于这台会话有没有沙箱。有沙箱时它确实
+    「跳出沙箱」，叫「完全权限」名副其实；没沙箱时叫「跳过权限」——那时它给的只是「不再过审批」，
+    名字若还写着「完全权限」，就是在说一件进程做不到的事。名字走
+    `permissionLabel(mode, locale, sandboxEnabled)`，说明走
+    `permissionModeHint(mode, locale, sandboxEnabled)`，确认框走
+    `permissionModeWarning(mode, locale, sandboxEnabled)`：**三处都要收那个参数**，
+    漏一处就是同一个菜单里两个名字并排。`sandboxEnabled` 取 `sandboxModesUsable` 的结果
+    （开关开 **且** 依赖真的装上），与档位集合同一套判据。
     **权限模式菜单没有「空模式」**：`""` 与 `default` 在 CLI 侧等价（不传参数就是 default），
     以前并排列出「标准模式 / 默认模式」两项，既重复、选中空值还会让后端报「mode 为空」。
     **列哪些档位由沙箱开关决定**（`permissionModesFor` / `sandboxModesUsable`，见根 AGENTS 坑库
     [`4.27`](../../../docs/pitfalls/sandbox.md)）：沙箱开着时是「仅查看 / 工作区内修改 / 完全权限」，
-    关掉退回原生那四档（默认 / 接受编辑 / 不询问 / 完全权限）。
+    关掉退回原生那四档（默认 / 接受编辑 / 不询问 / 跳过权限）。
     **「计划」两套菜单里都没有**（撤档的理由见 4.27）：它承诺的强制只读进程层面做不到。
     但 `resolvePermissionMode` / `permissionModeOptionsFor` 仍要认得 `plan`——老记录里可能
     还躺着它、CLI 也会自己报它，那时下拉要把它补进选项，否则 `Select` 拿不到选中项。
@@ -183,11 +191,21 @@
     但**要过 `foldReportedMode`**：CLI 只会报它认识的原生值（切到「仅查看」是 `dontAsk`），
     而那一档不在沙箱那套集合里；`wanted` 必须取这条对话自己的 `permission_mode`，
     不是全局默认（两者本来就允许不同）。
-    没有活着的进程（新对话 / 会话已结束）时，切换既写进 `settings.permission_mode`
-    （「设置 → CLI」的「默认权限」，建会话时生效）、也 `PATCH /api/conversations
-    {permission_mode}` 落这条对话的记录（让它按这一档重开）；只写前者等于把这一页的
-    选择变成全局默认。**那一行在「设置 → CLI」页、紧挨着命令沙箱**（档位集合由沙箱
-    开关决定，两行分开摆会让人在一个页签里找不到另一半），不在「通用」页。
+    没有活着的进程（会话已结束）时，切换只 `PATCH /api/conversations
+    {permission_mode}` 落**这条对话**的记录（让它按这一档重开）。**绝不写
+    `settings.permission_mode`**：那是「新建对话时默认用哪一档」，只有设置页
+    「默认权限」那一行能动它——顺手写它会让「在一条对话里切一次档」变成「以后所有
+    新对话都用这一档」（用户报的正是这个）。两处本来就允许不同。
+    **草稿态新对话页 / 还没落元数据的空壳**既没有记录可 PATCH，也不写设置：那一次
+    选择只作用于**这一次新建**，记在 `store.newChatPermission`，由
+    `materializeNewChat` / `startSession` / `restartSession` 在起进程时作为
+    `permission_mode` 带给后端（后端只在没有记录时采用）。判据用 `isNewChat`
+    （空壳在列表里是有 id 的）；四个复位点都要跟 `newChatMode` 一起清回 `null`。
+    **那一行在「设置 → CLI」页、紧挨着命令沙箱**（档位集合由沙箱开关决定，两行分开
+    摆会让人在一个页签里找不到另一半），不在「通用」页。它改的是**当前开关对应
+    那一份**：`permission_mode`（沙箱开）/ `permission_mode_no_sandbox`（沙箱关）
+    两份各存各的，切开关不动任何一份（见根 AGENTS 坑库
+    [`4.27`](../../../docs/pitfalls/sandbox.md)）。
     **切换动到沙箱时要重开当前这条会话**（`sandboxProfile` 指纹变了才算）：沙箱是进程
     启动参数，只发控制请求的话界面写着「仅查看」而进程仍能写。重开前要等那个 PATCH
     的回包，否则后端按**旧记录**把进程拉起来。

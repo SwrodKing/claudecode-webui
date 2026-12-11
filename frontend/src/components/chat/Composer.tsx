@@ -177,7 +177,14 @@ export function Composer({
   // 回合进行中 Enter / 发送按钮是排队还是插话（设置 → 通用的「繁忙时的发送行为」）。
   const busyEnter = useBusyEnter();
   // 当前模式的显示名：窄屏下触发器只留图标，这个字符串还要给 aria-label 用。
-  const modeLabel = permissionLabel(permissionMode || "default", locale);
+  //
+  // **名字跟着沙箱走**（`sandboxUsable`，定义在下面）：`bypassPermissions` 在沙箱
+  // 生效时叫「完全权限」（它确实是唯一跳出沙箱的那一档），没生效时叫「跳过权限」
+  // ——这时没有沙箱可跳，叫「完全权限」会让人以为它还多给了什么。
+  const sandboxEnabled = useAppStore((s) => s.settings?.sandbox_enabled ?? true);
+  const sandboxAvailable = useAppStore((s) => s.sandbox?.available);
+  const sandboxUsable = sandboxModesUsable(sandboxEnabled, sandboxAvailable);
+  const modeLabel = permissionLabel(permissionMode || "default", locale, sandboxUsable);
   const [text, setText] = useState("");
   /**
    * 输入框的混排内容：正文与引用**按位置**排在一起（`lib/composerValue`）。
@@ -258,13 +265,7 @@ export function Composer({
   const focusRequest = useAppStore((s) => s.focusRequest);
   const readHostFile = useAppStore((s) => s.readHostFile);
   const channel = useAppStore((s) => s.info?.channel);
-  // 命令沙箱这一套档位要「设置里开着」**且**「依赖真的装上了」才出现（见
-  // lib/permissionModes.sandboxModesUsable）：只看开关的话，缺 bwrap 时菜单会摆出
-  // 「工作区内修改」，而那个会话里命令照样逐条审批。
-  const sandboxEnabled = useAppStore((s) => s.settings?.sandbox_enabled ?? true);
-  const sandboxAvailable = useAppStore((s) => s.sandbox?.available);
   const switchPermissionModeAndRestart = useAppStore((s) => s.switchPermissionModeAndRestart);
-  const sandboxUsable = sandboxModesUsable(sandboxEnabled, sandboxAvailable);
   const mentionRequest = useAppStore((s) => s.mentionRequest);
   const consumeMentionRequest = useAppStore((s) => s.consumeMentionRequest);
   const quoteRequest = useAppStore((s) => s.quoteRequest);
@@ -690,7 +691,7 @@ export function Composer({
    */
   const changeMode = async (next: string) => {
     if (next !== permissionMode && isDangerousPermissionMode(next)) {
-      const warn = permissionModeWarning(next, locale);
+      const warn = permissionModeWarning(next, locale, sandboxUsable);
       const ok = await askConfirm({
         title: warn.title,
         message: warn.message,
@@ -704,7 +705,8 @@ export function Composer({
     // 界面写着「仅查看」而进程仍能写（实测），所以动到沙箱时要重开当前这条会话。
     //
     // 判据只看**沙箱配置指纹**（`sandboxProfile`），不看档位名：
-    // 「计划 → 完全权限」两者都不带沙箱，发个控制请求就够，不该打断一轮。
+    // 「计划 → 完全权限（沙箱关着时叫「跳过权限」）」两者都不带沙箱，发个控制请求
+    // 就够，不该打断一轮。
     const needsRestart = sandboxProfile(next) !== sandboxProfile(permissionMode || "default");
     if (!needsRestart) {
       onPermissionMode(next);
@@ -1350,7 +1352,7 @@ export function Composer({
               leading={permissionModeIcon(permissionMode || "default", 13)}
               options={permissionModeOptionsFor(permissionMode || "default", sandboxUsable).map((m) => ({
                 value: m,
-                label: permissionLabel(m, locale),
+                label: permissionLabel(m, locale, sandboxUsable),
                 // 输入框工具条这份菜单**不带说明行**（对齐 DSH 的权限菜单）：它每一轮
                 // 都会打开一次，两行一个选项会把四个档位撑成一屏；差别靠图标 + 名字说，
                 // 完整说明留在「设置 → CLI」那一份里。

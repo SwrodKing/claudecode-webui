@@ -148,6 +148,30 @@ describe("设置 → CLI", () => {
     expect(saveSettings).toHaveBeenCalledWith({ permission_mode: "readOnly" });
   });
 
+  // 沙箱关着时这一行改的是**另一份**默认（`permission_mode_no_sandbox`）。
+  // 两份各存各的：切开关不动任何一份，所以切回去还是原来那一档，用户的选择
+  // 不会被回落值吃掉。
+  it("沙箱关着时改的是沙箱关那一份默认，不覆盖沙箱开那份", async () => {
+    useAppStore.setState({
+      settings: {
+        permission_mode: "workspaceEdit",
+        permission_mode_no_sandbox: "default",
+        sandbox_enabled: false,
+      } as never,
+    });
+    render(<CliSettings />);
+    const trigger = screen.getByRole("button", { name: "默认权限" });
+    expect(trigger).toHaveTextContent("默认模式");
+    await act(async () => {
+      trigger.click();
+    });
+    await act(async () => {
+      screen.getByRole("option", { name: /^接受编辑/ }).click();
+    });
+    expect(saveSettings).toHaveBeenCalledWith({ permission_mode_no_sandbox: "acceptEdits" });
+    expect(saveSettings).not.toHaveBeenCalledWith({ permission_mode: "acceptEdits" });
+  });
+
   // 图标与输入框工具条那一份是同一套映射：两处菜单摆在一起时同一档得是同一个形状。
   // 触发器那枚也跟着当前档位换，不是写死一枚盾牌。
   it("默认权限的菜单项与触发器都带档位图标", () => {
@@ -192,11 +216,25 @@ describe("设置 → CLI", () => {
     await act(async () => {
       screen.getByRole("option", { name: /^完全权限/ }).click();
     });
-    expect(await screen.findByText("切换到「跳过权限」？")).toBeInTheDocument();
+    expect(await screen.findByText("切换到「完全权限」？")).toBeInTheDocument();
     await act(async () => {
       screen.getByText("保持当前设置").click();
     });
     expect(saveSettings).not.toHaveBeenCalledWith({ permission_mode: "bypassPermissions" });
+  });
+
+  // 沙箱关着时这一档没有沙箱可跳：名字与说明都得如实（见 lib/labels / permissionModes）。
+  it("沙箱关着时那一档叫「跳过权限」，说明里不提沙箱", async () => {
+    useAppStore.setState({
+      settings: { permission_mode_no_sandbox: "default", sandbox_enabled: false } as never,
+    });
+    render(<CliSettings />);
+    await act(async () => {
+      screen.getByRole("button", { name: "默认权限" }).click();
+    });
+    expect(screen.getByRole("option", { name: /^跳过权限/ })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: /^完全权限/ })).toBeNull();
+    expect(screen.queryByText(/跳出沙箱/)).toBeNull();
   });
 
   // 并发上限是输入框：只收数字，失焦时夹到 1–50 并落补丁。

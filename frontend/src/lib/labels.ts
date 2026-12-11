@@ -126,7 +126,19 @@ const MODE_LABELS: Record<string, string> = {
   workspaceEdit: "工作区内修改",
 };
 
-export function permissionLabel(mode: string | undefined, locale: Locale = "zh"): string {
+/**
+ * 权限档位的显示名。
+ *
+ * `bypassPermissions` 有**两个名字**，取决于这台会话有没有沙箱：
+ *   - 沙箱生效时叫「完全权限」：它跳过所有检查，也是唯一**跳出沙箱**的档，
+ *     名字说的正是那件事（工作区外照写不误）；
+ *   - 沙箱没生效时叫「跳过权限」：这时压根没有沙箱可跳，叫「完全权限」会让人
+ *     以为它还多给了什么——它实际给的只是「不再过审批」。
+ *
+ * `sandboxEnabled` 由调用方按 `sandboxModesUsable` 传（开关开 **且** 依赖真的装上）。
+ * 不传按「有沙箱」处理：绝大多数机器上是这一档，而漏传时显示的也是既有的那个名字。
+ */
+export function permissionLabel(mode: string | undefined, locale: Locale = "zh", sandboxEnabled = true): string {
   // 空值表示「没显式指定」，CLI 的行为就是 default：菜单里不再单列一项，
   // 显示上也统一成「默认模式」，免得出现「标准模式 / 默认模式」两个同义词。
   const key = mode || "default";
@@ -136,12 +148,13 @@ export function permissionLabel(mode: string | undefined, locale: Locale = "zh")
       acceptEdits: "Accept edits",
       plan: "Plan",
       dontAsk: "Don't ask",
-      bypassPermissions: "Full access",
+      bypassPermissions: sandboxEnabled ? "Full access" : "Bypass permissions",
       readOnly: "Read only",
       workspaceEdit: "Edit workspace",
     };
     return en[key] ?? key;
   }
+  if (key === "bypassPermissions" && !sandboxEnabled) return "跳过权限";
   return MODE_LABELS[key] ?? key;
 }
 

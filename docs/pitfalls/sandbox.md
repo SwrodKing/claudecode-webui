@@ -17,6 +17,14 @@
 - **完全权限要跳出沙箱**：`bypassPermissions` 配上沙箱时写工作区外仍然得到
   `Read-only file system`（实测），得靠模型自己想起 `dangerouslyDisableSandbox: true`
   才出得去——那一档就名不副实了。所以 `sandboxFor` 对它返回 nil。
+- **`bypassPermissions` 有一档两名，名字跟着沙箱走**（`lib/labels.permissionLabel`）：
+  沙箱生效时叫「完全权限」（它确实是唯一跳出沙箱的那一档），沙箱没生效时叫
+  **「跳过权限」**——这时压根没有沙箱可跳，叫「完全权限」是在说一件进程做不到的事。
+  菜单说明（`permissionModeHint`）与二次确认（`permissionModeWarning`）都收同一个
+  `sandboxEnabled` 参数（由 `sandboxModesUsable` 算出：开关开 **且** 依赖真的装上），
+  不生效时那两句里的「也跳出沙箱 / 命令沙箱也不再启用」一并去掉，只剩「不再有人过目」。
+  **别只改其中一个入口**：设置页与输入框工具条共用这两组文案，漏一处就是两个名字
+  并排出现在同一个菜单里。
 - **越界弹审批靠 `allowUnsandboxedCommands: true`**：关掉它模型连申请都发不出去，
   跨目录的临时命令只能靠切档。开了之后沙箱拒绝 → 模型重试 `dangerouslyDisableSandbox`
   → 用户看到审批卡（实测能跑通）。
@@ -76,7 +84,8 @@
   不放开的话，模型写 `/tmp/xxx.sh` 跑一次性脚本会被沙箱拦下、再走「申请跳出沙箱」的
   审批，而那类写入本来就不该问人——实测这是误报的主要来源。
   **只放公共临时区，不放进 `~/.cache` / `~/.npm`**：那是 claude 自己的 HOME，开放写
-  等于让它能改自己的配置与转录，收益不值这个面。真正跨目录的活该用「完全权限」。
+  等于让它能改自己的配置与转录，收益不值这个面。真正跨目录的活该用「完全权限」
+  （沙箱关着时那一档叫「跳过权限」）。
   **不做成设置项**：多一个「额外可写目录」列表就多一处要校验的路径输入。
   **「仅查看」档不能加**：它承诺「写一律失败」，再开可写目录就等于给绕过口
   （写 `/tmp/x.sh` 再执行），`manager_test.go` 钉住这一点。
@@ -112,12 +121,12 @@
     判据是「**这一条**在不在跑」（`sessions.some(x => x.id === activeId)`），
     不是「有没有任何会话在跑」。
   - 触发重启的判据不是「档位名变了」，而是 **`sandboxProfile` 指纹变了没有**
-    （`readOnly`=denyWrite / `workspaceEdit`=sandbox / 其余=none）——「计划 → 完全权限」
+    （`readOnly`=denyWrite / `workspaceEdit`=sandbox / 其余=none）——「计划 → 完全权限
+    （沙箱关着时叫「跳过权限」）」
     两者都不带沙箱，发个控制请求就够，不该打断一轮。
 - **「当前选中哪一档」必须读这条对话自己的记录**（`conversation.permission_mode`），
   不是 `settings.permission_mode`（那是**新建**时用哪一档的全局默认，两者本来就允许
-  不同）。用错来源会在「在 A 里选仅查看、全局默认是别的档」时折不出来，
-  `Select` 拿到一个列表里没有的 value —— **菜单不显示选中项**（用户截图报的正是这个）。
+  不同）。用错来源会在「在 A 里选仅查看、全局默认是别的档」时折不出来，  `Select` 拿到一个列表里没有的 value —— **菜单不显示选中项**（用户截图报的正是这个）。
   三个消费方都要走同一条链：`ChatPane` 的取值、store 里 `session.snapshot` 与
   `session.state` 的折回、以及 `setPermissionMode` 的乐观更新（它要同时改
   `conversations` 里那条的 `permission_mode`，不然刷新后回落）。
@@ -131,6 +140,9 @@
   `permission_mode` 分支）；② **没有活进程时**前端 `PATCH /api/conversations
   {permission_mode}`（那时没有 control_request 可发，只剩记录这一条路）；
   ③ 分叉时把原对话的档位一起记到新对话上。
+  **草稿态空对话例外**：它还没有记录可 PATCH，档位走 `store.newChatPermission`，
+  起进程那一刻作为 `POST /api/session` 的 `permission_mode` 带给后端（见上面
+  「对话里切权限档不写设置」那条）。
   读取点是 `handleCreateSession`——记录里有就用记录里的，为空（老对话）才用请求里的，
   与 `Record.Mode` 同一条规则。**其余「按同一 id 重新拉起进程」的路径也要走
   `conversationPermissionMode`**：改代理后的批量重启、定时任务投递、MCP 回调把被回收
@@ -156,19 +168,39 @@
     这条接口存在的理由就是「开关必须落到进程上」，漏传字段的调用方应该得到正确行为。
     打开前会真的探测一次依赖——缺 bwrap 时 CLI 拒绝启动，落成 true 等于让下一次新建
     会话直接失败。
-- **沙箱开关与默认权限要一起改**（后端 `handleApplySandbox` 用同一个 `Apply` 落下两个
-  字段），但**只收敛落在另一套里的档位**（`manager.ResolveDefaultPermissionMode`，
-  前端 `resolvePermissionMode` 的镜像）：`bypassPermissions`（两套都有）与 `plan`
-  （两套都没有，但老记录与 CLI 上报里仍会出现）是用户显式选过的，切一下沙箱就被换掉
-  等于吃掉他的选择（截图报过）。只剩另一套里才有的档位才回落——开 → `workspaceEdit`，
-  关 → `default`。
-  不收敛的话，关掉沙箱后默认权限里躺着 `workspaceEdit`，它不在那一套集合里，
-  下拉只能显示回落值，而下次新建会话仍按那条记录起（沙箱已关，成了「工作区内修改
-  却没有沙箱」的怪档）。**回落值也不该是「列表第一项」**：那会把「仅查看」当默认，
-  新对话一开就写不了文件。
+- **切换沙箱开关不动任何一份默认权限**：默认权限**沙箱开一份、关一份**
+  （`settings.permission_mode` / `settings.permission_mode_no_sandbox`，
+  `Public` 里各自解析成确定值：存过的优先，否则那一套的内置默认
+  `workspaceEdit` / `default`）。`handleApplySandbox` 只落 `sandbox_enabled`，
+  新建会话按开关取一份（`settings.DefaultPermissionModeFor` /
+  前端 `newSessionPermissionMode`）。
+  - **以前是合一并在切开关时收敛**（`manager.ResolveDefaultPermissionMode` 写在
+    `handleApplySandbox` 里），代价是用户的选择会被吃掉：关一次沙箱再打开，
+    落在另一套里的档位全变成回落值；而且「没设过」与「设成了回落值」分不开，
+    全新部署的默认值实际落在 CLI 的 `default`（每条命令都问），与设置页显示的
+    「工作区内修改」不一致。
+  - 分成两份之后各管一边，谁也丢不了；**内置默认也不该是「列表第一项」**：
+    那会把「仅查看」当默认，新对话一开就写不了文件。
+  - `ResolveDefaultPermissionMode` 仍留着，但只用于**迁移期的一次性收敛**
+    （`settings.migratePermissionModes`：老配置只有一份 `permission_mode`，
+    按当时的开关落到对应那一槽并从另一槽清掉，值本身还要按目标集合收敛一次）。
+    不要再拿它去「切开关时改设置」。
+- **对话里切权限档不写设置**（`store.setPermissionMode`）：那一份是逐对话的
+  （`conversations.json` 的 `permission_mode`）。曾经在没有活进程时顺手
+  `saveSettings({permission_mode})`，于是用户在某条对话里切一次档，所有新建对话的
+  默认值跟着变了——两处本来就允许不同（默认只决定新建时用哪一档）。
+  - **草稿态新对话页 / 还没落元数据的空壳**既没有记录可 PATCH（空对话不落元数据，
+    AGENTS 4.4），也不该写设置：用户这次选择只作用于**这一次新建**，记在
+    `store.newChatPermission`，由 `materializeNewChat` / `startSession` /
+    `restartSession` 在起进程时作为 `permission_mode` 带给后端（后端只在没有记录时
+    采用）。判据用 `isNewChat`——空壳在列表里是有 id 的。
+  - 空壳复位点（`materializeNewChat` 的 finally、`sendPrompt` 用完、`createSession`
+    复用/落到已有会话、`openNewChatDraft`）都要把 `newChatPermission` 一起清回
+    `null`，与 `newChatMode` 同一条规矩。
 - **两套档位跟着开关走**（`lib/permissionModes`）：
   - 开（默认）：仅查看 / 工作区内修改 / 完全权限；
-  - 关：默认 / 接受编辑 / 不询问 / 完全权限（= 原生那几档）。
+  - 关：默认 / 接受编辑 / 不询问 / 跳过权限（= 原生那几档；`bypassPermissions`
+    在没沙箱时改叫「跳过权限」，见上一条）。
   原生 `default` / `acceptEdits` 在开启那套里**不出现**：它们在 Bash 上照样逐条审批，
   与「工作区内修改」摆在一起只会让人以为「接受编辑」就是免审批。
 - **「计划」两套菜单都撤掉了，但代码里仍认得它**（`PLAN_PERMISSION_MODE`）。
@@ -204,9 +236,10 @@
     要么被静默折成 default，要么让会话起不来。
   - 推送走轻量的 **`conversation.mode`**（只改一行，与 `conversation.title` 同一条
     理由），**不是 `conversations.changed`**——后者会让每个连接重扫全部转录。
-- **档位集合变化时当前值可能不在新集合里**（关掉沙箱后默认值仍是 `workspaceEdit`）：
-  下拉一律走 `resolvePermissionMode` 回落第一档，否则会显示一个列表里没有的项。
-  **`plan` 是唯一例外**（见上一条）。
+- **档位集合变化时当前值可能不在新集合里**（迁移后的老配置、手改的配置文件里
+  躺着另一套的档位）：下拉一律走 `resolvePermissionMode` 回落本套默认档，否则会
+  显示一个列表里没有的项。**`plan` 是唯一例外**（见上一条）。
+  正常路径上不该有这种情况（两份默认各存各的、切开关不动它们），这一条是兜底。
 - **`settings.sandbox_enabled` 是 `*bool`**：nil = 老配置没这个字段 → 按开启处理。
   用普通 bool 的零值会把「没配过」和「用户显式关掉」混成一个，升级之后所有人都会发现
   沙箱被悄悄关了。`Public` 里回的是确定的布尔值。
@@ -217,6 +250,7 @@
   后果：沙箱内 `git status` 多一串 `?? .bashrc`，**`git add -A` 直接失败**
   （`error: .bash_profile: can only add regular files`）。`git add <具体文件>` 正常。
   这是**保留沙箱开关**的理由，也是「完全权限 / 关沙箱」两档存在的实际价值。
+  （沙箱关着时 `bypassPermissions` 在界面上叫「跳过权限」，见本节开头那条。）
 - **依赖 bubblewrap，而它由本应用托管（`internal/sandboxbin`）**：缺 bwrap 时 CLI 会
   **拒绝启动**（`Sandbox required but unavailable`），所以启动时探测一次，
   **没有就把 `sandbox_enabled` 自动关掉并记一条日志**（幂等：已经关着就不写盘）。

@@ -81,7 +81,7 @@ location /app/ccweb/ {
 | `CCWEB_SCHEDULES_FILE` | `$DATA_DIR/schedules.json` | 自动化任务的持久化文件（`ccweb mcp-ccweb` 读同一份） |
 | `CCWEB_BROWSER_DIR` | `$DATA_DIR/browser` | 内置浏览器运行时（固定版本 playwright + 内核）的根目录 |
 | `CCWEB_PROJECTS_ROOT` | `$HOME` | 首次启动时自动授权的默认目录 |
-| `CCWEB_PERMISSION_MODE` | 空 | 新会话默认权限模式（设置里没值时用它） |
+| `CCWEB_PERMISSION_MODE` | 空 | 新会话默认权限模式（设置里两份默认都没值时用它；沙箱开 / 关各存一份） |
 | `CCWEB_MODEL` | 空 | 新会话默认模型（设置里没值时用它） |
 | `CCWEB_TERMINAL_SHELL` | 空 | 右侧栏内置终端使用的 shell；空则依次尝试 `$SHELL` / `bash` / `sh` |
 | `CCWEB_TRIM_SOCKET` | `/var/run/trim_open_gateway_apiscope.socket` | 飞牛应用开放 API 的 apiscope unix socket（用于「已授权目录」） |

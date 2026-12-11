@@ -1580,3 +1580,93 @@ func TestTitleCadenceDefaultAndApply(t *testing.T) {
 		t.Fatalf("脏值未回落: %q", raw.TitleCadence)
 	}
 }
+
+// 默认权限沙箱开 / 关各存一份，互不覆盖。
+//
+// 合成一份就必须在切开关时收敛（落在另一套里的档位换成回落值），用户的选择会被
+// 吃掉；而且「没设过」与「设成了回落值」也分不开，全新部署的默认值就不由这里
+// 说了算——实际落在 CLI 的 default（每条命令都问），与界面显示的「工作区内修改」
+// 不一致。
+func TestDefaultPermissionModePerSandbox(t *testing.T) {
+	s, _ := openTemp(t)
+	// 全新部署：两份都从没设过 → 各自给出内置默认。
+	pub := s.Public()
+	if pub.PermissionMode != DefaultPermissionModeSandbox {
+		t.Fatalf("沙箱开的默认 = %q，want %q", pub.PermissionMode, DefaultPermissionModeSandbox)
+	}
+	if pub.PermissionModeNoSandbox != DefaultPermissionModeNative {
+		t.Fatalf("沙箱关的默认 = %q，want %q", pub.PermissionModeNoSandbox, DefaultPermissionModeNative)
+	}
+	// 内置默认必须落在各自那一套里，否则下拉只能显示一个回落值。
+	if DefaultPermissionModeSandbox != "workspaceEdit" || DefaultPermissionModeNative != "default" {
+		t.Fatalf("内置默认值与 lib/permissionModes 不同源：%q / %q",
+			DefaultPermissionModeSandbox, DefaultPermissionModeNative)
+	}
+
+	// 两份各写各的：写一份不能带动另一份。
+	if _, err := s.Apply(Patch{PermissionMode: strPtr("readOnly")}); err != nil {
+		t.Fatal(err)
+	}
+	pub = s.Public()
+	if pub.PermissionMode != "readOnly" || pub.PermissionModeNoSandbox != DefaultPermissionModeNative {
+		t.Fatalf("写沙箱那份带动了另一份: %q / %q", pub.PermissionMode, pub.PermissionModeNoSandbox)
+	}
+	if _, err := s.Apply(Patch{PermissionModeNoSandbox: strPtr("acceptEdits")}); err != nil {
+		t.Fatal(err)
+	}
+	pub = s.Public()
+	if pub.PermissionMode != "readOnly" || pub.PermissionModeNoSandbox != "acceptEdits" {
+		t.Fatalf("写沙箱关那份带动了另一份: %q / %q", pub.PermissionMode, pub.PermissionModeNoSandbox)
+	}
+
+	// 重启之后两份都还在（不是内存态）。
+	reopened, err := Open(s.Path())
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	pub = reopened.Public()
+	if pub.PermissionMode != "readOnly" || pub.PermissionModeNoSandbox != "acceptEdits" {
+		t.Fatalf("重新打开后丢了一份: %q / %q", pub.PermissionMode, pub.PermissionModeNoSandbox)
+	}
+}
+
+// 老配置只有一份 `permission_mode`：按当时的沙箱开关落到对应那一槽，另一槽留空
+// （= 从没设过，按那一套的内置默认起）。
+func TestMigrateLegacyPermissionMode(t *testing.T) {
+	dir := t.TempDir()
+
+	// 沙箱关着的老配置：那份值属于「关」那一槽。
+	path := filepath.Join(dir, "off.json")
+	if err := os.WriteFile(path, []byte(`{"permission_mode":"acceptEdits","sandbox_enabled":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	pub := s.Public()
+	if pub.PermissionModeNoSandbox != "acceptEdits" {
+		t.Fatalf("老值没落到「关」那一槽: %q", pub.PermissionModeNoSandbox)
+	}
+	// 「开」那一槽没有值，回落它自己的内置默认。
+	if pub.PermissionMode != DefaultPermissionModeSandbox {
+		t.Fatalf("「开」那一槽不该被老值顶掉: %q", pub.PermissionMode)
+	}
+
+	// 沙箱开着（或缺省）的老配置：老值天然就是「开」那一槽，不用搬。
+	path = filepath.Join(dir, "on.json")
+	if err := os.WriteFile(path, []byte(`{"permission_mode":"readOnly"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	pub = s.Public()
+	if pub.PermissionMode != "readOnly" {
+		t.Fatalf("老值被改动了: %q", pub.PermissionMode)
+	}
+	if pub.PermissionModeNoSandbox != DefaultPermissionModeNative {
+		t.Fatalf("「关」那一槽应是内置默认: %q", pub.PermissionModeNoSandbox)
+	}
+}

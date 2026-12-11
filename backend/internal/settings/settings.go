@@ -172,6 +172,61 @@ func (v Settings) NpmMirrorValue() string {
 // 与 IdleMinutes 同一条规矩：0 是「老配置没这个字段」，按默认值（开启）处理。
 const DefaultSandboxEnabled = true
 
+// 新建会话的默认权限档位：**沙箱开一份、关一份**。
+//
+// 两套可选的档位集合不一样（沙箱那套是 readOnly / workspaceEdit /
+// bypassPermissions，关掉之后只剩 CLI 原生的 default / acceptEdits / dontAsk /
+// bypassPermissions，见前端 lib/permissionModes）。合成一份就必须在每次切开关时
+// 猜「用户原来那一档还能不能用」：落在另一套里的要换掉，否则下拉会拿到一个列表
+// 里没有的值、新建会话按一个「工作区内修改却没有沙箱」的怪档起。
+//
+// 以前就是合一并收敛的（manager.ResolveDefaultPermissionMode），代价是**用户的选择
+// 会被吃掉**：关一次沙箱再打开，除两套共有的那两档之外全变成回落值。而且「没设过」
+// 与「设成了回落值」分不开，全新部署的默认值也就不由这里说了算（实际落在 CLI 的
+// default，每条命令都问）。
+//
+// 分成两份之后各管一边：切开关不动任何一份，谁也丢不了；空串 = 用户从没设过，
+// 按那一套的内置默认起（DefaultPermissionMode）。
+const (
+	// DefaultPermissionModeSandbox 是沙箱开着时的内置默认档：「工作区内修改」。
+	//
+	// 这正是加沙箱的用意——工作区内的命令与改动别问人，越界由内核拦下再问。
+	// 不能取「列表第一项」：那是最严的「仅查看」，新对话一开就不能写文件。
+	DefaultPermissionModeSandbox = "workspaceEdit"
+	// DefaultPermissionModeNative 是沙箱关掉时的内置默认档：CLI 原生的「默认模式」
+	// （每步都问）。关掉沙箱就没有任何东西替用户兜底了，默认必须是最保守的那一档。
+	DefaultPermissionModeNative = "default"
+)
+
+// DefaultPermissionMode 返回某一套档位的内置默认值（用户从没设过时用它）。
+func DefaultPermissionMode(sandboxEnabled bool) string {
+	if sandboxEnabled {
+		return DefaultPermissionModeSandbox
+	}
+	return DefaultPermissionModeNative
+}
+
+// StoredDefaultPermissionMode 返回该套档位里**存过**的默认值；空串 = 从没设过。
+//
+// 保留「空」这个取值是刻意的：调用方还要在它后面垫环境变量（`CCWEB_PERMISSION_MODE`）
+// 与内置默认，只剩最后一级时才该用 DefaultPermissionMode。
+func (v Settings) StoredDefaultPermissionMode(sandboxEnabled bool) string {
+	if sandboxEnabled {
+		return strings.TrimSpace(v.PermissionMode)
+	}
+	return strings.TrimSpace(v.PermissionModeNoSandbox)
+}
+
+// DefaultPermissionModeFor 返回新建会话该用的那一档（存过的优先，否则内置默认）。
+//
+// 界面读的就是它：`Public` 把两份槽位各自解析成确定的值，前端按沙箱开关取一份。
+func (v Settings) DefaultPermissionModeFor(sandboxEnabled bool) string {
+	if mode := v.StoredDefaultPermissionMode(sandboxEnabled); mode != "" {
+		return mode
+	}
+	return DefaultPermissionMode(sandboxEnabled)
+}
+
 // Bash 前缀豁免：命中这些前缀的命令免审批（仍受沙箱约束）。
 //
 // **为什么需要它**：沙箱的 `autoAllowBashIfSandboxed` 只放行「静态分析得动」的命令。
@@ -512,7 +567,20 @@ type Settings struct {
 	Providers []Provider `json:"providers"`
 	Selected  Selection  `json:"selected"`
 
-	PermissionMode            string `json:"permission_mode"`
+	// PermissionMode 是**沙箱开着时**新建会话的默认权限档位。
+	//
+	// 空串 = 用户从没设过，按内置默认（DefaultPermissionModeSandbox）处理。它只在
+	// 设置页「默认权限」里改，**对话里切档不写它**——那一份是逐对话的
+	// （conversations.json 的 permission_mode），写全局的话在 A 里切一次就把
+	// 「新建对话时用哪一档」一起改了（用户报的正是这个）。
+	PermissionMode string `json:"permission_mode"`
+	// PermissionModeNoSandbox 是**沙箱关掉时**新建会话的默认权限档位。
+	//
+	// 为什么要分成两份：两套可选的档位集合不一样（见 DefaultPermissionMode 的注释），
+	// 合成一份就得在切开关时收敛，用户显式选过的那一档会被回落值吃掉；而且
+	// 「没设过」与「设成了默认」也分不开，全新部署的默认值不由这里说了算。
+	// 空串 = 从没设过，按 DefaultPermissionModeNative 处理。
+	PermissionModeNoSandbox   string `json:"permission_mode_no_sandbox,omitempty"`
 	AutoCompactWindow         string `json:"auto_compact_window"`
 	DisableUnknownModelWindow bool   `json:"disable_unknown_model_window"`
 	// TitleCadence 是会话标题的生成节奏（first-prompt / every-prompt）。
@@ -609,7 +677,14 @@ type Public struct {
 	Providers []PublicProvider `json:"providers"`
 	Selected  Selection        `json:"selected"`
 
-	PermissionMode            string `json:"permission_mode"`
+	// PermissionMode 是沙箱开着时新建会话的默认档位（永远给出确定的值：
+	// 存过的优先，否则内置默认 workspaceEdit）。
+	PermissionMode string `json:"permission_mode"`
+	// PermissionModeNoSandbox 是沙箱关掉时的默认档位（默认 default）。
+	//
+	// 两份**各自独立保存**：切换沙箱开关不动任何一份，所以用户显式选过的档位
+	// 不会被回落值吃掉，切回去还是原来那一档。前端按 `sandbox_enabled` 取一份。
+	PermissionModeNoSandbox   string `json:"permission_mode_no_sandbox"`
 	AutoCompactWindow         string `json:"auto_compact_window"`
 	DisableUnknownModelWindow bool   `json:"disable_unknown_model_window"`
 	// TitleCadence 永远给出确定的合法值。
@@ -693,12 +768,15 @@ type ProviderPatch struct {
 
 // Patch 是局部更新请求。Providers 为 nil 表示不改；非 nil 则整体替换。
 type Patch struct {
-	Providers                 *[]ProviderPatch `json:"providers"`
-	Selected                  *Selection       `json:"selected"`
-	PermissionMode            *string          `json:"permission_mode"`
-	AutoCompactWindow         *string          `json:"auto_compact_window"`
-	DisableUnknownModelWindow *bool            `json:"disable_unknown_model_window"`
-	TitleCadence              *string          `json:"title_cadence"`
+	Providers *[]ProviderPatch `json:"providers"`
+	Selected  *Selection       `json:"selected"`
+	// PermissionMode 写的是**沙箱开着**那份默认档位；PermissionModeNoSandbox 写
+	// 沙箱关着那份。两者各存各的，切开关时不互相覆盖（见 Settings 的注释）。
+	PermissionMode            *string `json:"permission_mode"`
+	PermissionModeNoSandbox   *string `json:"permission_mode_no_sandbox"`
+	AutoCompactWindow         *string `json:"auto_compact_window"`
+	DisableUnknownModelWindow *bool   `json:"disable_unknown_model_window"`
+	TitleCadence              *string `json:"title_cadence"`
 	// SandboxEnabled 是命令沙箱开关；nil = 不改。
 	SandboxEnabled *bool `json:"sandbox_enabled"`
 	// BashPrefixes 是免审批的 Bash 命令前缀；nil = 不改（空切片 = 清空）。
@@ -747,6 +825,7 @@ func Open(path string) (*Store, error) {
 		}
 		migrateLegacy(&s.cur)
 		migrateProviders(&s.cur)
+		migratePermissionModes(&s.cur)
 	case errors.Is(err, os.ErrNotExist):
 		// 首次启动，保持空 provider；界面偏好仍要给默认值
 	default:
@@ -1295,9 +1374,12 @@ func (v Settings) DefaultModel() string {
 func (s *Store) Public() Public {
 	cur := s.Get()
 	pub := Public{
-		Providers:                 make([]PublicProvider, 0, len(cur.Providers)),
-		Selected:                  cur.Selected,
-		PermissionMode:            cur.PermissionMode,
+		Providers: make([]PublicProvider, 0, len(cur.Providers)),
+		Selected:  cur.Selected,
+		// 两份槽位各给出确定的值（存过的优先，否则那一套的内置默认）。前端按
+		// `sandbox_enabled` 取一份显示，所以「从没设过」在这里就已经落到具体档位上了。
+		PermissionMode:            cur.DefaultPermissionModeFor(true),
+		PermissionModeNoSandbox:   cur.DefaultPermissionModeFor(false),
 		SandboxEnabled:            SandboxEnabledValue(cur.SandboxEnabled),
 		BashPrefixes:              BashPrefixesValue(cur.BashPrefixes),
 		AutoCompactWindow:         cur.AutoCompactWindow,
@@ -1378,6 +1460,9 @@ func (s *Store) Apply(p Patch) (Public, error) {
 	}
 	if p.PermissionMode != nil {
 		next.PermissionMode = strings.TrimSpace(*p.PermissionMode)
+	}
+	if p.PermissionModeNoSandbox != nil {
+		next.PermissionModeNoSandbox = strings.TrimSpace(*p.PermissionModeNoSandbox)
 	}
 	if p.AutoCompactWindow != nil {
 		next.AutoCompactWindow = strings.TrimSpace(*p.AutoCompactWindow)

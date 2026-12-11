@@ -13,6 +13,7 @@ import {
   sandboxProfile,
   defaultPermissionMode,
   foldReportedMode,
+  newSessionPermissionMode,
 } from "./permissionModes";
 
 describe("permissionModes", () => {
@@ -117,9 +118,30 @@ describe("权限档位随沙箱开关切换", () => {
   });
 
   it("完全权限的警告要点明它连沙箱一起关掉", () => {
-    const warn = permissionModeWarning("bypassPermissions", "zh");
+    const warn = permissionModeWarning("bypassPermissions", "zh", true);
     expect(warn.message).toContain("沙箱");
-    expect(permissionModeWarning("bypassPermissions", "en").message).toContain("sandbox");
+    expect(permissionModeWarning("bypassPermissions", "en", true).message).toContain("sandbox");
+  });
+
+  // 沙箱没生效时那句「命令沙箱也不再启用」是假的（本来就没开）。真正的风险只有
+  // 一条——不再有人过目，警告要说的正是这个；标题也跟着叫「跳过权限」。
+  it("没有沙箱时不提沙箱，标题也不叫「完全权限」", () => {
+    const zh = permissionModeWarning("bypassPermissions", "zh", false);
+    expect(zh.title).toContain("跳过权限");
+    expect(zh.message).not.toContain("沙箱");
+    expect(zh.message).toContain("过目");
+    const en = permissionModeWarning("bypassPermissions", "en", false);
+    expect(en.title).toContain("Bypass permissions");
+    expect(en.message).not.toContain("sandbox");
+  });
+
+  it("说明里的「跳出沙箱」只在真的有沙箱时出现", () => {
+    expect(permissionModeHint("bypassPermissions", "zh", true)).toContain("沙箱");
+    expect(permissionModeHint("bypassPermissions", "zh", false)).not.toContain("沙箱");
+    expect(permissionModeHint("bypassPermissions", "en", true)).toContain("sandbox");
+    expect(permissionModeHint("bypassPermissions", "en", false)).not.toContain("sandbox");
+    // 其它档的说明与沙箱开关无关（只影响这一行的措辞）。
+    expect(permissionModeHint("readOnly", "zh", false)).toBe(permissionModeHint("readOnly", "zh", true));
   });
 });
 
@@ -153,6 +175,29 @@ describe("沙箱开关切换时默认权限跟着变", () => {
     // 两个默认值都必须在各自的集合里，否则下拉只能显示一个回落值。
     expect(SANDBOX_PERMISSION_MODES).toContain(defaultPermissionMode(true));
     expect(NATIVE_PERMISSION_MODES).toContain(defaultPermissionMode(false));
+  });
+});
+
+describe("两份默认各管一边", () => {
+  // 设置里存的是两份：`permission_mode`（沙箱开）与 `permission_mode_no_sandbox`
+  // （沙箱关）。**切换开关不动任何一份**，只决定用哪一份——以前合一并在切开关时
+  // 收敛，用户显式选过的档位会被回落值吃掉。
+  it("按沙箱开关取对应的那一份", () => {
+    const s = { permission_mode: "readOnly", permission_mode_no_sandbox: "acceptEdits" };
+    expect(newSessionPermissionMode(s, true)).toBe("readOnly");
+    expect(newSessionPermissionMode(s, false)).toBe("acceptEdits");
+  });
+
+  it("另一套里的值在取值时回落成本套默认（老配置 / 手改文件）", () => {
+    // 关掉沙箱后 `permission_mode` 里躺着 workspaceEdit：拿它当默认会显示成回落值。
+    const s = { permission_mode: "workspaceEdit", permission_mode_no_sandbox: "" };
+    expect(newSessionPermissionMode(s, true)).toBe("workspaceEdit");
+    expect(newSessionPermissionMode(s, false)).toBe(defaultPermissionMode(false));
+  });
+
+  it("设置还没拉回来时给本套默认，不抛", () => {
+    expect(newSessionPermissionMode(null, true)).toBe(defaultPermissionMode(true));
+    expect(newSessionPermissionMode(undefined, false)).toBe(defaultPermissionMode(false));
   });
 });
 

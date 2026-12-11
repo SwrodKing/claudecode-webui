@@ -87,6 +87,17 @@ describe("labels", () => {
     expect(permissionLabel("acceptEdits")).toBe("接受编辑");
     expect(permissionLabel("custom")).toBe("custom");
   });
+
+  // 这一档有两个名字，取决于有没有沙箱：有沙箱时它按字面兑现「完全权限」（跳出
+  // 沙箱），没有沙箱时它给的只是「不再过审批」——叫「完全权限」会夸大它。
+  it("bypassPermissions 的名字跟着沙箱走", () => {
+    expect(permissionLabel("bypassPermissions", "zh", true)).toBe("完全权限");
+    expect(permissionLabel("bypassPermissions", "zh", false)).toBe("跳过权限");
+    expect(permissionLabel("bypassPermissions", "en", true)).toBe("Full access");
+    expect(permissionLabel("bypassPermissions", "en", false)).toBe("Bypass permissions");
+    // 不传按「有沙箱」算：绝大多数机器上是这一档，漏传时显示的也是既有的那个名字。
+    expect(permissionLabel("bypassPermissions")).toBe("完全权限");
+  });
 });
 
 describe("labels (en)", () => {

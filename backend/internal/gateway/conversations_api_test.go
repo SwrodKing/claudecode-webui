@@ -1498,3 +1498,33 @@ func TestForkConversationNegativeAtSeqMeansFull(t *testing.T) {
 		t.Fatalf("负数的 atSeq 应当折成 0（复制整份），实际 %d", got)
 	}
 }
+
+// 新建会话时请求里带的权限档位要用上：那是**新对话页上临时选的那一档**
+// （`store.newChatPermission`，只作用于这一次新建、不写设置）。
+//
+// 以前这条路径只从设置里取默认：草稿页上换一档，发首条消息起来的进程仍是旧的
+// 那一档——而权限档位带着沙箱配置，差一档就是「界面写着仅查看、进程却写得了文件」。
+func TestCreateSessionUsesRequestedPermissionMode(t *testing.T) {
+	srv, mgr := newTestServer(t, "")
+	body := `{"cwd":"` + srv.d.ProjectsRoot + `","permission_mode":"readOnly"}`
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/session", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if mgr.lastPermissionMode != "readOnly" {
+		t.Fatalf("新建用的档位 = %q，want readOnly", mgr.lastPermissionMode)
+	}
+}
+
+// 认不出的档位挡在写入那一刻：交给 manager 会被静默折成 default，
+// 用户以为自己选了「仅查看」而进程在另一档上跑。
+func TestCreateSessionRejectsUnknownPermissionMode(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	body := `{"cwd":"` + srv.d.ProjectsRoot + `","permission_mode":"workspace-write"}`
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/session", strings.NewReader(body)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("code = %d，want 400: %s", rec.Code, rec.Body.String())
+	}
+}
