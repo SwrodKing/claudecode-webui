@@ -37,7 +37,7 @@ var ModeTimeout = 10 * time.Second
 //
 // 比 ModeTimeout 宽松得多：这条请求要先把对方的授权服务器元数据拉下来（RFC 8414
 // 的 well-known + 可选的一次动态客户端注册），跨公网、还可能被代理拖慢。实测
-// notion / linear / 钉钉各 1–3 秒，留 30 秒是给慢网络与冷启动的余量。
+// notion / linear 各 1–3 秒，留 30 秒是给慢网络与冷启动的余量。
 var MCPAuthTimeout = 30 * time.Second
 
 // MCPReconnectTimeout 是等待 mcp_reconnect 的上限：它要真的去连那个服务。

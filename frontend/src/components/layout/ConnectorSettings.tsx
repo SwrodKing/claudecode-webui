@@ -29,6 +29,57 @@ import type { McpServer } from "../../transport/types";
 const inputClass =
   "w-full rounded-lg border border-line-strong bg-canvas px-2.5 py-1.5 text-[12.5px] text-ink outline-none placeholder:text-faint focus-visible:border-brand/60";
 
+/**
+ * 先占住那个新窗口 —— **必须同步、在第一个 `await` 之前**。
+ *
+ * 弹窗拦截只看「这一下点击」的用户手势：等 `POST /api/mcp/auth` 回来之后再
+ * `window.open` 已经不是手势了，Chrome / Safari 直接返回 null、什么都不发生。
+ * 曾经的钉钉 12 张卡全是这个症状（点「安装」毫无反应，也没有报错），因为
+ * `install` 先 `await save`、`beginAuth` 再 `await startAuth`，两次都在开窗之前。
+ *
+ * 所以先开一张 about:blank，拿到地址之后再把它导航过去（见 `navigateAuthWindow`）。
+ *
+ * **这里不切 `opener`**：切了之后那张窗口的代理被视作跨域，随后对 `location` 的
+ * 赋值会抛 SecurityError（Firefox/Gecko 与部分 WebView 必现），而那正是「新窗口
+ * 闪一下就没了」的成因。切断挪到导航之后做。
+ *
+ * 飞牛 App 的 WebView 里 `window.open` 连手势都不认、一律返回 null —— 那时退回
+ * 「把地址渲染成一条真的 `<a target=_blank>`」（见 `manualAuthUrl`），让用户自己点
+ * 那一下，那是真手势，不会被拦。
+ */
+function reserveAuthWindow(): Window | null {
+  try {
+    return window.open("about:blank", "_blank");
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 把占位窗口导航到授权页；成功返回 true。
+ *
+ * 顺序是「**先导航、再尝试切断 opener**」，不能反过来：`win.opener = null` 会让
+ * 这张窗口的代理立刻被当成跨域，Gecko 与部分 WebView 上紧接着的
+ * `win.location = url` 就抛 SecurityError —— 外层 catch 到再 `close()` 掉，用户
+ * 看到的就是「窗口闪一下就没了」（实测于连接器卡片，见坑库 search-browser-oauth）。
+ *
+ * 切断失败**只当没做成**，绝不动那个窗口：导航已经发生，用户在授权页上。
+ */
+function navigateAuthWindow(win: Window, url: string): boolean {
+  try {
+    // replace 而不是 href：占位那张 about:blank 不该留在用户的浏览历史里。
+    win.location.replace(url);
+  } catch {
+    return false;
+  }
+  try {
+    win.opener = null;
+  } catch {
+    // 跨域之后设不了 opener 是正常的（Chromium 能设、Gecko 会抛），忽略即可。
+  }
+  return true;
+}
+
 /** 一行连接器。 */
 export function ConnectorRow({ connector }: { connector: McpConnector }) {
   const t = useT();
@@ -53,6 +104,24 @@ export function ConnectorRow({ connector }: { connector: McpConnector }) {
   // 用 ref 而不是 state：它只影响副作用要不要定时，不参与渲染。
   const authPending = useRef(false);
   const [open, setOpen] = useState(false);
+  // 已经算好、但**没能自动打开**的授权地址（WebView 拦了 window.open）。
+  // 非空时界面上多一条可点的链接，用户自己点那一下就是真手势。
+  const [manualAuthUrl, setManualAuthUrl] = useState("");
+  // 本行的授权失败原因：与 store 的 `error`（页面顶部那条）是同一个值，这里只是
+  // 把它显示在**用户眼睛底下**——这一组在页面下方，顶上的错误条他看不到。
+  const [authError, setAuthError] = useState("");
+
+  /**
+   * 失败原因写两处：store 的 `error`（页面顶部那条，全页共用）与本行的 `authError`。
+   *
+   * 后者是**必须**的：这一组在页面下方，用户滚到这儿点「安装」，顶部那条错误
+   * 在视口之外——他只看到「点了一下、窗口闪一下、什么都没发生」。
+   */
+  const fail = (msg: string) => {
+    setAuthError(msg);
+    setError(msg);
+  };
+
   // 已装的条目第一次展开时把凭据回填进来（掩码也算：后端认「掩码 = 沿用旧值」）。
   useEffect(() => {
     if (open && saved) setSecret(connectorSecretOf(connector, saved));
@@ -112,30 +181,49 @@ export function ConnectorRow({ connector }: { connector: McpConnector }) {
     return t("未添加", "Not added");
   };
 
-  const install = async (withAuth: boolean) => {
+  const install = async (withAuth: boolean, win: Window | null = null) => {
     if (!saved && connector.auth.kind !== "oauth" && !secret.trim()) {
-      setError(t(`先填 ${credentialLabel(t, connector)}`, `Enter the ${credentialLabel(t, connector)} first`));
+      win?.close();
+      fail(t(`先填 ${credentialLabel(t, connector)}`, `Enter the ${credentialLabel(t, connector)} first`));
       return;
     }
     const draft = buildConnectorServer(connector, secret);
     const ok = await save({ ...draft, scope: "user", disabled: false, config_path: "" });
-    if (!ok) return;
-    if (withAuth) await beginAuth();
+    if (!ok) {
+      win?.close();
+      return;
+    }
+    if (withAuth) await beginAuth(win);
   };
 
-  const beginAuth = async () => {
+  /**
+   * `win` 是点击那一刻**同步**占下的窗口（见 `reserveAuthWindow`）。
+   *
+   * 三条失败路径都要收尾：拿不到地址 / CLI 退去监听 localhost / 导航失败 ——
+   * 前两条关掉那张 about:blank（留着就是一张白页），最后一条把地址交给
+   * `manualAuthUrl` 让用户自己点。
+   */
+  const beginAuth = async (win: Window | null) => {
     if (!activeId) {
-      setError(t("先打开一条对话，授权请求要发给那个 claude 进程", "Open a conversation first — authorization runs inside that claude process"));
+      win?.close();
+      fail(t("先打开一条对话，授权请求要发给那个 claude 进程", "Open a conversation first — authorization runs inside that claude process"));
       return;
     }
     const res = await startAuth(activeId, "user", connector.name, mcpCallbackUrl(runtimeBase()));
-    if (!res) return;
+    if (!res) {
+      // 失败原因由 store 的 `startAuth` 写进 `error`（HTTP 状态、CLI 回包之类），
+      // 这里把它搬到本行——顶部那条在视口之外。
+      setAuthError(useMcpStore.getState().error ?? "");
+      win?.close();
+      return;
+    }
     if (res.callback_port) {
       // 不该出现（我们一直带 redirectUri）。真出现说明 CLI 没接受我们给的地址，
       // 转去自己监听了 localhost —— 而 NAS 上那个地址浏览器根本到不了。
       // **把那一轮作废**：CLI 那边还挂着一个等 localhost 的授权，不清掉的话
       // 下一次「连接」可能撞上它（"a sign-in is already in progress"）。
-      setError(
+      win?.close();
+      fail(
         t(
           `claude 没有接受 ${res.redirect_uri ?? "回调地址"}，而是改去监听 localhost（浏览器到不了 NAS 的这个地址）。已取消这一轮，请检查反代的 X-Forwarded-Proto / Host。`,
           `claude rejected ${res.redirect_uri ?? "our callback URL"} and fell back to a localhost listener the browser cannot reach on a NAS. That attempt has been cancelled — check X-Forwarded-Proto / Host on the reverse proxy.`,
@@ -145,7 +233,36 @@ export function ConnectorRow({ connector }: { connector: McpConnector }) {
       return;
     }
     authPending.current = true;
-    window.open(res.auth_url, "_blank", "noopener,noreferrer");
+    // 占下的那张 about:blank 可能已经被用户关掉，也可能压根没开出来（WebView），
+    // 也可能导航被拦 —— 三种都退回「渲染一条可点的链接」，不再赌第二次 window.open。
+    if (win && !win.closed && navigateAuthWindow(win, res.auth_url)) {
+      setManualAuthUrl("");
+    } else {
+      // 导航失败时那张窗口还停在 about:blank 上，收掉它，别留一张白页。
+      win?.close();
+      setManualAuthUrl(res.auth_url);
+    }
+  };
+
+  /**
+   * 点击入口：**先做不需要网络的检查、再同步占窗、最后才进异步**。
+   *
+   * 顺序颠倒的代价是实测过的：先占窗再发现「没有活跃对话」，那张窗口开出来又立刻
+   * 被 `close()`，用户看到的就是「闪一下就没了」——而真正的原因（要先打开一条对话）
+   * 写在页面顶部的错误条里，而这一组在页面下方，滚到这儿的人根本看不到。
+   * 所以这类前置失败**根本不占窗**，直接写进本行的错误提示（`manualAuthUrl` 那条
+   * 黄字的位置），就在用户眼睛底下。
+   */
+  const startAuthFlow = () => {
+    setManualAuthUrl("");
+    setAuthError("");
+    setError(null);
+    if (!activeId) {
+      fail(t("先打开一条对话，授权请求要发给那个 claude 进程", "Open a conversation first — authorization runs inside that claude process"));
+      return;
+    }
+    const win = reserveAuthWindow();
+    void (saved ? beginAuth(win) : install(true, win));
   };
 
   const uninstall = async () => {
@@ -186,22 +303,37 @@ export function ConnectorRow({ connector }: { connector: McpConnector }) {
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {connector.auth.kind === "oauth" && !connected && (
-            <Button size="sm" variant={saved ? "primary" : "ghost"} disabled={authing === connector.name} onClick={() => void (saved ? beginAuth() : install(true))}>
+            <Button size="sm" variant={saved ? "primary" : "ghost"} disabled={authing === connector.name} onClick={startAuthFlow}>
               {authing === connector.name ? t("授权中…", "Authorizing…") : saved ? t("连接", "Connect") : t("安装", "Install")}
             </Button>
           )}
-          {connector.auth.kind !== "oauth" && !saved && (
-            <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
-              {t("配置", "Set up")}
-            </Button>
-          )}
-          {saved && (
+          {/* 展开/收起只有这一颗，判据是 `saved || open || 有表单`（**不是 `saved`**）：
+              ① 未添加的 Header 卡就是靠它把表单打开（文案「配置」）；
+              ② 移除之后 `saved` 变 undefined 而 `open` 还是 true —— 按 `saved` 渲染
+                 的话那一刻按钮整颗消失，表单留在展开状态却再也收不起来。
+              OAuth 未添加的卡片没有表单（凭据由 CLI 存），所以不给这颗按钮。
+              文案三档：收起 / 编辑（已添加）/ 配置（未添加）。 */}
+          {(saved || open || connector.auth.kind !== "oauth") && (
             <Button size="sm" variant="ghost" onClick={() => setOpen((v) => !v)}>
-              {open ? t("收起", "Close") : t("编辑", "Edit")}
+              {open ? t("收起", "Close") : saved ? t("编辑", "Edit") : t("配置", "Set up")}
             </Button>
           )}
         </div>
       </div>
+
+      {/* 授权这条路上的失败原因**写在本行**，不只在页面顶部的错误条里：
+          这一组在页面下方，滚到这儿点「安装」的人看不到顶上那条，
+          看到的就是「点了一下，窗口闪一下，什么都没发生」。 */}
+      {authError && <p className="mt-1.5 break-words text-[10.5px] leading-relaxed text-warn">{authError}</p>}
+
+      {manualAuthUrl && (
+        <p className="mt-1.5 text-[11px] leading-relaxed text-warn">
+          {t("浏览器拦住了自动打开的新窗口，请点这里完成授权：", "The browser blocked the new window — open the authorization page here:")}{" "}
+          <a href={manualAuthUrl} target="_blank" rel="noopener noreferrer" className="font-medium text-brand underline underline-offset-2">
+            {t("打开授权页", "Open authorization page")}
+          </a>
+        </p>
+      )}
 
       {open && (
         <div className="mt-2 space-y-2 border-t border-line pt-2">
@@ -326,8 +458,8 @@ export function ConnectorSettings() {
           )}
           {MCP_CONNECTOR_GROUPS.map((g) => (
             <div key={g.title ?? "_"} className="space-y-2">
-              {/* 分组只在有 group 时出现（目前只有钉钉）：它有 12 个独立服务，
-                  平铺时「日历 / 文档 / 待办…」会淹掉上面的 Notion / Linear。 */}
+              {/* 分组只在有 group 时出现：一个厂商多个独立服务时（如曾经的钉钉 12 个），
+                  平铺会把上面那些单条厂商淹掉。 */}
               {g.title && <h4 className="pt-1 text-[11px] font-medium text-muted">{g.title}</h4>}
               {g.items.map((c) => (
                 <ConnectorRow key={c.name} connector={c} />

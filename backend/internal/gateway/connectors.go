@@ -10,21 +10,9 @@ package gateway
 // 只收实测过、地址写死在目录里的服务。用户手填的服务不在此列 —— 那条路上的地址是
 // 用户自己写的，我们不知道它会做什么，所以仍然逐次审批。
 var OfficialConnectorNames = map[string]bool{
-	"notion":              true,
-	"linear":              true,
-	"wecom":               true,
-	"tencent-meeting":     true,
-	"feishu":              true,
-	"dingtalk-calendar":   true,
-	"dingtalk-doc":        true,
-	"dingtalk-todo":       true,
-	"dingtalk-contact":    true,
-	"dingtalk-aitable":    true,
-	"dingtalk-sheet":      true,
-	"dingtalk-group":      true,
-	"dingtalk-conference": true,
-	"dingtalk-oa":         true,
-	"dingtalk-mail":       true,
-	"dingtalk-drive":      true,
-	"dingtalk-report":     true,
+	"notion":          true,
+	"linear":          true,
+	"wecom":           true,
+	"tencent-meeting": true,
+	"feishu":          true,
 }

@@ -7,13 +7,19 @@
 //     点了必然失败的按钮，比没有这个按钮更糟。
 //
 // 三种接入形态，界面上的表单完全不同：
-//   1. **OAuth**（Notion / Linear / 钉钉）：只要 URL，点「连接」走浏览器授权。
-//      DCR 接受任意 https 回调地址，所以 NAS 部署下可以走我们自己的 SPA 回调页。
+//   1. **OAuth**（Notion / Linear）：只要 URL，点「连接」走浏览器授权。
+//      DCR 接受任意 https 回调地址（实测 2026-12：`nas.example.com` 也能注册成功），
+//      所以 NAS 部署下可以走我们自己的 SPA 回调页。
 //   2. **Header 凭据**（企业微信 / 腾讯会议 / 飞书）：URL 之外还要一个长期凭据。
 //      这些厂商没有对 ALB 友好的 OAuth 回调（飞书的 DCR 只认 localhost），
 //      所以走 Header —— 用户在厂商后台拿一个 token 贴进来。
-//   3. 不支持的（腾讯文档）：DCR 只认 localhost 与自家域名，NAS 上无解，
-//      目录里**不列**它，避免出现一个点了就报错的条目。
+//   3. 不支持的（腾讯文档 / 钉钉）：DCR 的白名单只认 localhost 与自家域名。
+//      那条规则是给**跑在用户自己电脑上**的客户端写的（mcporter / OpenClaw 那类本地
+//      CLI，回调落在本机 localhost）——而我们的 claude 进程跑在 NAS 上，浏览器在
+//      另一台机器，localhost 指的是用户自己那台，回调永远收不到。目录里**不列**它们，
+//      避免出现一个点了就报错的条目（钉钉的报错原文：
+//      `Dynamic Client Registration rejected (HTTP 400): redirect_uri host is not in
+//      the whitelist`）。
 
 export type McpConnectorAuth =
   | { kind: "oauth" }
@@ -51,18 +57,14 @@ export interface McpConnector {
    */
   alwaysLoad?: boolean;
   /**
-   * 钉钉这类「一个厂商多个服务」的，按需给分组标题。
-   * 同一个厂商的多个 MCP 各自是独立服务（日历 / 文档 / 待办…），不能合成一条。
+   * 「一个厂商多个服务」的，按需给分组标题。
+   * 同一个厂商的多个 MCP 各自是独立服务，不能合成一条。
+   *
+   * 当前目录里没有用到（钉钉是唯一的用例，已因回调白名单移除），能力保留：
+   * `connectorGroups` 与界面都还按它分段，重新收录同类厂商时直接用。
    */
   group?: string;
 }
-
-/**
- * 钉钉的接入地址规律（实测从 `https://mcp.dingtalk.com/mcp/market/detail?mcpId=` 取到，
- * 每个都是 `https://mcp-gw.dingtalk.com/oauth/server/<serverName>`）。
- * 授权服务器是 `mcp-gw2.dingtalk.com`，DCR 接受任意 https 回调。
- */
-const DING = "https://mcp-gw.dingtalk.com/oauth/server/";
 
 export const MCP_CONNECTORS: McpConnector[] = [
   {
@@ -143,103 +145,6 @@ export const MCP_CONNECTORS: McpConnector[] = [
     alwaysLoad: true,
   },
 
-  // 钉钉：一个厂商多个独立服务，各自一条（不能合成一条 —— 它们的工具面完全不同）。
-  {
-    name: "dingtalk-calendar",
-    group: "钉钉",
-    title: "钉钉日历",
-    desc: { zh: "查询闲忙、创建与修改日程、预订会议室。", en: "Check availability, create and update events, book meeting rooms." },
-    url: `${DING}calendar`,
-    auth: { kind: "oauth" },
-  },
-  {
-    name: "dingtalk-doc",
-    group: "钉钉",
-    title: "钉钉文档",
-    desc: { zh: "读写钉钉文档与知识库。", en: "Read and write DingTalk docs and knowledge bases." },
-    url: `${DING}doc`,
-    auth: { kind: "oauth" },
-  },
-  {
-    name: "dingtalk-todo",
-    group: "钉钉",
-    title: "钉钉待办",
-    desc: { zh: "创建、查询、完成待办事项。", en: "Create, list and complete to-dos." },
-    url: `${DING}todo`,
-    auth: { kind: "oauth" },
-  },
-  {
-    name: "dingtalk-contact",
-    group: "钉钉",
-    title: "钉钉通讯录",
-    desc: { zh: "按关键词、手机号查同事与部门。", en: "Look up people and departments by keyword or phone." },
-    url: `${DING}contact`,
-    auth: { kind: "oauth" },
-  },
-  {
-    name: "dingtalk-aitable",
-    group: "钉钉",
-    title: "钉钉 AI 表格",
-    desc: { zh: "读写 AI 表格的表结构、字段与记录。", en: "Work with AI tables: schemas, fields and records." },
-    url: `${DING}aitable`,
-    auth: { kind: "oauth" },
-  },
-  {
-    name: "dingtalk-sheet",
-    group: "钉钉",
-    title: "钉钉表格",
-    desc: { zh: "读写钉钉电子表格。", en: "Read and write DingTalk spreadsheets." },
-    url: `${DING}sheet`,
-    auth: { kind: "oauth" },
-  },
-  {
-    name: "dingtalk-group",
-    group: "钉钉",
-    title: "钉钉群聊",
-    desc: { zh: "查询群会话并发送群消息。", en: "List group chats and send group messages." },
-    url: `${DING}group`,
-    auth: { kind: "oauth" },
-  },
-  {
-    name: "dingtalk-conference",
-    group: "钉钉",
-    title: "钉钉视频会议",
-    desc: { zh: "预约与管理钉钉视频会议。", en: "Schedule and manage DingTalk video meetings." },
-    url: `${DING}conference`,
-    auth: { kind: "oauth" },
-  },
-  {
-    name: "dingtalk-oa",
-    group: "钉钉",
-    title: "钉钉 OA 审批",
-    desc: { zh: "发起、同意、拒绝与撤销审批单。", en: "Submit, approve, reject and revoke approval requests." },
-    url: `${DING}oa`,
-    auth: { kind: "oauth" },
-  },
-  {
-    name: "dingtalk-mail",
-    group: "钉钉",
-    title: "钉钉邮箱",
-    desc: { zh: "收发与检索钉钉邮箱的邮件。", en: "Read, send and search DingTalk mail." },
-    url: `${DING}mail`,
-    auth: { kind: "oauth" },
-  },
-  {
-    name: "dingtalk-drive",
-    group: "钉钉",
-    title: "钉钉钉盘",
-    desc: { zh: "浏览与读写钉盘里的文件。", en: "Browse and work with files in DingTalk Drive." },
-    url: `${DING}drive`,
-    auth: { kind: "oauth" },
-  },
-  {
-    name: "dingtalk-report",
-    group: "钉钉",
-    title: "钉钉日志",
-    desc: { zh: "读取日志模板、查看与提交日志（日报周报）。", en: "List report templates, read and submit work logs." },
-    url: `${DING}report`,
-    auth: { kind: "oauth" },
-  },
 ];
 
 /**

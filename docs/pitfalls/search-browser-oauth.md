@@ -124,10 +124,23 @@
   `localhost` 指的是 NAS 本身，用户浏览器在另一台机器，一条回调都收不到。
   给了之后 CLI 原样把它放进 authorize URL，`redirectScheme` 回 `"custom"`。
 - **各家对 redirect_uri 的限制不一样（实测 2026-12）**，这直接决定了哪些能接：
-  - Notion / Linear / 钉钉：接受任意 https（`https://nas.example.com/app/…` → 201）；
-  - 飞书 / 腾讯文档：**只认 localhost 或自家域名**（`https://localhost/callback`
-    可以、任意端口可以，但**路径必须恰好是 `/callback`**，`http://192.168.x.x` 不行）。
-    NAS 部署下 OAuth 走不通，所以飞书改走 `X-Lark-MCP-TAT` 请求头、腾讯文档**不收录**。
+  - Notion / Linear：接受任意 https（`https://nas.example.com/app/…` 在 DCR 上注册成功）；
+  - 飞书 / 腾讯文档 / **钉钉**：**只认 localhost 或自家域名**。钉钉逐项实测
+    （`mcp-gw2.dingtalk.com/oauth/register`）：`http://localhost:8080/…` 与
+    `http://127.0.0.1:8080/…` 通过；`https://*.dingtalk.com`（含多级子域）通过；
+    NAS 域名、任意公网域名（`alibaba.com`）、`http://192.168.x.x`、
+    `ccweb://` 自定义 scheme **全部被拒**（报
+    `redirect_uri host is not in the whitelist` / `http:// redirect_uri is only
+    allowed for loopback addresses`）。带 `resource` / `scope`、换 `client_name`、
+    `token_endpoint_auth_method: none` 四种 DCR 变体都一样被拒——**没有绕过余地**。
+    **这条白名单是给「跑在用户自己电脑上」的客户端写的**（mcporter / OpenClaw 那类
+    本地 CLI，回调落在本机 localhost）；我们的 claude 进程跑在 NAS 上、浏览器在
+    另一台机器，`localhost` 指的是用户自己那台，回调永远收不到。所以飞书改走
+    `X-Lark-MCP-TAT` 请求头，腾讯文档与**钉钉（12 个服务）不收录**。
+  - 教训：**「能拉到 authorize URL」不等于「能完成授权」**。钉钉当初是照
+    「DCR 接受任意 https」收进来的，实测发现那句话对它是错的——授权要等到 DCR
+    真正跑过一遍才算数（前端表现是点了「连接」之后报
+    `Dynamic Client Registration rejected (HTTP 400)`）。
 - **回调页不挂应用壳层**（`main.tsx` 按 `isMcpCallbackPath` 分流到 `McpCallbackPage`）：
   授权常在**另一台设备**上完成（手机扫码），那边的浏览器没有我们的登录态，
   令牌门会把一次成功的授权拦成「请输入访问密码」。
@@ -151,7 +164,30 @@
 - **授权页在新窗口里打开，用户常常直接关掉它**：那时本窗口从来没失去过焦点，
   `focus` / `visibilitychange` 都不触发，状态会永远停在「需要授权」。所以点过「连接」
   之后**加一个 20 秒的短时轮询（最多 2 分钟）**，只在 `authPending` 期间跑，不是常驻
-  ——12 个钉钉连接器各挂一个常驻 setInterval 是 NAS 上的噪音。
+  ——每个连接器各挂一个常驻 setInterval 是 NAS 上的噪音。
+- **开新窗口必须同步发生在点击那一刻，不能等请求回来**：`auth_url` 是
+  `POST /api/mcp/auth` 的返回值，而「安装」还要先 `await save`——等两个请求回来再
+  `window.open`，那次调用已经不算用户手势，Chrome / Safari 直接返回 null，
+  **什么都不发生、也不报错**（钉钉那 12 张卡当初全是这个症状）。做法是点击时先
+  `window.open("about:blank")` 占位，拿到地址后再把那张窗口导航过去。
+- **占位窗口上「先导航、后切断 opener」，顺序不能反**：先写 `win.opener = null` 再
+  给 `win.location` 赋值，那张窗口的代理立刻被当成跨域，Gecko / 部分 WebView 上
+  赋值直接抛 `SecurityError`；外层 catch 到再 `close()`，用户看到的就是
+  **「新窗口闪一下就没了」**（Firefox 上实测，社区同款 bug 的根因也是这一条）。
+  切断失败只当没做成，**绝不动那个窗口**——导航已经发生，用户在授权页上。
+  导航本身用 `location.replace`：占位那张 `about:blank` 不该留在浏览历史里。
+- **前置条件不满足时一个窗口都别开**：没有活跃对话时先占窗再 `close()`，同样是
+  「闪一下就没了」。检查放在 `window.open` 之前。
+- **授权失败的原因必须写在这一行**：连接器在页面下方，全页共用的错误条在
+  视口之外，滚到这儿点「安装」的人只看到「点了一下、什么都没发生」。所以
+  `ConnectorRow` 自己有一份 `authError`（与 store 的 `error` 同一个值）。
+- **飞牛 App 的 WebView 里 `window.open` 连手势都不认**，一律返回 null —— 那时退回
+  「把地址渲染成一条 `<a target=_blank>`」（`manualAuthUrl`），让用户自己点那一下，
+  那是真手势。不要赌第二次 `window.open`。
+- **连接器卡片的展开/收起按钮判据是 `saved || open || 有表单`，不是 `saved`**：
+  ① 未添加的 Header 卡只有这一颗按钮，`setOpen(true)` 之后没有开关能收起来；
+  ② 展开状态下点「移除」，`saved` 变 undefined 而 `open` 还是 true，按 `saved` 渲染
+  的话按钮整颗消失、表单留在展开状态再也收不起来。OAuth 未添加的卡没有表单，不给。
 - **控制请求只能发给活着的会话**：它走那个 claude 子进程的 stdin。没有活跃对话时
   `/api/mcp/auth` 回 409，界面据此提示「先打开一条对话」。**不做「临时起一个会话」**：
   那会多占一个常驻槽位，还会在侧栏凭空多一条对话。
@@ -192,16 +228,18 @@
   只是「为什么这里少一个」，而他本来也不知道该有）。同样地，飞书的
   `X-Lark-MCP-Allowed-Tools` **必填**：不给这个头 `tools/list` 返回空，一个工具都发现不了
   （官方文档：「如果未提供此头，AI 将无法发现和调用任何工具」）。
-- **钉钉是「一个厂商 N 个独立服务」，不能合成一条**：`mcp-gw.dingtalk.com/oauth/server/<name>`
-  下每个服务各是一个 MCP（日历 / 文档 / 待办 / 通讯录 / AI 表格 / 表格 / 群聊 / 视频会议 /
-  OA 审批 / 邮箱 / 钉盘 / 日志，共 12 个，全部 `ENABLED`）。实测每个都：
-  ① 能 `mcp_authenticate` 拿到 authorize URL；② 授权**互相独立**（各一个 client_id、
-  `resource` 参数指向自己那一条），所以装了日历不会顺带把文档也授权掉。
-  名字取自公开的 `https://mcp.dingtalk.com/mcp/market/list` 与 `…/market/detail?mcpId=` 的
-  `oauthMcpURL` 字段——**地址写死在目录里，不要在运行时去拉那个列表**（那等于给「点一下
-  就把某个地址写进 claude 配置」开一个远程可改的入口）。
-  界面上它们归在「钉钉」分组标题下（`connectorGroups`），否则 12 条平铺会把
-  Notion / Linear 挤到看不见。
+- **钉钉的 12 个服务曾经在目录里，现已整组移除**（`dingtalk-calendar` / `-doc` /
+  `-todo` / `-contact` / `-aitable` / `-sheet` / `-group` / `-conference` / `-oa` /
+  `-mail` / `-drive` / `-report`）。当初的收录理由只验证到「能 `mcp_authenticate`
+  拿到 authorize URL」——而真正的门槛在 DCR：钉钉只放行 loopback 与 `*.dingtalk.com`
+  （逐项实测见本节开头那条），NAS 部署下**必然**报
+  `Dynamic Client Registration rejected (HTTP 400): redirect_uri host is not in the
+  whitelist`。按「不摆一个点了必然失败的条目」的规矩，它们和腾讯文档同一下场。
+  **后端 `gateway.OfficialConnectorNames` 同步删了这 12 个名字**（漏删的后果不是报错，
+  而是那条服务从此要逐次审批——反正也装不上，但别留半份名单）。
+  **`connectorGroups` 与 `McpConnector.group` 这套分组能力保留**：它是「一个厂商多个
+  独立服务」的通用形态，重新收录同类厂商时直接用（单测已改成显式传一份带 group 的
+  列表来钉住分段与顺序，不再依赖目录里有没有分组项）。
 - **`parsePairs` 的键名规则分两套**（`frontend/src/lib/mcpForm.ts`）：环境变量是
   `[A-Za-z_][A-Za-z0-9_]*`，请求头是 RFC 7230 的 token 字符集。曾经两处共用环境变量
   那条，于是 `X-Tencent-Meeting-Token`、`X-Lark-MCP-TAT` 这些真实存在的头名被判成

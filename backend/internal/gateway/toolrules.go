@@ -48,7 +48,7 @@ func SessionToolRules(user []mcp.Server) (allow, deny []string) {
 
 // ConnectorToolRules 给「官方连接器」里的服务放行工具。
 //
-// 为什么需要：腾讯会议那一条有 36 个工具、钉钉每条十几到几十个。MCP 工具默认要过
+// 为什么需要：腾讯会议那一条就有 36 个工具。MCP 工具默认要过
 // `can_use_tool`，不预先放行的话用户每点一次都要点一次卡片——两三个回合之后模型就
 // 学会不碰这些工具了，等于白装。
 //

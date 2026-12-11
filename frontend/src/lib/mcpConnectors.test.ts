@@ -8,8 +8,12 @@ describe("连接器目录", () => {
     for (const n of names) expect(n).toMatch(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
   });
 
-  it("不收录 NAS 上必然失败的条目（腾讯文档的 DCR 只认 localhost 与自家域名）", () => {
+  // DCR 白名单只认 localhost 与自家域名的厂商，在 NAS 部署下**必然**注册失败
+  // （我们的回调在 NAS 的域名上，而 localhost 指的是用户自己那台机器）。
+  // 摆一个点了必然失败的条目比没有更糟 —— 腾讯文档与钉钉都按这条不收录。
+  it("不收录 NAS 上必然失败的条目", () => {
     expect(MCP_CONNECTORS.some((c) => c.name === "tencent-docs")).toBe(false);
+    expect(MCP_CONNECTORS.some((c) => c.name.startsWith("dingtalk-"))).toBe(false);
   });
 
   it("每条都有中文与英文说明", () => {
@@ -81,16 +85,19 @@ describe("connectorGroups", () => {
     expect(g[0].items.map((c) => c.name)).toEqual(["notion", "linear", "wecom", "tencent-meeting", "feishu"]);
   });
 
-  it("钉钉的 12 个服务归到同一段，且都是 OAuth", () => {
-    const ding = connectorGroups().find((g) => g.title === "钉钉");
-    expect(ding).toBeTruthy();
-    expect(ding!.items).toHaveLength(12);
-    for (const c of ding!.items) {
-      expect(c.auth.kind).toBe("oauth");
-      expect(c.url).toMatch(/^https:\/\/mcp-gw\.dingtalk\.com\/oauth\/server\//);
-    }
-    // 名字唯一（否则 claude 配置里会互相覆盖）。
-    expect(new Set(ding!.items.map((c) => c.name)).size).toBe(12);
+  // 目录里现在没有带 group 的条目，但分段能力保留（重新收录「一个厂商多个服务」
+  // 那类厂商时要用）：显式传一份带 group 的列表，验证同一 group 归一段且保持顺序。
+  it("同一个 group 归到同一段，且保持目录里的顺序", () => {
+    const base = connectorOf("notion")!;
+    const list = [
+      { ...base, name: "acme-a", group: "Acme" },
+      { ...base, name: "acme-b", group: "Acme" },
+      { ...base, name: "acme-c", group: "Acme" },
+    ];
+    const groups = connectorGroups(list);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].title).toBe("Acme");
+    expect(groups[0].items.map((c) => c.name)).toEqual(["acme-a", "acme-b", "acme-c"]);
   });
 
   it("分组不丢条目", () => {

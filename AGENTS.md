@@ -213,6 +213,10 @@ unix socket 而失败）前端两千多个用例根本不会跑。
 - [ ] 新增了官方连接器？`frontend/src/lib/mcpConnectors.ts` 与
       `backend/internal/gateway/connectors.go` 的名单是否同步？两侧对不上时表现是
       「装上了但每次调用都弹审批」，不会报错。
+      **更重要的是：那个厂商的 DCR 放行我们的回调地址吗？** 只验证「能拿到
+      authorize URL」是不够的——钉钉就是这样被收进目录、又在真机授权时报
+      `redirect_uri host is not in the whitelist`（只认 loopback 与自家域名，NAS
+      部署下无解，12 个条目已整组移除）。判定规则见坑库 search-browser-oauth。
 - [ ] 流式路径是否仍满足「替换而非追加」？
 - [ ] 碰了「打开 / 新建对话」？**新对话页是草稿态**（`createSession` 不 spawn、无 id，
       首条消息才 `materializeNewChat`）。别把 `createSession` 当成「立刻起进程」用；
