@@ -55,7 +55,11 @@ export interface ModelsState {
   verify: { key: string; pending: boolean; result: ProbeResult | null } | null;
 
   fetchModelsFor: (form: ProviderForm) => Promise<void>;
-  verifyModelFor: (form: ProviderForm, model: string) => Promise<void>;
+  /**
+   * 验证一个模型。**返回这一次的结论**（`null` = 被后一次验证顶掉了，结论属于那一次）：
+   * 调用方要拿它弹一句回执，光有 store 里的 `verify` 分不清「本次结果」与「别处的旧结果」。
+   */
+  verifyModelFor: (form: ProviderForm, model: string) => Promise<ProbeResult | null>;
 }
 
 /** 单模型验证的序号：只认最后一次发出去的结果（先点 A 再点 B 时 A 的迟到响应作废）。 */
@@ -120,7 +124,7 @@ export const useModelsStore = create<ModelsState>()((set) => ({
   },
 
   verifyModelFor: async (form, model) => {
-    if (!model.trim()) return;
+    if (!model.trim()) return null;
     // key 用 uid：草稿的 id 是空串，两张草稿的同名模型会共用一个 key。
     const key = `${form.uid || form.id}/${model}`;
     const seq = ++verifySeq;
@@ -130,17 +134,16 @@ export const useModelsStore = create<ModelsState>()((set) => ({
         method: "POST",
         body: JSON.stringify({ ...providerRef(form), model }),
       });
-      if (seq !== verifySeq) return;
+      // 被后一次验证顶掉：结论归那一次，这里不写 store、也不给调用方回执，
+      // 否则「先点 A 再点 B」会先后弹两条互相矛盾的提示。
+      if (seq !== verifySeq) return null;
       set({ verify: { key, pending: false, result: r } });
+      return r;
     } catch (e) {
-      if (seq !== verifySeq) return;
-      set({
-        verify: {
-          key,
-          pending: false,
-          result: { ok: false, endpoint: "", method: "", status: 0, latency_ms: 0, detail: errText(e) },
-        },
-      });
+      if (seq !== verifySeq) return null;
+      const result: ProbeResult = { ok: false, endpoint: "", method: "", status: 0, latency_ms: 0, detail: errText(e) };
+      set({ verify: { key, pending: false, result } });
+      return result;
     }
   },
 }));

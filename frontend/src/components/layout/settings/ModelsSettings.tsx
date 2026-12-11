@@ -23,6 +23,8 @@ import { askConfirm } from "../../common/SystemDialogs";
 import { IconAlert, IconCheck, IconChevronDown, IconClock, IconGauge, IconImage, IconPlus, IconSearch, IconTrash } from "../../common/Icons";
 import { SETTINGS_PANE_FLEX } from "./SettingsSurface";
 import { ModelPickerDialog } from "./ModelPickerDialog";
+import { ApiErrorCard } from "../../chat/ApiErrorCard";
+import { apiErrorSummary, parseApiError } from "../../../lib/apiError";
 
 /**
  * 「模型」页：侧栏功能区的整页视图（`FeaturePage` 的 `models` 分支懒加载它）。
@@ -234,6 +236,30 @@ function localCandidateOf(preset: ProviderPreset): LocalCandidate {
   };
 }
 
+/** toast 里只放得下一句话：超长的原因截断，完整内容在行内那张卡片里。 */
+function clip(s: string, max: number): string {
+  const t = s.trim();
+  return t.length > max ? `${t.slice(0, max)}…` : t;
+}
+
+/**
+ * 验证失败的**一句话摘要**（toast 与按钮 tooltip 共用）。
+ *
+ * 输入用 `raw`（后端另给的一份完整响应体），不是 `detail`：后者被截到 200 字符，
+ * JSON 早就断了，解析不出来就只能贴半截原文。
+ *
+ * 摘要走 `apiErrorSummary`，**不要**自己写 `message ?? detail`：认证类错误的
+ * `message` / `headline` / `raw` 都被解析层清空了（防凭据回显），退回 `detail`
+ * 会把密钥那半句又捞回来。
+ *
+ * 截到 90 字符：toast 是浮在屏幕底部的一条回执，完整字段在行内那张卡片里；
+ * 塞满一句 200 字符的原因就是用户截图里那条把半个屏幕盖住的橙条。
+ */
+function verifyFailureText(r: ProbeResult): { zh: string; en: string } {
+  const info = parseApiError(r.raw || r.detail, { status: r.status || undefined });
+  return { zh: clip(apiErrorSummary(info, "zh"), 90), en: clip(apiErrorSummary(info, "en"), 90) };
+}
+
 function ProviderCard({
   provider,
   existingIds,
@@ -252,6 +278,7 @@ function ProviderCard({
 }) {
   const t = useT();
   const clearError = useAppStore((s) => s.clearError);
+  const showToast = useAppStore((s) => s.showToast);
   const fetchModelsFor = useModelsStore((s) => s.fetchModelsFor);
   const gatewayModels = useModelsStore((s) => s.gatewayModels);
   const modelsLoading = useModelsStore((s) => s.modelsLoading);
@@ -357,6 +384,31 @@ function ProviderCard({
     // 「获取模型」，上一条红字（上一次保存失败之类）就该让位给这次的结果。
     clearError();
     void fetchModelsFor(provider);
+  };
+
+  /**
+   * 验证一个模型，并把结论弹成一条 toast。
+   *
+   * **行内那张卡片照样留着**（失败原因要能被照着改地址/密钥），toast 只是补一句
+   * 「这次点按有结果」：验证要发一次真实的对话请求，桌面上那颗图标在列表里、
+   * 手机上又在整页视图的中间，点完之后光看图标从时钟变回勾并不明显。
+   *
+   * toast 里只放**一句话原因**（`apiErrorSummary`：它自己兜住「认证类不回显原文」）：
+   * 后端 `detail` 带着最多 200 字符的原始 JSON，整段塞进 toast 会溢出半屏
+   * （用户截图报的就是这个）。字段留给行内那张卡片。
+   *
+   * `verifyModelFor` 返回 `null` 表示这次结论被后一次验证顶掉了（先点 A 再点 B），
+   * 那种情况不弹——否则会先后闪出两条互相矛盾的提示。
+   */
+  const onVerifyModel = async (id: string) => {
+    const r = await verifyModelFor(provider, id);
+    if (!r) return;
+    if (r.ok) {
+      showToast(t(`模型 ${id} 可用${r.latency_ms ? ` · ${r.latency_ms}ms` : ""}`, `${id} is available${r.latency_ms ? ` · ${r.latency_ms}ms` : ""}`));
+      return;
+    }
+    const why = verifyFailureText(r);
+    showToast(t(`模型 ${id} 不可用：${why.zh}`, `${id} is unavailable: ${why.en}`));
   };
 
   const addModels = (ids: string[], seeds?: Record<string, Partial<ModelSpec>>) => {
@@ -668,7 +720,7 @@ function ProviderCard({
                 id={id}
                 spec={provider.modelMeta[id] ?? {}}
                 verify={verifyFor(id)}
-                onVerify={() => void verifyModelFor(provider, id)}
+                onVerify={() => void onVerifyModel(id)}
                 onChange={(patch) => setSpec(id, patch)}
                 onRemove={() => {
                   const meta = { ...provider.modelMeta };
@@ -747,6 +799,9 @@ function ModelRow({
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  // 失败摘要（tooltip 用）：与 toast 同一份。`detail` 里那份带截断的原始 JSON
+  // 当 tooltip 只是把界面上那一坨换个地方再贴一遍。
+  const verifyFailure = verify?.result && !verify.result.ok ? verifyFailureText(verify.result) : null;
   const [contextText, setContextText] = useState(() => formatCapacity(spec.context_window));
   const [outputText, setOutputText] = useState(() => formatCapacity(spec.max_output_tokens));
   const [capacityBad, setCapacityBad] = useState({ context: false, output: false });
@@ -782,11 +837,15 @@ function ModelRow({
           onClick={onVerify}
           disabled={verify?.pending === true}
           aria-label={t("验证模型", "Verify model")}
-          title={verify?.pending === true
-            ? t("验证中…", "Verifying…")
-            : verify?.result
-              ? verify.result.detail
-              : t("发一次极小的对话请求，验证这个模型真的可用（会计少量费用）", "Send one tiny request to check this model really works (costs a little)")}
+          title={
+            verify?.pending === true
+              ? t("验证中…", "Verifying…")
+              : verifyFailure
+                ? t(verifyFailure.zh, verifyFailure.en)
+                : verify?.result
+                  ? verify.result.detail
+                  : t("发一次极小的对话请求，验证这个模型真的可用（会计少量费用）", "Send one tiny request to check this model really works (costs a little)")
+          }
           className={`rounded p-1 hover:text-ink disabled:opacity-50 ${verify?.result ? verify.result.ok ? "text-ok" : "text-danger" : "text-muted"}`}
         >
           {verify?.pending === true
@@ -808,7 +867,13 @@ function ModelRow({
       )}
 
       {verify?.result && !verify.result.ok && (
-        <p className="break-words border-t border-line px-2.5 py-1.5 text-[10px] leading-relaxed text-danger">{verify.result.detail}</p>
+        // 失败原因**拆成字段**（与对话里的上游报错同一张卡片）：后端 `detail` 是
+        // 「模型 X 不可用：<原始 JSON>」，原样贴出来就是一坨转义过的 JSON，真正
+        // 该读的那句 `msg` 埋在中间。`raw` 是后端另给的一份能解析的原文——
+        // `detail` 里那份被截到 200 字符，JSON 早就断了。
+        <div className="border-t border-line px-2.5 py-1.5">
+          <ApiErrorCard text={verify.result.raw || verify.result.detail} status={verify.result.status || undefined} dense />
+        </div>
       )}
 
       {open && (

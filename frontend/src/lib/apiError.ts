@@ -185,6 +185,38 @@ function kindOf(
 }
 
 /**
+ * 「被当成字符串塞进 message 的上游响应体」往里再解一层。
+ *
+ * 中转的常见写法：它把上游的 429 原样塞进自己的错误信封
+ * （`{"error":{"message":"{\"code\":6004,\"msg\":\"…\"}"}}`）。只认外层的话，
+ * 用户看到的仍是一张套着转义的内层 JSON——最该读的「使用量已超出频率限制」
+ * 还在里面躺着。
+ *
+ * 只在**整串就是一个 JSON 对象**时解，且最多三层（兜住套了两层的中转）。
+ * 正文里「夹」了一段 JSON 的情况由 `jsonSpan` 负责，这里不猜。
+ * 返回**最深的一层**：内层才是真正的错误信封。
+ */
+function unwrapJsonString(s: string | undefined): Record<string, unknown> | undefined {
+  let cur = s?.trim();
+  let deepest: Record<string, unknown> | undefined;
+  for (let i = 0; i < 3 && cur; i++) {
+    if (!cur.startsWith("{") || !cur.endsWith("}")) break;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(cur);
+    } catch {
+      break;
+    }
+    const obj = asObject(parsed);
+    if (!obj) break;
+    deepest = obj;
+    // 下一层要解的字符串：这一层的 `message` / `msg`（外层是 Anthropic 形状时在 `error` 里）。
+    cur = (firstStr(asObject(obj.error), MESSAGE_KEYS) ?? firstStr(obj, MESSAGE_KEYS))?.trim();
+  }
+  return deepest;
+}
+
+/**
  * 这条正文像不像上游 API 报错。
  *
  * `ResultBar` 用它决定「按结构化卡片渲染」还是「原样 `<pre>`」：只有 `API Error:` 前缀、
@@ -199,7 +231,15 @@ export function isApiErrorText(text: string): boolean {
   return statusOf(body) !== undefined;
 }
 
-export function parseApiError(text: string): ApiErrorInfo {
+/**
+ * 解析一段上游报错。
+ *
+ * `opts.status` 是**调用方已知的** HTTP 状态码。设置页的「验证模型」走的是后端
+ * 自己的探测请求，正文里没有 CLI 那层 `API Error: Request rejected (429)` 信封，
+ * 状态码只在 `ProbeResult.status` 里——不传进来的话「限流 / 认证」这类分类会全落到
+ * `unknown`，一行「该怎么办」也出不来。
+ */
+export function parseApiError(text: string, opts?: { status?: number }): ApiErrorInfo {
   const raw = text;
   const trimmed = text.trim();
   const prefixed = /^api error:/i.test(trimmed);
@@ -227,15 +267,47 @@ export function parseApiError(text: string): ApiErrorInfo {
   const obj = asObject(payload);
   // Anthropic 原生形状把一切放在 `error` 里；网关形状是平铺的。两个都试。
   const nested = asObject(obj?.error);
-  const message = firstStr(obj, MESSAGE_KEYS) ?? firstStr(nested, MESSAGE_KEYS);
-  const code = firstStr(obj, CODE_KEYS) ?? firstStr(nested, ["type"]);
-  const requestId = firstStr(obj, REQUEST_ID_KEYS) ?? firstStr(nested, ["request_id", "requestId"]);
-  const extra = asObject(obj?.extra);
-  const resetAt =
-    toMillis(obj?.resetAt ?? obj?.reset_at ?? obj?.resetTime) ??
-    toMillis(extra?.resetAt ?? extra?.reset_at);
+  /**
+   * 中转把上游响应体**当成字符串**塞进 `message` 的那一层：
+   * `{"error":{"message":"{\"code\":6004,\"msg\":\"…\",\"resetAt\":…}"}}`。
+   * 它是真正的错误信封，字段全在里面；外面那层只说「上游返回了错误」。
+   * 认不出就退回外层，行为与以前一致。
+   */
+  const inner =
+    unwrapJsonString(firstStr(nested, MESSAGE_KEYS)) ?? unwrapJsonString(firstStr(obj, MESSAGE_KEYS));
+  const innerNested = asObject(inner?.error);
+  /**
+   * 取字段的搜索范围，**内层优先**。
+   *
+   * 解出了内层就**不再看外层**：外层的 `message` 就是那份内层 JSON 的字符串，
+   * 拿它当正文等于把要拆掉的那一坨又原样贴回来（这正是这一版要修的东西）。
+   * `code` / `requestId` / `resetAt` 仍按内层 → 外层的顺序找，外层偶尔也带它们。
+   */
+  const textScopes = inner ? [innerNested, inner] : [nested, obj];
+  const allScopes = [innerNested, inner, nested, obj];
+  const pick = (scopes: (Record<string, unknown> | undefined)[], keys: readonly string[]) => {
+    for (const s of scopes) {
+      const v = firstStr(s, keys);
+      if (v !== undefined) return v;
+    }
+    return undefined;
+  };
 
-  let status = statusOf(headline) ?? statusOf(trimmed);
+  const message = pick(textScopes, MESSAGE_KEYS);
+  // `type` 也按「内层 → 外层」找：解出内层时，外层的 `type` 常常是那份信封的类型
+  // （`"error"`，没有信息量），真正的错误码在内层。`inner` 本身要在里面——
+  // 内层常把 `type` 与 `msg` 平铺在同一层。
+  const code = pick(allScopes, CODE_KEYS) ?? pick([inner, innerNested, nested], ["type"]);
+  const requestId = pick(allScopes, REQUEST_ID_KEYS) ?? firstStr(nested, ["request_id", "requestId"]);
+  const resetAt = allScopes
+    .map(
+      (s) =>
+        toMillis(s?.resetAt ?? s?.reset_at ?? s?.resetTime) ??
+        toMillis(asObject(s?.extra)?.resetAt ?? asObject(s?.extra)?.reset_at),
+    )
+    .find((v) => v !== undefined);
+
+  let status = statusOf(headline) ?? statusOf(trimmed) ?? opts?.status;
   if (status === undefined) {
     // 有些网关把 HTTP 状态码塞在 `code` 里。只在它落在合法状态码区间时认——
     // 6004 这类业务码不能被当成 4xx/5xx 状态码显示出来。

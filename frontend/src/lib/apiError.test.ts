@@ -89,6 +89,51 @@ describe("parseApiError 边界", () => {
   });
 });
 
+describe("parseApiError 中转把上游响应体塞进 message 的形态", () => {
+  // 设置页「验证模型」实测到的那条：中转把上游的 429 原样塞进自己的错误信封
+  // （内层是字符串，还带着转义）。只认外层的话，用户看到的还是一坨套着转义的 JSON。
+  const NESTED =
+    '{"error":{"message":"{\\"code\\":6004,\\"msg\\":\\"usage exceeds frequency limit\\",\\"requestId\\":\\"req-1\\",\\"resetAt\\":1796788840}"}}';
+
+  it("解出内层的 msg 当原因，而不是贴外层那份转义 JSON", () => {
+    const info = parseApiError(NESTED);
+    expect(info.message).toBe("usage exceeds frequency limit");
+    expect(info.message).not.toContain("\\");
+  });
+
+  it("内层的业务码、请求 id、重置时刻都能取到", () => {
+    const info = parseApiError(NESTED);
+    expect(info.code).toBe("6004");
+    expect(info.requestId).toBe("req-1");
+    expect(info.resetAt).toBe(1796788840 * 1000);
+  });
+
+  // 设置页的探测正文里没有 CLI 那层信封，状态码只在回包字段里。
+  it("外部给的状态码参与分类", () => {
+    const body = '{"code":6004,"msg":"usage exceeds frequency limit"}';
+    // 不传：6004 不是合法状态码，也没有关键词 → unknown（一行「该怎么办」都没有）
+    expect(parseApiError(body).kind).toBe("unknown");
+    expect(parseApiError(body, { status: 429 }).kind).toBe("rate_limit");
+  });
+
+  // 「正文里夹了一段 JSON」不是这里的活（那是 jsonSpan）：这一段整串就是 JSON 对象，
+  // 解出来后 message 不是 JSON，就停在那一层。
+  it("message 不是 JSON 时不继续往里解", () => {
+    const info = parseApiError('{"error":{"message":"plain human text","type":"overloaded_error"}}');
+    expect(info.message).toBe("plain human text");
+    expect(info.code).toBe("overloaded_error");
+  });
+
+  // `type` 也要内层优先：外层那份信封的类型常常就是没信息量的 `"error"`。
+  it("type 取内层那个，不是外层信封的 type", () => {
+    const info = parseApiError(
+      '{"type":"error","error":{"message":"{\\"code\\":6004,\\"type\\":\\"rate_limit_exceeded\\",\\"msg\\":\\"slow down\\"}"}}',
+    );
+    expect(info.code).toBe("6004");
+    expect(info.message).toBe("slow down");
+  });
+});
+
 describe("isApiErrorText", () => {
   it("认前缀、认状态码、认 JSON 载荷", () => {
     expect(isApiErrorText("API Error: 500")).toBe(true);

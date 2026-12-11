@@ -553,6 +553,14 @@ export interface ProbeResult {
   status: number;
   latency_ms: number;
   detail: string;
+  /**
+   * 失败时上游的原始响应体（成功时不带）。
+   *
+   * `detail` 里那份被服务端截到 200 字符，JSON 一旦截断就解析不出来；界面要按
+   * 字段渲染（`lib/apiError`），所以另给一份能 `JSON.parse` 的原文。
+   * 认证类错误服务端不带——`detail` 里可能回显密钥。见 `lib/apiError` 的同一条规矩。
+   */
+  raw?: string;
   /** 按配置的认证方式被拒、换成它才成功；保存时应当写回提供商。 */
   auth_switched_to?: AuthMethod;
 }

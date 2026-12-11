@@ -100,3 +100,27 @@ describe("ApiErrorCard 认证类不回显凭据", () => {
     expect(screen.queryByText("原始响应")).toBeNull();
   });
 });
+
+describe("ApiErrorCard 外部状态码与紧凑档", () => {
+  // 设置页的探测正文里没有 CLI 那层 `API Error: … (429)` 信封，状态码只在回包字段里。
+  // 不传进来的话「限流/认证」这类分类会全落到 unknown，一行「该怎么办」都出不来。
+  it("外部给的状态码参与分类", () => {
+    const body = '{"code":6004,"msg":"usage exceeds frequency limit"}';
+    const { rerender } = render(<ApiErrorCard text={body} status={429} />);
+    expect(screen.getByText("HTTP 429")).toBeInTheDocument();
+    expect(screen.getByText(/等一会儿再发/)).toBeInTheDocument();
+    rerender(<ApiErrorCard text={body} />);
+    expect(screen.queryByText(/等一会儿再发/)).toBeNull();
+  });
+
+  // 设置页卡片里的大字号与内边距会把左侧那一列挤得很空；紧凑档只改尺寸。
+  it("紧凑档只改尺寸，字段照旧全在", () => {
+    const { container } = render(<ApiErrorCard text={GATEWAY_429} status={429} dense />);
+    expect(container.firstElementChild?.className).toContain("text-[10.5px]");
+    // 受字号设置驱动的 `chat-secondary` 不能出现在紧凑档里（否则字号设置一动就走样）。
+    expect(container.firstElementChild?.className).not.toContain("chat-secondary");
+    expect(screen.getByText("HTTP 429")).toBeInTheDocument();
+    expect(screen.getByText("6004")).toBeInTheDocument();
+    expect(screen.getByText("上游报错")).toBeInTheDocument();
+  });
+});

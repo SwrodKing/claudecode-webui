@@ -92,10 +92,26 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-export function ApiErrorCard({ text }: { text: string }) {
+export function ApiErrorCard({
+  text,
+  status,
+  dense,
+}: {
+  text: string;
+  /** 调用方已知的 HTTP 状态码（设置页的探测回包里有，正文里没有信封）。 */
+  status?: number;
+  /**
+   * 紧凑档：设置页的提供商卡片里用。
+   *
+   * 那里一行只有 10–11px 的字、宽度也只有对话区的一半，对话版的内边距与字级
+   * （`chat-secondary` 跟着对话字号设置走）放进去会显得又大又空。
+   * **只调尺寸，不调配色与结构**：两处看同一张卡片才能"同一类错长得一样"。
+   */
+  dense?: boolean;
+}) {
   const t = useT();
   const locale = useLocale();
-  const info = parseApiError(text);
+  const info = parseApiError(text, { status });
   const remaining = useRemaining(info.resetAt);
   // 人话优先取载荷里的 `msg` / `message`；没有就退回冒号后面那句。认证类错误两者都被
   // `parseApiError` 清空了（防凭据回显），这里由建议文案顶上。
@@ -111,17 +127,25 @@ export function ApiErrorCard({ text }: { text: string }) {
   const showRaw = info.payload !== undefined && info.message === undefined;
 
   return (
-    <div className="flex flex-col gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 chat-secondary text-danger dark:border-rose-900/60 dark:bg-rose-950/30">
+    <div
+      className={
+        dense
+          ? "flex flex-col gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1.5 text-[10.5px] leading-relaxed text-danger dark:border-rose-900/60 dark:bg-rose-950/30"
+          : "flex flex-col gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 chat-secondary text-danger dark:border-rose-900/60 dark:bg-rose-950/30"
+      }
+    >
       <div className="flex flex-wrap items-center gap-1.5">
-        <IconAlert size={15} className="shrink-0" />
+        <IconAlert size={dense ? 12 : 15} className="shrink-0" />
         <span className="font-medium">{t("上游报错", "Upstream error")}</span>
         {info.status !== undefined && (
-          <span className="rounded-full bg-rose-100 px-1.5 py-0.5 font-mono chat-tertiary tabular-nums dark:bg-rose-900/50">
+          <span
+            className={`rounded-full bg-rose-100 px-1.5 py-0.5 font-mono tabular-nums dark:bg-rose-900/50 ${dense ? "text-[9.5px]" : "chat-tertiary"}`}
+          >
             HTTP {info.status}
           </span>
         )}
         {info.code !== undefined && (
-          <span className="rounded-full bg-rose-100 px-1.5 py-0.5 font-mono chat-tertiary dark:bg-rose-900/50">
+          <span className={`rounded-full bg-rose-100 px-1.5 py-0.5 font-mono dark:bg-rose-900/50 ${dense ? "text-[9.5px]" : "chat-tertiary"}`}>
             {info.code}
           </span>
         )}
@@ -135,10 +159,10 @@ export function ApiErrorCard({ text }: { text: string }) {
 
       {body && <p className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] text-danger">{body}</p>}
 
-      {advice && <p className="min-w-0 chat-tertiary text-muted">{advice}</p>}
+      {advice && <p className={`min-w-0 text-muted ${dense ? "text-[10px]" : "chat-tertiary"}`}>{advice}</p>}
 
       {(remaining !== undefined || info.requestId !== undefined) && (
-        <div className="flex flex-col gap-0.5 chat-tertiary text-muted">
+        <div className={`flex flex-col gap-0.5 text-muted ${dense ? "text-[10px]" : "chat-tertiary"}`}>
           {remaining !== undefined && (
             // 报**相对量**：服务端给的 `resetAt` 是绝对时刻，两台设备时钟差几分钟就会
             // 显示成两个不同的「几点重置」，而「还要等多久」对两边都成立。
@@ -160,10 +184,12 @@ export function ApiErrorCard({ text }: { text: string }) {
       {/* 见 `showRaw` 的说明：只有「认出了载荷、认不出人话」才给这个入口。 */}
       {showRaw && (
         <details className="min-w-0">
-          <summary className="cursor-pointer chat-tertiary text-faint">
+          <summary className={`cursor-pointer text-faint ${dense ? "text-[10px]" : "chat-tertiary"}`}>
             {t("原始响应", "Raw response")}
           </summary>
-          <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-rose-100/60 px-2 py-1.5 font-mono chat-tertiary leading-relaxed text-muted dark:bg-rose-900/30">
+          <pre
+            className={`mt-1 max-h-48 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-rose-100/60 px-2 py-1.5 font-mono leading-relaxed text-muted dark:bg-rose-900/30 ${dense ? "text-[10px]" : "chat-tertiary"}`}
+          >
             {info.raw}
           </pre>
         </details>

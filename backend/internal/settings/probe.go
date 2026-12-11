@@ -24,6 +24,25 @@ const (
 	readLimitModels = 4 << 20
 )
 
+// rawLimit 是带回界面的原始响应体上限（`ProbeResult.Raw`）。
+//
+// 比 `snippet` 的 200 字符宽，是因为前端要把它当 JSON 解析、按字段渲染：
+// 截断的 JSON 解析不出来，就等于把「拆字段」这件事原地扔掉。同 4 KB 与
+// `readLimitSmall` 同一档——报错体到这个尺寸已经远超「一句话原因」的需要。
+const rawLimit = readLimitSmall
+
+// rawSnippet 把响应体裁成能带回界面的原文：**不折行、不截到解析不了**。
+//
+// 与 `snippet` 的差别只在用途：那个是给人一眼扫的 `Detail`（200 字符、换行压成
+// 空格）；这个要能被 `JSON.parse` 认出来。所以换行原样留着，长度给到 `rawLimit`。
+func rawSnippet(b []byte) string {
+	s := strings.TrimSpace(string(b))
+	if len(s) > rawLimit {
+		s = s[:rawLimit]
+	}
+	return s
+}
+
 // ProbeResult 描述一次端点探测的结果。
 type ProbeResult struct {
 	OK        bool   `json:"ok"`
@@ -32,6 +51,12 @@ type ProbeResult struct {
 	Status    int    `json:"status"`
 	LatencyMs int64  `json:"latency_ms"`
 	Detail    string `json:"detail"`
+	// Raw 是失败时上游的响应体（截到 rawLimit，不折行、不转义）。
+	//
+	// `Detail` 里那份只有 200 字符，JSON 被截断之后没法解析；而界面要按字段
+	// 渲染（`lib/apiError`：状态码 / 业务码 / 人话 / requestId / 重置时刻），
+	// 靠截断的那半句是解析不出来的。成功时不带（没有要看的东西）。
+	Raw string `json:"raw,omitempty"`
 	// AuthSwitchedTo 非空表示按配置的认证方式被拒（401/403）、换成它才成功。
 	// 对话没有重试的机会，界面应当把「认证方式」改成这个值再保存。
 	AuthSwitchedTo string `json:"auth_switched_to,omitempty"`
@@ -150,6 +175,8 @@ func Probe(ctx context.Context, p Provider) ProbeResult {
 		// 这才是真的鉴权失败，不再往下发一次注定 401 的对话请求。
 		// 只判「有一条 401」是不行的——路径不存在也可能回 401，而别的路径是 404，
 		// 那时结论是「不知道列表在哪」，交给下面的对话探测回答「地址+凭据」。
+		// 401/403 **不带回原文**（与 `VerifyModel` 同一条规矩）：鉴权错误体常常回显
+		// 密钥的一部分，而 `Raw` 要进浏览器状态。
 		res.Detail = "鉴权失败：" + snippet(out.body)
 		return res
 	}
@@ -179,6 +206,7 @@ func Probe(ctx context.Context, p Provider) ProbeResult {
 		res.Detail = fmt.Sprintf("端点与凭据可用（模型 %s）", model)
 	default:
 		res.Detail = fmt.Sprintf("模型 %s 调用失败：%s", model, snippet(body))
+		res.Raw = rawSnippet(body)
 	}
 	return res
 }
@@ -223,9 +251,15 @@ func VerifyModel(ctx context.Context, p Provider, model string) ProbeResult {
 				return res
 			}
 		}
+		// 401/403 **不带回原文**：provider 的鉴权错误体常常回显密钥的一部分「帮忙排查」，
+		// 而 `Raw` 是要进浏览器状态（再被截图 / 导出 / 复制的）。诊断价值由状态码与人话
+		// 承担；前端 `lib/apiError` 对认证类同样会清空 `raw`（两道一起挡，别只靠一边）。
 		res.Detail = fmt.Sprintf("模型 %s 不可用：%s", model, snippet(body))
 	default:
 		res.Detail = fmt.Sprintf("模型 %s 不可用：%s", model, snippet(body))
+		// 非认证类的失败把原始响应体交给界面：`Detail` 里那份 200 字符的 JSON
+		// 解析不出来，而界面要按字段渲染（状态码 / 业务码 / 原因 / requestId / 重置时刻）。
+		res.Raw = rawSnippet(body)
 	}
 	return res
 }

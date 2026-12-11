@@ -415,7 +415,17 @@ describe("模型页凭证输入框的自动填充", () => {
 
   // 验证是唯一会真的发对话请求的地方：失败原因必须留在那一行，而不是弹个 toast
   // 就消失——用户要照它去改地址/密钥/认证方式。
-  it("验证模型失败时在行内说明原因", async () => {
+  //
+  // 且**要说人话**：后端 `detail` 是「模型 X 不可用：<原始 JSON>」，原样贴出来
+  // 是一坨转义过的 JSON（用户截图报的就是这个）。现在走对话里同一张
+  // `ApiErrorCard`，字段拆开摆。
+  it("验证模型失败时在行内拆成字段", async () => {
+    const gateway429 = {
+      code: 6004,
+      msg: "您的使用量已超出频率限制，请稍后再试。",
+      requestId: "01a2563721d403dc0a4ded43c843baa8",
+      resetAt: 1796788840,
+    };
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
@@ -425,9 +435,11 @@ describe("模型页凭证输入框的自动填充", () => {
               ok: false,
               endpoint: "https://relay.example",
               method: "POST /v1/messages",
-              status: 401,
+              status: 429,
               latency_ms: 12,
-              detail: "模型 v-model 不可用：{\"error\":\"invalid api key\"}",
+              detail: "模型 v-model 不可用：{\"code\":6004,\"msg\":\"您的使用量已超出频率限制，请稍后再试。\"}",
+              // 后端另给的一份完整响应体：`detail` 里那份被截到 200 字符，JSON 早断了。
+              raw: JSON.stringify(gateway429),
             }),
             { status: 200, headers: { "content-type": "application/json" } },
           );
@@ -451,7 +463,98 @@ describe("模型页凭证输入框的自动填充", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "验证模型" }));
     });
-    expect(await screen.findByText(/模型 v-model 不可用/)).toBeTruthy();
+    // 人话、状态码、业务码、请求 id 都在；转义过的 JSON 与键名不在。
+    expect(await screen.findByText(/您的使用量已超出频率限制/)).toBeTruthy();
+    expect(screen.getByText("HTTP 429")).toBeTruthy();
+    expect(screen.getByText("6004")).toBeTruthy();
+    expect(screen.getByText("01a2563721d403dc0a4ded43c843baa8")).toBeTruthy();
+    expect(document.body.textContent).not.toContain('"code"');
+    expect(document.body.textContent).not.toContain("\\");
+  });
+
+  // 验证要发一次真实请求、手机上那颗图标又在整页视图中间：光看图标从时钟变回勾
+  // 太不明显，结果必须补一条 toast 说「这次点按有结果」。失败也弹——行内说明
+  // 照样留着（用户要照着改），toast 只是那一下的回执。
+  describe("验证模型的 toast 回执", () => {
+    const stubVerify = (result: Record<string, unknown>) => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => {
+          if (String(input).includes("/api/settings/verify")) {
+            return new Response(JSON.stringify({ endpoint: "", method: "POST /v1/messages", status: 200, latency_ms: 0, ...result }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          return new Response("{}", { status: 200 });
+        }),
+      );
+    };
+
+    const verifyOnce = async (model: string) => {
+      await act(async () => {
+        render(<ModelsSettings />);
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "添加提供商" }));
+      });
+      const manual = screen.getByPlaceholderText("手动添加模型 ID");
+      await act(async () => {
+        fireEvent.change(manual, { target: { value: model } });
+      });
+      await act(async () => {
+        fireEvent.keyDown(manual, { key: "Enter" });
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "验证模型" }));
+      });
+    };
+
+    beforeEach(() => {
+      act(() => useAppStore.getState().clearToast());
+    });
+
+    it("成功时弹一条「可用」并带延迟", async () => {
+      stubVerify({ ok: true, status: 200, latency_ms: 42, detail: "模型 v-model 可用" });
+      await verifyOnce("v-model");
+      expect(useAppStore.getState().toast?.text).toContain("模型 v-model 可用");
+      expect(useAppStore.getState().toast?.text).toContain("42ms");
+    });
+
+    it("失败时同样弹一条，行内卡片不撤", async () => {
+      stubVerify({
+        ok: false,
+        status: 429,
+        latency_ms: 12,
+        detail: "模型 v-model 不可用：{\"code\":6004,\"msg\":\"您的使用量已超出频率限制\"}",
+        raw: JSON.stringify({ code: 6004, msg: "您的使用量已超出频率限制", resetAt: 1796788840 }),
+      });
+      await verifyOnce("v-model");
+      // toast 只放一句话（摘要），完整字段留给行内那张卡片——把 200 字符的
+      // JSON 塞进 toast 就是用户截图里那条溢出半屏的橙色条。
+      const toast = useAppStore.getState().toast?.text ?? "";
+      expect(toast).toContain("您的使用量已超出频率限制");
+      expect(toast).not.toContain("{");
+      expect(toast.length).toBeLessThan(200);
+      expect(await screen.findByText(/您的使用量已超出频率限制/)).toBeTruthy();
+    });
+
+    // 认证类错误的正文常回显密钥的一部分「帮忙排查」，那是凭据。摘要走
+    // `apiErrorSummary`（认证类给固定文案），**不能**退回 `detail` ——那正是
+    // 把密钥从载荷前面那半句捞回来的入口。
+    it("认证类失败时 toast 与行内都不回显密钥", async () => {
+      stubVerify({
+        ok: false,
+        status: 401,
+        latency_ms: 8,
+        detail: '模型 v-model 不可用：{"error":{"type":"authentication_error","message":"invalid x-api-key sk-ant-SECRET"}}',
+        raw: '{"error":{"type":"authentication_error","message":"invalid x-api-key sk-ant-SECRET"}}',
+      });
+      await verifyOnce("v-model");
+      expect(useAppStore.getState().toast?.text).toContain("认证失败");
+      expect(document.body.textContent).not.toContain("SECRET");
+      expect(document.body.textContent).not.toContain("sk-ant");
+    });
   });
 
   // 卡片头部只读标题（ID 与显示名的编辑挪进了展开区）。头部必须回答「这是哪家」：
