@@ -96,6 +96,9 @@ func TestGitWriteOpsRejectRepoRootOutsideWorkspace(t *testing.T) {
 		{"/api/git/stage", `{"cwd":"` + app + `","path":""}`},
 		{"/api/git/discard", `{"cwd":"` + app + `","path":"outside.txt"}`},
 		{"/api/git/commit", `{"cwd":"` + app + `","message":"x"}`},
+		// fetch 会去连远端（网络动作），围栏漏一条就等于给了「让 NAS 去访问任意
+		// 工作区外仓库配置的 remote」的入口。
+		{"/api/git/fetch", `{"cwd":"` + app + `"}`},
 	} {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))

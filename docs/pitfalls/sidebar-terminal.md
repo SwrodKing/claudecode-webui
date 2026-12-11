@@ -445,6 +445,33 @@
   推送是对外动作，不该由侧栏一个图标顺手完成；需要时用户自己开终端 `git push`。
   拉取**没有二次确认**：它就是那颗同步图标的本意，成功安静刷新（状态 / 分支 / 历史
   一起刷），失败由面板顶部的错误条给原因。别把确认框加回来。
+- **`behind` 不 fetch 就永远是 0**：底栏那颗 `↑N ↓M` 读的是 `git status --porcelain=v2
+  --branch` 的 `branch.ab`，而它比的是 HEAD 与**本地保存的** `refs/remotes/<remote>/<branch>`
+  ——那个引用只在 `fetch` / `pull` 时更新。所以只渲染数字是不够的：别人往远端推了东西，
+  不 fetch 的话界面一直显示「与远端齐平」。现在的口径是：
+  - **右上角刷新按钮 = `fetchAndRefresh`**（`POST /api/git/fetch` → 再读状态，顺序不能反：
+    先读状态读到的是 fetch 之前的旧值）。`gitctl.Fetch` 只跑 `git fetch --no-tags`，
+    **不加 `--prune`**——prune 会删远端已不存在的追踪分支，那是写操作，而这里只是
+    「问一句远端有什么新东西」。fetch 失败时**仍然重读一次本地状态**（本地那份是真数据），
+    失败原因走 `actionError`（可关的动作错误），不占 `gitError`。
+  - **fetch 之后那次状态必须 `refreshGit(true)`（force）**。`refreshGit` 有一层
+    「同键复用在途请求」的去重，而 fetch 之前发出的 status 与 fetch 之后的 epoch 相同：
+    直接复用的话读到的是旧上游引用（behind 还是 0），而且旧请求后回来还会把新值盖回去。
+    所以 `refreshGit` 多一颗 `statusSeq`，每次真的发请求就递增，回来对不上就丢
+    （只有 epoch 挡不住——同一仓库上两代 status 的 epoch 是一样的）。
+    回归路径：`GitPanel.test.tsx` 的「fetch 之前发出的旧状态请求晚回来时不覆盖新值」
+    （去掉 `statusSeq` 守卫后这条会红）。
+  - **fetch 只允许由用户主动触发**。`gitctl.WatchSet` 的 3 秒轮询与「切回面板」的自动
+    刷新（`GitPanel` 的 `active` effect）都只读本地，**绝不能接上 fetch**——否则 NAS 会
+    一直对远端发请求。同理，没有上游 / 分离 HEAD 时刷新退回纯本地，不发 fetch
+    （那种仓库上 fetch 只会弹一条没用的红条）。
+  - 显示口径：**有上游才显示这两个数**（没有上游时 ahead/behind 恒为 0，摆一个 `↑0 ↓0`
+    会让人以为「与远端齐平」，而真相是「根本没有远端可比」）；**为 0 的一侧照样显示**
+    （`↓0` 有信息量：它说明 fetch 过了、确实没落后）。这一条与「增删行数为 0 的一侧
+    不显示」不冲突，那是同一侧的两种状态。
+  - 回归路径：`gitctl.TestFetchUpdatesBehind`（本地 bare 仓库当远端，钉住「fetch 前 0、
+    fetch 后 2、且工作区不多出文件」）、`GitPanel.test.tsx` 的「与上游的差距」一组
+    （含「点刷新先 fetch 再重读状态」的顺序断言）。
 - **Git 状态靠推送，不靠前端轮询**：面板可见时前端在系统通道（`/ws`，不带 id）上发
   `git.watch {cwd}`，后端用 `gitctl.WatchSet` 每 3 秒顺序读一次每个被盯仓库的完整快照
   （`ReadStatus` 的输出，含两侧 numstat），变了就推 `git.changed {cwd}`；面板切走 /

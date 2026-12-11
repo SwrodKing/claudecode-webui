@@ -113,6 +113,7 @@ export function GitPanel({ cwd, active }: Props) {
     actionIssue,
     selectRepo,
     refreshGit,
+    fetchAndRefresh,
     loadLog,
     loadMoreLog,
     setLogBranch,
@@ -141,6 +142,14 @@ export function GitPanel({ cwd, active }: Props) {
    * 文案只认这一颗。
    */
   const [committing, setCommitting] = useState(false);
+  /**
+   * 正在向远端 fetch（刷新按钮点下去的那一段）。
+   *
+   * 单独一颗状态而不是复用 `gitLoading`：fetch 走的是网络，可能几秒，而 `gitLoading`
+   * 是「本地状态接口在跑」，几十毫秒就回来了。拿后者当文案依据的话，网络慢的时候
+   * 按钮看起来毫无反应；拿它当禁用依据又会把本地刷新也一起挡住。
+   */
+  const [fetching, setFetching] = useState(false);
   const [selected, setSelected] = useState<{ path: string; staged: boolean } | null>(null);
   const [diff, setDiff] = useState<DiffViewState | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
@@ -303,6 +312,35 @@ export function GitPanel({ cwd, active }: Props) {
     void run(() => pull());
   };
 
+  /**
+   * 右上角刷新：先 fetch 再重读状态（`fetchAndRefresh`）。
+   *
+   * 为什么不只是「重读状态」：`branch.ab` 比的是本地保存的上游引用，那个引用只在
+   * fetch / pull 时更新。纯本地重读的话，别人往远端推了东西，`behind` 永远显示 0，
+   * 「刷新」这颗按钮就刷不出用户想看的那个数。
+   *
+   * 没有上游 / 分离 HEAD 时退回纯本地刷新：fetch 在这种仓库上要么没得取，
+   * 要么会因为「没有跟踪分支」直接报错，那颗按钮就成了一个只会弹红条的入口。
+   */
+  const refreshAll = async () => {
+    // 与暂存 / 提交 / 拉取互斥：fetch 和 pull 同时跑会抢 ref 锁，谁先谁后都可能失败。
+    if (fetching || busy) return;
+    const canFetch = Boolean(git?.upstream) && !git?.detached && repo;
+    if (!canFetch) {
+      await refreshGit();
+      if (mode === "history") void loadLog();
+      return;
+    }
+    setFetching(true);
+    try {
+      await fetchAndRefresh();
+    } finally {
+      setFetching(false);
+    }
+    // 拉到的提交必须出现在「历史」里（与 pull 后刷新同一条理由）。
+    if (mode === "history") void loadLog();
+  };
+
   const submit = async () => {
     const text = message.trim();
     if (!text || stagedCount === 0 || groups.conflicts.length > 0 || busy) return;
@@ -411,15 +449,23 @@ export function GitPanel({ cwd, active }: Props) {
         </button>
         <button
           type="button"
-          onClick={() => {
-            void refreshGit();
-            if (mode === "history") void loadLog();
-          }}
-          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
+          onClick={() => void refreshAll()}
+          disabled={fetching || busy}
+          className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink disabled:opacity-50 pointer-coarse:p-2"
           aria-label={t("刷新 Git 状态", "Refresh git status")}
-          title={t("刷新", "Refresh")}
+          aria-busy={fetching || undefined}
+          title={
+            fetching
+              ? t("正在从远端获取…", "Fetching from remote…")
+              : git?.upstream && !git?.detached
+                ? t("刷新（同时从远端获取）", "Refresh (also fetches from remote)")
+                : t("刷新", "Refresh")
+          }
         >
-          <IconRetry size={14} className={`pointer-coarse:h-4 pointer-coarse:w-4 ${gitLoading ? "opacity-50" : ""}`} />
+          <IconRetry
+            size={14}
+            className={`pointer-coarse:h-4 pointer-coarse:w-4 ${gitLoading || fetching ? "opacity-50" : ""}`}
+          />
         </button>
       </div>
 
@@ -611,14 +657,16 @@ export function GitPanel({ cwd, active }: Props) {
       )}
 
       {repo && !diff && (
-        <div className="shrink-0 border-t border-line px-2 py-1.5">
+        <div className="shrink-0 border-t border-line px-2 py-1.5 pointer-coarse:py-2">
           <div className="flex items-center gap-1.5">
             <IconGitBranch size={13} className="shrink-0 text-muted pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
-            {/* 分支胶囊按内容收窄：整行拉满会把下面一行挤成两截，也点不出「这是个下拉」。 */}
+            {/* 分支胶囊按内容收窄：整行拉满会把下面一行挤成两截，也点不出「这是个下拉」。
+                触屏上整行大一档（字号 11.5 → 13、上下内边距 4 → 6）：这一行在手机上
+                是切分支的唯一入口，11.5px 配 4px 内边距点不准也看不清。 */}
             <span className="min-w-0 max-w-[10rem]">
               <Select
                 variant="ghost"
-                className="max-w-full text-[11.5px] text-ink"
+                className="max-w-full text-[11.5px] text-ink pointer-coarse:py-1.5 pointer-coarse:text-[13px]"
                 ariaLabel={t("切换分支", "Switch branch")}
                 value={git?.branch ?? ""}
                 disabled={busy || !branches || branches.names.length === 0}
@@ -627,9 +675,21 @@ export function GitPanel({ cwd, active }: Props) {
                 options={(branches?.names ?? (git?.branch ? [git.branch] : [])).map((name) => ({ value: name, label: name }))}
               />
             </span>
-            <span className="ml-auto shrink-0 font-mono text-[10px] text-faint">
-              {git?.ahead ? `↑${git.ahead}` : ""} {git?.behind ? `↓${git.behind}` : ""}
-            </span>
+            {/*
+              有上游才显示这两个数：没有上游时 ahead/behind 恒为 0，摆一个 `↑0 ↓0`
+              会让人以为「与远端齐平」，而真相是「根本没有远端可比」。
+              为 0 的一侧照样显示（`↓0` 是有信息量的：它说明 fetch 过了、确实没落后）；
+              这一条与「增删行数为 0 的一侧不显示」不冲突，那是同一侧的两种状态。
+            */}
+            {git?.upstream && !git?.detached && (
+              <span
+                className="ml-auto shrink-0 font-mono text-[10px] text-faint pointer-coarse:text-[11.5px]"
+                title={t(`相对 ${git.upstream}`, `Relative to ${git.upstream}`)}
+              >
+                <span className={git.ahead ? "text-ink-2" : undefined}>↑{git.ahead ?? 0}</span>{" "}
+                <span className={git.behind ? "text-warn" : undefined}>↓{git.behind ?? 0}</span>
+              </span>
+            )}
           </div>
         </div>
       )}

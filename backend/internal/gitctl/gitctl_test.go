@@ -209,6 +209,83 @@ func TestStageCommitUnstageAndDiscard(t *testing.T) {
 	}
 }
 
+// Fetch 的意义只有一条：让 `branch.ab` 里的 behind 变成真数。
+//
+// 拿本地 bare 仓库当远端，不碰网络：`git status` 比的是**本地保存的**
+// refs/remotes/origin/master，远端那边多了提交、不 fetch 的话 behind 一直是 0。
+func TestFetchUpdatesBehind(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("没有 git")
+	}
+	remote := t.TempDir()
+	runGitTest(t, remote, "init", "-q", "--bare", "-b", "main")
+
+	// 另一处检出充当「别人」：先推一笔基线，让远端有东西可克隆。
+	other := t.TempDir()
+	runGitTest(t, other, "clone", "-q", remote, ".")
+	runGitTest(t, other, "config", "user.email", "test@example.com")
+	runGitTest(t, other, "config", "user.name", "Test")
+	runGitTest(t, other, "checkout", "-q", "-B", "main")
+	write := func(root, name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(other, "base.txt", "base\n")
+	runGitTest(t, other, "add", ".")
+	runGitTest(t, other, "commit", "-qm", "base")
+	runGitTest(t, other, "push", "-q", "origin", "main")
+
+	// 面板这边在**基线那一刻**克隆：本地引用停在这里，之后远端再涨它也不知道。
+	dir := t.TempDir()
+	runGitTest(t, dir, "clone", "-q", remote, ".")
+	runGitTest(t, dir, "config", "user.email", "test@example.com")
+	runGitTest(t, dir, "config", "user.name", "Test")
+	runGitTest(t, dir, "checkout", "-q", "-B", "main")
+
+	// 远端再涨两笔。
+	write(other, "a.txt", "one\n")
+	runGitTest(t, other, "add", ".")
+	runGitTest(t, other, "commit", "-qm", "one")
+	write(other, "b.txt", "two\n")
+	runGitTest(t, other, "add", ".")
+	runGitTest(t, other, "commit", "-qm", "two")
+	runGitTest(t, other, "push", "-q", "origin", "main")
+
+	ctx := context.Background()
+	// fetch 之前：本地引用还停在克隆那一刻，behind 是 0（这正是界面原来的现象）。
+	before, err := ReadStatus(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Upstream == "" {
+		t.Fatalf("克隆出来的仓库应当有上游: %+v", before)
+	}
+	if before.Behind != 0 {
+		t.Fatalf("fetch 之前 behind 应为 0（引用未更新），实际 %d", before.Behind)
+	}
+
+	if err := Fetch(ctx, dir); err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	after, err := ReadStatus(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Behind != 2 {
+		t.Fatalf("fetch 之后 behind 应为 2，实际 %d", after.Behind)
+	}
+	if after.Ahead != 0 {
+		t.Fatalf("没有本地提交，ahead 应为 0，实际 %d", after.Ahead)
+	}
+
+	// fetch 只更新引用：工作区文件一个都不该多出来（那是 pull 的事）。
+	if _, err := os.Stat(filepath.Join(dir, "a.txt")); !os.IsNotExist(err) {
+		t.Fatalf("fetch 不应把远端文件落到工作区: %v", err)
+	}
+}
+
 func TestCommitDetails(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("没有 git")

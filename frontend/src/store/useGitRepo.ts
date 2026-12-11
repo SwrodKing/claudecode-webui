@@ -64,8 +64,17 @@ export interface GitRepoState {
 
   selectRepo: (root: string) => void;
   /** 拉一次状态；返回这次拿到的快照（失败 / 已过期时 null），
-   *  调用方据此决定要不要继续拉分支与历史（`git.changed` 的收尾要用它）。 */
-  refreshGit: () => Promise<GitStatus | null>;
+   *  调用方据此决定要不要继续拉分支与历史（`git.changed` 的收尾要用它）。
+   *  `force` 跳过在途请求复用并作废在飞的那一次（`fetchAndRefresh` 必须用）。 */
+  refreshGit: (force?: boolean) => Promise<GitStatus | null>;
+  /**
+   * 先向远端 fetch，再重读状态（右上角刷新按钮走这条）。
+   *
+   * **只有用户主动点刷新才发网络请求**：`git.watch` 那 3 秒轮询与「切回面板」的
+   * 自动刷新都只读本地，绝不能接上 fetch——否则 NAS 会一直对远端发请求。
+   * 返回 false 表示 fetch 失败（错误已经写进 `actionError`），状态仍是本地那一份。
+   */
+  fetchAndRefresh: () => Promise<boolean>;
   loadBranches: () => Promise<void>;
   /** 重置成第一页（换分支 / 换仓库 / 有提交之后）。 */
   loadLog: () => Promise<void>;
@@ -116,6 +125,15 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
   cwdRef.current = cwd;
   /** 面板内的「代」：换 cwd / 换仓库时递增，丢弃迟到响应。 */
   const epochRef = useRef(0);
+  /**
+   * 状态请求的序号：每次真的发出请求就递增，回来时对不上就丢掉。
+   *
+   * 只有 epoch 不够：同一仓库上可以同时有「fetch 之前发出的 status」与「fetch 之后
+   * 发出的 status」，两者 epoch 相同。后者先回来、前者后回来时，前者会把旧值盖回去
+   * （表现就是 behind 又变回 0）。`fetchAndRefresh` 用 force 发起新请求，旧的那次
+   * 在这里作废。
+   */
+  const statusSeq = useRef(0);
   const statusInFlight = useRef<{ key: string; promise: Promise<GitStatus | null> } | null>(null);
   const logInFlight = useRef<{ key: string; promise: Promise<void> } | null>(null);
   /** 历史请求的代：换分支 / 换仓库时递增，在路上的那一页直接作废。 */
@@ -144,12 +162,20 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
     });
   }, [cwd, repos, cwdRepo]);
 
-  const refreshGit = useCallback(async (): Promise<GitStatus | null> => {
+  /**
+   * 拉一次状态。
+   *
+   * `force` 跳过「同键复用在途请求」那层去重，并且作废在飞的那一次：`fetchAndRefresh`
+   * 必须用它——fetch 之后读到的才是有新上游引用的状态，复用 fetch 之前的请求等于
+   * 白 fetch 一次（behind 还是 0）。
+   */
+  const refreshGit = useCallback(async (force = false): Promise<GitStatus | null> => {
     const at = epochRef.current;
     const dir = target();
     if (!dir) return null;
     const key = `${at}:${dir}`;
-    if (statusInFlight.current?.key === key) return statusInFlight.current.promise;
+    if (!force && statusInFlight.current?.key === key) return statusInFlight.current.promise;
+    const seq = ++statusSeq.current;
     setGitLoading(true);
     setGitError("");
     setGitIssue(null);
@@ -161,12 +187,12 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
       try {
         const query = new URLSearchParams({ cwd: dir });
         const status = await apiFetch<GitStatus>(`/api/git/status?${query.toString()}`);
-        if (epochRef.current !== at || target() !== dir) return null;
+        if (seq !== statusSeq.current || epochRef.current !== at || target() !== dir) return null;
         setGit(status);
         setGitLoading(false);
         return status;
       } catch (reason) {
-        if (epochRef.current !== at || target() !== dir) return null;
+        if (seq !== statusSeq.current || epochRef.current !== at || target() !== dir) return null;
         setGitLoading(false);
         setGitError(errText(reason));
         setGitIssue(errorIssue(reason));
@@ -179,6 +205,36 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
     statusInFlight.current = slot;
     return promise;
   }, [target]);
+
+  /**
+   * fetch 一次再重读状态。
+   *
+   * 顺序不能反：`branch.ab` 是拿 HEAD 与本地保存的上游引用比，先读状态的话读到的
+   * 还是 fetch 之前的旧值，behind 仍然是 0。
+   *
+   * fetch 失败时**仍然重读一次状态**（本地那份是真数据，不该因为网络失败让面板停在
+   * 更旧的一份上），然后把失败原因摆进 `actionError`：那是可以关掉的动作错误，
+   * 与 `gitError`（状态接口失败）分开。
+   */
+  const fetchAndRefresh = useCallback(async (): Promise<boolean> => {
+    const at = epochRef.current;
+    const dir = target();
+    if (!dir) return false;
+    let ok = true;
+    try {
+      await postGit("/api/git/fetch", { cwd: dir });
+      if (epochRef.current !== at || target() !== dir) return false;
+      setActionError("");
+      setActionIssue(null);
+    } catch (reason) {
+      ok = false;
+      if (epochRef.current !== at || target() !== dir) return false;
+      setActionError(errText(reason));
+      setActionIssue(errorIssue(reason));
+    }
+    await refreshGit(true);
+    return ok;
+  }, [refreshGit, target]);
 
   const loadBranches = useCallback(async () => {
     const at = epochRef.current;
@@ -471,7 +527,9 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
       await postGit("/api/git/pull", { cwd: dir });
       setActionError("");
       setActionIssue(null);
-      await refreshGit();
+      // force：pull 会推进当前分支与远程引用，ahead/behind 都变了。复用在途的旧
+      // status 会让底栏停在 pull 之前的数（与 fetchAndRefresh 同一条理由）。
+      await refreshGit(true);
       await loadBranches();
       // 拉下来的提交必须立刻出现在「历史」里：只刷新状态的话，用户得手动点刷新
       // 才知道这次到底拉到了什么。
@@ -481,7 +539,8 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
       setActionError(errText(reason));
       setActionIssue(errorIssue(reason));
       // 冲突/分叉时 git 会停下；刷新一次让面板反映真实状态（不在这里制造 merge）。
-      await refreshGit();
+      // 同样 force：pull 可能已经更新了引用才失败。
+      await refreshGit(true);
       return false;
     }
   }, [loadBranches, loadLog, refreshGit, target]);
@@ -509,6 +568,7 @@ export function useGitRepo(cwd: string, active: boolean): GitRepoState {
     actionIssue,
     selectRepo,
     refreshGit,
+    fetchAndRefresh,
     loadBranches,
     loadLog,
     loadMoreLog,

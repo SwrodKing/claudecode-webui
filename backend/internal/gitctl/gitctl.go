@@ -894,6 +894,28 @@ func validHash(hash string) bool {
 	return true
 }
 
+// Fetch 只更新远程追踪引用，不动工作区、不动当前分支。
+//
+// 为什么需要它：`git status --porcelain=v2 --branch` 的 `branch.ab` 是拿 HEAD 与
+// **本地保存的** `refs/remotes/<remote>/<branch>` 比，而那个引用只在 fetch / pull
+// 时更新。不 fetch 的话面板上的 behind 永远是 0——远端多了提交，界面毫无反应，
+// 用户只能去终端里跑一次 `git fetch` 才知道自己落后了。
+//
+// **不加 `--prune`**：prune 会删掉远端已经不存在的追踪分支，那是会改变用户仓库
+// 状态的写操作，而这里只是「问一句远端有什么新东西」，不该顺手删东西。
+// 也不加 `--tags` / `--all`：只更新当前分支配置的 remote，与 pull 的口径一致。
+//
+// 只允许由用户主动触发的动作调用（面板右上角的刷新按钮）。**不要把它接进
+// gitctl.WatchSet 的轮询**：那会让 NAS 每 3 秒对远端发一次请求。
+func Fetch(ctx context.Context, cwd string) error {
+	root, err := repoRoot(ctx, cwd)
+	if err != nil {
+		return err
+	}
+	_, err = run(ctx, root, "fetch", "--no-tags")
+	return err
+}
+
 // Pull 拉取上游（仅 fast-forward）。分叉时明确失败，不在无头面板里制造 merge commit。
 func Pull(ctx context.Context, cwd string) error {
 	root, err := repoRoot(ctx, cwd)

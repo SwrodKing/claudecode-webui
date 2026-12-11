@@ -67,6 +67,12 @@
     存档是不可信输入：id / 标题按 `kind + pane` 重建，份数与终端数量夹在合法区间。
     Git 只拉不推（`/api/git/pull`，`pull --ff-only`），
     拉取**直接执行、不弹确认**（成功安静刷新，失败由面板顶部错误条说明原因）。
+    **右上角刷新按钮会先 fetch 再读状态**（`useGitRepo.fetchAndRefresh` → `POST /api/git/fetch`）：
+    底栏那颗 `↑N ↓M` 比的是本地保存的上游引用，不 fetch 的话 behind 永远是 0。
+    没有上游 / 分离 HEAD 时退回纯本地刷新；**自动刷新（`active` 变化）与 `git.watch`
+    轮询都不 fetch**，那是「NAS 一直对远端发请求」的来源（见坑库 sidebar-terminal）。
+    fetch 之后读状态要用 `refreshGit(true)`：不带 force 会复用在途的那次旧请求，
+    读到的是 fetch 之前的 behind。
     **Git 状态不自己轮询**：面板可见时 `watchGitRepo(cwd)` 在系统通道上发 `git.watch`，
     后端变了就推 `git.changed`，由 `useSidebarStore.gitChanged` 刷新状态/分支/历史；
     切走标签或卸载时 `watchGitRepo(null)` 退订（后端会跟着停掉轮询）。
@@ -331,6 +337,10 @@
     diff 正文 11 → 12px（行号列 36 → 44px 宽）。**历史行的行高不能写死**：
     它由内容决定、泳道 SVG 按 `ResizeObserver` 实测高度画，加 padding 是安全的，
     改成固定 `h-[N]` 才会让泳道线接不上。ref 胶囊 9.5px/14px → 11px/17px 行高。
+    **底栏（分支胶囊 + `↑N ↓M`）也要跟着长**：那一行是手机上切分支的唯一入口，
+    胶囊 11.5px/`py-1` → 13px/`py-1.5`、右侧两个数字 10px → 11.5px、整行 `py-1.5` → `py-2`
+    （行不加高的话，放大后的胶囊会被上下内边距裁住）。两者必须同档——只放大一半，
+    同一条基线上就是一高一低。
   - `TracePanel`：轮次总览条 20 → 28px（`h-5` → `pointer-coarse:h-7`）、
     泳道条 10 → 14、步骤行 `py-1` → `py-2`。
   - `BrowserPanel` / `TerminalView` / `SubagentPanel` / 表格预览的顶栏控件同理，

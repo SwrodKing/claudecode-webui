@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { GitPanel, commitBody } from "./GitPanel";
 import { ApiError } from "../../lib/runtime";
 import { useSidebarStore } from "../../store/useSidebarStore";
+import { notifyGitChanged } from "../../store/gitWatch";
 
 const { apiFetch } = vi.hoisted(() => {
   // 状态里放一个未暂存文件、一个已暂存文件与一个未跟踪文件，diff 一律回同一段补丁。
@@ -132,6 +133,37 @@ describe("触屏尺寸", () => {
     expect(screen.getByLabelText("全部暂存").className).toContain("pointer-coarse:p-1.5");
     // 页头 42 → 48，里面的下拉 / 拉取 / 刷新一起长。
     expect(screen.getByLabelText("拉取").className).toContain("pointer-coarse:p-2");
+  });
+
+  // 底栏是手机上切分支的唯一入口：11.5px 字号 + 4px 内边距，点不准也看不清。
+  // 右侧那两个数字同理——它们与分支胶囊同一条基线，只放大一半会看着一高一低。
+  it("底栏的分支胶囊与 ↑N ↓M 在触屏上一起放大", async () => {
+    // 这个用例要一个「有上游」的状态（否则两个数字根本不渲染），用完必须把默认实现
+    // 装回去：`beforeEach` 只 clear 调用记录、不动实现，漏掉恢复会让后面所有依赖
+    // 默认响应（diff / show / log）的用例一起失败。
+    const base = apiFetch.getMockImplementation();
+    apiFetch.mockImplementation(async (path: string): Promise<unknown> => {
+      const url = new URL(path, "http://localhost");
+      if (url.pathname.endsWith("/api/git/status")) {
+        return { is_repo: true, branch: "master", upstream: "origin/master", ahead: 1, behind: 2, entries: [] };
+      }
+      if (url.pathname.endsWith("/api/git/branches")) return { current: "master", names: ["master"] };
+      return { entries: [] };
+    });
+    try {
+      render(<GitPanel cwd={CWD} active />);
+
+      const select = await screen.findByLabelText("切换分支");
+      expect(select.className).toContain("pointer-coarse:text-[13px]");
+      expect(select.className).toContain("pointer-coarse:py-1.5");
+
+      const counter = screen.getByTitle("相对 origin/master");
+      expect(counter.className).toContain("pointer-coarse:text-[11.5px]");
+      // 那一行自己也要长高，否则放大后的胶囊会被上下内边距裁住。
+      expect(counter.closest("div.shrink-0")?.className).toContain("pointer-coarse:py-2");
+    } finally {
+      if (base) apiFetch.mockImplementation(base);
+    }
   });
 });
 
@@ -639,5 +671,171 @@ describe("GitPanel 提交图", () => {
     expect(logQueries.some((q) => q.includes("branch=refs%2Fheads%2Ffeature"))).toBe(true);
     // 看历史不是切分支：一次 checkout 请求都不该有。
     expect(apiFetch.mock.calls.some(([p]) => String(p).includes("/api/git/checkout"))).toBe(false);
+  });
+});
+
+// 右下角的 ↑N ↓M。
+//
+// `branch.ab` 比的是**本地保存的**上游引用，只在 fetch / pull 时更新。所以光渲染
+// 两个数字不够——刷新按钮必须真的 fetch 一次，否则别人往远端推了东西，behind 永远
+// 显示 0（这正是改动前的现象：↓ 根本不会出现）。
+describe("GitPanel 与上游的差距", () => {
+  const statusWith = (ahead: number, behind: number, extra: Record<string, unknown> = {}) => {
+    apiFetch.mockImplementation(async (path: string): Promise<unknown> => {
+      const url = new URL(path, "http://localhost");
+      if (url.pathname.endsWith("/api/git/status")) {
+        return { is_repo: true, branch: "master", upstream: "origin/master", ahead, behind, entries: [], ...extra };
+      }
+      if (url.pathname.endsWith("/api/git/branches")) return { current: "master", names: ["master"] };
+      if (url.pathname.endsWith("/api/git/log")) return { entries: [] };
+      return { ok: true };
+    });
+  };
+
+  it("有上游时两个数都显示，为 0 的一侧也显示", async () => {
+    statusWith(2, 3);
+    render(<GitPanel cwd={CWD} active />);
+    const counter = await screen.findByTitle("相对 origin/master");
+    expect(counter).toHaveTextContent("↑2");
+    expect(counter).toHaveTextContent("↓3");
+  });
+
+  it("与远端齐平时是 ↑0 ↓0，而不是整块消失", async () => {
+    statusWith(0, 0);
+    render(<GitPanel cwd={CWD} active />);
+    const counter = await screen.findByTitle("相对 origin/master");
+    // 0 也要显示：它说明「fetch 过了、确实没落后」，与「根本没有远端」不是一回事。
+    expect(counter).toHaveTextContent("↑0");
+    expect(counter).toHaveTextContent("↓0");
+  });
+
+  it("没有上游时不摆 ↑0 ↓0（那会让人以为与远端齐平）", async () => {
+    apiFetch.mockImplementation(async (path: string): Promise<unknown> => {
+      const url = new URL(path, "http://localhost");
+      if (url.pathname.endsWith("/api/git/status")) return { is_repo: true, branch: "master", entries: [] };
+      if (url.pathname.endsWith("/api/git/branches")) return { current: "master", names: ["master"] };
+      return { entries: [] };
+    });
+    render(<GitPanel cwd={CWD} active />);
+    await screen.findByRole("button", { name: /变更/ });
+    await waitFor(() => expect(apiFetch.mock.calls.some(([p]) => String(p).includes("/api/git/status"))).toBe(true));
+    expect(screen.queryByText(/↑0/)).toBeNull();
+  });
+
+  it("点刷新先 fetch 再重读状态（顺序不能反）", async () => {
+    statusWith(0, 2);
+    const order: string[] = [];
+    apiFetch.mockImplementation(async (path: string): Promise<unknown> => {
+      const url = new URL(path, "http://localhost");
+      if (url.pathname.endsWith("/api/git/fetch")) {
+        order.push("fetch");
+        return { ok: true };
+      }
+      if (url.pathname.endsWith("/api/git/status")) {
+        order.push("status");
+        return { is_repo: true, branch: "master", upstream: "origin/master", ahead: 0, behind: 2, entries: [] };
+      }
+      if (url.pathname.endsWith("/api/git/branches")) return { current: "master", names: ["master"] };
+      if (url.pathname.endsWith("/api/git/log")) return { entries: [] };
+      return { ok: true };
+    });
+
+    render(<GitPanel cwd={CWD} active />);
+    await screen.findByTitle("相对 origin/master");
+    order.length = 0;
+
+    fireEvent.click(screen.getByLabelText("刷新 Git 状态"));
+    await waitFor(() => expect(order).toEqual(["fetch", "status"]));
+  });
+
+  it("fetch 失败时状态照样重读，并把原因摆进错误条", async () => {
+    apiFetch.mockImplementation(async (path: string): Promise<unknown> => {
+      const url = new URL(path, "http://localhost");
+      if (url.pathname.endsWith("/api/git/fetch")) {
+        throw new ApiError(400, "fatal: unable to access 'https://example.com/x.git'", null);
+      }
+      if (url.pathname.endsWith("/api/git/status")) {
+        return { is_repo: true, branch: "master", upstream: "origin/master", ahead: 0, behind: 2, entries: [] };
+      }
+      if (url.pathname.endsWith("/api/git/branches")) return { current: "master", names: ["master"] };
+      if (url.pathname.endsWith("/api/git/log")) return { entries: [] };
+      return { ok: true };
+    });
+
+    render(<GitPanel cwd={CWD} active />);
+    await screen.findByTitle("相对 origin/master");
+    const before = apiFetch.mock.calls.filter(([p]) => String(p).includes("/api/git/status")).length;
+
+    fireEvent.click(screen.getByLabelText("刷新 Git 状态"));
+    // 网络失败不该让面板停在更旧的一份状态上：fetch 挂了仍然重读一次本地状态。
+    await waitFor(() =>
+      expect(apiFetch.mock.calls.filter(([p]) => String(p).includes("/api/git/status")).length).toBeGreaterThan(before),
+    );
+    expect(await screen.findByText(/unable to access/)).toBeInTheDocument();
+    // 本地那一份仍然显示着，behind 还是 2。
+    expect(screen.getByTitle("相对 origin/master")).toHaveTextContent("↓2");
+  });
+
+  it("没有上游时刷新退回纯本地，不发 fetch", async () => {
+    apiFetch.mockImplementation(async (path: string): Promise<unknown> => {
+      const url = new URL(path, "http://localhost");
+      if (url.pathname.endsWith("/api/git/status")) return { is_repo: true, branch: "master", entries: [] };
+      if (url.pathname.endsWith("/api/git/branches")) return { current: "master", names: ["master"] };
+      return { entries: [] };
+    });
+    render(<GitPanel cwd={CWD} active />);
+    await screen.findByRole("button", { name: /变更/ });
+    fireEvent.click(screen.getByLabelText("刷新 Git 状态"));
+    await waitFor(() => expect(apiFetch.mock.calls.some(([p]) => String(p).includes("/api/git/status"))).toBe(true));
+    expect(apiFetch.mock.calls.some(([p]) => String(p).includes("/api/git/fetch"))).toBe(false);
+  });
+
+  // fetch 之前发出、fetch 之后才回来的那次 status 不能把新值盖回去。
+  //
+  // 这个窗口很窄（status 是本地读，几十毫秒；fetch 走网络，几秒），但它恰好落在
+  // 「用户点了刷新」那一刻：`git.changed` 的推送、切回面板的自动刷新都可能正好在飞。
+  // 没有 `statusSeq` 时，旧请求后回来会把 behind 写回 0，表现就是「点了刷新还是 ↓0」。
+  it("fetch 之前发出的旧状态请求晚回来时不覆盖新值", async () => {
+    let releaseStale: ((v: unknown) => void) | null = null;
+    let statusCalls = 0;
+    apiFetch.mockImplementation(async (path: string): Promise<unknown> => {
+      const url = new URL(path, "http://localhost");
+      if (url.pathname.endsWith("/api/git/fetch")) return { ok: true };
+      if (url.pathname.endsWith("/api/git/status")) {
+        statusCalls += 1;
+        // 第 1 次是挂载那次：正常返回，界面先立起来（底栏要有上游才渲染）。
+        if (statusCalls === 1) {
+          return { is_repo: true, branch: "master", upstream: "origin/master", ahead: 0, behind: 0, entries: [] };
+        }
+        // 第 2 次由「仓库变了」的推送触发，卡住不返回——它就是 fetch 期间还在飞的那一次。
+        if (statusCalls === 2) {
+          return new Promise((resolve) => {
+            releaseStale = resolve;
+          });
+        }
+        // 第 3 次是刷新按钮在 fetch 之后发的，拿到真实值。
+        return { is_repo: true, branch: "master", upstream: "origin/master", ahead: 0, behind: 5, entries: [] };
+      }
+      if (url.pathname.endsWith("/api/git/branches")) return { current: "master", names: ["master"] };
+      return { entries: [] };
+    });
+
+    render(<GitPanel cwd={CWD} active />);
+    expect(await screen.findByTitle("相对 origin/master")).toHaveTextContent("↓0");
+
+    // 一次「仓库变了」的推送：它发出的状态请求会卡住。
+    act(() => notifyGitChanged(CWD));
+    await waitFor(() => expect(releaseStale).not.toBeNull());
+
+    fireEvent.click(screen.getByLabelText("刷新 Git 状态"));
+    // fetch 之后的那次 status 回来，界面显示 ↓5。
+    await waitFor(() => expect(screen.getByTitle("相对 origin/master")).toHaveTextContent("↓5"));
+
+    // 现在让那个卡住的旧请求返回一个「fetch 之前」的世界（behind 0）。
+    releaseStale!({ is_repo: true, branch: "master", upstream: "origin/master", ahead: 0, behind: 0, entries: [] });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // 迟到的旧值必须被丢掉：它没有新的上游引用，写回界面就是「刷新了还是 0」。
+    expect(screen.getByTitle("相对 origin/master")).toHaveTextContent("↓5");
   });
 });

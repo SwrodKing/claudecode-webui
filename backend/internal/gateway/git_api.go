@@ -310,6 +310,24 @@ func (s *Server) handleGitCheckout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true})
 }
 
+// handleGitFetch 只更新远程追踪引用，让面板能算出 behind。
+//
+// 与 pull 分开：fetch 不动工作区、不动当前分支，纯「问一句远端有什么新东西」，
+// 所以它是刷新按钮可以顺手做的事；pull 会改工作区，只能由那颗同步图标显式触发。
+//
+// 鉴权走 decodeGitReq，与其它写操作同一条围栏（cwd 与仓库根都要在授权目录内）。
+func (s *Server) handleGitFetch(w http.ResponseWriter, r *http.Request) {
+	_, cwd, ok := s.decodeGitReq(w, r)
+	if !ok {
+		return
+	}
+	if err := gitctl.Fetch(r.Context(), cwd); err != nil {
+		writeGitError(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
 // handleGitPull 只做 fast-forward pull。
 //
 // **不 push**：这是本机开发用的面板，把改动推上去属于明确的对外动作，不该由
