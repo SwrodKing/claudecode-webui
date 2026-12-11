@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, createEvent, fireEvent, render, screen } from "@testing-library/react";
+import { act, createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Sidebar } from "./Sidebar";
 import { useAppStore } from "../../store/useAppStore";
 import { resetHiddenFeaturesCache } from "../../lib/sidebarFeatures";
@@ -1050,11 +1050,23 @@ describe("Sidebar 退出登录", () => {
     });
   });
 
-  it("需要鉴权时显示，点击调用 logout", () => {
+  // 退出登录会清本地令牌并整页重载，页面上没有撤销入口——必须先问一句。
+  it("需要鉴权时显示，确认后才调用 logout", async () => {
     const logout = vi.fn(async () => {});
     useAppStore.setState({ info: { auth_required: true } as never, logout });
+    const confirm = vi.mocked(askConfirm);
+    confirm.mockClear();
+
+    confirm.mockResolvedValueOnce(false);
     renderSidebar();
     fireEvent.click(screen.getByRole("button", { name: "退出登录" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect(confirm.mock.calls[0][0]).toMatchObject({ title: "退出登录" });
+    expect(logout).not.toHaveBeenCalled();
+
+    confirm.mockResolvedValueOnce(true);
+    fireEvent.click(screen.getByRole("button", { name: "退出登录" }));
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
     expect(logout).toHaveBeenCalledTimes(1);
   });
 

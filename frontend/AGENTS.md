@@ -613,9 +613,10 @@ src/
   只存快照、不存派生指标——tok/s 与百分比都是算出来的。
 - 新增事件类型：先改 `transport/types.ts` → 再在 `applyEvent` 里分支 → 最后补测试。
 - **退出登录只在需要鉴权时出现**：`info.auth_required` 为真时，侧栏底部在「设置」上方
-  显示「退出登录」（收起状态是一个图标按钮）。点击调 `store.logout()`：吊销后端会话、
-  清本地令牌、整页重载回到鉴权页；后端不可达也要清本地凭据。unix socket 且未配令牌时
-  不显示。
+  显示「退出登录」（收起状态是一个图标按钮）。**点击先 `askConfirm` 二次确认**（收起的
+  那颗图标按钮也是同一条 `askLogout`）：这一步没有撤销入口，误触就得重新输一次访问密码。
+  确认后才调 `store.logout()`：吊销后端会话、清本地令牌、整页重载回到鉴权页；后端不可达
+  也要清本地凭据。unix socket 且未配令牌时不显示。
 - **系统通道**：`bootstrap` 里 `openSystemChannel()` 打开一条 **不带 id** 的 `/ws`
   （`wsUrl("", token)`），只收应用级事件（`claude.update` / `conversations.changed` /
   `git.changed`）。它与会话连接分开：会话连接随对话开关（关对话、换工作区、删对话都会断），

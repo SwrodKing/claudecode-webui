@@ -1289,6 +1289,20 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
     if (blocked && st.activeId !== c.id) showToast(blocked.text);
   };
 
+  /**
+   * 退出登录要二次确认：它清掉本地令牌并 `window.location.reload()`，回到鉴权页，
+   * 页面上没有任何撤销入口——底部这一排按钮里，点错就得重新输一次访问密码。
+   * 收缩态那颗图标按钮走同一个确认（`askLogout` 在早退之前定义）。
+   */
+  const askLogout = async () => {
+    const ok = await askConfirm({
+      title: t("退出登录", "Sign out"),
+      message: t("退出后需要重新输入访问密码才能继续使用。", "You'll need to enter the access password again to continue."),
+      confirmText: t("退出登录", "Sign out"),
+    });
+    if (ok) void logout();
+  };
+
   const openMenu = (e: React.MouseEvent<HTMLButtonElement>, c: ConversationInfo) => {
     e.stopPropagation();
     // 循环开合：同一颗「⋯」再点一下要收起来（换一条对话则是换锚点、保持开着）。
@@ -1365,7 +1379,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
         {authRequired && (
           <button
             type="button"
-            onClick={() => void logout()}
+            onClick={() => void askLogout()}
             className="mb-2 flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-black/5 hover:text-ink"
             aria-label={t("退出登录", "Sign out")}
             title={t("退出登录", "Sign out")}
@@ -1779,7 +1793,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
           </button>
         )}
         {authRequired && (
-          <button type="button" onClick={() => void logout()} className="side-row text-muted hover:text-ink">
+          <button type="button" onClick={() => void askLogout()} className="side-row text-muted hover:text-ink">
             <IconLogout size={15} className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
             <span className="text-[12px] pointer-coarse:text-[13px]">{t("退出登录", "Sign out")}</span>
           </button>
