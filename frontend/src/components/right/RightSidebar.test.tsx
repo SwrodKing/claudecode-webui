@@ -3,6 +3,13 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { RightSidebar, RightSidebarDock, clampWidth, revealTabInStrip } from "./RightSidebar";
 import { useSidebarStore } from "../../store/useSidebarStore";
 import { useAppStore } from "../../store/useAppStore";
+import {
+  adoptDraftRightTabsScope,
+  dropRightTabsScope,
+  rekeyRightTabsScope,
+  rightTabsScope,
+  saveRightTabs,
+} from "../../lib/rightTabs";
 
 // 面板本身另有实现细节（文件树 / Git / xterm），这里只验证标签页自己的开合逻辑。
 vi.mock("./FilesPanel", () => ({ FilesPanel: () => <div>FILES</div> }));
@@ -30,6 +37,14 @@ function setup() {
   render(<RightSidebar cwd="/w" onClose={onClose} />);
   return { onClose };
 }
+
+/**
+ * 某个作用域的存档键：一份对话一份（`lib/rightTabs.rightTabsScope`）。
+ * 用例里默认站在 `sess-1` 这条对话上（见各 describe 的 beforeEach）。
+ */
+const storageKey = (sessionId: string | null = "sess-1", cwd = "/w") =>
+  `ccweb-right-tabs:${rightTabsScope(cwd, sessionId)}`;
+
 
 const openStart = () => fireEvent.click(screen.getByRole("button", { name: "回到开始页" }));
 const openFiles = () => fireEvent.click(screen.getByRole("button", { name: /工作区文件/ }));
@@ -425,29 +440,32 @@ describe("RightSidebar 停靠与宽度", () => {
 });
 
 describe("RightSidebar 换工作区", () => {
-  it("换工作区结束终端标签，回到开始页/文件标签，而不是静默重启 shell", async () => {
-    const { rerender } = (() => {
-      const onClose = vi.fn();
-      const r = render(<RightSidebar cwd="/w" onClose={onClose} />);
-      return { rerender: (cwd: string) => r.rerender(<RightSidebar cwd={cwd} onClose={onClose} />) };
-    })();
+  // 标签按**对话**各存一份（`lib/rightTabs.rightTabsScope`），一份存档还记着它属于哪个
+  // 目录。换到另一个工作区 = 换一份面：旧目录那份照旧留在本机（切回去还在），新目录
+  // 从开始页起——**不要把旧目录的一排搬过来**（文件标签是相对路径、终端 shell 也在
+  // 那个目录里起来的），也不该把它关掉（切走不等于用户要终止那些 shell）。
+  it("换工作区换一份面：旧目录那排不搬过来，也不被关掉", async () => {
+    const onClose = vi.fn();
+    const r = render(<RightSidebar cwd="/w" onClose={onClose} />);
 
     openTerminal();
     await waitFor(() => expect(screen.getAllByText("TERM")).toHaveLength(1));
 
-    rerender("/w2");
-
-    // 终端标签必须消失（旧 shell 的 cwd 不成立，应结束而不是重建）。
-    await waitFor(() => expect(screen.queryByText("TERM")).toBeNull());
-    expect(screen.queryByRole("button", { name: /^bash/ })).toBeNull();
-    // 回到开始页
+    r.rerender(<RightSidebar cwd="/w2" onClose={onClose} />);
+    // 新工作区从开始页起（旧那一排不属于它）。
     expect(screen.getByRole("button", { name: /工作区文件/ })).toBeInTheDocument();
+    // 旧终端**没被卸载**：它只是被隐藏了（卸载 = WS 关闭 = SIGHUP 掉 shell）。
+    expect(screen.getByText("TERM").closest(".hidden")).not.toBeNull();
+
+    // 切回旧目录：那排标签还在，终端仍是同一个（不是新起的 shell）。
+    r.rerender(<RightSidebar cwd="/w" onClose={onClose} />);
+    expect(screen.getByRole("button", { name: /^bash/ })).toBeInTheDocument();
+    expect(screen.getByText("TERM").closest(".hidden")).toBeNull();
   });
 
-  // 文件标签的 `path` 是**相对旧工作区**的写法。留着它，`FileTabPanel` 会拿新 cwd +
-  // 旧相对路径去读另一个目录里的同名文件：标题还是那个名字，内容却换了一棵树；
-  // 而且在新工作区点开同一个相对路径时会被按「已经开着」切过去，永远看不到真文件。
-  it("换工作区同样结束文件标签（相对路径对不上新目录）", () => {
+  // 文件标签的 `path` 是**相对工作区**的写法：搬到新目录会拿新 cwd + 旧相对路径读另一个
+  // 目录里的同名文件（标题还是那个名字，内容却换了一棵树）。
+  it("换工作区不把文件标签搬到新目录（相对路径对不上）", () => {
     const onClose = vi.fn();
     const r = render(<RightSidebar cwd="/w" onClose={onClose} />);
     act(() => {
@@ -456,13 +474,15 @@ describe("RightSidebar 换工作区", () => {
     expect(screen.getByText(/FILE-TAB src\/a\.ts/)).toBeInTheDocument();
 
     r.rerender(<RightSidebar cwd="/w2" onClose={onClose} />);
-    expect(screen.queryByText(/FILE-TAB/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "a.ts" })).toBeNull();
+    // 新目录里看不到它（不是关掉：面板留着，只是这一份面没有它）。
+    expect(screen.getByText(/FILE-TAB src\/a\.ts/).closest(".hidden")).not.toBeNull();
+    expect(screen.getByRole("button", { name: /工作区文件/ })).toBeInTheDocument();
   });
 
   // 网页与工作区无关：用户正在看的那篇文章不该因为切了个目录就被关掉
   // （它也是唯一一个「重新加载才有内容」的标签，关掉等于让人从头再翻一遍）。
-  it("换工作区保留浏览器标签", () => {
+  // 现在切工作区是**换一份面**，旧那份整个留着；切回去仍能接着看那一页。
+  it("换工作区不关掉旧目录那份里的浏览器标签", () => {
     const onClose = vi.fn();
     const r = render(<RightSidebar cwd="/w" onClose={onClose} />);
     act(() => {
@@ -471,7 +491,11 @@ describe("RightSidebar 换工作区", () => {
     expect(screen.getByLabelText("地址栏")).toBeInTheDocument();
 
     r.rerender(<RightSidebar cwd="/w2" onClose={onClose} />);
-    expect(screen.getByLabelText("地址栏")).toBeInTheDocument();
+    // 旧那份只是被隐藏（面板还挂着，网页没被卸载）。
+    expect(screen.getByLabelText("地址栏").closest(".hidden")).not.toBeNull();
+
+    r.rerender(<RightSidebar cwd="/w" onClose={onClose} />);
+    expect(screen.getByLabelText("地址栏").closest(".hidden")).toBeNull();
     expect(screen.getByRole("button", { name: /^example\.com/ })).toBeInTheDocument();
   });
 });
@@ -544,6 +568,122 @@ describe("RightSidebar 浏览器标签", () => {
     });
     await waitFor(() => expect(screen.getByLabelText("地址栏")).toBeInTheDocument());
     expect(document.querySelector("iframe")).toBeNull();
+  });
+});
+
+describe("RightSidebar 每个对话一份标签面", () => {
+  // 用户需求（对齐 DSH 的 retained Session views）：切对话只换显示，**不要关掉别的
+  // 对话已打开的标签与终端**。终端尤其要紧——面板一旦卸载，`TerminalView` 的清理会
+  // `close()` 掉 WS，后端随之 SIGHUP，用户切回来看到的是「shell 没了、命令被打断」。
+  beforeEach(() => {
+    localStorage.clear();
+    useSidebarStore.setState({ openRequest: null, cwd: "/w" });
+    useAppStore.setState({ subagentView: null, activeId: "sess-1" });
+  });
+
+  it("A 里开的终端切到 B 之后仍在跑（面板没被卸载），切回来还是同一个", async () => {
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    openTerminal();
+    await waitFor(() => expect(screen.getByText("TERM")).toBeInTheDocument());
+    const mounted = screen.getByText("TERM");
+
+    act(() => useAppStore.setState({ activeId: "sess-2" }));
+    // B 的右栏是它自己那份（还没有标签 → 开始页）。
+    expect(screen.getByRole("button", { name: /工作区文件/ })).toBeInTheDocument();
+    // 同一个 DOM 节点仍在文档里，只是被隐藏——没有被卸载重挂。
+    expect(screen.getByText("TERM")).toBe(mounted);
+    expect(mounted.closest(".hidden")).not.toBeNull();
+
+    act(() => useAppStore.setState({ activeId: "sess-1" }));
+    expect(screen.getByText("TERM")).toBe(mounted);
+    expect(mounted.closest(".hidden")).toBeNull();
+  });
+
+  it("两条对话各自记住自己那排标签与选中项", () => {
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    openFiles();
+    act(() => useAppStore.setState({ activeId: "sess-2" }));
+    openGit();
+    expect(screen.getByText("GIT").closest(".hidden")).toBeNull();
+
+    act(() => useAppStore.setState({ activeId: "sess-1" }));
+    // A 里选中的仍是「文件」，不是被 B 的 Git 顶掉。
+    expect(screen.getByText("FILES").closest(".hidden")).toBeNull();
+    expect(screen.getByRole("button", { name: /^文件$/ }).getAttribute("aria-pressed")).toBe("true");
+    // B 的 Git 面板还在，只是隐藏。
+    expect(screen.getByText("GIT").closest(".hidden")).not.toBeNull();
+  });
+
+  it("每份面各自落盘：刷新之后两条对话的标签都回来", () => {
+    const first = render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    openFiles();
+    act(() => useAppStore.setState({ activeId: "sess-2" }));
+    openGit();
+    first.unmount();
+
+    expect(JSON.parse(localStorage.getItem(storageKey("sess-1")) ?? "{}").tabs).toHaveLength(1);
+    expect(JSON.parse(localStorage.getItem(storageKey("sess-2")) ?? "{}").tabs).toHaveLength(1);
+
+    act(() => useAppStore.setState({ activeId: "sess-1" }));
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    expect(screen.getByText("FILES").closest(".hidden")).toBeNull();
+  });
+
+  it("删除对话时那一份面（连同终端）跟着丢", () => {
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    openTerminal();
+    expect(screen.getByText("TERM")).toBeInTheDocument();
+    act(() => dropRightTabsScope("sess-1"));
+    // 面没了：回到开始页，终端面板也从树上撤掉（对话都没了，shell 不该还在跑）。
+    expect(screen.getByRole("button", { name: /工作区文件/ })).toBeInTheDocument();
+    expect(screen.queryByText("TERM")).toBeNull();
+  });
+
+  it("/clear 换了会话 id：那排标签与终端跟着搬到新 id 下", () => {
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    openFiles();
+    act(() => {
+      rekeyRightTabsScope("sess-1", "sess-9");
+      useAppStore.setState({ activeId: "sess-9" });
+    });
+    expect(screen.getByText("FILES").closest(".hidden")).toBeNull();
+    expect(screen.getByRole("button", { name: /^文件$/ }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  // 新对话页（activeId 为 null，作用域按工作区分桶）也能开终端；发第一条消息落地后
+  // activeId 变成新 id，作用域跟着换——那一排不能凭空消失（终端还在后台跑着）。
+  it("新对话页开好的终端，落地成真实对话之后还在", async () => {
+    useAppStore.setState({ activeId: null });
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    openTerminal();
+    await waitFor(() => expect(screen.getByText("TERM")).toBeInTheDocument());
+    const mounted = screen.getByText("TERM");
+
+    act(() => {
+      adoptDraftRightTabsScope("/w", "sess-new");
+      useAppStore.setState({ activeId: "sess-new" });
+    });
+    expect(screen.getByText("TERM")).toBe(mounted);
+    expect(mounted.closest(".hidden")).toBeNull();
+  });
+
+  // `/clear` 很可能发生在用户正看着**别的**对话时：那条对话的面压根没在本机建过。
+  // 这时不能把新 id 标成「已接过」——否则用户真切过去，`hydrate` 什么都不读，右栏
+  // 永远空着（而存档明明已经搬好了）。
+  it("别的对话 /clear 之后切过去，仍能读出搬好的存档", () => {
+    // 先让 sess-2 有一份存档（另一台设备 / 之前的会话留下的）。
+    saveRightTabs(rightTabsScope("/w", "sess-2"), {
+      cwd: "/w",
+      tabs: [{ id: "git-a", kind: "git", label: "Git", pane: "a" }],
+      activeA: "git-a",
+      activeB: "",
+      split: false,
+    });
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    // 本机从没建过 sess-2 的面：/clear 把它换成 sess-3。
+    act(() => rekeyRightTabsScope("sess-2", "sess-3"));
+    act(() => useAppStore.setState({ activeId: "sess-3" }));
+    expect(screen.getByText("GIT").closest(".hidden")).toBeNull();
   });
 });
 
@@ -689,38 +829,41 @@ describe("RightSidebar 的一次性请求", () => {
 });
 
 describe("RightSidebar 切对话时关掉别的对话的子代理", () => {
-  // 子代理标签带着打开时的 sessionId：切到另一条对话之后它读的还是上一段对话的子代理
-  // 转录，右边挂着一份与眼前这一轮毫无关系的内容（用户报过）。
+  // 子代理标签带着打开时的 sessionId：它只在那条对话里成立。现在标签按对话各存一份，
+  // 切到另一条对话就换一份面——那条对话的右栏里不该出现别人的子代理转录（用户报过：
+  // 换了对话，右边还挂着上一个对话的子代理，而它跟眼前这一轮毫无关系）。
   beforeEach(() => {
     useSidebarStore.setState({ openRequest: null, cwd: "/w" });
     useAppStore.setState({ subagentView: null, activeId: "sess-1" });
   });
 
-  it("切走之后那个标签没了，同一条对话里再切回来也不会自己回来", () => {
+  it("切到另一条对话：那条对话的右栏是空的，别人的子代理不跟过来", () => {
     const r = render(<RightSidebar cwd="/w" onClose={() => {}} />);
     act(() => useAppStore.setState({ subagentView: { agentId: "agent-1", label: "researcher", nonce: 1 } }));
     expect(screen.getByText("SUB")).toBeInTheDocument();
 
-    // 切到另一条对话：标签被关掉，这一栏回到开始页（它是唯一那个标签）。
+    // 切到另一条对话：换一份面，它还没开过标签 → 开始页；子代理面板被隐藏（不是关掉）。
     act(() => useAppStore.setState({ activeId: "sess-2" }));
-    expect(screen.queryByText("SUB")).toBeNull();
     expect(screen.getByRole("button", { name: /工作区文件/ })).toBeInTheDocument();
+    expect(screen.getByText("SUB").closest(".hidden")).not.toBeNull();
 
-    // 切回原对话：子代理标签不会自己长回来（重新打开仍是用户显式动作）。
+    // 切回原对话：那一排（连同子代理标签）都还在——切走不等于关掉。
     act(() => useAppStore.setState({ activeId: "sess-1" }));
-    expect(screen.queryByText("SUB")).toBeNull();
+    expect(screen.getByText("SUB").closest(".hidden")).toBeNull();
     r.unmount();
   });
 
-  it("文件 / Git 标签不受影响（它们跟着工作区走，不跟对话）", () => {
+  it("文件 / Git 标签也各归各的对话（互不覆盖）", () => {
     render(<RightSidebar cwd="/w" onClose={() => {}} />);
     openFiles();
     // 开完「文件」就进标签页了，开始页的卡片不在屏幕上：先点 `+` 回开始页再开 Git。
     openStart();
     openGit();
     act(() => useAppStore.setState({ activeId: "sess-2" }));
-    expect(screen.getByText("FILES")).toBeInTheDocument();
-    expect(screen.getByText("GIT")).toBeInTheDocument();
+    // 新对话还没有标签：开始页。旧那两个面板仍挂着，只是隐藏。
+    expect(screen.getByRole("button", { name: /工作区文件/ })).toBeInTheDocument();
+    expect(screen.getByText("FILES").closest(".hidden")).not.toBeNull();
+    expect(screen.getByText("GIT").closest(".hidden")).not.toBeNull();
   });
 });
 
@@ -980,7 +1123,7 @@ describe("RightSidebar 分栏与文件标签", () => {
   // 分栏状态也进存档：刷新之后两栏与各自的选中项要回来（终端仍然只是新 shell）。
   it("分栏状态随存档恢复", () => {
     localStorage.setItem(
-      "ccweb-right-tabs",
+      storageKey(),
       JSON.stringify({
         cwd: "/w",
         tabs: [
@@ -1002,7 +1145,7 @@ describe("RightSidebar 分栏与文件标签", () => {
   // 只有一栏有标签时不接分栏：接回来是一个空着的右栏，用户还得手动并回去。
   it("存档里只有一栏的标签时不接分栏", () => {
     localStorage.setItem(
-      "ccweb-right-tabs",
+      storageKey(),
       JSON.stringify({
         cwd: "/w",
         tabs: [{ id: "files-a", kind: "files", label: "文件", pane: "a" }],
@@ -1085,7 +1228,7 @@ describe("标签拖拽重排", () => {
       expect(document.querySelector("[data-tab-caret]")).toBeNull();
 
       // 新顺序落盘：刷新页面接回来的还是拖过的这一份。
-      const saved = JSON.parse(localStorage.getItem("ccweb-right-tabs") ?? "{}") as { tabs?: { id: string }[] };
+      const saved = JSON.parse(localStorage.getItem(storageKey()) ?? "{}") as { tabs?: { id: string }[] };
       expect(saved.tabs?.map((tab) => tab.id)).toEqual(["git-a", "files-a"]);
     } finally {
       restore();

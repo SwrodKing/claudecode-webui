@@ -187,7 +187,7 @@ src/
 | [global-prefs.md](docs/pitfalls/global-prefs.md) | 凭据只存 localStorage 5 · 文案走 useT() 与 hover 媒体查询 7 · 主题与强调色 8 |
 | [conversation-flow.md](docs/pitfalls/conversation-flow.md) | 替换而非追加 2 · 对话 id 稳定 16 · 先回放再连 WS 17 · 列表标题 18 · 归档刷新 19 · 待发送队列 24 · 会话起不来≠历史丢 28 · 正文图片 29 · 草稿 30 · @ 文件引用 34 · 轮末两张卡 42 |
 | [workspace-fnos.md](docs/pitfalls/workspace-fnos.md) | 添加授权目录 20 · 飞牛「设置 → 目录」31 |
-| [right-sidebar.md](docs/pitfalls/right-sidebar.md) | 开始页+标签页 13（含请求走 store 14、MM 分组 15）· 文件图标 21 · 飞牛打开工作区 32 · 源码↔渲染预览 33 · 指针与持久化 35 |
+| [right-sidebar.md](docs/pitfalls/right-sidebar.md) | 开始页+标签页 13（含每对话一份标签面、请求走 store 14、MM 分组 15）· 文件图标 21 · 飞牛打开工作区 32 · 源码↔渲染预览 33 · 指针与持久化 35 |
 | [ui-motion-settings.md](docs/pitfalls/ui-motion-settings.md) | 强调色 9 · 安全区 10 · 动画三处 11 · 添加菜单 12 · 危险权限标红 22 · 侧栏分组排序 23 · 按需加载 25 · 设置页导航 26 · 键盘焦点 27 |
 | [scroll-streaming.md](docs/pitfalls/scroll-streaming.md) | 速度计 36 · 轨迹跳转 37 · starting/openSeq 38 · 滚动跟随 39 · 订阅粒度 40 · 高亮时机 41 |
 | [styles.md](docs/pitfalls/styles.md) | 样式（原第 6 节整节）：代码块 / 滚动 / 主题令牌 |
@@ -380,12 +380,16 @@ src/
   文件/Git/子代理标签**每栏各一份**（id 带 `-a`/`-b`）：两栏可以同时开文件 + Git，
   也能各开一份文件；在另一栏点同一入口是**新建那一栏的副本**，不是把原标签搬走。
   并栏时 B 栏的同类副本丢掉、其余改回 `-a`；终端 id 不变只改归属（不重挂 PTY）。
-  **切对话时关掉别的对话的子代理标签**（`activeSession` 变化 → 过滤
-  `tab.sessionId !== activeSession`）：子代理标签带着打开时的 sessionId，切走之后那个
-  面板读的还是上一段对话的转录，右边挂着一份与眼前这一轮毫无关系的内容。文件 / Git /
-  终端**不动**（它们跟着工作区走，终端更不能因为切对话被 SIGHUP）。落点与 `closeTab`
-  一致：被关的正好是这一栏的激活标签时退到剩下最后一个，没有就回开始页；**不要在
-  `setTabs` 的 updater 里调 `setActiveA/B`**（updater 要是纯函数，严格模式跑两次）。
+  **每个对话一份标签面**（对齐 DSH 的 retained Session views，`lib/rightTabs.rightTabsScope`）：
+  `surfaces: Record<作用域, Surface>`，作用域 = `s:<对话 id>`（新对话页按工作区分桶为
+  `c:<cwd>`）。切对话 / 切工作区**只换显示**：非当前那份整块 `hidden`，面板照旧挂着
+  ——卸载等于终端 `close()` WS、后端 SIGHUP。面的 React key 是 `Surface.uid`（**不是**
+  作用域键：`/clear` 换 id 时键会变、面不变）。搬 / 丢走 `lib/rightTabs` 的三条窄通道
+  （`rekeyRightTabsScope` / `adoptDraftRightTabsScope` / `dropRightTabsScope`），调用点在
+  `store/useAppStore`（`session.replaced` / `materializeNewChat` / `deleteConversation`），
+  订阅方是 `RightSidebar`。**子代理标签只属于它那条对话**（`tab.sessionId` 对不上就收掉，
+  见 `restoreTabs` 与「不属于这条对话的子代理」那条 effect）。落点与 `closeTab` 一致：
+  被关的正好是这一栏的激活标签时退到剩下最后一个，没有就回开始页。
   两个 Git 面板的 `git.watch` 用 `acquireGitWatch` 引用计数，切走一个不影响另一个。
   全屏/收起侧栏的按钮在**最右那一栏**标签条末尾（整块面板的操作），分栏按钮在左栏。
   标签条的横向溢出靠**触控板横滑 / `Shift+滚轮`**（浏览器原生），**不劫持纵向滚轮**：

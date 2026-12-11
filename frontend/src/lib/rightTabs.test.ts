@@ -1,18 +1,28 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   MAX_TERMINALS,
+  adoptDraftRightTabsScope,
+  dropRightTabsScope,
   loadRightTabs,
   maxFileSeq,
   maxTermSeq,
   moveTabTo,
   parseRightTabs,
+  rekeyRightTabs,
+  rekeyRightTabsScope,
   restoreTabs,
+  rightTabsScope,
   saveRightTabs,
+  subscribeRightTabsScope,
   tabInsertSlot,
+  type RightTabsScopeEvent,
   type RightTabsState,
 } from "./rightTabs";
 
 const label = (kind: string) => (kind === "files" ? "文件" : kind === "git" ? "Git" : "轨迹");
+
+/** 某条对话的存档作用域（`/clear` 换 id 的那些用例在这里起名字）。 */
+const scopeOf = (sessionId: string) => rightTabsScope("/w", sessionId);
 
 function state(over: Partial<RightTabsState> = {}): RightTabsState {
   return {
@@ -105,20 +115,97 @@ describe("parseRightTabs", () => {
 describe("存档读写", () => {
   beforeEach(() => localStorage.clear());
 
-  it("cwd 不同就不接：换工作区之后不该把旧目录的一排搬过来", () => {
-    saveRightTabs(state());
-    expect(loadRightTabs("/w")).not.toBeNull();
-    expect(loadRightTabs("/other")).toBeNull();
-    // 没有工作区时既不读也不写（那份存档本来就没有意义）。
-    expect(loadRightTabs("")).toBeNull();
-    saveRightTabs(state({ cwd: "" }));
-    expect(localStorage.getItem("ccweb-right-tabs")).not.toBeNull();
-    expect(loadRightTabs("")).toBeNull();
+  it("一份对话一份存档：别的对话那一排不会串过来", () => {
+    saveRightTabs(rightTabsScope("/w", "s1"), state());
+    expect(loadRightTabs(rightTabsScope("/w", "s1"), "/w")).not.toBeNull();
+    expect(loadRightTabs(rightTabsScope("/w", "s2"), "/w")).toBeNull();
+    // 没有作用域时不读也不写（那份存档本来就没有意义）。
+    expect(loadRightTabs("", "/w")).toBeNull();
+    saveRightTabs("", state());
+    expect(loadRightTabs("", "/w")).toBeNull();
+  });
+
+  it("存档记的 cwd 对不上就不接（换工作区不搬旧目录的一排），但存档不删", () => {
+    const scope = rightTabsScope("/w", "s1");
+    saveRightTabs(scope, state());
+    expect(loadRightTabs(scope, "/other")).toBeNull();
+    // 回到原来的工作区它还该在。
+    expect(loadRightTabs(scope, "/w")).not.toBeNull();
+  });
+
+  it("新对话页按工作区分桶：同一个工作区里进出新对话页是同一份", () => {
+    expect(rightTabsScope("/w", null)).toBe("c:/w");
+    expect(rightTabsScope("/w", null)).toBe(rightTabsScope("/w", null));
+    expect(rightTabsScope("/w", "s1")).not.toBe(rightTabsScope("/w", null));
+    expect(rightTabsScope("", null)).toBe("");
   });
 
   it("坏 JSON 不会把侧栏卡死", () => {
-    localStorage.setItem("ccweb-right-tabs", "{oops");
-    expect(loadRightTabs("/w")).toBeNull();
+    localStorage.setItem(`ccweb-right-tabs:${rightTabsScope("/w", "s1")}`, "{oops");
+    expect(loadRightTabs(rightTabsScope("/w", "s1"), "/w")).toBeNull();
+  });
+});
+
+describe("/clear 换 id 与删除对话", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("换 id 时存档跟着搬，旧键删掉", () => {
+    saveRightTabs(scopeOf("old"), state());
+    rekeyRightTabs(scopeOf("old"), scopeOf("new"));
+    expect(localStorage.getItem(`ccweb-right-tabs:${scopeOf("new")}`)).not.toBeNull();
+    expect(localStorage.getItem(`ccweb-right-tabs:${scopeOf("old")}`)).toBeNull();
+  });
+
+  it("新 id 上已经有存档就不覆盖（那台设备先开过东西）", () => {
+    saveRightTabs(scopeOf("old"), state());
+    const newer = state({ tabs: [{ id: "git-a", kind: "git", label: "", pane: "a" }], activeA: "git-a" });
+    saveRightTabs(scopeOf("new"), newer);
+    rekeyRightTabsScope("old", "new");
+    expect(loadRightTabs(scopeOf("new"), "/w")!.tabs.map((t) => t.id)).toEqual(["git-a"]);
+    expect(localStorage.getItem(`ccweb-right-tabs:${scopeOf("old")}`)).toBeNull();
+  });
+
+  it("作用域事件同时搬存档（侧栏只订阅事件，不再自己读盘）", () => {
+    saveRightTabs(scopeOf("old"), state());
+    const seen: RightTabsScopeEvent[] = [];
+    const off = subscribeRightTabsScope((event) => seen.push(event));
+    rekeyRightTabsScope("old", "new");
+    // 搬完之后存档已经在新键下。
+    expect(localStorage.getItem(`ccweb-right-tabs:${scopeOf("new")}`)).not.toBeNull();
+    dropRightTabsScope("new");
+    saveRightTabs(scopeOf("newer"), state());
+    off();
+    rekeyRightTabsScope("newer", "other");
+    expect(seen).toEqual([
+      { kind: "rekey", from: "old", to: "new" },
+      { kind: "drop", id: "new" },
+    ]);
+    // 退订之后不再收到事件（存档照常搬：那是 `lib/rightTabs` 自己的事，
+    // 与有没有 UI 在听无关）。
+    expect(seen).toHaveLength(2);
+  });
+
+  it("删除对话只删它自己那一份", () => {
+    saveRightTabs(scopeOf("s1"), state());
+    dropRightTabsScope("s1");
+    expect(loadRightTabs(scopeOf("s1"), "/w")).toBeNull();
+  });
+
+  // 新对话页还没有 id（按工作区分桶），发第一条消息落地后才拿到 id：那一排标签
+  // （可能已经有终端在跑）要跟着搬过去，否则 activeId 一变右栏就空了。
+  it("新对话页落地成真实对话：草稿那份搬到新 id 下", () => {
+    const draft = rightTabsScope("/w", null);
+    saveRightTabs(draft, state());
+    const seen: RightTabsScopeEvent[] = [];
+    const off = subscribeRightTabsScope((event) => seen.push(event));
+    adoptDraftRightTabsScope("/w", "sess-9");
+    off();
+    expect(seen).toEqual([{ kind: "adopt", cwd: "/w", id: "sess-9" }]);
+    expect(loadRightTabs(rightTabsScope("/w", "sess-9"), "/w")).not.toBeNull();
+    expect(localStorage.getItem(`ccweb-right-tabs:${draft}`)).toBeNull();
+    // 没有草稿存档时什么都不做（不该凭空造一份）。
+    adoptDraftRightTabsScope("/other", "sess-10");
+    expect(localStorage.getItem(`ccweb-right-tabs:${rightTabsScope("/other", "sess-10")}`)).toBeNull();
   });
 });
 

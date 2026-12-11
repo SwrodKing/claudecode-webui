@@ -117,22 +117,27 @@
 - **刷新 / 重进前端之后标签要回来**（`lib/rightTabs.ts`）：上面那条「只隐藏不卸载」管的是
   同一次页面生命周期，管不到**整棵子树重新挂载**——刷新页面、从飞牛 App 重进前端、移动端
   切回前台被系统回收 WebView，标签状态只活在组件 state 里就全丢了（用户原话是「移动端
-  右边栏的标签在重进前端后丢失」，直接刷新同样复现）。现在按 **cwd 记一份存档**
-  （`ccweb-right-tabs`，`{cwd, tabs, activeA, activeB, split}`）：
-  - **换工作区不接旧存档**：标签是工作区的东西（文件 / Git 对着 cwd、终端的 shell 也在这个
-    目录里起来）。落盘也要等 `tabsCwd === cwd` 那一帧之后才写，换工作区的一瞬间两者会短暂
-    不一致，写下去等于把旧目录的一排搬到新目录上。
-  - **换工作区时文件标签跟着结束**（不只是终端与子代理）：`tab.path` 是**相对旧工作区**的
-    写法，留着它 `FileTabPanel` 会拿新 cwd + 旧相对路径去读另一个目录里的同名文件——标题还
-    是那个名字、内容却换了一棵树；而且同一个相对路径在新工作区点开时会被按「已经开着」
-    切过去，真正的那个文件永远看不到。存档本来就按 cwd 分开记，回到旧工作区它会自己回来。
-  - **终端只恢复标签位，不恢复进程**：刷新时 WS 已断开、后端 PTY 随之结束，恢复出来是一个
-    新 shell（scrollback 与跑着的命令回不来）。序号接着存档里的最大值往下编（`maxTermSeq`），
-    新开的不会撞上恢复出来的 id。
+  右边栏的标签在重进前端后丢失」，直接刷新同样复现）。现在 **按对话各记一份存档**
+  （键 `ccweb-right-tabs:<作用域>`，作用域由 `rightTabsScope(cwd, sessionId)` 给出：
+  有对话是 `s:<id>`、新对话页按工作区分桶是 `c:<cwd>`；值仍是
+  `{cwd, tabs, activeA, activeB, split}`）：
+  - **切对话 / 切工作区只换显示，不关别人的标签**：`RightSidebar` 里是
+    `surfaces: Record<作用域, Surface>`，每一份面都挂在同一层里、非当前那份整块 `hidden`。
+    卸载等于终端 `close()` 掉 WS、后端随之 SIGHUP——切回来看到的是「shell 没了、命令被
+    打断」。切走那份连 scrollback 都还在。面的 React key 用 `Surface.uid` 而不是作用域键：
+    `/clear` 换 id、新对话页落地都会让键变一次，而面是同一个。
+  - **作用的搬 / 丢走 `lib/rightTabs` 的窄通道**（`rekeyRightTabsScope` /
+    `adoptDraftRightTabsScope` / `dropRightTabsScope`）：调用点在 `store/useAppStore`
+    （`session.replaced` 的 `/clear`、`materializeNewChat`、`deleteConversation`），
+    订阅方是 `RightSidebar`。这几处漏一处，「`/clear` 之后右栏空了、终端还在后台跑」。
+  - **一份存档回到别的 cwd 时不接**：文件标签是相对路径、终端 shell 也在那个目录里起来。
+    对不上就按「没有存档」处理，**但存档不删**——回到原目录它还该在。
+  - **终端只恢复标签位，不恢复进程**（刷新这一路）：刷新时 WS 已断开、后端 PTY 随之结束，
+    恢复出来是一个新 shell（scrollback 与跑着的命令回不来）。序号接着存档里的最大值往下编
+    （`maxTermSeq`），新开的不会撞上恢复出来的 id。
   - **子代理标签按当前对话过滤**，但**当前对话还不认识时（`null`）先留着**：刷新那一刻
     bootstrap 是异步的，`activeId` 往往还是空串，按「没有对话」丢掉等于手机上永远恢复不出
-    子代理标签；真正该收掉的由「切对话时关掉别的对话的子代理」那条 effect 收拾（它以挂载时
-    的值作基线）。
+    子代理标签；真正该收掉的由「不属于这条对话的子代理」那条 effect 收拾。
   - **存档是不可信输入**：id / 标题一律按 `kind + pane` 重建（标题按当前语言给，不照抄上次
     渲染那份），份数与终端标签数都夹在合法区间（**前端** `lib/rightTabs.MAX_TERMINALS` = 8，
     与后端那个 32 不是同一个数，见下面「终端可多开」）；认不出的条目直接丢掉；分栏要两栏都有
@@ -141,9 +146,10 @@
     分栏要求 ≥ `SPLIT_MIN_WIDTH`（560）。只把 `split` 置真的话，紧接着那条「放不下两栏
     就合回一栏」的 effect 会立刻并掉——「分栏之后刷新，分栏没了」。与 `splitOff` 同一条
     处理：`applyWidth(Math.max(readWidth(), SPLIT_MIN_WIDTH))`。
-- **终端可多开**：每个终端一条 WS、一个 PTY；后端上限 32（`maxTerminals`），
-  换工作区时全部结束（旧 shell 的 cwd 已经不成立）。32 是「正常使用根本碰不到」的量级，
-  单个 shell 常驻几 MB，仍在 NAS 能接受的范围内。
+- **终端可多开**：每个终端一条 WS、一个 PTY；后端上限 32（`maxTerminals`）。
+  **切对话 / 切工作区都不结束终端**：那一份面连同它的 PTY 只是被隐藏，用户切回来仍是同一个
+  shell。要结束就走「关标签」这一条路（关闭对话时 `dropRightTabsScope` 会连面一起丢）。
+  32 是「正常使用根本碰不到」的量级，单个 shell 常驻几 MB，仍在 NAS 能接受的范围内。
   **浏览器拿不到 WS 握手失败的响应体**（`onerror`/`onclose` 只有通用失败），所以前端在
   建连**之前**先查 `GET /api/terminal/slots`（挂 `s.authed`），满了直接给出
   「已达上限 N，请先关闭不再使用的终端」，并且不发起那条注定被拒的连接；

@@ -32,7 +32,9 @@ import {
   maxTermSeq,
   moveTabTo,
   restoreTabs,
+  rightTabsScope,
   saveRightTabs,
+  subscribeRightTabsScope,
   tabInsertSlot,
   type RightPane as PaneId,
   type RightTab as Tab,
@@ -66,6 +68,34 @@ interface Props {
 
 const WIDTH_KEY = "ccweb-right-width";
 const FULLSCREEN_KEY = "ccweb-right-fullscreen";
+
+/** 一份「对话作用域」的右侧栏：一排标签 + 两栏的选中项 + 分栏开关。 */
+interface Surface {
+  /**
+   * 这份面的**稳定 id**（与作用域键无关）。
+   *
+   * 渲染时用它当 React key，而不是作用域键：`/clear` 换 id、新对话页落地成真实对话
+   * 都会让作用域键变一次，而**面本身是同一个**——用键当 key 的话整棵子树会重挂，
+   * 里面的终端随之 `close()` 掉 WS、后端 SIGHUP，用户看到的就是「/clear 一下终端
+   * 就没了、跑着的命令被打断」。
+   */
+  uid: string;
+  cwd: string;
+  tabs: Tab[];
+  activeA: string;
+  activeB: string;
+  split: boolean;
+}
+
+/** 没有标签时那三格都要有稳定引用：它们直接进 effect 的依赖数组。 */
+const NO_TABS: Tab[] = [];
+
+/** 作用域的序号表：同一份里终端 / 文件标签各往后编号，互不撞 id。 */
+interface ScopeSeq {
+  term: number;
+  file: number;
+}
+
 /** 分栏时每一边最少占的宽度比例：再窄连一个标签标题都放不下。 */
 const SPLIT_MIN = 0.25;
 const SPLIT_MAX = 0.75;
@@ -277,11 +307,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   const [fullscreen, setFullscreen] = useState(readFullscreen);
   const fullActive = fullscreen && docked;
 
-  // 分栏：只有停靠、且面板放得下两栏时 `splitActive` 才成立。宽度或视口不够时
-  // 下面的 effect 会把两栏合回一栏（`split=false`），不留一个看不见的 B 栏。
-  const [split, setSplit] = useState(false);
   const canSplit = docked && clampWidth(SPLIT_MIN_WIDTH, viewport) >= SPLIT_MIN_WIDTH;
-  const splitActive = split && canSplit && width >= SPLIT_MIN_WIDTH && Boolean(cwd);
   const [ratio, setRatio] = useState(SPLIT_DEFAULT);
   const [focused, setFocused] = useState<PaneId>("a");
 
@@ -290,15 +316,34 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   // `active` 为空串就是「这一栏在开始页」这个视图：顶部 `+` 是回到它的入口，
   // 标签行不卸载，否则终端里的 PTY 会被 SIGHUP（见下面的渲染分支）。
   //
-  // 标签本身**落盘**（`lib/rightTabs`）：刷新页面 / 移动端重进前端是整棵子树重新
-  // 挂载，"关掉只隐藏不卸载" 管不到那一次，不接存档的话用户刚开的一排标签全没了。
-  const [tabs, setTabs] = useState<Tab[]>([]);
-  const [activeA, setActiveA] = useState("");
-  const [activeB, setActiveB] = useState("");
-  /** 当前这排标签属于哪个 cwd：换工作区时两者会短暂不一致，靠它挡住半截存档。 */
-  const [tabsCwd, setTabsCwd] = useState("");
-  const restored = useRef(false);
-  const termSeq = useRef(0);
+  // **标签按对话各存一份**（`lib/rightTabs.rightTabsScope`，对齐 DSH 的
+  // `dsh.sidebar-right.v1.<sessionId>`）：切对话 / 切工作区只换**显示哪一份**，
+  // 别的对话开着的标签与终端**不关**——面板继续挂在同一层里、只隐藏，PTY 还活着，
+  // 切回去连 scrollback 与跑着的命令都还在。同时它也是刷新后的存档单位。
+  const [surfaces, setSurfaces] = useState<Record<string, Surface>>({});
+  const activeSession = useAppStore((s) => s.activeId);
+  /** 当前显示的是哪一份（对话 id；新对话页按工作区分桶）。空串 = 还没有工作区。 */
+  const scope = cwd ? rightTabsScope(cwd, activeSession ?? null) : "";
+  const current = scope ? surfaces[scope] : undefined;
+  const tabs = current?.tabs ?? NO_TABS;
+  const activeA = current?.activeA ?? "";
+  const activeB = current?.activeB ?? "";
+  // 分栏：只有停靠、且面板放得下两栏时 `splitActive` 才成立。宽度或视口不够时
+  // 下面的 effect 会把两栏合回一栏，不留一个看不见的 B 栏。
+  const split = current?.split ?? false;
+  const splitActive = split && canSplit && width >= SPLIT_MIN_WIDTH && Boolean(cwd);
+  /**
+   * 每份标签自己的序号（新终端 / 新文件标签往后编）。
+   *
+   * 放模块外的 ref 而不是 state：它只在 `openTab` / `openFileTab` 里递增一次，
+   * 用它算 id 的同时还要把同一个 id 设为激活——放进 state 就得先读后写，
+   * 连点两下会算出同一个序号。键是作用域。
+   */
+  const seqs = useRef(new Map<string, ScopeSeq>());
+  /** 面 id 的发号器：只增不减，与作用域键无关（见 `Surface.uid`）。 */
+  const surfaceSeq = useRef(0);
+  /** 已经接过存档的作用域（见 `hydrate`：切回来不重读，否则终端标签会被换掉）。 */
+  const hydrated = useRef(new Set<string>());
   const drag = useRef<{ startX: number; startWidth: number } | null>(null);
   const splitDrag = useRef<{ startX: number; startRatio: number; width: number } | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -310,7 +355,6 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   const tabStripA = useRef<HTMLDivElement | null>(null);
   const tabStripB = useRef<HTMLDivElement | null>(null);
   const subagentView = useAppStore((s) => s.subagentView);
-  const activeSession = useAppStore((s) => s.activeId);
   const handledSubagent = useRef(0);
 
   /**
@@ -338,9 +382,30 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     return tabs.some((tab) => tab.id === id && paneOf(tab) === pane) ? id : "";
   };
 
+  /**
+   * 改**当前这一份**面（`scope`）；没有工作区时（`scope === ""`）什么都不改。
+   *
+   * 所有标签操作都走这一个入口：以前它们是七八个 `setTabs` / `setActiveA` 各自改
+   * 顶层状态，现在顶层是「按作用域的表」，散着改就一定会漏掉作用域、把别的对话的
+   * 标签也一起卷进来。
+   *
+   * `patch` 拿到的是**那一份**并且必须返回新的对象（`surfaces` 的引用靠它换）。
+   * 要读「改之前的 tabs」就直接用参数里的 `surface`，别读渲染期的 `tabs`：两个
+   * `setSurfaces` 在同一帧里连着跑时，渲染期的值还是上一帧的。
+   */
+  const patchSurface = (patch: (surface: Surface) => Surface) => {
+    if (!scope) return;
+    setSurfaces((prev) => {
+      const surface = prev[scope];
+      if (!surface) return prev;
+      const next = patch(surface);
+      return next === surface ? prev : { ...prev, [scope]: next };
+    });
+  };
+
+  /** 改某一栏的激活标签（`""` = 回开始页）。 */
   const setActiveFor = (pane: PaneId, id: string) => {
-    if (pane === "a") setActiveA(id);
-    else setActiveB(id);
+    patchSurface((surface) => ({ ...surface, [pane === "a" ? "activeA" : "activeB"]: id }));
     setFocused(pane);
   };
 
@@ -355,47 +420,99 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
           ? browserTabLabel(url ?? "")
           : t("轨迹", "Trace");
 
-  // 从存档恢复这一排标签，**只在第一次拿到 cwd 时**做一次。
-  //
-  // 恢复不能放在 useState 的初始化里：`cwd`（`rightCwd`）由 App 从「当前对话 /
-  // 会话 / 当前工作区」现算，首帧往往还是空串，那时读存档只会把上一份丢掉。
-  // 子代理标签按当前对话过滤，但**当前对话还不知道时不丢**（刷新后 bootstrap 是
-  // 异步的）——真正该收掉的由下面「切对话关掉别的对话的子代理」那条 effect 收拾，
-  // 它以挂载时的值为基线，不会把刚恢复的当成"切过来的"。
-  useEffect(() => {
-    if (restored.current || !cwd) return;
-    restored.current = true;
-    setTabsCwd(cwd);
-    const saved = loadRightTabs(cwd);
-    if (!saved) return;
-    const state = restoreTabs(saved, { activeSession: activeSession ?? null, label: tabLabel });
-    if (!state) return;
-    setTabs(state.tabs);
-    setActiveA(state.activeA);
-    setActiveB(state.activeB);
-    setSplit(state.split);
-    // **分栏要用它自己的宽度接回来**：面板停靠宽度存在另一个键（`ccweb-right-width`，
-    // 默认 380），而 380 < `SPLIT_MIN_WIDTH`（560）——只把 `split` 置真不做别的，
-    // 下面那条「放不下两栏就合回一栏」的 effect 会立刻把它并掉，存档等于没存
-    // （表现就是「分栏之后刷新，分栏没了」）。与 `splitOff` 同一条处理：撑到能放下。
-    if (state.split) applyWidth(Math.max(readWidth(), SPLIT_MIN_WIDTH));
-    setFocused(state.activeB && !state.activeA ? "b" : "a");
-    // 新终端接着往后编号，不撞上刚恢复的那几个。
-    termSeq.current = maxTermSeq(state.tabs);
-    // 文件标签同理：接着存档里的最大序号往下编，新开的不会撞上恢复出来的 id。
-    fileSeq.current = maxFileSeq(state.tabs);
-    // 只认「第一次拿到 cwd」这一件事；t 变化（切语言）不该再恢复一遍存档。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cwd]);
+  /**
+   * 把某个作用域的一份存档接进 `surfaces`。
+   *
+   * 恢复不能放在 `useState` 的初始化里：`cwd`（`rightCwd`）与 `activeId` 由 App /
+   * store 现算，首帧往往还是空的，那时读存档只会读到「没有工作区」。
+   *
+   * **已经接过的就不再读**：`hydrated` 里有这个键的意思就是「这一份已经在本机活着」
+   * ——它上面可能挂着正在跑的终端（PTY 在 WS 上），重读存档等于把那个终端标签换掉，
+   * 面板按 id 重挂 = SIGHUP 掉 shell。切走再切回来只换显示，不重读。
+   *
+   * 读盘与副作用（`applyWidth` / 序号 ref）都在 updater **外面**：`setSurfaces` 的
+   * updater 必须是纯函数（严格模式会跑两次），在里面发号或写 localStorage 会重复。
+   *
+   * 子代理标签按当前对话过滤，但**当前对话还不知道时不丢**（刷新后 bootstrap 是
+   * 异步的）；真正该收掉的由「不属于这条对话的子代理」那条 effect 收拾。
+   */
+  const hydrate = (scopeKey: string, session: string | null, dir: string) => {
+    if (!scopeKey || hydrated.current.has(scopeKey)) return;
+    hydrated.current.add(scopeKey);
+    const saved = loadRightTabs(scopeKey, dir);
+    const restoredState = saved ? restoreTabs(saved, { activeSession: session, label: tabLabel }) : null;
+    if (restoredState) {
+      // **分栏要用它自己的宽度接回来**：停靠宽度存在另一个键（`ccweb-right-width`，
+      // 默认 380），而 380 < `SPLIT_MIN_WIDTH`（560）——只把 `split` 置真不做别的，
+      // 「放不下两栏就合回一栏」那条 effect 会立刻把它并掉，存档等于没存
+      // （表现就是「分栏之后刷新，分栏没了」）。与 `splitOff` 同一条处理：撑到能放下。
+      if (restoredState.split) applyWidth(Math.max(readWidth(), SPLIT_MIN_WIDTH));
+      // 新终端 / 新文件标签接着存档里的最大序号往下编，不撞上恢复出来的那些。
+      seqs.current.set(scopeKey, {
+        term: maxTermSeq(restoredState.tabs),
+        file: maxFileSeq(restoredState.tabs),
+      });
+    }
+    // 没有存档也要落一份空面：否则会一直被当成「还没接过」反复读盘。
+    const next: Surface = restoredState
+      ? {
+          uid: `surface-${surfaceSeq.current++}`,
+          cwd: dir,
+          tabs: restoredState.tabs,
+          activeA: restoredState.activeA,
+          activeB: restoredState.activeB,
+          split: restoredState.split,
+        }
+      : { uid: `surface-${surfaceSeq.current++}`, cwd: dir, tabs: [], activeA: "", activeB: "", split: false };
+    setSurfaces((prev) => (prev[scopeKey] ? prev : { ...prev, [scopeKey]: next }));
+  };
 
-  // 标签状态落盘：刷新页面、移动端重进前端之后接着上次那排标签。
-  //
-  // 只在「这排标签确实属于当前 cwd」时写：切工作区的那一瞬间两者会短暂不一致，
-  // 写下去的话下次打开新工作区会接上旧目录的那一排（终端 shell 的 cwd 更是不成立）。
   useEffect(() => {
-    if (!cwd || tabsCwd !== cwd) return;
-    saveRightTabs({ cwd, tabs, activeA, activeB, split });
-  }, [cwd, tabsCwd, tabs, activeA, activeB, split]);
+    if (!scope || !cwd) return;
+    hydrate(scope, activeSession ?? null, cwd);
+    // hydrate 只依赖传入的这几个值；tabLabel 跟语言走，不该因为切语言再读一遍存档。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scope, cwd, activeSession]);
+
+  /**
+   * 这一份面记的目录与当前的 `cwd` 对不上时的收口。
+   *
+   * 作用域是 `s:<对话 id>`，不含 cwd——而 App 的 `rightCwd` 是「对话的 cwd ?? 会话的
+   * cwd ?? 当前工作区」三级回落，会话刚建、对话列表还没刷到时那三项会短暂不一致。
+   * 状态不一致时**文件标签必须清掉**：`tab.path` 是相对路径，留着它 `FileTabPanel`
+   * 会拿新目录 + 旧相对路径读另一个目录里的同名文件，标题还是那个名字、内容换了一棵树；
+   * 而且同一个相对路径在正确目录里点开时会被按「已经开着」切过去，真正的那个文件永远
+   * 看不到。（终端不动：它起在那个目录里，换的是这条面的显示，不是那个 shell。）
+   *
+   * 只在**目录真的变了**时动手，所以正常路径下这段什么也不做。
+   */
+  useEffect(() => {
+    if (!scope || !cwd) return;
+    setSurfaces((prev) => {
+      const surface = prev[scope];
+      if (!surface || surface.cwd === cwd) return prev;
+      const tabs = surface.tabs.filter((tab) => tab.kind !== "file");
+      const keep = (id: string) => (tabs.some((tab) => tab.id === id) ? id : "");
+      return { ...prev, [scope]: { ...surface, cwd, tabs, activeA: keep(surface.activeA), activeB: keep(surface.activeB) } };
+    });
+  }, [scope, cwd]);
+
+  // 每一份改动都落盘：刷新页面、移动端重进前端之后接着上次那排标签。
+  //
+  // 落的是**各自那份**（不是只落当前这份）：一份面在切走之后再改动是可能的
+  // （后台的子代理面板、浏览器标签自己导航），只落当前这份就会漏。
+  useEffect(() => {
+    for (const [key, surface] of Object.entries(surfaces)) {
+      if (!surface.cwd) continue;
+      saveRightTabs(key, {
+        cwd: surface.cwd,
+        tabs: surface.tabs,
+        activeA: surface.activeA,
+        activeB: surface.activeB,
+        split: surface.split,
+      });
+    }
+  }, [surfaces]);
 
   /**
    * 选中的标签自己滚进视野。
@@ -446,16 +563,14 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subagentView, activeSession]);
 
-  // 工作区切换 / 侧栏重新可见时刷新一次数据；所有面板都读同一份 store。
+  // 「重新可见」时刷新一次数据；所有面板都读同一份 store。
   //
-  // 换工作区时必须**结束**终端与子代理标签：旧 shell 的 cwd 已经不成立，
-  // 而 TerminalView 的建连 effect 依赖 cwd，留着标签只会让它静默重启一个新 shell ——
-  // scrollback 全丢，连隐藏的标签也会起一个用户没要求的新进程。
+  // 右侧栏收起现在是只隐藏不卸载（见 RightSidebarDock），不再靠重新挂载来重拉数据。
+  // 不补这一步的话，收着侧栏时文件变了、分支切了，再打开看到的还是收起前那一屏。
   //
-  // 「重新可见」也要刷新：右侧栏收起现在是只隐藏不卸载（见 RightSidebarDock），
-  // 不再靠重新挂载来重拉数据。不补这一步的话，收着侧栏时文件变了、分支切了，
-  // 再打开看到的还是收起前那一屏。两件事合在一个 effect 里，是为了不重复请求——
-  // 换工作区的同时重开侧栏只会发一轮，而不是两轮。
+  // **换工作区不再在这里收拾标签**：标签按对话各存一份（`scope` 里带 cwd），
+  // 换工作区就是换一份面——另一个目录的对话有自己的终端与文件标签，不该因为
+  // 「切了个目录」被关掉。旧那份仍然挂在本机，切回去还在。
   const firstCwd = useRef(true);
   const seenCwd = useRef(cwd);
   const seenVisible = useRef(visible);
@@ -470,68 +585,95 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
       return;
     }
     if (!cwdChanged && !becameVisible) return;
-    if (cwdChanged) {
-      termSeq.current = 0;
-      // 文件 / Git 标签各自留在原来那一栏（换工作区不该把两栏收成一栏）。
-      //
-      // 终端、子代理与**文件标签**都结束：
-      //   - 终端：旧 shell 的 cwd 已经不成立（见上面那段）；
-      //   - 文件：`tab.path` 是**相对旧工作区**的写法，留着它 `FileTabPanel` 会拿
-      //     新 cwd + 旧相对路径去读另一个目录里的同名文件——标签标题还是那个名字，
-      //     内容却换了一棵树；而且同一个相对路径在新工作区点开时会被按「已经开着」
-      //     切过去，永远看不到真正的那个文件。存档本来就是按 cwd 分开记的
-      //     （`lib/rightTabs`），回到旧工作区时它自己会回来。
-      //
-      // **浏览器标签留着**：网页与工作区无关，用户正在看的那篇文章不该因为切了个
-      // 目录就被关掉（它也是唯一一个会「重新加载」才有内容的标签，关掉等于让人
-      // 从头再翻一遍）。
-      const kept = tabs.filter((tab) => tab.kind === "files" || tab.kind === "git" || tab.kind === "browser");
-      setTabs(kept);
-      // 这排标签从此归新工作区：不更新的话落盘会一直被 `tabsCwd !== cwd` 挡住。
-      setTabsCwd(cwd);
-      setActiveA(kept.find((tab) => tab.pane === "a")?.id ?? "");
-      setActiveB(kept.find((tab) => tab.pane === "b")?.id ?? "");
-      setFocused(kept.some((tab) => tab.pane === "b") ? "b" : "a");
-    }
-    // 看不见的时候只收拾标签，不发请求：收着侧栏（或功能区盖着）时切工作区，
-    // 数据留给「重新可见」那一次，别让没人看的界面向 NAS 拉目录树和 git status。
+    // 看不见的时候不发请求：收着侧栏（或功能区盖着）时切工作区，数据留给
+    // 「重新可见」那一次，别让没人看的界面向 NAS 拉目录树和 git status。
     if (visible) void setCwd(cwd);
   }, [cwd, visible, setCwd]);
 
   /**
-   * 切换对话时关掉**别的对话**的子代理标签。
+   * 只留下**属于这一份面**的子代理标签。
    *
-   * 子代理标签带着打开时的 `sessionId`：它只在那条对话里成立。切走之后那个面板还在
-   * 读上一段对话的子代理（转录接口按 sessionId + agentId 取），用户看到的就是
-   * 「换了对话，右边还挂着上一个对话的子代理」，而它跟眼前这一轮毫无关系。
-   *
-   * **只关 sessionId 对不上的那些**：文件 / Git / 终端跟着工作区走（工作区没变就该
-   * 留着），终端更是不能因为切对话被 SIGHUP。同一条对话里反复开合不受影响。
-   *
-   * 落点与 `closeTab` 一致：被关掉的正好是这一栏的激活标签时，退到这一栏剩下的最后
-   * 一个；没有就回开始页。**不在 `setTabs` 的 updater 里做这件事**——那里要做纯计算，
-   * 副作用会被严格模式执行两次。
+   * 子代理标签带着打开时的 `sessionId`：它只在那条对话里成立。以前切对话时要靠它
+   * 把上一个对话的子代理标签关掉；现在每份面本来就只装自己那条对话的东西，正常
+   * 路径下不会有别人的——但**存档与另一台设备**会：子代理标签的 id 里嵌着 sessionId
+   * （`sub-<sid>-<agent>-a`），而 `restoreTabs` 在「当前对话还不知道」时是保留的
+   * （刷新那一刻 bootstrap 还是异步的）。所以这里仍然要收一次：拿到的这一份如果
+   * 带着别的对话的子代理，就是错的。
    */
-  const seenSession = useRef(activeSession);
   useEffect(() => {
-    const prev = seenSession.current;
-    seenSession.current = activeSession;
-    if (prev === activeSession) return;
-    const stale = tabs.filter((tab) => tab.kind === "subagent" && tab.sessionId !== activeSession);
-    if (stale.length === 0) return;
-    const gone = new Set(stale.map((tab) => tab.id));
-    const next = tabs.filter((tab) => !gone.has(tab.id));
-    const pick = (pane: PaneId) => {
-      const remaining = next.filter((tab) => paneOf(tab) === pane);
-      return remaining[remaining.length - 1]?.id ?? "";
-    };
-    setTabs(next);
-    if (!next.some((tab) => tab.id === activeA && paneOf(tab) === "a")) setActiveA(pick("a"));
-    if (!next.some((tab) => tab.id === activeB && paneOf(tab) === "b")) setActiveB(pick("b"));
-    // 只认「切了对话」：tabs / activeA 是那一刻的渲染值，跟着一起进依赖就等于每开一个
-    // 标签都重算一次（而它们的变化正是这个 effect 要处理的对象）。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSession]);
+    if (!scope || !activeSession) return;
+    setSurfaces((prev) => {
+      const surface = prev[scope];
+      if (!surface) return prev;
+      const stale = surface.tabs.filter(
+        (tab) => tab.kind === "subagent" && tab.sessionId !== activeSession,
+      );
+      if (stale.length === 0) return prev;
+      const gone = new Set(stale.map((tab) => tab.id));
+      const tabsNext = surface.tabs.filter((tab) => !gone.has(tab.id));
+      const keep = (id: string, pane: PaneId) =>
+        tabsNext.some((tab) => tab.id === id && tab.pane === pane)
+          ? id
+          : (tabsNext.filter((tab) => tab.pane === pane).pop()?.id ?? "");
+      return {
+        ...prev,
+        [scope]: { ...surface, tabs: tabsNext, activeA: keep(surface.activeA, "a"), activeB: keep(surface.activeB, "b") },
+      };
+    });
+  }, [scope, activeSession]);
+
+  /**
+   * `/clear` 换了会话 id、新对话页落地成真实对话、某条对话被删除：本机这份面跟着搬 / 跟着丢。
+   *
+   * 存档由 `lib/rightTabs` 那边一起处理（同一个函数里先搬存档再发事件），这里只改
+   * 内存：不搬的话 `/clear` 之后右栏会空掉、新对话页开好的终端也会凭空消失，而它们
+   * 还在后台跑着，用户既看不到也关不掉。
+   */
+  useEffect(() => {
+    return subscribeRightTabsScope((event) => {
+      if (event.kind === "drop") {
+        const key = `s:${event.id}`;
+        hydrated.current.delete(key);
+        setSurfaces((prev) => {
+          if (!prev[key]) return prev;
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+        return;
+      }
+      // 搬：新 id 上已经有面就保留新的（另一台设备先迁过 / 用户已经在新 id 上开过东西）。
+      const from = event.kind === "rekey" ? `s:${event.from}` : rightTabsScope(event.cwd, null);
+      const to = event.kind === "rekey" ? `s:${event.to}` : `s:${event.id}`;
+      /**
+       * 只有**源面真的在本机活着**（`hydrated` 里有它）时才把新键也标成已接过。
+       *
+       * 无条件标记是个坑：`/clear` 很可能发生在用户正看着别的对话时，那条对话的面
+       * 压根没建过——这时把新键标成「已接过」，等用户真的切过去，`hydrate` 什么都不读，
+       * 右栏永远空着，而存档明明还在（`lib/rightTabs` 已经搬好了）。
+       */
+      const owned = hydrated.current.has(from);
+      if (owned) {
+        hydrated.current.add(to);
+        hydrated.current.delete(from);
+      }
+      setSurfaces((prev) => {
+        const source = prev[from];
+        if (!source) return prev;
+        const next = { ...prev };
+        // 地址（cwd）跟着对话走：`/clear` 之后还是同一个目录。
+        if (!next[to]) next[to] = source;
+        delete next[from];
+        return next;
+      });
+      // 序号表跟着搬（同上，在 updater 外面做：updater 要是纯函数）。
+      const movedSeq = seqs.current.get(from);
+      if (movedSeq) {
+        if (!seqs.current.has(to)) seqs.current.set(to, movedSeq);
+        seqs.current.delete(from);
+      }
+    });
+  }, []);
 
   /** 拖动中的宽度：只改 state，不落盘（pointermove 每秒几十次，localStorage 是同步 IO）。 */
   const previewWidth = (next: number) => setPreferredWidth(clampWidth(next, viewport));
@@ -661,6 +803,15 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     }
   };
 
+  /** 这一份面的序号表（新终端 / 新文件标签往后编），缺了就按 0 起步。 */
+  const seqOf = (): ScopeSeq => {
+    const hit = scope ? seqs.current.get(scope) : undefined;
+    if (hit) return hit;
+    const fresh: ScopeSeq = { term: 0, file: 0 };
+    if (scope) seqs.current.set(scope, fresh);
+    return fresh;
+  };
+
   /**
    * 打开标签：文件 / Git / 子代理在**每一栏各占一份**，终端每次新建。
    *
@@ -673,26 +824,34 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     const target: PaneId = splitActive ? (pane ?? focused) : "a";
     if (kind === "terminal") {
       if (tabs.filter((tab) => tab.kind === "terminal").length >= MAX_TERMINALS) return target;
-      termSeq.current += 1;
-      const n = termSeq.current;
+      const seq = seqOf();
+      seq.term += 1;
+      const n = seq.term;
       const id = `term-${n}`;
       // 第一个叫 bash，之后编号；序号单调递增，关掉中间那个也不会重排。
-      setTabs((prev) => [...prev, { id, kind: "terminal", label: n === 1 ? "bash" : `bash ${n}`, pane: target }]);
-      setActiveFor(target, id);
+      const tab: Tab = { id, kind: "terminal", label: n === 1 ? "bash" : `bash ${n}`, pane: target };
+      patchSurface((surface) => ({
+        ...surface,
+        tabs: [...surface.tabs, tab],
+        [target === "a" ? "activeA" : "activeB"]: id,
+      }));
+      setFocused(target);
       return target;
     }
     if (kind === "browser") return openBrowserTab("", target);
     const id = scopedId(kind, target);
-    if (!tabs.some((tab) => tab.id === id)) {
-      setTabs((prev) => [...prev, { id, kind, label: tabLabel(kind), pane: target }]);
-    }
-    setActiveFor(target, id);
+    const tab: Tab = { id, kind, label: tabLabel(kind), pane: target };
+    patchSurface((surface) => ({
+      ...surface,
+      tabs: surface.tabs.some((existing) => existing.id === id) ? surface.tabs : [...surface.tabs, tab],
+      [target === "a" ? "activeA" : "activeB"]: id,
+    }));
+    setFocused(target);
     return target;
   };
 
   /** 已经处理到哪一条打开请求（按 store 里的 `seq` 去重）。 */
   const handledOpenFile = useRef(0);
-  const fileSeq = useRef(0);
 
   /**
    * 打开浏览器标签（**每一栏各一份**，地址换了就换页而不是再开一个）。
@@ -708,22 +867,22 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     // iframe 带着 `allow-same-origin`，同源页面能摘掉自己的 sandbox 读走访问令牌。
     const url = canFrameUrl(rawUrl) ? normalizeBrowserUrl(rawUrl) : null;
     const id = scopedId("browser", target);
-    // 一次 `setTabs` 覆盖两种情形（有地址 / 没地址）：分两次写的话，空地址那条
+    // 一次 `patchSurface` 覆盖两种情形（有地址 / 没地址）：分两次写的话，空地址那条
     // 分支得先用渲染期的 `tabs` 判重，而它可能是上一帧的值——连点两条链接时
     // 会多出一个标签。判重一律在 updater 里做。
-    setTabs((prev) => {
-      const hit = prev.find((tab) => tab.id === id);
+    patchSurface((surface) => {
+      const hit = surface.tabs.find((tab) => tab.id === id);
       if (!url) {
         // 认不出来的地址（`javascript:` / 相对路径）：只开一个空面板，让地址栏有
         // 地方可以敲。不把这条串塞进 iframe。
-        return hit ? prev : [...prev, { id, kind: "browser", label: tabLabel("browser"), pane: target }];
+        return hit ? surface : { ...surface, tabs: [...surface.tabs, { id, kind: "browser", label: tabLabel("browser"), pane: target }] };
       }
       // 地址变了就**换掉这个标签的内容**，但保住它在标签条里的位置：每点一条链接
       // 就把标签搬到最右边，用户刚记住的「浏览器在第三个」就没了。
       const label = browserTabLabel(url);
-      if (!hit) return [...prev, { id, kind: "browser", label, pane: target, url }];
-      if (hit.url === url && hit.label === label) return prev;
-      return prev.map((tab) => (tab.id === id ? { ...tab, url, label } : tab));
+      if (!hit) return { ...surface, tabs: [...surface.tabs, { id, kind: "browser", label, pane: target, url }] };
+      if (hit.url === url && hit.label === label) return surface;
+      return { ...surface, tabs: surface.tabs.map((tab) => (tab.id === id ? { ...tab, url, label } : tab)) };
     });
     setActiveFor(target, id);
     return target;
@@ -735,17 +894,17 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   /**
    * 面板里换了页：把新地址写回标签（标题跟着换主机名）。
    *
-   * **写回是必要的**：标签状态按 cwd 落盘，刷新页面之后能回到的只有标签上记着的
+   * **写回是必要的**：标签状态按对话落盘，刷新页面之后能回到的只有标签上记着的
    * 那个地址。不写的话「浏览器标签恢复到打开时那一页」，用户刚翻到的文章就没了。
    * 只在 `url` / `label` 真的变了时改引用，避免 iframe 每次 load 都触发一次落盘。
    */
   const updateBrowserTab = (id: string, url: string) => {
-    setTabs((prev) => {
-      const hit = prev.find((tab) => tab.id === id);
-      if (!hit) return prev;
+    patchSurface((surface) => {
+      const hit = surface.tabs.find((tab) => tab.id === id);
+      if (!hit) return surface;
       const label = browserTabLabel(url);
-      if (hit.url === url && hit.label === label) return prev;
-      return prev.map((tab) => (tab.id === id ? { ...tab, url, label } : tab));
+      if (hit.url === url && hit.label === label) return surface;
+      return { ...surface, tabs: surface.tabs.map((tab) => (tab.id === id ? { ...tab, url, label } : tab)) };
     });
   };
 
@@ -783,11 +942,17 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
       setActiveFor(paneOf(existing), existing.id);
       return paneOf(existing);
     }
-    fileSeq.current += 1;
-    const id = `file-${fileSeq.current}`;
+    const seq = seqOf();
+    seq.file += 1;
+    const id = `file-${seq.file}`;
     const label = path.split("/").pop() || path;
-    setTabs((prev) => [...prev, { id, kind: "file", label, pane: target, path }]);
-    setActiveFor(target, id);
+    const tab: Tab = { id, kind: "file", label, pane: target, path };
+    patchSurface((surface) => ({
+      ...surface,
+      tabs: [...surface.tabs, tab],
+      [target === "a" ? "activeA" : "activeB"]: id,
+    }));
+    setFocused(target);
     return target;
   };
 
@@ -816,29 +981,35 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   const openSubagentTab = (sessionId: string, agentId: string, label: string) => {
     const target: PaneId = splitActive ? focused : "a";
     const id = scopedId(`sub-${sessionId}-${agentId}`, target);
-    setTabs((prev) =>
-      prev.some((tab) => tab.id === id)
-        ? prev
-        : [
-            ...prev,
-            { id, kind: "subagent", label: label || t("子代理", "Subagent"), sessionId, agentId, pane: target },
-          ],
-    );
-    setActiveFor(target, id);
+    const tab: Tab = {
+      id,
+      kind: "subagent",
+      label: label || t("子代理", "Subagent"),
+      sessionId,
+      agentId,
+      pane: target,
+    };
+    patchSurface((surface) => ({
+      ...surface,
+      tabs: surface.tabs.some((existing) => existing.id === id) ? surface.tabs : [...surface.tabs, tab],
+      [target === "a" ? "activeA" : "activeB"]: id,
+    }));
+    setFocused(target);
   };
 
   const closeTab = (id: string) => {
-    const hit = tabs.find((tab) => tab.id === id);
-    if (!hit) return;
-    const pane = paneOf(hit);
-    const siblings = tabs.filter((tab) => paneOf(tab) === pane);
-    const at = siblings.findIndex((tab) => tab.id === id);
-    const next = tabs.filter((tab) => tab.id !== id);
-    const remaining = next.filter((tab) => paneOf(tab) === pane);
-    const fallback = remaining[Math.min(Math.max(at, 0), remaining.length - 1)]?.id ?? "";
-    setTabs(next);
-    if (pane === "a") setActiveA((cur) => (cur === id ? fallback : cur));
-    else setActiveB((cur) => (cur === id ? fallback : cur));
+    patchSurface((surface) => {
+      const hit = surface.tabs.find((tab) => tab.id === id);
+      if (!hit) return surface;
+      const pane = paneOf(hit);
+      const siblings = surface.tabs.filter((tab) => paneOf(tab) === pane);
+      const at = siblings.findIndex((tab) => tab.id === id);
+      const next = surface.tabs.filter((tab) => tab.id !== id);
+      const remaining = next.filter((tab) => paneOf(tab) === pane);
+      const fallback = remaining[Math.min(Math.max(at, 0), remaining.length - 1)]?.id ?? "";
+      const key = pane === "a" ? "activeA" : "activeB";
+      return { ...surface, tabs: next, [key]: surface[key] === id ? fallback : surface[key] };
+    });
   };
 
   /* ── 标签重排（拖动换顺序）────────────────────────────────────────────────
@@ -865,13 +1036,16 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
    * 不动）：面板按 `tab.id` 做 key，所以重排不会让任何面板重挂——终端继续活着。
    */
   const moveTabWithin = (pane: PaneId, id: string, slot: number) => {
-    setTabs((prev) => {
-      const ids = prev.filter((tab) => paneOf(tab) === pane).map((tab) => tab.id);
+    patchSurface((surface) => {
+      const ids = surface.tabs.filter((tab) => paneOf(tab) === pane).map((tab) => tab.id);
       const next = moveTabTo(ids, id, slot);
-      if (next.every((tabId, index) => tabId === ids[index])) return prev;
-      const byId = new Map(prev.map((tab) => [tab.id, tab]));
+      if (next.every((tabId, index) => tabId === ids[index])) return surface;
+      const byId = new Map(surface.tabs.map((tab) => [tab.id, tab]));
       let at = 0;
-      return prev.map((tab) => (paneOf(tab) === pane ? (byId.get(next[at++]) ?? tab) : tab));
+      return {
+        ...surface,
+        tabs: surface.tabs.map((tab) => (paneOf(tab) === pane ? (byId.get(next[at++]) ?? tab) : tab)),
+      };
     });
   };
 
@@ -1124,9 +1298,8 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   const splitOff = () => {
     if (!canSplit || split) return;
     applyWidth(Math.max(width, SPLIT_MIN_WIDTH));
-    setSplit(true);
+    patchSurface((surface) => ({ ...surface, split: true, activeB: "" }));
     setFocused("b");
-    setActiveB("");
   };
 
   /**
@@ -1137,31 +1310,38 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
    * 终端 id 不变、只改归属：元素不搬家，PTY 不会被 SIGHUP。
    */
   const foldPanes = () => {
-    const next: Tab[] = [];
-    const renamed = new Map<string, string>();
-    for (const tab of tabs) {
-      if (tab.pane === "a") {
-        next.push(tab);
-        continue;
+    patchSurface((surface) => {
+      const next: Tab[] = [];
+      const renamed = new Map<string, string>();
+      for (const tab of surface.tabs) {
+        if (tab.pane === "a") {
+          next.push(tab);
+          continue;
+        }
+        // 终端与文件标签的 id 不带栏后缀（同一个文件/终端只有一份，id 已唯一），
+        // 并栏时只改归属，元素不搬家（重挂 = 关掉 PTY / 重读文件）。
+        if (tab.kind === "terminal" || tab.kind === "file") {
+          next.push({ ...tab, pane: "a" });
+          continue;
+        }
+        const id = `${tab.id.replace(/-[ab]$/, "")}-a`;
+        if (surface.tabs.some((other) => other.id === id)) continue;
+        next.push({ ...tab, id, pane: "a" });
+        renamed.set(tab.id, id);
       }
-      // 终端与文件标签的 id 不带栏后缀（同一个文件/终端只有一份，id 已唯一），
-      // 并栏时只改归属，元素不搬家（重挂 = 关掉 PTY / 重读文件）。
-      if (tab.kind === "terminal" || tab.kind === "file") {
-        next.push({ ...tab, pane: "a" });
-        continue;
-      }
-      const id = `${tab.id.replace(/-[ab]$/, "")}-a`;
-      if (tabs.some((other) => other.id === id)) continue;
-      next.push({ ...tab, id, pane: "a" });
-      renamed.set(tab.id, id);
-    }
-    setTabs(next);
-    setSplit(false);
-    setActiveB("");
+      const keepA = surface.activeA && next.some((tab) => tab.id === surface.activeA) ? surface.activeA : "";
+      const fromB = surface.activeB
+        ? (renamed.get(surface.activeB) ?? (next.some((tab) => tab.id === surface.activeB) ? surface.activeB : ""))
+        : "";
+      return {
+        ...surface,
+        tabs: next,
+        split: false,
+        activeB: "",
+        activeA: keepA || fromB || next[0]?.id || "",
+      };
+    });
     setFocused("a");
-    const keepA = activeA && next.some((tab) => tab.id === activeA) ? activeA : "";
-    const fromB = activeB ? (renamed.get(activeB) ?? (next.some((tab) => tab.id === activeB) ? activeB : "")) : "";
-    setActiveA(keepA || fromB || next[0]?.id || "");
   };
 
   // 顺序沿用原来的习惯：文件、Git 排在前面，新入口接在 Git 后面。
@@ -1494,51 +1674,72 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
             {/* 标签切走、甚至整条侧栏收起都只隐藏：终端里挂着 PTY，卸载等于杀 shell。
                 「激活」再与侧栏可见性相与——重新打开时要让它补一次 fit，收着的时候也别
                 让面板以为自己正被看着（Git 的订阅就是这个口径）。
-                位置按栏算（`--split`），**元素本身不搬家**：跨栏移动标签不会重挂终端。 */}
-            {tabs.map((tab) => {
-              const pane = paneOf(tab);
-              const on = visible && activeOf(pane) === tab.id;
-              const position = splitActive ? (pane === "a" ? "absolute inset-y-0 left-0" : "absolute inset-y-0 right-0") : "absolute inset-0";
-              const region: CSSProperties | undefined = splitActive
-                ? pane === "a"
-                  ? { width: "var(--split)" }
-                  : { left: "var(--split)" }
-                : undefined;
+                位置按栏算（`--split`），**元素本身不搬家**：跨栏移动标签不会重挂终端。
+
+                **每一份对话的标签面都挂在这里，非当前那份整块 `hidden`**（对齐 DSH 的
+                retained Session views）：切对话只是换显示，别的对话开着的终端 shell 与
+                浏览器页面继续活着——卸载它们等于 WS 关闭、PTY 收到 SIGHUP，用户切回来
+                看到的是「终端没了、命令被打断」。面板按 `tab.id` 做 key，重排 / 切对话
+                都不会让它重挂。 */}
+            {Object.entries(surfaces).map(([key, surface]) => {
+              const live = key === scope;
+              // 这一份自己的分栏 / 激活项：非当前那份不跟当前这份的状态走。
+              const liveSplit = surface.split && canSplit && width >= SPLIT_MIN_WIDTH && Boolean(surface.cwd);
+              const paneIn = (tab: Tab): PaneId => (liveSplit ? tab.pane : "a");
+              const activeIn = (pane: PaneId): string => {
+                const id = pane === "a" ? surface.activeA : surface.activeB;
+                if (!id) return "";
+                return surface.tabs.some((tab) => tab.id === id && paneIn(tab) === pane) ? id : "";
+              };
               return (
-                <div
-                  key={tab.id}
-                  style={region}
-                  onPointerDownCapture={() => setFocused(pane)}
-                  className={`${position} ${on ? "" : "hidden"}`}
-                >
-                  {tab.kind === "files" && (
-                    <FilesPanel cwd={cwd} active={on} />
-                  )}
-                  {tab.kind === "file" && (
-                    <FileTabPanel cwd={cwd} path={tab.path ?? ""} active={on} />
-                  )}
-                  {tab.kind === "git" && <GitPanel cwd={cwd} active={on} />}
-                  {tab.kind === "trace" && <TracePanel active={on} onJump={closeOnJump} />}
-                  {tab.kind === "browser" && (
-                    // 地址由这一层持有（标签上那份），面板自己管前进后退与 iframe。
-                    // 换工作区时**不收掉**它：网页跟 cwd 没关系，用户正在看的那篇文章
-                    // 不该因为切了个目录就没了。
-                    <BrowserPanel url={tab.url ?? ""} onNavigate={(url) => updateBrowserTab(tab.id, url)} />
-                  )}
-                  {tab.kind === "subagent" && tab.agentId && (
-                    <SubagentPanel sessionId={tab.sessionId ?? ""} agentId={tab.agentId} />
-                  )}
-                  {tab.kind === "terminal" && (
-                    <Suspense
-                      fallback={
-                        <div className="flex h-full items-center justify-center text-[12px] text-muted">
-                          {t("正在加载终端…", "Loading terminal…")}
-                        </div>
-                      }
-                    >
-                      <TerminalView cwd={cwd} active={on} />
-                    </Suspense>
-                  )}
+                <div key={surface.uid} className={live ? "contents" : "hidden"}>
+                  {surface.tabs.map((tab) => {
+                    const pane = paneIn(tab);
+                    const on = live && visible && activeIn(pane) === tab.id;
+                    const position = liveSplit
+                      ? pane === "a"
+                        ? "absolute inset-y-0 left-0"
+                        : "absolute inset-y-0 right-0"
+                      : "absolute inset-0";
+                    const region: CSSProperties | undefined = liveSplit
+                      ? pane === "a"
+                        ? { width: "var(--split)" }
+                        : { left: "var(--split)" }
+                      : undefined;
+                    return (
+                      <div
+                        key={tab.id}
+                        style={region}
+                        onPointerDownCapture={() => live && setFocused(pane)}
+                        className={`${position} ${on ? "" : "hidden"}`}
+                      >
+                        {tab.kind === "files" && <FilesPanel cwd={surface.cwd} active={on} />}
+                        {tab.kind === "file" && (
+                          <FileTabPanel cwd={surface.cwd} path={tab.path ?? ""} active={on} />
+                        )}
+                        {tab.kind === "git" && <GitPanel cwd={surface.cwd} active={on} />}
+                        {tab.kind === "trace" && <TracePanel active={on} onJump={closeOnJump} />}
+                        {tab.kind === "browser" && (
+                          // 地址由这一层持有（标签上那份），面板自己管前进后退与 iframe。
+                          <BrowserPanel url={tab.url ?? ""} onNavigate={(url) => updateBrowserTab(tab.id, url)} />
+                        )}
+                        {tab.kind === "subagent" && tab.agentId && (
+                          <SubagentPanel sessionId={tab.sessionId ?? ""} agentId={tab.agentId} />
+                        )}
+                        {tab.kind === "terminal" && (
+                          <Suspense
+                            fallback={
+                              <div className="flex h-full items-center justify-center text-[12px] text-muted">
+                                {t("正在加载终端…", "Loading terminal…")}
+                              </div>
+                            }
+                          >
+                            <TerminalView cwd={surface.cwd} active={on} />
+                          </Suspense>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               );
             })}

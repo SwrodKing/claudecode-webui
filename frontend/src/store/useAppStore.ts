@@ -119,6 +119,7 @@ import {
 import { clearAskProgress } from "../lib/askDrafts";
 import { normalizeSessionMode, sessionModePref, type SessionMode } from "../lib/sessionMode";
 import { dropKey, moveKey, purgeSessionBuckets, type SessionBuckets } from "../lib/sessionBuckets";
+import { adoptDraftRightTabsScope, dropRightTabsScope, rekeyRightTabsScope } from "../lib/rightTabs";
 import {
   __resetLiveState,
   forgetLocalWork,
@@ -3317,6 +3318,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
         await get().refreshSessions();
         // 草稿键从「按工作区分桶」迁到新 id，否则输入框里的字会被新 id 的空草稿顶掉。
         moveDraft(draftKeyFor(null, dir), info.id);
+        // 右侧栏同理：新对话页那一排标签（可能已经有终端在跑）搬到新 id 下，
+        // 否则 activeId 一变，右栏作用域从 `c:<cwd>` 换成 `s:<id>`，那排当场消失。
+        adoptDraftRightTabsScope(info.cwd || dir, info.id);
         // 附件清单与服务端的引用账一起迁：首条消息往往就带着那张截图，不迁的话
         // 发出去之后切回来，图会从输入框里消失（清单还在旧键下）。
         moveDraftAttachments(draftKeyFor(null, dir), info.id);
@@ -3910,6 +3914,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
       get().disconnect(id);
       // 对话没了，草稿也别留在 localStorage 里（它按会话 id 存）。
       dropDraft(id);
+      // 右侧栏那份标签（连同里面挂着的终端）也按会话 id 记：对话都没了，
+      // 留着它只会让一个 shell 在后台跑到页面关闭。
+      dropRightTabsScope(id);
       // 附件清单同理；服务端的字节也要释放引用（没有别的草稿引用它时后端就地删掉，
       // 不然一份截图要一直躺到 30 天 TTL 过期）。
       dropDraftAttachments(id);
@@ -4168,6 +4175,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
       purgeSession(buckets, id);
       return buckets;
     });
+    // 在别处被**删除**：本机右栏那份标签（连同挂着的终端）也一起丢，与
+    // `deleteConversation` 同一条落点。**归档不丢**：那条对话还能从历史记录页打开，
+    // 它的标签该留着（归档只是不进侧栏列表，不代表用户不想再回来）。
+    if (kind === "deleted") dropRightTabsScope(id);
     const locale = get().settings?.locale;
     if (kind === "archived") {
       get().openNewChatDraft();
@@ -4856,6 +4867,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
         // 浏览器里存的那份 active id 也要跟着换：不换的话刷新页面会按旧 id 恢复，
         // 后端那边对话已经在新 id 上，界面就落回一条「用户以为已经清空」的旧转录。
         if (readActiveId() === old) writeActiveId(to);
+        // 右侧栏那排标签也是「按会话 id 记的」：存档与内存里那份一起搬到新 id 下，
+        // 不搬的话 `/clear` 之后右栏会空掉，而那个终端还在后台跑着——用户既看不到
+        // 也关不掉它。（见 `lib/rightTabs` 的 `rekeyRightTabsScope`。）
+        rekeyRightTabsScope(old, to);
         // 旧 id 的连接必须断开：它订阅的是旧 topic，继续留着只会在恢复时
         // 又去 resume 一份用户已经清空的转录。
         clients.get(old)?.close();

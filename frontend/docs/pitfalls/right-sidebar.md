@@ -40,12 +40,30 @@
     - **松手后浏览器补的那次 click 要吞掉**（`tabSuppressClick`），否则拖完顺手把标签
       又切一遍；同理 `×` 上 `stopPropagation`，从关闭按钮按下去不该起拖。
       窗口兜底的 `pointerup` 照常落位，`pointercancel` / `blur` 一律不落位。
-    不要再加「启动页 + 返回」式的切换。**标签状态按 cwd 落盘**（`lib/rightTabs.ts`，
-    `ccweb-right-tabs`）：刷新页面 / 移动端重进前端是整棵子树重新挂载，「关掉只隐藏不卸载」
-    管不到那一次，不接存档的话刚开的一排标签全没了。换工作区不接旧存档；终端只恢复标签位
-    （PTY 已随刷新结束，恢复出来是新 shell，序号接着存档里的最大值往下编）；子代理标签按
-    当前对话过滤，但**当前对话还不认识时先留着**（刷新那一刻 bootstrap 是异步的，`activeId`
-    还是空串，按「没有对话」丢掉等于永远恢复不出来，该收的由切对话那条 effect 收拾）。
+    不要再加「启动页 + 返回」式的切换。**标签状态按对话各存一份**（`lib/rightTabs.ts`，
+    键 `ccweb-right-tabs:<作用域>`，作用域由 `rightTabsScope(cwd, sessionId)` 给出：
+    有对话就是 `s:<id>`，新对话页按工作区分桶是 `c:<cwd>`）。这一条对齐 DSH 的
+    `dsh.sidebar-right.v1.<sessionId>`，四个口径别改：
+    - **切对话 / 切工作区只换显示，不关别人的标签**：`RightSidebar` 里是
+      `surfaces: Record<作用域, Surface>`，**每一份面都挂在同一层里、非当前那份整块
+      `hidden`**。卸载等于把里面的终端 `close()` 掉（后端随之 SIGHUP），用户切回来
+      看到的是「shell 没了、命令被打断」。切走的那份连 scrollback 都还在。
+    - **面的 React key 是 `Surface.uid`，不是作用域键**：`/clear` 换 id、新对话页落地
+      都会让作用域键变一次，而面是同一个——拿键当 key 就是「/clear 一下终端全没」。
+    - **作用域的搬 / 丢走 `lib/rightTabs` 的窄通道**（`rekeyRightTabsScope` /
+      `adoptDraftRightTabsScope` / `dropRightTabsScope`，存档与内存一起动）：调用点在
+      `store/useAppStore`（`session.replaced` 的 `/clear`、`materializeNewChat`、
+      `deleteConversation`），订阅方是 `RightSidebar`。store 不该 import UI 组件，
+      侧栏也不该自己猜 id 什么时候变了。这四类里漏一处的症状是「右栏空了、终端还在
+      后台跑」。与根 AGENTS 约定 16 的「`/clear` 四处一起改名」是同一件事的第五处。
+    - **换工作区不搬旧目录那一排**：一份存档记着它属于哪个 `cwd`，对不上就按没有存档
+      处理（**但存档不删**——回到原目录它还该在）。文件标签是相对路径、终端 shell 也在
+      那个目录里起来的，搬过去读的是另一棵树。
+    刷新页面 / 移动端重进前端是整棵子树重新挂载，「关掉只隐藏不卸载」管不到那一次，
+    所以每份面各自落盘。终端只恢复标签位（PTY 已随刷新结束，恢复出来是新 shell，序号
+    接着存档里的最大值往下编）；子代理标签按当前对话过滤，但**当前对话还不认识时先留着**
+    （刷新那一刻 bootstrap 是异步的，`activeId` 还是空串，按「没有对话」丢掉等于永远
+    恢复不出来，该收的由「不属于这条对话的子代理」那条 effect 收拾）。
     存档是不可信输入：id / 标题按 `kind + pane` 重建，份数与终端数量夹在合法区间。
     Git 只拉不推（`/api/git/pull`，`pull --ff-only`），
     拉取**直接执行、不弹确认**（成功安静刷新，失败由面板顶部错误条说明原因）。

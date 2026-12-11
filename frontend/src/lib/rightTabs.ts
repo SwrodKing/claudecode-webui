@@ -6,8 +6,13 @@
 // 「关掉只隐藏不卸载」管的是**同一次页面生命周期**内的开合，管不到重新加载。
 //
 // 边界（写在这里，免得下次有人顺手放宽）：
-//   - **按 cwd 记一份**：标签是工作区的东西（文件 / Git 对着 cwd，终端的 shell 也在
-//     这个目录里起来），换工作区之后再刷新不该把旧目录的那一排搬到新目录上；
+//   - **按对话各记一份**（对齐 DSH 的 `dsh.sidebar-right.v1.<sessionId>`）：每条对话
+//     有自己的那一排标签，切对话只换显示、**不关别人开的标签与终端**。作用域见
+//     `rightTabsScope`——新对话页（还没有 id）按工作区分桶，同一个工作区里反复进出
+//     新对话页仍是同一份；
+//   - **cwd 只是存档里的元数据**：一份存档回到**别的**工作区时那一排不成立（文件标签
+//     是相对路径、终端 shell 在那个目录里起来），按「没有存档」处理，但存档本身不删
+//     ——回到原来的工作区它还该在；
 //   - **终端只恢复成新 shell**：刷新时 WS 已断开，后端 PTY 随之结束，scrollback 与
 //     跑着的命令都回不来——恢复的是这个**标签位**，不是那个进程；
 //   - **子代理标签带 sessionId**：它只在那条对话里成立，恢复时由调用方按当前对话
@@ -58,7 +63,14 @@ export interface RightTabsState {
   split: boolean;
 }
 
-const STORAGE_KEY = "ccweb-right-tabs";
+/**
+ * 存档键前缀：**一份存档一个对话**（后缀是 `rightTabsScope`）。
+ *
+ * 旧版本是「一份按 cwd」的 `ccweb-right-tabs`。那个键不再读，也不再写——它里面那排
+ * 标签没法知道属于哪条对话，搬到哪一条上都是猜（`superseded_by` 墓碑、归档、删掉的
+ * 对话都会留下一个永远没人认领的旧键）。宁可让升级后的第一次刷新从开始页起。
+ */
+const STORAGE_PREFIX = "ccweb-right-tabs:";
 /**
  * 一个页面最多开几个终端标签。
  *
@@ -157,11 +169,35 @@ export function parseRightTabs(raw: unknown): RightTabsState | null {
   return { cwd, tabs, activeA, activeB, split: v.split === true };
 }
 
-/** 读存档；**只在和当前工作区一致时**返回，别把旧目录的标签搬到新目录上。 */
-export function loadRightTabs(cwd: string): RightTabsState | null {
-  if (!cwd) return null;
+/**
+ * 这一排标签属于哪个作用域：**对话 id**；没有对话（新对话页）时按工作区分桶。
+ *
+ * 为什么按对话而不是只按 cwd：用户切到另一条对话时，右边栏应该显示**那条**对话的
+ * 标签（它的文件 / Git / 终端），而不是把上一个对话的那排搬过来或者全关掉——后者
+ * 会把别的对话开着的终端 shell 一起杀掉（卸载 = WS 关闭 = SIGHUP）。
+ *
+ * 新对话页还没有 id：同一个工作区里「新对话 → 说了第一句 → 又开一条新对话」应该是
+ * 同一份新对话标签（草稿页本来就按工作区分桶，见 `lib/draftAttachments` 的
+ * `draftKeyFor`），所以它按 cwd 记。
+ */
+export function rightTabsScope(cwd: string, sessionId: string | null): string {
+  if (sessionId) return `s:${sessionId}`;
+  return cwd ? `c:${cwd}` : "";
+}
+
+const storageKey = (scope: string): string => `${STORAGE_PREFIX}${scope}`;
+
+/**
+ * 读某个作用域的存档；**只在存档记的 cwd 与当前工作区一致时**返回。
+ *
+ * 不一致不删存档：那一排标签回到它原来的工作区时仍然成立（文件标签是相对路径、
+ * 终端的 shell 是那个目录里起来的）。现在只是「这条对话被换到了别的目录 / 这条
+ * 对话的 cwd 认不出来」，按没有存档处理。
+ */
+export function loadRightTabs(scope: string, cwd: string): RightTabsState | null {
+  if (!scope || !cwd) return null;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey(scope));
     if (!raw) return null;
     const state = parseRightTabs(JSON.parse(raw) as unknown);
     return state && state.cwd === cwd ? state : null;
@@ -170,14 +206,101 @@ export function loadRightTabs(cwd: string): RightTabsState | null {
   }
 }
 
-/** 落盘。没有工作区时不写：那份存档本来就没有意义（也免得把上一份盖成空）。 */
-export function saveRightTabs(state: RightTabsState): void {
-  if (!state.cwd) return;
+/** 落盘。没有作用域或工作区时不写：那份存档本来就没有意义（也免得把上一份盖成空）。 */
+export function saveRightTabs(scope: string, state: RightTabsState): void {
+  if (!scope || !state.cwd) return;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    localStorage.setItem(storageKey(scope), JSON.stringify(state));
   } catch {
     /* 隐私模式 / 配额满：丢一份布局偏好不影响使用 */
   }
+}
+
+/**
+ * 把一份存档搬到另一个作用域（`/clear` 之后对话换了 id）。
+ *
+ * **`to` 已经有存档就不覆盖**：那说明新对话自己已经有了一排（另一台设备先迁过、
+ * 或者用户在那边开过东西），盖掉等于把它抹了。旧键照常删掉——旧 id 成了墓碑
+ * （`superseded_by`），它那一排不该再被谁接回来。
+ */
+export function rekeyRightTabs(from: string, to: string): void {
+  if (!from || !to || from === to) return;
+  try {
+    const raw = localStorage.getItem(storageKey(from));
+    if (raw === null) return;
+    if (localStorage.getItem(storageKey(to)) === null) localStorage.setItem(storageKey(to), raw);
+    localStorage.removeItem(storageKey(from));
+  } catch {
+    /* 隐私模式：下一次落盘会自己写回去 */
+  }
+}
+
+/** 删掉某个作用域的存档（对话被删除）。 */
+export function dropRightTabs(scope: string): void {
+  if (!scope) return;
+  try {
+    localStorage.removeItem(storageKey(scope));
+  } catch {
+    /* 隐私模式 */
+  }
+}
+
+/* ── 作用域的生命周期事件 ──────────────────────────────────────────────────
+ *
+ * 存档能跟着搬，**内存里那份**（`RightSidebar` 的标签与那些挂着的终端面板）不能只靠
+ * 重读 localStorage：侧栏不重新挂载就读不到新存档。而侧栏并不知道 `store/useAppStore`
+ * 里什么时候 `/clear` 换了 id、什么时候删了一条对话，`store` 也不该反过来去 import
+ * 一个 UI 组件。
+ *
+ * 所以这里给一条单向的窄通道：`store` 在那里发事件，`RightSidebar` 订阅。**七处一起
+ * 改名**的老规矩（见根 AGENTS 约定 16）在这里多一条：本机右栏是这个 id 的第七处，
+ * 漏掉它的症状是「`/clear` 之后右边那排标签全空、终端还在后台跑」。
+ */
+export type RightTabsScopeEvent =
+  | { kind: "rekey"; from: string; to: string }
+  | { kind: "adopt"; cwd: string; id: string }
+  | { kind: "drop"; id: string };
+
+const scopeListeners = new Set<(event: RightTabsScopeEvent) => void>();
+
+/** 订阅作用域事件；返回退订函数（Sidebar 卸载时调）。 */
+export function subscribeRightTabsScope(listener: (event: RightTabsScopeEvent) => void): () => void {
+  scopeListeners.add(listener);
+  return () => scopeListeners.delete(listener);
+}
+
+function emitScope(event: RightTabsScopeEvent): void {
+  for (const listener of [...scopeListeners]) listener(event);
+}
+
+/** `/clear` 换了会话 id：存档与内存里那份一起搬到新 id 下。 */
+export function rekeyRightTabsScope(from: string, to: string): void {
+  if (!from || !to || from === to) return;
+  rekeyRightTabs(`s:${from}`, `s:${to}`);
+  emitScope({ kind: "rekey", from, to });
+}
+
+/**
+ * 新对话页（草稿态，按工作区分桶）落地成一条真实对话：那一份搬到它的 id 下。
+ *
+ * 为什么需要：用户可以在还没发第一条消息时就开终端 / 文件标签（新对话页的右栏是
+ * 可以用的）。`materializeNewChat` 落地后 `activeId` 从 null 变成新 id，作用域跟着
+ * 从 `c:<cwd>` 换成 `s:<id>`——不搬的话那排标签当场消失，而里面的终端还在后台跑着。
+ *
+ * `to` 已经有面就不覆盖（与 `rekeyRightTabs` 同一条规矩）。
+ */
+export function adoptDraftRightTabsScope(cwd: string, id: string): void {
+  if (!cwd || !id) return;
+  const from = rightTabsScope(cwd, null);
+  rekeyRightTabs(from, `s:${id}`);
+  emitScope({ kind: "adopt", cwd, id });
+}
+
+/** 对话被删除：那一排标签（连同里面的终端）不该再留着。 */
+export function dropRightTabsScope(id: string): void {
+  if (!id) return;
+  dropRightTabs(`s:${id}`);
+  emitScope({ kind: "drop", id });
 }
 
 export interface RestoreContext {
