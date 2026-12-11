@@ -55,20 +55,22 @@ func TestTurnEndBroadcastsConversationListChange(t *testing.T) {
 	dispatchPrompt(t, srv, mgr, id, "第一个问题")
 	rec.take() // 首条消息那一次
 
-	// 中间状态（busy）不算回合结束。
+	// 中间状态（busy）不算回合结束：它只推单行的 `conversation.state`，
+	// 不让各连接重扫全部转录。
 	srv.NoteSessionState(id, json.RawMessage(`{"state":"busy"}`))
-	if n := len(rec.take()); n != 0 {
-		t.Fatalf("busy 不该触发刷新，得到 %d 次", n)
+	if events := rec.take(); countKind(events, "conversations.changed") != 0 {
+		t.Fatalf("busy 不该触发整份列表刷新，得到 %+v", events)
 	}
 
 	srv.NoteSessionState(id, json.RawMessage(`{"state":"ready"}`))
-	if n := len(rec.take()); n != 1 {
+	if n := countKind(rec.take(), "conversations.changed"); n != 1 {
 		t.Fatalf("回合结束应推 1 次，得到 %d", n)
 	}
-	// 标记已消耗：同一条会话不会因为后续状态变化再推。
+	// 标记已消耗：同一条会话不会因为后续状态变化再推整份列表
+	// （单行状态照常推，那是另一条通道）。
 	srv.NoteSessionState(id, json.RawMessage(`{"state":"ready"}`))
-	if n := len(rec.take()); n != 0 {
-		t.Fatalf("同一条会话不该重复推，得到 %d 次", n)
+	if events := rec.take(); countKind(events, "conversations.changed") != 0 {
+		t.Fatalf("同一条会话不该重复推，得到 %+v", events)
 	}
 }
 
@@ -84,12 +86,12 @@ func TestPromptOnExistingConversationDoesNotBroadcast(t *testing.T) {
 	srv.d.Hub.Subscribe(systemTopic, rec)
 
 	dispatchPrompt(t, srv, mgr, id, "再问一句")
-	if n := len(rec.take()); n != 0 {
-		t.Fatalf("已有转录的老对话不该推，得到 %d 次", n)
+	if events := rec.take(); countKind(events, "conversations.changed") != 0 {
+		t.Fatalf("已有转录的老对话不该推，得到 %+v", events)
 	}
-	// 也没登记待刷新的回合：这一轮结束时不该冒出一条推送。
+	// 也没登记待刷新的回合：这一轮结束时不该冒出一条整份列表刷新。
 	srv.NoteSessionState(id, json.RawMessage(`{"state":"ready"}`))
-	if n := len(rec.take()); n != 0 {
+	if n := countKind(rec.take(), "conversations.changed"); n != 0 {
 		t.Fatalf("没登记过的回合结束时不该推，得到 %d 次", n)
 	}
 }
@@ -479,14 +481,22 @@ func TestReportedPermissionModeBroadcasts(t *testing.T) {
 	srv.NoteSessionState(id, json.RawMessage(`{"state":"busy","mode":"readOnly"}`))
 
 	events := rec.take()
-	if len(events) != 1 || events[0].Kind != "conversation.mode" {
+	// 同一帧里还会带上 `conversation.state`（busy 的单行推送），两条互不干扰：
+	// 一条说「模式变了」、一条说「它开始跑了」。
+	var modeEvent *WireEvent
+	for i := range events {
+		if events[i].Kind == "conversation.mode" {
+			modeEvent = &events[i]
+		}
+	}
+	if modeEvent == nil || countKind(events, "conversation.mode") != 1 {
 		t.Fatalf("应推 1 条 conversation.mode，得到 %+v", events)
 	}
 	var payload struct {
 		ID   string `json:"id"`
 		Mode string `json:"permission_mode"`
 	}
-	if err := json.Unmarshal(events[0].Data, &payload); err != nil {
+	if err := json.Unmarshal(modeEvent.Data, &payload); err != nil {
 		t.Fatal(err)
 	}
 	if payload.ID != id || payload.Mode != "readOnly" {
@@ -510,7 +520,7 @@ func TestSameReportedModeIsNotRewritten(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		srv.NoteSessionState(id, json.RawMessage(`{"state":"busy","mode":"workspaceEdit"}`))
 	}
-	if events := rec.take(); len(events) != 0 {
+	if events := rec.take(); countKind(events, "conversation.mode") != 0 {
 		t.Fatalf("同一个模式不该重复推送，得到 %+v", events)
 	}
 }
@@ -603,5 +613,80 @@ func TestGenuineModeChangeIsPersisted(t *testing.T) {
 		if got.PermissionMode != c.want {
 			t.Fatalf("记录 %q 收到 %q 应变成 %q，实际 %q", c.stored, c.reported, c.want, got.PermissionMode)
 		}
+	}
+}
+
+// 每一条状态迁移都要推一条**单行**的 `conversation.state`，让没打开这条对话的
+// 设备也能把侧栏那一行对齐（转圈出现 / 收掉）。
+//
+// 回归的是这条报障：`conversations.changed` 只在新建 / 回合结束 / 进程起落时推，
+// 所以**第二轮及以后**的回合开始时别的设备一条通知都收不到——它侧栏停在 `ready`，
+// 用户要手动刷新才看得到「在跑」。对齐 DSH 的 `api-session/status`。
+func TestSessionStateBroadcastsSingleRow(t *testing.T) {
+	srv, _, conv, id := newSyncFixture(t)
+	if err := conv.Touch(id, srv.d.ProjectsRoot); err != nil {
+		t.Fatal(err)
+	}
+	rec := &recClient{}
+	srv.d.Hub.Subscribe(systemTopic, rec)
+
+	// 中间状态：只推单行，不推整份列表。
+	srv.NoteSessionState(id, json.RawMessage(`{"state":"busy"}`))
+	events := rec.take()
+	if countKind(events, "conversation.state") != 1 {
+		t.Fatalf("busy 应推 1 条 conversation.state，得到 %+v", events)
+	}
+	if n := countKind(events, "conversations.changed"); n != 0 {
+		t.Fatalf("busy 不该推整份列表，得到 %d 条", n)
+	}
+	var payload struct {
+		ID    string `json:"id"`
+		Live  bool   `json:"live"`
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(events[0].Data, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.ID != id || payload.State != "busy" || !payload.Live {
+		t.Fatalf("载荷 = %+v", payload)
+	}
+
+	// 回合结束：没登记过待通知回合的普通对话也要推单行（否则别的设备上的转圈
+	// 永远不会收掉）。这一次不再附带整份列表刷新。
+	srv.NoteSessionState(id, json.RawMessage(`{"state":"ready"}`))
+	events = rec.take()
+	if countKind(events, "conversation.state") != 1 {
+		t.Fatalf("ready 应推 1 条 conversation.state，得到 %+v", events)
+	}
+	if err := json.Unmarshal(events[0].Data, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.State != "ready" || !payload.Live {
+		t.Fatalf("载荷 = %+v", payload)
+	}
+}
+
+// 进程结束（closed）也要单行推一次，且 `live:false`：别的设备侧栏那一行要从
+// 「活跃」变灰。`NoteSessionClosed` 走的是整份列表那条路，这里只验载荷口径。
+func TestClosedStateReportsNotLive(t *testing.T) {
+	srv, _, _, id := newSyncFixture(t)
+	rec := &recClient{}
+	srv.d.Hub.Subscribe(systemTopic, rec)
+
+	srv.BroadcastConversationState(id, session.StateClosed)
+
+	events := rec.take()
+	if countKind(events, "conversation.state") != 1 {
+		t.Fatalf("应推 1 条 conversation.state，得到 %+v", events)
+	}
+	var payload struct {
+		Live  bool   `json:"live"`
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(events[0].Data, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.Live || payload.State != session.StateClosed {
+		t.Fatalf("closed 应报 live:false，得到 %+v", payload)
 	}
 }

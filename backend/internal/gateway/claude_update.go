@@ -63,6 +63,37 @@ func (s *Server) BroadcastConversationTitle(id, title string) {
 	s.d.Hub.Broadcast(systemTopic, WireEvent{Kind: "conversation.title", Data: data})
 }
 
+// BroadcastConversationState 推一条「某条对话的进程状态变了」（busy / ready / starting / closed）。
+//
+// 与 `conversation.title` / `conversation.mode` 同一条理由：走 `conversations.changed`
+// 会让每个连接重扫一遍全部转录，而这里只需要改一行。
+//
+// **为什么必须有这一条**：`conversations.changed` 只在「新建 / 回合结束 / 进程起落 /
+// 改名归档」时推，于是**第二轮及以后**的回合开始时别的设备一条通知都收不到——它侧栏
+// 那一行停在 `ready`，转圈永远不出现，用户要手动刷新才看得到「在跑」。对齐 DSH 的
+// `api-session/status`（`agent/status` 变化时发射，载荷只有一个 running 布尔）。
+//
+// 频率：状态迁移本身只在**变化时**发射（`session.setState` 会去重），一轮两次
+// （busy → ready），与「按 prompt 逐条推」不是一回事——后者每回合还要重扫转录。
+//
+// `live` 由**状态本身**决定，不接受调用方传：进程没了才 `false`（`closed`），
+// 其余都是 `true`。让调用方自己算的话，「ready 但传了 live:false」这种组合一旦出现，
+// 别的设备侧栏那一行就会在「活跃」与「未运行」之间反复横跳。
+func (s *Server) BroadcastConversationState(id, state string) {
+	if s.d.Hub == nil || id == "" || state == "" {
+		return
+	}
+	data, err := json.Marshal(map[string]any{
+		"id":    id,
+		"live":  state != "closed",
+		"state": state,
+	})
+	if err != nil {
+		return
+	}
+	s.d.Hub.Broadcast(systemTopic, WireEvent{Kind: "conversation.state", Data: data})
+}
+
 // BroadcastSessionAttention 推一条「这条对话现在有几条审批挂起」。
 //
 // 与 `permission` / `permission.resolved` 那两条分开：它们走会话 topic，只发给

@@ -719,10 +719,24 @@ func (s *Server) NoteSessionState(sid string, data json.RawMessage) {
 	if payload.Mode != "" {
 		s.noteReportedPermissionMode(sid, payload.Mode)
 	}
-	if payload.State != session.StateReady {
+	if payload.State == "" {
 		return
 	}
-	s.finishPendingTurn(sid)
+	// **每一条状态迁移都要告诉别的设备**：`conversations.changed` 只在新建 / 回合
+	// 结束 / 进程起落时推，于是第二轮及以后开始时别的设备一条通知都收不到——它侧栏
+	// 那一行停在 `ready`，转圈永远不出现（用户报的就是这个）。这一条只改一行，
+	// 载荷是 `{id, live, state}`，不重扫转录。
+	//
+	// 与 `conversations.changed` 分工：那条负责「标题与 live/state 定稿」，
+	// 这条负责「过程中的状态流转」。`finishPendingTurn` 已经推过整份列表时不再说一遍。
+	if payload.State != session.StateReady {
+		s.BroadcastConversationState(sid, payload.State)
+		return
+	}
+	if !s.finishPendingTurn(sid) {
+		// 没有待通知的回合：状态变化照样要说一声，否则别的设备上的转圈不会收掉。
+		s.BroadcastConversationState(sid, session.StateReady)
+	}
 }
 
 // noteReportedPermissionMode 把 CLI 报上来的权限模式并进对话记录。

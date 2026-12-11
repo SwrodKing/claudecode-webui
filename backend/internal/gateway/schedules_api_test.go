@@ -417,14 +417,15 @@ func TestScheduledTurnEndRefreshesConversationList(t *testing.T) {
 		t.Fatalf("投递时应推 1 次，得到 %d", n)
 	}
 
-	// 与本轮无关的会话：不推。
+	// 与本轮无关的会话：不推整份列表（单行状态由 `conversation.state` 走，见
+	// TestSessionStateBroadcastsSingleRow）。
 	f.srv.NoteSessionState("other-session", json.RawMessage(`{"state":"ready"}`))
-	if n := len(rec.take()); n != 0 {
+	if n := countKind(rec.take(), "conversations.changed"); n != 0 {
 		t.Fatalf("没投递过的会话不该触发刷新，得到 %d 次", n)
 	}
 	// 同一会话的中间状态（busy）不算回合结束。
 	f.srv.NoteSessionState(id, json.RawMessage(`{"state":"busy"}`))
-	if n := len(rec.take()); n != 0 {
+	if n := countKind(rec.take(), "conversations.changed"); n != 0 {
 		t.Fatalf("busy 不该触发刷新，得到 %d 次", n)
 	}
 
@@ -433,9 +434,10 @@ func TestScheduledTurnEndRefreshesConversationList(t *testing.T) {
 	if len(events) != 1 || events[0].Kind != "conversations.changed" {
 		t.Fatalf("回合结束应推 1 条 conversations.changed，得到 %+v", events)
 	}
-	// 标记已消耗：同一条会话不会因为后续状态变化再推。
+	// 标记已消耗：同一条会话不会因为后续状态变化再推整份列表
+	// （单行状态照常推，那是另一条通道）。
 	f.srv.NoteSessionState(id, json.RawMessage(`{"state":"ready"}`))
-	if n := len(rec.take()); n != 0 {
+	if n := countKind(rec.take(), "conversations.changed"); n != 0 {
 		t.Fatalf("同一条会话不该重复推，得到 %d 次", n)
 	}
 }
@@ -459,9 +461,9 @@ func TestScheduledSessionClosedRefreshesConversationList(t *testing.T) {
 	if len(events) != 1 || events[0].Kind != "conversations.changed" {
 		t.Fatalf("进程结束应推 1 条 conversations.changed，得到 %+v", events)
 	}
-	// 关闭与「回合结束」是同一个标记，先到的那个推完就不再推。
+	// 关闭与「回合结束」是同一个标记，先到的那个推完就不再推整份列表。
 	f.srv.NoteSessionState(id, json.RawMessage(`{"state":"ready"}`))
-	if n := len(rec.take()); n != 0 {
+	if n := countKind(rec.take(), "conversations.changed"); n != 0 {
 		t.Fatalf("标记已消耗，不该再推，得到 %d 次", n)
 	}
 }

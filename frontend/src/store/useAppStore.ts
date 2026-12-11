@@ -1092,6 +1092,40 @@ const flushPending = new Set<string>();
  */
 const attentionAt = new Map<string, number>();
 
+/**
+ * 列表刷新在途期间到达的「单行补丁」（`conversation.state` / `conversation.title`）。
+ *
+ * 与 `attentionAt` 同一个问题：`GET /api/conversations` 在 NAS 上要重扫全部转录、
+ * 慢到一两秒，而它在**发出那一刻**就定下了 live/state。这期间后端推来「这条开始跑了」
+ * 之后，那份旧快照回来会把刚写上去的 `busy` 盖回 `ready`——侧栏转圈闪一下就不见了，
+ * 而这一轮其实还在跑。对齐 DSH 的 `listMutations`（在途补丁，回包到达时叠加）。
+ *
+ * 请求发出时记下序号，回包落地时只应用「发出之后」到达的那些。
+ */
+const conversationPatches = new Map<string, { at: number; patch: Partial<ConversationInfo> }>();
+
+/** 记一条「列表快照发出之后到达的单行事实」，回包落地时叠加。 */
+function noteConversationPatch(id: string, patch: Partial<ConversationInfo>) {
+  const cur = conversationPatches.get(id);
+  conversationPatches.set(id, { at: Date.now(), patch: { ...cur?.patch, ...patch } });
+}
+
+/**
+ * 补丁的保留上限。
+ *
+ * 留着是为了「那一行还没进本机列表」（别的设备刚新建，`conversations.changed`
+ * 与这条推送同时在路上）：这时它不能丢，下一次刷新落地时要叠上去。但也不能永远留着
+ * ——那条对话可能已经被删掉，patch 就成了一条再也不会被消费的残项。
+ */
+const CONVERSATION_PATCH_TTL_MS = 10 * 60 * 1000;
+
+/** 丢掉过期的补丁（每次列表落地时顺手做一次）。 */
+function pruneConversationPatches(now: number) {
+  for (const [id, pushed] of [...conversationPatches]) {
+    if (now - pushed.at > CONVERSATION_PATCH_TTL_MS) conversationPatches.delete(id);
+  }
+}
+
 /** 从对话列表里抽出「哪几条在等用户处理」（`pending > 0`，其余不占键）。 */
 function seedAttention(list: readonly ConversationInfo[]): Record<string, number> {
   const out: Record<string, number> = {};
@@ -1253,6 +1287,7 @@ function openSystemChannel(): void {
         ev.kind === "claude.update" ||
         ev.kind === "conversations.changed" ||
         ev.kind === "conversation.title" ||
+        ev.kind === "conversation.state" ||
         ev.kind === "git.changed" ||
         ev.kind === "session.attention"
       ) {
@@ -2905,6 +2940,22 @@ export const useAppStore = create<AppState>()((set, get) => ({
       for (const id of [...attentionAt.keys()]) {
         if (!ids.has(id)) attentionAt.delete(id);
       }
+      // 同一份回包里的 live/state 是**请求发出那一刻**算的：这期间到达的
+      // `conversation.state` / `conversation.title` 比它新，不能被盖回去——否则
+      // 「别的设备刚开始跑」的转圈会闪一下就不见、刚生成的标题又退回首条消息
+      // （见 conversationPatches）。
+      for (const c of list) {
+        const pushed = conversationPatches.get(c.id);
+        if (!pushed || pushed.at < askedAt) continue;
+        Object.assign(c, pushed.patch);
+      }
+      // 比这份快照更旧的补丁已经作废（快照里那份就是它的结果）。
+      // 更新那些留着：那一行可能还不在这份回包里（别的设备刚新建），
+      // 下一次刷新时再叠。
+      for (const [id, pushed] of [...conversationPatches]) {
+        if (pushed.at < askedAt) conversationPatches.delete(id);
+      }
+      pruneConversationPatches(Date.now());
       // **当前打开的那条在别处被归档 / 删除了**：只更新列表而不收口「打开着的那一页」
       // 的话，用户停在一条后端已经不认的对话上——能看见历史、输入框也可用，
       // 但按发送只会得到一条「对话不存在」，而计时器可能还在走（见 liveReconcile）。
@@ -4794,6 +4845,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         const id = data?.id?.trim();
         const title = data?.title?.trim();
         if (!id || !title) return;
+        noteConversationPatch(id, { title });
         set((s) => ({
           conversations: s.conversations.map((c) => (c.id === id ? { ...c, title } : c)),
         }));
@@ -5057,6 +5109,39 @@ export const useAppStore = create<AppState>()((set, get) => ({
         const target = data?.session_id || sid;
         set((s) => ({
           conversations: s.conversations.map((c) => (c.id === target ? { ...c, title } : c)),
+        }));
+        return;
+      }
+      case "conversation.state": {
+        // 后端推来的「某条对话的进程状态变了」（`{id, live, state}`）。
+        //
+        // **为什么必须有这一条**：`conversations.changed` 只在新建 / 回合结束 /
+        // 进程起落 / 改名归档时推，于是第二轮及以后的回合开始时，没打开这条对话的
+        // 设备一条通知都收不到——它侧栏那一行停在 `ready`，转圈永远不出现，用户
+        // 得手动刷新才看得到「在跑」。对齐 DSH 的 `api-session/status`。
+        //
+        // 与 `conversation.title` / `conversation.mode` 同一条取舍：只改一行，
+        // 不走 `conversations.changed`（那会让每个连接重扫一遍全部转录）。
+        //
+        // **同时写 `states`**：`MessageList` 与 `TracePanel` 的「这一轮在不在跑」
+        // 读的是 `states[sid]`（`sessions` 那份只是回落），只改列表那一行的话，
+        // 打开着的对话仍然不知道它在跑。两条路（这条与 `session.state` 帧）带的是
+        // 同一次迁移的同一个值，谁先到结果都一样。
+        const data = ev.data as { id?: string; live?: boolean; state?: string } | undefined;
+        const id = data?.id?.trim();
+        const state = data?.state?.trim();
+        if (!id || !state) return;
+        const live = data?.live ?? state !== "closed";
+        noteConversationPatch(id, { live, state });
+        set((s) => ({
+          // `states` 无条件写：它按会话 id 索引，本机没有那一行也不影响
+          // （`MessageList` / `TracePanel` 读的就是它）。
+          states: { ...s.states, [id]: state },
+          // 列表那一行不在本机时**不插空行**：`conversations.changed` 会带着
+          // 完整的一行（标题、消息数）来，凭一条状态推送先插一行「新对话」反而
+          // 会让 `isNewChat` 把它当成草稿。补丁记在 `conversationPatches` 里，
+          // 等那份回包落地时叠上去。
+          conversations: s.conversations.map((c) => (c.id === id ? { ...c, live, state } : c)),
         }));
         return;
       }
@@ -5347,6 +5432,8 @@ export function __resetSyncState(): void {
   editingSessionId = null;
   // 「这条对话最近一次审批条数推送」：列表刷新靠它比新旧，残留会让新用例的推送被旧时刻盖掉。
   attentionAt.clear();
+  // 同上：在途单行补丁残留会让新用例的列表被上一轮的 live/state 覆盖。
+  conversationPatches.clear();
   // 打开/新建的意图序号与「启动中」计数：不清的话序号接着上个用例长，
   // 而用例里的 `seq === openSeq` 判定依赖它从同一起点出发。
   openSeq = 0;

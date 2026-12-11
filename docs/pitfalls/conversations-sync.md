@@ -36,6 +36,31 @@
 - **推送只在新建/定稿/用户动过时发生**，所以后发的消息在别的设备上可能稍晚才排到正确
   位置——这是刻意的取舍：排序偏差由各自的本地刷新（发送时 600ms 后补拉）兜着，
   不值得为此让全库转录每回合重扫一次。
+- **「列表整份刷新」与「改一行」是两条通道，别混**：上面那五类走
+  `conversations.changed`（要重扫全部转录）；而**进程状态流转**（busy / ready /
+  starting / closed）、标题、权限模式各走一条只带 `{id, …}` 的单行推送
+  （`conversation.state` / `conversation.title` / `conversation.mode`）。
+  混用的两个方向都会坏：
+  - 让状态流转也走整份刷新 = 每回合两次全库重扫，NAS 上随对话数线性变贵；
+  - 只让状态走整份刷新 = **第二轮及以后的回合开始时别的设备收不到任何通知**。
+    这正是踩过的那个报障：A 设备发第一条消息时 `touchConversation` 返回「新建了」，
+    推一次 `conversations.changed`，B 设备看见了那一行；但第二轮开始时 A 只是把
+    状态从 ready 改成 busy，**一条推送都没有**，B 侧栏那一行永远不转圈，用户得
+    手动刷新才看得到「在跑」。对齐 DSH 的 `api-session/status`
+    （`agent/status` 变化时发射，载荷只有一个 running 布尔）。
+  - `conversation.state` 的前端处理**必须同时写 `states[sid]`**：`MessageList` 与
+    `TracePanel` 的「这一轮在不在跑」读的是它（`sessions` 那份只是回落），只改列表
+    那一行的话，打开着这条对话的标签页仍然不知道它在跑。
+  - 别为单行推送往列表里**插空行**：`conversations.changed` 随后会带完整的一行
+    （标题、消息数），凭一条状态先插一行「新对话」会让 `isNewChat` 把它当草稿。
+    前端把这类推送记进 `conversationPatches`，等列表回包落地时再叠。
+- **单行推送必须盖过在途的列表快照**（前端 `conversationPatches`，与 `attentionAt`
+  同一个问题、同一套解法）。`GET /api/conversations` 在 NAS 上要重扫全部转录、慢到
+  一两秒，而它在**请求发出那一刻**就算好了 live/state：这期间后端推来「这条开始跑了」，
+  旧快照回来会把刚写上的 `busy` 盖回 `ready`——转圈闪一下就不见，而这一轮其实还在跑。
+  所以每份快照发出时记下时刻，回包落地时只叠加「发出之后」到达的补丁，更早的作废。
+  补丁对「那一行还不在本机列表里」要留着（别的设备刚新建，两份推送同时在路上），
+  但要有 TTL——那条对话可能已经被删掉，否则就是一条永不消费的残项。
 - 装配层的 `Server.BroadcastConversationsChanged` 是**唯一**出口（`broadcastXxx` 那份
   重复实现已合并），`Hub` 为 nil 时静默返回（单测/无面板部署）。
 

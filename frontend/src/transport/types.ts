@@ -49,6 +49,15 @@ export type WireEventKind =
    * （定时任务投递的、别的设备上新建的）。`pending` 为 0 表示已经没有挂起的了。
    */
   | "session.attention"
+  /**
+   * 系统通道：某条对话的进程状态变了（`{id, live, state}`）。
+   *
+   * `conversations.changed` 只在「新建 / 回合结束 / 进程起落 / 改名归档」时推，
+   * 所以**第二轮及以后**的回合开始时别的设备收不到任何通知——侧栏那一行停在
+   * `ready`，转圈永远不出现，用户要手动刷新。这条只改一行，不重扫转录。
+   * 对齐 DSH 的 `api-session/status`。
+   */
+  | "conversation.state"
   /** 系统通道：被盯住的那个仓库快照变了（git.watch 之后由后端推）。 */
   | "git.changed"
   | "pong";

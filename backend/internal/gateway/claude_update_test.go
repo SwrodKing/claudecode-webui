@@ -35,6 +35,21 @@ func (c *recClient) take() []WireEvent {
 	return out
 }
 
+// countKind 数一批事件里某种 kind 的条数。
+//
+// 系统通道上现在有多条互不干扰的「只改一行」推送（conversation.state /
+// conversation.title / conversation.mode / session.attention），断言「什么都没推」
+// 时要指明是哪一种——否则每加一条轻量推送，那些「不该推整份列表」的用例都会假失败。
+func countKind(events []WireEvent, kind string) int {
+	n := 0
+	for _, ev := range events {
+		if ev.Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
 func TestBroadcastClaudeUpdatePushesOncePerVersion(t *testing.T) {
 	srv := withDeploy(t, &fakeDeploy{status: claudebin.Status{
 		Active:          "2.1.325",

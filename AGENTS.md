@@ -148,6 +148,14 @@
   回放里丢了**同样是 bug，症状是「刷新之后状态变了」（典型：后台子代理的通知在转录里是
   `attachment/queued_command` 的**字符串** prompt，只认数组形态就会整条丢掉、全部子代理
   变成「已停止」）。见坑库 subagents。
+- **「别的设备上发生了什么」分两条通道，别只做一条**：整份列表刷新
+  （`conversations.changed`，要重扫全部转录）只负责「列表里多一行/少一行/换顺序」；
+  而**进程状态流转**（busy / ready / starting / closed）、标题、权限模式各走一条只带
+  `{id, …}` 的单行推送（`conversation.state` / `conversation.title` /
+  `conversation.mode`）。只做整份刷新的话，**第二轮及以后的回合开始时别的设备收不到
+  任何通知**——侧栏那一行不转圈，用户得手动刷新（踩过）。单行推送还必须盖过在途的
+  列表快照（`conversationPatches`），否则旧快照回来会把刚写上的 `busy` 盖回 `ready`。
+  见坑库 conversations-sync。
 - **模型 / 提供商 / 推理档位 / 权限档位 / 会话模式都是逐对话的**，重开任何已有对话都读
   `conversations.json` 里的记录，不能回落全局默认。见坑库 session-modes / sandbox。
 
@@ -254,7 +262,9 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       标题输入是否仍按 `history.TitleMessages` 过滤、≤4096 字节、≤32 输出 token、5 秒超时
       （见坑库 schedule-titles）？
 - [ ] 新增「进行中」类提示时是否配了**收尾**（`clearOngoing`）？会不会压缩/命令结束后
-      永远挂着一条「正在…」？
+      永远挂着一条「正在…」？**别的设备上要能看见它开始和结束**：整份列表刷新
+      （`conversations.changed`）覆盖不到「第二轮及以后的回合开始」，那要走单行的
+      `conversation.state`（见坑库 conversations-sync）。
 - [ ] 新增「还在等某个状态自己变好」的提示时，那个状态**有没有可能永远不会出现**？
       `conns[sid]` 缺席（`idle`）不是「正在重连」——cwd 未授权时进程压根没起来，
       界面要如实说原因并给入口（`store.blocked` + `ChatPane` 的黄条，见 frontend/docs/pitfalls/conversation-flow.md 规则 28）。
