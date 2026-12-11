@@ -47,6 +47,8 @@ src/
   lib/shortcuts.ts     应用级快捷键（固定键位）：键位表、物理键解析、浮层/终端/输入法判定（纯函数 + 单测）
   lib/autofill.ts      全局禁用浏览器/密码管理器自动填充（App 挂载时补属性）
   lib/clipboard.ts     复制文本（Clipboard API → execCommand 回退）
+  lib/touchTap.ts      触屏「抬手即生效」（不等兼容 click）：move/cancel 判划动、pointer 与 touch
+                       两路、挡掉穿透到下一格的那次 click。见 ../../../docs/pitfalls 的触屏条目
   lib/password.ts      访问密码复杂度判定（与后端 authz.ValidatePassword 同一规则）
   lib/access.ts        端口访问的端口范围校验（1025–65535，与后端 settings 一致）
   lib/download.ts      带鉴权的文件下载（fetch → blob → <a download>，token 走头）

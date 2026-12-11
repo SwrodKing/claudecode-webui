@@ -194,6 +194,39 @@ describe("SelectionQuote", () => {
     expect(screen.getByRole("button", { name: "引用文本" })).toBeInTheDocument();
   });
 
+  it("触屏抬手就引用，不等兼容 click", () => {
+    // 用户报的：「飞牛 App 里引用文本按钮要连点两下才有反应，浏览器没这个问题」。
+    // 那一下到了页面上，只是被「收拾页面状态」（清长按选区、收软键盘）用掉，
+    // WebView 不派发 click。所以抬手就得执行。
+    const { onQuote } = setup();
+    selectAll(screen.getByTestId("answer"));
+    const btn = screen.getByRole("button", { name: "引用文本" });
+    fireEvent.pointerDown(btn, { pointerType: "touch", pointerId: 1, clientX: 10, clientY: 10 });
+    fireEvent.pointerUp(btn, { pointerType: "touch", pointerId: 1, clientX: 10, clientY: 10 });
+    expect(onQuote).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "引用文本" })).toBeNull();
+  });
+
+  it("触屏从按钮上划走（滚动手势）不算点按", () => {
+    const { onQuote } = setup();
+    selectAll(screen.getByTestId("answer"));
+    const btn = screen.getByRole("button", { name: "引用文本" });
+    fireEvent.pointerDown(btn, { pointerType: "touch", pointerId: 1, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(btn, { pointerType: "touch", pointerId: 1, clientX: 10, clientY: 40 });
+    fireEvent.pointerUp(btn, { pointerType: "touch", pointerId: 1, clientX: 10, clientY: 40 });
+    expect(onQuote).not.toHaveBeenCalled();
+  });
+
+  it("触屏这一下不会把同一次手势的 click 算第二遍", () => {
+    const { onQuote } = setup();
+    selectAll(screen.getByTestId("answer"));
+    const btn = screen.getByRole("button", { name: "引用文本" });
+    fireEvent.pointerDown(btn, { pointerType: "touch", pointerId: 1, clientX: 10, clientY: 10 });
+    fireEvent.pointerUp(btn, { pointerType: "touch", pointerId: 1, clientX: 10, clientY: 10 });
+    fireEvent.click(btn);
+    expect(onQuote).toHaveBeenCalledTimes(1);
+  });
+
   it("disabled 时不浮出", () => {
     const ref = createRef<HTMLDivElement>();
     render(

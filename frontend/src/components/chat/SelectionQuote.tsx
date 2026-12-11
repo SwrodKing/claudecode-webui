@@ -30,6 +30,7 @@ import { createPortal } from "react-dom";
 import { useT } from "../../lib/i18n";
 import { PORTAL_ATTR, useDismiss } from "../common/Menu";
 import { hasTouchPointer } from "../../lib/pointer";
+import { useTouchTap } from "../../lib/touchTap";
 import { QuoteMarkIcon } from "./QuoteChip";
 
 /** 浮层与选区之间的缝隙。 */
@@ -139,6 +140,30 @@ export function SelectionQuote({
   // 点浮层外面 / 按 Esc 收起。**anchor 传 null**：这里没有「触发元素」，浮层自己
   // 就是全部（浮层内的点击由 `useDismiss` 的 `layer.contains` 放行）。
   useDismiss(anchor !== null, surface, null, dismiss);
+
+  /**
+   * 点「引用文本」：把选中正文交给调用方。
+   *
+   * **触屏不等兼容 `click`**（`useTouchTap`），抬手就执行：WebView 里那一拍可能整个
+   * 被「收拾页面状态」（清长按选区、收软键盘）用掉，`click` 不一定派发。鼠标 / 笔 /
+   * 键盘仍走 `click`。
+   *
+   * `swallowTrailingClick`：这次动作会把浮层从 DOM 里摘掉（`dismiss`），手指抬起时
+   * 那次 `click` 会按落点命中下面那一格——对话区里常是「已完成」收起行，看上去就是
+   * 「点引用，思维链自己展开了」（与 `MessageList` 的 `fabHeld` 同一个坑）。
+   *
+   * 用户在飞牛 App（iOS）实测这颗胶囊**已经一次点按就生效**。
+   */
+  const quoteTap = useTouchTap(
+    () => {
+      if (anchor === null) return;
+      const text = anchor.text;
+      dismiss();
+      window.getSelection()?.removeAllRanges();
+      onQuote(text);
+    },
+    { swallowTrailingClick: true },
+  );
 
   /**
    * 按当前 DOM 选区重算浮层。
@@ -322,14 +347,21 @@ export function SelectionQuote({
         style={{ position: "fixed", left: -9999, top: -9999, visibility: "hidden" }}
         // 选区是**浏览器**的状态，不是 React 的：`pointerdown` 里不阻止默认行为的话，
         // 浏览器会在 click 之前先把选区清掉，读到的正文就空了。
-        onPointerDown={(e) => e.preventDefault()}
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => {
-          const text = anchor.text;
-          dismiss();
-          window.getSelection()?.removeAllRanges();
-          onQuote(text);
+        // 触屏同样要阻止：选区是浏览器的状态，不挡的话浏览器会先清选区 / 移动光标，
+        // 而这一下本来就不该让浏览器去动它。
+        onPointerDown={(e) => {
+          e.preventDefault();
+          quoteTap.onPointerDown(e);
         }}
+        onMouseDown={(e) => e.preventDefault()}
+        onPointerMove={quoteTap.onPointerMove}
+        onPointerUp={quoteTap.onPointerUp}
+        onPointerCancel={quoteTap.onPointerCancel}
+        onTouchStart={quoteTap.onTouchStart}
+        onTouchMove={quoteTap.onTouchMove}
+        onTouchEnd={quoteTap.onTouchEnd}
+        onTouchCancel={quoteTap.onTouchCancel}
+        onClick={quoteTap.onClick}
         className="z-[70] flex items-center gap-1 rounded-full border border-line bg-canvas px-2.5 py-1 chat-secondary text-ink shadow-soft hover:bg-panel-strong"
         aria-label={t("引用文本", "Quote text")}
         title={t("引用文本", "Quote text")}

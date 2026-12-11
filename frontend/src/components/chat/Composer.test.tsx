@@ -1431,7 +1431,7 @@ describe("Composer 引用选中文本", () => {
       useAppStore.getState().requestQuote("被引用的一段\n第二行");
     });
 
-    const chip = await screen.findByRole("button", { name: /^引用：/ });
+    const chip = await screen.findByTestId("quote-summary");
     // chip 上是压成一行的摘要，不是原文的多行
     expect(chip.textContent).toBe("被引用的一段 第二行");
     expect(inputText()).toBe("");
@@ -1444,17 +1444,17 @@ describe("Composer 引用选中文本", () => {
     act(() => {
       useAppStore.getState().requestQuote("第一段");
     });
-    await screen.findByRole("button", { name: "引用：第一段" });
+    await screen.findByText("第一段");
 
     act(() => {
       useAppStore.getState().requestQuote("第二段");
     });
-    await screen.findByRole("button", { name: "引用：第二段" });
+    await screen.findByText("第二段");
 
     act(() => {
       useAppStore.getState().requestQuote("第一段");
     });
-    expect(screen.getAllByRole("button", { name: /^引用：/ })).toHaveLength(2);
+    expect(screen.getAllByTestId("quote-summary")).toHaveLength(2);
   });
 
   it("删除键把那一枚 chip 摘掉", async () => {
@@ -1462,10 +1462,90 @@ describe("Composer 引用选中文本", () => {
     act(() => {
       useAppStore.getState().requestQuote("要被删掉的引用");
     });
-    await screen.findByRole("button", { name: "引用：要被删掉的引用" });
+    await screen.findByText("要被删掉的引用");
 
     fireEvent.click(screen.getByRole("button", { name: "移除引用" }));
-    expect(screen.queryByRole("button", { name: /^引用：/ })).toBeNull();
+    expect(screen.queryByTestId("quote-summary")).toBeNull();
+  });
+
+  // 用户报的：「初次点击删除键，删除没当场生效、还拉起了虚拟键盘；随后随便点任意地方
+  // 才看到它删掉了。在输入框里编辑时（编辑器已经有焦点）却能直接删。」
+  //
+  // 病灶是删除之后 `$updateDOMSelection` 那一支「选区对得上、根元素没焦点 → 补一次
+  // focus()」——手机上就是软键盘弹起来，而聚焦/键盘会打乱 WebView 的触摸手势，decorator
+  // 的重渲染被拖到下一次交互才落地。删除**不该**替用户决定「我要打字」。
+  //
+  // **这里只能断言「删除确实发生」**：jsdom 下 `editor.focus()` 本来就不会改
+  // `document.activeElement`（见上面那条同款注释），断言焦点只会写出一条永远跑不过的
+  // 用例。真正的判据是「没焦点那条路径带上了 SKIP_SELECTION_FOCUS_TAG」，那一条由
+  // Lexical 自己在真机上执行——本用例守的是「不因此崩掉、删除照旧生效」。
+  it("删除引用：编辑器本来没焦点时也照样删掉（不因此改焦点）", () => {
+    setup({ cwd: "/ws" });
+    act(() => {
+      useAppStore.getState().requestQuote("要被删掉的引用");
+    });
+    const el = screen.getByLabelText("消息输入框") as HTMLElement;
+    // 前提：编辑器**没有**焦点（用户没在打字，只是点了一下删除键）。
+    el.blur();
+
+    fireEvent.click(screen.getByRole("button", { name: "移除引用" }));
+
+    expect(screen.queryByTestId("quote-summary")).toBeNull();
+    // 正文没被顺手清掉（删除只管那一枚 chip）。
+    expect(inputText()).not.toContain("要被删掉的引用");
+  });
+
+  it("删除引用：编辑器本来有焦点时也照样删掉（不打扰正在打字的人）", () => {
+    setup({ cwd: "/ws" });
+    act(() => {
+      useAppStore.getState().requestQuote("要被删掉的引用");
+    });
+    const el = screen.getByLabelText("消息输入框") as HTMLElement;
+    el.focus();
+
+    fireEvent.click(screen.getByRole("button", { name: "移除引用" }));
+
+    expect(screen.queryByTestId("quote-summary")).toBeNull();
+  });
+
+  // 删除之后**光标要落在删除后的确定位置**（照 dsh `removeQuote` 的
+  // `parent.select(caret, caret)`）。这是「点了没反应、点别处才删掉」的真正病灶：
+  // 只 `node.remove()` 会让选区悬空，`$updateDOMSelection` 摆不出确定位置，提交被拖到
+  // 下一次交互。用户对照 dsh 后确认「dsh 的引用就能直接删」。
+  it("删除引用之后光标停在删除处，不是悬空选区", () => {
+    setup({ cwd: "/ws" });
+    typeInto("AB");
+    act(() => {
+      useAppStore.getState().requestQuote("要被删掉的引用");
+    });
+    act(() => {
+      useAppStore.getState().requestQuote("留下的引用");
+    });
+    expect(screen.getAllByTestId("quote-summary")).toHaveLength(2);
+
+    const [firstRemove] = screen.getAllByRole("button", { name: "移除引用" });
+    fireEvent.click(firstRemove);
+
+    // 只剩第二枚，正文没被动过。
+    expect(screen.getAllByTestId("quote-summary")).toHaveLength(1);
+    expect(screen.getByText("留下的引用")).toBeInTheDocument();
+    expect(inputText()).toBe("AB");
+    // 光标有确定落点：正文是 "AB"，删掉中间那枚引用后光标停在原位（引用所在的
+    // 位置，也就是正文末尾），不是悬空（读回 0 说明落到了段首）。
+    expect(lastEditor().getCaret()).toBe("AB".length);
+  });
+
+  it("删除最后一枚引用后光标停在末尾", () => {
+    setup({ cwd: "/ws" });
+    typeInto("AB");
+    act(() => {
+      useAppStore.getState().requestQuote("唯一的引用");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "移除引用" }));
+
+    expect(screen.queryByTestId("quote-summary")).toBeNull();
+    expect(inputText()).toBe("AB");
   });
 
   it("发送时把引用展开成 Markdown 引用块，位置就是它在输入框里的位置", async () => {
@@ -1476,7 +1556,7 @@ describe("Composer 引用选中文本", () => {
     act(() => {
       useAppStore.getState().requestQuote("被引用的一段");
     });
-    await screen.findByRole("button", { name: "引用：被引用的一段" });
+    await screen.findByText("被引用的一段");
 
     pressKey({ key: "Enter" });
     // **引用落在光标处**（用户已经打完「我的问题：」，光标在末尾），所以顺序是
@@ -1495,7 +1575,7 @@ describe("Composer 引用选中文本", () => {
     act(() => {
       useAppStore.getState().requestQuote("被引用的一段");
     });
-    await screen.findByRole("button", { name: "引用：被引用的一段" });
+    await screen.findByText("被引用的一段");
     // 光标此刻在引用之后（插入把光标放到片段末尾），接着打就是「引用 + 问题」。
     act(() => {
       lastEditor().insertText("\n\n我的问题：");
@@ -1514,7 +1594,7 @@ describe("Composer 引用选中文本", () => {
     act(() => {
       useAppStore.getState().requestQuote("只有引用");
     });
-    await screen.findByRole("button", { name: "引用：只有引用" });
+    await screen.findByText("只有引用");
 
     pressKey({ key: "Enter" });
     await waitFor(() => expect(onSend).toHaveBeenCalledWith("> 只有引用", [], undefined));
@@ -1527,7 +1607,7 @@ describe("Composer 引用选中文本", () => {
     });
     // requestQuote 自己就把空白挡掉了：连请求都不产生。
     expect(useAppStore.getState().quoteRequest).toBeNull();
-    expect(screen.queryByRole("button", { name: /^引用：/ })).toBeNull();
+    expect(screen.queryByTestId("quote-summary")).toBeNull();
     expect(inputText()).toBe("");
   });
 });

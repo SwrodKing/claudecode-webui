@@ -114,6 +114,23 @@ export class QuoteNode extends DecoratorNode<React.JSX.Element> {
     // 行内节点必须返回 inline 元素，否则它会独占一行——混排在这里断掉。
     const span = document.createElement("span");
     span.className = "inline-quote-slot";
+    /**
+     * **必须显式声明不可编辑**（对齐 dsh `QuoteNode.createDOM` 的
+     * `setAttribute('contenteditable', 'false')`）。
+     *
+     * Lexical 自己在 `$createNode` 的路径上也会给 decorator 的 DOM 补一个
+     * `contentEditable = 'false'`（见 `Lexical.dev.js` 的 `$createNode` 里
+     * 「Decorators are always non editable」），但那是**建 DOM 那一次**——而
+     * `createDOM` 是我们自己写的，这条路在部分 WebView 上不够：浏览器把这块当成
+     * 可编辑区的一部分，手指落在里面的按钮上时，第一下会先被拿去「放光标 / 建选区」，
+     * 手势随即被原生接管（`pointercancel`），`click` 不再派发。
+     *
+     * 与 dsh 的 `createDOM` 对齐（它写死了这个属性）。**注意：这一条不是**
+     * 「iOS 上删除要点两次」的成因——真机日志证明那次的问题在合成层（见坑库
+     * conversation-flow 规则 35 的「未解决」记录）。留在这里是因为 decorator 的宿主
+     * 本来就该声明不可编辑，语义上正确。
+     */
+    span.setAttribute("contenteditable", "false");
     return span;
   }
 

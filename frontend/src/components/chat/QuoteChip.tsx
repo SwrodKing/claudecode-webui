@@ -18,6 +18,7 @@ import { createPortal } from "react-dom";
 import { IconClose } from "../common/Icons";
 import { PORTAL_ATTR } from "../common/Menu";
 import { quoteSummary } from "../../lib/selectionQuote";
+import { useTouchTap } from "../../lib/touchTap";
 import { useT } from "../../lib/i18n";
 
 /** 浮层宽度上限：与 DSH 的引用 popover 同一档，够放两三行正文。 */
@@ -200,6 +201,26 @@ export function QuoteChip({
   // 卸载时撤掉待执行的关闭，别让它在组件没了之后 setState。
   useEffect(() => cancelClose, []);
 
+  /**
+   * 删除键**不等兼容 `click`**（`lib/touchTap`），抬手就执行。
+   *
+   * 触屏（尤其 WebView）里那一拍可能整个被「焦点 / 原生手势」用掉，兼容 `click`
+   * 不一定派发；只挂 `onClick` 就会读成「点了没反应」。鼠标 / 笔 / 键盘仍走 `click`。
+   *
+   * 带 `swallowTrailingClick`：删完这枚 chip 就从 DOM 里没了，抬指那一刻的
+   * `click` 会按落点命中它让开的那一格（输入卡里的正文/引用），凭空多插一个光标或
+   * 触发别的按钮——与 `SelectionQuote` / `MessageList` 的同一条规则。
+   */
+  const removeTap = useTouchTap(
+    () => {
+      cancelClose();
+      setOpen(false);
+      setPinned(false);
+      onRemove?.();
+    },
+    { swallowTrailingClick: true },
+  );
+
   return (
     <span
       ref={anchor}
@@ -220,9 +241,12 @@ export function QuoteChip({
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) scheduleClose();
       }}
     >
-      <button
-        type="button"
-        // 触屏没有 hover：点一下 chip 就地钉住浮层，再点一下收起。
+      {/* 摘要本身是**静态文本**，不是 `<button>`（对齐 dsh `QuotePreview` 的
+          `<span className="source">`）：芯片住在 contentEditable 里，正文再包一颗
+          `<button>` 等于在可编辑区内嵌一个可聚焦控件，语义与无障碍上都不对（整枚 chip
+          只该有「删除」这一颗真按钮）。点摘要看全文由这个 span 的 `onClick` 承担，
+          触屏照样能用。 */}
+      <span
         onClick={() => {
           setPinned((prev) => {
             setOpen(!prev);
@@ -230,23 +254,37 @@ export function QuoteChip({
           });
         }}
         className="flex min-w-0 flex-1 items-center gap-1 text-left"
-        aria-label={t(`引用：${summary}`, `Quote: ${summary}`)}
-        aria-expanded={open}
+        data-testid="quote-summary"
+        title={t(`引用：${summary}`, `Quote: ${summary}`)}
+        aria-hidden="true"
       >
         <QuoteMarkIcon />
         <span className="min-w-0 truncate">{summary}</span>
-      </button>
+      </span>
       {onRemove && (
         <button
           type="button"
-          onClick={() => {
-            cancelClose();
-            setOpen(false);
-            setPinned(false);
-            onRemove();
+          onPointerDown={(e) => {
+            // 别让这一下把焦点从输入框带走：芯片是编辑器里的行内 atom，焦点一走
+            // 软键盘就收起来，第二次点按才轮到按钮（与 dsh 的 `QuotePreview` 一致，
+            // 它那颗删除键也是 `preventDefault` + `stopPropagation`）。
+            // `stopPropagation` 还挡住了 Lexical 挂在根元素上的那一套选区处理。
+            e.preventDefault();
+            e.stopPropagation();
+            removeTap.onPointerDown(e);
           }}
-          // 20px 的方块 + 12px 图标：再小点不中；`shrink-0` 防止长摘要把它挤扁。
-          className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-brand/70 hover:bg-brand/15 hover:text-brand"
+          onPointerMove={removeTap.onPointerMove}
+          onPointerUp={removeTap.onPointerUp}
+          onPointerCancel={removeTap.onPointerCancel}
+          onTouchStart={removeTap.onTouchStart}
+          onTouchMove={removeTap.onTouchMove}
+          onTouchEnd={removeTap.onTouchEnd}
+          onTouchCancel={removeTap.onTouchCancel}
+          onClick={removeTap.onClick}
+          // 20px 的圆 + 12px 图标：再小点不中；`shrink-0` 防止长摘要把它挤扁。
+          // 圆形 + 透明底（不是方块 + 边框）：与 dsh 的 `.remove` 同一档，
+          // 在混排的文字里不显眼。
+          className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-transparent text-brand/70 hover:bg-brand/15 hover:text-brand"
           aria-label={t("移除引用", "Remove quote")}
           title={t("移除引用", "Remove quote")}
         >

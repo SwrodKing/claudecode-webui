@@ -289,6 +289,12 @@
     走 `ComposerEditorHandle.focus()`，那条路不带这个标签。
     改这一处时两边都要试：切对话不弹键盘 **且** 快捷键仍能聚焦。
 
+    **删除引用（`QuoteRemoveSink` 的回调）也走这条规则，但结论不一样**：它删完**不能**
+    带 `SKIP_SELECTION_FOCUS_TAG`——试过，那会让焦点留在原地不动（用户实测「没变化」）。
+    它该做的是「删节点 + 在同一 `discrete` update 里给出确定的选区落点」，理由见规则 35
+    里删除键那一条。**别按「焦点在不在编辑器里」分支**：用户实测过「点输入框聚焦但不
+    打字，照样要两次」，那条判据没有区分度。
+
     投递时机由 store 决定：**只有「本轮正常结束的 `result`」发队首**（判定在
     `lib/queue.shouldFlushAfter`），被中断/出错时留在队列里；`session.state ready`、切对话、
     重连都**不**触发——那会在用户按 Esc 之后偷偷把消息发出去。队列跟着对话走（`queued[sid]`），
@@ -507,6 +513,53 @@
      我们没有插槽体系，但职责要照抄——**监听归容器/宿主，组件只渲染**。
    - **按钮的 `mousedown`/`pointerdown` 必须 `preventDefault`**：否则浏览器在 `click`
      之前先清掉选区，点下去读到的是空串。
+   - **触屏上这几颗按钮不等兼容 `click`**（`lib/touchTap`）：触屏那一拍可能整个被
+     「收拾页面状态」用掉（清长按选区、收软键盘、放光标），WebView 不一定派发 `click`，
+     只挂 `onClick` 就会读成「点了没反应」。
+     「引用文本」那颗**确实就此修好了**（用户在 iOS 飞牛 App 实测一次点按生效）；
+     输入框里的删除键**没有**，那条是另一个病，见下面「未解决」那条。
+     用法与边界：
+     ① 触屏在**抬手**执行（不是按下——手指从按钮上划走是在滚对话，那时浏览器发
+     `pointercancel`，按位移 slop 判「划动」）；
+     ② `pointer*` 与 `touch*` **两路各记各的**、先抬起的那一路结算并清掉两路
+     （共用一份记录或只挂一路，都会出现「某一次手势永远结算不了」）；
+     ③ 动作把元素自己摘掉时传 `swallowTrailingClick`，挡掉抬指那次穿透到下面
+     「已完成」收起行上的 `click`（与 `MessageList` 的 `fabHeld` 同一个坑，见坑库
+     scroll-streaming）；
+     ④ **去重与挡点击都用时间戳**，不用布尔量——事件万一不来，布尔量会永久吞掉之后的
+     一次正常点击（「用一阵子就失效」那一类）；挡点击还要能被**下一次按下**取消，
+     否则「删完立刻点别处」那一次会被静默吃掉。
+     `pointercancel` / `touchcancel` **不作废**这次按下（它只说「浏览器接管了后续
+     追踪」，不是「用户没点」），接管后抬手信号可能都不来，所以取消时排一个
+     `CANCEL_SETTLE_MS` 的兜底。**判据只留「手指没移动过」一条**：加过「滚动位置变了
+     就作废」，它在真机上会静默吞掉整次删除，而失败模式正是「点了没反应」。
+     对照 dsh（`packages/session/message-quotes/src/client/QuoteSelection.tsx`）：它那颗
+     按钮只挂 `onClick` + `pointerdown` 的 `preventDefault`，**用户在飞牛 App 里实测
+     dsh 也要双击**。所以这里不是「抄漏了」，**不要照着 dsh 拆回 `onClick`**。
+     可抄的是它 `QuotePreview` 那颗删除键——`pointerdown` 里 `preventDefault`
+     **加** `stopPropagation`，别让这一下把焦点从输入框带走、也别冒泡给编辑器。
+   - **【未解决】删除引用在 iOS 飞牛 App 里要点两次，问题未解决**（结论与证据都在这里，
+     别再从头查一遍）。现象：**输入框里只有引用、没有正文**时（刚引用完直接删，或先点
+     输入框聚焦再删），第一下点删除键 chip 不消失，随便点一下别处它才显示已删掉；
+     **有正文时一次就删掉**。
+     已经排除干净的（真机日志 + Chromium 复现，逐条都验过）：`node.remove()` 执行了、
+     `decorators=0`、`blocks=[]`、`onChange` 上报成功，**DOM 里 chip 真的没了**——
+     失败与成功两次的 DOM 完全一样：
+     `html=<p><br data-lexical-managed-linebreak></p>`（失败，输入框变空）对
+     `html=<p><span data-lexical-text="true">…</span></p>`（成功，还剩正文）。
+     也就是说**引擎、React、DOM 三层全对，只有屏幕上的画面是过期的合成结果**；
+     点别处之所以能"逼出来"，是那一下开始了新的合成。
+     这也解释了为什么下面这些**都无效**（别再试一遍）：`flushSync`、
+     `requestAnimationFrame`、`offsetHeight` 强制重排、`SKIP_SELECTION_FOCUS_TAG` /
+     `SKIP_DOM_SELECTION_TAG`、删完补空文本节点、照 dsh 自建 `DecoratorPortals`
+     （`useState` + `useLayoutEffect` 替掉 `useSyncExternalStore`）、
+     `setTimeout(0)` 推迟删除。**状态层没有可改的东西了。**
+     环境：iOS 18.7 / `FNOS/1.2.1` / `FNAppVer/1.38.4`，WKWebView。Chromium 上完全
+     不复现（探针页实测 `slot 1 → 0` 当场卸载），本机无法验证修法。
+     若将来要再试，方向应是**绕开这次合成**而不是改状态：例如删除后先保持输入框高度
+     不变若干帧，或把**整条 React 更新链**推迟到手势彻底结束之后（`setTimeout` 那次
+     只改了 `onRemove`，不确定是否等价）。
+     影响面很小（飞牛 App 内多一次点按，不丢数据），所以到此为止。
    - **浮层是 `position: fixed` + 视口坐标**（portal 到 body，对话区 `overflow-y-auto`
      会裁掉它）：滚动 / resize 就收起，否则它停在原地指一段已经滚走的文字。流式输出时
      对话区一直在自动贴底，这条尤其常触发。
@@ -518,6 +571,16 @@
    - **chip 的全文浮层用 hover + focus + 点击三路**：触屏没有 hover，键盘/读屏聚焦也要
      能看到全文；点 chip 就地钉住、再点收起。摘要在 chip 上只有一行（`quoteSummary`
      压空白 + 截断 32 字），完整原文只在浮层里。
+   - **芯片正文用静态 `<span>`，不包成 `<button>`**（用户提示「dsh 的引用没有框、是字体
+     自带颜色」后核对出的结构差异）：dsh 的 `QuotePreview` 是
+     `<span class="quote"><button class="remove">…</button><span class="source">正文</span></span>`
+     ——**整枚 chip 只有删除是一颗真按钮，正文是纯文本**。
+     原来把摘要包成 `<button aria-label="引用：…">`，等于在 contentEditable 里嵌一个
+     可聚焦控件，语义与无障碍上都不对（`aria-hidden` 的静态 span 更准确）。
+     点摘要看全文由外层的 `onClick` 承担，触屏照样能用。删除键同时改成圆形 + 透明底
+     （对齐 dsh 的 `.remove`）。
+     **注意两件事都别当成「删除要点两次」的解药**：那一类的真因是合成层（见上面
+     「未解决」那条）。「有边框」只是观感，第一批改动把它当过嫌疑，实测改了无影响。
    - **chip 与浮层之间要补「桥」，且离开 chip 后延时收起**：两者之间隔着 6px 的缝，
      而浮层是 portal 出去的兄弟节点——鼠标从 chip 往上移进浮层时必然先 `mouseleave`，
      当场卸掉浮层，用户根本滚不到里面的正文（实测：「想滚动全文，一往上移就消失」）。

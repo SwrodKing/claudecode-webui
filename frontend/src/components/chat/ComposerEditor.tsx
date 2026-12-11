@@ -45,15 +45,16 @@ import {
   COMMAND_PRIORITY_HIGH,
   KEY_DOWN_COMMAND,
   SKIP_SELECTION_FOCUS_TAG,
+  SKIP_SCROLL_INTO_VIEW_TAG,
   type LexicalEditor,
   type ElementNode,
   type LexicalNode,
   type NodeKey,
 } from "lexical";
 import { LexicalComposer } from "@lexical/react/LexicalComposer";
-import { RichTextPlugin } from "@lexical/react/LexicalRichTextPlugin";
 import { ContentEditable } from "@lexical/react/LexicalContentEditable";
 import { HistoryPlugin } from "@lexical/react/LexicalHistoryPlugin";
+import { RichTextPlugin } from "@lexical/react/LexicalRichTextPlugin";
 import { LexicalErrorBoundary } from "@lexical/react/LexicalErrorBoundary";
 import { useLexicalComposerContext } from "@lexical/react/LexicalComposerContext";
 import { QuoteNode, $createQuoteNode, $isQuoteNode, QuoteRemoveSink } from "./QuoteNode";
@@ -199,16 +200,22 @@ export function $applyBlocks(value: ComposerValue): void {
  * 会把它排到**新的一段**里——与本段文字分成两行，混排就没了（实测：插入的引用
  * 根本不出现，因为 `append` 到已有段落之后被后续重建覆盖）。造一个「段末光标」
  * 再 `insertNodes`，走的是与用户手打完全相同的那条路径。
+ *
+ * **插完把光标放到引用之后**（`node.selectNext()`），必须在**同一个** update 里做：
+ * `insertNodes` 留下的选区停在引用**之前**，用户接着打字就跑到引用前面去了
+ * （实测「先引用再打字」变成「正文在前、引用在后」）；而换到另一个 `editor.update`
+ * 里再设也不行——那里 `getEditorState()` 还是提交前那份，按 key 找不到刚插入的节点。
  */
 export function $insertQuoteAtSelection(text: string): void {
   const node = $createQuoteNode(text);
   const selection = $getSelection();
   if ($isRangeSelection(selection)) {
     selection.insertNodes([node]);
-    return;
+  } else {
+    const last = $ensureTrailingSelection();
+    if (last) last.insertNodes([node]);
   }
-  const last = $ensureTrailingSelection();
-  if (last) last.insertNodes([node]);
+  node.selectNext();
 }
 
 /**
@@ -355,6 +362,8 @@ function Bridge({ handleRef, revision, value, onChange, onKey, onSubmit, onPaste
         else root?.blur();
       },
       insertQuote: (text) => {
+        // 插入 + 光标落定在**同一个** update 里（`$insertQuoteAtSelection` 内部做）。
+        // 分开写的话第二次读不到刚插入的节点——`getEditorState()` 还是提交前那份。
         editor.update(() => $insertQuoteAtSelection(text), { discrete: true });
       },
       insertText: (text) => {
@@ -419,7 +428,9 @@ function Bridge({ handleRef, revision, value, onChange, onKey, onSubmit, onPaste
       const sig = JSON.stringify(blocks);
       // 签名去重：同一个内容不重复上报（拖动光标不会改内容，但 insert 命令会触发
       // 两次 listener：一次局部、一次最终状态）。
-      if (sig === lastSig) return;
+      if (sig === lastSig) {
+        return;
+      }
       lastSig = sig;
       valueRef.current = { blocks };
       changeRef.current.onChange({ blocks });
@@ -469,12 +480,67 @@ function Bridge({ handleRef, revision, value, onChange, onKey, onSubmit, onPaste
   // 删除引用：`QuoteNode.decorate` 通过模块级 sink 回调到这里（见 `QuoteNode`）。
   useEffect(() => {
     const remove = (key: NodeKey) => {
+      /**
+       * 删除一张引用：**同一次 `discrete` update 里删节点 + 给出确定的选区落点**。
+       *
+       * 只 `node.remove()` 的话选区会悬空、落到段落元素上（元素级选区），
+       * `$updateDOMSelection` 摆不出一个真实光标位置。照 dsh `removeQuote`
+       * （`ui-conversation/.../runtime.ts`）的形状补上落点。
+       *
+       * **dsh 的另两步没有照抄**，都在我们这边实测出问题：
+       * - `queueMicrotask(() => root.focus())`：手机上删除后输入框失焦、塌回底部、
+       *   软键盘不收起。它有 `preserveExternalSelection` 一整套配套，我们没有，
+       *   抄一半就是灾难。
+       * - 「吃掉引用后面那个空格」：我们插入引用时后面没有空格节点（见
+       *   `$insertQuoteAtSelection`），这一步无从谈起。
+       *
+       * 光标落点用它的算法：`min(原下标, 父节点剩余子节点数)`——删中间那枚停在原位
+       * （后一枚引用/正文的开头），删最后一枚停在末尾。
+       */
       editor.update(
         () => {
           const node = editor.getEditorState()._nodeMap.get(key);
-          node?.remove();
+          if (!node) return;
+          const parent = node.getParent();
+          // **先取下标再删**：`node.remove()` 之后它已经是游离节点，`getIndexWithinParent()`
+          // 返回 -1，cursor 会落到段首（实测）。
+          const offset = node.getIndexWithinParent();
+          node.remove();
+          /**
+           * 删完这一段如果空了，就地补一个空文本节点，让选区有个**文本级**落点。
+           *
+           * 段里只剩一枚引用时，删掉它整段就空了，选区只能落在段落元素上（元素级）。
+           * 补一个空 `TextNode`（`""`）让落点回到文本级——它不参与内容投影
+           * （`getTextContent()` 为空），`$readBlocks` / `blocksText` / 光标下标都不用
+           * 为它做特殊处理。规范化只在 `$getRoot()` 的段落级做空段合并，段落内部的
+           * 空文本节点会被保留。
+           *
+           * **这一条没能解决 iOS 上「要点两次」的问题**（见坑库 conversation-flow 规则
+           * 35 那条「未解决」的记录）：真机日志显示删除后 DOM 已经是 `slot=0 chip=0`，
+           * 引擎/React/DOM 三层都正确，只是屏幕画面是过期合成。留在这里是因为它让
+           * 「删空段落」的选区落点确定，本身是正确行为。
+           */
+          if (parent !== null && $isElementNode(parent) && parent.getChildrenSize() === 0) {
+            parent.append($createTextNode(""));
+          }
+          // dsh 的算法：`min(原下标, 父节点剩余子节点数)`。删中间那枚停在原位
+          // （后一枚引用/正文的开头），删最后一枚停在末尾。
+          const caret = Math.min(offset < 0 ? 0 : offset, parent?.getChildrenSize() ?? 0);
+          // 同上：这一次的落点必须是**文本节点**。段落刚补过空文本节点时 caret 就是
+          // 它（`$createRangeSelection` + `set` 到段落元素上仍是元素级，等于没补）。
+          if (parent !== null && $isElementNode(parent)) {
+            const target = parent.getChildren()[caret];
+            if (target !== undefined && $isTextNode(target)) {
+              target.select(0, 0);
+            } else {
+              parent.select(caret, caret);
+            }
+          }
         },
-        { discrete: true },
+        // **`skip-scroll-into-view`**：删除之后选区换了位置，Lexical 默认会把新选区
+        // 滚进视野——手机上那就是「输入框塌回底部」的观感来源（用户报的「删除后输入框
+        // 回到底部」）。删除是「就地少一块」，不该顺带滚动。
+        { discrete: true, tag: [SKIP_SCROLL_INTO_VIEW_TAG] },
       );
     };
     QuoteRemoveSink.current = remove;
