@@ -16,12 +16,47 @@ function fields(item: ToolItem): Record<string, unknown> {
   return (item.input ?? {}) as Record<string, unknown>;
 }
 
+/**
+ * 判据：**这次调用到底有没有字节输出**，看字段，不看句子。
+ *
+ * `tool_use_result` 里 `stdout` / `stderr` 是机读事实；`result` 那串文本是 CLI 的
+ * **界面文案**——无输出时它给一句英文说明，有输出时是内容本身。拿句子当判据，
+ * CLI 改一次措辞就失效；而 `stdout="" && stderr=""` 无论文案怎么写都成立。
+ *
+ * 三种「看起来像空、其实不是空」的必须放过：
+ *   - 后台命令：`tool_result` 只是启动回执，`stdout` 为空但活儿还在跑
+ *     （`backgroundTaskId` 在位），那行字得留着；
+ *   - 大输出外置：`stdout` 为空、正文落在 `persistedOutputPath`，界面仍要能点开；
+ *   - 带了图片的结果：正文为空但图要渲染。
+ *
+ * 拿不到 `structured` 时（字段缺席）**不冒充知道**：退回「整段文本为空」这一条
+ * 最保守的判断，宁可保留一块可折叠正文，也不把真输出藏掉。
+ */
+function hasRealOutput(item: ToolItem): boolean {
+  if (item.result === undefined) return false;
+  const s = item.structured;
+  if (s && typeof s === "object") {
+    const r = s as Record<string, unknown>;
+    const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+    if (r.backgroundTaskId || r.persistedOutputPath) return true;
+    if (text(r.stdout) !== "" || text(r.stderr) !== "") return true;
+    // 字段在手且两边都空：这次调用确实没吐字节。图与「是不是报错」另算——
+    // 报错的空输出仍要让人看见红色正文（哪怕只有一行说明）。
+    return false;
+  }
+  return item.result.trim() !== "";
+}
+
 /** Bash 正文：命令常显，输出默认收起（长输出会毁掉滚动）。 */
 export function BashBody({ item }: Props) {
   const t = useT();
   const raw = fields(item).command;
   const command = typeof raw === "string" ? raw : "";
-  const lines = item.result === undefined ? 0 : item.result.split("\n").length;
+  // 行数按「真输出」算：无字节输出算 0 行，末尾换行不多算一行。
+  // 报错的空输出例外：那行文本本身就是唯一线索，照常显示正文。
+  const empty = item.result !== undefined && !hasRealOutput(item) && !item.isError;
+  const trimmed = item.result === undefined || empty ? "" : item.result.replace(/\n+$/, "");
+  const lines = trimmed === "" ? 0 : trimmed.split("\n").length;
 
   return (
     <>
@@ -58,7 +93,11 @@ export function BashBody({ item }: Props) {
           <CopyCodeButton text={command} label={t("复制命令", "Copy command")} />
         )}
       </div>
-      {item.result !== undefined && item.result !== "" && (
+      {item.result !== undefined && (empty ? (
+        <div className="px-3 py-2.5">
+          <div className="chat-secondary text-faint">{t("（这条命令没有打印任何输出）", "(this command printed nothing)")}</div>
+        </div>
+      ) : (
         <div className="px-3 py-2.5">
           <Collapsible
             title={t("输出", "Output")}
@@ -74,7 +113,7 @@ export function BashBody({ item }: Props) {
             </pre>
           </Collapsible>
         </div>
-      )}
+      ))}
       {item.images && item.images.length > 0 && (
         <div className="px-3 pb-2.5">
           <ToolImages item={item} />
