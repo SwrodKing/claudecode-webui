@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"ccweb/backend/internal/mcp"
@@ -68,6 +69,10 @@ type searchStatus struct {
 	Count     int    `json:"search_count"`
 	KeySet    bool   `json:"search_api_key_set"`
 	KeyMasked string `json:"search_api_key_masked"`
+	// BingMarket 是免费兜底引擎的地区（空=按界面语言自动）。它只影响免费档，
+	// 不影响 DeepSeek——界面上要写清这一点，否则用户会以为填了密钥之后选地区还能
+	// 改变结果。
+	BingMarket string `json:"search_bing_market"`
 	// Attached 表示用户级配置里**真的有**这条服务（claude 能连上）。
 	// 界面不用它说「已注册」——注册由后端维护，用户改不了也不该关心；
 	// 只有 Disabled 这个「用户亲手停用过」的状态要回给界面（那是他能改的）。
@@ -93,9 +98,10 @@ func selfPath() string {
 func (s *Server) searchStatus() searchStatus {
 	cur := s.d.Settings.Get()
 	out := searchStatus{
-		BaseURL: cur.SearchBaseURL,
-		Count:   cur.SearchCount,
-		KeySet:  cur.SearchAPIKey != "",
+		BaseURL:    cur.SearchBaseURL,
+		Count:      cur.SearchCount,
+		KeySet:     cur.SearchAPIKey != "",
+		BingMarket: cur.SearchBingMarket,
 		// 与设置页其它密钥同一套脱敏（settings.Mask）：同一个密钥在两处显示成
 		// 两种样子，用户会以为存的是两把不同的钥匙。
 		KeyMasked:  settings.Mask(cur.SearchAPIKey),
@@ -137,26 +143,28 @@ func (s *Server) handleGetSearch(w http.ResponseWriter, r *http.Request) {
 // 的语义与校验，重复一份必然会漂移。
 func (s *Server) handleSaveSearch(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		BaseURL  *string `json:"base_url"`
-		APIKey   *string `json:"api_key"`
-		ClearKey *bool   `json:"clear_key"`
-		Count    *int    `json:"count"`
+		BaseURL    *string `json:"base_url"`
+		APIKey     *string `json:"api_key"`
+		ClearKey   *bool   `json:"clear_key"`
+		Count      *int    `json:"count"`
+		BingMarket *string `json:"search_bing_market"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil {
 		writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 	if _, err := s.applySettings(settings.Patch{
-		SearchBaseURL:  body.BaseURL,
-		SearchAPIKey:   body.APIKey,
-		SearchClearKey: body.ClearKey,
-		SearchCount:    body.Count,
+		SearchBaseURL:    body.BaseURL,
+		SearchAPIKey:     body.APIKey,
+		SearchClearKey:   body.ClearKey,
+		SearchCount:      body.Count,
+		SearchBingMarket: body.BingMarket,
 	}); err != nil {
 		writeErr(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	// 换密钥/清空钥匙/改基地址都要立刻同步注册：否则要么等到下次重启才生效，
-	// 要么服务还在、密钥已经换了（工具照旧失败）。是否注册完全看「有没有密钥」。
+	// 换密钥 / 改基地址后立刻同步一次：服务本身永远在，但**条目的内容**（env、
+	// alwaysLoad）要与当前配置对齐，否则老条目会带着旧 env 继续跑。
 	if err := s.EnsureSearchMCP(); err != nil {
 		// 配置已经落盘了，这里必须说清楚是哪一步失败，不能让人以为保存没生效。
 		writeErr(w, "配置已保存，但同步 MCP 注册失败: "+err.Error(), http.StatusInternalServerError)
@@ -175,50 +183,83 @@ func (s *Server) handleTestSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&body)
 	cur := s.d.Settings.Get()
-	if cur.SearchAPIKey == "" {
-		writeErr(w, "还没填搜索密钥", http.StatusBadRequest)
-		return
-	}
 	q := body.Query
 	if q == "" {
 		q = "deepseek"
 	}
 	start := time.Now()
-	results, err := search.Search(r.Context(), cur.SearchBaseURL, cur.SearchAPIKey, q, cur.SearchCount)
+
+	// 与 `ccweb mcp-web` 的 runWebSearch 同一条链：有密钥先打 DeepSeek，
+	// 失败或没密钥就落到免费引擎。按钮的语义是「现在这套设置能不能搜到东西」，
+	// 所以**没填密钥也要能测**——否则用户没配密钥时永远点不下去，也就永远
+	// 不知道免费兜底到底通不通。
+	var notes []string
+	if key := strings.TrimSpace(cur.SearchAPIKey); key != "" {
+		results, err := search.Search(r.Context(), cur.SearchBaseURL, key, q, cur.SearchCount)
+		if err == nil {
+			writeJSON(w, map[string]any{
+				"ok": true, "engine": "DeepSeek",
+				"latency_ms": time.Since(start).Milliseconds(),
+				"count":      len(results), "results": searchPreview(results),
+			})
+			return
+		}
+		notes = append(notes, "DeepSeek 失败："+err.Error())
+	}
+	free := search.FreeSearch(r.Context(), q, search.FreeOptions{
+		Market:  cur.SearchBingMarket,
+		Locale:  cur.Locale,
+		Count:   cur.SearchCount,
+		DataDir: s.d.Cfg.DataDir,
+		Proxy:   cur.ProxyURL,
+	})
 	latency := time.Since(start).Milliseconds()
-	if err != nil {
-		writeJSON(w, map[string]any{"ok": false, "latency_ms": latency, "error": err.Error()})
+	if len(free.Results) > 0 {
+		writeJSON(w, map[string]any{
+			"ok": true, "engine": free.Engine,
+			"latency_ms": latency,
+			"count":      len(free.Results), "results": searchPreview(free.Results),
+			"notes": notes,
+		})
 		return
 	}
-	// 只回前几条的标题与链接：测试按钮的用途是「通不通」。
-	preview := make([]map[string]string, 0, len(results))
+	all := append(notes, free.Attempts...)
+	writeJSON(w, map[string]any{
+		"ok": false, "latency_ms": latency,
+		"error": "每条路都没成功：" + strings.Join(all, "；"),
+	})
+}
+
+// searchPreview 只取前三条的标题与链接：测试按钮的用途是「通不通」，不是看结果。
+func searchPreview(results []search.Result) []map[string]string {
+	out := make([]map[string]string, 0, 3)
 	for i, res := range results {
 		if i >= 3 {
 			break
 		}
-		preview = append(preview, map[string]string{"title": res.Title, "url": res.URL})
+		out = append(out, map[string]string{"title": res.Title, "url": res.URL})
 	}
-	writeJSON(w, map[string]any{"ok": true, "latency_ms": latency, "count": len(results), "results": preview})
+	return out
 }
 
 // EnsureSearchMCP 把内置搜索同步成用户级 MCP 服务（幂等）。
 //
 // 与内置增强 / 内置浏览器同一套：这条配置归本应用所有，启动时与每次保存设置后
-// 都对齐一次。**唯一的开关是「有没有密钥」**——填了即注册，清空即摘掉。
-// 临时关掉又不想重填密钥，走 MCP 页的「停用」（那会把条目录入暂存，重启后保持）。
+// 都对齐一次。
+//
+// **这条服务永远注册**：它不再依赖密钥——没配密钥时 `mcp-web` 会走免费引擎
+// （DuckDuckGo / Bing）兜底。想关掉就用 MCP 页的「停用」（录入暂存，重启后保持），
+// 那也是唯一会把它摘出配置的入口。
+//
+// 曾经这里是「有密钥才写配置、没密钥就删」——免费兜底之后那个条件必须去掉：
+// 留着的话没配密钥的用户永远连不上这条服务，免费引擎也就永远用不到。
+// 代价是「一条没有密钥也能用的联网工具」这件事必须由 instructions 说清
+// （见 cmd/ccweb/mcpweb.go 的 webInstructions），否则模型不知道降级档的证据等级。
 //
 // 判定「要不要写」不看配置里有没有，而是逐字段比对——老版本注册的条目没有
 // alwaysLoad，只有比对才会被这次启动顺手修好，而不是永远留一颗「重新注册」按钮。
 func (s *Server) EnsureSearchMCP() error {
 	if s.d.Mcp == nil {
-		return nil
-	}
-	cur := s.d.Settings.Get()
-	if cur.SearchAPIKey == "" {
-		// 不存在也算成功（Delete 对 ErrNotFound 之外才报错）。
-		if err := s.d.Mcp.Delete("", mcp.ScopeUser, mcpSearchServer); err != nil && !errors.Is(err, mcp.ErrNotFound) {
-			return err
-		}
 		return nil
 	}
 	exe := selfPath()

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"ccweb/backend/internal/fetch"
 	"ccweb/backend/internal/search"
 )
 
@@ -106,14 +110,148 @@ func TestNotificationsAndUnknownMethods(t *testing.T) {
 	}
 }
 
-// 没有密钥就是没启用（内置搜索没有第二个开关）：服务理论上已被 EnsureSearchMCP
-// 摘掉，但子进程可能比摘除动作活得久（会话启动时就连上了），所以仍要给可读原因。
-func TestMissingKeyExplainsItself(t *testing.T) {
-	writeSettings(t, "http://127.0.0.1:1", "")
-	res := call(t, toolWebSearch, map[string]any{"query": "x"})
-	if !res.IsError || !strings.Contains(textOf(res), "密钥") {
-		t.Fatalf("缺密钥应说明: %+v", res)
+// stubFreeSearch 替换免费链，返回给定的结果。免费引擎的地址是写死的，
+// 单测不能真的联网（慢、且依赖出口 IP 有没有被打标）。
+func stubFreeSearch(t *testing.T, out search.FreeOutcome) *[]search.FreeOptions {
+	t.Helper()
+	var seen []search.FreeOptions
+	prev := freeSearch
+	freeSearch = func(_ context.Context, _ string, opt search.FreeOptions) search.FreeOutcome {
+		seen = append(seen, opt)
+		return out
 	}
+	t.Cleanup(func() { freeSearch = prev })
+	return &seen
+}
+
+// 没配密钥时**不再报错**，而是走免费引擎兜底——这是这条服务现在还注册着的原因。
+// 结果里必须标明来源是免费档，否则模型会把短摘要当成 DeepSeek 那种结构化结果。
+func TestMissingKeyFallsBackToFreeEngines(t *testing.T) {
+	writeSettings(t, "http://127.0.0.1:1", "")
+	stubFreeSearch(t, search.FreeOutcome{
+		Engine:  "DuckDuckGo",
+		Results: []search.Result{{Title: "示例", URL: "https://example.com/a", Snippet: "摘要"}},
+	})
+	res := call(t, toolWebSearch, map[string]any{"query": "golang"})
+	if res.IsError {
+		t.Fatalf("免费兜底不该报错: %+v", res)
+	}
+	text := textOf(res)
+	if !strings.Contains(text, "DuckDuckGo") || !strings.Contains(text, "https://example.com/a") {
+		t.Fatalf("结果必须标出来源引擎与链接: %s", text)
+	}
+	if !strings.Contains(text, "没有配置搜索密钥") {
+		t.Fatalf("降级原因要交给模型: %s", text)
+	}
+}
+
+// DeepSeek 调用失败时同样降级，并把主路的错误原样带上：模型据此决定
+// 「换个说法再搜」还是「让用户去查密钥 / 额度」。
+func TestDeepSeekFailureFallsBackToFreeEngines(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "quota exceeded", http.StatusPaymentRequired)
+	}))
+	defer srv.Close()
+	writeSettings(t, srv.URL, "secret")
+	stubFreeSearch(t, search.FreeOutcome{
+		Engine:  "Bing",
+		Results: []search.Result{{Title: "示例", URL: "https://www.bing.com/ck/a?!&&p=x", Site: "example.com"}},
+	})
+	res := call(t, toolWebSearch, map[string]any{"query": "golang"})
+	text := textOf(res)
+	if res.IsError || !strings.Contains(text, "Bing") {
+		t.Fatalf("应降级到免费引擎: %+v", res)
+	}
+	if !strings.Contains(text, "DeepSeek 调用失败") {
+		t.Fatalf("主路失败原因要写出来: %s", text)
+	}
+	// Bing 的跳转壳解不出真地址时靠 Site 补域名，否则每条结果看起来一模一样。
+	if !strings.Contains(text, "站点：example.com") {
+		t.Fatalf("Bing 结果要带站点域名: %s", text)
+	}
+}
+
+// 免费链一条都没拿到：必须把每条路的下场写出来，并明确「别凭记忆补全」。
+// 免费引擎最常见的失败是「静默 0 条」，模型很容易把它讲成「网上没有」。
+func TestFreeEnginesAllFailExplainsEachAttempt(t *testing.T) {
+	writeSettings(t, "http://127.0.0.1:1", "")
+	stubFreeSearch(t, search.FreeOutcome{Attempts: []string{
+		"DuckDuckGo：反爬校验 HTTP 202",
+		"Bing：没有可用结果",
+	}})
+	res := call(t, toolWebSearch, map[string]any{"query": "golang"})
+	if !res.IsError {
+		t.Fatalf("全失败应是错误结果: %+v", res)
+	}
+	text := textOf(res)
+	for _, want := range []string{"DuckDuckGo：反爬校验 HTTP 202", "Bing：没有可用结果", "不要凭记忆补全"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("缺少 %q：%s", want, text)
+		}
+	}
+}
+
+// 抓取也有免费兜底（直连抓取）。结果里必须标出来源与限制，
+// 否则模型会把「静态 HTML 骨架」当成页面全部内容。
+func TestFetchFallsBackToDirectFetch(t *testing.T) {
+	writeSettings(t, "http://127.0.0.1:1", "")
+	stubDirectFetch(t, fetch.Result{
+		URL:   "https://example.com/a",
+		Title: "示例页",
+		Text:  "# 正文\n这是页面内容。",
+	}, nil)
+	res := call(t, toolWebFetch, map[string]any{"url": "https://example.com/a"})
+	if res.IsError {
+		t.Fatalf("直连抓取不该报错: %+v", res)
+	}
+	text := textOf(res)
+	for _, want := range []string{"直连抓取", "未执行 JavaScript", "示例页", "https://example.com/a", "这是页面内容"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("缺少 %q：%s", want, text)
+		}
+	}
+}
+
+// 两条路都失败时，两条原因都要给：模型据此决定换 URL、还是改用浏览器。
+func TestFetchReportsBothPaths(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "quota exceeded", http.StatusPaymentRequired)
+	}))
+	defer srv.Close()
+	writeSettings(t, srv.URL, "secret")
+	stubDirectFetch(t, fetch.Result{}, errors.New("fetch: 地址被拒绝: example.com 解析到非公网地址 10.0.0.1"))
+
+	res := call(t, toolWebFetch, map[string]any{"url": "https://example.com/a"})
+	if !res.IsError {
+		t.Fatalf("两条路都失败应报错: %+v", res)
+	}
+	text := textOf(res)
+	if !strings.Contains(text, "DeepSeek 那一路") || !strings.Contains(text, "直连抓取那一路") {
+		t.Fatalf("两条路的原因都要写出来: %s", text)
+	}
+	// SSRF 的文案要能原样到达模型（它据此改用浏览器，而不是重试同一地址）。
+	if !strings.Contains(text, "非公网地址") {
+		t.Fatalf("内网拦截原因不该被吞掉: %s", text)
+	}
+}
+
+// 直连抓取的错误要原样透传（内网拦截、PDF、编码不支持、404 都是不同建议）。
+func TestFetchDirectErrorPassthrough(t *testing.T) {
+	writeSettings(t, "http://127.0.0.1:1", "")
+	stubDirectFetch(t, fetch.Result{}, fmt.Errorf("%w: %s", fetch.ErrUnsupported, "application/pdf"))
+	res := call(t, toolWebFetch, map[string]any{"url": "https://example.com/a.pdf"})
+	if !res.IsError || !strings.Contains(textOf(res), "application/pdf") {
+		t.Fatalf("错误要透传: %+v", res)
+	}
+}
+
+func stubDirectFetch(t *testing.T, out fetch.Result, err error) {
+	t.Helper()
+	prev := directFetch
+	directFetch = func(context.Context, string, fetch.Options) (fetch.Result, error) {
+		return out, err
+	}
+	t.Cleanup(func() { directFetch = prev })
 }
 
 func TestSearchToolSuccess(t *testing.T) {

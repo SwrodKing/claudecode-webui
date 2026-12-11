@@ -19,8 +19,10 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"ccweb/backend/internal/config"
+	"ccweb/backend/internal/fetch"
 	"ccweb/backend/internal/search"
 	"ccweb/backend/internal/settings"
 )
@@ -41,11 +43,22 @@ const (
 // 别把工具各自的触发条件搬进来：那些在 toolDefs 的描述里，离调用点更近，重复一遍
 // 只会让每次请求都多几百字。
 //
-// **没配密钥时这段话根本到不了模型**：EnsureSearchMCP 会把整条服务摘掉（没有密钥
-// 就没有这条服务），所以「未配置 → 用浏览器」那半句必须也写进 browser 的
-// instructions（那里才是永远在的那条）。这里写它只为覆盖「服务在、但调用失败」。
+// 这段话说清三件事，都是工具描述里说不清的：
+//  1. 这条服务顶替了 claude 自带的 WebSearch/WebFetch（那两个被 --disallowedTools
+//     抹掉了，模型只看得见「工具没了」，看不见原因）；
+//  2. web_search **有免费兜底**（没密钥/DeepSeek 失败时自动降级到 DuckDuckGo/Bing），
+//     但降级后的证据等级更低——只有标题、链接和短摘要；
+//  3. web_fetch **也有**免费兜底（直连抓取），但不执行 JS、不解析 PDF、只认 UTF-8——
+//     遇到这三种情况要改用内置浏览器。
+//
+// 这一段现在不再依赖「有没有密钥」：两条路都有免费兜底之后这条服务永远注册
+// （见 EnsureSearchMCP），所以它是模型唯一能拿到的联网说明。
 const webInstructions = "内置联网搜索（web_search / web_fetch），顶替 claude 自带的 WebSearch / WebFetch。" +
-	"调用报错（密钥没配、网关不通、额度用尽）时不要反复重试，改用内置浏览器 ccweb-browser 兜底：" +
+	"web_search 优先走 DeepSeek Search API；没配密钥或它调用失败时会自动降级到免费引擎" +
+	"（DuckDuckGo / Bing），结果里会标明这次是哪个来源给的。" +
+	"免费档只有标题、链接和一两句摘要，没有模型向摘要，够不够用要自己判断，不够就 web_fetch 具体链接。" +
+	"web_fetch 也有免费兜底（直连抓取），但那一档**不执行 JavaScript、不解析 PDF、只认 UTF-8**：" +
+	"结果里会标出来源，内容只有骨架或编码不对时改用内置浏览器 ccweb-browser 兜底——" +
 	"browser_open 打开搜索结果页或已知链接，browser_text 取正文，点进结果前先 browser_snapshot 拿 ref；" +
 	"用完 browser_close。两条路都不通就如实说「这次没联网查到」，不要凭记忆补全。"
 
@@ -226,9 +239,13 @@ func toolDefs() []map[string]any {
 		},
 		{
 			"name": toolWebFetch,
-			"description": "抓取一个网页并返回 Markdown 正文（DeepSeek Fetch API），超长会被截断。" +
+			"description": "抓取一个网页并返回正文文本（Markdown / 纯文本），超长会被截断。" +
 				"用在：web_search 的摘要不足以回答、用户直接给了链接、要读官方文档或更新日志的具体段落、" +
-				"需要确认页面上的原文而不是转述。与内置 WebFetch 等价。",
+				"需要确认页面上的原文而不是转述。与内置 WebFetch 等价。" +
+				"两个限制要知道：免费档（结果里会标「直连抓取」）**不执行 JavaScript**，" +
+				"单页应用可能只拿到骨架；**不解析 PDF**、只认 UTF-8 编码，遇到这两种情况改用内置浏览器。" +
+				"**内网与本机地址一律拒绝**（含 127.0.0.1、10.x、192.168.x、169.254.169.254）——" +
+				"模型无法判断网页内容是否可信，放行它等于给提示注入开一条读内网页面的路；要读这类地址只能用浏览器。",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -259,12 +276,6 @@ func callTool(name string, rawArgs json.RawMessage) toolContent {
 	if err != nil {
 		return errResult("读取设置失败: " + err.Error())
 	}
-	// 没有密钥就是没启用：这条服务理论上已被 EnsureSearchMCP 摘掉，但子进程可能比
-	// 摘除动作活得久（会话启动时就连上了），所以这里仍要说清原因——模型能据此让用户
-	// 去填密钥，而不是干等一个永远不出现的工具结果。
-	if strings.TrimSpace(cur.SearchAPIKey) == "" {
-		return errResult("内置搜索没有配置密钥：请在「设置 → MCP → 内置搜索」里填好并保存")
-	}
 	base, key, count := cur.SearchBaseURL, cur.SearchAPIKey, cur.SearchCount
 
 	switch name {
@@ -273,20 +284,138 @@ func callTool(name string, rawArgs json.RawMessage) toolContent {
 		if args.MaxResults > 0 && args.MaxResults < count {
 			count = args.MaxResults
 		}
-		results, err := search.Search(context.Background(), base, key, args.Query, count)
-		if err != nil {
-			return errResult(err.Error())
-		}
-		return okResult(formatResults(args.Query, results))
+		return runWebSearch(cur, base, key, args.Query, count)
 	case toolWebFetch:
-		md, err := search.Fetch(context.Background(), base, key, args.URL)
-		if err != nil {
-			return errResult(err.Error())
-		}
-		return okResult(truncate(md, maxFetchText, "\n\n…（已截断，原页面更长）"))
+		return runWebFetch(cur, base, key, args.URL)
 	default:
 		return errResult("未知工具: " + name)
 	}
+}
+
+// directFetch 是直连抓取的入口。**测试会替换它**：单测不能真的联网，
+// 而且抓取层会拦 127.0.0.1（httptest 就在那里）。
+var directFetch = fetch.Get
+
+// runWebFetch 抓一个 URL：DeepSeek 优先，失败或无密钥就直连抓取。
+//
+// 两条路的差别要说给模型听，因为它决定「这份内容够不够用」：
+//   - DeepSeek 的 /fetch：服务端抓取 + 正文抽取，返回 Markdown，能处理不少动态页；
+//   - 直连抓取（internal/fetch）：**不执行 JavaScript**、不解析 PDF、只支持 UTF-8，
+//     但免费、且只经过本机。拿到的是静态 HTML 转出来的文本。
+func runWebFetch(cur settings.Settings, base, key, target string) toolContent {
+	ctx := context.Background()
+	if strings.TrimSpace(key) != "" {
+		md, err := search.Fetch(ctx, base, key, target)
+		if err == nil {
+			return okResult(truncate(md, maxFetchText, "\n\n…（已截断，原页面更长）"))
+		}
+		direct, derr := directFetch(ctx, target, fetchOptions(cur))
+		if derr != nil {
+			return errResult("抓取失败。DeepSeek 那一路：" + err.Error() +
+				"\n直连抓取那一路：" + derr.Error())
+		}
+		return okResult(formatFetched(direct, "DeepSeek 调用失败（"+err.Error()+"）"))
+	}
+	direct, err := directFetch(ctx, target, fetchOptions(cur))
+	if err != nil {
+		return errResult(err.Error())
+	}
+	return okResult(formatFetched(direct, "没有配置搜索密钥，正在用直连抓取兜底"))
+}
+
+// fetchOptions 把设置翻成直连抓取的参数。
+//
+// 超时取 20s（比包里默认的 30s 短）：这是同步工具调用，模型在等结果，
+// 而 20s 已经足够读完一个正常页面。
+func fetchOptions(cur settings.Settings) fetch.Options {
+	return fetch.Options{
+		Timeout:   20 * time.Second,
+		MaxChars:  maxFetchText,
+		Proxy:     cur.ProxyURL,
+		UserAgent: "ccweb/" + version + " (web_fetch)",
+	}
+}
+
+// formatFetched 把直连抓取的结果排成模型好读的样子。
+//
+// 必须标注来源与限制：直连抓取看到的是**静态 HTML**，单页应用会只剩骨架。
+// 不写这一句，模型会把「页面上只有导航」当成「这页没有正文」。
+func formatFetched(res fetch.Result, note string) string {
+	var b strings.Builder
+	b.WriteString("来源：直连抓取（静态 HTML，未执行 JavaScript；要读动态页 / PDF 用内置浏览器）\n")
+	if note != "" {
+		b.WriteString("说明：")
+		b.WriteString(note)
+		b.WriteString("\n")
+	}
+	if res.Title != "" {
+		b.WriteString("标题：")
+		b.WriteString(res.Title)
+		b.WriteString("\n")
+	}
+	b.WriteString("地址：")
+	b.WriteString(res.URL)
+	b.WriteString("\n\n")
+	b.WriteString(res.Text)
+	return truncate(b.String(), maxFetchText+200, "\n…（已截断）")
+}
+
+// runWebSearch 执行一次搜索：DeepSeek 优先，免费引擎兜底。
+//
+// 两条路的分工是**花费与可用性**的取舍：配了密钥就走 DeepSeek（有模型向 summary、
+// 结果稳定、按次计费），没密钥或它失败就落到免费引擎（免密钥、只有 snippet、
+// 按出口 IP 限流）。免费引擎**只是兜底**，不是「更省钱的主路」——它的结果质量与
+// 可用性都差一档，所以每次都要在输出里标出真实生效的是谁。
+func runWebSearch(cur settings.Settings, base, key, query string, count int) toolContent {
+	ctx := context.Background()
+	if strings.TrimSpace(key) != "" {
+		results, err := search.Search(ctx, base, key, query, count)
+		if err == nil {
+			return okResult(formatResults(query, results, "DeepSeek", ""))
+		}
+		// 主路失败才降级。降级原因原样交给模型：它据此决定是「换个说法再搜」
+		// 还是「让用户去查密钥 / 额度」。
+		return freeSearchResult(cur, query, count, "DeepSeek 调用失败（"+err.Error()+"）")
+	}
+	return freeSearchResult(cur, query, count, "没有配置搜索密钥，正在用免费引擎兜底")
+}
+
+// freeSearch 是免费链的入口。**测试会替换它**：三个引擎的地址都是写死的，
+// 单测不能真的联网（会慢、会依赖出口 IP 有没有被打标）。search 包那边同样的
+// 打桩点是 free_test.go 里的 fetchSerp 变量。
+var freeSearch = search.FreeSearch
+
+// freeSearchResult 跑免费链，并把「谁给的、为什么不是别人」一起写进结果。
+func freeSearchResult(cur settings.Settings, query string, count int, note string) toolContent {
+	out := freeSearch(context.Background(), query, search.FreeOptions{
+		Market:  cur.SearchBingMarket,
+		Locale:  cur.Locale,
+		Count:   count,
+		DataDir: config.Load(version).DataDir,
+		Proxy:   cur.ProxyURL,
+	})
+	if len(out.Results) > 0 {
+		return okResult(formatResults(query, out.Results, out.Engine, note))
+	}
+	// 一条都没拿到：必须把每条路的下场写出来。免费引擎最常见的失败是「静默 0 条」，
+	// 而模型最容易的反应是把「搜不到」讲成「网上没有」，那是最糟的一种编造。
+	var b strings.Builder
+	b.WriteString(note)
+	b.WriteString("\n免费引擎也没拿到结果：")
+	for _, a := range out.Attempts {
+		b.WriteString("\n- ")
+		b.WriteString(a)
+	}
+	b.WriteString("\n可以：换个说法再试一次（免费引擎对长查询很不友好，2–6 个关键词最好）；" +
+		"要读具体页面用内置浏览器 ccweb-browser（browser_open / browser_text）；" +
+		"都没有就如实说「这次没联网查到」，不要凭记忆补全。")
+	// 全是网络错误时再补一句代理提示：国内直连 DuckDuckGo 是 TCP 黑洞，
+	// 没配代理的话这条链注定走不通，而用户看到「网络错误」并不知道该去设置里填代理。
+	if out.AllNetworkErrors {
+		b.WriteString("\n注：全部失败在「连不上」。这台机器如果访问不了境外站点，" +
+			"可以让用户到「设置 → 通用」里填代理（http/https），再试一次。")
+	}
+	return errResult(b.String())
 }
 
 func okResult(text string) toolContent {
@@ -298,14 +427,26 @@ func errResult(msg string) toolContent {
 }
 
 // formatResults 把结果排成模型好读的紧凑列表；空结果也要明说。
-func formatResults(query string, results []search.Result) string {
+//
+// engine 是**真实生效**的那一路（DeepSeek / DuckDuckGo / Bing）——必须写出来：
+// 免费引擎只有标题/链接/短摘要，没有 DeepSeek API 那种模型向 summary，模型据此
+// 决定「够不够用、要不要再抓一次页面」。note 是降级原因，只在发生过降级时出现。
+func formatResults(query string, results []search.Result, engine, note string) string {
 	if len(results) == 0 {
 		return fmt.Sprintf("没有找到结果（查询：%s）。可以换个说法，或用 web_fetch 直接打开已知链接。", strings.TrimSpace(query))
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "查询：%s，共 %d 条结果\n", strings.TrimSpace(query), len(results))
+	fmt.Fprintf(&b, "查询：%s，共 %d 条结果（来源：%s）\n", strings.TrimSpace(query), len(results), engine)
+	if note != "" {
+		fmt.Fprintf(&b, "说明：%s\n", note)
+	}
 	for i, r := range results {
 		fmt.Fprintf(&b, "\n%d. %s\n   %s\n", i+1, strings.TrimSpace(r.Title), r.URL)
+		// 免费引擎（目前只有 Bing 的跳转壳）给不出真实地址时的域名补偿：
+		// 所有 URL 一样长、一样前缀，没有域名就分不清哪条是哪家站的。
+		if site := strings.TrimSpace(r.Site); site != "" {
+			fmt.Fprintf(&b, "   站点：%s\n", site)
+		}
 		if d := strings.TrimSpace(r.Date); d != "" {
 			fmt.Fprintf(&b, "   日期：%s\n", d)
 		}

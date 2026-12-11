@@ -52,7 +52,10 @@ internal/officepreview 右侧栏 Office 预览：把 Word / 演示文档用上�
 internal/skills      技能管理：SKILL.md 的列出/读写/删除（个人 + 项目，synced 只读）
 internal/mcp         MCP 配置：用户级 .claude.json / 项目级 .mcp.json 的读写、停用暂存、连通性探测
 internal/plugin      插件与 marketplace：驱动 `claude plugin --json`（真源是 CLI，不碰状态文件）
-internal/search      DeepSeek Search / Fetch API 客户端（内置搜索用；一次 HTTP，不花模型回合）
+internal/search      DeepSeek Search / Fetch API 客户端 + 免费兜底引擎（DuckDuckGo / Bing HTML
+                     SERP，见 free.go；一次 HTTP，不花模型回合）
+internal/fetch       网页直连抓取：HTTP GET + 拒绝内网的 SSRF 围栏（含 DNS rebinding 防护）
+                     + 只认 UTF-8 + HTML→文本（零依赖标签扫描器），`web_fetch` 的免费档
 internal/sandboxbin  命令沙箱依赖 bubblewrap：探测 + 从 Debian 镜像装一份托管的（见根 AGENTS 坑库 [`4.27`](../docs/pitfalls/sandbox.md)）
 internal/trimapi     飞牛应用开放 API（apiscope unix socket）：已授权目录的查询/撤销
 internal/webui       go:embed 前端产物
@@ -497,8 +500,11 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   `authorizedCwd`；`plugin details` 只认已安装插件，未安装时回 `inspect`（清单文件）。细节见根 AGENTS.md 坑库 [`4.13`](../docs/pitfalls/plugins.md)。
 - 内置搜索路由：`GET /api/search`、`POST /api/search/config|test`。配置走
   `settings.Patch`（校验与密钥语义不重复实现）。**没有 attach/detach，也没有 `search_enabled`
-  开关**：开关就是「有没有密钥」，注册由 `EnsureSearchMCP` 维护（启动时与保存配置后各同步
-  一次，命令用 `os.Executable()` 的绝对路径），与另外两条内置服务同一套；细节见根
+  开关**，而且**密钥也不再是开关**：填了走 DeepSeek，没填/失败降级到免费引擎
+  （DuckDuckGo / Bing）。注册由 `EnsureSearchMCP` 维护（启动时与保存配置后各同步一次，
+  命令用 `os.Executable()` 的绝对路径），**无条件注册**——免费兜底之后「没密钥就摘掉服务」
+  会让免费引擎永远用不到；要关掉只有 MCP 页的「停用」。`/test` 没密钥也能打（测的是免费档）。
+  细节（反爬、mkt 与语言必须配对、相关性校验、冷却落盘）见根
   AGENTS.md 坑库 [`4.12`](../docs/pitfalls/search-browser-oauth.md)。
 - 飞牛授权目录路由：`GET /api/dirs`（列表）、`POST /api/dirs/remove`（撤销）。uid **只认 unix
   socket 通道上网关注入的 `X-Trim-Userid`**（不信客户端）：TCP 通道一律拒收这个头（那条路上

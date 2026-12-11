@@ -19,10 +19,13 @@ describe("AboutSettings", () => {
     expect(screen.queryByText(/unix socket/)).toBeNull();
   });
 
-  it("致谢 DeepSeek / DeepSeekRuntime / dsh-better-sidebar", () => {
+  it("致谢 DeepSeek / DeepSeekRuntime / dsh-better-sidebar / dsh-free-search", () => {
     render(<AboutSettings />);
     expect(screen.getByText("DeepSeek Harness")).toBeInTheDocument();
     expect(screen.getByText("dsh-better-sidebar")).toBeInTheDocument();
+    // 免费搜索与直连抓取的引擎规则、SSRF 判据都是照它写的；MIT 声明见
+    // THIRD_PARTY_NOTICES.md。
+    expect(screen.getByText("dsh-free-search")).toBeInTheDocument();
   });
 
   it("GitHub 图标在标题右侧，指向仓库、新窗口打开且带 noreferrer", () => {

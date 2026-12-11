@@ -30,8 +30,8 @@ func TestSessionToolRulesIgnoresDisabledServers(t *testing.T) {
 
 // 注册中的内置搜索：放行两个 MCP 工具，同时禁掉会被它抢选择的原生工具。
 //
-// 「在配置里」就是唯一条件——内置搜索没有第二个开关了，没密钥时 EnsureSearchMCP
-// 已经把这条摘掉，走进来的必然是启用中的。
+// 「在配置里」就是唯一条件——内置搜索没有第二个开关了：没密钥它照样在配置里
+// （免费引擎兜底），能被摘掉的唯一路径是「停用」（上面那条测试）。
 func TestSessionToolRulesForActiveSearch(t *testing.T) {
 	user := []mcp.Server{{Name: SearchMCPServer, Scope: mcp.ScopeUser}}
 	allow, deny := SessionToolRules(user)

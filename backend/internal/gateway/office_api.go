@@ -53,8 +53,9 @@ func OfficeToolRules() []string { return officeTools }
 //   - 装好了 → 写入（配置没变就不动 .claude.json）；
 //   - Mcp 管理器缺席 → 什么都不做。
 //
-// 与 EnsureSearchMCP 同一形态（那边是「没密钥就摘掉」），因为两者都是
-// 「条件性存在」的服务；EnsureCcwebMCP / EnsureBrowserMCP 是无条件注册。
+// 这是「条件性存在」的服务；EnsureCcwebMCP / EnsureBrowserMCP 是无条件注册。
+// **别拿 EnsureSearchMCP 当先例**：它过去也是「没密钥就摘掉」，免费兜底之后已经
+// 改成无条件注册（见 search_api.go 的注释）——两者不再是同一形态。
 func (s *Server) EnsureOfficeMCP() error {
 	if s.d.Mcp == nil {
 		return nil

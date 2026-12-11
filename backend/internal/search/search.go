@@ -61,6 +61,13 @@ type Result struct {
 	Snippet string `json:"snippet,omitempty"`
 	Summary string `json:"summary,omitempty"`
 	Date    string `json:"date,omitempty"`
+	// Site 是「这条结果来自哪个站点」的显示域名，只有免费引擎会填。
+	//
+	// 需要它的原因：Bing 新版 SERP 的结果链接是 `bing.com/ck/a?!&&p=…` 的
+	// opaque 跳转（实测不再带 `u=a1` 参数，解不出真实地址），所有结果的
+	// URL 前缀完全一样。没有域名，模型判断不了来源、也无法按站点去重；
+	// 而 `<cite>` 里有 Bing 自己显示的域名，抓出来就是这一条信息。
+	Site string `json:"site,omitempty"`
 }
 
 // SearchResponse 是 /search 的返回（只取用得到的字段）。

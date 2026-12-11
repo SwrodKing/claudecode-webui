@@ -64,6 +64,17 @@ const (
 	SearchMaxCount = 50
 )
 
+// SupportedSearchMarkets 是内置搜索「地区」下拉的取值，空串表示「按界面语言自动」。
+//
+// 这不是给 DeepSeek 用的：DeepSeek 的 Search API 自己没有地区参数，它的结果与出口
+// 地址无关。这个值只影响**免费兜底引擎**（Bing 的 `mkt`）——而 Bing 的 mkt 必须与
+// Accept-Language 一致，所以界面上「选地区」实际是选「市场 + 语言」一对，见
+// `internal/search.MarketAcceptLanguage`。
+//
+// 白名单放在这里而不是 search 包里：search 不 import settings（它连配置都不读），
+// 而校验发生在保存这一步。两份名单迟早会漂移。
+var SupportedSearchMarkets = []string{"", "zh-CN", "en-US", "ja-JP", "ko-KR", "ru-RU", "de-DE", "fr-FR", "es-ES", "pt-BR"}
+
 // TCP 直连访问的默认端口。设置页可改，保存后立即换监听；
 // unix socket 仍由前置网关反代，两条入口并存。
 const DefaultTCPPort = 3141
@@ -652,6 +663,12 @@ type Settings struct {
 	SearchBaseURL string `json:"search_base_url"`
 	SearchAPIKey  string `json:"search_api_key"`
 	SearchCount   int    `json:"search_count"`
+	// SearchBingMarket 是免费兜底引擎里 Bing 的市场（`mkt`），空=按界面语言自动。
+	//
+	// 只影响免费引擎，不影响 DeepSeek。它必须与 Accept-Language 一起发
+	// （实测 mkt 与语言不匹配时 Bing 返回 0 条），所以这里存的是 market 而不是
+	// 单独的「国家/语言」两个字段——一个取值决定一对参数，用户不用理解那对参数。
+	SearchBingMarket string `json:"search_bing_market"`
 
 	// LegacySearchEnabled 只用于读旧配置：旧版把「固定搜索开关」单独存一份，
 	// 现在启用与否就是「有没有密钥」。读到 false 且确实填了密钥，Open 时清空密钥
@@ -719,6 +736,8 @@ type Public struct {
 	SearchAPIKeySet  bool   `json:"search_api_key_set"`
 	SearchAPIKeyMask string `json:"search_api_key_masked"`
 	SearchCount      int    `json:"search_count"`
+	// SearchBingMarket 是免费兜底引擎的地区（空=按界面语言自动）。
+	SearchBingMarket string `json:"search_bing_market"`
 
 	// TCP 直连访问。密码摘要永不回传，只回「是否已设置」。
 	TCPEnabled     bool `json:"tcp_enabled"`
@@ -801,6 +820,10 @@ type Patch struct {
 	SearchAPIKey   *string `json:"search_api_key"`
 	SearchClearKey *bool   `json:"search_clear_key"`
 	SearchCount    *int    `json:"search_count"`
+	// SearchBingMarket 空串是合法值（「按界面语言自动」），所以这里是**指针**：
+	// nil 表示「这次不改」，空串表示「改回自动」。与密钥的空串语义不同——
+	// 密钥的空串是「沿用旧值」，因为它有「已保存」这个状态要保护。
+	SearchBingMarket *string `json:"search_bing_market"`
 }
 
 // Store 是带锁的内存态 + 磁盘持久化。
@@ -925,6 +948,11 @@ func normalizePreferences(v *Settings) {
 	}
 	if v.SearchCount < SearchMinCount || v.SearchCount > SearchMaxCount {
 		v.SearchCount = DefaultSearchCount
+	}
+	// 手改配置留下的未知 market 清成「自动」：它会被拼进给 Bing 的 mkt 参数，
+	// 一个拼错的值（`zh-CN,zh` 之类）会让免费引擎稳定返回 0 条。
+	if !containsString(SupportedSearchMarkets, v.SearchBingMarket) {
+		v.SearchBingMarket = ""
 	}
 	retireSearchEnabled(v)
 	if v.ProxyURL != "" {
@@ -1401,6 +1429,7 @@ func (s *Store) Public() Public {
 		SearchAPIKeySet:           cur.SearchAPIKey != "",
 		SearchAPIKeyMask:          Mask(cur.SearchAPIKey),
 		SearchCount:               cur.SearchCount,
+		SearchBingMarket:          cur.SearchBingMarket,
 		Path:                      s.path,
 	}
 	for _, p := range cur.Providers {
@@ -1606,6 +1635,14 @@ func (s *Store) Apply(p Patch) (Public, error) {
 			return Public{}, fmt.Errorf("settings: 搜索结果数必须在 %d–%d 之间", SearchMinCount, SearchMaxCount)
 		}
 		next.SearchCount = n
+	}
+	if p.SearchBingMarket != nil {
+		market := strings.TrimSpace(*p.SearchBingMarket)
+		if !containsString(SupportedSearchMarkets, market) {
+			s.mu.Unlock()
+			return Public{}, fmt.Errorf("settings: 不支持的搜索地区 %q", market)
+		}
+		next.SearchBingMarket = market
 	}
 
 	// 选中的提供商被删掉时清空选择，避免悬空引用。

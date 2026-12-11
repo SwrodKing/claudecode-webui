@@ -71,6 +71,45 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## dsh-free-search
+
+- 项目：`DDDMUC/dsh-free-search`（DeepSeek Harness 的免费搜索插件）
+- 版本参考：`1.0.5`
+- 许可证：MIT
+- 使用方式：内置搜索的**免费兜底引擎**与网页直连抓取参考了该项目的实现思路——
+  `backend/internal/search/free.go` 的 DuckDuckGo / Bing 结果解析、相关性校验、
+  失败分类与冷却，`backend/internal/fetch/fetch.go` 的 SSRF 判据（公网 IP 白名单、
+  DNS rebinding 防护、IPv6 过渡前缀内嵌 IPv4）与 `slimHtml` 的取舍，都是按它的
+  `lib/engines/*.js`、`lib/ssrf.js`、`lib/fetch_provider.js`、`lib/cooldown.js` 的
+  结论用 Go 重写的（本项目零依赖，不内联其构建产物，也不复制其代码结构）。
+  下游还借用了它记录下来的实测结论（反爬按出口 IP 打标、Bing 的 `mkt` 必须与
+  `Accept-Language` 配对、Bing 会返回无关缓存页等），均在
+  `docs/pitfalls/search-browser-oauth.md` 里标注了。
+
+```text
+MIT License
+
+Copyright (c) 2026 dsh-free-search contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## 飞牛应用 SDK（@trimjs/web-app）
 
 - 项目：`@trimjs/web-app`（飞牛 fnOS 提供给微应用的宿主桥接 SDK）

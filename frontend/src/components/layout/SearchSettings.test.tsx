@@ -14,6 +14,7 @@ const STATUS: SearchStatus = {
   search_count: 10,
   search_api_key_set: true,
   search_api_key_masked: "****abcd",
+  search_bing_market: "",
   attached: true,
   disabled: false,
   server_name: "ccweb-web",
@@ -25,7 +26,8 @@ function mount(status: SearchStatus = STATUS) {
   apiFetch.mockImplementation((path: string) => {
     if (path === "/api/search") return Promise.resolve(status);
     if (path === "/api/search/config") return Promise.resolve({ ...status, search_count: 5 });
-    if (path === "/api/search/test") return Promise.resolve({ ok: true, latency_ms: 240, count: 3, results: [] });
+    if (path === "/api/search/test")
+      return Promise.resolve({ ok: true, engine: "DeepSeek", latency_ms: 240, count: 3, results: [] });
     return Promise.resolve(status);
   });
   useSearchStore.setState({ status: null, error: null, busy: false, testing: false, test: null });
@@ -81,11 +83,16 @@ describe("SearchSettings 内置搜索", () => {
     expect(apiFetch).not.toHaveBeenCalledWith("/api/search/config", expect.anything());
   });
 
-  it("测试连接显示结果条数与耗时", async () => {
+  it("测试连接显示引擎、结果条数与耗时", async () => {
     mount();
     await expand();
     fireEvent.click(screen.getByRole("button", { name: "测试连接" }));
-    expect(await screen.findByText(/连接正常 · 3 条结果 · 240ms/)).toBeInTheDocument();
+    // 用 textContent 断言整行：这条文案里同时有全角括号与中点，按正则直接匹配
+    // 会被 Testing Library 的文本节点拆分判成不匹配。
+    const line = await screen.findByText(/240ms/);
+    expect(line.textContent).toContain("连接正常");
+    expect(line.textContent).toContain("DeepSeek");
+    expect(line.textContent).toContain("3 条结果");
   });
 
   // 注册由后端维护（`EnsureSearchMCP`）：保存配置即同步，界面不给手工的
@@ -121,13 +128,35 @@ describe("SearchSettings 内置搜索", () => {
     expect(screen.getByText(/下面的用户级列表里「启用」它/)).toBeInTheDocument();
   });
 
-  it("没有密钥时说「未配置密钥」，并说明填好即启用", async () => {
+  // 免费兜底之后「没密钥」不是错误态：搜索照样能用，只是只剩免费档。
+  // 说成「未配置密钥」会让人以为搜索坏了，于是去填一个他其实不需要的密钥。
+  it("没有密钥时说「免费引擎兜底」，并允许测试免费档", async () => {
     mount({ ...STATUS, search_api_key_set: false, attached: false });
     const header = await screen.findByRole("button", { name: /内置搜索/ });
-    await waitFor(() => expect(header).toHaveTextContent("未配置密钥"));
+    await waitFor(() => expect(header).toHaveTextContent("免费引擎兜底"));
     fireEvent.click(header);
-    expect(await screen.findByText(/填好密钥并保存即启用/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "测试连接" })).toBeDisabled();
+    // 底部只留一句「也能用，只是质量低一档」：卡片里的说明曾经有两段长文案，
+    // 配好之后没人读，反而把表单往下推。
+    expect(await screen.findByText(/不填也能用/)).toBeInTheDocument();
+    // 没密钥也能测：测的就是免费档通不通。
+    expect(screen.getByRole("button", { name: "测试连接" })).not.toBeDisabled();
+    // 免费档才受地区影响，这个下拉在没密钥时同样要能用。
+    expect(screen.getByRole("combobox")).toBeInTheDocument();
+  });
+
+  // 地区只影响免费档，但它必须存在：Bing 的 mkt 与语言不匹配时会稳定返回 0 条，
+  // 那是免费档最常见的「明明配了却搜不到」。
+  it("能选免费引擎的地区并随保存提交", async () => {
+    mount();
+    await expand();
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "en-US" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenCalledWith(
+        "/api/search/config",
+        expect.objectContaining({ body: expect.stringContaining('"search_bing_market":"en-US"') }),
+      ),
+    );
   });
 
   // 有密钥却不在配置里：正常路径上不会停在这（保存即同步），所以要说怎么补救，

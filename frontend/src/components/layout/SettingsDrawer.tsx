@@ -237,6 +237,13 @@ export function AboutSettings() {
             <span className="font-medium text-ink">dsh-better-sidebar</span>
             {t(" — 右侧栏 Git 面板的交互与命令安全思路", " — the Git panel's interaction and command-safety rules")}
           </li>
+          <li>
+            <span className="font-medium text-ink">dsh-free-search</span>
+            {t(
+              " — 免费搜索引擎（DuckDuckGo / Bing）与网页抓取的实现参考（MIT）",
+              " — reference for the free search engines (DuckDuckGo / Bing) and the web-fetch rules (MIT)",
+            )}
+          </li>
         </ul>
       </Section>
     </SettingsPage>

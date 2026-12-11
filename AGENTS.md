@@ -110,7 +110,7 @@
 | [frontend-streaming.md](docs/pitfalls/frontend-streaming.md) | 前端流式渲染 / system 帧 / 用量 / 主题 / 代码块 / `/clear` 换 id 4.7 |
 | [subagents.md](docs/pitfalls/subagents.md) | 子代理（Agent / Task 工具）4.8 |
 | [claudebin-skills-mcp.md](docs/pitfalls/claudebin-skills-mcp.md) | claude 版本管理 4.9 · 技能管理 4.10 · MCP 管理 4.11 |
-| [search-browser-oauth.md](docs/pitfalls/search-browser-oauth.md) | 内置搜索 4.12 · MCP 页头 4.12.1 · 远程 MCP OAuth 与官方连接器 4.12.2 |
+| [search-browser-oauth.md](docs/pitfalls/search-browser-oauth.md) | 内置搜索 4.12 · 网页直连抓取 4.12.3 · MCP 页头 4.12.1 · 远程 MCP OAuth 与官方连接器 4.12.2 |
 | [plugins.md](docs/pitfalls/plugins.md) | 插件管理 4.13 |
 | [queue-interject.md](docs/pitfalls/queue-interject.md) | 插话 / 待发送队列 4.14 |
 | [access-auth.md](docs/pitfalls/access-auth.md) | 端口访问 / 密码摘要 / 登录会话 4.15 |
@@ -324,5 +324,10 @@ unix socket 而失败）前端两千多个用例根本不会跑。
 `backend/internal/gitctl` 与 `frontend/src/lib/workspace.ts` 是基于其思路的 Go/TS 重写；
 MIT 许可与版权声明见 `THIRD_PARTY_NOTICES.md`。内置终端使用 `@xterm/xterm`（MIT）做渲染，
 PTY 由本项目用 Linux ioctl 自行实现。
+
+内置搜索的免费兜底引擎（DuckDuckGo / Bing）与网页直连抓取参考了
+`DDDMUC/dsh-free-search`（**MIT**）的实现思路与实测结论，Go 侧按结论重写
+（`internal/search/free.go`、`internal/fetch`）；MIT 许可与版权声明见
+`THIRD_PARTY_NOTICES.md`，对照表见 `docs/pitfalls/search-browser-oauth.md`。
 
 `siteboon/claudecodeui` 是 **AGPL-3.0**，只可观察交互，**不得复制其代码或结构**。

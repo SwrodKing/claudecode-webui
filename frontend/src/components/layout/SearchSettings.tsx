@@ -1,13 +1,17 @@
-// 「设置 → MCP → 内置搜索」：DeepSeek Search / Fetch API 的配置。
+// 「设置 → MCP → 内置搜索」：搜索与抓取的配置。
 //
 // 它和下面那些 MCP server 不是一回事：这里配的是本应用自带的
 // `ccweb mcp-web` 子命令，由它去调网关的 /search 与 /fetch。
 // 一次搜索是一次 HTTP 请求，不额外花模型回合；密钥与对话用的分开填。
 //
 // **这一块没有「注册 / 移除」，也没有单独的启停开关**：这条服务与自动化任务、
-// 内置浏览器一样由后端维护（`EnsureSearchMCP`），开关就是「填没填密钥」。以前
-// 注册按钮与一个 `search_enabled` 布尔同时存在，同一份配置有了三个入口，删完
-// 设置里还写着「已启用」而工具已经没了——那正是要避免的状态。
+// 内置浏览器一样由后端维护（`EnsureSearchMCP`），而且它**永远注册**——没填密钥
+// 也能搜，只是落到免费引擎（DuckDuckGo / Bing）。以前注册按钮与一个
+// `search_enabled` 布尔同时存在，同一份配置有了三个入口，删完设置里还写着
+// 「已启用」而工具已经没了——那正是要避免的状态。
+//
+// 密钥不再是开关：填了 = 主路用 DeepSeek（有模型向摘要），没填 = 免费档。
+// 所以文案不能说「未配置密钥 = 不可用」，那是免费兜底之前的说法。
 import { useEffect, useState } from "react";
 import { NO_AUTOFILL } from "../../lib/autofill";
 import { useT } from "../../lib/i18n";
@@ -33,6 +37,7 @@ export function SearchSettings() {
   const [base, setBase] = useState("");
   const [count, setCount] = useState("10");
   const [key, setKey] = useState("");
+  const [market, setMarket] = useState("");
 
   useEffect(() => {
     void load();
@@ -46,6 +51,7 @@ export function SearchSettings() {
     if (!status) return;
     setBase(status.base_url);
     setCount(String(status.search_count));
+    setMarket(status.search_bing_market ?? "");
   }, [status]);
 
   const ready = status?.search_api_key_set ?? false;
@@ -57,11 +63,19 @@ export function SearchSettings() {
   //  - 不报「已注册」——注册由后端维护，用户既改不了也不该关心（填了密钥就会注册，
   //    这是同一件事的两种说法）；
   //  - 状态还没读到时不写「未配置」——那是把「不知道」说成了「没配」。
-  // 「已停用」必须留着：它和「没密钥」是两个不同的答案，前者点一下就能恢复，
-  // 后者要去填密钥；混成一句话，用户就查不到「搜索为什么没了」。
+  // 「已停用」必须留着：它和「没密钥」是两个不同的答案——前者是用户亲手关的、
+  // 点一下就能恢复，后者只是降级到免费档。混成一句话，用户就查不到
+  // 「搜索为什么没了」。
+  //
+  // 「没密钥」不是错误态：那时搜索照样能用（免费引擎兜底），只是结果质量低一档。
+  // 写成「未配置密钥」会让人以为搜索坏了，于是去填一个他其实不需要的密钥。
   const summary = status
     ? [
-        ...(status.disabled ? [t("已停用", "Disabled")] : ready ? [t("已就绪", "Ready")] : [t("未配置密钥", "No API key")]),
+        ...(status.disabled
+          ? [t("已停用", "Disabled")]
+          : ready
+            ? [t("已就绪", "Ready")]
+            : [t("免费引擎兜底", "Free engines only")]),
         ...(error ? [t("出错", "Error")] : []),
       ].join(" · ")
     : "";
@@ -76,6 +90,7 @@ export function SearchSettings() {
       base_url: base,
       count: n,
       api_key: key.trim() ? key.trim() : undefined,
+      search_bing_market: market,
     });
     setKey("");
   };
@@ -89,15 +104,15 @@ export function SearchSettings() {
     // 表单里的「保存 / 清除密钥」是同一件事的第三种说法（见下面的说明文字）。
     <div className="mb-5">
       <Collapsible
-        title={t("内置搜索（DeepSeek）", "Built-in search (DeepSeek)")}
+        title={t("内置搜索（DeepSeek + 免费引擎）", "Built-in search (DeepSeek + free engines)")}
         icon={<IconGlobe size={13} />}
         summary={summary}
         tone="muted"
       >
         <p className="mb-2 text-[11px] leading-relaxed text-muted">
           {t(
-            "走官方 DeepSeek 或中转网关的 Search / Fetch API：一次搜索是一次 HTTP 请求，不额外花模型回合。一次请求最多 50 条。",
-            "Uses the official DeepSeek or a relay gateway Search / Fetch API: one search is one HTTP request, no extra model turn. Up to 50 results per request.",
+            "搜索与抓取都优先走 DeepSeek；没填密钥或调用失败时自动降级到免费引擎（DuckDuckGo / Bing 搜索、直连抓取）。",
+            "Search and fetch both prefer DeepSeek; without a key or on failure they fall back to free engines (DuckDuckGo / Bing) and a direct fetch.",
           )}
         </p>
 
@@ -136,13 +151,38 @@ export function SearchSettings() {
             <span className="mb-1 block text-[11px] text-muted">{t("结果条数（1–50）", "Results per search (1–50)")}</span>
             <input className={inputClass} value={count} disabled={busy} onChange={(e) => setCount(e.target.value)} inputMode="numeric" />
           </label>
+          {/* 地区只对免费档有意义：DeepSeek 的 Search API 没有地区参数。
+              放在这里的原因不是「顺手」，而是免费档出问题的头号原因是
+              mkt 与语言不匹配 → Bing 稳定返回 0 条，用户只能靠这个下拉修。 */}
+          <label className="block md:col-span-2">
+            <span className="mb-1 block text-[11px] text-muted">
+              {t("搜索地区（只影响免费引擎）", "Search region (free engines only)")}
+            </span>
+            <select className={inputClass} value={market} disabled={busy} onChange={(e) => setMarket(e.target.value)}>
+              <option value="">{t("自动（跟随界面语言）", "Auto (follow UI language)")}</option>
+              <option value="zh-CN">{t("中国大陆（zh-CN）", "China (zh-CN)")}</option>
+              <option value="en-US">{t("美国 / 英语（en-US）", "US / English (en-US)")}</option>
+              <option value="ja-JP">{t("日本（ja-JP）", "Japan (ja-JP)")}</option>
+              <option value="ko-KR">{t("韩国（ko-KR）", "Korea (ko-KR)")}</option>
+              <option value="ru-RU">{t("俄语（ru-RU）", "Russian (ru-RU)")}</option>
+              <option value="de-DE">{t("德语（de-DE）", "German (de-DE)")}</option>
+              <option value="fr-FR">{t("法语（fr-FR）", "French (fr-FR)")}</option>
+              <option value="es-ES">{t("西班牙语（es-ES）", "Spanish (es-ES)")}</option>
+              <option value="pt-BR">{t("葡语（pt-BR）", "Portuguese (pt-BR)")}</option>
+            </select>
+            <span className="mt-1 block text-[10.5px] leading-relaxed text-faint">
+              {t("选错时 Bing 可能一条都不给；不确定就留「自动」。", "A wrong pick can make Bing return nothing; leave it on Auto unless results look off.")}
+            </span>
+          </label>
         </div>
 
         <div className="mt-2 flex flex-wrap items-center gap-2">
           <Button size="sm" variant="primary" disabled={busy} onClick={() => void submit()}>
             {t("保存", "Save")}
           </Button>
-          <Button size="sm" variant="secondary" disabled={testing || busy || !status?.search_api_key_set} onClick={() => void runTest()}>
+          {/* 没填密钥也能测：那时测的是免费档通不通。禁用的话，没密钥的用户
+              永远点不下去，也就永远不知道兜底到底能不能用。 */}
+          <Button size="sm" variant="secondary" disabled={testing || busy} onClick={() => void runTest()}>
             {testing ? t("测试中…", "Testing…") : t("测试连接", "Test connection")}
           </Button>
           {status?.search_api_key_set && (
@@ -159,14 +199,18 @@ export function SearchSettings() {
           {test && (
             <span className={`text-[11px] ${test.ok ? "text-muted" : "text-danger"}`}>
               {test.ok
-                ? t(`连接正常 · ${test.count ?? 0} 条结果 · ${test.latency_ms}ms`, `OK · ${test.count ?? 0} results · ${test.latency_ms}ms`)
+                ? t(
+                    `连接正常${test.engine ? `（${test.engine}）` : ""} · ${test.count ?? 0} 条结果 · ${test.latency_ms}ms`,
+                    `OK${test.engine ? ` (${test.engine})` : ""} · ${test.count ?? 0} results · ${test.latency_ms}ms`,
+                  )
                 : test.error}
             </span>
           )}
         </div>
 
-        {/* 这里只说「现在为什么用不了 / 还能怎么改」，不再解释注册细节：
-            注册由后端维护，填密钥即注册、清空即摘掉——那是同一件事的两种说法。 */}
+        {/* 这里只说「现在是什么状态 / 还能怎么改」，不再解释注册细节：
+            这条服务永远注册（免费兜底之后密钥不再是开关），唯一能摘掉它的是
+            MCP 页的「停用」——那是 MCP 的通用语义，不是这里的第二个开关。 */}
         {status && (
           <div className="mt-3 border-t border-line pt-2 text-[11px] leading-relaxed text-muted">
             {!status.mcp_supported ? (
@@ -191,10 +235,12 @@ export function SearchSettings() {
               </span>
             ) : (
               <span>
-                {t(
-                  "填好密钥并保存即启用；清空密钥即关掉。想临时关掉又不丢密钥，去下面的用户级列表里「停用」。",
-                  "Saving a key enables it; clearing the key turns it off. To switch it off without losing the key, use Disable in the user-scope list below.",
-                )}
+                {ready
+                  ? t(
+                      "清空密钥不会关掉搜索，只会降级到免费引擎；想彻底停掉去下面的列表里「停用」。",
+                      "Clearing the key does not disable search — it only falls back to the free engines; use Disable below to switch it off entirely.",
+                    )
+                  : t("不填也能用，只是降级到免费引擎，结果质量低一档。", "Usable without a key, but only via the free engines, at lower quality.")}
               </span>
             )}
           </div>

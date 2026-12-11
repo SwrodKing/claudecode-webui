@@ -50,9 +50,9 @@ func TestBrowserToolDefsCoverRunnerCommands(t *testing.T) {
 	}
 }
 
-// 「没有搜索时用浏览器兜底」只能写在浏览器的 instructions 里：内置搜索没配密钥时
-// 整条服务被 EnsureSearchMCP 摘掉，它那条 instructions 压根不存在，模型只会看到
-// 「没有联网工具」然后凭记忆答。所以这一段是契约，不能当普通文案删掉。
+// 浏览器这一段是契约，不能当普通文案删掉：`web_fetch` 只有 DeepSeek 那一路
+// （抓取没有免费兜底），缺密钥、要 JS 渲染、要登录时浏览器是唯一能读到内容的工具。
+// 搜索本身现在有免费引擎，但两边文案都要在——见 docs/pitfalls/browser.md 的同名条目。
 func TestBrowserHandshakeExplainsSearchFallback(t *testing.T) {
 	resp, ok := handleBrowserRPC(nil, rpcRequest{ID: json.RawMessage(`1`), Method: "initialize"})
 	if !ok {

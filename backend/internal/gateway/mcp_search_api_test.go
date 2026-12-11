@@ -3,7 +3,6 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -232,33 +231,35 @@ func TestEnsureSearchMCPRepairsLegacyEntry(t *testing.T) {
 	}
 }
 
-// 清空密钥就要把这条服务摘掉：留着它，模型照样看得见两个工具，
-// 点进去只会得到「没有配置密钥」，等于把开关做成了半成品。
+// **没有密钥也要注册**：免费兜底（DuckDuckGo / Bing）之后，这条服务不再依赖密钥。
 //
-// 「清空密钥」是内置搜索唯一的关闭方式（见 EnsureSearchMCP 的注释）。
-func TestEnsureSearchMCPRemovesWhenDisabled(t *testing.T) {
+// 这一条的语义在免费引擎之前是反的（清空密钥就把服务摘掉）。留着旧行为，
+// 没配密钥的用户永远连不上 `mcp-web`，免费引擎也就永远用不到——等于白做。
+// 真正想关掉只有一条路：MCP 页的「停用」（`Disabled`，重启后保持）。
+func TestEnsureSearchMCPStaysRegisteredWithoutKey(t *testing.T) {
 	srv, _ := newTestServer(t, "secret")
 	withMcp(t, srv)
-	key := "sk-search-key"
-	if _, err := srv.d.Settings.Apply(settings.Patch{SearchAPIKey: &key}); err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
+	// 一次都没填过密钥。
 	if err := srv.EnsureSearchMCP(); err != nil {
 		t.Fatalf("EnsureSearchMCP: %v", err)
 	}
+	srv2, err := srv.d.Mcp.Find("", mcp.ScopeUser, mcpSearchServer)
+	if err != nil {
+		t.Fatalf("没有密钥时这条服务也必须注册（免费引擎兜底）: %v", err)
+	}
+	if !srv2.AlwaysLoad {
+		t.Fatal("没有密钥时注册的条目也要 alwaysLoad，否则模型看不见工具描述")
+	}
+	// 清空密钥（本来就是空的，再清一次）之后仍然在。
 	clear := true
 	if _, err := srv.d.Settings.Apply(settings.Patch{SearchClearKey: &clear}); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if err := srv.EnsureSearchMCP(); err != nil {
-		t.Fatalf("EnsureSearchMCP: %v", err)
-	}
-	if _, err := srv.d.Mcp.Find("", mcp.ScopeUser, mcpSearchServer); !errors.Is(err, mcp.ErrNotFound) {
-		t.Fatalf("清空密钥之后不该还在配置里: %v", err)
-	}
-	// 再关一次不能报错（启动时幂等调用）。
-	if err := srv.EnsureSearchMCP(); err != nil {
 		t.Fatalf("重复 EnsureSearchMCP: %v", err)
+	}
+	if _, err := srv.d.Mcp.Find("", mcp.ScopeUser, mcpSearchServer); err != nil {
+		t.Fatalf("清空密钥不该摘掉服务（免费兜底还在）: %v", err)
 	}
 }
 

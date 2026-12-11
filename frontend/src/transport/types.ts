@@ -306,12 +306,25 @@ export interface PluginDetailsPayload {
   error?: string;
 }
 
-/** 内置搜索（DeepSeek Search / Fetch API）的状态。密钥只回脱敏值。 */
+/**
+ * 内置搜索的状态。密钥只回脱敏值。
+ *
+ * 搜索有两条路：DeepSeek Search API（要密钥、按次计费、有模型向摘要）与免费兜底
+ * （DuckDuckGo / Bing，免密钥、只有短摘要）。所以 `search_api_key_set === false`
+ * **不等于「搜索不可用」**——那只是「只剩免费档」，界面的措辞要分清这一点。
+ */
 export interface SearchStatus {
   base_url: string;
   search_count: number;
   search_api_key_set: boolean;
   search_api_key_masked: string;
+  /**
+   * 免费档里 Bing 的地区（`mkt`），空串表示「按界面语言自动」。
+   *
+   * 只影响免费档：DeepSeek 的 Search API 没有地区参数。Bing 的 mkt 必须与
+   * Accept-Language 一致（后端按它反推），所以界面只需要用户选这一个值。
+   */
+  search_bing_market: string;
   /**
    * 用户级 MCP 配置里**真的有**这条内置服务（由后端 EnsureSearchMCP 维护）。
    *
@@ -338,6 +351,10 @@ export interface SearchTestResult {
   error?: string;
   count?: number;
   results?: { title: string; url: string }[];
+  /** 真实生效的引擎（DeepSeek / DuckDuckGo / Bing）。没填密钥时是免费档的名字。 */
+  engine?: string;
+  /** 降级说明（例如 DeepSeek 失败的原因），只在发生过降级时出现。 */
+  notes?: string[];
 }
 
 export interface McpProbe {

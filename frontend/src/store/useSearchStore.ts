@@ -17,6 +17,8 @@ export interface SearchPatch {
   api_key?: string;
   clear_key?: boolean;
   count?: number;
+  /** 免费档的 Bing 地区；空串 = 按界面语言自动（所以它不是「不改」的语义）。 */
+  search_bing_market?: string;
 }
 
 interface SearchState {
