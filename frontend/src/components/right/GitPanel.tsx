@@ -37,10 +37,10 @@ import {
   IconCopy,
   IconGitBranch,
   IconGitCommit,
+  IconGitPull,
   IconMinus,
   IconPlus,
   IconRetry,
-  IconSync,
   IconTrash,
 } from "../common/Icons";
 import { WrapToggle } from "../common/WrapToggle";
@@ -305,8 +305,8 @@ export function GitPanel({ cwd, active }: Props) {
   };
 
   // 只拉不推：推送是对外动作，交给用户自己在终端里做（见 AGENTS 的 Git 约定）。
-  // 拉取不再二次确认：它就是右上角那颗同步图标的本意，失败时面板顶部的错误条
-  // 会给原因（ff 冲突、网络、没配上游），成功则安静刷新，不弹任何提示。
+  // 拉取不再二次确认：它就是右上角那颗拉取图标（向下箭头落进托盘）的本意，失败时
+  // 面板顶部的错误条会给原因（ff 冲突、网络、没配上游），成功则安静刷新，不弹任何提示。
   const pullRemote = () => {
     if (!git?.upstream || git.detached || busy) return;
     void run(() => pull());
@@ -445,7 +445,7 @@ export function GitPanel({ cwd, active }: Props) {
           aria-busy={busy || undefined}
           title={!git?.upstream ? t("没有上游分支，无法拉取", "No upstream branch to pull") : t("拉取", "Pull")}
         >
-          <IconSync size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
+          <IconGitPull size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
         </button>
         <button
           type="button"

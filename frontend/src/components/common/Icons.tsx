@@ -632,6 +632,26 @@ export function IconGitCommit(props: Props) {
   );
 }
 
+/**
+ * 拉取：把远端的提交取到本地——向下的箭头落进一只托盘。
+ *
+ * **别做成两个循环箭头的「同步」形状**（原来那一枚 `IconSync` 已随这次改动删掉）：那个
+ * 形状读作「同步/循环」，而它右边就是刷新（`IconRetry`，也是一个圆弧箭头），两颗按钮
+ * 并排时一眼分不出谁是谁，14px 下更像两团乱线。
+ *
+ * **也别直接拿 `IconDownload` 顶替**：那一枚是「导出/下载」（对话导出、有更新可安装），
+ * 少了两侧的托盘角；同一个界面里两个不同的动作用同一个字形，等于把识别成本推给用户。
+ */
+export function IconGitPull(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M12 3.5v9" />
+      <path d="m8.5 9 3.5 3.5L15.5 9" />
+      <path d="M5.5 16v3h13v-3" />
+    </Svg>
+  );
+}
+
 /** 取消暂存：与 IconPlus 配对的横线。 */
 export function IconMinus(props: Props) {
   return (
@@ -694,15 +714,6 @@ export function IconEyeOff(props: Props) {
       <path d="M3 3l18 18" />
       <path d="M10.6 6.2A9.6 9.6 0 0 1 12 6.1c6 0 9.5 5.9 9.5 5.9a17 17 0 0 1-2.7 3.3M6.2 7.7A16.7 16.7 0 0 0 2.5 12S6 18.5 12 18.5c1.2 0 2.3-.2 3.3-.6" />
       <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
-    </Svg>
-  );
-}
-
-export function IconSync(props: Props) {
-  return (
-    <Svg {...props}>
-      <path d="M20 8h-6a4 4 0 0 0-4 4v1M4 16h6a4 4 0 0 0 4-4v-1" />
-      <path d="m17 5 3 3-3 3M7 19l-3-3 3-3" />
     </Svg>
   );
 }
