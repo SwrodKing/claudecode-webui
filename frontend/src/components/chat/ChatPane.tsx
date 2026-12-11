@@ -30,7 +30,7 @@ import { sessionToMarkdown } from "../../lib/sessionExport";
 import { copyText } from "../../lib/clipboard";
 import { downloadFile, sessionLogName } from "../../lib/download";
 import { useLocale, useT } from "../../lib/i18n";
-import { BrandMark, IconAlert } from "../common/Icons";
+import { BrandMark, brandMarkWidth, IconAlert } from "../common/Icons";
 import { askConfirm } from "../common/SystemDialogs";
 import { backgroundTasks, subagentsOnly } from "../../lib/backgroundTasks";
 import { runningTool } from "../../lib/process";
@@ -65,6 +65,14 @@ const EMPTY_ITEMS: Item[] = [];
  * 一个新引用，`visibleCommands` 与下游的 `useMemo` 全部失效（菜单高亮也会被重置）。
  */
 const EMPTY_COMMANDS: CommandInfo[] = [];
+
+/**
+ * 新对话页那句口号左侧品牌图标的高度（`pointer-coarse` 下不放大：它和标题同排，
+ * 图标一变大标题那一行就跟着长高、整块居中内容往下走）。
+ *
+ * 变量在这里是因为**同一行里还要留一块等宽的空位**（见下面的 `brandMarkWidth`）。
+ */
+const HERO_MARK_SIZE = 30;
 
 export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleRight }: Props) {
   const t = useT();
@@ -929,12 +937,17 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
         <div className="mx-auto my-auto w-full max-w-[820px]">
           {newChat && (
             <div className="mb-6 flex flex-col items-center gap-2 text-center">
-              <div className="flex items-center gap-2.5">
-                <BrandMark size={30} />
+              <div className="flex items-center justify-center gap-2.5">
+                <BrandMark size={HERO_MARK_SIZE} />
                 {/* 顶栏在没有会话时已经写着产品名，这里再写一遍会重复，所以摆一句口号
                     （对齐 DSH 新对话页的「探索未知之境」）。它不承担信息职责——下面那行
                     副标题只在「还没有授权目录」时出现，其余状态由输入框的占位符说。 */}
                 <span className="text-[21px] font-semibold tracking-tight text-ink">{t("前往思想前沿", "Toward the frontier of thought")}</span>
+                {/* 右侧留一块与左侧图标等宽的空位。要居中看的是**标题**（它得和下面的
+                    输入框、工作区选择器落在同一条中轴上），不是「图标 + 标题」这个整体：
+                    只让整体居中，标题就被图标推右半个图标宽，看上去偏了。这块空位与
+                    左边的图标对称，标题自然回到中轴，图标仍旧贴在它左侧。 */}
+                <span aria-hidden="true" className="shrink-0" style={{ width: brandMarkWidth(HERO_MARK_SIZE) }} />
               </div>
               {/* 副标题只在**真的要说一件事**时出现，而这里只剩一件事：还没有授权目录
                   （不说的话用户不知道要先加一个）。另外两种状态都由别处说，这里一个字

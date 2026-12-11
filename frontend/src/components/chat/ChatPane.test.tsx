@@ -85,6 +85,17 @@ describe("ChatPane 新对话布局", () => {
     expect(screen.getByRole("button", { name: "工作区" })).toBeInTheDocument();
   });
 
+  // 居中看的是**标题**（和下面的输入框同一条中轴），不是「图标 + 标题」整体：
+  // 只让整体居中的话标题会被左侧图标推右半个图标宽。右侧那块等宽空位就是补偿。
+  it("口号标题在中轴上，图标贴在它左侧并留出等宽空位", () => {
+    setup("c1", [conv({ messages: 0 })], [session("c1")]);
+    const row = screen.getByText("前往思想前沿").parentElement as HTMLElement;
+    const [mark, , spacer] = Array.from(row.children) as HTMLElement[];
+    expect(mark.tagName).toBe("IMG");
+    expect(spacer.getAttribute("aria-hidden")).toBe("true");
+    expect(spacer.style.width).toBe(mark.style.width);
+  });
+
   // 历史对话的转录是异步拉回来的：items 暂时为空也不能当成新对话，
   // 否则每次点开旧对话都会先闪一下新对话页。
   it("有消息的对话不显示工作区选择器", () => {
