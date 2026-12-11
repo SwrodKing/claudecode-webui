@@ -59,6 +59,14 @@ export interface SessionBuckets {
   queued: Record<string, unknown>;
   liveTasks: Record<string, unknown>;
   blocked: Record<string, unknown>;
+  /**
+   * 历史分页状态（游标 + **整份轮清单**）。
+   *
+   * 也要按会话 id 清：轮清单里有每一轮的提问 / 回答预览，几十条小对象，随删掉的
+   * 对话线性增长。它还是**语义**问题——底栏「N 轮」读这一格（`lib/turns.totalTurnCount`），
+   * 同一 id 被重新建出来（分叉 / 恢复）时留着旧清单，新对话会一上来就报上一条的轮数。
+   */
+  historyPages: Record<string, unknown>;
 }
 
 /** `SessionBuckets` 的键名清单，供测试与调用方核对「有没有漏一个」。 */
@@ -77,6 +85,7 @@ export const SESSION_BUCKET_KEYS = [
   "queued",
   "liveTasks",
   "blocked",
+  "historyPages",
 ] as const satisfies readonly (keyof SessionBuckets)[];
 
 /**

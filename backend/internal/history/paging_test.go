@@ -400,3 +400,96 @@ func TestMoreBeforeIgnoresLeadingFilteredRows(t *testing.T) {
 		t.Fatal("按轮裁掉了前 3 轮，应当报 MoreBefore")
 	}
 }
+
+// 分页按「用户看得到的轮」切，不是按转录里所有 user 行切。
+//
+// 回归用例（用户截图）：一条 22 轮真对话的转录里夹着 5 条**插话**，后端把插话也
+// 数成轮，于是「尾部 8 轮」的窗口正好落在一条插话上——首屏只装进 7 轮真对话，
+// 发一句话变 8 轮、刷新又回到 7 轮。同类分叉还有本地命令回显、中断标记、
+// `stopped` 的后台通知（本机 513 份转录合计 247 行）。
+//
+// 判据与前端 `lib/transcriptItems.isPromptRow` / `model.isTurnHead` 是同一条规则：
+// **这些行都不新开一轮**，插话靠宿主机记账（`interjections.jsonl`）认。
+func TestPagingCountsOnlyVisibleTurns(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "proj")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := "dddd1111-2222-4333-8444-555555555555"
+	ts := func(i int) string { return fmt.Sprintf("2026-01-01T00:%02d:00Z", i) }
+	user := func(i int, uuid, text string) string {
+		return fmt.Sprintf(`{"type":"user","sessionId":%q,"timestamp":%q,"uuid":%q,"message":{"role":"user","content":[{"type":"text","text":%q}]}}`, id, ts(i), uuid, text)
+	}
+	assistant := func(i int, text string) string {
+		return fmt.Sprintf(`{"type":"assistant","sessionId":%q,"timestamp":%q,"uuid":"a-%d","message":{"role":"assistant","content":[{"type":"text","text":%q}]}}`, id, ts(i), i, text)
+	}
+	// 9 轮真对话，每轮中间夹一条「不是轮首」的 user 行。
+	lines := []string{}
+	for i := 0; i < 9; i++ {
+		lines = append(lines, user(i*3, fmt.Sprintf("u-%d", i), fmt.Sprintf("第 %d 问", i)))
+		lines = append(lines, assistant(i*3, fmt.Sprintf("第 %d 答", i)))
+		switch i % 4 {
+		case 0:
+			// 插话：转录里就是普通 user 行，身份在记账文件里。
+			lines = append(lines, user(i*3+1, fmt.Sprintf("ij-%d", i), fmt.Sprintf("插一句 %d", i)))
+		case 1:
+			// 本地命令回显（`/model` 之类）。
+			lines = append(lines, user(i*3+1, fmt.Sprintf("cmd-%d", i), "<command-name>/model</command-name>\n<command-message>model</command-message>"))
+		case 2:
+			// 中断标记。
+			lines = append(lines, user(i*3+1, fmt.Sprintf("int-%d", i), "[Request interrupted by user]"))
+		case 3:
+			// 被停止的后台任务通知：CLI 之后没有新 init / 正文 / result。
+			lines = append(lines, user(i*3+1, fmt.Sprintf("notif-%d", i),
+				"<task-notification>\n<task-id>x</task-id>\n<status>stopped</status>\n<summary>Background command \"x\" was stopped</summary>\n</task-notification>"))
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 插话记账：没有它，那几条看上去就是普通提问（转录里没有任何可推断的形状）。
+	if err := os.MkdirAll(filepath.Join(dir, id), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var ij strings.Builder
+	for i := 0; i < 9; i += 4 {
+		fmt.Fprintf(&ij, `{"uuid":"ij-%d"}`+"\n", i)
+	}
+	if err := os.WriteFile(filepath.Join(dir, id, interjectionsFile), []byte(ij.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tr, err := LoadTranscriptPage(root, id, ScanOptions{PageTurns: 8})
+	if err != nil {
+		t.Fatalf("LoadTranscriptPage: %v", err)
+	}
+	if len(tr.Turns) != 9 {
+		t.Fatalf("轮清单 %d 条，期望 9（插话 / 命令回显 / 中断标记 / stopped 通知都不算）", len(tr.Turns))
+	}
+	// 窗口里必须**装满** 8 轮：这正是用户报的那条症状（只装进 7 轮）。
+	if got := strings.Count(strings.Join(func() []string {
+		out := make([]string, 0, len(tr.Lines))
+		for _, l := range tr.Lines {
+			out = append(out, string(l))
+		}
+		return out
+	}(), "\n"), `"第 `); got < 8 {
+		t.Fatalf("窗口里只有 %d 条提问行，期望装进 8 轮", got)
+	}
+	// 窗口首行必须是真轮首。
+	if !strings.Contains(string(tr.Lines[0]), "第 1 问") {
+		t.Fatalf("窗口首行不是第 1 轮的轮首：%.120s", string(tr.Lines[0]))
+	}
+	// 而且被排除的那些行**照样要下发**（它们是用户说过的插话 / 中断提示）。
+	joined := ""
+	for _, l := range tr.Lines {
+		joined += string(l)
+	}
+	if !strings.Contains(joined, "插一句 4") {
+		t.Fatal("插话行被整条丢掉了：它只是不新开一轮，内容仍要在窗口里")
+	}
+	if tr.MoreBefore != true {
+		t.Fatal("前面还有第 0 轮，应当报 MoreBefore")
+	}
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeTurnIndex, turnsOf, windowStart } from "./turns";
+import { activeTurnIndex, totalTurnCount, turnsOf, windowStart } from "./turns";
 import type { Item } from "./model";
 
 function user(id: string, text: string, seq: number): Item {
@@ -147,5 +147,67 @@ describe("turnsOf 把唤醒通知当轮锚点", () => {
       wake,
     ]);
     expect(turns.map((t) => t.id)).toEqual(["u1", "w1"]);
+  });
+});
+
+// 底栏「N 轮」取**整份**轮清单，不是数已加载的几轮。
+//
+// 回归用例（用户截图）：一条 22 轮真对话，回放只下发尾部 8 轮，底栏写「8 轮」，
+// 而同一个界面的轨迹面板写「共 22 轮」；只有点「加载更早」翻上去，底栏才一格一格涨。
+// 会话累计 token 早就是整份下发的（`UsageStats`），轮数没跟上。
+describe("totalTurnCount（底栏轮数不受分页影响）", () => {
+  /** 只造轮头，够 `isTurnHead` 认就行。 */
+  function head(id: string, row: number | undefined, seq: number): Item {
+    return { id, seq, ts: 0, kind: "user", text: id, ...(row === undefined ? {} : { row }) };
+  }
+
+  it("有整份轮清单时只认清单长度（哪怕窗口里只有 8 轮）", () => {
+    // 清单 22 轮（行号 3, 60, 118 …），窗口里只有最后 8 轮。
+    const outline = Array.from({ length: 22 }, (_, i) => ({ row: i * 50 }));
+    const windowed = Array.from({ length: 8 }, (_, i) => head(`u${i}`, (14 + i) * 50, i));
+    expect(totalTurnCount(outline, windowed)).toBe(22);
+  });
+
+  it("清单之后新开的轮要补上（否则聊到第 23 轮会停在 22）", () => {
+    const outline = Array.from({ length: 22 }, (_, i) => ({ row: i * 50 }));
+    const items = [
+      ...Array.from({ length: 8 }, (_, i) => head(`u${i}`, (14 + i) * 50, i)),
+      // 新发的一条：还没落盘，没有 row。
+      head("u-new", undefined, 100),
+    ];
+    expect(totalTurnCount(outline, items)).toBe(23);
+  });
+
+  it("已落盘但比清单最后一轮还晚的，也算新轮", () => {
+    const outline = [{ row: 0 }, { row: 50 }];
+    const items = [head("u1", 0, 0), head("u2", 50, 1), head("u3", 200, 2)];
+    expect(totalTurnCount(outline, items)).toBe(3);
+  });
+
+  it("清单里没有行号时不会把回放的轮重复数一遍", () => {
+    // 老后端不给 row：此时拿不到可靠分界，按「不补」处理更安全——
+    // 重复计数（22 变 30）比晚一轮显示（22 → 刷新成 23）更糟。
+    const outline = Array.from({ length: 22 }, () => ({ row: -1 }));
+    const windowed = Array.from({ length: 8 }, (_, i) => head(`u${i}`, i, i));
+    expect(totalTurnCount(outline, windowed)).toBe(22);
+  });
+
+  it("没有整份清单时退回已加载的轮数（刚打开 / 老后端）", () => {
+    const windowed = [head("u1", 0, 0), head("u2", 10, 1)];
+    expect(totalTurnCount(undefined, windowed)).toBe(2);
+    expect(totalTurnCount([], windowed)).toBe(2);
+  });
+
+  it("空对话是 0", () => {
+    expect(totalTurnCount(undefined, [])).toBe(0);
+  });
+
+  it("插话不算一轮（与 turnsOf 同一套锚点）", () => {
+    const outline = [{ row: 0 }];
+    const items: Item[] = [
+      head("u1", 0, 0),
+      { id: "i1", seq: 1, ts: 0, kind: "user", text: "插一句", interjected: true },
+    ];
+    expect(totalTurnCount(outline, items)).toBe(1);
   });
 });

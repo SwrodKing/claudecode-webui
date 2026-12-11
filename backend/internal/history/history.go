@@ -65,7 +65,10 @@ type Session struct {
 }
 
 type transcriptLine struct {
-	Type        string `json:"type"`
+	Type string `json:"type"`
+	// UUID 是 CLI 给这一行写的身份。插话记账（`interjections.jsonl`）里存的就是它，
+	// 判「这一行是不是插话」只认这个（见 `isTurnStartRow`）。
+	UUID        string `json:"uuid"`
 	Cwd         string `json:"cwd"`
 	SessionID   string `json:"sessionId"`
 	Timestamp   string `json:"timestamp"`
@@ -80,7 +83,6 @@ type transcriptLine struct {
 	CustomTitle string `json:"customTitle"`
 	AiTitle     string `json:"aiTitle"`
 	Message     struct {
-		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
 }
@@ -1264,14 +1266,23 @@ func LoadTranscriptPage(projectsDir, id string, opts ScanOptions) (Transcript, e
 	//
 	// 图片外置的落点与会话旁路目录同级（`<project>/<session>/images/`），
 	// 所以 `DeleteTranscript` 删会话目录时它们跟着走、`cloneSidecar` 分叉时跟着复制。
-	tr, err := scanTranscript(f, id, false, newImageStore(filepath.Join(filepath.Dir(path), id)), opts)
+	//
+	// **插话名单必须在扫之前读**：它参与轮切分（插话不新开一轮），而轮切分决定
+	// 分页窗口装几轮。先扫后读的话，「窗口 8 轮里有一条插话」就会变成只有 7 轮真对话——
+	// 用户报的正是「首屏 7 轮、发句话变 8、刷新又回 7」。
+	interjected := loadInterjections(filepath.Dir(path), id)
+	set := make(map[string]bool, len(interjected))
+	for _, u := range interjected {
+		set[u] = true
+	}
+	tr, err := scanTranscript(f, id, false, newImageStore(filepath.Join(filepath.Dir(path), id)), set, opts)
 	if err != nil {
 		return Transcript{}, err
 	}
 	tr.Subagents = mergeAgentCalls(subagentStates(filepath.Dir(path), id), tr.AgentCalls, tr.AgentOutcomes)
 	tr.AgentCalls = nil
 	tr.AgentOutcomes = nil
-	tr.InterjectedUUIDs = loadInterjections(filepath.Dir(path), id)
+	tr.InterjectedUUIDs = interjected
 	return tr, nil
 }
 
@@ -1644,8 +1655,9 @@ func subagentEnded(path string) bool {
 //
 // 三件事一起做，因为都要看同一份文件、同一个行号坐标系：
 //
-//  1. **按轮分组**：一轮从一条 user 行开始（工具回包那条 user 行不算，见
-//     `isToolResultRow`）。60% 的后续轮没有任何新注入——那个空组本身是要承认的事实。
+//  1. **按轮分组**：一轮从一条轮首 user 行开始（判据只有一份，见 `isTurnStartRow`——
+//     工具回包、插话、命令回显、中断标记都不算）。60% 的后续轮没有任何新注入
+//     ——那个空组本身是要承认的事实。
 //  2. **跨轮去重**：一条注入若与**前面任何一轮已经出现过的**同类型正文逐字相同，
 //     就不算新增。依据是 CLI 的增量语义：上下文没变时它压根不重写（下一次
 //     `api-request` 带 `base` 指向上一轮的 shape），写了的都是真变了的东西。
@@ -1893,34 +1905,15 @@ func (s *injectionScanner) observe(attType, role string, rendered []renderedBloc
 	return inj, true
 }
 
-// isToolResultRow 判断一条行是不是工具回包（`content` 里有 `tool_result` 块）。
-//
-// 工具回包也写成 `type:"user"` 的行，但它**不是一轮的开始**：把它当成轮首会让
-// 一次带十个工具调用的回答被切成十轮，「已注入上下文」也就跟着在轮中间冒出来。
-func isToolResultRow(line []byte) bool {
-	var probe struct {
-		Message struct {
-			Content []struct {
-				Type string `json:"type"`
-			} `json:"content"`
-		} `json:"message"`
-	}
-	if err := json.Unmarshal(line, &probe); err != nil {
-		return false
-	}
-	for _, block := range probe.Message.Content {
-		if block.Type == "tool_result" {
-			return true
-		}
-	}
-	return false
-}
-
 // scanTranscript 读一份 jsonl 里可回放的行。
 //
 // keepSidechain 在两种调用里相反：主转录要丢掉 sidechain（那是子代理的话），
 // 而子代理自己的转录文件里每一行都带 isSidechain，正是要保留的内容。
-func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageStore, opts ScanOptions) (Transcript, error) {
+//
+// interjected 是插话 uuid 名单（主转录才非空：`LoadTranscriptPage` 先读
+// `interjections.jsonl` 再扫，见那里的注释）。它参与**轮切分**——插话不新开一轮，
+// 所以必须与前端 `transcriptRows.interjectedPromptRows` 用同一份名单。
+func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageStore, interjected map[string]bool, opts ScanOptions) (Transcript, error) {
 	out := Transcript{ID: id, Lines: make([]json.RawMessage, 0, 128), Rows: make([]int, 0, 128)}
 	// win 累积窗口内容并守住行数 / 字节上限（见 window.go）。
 	win := newWindow(opts)
@@ -1950,6 +1943,7 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageSto
 		calls.observe(line)
 		var meta struct {
 			Type        string `json:"type"`
+			UUID        string `json:"uuid"`
 			IsSidechain bool   `json:"isSidechain"`
 			IsMeta      bool   `json:"isMeta"`
 			Cwd         string `json:"cwd"`
@@ -1983,6 +1977,11 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageSto
 			// 这里只取字节数与角色，正文本身用完就丢——它可能有 100 KB。
 			Rendered     []renderedBlock `json:"rendered"`
 			RenderedRole string          `json:"renderedRole"`
+			// Message 只为轮切分而留：`isTurnStartRow` 要看正文与内容块类型
+			// （插话 / 命令回显 / 中断标记 / 任务通知 / 纯图片提问的判据都在正文上）。
+			Message struct {
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
 		}
 		if err := json.Unmarshal(line, &meta); err != nil {
 			return true
@@ -1995,13 +1994,22 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageSto
 		// 刻度条整体错位。
 		seq := win.seqOf()
 		// 轮首 user 行推进轮号（注入按轮分组，见 `InjectionSet`）。判据与前端
-		// `isPromptRow` 的轮切分对齐：工具回包与 meta / 压缩续接行都不算新一轮——
-		// 用错了会让「有工具调用的那一轮」被切成好几段，界面上一轮变成多轮。
+		// `isPromptRow` / `model.isTurnHead` 的轮切分对齐：工具回包、meta / 压缩续接行、
+		// 插话、本地命令回显、中断标记、`stopped` 的后台通知都不算新一轮——
+		// 用错了会让「有工具调用的那一轮」被切成好几段，界面上一轮变成多轮，
+		// 分页还会按这个错数切窗口（见 `isTurnStartRow` 的注释）。
 		//
 		// **轮清单与注入清单在同一条判据上分叉**：轮清单要整份（含窗口外的轮），
-		// 注入只收窗口内的。`isTurnStart` 是唯一的判据来源，别在两处各写一遍。
-		turnStart := isTurnStartRow(meta.Type, meta.IsMeta, meta.IsCompactSummary,
-			meta.IsVisibleInTranscriptOnly, meta.IsSidechain, line)
+		// 注入只收窗口内的。`isTurnStartRow` 是唯一的判据来源，别在两处各写一遍。
+		turnStart := isTurnStartRow(transcriptLine{
+			Type:                      meta.Type,
+			UUID:                      meta.UUID,
+			IsMeta:                    meta.IsMeta,
+			IsCompactSummary:          meta.IsCompactSummary,
+			IsVisibleInTranscriptOnly: meta.IsVisibleInTranscriptOnly,
+			IsSidechain:               meta.IsSidechain,
+			Message:                   meta.Message,
+		}, interjected)
 		if turnStart {
 			injections.turnStart()
 		}
@@ -2113,11 +2121,85 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageSto
 // 写一遍（漏一条的表现是「有工具调用的那一轮被切成几段」，界面上轮次与用量全错）。
 //
 // 与前端 `lib/transcriptRows.isPromptRow` 是同一条规则的两份镜像：**两边都要改**。
-func isTurnStartRow(typ string, isMeta, isCompactSummary, isVisibleInTranscriptOnly, isSidechain bool, line []byte) bool {
-	if typ != "user" || isMeta || isCompactSummary || isVisibleInTranscriptOnly || isSidechain {
+//
+// **「一轮」的判据必须以界面上看得到的轮为准**。这条曾经只挡了 tool_result / meta /
+// 压缩续接行，而插话、本地命令回显、中断标记、`stopped` 的任务通知在转录里同样是
+// `type:"user"` 的普通行——后端把它们都算成一轮，前端 `model.isTurnHead` 一个都不算。
+// 代价不是数字难看：分页按这个数切（`PageTurns`），切点落在一条插话上，首屏就少了
+// 一轮真对话，刷新前后轮数还会跳（实测 8 轮窗口装进 7 轮真对话，发一句话变 8、
+// 刷新又回 7）。本机 513 份转录里这类"后端算、前端不算"的 user 行有 247 条。
+//
+// 四个额外判据的**数据来源**分两种，别混：
+//   - 插话靠**宿主机记账**（`interjected` 名单，来自 `interjections.jsonl`）。转录里
+//     `priority=now` 与排队投递的 user 行字段完全相同（实测 2.1.330，18/18 一致），
+//     没有任何可推断的形状——前端 `transcriptRows.interjectedPromptRows` 用的是同一份
+//     名单。名单为空（老会话）时一条都不认，插话退化成新一轮（与前端同一取舍）。
+//   - 其余三种是**行本身自带的形状**（`isLocalCommandEcho` / `isInterruptMarker` /
+//     `isTaskNotification` + `opensTurn`），与前端逐字同一套判据。
+func isTurnStartRow(l transcriptLine, interjected map[string]bool) bool {
+	if l.Type != "user" || l.IsMeta || l.IsCompactSummary || l.IsVisibleInTranscriptOnly || l.IsSidechain {
 		return false
 	}
-	return !isToolResultRow(line)
+	// 插话并进当前回合：它不新开一轮（与 `model.isTurnHead` 的 `!interjected` 同一条）。
+	if l.UUID != "" && interjected[l.UUID] {
+		return false
+	}
+	// 内容块形态的判定顺序与前端的 `isPromptRow` 逐条对齐：
+	// 有 tool_result 就不是提问（混排也一样——`applyUser` 对那种行只回填工具卡片，
+	// 不造用户气泡）；只发了图片 / PDF 的提问**是**一轮。
+	var blocks []struct {
+		Type string `json:"type"`
+	}
+	_ = json.Unmarshal(l.Message.Content, &blocks) // 字符串形态解不出来时 blocks 为空
+	hasToolResult, hasBinary := false, false
+	for _, b := range blocks {
+		switch b.Type {
+		case "tool_result":
+			hasToolResult = true
+		case "image", "document":
+			hasBinary = true
+		}
+	}
+	if hasToolResult {
+		return false
+	}
+	if hasBinary {
+		return true
+	}
+	text := stripContinuation(extractText(l.Message.Content))
+	if text == "" {
+		return false
+	}
+	// `/goal <条件>` 的包装行**是**一轮的开始（前端把它还原成气泡），要在
+	// `isLocalCommandEcho` 之前先认领——那条正则同样匹配 `<command-name>` 包装。
+	if _, ok := userInputCommandText(text); ok {
+		return true
+	}
+	// 本地命令回显 / 中断标记 / 附图注解：都不是人说的话，不占一轮。
+	if isLocalCommandEcho(text) || isInterruptMarker(text) || isImageAnnotation(text) {
+		return false
+	}
+	// 后台任务通知：`completed` / `failed` 真的开了新一轮（前端造一条 `wake`，
+	// `isTurnHead` 认它），`stopped` 不会——见 `opensTurn`。
+	if isTaskNotification(text) {
+		return opensTurn(text)
+	}
+	return true
+}
+
+// opensTurn 判定一条 `<task-notification>` 是否**真的开了新一轮**。
+//
+// 与前端 `transcriptRows.opensTurn` 是同一份规则（**两边都要改**）：
+//   - `completed` / `failed` 会：CLI 拿到任务结果后开一轮去回答那个回报；
+//   - `stopped` **不会**（实测 2.1.337）：它来自用户手动停止与「上个会话残留任务」
+//     的补发，两种都没有新 init、没有正文、没有 result；
+//   - 认不出状态时按老行为（算一轮）。
+func opensTurn(text string) bool {
+	status := strings.ToLower(tagText(text, "status"))
+	if status == "" {
+		return true
+	}
+	return status == "completed" || status == "failed"
 }
 
 // externalizeOrKeep 把内联图片换成内容地址；没有图片或没改成时返回原行。
@@ -2165,6 +2247,12 @@ func TailInjections(projectsDir, id string, wantTurns int) ([]InjectionSet, erro
 		return nil, err
 	}
 	defer f.Close()
+	// 插话名单要参与轮切分（见 `isTurnStartRow`）：这里的分组轮号必须与回放
+	// （`scanTranscript`）数出来的是同一套，否则实时补读的注入会被挂到别的轮上。
+	interjected := make(map[string]bool)
+	for _, u := range loadInterjections(filepath.Dir(path), id) {
+		interjected[u] = true
+	}
 	sc := newInjectionScanner(0)
 	total := 0
 	err = scanLines(f, 8<<20, func(line []byte) bool {
@@ -2177,6 +2265,7 @@ func TailInjections(projectsDir, id string, wantTurns int) ([]InjectionSet, erro
 		total++
 		var meta struct {
 			Type                      string `json:"type"`
+			UUID                      string `json:"uuid"`
 			IsSidechain               bool   `json:"isSidechain"`
 			IsMeta                    bool   `json:"isMeta"`
 			IsCompactSummary          bool   `json:"isCompactSummary"`
@@ -2186,12 +2275,25 @@ func TailInjections(projectsDir, id string, wantTurns int) ([]InjectionSet, erro
 			} `json:"attachment"`
 			Rendered     []renderedBlock `json:"rendered"`
 			RenderedRole string          `json:"renderedRole"`
+			Message      struct {
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
 		}
 		if json.Unmarshal(line, &meta) != nil {
 			return true
 		}
-		if meta.Type == "user" && !meta.IsMeta && !meta.IsCompactSummary &&
-			!meta.IsVisibleInTranscriptOnly && !meta.IsSidechain && !isToolResultRow(line) {
+		// **判据只有一份**（`isTurnStartRow`）：这里曾经自己抄了一份「user 且非
+		// meta/sidechain 且非工具回包」，于是插话 / 命令回显 / 中断标记在这里各自
+		// 多算一轮，与回放的轮号对不上。
+		if isTurnStartRow(transcriptLine{
+			Type:                      meta.Type,
+			UUID:                      meta.UUID,
+			IsMeta:                    meta.IsMeta,
+			IsCompactSummary:          meta.IsCompactSummary,
+			IsVisibleInTranscriptOnly: meta.IsVisibleInTranscriptOnly,
+			IsSidechain:               meta.IsSidechain,
+			Message:                   meta.Message,
+		}, interjected) {
 			sc.turnStart()
 		}
 		sc.observe(meta.Attachment.Type, meta.RenderedRole, meta.Rendered, attachmentOf(line), row)
@@ -2807,7 +2909,7 @@ func LoadSubagentTranscript(projectsDir, sessionID, agentID string) (SubagentTra
 	// 子代理转录里的图片也外置：它们落在**主会话**的 `images/` 下（与主转录共用一份
 	// 内容寻址目录），所以 `ImagePath(projectsDir, sessionID, sha)` 对两边都成立，
 	// 删除 / 分叉也只需处理会话目录一处。
-	tr, err := scanTranscript(f, agentID, true, newImageStore(filepath.Join(filepath.Dir(path), sessionID)), ScanOptions{})
+	tr, err := scanTranscript(f, agentID, true, newImageStore(filepath.Join(filepath.Dir(path), sessionID)), nil, ScanOptions{})
 	if err != nil {
 		return SubagentTranscript{}, err
 	}

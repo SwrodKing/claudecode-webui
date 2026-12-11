@@ -30,6 +30,7 @@ function bucketsWith(sid: string, value: unknown = 1): SessionBuckets {
     queued: one(),
     liveTasks: one(),
     blocked: one(),
+    historyPages: one(),
   };
 }
 
@@ -46,9 +47,9 @@ describe("purgeSessionBuckets", () => {
   });
 
   // 漏一个桶不会报错，只会让内存慢慢涨——所以逐个数一遍，而不是抽样。
-  it("桶清单覆盖 14 个按会话 id 存的状态", () => {
-    expect(SESSION_BUCKET_KEYS).toHaveLength(14);
-    expect(new Set(SESSION_BUCKET_KEYS).size).toBe(14);
+  it("桶清单覆盖 15 个按会话 id 存的状态", () => {
+    expect(SESSION_BUCKET_KEYS).toHaveLength(15);
+    expect(new Set(SESSION_BUCKET_KEYS).size).toBe(15);
   });
 
   // 清单必须与 `SessionBuckets` 的字段完全一致：少一项就等于那个桶永远不清。

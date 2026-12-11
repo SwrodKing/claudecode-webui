@@ -25,6 +25,54 @@ function firstLine(text: string): string {
   return trimmed.length > LABEL_MAX ? `${trimmed.slice(0, LABEL_MAX)}…` : trimmed;
 }
 
+/**
+ * 底栏「N 轮」该报几轮：**整份对话的轮数，不受分页影响**。
+ *
+ * 为什么不能数 `items`（`turnsOf`）：回放只下发尾部几轮（后端 `PageTurns=8`），
+ * `items` 里只有那几轮，于是底栏写着「8 轮」而磁盘上有 22 轮——用户往上翻、
+ * 点「加载更早」才一格一格涨上去。同一个界面里轨迹面板（读整份 `turns`）报的是
+ * 22 轮，两处对不上（用户截图报的正是这个）。会话累计用量早就走的是同一条规矩
+ * （后端 `usage` 整份下发，见 `UsageStats`），轮数没跟上。
+ *
+ * 基准是**整份轮清单**（后端 `turns`，与窗口无关），但清单是「上次拉转录那一刻」
+ * 的快照：这之后新发的消息**不在清单里**。所以还要把本地新开的那几轮补上，
+ * 否则聊到第 23 轮时底栏会一直停在 22（要刷新才动）——那又变成另一种「数不准」。
+ *
+ * 怎么认「清单之后新开的轮」：按**物理行号**比。清单里每一轮都有 `Row`（磁盘上的
+ * 行号），消息流里回放出来的条目也带 `row`（`itemsFromTranscript` 逐条写上的），
+ * 两套是同一个坐标系；行号缺省（本地新插的气泡还没落盘）或**比清单最后一轮还大**
+ * 的，就是清单之后新开的轮。
+ *
+ * **不能拿 `outline.length` 与已加载轮数相加或取大**：清单覆盖整份，窗口内那几轮
+ * 本来就在里面，加了就是重复计数。
+ */
+export function totalTurnCount(
+  outline: readonly { row: number }[] | undefined,
+  items: Item[],
+): number {
+  let live = 0;
+  if (!outline || outline.length === 0) {
+    // 没有整份清单（刚打开、请求在途，或老后端不给这个字段）：只能数已加载的。
+    // 这时会短暂显示窗口内的轮数，清单到了再顶上去——与用量那条路同一档。
+    for (const it of items) if (isTurnHead(it)) live += 1;
+    return live;
+  }
+  // 清单最后一轮的行号：比它还大的轮都不在清单里。
+  let maxRow = -1;
+  for (const turn of outline) {
+    if (typeof turn.row === "number" && turn.row > maxRow) maxRow = turn.row;
+  }
+  // **一行行号都没有时不敢补**：这时没有任何可靠的分界，窗口里那几轮很可能就是
+  // 清单尾部那几轮，补上去等于重复计数（22 变 30，比晚一轮更糟）。宁可让新轮
+  // 等到下次回放，也不要报一个虚高的数。
+  if (maxRow < 0) return outline.length;
+  for (const it of items) {
+    if (!isTurnHead(it)) continue;
+    if (it.row === undefined || it.row > maxRow) live += 1;
+  }
+  return outline.length + live;
+}
+
 /** 每条用户消息算一轮；没有用户消息时返回空数组（不画刻度）。 */
 export function turnsOf(items: Item[]): Turn[] {
   const out: Turn[] = [];

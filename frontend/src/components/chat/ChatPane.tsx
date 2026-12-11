@@ -23,6 +23,7 @@ import { visibleCommands } from "../../lib/commands";
 import { isMinimalMode } from "../../lib/sessionMode";
 import { contentItemCount } from "../../lib/titles";
 import { isTurnHead } from "../../lib/model";
+import { totalTurnCount } from "../../lib/turns";
 import type { Item } from "../../lib/model";
 import { capacityApply, effortApply, effortFor, effortName, findOption, modelOptionsFromSettings } from "../../lib/providerForm";
 import { sessionToMarkdown } from "../../lib/sessionExport";
@@ -89,6 +90,13 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
    * 每次都是一个新引用，`useMemo` 与 zustand 的相等判定双双失效。
    */
   const itemList = useAppStore((s) => (s.activeId ? s.items[s.activeId] : undefined)) ?? EMPTY_ITEMS;
+  /**
+   * **整份**轮清单（与分页窗口无关）：底栏「N 轮」按它算。
+   *
+   * 只订阅当前这条对话的那一格，不是整份 `historyPages`：别的对话翻页时不该让
+   * 这一页重渲染（与 `itemList` 同一条理由）。
+   */
+  const turnOutline = useAppStore((s) => (s.activeId ? s.historyPages[s.activeId]?.turns : undefined));
   const perms = useAppStore((s) => s.perms);
   const inits = useAppStore((s) => s.inits);
   const states = useAppStore((s) => s.states);
@@ -556,14 +564,16 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
    * 挂在 `itemList` 上：流式追加只改数组里最后一条对象，`itemList` 的引用变了，
    * 但这一趟本来就该重算（长度在变）；真正省下的是**别的会话的帧**——
    * `itemList` 现在只订阅当前会话，别的会话动它时这里一次都不进。
+   *
+   * **轮数不在这里数**（见下面那行 `turns`）：它要走整份轮清单，与分页无关。
+   * 工具数与事件数只能数已加载的部分（后端没有整份投影），翻更早的页时会涨——
+   * 这两个数本来就是「这一页里有什么」的性质，不是会话统量。
    */
   const stats = useMemo(() => {
     let tools = 0;
-    let turns = 0;
     let lastResult: UsageSnapshot | undefined;
     for (const it of itemList) {
       if (it.kind === "tool") tools += 1;
-      if (isTurnHead(it)) turns += 1;
       // **最后一条 result 说了算**，哪怕它没带 usage 也要覆盖掉前面那条——
       // 与原来的 `[...itemList].reverse().find(i => i.kind === "result")?.usage`
       // 逐字等价。`applyResult` 里 `usage` 是可能为 undefined 的（上游没给数），
@@ -571,7 +581,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
       // 底栏就会显示一份已经过时的用量。
       if (it.kind === "result") lastResult = it.usage;
     }
-    return { tools, turns, events: itemList.length, lastResultUsage: lastResult };
+    return { tools, events: itemList.length, lastResultUsage: lastResult };
   }, [itemList]);
 
   // 用量只显示 CLI 真的给出的数字（换算与文案见 UsageStats / lib/usage）。
@@ -596,8 +606,13 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   // 它并进当前回合，算进去的话底栏写着「2 轮」、右侧刻度却只有一格。
   // **后台任务的唤醒通知算一轮**：CLI 自己就这么记（turnPosition.turnIndex 递增），
   // 不算的话等待子代理的三段会被并进上一轮，底栏轮数与收起行就对不上。
-  // 三格的取数都在上面的 `stats` 里（一趟扫完，见那里的注释）。
-  const { turns, tools, events } = stats;
+  //
+  // **轮数取整份轮清单，不是数已加载的 `items`**（见 `lib/turns.totalTurnCount`）：
+  // 回放只下发尾部几轮，数 `items` 的话底栏永远是「8 轮」，要往上翻才一格一格涨；
+  // 而同一个界面的轨迹面板报的是整份的轮数，两处对不上（用户截图报的正是这个）。
+  // 与「会话累计 token」同一条规矩：能整份下发的整量，就别拿这一页算。
+  const { tools, events } = stats;
+  const turns = useMemo(() => totalTurnCount(turnOutline, itemList), [turnOutline, itemList]);
 
   /**
    * 繁忙时那行提示的措辞：Enter 与 Ctrl/⌘+Enter 各用一档（哪一档在 `busyEnter` 里）。

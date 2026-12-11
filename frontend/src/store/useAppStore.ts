@@ -1598,6 +1598,40 @@ function dropArchiveQueue(id: string) {
  * 本地列表才需要重建。
  */
 /**
+ * 用一次转录响应刷新某条对话的**整份轮清单**，**不动分页游标**。
+ *
+ * 给整份重读的两条路径用（`replayTranscript` / `refreshHistoryAfterAttach`）：它们
+ * 拉的就是默认尾部窗口，「已加载到哪一行」（`before` / `more`）与本地那份可能已经
+ * 不同了（用户可能翻过更早的页），覆盖游标会让「加载更早」重复拉同一段。
+ * 只借它的 `turns`——那是整份的，与窗口无关，刷新它只为让底栏的轮数跟得上。
+ *
+ * 之前没有这一格（`historyPages[sid]` 只在 `openConversation` 第一次回放时写）：
+ * 断线重连 / resync 之后轮数会退回「已加载的几轮」，与用量同一条毛病的另一面。
+ */
+function withTurns(
+  pages: Record<string, HistoryPage>,
+  id: string,
+  tr: TranscriptPayload,
+): Record<string, HistoryPage> {
+  const prev = pages[id];
+  // **空清单不覆盖已有的**：转录刚建、第一次请求还没落盘时 `turns` 会缺席或为空，
+  // 用它顶掉手里那份整份清单，底栏轮数会从 22 掉回 0。
+  const turns = tr.turns && tr.turns.length > 0 ? tr.turns : prev?.turns ?? [];
+  if (!prev) {
+    return {
+      ...pages,
+      [id]: {
+        before: tr.first_row ?? 0,
+        more: Boolean(tr.more_before),
+        turns,
+        loading: false,
+      },
+    };
+  }
+  return { ...pages, [id]: { ...prev, turns } };
+}
+
+/**
  * 从一次**分页**转录响应折出用量快照。
  *
  * 两个来源分工明确：
@@ -1641,6 +1675,10 @@ async function replayTranscript(id: string, get: () => AppState): Promise<void> 
         : base;
     useAppStore.setState((s) => ({
       items: { ...s.items, [id]: mergeReplayed(next, s.items[id] ?? [], true) },
+      // **轮清单跟着一起更新**：底栏「N 轮」读它（`lib/turns.totalTurnCount`），
+      // 不更新的话断线重连 / resync 之后轮数会退回「已加载的几轮」——那正是
+      // 「刷新之后轮数又变了」的另一半（见 `HistoryPage` 的注释）。
+      ...(tr.turns ? { historyPages: withTurns(s.historyPages, id, tr) } : {}),
       ...(snap ? { usage: { ...s.usage, [id]: snap } } : {}),
     }));
   } catch {
@@ -1694,6 +1732,9 @@ async function refreshHistoryAfterAttach(id: string, floor: number): Promise<voi
         // 消息，不是「上一轮留下的光标」。收掉它的话，同一段正文被转录里的完整版本
         // 顶掉之前会先闪一下空白。
         items: { ...s.items, [id]: mergeReplayed(next, s.items[id] ?? []) },
+        // 轮清单同上（见 `withTurns`）：不刷新的话这条路径重读完，底栏轮数会退回
+        // 「已加载的几轮」。
+        ...(tr.turns ? { historyPages: withTurns(s.historyPages, id, tr) } : {}),
         // 磁盘那份为主，本回合刚量到的速度样本保留（与 `replayTranscript` 同一口径）。
         ...(snap
           ? { usage: { ...s.usage, [id]: mergeUsage(snap, s.usage[id]) as UsageSnapshot } }
@@ -3889,6 +3930,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
           queued: { ...s.queued },
           liveTasks: { ...s.liveTasks },
           blocked: { ...s.blocked },
+          historyPages: { ...s.historyPages },
         };
         purgeSession(buckets, id);
         return buckets;
@@ -4121,6 +4163,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         queued: { ...s.queued },
         liveTasks: { ...s.liveTasks },
         blocked: { ...s.blocked },
+        historyPages: { ...s.historyPages },
       };
       purgeSession(buckets, id);
       return buckets;
@@ -4836,6 +4879,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
           usage: dropKey(s.usage, old),
           subagentItems: dropKey(s.subagentItems, old),
           subagentTokens: dropKey(s.subagentTokens, old),
+          // 分页状态跟着丢：新转录是**另一份文件**，旧 id 的游标（`before` 是旧文件的
+          // 行号）对它毫无意义，而轮清单描述的是被清掉的那段对话。留着的话，底栏
+          // 「N 轮」会拿旧对话的整份清单报数（`lib/turns.totalTurnCount` 读它），
+          // 新会话一开始就显示「22 轮」。新转录的回放会重新写这一格。
+          historyPages: dropKey(s.historyPages, old),
           activeId: s.activeId === old ? to : s.activeId,
           sessions: s.sessions.map((x) => (x.id === old ? { ...x, id: to } : x)),
         }));
