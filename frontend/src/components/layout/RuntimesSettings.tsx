@@ -59,7 +59,6 @@ function RuntimeRow({
   title,
   version,
   installed,
-  detail,
   size,
   note,
   job,
@@ -72,7 +71,6 @@ function RuntimeRow({
   title: string;
   version: string;
   installed: boolean;
-  detail: string;
   size: number;
   note?: string;
   job?: RuntimeJobStatus;
@@ -87,6 +85,9 @@ function RuntimeRow({
   const t = useT();
   const running = job?.running ?? false;
   const failed = !running && job?.phase === "error" && Boolean(job.error);
+  // 只写占用与说明，不写绝对路径：装到哪个目录是部署细节，界面上没人用得上，
+  // 长路径还会把手机上的这一行折成两行、盖住状态。
+  const facts = [installed && size > 0 ? humanSize(size) : "", note ?? ""].filter(Boolean).join(" · ");
   return (
     <div className="rounded-lg border border-line bg-panel/40 px-2.5 py-1.5">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -114,11 +115,7 @@ function RuntimeRow({
           {running ? t("取消", "Cancel") : installLabel}
         </Button>
       </div>
-      <div className="w-full break-words font-mono text-[10px] text-faint">
-        {detail}
-        {installed && size > 0 ? ` · ${humanSize(size)}` : ""}
-        {note ? ` · ${note}` : ""}
-      </div>
+      {facts && <div className="w-full break-words text-[10px] text-faint">{facts}</div>}
       {running && (
         <div className="mt-1.5">
           <div className="h-1 w-full overflow-hidden rounded-full bg-panel-strong">
@@ -214,7 +211,6 @@ export function RuntimesSettings() {
             title="Node.js"
             version={node?.version ?? ""}
             installed={Boolean(node?.installed)}
-            detail={node?.path ?? ""}
             size={node?.size_bytes ?? 0}
             note={node?.version_actual && node.version_actual !== `v${node.version}` ? t(`实测 ${node.version_actual}`, `actual ${node.version_actual}`) : undefined}
             {...row("node", Boolean(node?.installed))}
@@ -223,7 +219,6 @@ export function RuntimesSettings() {
             title="Python"
             version={py ? `${py.py_version}（uv ${py.uv_version}）` : ""}
             installed={Boolean(py?.installed)}
-            detail={py?.path ?? ""}
             size={py?.size_bytes ?? 0}
             {...row("python", Boolean(py?.installed))}
           />
@@ -231,7 +226,6 @@ export function RuntimesSettings() {
             title={t("Python 库（dotx/xlsx/pptx）", "Python libs (docx/xlsx/pptx)")}
             version="python-docx · openpyxl · python-pptx"
             installed={Boolean(py?.venv_installed)}
-            detail={py?.venv ?? ""}
             size={0}
             note={py?.venv_installed ? undefined : t("模型生成文档需要它", "needed to author documents")}
             {...row("libs", Boolean(py?.venv_installed))}

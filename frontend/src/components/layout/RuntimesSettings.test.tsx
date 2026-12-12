@@ -114,6 +114,13 @@ describe("RuntimesSettings", () => {
     expect(screen.getAllByText("重新安装").length).toBe(2);
   });
 
+  // 装到哪个绝对路径是部署细节：界面上没人用得上，长路径在手机上还会折成两行。
+  it("不显示运行时的绝对路径", () => {
+    useRuntimesStore.setState({ status: status() });
+    const { container } = render(<RuntimesSettings />);
+    expect(container.textContent).not.toContain("/data/runtime");
+  });
+
   // node 实测版本与钉的不一致时要露出来：那是「界面写着 26.15、实际跑别的」。
   it("node 实测版本不符时显示实情", () => {
     const s = status();

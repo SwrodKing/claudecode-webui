@@ -147,6 +147,14 @@ describe("OfficeSettings", () => {
     expect(screen.getByText(/重新点「下载并启用」/)).toBeTruthy();
   });
 
+  // Python 库这一行只说状态与版本，不写 venv 的绝对路径（部署细节，手机上还会折行）。
+  it("Python 库就绪时不显示 venv 路径", () => {
+    mount({ installed: true, backend: "native" });
+    expect(screen.getByText("可用")).toBeTruthy();
+    expect(screen.queryByText(/office-venv/)).toBeNull();
+    expect(screen.getByText(/Python 3\.14\.10/)).toBeTruthy();
+  });
+
   // 字体装好了就该说已安装，且不再挂那条黄色提示。
   it("字体装好时显示版本与占用", () => {
     mount({ installed: true, backend: "native" });

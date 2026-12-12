@@ -270,8 +270,10 @@ export function OfficeSettings() {
                 )}
               </span>
               <div className="w-full break-words font-mono text-[10px] text-faint">
+                {/* 不写 venv 的绝对路径：那是部署细节，界面上没人用得上，
+                    长路径还会把手机上的这一行折成两行。 */}
                 {pyReady
-                  ? `${runtimes?.python.venv ?? ""} · Python ${runtimes?.python.py_version ?? ""}`
+                  ? `Python ${runtimes?.python.py_version ?? ""}`
                   : t("在「设置 → 运行时」里安装（托管 CPython + 那几个库）", "Install under Settings → Runtimes (hosted CPython + libs)")}
               </div>
             </div>
