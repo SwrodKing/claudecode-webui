@@ -294,6 +294,19 @@
       合并时的口径差别必须分清：**消耗类**（`turnInputTokens` / `outputTokens` / `apiMs` /
       `turnGen*`）相加（与 `turnSpans` 的耗时之和同口径），**快照类**（`contextTokens` /
       `cacheHitRate` / `contextWindow`）取新的那份——相加会报出超出窗口的占用。
+    - **轮末的用量与时间渲染在「最新一条过渡正文」下面**（`normalize/assistant.carryTurnUsage`）：
+      `stampTurnUsage` 是在 `result` 到达**那一刻**贴的，而那一刻的最后一条回答**不一定就是
+      结论**——CLI 会在同一轮里多次收尾（插话落在工具之间、后台任务收尾后接着跑），
+      result 之后这一轮还在吐正文。于是当初贴的那条从「结论」变成「过渡正文」，徽标留在
+      半截话下面，而后面真正的结论一条都没有（截图报过）。
+      **贴是一次性的、位置却是会漂的**，所以还要一道「搬」：`carryTurnUsage` 把带用量的
+      那条摘掉、并进**这一轮最后一条有正文、非 `apiError`、非流式**的回答上——
+      判据与 `hiddenReplyIds` / `replyCopy` 完全一致，三处必须同一份，否则会出现
+      「徽标挂的那条被当成过渡正文藏起来了」。
+      它在**两处**跑：`applyResult`（贴完立刻摆正）与 `applyAssistant` 的返回处（新正文
+      一落地就搬）。只在渲染层搬是不够的——消息流本身要自洽，回放/合并才不会被
+      一条「位置错的徽标」带偏。
+      搬运必须**幂等、且只在真的需要时造新数组**：流式输出时每一帧都会进来一次。
   - **回放的轮末用量不能按 `ts` 精确匹配「回答」**（`normalize/transcript.attachTurnUsage`）：
     `TranscriptTurn.ts` 是该轮**最后一条 `assistant` 行**的时刻，而那一行经常是 `tool_use`
     ——那条时刻落在工具卡片上，列表里没有任何 `assistant` 带这个 `ts`，于是整轮的「本轮

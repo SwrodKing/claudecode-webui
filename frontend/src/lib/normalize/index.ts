@@ -37,8 +37,9 @@ export {
 } from "./transcript";
 export type { TranscriptTurn } from "./transcript";
 
-// `stampTurnUsage` 由 `applyResult` 内部调用，导出是给单测用的（「交棒不贴用量」那条）。
-export { stampTurnUsage } from "./assistant";
+// `stampTurnUsage` / `carryTurnUsage` 由 `applyResult` / `applyAssistant` 内部调用，
+// 导出是给单测用的（「交棒不贴用量」「徽标跟着搬到新正文」那几条）。
+export { carryTurnUsage, stampTurnUsage } from "./assistant";
 
 // 这几条判定原本就定义在归一化模块里，挪到 `transcriptRows.ts` 是为了让 `usage.ts` 也能
 // 共用同一份（它不能反向 import，会成环）。对外仍然从归一化入口导出，调用方不用改。

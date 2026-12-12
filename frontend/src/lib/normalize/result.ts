@@ -8,7 +8,7 @@ import { isInterruptMarker } from "../transcriptRows";
 
 import { type UsageSnapshot, applyUsageMessage } from "../usage";
 
-import { stampTurnUsage } from "./assistant";
+import { stampTurnUsage, carryTurnUsage } from "./assistant";
 
 import { type Raw, nextId, seqOf, stripAnsi } from "./raw";
 
@@ -122,8 +122,11 @@ export function applyResult(items: Item[], m: Raw, at: number, usageHint?: Usage
     settled.length,
   );
   const out = stampTurnUsage(settled, { durationMs, usage }, { handoff });
+  // 贴的位置只保证「结果到达那一刻的最后一条回答」；这一轮随后再吐正文时，它就成了
+  // 过渡正文（见 `carryTurnUsage`）。这里先搬一次，`applyAssistant` 每次落地新正文时
+  // 也会再搬。
   return [
-    ...out,
+    ...carryTurnUsage(out),
     {
       id: nextId(),
       seq: seqOf(out),

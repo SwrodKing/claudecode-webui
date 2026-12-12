@@ -233,7 +233,9 @@ export function applyAssistant(items: Item[], m: Raw, at: number): Item[] {
       ...out.slice(thoughtInsertAt),
     ];
   }
-  return out;
+  // **新正文一落地就把用量挪到它身上**（见 `carryTurnUsage`）：`result` 到达时贴的那条
+  // 可能随后变成过渡正文，徽标不能留在那儿。
+  return carryTurnUsage(out);
 }
 
 /**
@@ -336,4 +338,58 @@ function sumUsage(a: UsageSnapshot | undefined, b: UsageSnapshot | undefined): U
     turnGenMs: sum(a.turnGenMs, b.turnGenMs),
     turnGenTokens: sum(a.turnGenTokens, b.turnGenTokens),
   };
+}
+
+/**
+ * 把「本轮用量」从一条回答**搬到这一轮最后一条有正文的回答**上。
+ *
+ * 为什么必须搬：`stampTurnUsage` 是在 `result` 到达那一刻贴的，而**那一刻的最后一条
+ * 回答不一定就是结论**。CLI 会在同一轮里多次收尾（插话落在工具之间、后台任务收尾后
+ * 接着跑），result 之后这一轮还在吐正文——于是当初贴的那条从「结论」变成了「过渡正文」，
+ * 而后面真正的结论没有徽标：用户看到的就是「轮末的用量和时间渲染在最新一条过渡正文下」
+ * （截图报过），而且越往后越偏。
+ *
+ * 判据与 `hiddenReplyIds` / `replyCopy` 完全一致：**最后一条有正文、非 apiError 的
+ * assistant**。只做「搬」不做「算」：没有可搬的就不动（纯工具回合、这一轮还没吐正文），
+ * 也不改变总量——总量仍由 `stampTurnUsage` 负责累加。
+ *
+ * 每次渲染后跑一遍（`MessageList` 的 effect 里），所以它必须是**幂等且只在真的需要时
+ * 造新数组**的：已经在对的位置就原样返回，免得流式输出时每一帧都重建消息流。
+ */
+export function carryTurnUsage(items: Item[]): Item[] {
+  const start = lastTurnStart(items);
+  // 这一轮最后一条有正文的回答（与 `hiddenReplyIds` 同口径）。
+  let target = -1;
+  for (let i = items.length - 1; i >= start; i -= 1) {
+    const it = items[i];
+    if (it.kind !== "assistant" || it.streaming || it.apiError || it.text.trim() === "") continue;
+    target = i;
+    break;
+  }
+  // 这一轮里带了用量、但不在 `target` 上的回答（通常只有一条）。
+  let source = -1;
+  for (let i = start; i < items.length; i += 1) {
+    const it = items[i];
+    if (it.kind === "assistant" && it.turn !== undefined && i !== target) {
+      source = i;
+      break;
+    }
+  }
+  if (source < 0 || target < 0) return items;
+  const out = items.slice();
+  const moved = (items[source] as Extract<Item, { kind: "assistant" }>).turn;
+  out[source] = { ...(items[source] as Extract<Item, { kind: "assistant" }>), turn: undefined };
+  const tail = out[target] as Extract<Item, { kind: "assistant" }>;
+  // 目标上已经有那份（两条 result 累加出来的）时**并进去**，不能覆盖掉。
+  out[target] = {
+    ...tail,
+    turn:
+      tail.turn === undefined
+        ? moved
+        : {
+            durationMs: sumDuration(tail.turn.durationMs, moved?.durationMs),
+            usage: sumUsage(tail.turn.usage, moved?.usage),
+          },
+  };
+  return out;
 }

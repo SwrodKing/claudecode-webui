@@ -19,6 +19,7 @@ import {
   prependSystem,
   stripAnsi,
   subagentFrame,
+  carryTurnUsage,
   stampTurnUsage,
   textOfContent,
 } from "./normalize";
@@ -2270,6 +2271,86 @@ describe("轮末用量贴在哪条回答上", () => {
     });
     // 快照类字段不能被相加：上下文取新的那次请求（2000），不是 3000。
     expect((stamped[0] as Extract<Item, { kind: "assistant" }>).turn?.usage?.contextTokens).toBe(2000);
+  });
+
+  // **用户截图报过的 bug**：轮末的用量与时间渲染在**最新一条过渡正文**下面。
+  //
+  // `stampTurnUsage` 是在 `result` 到达那一刻贴的，而**那一刻的最后一条回答不一定就是
+  // 结论**：CLI 会在同一轮里多次收尾（插话落在工具之间、后台任务收尾后接着跑），
+  // result 之后这一轮还在吐正文——当初贴的那条就从「结论」变成了「过渡正文」，
+  // 而后面真正的结论没有徽标（`carryTurnUsage` 的注释里有完整时序）。
+  it("result 之后这一轮又写了正文：用量跟着搬到新的最后一条回答上", () => {
+    const headers = { role: "assistant" } as const;
+    const say = (text: string) => ({ type: "assistant", message: { role: headers.role, content: [{ type: "text", text }] } });
+    let items = applyCLI([], { type: "user", message: { role: "user", content: "做点事" } }, 1000);
+    items = applyCLI(items, say("过渡一："), 1100);
+    // 这一轮中途收了一次尾（后台任务收尾 / 插话落在工具之间）
+    items = applyCLI(items, {
+      type: "result", subtype: "success", is_error: false, duration_ms: 180_000,
+      usage: { input_tokens: 14_000_000, output_tokens: 700_000 },
+    }, 1200);
+    // 但这一轮没有结束，又接着写正文与工具
+    items = applyCLI(items, say("现在更新坑库文档："), 1300);
+    items = applyCLI(items, {
+      type: "assistant",
+      message: { role: "assistant", content: [{ type: "tool_use", id: "tu_edit", name: "Edit", input: { file_path: "x" } }] },
+    }, 1400);
+    items = applyCLI(items, {
+      type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu_edit", content: "ok" }] },
+    }, 1500);
+    const answers = items.filter((it): it is Extract<Item, { kind: "assistant" }> => it.kind === "assistant");
+    // 徽标只在最后一条（过渡正文上没有）。
+    expect(answers.map((a) => a.turn !== undefined)).toEqual([false, true]);
+    expect(answers[1].turn).toMatchObject({ durationMs: 180_000 });
+    // 真正的收尾再来一条 result：仍然只有一行，数值是两段之和（与收起行同口径）。
+    items = applyCLI(items, {
+      type: "result", subtype: "success", is_error: false, duration_ms: 120_000,
+      usage: { input_tokens: 15_000_000, output_tokens: 800_000 },
+    }, 1600);
+    const final = items.filter((it): it is Extract<Item, { kind: "assistant" }> => it.kind === "assistant");
+    expect(final.filter((a) => a.turn !== undefined)).toHaveLength(1);
+    expect(final[1].turn).toMatchObject({ durationMs: 300_000 });
+    expect(turnSpans(items, true)).toHaveLength(1);
+  });
+
+  // 反过来：这一轮**确实**收尾了（最后一条回答之后没有新正文），徽标就留在它身上。
+  it("收尾之后再没有新正文时徽标不动", () => {
+    let items = applyCLI([], { type: "user", message: { role: "user", content: "问" } }, 1000);
+    items = applyCLI(items, { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "答" }] } }, 1100);
+    items = applyCLI(items, {
+      type: "result", subtype: "success", is_error: false, duration_ms: 9000, usage: { input_tokens: 100, output_tokens: 20 },
+    }, 1200);
+    const answers = items.filter((it): it is Extract<Item, { kind: "assistant" }> => it.kind === "assistant");
+    expect(answers).toHaveLength(1);
+    expect(answers[0].turn).toMatchObject({ durationMs: 9000 });
+  });
+
+  // 搬运本身要幂等、只在真的需要时才造新数组：`applyAssistant` 每一帧都调它，
+  // 每次都重建消息流等于把流式渲染的 memo 全废掉。
+  it("已在正确位置时不改数组引用", () => {
+    const items: Item[] = [
+      { id: "u1", seq: 0, ts: 0, kind: "user", text: "问" },
+      { id: "a1", seq: 0, ts: 0, kind: "assistant", text: "过渡", streaming: false },
+      {
+        id: "a2", seq: 0, ts: 0, kind: "assistant", text: "结论", streaming: false,
+        turn: { durationMs: 9000, usage: { contextTokens: 100, turnInputTokens: 500, outputTokens: 50 } },
+      },
+    ];
+    expect(carryTurnUsage(items)).toBe(items);
+  });
+
+  // 流式中的那条不算「有正文」：光标还在闪，搬过去等于挂在半句话上。
+  it("流式中的回答不接收徽标", () => {
+    const items: Item[] = [
+      { id: "u1", seq: 0, ts: 0, kind: "user", text: "问" },
+      {
+        id: "a1", seq: 0, ts: 0, kind: "assistant", text: "结论", streaming: false,
+        turn: { durationMs: 9000, usage: { contextTokens: 100, turnInputTokens: 500, outputTokens: 50 } },
+      },
+      { id: "a2", seq: 0, ts: 0, kind: "assistant", text: "还在写", streaming: true },
+    ];
+    const out = carryTurnUsage(items);
+    expect(out).toBe(items);
   });
 });
 
