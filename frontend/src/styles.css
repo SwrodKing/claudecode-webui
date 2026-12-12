@@ -397,6 +397,27 @@ pre {
   background: color-mix(in srgb, var(--c-cmd-ink) 50%, transparent);
 }
 
+/* 触屏上把命令区的横向滚动条**整个收掉**。
+ *
+ * 判据：`pointer: coarse` = 没有精确指针（手机 / 平板 / 触摸 WebView）。
+ * 这些环境用 overlay 滚动条：手指划一下滑块会浮出来，淡出要等一会儿；命令是单行、
+ * 横向溢出时滑块会停在大半个视口里（手机上实测：8 CSS px 高、占宽 36%、暗绿
+ * `rgb(43,75,52)` ≈ `--c-cmd-ink` 32% 叠在纯黑底上），看起来像一条「卡住不动的
+ * 进度条」——用户就是这么报的。
+ *
+ * 收掉不是丢功能：命令仍可横向拖（`overflow-x: auto` 照旧），只是不再画那条常显的
+ * 滑块；触屏本来也不靠滚动条定位。桌面（`pointer: fine`）保持原样——那边滑块的
+ * 语义是「右边还藏着一截」，有用。
+ */
+@media (pointer: coarse) {
+  .cmd-scroll {
+    scrollbar-width: none;
+  }
+  .cmd-scroll::-webkit-scrollbar {
+    display: none;
+  }
+}
+
 /* 命令行正文的语法着色基础色。
  *
  * 命令区里的 shiki 分词（`common/CommandSource`）会把行首命令名标成
