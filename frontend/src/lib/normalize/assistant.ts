@@ -353,8 +353,13 @@ function sumUsage(a: UsageSnapshot | undefined, b: UsageSnapshot | undefined): U
  * assistant**。只做「搬」不做「算」：没有可搬的就不动（纯工具回合、这一轮还没吐正文），
  * 也不改变总量——总量仍由 `stampTurnUsage` 负责累加。
  *
- * 每次渲染后跑一遍（`MessageList` 的 effect 里），所以它必须是**幂等且只在真的需要时
- * 造新数组**的：已经在对的位置就原样返回，免得流式输出时每一帧都重建消息流。
+ * **在归一化里跑，不在渲染层跑**。两处入口：`applyResult`（贴完立刻摆正）与
+ * `applyAssistant` 的返回处（新正文一落地就搬）。只搬渲染层是不够的——消息流本身要
+ * 自洽，回放 / `mergeReplayed` / 分叉导出才不会带着一条「位置错的徽标」四处流动。
+ *
+ * 正因为 `applyAssistant` **每一帧流式增量之后都会进来一次**，它必须**幂等、且只在
+ * 真的需要时造新数组**：已经在对的位置就原样返回，否则流式期间每一帧都会重建消息流，
+ * 把 `MessageRow` 的 memo 全废掉。
  */
 export function carryTurnUsage(items: Item[]): Item[] {
   const start = lastTurnStart(items);
