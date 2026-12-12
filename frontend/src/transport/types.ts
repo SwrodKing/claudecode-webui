@@ -585,7 +585,7 @@ export interface PublicSettings {
   /** 子代理递归深度（默认 1 = 关闭嵌套，范围 1–5）；只在会话启动时生效。 */
   subagent_spawn_depth?: number;
   /**
-   * 转录保留期（天，默认 180，范围 1–3650）。
+   * 转录保留期（天，默认 180，范围 30–3650）。
    *
    * 以 `--settings {"cleanupPeriodDays":N}` 交给会话进程，由 claude 按转录文件的
    * **mtime** 清理旧对话；只在会话启动时生效。
@@ -1150,6 +1150,22 @@ export interface OrphanConversation {
   /** 磁盘占用（主转录 + 会话目录整棵树），字节。 */
   size: number;
   messages?: number;
+}
+
+/**
+ * 一条「记录还在、转录已被 claude 的保留期清理掉」的空壳对话。
+ *
+ * 与 `OrphanConversation` **方向相反**：那个是「转录还在、记录已删」，清的是文件；
+ * 这个是「记录还在、转录已没」，清的是记录（`/api/conversations/lost`）。
+ */
+export interface LostConversation {
+  id: string;
+  cwd?: string;
+  title?: string;
+  last_active: string;
+  archived?: boolean;
+  /** 已删除墓碑：用户当年删过，转录也早没了。清掉它不丢任何内容。 */
+  deleted?: boolean;
 }
 
 /** 一个已安装的 claude 版本（/api/claude/status）。 */

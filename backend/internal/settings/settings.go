@@ -139,9 +139,15 @@ func ValidIdleMinutes(m int) bool { return m >= MinIdleMinutes && m <= MaxIdleMi
 //
 // 默认 180 而不是 CLI 的 30：NAS 上这些转录就是用户的对话历史，30 天太短；
 // 上限 3650（十年）是 CLI 文档自己举的例子。
+//
+// **下限取 30（CLI 自己的默认值）而不是 1**：这个设置只增不减才有意义——调小
+// 等于「立刻删掉一批还能用的历史」，而且 CLI 的 sweep 每进程每天只跑一次，
+// 调到 1 天时用户看到的不是「1 天后删」，而是「下一次什么进程启动时，一次删掉
+// 几乎全部转录」。实测代价：一次 5 天窗口扫掉过 567 条真实对话
+// （见坑库 persistence-replay 4.4.2）。要腾空间请用逐条删除，不要用这个旋钮。
 const (
 	DefaultCleanupPeriodDays = 180
-	MinCleanupPeriodDays     = 1
+	MinCleanupPeriodDays     = 30
 	MaxCleanupPeriodDays     = 3650
 )
 
@@ -679,10 +685,12 @@ type Settings struct {
 
 	// CleanupPeriodDays 是转录保留期（天），0 表示用默认值。
 	//
-	// 以 `--settings {"cleanupPeriodDays":N}` 交给**每个会话进程**（CLI 没有别的
-	// 开关，见 DefaultCleanupPeriodDays 的说明）。所以改完对下一次新建会话生效，
-	// 已经跑着的会话里那份值要等它下次启动才换——但 sweep 本来就是每天一次，
-	// 不是需要立刻生效的东西。
+	// **这一个值同时管两条路**（CLI 没有别的开关，见 DefaultCleanupPeriodDays）：
+	//   - 以 `--settings {"cleanupPeriodDays":N}` 交给每个会话进程，改完对下一次
+	//     新建会话生效（已经跑着的那份要等它下次启动才换）；
+	//   - gateway 在保存时把它写进 claude 的用户级 settings.json，管的是用户自己
+	//     开终端跑的 `claude`——sweep 是全局的，两条路说同一个数才不会被 30 天那份
+	//     删掉我们的转录。
 	CleanupPeriodDays int `json:"cleanup_period_days"`
 
 	// TCP 直连访问：默认关闭，端口默认 3141。开启后必须登录（访问密码，无用户名），

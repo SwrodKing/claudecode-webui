@@ -864,11 +864,13 @@ func TestSubagentLimitsDefaultsAndEnv(t *testing.T) {
 	}
 }
 
-// 转录保留期：默认 180、范围 1–3650、改完落盘、越界拒绝、坏配置文件回落默认值。
+// 转录保留期：默认 180、范围 30–3650、改完落盘、越界拒绝、坏配置文件回落默认值。
 //
-// 它最后会以 `--settings {"cleanupPeriodDays":N}` 交给会话进程，而 CLI 对 0 的处理是
-// **拒绝启动**（Number must be greater than 0）——所以「读回来的值永远 ≥1」是本测试
-// 真正要钉住的那一条：手改 settings.json 写个 0 不能让所有会话都起不来。
+// 两条都要钉住：
+//   - **下限 30**（不是 1）：调小等于「下次随便哪个 claude 进程启动时一次删掉一大批
+//     还能用的历史」，实测 5 天窗口扫掉过 567 条真实对话（坑库 4.4.2）；
+//   - **0 与负值必须回落**：CLI 对 0 的处理是拒绝启动（Number must be greater than 0），
+//     手改 settings.json 写个 0 不能让所有会话都起不来。
 func TestCleanupPeriodDaysDefaultsAndValidation(t *testing.T) {
 	s, path := openTemp(t)
 	if got := s.CleanupPeriodDays(); got != DefaultCleanupPeriodDays {
@@ -890,11 +892,16 @@ func TestCleanupPeriodDaysDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("重开后 = %d, want %d", got, want)
 	}
 
-	for _, bad := range []int{0, -1, MaxCleanupPeriodDays + 1} {
+	for _, bad := range []int{0, -1, MinCleanupPeriodDays - 1, MaxCleanupPeriodDays + 1} {
 		v := bad
 		if _, err := s.Apply(Patch{CleanupPeriodDays: &v}); err == nil {
 			t.Fatalf("%d 天应被拒绝", bad)
 		}
+	}
+	// 下限本身必须能存：30 是 CLI 自己的默认值，用户想回到那一档要存得进去。
+	min := MinCleanupPeriodDays
+	if _, err := s.Apply(Patch{CleanupPeriodDays: &min}); err != nil {
+		t.Fatalf("下限 %d 天应被接受: %v", min, err)
 	}
 
 	// 手改配置写出 0 / 负值：读回来必须是默认值，不能让 CLI 拒绝启动。
@@ -903,10 +910,12 @@ func TestCleanupPeriodDaysDefaultsAndValidation(t *testing.T) {
 	if raw.CleanupPeriodDays != DefaultCleanupPeriodDays {
 		t.Fatalf("0 没回落默认: %d", raw.CleanupPeriodDays)
 	}
-	raw.CleanupPeriodDays = -5
-	normalizePreferences(&raw)
-	if raw.CleanupPeriodDays != DefaultCleanupPeriodDays {
-		t.Fatalf("负值没回落默认: %d", raw.CleanupPeriodDays)
+	for _, bad := range []int{-5, MinCleanupPeriodDays - 1} {
+		raw.CleanupPeriodDays = bad
+		normalizePreferences(&raw)
+		if raw.CleanupPeriodDays != DefaultCleanupPeriodDays {
+			t.Fatalf("%d 天没回落默认: %d", bad, raw.CleanupPeriodDays)
+		}
 	}
 }
 

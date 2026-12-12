@@ -62,7 +62,7 @@ describe("设置 → CLI", () => {
     expect(titles[8]).toContain("免审批命令前缀");
   });
 
-  // 保留期是 claude 的 `cleanupPeriodDays`：默认 180、范围 1–3650，落的是
+  // 保留期是 claude 的 `cleanupPeriodDays`：默认 180、范围 30–3650，落的是
   // `cleanup_period_days` 补丁。**0 必须被夹到 1**——CLI 对 0 的处理是拒绝启动，
   // 那会让所有会话都起不来。
   it("转录保留期默认 180，失焦时落补丁", async () => {
@@ -77,7 +77,7 @@ describe("设置 → CLI", () => {
     expect(saveSettings).toHaveBeenCalledWith({ cleanup_period_days: 365 });
   });
 
-  it("转录保留期夹在 1–3650 之间：0 落成 1、过大落成 3650", async () => {
+  it("转录保留期夹在 30–3650 之间：0 落成 30、过大落成 3650", async () => {
     useAppStore.setState({ settings: { cleanup_period_days: 180 } as never });
     const { unmount } = render(<CliSettings />);
     await act(async () => {
@@ -85,7 +85,7 @@ describe("设置 → CLI", () => {
       fireEvent.change(input, { target: { value: "0" } });
       fireEvent.blur(input);
     });
-    expect(saveSettings).toHaveBeenCalledWith({ cleanup_period_days: 1 });
+    expect(saveSettings).toHaveBeenCalledWith({ cleanup_period_days: 30 });
     unmount();
 
     saveSettings.mockClear();

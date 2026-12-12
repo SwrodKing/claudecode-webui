@@ -944,7 +944,10 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 		// 注意完全权限（bypassPermissions）返回 nil —— 它要跳出沙箱才有意义。
 		Sandbox: sandboxFor(permissionMode, abs, sandboxEnabled),
 		// 转录保留期：与沙箱同一份 `--settings`（见 process.Options.CleanupPeriodDays）。
-		// **不要**写成用户 settings.json：那是用户的文件，面板上的一个数值不该改它。
+		// 转录保留期：与沙箱同一份 `--settings`（见 process.Options.CleanupPeriodDays）。
+		// 它**同时**会被写进 claude 的用户级 settings.json（gateway 的
+		// applyUserRetention）：这里带一份是为了让「面板上的值」对这条会话立刻算数，
+		// 而那份文件管的是「用户自己开终端跑 claude」的进程。
 		CleanupPeriodDays: cleanupDays,
 		// 附件目录：文本类附件在消息里只给路径（对齐 dsh），模型要能 Read 到它。
 		// 不加的话，那条路径在会话 cwd 之外——沙箱拦下或每读一次弹审批。

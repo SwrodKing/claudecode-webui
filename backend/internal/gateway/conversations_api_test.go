@@ -1528,3 +1528,216 @@ func TestCreateSessionRejectsUnknownPermissionMode(t *testing.T) {
 		t.Fatalf("code = %d，want 400: %s", rec.Code, rec.Body.String())
 	}
 }
+
+// 回归：claude 的保留期清理掉转录之后，「取消归档」不能把没有转录的条目放回侧栏。
+//
+// 踩过的现场（2026-12-13，CLI 的 cleanupPeriodDays 删了 567 条转录）：
+//   - 有标题的：取消归档后照旧显示——那条记录本来就该看得见（用户认得出是它）；
+//   - 无标题的：取消归档后被列出来、标题回落成「新对话」，点进去才知道转录没了。
+//
+// 根因是幽灵条目过滤把 `Archived` 与 `Pinned` 并列当成「用户动过就放行」——
+// 归档只写在 conversations.json 里，它**不会**让一条没有转录的对话重新可以 --resume。
+func TestUnarchivedTranscriptLessGhostStaysHidden(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	store := withConversationStore(t, srv)
+	root := srv.d.ProjectsRoot
+
+	// 转录已被 claude 的保留期清掉，只剩元数据（标题为空 = 「新对话」那一类）。
+	ghost := "99999999-1111-4222-8333-444444444444"
+	if err := store.Touch(ghost, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetArchived(ghost, true); err != nil {
+		t.Fatal(err)
+	}
+	// 再取消归档：这正是用户点「取消归档」的动作。
+	if err := store.SetArchived(ghost, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// 有标题的那一类：取消归档后仍然要看得见（用户认得出是它，只是打不开）。
+	titled := "99999999-2222-4333-8444-555555555555"
+	if err := store.Touch(titled, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Rename(titled, "清掉之后还剩标题的对话"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetArchived(titled, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetArchived(titled, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// 归档态仍在时也要挡：侧栏「显示已归档」不该列出这一条。
+	stillArchived := "99999999-3333-4444-8555-666666666666"
+	if err := store.Touch(stillArchived, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetArchived(stillArchived, true); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/conversations", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Conversations []struct {
+			ID       string `json:"id"`
+			Archived bool   `json:"archived"`
+		} `json:"conversations"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, c := range body.Conversations {
+		seen[c.ID] = true
+	}
+	if seen[ghost] {
+		t.Fatalf("取消归档的无标题幽灵条目不该回到侧栏（会显示成「新对话」、点进去报错）")
+	}
+	if seen[stillArchived] {
+		t.Fatalf("仍在归档态的无标题幽灵条目也不该显示")
+	}
+	if !seen[titled] {
+		t.Fatalf("有标题的那条要保留：用户认得出是它，只是打不开")
+	}
+	// 记录一律不删：转录真出现时（或用户改名）它要能自己回来。
+	for _, id := range []string{ghost, titled, stillArchived} {
+		if _, ok := store.Get(id); !ok {
+			t.Fatalf("%s 的元数据不该被顺手删掉", id)
+		}
+	}
+}
+
+// 「记录还在、转录已被 claude 的保留期清理掉」的空壳记录：列出来、能清掉，
+// 但**只清记录、绝不碰磁盘**，且判据在清理那一刻再查一遍。
+func TestLostTranscriptConversationsListAndPurge(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	store := withConversationStore(t, srv)
+	root := srv.d.ProjectsRoot
+
+	// A：无标题（「取消归档后显示成新对话」的那一类）。
+	ghost := "aaaa1111-2222-4333-8444-555555555555"
+	if err := store.Touch(ghost, root); err != nil {
+		t.Fatal(err)
+	}
+	// B：**有标题**——也要列（第一版排除了它，实测漏掉 160 条）。
+	titled := "aaaa1111-2222-4333-8444-666666666666"
+	if err := store.Touch(titled, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Rename(titled, "有标题但没有转录"); err != nil {
+		t.Fatal(err)
+	}
+	// C：**已删除墓碑**——也要列（orphan 接口要求「转录还在」，这些在那儿永远不出现，
+	// 实测漏掉 134 条）。
+	tomb := "aaaa1111-2222-4333-8444-888888888888"
+	if err := store.Touch(tomb, root); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(tomb); err != nil {
+		t.Fatal(err)
+	}
+	// D：有转录 → 不是残骸。
+	realConv := "aaaa1111-2222-4333-8444-777777777777"
+	if err := store.Touch(realConv, root); err != nil {
+		t.Fatal(err)
+	}
+	writeTranscript(t, srv.d.HistoryDir, realConv, root)
+
+	listLost := func() map[string]lostTranscriptEntry {
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/conversations/lost", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET code = %d: %s", rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Lost []lostTranscriptEntry `json:"lost"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		seen := map[string]lostTranscriptEntry{}
+		for _, e := range body.Lost {
+			seen[e.ID] = e
+		}
+		return seen
+	}
+
+	seen := listLost()
+	for _, want := range []string{ghost, titled, tomb} {
+		if _, ok := seen[want]; !ok {
+			t.Fatalf("%s 应当列出来: %v", want, seen)
+		}
+	}
+	if seen[realConv].ID != "" {
+		t.Fatalf("有转录的不是残骸: %v", seen)
+	}
+	if !seen[tomb].Deleted {
+		t.Fatal("墓碑那一类要标出 deleted，界面据此说明「清掉不丢内容」")
+	}
+	if seen[titled].Title != "有标题但没有转录" {
+		t.Fatalf("标题要带出来（界面上用它显示名字）: %+v", seen[titled])
+	}
+
+	// 全部清掉：只删记录，磁盘上的转录一根汗毛不动。
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/conversations/lost/purge", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("purge code = %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, id := range []string{ghost, titled, tomb} {
+		if _, ok := store.Get(id); ok {
+			t.Fatalf("%s 的记录应当被彻底清掉（不是写墓碑）", id)
+		}
+	}
+	if _, ok := store.Get(realConv); !ok {
+		t.Fatal("有转录的那条不该被清")
+	}
+	if !history.TranscriptExists(srv.d.HistoryDir, realConv) {
+		t.Fatal("这个入口绝不能删磁盘上的转录")
+	}
+	if len(listLost()) != 0 {
+		t.Fatalf("清完之后列表应当是空的: %v", listLost())
+	}
+}
+
+// 清理那一刻要**重查判据**：列表拉到一半、用户点清理之间，对话可能已经重新有了
+// 转录（别的设备 --resume 起来了，或它刚被打开）。照着旧列表盲删就是把一条
+// 正在跑的对话从列表里抹掉。
+func TestPurgeLostTranscriptRechecksBeforeDeleting(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	store := withConversationStore(t, srv)
+	root := srv.d.ProjectsRoot
+
+	id := "bbbb1111-2222-4333-8444-555555555555"
+	if err := store.Touch(id, root); err != nil {
+		t.Fatal(err)
+	}
+	// 转录在这之后才出现（模拟「列表拉取之后、点清理之前」的窗口）。
+	writeTranscript(t, srv.d.HistoryDir, id, root)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/conversations/lost/purge", strings.NewReader(`{"ids":["`+id+`"]}`))
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := store.Get(id); !ok {
+		t.Fatal("转录已经回来的对话不该被清掉")
+	}
+	var body struct {
+		Purged []string `json:"purged"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Purged) != 0 {
+		t.Fatalf("不该有任何一条被清: %v", body.Purged)
+	}
+}

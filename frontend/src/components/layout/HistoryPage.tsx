@@ -10,6 +10,7 @@ import { Button } from "../common/Button";
 import { askConfirm } from "../common/SystemDialogs";
 import { IconArchive, IconCheck, IconFolder, IconSearch, IconTrash } from "../common/Icons";
 import { OrphanTranscripts } from "./OrphanTranscripts";
+import { LostConversations } from "./LostConversations";
 
 interface Props {
   /** 回到对话（整页视图没有遮罩，关闭就是回对话区）。 */
@@ -367,8 +368,11 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
             </div>
           );
         })}
-        {/* 老版本软删除留下的残骸：一条都没有时它自己返回 null，不占位置。 */}
+        {/* 两种「不该再占着列表」的残骸，方向相反、各管一边，都一条没有时返回 null：
+            - OrphanTranscripts：老版本软删除留下的**文件**（记录已删、转录还在）；
+            - LostConversations：claude 保留期清理留下的**记录**（转录已删、记录还在）。 */}
         <OrphanTranscripts />
+        <LostConversations />
       </div>
 
       {/* 右键等同于点行内那两颗按钮：统一的 Menu 原语，不在组件里另写一套监听。 */}

@@ -37,6 +37,17 @@ func (s *Server) applySettings(p settings.Patch) (settings.Public, error) {
 	if err != nil {
 		return pub, err
 	}
+	// 转录保留期还要同步进 claude 的用户级 settings.json：`--settings` 只作用于我们
+	// 起的进程，用户自己开终端跑 `claude` 的那个看不到它、会退回 CLI 默认的 30 天，
+	// 而 sweep 是**全局**的——它会把 ccweb 的转录一起按 30 天删掉。
+	// 写失败只影响「终端裸跑的那条路」，不能让面板上的保存失败（见 applyUserRetention）。
+	if p.CleanupPeriodDays != nil {
+		if err := applyUserRetention(s.d.Cfg.ClaudeHome, *p.CleanupPeriodDays); err != nil {
+			// 只记一条：面板上的值已经落进我们自己的 settings.json，会话照常按
+			// `--settings` 跑。写不进去的后果仅是「终端里裸跑 claude 仍按 30 天」。
+			s.log.Printf("同步 claude 用户级 settings.json 失败（终端里直接跑 claude 仍按 CLI 默认保留期）: %v", err)
+		}
+	}
 	// 用量统计的开关同时活在两处：settings.json（持久化、跨重启）与
 	// usagestat.Store（运行期要不要扫描）。只写前者的话，用户打开开关之后
 	// 后台循环仍然按关闭状态空转，界面会一直停在「还没统计」。

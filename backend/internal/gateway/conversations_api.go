@@ -250,8 +250,16 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 		//
 		// `SupersededBy` 非空的额外放行：墓碑记录只存最小信息（见 `Rekey`），
 		// 它的转录可能已被手工清掉，但它就是这条视图存在的理由。
+		//
+		// **`Archived` 与它属于同一条判断的两面，别把它当成「用户动过所以放行」**：
+		// 归档只写在 `conversations.json` 里，它**不会**让一条没有转录的对话重新
+		// 变得可以 --resume。以前这里把 `Archived` 与 `Pinned` 并列放行，结果是
+		// 「取消归档」把一条幽灵条目放回侧栏、显示成「新对话」，点进去才报错
+		// （claude 的保留期清理掉转录之后，这类条目会成批出现：实测一次清理留下
+		// 247 条「无标题 + 已归档」的记录）。`Pinned` 不同——置顶是「我要它排在最前」，
+		// 摆一条点不开的项违背的正是这个意图。
 		if !e.Live && !withTranscript[e.ID] && e.Messages == 0 &&
-			strings.TrimSpace(e.Title) == "" && !e.Pinned && !e.Archived && e.SupersededBy == "" {
+			strings.TrimSpace(e.Title) == "" && !e.Pinned && e.SupersededBy == "" {
 			continue
 		}
 		if e.CreatedAt.IsZero() {
@@ -680,6 +688,174 @@ func (s *Server) handleForkConversation(w http.ResponseWriter, r *http.Request) 
 	// 靠 Touch 落下的元数据 + live 会话进列表）。
 	s.BroadcastConversationsChanged()
 	writeJSON(w, map[string]any{"ok": true, "id": info.ID, "cwd": rec.Cwd})
+}
+
+// lostTranscriptEntry 是一条「记录还在、转录已被删掉」的对话。
+//
+// 它和 `orphanEntry` 是**相反**的两件事，别混：
+//   - orphan：墓碑在（用户删过），转录还在磁盘上 → 要删的是**文件**；
+//   - lost：记录在，转录已经没了 → 要删的是**记录**。
+//
+// 后者是 claude 自己的保留期清理（`cleanupPeriodDays`）造成的：CLI 按转录文件的
+// mtime 删旧 jsonl，而 `conversations.json` 不归它管，于是留下成批「点开是空页」
+// 的记录——实测一次清理留下 567 条。
+//
+// **两类来源都要收**（第一版做窄了，实测 410 条记录里漏掉 294 条）：
+//   - 普通记录：转录被清理掉，记录原样留着（有标题的和没标题的都算）；
+//   - `deleted` 墓碑：用户当年删过、转录也早没了。`orphanConversations` 要求
+//     「转录还在」才列（它要删文件），所以这些**一条都不在那儿出现**，只能靠这里。
+//     墓碑的唯一职责是「挡住列表重新扫出这条」，可它已经没有转录可扫了。
+type lostTranscriptEntry struct {
+	ID string `json:"id"`
+	// Cwd / Title 取自记录本身；标题为空的那一类在侧栏显示成「新对话」。
+	Cwd        string    `json:"cwd,omitempty"`
+	Title      string    `json:"title,omitempty"`
+	LastActive time.Time `json:"last_active"`
+	Archived   bool      `json:"archived,omitempty"`
+	// Deleted 表示这是「已删除墓碑 + 转录也没了」的那一类：清掉它不会丢任何内容
+	// （文件早就不在了），只是把 conversations.json 里一行永远用不到的东西删掉。
+	Deleted bool `json:"deleted,omitempty"`
+}
+
+// lostTranscriptConversations 扫出「有记录、但转录已经不在」的对话。
+//
+// 只有两条排除项，各有一条明确理由：
+//   - **进程还活着**：新建的空对话就是这个状态（转录还没写出来），不是残骸；
+//   - **`superseded_by` 非空**：`/clear` 换 id 时留下的旧 id 墓碑。它挡住
+//     「清空前那条重新回到侧栏」，是**还在起作用**的记录，删了会让两条并列出现。
+//
+// 其余一律列出——**包括有标题的与已删除墓碑**。第一版把「有标题」排除了，理由是
+// 「用户认得出是它，显示成一条打不开的历史比凭空消失好」；但那是**侧栏**的取舍。
+// 这一页是清理页，且界面上标明「转录已被清理」：留着这些记录只会让侧栏与历史页
+// 塞满点不开的行（实测 160 条有标题的空壳 + 134 条已删除墓碑）。
+// 「想看到名字」在这里就能看到——不必靠一条点不开的侧栏行。
+func (s *Server) lostTranscriptConversations() []lostTranscriptEntry {
+	if s.d.Conversations == nil {
+		return nil
+	}
+	haveTranscript := make(map[string]bool)
+	if hist, err := history.List(s.d.HistoryDir); err == nil {
+		for _, h := range hist {
+			haveTranscript[h.ID] = true
+		}
+	}
+	var out []lostTranscriptEntry
+	for _, rec := range s.d.Conversations.List() {
+		// superseded 的墓碑要留着：它挡住「/clear 之前那条重新回到侧栏」。
+		if rec.SupersededBy != "" {
+			continue
+		}
+		if haveTranscript[rec.ID] {
+			continue
+		}
+		// 进程还活着：转录只是还没写出来（新建的空对话就是这个状态），不是残骸。
+		if _, live := s.d.Manager.Get(rec.ID); live {
+			continue
+		}
+		e := lostTranscriptEntry{
+			ID:       rec.ID,
+			Cwd:      rec.Cwd,
+			Title:    rec.Title,
+			Archived: rec.Archived,
+			Deleted:  rec.Deleted,
+		}
+		e.LastActive = rec.LastActive
+		if e.LastActive.IsZero() {
+			e.LastActive = rec.CreatedAt
+		}
+		out = append(out, e)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].LastActive.Equal(out[j].LastActive) {
+			return out[i].LastActive.After(out[j].LastActive)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// handleListLostConversations 列出「记录在、转录已被清理掉」的空壳记录。
+func (s *Server) handleListLostConversations(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]any{"lost": s.lostTranscriptConversations()})
+}
+
+type purgeLostReq struct {
+	// IDs 为空表示「全部清掉」（前端在用户确认「全部清理」时这么发）。
+	IDs []string `json:"ids,omitempty"`
+}
+
+// handlePurgeLostConversations 丢掉这些空壳记录（只删元数据，磁盘上本来就没有转录）。
+//
+// **与 orphan 的清理方向相反**：那边删文件、删完再丢墓碑；这里只删
+// `conversations.json` 里的记录，**绝不碰磁盘上的转录**——判据就是「转录不存在」，
+// 万一判断错了（比如别的设备刚把它写出来），删记录造成的后果也只是「列表里少一行」，
+// 而删文件是不可撤销的。所以这里连 `history.DeleteTranscript` 都不调。
+//
+// 已删除墓碑（`deleted`）也走这里清：它的转录早就不在，文件没有可删的，
+// 剩下的那一行墓碑只在挡一个已经不存在的转录。
+//
+// 判据在落地的这一刻**再查一遍**：用户点确认到请求到达之间，可能有别的设备
+// 刚打开了这条对话、或它刚被 --resume 起进程写回转录。拿着旧列表盲删等于
+// 把一条刚开始运行的对话从列表里抹掉。
+func (s *Server) handlePurgeLostConversations(w http.ResponseWriter, r *http.Request) {
+	if s.d.Conversations == nil {
+		writeErr(w, "对话存储未启用", http.StatusServiceUnavailable)
+		return
+	}
+	var req purgeLostReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&req); err != nil {
+		writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	// 现算一遍当时的残骸清单，请求里给的 ids 只是「在这份里挑哪些」。
+	current := s.lostTranscriptConversations()
+	byID := make(map[string]lostTranscriptEntry, len(current))
+	for _, e := range current {
+		byID[e.ID] = e
+	}
+	targets := req.IDs
+	if len(targets) == 0 {
+		for _, e := range current {
+			targets = append(targets, e.ID)
+		}
+	}
+	var purged []string
+	var failed []map[string]string
+	for _, id := range targets {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := byID[id]; !ok {
+			// 已经不在残骸里（转录回来了 / 起了进程 / 已被别处清掉）：什么都不做。
+			// 前端可能拿着一份稍旧的列表点进来，那种情况下「跳过」是对的。
+			continue
+		}
+		rec, ok := s.d.Conversations.Get(id)
+		if !ok {
+			continue
+		}
+		// **先确认磁盘上真的没有转录**，再删记录。这是本入口全部的免责条件：
+		// 列表算完到这一行之间，别的设备仍可能刚把它写出来（`history.List` 有
+		// mtime 缓存，一次请求内的两次读也可能隔着一轮 --resume）。
+		if history.TranscriptExists(s.d.HistoryDir, id) {
+			failed = append(failed, map[string]string{"id": id, "error": "转录文件又出现了，已跳过"})
+			continue
+		}
+		// 不再用 Delete：它会写墓碑。这里要的是**记录彻底消失**——墓碑的职责是
+		// 「挡住列表重新扫出这条」，而这条本来就没有转录可扫，留个墓碑只会在
+		// conversations.json 里越攒越多（正是这次要清掉的东西）。
+		if err := s.d.Conversations.Purge(id); err != nil && !errors.Is(err, conversation.ErrNotFound) {
+			s.log.Printf("清理无转录记录 %s 失败: %v", rec.ID, err)
+			failed = append(failed, map[string]string{"id": id, "error": err.Error()})
+			continue
+		}
+		purged = append(purged, id)
+	}
+	if len(purged) > 0 {
+		s.BroadcastConversationsChanged()
+	}
+	writeJSON(w, map[string]any{"ok": true, "purged": purged, "failed": failed})
 }
 
 // orphanEntry 是一条「老版本软删除留下的残骸」：有 `deleted` 墓碑，但磁盘上的

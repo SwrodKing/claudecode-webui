@@ -332,6 +332,10 @@ func (s *Server) routes() {
 	// 老版本软删除留下的残骸（墓碑在、转录也还在）：历史记录页底部列出并清理。
 	s.mux.HandleFunc("GET /api/conversations/orphans", s.authed(s.handleListOrphanConversations))
 	s.mux.HandleFunc("POST /api/conversations/orphans/purge", s.authed(s.handlePurgeOrphanConversations))
+	// 反过来的那一种（记录在、转录已被 claude 的保留期清理掉）：清的是**记录**。
+	// 与上面两条方向相反，所以是两个入口、两种确认文案——不要合并成一个「清理」。
+	s.mux.HandleFunc("GET /api/conversations/lost", s.authed(s.handleListLostConversations))
+	s.mux.HandleFunc("POST /api/conversations/lost/purge", s.authed(s.handlePurgeLostConversations))
 	s.mux.HandleFunc("POST /api/conversations/fork", s.authed(s.handleForkConversation))
 	// 附件字节（上传落盘 + 刷新页面之后把输入框里的附件捡回来）。字节放服务端是因为
 	// localStorage 装不下 5MB 的截图；草稿正文与附件清单仍在浏览器本地。

@@ -37,9 +37,13 @@ const SESSIONS_STEP = 2;
 
 /**
  * 转录保留期的范围（天），与后端 settings.Min/MaxCleanupPeriodDays 对齐。
- * 这一项用输入框而不是 ± 步进（1–3650 太大，见组件里那段说明）。
+ * 这一项用输入框而不是 ± 步进（30–3650 跨度太大，见组件里那段说明）。
+ *
+ * **下限 30 是刻意的**（与 CLI 自己的默认值一致）：调小这个旋钮等于「下一次
+ * 随便哪个 claude 进程启动时，一次删掉一大批还能用的历史」。实测用 5 天窗口
+ * 扫掉过 567 条真实对话（坑库 persistence-replay 4.4.2）。
  */
-const CLEANUP_MIN = 1;
+const CLEANUP_MIN = 30;
 const CLEANUP_MAX = 3650;
 
 /** 把配置里的实际值并进候选档位，避免手改出来的值在下拉里显示成空。 */
@@ -239,7 +243,7 @@ export function CliSettings() {
     });
   };
 
-  // 转录保留期用输入框而不是 ± 步进：范围 1–3650，一档 30 天要点一百多次才从
+  // 转录保留期用输入框而不是 ± 步进：范围 30–3650，一档 30 天要点一百多次才从
   // 默认的 180 挪到十年。与「并发子代理」同一套写法：输入期间只留数字、不夹范围
   // （打「18」想接「0」时被夹成 18 就跳字了），失焦 / 回车时夹，成不了合法值就回填。
   //
@@ -417,16 +421,20 @@ export function CliSettings() {
 
         {/* 转录保留期：claude 自己的 `cleanupPeriodDays`，我们只是把它做成设置项。
             放在「空闲回收」后面是刻意的——两行都是「什么时候清掉东西」，但清的
-            对象不同（一个是常驻进程，一个是磁盘上的转录）。它同时也是这一页
-            「只作用于新建会话」那组的第一个：值是 `--settings` 里的一个键。
+            对象不同（一个是常驻进程，一个是磁盘上的转录）。
+            **这一项同时写两处**：会话进程的 `--settings`（管 ccweb 起的对话）与
+            claude 的用户级 settings.json（管用户在终端里裸跑的 `claude`）。
+            两处必须说同一个数——sweep 是全局的，用跑它那个进程自己那份保留期扫
+            所有 project 目录，只写一处的话裸跑那次会按 CLI 默认的 30 天把这里的
+            转录一起删掉（实测删过 567 条，见坑库 persistence-replay 4.4.2）。
             **清理依据是转录文件的 mtime**，而每条消息追加都会刷新它，所以倒计时
             从「最后一次发消息」起算，不是创建时间——这一点必须写在说明里，
             否则用户会以为「昨天的对话 180 天后一定被删」。 */}
         <SettingRow
           title={t("转录保留期", "Transcript retention")}
           desc={t(
-            `claude 保留对话记录的时长（${CLEANUP_MIN}–${CLEANUP_MAX} 天）。按每条对话最后一次活动的时间算，到期后由 claude 自己清掉；改完对新建会话生效，清理每天最多跑一次。`,
-            `How long claude keeps conversation records (${CLEANUP_MIN}–${CLEANUP_MAX} days), counted from each conversation's last activity. claude deletes them when due; changes apply to new sessions, and the sweep runs at most once a day.`,
+            `claude 保留对话记录的时长（${CLEANUP_MIN}–${CLEANUP_MAX} 天），按每条对话最后一次活动的时间算。会同时写进 claude 的 settings.json，终端里直接跑的 claude 也按它清理；改完对新建会话生效，清理每天最多跑一次。`,
+            `How long claude keeps conversation records (${CLEANUP_MIN}–${CLEANUP_MAX} days), counted from each conversation's last activity. Also written to claude's own settings.json so a claude run from a terminal uses the same window; changes apply to new sessions, and the sweep runs at most once a day.`,
           )}
         >
           <div className="flex items-center gap-1.5">
