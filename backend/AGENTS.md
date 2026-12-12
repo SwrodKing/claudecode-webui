@@ -31,11 +31,11 @@ internal/project     工作目录枚举/校验、目录浏览器
 internal/workspace   授权目录 + 当前工作区（workspaces.json）
 internal/conversation 对话元数据（conversations.json：归档/置顶/删除/重命名/最近活跃）
 internal/attachstore  附件字节：内容寻址（sha256）+ 按草稿键记引用，让「刷新页面之后
-                     输入框里的附件还在」（清单在浏览器 localStorage）。文本类附件还会
-                     在 `files/<sha>/<原名>` 建一个硬链接，消息里只给路径让模型自己
-                     Read（`EnsureReadable` / `FileLeafName` / `Pin`，对齐 dsh）。
-                     **发出去的文本附件由 `Pin` 登记 `sent:` 永久引用**，前端 Unref
-                     草稿键之后字节仍在（路径与转录同寿）。**不自动清理**
+                     输入框里的附件还在」（清单在浏览器 localStorage）。**三类附件都会**
+                     在 `files/<sha>/<原名>` 建一个硬链接（`EnsureReadable` / `FileLeafName`）：
+                     文本与 PDF 的路径**替代**内容，图片的路径是内联之外的旁注。
+                     **发出去的附件由 `Pin` 登记 `sent:` 永久引用**，前端 Unref 草稿键之后
+                     字节仍在（路径与转录同寿）。**不自动清理**
                      （附件进了消息正文之后与转录同寿，TTL 会留下指向不存在路径的指令）；
                      清理交给用户在「设置 → 附件」里做，见 `ListAll` / `Delete` /
                      `DeleteOrphans`

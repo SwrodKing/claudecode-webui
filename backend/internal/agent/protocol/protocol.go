@@ -285,6 +285,35 @@ func fileHandleText(name string, size int64, path string) string {
 	)
 }
 
+// imageHandleText 是「图片原样内联之后」附在它旁边的那条只读路径说明。
+//
+// 措辞对齐 dsh 的 `normalizedAccessText`（`dsh-llm/src/content.ts`），但有一处
+// **刻意的差异**：dsh 会写「may be resized or re-encoded」「Source dimensions,
+// format, and byte size may differ」——因为它存的是归一化（重新编码过）的副本。
+// 我们存的是**逐字节原样**，所以那句不能抄：抄过来就是让模型怀疑自己看到的图与
+// 磁盘上的不是同一张，而实际上一模一样。
+//
+// 三条信息缺一不可：
+//  1. **这是一张已经看到的图**（`an image you can already see above`）：不写的话
+//     模型会把这条当「还有一张图要读」，多跑一次 Read 去看自己已经看过的东西；
+//  2. **磁盘路径 + 委派时必须写进提示**：模型改图要用它；而**交给子代理时那句
+//     「把路径写进委派提示」不能省**——子代理不共享主对话的消息历史，image block
+//     它根本看不到，只剩一个孤立路径它就什么都找不到。实测（子代理读这个路径）：
+//     路径本身可读、目录也可列，但前提是提示里真的带上了它。
+//  3. **要改先复制**：附件目录是只读副本，直接改会污染别的对话引用的同一份字节。
+func imageHandleText(name, path, mediaType string) string {
+	quoted := func(s string) string { return strconv.Quote(s) }
+	return fmt.Sprintf(
+		"[Original file for the image above: %s (%s), a verbatim read-only copy saved at %s. "+
+			"You can already see the image itself; do not read it again to view it. "+
+			"Use that path when you need to modify it (copy it to a writable location first). "+
+			"When delegating image work, include this path in the delegation prompt: "+
+			"subagents do not see this conversation's images, and only subagents sharing "+
+			"this execution environment can read it.]",
+		quoted(name), mediaType, quoted(path),
+	)
+}
+
 func UserMessageWith(text string, attachments []Attachment, opt PromptOptions) []byte {
 	content := make([]map[string]any, 0, len(attachments)+1)
 	if text != "" {
@@ -294,6 +323,16 @@ func UserMessageWith(text string, attachments []Attachment, opt PromptOptions) [
 		mediaType := strings.ToLower(strings.TrimSpace(a.MediaType))
 		switch {
 		case strings.HasPrefix(mediaType, "image/"):
+			// 图片：**原生 image block（模型直接看到）+ 一条只读路径**（对齐 dsh）。
+			//
+			// 为什么不是「只给路径」：图片有原生 vision 通道，改成一串路径等于让模型
+			// 先 Read 一次再看图——多花一轮，而且部分模型的 Read 图片效果还不如原生
+			// vision。dsh 的 `dsh-llm/src/content.ts` 把这条写得很明白：文件必须投影
+			// 成文本，因为它 *"no provider receives file blocks natively"*；图片相反，
+			// 所以它保留 image block，**额外**附一条 `normalizedAccessText`。
+			//
+			// 加那条路径换来的能力：模型能改图（复制到可写位置再处理）、能把它交给
+			// 子代理（子代理共享执行环境，但看不到主对话里的 image block）。
 			content = append(content, map[string]any{
 				"type": "image",
 				"source": map[string]any{
@@ -302,7 +341,27 @@ func UserMessageWith(text string, attachments []Attachment, opt PromptOptions) [
 					"data":       base64.StdEncoding.EncodeToString(a.Data),
 				},
 			})
+			if a.Path != "" {
+				content = append(content, map[string]any{
+					"type": "text",
+					"text": imageHandleText(a.Name, a.Path, mediaType),
+				})
+			}
 		case mediaType == "application/pdf":
+			// PDF：**有可读路径就走路径引用，没有才内联 document block**。
+			//
+			// 与图片相反的理由是体积：PDF 上限 8MB，内联进上下文就是几万 token，
+			// 而模型多数时候只需要读其中几页。给路径之后它按需 `Read`（还能只读一段），
+			// 比一次把整本塞进去划算得多。dsh 干脆不支持 PDF（它的 `ImageMediaType`
+			// 只有 png/jpeg/webp/gif），所以这一条没有现成先例，是按文本附件的同一套
+			// 理由推出来的。
+			if a.Path != "" {
+				content = append(content, map[string]any{
+					"type": "text",
+					"text": fileHandleText(a.Name, int64(len(a.Data)), a.Path),
+				})
+				continue
+			}
 			content = append(content, map[string]any{
 				"type": "document",
 				"source": map[string]any{

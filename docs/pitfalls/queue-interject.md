@@ -142,16 +142,32 @@
   - 发送清空时释放引用用的键必须是**发送那一刻的 `sendKey`**，不是此刻的 `draftKeyRef`：用户可能
     在等 `onSend` 时切走了，按新键释放会去删一个根本没引用过这些字节的草稿。
   - 上传失败一律静默降级（清单里不留那条），草稿照常能用——只是刷新之后那张图没了，退回改造前的行为。
-  - **文本类附件在消息里只给路径，不内联内容**（对齐 dsh 的 `fileHandleText`）：
-    发送时 `decodeAttachments` 把字节存进 `attachstore`，再建一个
-    `files/<sha>/<原名>` 的硬链接，消息里写一段「文件在哪、自己去 Read、要改先复制、
-    没读之前别声称读过」。图片/PDF **不走这条路**——它们有原生 content block，模型
-    直接看到。建别名失败或存储没启用时**静默退回内联**：给一个读不到的路径比多花
+  - **三类附件的路径策略不同，别一刀切**（措辞对齐 dsh 的 `fileHandleText` /
+    `normalizedAccessText`，`dsh-llm/src/content.ts`）：
+    - **文本**：路径**替代**内容（不内联），模型按需 `Read`。内联把整份文件塞进上下文，
+      一次几千 token，而模型多数时候只读其中一段。
+    - **PDF**：同上，有路径就走路径。理由比文本更强——上限 8MB，内联就是几万 token。
+      dsh 干脆不支持 PDF（`ImageMediaType` 只有 png/jpeg/webp/gif），所以这条是按文本
+      的同一套理由推出来的，没有现成先例。
+    - **图片**：**原生 image block 照旧 + 一条只读路径说明**。**不要改成纯路径**：
+      图片有 vision 通道，退化成「先 Read 一次再看图」要多花一轮，而且部分模型的
+      Read 图片效果还不如原生 vision。dsh 的注释把这条讲透了——文件必须投影成文本是
+      因为 *"no provider receives file blocks natively"*，图片相反。
+      那条路径说明的措辞有一处**刻意不抄 dsh**：它写「may be resized or re-encoded /
+      source dimensions may differ」，因为它存的是归一化副本；我们存的是**逐字节原样**，
+      抄过来就是让模型怀疑自己看到的图与磁盘上的不是同一张。另外必须写明
+      「你已经看到这张图了，别再 Read 一遍看它」——不写的话模型会多跑一轮去读它已经
+      看过的东西。
+    发送时 `decodeAttachments` 把字节存进 `attachstore`，再建一个 `files/<sha>/<原名>`
+    的硬链接。建别名失败或存储没启用时**静默退回内联**：给一个读不到的路径比多花
     几个 token 糟得多。模型要能 Read 到那条路径，所以会话启动时要把
     `attachments/files` 加进 `--add-dir`（`manager.SetAddDirs` → `process.Options.AddDirs`），
-    否则沙箱拦下或每读一次弹审批。回放侧两种形态都要认（`normalize/user.ts` 的
-    `FILE_BLOCK_RE` 与 `FILE_HANDLE_RE`）：只认新的，旧对话里那几行内联全文会被当成
-    用户说的话铺在气泡里。
+    否则沙箱拦下或每读一次弹审批。
+  - **回放侧三种形态都要认**（`normalize/user.ts`）：`FILE_BLOCK_RE`（旧的内联
+    `<file name=…>`）、`FILE_HANDLE_RE`（新的路径引用）、`IMAGE_HANDLE_RE`（图片旁注）。
+    只认新的，旧对话里那几行内联全文会被当成用户说的话铺在气泡里；**图片旁注必须整段
+    忽略**——图片已经在气泡里画出来了，再补一行「附件：a.png」是重复信息，而那段是给
+    模型看的英文说明，显示给用户只会让人莫名其妙。
   - **发出去的附件不能释放字节**（这条最容易漏，后果也最重）。两种附件寿命不同：
     图片/PDF 内联进消息，发完字节就没用了；**文本的路径进了消息正文，与转录同寿**。
     所以发送时 `persistFiles([], files, sendKey, true)` 传 `keepBytes`，前端**不 Unref**；

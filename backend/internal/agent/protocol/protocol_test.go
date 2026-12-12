@@ -201,6 +201,7 @@ func TestUserMessage附件走路径引用(t *testing.T) {
 	line := UserMessage("读一下", []Attachment{
 		{Name: "a.txt", MediaType: "text/plain", Data: []byte("SECRET-BODY"), Path: "/data/files/ab/a.txt"},
 		{Name: "b.png", MediaType: "image/png", Data: []byte("png"), Path: "/data/files/cd/b.png"},
+		{Name: "c.pdf", MediaType: "application/pdf", Data: []byte("PDFBODY"), Path: "/data/files/ef/c.pdf"},
 	})
 	var msg struct {
 		Message struct {
@@ -216,7 +217,8 @@ func TestUserMessage附件走路径引用(t *testing.T) {
 	if err := json.Unmarshal(line, &msg); err != nil {
 		t.Fatal(err)
 	}
-	if len(msg.Message.Content) != 3 {
+	// 文本走路径、图片是 image block + 路径说明、PDF 走路径（不再内联 document）。
+	if len(msg.Message.Content) != 5 {
 		t.Fatalf("blocks = %+v", msg.Message.Content)
 	}
 	handle := msg.Message.Content[1].Text
@@ -238,9 +240,34 @@ func TestUserMessage附件走路径引用(t *testing.T) {
 	if !strings.Contains(handle, "Read that path") || !strings.Contains(handle, "Do not claim to have inspected") {
 		t.Fatalf("路径指令缺关键措辞: %s", handle)
 	}
-	// 图片仍走原生 block，Path 不参与。
+	// 图片：原生 image block 照旧（模型直接看到），后面**额外**跟一条只读路径说明。
 	if msg.Message.Content[2].Type != "image" {
 		t.Fatalf("图片块 = %+v", msg.Message.Content[2])
+	}
+	imgNote := msg.Message.Content[3].Text
+	if !strings.Contains(imgNote, "/data/files/cd/b.png") {
+		t.Fatalf("图片的路径说明里没有路径: %s", imgNote)
+	}
+	// 关键措辞：告诉它「你已经看到这张图了，别再 Read 一遍看它」——否则模型会多跑一轮。
+	if !strings.Contains(imgNote, "already see the image") || !strings.Contains(imgNote, "do not read it again") {
+		t.Fatalf("图片的路径说明缺「已看到、别重读」这句: %s", imgNote)
+	}
+	// **委派时要把路径写进提示**：子代理不共享主对话的消息历史，image block 它看不到。
+	// 实测子代理：路径本身可读、目录可列，但前提是提示里真的带上了它。
+	if !strings.Contains(imgNote, "include this path in the delegation prompt") {
+		t.Fatalf("图片的路径说明缺「委派时要带上路径」这句: %s", imgNote)
+	}
+	// PDF 走路径引用：不能内联 document block（8MB 内联太贵）。
+	for _, b := range msg.Message.Content {
+		if b.Type == "document" {
+			t.Fatal("PDF 有路径时不该内联 document block")
+		}
+	}
+	if !strings.Contains(string(line), "/data/files/ef/c.pdf") {
+		t.Fatal("PDF 的路径丢了")
+	}
+	if strings.Contains(string(line), "PDFBODY") {
+		t.Fatal("PDF 内容仍然内联了")
 	}
 }
 

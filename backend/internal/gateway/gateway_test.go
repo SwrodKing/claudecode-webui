@@ -1162,11 +1162,12 @@ func TestDecodeAttachments(t *testing.T) {
 	if len(atts) != 2 || string(atts[0].Data) != "png" || string(atts[1].Data) != "hello" {
 		t.Fatalf("atts = %+v", atts)
 	}
-	// 图片走原生 content block，不需要可读路径。
-	if atts[0].Path != "" {
-		t.Fatalf("图片不该有可读路径: %q", atts[0].Path)
+	// **三种附件都要可读路径**（用法不同，见 `protocol.UserMessageWith`）：
+	// 文本拿它替代内容；图片原生内联之外附一条（改图 / 交给子代理要用）；
+	// PDF 拿它替代 document block（8MB 内联太贵）。
+	if atts[0].Path == "" {
+		t.Fatal("图片应当有可读路径（这次改成对齐 dsh：内联 + 附路径）")
 	}
-	// 文本类拿到可读落盘路径，模型据此 Read（不再内联内容）。
 	if atts[1].Path == "" {
 		t.Fatal("文本附件应当有可读路径")
 	}
@@ -1184,6 +1185,22 @@ func TestDecodeAttachments(t *testing.T) {
 	}
 	if _, err := srv.decodeAttachments("sid-1", []wireAttachment{{Name: "x.txt", MediaType: "text/plain", Data: "不是 base64"}}); err == nil {
 		t.Fatal("非法 base64 应报错")
+	}
+}
+
+// PDF 与图片的分工不同：PDF 有路径时走路径引用（8MB 内联太贵），
+// 图片无论有没有路径都保持原生 image block（模型直接看到）。
+func TestDecodeAttachmentsPDF有路径(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	srv.d.Attachments = attachstore.New(t.TempDir(), 0)
+	atts, err := srv.decodeAttachments("sid-1", []wireAttachment{
+		{Name: "a.pdf", MediaType: "application/pdf", Data: base64.StdEncoding.EncodeToString([]byte("%PDF-1.4"))},
+	})
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(atts) != 1 || atts[0].Path == "" {
+		t.Fatalf("PDF 应当拿到可读路径，得到 %+v", atts)
 	}
 }
 

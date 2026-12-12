@@ -36,6 +36,15 @@ import { applyTaskNotification, isAgentTool, subagentFromResult } from "./task";
 const FILE_BLOCK_RE = /^<file name="([^"]*)">/;
 /** 路径引用的形态；文件名允许含转义引号，所以用非贪婪匹配到 `" (`。 */
 const FILE_HANDLE_RE = /^\[File "(.*?)" \(\d+ bytes\)/;
+/**
+ * 图片的**旁注**（`protocol.imageHandleText`）：图片本身已经内联在消息里了，
+ * 这段只是告诉模型「同一张图的磁盘副本在哪」。
+ *
+ * **回放时必须整段忽略**，既不算正文、也不算附件名：图片已经在气泡里画出来了，
+ * 再补一行「附件：a.png」是重复信息（而且这段是给模型看的英文说明，显示给用户
+ * 只会让人莫名其妙）。
+ */
+const IMAGE_HANDLE_RE = /^\[Original file for the image above:/;
 
 /**
  * 插话广播可以跨过的「刚落地的 result」窗口。
@@ -235,15 +244,21 @@ export function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions 
   // 额外的 text block）。回放历史时没有本地气泡兜底，这里必须自己拼出
   // 「提示词 + 附件名」——否则内联的文件全文会当成用户说的话显示出来。
   const textBlocks = blocks.filter((b) => asRecord(b)?.type === "text");
-  const fileBlocks = textBlocks.filter((b) => fileNameOfBlock(b) !== undefined);
-  const promptBlocks = textBlocks.filter((b) => fileNameOfBlock(b) === undefined);
+  // 图片旁注（见 `IMAGE_HANDLE_RE`）先剔掉：它既不是正文，也不该变成「附件：」。
+  const isImageNote = (b: unknown) => {
+    const text = asRecord(b)?.text;
+    return typeof text === "string" && IMAGE_HANDLE_RE.test(text);
+  };
+  const contentBlocks = textBlocks.filter((b) => !isImageNote(b));
+  const fileBlocks = contentBlocks.filter((b) => fileNameOfBlock(b) !== undefined);
+  const promptBlocks = contentBlocks.filter((b) => fileNameOfBlock(b) === undefined);
   const documentCount = blocks.filter((b) => asRecord(b)?.type === "document").length;
   // 认不出来的图片（url 来源、缺 data）：不能内联渲染，但仍要告诉用户「这里有过一张图」，
   // 否则整条消息会因为既没有正文、也没有可画的图而被丢掉。
   const imageBlockCount = blocks.filter((b) => asRecord(b)?.type === "image").length;
   const unrenderableImages = Math.max(0, imageBlockCount - images.length);
   const attachmentEcho =
-    images.length > 0 || unrenderableImages > 0 || documentCount > 0 || textBlocks.length > 1 || fileBlocks.length > 0;
+    images.length > 0 || unrenderableImages > 0 || documentCount > 0 || contentBlocks.length > 1 || fileBlocks.length > 0;
   if (attachmentEcho) {
     // 空数组不能走 textOfContent：它会把「无可读文本」降级成 JSON 预览（"[]"），
     // 拼出来的气泡就变成 "[]\n附件：a.txt"。

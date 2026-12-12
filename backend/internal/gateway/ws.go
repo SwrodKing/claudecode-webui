@@ -718,10 +718,13 @@ func (s *Server) decodeAttachments(sessionID string, in []wireAttachment) ([]pro
 			return nil, errors.New("附件总大小超过 10MB")
 		}
 		att := protocol.Attachment{Name: name, MediaType: mediaType, Data: data}
-		// 只有文本类走路径引用（图片/PDF 有原生 content block，见上面的说明）。
-		if strings.HasPrefix(mediaType, "text/") {
-			att.Path = s.readableAttachmentPath(sessionID, name, mediaType, data)
-		}
+		// **三种附件都要可读落盘路径**，但用法不同（见 `protocol.UserMessageWith`）：
+		//   - 文本：路径**替代**内容（不内联，模型自己 Read）；
+		//   - 图片：原生 image block **照旧**，路径附在旁边供改图 / 交给子代理；
+		//   - PDF：有路径就**替代** document block（8MB 内联太贵），没有才内联。
+		//
+		// 统一都建别名是为了少一条分支：没有路径时上面三种都会各自退回内联，不会出错。
+		att.Path = s.readableAttachmentPath(sessionID, name, mediaType, data)
 		out = append(out, att)
 	}
 	return out, nil

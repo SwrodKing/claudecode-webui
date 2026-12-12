@@ -426,6 +426,36 @@ describe("附件回显去重", () => {
     expect(items).toHaveLength(1);
   });
 
+  // 图片的旁注（`protocol.imageHandleText`）只是告诉模型磁盘副本在哪；
+  // 图片本身已经内联在消息里，回放时这段必须整段忽略——显示了就是给用户看
+  // 一段莫名其妙的英文，还会多出一行重复的「附件：a.png」。
+  it("图片的路径旁注不进气泡文字，也不变成「附件：」", () => {
+    const note =
+      '[Original file for the image above: "a.png" (image/png), a verbatim read-only ' +
+      'copy saved at "/data/files/ab/a.png". You can already see the image itself; ' +
+      'do not read it again to view it. Use that path when you need to modify it.]';
+    let items: Item[] = [];
+    items = applyCLI(items, {
+      type: "user",
+      message: {
+        role: "user",
+        content: [
+          { type: "text", text: "看看这张图" },
+          { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } },
+          { type: "text", text: note },
+        ],
+      },
+    });
+    expect(items).toHaveLength(1);
+    const user = items[0] as Extract<Item, { kind: "user" }>;
+    // 正文只有用户敲的那句，没有旁注、也没有「附件：」。
+    expect(user.text).toBe("看看这张图");
+    expect(user.text).not.toContain("Original file");
+    expect(user.text).not.toContain("附件：");
+    // 图仍然在气泡里。
+    expect(user.images?.[0]?.name).toBe("image-1.png");
+  });
+
   it("路径引用里的转义引号能还原成真名字", () => {
     const handle =
       '[File "a\\"b.txt" (3 bytes): a verbatim read-only copy is saved at "/x".]';
