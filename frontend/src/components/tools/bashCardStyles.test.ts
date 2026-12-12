@@ -17,8 +17,11 @@ let CSS = "";
 beforeAll(async () => {
   // @ts-expect-error 项目不引 @types/node；运行时 node:fs 在 vitest 里可用（见上）。
   const fs: { readFileSync(p: string, enc: string): string } = await import("node:fs");
-  const proc = (globalThis as unknown as { process: { cwd(): string } }).process;
-  CSS = fs.readFileSync(`${proc.cwd()}/src/styles.css`, "utf-8");
+  // 定位相对**本测试文件**，不依赖 cwd：从仓库根跑 vitest 时 process.cwd() 是
+  // repo 根而不是 frontend/，用 cwd 拼路径会读不到文件。用 import.meta.dirname
+  // 而不是 new URL(…, import.meta.url)——jsdom 下后者抛 "The URL must be of scheme file"。
+  const dir = (import.meta as unknown as { dirname: string }).dirname;
+  CSS = fs.readFileSync(`${dir}/../../styles.css`, "utf-8");
 });
 
 describe("styles.css 命令区滚动条", () => {
