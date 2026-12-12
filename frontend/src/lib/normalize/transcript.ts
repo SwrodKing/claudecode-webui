@@ -225,10 +225,11 @@ const REPLAY_ECHO_WINDOW_MS = 5000;
 /**
  * 转录尾部的这一条与本地新增的头部这一条，是不是同一段内容。
  *
- * 只认三种能**确定**是同一件事的情形（用户气泡与 result 不参与，见下方的原因）：
+ * 只认几种能**确定**是同一件事的情形（用户气泡与 result 不参与，见下方的原因）：
  *   - `tool`：`tool_use_id` 是 CLI 给的，同一条调用只有一个 id；
  *   - `assistant` / `thinking`：正文逐字相同 + 时间接近（同一条消息的写盘时刻与
- *     到达时刻只差几十毫秒）。
+ *     到达时刻只差几十毫秒）；
+ *   - `interrupt`：标记原文与原因逐字相同 + 时间接近。
  */
 function sameReplayed(a: Item, b: Item): boolean {
   switch (a.kind) {
@@ -243,10 +244,32 @@ function sameReplayed(a: Item, b: Item): boolean {
         a.text === b.text &&
         Math.abs(a.ts - b.ts) <= REPLAY_ECHO_WINDOW_MS
       );
+    case "interrupt":
+      /**
+       * 中断标记也要比。
+       *
+       * 它是 CLI 写在**转录里**的一行，而实时帧同时到达浏览器，本地已经落了一条；
+       * 两者的 `ts` 只差几十毫秒，而交界处的判据是「`ts` 晚于转录最后一条」——
+       * 本地那条恰好更晚（转录里是写盘时刻、本地是到达时刻），于是它在合并时被
+       * 当成「转录之后的新条目」接上去，界面上就是**两条「已中断」**。
+       *
+       * 实测触发路径（用户截图报的）：中断一轮 → 重启进程（换档位 / 回收 / 手动
+       * 重开）→ 重连时的 `session.resync` 整份重放转录，而转录末尾正是这条标记。
+       *
+       * 按「标记原文 + 原因 + 时间接近」判：两次**真的**中断（连按 Esc）在
+       * `applyUser` 那边就已经折成一条，且时间差不会落在 5 秒窗里。三种
+       * `reason`（user / session / agent）都参与比较——同一段标记才可能重复。
+       */
+      return (
+        b.kind === "interrupt" &&
+        a.reason === b.reason &&
+        a.marker === b.marker &&
+        Math.abs(a.ts - b.ts) <= REPLAY_ECHO_WINDOW_MS
+      );
     default:
       // user：本机的乐观气泡不能在这里被吞（`applyCLI` 的 `echoAlreadyShown` 管它）；
-      // result / system / interrupt / error：转录里压根没有 result 行，其余几条
-      // 重复出现都是合理内容，按内容比只会误删。
+      // result / system / error：转录里压根没有 result 行，其余几条重复出现都是
+      // 合理内容，按内容比只会误删。
       return false;
   }
 }

@@ -544,6 +544,39 @@ describe("本地命令回显", () => {
     expect(applyCLI([], line as never)).toEqual([]);
   });
 
+  // 回归（用户截图）：中断 → 重启进程 → 再发一条消息之后，刷新界面会冒出一句
+  // `No response requested.`。它是 CLI 写的合成 assistant 行（`model: "<synthetic>"`、
+  // usage 全 0），**从不下发实时流**，所以「刷新前没有、刷新后有」。
+  it("CLI 的合成回答 `No response requested.` 不进消息流", () => {
+    const line = {
+      type: "assistant",
+      message: { role: "assistant", model: "<synthetic>", content: [{ type: "text", text: "No response requested." }] },
+    };
+    expect(applyCLI([], line as never)).toEqual([]);
+  });
+
+  it("真正的回答恰好是这句话时照常显示", () => {
+    // 用户问「你刚才说了什么」时就可能这样：判据必须带 `model: "<synthetic>"`。
+    const line = {
+      type: "assistant",
+      message: { role: "assistant", model: "claude-sonnet-4", content: [{ type: "text", text: "No response requested." }] },
+    };
+    expect(applyCLI([], line as never)).toHaveLength(1);
+  });
+
+  it("合成的报错消息（API Error）不能被当成空回答吞掉", () => {
+    const line = {
+      type: "assistant",
+      isApiErrorMessage: true,
+      message: {
+        role: "assistant",
+        model: "<synthetic>",
+        content: [{ type: "text", text: "API Error: 429 rate limit" }],
+      },
+    };
+    expect(applyCLI([], line as never)).toHaveLength(1);
+  });
+
   it("system 通道的命令回显也丢弃", () => {
     const items = applyCLI([], { type: "system", subtype: "local_command", content: "<local-command-stdout>Set model to `x`</local-command-stdout>" });
     expect(items).toHaveLength(0);
@@ -3270,6 +3303,38 @@ describe("mergeReplayed", () => {
     const local = [user("继续", now + 3)];
     // 转录最后一条是 assistant，与本地那条 user 对不上，逆序对齐在第一步就停。
     expect(mergeReplayed(history, local)).toHaveLength(3);
+  });
+
+  // 回归（用户截图）：中断一轮 → 重启进程 → `session.resync` 整份重放转录，
+  // 界面上出现两条「已中断」。中断标记在实时流与转录里都有，时间只差几十毫秒，
+  // 而「本地 ts 晚于转录最后一条」把本地那条当成了新条目。
+  it("交界处的中断标记只留一条（实时帧 + 转录都有它）", () => {
+    const now = Date.now();
+    const intr = (ts: number): Item => ({
+      id: `i${ts}`,
+      seq: 0,
+      ts,
+      kind: "interrupt",
+      marker: "[Request interrupted by user]",
+      reason: "user",
+    });
+    const history = [user("问题", now - 5000), intr(now)];
+    const merged = mergeReplayed(history, [intr(now + 8)]);
+    expect(merged.filter((i) => i.kind === "interrupt")).toHaveLength(1);
+  });
+
+  it("时间差得远的中断标记不当成重复", () => {
+    const now = Date.now();
+    const intr = (ts: number): Item => ({
+      id: `i${ts}`,
+      seq: 0,
+      ts,
+      kind: "interrupt",
+      marker: "[Request interrupted by user]",
+      reason: "user",
+    });
+    const history = [user("问题", now - 60000), intr(now - 30000)];
+    expect(mergeReplayed(history, [intr(now)]).filter((i) => i.kind === "interrupt")).toHaveLength(2);
   });
 });
 

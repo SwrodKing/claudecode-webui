@@ -94,6 +94,12 @@ func LoadPreview(projectsDir, id string) (Preview, error) {
 			}
 			out.User = truncate(text, previewUserMax)
 		case "assistant":
+			// 合成回答（`No response requested.`）不是模型的回复：拿它当预览，
+			// 侧栏悬浮框里那一栏就写成一句英文，而界面上根本没有这条（见
+			// isSyntheticEmptyReply）。
+			if isSyntheticEmptyReply(l.Message.Model, l.Message.Content) {
+				continue
+			}
 			text := extractText(l.Message.Content)
 			if text == "" {
 				continue
@@ -113,5 +119,6 @@ type previewLine struct {
 	IsVisibleInTranscriptOnly bool   `json:"isVisibleInTranscriptOnly"`
 	Message                   struct {
 		Content json.RawMessage `json:"content"`
+		Model   string          `json:"model"`
 	} `json:"message"`
 }

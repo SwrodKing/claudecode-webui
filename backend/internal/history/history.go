@@ -84,6 +84,8 @@ type transcriptLine struct {
 	AiTitle     string `json:"aiTitle"`
 	Message     struct {
 		Content json.RawMessage `json:"content"`
+		// Model 只用来认出 CLI 的合成行（见 isSyntheticEmptyReply）。
+		Model string `json:"model"`
 	} `json:"message"`
 }
 
@@ -406,6 +408,14 @@ func summarize(path, project string) Session {
 			// 中断标记同理：它不是用户说的话（「先中断、再发消息」的对话会被命名成
 			// “[Request interrupted by user]”），也不该算一条消息。
 			if l.Type == "user" && isInterruptMarker(extractText(l.Message.Content)) {
+				return true
+			}
+			// CLI 那句「没有需要回答的东西」的合成回答（`model: "<synthetic>"` +
+			// `No response requested.`，实测 2.1.346：中断 → 重启进程 → 再发消息时
+			// 它会被写进转录，且**从不下发实时流**）。它不是模型说的话，前端的
+			// `applyAssistant` 已经跳过它——这里不跳过的话，列表里的消息数会比
+			// 界面上多一条，而且侧栏悬浮预览会把「模型回复」显示成这句英文。
+			if l.Type == "assistant" && isSyntheticEmptyReply(l.Message.Model, l.Message.Content) {
 				return true
 			}
 			// 后台任务通知（`<task-notification>`）也是 CLI 注入的 user 行：
@@ -770,6 +780,35 @@ var interruptMarkerRE = regexp.MustCompile(`^\[(?:Request interrupted|Agent call
 // 的对话在列表里会叫 “[Request interrupted by user]”。
 func isInterruptMarker(text string) bool {
 	return interruptMarkerRE.MatchString(strings.TrimSpace(text))
+}
+
+// isSyntheticEmptyReply 判断一条 assistant 行是不是 CLI 那句「没有需要回答的东西」
+// 的合成回答（`model: "<synthetic>"` + 正文 `No response requested.`）。
+//
+// 实测 2.1.346：用户中断一轮 → 进程被重启（换档位 / 空闲回收 / 手动重开）→ 再发
+// 一条消息，CLI 在 resume 之后、回答之前往转录里写这一行（usage 全 0、
+// `madeBy: "other"`）。它**从不下发实时流**，所以前端只会在「刷新 / 重开对话」的
+// 转录回放里见到它——正是用户报的「刷新之后冒出一句 No response requested.」。
+//
+// 判据带 `model == "<synthetic>"`，且**整条消息只有这一个正文块**：真正的回答里
+// 恰好是这句话时照常显示；带 thinking / tool_use 的合成行不是这一种。
+// 前端 `lib/normalize/assistant.ts` 的 `isSyntheticEmptyReply` 是同一份规则，两边都要改。
+func isSyntheticEmptyReply(model string, content json.RawMessage) bool {
+	if model != "<synthetic>" || len(content) == 0 {
+		return false
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	// 字符串形态的 content 不是这种行（这条恒为内容块数组）。
+	if err := json.Unmarshal(content, &blocks); err != nil {
+		return false
+	}
+	if len(blocks) != 1 || blocks[0].Type != "text" {
+		return false
+	}
+	return strings.TrimSpace(blocks[0].Text) == "No response requested."
 }
 
 // taskNotificationRE 匹配 CLI 注入的后台任务通知。
@@ -1979,8 +2018,11 @@ func scanTranscript(r io.Reader, id string, keepSidechain bool, images *imageSto
 			RenderedRole string          `json:"renderedRole"`
 			// Message 只为轮切分而留：`isTurnStartRow` 要看正文与内容块类型
 			// （插话 / 命令回显 / 中断标记 / 任务通知 / 纯图片提问的判据都在正文上）。
+			// `Model` 与 `transcriptLine.Message` 保持同形：`isTurnStartRow` 的入参
+			// 是那个类型，字段对不上就编译不过（它的内容不参与轮切分）。
 			Message struct {
 				Content json.RawMessage `json:"content"`
+				Model   string          `json:"model"`
 			} `json:"message"`
 		}
 		if err := json.Unmarshal(line, &meta); err != nil {
@@ -2277,6 +2319,7 @@ func TailInjections(projectsDir, id string, wantTurns int) ([]InjectionSet, erro
 			RenderedRole string          `json:"renderedRole"`
 			Message      struct {
 				Content json.RawMessage `json:"content"`
+				Model   string          `json:"model"`
 			} `json:"message"`
 		}
 		if json.Unmarshal(line, &meta) != nil {

@@ -229,6 +229,17 @@
   标记按来源分三类（`InterruptItem.reason`）：`user` =「已中断」、`session` =
   「会话已结束，本轮未完成」（重启/回收/删版本时恢复对话，CLI 补写
   `[Request interrupted: …]`，**没人要求停**，不能说成用户中断）、`agent` =「子代理被中断」。
+- **中断之后 CLI 还会写一条合成回答 `No response requested.`，它必须被丢掉**：
+  实测 2.1.346，**中断一轮 → 重启进程（换档位 / 空闲回收 / 手动重开）→ 再发一条
+  消息**，转录里会出现一条 `type:"assistant"` + `model:"<synthetic>"` + 正文
+  `No response requested.` 的行（usage 全 0、`madeBy:"other"`），位置在「已中断」
+  标记与新提问之间。它**从不下发实时流**（同一份转录对照 stdout：一条都没有），
+  所以症状是「刷新之后界面上多出一句英文」——用户截图报的就是这个。
+  判据见 `isSyntheticEmptyReply`（前端 `lib/normalize/assistant.ts`、后端
+  `history.isSyntheticEmptyReply` **两份镜像，两边都要改**：后端那份管列表的
+  消息数与侧栏悬浮预览）。**必须带 `model === "<synthetic>"` 且整条只有一个
+  text 块**：真正的回答里恰好是这句话时（用户问「你刚才说了什么」）照常显示，
+  `isApiErrorMessage` 那类合成行（`API Error: …`）也不能被当成空回答吞掉。
 - **其他终止方式同样要收尾**：① 任何 `result`（成功/失败/中断）到达时都要
   `settleStreaming`，否则没有完整 assistant 消息的回合会留下永远闪的流式光标；
   WS `closed`（进程没了）时 store 也要收尾。② 上游报错时 CLI 先用一条

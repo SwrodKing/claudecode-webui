@@ -18,6 +18,28 @@ import { isTaskCall } from "./task";
 import { isLocalCommandEcho } from "../transcriptRows";
 
 /**
+ * CLI 那句「没有需要回答的东西」的合成回答（`model: "<synthetic>"` +
+ * `No response requested.`）。
+ *
+ * 只认**整条消息就是这一句**、且模型名确实是 `<synthetic>`：真正的回答里
+ * 恰好是这句话时照常显示（用户问「你刚才说的是什么」就可能这样）。
+ *
+ * 后端 `history` 里有一份镜像（列表里的消息数与侧栏悬浮预览也跳过它），两边都要改。
+ */
+export function isSyntheticEmptyReply(model: string, blocks: readonly unknown[]): boolean {
+  if (model !== "<synthetic>") return false;
+  const texts: string[] = [];
+  for (const b of blocks) {
+    const block = asRecord(b);
+    if (!block) return false;
+    // 只允许纯正文块：带 thinking / tool_use 的合成行不是这一种，别误伤。
+    if (block.type !== "text") return false;
+    texts.push(typeof block.text === "string" ? block.text.trim() : "");
+  }
+  return texts.length === 1 && texts[0] === "No response requested.";
+}
+
+/**
  * applyCLI 的调用方式选项。
  *
  * `replay` 表示「这是磁盘上的转录回放」，而不是实时流：**回显去重必须关掉**。
@@ -77,6 +99,22 @@ export function applyAssistant(items: Item[], m: Raw, at: number): Item[] {
   // 回答，result 里还会再给同一段原因——带上标记，result 那边据此不重复。
   // 线上字段只见 camelCase（2.1.327），snake_case 一并认，省得版本换写法时静默失效。
   const apiError = m.isApiErrorMessage === true || m.is_api_error_message === true;
+  // **「没有需要回答的东西」那条合成 assistant 行要丢掉**。
+  //
+  // 场景（实测 2.1.346）：用户中断一轮 → 进程被重启（换档位 / 回收 / 手动重开）→
+  // 再发一条消息。CLI 在 resume 之后、回答之前往转录里写一条
+  // `model: "<synthetic>"` + 正文 `No response requested.` 的 assistant 行
+  // （usage 全 0、`madeBy: "other"`），它在磁盘上排在「已中断」标记与新提问之间。
+  //
+  // 这一行**从不下发到实时流**（同一份转录实测：stdout 里一条都没有），所以症状是
+  // 「刷新之后界面上多出一句 No response requested.」——正是用户报的那条。
+  // 它也不是模型说的话：那句「已中断」已经把同一件事说清楚了，再挂一条英文句子
+  // 只会让人以为是模型回的。
+  //
+  // 判据必须带 `model === "<synthetic>"`：真正的回答里恰好是这句话时（用户问
+  // 「你说的是什么」之类）照常显示。**`apiError` 那类同样带 synthetic 的行不能碰**，
+  // 它们是要显示的失败原因。
+  if (!apiError && isSyntheticEmptyReply(model, blocks)) return items;
 
   // 先把悬着的流式气泡摘掉：完整消息里带着全部内容块，按块顺序重建才能保住 CLI 的
   // 真实顺序（thinking → text → tool_use）。留着它会把正文永远排在思考之前。

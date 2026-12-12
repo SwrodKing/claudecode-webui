@@ -27,5 +27,8 @@ node_modules/
 /.playwright-skill/
 /.ccweb-browser/
 
+# DeepSeek Harness 源码（本机对照用，不进仓库）
+/dsh/
+
 # 参考用的第三方包（`npm pack` 下来的 dsh 等），只在本机对照，不进仓库
 /.dsh-reference/

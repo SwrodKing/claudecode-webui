@@ -1093,6 +1093,27 @@ func TestLoadPreviewReadsTail(t *testing.T) {
 	}
 }
 
+// 回归（用户截图）：中断 → 重启进程 → 再发一条消息之后，转录里会多出一条
+// `model:"<synthetic>"` + `No response requested.` 的合成 assistant 行。
+// 它不是模型的回复：悬浮预览的「回复」一栏不该拿它来填。
+func TestLoadPreviewSkipsSyntheticEmptyReply(t *testing.T) {
+	root := t.TempDir()
+	id := "cccccccc-1111-4222-8333-444444444444"
+	writeJSONL(t, filepath.Join(root, "p", id+".jsonl"),
+		`{"type":"user","message":{"role":"user","content":"第一个问题"}}`,
+		`{"type":"assistant","message":{"role":"assistant","model":"hy4-flash-free","content":[{"type":"text","text":"第一个回答"}]}}`,
+		`{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}`,
+		`{"type":"assistant","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"No response requested."}]}}`,
+	)
+	p, err := LoadPreview(root, id)
+	if err != nil {
+		t.Fatalf("LoadPreview: %v", err)
+	}
+	if p.Assistant != "第一个回答" {
+		t.Fatalf("Assistant = %q（合成行不该顶掉真正的回复）", p.Assistant)
+	}
+}
+
 func TestLoadPreviewOnlyReadsTail(t *testing.T) {
 	root := t.TempDir()
 	id := "bbbbbbbb-1111-4222-8333-444444444444"
@@ -1289,6 +1310,48 @@ func TestListSkipsInterruptMarker(t *testing.T) {
 	}
 	if got[0].Messages != 2 {
 		t.Fatalf("消息数应为 2（中断标记不计），实际 %d", got[0].Messages)
+	}
+}
+
+// CLI 那句「没有需要回答的东西」的合成 assistant 行（`model:"<synthetic>"` +
+// `No response requested.`）不是模型说的话：它既不该计数，也不能当预览的回复。
+// 实测 2.1.346：中断 → 重启进程 → 再发一条消息之后它会被写进转录，而且**从不下发
+// 实时流**（前端 `applyAssistant` 已经跳过它）。
+func TestListSkipsSyntheticEmptyReply(t *testing.T) {
+	root := t.TempDir()
+	writeJSONL(t, filepath.Join(root, "-tmp-work", "se.jsonl"),
+		`{"type":"user","cwd":"/tmp/work","sessionId":"se","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"来点新闻"}}`,
+		`{"type":"user","cwd":"/tmp/work","sessionId":"se","timestamp":"2026-01-01T00:00:01Z","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}`,
+		`{"type":"assistant","cwd":"/tmp/work","sessionId":"se","timestamp":"2026-01-01T00:00:02Z","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"No response requested."}]}}`,
+	)
+	got, err := List(root)
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("应只有一条会话: %v", got)
+	}
+	if got[0].Messages != 1 {
+		t.Fatalf("消息数应为 1（中断标记与合成回答都不计），实际 %d", got[0].Messages)
+	}
+}
+
+func TestIsSyntheticEmptyReply(t *testing.T) {
+	raw := func(s string) json.RawMessage { return json.RawMessage(s) }
+	if !isSyntheticEmptyReply("<synthetic>", raw(`[{"type":"text","text":"No response requested."}]`)) {
+		t.Fatal("合成行应被认出")
+	}
+	// 真正的回答里恰好是这句话：模型名不是 <synthetic>，照常显示。
+	if isSyntheticEmptyReply("claude-sonnet-4", raw(`[{"type":"text","text":"No response requested."}]`)) {
+		t.Fatal("真模型说的这句话不能被吞")
+	}
+	// 合成行但正文是别的（API Error 那类）：那不是这条，要显示。
+	if isSyntheticEmptyReply("<synthetic>", raw(`[{"type":"text","text":"API Error: 429"}]`)) {
+		t.Fatal("合成的报错消息不能被当成空回答")
+	}
+	// 带 thinking / 多个块的合成行不是这一种。
+	if isSyntheticEmptyReply("<synthetic>", raw(`[{"type":"thinking","thinking":"想"},{"type":"text","text":"No response requested."}]`)) {
+		t.Fatal("多块消息不算这一种")
 	}
 }
 
