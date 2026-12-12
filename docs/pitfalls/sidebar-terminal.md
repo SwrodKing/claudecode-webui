@@ -44,6 +44,12 @@
     所在的轮、必要时扩大「最近 N 条」窗口，再滚过去；目标被「仅最终回答」藏掉时退到这一轮
     的轮头。请求**不由消费方清空**（子代理标签里那份 `MessageList` 也是同一个 store 的
     消费者，谁先挂载谁清掉的话主对话就永远收不到这次跳转），只按 seq 去重。
+  - **轮用量有两个来源，别只认 `result`**：实时在 `ResultItem.usage`，而回放**没有
+    `result` 行**（claude 只把 result 写 stdout），整轮用量是 `attachTurnUsage` 从转录
+    assistant 行推出来、贴在**本轮最后一条回答**的 `turn.usage` 上的。`trace.ts` 只读
+    `result` 的表现是「同一轮的入/出实时有、刷新之后整段消失」（用户截图报过）。
+    两条都读、**取先有的那条不相加**（它们是同一批 token 的两种记法）。
+    显示走 `formatTokens`（1.4M / 8.2K），裸数字在轨迹里读不出量级；精确值放 `title`。
 - **浏览器标签是 iframe，不是反向代理 / 不是无头浏览器**（`components/right/BrowserPanel`
   + `lib/browserUrl.ts`）：右侧栏第五张卡片，顶部后退 / 前进 / 刷新 + 地址栏，下面是网页。
   五条口径，别改：

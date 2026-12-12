@@ -12,6 +12,7 @@ import {
 } from "../../lib/trace";
 import type { Item } from "../../lib/model";
 import { sessionRunning } from "../../lib/conversations";
+import { formatTokens } from "../../lib/usage";
 import { useAppStore } from "../../store/useAppStore";
 import { IconChevronRight } from "../common/Icons";
 
@@ -241,9 +242,18 @@ export function TracePanel({ active = true, onJump }: { active?: boolean; onJump
             <span className="tabular-nums">{t(`${turn.subagentCount} 个子代理`, `${turn.subagentCount} subagents`)}</span>
           )}
           {turn.inputTokens ? (
-            <span className="tabular-nums">
-              {t(`入 ${turn.inputTokens}`, `in ${turn.inputTokens}`)} ·{" "}
-              {t(`出 ${turn.outputTokens ?? 0}`, `out ${turn.outputTokens ?? 0}`)}
+            // 与底栏 / 回答下面那行同一个展示口径（`formatTokens`：1.4M、87.2K），
+            // 不做折算的话轨迹上是「入 1403271 · 出 8213」这种读不出量级的裸数字。
+            // 原始值放 `title`，要精确数时悬停可见。
+            <span
+              className="tabular-nums"
+              title={t(
+                `输入 ${turn.inputTokens} · 输出 ${turn.outputTokens ?? 0} tokens（含缓存）`,
+                `in ${turn.inputTokens} · out ${turn.outputTokens ?? 0} tokens (incl. cache)`,
+              )}
+            >
+              {t(`入 ${formatTokens(turn.inputTokens)}`, `in ${formatTokens(turn.inputTokens)}`)} ·{" "}
+              {t(`出 ${formatTokens(turn.outputTokens ?? 0)}`, `out ${formatTokens(turn.outputTokens ?? 0)}`)}
             </span>
           ) : null}
           {!turn.finished && <span className="text-brand">{t("进行中", "running")}</span>}

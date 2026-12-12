@@ -80,7 +80,13 @@ export interface TraceTurn {
    * 让人以为这一轮什么都没干。
    */
   unloaded?: boolean;
-  /** 本轮消耗（`result.usage` 的整轮累计口径；中断/回放时可能没有）。 */
+  /**
+   * 本轮消耗（整轮累计口径：输入含缓存 + 输出）。
+   *
+   * 两个来源（判据见 `traceTurns` 里的 `sawResultUsage` / `sawStamped`）：
+   * 实时取 `result.usage`，回放取 `attachTurnUsage` 贴在最后一条回答上的 `turn.usage`。
+   * 只认前者的话，同一个回合「实时有、刷新之后没了」（用户截图报的）。
+   */
   inputTokens?: number;
   outputTokens?: number;
 }
@@ -188,6 +194,12 @@ export function traceTurns(
     let subagentCount = 0;
     let inputTokens: number | undefined;
     let outputTokens: number | undefined;
+    /** 这一轮里有没有拿到过 `result.usage`：有的话它才是权威口径（整轮汇总，CLI 已去重）。 */
+    let sawResultUsage = false;
+    /** 贴在回答上的整轮用量（回放口径，见下面采集处那段注释）。 */
+    let stampedInput: number | undefined;
+    let stampedOutput: number | undefined;
+    let sawStamped = false;
     let sawRunningTool = false;
 
     // 同一时刻落盘的条目属于同一条消息：先按时间戳分组，再决定这一组里谁画什么。
@@ -224,8 +236,20 @@ export function traceTurns(
         if (it.kind === "result" && it.usage) {
           // 一轮里可能有多条 result（插话把一轮拆成几个子回合），各自是本轮的累计口径，
           // 相加才是这一轮真正吃掉的量。
+          sawResultUsage = true;
           inputTokens = (inputTokens ?? 0) + (it.usage.turnInputTokens ?? 0);
           outputTokens = (outputTokens ?? 0) + (it.usage.outputTokens ?? 0);
+        }
+        // **回放没有 `result` 行**（claude 只把 result 写 stdout），整轮用量由
+        // `attachTurnUsage` 从转录的 assistant 行推出来、贴在**本轮最后一条回答**的
+        // `turn.usage` 上。不认它的话，同一个回合的「入 N · 出 M」实时有、刷新之后
+        // 整段消失（用户截图报的）。它挂在哪一条上不重要——这里只按轮求和，
+        // 且 `stampTurnUsage` / `carryTurnUsage` 保证一轮只有一条带 `turn`，
+        // 所以不会重复累加。
+        if (it.kind === "assistant" && it.turn?.usage) {
+          stampedInput = (stampedInput ?? 0) + (it.turn.usage.turnInputTokens ?? 0);
+          stampedOutput = (stampedOutput ?? 0) + (it.turn.usage.outputTokens ?? 0);
+          sawStamped = true;
         }
       }
 
@@ -346,6 +370,11 @@ export function traceTurns(
       const offset = Math.max(0, outline.length - spans.length);
       outlinePrompt = (outline[offset]?.prompt ?? "").trim();
     }
+    // 用量两条来源取**先有的那条**：实时（有 `result`）用它的整轮汇总；回放没有
+    // `result` 行，退回贴在回答上的那份。两者同时存在时不能相加——它们是同一批
+    // token 的两种记法（`attachTurnUsage` 在实时帧里不会出现）。
+    const turnIn = sawResultUsage ? inputTokens : sawStamped ? stampedInput : undefined;
+    const turnOut = sawResultUsage ? outputTokens : sawStamped ? stampedOutput : undefined;
     out.push({
       index,
       start,
@@ -357,8 +386,8 @@ export function traceTurns(
       spans: outSpans,
       toolCount,
       subagentCount,
-      inputTokens,
-      outputTokens,
+      inputTokens: turnIn,
+      outputTokens: turnOut,
     });
   });
 

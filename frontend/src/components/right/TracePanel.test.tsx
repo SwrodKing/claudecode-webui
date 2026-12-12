@@ -95,6 +95,29 @@ describe("TracePanel", () => {
     expect(useAppStore.getState().subagentView).toMatchObject({ agentId: "agent-1", label: "查依赖" });
   });
 
+  it("用量按展示口径折算，不摆裸数字", () => {
+    useAppStore.setState({
+      items: {
+        s1: [
+          ...items.filter((it) => it.kind !== "result"),
+          {
+            id: "r1",
+            seq: 5,
+            ts: 10_000,
+            kind: "result",
+            durationMs: 9_000,
+            usage: { contextTokens: 9_000, turnInputTokens: 1_403_271, outputTokens: 8_213 },
+          },
+        ],
+      },
+    });
+    render(<TracePanel />);
+    // `formatTokens` 按 1000 进制缩写：1,403,271 → 1.4M，8213 → 8.2K。
+    expect(screen.getByText(/入 1\.4M/)).toBeInTheDocument();
+    expect(screen.getByText(/出 8\.2K/)).toBeInTheDocument();
+    expect(screen.queryByText(/1403271/)).not.toBeInTheDocument();
+  });
+
   it("没有对话时给一句人话，而不是空白", () => {
     useAppStore.setState({ activeId: null, items: {} });
     render(<TracePanel />);

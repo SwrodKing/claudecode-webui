@@ -263,6 +263,40 @@ describe("traceTurns", () => {
     expect(turns[0].outputTokens).toBe(30);
   });
 
+  it("回放路径：用量贴在最后一条回答的 turn 上时同样要报（转录里没有 result 行）", () => {
+    const turns = traceTurns(
+      list(
+        user("u1", 1_000),
+        assistant("a1", 2_000, "先看一下"),
+        // `attachTurnUsage` 贴上去的形态：整轮用量挂在最后一条回答上。
+        {
+          ...(assistant("a2", 3_000, "好了") as Extract<Item, { kind: "assistant" }>),
+          turn: { durationMs: 2_000, usage: { contextTokens: 0, turnInputTokens: 1_403_271, outputTokens: 8_213 } },
+        },
+      ),
+      false,
+    );
+    expect(turns).toHaveLength(1);
+    expect(turns[0].inputTokens).toBe(1_403_271);
+    expect(turns[0].outputTokens).toBe(8_213);
+  });
+
+  it("实时与回放两种来源同时在场时不相加（同一批 token 的两种记法）", () => {
+    const turns = traceTurns(
+      list(
+        user("u1", 1_000),
+        {
+          ...(assistant("a1", 2_000, "好了") as Extract<Item, { kind: "assistant" }>),
+          turn: { usage: { contextTokens: 0, turnInputTokens: 300, outputTokens: 30 } },
+        },
+        { id: "r1", seq: 0, ts: 2_000, kind: "result", durationMs: 1_000, usage: { contextTokens: 0, turnInputTokens: 300, outputTokens: 30 } },
+      ),
+      false,
+    );
+    expect(turns[0].inputTokens).toBe(300);
+    expect(turns[0].outputTokens).toBe(30);
+  });
+
   it("空列表与没有用户消息的片段都不炸", () => {
     expect(traceTurns([], false)).toEqual([]);
     const turns = traceTurns(list(assistant("a1", 1_000, "只有回答")), false);
