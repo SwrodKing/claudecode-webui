@@ -875,6 +875,12 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 	if m.store != nil {
 		sandboxEnabled = m.store.SandboxEnabled()
 	}
+	// 转录保留期同样是每次新建现读：它是 `--settings` 里的一个键，只在新进程上生效。
+	// store 为 nil（单测装配）时不带这个键，CLI 用自己的默认值。
+	cleanupDays := 0
+	if m.store != nil {
+		cleanupDays = m.store.CleanupPeriodDays()
+	}
 	if permissionMode == "" {
 		// 两份默认各管一边，用哪一份跟着沙箱开关走（见 settings.DefaultPermissionMode*）。
 		permissionMode = cfgSet.StoredDefaultPermissionMode(sandboxEnabled)
@@ -937,6 +943,9 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 		// 命令沙箱：按权限档位推导，设置里关掉就一律不注入。
 		// 注意完全权限（bypassPermissions）返回 nil —— 它要跳出沙箱才有意义。
 		Sandbox: sandboxFor(permissionMode, abs, sandboxEnabled),
+		// 转录保留期：与沙箱同一份 `--settings`（见 process.Options.CleanupPeriodDays）。
+		// **不要**写成用户 settings.json：那是用户的文件，面板上的一个数值不该改它。
+		CleanupPeriodDays: cleanupDays,
 		// 附件目录：文本类附件在消息里只给路径（对齐 dsh），模型要能 Read 到它。
 		// 不加的话，那条路径在会话 cwd 之外——沙箱拦下或每读一次弹审批。
 		AddDirs: m.extraDirs(),

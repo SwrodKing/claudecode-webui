@@ -33,9 +33,9 @@ describe("设置 → CLI", () => {
     });
   });
 
-  it("各项都在：默认权限、并发子代理、递归深度、命令沙箱、常驻会话数、空闲回收", () => {
+  it("各项都在：默认权限、并发子代理、递归深度、命令沙箱、常驻会话数、空闲回收、转录保留期", () => {
     render(<CliSettings />);
-    for (const title of ["默认权限", "并发子代理", "子代理递归深度", "命令沙箱", "常驻会话数", "空闲回收"]) {
+    for (const title of ["默认权限", "并发子代理", "子代理递归深度", "命令沙箱", "常驻会话数", "空闲回收", "转录保留期"]) {
       expect(screen.getByText(title)).toBeInTheDocument();
     }
     // 会话标题与 CLI 无关（宿主直接请求模型，不改进程启动参数），住在「通用」。
@@ -51,12 +51,62 @@ describe("设置 → CLI", () => {
       (el) => el.className.includes("border-b") && el.className.includes("last:border-b-0"),
     );
     const titles = rows.map((row) => row.firstElementChild?.textContent ?? "");
-    expect(titles).toHaveLength(8);
-    expect(titles[5]).toContain("并发子代理");
-    expect(titles[6]).toContain("子代理递归深度");
+    expect(titles).toHaveLength(9);
+    // 与「空闲回收」挨着，但排在子代理那两项之前：它同属「只作用于新建会话」那组。
+    expect(titles[4]).toContain("空闲回收");
+    expect(titles[5]).toContain("转录保留期");
+    expect(titles[6]).toContain("并发子代理");
+    expect(titles[7]).toContain("子代理递归深度");
     // 前缀豁免在最后：它同属「只作用于新建会话」的一组，但性质最特殊
     // （不改沙箱边界，只改问不问人），所以单独排在页尾。
-    expect(titles[7]).toContain("免审批命令前缀");
+    expect(titles[8]).toContain("免审批命令前缀");
+  });
+
+  // 保留期是 claude 的 `cleanupPeriodDays`：默认 180、范围 1–3650，落的是
+  // `cleanup_period_days` 补丁。**0 必须被夹到 1**——CLI 对 0 的处理是拒绝启动，
+  // 那会让所有会话都起不来。
+  it("转录保留期默认 180，失焦时落补丁", async () => {
+    useAppStore.setState({ settings: { cleanup_period_days: 180 } as never });
+    render(<CliSettings />);
+    const input = screen.getByRole("textbox", { name: "转录保留期" }) as HTMLInputElement;
+    expect(input.value).toBe("180");
+    await act(async () => {
+      fireEvent.change(input, { target: { value: "365" } });
+      fireEvent.blur(input);
+    });
+    expect(saveSettings).toHaveBeenCalledWith({ cleanup_period_days: 365 });
+  });
+
+  it("转录保留期夹在 1–3650 之间：0 落成 1、过大落成 3650", async () => {
+    useAppStore.setState({ settings: { cleanup_period_days: 180 } as never });
+    const { unmount } = render(<CliSettings />);
+    await act(async () => {
+      const input = screen.getByRole("textbox", { name: "转录保留期" });
+      fireEvent.change(input, { target: { value: "0" } });
+      fireEvent.blur(input);
+    });
+    expect(saveSettings).toHaveBeenCalledWith({ cleanup_period_days: 1 });
+    unmount();
+
+    saveSettings.mockClear();
+    useAppStore.setState({ settings: { cleanup_period_days: 180 } as never });
+    render(<CliSettings />);
+    await act(async () => {
+      const input = screen.getByRole("textbox", { name: "转录保留期" });
+      fireEvent.change(input, { target: { value: "99999" } });
+      fireEvent.blur(input);
+    });
+    expect(saveSettings).toHaveBeenCalledWith({ cleanup_period_days: 3650 });
+  });
+
+  it("转录保留期与当前值相同时不发补丁", async () => {
+    useAppStore.setState({ settings: { cleanup_period_days: 180 } as never });
+    render(<CliSettings />);
+    await act(async () => {
+      const input = screen.getByRole("textbox", { name: "转录保留期" });
+      fireEvent.blur(input);
+    });
+    expect(saveSettings).not.toHaveBeenCalled();
   });
 
   // 沙箱开关是**进程启动参数**：改它必须重开存活的会话，所以先确认。

@@ -230,6 +230,8 @@ export interface SettingsPatch {
   max_sessions?: number;
   subagent_max_concurrent?: number;
   subagent_spawn_depth?: number;
+  /** 转录保留期（天，1–3650）；以 --settings 交给会话进程，只在启动时生效。 */
+  cleanup_period_days?: number;
   tcp_enabled?: boolean;
   tcp_port?: number;
   /** 留空表示沿用已保存的密码。 */

@@ -102,6 +102,13 @@ type Options struct {
 	// 与 SettingsJSON 分开是为了让调用方只描述「要什么」，JSON 形状留在本包内 ——
 	// 两处各拼一份字符串必然会漂移。
 	Sandbox *Sandbox
+	// CleanupPeriodDays 非 0 时把转录保留期写进同一份 `--settings`（CLI 的
+	// `cleanupPeriodDays`）。0 表示不写，交给 CLI 自己的默认值（30 天）。
+	//
+	// 为什么走 `--settings` 而不是写用户的 settings.json：那是用户的文件，面板上的
+	// 一个数值不该改它的内容（与 AllowedTools / Sandbox 同一条理由）；而且实测
+	// （2.1.346）命令行来源的值**优先于**用户 settings.json，所以这里说多少就是多少。
+	CleanupPeriodDays int
 }
 
 // Sandbox 描述一次会话的命令沙箱配置（对齐 claude 的 `sandbox` 设置项）。
@@ -147,6 +154,9 @@ type Sandbox struct {
 // settingsPayload 是 `--settings` 的 JSON 形状（只覆盖我们用到的键）。
 type settingsPayload struct {
 	Sandbox *sandboxPayload `json:"sandbox,omitempty"`
+	// CleanupPeriodDays 必须 > 0：CLI 会拒绝 0（「Number must be greater than 0」），
+	// 那会让整个会话起不来。0 由调用方当成「不写」，这里只负责带正数。
+	CleanupPeriodDays int `json:"cleanupPeriodDays,omitempty"`
 }
 
 type sandboxPayload struct {
@@ -236,45 +246,57 @@ func Args(o Options) []string {
 			args = append(args, "--add-dir", d)
 		}
 	}
-	// 会话级设置：目前只有命令沙箱走这条路。
+	// 会话级设置：命令沙箱与转录保留期都走这条路（`--settings`）。
 	//
 	// 用 `--settings` 而不是写用户的 settings.json：沙箱是**这一次会话**的取舍，
-	// 关掉一个对话不该影响别的对话，也不该在用户自己的配置里留下痕迹。
+	// 关掉一个对话不该影响别的对话；保留期是面板上的一个数值，也不该改用户的
+	// 配置文件（见 Options.CleanupPeriodDays）。
 	if js := o.settingsJSON(); js != "" {
 		args = append(args, "--settings", js)
 	}
 	return args
 }
 
-// settingsJSON 把 Sandbox 编码成 `--settings` 的 JSON 字符串。
+// settingsJSON 把 Sandbox 与 CleanupPeriodDays 编码成 `--settings` 的 JSON 字符串。
 //
-// SettingsJSON 显式给了就用它（留给以后的调用方），否则按 Sandbox 生成。
-// 两者都空返回空串，Args 据此不加参数。
+// SettingsJSON 显式给了就用它（留给以后的调用方），否则按 Sandbox / CleanupPeriodDays
+// 生成。三者都空返回空串，Args 据此不加参数——**空对象 `{}` 也不要带**：它会在
+// 命令行上白占两个参数，还让「这次会话到底覆盖了什么」变得要读代码才知道。
 func (o Options) settingsJSON() string {
 	if o.SettingsJSON != "" {
 		return o.SettingsJSON
 	}
-	if o.Sandbox == nil {
+	if o.Sandbox == nil && o.CleanupPeriodDays <= 0 {
 		return ""
 	}
-	p := settingsPayload{Sandbox: &sandboxPayload{
-		Enabled:                  true,
-		AutoAllowBashIfSandboxed: o.Sandbox.AutoAllowBash,
-		AllowUnsandboxedCommands: o.Sandbox.AllowUnsandboxed,
-		FailIfUnavailable:        o.Sandbox.FailIfUnavailable,
-	}}
-	if len(o.Sandbox.AllowedDomains) > 0 {
-		p.Sandbox.Network = &sandboxNetwork{AllowedDomains: o.Sandbox.AllowedDomains}
+	// 保留期是 CLI 的 `cleanupPeriodDays`，它只认设置来源，没有命令行参数、
+	// 也没有环境变量。绝对值由设置层夹在 1–3650，这里再挡一次 0/负数：
+	// CLI 对 0 的处理是**拒绝启动**（Number must be greater than 0），
+	// 那比「不带这个键」糟得多。
+	p := settingsPayload{}
+	if o.CleanupPeriodDays > 0 {
+		p.CleanupPeriodDays = o.CleanupPeriodDays
 	}
-	if len(o.Sandbox.DenyWrite) > 0 || len(o.Sandbox.AllowWrite) > 0 {
-		p.Sandbox.Filesystem = &sandboxFilesystem{
-			DenyWrite:  o.Sandbox.DenyWrite,
-			AllowWrite: o.Sandbox.AllowWrite,
+	if o.Sandbox != nil {
+		p.Sandbox = &sandboxPayload{
+			Enabled:                  true,
+			AutoAllowBashIfSandboxed: o.Sandbox.AutoAllowBash,
+			AllowUnsandboxedCommands: o.Sandbox.AllowUnsandboxed,
+			FailIfUnavailable:        o.Sandbox.FailIfUnavailable,
+		}
+		if len(o.Sandbox.AllowedDomains) > 0 {
+			p.Sandbox.Network = &sandboxNetwork{AllowedDomains: o.Sandbox.AllowedDomains}
+		}
+		if len(o.Sandbox.DenyWrite) > 0 || len(o.Sandbox.AllowWrite) > 0 {
+			p.Sandbox.Filesystem = &sandboxFilesystem{
+				DenyWrite:  o.Sandbox.DenyWrite,
+				AllowWrite: o.Sandbox.AllowWrite,
+			}
 		}
 	}
 	b, err := json.Marshal(p)
 	if err != nil {
-		// 结构体是固定的、不可能失败；真失败时宁可不带沙箱，也不要让会话起不来。
+		// 结构体是固定的、不可能失败；真失败时宁可不带这些设置，也不要让会话起不来。
 		return ""
 	}
 	return string(b)

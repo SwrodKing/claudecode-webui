@@ -104,7 +104,7 @@
 | 文件 | 覆盖域（原 4.x） |
 |---|---|
 | [protocol-approval.md](docs/pitfalls/protocol-approval.md) | 协议时序 4.1 · 审批链路 4.2 · 模型提问 4.2.1 · CLI 撤回审批 4.2.2 · keep_alive 4.2.3 · 跨对话审批提示 4.2.4 |
-| [persistence-replay.md](docs/pitfalls/persistence-replay.md) | Go 侧坑 4.3 · 对话持久化 4.4 · WS 重连补事件（sync/replay）4.4.1 |
+| [persistence-replay.md](docs/pitfalls/persistence-replay.md) | Go 侧坑 4.3 · 对话持久化 4.4 · 转录保留期 4.4.2 · WS 重连补事件（sync/replay）4.4.1 |
 | [sidebar-terminal.md](docs/pitfalls/sidebar-terminal.md) | 右侧栏 / 终端 / Git 面板 / 文件预览 4.5 |
 | [fnos-acl.md](docs/pitfalls/fnos-acl.md) | 工作区 ACL 4.6 · 从飞牛选择文件 4.6.1 · 已授权目录 4.6.2 |
 | [frontend-streaming.md](docs/pitfalls/frontend-streaming.md) | 前端流式渲染 / system 帧 / 用量 / 主题 / 代码块 / `/clear` 换 id 4.7 |
@@ -259,6 +259,10 @@ unix socket 而失败）前端两千多个用例根本不会跑。
 - [ ] 是否新增了会被静默吞掉的 `system/*` 子类型？只有结构化字段（`api_retry`、`hook_response`、
       `status` 的压缩态）的那些**必须显式接**，否则就是「界面毫无反应」的一类 bug。
 - [ ] 转录回放是否过滤 sidechain/meta，并保留原始时间戳？被截断（20k 行 / 16MB）时有没有提示？
+- [ ] **要跑「转录清理」相关的实验？保留期一律给 3650 天**，探针用新造的文件 + 明确
+      mtime；**绝不要**为了「看得见效果」把 `cleanupPeriodDays` 调小——sweep 扫的是
+      全库、用跑它那个进程自己那份保留期，实测一次 5 天窗口删掉了 567 条真实对话
+      （见坑库 persistence-replay 的 4.4.2）。
 - [ ] 动手碰 `user` 行/用量/标题的地方，是否也挡了**压缩后的续接提示**
       （`isCompactSummary` / `isVisibleInTranscriptOnly` / 正文前缀，见坑库 frontend-streaming）？
 - [ ] 动了会话标题？`conversation.Record.TitleSource` 的 `user` / `auto` 语义是否仍然成立

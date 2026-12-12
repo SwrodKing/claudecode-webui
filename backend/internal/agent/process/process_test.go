@@ -361,6 +361,70 @@ func TestArgsSandboxSettings(t *testing.T) {
 	}
 }
 
+// 转录保留期也必须写成 `--settings` 里的 `cleanupPeriodDays`：CLI 只认设置来源
+// （没有命令行参数、没有环境变量），键名写错会被静默忽略、于是「设了 180」
+// 在界面上成立而实际仍是 CLI 默认的 30 天。
+//
+// 0 是**绝对不能带**的：CLI 对 0 的答复是「Number must be greater than 0」并
+// 拒绝启动，那比不带这个键糟得多（所有会话都起不来）。
+func TestArgsCleanupPeriodDays(t *testing.T) {
+	rawSettings := func(args []string) string {
+		for i, a := range args {
+			if a == "--settings" && i+1 < len(args) {
+				return args[i+1]
+			}
+		}
+		return ""
+	}
+
+	raw := rawSettings(Args(Options{CleanupPeriodDays: 180}))
+	if raw == "" {
+		t.Fatal("保留期应产出 --settings")
+	}
+	var payload struct {
+		CleanupPeriodDays int `json:"cleanupPeriodDays"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		t.Fatalf("--settings 不是合法 JSON：%v（%s）", err, raw)
+	}
+	if payload.CleanupPeriodDays != 180 {
+		t.Fatalf("cleanupPeriodDays 没写进去：%s", raw)
+	}
+
+	// 0 / 负值不产生参数：让 CLI 用它的默认值，而不是拿一个会被拒绝的值去启动。
+	for _, v := range []int{0, -1} {
+		if raw := rawSettings(Args(Options{CleanupPeriodDays: v})); raw != "" {
+			t.Fatalf("保留期 %d 不该产出 --settings：%s", v, raw)
+		}
+	}
+
+	// 与沙箱同时存在时要在**同一份** JSON 里：两个 `--settings` 参数会让后一个
+	// 覆盖前一个，于是其中一个静默失效。
+	args := Args(Options{CleanupPeriodDays: 90, Sandbox: &Sandbox{AutoAllowBash: true}})
+	n := 0
+	for _, a := range args {
+		if a == "--settings" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("沙箱与保留期应共用一份 --settings，实际 %d 份：%v", n, args)
+	}
+	raw = rawSettings(args)
+	var both struct {
+		CleanupPeriodDays int `json:"cleanupPeriodDays"`
+		Sandbox           struct {
+			Enabled bool `json:"enabled"`
+		} `json:"sandbox"`
+	}
+	if err := json.Unmarshal([]byte(raw), &both); err != nil {
+		t.Fatalf("--settings 不是合法 JSON：%v（%s）", err, raw)
+	}
+	if both.CleanupPeriodDays != 90 || !both.Sandbox.Enabled {
+		t.Fatalf("两个键都要在同一份 JSON 里：%s", raw)
+	}
+}
+
 // 未选提供商时 settings.Env() 一个 ANTHROPIC_* 都不注入，此时继承的凭据也必须被剔除：
 // 否则「配了自建端点但没填密钥」会让宿主机官方 key 跟着发给那个端点。
 func TestCleanEnvAlwaysStripsCredentials(t *testing.T) {

@@ -122,6 +122,34 @@ const (
 // ValidIdleMinutes 判断空闲回收阈值是否在可设范围内。
 func ValidIdleMinutes(m int) bool { return m >= MinIdleMinutes && m <= MaxIdleMinutes }
 
+// 转录保留期（天）：claude 自己的 `cleanupPeriodDays`，由它按转录文件的 mtime
+// 清理旧对话。
+//
+// 我们**不自己删转录**，只把天数以 `--settings {"cleanupPeriodDays":N}` 传给会话进程
+// （见 process.Options.CleanupPeriodDays）——那是 CLI 唯一的保留期开关，且只认
+// 设置来源，没有命令行参数、没有环境变量。实测（2.1.346）：
+//   - 判定依据是 jsonl 的 **mtime**，不是内容里的 timestamp；每条消息追加都会 touch
+//     它，所以「最后一次发消息的时间」才是倒计时起点；
+//   - sweep 每进程每天最多跑一次（哨兵 `~/.claude/.last-cleanup`），所以调大后
+//     立即生效、调小时也要等下一次 sweep 才会真删；
+//   - `--settings` 里的值**优先于用户 settings.json**（同一台机器上多份来源，
+//     CLI 按「命令行覆盖文件」合并），所以这里设 180 就真的是 180；
+//   - `0` 会被 CLI 拒绝并让进程起不来（「Number must be greater than 0」），
+//     所以这里必须夹住下限。
+//
+// 默认 180 而不是 CLI 的 30：NAS 上这些转录就是用户的对话历史，30 天太短；
+// 上限 3650（十年）是 CLI 文档自己举的例子。
+const (
+	DefaultCleanupPeriodDays = 180
+	MinCleanupPeriodDays     = 1
+	MaxCleanupPeriodDays     = 3650
+)
+
+// ValidCleanupPeriodDays 判断转录保留期是否在可设范围内。
+func ValidCleanupPeriodDays(d int) bool {
+	return d >= MinCleanupPeriodDays && d <= MaxCleanupPeriodDays
+}
+
 // npm 镜像源：注入 claude 子进程的 `npm_config_registry`。
 //
 // 与「设置 → 部署」的下载源是**两件事**：那边决定 claude 二进制从哪个 npm 镜像取，
@@ -649,6 +677,14 @@ type Settings struct {
 	SubagentMaxConcurrent int `json:"subagent_max_concurrent"`
 	SubagentSpawnDepth    int `json:"subagent_spawn_depth"`
 
+	// CleanupPeriodDays 是转录保留期（天），0 表示用默认值。
+	//
+	// 以 `--settings {"cleanupPeriodDays":N}` 交给**每个会话进程**（CLI 没有别的
+	// 开关，见 DefaultCleanupPeriodDays 的说明）。所以改完对下一次新建会话生效，
+	// 已经跑着的会话里那份值要等它下次启动才换——但 sweep 本来就是每天一次，
+	// 不是需要立刻生效的东西。
+	CleanupPeriodDays int `json:"cleanup_period_days"`
+
 	// TCP 直连访问：默认关闭，端口默认 3141。开启后必须登录（访问密码，无用户名），
 	// 密码只存 PBKDF2 摘要、绝不落明文；unix socket（前置网关）不校验这个密码。
 	TCPEnabled      bool   `json:"tcp_enabled"`
@@ -741,6 +777,9 @@ type Public struct {
 	SubagentMaxConcurrent int `json:"subagent_max_concurrent"`
 	SubagentSpawnDepth    int `json:"subagent_spawn_depth"`
 
+	// CleanupPeriodDays 是转录保留期（天，永远给出确定的合法值）。
+	CleanupPeriodDays int `json:"cleanup_period_days"`
+
 	SearchBaseURL    string `json:"search_base_url"`
 	SearchAPIKeySet  bool   `json:"search_api_key_set"`
 	SearchAPIKeyMask string `json:"search_api_key_masked"`
@@ -820,6 +859,8 @@ type Patch struct {
 	MaxSessions           *int  `json:"max_sessions"`
 	SubagentMaxConcurrent *int  `json:"subagent_max_concurrent"`
 	SubagentSpawnDepth    *int  `json:"subagent_spawn_depth"`
+	// CleanupPeriodDays 是转录保留期（天）；nil = 不改。
+	CleanupPeriodDays *int `json:"cleanup_period_days"`
 
 	TCPEnabled  *bool   `json:"tcp_enabled"`
 	TCPPort     *int    `json:"tcp_port"`
@@ -928,6 +969,15 @@ func normalizePreferences(v *Settings) {
 	}
 	if !ValidSubagentSpawnDepth(v.SubagentSpawnDepth) {
 		v.SubagentSpawnDepth = DefaultSubagentSpawnDepth
+	}
+	// 转录保留期：同样「0 = 老配置没这个字段」。越界（含负值）回落默认值——
+	// 0 传给 CLI 会让它直接拒绝启动（Number must be greater than 0），
+	// 那是「所有会话都起不来」的静默故障。
+	if v.CleanupPeriodDays == 0 {
+		v.CleanupPeriodDays = DefaultCleanupPeriodDays
+	}
+	if !ValidCleanupPeriodDays(v.CleanupPeriodDays) {
+		v.CleanupPeriodDays = DefaultCleanupPeriodDays
 	}
 	// Bash 前缀豁免：与 sandbox_enabled 同一条规矩——**nil 表示「老配置没这个字段」**，
 	// 读取口折成 DefaultBashPrefixes，这里**不写回**。写回的话「用户清空了列表」
@@ -1191,6 +1241,28 @@ func (v Settings) SubagentSpawnDepthValue() int {
 	return v.SubagentSpawnDepth
 }
 
+// CleanupPeriodDays 返回当前的转录保留期（天），永远落在合法区间内。
+//
+// 与 IdleMinutes 同理不做深拷贝：manager 每次新建会话都要读一次。
+// Open/Apply 已经挡过，这里再夹一次是为了防手改的配置文件。
+func (s *Store) CleanupPeriodDays() int {
+	s.mu.RLock()
+	n := s.cur.CleanupPeriodDays
+	s.mu.RUnlock()
+	if !ValidCleanupPeriodDays(n) {
+		return DefaultCleanupPeriodDays
+	}
+	return n
+}
+
+// CleanupPeriodDaysValue 返回转录保留期；手改配置留下的非法值回落默认档。
+func (v Settings) CleanupPeriodDaysValue() int {
+	if !ValidCleanupPeriodDays(v.CleanupPeriodDays) {
+		return DefaultCleanupPeriodDays
+	}
+	return v.CleanupPeriodDays
+}
+
 // TitleCadenceValue 返回标题生成节奏；手改配置留下的非法值回落默认档。
 func (v Settings) TitleCadenceValue() string {
 	if !ValidTitleCadence(v.TitleCadence) {
@@ -1433,6 +1505,7 @@ func (s *Store) Public() Public {
 		MaxSessions:               cur.MaxSessions,
 		SubagentMaxConcurrent:     cur.SubagentMaxConcurrent,
 		SubagentSpawnDepth:        cur.SubagentSpawnDepth,
+		CleanupPeriodDays:         cur.CleanupPeriodDaysValue(),
 		TCPEnabled:                cur.TCPEnabled,
 		TCPPort:                   cur.TCPPort,
 		TCPPasswordSet:            cur.TCPPasswordHash != "",
@@ -1596,6 +1669,15 @@ func (s *Store) Apply(p Patch) (Public, error) {
 			return Public{}, fmt.Errorf("settings: 子代理递归深度必须在 %d–%d 之间", MinSubagentSpawnDepth, MaxSubagentSpawnDepth)
 		}
 		next.SubagentSpawnDepth = *p.SubagentSpawnDepth
+	}
+	if p.CleanupPeriodDays != nil {
+		// 0 不在这里当「老配置没这个字段」：它是用户明确提交的值，而 CLI 会拒绝它
+		// 并让会话起不来（Number must be greater than 0），所以按越界挡掉。
+		if !ValidCleanupPeriodDays(*p.CleanupPeriodDays) {
+			s.mu.Unlock()
+			return Public{}, fmt.Errorf("settings: 转录保留期必须在 %d–%d 天之间", MinCleanupPeriodDays, MaxCleanupPeriodDays)
+		}
+		next.CleanupPeriodDays = *p.CleanupPeriodDays
 	}
 	if p.TCPEnabled != nil {
 		next.TCPEnabled = *p.TCPEnabled

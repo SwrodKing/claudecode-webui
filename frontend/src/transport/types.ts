@@ -584,6 +584,13 @@ export interface PublicSettings {
   subagent_max_concurrent?: number;
   /** 子代理递归深度（默认 1 = 关闭嵌套，范围 1–5）；只在会话启动时生效。 */
   subagent_spawn_depth?: number;
+  /**
+   * 转录保留期（天，默认 180，范围 1–3650）。
+   *
+   * 以 `--settings {"cleanupPeriodDays":N}` 交给会话进程，由 claude 按转录文件的
+   * **mtime** 清理旧对话；只在会话启动时生效。
+   */
+  cleanup_period_days?: number;
   /** 端口访问开关（默认关闭）。 */
   tcp_enabled?: boolean;
   /** TCP 直连端口（默认 3141，可在「设置 → 访问」里改）。 */

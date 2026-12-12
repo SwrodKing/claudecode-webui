@@ -864,6 +864,52 @@ func TestSubagentLimitsDefaultsAndEnv(t *testing.T) {
 	}
 }
 
+// 转录保留期：默认 180、范围 1–3650、改完落盘、越界拒绝、坏配置文件回落默认值。
+//
+// 它最后会以 `--settings {"cleanupPeriodDays":N}` 交给会话进程，而 CLI 对 0 的处理是
+// **拒绝启动**（Number must be greater than 0）——所以「读回来的值永远 ≥1」是本测试
+// 真正要钉住的那一条：手改 settings.json 写个 0 不能让所有会话都起不来。
+func TestCleanupPeriodDaysDefaultsAndValidation(t *testing.T) {
+	s, path := openTemp(t)
+	if got := s.CleanupPeriodDays(); got != DefaultCleanupPeriodDays {
+		t.Fatalf("默认保留期 = %d, want %d", got, DefaultCleanupPeriodDays)
+	}
+	if got := s.Public().CleanupPeriodDays; got != DefaultCleanupPeriodDays {
+		t.Fatalf("Public 里的默认值 = %d", got)
+	}
+
+	want := 365
+	if _, err := s.Apply(Patch{CleanupPeriodDays: &want}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reopened.CleanupPeriodDays(); got != want {
+		t.Fatalf("重开后 = %d, want %d", got, want)
+	}
+
+	for _, bad := range []int{0, -1, MaxCleanupPeriodDays + 1} {
+		v := bad
+		if _, err := s.Apply(Patch{CleanupPeriodDays: &v}); err == nil {
+			t.Fatalf("%d 天应被拒绝", bad)
+		}
+	}
+
+	// 手改配置写出 0 / 负值：读回来必须是默认值，不能让 CLI 拒绝启动。
+	var raw Settings
+	normalizePreferences(&raw)
+	if raw.CleanupPeriodDays != DefaultCleanupPeriodDays {
+		t.Fatalf("0 没回落默认: %d", raw.CleanupPeriodDays)
+	}
+	raw.CleanupPeriodDays = -5
+	normalizePreferences(&raw)
+	if raw.CleanupPeriodDays != DefaultCleanupPeriodDays {
+		t.Fatalf("负值没回落默认: %d", raw.CleanupPeriodDays)
+	}
+}
+
 func TestProxyURLPersistAndEnv(t *testing.T) {
 	s, path := openTemp(t)
 	if _, err := s.Apply(Patch{ProxyURL: strPtr("http://127.0.0.1:7890")}); err != nil {

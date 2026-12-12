@@ -257,6 +257,38 @@
   版本一改就失配；`isSynthetic` / `isMeta` 是结构化字段，跟着它走。
   同理，`isSynthetic: false` 是普通消息（CLI 显式写 false 而不是省略），不能当成注入。
 
+## 4.4.2 转录保留期（`cleanupPeriodDays`）与「一次误删 567 条对话」
+
+- **清理我们不做，只是把天数交给 CLI**：claude 自己按 `cleanupPeriodDays`（settings 的
+  `cleanup_period_days`，默认 180、范围 1–3650）定期扫 `~/.claude/projects` 删旧转录。
+  **没有命令行参数、没有环境变量、也没有 gzip 之类的压缩开关**——只有这一个设置键。
+  我们把它写进会话进程的 `--settings`（与命令沙箱**共用同一份** JSON：写成两个
+  `--settings` 参数时后者覆盖前者，其中一个静默失效，见
+  `process.Options.settingsJSON` 的注释与 `TestArgsCleanupPeriodDays`）。
+- **判定依据是 jsonl 的 mtime，不是内容里的 `timestamp`**（实测 2.1.346）：造「内容时间戳
+  是 200 天前、mtime 是现在」的文件不会被删，反之会。每条消息追加都会 touch 文件，
+  所以**倒计时从「最后一次活动」起算**，不是创建时间。ccweb 打开对话只回放不写入，
+  不会给它续命。
+- **`--settings` 里的值优先于用户 `settings.json`**（实测：文件写 2、命令行写 180，
+  10 天前的转录保留）。所以面板上设多少，ccweb 起的会话就真的是多少。
+- **sweep 是全局的，而且每进程每天最多跑一次**（哨兵 `~/.claude/.last-cleanup`，
+  记 ISO 时间戳）。它扫的是**所有** project 目录，用「跑 sweep 那个进程」自己那份保留期：
+  所以「ccweb 会话带 180 + 终端裸跑 `claude`（无 `--settings`，按 CLI 默认 30）」会互相
+  拆台——裸跑那次会把 ccweb 的旧转录一起按 30 天删掉。
+  另外**短命进程不跑 sweep**：`claude plugin list` / `--help` / `--version` 跑完不写哨兵，
+  ccweb 这些调用是安全的。
+- **踩过的坑（代价：567 条真实对话的转录被删，2026-12-13）**：验证「用户 `settings.json`
+  里的 `cleanupPeriodDays` 是否生效」时，为了缩小窗口把它临时设成 **5 天**、删掉哨兵、
+  跑了个十几秒的 `-p` 会话。那次 sweep 用 5 天窗口扫了**全库**，把 `last_active` 早于
+  cutoff 的 567 条对话转录取掉（`conversations.json` 有 682 条记录，只剩 116 份转录）。
+  当时只检查了自己造的那两个探针文件，没意识到窗口会扫到真实数据。
+  **规则：任何会触发 sweep 的实验，保留期一律给 10 年（3650 天）**——要验证「清理发生
+  了」，用**新造的、mtime 明确的探针**，不要靠把窗口调小去撞真实数据。
+  这条与「沙箱里跑 `rm` 要限定路径」同一类：**破坏性操作的默认参数取最保守的一档**。
+- **恢复不可能**：转录是 CLI 自己删的普通 `unlink`，`~/.claude/backups` 只备份
+  `.claude.json`（不含转录），`file-history` 不存对话正文。丢了只能靠文件系统快照，
+  而这个部署（btrfs over 飞牛）的 `/vol1/@appdata` 默认没有快照。
+
 ## WS 重连要补齐断线期间的事件（`sync` / `session.replay`）
 
 - **断开期间 CLI 不会停**：正文、工具结果、回合结束的 `result`（本轮用量、耗时、tok/s

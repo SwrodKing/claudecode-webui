@@ -35,6 +35,13 @@ const SESSIONS_MIN = 6;
 const SESSIONS_MAX = 12;
 const SESSIONS_STEP = 2;
 
+/**
+ * 转录保留期的范围（天），与后端 settings.Min/MaxCleanupPeriodDays 对齐。
+ * 这一项用输入框而不是 ± 步进（1–3650 太大，见组件里那段说明）。
+ */
+const CLEANUP_MIN = 1;
+const CLEANUP_MAX = 3650;
+
 /** 把配置里的实际值并进候选档位，避免手改出来的值在下拉里显示成空。 */
 function withCurrent(options: number[], current: number): number[] {
   if (options.includes(current)) return options;
@@ -232,12 +239,39 @@ export function CliSettings() {
     });
   };
 
+  // 转录保留期用输入框而不是 ± 步进：范围 1–3650，一档 30 天要点一百多次才从
+  // 默认的 180 挪到十年。与「并发子代理」同一套写法：输入期间只留数字、不夹范围
+  // （打「18」想接「0」时被夹成 18 就跳字了），失焦 / 回车时夹，成不了合法值就回填。
+  //
+  // **这一项比其它几项更容易让人以为「改了没反应」**：它是 CLI 的
+  // `cleanupPeriodDays`，只写进新进程的 `--settings`，而且 CLI 的清理 sweep
+  // 每进程每天最多跑一次。说明里必须讲清这两点。
+  const cleanupDays = settings?.cleanup_period_days || 180;
+  const [cleanupDraft, setCleanupDraft] = useState(String(cleanupDays));
+  useEffect(() => {
+    setCleanupDraft(String(cleanupDays));
+  }, [cleanupDays]);
+
+  const commitCleanup = () => {
+    const digits = cleanupDraft.replace(/[^\d]/g, "");
+    if (digits === "") {
+      setCleanupDraft(String(cleanupDays));
+      return;
+    }
+    const next = Math.min(CLEANUP_MAX, Math.max(CLEANUP_MIN, Number(digits)));
+    setCleanupDraft(String(next));
+    if (next === cleanupDays) return;
+    void save({ cleanup_period_days: next }).then((ok) => {
+      if (!ok) setCleanupDraft(String(cleanupDays));
+    });
+  };
+
   return (
     <SettingsPage
       title={t("CLI 设置", "CLI")}
       desc={t(
-        "默认会话模式、默认权限与最末的子代理两项都只作用于新建的会话；其余几项改完立刻生效。",
-        "Default mode, default permission and the subagent limits at the end only apply to new sessions; the rest take effect immediately.",
+        "默认会话模式、默认权限，以及靠下的转录保留期与子代理两项都只作用于新建的会话；其余几项改完立刻生效。",
+        "Default mode, default permission, and the retention and subagent limits further down only apply to new sessions; the rest take effect immediately.",
       )}
     >
       <SettingRows>
@@ -378,6 +412,38 @@ export function CliSettings() {
               increaseLabel={t("延长空闲回收", "Increase idle timeout")}
             />
             <span className="text-[11.5px] text-muted">{t("分钟", "min")}</span>
+          </div>
+        </SettingRow>
+
+        {/* 转录保留期：claude 自己的 `cleanupPeriodDays`，我们只是把它做成设置项。
+            放在「空闲回收」后面是刻意的——两行都是「什么时候清掉东西」，但清的
+            对象不同（一个是常驻进程，一个是磁盘上的转录）。它同时也是这一页
+            「只作用于新建会话」那组的第一个：值是 `--settings` 里的一个键。
+            **清理依据是转录文件的 mtime**，而每条消息追加都会刷新它，所以倒计时
+            从「最后一次发消息」起算，不是创建时间——这一点必须写在说明里，
+            否则用户会以为「昨天的对话 180 天后一定被删」。 */}
+        <SettingRow
+          title={t("转录保留期", "Transcript retention")}
+          desc={t(
+            `claude 保留对话记录的时长（${CLEANUP_MIN}–${CLEANUP_MAX} 天）。按每条对话最后一次活动的时间算，到期后由 claude 自己清掉；改完对新建会话生效，清理每天最多跑一次。`,
+            `How long claude keeps conversation records (${CLEANUP_MIN}–${CLEANUP_MAX} days), counted from each conversation's last activity. claude deletes them when due; changes apply to new sessions, and the sweep runs at most once a day.`,
+          )}
+        >
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              value={cleanupDraft}
+              onChange={(e) => setCleanupDraft(e.target.value.replace(/[^\d]/g, ""))}
+              onBlur={commitCleanup}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+              }}
+              aria-label={t("转录保留期", "Transcript retention")}
+              className={`w-20 text-center font-mono ${SETTINGS_INPUT}`}
+            />
+            <span className="text-[11.5px] text-muted">{t("天", "days")}</span>
           </div>
         </SettingRow>
 
