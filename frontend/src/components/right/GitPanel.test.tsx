@@ -105,13 +105,14 @@ beforeEach(() => {
 });
 
 describe("移动端底部安全区", () => {
-  // 移动端右侧栏是全屏抽屉：面板底边就是屏幕底边，最下面压着分支胶囊那一行。
-  // 不留安全区，iPhone 的 Home Indicator 会横在上面。jsdom 不算 env()，钉类名。
+  // 手机上右侧栏是全屏抽屉：面板底边就是屏幕底边，最下面压着分支胶囊那一行，
+  // 不留安全区会被 Home Indicator 横在上面。留白走 `--ccweb-safe-bottom`
+  // （平板以上由 `RightSidebar` 清零），所以这里钉的是变量而不是 `env()`。
   it("整列留出安全区，覆盖变更 / 历史 / diff / 提交详情四条渲染路径", async () => {
     render(<GitPanel cwd={CWD} active />);
     const root = (await screen.findByLabelText("暂存 src/a.ts")).closest("div.flex.h-full.min-h-0.flex-col") as HTMLElement;
     expect(root).toBeTruthy();
-    expect(root.className).toContain("pb-[calc(env(safe-area-inset-bottom,0px)+8px)]");
+    expect(root.className).toContain("pb-[calc(var(--ccweb-safe-bottom)+8px)]");
 
     // 专注 diff 时仍是这一个根节点（留白在列上，不在列表分支里）。
     fireEvent.click(screen.getByTitle("src/a.ts"));

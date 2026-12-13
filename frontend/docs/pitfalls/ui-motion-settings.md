@@ -6,9 +6,28 @@
 
 10. 移动端输入区必须保留 `env(safe-area-inset-bottom)`；设置页底部操作栏同样要留安全区。
     **凡是移动端落在屏幕最下沿的一条横栏都要留**：输入卡、设置页底部按钮行、侧栏底部
-    操作区，以及 `TerminalView` 的终端状态底栏（`pb-[calc(env(safe-area-inset-bottom,0px)+4px)]`
-    + `md:pb-1`）——它贴着屏幕下沿，不留的话 Home Indicator 直接压住「已连接 / shell / 目录」
-    这行字（iPhone 上截图复现过）。`env()` 在桌面端为 0，别靠 `@supports` 猜。
+    操作区，以及 `TerminalView` 的终端状态底栏（它在右侧栏里，用的是
+    `pb-[calc(var(--ccweb-safe-bottom)+4px)]` + `md:pb-1`，理由见 10.1）——它贴着屏幕
+    下沿，不留的话 Home Indicator 直接压住「已连接 / shell / 目录」这行字（iPhone 上截图
+    复现过）。`env()` 在桌面端为 0，别靠 `@supports` 猜。
+10.1 **右侧栏里的那份安全区读 `--ccweb-safe-bottom`，并且在 `md` 以上一律复位**
+    （`FilesPanel` / `GitPanel` / `FileTabPanel` / 两个表格预览 / `TerminalKeybar` /
+    `TerminalView` 状态栏都已经是 `pb-[calc(var(--ccweb-safe-bottom)+8px)]` 这一族）。
+    理由：那份留白的前提是「面板底边就是屏幕底边 **且** 设备真有一条压住内容的
+    小横条」，平板上两条都不一定成立：
+    - 停靠态（`docked`，视口 ≥ `DOCK_MIN` = 1000px）那一栏底下是应用自己的画布，
+      屏幕底边在 `<aside>` 外面；
+    - 平板（≥ 768px）上 `env(safe-area-inset-bottom)` 报的常常不是 Home Indicator，
+      而是宿主 / WebView 自己的下边距（实测飞牛宿主里 45~50px）。浮层抽屉在平板上
+      只有 460px 宽、盖在对话区上，用户看不出它跟屏幕底边对齐——那截留白就只是
+      Git 底栏下面的一块空地（横屏竖屏都报过）。
+    所以右侧栏的判据与**全站其它底部横栏统一成一条**：`md` 以上一律复位（左栏
+    `md:pb-2`、对话区 `md:pb-4`、对话框页脚 `md:pb-3` 一直如此，右侧栏当年
+    「不按断点复位」，成了唯一的例外）。落地只有两处：`RightSidebar` 在 `<aside>`
+    上写 `data-right-dock`，`styles.css` 里 `@media (width >= 48rem) { [data-right-dock]
+    { --ccweb-safe-bottom: 0px } }`。手机（< 768px）仍是全屏抽屉、面板底边真的贴着
+    屏幕底边，那时照旧留 inset。
+    **别再把判据往下发**：七个组件各自判宽度，症状是「只有一个面板还空着」。
 
 11. 不要加呼吸灯/无限 pulse 动画；状态点用静态圆点，流式光标也不闪烁。
     循环动画只有**三处**，都是「正在干活」的语汇，不是装饰，且都必须在

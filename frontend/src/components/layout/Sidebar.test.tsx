@@ -358,32 +358,36 @@ describe("Sidebar 会话行的管理入口", () => {
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
-  // 两套显示状态都靠 CSS：桌面默认只露时间，悬停 / 聚焦 / 菜单打开时换成「归档 · 置顶 · ⋯」；
-  // 触屏没有 hover，时间与「⋯」常驻（归档/置顶只能从菜单点）。jsdom 不算媒体查询，
-  // 只能钉住这一组类名，防止被改回「始终显示」或「悬停时按钮盖住标题」。
-  it("桌面默认显示时间、悬停露出操作组；触屏只常驻时间与「⋯」", () => {
+  // 两套显示状态都靠 CSS：宽屏 + 鼠标时默认只露时间，悬停 / 聚焦 / 菜单打开时换成
+  // 「⋯」；触屏（含平板，宽屏也算）没有 hover，「时间 + ⋯」常驻（归档 / 置顶只能
+  // 从菜单点）。jsdom 不算媒体查询，只能钉住这一组类名，防止被改回「按宽度藏」
+  // 或「悬停时按钮盖住标题」。
+  it("宽屏+鼠标默认显示时间、悬停露出「⋯」；触屏（含平板）时间与「⋯」常驻", () => {
     renderSidebar();
     const more = screen.getByRole("button", { name: "管理对话 会话甲" });
     const actions = more.parentElement!;
     const row = actions.parentElement!;
     expect(row.className).toContain("group/session");
     expect(actions).toBe(row.lastElementChild);
-    expect(actions.className).toContain("md:hidden");
-    expect(actions.className).toContain("md:group-hover/session:flex");
+    // `md-hover:` = 宽屏 **且** 有悬停指针。写成 `md:` 的话平板横屏（1024px）上
+    // 这一组永远不出现——平板没有 hover，而那正是用户报的那条。
+    expect(actions.className).toContain("md-hover:hidden");
+    expect(actions.className).toContain("md-hover:group-hover/session:flex");
 
-    // 归档 / 置顶只在桌面出现（触屏走菜单）。
+    // 归档 / 置顶与操作组同一份判据（`md-hover`）：触屏（含平板）不摆，
+    // 那两件事在「⋯」菜单里点得到；一排塞三颗会把标题挤成一截。
     for (const name of ["归档 会话甲", "置顶 会话甲"]) {
       expect(screen.getByRole("button", { name }).className).toContain("hidden");
-      expect(screen.getByRole("button", { name }).className).toContain("md:inline-flex");
+      expect(screen.getByRole("button", { name }).className).toContain("md-hover:inline-flex");
     }
 
     const time = row.querySelector("button .ml-auto");
     expect(time).not.toBeNull();
-    expect(time!.className).toContain("md:group-hover/session:hidden");
+    expect(time!.className).toContain("md-hover:group-hover/session:hidden");
 
     // 点击（鼠标）后焦点会留在行内的 <button> 上：这里必须是 :focus-visible，
     // 用 :focus-within 的话鼠标移开后这一行还会挂着悬停态，要随便点别处才刷新。
-    expect(actions.className).toContain("md:group-has-focus-visible/session:flex");
+    expect(actions.className).toContain("md-hover:group-has-focus-visible/session:flex");
     expect(actions.className).not.toContain("focus-within");
   });
 

@@ -202,7 +202,7 @@ src/
 | 文件 | 覆盖域（原规则号） |
 |---|---|
 | [security-rendering.md](docs/pitfalls/security-rendering.md) | 路径运行期解析 1 · GenericCard 兜底 3 · 未知类型忽略 4 · XSS 与白屏诊断兜底 6 |
-| [global-prefs.md](docs/pitfalls/global-prefs.md) | 凭据只存 localStorage 5 · 文案走 useT() 与 hover 媒体查询 7 · 主题与强调色 8 |
+| [global-prefs.md](docs/pitfalls/global-prefs.md) | 凭据只存 localStorage 5 · 文案走 useT() 与 hover 媒体查询 7（7.2 悬停显形按钮用 `md-hover`）· 主题与强调色 8 |
 | [conversation-flow.md](docs/pitfalls/conversation-flow.md) | 替换而非追加 2 · 对话 id 稳定 16 · 先回放再连 WS 17 · 列表标题 18 · 归档刷新 19 · 待发送队列 24 · 会话起不来≠历史丢 28 · 正文图片 29 · 草稿 30 · @ 文件引用 34 · 轮末两张卡 42 · Bash 卡空输出判据 43 |
 | [workspace-fnos.md](docs/pitfalls/workspace-fnos.md) | 添加授权目录 20 · 飞牛「设置 → 目录」31 |
 | [right-sidebar.md](docs/pitfalls/right-sidebar.md) | 开始页+标签页 13（含每对话一份标签面、请求走 store 14、MM 分组 15）· 文件图标 21 · 飞牛打开工作区 32 · 源码↔渲染预览 33 · 指针与持久化 35 |
@@ -218,7 +218,9 @@ src/
 - **不要用 `dangerouslySetInnerHTML`**，白屏兜底页也只能 `textContent`（规则 6）。
 - **用户可见文案走 `useT()`**，不要硬编码单语（规则 7）。
 - **强调色只用语义令牌 `bg-brand` 等陶土色系**，不要写死 slate/blue（规则 8、9）。
-- **移动端屏幕最下沿的横栏都要留 `env(safe-area-inset-bottom)`**（规则 10）。
+- **移动端屏幕最下沿的横栏都要留 `env(safe-area-inset-bottom)`**（规则 10）；
+  **右侧栏内部一律读 `--ccweb-safe-bottom`**——`RightSidebar` 会在 `md` 以上把 inset
+  清零（那一栏的底边不再等于屏幕底边），见规则 10.1。
 - **循环动画只有三处、都是「正在干活」的语汇**，`prefers-reduced-motion` 下静止；呼吸灯/pulse 禁止（规则 11）。
 
 ## 3. 状态管理（zustand）
@@ -441,9 +443,11 @@ src/
     再弹一次）；文案走 `lib/labels.conversationStatusLabel`，与行上的 `StateDot` 同一口径。
   - 工作区卡（`WorkspacePreview`）：显示名 + 完整 path + 对话数/最近使用。
     `workspaces.json` 只有 `last_used`、没有创建时间——**别拿 last_used 冒充「创建于」**。
-- **会话行的两套显示（对齐 DSH）**：桌面（`md` 以上）不悬停只显示相对时间，
-  悬停 / 键盘聚焦 / 该行菜单打开时换成操作组「归档 · 置顶 · ⋯」；触屏没有 hover，
-  只有时间与「⋯」常驻（归档 / 置顶在菜单里也能点，那是触屏唯一的入口）。
+- **会话行的两套显示（对齐 DSH）**：宽屏 **且有鼠标**（`md-hover:`）不悬停只显示相对时间，
+  悬停 / 键盘聚焦 / 该行菜单打开时换成操作组「⋯」；**触屏（含平板、也含「有触屏的
+  笔记本」）只留「时间 + ⋯」常驻**。**判据不能只写 `md:`**：平板横屏 1024px 早过了
+  宽度断点，但手指没有 hover，`md:` 会让「⋯」在平板上永远不出现（用户报的就是这条）；
+  也不能把整组（含归档/置顶）都露出来——那会把标题挤成一截。
   **标题过长时悬停这一行会匀速滚到尾部**（`lib/titleMarquee` 的 `startTitleScroll`）：
   标题来自首条用户消息、被截到一行，而能区分两条对话的信息常在尾部（分叉的编号、
   一个问题的限定条件）。几条不能改的：
@@ -458,15 +462,21 @@ src/
     滚过去的标题会永久停在尾部，那一条就再也读不到开头）。
   - 逐帧用 rAF 而不是 CSS 动画：位移量取决于「标题宽度 − 容器宽度」，容器宽度是响应式的
     （侧栏可收起、可拖动、右侧栏会挤），CSS 拿不到它。
-  操作组用 `md:hidden` ↔ `md:group-hover/session:flex` 切换（`display` 而不是 `opacity`）：
+  操作组用 `md-hover:hidden` ↔ `md-hover:group-hover/session:flex` 切换（`display` 而不是 `opacity`）：
   三颗按钮必须真的把时间和标题挤掉，用透明度叠在时间槽上会盖住长标题。
-  **「键盘聚焦」那一档必须是 `md:group-has-focus-visible/session:`，不能是
-  `md:group-focus-within/session:`**：点工作区行/会话行之后焦点会留在那个
+  **「键盘聚焦」那一档必须是 `md-hover:group-has-focus-visible/session:`，不能是
+  `md-hover:group-focus-within/session:`**：点工作区行/会话行之后焦点会留在那个
   `<button>` 上，用 `:focus-within` 的话鼠标早就移开了、那一行却永远停在悬停态
   （工作区图标一直画成展开箭头、操作组一直露着），要随便点一下别处才刷新——
   截图复现过。`:has(:focus-visible)` 只认键盘导航，鼠标点击不触发，Tab 仍然能到。
   同一规则适用于工作区行的图标切换、`GitPanel` / `FilesPanel` 的行内操作组；
   说明写在 `styles.css` 那条注释里，别再写回去。
+  **`md-hover` 是「宽屏 + 真有悬停指针 + 没有任何粗指针」三条合取**（定义在
+  `styles.css`）：最后一条是为了 iPad 接妙控键盘/触控板后 WebKit 把主指针改报成
+  `(pointer: fine)` 的情况——按钮不能因为插了个键盘就消失，手指还在屏幕上。
+  **「归档 · 置顶」两颗跟着同一份 `md-hover`**：宽屏触屏上那一行只有「时间 + ⋯」
+  （与手机一致），归档/置顶从「⋯」菜单里点。不要为了「都露出来」把它们改成
+  `md:`——一排塞三颗会把标题挤成一截，而平板的屏幕本来也没宽到能富余一份。
   **右键会话行等同点「⋯」**（`onContextMenu` → 同一个菜单，锚在整行上，并顺手收掉悬浮预览）
   ——不要把右键做成第二套菜单，也不要只在按钮上挂事件。
   **新建的空对话只有标题 +「⋯」**（对齐 DSH 的 blank 行）：`isNewChat` 命中（`messages === 0`

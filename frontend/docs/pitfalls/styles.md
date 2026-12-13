@@ -121,7 +121,9 @@
   - 复制按钮（`CopyCodeButton`）现在**只有一种色调**：以前分 `dark` / `plain` 两档是因为代码块
     底色写死深色；跟随主题之后，固定的浅色图标在浅色底上等于看不见。
 - 移动端优先：侧边栏在 `md` 以下变成抽屉；输入框用 `max-h` 限制高度；
-  输入区、设置页底部栏都要留 `env(safe-area-inset-bottom)`。
+  输入区、设置页底部栏都要留 `env(safe-area-inset-bottom)`。**右侧栏里的除外**：
+  那几处读 `--ccweb-safe-bottom`，`md` 以上会被 `RightSidebar` 清零（见
+  `ui-motion-settings.md` 的 10.1）。
 - 长输出必须折叠或限高（`max-h-80 overflow-auto`），否则会毁掉滚动体验。
 - **长对话只渲染最近一批**（`MessageList`）：默认 80 条，顶部「加载更早的 N 条」按批展开，
   展开时用「距底部距离」锚住视口（否则会跳一下）。每条消息是 `memo` 化的 `MessageRow`，

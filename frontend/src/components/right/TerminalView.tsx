@@ -364,7 +364,7 @@ function TerminalSession({ cwd, active }: { cwd: string; active: boolean }) {
           安全区随之交给键栏，这里退回普通内边距，否则两条安全区叠成一条白缝。 */}
       <div
         className={`shrink-0 border-t border-line px-2 pt-1 text-[9.5px] text-faint pointer-coarse:text-[11px] ${
-          touch ? "pb-1" : "pb-[calc(env(safe-area-inset-bottom,0px)+4px)] md:pb-1"
+          touch ? "pb-1" : "pb-[calc(var(--ccweb-safe-bottom)+4px)] md:pb-1"
         }`}
       >
         <div className="flex items-center gap-1.5">

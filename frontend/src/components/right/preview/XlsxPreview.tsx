@@ -72,7 +72,9 @@ export default function XlsxPreview({ bytes, name }: Props) {
   const sheet = sheets[Math.min(active, sheets.length - 1)];
 
   return (
-    <div className="min-h-full pb-[calc(env(safe-area-inset-bottom,0px)+8px)]" data-name={name}>
+    // 底部安全区走 `--ccweb-safe-bottom`（平板以上由 RightSidebar 清零）：
+    // 表格的最后一屏不能贴着屏幕底边，但那一栏底边不再等于屏幕底边时也不该空一截。
+    <div className="min-h-full pb-[calc(var(--ccweb-safe-bottom)+8px)]" data-name={name}>
       {sheets.length > 1 && (
         <div className="sticky top-0 z-10 flex flex-wrap gap-1 border-b border-line bg-panel px-2 py-1.5 pointer-coarse:py-2">
           {sheets.map((item, i) => (

@@ -876,6 +876,28 @@ describe("RightSidebar 桌面全屏与分栏", () => {
     setViewport(1400);
   });
 
+  // 底部安全区由 `data-right-dock` + 视口宽度共同裁决（`styles.css`），
+  // 各面板读 `--ccweb-safe-bottom`。这里只钉属性本身：面板不能自己按宽度猜，
+  // 判据必须留在这一层，否则七个组件里迟早有人漏一处。
+  it("按形态标 data-right-dock：停靠 docked、浮层与全屏 overlay", () => {
+    setViewport(1400);
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    const aside = () => screen.getByLabelText("工作区侧栏");
+    expect(aside().getAttribute("data-right-dock")).toBe("docked");
+
+    fireEvent.click(screen.getByRole("button", { name: "全屏" }));
+    expect(aside().getAttribute("data-right-dock")).toBe("overlay");
+
+    fireEvent.click(screen.getByRole("button", { name: "退出全屏" }));
+    // 窄到放不下（< DOCK_MIN）就退回抽屉。
+    setViewport(800);
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(aside().className).toContain("fixed inset-y-0");
+    expect(aside().getAttribute("data-right-dock")).toBe("overlay");
+  });
+
   it("全屏铺满视口，再点一次恢复停靠宽度", () => {
     const onClose = vi.fn();
     render(<RightSidebar cwd="/w" onClose={onClose} />);

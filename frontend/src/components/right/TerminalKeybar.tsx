@@ -249,7 +249,7 @@ export default function TerminalKeybar({ modifiers, onKey, onToggle }: TerminalK
     <div
       ref={rootRef}
       data-terminal-keybar
-      className="flex shrink-0 select-none flex-col border-t border-line bg-panel px-1.5 pb-[calc(env(safe-area-inset-bottom,0px)+6px)] pt-1.5"
+      className="flex shrink-0 select-none flex-col border-t border-line bg-panel px-1.5 pb-[calc(var(--ccweb-safe-bottom)+6px)] pt-1.5"
       // 触屏上不要 300ms 双击缩放判定，也不要让按键被当成页面滚动的一部分。
       style={{ touchAction: "manipulation" }}
     >

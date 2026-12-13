@@ -3,6 +3,25 @@
 /* dark: 工具类跟随 data-theme，而不是只跟系统媒体查询——用户可以在设置里强制浅色/深色。 */
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
+/* 「靠悬停才显形的附属操作」的判据：**宽屏 + 真有悬停指针**，两条缺一不可。
+ *
+ * 行尾那些「更多」/ 图钉 / 暂存·丢弃按钮在桌面是刻意藏起来等悬停的（不藏就会
+ * 一直挤着标题与时间）。原来一律写 `md:`，只判了宽度：平板横屏 1024px 早就过了
+ * 断点，可手指没有 hover，那些按钮**永远不出现**——「工作区的 ⋯ 与 +」「对话的
+ * 归档/置顶」「文件的更多」「Git 的暂存/丢弃」在平板上全成了死路。
+ *
+ * 反过来也不能只写 `hover:`：窄窗口里的鼠标照样悬得出来，但手机/窄窗口下的抽屉
+ * 侧栏**一直**露着这组按钮（那是触屏唯一入口），只按悬停能力判会让它们先在抽屉里
+ * 消失、再等你把指针挪上去——那是把入口藏了。
+ *
+ * 所以是合取：`md` 负责「宽屏」，`(hover: hover) and (pointer: fine)` 负责
+ * 「有鼠标」，最后再排掉 `any-pointer: coarse`——**这台设备上只要还有一块触摸屏，
+ * 按钮就常驻**。少了这一条，iPad 接上妙控键盘 / 触控板后 WebKit 会把**主**指针
+ * 改报成 `(pointer: fine) + hover: hover`（同一件事 `lib/touchLayout` 的 UA 兜底
+ * 也在处理），按钮随即消失——而手指还在屏幕上。判据与 `lib/touchLayout` 的键栏
+ * 同源，但**彼此独立**：那里连窄视口也算触屏，这里窄视口本来就该常驻。 */
+@custom-variant md-hover (@media (width >= 48rem) and (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)));
+
 /* 设计令牌对齐官方 DSH：中性底、细分隔线、陶土色强调、大圆角输入卡。 */
 @theme inline {
   --color-canvas: var(--c-canvas);
@@ -427,10 +446,35 @@ pre {
  * utilities 覆盖。 */
 :root {
   --ccweb-safe-top: env(safe-area-inset-top, 0px);
+  --ccweb-safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 :root[data-fnos-top-inset="none"] {
   --ccweb-safe-top: 0px;
+}
+
+/* **右侧栏里的底部安全区只在手机宽度上给**。
+ *
+ * 那份留白是为了躲 iPhone 的 Home Indicator，前提有两条：面板底边**就是屏幕底边**，
+ * 且设备确实有一条压住内容的小横条。两条都要，缺一条就是凭空空一截：
+ *
+ *   - 停靠态（`docked`，视口 ≥ `DOCK_MIN` = 1000px）那一栏底下是应用自己的画布，
+ *     屏幕底边在 `<aside>` 外面；
+ *   - 平板（≥ 768px）上 `env(safe-area-inset-bottom)` 报的往往不是 Home Indicator，
+ *     而是宿主/WebView 自己的下边距（实测飞牛宿主里是 45~50px）。浮层抽屉在平板上
+ *     只有 460px 宽、盖在对话区上，用户**看不出**它的底边与屏幕底边重合，那截留白
+ *     就只是 Git 底栏下面的一块空地（用户报的正是这条，横屏竖屏都出现过）。
+ *
+ * 所以判据与全站其它底部横栏统一成一条：**`md` 以上一律复位**（左栏是
+ * `md:pb-2`、对话区是 `md:pb-4`、对话框页脚是 `md:pb-3`，一直如此）——右侧栏
+ * 当年是「不按断点复位」，成了唯一的例外。
+ *
+ * 手机（< 768px）上仍是全屏抽屉、面板底边真的贴着屏幕底边，那时照旧留 inset。
+ * 各面板读 `var(--ccweb-safe-bottom)`，不要再各自写 `env(safe-area-inset-bottom)`。 */
+@media (width >= 48rem) {
+  [data-right-dock] {
+    --ccweb-safe-bottom: 0px;
+  }
 }
 
 @layer components {

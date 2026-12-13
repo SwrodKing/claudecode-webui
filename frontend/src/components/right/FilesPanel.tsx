@@ -346,14 +346,12 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
   };
 
   return (
-    // 底部安全区：右侧栏在移动端是全屏抽屉（`fixed inset-y-0 h-[100dvh]`），
-    // 面板底边就是屏幕底边——文件树的最后一行会被 iPhone 的 Home Indicator 盖住。
-    // 留白放在整列上而不是滚动区里：树、预览、PDF/Office 的 iframe 都是这一层
-    // 之下的分支，逐个加漏一个就是一整块内容贴着屏幕底边。
-    // **不按断点复位**：侧栏在 1000px 以下一律是浮层（`DOCK_MIN`），平板竖屏
-    // （768px）也在这条路上，那时它照样贴着屏幕底边；桌面停靠时 env() 为 0，
-    // 只剩这 8px，不影响原有布局。
-    <div className="flex h-full min-h-0 flex-col pb-[calc(env(safe-area-inset-bottom,0px)+8px)]">
+    // 底部安全区：右侧栏当全屏抽屉时面板底边就是屏幕底边——文件树的最后一行
+    // 会被 iPhone 的 Home Indicator 盖住。留白放在整列上而不是滚动区里：树、预览、
+    // PDF/Office 的 iframe 都是这一层之下的分支，逐个加漏一个就是一整块内容贴着屏幕底边。
+    // **值走 `--ccweb-safe-bottom`**：`RightSidebar` 在平板以上把 inset 清零
+    // （那一栏底边不再等于屏幕底边，见 styles.css），不要在这里直接读 `env()`。
+    <div className="flex h-full min-h-0 flex-col pb-[calc(var(--ccweb-safe-bottom)+8px)]">
       {/* 顶部这条是**文件树页头**（工作区路径 + 搜索/隐藏项/刷新），进预览之后整条不渲染：
           预览自己有一条标题栏（文件名 + 目录 + 体积 + 各种开关 + 返回键），两条叠在一起时
           下面那条说的是文件、上面那条说的是工作区，而它上面的三颗按钮（搜索、隐藏项、刷新）
@@ -651,7 +649,7 @@ function TreeNode({ entry, depth, levels, loading, errors, loadDir, reveal, onOp
         <button
           type="button"
           onClick={(e) => onMenu(e, entry)}
-          className="mr-0.5 rounded p-0.5 text-muted opacity-100 transition hover:bg-black/5 hover:text-ink pointer-coarse:p-2 md:opacity-0 md:group-hover/entry:opacity-100 md:group-has-focus-visible/entry:opacity-100"
+          className="mr-0.5 rounded p-0.5 text-muted opacity-100 transition hover:bg-black/5 hover:text-ink pointer-coarse:p-2 md-hover:opacity-0 md-hover:group-hover/entry:opacity-100 md-hover:group-has-focus-visible/entry:opacity-100"
           aria-label={`${t("更多操作", "More actions")} ${entry.name}`}
           aria-haspopup="menu"
           title={t("更多", "More")}

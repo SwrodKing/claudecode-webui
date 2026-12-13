@@ -365,13 +365,13 @@ export function GitPanel({ cwd, active }: Props) {
   const repo = git?.is_repo === true;
 
   return (
-    // 底部安全区：移动端右侧栏是全屏抽屉，面板底边就是屏幕底边。这里最下面
-    // 压着的是分支胶囊那一行、以及专注 diff/提交详情时的补丁末行——不留白，
-    // iPhone 的 Home Indicator 正好盖在上面。留白放在整列上（不是逐个分支加），
-    // 变更 / 历史 / diff / 提交详情四条渲染路径一次覆盖。
-    // **不按断点复位**：侧栏在 1000px 以下都是浮层（`DOCK_MIN`），平板竖屏
-    // 同样贴着屏幕底边；桌面停靠时 env() 为 0，只剩这 8px。
-    <div className="flex h-full min-h-0 flex-col pb-[calc(env(safe-area-inset-bottom,0px)+8px)]">
+    // 底部安全区：右侧栏当全屏抽屉时面板底边就是屏幕底边（最下面是分支胶囊
+    // 那一行、或专注 diff / 提交详情时的补丁末行），不留白会被 iPhone 的
+    // Home Indicator 压住。留白放在整列上（不是逐个分支加），变更 / 历史 / diff /
+    // 提交详情四条渲染路径一次覆盖。
+    // **值走 `--ccweb-safe-bottom` 而不是直接读 `env()`**：平板以上这一栏的底边
+    // 不再等于屏幕底边，`RightSidebar` 会把 inset 清零（那块留白在那时只是空地）。
+    <div className="flex h-full min-h-0 flex-col pb-[calc(var(--ccweb-safe-bottom)+8px)]">
       {/* 工作区里并排放着好几个仓库时给一排切换 chip；只有一个仓库就不用占这行。
           嵌套仓库（子模块 / 独立检出）跟在它所属的仓库后面，用 `└` 标出层级：
           它们各自是独立仓库，但只显示名字时看起来像并排的兄弟目录。
@@ -794,7 +794,7 @@ function ChangeGroup({ title, rows, side, busy, active, onOpen, onStage, onUnsta
                     </span>
                   )}
                 </button>
-                <div className="flex shrink-0 items-center opacity-100 transition md:opacity-0 md:group-hover:opacity-100 md:group-has-focus-visible:opacity-100">
+                <div className="flex shrink-0 items-center opacity-100 transition md-hover:opacity-0 md-hover:group-hover:opacity-100 md-hover:group-has-focus-visible:opacity-100">
                   {side === "staged" && onUnstage && (
                     <button
                       type="button"

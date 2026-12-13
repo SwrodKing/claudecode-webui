@@ -991,23 +991,26 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
               // 桌面端两套显示（对齐 DSH）：不悬停只露时间，悬停 / 聚焦 / 菜单打开时让位给操作按钮。
               // `hidden` 而不是 `opacity-0`：悬停后按钮组要真的把时间挤掉，否则按钮会盖在标题上。
               // 空对话只有一个「···」也一样让位——它仍然是这一行的操作入口。
+              // 判据是 `md-hover`（宽屏 **且有悬停指针**，见 styles.css）：平板横屏过了
+              // 宽度断点但没有 hover，让位一旦按宽度判，平板上的操作组就永远不出现。
               menu?.id === c.id
-                ? "md:hidden"
-                : "md:group-hover/session:hidden md:group-has-focus-visible/session:hidden"
+                ? "md-hover:hidden"
+                : "md-hover:group-hover/session:hidden md-hover:group-has-focus-visible/session:hidden"
             }`}
           >
             {relativeTime(conversationTime(c), Date.now(), locale)}
           </span>
         </button>
-        {/* 操作组：桌面悬停 / 键盘聚焦 / 本行菜单打开时出现；触屏只留「···」
-            （归档、置顶在菜单里同样能点，触屏没有 hover 也够得着）。
+        {/* 操作组：宽屏 + 鼠标时悬停 / 键盘聚焦 / 本行菜单打开才出现；触屏（含平板）
+            常驻——那里没有 hover，藏起来就是整组入口消失。窄视口只留「···」
+            （归档、置顶在菜单里同样能点）。
             新建的空对话只留「···」：归档与置顶对空壳没有对象，而「删除」是清掉它的
             唯一入口（触屏没有右键，全藏起来就没有任何办法删掉一个空对话）。 */}
         <div
           className={`flex items-center gap-0.5 ${
             menu?.id === c.id
-              ? "md:flex"
-              : "md:hidden md:group-hover/session:flex md:group-has-focus-visible/session:flex"
+              ? "md-hover:flex"
+              : "md-hover:hidden md-hover:group-hover/session:flex md-hover:group-has-focus-visible/session:flex"
           }`}
         >
           {!blank && (
@@ -1016,7 +1019,10 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
                 type="button"
                 onClick={() => void archiveConversation(c.id, !c.archived)}
                 // 已归档的行这颗是「取消归档」，用主题色与灰色的「归档」区分（与历史记录页一致）。
-                className={`hidden rounded-md p-1 transition pointer-coarse:p-1.5 md:inline-flex ${
+                // **触屏上它仍然不摆**（判据与桌面悬停同一份 `md-hover`，触屏落空）：
+                // 归档 / 置顶在「⋯」菜单里点得到，一排塞三颗会把标题挤成一截——
+                // 手机上是这么做的，平板照抄，不要在平板上多出一套更密的行。
+                className={`hidden rounded-md p-1 transition pointer-coarse:p-1.5 md-hover:inline-flex ${
                   c.archived ? "text-brand hover:bg-brand/10" : "text-muted hover:bg-black/5 hover:text-ink"
                 }`}
                 aria-label={`${c.archived ? t("取消归档", "Unarchive") : t("归档", "Archive")} ${titleOf(c)}`}
@@ -1027,7 +1033,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
               <button
                 type="button"
                 onClick={() => void pinConversation(c.id, !c.pinned)}
-                className={`hidden rounded-md p-1 transition hover:bg-black/5 pointer-coarse:p-1.5 md:inline-flex ${c.pinned ? "text-brand" : "text-muted hover:text-ink"}`}
+                className={`hidden rounded-md p-1 transition hover:bg-black/5 pointer-coarse:p-1.5 md-hover:inline-flex ${c.pinned ? "text-brand" : "text-muted hover:text-ink"}`}
                 aria-label={`${c.pinned ? t("取消置顶", "Unpin") : t("置顶", "Pin")} ${titleOf(c)}`}
                 aria-pressed={Boolean(c.pinned)}
                 title={c.pinned ? t("取消置顶", "Unpin") : t("置顶", "Pin")}
@@ -1487,7 +1493,9 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
               aria-pressed={true}
               aria-label={t(`取消固定 ${f.label}`, `Unpin ${f.label}`)}
               title={t("取消固定（移入更多）", "Unpin (moves to More)")}
-              className="shrink-0 rounded-md p-1.5 text-faint transition hover:bg-black/5 hover:text-ink pointer-coarse:p-2 md:opacity-0 md:focus-visible:opacity-100 md:group-hover/feature:opacity-100"
+              // 功能行的「固定」图钉：宽屏 + 鼠标时悬停才露，其余情况常驻。
+              // 它没有窄屏例外——功能区在抽屉里同样要能取消固定。
+              className="shrink-0 rounded-md p-1.5 text-faint transition hover:bg-black/5 hover:text-ink pointer-coarse:p-2 md-hover:opacity-0 md-hover:focus-visible:opacity-100 md-hover:group-hover/feature:opacity-100"
             >
               <IconPin size={13} className="text-brand pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
             </button>
@@ -1721,7 +1729,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
                     <button
                       type="button"
                       onClick={(e) => openWsMenu(e, g)}
-                      className="rounded-md p-1 text-muted transition hover:bg-black/5 hover:text-ink pointer-coarse:p-1.5 md:opacity-0 md:group-hover:opacity-100 md:group-has-focus-visible:opacity-100"
+                      className="rounded-md p-1 text-muted transition hover:bg-black/5 hover:text-ink pointer-coarse:p-1.5 md-hover:opacity-0 md-hover:group-hover:opacity-100 md-hover:group-has-focus-visible:opacity-100"
                       aria-label={`${t("工作区操作", "Workspace actions")} ${g.path}`}
                       aria-haspopup="menu"
                       title={t("更多", "More")}
@@ -1738,7 +1746,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
                         // 移动端：抽屉里发起的「新建对话」都要让出位置，直接落到新会话上。
                         onClose?.();
                       }}
-                      className="rounded-md p-1 text-muted transition hover:bg-black/5 hover:text-ink pointer-coarse:p-1.5 md:opacity-0 md:group-hover:opacity-100 md:group-has-focus-visible:opacity-100"
+                      className="rounded-md p-1 text-muted transition hover:bg-black/5 hover:text-ink pointer-coarse:p-1.5 md-hover:opacity-0 md-hover:group-hover:opacity-100 md-hover:group-has-focus-visible:opacity-100"
                       aria-label={`${t("在该工作区新建对话", "New conversation in this workspace")} ${g.path}`}
                       title={t("新建对话", "New conversation")}
                     >

@@ -1590,7 +1590,14 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
           onClick={onClose}
         />
       )}
+      {/* `data-right-dock`：面板里的底部安全区由这一层统一裁决（`styles.css`）。
+          **平板以上一律清零**：停靠态那一栏底下是应用自己的画布；浮层态在平板上
+          也只是 460px 宽、盖在对话区上，`env(safe-area-inset-bottom)` 这时报的
+          常常是宿主下边距（实测 45~50px）而不是 Home Indicator，留白就只是 Git
+          底栏下面的一块空地。手机（< 768px）仍是全屏抽屉，照旧留 inset。
+          各面板读 `--ccweb-safe-bottom`，别再各自按宽度猜。 */}
       <aside
+        data-right-dock={docked && !fullActive ? "docked" : "overlay"}
         className={`safe-top flex flex-col border-l border-line bg-canvas ${
           fullActive
             ? "fixed inset-0 z-50 h-[100dvh] w-full"

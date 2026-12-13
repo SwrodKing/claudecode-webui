@@ -98,7 +98,7 @@ describe("TerminalView 底栏", () => {
     // 底栏是屏幕最下面那一行：不留安全区，iPhone 的 Home Indicator 会盖在
     // 「已连接 / shell / 目录」这行字上（截图复现过）。
     const bar = screen.getByText("连接中…").closest("div.shrink-0")!;
-    expect(bar.className).toContain("pb-[calc(env(safe-area-inset-bottom,0px)+4px)]");
+    expect(bar.className).toContain("pb-[calc(var(--ccweb-safe-bottom)+4px)]");
     expect(bar.className).toContain("md:pb-1");
   });
 });
@@ -148,7 +148,7 @@ describe("TerminalView 触屏辅助键栏", () => {
     const { container } = render(<TerminalView cwd="/vol1/1000/demo" active />);
     expect(container.querySelector("[data-terminal-keybar]")).toBeNull();
     expect(screen.getByText("连接中…").closest("div.shrink-0")!.className).toContain(
-      "pb-[calc(env(safe-area-inset-bottom,0px)+4px)]",
+      "pb-[calc(var(--ccweb-safe-bottom)+4px)]",
     );
   });
 
@@ -161,8 +161,8 @@ describe("TerminalView 触屏辅助键栏", () => {
     expect(keybar).toBeTruthy();
     // 顺序：终端 → 底栏 → 键栏。两条安全区叠在一起会多一条白缝，所以底栏退回普通内边距。
     expect(status.nextElementSibling).toBe(keybar);
-    expect(status.className).not.toContain("safe-area-inset-bottom");
-    expect(keybar.className).toContain("pb-[calc(env(safe-area-inset-bottom,0px)+6px)]");
+    expect(status.className).not.toContain("ccweb-safe-bottom");
+    expect(keybar.className).toContain("pb-[calc(var(--ccweb-safe-bottom)+6px)]");
   });
 
   it("键栏按键走 term.input（与终端自己的输入同一条路）", () => {

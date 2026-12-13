@@ -50,7 +50,8 @@ export default function CsvPreview({ text, name }: Props) {
     return <p className="px-3 py-3 text-[11.5px] text-faint">{t("这个文件是空的。", "This file is empty.")}</p>;
   }
   return (
-    <div className="min-h-full pb-[calc(env(safe-area-inset-bottom,0px)+8px)]" data-name={name}>
+    // 底部安全区走 `--ccweb-safe-bottom`（与 XlsxPreview 同一条，平板以上清零）。
+    <div className="min-h-full pb-[calc(var(--ccweb-safe-bottom)+8px)]" data-name={name}>
       <SheetTable sheet={sheet} />
       {sheet.truncated && (
         <p className="mx-3 mb-3 mt-1 rounded-md bg-warn/10 px-2 py-1 text-[10.5px] text-warn">
