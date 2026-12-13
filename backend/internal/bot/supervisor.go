@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -75,6 +76,54 @@ type Deliverer interface {
 	OnTurnEnd(fn func(sessionID string))
 }
 
+// Approver 由网关实现：把一次卡片按钮的点击折成对某条会话的审批回包。
+//
+// 抽成接口而不是让 bot 包直接调 manager/session：审批的语义（抢占、去重、广播
+// permission.resolved）全在 internal/agent/session，bot 包不该再实现一遍。
+type Approver interface {
+	// ReplyBotPermission 回写一次审批。返回的错误是「没回成」的原因（已经处理过、
+	// 会话没了、写 stdin 失败），由 supervisor 决定要不要在聊天里说一句。
+	//
+	// answers 非空表示这是模型提问（AskUserQuestion）的作答：要放进
+	// `updatedInput.answers`，只回 allow 的话模型拿不到任何答案。
+	ReplyBotPermission(ctx context.Context, sessionID, requestID string, allow bool, answers map[string]string) error
+}
+
+// PermissionNotice 是一条「这条会话卡在审批上」的通知，供 IM 侧发提醒。
+type PermissionNotice struct {
+	// SessionID 是挂起审批的那条会话。
+	SessionID string
+	// RequestID 是 can_use_tool 的 request_id（按钮 value 里原样带回）。
+	RequestID string
+	// Title 是工具名与一句话说明（拼在通知正文里）。
+	Title string
+	// Body 是要审批的动作本身（命令 / 文件路径 / 计划）。
+	Body string
+	// Questions 非空表示这是**模型提问**（AskUserQuestion），不是审批：
+	// 每个选项变成一个按钮，点了回的是 `answers` 而不是允许 / 拒绝。
+	//
+	// 单选且选项不超过一行能放下的数量才发卡片；多选或选项太多时**不发**——
+	// 按钮表达不了「选多个」，硬发出去用户点了只会得到半份答案。
+	Questions []AskQuestion
+}
+
+// AskQuestion 是一道题在 IM 侧的样子。
+type AskQuestion struct {
+	Question string
+	Header   string
+	// Options 是选项的原始 label（回给模型时必须一字不差）。
+	Options     []string
+	MultiSelect bool
+}
+
+// PermissionNotifier 由网关实现：把审批通知投到绑定过这条会话的聊天里。
+//
+// 返回 (true, ...) 表示已经有人被通知到（不需要再回退）。错误只写日志：
+// 通知发不出去不该影响会话本身。
+type PermissionNotifier interface {
+	NotifyPermission(ctx context.Context, n PermissionNotice) (bool, error)
+}
+
 // replyMax 是一条 IM 回复的长度上限。超出时截断并标一行说明，而不是让发送失败。
 const replyMax = 3500
 
@@ -85,15 +134,35 @@ type Supervisor struct {
 	history string // 转录根目录（history.LoadAnswerAfter 用）
 	log     *log.Logger
 
+	// approver / notifier 由装配层接上（见 SetApprover / SetPermissionNotifier）。
+	approver Approver
+	notifier PermissionNotifier
+
 	mu      sync.Mutex
 	cancel  map[string]context.CancelFunc
 	running map[string]bool
 	// replyFns 是「某条会话轮末要回哪儿」：按会话 id 记一条待回复。
 	replyFns map[string]pendingReply
-	refs     map[string]*runRef
-	after    func(projectsDir, id string, since int) (string, error)
-	started  bool
-	wg       sync.WaitGroup
+	// cards 是「我们发出去的审批卡片」：键是 **request_id**，不是会话 id。
+	//
+	// 一轮里可能同时挂起好几条审批（两个 Bash 并行），按会话 id 记的话后一张会
+	// 顶掉前一张——那张卡上的按钮点了就永远对不上记录，用户只能去 Web 端处理。
+	cards map[string]pendingCard
+	refs  map[string]*runRef
+	after func(projectsDir, id string, since int) (string, error)
+	// started 在 Stop 之后不会被重新置位：Stop 是退出路径，不做「重启后再 Start」。
+	started bool
+	wg      sync.WaitGroup
+}
+
+// pendingCard 是一张已经发出去的审批卡片的定位信息。
+type pendingCard struct {
+	bot       Bot
+	sessionID string
+	chatID    string
+	kind      string
+	userID    string
+	msgID     string // 卡片自己的消息 id（UpdateCard 用）
 }
 
 type pendingReply struct {
@@ -122,7 +191,22 @@ func NewSupervisor(store *Store, deliver Deliverer, historyDir string, logger *l
 		running:  map[string]bool{},
 		refs:     map[string]*runRef{},
 		replyFns: map[string]pendingReply{},
+		cards:    map[string]pendingCard{},
 	}
+}
+
+// SetApprover 接上审批回包（网关实现）。不接时 IM 审批整条链路关闭。
+func (s *Supervisor) SetApprover(a Approver) {
+	s.mu.Lock()
+	s.approver = a
+	s.mu.Unlock()
+}
+
+// SetPermissionNotifier 接上「审批挂起了，去提醒绑定过这条会话的聊天」。
+func (s *Supervisor) SetPermissionNotifier(n PermissionNotifier) {
+	s.mu.Lock()
+	s.notifier = n
+	s.mu.Unlock()
 }
 
 // OnSessionTurnEnd 是 Deliverer 的回合结束回调实现：会话正常结束一轮时读答案并发回去。
@@ -246,8 +330,7 @@ type runRef struct{ id uint64 }
 var runSeq atomic.Uint64
 
 func (s *Supervisor) startBot(b Bot) {
-	a, ok := AdapterFor(b.Platform)
-	if !ok {
+	if _, ok := AdapterFor(b.Platform); !ok {
 		s.store.SetState(b.ID, StateError, "没有这个平台的适配器")
 		return
 	}
@@ -294,12 +377,32 @@ func (s *Supervisor) startBot(b Bot) {
 				return
 			}
 			began := time.Now()
-			err := a.Run(ctx, b, func(in Inbound) {
-				in.BotID = b.ID
-				s.handleInbound(b, in)
-			}, func(state, lastErr string) {
-				s.store.SetState(b.ID, state, lastErr)
-			})
+			// 支持卡片按钮的平台（目前是飞书）走 RunWithActions：多接一个「按钮被点了」
+			// 的回调。用可选接口而不是给 Adapter 加方法，见 ActionAdapter 的注释。
+			var runErr error
+			if aa, ok := AdapterFor(b.Platform); ok {
+				if act, canAct := aa.(ActionAdapter); canAct {
+					runErr = act.RunWithActions(ctx, b, func(in Inbound) {
+						in.BotID = b.ID
+						s.handleInbound(b, in)
+					}, func(a Action) {
+						a.BotID = b.ID
+						s.OnAction(a)
+					}, func(state, lastErr string) {
+						s.store.SetState(b.ID, state, lastErr)
+					})
+				} else {
+					runErr = aa.Run(ctx, b, func(in Inbound) {
+						in.BotID = b.ID
+						s.handleInbound(b, in)
+					}, func(state, lastErr string) {
+						s.store.SetState(b.ID, state, lastErr)
+					})
+				}
+			} else {
+				runErr = errors.New("没有这个平台的适配器")
+			}
+			err := runErr
 			if ctx.Err() != nil {
 				return
 			}
@@ -347,7 +450,11 @@ func isFatalAuth(err error) bool {
 // **任何聊天都会投递**，不再有「未绑定就丢弃」：用户在平台上把机器人拉进群的那一刻
 // 就开始生效，chat id 由事件带进来。绑定只用来覆盖工作区（「这个群写到另一个项目」）。
 func (s *Supervisor) handleInbound(b Bot, in Inbound) {
-	if in.MsgID != "" && !s.store.MarkSeen(b.Platform+"|"+b.ID+"|"+in.MsgID, 24*time.Hour) {
+	// 去重键必须带**聊天**：飞书的 event_id 与 QQ 的 msg_id 都是平台级 id，
+	// 但钉钉的 msgId 与其它平台的 id 空间完全无关，而两个机器人（甚至同一个
+	// 平台的两次连接）收到同一个 id 时不该互相顶掉——只按「平台+机器人+msgID」
+	// 记的话，第二个聊天里那条会被静默丢掉。
+	if in.MsgID != "" && !s.store.MarkSeen(b.Platform+"|"+b.ID+"|"+in.ChatID+"|"+in.MsgID, 24*time.Hour) {
 		return
 	}
 	// 绑定只覆盖工作区：权限 / 模型 / 模式这些跟着机器人走，不给每个群单独配一遍。
@@ -398,7 +505,12 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 		if bindWorkspace == b.Defaults.Workspace {
 			bindWorkspace = ""
 		}
-		s.store.SetBindingConversation(b.ID, in.ChatID, in.Kind, in.Title, bindWorkspace, res.ConversationID)
+		s.store.SetBindingChatMsg(b.ID, in.ChatID, in.Kind, in.Title, bindWorkspace, res.ConversationID, in.SenderID, in.MsgID)
+	} else if in.SenderID != "" || in.MsgID != "" {
+		// 已经有绑定：只补上「最后说话的人」与「那条消息的 id」。审批通知靠它们
+		// 寻址（钉钉单聊只能按 userId 发，QQ 的被动回复要 msg_id），而通知是主动发的，
+		// 那时没有回调带来的这两个值。
+		s.store.SetBindingChatMsg(b.ID, in.ChatID, in.Kind, in.Title, "", res.ConversationID, in.SenderID, in.MsgID)
 	}
 	s.mu.Lock()
 	// 同一会话同时只留最后一条：用户在群里连发两句时只回最后一条的答案，
@@ -407,7 +519,203 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 	s.mu.Unlock()
 }
 
-// bindTitleFor 取绑定里记的聊天名（可能为空）。
+// OnAction 处理一次卡片按钮点击（目前只有飞书的审批卡会走到这里）。
+//
+// 三道校验，缺一不可：
+//  1. **群聊不审批**。群里任何人点一下就是一次真实授权，而 agent 有工作区读写
+//     权限——所以群聊里我们根本不发带按钮的卡片（见 NotifyPermission），
+//     这里再挡一次是防「别人把自己发的卡片转发进群」这类路径。
+//  2. **这张卡确实是为这个聊天发的**（按 request_id 查我们记的那张）。按钮 value
+//     里的 session / request 都是我们自己填的，但一张卡片可能被转发到别的聊天里，
+//     那份 value 跟着走了。
+//  3. **审批结论由网关独占**（session.ReplyPermission 的抢占）：重复点击、
+//     两台设备同时点，只有第一次生效，其余会拿到「已经处理过」。
+func (s *Supervisor) OnAction(a Action) {
+	s.mu.Lock()
+	approver := s.approver
+	pc, hasCard := s.cards[a.RequestID]
+	s.mu.Unlock()
+
+	if approver == nil {
+		return
+	}
+	if !hasCard || pc.chatID != a.ChatID || pc.sessionID != a.SessionID {
+		// 不是我们为这个聊天发出的那张卡片：不回包。静默丢弃而不是「默认拒绝」，
+		// 因为这不是一次有效的审批请求，回包只会让 CLI 拿到一个来历不明的结论。
+		s.log.Printf("机器人审批：卡片与聊天 / 会话对不上，已忽略（chat=%s req=%s）", a.ChatID, a.RequestID)
+		return
+	}
+	// **群聊不审批**。聊天类型以**我们说这张卡发到哪个聊天**（pc.kind）为准，
+	// 不用平台回调里的值——飞书的回调根本不带 chat_type，而群/单聊的 chat id
+	// 前缀也相同，猜不出来。卡片是我们发的，绑定里记着的 kind 就是真相。
+	if pc.kind != "single" {
+		s.log.Printf("机器人审批：忽略群聊里的按钮点击（%s）", a.ChatID)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err := approver.ReplyBotPermission(ctx, pc.sessionID, a.RequestID, a.Allow, a.Answers)
+	verdict := "已拒绝"
+	if a.Allow {
+		verdict = "已允许"
+	}
+	if err != nil {
+		s.log.Printf("机器人审批回包失败（%s）: %v", a.RequestID, err)
+		verdict = "处理失败：" + err.Error()
+	}
+
+	// 卡片就地更新成结论：按钮必须消失，否则同一个人（或看到这张卡的另一个人）
+	// 还能再点一次，而 CLI 那边早就继续跑了。
+	//
+	// 只摘**这一条** request 的记录：同一会话上可能还挂着别的审批（见 cards 的注释）。
+	s.mu.Lock()
+	delete(s.cards, a.RequestID)
+	s.mu.Unlock()
+	// **不要求 msgID 非空**：QQ 没有「编辑消息」，它的 UpdateCard 是「撤回 + 发一条
+	// 结论」，后者不依赖原消息 id；飞书那边拿到空 id 会自己返回（PATCH 不了）。
+	if aa, ok := ActionAdapterFor(pc.bot.Platform); ok {
+		card := Card{
+			Title: pc.bot.Label + " · 审批",
+			Body:  verdict + "\n\n请求 " + a.RequestID,
+		}
+		_ = aa.UpdateCard(ctx, pc.bot, SendTarget{ChatID: pc.chatID, Kind: pc.kind, UserID: pc.userID}, pc.msgID, a.EventID, card)
+	}
+}
+
+// NotifyPermission 把一条审批通知投到绑定过这条会话的聊天里。
+//
+// 单聊且机器人开了 ApproveInChat 时发**带按钮的卡片**；群聊一律只发一句话的提醒
+// （群聊不审批，见 OnAction）。没有绑定过这条会话的聊天就不发——审批是会话级
+// 事实，用户可能只是在 Web 端点了一下，那不该惊动任何聊天。
+func (s *Supervisor) NotifyPermission(parent context.Context, n PermissionNotice) (bool, error) {
+	owner, bind, ok := s.store.FindByConversation(n.SessionID)
+	if !ok {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+
+	target := SendTarget{ChatID: bind.ChatID, Kind: bind.Kind, UserID: bind.UserID}
+	text := "需要审批：" + n.Title
+	if n.Body != "" {
+		text += "\n\n" + truncate(n.Body, 1200)
+	}
+
+	// 群聊：只提醒，不给按钮。
+	if bind.Kind != "single" {
+		text += "\n\n群里不做审批，请到 Web 端处理（这条会话在那边打开着）。"
+		if _, err := s.sendTo(ctx, owner, target, text, ""); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	// **能力检查要在开关检查之前**：反过来的话，开关没开的用户只会看到「请到 Web
+	// 端处理」，完全不知道这个平台本来就支持按钮——那正是「明明支持却一直只有
+	// 文字」的来源。没能力才说「这个平台不支持」，有能力没开就说「去打开开关」。
+	aa, capable := ActionAdapterFor(owner.Platform)
+	if !capable {
+		// 这个平台没有卡片能力（钉钉就是这样：它的按钮要先在卡片平台建模板，
+		// 不是拼个 JSON 能发的事）。
+		if _, err := s.sendTo(ctx, owner, target, text+"\n\n这个平台不支持在聊天里审批，请到 Web 端处理。", ""); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	if !owner.Defaults.ApproveInChat {
+		text += "\n\n请到 Web 端处理（在 BOT 页打开「单聊里审批」之后可以直接在聊天里点）。"
+		if _, err := s.sendTo(ctx, owner, target, text, ""); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	card, ok := s.cardFor(n, owner)
+	if !ok {
+		// 有卡片能力但这个请求表达不了（多选题、选项太多）：退回一句话，
+		// 让人去 Web 端答。发一张点不全的卡片比不发更糟。
+		if _, err := s.sendTo(ctx, owner, target, text+"\n\n请到 Web 端处理。", ""); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	// **被动回复优先**：QQ 的主动消息额度极紧，而审批本来就该回在用户刚说的
+	// 那条下面。飞书不区分（它没有被动回复这个概念），传空串即可。
+	msgID, err := aa.SendCard(ctx, owner, target, card, bind.LastMsgID)
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	s.cards[n.RequestID] = pendingCard{
+		bot: owner, sessionID: n.SessionID, chatID: bind.ChatID, kind: bind.Kind, userID: bind.UserID,
+		msgID: msgID,
+	}
+	s.mu.Unlock()
+	return true, nil
+}
+
+// maxOptionButtons 是一条消息上最多放几个选项按钮。
+//
+// QQ 的上限是 5 行 × 5 个，但一行塞满 5 个短按钮在手机上就已经挤了；
+// 飞书没有硬上限却一样难读。取 5 个：一屏放得下、也够覆盖绝大多数提问
+// （claude 的 AskUserQuestion 每题 2–4 个选项）。
+const maxOptionButtons = 5
+
+// cardFor 按通知的种类拼卡片：模型提问是「选项按钮」，审批是「允许 / 拒绝」。
+//
+// 返回 false 表示这张卡表达不了这个请求（多选题、选项太多、没有选项）。
+func (s *Supervisor) cardFor(n PermissionNotice, owner Bot) (Card, bool) {
+	if len(n.Questions) == 0 {
+		return Card{
+			Title: owner.Label + " · 需要审批",
+			Body:  n.Title + bodySuffix(n.Body),
+			Buttons: []CardButton{
+				{Text: "允许", Allow: true, SessionID: n.SessionID, RequestID: n.RequestID},
+				{Text: "拒绝", Allow: false, Danger: true, SessionID: n.SessionID, RequestID: n.RequestID},
+			},
+		}, true
+	}
+	q := n.Questions[0]
+	// 多选题按钮表达不了（点一下只能表达一个选项），多题也不做——一道一道问
+	// 会把一个回合拆成好几次交互，用户不知道还剩几道。
+	if q.MultiSelect || len(q.Options) == 0 || len(q.Options) > maxOptionButtons || len(n.Questions) > 1 {
+		return Card{}, false
+	}
+	buttons := make([]CardButton, 0, len(q.Options))
+	for _, opt := range q.Options {
+		buttons = append(buttons, CardButton{
+			Text: opt,
+			// Allow 必须为 true：回答一个问题不是拒绝这次调用。
+			Allow:     true,
+			SessionID: n.SessionID,
+			RequestID: n.RequestID,
+			// Answers 让回包带上 `updatedInput.answers`（只回 allow 模型拿不到答案）。
+			Answers: map[string]string{q.Question: opt},
+		})
+	}
+	return Card{
+		Title:   owner.Label + " · 模型提问",
+		Body:    firstNonEmpty(q.Header, "模型在问你") + "\n\n" + q.Question,
+		Buttons: buttons,
+	}, true
+}
+
+// bodySuffix 把审批正文折成卡片里的一段（飞书卡片正文是 markdown）。
+func bodySuffix(body string) string {
+	if strings.TrimSpace(body) == "" {
+		return ""
+	}
+	return "\n\n```\n" + truncate(body, 1200) + "\n```"
+}
+
+// sendTo 用一条机器人身份往聊天发一句话。
+func (s *Supervisor) sendTo(ctx context.Context, b Bot, target SendTarget, text, replyTo string) (string, error) {
+	a, ok := AdapterFor(b.Platform)
+	if !ok {
+		return "", errors.New("没有这个平台的适配器")
+	}
+	return a.Send(ctx, b, target, text, replyTo)
+}
+
 func bindTitleFor(store *Store, botID, chatID string) string {
 	owner, bind, ok := store.FindByChat(chatID)
 	if !ok || owner.ID != botID {

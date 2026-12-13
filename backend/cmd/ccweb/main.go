@@ -353,6 +353,18 @@ func main() {
 				}
 			}
 			srv.BroadcastSessionAttention(sid, pending)
+			// IM 侧：这条会话是从某个聊天投出去的，就把审批也通知到那边
+			// （群聊只发一句话的提醒，单聊按机器人配置决定发不发按钮，见 bot.Supervisor）。
+			// **只在「新出现一条审批」时发**：resolved 不是需要人做的事。
+			if ev.Kind == session.KindPermission {
+				if n, ok := gateway.BotPermissionNotice(sid, ev.Data); ok {
+					go func() {
+						if _, err := srv.NotifyBotPermission(context.Background(), n); err != nil {
+							logger.Printf("把审批通知到 IM 失败: %v", err)
+						}
+					}()
+				}
+			}
 		case session.KindInterjection:
 			// CLI 回显确认了「这条是我们写过的插话」。转录里区分不出来
 			// （`priority=now` 与排队投递的消息字段完全相同，实测 2.1.330），

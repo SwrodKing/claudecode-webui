@@ -1559,7 +1559,7 @@ export interface RuntimePython {
   size_bytes: number;
 }
 
-/** IM 机器人（BOT 页）：钉钉 / QQ 官方机器人。 */
+/** IM 机器人（BOT 页）：钉钉 / 飞书 / QQ 官方机器人。 */
 /** 机器人收到消息时，新对话用的默认设置。 */
 export interface BotDefaults {
   /** 默认工作区（绝对路径，必须已授权）。空 = 还没配好，收到消息会回一句提示。 */
@@ -1572,18 +1572,26 @@ export interface BotDefaults {
   effort?: string;
   /** 会话模式（standard / minimal）；空 = standard。 */
   mode?: string;
+  /**
+   * 单聊里发带按钮的审批卡（群聊永远只提醒，不发按钮）。
+   *
+   * 默认关闭：IM 里没人看的时候，一张挂着的审批卡会把 CLI 卡住（进程与内存都占着）。
+   */
+  approve_in_chat?: boolean;
 }
 
 /** 收到过消息的聊天（后端自动记下来，用户不用填 openid）。 */
 export interface BotBinding {
   id: string;
   bot_id: string;
-  /** 平台侧聊天 id（钉钉 conversationId / QQ 的 group_openid 或 user_openid）。 */
+  /** 平台侧聊天 id（钉钉 conversationId / 飞书 chat_id / QQ 的 group_openid 或 user_openid）。 */
   chat_id: string;
   /** group / single。 */
   kind: string;
   /** 平台上的聊天名（群名或对方昵称），只用于展示。 */
   title?: string;
+  /** 这条聊天里最后说话的人（平台侧 id），审批通知按它寻址。 */
+  user_id?: string;
   /** 这条聊天单独指定的工作区（覆盖机器人默认）；空 = 用默认。 */
   workspace?: string;
   /** 机器人自己建的那条对话，首次投递后才有。 */
@@ -1593,8 +1601,10 @@ export interface BotBinding {
 
 export interface BotInfo {
   id: string;
-  /** dingtalk / qq。 */
+  /** dingtalk / lark / qq。 */
   platform: string;
+  /** 只对飞书有意义：feishu（open.feishu.cn）或 lark（open.larksuite.com）。 */
+  domain?: string;
   label: string;
   app_id: string;
   /** 密钥是否已设置。密钥本身**永远不回传**。 */
@@ -1609,6 +1619,8 @@ export interface BotInfo {
   /** 收到消息时新对话用的默认设置。 */
   defaults: BotDefaults;
   bindings: BotBinding[];
+  /** 这个平台能不能发卡片按钮（= 能不能在聊天里审批）。 */
+  supports_actions?: boolean;
 }
 
 export interface BotsPayload {

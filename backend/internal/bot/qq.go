@@ -20,23 +20,51 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	qqTokenURL         = "https://bots.qq.com/app/getAppAccessToken"
-	qqAPIBase          = "https://api.sgroup.qq.com"
-	qqIntentC2C        = 1 << 25
-	qqOpDispatch       = 0
-	qqOpHeartbeat      = 1
-	qqOpIdentify       = 2
-	qqOpReconnect      = 7
-	qqOpInvalidSession = 9
-	qqOpHello          = 10
-	qqOpHeartbeatACK   = 11
+	qqTokenURL  = "https://bots.qq.com/app/getAppAccessToken"
+	qqAPIBase   = "https://api.sgroup.qq.com"
+	qqIntentC2C = 1 << 25
+	// qqIntentInteraction 是消息按钮的点击事件（`INTERACTION_CREATE`）。
+	//
+	// **不开就收不到按钮回调**：界面上按钮照常渲染、点得下去，但平台不推事件，
+	// 客户端一直转圈到超时。而 intents 没开时连接本身是成功的（不报错），
+	// 所以这条要显式并进 Identify——漏了就是「审批卡永远没反应」。
+	qqIntentInteraction = 1 << 26
+	qqOpDispatch        = 0
+	qqOpHeartbeat       = 1
+	qqOpIdentify        = 2
+	qqOpReconnect       = 7
+	qqOpInvalidSession  = 9
+	qqOpHello           = 10
+	qqOpHeartbeatACK    = 11
 )
+
+// qqIntentsFor 返回这次连接要请求的事件位。
+//
+// 消息（1<<25）总是要的。**按钮位（1<<26）只在机器人开了「单聊里审批」时才加**：
+// 平台按能力授予 intents，**请求一个没授予的位会让 WebSocket 直接报错断开**——
+// 不是「收不到那类事件」那么温和，是整个连接起不来。
+//
+// **这不是「用户去后台开个开关」就能解决的事**：QQ 群/单聊机器人的后台里
+// 根本没有 intents 配置项（`INTERACTION` 对这类机器人是默认授予的，社区项目
+// 直接带 1<<26 用）。所以真正的兜底是**连接失败时自动降级**（见 Run 的
+// degraded 分支），而不是让用户去找一个不存在的开关。
+func qqIntentsFor(b Bot) int {
+	n := qqIntentC2C
+	if b.Defaults.ApproveInChat {
+		n |= qqIntentInteraction
+	}
+	return n
+}
+
+// qqIntents 是「所有能力都要」的位组合，只给测试与文档用。
+const qqIntents = qqIntentC2C | qqIntentInteraction
 
 type qqAdapter struct{}
 
@@ -99,7 +127,52 @@ func qqAccessToken(ctx context.Context, b Bot) (string, error) {
 	return t.AccessToken, nil
 }
 
-func (qqAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onState func(state, lastErr string)) error {
+func (a qqAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onState func(state, lastErr string)) error {
+	return a.run(ctx, b, onMsg, nil, onState)
+}
+
+// RunWithActions 是带按钮回调的版本（见 ActionAdapter）。
+func (a qqAdapter) RunWithActions(ctx context.Context, b Bot, onMsg func(Inbound), onAction func(Action), onState func(state, lastErr string)) error {
+	return a.run(ctx, b, onMsg, onAction, onState)
+}
+
+func (qqAdapter) run(ctx context.Context, b Bot, onMsg func(Inbound), onAction func(Action), onState func(state, lastErr string)) error {
+	// **先带按钮位试，失败再降级**。
+	//
+	// 平台规定「请求了未授予的 intents 会让 websocket 报错并直接关闭连接」，
+	// 而 QQ 群/单聊机器人的后台里**没有 intents 配置项**（`INTERACTION` 对这类
+	// 机器人是默认授予的）。所以「连不上」时我们无法让用户去开一个开关——唯一
+	// 正确的做法是自己降级：去掉按钮位重连，让消息收发照常，并在状态里说清楚
+	// 「审批按钮用不了，去 Web 端」。
+	//
+	// 只在**开了审批**时才需要这条：没开时本来就不带按钮位。
+	if b.Defaults.ApproveInChat {
+		err := runQQ(ctx, b, onMsg, onAction, onState, qqIntentsFor(b))
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		if !isFatalAuth(err) {
+			// 不是凭据问题：可能是 intents 被拒（连接被关）。降级重试一次。
+			onState(StateConnecting, "订阅按钮事件被拒，正在改用「仅消息」重连")
+			msg := "审批按钮收不到点击：平台拒绝了按钮事件订阅（INTERACTION）。已自动改为只收发消息，审批请到 Web 端处理。"
+			onState(StateOnline, msg)
+			return runQQ(ctx, b, onMsg, nil, func(state, lastErr string) {
+				// 降级之后**不能把上面那条说明冲掉**：连接成功时只报 online，
+				// 说明留在 LastError 里让用户在 BOT 页看得见。
+				if state == StateOnline {
+					onState(StateOnline, msg)
+					return
+				}
+				onState(state, lastErr)
+			}, qqIntentC2C)
+		}
+		return err
+	}
+	return runQQ(ctx, b, onMsg, onAction, onState, qqIntentC2C)
+}
+
+// runQQ 是真正的一次连接（intents 由调用方决定）。
+func runQQ(ctx context.Context, b Bot, onMsg func(Inbound), onAction func(Action), onState func(state, lastErr string), intents int) error {
 	onState(StateConnecting, "")
 	token, err := qqAccessToken(ctx, b)
 	if err != nil {
@@ -207,7 +280,7 @@ func (qqAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onState fu
 				"op": qqOpIdentify,
 				"d": map[string]any{
 					"token":   "QQBot " + token,
-					"intents": qqIntentC2C,
+					"intents": intents,
 					"shard":   []int{0, 1},
 				},
 			})
@@ -222,6 +295,26 @@ func (qqAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onState fu
 				continue
 			}
 			if !identified && frame.T != "READY" {
+				continue
+			}
+			// 按钮点击是另一条事件，载荷形状完全不同，先分流。
+			if frame.T == "INTERACTION_CREATE" {
+				if onAction == nil {
+					continue
+				}
+				act, interactionID, ok := qqActionOf(b.ID, frame.D)
+				if !ok {
+					continue
+				}
+				// **先回执再处理**：平台给 3 秒，不回客户端会一直转圈。
+				// 回执失败不阻断：点击本身还能照常生效（比丢掉这次点击好）。
+				// 这里没有 logger（run 是无状态的），所以直接丢弃——真要排查
+				// 回执问题，看的是「客户端转圈」这个现象本身。
+				ackCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				_ = qqAckInteraction(ackCtx, b, interactionID)
+				cancel()
+				// 放到 goroutine 里：回包要写 stdin，不能卡住读循环。
+				go onAction(act)
 				continue
 			}
 			in, ok := qqInboundOf("", frame.T, frame.D)
@@ -239,6 +332,75 @@ func (qqAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onState fu
 			continue
 		}
 	}
+}
+
+// qqActionOf 解析一次按钮点击（`INTERACTION_CREATE`）。
+//
+// 只认 `type == 11`（消息按钮）：其它 type（快捷菜单 12、消息反馈、清空会话、
+// 授权…）要么不需要回执、要么不是我们能处理的动作。**类型判错会把一次完全无关
+// 的交互当成审批回给 CLI**，所以这里宁可什么都不做。
+//
+// 返回的 interactionID 用于回执（PUT /interactions/{id}）。
+func qqActionOf(botID string, raw json.RawMessage) (Action, string, bool) {
+	var ev struct {
+		ID       string `json:"id"`
+		Type     int    `json:"type"`
+		ChatType int    `json:"chat_type"`
+		Scene    string `json:"scene"`
+		GroupID  string `json:"group_openid"`
+		UserID   string `json:"user_openid"`
+		MemberID string `json:"group_member_openid"`
+		Data     struct {
+			Resolved struct {
+				ButtonID   string `json:"button_id"`
+				ButtonData string `json:"button_data"`
+				MessageID  string `json:"message_id"`
+				UserID     string `json:"user_id"`
+			} `json:"resolved"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &ev); err != nil || ev.ID == "" {
+		return Action{}, "", false
+	}
+	// 11 = 消息按钮。其余类型不是我们能处理的动作。
+	if ev.Type != 11 {
+		return Action{}, "", false
+	}
+	// data 是 `id:payload`：id 只用于区分同一键盘内的按钮，真正的内容全在 payload 里。
+	// **不依赖 `button_id`**：平台对部分客户端会省略它，而且它只是我们自己的序号；
+	// payload 一定随 `button_data` 原样回来。
+	payload := ev.Data.Resolved.ButtonData
+	if i := strings.IndexByte(payload, ':'); i >= 0 {
+		payload = payload[i+1:]
+	}
+	var p qqButtonPayload
+	if err := json.Unmarshal([]byte(payload), &p); err != nil {
+		// 不是我们发的按钮（别人的键盘、或者 data 是别的形状）：不认，绝不猜结论。
+		return Action{}, "", false
+	}
+	kind := "single"
+	chatID := ev.UserID
+	if ev.ChatType == 1 || ev.Scene == "group" {
+		kind = "group"
+		chatID = ev.GroupID
+	}
+	if chatID == "" {
+		return Action{}, "", false
+	}
+	sender := firstNonEmpty(ev.MemberID, ev.UserID, ev.Data.Resolved.UserID)
+	return Action{
+		BotID:     botID,
+		ChatID:    chatID,
+		Kind:      kind,
+		SenderID:  sender,
+		SessionID: p.SessionID,
+		RequestID: p.RequestID,
+		MessageID: ev.Data.Resolved.MessageID,
+		// 这次点击的事件 id：结论消息拿它做被动回复（见 Action.EventID）。
+		EventID: ev.ID,
+		Allow:   p.Allow,
+		Answers: p.Answers,
+	}, ev.ID, true
 }
 
 // qqInboundOf 把一条 dispatch 事件折成 Inbound。群聊正文带 `<@!id>` 需要去掉。
@@ -275,6 +437,282 @@ func qqInboundOf(botID, eventType string, d json.RawMessage) (Inbound, bool) {
 	return in, true
 }
 
+// SendCard 发一条**带内联键盘**的消息（msg_type=2 的 markdown + keyboard）。
+//
+// QQ 的按钮挂在消息体上，不像飞书那样是一张独立的卡片消息，所以这里发的
+// 「卡片」= 一段 markdown 正文 + 一排按钮。
+//
+// **必须走被动回复**（带 replyTo）：主动消息的额度极紧，而审批通知本来就只该
+// 在用户刚说过话的那条下面回。
+//
+// 平台限制（写死在这，不猜）：
+//   - 最多 5 行 × 每行 5 个按钮；
+//   - 按钮 label 超过 10 个字会被截断（这里按 rune 截，留一个省略号）；
+//   - `action.permission` **必须显式给** `{type:2}`（所有人可点）。留空不是
+//     「谁都能点」而是「谁也不许点」——按钮渲染正常、点得下去，客户端回一句
+//     「无权限操作」，没有任何错误码。这是最难查的一类失败。
+//   - `unsupport_tips` 平台要求必填（老版本客户端不支持按钮时显示它）。
+func (qqAdapter) SendCard(ctx context.Context, b Bot, target SendTarget, card Card, replyTo string) (string, error) {
+	token, err := qqAccessToken(ctx, b)
+	if err != nil {
+		return "", err
+	}
+	path := "/v2/users/" + target.ChatID + "/messages"
+	if target.Kind == "group" {
+		path = "/v2/groups/" + target.ChatID + "/messages"
+	}
+	body := qqCardBody(card, replyTo, target.Kind)
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := qqDo(ctx, http.MethodPost, qqAPIBase+path, token, body, &out); err != nil {
+		return "", err
+	}
+	return out.ID, nil
+}
+
+// qqCardBody 拼一条带键盘的消息体。
+//
+// 单独一个函数是为了能直接断言形状：键盘写错了平台只会回一个笼统的
+// `40011000 请求数据异常`，从那个错误码看不出是哪一层错了
+// （与 qqMessageBody 同一个理由）。
+func qqCardBody(card Card, replyTo, kind string) map[string]any {
+	body := map[string]any{
+		"msg_type": 2, // 2 = markdown（键盘只能挂在 markdown 上）
+		"markdown": map[string]any{"content": qqCardMarkdown(card)},
+	}
+	applyQQPassive(body, replyTo, kind)
+	if len(card.Buttons) > 0 {
+		row := make([]any, 0, len(card.Buttons))
+		for i, btn := range card.Buttons {
+			row = append(row, qqButton(btn, i))
+		}
+		body["keyboard"] = map[string]any{
+			"content": map[string]any{"rows": []any{map[string]any{"buttons": row}}},
+		}
+	}
+	return body
+}
+
+// applyQQPassive 给消息体挂上被动回复字段；**额度用尽时什么也不挂**（改发主动消息）。
+//
+// 这是 dsh 的同一条规则：窗口关了或次数用尽还硬带 msg_id，平台会拒掉整条消息
+// （`304103` / `40034128`），而用户那边表现为「机器人不回我」。主动消息虽然
+// 有自己的频控，但至少发得出去。
+func applyQQPassive(body map[string]any, replyTo, kind string) {
+	if replyTo == "" {
+		return
+	}
+	window, budget := qqWindowFor(kind)
+	seq, ok := nextQQSeq(replyTo, window, budget)
+	if !ok {
+		return
+	}
+	body["msg_id"] = replyTo
+	body["msg_seq"] = seq
+}
+
+// qqSeqs 记「某个被动回复 id 用到了第几个 msg_seq」。
+//
+// 平台按 `(msg_id, msg_seq)` 判重：同一条消息的第二次回复必须换一个 seq，否则
+// 被拒成 `40054005 消息被去重`。**seq 是 QQ 唯一的幂等原语**（它没有飞书那种
+// `uuid`），所以这里要真的记着，不能每次从头算。
+var qqSeqs = struct {
+	sync.Mutex
+	m map[string]int
+}{m: map[string]int{}}
+
+// 被动回复的窗口与额度（单聊与群聊不同，这是平台事实，不是我们可以调的）。
+const (
+	// qqSeqBase 是第一条被动回复的 seq。**从 2 起**：平台把 seq=1 当默认值，
+	// 我们自己再从 1 数一遍就会撞上去重。
+	qqSeqBase        = 2
+	qqGroupWindow    = 5 * time.Minute
+	qqC2CWindow      = 60 * time.Minute
+	qqGroupReplies   = 5
+	qqC2CReplies     = 4
+	qqSeqMaxEntries  = 256
+	qqPassiveOnlyTTL = 61 * time.Minute
+)
+
+// nextQQSeq 返回该 id 的下一个回复序号，以及是否还能走被动回复。
+//
+// 返回 ok=false 表示**窗口关了或额度用尽**：调用方要改发主动消息（不带该 id），
+// 否则平台会把这条回复拒掉（`304103` 消息 id 已过期 / `40034128` 次数超限）。
+//
+// window 与 budget 由聊天类型决定（群聊 5 分钟 / 5 次，单聊 60 分钟 / 4 次）。
+func nextQQSeq(id string, window time.Duration, budget int) (int, bool) {
+	if id == "" {
+		return 0, false
+	}
+	qqSeqs.Lock()
+	defer qqSeqs.Unlock()
+	used := qqSeqs.m[id]
+	// 额度用尽：不能再走被动回复（多回一次会被平台拒）。
+	if used >= budget {
+		return 0, false
+	}
+	qqSeqs.m[id] = used + 1
+	if len(qqSeqs.m) > qqSeqMaxEntries {
+		for k := range qqSeqs.m {
+			delete(qqSeqs.m, k)
+			if len(qqSeqs.m) <= qqSeqMaxEntries {
+				break
+			}
+		}
+	}
+	_ = window // 窗口由调用方按 id 的时间戳判断（见 qqPassiveUsable）
+	return qqSeqBase + used, true
+}
+
+// qqWindowFor 返回这类聊天的被动回复窗口与额度。
+func qqWindowFor(kind string) (time.Duration, int) {
+	if kind == "group" {
+		return qqGroupWindow, qqGroupReplies
+	}
+	return qqC2CWindow, qqC2CReplies
+}
+
+// qqCardMarkdown 拼正文（标题加粗 + 正文）。
+func qqCardMarkdown(card Card) string {
+	out := ""
+	if card.Title != "" {
+		out = "**" + card.Title + "**\n"
+	}
+	return out + card.Body
+}
+
+// qqButton 把一个按钮编成 QQ 的 keyboard 按钮。
+//
+// `data` 里带的是**按钮 id 加一段载荷**（`id:payload` 的形状），点回来时平台把整串
+// 放进 `data.resolved.button_data`。载荷是 JSON，由调用方决定（审批结论 / 作答）。
+//
+// index 是按钮在这一行里的位置，**必须参与 id**：平台要求同一键盘内的按钮 id
+// 唯一，而提问卡片的几个选项按钮 `Allow` 全是 true——只按结论生成 id 的话
+// 它们会全部叫 `a`，重复 id 的键盘会被平台拒（或者点哪个都回来同一个 id）。
+func qqButton(btn CardButton, index int) map[string]any {
+	style := 1 // 1 = 蓝
+	if btn.Danger {
+		style = 3 // 3 = 红字
+	}
+	id := "b" + strconv.Itoa(index)
+	payload, _ := json.Marshal(qqButtonPayload{
+		SessionID: btn.SessionID,
+		RequestID: btn.RequestID,
+		Allow:     btn.Allow,
+		// **Answers 必须写进 payload**：提问卡片点回来靠它把答案拼回
+		// `updatedInput`。漏了它，按钮点得动、回执也正常，但模型拿不到答案。
+		Answers: btn.Answers,
+	})
+	return map[string]any{
+		"id": id,
+		"render_data": map[string]any{
+			"label":         truncateRunes(btn.Text, 10),
+			"visited_label": truncateRunes(btn.Text, 10),
+			"style":         style,
+		},
+		"action": map[string]any{
+			// 1 = 回调（产生 INTERACTION_CREATE）；0 是打开网页，2 是填输入框。
+			"type": 1,
+			// **必须显式给**：留空 = 谁也不许点（见 SendCard 的注释）。
+			"permission": map[string]any{"type": 2},
+			"data":       id + ":" + string(payload),
+			// 平台必填：老客户端不支持按钮时显示这句。
+			"unsupport_tips": btn.Text + "（当前 QQ 版本不支持此按钮）",
+		},
+	}
+}
+
+// qqButtonPayload 是塞进按钮 data 的载荷（点回来时原样带回）。
+type qqButtonPayload struct {
+	SessionID string `json:"s"`
+	RequestID string `json:"r"`
+	Allow     bool   `json:"a"`
+	// Answers 是模型提问的作答（只有 AskUserQuestion 的按钮才有）。
+	Answers map[string]string `json:"ans,omitempty"`
+}
+
+// UpdateCard 把一张已经点过的卡片换成结论。
+//
+// **QQ 不支持编辑已发出的消息**：消息接口只有 POST（发送）与 DELETE（撤回），
+// 没有 PATCH。所以这里做两件事：先撤回原卡片，再发一条纯文字结论。
+//
+// 只撤不发的话，用户点完按钮那条消息就凭空消失了——看不到「已允许」也看不到
+// 要审批的是什么，比留着一个点不动的按钮还糟。
+//
+// 撤回失败（消息可能已超时、或不是本应用发的）不致命：**结论仍然要发出去**，
+// 那才是用户等的东西；按钮点不动了只是难看。
+func (qqAdapter) UpdateCard(ctx context.Context, b Bot, target SendTarget, messageID, eventID string, card Card) error {
+	token, err := qqAccessToken(ctx, b)
+	if err != nil {
+		return err
+	}
+	base := "/v2/users/" + target.ChatID + "/messages"
+	if target.Kind == "group" {
+		base = "/v2/groups/" + target.ChatID + "/messages"
+	}
+	var delErr error
+	if messageID != "" {
+		delErr = qqDo(ctx, http.MethodDelete, qqAPIBase+base+"/"+messageID, token, nil, nil)
+	}
+	// 结论用纯文本发（不带键盘）：这条消息不需要再被点。
+	_, sendErr := qqSendText(ctx, b, target, qqCardMarkdown(card), eventID)
+	if sendErr != nil {
+		return sendErr
+	}
+	return delErr
+}
+
+// qqSendText 发一条纯文本（不走键盘），用于结论这类「说完就完」的消息。
+//
+// replyTo 是**被动回复**的凭据：可以是事件 id（`INTERACTION_CREATE` 的 id）或
+// 消息 id。不带的话就是主动消息——主动额度极紧（未认证 5/qps 且 30/qpm），
+// 「点了没反应」多半是这条被频控吞了。
+func qqSendText(ctx context.Context, b Bot, target SendTarget, text, replyTo string) (string, error) {
+	token, err := qqAccessToken(ctx, b)
+	if err != nil {
+		return "", err
+	}
+	path := "/v2/users/" + target.ChatID + "/messages"
+	if target.Kind == "group" {
+		path = "/v2/groups/" + target.ChatID + "/messages"
+	}
+	body := map[string]any{"content": text, "msg_type": 0}
+	if replyTo != "" {
+		// 平台把「事件回复」与「消息回复」分成两个字段；这里给的可能是事件 id，
+		// 用 event_id 才不会被判成「msg_id 无效或越权」（40034024）。
+		body["event_id"] = replyTo
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := qqDo(ctx, http.MethodPost, qqAPIBase+path, token, body, &out); err != nil {
+		return "", err
+	}
+	return out.ID, nil
+}
+
+// ackInteraction 回应一次按钮点击。
+//
+// **必须回**：不回的话客户端一直转圈到超时（平台给 3 秒）。code 0 = 成功。
+// 同一个 interaction_id 只能回一次，超时后失效。
+func qqAckInteraction(ctx context.Context, b Bot, interactionID string) error {
+	token, err := qqAccessToken(ctx, b)
+	if err != nil {
+		return err
+	}
+	return qqDo(ctx, http.MethodPut, qqAPIBase+"/interactions/"+interactionID, token, map[string]any{"code": 0}, nil)
+}
+
+// truncateRunes 按字符（不是字节）截断，超长时补一个省略号。
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
+}
+
 func (qqAdapter) Send(ctx context.Context, b Bot, target SendTarget, text, replyTo string) (string, error) {
 	token, err := qqAccessToken(ctx, b)
 	if err != nil {
@@ -287,7 +725,7 @@ func (qqAdapter) Send(ctx context.Context, b Bot, target SendTarget, text, reply
 	var out struct {
 		ID string `json:"id"`
 	}
-	if err := qqDo(ctx, http.MethodPost, qqAPIBase+path, token, qqMessageBody(text, replyTo), &out); err != nil {
+	if err := qqDo(ctx, http.MethodPost, qqAPIBase+path, token, qqMessageBody(text, replyTo, target.Kind), &out); err != nil {
 		return "", err
 	}
 	return out.ID, nil
@@ -298,11 +736,9 @@ func (qqAdapter) Send(ctx context.Context, b Bot, target SendTarget, text, reply
 //
 // 单独一个函数是为了能直接断言「msg_id 有没有带上」：那个字段掉了不会报错，
 // 只会在群里静默发不出去（主动消息没有额度时平台回 4xx，而我们只写日志）。
-func qqMessageBody(text, replyTo string) map[string]any {
+func qqMessageBody(text, replyTo, kind string) map[string]any {
 	body := map[string]any{"content": text, "msg_type": 0}
-	if replyTo != "" {
-		body["msg_id"] = replyTo
-	}
+	applyQQPassive(body, replyTo, kind)
 	return body
 }
 

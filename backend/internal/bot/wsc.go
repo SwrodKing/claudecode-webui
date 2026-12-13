@@ -109,11 +109,17 @@ func wsAccept(key string) string {
 }
 
 // WriteText 发一条文本帧（客户端帧必须掩码）。
-func (c *wsConn) WriteText(payload []byte) error {
+func (c *wsConn) WriteText(payload []byte) error { return c.write(0x1, payload) }
+
+// WriteBinary 发一条二进制帧。飞书的长连接是 protobuf 二进制帧（见 pbbp2.go），
+// 钉钉与 QQ 用文本帧；掩码与串行化对两者完全一样。
+func (c *wsConn) WriteBinary(payload []byte) error { return c.write(0x2, payload) }
+
+func (c *wsConn) write(op byte, payload []byte) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
 	_ = c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	if _, err := c.conn.Write(encodeMasked(0x1, payload)); err != nil {
+	if _, err := c.conn.Write(encodeMasked(op, payload)); err != nil {
 		return fmt.Errorf("bot: 写 WebSocket: %w", err)
 	}
 	return nil

@@ -44,6 +44,89 @@ type SendTarget struct {
 	UserID string
 }
 
+// Action 是「有人点了我们发的卡片上的按钮」。
+//
+// 只有支持交互卡片的平台会有它（目前是飞书）。载荷里带的 SessionID / RequestID
+// 都是**我们自己填进按钮 value 的**，不是平台给的——所以回包前必须核对
+// 「这次点击所在的聊天，确实是投递那条会话的那个聊天」（见 Supervisor.OnAction）。
+type Action struct {
+	BotID  string
+	ChatID string
+	// Kind 是卡片所在的聊天类型。**群聊不审批**（见 Supervisor.OnAction）。
+	Kind     string
+	SenderID string
+	// SessionID 是挂起审批的那条会话。
+	SessionID string
+	// RequestID 是 can_use_tool 的 request_id。
+	RequestID string
+	// MessageID 是卡片本身的消息 id（点了之后要就地更新它）。
+	MessageID string
+	// EventID 是这次点击的事件 id（QQ 的 `INTERACTION_CREATE` 外层 id）。
+	//
+	// **QQ 的结论消息要用它做被动回复**：平台允许用 `event_id` 代替 `msg_id`
+	// 回复一次互动事件。不带的话结论就成了主动消息——主动额度极紧（未认证
+	// 5/qps 且 30/qpm），「点了没反应」多半是这条被频控吞了。
+	EventID string
+	Allow   bool
+	// Answers 是模型提问（AskUserQuestion）的作答：`{问题原文: label}`。
+	//
+	// 非空表示这次点击是「回答一个问题」而不是「批准一次操作」：回包要走
+	// `updatedInput.answers`，光给 `{behavior:"allow"}` 模型什么答案都拿不到。
+	Answers map[string]string
+}
+
+// CardButton 是卡片上的一个按钮。
+type CardButton struct {
+	Text string
+	// Allow 是这个按钮的结论。**模型提问的选项按钮也是 true**：回答一个问题
+	// 不是拒绝这次调用。
+	Allow bool
+	// Danger 标红（拒绝）。
+	Danger bool
+	// SessionID / RequestID 会被塞进按钮的 value，点回来时原样带回。
+	SessionID string
+	RequestID string
+	// Answers 非空表示这是模型提问的选项：点了要回 `updatedInput.answers`，
+	// 而不是单纯的一次允许。
+	Answers map[string]string
+}
+
+// Card 是一张要发出去的卡片（标题 + 正文 + 一排按钮）。
+type Card struct {
+	Title   string
+	Body    string
+	Buttons []CardButton
+}
+
+// ActionAdapter 是**额外**支持卡片按钮的平台适配器（目前只有飞书）。
+//
+// 做成可选接口而不是往 Adapter 里加方法：钉钉与 QQ 的卡片按钮要么不支持、
+// 要么需要单独申请权限，硬加进来等于逼它们实现三个用不到的方法。
+type ActionAdapter interface {
+	Adapter
+	// RunWithActions 与 Run 相同，但额外把卡片按钮的点击交给 onAction。
+	//
+	// **onAction 在独立 goroutine 里被调用**（回包要写 stdin，不能卡住读循环）。
+	RunWithActions(ctx context.Context, bot Bot, onMsg func(Inbound), onAction func(Action), onState func(state, lastErr string)) error
+	// SendCard 发一张卡片，返回平台消息 id（之后 UpdateCard 要用）。
+	SendCard(ctx context.Context, bot Bot, target SendTarget, card Card, replyTo string) (string, error)
+	// UpdateCard 把一张已经点过的卡片换成结论（撤掉按钮）。
+	//
+	// messageID 是卡片自己的消息 id；eventID 是**这次点击**的事件 id（QQ 需要它
+	// 做被动回复，飞书用不上）。两个都可能为空：实现方各自决定能做什么。
+	UpdateCard(ctx context.Context, bot Bot, target SendTarget, messageID, eventID string, card Card) error
+}
+
+// ActionAdapterFor 返回支持卡片按钮的适配器。
+func ActionAdapterFor(platform string) (ActionAdapter, bool) {
+	a, ok := AdapterFor(platform)
+	if !ok {
+		return nil, false
+	}
+	aa, ok := a.(ActionAdapter)
+	return aa, ok
+}
+
 // Adapter 是一个平台连接。
 type Adapter interface {
 	// Run 建立长连接并阻塞到断开。onMsg 收到一条需要处理的消息；onState 报连线状态

@@ -25,10 +25,12 @@ import (
 const (
 	PlatformDingtalk = "dingtalk"
 	PlatformQQ       = "qq"
+	// PlatformLark 是飞书 / Lark（同一个平台的两个域名，见 Bot.Domain）。
+	PlatformLark = "lark"
 )
 
 // 平台顺序（界面上的卡片顺序）；未知平台不展示。
-var Platforms = []string{PlatformDingtalk, PlatformQQ}
+var Platforms = []string{PlatformDingtalk, PlatformLark, PlatformQQ}
 
 // State 是一条绑定的连线状态。
 const (
@@ -90,6 +92,15 @@ type Binding struct {
 	Workspace string `json:"workspace,omitempty"`
 	// ConversationID 是机器人在这条聊天上建的那条对话（首次投递后回填）。
 	ConversationID string `json:"conversation_id,omitempty"`
+	// UserID 是这条聊天里**最后一次说话的人**在平台侧的 id（钉钉 senderStaffId /
+	// 飞书 open_id）。钉钉单聊只能按 userId 寻址，而审批通知是「主动发的」——
+	// 那时手上没有回调带来的 senderStaffId，只能靠这里记着的那一份。
+	UserID string `json:"user_id,omitempty"`
+	// LastMsgID 是这条聊天里最后一条用户消息的平台 id。
+	//
+	// **QQ 的被动回复靠它**：带 msg_id 发出去不占主动消息额度、也不受「用户关了
+	// 主动推送」影响；不带就是主动消息，有严格频控，审批通知这种突发消息基本发不出去。
+	LastMsgID string `json:"last_msg_id,omitempty"`
 	// ReadOnly 表示只回复结果、不驱动 agent？**不**：它表示「群里只转发、不接收指令」
 	// 的保守档还没做，现在这个字段只记录「群聊消息需要 @ 机器人」这一事实。
 	// 保留字段给后续的「群聊免打扰」用；界面暂时不暴露。
@@ -103,9 +114,14 @@ type Bot struct {
 	ID       string `json:"id"`
 	Platform string `json:"platform"`
 	Label    string `json:"label"`
-	// AppID 是平台应用 id（钉钉 clientId / QQ AppID）。
+	// AppID 是平台应用 id（钉钉 clientId / QQ AppID / 飞书 App ID）。
 	AppID string `json:"app_id"`
-	// Secret 是平台应用密钥（钉钉 clientSecret / QQ AppSecret）。**绝不回传前端**。
+	// Domain 只对飞书有意义：feishu（open.feishu.cn）或 lark（open.larksuite.com）。
+	//
+	// **逐机器人而不是全局设置**：同一个人可能同时接国内版与国际版两个租户，
+	// 而两者是两套 AppID / 密钥。其它平台忽略这个字段。
+	Domain string `json:"domain,omitempty"`
+	// Secret 是平台应用密钥（钉钉 clientSecret / QQ AppSecret / 飞书 App Secret）。**绝不回传前端**。
 	Secret string `json:"secret,omitempty"`
 	// Enabled 关掉后停止长连接（配置保留）。
 	Enabled bool `json:"enabled"`
@@ -144,6 +160,15 @@ type BotDefaults struct {
 	Effort   string `json:"effort,omitempty"`
 	// Mode 是会话模式（standard / minimal）；空 = standard。
 	Mode string `json:"mode,omitempty"`
+	// ApproveInChat 表示「单聊里把审批卡发出来，让人在聊天里点允许 / 拒绝」。
+	//
+	// **默认关闭**，理由与「IM 里没有人能点审批卡」这条默认假设一致：开了之后
+	// 一条没人看的单聊会挂住 CLI（进程与内存一直占着），而关着的时候权限档位
+	// 本来就该选「仅查看 / 工作区内修改」这种不需要人值守的档。
+	//
+	// **群聊永远不发审批卡**（见 Supervisor.OnAction）：群里任何人点一下就是一次
+	// 真实授权，而 agent 有工作区读写权限。群聊只发一条「去 Web 端处理」的提醒。
+	ApproveInChat bool `json:"approve_in_chat,omitempty"`
 }
 
 // Seen 是一条「这个平台事件已经处理过」的记录，用于去重。
@@ -296,9 +321,30 @@ func (s *Store) ConversationsInUse() map[string]bool {
 	return out
 }
 
+// FindByConversation 找出「这条会话是从哪个聊天投出去的」。
+//
+// 审批通知要靠它回答一个问题：「这条会话的审批该发到哪儿」。**不按启用状态过滤**，
+// 理由与 FindByChat 相同（关掉的机器人占着的绑定照样要能查到）。
+func (s *Store) FindByConversation(convID string) (Bot, Binding, bool) {
+	if convID == "" {
+		return Bot{}, Binding{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, b := range s.cfg.Bots {
+		for _, bind := range b.Bindings {
+			if bind.ConversationID == convID {
+				return cloneBot(b), bind, true
+			}
+		}
+	}
+	return Bot{}, Binding{}, false
+}
+
 // Add 新增一条机器人（id 由调用方生成）。平台与 app id 组合不允许重复。
 func (s *Store) Add(b Bot) (Bot, error) {
 	b.Defaults = normalizeDefaults(b.Defaults)
+	b.Domain = normalizeDomain(b.Platform, b.Domain)
 	if err := validateBot(&b); err != nil {
 		return Bot{}, err
 	}
@@ -321,7 +367,10 @@ func (s *Store) Add(b Bot) (Bot, error) {
 }
 
 // Update 改一条机器人的基本字段与默认对话设置（不碰运行态、不碰绑定）。
-func (s *Store) Update(id, label, appID, secret string, enabled bool, defaults BotDefaults) (Bot, error) {
+//
+// next 只取「可改的那几项」：ID / Platform 不可变（换平台等于换一条机器人），
+// Bindings / State / LastError 由别处维护。
+func (s *Store) Update(id string, next Bot) (Bot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	idx := -1
@@ -334,28 +383,29 @@ func (s *Store) Update(id, label, appID, secret string, enabled bool, defaults B
 	if idx < 0 {
 		return Bot{}, ErrNotFound
 	}
-	next := cloneBot(s.cfg.Bots[idx])
-	next.Label = strings.TrimSpace(label)
-	next.AppID = strings.TrimSpace(appID)
-	if strings.TrimSpace(secret) != "" {
-		next.Secret = strings.TrimSpace(secret)
+	cur := cloneBot(s.cfg.Bots[idx])
+	cur.Label = strings.TrimSpace(next.Label)
+	cur.AppID = strings.TrimSpace(next.AppID)
+	if strings.TrimSpace(next.Secret) != "" {
+		cur.Secret = strings.TrimSpace(next.Secret)
 	}
-	next.Enabled = enabled
-	next.Defaults = normalizeDefaults(defaults)
-	if err := validateBot(&next); err != nil {
+	cur.Domain = normalizeDomain(cur.Platform, next.Domain)
+	cur.Enabled = next.Enabled
+	cur.Defaults = normalizeDefaults(next.Defaults)
+	if err := validateBot(&cur); err != nil {
 		return Bot{}, err
 	}
-	for i, cur := range s.cfg.Bots {
-		if i != idx && cur.Platform == next.Platform && cur.AppID == next.AppID {
+	for i, other := range s.cfg.Bots {
+		if i != idx && other.Platform == cur.Platform && other.AppID == cur.AppID {
 			return Bot{}, fmt.Errorf("bot: 这个平台的 AppID 已经绑定过一条机器人")
 		}
 	}
-	next.LastError = ""
-	s.cfg.Bots[idx] = next
+	cur.LastError = ""
+	s.cfg.Bots[idx] = cur
 	if err := s.saveLocked(); err != nil {
 		return Bot{}, err
 	}
-	return cloneBot(next), nil
+	return cloneBot(cur), nil
 }
 
 // Remove 删除一条机器人及其绑定。
@@ -456,6 +506,20 @@ func (s *Store) Bind(botID string, bind Binding) (Binding, error) {
 // 单独一个方法而不是再走一次 Bind：Bind 要用户提供工作区、还要跑一遍校验，而这里是
 // 运行期事实，失败最坏是下一轮又新建一条对话，不该让它把回复链路带崩。
 func (s *Store) SetBindingConversation(botID, chatID, kind, title, workspace, conversationID string) {
+	s.SetBindingChat(botID, chatID, kind, title, workspace, conversationID, "")
+}
+
+// SetBindingChat 与 SetBindingConversation 相同，但额外记下最后说话的人与那条消息。
+//
+// userId 是**审批通知唯一的寻址方式**（钉钉单聊只能按 userIds 发，见 dingtalk.Send）；
+// msgID 是 QQ **被动回复**的凭据（不带它就成了主动消息，有严格频控）。
+// 通知是主动发的，那时手上没有回调带来的这两个值，只能靠这里记着的那一份。
+func (s *Store) SetBindingChat(botID, chatID, kind, title, workspace, conversationID, userID string) {
+	s.SetBindingChatMsg(botID, chatID, kind, title, workspace, conversationID, userID, "")
+}
+
+// SetBindingChatMsg 是完整版：额外记下最后一条用户消息的平台 id。
+func (s *Store) SetBindingChatMsg(botID, chatID, kind, title, workspace, conversationID, userID, msgID string) {
 	if conversationID == "" {
 		return
 	}
@@ -475,11 +539,22 @@ func (s *Store) SetBindingConversation(botID, chatID, kind, title, workspace, co
 		if target.Bindings[j].ChatID != chatID {
 			continue
 		}
-		if target.Bindings[j].ConversationID == conversationID {
-			return
+		changed := false
+		if target.Bindings[j].ConversationID != conversationID {
+			target.Bindings[j].ConversationID = conversationID
+			changed = true
 		}
-		target.Bindings[j].ConversationID = conversationID
-		_ = s.saveLocked()
+		if userID != "" && target.Bindings[j].UserID != userID {
+			target.Bindings[j].UserID = userID
+			changed = true
+		}
+		if msgID != "" && target.Bindings[j].LastMsgID != msgID {
+			target.Bindings[j].LastMsgID = msgID
+			changed = true
+		}
+		if changed {
+			_ = s.saveLocked()
+		}
 		return
 	}
 	if len(target.Bindings) >= MaxBindings {
@@ -496,6 +571,8 @@ func (s *Store) SetBindingConversation(botID, chatID, kind, title, workspace, co
 		Title:          truncate(strings.TrimSpace(title), MaxTitleLen),
 		Workspace:      strings.TrimSpace(workspace),
 		ConversationID: conversationID,
+		UserID:         strings.TrimSpace(userID),
+		LastMsgID:      strings.TrimSpace(msgID),
 		CreatedAt:      time.Now(),
 	})
 	_ = s.saveLocked()
@@ -623,7 +700,7 @@ func validateBot(b *Bot) error {
 		return fmt.Errorf("bot: 名称最多 %d 个字符", MaxLabelLen)
 	}
 	switch b.Platform {
-	case PlatformDingtalk, PlatformQQ:
+	case PlatformDingtalk, PlatformQQ, PlatformLark:
 	default:
 		return fmt.Errorf("bot: 不支持的平台 %q", b.Platform)
 	}
@@ -669,6 +746,18 @@ func normalizeDefaults(d BotDefaults) BotDefaults {
 		d.Effort = ""
 	}
 	return d
+}
+
+// normalizeDomain 收敛飞书的域名；其它平台一律清空（留着只会让界面上多一个
+// 对钉钉 / QQ 毫无意义的字段）。
+func normalizeDomain(platform, domain string) string {
+	if platform != PlatformLark {
+		return ""
+	}
+	if strings.TrimSpace(domain) == LarkDomainLark {
+		return LarkDomainLark
+	}
+	return LarkDomainFeishu
 }
 
 func cloneBot(b Bot) Bot {

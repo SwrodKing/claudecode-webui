@@ -39,14 +39,18 @@ type botDefaultsReq struct {
 	Model          string `json:"model"`
 	Effort         string `json:"effort"`
 	Mode           string `json:"mode"`
+	// ApproveInChat 是「单聊里发带按钮的审批卡」。群聊永远只提醒（见 bot.Supervisor）。
+	ApproveInChat bool `json:"approve_in_chat"`
 }
 
 // botCreateReq 是新增机器人。
 type botCreateReq struct {
-	Platform string          `json:"platform"`
-	Label    string          `json:"label"`
-	AppID    string          `json:"app_id"`
-	Secret   string          `json:"secret"`
+	Platform string `json:"platform"`
+	Label    string `json:"label"`
+	AppID    string `json:"app_id"`
+	Secret   string `json:"secret"`
+	// Domain 只对飞书有意义（feishu / lark）。
+	Domain   string          `json:"domain"`
 	Enabled  bool            `json:"enabled"`
 	Defaults *botDefaultsReq `json:"defaults"`
 }
@@ -56,6 +60,7 @@ type botUpdateReq struct {
 	Label    string          `json:"label"`
 	AppID    string          `json:"app_id"`
 	Secret   string          `json:"secret"`
+	Domain   string          `json:"domain"`
 	Enabled  bool            `json:"enabled"`
 	Defaults *botDefaultsReq `json:"defaults"`
 }
@@ -114,6 +119,7 @@ func (s *Server) handleCreateBot(w http.ResponseWriter, r *http.Request) {
 		Platform: strings.TrimSpace(req.Platform),
 		Label:    req.Label,
 		AppID:    req.AppID,
+		Domain:   strings.TrimSpace(req.Domain),
 		Secret:   req.Secret,
 		Enabled:  req.Enabled,
 		Defaults: defaults,
@@ -164,6 +170,7 @@ func (s *Server) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 			Model:          prev.Defaults.Model,
 			Effort:         prev.Defaults.Effort,
 			Mode:           prev.Defaults.Mode,
+			ApproveInChat:  prev.Defaults.ApproveInChat,
 		}
 	}
 	defaults, err := s.botDefaults(rawDefaults)
@@ -171,7 +178,14 @@ func (s *Server) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 		writeBotDefaultsErr(w, err)
 		return
 	}
-	updated, err := s.d.Bots.Update(id, req.Label, req.AppID, secret, req.Enabled, defaults)
+	updated, err := s.d.Bots.Update(id, bot.Bot{
+		Label:    req.Label,
+		AppID:    req.AppID,
+		Secret:   secret,
+		Domain:   req.Domain,
+		Enabled:  req.Enabled,
+		Defaults: defaults,
+	})
 	if err != nil {
 		code := http.StatusBadRequest
 		if errors.Is(err, bot.ErrNotFound) {
@@ -205,6 +219,7 @@ func (s *Server) botDefaults(req *botDefaultsReq) (bot.BotDefaults, error) {
 		Model:          strings.TrimSpace(req.Model),
 		Effort:         strings.TrimSpace(req.Effort),
 		Mode:           strings.TrimSpace(req.Mode),
+		ApproveInChat:  req.ApproveInChat,
 	}
 	ws := strings.TrimSpace(req.Workspace)
 	if ws == "" {
@@ -539,6 +554,10 @@ func (s *Server) SetBotSupervisor(sup *bot.Supervisor) {
 	// 读答案的函数在网关这一侧：转录格式的知识全部在 internal/history。
 	sup.UseAnswerProvider(s.AnswerProvider())
 	s.OnBotTurnEnd(sup.OnSessionTurnEnd)
+	// IM 审批：回包走会话的 ReplyPermission（它持有抢占与广播），
+	// 通知由 supervisor 按绑定表决定发到哪个聊天。
+	sup.SetApprover(s)
+	sup.SetPermissionNotifier(permissionNotifier{s})
 }
 
 func (s *Server) notifyBotTurnEnd(sid string) {

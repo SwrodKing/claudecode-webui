@@ -100,7 +100,7 @@ func TestBotsCRUD(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Bots) != 0 || len(list.Platforms) != 2 {
+	if len(list.Bots) != 0 || !hasAllPlatforms(list.Platforms, bot.PlatformDingtalk, bot.PlatformLark, bot.PlatformQQ) {
 		t.Fatalf("初始 = %+v", list)
 	}
 
@@ -499,4 +499,18 @@ func TestDeliverBotChatBroadcastsPromptEcho(t *testing.T) {
 	if echo.Text != "第二句" {
 		t.Fatalf("text = %q，want 第二句", echo.Text)
 	}
+}
+
+// hasAllPlatforms 断言平台清单包含这几个（而不是钉死总数：加平台不该改测试）。
+func hasAllPlatforms(got []string, want ...string) bool {
+	set := make(map[string]bool, len(got))
+	for _, p := range got {
+		set[p] = true
+	}
+	for _, w := range want {
+		if !set[w] {
+			return false
+		}
+	}
+	return true
 }

@@ -125,7 +125,7 @@
 | [shortcuts.md](docs/pitfalls/shortcuts.md) | 应用级快捷键 4.26 |
 | [sandbox.md](docs/pitfalls/sandbox.md) | 命令沙箱与权限档位 4.27 |
 | [office-preview.md](docs/pitfalls/office-preview.md) | Office 预览（引擎 / 内置解析器）4.28 |
-| [bots.md](docs/pitfalls/bots.md) | IM 机器人（钉钉 Stream / QQ 网关长连接、凭据错误判定、BOT 页展示） |
+| [bots.md](docs/pitfalls/bots.md) | IM 机器人（钉钉 Stream / 飞书长连接 / QQ 网关长连接、凭据错误判定、IM 侧审批、BOT 页展示） |
 
 前端侧的 41 条规则按主题拆在 [frontend/docs/pitfalls/](frontend/docs/pitfalls/)（8 份文件），
 索引表在 [frontend/AGENTS.md](frontend/AGENTS.md) 第 2 节。**改到前端哪个域就读哪份**，别只看这一张表。
@@ -219,6 +219,14 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       authorize URL」是不够的——钉钉就是这样被收进目录、又在真机授权时报
       `redirect_uri host is not in the whitelist`（只认 loopback 与自家域名，NAS
       部署下无解，12 个条目已整组移除）。判定规则见坑库 search-browser-oauth。
+- [ ] 碰了 IM 机器人（`internal/bot`）？三个平台的长连接**不是同一种协议**：钉钉 Stream
+      与 QQ 是「文本帧 + JSON」，飞书是**二进制帧上的 protobuf**（`pbbp2.go`，字段号写错
+      不报错、只是收不到消息）。新平台若也发二进制帧，别套 `keepAlive`（它发的是
+      RFC 6455 控制帧，飞书回的是应用层 control 帧，套上去只会无限重连）。
+      凭据被拒必须**显式包 `ErrAuth`**，别让 supervisor 去猜错误文本（见坑库 bots.md）。
+      **IM 侧审批**：群聊永远只提醒、不发按钮（任何人点一下就是一次真实授权）；
+      回包必须走 `session.ReplyPermission`（抢占 + `permission.resolved` 广播）；
+      按钮的 value 跟着卡片走，所以回包前要核对「这张卡是为这个聊天发的」。
 - [ ] 流式路径是否仍满足「替换而非追加」？
 - [ ] 碰了「打开 / 新建对话」？**新对话页是草稿态**（`createSession` 不 spawn、无 id，
       首条消息才 `materializeNewChat`）。别把 `createSession` 当成「立刻起进程」用；

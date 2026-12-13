@@ -1,0 +1,936 @@
+// 飞书 / Lark 企业自建机器人的长连接适配器。
+//
+// 与钉钉 Stream、QQ 网关并列的第三条出站长连接：**都不需要公网回调地址**，
+// 这是 NAS 部署形态下唯一可行的接法。
+//
+// 协议分三步：
+//  1. POST {open}/callback/ws/endpoint {AppID, AppSecret} → {code, data:{URL, ClientConfig:{PingInterval}}}；
+//     URL 里带 `service_id` 查询参数，之后每一帧都要原样带回该值。
+//  2. 连上 WSS 后收发的是 **protobuf 二进制帧**（不是 JSON 信封，见 pbbp2.go）：
+//     method=0 是心跳控制帧（headers.type = ping / pong），method=1 是事件数据帧
+//     （headers.type = event / card，载荷是 JSON 字符串）。每帧都要在 3 秒内回 ACK：
+//     原帧回写 + 追加 `biz_rt: 0` + 换成响应载荷。
+//  3. 一条大事件可能拆成多帧，`message_id` / `sum` / `seq` 三个头负责重组。
+//
+// 发消息走 OpenAPI：
+//   - 回复某条消息：POST {open}/open-apis/im/v1/messages/{message_id}/reply；
+//   - 新发一条：POST {open}/open-apis/im/v1/messages?receive_id_type=chat_id。
+//
+// 两个域名（feishu / lark）背后是同一套 API，只有主机名不同，由机器人配置的
+// domain 决定——**不做成全局设置**：同一个人可能同时接国内版与海外版两个租户。
+//
+// 审批卡片：`card.action.trigger` 走同一条长连接（配置里要开「卡片回调」）。
+// 平台给点击的回包窗口只有 3 秒，所以**先 ACK 再处理**：ACK 里带一句 toast，
+// 真正的审批回包在 goroutine 里走 supervisor → 网关 → 会话。
+package bot
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+// 平台 id 与两个域名。
+const (
+	// LarkDomainFeishu / LarkDomainLark 是同一个平台的两个主机（国内版 / 国际版）。
+	LarkDomainFeishu = "feishu"
+	LarkDomainLark   = "lark"
+)
+
+type larkAdapter struct{}
+
+func init() { registerAdapter(PlatformLark, larkAdapter{}) }
+
+var larkHTTP = &http.Client{Timeout: 30 * time.Second}
+
+// larkBase 返回 OpenAPI 根地址（不带尾斜杠）。
+func larkBase(domain string) string {
+	if domain == LarkDomainLark {
+		return "https://open.larksuite.com"
+	}
+	return "https://open.feishu.cn"
+}
+
+// larkDomain 收敛配置里的域名：认不出的按国内版（那是绝大多数部署）。
+func larkDomain(b Bot) string {
+	if b.Domain == LarkDomainLark {
+		return LarkDomainLark
+	}
+	return LarkDomainFeishu
+}
+
+// larkEnvelope 是 OpenAPI 的通用响应信封。**飞书的错误也走 200**：`code != 0`
+// 才是失败，HTTP 码只表示传输层。
+type larkEnvelope struct {
+	Code int             `json:"code"`
+	Msg  string          `json:"msg"`
+	Data json.RawMessage `json:"data"`
+}
+
+// larkCall 发一个带 tenant_access_token 的 OpenAPI 请求。
+func larkCall(ctx context.Context, method, url, token string, in any, out any) error {
+	var rdr io.Reader
+	if in != nil {
+		raw, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		rdr = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, url, rdr)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := larkHTTP.Do(req)
+	if err != nil {
+		return fmt.Errorf("bot/lark: %s %s: %w", method, url, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode/100 != 2 {
+		return withAuth(fmt.Errorf("bot/lark: %s %s 被拒（%s）: %s", method, url, resp.Status, truncate(string(body), 300)), resp.StatusCode)
+	}
+	var env larkEnvelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		return fmt.Errorf("bot/lark: 解析响应: %w（%s）", err, truncate(string(body), 200))
+	}
+	if env.Code != 0 {
+		// 凭据类错误（app id / secret 不对、应用没开权限）也在这里：重试一万次都不会好，
+		// 必须显式包 ErrAuth，让 supervisor 停下重连（见坑库 bots.md）。
+		return withLarkAuth(fmt.Errorf("bot/lark: %s（code=%d）", firstNonEmpty(env.Msg, "平台返回错误"), env.Code), env.Code)
+	}
+	if out != nil && len(env.Data) > 0 {
+		if err := json.Unmarshal(env.Data, out); err != nil {
+			return fmt.Errorf("bot/lark: 解析 data: %w", err)
+		}
+	}
+	return nil
+}
+
+// larkAuthCodes 是「这份凭据本身不对」的错误码。
+//
+// 飞书把凭据错误放在 200 响应的 code 里，按文本判断不可靠（msg 会变），按码判断
+// 才是稳定契约。10014 = app secret 无效，10003 = app id 无效，10015 / 10001 =
+// 应用不存在或未开通。与 supervisor.isFatalAuth 的分工：这里负责把码翻成 ErrAuth。
+func larkAuthCode(code int) bool {
+	switch code {
+	case 10001, 10003, 10014, 10015, 99991663, 99991664:
+		return true
+	}
+	return false
+}
+
+func withLarkAuth(err error, code int) error {
+	if larkAuthCode(code) {
+		return fmt.Errorf("%w: %w", ErrAuth, err)
+	}
+	return err
+}
+
+// --- access token -----------------------------------------------------------
+
+var larkTokens = struct {
+	sync.Mutex
+	cache map[string]cachedToken
+}{cache: map[string]cachedToken{}}
+
+// larkAccessToken 换 tenant_access_token（有效期 7200 秒量级）。
+//
+// 缓存键带上域名：同一个 AppID 在国内版与国际版是两个租户，串用会拿到对方的 token。
+func larkAccessToken(ctx context.Context, b Bot) (string, error) {
+	key := larkDomain(b) + "\x00" + b.AppID + "\x00" + b.Secret
+	larkTokens.Lock()
+	if t, ok := larkTokens.cache[key]; ok && time.Now().Before(t.exp) {
+		larkTokens.Unlock()
+		return t.token, nil
+	}
+	larkTokens.Unlock()
+
+	var out struct {
+		TenantAccessToken string `json:"tenant_access_token"`
+		Expire            int    `json:"expire"`
+	}
+	err := larkCall(ctx, http.MethodPost, larkBase(larkDomain(b))+"/open-apis/auth/v3/tenant_access_token/internal", "", map[string]string{
+		"app_id":     b.AppID,
+		"app_secret": b.Secret,
+	}, &out)
+	if err != nil {
+		return "", err
+	}
+	if out.TenantAccessToken == "" {
+		return "", fmt.Errorf("bot/lark: 换取 tenant_access_token 返回空值")
+	}
+	ttl := time.Duration(out.Expire) * time.Second
+	if ttl <= 0 {
+		ttl = 2 * time.Hour
+	}
+	// 提前 2 分钟过期：发送途中过期会让用户看到一次「发不出去」。
+	exp := time.Now().Add(ttl - 2*time.Minute)
+	larkTokens.Lock()
+	larkTokens.cache[key] = cachedToken{token: out.TenantAccessToken, exp: exp}
+	larkTokens.Unlock()
+	return out.TenantAccessToken, nil
+}
+
+// --- 长连接 ------------------------------------------------------------------
+
+// larkPingInterval 是网关没有告知时的默认心跳间隔（飞书文档给的是 120 秒）。
+const larkPingInterval = 120 * time.Second
+
+// larkMinPingInterval 是心跳下限：平台给的 PingInterval 可能是 0 或很小的值，
+// 照抄会让连接每秒发一帧（既浪费也会被限流）。
+const larkMinPingInterval = 10 * time.Second
+
+// Run 建立长连接（不接收卡片按钮，见 RunWithActions）。
+func (a larkAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onState func(state, lastErr string)) error {
+	return a.run(ctx, b, onMsg, nil, onState)
+}
+
+// RunWithActions 是带卡片按钮回调的版本（supervisor 见到这个接口就走它）。
+func (a larkAdapter) RunWithActions(ctx context.Context, b Bot, onMsg func(Inbound), onAction func(Action), onState func(state, lastErr string)) error {
+	return a.run(ctx, b, onMsg, onAction, onState)
+}
+
+func (larkAdapter) run(ctx context.Context, b Bot, onMsg func(Inbound), onAction func(Action), onState func(state, lastErr string)) error {
+	onState(StateConnecting, "")
+
+	var gw struct {
+		URL          string `json:"URL"`
+		ClientConfig struct {
+			PingInterval int `json:"PingInterval"`
+		} `json:"ClientConfig"`
+	}
+	err := larkCall(ctx, http.MethodPost, larkBase(larkDomain(b))+"/callback/ws/endpoint", "", map[string]string{
+		"AppID":     b.AppID,
+		"AppSecret": b.Secret,
+	}, &gw)
+	if err != nil {
+		return err
+	}
+	if gw.URL == "" {
+		return fmt.Errorf("bot/lark: 网关地址为空")
+	}
+	// service_id 要原样带回每一帧：拿不到说明这份网关地址不是我们认识的形状，
+	// 硬连上去只会发出对端不认的帧。
+	serviceID, ok := larkServiceID(gw.URL)
+	if !ok {
+		return fmt.Errorf("bot/lark: 网关地址缺少 service_id: %s", truncate(gw.URL, 120))
+	}
+
+	ws, err := dialWebSocket(gw.URL, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	defer ws.Close()
+	onState(StateOnline, "")
+
+	interval := time.Duration(gw.ClientConfig.PingInterval) * time.Second
+	if interval < larkMinPingInterval {
+		interval = larkPingInterval
+	}
+
+	// 心跳与读循环分开：读循环阻塞在 ReadMessage 上，发不出 ping。
+	//
+	// 飞书的心跳是**应用层**的（control 帧，type=ping/pong），它是双向确认：
+	// 发得出去、也收得回来，正是我们需要的判活信号。pong 没在窗口内回来就断开重连。
+	hbCtx, hbCancel := context.WithCancel(ctx)
+	defer hbCancel()
+
+	var pingMu sync.Mutex
+	pingNow := interval // 网关在 pong 里可以改它
+	pongC := make(chan struct{}, 1)
+	sendPing := func() error {
+		frame := larkFrame{
+			Service: serviceID,
+			Method:  larkMethodControl,
+			Headers: []larkHeader{{Key: larkHeaderType, Value: larkTypePing}},
+		}
+		return ws.WriteBinary(frame.marshal())
+	}
+	go func() {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-hbCtx.Done():
+				return
+			case <-t.C:
+			}
+			// 清掉上一轮遗留的 pong：它属于更早那次 ping。
+			select {
+			case <-pongC:
+			default:
+			}
+			if err := sendPing(); err != nil {
+				_ = ws.Close()
+				return
+			}
+			select {
+			case <-hbCtx.Done():
+				return
+			case <-pongC:
+			case <-time.After(minDuration(interval, 30*time.Second)):
+				// 应用层 pong 没回来：链路已经不可用，关连接让 supervisor 重连。
+				_ = ws.Close()
+				return
+			}
+			// 网关在 pong 里下发新的 PingInterval 时跟着改。
+			pingMu.Lock()
+			next := pingNow
+			pingMu.Unlock()
+			if next != interval {
+				interval = next
+				t.Reset(interval)
+			}
+		}
+	}()
+	// 停止时（Reload / Stop）把读循环从 ReadMessage 上踢下来：光取消 ctx 不关连接，
+	// 得等到读超时才退出，而 Stop() 会一直等这条 goroutine。
+	go func() {
+		<-hbCtx.Done()
+		_ = ws.Close()
+	}()
+	// 首次心跳立刻发一次：等满一个 interval（默认 120 秒）才知道链路通不通，
+	// 期间界面上写着「已连接」却可能是条死连接。
+	go func() { _ = sendPing() }()
+
+	var frag larkFragments
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// 读超时给得比心跳宽松：飞书的 ping 是应用层的，读循环本身不该按短超时判死。
+		ws.SetReadDeadline(time.Now().Add(5 * time.Minute))
+		op, payload, err := ws.ReadMessage(4 << 20)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("bot/lark: 读帧: %w", err)
+		}
+		switch op {
+		case 0x1, 0x2:
+		case wsPong:
+			continue
+		case wsPing:
+			_ = ws.WriteControl(wsPong, payload)
+			continue
+		case wsClose:
+			return nil
+		default:
+			continue
+		}
+		frame, err := unmarshalLarkFrame(payload)
+		if err != nil {
+			// 单帧解不开不该带走整条连接：跳过它，让后面的帧继续。
+			continue
+		}
+		if frame.Method == larkMethodControl {
+			switch frame.get(larkHeaderType) {
+			case larkTypePing:
+				// 平台主动 ping：原样回一帧 pong，否则它会把我们踢下线。
+				pong := larkFrame{
+					Service: frame.Service,
+					Method:  larkMethodControl,
+					Headers: []larkHeader{{Key: larkHeaderType, Value: larkTypePong}},
+				}
+				_ = ws.WriteBinary(pong.marshal())
+			case larkTypePong:
+				select {
+				case pongC <- struct{}{}:
+				default:
+				}
+				// pong 的载荷里可能带新的 ClientConfig。
+				if len(frame.Payload) > 0 {
+					var cfg struct {
+						PingInterval int `json:"PingInterval"`
+					}
+					if json.Unmarshal(frame.Payload, &cfg) == nil && cfg.PingInterval > 0 {
+						next := time.Duration(cfg.PingInterval) * time.Second
+						if next >= larkMinPingInterval {
+							pingMu.Lock()
+							pingNow = next
+							pingMu.Unlock()
+						}
+					}
+				}
+			}
+			continue
+		}
+		if frame.Method != larkMethodData {
+			continue
+		}
+
+		// **每一帧都要立刻 ACK**（包括分片帧与卡片帧）：平台对每个 DATA 帧单独
+		// 计 ACK，拿「重组后的最后一帧」去 ACK，前面几帧在平台看来就是没收到，
+		// 会被重推。
+		//
+		// 卡片回调想带 toast 的话走下面那一支：**再补一条**带 toast 的 ACK
+		// （同一帧回两次是无害的，平台认第一次；漏 ACK 才是重推的来源）。
+		ackLarkFrame(ws, frame, larkAckBody(200, nil))
+
+		// 分片重组：一条大事件会被拆成共享 message_id 的多帧。
+		body, complete := frag.push(frame)
+		if !complete {
+			continue
+		}
+
+		var env struct {
+			Schema string `json:"schema"`
+			Header struct {
+				EventID   string `json:"event_id"`
+				EventType string `json:"event_type"`
+				AppID     string `json:"app_id"`
+				CreateAt  string `json:"create_time"`
+			} `json:"header"`
+			Event json.RawMessage `json:"event"`
+		}
+		// 解不开的载荷：ACK 已经在上面发过了，这里跳过即可（不回包、不猜）。
+		if err := json.Unmarshal(body, &env); err != nil {
+			continue
+		}
+		// 事件属于另一个应用：不回 ACK 会让平台一直重推，但我们确实不认它。
+		if env.Header.AppID != "" && env.Header.AppID != b.AppID {
+			continue
+		}
+		switch env.Header.EventType {
+		case "im.message.receive_v1":
+			in, ok := larkInboundOf(b.ID, env.Header.EventID, env.Event)
+			if ok {
+				onMsg(in)
+			}
+		case "card.action.trigger":
+			if onAction == nil {
+				continue
+			}
+			act, toast, ok := larkActionOf(b.ID, env.Event)
+			if !ok {
+				// 不是我们发的按钮：不加 toast，绝不猜结论。
+				continue
+			}
+			// 补一条带 toast 的 ACK：用户点完立刻有反馈，而真正的审批回包在后面。
+			ackLarkFrame(ws, frame, larkAckBody(200, map[string]any{
+				"toast": map[string]string{"type": "success", "content": toast},
+			}))
+			// 放到 goroutine 里：回包要写 stdin，不能卡住读循环（后面的帧会被挡住）。
+			go onAction(act)
+		}
+	}
+}
+
+// larkAckBody 拼 ACK 的响应体。
+//
+// 普通事件回 `{"code":200}`；卡片回调要把结果放进 `data`，且**是 base64 编码的
+// JSON 字符串**（平台侧按这个形状解）。
+func larkAckBody(code int, data map[string]any) []byte {
+	if data == nil {
+		b, _ := json.Marshal(map[string]any{"code": code})
+		return b
+	}
+	inner, _ := json.Marshal(data)
+	b, _ := json.Marshal(map[string]any{
+		"code": code,
+		"data": base64.StdEncoding.EncodeToString(inner),
+	})
+	return b
+}
+
+// ackLarkFrame 把收到的帧原样回写，只换载荷并追加 `biz_rt`。
+func ackLarkFrame(ws *wsConn, frame larkFrame, body []byte) {
+	ack := frame.withHeader(larkHeaderBizRT, "0")
+	ack.Payload = body
+	_ = ws.WriteBinary(ack.marshal())
+}
+
+// larkServiceID 从网关地址里取 service_id。
+func larkServiceID(raw string) (int32, bool) {
+	i := strings.Index(raw, "service_id=")
+	if i < 0 {
+		return 0, false
+	}
+	rest := raw[i+len("service_id="):]
+	if j := strings.IndexAny(rest, "&#"); j >= 0 {
+		rest = rest[:j]
+	}
+	var v int32
+	if _, err := fmt.Sscanf(rest, "%d", &v); err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+func minDuration(a, b time.Duration) time.Duration {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+// --- 分片重组 ----------------------------------------------------------------
+
+// larkFragments 按 message_id 攒分片。
+//
+// 条目带过期时间：平台偶尔会丢一帧，那个 message_id 就永远凑不齐，不清理会一直占着内存。
+type larkFragments struct {
+	mu    sync.Mutex
+	parts map[string]*larkFragment
+}
+
+type larkFragment struct {
+	sum     int
+	chunks  map[int][]byte
+	bytes   int
+	expires time.Time
+}
+
+const (
+	larkMaxFragParts = 128
+	larkMaxFragBytes = 4 << 20
+	larkFragTTL      = 30 * time.Second
+)
+
+// push 收一帧分片，凑齐时返回完整载荷。
+func (f *larkFragments) push(frame larkFrame) ([]byte, bool) {
+	id := frame.get(larkHeaderMessageID)
+	sum := atoiDefault(frame.get(larkHeaderSum), 1)
+	seq := atoiDefault(frame.get(larkHeaderSeq), 0)
+	// **sum 为 0 也算「不分片」**：平台文档写的是「0 或 1 表示不分片」，
+	// `<= 1` 把两种都盖住了。只判 `== 1` 的话 sum=0 那条消息会静默消失。
+	if id == "" || sum <= 1 {
+		return frame.Payload, true
+	}
+	if seq < 0 || seq >= sum || sum > larkMaxFragParts {
+		return nil, false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.parts == nil {
+		f.parts = map[string]*larkFragment{}
+	}
+	now := time.Now()
+	for k, v := range f.parts {
+		if now.After(v.expires) {
+			delete(f.parts, k)
+		}
+	}
+	e := f.parts[id]
+	if e == nil || e.sum != sum {
+		e = &larkFragment{sum: sum, chunks: map[int][]byte{}, expires: now.Add(larkFragTTL)}
+		f.parts[id] = e
+	}
+	if _, dup := e.chunks[seq]; !dup {
+		e.chunks[seq] = frame.Payload
+		e.bytes += len(frame.Payload)
+	}
+	if e.bytes > larkMaxFragBytes {
+		delete(f.parts, id)
+		return nil, false
+	}
+	if len(e.chunks) != sum {
+		return nil, false
+	}
+	out := make([]byte, 0, e.bytes)
+	for i := 0; i < sum; i++ {
+		out = append(out, e.chunks[i]...)
+	}
+	delete(f.parts, id)
+	return out, true
+}
+
+func atoiDefault(s string, def int) int {
+	if s == "" {
+		return def
+	}
+	var v int
+	if _, err := fmt.Sscanf(s, "%d", &v); err != nil {
+		return def
+	}
+	return v
+}
+
+// --- 收消息 ------------------------------------------------------------------
+
+// larkInboundOf 把一条 im.message.receive_v1 折成 Inbound。
+func larkInboundOf(botID, eventID string, raw json.RawMessage) (Inbound, bool) {
+	var ev struct {
+		Sender struct {
+			SenderID struct {
+				OpenID string `json:"open_id"`
+			} `json:"sender_id"`
+			SenderType string `json:"sender_type"`
+		} `json:"sender"`
+		Message struct {
+			MessageID   string `json:"message_id"`
+			ChatID      string `json:"chat_id"`
+			ChatType    string `json:"chat_type"`
+			MessageType string `json:"message_type"`
+			Content     string `json:"content"`
+			CreateTime  string `json:"create_time"`
+			Mentions    []struct {
+				Key string `json:"key"`
+			} `json:"mentions"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		return Inbound{}, false
+	}
+	// 自己（或别的应用）发的消息要挡掉：机器人回的消息会作为事件再推回来，
+	// 不挡就是「自己跟自己对骂」。
+	if ev.Sender.SenderType != "" && ev.Sender.SenderType != "user" {
+		return Inbound{}, false
+	}
+	if ev.Message.MessageID == "" || ev.Message.ChatID == "" {
+		return Inbound{}, false
+	}
+	// 只认文本：图片 / 文件 / 富文本一律不进对话（要接得先做上传与解码，
+	// 那是另一件事，静默丢比塞一段读不懂的 JSON 好）。
+	if ev.Message.MessageType != "" && ev.Message.MessageType != "text" {
+		return Inbound{}, false
+	}
+	var content struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(ev.Message.Content), &content); err != nil {
+		return Inbound{}, false
+	}
+	text := strings.TrimSpace(stripLarkMentions(content.Text, ev.Message.Mentions))
+	if text == "" {
+		return Inbound{}, false
+	}
+	return Inbound{
+		BotID:    botID,
+		ChatID:   ev.Message.ChatID,
+		Kind:     larkKind(ev.Message.ChatType),
+		SenderID: ev.Sender.SenderID.OpenID,
+		MsgID:    firstNonEmpty(eventID, ev.Message.MessageID),
+		Text:     text,
+		At:       parseLarkTime(ev.Message.CreateTime),
+	}, true
+}
+
+// larkKind 把 chat_type 折成 group / single。
+//
+// `p2p` 是单聊；`group` 与 `topic`（话题群）都按群聊——群聊里我们只发通知不发
+// 审批按钮，两者的差别对当前行为没有影响。
+func larkKind(chatType string) string {
+	if chatType == "p2p" {
+		return "single"
+	}
+	return "group"
+}
+
+// stripLarkMentions 去掉正文里的 `@_user_1` 占位符。
+//
+// 飞书把 @ 换成占位符写进 text，同时把占位符到人/机器人的映射放在 mentions 里。
+// 只删 mentions 里列出的那些键：正文里恰好出现的 `@_user_9` 不该被顺手删掉。
+func stripLarkMentions(text string, mentions []struct {
+	Key string `json:"key"`
+}) string {
+	for _, m := range mentions {
+		if m.Key != "" {
+			text = strings.ReplaceAll(text, m.Key, "")
+		}
+	}
+	return strings.TrimSpace(text)
+}
+
+// parseLarkTime 解析事件里的毫秒时间戳（字符串形态）。
+func parseLarkTime(raw string) time.Time {
+	return parseTime(raw)
+}
+
+// --- 发消息 ------------------------------------------------------------------
+
+// Send 往聊天发一条消息。
+//
+// replyTo 非空时走 **reply 路由**：消息挂在被回复的那条下面，用户能看见上下文；
+// 为空时新建一条。两条路由的请求体相同，只有 URL 不同。
+func (a larkAdapter) Send(ctx context.Context, b Bot, target SendTarget, text, replyTo string) (string, error) {
+	// 正文按「文字 + 代码块」拆成富文本：飞书的 text 消息会把 markdown 原样显示，
+	// 代码块挤成一坨；post 支持 code_block，至少能保住等宽与语言标记。
+	//
+	// **失败就退回纯文本**：富文本的元素名是平台的私有约定，某天不认了不该让整条
+	// 回复发不出去——「发出去但没格式」永远好过「什么都没发」。
+	//
+	// 只在**真的报错**时回退：`send` 成功但没回 message_id 时不能再发一遍，
+	// 那会让同一段回答在聊天里出现两次。
+	id, err := a.send(ctx, b, target, "post", larkPostContent(text), replyTo)
+	if err == nil {
+		return id, nil
+	}
+	return a.send(ctx, b, target, "text", map[string]any{"text": text}, replyTo)
+}
+
+func (larkAdapter) send(ctx context.Context, b Bot, target SendTarget, msgType string, content any, replyTo string) (string, error) {
+	token, err := larkAccessToken(ctx, b)
+	if err != nil {
+		return "", err
+	}
+	// content 在飞书这边是**一段 JSON 字符串**，不是嵌套对象。
+	raw, err := json.Marshal(content)
+	if err != nil {
+		return "", err
+	}
+	body := map[string]any{"msg_type": msgType, "content": string(raw)}
+	base := larkBase(larkDomain(b))
+	url := base + "/open-apis/im/v1/messages?receive_id_type=chat_id"
+	if replyTo != "" {
+		url = base + "/open-apis/im/v1/messages/" + replyTo + "/reply"
+	} else {
+		body["receive_id"] = target.ChatID
+	}
+	var out struct {
+		MessageID string `json:"message_id"`
+	}
+	if err := larkCall(ctx, http.MethodPost, url, token, body, &out); err != nil {
+		return "", err
+	}
+	return out.MessageID, nil
+}
+
+// larkPostContent 把一段 markdown 拆成富文本段落。
+//
+// 只做一件事：围栏代码块进 code_block，其余进 text。**不重写正文**——飞书的富文本
+// 表达能力有限（没有标题层级、没有表格），自己再拼一套转换只会把原文改坏。
+// larkPostContent 把一段 markdown 包成飞书富文本（post）。
+//
+// 用 **`md` 节点**而不是 `text`：`md` 按 CommonMark + GFM 渲染，模型输出里的
+// 标题 / 列表 / 代码块 / 表格都能原样出来；`text` 是纯文本，`**加粗**` 和
+// ```` ``` ```` 会当成字面量显示（与 dsh 的 post 模式同一个取舍）。
+//
+// **不重写正文**：只在代码围栏处切段（围栏本身交还给 markdown 渲染器，不自己
+// 拆 tag）。飞书的 per-paragraph 结构要求每一行是独立的一段，而 md 节点自己
+// 就能吃掉换行——所以整段正文可以是一个节点。
+// larkPostMaxBytes 是飞书 post 正文的上限（平台按 JSON 编码后的字节算，
+// 超过直接拒绝整条消息）。dsh 的 `limit.payload.bytes` 也是这个数。
+//
+// 留一点余量给 `title` 与 JSON 包装：正文按 28KB 截，整份 body 就还在 30KB 内。
+const larkPostMaxBytes = 28 << 10
+
+func larkPostContent(text string) map[string]any {
+	// **超长先截断**：不截的话平台会拒掉整条回复，用户什么都收不到。
+	// 截断处留一句说明（Web 端能看全文），与 supervisor 的 replyMax 同一套取向。
+	if len(text) > larkPostMaxBytes {
+		text = truncateUTF8(text, larkPostMaxBytes) + "\n\n…（内容过长，已截断，完整回答见 Web 端）"
+	}
+	// 一段一个 md 节点：单段时最省，多段时也能保住空的视觉分隔。
+	// 平台要求 content 至少有一段、且每段至少有一个节点。
+	rows := splitLarkParagraphs(text)
+	paras := make([]any, 0, len(rows))
+	for _, row := range rows {
+		paras = append(paras, []any{map[string]any{"tag": "md", "content": row}})
+	}
+	if len(paras) == 0 {
+		paras = append(paras, []any{map[string]any{"tag": "md", "content": text}})
+	}
+	return map[string]any{
+		"zh_cn": map[string]any{"title": "", "content": paras},
+	}
+}
+
+// truncateUTF8 按字节截断但不切断 UTF-8 序列（切在半个汉字上会送出无效 JSON）。
+func truncateUTF8(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	b := []byte(s[:max])
+	for len(b) > 0 && !utf8.Valid(b) {
+		b = b[:len(b)-1]
+	}
+	return string(b)
+}
+
+// splitLarkParagraphs 把正文按**代码围栏**切成不破坏围栏的几段。
+//
+// 切分的唯一目的：围栏中间不能断开（断了 markdown 渲染器就认不出代码块）。
+// 其余换行交给 md 节点自己处理。
+func splitLarkParagraphs(text string) []string {
+	if !strings.Contains(text, "```") {
+		return []string{text}
+	}
+	var out []string
+	var cur strings.Builder
+	inFence := false
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "```") {
+			inFence = !inFence
+			// 围栏行之前的内容单独成段（围栏起始），围栏结束也是。
+			cur.WriteString(line)
+			cur.WriteString("\n")
+			if !inFence {
+				out = append(out, strings.TrimRight(cur.String(), "\n"))
+				cur.Reset()
+			}
+			continue
+		}
+		cur.WriteString(line)
+		cur.WriteString("\n")
+	}
+	if s := strings.TrimRight(cur.String(), "\n"); s != "" {
+		out = append(out, s)
+	}
+	// 一次切分都没发生（围栏没闭合）时整段归还，别把正文拆散。
+	if len(out) == 0 {
+		return []string{text}
+	}
+	return out
+}
+
+// --- 审批卡片 ----------------------------------------------------------------
+
+// SendCard 发一张审批卡，返回平台消息 id（之后 UpdateCard 要用）。
+func (a larkAdapter) SendCard(ctx context.Context, b Bot, target SendTarget, card Card, replyTo string) (string, error) {
+	return a.send(ctx, b, target, "interactive", larkCardOf(card), replyTo)
+}
+
+// UpdateCard 就地更新一张卡片（点了按钮之后把按钮换成结论）。
+//
+// 平台只允许更新**本应用发出的卡片**，且卡片要带 `config.update_multi`；
+// 失败不致命——卡片停在原样只是难看，审批结论已经生效了。
+func (a larkAdapter) UpdateCard(ctx context.Context, b Bot, target SendTarget, messageID, _ string, card Card) error {
+	if messageID == "" {
+		return nil
+	}
+	token, err := larkAccessToken(ctx, b)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(larkCardOf(card))
+	if err != nil {
+		return err
+	}
+	url := larkBase(larkDomain(b)) + "/open-apis/im/v1/messages/" + messageID
+	return larkCall(ctx, http.MethodPatch, url, token, map[string]any{"content": string(raw)}, nil)
+}
+
+// larkCardOf 拼一张卡片（card 1.0 的 div / lark_md + action 按钮）。
+//
+// 用 1.0 而不是 2.0：`lark_md` 与 `action` 这一组在客户端上的支持最广，2.0 需要
+// 整个 body 带 schema 版本、老客户端渲染不出来。
+//
+// **按钮的回调数据必须写在 `behaviors` 里**（`{type:"callback", value:{…}}`），
+// 不是组件上的 `value` 字段。写错的话卡片渲染完全正常、按钮点得下去，但**平台
+// 不会推 `card.action.trigger`**——回调根本到不了我们这边。这是本文件里最容易
+// 踩空的一处（见 docs/pitfalls/bots.md）。
+func larkCardOf(card Card) map[string]any {
+	md := card.Body
+	if card.Title != "" {
+		md = "**" + card.Title + "**\n" + md
+	}
+	elements := []any{
+		map[string]any{"tag": "div", "text": map[string]any{"tag": "lark_md", "content": md}},
+	}
+	if len(card.Buttons) > 0 {
+		actions := make([]any, 0, len(card.Buttons))
+		for _, btn := range card.Buttons {
+			value := larkButtonValue(btn)
+			kind := "default"
+			if btn.Danger {
+				kind = "danger"
+			} else if btn.Allow {
+				kind = "primary"
+			}
+			actions = append(actions, map[string]any{
+				"tag":  "button",
+				"text": map[string]any{"tag": "plain_text", "content": btn.Text},
+				"type": kind,
+				// **回传交互只能通过 behaviors**：写在组件顶层的 value 不会触发回调。
+				"behaviors": []any{
+					map[string]any{"type": "callback", "value": value},
+				},
+			})
+		}
+		elements = append(elements, map[string]any{"tag": "action", "actions": actions})
+	}
+	// update_multi 是「能就地更新」的前提，少了它 PATCH 会被拒。
+	return map[string]any{
+		"config":   map[string]any{"wide_screen_mode": true, "update_multi": true},
+		"elements": elements,
+	}
+}
+
+// larkButtonValue 是按钮回传的数据（`behaviors[].value`），点回来在 `action.value` 里。
+func larkButtonValue(btn CardButton) map[string]any {
+	value := map[string]any{"allow": btn.Allow}
+	if btn.SessionID != "" {
+		value["session"] = btn.SessionID
+	}
+	if btn.RequestID != "" {
+		value["request"] = btn.RequestID
+	}
+	if len(btn.Answers) > 0 {
+		value["answers"] = btn.Answers
+	}
+	return value
+}
+
+// larkActionOf 解析一次卡片按钮点击。
+//
+// 返回的 toast 是给用户看的一句话（ACK 里带回去，点完立刻有反馈）。
+func larkActionOf(botID string, raw json.RawMessage) (Action, string, bool) {
+	var ev struct {
+		Operator struct {
+			OpenID string `json:"open_id"`
+		} `json:"operator"`
+		Action struct {
+			Value map[string]any `json:"value"`
+		} `json:"action"`
+		Context struct {
+			OpenChatID    string `json:"open_chat_id"`
+			OpenMessageID string `json:"open_message_id"`
+		} `json:"context"`
+	}
+	if err := json.Unmarshal(raw, &ev); err != nil {
+		return Action{}, "", false
+	}
+	sessionID, _ := ev.Action.Value["session"].(string)
+	requestID, _ := ev.Action.Value["request"].(string)
+	allow, hasAllow := ev.Action.Value["allow"].(bool)
+	// 不是我们发的按钮（别人的卡片、或者值是别的形状）：不回包、不猜。
+	if !hasAllow || requestID == "" || sessionID == "" {
+		return Action{}, "", false
+	}
+	act := Action{
+		BotID:     botID,
+		ChatID:    ev.Context.OpenChatID,
+		SenderID:  ev.Operator.OpenID,
+		SessionID: sessionID,
+		RequestID: requestID,
+		MessageID: ev.Context.OpenMessageID,
+		Allow:     allow,
+	}
+	// **聊天类型不能从 id 猜**：飞书群聊与单聊都是 `oc_` 前缀。
+	//
+	// 回调本身也不带 chat_type，要判只能调 `/im/v1/chats/{id}` 查 `chat_mode`——
+	// 那会在「收到点击后 3 秒内要 ACK」的路径上加一次网络往返。所以这里留空，
+	// 由 supervisor 按绑定表填（通知是我们发的，绑定里就有 kind，见 OnAction）。
+	// 模型提问的选项按钮：value 里带 `answers`（`{问题原文: label}`）。
+	if raw, ok := ev.Action.Value["answers"].(map[string]any); ok {
+		answers := make(map[string]string, len(raw))
+		for k, v := range raw {
+			if s, ok := v.(string); ok {
+				answers[k] = s
+			}
+		}
+		if len(answers) > 0 {
+			act.Answers = answers
+		}
+	}
+	toast := "已拒绝"
+	if allow {
+		toast = "已允许"
+	}
+	return act, toast, true
+}

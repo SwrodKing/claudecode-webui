@@ -33,6 +33,8 @@ export interface BotDraft {
   label: string;
   app_id: string;
   secret: string;
+  /** 只对飞书有意义：feishu / lark。 */
+  domain?: string;
   enabled: boolean;
   defaults: BotDefaults;
 }

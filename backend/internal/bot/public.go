@@ -15,6 +15,9 @@ type PublicBinding struct {
 	ChatID string `json:"chat_id"`
 	Kind   string `json:"kind"`
 	Title  string `json:"title,omitempty"`
+	// UserID 是这条聊天里最后说话的人（审批通知的寻址目标）。同样是平台侧 id，
+	// 不是凭据；**默认打码展示**，与 ChatID 一致。
+	UserID string `json:"user_id,omitempty"`
 	// Workspace 是这条聊天归属的工作区。
 	Workspace string `json:"workspace,omitempty"`
 	// ConversationID 是机器人自己建的那条对话（首次投递后才有）。
@@ -30,12 +33,16 @@ type PublicDefaults struct {
 	Model          string `json:"model,omitempty"`
 	Effort         string `json:"effort,omitempty"`
 	Mode           string `json:"mode,omitempty"`
+	// ApproveInChat 表示单聊里发带按钮的审批卡（群聊永远只提醒，见 bots.md）。
+	ApproveInChat bool `json:"approve_in_chat"`
 }
 
 // PublicBot 是界面上的机器人。
 type PublicBot struct {
-	ID         string          `json:"id"`
-	Platform   string          `json:"platform"`
+	ID       string `json:"id"`
+	Platform string `json:"platform"`
+	// Domain 只对飞书有意义：feishu / lark（两个 OpenAPI 主机）。
+	Domain     string          `json:"domain,omitempty"`
 	Label      string          `json:"label"`
 	AppID      string          `json:"app_id"`
 	SecretSet  bool            `json:"secret_set"`
@@ -46,6 +53,9 @@ type PublicBot struct {
 	LastActive string          `json:"last_active,omitempty"`
 	Defaults   PublicDefaults  `json:"defaults"`
 	Bindings   []PublicBinding `json:"bindings"`
+	// SupportsActions 报告这个平台的适配器能不能发卡片按钮（前端据此决定是否
+	// 渲染「单聊里审批」这个开关）。
+	SupportsActions bool `json:"supports_actions"`
 }
 
 // Public 是一条机器人的前端视图。
@@ -53,6 +63,7 @@ func (b Bot) Public() PublicBot {
 	out := PublicBot{
 		ID:         b.ID,
 		Platform:   b.Platform,
+		Domain:     b.Domain,
 		Label:      b.Label,
 		AppID:      b.AppID,
 		SecretSet:  b.Secret != "",
@@ -67,8 +78,10 @@ func (b Bot) Public() PublicBot {
 			Model:          b.Defaults.Model,
 			Effort:         b.Defaults.Effort,
 			Mode:           b.Defaults.Mode,
+			ApproveInChat:  b.Defaults.ApproveInChat,
 		},
-		Bindings: make([]PublicBinding, 0, len(b.Bindings)),
+		Bindings:        make([]PublicBinding, 0, len(b.Bindings)),
+		SupportsActions: SupportsActions(b.Platform),
 	}
 	if !b.LastActive.IsZero() {
 		out.LastActive = b.LastActive.Format(timeFormat)
@@ -80,12 +93,19 @@ func (b Bot) Public() PublicBot {
 			ChatID:         bind.ChatID,
 			Kind:           bind.Kind,
 			Title:          bind.Title,
+			UserID:         bind.UserID,
 			Workspace:      bind.Workspace,
 			ConversationID: bind.ConversationID,
 			CreatedAt:      bind.CreatedAt.Format(timeFormat),
 		})
 	}
 	return out
+}
+
+// SupportsActions 报告平台能否发卡片按钮（= 能不能在聊天里审批）。
+func SupportsActions(platform string) bool {
+	_, ok := ActionAdapterFor(platform)
+	return ok
 }
 
 const timeFormat = "2006-01-02T15:04:05Z07:00"

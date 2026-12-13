@@ -223,3 +223,153 @@ describe("BOT 页", () => {
     expect(JSON.parse(body)).toMatchObject({ bot_id: "b1", chat_id: "g-openid", workspace: "/w/demo" });
   });
 });
+
+describe("BOT 页 · 飞书与审批", () => {
+  it("飞书机器人：显示平台名与域名，表单里有 App ID / App Secret 与域名选择", async () => {
+    vi.mocked(apiFetch).mockResolvedValue({
+      platforms: ["dingtalk", "lark", "qq"],
+      bots: [
+        {
+          id: "b1", platform: "lark", domain: "lark", label: "海外飞书", app_id: "cli_abc",
+          secret_set: true, enabled: true, state: "online",
+          defaults: { workspace: "/w/demo" }, bindings: [],
+        },
+      ],
+    } satisfies BotsPayload);
+    render(<BotPage onClose={() => {}} />);
+    // 域名是 lark 时卡片上写「Lark」，不写「飞书」——两套 AppID 互不相通。
+    const card = await screen.findByText("海外飞书");
+    expect(within(card.closest("[data-bot]") as HTMLElement).getByText("Lark")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑机器人" });
+    // 三个平台的 id / 密钥叫法不一样，飞书是 App ID / App Secret。
+    expect(within(dialog).getByText("App ID")).toBeInTheDocument();
+    expect(within(dialog).getByText("App Secret")).toBeInTheDocument();
+    // 域名选择器只在飞书下出现，且带着当前值。
+    expect(within(dialog).getByRole("button", { name: "域名" })).toBeInTheDocument();
+  });
+
+  it("钉钉 / QQ 不显示域名选择器（那个字段对它们没有意义）", async () => {
+    vi.mocked(apiFetch).mockResolvedValue({
+      platforms: ["dingtalk", "lark", "qq"],
+      bots: [
+        {
+          id: "b1", platform: "dingtalk", label: "钉钉", app_id: "ding-app",
+          secret_set: true, enabled: true, state: "online",
+          defaults: { workspace: "/w/demo" }, bindings: [],
+        },
+      ],
+    } satisfies BotsPayload);
+    render(<BotPage onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑机器人" });
+    expect(within(dialog).queryByRole("button", { name: "域名" })).toBeNull();
+    expect(within(dialog).getByText("clientId / AppKey")).toBeInTheDocument();
+  });
+
+  it("「单聊里审批」只在能发卡片的平台出现，且说明群里不发按钮", async () => {
+    vi.mocked(apiFetch).mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/bots" && init?.method === "PATCH") return {};
+      return {
+        platforms: ["dingtalk", "lark", "qq"],
+        bots: [
+          {
+            id: "b1", platform: "lark", domain: "feishu", label: "飞书", app_id: "cli_a",
+            secret_set: true, enabled: true, state: "online",
+            defaults: { workspace: "/w/demo" }, bindings: [],
+            supports_actions: true,
+          },
+        ],
+      } satisfies BotsPayload;
+    });
+    render(<BotPage onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑机器人" });
+    expect(within(dialog).getByText("单聊里审批")).toBeInTheDocument();
+    expect(within(dialog).getByText(/群聊永远只发一句提醒/)).toBeInTheDocument();
+
+    // 打开它并保存：approve_in_chat 要跟着 defaults 一起提交。
+    fireEvent.click(within(dialog).getByRole("switch", { name: "单聊里审批" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenCalledWith(
+        expect.stringContaining("/api/bots?id=b1"),
+        expect.objectContaining({ method: "PATCH" }),
+      ),
+    );
+    const body = String(
+      vi.mocked(apiFetch).mock.calls.find(([p, i]) => String(p).startsWith("/api/bots?id=") && i?.method === "PATCH")?.[1]?.body,
+    );
+    expect(JSON.parse(body).defaults).toMatchObject({ approve_in_chat: true });
+  });
+
+  it("QQ 也支持按钮：能显示「单聊里审批」开关", async () => {
+    vi.mocked(apiFetch).mockResolvedValue({
+      platforms: ["dingtalk", "lark", "qq"],
+      bots: [
+        {
+          id: "b1", platform: "qq", label: "QQ", app_id: "102",
+          secret_set: true, enabled: true, state: "online",
+          defaults: { workspace: "/w/demo" }, bindings: [],
+          supports_actions: true,
+        },
+      ],
+    } satisfies BotsPayload);
+    render(<BotPage onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑机器人" });
+    // 开关的判据来自后端的 supports_actions，不是前端按平台名写死的表。
+    expect(within(dialog).getByText("单聊里审批")).toBeInTheDocument();
+  });
+
+  it("钉钉没有卡片按钮能力：不渲染「单聊里审批」", async () => {
+    vi.mocked(apiFetch).mockResolvedValue({
+      platforms: ["dingtalk", "lark", "qq"],
+      bots: [
+        {
+          id: "b1", platform: "dingtalk", label: "钉钉", app_id: "ding-app",
+          secret_set: true, enabled: true, state: "online",
+          defaults: { workspace: "/w/demo" }, bindings: [],
+          supports_actions: false,
+        },
+      ],
+    } satisfies BotsPayload);
+    render(<BotPage onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑机器人" });
+    expect(within(dialog).queryByText("单聊里审批")).toBeNull();
+  });
+});
+
+describe("BOT 页 · 审批权限提示", () => {
+  it("打开「单聊里审批」后要说清需要平台侧开通什么权限", async () => {
+    vi.mocked(apiFetch).mockResolvedValue({
+      platforms: ["dingtalk", "lark", "qq"],
+      bots: [
+        {
+          id: "b1", platform: "qq", label: "QQ", app_id: "102",
+          secret_set: true, enabled: true, state: "online",
+          defaults: { workspace: "/w/demo" }, bindings: [],
+          supports_actions: true,
+        },
+      ],
+    } satisfies BotsPayload);
+    render(<BotPage onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑机器人" });
+
+    // 关着的时候不提示（那是噪音）。
+    expect(within(dialog).queryByText(/INTERACTION/)).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole("switch", { name: "单聊里审批" }));
+    // 提示要说清「不需要去后台配置」——QQ 后台里根本没有这些开关，
+    // 写「去开通 / 去勾选」会把人引到一个不存在的地方。
+    const tip = await within(dialog).findByText(/不需要在后台申请/);
+    expect(tip).toBeInTheDocument();
+    expect(tip.textContent).toMatch(/自动降级/);
+    // 不能出现「去后台开通 / 勾选 intents」这类指路。
+    expect(tip.textContent).not.toMatch(/开通「消息按钮」/);
+    expect(tip.textContent).not.toMatch(/后台勾选/);
+  });
+});

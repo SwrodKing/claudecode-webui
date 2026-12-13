@@ -42,8 +42,65 @@ import { Section, SETTINGS_INPUT } from "./settings/Section";
 
 const PLATFORM_LABEL: Record<string, { zh: string; en: string }> = {
   dingtalk: { zh: "钉钉", en: "DingTalk" },
+  lark: { zh: "飞书", en: "Lark" },
   qq: { zh: "QQ", en: "QQ" },
 };
+
+/** 飞书两个域名：国内版与国际版是两套 AppID / 密钥，所以逐机器人选。 */
+const LARK_DOMAINS: Record<string, { zh: string; en: string }> = {
+  feishu: { zh: "飞书（open.feishu.cn）", en: "Feishu (open.feishu.cn)" },
+  lark: { zh: "Lark（open.larksuite.com）", en: "Lark (open.larksuite.com)" },
+};
+
+/** 平台的 id / 密钥在后台叫什么：三个平台三套叫法，混着写会让人填错框。 */
+function platformFields(platform: string, t: (zh: string, en: string) => string) {
+  switch (platform) {
+    case "qq":
+      return {
+        appIdLabel: t("AppID", "AppID"),
+        appIdPlaceholder: "102xxxxxx",
+        secretLabel: t("AppSecret", "AppSecret"),
+      };
+    case "lark":
+      return {
+        appIdLabel: t("App ID", "App ID"),
+        appIdPlaceholder: "cli_xxxxxxxxxxxx",
+        secretLabel: t("App Secret", "App Secret"),
+      };
+    default:
+      return {
+        appIdLabel: t("clientId / AppKey", "clientId / AppKey"),
+        appIdPlaceholder: "dingxxxxxx",
+        secretLabel: t("clientSecret / AppSecret", "clientSecret / AppSecret"),
+      };
+  }
+}
+
+/** 平台卡片上的名字：飞书要按域名分成「飞书」与「Lark」。 */
+function platformName(platform: string, domain: string | undefined, t: (zh: string, en: string) => string) {
+  if (platform === "lark" && domain === "lark") return t("Lark", "Lark");
+  return t(PLATFORM_LABEL[platform]?.zh ?? platform, PLATFORM_LABEL[platform]?.en ?? platform);
+}
+
+/**
+ * 「单聊里审批」这个开关要不要显示。
+ *
+ * **以机器人自己的 `supports_actions` 为准**，不要按平台名写死：那张卡片是后端
+ * 按「这个平台的适配器实现了 ActionAdapter 没有」算出来的，写死一份前端镜像
+ * 会在加平台时静默不同步（症状是「新平台没有审批开关」，不报错）。
+ *
+ * 新建时还没有机器人记录，退回「这个平台有没有卡片能力」的静态表。
+ */
+function supportsActionsOf(platform: string, bots: BotInfo[], editID: string | null): boolean {
+  if (editID) {
+    const b = bots.find((x) => x.id === editID);
+    if (b && b.platform === platform) return !!b.supports_actions;
+  }
+  return PLATFORMS_WITH_ACTIONS.has(platform);
+}
+
+/** 新建时的静态兜底表（与 backend 的 ActionAdapter 实现保持一致）。 */
+const PLATFORMS_WITH_ACTIONS = new Set(["lark", "qq"]);
 
 const STATE_LABEL: Record<string, { zh: string; en: string }> = {
   online: { zh: "已连接", en: "Connected" },
@@ -57,6 +114,7 @@ interface Draft {
   label: string;
   app_id: string;
   secret: string;
+  domain: string;
   enabled: boolean;
   defaults: BotDefaults;
 }
@@ -66,6 +124,7 @@ const EMPTY: Draft = {
   label: "",
   app_id: "",
   secret: "",
+  domain: "feishu",
   enabled: true,
   defaults: {},
 };
@@ -138,6 +197,7 @@ export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpe
       label: b.label,
       app_id: b.app_id,
       secret: "",
+      domain: b.domain || "feishu",
       enabled: b.enabled,
       defaults: { ...b.defaults },
     });
@@ -224,8 +284,8 @@ export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpe
         <Section
           title={t("机器人", "Bots")}
           desc={t(
-            "钉钉要企业内机器人且已开启 Stream 与发消息权限；QQ 要开放平台应用并订阅群 / 单聊事件。",
-            "DingTalk needs an enterprise bot with Stream and send permissions; QQ needs an open-platform app subscribed to group/C2C events.",
+            "钉钉要企业内机器人且已开启 Stream 与发消息权限；飞书要自建应用开「长连接」与消息权限（卡片按钮还要开「卡片回调」）；QQ 要开放平台应用并订阅群 / 单聊事件。三者都走出站长连接，不需要公网地址。",
+            "DingTalk needs an enterprise bot with Stream and send permissions; Feishu needs a custom app with the long connection and message scopes (card callbacks for approval buttons); QQ needs an open-platform app subscribed to group/C2C events. All three connect outbound, so no public URL is needed.",
           )}
         >
           {data.bots.length === 0 ? (
@@ -246,6 +306,7 @@ export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpe
                       label: b.label,
                       app_id: b.app_id,
                       secret: "",
+                      domain: b.domain,
                       enabled: next,
                       defaults: b.defaults,
                     })
@@ -331,6 +392,7 @@ export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpe
             modelOptions={modelOptions}
             globalSelected={settings?.selected}
             sandboxEnabled={settings?.sandbox_enabled ?? true}
+            supportsActions={supportsActionsOf(editing.platform, data.bots, editID)}
             locale={locale}
           />
         )}
@@ -427,7 +489,7 @@ function BotCard({
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="truncate text-[13px] font-medium text-ink">{bot.label}</span>
             <span className="rounded-full bg-panel-strong px-1.5 py-0.5 text-[10px] text-muted">
-              {t(PLATFORM_LABEL[bot.platform]?.zh ?? bot.platform, PLATFORM_LABEL[bot.platform]?.en ?? bot.platform)}
+              {platformName(bot.platform, bot.domain, t)}
             </span>
             <span className="inline-flex items-center gap-1 text-[10.5px] text-muted">
               <span className={`h-1.5 w-1.5 rounded-full ${tone}`} />
@@ -505,7 +567,7 @@ function BindingRow({
           {/* 平台要单独标出来：机器人可以重名（都叫「test」），而两条聊天 id 长得
               一样读不出来历——不标平台就只能靠 id 前缀猜这是 QQ 还是钉钉。 */}
           <span className="rounded-full bg-panel-strong px-1.5 py-0.5 text-[10px] text-muted">
-            {t(PLATFORM_LABEL[bot.platform]?.zh ?? bot.platform, PLATFORM_LABEL[bot.platform]?.en ?? bot.platform)}
+            {platformName(bot.platform, bot.domain, t)}
           </span>
           <span className="text-[10px] text-faint">· {bot.label}</span>
           {(!bind.workspace || bind.workspace === bot.defaults.workspace) && (
@@ -552,6 +614,7 @@ function BotForm({
   modelOptions,
   globalSelected,
   sandboxEnabled,
+  supportsActions,
   locale,
 }: {
   draft: Draft;
@@ -563,6 +626,8 @@ function BotForm({
   /** 设置页里选中的模型：机器人没单独指定模型时，用的就是它。 */
   globalSelected: Selection | undefined;
   sandboxEnabled: boolean;
+  /** 这个平台能不能发卡片按钮（决定要不要渲染「单聊里审批」）。 */
+  supportsActions: boolean;
   locale: string;
 }) {
   const t = useT();
@@ -580,6 +645,8 @@ function BotForm({
   const efforts = effortChoices(selected?.spec);
   const globalEffort = globalSelected?.effort ?? EFFORT_DEFAULT;
   const permModes = permissionModeOptionsFor(d.permission_mode ?? "", sandboxEnabled);
+  const fields = platformFields(draft.platform, t);
+  const isLark = draft.platform === "lark";
 
   return (
     <div className="space-y-3">
@@ -606,22 +673,34 @@ function BotForm({
           placeholder={t("运维群机器人", "Ops bot")}
         />
       </label>
+      {/* 飞书 / Lark 是两个主机（国内版与国际版），两套 AppID 与密钥互不相通，
+          所以逐机器人选，不做成全局设置。 */}
+      {isLark && (
+        <label className="block">
+          <span className="mb-1 block text-[11px] text-muted">{t("域名", "Domain")}</span>
+          <Select
+            value={draft.domain || "feishu"}
+            ariaLabel={t("域名", "Domain")}
+            options={Object.entries(LARK_DOMAINS).map(([value, label]) => ({
+              value,
+              label: t(label.zh, label.en),
+            }))}
+            onChange={(v) => set({ domain: v })}
+          />
+        </label>
+      )}
       <label className="block">
-        <span className="mb-1 block text-[11px] text-muted">
-          {draft.platform === "qq" ? t("AppID", "AppID") : t("clientId / AppKey", "clientId / AppKey")}
-        </span>
+        <span className="mb-1 block text-[11px] text-muted">{fields.appIdLabel}</span>
         <input
           {...NO_AUTOFILL}
           className={`${SETTINGS_INPUT} w-full font-mono`}
           value={draft.app_id}
           onChange={(e) => set({ app_id: e.target.value })}
-          placeholder={draft.platform === "qq" ? "102xxxxxx" : "dingxxxxxx"}
+          placeholder={fields.appIdPlaceholder}
         />
       </label>
       <label className="block">
-        <span className="mb-1 block text-[11px] text-muted">
-          {draft.platform === "qq" ? t("AppSecret", "AppSecret") : t("clientSecret / AppSecret", "clientSecret / AppSecret")}
-        </span>
+        <span className="mb-1 block text-[11px] text-muted">{fields.secretLabel}</span>
         <input
           {...NO_AUTOFILL}
           type="password"
@@ -742,6 +821,46 @@ function BotForm({
             label={t("极简模式", "Minimal mode")}
           />
         </div>
+
+        {/* 单聊里审批：只有能发卡片按钮的平台（飞书 / QQ）才有这一行。
+            **群聊永远只提醒**，所以这里写的是「单聊」。 */}
+        {supportsActions && (
+          <div className="rounded-lg border border-line px-3 py-2">
+            <div className="flex items-center justify-between">
+              <div className="min-w-0">
+                <div className="text-[12px] text-ink">{t("单聊里审批", "Approve in DMs")}</div>
+                <div className="text-[10.5px] text-muted">
+                  {t(
+                    "单聊里直接发「允许 / 拒绝」按钮。群聊永远只发一句提醒、不给按钮——群里任何人点一下就是一次真实授权。关着的时候，没人在看的那条对话会把 CLI 一直卡住。",
+                    "Send Allow / Deny buttons in direct chats. Groups only get a notice, never buttons — anyone in a group could otherwise authorize a write. While off, an unattended chat leaves the CLI waiting.",
+                  )}
+                </div>
+              </div>
+              <Switch
+                checked={!!d.approve_in_chat}
+                onChange={(v) => setDefaults({ approve_in_chat: v })}
+                label={t("单聊里审批", "Approve in DMs")}
+              />
+            </div>
+            {/* **别在这里写「去后台开通消息按钮 / 勾 intents」**：QQ 群与单聊机器人
+                的后台里没有这些配置项（按官方 FAQ，消息按钮已对所有机器人开放；
+                INTERACTION 对这类机器人是默认授予的）。真被拒时后端会自动降级成
+                「只收发消息」，所以这里只需要说清失败时的表现。 */}
+            {d.approve_in_chat && (
+              <div className="mt-1.5 rounded-md bg-amber-50 px-2 py-1.5 text-[10.5px] leading-relaxed text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+                {draft.platform === "qq"
+                  ? t(
+                      "QQ 的消息按钮不需要在后台申请。万一平台没授予按钮事件，连接会自动降级成「只收发消息」，卡片上会写明原因——审批仍然可以在 Web 端做。",
+                      "QQ message buttons need no console setup. If the platform ever refuses button events, the connection falls back to messages only and says so — approvals still work in the web UI.",
+                    )
+                  : t(
+                      "飞书还需要在开发者后台开启「卡片回调」权限。没开通时按钮能显示但点了没有反应。",
+                      "Feishu also needs card callbacks enabled in the developer console. Without it buttons render but do nothing when clicked.",
+                    )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="flex items-center justify-between rounded-lg border border-line px-3 py-2">

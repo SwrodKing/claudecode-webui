@@ -45,8 +45,11 @@ func TestStoreAddUpdateBindingAndSecretMask(t *testing.T) {
 	}
 
 	// 改配置：secret 留空表示不覆盖；默认设置一起写进去。
-	if _, err := s.Update("b1", "新名字", "ding123", "", true, BotDefaults{
-		Workspace: "/w/proj", PermissionMode: "readOnly", Provider: "p", Model: "m", Effort: "high", Mode: "minimal",
+	if _, err := s.Update("b1", Bot{
+		Label: "新名字", AppID: "ding123", Enabled: true,
+		Defaults: BotDefaults{
+			Workspace: "/w/proj", PermissionMode: "readOnly", Provider: "p", Model: "m", Effort: "high", Mode: "minimal",
+		},
 	}); err != nil {
 		t.Fatalf("Update: %v", err)
 	}
@@ -333,7 +336,7 @@ func TestQQMessageBodyUsesPassiveReply(t *testing.T) {
 	// 被动回复（带 msg_id）与主动消息是两条完全不同的配额：不带 msg_id 时机器人在
 	// 群里根本发不出去（没有主动消息额度），而那个错误只会写进日志、界面上什么都
 	// 看不到。这条断言就是防它被顺手改掉。
-	body := qqMessageBody("答案", "msg-42")
+	body := qqMessageBody("答案", "msg-42", "single")
 	if body["msg_id"] != "msg-42" {
 		t.Fatalf("没带 msg_id（会变成主动消息）: %v", body)
 	}
@@ -341,7 +344,7 @@ func TestQQMessageBodyUsesPassiveReply(t *testing.T) {
 		t.Fatalf("body = %v", body)
 	}
 	// 没有原消息（例如诊断用的主动推送）时不带 msg_id，而不是带空串。
-	if _, ok := qqMessageBody("x", "")["msg_id"]; ok {
+	if _, ok := qqMessageBody("x", "", "single")["msg_id"]; ok {
 		t.Fatal("没有 replyTo 时不该出现 msg_id 字段")
 	}
 }
