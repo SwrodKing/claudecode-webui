@@ -326,12 +326,18 @@ describe("工具名的中文标题", () => {
   it("MCP 的联网工具写成「联网搜索」「网页抓取」", () => {
     render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-web__web_search", input: { query: "新闻" } })} />);
     expect(screen.getByText("联网搜索")).toBeInTheDocument();
-    // MCP 调用的摘要照旧被清空（`ToolCardHost` 里 `name.startsWith("mcp__") ? ""`）：
-    // 标题换成中文名不等于把参数也摆上来。
-    expect(screen.queryByText("新闻")).toBeNull();
     render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-web__web_fetch", input: { url: "https://x.test" } })} />);
     expect(screen.getByText("网页抓取")).toBeInTheDocument();
-    expect(screen.queryByText("https://x.test")).toBeNull();
+  });
+
+  // 注册过的 MCP 工具可以自己给摘要（`ToolRegistration.summary`）：联网搜索那一步
+  // **查询串就是全部信息**，只写「联网搜索」等于什么都没说。未注册的 MCP 工具照旧
+  // 不显示参数（上一条用例钉住）。
+  it("联网搜索的步骤行写出查询串，抓取写出地址", () => {
+    render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-web__web_search", input: { query: "国际新闻" } })} />);
+    expect(screen.getByText("国际新闻")).toBeInTheDocument();
+    render(<ToolCardHost dense item={tool({ name: "mcp__ccweb-web__web_fetch", input: { url: "https://x.test/a" } })} />);
+    expect(screen.getByText("https://x.test/a")).toBeInTheDocument();
   });
 
   // 内置浏览器的每一步也是一句人话，不是一串 `browser_*`。
@@ -406,6 +412,15 @@ describe("工具名的中文标题", () => {
     const title = screen.getByText("运行命令");
     expect(title.className).toContain("max-w-[45%]");
     expect(screen.getByText("看看临时目录")).toBeInTheDocument();
+  });
+
+  // 两档的上限不同：紧凑行 45%、详细模式 50%（详细模式的卡片本来就更宽）。
+  // 曾经把这两档合并成一个共用常量，等于把详细模式悄悄收紧成 45%——回归过了。
+  it("详细模式的摘要上限仍是 50%，不被紧凑行那档带偏", () => {
+    render(<ToolCardHost item={tool({ input: { command: "ls", description: "看看临时目录" } })} />);
+    const title = screen.getByText("运行命令");
+    expect(title.className).toContain("max-w-[50%]");
+    expect(title.className).not.toContain("max-w-[45%]");
   });
 });
 

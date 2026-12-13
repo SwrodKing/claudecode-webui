@@ -95,6 +95,18 @@ src/
   lib/browserUrl.ts   右侧栏「浏览器」标签的地址归一化：只放行 http(s)、没写协议时
                       域名补 https / IP 与本机补 http、拒绝本应用同源地址（canFrameUrl）、
                       标签标题取主机名（纯函数；对话里的链接与 iframe src 都过它）
+  lib/browserTools.ts 内置浏览器十个工具（`mcp__ccweb-browser__*`）的入参解析：短名与
+                      工具清单（**与后端 browser_schema.go 一一对应**）、这一步的「目标」
+                      （http(s) 链接 / 绝对文件路径 / 相对路径 / ref·selector 文字）、要填要执行的
+                      原文、`key=value` 收尾参数、认不出的字段折成「其它参数」（纯函数）
+  lib/toolArgs.ts     本项目几组 MCP 共用的入参手段：扁平字段、`false`/`0` 算没传、
+                      `key=value` 调参行、`file://` 折路径、schema 之外的字段折 JSON（纯函数）
+  lib/webTools.ts     联网搜索 / 网页抓取的结果解析：把后端拼的那段文本拆成「引擎 / 降级原因 /
+                      逐条结果（标题·链接·站点·日期·摘要）」与「来源 / 标题 / 地址 / 正文」。
+                      **认不出就 `parsed: false` 退回原文**——CLI 不转发 MCP 的结构化载荷
+                      （实测 1430 条里 0 条带 structuredContent），只能解析固定文案
+  lib/officeTools.ts  Office 五个 + 自动化任务三个的结果/入参解析：产物路径与类型、渲染张数、
+                      env 结论、规则的句子、`schedule_list` 的 `｜` 分段清单（纯函数，同样认不出就退回原文）
   lib/highlight.ts     语法高亮（shiki + CSS 变量调色板、语言别名、懒加载语法、预算，纯函数优先）
   lib/conversations.ts 对话归属/最近对话排序（纯函数）
   lib/retention.ts     转录保留期倒计时：按**文件 mtime** + `cleanupPeriodDays` 算「还剩
@@ -181,6 +193,10 @@ src/
                          docs/pitfalls/conversation-flow.md 规则 17）
   components/tools/    ToolCardHost（注册表）/ useFileOpener（点开文件的三条落点：右侧栏 / 就地弹窗 / 宿主）
                        / ToolFileRow / PresentFilesCard（交付声明）/ AgentCard / BashCard / EditCard / AskQuestionCard（提问回放）
+                       / BrowserCard（内置浏览器十个工具共用的卡：地址可点、截图路径可点开、脚本按代码块）
+                       / WebCard（联网搜索 / 网页抓取：逐条结果可点、抓取的正文与来源）
+                       / OfficeCard（Office 五个 + 自动化任务三个：路径可点、渲染图、规则与清单）
+                       / McpBody（上面几张共用的正文零件：脚本块 / 调参行 / 结果块 / 其它参数，每块自带框）
                        / AskReplyBubble（已作答的提问：问题 + 我的回答渲染成用户气泡）
                        / GenericCard（兜底）
   components/permission/ PermissionPanel（按钮由 permission_suggestions 决定）

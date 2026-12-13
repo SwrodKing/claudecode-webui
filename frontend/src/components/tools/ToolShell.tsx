@@ -109,21 +109,39 @@ export function ToolShell({ item, icon, title, subtitle, titleHint, status, dens
   /** 路径行这类节点补充信息：它自己就是可点区域，必须摆在折叠按钮之外。 */
   const subtitleNode = subtitle !== undefined && typeof subtitle !== "string";
   /**
-   * 标题右边是否真的还有东西要显示。
+   * 标题右边是否真的还有东西要显示（决定用`textSubtitle` 还是节点副标题那一档）。
    *
    * 标题的宽度上限（45% / 50%）是给**摘要**留位置用的，不是标题本身的规定：
    * 摘要为空时还按 45% 卡，标题明明能占满整行却先被截成
    * 「调用工具 browser_screensh…」——截掉的正是这一步调的是哪个工具 / 派了什么活
    * （截图复现过，而那时右边是一片空白）。
    *
-   * MCP 调用（`ToolCardHost` 把摘要清空）和「摘要就是标题后半截」的子代理行都会
-   * 落到这里。所以：**有摘要（或路径行）时**标题让位、按上限截断；**没有时**标题
-   * 吃掉剩余宽度，自己 `truncate`。两者都带 `truncate`，超长仍会省略，只是不再提前放弃。
+   * MCP 调用（`ToolCardHost` 把摘要清空）、子代理行（摘要就是标题后半截）、
+   * 浏览器卡片（地址 / 路径 / ref 在副标题上）都会落到这里。三种情形的宽度类
+   * 见下面 `titleWidth`。
    */
   const textSubtitle =
     !subtitleNode && typeof subtitle === "string" && subtitle !== "" ? subtitle : undefined;
-  /** 标题要不要让出宽度给右边那一格。 */
-  const titleSharesRow = textSubtitle !== undefined || subtitleNode;
+  /**
+   * 标题自身的宽度类。
+   *
+   * 三种情形不能共用同一个值，差别就在「百分比的上限是相对谁算的」：
+   *
+   *   - **节点副标题**（路径行）：那个按钮是**内容宽度**（`shrink`，不是 `flex-1`——见
+   *     下面盒子里的注释），而百分比 `max-width` 是相对**包含块**算的，包含块宽度又由
+   *     内容决定——循环了。Chromium 在这种循环里把百分比当 `auto` 处理，于是
+   *     `max-w-[45%]` 实际把标题压到极窄：`打开网页` 被截成 `打开…`、右边一片空白
+   *     （截图复现过；`读取` / `编辑` 这类两个字的内置工具恰好没暴露）。所以这一档
+   *     **不给百分比上限**，标题按内容占宽，挤不下的那一格由路径行自己 `truncate`。
+   *   - **字符串摘要**：摘要就在这个按钮里面，百分比是相对按钮（此时被 `flex-1` 撑满
+   *     整行）算的，有确定值，照旧成立。
+   *   - 两者都没有：标题吃掉剩余宽度。
+   *
+   * `cap` 是字符串摘要那一档的上限：紧凑行 45%、详细模式 50%（详细模式整张卡片更宽，
+   * 摘要能多分一点）。**不要合并成一个常量**——那等于把详细模式悄悄收紧成 45%。
+   */
+  const titleWidth = (cap: string): string =>
+    subtitleNode ? "min-w-0 shrink" : textSubtitle !== undefined ? `${cap} shrink-0` : "min-w-0 flex-1";
 
   if (dense) {
     return (
@@ -148,8 +166,9 @@ export function ToolShell({ item, icon, title, subtitle, titleHint, status, dens
             <span className={`shrink-0 ${item.isError ? "text-danger" : "text-muted"}`}>{icon}</span>
             <span
               title={titleHint}
-              // 有摘要 / 路径行 → 让位（45% 上限）；都没有 → 占满剩余宽度，别提前截断。
-              className={`${titleSharesRow ? "max-w-[45%] shrink-0" : "min-w-0 flex-1"} truncate chat-secondary font-medium ${
+              // 有摘要 / 路径行 → 让位；都没有 → 占满剩余宽度，别提前截断。
+              // 节点副标题那一档不带上限，理由见上面 `titleWidth`。
+              className={`${titleWidth("max-w-[45%]")} truncate chat-secondary font-medium ${
                 item.isError ? "text-danger" : "text-ink-2"
               }`}
             >
@@ -186,11 +205,10 @@ export function ToolShell({ item, icon, title, subtitle, titleHint, status, dens
     >
       <div className="flex items-center gap-2 border-b border-line bg-panel/60 px-3 py-2 chat-reading">
         <span className="shrink-0 text-muted">{icon}</span>
-        {/* 同紧凑行：只有真的还有摘要要显示时，标题才让出那 50%。 */}
+        {/* 同紧凑行：只有真的还有摘要要显示时，标题才让出那 50%；节点副标题那一档
+            不带百分比上限（循环百分比，理由同 `titleWidth`）。 */}
         <span
-          className={`min-w-0 truncate font-medium text-ink ${
-            titleSharesRow ? "shrink-0 max-w-[50%]" : "flex-1"
-          }`}
+          className={`min-w-0 truncate font-medium text-ink ${titleWidth("max-w-[50%]")}`}
           title={titleHint}
         >
           {title}

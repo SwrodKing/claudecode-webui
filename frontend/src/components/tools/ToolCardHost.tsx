@@ -1,6 +1,9 @@
 import type { ToolItem } from "../../lib/model";
-import { IconChat, IconFile, IconFileText, IconSearch, IconSubagent, IconTerminal, IconWrench } from "../common/Icons";
+import { IconChat, IconClock, IconFile, IconFileText, IconGlobe, IconMonitor, IconSearch, IconSubagent, IconTerminal, IconWrench } from "../common/Icons";
 import { useT } from "../../lib/i18n";
+import { BROWSER_TOOL_PREFIX, BROWSER_TOOLS } from "../../lib/browserTools";
+import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from "../../lib/webTools";
+import { OFFICE_TOOLS, SCHEDULE_TOOLS } from "../../lib/officeTools";
 import { toolCallTitle, toolSummary } from "../../lib/tools";
 import { fileToolDiff } from "../../lib/diff";
 import { toolPathOf } from "../../lib/filePath";
@@ -8,6 +11,20 @@ import { PRESENT_FILES_TOOL } from "../../lib/deliveries";
 import { AgentBody, AgentCard, agentTitle } from "./AgentCard";
 import { AskQuestionBody, AskQuestionCard, askStatus } from "./AskQuestionCard";
 import { BashBody, BashCard } from "./BashCard";
+import { BrowserBody, BrowserCard, browserFilePath, browserSummary, browserTitle } from "./BrowserCard";
+import { WebBody, WebFetchCard, WebSearchCard, webSummary, webTitle } from "./WebCard";
+import { officePathOf } from "../../lib/officeTools";
+import {
+  OfficeBody,
+  OfficeCard,
+  OfficeEnvCard,
+  ScheduleBody,
+  ScheduleCard,
+  officeStatus,
+  officeTitle,
+  scheduleSummary,
+  scheduleTitle,
+} from "./OfficeCard";
 import { EditBody, EditCard } from "./EditCard";
 import { GenericBody, GenericCard } from "./GenericCard";
 import { PlanBody, PlanCard, planStatus } from "./PlanCard";
@@ -73,6 +90,80 @@ const registry: Record<string, ToolRegistration> = {
 };
 
 /**
+ * 本项目另外三组 MCP 服务：联网（搜索 / 抓取）、Office（五个）、自动化任务（三个）。
+ *
+ * 与内置浏览器同一套理由（全名登记、不按前缀猜服务名）：别的 MCP 服务也有
+ * `web_search` / `office_render` 这类同名工具，参数形状不同。
+ *
+ * 这三组的结果是**后端拼好的文本**（CLI 不转发 MCP 的结构化载荷，实测 1430 条里
+ * 0 条带 `structuredContent`），所以卡片要靠 `lib/webTools` / `lib/officeTools`
+ * 解析那几段固定文案，**认不出就退回原文**——别让后端改一句措辞就把卡片变空白。
+ */
+registry[WEB_SEARCH_TOOL] = {
+  icon: IconGlobe,
+  title: webTitle,
+  // 查询串 / 地址摆上步骤行：MCP 的摘要默认清空，而这里那串恰恰是唯一有信息量的字段。
+  summary: webSummary,
+  Card: WebSearchCard,
+  Body: WebBody,
+};
+registry[WEB_FETCH_TOOL] = {
+  icon: IconGlobe,
+  title: webTitle,
+  summary: webSummary,
+  Card: WebFetchCard,
+  Body: WebBody,
+};
+
+for (const name of Object.values(OFFICE_TOOLS)) {
+  const env = name === OFFICE_TOOLS.env;
+  registry[name] = {
+    icon: env ? IconFile : IconWrench,
+    title: officeTitle,
+    status: officeStatus,
+    // 入参里的 `path` 就是磁盘上那个文件：与 `Read` / `Write` 同一条「路径可点」需求。
+    filePath: officePathOf,
+    Card: env ? OfficeEnvCard : OfficeCard,
+    Body: OfficeBody,
+  };
+}
+
+for (const name of Object.values(SCHEDULE_TOOLS)) {
+  registry[name] = {
+    icon: IconClock,
+    title: scheduleTitle,
+    summary: scheduleSummary,
+    Card: ScheduleCard,
+    Body: ScheduleBody,
+  };
+}
+
+/**
+ * 内置浏览器的十个工具：全名登记，共用同一张卡片。
+ *
+ * 全名写死在这里（而不是拆 `mcp__ccweb-browser__` 前缀动态判断）有两个原因：
+ * 注册表的键本来就是全名（`PRESENT_FILES_TOOL` 也是这么登记的）；而**别的 MCP 服务
+ * 也有同名工具**——Playwright 插件的 `browser_click` 参数形状完全不同，按前缀匹配会
+ * 把它也认成自家的，卡片就会渲染出一堆空字段。
+ *
+ * 短名清单在 `lib/browserTools.BROWSER_TOOLS`，与后端 `browser_schema.go` 一一对应。
+ */
+for (const tool of BROWSER_TOOLS) {
+  registry[`${BROWSER_TOOL_PREFIX}${tool}`] = {
+    icon: IconMonitor,
+    title: browserTitle,
+    // 摘要只给「说得清的那几个字段」（`点击元素 e3` / `打开网页 example.com`）：
+    // 其余 MCP 调用仍是空串（`ToolCardHost` 下面那行的默认口径）。
+    summary: browserSummary,
+    // 截图写的是磁盘上一个文件、`browser_open` 也可能打开工作区里的本地文件：
+    // 交给 `ToolFileRow`（体积 + 点开），而不是把路径当普通摘要摆着。
+    filePath: browserFilePath,
+    Card: BrowserCard,
+    Body: BrowserBody,
+  };
+}
+
+/**
  * 工具卡片入口。
  *
  * `dense` 只影响外壳：一行标题 + 点开正文。正文与详细模式是同一份实现，
@@ -92,12 +183,14 @@ export function ToolCardHost({ item, dense = false }: { item: ToolItem; dense?: 
   // 各有专属一枚），都没有才回扳手。
   const Icon = reg?.icon ?? mcpToolIcon(item.name) ?? IconWrench;
   // 文件类工具的摘要就是路径：放进可点的 `ToolFileRow`（带体积与增删行），
-  // 否则紧凑模式下这一行只显示一串点了没反应的绝对路径。
-  const filePath = FILE_ROW_TOOLS.has(item.name) ? toolPathOf(item.input) : "";
+  // 否则紧凑模式下这一行只显示一串点了没反应的绝对路径。注册项也可以自己交出
+  // 一个路径（`browser_screenshot` 存的那张图），两路合并到同一个判断里。
+  const filePath = FILE_ROW_TOOLS.has(item.name) ? toolPathOf(item.input) : (reg?.filePath?.(item) ?? "");
   // MCP 调用只报工具名、不报参数：`mcp__ccweb-web__web_fetch` 后面再挂一串
   // `· {"query":"…"}` 既读不出什么，还把这一行剩下的宽度全占了。工具名本身
   // 已经说明这一步在调用谁（`toolLabel` 去掉 `mcp__<服务>__` 前缀）。
-  const summary = item.name.startsWith("mcp__") ? "" : toolSummary(item);
+  // 注册项显式给了 `summary` 的例外（内置浏览器：`点击元素 ref e3` 说得清这一步）。
+  const summary = reg?.summary?.(item) ?? (item.name.startsWith("mcp__") ? "" : toolSummary(item));
   return (
     <ToolShell
       item={item}
