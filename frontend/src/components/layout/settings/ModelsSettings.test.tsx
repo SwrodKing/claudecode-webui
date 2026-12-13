@@ -52,6 +52,8 @@ describe("模型页凭证输入框的自动填充", () => {
     const key = screen.getByPlaceholderText("未设置");
     expect(key.getAttribute("data-1p-ignore")).toBe("true");
     expect(["off", "new-password"]).toContain(key.getAttribute("autocomplete"));
+    // 明文显示：填密钥的人要能自己核对粘贴结果，不能遮成圆点。
+    expect(key.getAttribute("type")).toBe("text");
   });
 
   // 密钥只看「是否已设置」：脱敏串会在截图/录屏里流出密钥的尾巴，同样不该出现。

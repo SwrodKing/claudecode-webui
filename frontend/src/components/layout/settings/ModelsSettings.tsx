@@ -594,8 +594,11 @@ function ProviderCard({
         <label className="block">
           <span className="block text-[10.5px] text-faint">{t("API 密钥", "API key")}</span>
           <div className="mt-0.5 flex gap-2">
+            {/* 密钥框明文显示：这里填的是一串要自己核对/比对的 API key，遮成圆点反而没法确认
+                粘对没有。已保存的密钥不回显（placeholder 只说「已设置」），所以它只是一个
+                输入框、不是密码表单；自动填充仍由 NO_AUTOFILL 挡掉。 */}
             <input {...NO_AUTOFILL}
-              type="password"
+              type="text"
               value={provider.apiKey}
               onChange={(e) => onChange({ apiKey: e.target.value })}
               placeholder={saved?.api_key_set ? t("已设置（留空不修改）", "Set (leave blank to keep)") : t("未设置", "Not set")}
