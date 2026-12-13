@@ -177,6 +177,18 @@ func ccwebToolDefs() []map[string]any {
 						"type": "string", "enum": []string{"new-reuse", "new-each"},
 						"description": "投递位置：new-reuse（默认，首次新建一个对话之后复用）/ new-each（每次新建一个对话，标题带时间）",
 					},
+					// 会话设置都可省：不填就按到点那一刻的全局默认起会话。
+					// **权限档位建议显式给**：定时任务投递时没有人看着，默认那档若是
+					// 「每步都问」，CLI 会一直卡在审批上（没有人在界面上点）。
+					"permission_mode": map[string]any{
+						"type": "string",
+						"description": "权限档位；不填沿用全局默认。没人值守的任务建议 readOnly 或 workspaceEdit" +
+							"（写死的值因沙箱开关而异，沙箱开着时是 readOnly / workspaceEdit / bypassPermissions）",
+					},
+					"provider": map[string]any{"type": "string", "description": "模型所属提供商 id；与 model 一起给"},
+					"model":    map[string]any{"type": "string", "description": "模型 id；不填沿用全局默认"},
+					"effort":   map[string]any{"type": "string", "description": "推理档位（low/medium/high/xhigh/max）；不填用模型默认"},
+					"mode":     map[string]any{"type": "string", "enum": []string{"", "minimal"}, "description": "会话模式：空=标准，minimal=极简（不加载 MCP 与项目指令）"},
 				},
 				"required":             []string{"name", "prompt", "rule"},
 				"additionalProperties": false,
@@ -202,6 +214,19 @@ func ccwebToolDefs() []map[string]any {
 					"name":   map[string]any{"type": "string", "description": "新名称"},
 					"prompt": map[string]any{"type": "string", "description": "新的指令正文"},
 					"rule":   ruleSchema,
+					// 整份替换：给了就覆盖，没给就保持原样（与 create 同一组字段）。
+					"settings": map[string]any{
+						"type":                 "object",
+						"description":          "会话设置；给了就整份替换（想清掉某一项就传空串），不给保持原样",
+						"additionalProperties": false,
+						"properties": map[string]any{
+							"permission_mode": map[string]any{"type": "string", "description": "权限档位；空=跟随全局默认"},
+							"provider":        map[string]any{"type": "string", "description": "模型所属提供商 id"},
+							"model":           map[string]any{"type": "string", "description": "模型 id；空=跟随全局默认"},
+							"effort":          map[string]any{"type": "string", "description": "推理档位"},
+							"mode":            map[string]any{"type": "string", "enum": []string{"", "minimal"}, "description": "会话模式"},
+						},
+					},
 				},
 				"required":             []string{"id"},
 				"additionalProperties": false,
@@ -281,6 +306,12 @@ type scheduleCreateArgs struct {
 	Rule      schedule.Rule `json:"rule"`
 	Workspace string        `json:"workspace"`
 	Target    string        `json:"target"`
+	// 会话设置（都可省）：模型 / 推理档位 / 权限档位 / 会话模式。
+	Provider       string `json:"provider"`
+	Model          string `json:"model"`
+	Effort         string `json:"effort"`
+	PermissionMode string `json:"permission_mode"`
+	Mode           string `json:"mode"`
 }
 
 func scheduleCreate(store *schedule.Store, raw json.RawMessage) toolContent {
@@ -310,6 +341,13 @@ func scheduleCreate(store *schedule.Store, raw json.RawMessage) toolContent {
 		Target:    target,
 		Workspace: ws,
 		Rule:      args.Rule,
+		Settings: schedule.TaskSettings{
+			PermissionMode: args.PermissionMode,
+			Provider:       args.Provider,
+			Model:          args.Model,
+			Effort:         args.Effort,
+			Mode:           args.Mode,
+		}.Normalize(),
 	}
 	if err := task.Validate(); err != nil {
 		return errResult(err.Error())
@@ -375,6 +413,21 @@ func scheduleList(store *schedule.Store) toolContent {
 			next = t.NextRun.Local().Format("2006-01-02 15:04")
 		}
 		fmt.Fprintf(&b, "\n- id %s｜%s｜%s｜%s｜下次 %s", t.ID, t.Name, statusText(t.Status), describeRule(t.Rule), next)
+		// 会话设置只列显式设过的项：全空的意思是「跟随全局默认」，逐项写「默认」
+		// 等于什么都没说，还把这一行撑长。
+		if s := t.Settings; s.ModelSet() {
+			effort := ""
+			if s.Effort != "" {
+				effort = " (" + s.Effort + ")"
+			}
+			fmt.Fprintf(&b, "｜模型 %s/%s%s", s.Provider, s.Model, effort)
+		}
+		if t.Settings.PermissionMode != "" {
+			fmt.Fprintf(&b, "｜权限 %s", t.Settings.PermissionMode)
+		}
+		if t.Settings.Mode == "minimal" {
+			fmt.Fprintf(&b, "｜极简")
+		}
 		if t.LastError != "" {
 			fmt.Fprintf(&b, "｜上次投递失败：%s", t.LastError)
 		}
@@ -389,6 +442,9 @@ func scheduleEdit(store *schedule.Store, raw json.RawMessage) toolContent {
 		Name   string         `json:"name"`
 		Prompt string         `json:"prompt"`
 		Rule   *schedule.Rule `json:"rule"`
+		// 会话设置：与 create 同一组字段，指针表示「带了这个字段才改」。
+		// 只有四项全空才算「没改」——用户可能就是想清掉某一项（改回全局默认）。
+		Settings *schedule.TaskSettings `json:"settings"`
 	}
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return errResult("参数解析失败: " + err.Error())
@@ -436,6 +492,10 @@ func scheduleEdit(store *schedule.Store, raw json.RawMessage) toolContent {
 			if t.Status == schedule.StatusEnded {
 				t.Status = schedule.StatusActive
 			}
+		}
+		// 设置：带了才整份替换（清空某一项 = 改回全局默认是用户的显式动作）。
+		if args.Settings != nil {
+			t.Settings = args.Settings.Normalize()
 		}
 		switch args.Action {
 		case "pause":

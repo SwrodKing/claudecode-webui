@@ -1,8 +1,16 @@
-// 「自动化任务」页（侧栏功能区的一整页视图）：列表 + 编辑 + 运行记录。
+// 「自动化任务」页（侧栏功能区的一整页视图）：列表 + 新建/编辑弹窗 + 运行记录。
 //
-// 参考 DSH 的自动化任务页，但按本项目的约定收敛：一个页面两态（列表 / 编辑），
+// 参考 DSH 的自动化任务页，但按本项目的约定收敛：列表是整页，编辑是一个**弹窗**
+// （与 BOT 页的「添加机器人」同一个形状：Dialog + 表单 + 页脚保存）。原来是整页
+// 两态，改弹窗的理由与 BOT 一样——编辑器有七八项设置，整页切换会让「改一项再回去
+// 看列表」变成两次页面跳转。
+//
 // 数据在 useScheduleStore，规则文案在 lib/scheduleRule，组件只管排布与本地草稿。
 // 时间规则走引导式控件 + 自定义 cron；时区固定用浏览器时区（后端按 IANA 解释）。
+//
+// **会话设置（模型 / 推理 / 权限 / 模式）是逐任务的**，与 BOT 的 `BotDefaults`
+// 同一个形状与理由：定时任务投递时没有人看着，这几项必须在建任务时定下来，
+// 否则它跟着全局默认漂，改一次设置所有任务一起变。
 import { useEffect, useMemo, useState } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import { useScheduleStore } from "../../store/useScheduleStore";
@@ -19,12 +27,33 @@ import {
   weekdayOptions,
   type RuleKind,
 } from "../../lib/scheduleRule";
-import type { ScheduleDelivery, ScheduleRule, ScheduleTask, ScheduleTarget } from "../../transport/types";
+import { permissionLabel } from "../../lib/labels";
+import {
+  EFFORT_DEFAULT,
+  effortChoices,
+  effortName,
+  findOption,
+  modelOptionsFromSettings,
+} from "../../lib/providerForm";
+import { isDangerousPermissionMode, permissionModeOptionsFor } from "../../lib/permissionModes";
+import type {
+  ScheduleDelivery,
+  ScheduleRule,
+  ScheduleSettings,
+  ScheduleTask,
+  ScheduleTarget,
+  Selection,
+} from "../../transport/types";
 import { PageShell } from "./FeaturePage";
 import { Button } from "../common/Button";
+import { Dialog } from "../common/Dialog";
 import { Select } from "../common/Select";
+import { Switch } from "../common/Switch";
+import { DateTimeInput } from "../common/DateTimeInput";
+import { TimeInput } from "../common/TimeInput";
 import { askConfirm } from "../common/SystemDialogs";
-import { IconPlus, IconChevronLeft, IconTrash } from "../common/Icons";
+import { IconAlert, IconPlus, IconTrash } from "../common/Icons";
+import { SETTINGS_INPUT } from "./settings/Section";
 
 interface Props {
   /** 回到对话（整页视图没有遮罩，关闭就是回对话区）。 */
@@ -41,6 +70,7 @@ interface Draft {
   targetKind: ScheduleTarget["kind"];
   conversationId: string;
   rule: ScheduleRule;
+  settings: ScheduleSettings;
   /** 编辑时后端那一版的时间戳（乐观并发）。 */
   expected?: string;
 }
@@ -54,6 +84,7 @@ function draftOf(task: ScheduleTask): Draft {
     targetKind: task.target.kind,
     conversationId: task.target.conversation_id ?? "",
     rule: task.rule,
+    settings: task.settings ?? {},
     expected: task.updated_at,
   };
 }
@@ -66,6 +97,7 @@ function emptyDraft(workspace: string): Draft {
     targetKind: "new-reuse",
     conversationId: "",
     rule: defaultRule("daily"),
+    settings: {},
   };
 }
 
@@ -75,6 +107,7 @@ export function SchedulePage({ onClose, onOpenSidebar }: Props) {
   const workspaces = useAppStore((s) => s.workspaces);
   const currentWorkspace = useAppStore((s) => s.currentWorkspace);
   const openConversation = useAppStore((s) => s.openConversation);
+  const settings = useAppStore((s) => s.settings);
 
   const tasks = useScheduleStore((s) => s.tasks);
   const error = useScheduleStore((s) => s.error);
@@ -121,10 +154,17 @@ export function SchedulePage({ onClose, onOpenSidebar }: Props) {
     return list.map((w) => ({ value: w.path, label: w.name || w.path }));
   }, [workspaces, currentWorkspace]);
 
+  const modelOptions = useMemo(() => modelOptionsFromSettings(settings), [settings]);
+
   const startNew = () => {
     const ws = workspaceOptions[0]?.value ?? currentWorkspace;
     setDraft(emptyDraft(ws));
     setError(null);
+    setFormError(null);
+  };
+
+  const closeEditor = () => {
+    setDraft(null);
     setFormError(null);
   };
 
@@ -147,9 +187,14 @@ export function SchedulePage({ onClose, onOpenSidebar }: Props) {
       workspace: draft.workspace,
       target: { kind: draft.targetKind, conversation_id: draft.conversationId || undefined },
       rule: draft.rule,
+      settings: draft.settings,
       expected_updated_at: draft.expected,
     });
-    if (saved) setDraft(draftOf(saved));
+    if (saved) {
+      // 保存成功就退出弹窗：列表里那一行已经能看到改动了，留在弹窗里只会让人
+      // 以为「还没保存」。
+      setDraft(null);
+    }
   };
 
   const runNow = async () => {
@@ -180,70 +225,99 @@ export function SchedulePage({ onClose, onOpenSidebar }: Props) {
     if (await remove(draft.id)) setDraft(null);
   };
 
-  const title = draft
-    ? draft.id
-      ? t("编辑自动化任务", "Edit automation")
-      : t("新建自动化任务", "New automation")
-    : t("自动化任务", "Automations");
+  const current = draft?.id ? tasks.find((x) => x.id === draft.id) : undefined;
 
   return (
     <PageShell
-      title={title}
+      title={t("自动化任务", "Automations")}
       onClose={onClose}
       onOpenSidebar={onOpenSidebar}
-      // 原来的弹窗页脚改成页头右侧的动作：整页视图没有「页脚」，把唯一的动作
-      // 留在屏幕最下方反而够不着。
       actions={
-        draft ? (
-          <Button size="sm" variant="ghost" onClick={() => setDraft(null)} icon={<IconChevronLeft size={13} />}>
-            {t("返回列表", "Back")}
-          </Button>
-        ) : (
-          <Button size="sm" variant="primary" onClick={startNew} icon={<IconPlus size={13} />}>
-            {t("新建", "New")}
-          </Button>
-        )
+        <Button variant="primary" size="sm" onClick={startNew} icon={<IconPlus size={13} />}>
+          {t("新建", "New")}
+        </Button>
       }
       bodyClassName="dsh-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-[calc(env(safe-area-inset-bottom,0px)+16px)] pt-4 md:px-8 md:pb-6 md:pt-5"
     >
-      {(formError ?? error) && (
+      {error && (
         <p className="mb-2 rounded-lg bg-rose-50 px-3 py-2 text-[11.5px] text-danger dark:bg-rose-950/30">
-          {formError ?? error}
+          {error}
         </p>
       )}
 
-      {draft ? (
-        <Editor
-          draft={draft}
-          onChange={setDraft}
-          workspaceOptions={workspaceOptions}
-          deliveries={deliveries}
-          saving={saving}
-          onSave={submit}
-          onRunNow={runNow}
-          onTogglePause={togglePause}
-          onDelete={removeTask}
-          status={tasks.find((x) => x.id === draft.id)?.status}
-          onOpenConversation={(id) => {
-            // 与历史记录页同一条规矩：打开了才回对话区。失败（目录未授权 / 会话起不来）
-            // 就留在这一页，原因由 store 的错误条说，别把人扔到一个空白的对话区。
-            void openConversation(id).then((ok) => {
-              if (ok) onClose();
-            });
-          }}
-        />
-      ) : (
-        <TaskList
-          tasks={tasks}
-          emptyText={t("还没有自动化任务。点右上角「新建」，或直接让 Claude 帮你建一条。", "No automations yet. Create one, or ask Claude to do it.")}
-          onPick={(task) => {
-            setDraft(draftOf(task));
-            setError(null);
-            setFormError(null);
-          }}
-          nextRunText={(task) => nextRunText(task, locale, t)}
-        />
-      )}
+      <TaskList
+        tasks={tasks}
+        emptyText={t("还没有自动化任务。点右上角「新建」，或直接让 Claude 帮你建一条。", "No automations yet. Create one, or ask Claude to do it.")}
+        onPick={(task) => {
+          setDraft(draftOf(task));
+          setError(null);
+          setFormError(null);
+        }}
+        nextRunText={(task) => nextRunText(task, locale, t)}
+        settingsText={(task) => settingsSummary(task.settings, settings?.sandbox_enabled ?? true, locale)}
+      />
+
+      <Dialog
+        open={draft !== null}
+        onClose={closeEditor}
+        title={draft?.id ? t("编辑自动化任务", "Edit automation") : t("新建自动化任务", "New automation")}
+        label={draft?.id ? t("编辑自动化任务", "Edit automation") : t("新建自动化任务", "New automation")}
+        size="md"
+        // **必须有横向内边距**：Dialog 的 body 默认没有 padding（见 Dialog.tsx 的注释），
+        // 不给的话输入框会一路铺到面板边沿，框线和弹窗边框重合（BOT 页踩过）。
+        bodyClassName="px-4 py-3.5"
+        footer={
+          <div className="flex flex-wrap items-center gap-2">
+            {draft?.id && (
+              <>
+                <Button variant="ghost" size="sm" onClick={() => void runNow()}>
+                  {t("立即执行", "Run now")}
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => void togglePause()}>
+                  {current?.status === "active" ? t("暂停", "Pause") : t("恢复", "Resume")}
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => void removeTask()}
+                  className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] text-danger hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                >
+                  <IconTrash size={13} />
+                  {t("删除", "Delete")}
+                </button>
+              </>
+            )}
+            <div className="ml-auto flex items-center gap-2">
+              <Button variant="ghost" size="sm" onClick={closeEditor}>
+                {t("取消", "Cancel")}
+              </Button>
+              <Button variant="primary" size="sm" onClick={() => void submit()} disabled={saving}>
+                {saving ? t("保存中…", "Saving…") : draft?.id ? t("保存", "Save") : t("创建", "Create")}
+              </Button>
+            </div>
+          </div>
+        }
+      >
+        {draft && (
+          <Editor
+            draft={draft}
+            onChange={setDraft}
+            workspaceOptions={workspaceOptions}
+            modelOptions={modelOptions}
+            globalSelected={settings?.selected}
+            sandboxEnabled={settings?.sandbox_enabled ?? true}
+            deliveries={deliveries}
+            formError={formError}
+            onOpenConversation={(id) => {
+              // 与历史记录页同一条规矩：打开了才回对话区。失败（目录未授权 / 会话起不来）
+              // 就留在这一页，原因由 store 的错误条说，别把人扔到一个空白的对话区。
+              void openConversation(id).then((ok) => {
+                if (ok) onClose();
+              });
+            }}
+            locale={locale}
+          />
+        )}
+      </Dialog>
     </PageShell>
   );
 }
@@ -257,14 +331,33 @@ function nextRunText(task: ScheduleTask, locale: "zh" | "en", t: (zh: string, en
   return t(`下次 ${d.toLocaleString(locale === "zh" ? "zh-CN" : "en-US", { hour12: false })}`, `Next ${d.toLocaleString("en-US", { hour12: false })}`);
 }
 
+/**
+ * 列表行上的会话设置摘要。
+ *
+ * 只列**显式设过的**项：全空的含义是「跟随全局默认」，把三个「默认」并排摆出来
+ * 等于什么都没说，还会把规则摘要挤成省略号。
+ */
+function settingsSummary(
+  s: ScheduleSettings | undefined,
+  sandboxEnabled: boolean,
+  locale: "zh" | "en",
+): string {
+  const parts: string[] = [];
+  if (s?.model) parts.push(s.effort ? `${s.model} (${effortName(s.effort)})` : s.model);
+  if (s?.permission_mode) parts.push(permissionLabel(s.permission_mode, locale, sandboxEnabled));
+  if (s?.mode === "minimal") parts.push(locale === "en" ? "Minimal" : "极简");
+  return parts.join(" · ");
+}
+
 interface ListProps {
   tasks: ScheduleTask[];
   emptyText: string;
   onPick: (task: ScheduleTask) => void;
   nextRunText: (task: ScheduleTask) => string;
+  settingsText: (task: ScheduleTask) => string;
 }
 
-function TaskList({ tasks, emptyText, onPick, nextRunText }: ListProps) {
+function TaskList({ tasks, emptyText, onPick, nextRunText, settingsText }: ListProps) {
   const t = useT();
   const locale = useLocale() === "en" ? "en" : "zh";
   if (tasks.length === 0) {
@@ -272,27 +365,31 @@ function TaskList({ tasks, emptyText, onPick, nextRunText }: ListProps) {
   }
   return (
     <ul className="space-y-1.5">
-      {tasks.map((task) => (
-        <li key={task.id}>
-          <button
-            type="button"
-            onClick={() => onPick(task)}
-            className="flex w-full flex-col gap-1 rounded-xl border border-line bg-canvas px-3 py-2.5 text-left hover:border-line-strong hover:bg-panel-strong/60"
-          >
-            <span className="flex items-center gap-2">
-              <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{task.name}</span>
-              <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] ${statusClass(task.status)}`}>
-                {statusLabel(task.status, t)}
+      {tasks.map((task) => {
+        const extra = settingsText(task);
+        return (
+          <li key={task.id}>
+            <button
+              type="button"
+              onClick={() => onPick(task)}
+              className="flex w-full flex-col gap-1 rounded-xl border border-line bg-canvas px-3 py-2.5 text-left hover:border-line-strong hover:bg-panel-strong/60"
+            >
+              <span className="flex items-center gap-2">
+                <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{task.name}</span>
+                <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] ${statusClass(task.status)}`}>
+                  {statusLabel(task.status, t)}
+                </span>
               </span>
-            </span>
-            <span className="flex items-center gap-2 text-[11px] text-muted">
-              <span className="shrink-0">{ruleSummary(task.rule, t, locale)}</span>
-              <span className="min-w-0 truncate text-faint">{nextRunText(task)}</span>
-              <span className="ml-auto shrink-0 text-faint">{targetLabel(task.target.kind, t)}</span>
-            </span>
-          </button>
-        </li>
-      ))}
+              <span className="flex items-center gap-2 text-[11px] text-muted">
+                <span className="shrink-0">{ruleSummary(task.rule, t, locale)}</span>
+                <span className="min-w-0 truncate text-faint">{nextRunText(task)}</span>
+                <span className="ml-auto shrink-0 text-faint">{targetLabel(task.target.kind, t)}</span>
+              </span>
+              {extra && <span className="truncate text-[10.5px] text-faint">{extra}</span>}
+            </button>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -312,42 +409,58 @@ interface EditorProps {
   draft: Draft;
   onChange: (d: Draft) => void;
   workspaceOptions: { value: string; label: string }[];
+  modelOptions: ReturnType<typeof modelOptionsFromSettings>;
+  /** 设置页里选中的模型：任务没单独指定模型时，用的就是它。 */
+  globalSelected: Selection | undefined;
+  sandboxEnabled: boolean;
   deliveries: ScheduleDelivery[];
-  saving: boolean;
-  status?: ScheduleTask["status"];
-  onSave: () => void;
-  onRunNow: () => void;
-  onTogglePause: () => void;
-  onDelete: () => void;
+  formError: string | null;
   onOpenConversation: (id: string) => void;
+  locale: "zh" | "en";
 }
 
 function Editor({
   draft,
   onChange,
   workspaceOptions,
+  modelOptions,
+  globalSelected,
+  sandboxEnabled,
   deliveries,
-  saving,
-  status,
-  onSave,
-  onRunNow,
-  onTogglePause,
-  onDelete,
+  formError,
   onOpenConversation,
+  locale,
 }: EditorProps) {
   const t = useT();
-  const locale = useLocale() === "en" ? "en" : "zh";
   const patch = (p: Partial<Draft>) => onChange({ ...draft, ...p });
   const patchRule = (p: Partial<ScheduleRule>) => onChange({ ...draft, rule: { ...draft.rule, ...p } });
+  const patchSettings = (p: Partial<ScheduleSettings>) =>
+    onChange({ ...draft, settings: { ...draft.settings, ...p } });
+
+  const s = draft.settings;
+  // 推理等级跟「这条任务实际会用哪个模型」走：显式选了模型就用它，没选就是全局默认
+  // 那一个（与投递时一致）。与 BOT 页同一条判据——只在显式选过模型时才渲染这一行的话，
+  // 「跟随设置里的默认」时整行消失，用户根本找不到默认推理等级在哪设。
+  const modelKey = s.model ? `${s.provider ?? ""}/${s.model}` : "";
+  const selected = s.model
+    ? findOption(modelOptions, s.provider ?? "", s.model)
+    : findOption(modelOptions, globalSelected?.provider ?? "", globalSelected?.model ?? "");
+  const efforts = effortChoices(selected?.spec);
+  const globalEffort = globalSelected?.effort ?? EFFORT_DEFAULT;
+  const permModes = permissionModeOptionsFor(s.permission_mode ?? "", sandboxEnabled);
 
   return (
     <div className="space-y-3">
+      {formError && (
+        <p className="rounded-lg bg-rose-50 px-3 py-2 text-[11.5px] text-danger dark:bg-rose-950/30">{formError}</p>
+      )}
+
       <label className="block">
         <span className="mb-1 block text-[11px] text-muted">{t("任务名称", "Name")}</span>
         <input
           value={draft.name}
           onChange={(e) => patch({ name: e.target.value })}
-          className="w-full rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-[13px] text-ink outline-none"
+          className={`${SETTINGS_INPUT} w-full`}
           placeholder={t("例如：每日巡检", "e.g. Daily check")}
         />
       </label>
@@ -357,8 +470,8 @@ function Editor({
         <textarea
           value={draft.prompt}
           onChange={(e) => patch({ prompt: e.target.value })}
-          rows={3}
-          className="w-full resize-y rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-[12.5px] leading-relaxed text-ink outline-none"
+          rows={4}
+          className={`${SETTINGS_INPUT} w-full resize-y leading-relaxed`}
           placeholder={t("到点后发给 Claude 的那句话", "What Claude should do when it fires")}
         />
       </label>
@@ -396,12 +509,15 @@ function Editor({
             ariaLabel={t("运行时间", "Schedule")}
             options={RULE_KINDS.map((k) => ({ value: k, label: ruleKindLabel(k, t) }))}
           />
+          {/* 日期 + 时刻都是自绘的（`DateTimeInput` / `TimeInput`）：原生
+              `datetime-local` / `time` 的显示格式由浏览器 locale 决定，中文界面在
+              英文 locale 的浏览器里会显示成 12 小时制，而规则摘要写的是 24 小时。 */}
           {draft.rule.kind === "once" && (
-            <input
-              type="datetime-local"
+            <DateTimeInput
               value={toLocalInputValue(draft.rule.at)}
-              onChange={(e) => patchRule({ at: toRFC3339(e.target.value) })}
-              className="w-full rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-[12.5px] text-ink outline-none"
+              onChange={(v) => patchRule({ at: toRFC3339(v) })}
+              ariaLabel={t("执行时间", "Run at")}
+              className="w-full"
             />
           )}
           {(draft.rule.kind === "minutes" || draft.rule.kind === "hours") && (
@@ -412,7 +528,7 @@ function Editor({
                 min={1}
                 value={draft.rule.interval ?? 1}
                 onChange={(e) => patchRule({ interval: Math.max(1, Number(e.target.value) || 1) })}
-                className="w-20 rounded-lg border border-line bg-canvas px-2 py-1 text-[12px] text-ink outline-none"
+                className={`${SETTINGS_INPUT} w-20 tabular-nums`}
               />
               {draft.rule.kind === "minutes" ? t("分钟", "minutes") : t("小时", "hours")}
             </label>
@@ -450,7 +566,7 @@ function Editor({
                 max={31}
                 value={draft.rule.day ?? 1}
                 onChange={(e) => patchRule({ day: Math.min(31, Math.max(1, Number(e.target.value) || 1)) })}
-                className="w-20 rounded-lg border border-line bg-canvas px-2 py-1 text-[12px] text-ink outline-none"
+                className={`${SETTINGS_INPUT} w-20 tabular-nums`}
               />
               {t("日", "of month")}
             </label>
@@ -460,46 +576,121 @@ function Editor({
               value={draft.rule.cron ?? ""}
               onChange={(e) => patchRule({ cron: e.target.value })}
               placeholder="0 9 * * 1-5"
-              className="w-full rounded-lg border border-line bg-canvas px-2.5 py-1.5 font-mono text-[12px] text-ink outline-none"
+              className={`${SETTINGS_INPUT} w-full font-mono`}
             />
           )}
           {["daily", "weekdays", "weekly", "monthly"].includes(draft.rule.kind) && (
-            <label className="flex items-center gap-2 text-[12px] text-ink-2">
-              {t("时间", "Time")}
-              <input
-                type="time"
+            // **`<div>` 不是 `<label>`**：`<label>` 会把其中任意位置的点击转发给
+            // 第一个 labelable 后代，而 `<button>`（TimeInput 的触发器）也是
+            // labelable——于是点「时间」两个字、点右边的时区文字，都会把时间面板
+            // 打开（截图报过）。`TimeInput` 自己带 `aria-label`，不需要 label 关联。
+            <div className="flex items-center gap-2 text-[12px] text-ink-2">
+              <span>{t("时间", "Time")}</span>
+              <TimeInput
                 value={draft.rule.time ?? "09:00"}
-                onChange={(e) => patchRule({ time: e.target.value })}
-                className="rounded-lg border border-line bg-canvas px-2 py-1 text-[12px] text-ink outline-none"
+                onChange={(v) => patchRule({ time: v })}
+                ariaLabel={t("时间", "Time")}
               />
               <span className="text-[10.5px] text-faint">{draft.rule.timezone || t("服务器时区", "Server timezone")}</span>
-            </label>
+            </div>
           )}
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
-        <Button onClick={onSave} disabled={saving}>
-          {saving ? t("保存中…", "Saving…") : draft.id ? t("保存修改", "Save changes") : t("创建", "Create")}
-        </Button>
-        {draft.id && (
-          <>
-            <Button variant="ghost" onClick={onRunNow}>
-              {t("立即执行", "Run now")}
-            </Button>
-            <Button variant="ghost" onClick={onTogglePause}>
-              {status === "active" ? t("暂停", "Pause") : t("恢复", "Resume")}
-            </Button>
-            <button
-              type="button"
-              onClick={onDelete}
-              className="ml-auto flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[12px] text-danger hover:bg-rose-50 dark:hover:bg-rose-950/30"
-            >
-              <IconTrash size={13} />
-              {t("删除", "Delete")}
-            </button>
-          </>
+      {/* 会话设置：与 BOT 页的「默认对话设置」同一个形状与理由。 */}
+      <div className="space-y-3 rounded-xl border border-line bg-panel/40 p-3">
+        <p className="text-[11px] leading-relaxed text-muted">
+          {t(
+            "到点起会话时按这些设置来。没人在看着，所以权限档位建议用「仅查看」或「工作区内修改」——需要审批的那几档会让 CLI 一直卡住。",
+            "Sessions start with these settings. Nobody is watching, so prefer “Read only” or “Workspace edit” — approval-heavy modes leave the CLI waiting.",
+          )}
+        </p>
+        <label className="block">
+          <span className="mb-1 block text-[11px] text-muted">{t("模型", "Model")}</span>
+          {modelOptions.length === 0 ? (
+            <p className="text-[11px] text-muted">
+              {t("还没有可用模型，先在「设置 → 模型」里添加提供商。", "No models yet; add a provider under Settings → Models.")}
+            </p>
+          ) : (
+            <Select
+              value={modelKey}
+              ariaLabel={t("模型", "Model")}
+              options={[
+                { value: "", label: t("跟随设置里的默认", "Follow global default") },
+                ...modelOptions.map((o) => ({ value: `${o.provider}/${o.model}`, label: o.label })),
+              ]}
+              onChange={(v) => {
+                if (!v) {
+                  patchSettings({ provider: "", model: "", effort: EFFORT_DEFAULT });
+                  return;
+                }
+                const [provider, ...rest] = v.split("/");
+                const model = rest.join("/");
+                // 换模型时清掉推理等级：档位是按模型声明的，留着上一家的值会让
+                // 下拉显示一个这一家不认识的档。
+                patchSettings({ provider, model, effort: EFFORT_DEFAULT });
+              }}
+            />
+          )}
+        </label>
+        {efforts.length > 0 && (
+          <label className="block">
+            <span className="mb-1 block text-[11px] text-muted">{t("推理等级", "Reasoning level")}</span>
+            <Select
+              value={s.effort ?? ""}
+              ariaLabel={t("推理等级", "Reasoning level")}
+              options={[
+                // 空值的含义跟着模型选择走（与 BOT 页同一条）：
+                //   - 模型跟随全局 → 空 = 「推理等级也跟随全局」
+                //   - 模型是自己选的 → 空 = 这一档的「默认」（不向 API 声明）
+                {
+                  value: EFFORT_DEFAULT,
+                  label: s.model
+                    ? t("默认", "Default")
+                    : t(
+                        `跟随设置里的默认${globalEffort ? `（${effortName(globalEffort)}）` : ""}`,
+                        `Follow global default${globalEffort ? ` (${effortName(globalEffort)})` : ""}`,
+                      ),
+                },
+                ...efforts
+                  .filter((e) => e !== EFFORT_DEFAULT)
+                  .map((e) => ({ value: e, label: effortName(e) })),
+              ]}
+              onChange={(v) => patchSettings({ effort: v })}
+            />
+          </label>
         )}
+        <label className="block">
+          <span className="mb-1 block text-[11px] text-muted">{t("权限档位", "Permission")}</span>
+          <Select
+            value={s.permission_mode ?? ""}
+            ariaLabel={t("权限档位", "Permission")}
+            // 显式给一个空值项：选过一次之后还要能改回「跟随全局默认」，否则
+            // 这个下拉就是单向的。
+            options={[
+              { value: "", label: t("跟随设置里的默认", "Follow global default") },
+              ...permModes.map((m) => ({
+                value: m,
+                label: permissionLabel(m, locale, sandboxEnabled),
+                danger: isDangerousPermissionMode(m),
+              })),
+            ]}
+            onChange={(v) => patchSettings({ permission_mode: v })}
+          />
+        </label>
+        <div className="flex items-center justify-between rounded-lg border border-line px-3 py-2">
+          <div className="min-w-0">
+            <div className="text-[12px] text-ink">{t("极简模式", "Minimal mode")}</div>
+            <div className="text-[10.5px] text-muted">
+              {t("不加载 MCP 与项目指令，适合纯问答类的定时任务。", "Skips MCP and project instructions; good for pure Q&A runs.")}
+            </div>
+          </div>
+          <Switch
+            checked={s.mode === "minimal"}
+            onChange={(v) => patchSettings({ mode: v ? "minimal" : "" })}
+            label={t("极简模式", "Minimal mode")}
+          />
+        </div>
       </div>
 
       {draft.id && (
@@ -528,12 +719,18 @@ function Editor({
               ))}
             </ul>
           )}
+          {deliveries.some((d) => d.error) && (
+            <p className="mt-1 text-[10.5px] leading-relaxed text-faint">
+              {t("投递记录只确认消息进了对话，不代表 Claude 已经做完。", "Delivery records only confirm the message reached a chat, not that Claude finished the work.")}
+            </p>
+          )}
         </div>
       )}
 
-      {draft.id && deliveries.some((d) => d.error) && (
-        <p className="text-[10.5px] leading-relaxed text-faint">
-          {t("投递记录只确认消息进了对话，不代表 Claude 已经做完。", "Delivery records only confirm the message reached a chat, not that Claude finished the work.")}
+      {draft.id && !draft.workspace && (
+        <p className="flex items-start gap-1.5 text-[10.5px] text-warn">
+          <IconAlert size={12} className="mt-0.5 shrink-0" />
+          {t("还没选工作区，保存会被拒绝。", "Pick a workspace before saving.")}
         </p>
       )}
     </div>

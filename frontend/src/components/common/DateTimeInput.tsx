@@ -30,7 +30,7 @@ const CELL = 28;
  * 8px）：列宽写 30 时滚动条压在按钮右半边，数字被切掉、点击区域也伸到滑块底下
  * （实测截图里「00」右边少一截）。这里给 30 + 8，按钮仍然 30 宽居中。
  */
-const TIME_COL_W = 38;
+export const TIME_COL_W = 38;
 /**
  * 时 / 分列可见几行。
  *
@@ -220,7 +220,11 @@ export function DateTimeInput({ value, onChange, ariaLabel, disabled = false, cl
             ref={panelRef}
             {...{ [PORTAL_ATTR]: "" }}
             className={`${POPUP_PANEL} flex flex-col p-2`}
-            style={{ left: pos.left, top: pos.top, width: PANEL_WIDTH, maxHeight: pos.maxHeight }}
+            // **`top` 与 `bottom` 都要传**：`useAnchoredPanel` 向上展开时给的是
+            // `bottom`（贴住触发器的上沿），`top` 是 undefined。只传 top 的话
+            // 面板会落到 `position: fixed` 的默认位置，触发器在页面下方时
+            // 看起来像「点了没反应」（见 TimeInput 的同一条注释）。
+            style={{ left: pos.left, top: pos.top, bottom: pos.bottom, width: PANEL_WIDTH, maxHeight: pos.maxHeight }}
           >
             <div className="flex min-h-0 flex-1 gap-2">
               {/* 左：日历 */}
@@ -326,19 +330,27 @@ export function DateTimeInput({ value, onChange, ariaLabel, disabled = false, cl
   );
 }
 
-/** 时 / 分那一列：整列滚动，当前值滚进视野。 */
-function TimeColumn({
+/**
+ * 时 / 分那一列：整列滚动，当前值滚进视野。
+ *
+ * 导出给 `TimeInput` 共用：两处都是「一列数字，选一个」，分别写一份的话圆角、
+ * 选中色、滚动条宽度会各走一套（`TIME_COL_W` 那条滚动条留白的坑也得踩两遍）。
+ */
+export function TimeColumn({
   label,
   count,
   selected,
   onPick,
   format,
+  rows = TIME_COL_ROWS,
 }: {
   label: string;
   count: number;
   selected: number;
   onPick: (v: number) => void;
   format: (v: number) => string;
+  /** 可见行数；缺省用日期时间选择器那一档（9 行）。 */
+  rows?: number;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   // 打开时把选中项滚到中间：60 行的分钟列不滚的话用户得自己找。
@@ -349,15 +361,15 @@ function TimeColumn({
   return (
     <div className="flex min-h-0 flex-col">
       <div className="mb-1 shrink-0 text-center text-[10.5px] text-faint">{label}</div>
-      {/* 高度写死成「10 行」：这一列与日历**并排**，面板总高由日历决定
+      {/* 高度写死成「N 行」：这一列与日历**并排**，面板总高由日历决定
           （`useAnchoredPanel` 给的是整个面板的上限，不是这一列的上限）。
           用 `flex-1` 时它会跟着日历剩下的空隙走，日历行数一变（4~6 行）、
-          可见行数就跟着跳——从 12 行掉到 8 行就是这么来的。固定 10 行之后
+          可见行数就跟着跳——从 12 行掉到 8 行就是这么来的。固定 N 行之后
           查看体验是稳定的，超出的部分滚动。 */}
       <div
         ref={ref}
         className="dsh-scroll min-h-0 shrink-0 overflow-y-auto"
-        style={{ width: TIME_COL_W, height: TIME_COL_ROWS * 28 }}
+        style={{ width: TIME_COL_W, height: rows * 28 }}
       >
         {Array.from({ length: count }, (_, v) => (
           <button

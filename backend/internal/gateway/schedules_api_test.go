@@ -552,3 +552,126 @@ func TestScheduledTurnEndWritesTitle(t *testing.T) {
 		t.Fatalf("cwd = %q, want %q", rec.Cwd, f.root)
 	}
 }
+
+// 第二轮及以后（new-reuse 复用同一条对话）投递时，权限档位与模式也要落进记录。
+//
+// 这条是**回归**：`conversation.Ensure` 在记录已存在时会忽略 `PermissionMode` /
+// `Mode`（它只补 Cwd / 时间这些「还没有就填上」的字段）。于是第一轮之后记录已经
+// 存在，`finishPendingTurn` 再调 Ensure 就写不进档位了——空闲回收重开时会回落
+// 全局默认，任务写着「仅查看」的对话突然能写文件。
+func TestScheduledTurnEndWritesPermissionOnLaterRounds(t *testing.T) {
+	f := newSchedServer(t)
+	// 记录已经存在（第一轮建的），只缺权限档位与模式。
+	if err := f.conv.Ensure(conversation.Record{ID: "conv-1", Cwd: f.root, Title: "旧"}); err != nil {
+		t.Fatal(err)
+	}
+	f.mgr.register("conv-1", f.root)
+	f.srv.d.HistoryDir = ""
+
+	f.srv.watchPendingTurn("conv-1", pendingTurn{
+		title: "每日巡检 · 11-20 09:00", cwd: f.root,
+		permMode: "readOnly", mode: "minimal",
+	})
+	f.srv.NoteSessionState("conv-1", json.RawMessage(`{"state":"ready"}`))
+
+	rec, ok := f.conv.Get("conv-1")
+	if !ok {
+		t.Fatal("记录应当还在")
+	}
+	if rec.PermissionMode != "readOnly" {
+		t.Fatalf("权限档位 = %q, want readOnly（记录已存在时也要写进去）", rec.PermissionMode)
+	}
+	if rec.Mode != "minimal" {
+		t.Fatalf("会话模式 = %q, want minimal", rec.Mode)
+	}
+}
+
+// 任务里配的模型 / 推理档位 / 权限档位 / 模式要真的传到起会话那一步。
+//
+// 不传的话定时任务永远按全局默认跑：用户在任务里选的「仅查看」变成可写、
+// 选的便宜模型变成贵的那个，而界面上写着的是他选的那份。
+func TestDeliverScheduledTaskUsesTaskSettings(t *testing.T) {
+	f := newSchedServer(t)
+	task := f.createTask(t, map[string]any{
+		"settings": map[string]any{
+			"provider":        "p1",
+			"model":           "m-small",
+			"effort":          "low",
+			"permission_mode": "readOnly",
+			"mode":            "minimal",
+		},
+	})
+
+	if _, err := f.srv.DeliverScheduledTask(context.Background(), task, time.Now()); err != nil {
+		t.Fatalf("投递失败: %v", err)
+	}
+	if len(f.mgr.fresh) != 1 {
+		t.Fatalf("应当新建一条对话，fresh = %v", f.mgr.fresh)
+	}
+	ref := f.mgr.lastModelRef
+	if !ref.Set || ref.Provider != "p1" || ref.Model != "m-small" || ref.Effort != "low" {
+		t.Fatalf("模型设置没传进去: %+v", ref)
+	}
+	if f.mgr.lastPermissionMode != "readOnly" {
+		t.Fatalf("权限档位 = %q, want readOnly", f.mgr.lastPermissionMode)
+	}
+	if f.mgr.lastMode != "minimal" {
+		t.Fatalf("会话模式 = %q, want minimal", f.mgr.lastMode)
+	}
+}
+
+// 没配设置的老任务：起会话时不带任何显式值（`Set: false` 才会让 manager 用
+// 全局默认），不能凭空给一份空设置当成用户选的。
+func TestDeliverScheduledTaskWithoutSettingsFallsBack(t *testing.T) {
+	f := newSchedServer(t)
+	task := f.createTask(t, nil)
+	if _, err := f.srv.DeliverScheduledTask(context.Background(), task, time.Now()); err != nil {
+		t.Fatalf("投递失败: %v", err)
+	}
+	if f.mgr.lastModelRef.Set {
+		t.Fatalf("没配模型时不该带 Set: %+v", f.mgr.lastModelRef)
+	}
+	if f.mgr.lastPermissionMode != "" || f.mgr.lastMode != "" {
+		t.Fatalf("没配设置时不该带档位: perm=%q mode=%q", f.mgr.lastPermissionMode, f.mgr.lastMode)
+	}
+}
+
+// PATCH 不带 settings（只改名字、或模型的 MCP 路径）时不能把已存的设置清掉。
+func TestSchedulePatchWithoutSettingsKeepsThem(t *testing.T) {
+	f := newSchedServer(t)
+	task := f.createTask(t, map[string]any{
+		"settings": map[string]any{"provider": "p1", "model": "m-small", "permission_mode": "readOnly"},
+	})
+
+	before, _ := f.store.Get(task.ID)
+	rec := f.patch(t, map[string]any{
+		"id":        task.ID,
+		"name":      "改名了",
+		"prompt":    before.Prompt,
+		"workspace": before.Workspace,
+		"target":    before.Target,
+		"rule":      before.Rule,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("修改 code = %d: %s", rec.Code, rec.Body.String())
+	}
+	got, _ := f.store.Get(task.ID)
+	if got.Settings.Model != "m-small" || got.Settings.PermissionMode != "readOnly" {
+		t.Fatalf("只改名字却把设置清掉了: %+v", got.Settings)
+	}
+}
+
+// 设置要走 normalize：没有模型时 provider / effort 一并清掉，认不出的 mode 归空
+// （与 bot.normalizeDefaults 同一条规矩），否则界面上会出现一个悬空的提供商。
+func TestScheduleSettingsNormalized(t *testing.T) {
+	f := newSchedServer(t)
+	task := f.createTask(t, map[string]any{
+		"settings": map[string]any{"provider": "p1", "effort": "high", "mode": "weird"},
+	})
+	if task.Settings.Provider != "" || task.Settings.Effort != "" {
+		t.Fatalf("没有模型时不该留下 provider / effort: %+v", task.Settings)
+	}
+	if task.Settings.Mode != "" {
+		t.Fatalf("认不出的 mode 应当归空: %q", task.Settings.Mode)
+	}
+}

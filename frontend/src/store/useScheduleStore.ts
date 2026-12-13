@@ -6,7 +6,14 @@
 import { create } from "zustand";
 import { apiFetch } from "../lib/runtime";
 import { errText } from "../lib/errors";
-import type { ScheduleDelivery, ScheduleRule, ScheduleTarget, ScheduleTask, SchedulesPayload } from "../transport/types";
+import type {
+  ScheduleDelivery,
+  ScheduleRule,
+  ScheduleSettings,
+  ScheduleTarget,
+  ScheduleTask,
+  SchedulesPayload,
+} from "../transport/types";
 
 /** 后端保证返回数组，但异常响应不能把界面打白。 */
 export function normalizeSchedules(p: SchedulesPayload | null): ScheduleTask[] {
@@ -21,6 +28,8 @@ export interface ScheduleDraft {
   target: ScheduleTarget;
   workspace: string;
   rule: ScheduleRule;
+  /** 逐任务的会话设置；不传表示「保持原样」（PATCH 只改名字时）。 */
+  settings?: ScheduleSettings;
   /** 修改时带上界面读到的那一版；后端用它做乐观并发（对不上回 409）。 */
   expected_updated_at?: string;
 }

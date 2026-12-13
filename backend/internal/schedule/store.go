@@ -116,7 +116,14 @@ type Task struct {
 	Target    Target `json:"target"`
 	Workspace string `json:"workspace"`
 	Rule      Rule   `json:"rule"`
-	Status    string `json:"status"`
+	// Settings 是「到点起会话时按什么设置起」：模型 / 推理档位 / 权限档位 / 会话模式。
+	//
+	// 与 bot.BotDefaults 同一个形状与理由：定时任务那条路上**没有人看着**，
+	// 工作区与权限档位不能等投递那一刻再问；而「这条任务跑在哪个模型上」是用户
+	// 建任务时就该定下来的事——不定的话它跟着全局默认漂，改一次设置所有任务都变。
+	// 空字段一律表示「沿用那一刻的全局默认」，与机器人那条一致。
+	Settings TaskSettings `json:"settings,omitzero"`
+	Status   string       `json:"status"`
 	// NextRun 是下一次计划投递时间（UTC 存储）；已结束的任务为 nil。
 	NextRun *time.Time `json:"next_run,omitempty"`
 	// UpdatedAt 同时充当乐观并发标记：界面保存时带上它，对不上就拒绝。
@@ -125,6 +132,51 @@ type Task struct {
 	LastDeliveredAt *time.Time `json:"last_delivered_at,omitempty"`
 	LastError       string     `json:"last_error,omitempty"`
 	Deliveries      []Delivery `json:"deliveries,omitempty"`
+}
+
+// TaskSettings 是「这条任务的会话按什么设置起」。
+//
+// 四项都在建任务时填一次：定时任务投递时没有人看着，权限档位决定它问不问人
+// （问也没人答，会一直卡住 CLI），模型与推理档位决定它花多少 token。
+//
+// 空值语义与 `bot.BotDefaults` 一致：**空 = 沿用投递那一刻的全局默认**。
+// 不去猜「用户没填就是想要某个具体值」——那会在用户改了全局设置之后让老任务
+// 静默换档，而界面上什么都没变。
+type TaskSettings struct {
+	// PermissionMode 是权限档位；空 = 沿用全局默认。
+	PermissionMode string `json:"permission_mode,omitempty"`
+	// Provider / Model / Effort 是模型设置；Model 空 = 沿用全局默认。
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
+	// Mode 是会话模式（standard / minimal）；空 = standard。
+	Mode string `json:"mode,omitempty"`
+}
+
+// ModelSet 报告这条任务是否显式指定了模型。
+//
+// 只看 Model：没有模型就谈不上「哪一家」「哪一档推理」（与 bot.normalizeDefaults
+// 同一条规矩），Provider / Effort 单独存在没有意义。
+func (s TaskSettings) ModelSet() bool { return strings.TrimSpace(s.Model) != "" }
+
+// Normalize 清掉两端空白并收敛取值：认不出的模式按 standard 处理，没有模型的
+// Provider / Effort 一并清掉（留着只会让下一次改配置时界面上出现一个悬空的值）。
+func (s TaskSettings) Normalize() TaskSettings {
+	out := TaskSettings{
+		PermissionMode: strings.TrimSpace(s.PermissionMode),
+		Provider:       strings.TrimSpace(s.Provider),
+		Model:          strings.TrimSpace(s.Model),
+		Effort:         strings.TrimSpace(s.Effort),
+		Mode:           strings.TrimSpace(s.Mode),
+	}
+	if out.Mode != "minimal" {
+		out.Mode = ""
+	}
+	if out.Model == "" {
+		out.Provider = ""
+		out.Effort = ""
+	}
+	return out
 }
 
 // Due 报告任务是否到了该投递的时间。

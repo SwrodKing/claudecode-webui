@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { SchedulePage } from "./SchedulePage";
 import { useAppStore } from "../../store/useAppStore";
 import { useScheduleStore } from "../../store/useScheduleStore";
@@ -41,40 +41,103 @@ describe("SchedulePage", () => {
     expect(screen.getByText("每天 09:00")).toBeTruthy();
   });
 
-  it("点任务进入编辑态，点「返回列表」回来", () => {
+  // 编辑是**弹窗**（与 BOT 页的「添加机器人」同一个形状）：点任务打开弹窗，
+  // 关掉回到列表。原来是整页两态，改弹窗的理由是编辑器有七八项设置，整页切换会
+  // 让「改一项再回去看列表」变成两次页面跳转。
+  it("点任务打开编辑弹窗，关掉回到列表", () => {
     render(<SchedulePage onClose={() => {}} />);
     fireEvent.click(screen.getByText("每日巡检"));
-    expect(screen.getByText("任务名称")).toBeTruthy();
-    expect(screen.getByText("保存修改")).toBeTruthy();
-    fireEvent.click(screen.getByText("返回列表"));
+    const dialog = screen.getByRole("dialog", { name: "编辑自动化任务" });
+    expect(within(dialog).getByText("任务名称")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "保存" })).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByText("已开启")).toBeTruthy();
   });
 
   it("「新建」打开空白编辑器，创建按钮在", () => {
     render(<SchedulePage onClose={() => {}} />);
     fireEvent.click(screen.getByText("新建"));
-    expect(screen.getByText("任务内容")).toBeTruthy();
-    expect(screen.getByText("创建")).toBeTruthy();
+    const dialog = screen.getByRole("dialog", { name: "新建自动化任务" });
+    expect(within(dialog).getByText("任务内容")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "创建" })).toBeTruthy();
     // 新建态没有「立即执行 / 暂停 / 删除」。
-    expect(screen.queryByText("立即执行")).toBeNull();
+    expect(within(dialog).queryByText("立即执行")).toBeNull();
   });
 
-  // 功能区页头的动作统一：主要动作 = 主题色 + sm（与 MCP 的「添加」、模型页的「保存」
-  // 完全同一套 Button 尺寸），次要动作（返回列表）是 ghost sm——以前这里是 md 的
-  // 默认按钮 + 手写 `<button>`，和相邻页放一起时大小与颜色都不一致。
-  it("页头动作用统一尺寸与主题色", () => {
+  // 回归：时间那一行**不能是 `<label>`**。
+  //
+  // `<label>` 会把其中任意位置的点击转发给第一个 labelable 后代，而 `<button>`
+  // （TimeInput 的触发器）也是 labelable——于是点「时间」两个字、点右边的时区
+  // 文字，都会把时间面板打开（用户截图报过）。判据是「点时间那行的其它文字，
+  // 时间面板不出现」。
+  it("点「时间」字样或时区不会打开时间面板", () => {
+    render(<SchedulePage onClose={() => {}} />);
+    fireEvent.click(screen.getByText("新建"));
+    const dialog = screen.getByRole("dialog", { name: "新建自动化任务" });
+
+    // 面板是挂在 body 上的 Portal，不在 dialog 里——查询要用 screen，不能 within(dialog)。
+    // 先确认基线：直接点触发器是能打开的。
+    fireEvent.click(within(dialog).getByRole("button", { name: "时间" }));
+    expect(screen.getAllByRole("button", { name: "09" }).length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: "完成" }));
+    expect(screen.queryAllByRole("button", { name: "09" })).toHaveLength(0);
+
+    // 点标签文字与右侧时区：都不该打开面板。
+    fireEvent.click(within(dialog).getByText("时间"));
+    expect(screen.queryAllByRole("button", { name: "09" })).toHaveLength(0);
+    fireEvent.click(within(dialog).getByText("Asia/Shanghai"));
+    expect(screen.queryAllByRole("button", { name: "09" })).toHaveLength(0);
+  });
+
+  // 「下方空间不足时向上展开」不在这里测：jsdom 的 getBoundingClientRect 全是 0，
+  // 必须 stub 几何才走得到那一支，那条用例放在 `common/TimeInput.test.tsx` 里
+  // （离被测组件更近，也不会因为这里多一层 Dialog 而绕）。
+
+  // 会话设置（模型 / 推理 / 权限 / 模式）是逐任务的，与 BOT 的默认设置同一个形状：
+  // 定时任务投递时没人看着，这几项必须在建任务时定下来。
+  it("编辑器里能设模型、权限档位与极简模式", () => {
+    useAppStore.setState({
+      settings: {
+        providers: [
+          {
+            id: "p1",
+            name: "P1",
+            base_url: "",
+            auth: "x-api-key",
+            models_path: "",
+            models: ["m1"],
+            model_meta: { m1: { reasoning_efforts: ["low", "high"] } },
+            subagent_model: "",
+            has_key: true,
+          },
+        ],
+        selected: { provider: "p1", model: "m1", effort: "" },
+        permission_mode: "workspaceEdit",
+        permission_mode_no_sandbox: "default",
+        sandbox_enabled: true,
+        auto_compact_window: "auto",
+        disable_unknown_model_window: false,
+      } as never,
+    });
+    render(<SchedulePage onClose={() => {}} />);
+    fireEvent.click(screen.getByText("新建"));
+    const dialog = screen.getByRole("dialog", { name: "新建自动化任务" });
+    expect(within(dialog).getByRole("button", { name: "模型" })).toBeTruthy();
+    // 推理等级跟「实际会用哪个模型」走：没显式选模型时也渲染（与 BOT 页同一条）。
+    expect(within(dialog).getByRole("button", { name: "推理等级" })).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "权限档位" })).toBeTruthy();
+    expect(within(dialog).getByRole("switch", { name: "极简模式" })).toBeTruthy();
+  });
+
+  // 页头只有「新建」这一颗主题色按钮（编辑动作都进了弹窗页脚）。
+  it("页头「新建」用统一尺寸与主题色", () => {
     render(<SchedulePage onClose={() => {}} />);
     const primary = screen.getByRole("button", { name: "新建" });
     const primaryClasses = primary.className.split(/\s+/);
     expect(primaryClasses).toContain("bg-brand");
     expect(primaryClasses).toContain("px-2.5");
     expect(primaryClasses).toContain("py-1.5");
-
-    fireEvent.click(primary);
-    const back = screen.getByRole("button", { name: "返回列表" });
-    const backClasses = back.className.split(/\s+/);
-    expect(backClasses).not.toContain("bg-brand");
-    expect(backClasses).toContain("px-2.5");
   });
 
   it("列表为空时给一句人话", () => {

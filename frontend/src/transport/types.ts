@@ -1317,6 +1317,25 @@ export interface ScheduleDelivery {
   error?: string;
 }
 
+/**
+ * 一条自动化任务的会话设置：到点起会话时按什么起。
+ *
+ * 与 `BotDefaults` 同一个形状与理由——定时任务投递时没有人看着。空值一律表示
+ * 「沿用那一刻的全局默认」，不是「用某个具体值」。
+ */
+export interface ScheduleSettings {
+  /** 权限档位；空 = 沿用全局默认。 */
+  permission_mode?: string;
+  /** 模型所属提供商；与 model 一起给。 */
+  provider?: string;
+  /** 模型 id；空 = 沿用全局默认。 */
+  model?: string;
+  /** 推理档位；空 = 模型默认。 */
+  effort?: string;
+  /** 会话模式：空 = standard，minimal = 极简。 */
+  mode?: string;
+}
+
 /** 一条自动化任务。 */
 export interface ScheduleTask {
   id: string;
@@ -1325,6 +1344,8 @@ export interface ScheduleTask {
   target: ScheduleTarget;
   workspace: string;
   rule: ScheduleRule;
+  /** 逐任务的会话设置（模型 / 推理 / 权限 / 模式）；老任务没有这个字段。 */
+  settings?: ScheduleSettings;
   status: "active" | "paused" | "ended";
   /** 下一次计划投递时间（RFC3339，UTC）；已结束的任务没有。 */
   next_run?: string;

@@ -41,6 +41,41 @@ describe("Dialog 与 Portal 弹层", () => {
     fireEvent.mouseDown(screen.getByRole("dialog").parentElement as HTMLElement);
     expect(onClose).toHaveBeenCalled();
   });
+
+  // 回归：下拉 / 时间面板展开时按 Esc，只该关面板，不该连弹窗一起关掉。
+  //
+  // 两条 Esc 处理都挂在 `document` 上（`useDismiss` 与 `Dialog`），而
+  // `stopPropagation` 挡不住**同一个节点上**的其它监听——同在冒泡阶段时，一次 Esc
+  // 先关浮层、再被 Dialog 看见，整个弹窗跟着消失（自动化任务的时间面板里截图复现过）。
+  // 所以 `useDismiss` 改在**捕获阶段**监听。
+  it("面板展开时 Esc 只关面板，弹窗还在", () => {
+    const onClose = vi.fn();
+    render(
+      <Dialog open onClose={onClose} label="测试弹窗" title="测试弹窗">
+        <Select
+          value="a"
+          ariaLabel="选择"
+          options={[
+            { value: "a", label: "选项 A" },
+            { value: "b", label: "选项 B" },
+          ]}
+          onChange={() => {}}
+        />
+      </Dialog>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "选择" }));
+    expect(screen.getByRole("listbox", { name: "选择" })).toBeTruthy();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("listbox", { name: "选择" })).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+
+    // 面板已经收起，第二次 Esc 才关弹窗。
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });
 
 // 回归：多层弹窗叠加时，下层**自己**重渲染不能抢走「栈尾」。

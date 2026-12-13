@@ -157,13 +157,19 @@ func (s *Server) SetScheduleRunner(r *schedule.Runner) { s.runner = r }
 
 // scheduleReq 是创建/修改任务的请求体。
 type scheduleReq struct {
-	ID                string          `json:"id"`
-	Name              string          `json:"name"`
-	Prompt            string          `json:"prompt"`
-	Target            schedule.Target `json:"target"`
-	Workspace         string          `json:"workspace"`
-	Rule              schedule.Rule   `json:"rule"`
-	ExpectedUpdatedAt string          `json:"expected_updated_at,omitempty"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Prompt    string          `json:"prompt"`
+	Target    schedule.Target `json:"target"`
+	Workspace string          `json:"workspace"`
+	Rule      schedule.Rule   `json:"rule"`
+	// Settings 是逐任务的会话设置（模型 / 推理 / 权限 / 模式）。
+	//
+	// 指针而不是值：PATCH 时「没带这个字段」与「带了一个空设置」是两件事——
+	// 前者是「只改名字」，不该把已存的设置清掉。老前端（或模型的 MCP 路径）
+	// 不带它，走的就是「保持原样」。
+	Settings          *schedule.TaskSettings `json:"settings,omitempty"`
+	ExpectedUpdatedAt string                 `json:"expected_updated_at,omitempty"`
 }
 
 func (s *Server) handleListSchedules(w http.ResponseWriter, _ *http.Request) {
@@ -410,6 +416,11 @@ func (s *Server) buildSchedule(req scheduleReq, prev *schedule.Task) (schedule.T
 	}
 	task.Target = target
 	task.Rule = req.Rule
+	// 设置：没带这个字段（PATCH 只改名字 / 模型那条 MCP 路径）= 保持原样；
+	// 带了就整份替换（界面上是一个完整表单，清空某一项是用户的显式动作）。
+	if req.Settings != nil {
+		task.Settings = req.Settings.Normalize()
+	}
 	if err := task.Validate(); err != nil {
 		return task, http.StatusBadRequest, err
 	}
@@ -483,7 +494,10 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 		if err != nil {
 			return "", err
 		}
-		info, err = s.d.Manager.StartFresh(newID, cwd, "", "")
+		// 新建的对话按**任务自己的设置**起：模型 / 推理档位 / 权限档位 / 模式。
+		// 空字段交给 manager 按全局默认回落（见 createWith 的三级回落），这里不重复
+		// 实现一遍——与 DeliverBotChat 同一条路径。
+		info, err = s.d.Manager.StartFreshWithModel(newID, cwd, scheduleModelRef(t), t.Settings.PermissionMode, t.Settings.Mode)
 		if err != nil {
 			return "", err
 		}
@@ -511,15 +525,27 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 				}
 			}
 		}
-		// 模式跟着对话走：定时任务往一条极简对话里投递，不能顺手把它重开成标准模式
-		// （那等于让模型突然拿到 MCP 与全量工具，而用户选的是极简）。
+		// 模式 / 权限档位 / 模型：**默认跟着对话走**，但任务自己显式配了的那几项
+		// 盖过它。两条规矩各有理由：
+		//   - 对话那份是「重开进程时该按什么起」的真值（沙箱是启动参数，投递悄悄把它
+		//     换回全局默认会让「仅查看」那条对话突然能写文件）；
+		//   - 但 new-reuse 那条对话是本任务建的、只有它在用，用户在任务里改了模型却
+		//     要等对话重建才生效，等于那个设置是假的。所以显式值优先。
 		mode := s.conversationMode(id, "")
-		// 权限档位同理：沙箱是启动参数，投递悄悄把它换回全局默认会让「仅查看」
-		// 那条对话突然能写文件。
 		permMode := s.conversationPermissionMode(id, "")
-		// 模型同样跟着对话走：投递不能顺手把这条对话的模型换回全局默认
-		// （全局 Selected 只决定新建对话用哪个模型）。
 		ref := s.conversationModelRef(id, manager.ModelRef{})
+		if t.Settings.Mode != "" {
+			mode = t.Settings.Mode
+		}
+		if t.Settings.PermissionMode != "" {
+			permMode = t.Settings.PermissionMode
+		}
+		if t.Settings.ModelSet() {
+			ref = manager.ModelRef{
+				Provider: t.Settings.Provider, Model: t.Settings.Model,
+				Effort: t.Settings.Effort, Set: true,
+			}
+		}
 		if _, ok := s.d.Manager.Get(id); ok {
 			// 已经在跑，直接复用这个会话。
 		} else if s.hasTranscript(id) {
@@ -547,7 +573,10 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 	s.broadcastPromptEchoText(sess.CurrentID(), t.Prompt)
 	// 这条会话的回合结束后要再通知一次面板：它多半没人打开，而标题（转录首条消息）、
 	// live/state 都只在 GET /api/conversations 里现算。见 NoteSessionState。
-	s.watchPendingTurn(id, pendingTurn{title: schedTitle, cwd: cwd})
+	s.watchPendingTurn(id, pendingTurn{
+		title: schedTitle, cwd: cwd,
+		permMode: t.Settings.PermissionMode, mode: t.Settings.Mode,
+	})
 
 	if createNew && s.d.Conversations != nil {
 		// 转录已经落盘的话，标题现在就能写（多数情况写不上：CLI 还没来得及落盘）。
@@ -559,6 +588,11 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 				// 记下这次投递起的模型：new-reuse 之后每一轮都按这份重开，
 				// 全局 Selected 变了也不能把这条定时对话换到别的模型上。
 				Provider: info.Provider, Model: info.Model, Effort: info.Effort,
+				// 权限档位与会话模式同样是进程启动参数，不记下来的话空闲回收之后
+				// 重开会回落全局默认（「仅查看」的定时对话突然能写文件，而界面上
+				// 什么都没变）。任务显式配了才写，没配就交给下一层的全局默认。
+				PermissionMode: t.Settings.PermissionMode,
+				Mode:           t.Settings.Mode,
 			})
 		}
 		s.BroadcastConversationsChanged()
@@ -570,6 +604,23 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 	}
 	s.touchWorkspace(cwd)
 	return id, nil
+}
+
+// scheduleModelRef 把任务里存的模型设置折成 manager.ModelRef。
+//
+// 任务没显式选模型时返回零值（`Set` 为 false）：那表示「按投递那一刻的全局默认
+// 起」，与新建对话的规矩一致。显式选了就必须带 `Set: true`——manager 靠它决定
+// 用这份设置还是用 settings.Selected。
+func scheduleModelRef(t schedule.Task) manager.ModelRef {
+	if !t.Settings.ModelSet() {
+		return manager.ModelRef{}
+	}
+	return manager.ModelRef{
+		Provider: t.Settings.Provider,
+		Model:    t.Settings.Model,
+		Effort:   t.Settings.Effort,
+		Set:      true,
+	}
 }
 
 // firstTranscriptProbeInterval 是「等首条消息落盘」的轮询间隔（测试里会调小）。
@@ -635,6 +686,13 @@ type pendingTurn struct {
 	// title 只在「这一轮要负责起名」时非空。
 	title string
 	cwd   string
+	// permMode / mode 是「这一轮按什么设置起的」。
+	//
+	// 只在自动化任务这条路上非空：投递那一刻转录往往还没落盘，`Ensure` 写不进
+	// 权限档位与模式，而它们都是进程启动参数——不在这里补，空闲回收之后重开会
+	// 回落全局默认（「仅查看」的定时对话突然能写文件，界面上什么都没变）。
+	permMode string
+	mode     string
 }
 
 // watchPendingTurn 记下「这条会话的回合结束后要再通知一次面板」。
@@ -659,6 +717,13 @@ func (s *Server) watchPendingTurn(id string, turn pendingTurn) {
 		}
 		if turn.cwd == "" {
 			turn.cwd = prev.cwd
+		}
+		// 同理：这一轮已经按某个档位起来了，后一次投递没带设置不该把它抹掉。
+		if turn.permMode == "" {
+			turn.permMode = prev.permMode
+		}
+		if turn.mode == "" {
+			turn.mode = prev.mode
 		}
 	}
 	s.pendingTurns[id] = turn
@@ -868,12 +933,42 @@ func (s *Server) finishPendingTurn(sid string) bool {
 		now := time.Now()
 		// 定时任务刚往这条对话投递过一轮：列表时间跟着走（它确实是最近有过对话的一条）。
 		rec := conversation.Record{ID: sid, Cwd: turn.cwd, Title: turn.title, CreatedAt: now, LastActive: now, LastMessageAt: now}
-		// 模型跟着这条对话记下来：new-reuse 的下一轮按它重开，不会因为用户后来
-		// 在别处换了全局默认就把这条定时对话换一家。
+		// 模型 / 权限档位 / 模式都跟着这条对话记下来：new-reuse 的下一轮按它重开，
+		// 不会因为用户后来在别处换了全局默认就把这条定时对话换一家、或把「仅查看」
+		// 换成可写。
+		//
+		// 后两项是**进程启动参数**，必须在回合结束这一刻定下来：投递时转录还没落盘，
+		// 那次 `Ensure` 什么也没写进去，这里不补的话空闲回收之后重开会回落全局默认
+		// （任务写着「仅查看」，重开的进程却能写文件）。
+		//
+		// 取进程自己报的那份（`info.PermissionMode` 已经是启动时那一档），进程没报
+		// 才退回 turn 里那份：进程可能因为「组合档折成原生值」报回来别的值，记录该记
+		// 的是真正生效的那个。
 		if info, ok := s.conversationInfo(sid); ok {
 			rec.Provider, rec.Model, rec.Effort = info.Provider, info.Model, info.Effort
+			rec.PermissionMode = info.PermissionMode
+			rec.Mode = info.Mode
+		}
+		if rec.PermissionMode == "" {
+			rec.PermissionMode = turn.permMode
+		}
+		if rec.Mode == "" {
+			rec.Mode = turn.mode
 		}
 		_ = s.d.Conversations.Ensure(rec)
+		// **这两个字段要在 Ensure 之后再单独写一遍**：`Ensure` 只补「记录还没有就
+		// 填上」的字段（Cwd / 时间），已存在的记录上它**忽略** PermissionMode / Mode。
+		// 而 new-reuse 任务从第二轮起记录早就存在了——只靠 Ensure 的话档位永远写不
+		// 进去，空闲回收重开就回落全局默认（任务写着「仅查看」，重开的进程却能写文件）。
+		//
+		// 用各自的 setter 而不是再 Ensure 一次：SetPermissionMode 与 UpdateMetaMode
+		// 都是「有值就覆盖」，正好是这里要的语义。
+		if rec.PermissionMode != "" {
+			_ = s.d.Conversations.SetPermissionMode(sid, rec.PermissionMode)
+		}
+		if rec.Mode != "" {
+			_ = s.d.Conversations.UpdateMetaMode(sid, "", "", "", rec.Mode)
+		}
 	}
 	s.BroadcastConversationsChanged()
 	return true

@@ -297,6 +297,12 @@ export function useDismiss(
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      // **必须在捕获阶段拦下来**（见下面的 addEventListener 第三个参数）：
+      // `stopPropagation` 挡不住**同一个节点上**的其它监听，而 `Dialog` 的 Esc
+      // 处理也挂在 `document` 上（冒泡阶段）。同在冒泡阶段时，一次 Esc 会先关掉
+      // 浮层、再被 Dialog 看见，于是整个弹窗跟着一起关——自动化任务的时间面板里
+      // 按 Esc 直接退出编辑弹窗（截图复现过）。捕获阶段 stopPropagation 之后事件
+      // 不再往下走，Dialog 那条冒泡监听收不到。
       e.stopPropagation();
       if (onEscape?.()) return;
       onClose();
@@ -324,11 +330,13 @@ export function useDismiss(
     };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("mousedown", onMouseDown);
-    document.addEventListener("keydown", onKey);
+    // 捕获阶段：见 onKey 里那条注释——Dialog 的 Esc 也在 document 上，同节点
+    // 的监听挡不住彼此，只能在捕获阶段先拦。
+    document.addEventListener("keydown", onKey, true);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("mousedown", onMouseDown);
-      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("keydown", onKey, true);
     };
   }, [open, layer, anchor, onClose, onEscape]);
 }
