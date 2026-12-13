@@ -68,6 +68,13 @@ type Config struct {
 	// SchedulesFile 是自动化任务的持久化路径（CCWEB_SCHEDULES_FILE）。
 	// MCP 子命令 `ccweb mcp-ccweb` 读的是同一份文件。
 	SchedulesFile string
+	// BotsFile 是 IM 机器人（钉钉 / QQ）的配置、聊天绑定与去重记录的持久化路径
+	// （CCWEB_BOTS_FILE）。
+	//
+	// 与 settings.json 分开：那份是「本机的全局设置」，机器人配置里有平台密钥
+	// （AppSecret / clientSecret），单独一份 0600 文件更容易收紧权限、也更容易
+	// 在界面上解释「删掉这个文件等于撤销所有绑定」。
+	BotsFile string
 	// BrowserDir 是内置浏览器运行时（固定版本 playwright 包 + 内核）的根目录
 	// （CCWEB_BROWSER_DIR）。MCP 子命令 `ccweb mcp-browser` 读同一份路径。
 	BrowserDir string
@@ -275,6 +282,7 @@ func Load(version string) Config {
 		WorkspacesFile:    EnvOr("WORKSPACES_FILE", filepath.Join(dataDir, "workspaces.json")),
 		ConversationsFile: EnvOr("CONVERSATIONS_FILE", filepath.Join(dataDir, "conversations.json")),
 		SchedulesFile:     EnvOr("SCHEDULES_FILE", filepath.Join(dataDir, "schedules.json")),
+		BotsFile:          EnvOr("BOTS_FILE", filepath.Join(dataDir, "bots.json")),
 		BrowserDir:        EnvOr("BROWSER_DIR", filepath.Join(dataDir, "browser")),
 		OfficeDir:         EnvOr("OFFICE_DIR", filepath.Join(dataDir, "office")),
 		OfficePreviewDir:  EnvOr("OFFICE_PREVIEW_DIR", filepath.Join(dataDir, "office-preview")),

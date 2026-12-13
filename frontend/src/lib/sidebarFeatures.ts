@@ -8,10 +8,23 @@
 // 而不是让老用户的侧栏永远少几项。
 import { useSyncExternalStore } from "react";
 
-export type FeatureKey = "models" | "plugins" | "mcp" | "skills" | "schedules" | "usage" | "history";
+export type FeatureKey = "models" | "plugins" | "mcp" | "bots" | "skills" | "schedules" | "usage" | "history";
 
 /** 功能区与「更多」菜单的顺序。 */
-export const FEATURE_KEYS: readonly FeatureKey[] = ["models", "plugins", "mcp", "skills", "schedules", "usage", "history"];
+export const FEATURE_KEYS: readonly FeatureKey[] = ["models", "plugins", "mcp", "bots", "skills", "schedules", "usage", "history"];
+
+/**
+ * 默认收起进「更多」的入口。
+ *
+ * 侧栏功能区已经有 8 项，桌面上还算克制，手机上 8 行入口加工作区列表会把对话
+ * 列表挤到视口之外。这四项使用频率低、又都能从「更多」点开（且能一颗图钉固定
+ * 回来），所以**首次安装**就收起来。
+ *
+ * **只对新用户生效**：用户一旦动过固定偏好（localStorage 里有这份名单），就以
+ * 他存的为准——升级时不能把用户显式固定回来的入口又收回去。判据是「键不存在」，
+ * 见 loadHiddenFeatures。
+ */
+export const DEFAULT_HIDDEN: readonly FeatureKey[] = ["plugins", "skills", "schedules", "usage"];
 
 /** 取消固定的偏好键（值是被隐藏的入口 id 数组）。 */
 const HIDDEN_KEY = "ccweb-sidebar-feature-hidden";
@@ -29,9 +42,12 @@ export function parseHiddenFeatures(raw: unknown): FeatureKey[] {
 export function loadHiddenFeatures(): Set<FeatureKey> {
   try {
     const raw = localStorage.getItem(HIDDEN_KEY);
-    return new Set(raw ? parseHiddenFeatures(JSON.parse(raw)) : []);
+    // 键不存在 = 这个用户还没动过偏好 → 用默认收起名单；
+    // 键存在（哪怕是 `[]`）= 用户已经调过 → 完全按他存的来。
+    if (raw === null) return new Set(DEFAULT_HIDDEN);
+    return new Set(parseHiddenFeatures(JSON.parse(raw)));
   } catch {
-    return new Set();
+    return new Set(DEFAULT_HIDDEN);
   }
 }
 

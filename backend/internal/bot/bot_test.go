@@ -1,0 +1,585 @@
+package bot
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestStoreAddUpdateBindingAndSecretMask(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "bots.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	b, err := s.Add(Bot{ID: "b1", Platform: PlatformDingtalk, Label: "运维群", AppID: "ding123", Secret: "supersecretvalue", Enabled: true})
+	if err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if b.ID != "b1" {
+		t.Fatalf("id = %q", b.ID)
+	}
+	// 同一平台同一 AppID 不能加第二条。
+	if _, err := s.Add(Bot{ID: "b2", Platform: PlatformDingtalk, Label: "重复", AppID: "ding123", Secret: "x"}); err == nil {
+		t.Fatal("重复 AppID 应当报错")
+	}
+
+	// 密钥不回传：Public 只有脱敏串。
+	pub := s.List()[0].Public()
+	if pub.SecretMask == "supersecretvalue" || pub.SecretMask == "" {
+		t.Fatalf("SecretMask = %q，必须脱敏且非空", pub.SecretMask)
+	}
+	if !pub.SecretSet {
+		t.Fatal("SecretSet 应为 true")
+	}
+
+	// 改配置：secret 留空表示不覆盖；默认设置一起写进去。
+	if _, err := s.Update("b1", "新名字", "ding123", "", true, BotDefaults{
+		Workspace: "/w/proj", PermissionMode: "readOnly", Provider: "p", Model: "m", Effort: "high", Mode: "minimal",
+	}); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	got, _ := s.Get("b1")
+	if got.Secret != "supersecretvalue" {
+		t.Fatalf("留空 secret 不该覆盖，得到 %q", got.Secret)
+	}
+	if got.Label != "新名字" {
+		t.Fatalf("label = %q", got.Label)
+	}
+	if got.Defaults.Workspace != "/w/proj" || got.Defaults.PermissionMode != "readOnly" ||
+		got.Defaults.Model != "m" || got.Defaults.Effort != "high" || got.Defaults.Mode != "minimal" {
+		t.Fatalf("默认设置没存下来: %+v", got.Defaults)
+	}
+
+	// 绑定。
+	bind, err := s.Bind("b1", Binding{ChatID: "cid1", Kind: "group", Title: "测试群", Workspace: "/w/proj"})
+	if err != nil {
+		t.Fatalf("Bind: %v", err)
+	}
+	if bind.ID == "" || bind.BotID != "b1" {
+		t.Fatalf("绑定 = %+v", bind)
+	}
+	owner, got2, ok := s.FindByChat("cid1")
+	if !ok || owner.ID != "b1" || got2.Workspace != "/w/proj" {
+		t.Fatalf("FindByChat = %+v %+v %v", owner, got2, ok)
+	}
+	// 首次投递后回填对话：同一个工作区重新保存不能把它清掉。
+	s.SetBindingConversation("b1", "cid1", "group", "测试群", "/w/proj", "conv-1")
+	if _, got3, _ := s.FindByChat("cid1"); got3.ConversationID != "conv-1" {
+		t.Fatalf("回填对话 = %+v", got3)
+	}
+	if _, err := s.Bind("b1", Binding{ChatID: "cid1", Kind: "group", Workspace: "/w/proj"}); err != nil {
+		t.Fatalf("重绑: %v", err)
+	}
+	if n := len(s.List()[0].Bindings); n != 1 {
+		t.Fatalf("绑定条数 = %d，应为 1", n)
+	}
+	if _, got4, _ := s.FindByChat("cid1"); got4.ConversationID != "conv-1" {
+		t.Fatalf("同一工作区重新保存不该丢掉对话: %+v", got4)
+	}
+	// 换工作区：对话要清掉（新项目里那条对话不该继续用）。
+	if _, err := s.Bind("b1", Binding{ChatID: "cid1", Kind: "group", Workspace: "/w/other"}); err != nil {
+		t.Fatalf("改工作区: %v", err)
+	}
+	if _, got5, _ := s.FindByChat("cid1"); got5.ConversationID != "" || got5.Workspace != "/w/other" {
+		t.Fatalf("换工作区后 = %+v", got5)
+	}
+	if got := s.ConversationsInUse(); len(got) != 0 {
+		t.Fatalf("ConversationsInUse = %v", got)
+	}
+
+	// 落盘后重新打开，配置还在、运行态不在。
+	s.SetState("b1", StateOnline, "")
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatalf("重新 Open: %v", err)
+	}
+	list := s2.List()
+	if len(list) != 1 || list[0].Label != "新名字" || len(list[0].Bindings) != 1 {
+		t.Fatalf("重新读回 = %+v", list)
+	}
+	if list[0].State != StateOffline {
+		t.Fatalf("运行态不该落盘，state = %q", list[0].State)
+	}
+
+	// 删除机器人。
+	if err := s2.Remove("b1"); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	if _, ok := s2.Get("b1"); ok {
+		t.Fatal("删除后不该还能读到")
+	}
+	if err := s2.Remove("b1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("删除不存在的应为 ErrNotFound，得到 %v", err)
+	}
+}
+
+func TestStoreRejectsUnknownPlatformAndLongLabel(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "bots.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(Bot{ID: "x", Platform: "telegram", Label: "t", AppID: "a", Secret: "s"}); err == nil {
+		t.Fatal("未知平台应当拒绝")
+	}
+	long := strings.Repeat("名", MaxLabelLen+1)
+	if _, err := s.Add(Bot{ID: "y", Platform: PlatformQQ, Label: long, AppID: "a", Secret: "s"}); err == nil {
+		t.Fatal("超长名称应当拒绝")
+	}
+	if _, err := os.Stat(filepath.Join(t.TempDir(), "bots.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("Open 不该写盘")
+	}
+}
+
+func TestMarkSeenDeduplicatesWithinRetention(t *testing.T) {
+	s, _ := Open(filepath.Join(t.TempDir(), "bots.json"))
+	if !s.MarkSeen("k1", time.Hour) {
+		t.Fatal("首次应为新事件")
+	}
+	if s.MarkSeen("k1", time.Hour) {
+		t.Fatal("重复事件应当被挡住")
+	}
+	if !s.MarkSeen("k1", time.Nanosecond) {
+		t.Fatal("超过保留期后应当算新事件")
+	}
+}
+
+// fakeAdapter 记录 supervisor 是否把消息投进来、有没有回消息。
+type fakeAdapter struct {
+	mu   sync.Mutex
+	runC chan struct{}
+	got  []Inbound
+	sent []string
+}
+
+func (f *fakeAdapter) Run(ctx context.Context, _ Bot, onMsg func(Inbound), onState func(string, string)) error {
+	onState(StateOnline, "")
+	f.runC <- struct{}{}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (f *fakeAdapter) Send(_ context.Context, _ Bot, _ string, _ string, text string, _ string) (string, error) {
+	f.mu.Lock()
+	f.sent = append(f.sent, text)
+	f.mu.Unlock()
+	return "m", nil
+}
+
+func TestSupervisorDispatchesAnyChatWithDefaults(t *testing.T) {
+	dir := t.TempDir()
+	s, _ := Open(filepath.Join(dir, "bots.json"))
+	// **不建绑定**：收到消息就该按机器人的默认设置起对话（用户在平台上把机器人
+	// 拉进群之后不该再回 Web 端配一遍）。
+	if _, err := s.Add(Bot{
+		ID: "b1", Platform: PlatformDingtalk, Label: "运维", AppID: "app", Secret: "sec", Enabled: true,
+		Defaults: BotDefaults{Workspace: "/w/proj", PermissionMode: "readOnly", Provider: "p", Model: "m", Effort: "high", Mode: "minimal"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fa := &fakeAdapter{runC: make(chan struct{}, 1)}
+	registerAdapter(PlatformDingtalk, fa)
+	defer registerAdapter(PlatformDingtalk, dingtalkAdapter{})
+
+	gotC := make(chan DeliverRequest, 3)
+	deliver := &fakeDeliverer{onDeliver: func(req DeliverRequest) (DeliverResult, error) {
+		gotC <- req
+		// 模拟网关首次新建对话：回一个 id，supervisor 要把它记回绑定。
+		return DeliverResult{SessionID: "conv-9", ConversationID: "conv-9", Since: 7}, nil
+	}}
+	sup := NewSupervisor(s, deliver, "", nil)
+
+	// 同一条消息重复推送：只投一次。
+	sup.handleInbound(s.List()[0], Inbound{ChatID: "g-openid", Kind: "group", Title: "运维群", MsgID: "m1", Text: "把服务重启一下"})
+	sup.handleInbound(s.List()[0], Inbound{ChatID: "g-openid", Kind: "group", Title: "运维群", MsgID: "m1", Text: "把服务重启一下"})
+
+	select {
+	case d := <-gotC:
+		if d.ChatID != "g-openid" || d.Text != "把服务重启一下" {
+			t.Fatalf("投递 = %+v", d)
+		}
+		// 默认设置必须整份传到投递请求里：IM 那条路上没有「新对话页」。
+		if d.Workspace != "/w/proj" || d.PermissionMode != "readOnly" || d.Model != "m" || d.Effort != "high" || d.Mode != "minimal" {
+			t.Fatalf("默认设置没带过去 = %+v", d)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("任何聊天都应当被投递")
+	}
+	select {
+	case d := <-gotC:
+		t.Fatalf("重复消息不该再投一次: %+v", d)
+	case <-time.After(50 * time.Millisecond):
+	}
+	if sup.PendingReplies() != 1 {
+		t.Fatalf("待回复条数 = %d，应为 1", sup.PendingReplies())
+	}
+	// 网关回的对话 id 要记回绑定（没有绑定就现建一条），下一轮直接复用。
+	// 工作区留空 = 「跟随机器人默认」（之后改默认，这个群会一起跟过去）。
+	_, bind, ok := s.FindByChat("g-openid")
+	if !ok || bind.ConversationID != "conv-9" || bind.Workspace != "" || bind.Title != "运维群" {
+		t.Fatalf("对话没回填到绑定: %+v %v", bind, ok)
+	}
+	// 第二轮：带上已有的对话 id 继续用它。
+	sup.handleInbound(s.List()[0], Inbound{ChatID: "g-openid", Kind: "group", MsgID: "m2", Text: "再问一句"})
+	select {
+	case d := <-gotC:
+		if d.ConversationID != "conv-9" {
+			t.Fatalf("第二轮没用同一条对话: %+v", d)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("第二轮应当被投递")
+	}
+}
+
+// 绑定只覆盖工作区（「这个群写到另一个项目」），其余默认值仍跟机器人走。
+func TestSupervisorBindingOverridesWorkspaceOnly(t *testing.T) {
+	s, _ := Open(filepath.Join(t.TempDir(), "bots.json"))
+	if _, err := s.Add(Bot{
+		ID: "b1", Platform: PlatformQQ, Label: "QQ", AppID: "a", Secret: "s",
+		Defaults: BotDefaults{Workspace: "/w/default", PermissionMode: "readOnly"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Bind("b1", Binding{ChatID: "g1", Kind: "group", Workspace: "/w/other"}); err != nil {
+		t.Fatal(err)
+	}
+	gotC := make(chan DeliverRequest, 1)
+	sup := NewSupervisor(s, &fakeDeliverer{onDeliver: func(req DeliverRequest) (DeliverResult, error) {
+		gotC <- req
+		return DeliverResult{SessionID: "c", ConversationID: "c"}, nil
+	}}, "", nil)
+	sup.handleInbound(s.List()[0], Inbound{ChatID: "g1", Kind: "group", MsgID: "m1", Text: "hi"})
+	select {
+	case d := <-gotC:
+		if d.Workspace != "/w/other" {
+			t.Fatalf("绑定的工作区没生效: %+v", d)
+		}
+		if d.PermissionMode != "readOnly" {
+			t.Fatalf("权限档位应当仍跟机器人走: %+v", d)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("应当被投递")
+	}
+}
+
+// 没有默认工作区：不投递，并且回一句原因（否则用户在群里干等）。
+func TestSupervisorWithoutWorkspaceReplies(t *testing.T) {
+	s, _ := Open(filepath.Join(t.TempDir(), "bots.json"))
+	if _, err := s.Add(Bot{ID: "b1", Platform: PlatformDingtalk, Label: "运维", AppID: "app", Secret: "sec"}); err != nil {
+		t.Fatal(err)
+	}
+	fa := &fakeAdapter{runC: make(chan struct{}, 1)}
+	registerAdapter(PlatformDingtalk, fa)
+	defer registerAdapter(PlatformDingtalk, dingtalkAdapter{})
+
+	delivered := make(chan struct{}, 1)
+	sup := NewSupervisor(s, &fakeDeliverer{onDeliver: func(DeliverRequest) (DeliverResult, error) {
+		delivered <- struct{}{}
+		return DeliverResult{}, nil
+	}}, "", nil)
+	sup.handleInbound(s.List()[0], Inbound{ChatID: "c1", Kind: "group", MsgID: "m1", Text: "hi"})
+	select {
+	case <-delivered:
+		t.Fatal("没有工作区时不该投递")
+	case <-time.After(200 * time.Millisecond):
+	}
+	// sendError 是异步的：等它把话发出去。
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		fa.mu.Lock()
+		n := len(fa.sent)
+		fa.mu.Unlock()
+		if n > 0 {
+			fa.mu.Lock()
+			msg := fa.sent[0]
+			fa.mu.Unlock()
+			if !strings.Contains(msg, "工作区") {
+				t.Fatalf("回复没说清原因: %q", msg)
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("没有工作区时应当回一句原因")
+}
+
+type fakeDeliverer struct {
+	onDeliver func(req DeliverRequest) (DeliverResult, error)
+}
+
+func (d *fakeDeliverer) DeliverToChat(_ context.Context, req DeliverRequest) (DeliverResult, error) {
+	if d.onDeliver != nil {
+		return d.onDeliver(req)
+	}
+	return DeliverResult{SessionID: req.ConversationID, ConversationID: req.ConversationID}, nil
+}
+func (d *fakeDeliverer) OnTurnEnd(func(string)) {}
+
+func TestQQMessageBodyUsesPassiveReply(t *testing.T) {
+	// 被动回复（带 msg_id）与主动消息是两条完全不同的配额：不带 msg_id 时机器人在
+	// 群里根本发不出去（没有主动消息额度），而那个错误只会写进日志、界面上什么都
+	// 看不到。这条断言就是防它被顺手改掉。
+	body := qqMessageBody("答案", "msg-42")
+	if body["msg_id"] != "msg-42" {
+		t.Fatalf("没带 msg_id（会变成主动消息）: %v", body)
+	}
+	if body["content"] != "答案" || body["msg_type"] != 0 {
+		t.Fatalf("body = %v", body)
+	}
+	// 没有原消息（例如诊断用的主动推送）时不带 msg_id，而不是带空串。
+	if _, ok := qqMessageBody("x", "")["msg_id"]; ok {
+		t.Fatal("没有 replyTo 时不该出现 msg_id 字段")
+	}
+}
+
+func TestQQInboundNormalizesMentions(t *testing.T) {
+	raw, _ := json.Marshal(map[string]any{
+		"id":           "msg1",
+		"content":      "<@!123> 帮我看看日志",
+		"timestamp":    "1700000000000",
+		"group_openid": "g1",
+	})
+	in, ok := qqInboundOf("b1", "GROUP_AT_MESSAGE_CREATE", raw)
+	if !ok {
+		t.Fatal("应当解析出消息")
+	}
+	if in.ChatID != "g1" || in.Kind != "group" || in.Text != "帮我看看日志" {
+		t.Fatalf("in = %+v", in)
+	}
+	if in.At.UnixMilli() != 1700000000000 {
+		t.Fatalf("时间 = %v", in.At)
+	}
+
+	raw2, _ := json.Marshal(map[string]any{
+		"id":      "msg2",
+		"content": "单聊消息",
+		"author":  map[string]string{"user_openid": "u1"},
+	})
+	in2, ok := qqInboundOf("b1", "C2C_MESSAGE_CREATE", raw2)
+	if !ok || in2.ChatID != "u1" || in2.Kind != "single" {
+		t.Fatalf("单聊 = %+v %v", in2, ok)
+	}
+}
+
+// 事件解析的边界：这些是「看起来收到了、其实没收到」的几种情况。任何一条漏判都会
+// 变成「群里有人 @ 了机器人但它一声不吭」，而日志里什么都看不出来。
+func TestQQInboundEdgeCases(t *testing.T) {
+	encode := func(v map[string]any) json.RawMessage {
+		b, _ := json.Marshal(v)
+		return b
+	}
+
+	cases := []struct {
+		name  string
+		event string
+		data  json.RawMessage
+		want  bool
+	}{
+		{
+			name:  "只 @ 了机器人、正文为空：不投递（没有可回答的话）",
+			event: "GROUP_AT_MESSAGE_CREATE",
+			data:  encode(map[string]any{"id": "m", "content": "<@!123>", "group_openid": "g1"}),
+			want:  false,
+		},
+		{
+			name:  "没有 group_openid：不投递（不知道该回哪个群）",
+			event: "GROUP_AT_MESSAGE_CREATE",
+			data:  encode(map[string]any{"id": "m", "content": "在吗"}),
+			want:  false,
+		},
+		{
+			name:  "没有消息 id：不投递（去重与被动回复都要它）",
+			event: "C2C_MESSAGE_CREATE",
+			data:  encode(map[string]any{"content": "在吗", "author": map[string]string{"user_openid": "u1"}}),
+			want:  false,
+		},
+		{
+			name:  "不认识的事件类型：不投递（例如频道消息，我们没订阅）",
+			event: "AT_MESSAGE_CREATE",
+			data:  encode(map[string]any{"id": "m", "content": "hi", "channel_id": "c1"}),
+			want:  false,
+		},
+		{
+			name:  "正文不是 JSON：不投递而不是 panic",
+			event: "GROUP_AT_MESSAGE_CREATE",
+			data:  json.RawMessage(`not json`),
+			want:  false,
+		},
+		{
+			name:  "多个连续 @：全部去掉",
+			event: "GROUP_AT_MESSAGE_CREATE",
+			data:  encode(map[string]any{"id": "m", "content": "<@!1> <@!2> 看下磁盘", "group_openid": "g1"}),
+			want:  true,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			in, ok := qqInboundOf("b1", c.event, c.data)
+			if ok != c.want {
+				t.Fatalf("ok = %v，want %v（in = %+v）", ok, c.want, in)
+			}
+			if ok && c.name == "多个连续 @：全部去掉" && in.Text != "看下磁盘" {
+				t.Fatalf("正文 = %q", in.Text)
+			}
+		})
+	}
+}
+
+// 钉钉的 conversationType：只有 "2" 是群聊，其余（含空）按单聊。
+// 判错会把群消息当成单聊发回去——钉钉那边直接报参数错，用户看到的是「机器人不回复」。
+func TestDingtalkConversationType(t *testing.T) {
+	if dingtalkKind("2") != "group" {
+		t.Fatal("conversationType=2 应当是群聊")
+	}
+	for _, v := range []string{"1", "", "3"} {
+		if dingtalkKind(v) != "single" {
+			t.Fatalf("conversationType=%q 应当按单聊", v)
+		}
+	}
+}
+
+// 回复过长要截断并标一句说明，而不是让平台拒收（QQ 单条有长度上限）。
+func TestReplyTruncated(t *testing.T) {
+	fa := &fakeAdapter{runC: make(chan struct{}, 1)}
+	registerAdapter(PlatformDingtalk, fa)
+	defer registerAdapter(PlatformDingtalk, dingtalkAdapter{})
+
+	s, _ := Open(filepath.Join(t.TempDir(), "bots.json"))
+	sup := NewSupervisor(s, &fakeDeliverer{}, "", nil)
+	long := strings.Repeat("答", replyMax+50)
+	sup.sendReply(pendingReply{bot: Bot{Platform: PlatformDingtalk}, chatID: "c", kind: "group"}, long)
+
+	fa.mu.Lock()
+	defer fa.mu.Unlock()
+	if len(fa.sent) != 1 {
+		t.Fatalf("应当发出一条，实际 %d", len(fa.sent))
+	}
+	msg := fa.sent[0]
+	if !strings.Contains(msg, "已截断") {
+		t.Fatal("截断后没有说明")
+	}
+	// 截断后仍要明显短于原文（正文上限 + 那句说明）。
+	if len([]rune(msg)) > replyMax+40 {
+		t.Fatalf("截断后仍太长: %d", len([]rune(msg)))
+	}
+}
+
+func TestDingtalkMessageParsing(t *testing.T) {
+	data := map[string]any{
+		"conversationId":    "cidA",
+		"conversationType":  "2",
+		"conversationTitle": "运维群",
+		"msgId":             "msgX",
+		"msgtype":           "text",
+		"text":              map[string]string{"content": "@机器人 看下磁盘"},
+		"createAt":          1700000000000,
+	}
+	raw, _ := json.Marshal(data)
+	var m dingtalkMessage
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.ConversationType != "2" || m.MsgID != "msgX" || m.Text.Content != "@机器人 看下磁盘" {
+		t.Fatalf("m = %+v", m)
+	}
+	if got := trimLeadingAt(m.Text.Content); got != "看下磁盘" {
+		t.Fatalf("trimLeadingAt = %q", got)
+	}
+}
+
+// 默认设置的收敛规则：脏值不该让整条配置存不进去，但也不能原样留着。
+func TestNormalizeDefaults(t *testing.T) {
+	cases := []struct {
+		name string
+		in   BotDefaults
+		want BotDefaults
+	}{
+		{
+			name: "两端空白去掉",
+			in:   BotDefaults{Workspace: "  /w/a  ", PermissionMode: " readOnly ", Model: " m ", Provider: " p ", Effort: " high "},
+			want: BotDefaults{Workspace: "/w/a", PermissionMode: "readOnly", Model: "m", Provider: "p", Effort: "high"},
+		},
+		{
+			// 只认 minimal，其余（含 standard）一律记空 = 标准模式。
+			name: "未知会话模式记空",
+			in:   BotDefaults{Mode: "standard"},
+			want: BotDefaults{},
+		},
+		{
+			name: "minimal 保留",
+			in:   BotDefaults{Mode: "minimal"},
+			want: BotDefaults{Mode: "minimal"},
+		},
+		{
+			// 没有模型就谈不上「哪一家 / 哪一档推理」：留着会变成悬空 provider。
+			name: "没有模型时清掉 provider 与 effort",
+			in:   BotDefaults{Provider: "p", Effort: "high"},
+			want: BotDefaults{},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := normalizeDefaults(c.in); got != c.want {
+				t.Fatalf("normalizeDefaults(%+v) = %+v，want %+v", c.in, got, c.want)
+			}
+		})
+	}
+}
+
+// 默认工作区必须是绝对路径：相对路径会在起会话时按 ccweb 自己的 cwd 解析，
+// 变成「机器人写进了意料之外的目录」。
+func TestAddRejectsRelativeWorkspace(t *testing.T) {
+	s, _ := Open(filepath.Join(t.TempDir(), "bots.json"))
+	if _, err := s.Add(Bot{
+		ID: "b1", Platform: PlatformQQ, Label: "QQ", AppID: "a", Secret: "s",
+		Defaults: BotDefaults{Workspace: "relative/dir"},
+	}); err == nil {
+		t.Fatal("相对路径的默认工作区应当拒绝")
+	}
+	// 绝对路径正常存下来。
+	if _, err := s.Add(Bot{
+		ID: "b2", Platform: PlatformQQ, Label: "QQ2", AppID: "b", Secret: "s",
+		Defaults: BotDefaults{Workspace: "/w/abs"},
+	}); err != nil {
+		t.Fatalf("绝对路径应当接受: %v", err)
+	}
+}
+
+// 同一个聊天不能同时绑到两条机器人（两个机器人抢一个群，回哪边都不对）。
+func TestBindRejectsChatOwnedByAnotherBot(t *testing.T) {
+	s, _ := Open(filepath.Join(t.TempDir(), "bots.json"))
+	for _, id := range []string{"b1", "b2"} {
+		if _, err := s.Add(Bot{ID: id, Platform: PlatformQQ, Label: id, AppID: id, Secret: "s"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Bind("b1", Binding{ChatID: "g1", Kind: "group", Workspace: "/w/a"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Bind("b2", Binding{ChatID: "g1", Kind: "group", Workspace: "/w/a"}); err == nil {
+		t.Fatal("跨机器人抢同一个聊天应当拒绝")
+	}
+}
+
+// 绑定上限：这个表能被平台事件自动写（SetBindingConversation），没有上限就是
+// 「被拉进很多群之后配置无限增长」。
+func TestSetBindingConversationStopsAtLimit(t *testing.T) {
+	s, _ := Open(filepath.Join(t.TempDir(), "bots.json"))
+	if _, err := s.Add(Bot{ID: "b1", Platform: PlatformQQ, Label: "QQ", AppID: "a", Secret: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < MaxBindings+5; i++ {
+		s.SetBindingConversation("b1", "chat-"+string(rune('a'+i%26))+string(rune('0'+i/26)), "group", "t", "", "conv-"+string(rune('a'+i%26))+string(rune('0'+i/26)))
+	}
+	if n := len(s.List()[0].Bindings); n > MaxBindings {
+		t.Fatalf("绑定条数 = %d，超过上限 %d", n, MaxBindings)
+	}
+}

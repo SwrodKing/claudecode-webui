@@ -1,0 +1,316 @@
+// 钉钉企业内部机器人的 Stream 模式适配器。
+//
+// 协议（open-dingtalk.github.io 的「协议描述」）分三步：
+//  1. POST https://api.dingtalk.com/v1.0/gateway/connections/open
+//     {clientId, clientSecret, subscriptions:[{topic:"/v1.0/im/bot/messages/get",type:"CALLBACK"},
+//     {topic:"*",type:"EVENT"}]} → {endpoint, ticket}
+//  2. 用 endpoint + "?ticket=..." 连 WebSocket，收到 {type:"SYSTEM", headers:{topic:"ping"},
+//     data:"{\"opaque\":...}"} 时原样回一个 code:200 的 data{"opaque":同值}；
+//     topic:"disconnect" 表示服务端要断开（回应后我们会收到 EOF，Run 返回 nil）。
+//  3. CALLBACK 推送的 data 是**一个 JSON 字符串**，里面是机器人消息回调；
+//     收到后回 ACK（code:200 + messageId 不再随 data 下发）。
+//
+// 发消息走 OpenAPI `POST https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend`
+// （单聊）与 `/v1.0/robot/groupMessages/send`（群聊）。两者都需要 access_token：
+// `POST https://api.dingtalk.com/v1.0/oauth2/accessToken` {appKey, appSecret}。
+package bot
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	dingtalkGatewayOpen = "https://api.dingtalk.com/v1.0/gateway/connections/open"
+	dingtalkOAuth       = "https://api.dingtalk.com/v1.0/oauth2/accessToken"
+	dingtalkGroupSend   = "https://api.dingtalk.com/v1.0/robot/groupMessages/send"
+	dingtalkBotTopic    = "/v1.0/im/bot/messages/get"
+)
+
+type dingtalkAdapter struct{}
+
+func init() { registerAdapter(PlatformDingtalk, dingtalkAdapter{}) }
+
+var dingtalkHTTP = &http.Client{Timeout: 30 * time.Second}
+
+type dingtalkTicket struct {
+	Endpoint string `json:"endpoint"`
+	Ticket   string `json:"ticket"`
+}
+
+// dingtalkFrame 是 Stream 通道上的推送与响应共用的信封。
+type dingtalkFrame struct {
+	SpecVersion string            `json:"specVersion,omitempty"`
+	Type        string            `json:"type,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
+	Data        string            `json:"data,omitempty"`
+	Code        int               `json:"code,omitempty"`
+	Message     string            `json:"message,omitempty"`
+}
+
+// dingtalkMessage 是 `/v1.0/im/bot/messages/get` 回调里的 data（只取用得到的字段）。
+type dingtalkMessage struct {
+	ConversationID    string `json:"conversationId"`
+	ConversationType  string `json:"conversationType"` // "1" 单聊，"2" 群聊
+	ConversationTitle string `json:"conversationTitle"`
+	MsgID             string `json:"msgId"`
+	SenderNick        string `json:"senderNick"`
+	MsgType           string `json:"msgtype"`
+	Text              struct {
+		Content string `json:"content"`
+	} `json:"text"`
+	CreateAt int64 `json:"createAt"`
+}
+
+func (dingtalkAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onState func(state, lastErr string)) error {
+	onState(StateConnecting, "")
+	body := map[string]any{
+		"clientId":     b.AppID,
+		"clientSecret": b.Secret,
+		"subscriptions": []map[string]string{
+			{"topic": "*", "type": "EVENT"},
+			{"topic": dingtalkBotTopic, "type": "CALLBACK"},
+		},
+		"ua": "ccweb-dsh-bot/1.0",
+	}
+	raw, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, dingtalkGatewayOpen, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := dingtalkHTTP.Do(req)
+	if err != nil {
+		return fmt.Errorf("bot/dingtalk: 注册连接: %w", err)
+	}
+	defer resp.Body.Close()
+	ticketBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("bot/dingtalk: 注册连接被拒（%s）: %s", resp.Status, truncate(string(ticketBody), 200))
+	}
+	var tk dingtalkTicket
+	if err := json.Unmarshal(ticketBody, &tk); err != nil || tk.Endpoint == "" || tk.Ticket == "" {
+		return fmt.Errorf("bot/dingtalk: 连接凭证无法解析: %s", truncate(string(ticketBody), 200))
+	}
+	sep := "?"
+	if strings.Contains(tk.Endpoint, "?") {
+		sep = "&"
+	}
+	ws, err := dialWebSocket(tk.Endpoint+sep+"ticket="+tk.Ticket, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	defer ws.Close()
+	onState(StateOnline, "")
+
+	// 连接上的读循环：每条推送处理完立即回 ACK（fire-and-forget 也不受影响）。
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ws.SetReadDeadline(time.Now().Add(90 * time.Second))
+		op, payload, err := ws.ReadMessage(1 << 20)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("bot/dingtalk: 读推送: %w", err)
+		}
+		switch op {
+		case 0x1, 0x2:
+		case 0x8:
+			return nil
+		case 0x9:
+			// ping 帧：回 pong 即可。
+			_ = ws.WriteText(nil)
+			continue
+		default:
+			continue
+		}
+		var frame dingtalkFrame
+		if err := json.Unmarshal(payload, &frame); err != nil {
+			continue
+		}
+		topic := frame.Headers["topic"]
+		switch {
+		case frame.Type == "SYSTEM" && topic == "ping":
+			var ping struct {
+				Opaque string `json:"opaque"`
+			}
+			_ = json.Unmarshal([]byte(frame.Data), &ping)
+			data, _ := json.Marshal(map[string]string{"opaque": ping.Opaque})
+			ack := dingtalkFrame{Code: 200, Headers: map[string]string{"contentType": "application/json", "messageId": frame.Headers["messageId"]}, Message: "OK", Data: string(data)}
+			raw, _ := json.Marshal(ack)
+			_ = ws.WriteText(raw)
+			continue
+		case frame.Type == "SYSTEM" && topic == "disconnect":
+			// 平台要断：回应后等它关 TCP，这里直接返回 nil，让 supervisor 重连。
+			return nil
+		case frame.Type == "CALLBACK" && topic == dingtalkBotTopic:
+			var m dingtalkMessage
+			if err := json.Unmarshal([]byte(frame.Data), &m); err != nil || m.MsgID == "" {
+				continue
+			}
+			kind := dingtalkKind(m.ConversationType)
+			text := strings.TrimSpace(m.Text.Content)
+			// 群聊消息在平台侧已经要求 @机器人，但正文里可能仍带 @名字 前缀，
+			// 去掉首个 @xxx（协议不保证，按「有就去」处理）。
+			text = trimLeadingAt(text)
+			if text != "" {
+				onMsg(Inbound{
+					ChatID: m.ConversationID,
+					Kind:   kind,
+					Title:  firstNonEmpty(m.ConversationTitle, m.SenderNick),
+					MsgID:  m.MsgID,
+					Text:   text,
+					At:     time.UnixMilli(m.CreateAt),
+				})
+			}
+			data, _ := json.Marshal(map[string]any{"response": nil})
+			ack := dingtalkFrame{Code: 200, Headers: map[string]string{"contentType": "application/json", "messageId": frame.Headers["messageId"]}, Message: "OK", Data: string(data)}
+			raw, _ := json.Marshal(ack)
+			_ = ws.WriteText(raw)
+		}
+	}
+}
+
+// Send 用机器人身份往聊天发一条 markdown 消息。
+//
+// replyTo 用不上：钉钉的回调是 fire-and-forget，发消息按 openConversationId 定位，
+// 没有「被动回复」这个概念（也就没有被动回复才有的配额限制）。
+func (dingtalkAdapter) Send(ctx context.Context, b Bot, chatID, kind, text, _ string) (string, error) {
+	token, err := dingtalkAccessToken(ctx, b)
+	if err != nil {
+		return "", err
+	}
+	// 群聊走 groupMessages/send（robotCode + openConversationId），单聊同样走它：
+	// 钉钉的「企业内部机器人」单聊也是以 openConversationId 定位的。
+	body := map[string]any{
+		"robotCode":          b.AppID,
+		"openConversationId": chatID,
+		"msgKey":             "sampleMarkdown",
+		"msgParam":           mustJSON(map[string]string{"title": "Claude Code", "text": dingtalkMarkdown(text)}),
+	}
+	raw, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, dingtalkGroupSend, bytes.NewReader(raw))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-acs-dingtalk-access-token", token)
+	resp, err := dingtalkHTTP.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("bot/dingtalk: 发送: %w", err)
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode/100 != 2 {
+		return "", fmt.Errorf("bot/dingtalk: 发送被拒（%s）: %s", resp.Status, truncate(string(out), 200))
+	}
+	var sent struct {
+		ProcessQueryKey string `json:"processQueryKey"`
+	}
+	_ = json.Unmarshal(out, &sent)
+	return sent.ProcessQueryKey, nil
+}
+
+var dingtalkTokens = struct {
+	sync.Mutex
+	cache map[string]cachedToken
+}{cache: map[string]cachedToken{}}
+
+type cachedToken struct {
+	token string
+	exp   time.Time
+}
+
+func dingtalkAccessToken(ctx context.Context, b Bot) (string, error) {
+	key := b.AppID + "\x00" + b.Secret
+	dingtalkTokens.Lock()
+	if t, ok := dingtalkTokens.cache[key]; ok && time.Now().Before(t.exp) {
+		dingtalkTokens.Unlock()
+		return t.token, nil
+	}
+	dingtalkTokens.Unlock()
+
+	raw, _ := json.Marshal(map[string]string{"appKey": b.AppID, "appSecret": b.Secret})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, dingtalkOAuth, bytes.NewReader(raw))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := dingtalkHTTP.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("bot/dingtalk: 换取 access_token: %w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("bot/dingtalk: 换取 access_token 被拒（%s）: %s", resp.Status, truncate(string(body), 200))
+	}
+	var t struct {
+		AccessToken string `json:"accessToken"`
+		ExpireIn    int    `json:"expireIn"`
+	}
+	if err := json.Unmarshal(body, &t); err != nil || t.AccessToken == "" {
+		return "", fmt.Errorf("bot/dingtalk: access_token 无法解析: %s", truncate(string(body), 200))
+	}
+	ttl := time.Duration(t.ExpireIn) * time.Second
+	if ttl <= 0 {
+		ttl = time.Hour
+	}
+	// 提前 2 分钟过期：发送途中过期会让用户看到一次「发不出去」，而重试的成本更高。
+	exp := time.Now().Add(ttl - 2*time.Minute)
+	dingtalkTokens.Lock()
+	dingtalkTokens.cache[key] = cachedToken{token: t.AccessToken, exp: exp}
+	dingtalkTokens.Unlock()
+	return t.AccessToken, nil
+}
+
+// dingtalkMarkdown 把模型输出包成钉钉 markdown。钉钉的 markdown 只支持子集，
+// 这里不重写正文：标题与表格在钉钉那边会被降级显示，但代码块能正常渲染。
+func dingtalkMarkdown(text string) string {
+	return text
+}
+
+// dingtalkKind 把回调里的 conversationType 折成 group / single。
+//
+// 只有 "2" 是群聊，其余（含空串）按单聊：判错会把群消息当单聊发回去，钉钉那边
+// 直接报参数错，用户看到的是「机器人不回复」。
+func dingtalkKind(conversationType string) string {
+	if conversationType == "2" {
+		return "group"
+	}
+	return "single"
+}
+
+func trimLeadingAt(s string) string {
+	if !strings.HasPrefix(s, "@") {
+		return s
+	}
+	if i := strings.IndexAny(s, " 　"); i >= 0 {
+		return strings.TrimSpace(s[i+1:])
+	}
+	return s
+}
+
+func mustJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}

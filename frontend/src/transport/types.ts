@@ -1535,3 +1535,61 @@ export interface RuntimePython {
   venv_installed: boolean;
   size_bytes: number;
 }
+
+/** IM 机器人（BOT 页）：钉钉 / QQ 官方机器人。 */
+/** 机器人收到消息时，新对话用的默认设置。 */
+export interface BotDefaults {
+  /** 默认工作区（绝对路径，必须已授权）。空 = 还没配好，收到消息会回一句提示。 */
+  workspace?: string;
+  /** 默认权限档位；空 = 沿用设置里的全局默认。 */
+  permission_mode?: string;
+  provider?: string;
+  model?: string;
+  /** 推理等级；空 = 默认。 */
+  effort?: string;
+  /** 会话模式（standard / minimal）；空 = standard。 */
+  mode?: string;
+}
+
+/** 收到过消息的聊天（后端自动记下来，用户不用填 openid）。 */
+export interface BotBinding {
+  id: string;
+  bot_id: string;
+  /** 平台侧聊天 id（钉钉 conversationId / QQ 的 group_openid 或 user_openid）。 */
+  chat_id: string;
+  /** group / single。 */
+  kind: string;
+  /** 平台上的聊天名（群名或对方昵称），只用于展示。 */
+  title?: string;
+  /** 这条聊天单独指定的工作区（覆盖机器人默认）；空 = 用默认。 */
+  workspace?: string;
+  /** 机器人自己建的那条对话，首次投递后才有。 */
+  conversation_id?: string;
+  created_at: string;
+}
+
+export interface BotInfo {
+  id: string;
+  /** dingtalk / qq。 */
+  platform: string;
+  label: string;
+  app_id: string;
+  /** 密钥是否已设置。密钥本身**永远不回传**。 */
+  secret_set: boolean;
+  /** 脱敏串，只用于判断「有没有变」。 */
+  secret_mask?: string;
+  enabled: boolean;
+  /** connecting / online / offline / error。 */
+  state: string;
+  last_error?: string;
+  last_active?: string;
+  /** 收到消息时新对话用的默认设置。 */
+  defaults: BotDefaults;
+  bindings: BotBinding[];
+}
+
+export interface BotsPayload {
+  bots: BotInfo[];
+  /** 后端支持接入的平台 id。 */
+  platforms: string[];
+}

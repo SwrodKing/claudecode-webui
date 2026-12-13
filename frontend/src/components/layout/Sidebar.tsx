@@ -47,6 +47,7 @@ import { StateDot } from "../common/StateDot";
 import {
   BrandMark,
   IconArchive,
+  IconBot,
   IconChevronDown,
   IconChevronUp,
   IconChevronRight,
@@ -346,12 +347,14 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
 
   const archivedCount = conversations.filter((c) => c.archived).length;
 
-  // 功能区入口（对齐 DSH）：模型 / 插件 / MCP / 技能中心 / 自动化任务 / 历史记录。
+  // 功能区入口（对齐 DSH）：模型 / 插件 / MCP / BOT / 技能中心 / 自动化任务 / 用量 / 历史记录。
+  // 插件 / 技能中心 / 自动化任务 / 用量默认收进「更多」（见 lib/sidebarFeatures.DEFAULT_HIDDEN）。
   // 每一项都能从「更多」里取消固定，取消后同时从展开态与收起态消失。
   const featureEntries: FeatureEntry[] = [
     { key: "models", label: t("模型", "Models"), icon: (size) => <IconSpark size={size} />, onClick: () => onOpenFeature("models") },
     { key: "plugins", label: t("插件", "Plugins"), icon: (size) => <IconPlugin size={size} />, onClick: () => onOpenFeature("plugins") },
     { key: "mcp", label: "MCP", icon: (size) => <IconGlobe size={size} />, onClick: () => onOpenFeature("mcp") },
+    { key: "bots", label: "BOT", icon: (size) => <IconBot size={size} />, onClick: () => onOpenFeature("bots") },
     { key: "skills", label: t("技能中心", "Skills"), icon: (size) => <IconWrench size={size} />, onClick: () => onOpenFeature("skills") },
     { key: "schedules", label: t("自动化任务", "Automations"), icon: (size) => <IconClock size={size} />, onClick: () => onOpenFeature("schedules") },
     { key: "usage", label: t("用量", "Usage"), icon: (size) => <IconGauge size={size} />, onClick: () => onOpenFeature("usage") },

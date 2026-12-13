@@ -379,6 +379,19 @@ export function IconSubagent(props: Props) {
   );
 }
 
+/** 机器人（BOT 页）：一个方头 + 两根天线 + 两只眼睛。 */
+export function IconBot(props: Props) {
+  return (
+    <Svg {...props}>
+      <rect x="4" y="7.5" width="16" height="11.5" rx="3" />
+      <path d="M12 7.5V4.5" />
+      <circle cx="12" cy="3.5" r="1" />
+      <circle cx="9" cy="13" r="1.1" fill="currentColor" stroke="none" />
+      <circle cx="15" cy="13" r="1.1" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}
+
 export function IconShield(props: Props) {
   return (
     <Svg {...props}>

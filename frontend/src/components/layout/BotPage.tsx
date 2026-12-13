@@ -1,0 +1,760 @@
+// BOT 页：把钉钉 / QQ 官方机器人接到工作区上。
+//
+// 一页两块，顺序就是使用者的路径：
+//   1. 机器人：平台 + AppID + 密钥 + **默认对话设置**（工作区 / 权限 / 模型 / 推理等级）；
+//   2. 已接入的聊天：机器人收到过消息的群与单聊，列出它们各自用的对话。
+//
+// **不需要手填任何 openid**：chat id 由平台事件带进来（QQ 的 group_openid 只能从
+// 收到的消息里拿，钉钉的 conversationId 也一样）。用户在平台上把机器人拉进群、
+// @ 它一下，我们就拿到了 id，并按机器人配置里的默认值起对话——那条路上没有
+// 「新对话页」，所以工作区与权限档位必须在配置机器人时先选好。
+//
+// 三件必须让用户看见的事实：
+//   1. 密钥只写不回显（列表里只有脱敏串与「已设置」）；
+//   2. 机器人要的平台权限在平台后台申请（钉钉：企业内机器人收发消息；QQ：群/单聊事件），
+//      这里连不上时把平台的错误原样摆出来；
+//   3. 改完配置会立刻按新配置重连，不用重启 ccweb。
+import { useEffect, useMemo, useState } from "react";
+import { NO_AUTOFILL } from "../../lib/autofill";
+import { useLocale, useT } from "../../lib/i18n";
+import { useBotsStore } from "../../store/useBotsStore";
+import { useAppStore } from "../../store/useAppStore";
+import { conversationTitle, permissionLabel } from "../../lib/labels";
+import { chatDisplayName, maskChatID } from "../../lib/chatIds";
+import {
+  EFFORT_DEFAULT,
+  effortChoices,
+  effortName,
+  findOption,
+  modelOptionsFromSettings,
+} from "../../lib/providerForm";
+import { isDangerousPermissionMode, permissionModeOptionsFor } from "../../lib/permissionModes";
+import type { BotBinding, BotDefaults, BotInfo } from "../../transport/types";
+import { Button } from "../common/Button";
+import { Dialog } from "../common/Dialog";
+import { Select } from "../common/Select";
+import { Switch } from "../common/Switch";
+import { askConfirm } from "../common/SystemDialogs";
+import { IconAlert, IconBot, IconPlus, IconRefresh, IconTrash } from "../common/Icons";
+import { PageShell } from "./FeaturePage";
+import { SETTINGS_PANE_FLEX } from "./settings/SettingsSurface";
+import { Section, SETTINGS_INPUT } from "./settings/Section";
+
+const PLATFORM_LABEL: Record<string, { zh: string; en: string }> = {
+  dingtalk: { zh: "钉钉", en: "DingTalk" },
+  qq: { zh: "QQ", en: "QQ" },
+};
+
+const STATE_LABEL: Record<string, { zh: string; en: string }> = {
+  online: { zh: "已连接", en: "Connected" },
+  connecting: { zh: "连接中", en: "Connecting" },
+  offline: { zh: "未连接", en: "Offline" },
+  error: { zh: "连接失败", en: "Error" },
+};
+
+interface Draft {
+  platform: string;
+  label: string;
+  app_id: string;
+  secret: string;
+  enabled: boolean;
+  defaults: BotDefaults;
+}
+
+const EMPTY: Draft = {
+  platform: "dingtalk",
+  label: "",
+  app_id: "",
+  secret: "",
+  enabled: true,
+  defaults: {},
+};
+
+/** 「给某个聊天换工作区」的表单状态。 */
+interface BindTarget {
+  botID: string;
+  botLabel: string;
+  chatID: string;
+  kind: string;
+  title: string;
+  workspace: string;
+}
+
+export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpenSidebar?: () => void }) {
+  const t = useT();
+  const locale = useLocale();
+  const data = useBotsStore((s) => s.data);
+  const error = useBotsStore((s) => s.error);
+  const busy = useBotsStore((s) => s.busy);
+  const load = useBotsStore((s) => s.load);
+  const remove = useBotsStore((s) => s.remove);
+  const update = useBotsStore((s) => s.update);
+
+  const conversations = useAppStore((s) => s.conversations);
+  const workspaces = useAppStore((s) => s.workspaces);
+  const currentWorkspace = useAppStore((s) => s.currentWorkspace);
+  const settings = useAppStore((s) => s.settings);
+  const refreshConversations = useAppStore((s) => s.refreshConversations);
+
+  /** null = 关；Draft = 新增 / 编辑机器人。 */
+  const [editing, setEditing] = useState<Draft | null>(null);
+  const [editID, setEditID] = useState<string | null>(null);
+  /** 正在给哪个聊天改工作区。 */
+  const [binding, setBinding] = useState<BindTarget | null>(null);
+
+  useEffect(() => {
+    void load();
+    if (conversations.length === 0) void refreshConversations();
+  }, [load, refreshConversations, conversations.length]);
+
+  // 连接状态是后端实时算的：页面开着时每 5 秒拉一次，别让「已连接」变成一张旧照片。
+  // 新出现的聊天（有人在群里 @ 了机器人）也会跟着冒出来。
+  useEffect(() => {
+    const timer = window.setInterval(() => void load(), 5000);
+    return () => window.clearInterval(timer);
+  }, [load]);
+
+  const workspaceOptions = useMemo(() => {
+    const list = Array.isArray(workspaces) ? workspaces : [];
+    if (list.length === 0) return [{ value: currentWorkspace, label: currentWorkspace }];
+    return list.map((w) => ({ value: w.path, label: w.name || w.path }));
+  }, [workspaces, currentWorkspace]);
+
+  const modelOptions = useMemo(() => modelOptionsFromSettings(settings), [settings]);
+
+  const openNew = () => {
+    setEditID(null);
+    setEditing({
+      ...EMPTY,
+      platform: data.platforms[0] ?? "dingtalk",
+      // 默认工作区预填当前工作区：用户来配机器人时几乎总是想接手上这个项目。
+      defaults: { workspace: workspaceOptions[0]?.value ?? currentWorkspace },
+    });
+  };
+  const openEdit = (b: BotInfo) => {
+    setEditID(b.id);
+    setEditing({
+      platform: b.platform,
+      label: b.label,
+      app_id: b.app_id,
+      secret: "",
+      enabled: b.enabled,
+      defaults: { ...b.defaults },
+    });
+  };
+
+  const submit = async () => {
+    if (!editing) return;
+    const ok = editID ? await update(editID, editing) : await useBotsStore.getState().create(editing);
+    if (ok) setEditing(null);
+  };
+
+  const askDelete = async (b: BotInfo) => {
+    const confirmed = await askConfirm({
+      title: t("删除机器人", "Delete bot"),
+      message: t(
+        `会停止「${b.label}」的连接，并删掉它的全部聊天绑定；平台那边的应用不会被改动。已经建出来的对话留在列表里。`,
+        `This stops "${b.label}" and removes all its chat bindings. The platform-side app is left untouched, and conversations already created stay in the list.`,
+      ),
+      confirmText: t("删除", "Delete"),
+      danger: true,
+    });
+    if (confirmed) await remove(b.id);
+  };
+
+  /** 改某个聊天的工作区（覆盖机器人默认）。 */
+  const editBinding = (b: BotInfo, bind: BotBinding) => {
+    setBinding({
+      botID: b.id,
+      botLabel: b.label,
+      chatID: bind.chat_id,
+      kind: bind.kind,
+      title: bind.title ?? "",
+      workspace: bind.workspace || b.defaults.workspace || workspaceOptions[0]?.value || currentWorkspace,
+    });
+  };
+
+  const bindings = data.bots.flatMap((b) => b.bindings.map((bind) => ({ bot: b, bind })));
+  // 还没配默认工作区的机器人：给它一条醒目的提示——收到消息只会回一句「请先配置」。
+  const unconfigured = data.bots.filter((b) => b.enabled && !b.defaults.workspace);
+
+  return (
+    <PageShell
+      title={t("BOT", "BOT")}
+      onClose={onClose}
+      onOpenSidebar={onOpenSidebar}
+      actions={
+        <>
+          <Button variant="ghost" size="sm" icon={<IconRefresh size={14} />} onClick={() => void load()} disabled={busy}>
+            {t("刷新", "Refresh")}
+          </Button>
+          <Button variant="secondary" size="sm" icon={<IconPlus size={14} />} onClick={openNew} disabled={busy}>
+            {t("添加", "Add")}
+          </Button>
+        </>
+      }
+      bodyClassName={`${SETTINGS_PANE_FLEX} dsh-scroll overflow-y-auto pr-4 md:pr-6`}
+    >
+      <div className="mx-auto w-full max-w-3xl">
+        {error && (
+          <div className="mb-4 flex items-start gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] text-danger dark:border-rose-900/60 dark:bg-rose-950/30">
+            <IconAlert size={12} className="mt-0.5 shrink-0" />
+            <span className="min-w-0 break-words">{error}</span>
+          </div>
+        )}
+
+        {unconfigured.length > 0 && (
+          <div className="mb-4 flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-300">
+            <IconAlert size={12} className="mt-0.5 shrink-0" />
+            <span className="min-w-0">
+              {t(
+                `${unconfigured.map((b) => b.label).join("、")} 还没选默认工作区：现在收到消息只会回一句提示。点「编辑」选一个工作区就生效。`,
+                `${unconfigured.map((b) => b.label).join(", ")} has no default workspace yet: incoming messages only get a notice back. Use “Edit” to pick one.`,
+              )}
+            </span>
+          </div>
+        )}
+
+        <Section
+          title={t("机器人", "Bots")}
+          desc={t(
+            "密钥只写不回显。钉钉要企业内机器人且已开启 Stream 与发消息权限；QQ 要开放平台应用并订阅群 / 单聊事件。",
+            "Secrets are write-only. DingTalk needs an enterprise bot with Stream and send permissions; QQ needs an open-platform app subscribed to group/C2C events.",
+          )}
+        >
+          {data.bots.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-line-strong px-4 py-8 text-center text-[12px] text-muted">
+              {t("还没有机器人。点右上角「添加」接入第一个。", "No bots yet. Add one from the top right.")}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {data.bots.map((b) => (
+                <BotCard
+                  key={b.id}
+                  bot={b}
+                  onEdit={() => openEdit(b)}
+                  onDelete={() => void askDelete(b)}
+                  onToggle={(next) =>
+                    void update(b.id, {
+                      platform: b.platform,
+                      label: b.label,
+                      app_id: b.app_id,
+                      secret: "",
+                      enabled: next,
+                      defaults: b.defaults,
+                    })
+                  }
+                  disabled={busy}
+                  workspaceLabel={
+                    workspaceOptions.find((w) => w.value === b.defaults.workspace)?.label ?? b.defaults.workspace ?? ""
+                  }
+                />
+              ))}
+            </div>
+          )}
+        </Section>
+
+        <Section
+          title={t("已接入的聊天", "Connected chats")}
+          desc={t(
+            "机器人收到过消息的群与单聊。每条聊天对应一条对话，第一次收到消息时按默认设置新建，之后一直复用；这里可以把某个聊天换到别的工作区。",
+            "Groups and DMs the bot has heard from. Each chat maps to one conversation, created on the first message with the defaults and reused afterwards; you can move a chat to another workspace here.",
+          )}
+        >
+          {bindings.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-line-strong px-4 py-8 text-center text-[12px] text-muted">
+              {t(
+                "还没有聊天。在群里 @ 一下机器人，它就会出现在这里。",
+                "No chats yet. @ the bot in a group and it shows up here.",
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {bindings.map(({ bot, bind }) => (
+                <BindingRow
+                  key={`${bot.id}:${bind.id}`}
+                  bot={bot}
+                  bind={bind}
+                  conversations={conversations}
+                  workspaceLabel={
+                    workspaceOptions.find((w) => w.value === (bind.workspace || bot.defaults.workspace))?.label ??
+                    (bind.workspace || bot.defaults.workspace || "")
+                  }
+                  onEdit={() => editBinding(bot, bind)}
+                  onUnbind={() => void useBotsStore.getState().unbind(bot.id, bind.id)}
+                  disabled={busy}
+                />
+              ))}
+            </div>
+          )}
+        </Section>
+      </div>
+
+      <Dialog
+        open={editing !== null}
+        onClose={() => setEditing(null)}
+        title={editID ? t("编辑机器人", "Edit bot") : t("添加机器人", "Add bot")}
+        label={editID ? t("编辑机器人", "Edit bot") : t("添加机器人", "Add bot")}
+        size="md"
+        // **必须有横向内边距**：Dialog 的 body 默认没有 padding（见 Dialog.tsx 的注释），
+        // 不给的话输入框会一路铺到面板边沿，框线和弹窗边框重合（用户截图报过）。
+        bodyClassName="px-4 py-3.5"
+        footer={
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" size="sm" onClick={() => setEditing(null)}>
+              {t("取消", "Cancel")}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => void submit()}
+              disabled={busy || !editing?.label.trim() || !editing?.app_id.trim() || (!editID && !editing?.secret.trim())}
+            >
+              {t("保存", "Save")}
+            </Button>
+          </div>
+        }
+      >
+        {editing && (
+          <BotForm
+            draft={editing}
+            onChange={setEditing}
+            editing={editID !== null}
+            platforms={data.platforms}
+            workspaceOptions={workspaceOptions}
+            modelOptions={modelOptions}
+            sandboxEnabled={settings?.sandbox_enabled ?? true}
+            locale={locale}
+          />
+        )}
+      </Dialog>
+
+      <Dialog
+        open={binding !== null}
+        onClose={() => setBinding(null)}
+        title={t("聊天的工作区", "Chat workspace")}
+        label={t("聊天的工作区", "Chat workspace")}
+        size="sm"
+        bodyClassName="px-4 py-3.5"
+        footer={null}
+      >
+        {binding && (
+          <BindForm
+            target={binding}
+            workspaceOptions={workspaceOptions}
+            onChange={setBinding}
+            onDone={() => setBinding(null)}
+          />
+        )}
+      </Dialog>
+    </PageShell>
+  );
+}
+
+function BotCard({
+  bot,
+  onEdit,
+  onDelete,
+  onToggle,
+  disabled,
+  workspaceLabel,
+}: {
+  bot: BotInfo;
+  onEdit: () => void;
+  onDelete: () => void;
+  onToggle: (next: boolean) => void;
+  disabled: boolean;
+  workspaceLabel: string;
+}) {
+  const t = useT();
+  const state = STATE_LABEL[bot.state] ?? STATE_LABEL.offline;
+  const tone =
+    bot.state === "online"
+      ? "bg-emerald-500"
+      : bot.state === "error"
+        ? "bg-rose-500"
+        : bot.state === "connecting"
+          ? "bg-amber-400"
+          : "bg-line-strong";
+  const d = bot.defaults ?? {};
+  return (
+    <div className="rounded-xl border border-line bg-canvas px-3.5 py-3" data-bot={bot.id}>
+      <div className="flex items-start gap-3">
+        <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-panel-strong text-ink-2">
+          <IconBot size={16} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="truncate text-[13px] font-medium text-ink">{bot.label}</span>
+            <span className="rounded-full bg-panel-strong px-1.5 py-0.5 text-[10px] text-muted">
+              {t(PLATFORM_LABEL[bot.platform]?.zh ?? bot.platform, PLATFORM_LABEL[bot.platform]?.en ?? bot.platform)}
+            </span>
+            <span className="inline-flex items-center gap-1 text-[10.5px] text-muted">
+              <span className={`h-1.5 w-1.5 rounded-full ${tone}`} />
+              {t(state.zh, state.en)}
+            </span>
+            {bot.bindings.length > 0 && (
+              <span className="text-[10.5px] text-muted">
+                {t(`${bot.bindings.length} 个聊天`, `${bot.bindings.length} chat(s)`)}
+              </span>
+            )}
+          </div>
+          <div className="mt-0.5 truncate font-mono text-[10.5px] text-faint">{bot.app_id}</div>
+          {/* 默认设置是这张卡最重要的一行：IM 那边来消息时就是按它起对话的。 */}
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-muted">
+            <span className={workspaceLabel ? "" : "text-amber-600 dark:text-amber-400"}>
+              {workspaceLabel || t("未选默认工作区", "No default workspace")}
+            </span>
+            {d.permission_mode && <span>· {permissionLabel(d.permission_mode)}</span>}
+            {d.model && (
+              <span>
+                · {d.model}
+                {d.effort ? ` (${effortName(d.effort)})` : ""}
+              </span>
+            )}
+            {d.mode === "minimal" && <span>· {t("极简", "Minimal")}</span>}
+          </div>
+          {bot.last_error && (
+            <div className="mt-1 break-words rounded-md bg-rose-50 px-2 py-1 text-[10.5px] leading-relaxed text-danger dark:bg-rose-950/30">
+              {bot.last_error}
+            </div>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <Switch checked={bot.enabled} onChange={onToggle} label={t("启用机器人", "Enable bot")} disabled={disabled} />
+        </div>
+      </div>
+      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+        <Button variant="ghost" size="sm" onClick={onEdit} disabled={disabled}>
+          {t("编辑", "Edit")}
+        </Button>
+        <Button variant="ghost" size="sm" icon={<IconTrash size={13} />} onClick={onDelete} disabled={disabled}>
+          {t("删除", "Delete")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function BindingRow({
+  bot,
+  bind,
+  conversations,
+  workspaceLabel,
+  onEdit,
+  onUnbind,
+  disabled,
+}: {
+  bot: BotInfo;
+  bind: BotBinding;
+  conversations: { id: string; title: string; messages: number }[];
+  workspaceLabel: string;
+  onEdit: () => void;
+  onUnbind: () => void;
+  disabled: boolean;
+}) {
+  const t = useT();
+  const target = bind.conversation_id ? conversations.find((c) => c.id === bind.conversation_id) : undefined;
+  const title = target ? conversationTitle(target.title, undefined, undefined, target.messages) : "";
+  return (
+    <div className="flex items-center gap-3 rounded-lg border border-line bg-canvas px-3 py-2">
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <span className="truncate text-[12px] text-ink">{chatDisplayName(bind.title, bind.chat_id)}</span>
+          <span className="text-[10.5px] text-muted">{bind.kind === "group" ? t("群聊", "Group") : t("单聊", "Direct")}</span>
+          <span className="text-[10px] text-faint">· {bot.label}</span>
+          {(!bind.workspace || bind.workspace === bot.defaults.workspace) && (
+            <span className="rounded-full bg-panel-strong px-1.5 py-0.5 text-[10px] text-muted">
+              {t("默认工作区", "default")}
+            </span>
+          )}
+        </div>
+        {/* 聊天 id 是平台侧的不透明标识：整串既读不出来历，又会把「这条聊天叫什么」
+            挤成省略号。展示用打码头尾，真值只在请求里传（见 lib/chatIds）。
+            工作区另起一行——原来 `id → 路径` 挤在同一行，两个长串互相抢宽度，
+            箭头指的正是那一行读不清的地方。 */}
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-faint">
+          <span className="font-mono" title={t("聊天 id 已脱敏", "Chat id is masked")}>
+            {maskChatID(bind.chat_id)}
+          </span>
+          <span className="text-muted">
+            {workspaceLabel || t("未设置工作区", "no workspace")}
+          </span>
+        </div>
+        <div className="mt-0.5 truncate text-[10.5px] text-muted">
+          {title
+            ? t(`对话：${title}`, `Conversation: ${title}`)
+            : t("对话：还没开始（第一条消息时自动新建）", "Conversation: not started yet (created on the first message)")}
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center gap-1">
+        <Button variant="ghost" size="sm" onClick={onEdit} disabled={disabled}>
+          {t("改工作区", "Change")}
+        </Button>
+        <Button variant="ghost" size="sm" icon={<IconTrash size={13} />} onClick={onUnbind} disabled={disabled}>
+          {t("解除", "Unbind")}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function BotForm({
+  draft,
+  onChange,
+  editing,
+  platforms,
+  workspaceOptions,
+  modelOptions,
+  sandboxEnabled,
+  locale,
+}: {
+  draft: Draft;
+  onChange: (d: Draft) => void;
+  editing: boolean;
+  platforms: string[];
+  workspaceOptions: { value: string; label: string }[];
+  modelOptions: ReturnType<typeof modelOptionsFromSettings>;
+  sandboxEnabled: boolean;
+  locale: string;
+}) {
+  const t = useT();
+  const set = (patch: Partial<Draft>) => onChange({ ...draft, ...patch });
+  const setDefaults = (patch: Partial<BotDefaults>) => onChange({ ...draft, defaults: { ...draft.defaults, ...patch } });
+  const d = draft.defaults;
+
+  const modelKey = d.model ? `${d.provider ?? ""}/${d.model}` : "";
+  const selected = d.model ? findOption(modelOptions, d.provider ?? "", d.model) : undefined;
+  const efforts = effortChoices(selected?.spec);
+  const permModes = permissionModeOptionsFor(d.permission_mode ?? "", sandboxEnabled);
+
+  return (
+    <div className="space-y-3">
+      <label className="block">
+        <span className="mb-1 block text-[11px] text-muted">{t("平台", "Platform")}</span>
+        <Select
+          value={draft.platform}
+          ariaLabel={t("平台", "Platform")}
+          disabled={editing}
+          options={platforms.map((p) => ({
+            value: p,
+            label: t(PLATFORM_LABEL[p]?.zh ?? p, PLATFORM_LABEL[p]?.en ?? p),
+          }))}
+          onChange={(v) => set({ platform: v })}
+        />
+      </label>
+      <label className="block">
+        <span className="mb-1 block text-[11px] text-muted">{t("名称", "Label")}</span>
+        <input
+          {...NO_AUTOFILL}
+          className={`${SETTINGS_INPUT} w-full`}
+          value={draft.label}
+          onChange={(e) => set({ label: e.target.value })}
+          placeholder={t("运维群机器人", "Ops bot")}
+        />
+      </label>
+      <label className="block">
+        <span className="mb-1 block text-[11px] text-muted">
+          {draft.platform === "qq" ? t("AppID", "AppID") : t("clientId / AppKey", "clientId / AppKey")}
+        </span>
+        <input
+          {...NO_AUTOFILL}
+          className={`${SETTINGS_INPUT} w-full font-mono`}
+          value={draft.app_id}
+          onChange={(e) => set({ app_id: e.target.value })}
+          placeholder={draft.platform === "qq" ? "102xxxxxx" : "dingxxxxxx"}
+        />
+      </label>
+      <label className="block">
+        <span className="mb-1 block text-[11px] text-muted">
+          {draft.platform === "qq" ? t("AppSecret", "AppSecret") : t("clientSecret / AppSecret", "clientSecret / AppSecret")}
+        </span>
+        <input
+          {...NO_AUTOFILL}
+          type="password"
+          className={`${SETTINGS_INPUT} w-full font-mono`}
+          value={draft.secret}
+          onChange={(e) => set({ secret: e.target.value })}
+          placeholder={editing ? t("留空则不修改", "Leave blank to keep") : ""}
+        />
+      </label>
+
+      {/* 默认对话设置：IM 那条路上没有「新对话页」，这几项是起对话唯一的依据。 */}
+      <div className="space-y-3 rounded-xl border border-line bg-panel/40 p-3">
+        <p className="text-[11px] leading-relaxed text-muted">
+          {t(
+            "收到消息时按这些设置新建对话。IM 里没有人能点审批卡，所以权限档位建议用「仅查看」或「工作区内修改」。",
+            "New conversations use these settings. Nobody can tap an approval card in a chat, so “Read only” or “Workspace edit” is recommended.",
+          )}
+        </p>
+        <label className="block">
+          <span className="mb-1 block text-[11px] text-muted">{t("默认工作区", "Default workspace")}</span>
+          {workspaceOptions.length === 0 || !workspaceOptions[0]?.value ? (
+            <p className="text-[11px] text-danger">
+              {t("还没有已授权的工作区，先在左侧「工作区」里添加一个。", "No authorized workspace yet; add one from the sidebar first.")}
+            </p>
+          ) : (
+            <Select
+              value={d.workspace ?? ""}
+              ariaLabel={t("默认工作区", "Default workspace")}
+              placeholder={t("选择工作区", "Pick a workspace")}
+              options={workspaceOptions}
+              onChange={(v) => setDefaults({ workspace: v })}
+            />
+          )}
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-[11px] text-muted">{t("默认权限", "Default permission")}</span>
+          <Select
+            value={d.permission_mode ?? ""}
+            ariaLabel={t("默认权限", "Default permission")}
+            // 显式给一个空值项：选过一次之后还要能改回「跟随全局默认」，否则
+            // 这个下拉就是单向的（用户只能靠重配机器人清掉）。
+            options={[
+              { value: "", label: t("跟随设置里的默认", "Follow global default") },
+              ...permModes.map((m) => ({
+                value: m,
+                label: permissionLabel(m, locale as "zh" | "en", sandboxEnabled),
+                danger: isDangerousPermissionMode(m),
+              })),
+            ]}
+            onChange={(v) => setDefaults({ permission_mode: v })}
+          />
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-[11px] text-muted">{t("默认模型", "Default model")}</span>
+          {modelOptions.length === 0 ? (
+            <p className="text-[11px] text-muted">
+              {t("还没有可用模型，先在「设置 → 模型」里添加提供商。", "No models yet; add a provider under Settings → Models.")}
+            </p>
+          ) : (
+            <Select
+              value={modelKey}
+              ariaLabel={t("默认模型", "Default model")}
+              options={[
+                { value: "", label: t("跟随设置里的默认", "Follow global default") },
+                ...modelOptions.map((o) => ({ value: `${o.provider}/${o.model}`, label: o.label })),
+              ]}
+              onChange={(v) => {
+                if (!v) {
+                  setDefaults({ provider: "", model: "", effort: EFFORT_DEFAULT });
+                  return;
+                }
+                const [provider, ...rest] = v.split("/");
+                const model = rest.join("/");
+                // 换模型时清掉推理等级：档位是按模型声明的，留着上一家的值会让
+                // 下拉显示一个这一家不认识的档。
+                setDefaults({ provider, model, effort: EFFORT_DEFAULT });
+              }}
+            />
+          )}
+        </label>
+        {efforts.length > 0 && (
+          <label className="block">
+            <span className="mb-1 block text-[11px] text-muted">{t("推理等级", "Reasoning level")}</span>
+            <Select
+              value={d.effort ?? ""}
+              ariaLabel={t("推理等级", "Reasoning level")}
+              options={efforts.map((e) => ({ value: e, label: e ? effortName(e) : t("默认", "Default") }))}
+              onChange={(v) => setDefaults({ effort: v })}
+            />
+          </label>
+        )}
+        <div className="flex items-center justify-between rounded-lg border border-line px-3 py-2">
+          <div className="min-w-0">
+            <div className="text-[12px] text-ink">{t("极简模式", "Minimal mode")}</div>
+            <div className="text-[10.5px] text-muted">
+              {t("不加载 MCP 与项目指令，适合问答类群聊。", "Skips MCP and project instructions; good for Q&A chats.")}
+            </div>
+          </div>
+          <Switch
+            checked={d.mode === "minimal"}
+            onChange={(v) => setDefaults({ mode: v ? "minimal" : "" })}
+            label={t("极简模式", "Minimal mode")}
+          />
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between rounded-lg border border-line px-3 py-2">
+        <div className="min-w-0">
+          <div className="text-[12.5px] text-ink">{t("启用", "Enabled")}</div>
+          <div className="text-[10.5px] text-muted">{t("保存后立即按新配置连接，不用重启。", "Connects right after saving; no restart needed.")}</div>
+        </div>
+        <Switch checked={draft.enabled} onChange={(v) => set({ enabled: v })} label={t("启用", "Enabled")} />
+      </div>
+      {/* 只有钉钉还需要一句平台侧说明（Stream 模式与发消息权限）。QQ 那边不再写
+          「去开放平台建应用、订阅 intents」——那是平台文档里的事，摆在配置表单里
+          只是噪音，而且 intents 值写错了也没法在这里改。 */}
+      {draft.platform === "dingtalk" && (
+        <p className="text-[10.5px] leading-relaxed text-muted">
+          {t(
+            "钉钉：企业内部应用 → 机器人，开启 Stream 模式与「企业内机器人发送消息」权限。",
+            "DingTalk: enterprise app → bot, enable Stream mode and the in-enterprise send-message permission.",
+          )}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function BindForm({
+  target,
+  workspaceOptions,
+  onChange,
+  onDone,
+}: {
+  target: BindTarget;
+  workspaceOptions: { value: string; label: string }[];
+  onChange: (t: BindTarget) => void;
+  onDone: () => void;
+}) {
+  const t = useT();
+  const bind = useBotsStore((s) => s.bind);
+  const busy = useBotsStore((s) => s.busy);
+
+  const submit = async () => {
+    const created = await bind(target.botID, {
+      chat_id: target.chatID,
+      kind: target.kind,
+      title: target.title,
+      workspace: target.workspace,
+    });
+    if (created) onDone();
+  };
+
+  return (
+    <div className="space-y-3">
+      <p className="text-[11px] leading-relaxed text-muted">
+        {t(
+          "把这个聊天换到另一个工作区：下一次收到消息时会在新工作区里新建一条对话，旧的那条留在列表里。",
+          "Move this chat to another workspace: the next message creates a conversation there; the old one stays in the list.",
+        )}
+      </p>
+      <div className="rounded-lg border border-line bg-panel/50 px-3 py-2">
+        <div className="text-[12px] text-ink">{chatDisplayName(target.title, target.chatID)}</div>
+        <div className="mt-0.5 font-mono text-[10px] text-faint">
+          {maskChatID(target.chatID)} · {target.kind === "group" ? t("群聊", "Group") : t("单聊", "Direct")}
+          {target.botLabel ? ` · ${target.botLabel}` : ""}
+        </div>
+      </div>
+      <label className="block">
+        <span className="mb-1 block text-[11px] text-muted">{t("工作区", "Workspace")}</span>
+        <Select
+          value={target.workspace}
+          ariaLabel={t("工作区", "Workspace")}
+          placeholder={t("选择工作区", "Pick a workspace")}
+          options={workspaceOptions}
+          onChange={(v) => onChange({ ...target, workspace: v })}
+        />
+      </label>
+      <div className="flex justify-end gap-2 pt-1">
+        <Button variant="ghost" size="sm" onClick={onDone}>
+          {t("取消", "Cancel")}
+        </Button>
+        <Button variant="primary" size="sm" onClick={() => void submit()} disabled={busy || !target.workspace}>
+          {t("保存", "Save")}
+        </Button>
+      </div>
+    </div>
+  );
+}

@@ -13,6 +13,7 @@ import { IconClose, IconPanel } from "../common/Icons";
 const ModelsSettings = lazy(() => import("./settings/ModelsSettings").then((m) => ({ default: m.ModelsSettings })));
 const PluginsSettings = lazy(() => import("./PluginsSettings").then((m) => ({ default: m.PluginsSettings })));
 const McpSettings = lazy(() => import("./McpSettings").then((m) => ({ default: m.McpSettings })));
+const BotPage = lazy(() => import("./BotPage").then((m) => ({ default: m.BotPage })));
 const SkillsSettings = lazy(() => import("./SkillsSettings").then((m) => ({ default: m.SkillsSettings })));
 const SchedulePage = lazy(() => import("./SchedulePage").then((m) => ({ default: m.SchedulePage })));
 const UsagePage = lazy(() => import("./UsagePage").then((m) => ({ default: m.UsagePage })));
@@ -127,6 +128,13 @@ export function FeaturePage({
     return (
       <Suspense fallback={null}>
         <McpSettings cwd={cwd} onClose={onClose} onOpenSidebar={onOpenSidebar} />
+      </Suspense>
+    );
+  }
+  if (view === "bots") {
+    return (
+      <Suspense fallback={null}>
+        <BotPage onClose={onClose} onOpenSidebar={onOpenSidebar} />
       </Suspense>
     );
   }

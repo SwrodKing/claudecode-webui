@@ -28,6 +28,7 @@ import (
 	"ccweb/backend/internal/agent/session"
 	"ccweb/backend/internal/attachstore"
 	"ccweb/backend/internal/authz"
+	"ccweb/backend/internal/bot"
 	"ccweb/backend/internal/browserbin"
 	"ccweb/backend/internal/config"
 	"ccweb/backend/internal/conversation"
@@ -108,6 +109,10 @@ type Deps struct {
 	Attachments *attachstore.Store
 	// Schedules 是自动化任务存储；为 nil 时相关路由返回 503。
 	Schedules *schedule.Store
+	// Bots 是 IM 机器人（钉钉 / QQ）的配置与聊天绑定；为 nil 时 BOT 页返回 503。
+	Bots *bot.Store
+	// BotsSupervisor 维持机器人长连接；为 nil 时机器人配置可存但不会连。
+	BotsSupervisor *bot.Supervisor
 	// Claude 是 claude 版本管理（下载/切换）；为 nil 时部署相关路由返回 503。
 	Claude ClaudeDeployer
 	// Skills 管理 SKILL.md（个人/项目）；为 nil 时技能路由返回 503。
@@ -219,6 +224,11 @@ type Server struct {
 	// 回来时必须被丢弃，否则旧标题会盖掉新标题（DSH 的 supersede/revision 同理）。
 	titleMu   sync.Mutex
 	titleJobs map[string]*titleJob
+
+	// botTurnEndMu/botTurnEnds 是「会话一轮正常结束」的旁路监听。
+	// 装配层把 bot.Supervisor 的轮末回复挂上来（见 OnBotTurnEnd / finishPendingTurn）。
+	botTurnEndMu sync.Mutex
+	botTurnEnds  []func(sessionID string)
 
 	// tcp 是直连 TCP 端口的监听状态：端口来自设置，保存后可运行期换端口。
 	tcp tcpState
@@ -359,6 +369,14 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/schedules", s.authed(s.handleDeleteSchedule))
 	s.mux.HandleFunc("POST /api/schedules/action", s.authed(s.handleScheduleAction))
 	s.mux.HandleFunc("GET /api/schedules/deliveries", s.authed(s.handleScheduleDeliveries))
+	// IM 机器人（BOT 页）：钉钉 Stream / QQ 官方机器人。配置里的密钥只进不出，
+	// 列表接口一律脱敏（见 bot.PublicBot）。
+	s.mux.HandleFunc("GET /api/bots", s.authed(s.handleListBots))
+	s.mux.HandleFunc("POST /api/bots", s.authed(s.handleCreateBot))
+	s.mux.HandleFunc("PATCH /api/bots", s.authed(s.handleUpdateBot))
+	s.mux.HandleFunc("DELETE /api/bots", s.authed(s.handleDeleteBot))
+	s.mux.HandleFunc("POST /api/bots/bind", s.authed(s.handleBindChat))
+	s.mux.HandleFunc("DELETE /api/bots/bind", s.authed(s.handleUnbindChat))
 	s.mux.HandleFunc("GET /api/usage", s.authed(s.handleUsage))
 	s.mux.HandleFunc("GET /api/usage/settings", s.authed(s.handleUsageSettings))
 	s.mux.HandleFunc("POST /api/usage/settings", s.authed(s.handleUsageSettings))

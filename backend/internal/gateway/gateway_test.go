@@ -57,6 +57,9 @@ type fakeMgr struct {
 	// lastModelRef 是最近一次创建/恢复时传进来的模型设置（断言「已有对话按自己
 	// 那一份重开、不读全局 Selected」用）。
 	lastModelRef manager.ModelRef
+	// lastCwd 是最近一次创建/恢复时传进来的工作目录（断言「按聊天绑定的工作区
+	// 新建对话」用）。
+	lastCwd string
 	// modelSwitches 记录运行中的 set_model 热切换（id → 新模型）。
 	modelSwitches map[string]string
 	// onFork 在 fork 返回之前被调用（模拟「起进程之前先把转录复制好」）。
@@ -146,6 +149,7 @@ func (f *fakeMgr) StartFreshWithModel(id, cwd string, ref manager.ModelRef, mode
 	f.lastMode = sessionMode
 	f.lastPermissionMode = mode
 	f.lastModelRef = ref
+	f.lastCwd = cwd
 	f.register(id, cwd)
 	return manager.Info{ID: id, Cwd: cwd, State: "ready", Provider: ref.Provider, Model: ref.Model, Effort: ref.Effort, Mode: sessionMode, PermissionMode: mode}, nil
 }

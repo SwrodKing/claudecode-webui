@@ -24,6 +24,7 @@ import (
 	"ccweb/backend/internal/agent/session"
 	"ccweb/backend/internal/attachstore"
 	"ccweb/backend/internal/authz"
+	"ccweb/backend/internal/bot"
 	"ccweb/backend/internal/browserbin"
 	"ccweb/backend/internal/claudebin"
 	"ccweb/backend/internal/config"
@@ -167,6 +168,15 @@ func main() {
 		if err := usageStore.SetEnabled(store.Get().UsageStatsEnabled); err != nil {
 			logger.Printf("用量统计开关初始化失败: %v", err)
 		}
+	}
+
+	// IM 机器人（钉钉 / QQ）：配置与聊天绑定在数据目录下的 bots.json。
+	// **建不出来不影响启动**：BOT 页会显示「不可用」，其余功能照常。
+	// 长连接由 supervisor 维持，投递实现是网关（见 gateway.DeliverBotChat）。
+	botStore, botErr := bot.Open(cfg.BotsFile)
+	if botErr != nil {
+		logger.Printf("IM 机器人配置不可用: %v", botErr)
+		botStore = nil
 	}
 
 	// 附件字节：上传落盘 + 刷新页面之后把输入框里的附件捡回来（见 internal/attachstore）。
@@ -460,6 +470,7 @@ func main() {
 		Conversations: convStore,
 		Attachments:   attachStore,
 		Schedules:     scheduleStore,
+		Bots:          botStore,
 		// 个人技能挂在 claude 子进程的 HOME 下：process.CleanEnv 会把 HOME 改成
 		// CCWEB_CLAUDE_HOME，所以这里不能用自己的 ~/.claude/skills。
 		Skills:  skills.New(filepath.Join(cfg.ClaudeHome, ".claude", "skills")),
@@ -521,6 +532,15 @@ func main() {
 	scheduleRunner := schedule.NewRunner(scheduleStore, srv.DeliverScheduledTask, logger)
 	srv.SetScheduleRunner(scheduleRunner)
 
+	// IM 机器人长连接：与调度循环同一档「后台常驻、不影响启动」。
+	// 投递走 srv.DeliverBotChat，轮末回复挂在 srv 的回合结束旁路上。
+	var botSup *bot.Supervisor
+	if botStore != nil {
+		botSup = bot.NewSupervisor(botStore, botDeliverer{srv}, cfg.HistoryDir, logger)
+		srv.SetBotSupervisor(botSup)
+		botSup.Start()
+	}
+
 	// **启动时不预热任何对话**（没有 `CCWEB_AUTO_START` 了）。
 	//
 	// 以前这里会挑当前工作区「最近一条」对话直接 `mgr.ResumeWithModel` 把进程拉起来，
@@ -555,6 +575,9 @@ func main() {
 	go func() {
 		<-stop
 		stopWatch()
+		if botSup != nil {
+			botSup.Stop()
+		}
 		mgr.CloseAll()
 		srv.CloseUnix()
 		os.Exit(0)
@@ -666,4 +689,18 @@ func (a runtimeAdapter) PyPkgs() []officebin.PyPkgRef {
 		out = append(out, officebin.PyPkgRef{Name: p.Name, Version: p.Version})
 	}
 	return out
+}
+
+// botDeliverer 把网关的投递能力接给 bot.Supervisor。
+//
+// 存在理由与 runtimeAdapter 相同：bot 包不该 import gateway（那会成环），
+// 而投递需要网关才知道的东西（对话记录、工作区围栏、manager 的启动参数折算）。
+type botDeliverer struct{ srv *gateway.Server }
+
+func (d botDeliverer) DeliverToChat(ctx context.Context, req bot.DeliverRequest) (bot.DeliverResult, error) {
+	return d.srv.DeliverBotChat(ctx, req)
+}
+
+func (d botDeliverer) OnTurnEnd(fn func(sessionID string)) {
+	d.srv.SetBotTurnEnd(fn)
 }

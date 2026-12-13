@@ -41,10 +41,13 @@ describe("Sidebar 自动化任务入口", () => {
     useAppStore.setState({ conversations: [], workspaces: [], currentWorkspace: "", activeId: null });
   });
 
-  // 自动化任务是「长期目标」类入口：和 DSH 一样放在历史记录之上（功能区第一行）。
+  // 自动化任务是「长期目标」类入口：和 DSH 一样放在历史记录之上（功能区）。
+  // 它默认收在「更多」里（见 lib/sidebarFeatures.DEFAULT_HIDDEN），先固定回来。
   it("自动化任务排在历史记录之上，点击打开面板", () => {
     const onOpenFeature = vi.fn();
     renderSidebar({ onOpenFeature });
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "固定 自动化任务" }));
 
     const button = screen.getByRole("button", { name: "自动化任务" });
     fireEvent.click(button);
@@ -1260,7 +1263,13 @@ describe("Sidebar 功能区入口", () => {
   // 模型 / 插件 / MCP / 技能中心原来在「设置」页签里，现在和 DSH 一样摆到侧栏功能区。
   it("模型 / 插件 / MCP / 技能中心都在功能区，点击打开对应的整页视图", () => {
     const onOpenFeature = vi.fn();
+    // 默认只露模型 / MCP / BOT / 历史记录；插件 / 技能中心 / 自动化任务 / 用量在
+    // 「更多」里，先逐项固定回来（与用户的操作路径一致）。
     renderSidebar({ onOpenFeature });
+    for (const name of ["插件", "技能中心", "自动化任务"]) {
+      fireEvent.click(screen.getByRole("button", { name: "更多" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: `固定 ${name}` }));
+    }
 
     fireEvent.click(screen.getByRole("button", { name: "模型" }));
     expect(onOpenFeature).toHaveBeenLastCalledWith("models");
@@ -1282,8 +1291,18 @@ describe("Sidebar 功能区入口", () => {
       const other = screen.getByRole("button", { name });
       expect(models.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
-    // 全部固定着时没有「更多」：它只装被取消固定的入口。
-    expect(screen.queryByRole("button", { name: "更多" })).toBeNull();
+    // 固定完上面三项后，只剩默认收起的「用量」，所以「更多」还在。
+    expect(screen.getByRole("button", { name: "更多" })).toBeInTheDocument();
+  });
+
+  it("BOT 页默认就露在功能区，排在同为 MCP 的位置之后", () => {
+    const onOpenFeature = vi.fn();
+    renderSidebar({ onOpenFeature });
+    fireEvent.click(screen.getByRole("button", { name: "BOT" }));
+    expect(onOpenFeature).toHaveBeenLastCalledWith("bots");
+    const mcp = screen.getByRole("button", { name: "MCP" });
+    const bots = screen.getByRole("button", { name: "BOT" });
+    expect(mcp.compareDocumentPosition(bots) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   // 底部只有「设置」（以及需要时的更新提示 / 退出登录）：连接状态不再常驻显示——
@@ -1298,10 +1317,15 @@ describe("Sidebar 功能区入口", () => {
   // 固定按钮就在每一行的右侧（对齐 DSH），取消固定后该行从列表消失、挪进「更多」。
   it("行尾的图钉取消固定：入口移入「更多」并缓存到浏览器", () => {
     const { unmount } = renderSidebar();
+    // 插件默认就在「更多」里；先固定回主列表，再点图钉取消，走一遍完整往返。
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "固定 插件" }));
     fireEvent.click(screen.getByRole("button", { name: "取消固定 插件" }));
 
     expect(screen.queryByRole("button", { name: "插件" })).toBeNull();
-    expect(JSON.parse(localStorage.getItem("ccweb-sidebar-feature-hidden") ?? "[]")).toEqual(["plugins"]);
+    expect(JSON.parse(localStorage.getItem("ccweb-sidebar-feature-hidden") ?? "[]")).toEqual(
+      expect.arrayContaining(["plugins"]),
+    );
     // 「更多」只在有东西被取消固定时出现。
     expect(screen.getByRole("button", { name: "更多" })).toBeInTheDocument();
 
@@ -1325,7 +1349,8 @@ describe("Sidebar 功能区入口", () => {
     // 重新固定：菜单里的行尾图钉（点击不关菜单、也不触发进入）。
     fireEvent.click(screen.getByRole("button", { name: "更多" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "固定 历史记录" }));
-    expect(JSON.parse(localStorage.getItem("ccweb-sidebar-feature-hidden") ?? "[]")).toEqual([]);
+    const hidden = JSON.parse(localStorage.getItem("ccweb-sidebar-feature-hidden") ?? "[]");
+    expect(hidden).not.toContain("history");
 
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.getByRole("button", { name: "历史记录" })).toBeInTheDocument();

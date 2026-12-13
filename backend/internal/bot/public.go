@@ -1,0 +1,91 @@
+// 前端视图：机器人配置去掉密钥，只给「有没有密钥」和脱敏串。
+//
+// 与 MCP 的 maskMcpHeaders 同一条规矩：密钥绝不原样回给浏览器。
+// 保存时前端把脱敏串原样交回来，后端识别出来就不覆盖（见 gateway/bots_api.go）。
+package bot
+
+import "ccweb/backend/internal/settings"
+
+// PublicBinding 是绑定的一条（无密钥）。
+type PublicBinding struct {
+	ID    string `json:"id"`
+	BotID string `json:"bot_id"`
+	// ChatID 是平台侧聊天 id。**回给前端是为了展示与排障**（用户对不上是哪个群时
+	// 要能拿它去平台后台核），它本身不是凭据。
+	ChatID string `json:"chat_id"`
+	Kind   string `json:"kind"`
+	Title  string `json:"title,omitempty"`
+	// Workspace 是这条聊天归属的工作区。
+	Workspace string `json:"workspace,omitempty"`
+	// ConversationID 是机器人自己建的那条对话（首次投递后才有）。
+	ConversationID string `json:"conversation_id,omitempty"`
+	CreatedAt      string `json:"created_at"`
+}
+
+// PublicDefaults 是机器人收到消息时新对话用的默认设置。
+type PublicDefaults struct {
+	Workspace      string `json:"workspace,omitempty"`
+	PermissionMode string `json:"permission_mode,omitempty"`
+	Provider       string `json:"provider,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Effort         string `json:"effort,omitempty"`
+	Mode           string `json:"mode,omitempty"`
+}
+
+// PublicBot 是界面上的机器人。
+type PublicBot struct {
+	ID         string          `json:"id"`
+	Platform   string          `json:"platform"`
+	Label      string          `json:"label"`
+	AppID      string          `json:"app_id"`
+	SecretSet  bool            `json:"secret_set"`
+	SecretMask string          `json:"secret_mask,omitempty"`
+	Enabled    bool            `json:"enabled"`
+	State      string          `json:"state"`
+	LastError  string          `json:"last_error,omitempty"`
+	LastActive string          `json:"last_active,omitempty"`
+	Defaults   PublicDefaults  `json:"defaults"`
+	Bindings   []PublicBinding `json:"bindings"`
+}
+
+// Public 是一条机器人的前端视图。
+func (b Bot) Public() PublicBot {
+	out := PublicBot{
+		ID:         b.ID,
+		Platform:   b.Platform,
+		Label:      b.Label,
+		AppID:      b.AppID,
+		SecretSet:  b.Secret != "",
+		SecretMask: settings.Mask(b.Secret),
+		Enabled:    b.Enabled,
+		State:      b.State,
+		LastError:  b.LastError,
+		Defaults: PublicDefaults{
+			Workspace:      b.Defaults.Workspace,
+			PermissionMode: b.Defaults.PermissionMode,
+			Provider:       b.Defaults.Provider,
+			Model:          b.Defaults.Model,
+			Effort:         b.Defaults.Effort,
+			Mode:           b.Defaults.Mode,
+		},
+		Bindings: make([]PublicBinding, 0, len(b.Bindings)),
+	}
+	if !b.LastActive.IsZero() {
+		out.LastActive = b.LastActive.Format(timeFormat)
+	}
+	for _, bind := range b.Bindings {
+		out.Bindings = append(out.Bindings, PublicBinding{
+			ID:             bind.ID,
+			BotID:          bind.BotID,
+			ChatID:         bind.ChatID,
+			Kind:           bind.Kind,
+			Title:          bind.Title,
+			Workspace:      bind.Workspace,
+			ConversationID: bind.ConversationID,
+			CreatedAt:      bind.CreatedAt.Format(timeFormat),
+		})
+	}
+	return out
+}
+
+const timeFormat = "2006-01-02T15:04:05Z07:00"

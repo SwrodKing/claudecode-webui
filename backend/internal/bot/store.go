@@ -1,0 +1,678 @@
+// 存储：IM 机器人配置、聊天绑定、去重记录与消息游标，一份 JSON 原子替换。
+//
+// 为什么一份文件而不是目录：机器人是**个位数**的量级，绑定是「这个群 ↔ 哪条对话」
+// 的几行表；整份读改写最简单，也不必处理目录里出现半截文件。
+// 与 schedules.json 同一个取舍（见 internal/schedule/store.go 的包注释）。
+//
+// **密钥只在这一个文件里**：AppSecret / clientSecret 不写进 settings.json——
+// 那份是界面「设置」页住的，里面已经有搜索密钥；机器人配置混进去之后，
+// 「删掉一个机器人」与「改一项全局设置」就会写同一份文件，整份替换的粒度也更大。
+package bot
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"ccweb/backend/internal/atomicfile"
+)
+
+// 平台 id。
+const (
+	PlatformDingtalk = "dingtalk"
+	PlatformQQ       = "qq"
+)
+
+// 平台顺序（界面上的卡片顺序）；未知平台不展示。
+var Platforms = []string{PlatformDingtalk, PlatformQQ}
+
+// State 是一条绑定的连线状态。
+const (
+	// StateConnecting 正在建连（含刚启动、正在注册连接凭证）。
+	StateConnecting = "connecting"
+	// StateOnline 长连接在线、可以收消息。
+	StateOnline = "online"
+	// StateOffline 没在连：未启用、缺凭据、或连接失败等待重试。
+	StateOffline = "offline"
+	// StateError 最近一次连接出错（保留 last_error 供界面显示）。
+	StateError = "error"
+)
+
+// 字段上限。密钥与 app id 是用户从平台后台复制的，按常见长度给宽松上限；
+// 名称与提示语直接进界面与日志，收紧一点。
+const (
+	MaxLabelLen    = 60
+	MaxAppIDLen    = 128
+	MaxSecretLen   = 256
+	MaxTitleLen    = 60
+	MaxErrorLen    = 400
+	MaxBindings    = 50
+	MaxSeenRecords = 500
+	// MaxWorkspaceLen 是默认工作区路径的长度上限（Linux PATH_MAX 的一半，够用且不会
+	// 让整份配置被一行路径撑爆）。
+	MaxWorkspaceLen = 2048
+)
+
+// ErrNotFound 表示机器人或绑定不存在。
+var ErrNotFound = errors.New("bot: 不存在")
+
+// Binding 是一条「某个 IM 聊天 → 某个工作区」的绑定。
+//
+// ChatID 是平台侧的会话标识（钉钉 conversationId / QQ 的 group_openid 或
+// user_openid），kind 区分群聊与单聊。**允许列表**语义：只有这里列出的聊天
+// 只是「这个聊天别用机器人默认那套设置」的覆盖——**收消息不依赖它**。
+//
+// 为什么绑**工作区**而不是绑一条现成的对话：用户在 IM 里说第一句话时，对话还不
+// 存在——要绑一条现成的对话，他得先在 Web 端开一条、记住它的名字、再回来从下拉里
+// 挑出来。绑工作区则只回答一个问题「这个群归哪个项目」，对话由机器人第一次收到
+// 消息时在该工作区里新建，之后一直复用（与自动化任务的 `new-reuse` 同一套语义）。
+//
+// ConversationID 是**机器人自己建的那条对话**，首次投递后回填；用户不能手填。
+// 老记录里可能只有 ConversationID（那时候绑的是对话），Workspace 为空——投递时
+// 按对话记录里的 cwd 反推（见 gateway.DeliverBotChat），不必写迁移脚本。
+//
+// 群聊默认 `ReadOnly`：群里任何人都能说话，而 agent 有工作区读写权限，
+// 不挡一下等于把工作区交给发一句话的人。单聊默认不设只读——那是用户自己。
+type Binding struct {
+	ID    string `json:"id"`
+	BotID string `json:"bot_id"`
+	// ChatID 是平台侧的会话 id。
+	ChatID string `json:"chat_id"`
+	// Kind 是 group / single。
+	Kind string `json:"kind"`
+	// Title 是平台上看到的聊天名（群名 / 对方昵称），只用于界面展示。
+	Title string `json:"title,omitempty"`
+	// Workspace 是这条聊天归属的工作区（绝对路径，必须已授权）。
+	Workspace string `json:"workspace,omitempty"`
+	// ConversationID 是机器人在这条聊天上建的那条对话（首次投递后回填）。
+	ConversationID string `json:"conversation_id,omitempty"`
+	// ReadOnly 表示只回复结果、不驱动 agent？**不**：它表示「群里只转发、不接收指令」
+	// 的保守档还没做，现在这个字段只记录「群聊消息需要 @ 机器人」这一事实。
+	// 保留字段给后续的「群聊免打扰」用；界面暂时不暴露。
+	ReadOnly bool `json:"read_only,omitempty"`
+	// CreatedAt 是绑定时间。
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// Bot 是一条机器人配置。
+type Bot struct {
+	ID       string `json:"id"`
+	Platform string `json:"platform"`
+	Label    string `json:"label"`
+	// AppID 是平台应用 id（钉钉 clientId / QQ AppID）。
+	AppID string `json:"app_id"`
+	// Secret 是平台应用密钥（钉钉 clientSecret / QQ AppSecret）。**绝不回传前端**。
+	Secret string `json:"secret,omitempty"`
+	// Enabled 关掉后停止长连接（配置保留）。
+	Enabled bool `json:"enabled"`
+	// Bindings 是「显式接进来的聊天」列表：给「某个群要单独指定工作区 / 权限」用。
+	//
+	// **不是收消息的前提**：机器人收到任何聊天（群 / 单聊）的消息都会按 Defaults
+	// 起一条对话——chat id 由平台在事件里给出，用户不需要、也没法提前填（QQ 的
+	// openid 只能从收到的消息里拿）。这里的绑定只是「这个聊天别用默认那套」的覆盖。
+	Bindings []Binding `json:"bindings,omitempty"`
+
+	// Defaults 是这个机器人的默认对话设置：收到消息时按它起对话。
+	Defaults BotDefaults `json:"defaults"`
+
+	// 以下是运行态，由 supervisor 回写；不进配置的写路径（Save 会忽略它们）。
+	State      string    `json:"state,omitempty"`
+	LastError  string    `json:"last_error,omitempty"`
+	LastActive time.Time `json:"last_active,omitempty"`
+}
+
+// BotDefaults 是「机器人收到消息时，新对话按什么设置起」。
+//
+// 四项都在配置机器人时填一次，之后不用管：IM 那条路上没有「新对话页」，
+// 用户在群里 @ 一下机器人，我们能拿到的只有 chat id 和那句话。
+//
+// 为什么必须显式给：工作区决定 agent 能在哪个目录里读写（不填就没法起会话）；
+// 权限档位决定它问不问人——IM 里**没有人能点审批卡**，所以默认档位要是
+// `readOnly` 这类不需要人值守的档，而不是「每步都问」（那样群里永远等不到回答）。
+type BotDefaults struct {
+	// Workspace 是默认工作区（绝对路径，必须已授权）。空 = 这个机器人还没配好。
+	Workspace string `json:"workspace,omitempty"`
+	// PermissionMode 是默认权限档位；空 = 沿用设置里的全局默认。
+	PermissionMode string `json:"permission_mode,omitempty"`
+	// Provider / Model / Effort 是默认模型；Model 空 = 沿用全局默认。
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
+	// Mode 是会话模式（standard / minimal）；空 = standard。
+	Mode string `json:"mode,omitempty"`
+}
+
+// Seen 是一条「这个平台事件已经处理过」的记录，用于去重。
+//
+// 钉钉的机器人回调是 fire-and-forget（不会因超时重推），但 QQ 明确说「相同
+// msg_id 可能重复推送」；而且我们自己断线重连后也会收到平台补发的一批。
+type Seen struct {
+	Key string    `json:"key"`
+	At  time.Time `json:"at"`
+}
+
+// ConversationCursor 记录「某条对话最近的答案在第几行」，避免每次轮末都整份回放。
+type ConversationCursor struct {
+	// Line 是上次读到的转录行数（整份 jsonl 的物理行，含被过滤的行）。
+	Line int `json:"line"`
+	// UpdatedAt 是这次读的时间。
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// Config 是整份文件的形状（导出给前端的是 Public 视图，见 public.go）。
+type Config struct {
+	Bots   []Bot                         `json:"bots"`
+	Seen   []Seen                        `json:"seen,omitempty"`
+	Cursor  map[string]ConversationCursor `json:"cursor,omitempty"`
+}
+
+// Store 是机器人与绑定的持久化存储（内存态 + 整份原子落盘）。
+type Store struct {
+	mu   sync.Mutex
+	path string
+	cfg  Config
+}
+
+// Open 读取配置文件；文件不存在时返回空配置（不是错误）。
+func Open(path string) (*Store, error) {
+	s := &Store{path: path}
+	b, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		if err := decodeJSON(b, &s.cfg); err != nil {
+			return nil, fmt.Errorf("bot: 解析 %s: %w", path, err)
+		}
+		s.normalize()
+	case errors.Is(err, os.ErrNotExist):
+		// 首次启动：没有机器人。
+	default:
+		return nil, fmt.Errorf("bot: 读取 %s: %w", path, err)
+	}
+	return s, nil
+}
+
+// Path 返回配置文件路径。
+func (s *Store) Path() string { return s.path }
+
+// normalize 清理从磁盘读回来的东西：平台不认识、id 重复、绑定指向不存在的机器人。
+func (s *Store) normalize() {
+	known := make(map[string]bool, len(Platforms))
+	for _, p := range Platforms {
+		known[p] = true
+	}
+	bots := make([]Bot, 0, len(s.cfg.Bots))
+	seenBot := make(map[string]bool)
+	for _, b := range s.cfg.Bots {
+		if !known[b.Platform] || b.ID == "" || seenBot[b.ID] {
+			continue
+		}
+		seenBot[b.ID] = true
+		b.State = StateOffline
+		b.LastError = ""
+		b.Bindings = normalizeBindings(b.Bindings, b.ID)
+		bots = append(bots, b)
+	}
+	s.cfg.Bots = bots
+	if s.cfg.Cursor == nil {
+		s.cfg.Cursor = map[string]ConversationCursor{}
+	}
+}
+
+// normalizeBindings 清理绑定：至少要有工作区或对话其中一个（老记录只有对话）。
+func normalizeBindings(in []Binding, botID string) []Binding {
+	out := make([]Binding, 0, len(in))
+	seen := make(map[string]bool, len(in))
+	for _, b := range in {
+		if b.ChatID == "" || b.ID == "" || seen[b.ChatID] {
+			continue
+		}
+		if b.Workspace == "" && b.ConversationID == "" {
+			continue
+		}
+		seen[b.ChatID] = true
+		b.BotID = botID
+		out = append(out, b)
+	}
+	return out
+}
+
+// List 返回全部机器人的副本（按创建顺序，界面上新加的排在后面）。
+func (s *Store) List() []Bot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]Bot, len(s.cfg.Bots))
+	for i, b := range s.cfg.Bots {
+		out[i] = cloneBot(b)
+	}
+	return out
+}
+
+// Get 返回一条机器人。
+func (s *Store) Get(id string) (Bot, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, b := range s.cfg.Bots {
+		if b.ID == id {
+			return cloneBot(b), true
+		}
+	}
+	return Bot{}, false
+}
+
+// FindByChat 找出「某个聊天由哪条机器人、哪个绑定服务」。
+//
+// 不按启用状态过滤：调用方（supervisor）只会在**已启用的机器人**的连接上收到消息，
+// 而这里同时要能回答“这个聊天已经绑给谁了”（界面上判断冲突、显示绑定关系都用它）。
+// 只看启用的会让“关掉的机器人占着的聊天”在绑定表里查不到，重复绑定就绕过了冲突检查。
+func (s *Store) FindByChat(chatID string) (Bot, Binding, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, b := range s.cfg.Bots {
+		for _, bind := range b.Bindings {
+			if bind.ChatID == chatID {
+				return cloneBot(b), bind, true
+			}
+		}
+	}
+	return Bot{}, Binding{}, false
+}
+
+// ConversationsInUse 返回所有绑定指向的对话 id（老式「绑对话」的记录）。
+func (s *Store) ConversationsInUse() map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]bool)
+	for _, b := range s.cfg.Bots {
+		for _, bind := range b.Bindings {
+			if bind.ConversationID != "" {
+				out[bind.ConversationID] = true
+			}
+		}
+	}
+	return out
+}
+
+// Add 新增一条机器人（id 由调用方生成）。平台与 app id 组合不允许重复。
+func (s *Store) Add(b Bot) (Bot, error) {
+	b.Defaults = normalizeDefaults(b.Defaults)
+	if err := validateBot(&b); err != nil {
+		return Bot{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, cur := range s.cfg.Bots {
+		if cur.Platform == b.Platform && cur.AppID == b.AppID {
+			return Bot{}, fmt.Errorf("bot: 这个平台的 AppID 已经绑定过一条机器人")
+		}
+	}
+	b.Bindings = nil
+	b.State = StateOffline
+	b.LastError = ""
+	s.cfg.Bots = append(s.cfg.Bots, cloneBot(b))
+	if err := s.saveLocked(); err != nil {
+		s.cfg.Bots = s.cfg.Bots[:len(s.cfg.Bots)-1]
+		return Bot{}, err
+	}
+	return b, nil
+}
+
+// Update 改一条机器人的基本字段与默认对话设置（不碰运行态、不碰绑定）。
+func (s *Store) Update(id, label, appID, secret string, enabled bool, defaults BotDefaults) (Bot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := -1
+	for i := range s.cfg.Bots {
+		if s.cfg.Bots[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return Bot{}, ErrNotFound
+	}
+	next := cloneBot(s.cfg.Bots[idx])
+	next.Label = strings.TrimSpace(label)
+	next.AppID = strings.TrimSpace(appID)
+	if strings.TrimSpace(secret) != "" {
+		next.Secret = strings.TrimSpace(secret)
+	}
+	next.Enabled = enabled
+	next.Defaults = normalizeDefaults(defaults)
+	if err := validateBot(&next); err != nil {
+		return Bot{}, err
+	}
+	for i, cur := range s.cfg.Bots {
+		if i != idx && cur.Platform == next.Platform && cur.AppID == next.AppID {
+			return Bot{}, fmt.Errorf("bot: 这个平台的 AppID 已经绑定过一条机器人")
+		}
+	}
+	next.LastError = ""
+	s.cfg.Bots[idx] = next
+	if err := s.saveLocked(); err != nil {
+		return Bot{}, err
+	}
+	return cloneBot(next), nil
+}
+
+// Remove 删除一条机器人及其绑定。
+func (s *Store) Remove(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.cfg.Bots {
+		if s.cfg.Bots[i].ID == id {
+			s.cfg.Bots = append(s.cfg.Bots[:i], s.cfg.Bots[i+1:]...)
+			return s.saveLocked()
+		}
+	}
+	return ErrNotFound
+}
+
+// Bind 给机器人加一条聊天绑定；同一个聊天已有绑定时改为更新它。
+//
+// 绑定时**只认工作区**（对话是机器人自己建的，见 Binding 的注释）；但老记录里可能
+// 只有 ConversationID，所以两者至少要有一个。
+func (s *Store) Bind(botID string, bind Binding) (Binding, error) {
+	bind.ChatID = strings.TrimSpace(bind.ChatID)
+	bind.Workspace = strings.TrimSpace(bind.Workspace)
+	bind.ConversationID = strings.TrimSpace(bind.ConversationID)
+	bind.Title = strings.TrimSpace(bind.Title)
+	if bind.ChatID == "" {
+		return Binding{}, errors.New("bot: 聊天 id 不能为空")
+	}
+	if bind.Workspace == "" && bind.ConversationID == "" {
+		return Binding{}, errors.New("bot: 请选择这条聊天归属的工作区")
+	}
+	if bind.Kind == "" {
+		bind.Kind = "group"
+	}
+	if len([]rune(bind.Title)) > MaxTitleLen {
+		bind.Title = string([]rune(bind.Title)[:MaxTitleLen])
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var target *Bot
+	for i := range s.cfg.Bots {
+		if s.cfg.Bots[i].ID == botID {
+			target = &s.cfg.Bots[i]
+			break
+		}
+	}
+	if target == nil {
+		return Binding{}, ErrNotFound
+	}
+	for _, b := range s.cfg.Bots {
+		for _, cur := range b.Bindings {
+			if cur.ChatID == bind.ChatID && b.ID != botID {
+				return Binding{}, fmt.Errorf("bot: 这个聊天已经绑定到另一条机器人")
+			}
+		}
+	}
+	now := time.Now()
+	for i := range target.Bindings {
+		if target.Bindings[i].ChatID != bind.ChatID {
+			continue
+		}
+		// 改绑工作区时**不丢已经建好的那条对话**：用户只是换了个项目才该换对话，
+		// 同一个工作区重新保存一次不该把上下文清空。
+		prev := target.Bindings[i]
+		if prev.Workspace != bind.Workspace {
+			target.Bindings[i].ConversationID = bind.ConversationID
+		} else if bind.ConversationID != "" {
+			target.Bindings[i].ConversationID = bind.ConversationID
+		}
+		target.Bindings[i].Workspace = bind.Workspace
+		target.Bindings[i].Kind = bind.Kind
+		if bind.Title != "" {
+			target.Bindings[i].Title = bind.Title
+		}
+		if err := s.saveLocked(); err != nil {
+			return Binding{}, err
+		}
+		return target.Bindings[i], nil
+	}
+	if len(target.Bindings) >= MaxBindings {
+		return Binding{}, fmt.Errorf("bot: 每条机器人最多绑定 %d 个聊天", MaxBindings)
+	}
+	bind.ID = randomID()
+	bind.BotID = botID
+	bind.CreatedAt = now
+	target.Bindings = append(target.Bindings, bind)
+	if err := s.saveLocked(); err != nil {
+		target.Bindings = target.Bindings[:len(target.Bindings)-1]
+		return Binding{}, err
+	}
+	return bind, nil
+}
+
+// SetBindingConversation 记下「这个聊天现在用哪条对话」（机器人第一次投递后写）。
+//
+// 没有显式绑定就**现建一条**：这是「接进来之后不用管」的关键——用户在群里说第一句
+// 话时就该产生一条绑定，之后每句话都复用同一条对话，而不是每句都开新的。
+//
+// 单独一个方法而不是再走一次 Bind：Bind 要用户提供工作区、还要跑一遍校验，而这里是
+// 运行期事实，失败最坏是下一轮又新建一条对话，不该让它把回复链路带崩。
+func (s *Store) SetBindingConversation(botID, chatID, kind, title, workspace, conversationID string) {
+	if conversationID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var target *Bot
+	for i := range s.cfg.Bots {
+		if s.cfg.Bots[i].ID == botID {
+			target = &s.cfg.Bots[i]
+			break
+		}
+	}
+	if target == nil {
+		return
+	}
+	for j := range target.Bindings {
+		if target.Bindings[j].ChatID != chatID {
+			continue
+		}
+		if target.Bindings[j].ConversationID == conversationID {
+			return
+		}
+		target.Bindings[j].ConversationID = conversationID
+		_ = s.saveLocked()
+		return
+	}
+	if len(target.Bindings) >= MaxBindings {
+		return
+	}
+	if kind == "" {
+		kind = "group"
+	}
+	target.Bindings = append(target.Bindings, Binding{
+		ID:             randomID(),
+		BotID:          botID,
+		ChatID:         chatID,
+		Kind:           kind,
+		Title:          truncate(strings.TrimSpace(title), MaxTitleLen),
+		Workspace:      strings.TrimSpace(workspace),
+		ConversationID: conversationID,
+		CreatedAt:      time.Now(),
+	})
+	_ = s.saveLocked()
+}
+
+// Unbind 删除一条绑定。
+func (s *Store) Unbind(botID, bindingID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.cfg.Bots {
+		if s.cfg.Bots[i].ID != botID {
+			continue
+		}
+		list := s.cfg.Bots[i].Bindings
+		for j := range list {
+			if list[j].ID == bindingID {
+				s.cfg.Bots[i].Bindings = append(list[:j], list[j+1:]...)
+				return s.saveLocked()
+			}
+		}
+		return ErrNotFound
+	}
+	return ErrNotFound
+}
+
+// SetState 由 supervisor 回写运行态（不落盘：那是「此刻连没连上」，重启后重新算）。
+func (s *Store) SetState(id, state, lastErr string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.cfg.Bots {
+		if s.cfg.Bots[i].ID != id {
+			continue
+		}
+		s.cfg.Bots[i].State = state
+		if len([]rune(lastErr)) > MaxErrorLen {
+			lastErr = string([]rune(lastErr)[:MaxErrorLen])
+		}
+		s.cfg.Bots[i].LastError = lastErr
+		if state == StateOnline {
+			s.cfg.Bots[i].LastActive = time.Now()
+		}
+		return
+	}
+}
+
+// MarkSeen 记一个已处理的事件；重复返回 false。
+func (s *Store) MarkSeen(key string, retain time.Duration) bool {
+	if key == "" {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	for _, rec := range s.cfg.Seen {
+		if rec.Key == key && now.Sub(rec.At) < retain {
+			return false
+		}
+	}
+	s.cfg.Seen = append(s.cfg.Seen, Seen{Key: key, At: now})
+	// 裁剪：先按时间，再按条数。掉一条去重记录的代价是「同一条消息可能再回一次」，
+	// 比整份文件无限增长要好。
+	if len(s.cfg.Seen) > MaxSeenRecords {
+		s.cfg.Seen = s.cfg.Seen[len(s.cfg.Seen)-MaxSeenRecords:]
+	}
+	_ = s.saveLocked()
+	return true
+}
+
+// Cursor 返回某条对话的读取游标。
+func (s *Store) Cursor(id string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg.Cursor[id].Line
+}
+
+// SetCursor 记住某条对话读到第几行（落盘；丢了最多重发一次，是可接受的降级）。
+func (s *Store) SetCursor(id string, line int) {
+	if id == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cfg.Cursor == nil {
+		s.cfg.Cursor = map[string]ConversationCursor{}
+	}
+	s.cfg.Cursor[id] = ConversationCursor{Line: line, UpdatedAt: time.Now()}
+	_ = s.saveLocked()
+}
+
+// 运行中的状态不落盘：它们由 supervisor 在内存里回写，重启后重新连。
+// Save 只写配置部分（配置在内存里本来就只有配置），这里无需特殊处理。
+
+func (s *Store) saveLocked() error {
+	cfg := Config{
+		Bots:   make([]Bot, len(s.cfg.Bots)),
+		Seen:   s.cfg.Seen,
+		Cursor:  s.cfg.Cursor,
+	}
+	for i, b := range s.cfg.Bots {
+		cfg.Bots[i] = cloneBot(b)
+		// 运行态不进文件：重启后 Supervisor 会把它们重算。
+		cfg.Bots[i].State = ""
+		cfg.Bots[i].LastError = ""
+	}
+	b, err := marshalJSON(cfg)
+	if err != nil {
+		return fmt.Errorf("bot: 序列化 %s: %w", s.path, err)
+	}
+	if err := atomicfile.Write(s.path, b, atomicfile.Options{MkdirPerm: 0o700, Perm: 0o600}); err != nil {
+		return fmt.Errorf("bot: 写入 %s: %w", s.path, err)
+	}
+	return nil
+}
+
+func validateBot(b *Bot) error {
+	if strings.TrimSpace(b.ID) == "" {
+		return errors.New("bot: 生成 id 失败")
+	}
+	b.Label = strings.TrimSpace(b.Label)
+	b.AppID = strings.TrimSpace(b.AppID)
+	if b.Label == "" {
+		return errors.New("bot: 请填写名称")
+	}
+	if len([]rune(b.Label)) > MaxLabelLen {
+		return fmt.Errorf("bot: 名称最多 %d 个字符", MaxLabelLen)
+	}
+	switch b.Platform {
+	case PlatformDingtalk, PlatformQQ:
+	default:
+		return fmt.Errorf("bot: 不支持的平台 %q", b.Platform)
+	}
+	if b.AppID == "" {
+		return errors.New("bot: 请填写 AppID / clientId")
+	}
+	if len(b.AppID) > MaxAppIDLen {
+		return errors.New("bot: AppID 太长")
+	}
+	if b.Secret == "" {
+		return errors.New("bot: 请填写 AppSecret / clientSecret")
+	}
+	if len(b.Secret) > MaxSecretLen {
+		return errors.New("bot: 密钥太长")
+	}
+	if b.Defaults.Workspace != "" {
+		if !filepath.IsAbs(b.Defaults.Workspace) {
+			return errors.New("bot: 默认工作区必须是绝对路径")
+		}
+		if len(b.Defaults.Workspace) > MaxWorkspaceLen {
+			return errors.New("bot: 默认工作区路径太长")
+		}
+	}
+	return nil
+}
+
+// normalizeDefaults 清掉两端的空白并收敛取值：档位与模式认不出的按「沿用全局默认」
+// 处理（空串），而不是报错——那是配置里手改出来的脏值，界面还有机会改回来。
+func normalizeDefaults(d BotDefaults) BotDefaults {
+	d.Workspace = strings.TrimSpace(d.Workspace)
+	d.PermissionMode = strings.TrimSpace(d.PermissionMode)
+	d.Provider = strings.TrimSpace(d.Provider)
+	d.Model = strings.TrimSpace(d.Model)
+	d.Effort = strings.TrimSpace(d.Effort)
+	d.Mode = strings.TrimSpace(d.Mode)
+	if d.Mode != "minimal" {
+		d.Mode = ""
+	}
+	if d.Model == "" {
+		// 没有模型就谈不上「哪一家」「哪一档推理」：留着它们只会让下一次改配置时
+		// 界面上出现一个没有模型的悬空 provider。
+		d.Provider = ""
+		d.Effort = ""
+	}
+	return d
+}
+
+func cloneBot(b Bot) Bot {
+	out := b
+	out.Bindings = append([]Binding(nil), b.Bindings...)
+	return out
+}

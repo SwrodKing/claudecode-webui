@@ -855,6 +855,10 @@ func (s *Server) finishPendingTurn(sid string) bool {
 	if !ok {
 		return false
 	}
+	// 「这一轮结束」的两个旁路都挂在这里：IM 机器人的轮末回复（读答案、发回平台）。
+	// **放在最前面**：它只关心转录里有没有新答案，不关心标题补写是否成功；
+	// 下面那段在空对话 / 没有转录时会直接跳过，不该把回复也一起挡掉。
+	s.notifyBotTurnEnd(sid)
 	// 有转录才落元数据：空对话落记录会留下 resume 不起来的幽灵条目
 	// （这里已经是回合结束，正常情况下转录一定在）。
 	if turn.title != "" && s.d.Conversations != nil && s.hasTranscript(sid) {
