@@ -3297,12 +3297,66 @@ describe("mergeReplayed", () => {
     expect(merged.filter((i) => i.kind === "tool")).toHaveLength(1);
   });
 
-  it("交界处是用户气泡时不吞（本机乐观插入的那条不算重复）", () => {
+  it("交界处对不上号时不吞（转录最后一条是回答，本地那条是用户气泡）", () => {
     const now = Date.now();
     const history = [user("继续", now - 1000), asst("在跑", now)];
     const local = [user("继续", now + 3)];
-    // 转录最后一条是 assistant，与本地那条 user 对不上，逆序对齐在第一步就停。
+    // 转录最后一条是 assistant，与本地那条 user 的 kind 对不上，逆序对齐在第一步就停。
+    // 注意这**不是**「user 一律不参与比对」——用户气泡在交界处也要去重，见下面两条。
     expect(mergeReplayed(history, local)).toHaveLength(3);
+  });
+
+  // 回归（用户报「发消息显示两遍、刷新后正常」）：转录里只有一条 user 行，界面上却有
+  // 两条。气泡是本机乐观插入（或 `prompt.echo` 广播）落的，ts 是到达时刻；转录重读
+  // 抓到的快照末尾正好是那条 user 行、后面还没有任何输出——交界去重对 user 一律返回
+  // false，于是同一条消息两边各留一份。
+  it("交界处的同一条用户消息只留一份（乐观气泡 + 转录里那一行）", () => {
+    const now = Date.now();
+    const history = [user("继续", now - 1000), user("该补的测试补上", now)];
+    // 本机乐观插入的那条：ts 是到达时刻，比转录里的写盘时刻晚几毫秒。
+    const local = [user("继续", now - 995), user("该补的测试补上", now + 6)];
+    const merged = mergeReplayed(history, local);
+    expect(merged.filter((i) => i.kind === "user")).toHaveLength(2);
+    expect(merged).toHaveLength(2);
+  });
+
+  it("带附件的用户气泡也认（两边附件文案不同，只比提示词）", () => {
+    const now = Date.now();
+    // 本机乐观气泡：真文件名。
+    const local = [user("看看这个\n附件：a.pdf", now + 4)];
+    // 转录回放：document block 不带文件名，只能拼出计数（见 applyUser 的 attachmentEcho）。
+    const history = [user("看看这个\n附件：1 个图片/PDF", now)];
+    expect(mergeReplayed(history, local)).toHaveLength(1);
+  });
+
+  it("只发图片时靠「都有图」认，不会被当成两条", () => {
+    const now = Date.now();
+    const withImage = (ts: number): Item => ({
+      id: `u${ts}`,
+      seq: 0,
+      ts,
+      kind: "user",
+      text: "",
+      images: [{ name: "a.png", mediaType: "image/png", data: "AAAA" }],
+    });
+    expect(mergeReplayed([withImage(now)], [withImage(now + 5)])).toHaveLength(1);
+  });
+
+  // 纯附件、正文为空：两边附件行文案必然不同（真文件名 vs 计数），又没有任何正文
+  // 可以确认身份。宁可留两条，也不静默吞掉一条——这是有意的取舍。
+  it("正文为空的纯附件消息不猜，宁可留两条", () => {
+    const now = Date.now();
+    const history = [user("附件：1 个图片/PDF", now)];
+    const local = [user("附件：a.pdf", now + 4)];
+    expect(mergeReplayed(history, local)).toHaveLength(2);
+  });
+
+  // 时间窗挡住「用户真的隔了一会儿又说了一遍同样的话」：那是两条消息，不能吞。
+  it("隔得久的那句同样的话不当成重复（用户真的又发了一遍）", () => {
+    const now = Date.now();
+    const history = [user("继续", now - 30000)];
+    const local = [user("继续", now)];
+    expect(mergeReplayed(history, local)).toHaveLength(2);
   });
 
   // 回归（用户截图）：中断一轮 → 重启进程 → `session.resync` 整份重放转录，

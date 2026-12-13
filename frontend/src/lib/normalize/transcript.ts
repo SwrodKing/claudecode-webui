@@ -223,13 +223,29 @@ export function attachTurnUsage(items: Item[], turns: TranscriptTurn[]): Item[] 
 const REPLAY_ECHO_WINDOW_MS = 5000;
 
 /**
+ * 气泡正文里「用户真敲的那段」，去掉拼在后面的附件行。
+ *
+ * 两条路拼附件用的文案**不一样**：本机乐观气泡写的是真文件名（`附件：a.pdf`），
+ * 转录回放里 document / 认不出的图片 block 不带文件名、只能拼成计数
+ * （`附件：1 个图片/PDF`，见 `applyUser` 的 `attachmentEcho`）。所以交界处只能
+ * 比提示词本身，不能照抄 `samePromptEcho` 的方向性前缀比对——那两条谁也不命中。
+ *
+ * 空正文的纯附件消息返回空串，调用方据此放弃比对（见 `sameReplayed` 的 user 分支）。
+ */
+function promptPart(text: string): string {
+  const cut = text.search(/\n(附件：|File: )/);
+  return (cut < 0 ? text : text.slice(0, cut)).trim();
+}
+
+/**
  * 转录尾部的这一条与本地新增的头部这一条，是不是同一段内容。
  *
- * 只认几种能**确定**是同一件事的情形（用户气泡与 result 不参与，见下方的原因）：
+ * 只认几种能**确定**是同一件事的情形（result / system / error 不参与，见下方的原因）：
  *   - `tool`：`tool_use_id` 是 CLI 给的，同一条调用只有一个 id；
  *   - `assistant` / `thinking`：正文逐字相同 + 时间接近（同一条消息的写盘时刻与
  *     到达时刻只差几十毫秒）；
- *   - `interrupt`：标记原文与原因逐字相同 + 时间接近。
+ *   - `interrupt`：标记原文与原因逐字相同 + 时间接近；
+ *   - `user`：提示词部分相同（`promptPart`）+ 时间接近。
  */
 function sameReplayed(a: Item, b: Item): boolean {
   switch (a.kind) {
@@ -266,8 +282,45 @@ function sameReplayed(a: Item, b: Item): boolean {
         a.marker === b.marker &&
         Math.abs(a.ts - b.ts) <= REPLAY_ECHO_WINDOW_MS
       );
+    case "user":
+      /**
+       * **用户气泡也要比**（2026-12 修正，用户报「发消息显示两遍、刷新后正常」）。
+       *
+       * 原来这里一律返回 false，理由是「本机的乐观气泡不能在这里被吞，`applyCLI`
+       * 的 `echoAlreadyShown` 管它」。**那个前提在转录重读路径上不成立**：
+       * `applyCLI` 的回显去重在回放时是**有意关掉**的（`opts.replay`，见 user.ts
+       * 开头），否则用户真的重复发送的同一句话会被吞。于是这条路上 user 气泡
+       * 两边都没人挡：
+       *
+       *   1. 本机乐观插入（或 `prompt.echo` 广播）先落了气泡，`ts` = 到达时刻；
+       *   2. 紧接着一次转录重读（首次连上时 `refreshHistoryAfterAttach`，或换
+       *      epoch 的 `replayTranscript`）抓到的快照**末尾正好是那条 user 行**、
+       *      后面还没有任何输出（CLI 接受消息后先写行、过一会儿才吐第一帧）；
+       *   3. 交界判据是「本地 `ts` 晚于转录最后一条」——气泡更晚，被当成新条目
+       *      接上去，而转录里那条原样留着：**同一条消息显示两遍**。
+       *
+       * 转录里已经有这一行，就说明 CLI 确实收到了这条消息；本地那份是重复。
+       * 时间窗挡住「隔了几秒重发同一句话」——那是用户真的又说了一遍，必须两条
+       * （与实时路径 `echoAlreadyShown` 同一条哲学）。
+       *
+       * **只比提示词部分，不比附件行**：同一条带附件的消息两边拼出来的附件文案
+       * 本来就不一样——本机是 `附件：a.pdf`（真文件名），转录里 document block 不带
+       * 文件名、只能拼出 `附件：1 个图片/PDF`（见 `applyUser` 的 `attachmentEcho`）。
+       * 照抄 `samePromptEcho` 的方向性前缀比对（「短的是长的前缀」）在这两条上
+       * 谁也不命中，等于没修。图片消息两边正文都可能是空串，靠「都有图」认。
+       *
+       * **纯附件、正文为空的那种不猜**（两边附件行文案必然不同，又没有任何正文
+       * 可以确认身份）：宁可留两条，也不静默吞掉一条（同 `right-sidebar` 那条
+       * 「宁可重复也不要静默丢一行」）。这是有意的取舍，不是漏了。
+       */
+      if (b.kind !== "user") return false;
+      if (Math.abs(a.ts - b.ts) > REPLAY_ECHO_WINDOW_MS) return false;
+      if ((a.images?.length ?? 0) > 0 || (b.images?.length ?? 0) > 0) {
+        return (a.images?.length ?? 0) > 0 && (b.images?.length ?? 0) > 0;
+      }
+      const prompt = promptPart(a.text);
+      return prompt !== "" && prompt === promptPart(b.text);
     default:
-      // user：本机的乐观气泡不能在这里被吞（`applyCLI` 的 `echoAlreadyShown` 管它）；
       // result / system / error：转录里压根没有 result 行，其余几条重复出现都是
       // 合理内容，按内容比只会误删。
       return false;
