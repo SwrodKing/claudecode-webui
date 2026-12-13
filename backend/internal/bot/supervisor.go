@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"log"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -282,11 +281,17 @@ func (s *Supervisor) startBot(b Bot) {
 		// 重连循环（指数退避，顶到 5 分钟）：
 		//   - 凭据被拒（401/403/InvalidSession）不重试，标记错误等用户去改；
 		//   - 其它错误（网络抖动、连接过期、平台断连）重试。
+		//
+		// **一次连得够久就把退避重置**：以前它只涨不落，一条稳定跑了几小时的连接
+		// 被平台正常踢下线（钉钉的 disconnect / 连接过期，都是预期内的）之后，
+		// 退避已经涨到 5 分钟——界面上看起来就是「动不动要等五分钟才恢复」。
+		// 判据用「这一轮活了多久」而不是「错误类型」：能不能连上由结果说话。
 		backoff := 5 * time.Second
 		for {
 			if ctx.Err() != nil {
 				return
 			}
+			began := time.Now()
 			err := a.Run(ctx, b, func(in Inbound) {
 				in.BotID = b.ID
 				s.handleInbound(b, in)
@@ -299,6 +304,9 @@ func (s *Supervisor) startBot(b Bot) {
 			if err != nil && isFatalAuth(err) {
 				s.store.SetState(b.ID, StateError, err.Error())
 				return
+			}
+			if time.Since(began) >= healthyConn {
+				backoff = 5 * time.Second
 			}
 			reason := "连接断开"
 			if err != nil {
@@ -317,15 +325,19 @@ func (s *Supervisor) startBot(b Bot) {
 	}()
 }
 
+// healthyConn 是「这次连接算成功过」的时长门槛：超过它就重置退避。
+//
+// 一分钟足够跨过握手 + 一次探活，又短到不会让「连上就断」的抖动被当成健康连接。
+const healthyConn = time.Minute
+
 // isFatalAuth 判断错误是不是「凭据本身不对，重试也没用」。
+//
+// **只能认哨兵错误，不能拿错误文本做子串匹配**：以前这里 `strings.Contains(msg, "401")`，
+// 而网络错误里带着本地端口号——`read tcp 192.168.5.222:40148->39.99.148.111:443: i/o timeout`
+// 里的 `40148` 就命中了 401。后果不是「多试一次」而是**再也不重试**：supervisor 直接
+// 标成 error 并退出重连循环，界面上一直挂着「连接失败」，只能重启或手动改一次配置。
 func isFatalAuth(err error) bool {
-	msg := strings.ToLower(err.Error())
-	for _, marker := range []string{"401", "403", "unauthorized", "会话无效", "invalid session"} {
-		if strings.Contains(msg, marker) {
-			return true
-		}
-	}
-	return false
+	return errors.Is(err, ErrAuth)
 }
 
 // HandleInbound 处理一条消息：去重 → 找绑定（可选）→ 投递 → 记「轮末回哪儿」。

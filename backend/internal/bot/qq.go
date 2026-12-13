@@ -72,7 +72,7 @@ func qqAccessToken(ctx context.Context, b Bot) (string, error) {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("bot/qq: 换取 access_token 被拒（%s）: %s", resp.Status, truncate(string(body), 200))
+		return "", withAuth(fmt.Errorf("bot/qq: 换取 access_token 被拒（%s）: %s", resp.Status, truncate(string(body), 200)), resp.StatusCode)
 	}
 	var t struct {
 		AccessToken string `json:"access_token"`
@@ -139,6 +139,22 @@ func (qqAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onState fu
 		}()
 	}
 
+	// 探活：上面的应用层心跳只能证明「我们在往外发」，发得出去不等于收得回来
+	// （链路单向黑洞时照样发得出去）。WebSocket ping/pong 才是双向确认。
+	pong := make(chan struct{}, 1)
+	go func() {
+		if err := keepAlive(hbCtx, ws, 30*time.Second, 10*time.Second, pong); err != nil {
+			// 关连接：读循环阻塞在 ReadMessage 上，不关它不会醒。
+			_ = ws.Close()
+		}
+	}()
+	// 停止时（Reload / Stop）也要把读循环踢下 ReadMessage：光取消 ctx 不关连接，
+	// 得等到读超时才退出，而 Stop() 会一直等这条 goroutine。
+	go func() {
+		<-hbCtx.Done()
+		_ = ws.Close()
+	}()
+
 	identified := false
 	for {
 		if err := ctx.Err(); err != nil {
@@ -154,11 +170,17 @@ func (qqAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onState fu
 		}
 		switch op {
 		case 0x1, 0x2:
-		case 0x8:
-			return nil
-		case 0x9:
-			_ = ws.WriteText(nil)
+		case wsPong:
+			select {
+			case pong <- struct{}{}:
+			default:
+			}
 			continue
+		case wsPing:
+			_ = ws.WriteControl(wsPong, payload)
+			continue
+		case wsClose:
+			return nil
 		default:
 			continue
 		}
@@ -210,7 +232,9 @@ func (qqAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onState fu
 		case qqOpReconnect:
 			return nil
 		case qqOpInvalidSession:
-			return fmt.Errorf("bot/qq: 会话无效（token 或 intents 被拒）")
+			// 换 access_token 也没用（token 被拒 / intents 没开）：标成凭据错误，
+			// supervisor 不再重连，让用户去平台后台看。
+			return fmt.Errorf("%w: bot/qq: 会话无效（token 或 intents 被拒）", ErrAuth)
 		case qqOpHeartbeatACK:
 			continue
 		}
@@ -302,7 +326,7 @@ func qqDo(ctx context.Context, method, url, token string, in any, out any) error
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("bot/qq: %s %s 被拒（%s）: %s", method, url, resp.Status, truncate(string(body), 300))
+		return withAuth(fmt.Errorf("bot/qq: %s %s 被拒（%s）: %s", method, url, resp.Status, truncate(string(body), 300)), resp.StatusCode)
 	}
 	if out != nil {
 		if err := json.Unmarshal(body, out); err != nil {

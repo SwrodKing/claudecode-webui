@@ -140,6 +140,49 @@ describe("BOT 页", () => {
     // **整串聊天 id 不该出现在界面上**：它是能拿去平台后台定位真实群的凭据。
     expect(screen.queryByText(chatID)).toBeNull();
     expect(screen.getByText("F1920F••••••9A17")).toBeInTheDocument();
+
+    // 打码旁边的小眼睛：点开看明文（排障时要拿整串去平台后台核对是哪个群），
+    // 再点一次收回去。
+    const eye = screen.getByRole("button", { name: "显示聊天 id" });
+    fireEvent.click(eye);
+    expect(screen.getByText(chatID)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "隐藏聊天 id" }));
+    expect(screen.queryByText(chatID)).toBeNull();
+    expect(screen.getByText("F1920F••••••9A17")).toBeInTheDocument();
+  });
+
+  it("模型跟随全局默认时，推理等级也能设（不再整行消失）", async () => {
+    vi.mocked(apiFetch).mockResolvedValue({
+      platforms: ["qq"],
+      bots: [
+        {
+          id: "b1", platform: "qq", label: "QQ", app_id: "app", secret_set: true, enabled: true,
+          state: "online", defaults: { workspace: "/w/demo" }, bindings: [],
+        },
+      ],
+    } satisfies BotsPayload);
+    // 全局选中的模型声明了推理档位：机器人没单独选模型时，档位要按它给。
+    useAppStore.setState({
+      settings: {
+        providers: [
+          {
+            id: "p1", name: "P1", base_url: "", api_key_set: true, api_key_masked: "",
+            models_path: "", models: ["m1"],
+            model_meta: { m1: { reasoning_efforts: ["low", "high"] } },
+          },
+        ],
+        selected: { provider: "p1", model: "m1", effort: "high" },
+      },
+    } as never);
+
+    render(<BotPage onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑机器人" });
+    const effort = within(dialog).getByRole("button", { name: "推理等级" });
+    // 空值那一项要说清「跟随全局」，并带上全局现在是什么档。
+    fireEvent.click(effort);
+    expect(await screen.findByRole("option", { name: "跟随设置里的默认（High）" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Low" })).toBeInTheDocument();
   });
 
   it("给某个聊天换工作区走 POST /api/bots/bind", async () => {

@@ -93,7 +93,7 @@ func (dingtalkAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onSt
 	defer resp.Body.Close()
 	ticketBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("bot/dingtalk: 注册连接被拒（%s）: %s", resp.Status, truncate(string(ticketBody), 200))
+		return withAuth(fmt.Errorf("bot/dingtalk: 注册连接被拒（%s）: %s", resp.Status, truncate(string(ticketBody), 200)), resp.StatusCode)
 	}
 	var tk dingtalkTicket
 	if err := json.Unmarshal(ticketBody, &tk); err != nil || tk.Endpoint == "" || tk.Ticket == "" {
@@ -110,12 +110,33 @@ func (dingtalkAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onSt
 	defer ws.Close()
 	onState(StateOnline, "")
 
+	// 探活：钉钉的 `SYSTEM/ping` 是服务端下发的，客户端只能被动回；链路静默黑洞时
+	// 读循环会一直阻塞在 ReadMessage 上（直到内核 TCP 超时），界面却还写着「已连接」。
+	// 自己每 30 秒发一次 ping、10 秒内要看到 pong，超时就断开让 supervisor 重连。
+	kaCtx, kaCancel := context.WithCancel(ctx)
+	defer kaCancel()
+	pong := make(chan struct{}, 1)
+	go func() {
+		if err := keepAlive(kaCtx, ws, 30*time.Second, 10*time.Second, pong); err != nil {
+			// 关连接而不是只取消 ctx：读循环阻塞在 ReadMessage 上，不关它不会醒。
+			_ = ws.Close()
+		}
+	}()
+	// 停止时（Reload / Stop）也要把读循环从 ReadMessage 上踢下来：光取消 ctx
+	// 不关连接，就得等到读超时才退出，而 Stop() 会一直等这条 goroutine。
+	go func() {
+		<-kaCtx.Done()
+		_ = ws.Close()
+	}()
+
 	// 连接上的读循环：每条推送处理完立即回 ACK（fire-and-forget 也不受影响）。
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		ws.SetReadDeadline(time.Now().Add(90 * time.Second))
+		// 读超时要比探活宽松：服务端可能长时间没有推送（群里没人说话），
+		// 那不代表连接死了——判活交给 ping/pong，这里只兜「内核层面也没动静」。
+		ws.SetReadDeadline(time.Now().Add(3 * time.Minute))
 		op, payload, err := ws.ReadMessage(1 << 20)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -125,12 +146,17 @@ func (dingtalkAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onSt
 		}
 		switch op {
 		case 0x1, 0x2:
-		case 0x8:
-			return nil
-		case 0x9:
-			// ping 帧：回 pong 即可。
-			_ = ws.WriteText(nil)
+		case wsPong:
+			select {
+			case pong <- struct{}{}:
+			default:
+			}
 			continue
+		case wsPing:
+			_ = ws.WriteControl(wsPong, payload)
+			continue
+		case wsClose:
+			return nil
 		default:
 			continue
 		}
@@ -253,7 +279,7 @@ func dingtalkAccessToken(ctx context.Context, b Bot) (string, error) {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("bot/dingtalk: 换取 access_token 被拒（%s）: %s", resp.Status, truncate(string(body), 200))
+		return "", withAuth(fmt.Errorf("bot/dingtalk: 换取 access_token 被拒（%s）: %s", resp.Status, truncate(string(body), 200)), resp.StatusCode)
 	}
 	var t struct {
 		AccessToken string `json:"accessToken"`

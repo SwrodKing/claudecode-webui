@@ -8,6 +8,7 @@ package bot
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/tls"
@@ -114,6 +115,23 @@ func (c *wsConn) WriteText(payload []byte) error {
 	_ = c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if _, err := c.conn.Write(encodeMasked(0x1, payload)); err != nil {
 		return fmt.Errorf("bot: 写 WebSocket: %w", err)
+	}
+	return nil
+}
+
+// WriteControl 发一个控制帧（0x9 ping / 0xA pong / 0x8 close）。
+//
+// **和 WriteText 共用一把 wmu**：控制帧也是帧，与数据帧交错写会破坏流。
+// 控制帧载荷按 RFC 6455 §5.5 最多 125 字节，超了截断（平台不会发这么长的 ping）。
+func (c *wsConn) WriteControl(op byte, payload []byte) error {
+	if len(payload) > 125 {
+		payload = payload[:125]
+	}
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	if _, err := c.conn.Write(encodeMasked(op, payload)); err != nil {
+		return fmt.Errorf("bot: 写 WebSocket 控制帧: %w", err)
 	}
 	return nil
 }
@@ -225,3 +243,50 @@ func (c *wsConn) Close() error {
 
 // SetReadDeadline 设置读截止时间（心跳/踢下线检测用）。
 func (c *wsConn) SetReadDeadline(t time.Time) { _ = c.conn.SetReadDeadline(t) }
+
+// wsPing / wsPong / wsClose 是控制帧的 opcode（RFC 6455 §5.2）。
+const (
+	wsPing  = 0x9
+	wsPong  = 0xA
+	wsClose = 0x8
+)
+
+// keepAlive 是客户端侧的**探活**循环：每 interval 发一个 WebSocket ping，
+// 要求 pong 在 wait 内回来，否则返回错误让调用方断开重连。
+//
+// 为什么要自己探活：钉钉 Stream 的 ping 是**服务端**下发的应用层帧
+// （`SYSTEM/ping`），客户端只能被动回。链路中间任何一跳静默丢弃连接时，
+// 服务端收不到我们的 pong 就不再推东西，而客户端只是阻塞在 ReadMessage 上——
+// 直到内核 TCP 超时才醒（实测半小时以上，界面显示「已连接」但一条消息都收不到）。
+// 反方向也一样：客户端发的帧被黑洞时，只有主动 ping 才能发现。
+//
+// onPong 由调用方在读循环里对每个 pong 帧调一次（`wsConn` 不持状态）。
+// 返回 nil 表示 ctx 结束（正常退出），其它值都是「这条连接已经不可用」。
+func keepAlive(ctx context.Context, ws *wsConn, interval, wait time.Duration, pong <-chan struct{}) error {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+		// 清掉上一轮遗留的 pong 信号：它属于更早那次 ping，拿来当这一轮的
+		// 回应会把「这次没回」误判成「还活着」。
+		select {
+		case <-pong:
+		default:
+		}
+		if err := ws.WriteControl(wsPing, nil); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-pong:
+			// 活着。
+		case <-time.After(wait):
+			return errors.New("bot: 探活超时（ping 没有 pong）")
+		}
+	}
+}

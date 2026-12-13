@@ -29,13 +29,13 @@ import {
   modelOptionsFromSettings,
 } from "../../lib/providerForm";
 import { isDangerousPermissionMode, permissionModeOptionsFor } from "../../lib/permissionModes";
-import type { BotBinding, BotDefaults, BotInfo } from "../../transport/types";
+import type { BotBinding, BotDefaults, BotInfo, Selection } from "../../transport/types";
 import { Button } from "../common/Button";
 import { Dialog } from "../common/Dialog";
 import { Select } from "../common/Select";
 import { Switch } from "../common/Switch";
 import { askConfirm } from "../common/SystemDialogs";
-import { IconAlert, IconBot, IconPlus, IconRefresh, IconTrash } from "../common/Icons";
+import { IconAlert, IconBot, IconEye, IconEyeOff, IconPlus, IconRefresh, IconTrash } from "../common/Icons";
 import { PageShell } from "./FeaturePage";
 import { SETTINGS_PANE_FLEX } from "./settings/SettingsSurface";
 import { Section, SETTINGS_INPUT } from "./settings/Section";
@@ -185,7 +185,13 @@ export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpe
       onOpenSidebar={onOpenSidebar}
       actions={
         <>
-          <Button variant="ghost" size="sm" icon={<IconRefresh size={14} />} onClick={() => void load()} disabled={busy}>
+          <Button
+            variant="secondary"
+            size="sm"
+            icon={<IconRefresh size={14} />}
+            onClick={() => void load()}
+            disabled={busy}
+          >
             {t("刷新", "Refresh")}
           </Button>
           <Button variant="secondary" size="sm" icon={<IconPlus size={14} />} onClick={openNew} disabled={busy}>
@@ -218,8 +224,8 @@ export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpe
         <Section
           title={t("机器人", "Bots")}
           desc={t(
-            "密钥只写不回显。钉钉要企业内机器人且已开启 Stream 与发消息权限；QQ 要开放平台应用并订阅群 / 单聊事件。",
-            "Secrets are write-only. DingTalk needs an enterprise bot with Stream and send permissions; QQ needs an open-platform app subscribed to group/C2C events.",
+            "钉钉要企业内机器人且已开启 Stream 与发消息权限；QQ 要开放平台应用并订阅群 / 单聊事件。",
+            "DingTalk needs an enterprise bot with Stream and send permissions; QQ needs an open-platform app subscribed to group/C2C events.",
           )}
         >
           {data.bots.length === 0 ? (
@@ -323,6 +329,7 @@ export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpe
             platforms={data.platforms}
             workspaceOptions={workspaceOptions}
             modelOptions={modelOptions}
+            globalSelected={settings?.selected}
             sandboxEnabled={settings?.sandbox_enabled ?? true}
             locale={locale}
           />
@@ -348,6 +355,39 @@ export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpe
         )}
       </Dialog>
     </PageShell>
+  );
+}
+
+/**
+ * 聊天 id 的展示：默认打码，点眼睛看明文。
+ *
+ * 明文只在**本地展开**：它本来就已经在这个响应里（后端回给前端是为了排障），
+ * 这里挡的是「截图、旁人瞄一眼」，不是权限边界。按钮上带 title / aria-label，
+ * 键盘与读屏都能操作。
+ */
+function ChatID({ id, mono = false }: { id: string; mono?: boolean }) {
+  const t = useT();
+  const [shown, setShown] = useState(false);
+  if (!id) return null;
+  return (
+    <span className="inline-flex items-center gap-1">
+      <span
+        className={`font-mono ${mono ? "" : "text-[10px]"}`}
+        title={shown ? t("聊天 id（明文）", "Chat id (plain)") : t("聊天 id 已脱敏", "Chat id is masked")}
+        data-chat-id={shown ? "plain" : "masked"}
+      >
+        {shown ? id : maskChatID(id)}
+      </span>
+      <button
+        type="button"
+        onClick={() => setShown((v) => !v)}
+        aria-label={shown ? t("隐藏聊天 id", "Hide chat id") : t("显示聊天 id", "Show chat id")}
+        title={shown ? t("隐藏聊天 id", "Hide chat id") : t("显示聊天 id", "Show chat id")}
+        className="shrink-0 rounded p-0.5 text-faint transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 dark:hover:bg-white/10"
+      >
+        {shown ? <IconEyeOff size={11} /> : <IconEye size={11} />}
+      </button>
+    </span>
   );
 }
 
@@ -425,10 +465,10 @@ function BotCard({
         </div>
       </div>
       <div className="mt-2.5 flex flex-wrap items-center gap-2">
-        <Button variant="ghost" size="sm" onClick={onEdit} disabled={disabled}>
+        <Button variant="secondary" size="sm" onClick={onEdit} disabled={disabled}>
           {t("编辑", "Edit")}
         </Button>
-        <Button variant="ghost" size="sm" icon={<IconTrash size={13} />} onClick={onDelete} disabled={disabled}>
+        <Button variant="secondary" size="sm" icon={<IconTrash size={13} />} onClick={onDelete} disabled={disabled}>
           {t("删除", "Delete")}
         </Button>
       </div>
@@ -471,12 +511,11 @@ function BindingRow({
         </div>
         {/* 聊天 id 是平台侧的不透明标识：整串既读不出来历，又会把「这条聊天叫什么」
             挤成省略号。展示用打码头尾，真值只在请求里传（见 lib/chatIds）。
+            旁边那个眼睛是给排障用的：要拿整串去平台后台核对是哪个群时点开看。
             工作区另起一行——原来 `id → 路径` 挤在同一行，两个长串互相抢宽度，
             箭头指的正是那一行读不清的地方。 */}
         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-faint">
-          <span className="font-mono" title={t("聊天 id 已脱敏", "Chat id is masked")}>
-            {maskChatID(bind.chat_id)}
-          </span>
+          <ChatID id={bind.chat_id} />
           <span className="text-muted">
             {workspaceLabel || t("未设置工作区", "no workspace")}
           </span>
@@ -488,10 +527,10 @@ function BindingRow({
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-1">
-        <Button variant="ghost" size="sm" onClick={onEdit} disabled={disabled}>
+        <Button variant="secondary" size="sm" onClick={onEdit} disabled={disabled}>
           {t("改工作区", "Change")}
         </Button>
-        <Button variant="ghost" size="sm" icon={<IconTrash size={13} />} onClick={onUnbind} disabled={disabled}>
+        <Button variant="secondary" size="sm" icon={<IconTrash size={13} />} onClick={onUnbind} disabled={disabled}>
           {t("解除", "Unbind")}
         </Button>
       </div>
@@ -506,6 +545,7 @@ function BotForm({
   platforms,
   workspaceOptions,
   modelOptions,
+  globalSelected,
   sandboxEnabled,
   locale,
 }: {
@@ -515,6 +555,8 @@ function BotForm({
   platforms: string[];
   workspaceOptions: { value: string; label: string }[];
   modelOptions: ReturnType<typeof modelOptionsFromSettings>;
+  /** 设置页里选中的模型：机器人没单独指定模型时，用的就是它。 */
+  globalSelected: Selection | undefined;
   sandboxEnabled: boolean;
   locale: string;
 }) {
@@ -524,8 +566,14 @@ function BotForm({
   const d = draft.defaults;
 
   const modelKey = d.model ? `${d.provider ?? ""}/${d.model}` : "";
-  const selected = d.model ? findOption(modelOptions, d.provider ?? "", d.model) : undefined;
+  // 推理等级跟「这条机器人实际会用哪个模型」走：显式选了模型就用它，没选就是全局默认
+  // 那一个（与投递时一致，见 gateway.DeliverBotChat）。以前只在**显式选过模型**时才
+  // 渲染这一行，于是「跟随设置里的默认」时整行消失——用户根本找不到默认推理等级在哪设。
+  const selected = d.model
+    ? findOption(modelOptions, d.provider ?? "", d.model)
+    : findOption(modelOptions, globalSelected?.provider ?? "", globalSelected?.model ?? "");
   const efforts = effortChoices(selected?.spec);
+  const globalEffort = globalSelected?.effort ?? EFFORT_DEFAULT;
   const permModes = permissionModeOptionsFor(d.permission_mode ?? "", sandboxEnabled);
 
   return (
@@ -655,7 +703,23 @@ function BotForm({
             <Select
               value={d.effort ?? ""}
               ariaLabel={t("推理等级", "Reasoning level")}
-              options={efforts.map((e) => ({ value: e, label: e ? effortName(e) : t("默认", "Default") }))}
+              options={[
+                // 空值的含义跟着模型选择走，所以两种情况的标签不一样：
+                //   - 模型跟随全局 → 空 = 「推理等级也跟随全局」（选一个具体档位会把它钉住）
+                //   - 模型是自己选的 → 空 = 这一档的「默认」（不向 API 声明推理等级）
+                {
+                  value: EFFORT_DEFAULT,
+                  label: d.model
+                    ? t("默认", "Default")
+                    : t(
+                        `跟随设置里的默认${globalEffort ? `（${effortName(globalEffort)}）` : ""}`,
+                        `Follow global default${globalEffort ? ` (${effortName(globalEffort)})` : ""}`,
+                      ),
+                },
+                ...efforts
+                  .filter((e) => e !== EFFORT_DEFAULT)
+                  .map((e) => ({ value: e, label: effortName(e) })),
+              ]}
               onChange={(v) => setDefaults({ effort: v })}
             />
           </label>
@@ -682,17 +746,6 @@ function BotForm({
         </div>
         <Switch checked={draft.enabled} onChange={(v) => set({ enabled: v })} label={t("启用", "Enabled")} />
       </div>
-      {/* 只有钉钉还需要一句平台侧说明（Stream 模式与发消息权限）。QQ 那边不再写
-          「去开放平台建应用、订阅 intents」——那是平台文档里的事，摆在配置表单里
-          只是噪音，而且 intents 值写错了也没法在这里改。 */}
-      {draft.platform === "dingtalk" && (
-        <p className="text-[10.5px] leading-relaxed text-muted">
-          {t(
-            "钉钉：企业内部应用 → 机器人，开启 Stream 模式与「企业内机器人发送消息」权限。",
-            "DingTalk: enterprise app → bot, enable Stream mode and the in-enterprise send-message permission.",
-          )}
-        </p>
-      )}
     </div>
   );
 }
@@ -732,9 +785,10 @@ function BindForm({
       </p>
       <div className="rounded-lg border border-line bg-panel/50 px-3 py-2">
         <div className="text-[12px] text-ink">{chatDisplayName(target.title, target.chatID)}</div>
-        <div className="mt-0.5 font-mono text-[10px] text-faint">
-          {maskChatID(target.chatID)} · {target.kind === "group" ? t("群聊", "Group") : t("单聊", "Direct")}
-          {target.botLabel ? ` · ${target.botLabel}` : ""}
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-1 gap-y-0.5 font-mono text-[10px] text-faint">
+          <ChatID id={target.chatID} mono />
+          <span className="font-sans">· {target.kind === "group" ? t("群聊", "Group") : t("单聊", "Direct")}</span>
+          {target.botLabel ? <span className="font-sans">· {target.botLabel}</span> : null}
         </div>
       </div>
       <label className="block">

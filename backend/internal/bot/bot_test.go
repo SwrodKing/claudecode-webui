@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -583,3 +586,83 @@ func TestSetBindingConversationStopsAtLimit(t *testing.T) {
 		t.Fatalf("绑定条数 = %d，超过上限 %d", n, MaxBindings)
 	}
 }
+
+// 「凭据被拒」只认显式错误，绝不认错误文本里的数字。
+//
+// 用户报的症状是「钉钉经常断开，状态一直停在连接失败」：那条错误是
+// `read tcp 192.168.5.222:40148->39.99.148.111:443: i/o timeout`——本地端口
+// 40148 里有 "401"，按子串匹配就判成凭据被拒，supervisor 直接退出重连循环，
+// 网络恢复也不会自己好。这条断言就是钉住那个判据。
+func TestIsFatalAuthIgnoresPortNumbers(t *testing.T) {
+	networkErr := errors.New("bot/dingtalk: 读推送: read tcp 192.168.5.222:40148->39.99.148.111:443: i/o timeout")
+	if isFatalAuth(networkErr) {
+		t.Fatal("网络错误里的端口号不该被当成 401")
+	}
+	// 适配器要把 ErrAuth 真的包进错误链里（走 withAuth / %w）。
+	if !isFatalAuth(withAuth(errors.New("bot/dingtalk: 注册连接被拒（401 Unauthorized）: bad secret"), 401)) {
+		t.Fatal("401 是凭据错误，应当停止重连")
+	}
+	if !isFatalAuth(withAuth(errors.New("被拒（403）"), 403)) {
+		t.Fatal("403 应当被折成 ErrAuth")
+	}
+	if isFatalAuth(withAuth(errors.New("被拒（500）"), 500)) {
+		t.Fatal("500 是平台侧故障，应当重试")
+	}
+	// QQ 的会话无效走的是 %w 包 ErrAuth（见 qq.go 的 qqOpInvalidSession）。
+	if !isFatalAuth(fmt.Errorf("%w: bot/qq: 会话无效（token 或 intents 被拒）", ErrAuth)) {
+		t.Fatal("QQ 的 InvalidSession 应当停止重连")
+	}
+	// 只写了文本、没挂 ErrAuth 的错误**不算**：判据必须来自错误链，不是文本。
+	if isFatalAuth(errors.New("bot/dingtalk: 注册连接被拒（401 Unauthorized）: bad secret")) {
+		t.Fatal("没有挂 ErrAuth 的错误不该被判成凭据错误（文本匹配会误伤端口号）")
+	}
+}
+
+// keepAlive：收到 pong 就继续，收不到就在 wait 之后报错（否则连接会被永久当成活着）。
+func TestKeepAliveTimesOutWithoutPong(t *testing.T) {
+	ws := &wsConn{conn: &deadConn{}}
+	pong := make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	start := time.Now()
+	err := keepAlive(ctx, ws, 10*time.Millisecond, 30*time.Millisecond, pong)
+	if err == nil {
+		t.Fatal("没有 pong 应当超时报错")
+	}
+	if d := time.Since(start); d < 30*time.Millisecond {
+		t.Fatalf("报错太早（%v）：wait 是 30ms", d)
+	}
+
+	// 有 pong 回应时不该报错，ctx 取消才退出。
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(5 * time.Millisecond):
+				select {
+				case pong <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel2()
+	if err := keepAlive(ctx2, ws, 10*time.Millisecond, 30*time.Millisecond, pong); err != nil {
+		t.Fatalf("一直有 pong 时不该报错: %v", err)
+	}
+}
+
+// deadConn 是只满足 net.Conn 接口的空壳：keepAlive 只写控制帧，写进去丢掉即可。
+type deadConn struct{}
+
+func (deadConn) Read([]byte) (int, error)         { return 0, io.EOF }
+func (deadConn) Write(b []byte) (int, error)      { return len(b), nil }
+func (deadConn) Close() error                     { return nil }
+func (deadConn) LocalAddr() net.Addr              { return &net.TCPAddr{} }
+func (deadConn) RemoteAddr() net.Addr             { return &net.TCPAddr{} }
+func (deadConn) SetDeadline(time.Time) error      { return nil }
+func (deadConn) SetReadDeadline(time.Time) error  { return nil }
+func (deadConn) SetWriteDeadline(time.Time) error { return nil }
