@@ -174,13 +174,26 @@ function isPromptLine(line: Raw): boolean {
  *
  * 逐轮从后往前处理、`bound` 一直往前收：同一轮不会被贴两次，也不会把用量越过上一轮
  * 的锚点贴到更早的回答上。
+ *
+ * **`running` 为真时最后一轮不贴**（会话此刻还在跑）：`turnsFromTranscript` 的
+ * `closeTurn()` 在行扫完时**无条件**收尾，那个「轮」其实是**还没结束**的一段。
+ * 贴上就是把「到目前为止的累计」当成轮末用量挂在当前那条过渡正文下面——回合进行中
+ * 任何一次转录重读（`refreshHistoryAfterAttach` / resync / 插话之后的补读）都会盖出
+ * 一次，用户看到的正是「对话还没结束就冒出了轮末用量与时间」（截图报过）。
+ * 与 `lib/process.turnSpans` 同一条哲学：还在跑的轮，耗时与用量都没有意义。
+ *
+ * 判据只跳过**最后一条** turns：前面的轮后面已经开了新轮，必然结束。
+ * 会话空闲 / 没有进程时照旧贴——历史对话（以及这一轮真正结束后）的那份必须留着，
+ * 否则「刷新之后本轮 tok 消失」的老 bug 会回来。
  */
-export function attachTurnUsage(items: Item[], turns: TranscriptTurn[]): Item[] {
+export function attachTurnUsage(items: Item[], turns: TranscriptTurn[], running = false): Item[] {
   if (turns.length === 0) return items;
   let out = items;
   let bound = items.length;
+  // 还在跑：丢掉最后一条（未收尾的那一轮），其余照常。
+  const last = running ? turns.length - 1 : turns.length;
   // `turnsFromTranscript` 本来就是按行序推的，这里只保证「晚的轮先贴」。
-  for (let n = turns.length - 1; n >= 0; n -= 1) {
+  for (let n = last - 1; n >= 0; n -= 1) {
     const turn = turns[n];
     if (bound <= 0) break;
     // ① 锚点：本轮最后一条条目。同一条消息的多个内容块共享时间戳，从后往前取到的

@@ -7,7 +7,7 @@ import type { Item } from "../model";
 
 import type { UsageSnapshot } from "../usage";
 
-import { lastTurnStart } from "../turnBounds";
+import { lastTurnStart, handoffResult } from "../turnBounds";
 
 import { type Raw, asRecord, nextId, seqOf } from "./raw";
 
@@ -398,9 +398,31 @@ function sumUsage(a: UsageSnapshot | undefined, b: UsageSnapshot | undefined): U
  * 正因为 `applyAssistant` **每一帧流式增量之后都会进来一次**，它必须**幂等、且只在
  * 真的需要时造新数组**：已经在对的位置就原样返回，否则流式期间每一帧都会重建消息流，
  * 把 `MessageRow` 的 memo 全废掉。
+ *
+ * **最后一条 result 是交棒时，一帧都不搬**。
+ *
+ * 这一轮里可能有多条 result，两种含义完全不同：
+ *   - **中途收尾**（后台任务唤醒、插话被吸收在工具之间）：CLI 在这一段里接着跑，
+ *     徽标本来就该跟着走到这一轮真正的结论上——不搬的话它停在一条过渡正文下面，
+ *     正是 `carryTurnUsage` 当初要修的那个 bug；
+ *   - **交棒**（`handoffResult`：插话没赶上当前回合，CLI 先把这一段收尾、几十毫秒后
+ *     另开一段跑插话）：那之后吐的正文属于**新的一段**，是「接下来干什么」的开场白。
+ *     把上一段的徽标搬过去，就是「轮末用量跟着最新的过渡正文走」，而这一整轮明明
+ *     还在跑——用户截图报的正是这个（插话、以及模型提问答完之后接着跑，都会触发）。
+ *     交棒那一段的用量本来就**不贴**（`applyResult` 传 `handoff`），所以这里也没有
+ *     东西可搬；原地返回既保住了「不再往下搬」，也不会把已有的那份摘掉。
+ *
+ * 判据复用 `lib/turnBounds.handoffResult`（与本轮收尾、灰条、收起行共用同一份），
+ * 别在这里另写一条。
  */
 export function carryTurnUsage(items: Item[]): Item[] {
   const start = lastTurnStart(items);
+  // 这一轮最后一条 result：**交棒**时什么都不搬（见上面的注释）。
+  for (let i = items.length - 1; i >= start; i -= 1) {
+    if (items[i].kind !== "result") continue;
+    if (handoffResult(items, i)) return items;
+    break;
+  }
   // 这一轮最后一条有正文的回答（与 `hiddenReplyIds` 同口径）。
   let target = -1;
   for (let i = items.length - 1; i >= start; i -= 1) {

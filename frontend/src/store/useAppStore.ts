@@ -101,6 +101,7 @@ import {
   conversationTime,
   latestConversation,
   localArchiveBlockers,
+  sessionRunning,
   timeValue,
   workspaceFor,
   type ArchiveBlocker,
@@ -1740,11 +1741,17 @@ function usageFromPage(tr: TranscriptPayload): UsageSnapshot | undefined {
   return total;
 }
 
+/** 会话此刻在不在跑：`states` 优先，`sessions` 列表快照兜底（与 `MessageList` 同一口径）。 */
+function runningNow(s: AppState, id: string): boolean {
+  return sessionRunning(s.states[id], s.sessions.find((row) => row.id === id)?.state);
+}
+
 async function replayTranscript(id: string, get: () => AppState): Promise<void> {
   const conv = get().conversations.find((c) => c.id === id);
   try {
     const tr = await apiFetch<TranscriptPayload>(`/api/history/transcript?id=${encodeURIComponent(id)}`);
-    const next = itemsFromTranscript(tr);
+    // 还在跑：最后一轮不盖轮末用量（见 `normalize.attachTurnUsage`）。
+    const next = itemsFromTranscript(tr, runningNow(get(), id));
     const base = mergeUsage(conv?.usage, usageFromPage(tr));
     // 断线重连的 resync 不能用磁盘那份整份覆盖内存里的速度样本：这一轮刚量到的
     // 那几次请求磁盘上还没有（transcript 里没有 genMs），覆盖后速度计会退回上一轮。
@@ -1790,7 +1797,8 @@ async function refreshHistoryAfterAttach(id: string, floor: number): Promise<voi
   historyRefresh.set(id, floor);
   try {
     const tr = await apiFetch<TranscriptPayload>(`/api/history/transcript?id=${encodeURIComponent(id)}`);
-    const next = itemsFromTranscript(tr);
+    // 这条路径只在会话还在跑时进来（见调用处），最后一轮不盖轮末用量。
+    const next = itemsFromTranscript(tr, runningNow(useAppStore.getState(), id));
     if (next.length > 0) {
       /**
        * **先把重读窗口里压着的实时帧落到本地，再和转录合并。**
@@ -3713,7 +3721,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
           // 不带参数就是「最近几轮 + 整份轮清单」——首屏要的就是这个。
           const tr = await apiFetch<TranscriptPayload>(`/api/history/transcript?id=${encodeURIComponent(id)}`);
           if ((get().items[id] ?? []).length > 0 && hydrated.has(id)) return;
-          const next = itemsFromTranscript(tr);
+          const next = itemsFromTranscript(tr, runningNow(get(), id));
           const snap = mergeUsage(conv.usage, usageFromPage(tr));
           // 分页游标与轮清单：**即使这一页为空也要记**（空对话的 more 是 false，
           // 记下来才能立刻知道「没有更早的了」，不必等用户点一次才发现）。

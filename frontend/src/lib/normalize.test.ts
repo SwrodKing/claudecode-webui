@@ -2415,6 +2415,46 @@ describe("轮末用量贴在哪条回答上", () => {
     const out = carryTurnUsage(items);
     expect(out).toBe(items);
   });
+
+  // **不越过这一段的最后一条「交棒」 result**（用户截图报的「轮末用量跟着最新的
+  // 过渡正文走」，插话与模型提问的回答都会触发）。
+  //
+  // 交棒 = 插话没赶上当前回合，CLI 先把这一段收尾、几十毫秒后另开一段跑插话
+  // （判据见 `lib/turnBounds.handoffResult`）。那之后吐的正文属于新的一段，
+  // 把上一段的徽标搬过去就是「轮末用量挂在中途的过渡正文下面」。
+  it("交棒 result 之后的新正文不接走徽标", () => {
+    const items: Item[] = [
+      { id: "u1", seq: 0, ts: 0, kind: "user", text: "问" },
+      {
+        id: "a1", seq: 0, ts: 0, kind: "assistant", text: "第一段结论", streaming: false,
+        turn: { durationMs: 60_000, usage: { contextTokens: 1000, turnInputTokens: 10_000, outputTokens: 500 } },
+      },
+      { id: "u2", seq: 0, ts: 0, kind: "user", text: "插话", interjected: true },
+      // 交棒：queued_turn_count > 0 + 中断形状（见 turnBounds 的两种形态）
+      { id: "r1", seq: 0, ts: 0, kind: "result", durationMs: 60_000, denials: [], isError: true, subtype: "aborted_streaming", queuedTurns: 1 },
+      // CLI 另开一段跑插话，吐的第一段正文
+      { id: "a2", seq: 0, ts: 0, kind: "assistant", text: "接着处理插话：", streaming: false },
+    ];
+    const out = carryTurnUsage(items);
+    expect(out).toBe(items);
+  });
+
+  // 反向：**中途收尾**（后台任务唤醒、插话吸收在工具之间）之后这一轮在同一段里接着跑，
+  // 徽标本来就该跟着走到真正的结论上——挡掉它就是当初那个 bug 复发。
+  it("中途 result 之后的新正文照常接走徽标", () => {
+    const items: Item[] = [
+      { id: "u1", seq: 0, ts: 0, kind: "user", text: "问" },
+      {
+        id: "a1", seq: 0, ts: 0, kind: "assistant", text: "过渡一：", streaming: false,
+        turn: { durationMs: 60_000, usage: { contextTokens: 1000, turnInputTokens: 10_000, outputTokens: 500 } },
+      },
+      { id: "r1", seq: 0, ts: 0, kind: "result", durationMs: 60_000, denials: [], isError: false },
+      { id: "a2", seq: 0, ts: 0, kind: "assistant", text: "现在更新文档：", streaming: false },
+    ];
+    const out = carryTurnUsage(items);
+    const answers = out.filter((it): it is Extract<Item, { kind: "assistant" }> => it.kind === "assistant");
+    expect(answers.map((a) => a.turn !== undefined)).toEqual([false, true]);
+  });
 });
 
 describe("转录回放的回合用量", () => {
@@ -2695,6 +2735,45 @@ describe("转录回放的回合用量", () => {
     // 最后一条有正文的回答拿到了用量（以前这里是空的）。耗时按这一轮最后一条
     // assistant 行（00:00:12）减提问时刻（00:00:00）算。
     expect(answers[0].turn).toMatchObject({ durationMs: 12000 });
+  });
+
+  // **会话还在跑时不盖轮末用量**（用户截图报的「对话还没结束就冒出了轮末用量与时间」）。
+  //
+  // `turnsFromTranscript` 的 `closeTurn()` 在行扫完时**无条件**收尾，转录最后那一轮
+  // 其实还没结束；回合进行中任何一次转录重读都会把「到目前为止的累计」贴上去，
+  // 挂着的那条只是过渡正文。`running` 为真时最后一轮跳过，前面的轮照常。
+  it("会话还在跑时最后一轮不贴用量", () => {
+    const twoTurns = [
+      { type: "user", timestamp: "2026-01-02T00:00:00.000Z", message: { role: "user", content: "第一问" } },
+      {
+        type: "assistant",
+        timestamp: "2026-01-02T00:00:03.000Z",
+        message: { role: "assistant", content: [{ type: "text", text: "第一答" }], usage: { input_tokens: 10, output_tokens: 40 } },
+      },
+      { type: "user", timestamp: "2026-01-02T00:00:10.000Z", message: { role: "user", content: "第二问" } },
+      {
+        type: "assistant",
+        timestamp: "2026-01-02T00:00:14.000Z",
+        message: { role: "assistant", content: [{ type: "text", text: "正在写" }], usage: { input_tokens: 5, output_tokens: 9 } },
+      },
+    ];
+    let items: Item[] = [];
+    for (const line of twoTurns) {
+      const rec = line as { timestamp?: string };
+      items = applyCLI(items, line, Date.parse(rec.timestamp ?? ""));
+    }
+    const turns = turnsFromTranscript(twoTurns);
+    expect(turns).toHaveLength(2);
+    const idle = attachTurnUsage(items, turns);
+    // 空闲：两轮都贴。
+    expect(idle.filter((it) => it.kind === "assistant" && it.turn !== undefined)).toHaveLength(2);
+    const running = attachTurnUsage(items, turns, true);
+    const stamped = running.filter(
+      (it): it is Extract<Item, { kind: "assistant" }> => it.kind === "assistant" && it.turn !== undefined,
+    );
+    // 还在跑：只有第一轮那份，最后一条（未收尾的那一轮）一条都不贴。
+    expect(stamped).toHaveLength(1);
+    expect(stamped[0].text).toBe("第一答");
   });
 });
 

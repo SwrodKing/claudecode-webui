@@ -49,8 +49,12 @@ function lastTimestampOf(lines: unknown[]): number | undefined {
  *
  * **只处理给定的这一页**：分页之后 `tr.lines` 只有尾部几轮，窗口外的轮没有行、
  * 也就没有任何东西可折。接更早的一页见 `prependOlderPage`。
+ *
+ * `running` 是「这条对话此刻还在跑吗」：还在跑时最后一轮**不盖轮末用量**
+ * （那一轮只是「到目前为止」，见 `normalize.attachTurnUsage` 的注释）。调用方从
+ * `states[id]` / `sessions` 现取；不传按「已结束」处理——历史对话的用量必须保留。
  */
-export function itemsFromTranscript(tr: TranscriptPayload): Item[] {
+export function itemsFromTranscript(tr: TranscriptPayload, running = false): Item[] {
   let next: Item[] = [];
   // 插话名单来自宿主机记账（`interjected_uuids`）：转录里 `priority=now` 与排队投递
   // 的 user 行字段完全相同（实测 2.1.330，18/18 一致），不存在可推断的信息。
@@ -92,7 +96,7 @@ export function itemsFromTranscript(tr: TranscriptPayload): Item[] {
   // 分页之后 `turnsFromTranscript` 只看得到**这一页**的轮：窗口外的轮在这里一行都
   // 没有，也就推不出任何用量。那是正确的——那些轮的用量本来就没随这一页下发，
   // 翻到更早那一页时会各自算各自的。
-  next = attachTurnUsage(next, turnsFromTranscript(tr.lines ?? [], tr.interjected_uuids));
+  next = attachTurnUsage(next, turnsFromTranscript(tr.lines ?? [], tr.interjected_uuids), running);
   // 子代理的收尾状态只在 `subagents/*.meta.json` 里：主转录没有 `system/task_*`，
   // 被中断（TaskStop）的那些连 `<task-notification>` 都不写——不在这里结算，
   // 重开对话后页头会一直给它们转圈。

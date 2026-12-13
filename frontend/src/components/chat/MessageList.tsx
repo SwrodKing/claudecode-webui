@@ -143,6 +143,7 @@ const MessageRow = memo(function MessageRow({
   offscreen = true,
   copyText,
   onFork,
+  turnHidden = false,
 }: {
   item: Item;
   /** 紧凑模式：思考与工具压成一行，正文/用户消息不受影响。 */
@@ -164,6 +165,16 @@ const MessageRow = memo(function MessageRow({
    * 里面的行又便宜，跳过只会让展开瞬间的高度估算反复回缩。
    */
   offscreen?: boolean;
+  /**
+   * 藏掉这条回答身上的轮末用量（时间 · 本轮 tok）。
+   *
+   * **这一轮还没收尾时必须藏**：`stampTurnUsage` 是在 `result` 到达那一刻贴的，而
+   * CLI 会在同一轮里多次收尾（插话落在工具之间、模型提问答完之后接着跑），那时
+   * 贴上去的只是「到此刻为止」的累计，挂在一条过渡正文下面读起来就是「轮末用量」，
+   * 而这一整轮明明还在跑（用户截图报过）。数据本身留着（轨迹面板按轮求和要用），
+   * 只是**收尾之后才显示**——与 `lib/process.turnSpans` 的 `finished` 同一个判据。
+   */
+  turnHidden?: boolean;
 }) {
   const t = useT();
   /**
@@ -224,7 +235,7 @@ const MessageRow = memo(function MessageRow({
             text={item.text}
             streaming={item.streaming}
             ts={item.ts}
-            turn={item.turn}
+            turn={turnHidden ? undefined : item.turn}
             showCopy={copyText !== undefined}
             copyText={copyText}
             onFork={onFork}
@@ -493,6 +504,8 @@ const TurnRows = memo(function TurnRows({
                     <MessageRow
                       item={entry.item}
                       dense={dense}
+                      // 这一轮还没收尾：轮末用量只对**已结束**的轮有意义（见 `turnHidden`）。
+                      turnHidden={!span.finished}
                       copyText={entry.item.kind === "assistant" ? copies.get(entry.item.id) : undefined}
                       // 有分叉按钮的条目必须**和复制按钮同一条**：两者都只给本轮最终回答。
                       // `forkPointOf` 再挡一层「这条是从转录回放出来的、有行号」。
