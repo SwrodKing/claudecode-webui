@@ -104,6 +104,69 @@ beforeEach(() => {
   apiFetch.mockClear();
 });
 
+// 详情（diff / 提交详情）与列表是互斥渲染的两棵子树：一点开某条，列表整块卸载，
+// `scrollTop` 跟着节点一起没掉；返回时是新节点、从 0 开始。于是「滚到第 30 条提交看
+// 一眼再回来」会回到顶部，用户得重新找回去。变更页同理（翻到下面点一个文件）。
+describe("打开详情再返回时记住列表位置", () => {
+  it("历史页：看一条提交再返回，停在原来那一行", async () => {
+    render(<GitPanel cwd={CWD} active />);
+    fireEvent.click(screen.getByRole("button", { name: /历史/ }));
+    const row = await screen.findByRole("button", { name: "abc1234 标题行" });
+    const before = row.closest("div.dsh-scroll") as HTMLElement;
+    before.scrollTop = 420;
+
+    fireEvent.click(row);
+    // 进了提交详情：列表整块已经不在了。
+    await screen.findByRole("button", { name: "提交详情" });
+    fireEvent.click(screen.getByLabelText("返回"));
+
+    const after = (await screen.findByRole("button", { name: "abc1234 标题行" })).closest("div.dsh-scroll") as HTMLElement;
+    expect(after).not.toBe(before);
+    expect(after.scrollTop).toBe(420);
+  });
+
+  it("变更页：看一处改动再返回，停在原来的位置", async () => {
+    render(<GitPanel cwd={CWD} active />);
+    const row = await screen.findByTitle("src/a.ts");
+    const before = row.closest("div.dsh-scroll") as HTMLElement;
+    before.scrollTop = 260;
+
+    fireEvent.click(row);
+    await screen.findByText("const a = 2;");
+    fireEvent.click(screen.getByLabelText("返回"));
+
+    const after = (await screen.findByTitle("src/a.ts")).closest("div.dsh-scroll") as HTMLElement;
+    expect(after.scrollTop).toBe(260);
+  });
+
+  it("换页签从列表顶部开始：不复用另一页的位置", async () => {
+    render(<GitPanel cwd={CWD} active />);
+    // 列表是**同一个滚动容器**（点页签不换节点），只清「恢复」意图不够——
+    // 位置会原样留在 DOM 上，变更页滚到 500、切到历史，新的一屏也从 500 开始
+    // （列表短的时候直接是空的，看起来像「历史没加载出来」）。
+    const row = await screen.findByTitle("src/a.ts");
+    (row.closest("div.dsh-scroll") as HTMLElement).scrollTop = 500;
+
+    fireEvent.click(screen.getByRole("button", { name: /历史/ }));
+    const list = (await screen.findByRole("button", { name: "abc1234 标题行" })).closest("div.dsh-scroll") as HTMLElement;
+    expect(list.scrollTop).toBe(0);
+  });
+
+  it("在详情里换页签，不把上一页的位置搬过来", async () => {
+    render(<GitPanel cwd={CWD} active />);
+    fireEvent.click(screen.getByRole("button", { name: /历史/ }));
+    const row = await screen.findByRole("button", { name: "abc1234 标题行" });
+    (row.closest("div.dsh-scroll") as HTMLElement).scrollTop = 420;
+    fireEvent.click(row);
+    await screen.findByRole("button", { name: "提交详情" });
+
+    // 页头在详情里也还在：这里点「变更」不是「返回历史」，不该恢复历史那一屏的位置。
+    fireEvent.click(screen.getByRole("button", { name: /变更/ }));
+    const list = (await screen.findByTitle("src/a.ts")).closest("div.dsh-scroll") as HTMLElement;
+    expect(list.scrollTop).toBe(0);
+  });
+});
+
 describe("移动端底部安全区", () => {
   // 手机上右侧栏是全屏抽屉：面板底边就是屏幕底边，最下面压着分支胶囊那一行，
   // 不留安全区会被 Home Indicator 横在上面。留白走 `--ccweb-safe-bottom`

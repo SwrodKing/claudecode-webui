@@ -164,6 +164,27 @@ export function GitPanel({ cwd, active }: Props) {
   const [wrap, setWrap] = useState(true);
   /** 连续点不同文件时，只允许最后一次请求发布结果。 */
   const diffSeq = useRef(0);
+  /**
+   * 列表（变更 / 历史）的滚动容器，以及「进详情之前停在哪」。
+   *
+   * 详情（diff 预览 / 提交详情）与列表是**互斥渲染**的两棵子树：一点开某条，
+   * 列表那一整块就卸载了，`scrollTop` 随节点一起没掉；返回时是新节点，从 0 开始。
+   * 于是「滚到第 30 条提交 → 看一眼 → 返回」会回到顶部，用户得重新找回去
+   * （变更页同理：翻到下面点一个文件，回来看不到刚才那一屏）。
+   *
+   * 所以在**点开的那一刻**记下容器当前的 `scrollTop`（那一刻它还在），
+   * 列表挂回来时用 layout effect 原样写回——在绘制前写，不会闪一下顶部再跳回去。
+   */
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const savedScroll = useRef(0);
+  /**
+   * 列表下一次重新挂载时要落到哪（`null` = 不管）。
+   *
+   * 一个 ref 同时表达「从详情返回，回到原处」（写回 `savedScroll`）与
+   * 「换页签 / 换仓库，回到顶部」（写 0）——两者都是「等这一棵子树挂回来，再落位」，
+   * 分开写两个标记的话，很容易只清了恢复标记、忘了位置还留在复用的 DOM 上。
+   */
+  const pendingScroll = useRef<number | null>(null);
 
   useEffect(() => {
     diffSeq.current += 1;
@@ -173,6 +194,9 @@ export function GitPanel({ cwd, active }: Props) {
     setDiff(null);
     setDiffError("");
     setDiffLoading(false);
+    // 换了工作区 / 仓库，上一处列表的位置没有意义。
+    savedScroll.current = 0;
+    pendingScroll.current = null;
   }, [cwd]);
 
   // 历史按需加载；切到历史页签才请求，避免每次开侧栏都跑一条 git log。
@@ -226,9 +250,27 @@ export function GitPanel({ cwd, active }: Props) {
     [historyBranches],
   );
 
+  /** 进详情之前记下列表停在哪（容器此刻还在，读到的就是真实值）。 */
+  const rememberListScroll = () => {
+    savedScroll.current = listRef.current?.scrollTop ?? 0;
+    pendingScroll.current = savedScroll.current;
+  };
+
+  /**
+   * 换页签 / 换仓库：列表 DOM 是**复用的同一个滚动容器**（`listRef` 那一层没有换 key），
+   * 所以只清「恢复」意图不够——位置会原样留在节点上，变更页滚到 500、点「历史」，
+   * 新的一屏也从 500 开始（列表短的时候直接是空的）。这里显式落回顶部。
+   */
+  const resetListScroll = () => {
+    savedScroll.current = 0;
+    pendingScroll.current = 0;
+    if (listRef.current) listRef.current.scrollTop = 0;
+  };
+
   const openChange = async (row: ChangeRow, staged: boolean) => {
     const seq = diffSeq.current + 1;
     diffSeq.current = seq;
+    rememberListScroll();
     setSelected({ path: row.entry.path, staged });
     setDiff(null);
     setDiffError("");
@@ -257,6 +299,7 @@ export function GitPanel({ cwd, active }: Props) {
   const openCommit = async (entry: GitLogEntry) => {
     const seq = diffSeq.current + 1;
     diffSeq.current = seq;
+    rememberListScroll();
     setDiff(null);
     setDiffError("");
     setDiffLoading(true);
@@ -362,6 +405,16 @@ export function GitPanel({ cwd, active }: Props) {
     setSelected(null);
   };
 
+  // 列表重新挂回来时落位（回原处 / 回顶部，看 `pendingScroll` 是哪一种）。layout
+  // 阶段写：绘制前完成，不会先闪一帧顶部再跳下去。落完即清，之后用户自己滚。
+  const listVisible = !diff && !diffLoading && !diffError;
+  useLayoutEffect(() => {
+    if (!listVisible || pendingScroll.current === null) return;
+    const el = listRef.current;
+    if (el) el.scrollTop = pendingScroll.current;
+    pendingScroll.current = null;
+  }, [listVisible]);
+
   const repo = git?.is_repo === true;
 
   return (
@@ -387,6 +440,8 @@ export function GitPanel({ cwd, active }: Props) {
               aria-pressed={r.root === repoRoot}
               onClick={() => {
                 diffSeq.current += 1;
+                // 换仓库 = 换一份列表，旧位置没有意义。
+                resetListScroll();
                 setDiff(null);
                 setSelected(null);
                 setMode("changes");
@@ -409,6 +464,8 @@ export function GitPanel({ cwd, active }: Props) {
           type="button"
           onClick={() => {
             diffSeq.current += 1;
+            // 换页签是「换一份列表」，不该把上一页的位置搬到这一页。
+            resetListScroll();
             setMode("changes");
             setDiff(null);
           }}
@@ -426,6 +483,7 @@ export function GitPanel({ cwd, active }: Props) {
           type="button"
           onClick={() => {
             diffSeq.current += 1;
+            resetListScroll();
             setMode("history");
             setDiff(null);
           }}
@@ -578,7 +636,7 @@ export function GitPanel({ cwd, active }: Props) {
             </div>
           )}
 
-          <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto">
+          <div ref={listRef} className="dsh-scroll min-h-0 flex-1 overflow-y-auto">
             {!git && gitLoading && <p className="px-3 py-3 text-[11.5px] text-faint">{t("读取 Git 状态…", "Loading git status…")}</p>}
             {git && !repo && (
               <div className="flex flex-col items-center gap-2 px-5 py-10 text-center">
