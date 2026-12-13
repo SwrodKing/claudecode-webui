@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -1687,6 +1688,88 @@ func TestListenAndServeRefusesWhenSocketTaken(t *testing.T) {
 	// 关键：占位者的文件不能被删掉。
 	if _, statErr := os.Stat(sock); statErr != nil {
 		t.Fatalf("不应删掉别人的 socket 文件: %v", statErr)
+	}
+}
+
+// 监听成功后必须在数据目录写下本进程 pid：飞牛启动闸脚本的 status() 读
+// ${TRIM_PKGVAR}/app.pid（= DataDir/app.pid）做 kill -0 判活，而它用 shell 的 `$!`
+// 落盘。一旦 ccweb 在别处 fork/exec，`$!` 指向的中间进程先退，真身仍服务但脚本判
+// 「没运行」→ 每次点「启用」都再拉一个新实例 → 撞 socket 锁秒退（退 1）刷屏。
+// 服务自报真身，脚本层 start 幂等即恢复。（不影响 fnOS UI 的启用/停用状态。）
+func TestListenAndServeWritesPidFile(t *testing.T) {
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "app.sock")
+	pidPath := filepath.Join(dir, "app.pid")
+
+	s, _ := newTestServerWith(t, "tok", dir)
+	s.d.Cfg.AdminSock = sock
+
+	done := make(chan error, 1)
+	go func() { done <- s.ListenAndServe() }()
+	defer s.CloseUnix()
+
+	// 等 pidfile 出现（监听成功后同步写入）。
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(pidPath); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("pidfile 未出现")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	b, err := os.ReadFile(pidPath)
+	if err != nil {
+		t.Fatalf("读 pidfile: %v", err)
+	}
+	got, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatalf("pidfile 内容不是整数: %q", string(b))
+	}
+	if got != os.Getpid() {
+		t.Fatalf("pidfile 应写本进程 pid %d，实得 %d", os.Getpid(), got)
+	}
+}
+
+// 退出时收走自己的门牌，但绝不删别人的（新实例已接管时，文件里是它的 pid）。
+func TestCloseUnixRemovesOwnPidFileOnly(t *testing.T) {
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "app.sock")
+	pidPath := filepath.Join(dir, "app.pid")
+
+	s, _ := newTestServerWith(t, "tok", dir)
+	s.d.Cfg.AdminSock = sock
+
+	done := make(chan error, 1)
+	go func() { done <- s.ListenAndServe() }()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(pidPath); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("pidfile 未出现")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	s.CloseUnix()
+	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
+		t.Fatalf("CloseUnix 之后应删掉自己的 pidfile: %v", err)
+	}
+
+	// 换成别人的 pid：CloseUnix 不应误删。
+	s2, _ := newTestServerWith(t, "tok", dir)
+	s2.d.Cfg.AdminSock = filepath.Join(dir, "app2.sock")
+	if err := os.WriteFile(pidPath, []byte("999999"), 0o644); err != nil {
+		t.Fatalf("写他人 pidfile: %v", err)
+	}
+	s2.CloseUnix() // 未 Listen，仅触发 removePidFile 逻辑
+	if b, err := os.ReadFile(pidPath); err != nil || string(b) != "999999" {
+		t.Fatalf("不应删掉别人的 pidfile, 读得 %q err=%v", string(b), err)
 	}
 }
 
