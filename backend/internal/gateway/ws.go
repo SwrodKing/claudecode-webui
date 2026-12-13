@@ -737,11 +737,11 @@ func (s *Server) decodeAttachments(sessionID string, in []wireAttachment) ([]pro
 //
 // **必须登记一个 `sent:` 永久引用**（`attachstore.Pin`），不能只写字节：
 //
-//   文本附件的路径进了消息正文，就与转录同寿。前端发送时会 `Unref` 掉草稿键
-//   （那是「输入框不要了」），如果这里没有第二个引用，最后一个引用消失时后端会
-//   把字节连同索引条目一起删掉——于是历史对话里那条路径永远 404，而界面上什么
-//   都看不出来。踩过一次：发出去的文本附件在索引里消失、`files/` 里留下一个
-//   谁都不认识的文件（硬链接数从 2 变 1，`DeleteOrphans` 也扫不到它）。
+//	文本附件的路径进了消息正文，就与转录同寿。前端发送时会 `Unref` 掉草稿键
+//	（那是「输入框不要了」），如果这里没有第二个引用，最后一个引用消失时后端会
+//	把字节连同索引条目一起删掉——于是历史对话里那条路径永远 404，而界面上什么
+//	都看不出来。踩过一次：发出去的文本附件在索引里消失、`files/` 里留下一个
+//	谁都不认识的文件（硬链接数从 2 变 1，`DeleteOrphans` 也扫不到它）。
 func (s *Server) readableAttachmentPath(sessionID, name, mediaType string, data []byte) string {
 	if s.d.Attachments == nil {
 		return ""

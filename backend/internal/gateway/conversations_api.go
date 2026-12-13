@@ -47,8 +47,18 @@ type conversationEntry struct {
 	// 零值表示「这条对话里还没有人说过话」（新建的空对话 / 只有助手行的老转录），
 	// 排序时用 `CreatedAt` 兜底。**不要回落到 `LastActive`**。
 	LastMessageAt time.Time `json:"last_message_at,omitzero"`
-	Messages      int       `json:"messages"`
-	Archived      bool      `json:"archived"`
+	// FileModTime 是这条对话**转录文件的 mtime**：保留期倒计时的起点。
+	//
+	// claude 的清理 sweep 按文件 mtime 判定（不看内容里的 timestamp），所以只有它
+	// 能算「还剩几天过期」。三个时间轴都替代不了它：
+	//   - `CreatedAt` 是创建时刻，与「最后一次写盘」不是一回事；
+	//   - `LastMessageAt` 只认用户说的话，助手行追加会 touch 文件却不动它；
+	//   - `LastActive` 是打开时间，我们打开对话**不写转录**（不续命）。
+	//
+	// 没有转录的条目（空对话 / 转录已被清理掉的空壳）这里是零值 → 前端不显示倒计时。
+	FileModTime time.Time `json:"file_mod_time,omitzero"`
+	Messages    int       `json:"messages"`
+	Archived    bool      `json:"archived"`
 	// Pinned 只是侧栏排序偏好：前端把置顶的排在同组最前，后端不替它排序。
 	Pinned bool `json:"pinned"`
 	// ForkedFrom 是这条对话分叉自哪一条（原对话 id）；空表示不是分叉。
@@ -132,6 +142,8 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 			// 助手正文、工具回包、子代理都不推进它。老对话（元数据里还没这个字段）
 			// 靠它兜底。**不写 last_active**——那不是打开时间。
 			e.LastMessageAt = h.LastUserMessageAt
+			// 保留期倒计时的起点：转录文件的 mtime（见 `FileModTime` 的注释）。
+			e.FileModTime = h.FileModTime
 			withTranscript[h.ID] = true
 		}
 	}
@@ -321,6 +333,17 @@ type patchConversationReq struct {
 	Archived *bool   `json:"archived,omitempty"`
 	Pinned   *bool   `json:"pinned,omitempty"`
 	Touch    bool    `json:"touch,omitempty"`
+	// Extend 给这条对话**续保留期**：把转录文件的 mtime 推到现在。
+	//
+	// **判据是 mtime，不是内容时间戳**：claude 的清理 sweep 按文件 mtime 判定
+	// （实测 2.1.346，见坑库 persistence-replay 4.4.2），所以续期的唯一正确做法就是
+	// `os.Chtimes`。**不要往转录里写东西**——那会造出一条假消息，而且打开对话本来就
+	// 不该往用户的转录里写任何东西。
+	//
+	// **是个开关，不是天数**：效果是「倒计时按当前保留期从头再走一遍」（180 天就再
+	// 有 180 天），不是「在原有基础上加 N 天」。做成 `bool` 而不是 `extend_days`
+	// 正是为了不让调用方以为能传天数——传了也不参与计算，那种字段是谎话。
+	Extend bool `json:"extend,omitempty"`
 	// Force 允许「归档一条还有活在跑的对话」时直接结束进程。不带它时后端回 409 +
 	// 一份 activity 清单，由前端弹确认框；用户确认之后带着它重发（见 ArchiveBlockers）。
 	Force bool `json:"force,omitempty"`
@@ -478,6 +501,23 @@ func (s *Server) handlePatchConversation(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
+	// 续期：把转录文件的 mtime 推到现在，保留期倒计时就从头再走一遍。
+	//
+	// **改 mtime 而不是追加一行**：claude 的 sweep 只看 mtime（见坑库 4.4.2），
+	// 往转录里写内容会造出假消息——打开一次对话不该在用户的历史里留下任何东西。
+	//
+	// 没有转录的条目（空对话 / 转录已被清理掉的空壳）回 404：它们没有可续期的文件，
+	// 报成功就是在撒谎（界面上那条倒计时也不会变）。
+	if req.Extend {
+		if err := history.ExtendTranscript(s.d.HistoryDir, req.ID, time.Now()); err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, history.ErrTranscriptNotFound) {
+				status = http.StatusNotFound
+			}
+			writeErr(w, err.Error(), status)
+			return
+		}
+	}
 	// 标题 / 置顶 / 归档都会改变别人侧栏里那一行的样子（甚至它属于哪个分组），
 	// 别的设备要跟着刷新一次。
 	//
@@ -488,7 +528,10 @@ func (s *Server) handlePatchConversation(w http.ResponseWriter, r *http.Request)
 	// **模型选择要推**：它是逐对话的，别的设备打开同一条时要显示它自己那份；
 	// 不推的话那边输入框会停在旧模型，直到下一次自己刷新列表。换模型是低频的用户
 	// 动作，这一次重扫的代价可以接受。
-	listVisible := req.Title != nil || req.Archived != nil || req.Pinned != nil || modelChanged
+	//
+	// **续期要推**：倒计时（从 mtime 算）变了，别的设备上那一行的「还剩 N 天」也是错的。
+	listVisible := req.Title != nil || req.Archived != nil || req.Pinned != nil || modelChanged ||
+		req.Extend
 	writeJSON(w, map[string]any{"ok": true})
 	if listVisible {
 		s.BroadcastConversationsChanged()

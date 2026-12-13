@@ -1959,3 +1959,100 @@ func TestTailGoalStatusesEmptyWhenNothingAtTail(t *testing.T) {
 		t.Fatalf("期望空，实际 %v", got)
 	}
 }
+
+// 列表要给每条转录带上**文件 mtime**：保留期倒计时只认它（claude 的 sweep 按 mtime
+// 判定，见 docs/pitfalls/persistence-replay 4.4.2）。
+//
+// 关键是「每次 List 都按当次 stat 覆盖」：内容没变（命中摘要缓存）时 mtime 仍可能
+// 是新值（touch 一下就是），从缓存里带就会让倒计时停在旧值上。
+func TestListReportsFileModTime(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "p", "s1.jsonl")
+	writeJSONL(t, path,
+		`{"type":"user","sessionId":"s1","cwd":"/w","timestamp":"2025-03-04T05:06:07Z","message":{"role":"user","content":"你好"}}`,
+	)
+	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := List(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("条数 = %d", len(got))
+	}
+	// 文件系统精度可能低于秒，给一秒容差。
+	if diff := got[0].FileModTime.Sub(old); diff < -time.Second || diff > time.Second {
+		t.Fatalf("FileModTime = %v, want ≈ %v", got[0].FileModTime, old)
+	}
+	// 它不能是内容里的时间戳：那个是「最后一行写的是什么时刻」，与「文件最后一次
+	// 被谁 write/touch」不是一回事（助手行追加会 touch 文件而不改用户消息时间）。
+	if got[0].FileModTime.Equal(got[0].UpdatedAt) || got[0].FileModTime.Equal(got[0].CreatedAt) {
+		t.Fatalf("FileModTime = %v 落回了内容时间戳（UpdatedAt=%v CreatedAt=%v）",
+			got[0].FileModTime, got[0].UpdatedAt, got[0].CreatedAt)
+	}
+
+	// 只 touch、内容一字不改：摘要会命中缓存，但 mtime 必须跟着变。
+	newer := old.Add(30 * 24 * time.Hour)
+	if err := os.Chtimes(path, newer, newer); err != nil {
+		t.Fatal(err)
+	}
+	again, err := List(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := again[0].FileModTime.Sub(newer); diff < -time.Second || diff > time.Second {
+		t.Fatalf("touch 之后 FileModTime = %v, want ≈ %v（不能从摘要缓存里带旧值）", again[0].FileModTime, newer)
+	}
+}
+
+// 续期只动文件 mtime，一个字节都不往转录里写。
+//
+// claude 的 sweep 按 mtime 判定（见坑库 persistence-replay 4.4.2），所以这是唯一
+// 正确的做法；往转录里追加一行「touch」会在用户的历史里造出一条假消息。
+func TestExtendTranscriptOnlyTouchesMtime(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "p", "s1.jsonl")
+	writeJSONL(t, path,
+		`{"type":"user","sessionId":"s1","cwd":"/w","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"你好"}}`,
+	)
+	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	if err := ExtendTranscript(root, "s1", now); err != nil {
+		t.Fatalf("ExtendTranscript: %v", err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := info.ModTime().Sub(now); d < -time.Second || d > time.Second {
+		t.Fatalf("mtime = %v, want ≈ %v", info.ModTime(), now)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("转录内容被改了（续期不该往用户的历史里写东西）")
+	}
+}
+
+// 没有转录的条目（空对话 / 已被 claude 清掉的空壳）没有可续期的文件：
+// 必须回 ErrTranscriptNotFound，让网关回 404，而不是报一句「已续期」。
+func TestExtendTranscriptMissing(t *testing.T) {
+	root := t.TempDir()
+	if err := ExtendTranscript(root, "nope", time.Now()); !errors.Is(err, ErrTranscriptNotFound) {
+		t.Fatalf("err = %v, want ErrTranscriptNotFound", err)
+	}
+}

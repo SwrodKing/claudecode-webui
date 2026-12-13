@@ -695,6 +695,18 @@ interface AppState {
    * 重发。调用方（侧栏 / 历史记录页）因此不需要各自记得先确认。
    */
   archiveConversation: (id: string, archived: boolean, force?: boolean) => Promise<boolean>;
+  /**
+   * 给一条对话**续保留期**：把转录文件的 mtime 推到现在，倒计时按**当前保留期**
+   * 从头再走一遍（180 天档就再有 180 天，不是「+30 天」）。
+   *
+   * 为什么动文件而不是在应用里记一个「延到某天」：claude 的清理 sweep 只认转录的
+   * **文件 mtime**（见坑库 persistence-replay 4.4.2），应用侧多存一个到期时间只是
+   * 一块没有执法者的牌子——sweep 该删还是删。所以续期就是 `os.Chtimes`。
+   *
+   * 没有转录的条目（新建的空对话 / 已被 claude 清掉的空壳）后端回 404：它们没有
+   * 可续期的文件，这里返回 false，让调用方提示原因。
+   */
+  extendConversation: (id: string) => Promise<boolean>;
   pinConversation: (id: string, pinned: boolean) => Promise<boolean>;
   /**
    * 从一条对话复制出新会话并打开它。
@@ -4159,6 +4171,23 @@ export const useAppStore = create<AppState>()((set, get) => ({
       return false;
     } finally {
       selfMutating.delete(id);
+    }
+  },
+
+  extendConversation: async (id) => {
+    try {
+      await apiFetch("/api/conversations", {
+        method: "PATCH",
+        body: JSON.stringify({ id, extend: true }),
+      });
+      // 列表整份重拉：倒计时是从**后端下发的 `file_mod_time`** 算的，本地没有别的
+      // 途径知道新的 mtime。不发乐观更新是因为它本来就没有「先改一行」的余地——
+      // 唯一会变的就是那个时间戳。
+      await get().refreshConversations();
+      return true;
+    } catch (e) {
+      set({ error: errText(e) });
+      return false;
     }
   },
 

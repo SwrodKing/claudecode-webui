@@ -845,6 +845,17 @@ export interface ConversationInfo {
    * `conversationTime` 用 `created_at` 兜底。**不要回落到 `last_active`**。
    */
   last_message_at?: string;
+  /**
+   * 这条对话**转录文件的 mtime**：保留期倒计时的起点（没有转录时为空）。
+   *
+   * claude 的清理 sweep（`cleanupPeriodDays`）按文件 mtime 判定，不看内容里的
+   * timestamp，所以「还剩几天过期」只能用这个算。上面那三条时间轴都替代不了它：
+   * `created_at` 是创建时刻、`last_message_at` 只认用户说的话（助手行追加会 touch
+   * 文件却不动它）、`last_active` 是打开时间（我们打开对话不写转录，不给它续命）。
+   *
+   * 见坑库 persistence-replay 的 4.4.2。
+   */
+  file_mod_time?: string;
   messages: number;
   archived: boolean;
   /** 侧栏置顶：只影响列表排序（置顶的排在同组最前），不是「默认恢复哪一条」。 */

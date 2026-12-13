@@ -2,13 +2,25 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import type { ConversationInfo } from "../../transport/types";
 import { relativeTime, conversationTitle } from "../../lib/labels";
-import { ARCHIVED_NOTICE_EN, ARCHIVED_NOTICE_ZH, conversationTime, sortByRecent } from "../../lib/conversations";
+import { ARCHIVED_NOTICE_EN, ARCHIVED_NOTICE_ZH, conversationTime } from "../../lib/conversations";
+import {
+  EXPIRY_SOON_DAYS,
+  expiryLabel,
+  expirySoon,
+  loadHistorySort,
+  retentionExpiry,
+  retentionStats,
+  saveHistorySort,
+  sortHistory,
+  type HistorySort,
+} from "../../lib/retention";
 import { useLocale, useT } from "../../lib/i18n";
 import { PageShell } from "./FeaturePage";
 import { Menu, type MenuItem } from "../common/Menu";
 import { Button } from "../common/Button";
+import { Select } from "../common/Select";
 import { askConfirm } from "../common/SystemDialogs";
-import { IconArchive, IconCheck, IconFolder, IconSearch, IconTrash } from "../common/Icons";
+import { IconArchive, IconCheck, IconClock, IconFolder, IconHistory, IconRetry, IconSearch, IconTrash, IconType } from "../common/Icons";
 import { OrphanTranscripts } from "./OrphanTranscripts";
 import { LostConversations } from "./LostConversations";
 
@@ -41,8 +53,17 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
   const archiveConversation = useAppStore((s) => s.archiveConversation);
   const deleteConversation = useAppStore((s) => s.deleteConversation);
   const deleteConversations = useAppStore((s) => s.deleteConversations);
+  const extendConversation = useAppStore((s) => s.extendConversation);
   const superseded = useAppStore((s) => s.supersededConversations);
+  // 保留期取设置里那份（设置 → CLI 的「转录保留期」）：它是**唯一真源**，与交给
+  // 会话进程的 `--settings {"cleanupPeriodDays":N}` 是同一个数。`settings.changed`
+  // 推送会把这份 store 刷新，所以用户在设置页改完回到这一页，倒计时立刻跟着变；
+  // 还没拉到设置时是 0 → `retentionExpiry` 对非正数返回 null，整列不显示倒计时
+  // （不是把每条都算成「今天过期」）。
+  const periodDays = useAppStore((s) => s.settings?.cleanup_period_days ?? 0);
   const [query, setQuery] = useState("");
+  /** 排序方式：只存本机。默认「最近更新」，与侧栏一致。 */
+  const [sort, setSort] = useState<HistorySort>(loadHistorySort);
   const [busyCwd, setBusyCwd] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   /** 右键菜单：锚在这一行上，选项与右侧那两颗固定按钮一致。 */
@@ -81,14 +102,21 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
 
   // 这一页要两份都列：正常对话 + 被 `/clear` 取代的旧历史（后者带 `superseded_by`，
   // 行上标出来，点开就等于「我就是要回到清空前那份」）。
+  //
+  // 排序把**搜索滤过的那份**再排：三种模式都只看看得见的行（「按保留期」排出来
+  // 的顺序不该被几条搜索不到的对话占位）。
+  const all = useMemo(() => [...conversations, ...superseded], [conversations, superseded]);
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return sortByRecent(
-      [...conversations, ...superseded].filter(
-        (c) => !q || titleOf(c).toLowerCase().includes(q) || c.cwd.toLowerCase().includes(q),
-      ),
+    const matched = all.filter(
+      (c) => !q || titleOf(c).toLowerCase().includes(q) || c.cwd.toLowerCase().includes(q),
     );
-  }, [conversations, superseded, query, titleOf]);
+    return sortHistory(matched, sort, { periodDays, locale });
+  }, [all, query, sort, periodDays, locale, titleOf]);
+
+  // 顶部统计用**完整**列表（不跟搜索框变）：它说的是「这台机器上有多少条历史、
+  // 其中多少条 15 天内会被 claude 清掉」，与此刻搜了什么无关。
+  const stats = useMemo(() => retentionStats(all, periodDays), [all, periodDays]);
 
   // 搜索把某几条筛掉时，把它们从选择里摘掉：删除只处理「看得见且打了勾」的那些。
   // 留着不可见的选中项，按钮上的数字就与屏幕上勾着的对不上——用户会删掉自己
@@ -138,6 +166,34 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
       confirmText: t("删除", "Delete"),
     });
     if (ok) void deleteConversation(c.id);
+  };
+
+  /**
+   * 续期：把转录文件的 mtime 推到现在，倒计时按当前保留期从头再走一遍。
+   *
+   * 文案说的是**实际效果**（「按当前保留期重新算」，即 180 天档就再有 180 天），
+   * 不是「延长 30 天」——后者与后端做的事不一致，用户会按那句话判断还剩多久。
+   *
+   * 二次确认是必须的：它改的是**磁盘上的文件时间**，也是「让 claude 别删它」这个
+   * 决定的唯一表达方式。再确认一次：续期**不改转录内容**（只 `Chtimes`），不会有
+   * 假消息进历史。
+   */
+  const askExtend = async (c: ConversationInfo) => {
+    const days = periodDays > 0 ? periodDays : 0;
+    const ok = await askConfirm({
+      title: t("续期", "Extend retention"),
+      message: days > 0
+        ? t(
+            `「${titleOf(c)}」的保留期按 ${days} 天重新计算（只更新转录文件的修改时间，不改内容）。`,
+            `"${titleOf(c)}" restarts its ${days}-day retention from now (only the transcript's modification time changes).`,
+          )
+        : t(
+            `「${titleOf(c)}」的保留期从现在起重新计算（只更新转录文件的修改时间，不改内容）。`,
+            `"${titleOf(c)}" restarts its retention from now (only the transcript's modification time changes).`,
+          ),
+      confirmText: t("续期", "Extend"),
+    });
+    if (ok) void extendConversation(c.id);
   };
 
   /** 批量删除：一次确认、逐条删（后端每条都要等进程退出）。 */
@@ -252,6 +308,43 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
             className="min-w-0 flex-1 bg-transparent text-[12px] outline-none placeholder:text-faint"
           />
         </div>
+        {/* 统计 + 排序：左边是「一共多少条、其中多少条 15 天内会被 claude 清掉」，
+            右边是排序方式。两者都基于**完整**列表，不跟搜索框变。 */}
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <p className="min-w-0 flex-1 truncate text-[10px] leading-relaxed text-faint">
+            {t(`${stats.total} 条对话`, `${stats.total} conversations`)}
+            {periodDays > 0 && (
+              <>
+                {" · "}
+                <span className={stats.expiringSoon > 0 ? "text-warn" : undefined}>
+                  {t(
+                    `${stats.expiringSoon} 条 ${EXPIRY_SOON_DAYS} 天内过期`,
+                    `${stats.expiringSoon} expiring within ${EXPIRY_SOON_DAYS} d`,
+                  )}
+                </span>
+              </>
+            )}
+          </p>
+          <Select
+            value={sort}
+            onChange={(v) => {
+              const next = v as HistorySort;
+              setSort(next);
+              saveHistorySort(next);
+            }}
+            ariaLabel={t("排序方式", "Sort by")}
+            variant="pill"
+            options={[
+              { value: "recent", label: t("最近更新", "Last updated"), icon: <IconClock size={13} /> },
+              { value: "title", label: t("名称排列", "Title"), icon: <IconType size={13} /> },
+              {
+                value: "retention",
+                label: t("保留时间", "Retention"),
+                icon: <IconHistory size={13} />,
+              },
+            ]}
+          />
+        </div>
         {/* 提示行兼作反馈行：切换/报错时替换掉说明文字，不额外占一条底部栏。
             底部不再有「共 N 条对话」和「关闭」——右上角 × 与 Esc/遮罩都能关。 */}
         <p className="mt-1.5 text-[10px] leading-relaxed text-faint">
@@ -276,6 +369,8 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
         {rows.length === 0 && <p className="px-3 py-8 text-center text-[12px] text-muted">{t("没有匹配的历史会话。", "No matching sessions.")}</p>}
         {rows.map((c) => {
           const checked = selecting && selected.has(c.id);
+          // 保留期倒计时（算不出来是 null：新建的空对话 / 转录已被 claude 清掉的空壳）。
+          const expiry = retentionExpiry(c, periodDays);
           return (
             <div
               key={c.id}
@@ -323,6 +418,18 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
                   </span>
                   <span className="mt-0.5 block truncate text-[10px] text-faint">
                     {relativeTime(conversationTime(c), Date.now(), locale)}
+                    {/* 保留期倒计时：按**转录文件 mtime** 算（claude 的 sweep 就按它判定，
+                        见 lib/retention）。没有转录的条目（新建空对话、已被清掉的空壳）
+                        没有倒计时，这里什么都不显示。快过期的用警示色，否则用户要一行行
+                        去读「还剩 87 天」才知道该处理哪条。
+                        **放在消息数/归档标记之前**：这一行窄屏会被 `truncate` 截掉尾巴，
+                        被截掉的应该是「12 条」而不是这条唯一能提醒用户「快被清了」的信息。 */}
+                    {expiry && (
+                      <>
+                        {" · "}
+                        <span className={expirySoon(expiry) ? "text-warn" : undefined}>{expiryLabel(expiry, locale)}</span>
+                      </>
+                    )}
                     {" · "}
                     {/* 归档状态原本占右栏一行，现在并进这条元信息里，给操作按钮让位。
                         被 `/clear` 取代的那条要在这里说清来历，否则一行「已归档 / 12 条」旁边
@@ -339,6 +446,21 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
                   多选模式下整组隐藏：删除已经在页头，归档与「勾选」同时可点只会误触。 */}
               {!selecting && (
                 <span className="ml-1 flex shrink-0 items-center gap-1 self-center">
+                  {/* 续期按钮**只给快过期的行**（`expirySoon`）：每一行都摆一颗的话，
+                      它在这张列表上就是噪音——绝大多数对话还有半年才到期，没有可续的。
+                      用警示色：它出现时那行元信息也正标着「还剩 N 天过期」。 */}
+                  {expirySoon(expiry) && (
+                    <button
+                      type="button"
+                      disabled={locked}
+                      onClick={() => void askExtend(c)}
+                      className="rounded-md p-1.5 text-warn transition hover:bg-warn/10 disabled:opacity-50"
+                      aria-label={`${t("续期保留期", "Extend retention")} ${titleOf(c)}`}
+                      title={t("续期保留期", "Extend retention")}
+                    >
+                      <IconRetry size={15} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={locked}
@@ -384,6 +506,18 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
         items={
           menuConv
             ? ([
+                // 续期与行内那颗是同一组选项（右键菜单不另写一套规则），但只在
+                // 真的快过期时出现：没有倒计时的条目（空对话）也没有可续的文件。
+                ...(expirySoon(retentionExpiry(menuConv, periodDays))
+                  ? [
+                      {
+                        id: "extend",
+                        label: t("续期保留期", "Extend retention"),
+                        icon: <IconRetry size={13} className="text-warn" />,
+                        onSelect: () => void askExtend(menuConv),
+                      } satisfies MenuItem,
+                    ]
+                  : []),
                 {
                   id: "archive",
                   label: archiveLabel(menuConv),

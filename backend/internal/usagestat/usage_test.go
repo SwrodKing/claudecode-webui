@@ -563,7 +563,6 @@ func (s *Store) progressForTest(path string) sessionFile {
 	return p
 }
 
-
 // writeFile 在测试目录里放一个空文件（只为 EarliestDay 的目录列举）。
 func writeFile(t *testing.T, dir, name string) {
 	t.Helper()

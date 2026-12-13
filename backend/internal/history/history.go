@@ -60,8 +60,19 @@ type Session struct {
 	// 一条从来没说过话的对话（只有助手行 / 只有注入行）这里是零值，由调用方回落
 	// 到 `CreatedAt`——不要回落到 `UpdatedAt`，那等于把模型输出又算回来。
 	LastUserMessageAt time.Time `json:"last_user_message_at,omitzero"`
-	Messages          int       `json:"messages"`
-	Project           string    `json:"project"`
+	// FileModTime 是这份 jsonl 的**文件 mtime**。
+	//
+	// 它是**保留期倒计时的唯一依据**：claude 的清理 sweep（`cleanupPeriodDays`）
+	// 按文件 mtime 判定，不看内容里的 timestamp（实测 2.1.346：内容时间戳 200 天前、
+	// mtime 是现在的文件不会被删，反之会）。见 docs/pitfalls/persistence-replay 4.4.2。
+	//
+	// 所以它**不能**用 `UpdatedAt`（转录最后一行的内容时间）或 `CreatedAt` 顶替：
+	// 两者与清理时刻都不是一回事，拿来算「还剩几天过期」会算出一个很有说服力但
+	// 错误的数字。由 `listOnce` 在读文件**之前** stat 得到；磁盘摘要缓存里那份不权威，
+	// 每次 List 都按当次 stat 覆盖。
+	FileModTime time.Time `json:"file_mod_time,omitzero"`
+	Messages    int       `json:"messages"`
+	Project     string    `json:"project"`
 }
 
 type transcriptLine struct {
@@ -295,6 +306,10 @@ func listOnce(projectsDir string) ([]Session, error) {
 					s = summarize(path, e.Name())
 					storeSummary(path, info, s)
 				}
+				// mtime 与内容摘要的来源不同：缓存只按「mtime+size 没变」复用，
+				// 而 mtime 本身**每次都可能是新的一个值**（touch 一下就变，内容不变）。
+				// 相同时写两次也无害，所以这里无条件覆盖，不从缓存里带。
+				s.FileModTime = info.ModTime()
 			} else {
 				// 刚被删掉 / 权限变了：照旧现读一次，读不出来就是空摘要。
 				s = summarize(path, e.Name())
@@ -2471,6 +2486,34 @@ func TranscriptPath(projectsDir, id string) (string, error) {
 func TranscriptExists(projectsDir, id string) bool {
 	_, err := TranscriptPath(projectsDir, id)
 	return err == nil
+}
+
+// ExtendTranscript 把某份转录的**文件 mtime** 推到 now（等于给它续一次保留期）。
+//
+// 为什么是 mtime：claude 的清理 sweep（`cleanupPeriodDays`）按转录文件的 mtime
+// 判定，不看内容里的 timestamp（实测 2.1.346，见 docs/pitfalls/persistence-replay
+// 的 4.4.2）。所以「续期」唯一正确的做法就是 `Chtimes`。
+//
+// **不要改成往转录里追加一行来「touch」**：那会造出一条假消息出现在用户的历史里，
+// 而且打开对话框这种事本来就不该往转录里写任何东西。
+//
+// 同 id 有多份转录时只推最新的那份（与 `findTranscript` 同一口径）——那是 sweep
+// 会先删掉的那一份，续它才有意义。
+//
+// 转录不存在时返回 `ErrTranscriptNotFound`（调用方据此回 404，而不是报成功）：
+// 没有文件可续期的条目（空对话 / 已被清理掉的空壳）不该显示成「已续期」。
+func ExtendTranscript(projectsDir, id string, now time.Time) error {
+	path, err := findTranscript(projectsDir, id)
+	if err != nil {
+		return err
+	}
+	if err := os.Chtimes(path, now, now); err != nil {
+		if os.IsNotExist(err) {
+			return ErrTranscriptNotFound
+		}
+		return err
+	}
+	return nil
 }
 
 // CloneTranscript 把 oldID 的转录复制成 newID 的转录，返回新文件的绝对路径。

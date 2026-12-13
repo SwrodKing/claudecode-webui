@@ -58,6 +58,9 @@ describe("HistoryPage", () => {
 
   // 底部多了「共 N 条对话」和一颗与右上角重复的「关闭」按钮，全是噪音：
   // 计数随搜索变化没有意义，关闭已有 × / Esc / 遮罩三条路。
+  //
+  // 注意「计数回来了」是另一回事：页头那两个数（总条数 / 15 天内过期条数）用的是
+  // **完整**列表、不跟搜索框变，见 `HistoryPage 列表统计与排序` 那组用例。
   it("底部没有计数与多余的关闭按钮，只剩右上角那颗关闭", () => {
     const onClose = vi.fn();
     render(<HistoryPage onClose={onClose} />);
@@ -358,5 +361,175 @@ describe("HistoryPage 被 /clear 取代的旧历史", () => {
     render(<HistoryPage onClose={() => {}} />);
     fireEvent.click(screen.getByText("清空前"));
     await waitFor(() => expect(openConversation).toHaveBeenCalledWith("c-old", false, expect.any(Function)));
+  });
+});
+
+// 页头统计 + 排序 + 行上的保留期倒计时。
+//
+// 倒计时的判据是**转录文件的 mtime**（`file_mod_time`），不是创建 / 打开 / 最后说话：
+// claude 的 sweep 就按 mtime 判定，见 lib/retention 与坑库 persistence-replay 4.4.2。
+describe("HistoryPage 列表统计与排序", () => {
+  const DAY = 86_400_000;
+  const now = Date.now();
+  const daysAgo = (d: number) => new Date(now - d * DAY).toISOString();
+
+  beforeEach(() => {
+    localStorage.clear();
+    useAppStore.setState({
+      workspaces: [{ path: cwd, name: "demo", last_used: "", exists: true }],
+      conversations: [
+        // 还剩 3 天（快过期）
+        { id: "c-soon", cwd, title: "乙快到期", created_at: daysAgo(20), last_active: daysAgo(1), last_message_at: daysAgo(1), file_mod_time: daysAgo(177), messages: 3, archived: false, live: false },
+        // 还剩 150 天
+        { id: "c-later", cwd, title: "丙还行", created_at: daysAgo(40), last_active: daysAgo(2), last_message_at: daysAgo(2), file_mod_time: daysAgo(30), messages: 1, archived: false, live: false },
+        // 没有转录（新建的空对话）→ 没有倒计时
+        { id: "c-empty", cwd, title: "甲空对话", created_at: daysAgo(0), last_active: daysAgo(0), messages: 0, archived: false, live: false },
+      ],
+      supersededConversations: [],
+      // 保留期取设置里那份（唯一真源，与交给 CLI 的 --settings 同一个数）。
+      settings: { cleanup_period_days: 180 } as never,
+      refreshConversations: vi.fn(async () => {}),
+    });
+  });
+
+  it("页头显示总条数与 15 天内过期条数", () => {
+    render(<HistoryPage onClose={() => {}} />);
+    expect(screen.getByText(/3 条对话/)).toBeInTheDocument();
+    expect(screen.getByText(/1 条 15 天内过期/)).toBeInTheDocument();
+  });
+
+  // 这两个数说的是「这台机器上有多少历史」，与此刻搜了什么无关——跟着搜索框变就
+  // 变成了「搜出来的结果里有几条快过期」，用户会拿它当总量读。
+  it("统计不跟搜索框变", () => {
+    render(<HistoryPage onClose={() => {}} />);
+    fireEvent.change(screen.getByPlaceholderText("搜索历史会话"), { target: { value: "快到期" } });
+    expect(screen.getByText(/3 条对话/)).toBeInTheDocument();
+    expect(screen.getByText(/1 条 15 天内过期/)).toBeInTheDocument();
+  });
+
+  it("行上按保留期显示还剩多少天，快过期的用警示色", () => {
+    render(<HistoryPage onClose={() => {}} />);
+    const soon = screen.getByText(/还剩 3 天过期/);
+    expect(soon.className).toContain("text-warn");
+    const later = screen.getByText(/还剩 150 天过期/);
+    expect(later.className).not.toContain("text-warn");
+  });
+
+  // 新建的空对话没有转录文件 → 没有倒计时。显示成「已过保留期」是撒谎
+  // （那一条根本没有文件可删）。
+  it("没有转录的条目没有倒计时", () => {
+    render(<HistoryPage onClose={() => {}} />);
+    expect(screen.getByText("甲空对话")).toBeInTheDocument();
+    // 整页只有两条带倒计时（乙快到期 / 丙还行），空对话那条一个都没有。
+    expect(screen.getAllByText(/还剩 .* 天过期|已过保留期|今天过期/)).toHaveLength(2);
+  });
+
+  // 设置还没拉回来（`settings: null`）时整列不显示倒计时，
+  // 而不是每条都算成「今天过期」。
+  it("拿不到保留期时不显示倒计时", () => {
+    useAppStore.setState({ settings: null });
+    render(<HistoryPage onClose={() => {}} />);
+    expect(screen.queryByText(/过期/)).toBeNull();
+    expect(screen.queryByText(/天内过期/)).toBeNull();
+    expect(screen.getByText(/3 条对话/)).toBeInTheDocument();
+  });
+
+  it("默认按最近更新排，切到「保留时间」后快过期的排最上面", async () => {
+    render(<HistoryPage onClose={() => {}} />);
+    const order = () => screen.getAllByText(/甲空对话|乙快到期|丙还行/).map((e) => e.textContent);
+    expect(order()).toEqual(["甲空对话", "乙快到期", "丙还行"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "排序方式" }));
+    fireEvent.click(screen.getByRole("option", { name: /保留时间/ }));
+    // 没有倒计时的空对话沉到最后。
+    await waitFor(() => expect(order()).toEqual(["乙快到期", "丙还行", "甲空对话"]));
+
+    fireEvent.click(screen.getByRole("button", { name: "排序方式" }));
+    fireEvent.click(screen.getByRole("option", { name: /名称排列/ }));
+    await waitFor(() => expect(order()).toEqual(["丙还行", "甲空对话", "乙快到期"]));
+  });
+
+  // 只存本机：换台设备各看各的。
+  it("排序方式记进 localStorage", () => {
+    render(<HistoryPage onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "排序方式" }));
+    fireEvent.click(screen.getByRole("option", { name: /名称排列/ }));
+    expect(localStorage.getItem("ccweb-history-sort")).toBe("title");
+  });
+});
+
+// 「续期」：只给快过期的行（外加它的右键菜单），二次确认之后调 store 那条动作。
+//
+// 它改的是**磁盘上转录文件的 mtime**——claude 的 sweep 只按它判定（见
+// docs/pitfalls/persistence-replay 4.4.2），应用侧另存一个「延到某天」是块没有
+// 执法者的牌子。所以按钮的显隐跟着倒计时走，而不是「每条都给一颗」。
+describe("HistoryPage 续期", () => {
+  const DAY = 86_400_000;
+  const now = Date.now();
+  const daysAgo = (d: number) => new Date(now - d * DAY).toISOString();
+  const askConfirmMock = vi.mocked(askConfirm);
+  const extendConversation = vi.fn(async () => true);
+
+  beforeEach(() => {
+    localStorage.clear();
+    askConfirmMock.mockReset();
+    extendConversation.mockClear();
+    useAppStore.setState({
+      workspaces: [{ path: cwd, name: "demo", last_used: "", exists: true }],
+      conversations: [
+        { id: "c-soon", cwd, title: "乙快到期", created_at: daysAgo(20), last_active: daysAgo(1), file_mod_time: daysAgo(177), messages: 3, archived: false, live: false },
+        { id: "c-later", cwd, title: "丙还行", created_at: daysAgo(40), last_active: daysAgo(2), file_mod_time: daysAgo(30), messages: 1, archived: false, live: false },
+      ],
+      supersededConversations: [],
+      settings: { cleanup_period_days: 180 } as never,
+      refreshConversations: vi.fn(async () => {}),
+      extendConversation,
+    });
+  });
+
+  it("只有快过期的行有续期按钮", () => {
+    render(<HistoryPage onClose={() => {}} />);
+    expect(screen.getByRole("button", { name: /续期保留期 乙快到期/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /续期保留期 丙还行/ })).toBeNull();
+  });
+
+  // 续期会改磁盘上文件的时间，属于「点了就改环境」——先问一句，取消就什么都不发。
+  it("先二次确认，取消则不发请求", async () => {
+    askConfirmMock.mockResolvedValue(false);
+    render(<HistoryPage onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: /续期保留期 乙快到期/ }));
+    await waitFor(() => expect(askConfirmMock).toHaveBeenCalled());
+    expect(extendConversation).not.toHaveBeenCalled();
+  });
+
+  // 续期的效果是「按当前保留期从头再走一遍」，不是「+30 天」——文案与请求都按这个来。
+  it("确认之后续期，文案说的是按当前保留期重算", async () => {
+    askConfirmMock.mockResolvedValue(true);
+    render(<HistoryPage onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: /续期保留期 乙快到期/ }));
+    await waitFor(() => expect(askConfirmMock).toHaveBeenCalledWith(expect.objectContaining({
+      message: expect.stringContaining("按 180 天重新计算"),
+    })));
+    expect(extendConversation).toHaveBeenCalledWith("c-soon");
+  });
+
+  // 右键菜单与行内按钮是同一组选项，别只在一处给入口。
+  it("右键菜单里也有续期", async () => {
+    askConfirmMock.mockResolvedValue(true);
+    render(<HistoryPage onClose={() => {}} />);
+    const rows = screen.getAllByTitle(cwd);
+    fireEvent.contextMenu(rows[0]);
+    const item = await screen.findByRole("menuitem", { name: /续期保留期/ });
+    fireEvent.click(item);
+    await waitFor(() => expect(extendConversation).toHaveBeenCalledWith("c-soon"));
+  });
+
+  // 「保留时间」这一档不再带那句「快过期的排在上面」：排序名本身就够了，
+  // 菜单里多一行解释只是噪音（界面上一屏只有三个排序项）。
+  it("排序菜单里没有长解释", async () => {
+    render(<HistoryPage onClose={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "排序方式" }));
+    expect(screen.queryByText(/快过期的排在上面/)).toBeNull();
+    expect(screen.getByRole("option", { name: "保留时间" })).toBeInTheDocument();
   });
 });

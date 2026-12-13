@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -1739,5 +1740,144 @@ func TestPurgeLostTranscriptRechecksBeforeDeleting(t *testing.T) {
 	}
 	if len(body.Purged) != 0 {
 		t.Fatalf("不该有任何一条被清: %v", body.Purged)
+	}
+}
+
+// 列表要给历史记录页**转录文件的 mtime**（保留期倒计时的起点）。
+//
+// 它不能回落到 `created_at` / `last_message_at` / `last_active`：claude 的 sweep 按
+// 文件 mtime 判定，另外三个与清理时刻都不是一回事（见坑库 persistence-replay 4.4.2）。
+// 没有转录的条目（新建的空对话）没有 mtime，前端据此不显示倒计时。
+func TestConversationsListReportsFileModTime(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	withConversationStore(t, srv)
+	root := srv.d.ProjectsRoot
+	id := "11111111-2222-4333-8444-555555555555"
+	writeTranscript(t, srv.d.HistoryDir, id, root)
+
+	// 显式给存档一个旧 mtime：内容里的时间戳是 2026-11，两者必须能分辨开。
+	path := filepath.Join(srv.d.HistoryDir, "-tmp-work", id+".jsonl")
+	past := time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(path, past, past); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/conversations", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Conversations []struct {
+			ID          string `json:"id"`
+			FileModTime string `json:"file_mod_time"`
+		} `json:"conversations"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	var row *struct {
+		ID          string `json:"id"`
+		FileModTime string `json:"file_mod_time"`
+	}
+	for i := range body.Conversations {
+		if body.Conversations[i].ID == id {
+			row = &body.Conversations[i]
+		}
+	}
+	if row == nil {
+		t.Fatalf("列表里没有这条对话: %s", rec.Body.String())
+	}
+	mod, err := time.Parse(time.RFC3339Nano, row.FileModTime)
+	if err != nil {
+		t.Fatalf("file_mod_time = %q: %v", row.FileModTime, err)
+	}
+	if d := mod.Sub(past); d < -time.Second || d > time.Second {
+		t.Fatalf("file_mod_time = %v, want ≈ %v", mod, past)
+	}
+}
+
+// 续期：PATCH `{extend:true}` 把转录文件 mtime 推到现在，并推一次
+// `conversations.changed`（别的设备上那一行的倒计时也变了）。
+func TestConversationsExtendRetention(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	withConversationStore(t, srv)
+	root := srv.d.ProjectsRoot
+	id := "11111111-2222-4333-8444-555555555555"
+	writeTranscript(t, srv.d.HistoryDir, id, root)
+
+	path := filepath.Join(srv.d.HistoryDir, "-tmp-work", id+".jsonl")
+	old := time.Now().Add(-179 * 24 * time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	body := strings.NewReader(`{"id":"` + id + `","extend":true}`)
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/conversations", body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(info.ModTime()); d > time.Minute {
+		t.Fatalf("mtime = %v, want ≈ now（续期没生效）", info.ModTime())
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 续期只动 mtime：转录内容一个字节都不该变（多一行就是一条假消息）。
+	if !bytes.Equal(before, after) {
+		t.Fatalf("转录内容被改了")
+	}
+
+	// 列表回包里那条的 file_mod_time 跟着走：历史页据此重算倒计时。
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/conversations", nil))
+	var list struct {
+		Conversations []struct {
+			ID          string `json:"id"`
+			FileModTime string `json:"file_mod_time"`
+		} `json:"conversations"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range list.Conversations {
+		if c.ID != id {
+			continue
+		}
+		mod, err := time.Parse(time.RFC3339Nano, c.FileModTime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if time.Since(mod) > time.Minute {
+			t.Fatalf("file_mod_time = %v, want ≈ now", mod)
+		}
+	}
+
+	// 没有转录的条目回 404，不报成功。
+	rec = httptest.NewRecorder()
+	body = strings.NewReader(`{"id":"` + id + `","extend":true}`)
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/conversations", body))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("二次续期 code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	rec = httptest.NewRecorder()
+	body = strings.NewReader(`{"id":"` + id + `","extend":true}`)
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/api/conversations", body))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("转录没了 code = %d, want 404: %s", rec.Code, rec.Body.String())
 	}
 }

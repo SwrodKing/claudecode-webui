@@ -167,7 +167,7 @@ type ConversationCursor struct {
 type Config struct {
 	Bots   []Bot                         `json:"bots"`
 	Seen   []Seen                        `json:"seen,omitempty"`
-	Cursor  map[string]ConversationCursor `json:"cursor,omitempty"`
+	Cursor map[string]ConversationCursor `json:"cursor,omitempty"`
 }
 
 // Store 是机器人与绑定的持久化存储（内存态 + 整份原子落盘）。
@@ -592,7 +592,7 @@ func (s *Store) saveLocked() error {
 	cfg := Config{
 		Bots:   make([]Bot, len(s.cfg.Bots)),
 		Seen:   s.cfg.Seen,
-		Cursor:  s.cfg.Cursor,
+		Cursor: s.cfg.Cursor,
 	}
 	for i, b := range s.cfg.Bots {
 		cfg.Bots[i] = cloneBot(b)

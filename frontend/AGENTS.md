@@ -97,6 +97,10 @@ src/
                       标签标题取主机名（纯函数；对话里的链接与 iframe src 都过它）
   lib/highlight.ts     语法高亮（shiki + CSS 变量调色板、语言别名、懒加载语法、预算，纯函数优先）
   lib/conversations.ts 对话归属/最近对话排序（纯函数）
+  lib/retention.ts     转录保留期倒计时：按**文件 mtime** + `cleanupPeriodDays` 算「还剩
+                       几天过期」、15 天内过期统计、历史页三种排序（纯函数 + 单测）。
+                       **判据只能是 `file_mod_time`**：claude 的 sweep 按文件 mtime 删，
+                       `created_at` / `last_message_at` / `last_active` 都不是那个时刻
   lib/liveReconcile.ts 「本机以为在跑、后端其实没了」的收口判据：陈旧 running 状态
                      （`reconcileLiveStates`）与「当前这条在别处被归档/删除」
                      （`activeConversationFate`），纯函数 + 单测
