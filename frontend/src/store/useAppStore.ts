@@ -232,6 +232,8 @@ export interface SettingsPatch {
   subagent_spawn_depth?: number;
   /** 转录保留期（天，30–3650）；以 --settings 交给会话进程，只在启动时生效。 */
   cleanup_period_days?: number;
+  /** 提交 / PR 署名开关（默认关闭）；同时写进会话 --settings 与 claude 的用户级 settings.json。 */
+  commit_attribution?: boolean;
   tcp_enabled?: boolean;
   tcp_port?: number;
   /** 留空表示沿用已保存的密码。 */

@@ -122,6 +122,28 @@ const (
 // ValidIdleMinutes 判断空闲回收阈值是否在可设范围内。
 func ValidIdleMinutes(m int) bool { return m >= MinIdleMinutes && m <= MaxIdleMinutes }
 
+// CommitAttribution 是「提交 / PR 署名」的开关（默认关闭）。
+//
+// 它映射成 claude 的 `attribution` 设置项（v2.0.62 起取代了废弃的
+// `includeCoAuthoredBy`）：
+//   - 开 = 用 CLI 的默认署名：提交带 `Co-Authored-By: Claude Code <noreply@anthropic.com>`，
+//     PR 描述带 `Generated with Claude Code`；
+//   - 关 = `{"commit":"","pr":"","sessionUrl":false}`。
+//
+// **默认关**：这是单人本地开发（AGENTS.md 约定 18），提交信息是给人看的工作记录，
+// 多一行机器署名只是噪音。而且界面上一颗开关同时管两处，说「关」就该两处都不出现。
+//
+// **写对象形态、不写 `attribution: false`**：标量形式要到 2.1.281 才被接受，更早的
+// CLI 会把**整份** settings.json 判成坏文件跳过——连带 `cleanupPeriodDays` 一起失效，
+// 那意味着转录被按 CLI 默认的 30 天清掉。
+//
+// 与保留期同一条规矩，它管**两条路**：会话进程的 `--settings`（我们起的对话）与
+// claude 的用户级 settings.json（用户在终端里裸跑的 claude）。
+//
+// **它只影响 git 提交与 PR 文案，管不到文档里的徽章**：那类「Generated with …」
+// 是模型自己写进正文的，CLI 没有对应开关，只能靠 CLAUDE.md / 提示词约束。
+const DefaultCommitAttribution = false
+
 // 转录保留期（天）：claude 自己的 `cleanupPeriodDays`，由它按转录文件的 mtime
 // 清理旧对话。
 //
@@ -693,6 +715,15 @@ type Settings struct {
 	//     删掉我们的转录。
 	CleanupPeriodDays int `json:"cleanup_period_days"`
 
+	// CommitAttribution 是提交 / PR 的署名开关（见 DefaultCommitAttribution）。
+	//
+	// 用指针是为了区分「老配置里没有这个字段」与「用户显式关掉」：老配置按默认
+	// （关）处理，但显式开的必须尊重。普通 bool 的零值会把两者混成一个。
+	//
+	// 与保留期同一条路：它同时进会话的 `--settings` 与 claude 的用户级
+	// settings.json（后者管终端裸跑的 claude），所以改完对新建会话生效。
+	CommitAttribution *bool `json:"commit_attribution,omitempty"`
+
 	// TCP 直连访问：默认关闭，端口默认 3141。开启后必须登录（访问密码，无用户名），
 	// 密码只存 PBKDF2 摘要、绝不落明文；unix socket（前置网关）不校验这个密码。
 	TCPEnabled      bool   `json:"tcp_enabled"`
@@ -788,6 +819,9 @@ type Public struct {
 	// CleanupPeriodDays 是转录保留期（天，永远给出确定的合法值）。
 	CleanupPeriodDays int `json:"cleanup_period_days"`
 
+	// CommitAttribution 是提交 / PR 的署名开关（永远给出确定的布尔值，不是指针）。
+	CommitAttribution bool `json:"commit_attribution"`
+
 	SearchBaseURL    string `json:"search_base_url"`
 	SearchAPIKeySet  bool   `json:"search_api_key_set"`
 	SearchAPIKeyMask string `json:"search_api_key_masked"`
@@ -869,6 +903,8 @@ type Patch struct {
 	SubagentSpawnDepth    *int  `json:"subagent_spawn_depth"`
 	// CleanupPeriodDays 是转录保留期（天）；nil = 不改。
 	CleanupPeriodDays *int `json:"cleanup_period_days"`
+	// CommitAttribution 是提交 / PR 的署名开关；nil = 不改。
+	CommitAttribution *bool `json:"commit_attribution"`
 
 	TCPEnabled  *bool   `json:"tcp_enabled"`
 	TCPPort     *int    `json:"tcp_port"`
@@ -1271,6 +1307,29 @@ func (v Settings) CleanupPeriodDaysValue() int {
 	return v.CleanupPeriodDays
 }
 
+// CommitAttribution 返回提交 / PR 的署名开关（nil = 老配置，按默认关闭处理）。
+//
+// 与沙箱那条同一条规矩：读取口折成确定的布尔值，调用方不必各自判 nil。
+func (s *Store) CommitAttribution() bool {
+	s.mu.RLock()
+	v := s.cur.CommitAttribution
+	s.mu.RUnlock()
+	return AttributionEnabled(v)
+}
+
+// CommitAttributionValue 是 Public 用的版本（Settings 上直接取值，不加锁）。
+func (v Settings) CommitAttributionValue() bool {
+	return AttributionEnabled(v.CommitAttribution)
+}
+
+// AttributionEnabled 把指针形态的署名开关折成确定的布尔值（nil = 默认关闭）。
+func AttributionEnabled(v *bool) bool {
+	if v == nil {
+		return DefaultCommitAttribution
+	}
+	return *v
+}
+
 // TitleCadenceValue 返回标题生成节奏；手改配置留下的非法值回落默认档。
 func (v Settings) TitleCadenceValue() string {
 	if !ValidTitleCadence(v.TitleCadence) {
@@ -1514,6 +1573,7 @@ func (s *Store) Public() Public {
 		SubagentMaxConcurrent:     cur.SubagentMaxConcurrent,
 		SubagentSpawnDepth:        cur.SubagentSpawnDepth,
 		CleanupPeriodDays:         cur.CleanupPeriodDaysValue(),
+		CommitAttribution:         cur.CommitAttributionValue(),
 		TCPEnabled:                cur.TCPEnabled,
 		TCPPort:                   cur.TCPPort,
 		TCPPasswordSet:            cur.TCPPasswordHash != "",
@@ -1686,6 +1746,10 @@ func (s *Store) Apply(p Patch) (Public, error) {
 			return Public{}, fmt.Errorf("settings: 转录保留期必须在 %d–%d 天之间", MinCleanupPeriodDays, MaxCleanupPeriodDays)
 		}
 		next.CleanupPeriodDays = *p.CleanupPeriodDays
+	}
+	if p.CommitAttribution != nil {
+		v := *p.CommitAttribution
+		next.CommitAttribution = &v
 	}
 	if p.TCPEnabled != nil {
 		next.TCPEnabled = *p.TCPEnabled

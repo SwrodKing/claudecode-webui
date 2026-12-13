@@ -591,6 +591,18 @@ export interface PublicSettings {
    * **mtime** 清理旧对话；只在会话启动时生效。
    */
   cleanup_period_days?: number;
+  /**
+   * 提交 / PR 署名开关（默认关闭）。
+   *
+   * 关 = claude 的 `attribution` 被置成 `{"commit":"","pr":"","sessionUrl":false}`：
+   * 提交不带 `Co-Authored-By`、PR 描述不带署名文案。它同时写进会话的 `--settings`
+   * 与 claude 的用户级 settings.json（终端里裸跑的 claude 也按同一个值），所以只对
+   * 新建会话生效。
+   *
+   * **管不到文档里的徽章**：模型自己往 Markdown 里写的「Generated with …」是正文，
+   * CLI 没有对应开关。
+   */
+  commit_attribution?: boolean;
   /** 端口访问开关（默认关闭）。 */
   tcp_enabled?: boolean;
   /** TCP 直连端口（默认 3141，可在「设置 → 访问」里改）。 */

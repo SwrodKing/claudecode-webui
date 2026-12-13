@@ -110,6 +110,17 @@ type Options struct {
 	// 自己跑的 `claude`——sweep 是全局的，两条路必须说同一个数，否则终端那次
 	// 会按 CLI 默认的 30 天把 ccweb 的转录一起删掉。
 	CleanupPeriodDays int
+	// CommitAttribution 为 false 时把 claude 的 `attribution` 关掉（提交不带
+	// `Co-Authored-By`，PR 描述不带署名文案）。
+	//
+	// 用指针区分「这次不表态」（nil，交给用户的 settings.json / CLI 默认）与
+	// 「显式要求关闭」（false）。设置页那颗开关永远给出确定的值，所以实际调用
+	// 总是非 nil；nil 只出现在单测装配里。
+	//
+	// 与保留期同理，它也会被写进 claude 的用户级 settings.json（见
+	// gateway.applyUserAttribution）——终端里裸跑的 claude 同样不该带署名。
+	// **只影响 git 提交与 PR 文案，管不到模型自己写进文档的徽章。**
+	CommitAttribution *bool
 }
 
 // Sandbox 描述一次会话的命令沙箱配置（对齐 claude 的 `sandbox` 设置项）。
@@ -158,6 +169,22 @@ type settingsPayload struct {
 	// CleanupPeriodDays 必须 > 0：CLI 会拒绝 0（「Number must be greater than 0」），
 	// 那会让整个会话起不来。0 由调用方当成「不写」，这里只负责带正数。
 	CleanupPeriodDays int `json:"cleanupPeriodDays,omitempty"`
+	// Attribution 为 nil 时不写这个键（让 CLI 用它自己那份）。
+	Attribution *attributionPayload `json:"attribution,omitempty"`
+}
+
+// attributionPayload 是「关掉署名」的形态：三个子键全部显式给空 / 假。
+//
+// **不能写成 `"attribution": false`**：标量形式要到 2.1.281 才被接受，更早的
+// CLI 会把整份 settings.json 当成坏文件跳过，连带 cleanupPeriodDays 一起失效。
+// 对象形态在所有版本上都读得懂。
+//
+// 反过来，「要署名」时**不写这个键**而不是写 `true`：写 true 同样只有较新版本
+// 认，而缺省就是 CLI 自己的默认署名，等价且更安全。
+type attributionPayload struct {
+	Commit     string `json:"commit"`
+	PR         string `json:"pr"`
+	SessionURL bool   `json:"sessionUrl"`
 }
 
 type sandboxPayload struct {
@@ -258,16 +285,22 @@ func Args(o Options) []string {
 	return args
 }
 
+// attributionOff 表示这次会话要不要显式关掉署名。nil（不表态）与 true 都是「不需
+// 要」——那种情况下不带这个键，缺省就是 CLI 的默认署名。
+func (o Options) attributionOff() bool {
+	return o.CommitAttribution != nil && !*o.CommitAttribution
+}
+
 // settingsJSON 把 Sandbox 与 CleanupPeriodDays 编码成 `--settings` 的 JSON 字符串。
 //
-// SettingsJSON 显式给了就用它（留给以后的调用方），否则按 Sandbox / CleanupPeriodDays
-// 生成。三者都空返回空串，Args 据此不加参数——**空对象 `{}` 也不要带**：它会在
-// 命令行上白占两个参数，还让「这次会话到底覆盖了什么」变得要读代码才知道。
+// SettingsJSON 显式给了就用它（留给以后的调用方），否则按 Sandbox / CleanupPeriodDays /
+// CommitAttribution 生成。三者都空返回空串，Args 据此不加参数——**空对象 `{}` 也不要带**：
+// 它会在命令行上白占两个参数，还让「这次会话到底覆盖了什么」变得要读代码才知道。
 func (o Options) settingsJSON() string {
 	if o.SettingsJSON != "" {
 		return o.SettingsJSON
 	}
-	if o.Sandbox == nil && o.CleanupPeriodDays <= 0 {
+	if o.Sandbox == nil && o.CleanupPeriodDays <= 0 && !o.attributionOff() {
 		return ""
 	}
 	// 保留期是 CLI 的 `cleanupPeriodDays`，它只认设置来源，没有命令行参数、
@@ -277,6 +310,10 @@ func (o Options) settingsJSON() string {
 	p := settingsPayload{}
 	if o.CleanupPeriodDays > 0 {
 		p.CleanupPeriodDays = o.CleanupPeriodDays
+	}
+	// 署名只写「关」这一种：true / nil 时不带这个键，缺省就是 CLI 的默认署名。
+	if o.attributionOff() {
+		p.Attribution = &attributionPayload{Commit: "", PR: "", SessionURL: false}
 	}
 	if o.Sandbox != nil {
 		p.Sandbox = &sandboxPayload{

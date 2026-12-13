@@ -327,6 +327,32 @@
   「下一次随便哪个 claude 进程启动时，一次删掉一大批还能用的历史」（sweep 每进程
   每天只跑一次）。要腾空间请用逐条删除，不要用这个旋钮。
 
+## 4.4.3 写 claude 用户级 settings.json 的两个键（保留期 / 提交署名）
+
+设置 → CLI 页有两项在**同一个文件**里动手：`cleanupPeriodDays` 与 `attribution`
+（`gateway/claude_settings.go` 的 `applyUserRetention` / `applyUserAttribution`）。
+两者都是「`--settings` 只管我们起的进程，用户自己在终端里跑 `claude` 看不到它」，
+所以必须再写一份到 `$CCWEB_CLAUDE_HOME/.claude/settings.json`。
+
+- **按 `map[string]json.RawMessage` 读改写，绝不反序列化进结构体**：claude 自己还往
+  这个文件里写 `theme` / `enabledPlugins` / 未来版本的键，结构体往返会把没声明的
+  字段全部抹掉，等于替用户删配置（`TestApplyUserRetentionKeepsOtherKeys` /
+  `TestApplyUserAttributionKeepsOtherKeys` 钉着）。
+- **文件坏了就不覆盖**：解析失败就返回错误、原样留着。用户可能手写到一半，覆盖
+  比「这次没同步上」糟得多。
+- **署名必须写对象形态 `{"commit":"","pr":"","sessionUrl":false}`**，不能写
+  `"attribution": false`：标量形式要到 **2.1.281** 才被接受，更早的 CLI 会把**整份**
+  settings.json 判成坏文件跳过——连带 `cleanupPeriodDays` 失效，于是转录被按 CLI
+  默认的 30 天清掉（正是 4.4.2 那 567 条的同类故障）。同理「开启」时**删键**而不是
+  写 `true`（写 `true` 同样只有新版认，缺省就是默认署名）。
+- **`attribution` 只管 git 提交与 PR 文案**（`Co-Authored-By` 与 PR 描述里的
+  `Generated with …`），**管不到模型写进文档正文的徽章**——后者是提示词产物，
+  CLI 没有开关。界面文案里别把两件事写成一件。
+- 两处写同一份文件，所以**保存时两个补丁要能共存**：`TestPutSettingsSyncsUserAttribution`
+  用一份 `{"commit_attribution": false, "cleanup_period_days": 365}` 钉住「一个把
+  另一个挤掉」这件事（两个函数各自读改写，顺序错了后写的会丢掉前一个的键——目前
+  是按 `applyUserRetention` → `applyUserAttribution` 串行调用，各自重新读盘）。
+
 ## WS 重连要补齐断线期间的事件（`sync` / `session.replay`）
 
 - **断开期间 CLI 不会停**：正文、工具结果、回合结束的 `result`（本轮用量、耗时、tok/s

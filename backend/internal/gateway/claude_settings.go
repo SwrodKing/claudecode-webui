@@ -75,3 +75,75 @@ func applyUserRetention(claudeHome string, days int) error {
 	// 我们不能用一个硬编码权限覆盖它。MkdirPerm 保证 `.claude/` 不存在时能建出来。
 	return atomicfile.WriteJSON(path, top, atomicfile.Options{MkdirPerm: 0o700, KeepPerm: true})
 }
+
+// applyUserAttribution 把「提交 / PR 署名」同步进 claude 的用户级 settings.json。
+//
+// **为什么也写这个文件**：与 applyUserRetention 同一条理由——`--settings` 只作用于
+// 我们起的进程。面板上写着「不加署名」，用户在终端里跑 `claude` 提交时却照样带
+// `Co-Authored-By`，那就是屏幕和事实说的不一样。改完两条路一起变。
+//
+// **写对象形态、不写 `attribution: false`**：标量形式要到 2.1.281 才被接受，更早的
+// CLI 会把**整份** settings.json 当成坏文件跳过——连带同文件里的 `cleanupPeriodDays`
+// 一起失效，转录就会被按 CLI 默认的 30 天清掉。对象形态所有版本都读得懂。
+//
+// **开 = 删掉这个键**，不写 `true`：写 true 同样只有较新版本认；缺省就是 CLI 自己的
+// 默认署名，等价且更安全。删键也把「用户原来自己配过一份自定义署名」还原成 CLI 默认，
+// 与本面板的语义一致（这一项只有开/关两档，没有自定义文案）。
+//
+// **只动这一个键**（与 applyUserRetention 同一套约束）：整份文件按
+// `map[string]json.RawMessage` 读进来、改完整体写回，别的键原样保留。文件坏了就
+// 直接返回错误、**不覆盖**——覆盖等于替用户删掉整份配置。
+//
+// 返回 error 只给日志用：写不进去时面板上的值已经落进我们自己的 settings.json，
+// 会话照常按 `--settings` 跑，只是终端里裸跑的那个还带署名。
+func applyUserAttribution(claudeHome string, enabled bool) error {
+	path := claudeSettingsPath(claudeHome)
+	if path == "" {
+		return nil
+	}
+
+	top := map[string]json.RawMessage{}
+	b, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		if len(b) > 0 {
+			if err := json.Unmarshal(b, &top); err != nil {
+				return fmt.Errorf("gateway: 解析 %s: %w", path, err)
+			}
+		}
+	case errors.Is(err, os.ErrNotExist):
+		// 文件还不存在：要「开」就没什么可写（缺省就是默认署名），直接返回。
+		if enabled {
+			return nil
+		}
+		// 要「关」则建一个只含这一项的 settings.json。
+	default:
+		return fmt.Errorf("gateway: 读取 %s: %w", path, err)
+	}
+
+	if enabled {
+		if _, ok := top["attribution"]; !ok {
+			return nil
+		}
+		delete(top, "attribution")
+	} else {
+		raw, err := json.Marshal(attributionOff)
+		if err != nil {
+			return fmt.Errorf("gateway: 序列化署名设置: %w", err)
+		}
+		top["attribution"] = raw
+	}
+
+	return atomicfile.WriteJSON(path, top, atomicfile.Options{MkdirPerm: 0o700, KeepPerm: true})
+}
+
+// attributionOff 是「关掉署名」的规范形态：三个子键全部显式给空 / 假。
+//
+// 与 process 里那份 attributionPayload 是同一个形状、同一条约束（不能写成标量
+// false）。两处各写一份是因为网关不 import process（那是启动参数的包）；
+// 形状很短，且各自的单测都钉住了键名，漂移会在测试里暴露。
+var attributionOff = struct {
+	Commit     string `json:"commit"`
+	PR         string `json:"pr"`
+	SessionURL bool   `json:"sessionUrl"`
+}{Commit: "", PR: "", SessionURL: false}

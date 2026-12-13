@@ -274,8 +274,8 @@ export function CliSettings() {
     <SettingsPage
       title={t("CLI 设置", "CLI")}
       desc={t(
-        "默认会话模式、默认权限，以及靠下的转录保留期与子代理两项都只作用于新建的会话；其余几项改完立刻生效。",
-        "Default mode, default permission, and the retention and subagent limits further down only apply to new sessions; the rest take effect immediately.",
+        "默认会话模式、默认权限，以及靠下的转录保留期、子代理两项与提交署名都只作用于新建的会话；其余几项改完立刻生效。",
+        "Default mode, default permission, and the retention, subagent limits and commit attribution further down only apply to new sessions; the rest take effect immediately.",
       )}
     >
       <SettingRows>
@@ -531,6 +531,34 @@ export function CliSettings() {
           <Button size="sm" onClick={() => setPrefixesOpen(true)}>
             {t("编辑前缀", "Edit prefixes")}
           </Button>
+        </SettingRow>
+
+        {/* 提交署名排在整页最末：它**不归 ccweb 执行**，只是把 claude 的
+            `attribution` 设置项转成一颗开关（关 = commit/pr/sessionUrl 全清空）。
+            放在页尾是因为它与上面「宿主自己执行」的几项性质又不同：改完只影响
+            新进程，且连用户在终端里裸跑的 claude 也一起变（那一份写进用户级
+            settings.json）。**默认关闭**——单人本地开发（AGENTS.md 约定 18），
+            提交信息是给人看的工作记录，多一行机器署名只是噪音。
+            说明里必须点明「管不到文档里的徽章」：那类「Generated with …」是模型
+            写进正文的，CLI 没有开关，写成「关掉就没有徽章了」会是一句假话。 */}
+        <SettingRow
+          title={t("提交署名", "Commit attribution")}
+          desc={t(
+            "让 Claude 在提交与 PR 描述里加署名（Co-Authored-By）。只影响 git，管不到模型写进文档正文的徽章。",
+            "Let Claude add a Co-Authored-By trailer to commits and an attribution line to pull requests. Git only — badges written into documents are unaffected.",
+          )}
+        >
+          <Select
+            variant="pill"
+            ariaLabel={t("提交署名", "Commit attribution")}
+            value={settings?.commit_attribution ? "on" : "off"}
+            options={[
+              { value: "off", label: t("关闭", "Off") },
+              { value: "on", label: t("开启", "On") },
+            ]}
+            menuWidth={140}
+            onChange={(next) => void save({ commit_attribution: next === "on" })}
+          />
         </SettingRow>
       </SettingRows>
 

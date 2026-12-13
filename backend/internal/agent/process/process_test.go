@@ -1,6 +1,7 @@
 package process
 
 import (
+	"bytes"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -422,6 +423,75 @@ func TestArgsCleanupPeriodDays(t *testing.T) {
 	}
 	if both.CleanupPeriodDays != 90 || !both.Sandbox.Enabled {
 		t.Fatalf("两个键都要在同一份 JSON 里：%s", raw)
+	}
+}
+
+// 提交署名：关 = 在同一份 `--settings` 里写**对象形态**的 attribution
+// （commit/pr 空串、sessionUrl false）；开 = 干脆不带这个键（缺省即 CLI 默认署名）。
+//
+// **不能写 `"attribution": false`**：标量形式 2.1.281 才被接受，更早的 CLI 会把
+// 整份 settings.json 判成坏文件跳过——连带同一个 JSON 里的 cleanupPeriodDays
+// 一起失效，那意味着转录被按 30 天清掉。
+func TestArgsCommitAttribution(t *testing.T) {
+	rawSettings := func(args []string) string {
+		for i, a := range args {
+			if a == "--settings" && i+1 < len(args) {
+				return args[i+1]
+			}
+		}
+		return ""
+	}
+
+	off := false
+	// 与沙箱、保留期共用同一份 JSON：两个 `--settings` 参数会让后一个覆盖前一个。
+	args := Args(Options{CommitAttribution: &off, CleanupPeriodDays: 180})
+	n := 0
+	for _, a := range args {
+		if a == "--settings" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("署名与保留期应共用一份 --settings，实际 %d 份：%v", n, args)
+	}
+
+	raw := rawSettings(args)
+	var payload struct {
+		CleanupPeriodDays int             `json:"cleanupPeriodDays"`
+		Attribution       json.RawMessage `json:"attribution"`
+	}
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		t.Fatalf("--settings 不是合法 JSON：%v（%s）", err, raw)
+	}
+	if payload.CleanupPeriodDays != 180 {
+		t.Fatalf("保留期被署名挤掉了：%s", raw)
+	}
+	if len(payload.Attribution) == 0 {
+		t.Fatalf("关闭署名时要写 attribution：%s", raw)
+	}
+	if trimmed := string(bytes.TrimSpace(payload.Attribution)); !strings.HasPrefix(trimmed, "{") {
+		t.Fatalf("attribution 必须是对象形态（标量 false 会让旧版 CLI 跳过整份文件）：%s", trimmed)
+	}
+	var attribution struct {
+		Commit     string `json:"commit"`
+		PR         string `json:"pr"`
+		SessionURL bool   `json:"sessionUrl"`
+	}
+	if err := json.Unmarshal(payload.Attribution, &attribution); err != nil {
+		t.Fatalf("解析 attribution：%v（%s）", err, payload.Attribution)
+	}
+	if attribution.Commit != "" || attribution.PR != "" || attribution.SessionURL {
+		t.Fatalf("三个子键都要清空/置假：%s", payload.Attribution)
+	}
+
+	// 开（true）：不带这个键，也别因为只有它一项就产出空对象 `{}`。
+	on := true
+	if raw := rawSettings(Args(Options{CommitAttribution: &on})); raw != "" {
+		t.Fatalf("开启署名时不该产出 --settings（缺省即默认署名）：%s", raw)
+	}
+	// nil = 这次不表态，同样不带。
+	if raw := rawSettings(Args(Options{})); raw != "" {
+		t.Fatalf("未表态时不该产出 --settings：%s", raw)
 	}
 }
 

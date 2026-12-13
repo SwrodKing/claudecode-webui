@@ -48,6 +48,13 @@ func (s *Server) applySettings(p settings.Patch) (settings.Public, error) {
 			s.log.Printf("同步 claude 用户级 settings.json 失败（终端里直接跑 claude 仍按 CLI 默认保留期）: %v", err)
 		}
 	}
+	// 提交 / PR 署名同理：`--settings` 只作用于我们起的进程，终端里裸跑的 claude
+	// 看不到它、会照旧带 `Co-Authored-By`。写失败同样只记一条。
+	if p.CommitAttribution != nil {
+		if err := applyUserAttribution(s.d.Cfg.ClaudeHome, *p.CommitAttribution); err != nil {
+			s.log.Printf("同步 claude 用户级 settings.json 失败（终端里直接跑 claude 仍按 CLI 默认署名）: %v", err)
+		}
+	}
 	// 用量统计的开关同时活在两处：settings.json（持久化、跨重启）与
 	// usagestat.Store（运行期要不要扫描）。只写前者的话，用户打开开关之后
 	// 后台循环仍然按关闭状态空转，界面会一直停在「还没统计」。

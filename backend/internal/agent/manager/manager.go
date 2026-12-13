@@ -886,6 +886,13 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 	if m.store != nil {
 		cleanupDays = m.store.CleanupPeriodDays()
 	}
+	// 署名开关同理：也是 `--settings` 里的一个键，只对新进程生效。
+	// store 为 nil 时不表态（nil），交给 CLI 自己的默认。
+	var attribution *bool
+	if m.store != nil {
+		v := m.store.CommitAttribution()
+		attribution = &v
+	}
 	if permissionMode == "" {
 		// 两份默认各管一边，用哪一份跟着沙箱开关走（见 settings.DefaultPermissionMode*）。
 		permissionMode = cfgSet.StoredDefaultPermissionMode(sandboxEnabled)
@@ -954,6 +961,9 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 		// applyUserRetention）：这里带一份是为了让「面板上的值」对这条会话立刻算数，
 		// 而那份文件管的是「用户自己开终端跑 claude」的进程。
 		CleanupPeriodDays: cleanupDays,
+		// 提交 / PR 署名：与保留期同一份 `--settings`。关掉时写
+		// `attribution: {"commit":"","pr":"","sessionUrl":false}`，开时不带这个键。
+		CommitAttribution: attribution,
 		// 附件目录：文本类附件在消息里只给路径（对齐 dsh），模型要能 Read 到它。
 		// 不加的话，那条路径在会话 cwd 之外——沙箱拦下或每读一次弹审批。
 		AddDirs: m.extraDirs(),

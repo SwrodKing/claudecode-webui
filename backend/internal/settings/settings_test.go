@@ -919,6 +919,65 @@ func TestCleanupPeriodDaysDefaultsAndValidation(t *testing.T) {
 	}
 }
 
+// 提交署名默认关闭；显式开了要能存住、重开还在。
+//
+// 用指针存是为了区分「老配置里没这个字段」（→ 默认关）与「用户显式开了」：
+// 普通 bool 的零值会把两者混成一个，于是升级之后所有显式打开过的部署
+// 都会发现署名被悄悄关掉了。
+func TestCommitAttributionDefaultsAndPersist(t *testing.T) {
+	s, path := openTemp(t)
+	if got := s.CommitAttribution(); got != DefaultCommitAttribution {
+		t.Fatalf("默认署名开关 = %v, want %v", got, DefaultCommitAttribution)
+	}
+	if DefaultCommitAttribution {
+		t.Fatal("默认必须是关闭：单人本地开发，提交信息是给人看的工作记录")
+	}
+	if got := s.Public().CommitAttribution; got != DefaultCommitAttribution {
+		t.Fatalf("Public 里的默认值 = %v", got)
+	}
+
+	on := true
+	if _, err := s.Apply(Patch{CommitAttribution: &on}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reopened.CommitAttribution() {
+		t.Fatal("显式开启后重开应当是开启")
+	}
+	if !reopened.Public().CommitAttribution {
+		t.Fatal("Public 也要如实回传开启")
+	}
+
+	off := false
+	if _, err := s.Apply(Patch{CommitAttribution: &off}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	reopened, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.CommitAttribution() {
+		t.Fatal("显式关闭后重开应当是关闭")
+	}
+
+	// nil = 这次不改：Apply 一份不含该字段的补丁不能把它顶回默认值。
+	if _, err := s.Apply(Patch{}); err != nil {
+		t.Fatalf("空补丁: %v", err)
+	}
+	if s.CommitAttribution() {
+		t.Fatal("空补丁不该改动署名开关")
+	}
+
+	// 老配置（文件里根本没这个键）按默认值处理。
+	var raw Settings
+	if AttributionEnabled(raw.CommitAttribution) != DefaultCommitAttribution {
+		t.Fatal("老配置（nil）应落到默认值")
+	}
+}
+
 func TestProxyURLPersistAndEnv(t *testing.T) {
 	s, path := openTemp(t)
 	if _, err := s.Apply(Patch{ProxyURL: strPtr("http://127.0.0.1:7890")}); err != nil {

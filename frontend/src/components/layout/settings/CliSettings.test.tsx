@@ -33,9 +33,18 @@ describe("设置 → CLI", () => {
     });
   });
 
-  it("各项都在：默认权限、并发子代理、递归深度、命令沙箱、常驻会话数、空闲回收、转录保留期", () => {
+  it("各项都在：默认权限、并发子代理、递归深度、命令沙箱、常驻会话数、空闲回收、转录保留期、提交署名", () => {
     render(<CliSettings />);
-    for (const title of ["默认权限", "并发子代理", "子代理递归深度", "命令沙箱", "常驻会话数", "空闲回收", "转录保留期"]) {
+    for (const title of [
+      "默认权限",
+      "并发子代理",
+      "子代理递归深度",
+      "命令沙箱",
+      "常驻会话数",
+      "空闲回收",
+      "转录保留期",
+      "提交署名",
+    ]) {
       expect(screen.getByText(title)).toBeInTheDocument();
     }
     // 会话标题与 CLI 无关（宿主直接请求模型，不改进程启动参数），住在「通用」。
@@ -44,22 +53,25 @@ describe("设置 → CLI", () => {
 
   // 子代理那两项是**唯一要新建会话才生效**的两项（其余改完立刻生效），所以排在最末：
   // 夹在中间时「改完没反应」会被当成 bug。这条用文档顺序钉住，别为了美观挪回去。
-  it("子代理两项排在「免审批命令前缀」之前，前缀编辑框在最末", () => {
+  it("子代理两项排在「免审批命令前缀」之前，提交署名在最末", () => {
     const { container } = render(<CliSettings />);
     // 行的根节点就是 `Section.SettingRow` 那个带 `last:border-b-0` 的 div。
     const rows = [...container.querySelectorAll("div")].filter(
       (el) => el.className.includes("border-b") && el.className.includes("last:border-b-0"),
     );
     const titles = rows.map((row) => row.firstElementChild?.textContent ?? "");
-    expect(titles).toHaveLength(9);
+    expect(titles).toHaveLength(10);
     // 与「空闲回收」挨着，但排在子代理那两项之前：它同属「只作用于新建会话」那组。
     expect(titles[4]).toContain("空闲回收");
     expect(titles[5]).toContain("转录保留期");
     expect(titles[6]).toContain("并发子代理");
     expect(titles[7]).toContain("子代理递归深度");
-    // 前缀豁免在最后：它同属「只作用于新建会话」的一组，但性质最特殊
-    // （不改沙箱边界，只改问不问人），所以单独排在页尾。
+    // 前缀豁免在前：它同属「只作用于新建会话」的一组，但性质特殊
+    // （不改沙箱边界，只改问不问人）。
     expect(titles[8]).toContain("免审批命令前缀");
+    // 提交署名在整页最末：它不归 ccweb 执行，只是把 claude 的 `attribution`
+    // 设置项转成一颗开关，而且连终端里裸跑的 claude 也一起变。
+    expect(titles[9]).toContain("提交署名");
   });
 
   // 保留期是 claude 的 `cleanupPeriodDays`：默认 180、范围 30–3650，落的是
@@ -107,6 +119,37 @@ describe("设置 → CLI", () => {
       fireEvent.blur(input);
     });
     expect(saveSettings).not.toHaveBeenCalled();
+  });
+
+  // 提交署名默认关闭：设置里没有这个字段时下拉必须显示「关闭」，
+  // 而且它**不是** applySandbox 那条路（不需要重开会话，只对新建会话生效）。
+  it("提交署名默认显示关闭，选「开启」落 commit_attribution 补丁", async () => {
+    useAppStore.setState({ settings: { idle_minutes: 10 } as never });
+    render(<CliSettings />);
+    const trigger = screen.getByRole("button", { name: "提交署名" });
+    expect(trigger).toHaveTextContent("关闭");
+    await act(async () => {
+      trigger.click();
+    });
+    await act(async () => {
+      screen.getByRole("option", { name: "开启" }).click();
+    });
+    expect(saveSettings).toHaveBeenCalledWith({ commit_attribution: true });
+    expect(applySandbox).not.toHaveBeenCalled();
+  });
+
+  it("提交署名已是开启时选「关闭」落 false 补丁", async () => {
+    useAppStore.setState({ settings: { commit_attribution: true } as never });
+    render(<CliSettings />);
+    const trigger = screen.getByRole("button", { name: "提交署名" });
+    expect(trigger).toHaveTextContent("开启");
+    await act(async () => {
+      trigger.click();
+    });
+    await act(async () => {
+      screen.getByRole("option", { name: "关闭" }).click();
+    });
+    expect(saveSettings).toHaveBeenCalledWith({ commit_attribution: false });
   });
 
   // 沙箱开关是**进程启动参数**：改它必须重开存活的会话，所以先确认。
