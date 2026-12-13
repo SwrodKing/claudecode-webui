@@ -306,6 +306,43 @@ func TestDeliverScheduledTaskReusesConversation(t *testing.T) {
 	}
 }
 
+// 投递必须广播一条 prompt.echo：任务那句话要出现在正开着这条对话的界面上，
+// 并且靠它切轮（见 broadcastPromptEchoText 与 bot 的那条同名测试）。
+func TestDeliverScheduledTaskBroadcastsPromptEcho(t *testing.T) {
+	f := newSchedServer(t)
+	f.mgr.register("conv-1", f.root)
+	if err := f.conv.Ensure(conversation.Record{ID: "conv-1", Cwd: f.root, Title: "旧对话"}); err != nil {
+		t.Fatal(err)
+	}
+	sub := &fakeHubClient{}
+	f.srv.d.Hub.Subscribe("conv-1", sub)
+
+	task := schedule.Task{
+		Name:      "复用",
+		Prompt:    "继续干",
+		Workspace: f.root,
+		Target:    schedule.Target{Kind: schedule.TargetNewReuse, ConversationID: "conv-1"},
+		Rule:      schedule.Rule{Kind: schedule.KindHours, Interval: 1},
+	}
+	if _, err := f.srv.DeliverScheduledTask(context.Background(), task, time.Now()); err != nil {
+		t.Fatalf("投递失败: %v", err)
+	}
+	var got string
+	for _, ev := range sub.events {
+		if ev.Kind != "prompt.echo" {
+			continue
+		}
+		var payload promptEcho
+		if err := json.Unmarshal(ev.Data, &payload); err != nil {
+			t.Fatalf("解析载荷: %v", err)
+		}
+		got = payload.Text
+	}
+	if got != "继续干" {
+		t.Fatalf("prompt.echo = %q，want 继续干（收到 %+v）", got, sub.events)
+	}
+}
+
 func TestDeliverScheduledTaskRejects(t *testing.T) {
 	f := newSchedServer(t)
 	if err := f.conv.Ensure(conversation.Record{ID: "archived-1", Cwd: f.root, Archived: true}); err != nil {

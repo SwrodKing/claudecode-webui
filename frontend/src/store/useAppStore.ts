@@ -1973,11 +1973,91 @@ async function reconcileLive(get: () => AppState): Promise<void> {
     });
     // 会话列表整份对齐：它同时是侧栏 live/state 的回落来源（`sessionRunning`）。
     useAppStore.setState({ sessions: list });
+    adoptLiveSession(get);
     applyLiveFixes(get, fixes);
   } catch {
     // 网络没恢复：WS 那边会继续按退避重试，下一轮 `open` 会再核对一次。
   } finally {
     reconciling = false;
+  }
+}
+
+/**
+ * 当前打开的那条对话在**后端有进程、本机却没接实时流**时，把 WS 接上。
+ *
+ * 为什么需要它：`openConversation` 决定「要不要 connect」曾经只读本地 `sessions`
+ * 快照，而这条对话的进程完全可能是**在那份快照之后**才起来的——别的设备发消息
+ * （`POST /api/session`）、IM 机器人（`DeliverBotChat`）、自动化任务
+ * （`DeliverScheduledTask`）都不经过本机。本机那份 `sessions` 里没有它，于是
+ * 打开这条对话时一条 WS 都没连：
+ *
+ *   - 转录回放是磁盘上那一刻的样子，**之后**模型吐的正文、那条 `result`、
+ *     以及后端广播的 `prompt.echo`（别处发的那句话）一条都收不到；
+ *   - `states` 停在会话列表带来的 `busy`，计时器自己往上走，界面上就是
+ *     「只有计时器，多少秒没有响应」，要刷新整页（重建 store → 重放转录）才看见。
+ *
+ * 判据用 `alive` 而不是 `ready`：半开的连接（锁屏 / 切网之后 `readyState` 还是
+ * OPEN、一个字节都不过）在这里等于没连——`clients.has` 会把它当成「已经连上了」，
+ * 而它收不到任何东西。关掉再重连是唯一能自救的动作。
+ *
+ * **只处理 `activeId`**：别的对话等用户打开时再连（`openConversation` 自己会判），
+ * 否则每个后台任务都会挂一条 WS。
+ */
+function adoptLiveSession(get: () => AppState): void {
+  const id = get().activeId;
+  if (!id) return;
+  if (!get().sessions.some((s) => s.id === id)) return;
+  ensureLiveConnection(get, id);
+}
+
+/**
+ * 给一条**确认有进程**的对话接上实时流（幂等）。
+ *
+ * 调用方负责证明进程存在（`sessions` 里有它，或系统通道的 `conversation.state`
+ * 报 `live: true`）。**不能无条件调用**：给一条没有进程的对话连 WS，后端回
+ * 404，`ClaudeClient` 会按退避无限重连下去。
+ *
+ * 三种情形分开处理，**不要一律「关掉重连」**：
+ *
+ *   - **健康连接**（open 且最近有过呼吸）：什么都不做。这条路径每轮状态迁移都会
+ *     走一次（busy → ready → busy），无条件重连等于每轮把实时流打断两次。
+ *   - **正在连 / 正在重连**：也不动它。`ClaudeClient` 自己会接上，这里插一脚只是
+ *     把退避计数清零、把刚发出去的那次握手扔掉。
+ *   - **半开 / 已关闭 / 已放弃**：摘掉重连。半开（`readyState` 还是 OPEN、一个字节
+ *     都不过，锁屏与切网之后最常见）是最阴的一种——`clients.has` 会把它当成
+ *     「已经连上了」，于是**永远没人再连**，界面就那么停着。
+ */
+function ensureLiveConnection(get: () => AppState, id: string): void {
+  const client = clients.get(id);
+  if (client) {
+    if (client.alive) return;
+    // 正在连的那次自己会接上；`failed` / `closed` / 半开的才需要摘掉。
+    if (client.status === "connecting" || client.status === "reconnecting") return;
+    client.close();
+    clients.delete(id);
+  }
+  get().connect(id);
+}
+
+/**
+ * 问一次后端：这条对话此刻有没有常驻进程。顺手把 `sessions` 对齐成最新那份。
+ *
+ * 与 `reconcileLive` 的分工：那边是「整份核对 + 收陈旧状态」，代价是一次
+ * `GET /api/sessions` 与全量状态比较；这里只回答「打开这条要不要连 WS」，
+ * 而且结果顺手写回 `sessions`（它就是同一个接口的同一份数据，不写回反而让
+ * 下一处判断又回到旧快照上）。
+ *
+ * 失败按「没进程」处理：连一条 404 的 WS 只会让客户端按退避无限重连，
+ * 比「这一轮看不到实时流、刷新一下就有」更糟。
+ */
+async function sessionLiveOnServer(id: string): Promise<boolean> {
+  try {
+    const r = await apiFetch<{ sessions: SessionInfo[] }>("/api/sessions");
+    const list = r.sessions ?? [];
+    useAppStore.setState({ sessions: list });
+    return list.some((s) => s.id === id);
+  } catch {
+    return false;
   }
 }
 
@@ -2932,7 +3012,20 @@ export const useAppStore = create<AppState>()((set, get) => ({
   refreshSessions: async () => {
     try {
       const r = await apiFetch<{ sessions: SessionInfo[] }>("/api/sessions");
-      set({ sessions: r.sessions ?? [] });
+      const list = r.sessions ?? [];
+      set({ sessions: list });
+      // 列表里有进程、而本机没接上实时流的那几条，要顺手接上。
+      //
+      // **这是「别处起进程之后，界面只看到计时器」的收口点**：`openConversation`
+      // 建不建 WS 曾经只读本地 `sessions` 快照，而进程完全可能在那份快照之后才起来
+      // （别的设备发消息、IM 机器人、自动化任务都不经过本机）——本机列表里没有它，
+      // 于是打开这条对话时**一条 WS 都没连**：转录回放是磁盘上那一刻的样子，
+      // 之后模型吐的正文、那条 `result`、别处发的那句话一条都收不到，界面上只剩
+      // 一个自己走字的计时器，要刷新整页（重放转录）才看见。
+      //
+      // 只接**用户正看着的那条**：别的对话等打开时再连（`openConversation` 自己会判）。
+      // 不设这个限制就是给每个后台任务都挂一条 WS。
+      adoptLiveSession(get);
     } catch (e) {
       set({ error: errText(e) });
     }
@@ -3705,7 +3798,24 @@ export const useAppStore = create<AppState>()((set, get) => ({
         const transcript = loadTranscript();
         historyPromises.set(id, transcript);
         await transcript;
-        const live = get().sessions.some((s) => s.id === id);
+        /**
+         * 这条对话现在有没有进程。
+         *
+         * 三个来源依次退让，**都不能只看 `sessions`**：
+         *   ① `conv.live`：对话列表里那一份，后端每次现算（`Manager.List()`），
+         *      而且「别处起进程」会由 `conversation.state` 推送即时写到它上面。
+         *      这是最便宜、也最不容易过期的一份。
+         *   ② 本地 `sessions` 快照：只有发消息 / 重启 / 刚连上过才会更新，
+         *      机器人与自动化任务起进程时**不会**动它。
+         *   ③ 问一次后端：`conv.live` 也可能过期（推送丢过、本机列表是旧的）。
+         *
+         * 漏掉 ①③ 的后果（用户报的）：IM 机器人或**别的设备**在没人看着的时候
+         * 起了进程，本机按旧 `sessions` 判成「没进程」，于是**一条 WS 都不连**——
+         * 之后模型吐的正文、`result`、`prompt.echo` 全部收不到，界面上只剩一个
+         * 自己走字的计时器，要刷新整页才看见。
+         */
+        let live = conv.live || get().sessions.some((s) => s.id === id);
+        if (!live) live = await sessionLiveOnServer(id);
         // 只有这仍是用户最后一次意图时才改 activeId / 建连接：用户可能已经点了别的
         // 对话、新建了一条、或者把这条归档了。
         if (seq === openSeq) {
@@ -5186,6 +5296,20 @@ export const useAppStore = create<AppState>()((set, get) => ({
           // 等那份回包落地时叠上去。
           conversations: s.conversations.map((c) => (c.id === id ? { ...c, live, state } : c)),
         }));
+        /**
+         * **`live: true` 且用户正看着这条 → 把实时流接上。**
+         *
+         * 这条推送是「**别处**起了进程」唯一会即时到达本机的信号——别的设备发消息、
+         * IM 机器人、自动化任务都不经过本机的 HTTP，也不会更新本地 `sessions` 快照。
+         * 用户此刻可能正开着这条对话看历史：不接 WS 的话，转录回放之后模型吐的正文、
+         * `result`、以及后端广播的 `prompt.echo`（别处发的那句话）一条都收不到，
+         * 界面上只剩一个自己走字的计时器——用户报的「只有计时器、多少秒未响应，
+         * 要刷新才看见」就是这个。
+         *
+         * 只接当前打开的那条：别的对话等打开时再连（`openConversation` 会判）。
+         * 连接本身幂等（`ensureLiveConnection`）。
+         */
+        if (live && get().activeId === id) ensureLiveConnection(get, id);
         return;
       }
       case "session.state": {

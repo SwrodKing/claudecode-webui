@@ -773,6 +773,25 @@ func (s *Server) broadcastPromptEcho(id string, echo promptEcho) {
 	s.d.Hub.Broadcast(id, WireEvent{Kind: "prompt.echo", SID: id, Data: b})
 }
 
+// broadcastPromptEchoText 把一条**没人亲手发**的投递补成用户气泡广播。
+//
+// 这条链路是给 IM 机器人（`DeliverBotChat`）与自动化任务（`DeliverScheduledTask`）
+// 用的：两者都直接 `sess.Prompt(text)`，而前端的气泡只有两个来源——本机乐观插入
+// （`appendUser`）与这条广播（`appendPromptEcho`）。少了广播，正开着这条对话的
+// 设备上只会看到模型突然开始回答，用户发的那句话不出现；更糟的是**没有 user 条目
+// 就不切轮**（`isTurnHead` 只认 `kind === "user"`），新一轮的正文被并进上一轮，
+// 界面看起来就是「这一轮永远跑不完、后面的话全挤在一起」。
+//
+// CLI 的 `--replay-user-messages` 回显帮不上忙：后端认出来（`protocol.ReplayUserUUID`）
+// 之后**有意不再转给前端**，那是为了本机乐观气泡去重，对「没人乐观插入过」的
+// 投递恰恰什么都不剩。
+func (s *Server) broadcastPromptEchoText(topic, text string) {
+	if text == "" {
+		return
+	}
+	s.broadcastPromptEcho(topic, promptEcho{Text: text})
+}
+
 // promptEchoOf 把上行命令里的正文与附件整理成广播载荷。
 func promptEchoOf(cmd clientCmd) promptEcho {
 	echo := promptEcho{Text: cmd.Text, Interjected: cmd.Priority == "now"}

@@ -542,6 +542,9 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 	if err := sess.Prompt(t.Prompt); err != nil {
 		return "", err
 	}
+	// 气泡：任务投递的那句话也要出现在正开着这条对话的界面上。少了它，界面只看到
+	// 模型凭空开始回答，而且没有 user 条目就不切轮（见 broadcastPromptEchoText）。
+	s.broadcastPromptEchoText(sess.CurrentID(), t.Prompt)
 	// 这条会话的回合结束后要再通知一次面板：它多半没人打开，而标题（转录首条消息）、
 	// live/state 都只在 GET /api/conversations 里现算。见 NoteSessionState。
 	s.watchPendingTurn(id, pendingTurn{title: schedTitle, cwd: cwd})

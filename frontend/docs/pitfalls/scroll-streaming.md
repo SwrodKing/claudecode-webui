@@ -195,3 +195,30 @@
 - **`measureTurns` 的轮次签名不要拼字符串**：`turns.map(id).join("|")` 每帧分配几百个
   临时字符串，只为得出「和上次一样」。存一份 id 数组副本逐项早退，零分配。
 
+
+
+42. **「打开对话时要不要接实时流」不能只看本地 `sessions` 快照**
+- 症状（用户报的）：「本设备进入一个没有进程的对话，然后在其他设备或通过 IM 发送消息，
+  在本设备上只能看见计时器，看不见实时对话」。**与机器人无关**，普通对话一样中招。
+- 根因：`openConversation` 判「这条对话有没有进程」读的是本地 `sessions`（上一次
+  `GET /api/sessions` 回来的样子）。进程完全可能在它**之后**才起来——别的设备发消息
+  （`POST /api/session`）、IM 机器人（`DeliverBotChat`）、自动化任务
+  （`DeliverScheduledTask`）都不经过本机。按旧快照判成「没进程」就**一条 WS 都不连**：
+  转录回放是磁盘那一刻的样子，之后模型吐的正文、`result`、后端广播的 `prompt.echo`
+  全部收不到；而 `states` 又被列表带来的 `busy` 点亮，界面上就是「只有一个自己走字的
+  计时器」，要刷新整页（重建 store → 重放转录）才看见。
+- 现在三个来源依次退让，缺一不可：① `conv.live`（对话列表那一行，后端每次现算，
+  而且「别处起进程」会由 `conversation.state` 推送即时写到它上面）；② 本地 `sessions`；
+  ③ 都说不清时问一次 `GET /api/sessions`（`sessionLiveOnServer`，顺手把 `sessions`
+  对齐）。**失败按「没进程」处理**：连一条 404 的 WS 会让客户端按退避无限重连。
+- **`conversation.state` 的 `live: true` 是「别处起进程」唯一会到本机的信号**：
+  收到且 `id === activeId` 就 `ensureLiveConnection`。`refreshSessions` /
+  `reconcileLive` 落地后也各补一次 `adoptLiveSession`（只认 `activeId`，否则每个后台
+  任务都会挂一条 WS）。
+- `ensureLiveConnection` **不能一律「关掉重连」**：这条路径每轮状态迁移都会走
+  （busy → ready → busy），一律重连等于每轮把实时流打断两次。三种情形分开：
+  健康连接（`alive`）什么都不做；`connecting` / `reconnecting` 也不动（客户端自己会
+  接上，插一脚只是把刚发出去的握手扔掉）；**半开**（`readyState` 还是 OPEN、一个字节
+  都不过）才摘掉重连——`clients.has` 会把它当成「已经连上了」，不摘就永远没人再连。
+- 回归：`src/store/openConversationLive.test.ts`（含用户报的完整序列：先进入无进程对话
+  → 别处起进程的推送到达 → 必须接上；以及「推送先于打开到达」的对称情形）。

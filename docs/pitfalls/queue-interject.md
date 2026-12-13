@@ -54,6 +54,17 @@
     **几秒内**落地的 result（`RECENT_RESULT_WINDOW_MS`）继续往回找本地气泡——那是
     「同一条消息的两个到达时刻」，不是轮边界。窗口必须短：隔了几秒重发同一句话是
     用户真的又发了一遍，照旧显示两条（有测试钉住两侧）。
+- **「没人亲手发」的投递也要广播 `prompt.echo`**（IM 机器人 `DeliverBotChat`、自动化任务
+  `DeliverScheduledTask`）。这两个入口直接 `sess.Prompt(text)`，不经过 WS 的 dispatch，
+  曾经只有那一条路广播气泡——症状是**两件事一起出现**：正开着这条对话时，群里那句话
+  不出现（只剩模型凭空开始回答），而且**不切轮**（`isTurnHead` 只认 `kind === "user"`），
+  新一轮的正文并进上一轮、界面上像是「这一轮永远跑不完」。用户报的原话是
+  「有些信息不会被渲染成气泡，有些不会开新轮」。
+  `--replay-user-messages` 的回显救不了这条：后端认出 `isReplay` 之后**有意不再转给前端**
+  （那是为了本机乐观气泡去重），对「没人乐观插入过」的投递恰好什么都不剩。
+  topic 用 `sess.CurrentID()` 而不是对话 id：`/clear` 之后订阅已经搬到新 id 上了。
+  回归：`bots_api_test.go` 的 `TestDeliverBotChatBroadcastsPromptEcho`、
+  `schedules_api_test.go` 的 `TestDeliverScheduledTaskBroadcastsPromptEcho`。
 - **交互**：回合进行中按 Enter = 入队（草稿清空，消息进输入框上方的「待发送」面板）；点正文
   **就地展开编辑框**（Enter 保存、Shift+Enter 换行、Esc 取消，位置不变；正文与附件都清空等于删掉
   这条，附件在编辑态里可逐个移除）；右侧垃圾桶一键删（编辑态里也有「删除」，不必先保存空文本）；

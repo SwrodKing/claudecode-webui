@@ -454,3 +454,49 @@ func TestDeliverBotChatRejectsEmptyText(t *testing.T) {
 		t.Fatal("空消息应当报错")
 	}
 }
+
+// 投递必须广播一条 prompt.echo：IM 里那句话要出现在正开着这条对话的界面上。
+//
+// 少了它，界面只看到模型凭空开始回答（用户报的「有些信息不会被渲染成气泡」），
+// 而且没有 user 条目就不切轮（`isTurnHead` 只认 kind=user），新一轮的正文被并进
+// 上一轮——看起来就是「有些消息不会开新轮」。
+func TestDeliverBotChatBroadcastsPromptEcho(t *testing.T) {
+	f := newBotServer(t)
+	// 先建一条对话（第一次投递会 StartFresh 并登记进 fakeMgr 的 sessions）。
+	res, err := f.srv.DeliverBotChat(t.Context(), bot.DeliverRequest{
+		BotID: "b1", ChatID: "cid", Kind: "group", Workspace: f.root, Text: "第一句",
+	})
+	if err != nil {
+		t.Fatalf("首次投递: %v", err)
+	}
+	sub := &fakeHubClient{}
+	f.srv.d.Hub.Subscribe(res.SessionID, sub)
+
+	if _, err := f.srv.DeliverBotChat(t.Context(), bot.DeliverRequest{
+		BotID: "b1", ChatID: "cid", Kind: "group", Workspace: f.root,
+		ConversationID: res.ConversationID, Text: "第二句",
+	}); err != nil {
+		t.Fatalf("再次投递: %v", err)
+	}
+
+	var echo *promptEcho
+	for _, ev := range sub.events {
+		if ev.Kind != "prompt.echo" {
+			continue
+		}
+		if ev.SID != res.SessionID {
+			t.Fatalf("sid = %q，want %q", ev.SID, res.SessionID)
+		}
+		var payload promptEcho
+		if err := json.Unmarshal(ev.Data, &payload); err != nil {
+			t.Fatalf("解析载荷: %v", err)
+		}
+		echo = &payload
+	}
+	if echo == nil {
+		t.Fatalf("没有广播 prompt.echo，收到 %+v", sub.events)
+	}
+	if echo.Text != "第二句" {
+		t.Fatalf("text = %q，want 第二句", echo.Text)
+	}
+}

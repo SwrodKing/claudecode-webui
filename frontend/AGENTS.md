@@ -203,7 +203,7 @@ src/
 | [workspace-fnos.md](docs/pitfalls/workspace-fnos.md) | 添加授权目录 20 · 飞牛「设置 → 目录」31 |
 | [right-sidebar.md](docs/pitfalls/right-sidebar.md) | 开始页+标签页 13（含每对话一份标签面、请求走 store 14、MM 分组 15）· 文件图标 21 · 飞牛打开工作区 32 · 源码↔渲染预览 33 · 指针与持久化 35 |
 | [ui-motion-settings.md](docs/pitfalls/ui-motion-settings.md) | 强调色 9 · 安全区 10 · 动画三处 11 · 添加菜单 12 · 危险权限标红 22 · 侧栏分组排序 23 · 按需加载 25 · 设置页导航 26 · 键盘焦点 27 |
-| [scroll-streaming.md](docs/pitfalls/scroll-streaming.md) | 速度计 36 · 轨迹跳转 37 · starting/openSeq 38 · 滚动跟随 39 · 订阅粒度 40 · 高亮时机 41 |
+| [scroll-streaming.md](docs/pitfalls/scroll-streaming.md) | 速度计 36 · 轨迹跳转 37 · starting/openSeq 38 · 滚动跟随 39 · 订阅粒度 40 · 高亮时机 41 · 打开对话时接不接实时流 42 |
 | [styles.md](docs/pitfalls/styles.md) | 样式（原第 6 节整节）：代码块 / 滚动 / 主题令牌 |
 
 几条横切的高频规则（在任何域都可能碰到）：
