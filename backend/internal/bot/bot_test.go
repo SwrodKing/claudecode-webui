@@ -161,6 +161,8 @@ type fakeAdapter struct {
 	runC chan struct{}
 	got  []Inbound
 	sent []string
+	// targets 与 sent 一一对应：断「单聊用 userId 寻址、群聊用 conversationId」。
+	targets []SendTarget
 }
 
 func (f *fakeAdapter) Run(ctx context.Context, _ Bot, onMsg func(Inbound), onState func(string, string)) error {
@@ -170,9 +172,10 @@ func (f *fakeAdapter) Run(ctx context.Context, _ Bot, onMsg func(Inbound), onSta
 	return ctx.Err()
 }
 
-func (f *fakeAdapter) Send(_ context.Context, _ Bot, _ string, _ string, text string, _ string) (string, error) {
+func (f *fakeAdapter) Send(_ context.Context, _ Bot, target SendTarget, text string, _ string) (string, error) {
 	f.mu.Lock()
 	f.sent = append(f.sent, text)
+	f.targets = append(f.targets, target)
 	f.mu.Unlock()
 	return "m", nil
 }
@@ -473,14 +476,44 @@ func TestReplyTruncated(t *testing.T) {
 	if len([]rune(msg)) > replyMax+40 {
 		t.Fatalf("截断后仍太长: %d", len([]rune(msg)))
 	}
+	if fa.targets[0].Kind != "group" || fa.targets[0].ChatID != "c" {
+		t.Fatalf("发送目标 = %+v", fa.targets[0])
+	}
 }
 
+// 单聊的回复必须把发送人的 userId 一路带到适配器：拿不到就等于「钉钉收不到回复」。
+func TestSendReplyCarriesSenderIDForSingle(t *testing.T) {
+	fa := &fakeAdapter{runC: make(chan struct{}, 1)}
+	registerAdapter(PlatformDingtalk, fa)
+	defer registerAdapter(PlatformDingtalk, dingtalkAdapter{})
+
+	s, _ := Open(filepath.Join(t.TempDir(), "bots.json"))
+	sup := NewSupervisor(s, &fakeDeliverer{}, "", nil)
+	sup.sendReply(pendingReply{
+		bot:    Bot{Platform: PlatformDingtalk},
+		chatID: "cidSingle",
+		kind:   "single",
+		userID: "staff-1",
+	}, "答案")
+
+	fa.mu.Lock()
+	defer fa.mu.Unlock()
+	if len(fa.targets) != 1 {
+		t.Fatalf("应当发出一条，实际 %d", len(fa.targets))
+	}
+	if got := fa.targets[0]; got.Kind != "single" || got.ChatID != "cidSingle" || got.UserID != "staff-1" {
+		t.Fatalf("发送目标 = %+v", got)
+	}
+}
+
+// 钉钉回调里要留下发送人的 userId：单聊回复只能靠它寻址（见 Send）。
 func TestDingtalkMessageParsing(t *testing.T) {
 	data := map[string]any{
 		"conversationId":    "cidA",
 		"conversationType":  "2",
 		"conversationTitle": "运维群",
 		"msgId":             "msgX",
+		"senderStaffId":     "manager7675",
 		"msgtype":           "text",
 		"text":              map[string]string{"content": "@机器人 看下磁盘"},
 		"createAt":          1700000000000,
@@ -493,8 +526,72 @@ func TestDingtalkMessageParsing(t *testing.T) {
 	if m.ConversationType != "2" || m.MsgID != "msgX" || m.Text.Content != "@机器人 看下磁盘" {
 		t.Fatalf("m = %+v", m)
 	}
+	if m.SenderStaffID != "manager7675" {
+		t.Fatalf("没解析出 senderStaffId（单聊回复会发不出去）: %+v", m)
+	}
 	if got := trimLeadingAt(m.Text.Content); got != "看下磁盘" {
 		t.Fatalf("trimLeadingAt = %q", got)
+	}
+}
+
+// 单聊与群聊是**两个不同的发送接口**：单聊走 oToMessages/batchSend 且只认 userId，
+// 群聊走 groupMessages/send 且只认 openConversationId。
+//
+// 这条最容易踩的地方是「写错了不报参数错」：单聊的 conversationId 发给群接口，
+// 平台回的是 `resource.not.found: robot 不存在`——看着像凭据问题，实际是路由错了。
+// 回归：线上单聊「面板能收到、钉钉收不到回复」就是它（见坑库 bots.md）。
+func TestDingtalkSendRoutesSingleAndGroup(t *testing.T) {
+	b := Bot{Platform: PlatformDingtalk, AppID: "dingAppKey"}
+
+	url, body, err := dingtalkSendRequest(b, SendTarget{ChatID: "cidSingle", Kind: "single", UserID: "staff-1"}, `{"text":"x"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if url != dingtalkOTOSend {
+		t.Fatalf("单聊应当走 oToMessages/batchSend，实际 %s", url)
+	}
+	if ids, ok := body["userIds"].([]string); !ok || len(ids) != 1 || ids[0] != "staff-1" {
+		t.Fatalf("单聊必须按 userId 寻址: %v", body)
+	}
+	if _, ok := body["openConversationId"]; ok {
+		t.Fatalf("单聊请求里不该有 openConversationId: %v", body)
+	}
+
+	url, body, err = dingtalkSendRequest(b, SendTarget{ChatID: "cidGroup", Kind: "group"}, `{"text":"x"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if url != dingtalkGroupSend {
+		t.Fatalf("群聊应当走 groupMessages/send，实际 %s", url)
+	}
+	if body["openConversationId"] != "cidGroup" || body["robotCode"] != "dingAppKey" {
+		t.Fatalf("群聊请求体 = %v", body)
+	}
+	if _, ok := body["userIds"]; ok {
+		t.Fatalf("群聊请求里不该有 userIds: %v", body)
+	}
+
+	// 单聊却没有 userId：明确说清原因（钉钉只在机器人发布上线后下发 senderStaffId），
+	// 而不是把空 userIds 发出去等平台回一句看不懂的错。
+	if _, _, err := dingtalkSendRequest(b, SendTarget{ChatID: "c", Kind: "single"}, `{}`); err == nil {
+		t.Fatal("单聊缺 userId 时应当直接报错")
+	}
+}
+
+// 200 也可能一条都没发出去：无效 userId / 被限流的要报出来，否则日志一片安静。
+func TestDingtalkCheckOTOSurfacesSoftFailures(t *testing.T) {
+	if err := dingtalkCheckOTO(dingtalkSendResult{ProcessQueryKey: "k", InvalidStaffIDList: []string{"me"}}, "me"); err == nil {
+		t.Fatal("无效 userId 应当报错")
+	}
+	if err := dingtalkCheckOTO(dingtalkSendResult{FlowControlledStaffIDList: []string{"me"}}, "me"); err == nil {
+		t.Fatal("被限流应当报错")
+	}
+	// 别的用户的无效不关我的事（批量接口的场景）。
+	if err := dingtalkCheckOTO(dingtalkSendResult{InvalidStaffIDList: []string{"other"}}, "me"); err != nil {
+		t.Fatalf("不该误报: %v", err)
+	}
+	if err := dingtalkCheckOTO(dingtalkSendResult{ProcessQueryKey: "k"}, "me"); err != nil {
+		t.Fatalf("正常发送不该报错: %v", err)
 	}
 }
 

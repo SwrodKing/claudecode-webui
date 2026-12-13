@@ -31,6 +31,7 @@ const (
 	dingtalkGatewayOpen = "https://api.dingtalk.com/v1.0/gateway/connections/open"
 	dingtalkOAuth       = "https://api.dingtalk.com/v1.0/oauth2/accessToken"
 	dingtalkGroupSend   = "https://api.dingtalk.com/v1.0/robot/groupMessages/send"
+	dingtalkOTOSend     = "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend"
 	dingtalkBotTopic    = "/v1.0/im/bot/messages/get"
 )
 
@@ -62,8 +63,10 @@ type dingtalkMessage struct {
 	ConversationTitle string `json:"conversationTitle"`
 	MsgID             string `json:"msgId"`
 	SenderNick        string `json:"senderNick"`
-	MsgType           string `json:"msgtype"`
-	Text              struct {
+	// SenderStaffID 是发送人的 userId：**单聊回复唯一的寻址方式**（见 Send）。
+	SenderStaffID string `json:"senderStaffId"`
+	MsgType       string `json:"msgtype"`
+	Text          struct {
 		Content string `json:"content"`
 	} `json:"text"`
 	CreateAt int64 `json:"createAt"`
@@ -191,12 +194,13 @@ func (dingtalkAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onSt
 			text = trimLeadingAt(text)
 			if text != "" {
 				onMsg(Inbound{
-					ChatID: m.ConversationID,
-					Kind:   kind,
-					Title:  firstNonEmpty(m.ConversationTitle, m.SenderNick),
-					MsgID:  m.MsgID,
-					Text:   text,
-					At:     time.UnixMilli(m.CreateAt),
+					ChatID:   m.ConversationID,
+					Kind:     kind,
+					SenderID: m.SenderStaffID,
+					Title:    firstNonEmpty(m.ConversationTitle, m.SenderNick),
+					MsgID:    m.MsgID,
+					Text:     text,
+					At:       time.UnixMilli(m.CreateAt),
 				})
 			}
 			data, _ := json.Marshal(map[string]any{"response": nil})
@@ -209,42 +213,112 @@ func (dingtalkAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onSt
 
 // Send 用机器人身份往聊天发一条 markdown 消息。
 //
-// replyTo 用不上：钉钉的回调是 fire-and-forget，发消息按 openConversationId 定位，
-// 没有「被动回复」这个概念（也就没有被动回复才有的配额限制）。
-func (dingtalkAdapter) Send(ctx context.Context, b Bot, chatID, kind, text, _ string) (string, error) {
+// replyTo 用不上：钉钉的回调是 fire-and-forget，发消息按会话定位，没有「被动回复」
+// 这个概念（也就没有被动回复才有的配额限制）。
+//
+// **单聊与群聊不是同一个接口**，而且寻址方式也不同：
+//   - 群聊 `groupMessages/send` 认 `openConversationId`，同时要求 robotCode 已经是
+//     这个群里的机器人；
+//   - 单聊 `oToMessages/batchSend` 认 **userIds**（人的 userId），不认 conversationId。
+//
+// 以前两者都走 groupMessages/send + conversationId，群聊没事，单聊每条都被平台拒成
+// `resource.not.found: robot 不存在`——用户看到的就是「面板里有消息，钉钉那边机器人
+// 一声不吭」。见坑库 bots.md。
+func (dingtalkAdapter) Send(ctx context.Context, b Bot, target SendTarget, text, _ string) (string, error) {
 	token, err := dingtalkAccessToken(ctx, b)
 	if err != nil {
 		return "", err
 	}
-	// 群聊走 groupMessages/send（robotCode + openConversationId），单聊同样走它：
-	// 钉钉的「企业内部机器人」单聊也是以 openConversationId 定位的。
-	body := map[string]any{
-		"robotCode":          b.AppID,
-		"openConversationId": chatID,
-		"msgKey":             "sampleMarkdown",
-		"msgParam":           mustJSON(map[string]string{"title": "Claude Code", "text": dingtalkMarkdown(text)}),
-	}
-	raw, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, dingtalkGroupSend, bytes.NewReader(raw))
+	msgParam := mustJSON(map[string]string{"title": "Claude Code", "text": dingtalkMarkdown(text)})
+	url, body, err := dingtalkSendRequest(b, target, msgParam)
 	if err != nil {
 		return "", err
+	}
+	out, err := dingtalkPost(ctx, url, token, body)
+	if err != nil {
+		return "", err
+	}
+	if target.Kind == "single" {
+		if err := dingtalkCheckOTO(out, target.UserID); err != nil {
+			return "", err
+		}
+	}
+	return out.ProcessQueryKey, nil
+}
+
+// dingtalkSendRequest 决定「这条消息发到哪个接口、带什么请求体」。
+//
+// 单独一个纯函数是为了能直接断言路由：单聊走成 groupMessages/send 不会报参数错，
+// 只会被平台拒成 `resource.not.found: robot 不存在`，日志里像一次网络抖动，
+// 用户那边是「机器人一声不吭」。与 qqMessageBody 同一个理由。
+func dingtalkSendRequest(b Bot, target SendTarget, msgParam string) (string, map[string]any, error) {
+	if target.Kind == "single" {
+		// 单聊只能按人的 userId 寻址：回调里的 conversationId 是单聊会话 id，
+		// 交给 groupMessages/send 会被拒（robotCode 不属于那个「群」）。
+		if target.UserID == "" {
+			return "", nil, fmt.Errorf("bot/dingtalk: 单聊回复缺少发送人的 userId（senderStaffId）——钉钉只在机器人发布上线后下发该字段，请先在平台后台发布机器人")
+		}
+		return dingtalkOTOSend, map[string]any{
+			"robotCode": b.AppID,
+			"userIds":   []string{target.UserID},
+			"msgKey":    "sampleMarkdown",
+			"msgParam":  msgParam,
+		}, nil
+	}
+	return dingtalkGroupSend, map[string]any{
+		"robotCode":          b.AppID,
+		"openConversationId": target.ChatID,
+		"msgKey":             "sampleMarkdown",
+		"msgParam":           msgParam,
+	}, nil
+}
+
+// dingtalkCheckOTO 检查单聊发送有没有被「软拒」。
+//
+// 200 也可能一条都没发出去：无效的 userId 进 invalidStaffIdList，被限流的进
+// flowControlledStaffIdList。不检查就是「日志一片安静、用户那边什么也没有」。
+func dingtalkCheckOTO(out dingtalkSendResult, userID string) error {
+	for _, id := range out.InvalidStaffIDList {
+		if id == userID {
+			return fmt.Errorf("bot/dingtalk: 单聊发送未被受理（userId=%s 无效，检查发送人是否在机器人所在企业内）", id)
+		}
+	}
+	for _, id := range out.FlowControlledStaffIDList {
+		if id == userID {
+			return fmt.Errorf("bot/dingtalk: 单聊消息被平台限流（userId=%s）", id)
+		}
+	}
+	return nil
+}
+
+// dingtalkSendResult 是两个发送接口共同的响应字段。
+type dingtalkSendResult struct {
+	ProcessQueryKey           string   `json:"processQueryKey"`
+	InvalidStaffIDList        []string `json:"invalidStaffIdList"`
+	FlowControlledStaffIDList []string `json:"flowControlledStaffIdList"`
+}
+
+// dingtalkPost 发一个带 access_token 的 OpenAPI POST（两个发送接口共用）。
+func dingtalkPost(ctx context.Context, url, token string, body map[string]any) (dingtalkSendResult, error) {
+	raw, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
+	if err != nil {
+		return dingtalkSendResult{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-acs-dingtalk-access-token", token)
 	resp, err := dingtalkHTTP.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("bot/dingtalk: 发送: %w", err)
+		return dingtalkSendResult{}, fmt.Errorf("bot/dingtalk: 发送: %w", err)
 	}
 	defer resp.Body.Close()
 	out, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode/100 != 2 {
-		return "", fmt.Errorf("bot/dingtalk: 发送被拒（%s）: %s", resp.Status, truncate(string(out), 200))
+		return dingtalkSendResult{}, fmt.Errorf("bot/dingtalk: 发送被拒（%s）: %s", resp.Status, truncate(string(out), 200))
 	}
-	var sent struct {
-		ProcessQueryKey string `json:"processQueryKey"`
-	}
+	var sent dingtalkSendResult
 	_ = json.Unmarshal(out, &sent)
-	return sent.ProcessQueryKey, nil
+	return sent, nil
 }
 
 var dingtalkTokens = struct {

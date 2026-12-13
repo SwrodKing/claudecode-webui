@@ -19,6 +19,11 @@ type Inbound struct {
 	ChatID string
 	// Kind 是 group / single。
 	Kind string
+	// SenderID 是发送人在平台侧的 userId（钉钉 senderStaffId）。
+	//
+	// **单聊回复离不开它**：钉钉单聊只能走 oToMessages/batchSend，而那个接口认的是
+	// userIds，不认 conversationId（拿 conversationId 去发会被拒成 robot 不存在）。
+	SenderID string
 	// Title 是聊天名（群名或对方昵称），首次见到时会写进绑定，供界面展示。
 	Title string
 	// MsgID 是平台消息 id（用于去重与被动回复）。
@@ -27,6 +32,16 @@ type Inbound struct {
 	Text string
 	// At 是平台给的消息时间。
 	At time.Time
+}
+
+// SendTarget 是一条要发出去的消息往哪儿发。
+type SendTarget struct {
+	// ChatID 是平台侧的会话 id（钉钉 conversationId / QQ 的 group_openid 或 user_openid）。
+	ChatID string
+	// Kind 是 group / single。
+	Kind string
+	// UserID 是收件人在平台侧的 userId（钉钉 senderStaffId）。QQ 用不上。
+	UserID string
 }
 
 // Adapter 是一个平台连接。
@@ -39,5 +54,5 @@ type Adapter interface {
 	// replyTo 是「要回的那条消息的平台 id」（可为空）：QQ 拿它做**被动回复**
 	// （60 分钟窗口、每条消息 4/5 次），不带就是主动消息——那需要单独申请配额，
 	// 而且用户能关掉。钉钉不需要它（回调是 fire-and-forget，发消息按会话定位）。
-	Send(ctx context.Context, bot Bot, chatID, kind, text, replyTo string) (string, error)
+	Send(ctx context.Context, bot Bot, target SendTarget, text, replyTo string) (string, error)
 }

@@ -39,8 +39,27 @@
   平台等的是 pong（`0xA`），回错了等于没回。现在用 `WriteControl(wsPong, payload)`
   把 ping 的载荷原样带回去。
 
+## 发送：单聊与群聊是两套接口、两套寻址
+
+- **钉钉单聊必须走 `oToMessages/batchSend`，且只认 `userIds`**。群聊 `groupMessages/send`
+  认 `openConversationId`，并且要求 robotCode 已经是这个群里的机器人。以前两者都走群接口
+  + conversationId，群聊正常，单聊每条都被拒成
+  `400 resource.not.found: robot 不存在`——日志里像凭据问题，实际是路由错了，
+  用户看到的是「面板里有消息，钉钉那边机器人一声不吭」。单聊的 userId 来自回调的
+  `senderStaffId`，它**只在机器人发布上线后下发**——所以「发了但收不到」的另一半原因
+  常常是机器人没上线（这时候 `dingtalkSendRequest` 会直接给出这句提示）。
+  路由的判据抽成了纯函数 `dingtalkSendRequest`（与 `qqMessageBody` 同一个理由：
+  那条分支写错了不会报参数错），回归：`TestDingtalkSendRoutesSingleAndGroup`。
+- **200 不等于发出去了**。单聊接口在响应里用 `invalidStaffIdList` /
+  `flowControlledStaffIdList` 报「没发给谁」，HTTP 码仍是 200。不检查就是日志一片安静、
+  用户那边什么也没有（`dingtalkCheckOTO`，回归：`TestDingtalkCheckOTOSurfacesSoftFailures`）。
+- 适配器的 `Send` 收 `SendTarget{ChatID, Kind, UserID}` 而不是三个裸字符串：
+  新增平台时要问自己一次「这个平台单聊靠什么寻址」，别默认 conversationId 就够用。
+
 ## BOT 页的展示
 
+- **「已接入的聊天」每一行要标平台**（钉钉 / QQ）。机器人可以重名，聊天 id 又都读不出来历，
+  只写机器人名时根本分不清这条是 QQ 单聊还是钉钉单聊——用户报「分不清哪条是哪个平台」。
 - **聊天 id 默认打码，旁边配一个小眼睛看明文**（`ChatID` 组件 + `lib/chatIds`）。
   打码挡的是「截图/旁人瞄一眼」，不是权限边界——整串本来就在这个响应里（后端回给前端
   就是为了排障），用户要拿它去平台后台核对是哪个群。所以别把它做成「拿不到」，

@@ -140,6 +140,8 @@ describe("BOT 页", () => {
     // **整串聊天 id 不该出现在界面上**：它是能拿去平台后台定位真实群的凭据。
     expect(screen.queryByText(chatID)).toBeNull();
     expect(screen.getByText("F1920F••••••9A17")).toBeInTheDocument();
+    // 每一行要标出平台：机器人可以重名，聊天 id 又读不出来历，不标就分不清哪条是 QQ。
+    expect(within(document.querySelector('[data-bind="bind-1"]') as HTMLElement).getByText("QQ")).toBeInTheDocument();
 
     // 打码旁边的小眼睛：点开看明文（排障时要拿整串去平台后台核对是哪个群），
     // 再点一次收回去。

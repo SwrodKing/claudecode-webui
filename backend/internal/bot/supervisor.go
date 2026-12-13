@@ -100,6 +100,8 @@ type pendingReply struct {
 	bot    Bot
 	chatID string
 	kind   string
+	// userID 是发送人的平台 userId（钉钉单聊要用它寻址，见 dingtalk Send）。
+	userID string
 	msgID  string
 	// since 是投递前的转录行数：轮末从这一行之后读答案。
 	since int
@@ -154,7 +156,7 @@ func (s *Supervisor) sendReply(pr pendingReply, text string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if _, err := a.Send(ctx, pr.bot, pr.chatID, pr.kind, text, pr.msgID); err != nil {
+	if _, err := a.Send(ctx, pr.bot, SendTarget{ChatID: pr.chatID, Kind: pr.kind, UserID: pr.userID}, text, pr.msgID); err != nil {
 		s.log.Printf("机器人回复失败（%s）: %v", pr.bot.Label, err)
 	}
 }
@@ -401,7 +403,7 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 	s.mu.Lock()
 	// 同一会话同时只留最后一条：用户在群里连发两句时只回最后一条的答案，
 	// 逐条对应反而像刷屏。
-	s.replyFns[res.SessionID] = pendingReply{bot: b, chatID: in.ChatID, kind: in.Kind, msgID: in.MsgID, since: res.Since, at: time.Now()}
+	s.replyFns[res.SessionID] = pendingReply{bot: b, chatID: in.ChatID, kind: in.Kind, userID: in.SenderID, msgID: in.MsgID, since: res.Since, at: time.Now()}
 	s.mu.Unlock()
 }
 
@@ -422,7 +424,7 @@ func (s *Supervisor) sendError(b Bot, in Inbound, err error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	_, _ = a.Send(ctx, b, in.ChatID, in.Kind, "没能把这条消息投进对话："+err.Error(), in.MsgID)
+	_, _ = a.Send(ctx, b, SendTarget{ChatID: in.ChatID, Kind: in.Kind, UserID: in.SenderID}, "没能把这条消息投进对话："+err.Error(), in.MsgID)
 }
 
 // UseAnswerProvider 接上转录读取（装配层在网关里调）。

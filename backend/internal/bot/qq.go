@@ -275,14 +275,14 @@ func qqInboundOf(botID, eventType string, d json.RawMessage) (Inbound, bool) {
 	return in, true
 }
 
-func (qqAdapter) Send(ctx context.Context, b Bot, chatID, kind, text, replyTo string) (string, error) {
+func (qqAdapter) Send(ctx context.Context, b Bot, target SendTarget, text, replyTo string) (string, error) {
 	token, err := qqAccessToken(ctx, b)
 	if err != nil {
 		return "", err
 	}
-	path := "/v2/users/" + chatID + "/messages"
-	if kind == "group" {
-		path = "/v2/groups/" + chatID + "/messages"
+	path := "/v2/users/" + target.ChatID + "/messages"
+	if target.Kind == "group" {
+		path = "/v2/groups/" + target.ChatID + "/messages"
 	}
 	var out struct {
 		ID string `json:"id"`

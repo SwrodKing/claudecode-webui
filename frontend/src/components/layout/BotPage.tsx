@@ -497,11 +497,16 @@ function BindingRow({
   const target = bind.conversation_id ? conversations.find((c) => c.id === bind.conversation_id) : undefined;
   const title = target ? conversationTitle(target.title, undefined, undefined, target.messages) : "";
   return (
-    <div className="flex items-center gap-3 rounded-lg border border-line bg-canvas px-3 py-2">
+    <div className="flex items-center gap-3 rounded-lg border border-line bg-canvas px-3 py-2" data-bind={bind.id}>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
           <span className="truncate text-[12px] text-ink">{chatDisplayName(bind.title, bind.chat_id)}</span>
           <span className="text-[10.5px] text-muted">{bind.kind === "group" ? t("群聊", "Group") : t("单聊", "Direct")}</span>
+          {/* 平台要单独标出来：机器人可以重名（都叫「test」），而两条聊天 id 长得
+              一样读不出来历——不标平台就只能靠 id 前缀猜这是 QQ 还是钉钉。 */}
+          <span className="rounded-full bg-panel-strong px-1.5 py-0.5 text-[10px] text-muted">
+            {t(PLATFORM_LABEL[bot.platform]?.zh ?? bot.platform, PLATFORM_LABEL[bot.platform]?.en ?? bot.platform)}
+          </span>
           <span className="text-[10px] text-faint">· {bot.label}</span>
           {(!bind.workspace || bind.workspace === bot.defaults.workspace) && (
             <span className="rounded-full bg-panel-strong px-1.5 py-0.5 text-[10px] text-muted">
