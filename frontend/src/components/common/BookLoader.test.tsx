@@ -3,13 +3,27 @@ import { render } from "@testing-library/react";
 import { BookLoader } from "./BookLoader";
 
 describe("BookLoader", () => {
-  it("画的是摊开的书 + 一片会翻的页", () => {
+  it("画的是摊开的书 + 书脊 + 一片会翻的页", () => {
     const { container } = render(<BookLoader />);
     const svg = container.querySelector("svg.book-loader");
     expect(svg).not.toBeNull();
-    // 三片路径：左页、右页、翻动的那一页（后者带 .book-loader-page，动画由 CSS 驱动）
-    expect(svg!.querySelectorAll("path")).toHaveLength(3);
+    // 四条路径：左页、右页、书脊、翻动的那一页（后者带 .book-loader-page，动画由 CSS 驱动）
+    expect(svg!.querySelectorAll("path")).toHaveLength(4);
     expect(svg!.querySelector(".book-loader-page")).not.toBeNull();
+  });
+
+  // 书脊必须常驻，且**不是**那片会翻的页：只在翻页页里画的话，静止时书脊处是一道空缝，
+  // 翻到立起来那一帧才临时冒出一根竖线（用户截图报过）。
+  it("书脊常驻、且与翻动页分开", () => {
+    const { container } = render(<BookLoader />);
+    const paths = [...container.querySelectorAll("path")];
+    const spine = paths.find((p) => p.getAttribute("d") === "M12 7.6v10.2");
+    expect(spine).toBeDefined();
+    // 常驻的那条不带 book-loader-page（没有动画），否则它会跟着翻页一起转走
+    expect(spine!.getAttribute("class")).toBeNull();
+    // 端点与左右两页在 x=12 的接缝对齐：静止轮廓不变，只是把缝填上
+    expect(spine!.getAttribute("d")).toBe("M12 7.6v10.2");
+    expect(paths.filter((p) => p.getAttribute("class") === "book-loader-page")).toHaveLength(1);
   });
 
   // 侧栏对话行与子代理列表那两个 9px 的位置继续用 StateDot：翻页在 16px 以下
