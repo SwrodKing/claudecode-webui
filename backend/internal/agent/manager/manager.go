@@ -304,6 +304,11 @@ type Manager struct {
 	capInflight map[string]chan struct{}
 
 	closing chan struct{}
+	// closeAllOnce 让 CloseAll 可重入：进程退出有两条路径都会调它——信号处理里
+	// 显式一次、main 返回时 `defer mgr.CloseAll()` 又一次。对同一个 channel 关
+	// 两次会 panic（close of closed channel），而这两条路径谁先谁后取决于 serve
+	// 与信号到达的时序，属竞态。幂等化后无论命中哪条、命中几次都只真正收一次。
+	closeAllOnce sync.Once
 }
 
 // New 构造 Manager。resolve 提供当前要启动的 claude 路径（通常是
@@ -1186,18 +1191,20 @@ func (m *Manager) waitClosed(id string) {
 	}
 }
 
-// CloseAll 关闭全部会话（进程退出时调用）。
+// CloseAll 关闭全部会话（进程退出时调用）。可重入：见 closeAllOnce。
 func (m *Manager) CloseAll() {
-	close(m.closing)
-	m.mu.Lock()
-	ids := make([]string, 0, len(m.sessions))
-	for id := range m.sessions {
-		ids = append(ids, id)
-	}
-	m.mu.Unlock()
-	for _, id := range ids {
-		_ = m.Close(id)
-	}
+	m.closeAllOnce.Do(func() {
+		close(m.closing)
+		m.mu.Lock()
+		ids := make([]string, 0, len(m.sessions))
+		for id := range m.sessions {
+			ids = append(ids, id)
+		}
+		m.mu.Unlock()
+		for _, id := range ids {
+			_ = m.Close(id)
+		}
+	})
 }
 
 // reapLoop 周期性回收空闲会话，避免 NAS 上常驻进程无限堆积。

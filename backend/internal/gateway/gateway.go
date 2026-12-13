@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -581,6 +582,52 @@ func isStaleSockErr(err error) bool {
 	return errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT)
 }
 
+// pidFileRel 是守卫 PID 文件名，落到数据目录下。
+//
+// 与飞牛(fnOS)应用包的启动闸 `cmd/main` 约定同一路径：那个脚本的 status()
+// 读 `${TRIM_PKGVAR}/app.pid` 里那一个 pid 做 `kill -0` 判活，而 TRIM_PKGVAR
+// 即 CCWEB_DATA_DIR（= Cfg.DataDir）。
+//
+// 这张 pid 只影响**启动闸脚本自身**的 start 幂等判断，不影响 fnOS 应用中心的
+// 「启用/停用」界面状态（真机实测：删掉 app.pid 后 `trim-cli app status` 仍报
+// running——UI 状态另有来源，不读这个文件）。
+//
+// 那为什么还要写：启动闸用 fork 后的 shell `$!` 落盘；若 `$!` 指向的中间进程先退，
+// 真身仍在服务，但启动闸脚本 `status()` 判「没运行」→ 每当有人点「启用」，脚本就
+// 再拉起一个新实例 → 新实例撞上「socket 已被监听」秒退（退出码 1），在日志里刷屏。
+// 让服务拿到 socket 后自报真身，时间上后写覆盖启动闸先写的错值，脚本层的幂等即恢复。
+const pidFileRel = "app.pid"
+
+// writePidFile 把当前进程 pid 写进数据目录的 app.pid，供飞牛启动闸脚本判活。
+//
+// 失败只记日志不退出：pidfile 写不下不该让能服务的进程起不来。
+func (s *Server) writePidFile() {
+	dir := s.d.Cfg.DataDir
+	if dir == "" {
+		return // 未配置数据目录（部分单测装配）时跳过，不写错地方。
+	}
+	path := filepath.Join(dir, pidFileRel)
+	if err := os.WriteFile(path, []byte(strconv.Itoa(os.Getpid())), 0o644); err != nil {
+		s.log.Printf("写 pidfile %s 失败: %v", path, err)
+	}
+}
+
+// removePidFile 在退出时删掉 app.pid——但它只删「确实是自己」的那一份：
+// 若文件里已是别的 pid（新实例已经接管），删它就等于删掉新实例的门牌。
+func (s *Server) removePidFile() {
+	dir := s.d.Cfg.DataDir
+	if dir == "" {
+		return
+	}
+	path := filepath.Join(dir, pidFileRel)
+	if b, err := os.ReadFile(path); err == nil {
+		if pid, _ := strconv.Atoi(strings.TrimSpace(string(b))); pid != os.Getpid() {
+			return
+		}
+	}
+	_ = os.Remove(path)
+}
+
 // setUnixListener 记下 unix listener，供退出时 Close。
 func (s *Server) setUnixListener(ln net.Listener) {
 	s.tcp.mu.Lock()
@@ -598,6 +645,13 @@ func (s *Server) setUnixListener(ln net.Listener) {
 // 关掉）。所以这里只需 Close，不要额外 `os.Remove`：那会删掉可能已经属于
 // 新实例的文件。
 func (s *Server) CloseUnix() {
+	// 先收门牌，再关 listener。
+	//
+	// 顺序不能反：关 listener 会让阻塞在 Serve 的主 goroutine 立即返回、进而在
+	// 进程退出那条路上跑完——若把删 pidfile 放在 ln.Close() 之后，进程很可能
+	// 在那行之前就没了，留下一个指向死 pid 的 app.pid。死 pid 虽会被飞牛启动闸
+	// 的 status() 自愈（kill -0 失败即删），但退一步留脏文件总不如退干净。
+	s.removePidFile()
 	s.tcp.mu.Lock()
 	ln := s.unixLn
 	s.unixLn = nil
@@ -640,6 +694,10 @@ func (s *Server) ListenAndServe() error {
 		s.log.Printf("chmod socket 失败: %v", err)
 	}
 	s.setUnixListener(ln)
+	// 拿到 socket 就自报真身，让飞牛启动闸的 status() 看到真 pid（见 pidFileRel）。
+	// 放在 setUnixListener 之后、起 TCP/调试通道之前：能走到这里的进程就是唯一
+	// 持锁的那一个，此时写 pid 才是对「谁在服务」的准确声明。
+	s.writePidFile()
 	// 端口访问默认关闭；开启后才监听。绑定失败不退出进程：用户还要进设置页改端口。
 	if s.d.Settings != nil {
 		if enabled, _ := s.d.Settings.TCPAccess(); enabled {
