@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useT } from "../../../lib/i18n";
 import { apiFetch } from "../../../lib/runtime";
-import { formatBytes } from "../../../lib/attachments";
+import { formatBytes, imageDataUrl } from "../../../lib/attachments";
 import { askConfirm } from "../../common/SystemDialogs";
 import { Button } from "../../common/Button";
 import { IconAlert, IconClear, IconFile, IconImage, IconRefresh, IconSearch, IconTrash } from "../../common/Icons";
+// 灯箱与正文、输入框用的是**同一个**组件（同一套缩放/平移、同一条 Dialog 外壳）。
+// 从 `chat/` 里引一个组件到设置页是本仓库已有的做法（`ModelsSettings` 引 `chat/ApiErrorCard`、
+// `SubagentPanel` 引 `chat/MessageList`）——别为了「层次干净」在这里另抄一份预览弹窗，
+// 那样缩放步进、Esc、移动端居中迟早会漂成两种手感。
+import { ImageLightbox } from "../../chat/ImageLightbox";
 import { Section, SettingsPage } from "./Section";
 
 /**
@@ -30,6 +35,13 @@ import { Section, SettingsPage } from "./Section";
  * 都走后端（`GET /api/attachments/all`），不在前端拉全量：NAS 上的附件目录迟早会到
  * 几万条，一次拉全量既慢又占内存。搜索框按文件名做包含匹配（大小写不敏感），
  * 防抖 300ms——每敲一个字都发一次请求，在 NAS 上是白耗 I/O。
+ *
+ * ## 图片预览
+ *
+ * 图片行点开头图走**正文那一个** `ImageLightbox`（见下面 `openPreview`）。列表接口只回
+ * 元数据、不回 `data`（一页 25 条图片各带 base64 就是几十 MB），所以字节是**点开时**
+ * 才按内容地址取一次（`GET /api/attachments?id=`），取到之后按 id 缓存——
+ * 同一张图来回点不该每次都拉一遍 5MB。
  */
 interface AttachmentMeta {
   id: string;
@@ -49,7 +61,7 @@ interface AttachmentPage {
   total_count: number;
 }
 
-const PAGE_SIZE = 50;
+const PAGE_SIZE = 25;
 const SEARCH_DEBOUNCE_MS = 300;
 
 /** 按 unix ms 画成「2026-03-14 09:21」；时间戳为 0 时显示破折号（老索引可能没有）。 */
@@ -85,6 +97,17 @@ export function AttachmentsSettings() {
   const [purging, setPurging] = useState(false);
   /** 清理完成的一句回执（「已清理 N 份」），显示在列表上方。 */
   const [notice, setNotice] = useState<string | null>(null);
+  /**
+   * 正在看大图的那一份（null = 没开预览）。
+   *
+   * **存整份 meta，不是只存 id**：灯箱打开期间列表可能被翻页 / 搜索 / 刷新换掉，
+   * 只存 id 的话 `items.find` 会落空，灯箱会在一帧之内自己消失。
+   */
+  const [preview, setPreview] = useState<AttachmentMeta | null>(null);
+  /** 已取回来的图片字节：data URL。按 id 缓存——同一张图来回点不必重复拉 5MB。 */
+  const [previewSrc, setPreviewSrc] = useState<Record<string, string>>({});
+  /** 正在取的那一份（列表上要把那个图标画成加载态）。 */
+  const [previewLoading, setPreviewLoading] = useState<string | null>(null);
 
   // 搜索防抖：敲字过程中不发请求，停手 300ms 才查一次。
   useEffect(() => {
@@ -222,6 +245,14 @@ export function AttachmentsSettings() {
         body: JSON.stringify({ ids }),
       });
       setSelected(new Set());
+      // 删掉的字节别留在预览缓存里：那是一份已经不存在的内容，继续拿它当预览来源
+      // 只会在下一次点开同一 id 时画出一张「明明删了却还在」的图。
+      setPreviewSrc((prev) => {
+        const next = { ...prev };
+        for (const id of ids) delete next[id];
+        return next;
+      });
+      setPreview((cur) => (cur && ids.includes(cur.id) ? null : cur));
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -230,17 +261,57 @@ export function AttachmentsSettings() {
     }
   };
 
+  /**
+   * 按内容地址取图片字节，取到之后进缓存并打开灯箱。
+   *
+   * **字节按需取**：列表接口只回元数据（一页 25 条图片各带 base64 就是几十 MB），
+   * 用户真点开哪张才拉哪张。取回来的按 id 缓存，同一张图来回点不再重复拉。
+   *
+   * **迟到的那一页不许抢窗口**（`previewSeq`）：连点两张图时先发的那条可能后回来，
+   * 不挡的话灯箱会停在第一张——用户点的是第二张。这与上面 `load` 里的 `seq` 是同一个坑，
+   * 只是挡住的对象不同（那个挡列表、这个挡灯箱）。加载态同理，只清自己那一份。
+   *
+   * 失败与「删掉了」是同一回事（都是 404）：**关掉灯箱、把原因摆到列表上方**
+   * （与删除失败同一个位置）。让灯箱停在那儿转、或者弹一个永远空白的壳，
+   * 都是「界面卡住了」的样子。
+   */
+  const previewSeq = useRef(0);
+  const openPreview = async (it: AttachmentMeta) => {
+    if (previewSrc[it.id]) {
+      // 缓存命中：立刻开，并且**作废在途的那一次**（否则它回来会把灯箱换走）。
+      previewSeq.current += 1;
+      setPreview(it);
+      return;
+    }
+    const mine = ++previewSeq.current;
+    setPreviewLoading(it.id);
+    setError(null);
+    try {
+      const res = await apiFetch<{ data?: string }>(`/api/attachments?id=${encodeURIComponent(it.id)}`);
+      if (mine !== previewSeq.current) return;
+      const data = typeof res?.data === "string" ? res.data : "";
+      if (!data) {
+        throw new Error(
+          t("这份附件取不回来，可能已经被删除了。", "This attachment could not be loaded; it may have been deleted."),
+        );
+      }
+      setPreviewSrc((prev) => ({ ...prev, [it.id]: imageDataUrl(it.media_type, data) }));
+      setPreview(it);
+    } catch (e) {
+      // 迟到的失败同样不许写：那是上一张图的 404，跟用户现在要看的那张没关系。
+      if (mine === previewSeq.current) setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPreviewLoading((cur) => (cur === it.id ? null : cur));
+    }
+  };
+
   const totalPages = attachmentPageCount(page?.total ?? 0, PAGE_SIZE);
   const currentPage = Math.floor(offset / PAGE_SIZE) + 1;
 
   return (
-    <SettingsPage
-      title={t("附件", "Attachments")}
-      desc={t(
-        "上传的附件保存在这个目录，会被历史对话引用，可查看占用并手动清理。",
-        "Uploaded attachments are kept in this folder and referenced by past conversations. Review usage and clean up here.",
-      )}
-    >
+    // 不传页头：导航那行已经写着「附件」，正文第一块「占用」自带份数/体积与刷新，
+    // 顶上再摆一遍标题与「上传的附件保存在这个目录…」是重复的（手机上多占两行）。
+    <SettingsPage>
       <Section
         title={t("占用", "Usage")}
         desc={
@@ -324,19 +395,26 @@ export function AttachmentsSettings() {
         ) : (
           <div className="overflow-hidden rounded-lg border border-line">
             {/* 表头：勾选全选 + 三列标题。用 grid 而不是 table——行里要放按钮与
-                截断的路径，table 的列宽算法在窄面板上会把名字挤成省略号。 */}
-            <div className="flex items-center gap-2 border-b border-line bg-panel/50 px-2.5 py-1.5 text-[10.5px] text-faint">
+                截断的路径，table 的列宽算法在窄面板上会把名字挤成省略号。
+
+                **上传时间在宽屏是一列、在窄屏折到文件名下面一行**（见下面每一行的
+                `col-start`）：手机上再挤一列 128px 的时间，文件名就只剩几个字符了。 */}
+            <div className="grid grid-cols-[auto_auto_minmax(0,1fr)_auto_auto] items-center gap-x-2 border-b border-line bg-panel/50 px-2.5 py-1.5 text-[10.5px] text-faint sm:grid-cols-[auto_auto_minmax(0,1fr)_auto_auto_auto]">
               <input
                 type="checkbox"
                 checked={allSelected}
                 onChange={toggleAll}
                 aria-label={t("全选本页", "Select all on this page")}
-                className="shrink-0 accent-[var(--brand)]"
+                className="col-start-1 row-start-1 shrink-0 accent-[var(--brand)]"
               />
-              <span className="min-w-0 flex-1">{t("文件名", "File")}</span>
-              <span className="w-16 shrink-0 text-right">{t("大小", "Size")}</span>
-              <span className="hidden w-32 shrink-0 text-right sm:block">{t("上传时间", "Uploaded")}</span>
-              <span className="w-7 shrink-0" />
+              {/* 图标那一格：表头没有图标，留一个空位让列对齐。 */}
+              <span className="col-start-2 row-start-1" />
+              <span className="col-start-3 row-start-1 min-w-0">{t("文件名", "File")}</span>
+              <span className="col-start-4 row-start-1 w-16 text-right">{t("大小", "Size")}</span>
+              <span className="col-start-5 row-start-1 hidden w-32 text-right sm:block">
+                {t("上传时间", "Uploaded")}
+              </span>
+              <span className="col-start-5 row-start-1 w-7 sm:col-start-6" />
             </div>
             <ul>
               {items.map((it) => {
@@ -344,25 +422,61 @@ export function AttachmentsSettings() {
                 return (
                   <li
                     key={it.id}
-                    className="flex items-center gap-2 border-b border-line/60 px-2.5 py-1.5 last:border-b-0 hover:bg-panel/30"
+                    className="grid grid-cols-[auto_auto_minmax(0,1fr)_auto_auto] items-center gap-x-2 gap-y-0.5 border-b border-line/60 px-2.5 py-1.5 last:border-b-0 hover:bg-panel/30 sm:grid-cols-[auto_auto_minmax(0,1fr)_auto_auto_auto]"
                   >
                     <input
                       type="checkbox"
                       checked={selected.has(it.id)}
                       onChange={() => toggle(it.id)}
                       aria-label={t(`选择 ${it.name}`, `Select ${it.name}`)}
-                      className="shrink-0 accent-[var(--brand)]"
+                      className="col-start-1 row-start-1 shrink-0 accent-[var(--brand)]"
                     />
-                    <span className="shrink-0 text-muted">
-                      {isImage ? <IconImage size={13} /> : <IconFile size={13} />}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-[12px] text-ink" title={it.name}>
-                      {it.name || t("未命名", "unnamed")}
-                    </span>
-                    <span className="w-16 shrink-0 text-right text-[11px] tabular-nums text-muted">
+                    {/*
+                      图片行的**图标 + 文件名整块就是一个按钮**「点开看大图」。
+
+                      为什么包成一整块而不是两个按钮：同一行两个动了做同一件事的按钮，
+                      读屏要念两遍、`getByRole` 也要靠名字区分——而这里本来就该是
+                      「这一行是一张图，点它看看」。包起来之后点击目标从 13px 的图标
+                      变成整条文件名（手机上尤其重要），无障碍上也只有一个可聚焦项。
+
+                      列表里没有缩略图，是因为字节要按需取（见文件头的说明）；非图片行
+                      不摆按钮——点了也只会看到一个文件图标。
+                    */}
+                    {isImage ? (
+                      <button
+                        type="button"
+                        onClick={() => void openPreview(it)}
+                        aria-label={t(`预览 ${it.name}`, `Preview ${it.name}`)}
+                        // 名字在这一格是截断的（`truncate`），完整名字仍要在悬停时看得到——
+                        // 以前它挂在文件名那个 span 的 `title` 上，现在整块是一个按钮。
+                        title={it.name ? `${it.name} — ${t("点开看大图", "Open a larger view")}` : t("点开看大图", "Open a larger view")}
+                        aria-busy={previewLoading === it.id}
+                        // `aria-busy` 的样式走 `disabled:opacity-*` 那一族不行（按钮没禁用，
+                        // 取字节期间仍可点）。Tailwind v4 支持任意 `aria-*` 变体，够用。
+                        className="col-span-2 col-start-2 row-start-1 flex min-w-0 cursor-zoom-in items-center gap-2 rounded px-0.5 py-0.5 text-left hover:bg-panel-strong hover:text-ink aria-busy:opacity-60"
+                      >
+                        <span className="shrink-0 text-muted">
+                          <IconImage size={13} />
+                        </span>
+                        <span className="min-w-0 truncate text-[12px] text-ink">
+                          {it.name || t("未命名", "unnamed")}
+                        </span>
+                      </button>
+                    ) : (
+                      <>
+                        <span className="col-start-2 row-start-1 shrink-0 text-muted">
+                          <IconFile size={13} />
+                        </span>
+                        <span className="col-start-3 row-start-1 min-w-0 truncate text-[12px] text-ink" title={it.name}>
+                          {it.name || t("未命名", "unnamed")}
+                        </span>
+                      </>
+                    )}
+                    <span className="col-start-4 row-start-1 w-16 text-right text-[11px] tabular-nums text-muted">
                       {formatBytes(it.size)}
                     </span>
-                    <span className="hidden w-32 shrink-0 text-right text-[11px] tabular-nums text-muted sm:block">
+                    {/* 时间只渲染一次：宽屏落在第 5 列，窄屏折到文件名下面。 */}
+                    <span className="col-start-3 row-start-2 text-[10.5px] tabular-nums text-faint sm:col-start-5 sm:row-start-1 sm:w-32 sm:text-right sm:text-[11px] sm:text-muted">
                       {formatAttachmentTime(it.created)}
                     </span>
                     <button
@@ -371,7 +485,7 @@ export function AttachmentsSettings() {
                       disabled={deleting}
                       aria-label={t(`删除 ${it.name}`, `Delete ${it.name}`)}
                       title={t("删除", "Delete")}
-                      className="shrink-0 rounded p-1 text-faint transition hover:bg-danger/10 hover:text-danger disabled:opacity-40"
+                      className="col-start-5 row-start-1 shrink-0 justify-self-end rounded p-1 text-faint transition hover:bg-danger/10 hover:text-danger disabled:opacity-40 sm:col-start-6"
                     >
                       <IconTrash size={13} />
                     </button>
@@ -415,6 +529,19 @@ export function AttachmentsSettings() {
           </div>
         )}
       </Section>
+
+      {/* 图片预览：与正文气泡、输入框附件芯片**同一个** `ImageLightbox`（同一套
+          缩放/平移、同一条 Dialog 外壳、同样的移动端居中）。内联图片没有工作区路径，
+          所以不传 `onOpenSidebar`——那一格本来也没有文件可开。
+          `key` 按附件复位缩放：换一张图仍然停在上一次的 300% 会是很怪的手感。 */}
+      {preview && (
+        <ImageLightbox
+          key={preview.id}
+          src={previewSrc[preview.id] ?? null}
+          alt={preview.name}
+          onClose={() => setPreview(null)}
+        />
+      )}
     </SettingsPage>
   );
 }

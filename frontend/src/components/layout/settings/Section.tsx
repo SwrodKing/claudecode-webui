@@ -21,6 +21,11 @@ import type { ReactNode } from "react";
  *
  * `desc` 只放**这一页在管什么**，不重复行说明里的细节——dsh 的每个设置页都有一句
  * 这样的开场，缺了它读者得先扫完所有行才知道自己在哪一页。
+ *
+ * **标题/说明可以整块不要**（`title` 不传、也没有 `desc` / `status` 时页头不渲染）：
+ * 导航那一行已经写着这一页叫什么，标题只在「话说不完、需要一句开场」时才有价值。
+ * 目前只有「附件」这么用——它的正文第一块（`Section title="占用"`）自己就把事情说完了，
+ * 顶上加一句「上传的附件保存在这个目录…」纯属重复，手机上还要多占掉两行。
  */
 export function SettingsPage({
   title,
@@ -28,21 +33,24 @@ export function SettingsPage({
   status,
   children,
 }: {
-  title: string;
+  title?: string;
   desc?: ReactNode;
   /** 页头右端：**页级动作**（目录页的「刷新 / 添加目录」）。保存状态不占这个位置。 */
   status?: ReactNode;
   children: ReactNode;
 }) {
+  const hasHeader = Boolean(title || desc || status);
   return (
     <div className="mx-auto w-full max-w-2xl">
-      <header className="mb-5 flex flex-wrap items-start gap-x-3 gap-y-2">
-        <div className="min-w-0 flex-1">
-          <h3 className="text-[15px] font-semibold tracking-[-0.01em] text-ink">{title}</h3>
-          {desc && <p className="mt-1 text-[11.5px] leading-relaxed text-muted">{desc}</p>}
-        </div>
-        {status && <div className="flex shrink-0 items-center gap-2 pt-0.5">{status}</div>}
-      </header>
+      {hasHeader && (
+        <header className="mb-5 flex flex-wrap items-start gap-x-3 gap-y-2">
+          <div className="min-w-0 flex-1">
+            {title && <h3 className="text-[15px] font-semibold tracking-[-0.01em] text-ink">{title}</h3>}
+            {desc && <p className="mt-1 text-[11.5px] leading-relaxed text-muted">{desc}</p>}
+          </div>
+          {status && <div className="flex shrink-0 items-center gap-2 pt-0.5">{status}</div>}
+        </header>
+      )}
       <div className="space-y-6">{children}</div>
     </div>
   );

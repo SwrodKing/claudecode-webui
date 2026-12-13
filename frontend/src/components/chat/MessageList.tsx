@@ -1741,7 +1741,7 @@ export function MessageList({
             间距——两层各管一段，缺一层就会有一处贴在一起。
           */}
           <div className={dense ? "" : "space-y-5"}>
-            {/* 「加载更早」有两个来源，按 `loadEarlier` 里的顺序判：
+            {/* 「加载更多」有两个来源，按 `loadEarlier` 里的顺序判：
                   ① 本地窗口还没放满（`hidden > 0`）——不联网，只是多显示几条；
                   ② 本地到底了但后端还有更早的页（`page.more`）——回后端要一页。
                 两者都没有时整块不渲染（不再摆一个点了没反应的按钮）。 */}
@@ -1754,12 +1754,12 @@ export function MessageList({
                   className="rounded-full border border-line-strong bg-canvas px-3 py-1 chat-secondary text-muted transition hover:bg-panel-strong hover:text-ink disabled:opacity-60"
                 >
                   {page?.loading
-                    ? t("正在加载更早的消息", "Loading earlier")
-                    : hidden > 0
-                      ? t(`加载更早的 ${Math.min(VISIBLE_STEP, hidden)} 条`, `Load ${Math.min(VISIBLE_STEP, hidden)} earlier`)
-                      : /* 本地已经没有可显示的了，这一页得回后端要。不写条数——
-                           还没取回来，写一个数字就是编的。 */
-                        t("加载更早的消息", "Load earlier")}
+                    ? t("加载中", "Loading")
+                    : /* 不写条数：这一页到底翻开多少条，用户点了才知道——本地窗口这一边
+                         是「再来一批」（`VISIBLE_STEP`），后端那一边是「再来一页」，
+                         而转录是按轮切页的，一轮可能是 3 行也可能是 300 行。写死一个
+                         数字（原来写 80）在第二级永远是错的。 */
+                      t("加载更多", "Load more")}
                 </button>
               </div>
             )}

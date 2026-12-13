@@ -32,8 +32,16 @@ function meta(over: Partial<Meta> & { id: string }): Meta {
   };
 }
 
-/** 把 `fetch` 桩成「按 URL 回一页」。返回被调用过的 URL 列表，供断言分页参数。 */
-function stubFetch(page: { items: Meta[]; total: number; total_count?: number; total_bytes?: number }) {
+/**
+ * 把 `fetch` 桩成「按 URL 回一页」。返回被调用过的 URL 列表，供断言分页参数。
+ *
+ * `bytes` 是「按内容地址取字节」那条接口的回包（`id → base64`）：没列进去的 id 一律
+ * 404，与后端「这份字节已经被删了」同一个表现。
+ */
+function stubFetch(
+  page: { items: Meta[]; total: number; total_count?: number; total_bytes?: number },
+  bytes: Record<string, string> = {},
+) {
   const urls: string[] = [];
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
@@ -43,11 +51,25 @@ function stubFetch(page: { items: Meta[]; total: number; total_count?: number; t
         items: page.items,
         total: page.total,
         offset: 0,
-        limit: 50,
+        limit: 25,
         total_bytes: page.total_bytes ?? page.items.reduce((s, i) => s + i.size, 0),
         total_count: page.total_count ?? page.total,
       };
       return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (url.includes("/api/attachments?id=")) {
+      const id = decodeURIComponent(url.slice(url.indexOf("id=") + 3));
+      const data = bytes[id];
+      if (!data) {
+        return new Response(JSON.stringify({ error: "附件不存在" }), {
+          status: 404,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ id, data, size: 3 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
     }
     return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
   });
@@ -96,6 +118,18 @@ describe("AttachmentsSettings", () => {
     expect(await screen.findByText("manifest")).toBeInTheDocument();
     expect(screen.getByText("2.0 KB")).toBeInTheDocument();
     expect(screen.getByText("2026-03-14 09:21")).toBeInTheDocument();
+  });
+
+  // 上传时间在宽屏是独立一列、窄屏折到文件名下面——**同一份 DOM**，靠 grid 的
+  // `col-start` 挪位置。别为了折叠渲染两遍：那样 `getByText` 会命中两个节点，
+  // 读屏也会把每行的时间念两遍。
+  it("每行只有一份上传时间（折叠靠 grid，不复制 DOM）", async () => {
+    stubFetch({ items: [meta({ id: "a", name: "a.txt" })], total: 1 });
+    await act(async () => {
+      render(<AttachmentsSettings />);
+    });
+    const row = (await screen.findByText("a.txt")).closest("li")!;
+    expect(within(row).getAllByText("2026-03-14 09:21")).toHaveLength(1);
   });
 
   it("显示总占用（不自动清理之后，这是唯一的占用提示）", async () => {
@@ -212,17 +246,31 @@ describe("AttachmentsSettings", () => {
     expect(within(section).getByText("占用")).toBeInTheDocument();
   });
 
+  // 导航那一行已经写着「附件」，正文第一块「占用」也自带份数/体积与刷新；
+  // 页头再摆一遍标题与「上传的附件保存在这个目录…」纯属重复，手机上多占两行。
+  it("不重复画页头标题与说明", async () => {
+    stubFetch({ items: [meta({ id: "a", name: "a.txt" })], total: 1 });
+    let container!: HTMLElement;
+    await act(async () => {
+      ({ container } = render(<AttachmentsSettings />));
+    });
+    await screen.findByText("a.txt");
+    expect(container.querySelector("header")).toBeNull();
+    expect(screen.queryByText(/上传的附件保存在这个目录/)).toBeNull();
+  });
+
   it("多于一页时出现分页，翻页带 offset", async () => {
     const urls = stubFetch({ items: [meta({ id: "a", name: "a.txt" })], total: 120 });
     await act(async () => {
       render(<AttachmentsSettings />);
     });
     await screen.findByText("a.txt");
-    expect(screen.getByText("第 1 / 3 页")).toBeInTheDocument();
+    // 每页 25 条：120 条 = 5 页
+    expect(screen.getByText("第 1 / 5 页")).toBeInTheDocument();
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "下一页" }));
     });
-    await waitFor(() => expect(urls.some((u) => u.includes("offset=50"))).toBe(true));
+    await waitFor(() => expect(urls.some((u) => u.includes("offset=25"))).toBe(true));
   });
 
   it("只有一页时不显示分页控件", async () => {
@@ -266,8 +314,176 @@ describe("AttachmentsSettings", () => {
       render(<AttachmentsSettings />);
     });
     const row = (await screen.findByText("a.txt")).closest("li")!;
-    // 行里只有图标、名字、大小、时间、删除按钮——没有图片缩略图。
+    // 行里只有图标、名字、大小、时间、删除按钮——没有图片缩略图（字节要按需取）。
     expect(within(row).queryByRole("img")).toBeNull();
+  });
+
+  // 字节按需取：列表接口只回元数据，真点开哪张才拉哪张（一页 25 张各带 base64
+  // 就是几十 MB）。取回来的按 id 缓存，来回点不再重复拉。
+  it("点图片才取字节，并复用 ImageLightbox 弹窗预览", async () => {
+    const png = "iVBORw0KGgo=";
+    const urls = stubFetch(
+      { items: [meta({ id: "img1", name: "shot.png", media_type: "image/png" })], total: 1 },
+      { img1: png },
+    );
+    await act(async () => {
+      render(<AttachmentsSettings />);
+    });
+    await screen.findByText("shot.png");
+    // 列表阶段没有为字节发过任何请求。
+    expect(urls.some((u) => u.includes("/api/attachments?id="))).toBe(false);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /预览 shot.png/ }));
+    });
+    await waitFor(() => expect(urls.some((u) => u.includes("/api/attachments?id=img1"))).toBe(true));
+
+    // 用的是正文那一个灯箱：`role=dialog` + 文件名在标题栏，图片 src 是 data URL。
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("shot.png")).toBeInTheDocument();
+    expect(dialog.querySelector("img")?.getAttribute("src")).toBe(`data:image/png;base64,${png}`);
+
+    // 关掉再点开一次：字节已经在缓存里，不再发第二个请求。
+    fireEvent.click(within(dialog).getByRole("button", { name: /关闭|Close/ }));
+    const before = urls.filter((u) => u.includes("/api/attachments?id=")).length;
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /预览 shot.png/ }));
+    });
+    await screen.findByRole("dialog");
+    expect(urls.filter((u) => u.includes("/api/attachments?id=")).length).toBe(before);
+  });
+
+  // 文件名与图标是**同一个**按钮（不是两个）：同一行两个做同一件事的按钮，读屏要念两遍。
+  it("图片行的图标与文件名合成一个预览按钮，点名字也弹窗", async () => {
+    stubFetch(
+      { items: [meta({ id: "img1", name: "shot.png", media_type: "image/png" })], total: 1 },
+      { img1: "iVBORw0KGgo=" },
+    );
+    await act(async () => {
+      render(<AttachmentsSettings />);
+    });
+    const name = await screen.findByText("shot.png");
+    // 名字自己不是按钮，它被包在预览按钮里。
+    const btn = name.closest("button")!;
+    expect(btn).not.toBeNull();
+    expect(btn).toHaveAccessibleName("预览 shot.png");
+    // 一行里只有一个可聚焦项，不会出现「图标」与「名字」两个预览按钮。
+    const row = name.closest("li")!;
+    const previews = within(row)
+      .getAllByRole("button")
+      .filter((b) => (b.getAttribute("aria-label") ?? "").startsWith("预览"));
+    expect(previews).toHaveLength(1);
+
+    await act(async () => {
+      fireEvent.click(btn);
+    });
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  });
+
+  // 连点两张图：先发的那条可能后回来。不挡的话灯箱停在第一张，而用户点的是第二张
+  // （与列表 `load` 里的 `seq` 同一个坑，只是挡的对象不同）。
+  it("连点两张图时，先发的请求后回来也不抢灯箱", async () => {
+    const order: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes("/api/attachments/all")) {
+          return new Response(
+            JSON.stringify({
+              items: [
+                meta({ id: "a", name: "a.png", media_type: "image/png" }),
+                meta({ id: "b", name: "b.png", media_type: "image/png" }),
+              ],
+              total: 2,
+              offset: 0,
+              limit: 25,
+              total_bytes: 200,
+              total_count: 2,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        // 第一张（a）故意慢一拍，第二张（b）立刻回。
+        const id = decodeURIComponent(url.slice(url.indexOf("id=") + 3));
+        order.push(id);
+        if (id === "a") await new Promise<void>((r) => setTimeout(r, 30));
+        return new Response(JSON.stringify({ id, data: btoa(id), size: 1 }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+    await act(async () => {
+      render(<AttachmentsSettings />);
+    });
+    await screen.findByText("a.png");
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /预览 a.png/ }));
+      fireEvent.click(screen.getByRole("button", { name: /预览 b.png/ }));
+    });
+    // 等慢的那条也回来
+    await act(async () => {
+      await new Promise<void>((r) => setTimeout(r, 60));
+    });
+    expect(order).toEqual(["a", "b"]);
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("b.png")).toBeInTheDocument();
+  });
+
+  // 删掉了（或换了设备）时字节取不回来：**不开灯箱**，把原因摆在列表上方——
+  // 那里也是删除失败显示原因的地方。开一个空壳等于让用户以为界面卡住了。
+  it("字节取不回来时不弹空灯箱，而是说明原因", async () => {
+    stubFetch({ items: [meta({ id: "gone", name: "gone.png", media_type: "image/png" })], total: 1 });
+    await act(async () => {
+      render(<AttachmentsSettings />);
+    });
+    await screen.findByText("gone.png");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /预览 gone.png/ }));
+    });
+    expect(await screen.findByText(/附件不存在/)).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  // 删掉的字节不能留在预览缓存里：缓存只在删除成功时失效，所以删过之后再点开同一 id
+  // 必须**重新拉一次**——否则画出的是一张「明明删了却还在」的旧图。
+  it("删除之后清掉该 id 的预览缓存（再点开会重新拉）", async () => {
+    const urls = stubFetch(
+      { items: [meta({ id: "img1", name: "shot.png", media_type: "image/png" })], total: 1 },
+      { img1: "iVBORw0KGgo=" },
+    );
+    await act(async () => {
+      render(<AttachmentsSettings />);
+    });
+    await screen.findByText("shot.png");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /预览 shot.png/ }));
+    });
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: /关闭|Close/ }));
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /删除 shot.png/ }));
+    });
+    const before = urls.filter((u) => u.includes("/api/attachments?id=")).length;
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /预览 shot.png/ }));
+    });
+    await waitFor(() =>
+      expect(urls.filter((u) => u.includes("/api/attachments?id=")).length).toBe(before + 1),
+    );
+  });
+
+  it("非图片行没有预览按钮", async () => {
+    stubFetch({ items: [meta({ id: "a", name: "notes.txt", media_type: "text/plain" })], total: 1 });
+    await act(async () => {
+      render(<AttachmentsSettings />);
+    });
+    await screen.findByText("notes.txt");
+    expect(screen.queryByRole("button", { name: /预览 notes.txt/ })).toBeNull();
   });
 });
 

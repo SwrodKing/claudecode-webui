@@ -82,28 +82,29 @@ describe("MessageList 禁止整屏横向滚动", () => {
 });
 
 describe("MessageList 长对话", () => {
-  it("默认只渲染最近 80 条，点「加载更早」再展开一批", () => {
+  it("默认只渲染最近 80 条，点「加载更多」再展开一批", () => {
     render(<MessageList items={many(200)} />);
 
     expect(screen.getByText("消息 199")).toBeInTheDocument();
     expect(screen.queryByText("消息 0")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /加载更早的 80 条/ }));
+    // 按钮不写条数：一次翻上来多少条由窗口/分页决定，不是固定值。
+    fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
 
     // 展开后是最近 160 条：从 40 开始
     expect(screen.getByText("消息 40")).toBeInTheDocument();
     expect(screen.queryByText("消息 39")).toBeNull();
-    expect(screen.getByRole("button", { name: /加载更早的 40 条/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "加载更多" })).toBeInTheDocument();
   });
 
   // 回归：「加载更早」按钮与第一条消息之间那 20px，原来由同一个 `space-y-5` 容器提供
   // （容器里放的是按钮和每一轮的 Fragment）。行树抽成 `TurnRows` 之后它变成兄弟节点，
   // 容器一旦跟着挪进 `TurnRows` 里，这里就会贴在一起（`space-y-5` 只作用于直接子元素，
   // 套在按钮自己身上无效——它只有一个子元素）。
-  it("「加载更早」与消息行仍在同一个 space-y-5 容器里", () => {
+  it("「加载更多」与消息行仍在同一个 space-y-5 容器里", () => {
     setProcessView("detailed"); // 只有非紧凑档才有这层间距
     render(<MessageList items={many(200)} />);
-    const container = screen.getByRole("button", { name: /加载更早/ }).closest(".space-y-5");
+    const container = screen.getByRole("button", { name: /加载更多/ }).closest(".space-y-5");
     expect(container).not.toBeNull();
     // 按钮那一格 + 行树，正好两个直接子元素。
     expect(container!.children).toHaveLength(2);
@@ -118,8 +119,8 @@ describe("MessageList 长对话", () => {
     }
     render(<MessageList items={items} />);
     expect(screen.getByText("这一轮的问题")).toBeInTheDocument();
-    // 整轮都在窗口里，没有「加载更早」的入口。
-    expect(screen.queryByRole("button", { name: /加载更早/ })).toBeNull();
+    // 整轮都在窗口里，没有「加载更多」的入口。
+    expect(screen.queryByRole("button", { name: /加载更多/ })).toBeNull();
   });
 
   it("往上翻时出现回到底部按钮，点击后消失", () => {
@@ -135,16 +136,16 @@ describe("MessageList 长对话", () => {
     expect(screen.queryByRole("button", { name: "回到底部" })).toBeNull();
   });
 
-  // 「加载更早」是「我要往上读」：展开后视口不能停在底部（刚展开的内容全在视口上方），
+  // 「加载更多」是「我要往上读」：展开后视口不能停在底部（刚展开的内容全在视口上方），
   // 而且要解除跟随——否则下一条流式内容会立刻把人拽回最新。
-  it("贴底时点「加载更早」会解除跟随", () => {
+  it("贴底时点「加载更多」会解除跟随", () => {
     render(<MessageList items={many(200)} />);
     const el = sizedScroller();
     el.scrollTop = 500;
     fireEvent.scroll(el);
     expect(screen.queryByRole("button", { name: /回到底部/ })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /加载更早/ }));
+    fireEvent.click(screen.getByRole("button", { name: /加载更多/ }));
     expect(screen.getByRole("button", { name: /回到底部/ })).toBeInTheDocument();
   });
 
@@ -229,12 +230,12 @@ describe("MessageList 长对话", () => {
 
   it("切换对话（resetKey 变化）后回到只渲染最近一批", () => {
     const { rerender } = render(<MessageList items={many(200)} resetKey="a" />);
-    fireEvent.click(screen.getByRole("button", { name: /加载更早的/ }));
+    fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
     expect(screen.queryByText("消息 39")).toBeNull();
 
     rerender(<MessageList items={many(200)} resetKey="b" />);
     expect(screen.queryByText("消息 0")).toBeNull();
-    expect(screen.getByRole("button", { name: /加载更早的 80 条/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "加载更多" })).toBeInTheDocument();
   });
 });
 
