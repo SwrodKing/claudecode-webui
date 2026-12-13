@@ -119,10 +119,9 @@ func main() {
 
 	// 启动器可能用空环境 exec（fnOS 的 fpk 脚本漏写 export PATH 时就是这样）：
 	// 进程里没有 PATH，exec.LookPath 会直接失败，git 面板与内置终端全废。
-	// 先补一个默认 PATH，再往下装配。
-	if envpath.Apply() {
-		logger.Printf("环境里没有 PATH，已回落到 %s", envpath.Default)
-	}
+	// 先补一个默认 PATH，再往下装配。这是兜底而不是异常：不检测、不打日志
+	// （日志只在失败时输出，见 AGENTS.md 约定 9）。
+	envpath.Apply()
 
 	h := hub.New()
 

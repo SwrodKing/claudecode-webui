@@ -23,9 +23,10 @@ func Effective() string {
 	return Default
 }
 
-// Apply 在进程 PATH 为空时补上 Default，返回是否打过补丁（启动日志用）。
+// Apply 在进程 PATH 为空时补上 Default，返回是否打过补丁。
 //
 // 补的是**本进程**的环境：之后所有 exec.LookPath 与子进程继承都会正常。
+// 它是一次无条件的兜底，不是异常——调用方不必检测结果，也不该打日志。
 func Apply() bool {
 	if strings.TrimSpace(os.Getenv("PATH")) != "" {
 		return false
