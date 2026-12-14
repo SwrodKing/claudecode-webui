@@ -575,8 +575,16 @@
   `cwd` 与 `/api/git/*` 走同一条 `authorizedCwd` 围栏；订阅是**按连接**的，但一条连接
   可以同时盯多个仓库（分栏后两栏各一个 Git 面板），所以 `wsClient` 存的是仓库集合、
   只跑一个监督协程——每个仓库一个协程会并发跑多条 git status、退订时也容易互相干扰。
-  **快照键只看路径 + XY + numstat**：同一文件改成「行数相同」的另一段内容不会推送，
-  这是既定取舍（要抓内容变化得付出整树 diff 的代价）。
+  **快照键 = 完整 `Snapshot`（含 `Head`）**：同一文件改成「行数相同」的另一段内容不会
+  推送，这是既定取舍（要抓内容变化得付出整树 diff 的代价）。
+  **但 `Head`（`branch.oid`）必须在里面**：一次 commit 之后工作区干净、`status` 的输出
+  一个字节都不变（文件已经进 HEAD），键不变 → 不推送 → 历史页永远停在旧的一页上。
+  用户报的就是「模型提交了修改，等了一会儿历史页没刷新」。回归用例
+  `gitctl.TestWatchSetPushesOnCommit`（用 `--allow-empty` 提交，只动 HEAD 不动 status，
+  去掉 `Snapshot.Head` 后这条会红）。
+  **`Head` 只用于快照键，不进界面**：面板要的是分支名；`branch.oid` 原来被
+  `parseHeader` 整个丢掉了（只判了 `(initial)`），现在记进 `Snapshot.Head`
+  （`json:"head,omitempty"`，前端类型不声明它）。
   **看得见才订阅**：页面在后台（`document.hidden`，手机锁屏 / 切走 App）不订阅，切回前台
   补订阅并补刷一次；功能区整页视图盖住右侧栏时（`App` 的 `view`，侧栏只是 `display:none`）
   也按不可见处理（`RightSidebar` 的 `visible` → `GitPanel.active`）。否则没人看的屏幕上

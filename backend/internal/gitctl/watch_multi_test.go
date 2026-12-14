@@ -111,3 +111,45 @@ func TestWatchSetPushesAfterReadFailure(t *testing.T) {
 		t.Fatal("读失败恢复后应补推一次")
 	}
 }
+
+// 一次 commit 之后快照键必须变（否则 `git.changed` 不推，历史页停在旧的一页上）。
+//
+// 回归的是这条报障：「模型提交了修改，等了一会儿历史页没刷新」。根因是快照键只
+// 覆盖了 `git status --porcelain=v2` 的输出（路径 + XY + numstat）——提交之后
+// 工作区干净、status 一个字节都不变，HEAD 换了新提交号却没人看它。
+// 修法是 `Snapshot.Head`（`branch.oid`）进快照，于是这里钉住它。
+//
+// **用 `--allow-empty` 提交**：若同时改文件，status 的变化会先推一条、提交与它
+// 落在同一轮轮询里时被合并成一条，断言就分不清「推的是写文件还是提交」。空提交
+// 只动 HEAD、不动 status，推出来的那一条只可能来自 Head。
+func TestWatchSetPushesOnCommit(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "repo")
+	initWatchRepo(t, dir)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	notify := make(chan string, 4)
+	go WatchSet(ctx, func() []string { return []string{dir} }, 20*time.Millisecond, func(cwd string) {
+		select {
+		case notify <- cwd:
+		default:
+		}
+	})
+	time.Sleep(300 * time.Millisecond) // 基线
+
+	run := func(args ...string) {
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	run("commit", "-q", "--allow-empty", "-m", "second")
+
+	select {
+	case <-notify:
+	case <-time.After(3 * time.Second):
+		t.Fatal("提交后没有推送：HEAD 变了但快照键没变（历史页会停在旧的一页）")
+	}
+}

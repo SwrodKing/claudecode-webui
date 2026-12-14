@@ -65,9 +65,28 @@ describe("ConversationPicker", () => {
         conv({ id: "c2", title: "写周报", last_message_at: "2026-02-01T00:00:00Z" }),
         conv({ id: "c3", title: "归档的", archived: true, last_message_at: "2026-04-01T00:00:00Z" }),
       ],
+      workspaces: [{ path: "/w/demo", name: "演示项目", last_used: "", exists: true }],
       // 打开弹窗会拉一次列表；测试里不发请求。
       refreshConversations: async () => {},
     });
+  });
+
+  // 行上**只显示工作区名**，不显示绝对路径；完整路径挂 `title` 供悬浮查看。
+  // 搜索仍要能按路径与工作区名命中（用户照着屏幕上那个名字打）。
+  it("行上显示工作区名而不是完整路径", () => {
+    render(<ConversationPicker open onClose={() => {}} onPick={() => {}} />);
+    const dialog = screen.getByRole("dialog", { name: "选择对话" });
+    // 两条未归档的对话都在 /w/demo 里，所以名字出现两次。
+    const names = within(dialog).getAllByText("演示项目");
+    expect(names).toHaveLength(2);
+    expect(names[0].getAttribute("title")).toBe("/w/demo");
+    expect(within(dialog).queryByText("/w/demo")).toBeNull();
+
+    // 按显示名搜能命中；按路径搜也能命中。
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "搜索对话" }), { target: { value: "演示" } });
+    expect(within(dialog).getByText("部署脚本")).toBeTruthy();
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "搜索对话" }), { target: { value: "/w/demo" } });
+    expect(within(dialog).getByText("部署脚本")).toBeTruthy();
   });
 
   it("只列未归档的，搜索能过滤，点一行就回调并关闭", () => {

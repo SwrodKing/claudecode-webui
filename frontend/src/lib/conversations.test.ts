@@ -15,6 +15,7 @@ import {
   sortByRecent,
   timeValue,
   workspaceFor,
+  workspaceNameFor,
 } from "./conversations";
 import type { ConversationInfo, WorkspaceEntry } from "../transport/types";
 
@@ -58,6 +59,26 @@ describe("conversations", () => {
     ] as WorkspaceEntry[];
     expect(workspaceFor("/data/proj/src", ws)).toBe("/data/proj");
     expect(workspaceFor("/other", ws)).toBe("");
+  });
+
+  // 界面上显示工作区名而不是绝对路径（自动化任务的「关联工作区」与选择对话列表
+  // 都在用）。三条回落都要钉住：子目录归到它所属工作区、没配 name 用目录名、
+  // 未授权目录用自己的目录名。
+  it("workspaceNameFor 给显示名，不是完整路径", () => {
+    const ws = [
+      { path: "/data", name: "d", last_used: "", exists: true },
+      { path: "/data/proj", name: "项目", last_used: "", exists: true },
+      { path: "/data/plain", name: "", last_used: "", exists: true },
+    ] as WorkspaceEntry[];
+    expect(workspaceNameFor("/data/proj", ws)).toBe("项目");
+    // 子目录归到它所属的最长工作区，不是子目录名。
+    expect(workspaceNameFor("/data/proj/src", ws)).toBe("项目");
+    // 没配 name 时用目录名。
+    expect(workspaceNameFor("/data/plain", ws)).toBe("plain");
+    // 未授权目录用自己的目录名。
+    expect(workspaceNameFor("/etc/nginx", ws)).toBe("nginx");
+    // 空路径给空串，不能变成「/」。
+    expect(workspaceNameFor("", ws)).toBe("");
   });
 
   it("pinnedFirst 把置顶提到最前，组内顺序不变", () => {

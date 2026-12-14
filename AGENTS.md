@@ -163,6 +163,14 @@
   那两档同一份口径），前端判据收在 `lib/conversations.conversationRunning`——
   它**不等于** `sessionRunning`（后者回答「这一轮在不在跑」），别合并。
   见坑库 conversations-sync / subagents。
+- **「这份数据会被别的进程写」就要盯文件，别只在写接口里广播**。自动化任务有三个写入方：
+  面板 HTTP、调度循环的投递记账、以及 `ccweb mcp-ccweb` 子进程（模型建的提醒，**另一个
+  进程**直接写 `schedules.json`，它没有 Hub）。只给 HTTP 接口加广播的话，「模型建了一条
+  提醒」在别的设备上永远看不见。所以统一由主进程 `StartSchedulesWatchLoop` 盯文件指纹
+  （mtime+size，与 `Store.reloadLocked` 同一对判据）再推 `schedules.changed`。
+  **别再给调度器挂 OnChange**：两条路都推会让一次投递惊动两遍。
+  前端侧还要补三处：断线重连后重拉、切回前台重拉（推送不补发）、页头留一颗刷新兜底。
+  见坑库 schedule-titles。
 - **模型 / 提供商 / 推理档位 / 权限档位 / 会话模式都是逐对话的**，重开任何已有对话都读
   `conversations.json` 里的记录，不能回落全局默认。见坑库 session-modes / sandbox。
 

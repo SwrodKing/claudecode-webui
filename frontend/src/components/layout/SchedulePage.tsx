@@ -28,6 +28,7 @@ import {
   type RuleKind,
 } from "../../lib/scheduleRule";
 import { conversationTitle, permissionLabel } from "../../lib/labels";
+import { workspaceNameFor } from "../../lib/conversations";
 import {
   EFFORT_DEFAULT,
   effortChoices,
@@ -53,7 +54,7 @@ import { DateTimeInput } from "../common/DateTimeInput";
 import { TimeInput } from "../common/TimeInput";
 import { askConfirm } from "../common/SystemDialogs";
 import { ConversationPicker } from "./ConversationPicker";
-import { IconAlert, IconChat, IconPlus, IconTrash } from "../common/Icons";
+import { IconAlert, IconChat, IconPlus, IconRefresh, IconTrash } from "../common/Icons";
 import { SETTINGS_INPUT } from "./settings/Section";
 
 interface Props {
@@ -112,6 +113,7 @@ export function SchedulePage({ onClose, onOpenSidebar }: Props) {
 
   const tasks = useScheduleStore((s) => s.tasks);
   const error = useScheduleStore((s) => s.error);
+  const loading = useScheduleStore((s) => s.loading);
   const saving = useScheduleStore((s) => s.saving);
   const load = useScheduleStore((s) => s.load);
   const save = useScheduleStore((s) => s.save);
@@ -134,7 +136,28 @@ export function SchedulePage({ onClose, onOpenSidebar }: Props) {
     void load();
   }, [load]);
 
+  // 切回前台 / 窗口重新获得焦点时补拉一次：系统通道在页面隐藏（手机锁屏、切走 App）
+  // 期间可能错过推送（`schedules.changed` 不补发），回来时要追上。
+  // 与 `ConnectorSettings` 同一条（`visibilitychange` 也要挂：移动端 WebView 切回来
+  // 不一定有 `focus` 事件）。
+  useEffect(() => {
+    const refresh = () => void load();
+    const onVis = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [load]);
+
   // 打开一条已有任务时把它的投递记录也取回来（分页在接口里，这里只取最近一批）。
+  //
+  // 依赖里带 `tasks`：别的设备改了 / 到点投递记账之后 `schedules.changed` 会重拉
+  // 任务列表，但投递记录是组件本地 state——不跟着重拉的话，开着编辑器看到的
+  // 「运行记录」还是打开那一刻的旧一份。
   useEffect(() => {
     if (!draft?.id) {
       setDeliveries([]);
@@ -147,12 +170,17 @@ export function SchedulePage({ onClose, onOpenSidebar }: Props) {
     return () => {
       alive = false;
     };
-  }, [draft?.id, fetchDeliveries]);
+  }, [draft?.id, tasks, fetchDeliveries]);
 
+  // 下拉里只显示**工作区名**（完整路径进选项的 hint 悬浮说明不需要——`Select`
+  // 的触发器与菜单都只放一行，路径会把它撑成省略号）。`name` 是用户在侧栏配的名字，
+  // 没配时退回目录名。
   const workspaceOptions = useMemo(() => {
     const list = Array.isArray(workspaces) ? workspaces : [];
-    if (list.length === 0) return [{ value: currentWorkspace, label: currentWorkspace }];
-    return list.map((w) => ({ value: w.path, label: w.name || w.path }));
+    if (list.length === 0) {
+      return [{ value: currentWorkspace, label: workspaceNameFor(currentWorkspace, list) }];
+    }
+    return list.map((w) => ({ value: w.path, label: w.name || workspaceNameFor(w.path, list) }));
   }, [workspaces, currentWorkspace]);
 
   const modelOptions = useMemo(() => modelOptionsFromSettings(settings), [settings]);
@@ -243,9 +271,22 @@ export function SchedulePage({ onClose, onOpenSidebar }: Props) {
       onClose={onClose}
       onOpenSidebar={onOpenSidebar}
       actions={
-        <Button variant="primary" size="sm" onClick={startNew} icon={<IconPlus size={13} />}>
-          {t("新建", "New")}
-        </Button>
+        <>
+          {/* 手动刷新是兜底（系统通道的 `schedules.changed` 才是主路）：断线期间、
+              推送没到、或者用户就是想确认一下时有个入口。与 BOT 页同一颗按钮。 */}
+          <Button
+            variant="secondary"
+            size="sm"
+            icon={<IconRefresh size={14} />}
+            onClick={() => void load()}
+            disabled={loading}
+          >
+            {t("刷新", "Refresh")}
+          </Button>
+          <Button variant="primary" size="sm" onClick={startNew} icon={<IconPlus size={13} />}>
+            {t("新建", "New")}
+          </Button>
+        </>
       }
       bodyClassName="dsh-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-[calc(env(safe-area-inset-bottom,0px)+16px)] pt-4 md:px-8 md:pb-6 md:pt-5"
     >
@@ -457,12 +498,16 @@ function Editor({
   // 这时按钮上写 id，用户能看出来「这里绑着一条已经不在列表里的对话」，
   // 而不是一片空白让他以为没选。
   const conversations = useAppStore((st) => st.conversations);
+  const workspaces = useAppStore((st) => st.workspaces);
   const authorizeWorkspace = useAppStore((st) => st.authorizeWorkspace);
   const [picking, setPicking] = useState(false);
   const picked = draft.conversationId ? conversations.find((c) => c.id === draft.conversationId) : undefined;
   const pickedTitle = picked
     ? conversationTitle(picked.title, undefined, locale, picked.messages)
     : draft.conversationId;
+  // 界面上显示**工作区名**而不是绝对路径（`/vol1/@appshare/...` 那种路径一长就把
+  // 整行占满，而用户认的是「这个任务跑在哪个工作区」）。完整路径留进 `title` 悬浮。
+  const workspaceLabel = workspaceNameFor(draft.workspace, Array.isArray(workspaces) ? workspaces : []);
 
   // 工作区下拉要能显示「当前选中的这个目录」，即使它不在授权列表里。
   //
@@ -473,8 +518,9 @@ function Editor({
   const mergedWorkspaceOptions = useMemo(() => {
     const cur = draft.workspace;
     if (!cur || workspaceOptions.some((o) => o.value === cur)) return workspaceOptions;
-    return [{ value: cur, label: t(`${cur}（未授权）`, `${cur} (not authorized)`) }, ...workspaceOptions];
-  }, [draft.workspace, workspaceOptions, t]);
+    const name = workspaceNameFor(cur, Array.isArray(workspaces) ? workspaces : []);
+    return [{ value: cur, label: t(`${name}（未授权）`, `${name} (not authorized)`) }, ...workspaceOptions];
+  }, [draft.workspace, workspaceOptions, workspaces, t]);
 
   // 「添加为工作区」：与历史记录页同一条路（探测 → 飞牛授权 → 登记 → 刷新列表）。
   const [authorizing, setAuthorizing] = useState(false);
@@ -572,7 +618,9 @@ function Editor({
             <span className="mb-1 block text-[11px] text-muted">{t("关联工作区", "Workspace")}</span>
             <div className="flex w-full items-center rounded-lg border border-line bg-panel/60 px-2.5 py-1.5 text-[12.5px] text-ink-2">
               <span className="min-w-0 flex-1 truncate" title={draft.workspace}>
-                {draft.workspace || t("选好对话后自动确定", "Set once you pick a conversation")}
+                {draft.workspace
+                  ? workspaceLabel
+                  : t("选好对话后自动确定", "Set once you pick a conversation")}
               </span>
             </div>
             {/* 目录还没授权时保存会 403（后端 `ensureCwdAuthorizedReal`）。这里先说，
@@ -824,15 +872,20 @@ function Editor({
                 <li key={`${d.at}-${i}`} className="flex items-start gap-2 rounded-lg bg-panel/60 px-2 py-1.5 text-[11px]">
                   <span className="shrink-0 text-faint">{new Date(d.at).toLocaleString(locale === "zh" ? "zh-CN" : "en-US", { hour12: false })}</span>
                   {d.error ? (
-                    <span className="min-w-0 flex-1 text-danger">{d.error}</span>
+                    <span className="min-w-0 flex-1 truncate text-danger" title={d.error}>
+                      {t("失败", "Failed")} · {d.error}
+                    </span>
                   ) : (
+                    // 成功那条**显示状态而不是对话 id**：一串 UUID 对用户没有信息量，
+                    // 他要知道的是「这一次到点跑了没有、跑成了没有」。仍然可以点
+                    // 「成功」跳进那次投递的对话（与原来那条路同一条）。
                     <button
                       type="button"
                       onClick={() => d.conversation_id && onOpenConversation(d.conversation_id)}
                       className="min-w-0 flex-1 truncate text-left text-muted hover:text-ink"
                       title={t("打开这次投递的对话", "Open the chat this ran in")}
                     >
-                      {d.conversation_id || t("已投递", "Delivered")}
+                      {t("成功", "Delivered")}
                     </button>
                   )}
                 </li>

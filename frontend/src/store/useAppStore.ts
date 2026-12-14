@@ -137,6 +137,7 @@ import {
   sendGitWatch,
   watchedGitCwds,
 } from "./gitWatch";
+import { useScheduleStore } from "./useScheduleStore";
 
 // 过程态（沉默计时 / 本地在干活）住在 store/`liveState`，**不在这里重新导出**：
 // 组件的 import 直接指向那一份，才看得出它跟 store state 无关。
@@ -1318,7 +1319,10 @@ function openSystemChannel(): void {
         ev.kind === "conversation.agents" ||
         ev.kind === "git.changed" ||
         ev.kind === "session.attention" ||
-        ev.kind === "settings.changed"
+        ev.kind === "settings.changed" ||
+        // 「自动化任务列表变了」：别的设备增删改、到点投递记账、模型通过
+        // mcp-ccweb 建任务，都要让开着这一页的设备重拉一次（见坑库 schedule-titles）。
+        ev.kind === "schedules.changed"
       ) {
         useAppStore.getState().applyEvent("", ev);
       }
@@ -1339,6 +1343,8 @@ function openSystemChannel(): void {
       void useAppStore.getState().refreshConversations();
       // 断线期间别的设备改的设置（新增提供商 / 换模型）不会有推送补上，重连后补拉一次。
       void useAppStore.getState().loadSettings();
+      // 自动化任务同理：断线期间的增删改与投递记账都不会补推。
+      void useScheduleStore.getState().load();
       // 断线期间的仓库变化不会有推送补上，重新连上时主动把每个订阅的仓库刷一次。
       for (const cwd of watchedGitCwds()) notifyGitChanged(cwd);
     },
@@ -5031,6 +5037,16 @@ export const useAppStore = create<AppState>()((set, get) => ({
         // 模型下拉也没有新模型），只能整页刷新。与 `conversations.changed` 同一条
         // 理由：别的设备发生了什么，必须由后端说一声。
         void get().loadSettings();
+        return;
+      }
+      case "schedules.changed": {
+        // 自动化任务列表变了（别的设备增删改 / 到点投递记账 / 模型通过 mcp-ccweb
+        // 建了任务）：重拉一次。不接的话那一页只在打开时拉一次，之后永远停在旧数据上
+        // （用户报的「另一台设备改了任务这边不刷新」）。
+        //
+        // 走 store 自身的动作而不是在 SchedulePage 里接：这一页可能根本没打开，
+        // 而下次打开时 `load()` 会再拉一次；开着的时候收到就刷新。
+        void useScheduleStore.getState().load();
         return;
       }
       case "conversation.title": {

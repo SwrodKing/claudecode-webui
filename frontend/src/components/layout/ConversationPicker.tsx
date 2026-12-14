@@ -6,14 +6,18 @@
 //   - **按最近更新排序**：用 `conversationTime()`（`max(created_at, last_message_at)`），
 //     与侧栏、历史记录页同一个公式。**不要用 `last_active`**——那是打开时间，
 //     点开过一条老对话就会把它顶到最前（见坑库 conversations-sync）；
-//   - **搜索**：标题与工作目录都能搜（标题可能是空的，只按标题搜等于搜不到新对话）。
+//   - **搜索**：标题、工作区显示名与完整路径都能搜（标题可能是空的，只按标题搜等于
+//     搜不到新对话；而界面上显示的是工作区名，用户照着屏幕打的就是那个名字）。
+//
+// 行上**只显示工作区名**（`workspaceNameFor`），完整路径进 `title` 悬浮提示：
+// 绝对路径一长就把标题挤成省略号，而用户认的是「这条对话属于哪个工作区」。
 //
 // 数据从 store 的 `conversations` 读（它本来就是侧栏那一份），打开时顺手刷一次：
 // store 里那份可能是几分钟前的快照（别处刚归档 / 新建了一条），而「归档的不列」
 // 正是靠列表里的 `archived` 判的。
 import { useEffect, useMemo, useState } from "react";
 import { useAppStore } from "../../store/useAppStore";
-import { conversationTime, timeValue } from "../../lib/conversations";
+import { conversationTime, timeValue, workspaceNameFor } from "../../lib/conversations";
 import { conversationTitle, relativeTime } from "../../lib/labels";
 import { useLocale, useT } from "../../lib/i18n";
 import type { ConversationInfo } from "../../transport/types";
@@ -37,17 +41,33 @@ export function pickableConversations(list: ConversationInfo[]): ConversationInf
     .sort((a, b) => timeValue(conversationTime(b)) - timeValue(conversationTime(a)));
 }
 
-/** 按标题 / 工作目录过滤（空查询返回原样）。 */
-export function filterConversations(list: ConversationInfo[], query: string, titleOf: (c: ConversationInfo) => string): ConversationInfo[] {
+/** 按标题 / 工作目录过滤（空查询返回原样）。
+ *
+ * 目录一侧同时认**完整路径**与**工作区显示名**：界面上只显示工作区名（见
+ * `workspaceNameFor`），用户照着屏幕打的就是那个名字；而路径仍然要能搜——同一
+ * 工作区下有好几条时，按路径搜是最快的定位方式。
+ */
+export function filterConversations(
+  list: ConversationInfo[],
+  query: string,
+  titleOf: (c: ConversationInfo) => string,
+  nameOf: (c: ConversationInfo) => string = () => "",
+): ConversationInfo[] {
   const q = query.trim().toLowerCase();
   if (!q) return list;
-  return list.filter((c) => titleOf(c).toLowerCase().includes(q) || c.cwd.toLowerCase().includes(q));
+  return list.filter(
+    (c) =>
+      titleOf(c).toLowerCase().includes(q) ||
+      c.cwd.toLowerCase().includes(q) ||
+      nameOf(c).toLowerCase().includes(q),
+  );
 }
 
 export function ConversationPicker({ open, onClose, value, onPick }: Props) {
   const t = useT();
   const locale = useLocale();
   const conversations = useAppStore((s) => s.conversations);
+  const workspaces = useAppStore((s) => s.workspaces);
   const refreshConversations = useAppStore((s) => s.refreshConversations);
   const [query, setQuery] = useState("");
 
@@ -66,9 +86,15 @@ export function ConversationPicker({ open, onClose, value, onPick }: Props) {
     () => (c: ConversationInfo) => conversationTitle(c.title, undefined, locale, c.messages),
     [locale],
   );
+  // 行上只显示**工作区名**，不显示绝对路径：一长串 `/vol1/@appshare/...` 会把标题
+  // 挤没，而用户认的是「这条对话属于哪个工作区」。
+  const nameOf = useMemo(
+    () => (c: ConversationInfo) => workspaceNameFor(c.cwd, workspaces),
+    [workspaces],
+  );
   const rows = useMemo(
-    () => filterConversations(pickableConversations(conversations), query, titleOf),
-    [conversations, query, titleOf],
+    () => filterConversations(pickableConversations(conversations), query, titleOf, nameOf),
+    [conversations, query, titleOf, nameOf],
   );
 
   return (
@@ -120,7 +146,9 @@ export function ConversationPicker({ open, onClose, value, onPick }: Props) {
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[12.5px] text-ink">{titleOf(c)}</span>
                       <span className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-faint">
-                        <span className="truncate">{c.cwd}</span>
+                        {/* `title` 挂完整路径：显示的是工作区名，但排障 / 区分同名工作区
+                            时用户还需要看到真实目录（悬浮即可，不占行宽）。 */}
+                        <span className="truncate" title={c.cwd}>{nameOf(c)}</span>
                         <span className="shrink-0">·</span>
                         <span className="shrink-0">{relativeTime(conversationTime(c), Date.now(), locale)}</span>
                       </span>

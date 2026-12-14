@@ -130,14 +130,29 @@ describe("SchedulePage", () => {
     expect(within(dialog).getByRole("switch", { name: "极简模式" })).toBeTruthy();
   });
 
-  // 页头只有「新建」这一颗主题色按钮（编辑动作都进了弹窗页脚）。
-  it("页头「新建」用统一尺寸与主题色", () => {
+  // 页头「新建」是主题色按钮（编辑动作都进了弹窗页脚）；旁边那颗「刷新」是兜底
+  // 入口（主路是系统通道的 `schedules.changed` 推送）。
+  it("页头「新建」用统一尺寸与主题色；刷新按钮是兜底", () => {
     render(<SchedulePage onClose={() => {}} />);
     const primary = screen.getByRole("button", { name: "新建" });
     const primaryClasses = primary.className.split(/\s+/);
     expect(primaryClasses).toContain("bg-brand");
     expect(primaryClasses).toContain("px-2.5");
     expect(primaryClasses).toContain("py-1.5");
+    // 刷新是次要按钮：点了就走 store 的 load。
+    expect(screen.getByRole("button", { name: "刷新" }).className.split(/\s+/)).not.toContain("bg-brand");
+  });
+
+  it("点刷新重拉一次任务列表", async () => {
+    const load = vi.fn(async () => {});
+    useScheduleStore.setState({ load });
+    try {
+      render(<SchedulePage onClose={() => {}} />);
+      fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+      await waitFor(() => expect(load).toHaveBeenCalledTimes(2)); // 挂载一次 + 点刷新一次
+    } finally {
+      useScheduleStore.setState({ load: async () => {} });
+    }
   });
 
   it("列表为空时给一句人话", () => {
@@ -173,8 +188,9 @@ describe("SchedulePage", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  // 运行记录里点一条对话：打开了才回对话区（与历史记录页同一条规矩），
-  // 打不开就留在这一页——否则功能页盖在上面，用户以为点了没反应。
+  // 运行记录：成功那条显示「成功」而不是对话 id（一串 UUID 对用户没有信息量），
+  // 点它仍然能打开那次投递的对话——打开了才回对话区（与历史记录页同一条规矩），
+  // 打不开就留在这一页，否则功能页盖在上面，用户以为点了没反应。
   it("运行记录里打开对话成功才回对话区", async () => {
     const onClose = vi.fn();
     const openConversation = vi.fn(async () => true);
@@ -186,7 +202,10 @@ describe("SchedulePage", () => {
     render(<SchedulePage onClose={onClose} />);
     fireEvent.click(screen.getByText("每日巡检"));
 
-    fireEvent.click(await screen.findByText("c-9"));
+    expect(await screen.findByText("成功")).toBeTruthy();
+    expect(screen.queryByText("c-9")).toBeNull();
+
+    fireEvent.click(screen.getByText("成功"));
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(openConversation).toHaveBeenCalledWith("c-9");
   });
@@ -201,10 +220,22 @@ describe("SchedulePage", () => {
 
     render(<SchedulePage onClose={onClose} />);
     fireEvent.click(screen.getByText("每日巡检"));
-    fireEvent.click(await screen.findByText("c-9"));
+    fireEvent.click(await screen.findByText("成功"));
 
     await waitFor(() => expect(openConversation).toHaveBeenCalledWith("c-9"));
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  // 失败那条写「失败 + 原因」，成功那条写「成功」——不显示对话 id。
+  it("运行记录：失败显示失败与原因", async () => {
+    useScheduleStore.setState({
+      deliveries: async () => [
+        { at: "2026-11-19T01:00:00Z", prompt: "跑一遍测试", error: "工作区不可用" },
+      ],
+    });
+    render(<SchedulePage onClose={() => {}} />);
+    fireEvent.click(screen.getByText("每日巡检"));
+    expect(await screen.findByText(/失败 · 工作区不可用/)).toBeTruthy();
   });
 
   // 执行位置可以选「指定对话」：选完弹窗挑一条，工作区跟着那条对话走
@@ -354,13 +385,34 @@ describe("SchedulePage", () => {
     fireEvent.click(within(dialog).getByText("选择一条对话…"));
     fireEvent.click(within(screen.getByRole("dialog", { name: "选择对话" })).getByText("部署脚本"));
 
-    // 换成只读展示：没有那颗下拉了，目录写在旁边。
+    // 换成只读展示：没有那颗下拉了，**工作区名**写在旁边（不是完整路径），
+    // 完整路径挂在 `title` 上供悬浮查看。
     expect(within(dialog).queryByRole("button", { name: "关联工作区" })).toBeNull();
-    expect(within(dialog).getByText("/w/other")).toBeTruthy();
+    const label = within(dialog).getByText("other");
+    expect(label.getAttribute("title")).toBe("/w/other");
+    expect(within(dialog).queryByText("/w/other")).toBeNull();
 
     // 该目录不在授权列表里：给出入口，点了就走 authorizeWorkspace。
     fireEvent.click(within(dialog).getByRole("button", { name: "添加为工作区" }));
     await waitFor(() => expect(authorizeWorkspace).toHaveBeenCalledWith("/w/other"));
+  });
+
+  // 工作区下拉的选项显示**工作区名**（用户配的名字，没配用目录名），不是绝对路径。
+  it("工作区下拉只显示工作区名", () => {
+    useAppStore.setState({
+      workspaces: [
+        { path: "/vol1/@appshare/ClaudeCode/claudecode-webui", name: "webui", last_used: "", exists: true },
+        { path: "/w/plain", name: "", last_used: "", exists: true },
+      ],
+      currentWorkspace: "/vol1/@appshare/ClaudeCode/claudecode-webui",
+    });
+    render(<SchedulePage onClose={() => {}} />);
+    fireEvent.click(screen.getByText("新建"));
+    const dialog = screen.getByRole("dialog", { name: "新建自动化任务" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "关联工作区" }));
+    expect(screen.getByRole("option", { name: "webui" })).toBeTruthy();
+    expect(screen.getByRole("option", { name: "plain" })).toBeTruthy();
+    expect(screen.queryByText("/vol1/@appshare/ClaudeCode/claudecode-webui")).toBeNull();
   });
 });
 

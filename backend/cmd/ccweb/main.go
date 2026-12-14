@@ -593,6 +593,9 @@ func main() {
 	startClaudeUpdateWatch(watchCtx, claudeMgr, srv, claudeUpdateInterval, logger)
 
 	go scheduleRunner.Start(watchCtx)
+	// 自动化任务文件的变更监视：覆盖「别的设备改了」与「模型通过 mcp-ccweb 建了任务」
+	// 这两类没有经过本进程写接口的变化（见 gateway.StartSchedulesWatchLoop）。
+	go srv.StartSchedulesWatchLoop(watchCtx)
 	// 用量统计的后台定时扫描（没启用时它自己会立刻返回）。
 	go srv.StartUsageScanLoop(watchCtx)
 

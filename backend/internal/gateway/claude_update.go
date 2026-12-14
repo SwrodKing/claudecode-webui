@@ -137,6 +137,30 @@ func (s *Server) BroadcastSettingsChanged() {
 	s.d.Hub.Broadcast(systemTopic, WireEvent{Kind: "settings.changed"})
 }
 
+// BroadcastSchedulesChanged 推一条「自动化任务列表变了，你们重新拉一次」。
+//
+// 与 `settings.changed` 同一条系统通道、同样只带信号不带载荷：前端收到就
+// `GET /api/schedules`（一份 json 文件，比 `conversations.changed` 要重扫全部转录
+// 便宜得多），不需要在推送里抄一份任务列表（那会多出第二份会漂移的序列化）。
+//
+// **为什么必须有这一条**：`useScheduleStore.load()` 只在自动化任务页挂载时调一次，
+// 之后没有任何地方会重拉。于是「A 设备新建/改了/删了任务」在 B 设备上永远看不见，
+// 到点投递写回的「运行记录 / 下次时间」也不会出现——用户得整页刷新才看得到。
+// 与 `conversations.changed` / `settings.changed` 同一类问题、同一条解法。
+//
+// **三个写入方都要推**（少一个就有一类变化没人知道）：
+//   - gateway 的四个写接口（新建 / 修改 / 删除 / 暂停恢复，本进程）；
+//   - 调度循环的投递记账（`schedule.Runner` 的 OnChange 钩子 → 装配层接上来）；
+//   - `ccweb mcp-ccweb` 子进程（模型建的提醒，**另一个进程**直接写文件）——
+//     它没有 Hub，推不出来，只能靠主进程盯 `schedules.json` 的指纹（见
+//     `Server.StartSchedulesWatchLoop`）。
+func (s *Server) BroadcastSchedulesChanged() {
+	if s.d.Hub == nil {
+		return
+	}
+	s.d.Hub.Broadcast(systemTopic, WireEvent{Kind: "schedules.changed"})
+}
+
 // BroadcastSessionAttention 推一条「这条对话现在有几条审批挂起」。
 //
 // 与 `permission` / `permission.resolved` 那两条分开：它们走会话 topic，只发给

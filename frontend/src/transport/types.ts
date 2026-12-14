@@ -83,6 +83,15 @@ export type WireEventKind =
    * 会漂移的掩码规则。前端收到就重拉一次 `GET /api/settings`。
    */
   | "settings.changed"
+  /**
+   * 系统通道：自动化任务列表变了，重拉一次 `GET /api/schedules`。
+   *
+   * 任务原来只在打开「自动化任务」页时拉一次，之后没有任何地方会重拉——于是
+   * 「A 设备新建/改了/删了任务」在 B 设备上永远看不见，到点投递写回的运行记录与
+   * 下次时间也不会出现。与 `settings.changed` 同一条解法，**同样不带载荷**
+   * （一个 json 文件，收到就重拉，比在推送里抄一份任务列表便宜）。
+   */
+  | "schedules.changed"
   | "pong";
 
 export interface WireEvent {

@@ -1,5 +1,6 @@
 // 对话与工作区的归属规则（纯函数，便于单测）。
 import type { ConversationInfo, WorkspaceEntry } from "../transport/types";
+import { baseName } from "./filePath";
 import { tr, type Locale } from "./i18n";
 
 /** cwd 是否等于 root 或位于其下（POSIX 路径，忽略尾部斜杠）。 */
@@ -31,6 +32,30 @@ export function workspaceFor(cwd: string, workspaces: WorkspaceEntry[]): string 
       .filter((w) => belongs(cwd, w.path))
       .sort((a, b) => b.path.length - a.path.length)[0]?.path ?? ""
   );
+}
+
+/**
+ * 一个目录在工作区列表里的**显示名**（不是完整路径）。
+ *
+ * 界面上显示路径的地方基本都该走这里：`/vol1/@appshare/ClaudeCode/claudecode-webui`
+ * 那种绝对路径一长，行里就只剩路径、看不出是哪一格（用户报过：自动化任务编辑器的
+ * 「关联工作区」与选择对话的列表都在显示完整路径）。
+ *
+ * 三条回落：
+ *   - cwd 落在某个授权工作区**里面**（子目录）：显示那个工作区的名字，而不是子目录名
+ *     ——用户认的是工作区，不是它下面的某一层；
+ *   - 有工作区记录但没配 `name`：用它的目录名；
+ *   - 根本没匹配上（未授权目录 / 工作区列表还没加载）：用它自己的目录名。
+ */
+export function workspaceNameFor(cwd: string, workspaces: WorkspaceEntry[]): string {
+  const path = cwd.trim();
+  if (!path) return "";
+  const list = Array.isArray(workspaces) ? workspaces : [];
+  const owner = list
+    .filter((w) => belongs(path, w.path))
+    .sort((a, b) => b.path.length - a.path.length)[0];
+  if (owner) return owner.name || baseName(owner.path);
+  return baseName(path);
 }
 
 /**

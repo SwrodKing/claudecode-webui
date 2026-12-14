@@ -56,9 +56,14 @@ type StatusEntry struct {
 
 // Snapshot 是 Git 面板快照。
 type Snapshot struct {
-	IsRepo    bool          `json:"is_repo"`
-	Branch    string        `json:"branch,omitempty"`
-	Upstream  string        `json:"upstream,omitempty"`
+	IsRepo   bool   `json:"is_repo"`
+	Branch   string `json:"branch,omitempty"`
+	Upstream string `json:"upstream,omitempty"`
+	// Head 是 HEAD 指向的提交号（`branch.oid`）。**不是给面板显示的**（面板要的是
+	// 分支名），只用于 `WatchSet` 的快照键：没有它，一次 commit 之后 status 的输出
+	// 一个字节都不变（文件已经进 HEAD、工作区干净），键不变 → 不推送 → 历史页
+	// 永远停在旧的一页上（用户报的「模型提交了，历史不刷新」）。
+	Head      string        `json:"head,omitempty"`
 	Ahead     int           `json:"ahead,omitempty"`
 	Behind    int           `json:"behind,omitempty"`
 	Detached  bool          `json:"detached,omitempty"`
@@ -740,9 +745,14 @@ func parseStatus(raw string) Snapshot {
 func parseHeader(s *Snapshot, line string) {
 	switch {
 	case strings.HasPrefix(line, "branch.oid "):
-		if strings.TrimSpace(line[len("branch.oid "):]) == "(initial)" {
+		oid := strings.TrimSpace(line[len("branch.oid "):])
+		if oid == "(initial)" {
+			// 空仓库：还没有任何提交，`s.Branch` 本来就该是空（原来这一支这么写）。
 			s.Branch = ""
+			return
 		}
+		// 记下 HEAD 的提交号：`WatchSet` 靠它发现「提交了」（见 Snapshot.Head）。
+		s.Head = oid
 	case strings.HasPrefix(line, "branch.head "):
 		head := strings.TrimSpace(line[len("branch.head "):])
 		if head == "(detached)" {

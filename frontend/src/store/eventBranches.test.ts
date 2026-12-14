@@ -152,6 +152,20 @@ describe("收到信号就去拉（conversations.changed / claude.update）", () 
     useAppStore.getState().applyEvent("", { kind: "settings.changed" });
     await vi.waitFor(() => expect(calls).toContain("/api/settings"));
   });
+
+  // 自动化任务同理：别的设备增删改 / 到点投递记账 / 模型通过 mcp-ccweb 建任务，
+  // 都要让开着这一页的设备重拉一次（原来只在打开那一页时 load 一次，之后不动）。
+  it("schedules.changed 重拉一次任务列表", async () => {
+    const { useScheduleStore } = await import("./useScheduleStore");
+    const load = vi.fn(async () => {});
+    useScheduleStore.setState({ load });
+    try {
+      useAppStore.getState().applyEvent("", { kind: "schedules.changed" });
+      await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(1));
+    } finally {
+      useScheduleStore.setState({ load: async () => {} });
+    }
+  });
 });
 
 describe("error", () => {

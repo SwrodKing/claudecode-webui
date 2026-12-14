@@ -22,6 +22,11 @@ func TestParseStatusPorcelainV2(t *testing.T) {
 	if !got.IsRepo || got.Branch != "main" || got.Upstream != "origin/main" || got.Ahead != 2 || got.Behind != 3 {
 		t.Fatalf("header = %+v", got)
 	}
+	// HEAD 的提交号要留下来：`WatchSet` 的快照键靠它发现「提交了」
+	// （只改文件不提交时 status 会变，提交之后 status 不变、只有 HEAD 变）。
+	if got.Head != "deadbeef" {
+		t.Fatalf("Head = %q, want deadbeef", got.Head)
+	}
 	if len(got.Entries) != 5 {
 		t.Fatalf("entries = %d: %+v", len(got.Entries), got.Entries)
 	}
@@ -43,6 +48,20 @@ func TestParseStatusDetached(t *testing.T) {
 	got := parseStatus("# branch.head (detached)\x00")
 	if !got.Detached || got.Branch != "" {
 		t.Fatalf("status = %+v", got)
+	}
+}
+
+// 空仓库（还没有任何提交）：`branch.oid` 是 `(initial)`，不该被当成一个提交号。
+//
+// 记错的话 `Snapshot.Head` 会变成字面量 `(initial)`，两次不同的空仓库之间快照键
+// 一样——虽然不影响推送（空仓库本来也没内容变），但这个字段的语义必须是「提交号」。
+func TestParseStatusInitialCommit(t *testing.T) {
+	got := parseStatus("# branch.oid (initial)\x00# branch.head main\x00")
+	if got.Head != "" {
+		t.Fatalf("Head = %q, want 空（还没有提交）", got.Head)
+	}
+	if got.Branch != "main" {
+		t.Fatalf("Branch = %q, want main", got.Branch)
 	}
 }
 

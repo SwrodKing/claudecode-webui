@@ -654,10 +654,14 @@ src/
   也要清本地凭据。unix socket 且未配令牌时不显示。
 - **系统通道**：`bootstrap` 里 `openSystemChannel()` 打开一条 **不带 id** 的 `/ws`
   （`wsUrl("", token)`），只收应用级事件（`claude.update` / `conversations.changed` /
-  `git.changed`）。它与会话连接分开：会话连接随对话开关（关对话、换工作区、删对话都会断），
-  更新提示与 Git 订阅跟对话无关，没有打开任何对话时也要收到。系统通道的 `onEvent` 只放行
-  这三类再交给 `applyEvent("", ev)`——别的 kind 带着空 sid 会写进各会话的桶里。
-  重连成功后补拉一次 `/api/claude/status`（断线期间可能发布了新版）；**Git 订阅要重发**
+  `conversation.state` / `conversation.title` / `conversation.agents` / `git.changed` /
+  `session.attention` / `settings.changed` / `schedules.changed`）。它与会话连接分开：
+  会话连接随对话开关（关对话、换工作区、删对话都会断），更新提示与 Git 订阅跟对话无关，
+  没有打开任何对话时也要收到。系统通道的 `onEvent` **只放行白名单里那几类**再交给
+  `applyEvent("", ev)`——别的 kind 带着空 sid 会写进各会话的桶里。新增一条系统事件时
+  三处都要改：`transport/types.ts` 的 `WireEventKind` → 这个白名单 → `applyEvent` 的分支。
+  重连成功后补拉一次 `/api/claude/status`、`/api/conversations`、`/api/settings` 与
+  `/api/schedules`（断线期间的推送不补发）；**Git 订阅要重发**
   （服务端的观察者跟着连接走，`watchGitRepo` 记的 `gitWatchCwd` 在 `onStatus("open")`
   时补一次，并顺手刷新那次断线期间错过的变化）。
 
