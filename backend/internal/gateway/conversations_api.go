@@ -66,11 +66,30 @@ type conversationEntry struct {
 	// 转录里查不到这层关系（CLI 复制出来的 jsonl 与普通转录同构），所以必须由
 	// `conversations.json` 带出来。前端只用它做展示，不去解析原对话还在不在。
 	ForkedFrom string `json:"forked_from,omitempty"`
-	Live       bool   `json:"live"`
-	State      string `json:"state,omitempty"`
-	Provider   string `json:"provider,omitempty"`
-	Model      string `json:"model,omitempty"`
-	Effort     string `json:"effort,omitempty"`
+	// Bot 是这条对话的**来源聊天**：从哪个 IM 机器人 / 聊天投递出来（空 = 不是）。
+	//
+	// **现算，不存 `conversations.json`**：`bots.json` 的绑定已经记着「哪条聊天用
+	// 哪条对话」，反查一次即可，而两处都存就得在「机器人改名 / 删机器人 / 换绑
+	// 工作区 / `/clear` 换 id」四条写路径上同步清，漏一条就是一个对不上的标记。
+	//
+	// 反查得到的是**现在**的绑定：机器人被删之后这条历史对话就不再标了——那正是
+	// 「这个来源还成不成立」的正确答案（照 `conversation.Record` 里 `ForkedFrom` 的
+	// 同一条尺子：标记是给界面看的，不承担「这条对话是什么」的永久身份）。
+	Bot string `json:"bot,omitempty"`
+	// Schedule 是**此刻有自动化任务往这条对话投递**（空 = 没有）。
+	//
+	// 与 `Bot` 独立、可同时有：一条 `new-reuse` 任务的对话同时绑在某个群里，那一轮
+	// 既是任务投递、答复也会推回聊天（见 `DeliverScheduledTask` 的 `botSince`）。
+	//
+	// 两种来源都算，**只看 `Target` 会漏掉一整类对话**（见 `scheduleOrigins`）：
+	// `conversation` / `new-reuse` 钉在一条固定对话上看 `Target`；`new-each` 每次
+	// 新建、`Target` 永远是空的，只能靠 `Deliveries` 认出来。
+	Schedule string `json:"schedule,omitempty"`
+	Live     bool   `json:"live"`
+	State    string `json:"state,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
 	// Mode 是这条对话的会话模式（standard / minimal）。以 conversations.json 里记的为准：
 	// 那才是用户的选择，进程被回收之后重开要按它起来。
 	Mode string `json:"mode,omitempty"`
@@ -303,6 +322,14 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 		// 回落到打开时间等于把「点开看一眼」又算回排序里，正是这次要拆掉的东西。
 		out = append(out, *e)
 	}
+	// 5) 来源标记：这条对话是从哪个 IM 聊天投递出来的、现在有没有自动化任务往它里面
+	// 投。两者都是**现算**的（见 `conversationEntry.Bot` / `Schedule` 的注释），
+	// 不在 `conversations.json` 里存第二份。
+	//
+	// 口径一起盖到全部条目上（包括 `include_superseded` 的历史页视图）：历史里那份
+	// 「被 /clear 清空前」的转录同样是从那个群 / 那条任务来的，标出来才对得上用户
+	// 记忆里的「这条是我在群里问的」。
+	s.markConversationOrigins(out)
 	// 列表按「最后一次对话活动」排，**不是按打开时间**：点开一条旧对话不该把它
 	// 顶到最前（它就是 `LastMessageAt` 存在的理由）。
 	sort.Slice(out, func(i, j int) bool {

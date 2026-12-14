@@ -211,6 +211,14 @@ func (s *Server) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err.Error(), code)
 		return
 	}
+	// 侧栏那一行的「自动化任务」标记是**照 schedules.json 现算**的（见
+	// `markConversationOrigins`），所以任何会改动「哪条对话有任务」的写路径都要推
+	// 一次列表：不推的话，新建任务之后侧栏里那条对话要等下一次别的刷新才出现标记。
+	//
+	// 新建时 `Target.ConversationID` 可能还是空的（`new-each` / 首次投递前的
+	// `new-reuse`），这时它不改任何一行——但推一次的代价只是一次轻量 GET，而
+	// 「有些新建要推、有些不推」这种条件分支正是以后漏推的来源。
+	s.BroadcastConversationsChanged()
 	writeJSON(w, created)
 }
 
@@ -267,6 +275,8 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// 可能改了 `Target`：旧对话的标记要撤、新对话的标记要出现，两侧都靠这次重拉。
+	s.BroadcastConversationsChanged()
 	writeJSON(w, saved)
 }
 
@@ -297,6 +307,9 @@ func (s *Server) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err.Error(), http.StatusNotFound)
 		return
 	}
+	// 任务没了，它钉着的那条对话（以及 `Deliveries` 里那几条）的「自动化任务」标记
+	// 要跟着消失——标记是现算的，只有重拉列表才会反映出来。
+	s.BroadcastConversationsChanged()
 	writeJSON(w, map[string]any{"ok": true})
 }
 

@@ -379,7 +379,7 @@ export function IconSubagent(props: Props) {
   );
 }
 
-/** 机器人（BOT 页）：一个方头 + 两根天线 + 两只眼睛。 */
+/** 机器人（BOT 页、侧栏机器人对话那一行）：一个方头 + 一根天线 + 两只眼睛。 */
 export function IconBot(props: Props) {
   return (
     <Svg {...props}>

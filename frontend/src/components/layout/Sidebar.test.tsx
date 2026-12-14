@@ -300,6 +300,62 @@ describe("Sidebar 会话悬浮预览", () => {
   });
 });
 
+describe("Sidebar 会话行的来源标记", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetHiddenFeaturesCache();
+    resetExpandedCache();
+    useAppStore.setState({
+      workspaces: [{ path: "/w/demo", name: "demo", last_used: "", exists: true }],
+      currentWorkspace: "/w/demo",
+      activeId: null,
+      conversations: [],
+    });
+  });
+
+  const renderWith = (extra: Partial<import("../../transport/types").ConversationInfo>) => {
+    useAppStore.setState({
+      conversations: [
+        {
+          id: "c-origin",
+          cwd: "/w/demo",
+          title: "会话甲",
+          created_at: "",
+          last_active: "2026-01-02T00:00:00Z",
+          messages: 2,
+          archived: false,
+          live: false,
+          ...extra,
+        },
+      ],
+    });
+    return renderSidebar();
+  };
+
+  it("普通对话两枚图标都不画", () => {
+    const { container } = renderWith({});
+    expect(container.querySelector('[data-origin="bot"]')).toBeNull();
+    expect(container.querySelector('[data-origin="schedule"]')).toBeNull();
+  });
+
+  it("机器人对话画一枚机器人图标，说明带来源名", () => {
+    const { container } = renderWith({ bot: "运维助手 · 运维群" });
+    const mark = container.querySelector('[data-origin="bot"]');
+    expect(mark).not.toBeNull();
+    expect(mark).toHaveAttribute("aria-label", "来自聊天：运维助手 · 运维群");
+    expect(container.querySelector('[data-origin="schedule"]')).toBeNull();
+  });
+
+  // 两个标记独立、可同时有：一条任务的对话同时绑在群里时，两者都要出现。
+  it("机器人 + 自动化任务同时存在时两枚并排", () => {
+    const { container } = renderWith({ bot: "运维助手 · 运维群", schedule: "每日巡检" });
+    expect(container.querySelector('[data-origin="bot"]')).not.toBeNull();
+    const sched = container.querySelector('[data-origin="schedule"]');
+    expect(sched).not.toBeNull();
+    expect(sched).toHaveAttribute("aria-label", "自动化任务：每日巡检");
+  });
+});
+
 describe("Sidebar 会话行的管理入口", () => {
   beforeEach(() => {
     localStorage.clear();

@@ -445,6 +445,11 @@ func TestScheduledTurnEndRefreshesConversationList(t *testing.T) {
 	f.srv.d.Hub.Subscribe(systemTopic, rec)
 
 	task := f.createTask(t, nil)
+	// 创建任务本身也推一次（侧栏的「自动化任务」标记照 schedules.json 现算，
+	// 见 `markConversationOrigins`）。与投递无关，先消费掉。
+	if n := len(rec.take()); n != 1 {
+		t.Fatalf("创建任务时应推 1 次，得到 %d", n)
+	}
 	id, err := f.srv.DeliverScheduledTask(context.Background(), task, time.Now())
 	if err != nil {
 		t.Fatalf("投递失败: %v", err)
@@ -487,6 +492,7 @@ func TestScheduledSessionClosedRefreshesConversationList(t *testing.T) {
 	f.srv.d.Hub.Subscribe(systemTopic, rec)
 
 	task := f.createTask(t, nil)
+	rec.take() // 创建任务那一条（与投递无关，见上一条测试）
 	id, err := f.srv.DeliverScheduledTask(context.Background(), task, time.Now())
 	if err != nil {
 		t.Fatalf("投递失败: %v", err)

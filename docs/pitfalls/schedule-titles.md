@@ -288,3 +288,34 @@
   `conversationsSeq`——那不是一次快照。
   回归路径：`createSession.test.ts` 的「会话建好就立刻出现在列表里」与
   「列表刷新回来后标题与消息数按后端那份走」（用 `h.listGate` 卡住刷新复现窗口）。
+
+## 侧栏那行的「自动化任务」标记
+
+- **标记是照 `schedules.json` 现算的，不存 `conversations.json`**
+  （`gateway.scheduleOrigins`）。任务会被改目标、暂停、删除、跑完结束——存下来就得在
+  每一条写路径上同步清，而标记要回答的是「**此刻**这条对话还会不会被投递」。
+- **`Target` 与 `Deliveries` 两个来源都要读，缺一个就漏一整类对话**：
+  - `Target.ConversationID`：`conversation` 与 `new-reuse` 钉在一条固定对话上
+    （后者首次投递后回填）——这是「之后每轮都投给它」的那个；
+  - `Deliveries[].ConversationID`：**`new-each` 只在这里出现**。它每次新建一条对话、
+    `Target.ConversationID` 永远是空的，只读 `Target` 的话 `new-each` 造的对话
+    永远不会有标记。
+- **不按状态过滤**：`ended` / `paused` 的任务不再投递，但它建的那些对话照样该标着
+  来源——那是「这条怎么来的」，不是「现在还在投吗」。
+- **文案说「自动化任务」，不说「由任务创建」**：`conversation` 目标投的是**用户自己
+  选的**那条已有对话，任务只是往里投；写成「创建」在那类对话上就是假话。前端标签统一
+  是「自动化任务：<名>」（`lib/conversationOrigin`）。
+- **与机器人标记是两枚独立的图标**，可同时出现（任务投给一条绑过聊天的对话）。
+  判定收在 `frontend/src/lib/conversationOrigin.ts`，行内并排画、概览各一行。
+  回归：`conversations_origin_test.go` 的三条 + `Sidebar.test.tsx` 的「来源标记」那组。
+- **派生字段就要管推送：四条写路径都会改「哪条对话有标记」，全都要
+  `BroadcastConversationsChanged`**。标记不在 `conversations.json` 里，前端只能靠重拉
+  才看得见，漏推的症状是「新建任务 / 解绑聊天之后，侧栏那一行的标记要等别的动作才变」：
+  - `POST /api/schedules`（新建）、`PATCH`（可能改 `Target`）、`DELETE`（任务没了，
+    它钉的那条与 `Deliveries` 里那几条的标记都要消失）；
+  - `POST /api/bots/bind`、`POST /api/bots/bind` 的解绑（`handleUnbindChat`）、
+    `DELETE /api/bots`（机器人名下所有标记一起失效）。
+  新建时哪怕 `Target.ConversationID` 还是空的也照推：条件是「有些新建推、有些不推」，
+  以后必然漏。代价只是一次轻量 GET。
+  **这会让「创建任务推几次」的既有测试计数变化**——`TestScheduledTurnEnd…` 那两条
+  要在 `createTask` 之后先 `rec.take()` 消费掉创建那一条，别改成「不推」。

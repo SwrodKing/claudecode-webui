@@ -11,6 +11,7 @@ import { useLocale, useT } from "../../lib/i18n";
 import { ConversationPreview } from "./ConversationPreview";
 import { WorkspacePreview } from "./WorkspacePreview";
 import { ARCHIVED_NOTICE_EN, ARCHIVED_NOTICE_ZH, belongs, conversationStatus, conversationTime, pinnedFirst, sortByRecent, type ConversationStatus } from "../../lib/conversations";
+import { conversationOrigins, originsTitle } from "../../lib/conversationOrigin";
 import {
   FLAT_KEY,
   OTHER_KEY,
@@ -879,6 +880,8 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
     const active = c.id === activeId;
     // 待审批 > 进行中 > 完成未看 > 活跃（不画点）> 未运行（灰点），见 lib/conversations。
     const status = statusOf(c);
+    // 来源标记（机器人 / 自动化任务）：两者独立、可同时有，见 lib/conversationOrigin。
+    const origins = conversationOrigins(c, t);
     const manual = view.sort === "manual";
     /**
      * 刚新建、还没发过第一条消息的对话（对齐 DSH 的 blank 行）。
@@ -990,6 +993,30 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
             {titleOf(c)}
           </span>
           {c.pinned && <IconPin size={11} className="shrink-0 text-brand pointer-coarse:h-3 pointer-coarse:w-3" />}
+          {/* 来源标记（机器人对话 / 自动化任务的对话）：**并排画，不取优先级**——
+              一条任务的对话同时绑在群里时两者都成立（见 lib/conversationOrigin）。
+              11px、`text-faint`，与置顶同一带：它们是标题的身份注脚，不是状态
+              （状态在左边那个点）。
+              `title` 在触屏上是唯一的说明入口（那里没有悬浮概览，长按弹的是管理
+              菜单），所以图标本身必须带一句。 */}
+          {origins.length > 0 && (
+            <span className="flex shrink-0 items-center gap-0.5 text-faint" title={originsTitle(origins)}>
+              {origins.map((o) => (
+                <span
+                  key={o.kind}
+                  className="flex items-center"
+                  data-origin={o.kind}
+                  aria-label={o.label}
+                >
+                  {o.kind === "bot" ? (
+                    <IconBot size={11} className="pointer-coarse:h-3 pointer-coarse:w-3" />
+                  ) : (
+                    <IconClock size={11} className="pointer-coarse:h-3 pointer-coarse:w-3" />
+                  )}
+                </span>
+              ))}
+            </span>
+          )}
           {c.archived && (
             <span className="shrink-0 rounded-full bg-black/[0.06] px-1 text-[9px] text-muted pointer-coarse:px-1.5 pointer-coarse:text-[10px]">{t("归档", "Archived")}</span>
           )}

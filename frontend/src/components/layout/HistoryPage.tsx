@@ -20,7 +20,7 @@ import { Menu, type MenuItem } from "../common/Menu";
 import { Button } from "../common/Button";
 import { Select } from "../common/Select";
 import { askConfirm } from "../common/SystemDialogs";
-import { IconArchive, IconCheck, IconClock, IconFolder, IconHistory, IconRetry, IconSearch, IconTrash, IconType } from "../common/Icons";
+import { IconArchive, IconBot, IconCheck, IconClock, IconFolder, IconHistory, IconRetry, IconSearch, IconTrash, IconType } from "../common/Icons";
 import { OrphanTranscripts } from "./OrphanTranscripts";
 import { LostConversations } from "./LostConversations";
 
@@ -416,6 +416,20 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
                   <span className={`block truncate text-[12.5px] ${c.superseded_by ? "text-muted" : "text-ink"}`}>
                     {titleOf(c)}
                   </span>
+                  {/* 来源标记：这一页没有悬浮概览，所以这里给的是**图标 + 名字**，
+                      不是侧栏那种只有图标的写法（那里悬停有卡片说全，这里没有）。 */}
+                  {c.bot && (
+                    <span className="mt-0.5 flex items-center gap-1 truncate text-[10px] text-faint" title={c.bot}>
+                      <IconBot size={11} className="shrink-0" />
+                      <span className="truncate">{c.bot}</span>
+                    </span>
+                  )}
+                  {c.schedule && (
+                    <span className="mt-0.5 flex items-center gap-1 truncate text-[10px] text-faint" title={c.schedule}>
+                      <IconClock size={11} className="shrink-0" />
+                      <span className="truncate">{t(`自动化任务：${c.schedule}`, `Automation: ${c.schedule}`)}</span>
+                    </span>
+                  )}
                   <span className="mt-0.5 block truncate text-[10px] text-faint">
                     {relativeTime(conversationTime(c), Date.now(), locale)}
                     {/* 保留期倒计时：按**转录文件 mtime** 算（claude 的 sweep 就按它判定，

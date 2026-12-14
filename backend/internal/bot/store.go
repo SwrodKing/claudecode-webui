@@ -598,6 +598,73 @@ func (s *Store) Unbind(botID, bindingID string) error {
 	return ErrNotFound
 }
 
+// RekeyConversation 把所有「绑在 oldID 这条对话上」的聊天改指到 newID
+// （`/clear` 让 CLI 换了会话 id）。返回改动的绑定条数。
+//
+// **不迁就是一条真的会丢上下文的路**：绑定记的还是旧 id，机器人下一句话会
+// `--resume 旧 id`——那份转录停在 clear 之前，等于把用户刚刚清掉的上下文读回来，
+// 而新 id 上真正的对话永远收不到投递。同时审批通知（`NotifyPermission`）也按绑定
+// 反查聊天，绑定指着旧 id 就再也发不出去。
+//
+// 与 `schedule.Store.RekeyConversation` 同一个时机、同一条理由（见 main.go 的
+// `session.replaced`）。两者都**只改指针、不碰转录**：转录本来就已经在新 id 下。
+//
+// 落盘失败就把改动撤回来：内存里改对了文件里还是旧的，重启之后又指回旧 id，
+// 而界面此刻显示的是「迁好了」。
+func (s *Store) RekeyConversation(oldID, newID string) int {
+	oldID = strings.TrimSpace(oldID)
+	newID = strings.TrimSpace(newID)
+	if oldID == "" || newID == "" || oldID == newID {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cfg.Cursor == nil {
+		s.cfg.Cursor = map[string]ConversationCursor{}
+	}
+	// 游标（「上一轮的答案读到第几行」）也要搬：留着旧 id 那份没有读者，
+	// 新 id 从 0 开始读会把上一轮的答复再推一遍。
+	prevCursor, hadCursor := s.cfg.Cursor[oldID]
+	if hadCursor {
+		s.cfg.Cursor[newID] = prevCursor
+		delete(s.cfg.Cursor, oldID)
+	}
+	type moved struct{ bot, bind int }
+	var changed []moved
+	for i := range s.cfg.Bots {
+		for j := range s.cfg.Bots[i].Bindings {
+			if s.cfg.Bots[i].Bindings[j].ConversationID != oldID {
+				continue
+			}
+			s.cfg.Bots[i].Bindings[j].ConversationID = newID
+			changed = append(changed, moved{i, j})
+		}
+	}
+	save := func() bool { return s.saveLocked() == nil }
+	if len(changed) == 0 {
+		// 游标搬过也要落盘：只放内存里的话，重启之后旧游标又回来，
+		// 下一轮会从那个位置重读一遍答案推回去。
+		if !hadCursor {
+			return 0
+		}
+		if !save() {
+			return 0
+		}
+		return 0
+	}
+	if !save() {
+		for _, m := range changed {
+			s.cfg.Bots[m.bot].Bindings[m.bind].ConversationID = oldID
+		}
+		if hadCursor {
+			delete(s.cfg.Cursor, newID)
+			s.cfg.Cursor[oldID] = prevCursor
+		}
+		return 0
+	}
+	return len(changed)
+}
+
 // SetState 由 supervisor 回写运行态（不落盘：那是「此刻连没连上」，重启后重新算）。
 func (s *Store) SetState(id, state, lastErr string) {
 	s.mu.Lock()

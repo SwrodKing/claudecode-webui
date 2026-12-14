@@ -128,6 +128,59 @@ func TestStoreAddUpdateBindingAndSecretMask(t *testing.T) {
 	}
 }
 
+// `/clear` 换了会话 id 之后，绑定要跟着改指：不改的话机器人下一句话会
+// `--resume 旧 id`，把用户刚清掉的上下文读回来，而新对话永远收不到消息。
+func TestRekeyConversationMovesBindingsAndCursor(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bots.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(Bot{ID: "b1", Platform: PlatformDingtalk, Label: "运维", AppID: "ding1", Secret: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Bind("b1", Binding{ChatID: "cid1", Kind: "group", Workspace: "/w/p", ConversationID: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	// 另一条聊天绑的是**别的**对话：迁移不该顺手改它。
+	if _, err := s.Bind("b1", Binding{ChatID: "cid2", Kind: "group", Workspace: "/w/p", ConversationID: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	s.SetCursor("old", 42)
+
+	if n := s.RekeyConversation("old", "new"); n != 1 {
+		t.Fatalf("改动的绑定条数 = %d，期望 1", n)
+	}
+	if _, got, _ := s.FindByChat("cid1"); got.ConversationID != "new" {
+		t.Fatalf("绑定没改指: %+v", got)
+	}
+	if _, keep, _ := s.FindByChat("cid2"); keep.ConversationID != "other" {
+		t.Fatalf("别的对话被误改: %+v", keep)
+	}
+	if got := s.Cursor("new"); got != 42 {
+		t.Fatalf("游标没搬过去: %d", got)
+	}
+
+	// 落盘之后仍在（重启不会指回旧 id）。
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, got, _ := again.FindByChat("cid1"); got.ConversationID != "new" {
+		t.Fatalf("重新读回 = %+v", got)
+	}
+	if _, _, ok := again.FindByConversation("old"); ok {
+		t.Fatal("旧 id 不该还反查得到聊天")
+	}
+	// 同一个 id、空 id 都什么都不做。
+	if n := again.RekeyConversation("new", "new"); n != 0 {
+		t.Fatalf("同 id 迁移应返回 0，得到 %d", n)
+	}
+	if n := again.RekeyConversation("", "x"); n != 0 {
+		t.Fatalf("空 id 迁移应返回 0，得到 %d", n)
+	}
+}
+
 func TestStoreRejectsUnknownPlatformAndLongLabel(t *testing.T) {
 	s, err := Open(filepath.Join(t.TempDir(), "bots.json"))
 	if err != nil {

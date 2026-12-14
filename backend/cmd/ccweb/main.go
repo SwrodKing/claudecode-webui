@@ -423,6 +423,14 @@ func main() {
 			if n := scheduleStore.RekeyConversation(from, to); n > 0 {
 				logger.Printf("已把 %d 条自动化任务改指到对话 %s", n, to)
 			}
+			// 绑了这条对话的 IM 聊天同理：不改指的话机器人下一句话会 `--resume 旧 id`，
+			// 把用户刚清掉的上下文读回来，而新对话永远收不到消息；审批通知也按绑定
+			// 反查聊天，指回旧 id 就再也发不出去。见 bot.Store.RekeyConversation。
+			if botStore != nil {
+				if n := botStore.RekeyConversation(from, to); n > 0 {
+					logger.Printf("已把 %d 条聊天绑定改指到对话 %s", n, to)
+				}
+			}
 		}
 	})
 	mgrRef.Store(mgr)

@@ -277,6 +277,8 @@ func (s *Server) handleDeleteBot(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err.Error(), code)
 		return
 	}
+	// 机器人没了，它名下所有绑定的标记都要消失（那几条对话的来源已不成立）。
+	s.BroadcastConversationsChanged()
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
@@ -357,6 +359,10 @@ func (s *Server) handleBindChat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err.Error(), code)
 		return
 	}
+	// 侧栏那一行的「机器人对话」标记是**反查绑定现算**的（见 markConversationOrigins），
+	// 所以绑定 / 换绑之后要推一次列表：不推的话那条对话的标记要等下一次别的刷新才出现
+	// （换绑时旧对话上的标记也同样清不掉）。
+	s.BroadcastConversationsChanged()
 	writeJSON(w, bind)
 }
 
@@ -380,6 +386,8 @@ func (s *Server) handleUnbindChat(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err.Error(), code)
 		return
 	}
+	// 解绑之后那条对话不再是「从聊天来的」，标记要跟着消失（现算，只有重拉才反映）。
+	s.BroadcastConversationsChanged()
 	writeJSON(w, map[string]bool{"ok": true})
 }
 

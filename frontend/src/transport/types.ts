@@ -891,6 +891,25 @@ export interface ConversationInfo {
    * 展示用的来源信息，不要拿它去解析或跳转。
    */
   forked_from?: string;
+  /**
+   * 这条对话的**来源聊天**：从哪个 IM 机器人 / 聊天投递出来的（空 = 不是）。
+   *
+   * 由后端**现算**（反查 `bots.json` 的绑定），不是 `conversations.json` 里的字段：
+   * 机器人被删、聊天被解绑之后它就不再出现。所以它只能用来**展示**
+   * （别拿它反查机器人、也别当成「这条对话属于谁」的凭据）。
+   */
+  bot?: string;
+  /**
+   * **此刻有自动化任务往这条对话投递**，值是任务名（空 = 没有）。
+   *
+   * 与 `bot` 独立、可同时有：一条 `new-reuse` 任务的对话同时绑在某个群里，那一轮
+   * 既是任务投递、答复也会推回聊天。两个标记要一起显示。
+   *
+   * 两种来源都算：`conversation` / `new-reuse` 钉在固定对话上，`new-each` 每次新建、
+   * 只能从投递记录里认出来。所以别指望它是「这条对话由任务创建」——任务也可能投给
+   * 用户自己选的已有对话。
+   */
+  schedule?: string;
   live: boolean;
   state?: string;
   provider?: string;
