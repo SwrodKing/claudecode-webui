@@ -476,7 +476,9 @@ func (dingtalkAdapter) FetchMedia(ctx context.Context, b Bot, m Media) ([]byte, 
 	}
 	// 临时链接是预签名的，**不要再带 x-acs-dingtalk-access-token**：
 	// 它在 OSS 那边是未知头，某些情况下会被当成签名冲突。
-	limit := MaxInboundFileBytes
+	// 上限按「最终可能接受的最大值」给（PDF 允许 8MB）：`toAttachment` 是唯一
+	// 的判定点，下载阶段先砍在 1MB 会把本来收得了的文件误判成超限。
+	limit := MaxInboundPDFBytes
 	if m.Kind == MediaImage {
 		limit = MaxInboundImageBytes
 	}

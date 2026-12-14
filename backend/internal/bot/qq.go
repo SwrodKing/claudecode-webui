@@ -526,10 +526,17 @@ func qqQuoteOf(elements []qqElement) (string, []Media) {
 
 // qqMediaOf 把 `attachments[]` 折成待取的媒体。
 //
-// `content_type` 的取值是**混合**的：图片给 MIME（`image/png`），语音给 `voice`，
-// 视频给 `video/mp4`，群文件给裸的 `file`。所以这里只挑图片，其余一律不收：
-// 语音 / 视频没有进对话的路，而裸 `file` 的 URL 是群文件下载地址，取回来多半是
-// 任意二进制——它连「是不是 UTF-8 文本」都过不了，收进来只是白下载一次。
+// `content_type` 的取值是**混合**的（官方「消息类型」与「富媒体」两篇文档）：
+//   - 图片给 MIME：`image/png` / `image/jpeg` / `image/gif`；
+//   - 语音给 `voice`（另有 `voice_wav_url` 指向转换后的 WAV）；
+//   - 视频给 `video/mp4`；
+//   - **群文件给裸的 `file`**（任意格式，官方上限 200MB）。
+//
+// 所以不能按「MIME 前缀」一刀切：`file` 没有 MIME 前缀，只挑 `image/` 会把用户
+// 发来的文档整条丢掉——**引用一条文件消息时模型收不到**，正是这个原因。
+//
+// 收图片与文件；语音/视频仍然不收（它们没有进对话的路，且体积大得多）。
+// 文件的实际类型由 `toAttachment` 按字节嗅探定（`file` 这个值本身不含类型信息）。
 func qqMediaOf(atts []qqAttachment) []Media {
 	var out []Media
 	for _, a := range atts {
@@ -537,15 +544,23 @@ func qqMediaOf(atts []qqAttachment) []Media {
 			continue
 		}
 		ct := strings.ToLower(strings.TrimSpace(a.ContentType))
-		if !strings.HasPrefix(ct, "image/") {
-			continue
+		switch {
+		case strings.HasPrefix(ct, "image/"):
+			out = append(out, Media{
+				Kind:      MediaImage,
+				Name:      firstNonEmpty(a.FileName, "image"),
+				MediaType: ct,
+				URL:       a.URL,
+			})
+		case ct == "file":
+			// 群文件：**没有 MIME**，只能靠文件名与字节嗅探。
+			// MediaType 留空，交给 normalizeMediaType 按嗅探结果定。
+			out = append(out, Media{
+				Kind: MediaFile,
+				Name: firstNonEmpty(a.FileName, "file"),
+				URL:  a.URL,
+			})
 		}
-		out = append(out, Media{
-			Kind:      MediaImage,
-			Name:      firstNonEmpty(a.FileName, "image"),
-			MediaType: ct,
-			URL:       a.URL,
-		})
 	}
 	return out
 }
@@ -559,7 +574,11 @@ func (qqAdapter) FetchMedia(ctx context.Context, b Bot, m Media) ([]byte, string
 	if m.URL == "" {
 		return nil, "", fmt.Errorf("缺少附件地址")
 	}
-	limit := MaxInboundFileBytes
+	// **下载上限按「最终可能接受的最大值」给**，不能一律用 1MB：
+	// `toAttachment` 里 PDF 允许 8MB，而 QQ 的 `file` 附件没有 MIME、可能正是个
+	// 8MB 的 PDF——下载阶段就砍在 1MB，等于把本来收得了的文件判成「超过 1MB」。
+	// 类型与体积的最终判定仍然只在 `toAttachment` 一处。
+	limit := MaxInboundPDFBytes
 	if m.Kind == MediaImage {
 		limit = MaxInboundImageBytes
 	}

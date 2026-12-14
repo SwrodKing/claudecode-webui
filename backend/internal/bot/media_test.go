@@ -60,7 +60,8 @@ func TestDingtalkContentOfExtractsMedia(t *testing.T) {
 	}
 }
 
-// QQ：图片在 `attachments[]` 里，`content` 是空串——这正是「发图没反应」的来源。
+// QQ：图片与文件都在 `attachments[]` 里，`content` 是空串——这正是「发图没反应」
+// 与「引用文件收不到」的来源。
 func TestQQInboundExtractsImageAttachments(t *testing.T) {
 	raw, _ := json.Marshal(map[string]any{
 		"id":           "m1",
@@ -76,13 +77,17 @@ func TestQQInboundExtractsImageAttachments(t *testing.T) {
 	if !ok {
 		t.Fatal("纯图片消息应当进对话（以前按正文为空判无效）")
 	}
-	if len(in.Media) != 1 {
-		t.Fatalf("只该收图片，实际 = %+v", in.Media)
+	// 图片与文件都收；视频不收（没有进对话的路，且体积大得多）。
+	if len(in.Media) != 2 {
+		t.Fatalf("应当收图片 + 文件两条，实际 = %+v", in.Media)
 	}
 	if m := in.Media[0]; m.URL != "https://cdn.example/a.png" || m.MediaType != "image/png" || m.Kind != MediaImage {
 		t.Fatalf("图片媒体 = %+v", m)
 	}
-	// 只有视频 / 文件、没有正文：仍然不投递（没有能进对话的内容）。
+	if m := in.Media[1]; m.Kind != MediaFile || m.Name != "file" {
+		t.Fatalf("群文件媒体 = %+v", m)
+	}
+	// 只有视频、没有正文也没有文件：仍然不投递（没有能进对话的内容）。
 	onlyVideo, _ := json.Marshal(map[string]any{
 		"id": "m2", "group_openid": "g1",
 		"attachments": []map[string]any{{"url": "https://cdn.example/v.mp4", "content_type": "video/mp4"}},
@@ -574,5 +579,54 @@ func TestDingtalkMissingMsgTypeWithDownloadCode(t *testing.T) {
 	text, media = dingtalkContentOf(dingtalkMessage{Text: dingtalkText{Content: "你好"}})
 	if media != nil || text != "你好" {
 		t.Fatalf("纯文本 = %q %+v", text, media)
+	}
+}
+
+// QQ 群文件：`content_type` 是裸的 `file`（没有 MIME 前缀），不能按前缀一刀切。
+//
+// 只挑 `image/` 的话，用户发来的文档会被整条丢掉——**引用一条文件消息时模型
+// 收不到**就是它。官方「富媒体」文档：文件支持任意格式、上限 200MB。
+func TestQQFileAttachmentIsKept(t *testing.T) {
+	atts := []qqAttachment{
+		{URL: "https://cdn.example/doc.pdf", FileName: "报告.pdf", ContentType: "file"},
+		{URL: "https://cdn.example/pic.png", FileName: "a.png", ContentType: "image/png"},
+		{URL: "https://cdn.example/v.mp4", ContentType: "video/mp4"},
+		{URL: "https://cdn.example/a.silk", ContentType: "voice"},
+	}
+	media := qqMediaOf(atts)
+	if len(media) != 2 {
+		t.Fatalf("应当收图片 + 文件两条，实际 %d: %+v", len(media), media)
+	}
+	if media[0].Kind != MediaFile || media[0].Name != "报告.pdf" {
+		t.Fatalf("群文件 = %+v", media[0])
+	}
+	// **MediaType 留空**：`file` 不含类型信息，交给字节嗅探。
+	if media[0].MediaType != "" {
+		t.Fatalf("file 附件不该带假 MIME: %q", media[0].MediaType)
+	}
+	if media[1].Kind != MediaImage || media[1].MediaType != "image/png" {
+		t.Fatalf("图片 = %+v", media[1])
+	}
+}
+
+// 引用里的文件同样要收（`msg_elements[].attachments`）。
+func TestQQQuotedFileAttachment(t *testing.T) {
+	raw, _ := json.Marshal(map[string]any{
+		"id":           "m-qf",
+		"content":      "",
+		"group_openid": "g1",
+		"message_type": 103,
+		"msg_elements": []map[string]any{{
+			"attachments": []map[string]any{
+				{"url": "https://cdn.example/日志.log", "filename": "日志.log", "content_type": "file"},
+			},
+		}},
+	})
+	in, ok := qqInboundOf("b1", "GROUP_AT_MESSAGE_CREATE", raw)
+	if !ok {
+		t.Fatal("引用文件必须能进对话")
+	}
+	if len(in.Media) != 1 || in.Media[0].Kind != MediaFile || in.Media[0].Name != "日志.log" {
+		t.Fatalf("被引用的文件 = %+v", in.Media)
 	}
 }

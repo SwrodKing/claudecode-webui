@@ -847,7 +847,8 @@ func (larkAdapter) FetchMedia(ctx context.Context, b Bot, m Media) ([]byte, stri
 		return nil, "", withAuth(fmt.Errorf("bot/lark: 取资源被拒（%s）: %s", resp.Status, truncate(string(body), 200)), resp.StatusCode)
 	}
 	// 多读一个字节就够判定「超了」——不必先信 Content-Length。
-	limit := MaxInboundFileBytes
+	// 同钉钉 / QQ：上限按「最终可能接受的最大值」给，判定只在 `toAttachment`。
+	limit := MaxInboundPDFBytes
 	if m.Kind == MediaImage {
 		limit = MaxInboundImageBytes
 	}
