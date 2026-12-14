@@ -630,3 +630,33 @@ func TestQQQuotedFileAttachment(t *testing.T) {
 		t.Fatalf("被引用的文件 = %+v", in.Media)
 	}
 }
+
+// **PDF 走 8MB 那道闸，不是 1MB**。
+//
+// `case` 是顺序求值的，而 PDF 也属于 MediaFile：把它排在「普通文件」后面时，
+// 1.5MB 的 PDF 会落到「超过 1MB」那条——给 PDF 留的 8MB 额度永远用不到。
+// 实测踩过：用户发来 1.5MB 的论文，界面回「超过 1MB 未随消息发送」。
+func TestPDFUsesEightMegabyteLimit(t *testing.T) {
+	pdf := append([]byte("%PDF-1.4\n"), make([]byte, 1_500_000)...)
+	att, note := toAttachment(Media{Kind: MediaFile, Name: "论文.pdf"}, pdf, "", 0)
+	if note != "" {
+		t.Fatalf("1.5MB 的 PDF 不该被拒: %q", note)
+	}
+	if att.MediaType != "application/pdf" {
+		t.Fatalf("PDF 类型判丢了: %q", att.MediaType)
+	}
+
+	// 超过 8MB 才拒，且提示说的是 8MB。
+	big := append([]byte("%PDF-1.4\n"), make([]byte, MaxInboundPDFBytes+1)...)
+	_, note = toAttachment(Media{Kind: MediaFile, Name: "big.pdf"}, big, "", 0)
+	if !strings.Contains(note, "8MB") {
+		t.Fatalf("超大 PDF 的提示 = %q（应当说 8MB，不是 1MB）", note)
+	}
+
+	// 普通文本文件仍然是 1MB 那道闸。
+	txt := append([]byte("hello"), make([]byte, MaxInboundFileBytes)...)
+	_, note = toAttachment(Media{Kind: MediaFile, Name: "a.txt"}, txt, "", 0)
+	if !strings.Contains(note, "1MB") {
+		t.Fatalf("超大的文本文件应当按 1MB 拒: %q", note)
+	}
+}

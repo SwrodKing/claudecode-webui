@@ -131,11 +131,16 @@ func toAttachment(m Media, data []byte, mediaType string, total int) (protocol.A
 	if reason != "" {
 		return protocol.Attachment{}, fmt.Sprintf("[%s]（%s，未随消息发送）", name, reason)
 	}
+	// **先判 PDF 再判「普通文件」**：`case` 是顺序求值的，PDF 也属于 MediaFile，
+	// 把它排在后面时 1.5MB 的 PDF 会落到「超过 1MB」那条闸上——明明给 PDF 留了
+	// 8MB 的额度却永远用不到（实测踩过：1.5MB 的论文被判「超过 1MB」）。
 	switch {
 	case kind == MediaImage && len(data) > MaxInboundImageBytes:
 		return protocol.Attachment{}, fmt.Sprintf("[图片 %s]（%s，超过 5MB 未随消息发送）", name, humanBytes(len(data)))
-	case mt == "application/pdf" && len(data) > MaxInboundPDFBytes:
-		return protocol.Attachment{}, fmt.Sprintf("[文件 %s]（%s，超过 8MB 未随消息发送）", name, humanBytes(len(data)))
+	case mt == "application/pdf":
+		if len(data) > MaxInboundPDFBytes {
+			return protocol.Attachment{}, fmt.Sprintf("[文件 %s]（%s，超过 8MB 未随消息发送）", name, humanBytes(len(data)))
+		}
 	case kind == MediaFile && len(data) > MaxInboundFileBytes:
 		return protocol.Attachment{}, fmt.Sprintf("[文件 %s]（%s，超过 1MB 未随消息发送）", name, humanBytes(len(data)))
 	}
@@ -161,10 +166,14 @@ func normalizeMediaType(declared string, data []byte, name string) string {
 	if len(head) > 512 {
 		head = head[:512]
 	}
-	if sniffed := strings.ToLower(strings.TrimSpace(strings.SplitN(http.DetectContentType(head), ";", 2)[0])); sniffed != "" {
+	sniffed := strings.ToLower(strings.TrimSpace(strings.SplitN(http.DetectContentType(head), ";", 2)[0]))
+	// **嗅探出 `application/octet-stream` 等于没嗅出来**（纯 ASCII 之外的字节、
+	// 或带 NUL 的内容都会落到这里）。这时退回按文件名判断，而不是把这个值当成
+	// 真实类型——`mediaKindOfType` 会把它判成「不支持的文件类型」，一条正常的
+	// 文本文件就这么被拒了。
+	if sniffed != "" && sniffed != "application/octet-stream" {
 		return sniffed
 	}
-	// 嗅探不出来时按扩展名兜一次（纯文本会被嗅成 text/plain，本来就对）。
 	return guessMediaTypeByName(name)
 }
 
