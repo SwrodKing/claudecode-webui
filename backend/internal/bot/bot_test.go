@@ -455,8 +455,11 @@ func TestDingtalkConversationType(t *testing.T) {
 	}
 }
 
-// 回复过长要截断并标一句说明，而不是让平台拒收（QQ 单条有长度上限）。
-func TestReplyTruncated(t *testing.T) {
+// 回复过长要**分段发**，而不是截断丢掉——也不是让平台拒收。
+//
+// 以前这里是「截断成一条」，现在改成切段：QQ 的 40054007 上限没公布、也不按
+// 字数（见 replyMax 的注释），截断会把后半段回答永久丢掉。
+func TestReplySplit(t *testing.T) {
 	fa := &fakeAdapter{runC: make(chan struct{}, 1)}
 	registerAdapter(PlatformDingtalk, fa)
 	defer registerAdapter(PlatformDingtalk, dingtalkAdapter{})
@@ -468,16 +471,27 @@ func TestReplyTruncated(t *testing.T) {
 
 	fa.mu.Lock()
 	defer fa.mu.Unlock()
-	if len(fa.sent) != 1 {
-		t.Fatalf("应当发出一条，实际 %d", len(fa.sent))
+	if len(fa.sent) < 2 {
+		t.Fatalf("超长回复应当分成多条发送，实际 %d 条", len(fa.sent))
 	}
-	msg := fa.sent[0]
-	if !strings.Contains(msg, "已截断") {
-		t.Fatal("截断后没有说明")
+	// 每条都不超过上限。
+	for i, msg := range fa.sent {
+		if n := len([]rune(msg)); n > replyMax+60 {
+			t.Fatalf("第 %d 条 %d 字，超过上限 %d", i+1, n, replyMax)
+		}
 	}
-	// 截断后仍要明显短于原文（正文上限 + 那句说明）。
-	if len([]rune(msg)) > replyMax+40 {
-		t.Fatalf("截断后仍太长: %d", len([]rune(msg)))
+	// **最后一条**要说明这是分段发的（中间几条原样）。
+	last := fa.sent[len(fa.sent)-1]
+	if !strings.Contains(last, "分") || !strings.Contains(last, "条发送") {
+		t.Fatalf("最后一段要说明分段: %q", last)
+	}
+	// 内容不能丢：所有段加起来要覆盖原文。
+	total := 0
+	for _, msg := range fa.sent {
+		total += strings.Count(msg, "答")
+	}
+	if total < replyMax+50 {
+		t.Fatalf("分段丢了内容：共 %d 字，原文 %d 字", total, replyMax+50)
 	}
 	if fa.targets[0].Kind != "group" || fa.targets[0].ChatID != "c" {
 		t.Fatalf("发送目标 = %+v", fa.targets[0])

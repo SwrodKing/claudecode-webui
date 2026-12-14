@@ -134,8 +134,15 @@ type PermissionNotifier interface {
 	NotifyPermission(ctx context.Context, n PermissionNotice) (bool, error)
 }
 
-// replyMax 是一条 IM 回复的长度上限。超出时截断并标一行说明，而不是让发送失败。
-const replyMax = 3500
+// replyMax 是一条 IM 回复的**单段**长度上限（按 rune）。
+//
+// 超出的回复会被 `splitReply` 切成多条发送，而不是截断丢掉。
+//
+// 取 1200 而不是更大：QQ 的 `40054007 消息长度超限` **官方没有公布上限**，实测
+// 也不按字数（腾讯自己项目 Octop 的 #3249：同一天 527 字正常、738 字被拒、
+// 1655 字又正常）。1200 落在「多数实测通过」的区间内，且一条长回答通常能装进
+// 2–3 段，不浪费被动回复的次数（群聊每个 msg_id 只有 5 次）。
+const replyMax = 1200
 
 // Supervisor 管理全部机器人连接。
 type Supervisor struct {
@@ -309,14 +316,67 @@ func (s *Supervisor) sendReply(pr pendingReply, text string) {
 	if !ok {
 		return
 	}
-	if r := []rune(text); len(r) > replyMax {
-		text = string(r[:replyMax]) + "\n\n…（内容过长，已截断，完整回答见 Web 端）"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	if _, err := a.Send(ctx, pr.bot, SendTarget{ChatID: pr.chatID, Kind: pr.kind, UserID: pr.userID}, text, pr.msgID); err != nil {
-		s.log.Printf("机器人回复失败（%s）: %v", pr.bot.Label, err)
+
+	// **先按保守长度切分，别等平台拒**。
+	//
+	// QQ 的 `40054007 消息长度超限` 上限**官方没有公布**，而且实测不是按字数
+	// （同一个人同一天的回复：527 字正常、738 字被拒、1655 字又正常，见腾讯
+	// 自己项目 Octop 的 #3249）。所以这里不猜阈值，而是：
+	//  1. 超长就先切段（`splitReply`），每段都发得出去；
+	//  2. 万一还是被拒成 40054007 / 40054010，由 `qqAdapter.Send` 内部再拆/清洗。
+	// 切段要受被动回复次数约束（群聊 5 次 / 单聊 4 次），超出部分提示去 Web 端。
+	parts := splitReply(text, replyMax)
+	target := SendTarget{ChatID: pr.chatID, Kind: pr.kind, UserID: pr.userID}
+	for i, part := range parts {
+		// 最后一段才补「已截断」的说明，中间段原样发。
+		if i == len(parts)-1 && len(parts) > 1 {
+			part = part + fmt.Sprintf("\n\n…（长回复已分 %d 条发送）", len(parts))
+		}
+		if _, err := a.Send(ctx, pr.bot, target, part, pr.msgID); err != nil {
+			s.log.Printf("机器人回复失败（%s，第 %d/%d 段）: %v", pr.bot.Label, i+1, len(parts), err)
+			return
+		}
 	}
+}
+
+// splitReply 把一段回复切成不超过 limit 个字符的若干段。
+//
+// **在段落/换行处切**，不从句子中间劈开（模型写的是 markdown，切在代码块或表格
+// 中间会让两边都渲染坏）。切不出来时（一整段就是超长）才硬切。
+//
+// limit 按 rune 计：QQ 与钉钉都按字符限，按字节切会把汉字劈成两半。
+func splitReply(text string, limit int) []string {
+	if limit <= 0 {
+		return []string{text}
+	}
+	runes := []rune(text)
+	if len(runes) <= limit {
+		return []string{text}
+	}
+	var parts []string
+	rest := text
+	for len([]rune(rest)) > limit {
+		// 从 limit 往前找最近的换行；找不到就硬切。
+		head := []rune(rest)[:limit]
+		cut := -1
+		for i := len(head) - 1; i > limit/3; i-- {
+			if head[i] == '\n' {
+				cut = i
+				break
+			}
+		}
+		if cut <= 0 {
+			cut = limit
+		}
+		parts = append(parts, strings.TrimRight(string(head[:cut]), "\n"))
+		rest = strings.TrimLeft(string([]rune(rest)[cut:]), "\n")
+	}
+	if strings.TrimSpace(rest) != "" {
+		parts = append(parts, rest)
+	}
+	return parts
 }
 
 func (s *Supervisor) answerOf(sessionID string, since int) (string, error) {

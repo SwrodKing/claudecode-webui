@@ -6,11 +6,15 @@
 package gateway
 
 import (
+	"context"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"ccweb/backend/internal/agent/session"
 	"ccweb/backend/internal/bot"
 	"ccweb/backend/internal/conversation"
+	"ccweb/backend/internal/schedule"
 )
 
 // newBotPushServer 造一个带 Bots + Supervisor 的网关（推送这条链路需要它们）。
@@ -113,5 +117,79 @@ func TestWebInterjectSkipsBotPush(t *testing.T) {
 	}`))
 	if sup.PendingReplies() != 1 {
 		t.Fatalf("普通 prompt 应当记推送，实际 %d", sup.PendingReplies())
+	}
+}
+
+// 定时任务在**已绑定 IM 的对话**里跑，结果也要推回那个聊天。
+//
+// 用户的用法：在 QQ 里让机器人建个定时巡检，结果当然该回 QQ——只推 Web 端
+// 亲手发的那几轮，定时任务的结果就只在 Web 端躺着。
+func TestScheduledTaskRecordsBotPush(t *testing.T) {
+	f := newSchedServer(t)
+	// 补上 Bots + Supervisor（newSchedServer 默认不带）。
+	bs, err := bot.Open(filepath.Join(t.TempDir(), "bots.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv.d.Bots = bs
+	sup := bot.NewSupervisor(bs, nil, "", nil)
+	f.srv.d.BotsSupervisor = sup
+
+	if _, err := bs.Add(bot.Bot{ID: "b1", Platform: bot.PlatformQQ, Label: "QQ", AppID: "a", Secret: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bs.Bind("b1", bot.Binding{
+		ChatID: "chat-1", Kind: "group", ConversationID: "conv-sched",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.conv.Ensure(conversation.Record{ID: "conv-sched", Cwd: f.root}); err != nil {
+		t.Fatal(err)
+	}
+	f.mgr.register("conv-sched", f.root)
+
+	task := schedule.Task{
+		Name:      "巡检",
+		Prompt:    "看下磁盘",
+		Workspace: f.root,
+		Target:    schedule.Target{Kind: schedule.TargetNewReuse, ConversationID: "conv-sched"},
+		Rule:      schedule.Rule{Kind: schedule.KindHours, Interval: 1},
+	}
+	if _, err := f.srv.DeliverScheduledTask(context.Background(), task, time.Now()); err != nil {
+		t.Fatalf("投递失败: %v", err)
+	}
+	if sup.PendingReplies() != 1 {
+		t.Fatalf("定时任务投递后应当记一条推送，实际 %d", sup.PendingReplies())
+	}
+}
+
+// 没绑定的对话：定时任务不记推送（与 Web 端同一条口径）。
+func TestScheduledTaskSkipsUnboundConversation(t *testing.T) {
+	f := newSchedServer(t)
+	bs, err := bot.Open(filepath.Join(t.TempDir(), "bots.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv.d.Bots = bs
+	sup := bot.NewSupervisor(bs, nil, "", nil)
+	f.srv.d.BotsSupervisor = sup
+
+	if err := f.conv.Ensure(conversation.Record{ID: "conv-free", Cwd: f.root}); err != nil {
+		t.Fatal(err)
+	}
+	f.mgr.register("conv-free", f.root)
+
+	task := schedule.Task{
+		Name:      "巡检",
+		Prompt:    "看下磁盘",
+		Workspace: f.root,
+		Target:    schedule.Target{Kind: schedule.TargetNewReuse, ConversationID: "conv-free"},
+		Rule:      schedule.Rule{Kind: schedule.KindHours, Interval: 1},
+	}
+	if _, err := f.srv.DeliverScheduledTask(context.Background(), task, time.Now()); err != nil {
+		t.Fatalf("投递失败: %v", err)
+	}
+	if sup.PendingReplies() != 0 {
+		t.Fatalf("没绑定的对话不该记推送，实际 %d", sup.PendingReplies())
 	}
 }

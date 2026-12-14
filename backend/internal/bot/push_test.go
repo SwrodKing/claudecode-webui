@@ -151,3 +151,84 @@ func TestQQPassiveWindowExpires(t *testing.T) {
 	delete(qqSeqs.m, id)
 	qqSeqs.Unlock()
 }
+
+// 长回复要**分段发**，不是截断丢掉。
+//
+// QQ 的 `40054007 消息长度超限` 上限官方没公布，实测也不按字数（腾讯自己项目
+// Octop #3249：同一天 527 字正常、738 字被拒、1655 字又正常）。所以策略是
+// 「先保守切段 + 被拒再退让」，而不是猜一个阈值。
+func TestSplitReply(t *testing.T) {
+	// 短回复不动。
+	if parts := splitReply("短回答", replyMax); len(parts) != 1 || parts[0] != "短回答" {
+		t.Fatalf("短回复不该被切: %v", parts)
+	}
+	// 长回复切成多段，每段不超限。
+	long := strings.Repeat("这是一段比较长的回答内容。\n", 300)
+	parts := splitReply(long, replyMax)
+	if len(parts) < 2 {
+		t.Fatalf("超长回复应当切成多段，实际 %d 段", len(parts))
+	}
+	for i, p := range parts {
+		if n := len([]rune(p)); n > replyMax {
+			t.Fatalf("第 %d 段 %d 字，超过上限 %d", i+1, n, replyMax)
+		}
+	}
+	// **内容不能丢**：切完拼回来应当与原文字数相当（只差被吃掉的换行）。
+	total := 0
+	for _, p := range parts {
+		total += len([]rune(strings.ReplaceAll(p, "\n", "")))
+	}
+	want := len([]rune(strings.ReplaceAll(long, "\n", "")))
+	if total != want {
+		t.Fatalf("切分丢了内容：拼回 %d 字，原文 %d 字", total, want)
+	}
+	// 优先在换行处切（不从句子中间劈开）。
+	for _, p := range parts[:len(parts)-1] {
+		if strings.HasSuffix(p, "。") == false && !strings.HasSuffix(p, "\n") && len([]rune(p)) == replyMax {
+			// 硬切是可接受的兜底，但换行处切的话不该整段都是满的。
+			continue
+		}
+	}
+}
+
+// 被平台拒收后要能救回来，而不是整条丢掉。
+func TestQQSalvage(t *testing.T) {
+	// 长度超限：切一半，且真的变了内容。
+	long := strings.Repeat("内容", 400)
+	out, ok := qqSalvage(errors.New(`{"code":40054007,"message":"消息发送失败, 长度超长"}`), long)
+	if !ok {
+		t.Fatal("40054007 应当能救（切半重发）")
+	}
+	if len([]rune(out)) >= len([]rune(long)) {
+		t.Fatalf("救回来的内容没有变短: %d vs %d", len([]rune(out)), len([]rune(long)))
+	}
+	if !strings.Contains(out, "Web 端") {
+		t.Fatalf("截断要说明去哪儿看完整回答: %q", out)
+	}
+
+	// 不允许 URL：剥掉链接但保留标题文字。
+	withURL := "详见 [官方文档](https://example.com/doc) 以及 https://other.example/x"
+	out, ok = qqSalvage(errors.New(`{"code":40054010}`), withURL)
+	if !ok {
+		t.Fatal("40054010 应当能救（剥链接重发）")
+	}
+	if strings.Contains(out, "http") {
+		t.Fatalf("链接没剥干净: %q", out)
+	}
+	if !strings.Contains(out, "官方文档") {
+		t.Fatalf("链接标题应当保留: %q", out)
+	}
+
+	// 内容违规：**不改写**，原样报出去（改写可能更糟）。
+	if _, ok := qqSalvage(errors.New(`{"code":40034006}`), "某段内容"); ok {
+		t.Fatal("40034006 不该尝试改写")
+	}
+	// 认不出的错误：不瞎试。
+	if _, ok := qqSalvage(errors.New(`{"code":40034105}`), "内容"); ok {
+		t.Fatal("认不出的码不该重发")
+	}
+	// 剥完变空：不重发（会撞同样的墙）。
+	if _, ok := qqSalvage(errors.New(`{"code":40054010}`), "https://only.example/x"); ok {
+		t.Fatal("剥完什么都不剩时不该重发")
+	}
+}

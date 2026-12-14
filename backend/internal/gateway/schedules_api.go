@@ -565,12 +565,28 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 	if !ok {
 		return "", errors.New("会话启动后不可用")
 	}
+	// 发话**之前**取游标：轮末 IM 推送要从这一行之后读答案。
+	//
+	// 与 Web 端那条（`ws.go` 的 prompt 分支）同一个理由：只在这条对话绑定过聊天
+	// 时才取，否则白扫一遍转录。**定时任务也要推**——用户在 QQ 里让机器人建了个
+	// 定时巡检，结果当然该回 QQ，而不是只在 Web 端躺着。
+	botSince := 0
+	if s.boundToBotChat(id) {
+		botSince = s.answerTailFor(id)
+	}
 	if err := sess.Prompt(t.Prompt); err != nil {
 		return "", err
 	}
 	// 气泡：任务投递的那句话也要出现在正开着这条对话的界面上。少了它，界面只看到
 	// 模型凭空开始回答，而且没有 user 条目就不切轮（见 broadcastPromptEchoText）。
 	s.broadcastPromptEchoText(sess.CurrentID(), t.Prompt, nil)
+	// 轮末把回答推回绑定的 IM 聊天（没绑定就什么都不做）。
+	//
+	// **必须在 Prompt 之后**：投递失败时不该留下一条待推送（否则下一轮结束会把
+	// 这一轮的答案当成本轮的推出去）。
+	if s.d.BotsSupervisor != nil {
+		s.d.BotsSupervisor.PushTurnEnd(id, botSince)
+	}
 	// 这条会话的回合结束后要再通知一次面板：它多半没人打开，而标题（转录首条消息）、
 	// live/state 都只在 GET /api/conversations 里现算。见 NoteSessionState。
 	s.watchPendingTurn(id, pendingTurn{

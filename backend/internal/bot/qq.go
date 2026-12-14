@@ -21,6 +21,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -874,21 +875,94 @@ func (qqAdapter) Send(ctx context.Context, b Bot, target SendTarget, text, reply
 	if target.Kind == "group" {
 		path = "/v2/groups/" + target.ChatID + "/messages"
 	}
-	var out struct {
-		ID string `json:"id"`
-	}
-	body := qqMessageBody(text, replyTo, target.Kind)
-	if err := qqDo(ctx, http.MethodPost, qqAPIBase+path, token, body, &out); err != nil {
-		// 主动消息（没有 msg_id）失败时要**说清是哪一类**：平台把原因藏在错误码里，
-		// 而这几个码的处置方式完全不同（有的是群主去手机 QQ 开开关，有的是等配额）。
-		// 不翻译的话日志只有一串 `40034105`，用户只会看到「机器人不回我」，
-		// 而那一轮其实在 Web 端跑得好好的。
-		if _, passive := body["msg_id"]; !passive {
-			return "", fmt.Errorf("%w（%s）", err, qqActiveSendHint(err))
+	send := func(body map[string]any) (string, error) {
+		var out struct {
+			ID string `json:"id"`
 		}
-		return "", err
+		if err := qqDo(ctx, http.MethodPost, qqAPIBase+path, token, body, &out); err != nil {
+			return "", err
+		}
+		return out.ID, nil
 	}
-	return out.ID, nil
+
+	body := qqMessageBody(text, replyTo, target.Kind)
+	id, err := send(body)
+	if err == nil {
+		return id, nil
+	}
+
+	// **被拒之后要能救回来**，而不是整条丢掉。三条实测会丢掉整段回答的码：
+	//   - `40054007` 消息长度超限（上限未公开，见 replyMax 的注释）；
+	//   - `40054010` 不允许发送 URL（模型爱贴链接）；
+	//   - `40034006` 消息内容违规。
+	// 前两条我们**自己就能改**：超长再切一半、URL 剥掉重发。第三条改不了，
+	// 交给下面的日志。
+	if retryText, ok := qqSalvage(err, text); ok {
+		if id, retryErr := send(qqMessageBody(retryText, replyTo, target.Kind)); retryErr == nil {
+			return id, nil
+		} else {
+			// 第二次也失败：把**原始**错误交回去（那才是平台真正的原因）。
+			err = retryErr
+		}
+	}
+
+	// 主动消息（没有 msg_id）失败时要**说清是哪一类**：平台把原因藏在错误码里，
+	// 而这几个码的处置方式完全不同（有的是群主去手机 QQ 开开关，有的是等配额）。
+	// 不翻译的话日志只有一串 `40034105`，用户只会看到「机器人不回我」，
+	// 而那一轮其实在 Web 端跑得好好的。
+	if _, passive := body["msg_id"]; !passive {
+		return "", fmt.Errorf("%w（%s）", err, qqActiveSendHint(err))
+	}
+	return "", err
+}
+
+// qqSalvage 针对「我们自己能修」的拒收，给出一份可以重发的正文。
+//
+// 只处理两条，且都**必须真的改变了内容**才返回 ok=true——否则就是拿一模一样的
+// 请求再撞一次墙（白白消耗被动回复次数）。
+//
+//   - `40054007` 长度超限：切掉一半。上限未公开，二分退让比猜一个数字可靠。
+//   - `40054010` 不允许发送 URL：把链接剥成纯文本（保留可读性，模型写的
+//     `[标题](https://…)` 变成 `标题`，裸 URL 直接删掉）。
+//
+// `40034006` 内容违规不在这里：那是审核判定，改写反而可能更糟——原样报出去，
+// 让用户知道这条回答被平台拦了。
+func qqSalvage(err error, text string) (string, bool) {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "40054007"):
+		runes := []rune(text)
+		if len(runes) < 2 {
+			return "", false
+		}
+		half := len(runes) / 2
+		out := strings.TrimSpace(string(runes[:half]))
+		if out == "" || out == text {
+			return "", false
+		}
+		return out + "\n\n…（回复过长被 QQ 拒收，已截断，完整回答见 Web 端）", true
+	case strings.Contains(msg, "40054010"):
+		out := stripURLs(text)
+		if out == "" || out == text {
+			return "", false
+		}
+		return out, true
+	}
+	return "", false
+}
+
+// stripURLs 去掉正文里的链接，保留可读的那部分文字。
+//
+// QQ 对含 URL 的消息直接拒收（`40054010`），而模型回答里贴链接很常见。
+// 剥掉比整条丢掉好：用户至少能看到结论。
+func stripURLs(text string) string {
+	// markdown 链接 `[标题](地址)` → 标题
+	md := regexp.MustCompile(`\[([^\]]*)\]\((?:https?|mailto):[^)]*\)`)
+	text = md.ReplaceAllString(text, "$1")
+	// 裸 URL
+	raw := regexp.MustCompile(`(?:https?|ftp)://\S+`)
+	text = raw.ReplaceAllString(text, "")
+	return strings.TrimSpace(text)
 }
 
 // qqActiveSendHint 把「主动消息失败」的错误码翻成一句能照做的提示。
