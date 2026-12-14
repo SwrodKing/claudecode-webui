@@ -58,6 +58,17 @@ export type WireEventKind =
    * 对齐 DSH 的 `api-session/status`。
    */
   | "conversation.state"
+  /**
+   * 系统通道：某条对话**还在跑的后台活**个数变了（`{id, agents, jobs}`）。
+   *
+   * 与 `conversation.state` 分开，正因为 `state` 回答不了这件事：主任务把活交给
+   * 后台子代理之后 CLI 会把主会话标回 `ready`，`state` 一路都是 ready——侧栏那一行
+   * 于是在子代理还干着活的时候显示「空闲」，转圈永远不出现。`live` 同样不行
+   * （子代理跑在主会话的同一个进程里）。
+   *
+   * 频率天然很低（一个后台任务起、停各一次），且后端已按「计数真的变了」去重。
+   */
+  | "conversation.agents"
   /** 系统通道：被盯住的那个仓库快照变了（git.watch 之后由后端推）。 */
   | "git.changed"
   /**
@@ -904,6 +915,19 @@ export interface ConversationInfo {
    * 实时变化由系统通道的 `session.attention` 补。
    */
   pending?: number;
+  /**
+   * 这条对话此刻**还在跑**的后台活个数：`agents` 是子代理、`jobs` 是后台命令 / MCP 调用。
+   *
+   * **侧栏那一行的转圈不能只看 `state`**：主任务把活交给后台子代理之后 CLI 会把主
+   * 会话标回 `ready`，`state` 于是一路都是 ready——界面上写着「空闲」，而子代理还在
+   * 干活。`live` 也区分不出来：子代理跑在主会话的同一个进程里。
+   *
+   * 口径与后端 `session.ArchiveBlockers` 的两档、以及 `localArchiveBlockers` 一致
+   * （`local_agent` 是子代理，其余是后台活，`ambient` 不算）。实时变化由系统通道的
+   * `conversation.agents` 补。
+   */
+  agents?: number;
+  jobs?: number;
   /**
    * 非空表示这条是「被 `/clear` 取代的旧历史」，值是清空之后的新对话 id。
    *

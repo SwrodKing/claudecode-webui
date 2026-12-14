@@ -7,6 +7,49 @@ import (
 	"ccweb/backend/internal/agent/protocol"
 )
 
+// TaskCounts 是「这条会话此刻还有几个后台活在跑」。
+//
+// 与 `LiveTasks()` 的区别是**只数、不带身份**：侧栏那一行要知道的是「还要不要转圈」，
+// 它没有会话通道、拿不到那份完整清单（见 `ActivityCounts`）。
+//
+// 口径与 `ArchiveBlockers` 里那两档完全一致（`local_agent` → 子代理，其余 →
+// 后台操作，`ambient` 不算），也与前端 `lib/conversations.localArchiveBlockers` 一致：
+// 同一个数在三处给出的结论必须相同，否则「归档时提示有 1 个子代理」而「侧栏说空闲」。
+type TaskCounts struct {
+	// Agents 是子代理（`local_agent`）。
+	Agents int `json:"agents"`
+	// Jobs 是其余后台任务（后台命令 / MCP 调用）。
+	Jobs int `json:"jobs"`
+}
+
+// ActivityCounts 返回此刻还在跑的后台活有几项。
+//
+// **侧栏那一行要用它**（网关随列表下发、变化时推单行 `conversation.agents`）：
+// 主任务把活交给后台子代理之后 CLI 会把主会话标回 `ready`——只看 `state` 的话
+// 侧栏那一行在子代理还干着活的时候显示「空闲」，运行中的转圈永远不出现。
+// 而子代理跑在主会话的进程里，`live` 也回答不了这件事。
+func (s *Session) ActivityCounts() TaskCounts {
+	s.taskMu.Lock()
+	defer s.taskMu.Unlock()
+	return s.countsLocked()
+}
+
+// countsLocked 是 ActivityCounts 的无锁版本（调用方已持 taskMu）。
+func (s *Session) countsLocked() TaskCounts {
+	var out TaskCounts
+	for _, ref := range s.tasks {
+		if ref.Ambient {
+			continue
+		}
+		if ref.TaskType == "local_agent" {
+			out.Agents++
+			continue
+		}
+		out.Jobs++
+	}
+	return out
+}
+
 // LiveTasks 返回还没结束的后台任务（task_id ↔ tool_use_id），按启动顺序。
 //
 // 只给「重连/中途加入的连接」用：前端从消息流现算列表，但 task_id 只在实时的
@@ -141,12 +184,15 @@ func (s *Session) noteTaskEvent(raw json.RawMessage) {
 		msg.Patch.Status != "" && msg.Patch.Status != "running"
 	if done {
 		s.taskMu.Lock()
+		before := s.countsLocked()
 		delete(s.tasks, msg.TaskID)
 		// taskOrder 里那条也要摘掉：留着的话同一个 id 会在下次 task_started 时被
 		// 当成「已存在」而不追加、却在 LiveTasks 里被遍历两次（map 查得到就发两份），
 		// 界面上的后台操作会凭空多出一条同名条目。
 		s.taskOrder = removeTaskID(s.taskOrder, msg.TaskID)
+		after := s.countsLocked()
 		s.taskMu.Unlock()
+		s.noteAgentCountChange(before, after)
 		return
 	}
 	// **已经结束过的任务不能被后续的 task_progress / task_updated 复活**：
@@ -158,6 +204,7 @@ func (s *Session) noteTaskEvent(raw json.RawMessage) {
 		s.taskMu.Unlock()
 		return
 	}
+	before := s.countsLocked()
 	if _, dup := s.tasks[msg.TaskID]; !dup {
 		s.taskOrder = append(s.taskOrder, msg.TaskID)
 	}
@@ -187,7 +234,29 @@ func (s *Session) noteTaskEvent(raw json.RawMessage) {
 		ref.Background = *msg.Patch.Background
 	}
 	s.tasks[msg.TaskID] = ref
+	after := s.countsLocked()
 	s.taskMu.Unlock()
+	s.noteAgentCountChange(before, after)
+}
+
+// noteAgentCountChange 在**还在跑的后台活**数量变化时抛一条 `session.agents`。
+//
+// 侧栏那一行（以及「别的设备上」那一行）靠它把转圈点上 / 收掉：主任务把活交给后台
+// 子代理之后 CLI 会把主会话标回 `ready`，这时 `session.state` 一路都是 ready，
+// 界面只看状态就会显示「空闲」——而子代理还在干活。
+//
+// **只在计数真的变了才发**：`task_progress` 与不带状态变化的 `task_updated` 每秒都可能
+// 到几条，无条件发等于给所有在线连接刷屏（`state` 那条靠 `setState` 去重，这里同理）。
+// 载荷只有计数：身份与可中止入口仍走会话通道的 `session.snapshot`（`LiveTasks`）。
+func (s *Session) noteAgentCountChange(before, after TaskCounts) {
+	if before == after {
+		return
+	}
+	s.emitData(KindSessionAgents, map[string]any{
+		"id":     s.CurrentID(),
+		"agents": after.Agents,
+		"jobs":   after.Jobs,
+	})
 }
 
 // removeTaskID 从顺序表里摘掉一个 id（保持其余顺序）。

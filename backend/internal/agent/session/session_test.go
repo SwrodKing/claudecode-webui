@@ -1900,6 +1900,62 @@ func TestLiveTasksNoDuplicateAfterRestart(t *testing.T) {
 	}
 }
 
+// 主任务收尾（ready）之后子代理还在跑时，侧栏那一行要能知道「还有活在跑」——
+// 只看 `state` 会显示「空闲」。所以任务表变化要抛一条 `session.agents`（计数），
+// 而且**只在计数真的变了时**抛：`task_progress` 每秒都可能来几条。
+func TestTaskEventsBroadcastActivityCounts(t *testing.T) {
+	sess, fc, rec := startSession(t)
+	defer sess.Close()
+
+	fc.send(map[string]any{
+		"type": "system", "subtype": "task_started", "task_id": "agent-1",
+		"tool_use_id": "toolu_01", "task_type": "local_agent", "description": "审查",
+	})
+	ev, ok := rec.wait(KindSessionAgents, 2*time.Second)
+	if !ok {
+		t.Fatal("task_started 应抛一条 session.agents")
+	}
+	var payload struct {
+		ID     string `json:"id"`
+		Agents int    `json:"agents"`
+		Jobs   int    `json:"jobs"`
+	}
+	if err := json.Unmarshal(ev.Data, &payload); err != nil {
+		t.Fatalf("载荷不是合法 JSON: %s", err)
+	}
+	if payload.Agents != 1 || payload.Jobs != 0 || payload.ID != "s1" {
+		t.Fatalf("载荷 = %+v", payload)
+	}
+
+	// 不带状态变化的进度帧不该再抛一条（否则每个在线连接都被刷屏）。
+	before := rec.count(KindSessionAgents)
+	fc.send(map[string]any{"type": "system", "subtype": "task_progress", "task_id": "agent-1"})
+	time.Sleep(100 * time.Millisecond)
+	if got := rec.count(KindSessionAgents); got != before {
+		t.Fatalf("计数没变时不该再抛：%d → %d", before, got)
+	}
+
+	// 子代理结束：回落成 0，别的设备据此收掉转圈。
+	fc.send(map[string]any{
+		"type": "system", "subtype": "task_notification", "task_id": "agent-1", "status": "completed",
+	})
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if ev, ok := rec.last(KindSessionAgents); ok {
+			payload = struct {
+				ID     string `json:"id"`
+				Agents int    `json:"agents"`
+				Jobs   int    `json:"jobs"`
+			}{}
+			if err := json.Unmarshal(ev.Data, &payload); err == nil && payload.Agents == 0 {
+				return
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("子代理结束后应抛一条 agents=0 的 session.agents，实际 %+v", rec.count(KindSessionAgents))
+}
+
 // waitTasks 等任务表的条数变成 want。
 func waitTasks(t *testing.T, sess *Session, want int) {
 	t.Helper()

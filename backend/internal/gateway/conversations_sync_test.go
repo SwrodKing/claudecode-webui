@@ -690,3 +690,82 @@ func TestClosedStateReportsNotLive(t *testing.T) {
 		t.Fatalf("closed 应报 live:false，得到 %+v", payload)
 	}
 }
+
+// 侧栏那一行判「要不要转圈」不能只看 state：主任务把活交给后台子代理之后 CLI 就把
+// 主会话标回 ready 了，而列表里那一行的状态只在 `GET /api/conversations` 里现算——
+// 不带 agents/jobs 的话别的设备会显示「空闲」，子代理却还在干活（用户报过）。
+func TestListConversationsCarriesBackgroundActivity(t *testing.T) {
+	srv, mgr, _, id := newSyncFixture(t)
+	live := startLiveSession(t, id)
+	defer live.sess.Close()
+	// 用真会话替掉 fixture 里那个空壳：ActivityCounts 读的是它自己的任务表。
+	_ = mgr.sessions[id].Close()
+	mgr.sessions[id] = live.sess
+
+	// 后台子代理（local_agent）算 agents；后台命令算 jobs；ambient 不算活动。
+	live.send(t, `{"type":"system","subtype":"task_started","task_id":"agent-1","tool_use_id":"toolu_1","task_type":"local_agent"}`)
+	live.send(t, `{"type":"system","subtype":"task_started","task_id":"bash-1","tool_use_id":"toolu_2","task_type":"local_bash"}`)
+	live.send(t, `{"type":"system","subtype":"task_started","task_id":"amb-1","task_type":"local_agent","ambient":true}`)
+
+	deadline := time.Now().Add(2 * time.Second)
+	var got struct {
+		Agents int `json:"agents"`
+		Jobs   int `json:"jobs"`
+	}
+	for time.Now().Before(deadline) {
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/conversations", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("列表失败 %d: %s", rec.Code, rec.Body.String())
+		}
+		var body struct {
+			Conversations []struct {
+				ID     string `json:"id"`
+				Agents int    `json:"agents"`
+				Jobs   int    `json:"jobs"`
+			} `json:"conversations"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range body.Conversations {
+			if c.ID == id {
+				got.Agents, got.Jobs = c.Agents, c.Jobs
+			}
+		}
+		if got.Agents == 1 && got.Jobs == 1 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("列表里的后台活计数 = %+v，want agents=1 jobs=1", got)
+}
+
+// 「后台活在跑」的变化要走系统通道的单行 `conversation.agents`：`conversation.state`
+// 表达不了这件事（主会话早已 ready），而走整份列表刷新又太贵。
+func TestBackgroundActivityBroadcastsSingleRow(t *testing.T) {
+	srv, _, _, id := newSyncFixture(t)
+	rec := &recClient{}
+	srv.d.Hub.Subscribe(systemTopic, rec)
+
+	srv.BroadcastConversationAgents(id, 1, 0)
+
+	events := rec.take()
+	if countKind(events, "conversation.agents") != 1 {
+		t.Fatalf("应推 1 条 conversation.agents，得到 %+v", events)
+	}
+	if n := countKind(events, "conversations.changed"); n != 0 {
+		t.Fatalf("单行推送不该顺带推整份列表，得到 %d 条", n)
+	}
+	var payload struct {
+		ID     string `json:"id"`
+		Agents int    `json:"agents"`
+		Jobs   int    `json:"jobs"`
+	}
+	if err := json.Unmarshal(events[0].Data, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.ID != id || payload.Agents != 1 || payload.Jobs != 0 {
+		t.Fatalf("载荷 = %+v", payload)
+	}
+}

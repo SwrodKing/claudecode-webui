@@ -78,6 +78,17 @@ const (
 	// 上层据此落到 `<session>/interjections.jsonl`，回放时再取回。
 	// 前端不认识这个 kind（落到 applyEvent 的 default 分支忽略），它只给装配层用。
 	KindInterjection = "session.interjection"
+	// KindSessionAgents 表示「这条会话还有几个后台活在跑」变了
+	// （见 Session.ActivityCounts）。`data` 是 `{id, agents, jobs}`。
+	//
+	// 为什么要单独一条：主任务把活交给后台子代理之后 CLI 就把主会话标回 ready 了，
+	// `session.state` 一路都是 ready——侧栏那一行只看状态就会在子代理还干着活的时候
+	// 显示「空闲」，运行中的转圈永远不出现。而 `live` 也不行：子代理跑在主会话的
+	// **同一个进程**里，进程活着不代表这一轮还在跑。
+	//
+	// 前端不认这个 kind（落到 applyEvent 的 default 分支忽略）；装配层据此推一条
+	// 系统通道的单行 `conversation.agents`，没打开这条对话的设备也能把侧栏对齐。
+	KindSessionAgents = "session.agents"
 )
 
 // emitData 把一个结构体编成 Event 交给上层；编码失败时降级为纯文本错误事件。

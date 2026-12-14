@@ -99,22 +99,15 @@ func (s *Session) ArchiveBlockers() []ArchiveBlocker {
 	if n := len(s.PendingPermissions()); n > 0 {
 		out = append(out, ArchiveBlocker{Kind: "permission", Count: n})
 	}
-	agents, jobs := 0, 0
-	for _, ref := range s.LiveTasks() {
-		if ref.Ambient {
-			continue
-		}
-		if ref.TaskType == "local_agent" {
-			agents++
-			continue
-		}
-		jobs++
+	counts := s.ActivityCounts()
+	// 口径只在 `TaskCounts` 一处（`ambient` 不算、`local_agent` 是子代理）：这里与
+	// 侧栏那行（`ActivityCounts`）、前端 `lib/conversations.localArchiveBlockers`
+	// 读的必须是同一个判断。
+	if counts.Agents > 0 {
+		out = append(out, ArchiveBlocker{Kind: "subagent", Count: counts.Agents})
 	}
-	if agents > 0 {
-		out = append(out, ArchiveBlocker{Kind: "subagent", Count: agents})
-	}
-	if jobs > 0 {
-		out = append(out, ArchiveBlocker{Kind: "job", Count: jobs})
+	if counts.Jobs > 0 {
+		out = append(out, ArchiveBlocker{Kind: "job", Count: counts.Jobs})
 	}
 	return out
 }

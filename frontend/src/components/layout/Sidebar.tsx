@@ -401,6 +401,11 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
   /**
    * 一行的状态标记：行上画点、悬浮卡里写文案，两处必须是同一口径。
    * （卡片在对话区域里，不再让原生的 title 提示单独再报一次状态。）
+   *
+   * **`agents` / `jobs` 不能漏**：主任务把活交给后台子代理之后 `state` 就回到
+   * `ready` 了，只看状态的话子代理还干着活的那一段侧栏显示「空闲」、转圈永远不出现
+   * （用户报过）。口径在 `conversationStatus` / `conversationRunning`，与后端
+   * `session.ArchiveBlockers` 那两档同一份。
    */
   const statusOf = (c: ConversationInfo): ConversationStatus => {
     const liveState = c.live ? (states[c.id] ?? c.state ?? "ready") : "";
@@ -410,6 +415,8 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
       pending: Math.max(perms[c.id]?.length ?? 0, attention[c.id] ?? 0),
       live: c.live,
       state: liveState,
+      agents: c.agents,
+      jobs: c.jobs,
       done: Boolean(doneIds[c.id]),
     });
   };

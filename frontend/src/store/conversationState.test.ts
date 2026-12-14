@@ -114,3 +114,66 @@ describe("conversation.state", () => {
     });
   });
 });
+
+describe("conversation.agents", () => {
+  beforeEach(() => {
+    gate = null;
+    listReply = [];
+    useAppStore.setState({
+      conversations: [conv("a"), conv("b")],
+      states: { a: "ready", b: "ready" },
+      sessions: [],
+      items: {},
+      conns: {},
+      error: null,
+    });
+  });
+
+  // 用户报的「主对话已停止，子代理还在跑，左边的转圈没有出现」：主任务收尾之后
+  // `state` 是 ready，只有这件事能说明「还有活在跑」。
+  it("只改那一行的 agents/jobs，别的对话不受影响", () => {
+    useAppStore.getState().applyEvent("", {
+      kind: "conversation.agents",
+      data: { id: "a", agents: 2, jobs: 0 },
+    });
+    const list = useAppStore.getState().conversations;
+    expect(list.find((c) => c.id === "a")).toMatchObject({ agents: 2, jobs: 0 });
+    expect(list.find((c) => c.id === "b")?.agents ?? 0).toBe(0);
+    // 状态没被动过：这条只回答「还有几个后台活在跑」，不是状态机。
+    expect(useAppStore.getState().states.a).toBe("ready");
+  });
+
+  it("缺 id 的帧直接丢掉；缺计数按 0 算（「都跑完了」）", () => {
+    const before = useAppStore.getState().conversations;
+    useAppStore.getState().applyEvent("", { kind: "conversation.agents", data: { agents: 1 } });
+    expect(useAppStore.getState().conversations).toBe(before);
+
+    useAppStore.getState().applyEvent("", {
+      kind: "conversation.agents",
+      data: { id: "a", agents: 1 },
+    });
+    useAppStore.getState().applyEvent("", { kind: "conversation.agents", data: { id: "a" } });
+    expect(useAppStore.getState().conversations.find((c) => c.id === "a")).toMatchObject({
+      agents: 0,
+      jobs: 0,
+    });
+  });
+
+  it("请求发出之后才到的推送不能被列表快照盖回 0", async () => {
+    // 与 `conversation.state` 同一个坑：列表在发出那一刻就算好了，回来时会把刚点上的
+    // 转圈抹掉——那一行于是显示「空闲」，而子代理还在干活。
+    listReply = [conv("a", { agents: 0 })];
+    let release = () => {};
+    gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const pendingRefresh = useAppStore.getState().refreshConversations();
+    useAppStore.getState().applyEvent("", {
+      kind: "conversation.agents",
+      data: { id: "a", agents: 1, jobs: 0 },
+    });
+    release();
+    await pendingRefresh;
+    expect(useAppStore.getState().conversations.find((c) => c.id === "a")).toMatchObject({ agents: 1 });
+  });
+});

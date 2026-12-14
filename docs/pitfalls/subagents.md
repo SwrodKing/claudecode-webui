@@ -203,6 +203,13 @@
   收着的）。真源是**主消息流里那张 Agent 卡片**的 `subagent.status`（实时的 `task_*` 与
   回放的 `<task-notification>` / `settleSubagents` 都折在它上面）；卡片不存在时按
   「不在跑」算——历史对话里点开的子代理本来就已经结束了。
+- **侧栏那一行的「还在跑」也不是主会话状态**：主任务收尾之后 `state` 就是 `ready`，
+  而子代理还在干活——只看状态的侧栏会显示「空闲」，运行中的转圈永远不出现（用户报的
+  「主对话已停止，子代理还在跑，左边的转圈没有出现」）。计数来自后端
+  `session.ActivityCounts()`（`local_agent` → agents，其余 → jobs，`ambient` 不算），
+  随列表下发、变化时推系统通道单行 `conversation.agents`，前端判据在
+  `lib/conversations.conversationRunning`。**`live` 也不能用来判**：子代理跑在主会话
+  的同一个进程里。详见 [conversations-sync.md](./conversations-sync.md) 那条。
 - **子代理卡片的状态只认 `subagent.status`，不看 `item.result`**（`lib/subagents`
   的 `subagentStatusOf`）：后台子代理的 `tool_result` 只是**启动回执**
   （`Async agent launched successfully.` + `agentId:`，没有 `<usage>`），非空只说明

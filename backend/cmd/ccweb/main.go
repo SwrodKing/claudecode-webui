@@ -331,6 +331,19 @@ func main() {
 		switch ev.Kind {
 		case session.KindSessionState:
 			srv.NoteSessionState(sid, ev.Data)
+		case session.KindSessionAgents:
+			// 「这条对话还有几个后台活在跑」变了：推一条单行到系统通道，没打开这条
+			// 对话的设备也能把侧栏那一行对齐（转圈点上 / 收掉）。
+			//
+			// 少了这一条，侧栏在「主任务已收尾、子代理还在跑」这段时间里显示「空闲」：
+			// 那时 `state` 是 ready，而子代理跑在主会话的同一个进程里，`live` 也不变。
+			var counts struct {
+				Agents int `json:"agents"`
+				Jobs   int `json:"jobs"`
+			}
+			if err := json.Unmarshal(ev.Data, &counts); err == nil {
+				srv.BroadcastConversationAgents(sid, counts.Agents, counts.Jobs)
+			}
 		case session.KindClosed:
 			srv.NoteSessionClosed(sid)
 			// 进程没了，挂起的审批一并不成立（`closed` 的会话事件只发给订阅者，

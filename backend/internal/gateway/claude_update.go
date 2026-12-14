@@ -94,6 +94,28 @@ func (s *Server) BroadcastConversationState(id, state string) {
 	s.d.Hub.Broadcast(systemTopic, WireEvent{Kind: "conversation.state", Data: data})
 }
 
+// BroadcastConversationAgents 推一条「某条对话还有几个后台活在跑」，只带 id 与计数。
+//
+// 与 `conversation.state` 分开的那条理由正是它要解决的问题：**主任务把活交给后台
+// 子代理之后 CLI 会把主会话标回 `ready`**，`state` 于是一路都是 ready——没打开这条
+// 对话的设备上，侧栏那一行会显示「空闲」，而子代理还在干活（用户报的就是这个：
+// 「主对话已停止，子代理还在跑，左边的转圈没出现」）。`live` 也区分不出来——子代理
+// 跑在主会话的同一个进程里。
+//
+// 走系统通道：`conversations.changed` 会让每个连接重扫一遍全部转录（NAS 上随对话数
+// 线性变贵），而这里只改一行。频率天然很低（一个后台任务起、停各一次），且会话侧
+// 已经按「计数真的变了」去重（见 `Session.noteAgentCountChange`）。
+func (s *Server) BroadcastConversationAgents(id string, agents, jobs int) {
+	if s.d.Hub == nil || id == "" {
+		return
+	}
+	payload, err := json.Marshal(map[string]any{"id": id, "agents": agents, "jobs": jobs})
+	if err != nil {
+		return
+	}
+	s.d.Hub.Broadcast(systemTopic, WireEvent{Kind: "conversation.agents", Data: payload})
+}
+
 // BroadcastSettingsChanged 推一条「设置变了，你们重新拉一次」。
 //
 // 与 `claude.update` 同一条系统通道、同样只带信号不带载荷：设置里有一部分是

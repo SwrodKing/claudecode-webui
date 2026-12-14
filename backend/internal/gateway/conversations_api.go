@@ -87,6 +87,21 @@ type conversationEntry struct {
 	// 带上这个数：前端刷新列表时就能把「哪几条在等」对齐一次，不必为此重扫转录。
 	// 实时变化由系统通道的 `session.attention` 补，见 BroadcastSessionAttention。
 	Pending int `json:"pending,omitempty"`
+	// Agents / Jobs 是这条对话**此刻还在跑的后台活**（子代理 / 后台命令与 MCP 调用）。
+	//
+	// **侧栏那一行的转圈要用它，不能只看 `state`**：主任务把活交给后台子代理之后
+	// CLI 会把主会话标回 `ready`，`state` 于是一路都是 ready——界面上写着「空闲」，
+	// 而子代理还在干活（用户报的「主对话已停止，子代理还在跑，左边的转圈没出现」）。
+	// `live` 也回答不了：子代理跑在主会话的**同一个进程**里。
+	//
+	// 口径与 `session.ArchiveBlockers` 的两档完全一致（`local_agent` 是子代理，
+	// 其余是后台活，`ambient` 不算），前端 `conversationStatus` 与
+	// `localArchiveBlockers` 读的也是同一个判断。
+	//
+	// 实时变化由 `session.agents` → 系统通道的 `conversation.agents` 单行推送补，
+	// 见 BroadcastConversationAgents。
+	Agents int `json:"agents,omitempty"`
+	Jobs   int `json:"jobs,omitempty"`
 	// Usage 是前端存的用量快照（上下文 / 缓存命中 / tok/s），重开对话时用来还原底部统计。
 	Usage json.RawMessage `json:"usage,omitempty"`
 	// SupersededBy 非空表示这条是「被 `/clear` 取代的旧历史」（指向清空后的新 id）。
@@ -249,6 +264,9 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 		// 与上面这一圈同一次加锁（`PendingPermissions` 拷一份切片）。
 		if sess, ok := s.d.Manager.Get(info.ID); ok {
 			e.Pending = len(sess.PendingPermissions())
+			// 还在跑的后台活：侧栏那一行判「要不要转圈」用它（见 Agents 的注释）。
+			counts := sess.ActivityCounts()
+			e.Agents, e.Jobs = counts.Agents, counts.Jobs
 		}
 	}
 

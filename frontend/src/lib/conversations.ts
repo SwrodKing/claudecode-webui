@@ -273,6 +273,33 @@ export function sessionRunning(
 
 export type ConversationStatus = "approval" | "ongoing" | "done" | "active" | "off";
 
+/**
+ * 这条对话此刻要不要画「进行中」的转圈。
+ *
+ * **不能只看 `state`**：主任务把活交给后台子代理之后，CLI 会把主会话标回 `ready`
+ * ——那时 `state` 一路都是 ready，界面上写着「空闲」，而子代理还在干活（用户报的
+ * 正是这个：「主对话已停止，子代理还在跑，左边的转圈没出现」）。`live` 也回答不了：
+ * 子代理跑在主会话的**同一个进程**里，进程活着不代表这一轮还在跑。
+ *
+ * 两个来源都是「还在跑」：
+ *   - `state` 是 busy / starting（含 `starting`：那一轮还没开始，不能先判成结束）；
+ *   - 还有后台活在跑：`agents`（子代理）或 `jobs`（后台命令 / MCP 调用）。
+ *
+ * 判据与后端的 `session.ActivityCounts` / `ArchiveBlockers` 同一份口径，也与
+ * `localArchiveBlockers` 一致——同一个事实在三处不能给出不同结论。
+ */
+export function conversationRunning(input: {
+  /** 进程状态：busy / starting / ready …（会话没在跑时无意义）。 */
+  state?: string;
+  /** 还没结束的子代理个数（后端 `task_type === "local_agent"`）。 */
+  agents?: number;
+  /** 还没结束的后台命令 / MCP 调用个数。 */
+  jobs?: number;
+}): boolean {
+  if (sessionRunning(input.state, undefined)) return true;
+  return (input.agents ?? 0) > 0 || (input.jobs ?? 0) > 0;
+}
+
 export function conversationStatus(input: {
   /** 该会话待处理的审批条数。 */
   pending: number;
@@ -280,11 +307,14 @@ export function conversationStatus(input: {
   live: boolean;
   /** 进程状态：busy / starting / ready …（live 为 false 时无意义）。 */
   state?: string;
+  /** 还没结束的子代理 / 后台命令个数（见 `conversationRunning`）。 */
+  agents?: number;
+  jobs?: number;
   /** 完成但用户还没看过。 */
   done: boolean;
 }): ConversationStatus {
   if (input.pending > 0) return "approval";
-  if (input.live && sessionRunning(input.state, undefined)) return "ongoing";
+  if (input.live && conversationRunning(input)) return "ongoing";
   if (input.done) return "done";
   return input.live ? "active" : "off";
 }

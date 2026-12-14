@@ -54,6 +54,26 @@
   - 别为单行推送往列表里**插空行**：`conversations.changed` 随后会带完整的一行
     （标题、消息数），凭一条状态先插一行「新对话」会让 `isNewChat` 把它当草稿。
     前端把这类推送记进 `conversationPatches`，等列表回包落地时再叠。
+- **`state` 回答不了「还有活在跑」——第四条单行推送 `conversation.agents`**：
+  主任务把活交给后台子代理之后 **CLI 会把主会话标回 `ready`**，于是 `state` 一路都是
+  ready，`live` 也不变（子代理跑在主会话的**同一个进程**里）。侧栏那一行只看
+  `conversationStatus(state)` 就会在子代理还干着活的时候显示「空闲」，运行中的
+  转圈永远不出现——用户报的原话就是「主对话已停止，子代理还在跑，对话左边的转圈
+  没有出现」。
+  - 计数口在 `session.ActivityCounts()`（`TaskCounts{Agents, Jobs}`）：`local_agent`
+    是子代理、其余后台任务是 jobs、`ambient` 不算。**这一份同时喂三处**——
+    `ArchiveBlockers` 的 `subagent` / `job` 两档、列表下发的 `agents` / `jobs`、
+    前端 `conversationStatus` 的判据。三处各写一遍必然漂移（「归档时说有 1 个子代理」
+    而「侧栏说空闲」）。
+  - 推送链：`noteTaskEvent` 在**计数真的变了**时抛 `session.agents`（去重很要紧，
+    `task_progress` 每秒都可能来几条）→ 装配层 → 系统通道单行
+    `conversation.agents {id, agents, jobs}` → 前端写那一行 + `conversationPatches`。
+    与 `conversation.state` 同一条取舍：只改一行、必须盖过在途的列表快照。
+  - 前端判据收在 `lib/conversations.conversationRunning`（`state` 忙/正在起 **或**
+    `agents`/`jobs` 非零），**不要**在各处再写一遍 `state === "busy"`。
+    它**不等于** `sessionRunning`：后者回答的是「这一轮在不在跑」（决定收起行、
+    计时行），子代理跑着时那一轮确实是结束的；而侧栏问的是「这条对话还有没有活在跑」。
+    两者别合并——合并了会把结尾的回合重新判成没收尾。
 - **单行推送必须盖过在途的列表快照**（前端 `conversationPatches`，与 `attentionAt`
   同一个问题、同一套解法）。`GET /api/conversations` 在 NAS 上要重扫全部转录、慢到
   一两秒，而它在**请求发出那一刻**就算好了 live/state：这期间后端推来「这条开始跑了」，

@@ -157,7 +157,12 @@
   `conversation.mode`）。只做整份刷新的话，**第二轮及以后的回合开始时别的设备收不到
   任何通知**——侧栏那一行不转圈，用户得手动刷新（踩过）。单行推送还必须盖过在途的
   列表快照（`conversationPatches`），否则旧快照回来会把刚写上的 `busy` 盖回 `ready`。
-  见坑库 conversations-sync。
+  **`state` 回答不了「还有活在跑」**：主任务把活交给后台子代理之后 CLI 就把主会话标回
+  `ready` 了，而 `live` 也不变（子代理跑在同一个进程里）。所以还有第四条单行推送
+  `conversation.agents`（计数来自 `session.ActivityCounts`，与 `ArchiveBlockers`
+  那两档同一份口径），前端判据收在 `lib/conversations.conversationRunning`——
+  它**不等于** `sessionRunning`（后者回答「这一轮在不在跑」），别合并。
+  见坑库 conversations-sync / subagents。
 - **模型 / 提供商 / 推理档位 / 权限档位 / 会话模式都是逐对话的**，重开任何已有对话都读
   `conversations.json` 里的记录，不能回落全局默认。见坑库 session-modes / sandbox。
 

@@ -6,6 +6,7 @@ import {
   belongs,
   conversationStatus,
   conversationTime,
+  conversationRunning,
   latestConversation,
   localArchiveBlockers,
   pinnedFirst,
@@ -169,6 +170,29 @@ describe("conversationStatus", () => {
 
   it("进程已经不在时，残留的完成标记仍然显示绿点", () => {
     expect(conversationStatus({ pending: 0, live: false, done: true })).toBe("done");
+  });
+
+  // 用户报的「主对话已停止，子代理还在跑，左边的转圈没出现」：主任务把活交给后台
+  // 子代理之后 CLI 把主会话标回 `ready`，`state` 于是回答不了「还在跑」这件事。
+  it("主任务已 ready、后台子代理还在跑：仍然算进行中", () => {
+    expect(conversationStatus({ ...base, agents: 1 })).toBe("ongoing");
+    // 后台命令 / MCP 调用同理——它们也是「这条对话还有活在跑」。
+    expect(conversationStatus({ ...base, jobs: 2 })).toBe("ongoing");
+    // 两个都为零时回到「活跃但空闲」（行上不画点）。
+    expect(conversationStatus({ ...base, agents: 0, jobs: 0 })).toBe("active");
+    // 进程都没了就不该再转圈：agents 只可能是残留。
+    expect(conversationStatus({ pending: 0, live: false, state: undefined, agents: 1, done: false })).toBe("off");
+  });
+});
+
+describe("conversationRunning", () => {
+  it("状态忙或还有后台活在跑，都算在跑", () => {
+    expect(conversationRunning({ state: "busy" })).toBe(true);
+    expect(conversationRunning({ state: "starting" })).toBe(true);
+    expect(conversationRunning({ state: "ready", agents: 1 })).toBe(true);
+    expect(conversationRunning({ state: "ready", jobs: 1 })).toBe(true);
+    expect(conversationRunning({ state: "ready" })).toBe(false);
+    expect(conversationRunning({})).toBe(false);
   });
 });
 

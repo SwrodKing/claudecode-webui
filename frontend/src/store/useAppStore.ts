@@ -1313,6 +1313,9 @@ function openSystemChannel(): void {
         ev.kind === "conversations.changed" ||
         ev.kind === "conversation.title" ||
         ev.kind === "conversation.state" ||
+        // 「这条对话还有几个后台活在跑」：主任务收尾后子代理仍在跑时，`state` 已经
+        // 回到 ready，侧栏那一行只能靠这条把转圈点上 / 收掉（见 conversationStatus）。
+        ev.kind === "conversation.agents" ||
         ev.kind === "git.changed" ||
         ev.kind === "session.attention" ||
         ev.kind === "settings.changed"
@@ -5125,7 +5128,24 @@ export const useAppStore = create<AppState>()((set, get) => ({
         // 还没结束的后台任务：补 task_id（只在实时 task_started 里出现，转录回放没有）。
         // 空数组也要覆盖——那条路径代表「确实一个都没在跑」，留着旧值会让中止入口
         // 指向早就不存在的任务。
-        set((s) => ({ liveTasks: { ...s.liveTasks, [sid]: data?.tasks ?? [] } }));
+        //
+        // **顺手把后台活计数对齐到列表那一行**：侧栏判断「还要不要转圈」读的是
+        // `conversations[].agents/jobs`（见 `conversationStatus`），而那是列表接口算的
+        // 快照。刚打开/刚重连时它可能还是旧的（子代理刚起来、那条推送还没到），
+        // 快照这里正好是最新的一份。口径与后端 `session.ActivityCounts` 一致：
+        // `local_agent` 是子代理、其余是后台活、`ambient` 不算。
+        const tasks = data?.tasks ?? [];
+        let agents = 0;
+        let jobs = 0;
+        for (const t of tasks) {
+          if (t.ambient) continue;
+          if (t.task_type === "local_agent") agents += 1;
+          else jobs += 1;
+        }
+        set((s) => ({
+          liveTasks: { ...s.liveTasks, [sid]: tasks },
+          conversations: s.conversations.map((c) => (c.id === sid ? { ...c, agents, jobs } : c)),
+        }));
         if (data?.info?.state) {
           const state = data.info.state;
           set((s) => ({
@@ -5372,6 +5392,29 @@ export const useAppStore = create<AppState>()((set, get) => ({
             conversations: s.conversations.map((c) => (c.id === sid ? { ...c, live: state !== "closed", state } : c)),
           }));
         }
+        return;
+      }
+      case "conversation.agents": {
+        // 系统通道推来的「某条对话还有几个后台活在跑」（`{id, agents, jobs}`）。
+        //
+        // **为什么必须有这一条**：主任务把活交给后台子代理之后 CLI 会把主会话标回
+        // `ready`，于是 `conversation.state` 一路都是 ready——没打开这条对话的设备上
+        // 侧栏那一行会显示「空闲」，而子代理还在干活（用户报的「主对话已停止，子代理
+        // 还在跑，左边的转圈没出现」）。`live` 也区分不出来：子代理跑在主会话的同一个
+        // 进程里。判断落到 `conversationStatus` 的 `agents` / `jobs`。
+        //
+        // 与 `conversation.state` 同一条取舍：只改一行、记进在途补丁（列表快照可能比
+        // 这条推送旧，回来时不能把刚点上的转圈盖掉），不重扫转录。
+        const data = ev.data as { id?: string; agents?: number; jobs?: number } | undefined;
+        const id = data?.id?.trim();
+        if (!id) return;
+        const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0);
+        const agents = count(data?.agents);
+        const jobs = count(data?.jobs);
+        noteConversationPatch(id, { agents, jobs });
+        set((s) => ({
+          conversations: s.conversations.map((c) => (c.id === id ? { ...c, agents, jobs } : c)),
+        }));
         return;
       }
       case "session.attention": {
