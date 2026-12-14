@@ -186,6 +186,10 @@ export function SchedulePage({ onClose, onOpenSidebar }: Props) {
       return;
     }
     setFormError(null);
+    // 「指定对话」不提交会话设置：那几项对它不生效（投递时沿用对话自己那份，
+    // 见后端 DeliverScheduledTask），存下来只会在列表摘要与 schedule_list 里
+    // 写出一份假的设置。草稿里留着它们只是为了用户切回「新建对话」时不丢。
+    const payloadSettings = draft.targetKind === "conversation" ? {} : draft.settings;
     const saved = await save({
       id: draft.id,
       name: draft.name.trim(),
@@ -193,7 +197,7 @@ export function SchedulePage({ onClose, onOpenSidebar }: Props) {
       workspace: draft.workspace,
       target: { kind: draft.targetKind, conversation_id: draft.conversationId || undefined },
       rule: draft.rule,
-      settings: draft.settings,
+      settings: payloadSettings,
       expected_updated_at: draft.expected,
     });
     if (saved) {
@@ -260,7 +264,11 @@ export function SchedulePage({ onClose, onOpenSidebar }: Props) {
           setFormError(null);
         }}
         nextRunText={(task) => nextRunText(task, locale, t)}
-        settingsText={(task) => settingsSummary(task.settings, settings?.sandbox_enabled ?? true, locale)}
+        // 「指定对话」不列会话设置：那几项对它不生效（投递时沿用对话自己那份），
+        // 列出来等于告诉用户「这条任务按仅查看跑」。
+        settingsText={(task) =>
+          task.target.kind === "conversation" ? "" : settingsSummary(task.settings, settings?.sandbox_enabled ?? true, locale)
+        }
       />
 
       <Dialog
@@ -696,101 +704,114 @@ function Editor({
         </div>
       </div>
 
-      {/* 会话设置：与 BOT 页的「默认对话设置」同一个形状与理由。 */}
-      <div className="space-y-3 rounded-xl border border-line bg-panel/40 p-3">
-        <p className="text-[11px] leading-relaxed text-muted">
+      {/* 会话设置：与 BOT 页的「默认对话设置」同一个形状与理由。
+          **「指定对话」时整块不给**：那条对话本来就有自己的模型 / 推理等级 / 权限档位 /
+          模式，任务只是往里投一句话，按任务里的设置把它重开成别的样子没有道理
+          （后端 `DeliverScheduledTask` 对 `conversation` 也只认对话自己那份）。摆着
+          一个不生效的控件，用户会以为「选了仅查看就真的只读」。 */}
+      {draft.targetKind === "conversation" ? (
+        <p className="rounded-xl border border-line bg-panel/40 px-3 py-2 text-[11px] leading-relaxed text-muted">
           {t(
-            "到点起会话时按这些设置来。没人在看着，所以权限档位建议用「仅查看」或「工作区内修改」——需要审批的那几档会让 CLI 一直卡住。",
-            "Sessions start with these settings. Nobody is watching, so prefer “Read only” or “Workspace edit” — approval-heavy modes leave the CLI waiting.",
+            "会话设置沿用这条对话自己的（模型、推理等级、权限档位、会话模式），到点只是把内容投进去。",
+            "This chat keeps its own settings (model, reasoning level, permission, session mode); the task only delivers the instruction.",
           )}
         </p>
-        <label className="block">
-          <span className="mb-1 block text-[11px] text-muted">{t("模型", "Model")}</span>
-          {modelOptions.length === 0 ? (
-            <p className="text-[11px] text-muted">
-              {t("还没有可用模型，先在「设置 → 模型」里添加提供商。", "No models yet; add a provider under Settings → Models.")}
-            </p>
-          ) : (
+      ) : (
+        <div className="space-y-3 rounded-xl border border-line bg-panel/40 p-3">
+          <p className="text-[11px] leading-relaxed text-muted">
+            {t(
+              "到点起会话时按这些设置来。没人在看着，所以权限档位建议用「仅查看」或「工作区内修改」——需要审批的那几档会让 CLI 一直卡住。",
+              "Sessions start with these settings. Nobody is watching, so prefer “Read only” or “Workspace edit” — approval-heavy modes leave the CLI waiting.",
+            )}
+          </p>
+          <label className="block">
+            <span className="mb-1 block text-[11px] text-muted">{t("模型", "Model")}</span>
+            {modelOptions.length === 0 ? (
+              <p className="text-[11px] text-muted">
+                {t("还没有可用模型，先在「设置 → 模型」里添加提供商。", "No models yet; add a provider under Settings → Models.")}
+              </p>
+            ) : (
+              <Select
+                value={modelKey}
+                ariaLabel={t("模型", "Model")}
+                options={[
+                  { value: "", label: t("跟随设置里的默认", "Follow global default") },
+                  ...modelOptions.map((o) => ({ value: `${o.provider}/${o.model}`, label: o.label })),
+                ]}
+                onChange={(v) => {
+                  if (!v) {
+                    patchSettings({ provider: "", model: "", effort: EFFORT_DEFAULT });
+                    return;
+                  }
+                  const [provider, ...rest] = v.split("/");
+                  const model = rest.join("/");
+                  // 换模型时清掉推理等级：档位是按模型声明的，留着上一家的值会让
+                  // 下拉显示一个这一家不认识的档。
+                  patchSettings({ provider, model, effort: EFFORT_DEFAULT });
+                }}
+              />
+            )}
+          </label>
+          {efforts.length > 0 && (
+            <label className="block">
+              <span className="mb-1 block text-[11px] text-muted">{t("推理等级", "Reasoning level")}</span>
+              <Select
+                value={s.effort ?? ""}
+                ariaLabel={t("推理等级", "Reasoning level")}
+                options={[
+                  // 空值的含义跟着模型选择走（与 BOT 页同一条）：
+                  //   - 模型跟随全局 → 空 = 「推理等级也跟随全局」
+                  //   - 模型是自己选的 → 空 = 这一档的「默认」（不向 API 声明）
+                  {
+                    value: EFFORT_DEFAULT,
+                    label: s.model
+                      ? t("默认", "Default")
+                      : t(
+                          `跟随设置里的默认${globalEffort ? `（${effortName(globalEffort)}）` : ""}`,
+                          `Follow global default${globalEffort ? ` (${effortName(globalEffort)})` : ""}`,
+                        ),
+                  },
+                  ...efforts
+                    .filter((e) => e !== EFFORT_DEFAULT)
+                    .map((e) => ({ value: e, label: effortName(e) })),
+                ]}
+                onChange={(v) => patchSettings({ effort: v })}
+              />
+            </label>
+          )}
+          <label className="block">
+            <span className="mb-1 block text-[11px] text-muted">{t("权限档位", "Permission")}</span>
             <Select
-              value={modelKey}
-              ariaLabel={t("模型", "Model")}
+              value={s.permission_mode ?? ""}
+              ariaLabel={t("权限档位", "Permission")}
+              // 显式给一个空值项：选过一次之后还要能改回「跟随全局默认」，否则
+              // 这个下拉就是单向的。
               options={[
                 { value: "", label: t("跟随设置里的默认", "Follow global default") },
-                ...modelOptions.map((o) => ({ value: `${o.provider}/${o.model}`, label: o.label })),
+                ...permModes.map((m) => ({
+                  value: m,
+                  label: permissionLabel(m, locale, sandboxEnabled),
+                  danger: isDangerousPermissionMode(m),
+                })),
               ]}
-              onChange={(v) => {
-                if (!v) {
-                  patchSettings({ provider: "", model: "", effort: EFFORT_DEFAULT });
-                  return;
-                }
-                const [provider, ...rest] = v.split("/");
-                const model = rest.join("/");
-                // 换模型时清掉推理等级：档位是按模型声明的，留着上一家的值会让
-                // 下拉显示一个这一家不认识的档。
-                patchSettings({ provider, model, effort: EFFORT_DEFAULT });
-              }}
-            />
-          )}
-        </label>
-        {efforts.length > 0 && (
-          <label className="block">
-            <span className="mb-1 block text-[11px] text-muted">{t("推理等级", "Reasoning level")}</span>
-            <Select
-              value={s.effort ?? ""}
-              ariaLabel={t("推理等级", "Reasoning level")}
-              options={[
-                // 空值的含义跟着模型选择走（与 BOT 页同一条）：
-                //   - 模型跟随全局 → 空 = 「推理等级也跟随全局」
-                //   - 模型是自己选的 → 空 = 这一档的「默认」（不向 API 声明）
-                {
-                  value: EFFORT_DEFAULT,
-                  label: s.model
-                    ? t("默认", "Default")
-                    : t(
-                        `跟随设置里的默认${globalEffort ? `（${effortName(globalEffort)}）` : ""}`,
-                        `Follow global default${globalEffort ? ` (${effortName(globalEffort)})` : ""}`,
-                      ),
-                },
-                ...efforts
-                  .filter((e) => e !== EFFORT_DEFAULT)
-                  .map((e) => ({ value: e, label: effortName(e) })),
-              ]}
-              onChange={(v) => patchSettings({ effort: v })}
+              onChange={(v) => patchSettings({ permission_mode: v })}
             />
           </label>
-        )}
-        <label className="block">
-          <span className="mb-1 block text-[11px] text-muted">{t("权限档位", "Permission")}</span>
-          <Select
-            value={s.permission_mode ?? ""}
-            ariaLabel={t("权限档位", "Permission")}
-            // 显式给一个空值项：选过一次之后还要能改回「跟随全局默认」，否则
-            // 这个下拉就是单向的。
-            options={[
-              { value: "", label: t("跟随设置里的默认", "Follow global default") },
-              ...permModes.map((m) => ({
-                value: m,
-                label: permissionLabel(m, locale, sandboxEnabled),
-                danger: isDangerousPermissionMode(m),
-              })),
-            ]}
-            onChange={(v) => patchSettings({ permission_mode: v })}
-          />
-        </label>
-        <div className="flex items-center justify-between rounded-lg border border-line px-3 py-2">
-          <div className="min-w-0">
-            <div className="text-[12px] text-ink">{t("极简模式", "Minimal mode")}</div>
-            <div className="text-[10.5px] text-muted">
-              {t("不加载 MCP 与项目指令，适合纯问答类的定时任务。", "Skips MCP and project instructions; good for pure Q&A runs.")}
+          <div className="flex items-center justify-between rounded-lg border border-line px-3 py-2">
+            <div className="min-w-0">
+              <div className="text-[12px] text-ink">{t("极简模式", "Minimal mode")}</div>
+              <div className="text-[10.5px] text-muted">
+                {t("不加载 MCP 与项目指令，适合纯问答类的定时任务。", "Skips MCP and project instructions; good for pure Q&A runs.")}
+              </div>
             </div>
+            <Switch
+              checked={s.mode === "minimal"}
+              onChange={(v) => patchSettings({ mode: v ? "minimal" : "" })}
+              label={t("极简模式", "Minimal mode")}
+            />
           </div>
-          <Switch
-            checked={s.mode === "minimal"}
-            onChange={(v) => patchSettings({ mode: v ? "minimal" : "" })}
-            label={t("极简模式", "Minimal mode")}
-          />
         </div>
-      </div>
+      )}
 
       {draft.id && (
         <div>

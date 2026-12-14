@@ -257,6 +257,52 @@ describe("SchedulePage", () => {
     expect(draft.workspace).toBe("/w/other");
   });
 
+  // 「指定对话」不摆会话设置：那条对话有自己的模型 / 推理 / 权限 / 模式，
+  // 任务只是往里投一句话。摆一个不生效的下拉，用户会以为「选了仅查看就真的只读」。
+  it("执行位置选指定对话时隐藏会话设置，且不提交 settings", async () => {
+    const save = vi.fn(async (_draft: ScheduleDraft) => task);
+    useScheduleStore.setState({ save });
+    useAppStore.setState({
+      conversations: [
+        {
+          id: "c-1",
+          cwd: "/w/other",
+          title: "部署脚本",
+          created_at: "2026-01-01T00:00:00Z",
+          last_active: "2026-01-01T00:00:00Z",
+          messages: 3,
+          archived: false,
+          live: false,
+        },
+      ],
+      refreshConversations: async () => {},
+    });
+
+    render(<SchedulePage onClose={() => {}} />);
+    fireEvent.click(screen.getByText("新建"));
+    const dialog = screen.getByRole("dialog", { name: "新建自动化任务" });
+
+    // 默认（新建对话并复用）有会话设置。
+    expect(within(dialog).getByRole("button", { name: "权限档位" })).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "执行位置" }));
+    fireEvent.click(screen.getByRole("option", { name: "指定对话" }));
+    fireEvent.click(within(dialog).getByText("选择一条对话…"));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "选择对话" })).getByText("部署脚本"));
+
+    // 换成指定对话：整块会话设置消失，换一句「沿用这条对话自己的」。
+    expect(within(dialog).queryByRole("button", { name: "权限档位" })).toBeNull();
+    expect(within(dialog).queryByRole("switch", { name: "极简模式" })).toBeNull();
+    expect(within(dialog).getByText(/沿用这条对话自己的/)).toBeTruthy();
+
+    fireEvent.change(within(dialog).getByPlaceholderText("例如：每日巡检"), { target: { value: "巡检" } });
+    fireEvent.change(within(dialog).getByPlaceholderText("到点后发给 Claude 的那句话"), { target: { value: "跑测试" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "创建" }));
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0]![0].settings).toEqual({});
+  });
+
   // 选了「指定对话」却没挑一条：后端会拒绝，但错误条离这一行很远，先在表单里说。
   it("指定对话没挑时提交被拦下", async () => {
     const save = vi.fn(async (_draft: ScheduleDraft) => task);

@@ -38,33 +38,64 @@ import (
 
 // ccwebInstructions 进 MCP initialize 的 instructions，claude 会把它并进系统提示。
 //
-// 三条都是「不说就会做错」的：在正文里空口答应提醒（不会真的投递）、改之前不 list
-// （不知道 id，凭印象编一个）、以及把「提醒我」写成 cron 却不给时区（服务器时区
-// 与用户时区不同时，任务会在错误的钟点触发，而界面上看起来完全正常）。
-//
-// 工具各自的参数说明不重复搬进来——它们在 ccwebToolDefs 里，离调用点更近。
-const ccwebInstructions = "内置自动化任务（schedule_create / list / edit），创建的是宿主级定时器：" +
-	"只要 ccweb 进程在跑，即使没打开任何对话也会按时触发。" +
-	"用户说「每天/每周/过一会儿提醒我/帮我做某事」时**直接建任务**，不要只在正文里答应——那不会真的投递。" +
-	"改或删之前先 schedule_list 拿真实 id，不要凭印象编；删除不可恢复，先跟用户确认。" +
-	"用户没给时区时用会话里给的当前时区。rule 要能说清「哪天/几点」，说不清就先问一句。" +
-	"到点后系统把 prompt 作为一条用户消息投进对话（默认新建并复用），所以 prompt 必须自包含：那时的模型看不到这次对话。" +
-	// **执行位置要主动提**：只把 current 写进 target 的枚举是不够的——模型得先意识到
-	// 「用户说『这个对话』」这个场景，才会去看那个枚举。所以这里把它写成一条独立规则，
-	// 并且给出**默认判据**：不要等用户明说，先看这段对话本身该投在哪。
-	"**执行位置**：建任务前先判断「这段对话该投在哪」，**优先当前对话**——" +
-	"用户在这个对话里讨论什么、要接着做什么，投回这里才连得上上下文。" +
-	"用户说「在这个对话里 / 就投到这里 / 接着这儿跑」时用 target=current（投进当前这条对话），不要自己编对话 id；" +
-	"只在**明显不该投回这里**时才用默认的新建对话：一次性、与当前上下文无关的例行提醒，" +
-	"或用户明确说「新建一个对话 / 单独跑 / 别占这个对话」。" +
-	"拿不准时问一句「投进这个对话还是每次新建」，不要默默选新建。" +
-	// 交付文件的约定：模型不说，界面就只能从 Write/Edit 的扩展名猜，Bash 生成的
-	// docx/png 一个都看不到。所以把它写进「跨工具的约定」这一段。
-	"\n\n" +
-	"交付文件（present_files）：做出用户**要拿去用**的成品（Office 文档、表格、PPT、图片、PDF、导出包）时调一次，" +
+// 这一段是「跨工具 / 跨场景的约定」，工具各自的参数说明不搬进来（它们在
+// ccwebToolDefs 里，离调用点更近）。每条都是「不说就会做错」的：
+//   - 在正文里空口答应提醒（不会真的投递）；
+//   - 改之前不 list（不知道 id，凭印象编一个）；
+//   - 把「提醒我」写成 cron 却不给时区（服务器时区与用户时区不同时，任务会在错误的
+//     钟点触发，而界面上看起来完全正常）；
+//   - 执行位置判断错。**IM 机器人对话里要额外强调「默认投回当前对话」**：宿主
+//     `resolveTarget` 确实会在模型没给 target 时把机器人对话折成当前对话，但模型若
+//     自己「按规矩」选了 new-reuse，那句话就白写了——用户刚在聊天里聊的事，到点
+//     却在一条他看不见的新对话里接着跑，上下文全断。
+const ccwebInstructions = "内置自动化任务（schedule_create / list / edit）与交付声明（present_files）。\n\n" +
+	"**自动化任务是什么**：宿主级定时器，只要 ccweb 进程在跑，即使没打开任何对话也会按时触发；" +
+	"到点后系统把 prompt 作为一条用户消息投进目标对话，由那时的模型执行。" +
+	"所以 **prompt 必须自包含**——那时的模型看不到这次对话的上下文。\n\n" +
+	"**什么时候建**：用户说「每天/每周/每几分钟/过一会儿 提醒我 / 帮我做某事」时**直接建任务**，" +
+	"不要只在正文里答应——那不会真的投递。\n\n" +
+	"**规则与时间**：rule 要能说清「哪天/几点」，说不清就先问一句。用户没给时区时用会话里给的当前时区。\n\n" +
+	"**执行位置**（建任务前先定下来）：\n" +
+	"1. 先判断这段对话该投在哪，**优先当前对话**——用户在这里讨论什么、要接着做什么，" +
+	"投回这里才连得上上下文。用户说「在这个对话里 / 就投到这里 / 接着这儿跑」时用 " +
+	"target=current（不要自己编对话 id）；只在**明显不该投回这里**时才用默认的 new-reuse：" +
+	"一次性、与当前上下文无关的例行提醒，或用户明确要求新建。拿不准时问一句「投进这个对话还是每次新建」，" +
+	"不要默默选新建。\n" +
+	"2. **这条对话是从 IM 机器人（钉钉 / 飞书 / QQ 聊天窗口）来的**时，规则更硬：" +
+	"除非用户明确指定执行位置，一律 target=current——聊天那头说的「这个对话」就是这条绑定的对话，" +
+	"没有第二个候选；建到新建对话里等于把上下文切断，他接着说「刚才那个再改改」就对不上了。\n" +
+	"3. 投进**已有对话**（current / conversation）时，会话设置（模型 / 推理等级 / 权限档位 / 会话模式）" +
+	"一律沿用那条对话自己的，不要为任务单独给——给了也不生效。\n\n" +
+	"**改与删**：改或删之前先 schedule_list 拿真实 id，不要凭印象编；删除不可恢复，先跟用户确认。\n\n" +
+	"**交付文件（present_files）**：做出用户**要拿去用**的成品（Office 文档、表格、PPT、图片、PDF、导出包）时调一次，" +
 	"轮末的交付卡据此列出它们——那些文件没有增删行，不会出现在「已编辑 N 个文件」里，不声明就等于没交付。" +
 	"只声明这一轮真正新做/改好的成品，不要把中间产物（调试截图、临时脚本、测试用的图）列进去；" +
 	"源码改动不需要声明，Write/Edit 已经自动进改动卡。文件必须已经存在。"
+
+// botConversationHint 追加在 instructions 末尾，**只在这条对话是 IM 机器人绑定的
+// 那条时**才出现。
+//
+// 为什么要按会话动态生成、而不是写死在 ccwebInstructions 里：模型看不出自己这条
+// 对话是从哪来的（转录里只有聊天正文），而「默认投回当前对话」这条规则只对机器人
+// 对话成立。写死在公共那一段，普通对话里也会被念成「默认 current」——那正好是
+// 宿主刻意**不**做的事（见 resolveTarget：普通对话不套这条默认，否则「每天早上
+// 提醒我喝水」也会挤进当前对话）。
+const botConversationHint = "\n\n" +
+	"**当前这条对话来自 IM 机器人（钉钉 / 飞书 / QQ 等聊天窗口）**：" +
+	"在这里建自动化任务时，除非用户明确说要新建对话或指定别的对话，**一律 target=current**，" +
+	"不要用默认的 new-reuse。聊天那头的人接着问「刚才那个再改改」时，投回这条对话才连得上。" +
+	"同时：会话设置（模型 / 推理等级 / 权限档位 / 会话模式）一律沿用这条对话自己的，不要单独给。"
+
+// ccwebInstructionsFor 返回这条会话该看到的 instructions。
+//
+// 基础段落对所有会话相同，机器人对话额外追加 botConversationHint。判据与
+// `resolveTarget` 的默认值同源（`isBotConversation`），两处不会各说各话。
+func ccwebInstructionsFor(conversationID string) string {
+	if conversationID == "" || !isBotConversation(conversationID) {
+		return ccwebInstructions
+	}
+	return ccwebInstructions + botConversationHint
+}
 
 // schedulesFile 返回主进程那份 schedules.json 的路径。
 //
@@ -116,7 +147,7 @@ func handleCcwebRPC(req rpcRequest) (rpcResponse, bool) {
 			"protocolVersion": "2025-06-18",
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
 			"serverInfo":      map[string]any{"name": "ccweb", "version": version},
-			"instructions":    ccwebInstructions,
+			"instructions":    ccwebInstructionsFor(currentConversationID()),
 		}}, true
 	case "notifications/initialized", "initialized", "notifications/cancelled":
 		return rpcResponse{}, false
@@ -176,7 +207,9 @@ func ccwebToolDefs() []map[string]any {
 				"到点时系统会把 prompt 作为一条用户消息投进一个对话，由那时的模型去执行。" +
 				"**执行位置先自己判断，优先当前对话**：任务接着这段对话在做的事、或用户说「在这个对话里」时，" +
 				"把 target 设成 current（投进当前这条对话），不要自己编对话 id；" +
-				"只有与当前上下文无关的例行提醒、或用户明确要求新建时才用默认的 new-reuse；拿不准就问一句。" +
+				"**从 IM 机器人对话里建的：除非用户明确指定位置，一律 current**；" +
+				"普通对话里只有与当前上下文无关的例行提醒、或用户明确要求新建时才用默认的 new-reuse；拿不准就问一句。" +
+				"投进已有对话（current / conversation）时会话设置沿用那条对话自己的，不要单独给。" +
 				"规则要能说清「哪天/几点」：用户没给时区时用系统消息里给的时区。",
 			"inputSchema": map[string]any{
 				"type": "object",
@@ -191,7 +224,8 @@ func ccwebToolDefs() []map[string]any {
 						"type": "string",
 						"enum": []string{schedule.TargetNewReuse, schedule.TargetNewEach, targetCurrent, schedule.TargetConversation},
 						"description": "执行位置：new-reuse（默认，首次新建一个对话之后复用）/ new-each（每次新建一个对话，标题带时间）" +
-							"/ current（就投进**这次对话**——用户说「在这个对话里」时用它）/ conversation（投进 conversation_id 指定的那条）",
+							"/ current（就投进**这次对话**——用户说「在这个对话里」时用它；**IM 机器人对话里这是默认值**）" +
+							"/ conversation（投进 conversation_id 指定的那条）",
 					},
 					"conversation_id": map[string]any{
 						"type":        "string",
@@ -200,15 +234,18 @@ func ccwebToolDefs() []map[string]any {
 					// 会话设置都可省：不填就按到点那一刻的全局默认起会话。
 					// **权限档位建议显式给**：定时任务投递时没有人看着，默认那档若是
 					// 「每步都问」，CLI 会一直卡在审批上（没有人在界面上点）。
+					// **target=current / conversation 时这几项不起作用**：那条对话
+					// 有自己的设置，投递一律沿用它的，别为了「让任务只读」去改它。
 					"permission_mode": map[string]any{
 						"type": "string",
 						"description": "权限档位；不填沿用全局默认。没人值守的任务建议 readOnly 或 workspaceEdit" +
-							"（写死的值因沙箱开关而异，沙箱开着时是 readOnly / workspaceEdit / bypassPermissions）",
+							"（写死的值因沙箱开关而异，沙箱开着时是 readOnly / workspaceEdit / bypassPermissions）。" +
+							"投进已有对话（current / conversation）时不生效——那边沿用对话自己的档位",
 					},
-					"provider": map[string]any{"type": "string", "description": "模型所属提供商 id；与 model 一起给"},
-					"model":    map[string]any{"type": "string", "description": "模型 id；不填沿用全局默认"},
-					"effort":   map[string]any{"type": "string", "description": "推理档位（low/medium/high/xhigh/max）；不填用模型默认"},
-					"mode":     map[string]any{"type": "string", "enum": []string{"", "minimal"}, "description": "会话模式：空=标准，minimal=极简（不加载 MCP 与项目指令）"},
+					"provider": map[string]any{"type": "string", "description": "模型所属提供商 id；与 model 一起给。投进已有对话时不生效"},
+					"model":    map[string]any{"type": "string", "description": "模型 id；不填沿用全局默认。投进已有对话时不生效"},
+					"effort":   map[string]any{"type": "string", "description": "推理档位（low/medium/high/xhigh/max）；不填用模型默认。投进已有对话时不生效"},
+					"mode":     map[string]any{"type": "string", "enum": []string{"", "minimal"}, "description": "会话模式：空=标准，minimal=极简（不加载 MCP 与项目指令）。投进已有对话时不生效"},
 				},
 				"required":             []string{"name", "prompt", "rule"},
 				"additionalProperties": false,
@@ -531,6 +568,19 @@ func scheduleCreate(store *schedule.Store, raw json.RawMessage) toolContent {
 	if err != nil {
 		return errResult(err.Error())
 	}
+	// 「指定对话」不存会话设置：那条对话有自己的模型 / 权限档位 / 模式，投递时
+	// 一律沿用对话自己那份（见 DeliverScheduledTask）。存下来只会让 schedule_list
+	// 写出一份不生效的设置，用户以为「这条任务按仅查看跑」。
+	settings := schedule.TaskSettings{
+		PermissionMode: args.PermissionMode,
+		Provider:       args.Provider,
+		Model:          args.Model,
+		Effort:         args.Effort,
+		Mode:           args.Mode,
+	}
+	if target.Kind == schedule.TargetConversation {
+		settings = schedule.TaskSettings{}
+	}
 	// 先校验规则与字段（模型改参数时最常错的就是这些），再解析工作区：
 	// 反过来的话一个写错的 cron 会被「工作区未授权」盖住，模型只能瞎猜。
 	task := schedule.Task{
@@ -539,13 +589,7 @@ func scheduleCreate(store *schedule.Store, raw json.RawMessage) toolContent {
 		Target:    target,
 		Workspace: ws,
 		Rule:      args.Rule,
-		Settings: schedule.TaskSettings{
-			PermissionMode: args.PermissionMode,
-			Provider:       args.Provider,
-			Model:          args.Model,
-			Effort:         args.Effort,
-			Mode:           args.Mode,
-		}.Normalize(),
+		Settings:  settings.Normalize(),
 	}
 	if err := task.Validate(); err != nil {
 		return errResult(err.Error())
@@ -708,7 +752,12 @@ func scheduleEdit(store *schedule.Store, raw json.RawMessage) toolContent {
 			}
 		}
 		// 设置：带了才整份替换（清空某一项 = 改回全局默认是用户的显式动作）。
-		if args.Settings != nil {
+		// 「指定对话」的任务**一律不存设置**：投递时沿用对话自己那份（见
+		// DeliverScheduledTask），存下来只会让 schedule_list 报一份假的设置。
+		// 这里不看 `args.Settings` 是否带：老任务可能存过一份不生效的设置，顺手清掉。
+		if t.Target.Kind == schedule.TargetConversation {
+			t.Settings = schedule.TaskSettings{}
+		} else if args.Settings != nil {
 			t.Settings = args.Settings.Normalize()
 		}
 		switch args.Action {

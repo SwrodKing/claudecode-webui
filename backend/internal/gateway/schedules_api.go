@@ -434,6 +434,12 @@ func (s *Server) buildSchedule(req scheduleReq, prev *schedule.Task) (schedule.T
 	if req.Settings != nil {
 		task.Settings = req.Settings.Normalize()
 	}
+	// 「指定对话」不存会话设置：那条对话有自己的模型 / 推理等级 / 权限档位 / 模式，
+	// 投递时一律沿用对话自己那份（见 DeliverScheduledTask）。留着它们只会让
+	// schedule_list 与列表摘要写出一份不生效的设置，用户以为「这条任务按仅查看跑」。
+	if task.Target.Kind == schedule.TargetConversation {
+		task.Settings = schedule.TaskSettings{}
+	}
 	if err := task.Validate(); err != nil {
 		return task, http.StatusBadRequest, err
 	}
@@ -554,6 +560,11 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 	// schedTitle 是「新建的对话本来该叫什么」：投递那一刻转录往往还没落盘，
 	// 落不下元数据，标题要等这一轮结束再补（见 finishPendingTurn）。
 	schedTitle := ""
+	// turnPerm / turnMode 是轮末补写进对话记录的那两档（见 finishPendingTurn）：
+	// 新建的对话按任务自己的设置起，指定对话则按那条对话自己那份（任务里的设置
+	// 对它没有意义，界面上也已经不给了）。**必须用实际起进程的那份**，不能写死
+	// `t.Settings.*`——否则「指定对话」的任务会把一条正常对话的档位改成任务里的值。
+	turnPerm, turnMode := t.Settings.PermissionMode, t.Settings.Mode
 	if createNew {
 		newID, err := manager.NewUUID()
 		if err != nil {
@@ -590,27 +601,33 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 				}
 			}
 		}
-		// 模式 / 权限档位 / 模型：**默认跟着对话走**，但任务自己显式配了的那几项
-		// 盖过它。两条规矩各有理由：
+		// 模式 / 权限档位 / 模型：**跟着对话走**。
 		//   - 对话那份是「重开进程时该按什么起」的真值（沙箱是启动参数，投递悄悄把它
 		//     换回全局默认会让「仅查看」那条对话突然能写文件）；
-		//   - 但 new-reuse 那条对话是本任务建的、只有它在用，用户在任务里改了模型却
-		//     要等对话重建才生效，等于那个设置是假的。所以显式值优先。
+		//   - `new-reuse` 那条对话是本任务建的、只有它在用，所以任务显式配了的那几项
+		//     盖过它——否则用户在任务里改了模型却要等对话重建才生效，等于那个设置是假的；
+		//   - 但 `conversation`（指定对话）那条**一律沿用对话自己的设置**：它是用户的
+		//     另一条正常对话，任务只是往里投一句话，没有理由按任务里的模型 / 档位 /
+		//     模式把它重开成别的样子（界面上也不给这几项，见 SchedulePage 的编辑器）。
+		toExisting := t.Target.Kind == schedule.TargetConversation
 		mode := s.conversationMode(id, "")
 		permMode := s.conversationPermissionMode(id, "")
 		ref := s.conversationModelRef(id, manager.ModelRef{})
-		if t.Settings.Mode != "" {
-			mode = t.Settings.Mode
-		}
-		if t.Settings.PermissionMode != "" {
-			permMode = t.Settings.PermissionMode
-		}
-		if t.Settings.ModelSet() {
-			ref = manager.ModelRef{
-				Provider: t.Settings.Provider, Model: t.Settings.Model,
-				Effort: t.Settings.Effort, Set: true,
+		if !toExisting {
+			if t.Settings.Mode != "" {
+				mode = t.Settings.Mode
+			}
+			if t.Settings.PermissionMode != "" {
+				permMode = t.Settings.PermissionMode
+			}
+			if t.Settings.ModelSet() {
+				ref = manager.ModelRef{
+					Provider: t.Settings.Provider, Model: t.Settings.Model,
+					Effort: t.Settings.Effort, Set: true,
+				}
 			}
 		}
+		turnPerm, turnMode = permMode, mode
 		if _, ok := s.d.Manager.Get(id); ok {
 			// 已经在跑，直接复用这个会话。
 		} else if s.hasTranscript(id) {
@@ -656,7 +673,7 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 	// live/state 都只在 GET /api/conversations 里现算。见 NoteSessionState。
 	s.watchPendingTurn(id, pendingTurn{
 		title: schedTitle, cwd: cwd,
-		permMode: t.Settings.PermissionMode, mode: t.Settings.Mode,
+		permMode: turnPerm, mode: turnMode,
 	})
 
 	if createNew && s.d.Conversations != nil {

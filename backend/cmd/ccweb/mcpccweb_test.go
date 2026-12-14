@@ -246,13 +246,63 @@ func TestMCPCcwebAdvertisesCurrentTarget(t *testing.T) {
 // instructions 是这条服务对模型说话的唯一位置（工具描述只说单个工具怎么用）。
 // 少了它，「别只在正文里答应提醒」这类跨工具的约定就没人说。
 func TestMCPCcwebHandshakeCarriesInstructions(t *testing.T) {
+	setupScheduleFiles(t)
+	t.Setenv(envConversationID, "")
 	resp, ok := handleCcwebRPC(rpcRequest{ID: json.RawMessage(`1`), Method: "initialize"})
 	if !ok {
 		t.Fatal("initialize 没有回包")
 	}
 	result, _ := resp.Result.(map[string]any)
-	if s, _ := result["instructions"].(string); s != ccwebInstructions {
+	s, _ := result["instructions"].(string)
+	if s != ccwebInstructions {
 		t.Fatalf("initialize 必须带 instructions: %q", s)
+	}
+	// 普通对话里**不能**出现机器人那段追加提示：那正好是宿主刻意不做的
+	// （否则「每天早上提醒我喝水」会挤进当前对话）。
+	if strings.Contains(s, botConversationHint) {
+		t.Fatalf("普通对话不该带机器人那段提示: %q", s)
+	}
+}
+
+// **IM 机器人对话里要明说「默认投回当前对话」**。
+//
+// 宿主 `resolveTarget` 在模型没给 target 时会兜住这一条，但模型若自己「按规矩」
+// 选了 new-reuse，那句话就白写了：到点新建一条用户看不见的对话，上下文全断。
+// 所以这段提示必须真的出现在那条会话的 initialize 里，而不只是写在注释里。
+func TestMCPCcwebInstructionsBotConversationDefaultsToCurrent(t *testing.T) {
+	setupScheduleFiles(t)
+	store, err := bot.Open(os.Getenv("CCWEB_BOTS_FILE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := store.Add(bot.Bot{ID: "bot-1", Platform: "dingtalk", Label: "测试", AppID: "app-1", Secret: "s", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const convID = "3f1c2a4b-5d6e-4f70-8a91-b2c3d4e5f631"
+	if _, err := store.Bind(b.ID, bot.Binding{ChatID: "chat-1", Kind: "group", Workspace: os.TempDir(), ConversationID: convID}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envConversationID, convID)
+
+	resp, _ := handleCcwebRPC(rpcRequest{ID: json.RawMessage(`1`), Method: "initialize"})
+	result, _ := resp.Result.(map[string]any)
+	s, _ := result["instructions"].(string)
+	if !strings.HasPrefix(s, ccwebInstructions) {
+		t.Fatalf("机器人对话的 instructions 应当包含公共那一段: %q", s)
+	}
+	for _, want := range []string{"IM 机器人", "target=current", "一律 target=current"} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("机器人对话的 instructions 缺少 %q:\n%s", want, s)
+		}
+	}
+
+	// 同一条对话**没有**绑定机器人时（比如用户手工在 Web 端建的），不追加这一段。
+	t.Setenv(envConversationID, "3f1c2a4b-5d6e-4f70-8a91-b2c3d4e5f632")
+	resp, _ = handleCcwebRPC(rpcRequest{ID: json.RawMessage(`1`), Method: "initialize"})
+	result, _ = resp.Result.(map[string]any)
+	if s, _ := result["instructions"].(string); strings.Contains(s, botConversationHint) {
+		t.Fatalf("非机器人对话不该带那段提示: %q", s)
 	}
 }
 

@@ -55,6 +55,13 @@
   看不见的对话——机器人照样把结果推回聊天，但上下文与用户刚聊的那条断了，
   接着问「刚才那个再改改」就对不上。普通对话**不套**这条（否则「提醒我喝水」也会挤进
   当前对话），那里交给模型按 instructions 判断。
+  **宿主兜底不等于模型知道**：模型完全可以自己「按规矩」显式传 `new-reuse`，那一支
+  就绕过去了。所以 `initialize` 的 instructions 要按会话动态生成
+  （`ccwebInstructionsFor(currentConversationID())`）：基础段落对所有会话相同，
+  **机器人对话额外追加 `botConversationHint`**，明写「在这里建任务除非用户明确指定位置
+  一律 `target=current`」。别把这句话写进公共那一段——普通对话里念成「默认 current」
+  正好是宿主刻意不做的事。`TestMCPCcwebInstructionsBotConversationDefaultsToCurrent`
+  钉住两侧（机器人对话含这一段、普通对话不含）。
 - **投递的会话没人打开，所以回合结束还要再推一次**：投递那一刻列表里是「刚新建、
   没有转录」（前端显示「新对话」）、state 是 busy（显示转圈）；标题取自转录首条消息、
   live/state 也只有 `GET /api/conversations` 现算，没人再拉就**永远停在转圈上**
@@ -97,14 +104,27 @@
   全局默认**。定时任务那条路上没有人看着——权限档位默认那档若是「每步都问」，
   CLI 会一直卡在审批上，所以界面里明写「建议用仅查看 / 工作区内修改」。
   三条实现细节，改之前先想清楚：
-  - **投递时的优先级**：`conversation` 那条对话自己的记录是默认值（沙箱是启动参数，
-    悄悄换回全局默认会让「仅查看」突然能写文件），但**任务显式配了的那几项盖过它**
-    （`DeliverScheduledTask` 里逐个 `if t.Settings.X != ""`）——new-reuse 那条对话
-    是本任务建的、只有它在用，改了模型却要等对话重建才生效等于那个设置是假的。
+  - **投递时的优先级分两种目标**：
+    - `new-reuse` / `new-each`：那条对话是**本任务建的、只有它在用**，所以任务显式配了
+      的那几项盖过全局默认（`DeliverScheduledTask` 里逐个 `if t.Settings.X != ""`），
+      改了模型却要等对话重建才生效等于那个设置是假的。
+    - `conversation`（指定对话）：**一律沿用那条对话自己的设置**（模型 / 推理档位 /
+      权限档位 / 会话模式），任务里的那几项对它没有意义。它是用户的另一条正常对话，
+      任务只是往里投一句话，按任务里的设置把它重开成别的样子没有道理（沙箱是启动参数，
+      悄悄换档会让「仅查看」突然能写文件）。
+      因此**这三个入口都要把 `conversation` 任务的 `settings` 清空**：
+      `buildSchedule`（HTTP）、`scheduleCreate` / `scheduleEdit`（`ccweb mcp-ccweb`）、
+      以及前端编辑器的提交（`targetKind === "conversation"` 时不带 `settings`）。
+      只清一处的话，另外两条路会写进一份**不生效**的设置，而 `schedule_list` 与列表摘要
+      会把它念出来——用户以为「这条任务按仅查看跑」。前端同时把整块「会话设置」隐藏，
+      换一句「沿用这条对话自己的设置」。
   - **权限档位与会话模式要在轮末补写**：投递那一刻转录往往还没落盘，`Ensure` 什么
     也写不进去，而两者都是进程启动参数——不补的话空闲回收后重开会回落全局默认。
     所以 `pendingTurn` 带上 `permMode` / `mode`，`finishPendingTurn` 补写（**优先取
     进程自己报的那份**：组合档折成原生值之后，记录该记的是真正生效的那个）。
+    **补写要用「实际起进程那一份」**：`DeliverScheduledTask` 里取 `turnPerm` / `turnMode`
+    （`conversation` 目标是对话自己那份），不能写死 `t.Settings.*`——否则「指定对话」
+    的任务会把一条正常对话的档位改成任务里存的那份（或者空值把记录冲掉）。
     **但补写不能只靠 `Ensure`**：它只补「记录还没有就填上」的字段（Cwd / 时间），
     已存在的记录上**忽略** `PermissionMode` / `Mode`。而 new-reuse 任务从第二轮起
     记录早就存在了——只 Ensure 的话档位永远写不进去（`TestScheduledTurnEndWritesPermissionOnLaterRounds` 钉着）。要在 Ensure 之后单独走

@@ -626,6 +626,52 @@ func TestDeliverScheduledTaskUsesTaskSettings(t *testing.T) {
 	}
 }
 
+// 「指定对话」**不按任务里的设置起会话**：那条对话有自己的模型 / 推理档位 /
+// 权限档位 / 模式，任务只是往里投一句话。按任务那份重开等于把一条用户正常的
+// 对话悄悄换模型、或把「仅查看」换成可写（沙箱是启动参数）。
+//
+// 同时钉住保存那一侧：`buildSchedule` 不把 settings 存进这种任务——存下来
+// 只会在列表摘要与 schedule_list 里写出一份不生效的设置。
+func TestDeliverScheduledTaskConversationTargetKeepsItsOwnSettings(t *testing.T) {
+	f := newSchedServer(t)
+	const convID = "66666666-6666-4666-8666-666666666666"
+	if err := f.conv.Ensure(conversation.Record{
+		ID: convID, Cwd: f.root, Title: "我的对话",
+		Provider: "p-own", Model: "m-own", Effort: "high",
+		PermissionMode: "readOnly", Mode: "minimal",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	task := f.createTask(t, map[string]any{
+		"target": map[string]any{"kind": schedule.TargetConversation, "conversation_id": convID},
+		"settings": map[string]any{
+			"provider":        "p-task",
+			"model":           "m-task",
+			"effort":          "low",
+			"permission_mode": "bypassPermissions",
+			"mode":            "minimal",
+		},
+	})
+	if task.Settings != (schedule.TaskSettings{}) {
+		t.Fatalf("指定对话的任务不该存会话设置: %+v", task.Settings)
+	}
+
+	if _, err := f.srv.DeliverScheduledTask(context.Background(), task, time.Now()); err != nil {
+		t.Fatalf("投递失败: %v", err)
+	}
+	ref := f.mgr.lastModelRef
+	if !ref.Set || ref.Provider != "p-own" || ref.Model != "m-own" || ref.Effort != "high" {
+		t.Fatalf("应当沿用对话自己的模型: %+v", ref)
+	}
+	if f.mgr.lastPermissionMode != "readOnly" {
+		t.Fatalf("权限档位 = %q，应当沿用对话自己的 readOnly", f.mgr.lastPermissionMode)
+	}
+	if f.mgr.lastMode != "minimal" {
+		t.Fatalf("会话模式 = %q，应当沿用对话自己的 minimal", f.mgr.lastMode)
+	}
+}
+
 // 没配设置的老任务：起会话时不带任何显式值（`Set: false` 才会让 manager 用
 // 全局默认），不能凭空给一份空设置当成用户选的。
 func TestDeliverScheduledTaskWithoutSettingsFallsBack(t *testing.T) {
