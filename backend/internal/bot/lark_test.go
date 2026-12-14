@@ -915,16 +915,14 @@ func TestQQButtonLabelTruncated(t *testing.T) {
 	}
 }
 
-// intents 必须**跟着开关走**：按钮位（1<<26）带上但后台没开通权限时，
-// WebSocket 会直接报错断开——不是「收不到那类事件」那么温和，是整个连接起不来。
-// 所以关着的时候绝不能请求它，否则本来能正常对话的机器人会变成连不上。
+// intents 必须**跟着开关走**：没开「单聊里审批」时不必请求按钮位。
 func TestQQIntentsFollowApproveSwitch(t *testing.T) {
 	off := qqIntentsFor(Bot{})
 	if off&qqIntentC2C == 0 {
 		t.Fatal("消息位总是要有")
 	}
 	if off&qqIntentInteraction != 0 {
-		t.Fatal("没开「单聊里审批」时不该请求按钮位（会让没开通权限的连接直接断开）")
+		t.Fatal("没开「单聊里审批」时不该请求按钮位")
 	}
 	on := qqIntentsFor(Bot{Defaults: BotDefaults{ApproveInChat: true}})
 	if on&qqIntentC2C == 0 || on&qqIntentInteraction == 0 {
@@ -1207,26 +1205,38 @@ func TestNotifyPermissionDistinguishesCapabilityFromSwitch(t *testing.T) {
 	}
 }
 
-// QQ 的按钮位被平台拒绝时**必须自动降级**，而不是让用户去后台找一个不存在的开关。
+// QQ 关闭帧必须把关闭码带进错误里，而不是一律 `return nil` 当成正常断开。
 //
-// 平台规定「请求了未授予的 intents 会让 websocket 报错并直接关闭连接」，而 QQ 群/
-// 单聊机器人的后台里根本没有 intents 配置项——所以「连不上」时唯一正确的做法是
-// 自己去掉按钮位重连，让消息收发照常。
-//
-// 这里只钉「降级之后请求的位」这一条可判定的部分：真跑一次连接需要一个假 WSS
-// 服务端，代价远大于它证明的事。
-func TestQQDegradedIntentsDropInteraction(t *testing.T) {
-	full := qqIntentsFor(Bot{Defaults: BotDefaults{ApproveInChat: true}})
-	if full&qqIntentInteraction == 0 {
-		t.Fatal("开着审批时首次连接应当带按钮位")
+// 以前 `case wsClose: return nil` 把关闭码丢了：真正的拒绝（4013 无效 intents /
+// 4014 无权限）被当成正常断开无限重连，排障时也看不出为什么断线；而偏离官方
+// 口径的「首连失败就降级」反倒制造过一条假警报（见 qqIntentsFor）。
+func TestQQCloseCodeClassification(t *testing.T) {
+	mk := func(code uint16, reason string) []byte {
+		b := []byte{byte(code >> 8), byte(code & 0xff)}
+		return append(b, reason...)
 	}
-	// 降级用的就是「只有消息位」。
-	degraded := qqIntentC2C
-	if degraded&qqIntentInteraction != 0 {
-		t.Fatal("降级后不该还带按钮位（那正是被拒的那一位）")
+	// 没有关闭码（空帧 / 只有一个字节）按正常断开处理。
+	if err := qqCloseError(nil); err != nil {
+		t.Fatalf("空关闭帧应当返回 nil: %v", err)
 	}
-	if degraded&qqIntentC2C == 0 {
-		t.Fatal("降级后仍要收消息")
+	if err := qqCloseError([]byte{0x0f}); err != nil {
+		t.Fatalf("只有一个字节的关闭帧应当返回 nil: %v", err)
+	}
+	for _, code := range []uint16{4009, 4013, 4014, 4900} {
+		err := qqCloseError(mk(code, "bye"))
+		if err == nil {
+			t.Fatalf("关闭码 %d 应当返回错误（让 supervisor 重连并记原因）", code)
+		}
+		if !strings.Contains(err.Error(), strconv.Itoa(int(code))) {
+			t.Fatalf("错误里要带关闭码 %d: %v", code, err)
+		}
+		if !strings.Contains(err.Error(), "bye") {
+			t.Fatalf("错误里要带关闭原因: %v", err)
+		}
+	}
+	// 没带原因也要能出消息。
+	if err := qqCloseError(mk(4014, "")); err == nil || !strings.Contains(err.Error(), "4014") {
+		t.Fatalf("无原因的关闭帧也要带码: %v", err)
 	}
 }
 

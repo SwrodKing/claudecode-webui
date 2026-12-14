@@ -16,6 +16,7 @@ package bot
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -49,14 +50,13 @@ const (
 
 // qqIntentsFor 返回这次连接要请求的事件位。
 //
-// 消息（1<<25）总是要的。**按钮位（1<<26）只在机器人开了「单聊里审批」时才加**：
-// 平台按能力授予 intents，**请求一个没授予的位会让 WebSocket 直接报错断开**——
-// 不是「收不到那类事件」那么温和，是整个连接起不来。
+// 消息（1<<25）总是要的。**按钮位（1<<26）只在机器人开了「单聊里审批」时才加**。
 //
-// **这不是「用户去后台开个开关」就能解决的事**：QQ 群/单聊机器人的后台里
-// 根本没有 intents 配置项（`INTERACTION` 对这类机器人是默认授予的，社区项目
-// 直接带 1<<26 用）。所以真正的兜底是**连接失败时自动降级**（见 Run 的
-// degraded 分支），而不是让用户去找一个不存在的开关。
+// **不做「去掉按钮位降级」**：按官方口径，QQ 群/单聊机器人的消息按钮默认授予
+// （后台里没有 intents 配置项，社区项目直接带 1<<26 用），「不授予」这一档在
+// 实务上不存在。连不上就是普通连接失败——交给 supervisor 重连、把原因（含关闭码）
+// 写进 LastError，不要自己换一组 intents 重试：以前那样写会让任何一次网络抖动
+// 都误报成「平台拒绝了按钮事件订阅（INTERACTION）」。关闭码由 qqCloseError 保留。
 func qqIntentsFor(b Bot) int {
 	n := qqIntentC2C
 	if b.Defaults.ApproveInChat {
@@ -139,38 +139,25 @@ func (a qqAdapter) RunWithActions(ctx context.Context, b Bot, onMsg func(Inbound
 }
 
 func (qqAdapter) run(ctx context.Context, b Bot, onMsg func(Inbound), onAction func(Action), onState func(state, lastErr string)) error {
-	// **先带按钮位试，失败再降级**。
-	//
-	// 平台规定「请求了未授予的 intents 会让 websocket 报错并直接关闭连接」，
-	// 而 QQ 群/单聊机器人的后台里**没有 intents 配置项**（`INTERACTION` 对这类
-	// 机器人是默认授予的）。所以「连不上」时我们无法让用户去开一个开关——唯一
-	// 正确的做法是自己降级：去掉按钮位重连，让消息收发照常，并在状态里说清楚
-	// 「审批按钮用不了，去 Web 端」。
-	//
-	// 只在**开了审批**时才需要这条：没开时本来就不带按钮位。
-	if b.Defaults.ApproveInChat {
-		err := runQQ(ctx, b, onMsg, onAction, onState, qqIntentsFor(b))
-		if err == nil || ctx.Err() != nil {
-			return err
-		}
-		if !isFatalAuth(err) {
-			// 不是凭据问题：可能是 intents 被拒（连接被关）。降级重试一次。
-			onState(StateConnecting, "订阅按钮事件被拒，正在改用「仅消息」重连")
-			msg := "审批按钮收不到点击：平台拒绝了按钮事件订阅（INTERACTION）。已自动改为只收发消息，审批请到 Web 端处理。"
-			onState(StateOnline, msg)
-			return runQQ(ctx, b, onMsg, nil, func(state, lastErr string) {
-				// 降级之后**不能把上面那条说明冲掉**：连接成功时只报 online，
-				// 说明留在 LastError 里让用户在 BOT 页看得见。
-				if state == StateOnline {
-					onState(StateOnline, msg)
-					return
-				}
-				onState(state, lastErr)
-			}, qqIntentC2C)
-		}
-		return err
+	// 开了审批就始终带按钮位；连接失败就是失败，交给 supervisor 重连（见 qqIntentsFor）。
+	return runQQ(ctx, b, onMsg, onAction, onState, qqIntentsFor(b))
+}
+
+// qqCloseError 把关闭帧的 payload 翻成错误。
+//
+// RFC 6455 §5.5：关闭帧为空（或只有一个字节）时没有关闭码，按正常断开处理
+// （返回 nil，supervisor 会重连）。有码就把码与原因带进错误里：supervisor 会把
+// 它写进 LastError 并在 BOT 页显示，排障时不用猜「断线到底为什么」。
+func qqCloseError(payload []byte) error {
+	if len(payload) < 2 {
+		return nil
 	}
-	return runQQ(ctx, b, onMsg, onAction, onState, qqIntentC2C)
+	code := binary.BigEndian.Uint16(payload[:2])
+	reason := strings.TrimSpace(string(payload[2:]))
+	if reason == "" {
+		return fmt.Errorf("bot/qq: 网关关闭（关闭码 %d）", code)
+	}
+	return fmt.Errorf("bot/qq: 网关关闭（关闭码 %d：%s）", code, truncate(reason, 200))
 }
 
 // runQQ 是真正的一次连接（intents 由调用方决定）。
@@ -255,7 +242,10 @@ func runQQ(ctx context.Context, b Bot, onMsg func(Inbound), onAction func(Action
 			_ = ws.WriteControl(wsPong, payload)
 			continue
 		case wsClose:
-			return nil
+			// **关闭帧里的 code 不能丢**（官方文档「WebSocket 错误码」）：带上
+			// 关闭码与原因，supervisor 会把它写进 LastError 重连并显示在 BOT 页；
+			// 以前直接 return nil，断线原因一律是空，也认不出 4013/4014。
+			return qqCloseError(payload)
 		default:
 			continue
 		}

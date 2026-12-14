@@ -844,14 +844,15 @@ function BotForm({
             </div>
             {/* **别在这里写「去后台开通消息按钮 / 勾 intents」**：QQ 群与单聊机器人
                 的后台里没有这些配置项（按官方 FAQ，消息按钮已对所有机器人开放；
-                INTERACTION 对这类机器人是默认授予的）。真被拒时后端会自动降级成
-                「只收发消息」，所以这里只需要说清失败时的表现。 */}
+                INTERACTION 对这类机器人是默认授予的，不存在「没授予」这一档）。
+                连不上就是普通连接失败、按退避重连并在卡片上写明原因；这里只需要
+                说清按钮不需要任何开通动作。 */}
             {d.approve_in_chat && (
               <div className="mt-1.5 rounded-md bg-amber-50 px-2 py-1.5 text-[10.5px] leading-relaxed text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
                 {draft.platform === "qq"
                   ? t(
-                      "QQ 的消息按钮不需要在后台申请。万一平台没授予按钮事件，连接会自动降级成「只收发消息」，卡片上会写明原因——审批仍然可以在 Web 端做。",
-                      "QQ message buttons need no console setup. If the platform ever refuses button events, the connection falls back to messages only and says so — approvals still work in the web UI.",
+                      "QQ 的消息按钮不需要在后台申请，开到所有机器人都能用；连不上时按断线重连并在卡片上写明原因。",
+                      "QQ message buttons need no console setup — they work for every bot. When the connection drops it reconnects and shows the reason on the card.",
                     )
                   : t(
                       "飞书还需要在开发者后台开启「卡片回调」权限。没开通时按钮能显示但点了没有反应。",

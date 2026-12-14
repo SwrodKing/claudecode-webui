@@ -367,7 +367,9 @@ describe("BOT 页 · 审批权限提示", () => {
     // 写「去开通 / 去勾选」会把人引到一个不存在的地方。
     const tip = await within(dialog).findByText(/不需要在后台申请/);
     expect(tip).toBeInTheDocument();
-    expect(tip.textContent).toMatch(/自动降级/);
+    // 不能再说「自动降级成只收发消息」——按官方口径不存在「没授予」这一档，
+    // 那条降级分支只会把网络抖动误报成平台拒绝（已删）。
+    expect(tip.textContent).not.toMatch(/降级/);
     // 不能出现「去后台开通 / 勾选 intents」这类指路。
     expect(tip.textContent).not.toMatch(/开通「消息按钮」/);
     expect(tip.textContent).not.toMatch(/后台勾选/);
