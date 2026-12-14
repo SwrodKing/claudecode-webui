@@ -25,6 +25,19 @@ import (
 // ErrTooMany 表示常驻会话已达上限。
 var ErrTooMany = errors.New("manager: 常驻会话数已达上限，请先关闭空闲会话")
 
+// envConversationID 是我们注入给 claude 子进程的「当前对话 id」。
+//
+// 用途只有一个：`ccweb mcp-ccweb` 子进程靠它知道模型此刻在哪条对话里，从而支持
+// 「把当前对话当自动化任务的执行位置」（`schedule_create` 的 target=current）。
+// 名字带 CCWEB_ 前缀，是因为它由本应用定义、不属于 CLI 的任何约定。
+//
+// **读它的地方（cmd/ccweb/mcpccweb.go）只做一件事**：把值原样当对话 id 用。
+// 所以这里注入的必须与 `Info.ID` / 转录文件名 / conversations.json 是同一个值——
+// 中途 `/clear` 换了 id 的会话，进程里那份是旧的，`mcpccweb` 那边会顺着
+// `superseded_by` 墓碑走到新 id；走不到就**明确报错**，不会悄悄退回「新建对话」
+// （那等于把用户说的「这个对话」换成另一条）。
+const envConversationID = "CCWEB_CONVERSATION_ID"
+
 // 会话模式（对齐 DSH 的「预设」里我们真正要的那两档）。
 //
 // 它是**进程启动时**的形态，中途改不了：`--bare` 只在 spawn 时生效，CLI 没有能改
@@ -985,6 +998,14 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 	// 默认关闭，关着的时候工具根本不出现在 tools 里，模型没法维护任务清单。
 	// 这个变量只开能力、不改行为；旧版本不认识它，忽略即可。
 	env = append(env, "CLAUDE_CODE_ENABLE_TODO_TOOLS=1")
+	// 这条会话的对话 id，给 `ccweb mcp-ccweb` 子进程认「当前对话」用：
+	// 自动化任务要支持「把当前对话当执行位置」，而模型调 schedule_create 时
+	// 只有它知道自己在哪条对话里。
+	//
+	// 不靠 CLI 注入的 `CLAUDE_CODE_SESSION_ID`：那是 CLI 自己的变量（实测有，但
+	// 它是给 CLI 内部用的、语义随时可能变），而且 `--resume` 时值来自转录、
+	// 与我们的对话 id 只在这一处「恰好相同」。自己注入一份，值就永远是我们认的那个。
+	env = append(env, envConversationID+"="+sessionID)
 
 	proc, err := process.Spawn(bin, args, abs, env)
 	if err != nil {

@@ -27,7 +27,7 @@ import {
   weekdayOptions,
   type RuleKind,
 } from "../../lib/scheduleRule";
-import { permissionLabel } from "../../lib/labels";
+import { conversationTitle, permissionLabel } from "../../lib/labels";
 import {
   EFFORT_DEFAULT,
   effortChoices,
@@ -52,7 +52,8 @@ import { Switch } from "../common/Switch";
 import { DateTimeInput } from "../common/DateTimeInput";
 import { TimeInput } from "../common/TimeInput";
 import { askConfirm } from "../common/SystemDialogs";
-import { IconAlert, IconPlus, IconTrash } from "../common/Icons";
+import { ConversationPicker } from "./ConversationPicker";
+import { IconAlert, IconChat, IconPlus, IconTrash } from "../common/Icons";
 import { SETTINGS_INPUT } from "./settings/Section";
 
 interface Props {
@@ -177,6 +178,11 @@ export function SchedulePage({ onClose, onOpenSidebar }: Props) {
     // 每周任务一天都没选：后端会拒绝（「每周任务要选至少一天」），在这里先说清楚。
     if (draft.rule.kind === "weekly" && (draft.rule.weekdays ?? []).length === 0) {
       setFormError(t("每周任务至少要选一天。", "Pick at least one day for a weekly schedule."));
+      return;
+    }
+    // 选了「指定对话」却没挑：后端会拒绝，但错误条离这一行很远，不如先说。
+    if (draft.targetKind === "conversation" && !draft.conversationId) {
+      setFormError(t("执行位置选了「指定对话」，先选一条对话。", "Pick a conversation for “Existing chat”."));
       return;
     }
     setFormError(null);
@@ -437,6 +443,43 @@ function Editor({
   const patchSettings = (p: Partial<ScheduleSettings>) =>
     onChange({ ...draft, settings: { ...draft.settings, ...p } });
 
+  // 执行位置 = 指定对话：选中的那条从 store 的列表里查（标题 / 目录都要显示）。
+  //
+  // **查不到也要能显示「已选了一条」**：那条对话可能已被归档（列表里没有了），
+  // 这时按钮上写 id，用户能看出来「这里绑着一条已经不在列表里的对话」，
+  // 而不是一片空白让他以为没选。
+  const conversations = useAppStore((st) => st.conversations);
+  const authorizeWorkspace = useAppStore((st) => st.authorizeWorkspace);
+  const [picking, setPicking] = useState(false);
+  const picked = draft.conversationId ? conversations.find((c) => c.id === draft.conversationId) : undefined;
+  const pickedTitle = picked
+    ? conversationTitle(picked.title, undefined, locale, picked.messages)
+    : draft.conversationId;
+
+  // 工作区下拉要能显示「当前选中的这个目录」，即使它不在授权列表里。
+  //
+  // 选一条对话时我们把工作区对齐到它的 cwd，而那条对话的目录可能还没授权（用户从
+  // 别的设备建的）。不在选项里的话下拉会显示成空白——用户看不到「保存会 403」的
+  // 原因，只看到一颗空控件。补进去之后界面说的是实话：这个目录不在授权列表里，
+  // 用户能看见它是哪个、也能自己换。
+  const mergedWorkspaceOptions = useMemo(() => {
+    const cur = draft.workspace;
+    if (!cur || workspaceOptions.some((o) => o.value === cur)) return workspaceOptions;
+    return [{ value: cur, label: t(`${cur}（未授权）`, `${cur} (not authorized)`) }, ...workspaceOptions];
+  }, [draft.workspace, workspaceOptions, t]);
+
+  // 「添加为工作区」：与历史记录页同一条路（探测 → 飞牛授权 → 登记 → 刷新列表）。
+  const [authorizing, setAuthorizing] = useState(false);
+  const authorizePicked = async () => {
+    if (!draft.workspace) return;
+    setAuthorizing(true);
+    try {
+      await authorizeWorkspace(draft.workspace);
+    } finally {
+      setAuthorizing(false);
+    }
+  };
+
   const s = draft.settings;
   // 推理等级跟「这条任务实际会用哪个模型」走：显式选了模型就用它，没选就是全局默认
   // 那一个（与投递时一致）。与 BOT 页同一条判据——只在显式选过模型时才渲染这一行的话，
@@ -477,27 +520,83 @@ function Editor({
       </label>
 
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-        <label className="block">
+        <div>
           <span className="mb-1 block text-[11px] text-muted">{t("执行位置", "Runs in")}</span>
+          {/* **不能用 `<label>`**：里面有一颗「选择对话」按钮，label 会把点它转发给
+              第一个 labelable 后代（与上面「时间」那一行同一个坑）。 */}
           <Select
             value={draft.targetKind}
-            onChange={(v) => patch({ targetKind: v as ScheduleTarget["kind"] })}
+            onChange={(v) => {
+              const kind = v as ScheduleTarget["kind"];
+              // 换离开「指定对话」时清掉 id：留着它会让任务带一个界面上看不见的目标，
+              // 下次切回来又冒出一条用户早就不想要的旧对话。
+              if (kind !== "conversation") patch({ targetKind: kind, conversationId: "" });
+              else patch({ targetKind: kind });
+            }}
             ariaLabel={t("执行位置", "Runs in")}
             options={[
               { value: "new-reuse", label: targetLabel("new-reuse", t) },
               { value: "new-each", label: targetLabel("new-each", t) },
+              { value: "conversation", label: targetLabel("conversation", t) },
             ]}
           />
-        </label>
-        <label className="block">
-          <span className="mb-1 block text-[11px] text-muted">{t("关联工作区", "Workspace")}</span>
-          <Select
-            value={draft.workspace}
-            onChange={(v) => patch({ workspace: v })}
-            ariaLabel={t("关联工作区", "Workspace")}
-            options={workspaceOptions}
-          />
-        </label>
+          {/* 选了「指定对话」才出现这一行：平时它只是一个更长的下拉，
+              多出来的按钮会让人以为执行位置有两种选法。 */}
+          {draft.targetKind === "conversation" && (
+            <button
+              type="button"
+              onClick={() => setPicking(true)}
+              className="mt-1 flex w-full items-center gap-1.5 rounded-lg border border-line-strong px-2.5 py-1.5 text-left text-[12px] text-ink hover:bg-panel-strong"
+            >
+              <IconChat size={13} className="shrink-0 text-muted" />
+              <span className={`min-w-0 flex-1 truncate ${picked ? "" : "text-faint"}`}>
+                {picked ? pickedTitle : t("选择一条对话…", "Pick a conversation…")}
+              </span>
+            </button>
+          )}
+        </div>
+        {/* 选了「指定对话」时**不给工作区下拉**：对话属于它自己的目录，工作区就是它，
+            摆一个能选别的值的控件等于邀请用户造一条「对话与工作区对不上」的任务——
+            后端会拒绝保存（`--resume` 按 cwd 找转录）。改成只读展示，让「为什么不能改」
+            自己说出来。 */}
+        {draft.targetKind === "conversation" ? (
+          <div className="block">
+            <span className="mb-1 block text-[11px] text-muted">{t("关联工作区", "Workspace")}</span>
+            <div className="flex w-full items-center rounded-lg border border-line bg-panel/60 px-2.5 py-1.5 text-[12.5px] text-ink-2">
+              <span className="min-w-0 flex-1 truncate" title={draft.workspace}>
+                {draft.workspace || t("选好对话后自动确定", "Set once you pick a conversation")}
+              </span>
+            </div>
+            {/* 目录还没授权时保存会 403（后端 `ensureCwdAuthorizedReal`）。这里先说，
+                并给一个直接入口：光说「会被拒绝」等于把用户堵在这儿——他得自己猜到
+                去侧栏加工作区。授权走的是与历史记录页同一条 `authorizeWorkspace`
+                （探测 → 飞牛授权 → 登记），不要在这里另写一套。 */}
+            {draft.workspace && !workspaceOptions.some((o) => o.value === draft.workspace) && (
+              <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[10.5px] text-warn">
+                <IconAlert size={12} className="mt-0.5 shrink-0" />
+                {t("这个目录还没添加为工作区。", "This folder isn't an authorized workspace yet.")}
+                <button
+                  type="button"
+                  disabled={authorizing}
+                  onClick={() => void authorizePicked()}
+                  className="rounded-md px-1.5 py-0.5 font-medium text-brand hover:bg-brand-soft disabled:opacity-50"
+                >
+                  {authorizing ? t("添加中…", "Adding…") : t("添加为工作区", "Add it")}
+                </button>
+              </p>
+            )}
+          </div>
+        ) : (
+          <label className="block">
+            <span className="mb-1 block text-[11px] text-muted">{t("关联工作区", "Workspace")}</span>
+            <Select
+              value={draft.workspace}
+              onChange={(v) => patch({ workspace: v })}
+              ariaLabel={t("关联工作区", "Workspace")}
+              options={mergedWorkspaceOptions}
+            />
+          </label>
+        )}
       </div>
 
       <div>
@@ -733,6 +832,20 @@ function Editor({
           {t("还没选工作区，保存会被拒绝。", "Pick a workspace before saving.")}
         </p>
       )}
+
+      {/* 选择对话的弹窗挂在编辑器里：它比编辑器更高一层（Dialog 是 body 上的 Portal），
+          叠在编辑器上时 Esc 只关它（见 Dialog 的对话框栈）。 */}
+      <ConversationPicker
+        open={picking}
+        onClose={() => setPicking(false)}
+        value={draft.conversationId}
+        onPick={(c) => {
+          // **工作区跟着对话走**：对话属于它自己的目录，`--resume` 按 cwd 找转录，
+          // 两边不一致时投递每轮都会失败（后端也会拒绝保存）。选完顺手对齐，
+          // 省掉「选了对话还要再想一下它的目录是哪个」这一步。
+          patch({ conversationId: c.id, workspace: c.cwd || draft.workspace });
+        }}
+      />
     </div>
   );
 }

@@ -675,3 +675,106 @@ func TestScheduleSettingsNormalized(t *testing.T) {
 		t.Fatalf("认不出的 mode 应当归空: %q", task.Settings.Mode)
 	}
 }
+
+// 「指定对话」当执行位置：保存时就要把三种必然失败的情况挡掉（归档 / 删除 /
+// 被 /clear 取代），并让工作区跟着那条对话走。
+//
+// 不挡的后果是「建得成功、到点每轮失败一次」，而失败原因只留在投递记录里。
+func TestScheduleConversationTarget(t *testing.T) {
+	f := newSchedServer(t)
+	const okID = "11111111-1111-4111-8111-111111111111"
+	const archID = "22222222-2222-4222-8222-222222222222"
+	const goneID = "33333333-3333-4333-8333-333333333333"
+	const supID = "44444444-4444-4444-8444-444444444444"
+	if err := f.conv.Ensure(conversation.Record{ID: okID, Cwd: f.root, Title: "部署脚本"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.conv.Ensure(conversation.Record{ID: archID, Cwd: f.root, Archived: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.conv.Ensure(conversation.Record{ID: goneID, Cwd: f.root, Deleted: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.conv.Ensure(conversation.Record{ID: supID, Cwd: f.root, SupersededBy: okID}); err != nil {
+		t.Fatal(err)
+	}
+
+	base := func(targetID string, workspace any) map[string]any {
+		body := map[string]any{
+			"name":   "投进对话",
+			"prompt": "继续干",
+			"target": map[string]any{"kind": schedule.TargetConversation, "conversation_id": targetID},
+			"rule":   map[string]any{"kind": schedule.KindDaily, "time": "09:00"},
+		}
+		if workspace != nil {
+			body["workspace"] = workspace
+		}
+		return body
+	}
+
+	// 正常：工作区不给也按对话的目录补齐。
+	rec := f.post(t, "/api/schedules", base(okID, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("投现有对话应当成功: %d %s", rec.Code, rec.Body.String())
+	}
+	var task schedule.Task
+	if err := json.Unmarshal(rec.Body.Bytes(), &task); err != nil {
+		t.Fatal(err)
+	}
+	if task.Target.Kind != schedule.TargetConversation || task.Target.ConversationID != okID {
+		t.Fatalf("目标 = %+v", task.Target)
+	}
+	if task.Workspace != f.root {
+		t.Fatalf("工作区应当跟着对话走: %q want %q", task.Workspace, f.root)
+	}
+
+	cases := []struct {
+		name string
+		body map[string]any
+		want string
+	}{
+		{"已归档", base(archID, f.root), "已归档"},
+		{"已删除", base(goneID, f.root), "已被删除"},
+		{"被 /clear 取代", base(supID, f.root), "已被 /clear 取代"},
+		{"找不到", base("99999999-9999-4999-8999-999999999999", f.root), "找不到这条对话"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := f.post(t, "/api/schedules", c.body)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("code = %d, want 400（%s）", rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), c.want) {
+				t.Fatalf("错误 = %s，want 含 %q", rec.Body.String(), c.want)
+			}
+		})
+	}
+}
+
+// 已经绑好的对话事后被归档时，用户只想改个名字不该被拦下（否则这条任务再也编辑不了）。
+func TestScheduleConversationTargetKeepsBoundConversationEditable(t *testing.T) {
+	f := newSchedServer(t)
+	const convID = "55555555-5555-4555-8555-555555555555"
+	if err := f.conv.Ensure(conversation.Record{ID: convID, Cwd: f.root, Title: "旧对话"}); err != nil {
+		t.Fatal(err)
+	}
+	task := f.createTask(t, map[string]any{
+		"target": map[string]any{"kind": schedule.TargetConversation, "conversation_id": convID},
+	})
+	// 事后归档（用户可能在历史记录页点的）。
+	if err := f.conv.SetArchived(convID, true); err != nil {
+		t.Fatal(err)
+	}
+	rec := f.patch(t, map[string]any{
+		"id":                  task.ID,
+		"name":                "改个名字",
+		"prompt":              task.Prompt,
+		"workspace":           task.Workspace,
+		"target":              map[string]any{"kind": schedule.TargetConversation, "conversation_id": convID},
+		"rule":                task.Rule,
+		"expected_updated_at": task.UpdatedAt.Format(time.RFC3339Nano),
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("只改名字不该被拦下: %d %s", rec.Code, rec.Body.String())
+	}
+}

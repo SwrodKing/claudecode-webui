@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { SchedulePage } from "./SchedulePage";
 import { useAppStore } from "../../store/useAppStore";
-import { useScheduleStore } from "../../store/useScheduleStore";
+import { useScheduleStore, type ScheduleDraft } from "../../store/useScheduleStore";
 import type { ScheduleTask } from "../../transport/types";
 
 const task: ScheduleTask = {
@@ -205,6 +205,116 @@ describe("SchedulePage", () => {
 
     await waitFor(() => expect(openConversation).toHaveBeenCalledWith("c-9"));
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  // 执行位置可以选「指定对话」：选完弹窗挑一条，工作区跟着那条对话走
+  // （对话属于它自己的目录，`--resume` 按 cwd 找转录，不一致时每轮投递都失败）。
+  it("执行位置选指定对话：弹窗挑一条，工作区跟着对齐并带 id 提交", async () => {
+    const save = vi.fn(async (_draft: ScheduleDraft) => task);
+    useScheduleStore.setState({ save });
+    useAppStore.setState({
+      conversations: [
+        {
+          id: "c-1",
+          cwd: "/w/other",
+          title: "部署脚本",
+          created_at: "2026-01-01T00:00:00Z",
+          last_active: "2026-01-01T00:00:00Z",
+          last_message_at: "2026-03-01T00:00:00Z",
+          messages: 3,
+          archived: false,
+          live: false,
+        },
+      ],
+      refreshConversations: async () => {},
+    });
+
+    render(<SchedulePage onClose={() => {}} />);
+    fireEvent.click(screen.getByText("新建"));
+    const dialog = screen.getByRole("dialog", { name: "新建自动化任务" });
+
+    // 默认是「新建对话并复用」，没有挑对话的按钮。
+    expect(within(dialog).queryByText("选择一条对话…")).toBeNull();
+
+    // 把执行位置换成「指定对话」。
+    fireEvent.click(within(dialog).getByRole("button", { name: "执行位置" }));
+    fireEvent.click(screen.getByRole("option", { name: "指定对话" }));
+    fireEvent.click(within(dialog).getByText("选择一条对话…"));
+
+    // 弹窗里挑一条：挑完弹窗关闭，按钮上显示标题。
+    const picker = screen.getByRole("dialog", { name: "选择对话" });
+    fireEvent.click(within(picker).getByText("部署脚本"));
+    expect(screen.queryByRole("dialog", { name: "选择对话" })).toBeNull();
+    expect(within(dialog).getByText("部署脚本")).toBeTruthy();
+
+    fireEvent.change(within(dialog).getByPlaceholderText("例如：每日巡检"), { target: { value: "巡检" } });
+    fireEvent.change(within(dialog).getByPlaceholderText("到点后发给 Claude 的那句话"), { target: { value: "跑测试" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "创建" }));
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    const draft = save.mock.calls[0]![0];
+    expect(draft.target).toEqual({ kind: "conversation", conversation_id: "c-1" });
+    expect(draft.workspace).toBe("/w/other");
+  });
+
+  // 选了「指定对话」却没挑一条：后端会拒绝，但错误条离这一行很远，先在表单里说。
+  it("指定对话没挑时提交被拦下", async () => {
+    const save = vi.fn(async (_draft: ScheduleDraft) => task);
+    useScheduleStore.setState({ save });
+    render(<SchedulePage onClose={() => {}} />);
+    fireEvent.click(screen.getByText("新建"));
+    const dialog = screen.getByRole("dialog", { name: "新建自动化任务" });
+    fireEvent.change(within(dialog).getByPlaceholderText("例如：每日巡检"), { target: { value: "巡检" } });
+    fireEvent.change(within(dialog).getByPlaceholderText("到点后发给 Claude 的那句话"), { target: { value: "跑测试" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "执行位置" }));
+    fireEvent.click(screen.getByRole("option", { name: "指定对话" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "创建" }));
+
+    expect(await within(dialog).findByText(/先选一条对话/)).toBeTruthy();
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  // 选了对话之后工作区就是那条对话的目录：**不给下拉**（摆一个能选别的值的控件
+  // 等于邀请用户造一条「对话与工作区对不上」的任务，后端会拒绝保存）。
+  // 目录还没授权时给一个直接入口，而不是只丢一句「会被拒绝」。
+  it("指定对话时工作区只读；未授权时能就地添加", async () => {
+    const authorizeWorkspace = vi.fn(async () => ({ state: "added" as const }));
+    useAppStore.setState({
+      conversations: [
+        {
+          id: "c-1",
+          cwd: "/w/other",
+          title: "部署脚本",
+          created_at: "2026-01-01T00:00:00Z",
+          last_active: "2026-01-01T00:00:00Z",
+          messages: 3,
+          archived: false,
+          live: false,
+        },
+      ],
+      refreshConversations: async () => {},
+      authorizeWorkspace,
+    });
+
+    render(<SchedulePage onClose={() => {}} />);
+    fireEvent.click(screen.getByText("新建"));
+    const dialog = screen.getByRole("dialog", { name: "新建自动化任务" });
+
+    // 默认档位（新建对话并复用）有工作区下拉。
+    expect(within(dialog).getByRole("button", { name: "关联工作区" })).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "执行位置" }));
+    fireEvent.click(screen.getByRole("option", { name: "指定对话" }));
+    fireEvent.click(within(dialog).getByText("选择一条对话…"));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "选择对话" })).getByText("部署脚本"));
+
+    // 换成只读展示：没有那颗下拉了，目录写在旁边。
+    expect(within(dialog).queryByRole("button", { name: "关联工作区" })).toBeNull();
+    expect(within(dialog).getByText("/w/other")).toBeTruthy();
+
+    // 该目录不在授权列表里：给出入口，点了就走 authorizeWorkspace。
+    fireEvent.click(within(dialog).getByRole("button", { name: "添加为工作区" }));
+    await waitFor(() => expect(authorizeWorkspace).toHaveBeenCalledWith("/w/other"));
   });
 });
 

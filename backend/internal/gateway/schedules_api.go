@@ -425,7 +425,38 @@ func (s *Server) buildSchedule(req scheduleReq, prev *schedule.Task) (schedule.T
 		return task, http.StatusBadRequest, err
 	}
 
+	// 「指定对话」要在这里就把话说清楚：归档 / 删除 / 目录对不上这三件事投递时
+	// 一定会失败（见 DeliverScheduledTask），而到点失败是一句没人看的投递记录——
+	// 用户建任务的那一刻才是能改的时候。
+	//
+	// **只在目标变了的时候查**：已经绑好的对话事后被归档时，用户可能只想改个名字，
+	// 一律拦下等于这条任务再也编辑不了（真要改目标时它自然会重新过一遍这里）。
+	prevTargetChanged := prev == nil || prev.Target.Kind != target.Kind ||
+		prev.Target.ConversationID != target.ConversationID
+	convCwd := ""
+	if target.Kind == schedule.TargetConversation && prevTargetChanged {
+		rec, ok := s.lookupConversation(target.ConversationID)
+		if !ok {
+			return task, http.StatusBadRequest, errors.New("找不到这条对话（可能已被删除）")
+		}
+		if rec.Deleted {
+			return task, http.StatusBadRequest, errors.New("这条对话已被删除")
+		}
+		if rec.Archived {
+			return task, http.StatusBadRequest, errors.New("这条对话已归档，恢复后才能接收任务")
+		}
+		if rec.SupersededBy != "" {
+			return task, http.StatusBadRequest, fmt.Errorf("这条对话已被 /clear 取代，请改选新对话 %s", rec.SupersededBy)
+		}
+		convCwd = rec.Cwd
+	}
+
 	cwd := strings.TrimSpace(req.Workspace)
+	if cwd == "" && convCwd != "" {
+		// 指定了对话却没带工作区：直接用那条对话的目录。界面上选完对话会一起回填，
+		// 这一支兜住「老客户端 / 只改了目标的 PATCH」。
+		cwd = convCwd
+	}
 	if cwd == "" {
 		return task, http.StatusBadRequest, errors.New("请选择关联工作区")
 	}
@@ -435,6 +466,12 @@ func (s *Server) buildSchedule(req scheduleReq, prev *schedule.Task) (schedule.T
 	}
 	if err := s.ensureCwdAuthorizedReal(abs); err != nil {
 		return task, http.StatusForbidden, err
+	}
+	// 对话属于它自己的目录，`--resume` 按 cwd 编码找转录。两边不一致时投递每轮都会
+	// 报「No conversation found with session ID」，而原因看不出是目录对不上。
+	if convCwd != "" && filepath.Clean(convCwd) != filepath.Clean(abs) {
+		return task, http.StatusBadRequest,
+			fmt.Errorf("这条对话属于工作目录 %s，请把「关联工作区」改成它", convCwd)
 	}
 	task.Workspace = abs
 
@@ -450,6 +487,21 @@ func (s *Server) buildSchedule(req scheduleReq, prev *schedule.Task) (schedule.T
 		task.Status = schedule.StatusActive
 	}
 	return task, http.StatusOK, nil
+}
+
+// lookupConversation 取一条对话的应用记录。
+//
+// 记录里没有时**现收养一次**（`ensureConversation`）：刚在别的设备上建出来、还没落
+// 元数据的对话，转录已经在磁盘上了，这里不认就等于「明明刚建的对话选不了」。
+func (s *Server) lookupConversation(id string) (conversation.Record, bool) {
+	id = strings.TrimSpace(id)
+	if id == "" || s.d.Conversations == nil {
+		return conversation.Record{}, false
+	}
+	if rec, ok := s.d.Conversations.Get(id); ok {
+		return rec, true
+	}
+	return s.ensureConversation(id)
 }
 
 // DeliverScheduledTask 把一条任务的指令投进目标对话，返回实际投递到的对话 id。

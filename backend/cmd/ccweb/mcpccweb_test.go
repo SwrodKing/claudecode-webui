@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"ccweb/backend/internal/bot"
+	"ccweb/backend/internal/conversation"
+	"ccweb/backend/internal/schedule"
 	"ccweb/backend/internal/workspace"
 )
 
@@ -19,6 +22,12 @@ func setupScheduleFiles(t *testing.T) string {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "schedules.json")
 	t.Setenv("CCWEB_SCHEDULES_FILE", path)
+	// 对话元数据也指到临时目录：`resolveTarget` 会读它判断「这条对话还在不在、
+	// 归档没有」，不隔离的话测试读到的是**部署里真实的** conversations.json。
+	t.Setenv("CCWEB_CONVERSATIONS_FILE", filepath.Join(dir, "conversations.json"))
+	// bots.json 同理：`isBotConversation` 会读它，不隔离就会读到部署里真实的机器人，
+	// 让「普通对话默认 new-reuse」那条用例随机器状态时红时绿。
+	t.Setenv("CCWEB_BOTS_FILE", filepath.Join(dir, "bots.json"))
 	wsPath := filepath.Join(dir, "workspaces.json")
 	t.Setenv("CCWEB_WORKSPACES_FILE", wsPath)
 	cwd, err := os.Getwd()
@@ -198,6 +207,42 @@ func TestMCPCcwebToolDefs(t *testing.T) {
 	}
 }
 
+// **执行位置这件事必须同时出现在工具描述与 instructions 里**。
+//
+// 只写进 `target` 的枚举是不够的（踩过：用户在界面上问「能不能投进当前对话」，
+// 模型答不出来，因为它的请求里那份 schema 是旧的、描述里也压根没提这个场景）。
+// 枚举是「想起来要选位置」之后才看的东西，而模型先看到的是 description 与
+// instructions 这两段自然语言。所以两条都钉住：任何一条被改掉，
+// 「用户说『这个对话里』→ 模型知道用 current」这条链就断了。
+func TestMCPCcwebAdvertisesCurrentTarget(t *testing.T) {
+	resp, _ := handleCcwebRPC(rpcRequest{ID: json.RawMessage(`1`), Method: "tools/list"})
+	result, _ := resp.Result.(map[string]any)
+	tools, _ := result["tools"].([]map[string]any)
+	var create map[string]any
+	for _, tool := range tools {
+		if tool["name"] == "schedule_create" {
+			create = tool
+		}
+	}
+	if create == nil {
+		t.Fatal("没有 schedule_create")
+	}
+	desc, _ := create["description"].(string)
+	if !strings.Contains(desc, "current") {
+		t.Fatalf("schedule_create 的描述里没提 current，模型不会想到可以投进当前对话: %q", desc)
+	}
+	schema, _ := create["inputSchema"].(map[string]any)
+	props, _ := schema["properties"].(map[string]any)
+	target, _ := props["target"].(map[string]any)
+	enum, _ := target["enum"].([]string)
+	if len(enum) != 4 || enum[2] != "current" {
+		t.Fatalf("target 枚举 = %v，want 含 current 的四个取值", enum)
+	}
+	if !strings.Contains(ccwebInstructions, "current") {
+		t.Fatalf("instructions 里没提 current: %q", ccwebInstructions)
+	}
+}
+
 // instructions 是这条服务对模型说话的唯一位置（工具描述只说单个工具怎么用）。
 // 少了它，「别只在正文里答应提醒」这类跨工具的约定就没人说。
 func TestMCPCcwebHandshakeCarriesInstructions(t *testing.T) {
@@ -264,5 +309,237 @@ func TestMCPCcwebPresentFiles(t *testing.T) {
 	// 空清单与超上限都是参数错误。
 	if text, isErr := callCcwebMCP(t, "present_files", map[string]any{"files": []any{}}); !isErr {
 		t.Fatalf("空清单应报错: %q", text)
+	}
+}
+
+// 「当前对话」当执行位置：id 由 manager 注入的环境变量给（`CCWEB_CONVERSATION_ID`），
+// 模型不需要知道它、也不该知道。target=current 时直接折成 conversation 目标。
+func TestMCPCcwebTargetCurrent(t *testing.T) {
+	setupScheduleFiles(t)
+	const convID = "3f1c2a4b-5d6e-4f70-8a91-b2c3d4e5f601"
+	t.Setenv(envConversationID, convID)
+
+	text, isErr := callCcwebMCP(t, "schedule_create", map[string]any{
+		"name":   "当前对话里的巡检",
+		"prompt": "跑一遍测试",
+		"rule":   map[string]any{"kind": "daily", "time": "09:00"},
+		"target": "current",
+	})
+	if isErr {
+		t.Fatalf("创建失败: %s", text)
+	}
+	if !strings.Contains(text, convID) {
+		t.Fatalf("回包应当写明投到哪条对话: %s", text)
+	}
+
+	store, err := openScheduleStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := store.List()
+	if len(tasks) != 1 {
+		t.Fatalf("任务数 = %d，want 1", len(tasks))
+	}
+	if tasks[0].Target.Kind != schedule.TargetConversation || tasks[0].Target.ConversationID != convID {
+		t.Fatalf("投递目标 = %+v，want conversation/%s", tasks[0].Target, convID)
+	}
+
+	// schedule_list 要带执行位置：模型改任务时得知道它投在哪。
+	list, _ := callCcwebMCP(t, "schedule_list", map[string]any{})
+	if !strings.Contains(list, convID) {
+		t.Fatalf("列表里应当带出执行位置: %s", list)
+	}
+}
+
+// 没有注入对话 id 时 target=current 要**明确拒绝**，而不是悄悄退回 new-reuse：
+// 用户说的是「在这个对话里」，退回去等于把任务建到了另一条对话上。
+func TestMCPCcwebTargetCurrentWithoutID(t *testing.T) {
+	setupScheduleFiles(t)
+	t.Setenv(envConversationID, "")
+
+	text, isErr := callCcwebMCP(t, "schedule_create", map[string]any{
+		"name":   "当前对话里的巡检",
+		"prompt": "跑一遍测试",
+		"rule":   map[string]any{"kind": "daily", "time": "09:00"},
+		"target": "current",
+	})
+	if !isErr || !strings.Contains(text, "无法确定当前对话") {
+		t.Fatalf("没有对话 id 时应报错: isErr=%v %q", isErr, text)
+	}
+	if tasks, _ := openScheduleStore(); tasks != nil {
+		if got := tasks.List(); len(got) != 0 {
+			t.Fatalf("失败时不该建出任务: %+v", got)
+		}
+	}
+}
+
+// 投进已归档 / 已删除的对话要当场拒绝：那种任务建得成功、到点每轮失败一次，
+// 而失败原因只留在投递记录里（没人看）。
+func TestMCPCcwebTargetRejectsArchived(t *testing.T) {
+	setupScheduleFiles(t)
+	conv, err := conversation.Open(os.Getenv("CCWEB_CONVERSATIONS_FILE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const convID = "3f1c2a4b-5d6e-4f70-8a91-b2c3d4e5f602"
+	if err := conv.Ensure(conversation.Record{ID: convID, Cwd: os.TempDir(), Archived: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	text, isErr := callCcwebMCP(t, "schedule_create", map[string]any{
+		"name":            "投归档对话",
+		"prompt":          "跑一遍测试",
+		"rule":            map[string]any{"kind": "daily", "time": "09:00"},
+		"target":          "conversation",
+		"conversation_id": convID,
+	})
+	if !isErr || !strings.Contains(text, "已归档") {
+		t.Fatalf("归档对话应被拒绝: isErr=%v %q", isErr, text)
+	}
+}
+
+// `/clear` 之后进程里那份对话 id 是旧的（spawn 时注入的），旧 id 上只剩一条
+// `superseded_by` 墓碑。target=current 要跟着墓碑走到新 id——否则「投进当前对话」
+// 会投进一份用户刚刚清空的上下文。
+func TestMCPCcwebTargetCurrentFollowsClear(t *testing.T) {
+	setupScheduleFiles(t)
+	conv, err := conversation.Open(os.Getenv("CCWEB_CONVERSATIONS_FILE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const oldID = "3f1c2a4b-5d6e-4f70-8a91-b2c3d4e5f611"
+	const newID = "3f1c2a4b-5d6e-4f70-8a91-b2c3d4e5f612"
+	if err := conv.Ensure(conversation.Record{ID: oldID, Cwd: os.TempDir(), Title: "清空前"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.Rekey(oldID, newID); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envConversationID, oldID)
+
+	text, isErr := callCcwebMCP(t, "schedule_create", map[string]any{
+		"name":   "清空后仍投当前对话",
+		"prompt": "跑一遍测试",
+		"rule":   map[string]any{"kind": "daily", "time": "09:00"},
+		"target": "current",
+	})
+	if isErr {
+		t.Fatalf("创建失败: %s", text)
+	}
+	store, err := openScheduleStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := store.List()
+	if len(got) != 1 {
+		t.Fatalf("任务数 = %d，want 1", len(got))
+	}
+	if got[0].Target.ConversationID != newID {
+		t.Fatalf("目标对话 = %q，want %q（跟着 superseded_by 走到新 id）", got[0].Target.ConversationID, newID)
+	}
+}
+
+// 机器人对话里建任务：**默认就投回这条对话**，不用模型判断、也不用它问。
+//
+// 模型若按默认的 new-reuse 建任务，到点会新建一条用户看不见的对话——机器人只会
+// 把结果推回聊天，但那份上下文与用户刚才聊的那条断开了，接着问「刚才那个再改改」
+// 就对不上。所以这条默认由宿主替他定，而不是交给模型猜。
+func TestMCPCcwebBotConversationDefaultsToItself(t *testing.T) {
+	setupScheduleFiles(t)
+	dir := t.TempDir()
+	botsFile := filepath.Join(dir, "bots.json")
+	t.Setenv("CCWEB_BOTS_FILE", botsFile)
+	store, err := bot.Open(botsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := store.Add(bot.Bot{ID: "bot-1", Platform: "dingtalk", Label: "测试", AppID: "app-1", Secret: "s", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const convID = "3f1c2a4b-5d6e-4f70-8a91-b2c3d4e5f621"
+	if _, err := store.Bind(b.ID, bot.Binding{ChatID: "chat-1", Kind: "group", Workspace: os.TempDir(), ConversationID: convID}); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := conversation.Open(os.Getenv("CCWEB_CONVERSATIONS_FILE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.Ensure(conversation.Record{ID: convID, Cwd: os.TempDir(), Title: "群聊"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envConversationID, convID)
+
+	// **不传 target**：默认值就该是「这条对话」。
+	text, isErr := callCcwebMCP(t, "schedule_create", map[string]any{
+		"name":   "群里的每日提醒",
+		"prompt": "把今天的待办列出来",
+		"rule":   map[string]any{"kind": "daily", "time": "09:00"},
+	})
+	if isErr {
+		t.Fatalf("创建失败: %s", text)
+	}
+	tasks, err := openScheduleStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := tasks.List()
+	if len(got) != 1 {
+		t.Fatalf("任务数 = %d，want 1", len(got))
+	}
+	if got[0].Target.Kind != schedule.TargetConversation || got[0].Target.ConversationID != convID {
+		t.Fatalf("机器人对话里默认应投回本对话，得到 %+v", got[0].Target)
+	}
+
+	// 模型**显式**要每次新建时照它说的来（这是用户的明确选择，不该被默认值盖掉）。
+	if text, isErr := callCcwebMCP(t, "schedule_create", map[string]any{
+		"name":   "每次都新建",
+		"prompt": "x",
+		"rule":   map[string]any{"kind": "daily", "time": "09:00"},
+		"target": "new-each",
+	}); isErr {
+		t.Fatalf("创建失败: %s", text)
+	}
+	all := tasks.List()
+	var each *schedule.Task
+	for i := range all {
+		if all[i].Name == "每次都新建" {
+			each = &all[i]
+		}
+	}
+	if each == nil || each.Target.Kind != schedule.TargetNewEach {
+		t.Fatalf("显式 new-each 应被尊重: %+v", each)
+	}
+}
+
+// 普通（非机器人）对话里不套这条默认：那里「投回本对话」要靠模型按 instructions
+// 判断，宿主不替他决定（否则「每天早上提醒我喝水」也会挤进当前对话）。
+func TestMCPCcwebNonBotConversationKeepsDefault(t *testing.T) {
+	setupScheduleFiles(t)
+	t.Setenv("CCWEB_BOTS_FILE", filepath.Join(t.TempDir(), "bots.json"))
+	const convID = "3f1c2a4b-5d6e-4f70-8a91-b2c3d4e5f622"
+	conv, err := conversation.Open(os.Getenv("CCWEB_CONVERSATIONS_FILE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.Ensure(conversation.Record{ID: convID, Cwd: os.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envConversationID, convID)
+
+	if text, isErr := callCcwebMCP(t, "schedule_create", map[string]any{
+		"name":   "喝水提醒",
+		"prompt": "提醒我喝水",
+		"rule":   map[string]any{"kind": "daily", "time": "09:00"},
+	}); isErr {
+		t.Fatalf("创建失败: %s", text)
+	}
+	store, err := openScheduleStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := store.List()
+	if len(got) != 1 || got[0].Target.Kind != schedule.TargetNewReuse {
+		t.Fatalf("普通对话的默认应是 new-reuse: %+v", got)
 	}
 }

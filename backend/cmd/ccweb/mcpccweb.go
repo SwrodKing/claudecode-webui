@@ -28,7 +28,9 @@ import (
 	"strings"
 	"time"
 
+	"ccweb/backend/internal/bot"
 	"ccweb/backend/internal/config"
+	"ccweb/backend/internal/conversation"
 	"ccweb/backend/internal/project"
 	"ccweb/backend/internal/schedule"
 	"ccweb/backend/internal/workspace"
@@ -47,6 +49,15 @@ const ccwebInstructions = "内置自动化任务（schedule_create / list / edit
 	"改或删之前先 schedule_list 拿真实 id，不要凭印象编；删除不可恢复，先跟用户确认。" +
 	"用户没给时区时用会话里给的当前时区。rule 要能说清「哪天/几点」，说不清就先问一句。" +
 	"到点后系统把 prompt 作为一条用户消息投进对话（默认新建并复用），所以 prompt 必须自包含：那时的模型看不到这次对话。" +
+	// **执行位置要主动提**：只把 current 写进 target 的枚举是不够的——模型得先意识到
+	// 「用户说『这个对话』」这个场景，才会去看那个枚举。所以这里把它写成一条独立规则，
+	// 并且给出**默认判据**：不要等用户明说，先看这段对话本身该投在哪。
+	"**执行位置**：建任务前先判断「这段对话该投在哪」，**优先当前对话**——" +
+	"用户在这个对话里讨论什么、要接着做什么，投回这里才连得上上下文。" +
+	"用户说「在这个对话里 / 就投到这里 / 接着这儿跑」时用 target=current（投进当前这条对话），不要自己编对话 id；" +
+	"只在**明显不该投回这里**时才用默认的新建对话：一次性、与当前上下文无关的例行提醒，" +
+	"或用户明确说「新建一个对话 / 单独跑 / 别占这个对话」。" +
+	"拿不准时问一句「投进这个对话还是每次新建」，不要默默选新建。" +
 	// 交付文件的约定：模型不说，界面就只能从 Write/Edit 的扩展名猜，Bash 生成的
 	// docx/png 一个都看不到。所以把它写进「跨工具的约定」这一段。
 	"\n\n" +
@@ -162,7 +173,10 @@ func ccwebToolDefs() []map[string]any {
 			"description": "创建一条定时任务（宿主级定时器，应用不开着某个对话也会按时运行）。" +
 				"用在用户表达「每天/每周/每几分钟/过一会儿 提醒我 / 帮我做某事」时；" +
 				"不要只在正文里答应「到点会提醒你」——那不会真的投递。" +
-				"到点时系统会把 prompt 作为一条用户消息投进一个对话（默认新建并复用），由那时的模型去执行。" +
+				"到点时系统会把 prompt 作为一条用户消息投进一个对话，由那时的模型去执行。" +
+				"**执行位置先自己判断，优先当前对话**：任务接着这段对话在做的事、或用户说「在这个对话里」时，" +
+				"把 target 设成 current（投进当前这条对话），不要自己编对话 id；" +
+				"只有与当前上下文无关的例行提醒、或用户明确要求新建时才用默认的 new-reuse；拿不准就问一句。" +
 				"规则要能说清「哪天/几点」：用户没给时区时用系统消息里给的时区。",
 			"inputSchema": map[string]any{
 				"type": "object",
@@ -174,8 +188,14 @@ func ccwebToolDefs() []map[string]any {
 						"type": "string", "description": "关联工作区（绝对路径）；不填用当前会话的工作目录",
 					},
 					"target": map[string]any{
-						"type": "string", "enum": []string{"new-reuse", "new-each"},
-						"description": "投递位置：new-reuse（默认，首次新建一个对话之后复用）/ new-each（每次新建一个对话，标题带时间）",
+						"type": "string",
+						"enum": []string{schedule.TargetNewReuse, schedule.TargetNewEach, targetCurrent, schedule.TargetConversation},
+						"description": "执行位置：new-reuse（默认，首次新建一个对话之后复用）/ new-each（每次新建一个对话，标题带时间）" +
+							"/ current（就投进**这次对话**——用户说「在这个对话里」时用它）/ conversation（投进 conversation_id 指定的那条）",
+					},
+					"conversation_id": map[string]any{
+						"type":        "string",
+						"description": "target=conversation 时必填：目标对话 id（UUID）。target=current 时留空即可（默认就是这次对话）",
 					},
 					// 会话设置都可省：不填就按到点那一刻的全局默认起会话。
 					// **权限档位建议显式给**：定时任务投递时没有人看着，默认那档若是
@@ -306,12 +326,190 @@ type scheduleCreateArgs struct {
 	Rule      schedule.Rule `json:"rule"`
 	Workspace string        `json:"workspace"`
 	Target    string        `json:"target"`
+	// ConversationID 配合 target=conversation / current 用：前者必须显式给，
+	// 后者留空即「就是这次对话」（值从 envConversationID 读）。
+	ConversationID string `json:"conversation_id"`
 	// 会话设置（都可省）：模型 / 推理档位 / 权限档位 / 会话模式。
 	Provider       string `json:"provider"`
 	Model          string `json:"model"`
 	Effort         string `json:"effort"`
 	PermissionMode string `json:"permission_mode"`
 	Mode           string `json:"mode"`
+}
+
+// targetCurrent 是 `target` 的一个取值：投进**模型此刻所在的这条对话**。
+//
+// 为什么不直接让模型传 `conversation_id`：它不知道自己的对话 id，也不该知道——
+// 那是宿主的概念。所以取值由这里定义成 `current`，id 从注入的环境变量取。
+const targetCurrent = "current"
+
+// currentConversationID 返回本进程所在的对话 id（没有就返回空串）。
+//
+// 值由 manager 在 spawn 时注入（见 manager.envConversationID）。**必须校验它是
+// 合法的 UUID**：这个变量从环境里来，值不对时宁可不认，也不要拿它去 `--resume`
+// 一个不存在的 id——那种失败每轮都会重来一次，而原因看不出来。
+func currentConversationID() string {
+	id := strings.TrimSpace(os.Getenv(envConversationID))
+	if !validConversationID(id) {
+		return ""
+	}
+	return id
+}
+
+// validConversationID 与 manager.validUUID 同一条判据（36 位、8/13/18/23 是连字符、
+// 其余是十六进制）。这里是子命令进程，不引 manager 那个重包，规则保持逐字一致。
+func validConversationID(id string) bool {
+	if len(id) != 36 {
+		return false
+	}
+	for i, r := range id {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if r != '-' {
+				return false
+			}
+			continue
+		}
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') && (r < 'A' || r > 'F') {
+			return false
+		}
+	}
+	return true
+}
+
+// envConversationID 是 manager 注入的对话 id（与 manager.envConversationID 同值）。
+//
+// 两处各写一份字符串是刻意的取舍：mcp-ccweb 是独立子命令，为它引 internal/agent/manager
+// 会把它拖上整个会话层（process / session / 协议）。这一份唯一的用法就是读一个环境
+// 变量，测试里用同一个常量拼注入值。
+const envConversationID = "CCWEB_CONVERSATION_ID"
+
+// conversationStore 打开对话元数据（判断「这条对话还在不在、归档没有」）。
+//
+// 打不开就当没有：这条路径只是**提前**给模型一句能看懂的话（对话已归档 / 已删除），
+// 真正的围栏在主进程投递时（`DeliverScheduledTask`）。为了一个提示让整个建任务失败
+// 是本末倒置。
+func conversationStore() *conversation.Store {
+	cfg := config.Load(version)
+	store, err := conversation.Open(cfg.ConversationsFile)
+	if err != nil {
+		return nil
+	}
+	return store
+}
+
+// resolveTarget 把模型的 target / conversation_id 折成 schedule.Target。
+//
+// 返回的错误直接进工具结果：模型看得见原因才能自己改参数（「这条对话已归档」这类
+// 话说清楚，它就会去问用户，而不是硬建一条每轮都失败的任务）。
+func resolveTarget(kind, id string) (schedule.Target, error) {
+	kind = strings.TrimSpace(kind)
+	// **机器人对话里默认就投回这条对话**，不用模型判断、也不用它去问。
+	//
+	// 理由与「优先当前对话」同源但更强：IM 那头的人是在一个聊天窗口里跟机器人说话，
+	// 「这个对话」就是那条绑定对话，没有第二个候选。模型若按默认的 new-reuse 建任务，
+	// 到点会**新建一条用户看不见的对话**——机器人只会把结果推回聊天，但那份上下文
+	// 与用户刚才聊的那条完全断开了，接着问一句「刚才那个再改改」就对不上。
+	//
+	// 只在**没显式指定**时生效（kind 为空）：模型明确要 new-each（每次新建）或指定
+	// 另一条对话时，照它说的来。
+	if kind == "" {
+		if bid := currentConversationID(); bid != "" && isBotConversation(bid) {
+			return existingConversationTarget(followSuperseded(bid))
+		}
+	}
+	switch kind {
+	case "", schedule.TargetNewReuse:
+		return schedule.Target{Kind: schedule.TargetNewReuse}, nil
+	case schedule.TargetNewEach:
+		return schedule.Target{Kind: schedule.TargetNewEach}, nil
+	case targetCurrent:
+		// 显式给了 id 就按它（用户可能就想投到另一条），没给就是这次对话。
+		if id = strings.TrimSpace(id); id == "" {
+			id = currentConversationID()
+		}
+		if id == "" {
+			return schedule.Target{}, errors.New(
+				"无法确定当前对话（没有拿到对话 id）：请改用 target=new-reuse（新建对话并复用），" +
+					"或让用户说明要投进哪条对话")
+		}
+		// **跟着 `/clear` 走到新 id**：进程里的那份 id 是 spawn 时注入的，用户中途
+		// `/clear` 之后 claude 换了会话 id，旧 id 上只剩一条 `superseded_by` 墓碑。
+		// 停在旧 id 上的话，「投进当前对话」会变成「投进一份被清空的上下文」——
+		// 用户刚清掉的东西又被读回来。
+		return existingConversationTarget(followSuperseded(id))
+	case schedule.TargetConversation:
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return schedule.Target{}, errors.New("target=conversation 时必须给 conversation_id（先用 schedule_list 看现有任务，或让用户从面板里选）")
+		}
+		return existingConversationTarget(id)
+	default:
+		return schedule.Target{}, fmt.Errorf("未知 target %q（可选 new-reuse / new-each / current / conversation）", kind)
+	}
+}
+
+// isBotConversation 报告这条对话是不是某个 IM 机器人绑定的那条。
+//
+// 只读 bots.json：机器人那条路上「对话属于哪条聊天」只记在这里（转录与
+// conversations.json 都没有这层关系）。打不开就按「不是」处理——那只是让模型
+// 回到默认行为，不该因此让建任务失败。
+func isBotConversation(id string) bool {
+	cfg := config.Load(version)
+	store, err := bot.Open(cfg.BotsFile)
+	if err != nil {
+		return false
+	}
+	_, _, ok := store.FindByConversation(id)
+	return ok
+}
+
+// followSuperseded 顺着 `superseded_by` 墓碑走到最新的那个 id。
+//
+// 只用于 `target=current`：那是「用户说『这个对话』」的语义，而用户心里的「这个对话」
+// 是 `/clear` 之后眼前那一条，不是清空之前那份历史。显式给的 `conversation_id` 不做
+// 这个跟随——用户指名要哪条就是哪条（指定墓碑时上面会拒绝并告诉他新 id）。
+//
+// 最多走 8 步：`/clear` 可以连着几次，但链子不可能长；有环（手工改坏文件）时停下。
+func followSuperseded(id string) string {
+	store := conversationStore()
+	if store == nil {
+		return id
+	}
+	for i := 0; i < 8; i++ {
+		rec, ok := store.Get(id)
+		if !ok || rec.SupersededBy == "" || rec.SupersededBy == id {
+			return id
+		}
+		id = rec.SupersededBy
+	}
+	return id
+}
+
+// existingConversationTarget 校验「这条对话能当执行位置」，再折成 Target。
+//
+// 三条都是「现在不挡、之后每轮都会失败一次」的情况：
+//   - 已删除 / 已归档：消息会落进一个用户打不开的对话；
+//   - 被 `/clear` 取代（`superseded_by`）：那条转录停在清空之前，投进去等于让
+//     模型读一份用户刚刚清掉的上下文；
+//   - 记录里没有它：可能是别的设备刚建的（转录已经落盘、元数据还没写），这种
+//     放行——主进程投递时会按转录判断。
+func existingConversationTarget(id string) (schedule.Target, error) {
+	if !validConversationID(id) {
+		return schedule.Target{}, fmt.Errorf("对话 id %q 不是合法 UUID", id)
+	}
+	if store := conversationStore(); store != nil {
+		if rec, ok := store.Get(id); ok {
+			switch {
+			case rec.Deleted:
+				return schedule.Target{}, errors.New("这条对话已被删除，不能当执行位置")
+			case rec.Archived:
+				return schedule.Target{}, errors.New("这条对话已归档，恢复后才能接收任务")
+			case rec.SupersededBy != "":
+				return schedule.Target{}, fmt.Errorf("这条对话已被 /clear 取代（新对话是 %s），请改用当前对话", rec.SupersededBy)
+			}
+		}
+	}
+	return schedule.Target{Kind: schedule.TargetConversation, ConversationID: id}, nil
 }
 
 func scheduleCreate(store *schedule.Store, raw json.RawMessage) toolContent {
@@ -329,9 +527,9 @@ func scheduleCreate(store *schedule.Store, raw json.RawMessage) toolContent {
 	if ws == "" {
 		return errResult("无法确定工作区：请显式传 workspace（绝对路径）")
 	}
-	target := schedule.Target{Kind: schedule.TargetNewReuse}
-	if args.Target == schedule.TargetNewEach {
-		target = schedule.Target{Kind: schedule.TargetNewEach}
+	target, err := resolveTarget(args.Target, args.ConversationID)
+	if err != nil {
+		return errResult(err.Error())
 	}
 	// 先校验规则与字段（模型改参数时最常错的就是这些），再解析工作区：
 	// 反过来的话一个写错的 cron 会被「工作区未授权」盖住，模型只能瞎猜。
@@ -371,9 +569,24 @@ func scheduleCreate(store *schedule.Store, raw json.RawMessage) toolContent {
 		return errResult("创建失败: " + err.Error())
 	}
 	return okResult(fmt.Sprintf(
-		"已创建自动化任务：%s（id %s）。%s，下次运行 %s，工作区 %s。\n到点后系统会把指令投进对话；用户在「自动化任务」面板里可以随时暂停或删除。",
+		"已创建自动化任务：%s（id %s）。%s，下次运行 %s，工作区 %s，执行位置 %s。\n到点后系统会把指令投进对话；用户在「自动化任务」面板里可以随时暂停或删除。",
 		created.Name, created.ID, describeRule(created.Rule), next.Local().Format("2006-01-02 15:04"), created.Workspace,
+		describeTarget(created.Target),
 	))
+}
+
+// describeTarget 给模型看的一句话执行位置描述。
+func describeTarget(t schedule.Target) string {
+	switch t.Kind {
+	case schedule.TargetConversation:
+		if t.ConversationID == "" {
+			return "指定对话"
+		}
+		return "指定对话 " + t.ConversationID
+	case schedule.TargetNewEach:
+		return "每次新建对话"
+	}
+	return "新建对话并复用"
 }
 
 // resolveWorkspace 把工作区落成绝对路径，并核对它在用户的授权目录内。
@@ -412,7 +625,8 @@ func scheduleList(store *schedule.Store) toolContent {
 		if t.NextRun != nil {
 			next = t.NextRun.Local().Format("2006-01-02 15:04")
 		}
-		fmt.Fprintf(&b, "\n- id %s｜%s｜%s｜%s｜下次 %s", t.ID, t.Name, statusText(t.Status), describeRule(t.Rule), next)
+		fmt.Fprintf(&b, "\n- id %s｜%s｜%s｜%s｜下次 %s｜执行位置 %s",
+			t.ID, t.Name, statusText(t.Status), describeRule(t.Rule), next, describeTarget(t.Target))
 		// 会话设置只列显式设过的项：全空的意思是「跟随全局默认」，逐项写「默认」
 		// 等于什么都没说，还把这一行撑长。
 		if s := t.Settings; s.ModelSet() {
