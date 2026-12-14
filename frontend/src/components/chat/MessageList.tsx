@@ -14,6 +14,7 @@ import {
 import { isTurnHead, type InjectItem } from "../../lib/model";
 import type { Item, ToolItem } from "../../lib/model";
 import { AssistantBubble } from "./AssistantBubble";
+import { TurnActions } from "./TurnActions";
 import { ApiErrorCard } from "./ApiErrorCard";
 import { ResultBar } from "./ResultBar";
 import { ThinkingBlock } from "./ThinkingBlock";
@@ -36,6 +37,7 @@ import {
   replyDividerIds,
   runningTool,
   turnSpans,
+  turnUsageOf,
   type ProcessEntry,
   type TurnSpan,
 } from "../../lib/process";
@@ -143,6 +145,7 @@ const MessageRow = memo(function MessageRow({
   offscreen = true,
   copyText,
   onFork,
+  actionsInTail = false,
   turnHidden = false,
 }: {
   item: Item;
@@ -161,6 +164,13 @@ const MessageRow = memo(function MessageRow({
    */
   onFork?: () => void;
   /**
+   * 动作行（复制 / 分叉 / 用量）**移出气泡**，由调用方画在轮末（见 `TurnActions`）。
+   *
+   * 被中断 / 出错的轮用得上：整轮没有最终回答，动作行留在最后那段正文下面读起来就是
+   * 「这段半截话是结论」。对齐 DSH——它的助手正文没有动作行，一切都在 turn-tail 上。
+   */
+  actionsInTail?: boolean;
+  /**
    * 是否允许「离屏跳过渲染」。过程组内部一律关掉：那一整块是用户主动展开的，
    * 里面的行又便宜，跳过只会让展开瞬间的高度估算反复回缩。
    */
@@ -168,11 +178,15 @@ const MessageRow = memo(function MessageRow({
   /**
    * 藏掉这条回答身上的轮末用量（时间 · 本轮 tok）。
    *
-   * **这一轮还没收尾时必须藏**：`stampTurnUsage` 是在 `result` 到达那一刻贴的，而
-   * CLI 会在同一轮里多次收尾（插话落在工具之间、模型提问答完之后接着跑），那时
-   * 贴上去的只是「到此刻为止」的累计，挂在一条过渡正文下面读起来就是「轮末用量」，
-   * 而这一整轮明明还在跑（用户截图报过）。数据本身留着（轨迹面板按轮求和要用），
-   * 只是**收尾之后才显示**——与 `lib/process.turnSpans` 的 `finished` 同一个判据。
+   * 两种情形都要藏：
+   *   - **这一轮还没收尾**：`stampTurnUsage` 是在 `result` 到达那一刻贴的，而 CLI 会在
+   *     同一轮里多次收尾（插话落在工具之间、模型提问答完之后接着跑），那时贴上去的只是
+   *     「到此刻为止」的累计，挂在一条过渡正文下面读起来就是「轮末用量」，而这一整轮
+   *     明明还在跑（用户截图报过）；
+   *   - **被中断 / 出错**：这一轮没有结论，最后一段正文是「按停止时写到哪」，徽标挂在
+   *     它下面等于指着半截话说是答案。那两种情况改画在**轮末**（见 `TurnRows` 的
+   *     turn-tail），数据仍在 `item.turn` 上。
+   * 数据本身留着（轨迹面板按轮求和要用），与 `lib/process.turnSpans` 的 `finished` 同一口径。
    */
   turnHidden?: boolean;
 }) {
@@ -239,6 +253,10 @@ const MessageRow = memo(function MessageRow({
             showCopy={copyText !== undefined}
             copyText={copyText}
             onFork={onFork}
+            // 动作行移去轮末（见 `TurnActions`）：这一轮没有最终回答，留在气泡下面
+            // 就是「这段半截话是结论」，而且分叉得置灰（它不是可续的起点）。
+            actionsInTail={actionsInTail}
+            forkUnavailable={actionsInTail}
           />
         </div>
       );
@@ -399,6 +417,9 @@ const TurnRows = memo(function TurnRows({
           <TurnCollapse
             durationMs={span.durationMs}
             outcome={span.outcome}
+            // 没做完的轮收不起来（见 `lib/process.collapsedTurns` 的第③条）：这一行
+            // 只剩「已停止 / 本轮失败」这句结论，不给箭头、不可点。
+            collapsible={span.outcome === "ok"}
             open={!isCollapsed}
             onToggle={() => onToggleTurn(shown[span.start].id, isCollapsed)}
           />
@@ -504,8 +525,12 @@ const TurnRows = memo(function TurnRows({
                     <MessageRow
                       item={entry.item}
                       dense={dense}
-                      // 这一轮还没收尾：轮末用量只对**已结束**的轮有意义（见 `turnHidden`）。
-                      turnHidden={!span.finished}
+                      // 轮末用量只在**正常收尾**的轮挂在回答下面：
+                      //   - 没结束：数字只是「到此刻为止」的累计（见 `turnHidden`）；
+                      //   - 被中断 / 出错：这一轮没有结论，整行动作改画在轮末（见下面那段）。
+                      turnHidden={!span.finished || span.outcome !== "ok"}
+                      // 同样的口径：这两种轮的动作行（复制 / 分叉 / 用量）在轮末。
+                      actionsInTail={span.finished && span.outcome !== "ok"}
                       copyText={entry.item.kind === "assistant" ? copies.get(entry.item.id) : undefined}
                       // 有分叉按钮的条目必须**和复制按钮同一条**：两者都只给本轮最终回答。
                       // `forkPointOf` 再挡一层「这条是从转录回放出来的、有行号」。
@@ -550,6 +575,53 @@ const TurnRows = memo(function TurnRows({
                 {latestDeliveries !== null && <DeliveredFilesCard deliveries={latestDeliveries} />}
               </div>
             )}
+            {/* 轮末动作行（复制 / 分叉 / 时间 · 本轮 tok）。**只有没有正常结论的轮
+                才画在这里**（被中断 / 出错）：那时最后一段正文是「按停止时写到哪」，
+                动作行留在气泡下面等于说「这段半截话是结论」。正常收尾的轮挂在最后一条
+                回答下面（`AssistantBubble`），不在这里重复。
+                对齐 DSH：它的助手正文没有动作行，复制 / 分叉 / 时间 / 用量都在
+                `turn-tail` 上；中断轮照样有，只是**分叉置灰**（`atSeq` 指向被打断的
+                那半句，分叉出来是一段本来就截断的对话）。
+                这一轮没结束（`!span.finished`）不画：数字只是「到此刻为止」的累计。
+                复制内容取**整轮的正文输出**（`replyCopy` 同一口径），不是最后那半句。 */}
+            {span.finished && span.outcome !== "ok" && (() => {
+              const slice = shown.slice(span.start, span.end);
+              const usage = turnUsageOf(slice);
+              // 复制挂在**最后一条有正文的回答**上（`replyCopy` 只认这一条），位置在轮末。
+              let copyTarget = "";
+              for (let i = slice.length - 1; i >= 0; i -= 1) {
+                const it = slice[i];
+                if (it.kind !== "assistant" || it.apiError || !it.text.trim()) continue;
+                copyTarget = it.id;
+                break;
+              }
+              const copyText = copyTarget === "" ? undefined : replyCopy(slice, copyTarget, true);
+              // 分叉点：同一份「最后一条有正文的回答」上的行号。
+              //
+              // **拿不到行号（实时刚打断、还没落盘）时照样画，只是点不动**：这一轮
+              // 无论如何都不该分叉，而「有没有 row」取决于落没落盘、不是取决于这一轮的
+              // 性质。按它决定画不画，同一轮在实时与刷新后会有两种长相。
+              const forkItem = copyTarget === "" ? undefined : slice.find((it) => it.id === copyTarget);
+              const forkRow = forkItem === undefined ? undefined : forkPointOf(forkItem, true);
+              const onForkHere = onFork && forkRow !== undefined ? () => onFork(forkRow) : undefined;
+              // 主对话区开了分叉能力就画那颗按钮（置灰）；子代理面板（不传 `onFork`）不画。
+              const showFork = onFork !== undefined && copyTarget !== "";
+              if (copyText === undefined && !showFork && usage === undefined) return null;
+              return (
+                <div className={dense ? "mt-3" : "mt-2"}>
+                  <TurnActions
+                    copyText={copyText}
+                    onFork={onForkHere}
+                    showFork={showFork}
+                    // 这一轮没结论：**置灰**，按钮照画（对齐 DSH 的 `branchUnavailable`
+                    // ——藏掉的话用户以为「这条回答没有分叉入口」）。
+                    forkUnavailable
+                    turn={usage?.turn}
+                    ts={usage?.ts}
+                  />
+                </div>
+              );
+            })()}
           </Fragment>
         );
       })}
@@ -924,16 +996,23 @@ export function MessageList({
    * 与 `hiddenReplies` 一起算：被「仅最终回答」藏掉的那些回复不占渲染位置，
    * 不该参与分段，否则会给真正的那一段多挂一条看不见前文的线。
    *
-   * **没结束的轮不画**（`span.finished`）：跑到一半时最后一段正文只是「说到哪」，
-   * 模型还会接着说。按它画线，线就先挂在过渡正文上、之后又跳到结论前面——
-   * 思考过程上方那道横线就是这么来的。最终回答只在一轮收尾之后才成立。
+   * **没有最终回答的轮不画**（`span.finished && span.outcome === "ok"`）：
+   *   - 跑到一半：最后一段正文只是「说到哪」，模型还会接着说。按它画线，线就先挂在
+   *     过渡正文上、之后又跳到结论前面——思考过程上方那道横线就是这么来的；
+   *   - 被打断 / 出错：这一轮根本没有结论，最后那段正文是「按停止时写到哪」。给它画线
+   *     等于指着被打断的半句话说是答案。
+   * 最终回答只在一轮正常收尾之后才成立。
    *
    * 要在 `spans` 之后定义（按轮切片）。
    */
   const dividers = useMemo(
     () =>
       spans.map((span) =>
-        replyDividerIds(shown.slice(span.start, span.end), hiddenReplies ?? undefined, span.finished),
+        replyDividerIds(
+          shown.slice(span.start, span.end),
+          hiddenReplies ?? undefined,
+          span.finished && span.outcome === "ok",
+        ),
       ),
     [spans, shown, hiddenReplies],
   );

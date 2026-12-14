@@ -33,6 +33,30 @@ function turnParts(turn: TurnUsage, ts: number | undefined, t: (zh: string, en?:
   return parts;
 }
 
+/**
+ * 「14:23 · 本轮 1.1M tok」这一行小字。
+ *
+ * **两个渲染位置**：正常收尾的轮挂在**最后一条回答**下面（`AssistantBubble`）；
+ * 没有正常结论的轮（被中断 / 出错）挂在**轮末**（`MessageList` 的 turn-tail）。
+ * 后者不能留在气泡下面：那时最后一段正文是「按停止时写到哪」，徽标挂在它下面读起来
+ * 就是「这段半截话是结论，它花了 18.1K tok」（用户截图报过）。口径与 DSH 一致——
+ * DSH 的时间与用量都在 turn-tail 那一行上，从不贴在回复气泡下面。
+ */
+export function TurnUsageLine({ turn, ts, className }: { turn: TurnUsage; ts?: number; className?: string }) {
+  const t = useT();
+  const locale = useLocale();
+  const parts = turnParts(turn, ts, t, locale);
+  if (parts.length === 0) return null;
+  return (
+    <span
+      className={className}
+      title={t("回答时间 · 本轮消耗的 token", "Time · tokens spent this turn")}
+    >
+      {parts.join(" · ")}
+    </span>
+  );
+}
+
 export function AssistantBubble({
   text,
   streaming,
@@ -41,6 +65,8 @@ export function AssistantBubble({
   showCopy = true,
   copyText,
   onFork,
+  forkUnavailable = false,
+  actionsInTail = false,
 }: {
   text: string;
   streaming: boolean;
@@ -74,12 +100,31 @@ export function AssistantBubble({
    * 落在一个回合中间，语义上等于「把这一轮从半截切开」，那不是用户想要的。
    */
   onFork?: () => void;
+  /**
+   * 分叉按钮的置灰态（见 `ForkButton` 的 `unavailable`）：按钮照画，点不动。
+   *
+   * 被中断 / 出错的轮用得上——`atSeq` 指向被打断的那半句，分叉出来的是一段本来就
+   * 截断的对话，那不是可续的起点。**只置灰、不隐藏**（对齐 DSH 的 `branchUnavailable`）。
+   */
+  forkUnavailable?: boolean;
+  /**
+   * 把「复制 / 分叉 / 轮末用量」那一行**移出气泡**，由调用方画在轮末。
+   *
+   * 被中断 / 出错的轮整轮都没有最终回答：动作行留在最后那段正文下面，读起来就是
+   * 「这段半截话是结论」。对齐 DSH——它的助手正文根本没有动作行，复制 / 分叉 / 时间 /
+   * 用量都在 `turn-tail` 那一行上（`TurnTailNodeView` 的 `MessageIconActions`），
+   * 中断轮照样有，只是分叉置灰。
+   *
+   * 打开时这里一个字节都不画（气泡只剩正文），调用方拿同样的 props 画 `TurnActions`。
+   */
+  actionsInTail?: boolean;
 }) {
   const t = useT();
   const locale = useLocale();
   const parts = turn && !streaming ? turnParts(turn, ts, t, locale) : [];
   const canCopy = showCopy && text.trim() !== "";
   const canFork = Boolean(onFork) && !streaming && text.trim() !== "";
+  const showActions = !actionsInTail && !streaming && (canCopy || canFork || parts.length > 0);
   return (
     <div className="relative">
       {/* `data-quote-source`：这段是「模型说的话」，选中它才该出现「引用文本」
@@ -90,17 +135,18 @@ export function AssistantBubble({
       </div>
       {/* 复制、分叉与本轮用量常驻可见，不再只靠 group-hover：触屏没有 hover，
           手机上等于没有入口。这行始终占高度，出现与否不会让消息上下跳。 */}
-      {!streaming && (canCopy || canFork || parts.length > 0) && (
+      {showActions && (
         <div className="mt-1 flex items-center gap-1 chat-caption text-faint">
           {canCopy && <CopyButton text={copyText ?? text} label={t("复制回复", "Copy reply")} />}
-          {canFork && onFork && <ForkButton onFork={onFork} label={t("从这条回复分叉", "Fork from this reply")} />}
+          {canFork && onFork && (
+            <ForkButton
+              onFork={onFork}
+              label={t("从这条回复分叉", "Fork from this reply")}
+              unavailable={forkUnavailable}
+            />
+          )}
           {parts.length > 0 && (
-            <span
-              className="ml-0.5 min-w-0 truncate tabular-nums"
-              title={t("回答时间 · 本轮消耗的 token", "Time · tokens spent this turn")}
-            >
-              {parts.join(" · ")}
-            </span>
+            <TurnUsageLine turn={turn!} ts={ts} className="ml-0.5 min-w-0 truncate tabular-nums" />
           )}
         </div>
       )}

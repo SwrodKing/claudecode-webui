@@ -15,7 +15,7 @@
 // 分组只影响渲染：Item 本身、seq、id、转录回放都不动。
 import { tr, type Locale } from "./i18n";
 import { isTurnHead } from "./model";
-import type { AssistantItem, Item, ThinkingItem, ToolItem } from "./model";
+import type { AssistantItem, Item, ThinkingItem, ToolItem, TurnUsage } from "./model";
 import { mcpShortName, toolSummary } from "./tools";
 // 「这一轮从哪到哪、收尾了没有」的判据在 `./turnBounds`：`normalize` 也要用它们，
 // 而 `normalize` 不能 import 本文件（会成环）。这里 import 一份自用，同时转出，
@@ -417,15 +417,18 @@ function joinDone(parts: string[], locale: Locale | string): string {
  * `hidden` 是「仅最终回答」档下被藏掉的回复 id：它们不占渲染位置，也不该参与
  * 判断——否则会算出一段看不见的「前文」，给真正的那一段多挂一条线。
  *
- * `settled` 是「这一轮已经结束了」（见 `TurnSpan.finished`）。**没结束就一条都不画**：
- * 跑到一半时，最后一段正文只是「此刻说到哪」，模型随时会接着说下去。按当前最后一段
- * 画线，线就会挂在过渡正文上（截图复现过：思考过程上方那条横线），等真正的结论来了
- * 又跳下去——看起来像凭空多了一轮，比没有线更乱。最终回答只在一轮收尾之后才成立。
+ * `settled` 是「这一轮**有**最终回答」。**没有就一条都不画**，两种情形：
+ *   - 还在跑：最后一段正文只是「此刻说到哪」，模型随时会接着说下去。按当前最后一段
+ *     画线，线就会挂在过渡正文上（截图复现过：思考过程上方那条横线），等真正的结论
+ *     来了又跳下去——看起来像凭空多了一轮，比没有线更乱；
+ *   - 被打断 / 出错（`TurnSpan.outcome !== "ok"`）：这一轮**根本没有结论**，最后那段
+ *     正文是「按停止时写到哪」。给它画线等于告诉读者「以下是被打断的半句话才是答案」，
+ *     而它上面那段过渡正文同样不是。调用方传的是 `finished && outcome === "ok"`。
  *
  * 返回需要加线的正文 item id 集合（至多一个元素）。
  */
 export function replyDividerIds(done: Item[], hidden?: Set<string>, settled = true): Set<string> {
-  // 这一轮还在跑：没有「最终回答」可言，不画。
+  // 这一轮没有「最终回答」可言（还在跑 / 被打断 / 出错），不画。
   if (!settled) return new Set();
   // 先挑出这一轮可见的正文段：只留非空 assistant，且跳过被「仅最终回答」藏掉的。
   const replies: string[] = [];
@@ -462,10 +465,15 @@ export function replyDividerIds(done: Item[], hidden?: Set<string>, settled = tr
  * 都从这一份结果推导。两边各算一遍的话，用户点开一轮之后会出现「过程回来了、
  * 过渡正文还是不在」，或者反过来。
  *
- * 三条规则，顺序不能换：
+ * 四条规则，顺序不能换：
  *   ① 没有过程的轮永远不算收起（纯问答没有那一行可点，收起它等于把正文吞掉）；
  *   ② 还在跑的轮永远不算收起（把正在执行的步骤藏起来等于让人不知道它在干什么）；
- *   ③ 用户手动点过的那一轮以 `manual` 为准（点开历史轮就该一直开着，自动逻辑不再改它）；
+ *   ③ **没做完的轮永远不算收起**（被中断 / 出错）：这类轮没有「结论」，藏掉过程之后
+ *      只剩一句被打断的半截话，而「为什么停在这儿」正是过程里那一步。手动也收不起来
+ *      ——对齐 DSH 的 `turnProcessAlwaysOpen`（`aborted` / `interrupted` / `error`
+ *      三种结局一律永远展开，连箭头都不给）。放在 `manual` **之前**，用户的旧点选
+ *      不会把一条被打断的轮折回去；
+ *   ④ 用户手动点过的那一轮以 `manual` 为准（点开历史轮就该一直开着，自动逻辑不再改它）；
  *      没点过时按收起时机：`deferTail`（「下次发送时收起」）下最新一轮保持展开。
  *
  * 返回的数组与 `spans` 一一对应（`turnSpans` 的轮锚点与这里相同）。
@@ -479,6 +487,7 @@ export function collapsedTurns(
   return spans.map((span, index) => {
     if (span.process.length === 0) return false;
     if (!span.finished) return false;
+    if (span.outcome !== "ok") return false;
     const touched = manual?.[items[span.start]?.id ?? ""];
     if (touched !== undefined) return !touched;
     return !(deferTail && index === spans.length - 1);
@@ -554,6 +563,29 @@ export function replyCopy(items: Item[], id: string, finished = true): string | 
 }
 
 /**
+ * 一轮的轮末用量（`{ durationMs, usage }`）挂在哪条回答上，以及那个时刻。
+ *
+ * **只给「没有正常结论的轮」用**（被中断 / 出错）。这类轮没有最终回答，把徽标留在
+ * 气泡下面读起来就是「这段半截话是结论，它花了 18.1K tok」——所以渲染层把它改画在
+ * **轮末**（见 `MessageList` 的 turn-tail），这里只负责把数据找出来。
+ *
+ * 判据与 `stampTurnUsage` / `carryTurnUsage` 一致：**一轮至多一条带 `turn` 的回答**
+ * （它们保证「一轮只挂一行」）。从后往前找那一条，顺手把它自己的 `ts` 带出来——那是
+ * 这一轮最后一段正文的时刻（DSH 的 turn-tail 取 `closing.time`，同一个口径）。
+ *
+ * 返回 `undefined` 表示这一轮没有可报的用量（纯工具回合、还没吐正文）。
+ * 纯函数：`items` 传一整轮的切片（`turnSpans` 的 `[start, end)`）。
+ */
+export function turnUsageOf(items: Item[]): { turn: TurnUsage; ts?: number } | undefined {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const item = items[i];
+    if (item.kind !== "assistant" || item.turn === undefined) continue;
+    return { turn: item.turn, ts: item.ts };
+  }
+  return undefined;
+}
+
+/**
  * 把列表切成「轮」，并标出每轮的过程条目。
  *
  * 轮 = 两条用户消息之间的一段（与 `lib/turns.turnsOf` 同一套锚点）。**收起是轮级的**：
@@ -586,6 +618,8 @@ export function turnSpans(items: Item[], running = true): TurnSpan[] {
     /** 第一条「有内容」的条目：拿不到 result 时长时按它和 lastActivity 的时间戳算耗时。 */
     let firstActivity = -1;
     let lastResult = -1;
+    /** 本段最后一条「本轮被中断」标记的下标（`InterruptItem`，见 `model`）。 */
+    let lastInterrupt = -1;
     let durationMs: number | undefined;
     /**
      * 本段最后一条 result 给出的结局（正常 / 被中断 / 出错）。
@@ -609,6 +643,10 @@ export function turnSpans(items: Item[], running = true): TurnSpan[] {
         // 唤醒通知是这一段的起点，也算「有内容」——不然只有通知、还没吐出正文的
         // 那一瞬会被判成「最后一条内容之后没有 result」的空段。
         lastActivity = i;
+      } else if (item.kind === "interrupt") {
+        // 中断标记只记下来给结局用（见下面 `ending`）：它不参与「最后一条内容」的
+        // 判定，耗时兜底也不该把它算成终点。
+        lastInterrupt = i;
       } else if (item.kind === "result") {
         lastResult = i;
         ending = isStopResult(item) ? "stopped" : item.isError ? "failed" : "ok";
@@ -638,6 +676,18 @@ export function turnSpans(items: Item[], running = true): TurnSpan[] {
     // 会让它永远收起不了，界面上那一段的过程一直摊着。实测：插话交棒之后用户又发了
     // 一句，前面那段的「已完成」就再也不出现。
     const finished = !isTail ? true : handoff ? false : settledByResult || settledByState;
+    /**
+     * **没有 result 行时，中断标记就是这一轮的结局。**
+     *
+     * 转录里没有 result（claude 只把它写 stdout），刷新之后这一段只能靠 `finished`
+     * 与内容反推。中断标记是 CLI 写在转录里的一行 user 消息（见 `model.InterruptItem`），
+     * 它之前最后一段正文是**被打断的半句**，不是结论。不认它的话，同一轮实时显示
+     * 「已停止」、刷新之后变成「已完成」——同一件事刷新一次换个说法。
+     *
+     * 只在 `lastResult < 0` 时生效：实时路径有 result，口径仍以它为准（那里
+     * `isStopResult` 已经分出了中断，而且 result 比标记更权威）。
+     */
+    if (lastResult < 0 && lastInterrupt >= 0) ending = "stopped";
     // **转录回放没有 result 行**（claude 只把 result 写 stdout），`durationMs` 在那里
     // 永远是 undefined——「重进前端，已完成右边的用时全丢了」就是这么来的。回放的条目
     // 带着转录里的时间戳，所以退一步按这一轮的首尾两条活动消息自己算：

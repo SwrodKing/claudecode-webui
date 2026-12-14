@@ -10,12 +10,44 @@ import { IconGitBranch } from "../common/Icons";
 import { useT } from "../../lib/i18n";
 
 /** 与 `CopyButton` 同一套尺寸与颜色：它们并排出现，样式必须一致。 */
-const BUTTON =
-  "flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-faint hover:bg-panel-strong hover:text-ink active:text-brand";
+const BUTTON_BASE = "flex h-7 w-7 shrink-0 items-center justify-center rounded-md";
+const BUTTON_IDLE = "text-faint hover:bg-panel-strong hover:text-ink active:text-brand";
 
-export function ForkButton({ onFork, label }: { onFork: () => void; label: string }) {
+export function ForkButton({
+  onFork,
+  label,
+  unavailable = false,
+  unavailableLabel,
+}: {
+  onFork?: () => void;
+  label: string;
+  /**
+   * 置灰态：按钮**仍然画出来、仍然可聚焦**，只是点不动。
+   *
+   * 对齐 DSH 的 `branchUnavailable`：被中断 / 出错的轮没有「可续的起点」——`atSeq`
+   * 指向被打断的那半句，分叉出来的是一段本来就截断的对话。直接把按钮藏掉的话，
+   * 用户只会觉得「这条回答没有分叉入口」，而不知道是这一轮的性质决定的。
+   *
+   * 不用原生 `disabled`：它会让按钮脱离 Tab 序列、也不派发 hover/focus，
+   * 于是那句原因（`title` / 读屏）永远没人看得到。
+   */
+  unavailable?: boolean;
+  /** 置灰时的说明；不传用通用文案（与 DSH 的 `message.branchUnavailable` 同义）。 */
+  unavailableLabel?: string;
+}) {
+  const t = useT();
+  const hint = unavailable
+    ? unavailableLabel ?? t("仅可从已完成轮次的最后一条消息分支", "Available only on the last message of a completed turn")
+    : label;
   return (
-    <button type="button" onClick={onFork} aria-label={label} title={label} className={BUTTON}>
+    <button
+      type="button"
+      onClick={unavailable ? undefined : onFork}
+      aria-label={label}
+      aria-disabled={unavailable || undefined}
+      title={hint}
+      className={unavailable ? `${BUTTON_BASE} text-faint opacity-40` : `${BUTTON_BASE} ${BUTTON_IDLE}`}
+    >
       <IconGitBranch size={14} />
     </button>
   );

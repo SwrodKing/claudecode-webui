@@ -10,6 +10,46 @@ describe("ForkButton", () => {
     fireEvent.click(screen.getByRole("button", { name: "从这条回复分叉" }));
     expect(onFork).toHaveBeenCalledTimes(1);
   });
+
+  // 置灰态（对齐 DSH 的 `branchUnavailable`）：按钮**照画**、点不动、给出原因。
+  // 藏掉的话用户只会以为「这条回答没有分叉入口」，不知道是这一轮的性质决定的。
+  it("置灰时仍然画出来，但点不动", () => {
+    const onFork = vi.fn();
+    render(<ForkButton onFork={onFork} label="从这条回复分叉" unavailable />);
+    const button = screen.getByRole("button", { name: "从这条回复分叉" });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button.className).toContain("opacity-40");
+    fireEvent.click(button);
+    expect(onFork).not.toHaveBeenCalled();
+  });
+
+  // 不用原生 `disabled`：那样按钮脱离 Tab 序列、也不派发 hover/focus，
+  // 于是那句原因（title / 读屏）永远没人看得到。
+  it("置灰时仍然可聚焦（不用原生 disabled）", () => {
+    render(<ForkButton onFork={() => {}} label="从这条回复分叉" unavailable />);
+    const button = screen.getByRole("button", { name: "从这条回复分叉" });
+    expect(button).not.toBeDisabled();
+    expect(button.getAttribute("tabindex")).not.toBe("-1");
+  });
+
+  it("置灰时给出原因，默认对齐 DSH 的文案", () => {
+    render(<ForkButton onFork={() => {}} label="从这条回复分叉" unavailable />);
+    expect(screen.getByRole("button", { name: "从这条回复分叉" }).getAttribute("title")).toBe(
+      "仅可从已完成轮次的最后一条消息分支",
+    );
+  });
+
+  it("置灰的原因可以覆盖", () => {
+    render(<ForkButton onFork={() => {}} label="从这条回复分叉" unavailable unavailableLabel="这一轮被中断了" />);
+    expect(screen.getByRole("button", { name: "从这条回复分叉" }).getAttribute("title")).toBe("这一轮被中断了");
+  });
+
+  it("可点时 title 就是标签本身", () => {
+    render(<ForkButton onFork={() => {}} label="从这条回复分叉" />);
+    const button = screen.getByRole("button", { name: "从这条回复分叉" });
+    expect(button.getAttribute("title")).toBe("从这条回复分叉");
+    expect(button).not.toHaveAttribute("aria-disabled");
+  });
 });
 
 describe("forkPointOf", () => {

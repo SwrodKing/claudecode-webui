@@ -261,6 +261,7 @@
     那一段——收起态下过渡正文多半看不见，不带上就等于复制不全。**思考过程（thinking）不进
     复制内容**（那是推理不是输出），CLI 包的 API 错误消息也不算正文。收起藏的是「过程」
     （思考 + 工具调用）；过渡正文在 `all` 档照常显示，在 `final` 档随过程一起收起（见上一条）。
+    **没有正常结论的轮（被中断 / 出错）这颗按钮在轮末**，见下面 4.7 的「整条动作行移到轮末」。
   - **回显去重必须往回找整轮，不能只看最后一条**（`normalize.echoAlreadyShown`）：
     `applyUser`（CLI 回显）与 `appendPromptEcho`（后端广播）原来都只在「最后一条是 user」
     时才去重。插话发生在**回合进行中**，本地气泡后面早就跟上了 thinking / tool，尾巴不是
@@ -324,6 +325,24 @@
       那上面的数字可能来自一次回合进行中的转录重读、或中途收尾的 result，但它是
       「到此刻为止」的累计，挂出来就是谎报收尾。数据本身**留着**（轨迹面板按轮求和
       要用），只是收尾之后才显示——与收起行「已完成」同一个判据。
+    - **没有正常结论的轮，整条动作行移到轮末**（`AssistantBubble` 的 `actionsInTail` +
+      `components/chat/TurnActions`）：被中断 / 出错的轮没有最终回答，最后那段正文是
+      「按停止时写到哪」。复制 / 分叉 / 时间 / 用量留在它下面，读起来就是「这段半截话
+      是结论，它花了 18.1K tok」（用户截图报过，先报用量、再报那两颗按钮）。
+      所以这两种轮 `MessageRow` 一个动作都不画，由 `TurnRows` 在**轮末**画 `TurnActions`。
+      **对齐 DSH**：它的助手正文根本没有动作行，复制 / 分叉 / 时间 / 用量都在 `turn-tail`
+      那一行上（`TurnTailNodeView` 的 `MessageIconActions` + `TurnUsagePanel`），中断轮
+      照样有。正常收尾的轮保持原样（挂在最后一条回答下面），别两边都画。
+    - **中断轮的分叉按钮置灰，不藏**（`ForkButton` 的 `unavailable`，对齐 DSH 的
+      `branchUnavailable`）：`atSeq` 指向被打断的那半句，分叉出来是一段本来就截断的
+      对话，不是可续的起点。**但按钮要画出来**——藏掉的话用户只会以为「这条回答没有
+      分叉入口」，不知道是这一轮的性质决定的。文案对齐 DSH：「仅可从已完成轮次的最后
+      一条消息分支」。
+      **不要用原生 `disabled`**：那会让按钮脱离 Tab 序列、也不派发 hover/focus，
+      于是那句原因（`title` / 读屏）永远没人看得到。用 `aria-disabled` + 点击短路
+      + `opacity-40`（DSH 的 `.action[data-unavailable]` 是同一套）。
+      **复制在中断轮仍然可用**：它复制的是整轮正文输出（`lib/process.replyCopy`），
+      被打断之前说过的话真实发生过——DSH 的 turn-tail 同样保留复制。
   - **回放的轮末用量不能按 `ts` 精确匹配「回答」**（`normalize/transcript.attachTurnUsage`）：
     `TranscriptTurn.ts` 是该轮**最后一条 `assistant` 行**的时刻，而那一行经常是 `tool_use`
     ——那条时刻落在工具卡片上，列表里没有任何 `assistant` 带这个 `ts`，于是整轮的「本轮

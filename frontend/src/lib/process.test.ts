@@ -14,6 +14,7 @@ import {
   replyDividerIds,
   toolCategory,
   turnSpans,
+  turnUsageOf,
 } from "./process";
 
 const thinking = (id: string, text = id): ThinkingItem => ({ id, seq: 0, ts: 0, kind: "thinking", text });
@@ -367,6 +368,30 @@ describe("collapsedTurns", () => {
     expect(collapsedTurns(spans, items, { deferTail: true })).toEqual([true, false]);
     expect(collapsedTurns(spans, items)).toEqual([true, true]);
   });
+
+  // 没做完的轮收不起来（对齐 DSH 的 `turnProcessAlwaysOpen`）：被打断 / 出错的一轮
+  // 没有「结论」，藏掉过程之后只剩一句被打断的半截话，而「为什么停在这儿」正是过程里
+  // 那一步。**放在 manual 之前**：用户以前点开过也不许它折回去。
+  it("被中断 / 出错的轮永远不算收起，手动也收不起来", () => {
+    const stopped = [user2("u1"), tool("t1"), say2("a1"), { ...result2("r1"), subtype: "interrupt" } as Item];
+    const failed = [user2("u1"), tool("t1"), say2("a1"), { ...result2("r1"), isError: true } as Item];
+    expect(collapsedTurns(turnSpans(stopped, false), stopped)).toEqual([false]);
+    expect(collapsedTurns(turnSpans(failed, false), failed)).toEqual([false]);
+    // 手动点「收起」也不动它（`manual: {u1: false}` 表示用户要收起）。
+    expect(collapsedTurns(turnSpans(stopped, false), stopped, { manual: { u1: false } })).toEqual([false]);
+    expect(collapsedTurns(turnSpans(failed, false), failed, { manual: { u1: false } })).toEqual([false]);
+  });
+
+  it("同一份列表里：正常轮照常收起，中断轮摊着", () => {
+    const items = [
+      ...done,
+      user2("u2"),
+      tool("t2"),
+      say2("a2"),
+      { ...result2("r2"), subtype: "interrupt" } as Item,
+    ];
+    expect(collapsedTurns(turnSpans(items, false), items)).toEqual([true, false]);
+  });
 });
 
 // 收起是**轮级**的（对齐 DSH）：整轮的过程一起收进轮首一行，正文照常留着。
@@ -445,6 +470,37 @@ describe("turnSpans", () => {
     // null 一走的 result 不算收尾（见 handoffResult）：那时这一轮还在跑，不该有结局。
     it("还没结束的轮报 ok（调用方本来也不用它）", () => {
       expect(turnSpans([user2("u1"), tool("x1")], true)[0].outcome).toBe("ok");
+    });
+
+    // **转录里没有 result 行**（claude 只把它写 stdout）：刷新之后只能靠中断标记反推。
+    // 不认它的话，同一轮实时写「已停止」、刷新之后变成「已完成」——同一件事换个说法。
+    const marker = (id: string): Item => ({
+      id,
+      seq: 0,
+      ts: 0,
+      kind: "interrupt",
+      marker: "[Request interrupted by user]",
+      reason: "user",
+    });
+
+    it("没有 result 行时，中断标记就是这一轮的结局", () => {
+      const replay = [user2("u1"), tool("x1"), reply("a1"), marker("i1")];
+      const span = turnSpans(replay, false)[0];
+      expect(span.finished).toBe(true);
+      expect(span.outcome).toBe("stopped");
+    });
+
+    // 实时路径有 result，口径以它为准（result 比标记更权威：标记可能是进程被结束补写的，
+    // 而 result 带着 CLI 自己的判定）。
+    it("有 result 时仍以 result 为准", () => {
+      const spans = turnSpans([user2("u1"), tool("x1"), marker("i1"), result2("r1", 1000)], true);
+      expect(spans[0].outcome).toBe("ok");
+    });
+
+    // 子代理的「Agent call interrupted」标记也落在这条流里，不能把主轮说成已停止。
+    it("标记只在自己那一轮里作数", () => {
+      const items = [user2("u1"), tool("x1"), result2("r1"), user2("u2"), tool("x2"), marker("i1")];
+      expect(turnSpans(items, false).map((s) => s.outcome)).toEqual(["ok", "stopped"]);
     });
   });
 
@@ -872,6 +928,57 @@ describe("replyDividerIds 只在轮次结束后画线", () => {
   it("默认参数按已结束处理（历史回放与既有调用点不受影响）", () => {
     const turn: Item[] = [reply("a1"), thinking("t1"), reply("a2")];
     expect([...replyDividerIds(turn)]).toEqual(["a2"]);
+  });
+
+  // 被打断 / 出错的轮**根本没有结论**：最后那段正文是「按停止时写到哪」。
+  // 调用方传的是 `finished && outcome === "ok"`，这里钉住「传 false 就一条不画」。
+  it("被打断的轮不画线（调用方传 finished && outcome===\"ok\"）", () => {
+    const items: Item[] = [
+      { id: "u1", seq: 0, ts: 0, kind: "user", text: "来点新闻" },
+      reply("a1"),
+      thinking("t1"),
+      reply("a2"),
+      { id: "i1", seq: 0, ts: 0, kind: "interrupt", marker: "[Request interrupted by user]", reason: "user" },
+      { id: "r1", seq: 0, ts: 0, kind: "result", subtype: "interrupt", isError: false },
+    ];
+    const span = turnSpans(items, false)[0];
+    expect(span.finished).toBe(true);
+    expect(span.outcome).toBe("stopped");
+    const settled = span.finished && span.outcome === "ok";
+    expect(settled).toBe(false);
+    expect(replyDividerIds(items.slice(span.start, span.end), undefined, settled).size).toBe(0);
+  });
+});
+
+// 没有正常结论的轮（被中断 / 出错）：轮末用量改画在**轮末**，不留在最后那段正文下面。
+// 这里只管把数据找出来——渲染层（`MessageList` 的 turn-tail）负责画在哪。
+describe("turnUsageOf（轮末用量的数据来源）", () => {
+  const badge = { durationMs: 21_000, usage: { contextTokens: 9_000, turnInputTokens: 17_000, outputTokens: 1_100 } };
+  const withUsage = (id: string, ts: number): Item => ({
+    id,
+    seq: 0,
+    ts,
+    kind: "assistant",
+    text: id,
+    streaming: false,
+    turn: badge,
+  });
+
+  it("取出这一轮那条带用量的回答，并带上它的时刻", () => {
+    const turn: Item[] = [reply("a1"), thinking("t1"), withUsage("a2", 1234)];
+    expect(turnUsageOf(turn)).toEqual({ turn: badge, ts: 1234 });
+  });
+
+  it("一轮里没有带用量的回答时返回 undefined（纯工具回合）", () => {
+    expect(turnUsageOf([reply("a1"), thinking("t1")])).toBeUndefined();
+    expect(turnUsageOf([])).toBeUndefined();
+  });
+
+  // 一轮至多一条带 `turn`（`stampTurnUsage` / `carryTurnUsage` 保证）；万一有两条，
+  // 取靠后的那条——那才是这一轮最后一段正文。
+  it("多条时取靠后的那条", () => {
+    const turn: Item[] = [withUsage("a1", 111), thinking("t1"), withUsage("a2", 222)];
+    expect(turnUsageOf(turn)).toEqual({ turn: badge, ts: 222 });
   });
 });
 

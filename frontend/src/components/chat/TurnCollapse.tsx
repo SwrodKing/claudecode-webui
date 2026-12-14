@@ -27,10 +27,17 @@ import type { TurnOutcome } from "../../lib/process";
  * 而实际上模型是被打断的。所以按结局给三种文案，且**中断/失败时不报用时**——那个数
  * 只说明「跑了多久然后被打断」，挂在「已完成」后面读起来就是完成耗时（DSH 的
  * `message.stopped` / `message.turnProcess.failed` 也是这么分的）。
+ *
+ * **没做完的轮收不起来**（`collapsible=false`，对齐 DSH 的 `turnProcessAlwaysOpen`）：
+ * 这一行仍然画出来（它是这一轮的结局，用户需要知道「已停止 / 本轮失败」），但不再是
+ * 按钮、没有箭头、不可聚焦——`lib/process.collapsedTurns` 里那一条会让它恒为展开态，
+ * 留着可点的按钮就是「点一下毫无反应」。用 `<div>` 而不是 `disabled` 的按钮：后者仍会
+ * 进 Tab 序列、读屏也会念「按钮」。
  */
 export function TurnCollapse({
   durationMs,
   outcome = "ok",
+  collapsible = true,
   open,
   onToggle,
 }: {
@@ -38,6 +45,11 @@ export function TurnCollapse({
   durationMs?: number;
   /** 这一轮怎么结束的（见 `TurnSpan.outcome`）。被中断 / 出错时不显示用时。 */
   outcome?: TurnOutcome;
+  /**
+   * 这一轮能不能收起。被中断 / 出错时为 false：过程必须一直摊着，没有「结论」可留。
+   * 默认 true（正常收尾的轮）。
+   */
+  collapsible?: boolean;
   open: boolean;
   onToggle: () => void;
 }) {
@@ -57,22 +69,27 @@ export function TurnCollapse({
         : elapsed
           ? t(`已完成，用时 ${elapsed}`, `Finished in ${elapsed}`)
           : t("已完成", "Finished");
+  const text = <span className="shrink-0">{label}</span>;
 
   return (
     <div className="border-b border-brand/60">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={onToggle}
-        className="flex w-full items-center gap-1 py-1.5 text-left chat-reading text-muted hover:text-ink"
-      >
-        <span className="shrink-0">{label}</span>
-        {/* 收起＝朝右（「这一点还有东西」），展开＝朝下：`IconChevronDown` 转 -90°。 */}
-        <IconChevronDown
-          size={13}
-          className={`shrink-0 text-faint transition-transform ${open ? "" : "-rotate-90"}`}
-        />
-      </button>
+      {collapsible ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={onToggle}
+          className="flex w-full items-center gap-1 py-1.5 text-left chat-reading text-muted hover:text-ink"
+        >
+          {text}
+          {/* 收起＝朝右（「这一点还有东西」），展开＝朝下：`IconChevronDown` 转 -90°。 */}
+          <IconChevronDown
+            size={13}
+            className={`shrink-0 text-faint transition-transform ${open ? "" : "-rotate-90"}`}
+          />
+        </button>
+      ) : (
+        <div className="flex w-full items-center gap-1 py-1.5 chat-reading text-muted">{text}</div>
+      )}
     </div>
   );
 }

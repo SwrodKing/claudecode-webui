@@ -84,3 +84,32 @@ describe("TurnCollapse 按结局给文案", () => {
     expect(screen.getByText("已完成，用时 3 分 15 秒")).toBeInTheDocument();
   });
 });
+
+// 没做完的轮收不起来（对齐 DSH 的 turnProcessAlwaysOpen：aborted / interrupted / error
+// 三种结局一律永远展开）。这一行仍然要画——它是这一轮的结局，用户需要看到「已停止」——
+// 但不能是按钮：`collapsedTurns` 已经让它恒为展开态，留着可点的按钮就是「点一下毫无反应」。
+describe("TurnCollapse 没做完的轮不给收起入口", () => {
+  it("collapsible=false 时不是按钮、没有箭头，但文案还在", () => {
+    const onToggle = vi.fn();
+    render(
+      <TurnCollapse durationMs={195_000} outcome="stopped" collapsible={false} open onToggle={onToggle} />,
+    );
+    expect(screen.getByText("已停止")).toBeInTheDocument();
+    // 用 <div> 而不是 disabled 的 <button>：后者仍会进 Tab 序列、读屏也念「按钮」。
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(document.querySelector("svg")).toBeNull();
+    fireEvent.click(screen.getByText("已停止"));
+    expect(onToggle).not.toHaveBeenCalled();
+  });
+
+  it("失败轮同样不给入口", () => {
+    render(<TurnCollapse outcome="failed" collapsible={false} open onToggle={() => {}} />);
+    expect(screen.getByText("本轮失败")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("正常收尾默认仍是可点的按钮", () => {
+    render(<TurnCollapse durationMs={45_000} outcome="ok" open={false} onToggle={() => {}} />);
+    expect(screen.getByRole("button", { expanded: false })).toBeInTheDocument();
+  });
+});

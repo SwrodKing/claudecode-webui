@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MessageList } from "./MessageList";
 import type { Item } from "../../lib/model";
 import {
@@ -1227,6 +1227,244 @@ describe("最终回答前面的分隔线", () => {
     ];
     render(<MessageList items={items} />);
     expect(rowOf("a1").className).not.toContain("border-t");
+  });
+});
+
+// 没做完的轮（用户按 Esc / 出错）**没有最终回答**：最后那段正文是「按停止时写到哪」。
+// 三条口径一起钉住（对齐 DSH 的 `turnProcessAlwaysOpen`）：
+//   ① 不给它画「过程 → 结论」的分隔线；
+//   ② 过程不收起来，收起行只剩「已停止」这句话、不是按钮；
+//   ③ 「仅最终回答」档下过渡正文照常可见（否则只剩一句被打断的半截话）。
+describe("被中断的轮不按「有结论」排版", () => {
+  /** 用户按 Esc：过渡正文 → 思考 → 工具 → 半截正文 → 中断标记 → result(interrupt)。 */
+  const interrupted: Item[] = [
+    { id: "u1", seq: 0, ts: 0, kind: "user", text: "来点新闻" },
+    { id: "a1", seq: 1, ts: 0, kind: "assistant", text: "我先搜一下", streaming: false },
+    { id: "t1", seq: 2, ts: 0, kind: "thinking", text: "想一下" },
+    { id: "b1", seq: 3, ts: 0, kind: "tool", toolUseId: "b1", name: "Bash", input: {}, result: "ok" },
+    { id: "a2", seq: 4, ts: 0, kind: "assistant", text: "国内要闻有", streaming: false },
+    { id: "i1", seq: 5, ts: 0, kind: "interrupt", marker: "[Request interrupted by user]", reason: "user" },
+    { id: "r1", seq: 6, ts: 0, kind: "result", isError: false, subtype: "interrupt" },
+  ];
+
+  it("最后那段正文前面不画分隔线", () => {
+    setProcessView("detailed");
+    const { container } = render(<MessageList items={interrupted} />);
+    const row = container.querySelector('[data-item-id="a2"]') as HTMLElement;
+    expect(row.className).not.toContain("border-t");
+  });
+
+  it("收起行写「已停止」，且不是可点的按钮", () => {
+    render(<MessageList items={interrupted} />);
+    const label = screen.getByText("已停止");
+    expect(label).toBeInTheDocument();
+    // 收不起来：这一行不是按钮、没有箭头（过程必须一直摊着）。
+    expect(label.closest("button")).toBeNull();
+    // 过程本身照常铺开（思考与工具都在）。
+    expect(screen.getByText("想一下")).toBeInTheDocument();
+  });
+
+  it("「仅最终回答」档下过渡正文照常可见", () => {
+    setFoldedReplies("final");
+    render(<MessageList items={interrupted} />);
+    // 过程没收起 ⇒ 一条都不藏：只剩半句话会让人看不懂发生了什么。
+    expect(screen.getByText("我先搜一下")).toBeInTheDocument();
+    expect(screen.getByText("国内要闻有")).toBeInTheDocument();
+  });
+
+  // 转录回放里没有 result 行：刷新之后同一轮也必须还是「已停止」，不能退回「已完成」。
+  it("刷新之后（转录里没有 result 行）仍写「已停止」", () => {
+    const replay = interrupted.filter((it) => it.kind !== "result");
+    render(<MessageList items={replay} />);
+    expect(screen.getByText("已停止")).toBeInTheDocument();
+    expect(screen.queryByText(/已完成/)).toBeNull();
+  });
+});
+
+// 轮末用量（「14:23 · 本轮 18.1K tok」）的挂载位置：
+//   - 正常收尾的轮挂在**最后一条回答**下面（`AssistantBubble`）；
+//   - 没有正常结论的轮（被中断 / 出错）挂在**轮末**——那时最后一段正文是「按停止时写到哪」，
+//     徽标留在它下面等于说「这段半截话是结论，它花了 18.1K tok」（用户截图报过）。
+// 口径与 DSH 一致：它的时间与用量都在 turn-tail 那一行上，从不贴在回复气泡下面。
+describe("轮末用量的挂载位置", () => {
+  const badge = {
+    durationMs: 21_000,
+    usage: { contextTokens: 9_000, turnInputTokens: 17_000, outputTokens: 1_100 },
+  };
+  /** 徽标所在的元素，以及它挂在哪条 item 行里（轮末那一份没有 `data-item-id`）。 */
+  const badgeOf = (container: HTMLElement) => {
+    const el = [...container.querySelectorAll("span")].find((n) => n.textContent?.includes("本轮"));
+    if (!el) throw new Error("找不到轮末用量徽标");
+    return { el, row: el.closest("[data-item-id]")?.getAttribute("data-item-id") ?? null };
+  };
+
+  it("正常收尾：挂在最后一条回答下面", () => {
+    const items: Item[] = [
+      { id: "u1", seq: 0, ts: 0, kind: "user", text: "跑一下测试" },
+      { id: "a1", seq: 1, ts: 0, kind: "assistant", text: "我先跑测试", streaming: false },
+      { id: "b1", seq: 2, ts: 0, kind: "tool", toolUseId: "b1", name: "Bash", input: { command: "x" }, result: "ok" },
+      { id: "a2", seq: 3, ts: 0, kind: "assistant", text: "全部通过", streaming: false, turn: badge },
+      { id: "r1", seq: 4, ts: 0, kind: "result", durationMs: 21_000 },
+    ];
+    const { container } = render(<MessageList items={items} />);
+    expect(badgeOf(container).row).toBe("a2");
+  });
+
+  // 用户截图那一次的形状：过渡正文 → 三次联网搜索 → 中断（没有第二段正文）。
+  it("被中断：挂在轮末，不挂在最后那段正文下面", () => {
+    const items: Item[] = [
+      { id: "u1", seq: 0, ts: 0, kind: "user", text: "来点新闻" },
+      {
+        id: "a1",
+        seq: 1,
+        ts: 0,
+        kind: "assistant",
+        text: "我先抓取当前的几类热点新闻",
+        streaming: false,
+        turn: badge,
+      },
+      { id: "b1", seq: 2, ts: 0, kind: "tool", toolUseId: "b1", name: "WebSearch", input: {}, result: "ok" },
+      { id: "i1", seq: 3, ts: 0, kind: "interrupt", marker: "[Request interrupted by user]", reason: "user" },
+      { id: "r1", seq: 4, ts: 0, kind: "result", isError: false, subtype: "interrupt" },
+    ];
+    const { container } = render(<MessageList items={items} />);
+    const { el, row } = badgeOf(container);
+    expect(row).toBeNull(); // 轮末那一行，不属于任何一条消息
+    expect(el.textContent).toContain("本轮 18.1K tok");
+    // 它排在「已中断」之后（这一轮的最后一行）。
+    const interruptRow = container.querySelector('[data-item-id="i1"]') as HTMLElement;
+    expect(interruptRow.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("被打断的半截正文之后也一样：徽标不在 a2 下面", () => {
+    const items: Item[] = [
+      { id: "u1", seq: 0, ts: 0, kind: "user", text: "来点新闻" },
+      { id: "a1", seq: 1, ts: 0, kind: "assistant", text: "我先搜一下", streaming: false },
+      { id: "b1", seq: 2, ts: 0, kind: "tool", toolUseId: "b1", name: "Bash", input: {}, result: "ok" },
+      { id: "a2", seq: 3, ts: 0, kind: "assistant", text: "国内要闻有", streaming: false, turn: badge },
+      { id: "i1", seq: 4, ts: 0, kind: "interrupt", marker: "[Request interrupted by user]", reason: "user" },
+      { id: "r1", seq: 5, ts: 0, kind: "result", isError: false, subtype: "interrupt" },
+    ];
+    const { container } = render(<MessageList items={items} />);
+    expect(badgeOf(container).row).toBeNull();
+  });
+
+  it("出错轮同样挂在轮末（不是「本轮出错」旁边那条回答下面）", () => {
+    const items: Item[] = [
+      { id: "u1", seq: 0, ts: 0, kind: "user", text: "跑一下" },
+      { id: "a1", seq: 1, ts: 0, kind: "assistant", text: "我试试", streaming: false, turn: badge },
+      { id: "b1", seq: 2, ts: 0, kind: "tool", toolUseId: "b1", name: "Bash", input: { command: "x" }, result: "ok" },
+      { id: "r1", seq: 3, ts: 0, kind: "result", isError: true, subtype: "error_during_execution", text: "boom" },
+    ];
+    const { container } = render(<MessageList items={items} />);
+    expect(badgeOf(container).row).toBeNull();
+    expect(screen.getByText("本轮出错")).toBeInTheDocument();
+  });
+
+  // 一轮里没有带用量的回答（纯工具回合）时不该冒一个空行出来。
+  it("这一轮没有用量时不画轮末那一行", () => {
+    const items: Item[] = [
+      { id: "u1", seq: 0, ts: 0, kind: "user", text: "跑一下" },
+      { id: "b1", seq: 1, ts: 0, kind: "tool", toolUseId: "b1", name: "Bash", input: { command: "x" }, result: "ok" },
+      { id: "i1", seq: 2, ts: 0, kind: "interrupt", marker: "[Request interrupted by user]", reason: "user" },
+      { id: "r1", seq: 3, ts: 0, kind: "result", isError: false, subtype: "interrupt" },
+    ];
+    const { container } = render(<MessageList items={items} />);
+    expect(container.textContent).not.toContain("本轮");
+  });
+
+  // 还在跑的轮：轮末那一行也不画（数字只是「到此刻为止」的累计）。
+  it("还没收尾的轮两边都不画", () => {
+    setSessionRunning(true);
+    const items: Item[] = [
+      { id: "u1", seq: 0, ts: 0, kind: "user", text: "跑一下" },
+      { id: "a1", seq: 1, ts: 0, kind: "assistant", text: "我在跑", streaming: false, turn: badge },
+      { id: "b1", seq: 2, ts: 0, kind: "tool", toolUseId: "b1", name: "Bash", input: { command: "x" } },
+    ];
+    const { container } = render(<MessageList items={items} />);
+    expect(container.textContent).not.toContain("本轮");
+  });
+});
+
+// 中断 / 出错轮的**动作行**（复制 / 分叉 / 时间 · 用量）也要移到轮末。
+// 对齐 DSH：助手正文根本没有动作行，复制 / 分叉 / 时间 / 用量都在 `turn-tail` 上，
+// 中断轮照样有——只是**分叉置灰**（`atSeq` 指向被打断的那半句，分叉出来是一段
+// 本来就截断的对话，不是可续的起点）。
+describe("中断轮的动作行在轮末", () => {
+  /** 用户截图那一次的形状：过渡正文 → 搜索 → 半截正文 → 中断（正文都带 row，可回放）。 */
+  const interrupted: Item[] = [
+    { id: "u1", seq: 0, ts: 0, kind: "user", text: "来点新闻" },
+    { id: "a1", seq: 1, ts: 0, kind: "assistant", text: "我先抓取热点", streaming: false, row: 2 },
+    { id: "b1", seq: 2, ts: 0, kind: "tool", toolUseId: "b1", name: "WebSearch", input: { query: "热点" }, result: "ok", row: 3 },
+    { id: "a2", seq: 3, ts: 0, kind: "assistant", text: "总结如下", streaming: false, row: 4 },
+    { id: "i1", seq: 4, ts: 0, kind: "interrupt", marker: "[Request interrupted by user]", reason: "user" },
+    { id: "r1", seq: 5, ts: 0, kind: "result", isError: false, subtype: "interrupt" },
+  ];
+
+  it("正文下面不再挂动作行", () => {
+    const { container } = render(<MessageList items={interrupted} />);
+    const row = container.querySelector('[data-item-id="a2"]') as HTMLElement;
+    // 复制 / 分叉都不在那段正文所在的行里。
+    expect(row.querySelector('button[aria-label="复制回复"]')).toBeNull();
+    expect(row.querySelector('button[aria-label="从这条回复分叉"]')).toBeNull();
+  });
+
+  it("复制按钮移到轮末，复制的是整轮正文", () => {
+    const { container } = render(<MessageList items={interrupted} />);
+    const copy = screen.getByRole("button", { name: "复制回复" });
+    // 不在任何一条消息行里（轮末那一行没有 `data-item-id`）。
+    expect(copy.closest("[data-item-id]")).toBeNull();
+    // 它排在「已中断」之后（这一轮的最后一行）。
+    const interruptRow = container.querySelector('[data-item-id="i1"]') as HTMLElement;
+    expect(interruptRow.compareDocumentPosition(copy) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  // 置灰而不是藏起来：藏掉的话用户只会以为「这条回答没有分叉入口」，不知道是
+  // 这一轮的性质决定的（DSH 的 `branchUnavailable` 同一条）。
+  it("分叉按钮画出来但置灰，并给出原因", () => {
+    render(<MessageList items={interrupted} />);
+    const fork = screen.getByRole("button", { name: "从这条回复分叉" });
+    expect(fork).toHaveAttribute("aria-disabled", "true");
+    expect(fork.className).toContain("opacity-40");
+    expect(fork.getAttribute("title")).toBe("仅可从已完成轮次的最后一条消息分支");
+    // 点不动。
+    const onFork = vi.fn();
+    fireEvent.click(fork);
+    expect(onFork).not.toHaveBeenCalled();
+  });
+
+  it("正常收尾的轮：动作行仍在回答下面，分叉可点", () => {
+    const items: Item[] = [
+      { id: "u1", seq: 0, ts: 0, kind: "user", text: "跑一下" },
+      { id: "a1", seq: 1, ts: 0, kind: "assistant", text: "开始", streaming: false, row: 1 },
+      { id: "b1", seq: 2, ts: 0, kind: "tool", toolUseId: "b1", name: "Bash", input: { command: "x" }, result: "ok" },
+      { id: "a2", seq: 3, ts: 0, kind: "assistant", text: "全部通过", streaming: false, row: 3 },
+      { id: "r1", seq: 4, ts: 0, kind: "result", durationMs: 21_000 },
+    ];
+    const { container } = render(<MessageList items={items} />);
+    const row = container.querySelector('[data-item-id="a2"]') as HTMLElement;
+    const fork = within(row).getByRole("button", { name: "从这条回复分叉" });
+    expect(fork).not.toHaveAttribute("aria-disabled");
+  });
+
+  // **画不画和点不点得动是两件事**：实时刚打断时正文还没落盘（没有 `row`，算不出
+  // 分叉点），但这一轮无论如何都不该分叉。按「算不算得出分叉点」决定画不画，同一轮
+  // 在实时与刷新后就是两种长相（实测：实时没有按钮、刷新后一颗灰按钮）。
+  it("实时还没落盘（没有 row）也画置灰的分叉按钮", () => {
+    const liveNoRow: Item[] = interrupted.map((it) =>
+      it.kind === "assistant" ? ({ ...it, row: undefined } as Item) : it,
+    );
+    render(<MessageList items={liveNoRow} />);
+    const fork = screen.getByRole("button", { name: "从这条回复分叉" });
+    expect(fork).toHaveAttribute("aria-disabled", "true");
+    // 复制照常给（它不依赖行号）。
+    expect(screen.getByRole("button", { name: "复制回复" })).toBeInTheDocument();
+  });
+
+  // 子代理面板（`forkable=false` → 不传 onFork）连灰按钮都不画：那里没有「分叉」这件事。
+  it("不分叉的场景（子代理面板）不画那颗按钮", () => {
+    render(<MessageList items={interrupted} forkable={false} />);
+    expect(screen.queryByRole("button", { name: "从这条回复分叉" })).toBeNull();
   });
 });
 
