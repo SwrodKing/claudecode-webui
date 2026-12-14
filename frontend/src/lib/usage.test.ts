@@ -717,6 +717,110 @@ describe("applyUsageMessage", () => {
     expect(snap.turnCountedInputTokens).toBe(2000);
   });
 
+  // 回合**中途**重读转录（打开对话 / 断线重连 / resync）会把会话累计换成后端对整份
+  // jsonl 的 fold，而那份 fold 已经含着当前这一轮已落盘的请求。这一轮的 result 随后
+  // 到达时若整轮再加一遍，当前回合就被算了两遍——实测一条 152 次请求的长回合：
+  // 底栏 23.9M，而轮末小字与轨迹报的是 20.3M，刷新之后才降下来（用户截图报的）。
+  it("中途重读转录后，result 不再把当前回合加第二遍", () => {
+    // 本轮第一帧 message_start 时的会话累计是 300K（= 上一轮结束后的总量）。
+    let snap = applyUsageMessage(
+      { contextTokens: 100_000, sessionInputTokens: 300_000, sessionOutputTokens: 3_000 },
+      {
+        type: "stream_event",
+        event: { type: "message_start", message: { usage: { input_tokens: 100, cache_read_input_tokens: 99_900, output_tokens: 1 } } },
+      },
+      1_000,
+    )!;
+    expect(snap.turnBaseInputTokens).toBe(300_000);
+    expect(snap.turnBaseOutputTokens).toBe(3_000);
+
+    // 中途重读转录：会话累计换成整份 fold（300K + 本轮已落盘 900K = 1.2M）。
+    // 基线不动。
+    snap = { ...snap, sessionInputTokens: 1_200_000, sessionOutputTokens: 9_000 };
+
+    // result 到达：本轮整轮 1.42M / 12K → 会话累计 = 300K + 1.42M = 1.72M。
+    snap = applyUsageMessage(snap, {
+      type: "result",
+      duration_api_ms: 3000,
+      usage: { input_tokens: 20_000, cache_read_input_tokens: 1_400_000, output_tokens: 12_000 },
+    })!;
+    expect(snap.sessionInputTokens).toBe(1_720_000);
+    expect(snap.sessionOutputTokens).toBe(15_000);
+    // 基线只属于这一个回合，不能留给下一轮。
+    expect(snap.turnBaseInputTokens).toBeUndefined();
+    expect(snap.turnBaseOutputTokens).toBeUndefined();
+  });
+
+  it("中途重读之后 result 没带 usage 时，同样从基线起算", () => {
+    let snap = applyUsageMessage(
+      { contextTokens: 100_000, sessionInputTokens: 300_000, sessionOutputTokens: 3_000 },
+      {
+        type: "stream_event",
+        event: { type: "message_start", message: { usage: { input_tokens: 1000, output_tokens: 5 } } },
+      },
+      1_000,
+    )!;
+    // 中途重读：fold 已含本轮已落盘的量。
+    snap = { ...snap, sessionInputTokens: 1_200_000, sessionOutputTokens: 9_000, turnCountedInputTokens: 950_000, turnCountedOutputTokens: 7_000 };
+    snap = applyUsageMessage(snap, {
+      type: "result",
+      subtype: "error_during_execution",
+      modelUsage: { m: { contextWindow: 1_000_000 } },
+    })!;
+    // 基线 300K + 流式即时累计 950K
+    expect(snap.sessionInputTokens).toBe(1_250_000);
+    expect(snap.sessionOutputTokens).toBe(10_000);
+  });
+
+  // 没有 message_start 的路径（老快照 / 直接收到 result）：退回「当前会话累计 + 整轮」。
+  it("没有基线时 result 照旧整轮累加", () => {
+    const snap = applyUsageMessage(
+      { contextTokens: 100, sessionInputTokens: 500_000, sessionOutputTokens: 4_000 },
+      { type: "result", usage: { input_tokens: 1000, cache_read_input_tokens: 99_000, output_tokens: 2000 } },
+    )!;
+    expect(snap.sessionInputTokens).toBe(600_000);
+    expect(snap.sessionOutputTokens).toBe(6_000);
+  });
+
+  // 一轮里有几十次请求，每次都有 message_start：只有**第一帧**能记基线，
+  // 后面的会话累计已经含着本轮前面那些请求了，拿它当基线等于什么都没记。
+  it("同一回合的第二次 message_start 不改基线", () => {
+    let snap = applyUsageMessage(
+      { contextTokens: 100_000, sessionInputTokens: 300_000 },
+      {
+        type: "stream_event",
+        event: { type: "message_start", message: { usage: { input_tokens: 1000, output_tokens: 1 } } },
+      },
+      1_000,
+    )!;
+    snap = { ...snap, sessionInputTokens: 900_000 };
+    snap = applyUsageMessage(
+      snap,
+      {
+        type: "stream_event",
+        event: { type: "message_start", message: { usage: { input_tokens: 2000, output_tokens: 1 } } },
+      },
+      2_000,
+    )!;
+    expect(snap.turnBaseInputTokens).toBe(300_000);
+  });
+
+  // 进程被杀时这一轮不会再有 result：基线必须清掉，否则下一轮的 result 会从上一轮的
+  // 基线起算（上一轮的量被扣掉）。
+  it("进程退出时清掉基线（下一轮不从旧基线起算）", () => {
+    const snap = settleTurnUsage({
+      contextTokens: 100,
+      sessionInputTokens: 1_200_000,
+      turnBaseInputTokens: 300_000,
+      turnBaseOutputTokens: 3_000,
+      turnGenMs: 1000,
+      turnGenTokens: 500,
+    })!;
+    expect(snap.turnBaseInputTokens).toBeUndefined();
+    expect(snap.turnBaseOutputTokens).toBeUndefined();
+    expect(snap.sessionInputTokens).toBe(1_200_000);
+  });
+
   it("窗口已知时，超过窗口的旧上下文在回合末被清掉", () => {
     const snap = applyUsageMessage(
       { contextTokens: 9_100_000, cacheHitRate: 0.98, inputTokens: 141_100, cacheReadTokens: 8_900_000 },
@@ -926,6 +1030,38 @@ describe("mergeUsage", () => {
     expect(mergeUsage(undefined, only)).toBe(only);
     expect(mergeUsage(only, undefined)).toBe(only);
     expect(mergeUsage(undefined, undefined)).toBeUndefined();
+  });
+
+  // 中途重读转录拿回来的 seed 份额必须跟着走：漏掉它，result 到达时会把这一轮
+  // 又加一遍（见 `seededTurnInputTokens` 的注释）。
+  // 基线必须穿过 mergeUsage 活下来：`refreshHistoryAfterAttach` 的第二次
+  // `mergeUsage(snap, s.usage[id])` 里 live 是内存快照（带着基线），base 是刚算出来的
+  // 转录快照（没有基线）。丢掉它，result 到达时就从 fold 起算了（这一轮算两遍）。
+  it("基线在 mergeUsage 里保留（live 有就用 live 的）", () => {
+    const persisted = { contextTokens: 100, sessionInputTokens: 1_200_000 };
+    const live = {
+      contextTokens: 200,
+      sessionInputTokens: 1_200_000,
+      turnBaseInputTokens: 300_000,
+      turnBaseOutputTokens: 3_000,
+    };
+    const merged = mergeUsage(persisted, live)!;
+    expect(merged.turnBaseInputTokens).toBe(300_000);
+    expect(merged.turnBaseOutputTokens).toBe(3_000);
+  });
+
+  // 反过来：live 没带基线（转录快照）时沿用 base 的（持久化 / 内存那份）。
+  it("live 没带基线时沿用 base 的基线", () => {
+    const persisted = {
+      contextTokens: 100,
+      sessionInputTokens: 1_200_000,
+      turnBaseInputTokens: 300_000,
+      turnBaseOutputTokens: 3_000,
+    };
+    const live = { contextTokens: 200, sessionInputTokens: 1_200_000, outputTokens: 7 };
+    const merged = mergeUsage(persisted, live)!;
+    expect(merged.turnBaseInputTokens).toBe(300_000);
+    expect(merged.turnBaseOutputTokens).toBe(3_000);
   });
 
   // 旧版本会把 result.usage（整轮累计）写进 conversations.json，重开对话时不能又画回来。

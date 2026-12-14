@@ -80,6 +80,25 @@ export interface UsageSnapshot {
   /** 会话累计消耗：所有已发生请求的输出合计。 */
   sessionOutputTokens?: number;
   /**
+   * 内部：**本轮开始时**的会话累计（`session*Tokens` 的基线），供 `result` 到达时
+   * 重算会话累计用。
+   *
+   * 为什么要它：`result` 到达时算的是「会话累计 + 本轮整轮」，前提是会话累计**不含
+   * 本轮**。但回合**中途**重读转录（`openConversation` / `refreshHistoryAfterAttach` /
+   * `resync` → `usageFromPage`）会把会话累计换成后端对**整份 jsonl** 的 fold，那份
+   * fold 已经含着这一轮已落盘的请求——再整轮加一遍，这一轮就被算了两遍。
+   * 实测一条 152 次请求的长回合：底栏 23.9M，而轮末小字与轨迹报的是 20.3M，
+   * 刷新之后（走 `mergeUsage` 的转录侧覆盖）又降回 20.4M。
+   *
+   * 修法：本轮第一帧 `message_start` 时记下当时的会话累计当基线。因为
+   * `fold = 基线 + 本轮已落盘量`，所以 `result` 到达时直接用「基线 + 本轮整轮」，
+   * **不必知道 fold 里本轮有多少**——那正是上一个方案（拿 `turnInputTokens` 当 seed）
+   * 出错的地方：本轮 prompt 还没写进转录时，`turnInputTokens` 是**上一轮**的量，
+   * 扣掉就会漏掉整个上一轮。
+   */
+  turnBaseInputTokens?: number;
+  turnBaseOutputTokens?: number;
+  /**
    * **当前回合里已经发出去的请求**的输入侧 / 输出合计（含缓存）。
    *
    * 会话累计只在 `result` 到达时才有权威值，首轮跑完之前弹层里就没有「合计 / 输入 /
@@ -387,12 +406,25 @@ export function turnThroughput(snap: UsageSnapshot | undefined, now: number = Da
  *
  * 不清的话，同一 id 接着聊时「本回合速度」会把上一轮那半截生成量算进分子分母，
  * 读数偏低而且看不出原因。窗口样本（speedSamples）保留——它们是真实量到过的。
+ *
+ * **`turnBase*` 也要清**：这一轮不会再有 `result` 了，基线留着会让下一轮从它的值起算
+ * （见 `turnBaseInputTokens` 的说明）。
  */
 export function settleTurnUsage(snap: UsageSnapshot | undefined): UsageSnapshot | undefined {
-  if (!snap || (snap.turnGenMs === undefined && snap.turnGenTokens === undefined)) return snap;
+  if (!snap) return snap;
+  if (
+    snap.turnGenMs === undefined &&
+    snap.turnGenTokens === undefined &&
+    snap.turnBaseInputTokens === undefined &&
+    snap.turnBaseOutputTokens === undefined
+  ) {
+    return snap;
+  }
   const next = { ...snap };
   delete next.turnGenMs;
   delete next.turnGenTokens;
+  delete next.turnBaseInputTokens;
+  delete next.turnBaseOutputTokens;
   return next;
 }
 
@@ -581,6 +613,15 @@ export function applyUsageMessage(
         requestFirstKind: undefined,
         requestInputCounted: false,
         requestOutputCounted: 0,
+        // **本轮第一帧**：记下当时的会话累计当基线（见 `turnBaseInputTokens`）。
+        // 只在还没记过时写——一轮里有几十次请求，每次都有 message_start，后者的
+        // 会话累计已经含着本轮前面那些请求了，拿它当基线等于什么都没记。
+        ...(prev?.turnBaseInputTokens === undefined
+          ? { turnBaseInputTokens: prev?.sessionInputTokens ?? 0 }
+          : {}),
+        ...(prev?.turnBaseOutputTokens === undefined
+          ? { turnBaseOutputTokens: prev?.sessionOutputTokens ?? 0 }
+          : {}),
       };
       if (!totals) return started;
       // 只有带输入侧时才更新上下文（start 里只有 output 的时候别把已知的上下文抹成 0）。
@@ -721,8 +762,20 @@ export function applyUsageMessage(
       if (prev) {
         // `result.usage` 是本回合的权威汇总：流式阶段按请求攒下的即时累计（`turnCounted*`）
         // 在这里被它取代，**不能相加**，否则同一批 token 会被算两遍。
-        next.sessionInputTokens = (prev.sessionInputTokens ?? 0) + turnInput;
-        if (totals) next.sessionOutputTokens = (prev.sessionOutputTokens ?? 0) + totals.output;
+        //
+        // **有基线就从基线起算**（`turnBase*`）：回合中途重读转录会把会话累计换成
+        // 整份 fold，它已经含着这一轮已落盘的请求，直接往上加就是这一轮算两遍
+        // （实测底栏 23.9M 而轮末小字 20.3M）。基线是「本轮开始时的会话累计」，
+        // 拿它加整轮恒等于「不含本轮的那份 + 本轮」，与中途重读无关。
+        // 没有基线（老快照 / 没走 message_start 的路径）退回原来的加法。
+        const baseIn = prev.turnBaseInputTokens;
+        const baseOut = prev.turnBaseOutputTokens;
+        next.sessionInputTokens =
+          (baseIn !== undefined ? baseIn : (prev.sessionInputTokens ?? 0)) + turnInput;
+        if (totals) {
+          next.sessionOutputTokens =
+            (baseOut !== undefined ? baseOut : (prev.sessionOutputTokens ?? 0)) + totals.output;
+        }
       }
     } else if (prev && totals === undefined) {
       // 这条 result 没带 `usage`（中断 / 进程收尾时常见，有的版本只给 modelUsage）。
@@ -730,12 +783,18 @@ export function applyUsageMessage(
       // 累计再清掉，别把它留在 `turnCounted*` 里——下一轮的即时累计会接着往上加，
       // 弹层里「合计 / 输入 / 输出」在整轮里都虚高上一轮那一截（复现过：1000 + 2000
       // 报成 3000）。并进去而不是直接丢，是因为那些 token 真的花掉了。
-      next.sessionInputTokens = (prev.sessionInputTokens ?? 0) + (prev.turnCountedInputTokens ?? 0);
-      next.sessionOutputTokens = (prev.sessionOutputTokens ?? 0) + (prev.turnCountedOutputTokens ?? 0);
+      // 基线同理（见上面那段）。
+      next.sessionInputTokens =
+        (prev.turnBaseInputTokens ?? prev.sessionInputTokens ?? 0) + (prev.turnCountedInputTokens ?? 0);
+      next.sessionOutputTokens =
+        (prev.turnBaseOutputTokens ?? prev.sessionOutputTokens ?? 0) + (prev.turnCountedOutputTokens ?? 0);
     }
     // 回合结束，即时累计一律清空（不管上面走了哪条分支）：它的生命周期就是「一个回合」。
     delete next.turnCountedInputTokens;
     delete next.turnCountedOutputTokens;
+    // 基线同样只属于「一个回合」：留着会让下一轮的 result 从上一轮的基线起算。
+    delete next.turnBaseInputTokens;
+    delete next.turnBaseOutputTokens;
     if (context === 0) {
       // 明细与命中率都是从那个不可能的上下文算出来的，一起摘掉。
       delete next.cacheHitRate;
@@ -984,6 +1043,12 @@ export function mergeUsage(
     turnInputTokens: live.turnInputTokens ?? base.turnInputTokens,
     sessionInputTokens: live.sessionInputTokens ?? base.sessionInputTokens,
     sessionOutputTokens: live.sessionOutputTokens ?? base.sessionOutputTokens,
+    // 基线是**本轮开始那一刻**的会话累计，重读转录不该改它（fold 会把
+    // `session*Tokens` 换成「含本轮已落盘量」的值，基线必须留着原值，`result`
+    // 到达时才能算出正确总量）。live 带着基线就用 live 的——`refreshHistoryAfterAttach`
+    // 的第二次 merge 里 live 是内存快照，基线在那边。
+    turnBaseInputTokens: live.turnBaseInputTokens ?? base.turnBaseInputTokens,
+    turnBaseOutputTokens: live.turnBaseOutputTokens ?? base.turnBaseOutputTokens,
     genMs: base.genMs ?? live.genMs,
     genTokens: base.genTokens ?? live.genTokens,
     // 样本取并集：两边都可能带来对方没有的那几次请求（持久化的是上次落盘的，

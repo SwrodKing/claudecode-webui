@@ -358,6 +358,24 @@
   **`turnCounted*` 的生命周期就是「一个回合」，任何 `result` 都要清**：中断 / 进程收尾时
   CLI 有时只给 `modelUsage`、不给 `usage`，那时即时累计是那一轮唯一的数——并进会话累计
   再清掉（不能留着，否则下一轮的即时累计接着往上加，弹层里整轮虚高上一轮那一截）。
+  **会话累计被转录 fold 刷过之后，`result` 不能再把当前回合加一遍**（`turnBase*`）：
+  回合**中途**重读转录（`openConversation` / `refreshHistoryAfterAttach` / `resync` →
+  `usageFromPage`）会把会话累计换成后端对**整份 jsonl** 的 fold，而那份 fold 已经含着
+  这一轮已落盘的请求。`applyUsageMessage` 原来的算法是「prev.session* + 本轮整轮」，
+  不校正就是这一轮算两遍：实测一条 152 次请求的长回合，底栏读成 **23.9M**，而轮末小字
+  与轨迹报的是 **20.3M**，刷新之后（走 `mergeUsage` 的转录侧覆盖）又降回 20.4M——用户
+  截图报的「底部用量偏高、刷新前后对不上」就是它。多出来的量正好等于转录 fold 在回合
+  中途那一刻的值（3.58M + 0.08M），据此可定位。
+  **修法是记基线，不是记 seed**：本轮第一帧 `message_start` 把当时的 `session*Tokens`
+  记进 `turnBase*`，`result` 到达时直接算「基线 + 本轮整轮」。因为
+  `fold = 基线 + 本轮已落盘量`，所以**不必知道 fold 里本轮有多少**。
+  试过一版「拿转录的 `turnInputTokens` 当 seed 再从 fold 里减掉」，它有个真实的错法：
+  本轮 prompt 还没写进转录时（本机刚发消息、握手 >300ms 触发 `refreshHistoryAfterAttach`）
+  `turnInputTokens` 是**上一轮**的量，减掉会漏掉整个上一轮。基线方案没有这个猜。
+  三条配套：`mergeUsage` 必须**带上**这一对字段（它逐字段重建，漏掉就等于把基线丢掉）；
+  回合结束一律清（跨轮留着会让下一轮从上一轮的基线起算）；`settleTurnUsage`（进程被杀、
+  不会再有 `result`）也清。同一回合里**只有第一帧** `message_start` 能记基线（一轮几十次
+  请求每次都有 `message_start`，后面的会话累计已含本轮前面那些请求）。
   **底栏那行不写「Claude 正在工作」**：在不在跑由计时行（少女祈祷中）与发送键形态说清楚，
   这一行左边只留操作提示（Enter 排队 / Ctrl+Enter 插话），右边是用量；**窄屏不再折叠成只剩
   「N 轮」**——手机上底部是唯一能看到会话总量与速度的地方，折叠掉就等于移动端永远看不到。

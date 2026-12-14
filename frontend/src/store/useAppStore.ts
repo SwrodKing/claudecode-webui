@@ -1736,6 +1736,13 @@ function withTurns(
  *
  * `tr.usage` 缺席（老后端 / 一次请求都没有）时就不给累计，让持久化快照兜底——
  * 宁可不显示，也不显示一个只有零头的假数字。
+ *
+ * **这份 fold 含着「正在跑的那一轮已落盘的请求」**：`result` 随后会到，而
+ * `applyUsageMessage` 算的是「基线 + 本轮整轮」（见 `lib/usage` 的
+ * `turnBaseInputTokens`）——基线是**本轮开始那一刻**的会话累计，由 `message_start`
+ * 记下、不受这里覆盖 `session*Tokens` 的影响，所以中途重读之后 `result` 到达仍然
+ * 算出正确的总量。之前没有基线时这里会把这一轮算两遍（实测底栏 23.9M 而轮末小字
+ * 20.3M，刷新之后才降下来）。
  */
 function usageFromPage(tr: TranscriptPayload): UsageSnapshot | undefined {
   const base = usageFromTranscript(tr.lines ?? [], tr.interjected_uuids, { partial: true });
