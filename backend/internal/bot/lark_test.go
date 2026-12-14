@@ -183,10 +183,25 @@ func TestLarkInboundOf(t *testing.T) {
 	if _, ok := larkInboundOf("b1", "ev-2", selfRaw); ok {
 		t.Fatal("应用自己发的消息不该进对话")
 	}
-	// 非文本要挡掉。
-	imgRaw := json.RawMessage(`{"sender":{"sender_type":"user"},"message":{"message_id":"m","chat_id":"c","message_type":"image","content":"{\"image_key\":\"k\"}"}}`)
-	if _, ok := larkInboundOf("b1", "ev-3", imgRaw); ok {
-		t.Fatal("图片消息不该进对话")
+	// 图片消息**要进对话**（以前这里是「不该进」，那是「发图没反应」的来源）：
+	// 纯图片没有正文，靠 Media 里的 file_key 去取字节。
+	imgRaw := json.RawMessage(`{"sender":{"sender_type":"user"},"message":{"message_id":"om_1","chat_id":"c","message_type":"image","content":"{\"image_key\":\"img_k\"}"}}`)
+	imgIn, ok := larkInboundOf("b1", "ev-3", imgRaw)
+	if !ok {
+		t.Fatal("图片消息应当进对话")
+	}
+	if imgIn.Text != "" || len(imgIn.Media) != 1 {
+		t.Fatalf("图片消息 = %+v", imgIn)
+	}
+	if m := imgIn.Media[0]; m.Kind != MediaImage || m.FileKey != "img_k" || m.MessageID != "om_1" {
+		t.Fatalf("取图片要带 message_id + file_key（资源路由按两者匹配）: %+v", m)
+	}
+	// 语音 / 视频仍然丢掉：它们没有进对话的路。
+	for _, typ := range []string{"audio", "media", "sticker"} {
+		raw := json.RawMessage(`{"sender":{"sender_type":"user"},"message":{"message_id":"m","chat_id":"c","message_type":"` + typ + `","content":"{\"file_key\":\"k\"}"}}`)
+		if _, ok := larkInboundOf("b1", "ev-x", raw); ok {
+			t.Fatalf("%s 消息不该进对话", typ)
+		}
 	}
 	// p2p 是单聊。
 	p2p := json.RawMessage(`{"sender":{"sender_type":"user"},"message":{"message_id":"m","chat_id":"oc_p","chat_type":"p2p","content":"{\"text\":\"hi\"}"}}`)

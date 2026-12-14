@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -28,11 +29,12 @@ import (
 )
 
 const (
-	dingtalkGatewayOpen = "https://api.dingtalk.com/v1.0/gateway/connections/open"
-	dingtalkOAuth       = "https://api.dingtalk.com/v1.0/oauth2/accessToken"
-	dingtalkGroupSend   = "https://api.dingtalk.com/v1.0/robot/groupMessages/send"
-	dingtalkOTOSend     = "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend"
-	dingtalkBotTopic    = "/v1.0/im/bot/messages/get"
+	dingtalkGatewayOpen  = "https://api.dingtalk.com/v1.0/gateway/connections/open"
+	dingtalkOAuth        = "https://api.dingtalk.com/v1.0/oauth2/accessToken"
+	dingtalkGroupSend    = "https://api.dingtalk.com/v1.0/robot/groupMessages/send"
+	dingtalkOTOSend      = "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend"
+	dingtalkFileDownload = "https://api.dingtalk.com/v1.0/robot/messageFiles/download"
+	dingtalkBotTopic     = "/v1.0/im/bot/messages/get"
 )
 
 type dingtalkAdapter struct{}
@@ -57,6 +59,9 @@ type dingtalkFrame struct {
 }
 
 // dingtalkMessage 是 `/v1.0/im/bot/messages/get` 回调里的 data（只取用得到的字段）。
+//
+// 媒体（图片 / 文件 / 富文本 / 引用）**只记下载码**：字节要拿 access_token 去
+// `POST /v1.0/robot/messageFiles/download` 换临时链接再下载（见 FetchMedia）。
 type dingtalkMessage struct {
 	ConversationID    string `json:"conversationId"`
 	ConversationType  string `json:"conversationType"` // "1" 单聊，"2" 群聊
@@ -66,10 +71,216 @@ type dingtalkMessage struct {
 	// SenderStaffID 是发送人的 userId：**单聊回复唯一的寻址方式**（见 Send）。
 	SenderStaffID string `json:"senderStaffId"`
 	MsgType       string `json:"msgtype"`
-	Text          struct {
-		Content string `json:"content"`
-	} `json:"text"`
+	// RobotCode 是机器人编码，取媒体时要原样带上（平台按它核对下载码的归属）。
+	RobotCode string       `json:"robotCode"`
+	Text      dingtalkText `json:"text"`
+	// DownloadCode 是图片 / 语音 / 视频 / 文件消息的临时下载码。
+	DownloadCode string `json:"downloadCode"`
+	// PictureDownloadCode 是图片消息的**另一个**下载码字段。
+	//
+	// 两个名字都真实存在，平台按场景给其中一个（实测与多个社区实现一致）：
+	// 只认 `downloadCode` 时，图片消息会拿到空串，然后被当成「没有内容」整条丢掉——
+	// 症状正是「单聊发图不能唤醒对话」，而日志一片安静。见 dingtalkDownloadCode。
+	PictureDownloadCode string `json:"pictureDownloadCode"`
+	// FileName 只在文件消息里有。
+	FileName string `json:"fileName"`
+	// Content 是富文本消息的载体：`{"richText":[{text|downloadCode, type}, …]}`。
+	Content struct {
+		RichText []dingtalkRichItem `json:"richText"`
+	} `json:"content"`
 	CreateAt int64 `json:"createAt"`
+}
+
+// dingtalkText 是 `text` 字段。它既是文本消息的正文载体，也是**引用回复**的载体。
+type dingtalkText struct {
+	Content string `json:"content"`
+	// IsReplyMsg 表示这条是「引用某条消息」发出的（群里长按 → 引用 → @机器人）。
+	IsReplyMsg bool `json:"isReplyMsg"`
+	// RepliedMsg 是被引用的那条消息。
+	//
+	// **引用图片就藏在这里**：引用回复的 `msgtype` 是 `text`（正文是用户新打的那句话），
+	// 被引用的图片在 `repliedMsg.content.downloadCode` 里。不读它的话，模型只能看到
+	// 「这张图是什么问题」而没有图——用户以为发了图，实际只到了半句话。
+	RepliedMsg *dingtalkRepliedMsg `json:"repliedMsg"`
+}
+
+// dingtalkRepliedMsg 是被引用的那条消息。
+//
+// 形状按被引用消息的 `msgType` 变（实测：picture 用 content.downloadCode /
+// pictureDownloadCode；file 用 content.{fileName,downloadCode}；text 的 content
+// 可能是字符串，也可能是 `{text}`；richText 的图片在 content.richText 里）。
+// 这里用 RawMessage 接住，再按 msgType 分派——写死一种形状的话，
+// 其它类型的引用会**静默变成空**。
+type dingtalkRepliedMsg struct {
+	MsgType    string          `json:"msgType"`
+	MsgID      string          `json:"msgId"`
+	SenderID   string          `json:"senderId"`
+	SenderNick string          `json:"senderNick"`
+	CreatedAt  int64           `json:"createdAt"`
+	Content    json.RawMessage `json:"content"`
+}
+
+// dingtalkRichItem 是富文本（richText）里的一个节点。
+type dingtalkRichItem struct {
+	Text                string `json:"text"`
+	DownloadCode        string `json:"downloadCode"`
+	PictureDownloadCode string `json:"pictureDownloadCode"`
+	Type                string `json:"type"`
+}
+
+// dingtalkDownloadCode 取一个媒体节点的下载码。
+//
+// **两个字段名都要认**：`downloadCode` 与 `pictureDownloadCode` 在不同场景下分别出现，
+// 只认一个就是「图片消息整条收不到」。这是本文件里最容易踩空的一处——失败时不报错，
+// 只是 `Media` 为空、消息被当成「没有内容」丢掉。
+func dingtalkDownloadCode(a, b string) string {
+	return firstNonEmpty(a, b)
+}
+
+// dingtalkContentOf 从回调里解出正文与媒体。
+//
+// 四种消息形状（见钉钉「接收消息的消息协议」）：
+//   - `text`：`text.content`；**引用回复也是 text**，被引用的消息在 `text.repliedMsg`；
+//   - `picture` / `file`：顶层下载码（文件另有 `fileName`）；
+//   - `richText`：`content.richText[]`，每项要么是文字，要么是图片。
+//
+// 语音 / 视频的下载码也在这里出现，但**不进 Media**：它们目前没有进对话的路，
+// 收进来只会在投递时被判「暂不支持」——那句话说一次就够，不必为一条语音先下载几十 MB。
+func dingtalkContentOf(m dingtalkMessage) (string, []Media) {
+	robotCode := firstNonEmpty(m.RobotCode, "")
+	switch m.MsgType {
+	case "", "text":
+		text := trimLeadingAt(strings.TrimSpace(m.Text.Content))
+		// 引用回复：正文是用户新打的那句，被引用的内容要一起带上，
+		// 否则模型只看到「这张图是什么问题」而根本没有图。
+		quotedText, quotedMedia := dingtalkRepliedOf(m.Text.RepliedMsg, robotCode)
+		media := quotedMedia
+		if quotedText != "" {
+			// 引用内容写成一段明确的上下文，而不是拼进正文：模型要能分清
+			// 「用户现在问的」与「他在引用的」。
+			text = strings.TrimSpace(text + "\n\n（引用的消息：" + quotedText + "）")
+		}
+		// **兜底**：`msgtype` 缺失但顶层带了下载码，说明这其实是一条媒体消息
+		// （平台文档把 `msgtype` 标成必填，但推送形态并不总带）。只按 text 解
+		// 的话媒体会被悄悄丢掉，而正文恰好也是空——整条消息消失。
+		if code := dingtalkDownloadCode(m.DownloadCode, m.PictureDownloadCode); code != "" {
+			media = append(media, Media{Kind: MediaImage, Name: "image", DownloadCode: code, RobotCode: robotCode})
+		}
+		return text, media
+	case "picture":
+		code := dingtalkDownloadCode(m.DownloadCode, m.PictureDownloadCode)
+		if code == "" {
+			// **拿不到下载码也要让消息进对话**。
+			//
+			// 以前这里返回空 → 正文空、媒体空 → 被判「没有内容」整条丢掉，用户看到的
+			// 就是「单聊只发图片，机器人不回复」。占位文案让这一轮照常跑起来：
+			// 模型至少知道「他发了一张图，但我们拿不到」，可以回一句让用户重发或改用文字。
+			// 回归：TestDingtalkPictureWithoutDownloadCodeStillDelivers。
+			return "[图片]（钉钉没有给出这张图的下载码，无法读取内容）", nil
+		}
+		return "", []Media{{Kind: MediaImage, Name: "image", DownloadCode: code, RobotCode: robotCode}}
+	case "file":
+		if m.DownloadCode == "" {
+			return "", nil
+		}
+		return "", []Media{{
+			Kind: MediaFile, Name: firstNonEmpty(m.FileName, "file"),
+			DownloadCode: m.DownloadCode, RobotCode: robotCode,
+		}}
+	case "richText":
+		var (
+			paras []string
+			media []Media
+		)
+		for _, item := range m.Content.RichText {
+			if code := dingtalkDownloadCode(item.DownloadCode, item.PictureDownloadCode); code != "" {
+				// 富文本里只有 picture 会被收：其余类型没有进对话的路（见上面的注释）。
+				if item.Type == "picture" {
+					media = append(media, Media{Kind: MediaImage, Name: "image", DownloadCode: code, RobotCode: robotCode})
+				}
+				continue
+			}
+			if s := strings.TrimSpace(item.Text); s != "" {
+				paras = append(paras, s)
+			}
+		}
+		return trimLeadingAt(strings.Join(paras, "\n")), media
+	}
+	return "", nil
+}
+
+// dingtalkRepliedOf 解被引用的那条消息，返回它的可读描述与媒体。
+//
+// `repliedMsg.content` 的形状按 `msgType` 变，**不能写死一种**：
+//   - `picture`：`{downloadCode}` 或 `{pictureDownloadCode}`；
+//   - `file`：`{fileName, downloadCode}`；
+//   - `text`：字符串，或 `{text}`（版本差异）；
+//   - `richText`：`{richText:[…]}`，图片段带下载码；
+//   - 其它：任意 JSON，退化成一段截断的摘要。
+//
+// 引用里的图片同样要取（用户的用法就是「引用一张图 + 问一句」），所以这里返回
+// Media 而不是一句 `[图片]` 占位——占位的话模型看不到图，等于没引用。
+func dingtalkRepliedOf(r *dingtalkRepliedMsg, robotCode string) (string, []Media) {
+	if r == nil || strings.TrimSpace(r.MsgType) == "" {
+		return "", nil
+	}
+	switch r.MsgType {
+	case "picture":
+		var c struct {
+			DownloadCode        string `json:"downloadCode"`
+			PictureDownloadCode string `json:"pictureDownloadCode"`
+		}
+		_ = json.Unmarshal(r.Content, &c)
+		if code := dingtalkDownloadCode(c.DownloadCode, c.PictureDownloadCode); code != "" {
+			return "", []Media{{Kind: MediaImage, Name: "image", DownloadCode: code, RobotCode: robotCode}}
+		}
+		return "一张图片", nil
+	case "file":
+		var c struct {
+			FileName     string `json:"fileName"`
+			DownloadCode string `json:"downloadCode"`
+		}
+		_ = json.Unmarshal(r.Content, &c)
+		name := firstNonEmpty(c.FileName, "文件")
+		if c.DownloadCode != "" {
+			return "", []Media{{Kind: MediaFile, Name: name, DownloadCode: c.DownloadCode, RobotCode: robotCode}}
+		}
+		return name, nil
+	case "richText":
+		var c struct {
+			RichText []dingtalkRichItem `json:"richText"`
+		}
+		_ = json.Unmarshal(r.Content, &c)
+		var (
+			paras []string
+			media []Media
+		)
+		for _, item := range c.RichText {
+			if code := dingtalkDownloadCode(item.DownloadCode, item.PictureDownloadCode); code != "" {
+				if item.Type == "picture" {
+					media = append(media, Media{Kind: MediaImage, Name: "image", DownloadCode: code, RobotCode: robotCode})
+				}
+				continue
+			}
+			if s := strings.TrimSpace(item.Text); s != "" {
+				paras = append(paras, s)
+			}
+		}
+		return strings.Join(paras, " "), media
+	case "text":
+		// 两种形态都见过：裸字符串，或 `{"text":"…"}`。
+		var s string
+		if err := json.Unmarshal(r.Content, &s); err == nil {
+			return strings.TrimSpace(s), nil
+		}
+		var o struct {
+			Text string `json:"text"`
+		}
+		_ = json.Unmarshal(r.Content, &o)
+		return strings.TrimSpace(o.Text), nil
+	}
+	// 认不出的类型：给一段摘要而不是丢掉整条引用（用户至少要能看到「他引用了什么」）。
+	return truncate(string(r.Content), 120), nil
 }
 
 func (dingtalkAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onState func(state, lastErr string)) error {
@@ -188,11 +399,8 @@ func (dingtalkAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onSt
 				continue
 			}
 			kind := dingtalkKind(m.ConversationType)
-			text := strings.TrimSpace(m.Text.Content)
-			// 群聊消息在平台侧已经要求 @机器人，但正文里可能仍带 @名字 前缀，
-			// 去掉首个 @xxx（协议不保证，按「有就去」处理）。
-			text = trimLeadingAt(text)
-			if text != "" {
+			text, media := dingtalkContentOf(m)
+			if text != "" || len(media) > 0 {
 				onMsg(Inbound{
 					ChatID:   m.ConversationID,
 					Kind:     kind,
@@ -200,8 +408,19 @@ func (dingtalkAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onSt
 					Title:    firstNonEmpty(m.ConversationTitle, m.SenderNick),
 					MsgID:    m.MsgID,
 					Text:     text,
+					Media:    media,
 					At:       time.UnixMilli(m.CreateAt),
 				})
+			} else if m.MsgType != "" && m.MsgType != "text" {
+				// 非文本消息却解不出任何内容：**这是异常，必须留痕**。
+				//
+				// 以前这条路径是完全静默的——用户发图、机器人一声不吭、日志也干净，
+				// 只能靠猜。这里打一行原始载荷（截断），排障时一眼能看出是
+				// 「下载码在别的字段名里」还是「这个类型我们根本不认」。
+				//
+				// 只在解不出来时打：正常消息不进日志（约定 9）。
+				log.Printf("机器人收到钉钉 %s 消息但解不出内容（bot=%s msg=%s）: %s",
+					m.MsgType, b.ID, m.MsgID, truncate(frame.Data, 600))
 			}
 			data, _ := json.Marshal(map[string]any{"response": nil})
 			ack := dingtalkFrame{Code: 200, Headers: map[string]string{"contentType": "application/json", "messageId": frame.Headers["messageId"]}, Message: "OK", Data: string(data)}
@@ -211,8 +430,60 @@ func (dingtalkAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onSt
 	}
 }
 
-// Send 用机器人身份往聊天发一条 markdown 消息。
+// FetchMedia 取回钉钉消息里的一个媒体文件。
 //
+// 两步，缺一不可：
+//  1. `POST /v1.0/robot/messageFiles/download` {downloadCode, robotCode} →
+//     `{downloadUrl}`（临时链接，**不是**文件本身）；
+//  2. GET 那个 downloadUrl 拿字节。
+//
+// `robotCode` 取消息体里的那个，不拿 AppID 顶替：平台按它核对「这个 downloadCode
+// 是不是这个机器人收到的」，对不上报 `invalidParameter.robotCode.auth`——那个码
+// 看不出是哪一层错了。只有消息体里确实没有（自定义机器人）时才回落到 AppID。
+//
+// 返回的 downloadUrl 文件名是 `xxx.file`（平台不保留扩展名，文档明说要开发者自己
+// 换），所以类型判定一律靠响应头与字节嗅探，不靠文件名。
+func (dingtalkAdapter) FetchMedia(ctx context.Context, b Bot, m Media) ([]byte, string, error) {
+	if m.DownloadCode == "" {
+		return nil, "", fmt.Errorf("缺少 downloadCode")
+	}
+	token, err := dingtalkAccessToken(ctx, b)
+	if err != nil {
+		return nil, "", err
+	}
+	robotCode := firstNonEmpty(m.RobotCode, b.AppID)
+	raw, _ := json.Marshal(map[string]string{"downloadCode": m.DownloadCode, "robotCode": robotCode})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, dingtalkFileDownload, bytes.NewReader(raw))
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-acs-dingtalk-access-token", token)
+	resp, err := dingtalkHTTP.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("bot/dingtalk: 换下载链接: %w", err)
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode/100 != 2 {
+		return nil, "", withAuth(fmt.Errorf("bot/dingtalk: 换下载链接被拒（%s）: %s", resp.Status, truncate(string(out), 200)), resp.StatusCode)
+	}
+	var link struct {
+		DownloadURL string `json:"downloadUrl"`
+	}
+	if err := json.Unmarshal(out, &link); err != nil || link.DownloadURL == "" {
+		return nil, "", fmt.Errorf("bot/dingtalk: 下载链接无法解析: %s", truncate(string(out), 200))
+	}
+	// 临时链接是预签名的，**不要再带 x-acs-dingtalk-access-token**：
+	// 它在 OSS 那边是未知头，某些情况下会被当成签名冲突。
+	limit := MaxInboundFileBytes
+	if m.Kind == MediaImage {
+		limit = MaxInboundImageBytes
+	}
+	return downloadMedia(ctx, link.DownloadURL, nil, limit)
+}
+
+// Send 用机器人身份往聊天发一条 markdown 消息。
 // replyTo 用不上：钉钉的回调是 fire-and-forget，发消息按会话定位，没有「被动回复」
 // 这个概念（也就没有被动回复才有的配额限制）。
 //

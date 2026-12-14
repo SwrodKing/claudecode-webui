@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"ccweb/backend/internal/agent/manager"
+	"ccweb/backend/internal/agent/protocol"
 	"ccweb/backend/internal/bot"
 	"ccweb/backend/internal/conversation"
 	"ccweb/backend/internal/history"
@@ -396,7 +397,8 @@ func (s *Server) DeliverBotChat(ctx context.Context, req bot.DeliverRequest) (bo
 		return bot.DeliverResult{}, errors.New("会话管理未启用")
 	}
 	text := strings.TrimSpace(req.Text)
-	if text == "" {
+	// 正文为空但有附件是合法的（只发了一张图）；两者都空才是空消息。
+	if text == "" && len(req.Attachments) == 0 {
 		return bot.DeliverResult{}, errors.New("消息为空")
 	}
 
@@ -493,7 +495,14 @@ func (s *Server) DeliverBotChat(ctx context.Context, req bot.DeliverRequest) (bo
 	// **投递之前**记下游标：投完之后转录里已经有这一轮的用户消息与部分回答，
 	// 从那时再数行数会把本轮的答案漏在窗口之外。
 	since := s.answerTailFor(id)
-	if err := sess.Prompt(text); err != nil {
+	// 媒体（IM 里发来的图片 / 文件）走与 Web 端发送同一条路：图片进原生 image block
+	// （模型直接看到），文件落成只读副本、消息里给路径让模型自己 Read。
+	//
+	// **路径必须在这里建**（而不是在 bot 包里）：可读副本的硬链接由 attachstore 管，
+	// 而它挂在网关的 Deps 上（见 `readableAttachmentPath`）。不建路径也能跑，只是
+	// 文本文件会被整份内联进上下文、图片没有可供改图 / 交给子代理的磁盘位置。
+	atts := s.botAttachments(id, req.Attachments)
+	if err := sess.PromptWithAttachments(text, atts); err != nil {
 		return bot.DeliverResult{}, err
 	}
 	// 气泡：IM 那边说的话也要出现在正开着这条对话的界面上（写 stdin 之后立刻广播，
@@ -501,7 +510,7 @@ func (s *Server) DeliverBotChat(ctx context.Context, req bot.DeliverRequest) (bo
 	//
 	// topic 用**会话当前 id**：`/clear` 之后 CLI 换了 id，订阅早就搬到新 topic 上，
 	// 按对话 id 广播会没人收。
-	s.broadcastPromptEchoText(sess.CurrentID(), text)
+	s.broadcastPromptEchoText(sess.CurrentID(), text, atts)
 
 	// 新建的对话标题先给聊天名（转录落盘后会被首条消息顶掉，那是正常结果）；
 	// 已有对话不需要补标题，只把「有人在等答案」记下来。
@@ -531,6 +540,41 @@ func (s *Server) DeliverBotChat(ctx context.Context, req bot.DeliverRequest) (bo
 	}
 	s.touchWorkspace(abs)
 	return bot.DeliverResult{SessionID: id, ConversationID: id, Since: since}, nil
+}
+
+// botAttachments 把 IM 投递带来的媒体钉成可读副本，折成对话附件。
+//
+// 与 Web 端 `decodeAttachments` 走同一个落点（`readableAttachmentPath` → attachstore
+// 的 `Pin`），理由也相同：**路径一旦进了消息正文就与转录同寿**，所以必须登记
+// `sent:` 永久引用，否则草稿引用一消失，历史对话里那条路径就永远 404。
+//
+// 这里**不再校验类型与体积**：那些在 bot 包里已经做过（`toAttachment`，与前端
+// `decodeAttachments` 同一组数字），而 `Attachments` 只可能来自那条路——IM 的上行
+// 载荷是我们自己折出来的，不是浏览器直传的。
+func (s *Server) botAttachments(sessionID string, in []protocol.Attachment) []protocol.Attachment {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]protocol.Attachment, 0, len(in))
+	for _, a := range in {
+		// 复制一份再补 Path：in 是调用方的切片，就地改会让「同一条消息被重投」
+		// 这类路径拿到上一次的路径。
+		att := a
+		att.Path = s.readableAttachmentPath(sessionID, a.Name, a.MediaType, a.Data)
+		out = append(out, att)
+	}
+	return out
+}
+
+// boundToBotChat 判断这条对话是否绑定过某个 IM 聊天。
+//
+// 只有绑定过的对话才值得做「轮末推回 IM」那套记账（取游标要扫转录）。
+// 与 `PushTurnEnd` 里的判断同源，这里只是让调用方能在取游标之前就跳过。
+func (s *Server) boundToBotChat(conversationID string) bool {
+	if s.d.BotsSupervisor == nil || conversationID == "" {
+		return false
+	}
+	return s.d.BotsSupervisor.BoundToChat(conversationID)
 }
 
 // OnBotTurnEnd 挂一个「一轮正常结束」的监听（bot.Deliverer 的 OnTurnEnd）。

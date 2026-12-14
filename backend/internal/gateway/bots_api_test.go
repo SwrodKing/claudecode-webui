@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"ccweb/backend/internal/agent/protocol"
 	"ccweb/backend/internal/agent/session"
 	"ccweb/backend/internal/authz"
 	"ccweb/backend/internal/bot"
@@ -361,6 +362,75 @@ func TestDeliverBotChatCreatesConversationInWorkspace(t *testing.T) {
 	}
 }
 
+// IM 里发来的图片要真的进 stdin 帧（原生 image block），不是只拼进正文。
+//
+// 这条守的是「图片收不到」的另一半：解析层认了、字节也取回来了，最后投递时
+// 又退回 `sess.Prompt(text)` 的话，模型仍然看不到图。
+func TestDeliverBotChatCarriesImageAttachment(t *testing.T) {
+	f := newBotServer(t)
+	// 一张最小 PNG（够让 image block 成立，内容是什么不重要）。
+	png := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("x", 32))
+	res, err := f.srv.DeliverBotChat(t.Context(), bot.DeliverRequest{
+		BotID: "b1", ChatID: "cid", Kind: "single", Workspace: f.root,
+		Text:        "这张图里的报错是什么",
+		Attachments: []protocol.Attachment{{Name: "shot.png", MediaType: "image/png", Data: png}},
+	})
+	if err != nil {
+		t.Fatalf("投递: %v", err)
+	}
+	if res.ConversationID == "" {
+		t.Fatalf("投递结果 = %+v", res)
+	}
+	var frame struct {
+		Message struct {
+			Content []struct {
+				Type   string `json:"type"`
+				Source struct {
+					MediaType string `json:"media_type"`
+				} `json:"source"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+	found := false
+	for _, l := range f.out.lines() {
+		if !strings.Contains(l, `"type":"image"`) {
+			continue
+		}
+		if err := json.Unmarshal([]byte(l), &frame); err != nil {
+			t.Fatalf("stdin 行不是 JSON: %v（%s）", err, l)
+		}
+		found = true
+	}
+	if !found {
+		t.Fatalf("图片没有进 stdin 帧: %v", f.out.lines())
+	}
+	if len(frame.Message.Content) < 2 || frame.Message.Content[1].Type != "image" {
+		t.Fatalf("帧内容 = %+v", frame.Message.Content)
+	}
+	if frame.Message.Content[1].Source.MediaType != "image/png" {
+		t.Fatalf("图片类型丢了: %+v", frame.Message.Content[1])
+	}
+}
+
+// 只有附件、没有正文是合法的（用户在 IM 里只发一张图）。
+func TestDeliverBotChatAllowsAttachmentOnly(t *testing.T) {
+	f := newBotServer(t)
+	png := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("x", 8))
+	if _, err := f.srv.DeliverBotChat(t.Context(), bot.DeliverRequest{
+		BotID: "b1", ChatID: "cid", Kind: "single", Workspace: f.root,
+		Attachments: []protocol.Attachment{{Name: "a.png", MediaType: "image/png", Data: png}},
+	}); err != nil {
+		t.Fatalf("纯图片消息应当能投递: %v", err)
+	}
+	// 两者都空才是空消息。
+	if _, err := f.srv.DeliverBotChat(t.Context(), bot.DeliverRequest{
+		BotID: "b1", ChatID: "cid2", Kind: "single", Workspace: f.root,
+	}); err == nil {
+		t.Fatal("正文与附件都空时应当报错")
+	}
+}
+
 // 新建对话时用的是机器人配置里的默认设置（IM 那条路上没有「新对话页」）。
 func TestDeliverBotChatUsesDefaultsOnCreate(t *testing.T) {
 	f := newBotServer(t)
@@ -498,6 +568,59 @@ func TestDeliverBotChatBroadcastsPromptEcho(t *testing.T) {
 	}
 	if echo.Text != "第二句" {
 		t.Fatalf("text = %q，want 第二句", echo.Text)
+	}
+}
+
+// IM 里发的图片也要出现在 prompt.echo 里。
+//
+// 只广播文字的话，另一台设备上就只剩一句「这张图里的报错是什么」——而模型显然
+// 看到了图。用户会以为图丢了，然后去重发一遍。
+func TestDeliverBotChatEchoesImage(t *testing.T) {
+	f := newBotServer(t)
+	res, err := f.srv.DeliverBotChat(t.Context(), bot.DeliverRequest{
+		BotID: "b1", ChatID: "cid", Kind: "single", Workspace: f.root, Text: "第一句",
+	})
+	if err != nil {
+		t.Fatalf("首次投递: %v", err)
+	}
+	sub := &fakeHubClient{}
+	f.srv.d.Hub.Subscribe(res.SessionID, sub)
+
+	png := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("x", 8))
+	if _, err := f.srv.DeliverBotChat(t.Context(), bot.DeliverRequest{
+		BotID: "b1", ChatID: "cid", Kind: "single", Workspace: f.root,
+		ConversationID: res.ConversationID, Text: "看图",
+		Attachments: []protocol.Attachment{
+			{Name: "shot.png", MediaType: "image/png", Data: png},
+			{Name: "log.txt", MediaType: "text/plain", Data: []byte("hi")},
+		},
+	}); err != nil {
+		t.Fatalf("再次投递: %v", err)
+	}
+
+	var echo *promptEcho
+	for _, ev := range sub.events {
+		if ev.Kind != "prompt.echo" {
+			continue
+		}
+		var payload promptEcho
+		if err := json.Unmarshal(ev.Data, &payload); err != nil {
+			t.Fatalf("解析载荷: %v", err)
+		}
+		echo = &payload
+	}
+	if echo == nil {
+		t.Fatalf("没有广播 prompt.echo，收到 %+v", sub.events)
+	}
+	if len(echo.Image) != 1 || echo.Image[0].Name != "shot.png" {
+		t.Fatalf("图片没进 echo: %+v", echo.Image)
+	}
+	// 非图片只报名字（前端按名字画「附件：xxx」，与浏览器发送那条同一口径）。
+	if len(echo.Files) != 1 || echo.Files[0] != "log.txt" {
+		t.Fatalf("文件名单 = %+v", echo.Files)
+	}
+	if len(echo.Image) == 1 && echo.Image[0].Data == "" {
+		t.Fatal("echo 里的图片没有字节（另一台设备会画出一张破图）")
 	}
 }
 

@@ -570,7 +570,7 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 	}
 	// 气泡：任务投递的那句话也要出现在正开着这条对话的界面上。少了它，界面只看到
 	// 模型凭空开始回答，而且没有 user 条目就不切轮（见 broadcastPromptEchoText）。
-	s.broadcastPromptEchoText(sess.CurrentID(), t.Prompt)
+	s.broadcastPromptEchoText(sess.CurrentID(), t.Prompt, nil)
 	// 这条会话的回合结束后要再通知一次面板：它多半没人打开，而标题（转录首条消息）、
 	// live/state 都只在 GET /api/conversations 里现算。见 NoteSessionState。
 	s.watchPendingTurn(id, pendingTurn{
@@ -801,6 +801,13 @@ func (s *Server) NoteSessionState(sid string, data json.RawMessage) {
 		s.BroadcastConversationState(sid, payload.State)
 		return
 	}
+	// **轮末的 IM 推送挂在这里，不能挂在 `finishPendingTurn` 里面**。
+	//
+	// `finishPendingTurn` 只在「这一轮记过 pendingTurn 标记」时才执行，而标记只有
+	// 新建对话 / 定时任务投递才记——Web 端在一条老对话里聊的那一轮**没有标记**，
+	// 挂进去就永远不触发（用户要的「在 agent 中对话，回答直接推到机器人」正是这一种）。
+	// `NoteSessionState` 是每一轮结束都会走的入口，所以放这里，且放在分支之前。
+	s.notifyBotTurnEnd(sid)
 	if !s.finishPendingTurn(sid) {
 		// 没有待通知的回合：状态变化照样要说一声，否则别的设备上的转圈不会收掉。
 		s.BroadcastConversationState(sid, session.StateReady)
@@ -923,10 +930,8 @@ func (s *Server) finishPendingTurn(sid string) bool {
 	if !ok {
 		return false
 	}
-	// 「这一轮结束」的两个旁路都挂在这里：IM 机器人的轮末回复（读答案、发回平台）。
-	// **放在最前面**：它只关心转录里有没有新答案，不关心标题补写是否成功；
-	// 下面那段在空对话 / 没有转录时会直接跳过，不该把回复也一起挡掉。
-	s.notifyBotTurnEnd(sid)
+	// 「这一轮结束」的 IM 推送**不在这里**：`NoteSessionState` 已经调过
+	// （每轮都走那条路，而这条只在记过 pendingTurn 标记时才走）。
 	// 有转录才落元数据：空对话落记录会留下 resume 不起来的幽灵条目
 	// （这里已经是回合结束，正常情况下转录一定在）。
 	if turn.title != "" && s.d.Conversations != nil && s.hasTranscript(sid) {

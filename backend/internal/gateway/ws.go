@@ -525,6 +525,14 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 		// 列表（标题从转录首条消息算）。发出去之后再查可能已经落盘了，那样就永远
 		// 不会为这条对话起探针——正是「要等回合结束才有标题」的来源。
 		hadTranscript := s.hasTranscript(id)
+		// 发话**之前**记下游标：轮末 IM 推送要从这一行之后读答案。
+		//
+		// 只有这条对话绑定过聊天时才取：取游标要扫一遍转录，而绝大多数对话
+		// 根本没绑定（`answerTailFor` 里没有绑定检查，这里挡一次免得白扫）。
+		pushSince := 0
+		if s.boundToBotChat(id) {
+			pushSince = s.answerTailFor(id)
+		}
 		// priority=now 是「插话」：立刻写进 stdin 并要求 CLI 在当前回合读到它。
 		// 只认这一个值——别的取值语义（later）前端用不到，静默降级会骗人。
 		switch cmd.Priority {
@@ -572,6 +580,20 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 				if cmd.Priority == "" {
 					s.maybeGenerateTitle(id, info.Provider, info.Model, cmd.Text, !hadTranscript)
 				}
+			}
+			// **这一轮的答案也推回绑定过的 IM 聊天**（用户要求：「在 agent 中对话，
+			// 回答直接推到机器人」）。
+			//
+			// 两个前提缺一不可：
+			//   - 这条对话绑定过聊天（`PushTurnEnd` 内部查绑定，查不到就什么都不做）。
+			//     没绑定就推等于把内容发到用户没预期的聊天里，比不推更糟；
+			//   - **不是插话**（`priority=now`）：插话并进当前回合，轮末那条 result
+			//     只是交棒，这时候推会把半截答案发出去。
+			//
+			// 被动回复的窗口从「用户发消息」算起，所以这里只记 since，由轮末的
+			// `OnSessionTurnEnd` 统一读答案——与 IM 投递走同一条路，不重复实现一遍。
+			if cmd.Priority == "" && s.d.BotsSupervisor != nil {
+				s.d.BotsSupervisor.PushTurnEnd(id, pushSince)
 			}
 		}
 	case "interrupt":
@@ -776,7 +798,7 @@ func (s *Server) broadcastPromptEcho(id string, echo promptEcho) {
 // broadcastPromptEchoText 把一条**没人亲手发**的投递补成用户气泡广播。
 //
 // 这条链路是给 IM 机器人（`DeliverBotChat`）与自动化任务（`DeliverScheduledTask`）
-// 用的：两者都直接 `sess.Prompt(text)`，而前端的气泡只有两个来源——本机乐观插入
+// 用的：两者都不走浏览器的上行命令，而前端的气泡只有两个来源——本机乐观插入
 // （`appendUser`）与这条广播（`appendPromptEcho`）。少了广播，正开着这条对话的
 // 设备上只会看到模型突然开始回答，用户发的那句话不出现；更糟的是**没有 user 条目
 // 就不切轮**（`isTurnHead` 只认 `kind === "user"`），新一轮的正文被并进上一轮，
@@ -785,11 +807,26 @@ func (s *Server) broadcastPromptEcho(id string, echo promptEcho) {
 // CLI 的 `--replay-user-messages` 回显帮不上忙：后端认出来（`protocol.ReplayUserUUID`）
 // 之后**有意不再转给前端**，那是为了本机乐观气泡去重，对「没人乐观插入过」的
 // 投递恰恰什么都不剩。
-func (s *Server) broadcastPromptEchoText(topic, text string) {
-	if text == "" {
+//
+// **图片要一起广播**：IM 里发的图在别的设备上看不到的话，界面上就只剩一句
+// 「这张图里的报错是什么」，而模型显然看到了图——用户会以为图丢了。
+// 文件只报名字（与 `promptEchoOf` 同一口径：前端按名字画「附件：xxx」）。
+func (s *Server) broadcastPromptEchoText(topic, text string, attachments []protocol.Attachment) {
+	if text == "" && len(attachments) == 0 {
 		return
 	}
-	s.broadcastPromptEcho(topic, promptEcho{Text: text})
+	echo := promptEcho{Text: text}
+	for _, a := range attachments {
+		mediaType := strings.ToLower(strings.TrimSpace(a.MediaType))
+		if strings.HasPrefix(mediaType, "image/") {
+			echo.Image = append(echo.Image, echoImage{
+				Name: a.Name, MediaType: mediaType, Data: base64.StdEncoding.EncodeToString(a.Data),
+			})
+			continue
+		}
+		echo.Files = append(echo.Files, a.Name)
+	}
+	s.broadcastPromptEcho(topic, echo)
 }
 
 // promptEchoOf 把上行命令里的正文与附件整理成广播载荷。

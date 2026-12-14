@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -319,6 +320,14 @@ func runQQ(ctx context.Context, b Bot, onMsg func(Inbound), onAction func(Action
 			}
 			in, ok := qqInboundOf("", frame.T, frame.D)
 			if !ok {
+				// 认得出是消息事件却解不出内容：**留痕**。
+				//
+				// 静默丢弃是「发了图机器人一声不吭」那类故障的温床——解析形状对不上
+				// （新的事件类型、附件换了字段名）时，日志里应该有一行原始载荷可查。
+				// 只对消息事件打；其它 dispatch（READY、表情表态等）不管。
+				if strings.HasSuffix(frame.T, "_MESSAGE_CREATE") {
+					log.Printf("机器人收到 QQ %s 事件但解不出内容（bot=%s）: %s", frame.T, b.ID, truncate(string(frame.D), 600))
+				}
 				continue
 			}
 			onMsg(in)
@@ -403,7 +412,37 @@ func qqActionOf(botID string, raw json.RawMessage) (Action, string, bool) {
 	}, ev.ID, true
 }
 
+// qqAttachment 是一条附件（`attachments[]` 的元素，引用消息里的同构）。
+type qqAttachment struct {
+	URL         string `json:"url"`
+	FileName    string `json:"filename"`
+	ContentType string `json:"content_type"`
+	Size        int    `json:"size"`
+}
+
+// qqElement 是 `msg_elements[]` 的一个元素（引用消息 / 聊天记录）。
+//
+// **递归**：`msg_elements` 里还能再套 `msg_elements`（嵌套引用）。
+type qqElement struct {
+	MsgIdx      string         `json:"msg_idx"`
+	MessageType int            `json:"message_type"`
+	Content     string         `json:"content"`
+	Attachments []qqAttachment `json:"attachments"`
+	MsgElements []qqElement    `json:"msg_elements"`
+}
+
 // qqInboundOf 把一条 dispatch 事件折成 Inbound。群聊正文带 `<@!id>` 需要去掉。
+//
+// 三种内容来源，**一个都不能漏**：
+//   - 正文在 `content`（群聊要剥掉 `<@!id>`）；
+//   - 图片 / 文件在 `attachments[]`（不在 `content` 里），所以「纯图片消息」的
+//     `content` 是空串；
+//   - **引用消息（`message_type=103`）的被引用内容在 `msg_elements[]`**，
+//     而它自己的 `content` 往往只有一个空格。
+//
+// 第三种最容易漏：用户在群里引用一条消息、@机器人、**不额外打字**时，
+// `content` 与 `attachments` 都是空的，只读 `content` 就会把整条判成「空消息」
+// 丢掉——症状正是「引用 @ 机器人但不附带消息就不回复」。
 func qqInboundOf(botID, eventType string, d json.RawMessage) (Inbound, bool) {
 	var ev struct {
 		ID          string `json:"id"`
@@ -415,6 +454,8 @@ func qqInboundOf(botID, eventType string, d json.RawMessage) (Inbound, bool) {
 			MemberOpenID string `json:"member_openid"`
 			Username     string `json:"username"`
 		} `json:"author"`
+		Attachments []qqAttachment `json:"attachments"`
+		MsgElements []qqElement    `json:"msg_elements"`
 	}
 	if err := json.Unmarshal(d, &ev); err != nil || ev.ID == "" {
 		return Inbound{}, false
@@ -431,14 +472,100 @@ func qqInboundOf(botID, eventType string, d json.RawMessage) (Inbound, bool) {
 	default:
 		return Inbound{}, false
 	}
-	if in.ChatID == "" || in.Text == "" {
+	in.Media = qqMediaOf(ev.Attachments)
+	// 引用：把被引用的正文与附件一并带上（只认第一层，不递归展开更早的引用——
+	// 那会让上下文无限膨胀，而且用户引用的就是那一条）。
+	if len(ev.MsgElements) > 0 {
+		quotedText, quotedMedia := qqQuoteOf(ev.MsgElements)
+		in.Media = append(in.Media, quotedMedia...)
+		if quotedText != "" {
+			// 写成明确的引用上下文，别拼进正文：模型要能分清「用户现在问的」与「他引用的」。
+			if in.Text == "" {
+				in.Text = "（引用的消息：" + quotedText + "）"
+			} else {
+				in.Text = strings.TrimSpace(in.Text + "\n\n（引用的消息：" + quotedText + "）")
+			}
+		}
+	}
+	if in.ChatID == "" || (in.Text == "" && len(in.Media) == 0) {
 		return Inbound{}, false
 	}
 	return in, true
 }
 
-// SendCard 发一条**带内联键盘**的消息（msg_type=2 的 markdown + keyboard）。
+// qqQuoteOf 解被引用的内容（`msg_elements[]`）。
 //
+// 元素形状与消息本体同构：正文在 `content`、附件在 `attachments`，而且**还能再嵌套**
+// （引用一条本身就是引用的消息）。这里只取第一层——更早的引用不展开，理由同
+// `qqInboundOf` 里的注释。
+//
+// `content` 在聊天记录（`message_type=102`）里可能是整段「=== 消息 N ===」的转储，
+// 原样带进来即可：它是用户自己选中的那段内容。
+func qqQuoteOf(elements []qqElement) (string, []Media) {
+	var (
+		texts []string
+		media []Media
+	)
+	for _, el := range elements {
+		if s := strings.TrimSpace(el.Content); s != "" {
+			texts = append(texts, s)
+		}
+		media = append(media, qqMediaOf(el.Attachments)...)
+		// 嵌套一层（引用里还带引用）：文字带上，附件也带上，但不再往下钻。
+		if len(el.MsgElements) > 0 {
+			nestedText, nestedMedia := qqQuoteOf(el.MsgElements)
+			if nestedText != "" {
+				texts = append(texts, nestedText)
+			}
+			media = append(media, nestedMedia...)
+		}
+	}
+	return strings.Join(texts, "\n"), media
+}
+
+// qqMediaOf 把 `attachments[]` 折成待取的媒体。
+//
+// `content_type` 的取值是**混合**的：图片给 MIME（`image/png`），语音给 `voice`，
+// 视频给 `video/mp4`，群文件给裸的 `file`。所以这里只挑图片，其余一律不收：
+// 语音 / 视频没有进对话的路，而裸 `file` 的 URL 是群文件下载地址，取回来多半是
+// 任意二进制——它连「是不是 UTF-8 文本」都过不了，收进来只是白下载一次。
+func qqMediaOf(atts []qqAttachment) []Media {
+	var out []Media
+	for _, a := range atts {
+		if a.URL == "" {
+			continue
+		}
+		ct := strings.ToLower(strings.TrimSpace(a.ContentType))
+		if !strings.HasPrefix(ct, "image/") {
+			continue
+		}
+		out = append(out, Media{
+			Kind:      MediaImage,
+			Name:      firstNonEmpty(a.FileName, "image"),
+			MediaType: ct,
+			URL:       a.URL,
+		})
+	}
+	return out
+}
+
+// FetchMedia 取回 QQ 消息里的一个附件。
+//
+// QQ 的 `attachments[].url` 是**预签名 CDN 地址**：鉴权全在 URL 自带的 `rkey`
+// 查询参数里，**不需要也不应该带 `Authorization: QQBot …`**（社区实现一致；
+// 带了不会更好，反而可能在换签名规则时被拒）。
+func (qqAdapter) FetchMedia(ctx context.Context, b Bot, m Media) ([]byte, string, error) {
+	if m.URL == "" {
+		return nil, "", fmt.Errorf("缺少附件地址")
+	}
+	limit := MaxInboundFileBytes
+	if m.Kind == MediaImage {
+		limit = MaxInboundImageBytes
+	}
+	return downloadMedia(ctx, m.URL, nil, limit)
+}
+
+// SendCard 发一条**带内联键盘**的消息（msg_type=2 的 markdown + keyboard）。
 // QQ 的按钮挂在消息体上，不像飞书那样是一张独立的卡片消息，所以这里发的
 // 「卡片」= 一段 markdown 正文 + 一排按钮。
 //
@@ -519,8 +646,20 @@ func applyQQPassive(body map[string]any, replyTo, kind string) {
 // `uuid`），所以这里要真的记着，不能每次从头算。
 var qqSeqs = struct {
 	sync.Mutex
-	m map[string]int
-}{m: map[string]int{}}
+	m map[string]qqSeqState
+}{m: map[string]qqSeqState{}}
+
+// qqSeqState 是「某个被动回复 id 用了几次、什么时候开始用的」。
+//
+// **必须记时间**：窗口是从用户发消息算起的（群聊 5 分钟 / 单聊 60 分钟），
+// 光记次数的话，一条一小时前的群消息在我们这里「还有额度」，带上去就会被平台
+// 拒成 `40034005 回复消息 msg_id 已过期`——整条消息发不出去，而用户看到的
+// 只是「机器人不回我」。踩过：`nextQQSeq` 曾经把 window 参数 `_ = window` 丢掉，
+// 等于从来没判过窗口。
+type qqSeqState struct {
+	used int
+	at   time.Time
+}
 
 // 被动回复的窗口与额度（单聊与群聊不同，这是平台事实，不是我们可以调的）。
 const (
@@ -547,12 +686,26 @@ func nextQQSeq(id string, window time.Duration, budget int) (int, bool) {
 	}
 	qqSeqs.Lock()
 	defer qqSeqs.Unlock()
-	used := qqSeqs.m[id]
-	// 额度用尽：不能再走被动回复（多回一次会被平台拒）。
-	if used >= budget {
+	st := qqSeqs.m[id]
+	// **窗口过了就整份作废，且这次不能再走被动回复**。
+	//
+	// 平台按「用户发消息」那一刻算窗口（单聊 60 分钟、群聊 5 分钟），过期的 msg_id
+	// 带上去会被拒成 `40034005`——**整条消息发不出去**，不只是这次回复失败。
+	// 注意不能「清零后当首次」：清零只该让计数作废，窗口本身已经关了就回不来，
+	// 必须让调用方改发主动消息。
+	if !st.at.IsZero() && time.Since(st.at) > window {
+		delete(qqSeqs.m, id)
 		return 0, false
 	}
-	qqSeqs.m[id] = used + 1
+	// 额度用尽：不能再走被动回复（多回一次会被平台拒）。
+	if st.used >= budget {
+		return 0, false
+	}
+	if st.at.IsZero() {
+		st.at = time.Now()
+	}
+	st.used++
+	qqSeqs.m[id] = st
 	if len(qqSeqs.m) > qqSeqMaxEntries {
 		for k := range qqSeqs.m {
 			delete(qqSeqs.m, k)
@@ -561,8 +714,7 @@ func nextQQSeq(id string, window time.Duration, budget int) (int, bool) {
 			}
 		}
 	}
-	_ = window // 窗口由调用方按 id 的时间戳判断（见 qqPassiveUsable）
-	return qqSeqBase + used, true
+	return qqSeqBase + st.used - 1, true
 }
 
 // qqWindowFor 返回这类聊天的被动回复窗口与额度。
@@ -725,10 +877,43 @@ func (qqAdapter) Send(ctx context.Context, b Bot, target SendTarget, text, reply
 	var out struct {
 		ID string `json:"id"`
 	}
-	if err := qqDo(ctx, http.MethodPost, qqAPIBase+path, token, qqMessageBody(text, replyTo, target.Kind), &out); err != nil {
+	body := qqMessageBody(text, replyTo, target.Kind)
+	if err := qqDo(ctx, http.MethodPost, qqAPIBase+path, token, body, &out); err != nil {
+		// 主动消息（没有 msg_id）失败时要**说清是哪一类**：平台把原因藏在错误码里，
+		// 而这几个码的处置方式完全不同（有的是群主去手机 QQ 开开关，有的是等配额）。
+		// 不翻译的话日志只有一串 `40034105`，用户只会看到「机器人不回我」，
+		// 而那一轮其实在 Web 端跑得好好的。
+		if _, passive := body["msg_id"]; !passive {
+			return "", fmt.Errorf("%w（%s）", err, qqActiveSendHint(err))
+		}
 		return "", err
 	}
 	return out.ID, nil
+}
+
+// qqActiveSendHint 把「主动消息失败」的错误码翻成一句能照做的提示。
+//
+// 码值来自官方「发送群聊消息」的错误码表。**分群聊 / 单聊**是因为两边的开关
+// 位置不同：单聊在机器人的私聊设置里，群聊只有**群主**能在**手机 QQ 的群设置 →
+// 机器人**里开（管理员不行），而开放平台上那个「允许主动发消息」管的是单聊。
+//
+// 认不出码时不猜原因：把原始错误交回去，比给一句错的指路好。
+func qqActiveSendHint(err error) string {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "40034105"):
+		return "主动消息无权限：群聊要在**手机 QQ 的群设置 → 机器人**里由群主开启「主动消息」" +
+			"（管理员开不了，且需要最新版 QQ）；单聊在机器人的私聊设置里开「允许主动发送消息」"
+	case strings.Contains(msg, "40034100"):
+		return "主动消息超过频控（群聊 60/qpm、每群 1000 条/天）"
+	case strings.Contains(msg, "40034101"), strings.Contains(msg, "40054003"):
+		return "机器人不是群成员：先把它拉进群"
+	case strings.Contains(msg, "40054002"):
+		return "机器人被禁言"
+	case strings.Contains(msg, "40054016"):
+		return "机器人已下线"
+	}
+	return "主动消息发送失败（平台未给出可识别的原因）"
 }
 
 // qqMessageBody 拼发送体。带 msg_id = **被动回复**：不需要单独申请主动消息配额，

@@ -19,12 +19,14 @@ package bot
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"ccweb/backend/internal/agent/protocol"
 	"ccweb/backend/internal/history"
 )
 
@@ -52,6 +54,14 @@ type DeliverRequest struct {
 	// Title 是平台上的聊天名，新建对话时用作标题。
 	Title string
 	Text  string
+	// Attachments 是这条消息带的媒体（图片走原生 image block，文件给只读路径）。
+	//
+	// 由 supervisor 在投递**之前**取好：取媒体要拿平台凭据、有时还要先换临时链接，
+	// 那是 bot 包的知识（见 media.go 的 Fetcher），网关不该认。
+	//
+	// 取不到的那几条不会让整条消息失败——它们被折成一句「[图片 foo.png]（超过 5MB
+	// 未随消息发送）」追加在 Text 后面，用户至少知道发生了什么。
+	Attachments []protocol.Attachment
 }
 
 // DeliverResult 是投递结果。
@@ -171,10 +181,74 @@ type pendingReply struct {
 	kind   string
 	// userID 是发送人的平台 userId（钉钉单聊要用它寻址，见 dingtalk Send）。
 	userID string
-	msgID  string
+	// msgID 是**触发这一轮的那条用户消息**，用来做被动回复（QQ 的 msg_id）。
+	//
+	// **Web 端触发的轮次这里是空的**：那一轮没有对应的 IM 消息，只能走主动消息。
+	msgID string
 	// since 是投递前的转录行数：轮末从这一行之后读答案。
 	since int
-	at    time.Time
+	// at 是投递时刻。被动回复的窗口从**用户发消息**算起（QQ 单聊 60 分钟 /
+	// 群聊 5 分钟），过了窗口再带 msg_id 会被平台拒掉整条消息。
+	at time.Time
+}
+
+// pushPending 记下「这条会话下一轮结束时推回哪个聊天」。
+//
+// 两个来源都走这里，区别只在 msgID：
+//   - IM 投递（`handleInbound`）：带 msgID，轮末走**被动回复**（有窗口与次数上限）；
+//   - Web 端发话（`PushTurnEnd`）：不带 msgID，轮末走**主动消息**。
+//
+// 主动消息有平台限制（用户可在客户端关掉「允许主动发送」，关了之后一律失败），
+// 所以它只能是「尽力而为」：失败记日志，不影响 Web 端那一轮本身。
+func (s *Supervisor) pushPending(sessionID string, pr pendingReply) {
+	if sessionID == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.replyFns == nil {
+		s.replyFns = map[string]pendingReply{}
+	}
+	s.replyFns[sessionID] = pr
+	s.mu.Unlock()
+}
+
+// BoundToChat 判断这条对话是否绑定过某个 IM 聊天。
+//
+// 给网关用：它要在「取转录游标」之前先问一句，没绑定就别白扫一遍转录。
+// 与 `PushTurnEnd` 用同一个查询，两处不会各说各话。
+func (s *Supervisor) BoundToChat(conversationID string) bool {
+	if s.store == nil || conversationID == "" {
+		return false
+	}
+	_, _, ok := s.store.FindByConversation(conversationID)
+	return ok
+}
+
+// PushTurnEnd 是给 Web 端用的：这一轮结束后把答案推回绑定了这条对话的聊天。
+//
+// 由网关在**用户从 Web 端发话之后**调用（`ws.go` 的 prompt 分支）。没有绑定就不推
+// ——把内容推到用户没预期的聊天里比不推更糟。
+//
+// since 是发话前的转录行数：轮末从这一行之后读答案（与 IM 那条同一条路）。
+// 返回是否记上了（false = 这条对话没绑定任何聊天）。
+func (s *Supervisor) PushTurnEnd(conversationID string, since int) bool {
+	if s.store == nil {
+		return false
+	}
+	owner, bind, ok := s.store.FindByConversation(conversationID)
+	if !ok {
+		return false
+	}
+	s.pushPending(conversationID, pendingReply{
+		bot:    owner,
+		chatID: bind.ChatID,
+		kind:   bind.Kind,
+		userID: bind.UserID,
+		// msgID 留空：Web 端那一轮没有可回复的 IM 消息，只能走主动消息。
+		since: since,
+		at:    time.Now(),
+	})
+	return true
 }
 
 // NewSupervisor 构造 supervisor。
@@ -475,6 +549,16 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
+	// 取媒体放在投递之前：附件要跟正文一起进同一条消息帧。取不到的那几条已经折成
+	// 一句提示追加在 text 后面（见 fetchAttachments），所以这里永远不因媒体失败而
+	// 放弃整条消息——「机器人一声不吭」是最难查的那类故障。
+	text, attachments := s.fetchAttachments(ctx, b, in)
+	// **正文为空但有附件是合法的**（用户只发了一张图，而且取成功了）。
+	// 判成「没有内容」的话，最常见的那种用法恰好会被拒——所以两个都要看。
+	if strings.TrimSpace(text) == "" && len(attachments) == 0 {
+		go s.sendError(b, in, errors.New("这条消息里没有可以投进对话的内容"))
+		return
+	}
 	res, err := s.deliver.DeliverToChat(ctx, DeliverRequest{
 		BotID:          b.ID,
 		ChatID:         in.ChatID,
@@ -487,7 +571,8 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 		Mode:           b.Defaults.Mode,
 		ConversationID: convID,
 		Title:          firstNonEmpty(bindTitleFor(s.store, b.ID, in.ChatID), in.Title),
-		Text:           in.Text,
+		Text:           text,
+		Attachments:    attachments,
 	})
 	if err != nil {
 		s.log.Printf("机器人投递失败（%s）: %v", b.Label, err)
@@ -517,6 +602,76 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 	// 逐条对应反而像刷屏。
 	s.replyFns[res.SessionID] = pendingReply{bot: b, chatID: in.ChatID, kind: in.Kind, userID: in.SenderID, msgID: in.MsgID, since: res.Since, at: time.Now()}
 	s.mu.Unlock()
+}
+
+// fetchAttachments 把一条消息带的媒体取成附件，并把取不到的原因折进正文。
+//
+// 三件事都是刻意的：
+//  1. **逐条取、逐条判**：一张图失败不该拖垮同一句里的另外两张。
+//  2. **失败说人话**：折成 `[图片 foo.png]（超过 5MB 未随消息发送）` 追加在正文后。
+//     以前非文本消息在解析层就被丢掉，用户看到的是「发了图没反应」——排障时
+//     没有任何线索。
+//  3. **超量只提示不静默**：超过 MaxInboundItems 的媒体同样折成一句话，
+//     而不是悄悄少几样东西。
+//
+// 取媒体在**投递上下文里**做（90 秒），所以单条的下载超时（inboundHTTP 30 秒）
+// 是上限而不是期望值；链接失效时最多耗掉一次超时，后面的消息照常投递。
+func (s *Supervisor) fetchAttachments(ctx context.Context, b Bot, in Inbound) (string, []protocol.Attachment) {
+	text := in.Text
+	if len(in.Media) == 0 {
+		return text, nil
+	}
+	fetcher, ok := FetcherFor(b.Platform)
+	if !ok {
+		// 适配器没实现 Fetcher（老版本、或测试里的假适配器）：说一句原因而不是
+		// 假装消息里什么都没有。
+		return text + "\n\n（这个平台暂不支持把图片 / 文件带进对话）", nil
+	}
+	var (
+		attachments []protocol.Attachment
+		notes       []string
+		total       int
+	)
+	for i, m := range in.Media {
+		if i >= MaxInboundItems {
+			notes = append(notes, fmt.Sprintf("（这条消息还有 %d 个附件没有随消息发送：一条最多取 %d 个）", len(in.Media)-i, MaxInboundItems))
+			break
+		}
+		data, mediaType, err := fetcher.FetchMedia(ctx, b, m)
+		if err != nil {
+			// 错误文本直接进提示：它是我们自己的中文描述（「超过 5.0MB」「下载失败（404）」），
+			// 比「取附件失败」有信息量。
+			notes = append(notes, fmt.Sprintf("[%s]（%s，未随消息发送）", mediaName(m), err.Error()))
+			continue
+		}
+		att, note := toAttachment(m, data, mediaType, total)
+		if note != "" {
+			notes = append(notes, note)
+			continue
+		}
+		total += len(att.Data)
+		attachments = append(attachments, att)
+	}
+	if len(notes) > 0 {
+		if text == "" {
+			// 纯媒体消息：提示本身就是正文，否则这条消息没法投递（CLI 不收空消息）。
+			text = strings.Join(notes, "\n")
+		} else {
+			text += "\n\n" + strings.Join(notes, "\n")
+		}
+	}
+	return text, attachments
+}
+
+// mediaName 给一条媒体一个能认出来的显示名（提示里要写它）。
+func mediaName(m Media) string {
+	if n := strings.TrimSpace(m.Name); n != "" {
+		return n
+	}
+	if m.Kind == MediaImage {
+		return "图片"
+	}
+	return "文件"
 }
 
 // OnAction 处理一次卡片按钮点击（目前只有飞书的审批卡会走到这里）。

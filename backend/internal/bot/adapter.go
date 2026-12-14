@@ -29,7 +29,16 @@ type Inbound struct {
 	// MsgID 是平台消息 id（用于去重与被动回复）。
 	MsgID string
 	// Text 是去掉 @ 前缀后的正文。
+	//
+	// **纯图片消息的 Text 是空串**（`Media` 非空）：以前这类消息在解析层就被丢掉了，
+	// 用户看到的是「发了张图，机器人一声不吭」。
 	Text string
+	// Media 是这条消息带的媒体（图片 / 文件），按平台给的顺序。
+	//
+	// 适配器只填描述（downloadCode / url / fileKey），**字节不在这里**：
+	// 取字节要拿凭据、有时还要先换临时链接，由 FetchMedia 在投递时做。
+	// 取不到的那几条会在正文后面追加一句原因（见 media.go 的 toAttachment）。
+	Media []Media
 	// At 是平台给的消息时间。
 	At time.Time
 }

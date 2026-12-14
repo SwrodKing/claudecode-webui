@@ -125,7 +125,7 @@
 | [shortcuts.md](docs/pitfalls/shortcuts.md) | 应用级快捷键 4.26 |
 | [sandbox.md](docs/pitfalls/sandbox.md) | 命令沙箱与权限档位 4.27 |
 | [office-preview.md](docs/pitfalls/office-preview.md) | Office 预览（引擎 / 内置解析器）4.28 |
-| [bots.md](docs/pitfalls/bots.md) | IM 机器人（钉钉 Stream / 飞书长连接 / QQ 网关长连接、凭据错误判定、IM 侧审批、BOT 页展示） |
+| [bots.md](docs/pitfalls/bots.md) | IM 机器人（钉钉 Stream / 飞书长连接 / QQ 网关长连接、凭据错误判定、IM 侧审批、入站图片与文件、BOT 页展示） |
 
 前端侧的 41 条规则按主题拆在 [frontend/docs/pitfalls/](frontend/docs/pitfalls/)（8 份文件），
 索引表在 [frontend/AGENTS.md](frontend/AGENTS.md) 第 2 节。**改到前端哪个域就读哪份**，别只看这一张表。
@@ -227,6 +227,11 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       **IM 侧审批**：群聊永远只提醒、不发按钮（任何人点一下就是一次真实授权）；
       回包必须走 `session.ReplyPermission`（抢占 + `permission.resolved` 广播）；
       按钮的 value 跟着卡片走，所以回包前要核对「这张卡是为这个聊天发的」。
+      **入站媒体**：解析层只记描述（`downloadCode` / `url` / `fileKey`），字节在读循环
+      之外取（`Supervisor.fetchAttachments` → 适配器的 `Fetcher`）；纯媒体消息
+      （`Text` 空、`Media` 非空）必须能进对话，取不到的那几条要折成一句人话追加在
+      正文后面，**不能静默跳过**。投递走 `PromptWithAttachments` 而不是
+      `sess.Prompt(text)`，`prompt.echo` 也要带图片（见坑库 bots.md）。
 - [ ] 流式路径是否仍满足「替换而非追加」？
 - [ ] 碰了「打开 / 新建对话」？**新对话页是草稿态**（`createSession` 不 spawn、无 id，
       首条消息才 `materializeNewChat`）。别把 `createSession` 当成「立刻起进程」用；

@@ -31,7 +31,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -410,7 +412,12 @@ func (larkAdapter) run(ctx context.Context, b Bot, onMsg func(Inbound), onAction
 			in, ok := larkInboundOf(b.ID, env.Header.EventID, env.Event)
 			if ok {
 				onMsg(in)
+				continue
 			}
+			// 收到消息事件却解不出内容：**留痕**。静默丢弃会让「发了图没反应」
+			// 完全无从查起（形状对不上时不报错，见坑库 bots.md 开头那条）。
+			log.Printf("机器人收到飞书消息但解不出内容（bot=%s event=%s）: %s",
+				b.ID, env.Header.EventID, truncate(string(env.Event), 600))
 		case "card.action.trigger":
 			if onAction == nil {
 				continue
@@ -563,6 +570,13 @@ func atoiDefault(s string, def int) int {
 // --- 收消息 ------------------------------------------------------------------
 
 // larkInboundOf 把一条 im.message.receive_v1 折成 Inbound。
+//
+// **认 text / image / file / post 四类**，其余（audio、media、sticker、卡片…）
+// 仍然丢掉——那些目前没有进对话的路，而「塞一段读不懂的 JSON」比不收更糟。
+//
+// 图片与文件在这里**只记 file_key**，不下载：字节要拿 tenant_access_token 去
+// `im/v1/messages/:message_id/resources/:file_key` 取（见 FetchMedia），而这条
+// 解析是纯函数、读循环里不能等网络。
 func larkInboundOf(botID, eventID string, raw json.RawMessage) (Inbound, bool) {
 	var ev struct {
 		Sender struct {
@@ -594,19 +608,9 @@ func larkInboundOf(botID, eventID string, raw json.RawMessage) (Inbound, bool) {
 	if ev.Message.MessageID == "" || ev.Message.ChatID == "" {
 		return Inbound{}, false
 	}
-	// 只认文本：图片 / 文件 / 富文本一律不进对话（要接得先做上传与解码，
-	// 那是另一件事，静默丢比塞一段读不懂的 JSON 好）。
-	if ev.Message.MessageType != "" && ev.Message.MessageType != "text" {
-		return Inbound{}, false
-	}
-	var content struct {
-		Text string `json:"text"`
-	}
-	if err := json.Unmarshal([]byte(ev.Message.Content), &content); err != nil {
-		return Inbound{}, false
-	}
-	text := strings.TrimSpace(stripLarkMentions(content.Text, ev.Message.Mentions))
-	if text == "" {
+	text, media := larkContentOf(ev.Message.MessageType, ev.Message.Content, ev.Message.MessageID, ev.Message.Mentions)
+	// 纯图片 / 纯文件消息没有正文：以前这里会整条丢掉，用户看到的是「发了图没反应」。
+	if text == "" && len(media) == 0 {
 		return Inbound{}, false
 	}
 	return Inbound{
@@ -616,8 +620,160 @@ func larkInboundOf(botID, eventID string, raw json.RawMessage) (Inbound, bool) {
 		SenderID: ev.Sender.SenderID.OpenID,
 		MsgID:    firstNonEmpty(eventID, ev.Message.MessageID),
 		Text:     text,
+		Media:    media,
 		At:       parseLarkTime(ev.Message.CreateTime),
 	}, true
+}
+
+// larkContentOf 按 message_type 解出正文与媒体。
+//
+// 各类型的 content 都是**一段 JSON 字符串**，形状各不相同：
+//   - `text`：`{"text": "…"}`，@ 是 `@_user_1` 占位符；
+//   - `image`：`{"image_key": "img_xxx"}`；
+//   - `file`：`{"file_key": "file_xxx", "file_name": "报告.pdf"}`；
+//   - `post`：`{"title":"…","content":[[{tag,text|image_key|file_key,…}]]}`，段落数组。
+//
+// `post` 里的图片与文件同样要取（富文本里贴图是最常见的用法），文本节点拼回正文。
+func larkContentOf(messageType, raw, messageID string, mentions []struct {
+	Key string `json:"key"`
+}) (string, []Media) {
+	if strings.TrimSpace(raw) == "" {
+		return "", nil
+	}
+	switch messageType {
+	case "", "text":
+		var content struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal([]byte(raw), &content); err != nil {
+			return "", nil
+		}
+		return strings.TrimSpace(stripLarkMentions(content.Text, mentions)), nil
+	case "image":
+		var content struct {
+			ImageKey string `json:"image_key"`
+		}
+		if err := json.Unmarshal([]byte(raw), &content); err != nil || content.ImageKey == "" {
+			return "", nil
+		}
+		return "", []Media{{
+			Kind: MediaImage, Name: "image", MessageID: messageID, FileKey: content.ImageKey,
+		}}
+	case "file":
+		var content struct {
+			FileKey  string `json:"file_key"`
+			FileName string `json:"file_name"`
+		}
+		if err := json.Unmarshal([]byte(raw), &content); err != nil || content.FileKey == "" {
+			return "", nil
+		}
+		return "", []Media{{
+			Kind: MediaFile, Name: firstNonEmpty(content.FileName, "file"), MessageID: messageID, FileKey: content.FileKey,
+		}}
+	case "post":
+		text, media := larkPostOf(raw)
+		// 富文本里的资源同样按「消息 id + file_key」取，这里补上消息 id
+		// （解 body 的那个纯函数不认识它，也就不该把它当参数收下）。
+		for i := range media {
+			media[i].MessageID = messageID
+		}
+		return text, media
+	}
+	return "", nil
+}
+
+// larkPostOf 解富文本（post）：正文拼回来，图片与文件收进 Media。
+//
+// 段落结构是 `content: [[node, node], [node, node]]`——外层是段落、内层是行内节点。
+// 段落之间用换行连接（用户就是那样排的版），行内节点按出现顺序直接拼。
+//
+// **两种包装都要认**（这一处写错不报错、只是收不到，见坑库 bots.md 开头那条）：
+//   - 接收事件（`im.message.receive_v1`）里是裸的 `{"title","content"}`；
+//   - 读取类接口（获取消息内容 / 历史消息）会按语言包一层：`{"zh_cn":{…},"en_us":{…}}`。
+//
+// 优先按裸形状解，解不出内容再依次找 `zh_cn` / `en_us` / `ja_jp`，最后退到「第一个
+// 看起来像 post 体的值」——与 dsh 的 `parsePost` 同一个判定顺序。
+func larkPostOf(raw string) (string, []Media) {
+	var outer map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &outer); err != nil {
+		return "", nil
+	}
+	if text, media, ok := larkPostBody(outer); ok {
+		return text, media
+	}
+	for _, key := range []string{"zh_cn", "en_us", "ja_jp"} {
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(outer[key], &body); err != nil {
+			continue
+		}
+		if text, media, ok := larkPostBody(body); ok {
+			return text, media
+		}
+	}
+	return "", nil
+}
+
+// larkPostBody 解一份**已经拆掉语言包装**的 post 体。ok=false 表示这份不是 post 体。
+func larkPostBody(body map[string]json.RawMessage) (string, []Media, bool) {
+	rawContent, ok := body["content"]
+	if !ok {
+		return "", nil, false
+	}
+	var paras [][]struct {
+		Tag      string `json:"tag"`
+		Text     string `json:"text"`
+		ImageKey string `json:"image_key"`
+		FileKey  string `json:"file_key"`
+		FileName string `json:"file_name"`
+		// UserID / UserName 只在 `at` 节点上有。
+		//
+		// **接收侧 `text` 是空的，姓名在 `user_name`**（官方「接收消息内容结构」：
+		// `at` 节点的 `user_id` 是 `@_user_1` 这种序号，`text` 不返回）。
+		// 只取 `text` 的话，富文本里被 @ 的人会变成一个空串——句子读起来缺一块。
+		UserID   string `json:"user_id"`
+		UserName string `json:"user_name"`
+	}
+	if err := json.Unmarshal(rawContent, &paras); err != nil {
+		return "", nil, false
+	}
+	var title string
+	if rawTitle, ok := body["title"]; ok {
+		_ = json.Unmarshal(rawTitle, &title)
+	}
+	var (
+		lines []string
+		media []Media
+	)
+	for _, line := range paras {
+		var b strings.Builder
+		for _, node := range line {
+			switch node.Tag {
+			case "text", "a", "code_block", "md":
+				b.WriteString(node.Text)
+			case "at":
+				// 姓名优先，取不到就留 `@`（比留空好读）。
+				b.WriteString("@" + firstNonEmpty(node.UserName, node.UserID))
+			case "img":
+				if node.ImageKey != "" {
+					media = append(media, Media{Kind: MediaImage, Name: "image", FileKey: node.ImageKey})
+				}
+			case "media", "file":
+				if node.FileKey != "" {
+					media = append(media, Media{
+						Kind: MediaFile, Name: firstNonEmpty(node.FileName, "file"), FileKey: node.FileKey,
+					})
+				}
+			}
+		}
+		if s := strings.TrimSpace(b.String()); s != "" {
+			lines = append(lines, s)
+		}
+	}
+	text := strings.TrimSpace(strings.Join(lines, "\n"))
+	if text == "" {
+		text = strings.TrimSpace(title)
+	}
+	return text, media, true
 }
 
 // larkKind 把 chat_type 折成 group / single。
@@ -649,6 +805,61 @@ func stripLarkMentions(text string, mentions []struct {
 // parseLarkTime 解析事件里的毫秒时间戳（字符串形态）。
 func parseLarkTime(raw string) time.Time {
 	return parseTime(raw)
+}
+
+// FetchMedia 取回飞书消息里的一个资源文件。
+//
+// 路由：`GET /open-apis/im/v1/messages/{message_id}/resources/{file_key}?type=image|file`
+// （`type` 是**必填**的查询参数：图片与其它资源走同一条路径，只靠它区分）。
+// 返回的是二进制流本身，不是 JSON 信封——所以这里不能用 larkCall，它会按 JSON 解。
+//
+// 两条与「取不到」相关的坑：
+//   - **机器人和那条消息要在同一个会话里**（平台错误码 234004）。群聊里机器人被
+//     踢掉之后历史消息就取不动了，此时给出一句原因比空手而归强；
+//   - `type=image` 不支持 Range 分片，整张图一次读；上限 100MB，但我们自己卡 5MB。
+func (larkAdapter) FetchMedia(ctx context.Context, b Bot, m Media) ([]byte, string, error) {
+	if m.MessageID == "" || m.FileKey == "" {
+		return nil, "", fmt.Errorf("缺少消息 id 或 file_key")
+	}
+	token, err := larkAccessToken(ctx, b)
+	if err != nil {
+		return nil, "", err
+	}
+	// type=image 认图片与富文本里的图；其余（文件、音视频）都归 file。
+	resourceType := "file"
+	if m.Kind == MediaImage {
+		resourceType = "image"
+	}
+	url := larkBase(larkDomain(b)) + "/open-apis/im/v1/messages/" +
+		url.PathEscape(m.MessageID) + "/resources/" + url.PathEscape(m.FileKey) + "?type=" + resourceType
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := larkHTTP.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("bot/lark: 取资源: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return nil, "", withAuth(fmt.Errorf("bot/lark: 取资源被拒（%s）: %s", resp.Status, truncate(string(body), 200)), resp.StatusCode)
+	}
+	// 多读一个字节就够判定「超了」——不必先信 Content-Length。
+	limit := MaxInboundFileBytes
+	if m.Kind == MediaImage {
+		limit = MaxInboundImageBytes
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
+	if err != nil {
+		return nil, "", fmt.Errorf("bot/lark: 读资源: %w", err)
+	}
+	if len(body) > limit {
+		return nil, "", fmt.Errorf("超过 %s", humanBytes(limit))
+	}
+	// 响应头里的 Content-Type 才是真相（图片可能是 png 也可能是 jpeg）。
+	return body, resp.Header.Get("Content-Type"), nil
 }
 
 // --- 发消息 ------------------------------------------------------------------

@@ -136,6 +136,127 @@
 - **不自动超时**：审批卡挂着就一直挂着（与 Web 端一致）。所以「单聊里审批」默认关闭，
   权限档位默认该选「仅查看 / 工作区内修改」这种不需要人值守的档。
 
+## 轮末回发：IM 投递与 Web 端是两条入口，一个出口
+
+- **`OnSessionTurnEnd` 是唯一出口，但触发点只有一个**：`NoteSessionState` 里
+  `state == ready` 的那一支。**别把 `notifyBotTurnEnd` 挂回 `finishPendingTurn`**
+  ——它只在「这一轮记过 `pendingTurn` 标记」时才执行，而标记只有新建对话 / 定时任务
+  投递才记。Web 端在一条**老对话**里聊的那一轮没有标记，挂进去就永远不触发
+  （「在 agent 中对话，回答直接推到机器人」正是这一种）。踩过：接线时先写进了
+  `finishPendingTurn`，测试里那条路径根本走不到。
+- **两个入口的区别只有一个字段：`msgID`**。
+  - IM 投递（`handleInbound`）：带 `msgID` → 轮末走**被动回复**（QQ 单聊 60 分钟
+    / 4 次，群聊 60 分钟 / 5 次）。
+  - Web 端发话（`PushTurnEnd`）：**`msgID` 必须为空** → 只能走**主动消息**。
+    带一个不存在的 `msg_id` 会被平台拒掉整条。
+- **Web 端推送的三个前提，缺一不推**：
+  1. **这条对话绑定过聊天**（`BoundToChat` / `FindByConversation`）。没绑定就推等于
+     把内容发到用户没预期的聊天里，比不推更糟。
+  2. **不是插话**（`priority=now`）。插话并进当前回合，轮末那条 result 只是交棒，
+     这时候推会把半截答案发出去。
+  3. 游标在**发话之前**取（`answerTailFor`），否则本轮的用户消息与部分回答会落在
+     窗口之外，答案要么漏发、要么把上一轮再发一遍。
+- **QQ 主动消息的代价要说清楚**（官方「消息收发概述」）：
+  - **用户可以在 QQ 客户端关掉「允许主动发送」，关了之后主动消息一律失败**——
+    这不是全局开关，你开了不代表别人开了；
+  - 频控：单聊 Bot 维度 10/qps（未认证 5/qps 且 30/qpm）、单关系 20/qpm、
+    **1000 条/用户/天**；群聊 60/qpm、1000 条/群/天；
+  - 失败时 `qqAdapter.Send` 会把平台错误码翻成能照做的提示（`qqActiveSendHint`：
+    `40034105` 去开开关、`40034100` 撞频控、`40034101` 机器人不在群…）。
+    不翻的话日志只有一串码，用户只看到「机器人不回我」，而那一轮在 Web 端跑得好好的。
+- **QQ 主动消息的开关有两个，位置完全不同，别只开一个**：
+  - **单聊**：手机 QQ → 机器人私聊 → 设置 → 机器人权限设置 → 「允许主动发送消息」；
+  - **群聊**：手机 QQ → **群设置 → 机器人** → 「主动消息」/「机器人主动在群聊内发言」。
+
+  两个都是**客户端里的开关**，不在开放平台；群里那个**只有群主能开**（管理员不行），
+  且需要较新版本的 QQ（鸿蒙版可能没有这个入口）。开放平台上那个「允许主动发消息」
+  管的是单聊——只开它，群聊会一直报 `40034105 主动消息发送失败，无权限`。
+  **这一条没有代码解法**：我们只能把错误码翻成「去手机 QQ 的群设置里由群主开启」
+  （`qqActiveSendHint`），让用户知道该点哪里。实测踩过：单聊通了、群聊不通，
+  查了一圈代码才确认是开关位置不同。
+- **被动回复窗口必须真的检查**。`nextQQSeq` 曾经把 `window` 参数 `_ = window` 丢掉，
+  注释里写的 `qqPassiveUsable` 根本不存在——等于从来没判过窗口。群聊窗口只有
+  **5 分钟**（单聊 60 分钟），超过后带 `msg_id` 会被拒成 `40034005`，而额度看起来
+  还没用完，症状是「刚才还能推、过一会儿就不行」，与上面那条权限问题**极像**，
+  很容易误判。
+  **窗口过期就整份作废、这次直接改发主动消息**：不能「清零后当首次」——清零只让
+  计数作废，窗口本身关了就是关了（第一版这么写，测试当场抓到）。
+  回归：`TestQQPassiveWindowExpires`。
+
+- **钉钉 / 飞书没有「主动 vs 被动」这套配额**，`msgID` 为空直接发即可
+  （钉钉单聊仍要 `senderStaffId` 寻址，见下面 Send 那节）。
+
+## 入站媒体（图片 / 文件）
+
+- **「发了图，机器人一声不吭」= 解析层把它丢了**。三个平台以前都只认文本：
+  飞书按 `message_type != "text"` 整条丢掉，钉钉只读 `text.content`（`picture` /
+  `richText` 的下载码连字段都没解），QQ 只读 `content`（图片在
+  `attachments[]` 里，**纯图片消息的 content 是空串**，于是被判成「空消息」）。
+  症状是三平台一致的一类：界面上没有任何反应、日志也是安静的。
+  **纯媒体消息必须能进对话**：`Inbound.Text` 为空、`Inbound.Media` 非空是合法的。
+- **QQ 的引用消息 `content` 常常只有一个空格，内容在 `msg_elements[]` 里**。
+  `message_type=103` 表示引用消息，被引用的正文与附件在 `msg_elements[].content`
+  与 `msg_elements[].attachments`（**与消息本体同构，还能再嵌套**）。只读 `content`
+  的后果是「群里引用一条消息 + @机器人 + 不额外打字」时正文与附件都为空，
+  整条被判「空消息」丢掉——用户报的就是这个。`qqQuoteOf` 取第一层，不递归展开
+  更早的引用（那会让上下文无限膨胀）。回归：`TestQQInboundQuoteWithoutOwnText`。
+- **拿不到下载码也要让消息进对话**。钉钉 `picture` 在字段名又变、或这条消息就不带码时，
+  以前返回 `("", nil)` → 被判「没有内容」整条丢掉（「单聊只发图片不回复」的最后一层）。
+  现在返回一句占位「[图片]（钉钉没有给出这张图的下载码，无法读取内容）」，这一轮照常
+  跑起来，模型能回一句让用户重发。回归：`TestDingtalkPictureWithoutDownloadCodeStillDelivers`。
+- **钉钉的图片下载码有两个字段名**：`downloadCode` 与 `pictureDownloadCode`，平台按
+  场景给其中一个。只认一个的后果不是「少一张图」而是**整条消息消失**：拿不到码 →
+  `Media` 为空、正文也是空 → 被判「没有内容」丢掉，日志干净。用户报的
+  「单聊发图不能唤醒对话」就是它。`dingtalkDownloadCode` 两个都认。
+  回归：`TestDingtalkPictureDownloadCodeFieldNames`。
+- **钉钉的「引用回复」`msgtype` 是 `text`，不是 `picture`**。被引用的消息在
+  `text.repliedMsg` 里（`{msgType, msgId, senderNick, content}`），`content` 的形状
+  按 `msgType` 变：`picture` 给 `{downloadCode|pictureDownloadCode}`、`file` 给
+  `{fileName,downloadCode}`、`text` 可能是裸字符串也可能是 `{text}`、`richText` 的
+  图片在 `content.richText` 里。只读 `text.content` 的症状是「群里引用图片 @机器人，
+  模型只拿到半句话」——用户以为发了图。回归：`TestDingtalkReplyCarriesQuotedImage`、
+  `TestDingtalkReplyCarriesQuotedRichText`。
+- **钉钉取媒体要的权限是 `qyapi_robot_sendmsg`（企业内机器人发消息权限）**，
+  「获取机器人消息中文件下载链接」就在这个权限组里，**不需要单独申请**。
+  官方给 AI 员工列的权限清单是 `Card.Streaming.Write` / `Card.Instance.Write` /
+  `qyapi_robot_sendmsg` 三个；缺哪个都是「发图没反应」而不是报错。
+  改完权限**必须发布新版本**才对组织成员生效。
+- **解析失败必须留痕**。三个平台都在「认得出是消息事件、但解不出内容」时打一行
+  截断的原始载荷：形状对不上时**不报错**（pbbp2 字段号、附件字段名、新事件类型
+  都是这样），没有这行日志就只能靠猜。只在异常时打，正常消息不进日志（约定 9）。
+- **解析只记描述，不取字节**。`Media` 里放的是 `downloadCode` / `url` /
+  `fileKey`——取字节要拿平台凭据、有时还要先换临时链接，而解析是在**读循环里**
+  跑的，那里不能等网络。取在 `Supervisor.fetchAttachments`，走适配器的
+  `Fetcher`（可选接口，假适配器不用实现）。
+- **三个平台取媒体是三套完全不同的协议**，别想着抽一个通用形状：
+  - **飞书**：`GET /open-apis/im/v1/messages/{message_id}/resources/{file_key}?type=image|file`。
+    `type` 是**必填查询参数**（图片与其它资源同一条路径，只靠它区分）；返回的是
+    二进制流，**不能用 `larkCall`**（它按 JSON 信封解）。机器人与那条消息要在
+    同一个会话里，否则 234004。
+  - **钉钉**：先 `POST /v1.0/robot/messageFiles/download` `{downloadCode, robotCode}`
+    换**临时链接**，再 GET 它。`robotCode` 取**消息体里的那个**，不拿 AppID 顶替
+    ——平台按它核对归属，对不上报 `invalidParameter.robotCode.auth`（从那个码看不出
+    是哪一层错）。临时链接是预签名的，**不要再带 access-token 头**。
+    返回的文件名是 `xxx.file`（平台不保留扩展名），所以类型判定只能靠响应头与嗅探。
+  - **QQ**：`attachments[].url` 是预签名 CDN 地址，鉴权全在 URL 自带的 `rkey` 里，
+    **不需要也不应该带 `Authorization: QQBot …`**。`content_type` 是混合取值
+    （图片给 MIME、语音给 `voice`、群文件给裸的 `file`），只挑 `image/` 前缀的收。
+- **飞书 post 的 content 有两种包装**：接收事件里是裸的 `{"title","content"}`，
+  读取类接口会按语言包一层 `{"zh_cn":{…}}`。只认一种的话另一种**整条收不到**，
+  与 pbbp2 字段号写错是同一类失败（不报错）。`larkPostOf` 先按裸形状解，
+  再依次找 `zh_cn` / `en_us` / `ja_jp`。
+- **取不到必须说清楚**。取不到的那几条折成一句
+  `[图片 foo.png]（超过 5MB 未随消息发送）` 追加在正文后面（`fetchAttachments`）；
+  纯媒体消息就把它当正文（CLI 不收空消息）。**静默跳过是最坏的选择**——用户看到
+  的就是最初那个「发了图没反应」。超量（`MaxInboundItems`）同样提示，不悄悄少几样。
+- **投递不能退回 `sess.Prompt(text)`**。图片要走 `PromptWithAttachments`（原生
+  image block，模型直接看到），文本文件给只读路径（模型自己 Read）。网关侧
+  `botAttachments` 负责建可读副本并登记 `sent:` 永久引用——**不 Pin 的话**草稿引用
+  一消失，历史对话里那条路径就永远 404（与 `readableAttachmentPath` 同一条理由）。
+- **`prompt.echo` 也要带图片**。只广播文字的话，另一台设备上只剩一句「这张图里的
+  报错是什么」，而模型显然看到了图——用户会以为图丢了再重发一遍。文件只报名字
+  （与浏览器发送那条同一口径）。回归：`TestDeliverBotChatEchoesImage`。
+
 ## 钉钉 Stream 长连接的稳定性
 
 - **凭据错误只认 `bot.ErrAuth`，绝不认错误文本**。以前 `isFatalAuth` 拿
