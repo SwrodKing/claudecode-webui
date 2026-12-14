@@ -15,7 +15,7 @@
 //   ③ 认证类错误不显示上游原文（防凭据回显），由 `lib/apiError` 清空。
 
 import { useEffect, useState } from "react";
-import { IconAlert } from "../common/Icons";
+import { IconAlert, IconChevronRight } from "../common/Icons";
 import { CopyButton } from "./CopyButton";
 import { useLocale, useT } from "../../lib/i18n";
 import { parseApiError, type ApiErrorKind } from "../../lib/apiError";
@@ -92,14 +92,33 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+/**
+ * 上游 / 网关报错卡片。
+ *
+ * **默认折叠，整张卡只留一行**：`▸ ⚠ 上游报错 · HTTP 429 · 6004 · Request rejected (429)`。
+ * 网关报错的正文动辄四五行（几行英文 + 几行中文 + 请求 id），摊在对话里会把上下文挤掉；
+ * 而把它读了几遍的用户看一眼状态码 / 业务码就知道该怎么办（429 = 等一会儿、401 = 换密钥）。
+ * 所以要读原话、建议、重试等待、请求 id、原始响应，点一下展开。
+ *
+ * 折叠状态是组件内部的 `useState`、**不进 store**：它是「这一次看」的偏好，跨设备、
+ * 跨回放同步一份展开状态只会让刷新之后某张卡莫名其妙是开的。
+ */
 export function ApiErrorCard({
   text,
   status,
+  defaultOpen = false,
   dense,
 }: {
   text: string;
   /** 调用方已知的 HTTP 状态码（设置页的探测回包里有，正文里没有信封）。 */
   status?: number;
+  /**
+   * 默认展开。
+   *
+   * 只有设置页的「验证模型」用它：那里点验证就是为了看这条失败的细节，还要再点一次
+   * 才算看到结果。对话里一律折叠（默认 false）。
+   */
+  defaultOpen?: boolean;
   /**
    * 紧凑档：设置页的提供商卡片里用。
    *
@@ -113,6 +132,7 @@ export function ApiErrorCard({
   const locale = useLocale();
   const info = parseApiError(text, { status });
   const remaining = useRemaining(info.resetAt);
+  const [open, setOpen] = useState(defaultOpen);
   // 人话优先取载荷里的 `msg` / `message`；没有就退回冒号后面那句。认证类错误两者都被
   // `parseApiError` 清空了（防凭据回显），这里由建议文案顶上。
   const advice = adviceOf(info.kind, t);
@@ -134,65 +154,83 @@ export function ApiErrorCard({
           : "flex flex-col gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 chat-secondary text-danger dark:border-rose-900/60 dark:bg-rose-950/30"
       }
     >
-      <div className="flex flex-wrap items-center gap-1.5">
-        <IconAlert size={dense ? 12 : 15} className="shrink-0" />
-        <span className="font-medium">{t("上游报错", "Upstream error")}</span>
-        {info.status !== undefined && (
-          <span
-            className={`rounded-full bg-rose-100 px-1.5 py-0.5 font-mono tabular-nums dark:bg-rose-900/50 ${dense ? "text-[9.5px]" : "chat-tertiary"}`}
-          >
-            HTTP {info.status}
-          </span>
-        )}
-        {info.code !== undefined && (
-          <span className={`rounded-full bg-rose-100 px-1.5 py-0.5 font-mono dark:bg-rose-900/50 ${dense ? "text-[9.5px]" : "chat-tertiary"}`}>
-            {info.code}
-          </span>
-        )}
-        {/* 只有「冒号后面那半句」与正文不是同一句时才挂在标题行：没有载荷的报错
-            （`API Error: Unable to connect …`）两者必然相同，挂上去就是把同一句话
-            显示两遍。 */}
-        {info.headline && info.headline !== body && (
-          <span className="min-w-0 text-muted [overflow-wrap:anywhere]">{info.headline}</span>
-        )}
-      </div>
-
-      {body && <p className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] text-danger">{body}</p>}
-
-      {advice && <p className={`min-w-0 text-muted ${dense ? "text-[10px]" : "chat-tertiary"}`}>{advice}</p>}
-
-      {(remaining !== undefined || info.requestId !== undefined) && (
-        <div className={`flex flex-col gap-0.5 text-muted ${dense ? "text-[10px]" : "chat-tertiary"}`}>
-          {remaining !== undefined && (
-            // 报**相对量**：服务端给的 `resetAt` 是绝对时刻，两台设备时钟差几分钟就会
-            // 显示成两个不同的「几点重置」，而「还要等多久」对两边都成立。
-            <Field label={t("可重试", "Retry in")}>
-              <span className="tabular-nums">{remainingLabel(remaining, locale)}</span>
-            </Field>
+      {/* 标题行就是开关：整行都能点（触屏上小箭头太难命中）。标题行里的内容全部是
+          「不展开也该看到」的那部分，所以放在按钮里；展开区里才是长文本与可选动作。 */}
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-start gap-1.5 text-left"
+      >
+        {/* 收起＝朝右（「这里还有东西」），展开＝朝下。与 `Collapsible` 的紧凑档同一套。 */}
+        <IconChevronRight
+          size={dense ? 11 : 13}
+          className={`mt-0.5 shrink-0 text-faint transition-transform ${open ? "rotate-90" : ""}`}
+        />
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+          <IconAlert size={dense ? 12 : 15} className="shrink-0" />
+          <span className="font-medium">{t("上游报错", "Upstream error")}</span>
+          {info.status !== undefined && (
+            <span
+              className={`rounded-full bg-rose-100 px-1.5 py-0.5 font-mono tabular-nums dark:bg-rose-900/50 ${dense ? "text-[9.5px]" : "chat-tertiary"}`}
+            >
+              HTTP {info.status}
+            </span>
           )}
-          {info.requestId !== undefined && (
-            <Field label={t("请求 ID", "Request ID")}>
-              <span className="inline-flex max-w-full items-center gap-0.5">
-                <span className="min-w-0 font-mono [overflow-wrap:anywhere]">{info.requestId}</span>
-                <CopyButton text={info.requestId} label={t("复制请求 ID", "Copy request ID")} />
-              </span>
-            </Field>
+          {info.code !== undefined && (
+            <span className={`rounded-full bg-rose-100 px-1.5 py-0.5 font-mono dark:bg-rose-900/50 ${dense ? "text-[9.5px]" : "chat-tertiary"}`}>
+              {info.code}
+            </span>
+          )}
+          {/* 冒号后面那半句（`Request rejected (429)`）。展开时它若与正文是同一句就不挂，
+              避免同一句话显示两遍；**收起时正文不渲染，它就是这一行里唯一的原因**，
+              所以照挂——`API Error: Unable to connect …` 这类没有载荷的报错只剩它。 */}
+          {info.headline && (info.headline !== body || !open) && (
+            <span className="min-w-0 text-muted [overflow-wrap:anywhere]">{info.headline}</span>
+          )}
+        </span>
+      </button>
+
+      {open && (
+        <div className={`flex flex-col gap-1.5 ${dense ? "" : "pl-[19px]"}`}>
+          {body && <p className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] text-danger">{body}</p>}
+
+          {advice && <p className={`min-w-0 text-muted ${dense ? "text-[10px]" : "chat-tertiary"}`}>{advice}</p>}
+
+          {(remaining !== undefined || info.requestId !== undefined) && (
+            <div className={`flex flex-col gap-0.5 text-muted ${dense ? "text-[10px]" : "chat-tertiary"}`}>
+              {remaining !== undefined && (
+                // 报**相对量**：服务端给的 `resetAt` 是绝对时刻，两台设备时钟差几分钟就会
+                // 显示成两个不同的「几点重置」，而「还要等多久」对两边都成立。
+                <Field label={t("可重试", "Retry in")}>
+                  <span className="tabular-nums">{remainingLabel(remaining, locale)}</span>
+                </Field>
+              )}
+              {info.requestId !== undefined && (
+                <Field label={t("请求 ID", "Request ID")}>
+                  <span className="inline-flex max-w-full items-center gap-0.5">
+                    <span className="min-w-0 font-mono [overflow-wrap:anywhere]">{info.requestId}</span>
+                    <CopyButton text={info.requestId} label={t("复制请求 ID", "Copy request ID")} />
+                  </span>
+                </Field>
+              )}
+            </div>
+          )}
+
+          {/* 见 `showRaw` 的说明：只有「认出了载荷、认不出人话」才给这个入口。 */}
+          {showRaw && (
+            <details className="min-w-0">
+              <summary className={`cursor-pointer text-faint ${dense ? "text-[10px]" : "chat-tertiary"}`}>
+                {t("原始响应", "Raw response")}
+              </summary>
+              <pre
+                className={`mt-1 max-h-48 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-rose-100/60 px-2 py-1.5 font-mono leading-relaxed text-muted dark:bg-rose-900/30 ${dense ? "text-[10px]" : "chat-tertiary"}`}
+              >
+                {info.raw}
+              </pre>
+            </details>
           )}
         </div>
-      )}
-
-      {/* 见 `showRaw` 的说明：只有「认出了载荷、认不出人话」才给这个入口。 */}
-      {showRaw && (
-        <details className="min-w-0">
-          <summary className={`cursor-pointer text-faint ${dense ? "text-[10px]" : "chat-tertiary"}`}>
-            {t("原始响应", "Raw response")}
-          </summary>
-          <pre
-            className={`mt-1 max-h-48 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-rose-100/60 px-2 py-1.5 font-mono leading-relaxed text-muted dark:bg-rose-900/30 ${dense ? "text-[10px]" : "chat-tertiary"}`}
-          >
-            {info.raw}
-          </pre>
-        </details>
       )}
     </div>
   );

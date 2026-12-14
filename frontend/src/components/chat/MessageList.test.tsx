@@ -470,19 +470,26 @@ describe("MessageList API 错误消息", () => {
   it("API 错误按错误卡片渲染，不进正文气泡", () => {
     setSessionRunning(false);
     render(<MessageList items={[user(), apiError(GATEWAY_429), done]} />);
-    // 认出来的字段各自成行，而不是把整段 JSON 铺开。
+    // 卡片默认收起：一行摘要就够判断「这轮为什么失败」。
     expect(screen.getByText("上游报错")).toBeInTheDocument();
     expect(screen.getByText("HTTP 429")).toBeInTheDocument();
-    // msg 是正文里那一段，用函数匹配器避开「子串也命中」的歧义。
-    expect(screen.getByText((_, el) => el?.tagName === "P" && /您的使用量已超出频率限制/.test(el.textContent ?? ""))).toBeInTheDocument();
-    expect(screen.getByText("01a2563721d403dc0a4ded43c843baa8")).toBeInTheDocument();
+    expect(screen.getByText("6004")).toBeInTheDocument();
+    expect(screen.getByText("Request rejected (429)")).toBeInTheDocument();
+    // 正文与请求 id 这类细节折在里面，点开才出现。
+    expect(screen.queryByText(/您的使用量已超出频率限制/)).toBeNull();
+    expect(screen.queryByText("01a2563721d403dc0a4ded43c843baa8")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /上游报错/ }));
+    expect(screen.getByText(/您的使用量已超出频率限制/)).toBeInTheDocument();
+    const requestId = screen.getByText("01a2563721d403dc0a4ded43c843baa8");
+    expect(requestId).toBeInTheDocument();
     // 不在回答气泡的引用容器里（它不是模型说的话）。
-    expect(screen.getByText("01a2563721d403dc0a4ded43c843baa8").closest("[data-quote-source]")).toBeNull();
+    expect(requestId.closest("[data-quote-source]")).toBeNull();
   });
 
   it("整段 JSON 不摊在正文里（字段已拆开，不再折一份原文）", () => {
     setSessionRunning(false);
     const { container } = render(<MessageList items={[user(), apiError(GATEWAY_429), done]} />);
+    fireEvent.click(screen.getByRole("button", { name: /上游报错/ }));
     // 键名与转义字符一个都不该出现在界面上。
     expect(container.textContent).not.toContain('"requestId"');
     expect(container.textContent).not.toContain('"code"');

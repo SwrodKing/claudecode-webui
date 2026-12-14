@@ -875,7 +875,9 @@ function ModelRow({
         // 该读的那句 `msg` 埋在中间。`raw` 是后端另给的一份能解析的原文——
         // `detail` 里那份被截到 200 字符，JSON 早就断了。
         <div className="border-t border-line px-2.5 py-1.5">
-          <ApiErrorCard text={verify.result.raw || verify.result.detail} status={verify.result.status || undefined} dense />
+          {/* 验证失败是**主动点的**结果：点「验证模型」就是为了看这条细节，所以这里
+              默认展开——对话里那张卡折叠是因为它多半是旁观，这里是用户要的答案。 */}
+          <ApiErrorCard text={verify.result.raw || verify.result.detail} status={verify.result.status || undefined} defaultOpen dense />
         </div>
       )}
 
