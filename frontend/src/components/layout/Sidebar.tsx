@@ -78,7 +78,6 @@ import {
   IconSliders,
   IconSpark,
   IconStop,
-  IconTerminal,
   IconTrash,
   IconWrench,
 } from "../common/Icons";
@@ -1737,11 +1736,10 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
                     }`}
                   >
                     <span className="flex items-center justify-center transition-opacity group-hover:opacity-0 group-has-focus-visible:opacity-0">
-                      {/* 「其他对话」不是真目录，仍然用终端图标区分开；折叠/展开的
-                          两张文件夹图只给真工作区。 */}
-                      {g.path === OTHER_KEY ? (
-                        <IconTerminal size={15} data-ws-icon="other" className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
-                      ) : open ? (
+                      {/* 「其他对话」也走这两张文件夹图（对齐 DSH 的 Ungrouped 分组）：
+                          它虽然不是真目录，但同样能展开/收起，换成终端图标会让这一组
+                          没有「开着还是关着」的视觉线索。 */}
+                      {open ? (
                         <IconFolderOpen size={15} data-ws-icon="open" className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
                       ) : (
                         <IconFolder size={15} data-ws-icon="closed" className="pointer-coarse:h-[17px] pointer-coarse:w-[17px]" />
