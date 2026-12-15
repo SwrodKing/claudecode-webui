@@ -237,14 +237,16 @@ func downloadMedia(ctx context.Context, rawURL string, headers map[string]string
 	if limit <= 0 {
 		limit = MaxInboundTotalBytes
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	resp, err := inboundHTTP.Do(req)
+	resp, err := doRetry(ctx, inboundHTTP, func(ctx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		return req, nil
+	})
 	if err != nil {
 		return nil, "", err
 	}

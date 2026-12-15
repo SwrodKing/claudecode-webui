@@ -295,12 +295,14 @@ func (dingtalkAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onSt
 		"ua": "ccweb-dsh-bot/1.0",
 	}
 	raw, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, dingtalkGatewayOpen, bytes.NewReader(raw))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := dingtalkHTTP.Do(req)
+	resp, err := doRetry(ctx, dingtalkHTTP, func(ctx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, dingtalkGatewayOpen, bytes.NewReader(raw))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		return req, nil
+	})
 	if err != nil {
 		return fmt.Errorf("bot/dingtalk: 注册连接: %w", err)
 	}
@@ -453,13 +455,15 @@ func (dingtalkAdapter) FetchMedia(ctx context.Context, b Bot, m Media) ([]byte, 
 	}
 	robotCode := firstNonEmpty(m.RobotCode, b.AppID)
 	raw, _ := json.Marshal(map[string]string{"downloadCode": m.DownloadCode, "robotCode": robotCode})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, dingtalkFileDownload, bytes.NewReader(raw))
-	if err != nil {
-		return nil, "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-acs-dingtalk-access-token", token)
-	resp, err := dingtalkHTTP.Do(req)
+	resp, err := doRetry(ctx, dingtalkHTTP, func(ctx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, dingtalkFileDownload, bytes.NewReader(raw))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("x-acs-dingtalk-access-token", token)
+		return req, nil
+	})
 	if err != nil {
 		return nil, "", fmt.Errorf("bot/dingtalk: 换下载链接: %w", err)
 	}
@@ -572,15 +576,20 @@ type dingtalkSendResult struct {
 }
 
 // dingtalkPost 发一个带 access_token 的 OpenAPI POST（两个发送接口共用）。
+//
+// 走 `doRetry`（见 retry.go）：TLS 握手阶段就失败的请求会自动重试，已经写出去的
+// 不重发（钉钉没有幂等键，重发可能让同一条消息出现两次）。
 func dingtalkPost(ctx context.Context, url, token string, body map[string]any) (dingtalkSendResult, error) {
 	raw, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
-	if err != nil {
-		return dingtalkSendResult{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-acs-dingtalk-access-token", token)
-	resp, err := dingtalkHTTP.Do(req)
+	resp, err := doRetry(ctx, dingtalkHTTP, func(ctx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("x-acs-dingtalk-access-token", token)
+		return req, nil
+	})
 	if err != nil {
 		return dingtalkSendResult{}, fmt.Errorf("bot/dingtalk: 发送: %w", err)
 	}
@@ -614,12 +623,14 @@ func dingtalkAccessToken(ctx context.Context, b Bot) (string, error) {
 	dingtalkTokens.Unlock()
 
 	raw, _ := json.Marshal(map[string]string{"appKey": b.AppID, "appSecret": b.Secret})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, dingtalkOAuth, bytes.NewReader(raw))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := dingtalkHTTP.Do(req)
+	resp, err := doRetry(ctx, dingtalkHTTP, func(ctx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, dingtalkOAuth, bytes.NewReader(raw))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		return req, nil
+	})
 	if err != nil {
 		return "", fmt.Errorf("bot/dingtalk: 换取 access_token: %w", err)
 	}

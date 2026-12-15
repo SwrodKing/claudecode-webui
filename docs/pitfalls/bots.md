@@ -263,6 +263,37 @@
   报错是什么」，而模型显然看到了图——用户会以为图丢了再重发一遍。文件只报名字
   （与浏览器发送那条同一口径）。回归：`TestDeliverBotChatEchoesImage`。
 
+## 出站 HTTP：只在「请求肯定还没写出去」时重试
+
+- **QQ 偶发收不到回答的根因是 TLS 握手被对端打断，不是平台拒收**。日志里的
+  `Post "https://api.sgroup.qq.com/…": local error: tls: error decoding message`
+  是 Go 客户端在**连接建立阶段**就失败（`crypto/tls` 的 `alertDecodeError`，实测
+  `api.sgroup.qq.com` 两个解析 IP 之一 `120.204.2.192` 每 20 次握手约 3 次失败、
+  另一个 IP 0/20；紧接着重试就成功）。请求根本没写出去——但以前它跟着 `Send`
+  一起失败，`supervisor.sendReply` 记一行日志就 return，用户看到的就是「模型答完了，
+  QQ 里没收到」。回归：`TestDoRetryRetriesHandshakeFailure`。
+- **三家平台都没有可复用的幂等键，所以不能照搬 dsh 的「5xx / 网络错误一律重试」**。
+  dsh（`vendor/im/core/src/bot.ts` 的 `withRetry`，`PIPELINE_ATTEMPTS = 3`、
+  `STREAM_BACKOFF_BASE_MS = 500` 倍增、上限 8s）敢重试「已经写出去但不保证没送达」
+  的失败，是因为适配器提供了幂等键（飞书 `uuid`、QQ 的 `(msg_id, msg_seq)`）。
+  我们的 QQ `msg_seq` 只跟着被动回复的 `msg_id`（主动消息没有），飞书 / 钉钉也没有
+  uuid。**只要请求已写出，重发就可能让同一段回答在聊天里出现两次**——所以判据收紧成
+  一条：`httptrace.WroteRequest` 没被调用（连接 / TLS / DNS 阶段就失败）才重发；
+  已写出、写到一半（回调带错）、超时、ctx 取消、`ErrAuth` 一律原样交回。
+  **`WroteRequest` 是「一定会被调用」的**（`net/http/request.go` 的 defer），
+  「有没有回调」分不出「没写出」与「写到一半」——要看回调里带的 `Err`。用一个
+  bool 记「成功写出」会把这两种混掉（踩过：写完 review 改成了三态）。见
+  `internal/bot/retry.go`。回归：`TestDoRetryDoesNotRetryPartialWrite`。
+- **每次尝试都要重新构造请求（新的 `io.Reader`）**。请求体只能读一次：复用一个
+  `bytes.NewReader` 的话第二次发出去的是空包（平台会回 400，看起来像「重试也没用」）。
+  `doRetry` 接的是 `build func(ctx) (*http.Request, error)` 就是为这个。
+  回归：`TestDoRetryReplaysRequestBodyPerAttempt`。
+- **退避常量为 0 表示「不等待」，不能当无效值顶到上限**（踩过：`delay <= 0` 就改设成
+  8 秒，测试把 `retryBackoff` 设成 0 时每轮睡 8 秒，整套 bot 测试从 1 秒涨到 32 秒）。
+- 接入点是**所有**出站 HTTP：`qqDo` / `qqAccessToken`、`larkCall` / `lark.FetchMedia`、
+  `dingtalk` 四处（注册连接、换 token、发送、换下载链接）、`downloadMedia`。新增平台
+  适配器走 `doRetry`，别再直接 `xxxHTTP.Do`。
+
 ## 钉钉 Stream 长连接的稳定性
 
 - **凭据错误只认 `bot.ErrAuth`，绝不认错误文本**。以前 `isFatalAuth` 拿

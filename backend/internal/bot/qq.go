@@ -90,12 +90,14 @@ func qqAccessToken(ctx context.Context, b Bot) (string, error) {
 	qqTokens.Unlock()
 
 	raw, _ := json.Marshal(map[string]string{"appId": b.AppID, "clientSecret": b.Secret})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, qqTokenURL, bytes.NewReader(raw))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := qqHTTP.Do(req)
+	resp, err := doRetry(ctx, qqHTTP, func(ctx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, qqTokenURL, bytes.NewReader(raw))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		return req, nil
+	})
 	if err != nil {
 		return "", fmt.Errorf("bot/qq: 换取 access_token: %w", err)
 	}
@@ -1011,19 +1013,28 @@ func qqMessageBody(text, replyTo, kind string) map[string]any {
 }
 
 // qqDo 发一个 OpenAPI 请求（Authorization: "QQBot <token>"）。
+//
+// 走 `doRetry`：TLS 握手偶发失败（`tls: error decoding message`，请求还没写出）
+// 时会自动重试一次，见 retry.go 的文件头。**请求体在每次尝试时重新构造**——
+// 字节流只能读一次，复用同一个 Reader 的话第二次发出去的是空包。
 func qqDo(ctx context.Context, method, url, token string, in any, out any) error {
-	var rdr io.Reader
+	var raw []byte
 	if in != nil {
-		raw, _ := json.Marshal(in)
-		rdr = bytes.NewReader(raw)
+		raw, _ = json.Marshal(in)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, url, rdr)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "QQBot "+token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := qqHTTP.Do(req)
+	resp, err := doRetry(ctx, qqHTTP, func(ctx context.Context) (*http.Request, error) {
+		var rdr io.Reader
+		if raw != nil {
+			rdr = bytes.NewReader(raw)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, url, rdr)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "QQBot "+token)
+		req.Header.Set("Content-Type", "application/json")
+		return req, nil
+	})
 	if err != nil {
 		return fmt.Errorf("bot/qq: %s %s: %w", method, url, err)
 	}

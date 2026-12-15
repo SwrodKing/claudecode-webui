@@ -78,24 +78,31 @@ type larkEnvelope struct {
 }
 
 // larkCall 发一个带 tenant_access_token 的 OpenAPI 请求。
+//
+// 走 `doRetry`（见 retry.go）：请求还没写出时的传输失败自动重试，已写出的不重试。
 func larkCall(ctx context.Context, method, url, token string, in any, out any) error {
-	var rdr io.Reader
+	var raw []byte
 	if in != nil {
-		raw, err := json.Marshal(in)
-		if err != nil {
+		var err error
+		if raw, err = json.Marshal(in); err != nil {
 			return err
 		}
-		rdr = bytes.NewReader(raw)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, url, rdr)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json; charset=utf-8")
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	resp, err := larkHTTP.Do(req)
+	resp, err := doRetry(ctx, larkHTTP, func(ctx context.Context) (*http.Request, error) {
+		var rdr io.Reader
+		if raw != nil {
+			rdr = bytes.NewReader(raw)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, url, rdr)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json; charset=utf-8")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		return req, nil
+	})
 	if err != nil {
 		return fmt.Errorf("bot/lark: %s %s: %w", method, url, err)
 	}
@@ -832,12 +839,14 @@ func (larkAdapter) FetchMedia(ctx context.Context, b Bot, m Media) ([]byte, stri
 	}
 	url := larkBase(larkDomain(b)) + "/open-apis/im/v1/messages/" +
 		url.PathEscape(m.MessageID) + "/resources/" + url.PathEscape(m.FileKey) + "?type=" + resourceType
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, "", err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := larkHTTP.Do(req)
+	resp, err := doRetry(ctx, larkHTTP, func(ctx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		return req, nil
+	})
 	if err != nil {
 		return nil, "", fmt.Errorf("bot/lark: 取资源: %w", err)
 	}
