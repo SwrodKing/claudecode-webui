@@ -308,8 +308,7 @@ export function McpSettings({
         <ConnectorSettings />
         {/* 内置增强（服务名 `ccweb`）：与上面几块同一排「内置能力」，也是一块默认
             收起、带摘要的折叠块——这一排的样子必须一致（一行标题 + 摘要，点开才看
-            内容），否则这一块像贴错了位置。但它只有说明：没有 actions、没有表单，
-            也**没有启停**（这条服务由启动流程维护，停用入口在下面的用户级列表里）。
+            内容）。它只有说明：没有 actions、没有表单，也**没有启停**。
 
             **标题写得宽一点是有意的**（原来叫「自动化任务」）：这条服务现在装着
             自动化任务三个工具 + 交付文件声明（`present_files`），以后还会继续往里
@@ -346,12 +345,6 @@ export function McpSettings({
                 </span>
               </li>
             </ul>
-            <p className="mt-2 text-[10.5px] leading-relaxed text-faint">
-              {t(
-                "这条服务由 ccweb 随启动自动注册，不能编辑或删除；要临时关掉，在下面的用户级列表里「停用」。",
-                "ccweb registers this server on startup; it cannot be edited or removed. To switch it off temporarily, use “Disable” in the user-scope list below.",
-              )}
-            </p>
           </Collapsible>
         </div>
 

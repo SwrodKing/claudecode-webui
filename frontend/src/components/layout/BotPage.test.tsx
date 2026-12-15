@@ -343,7 +343,38 @@ describe("BOT 页 · 飞书与审批", () => {
 });
 
 describe("BOT 页 · 审批权限提示", () => {
-  it("打开「单聊里审批」后要说清需要平台侧开通什么权限", async () => {
+  it("打开「单聊里审批」后：QQ 不弹提示，飞书提示要开「卡片回调」", async () => {
+    vi.mocked(apiFetch).mockResolvedValue({
+      platforms: ["dingtalk", "lark", "qq"],
+      bots: [
+        {
+          id: "b1", platform: "feishu", label: "飞书", app_id: "102",
+          secret_set: true, enabled: true, state: "online",
+          defaults: { workspace: "/w/demo" }, bindings: [],
+          supports_actions: true,
+        },
+      ],
+    } satisfies BotsPayload);
+    render(<BotPage onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑机器人" });
+
+    // 关着的时候不提示（那是噪音）。
+    expect(within(dialog).queryByText(/INTERACTION/)).toBeNull();
+    expect(within(dialog).queryByText(/卡片回调/)).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole("switch", { name: "单聊里审批" }));
+    // 飞书要提示去开发者后台开「卡片回调」——没开通时按钮能显示但点了没反应。
+    const tip = await within(dialog).findByText(/卡片回调/);
+    expect(tip).toBeInTheDocument();
+    // 不能再说「自动降级成只收发消息」——那条降级分支只会把网络抖动误报成平台拒绝（已删）。
+    expect(tip.textContent).not.toMatch(/降级/);
+    // 不能出现「开通「消息按钮」/ 后台勾选」这类指路。
+    expect(tip.textContent).not.toMatch(/开通「消息按钮」/);
+    expect(tip.textContent).not.toMatch(/后台勾选/);
+  });
+
+  it("QQ 开「单聊里审批」不弹任何提示（消息按钮不需要后台开通）", async () => {
     vi.mocked(apiFetch).mockResolvedValue({
       platforms: ["dingtalk", "lark", "qq"],
       bots: [
@@ -359,19 +390,9 @@ describe("BOT 页 · 审批权限提示", () => {
     fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
     const dialog = await screen.findByRole("dialog", { name: "编辑机器人" });
 
-    // 关着的时候不提示（那是噪音）。
-    expect(within(dialog).queryByText(/INTERACTION/)).toBeNull();
-
     fireEvent.click(within(dialog).getByRole("switch", { name: "单聊里审批" }));
-    // 提示要说清「不需要去后台配置」——QQ 后台里根本没有这些开关，
-    // 写「去开通 / 去勾选」会把人引到一个不存在的地方。
-    const tip = await within(dialog).findByText(/不需要在后台申请/);
-    expect(tip).toBeInTheDocument();
-    // 不能再说「自动降级成只收发消息」——按官方口径不存在「没授予」这一档，
-    // 那条降级分支只会把网络抖动误报成平台拒绝（已删）。
-    expect(tip.textContent).not.toMatch(/降级/);
-    // 不能出现「去后台开通 / 勾选 intents」这类指路。
-    expect(tip.textContent).not.toMatch(/开通「消息按钮」/);
-    expect(tip.textContent).not.toMatch(/后台勾选/);
+    // QQ 后台里根本没有这些开关（消息按钮对所有机器人开放），横幅只会是噪音，已删。
+    expect(within(dialog).queryByText(/不需要在后台申请/)).toBeNull();
+    expect(within(dialog).queryByText(/卡片回调/)).toBeNull();
   });
 });

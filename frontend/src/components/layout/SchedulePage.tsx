@@ -766,12 +766,6 @@ function Editor({
         </p>
       ) : (
         <div className="space-y-3 rounded-xl border border-line bg-panel/40 p-3">
-          <p className="text-[11px] leading-relaxed text-muted">
-            {t(
-              "到点起会话时按这些设置来。没人在看着，所以权限档位建议用「仅查看」或「工作区内修改」——需要审批的那几档会让 CLI 一直卡住。",
-              "Sessions start with these settings. Nobody is watching, so prefer “Read only” or “Workspace edit” — approval-heavy modes leave the CLI waiting.",
-            )}
-          </p>
           <label className="block">
             <span className="mb-1 block text-[11px] text-muted">{t("模型", "Model")}</span>
             {modelOptions.length === 0 ? (

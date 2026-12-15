@@ -125,8 +125,6 @@ describe("McpSettings", () => {
     // 两条能力都要讲到：自动化任务与交付文件。
     expect(card).toHaveTextContent(/到点由本应用把消息发进指定的对话/);
     expect(card).toHaveTextContent(/交付 N 个文件/);
-    // 并说清它由谁维护、想关掉去哪儿关。
-    expect(card).toHaveTextContent(/自动注册，不能编辑或删除/);
     // 展开后也只有那颗折叠按钮：没有启停、探测、编辑、删除。
     expect(within(card).getAllByRole("button")).toHaveLength(1);
     expect(within(card).queryByRole("button", { name: /启用|停用|探测|编辑|删除/ })).toBeNull();

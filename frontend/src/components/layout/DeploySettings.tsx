@@ -158,8 +158,8 @@ export function DeploySettings() {
               `Delete ${v.version}? ${inUse} conversation(s) are still using it — they will be ended first, then the version directory is removed.`,
             )
           : t(
-              `删除 ${v.version}？该版本目录会被移除；当前生效的版本不能删。`,
-              `Delete ${v.version}? Its version directory is removed; the active version cannot be deleted.`,
+              `删除 ${v.version}？该版本会被移除，不影响工作区文件。`,
+              `Delete ${v.version}? The version is removed; workspace files are not affected.`,
             ),
       danger: true,
       confirmText: t("删除", "Delete"),

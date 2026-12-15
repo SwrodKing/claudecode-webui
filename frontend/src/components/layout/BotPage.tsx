@@ -284,8 +284,8 @@ export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpe
         <Section
           title={t("机器人", "Bots")}
           desc={t(
-            "钉钉要企业内机器人且已开启 Stream 与发消息权限；飞书要自建应用开「长连接」与消息权限（卡片按钮还要开「卡片回调」）；QQ 要开放平台应用并订阅群 / 单聊事件。三者都走出站长连接，不需要公网地址。",
-            "DingTalk needs an enterprise bot with Stream and send permissions; Feishu needs a custom app with the long connection and message scopes (card callbacks for approval buttons); QQ needs an open-platform app subscribed to group/C2C events. All three connect outbound, so no public URL is needed.",
+            "钉钉要企业内机器人且已开启 Stream 与发消息权限；飞书要自建应用开「长连接」与消息权限（卡片按钮还要开「卡片回调」）；QQ 要开放平台应用并订阅群 / 单聊事件。",
+            "DingTalk needs an enterprise bot with Stream and send permissions; Feishu needs a custom app with the long connection and message scopes (card callbacks for approval buttons); QQ needs an open-platform app subscribed to group/C2C events.",
           )}
         >
           {data.bots.length === 0 ? (
@@ -854,17 +854,12 @@ function BotForm({
                 INTERACTION 对这类机器人是默认授予的，不存在「没授予」这一档）。
                 连不上就是普通连接失败、按退避重连并在卡片上写明原因；这里只需要
                 说清按钮不需要任何开通动作。 */}
-            {d.approve_in_chat && (
+            {d.approve_in_chat && draft.platform === "feishu" && (
               <div className="mt-1.5 rounded-md bg-amber-50 px-2 py-1.5 text-[10.5px] leading-relaxed text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
-                {draft.platform === "qq"
-                  ? t(
-                      "QQ 的消息按钮不需要在后台申请，开到所有机器人都能用；连不上时按断线重连并在卡片上写明原因。",
-                      "QQ message buttons need no console setup — they work for every bot. When the connection drops it reconnects and shows the reason on the card.",
-                    )
-                  : t(
-                      "飞书还需要在开发者后台开启「卡片回调」权限。没开通时按钮能显示但点了没有反应。",
-                      "Feishu also needs card callbacks enabled in the developer console. Without it buttons render but do nothing when clicked.",
-                    )}
+                {t(
+                  "飞书还需要在开发者后台开启「卡片回调」权限。没开通时按钮能显示但点了没有反应。",
+                  "Feishu also needs card callbacks enabled in the developer console. Without it buttons render but do nothing when clicked.",
+                )}
               </div>
             )}
           </div>

@@ -119,7 +119,7 @@ describe("DeploySettings", () => {
     fireEvent.click(screen.getByRole("button", { name: "删除版本 2.1.311" }));
     await waitFor(() => expect(deleteClaudeVersion).toHaveBeenCalledWith("2.1.311"));
     const opts = vi.mocked(askConfirm).mock.calls[0][0];
-    expect(opts.message).toContain("该版本目录会被移除");
+    expect(opts.message).toContain("该版本会被移除");
     expect(opts.message).not.toContain("先被结束");
   });
 
