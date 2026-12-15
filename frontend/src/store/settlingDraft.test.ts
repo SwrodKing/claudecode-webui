@@ -92,28 +92,57 @@ describe("settling：历史回放期间不下「这是新对话」的结论", ()
   });
 });
 
-describe("新对话页换工作区：草稿**不**跟着走", () => {
+describe("新对话页换工作区：胶囊带草稿走，侧栏「+」不带", () => {
   beforeEach(seed);
 
-  // `draftKeyFor` 的约定原话是「别让两个目录共用同一份草稿」。曾经照 DSH 的
-  // `selectWorkspace` 在这里 moveDraft 过——但 DSH 的空会话**有真实 id**，它搬的是
-  // 「同一个会话换归属」；我们没有 id，搬的就是「A 的草稿覆盖到 B」。
-  it("在 A 打了一半切到 B：B 的新对话页是空的，A 那份留在原处", async () => {
+  // 对齐 DSH 的 `selectWorkspace`：站在新对话页用胶囊换工作区时，当前草稿（正文+引用）
+  // 跟着带到目标工作区，源清空；目标原有正文被覆盖。侧栏「+」不传 `carryDraft`，
+  // 保持 `draftKeyFor` 的按工作区分桶（A 的字留在 A）。
+  it("胶囊换工作区（carryDraft）：正文带过去并清空源", async () => {
+    useAppStore.setState({ activeId: null, newChatDraft: true } as never);
+    writeDraft("ws:/w", "A 里打了一半的话");
+
+    await useAppStore.getState().startConversationIn("/b", { carryDraft: true });
+
+    expect(readDraft("ws:/b")).toBe("A 里打了一半的话");
+    expect(readDraft("ws:/w")).toBe("");
+  });
+
+  it("胶囊换工作区：源非空时覆盖目标原有的正文", async () => {
+    useAppStore.setState({ activeId: null, newChatDraft: true } as never);
+    writeDraft("ws:/w", "A 里打的");
+    writeDraft("ws:/b", "B 里原来打的");
+
+    await useAppStore.getState().startConversationIn("/b", { carryDraft: true });
+
+    expect(readDraft("ws:/b")).toBe("A 里打的");
+    expect(readDraft("ws:/w")).toBe("");
+  });
+
+  it("胶囊换工作区：源为空时目标原样不动", async () => {
+    useAppStore.setState({ activeId: null, newChatDraft: true } as never);
+    writeDraft("ws:/b", "B 里原来打的");
+
+    await useAppStore.getState().startConversationIn("/b", { carryDraft: true });
+
+    expect(readDraft("ws:/b")).toBe("B 里原来打的");
+  });
+
+  it("侧栏「+」（不传 carryDraft）：草稿不跟着走，A 那份留在原处", async () => {
     useAppStore.setState({ activeId: null, newChatDraft: true } as never);
     writeDraft("ws:/w", "A 里打了一半的话");
 
     await useAppStore.getState().startConversationIn("/b");
 
     expect(readDraft("ws:/b")).toBe("");
-    // 切回 A 时字还在——这正是分桶的意义。
     expect(readDraft("ws:/w")).toBe("A 里打了一半的话");
   });
 
   it("已经在一个有内容的对话里换工作区同样不动草稿", async () => {
-    useAppStore.setState({ activeId: "c1" } as never);
+    useAppStore.setState({ activeId: "c1", newChatDraft: false } as never);
     writeDraft("ws:/w", "新对话页残留的字");
 
-    await useAppStore.getState().startConversationIn("/b");
+    await useAppStore.getState().startConversationIn("/b", { carryDraft: true });
 
     expect(readDraft("ws:/w")).toBe("新对话页残留的字");
     expect(readDraft("ws:/b")).toBe("");

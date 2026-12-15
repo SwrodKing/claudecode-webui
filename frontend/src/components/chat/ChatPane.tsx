@@ -975,12 +975,14 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
           {newChat && (
             <div className="mb-2 flex flex-wrap items-center gap-1.5">
               {/* 换工作区 = 在该目录开一条新对话：只切当前工作区会让首条消息落到
-                  该目录最近的那条旧对话里，用户选了工作区却进了旧对话。 */}
+                  该目录最近的那条旧对话里，用户选了工作区却进了旧对话。
+                  `carryDraft`：站在新对话页上，当前草稿（正文/引用/附件）跟着带到
+                  目标工作区（对齐 DSH 的 `selectWorkspace`；正文覆盖目标、附件合并）。 */}
               <WorkspacePicker
                 workspaces={workspaces}
                 current={currentWorkspace}
                 disabled={starting}
-                onPick={(path) => void startConversationIn(path)}
+                onPick={(path) => void startConversationIn(path, { carryDraft: true })}
                 onAdd={onAddWorkspace}
               />
               {/* 模式与工作区并排：两者都是「这条对话怎么起」的参数，而且都在对话开始

@@ -40,7 +40,7 @@ import {
 import { localWorkFrom } from "../lib/localWork";
 import { capacityRestartNeeded, effortApply } from "../lib/providerForm";
 import { authorizeFnosDir, openFnosFileManager } from "../lib/fnos";
-import { draftKeyFor, dropDraft, moveDraft } from "../lib/drafts";
+import { carryDraft, draftKeyFor, dropDraft, moveDraft } from "../lib/drafts";
 import { dropDraftAttachments, moveDraftAttachments } from "../lib/draftAttachments";
 import {
   dropDraftAttachmentsOnServer,
@@ -549,8 +549,14 @@ interface AppState {
   addWorkspace: (path: string, open?: boolean) => Promise<boolean>;
   removeWorkspace: (path: string) => Promise<boolean>;
   renameWorkspace: (path: string, name: string) => Promise<boolean>;
-  /** 在指定工作区里新建一条对话（先切当前工作区，再创建；不打开旧对话）。 */
-  startConversationIn: (path: string) => Promise<void>;
+  /**
+   * 在指定工作区里新建一条对话（先切当前工作区，再创建；不打开旧对话）。
+   *
+   * `carryDraft` 只给**新对话页的工作区胶囊**传（对齐 DSH 的 `selectWorkspace`）：
+   * 站在新对话页时把当前草稿（正文+引用+附件）带到目标工作区，覆盖目标原有的
+   * 正文、合并附件。侧栏「+」新建不传——那是「换一个工作区开新对话」，不搬草稿。
+   */
+  startConversationIn: (path: string, opts?: { carryDraft?: boolean }) => Promise<void>;
   /** 在飞牛文件管理器里显示目录；失败走全局错误条。 */
   openWorkspaceInFiles: (path: string) => Promise<void>;
   browseDirs: (path: string, hidden: boolean) => Promise<FsPickListing>;
@@ -3243,22 +3249,22 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
-  startConversationIn: async (path) => {
+  startConversationIn: async (path, opts) => {
     const target = path || get().currentWorkspace;
     if (!target) {
       set({ error: "请先添加并选择一个授权目录" });
       return;
     }
     /**
-     * **草稿不跟着走**——`draftKeyFor` 那条约定的原话是「别让两个目录共用同一份
-     * 草稿」，换成另一件事说：新对话页按工作区分桶，就是为了让 A 里打了一半的字
-     * 不出现在 B 的新对话页上。
+     * 站在**新对话页**用工作区胶囊换工作区时，草稿跟着走（对齐 DSH 的
+     * `selectWorkspace`，`dsh-client-ui-conversation/src/client/apply.ts:367`）：
+     *   - 正文/引用：源非空就覆盖目标那份，源清空；源空则目标原样不动；
+     *   - 附件：合并（目标原有的留着，源的接在后面；同内容地址去重）；
+     *   - 只在「站在新对话页」时搬（`activeId === null`，草稿键是 `ws:<工作区>`）。
+     *     新对话页没有进程、没有在途提交，所以不必再判 busy。
      *
-     * 曾经照 DSH 的 `selectWorkspace` 在这里 `moveDraft` 过（它换工作区时会把草稿
-     * 连附件一起搬到新会话），但那不成立：DSH 的空会话**有真实 id**，它搬的是
-     * 「同一个会话换归属」；我们没有 id，搬的就是「A 的草稿覆盖到 B」——用户切回 A
-     * 一看，刚才打的话没了，而 B 里莫名多出一段不属于它的文字。
-     * 切走再切回来，两边各自的草稿都还在，这才是分桶该有的行为。
+     * 侧栏「+」（不传 `carryDraft`）不搬：那是「换一个工作区开新对话」，与
+     * `draftKeyFor` 的按工作区分桶一致——A 的字留在 A。
      */
     // 先切当前工作区，否则侧栏高亮和会话归属会跟新对话错位。
     if (target !== get().currentWorkspace) {
@@ -3268,9 +3274,25 @@ export const useAppStore = create<AppState>()((set, get) => ({
           method: "POST",
           body: JSON.stringify({ path: target }),
         });
+        // 搬迁的判据在 await 之后重新取：切工作区的往返期间用户可能已经进了
+        // 某条对话（`activeId` 不再是空），那时就不该搬草稿了。
+        const nextWorkspace = r.current ?? target;
+        const fromKey = draftKeyFor(get().activeId, get().currentWorkspace);
+        const toKey = draftKeyFor(null, nextWorkspace);
+        // **搬迁必须和 `set({ currentWorkspace })` 在同一个同步段里、且排在它前面**：
+        // Composer 的 `draftKey` 一变就会重读草稿（`useEffect([draftKey])`），先 set
+        // 再搬的话界面会先读到目标那份旧的（或空），搬完也不会再读一次。
+        if (opts?.carryDraft === true && get().activeId === null && fromKey !== toKey) {
+          // 正文/引用：源有内容就覆盖目标那份并清空源；源空不动目标。
+          carryDraft(fromKey, toKey);
+          // 附件：清单合并（目标原有的留着，源的接在后面，同内容地址去重）；
+          // 服务端引用账同步搬。
+          moveDraftAttachments(fromKey, toKey);
+          void rebindDraftAttachments(fromKey, toKey);
+        }
         set({
           workspaces: r.workspaces ?? [],
-          currentWorkspace: r.current ?? target,
+          currentWorkspace: nextWorkspace,
           workspaceRoot: r.root ?? get().workspaceRoot,
         });
       } catch (e) {

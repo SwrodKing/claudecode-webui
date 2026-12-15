@@ -85,6 +85,25 @@ describe("ChatPane 新对话布局", () => {
     expect(screen.getByRole("button", { name: "工作区" })).toBeInTheDocument();
   });
 
+  // 新对话页的工作区胶囊换工作区时带草稿走（对齐 DSH 的 `selectWorkspace`）：
+  // 与侧栏「+」同一个 `startConversationIn`，但必须带上 `carryDraft: true`。
+  it("工作区胶囊选另一个目录时带 carryDraft 调 startConversationIn", () => {
+    const startConversationIn = vi.fn(async () => {});
+    setup(null, []);
+    act(() => {
+      useAppStore.setState({
+        startConversationIn: startConversationIn as never,
+        workspaces: [
+          { path: "/data/ws", name: "ws", created_at: "2026-01-01T00:00:00Z" },
+          { path: "/data/other", name: "other", created_at: "2026-01-01T00:00:00Z" },
+        ] as never,
+      } as never);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "工作区" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /other/ }));
+    expect(startConversationIn).toHaveBeenCalledWith("/data/other", { carryDraft: true });
+  });
+
   // 居中看的是**标题**（和下面的输入框同一条中轴），不是「图标 + 标题」整体：
   // 只让整体居中的话标题会被左侧图标推右半个图标宽。右侧那块等宽空位就是补偿。
   it("口号标题在中轴上，图标贴在它左侧并留出等宽空位", () => {

@@ -389,12 +389,14 @@ src/
   回放一结束就切到贴底——打开一条旧对话时输入框先出现在最上面、再「啪」地掉到最下面
   （用户截图报过）。回放通常只有几十到一两百毫秒，那一跳比「先闪一下新对话页」刺眼。
   与 `starting` 分开：后者是「进程在起」（输入框禁用），这里是「内容还没到」。
-- **新对话页换工作区时草稿不跟着走**（`startConversationIn` 刻意不 `moveDraft`）：
-  `draftKeyFor` 的约定是「别让两个目录共用同一份草稿」，按 `ws:<目录>` 分桶就是为了
-  这个。A 里打了一半切到 B，B 的新对话页必须是空的，切回 A 时那份还在。
-  **别照 DSH 的 `selectWorkspace` 去搬**：它搬的是「同一个会话换归属」（DSH 的空会话
-  **有真实 id**），我们没有 id，搬的就是「A 的草稿覆盖到 B」——A 的字消失、B 里多出
-  一段不属于它的文字。实测踩过：切过去草稿整段跟过去，用户当场报「这样不对」。
+- **新对话页用胶囊换工作区时草稿跟着走**（`startConversationIn(path, { carryDraft: true })`，
+  对齐 DSH 的 `selectWorkspace`）：正文/引用用 `carryDraft` 搬到目标工作区（源非空就
+  **覆盖目标**那份并清空源，源空则目标不动），附件用 `moveDraftAttachments` **合并**
+  （目标原有的留着、源的接在后面，同内容地址去重）+ `rebindDraftAttachments` 搬服务端
+  引用账。只在**站在新对话页**（`activeId === null`）时搬——新对话页没有进程、没有在途
+  提交；侧栏工作区行的「+」不传 `carryDraft`，保持按工作区分桶（A 的字留在 A）。
+  搬迁必须和 `set({ currentWorkspace })` 同一个同步段、且排在它前面：Composer 的
+  `draftKey` 一变就重读草稿，先 set 再搬界面就读不到刚搬过去的那份。
   拿到 id 之后那次 `moveDraft(draftKeyFor(null, dir) → id)` 是另一件事（同一目录内
   键的迁移），那条要保留。
 - **新建对话页居中**（参照 DSH）：只要当前对话还没开始（`lib/newChat.ts` 的 `isNewChat`：

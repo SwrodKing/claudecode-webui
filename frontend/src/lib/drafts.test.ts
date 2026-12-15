@@ -3,6 +3,7 @@ import {
   DRAFT_MAX_AGE_MS,
   MAX_DRAFT_CHARS,
   MAX_DRAFT_ENTRIES,
+  carryDraft,
   draftKeyFor,
   dropDraft,
   moveDraft,
@@ -99,6 +100,28 @@ describe("drafts 过期与搬迁", () => {
     moveDraft("ws:/work", "uuid-1");
     expect(readDraft("uuid-1")).toBe("新的");
     expect(readDraft("ws:/work")).toBe("");
+  });
+
+  // 换工作区走 carryDraft：源有内容就覆盖目标那份（用户眼前那份不能丢），源清空。
+  it("carryDraft 源非空时覆盖目标并清空源", () => {
+    writeDraft("ws:/a", "A 里打的");
+    writeDraft("ws:/b", "B 里原来打的");
+    carryDraft("ws:/a", "ws:/b");
+    expect(readDraft("ws:/b")).toBe("A 里打的");
+    expect(readDraft("ws:/a")).toBe("");
+  });
+
+  it("carryDraft 源为空时目标原样不动", () => {
+    writeDraft("ws:/b", "B 里原来打的");
+    carryDraft("ws:/a", "ws:/b");
+    expect(readDraft("ws:/b")).toBe("B 里原来打的");
+  });
+
+  it("carryDraft 把引用一起带过去（含 blocks）", () => {
+    writeDraftContent("ws:/a", { text: "正文", quotes: ["引文"] });
+    carryDraft("ws:/a", "ws:/b");
+    expect(readDraftContent("ws:/b")).toEqual({ text: "正文", quotes: ["引文"] });
+    expect(readDraftContent("ws:/a")).toEqual({ text: "", quotes: [] });
   });
 
   it("dropDraft 只删这一条", () => {

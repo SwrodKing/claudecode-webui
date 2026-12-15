@@ -260,6 +260,20 @@ export function dropDraft(key: string): void {
   writeMap(map);
 }
 
+/** 取出一条草稿的落盘形状（清洗过），并把原键删掉；没有这一条返回 null。 */
+function takeDraft(map: DraftMap, key: string, now: number): DraftEntry | null {
+  const entry = map[key];
+  if (!entry) return null;
+  delete map[key];
+  // 原样搬（含 `blocks`）：混排位置不能丢。
+  const quotes = cleanQuotes(entry.quotes);
+  const blocks = cleanBlocks(entry.blocks);
+  const moved: DraftEntry = { text: entry.text, at: now };
+  if (quotes.length > 0) moved.quotes = quotes;
+  if (blocks !== undefined) moved.blocks = blocks;
+  return moved;
+}
+
 /**
  * moveDraft 把草稿从一个键搬到另一个键。
  *
@@ -270,17 +284,24 @@ export function dropDraft(key: string): void {
 export function moveDraft(from: string, to: string, now: number = Date.now()): void {
   if (!from || !to || from === to) return;
   const map = readMap();
-  const entry = map[from];
-  if (!entry) return;
-  delete map[from];
-  if (!(to in map)) {
-    // 原样搬（含 `blocks`）：新对话落到真实 id 之后，混排位置不能丢。
-    const quotes = cleanQuotes(entry.quotes);
-    const blocks = cleanBlocks(entry.blocks);
-    const moved: DraftEntry = { text: entry.text, at: now };
-    if (quotes.length > 0) moved.quotes = quotes;
-    if (blocks !== undefined) moved.blocks = blocks;
-    map[to] = moved;
-  }
+  const moved = takeDraft(map, from, now);
+  if (!moved) return;
+  if (!(to in map)) map[to] = moved;
+  writeMap(pruneDraftMap(map, now));
+}
+
+/**
+ * carryDraft 把草稿从一个键带到另一个键，**源有内容就覆盖目标那份**。
+ *
+ * 用在「新对话页换工作区」（对齐 DSH 的 `selectWorkspace`）：源有正文/引用时
+ * 原样写进目标并清空源；源为空时目标原样不动（不清空目标、也不写空草稿）。
+ * 与 `moveDraft` 的唯一差别是目标已有草稿时谁留下：这里源赢（用户眼前那份不能丢）。
+ */
+export function carryDraft(from: string, to: string, now: number = Date.now()): void {
+  if (!from || !to || from === to) return;
+  const map = readMap();
+  const moved = takeDraft(map, from, now);
+  if (!moved) return;
+  map[to] = moved;
   writeMap(pruneDraftMap(map, now));
 }
