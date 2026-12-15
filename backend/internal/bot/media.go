@@ -75,6 +75,8 @@ type Media struct {
 	// MessageID / FileKey 是飞书取资源文件的两个路径参数。
 	MessageID string
 	FileKey   string
+	// FileID 是 Telegram 的文件标识：要先 getFile 换 file_path，再下载（见 telegram.go）。
+	FileID string
 	// RobotCode 是钉钉的机器人编码（`messageFiles/download` 的必填参数）。
 	//
 	// 取消息体里的 `robotCode` 而不是一律用 AppID：平台按它核对
@@ -234,10 +236,18 @@ func humanBytes(n int) string {
 // **用 LimitReader 而不是先看 Content-Length**：后者可能没有、也可能撒谎，而多读
 // 一个字节就能判定「超了」。超限时返回 ErrMediaTooLarge，由调用方折成一句提示。
 func downloadMedia(ctx context.Context, rawURL string, headers map[string]string, limit int) ([]byte, string, error) {
+	return downloadMediaWith(ctx, inboundHTTP, rawURL, headers, limit)
+}
+
+// downloadMediaWith 与 downloadMedia 相同，但允许指定客户端。
+//
+// Telegram 的媒体链接是 `api.telegram.org/file/bot<token>/...`：与发消息同一个
+// 域名，必须走设置里的代理（见 telegramHTTP）。其它平台沿用 inboundHTTP。
+func downloadMediaWith(ctx context.Context, client *http.Client, rawURL string, headers map[string]string, limit int) ([]byte, string, error) {
 	if limit <= 0 {
 		limit = MaxInboundTotalBytes
 	}
-	resp, err := doRetry(ctx, inboundHTTP, func(ctx context.Context) (*http.Request, error) {
+	resp, err := doRetry(ctx, client, func(ctx context.Context) (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 		if err != nil {
 			return nil, err

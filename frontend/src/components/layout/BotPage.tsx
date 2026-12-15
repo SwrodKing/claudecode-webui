@@ -44,6 +44,7 @@ const PLATFORM_LABEL: Record<string, { zh: string; en: string }> = {
   dingtalk: { zh: "钉钉", en: "DingTalk" },
   lark: { zh: "飞书", en: "Lark" },
   qq: { zh: "QQ", en: "QQ" },
+  telegram: { zh: "Telegram", en: "Telegram" },
 };
 
 /** 飞书两个域名：国内版与国际版是两套 AppID / 密钥，所以逐机器人选。 */
@@ -52,7 +53,7 @@ const LARK_DOMAINS: Record<string, { zh: string; en: string }> = {
   lark: { zh: "Lark（open.larksuite.com）", en: "Lark (open.larksuite.com)" },
 };
 
-/** 平台的 id / 密钥在后台叫什么：三个平台三套叫法，混着写会让人填错框。 */
+/** 平台的 id / 密钥在后台叫什么：各平台叫法不同，混着写会让人填错框。 */
 function platformFields(platform: string, t: (zh: string, en: string) => string) {
   switch (platform) {
     case "qq":
@@ -60,18 +61,33 @@ function platformFields(platform: string, t: (zh: string, en: string) => string)
         appIdLabel: t("AppID", "AppID"),
         appIdPlaceholder: "102xxxxxx",
         secretLabel: t("AppSecret", "AppSecret"),
+        secretPlaceholder: "",
+        // Telegram 只有一整串 Bot Token，界面上不拆成「ID + 密钥」两个框。
+        singleToken: false,
       };
     case "lark":
       return {
         appIdLabel: t("App ID", "App ID"),
         appIdPlaceholder: "cli_xxxxxxxxxxxx",
         secretLabel: t("App Secret", "App Secret"),
+        secretPlaceholder: "",
+        singleToken: false,
+      };
+    case "telegram":
+      return {
+        appIdLabel: "",
+        appIdPlaceholder: "",
+        secretLabel: t("Bot Token", "Bot Token"),
+        secretPlaceholder: "123456789:ABCdef…",
+        singleToken: true,
       };
     default:
       return {
         appIdLabel: t("clientId / AppKey", "clientId / AppKey"),
         appIdPlaceholder: "dingxxxxxx",
         secretLabel: t("clientSecret / AppSecret", "clientSecret / AppSecret"),
+        secretPlaceholder: "",
+        singleToken: false,
       };
   }
 }
@@ -100,7 +116,7 @@ function supportsActionsOf(platform: string, bots: BotInfo[], editID: string | n
 }
 
 /** 新建时的静态兜底表（与 backend 的 ActionAdapter 实现保持一致）。 */
-const PLATFORMS_WITH_ACTIONS = new Set(["lark", "qq"]);
+const PLATFORMS_WITH_ACTIONS = new Set(["lark", "qq", "telegram"]);
 
 const STATE_LABEL: Record<string, { zh: string; en: string }> = {
   online: { zh: "已连接", en: "Connected" },
@@ -284,8 +300,8 @@ export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpe
         <Section
           title={t("机器人", "Bots")}
           desc={t(
-            "钉钉要企业内机器人且已开启 Stream 与发消息权限；飞书要自建应用开「长连接」与消息权限（卡片按钮还要开「卡片回调」）；QQ 要开放平台应用并订阅群 / 单聊事件。",
-            "DingTalk needs an enterprise bot with Stream and send permissions; Feishu needs a custom app with the long connection and message scopes (card callbacks for approval buttons); QQ needs an open-platform app subscribed to group/C2C events.",
+            "钉钉要企业内机器人且已开启 Stream 与发消息权限；飞书要自建应用开「长连接」与消息权限（卡片按钮还要开「卡片回调」）；QQ 要开放平台应用并订阅群 / 单聊事件；Telegram 在 @BotFather 建一个机器人拿 Bot Token（国内网络需先在「设置 → 代理」配好代理）。",
+            "DingTalk needs an enterprise bot with Stream and send permissions; Feishu needs a custom app with the long connection and message scopes (card callbacks for approval buttons); QQ needs an open-platform app subscribed to group/C2C events; Telegram only needs a Bot Token from @BotFather (configure a proxy under Settings → Proxy first if api.telegram.org is unreachable).",
           )}
         >
           {data.bots.length === 0 ? (
@@ -375,7 +391,15 @@ export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpe
               variant="primary"
               size="sm"
               onClick={() => void submit()}
-              disabled={busy || !editing?.label.trim() || !editing?.app_id.trim() || (!editID && !editing?.secret.trim())}
+              disabled={
+                busy ||
+                !editing?.label.trim() ||
+                // Telegram 只有一个 Bot Token 框（没有 AppID）：新建时 token 必填，
+                // 编辑时留空 = 不改。其它平台 AppID 必填。
+                (editing?.platform === "telegram"
+                  ? !editID && !editing?.secret.trim()
+                  : !editing?.app_id.trim() || (!editID && !editing?.secret.trim()))
+              }
             >
               {t("保存", "Save")}
             </Button>
@@ -690,16 +714,20 @@ function BotForm({
           />
         </label>
       )}
-      <label className="block">
-        <span className="mb-1 block text-[11px] text-muted">{fields.appIdLabel}</span>
-        <input
-          {...NO_AUTOFILL}
-          className={`${SETTINGS_INPUT} w-full font-mono`}
-          value={draft.app_id}
-          onChange={(e) => set({ app_id: e.target.value })}
-          placeholder={fields.appIdPlaceholder}
-        />
-      </label>
+      {/* Telegram 只有一整串 Bot Token（`123456:ABC…`），不拆成两个框：
+          拆开让用户填「哪段是 AppID」只会填错。后端保存时会把它拆成 AppID + Secret。 */}
+      {!fields.singleToken && (
+        <label className="block">
+          <span className="mb-1 block text-[11px] text-muted">{fields.appIdLabel}</span>
+          <input
+            {...NO_AUTOFILL}
+            className={`${SETTINGS_INPUT} w-full font-mono`}
+            value={draft.app_id}
+            onChange={(e) => set({ app_id: e.target.value })}
+            placeholder={fields.appIdPlaceholder}
+          />
+        </label>
+      )}
       <label className="block">
         <span className="mb-1 block text-[11px] text-muted">{fields.secretLabel}</span>
         <input
@@ -708,7 +736,7 @@ function BotForm({
           className={`${SETTINGS_INPUT} w-full font-mono`}
           value={draft.secret}
           onChange={(e) => set({ secret: e.target.value })}
-          placeholder={editing ? t("留空则不修改", "Leave blank to keep") : ""}
+          placeholder={editing ? t("留空则不修改", "Leave blank to keep") : fields.secretPlaceholder}
         />
       </label>
 

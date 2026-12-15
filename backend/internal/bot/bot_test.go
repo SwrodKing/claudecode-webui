@@ -186,7 +186,7 @@ func TestStoreRejectsUnknownPlatformAndLongLabel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Add(Bot{ID: "x", Platform: "telegram", Label: "t", AppID: "a", Secret: "s"}); err == nil {
+	if _, err := s.Add(Bot{ID: "x", Platform: "slack", Label: "t", AppID: "a", Secret: "s"}); err == nil {
 		t.Fatal("未知平台应当拒绝")
 	}
 	long := strings.Repeat("名", MaxLabelLen+1)

@@ -395,4 +395,47 @@ describe("BOT 页 · 审批权限提示", () => {
     expect(within(dialog).queryByText(/不需要在后台申请/)).toBeNull();
     expect(within(dialog).queryByText(/卡片回调/)).toBeNull();
   });
+
+  it("Telegram：表单只有一个 Bot Token 框（没有 AppID），提交时 token 走 secret", async () => {
+    vi.mocked(apiFetch).mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/bots" && init?.method === "POST") {
+        return {
+          id: "new", platform: "telegram", label: "TG", app_id: "123456",
+          secret_set: true, enabled: true, state: "offline", defaults: {}, bindings: [],
+          supports_actions: true,
+        };
+      }
+      if (path === "/api/bots") return { bots: [], platforms: ["dingtalk", "telegram"] };
+      return {};
+    });
+    render(<BotPage onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "添加" }));
+    const dialog = await screen.findByRole("dialog", { name: "添加机器人" });
+
+    // 平台下拉里有 Telegram。
+    fireEvent.click(within(dialog).getByRole("button", { name: "平台" }));
+    fireEvent.click(await screen.findByRole("option", { name: "Telegram" }));
+
+    // 只有一个 Token 框：没有 AppID 输入框（占位符是钉钉那套）。
+    expect(within(dialog).queryByPlaceholderText("dingxxxxxx")).toBeNull();
+    fireEvent.change(within(dialog).getByPlaceholderText("运维群机器人"), { target: { value: "TG 机器人" } });
+    fireEvent.change(within(dialog).getByPlaceholderText("123456789:ABCdef…"), {
+      target: { value: "123456:ABC-DEF" },
+    });
+    // 填了 token 就能保存（不要求 AppID）。
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenCalledWith(
+        "/api/bots",
+        expect.objectContaining({ method: "POST", body: expect.stringContaining("123456:ABC-DEF") }),
+      ),
+    );
+    const body = String(
+      vi.mocked(apiFetch).mock.calls.find(([p, i]) => p === "/api/bots" && i?.method === "POST")?.[1]?.body,
+    );
+    const parsed = JSON.parse(body);
+    expect(parsed.platform).toBe("telegram");
+    expect(parsed.secret).toBe("123456:ABC-DEF");
+  });
 });

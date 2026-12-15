@@ -27,10 +27,12 @@ const (
 	PlatformQQ       = "qq"
 	// PlatformLark 是飞书 / Lark（同一个平台的两个域名，见 Bot.Domain）。
 	PlatformLark = "lark"
+	// PlatformTelegram 是 Telegram 官方 Bot API（非 MTProto，见 telegram.go）。
+	PlatformTelegram = "telegram"
 )
 
 // 平台顺序（界面上的卡片顺序）；未知平台不展示。
-var Platforms = []string{PlatformDingtalk, PlatformLark, PlatformQQ}
+var Platforms = []string{PlatformDingtalk, PlatformLark, PlatformQQ, PlatformTelegram}
 
 // State 是一条绑定的连线状态。
 const (
@@ -345,6 +347,9 @@ func (s *Store) FindByConversation(convID string) (Bot, Binding, bool) {
 func (s *Store) Add(b Bot) (Bot, error) {
 	b.Defaults = normalizeDefaults(b.Defaults)
 	b.Domain = normalizeDomain(b.Platform, b.Domain)
+	// Telegram 的「Bot Token」是一整串 `<bot_id>:<secret>`，保存前拆成 AppID + Secret
+	// （见 normalizeTelegramToken）。其它平台原样不动。
+	normalizeTelegramToken(&b)
 	if err := validateBot(&b); err != nil {
 		return Bot{}, err
 	}
@@ -385,13 +390,20 @@ func (s *Store) Update(id string, next Bot) (Bot, error) {
 	}
 	cur := cloneBot(s.cfg.Bots[idx])
 	cur.Label = strings.TrimSpace(next.Label)
-	cur.AppID = strings.TrimSpace(next.AppID)
+	// Telegram 界面上只有「Bot Token」一个框：编辑时留空 = 不改 token，这时 next.AppID
+	// 也是空的，**不能拿它把已存的 bot id 抹掉**（抹掉之后 validateBot 会报
+	// 「请填写 AppID」，而用户明明什么都没动）。其它平台保持原样：空 AppID 是错误。
+	if strings.TrimSpace(next.AppID) != "" || cur.Platform != PlatformTelegram {
+		cur.AppID = strings.TrimSpace(next.AppID)
+	}
 	if strings.TrimSpace(next.Secret) != "" {
 		cur.Secret = strings.TrimSpace(next.Secret)
 	}
 	cur.Domain = normalizeDomain(cur.Platform, next.Domain)
 	cur.Enabled = next.Enabled
 	cur.Defaults = normalizeDefaults(next.Defaults)
+	// 编辑时重新粘一整串 token 同样要拆（见 normalizeTelegramToken）。
+	normalizeTelegramToken(&cur)
 	if err := validateBot(&cur); err != nil {
 		return Bot{}, err
 	}
@@ -767,17 +779,23 @@ func validateBot(b *Bot) error {
 		return fmt.Errorf("bot: 名称最多 %d 个字符", MaxLabelLen)
 	}
 	switch b.Platform {
-	case PlatformDingtalk, PlatformQQ, PlatformLark:
+	case PlatformDingtalk, PlatformQQ, PlatformLark, PlatformTelegram:
 	default:
 		return fmt.Errorf("bot: 不支持的平台 %q", b.Platform)
 	}
 	if b.AppID == "" {
+		if b.Platform == PlatformTelegram {
+			return errors.New("bot: 请填写 Bot Token（@BotFather 给的整串 123456:ABC…）")
+		}
 		return errors.New("bot: 请填写 AppID / clientId")
 	}
 	if len(b.AppID) > MaxAppIDLen {
 		return errors.New("bot: AppID 太长")
 	}
 	if b.Secret == "" {
+		if b.Platform == PlatformTelegram {
+			return errors.New("bot: 请填写 Bot Token（@BotFather 给的整串 123456:ABC…）")
+		}
 		return errors.New("bot: 请填写 AppSecret / clientSecret")
 	}
 	if len(b.Secret) > MaxSecretLen {

@@ -372,6 +372,75 @@
   空值的标签也要跟着模型选择变：模型跟随时写「跟随设置里的默认（当前档）」，
   自己选模型时才是「默认」。
 
+## Telegram（Bot API，非 MTProto）
+
+- **没有长连接**：收消息靠 `getUpdates` 长轮询（我们发一个挂住的 HTTPS 请求），
+  与钉钉 / 飞书 / QQ 的 WebSocket 是两种形态。对 supervisor 的契约不变（`Run` 阻塞
+  到断开），只是断开换成了网络错误。**别把轮询改成 Webhook**：NAS 部署没有稳定
+  公网 HTTPS 入口，webhook 只认 443/80/88/8443 且要有效证书；两种方式互斥。
+- **代理复用全局那一份**（`bot.SetProxySource` → `proxy.go`）。`api.telegram.org`
+  国内基本不可达，而收（getUpdates）与发（sendMessage / getFile）是同一个域名，
+  一套代理就够，**不做逐机器人配置**。三个 Go 客户端细节：
+  - **强制 HTTP/1.1 要连 `TLSClientConfig.NextProtos` 一起改**。只设
+    `ForceAttemptHTTP2 = false` 不够——`http.DefaultTransport.Clone()` 会顺手把
+    `TLSClientConfig.NextProtos` 初始化成 `[h2 http/1.1]`，于是 TLS 握手仍然协商成
+    h2，而客户端按 HTTP/1 读响应，读到的就是 h2 的 SETTINGS 帧
+    （`\x00\x00\x12\x04…`）→ `net/http: HTTP/1.x transport connection broken:
+    malformed HTTP response`。BOT 页上那条报错里**还能看到整串 Bot Token**（token
+    在 URL 里，`*url.Error` 把 URL 带出来了）。修复是显式写
+    `tr.TLSClientConfig.NextProtos = []string{"http/1.1"}`。
+    回归：`TestProxyTransportNegotiatesHTTP1`（起一个 `EnableHTTP2 = true` 的
+    httptest 服务端，客户端还把 h2 报上去就会当场 malformed）。
+  - 为什么还要 HTTP/1.1：挂 50 秒的长轮询走 HTTP/2 多路复用时代理一断会把同连接上
+    的其它请求一起打断；
+  - `ResponseHeaderTimeout = 60s` 兜「代理半死」：`Client.Timeout` 会把正常的
+    长轮询也砍掉，不能用来管挂起的请求。
+- **出站错误必须洗掉 Bot Token**（`scrubTelegramToken`）。token 就在
+  `https://api.telegram.org/bot<token>/getMe` 的 URL 里，`*url.Error.Error()` 会把
+  整串带出来，而这个错误会进 `LastError` 并**原样显示在 BOT 页**——实测截图里能看到
+  整串 `bot<id>:<secret>`。按「密钥绝不回传浏览器」那条规矩（见 public.go），
+  错误在离开适配器之前就要把 token 换成 `***`；包装成 `scrubError` 保留错误链
+  （`errors.Is(err, ErrAuth)` 仍要能认）。回归：`TestTelegramErrorScrubsToken`、
+  `TestTelegramTransportErrorScrubsToken`。
+- **`callback_data` 上限 64 字节**：SessionID（36 字符 UUID）加 RequestID 直接塞
+  JSON 必然超。所以按钮上只带一个 17 字节的短 token，真载荷在服务端映射表
+  （`tgCallbacks`，有界 1024 条、进程内）——与 QQ 的 `qqSeqs` 同一个取舍。
+  回归：`TestTelegramCallbackDataFits64Bytes`。
+- **认不出的 callback_data 绝不猜结论**：映射表里没有就是「不是我们发的按钮」，
+  只回执不 `onAction`（猜错就是把来历不明的点击当成真实授权）。
+- **`answerCallbackQuery` 必须在 10 秒内回**，否则客户端一直转圈。先回执再处理
+  （回执在 goroutine 里），与飞书 / QQ 同一条教训。
+- **HTML 解析失败要退回纯文本重发**（`isTelegramParseError`）：模型输出里带怪东西
+  时 Telegram 直接 400 拒收整条消息。不退回的话症状是「模型答完了、机器人没反应」。
+  渲染也只做转义 + 代码块 / 行内代码 / 加粗——MarkdownV2 对未转义字符直接拒收。
+- **贴纸 / 语音 / 视频折成一句占位文案**让这一轮照常跑起来（`telegramPlaceholderOf`）：
+  返回空串会被当成「没有内容」丢掉，「发了贴纸机器人一声不吭」就是这么来的。
+  纯图片消息（Text 空、Photo 非空）**必须能进对话**，图片取 `photo[]` 最大的那个。
+- **token 是一整串 `<bot_id>:<secret>`**，界面上只有一个「Bot Token」框。Store 在
+  Add / Update 时拆成 AppID + Secret（`normalizeTelegramToken`）；编辑时留空 =
+  不改 token，这时 `next.AppID` 是空的，**不能拿它把已存的 bot id 抹掉**（其它
+  平台保持原样：空 AppID 是错误）。回归：`TestTelegramUpdateKeepsIDWhenTokenBlank`。
+- **429（retry_after）不是断线**：等完接着轮询，不返回错误（返回的话 supervisor
+  会把状态条闪成「连接中」再重连）。401/403 显式包 `ErrAuth`（`telegramCall`），
+  supervisor 见到就不再重连。
+- **发送也会撞 429**：`telegramCall` 外层对 `tgAPIError{Code:429}` 等 `retry_after`
+  后重试（最多 3 次）。被限流说明平台没受理这条请求，重发不会造成重复消息——
+  单聊约 1 msg/s，`supervisor.sendReply` 会把长回答切段连发，很容易撞上。
+  等待用 `sleepCtx`（ctx 取消能打断），上限 60 秒。回归：`TestTelegramSendRetriesOn429`、
+  `TestTelegramSendGivesUpAfterRetries`、`TestTelegramCall429RespectsContext`。
+- **截断按 UTF-16 code unit 算，不是 rune**（`telegramClip` / `utf16Len` /
+  `truncateUTF16`）。Telegram 的 4096 上限与 JS `String.length` 同口径，一个 emoji
+  占 2 个单元。按 rune 数会少算一半——emoji 多的长回复被平台拒成 `MESSAGE_TOO_LONG`，
+  整条发不出去。截断按 rune 边界切（不劈代理对）。回归：`TestTelegramClipCountsUTF16`。
+- **频道（chat.type=channel）不处理**：它不是聊天，投进对话没有意义。
+- **`allowed_updates` 只订 `message` + `callback_query`**：不订的话 reaction /
+  chat_member 之类的噪音会把队列塞满。
+- **`reply_parameters` 只认纯数字的 replyTo**（消息 id），不是数字就不带。
+- **提问卡片（`AskUserQuestion`）只支持单选**：多选题 / 多题 / 选项超过 5 个时
+  `supervisor.cardFor` 返回 false，退回一句话「请到 Web 端处理」。按钮表达不了
+  「选多个」——这是产品取舍（飞书 / QQ / Telegram 一样），不是 Telegram 适配器的问题。
+  实测（22:20 那次）用户问的多选题就是这样「没发卡片」。
+
 ## 侧栏那行的「机器人对话」标记
 
 - **标记是反查现算的，不存 `conversations.json`**（`gateway.botChatOrigins`）：判据本来

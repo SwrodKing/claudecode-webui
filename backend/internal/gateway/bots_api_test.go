@@ -124,7 +124,7 @@ func TestBotsCRUD(t *testing.T) {
 	}
 
 	// 平台不认识。
-	if rec := f.do(t, http.MethodPost, "/api/bots", map[string]any{"platform": "telegram", "label": "x", "app_id": "a", "secret": "s"}); rec.Code != http.StatusBadRequest {
+	if rec := f.do(t, http.MethodPost, "/api/bots", map[string]any{"platform": "slack", "label": "x", "app_id": "a", "secret": "s"}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("未知平台 code = %d", rec.Code)
 	}
 

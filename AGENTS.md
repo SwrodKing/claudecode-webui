@@ -125,7 +125,7 @@
 | [shortcuts.md](docs/pitfalls/shortcuts.md) | 应用级快捷键 4.26 |
 | [sandbox.md](docs/pitfalls/sandbox.md) | 命令沙箱与权限档位 4.27 |
 | [office-preview.md](docs/pitfalls/office-preview.md) | Office 预览（引擎 / 内置解析器）4.28 |
-| [bots.md](docs/pitfalls/bots.md) | IM 机器人（钉钉 Stream / 飞书长连接 / QQ 网关长连接、凭据错误判定、IM 侧审批、入站图片与文件、BOT 页展示） |
+| [bots.md](docs/pitfalls/bots.md) | IM 机器人（钉钉 Stream / 飞书长连接 / QQ 网关长连接 / Telegram 长轮询、凭据错误判定、IM 侧审批、入站图片与文件、BOT 页展示） |
 
 前端侧的 41 条规则按主题拆在 [frontend/docs/pitfalls/](frontend/docs/pitfalls/)（8 份文件），
 索引表在 [frontend/AGENTS.md](frontend/AGENTS.md) 第 2 节。**改到前端哪个域就读哪份**，别只看这一张表。
@@ -234,17 +234,23 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       部署下无解，12 个条目已整组移除）。判定规则见坑库 search-browser-oauth。
 - [ ] 碰了 IM 机器人（`internal/bot`）？三个平台的长连接**不是同一种协议**：钉钉 Stream
       与 QQ 是「文本帧 + JSON」，飞书是**二进制帧上的 protobuf**（`pbbp2.go`，字段号写错
-      不报错、只是收不到消息）。新平台若也发二进制帧，别套 `keepAlive`（它发的是
-      RFC 6455 控制帧，飞书回的是应用层 control 帧，套上去只会无限重连）。
+      不报错、只是收不到消息）。**Telegram 根本没有长连接**——它是 `getUpdates`
+      长轮询（HTTPS 请求挂着），别把它当第四个 WebSocket 平台接。新平台若也发
+      二进制帧，别套 `keepAlive`（它发的是 RFC 6455 控制帧，飞书回的是应用层 control
+      帧，套上去只会无限重连）。
       凭据被拒必须**显式包 `ErrAuth`**，别让 supervisor 去猜错误文本（见坑库 bots.md）。
       **IM 侧审批**：群聊永远只提醒、不发按钮（任何人点一下就是一次真实授权）；
       回包必须走 `session.ReplyPermission`（抢占 + `permission.resolved` 广播）；
       按钮的 value 跟着卡片走，所以回包前要核对「这张卡是为这个聊天发的」。
-      **入站媒体**：解析层只记描述（`downloadCode` / `url` / `fileKey`），字节在读循环
-      之外取（`Supervisor.fetchAttachments` → 适配器的 `Fetcher`）；纯媒体消息
+      **入站媒体**：解析层只记描述（`downloadCode` / `url` / `fileKey` / `file_id`），
+      字节在读循环之外取（`Supervisor.fetchAttachments` → 适配器的 `Fetcher`）；纯媒体消息
       （`Text` 空、`Media` 非空）必须能进对话，取不到的那几条要折成一句人话追加在
       正文后面，**不能静默跳过**。投递走 `PromptWithAttachments` 而不是
       `sess.Prompt(text)`，`prompt.echo` 也要带图片（见坑库 bots.md）。
+      **Telegram 独有的四处**：`callback_data` 只有 64 字节（按钮上放短 token +
+      服务端映射表）；429 的 `retry_after` 是「等一下」不是断线（轮询与发送都要等）；
+      长度上限按 **UTF-16 code unit** 算不是 rune（emoji 占 2 个）；`api.telegram.org`
+      走全局代理（`bot.SetProxySource`，见 `bot/proxy.go`）。
 - [ ] 流式路径是否仍满足「替换而非追加」？
 - [ ] 碰了「打开 / 新建对话」？**新对话页是草稿态**（`createSession` 不 spawn、无 id，
       首条消息才 `materializeNewChat`）。别把 `createSession` 当成「立刻起进程」用；

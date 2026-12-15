@@ -215,6 +215,9 @@ func main() {
 	plugin.SetProxySource(proxyNow)
 	// 沙箱依赖（bwrap）的下载同样是面板自己的出站请求。
 	sandboxbin.SetProxySource(proxyNow)
+	// IM 机器人里的 Telegram 适配器：`api.telegram.org` 国内不可达，收与发都是同一个
+	// 域名，复用全局代理（钉钉 / 飞书 / QQ 是境内平台，不受它影响，见 bot/proxy.go）。
+	bot.SetProxySource(proxyNow)
 
 	// 命令沙箱依赖：bwrap 由本应用托管（装在数据目录下），也可以来自系统 PATH。
 	// 启动时探测一次——**没有就自动把沙箱关掉**：缺 bwrap 时 claude 会直接拒绝
