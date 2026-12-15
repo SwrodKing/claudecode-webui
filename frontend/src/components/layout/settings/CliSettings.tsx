@@ -561,6 +561,32 @@ export function CliSettings() {
             onChange={(next) => void save({ commit_attribution: next === "on" })}
           />
         </SettingRow>
+
+        {/* 非必要流量开关排在整页最末：与提交署名同一性质——只是把一个 CLI 开关
+            做成设置项，改完只影响新会话。但方向相反：默认「拦截」（注入
+            `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`），「允许」才不注入——
+            NAS 部署下这些请求本来一个都发不出去，拦掉是更合理的默认。
+            说明点到为止：只讲那条真实存在的代价（部分插件装不了，想装再允许），
+            其余被挡的功能（更新检查、遥测）对本部署本来就不生效，写进去只是噪音。 */}
+        <SettingRow
+          title={t("非必要流量", "Nonessential traffic")}
+          desc={t(
+            "拦截 CLI 除模型对话外的联网请求。代价：部分插件会因下载被拦而装不上，需要时选「允许」；只对新建会话生效。",
+            "Blocks the CLI's non-model network requests. Trade-off: some plugins fail to install because their download is blocked — choose “Allow” when needed. Applies to new sessions.",
+          )}
+        >
+          <Select
+            variant="pill"
+            ariaLabel={t("非必要流量", "Nonessential traffic")}
+            value={settings?.nonessential_traffic_allowed ? "allowed" : "blocked"}
+            options={[
+              { value: "blocked", label: t("拦截", "Blocked") },
+              { value: "allowed", label: t("允许", "Allowed") },
+            ]}
+            menuWidth={140}
+            onChange={(next) => void save({ nonessential_traffic_allowed: next === "allowed" })}
+          />
+        </SettingRow>
       </SettingRows>
 
       <BashPrefixDialog

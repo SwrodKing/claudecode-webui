@@ -144,6 +144,18 @@ func ValidIdleMinutes(m int) bool { return m >= MinIdleMinutes && m <= MaxIdleMi
 // 是模型自己写进正文的，CLI 没有对应开关，只能靠 CLAUDE.md / 提示词约束。
 const DefaultCommitAttribution = false
 
+// NonessentialTrafficAllowed 是「允许 CLI 非必要流量」的开关（默认关闭 = 拦截）。
+//
+// 关（默认）= 注入 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`，CLI 关掉除模型请求
+// 外的全部联网：自动更新、遥测上报、官方插件目录（claude.ai CDN）下载、文件上传等。
+// 对本项目的部署几乎无代价——自动更新本来就不归 CLI 管（版本由「设置 → 部署」托管），
+// 遥测在非 first-party 端点上本来发不出去；**唯一的代价是官方目录一键装插件**
+// （走 claude.ai CDN 的压缩包被拒），git 源市场与 `plugin list --available` 实测不受影响。
+//
+// 默认关（拦截）：NAS 部署下这些请求本来就一个都发不出去、或发的都是没用的，
+// 拦掉是更合理的默认；想装官方目录插件的用户再显式打开。
+const DefaultNonessentialTrafficAllowed = false
+
 // 转录保留期（天）：claude 自己的 `cleanupPeriodDays`，由它按转录文件的 mtime
 // 清理旧对话。
 //
@@ -724,6 +736,11 @@ type Settings struct {
 	// settings.json（后者管终端裸跑的 claude），所以改完对新建会话生效。
 	CommitAttribution *bool `json:"commit_attribution,omitempty"`
 
+	// NonessentialTrafficAllowed 是「允许 CLI 非必要流量」的开关
+	// （见 DefaultNonessentialTrafficAllowed）。普通 bool：它没有「老配置缺失」的
+	// 语义问题——老配置按默认（关）处理，恰好就是期望值。
+	NonessentialTrafficAllowed bool `json:"nonessential_traffic_allowed,omitempty"`
+
 	// TCP 直连访问：默认关闭，端口默认 3141。开启后必须登录（访问密码，无用户名），
 	// 密码只存 PBKDF2 摘要、绝不落明文；unix socket（前置网关）不校验这个密码。
 	TCPEnabled      bool   `json:"tcp_enabled"`
@@ -822,6 +839,10 @@ type Public struct {
 	// CommitAttribution 是提交 / PR 的署名开关（永远给出确定的布尔值，不是指针）。
 	CommitAttribution bool `json:"commit_attribution"`
 
+	// NonessentialTrafficAllowed 是「允许 CLI 非必要流量」的开关（永远给出确定的
+	// 布尔值，不是指针）。
+	NonessentialTrafficAllowed bool `json:"nonessential_traffic_allowed"`
+
 	SearchBaseURL    string `json:"search_base_url"`
 	SearchAPIKeySet  bool   `json:"search_api_key_set"`
 	SearchAPIKeyMask string `json:"search_api_key_masked"`
@@ -905,6 +926,8 @@ type Patch struct {
 	CleanupPeriodDays *int `json:"cleanup_period_days"`
 	// CommitAttribution 是提交 / PR 的署名开关；nil = 不改。
 	CommitAttribution *bool `json:"commit_attribution"`
+	// NonessentialTrafficAllowed 是「允许 CLI 非必要流量」的开关；nil = 不改。
+	NonessentialTrafficAllowed *bool `json:"nonessential_traffic_allowed"`
 
 	TCPEnabled  *bool   `json:"tcp_enabled"`
 	TCPPort     *int    `json:"tcp_port"`
@@ -1330,6 +1353,12 @@ func AttributionEnabled(v *bool) bool {
 	return *v
 }
 
+// NonessentialTrafficAllowedValue 返回「允许 CLI 非必要流量」开关的当前值。
+// 普通 bool，没有指针形态需要折叠。
+func (v Settings) NonessentialTrafficAllowedValue() bool {
+	return v.NonessentialTrafficAllowed
+}
+
 // TitleCadenceValue 返回标题生成节奏；手改配置留下的非法值回落默认档。
 func (v Settings) TitleCadenceValue() string {
 	if !ValidTitleCadence(v.TitleCadence) {
@@ -1497,6 +1526,13 @@ func (v Settings) Env() []string {
 	// 旧版本不认它，忽略即可。副作用只有一个：上下文压缩本来会换模型生成摘要，
 	// 现在压缩失败会明确报「model substitution is disabled」，而不是静默换模型。
 	out = append(out, "CLAUDE_CODE_NO_MODEL_FALLBACK=1")
+	// 「非必要流量」默认拦截：注入 DISABLE_NONESSENTIAL_TRAFFIC，CLI 关掉除模型
+	// 请求外的全部联网（自动更新、遥测、官方插件目录 CDN 下载、文件上传等）。
+	// 用户在「设置 → CLI」显式「允许」后才不注入。代价与收益见
+	// DefaultNonessentialTrafficAllowed 的注释。
+	if !v.NonessentialTrafficAllowedValue() {
+		out = append(out, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1")
+	}
 	// 子代理规模：两个变量分别管「同时跑几个」与「能嵌套几层」。
 	// 永远显式注入，不依赖 CLI 的原生默认（20 并发 / 3 层）——那个默认值随版本
 	// 漂移过（2.1.172–2.1.216 是 5 层且不可改，2.1.217–2.1.218 是 1 层），
@@ -1556,34 +1592,35 @@ func (s *Store) Public() Public {
 		Selected:  cur.Selected,
 		// 两份槽位各给出确定的值（存过的优先，否则那一套的内置默认）。前端按
 		// `sandbox_enabled` 取一份显示，所以「从没设过」在这里就已经落到具体档位上了。
-		PermissionMode:            cur.DefaultPermissionModeFor(true),
-		PermissionModeNoSandbox:   cur.DefaultPermissionModeFor(false),
-		SandboxEnabled:            SandboxEnabledValue(cur.SandboxEnabled),
-		BashPrefixes:              BashPrefixesValue(cur.BashPrefixes),
-		AutoCompactWindow:         cur.AutoCompactWindow,
-		DisableUnknownModelWindow: cur.DisableUnknownModelWindow,
-		TitleCadence:              cur.TitleCadenceValue(),
-		Locale:                    cur.Locale,
-		FontSize:                  cur.FontSize,
-		ProxyURL:                  cur.ProxyURL,
-		NpmMirror:                 cur.NpmMirrorValue(),
-		UsageStatsEnabled:         cur.UsageStatsEnabled,
-		IdleMinutes:               cur.IdleMinutes,
-		MaxSessions:               cur.MaxSessions,
-		SubagentMaxConcurrent:     cur.SubagentMaxConcurrent,
-		SubagentSpawnDepth:        cur.SubagentSpawnDepth,
-		CleanupPeriodDays:         cur.CleanupPeriodDaysValue(),
-		CommitAttribution:         cur.CommitAttributionValue(),
-		TCPEnabled:                cur.TCPEnabled,
-		TCPPort:                   cur.TCPPort,
-		TCPPasswordSet:            cur.TCPPasswordHash != "",
-		LoginTTLHours:             cur.LoginTTLHours,
-		SearchBaseURL:             cur.SearchBaseURL,
-		SearchAPIKeySet:           cur.SearchAPIKey != "",
-		SearchAPIKeyMask:          Mask(cur.SearchAPIKey),
-		SearchCount:               cur.SearchCount,
-		SearchBingMarket:          cur.SearchBingMarket,
-		Path:                      s.path,
+		PermissionMode:             cur.DefaultPermissionModeFor(true),
+		PermissionModeNoSandbox:    cur.DefaultPermissionModeFor(false),
+		SandboxEnabled:             SandboxEnabledValue(cur.SandboxEnabled),
+		BashPrefixes:               BashPrefixesValue(cur.BashPrefixes),
+		AutoCompactWindow:          cur.AutoCompactWindow,
+		DisableUnknownModelWindow:  cur.DisableUnknownModelWindow,
+		TitleCadence:               cur.TitleCadenceValue(),
+		Locale:                     cur.Locale,
+		FontSize:                   cur.FontSize,
+		ProxyURL:                   cur.ProxyURL,
+		NpmMirror:                  cur.NpmMirrorValue(),
+		UsageStatsEnabled:          cur.UsageStatsEnabled,
+		IdleMinutes:                cur.IdleMinutes,
+		MaxSessions:                cur.MaxSessions,
+		SubagentMaxConcurrent:      cur.SubagentMaxConcurrent,
+		SubagentSpawnDepth:         cur.SubagentSpawnDepth,
+		CleanupPeriodDays:          cur.CleanupPeriodDaysValue(),
+		CommitAttribution:          cur.CommitAttributionValue(),
+		NonessentialTrafficAllowed: cur.NonessentialTrafficAllowedValue(),
+		TCPEnabled:                 cur.TCPEnabled,
+		TCPPort:                    cur.TCPPort,
+		TCPPasswordSet:             cur.TCPPasswordHash != "",
+		LoginTTLHours:              cur.LoginTTLHours,
+		SearchBaseURL:              cur.SearchBaseURL,
+		SearchAPIKeySet:            cur.SearchAPIKey != "",
+		SearchAPIKeyMask:           Mask(cur.SearchAPIKey),
+		SearchCount:                cur.SearchCount,
+		SearchBingMarket:           cur.SearchBingMarket,
+		Path:                       s.path,
 	}
 	for _, p := range cur.Providers {
 		// 注意：append([]string(nil), 空切片...) 返回 nil，JSON 会序列化成 null，
@@ -1750,6 +1787,9 @@ func (s *Store) Apply(p Patch) (Public, error) {
 	if p.CommitAttribution != nil {
 		v := *p.CommitAttribution
 		next.CommitAttribution = &v
+	}
+	if p.NonessentialTrafficAllowed != nil {
+		next.NonessentialTrafficAllowed = *p.NonessentialTrafficAllowed
 	}
 	if p.TCPEnabled != nil {
 		next.TCPEnabled = *p.TCPEnabled

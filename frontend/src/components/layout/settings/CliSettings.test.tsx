@@ -33,7 +33,7 @@ describe("设置 → CLI", () => {
     });
   });
 
-  it("各项都在：默认权限、并发子代理、递归深度、命令沙箱、常驻会话数、空闲回收、转录保留期、提交署名", () => {
+  it("各项都在：默认权限、并发子代理、递归深度、命令沙箱、常驻会话数、空闲回收、转录保留期、提交署名、非必要流量", () => {
     render(<CliSettings />);
     for (const title of [
       "默认权限",
@@ -44,6 +44,7 @@ describe("设置 → CLI", () => {
       "空闲回收",
       "转录保留期",
       "提交署名",
+      "非必要流量",
     ]) {
       expect(screen.getByText(title)).toBeInTheDocument();
     }
@@ -60,7 +61,7 @@ describe("设置 → CLI", () => {
       (el) => el.className.includes("border-b") && el.className.includes("last:border-b-0"),
     );
     const titles = rows.map((row) => row.firstElementChild?.textContent ?? "");
-    expect(titles).toHaveLength(10);
+    expect(titles).toHaveLength(11);
     // 与「空闲回收」挨着，但排在子代理那两项之前：它同属「只作用于新建会话」那组。
     expect(titles[4]).toContain("空闲回收");
     expect(titles[5]).toContain("转录保留期");
@@ -69,9 +70,11 @@ describe("设置 → CLI", () => {
     // 前缀豁免在前：它同属「只作用于新建会话」的一组，但性质特殊
     // （不改沙箱边界，只改问不问人）。
     expect(titles[8]).toContain("免审批命令前缀");
-    // 提交署名在整页最末：它不归 ccweb 执行，只是把 claude 的 `attribution`
-    // 设置项转成一颗开关，而且连终端里裸跑的 claude 也一起变。
+    // 提交署名与非必要流量在整页最末：两者都不归 ccweb 执行，只是把 CLI 的
+    // 一个设置项转成开关（前者 attribution，后者 DISABLE_NONESSENTIAL_TRAFFIC），
+    // 改完只影响新会话。
     expect(titles[9]).toContain("提交署名");
+    expect(titles[10]).toContain("非必要流量");
   });
 
   // 保留期是 claude 的 `cleanupPeriodDays`：默认 180、范围 30–3650，落的是
@@ -150,6 +153,38 @@ describe("设置 → CLI", () => {
       screen.getByRole("option", { name: "关闭" }).click();
     });
     expect(saveSettings).toHaveBeenCalledWith({ commit_attribution: false });
+  });
+
+  // 非必要流量开关默认「拦截」（注入 DISABLE_NONESSENTIAL_TRAFFIC）；选「允许」落
+  // nonessential_traffic_allowed: true（不注入）。注意这颗开关与提交署名方向相反：
+  // 它的默认值就是「拦」，所以默认态必须显示「拦截」而不是「允许」。
+  it("非必要流量默认拦截，选「允许」落 nonessential_traffic_allowed: true", async () => {
+    useAppStore.setState({ settings: { idle_minutes: 10 } as never });
+    render(<CliSettings />);
+    const trigger = screen.getByRole("button", { name: "非必要流量" });
+    expect(trigger).toHaveTextContent("拦截");
+    await act(async () => {
+      trigger.click();
+    });
+    await act(async () => {
+      screen.getByRole("option", { name: "允许" }).click();
+    });
+    expect(saveSettings).toHaveBeenCalledWith({ nonessential_traffic_allowed: true });
+    expect(applySandbox).not.toHaveBeenCalled();
+  });
+
+  it("非必要流量已允许时选「拦截」落 false 补丁", async () => {
+    useAppStore.setState({ settings: { nonessential_traffic_allowed: true } as never });
+    render(<CliSettings />);
+    const trigger = screen.getByRole("button", { name: "非必要流量" });
+    expect(trigger).toHaveTextContent("允许");
+    await act(async () => {
+      trigger.click();
+    });
+    await act(async () => {
+      screen.getByRole("option", { name: "拦截" }).click();
+    });
+    expect(saveSettings).toHaveBeenCalledWith({ nonessential_traffic_allowed: false });
   });
 
   // 沙箱开关是**进程启动参数**：改它必须重开存活的会话，所以先确认。

@@ -623,6 +623,13 @@ export interface PublicSettings {
    * CLI 没有对应开关。
    */
   commit_attribution?: boolean;
+  /**
+   * 「允许 CLI 非必要流量」开关（默认关闭 = 拦截）。关 = 注入
+   * `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`，CLI 关掉除模型请求外的联网
+   * （自动更新、遥测、官方插件目录 CDN 下载等）；代价是部分插件装不上。
+   * 只对新建会话生效。
+   */
+  nonessential_traffic_allowed?: boolean;
   /** 端口访问开关（默认关闭）。 */
   tcp_enabled?: boolean;
   /** TCP 直连端口（默认 3141，可在「设置 → 访问」里改）。 */

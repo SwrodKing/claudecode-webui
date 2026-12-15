@@ -486,6 +486,48 @@ func TestEnvDisablesModelFallback(t *testing.T) {
 	}
 }
 
+// 「非必要流量」默认拦截（注入 DISABLE_NONESSENTIAL_TRAFFIC）；显式「允许」后才不带。
+// NAS 部署下这些请求本来一个都发不出去，拦掉是更合理的默认。
+func TestEnvNonessentialTraffic(t *testing.T) {
+	env := strings.Join(Settings{}.Env(), ",")
+	if !strings.Contains(env, "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1") {
+		t.Fatalf("默认应拦截非必要流量: %v", env)
+	}
+	allowed := Settings{NonessentialTrafficAllowed: true}
+	if strings.Contains(strings.Join(allowed.Env(), ","), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC") {
+		t.Fatalf("显式允许后不该注入: %v", strings.Join(allowed.Env(), ","))
+	}
+}
+
+// 持久化闭环：开关落盘后重开还在，且 Public 永远给出确定的布尔值（不是指针）。
+func TestNonessentialTrafficAllowedPersistAndPublic(t *testing.T) {
+	s, path := openTemp(t)
+	if s.Get().NonessentialTrafficAllowedValue() {
+		t.Fatalf("默认应为拦截（false）")
+	}
+	allowed := true
+	if _, err := s.Apply(Patch{NonessentialTrafficAllowed: &allowed}); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if !s.Get().NonessentialTrafficAllowedValue() {
+		t.Fatalf("打开后读回应为 true")
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if !reopened.Get().NonessentialTrafficAllowedValue() {
+		t.Fatalf("重开后丢失: %v", reopened.Public().NonessentialTrafficAllowed)
+	}
+	blocked := false
+	if _, err := reopened.Apply(Patch{NonessentialTrafficAllowed: &blocked}); err != nil {
+		t.Fatalf("Apply(off): %v", err)
+	}
+	if reopened.Public().NonessentialTrafficAllowed {
+		t.Fatalf("关闭后 Public 应为 false")
+	}
+}
+
 // 子代理模型：按提供商存一个，注入 CLAUDE_CODE_SUBAGENT_MODEL；模型被移除时跟着清空。
 //
 // 它只是**默认值**：CLI 的解析顺序是 调用参数 > 定义里的 model > 本变量 > 主对话模型，

@@ -236,6 +236,8 @@ export interface SettingsPatch {
   cleanup_period_days?: number;
   /** 提交 / PR 署名开关（默认关闭）；同时写进会话 --settings 与 claude 的用户级 settings.json。 */
   commit_attribution?: boolean;
+  /** 允许 CLI 非必要流量（默认拦截）；关闭时注入 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1，新会话生效。 */
+  nonessential_traffic_allowed?: boolean;
   tcp_enabled?: boolean;
   tcp_port?: number;
   /** 留空表示沿用已保存的密码。 */
