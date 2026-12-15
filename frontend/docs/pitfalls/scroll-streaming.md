@@ -76,6 +76,11 @@
   抢一个位置，流式内容每帧长高时就是抖动。DSH 的 `ChatView.module.css` 同样这么设。
   **只加在消息区**，不要加到 `.dsh-scroll`：代码块与侧栏是纯内容滚动容器，
   它们正需要浏览器锚定来保位。
+- **消息滚动区还要 `overscroll-behavior-y: none`**（`.dsh-chat-scroll`）：`.dsh-scroll`
+  的 `contain` 只挡「滚到头之后把外层页面带走」，**本层自己的过度滚动（iOS 的橡皮筋
+  回弹）照样播**——甩到头那一下会弹一截再弹回来，用户原话是「滚动起来看着不利索」。
+  `none` 连本层回弹一起关掉，与 DSH 的 `ChatView.module.css` 同口径。只写 y：x 那半
+  本来就被 `overflow-x-hidden` 关着。**不要改回 `contain`**（改回去就是回弹回来）。
 - **贴底的写入都在 layout 阶段**：首次挂载、切对话（`resetKey`）在绘制前就 `pin`；
   每次 commit 的「跟随 / 保位」也在 `useLayoutEffect`。用 `useEffect + rAF` 会先画出
   中段再跳到底（长对话闪一帧），流式输出也慢一帧。

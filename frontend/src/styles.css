@@ -291,6 +291,13 @@ pre {
 
 /* 对话消息滚动区（`MessageList` 的 scroller）。
  *
+ * **`overscroll-behavior-y: none` 不能少**：`.dsh-scroll` 那份是 `contain`——它只挡
+ * 「滚到头之后把外层页面带走」，**本层自己的过度滚动（橡皮筋回弹）照样播**。消息区
+ * 是整屏一直在滚的地方，每甩到边界都弹一截再回弹，观感就是「滚起来不利索」。
+ * DSH 的 `ChatView.module.css` 是 `overscroll-behavior-y: none`（把本层回弹也关掉），
+ * 这里跟它同口径。只写 y：x 那半本来就被 `overflow-x-hidden` 关着，`contain` 留着
+ * 也一样。
+ *
  * **`overflow-anchor: none` 不能省**：浏览器自带的 scroll anchoring 会在内容变化时
  * 悄悄改写 `scrollTop`（它想「保持你正在看的那一行不动」），而我们的贴底跟随也在写
  * 同一个值——两个写者抢一个位置，流式内容每帧长高时就是抖动。DSH 的
@@ -300,6 +307,7 @@ pre {
  * 它们**正是需要**浏览器锚定来保位的。 */
 .dsh-chat-scroll {
   overflow-anchor: none;
+  overscroll-behavior-y: none;
 }
 
 .dsh-scroll::-webkit-scrollbar {
