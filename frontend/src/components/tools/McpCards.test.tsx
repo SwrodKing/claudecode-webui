@@ -114,12 +114,50 @@ This domain is for use in documentation examples.`;
     expect(screen.getByRole("link", { name: "https://example.com" })).toBeInTheDocument();
   });
 
-  it("没有来源头（DeepSeek 那一路）时整段当正文", () => {
+  // 没有来源头 = DeepSeek 那一路的正文（Markdown）：按 Markdown 渲染（标题成 h1，
+  // 不再是字面的 `# 标题` 文本）。
+  it("没有来源头（DeepSeek 那一路）时按 Markdown 渲染整段", () => {
     const { container } = render(
       withCwd(<ToolCardHost item={tool(WEB_FETCH_TOOL, { url: "https://x.test" }, { result: "# 标题\n\n正文。" })} />),
     );
-    expect(container.textContent).toContain("# 标题");
+    expect(container.querySelector("h1")?.textContent).toBe("标题");
     expect(container.textContent).toContain("正文。");
+  });
+
+  // 实测 2026-12：DeepSeek `/fetch` 回的是 JSON 信封，旧转录里仍是这个形状
+  // （后端 `search.Fetch` 现在解开了，但历史对话不会重写）。卡片要能认出来并渲染成
+  // Markdown，不是一坨花括号。
+  it("旧转录里的 DeepSeek JSON 信封：解开 content 后按 Markdown 渲染", () => {
+    const envelope = JSON.stringify({
+      content: "**标题**: Example Domain\n\n# 标题\n\nThis domain is for use in documentation examples.",
+      content_length: 80,
+      content_type: "text/markdown",
+      status_code: 200,
+      title: "Example Domain",
+      truncated: false,
+      url: "https://example.com",
+    });
+    const { container } = render(
+      withCwd(<ToolCardHost item={tool(WEB_FETCH_TOOL, { url: "https://example.com" }, { result: envelope })} />),
+    );
+    expect(screen.getByText("Example Domain")).toBeInTheDocument();
+    expect(screen.getByText("DeepSeek")).toBeInTheDocument();
+    // 正文按 Markdown 渲染（`# 标题` 是 h1，不是字面文本）。
+    expect(container.querySelector("h1")?.textContent).toBe("标题");
+    expect(container.textContent).toContain("documentation examples");
+    // 不能再把花括号摆出来。
+    expect(container.textContent).not.toContain('"content"');
+  });
+
+  // 直连抓取（`来源：` 四行头）仍是纯文本：`<pre>` 保住换行与缩进（不按 Markdown 压）。
+  it("直连抓取正文仍走 <pre>，不按 Markdown 渲染", () => {
+    const { container } = render(
+      withCwd(<ToolCardHost item={tool(WEB_FETCH_TOOL, { url: "https://example.com" }, { result: FETCH_RESULT })} />),
+    );
+    // 四行头被拆出来（标题与地址在单独的框里），正文在 `<pre>` 里。
+    const pre = container.querySelector("pre");
+    expect(pre?.textContent).toContain("This domain is for use in documentation examples.");
+    expect(container.textContent).toContain("直连抓取");
   });
 });
 

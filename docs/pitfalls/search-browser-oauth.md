@@ -6,8 +6,20 @@
 
 - **走 DeepSeek 的 Search / Fetch API，一次 HTTP，不花模型回合**：`POST {base}/search`
   `{query,count,need_content:false}` → `results[]`（title/url/snippet/summary/date）；
-  `POST {base}/fetch {url}` → 页面 Markdown。base 默认 `https://api.deepseek.com/v1/tools`，
+  `POST {base}/fetch {url}` → **JSON 信封** `{"content":"<页面 Markdown>","title":…,"url":…,
+  "content_length":…,"content_type":"text/markdown","status_code":200,"truncated":…,
+  "context":{…}}`（**不是**裸 Markdown；实测 2026-12 本机 109 条真实结果全是这个形状）。
+  `search.Fetch` 必须解出 `content`（`unwrapFetch`），否则整串 JSON 会直接灌给模型与卡片
+  （踩过：115 条抓取结果全是 `{"content":…}`，卡片把它当正文读）。解 JSON 失败 / 老网关
+  回裸 Markdown 时**原样返回**，不能把正文丢掉（`TestFetchBrokenJSONNotDropped` 钉着）；
+  `truncated: true` 补一句「已截断」。base 默认 `https://api.deepseek.com/v1/tools`，
   可填自建网关的完整前缀（含 `/v1/tools`，不含 `/search`）。
+- **`web_fetch` 的卡片按两套正文排版**（`frontend/src/lib/webTools.parseFetchResult`）：
+  DeepSeek 那一路的 `content` 是 **Markdown**（`**标题**: …`、`#`、`[]()`、围栏代码块），
+  卡片走 `Markdown` 组件渲染；直连抓取（`internal/fetch` 的 HTML→文本扫描器）是**纯文本**
+  （表格压成 `a | b`、代码压成反引号），仍走 `<pre>` 保住缩进。**旧转录里 DeepSeek 的抓取
+  结果仍是 JSON 信封**（后端修好后不会重写历史），卡片必须认出来并解开——不认的话那 115 条
+  历史对话永远是一坨花括号。`parseFetchResult` 的 `markdown` 字段就是这两档的开关。
 - **`web_search` 有免费兜底，`web_fetch` 没有**（`internal/search/free.go`）：配了密钥走
   DeepSeek，没密钥或它失败就落到 DuckDuckGo（html → lite）→ Bing。抓取只有 DeepSeek 那
   一路，缺密钥时必须明确报「抓取需要密钥」并指向内置浏览器——说成「搜索缺密钥」的话，
@@ -144,6 +156,15 @@
   直连那路**不执行 JavaScript、不解析 PDF、只认 UTF-8**。结果开头那句「来源：直连抓取
   （静态 HTML，未执行 JavaScript…）」不是装饰——没有它，模型会把「页面上只有骨架」
   当成「这页没有正文」。
+- **两条路的正文格式不一样，卡片不能按同一套排**：DeepSeek 那路是 Markdown（`**标题**:`、
+  `#`、`[]()`、围栏代码块）→ 前端走 `Markdown` 组件；直连那路是 `internal/fetch` 的
+  HTML→文本扫描器（`htmlToText`）：`<h1>`→`#`、`<li>`→`- `、表格压成 `a | b | c` 的行
+  （**空单元格会产出大量只有 `|` 的行**——实测 2263 字的人民网首页有 61 行是纯 `|`）、
+  `<code>` 留反引号。它是「近似 Markdown 的纯文本」而不是 Markdown（没有闭合语法、表格
+  不是表格）→ 前端仍走 `<pre>`，按 Markdown 渲染会把缩进与换行压成一团。
+  四种结果形状都要认（`frontend/src/lib/webTools.parseFetchResult`）：
+  直连的四行头（`来源：` / `说明：` / `标题：` / `地址：`）、DeepSeek 的 Markdown、
+  旧转录里的 DeepSeek JSON 信封（`{"content":…}`）、以及别的端点回的裸 Markdown。
 - **拒绝内网是硬约束，不是可配置项**。模型拿到的 URL 常常来自网页内容（不可信），
   而 NAS 上能摸到的内网地址里有路由器管理页、NAS 面板、云元数据 `169.254.169.254`。
   放行它等于给提示注入开一条「把内网页面读进上下文」的路。判据在 `isPublicIP`：

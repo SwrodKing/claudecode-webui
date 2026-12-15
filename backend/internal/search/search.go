@@ -6,7 +6,15 @@
 //	POST {base}/search  {"query": "...", "count": 10, "need_content": false}
 //	  → {"results": [{"title","url","snippet","summary","date"}]}
 //	POST {base}/fetch   {"url": "https://..."}
-//	  → 页面 Markdown（text/plain；抓不到内容时 API 回错误状态）
+//	  → {"content": "<页面 Markdown>", "title", "url", "content_length",
+//	     "content_type", "status_code", "truncated"}（抓不到内容时 API 回错误状态）
+//
+// **`/fetch` 回的是 JSON 信封、不是裸 Markdown**（实测 2026-12 / 自建网关）：
+// 109 条真实结果里 109 条都是这个对象（`content` 是正文、`title`/`url` 是元数据）。
+// 早先注释写的「text/plain 页面 Markdown」只对直连那一路成立，DeepSeek 那一路
+// **必须解出 `content`**——以前 `Fetch` 把整个响应体原样返回，模型与卡片拿到的就是
+// 一整串 `{"content":"…"}` JSON（卡片把 `\"state\"` 当正文读，读不出来）。
+// 老网关 / 别家兼容端点真的回裸 Markdown 时也要认（不是 JSON 就原样返回）。
 //
 // base 默认是 DeepSeek 官方的 https://api.deepseek.com/v1/tools，可指向自建网关
 // （路径前缀要带全，不含 /search、/fetch）。认证用 Authorization: Bearer <key>，
@@ -160,6 +168,14 @@ func Search(ctx context.Context, base, key, query string, count int) ([]Result, 
 }
 
 // Fetch 抓取一个页面，返回 Markdown 正文。
+//
+// **DeepSeek 的 `/fetch` 回的是 JSON 信封**（见文件头）：`{"content":"…","title":…,"url":…}`，
+// 必须解出 `content` 才是正文。以前这里直接 `return string(b)`，整串 JSON 就到了模型
+// 与卡片上（实测转录里 115 条抓取结果有 115 条是这样的 JSON，正文读不出来）。
+// 兼容两种响应：解 JSON 成功且 `content` 非空 → 用 `content`；否则当裸 Markdown 原样返回
+// （老网关 / 别家兼容端点）。
+//
+// `truncated` 为 true 时补一句说明（与直连那一路的「已截断」同一口径）。
 func Fetch(ctx context.Context, base, key, target string) (string, error) {
 	norm, err := NormalizeBase(base)
 	if err != nil {
@@ -188,7 +204,40 @@ func Fetch(ctx context.Context, base, key, target string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("search: 读取抓取结果: %w", err)
 	}
-	return string(b), nil
+	return unwrapFetch(string(b)), nil
+}
+
+// fetchEnvelope 是 DeepSeek `/fetch` 的 JSON 信封（只取用得到的字段）。
+type fetchEnvelope struct {
+	Content   string `json:"content"`
+	Title     string `json:"title"`
+	URL       string `json:"url"`
+	Truncated bool   `json:"truncated"`
+}
+
+// unwrapFetch 把 `/fetch` 的响应体还原成正文。
+//
+// 响应是 JSON 信封时解出 `content`（末尾带一句截断说明，与直连那一路一致）；
+// 不是 JSON（裸 Markdown）时原样返回。**不能因为 JSON 解析失败就丢掉内容**：
+// 老网关 / 别家端点的响应本来就可能是 Markdown 正文，按 `{"content"` 开头猜错
+// 就会把整段正文当作错误丢掉。
+func unwrapFetch(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, "{") {
+		return raw
+	}
+	var env fetchEnvelope
+	if err := json.Unmarshal([]byte(trimmed), &env); err != nil {
+		return raw
+	}
+	if env.Content == "" {
+		// 空 content 的 JSON（比如 `{}`）没有可还原的正文：原样返回，让调用方看到。
+		return raw
+	}
+	if env.Truncated {
+		return env.Content + "\n\n…（上游已截断，原页面更长）"
+	}
+	return env.Content
 }
 
 func postJSON(ctx context.Context, endpoint, key string, body []byte, out any) error {

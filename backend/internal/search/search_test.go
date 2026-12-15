@@ -106,3 +106,81 @@ func TestFetchReturnsMarkdown(t *testing.T) {
 		t.Fatalf("非 http(s) 应当被拒")
 	}
 }
+
+// DeepSeek 的 `/fetch` 回的是 **JSON 信封**（实测 2026-12，109 条真实结果全是）：
+// 以前 `Fetch` 直接 `return string(b)`，模型与卡片拿到的就是一整串 `{"content":"…"}`。
+// 夹具是实测响应（https://example.com 的原文只留前两行）。
+func TestFetchUnwrapsDeepSeekEnvelope(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"content": "**标题**: Example Domain\n\nThis domain is for use in documentation examples.",
+			"content_length": 74,
+			"content_type": "text/markdown",
+			"status_code": 200,
+			"title": "Example Domain",
+			"truncated": false,
+			"url": "https://example.com"
+		}`))
+	}))
+	defer srv.Close()
+
+	md, err := Fetch(context.Background(), srv.URL, "k", "https://example.com")
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if strings.Contains(md, `"content"`) {
+		t.Fatalf("信封没解开：%q", md)
+	}
+	if !strings.Contains(md, "Example Domain") || !strings.Contains(md, "documentation examples") {
+		t.Fatalf("正文丢了：%q", md)
+	}
+}
+
+// `truncated: true` 要带一句说明：与直连那一路的「已截断」同一口径。
+func TestFetchEnvelopeTruncatedNote(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"content":"正文片段","truncated":true}`))
+	}))
+	defer srv.Close()
+
+	md, err := Fetch(context.Background(), srv.URL, "k", "https://example.com")
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if !strings.Contains(md, "正文片段") || !strings.Contains(md, "已截断") {
+		t.Fatalf("截断说明 = %q", md)
+	}
+}
+
+// 不是 JSON 信封（老网关 / 别家兼容端点回裸 Markdown）时原样返回，不丢内容。
+func TestFetchPassesThroughBareMarkdown(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("# 标题\n\n正文"))
+	}))
+	defer srv.Close()
+
+	md, err := Fetch(context.Background(), srv.URL, "k", "https://example.com")
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if !strings.Contains(md, "# 标题") || !strings.Contains(md, "正文") {
+		t.Fatalf("markdown = %q", md)
+	}
+}
+
+// JSON 解析失败（响应体以 `{` 开头但其实是坏的 / 截断的）：原样返回而不是丢掉。
+func TestFetchBrokenJSONNotDropped(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"content":"被截断的响应`))
+	}))
+	defer srv.Close()
+
+	md, err := Fetch(context.Background(), srv.URL, "k", "https://example.com")
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if !strings.Contains(md, "被截断的响应") {
+		t.Fatalf("内容被丢掉了：%q", md)
+	}
+}

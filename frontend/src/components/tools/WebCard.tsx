@@ -20,7 +20,7 @@ import {
   webUnknownOf,
 } from "../../lib/webTools";
 import { IconGlobe } from "../common/Icons";
-import { MarkdownLinkContext } from "../common/Markdown";
+import { Markdown, MarkdownLinkContext } from "../common/Markdown";
 import { useContext } from "react";
 import { PANEL_BOX, ToolOptionRow, ToolResultBlock, ToolUnknownBlock } from "./McpBody";
 import { ToolShell } from "./ToolShell";
@@ -124,7 +124,16 @@ function SearchBody({ item }: { item: ToolItem }) {
   );
 }
 
-/** 抓取的正文：来源与限制一句，然后是可点的地址 + 正文 Markdown。 */
+/**
+ * 抓取的正文：来源与限制一句，然后是可点的地址 + 正文。
+ *
+ * **正文按来源分流两套排版**（`parsed.markdown`）：
+ *   - DeepSeek `/fetch`（解开 JSON 信封后的 Markdown）：渲染成 `Markdown`——标题、
+ *     链接（走 `MarkdownLinkContext`，点了开右侧栏浏览器）、围栏代码块都用得上；
+ *   - 直连抓取（`internal/fetch` 的 HTML→文本扫描器）：它是**纯文本**（表格压成
+ *     `a | b`、代码压成反引号），按 Markdown 渲染会把换行与缩进压成一团，所以仍走
+ *     `<pre>`。
+ */
 function FetchBody({ item }: { item: ToolItem }) {
   const parsed = parseFetchResult(item.result);
   // 认不出那段头（DeepSeek 那一路返回的是纯 Markdown）时也没有损失：整段就是正文。
@@ -155,12 +164,18 @@ function FetchBody({ item }: { item: ToolItem }) {
           text={parsed.text}
           foldOver={8}
           content={
-            // 正文是 Markdown（DeepSeek 那一路）或静态 HTML 转出来的纯文本：按 `<pre>`
-            // 排能保住原有换行与缩进，而这时候把它当 Markdown 渲染会把 HTML 转出的
-            // 表格与缩进压成一团（`formatFetched` 给的就是纯文本）。
-            <pre className="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] chat-secondary leading-relaxed text-ink-2">
-              {parsed.text}
-            </pre>
+            parsed.markdown ? (
+              // DeepSeek `/fetch` 的正文是 Markdown：标题、链接、围栏代码块按聊天正文那套
+              // 渲染。限高 + 内部滚动（正文常几千字）。
+              <div className="dsh-scroll max-h-80 overflow-y-auto pr-1">
+                <Markdown text={parsed.text} className="chat-secondary leading-relaxed text-ink-2" />
+              </div>
+            ) : (
+              // 直连抓取的正文是静态 HTML 转出来的纯文本：按 `<pre>` 排能保住原有换行与缩进。
+              <pre className="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] chat-secondary leading-relaxed text-ink-2">
+                {parsed.text}
+              </pre>
+            )
           }
         />
       )}

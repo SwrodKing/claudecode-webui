@@ -72,6 +72,17 @@ export interface FetchSummary {
   url: string;
   /** 正文（已按后端截断）。 */
   text: string;
+  /**
+   * 正文是不是 Markdown（可以按 `Markdown` 组件渲染）。
+   *
+   * 三档的来源：
+   *   - 直连抓取（`internal/fetch`）：**静态 HTML 转出来的纯文本**（表格压成 `a | b`、
+   *     标题压成 `##` 前缀、代码压成反引号——是「近似 Markdown 的文本」，不是完整
+   *     Markdown），走 `<pre>` 能原样保住缩进；
+   *   - DeepSeek `/fetch`：正文就是 **Markdown**，带 `#` 标题、`[]()` 链接、围栏代码块；
+   *   - 老的 DeepSeek 结果（JSON 信封，实测 115 条）：解开后的 `content` 就是上面那份。
+   */
+  markdown: boolean;
 }
 
 /** 空的搜索摘要：还没结果 / 解析失败时用它，调用方据 `parsed` 决定要不要退回原文。 */
@@ -171,54 +182,145 @@ export function parseSearchResult(result: string | undefined): SearchSummary {
 }
 
 /**
- * 解析 `formatFetched`（直连抓取）与 DeepSeek 那一路（纯 Markdown，无头）的输出。
+ * 解析 `web_fetch` 的结果。三种形状都要认：
  *
- * 直连抓取固定四行头：`来源：…` / 可选 `说明：…` / `标题：…` / `地址：…`，空行之后
- * 是正文。DeepSeek 那一路直接返回 Markdown，没有这段头——那时 `parsed` 为真但
- * `source` 为空，正文就是全文（卡片照样按正文渲染，这已经比 `<pre>` 里塞 JSON 好）。
+ *   1. **直连抓取**（`formatFetched`）：四行头 `来源：…` / 可选 `说明：…` / `标题：…` /
+ *      `地址：…`，空行之后是正文（静态 HTML 转出的纯文本，走 `<pre>`）；
+ *   2. **DeepSeek `/fetch` 的 JSON 信封**（老转录 / 后端还没解开的响应）：整段是
+ *      `{"content":"…","title":…,"url":…,"content_length":…,"truncated":…}`。后端
+ *      `search.Fetch` 现在已经解开了（`unwrapFetch`），但**旧转录里仍是这串 JSON**——
+ *      不认它就等于那几条历史对话的抓取卡片永远是一坨花括号（实测 115 条）；
+ *   3. **纯 Markdown**（解开后的 DeepSeek 正文，或别家兼容端点回的裸 Markdown）：
+ *      没有那段头，整段就是正文，`markdown: true`。
+ *
+ * 直连那一路的纯文本**不走 Markdown**：它是 HTML 扫描器转出来的（表格压成 `a | b`、
+ * 代码块留反引号），按 Markdown 渲染会把缩进与换行压成一团。
  */
 export function parseFetchResult(result: string | undefined): FetchSummary {
   const text = (result ?? "").trim();
   if (text === "") {
-    return { parsed: false, source: "", note: "", title: "", url: "", text: "" };
-  }
-  if (!text.startsWith("来源：")) {
-    // DeepSeek 那一路（或模型自己拼的说明）：整段都是正文。
-    return { parsed: true, source: "", note: "", title: "", url: "", text };
+    return { parsed: false, source: "", note: "", title: "", url: "", text: "", markdown: false };
   }
 
-  const lines = text.split("\n");
-  const out: FetchSummary = { parsed: true, source: "", note: "", title: "", url: "", text: "" };
-  const source = /^来源：(.*)$/.exec(lines[0] ?? "");
-  if (source) out.source = (source[1] ?? "").trim();
+  // 2. DeepSeek 信封：以 `{` 开头且能解出字符串 `content`（老转录 / 后端未解开）。
+  const env = unwrapFetchEnvelope(text);
+  if (env) {
+    return {
+      parsed: true,
+      source: "DeepSeek",
+      note: env.truncated ? "上游已截断，原页面更长" : "",
+      title: env.title,
+      url: env.url,
+      text: env.content.trim(),
+      markdown: true,
+    };
+  }
 
-  let i = 1;
-  for (; i < lines.length; i += 1) {
-    const line = lines[i] ?? "";
-    if (line.trim() === "") {
-      i += 1;
+  // 1. 直连抓取：四行头 + 正文。
+  if (text.startsWith("来源：")) {
+    const lines = text.split("\n");
+    const out: FetchSummary = { parsed: true, source: "", note: "", title: "", url: "", text: "", markdown: false };
+    const source = /^来源：(.*)$/.exec(lines[0] ?? "");
+    if (source) out.source = (source[1] ?? "").trim();
+
+    let i = 1;
+    for (; i < lines.length; i += 1) {
+      const line = lines[i] ?? "";
+      if (line.trim() === "") {
+        i += 1;
+        break;
+      }
+      const note = /^说明：(.*)$/.exec(line);
+      if (note) {
+        out.note = (note[1] ?? "").trim();
+        continue;
+      }
+      const title = /^标题：(.*)$/.exec(line);
+      if (title) {
+        out.title = (title[1] ?? "").trim();
+        continue;
+      }
+      const url = /^地址：(.*)$/.exec(line);
+      if (url) {
+        out.url = (url[1] ?? "").trim();
+        continue;
+      }
+      // 认不出的头行：当作正文的开头，别丢内容。
       break;
     }
-    const note = /^说明：(.*)$/.exec(line);
-    if (note) {
-      out.note = (note[1] ?? "").trim();
-      continue;
-    }
-    const title = /^标题：(.*)$/.exec(line);
-    if (title) {
-      out.title = (title[1] ?? "").trim();
-      continue;
-    }
-    const url = /^地址：(.*)$/.exec(line);
-    if (url) {
-      out.url = (url[1] ?? "").trim();
-      continue;
-    }
-    // 认不出的头行：当作正文的开头，别丢内容。
-    break;
+    out.text = lines.slice(i).join("\n").trim();
+    return out;
   }
-  out.text = lines.slice(i).join("\n").trim();
-  return out;
+
+  // 3. 纯 Markdown（DeepSeek 解开后 / 别家兼容端点）。`**标题**: …` 是 DeepSeek 的
+  //    正文开头：从它取标题，正文原样（它本身也是正文的一部分）。
+  const titleMatch = /^\*\*标题\*\*:\s*(.*)$/.exec(text.split("\n")[0] ?? "");
+  return {
+    parsed: true,
+    source: /^\*\*标题\*\*:/.test(text) ? "DeepSeek" : "",
+    note: "",
+    title: titleMatch ? (titleMatch[1] ?? "").trim() : "",
+    url: "",
+    text,
+    markdown: true,
+  };
+}
+
+/** DeepSeek `/fetch` 的 JSON 信封（只取要用的字段）。 */
+interface FetchEnvelope {
+  content: string;
+  title: string;
+  url: string;
+  truncated: boolean;
+}
+
+/**
+ * 解开 DeepSeek 的 `/fetch` JSON 信封；不是信封（裸 Markdown / 截断的坏 JSON）时返回 null。
+ *
+ * **截断的 JSON 也要尽量解**：`maxFetchText` 截断会切在字符串中间，`JSON.parse` 直接抛。
+ * 实测 6 条 40k 截断的结果标题与正文都在前面——用正则捞出 `content` 的开头比整条判
+ * 「解析失败退回原文」有用（否则用户看到的就是一串花括号）。
+ */
+function unwrapFetchEnvelope(text: string): FetchEnvelope | null {
+  if (!text.startsWith("{")) return null;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (parsed && typeof parsed === "object" && typeof (parsed as Record<string, unknown>).content === "string") {
+      const rec = parsed as Record<string, unknown>;
+      return {
+        content: rec.content as string,
+        title: typeof rec.title === "string" ? rec.title : "",
+        url: typeof rec.url === "string" ? rec.url : "",
+        truncated: rec.truncated === true,
+      };
+    }
+  } catch {
+    // 截断 / 坏的 JSON：往下走正则捞。
+  }
+  const content = unescapeJsonString(/"content"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(text)?.[1] ?? "");
+  if (content === "") return null;
+  return {
+    content,
+    title: unescapeJsonString(/"title"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(text)?.[1] ?? ""),
+    url: unescapeJsonString(/"url"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(text)?.[1] ?? ""),
+    truncated: /"truncated"\s*:\s*true/.test(text),
+  };
+}
+
+/** JSON 字符串字面量的转义还原（`\n` → 换行、`\"` → 引号、`\uXXXX` → 字符）。 */
+function unescapeJsonString(raw: string): string {
+  if (raw === "") return "";
+  try {
+    return JSON.parse(`"${raw}"`) as string;
+  } catch {
+    // 截断切在转义中间（`\` 或 `\u12` 半截）：手工还原常见转义，其余原样。
+    return raw
+      .replace(/\\n/g, "\n")
+      .replace(/\\r/g, "\r")
+      .replace(/\\t/g, "\t")
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, "\\");
+  }
 }
 
 /** `web_search` 的入参：查询串。 */

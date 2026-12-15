@@ -87,14 +87,80 @@ describe("parseFetchResult", () => {
     expect(f.title).toBe("Example Domain");
     expect(f.url).toBe("https://example.com");
     expect(f.text).toBe("This domain is for use in documentation examples.");
+    // 直连抓取是静态 HTML 转出来的纯文本：不走 Markdown。
+    expect(f.markdown).toBe(false);
   });
 
   // DeepSeek 那一路（配了密钥）返回的是纯 Markdown，没有那段头：整段都是正文。
-  it("没有来源头时整段当正文", () => {
+  it("没有来源头时整段当正文（Markdown）", () => {
     const f = parseFetchResult("# 标题\n\n正文一段。");
     expect(f.parsed).toBe(true);
     expect(f.source).toBe("");
     expect(f.text).toBe("# 标题\n\n正文一段。");
+    expect(f.markdown).toBe(true);
+  });
+
+  // 实测 2026-12：DeepSeek `/fetch` 回的是 JSON 信封（`{"content":"…","title":…,"url":…}`）。
+  // 后端 `search.Fetch` 现在已解开，但**旧转录里还是这串 JSON**——卡片必须认出来，
+  // 否则历史对话的抓取结果是一坨花括号。
+  it("DeepSeek JSON 信封：解出 content / title / url", () => {
+    const envelope = JSON.stringify({
+      content: "**标题**: Example Domain\n\n正文一段。",
+      content_length: 30,
+      content_type: "text/markdown",
+      context: { postprocess_context: { extract_applied: false, extraction_outcome_code: -1 } },
+      status_code: 200,
+      title: "Example Domain",
+      truncated: false,
+      url: "https://example.com",
+    });
+    const f = parseFetchResult(envelope);
+    expect(f.parsed).toBe(true);
+    expect(f.source).toBe("DeepSeek");
+    expect(f.title).toBe("Example Domain");
+    expect(f.url).toBe("https://example.com");
+    expect(f.text).toBe("**标题**: Example Domain\n\n正文一段。");
+    expect(f.markdown).toBe(true);
+    // 花括号不能再出现在正文里。
+    expect(f.text).not.toContain('"content"');
+  });
+
+  // 40k 截断会把 JSON 切在字符串中间（实测 6 条）：`JSON.parse` 失败，但 `content`
+  // 的开头还在——正则捞出来，不能整条退回「原文」。
+  it("被截断的 JSON 信封：正则捞出 content 开头与 title", () => {
+    const head = JSON.stringify({
+      content: "**标题**: 长页面\n\n" + "正文".repeat(20) + "\n\n…（已截断，原页面更长）",
+      title: "长页面",
+      url: "https://example.com/long",
+      truncated: false,
+    });
+    const truncated = head.slice(0, head.length - 20); // 切在字符串中间
+    const f = parseFetchResult(truncated);
+    expect(f.parsed).toBe(true);
+    expect(f.source).toBe("DeepSeek");
+    expect(f.title).toBe("长页面");
+    expect(f.text).toContain("**标题**: 长页面");
+    expect(f.markdown).toBe(true);
+  });
+
+  it("信封里 truncated: true 时带一句说明", () => {
+    const envelope = JSON.stringify({ content: "正文片段", title: "T", url: "https://x", truncated: true });
+    const f = parseFetchResult(envelope);
+    expect(f.note).toContain("已截断");
+  });
+
+  it("截断版信封里能看到 truncated: true 时也带说明", () => {
+    const raw = '{"content":"正文片段","title":"T","url":"https://x","truncated":true,"content_type":"text/mark';
+    const f = parseFetchResult(raw);
+    expect(f.note).toContain("已截断");
+  });
+
+  // 只有 title 没 content（空信封）：不假装有正文。
+  it("没有 content 的 JSON 不当信封处理", () => {
+    const f = parseFetchResult('{"error":"quota exceeded"}');
+    expect(f.parsed).toBe(true);
+    expect(f.markdown).toBe(true);
+    expect(f.text).toContain('"error"');
   });
 
   it("空结果不假装解析成功", () => {

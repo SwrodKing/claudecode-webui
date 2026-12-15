@@ -775,6 +775,12 @@ func decodeText(s string) string {
 //
 // 代价：`<pre>` 里的代码缩进也会被折掉。这是取舍——搜索/抓取的读者是模型，
 // 代码块的原始缩进对判断内容的价值低于「整页没有几百行空白」。
+//
+// **纯 `|` 行（表格的空单元格残行）也丢掉**：`renderText` 的 `<td>` / `<th>` 规则
+// 只写 ` |`，空单元格串在一起就是一行只有 `|` 的噪声（实测 2263 字的人民网首页有
+// 61 行、5375 字那页有 125 行全是 `|`）。它不含任何文本，在 `<pre>` 里占满屏
+// （读者是模型，也白白吃字符预算）。只看**去掉 `|` 之后为空**的行：表格那一行
+// `今日要闻 |` 有文字，保留。
 func tidy(s string) string {
 	lines := strings.Split(s, "\n")
 	out := make([]string, 0, len(lines))
@@ -782,6 +788,11 @@ func tidy(s string) string {
 	for _, ln := range lines {
 		ln = strings.Join(strings.Fields(ln), " ")
 		if ln == "" {
+			blank++
+			continue
+		}
+		// 空单元格残行：整行只有 `|` 与空格。
+		if strings.Trim(strings.ReplaceAll(ln, "|", ""), " ") == "" {
 			blank++
 			continue
 		}

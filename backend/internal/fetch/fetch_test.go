@@ -493,3 +493,31 @@ func TestHTMLToTextDoesNotRepeatTitle(t *testing.T) {
 		t.Fatalf("正文丢了:\n%s", text)
 	}
 }
+
+// 表格里的空单元格会产出大量只有 `|` 的行（实测：2263 字的人民网首页有 61 行、
+// 5375 字那页有 125 行——`<td>`/`<th>` 规则只写 ` |`，空单元格串在一起就是一串
+// 竖线）。这些行不含任何文本，纯噪声：`tidy` 要丢掉它们，但**有文字的行要保留**
+// （`今日要闻 |` 这种带内容的表格行不能误删）。
+func TestHTMLToTextDropsEmptyTableCellNoise(t *testing.T) {
+	doc := `<html><body><table>
+		<tr><td></td><td></td><td></td></tr>
+		<tr><td>今日要闻</td><td></td><td></td></tr>
+		<tr><td></td><td></td><td></td></tr>
+	</table><p>正文</p></body></html>`
+	_, text := htmlToText(doc)
+	for _, ln := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(ln)
+		if trimmed == "" {
+			continue
+		}
+		if strings.Trim(strings.ReplaceAll(trimmed, "|", ""), " ") == "" {
+			t.Errorf("纯 `|` 行应当被丢掉：%q\n全文:\n%s", ln, text)
+		}
+	}
+	if !strings.Contains(text, "今日要闻") {
+		t.Errorf("有文字的行不该丢：\n%s", text)
+	}
+	if !strings.Contains(text, "正文") {
+		t.Errorf("正文不该丢：\n%s", text)
+	}
+}
