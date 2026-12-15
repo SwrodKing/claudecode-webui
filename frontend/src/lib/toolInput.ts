@@ -152,11 +152,18 @@ function numberText(key: string, value: number, locale: Locale): string {
  *
  * 顺序是固定的：先「这次要做什么」（计划 / 技能 / 命令），再「动哪个文件」（路径行 +
  * diff），最后才是其余字段。读者放行前先看的东西永远在最上面。
+ *
+ * `keepDescription` 关掉「吃掉 `description`」那一档：审批卡与卡片标题已经把那一句
+ * 作为副标题显示过（见 `components/permission/PermissionPanel`），摊进正文就是同一句
+ * 话说两遍。**普通工具卡片是另一个用途**（`GenericCard` 把入参摊开给人看，不吞任何
+ * 字段）——那里传 `true`，否则 MCP / CLI 新增工具带回来的 `description` 会在兜底卡片
+ * 里凭空消失。
  */
 export function describeToolInput(
   input: unknown,
   t: (zh: string, en?: string) => string,
   locale: Locale = "zh",
+  opts: { keepDescription?: boolean } = {},
 ): InputPart[] {
   const rec = record(input);
   // 不是对象（老版本 / 被改坏的载荷）：只能原样给出去，调用方按 JSON 渲染。
@@ -168,7 +175,7 @@ export function describeToolInput(
 
   // `description` 是「这次调用要做什么」的一句话，标题下面已经显示过一次；摊进正文
   // 就是同一句话说两遍。技能审批里它更是整份技能说明（1000+ 字符），必须丢掉。
-  eat("description");
+  if (!opts.keepDescription) eat("description");
 
   // 计划模式：一整份 Markdown 计划，摊 JSON 是一堆 `\n`。
   const plan = str(rec.plan);

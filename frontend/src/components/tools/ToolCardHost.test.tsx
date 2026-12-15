@@ -62,7 +62,11 @@ describe("ToolCardHost", () => {
     render(<ToolCardHost item={tool({ name: "SomeFutureTool", input: { a: 1 } })} />);
     // 未收录的工具只有一个裸名字，看不出这是模型在调工具：加「调用工具」前缀。
     expect(screen.getByText("调用工具 SomeFutureTool")).toBeInTheDocument();
-    expect(screen.getByText("参数")).toBeInTheDocument();
+    // 入参按形状摊开（`a 1` 一枚胶囊），不再整份 JSON 进「参数」折叠块
+    // （见 `GenericCard` 文件头）。
+    expect(screen.getByText("a 1")).toBeInTheDocument();
+    // 结果还没回来时写「运行中…」。
+    expect(screen.getByText("运行中…")).toBeInTheDocument();
   });
 
   it("运行中的工具标记为运行中", () => {

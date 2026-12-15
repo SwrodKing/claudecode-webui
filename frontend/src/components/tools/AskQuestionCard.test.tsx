@@ -68,6 +68,8 @@ describe("提问的历史卡片", () => {
   it("载荷结构不合法时回落兜底卡片", () => {
     render(<ToolCardHost item={tool({ input: { nope: true } })} />);
     expect(screen.getByText("调用工具 AskUserQuestion")).toBeInTheDocument();
-    expect(screen.getByText("参数")).toBeInTheDocument();
+    // 兜底卡片按入参形状摊开：`nope: true` 是一枚胶囊（标签 + 胶囊两处文本），
+    // 不再是一块 `{ "nope": true }` 的 JSON。
+    expect(screen.getAllByText("nope").length).toBeGreaterThan(0);
   });
 });

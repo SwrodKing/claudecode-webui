@@ -1,5 +1,5 @@
 import type { ToolItem } from "../../lib/model";
-import { IconChat, IconClock, IconFile, IconFileText, IconGlobe, IconMonitor, IconSearch, IconSubagent, IconTerminal, IconWrench } from "../common/Icons";
+import { IconAlert, IconChat, IconChecklist, IconClock, IconFile, IconFileText, IconGitBranch, IconGlobe, IconMonitor, IconSearch, IconSend, IconStop, IconSubagent, IconTarget, IconTerminal, IconWrench } from "../common/Icons";
 import { useT } from "../../lib/i18n";
 import { BROWSER_TOOL_PREFIX, BROWSER_TOOLS } from "../../lib/browserTools";
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from "../../lib/webTools";
@@ -32,6 +32,65 @@ import { PresentFilesBody, PresentFilesCard, presentStatusOf, presentTitle } fro
 import { ReadBody, ReadCard, MultiEditBody, MultiEditCard } from "./ReadCard";
 import { WriteBody, WriteCard } from "./WriteCard";
 import { ListAgentsBodyLive, ListAgentsCard, listAgentsStatus, listAgentsTitle } from "./ListAgentsCard";
+import {
+  CronBody,
+  CronCard,
+  MonitorBody,
+  MonitorCard,
+  SendMessageBody,
+  SendMessageCard,
+  TaskStopBody,
+  TaskStopCard,
+  WakeBody,
+  WakeCard,
+  WorkflowBody,
+  WorkflowCard,
+  WorktreeBody,
+  WorktreeCard,
+  cronStatus,
+  cronSummary,
+  cronTitle,
+  monitorStatus,
+  monitorSummary,
+  monitorTitle,
+  reportFindingsStatus,
+  reportFindingsTitle,
+  ReportFindingsBody,
+  ReportFindingsCard,
+  sendMessageStatus,
+  sendMessageSummary,
+  sendMessageTitle,
+  taskStopStatus,
+  taskStopSummary,
+  taskStopTitle,
+  wakeStatus,
+  wakeSummary,
+  wakeTitle,
+  workflowStatus,
+  workflowSummary,
+  workflowTitle,
+  worktreeStatus,
+  worktreeSummary,
+  worktreeTitle,
+} from "./CliCards";
+import {
+  TaskCreateBody,
+  TaskCreateCard,
+  TaskGetBody,
+  TaskGetCard,
+  TaskListBody,
+  TaskListCard,
+  TaskUpdateBody,
+  TaskUpdateCard,
+  taskCreateStatus,
+  taskCreateTitle,
+  taskGetStatus,
+  taskGetTitle,
+  taskListStatus,
+  taskListTitle,
+  taskUpdateStatus,
+  taskUpdateTitle,
+} from "./TaskCards";
 import { ToolFileRow } from "./ToolFileRow";
 import { mcpToolIcon } from "./toolIcon";
 import { ToolSearchBody, ToolSearchCard, toolSearchStatus, toolSearchTitle } from "./ToolSearchCard";
@@ -87,6 +146,118 @@ const registry: Record<string, ToolRegistration> = {
   // 模型中途的提问：实时作答在审批位置的 AskUserQuestionPanel，这张卡片只做回放
   // （问题、选项、用户的选择）。状态不复用「完成」——提问没有「运行」这回事。
   AskUserQuestion: { icon: IconChat, title: (_item, t) => t("提问", "Question"), status: askStatus, Card: AskQuestionCard, Body: AskQuestionBody },
+  // Tasks API 四条：入参是任务字段、结果是「#id [status] 标题」的排版 / JSON 结构。
+  // 兜底卡片把 `status: in_progress` 原样摆出来，读起来像一串日志。
+  // 不另给 `summary`：标题已经把「#id + 标题」说全了。TaskCreate 的回退摘要
+  // （`toolSummary` 给的 subject）会被 `ToolCardHost` 的「摘要与标题重复」判据吞掉；
+  // 另外两条回退摘要只给 `#id` 或 `#id · status`，与标题里的中文状态撞不上、会挂成
+  // 一串多余的 `#1 · in_progress` —— 留空。
+  TaskCreate: {
+    icon: IconChecklist,
+    title: taskCreateTitle,
+    status: taskCreateStatus,
+    Card: TaskCreateCard,
+    Body: TaskCreateBody,
+  },
+  TaskUpdate: {
+    icon: IconChecklist,
+    title: taskUpdateTitle,
+    summary: () => "",
+    status: taskUpdateStatus,
+    Card: TaskUpdateCard,
+    Body: TaskUpdateBody,
+  },
+  TaskGet: {
+    icon: IconChecklist,
+    title: taskGetTitle,
+    summary: () => "",
+    status: taskGetStatus,
+    Card: TaskGetCard,
+    Body: TaskGetBody,
+  },
+  TaskList: {
+    icon: IconChecklist,
+    title: taskListTitle,
+    status: taskListStatus,
+    Card: TaskListCard,
+    Body: TaskListBody,
+  },
+  // 唤醒：`{delaySeconds, reason, prompt, noop}` + `{scheduledFor, clampedDelaySeconds}`。
+  // 兜底卡片会把它摊成花括号 JSON，而这一步的意义只有「多久后唤醒、为什么」。
+  ScheduleWakeup: {
+    icon: IconClock,
+    title: wakeTitle,
+    summary: wakeSummary,
+    status: wakeStatus,
+    Card: WakeCard,
+    Body: WakeBody,
+  },
+  // 会话内定时任务（CLI 自己的，不是本项目的 `schedule_*` 服务）。
+  CronCreate: { icon: IconClock, title: cronTitle, summary: cronSummary, status: cronStatus, Card: CronCard, Body: CronBody },
+  CronList: { icon: IconClock, title: cronTitle, status: cronStatus, Card: CronCard, Body: CronBody },
+  CronDelete: { icon: IconClock, title: cronTitle, status: cronStatus, Card: CronCard, Body: CronBody },
+  // 后台任务的监视与停止。
+  Monitor: {
+    icon: IconMonitor,
+    title: monitorTitle,
+    summary: monitorSummary,
+    status: monitorStatus,
+    Card: MonitorCard,
+    Body: MonitorBody,
+  },
+  TaskStop: {
+    icon: IconStop,
+    title: taskStopTitle,
+    summary: taskStopSummary,
+    status: taskStopStatus,
+    Card: TaskStopCard,
+    Body: TaskStopBody,
+  },
+  // 工作流脚本：整份 JS 在 `script` 里，名字与 meta 说明才是「这一步在干什么」。
+  Workflow: {
+    icon: IconTarget,
+    title: workflowTitle,
+    summary: workflowSummary,
+    status: workflowStatus,
+    Card: WorkflowCard,
+    Body: WorkflowBody,
+  },
+  // 给子代理 / 对等会话发消息：结果是 `{"success":true,"pin":{…}}` 一整块 JSON，
+  // 读者要的是收件人 + 结果（恢复 / 排队 / 失败原因）。
+  SendMessage: {
+    icon: IconSend,
+    title: sendMessageTitle,
+    summary: sendMessageSummary,
+    status: sendMessageStatus,
+    Card: SendMessageCard,
+    Body: SendMessageBody,
+  },
+  // 审查结论上报：`findings` 是带 file/line/severity/verdict 的结构化列表，兜底卡片
+  // 会把它摊成一坨 JSON、结果只剩 `1 finding reported.`。
+  ReportFindings: {
+    icon: IconAlert,
+    title: reportFindingsTitle,
+    status: reportFindingsStatus,
+    Card: ReportFindingsCard,
+    Body: ReportFindingsBody,
+  },
+  // 工作树进出（本仓库约定 18 禁止开分支 / 建 worktree，但别的项目 / 用户明说时会用）。
+  EnterWorktree: {
+    icon: IconGitBranch,
+    title: worktreeTitle,
+    summary: worktreeSummary,
+    status: worktreeStatus,
+    Card: WorktreeCard,
+    Body: WorktreeBody,
+  },
+  ExitWorktree: {
+    icon: IconGitBranch,
+    title: worktreeTitle,
+    summary: worktreeSummary,
+    status: worktreeStatus,
+    Card: WorktreeCard,
+    Body: WorktreeBody,
+  },
 };
 
 /**

@@ -198,7 +198,10 @@ src/
                        / OfficeCard（Office 五个 + 自动化任务三个：路径可点、渲染图、规则与清单）
                        / McpBody（上面几张共用的正文零件：脚本块 / 调参行 / 结果块 / 其它参数，每块自带框）
                        / AskReplyBubble（已作答的提问：问题 + 我的回答渲染成用户气泡）
-                       / GenericCard（兜底）
+                       / TaskCards（TaskCreate / TaskUpdate / TaskGet / TaskList，解析在 lib/taskTools）
+                       / CliCards（ScheduleWakeup / Cron* / Monitor / TaskStop / Workflow / SendMessage /
+                          ReportFindings / EnterWorktree / ExitWorktree，解析在 lib/cliTools）
+                       / GenericCard（兜底：入参走 lib/toolInput + permission/InputBody，不再摊 JSON）
   components/permission/ PermissionPanel（按钮由 permission_suggestions 决定）
                        / AskUserQuestionPanel（模型提问：翻页 + 单选多选 + 自定义回答 + 提交自检）
   components/right/    RightSidebar（标签页）/ FilesPanel / GitPanel / TerminalView / SubagentPanel

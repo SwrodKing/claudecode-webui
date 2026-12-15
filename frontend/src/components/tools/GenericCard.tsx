@@ -1,44 +1,52 @@
-import { Collapsible } from "../common/Collapsible";
-import { CodeBlock } from "../common/CodeBlock";
+// 兜底工具卡片：任何没有专属卡片的工具都落到这里，保证版本升级后不会渲染成空白。
+//
+// 以前正文是「参数 / 结果」两个折叠块，参数整份 `JSON.stringify` 进 `<CodeBlock>`。
+// 那对一眼看得出形状的东西（`{file_path}` / `{command}`）等于把可点的路径与命令区
+// 又塞回花括号里——正是审批卡改动前的那套毛病（`lib/toolInput` 文件头）。
+// 现在正文直接走审批卡那套**按入参形状**的渲染（`describeToolInput` + `InputBody`）：
+//   - `file_path` / `path` → 可点的文件行（带体积与增删行）；
+//   - `command` → 命令区（shell 着色 + 复制按钮）；
+//   - `old_string`/`new_string`/`content` → 行级 diff；
+//   - 其余按值形状摊：布尔/数字/短串 → 一行、长文本 → 代码块、标量数组 → 胶囊、
+//     嵌套结构 → JSON（**唯一还摊 JSON 的一档**，且一定是为了不丢信息）；
+//   - 认不出的字段一个都不丢（CLI 漂移的新参数照样列出来）。
+//
+// **`keepDescription` 为 true**：审批卡里 `description` 在标题下已经显示过、正文再写
+// 就是重复（`Skill` 那更是整段技能说明）；兜底卡片没有那个副标题，`description` 是
+// 入参的一部分（MCP 工具、CLI 新工具常把它当一句话说明带回来），吞掉就是丢字段。
+//
+// 结果仍是一块：短结果包框、长结果进折叠块（`ToolResultBlock`，与 MCP 卡片共用）。
+import { useMemo } from "react";
 import { IconWrench } from "../common/Icons";
 import type { ToolItem } from "../../lib/model";
-import { useT } from "../../lib/i18n";
+import { useLocale, useT } from "../../lib/i18n";
+import { describeToolInput } from "../../lib/toolInput";
 import { toolCallTitle } from "../../lib/tools";
+import { InputBody } from "../permission/InputBody";
 import { mcpToolIcon } from "./toolIcon";
 import { ToolImages } from "./ToolImages";
+import { ToolResultBlock } from "./McpBody";
 import { ToolShell } from "./ToolShell";
 
-/** 兜底卡片的正文：参数与结果各一个折叠块。任何未注册的工具都能显示。 */
+/** 兜底卡片的正文：入参按形状摊 + 结果块 + 图片。 */
 export function GenericBody({ item }: { item: ToolItem }) {
   const t = useT();
-  const inputText = safePretty(item.input);
+  const locale = useLocale();
+  const parts = useMemo(
+    () => describeToolInput(item.input, t, locale, { keepDescription: true }),
+    [item.input, t, locale],
+  );
   return (
     <div className="space-y-2 px-3 py-2.5">
-      <Collapsible title={t("参数", "Input")} summary={preview(inputText)}>
-        {/* 参数是 JSON（`safePretty` 产出的就是 JSON 文本）：按 JSON 语法着色，
-            键与值的颜色分开之后，一眼能看出这个工具被要求做了什么。 */}
-        <CodeBlock
-          code={inputText}
-          lang="json"
-          banner={false}
-          frame={false}
-          preClassName="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary"
-        />
-      </Collapsible>
-      {item.result !== undefined && (
-        <Collapsible title={t("结果", "Result")} summary={preview(item.result)}>
-          <pre className="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary leading-relaxed text-ink-2">
-            {item.result}
-          </pre>
-        </Collapsible>
-      )}
+      {parts.length > 0 && <InputBody parts={parts} tone="neutral" className="space-y-2" />}
+      {item.result !== undefined && <ToolResultBlock item={item} text={item.result} />}
       <ToolImages item={item} />
     </div>
   );
 }
 
 /**
- * 兜底卡片：保证版本升级后新工具不会渲染成空白。
+ * 兜底卡片。
  *
  * 标题走 `toolCallTitle`：有中文名的工具（`Read` / `Grep` / `LS` …）就算没有自己的卡片，
  * 也不该在中文界面上露出英文原名；未收录的工具回落原名，并加上「调用工具」前缀——
@@ -61,17 +69,4 @@ export function GenericCard({ item }: { item: ToolItem }) {
       <GenericBody item={item} />
     </ToolShell>
   );
-}
-
-function safePretty(v: unknown): string {
-  try {
-    return JSON.stringify(v, null, 2) ?? "";
-  } catch {
-    return String(v);
-  }
-}
-
-function preview(s: string): string {
-  const first = s.split("\n").find((l) => l.trim()) ?? "";
-  return first.length > 60 ? `${first.slice(0, 60)}…` : first;
 }

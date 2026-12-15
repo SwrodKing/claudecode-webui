@@ -622,6 +622,37 @@
       - 两者都没有 → 标题 `flex-1` 吃掉剩余宽度。
       三档都带 `truncate`，超长仍省略，只是不再提前放弃。`ToolCardHost.test` 钉住前两档，
       `BrowserCard.test` 钉住节点那一档（内置工具里两个字的名字恰好没暴露这个 bug）。
+  - **兜底卡片（`tools/GenericCard`）按入参形状摊，不再整份摊 JSON**（2.1.346 实测后改）：
+    以前是「参数 / 结果」两个折叠块，参数整份 `JSON.stringify` 进代码块。现在正文直接走
+    审批卡那套（`lib/toolInput.describeToolInput` + `components/permission/InputBody`，
+    `tone="neutral"`）：路径可点、命令走命令区、diff 走行级、其余按值形状摊。**只有两处
+    不同**：`InputBody` 的配色按 `tone` 切（审批卡琥珀 / 兜底卡片中性），
+    `describeToolInput` 的 `keepDescription` 在兜底卡片里传 `true`——审批卡里
+    `description` 在标题下已经显示过、正文再写就是重复（`Skill` 更是一千多字的说明），
+    而兜底卡片没有那个副标题，MCP / CLI 新工具常把 `description` 当普通字段带回来，
+    吞掉就是丢字段。改 `describeToolInput` 时两套用法都要照顾到。
+  - **CLI 内置工具（非 MCP）同样有专属卡片**：`tools/TaskCards`（TaskCreate / TaskUpdate /
+    TaskGet / TaskList，解析在 `lib/taskTools`）+ `tools/CliCards`（ScheduleWakeup /
+    Cron* / Monitor / TaskStop / Workflow / SendMessage / ReportFindings / EnterWorktree /
+    ExitWorktree，解析在 `lib/cliTools`）。**它们的状态与结果形状都是实测的**（2.1.346 隔离 HOME 下
+    `-p --input-format stream-json --output-format stream-json` 跑出来的真值，夹具照抄）：
+    - 结构化优先（`tool_use_result` → `ToolItem.structured`）：
+      `TaskCreate` 的 `{task:{id,subject,description}}`、`TaskUpdate` 的
+      `{success,taskId,updatedFields,statusChange}`、`TaskList` 的 `{tasks:[…]}`、
+      `TaskGet` 的 `{task:{…,status,blocks,blockedBy}}`、`CronCreate` 的
+      `{id,humanSchedule,recurring,nextFireAt}`、`CronList` 的 `{jobs:[…]}`、
+      `Monitor` 的 `{taskId,timeoutMs}`、`TaskStop` 的 `{message,task_id,task_type,command}`、
+      `Workflow` 的 `{workflowName,runId,taskId,summary,scriptPath}`、
+      `SendMessage` 的 `{success,message,resumedAgentId?,queuedForAgent?,pin}`、
+      `Enter/ExitWorktree` 的 `{worktreePath,worktreeBranch,restoredCwd}`。
+    - 文案兜底（结构化被裁时）：`Task #1 created successfully: …` / `Updated task #1 status` /
+      `#1 [pending] 标题 [blocked by #1]` / `Task #1: 标题\nStatus: …\nDescription: …` /
+      `Scheduled recurring job <id> (…)` / `Cancelled job <id>.` / `No tasks found`。
+      **两套都认不出来时退回原文，不猜**（`TaskStop` 失败时 `structured` 是一句
+      `Error: …` 字符串、`SendMessage` 失败时 `is_error` 仍是 false 而 `structured.success`
+      是 false —— 这两个坑都踩过，用例钉着）。
+    - **`SendMessage` 的 `subscribe` / `notify_when_idle` 等新参数由入参照常漏出**，
+      不静默丢（走 `lib/toolInput` 的「其余字段」一档）。
   - **Bash 的紧凑行摘要取 `description`，不是命令首行**：`description` 是模型自己写的
     「这条命令在做什么」（本机 966 条 Bash 调用里 918 条带它）。命令常是
     `cd … && grep -rn …` 这种从开头看不出目的的长链，而标准/简洁档那一行只有几十像素，

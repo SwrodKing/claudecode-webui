@@ -1,12 +1,15 @@
-// 审批卡正文的渲染层：把 `lib/toolInput.describeToolInput` 给出的纯数据画出来。
+// 入参正文的渲染层：把 `lib/toolInput.describeToolInput` 给出的纯数据画出来。
 //
 // 分家理由：**描述**（哪些字段该按命令 / 文件 / diff / 文本渲染）是纯函数、好单测；
 // **渲染**要碰主题令牌、可点路径、语法高亮，只能留在组件里。放一个文件里也能写，
 // 但那份纯函数会被 JSX 搅成没法测的一团。
 //
-// 视觉口径与对话里的工具卡片一致（`CommandSource` 的命令区、`ToolFileRow` 的路径行、
-// diff 的增删行配色）：同一份内容在「放行前」和「放行后」看到的是同一种长相。
-import { useMemo } from "react";
+// **两套配色**（`tone`）：
+//   - `warn`（默认）：审批卡（`PermissionPanel`），琥珀色底配「待确认」语境；
+//   - `neutral`：兜底工具卡片（`GenericCard`）的展开正文，与别的工具卡片同一套
+//     主题令牌（`border-line` / `bg-canvas` / `text-faint`）。
+// 结构与排版只有一份：两处各写一遍必然有一处漂移成「审批卡看得到、卡片里看不到」。
+import { createContext, useContext, useMemo } from "react";
 import type { DiffResult } from "../../lib/diff";
 import type { InputPart, InputPill } from "../../lib/toolInput";
 import { useT } from "../../lib/i18n";
@@ -16,23 +19,78 @@ import { CommandSource } from "../common/CommandSource";
 import { IconSpark } from "../common/Icons";
 import { ToolFileRow } from "../tools/ToolFileRow";
 
-/** 审批卡正文：`parts` 由调用方算好（纯数据，见 `lib/toolInput`）。 */
-export function InputBody({ parts }: { parts: InputPart[] }) {
+type Tone = "warn" | "neutral";
+
+/** 一套配色里的全部类名（两档只换 token，不换结构）。 */
+interface ToneSkin {
+  /** 代码 / 命令 / JSON 那一层框。 */
+  box: string;
+  /** 字段标签小字。 */
+  label: string;
+  /** 值文本。 */
+  text: string;
+  /** 普通胶囊。 */
+  pill: string;
+  /** 「跳出沙箱」那种警示胶囊。 */
+  pillWarn: string;
+  /** 技能名那枚芯片。 */
+  chip: string;
+}
+
+const SKINS: Record<Tone, ToneSkin> = {
+  warn: {
+    box: "rounded-xl border border-amber-200/60 bg-white dark:border-amber-900/40 dark:bg-black/40",
+    label: "text-amber-700 dark:text-amber-400",
+    text: "text-amber-900 dark:text-amber-200",
+    pill: "bg-black/5 text-amber-800 dark:bg-white/10 dark:text-amber-300",
+    pillWarn: "bg-amber-200/70 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200",
+    chip: "bg-amber-100/70 text-amber-900 dark:bg-amber-900/40 dark:text-amber-200",
+  },
+  neutral: {
+    box: "rounded-xl border border-line bg-canvas",
+    label: "text-faint",
+    text: "text-ink-2",
+    pill: "bg-panel-strong text-muted",
+    pillWarn: "bg-amber-50 text-warn dark:bg-amber-950/30",
+    chip: "bg-panel-strong text-ink-2",
+  },
+};
+
+const ToneContext = createContext<Tone>("warn");
+
+function useSkin(): ToneSkin {
+  return SKINS[useContext(ToneContext)];
+}
+
+interface Props {
+  /** 正文各块（`lib/toolInput.describeToolInput` 的产出）。 */
+  parts: InputPart[];
+  /** 配色：审批卡用 `warn`（默认），兜底卡片用 `neutral`。 */
+  tone?: Tone;
+  /** 覆盖外层容器的内边距：卡片正文常常已经自带一层 `px-3 py-2.5`。 */
+  className?: string;
+}
+
+/** 入参正文。 */
+export function InputBody({ parts, tone = "warn", className }: Props) {
   return (
-    <div className="space-y-2 px-3.5 pt-2">
-      {parts.map((part) => (
-        <PartView key={part.key} part={part} />
-      ))}
-    </div>
+    <ToneContext.Provider value={tone}>
+      <div className={className ?? "space-y-2 px-3.5 pt-2"}>
+        {parts.map((part) => (
+          <PartView key={part.key} part={part} />
+        ))}
+      </div>
+    </ToneContext.Provider>
   );
 }
 
 function PartView({ part }: { part: InputPart }) {
+  const skin = useSkin();
   switch (part.kind) {
     case "plan":
       // 计划常常几十上百行：限高 + 内部滚动（外层卡片也限高，两层都写才不会撑破）。
       return (
-        <div className="dsh-scroll max-h-60 overflow-y-auto rounded-xl border border-amber-200/60 bg-white p-3 dark:border-amber-900/40 dark:bg-black/40">
+        <div className={`dsh-scroll max-h-60 overflow-y-auto p-3 ${skin.box}`}>
           <Markdown text={part.markdown} />
         </div>
       );
@@ -44,14 +102,14 @@ function PartView({ part }: { part: InputPart }) {
       // 与 `BashCard` 的命令区同一套：`bg-cmd` 底色 + shellscript 着色 + `$` 提示符。
       // **命令不折行**（换行是语义：heredoc、`&&` 链），长命令横向滚。
       return (
-        <div className="overflow-hidden rounded-xl border border-amber-200/60 bg-cmd dark:border-amber-900/40">
+        <div className={`overflow-hidden ${skin.box} bg-cmd`}>
           <pre className="cmd-scroll max-h-60 overflow-auto px-3 pt-2 pb-3 text-[11.5px] leading-relaxed text-cmd-ink">
             <code>
               <CommandSource command={part.command} />
             </code>
           </pre>
           {part.pills.length > 0 && (
-            <div className="border-t border-amber-200/60 px-3 py-1.5 dark:border-amber-900/40">
+            <div className="border-t border-line/70 px-3 py-1.5">
               <PillRow pills={part.pills} />
             </div>
           )}
@@ -79,7 +137,7 @@ function PartView({ part }: { part: InputPart }) {
             lang={part.lang}
             banner={false}
             frame={false}
-            preClassName="mt-1 max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl border border-amber-200/60 bg-white p-2.5 text-[11px] leading-relaxed text-ink-2 dark:border-amber-900/40 dark:bg-black/40"
+            preClassName={`mt-1 max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] p-2.5 text-[11px] leading-relaxed ${skin.box} text-ink-2`}
           />
         </div>
       );
@@ -88,7 +146,7 @@ function PartView({ part }: { part: InputPart }) {
       return (
         <div className="flex flex-wrap items-baseline gap-x-1.5">
           <PartLabel text={part.label} />
-          <span className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] text-[11.5px] leading-relaxed text-amber-900 dark:text-amber-200">
+          <span className={`min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] text-[11.5px] leading-relaxed ${skin.text}`}>
             {part.text}
           </span>
         </div>
@@ -106,7 +164,7 @@ function PartView({ part }: { part: InputPart }) {
       return (
         <div>
           <PartLabel text={part.label} />
-          <pre className="mt-1 max-h-40 overflow-auto rounded-xl border border-amber-200/60 bg-white p-2.5 font-mono text-[11px] leading-relaxed text-ink-2 dark:border-amber-900/40 dark:bg-black/40">
+          <pre className={`mt-1 max-h-40 overflow-auto p-2.5 font-mono text-[11px] leading-relaxed text-ink-2 ${skin.box}`}>
             {part.json}
           </pre>
         </div>
@@ -116,10 +174,12 @@ function PartView({ part }: { part: InputPart }) {
 
 /** 字段标签：一行小字。**不隐藏**——认不出的字段名本身就是可查的线索。 */
 function PartLabel({ text }: { text: string }) {
-  return <span className="shrink-0 text-[10.5px] text-amber-700 dark:text-amber-400">{text}</span>;
+  const skin = useSkin();
+  return <span className={`shrink-0 text-[10.5px] ${skin.label}`}>{text}</span>;
 }
 
 function PillRow({ pills }: { pills: InputPill[] }) {
+  const skin = useSkin();
   return (
     <div className="flex flex-wrap gap-1.5">
       {pills.map((p, i) => (
@@ -128,9 +188,7 @@ function PillRow({ pills }: { pills: InputPill[] }) {
           className={`rounded-full px-2 py-0.5 text-[10.5px] ${
             // `warn` 那一档（跳出沙箱）用琥珀色：它是这次调用里唯一绕开常规约束的一环，
             // 混在同样灰度的说明里就等于没提示。
-            p.tone === "warn"
-              ? "bg-amber-200/70 text-amber-900 dark:bg-amber-900/60 dark:text-amber-200"
-              : "bg-black/5 text-amber-800 dark:bg-white/10 dark:text-amber-300"
+            p.tone === "warn" ? skin.pillWarn : skin.pill
           }`}
         >
           {p.label}
@@ -143,6 +201,7 @@ function PillRow({ pills }: { pills: InputPill[] }) {
 /** 行级 diff：增行绿、删行红、hunk 头灰底（与 `EditCard` 同一套配色）。 */
 function DiffView({ label, diff }: { label: string; diff: DiffResult }) {
   const t = useT();
+  const skin = useSkin();
   const counts = useMemo(() => {
     const out: string[] = [];
     if (diff.added > 0) out.push(`+${diff.added}`);
@@ -162,7 +221,7 @@ function DiffView({ label, diff }: { label: string; diff: DiffResult }) {
         {counts && <span className="text-[10.5px] text-faint">{counts}</span>}
       </div>
       {diff.lines.length > 0 ? (
-        <div className="mt-1 max-h-60 overflow-auto rounded-xl border border-amber-200/60 bg-white py-1 font-mono text-[11px] leading-[1.6] dark:border-amber-900/40 dark:bg-black/40">
+        <div className={`mt-1 max-h-60 overflow-auto py-1 font-mono text-[11px] leading-[1.6] ${skin.box}`}>
           {diff.lines.map((l, i) => (
             <div key={i} className={`flex ${tone[l.type]}`}>
               <span className="w-6 shrink-0 select-none text-center opacity-60">
@@ -175,7 +234,7 @@ function DiffView({ label, diff }: { label: string; diff: DiffResult }) {
       ) : (
         // 只有计数、没有正文（`edits[]` / `NotebookEdit` 那种）：说清「改了多少行」
         // 就够，凭空画一片空白反而像渲染坏了。
-        <p className="mt-1 text-[11.5px] text-amber-800 dark:text-amber-300">
+        <p className={`mt-1 text-[11.5px] ${skin.text}`}>
           {t(`共改动 ${diff.added + diff.removed} 行`, `${diff.added + diff.removed} lines changed`)}
         </p>
       )}
@@ -193,10 +252,11 @@ function DiffView({ label, diff }: { label: string; diff: DiffResult }) {
  */
 function SkillView({ name, args }: { name: string; args: string }) {
   const t = useT();
+  const skin = useSkin();
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-1.5">
-        <span className="inline-flex items-center gap-1 rounded-lg bg-amber-100/70 px-2 py-1 font-mono text-[11.5px] text-amber-900 dark:bg-amber-900/40 dark:text-amber-200">
+        <span className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 font-mono text-[11.5px] ${skin.chip}`}>
           <IconSpark size={11} />
           {name}
         </span>
@@ -204,9 +264,7 @@ function SkillView({ name, args }: { name: string; args: string }) {
       {args && (
         <div>
           <PartLabel text={t("参数", "Arguments")} />
-          <p className="mt-0.5 whitespace-pre-wrap break-words text-[11.5px] leading-relaxed text-amber-900 dark:text-amber-200">
-            {args}
-          </p>
+          <p className={`mt-0.5 whitespace-pre-wrap break-words text-[11.5px] leading-relaxed ${skin.text}`}>{args}</p>
         </div>
       )}
     </div>
