@@ -13,7 +13,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"ccweb/backend/internal/agent/manager"
 	"ccweb/backend/internal/agent/protocol"
@@ -242,11 +241,16 @@ func (c *wsClient) close() {
 	})
 }
 
-// wireAttachment 是前端上行的一条附件（base64 编码）。
+// wireAttachment 是前端上行的一条附件。
+//
+// 两种形态二选一：
+//   - `ID` 非空：字节已由流式上传通道落盘，这里只是内容地址引用（`sha256:<hex>`）；
+//   - `Data` 非空：内联 base64（老客户端 / 测试；发送时仍然接受）。
 type wireAttachment struct {
 	Name      string `json:"name"`
 	MediaType string `json:"media_type"`
-	Data      string `json:"data"`
+	ID        string `json:"id,omitempty"`
+	Data      string `json:"data,omitempty"`
 }
 
 // clientCmd 是前端上行命令。
@@ -554,7 +558,7 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 			// 已经被 result 切走，它会被当成新一轮的回显补出第二条气泡——转录里
 			// 只有一条，刷新后又只剩一条，界面与模型两头错乱（用户截图复现过）。
 			// 写完 stdin 就广播，磁盘 I/O 放到后面。
-			s.broadcastPromptEcho(id, promptEchoOf(cmd))
+			s.broadcastPromptEcho(id, promptEchoOf(cmd, s.attachmentBytes))
 			// 首条消息把对话落进持久化列表；**只有用户真的发话才推进列表时间**
 			// （打开对话不算，见 `noteConversationMessage`）。
 			if info, ok := s.conversationInfo(id); ok {
@@ -682,15 +686,30 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 	}
 }
 
-// decodeAttachments 校验并解码前端附件。
+// decodeAttachments 把前端上行的附件整理成 `protocol.Attachment`。
 //
-// 只接受图片、PDF 与文本；总解码体积 10MB，单文件图片 5MB / 文本 1MB，
-// 与前端限制保持一致。文本必须能按 UTF-8 解码，避免把二进制塞给模型。
+// ## 两条输入形态（都可以）
 //
-// **文本类附件会在这里拿到一个可读落盘路径**（`Path`）：字节进内容寻址存储，
-// 再建一个 `files/<sha>/<原名>` 的硬链接，消息里只给路径、不内联内容
-// （对齐 dsh 的 `fileHandleText`）。图片与 PDF 不给路径——它们走原生 content
-// block，模型直接看到，比「先 Read 一次」好。
+//  1. **内容地址引用**（`ID` 非空）：字节已经由流式上传通道落盘（`PUT/POST
+//     /api/attachments/upload`）。这里**不重传字节、不 decode base64**——按 id 从
+//     attachstore 索引取回名字/类型/大小，再 `Pin` 登记 `sent:` 引用并建可读别名。
+//     这是对齐 dsh 的那条路：上传是独立通道（无类型/大小上限），发送只带引用。
+//  2. **内联 base64**（`Data` 非空，老客户端 / 测试）：解码后落盘同上。
+//
+// ## 不再有类型与大小闸门
+//
+// 以前这里只收图片 / PDF / 文本，并卡 5MB / 8MB / 1MB / 总量 10MB——那是迁就
+// WS 帧 base64 上行（16MB 帧上限）的约束。上传改走流式 HTTP 之后约束不存在了，
+// 闸门跟着撤掉（对齐 dsh：`saveFile` 不拒绝任何字节内容与长度）。**别再按
+// mediaType 拒收**：压缩包、二进制、视频都能传，模型拿到路径自己处理。
+//
+// ## 三种附件的路径策略不变（见 `protocol.UserMessageWith`）
+//
+//   - **图片**（原生 image block 的白名单那四种）：照旧给原生 image block +
+//     一条只读路径旁注；
+//   - **PDF**：有路径就给路径（8MB 内联太贵），没有才内联 document block；
+//   - **其余一切（文本、二进制、压缩包…）**：有路径就只给 `fileHandleText` 路径
+//     引用，不内联内容；没有路径才内联 `<file name=…>`。
 //
 // 建别名失败（存储没启用 / 磁盘满）时**静默退回内联**：给模型一个读不到的路径
 // 比多花几个 token 糟得多。
@@ -698,8 +717,6 @@ func (s *Server) decodeAttachments(sessionID string, in []wireAttachment) ([]pro
 	if len(in) == 0 {
 		return nil, nil
 	}
-	const maxTotal = 10 << 20
-	total := 0
 	out := make([]protocol.Attachment, 0, len(in))
 	for _, a := range in {
 		name := strings.TrimSpace(a.Name)
@@ -710,11 +727,38 @@ func (s *Server) decodeAttachments(sessionID string, in []wireAttachment) ([]pro
 			name = name[:200]
 		}
 		mediaType := strings.ToLower(strings.TrimSpace(a.MediaType))
-		okImage := mediaType == "image/png" || mediaType == "image/jpeg" || mediaType == "image/gif" || mediaType == "image/webp"
-		okType := okImage || mediaType == "application/pdf" || strings.HasPrefix(mediaType, "text/")
-		if !okType {
-			return nil, fmt.Errorf("不支持的附件类型: %s", mediaType)
+		if mediaType == "" {
+			mediaType = "application/octet-stream"
 		}
+		// **引用形态**：字节已由上传通道落盘，按 id 查索引 + Pin。
+		if id := strings.TrimSpace(a.ID); id != "" {
+			if s.d.Attachments == nil {
+				return nil, errors.New("附件存储未启用，无法提交已上传的附件")
+			}
+			meta, err := s.d.Attachments.Adopt(id, "", name, mediaType)
+			if err != nil {
+				if errors.Is(err, attachstore.ErrNotFound) {
+					return nil, fmt.Errorf("附件 %s 的字节不存在（上传未完成或已被删除）", name)
+				}
+				return nil, err
+			}
+			att := protocol.Attachment{Name: meta.Name, MediaType: meta.MediaType, Size: meta.Size}
+			// 光栅图片必须拿到**字节**才能进原生 image block（`protocol.UserMessageWith`
+			// 要 base64 的 source）。只对这四种读字节，其余（zip / pdf / 二进制…）一律
+			// 走路径引用，不把 GB 级文件读进内存。
+			if isRasterImageType(meta.MediaType) {
+				data, err := s.d.Attachments.Get(id)
+				if err != nil {
+					return nil, fmt.Errorf("附件 %s 的字节读取失败: %w", meta.Name, err)
+				}
+				att.Data = data
+				att.Size = int64(len(data))
+			}
+			att.Path = s.readableAttachmentPathByID(sessionID, meta)
+			out = append(out, att)
+			continue
+		}
+		// **内联形态**（老客户端 / 测试）：解码后落盘。
 		data, err := base64.StdEncoding.DecodeString(a.Data)
 		if err != nil {
 			return nil, fmt.Errorf("附件 %s 解码失败: %w", name, err)
@@ -722,35 +766,37 @@ func (s *Server) decodeAttachments(sessionID string, in []wireAttachment) ([]pro
 		if len(data) == 0 {
 			return nil, fmt.Errorf("附件 %s 为空", name)
 		}
-		if okImage && len(data) > 5<<20 {
-			return nil, fmt.Errorf("图片 %s 超过 5MB", name)
-		}
-		if strings.HasPrefix(mediaType, "text/") {
-			if len(data) > 1<<20 {
-				return nil, fmt.Errorf("文本文件 %s 超过 1MB", name)
-			}
-			if !utf8.Valid(data) {
-				return nil, fmt.Errorf("文本文件 %s 不是 UTF-8", name)
-			}
-		}
-		if mediaType == "application/pdf" && len(data) > 8<<20 {
-			return nil, fmt.Errorf("PDF %s 超过 8MB", name)
-		}
-		total += len(data)
-		if total > maxTotal {
-			return nil, errors.New("附件总大小超过 10MB")
-		}
 		att := protocol.Attachment{Name: name, MediaType: mediaType, Data: data}
-		// **三种附件都要可读落盘路径**，但用法不同（见 `protocol.UserMessageWith`）：
-		//   - 文本：路径**替代**内容（不内联，模型自己 Read）；
-		//   - 图片：原生 image block **照旧**，路径附在旁边供改图 / 交给子代理；
-		//   - PDF：有路径就**替代** document block（8MB 内联太贵），没有才内联。
-		//
-		// 统一都建别名是为了少一条分支：没有路径时上面三种都会各自退回内联，不会出错。
 		att.Path = s.readableAttachmentPath(sessionID, name, mediaType, data)
 		out = append(out, att)
 	}
 	return out, nil
+}
+
+// isRasterImageType 判断是不是能进原生 image block 的四种光栅格式。
+//
+// **只认这四种**（CLI 的 `ImageMediaType`）：svg / bmp / tiff 等其它 `image/*`
+// 走路径引用，塞进原生块会被上游拒绝（`image media type not supported`）。
+func isRasterImageType(mediaType string) bool {
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "image/png", "image/jpeg", "image/gif", "image/webp":
+		return true
+	}
+	return false
+}
+
+// readableAttachmentPathByID 与 readableAttachmentPath 同一语义，但字节已在存储里。
+//
+// 聊天模式同样返回空串：那边没有文件工具，路径引用是一条不可能执行的指令。
+func (s *Server) readableAttachmentPathByID(sessionID string, meta attachstore.Meta) string {
+	if s.conversationIsChat(sessionID) || s.d.Attachments == nil {
+		return ""
+	}
+	path, err := s.d.Attachments.Pin(meta.ID, meta.Name, meta.MediaType, sessionID, nil)
+	if err != nil {
+		return ""
+	}
+	return path
 }
 
 // readableAttachmentPath 把字节钉住并返回可读路径；失败返回空串（退回内联）。
@@ -799,6 +845,20 @@ func (s *Server) conversationIsChat(sessionID string) bool {
 		fallback = info.Mode
 	}
 	return s.conversationMode(sessionID, fallback) == manager.ModeChat
+}
+
+// attachmentBytes 按内容地址从附件存储读一份字节；存储没启用或读不到返回 nil。
+//
+// 给 `promptEchoOf` 取图片字节用（流式上传形态下 wireAttachment 不带 data）。
+func (s *Server) attachmentBytes(id string) []byte {
+	if s.d.Attachments == nil {
+		return nil
+	}
+	data, err := s.d.Attachments.Get(id)
+	if err != nil {
+		return nil
+	}
+	return data
 }
 
 // broadcastPromptEcho 把一条刚写进 stdin 的提示词广播给同一会话的其他连接。
@@ -855,13 +915,25 @@ func (s *Server) broadcastPromptEchoText(topic, text string, attachments []proto
 }
 
 // promptEchoOf 把上行命令里的正文与附件整理成广播载荷。
-func promptEchoOf(cmd clientCmd) promptEcho {
+//
+// 图片要带字节（data URL）：流式上传形态下 `Data` 是空的，得按 `ID` 从存储读；
+// 读不到就退回名字（宁可别处少一张图，也别发空 base64 造出一张破图）。
+// 只对光栅图片读字节，其余一律只报名字。
+func promptEchoOf(cmd clientCmd, loadImage func(id string) []byte) promptEcho {
 	echo := promptEcho{Text: cmd.Text, Interjected: cmd.Priority == "now"}
 	for _, a := range cmd.Attachments {
 		mediaType := strings.ToLower(strings.TrimSpace(a.MediaType))
 		if strings.HasPrefix(mediaType, "image/") {
-			echo.Image = append(echo.Image, echoImage{Name: a.Name, MediaType: mediaType, Data: a.Data})
-			continue
+			data := a.Data
+			if data == "" && a.ID != "" && loadImage != nil {
+				if raw := loadImage(a.ID); len(raw) > 0 {
+					data = base64.StdEncoding.EncodeToString(raw)
+				}
+			}
+			if data != "" {
+				echo.Image = append(echo.Image, echoImage{Name: a.Name, MediaType: mediaType, Data: data})
+				continue
+			}
 		}
 		echo.Files = append(echo.Files, a.Name)
 	}

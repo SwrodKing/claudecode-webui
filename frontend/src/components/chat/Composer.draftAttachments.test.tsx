@@ -20,10 +20,12 @@ vi.mock("../../lib/runtime", async (importOriginal) => {
     ...actual,
     apiFetch: vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, init });
-      if (url === "/api/attachments" && init?.method === "POST") {
-        const body = JSON.parse(String(init.body)) as { name: string };
-        const id = sha(body.name === "shot.png" ? "a" : "b");
-        blobs.set(id, body.name === "shot.png" ? "iVBORw0KGgo=" : "aGVsbG8=");
+      // 流式上传（`POST /api/attachments/upload?key=..&name=..&mediaType=..`）。
+      if (url.startsWith("/api/attachments/upload?") && init?.method === "POST") {
+        const q = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+        const name = q.get("name") ?? "";
+        const id = sha(name === "shot.png" ? "a" : "b");
+        blobs.set(id, name === "shot.png" ? "iVBORw0KGgo=" : "aGVsbG8=");
         return { id, size: 8 };
       }
       if (url.startsWith("/api/attachments?id=")) {

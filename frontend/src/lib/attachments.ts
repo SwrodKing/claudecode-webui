@@ -1,23 +1,31 @@
-// 对话框附件：类型判定、大小限制与 base64 读取。
+// 对话框附件：类型判定与读取。
 //
-// 后端只接受图片 / PDF / 文本；总解码大小 10MB，与 ws 帧上限 16MB 匹配。
+// **不再有类型与大小上限**（对齐 dsh：通用文件的 `saveFileStream` 是
+// "any byte content and length is accepted"）。字节由流式上传通道
+// `POST /api/attachments/upload` 落到服务端，发送消息时只带内容地址。
 import type { WireAttachment } from "../transport/types";
 import type { UserImage } from "./model";
 import { tr, type Locale } from "./i18n";
 
-export type AttachmentKind = "image" | "pdf" | "text";
+export type AttachmentKind = "image" | "pdf" | "text" | "file";
 
 export interface PendingAttachment {
   id: string;
   name: string;
   mediaType: string;
-  /** 纯 base64（不含 data URL 前缀）。 */
+  /** 纯 base64（不含 data URL 前缀）；**长文件不填**（由服务端流式落盘）。 */
   data: string;
   size: number;
   kind: AttachmentKind;
+  /**
+   * 上传用的原始文件。
+   *
+   * 有了它，上传走流式（`XMLHttpRequest` 直接发 `File`，不必先读成 base64），
+   * 大文件的内存峰值与 base64 无关。草稿恢复回来的附件没有它（字节在服务端），
+   * 那种情况只带内容地址。
+   */
+  file?: File;
 }
-
-export const MAX_TOTAL_BYTES = 10 << 20;
 
 // ── 为什么选择器不设 `accept` ────────────────────────────────────────────────
 //
@@ -30,11 +38,10 @@ export const MAX_TOTAL_BYTES = 10 << 20;
 // （Chrome 在 Windows 上按扩展名匹配，`application/octet-stream` 也不覆盖「没有
 // 扩展名」），只能整体放开。
 //
-// 放开的代价由下游兜住：
-// - 用户能选中视频 / 压缩包 / 安装包，选完看到一条红字——文案必须说清支持范围；
-// - 类型判定因此**不能只认扩展名**：`readAttachment` 在「名字与 MIME 都认不出」时
-//   按文件头再判一次（`sniffAttachmentType`），认图片魔数与 UTF-8 文本，
-//   二进制（ZIP 的 `PK\x03\x04`、ELF 的 `\x7fELF` 之类）仍然拒收。
+// 放开的代价：类型判定因此**不能只认扩展名**——`readAttachment` 在「名字与 MIME
+// 都认不出」时按文件头再判一次（`sniffAttachmentType`），只为**决定界面怎么画**
+// （图片给缩略图/预览）。**不再拒收二进制**：压缩包、可执行文件、视频都收，字节走
+// 流式上传（对齐 dsh：saveFileStream 无类型/大小上限）。
 //
 // **Android 那条旧结论仍然成立但已无关**：Android 把 `accept` 里的纯扩展名整段丢弃、
 // 只剩 MIME，于是老白名单在 Android 上只剩 `image/*`、选择器里没有「文件」入口
@@ -143,17 +150,6 @@ function readHead(file: File): Promise<Uint8Array> {
   });
 }
 
-export function attachmentLimit(kind: AttachmentKind): number {
-  switch (kind) {
-    case "image":
-      return 5 << 20;
-    case "pdf":
-      return 8 << 20;
-    default:
-      return 1 << 20;
-  }
-}
-
 export function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
@@ -167,7 +163,46 @@ function mediaTypeOf(file: File, kind: AttachmentKind): string {
     const ext = extOf(file.name);
     return ext === "jpg" || ext === "jpeg" ? "image/jpeg" : ext === "gif" ? "image/gif" : ext === "webp" ? "image/webp" : "image/png";
   }
-  return file.type.startsWith("text/") ? file.type : "text/plain";
+  if (kind === "text") return file.type.startsWith("text/") ? file.type : "text/plain";
+  // 其余一切：用浏览器给的 MIME（可能为空 → octet-stream），不再按扩展名猜。
+  return file.type.trim().toLowerCase() || "application/octet-stream";
+}
+
+/** 按扩展名补一个 MIME（`classifyAttachment` 认不出、嗅探也认不出时用）。 */
+function guessMediaType(name: string): string {
+  switch (extOf(name)) {
+    case "zip":
+      return "application/zip";
+    case "tar":
+      return "application/x-tar";
+    case "gz":
+    case "tgz":
+      return "application/gzip";
+    case "7z":
+      return "application/x-7z-compressed";
+    case "rar":
+      return "application/vnd.rar";
+    case "doc":
+      return "application/msword";
+    case "docx":
+      return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    case "xls":
+      return "application/vnd.ms-excel";
+    case "xlsx":
+      return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    case "ppt":
+      return "application/vnd.ms-powerpoint";
+    case "pptx":
+      return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+    case "mp4":
+      return "video/mp4";
+    case "mp3":
+      return "audio/mpeg";
+    case "json":
+      return "application/json";
+    default:
+      return "application/octet-stream";
+  }
 }
 
 function newID(): string {
@@ -178,6 +213,7 @@ function newID(): string {
   }
 }
 
+/** 只给 `kind === "image"` 读 base64（缩略图与灯箱只看图片）。 */
 function readBase64(file: File, locale: Locale): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -196,44 +232,31 @@ function readBase64(file: File, locale: Locale): Promise<string> {
 }
 
 /**
- * 读取一个文件；类型不支持或超过单文件上限时抛错。
+ * 读取一个文件并整理成待上传附件。
  *
- * 类型判定分两步：先按名字与 MIME（`classifyAttachment`），认不出再读前 4KB 按内容
- * 嗅探（`sniffAttachmentType`）。**第二步是无扩展名文件（`manifest`、`Dockerfile`、
- * `Makefile`、`.gitignore`…）唯一的路**——它们的名字里没有任何类型线索，浏览器给的
- * MIME 也常是空串或 `application/octet-stream`。
+ * **不再拒收任何类型、不设大小上限**（对齐 dsh：`saveFile`/`saveFileStream` 接受
+ * 任意字节内容与长度）。类型判定仍然做，只为决定界面怎么画（图片给缩略图 / 预览，
+ * 其余给文件名）与上传时带什么 `mediaType`。
  *
- * 嗅探只判「是不是 UTF-8 文本 / 图片 / PDF」，判不出的（压缩包、可执行文件、视频）
- * 仍然拒收：后端 `decodeAttachments` 也只接受这三类，放进来只会换来一条更难懂的
- * 报错。
+ * 判定分两步：先按名字与 MIME（`classifyAttachment`），认不出再读前 4KB 按内容
+ * 嗅探（`sniffAttachmentType`），仍认不出就是 `"file"`（mediaType 按扩展名猜，
+ * 猜不到用 `application/octet-stream`）。**没有任何拒收分支**（除空文件）。
  *
- * **报错要说「支持什么」，不是「拒绝了什么」**（照 dsh 的文案）：「不支持的文件类型：
- * a.zip」只告诉用户失败了，用户还得自己猜哪些能传。选择器已经不设 `accept`，用户随时
- * 会选中不收的文件，这条文案就是唯一的解释。
+ * 这里**只有图片读 base64**：输入框缩略图、灯箱放大和本地气泡都要它（`<img src>` 只
+ * 认 data URL / 同源地址，`file` 的 object URL 在 jsdom 里也没有）。其余类型 `data`
+ * 留空——字节走 `uploadDraftAttachment` 的流式通道（直接发 `File`，不经 base64 膨胀
+ * 4/3），发送也只带内容地址。**别把非图片也读成 base64**：那是把 GB 级文件塞进内存。
  */
 export async function readAttachment(file: File, locale: Locale = "zh"): Promise<PendingAttachment> {
   if (file.size === 0) throw new Error(tr(locale, `${file.name} 是空文件`, `${file.name} is empty`));
-  let kind = classifyAttachment(file.name, file.type);
+  let kind: AttachmentKind | null = classifyAttachment(file.name, file.type);
   let mediaType = kind ? mediaTypeOf(file, kind) : "";
   if (!kind) {
     const sniffed = sniffAttachmentType(await readHead(file));
-    if (!sniffed) {
-      throw new Error(
-        tr(
-          locale,
-          `不支持的文件类型：${file.name}（只支持图片、PDF 与文本文件）`,
-          `Unsupported file type: ${file.name} (images, PDFs, and text files only)`,
-        ),
-      );
-    }
-    kind = sniffed.kind;
-    mediaType = sniffed.mediaType;
+    kind = sniffed ? sniffed.kind : "file";
+    mediaType = sniffed ? sniffed.mediaType : guessMediaType(file.name);
   }
-  const limit = attachmentLimit(kind);
-  if (file.size > limit) {
-    throw new Error(tr(locale, `${file.name} 超过 ${formatBytes(limit)}`, `${file.name} exceeds ${formatBytes(limit)}`));
-  }
-  const data = await readBase64(file, locale);
+  const data = kind === "image" ? await readBase64(file, locale) : "";
   return {
     id: newID(),
     name: file.name,
@@ -241,25 +264,22 @@ export async function readAttachment(file: File, locale: Locale = "zh"): Promise
     data,
     size: file.size,
     kind,
+    file,
   };
 }
 
 /**
- * 用后端读回来的字节构造附件（飞牛目录里挑中的图片/PDF）。
+ * 用后端读回来的字节构造附件（飞牛目录里挑中的文件）。
  *
- * 校验规则与本地文件一致：类型不认识或超过单文件上限就抛错，别把 8MB 的 PDF
- * 塞进 WS 帧。
+ * `attachmentFromBase64` 只在飞牛宿主那条路用：字节是后端读完发回来的 base64，
+ * 这里直接带着它（不再有类型/大小校验）。
  */
 export function attachmentFromBase64(
   input: { name: string; media_type: string; size: number; data: string },
   locale: Locale = "zh",
 ): PendingAttachment {
-  const kind = classifyAttachment(input.name, input.media_type);
-  if (!kind) throw new Error(tr(locale, `不支持的文件类型：${input.name}`, `Unsupported file type: ${input.name}`));
-  const limit = attachmentLimit(kind);
-  if (input.size > limit) {
-    throw new Error(tr(locale, `${input.name} 超过 ${formatBytes(limit)}`, `${input.name} exceeds ${formatBytes(limit)}`));
-  }
+  void locale;
+  const kind: AttachmentKind = classifyAttachment(input.name, input.media_type) ?? "file";
   return {
     id: newID(),
     name: input.name,
@@ -337,7 +357,7 @@ export function userBubblePayload(
   const isImage = (a: WireAttachment) => a.media_type.toLowerCase().startsWith("image/");
   const images = attachments
     .filter(isImage)
-    .map((a) => ({ name: a.name, mediaType: a.media_type.toLowerCase(), data: a.data }));
+    .map((a) => ({ name: a.name, mediaType: a.media_type.toLowerCase(), data: a.data ?? "" }));
   const display = [
     text.trim(),
     ...attachments.filter((a) => !isImage(a)).map((a) => `${attachmentLabel}${a.name}`),
@@ -352,11 +372,38 @@ export function imageDataUrl(mediaType: string, data: string): string {
   return `data:${mediaType};base64,${data}`;
 }
 
-/** 附件字节的 data URL。 */
+/**
+ * 附件字节的 data URL。
+ *
+ * **图片一定有 `data`**：`readAttachment` 对 `kind === "image"` 才读 base64（输入框
+ * 缩略图与灯箱只看图片）；其余类型 `data` 是空串，本函数的结果不该给 `<img>` 用。
+ */
 export function attachmentDataUrl(a: PendingAttachment): string {
   return imageDataUrl(a.mediaType, a.data);
 }
 
-export function toWireAttachment(a: PendingAttachment): WireAttachment {
+/**
+ * 把附件折成 WS 上行的 wire 形状。
+ *
+ * **优先带内容地址**：字节已经由流式上传落盘，发送只给 `id`（服务器按它查索引、
+ * 建路径引用）。不再带 base64 —— 几 GB 的附件塞进 WS 帧会把帧撑爆，而且 base64
+ * 白涨 4/3。
+ *
+ * `data` 一并带上时**后端只认 `id`、忽略 `data`**；它留在前端是为了「本地乐观气泡」：
+ * 发送后 `userBubblePayload` 用 `data` 画图片（`<img src>` 只认 data URL），而
+ * **只有图片有 `data`**（`readAttachment` 对非图片留空）。
+ */
+export function toWireAttachment(
+  a: PendingAttachment,
+  contentId?: string,
+): WireAttachment {
+  if (contentId) {
+    return {
+      name: a.name,
+      media_type: a.mediaType,
+      id: contentId,
+      ...(a.data ? { data: a.data } : {}),
+    };
+  }
   return { name: a.name, media_type: a.mediaType, data: a.data };
 }

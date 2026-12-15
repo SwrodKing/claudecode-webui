@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   attachmentDataUrl,
-  attachmentLimit,
   classifyAttachment,
   clipboardFiles,
   formatBytes,
@@ -23,12 +22,6 @@ describe("attachments", () => {
     expect(classifyAttachment("a", "text/plain")).toBe("text");
     expect(classifyAttachment("a.svg", "image/svg+xml")).toBeNull();
     expect(classifyAttachment("a.zip", "application/zip")).toBeNull();
-  });
-
-  it("单文件上限", () => {
-    expect(attachmentLimit("image")).toBe(5 << 20);
-    expect(attachmentLimit("pdf")).toBe(8 << 20);
-    expect(attachmentLimit("text")).toBe(1 << 20);
   });
 
   it("格式化体积", () => {
@@ -82,9 +75,14 @@ describe("无扩展名文件按内容嗅探", () => {
     expect(attachment.mediaType).toBe("text/plain");
   });
 
-  it("readAttachment 对压缩包仍然报错，且文案说清「支持什么」", async () => {
+  it("readAttachment 接受压缩包（不再有类型闸门，对齐 dsh）", async () => {
     const zip = new File([raw(0x50, 0x4b, 0x03, 0x04, 0x14, 0x00)], "a.zip", { type: "application/zip" });
-    await expect(readAttachment(zip, "zh")).rejects.toThrow("不支持的文件类型：a.zip（只支持图片、PDF 与文本文件）");
+    const attachment = await readAttachment(zip, "zh");
+    expect(attachment.kind).toBe("file");
+    expect(attachment.mediaType).toBe("application/zip");
+    // 不预读 base64：上传走流式通道，原始 File 留在 `file` 上。
+    expect(attachment.data).toBe("");
+    expect(attachment.file).toBe(zip);
   });
 
   it("有扩展名的文本仍按扩展名走，不必读字节", async () => {
@@ -92,6 +90,19 @@ describe("无扩展名文件按内容嗅探", () => {
     const attachment = await readAttachment(file, "zh");
     expect(attachment.mediaType).toBe("text/plain");
     expect(attachment.kind).toBe("text");
+  });
+
+  // 回归：缩略图/灯箱/本地气泡都用 `attachmentDataUrl` 拼 `<img src>`，而它只认
+  // `data`——图片必须仍读出 base64（非图片留空，别把 GB 级文件读进内存）。
+  it("图片读出了 base64（缩略图/灯箱/气泡要它），非图片 data 为空", async () => {
+    const png = new File([raw(0x89, 0x50, 0x4e, 0x47)], "shot.png", { type: "image/png" });
+    const image = await readAttachment(png, "zh");
+    expect(image.kind).toBe("image");
+    expect(attachmentDataUrl(image)).toMatch(/^data:image\/png;base64,.+/);
+
+    const zip = new File([raw(0x50, 0x4b, 0x03, 0x04)], "a.zip", { type: "application/zip" });
+    const file = await readAttachment(zip, "zh");
+    expect(file.data).toBe("");
   });
 });
 

@@ -17,7 +17,7 @@ import { draftKeyFor } from "./drafts";
 
 const STORAGE_KEY = "ccweb-draft-attachments";
 
-/** 单条草稿最多挂多少个附件。与发送侧 `MAX_TOTAL_BYTES` 一起把总量兜住。 */
+/** 单条草稿最多挂多少个附件（只限条数，不再有总字节闸门）。 */
 export const MAX_DRAFT_ATTACHMENTS = 20;
 /** 清单条的保留时长：与正文草稿（`DRAFT_MAX_AGE_MS`）对齐，免得「正文还在、图先没了」。 */
 export const DRAFT_ATTACHMENT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;

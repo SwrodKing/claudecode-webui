@@ -177,6 +177,14 @@ func targetMode(path string, opts Options) (os.FileMode, error) {
 	return opts.Perm, nil
 }
 
+// SyncDir 把目录项落盘。
+//
+// 给「不经 Write、但自己完成 rename」的调用方（attachstore 的流式上传：摘要要到
+// 写完临时文件才知道，所以最终路径到那时才定）。语义与 Write 末尾那一步一致。
+func SyncDir(dir string) error {
+	return syncDir(dir)
+}
+
 // syncDir 把目录项也落盘。
 //
 // rename 只保证「指向新 inode」，目录项本身还在页缓存里：掉电后可能回到旧文件，

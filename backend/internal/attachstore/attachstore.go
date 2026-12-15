@@ -39,6 +39,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -54,15 +55,12 @@ import (
 // ErrNotFound 表示这份字节不存在（从没传过，或已经被回收）。
 var ErrNotFound = errors.New("attachstore: 附件不存在")
 
-// ErrTooLarge 表示单份附件超过上限。
-var ErrTooLarge = errors.New("attachstore: 附件超过单份上限")
+// **没有单份大小上限**（对齐 dsh：`saveFile` / `saveFileStream` 的契约是
+// 「any byte content and length is accepted」）。字节只受磁盘空间限制——不设人为
+// 阈值，否则又回到「上传通道对齐了 dsh、限制只是挪了个地方」。
 
-// 单份附件的上限。
-//
-// 与前端 `attachmentLimit` 同一组数字（图片 5MB / PDF 8MB / 文本 1MB），这里取
-// 最大那一档当总闸：具体的类型判定已经在前端与 `decodeAttachments` 各做过一次，
-// 本包只负责「别让人往磁盘上塞一个 2GB 的东西」。留一点余量给 base64 解码后的边界。
-const MaxBytes = 16 << 20
+// 流式写入时每块的大小。
+const streamChunkBytes = 1 << 20
 
 // 索引文件里一条记录：谁引用过这份字节、什么时候最后一次被写。
 type indexEntry struct {
@@ -156,9 +154,6 @@ func (s *Store) Put(key, name, mediaType string, data []byte) (string, error) {
 	if len(data) == 0 {
 		return "", errors.New("attachstore: 附件为空")
 	}
-	if len(data) > MaxBytes {
-		return "", ErrTooLarge
-	}
 	id := Hash(data)
 	path, err := s.objectPath(id)
 	if err != nil {
@@ -170,14 +165,22 @@ func (s *Store) Put(key, name, mediaType string, data []byte) (string, error) {
 	if err := s.writeBlob(path, data); err != nil {
 		return "", err
 	}
+	if err := s.commitEntry(id, key, name, mediaType, int64(len(data))); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// commitEntry 把一份已落盘的字节登记进索引（引用 + 元数据）。不持锁调用。
+func (s *Store) commitEntry(id, key, name, mediaType string, size int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	idx, err := s.loadLocked()
 	if err != nil {
-		return "", err
+		return err
 	}
 	entry := idx.Entries[id]
-	entry.Size = int64(len(data))
+	entry.Size = size
 	if name != "" {
 		entry.Name = name
 	}
@@ -198,10 +201,90 @@ func (s *Store) Put(key, name, mediaType string, data []byte) (string, error) {
 		entry.Created = now
 	}
 	idx.Entries[id] = entry
-	if err := s.saveLocked(idx); err != nil {
-		return "", err
+	return s.saveLocked(idx)
+}
+
+// PutStream 同 Put，但从 r 流式读入，**不把整份字节留在内存里**。
+//
+// 对齐 dsh 的 `saveFileStream`（通用文件没有大小上限，几 GB 的压缩包也得传得上去）。
+// 做法：先把流写成同目录临时文件并同时算 sha256，得到摘要之后才决定内容寻址路径并
+// rename 过去（同一文件系统内 rename 是原子的）。已存在就删掉临时文件（幂等）。
+//
+// 中途任何失败（含读流出错）都清掉临时文件，不留半截。
+// @param key - 草稿键（会话 id / `ws:<目录>`），可为空。
+// @param name - 显示名（调用方应已消毒，这里仍会过 FileLeafName）。
+// @param mediaType - 声明类型，仅作索引元数据。
+// @param r - 精确字节的来源；读多少就存多少。
+// @returns 内容地址与落盘字节数。
+func (s *Store) PutStream(key, name, mediaType string, r io.Reader) (string, int64, error) {
+	if err := os.MkdirAll(s.root, 0o700); err != nil {
+		return "", 0, fmt.Errorf("attachstore: 建目录 %s: %w", s.root, err)
 	}
-	return id, nil
+	tmp, err := os.CreateTemp(s.root, ".upload-*")
+	if err != nil {
+		return "", 0, fmt.Errorf("attachstore: 建临时文件: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer func() { _ = os.Remove(tmpName) }()
+
+	hash := sha256.New()
+	buf := make([]byte, streamChunkBytes)
+	var size int64
+	for {
+		n, readErr := r.Read(buf)
+		if n > 0 {
+			size += int64(n)
+			if _, err := hash.Write(buf[:n]); err != nil {
+				_ = tmp.Close()
+				return "", 0, fmt.Errorf("attachstore: 计算摘要: %w", err)
+			}
+			if _, err := tmp.Write(buf[:n]); err != nil {
+				_ = tmp.Close()
+				return "", 0, fmt.Errorf("attachstore: 写临时文件: %w", err)
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			_ = tmp.Close()
+			return "", 0, fmt.Errorf("attachstore: 读上传流: %w", readErr)
+		}
+	}
+	if size == 0 {
+		_ = tmp.Close()
+		return "", 0, errors.New("attachstore: 附件为空")
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", 0, fmt.Errorf("attachstore: 落盘临时文件: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", 0, fmt.Errorf("attachstore: 关闭临时文件: %w", err)
+	}
+	id := "sha256:" + hex.EncodeToString(hash.Sum(nil))
+	path, err := s.objectPath(id)
+	if err != nil {
+		return "", 0, err
+	}
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return "", 0, fmt.Errorf("attachstore: 建目录 %s: %w", filepath.Dir(path), err)
+		}
+		if err := os.Chmod(tmpName, 0o600); err != nil {
+			return "", 0, fmt.Errorf("attachstore: 设置权限: %w", err)
+		}
+		if err := os.Rename(tmpName, path); err != nil {
+			return "", 0, fmt.Errorf("attachstore: 落盘 %s: %w", path, err)
+		}
+		if err := atomicfile.SyncDir(filepath.Dir(path)); err != nil && !errors.Is(err, atomicfile.ErrDirSync) {
+			return "", 0, err
+		}
+	}
+	if err := s.commitEntry(id, key, name, mediaType, size); err != nil {
+		return "", 0, err
+	}
+	return id, size, nil
 }
 
 // writeBlob 把字节落到内容地址上；已经存在就跳过（内容寻址，内容一定相同）。
@@ -382,6 +465,49 @@ func (s *Store) Get(id string) ([]byte, error) {
 		return nil, fmt.Errorf("attachstore: 读取 %s: %w", path, err)
 	}
 	return data, nil
+}
+
+// Adopt 把一份已经上传落盘的字节登记到某个草稿键，并更新显示名与类型。
+//
+// 字节在这之前必须已由 `PutStream` 或 `Put` 落盘（上传路由做的）。上传可能早于
+// 草稿键，也可能先传完再改名字，所以登记与上传拆成两步：`Adopt` 只动索引。
+// 索引里没有这份字节就报 ErrNotFound（ID 是内容地址，谁都可以算出来，但**没存过**
+// 的字节不能被「登记」出一条索引条目——那会造出「索引有、磁盘无」的坏记录）。
+func (s *Store) Adopt(id, key, name, mediaType string) (Meta, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.hexOf(id); err != nil {
+		return Meta{}, err
+	}
+	idx, err := s.loadLocked()
+	if err != nil {
+		return Meta{}, err
+	}
+	entry, ok := idx.Entries[id]
+	if !ok {
+		return Meta{}, ErrNotFound
+	}
+	if name != "" {
+		entry.Name = name
+	}
+	if mediaType != "" {
+		entry.MediaType = mediaType
+	}
+	if entry.Refs == nil {
+		entry.Refs = map[string]bool{}
+	}
+	if key != "" {
+		entry.Refs[key] = true
+	}
+	entry.At = s.now().UnixMilli()
+	if entry.Created == 0 {
+		entry.Created = entry.At
+	}
+	idx.Entries[id] = entry
+	if err := s.saveLocked(idx); err != nil {
+		return Meta{}, err
+	}
+	return metaOf(id, entry), nil
 }
 
 // Meta 是一份附件在界面上的样子。
@@ -944,10 +1070,21 @@ func SentRef(sessionID string) string {
 // 幂等：同一份字节被同一条会话发两次，`Refs` 是集合，不会重复。
 // `EnsureReadable` 失败时**仍然登记引用**（字节要留住），只是返回空路径让调用方
 // 退回内联——那比丢掉字节好。
+//
+// `data` 可为 nil：那表示字节已经由上传通道落盘（`PutStream` / `Put`），这里只登记
+// 引用并建别名，**不重写字节**。给 nil 时若索引里没有这份 id 会报 ErrNotFound。
 func (s *Store) Pin(id, name, mediaType, sessionID string, data []byte) (string, error) {
-	// 先落字节（已经存在就跳过），再登记引用。
-	if _, err := s.Put(SentRef(sessionID), name, mediaType, data); err != nil {
-		return "", err
+	if id == "" {
+		return "", errors.New("attachstore: 空的附件 id")
+	}
+	if len(data) > 0 {
+		if _, err := s.Put(SentRef(sessionID), name, mediaType, data); err != nil {
+			return "", err
+		}
+	} else {
+		if _, err := s.Adopt(id, SentRef(sessionID), name, mediaType); err != nil {
+			return "", err
+		}
 	}
 	path, err := s.EnsureReadable(id, name)
 	if err != nil {

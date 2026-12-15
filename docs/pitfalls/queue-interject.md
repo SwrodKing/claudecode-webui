@@ -153,17 +153,18 @@
   - 发送清空时释放引用用的键必须是**发送那一刻的 `sendKey`**，不是此刻的 `draftKeyRef`：用户可能
     在等 `onSend` 时切走了，按新键释放会去删一个根本没引用过这些字节的草稿。
   - 上传失败一律静默降级（清单里不留那条），草稿照常能用——只是刷新之后那张图没了，退回改造前的行为。
-  - **三类附件的路径策略不同，别一刀切**（措辞对齐 dsh 的 `fileHandleText` /
+  - **附件的路径策略分三类，别一刀切**（措辞对齐 dsh 的 `fileHandleText` /
     `normalizedAccessText`，`dsh-llm/src/content.ts`）：
-    - **文本**：路径**替代**内容（不内联），模型按需 `Read`。内联把整份文件塞进上下文，
-      一次几千 token，而模型多数时候只读其中一段。
-    - **PDF**：同上，有路径就走路径。理由比文本更强——上限 8MB，内联就是几万 token。
-      dsh 干脆不支持 PDF（`ImageMediaType` 只有 png/jpeg/webp/gif），所以这条是按文本
-      的同一套理由推出来的，没有现成先例。
-    - **图片**：**原生 image block 照旧 + 一条只读路径说明**。**不要改成纯路径**：
-      图片有 vision 通道，退化成「先 Read 一次再看图」要多花一轮，而且部分模型的
-      Read 图片效果还不如原生 vision。dsh 的注释把这条讲透了——文件必须投影成文本是
-      因为 *"no provider receives file blocks natively"*，图片相反。
+    - **文本 / 压缩包 / 二进制等一切非图片**：路径**替代**内容（不内联），模型按需
+      `Read`（或用 bash 解包）。内联把整份文件塞进上下文，一次几千 token，而模型
+      多数时候只读其中一段。**没有任何类型闸门**（对齐 dsh：saveFile 无类型/大小上限）。
+    - **PDF**：同上，有路径就走路径。道理比文本更强——内联就是几万 token。
+    - **光栅图片（png/jpeg/gif/webp 四种）**：**原生 image block 照旧 + 一条只读路径
+      说明**。**不要改成纯路径**：图片有 vision 通道，退化成「先 Read 一次再看图」要
+      多花一轮，而且部分模型的 Read 图片效果还不如原生 vision。**白名单只认那四种**
+      （CLI 的 `ImageMediaType`）：svg/bmp/tiff 走路径引用，塞进原生块会被上游拒。
+      dsh 的注释把这条讲透了——文件必须投影成文本是因为 *"no provider receives file
+      blocks natively"*，图片相反。
       那条路径说明的措辞有一处**刻意不抄 dsh**：它写「may be resized or re-encoded /
       source dimensions may differ」，因为它存的是归一化副本；我们存的是**逐字节原样**，
       抄过来就是让模型怀疑自己看到的图与磁盘上的不是同一张。另外必须写明

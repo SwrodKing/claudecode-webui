@@ -129,7 +129,7 @@
     **桌面截图要能直接 Ctrl+V**：textarea 的 `onPaste` 用 `lib/attachments.clipboardFiles`
     取文件（优先 `items.getAsFile()`，Safari/部分 Linux 的 `files` 是空的），有文件才
     `preventDefault`——纯文本粘贴必须原样交给浏览器。读成附件的路径与「+ → 本地文件」共用
-    `addFiles`（同一套类型/单文件/10MB 总量校验）；截图常常没有文件名，用
+    `addFiles`（**不再有类型或大小上限**，对齐 dsh）；截图常常没有文件名，用
     `withPastedName` 补成 `clipboard-<时间>.png`，别让附件芯片和模型看到的附件名变成空白。
     **`accept` 必须按平台给，Android 上只能写 MIME**（`lib/platform` 的
     `acceptForPlatform`）：用户报过「安卓上点『本地文件/图片』没有文件选择器，但拍照、
@@ -145,11 +145,11 @@
     入口天然存在。`acceptForPlatform` 现在只剩技能导入（只收 `.md`）在用。
     **类型判定因此不能只认扩展名**：`readAttachment` 先按名字/MIME
     （`classifyAttachment`），认不出再读前 4KB 按文件头嗅探（`sniffAttachmentType`：
-    图片魔数 / `%PDF-` / 合法 UTF-8 文本），**二进制（ZIP `PK\x03\x04`、ELF `\x7fELF`、
-    视频）仍然拒收**——后端 `decodeAttachments` 也只收图片/PDF/文本，放进来只会换来
-    一条更难懂的报错。嗅探时「控制字符」比「NUL 字节」更可靠：ELF 的 `e_ident` 里
-    确实有 NUL，但 `\x7fELF\x02\x01` 这一段一个 NUL 都没有，只看 NUL 会把可执行文件
-    当成文本。
+    图片魔数 / `%PDF-` / 合法 UTF-8 文本），仍认不出就是 `"file"`。**不再拒收任何
+    类型**（对齐 dsh：`saveFileStream` 无类型/大小上限）——压缩包、二进制、视频
+    都收，`mediaType` 按扩展名猜 / `application/octet-stream`。嗅探时「控制字符」比
+    「NUL 字节」更可靠：ELF 的 `e_ident` 里确实有 NUL，但 `\x7fELF\x02\x01` 这一段
+    一个 NUL 都没有，只看 NUL 会把可执行文件当成文本。
     **不要再图省事给附件 input 加回 `accept` 白名单**：那正是「无扩展名文本选不到」
     的原因。技能导入的两个 `input` 同一个道理，且**Android 上不能挂 `webkitdirectory`**
     （WebView 不支持，挂上去选择器会退化成选不了东西）——那一档直接禁用按钮并给提示。

@@ -28,10 +28,8 @@ import { HIDDEN_FILE_INPUT } from "../../lib/platform";
 import { useLocale, useT } from "../../lib/i18n";
 import type { ModelOption } from "../../lib/providerForm";
 import {
-  MAX_TOTAL_BYTES,
   attachmentDataUrl,
   attachmentFromBase64,
-  classifyAttachment,
   clipboardFiles,
   formatBytes,
   readAttachment,
@@ -659,7 +657,10 @@ export function Composer({
     // sendBlocked = 会话还没就绪 / WS 未打开。按钮的 disabled 里本来就有它，
     // 但 Enter 直接走 submit，不在这里拦一道就会出现「按了没反应还把草稿清了」。
     if ((!outgoing && files.length === 0) || disabled || sendBlocked) return;
-    const wire = files.map(toWireAttachment);
+    // **发送只带内容地址**（`id` 已经是 sha256）：字节早由流式上传通道落盘，几 GB 的
+    // 附件也不经 WS 帧、不 base64 膨胀。还没拿到地址的（上传未完成/失败）退回内联
+    // `data`——那是兜底，正常路径用不到。
+    const wire = files.map((f) => toWireAttachment(f, isContentId(f.id) ? f.id : undefined));
     // 投递方式由「繁忙时的发送行为」决定（`lib/busyEnter.resolveBusySubmit`）：
     // 回合进行中 Enter / 主按钮走偏好那一档、Ctrl/⌘+Enter 走另一档；队列里还压着
     // 消息时新消息一律排队尾，否则会插到前面那条之前。
@@ -814,21 +815,19 @@ export function Composer({
     void switchPermissionModeAndRestart(next);
   };
 
-  /** 把一批文件读成附件：文件选择器与粘贴共用同一条类型/单文件/总量校验。 */
+  /**
+   * 把一批文件读成附件：文件选择器与粘贴共用同一条路径。
+   *
+   * **不再有类型与总大小上限**（对齐 dsh）：`readAttachment` 接受任何文件，空文件
+   * 之外不再拒收。字节由流式上传通道落盘，发送只带内容地址。
+   */
   const addFiles = async (incoming: File[]) => {
     if (incoming.length === 0) return;
     setFileError(null);
-    let total = files.reduce((sum, f) => sum + f.size, 0);
     const next = [...files];
     for (const file of incoming) {
       try {
-        const attachment = await readAttachment(file, locale);
-        if (total + attachment.size > MAX_TOTAL_BYTES) {
-          setFileError(t("附件总大小不能超过 10MB", "Attachments cannot exceed 10MB in total"));
-          break;
-        }
-        next.push(attachment);
-        total += attachment.size;
+        next.push(await readAttachment(file, locale));
       } catch (e) {
         setFileError(e instanceof Error ? e.message : String(e));
       }
@@ -958,37 +957,21 @@ export function Composer({
       return;
     }
 
-    const refs: string[] = [];
     const next = [...files];
-    let total = files.reduce((sum, f) => sum + f.size, 0);
     for (const path of picked.paths) {
-      const name = path.split("/").pop() || path;
-      const kind = classifyAttachment(name, "");
-      if (kind !== "image" && kind !== "pdf") {
-        refs.push(path);
-        continue;
-      }
       try {
         const host = await readHostFile(path);
-        const attachment = attachmentFromBase64(host, locale);
-        if (total + attachment.size > MAX_TOTAL_BYTES) {
-          setFileError(t("附件总大小不能超过 10MB", "Attachments cannot exceed 10MB in total"));
-          break;
-        }
-        next.push(attachment);
-        total += attachment.size;
+        next.push(attachmentFromBase64(host, locale));
       } catch (e) {
         setFileError(e instanceof Error ? e.message : String(e));
       }
     }
     persistFiles(next, files);
     if (mention) {
-      const snippet = refs.map((path) => formatMention(path, "file") ?? path).join("\n");
-      const applied = applyMention(text, mention, snippet === "" ? "" : `${snippet}\n`);
+      const applied = applyMention(text, mention, "");
       applyDraft(applied.text, applied.caret);
       return;
     }
-    if (refs.length > 0) insertAtCaret(`${refs.join("\n")}\n`);
   };
 
   // 右侧栏「引用到对话」：把 NAS 路径折成相对会话 cwd 的 `@…`，插到光标处。
@@ -1388,7 +1371,7 @@ export function Composer({
           // **不设 `accept`**：任意文件都能选中。设过一份扩展名白名单，代价是无扩展名的
           // 文本文件（`manifest`、`Dockerfile`、`.gitignore`…）在选择器里根本不出现，
           // 而这类文件在 `accept` 里也没有可写的匹配项——只能整体放开。
-          // 类型判定交给 `readAttachment`：名字/MIME 认不出时按文件头嗅探，二进制仍拒收。
+          // 类型判定交给 `readAttachment`：名字/MIME 认不出时按文件头嗅探；任何类型都收。
           // 详见 `lib/attachments` 的文件头。
           disabled={disabled}
           onChange={(e) => void pickFiles(e.target.files)}

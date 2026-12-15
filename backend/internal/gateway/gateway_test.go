@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"io/fs"
@@ -1185,11 +1186,57 @@ func TestDecodeAttachments(t *testing.T) {
 	if _, err := srv.d.Attachments.Get(id); err != nil {
 		t.Fatalf("发出去的文本附件被删了: %v", err)
 	}
-	if _, err := srv.decodeAttachments("sid-1", []wireAttachment{{Name: "x.zip", MediaType: "application/zip", Data: "AAAA"}}); err == nil {
-		t.Fatal("不支持的类型应报错")
+	// **不再按类型拒收**（对齐 dsh）：压缩包 / 二进制也能发，拿到路径引用。
+	zipAtts, err := srv.decodeAttachments("sid-1", []wireAttachment{
+		{Name: "x.zip", MediaType: "application/zip", Data: base64.StdEncoding.EncodeToString([]byte("PK\x03\x04"))},
+	})
+	if err != nil {
+		t.Fatalf("压缩包应当接受: %v", err)
+	}
+	if len(zipAtts) != 1 || zipAtts[0].Path == "" {
+		t.Fatalf("压缩包应当拿到可读路径，得到 %+v", zipAtts)
 	}
 	if _, err := srv.decodeAttachments("sid-1", []wireAttachment{{Name: "x.txt", MediaType: "text/plain", Data: "不是 base64"}}); err == nil {
 		t.Fatal("非法 base64 应报错")
+	}
+}
+
+// 引用形态：附件字节已由流式上传落盘，发送时只带内容地址（不重传 base64）。
+func TestDecodeAttachmentsByID引用形态(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+	srv.d.Attachments = attachstore.New(t.TempDir(), 0)
+	body := []byte("PK\x03\x04zip-bytes")
+	id, _, err := srv.d.Attachments.PutStream("s1", "archive.zip", "application/zip", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("PutStream: %v", err)
+	}
+	atts, err := srv.decodeAttachments("sid-1", []wireAttachment{
+		{Name: "archive.zip", MediaType: "application/zip", ID: id},
+	})
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(atts) != 1 {
+		t.Fatalf("atts = %+v", atts)
+	}
+	if atts[0].Data != nil {
+		t.Fatal("引用形态不应把字节重新读进内存")
+	}
+	if atts[0].Path == "" {
+		t.Fatal("引用形态应当拿到可读路径")
+	}
+	// 该字节被 Pin 成了 `sent:` 引用：前端释放草稿键后仍然活着。
+	if err := srv.d.Attachments.Unref("s1", id); err != nil {
+		t.Fatalf("Unref: %v", err)
+	}
+	if _, err := srv.d.Attachments.Get(id); err != nil {
+		t.Fatalf("发出去的字节被删了: %v", err)
+	}
+	// 没上传过的 id 要报错，不能造出「索引有、磁盘无」的记录。
+	if _, err := srv.decodeAttachments("sid-1", []wireAttachment{
+		{Name: "ghost.bin", MediaType: "application/octet-stream", ID: attachstore.Hash([]byte("never"))},
+	}); err == nil {
+		t.Fatal("不存在的 id 应当报错")
 	}
 }
 
@@ -1528,12 +1575,21 @@ func TestFsHostFile(t *testing.T) {
 		t.Fatalf("payload = %+v", out)
 	}
 
-	// 非图片/PDF 一律拒绝：前端改用路径引用。
-	if code, body := post(text); code != http.StatusUnsupportedMediaType {
+	// **不再按类型拒收**（对齐 dsh）：文本文件也能读成附件。
+	if code, body := post(text); code != http.StatusOK {
 		t.Fatalf("txt code = %d: %s", code, body)
 	}
-	if code, body := post(fake); code != http.StatusUnsupportedMediaType {
-		t.Fatalf("伪装 png code = %d: %s", code, body)
+	// 扩展名是 .png、内容是 HTML：照样读，**但 `media_type` 必须按内容嗅探**。
+	if code, body := post(fake); code != http.StatusOK {
+		t.Fatalf("fake png code = %d: %s", code, body)
+	} else {
+		var out struct {
+			MediaType string `json:"media_type"`
+		}
+		_ = json.Unmarshal([]byte(body), &out)
+		if out.MediaType == "image/png" {
+			t.Fatalf("伪装 png 的 media_type 被扩展名骗了: %s", out.MediaType)
+		}
 	}
 	if code, body := post("relative.png"); code != http.StatusBadRequest {
 		t.Fatalf("相对路径 code = %d: %s", code, body)

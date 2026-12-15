@@ -452,25 +452,15 @@ func (s *Server) handleFsRaw(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, path.Base(relPath), info.ModTime(), f)
 }
 
-// maxHostFileBytes 是「从飞牛选择」读取宿主文件的上限，与前端附件的单文件上限一致。
-const maxHostFileBytes = 8 << 20
-
-// hostFileTypes 是允许经 API 读取并转成附件的扩展名 → 期望类型。
-var hostFileTypes = map[string]string{
-	".png":  "image/png",
-	".jpg":  "image/jpeg",
-	".jpeg": "image/jpeg",
-	".gif":  "image/gif",
-	".webp": "image/webp",
-	".pdf":  "application/pdf",
-}
-
 // handleFsHostFile 读取飞牛目录选择器挑中的宿主文件，转成对话附件。
 //
 // 这是**唯一一个不受工作区围栏约束**的读文件接口：选择器可以把用户自己的任意目录
-// 交给应用，而这些文件本来就不在工作区里。所以边界收得很紧：只放行图片/PDF
-// （扩展名 + 内容嗅探双重确认）、必须是普通文件、单文件 ≤ 8MB，且必须挂鉴权。
-// 其他类型不读取——前端把路径作为引用写进消息，claude 自己用 Read 工具去读。
+// 交给应用，而这些文件本来就不在工作区里。**不再有类型或大小限制**（对齐 dsh：
+// 任意文件都能当附件）；边界只剩三条：必须是普通文件、必须挂鉴权、单份字节最终由
+// `attachstore` 落盘（内容寻址，无上限）。
+//
+// 之前这里只放行图片/PDF（扩展名 + 内容嗅探双重确认）且 ≤ 8MB——那是迁就 WS 帧
+// base64 上行的旧约束，跟着附件通道一起撤掉了。前端拿到 `data` 后仍走流式上传通道。
 func (s *Server) handleFsHostFile(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Path string `json:"path"`
@@ -484,10 +474,6 @@ func (s *Server) handleFsHostFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, "需要绝对路径", http.StatusBadRequest)
 		return
 	}
-	if _, ok := hostFileTypes[strings.ToLower(filepath.Ext(abs))]; !ok {
-		writeErr(w, "只支持把图片或 PDF 读成附件；其他文件请用路径引用", http.StatusUnsupportedMediaType)
-		return
-	}
 	st, err := os.Stat(abs)
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusBadRequest)
@@ -497,24 +483,25 @@ func (s *Server) handleFsHostFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, "不是普通文件", http.StatusBadRequest)
 		return
 	}
-	if st.Size() > maxHostFileBytes {
-		writeErr(w, "文件超过 8MB", http.StatusRequestEntityTooLarge)
-		return
-	}
 	raw, err := os.ReadFile(abs)
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	// 扩展名只用来初筛，真正放行看内容：改名的 HTML/SVG 不能被当成图片读走。
+	// 类型只用来记元数据（界面怎么画、发送时带什么 media_type），不用于放行。
 	head := raw
 	if len(head) > 512 {
 		head = head[:512]
 	}
 	mediaType := strings.TrimSpace(strings.SplitN(http.DetectContentType(head), ";", 2)[0])
-	if !allowedRawTypes[mediaType] || mediaType == "text/plain" {
-		writeErr(w, "文件内容不是图片或 PDF", http.StatusUnsupportedMediaType)
-		return
+	if mediaType == "" {
+		mediaType = "application/octet-stream"
+	}
+	// 嗅探认不出（`application/octet-stream`）时按扩展名补一次，界面与发送都更准。
+	if mediaType == "application/octet-stream" {
+		if byExt := rawContentType(filepath.Base(abs)); byExt != "" {
+			mediaType = byExt
+		}
 	}
 	writeJSON(w, map[string]any{
 		"name":       filepath.Base(abs),

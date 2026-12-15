@@ -35,6 +35,15 @@ const attachment = {
   kind: "image" as const,
 };
 
+/** 读取请求体：上传走原始字节流（Blob / ArrayBuffer），不再是 base64 JSON。 */
+function bodyBytes(init?: RequestInit): Uint8Array {
+  const body = init?.body;
+  if (body instanceof ArrayBuffer) return new Uint8Array(body);
+  if (body instanceof Uint8Array) return body;
+  if (typeof body === "string") return new TextEncoder().encode(body);
+  return new Uint8Array();
+}
+
 beforeEach(() => {
   calls.length = 0;
   reply = null;
@@ -45,10 +54,14 @@ describe("uploadDraftAttachment", () => {
   it("成功时返回服务端的内容地址", async () => {
     reply = { id: sha, size: 8 };
     await expect(uploadDraftAttachment("s1", attachment)).resolves.toBe(sha);
-    expect(calls[0].url).toBe("/api/attachments");
+    // 流式通道：`/api/attachments/upload?key=&name=&mediaType=`，body 是原始字节。
+    expect(calls[0].url).toBe(
+      "/api/attachments/upload?key=s1&name=%E6%88%AA%E5%9B%BE.png&mediaType=image%2Fpng",
+    );
     expect(calls[0].init?.method).toBe("POST");
-    const body = JSON.parse(String(calls[0].init?.body)) as Record<string, unknown>;
-    expect(body).toMatchObject({ key: "s1", name: "截图.png", media_type: "image/png", data: "iVBORw0KGgo=" });
+    expect((calls[0].init?.headers as Record<string, string>)["Content-Type"]).toBe("application/octet-stream");
+    // base64 的 `iVBORw0KGgo=` 解出来是 8 字节的 PNG 头。
+    expect([...bodyBytes(calls[0].init)]).toEqual([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   });
 
   it("失败时返回空串，不抛错（草稿不能因为存不下来就用不了）", async () => {
@@ -87,6 +100,20 @@ describe("fetchDraftAttachment", () => {
     expect(pdf?.kind).toBe("pdf");
     const text = await fetchDraftAttachment({ id: sha, name: "a.txt", mediaType: "text/plain", size: 2 });
     expect(text?.kind).toBe("text");
+  });
+
+  it("非图片不拉字节：只带内容地址（GB 级的 zip 不该取回 base64）", async () => {
+    // 没有任何 reply / 失败注入：只要对非图片发了请求就会抛错返回 null。
+    const zip = await fetchDraftAttachment({ id: sha, name: "a.zip", mediaType: "application/zip", size: 2 << 30 });
+    expect(zip).toEqual({
+      id: sha,
+      name: "a.zip",
+      mediaType: "application/zip",
+      data: "",
+      size: 2 << 30,
+      kind: "file",
+    });
+    expect(calls).toHaveLength(0);
   });
 
   it("取不回来时返回 null（调用方据此把清单里的那条剔掉）", async () => {
@@ -137,7 +164,7 @@ describe("release / rebind / drop", () => {
 describe("uploadDraftAttachment 带进度（走 XHR）", () => {
   /** 造一个够用的 XMLHttpRequest 桩：能记录 open/send，并能手动触发进度与完成。 */
   function stubXhr(replyBody: string, status = 200) {
-    const sent: Array<{ url: string; headers: Record<string, string>; body: string }> = [];
+    const sent: Array<{ url: string; headers: Record<string, string>; body: unknown }> = [];
     class FakeXhr {
       status = 0;
       responseText = "";
@@ -147,14 +174,14 @@ describe("uploadDraftAttachment 带进度（走 XHR）", () => {
       onload: (() => void) | null = null;
       onerror: (() => void) | null = null;
       onabort: (() => void) | null = null;
-      private record = { url: "", headers: {} as Record<string, string>, body: "" };
+      private record = { url: "", headers: {} as Record<string, string>, body: null as unknown };
       open(_method: string, url: string) {
         this.record.url = url;
       }
       setRequestHeader(name: string, value: string) {
         this.record.headers[name] = value;
       }
-      send(body: string) {
+      send(body: unknown) {
         this.record.body = body;
         sent.push(this.record);
         // 异步完成：先给一次 50% 进度，再落定结果。
@@ -182,11 +209,12 @@ describe("uploadDraftAttachment 带进度（走 XHR）", () => {
     expect(got).toBe(sha);
     expect(seen).toEqual([4, 8]);
     expect(sent).toHaveLength(1);
-    expect(sent[0].url).toBe("/api/attachments");
-    // 鉴权头与 `apiFetch` 同一口径。
-    expect(sent[0].headers["Content-Type"]).toBe("application/json");
-    const body = JSON.parse(sent[0].body) as Record<string, unknown>;
-    expect(body).toMatchObject({ key: "s1", name: "截图.png", media_type: "image/png" });
+    expect(sent[0].url).toBe(
+      "/api/attachments/upload?key=s1&name=%E6%88%AA%E5%9B%BE.png&mediaType=image%2Fpng",
+    );
+    // 鉴权头与 `apiFetch` 同一口径；请求体是原始字节。
+    expect(sent[0].headers["Content-Type"]).toBe("application/octet-stream");
+    expect(sent[0].body).toBeInstanceOf(ArrayBuffer);
   });
 
   it("XHR 非 2xx 时返回空串（与 fetch 路同一语义）", async () => {

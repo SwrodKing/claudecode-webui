@@ -43,9 +43,17 @@ func doAuthed(t *testing.T, srv *Server, method, path string, body any) *httptes
 
 func TestPutDraftAttachment保存并取回(t *testing.T) {
 	srv := serverWithAttachments(t)
-	data := base64.StdEncoding.EncodeToString([]byte("图片字节"))
+	data := []byte("图片字节")
+	up := uploadRaw(t, srv, "name=a.png&mediaType=image/png", data)
+	if up.Code != http.StatusOK {
+		t.Fatalf("upload = %d: %s", up.Code, up.Body.String())
+	}
+	var u struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(up.Body.Bytes(), &u)
 	rec := doAuthed(t, srv, http.MethodPost, "/api/attachments", map[string]any{
-		"key": "s1", "name": "a.png", "media_type": "image/png", "data": data,
+		"key": "s1", "name": "a.png", "media_type": "image/png", "id": u.ID,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT = %d: %s", rec.Code, rec.Body.String())
@@ -57,8 +65,8 @@ func TestPutDraftAttachment保存并取回(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &put); err != nil {
 		t.Fatalf("解析响应: %v", err)
 	}
-	if put.ID == "" || !strings.HasPrefix(put.ID, "sha256:") {
-		t.Fatalf("id = %q，应当是以 sha256: 开头的内容地址", put.ID)
+	if put.ID != u.ID || !strings.HasPrefix(put.ID, "sha256:") || put.Size != len(data) {
+		t.Fatalf("put = %+v", put)
 	}
 
 	rec = doAuthed(t, srv, http.MethodGet, "/api/attachments?id="+put.ID, nil)
@@ -71,7 +79,7 @@ func TestPutDraftAttachment保存并取回(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("解析响应: %v", err)
 	}
-	if got.Data != data {
+	if got.Data != base64.StdEncoding.EncodeToString(data) {
 		t.Fatalf("取回的字节与存入的不一致")
 	}
 }
@@ -87,38 +95,115 @@ func TestPutDraftAttachment需要鉴权(t *testing.T) {
 	}
 }
 
-func TestPutDraftAttachment拒绝不支持的媒体类型(t *testing.T) {
+// 上传通道（流式）：`POST /api/attachments/upload`。
+//
+// 这条路的契约是「不设类型与大小上限」（对齐 dsh 的 saveFileStream）：字节边读边
+// 落盘，响应给内容地址。
+func uploadRaw(t *testing.T, srv *Server, query string, body []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, "/api/attachments/upload?"+query, bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("Content-Type", "application/octet-stream")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestUploadAttachment流式落盘不留内存(t *testing.T) {
 	srv := serverWithAttachments(t)
-	rec := doAuthed(t, srv, http.MethodPost, "/api/attachments", map[string]any{
-		"key": "s1", "name": "x.zip", "media_type": "application/zip",
-		"data": base64.StdEncoding.EncodeToString([]byte("zz")),
-	})
+	body := bytes.Repeat([]byte("zipdata"), 200000) // ~1.4MB
+	rec := uploadRaw(t, srv, "key=s1&name=archive.zip&mediaType=application/zip", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upload = %d: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		ID   string `json:"id"`
+		Size int64  `json:"size"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("解析响应: %v", err)
+	}
+	if out.ID != attachstore.Hash(body) || out.Size != int64(len(body)) {
+		t.Fatalf("id/size 不对: %+v", out)
+	}
+	// 字节可读回，且按草稿键可查到（key 查询参数已登记引用）。
+	got, err := srv.d.Attachments.Get(out.ID)
+	if err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("取回内容不一致: %v", err)
+	}
+	metas, err := srv.d.Attachments.List("s1")
+	if err != nil || len(metas) != 1 || metas[0].ID != out.ID {
+		t.Fatalf("List = %+v, %v", metas, err)
+	}
+}
+
+func TestUploadAttachment拒绝非八位字节流(t *testing.T) {
+	srv := serverWithAttachments(t)
+	rec := doAuthed(t, srv, http.MethodPost, "/api/attachments/upload", map[string]any{"x": 1})
+	// doAuthed 设的是 application/json（apiFetch 的默认头）：必须 415。
 	if rec.Code != http.StatusUnsupportedMediaType {
-		t.Fatalf("zip = %d, want 415", rec.Code)
+		t.Fatalf("JSON content-type = %d, want 415", rec.Code)
 	}
 }
 
-func TestPutDraftAttachment拒绝超过单份上限(t *testing.T) {
+func TestUploadAttachment任何类型都收(t *testing.T) {
 	srv := serverWithAttachments(t)
-	// 文本上限 1MB；给 1MB+1
-	big := make([]byte, maxDraftTextBytes+1)
-	rec := doAuthed(t, srv, http.MethodPost, "/api/attachments", map[string]any{
-		"key": "s1", "name": "big.txt", "media_type": "text/plain",
-		"data": base64.StdEncoding.EncodeToString(big),
-	})
-	if rec.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("超限 = %d, want 413", rec.Code)
+	// 之前被拒的压缩包 / 二进制现在都能传。
+	for _, tc := range []struct {
+		name, mediaType string
+		body            []byte
+	}{
+		{"x.zip", "application/zip", []byte("PK\x03\x04")},
+		{"app.bin", "application/octet-stream", []byte{0x7f, 'E', 'L', 'F', 0, 1}},
+		{"notes.txt", "text/plain", []byte("hello")},
+	} {
+		rec := uploadRaw(t, srv, "key=s1&name="+tc.name+"&mediaType="+tc.mediaType, tc.body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s = %d: %s", tc.name, rec.Code, rec.Body.String())
+		}
 	}
 }
 
-func TestPutDraftAttachment拒绝非UTF8文本(t *testing.T) {
+func TestUploadAttachment需要鉴权(t *testing.T) {
 	srv := serverWithAttachments(t)
+	req := httptest.NewRequest(http.MethodPost, "/api/attachments/upload", bytes.NewReader([]byte("x")))
+	req.Header.Set("Content-Type", "application/octet-stream")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("无 token = %d, want 401", rec.Code)
+	}
+}
+
+func TestPutDraftAttachment登记已上传字节(t *testing.T) {
+	srv := serverWithAttachments(t)
+	body := []byte("PK\x03\x04")
+	up := uploadRaw(t, srv, "name=x.zip&mediaType=application/zip", body)
+	if up.Code != http.StatusOK {
+		t.Fatalf("upload = %d: %s", up.Code, up.Body.String())
+	}
+	var u struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(up.Body.Bytes(), &u)
+
 	rec := doAuthed(t, srv, http.MethodPost, "/api/attachments", map[string]any{
-		"key": "s1", "name": "bin.txt", "media_type": "text/plain",
-		"data": base64.StdEncoding.EncodeToString([]byte{0xff, 0xfe, 0x00}),
+		"key": "s1", "name": "x.zip", "media_type": "application/zip", "id": u.ID,
 	})
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("非 UTF-8 = %d, want 400", rec.Code)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT = %d: %s", rec.Code, rec.Body.String())
+	}
+	metas, err := srv.d.Attachments.List("s1")
+	if err != nil || len(metas) != 1 || metas[0].Name != "x.zip" || metas[0].MediaType != "application/zip" {
+		t.Fatalf("List = %+v, %v", metas, err)
+	}
+	// 没上传过的 id：404，不能造出「索引有、磁盘无」的记录。
+	rec = doAuthed(t, srv, http.MethodPost, "/api/attachments", map[string]any{
+		"key": "s1", "name": "ghost.bin", "media_type": "application/octet-stream",
+		"id": attachstore.Hash([]byte("never")),
+	})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("不存在的 id = %d, want 404", rec.Code)
 	}
 }
 
@@ -126,7 +211,7 @@ func TestPutDraftAttachment缺少草稿键(t *testing.T) {
 	srv := serverWithAttachments(t)
 	rec := doAuthed(t, srv, http.MethodPost, "/api/attachments", map[string]any{
 		"key": "  ", "name": "a.txt", "media_type": "text/plain",
-		"data": base64.StdEncoding.EncodeToString([]byte("hi")),
+		"id": attachstore.Hash([]byte("hi")),
 	})
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("空 key = %d, want 400", rec.Code)
@@ -143,22 +228,22 @@ func TestGetDraftAttachment不存在(t *testing.T) {
 
 func TestDeleteDraftAttachment去掉引用(t *testing.T) {
 	srv := serverWithAttachments(t)
-	payload := map[string]any{
-		"key": "s1", "name": "a.txt", "media_type": "text/plain",
-		"data": base64.StdEncoding.EncodeToString([]byte("hi")),
+	data := []byte("hi")
+	up := uploadRaw(t, srv, "key=s1&name=a.txt&mediaType=text/plain", data)
+	if up.Code != http.StatusOK {
+		t.Fatalf("upload = %d: %s", up.Code, up.Body.String())
 	}
-	rec := doAuthed(t, srv, http.MethodPost, "/api/attachments", payload)
-	var put struct {
+	var u struct {
 		ID string `json:"id"`
 	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &put)
+	_ = json.Unmarshal(up.Body.Bytes(), &u)
 
-	rec = doAuthed(t, srv, http.MethodDelete, "/api/attachments", map[string]any{"key": "s1", "id": put.ID})
+	rec := doAuthed(t, srv, http.MethodDelete, "/api/attachments", map[string]any{"key": "s1", "id": u.ID})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("DELETE = %d: %s", rec.Code, rec.Body.String())
 	}
 	// 最后一个引用没了，字节应当已经删掉
-	rec = doAuthed(t, srv, http.MethodGet, "/api/attachments?id="+put.ID, nil)
+	rec = doAuthed(t, srv, http.MethodGet, "/api/attachments?id="+u.ID, nil)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("删掉引用后 GET = %d, want 404", rec.Code)
 	}
@@ -166,51 +251,50 @@ func TestDeleteDraftAttachment去掉引用(t *testing.T) {
 
 func TestRebindDraftAttachments搬迁引用(t *testing.T) {
 	srv := serverWithAttachments(t)
-	payload := map[string]any{
-		"key": "ws:/w", "name": "a.txt", "media_type": "text/plain",
-		"data": base64.StdEncoding.EncodeToString([]byte("hi")),
+	up := uploadRaw(t, srv, "key=ws:/w&name=a.txt&mediaType=text/plain", []byte("hi"))
+	if up.Code != http.StatusOK {
+		t.Fatalf("upload = %d: %s", up.Code, up.Body.String())
 	}
-	rec := doAuthed(t, srv, http.MethodPost, "/api/attachments", payload)
-	var put struct {
+	var u struct {
 		ID string `json:"id"`
 	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &put)
+	_ = json.Unmarshal(up.Body.Bytes(), &u)
 
-	rec = doAuthed(t, srv, http.MethodPost, "/api/attachments/rebind", map[string]any{
+	rec := doAuthed(t, srv, http.MethodPost, "/api/attachments/rebind", map[string]any{
 		"from": "ws:/w", "to": "new-1",
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("rebind = %d: %s", rec.Code, rec.Body.String())
 	}
 	// 字节还在（目标键引着）
-	if rec = doAuthed(t, srv, http.MethodGet, "/api/attachments?id="+put.ID, nil); rec.Code != http.StatusOK {
+	if rec = doAuthed(t, srv, http.MethodGet, "/api/attachments?id="+u.ID, nil); rec.Code != http.StatusOK {
 		t.Fatalf("rebind 之后 GET = %d, want 200", rec.Code)
 	}
 	// 源键已经没有引用了：删掉它不会带走字节
 	if rec = doAuthed(t, srv, http.MethodPost, "/api/attachments/drop?key=ws:/w", nil); rec.Code != http.StatusOK {
 		t.Fatalf("drop = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rec = doAuthed(t, srv, http.MethodGet, "/api/attachments?id="+put.ID, nil); rec.Code != http.StatusOK {
+	if rec = doAuthed(t, srv, http.MethodGet, "/api/attachments?id="+u.ID, nil); rec.Code != http.StatusOK {
 		t.Fatalf("drop 源键之后 GET = %d, want 200", rec.Code)
 	}
 }
 
 func TestDropDraftAttachments删掉一个键的全部引用(t *testing.T) {
 	srv := serverWithAttachments(t)
-	rec := doAuthed(t, srv, http.MethodPost, "/api/attachments", map[string]any{
-		"key": "s1", "name": "a.txt", "media_type": "text/plain",
-		"data": base64.StdEncoding.EncodeToString([]byte("hi")),
-	})
-	var put struct {
+	up := uploadRaw(t, srv, "key=s1&name=a.txt&mediaType=text/plain", []byte("hi"))
+	if up.Code != http.StatusOK {
+		t.Fatalf("upload = %d: %s", up.Code, up.Body.String())
+	}
+	var u struct {
 		ID string `json:"id"`
 	}
-	_ = json.Unmarshal(rec.Body.Bytes(), &put)
+	_ = json.Unmarshal(up.Body.Bytes(), &u)
 
-	rec = doAuthed(t, srv, http.MethodPost, "/api/attachments/drop?key=s1", nil)
+	rec := doAuthed(t, srv, http.MethodPost, "/api/attachments/drop?key=s1", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("drop = %d: %s", rec.Code, rec.Body.String())
 	}
-	if rec = doAuthed(t, srv, http.MethodGet, "/api/attachments?id="+put.ID, nil); rec.Code != http.StatusNotFound {
+	if rec = doAuthed(t, srv, http.MethodGet, "/api/attachments?id="+u.ID, nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("drop 之后 GET = %d, want 404", rec.Code)
 	}
 }
@@ -231,27 +315,28 @@ func TestDraftAttachment索引落在数据目录下(t *testing.T) {
 	store := attachstore.New(dir, 30*24*time.Hour)
 	srv, _ := newTestServer(t, "secret")
 	srv.d.Attachments = store
-	rec := doAuthed(t, srv, http.MethodPost, "/api/attachments", map[string]any{
-		"key": "s1", "name": "a.txt", "media_type": "text/plain",
-		"data": base64.StdEncoding.EncodeToString([]byte("hi")),
-	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("PUT = %d: %s", rec.Code, rec.Body.String())
+	up := uploadRaw(t, srv, "key=s1&name=a.txt&mediaType=text/plain", []byte("hi"))
+	if up.Code != http.StatusOK {
+		t.Fatalf("upload = %d: %s", up.Code, up.Body.String())
 	}
 	if count, _, err := store.Stats(); err != nil || count != 1 {
 		t.Fatalf("Stats = %d, %v；want 1 份", count, err)
 	}
 }
 
-// putAttachment 传一份附件并返回它的内容地址。
+// putAttachment 传一份附件（流式上传）并返回它的内容地址。
+//
+// 对齐 dsh 的两段式：先 `POST /api/attachments/upload` 落字节，再（可选）用
+// `POST /api/attachments` 登记到草稿键。这里直接带上 key 一步到位。
 func putAttachment(t *testing.T, srv *Server, key, name, mediaType, body string) string {
 	t.Helper()
-	rec := doAuthed(t, srv, http.MethodPost, "/api/attachments", map[string]any{
-		"key": key, "name": name, "media_type": mediaType,
-		"data": base64.StdEncoding.EncodeToString([]byte(body)),
-	})
+	q := "name=" + name + "&mediaType=" + mediaType
+	if key != "" {
+		q = "key=" + key + "&" + q
+	}
+	rec := uploadRaw(t, srv, q, []byte(body))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("Put = %d: %s", rec.Code, rec.Body.String())
+		t.Fatalf("upload = %d: %s", rec.Code, rec.Body.String())
 	}
 	var out struct {
 		ID string `json:"id"`

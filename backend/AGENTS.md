@@ -31,9 +31,10 @@ internal/project     工作目录枚举/校验、目录浏览器
 internal/workspace   授权目录 + 当前工作区（workspaces.json）
 internal/conversation 对话元数据（conversations.json：归档/置顶/删除/重命名/最近活跃）
 internal/attachstore  附件字节：内容寻址（sha256）+ 按草稿键记引用，让「刷新页面之后
-                     输入框里的附件还在」（清单在浏览器 localStorage）。**三类附件都会**
+                     输入框里的附件还在」（清单在浏览器 localStorage）。**任何类型的附件都会**
                      在 `files/<sha>/<原名>` 建一个硬链接（`EnsureReadable` / `FileLeafName`）：
-                     文本与 PDF 的路径**替代**内容，图片的路径是内联之外的旁注。
+                     除光栅图片外，路径**替代**内容（不内联）；图片是原生 image block 之外的旁注。
+                     字节走**流式上传**（`PutStream`，无类型/大小上限，对齐 dsh 的 saveFileStream）。
                      **发出去的附件由 `Pin` 登记 `sent:` 永久引用**，前端 Unref 草稿键之后
                      字节仍在（路径与转录同寿）。**不自动清理**
                      （附件进了消息正文之后与转录同寿，TTL 会留下指向不存在路径的指令）；
@@ -613,7 +614,10 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   （`reqId`/`req`/`appName`/`data`）、`Authorization: Bearer`、`code != 0` 映射、缺 token、
   socket 不存在与「token 每次现读」。
 - 附件：`protocol.UserMessage` 负责 image/document/text content block；`gateway/ws.go`
-  的 `decodeAttachments` 负责类型/大小/UTF-8 校验。WS 单帧上限 16MB，前端总附件 10MB。
+  的 `decodeAttachments` 负责把「内容地址引用 / 内联 base64」两种形态折成 `protocol.Attachment`，
+  **不再按类型或大小拒收**（对齐 dsh）。字节走流式上传路由 `POST /api/attachments/upload`
+  （`attachstore.PutStream`，无类型/大小上限），发送只带 `id`（内容地址）。图片那四种
+  光栅格式仍进原生 image block，其余一切走 `fileHandleText` 路径引用。
 - `workspace` 的种子、增删、嵌套最长匹配、`Allows` 必须有表驱动测试。
 - 对话：`conversation` 覆盖 Touch/重命名/归档/删除/嵌套 cwd/持久化；`history` 覆盖 transcript
   过滤与尾部截断；网关覆盖列表合并、删除隐藏、resume 鉴权/目录校验。

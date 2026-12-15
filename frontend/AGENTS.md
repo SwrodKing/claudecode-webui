@@ -29,10 +29,11 @@ src/
   lib/theme.ts         主题/字号/语言的 DOM 应用与缓存
   lib/providerForm.ts  提供商/模型元数据表单转换
   lib/providerCatalog.ts 预置第三方提供商目录（对齐 DSH 的 pi-ai catalog）
-  lib/attachments.ts   附件类型/大小/读取。**选择器不设 `accept`**（无扩展名的文本文件
+  lib/attachments.ts   附件类型/读取。**选择器不设 `accept`**（无扩展名的文本文件
                        在 `accept` 里没有可写的匹配项，加了就选不到），类型判定先按
                        名字/MIME、认不出再按文件头嗅探（`sniffAttachmentType`）；
-                       二进制仍拒收（后端也只收图片/PDF/文本）
+                       **不再拒收任何类型、不设大小上限**（对齐 dsh），字节走流式
+                       上传通道（`POST /api/attachments/upload`），发送只带内容地址
   lib/platform.ts      平台判定（纯函数，UA 可注入）与 file input 的两件套：
                        `acceptForPlatform`（Android 只给 MIME，桌面/iOS 给扩展名 + MIME；
                        **只剩技能导入在用**，附件选择器已不设 accept）、

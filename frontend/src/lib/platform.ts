@@ -29,7 +29,7 @@
 // 代价是**无扩展名的文本文件选不到**（`manifest`、`Dockerfile`、`Makefile`、
 // `.gitignore`…），而这类文件在 `accept` 里根本没有可写的匹配项——补扩展名补不出来。
 // 所以附件 input **整体不设 `accept`**，类型判定改由 `lib/attachments` 的
-// `readAttachment` 负责（名字/MIME 认不出时按文件头嗅探，二进制仍拒收）。
+// `readAttachment` 负责（名字/MIME 认不出时按文件头嗅探；不再拒收任何类型）。
 // 顺带把上面那个 Android 坑一起绕过去了：不设 `accept` 就是「全部文件」，
 // 「文件」入口天然存在。
 //
@@ -40,7 +40,7 @@
 //
 // **也不要指望扩展名在 Android 上生效**：部分厂商 ROM（华为 EMUI、小米 MIUI）会
 // 完全忽略 `accept`，那时列表是全量的；所以**选完之后的校验必须照旧做**
-// （技能导入按扩展名自筛，附件按 `classifyAttachment` + 嗅探，后端再复核）。
+// （技能导入按扩展名自筛，附件按 `classifyAttachment` + 嗅探定类型）。
 
 /**
  * 是不是 Android（含飞牛 App 的 WebView 与各家手机浏览器）。

@@ -196,13 +196,18 @@ type Attachment struct {
 	Name      string
 	MediaType string
 	Data      []byte
+	// Size 是字节数。`Data` 可能为空（发送时只带内容地址引用、字节留在附件存储里），
+	// 那时路径引用文案里的「N bytes」要靠它，不能调 `len(Data)`。
+	//
+	// 0 表示调用方没给，退回 `len(Data)`（老内联形态）。
+	Size int64
 	// Path 是这份字节在服务端附件目录里的**可读落盘路径**（`files/<sha>/<原名>`）。
 	//
-	// 非空时，文本类附件**不再内联内容**，改成给模型一条路径指令（见
+	// 非空时，附件**不再内联内容**，改成给模型一条路径指令（见
 	// `fileHandleText`）——模型自己去 `Read`，省下这一次的上下文。
 	// 空表示「没有可读副本」，退回内联（老部署、或建别名失败时）。
 	//
-	// **图片与 PDF 不走这条路**：它们走原生 image / document content block，
+	// **光栅图片（png/jpeg/gif/webp）不走这条路**：它们走原生 image block，
 	// 模型直接看到，比「先 Read 一次」好得多（对齐 dsh 的分工）。
 	Path string
 }
@@ -321,9 +326,13 @@ func UserMessageWith(text string, attachments []Attachment, opt PromptOptions) [
 	}
 	for _, a := range attachments {
 		mediaType := strings.ToLower(strings.TrimSpace(a.MediaType))
+		size := a.Size
+		if size == 0 {
+			size = int64(len(a.Data))
+		}
 		switch {
-		case strings.HasPrefix(mediaType, "image/"):
-			// 图片：**原生 image block（模型直接看到）+ 一条只读路径**（对齐 dsh）。
+		case mediaType == "image/png" || mediaType == "image/jpeg" || mediaType == "image/gif" || mediaType == "image/webp":
+			// 光栅图片：**原生 image block（模型直接看到）+ 一条只读路径**（对齐 dsh）。
 			//
 			// 为什么不是「只给路径」：图片有原生 vision 通道，改成一串路径等于让模型
 			// 先 Read 一次再看图——多花一轮，而且部分模型的 Read 图片效果还不如原生
@@ -333,6 +342,9 @@ func UserMessageWith(text string, attachments []Attachment, opt PromptOptions) [
 			//
 			// 加那条路径换来的能力：模型能改图（复制到可写位置再处理）、能把它交给
 			// 子代理（子代理共享执行环境，但看不到主对话里的 image block）。
+			//
+			// **白名单只认这四种**：CLI 的 image block 只接受这四种（`ImageMediaType`），
+			// 其余 `image/*`（svg / bmp / tiff…）走下面 default 的路径引用，不塞进原生块。
 			content = append(content, map[string]any{
 				"type": "image",
 				"source": map[string]any{
@@ -350,15 +362,13 @@ func UserMessageWith(text string, attachments []Attachment, opt PromptOptions) [
 		case mediaType == "application/pdf":
 			// PDF：**有可读路径就走路径引用，没有才内联 document block**。
 			//
-			// 与图片相反的理由是体积：PDF 上限 8MB，内联进上下文就是几万 token，
-			// 而模型多数时候只需要读其中几页。给路径之后它按需 `Read`（还能只读一段），
-			// 比一次把整本塞进去划算得多。dsh 干脆不支持 PDF（它的 `ImageMediaType`
-			// 只有 png/jpeg/webp/gif），所以这一条没有现成先例，是按文本附件的同一套
-			// 理由推出来的。
+			// 与图片相反的理由是体积：PDF 内联进上下文就是几万 token，而模型多数时候
+			// 只需要读其中几页。给路径之后它按需 `Read`（还能只读一段），比一次把整本
+			// 塞进去划算得多。
 			if a.Path != "" {
 				content = append(content, map[string]any{
 					"type": "text",
-					"text": fileHandleText(a.Name, int64(len(a.Data)), a.Path),
+					"text": fileHandleText(a.Name, size, a.Path),
 				})
 				continue
 			}
@@ -371,11 +381,12 @@ func UserMessageWith(text string, attachments []Attachment, opt PromptOptions) [
 				},
 			})
 		default:
-			// 文本类附件：有可读落盘路径就给路径，让模型自己 Read；没有才内联。
+			// 其余一切（文本、压缩包、二进制、视频…）：有可读落盘路径就给路径，让模型
+			// 自己 Read / 用 bash 处理；没有才内联。
 			//
 			// **这是与 dsh 对齐的那一步**（`dsh-llm/src/content.ts` 的 `fileHandleText`）：
 			// 内联把整份文件塞进上下文，一次就占掉几千 token，而模型多数时候只需要
-			// 读其中一段。给路径 + 一条明确指令之后，模型按需 `Read`（还能 `grep`）。
+			// 读其中一段。给路径 + 一条明确指令之后，模型按需读。
 			//
 			// 为什么不是「总是给路径」：老部署的附件目录可能不在 `--add-dir` 里
 			// （模型读不到），那时给路径就是给一个必然 ENOENT 的指令——不如内联。
@@ -383,7 +394,7 @@ func UserMessageWith(text string, attachments []Attachment, opt PromptOptions) [
 			if a.Path != "" {
 				content = append(content, map[string]any{
 					"type": "text",
-					"text": fileHandleText(a.Name, int64(len(a.Data)), a.Path),
+					"text": fileHandleText(a.Name, size, a.Path),
 				})
 				continue
 			}

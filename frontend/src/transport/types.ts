@@ -460,11 +460,20 @@ export interface SnapshotPayload {
   epoch?: string;
 }
 
-/** 随 prompt 发送的文件（base64）。 */
+/**
+ * 随 prompt 发送的文件。
+ *
+ * 两种形态二选一（对齐后端 `wireAttachment`）：
+ *   - `id` 非空：字节已由流式上传通道落盘（`POST /api/attachments/upload`），
+ *     这里只是内容地址引用（`sha256:<hex>`）——**优先走这条**，几 GB 的附件也不
+ *     经 WS 帧；
+ *   - `data` 非空：内联 base64（老客户端 / 上传未完成时的兜底）。
+ */
 export interface WireAttachment {
   name: string;
   media_type: string;
-  data: string;
+  id?: string;
+  data?: string;
 }
 
 /** 前端上行命令。 */

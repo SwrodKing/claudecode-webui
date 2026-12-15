@@ -348,8 +348,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/conversations/lost", s.authed(s.handleListLostConversations))
 	s.mux.HandleFunc("POST /api/conversations/lost/purge", s.authed(s.handlePurgeLostConversations))
 	s.mux.HandleFunc("POST /api/conversations/fork", s.authed(s.handleForkConversation))
-	// 附件字节（上传落盘 + 刷新页面之后把输入框里的附件捡回来）。字节放服务端是因为
-	// localStorage 装不下 5MB 的截图；草稿正文与附件清单仍在浏览器本地。
+	// 附件字节（流式上传落盘 + 刷新页面之后把输入框里的附件捡回来）。字节放服务端
+	// 是因为 localStorage 装不下 5MB 的截图；草稿正文与附件清单仍在浏览器本地。
+	s.mux.HandleFunc("POST /api/attachments/upload", s.authed(s.handleUploadAttachment))
 	s.mux.HandleFunc("POST /api/attachments", s.authed(s.handlePutDraftAttachment))
 	s.mux.HandleFunc("GET /api/attachments", s.authed(s.handleGetDraftAttachment))
 	s.mux.HandleFunc("DELETE /api/attachments", s.authed(s.handleDeleteDraftAttachment))

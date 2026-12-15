@@ -33,9 +33,8 @@ const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"]);
 /**
  * 能经 `/api/fs/host-file` 取回字节的图片扩展名。
  *
- * 后端 `hostFileTypes` 只放行 png/jpg/jpeg/gif/webp（bmp/ico 在 `IMAGE_EXT` 里是因为
- * `/api/fs/raw` 认它们）。工作区外的 bmp/ico 因此退回宿主那条路——摆一个点了必然
- * 报「文件内容不是图片」的预览入口，比走宿主更糟。
+ * 后端 host-file **已不再按类型拒收**（对齐 dsh：任意文件都能读成附件）；这里仍只
+ * 认图片扩展名，是因为**灯箱预览只有图片有意义**——文本/压缩包交给宿主按扩展名打开。
  */
 const HOST_IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
 

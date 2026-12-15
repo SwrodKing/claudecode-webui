@@ -71,14 +71,16 @@ func TestPut同一份字节只存一次(t *testing.T) {
 	}
 }
 
-func TestPut拒绝空与超限(t *testing.T) {
+func TestPut只拒绝空附件(t *testing.T) {
 	s := newTestStore(t)
 	if _, err := s.Put("s1", "e.txt", "text/plain", nil); err == nil {
 		t.Fatal("空附件应当报错")
 	}
-	big := make([]byte, MaxBytes+1)
-	if _, err := s.Put("s1", "big.bin", "application/octet-stream", big); !errors.Is(err, ErrTooLarge) {
-		t.Fatalf("超限应当返回 ErrTooLarge，得到 %v", err)
+	// **不设大小上限**（对齐 dsh：saveFile/ saveFileStream 接受任意长度）
+	// 只验证大一点的字节能照常落盘，不再有「超过阈值就拒」的分支。
+	big := make([]byte, 8<<20)
+	if _, err := s.Put("s1", "big.bin", "application/octet-stream", big); err != nil {
+		t.Fatalf("不应当有大小上限: %v", err)
 	}
 }
 

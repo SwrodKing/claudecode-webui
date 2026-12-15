@@ -165,8 +165,14 @@ describe("Composer 添加菜单", () => {
     expect(await screen.findByText("photo.png")).toBeInTheDocument();
   });
 
-  it("从飞牛选中非图片/PDF 时只写路径引用，不读字节", async () => {
+  it("从飞牛选中任何文件都读成附件（不再按类型分流）", async () => {
     pickFnosFiles.mockResolvedValue({ state: "ok", paths: ["/vol1/1000/docs/notes.md"] });
+    readHostFile.mockResolvedValue({
+      name: "notes.md",
+      media_type: "text/markdown",
+      size: 5,
+      data: "aGVsbG8=",
+    });
     setup();
 
     openMenu();
@@ -174,8 +180,8 @@ describe("Composer 添加菜单", () => {
       fireEvent.click(screen.getByRole("menuitem", { name: /从飞牛选择/ }));
     });
 
-    expect(inputText()).toBe("/vol1/1000/docs/notes.md\n");
-    expect(readHostFile).not.toHaveBeenCalled();
+    expect(readHostFile).toHaveBeenCalledWith("/vol1/1000/docs/notes.md");
+    expect(await screen.findByText("notes.md")).toBeInTheDocument();
   });
 
   it("pointerdown 点外部就关：分隔线在 pointerdown 里 preventDefault，收不到 mousedown", () => {
@@ -1275,14 +1281,21 @@ describe("Composer @ 文件引用", () => {
   it("菜单里的飞牛入口：调用选择器并顶掉 @ 查询", async () => {
     completePaths.mockResolvedValue(listing([]));
     pickFnosFiles.mockResolvedValue({ state: "ok", paths: ["/vol1/1000/docs/notes.md"] });
+    readHostFile.mockResolvedValue({
+      name: "notes.md",
+      media_type: "text/markdown",
+      size: 5,
+      data: "aGVsbG8=",
+    });
     setup({ cwd: "/ws" });
 
     typeAtEnd("@no");
     fireEvent.click(await screen.findByRole("button", { name: /从飞牛选择/ }));
 
-    await waitFor(() => expect(inputText()).toBe("@/vol1/1000/docs/notes.md\n"));
+    await waitFor(() => expect(inputText()).toBe(""));
     expect(pickFnosFiles).toHaveBeenCalled();
-    expect(readHostFile).not.toHaveBeenCalled();
+    // 读成附件之后不再把 `@路径` 写进正文，字节交给对话附件。
+    expect(readHostFile).toHaveBeenCalledWith("/vol1/1000/docs/notes.md");
   });
 
   it("「从飞牛选择」排在第一行，但默认高亮仍是第一个工作区候选", async () => {

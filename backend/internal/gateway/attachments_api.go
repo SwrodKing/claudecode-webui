@@ -7,65 +7,55 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"ccweb/backend/internal/attachstore"
 )
 
-// 草稿附件的上限。
+// 草稿附件**不再有类型或大小上限**（对齐 dsh 的 `saveFile` / `saveFileStream`：
+// 「any byte content and length is accepted」）。字节由内容寻址存储落地，只受
+// 磁盘空间限制。
 //
-// 与前端 `lib/attachments.ts` 的 `attachmentLimit` 同一组数字：图片 5MB / PDF 8MB /
-// 文本 1MB。这里再挡一次不是因为不信任前端，而是这条路由是**任何人拿着 token 都能
-// 直接调的**——前端的校验拦不住 curl。
-const (
-	maxDraftImageBytes = 5 << 20
-	maxDraftPDFBytes   = 8 << 20
-	maxDraftTextBytes  = 1 << 20
-	// 一条草稿的附件总字节：与发送时 `decodeAttachments` 的 10MB 对齐。
-	maxDraftTotalBytes = 10 << 20
-)
+// 这里曾经有一份「图片 5MB / PDF 8MB / 文本 1MB / 总量 10MB」的闸，它是为了迁就
+// WS 帧 base64 上行（16MB 帧上限）而设的；上传改成独立的流式 HTTP 通道之后，那个
+// 约束不存在了，闸也就撤掉——否则「上传通道对齐 dsh」只是把限制挪了个地方。
+//
+// 类型（mediaType）仍然收下并记进索引（设置页显示 / 前缀判断用），但**不再做白名单**。
 
-// draftAttachmentLimit 返回某类附件的单份上限；不认识的类型返回 0。
-func draftAttachmentLimit(mediaType string) int {
-	switch {
-	case strings.HasPrefix(mediaType, "image/"):
-		return maxDraftImageBytes
-	case mediaType == "application/pdf":
-		return maxDraftPDFBytes
-	case strings.HasPrefix(mediaType, "text/"):
-		return maxDraftTextBytes
-	}
-	return 0
-}
-
-// putDraftAttachmentReq 是保存一份草稿附件的请求。
+// putDraftAttachmentReq 是保存一份草稿附件元数据的请求。
+//
+// 字节走独立的上传路由（`POST /api/attachments/upload`，流式），这份 JSON 只带
+// 「归到哪个草稿键、叫什么名字、什么类型」。
 type putDraftAttachmentReq struct {
 	// Key 是草稿键（`draftKeyFor` 的值：会话 id 或 `ws:<目录>`）。
 	//
 	// **不是文件系统路径**：它只是一个不透明字符串，用来记「这份字节被哪条草稿引着」。
 	// 前端按它分组，删对话时按它清引用。
-	Key  string `json:"key"`
+	Key string `json:"key"`
+	// Name 是显示名（原文件名），仅作索引元数据，落盘前过 `attachstore.FileLeafName`。
 	Name string `json:"name"`
-	// MediaType 必填且必须在白名单里：字节的用途决定了上限，也决定它能不能进消息。
+	// MediaType 是浏览器给的 MIME，可为空；空按 application/octet-stream 记。
 	MediaType string `json:"media_type"`
-	// Data 是纯 base64（不含 data URL 前缀），与 WS 上的 wireAttachment 一致。
-	Data string `json:"data"`
+	// ID 是上传路由返回的内容地址（`sha256:<hex>`）。
+	ID string `json:"id"`
 }
 
-// handlePutDraftAttachment 保存一份草稿附件字节，返回内容地址。
+// handlePutDraftAttachment 把一份**已经上传**的附件字节登记到某个草稿键。
 //
-// 为什么需要这条路由：草稿正文一直存在浏览器 localStorage 里，附件却只在 React
-// state 里，刷新就丢。附件是 File/base64，塞 localStorage 会顶满配额，所以字节必须
-// 落到服务端（见 attachstore 的包注释）。**发送时仍然内联走 WS**——协议没变，
-// 这条路由只服务「刷新之后把附件画回输入框」。
+// 字节的落盘由 `POST /api/attachments/upload` 完成（流式、无大小/类型上限）。这条
+// JSON 路由只做三件事：核对 id 存在、登记引用（让草稿删掉时才回收字节）、把
+// 名字与类型记进索引。
+//
+// 为什么不让上传路由直接带草稿键：上传可能先于「草稿键定下来」（新对话页的键是
+// `ws:<目录>`，首条消息落盘后才变成会话 id，前端在 `rebind`），拆开之后两条路各管
+// 一件事，重试/续传只重跑上传，不重复登记。
 func (s *Server) handlePutDraftAttachment(w http.ResponseWriter, r *http.Request) {
 	if s.d.Attachments == nil {
 		writeErr(w, "本部署没有启用草稿附件存储", http.StatusServiceUnavailable)
 		return
 	}
 	var req putDraftAttachmentReq
-	// 上限按 base64 膨胀后的长度给（4/3），再多留一点给 JSON 外壳。
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxDraftTotalBytes*4/3+64<<10)).Decode(&req); err != nil {
+	// 请求体只有几个小字段（名字最长 255 字节、id 是 71 字节），64KB 绰绰有余。
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -74,41 +64,62 @@ func (s *Server) handlePutDraftAttachment(w http.ResponseWriter, r *http.Request
 		writeErr(w, "缺少草稿键", http.StatusBadRequest)
 		return
 	}
+	id := strings.TrimSpace(req.ID)
+	if id == "" {
+		writeErr(w, "缺少附件 id（请先调用 /api/attachments/upload）", http.StatusBadRequest)
+		return
+	}
 	mediaType := strings.ToLower(strings.TrimSpace(req.MediaType))
-	limit := draftAttachmentLimit(mediaType)
-	if limit == 0 {
-		writeErr(w, "不支持的附件类型: "+mediaType, http.StatusUnsupportedMediaType)
-		return
+	if mediaType == "" {
+		mediaType = "application/octet-stream"
 	}
-	data, err := base64.StdEncoding.DecodeString(req.Data)
+	meta, err := s.d.Attachments.Adopt(id, key, strings.TrimSpace(req.Name), mediaType)
 	if err != nil {
-		writeErr(w, "附件解码失败: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	if len(data) == 0 {
-		writeErr(w, "附件为空", http.StatusBadRequest)
-		return
-	}
-	if len(data) > limit {
-		writeErr(w, "附件超过该类型上限", http.StatusRequestEntityTooLarge)
-		return
-	}
-	// 文本必须能按 UTF-8 解码：发送时 decodeAttachments 会拒掉非 UTF-8 的文本，
-	// 这里先挡一道，别让一份注定发不出去的字节占着磁盘。
-	if strings.HasPrefix(mediaType, "text/") && !utf8.Valid(data) {
-		writeErr(w, "文本附件不是 UTF-8", http.StatusBadRequest)
-		return
-	}
-	id, err := s.d.Attachments.Put(key, strings.TrimSpace(req.Name), mediaType, data)
-	if err != nil {
-		if errors.Is(err, attachstore.ErrTooLarge) {
-			writeErr(w, err.Error(), http.StatusRequestEntityTooLarge)
+		if errors.Is(err, attachstore.ErrNotFound) {
+			writeErr(w, "附件字节不存在（上传未完成或已被删除）", http.StatusNotFound)
 			return
 		}
 		writeErr(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, map[string]any{"id": id, "size": len(data)})
+	writeJSON(w, map[string]any{"id": id, "size": meta.Size})
+}
+
+// handleUploadAttachment 流式接收一份附件字节，**不设类型与大小上限**。
+//
+// 这是对齐 dsh `fileUploads.uploadStream` 的通道：`POST /api/attachments/upload`，
+// `content-type: application/octet-stream`，请求体是原始字节（不是 base64 JSON）。
+// 这样几十 MB 的压缩包/安装包不必先 base64 膨胀 4/3、不占 WS 帧、不进内存（
+// `attachstore.PutStream` 边读边写临时文件 + 算 sha256）。
+//
+// 查询参数：
+//   - `name`：显示名（会消毒后进索引与可读别名路径）
+//   - `mediaType`：浏览器给的 MIME（可为空）
+//   - `key`：草稿键（可选，传了就顺便登记引用，省一次 `POST /api/attachments`）
+//
+// 回 JSON `{id, size}`——id 是内容地址（sha256），与 `GET /api/attachments?id=` 同一套。
+func (s *Server) handleUploadAttachment(w http.ResponseWriter, r *http.Request) {
+	if s.d.Attachments == nil {
+		writeErr(w, "本部署没有启用草稿附件存储", http.StatusServiceUnavailable)
+		return
+	}
+	if ct := strings.ToLower(strings.TrimSpace(strings.SplitN(r.Header.Get("Content-Type"), ";", 2)[0])); ct != "application/octet-stream" {
+		writeErr(w, "content type 必须是 application/octet-stream", http.StatusUnsupportedMediaType)
+		return
+	}
+	q := r.URL.Query()
+	key := strings.TrimSpace(q.Get("key"))
+	name := strings.TrimSpace(q.Get("name"))
+	mediaType := strings.ToLower(strings.TrimSpace(q.Get("mediaType")))
+	if mediaType == "" {
+		mediaType = "application/octet-stream"
+	}
+	id, size, err := s.d.Attachments.PutStream(key, name, mediaType, r.Body)
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"id": id, "size": size})
 }
 
 // handleGetDraftAttachment 取回一份草稿附件字节。
