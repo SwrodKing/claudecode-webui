@@ -35,6 +35,8 @@ type PublicDefaults struct {
 	Mode           string `json:"mode,omitempty"`
 	// ApproveInChat 表示单聊里发带按钮的审批卡（群聊永远只提醒，见 bots.md）。
 	ApproveInChat bool `json:"approve_in_chat"`
+	// Media 是入站媒体的预算（单个字节上限 / 每条最多几个）；零值给默认。
+	Media InboundLimits `json:"media"`
 }
 
 // PublicBot 是界面上的机器人。
@@ -79,6 +81,7 @@ func (b Bot) Public() PublicBot {
 			Effort:         b.Defaults.Effort,
 			Mode:           b.Defaults.Mode,
 			ApproveInChat:  b.Defaults.ApproveInChat,
+			Media:          NormalizeInboundLimits(b.Defaults.Media),
 		},
 		Bindings:        make([]PublicBinding, 0, len(b.Bindings)),
 		SupportsActions: SupportsActions(b.Platform),

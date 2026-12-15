@@ -128,6 +128,17 @@ type dingtalkRichItem struct {
 	Type                string `json:"type"`
 }
 
+// dingtalkMediaName 给没有 fileName 的语音 / 视频消息补一个默认名（钉钉不带文件名）。
+func dingtalkMediaName(msgType string) string {
+	switch msgType {
+	case "audio", "voice":
+		return "audio"
+	case "video":
+		return "video.mp4"
+	}
+	return "file"
+}
+
 // dingtalkDownloadCode 取一个媒体节点的下载码。
 //
 // **两个字段名都要认**：`downloadCode` 与 `pictureDownloadCode` 在不同场景下分别出现，
@@ -144,8 +155,9 @@ func dingtalkDownloadCode(a, b string) string {
 //   - `picture` / `file`：顶层下载码（文件另有 `fileName`）；
 //   - `richText`：`content.richText[]`，每项要么是文字，要么是图片。
 //
-// 语音 / 视频的下载码也在这里出现，但**不进 Media**：它们目前没有进对话的路，
-// 收进来只会在投递时被判「暂不支持」——那句话说一次就够，不必为一条语音先下载几十 MB。
+// 语音 / 视频的下载码也在这里出现，**按 file 收**（对齐 dsh：语音 / 视频同样落成
+// 只读副本，模型拿到路径自己处理）。它们的形状与 `file` 一样（顶层 downloadCode），
+// 只是没有 fileName——按消息类型补一个默认名。
 func dingtalkContentOf(m dingtalkMessage) (string, []Media) {
 	robotCode := firstNonEmpty(m.RobotCode, "")
 	switch m.MsgType {
@@ -179,12 +191,12 @@ func dingtalkContentOf(m dingtalkMessage) (string, []Media) {
 			return "[图片]（钉钉没有给出这张图的下载码，无法读取内容）", nil
 		}
 		return "", []Media{{Kind: MediaImage, Name: "image", DownloadCode: code, RobotCode: robotCode}}
-	case "file":
+	case "file", "audio", "voice", "video":
 		if m.DownloadCode == "" {
 			return "", nil
 		}
 		return "", []Media{{
-			Kind: MediaFile, Name: firstNonEmpty(m.FileName, "file"),
+			Kind: MediaFile, Name: firstNonEmpty(m.FileName, dingtalkMediaName(m.MsgType)),
 			DownloadCode: m.DownloadCode, RobotCode: robotCode,
 		}}
 	case "richText":
@@ -445,7 +457,7 @@ func (dingtalkAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onSt
 //
 // 返回的 downloadUrl 文件名是 `xxx.file`（平台不保留扩展名，文档明说要开发者自己
 // 换），所以类型判定一律靠响应头与字节嗅探，不靠文件名。
-func (dingtalkAdapter) FetchMedia(ctx context.Context, b Bot, m Media) ([]byte, string, error) {
+func (dingtalkAdapter) FetchMedia(ctx context.Context, b Bot, m Media, limit int) ([]byte, string, error) {
 	if m.DownloadCode == "" {
 		return nil, "", fmt.Errorf("缺少 downloadCode")
 	}
@@ -480,11 +492,8 @@ func (dingtalkAdapter) FetchMedia(ctx context.Context, b Bot, m Media) ([]byte, 
 	}
 	// 临时链接是预签名的，**不要再带 x-acs-dingtalk-access-token**：
 	// 它在 OSS 那边是未知头，某些情况下会被当成签名冲突。
-	// 上限按「最终可能接受的最大值」给（PDF 允许 8MB）：`toAttachment` 是唯一
-	// 的判定点，下载阶段先砍在 1MB 会把本来收得了的文件误判成超限。
-	limit := MaxInboundPDFBytes
-	if m.Kind == MediaImage {
-		limit = MaxInboundImageBytes
+	if limit <= 0 {
+		limit = DefaultMaxInboundBytes
 	}
 	return downloadMedia(ctx, link.DownloadURL, nil, limit)
 }

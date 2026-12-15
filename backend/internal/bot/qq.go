@@ -527,8 +527,10 @@ func qqQuoteOf(elements []qqElement) (string, []Media) {
 // 所以不能按「MIME 前缀」一刀切：`file` 没有 MIME 前缀，只挑 `image/` 会把用户
 // 发来的文档整条丢掉——**引用一条文件消息时模型收不到**，正是这个原因。
 //
-// 收图片与文件；语音/视频仍然不收（它们没有进对话的路，且体积大得多）。
-// 文件的实际类型由 `toAttachment` 按字节嗅探定（`file` 这个值本身不含类型信息）。
+// **除了图片，一切 content_type 都按 file 收**（对齐 dsh：语音 / 视频同样落成
+// 只读副本，模型拿到路径自己处理）。`voice` / `video` 也给 URL，只是文件名/类型
+// 要补一个默认值（平台不给 `filename`）。文件的实际类型由 `toAttachment` 按字节
+// 嗅探定（`file` 这个值本身不含类型信息）。
 func qqMediaOf(atts []qqAttachment) []Media {
 	var out []Media
 	for _, a := range atts {
@@ -544,12 +546,25 @@ func qqMediaOf(atts []qqAttachment) []Media {
 				MediaType: ct,
 				URL:       a.URL,
 			})
-		case ct == "file":
-			// 群文件：**没有 MIME**，只能靠文件名与字节嗅探。
-			// MediaType 留空，交给 normalizeMediaType 按嗅探结果定。
+		case strings.HasPrefix(ct, "video/"):
+			// 视频：`content_type` 就是 MIME；没有文件名时补一个。
+			out = append(out, Media{
+				Kind:      MediaFile,
+				Name:      firstNonEmpty(a.FileName, "video.mp4"),
+				MediaType: ct,
+				URL:       a.URL,
+			})
+		default:
+			// 其余一切（裸 `file`、`voice`…）：**MediaType 留空**，交给
+			// `normalizeMediaType` 按字节嗅探定。`voice` 的值不是 MIME（QQ 的语音是
+			// silk），不能当 `audio/wav` 报——名字也只留 `voice`，别编扩展名。
+			name := "file"
+			if ct == "voice" {
+				name = "voice"
+			}
 			out = append(out, Media{
 				Kind: MediaFile,
-				Name: firstNonEmpty(a.FileName, "file"),
+				Name: firstNonEmpty(a.FileName, name),
 				URL:  a.URL,
 			})
 		}
@@ -562,17 +577,12 @@ func qqMediaOf(atts []qqAttachment) []Media {
 // QQ 的 `attachments[].url` 是**预签名 CDN 地址**：鉴权全在 URL 自带的 `rkey`
 // 查询参数里，**不需要也不应该带 `Authorization: QQBot …`**（社区实现一致；
 // 带了不会更好，反而可能在换签名规则时被拒）。
-func (qqAdapter) FetchMedia(ctx context.Context, b Bot, m Media) ([]byte, string, error) {
+func (qqAdapter) FetchMedia(ctx context.Context, b Bot, m Media, limit int) ([]byte, string, error) {
 	if m.URL == "" {
 		return nil, "", fmt.Errorf("缺少附件地址")
 	}
-	// **下载上限按「最终可能接受的最大值」给**，不能一律用 1MB：
-	// `toAttachment` 里 PDF 允许 8MB，而 QQ 的 `file` 附件没有 MIME、可能正是个
-	// 8MB 的 PDF——下载阶段就砍在 1MB，等于把本来收得了的文件判成「超过 1MB」。
-	// 类型与体积的最终判定仍然只在 `toAttachment` 一处。
-	limit := MaxInboundPDFBytes
-	if m.Kind == MediaImage {
-		limit = MaxInboundImageBytes
+	if limit <= 0 {
+		limit = DefaultMaxInboundBytes
 	}
 	return downloadMedia(ctx, m.URL, nil, limit)
 }

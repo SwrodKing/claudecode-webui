@@ -171,6 +171,13 @@ type BotDefaults struct {
 	// **群聊永远不发审批卡**（见 Supervisor.OnAction）：群里任何人点一下就是一次
 	// 真实授权，而 agent 有工作区读写权限。群聊只发一条「去 Web 端处理」的提醒。
 	ApproveInChat bool `json:"approve_in_chat,omitempty"`
+
+	// Media 是入站媒体的预算（单个字节上限 / 一条消息最多几个）。
+	//
+	// 零值用 `NormalizeInboundLimits` 的默认（10 MiB / 9 个，与 dsh 的
+	// `media.maxBytes` / `media.maxItems` 同一组数字）。**逐机器人可配**而不是全局
+	// 常量：群聊与私聊的媒体体量差得远，而且云端平台自己也有上限（Telegram 20MB）。
+	Media InboundLimits `json:"media,omitempty"`
 }
 
 // Seen 是一条「这个平台事件已经处理过」的记录，用于去重。

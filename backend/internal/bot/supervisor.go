@@ -59,7 +59,7 @@ type DeliverRequest struct {
 	// 由 supervisor 在投递**之前**取好：取媒体要拿平台凭据、有时还要先换临时链接，
 	// 那是 bot 包的知识（见 media.go 的 Fetcher），网关不该认。
 	//
-	// 取不到的那几条不会让整条消息失败——它们被折成一句「[图片 foo.png]（超过 5MB
+	// 取不到的那几条不会让整条消息失败——它们被折成一句「[图片 foo.png]（超过 10MB
 	// 未随消息发送）」追加在 Text 后面，用户至少知道发生了什么。
 	Attachments []protocol.Attachment
 }
@@ -668,14 +668,17 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 //
 // 三件事都是刻意的：
 //  1. **逐条取、逐条判**：一张图失败不该拖垮同一句里的另外两张。
-//  2. **失败说人话**：折成 `[图片 foo.png]（超过 5MB 未随消息发送）` 追加在正文后。
+//  2. **失败说人话**：折成 `[图片 foo.png]（超过 10MB 未随消息发送）` 追加在正文后。
 //     以前非文本消息在解析层就被丢掉，用户看到的是「发了图没反应」——排障时
 //     没有任何线索。
-//  3. **超量只提示不静默**：超过 MaxInboundItems 的媒体同样折成一句话，
+//  3. **超量只提示不静默**：超过 limits.MaxItems 的媒体同样折成一句话，
 //     而不是悄悄少几样东西。
 //
 // 取媒体在**投递上下文里**做（90 秒），所以单条的下载超时（inboundHTTP 30 秒）
 // 是上限而不是期望值；链接失效时最多耗掉一次超时，后面的消息照常投递。
+//
+// **上限是机器的配置（`b.Defaults.Media`），不是写死的常量**（对齐 dsh 的
+// `media.maxBytes` / `media.maxItems`）。
 func (s *Supervisor) fetchAttachments(ctx context.Context, b Bot, in Inbound) (string, []protocol.Attachment) {
 	text := in.Text
 	if len(in.Media) == 0 {
@@ -687,29 +690,28 @@ func (s *Supervisor) fetchAttachments(ctx context.Context, b Bot, in Inbound) (s
 		// 假装消息里什么都没有。
 		return text + "\n\n（这个平台暂不支持把图片 / 文件带进对话）", nil
 	}
+	limits := NormalizeInboundLimits(b.Defaults.Media)
 	var (
 		attachments []protocol.Attachment
 		notes       []string
-		total       int
 	)
 	for i, m := range in.Media {
-		if i >= MaxInboundItems {
-			notes = append(notes, fmt.Sprintf("（这条消息还有 %d 个附件没有随消息发送：一条最多取 %d 个）", len(in.Media)-i, MaxInboundItems))
+		if i >= limits.MaxItems {
+			notes = append(notes, fmt.Sprintf("（这条消息还有 %d 个附件没有随消息发送：一条最多取 %d 个）", len(in.Media)-i, limits.MaxItems))
 			break
 		}
-		data, mediaType, err := fetcher.FetchMedia(ctx, b, m)
+		data, mediaType, err := fetcher.FetchMedia(ctx, b, m, limits.MaxBytes)
 		if err != nil {
-			// 错误文本直接进提示：它是我们自己的中文描述（「超过 5.0MB」「下载失败（404）」），
+			// 错误文本直接进提示：它是我们自己的中文描述（「超过 10MB」「下载失败（404）」），
 			// 比「取附件失败」有信息量。
 			notes = append(notes, fmt.Sprintf("[%s]（%s，未随消息发送）", mediaName(m), err.Error()))
 			continue
 		}
-		att, note := toAttachment(m, data, mediaType, total)
+		att, note := toAttachment(m, data, mediaType, limits)
 		if note != "" {
 			notes = append(notes, note)
 			continue
 		}
-		total += len(att.Data)
 		attachments = append(attachments, att)
 	}
 	if len(notes) > 0 {

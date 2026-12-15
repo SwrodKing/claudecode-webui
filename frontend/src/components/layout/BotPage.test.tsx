@@ -268,6 +268,46 @@ describe("BOT 页 · 飞书与审批", () => {
     expect(within(dialog).getByText("clientId / AppKey")).toBeInTheDocument();
   });
 
+  it("入站媒体：默认 10MB / 9 条，改完跟着 defaults.media 提交", async () => {
+    vi.mocked(apiFetch).mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/bots" && init?.method === "PATCH") return {};
+      return {
+        platforms: ["qq"],
+        bots: [
+          {
+            id: "b1", platform: "qq", label: "QQ", app_id: "app",
+            secret_set: true, enabled: true, state: "online",
+            defaults: { workspace: "/w/demo" }, bindings: [],
+          },
+        ],
+      } satisfies BotsPayload;
+    });
+    render(<BotPage onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑机器人" });
+    const mb = within(dialog).getByLabelText("单个媒体上限（MB）") as HTMLInputElement;
+    const items = within(dialog).getByLabelText("每条消息最多几个媒体") as HTMLInputElement;
+    expect(mb.value).toBe("10");
+    expect(items.value).toBe("9");
+
+    // 输入框是本地草稿：清空 / 打到 `0` 不被守卫按回去，失焦才提交。
+    fireEvent.change(mb, { target: { value: "4" } });
+    fireEvent.blur(mb);
+    fireEvent.change(items, { target: { value: "3" } });
+    fireEvent.blur(items);
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenCalledWith(
+        expect.stringContaining("/api/bots?id=b1"),
+        expect.objectContaining({ method: "PATCH" }),
+      ),
+    );
+    const body = String(
+      vi.mocked(apiFetch).mock.calls.find(([p, i]) => p === "/api/bots?id=b1" && i?.method === "PATCH")?.[1]?.body,
+    );
+    expect(JSON.parse(body).defaults.media).toEqual({ max_bytes: 4 * 1024 * 1024, max_items: 3 });
+  });
+
   it("「单聊里审批」只在能发卡片的平台出现，且说明群里不发按钮", async () => {
     vi.mocked(apiFetch).mockImplementation(async (path: string, init?: RequestInit) => {
       if (path === "/api/bots" && init?.method === "PATCH") return {};

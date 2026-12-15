@@ -1667,6 +1667,8 @@ export interface BotDefaults {
    * 默认关闭：IM 里没人看的时候，一张挂着的审批卡会把 CLI 卡住（进程与内存都占着）。
    */
   approve_in_chat?: boolean;
+  /** 入站媒体的预算（单个字节上限 / 一条消息最多几个）；零值用默认（10 MiB / 9 个）。 */
+  media?: { max_bytes: number; max_items: number };
 }
 
 /** 收到过消息的聊天（后端自动记下来，用户不用填 openid）。 */

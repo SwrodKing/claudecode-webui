@@ -670,6 +670,27 @@ function BotForm({
   const efforts = effortChoices(selected?.spec);
   const globalEffort = globalSelected?.effort ?? EFFORT_DEFAULT;
   const permModes = permissionModeOptionsFor(d.permission_mode ?? "", sandboxEnabled);
+  // 入站媒体预算（零值按默认：10 MiB / 9 个，与 dsh 同）。
+  //
+  // 输入框用**本地草稿**（`mediaDraft`），失焦才提交：直接受控于计算值的话，
+  // 用户清空重打或打到 `0.` 时会被「非正数即忽略」的守卫按回去，光标里的值
+  // 立刻跳回旧数字（改不动）。提交时把非法输入折回当前有效值。
+  const mediaBytes = d.media?.max_bytes || 10 << 20;
+  const mediaMB = Math.round((mediaBytes / (1 << 20)) * 10) / 10 || 10;
+  const mediaItems = d.media?.max_items || 9;
+  const [mediaDraft, setMediaDraft] = useState({ mb: String(mediaMB), items: String(mediaItems) });
+  useEffect(() => {
+    setMediaDraft({ mb: String(mediaMB), items: String(mediaItems) });
+  }, [mediaMB, mediaItems]);
+  const commitMediaDraft = () => {
+    const mb = Number(mediaDraft.mb);
+    const items = Math.round(Number(mediaDraft.items));
+    const nextMB = Number.isFinite(mb) && mb > 0 ? Math.min(1024, mb) : mediaMB;
+    const nextItems = Number.isFinite(items) && items > 0 ? Math.min(50, items) : mediaItems;
+    setMediaDraft({ mb: String(nextMB), items: String(nextItems) });
+    if (nextMB === mediaMB && nextItems === mediaItems) return;
+    setDefaults({ media: { max_bytes: Math.round(nextMB * 1024 * 1024), max_items: nextItems } });
+  };
   const fields = platformFields(draft.platform, t);
   const isLark = draft.platform === "lark";
 
@@ -892,6 +913,49 @@ function BotForm({
             )}
           </div>
         )}
+
+        {/* 入站媒体预算（对齐 dsh 的 media.maxBytes / media.maxItems）：IM 里发来的
+            图片 / 文件 / 语音 / 视频。上限逐机器人可配：群聊与私聊的媒体体量差得远。 */}
+        <div className="rounded-lg border border-line px-3 py-2">
+          <div className="text-[12px] text-ink">{t("入站媒体", "Inbound media")}</div>
+          <div className="mb-1.5 text-[10.5px] leading-relaxed text-muted">
+            {t(
+              "聊天里发来的图片 / 文件 / 语音 / 视频。图片进原生 image block，其余落成只读副本、消息里给路径。超过上限的会附一句说明，不会静默丢。",
+              "Images, files, voice and video sent in chats. Images go into the native image block; the rest are stored as read-only copies and linked by path. Over-limit items get a note instead of being dropped silently.",
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 text-[11px] text-muted">
+            <label className="flex items-center gap-1">
+              <span>{t("单个上限", "Per item")}</span>
+              <input
+                {...NO_AUTOFILL}
+                type="number"
+                min={1}
+                className={`${SETTINGS_INPUT} w-20`}
+                value={mediaDraft.mb}
+                onChange={(e) => setMediaDraft({ ...mediaDraft, mb: e.target.value })}
+                onBlur={() => commitMediaDraft()}
+                aria-label={t("单个媒体上限（MB）", "Per-item media limit (MB)")}
+              />
+              <span>MB</span>
+            </label>
+            <label className="flex items-center gap-1">
+              <span>{t("每条最多", "Max per message")}</span>
+              <input
+                {...NO_AUTOFILL}
+                type="number"
+                min={1}
+                max={50}
+                className={`${SETTINGS_INPUT} w-14`}
+                value={mediaDraft.items}
+                onChange={(e) => setMediaDraft({ ...mediaDraft, items: e.target.value })}
+                onBlur={() => commitMediaDraft()}
+                aria-label={t("每条消息最多几个媒体", "Max items per message")}
+              />
+              <span>{t("个", "items")}</span>
+            </label>
+          </div>
+        </div>
       </div>
 
       <div className="flex items-center justify-between rounded-lg border border-line px-3 py-2">

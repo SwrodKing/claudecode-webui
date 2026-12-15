@@ -565,10 +565,21 @@ func stripTelegramMention(text, username string) string {
 	return strings.TrimSpace(out)
 }
 
-// telegramMediaOf 把图片 / 文件折成待取的媒体。
+// tgMediaFile 是 Telegram 上「带 file_id 的媒体」共通的形状。
+//
+// `voice` / `video` / `video_note` / `audio` 的 JSON 形状与 `document` 相同
+// （file_id + 可能带 file_name / mime_type / file_size），只取这几个字段就够。
+type tgMediaFile struct {
+	FileID   string `json:"file_id"`
+	FileName string `json:"file_name"`
+	MimeType string `json:"mime_type"`
+}
+
+// telegramMediaOf 把图片 / 文件 / 语音 / 视频…折成待取的媒体。
 //
 // 图片：`photo[]` 是同一张图的多个尺寸，**取最大的那个**（最后一个，平台按尺寸
-// 升序给）。文件：`document` 带 file_id / file_name / mime_type。
+// 升序给）。其余都按 file 收（对齐 dsh：`file` / `audio` / `video` 一视同仁地落盘
+// 成只读副本）——不再「暂不支持语音 / 视频」，模型拿到路径自己处理。
 func telegramMediaOf(m tgMessage) []Media {
 	var out []Media
 	if len(m.Photo) > 0 {
@@ -590,6 +601,31 @@ func telegramMediaOf(m tgMessage) []Media {
 			FileID:    m.Document.FileID,
 		})
 	}
+	// 语音 / 视频 / 音频 / 动态图：与 document 同一形状（`file_id`），按 file 收。
+	for _, extra := range []struct {
+		raw  json.RawMessage
+		name string
+	}{
+		{m.Voice, "voice.ogg"},
+		{m.Video, "video.mp4"},
+		{m.VideoNote, "video-note.mp4"},
+		{m.Audio, "audio.mp3"},
+		{m.Animation, "animation.mp4"},
+	} {
+		if len(extra.raw) == 0 {
+			continue
+		}
+		var f tgMediaFile
+		if err := json.Unmarshal(extra.raw, &f); err != nil || f.FileID == "" {
+			continue
+		}
+		out = append(out, Media{
+			Kind:      MediaFile,
+			Name:      firstNonEmpty(f.FileName, extra.name),
+			MediaType: f.MimeType,
+			FileID:    f.FileID,
+		})
+	}
 	return out
 }
 
@@ -602,16 +638,6 @@ func telegramPlaceholderOf(m tgMessage) string {
 	switch {
 	case len(m.Sticker) > 0:
 		return "[贴纸]（暂不支持在对话里查看）"
-	case len(m.Voice) > 0:
-		return "[语音]（暂不支持在对话里查看）"
-	case len(m.Video) > 0:
-		return "[视频]（暂不支持在对话里查看）"
-	case len(m.VideoNote) > 0:
-		return "[视频消息]（暂不支持在对话里查看）"
-	case len(m.Audio) > 0:
-		return "[音频]（暂不支持在对话里查看）"
-	case len(m.Animation) > 0:
-		return "[动图]（暂不支持在对话里查看）"
 	case len(m.Location) > 0:
 		return "[位置]（暂不支持在对话里查看）"
 	case len(m.Contact) > 0:
@@ -640,9 +666,9 @@ func tgMessageSummary(m tgMessage) string {
 //
 // 两步：getFile 换 file_path，再 GET `https://api.telegram.org/file/bot<token>/<path>`。
 // **云端 Bot API 的下载上限是 20MB**（要更大文件得自托管本地 Bot API Server）；
-// 我们自己的闸更紧（图片 5MB / PDF 8MB，见 toAttachment），所以这里按最终可能
-// 接受的最大值给 limit，类型与体积的判定仍然只在 toAttachment 一处。
-func (telegramAdapter) FetchMedia(ctx context.Context, b Bot, m Media) ([]byte, string, error) {
+// 我们自己的默认闸是 10MB（`DefaultMaxInboundBytes`，可配），所以这里按它给
+// limit；真正的判定仍然只在 `toAttachment` 一处。
+func (telegramAdapter) FetchMedia(ctx context.Context, b Bot, m Media, limit int) ([]byte, string, error) {
 	if m.FileID == "" {
 		return nil, "", fmt.Errorf("缺少 file_id")
 	}
@@ -659,9 +685,8 @@ func (telegramAdapter) FetchMedia(ctx context.Context, b Bot, m Media) ([]byte, 
 	if f.FilePath == "" {
 		return nil, "", fmt.Errorf("平台没有给出文件路径（文件可能超过 20MB）")
 	}
-	limit := MaxInboundPDFBytes
-	if m.Kind == MediaImage {
-		limit = MaxInboundImageBytes
+	if limit <= 0 {
+		limit = DefaultMaxInboundBytes
 	}
 	return downloadMediaWith(ctx, telegramHTTP, telegramBaseURL+"/file/bot"+token+"/"+f.FilePath, nil, limit)
 }

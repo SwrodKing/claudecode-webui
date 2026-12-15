@@ -53,10 +53,15 @@ func TestDingtalkContentOfExtractsMedia(t *testing.T) {
 		t.Fatalf("富文本里的图片 = %+v", media)
 	}
 
-	// 语音 / 视频：**不进 Media**（没有进对话的路，收进来只是白下载）。
+	// 语音 / 视频：**按 file 收**（对齐 dsh：同样落成只读副本），没有 fileName 补默认名。
 	_, media = dingtalkContentOf(dingtalkMessage{MsgType: "audio", DownloadCode: "dc-4"})
-	if len(media) != 0 {
-		t.Fatalf("语音不该收成媒体: %+v", media)
+	if len(media) != 1 || media[0].Kind != MediaFile || media[0].DownloadCode != "dc-4" ||
+		media[0].Name != "audio" {
+		t.Fatalf("语音应当按 file 收下来: %+v", media)
+	}
+	_, media = dingtalkContentOf(dingtalkMessage{MsgType: "video", DownloadCode: "dc-5"})
+	if len(media) != 1 || media[0].Name != "video.mp4" {
+		t.Fatalf("视频应当按 file 收下来: %+v", media)
 	}
 }
 
@@ -77,23 +82,26 @@ func TestQQInboundExtractsImageAttachments(t *testing.T) {
 	if !ok {
 		t.Fatal("纯图片消息应当进对话（以前按正文为空判无效）")
 	}
-	// 图片与文件都收；视频不收（没有进对话的路，且体积大得多）。
-	if len(in.Media) != 2 {
-		t.Fatalf("应当收图片 + 文件两条，实际 = %+v", in.Media)
+	// 图片与文件 + 视频都收（对齐 dsh：视频同样落成只读副本）。
+	if len(in.Media) != 3 {
+		t.Fatalf("应当收图片 + 视频 + 文件三条，实际 = %+v", in.Media)
 	}
 	if m := in.Media[0]; m.URL != "https://cdn.example/a.png" || m.MediaType != "image/png" || m.Kind != MediaImage {
 		t.Fatalf("图片媒体 = %+v", m)
 	}
-	if m := in.Media[1]; m.Kind != MediaFile || m.Name != "file" {
+	if m := in.Media[1]; m.Kind != MediaFile || m.Name != "video.mp4" || m.MediaType != "video/mp4" {
+		t.Fatalf("视频媒体 = %+v", m)
+	}
+	if m := in.Media[2]; m.Kind != MediaFile || m.Name != "file" {
 		t.Fatalf("群文件媒体 = %+v", m)
 	}
-	// 只有视频、没有正文也没有文件：仍然不投递（没有能进对话的内容）。
+	// 只有视频、没有正文也没有文件：也投递（视频不再是「不支持」）。
 	onlyVideo, _ := json.Marshal(map[string]any{
 		"id": "m2", "group_openid": "g1",
 		"attachments": []map[string]any{{"url": "https://cdn.example/v.mp4", "content_type": "video/mp4"}},
 	})
-	if _, ok := qqInboundOf("b1", "GROUP_AT_MESSAGE_CREATE", onlyVideo); ok {
-		t.Fatal("只有不支持的附件时不该投递")
+	if in, ok := qqInboundOf("b1", "GROUP_AT_MESSAGE_CREATE", onlyVideo); !ok || len(in.Media) != 1 {
+		t.Fatalf("只有视频应当能进对话: %+v %v", in, ok)
 	}
 }
 
@@ -353,11 +361,11 @@ func TestDingtalkPictureWithoutDownloadCodeStillDelivers(t *testing.T) {
 	}
 }
 
-// --- 折成附件：类型与体积是两道闸 -----------------------------------------------
+// --- 折成附件：只按字节嗅探图片，其余一律原样落盘 -----------------------------
 
-func TestToAttachmentTypeAndSize(t *testing.T) {
+func TestToAttachment(t *testing.T) {
 	png := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("x", 64))
-	att, note := toAttachment(Media{Kind: MediaImage, Name: "a.png"}, png, "", 0)
+	att, note := toAttachment(Media{Kind: MediaImage, Name: "a.png"}, png, "", InboundLimits{})
 	if note != "" {
 		t.Fatalf("正常图片不该有提示: %q", note)
 	}
@@ -365,30 +373,41 @@ func TestToAttachmentTypeAndSize(t *testing.T) {
 		t.Fatalf("附件 = %+v", att)
 	}
 
-	// 超 5MB 的图：**给一句人话**，不是静默丢掉。
-	big := make([]byte, MaxInboundImageBytes+1)
-	copy(big, png)
-	_, note = toAttachment(Media{Kind: MediaImage, Name: "huge.png"}, big, "image/png", 0)
-	if !strings.Contains(note, "超过 5MB") || !strings.Contains(note, "huge.png") {
-		t.Fatalf("超大图片的提示 = %q", note)
+	// **按字节嗅探光栅格式**（不信平台 MIME）：`image/svg+xml` 不是光栅 → 原样文件。
+	svg := []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`)
+	att, note = toAttachment(Media{Kind: MediaImage, Name: "logo.svg"}, svg, "image/svg+xml", InboundLimits{})
+	if note != "" || att.MediaType != "image/svg+xml" {
+		t.Fatalf("svg 应当按文件收，得到 %+v / %q", att, note)
 	}
 
-	// 文本文件：能按 UTF-8 解码才收。
-	if _, note := toAttachment(Media{Kind: MediaFile, Name: "a.txt"}, []byte("hello"), "text/plain", 0); note != "" {
-		t.Fatalf("文本文件不该被拒: %q", note)
-	}
-	if _, note := toAttachment(Media{Kind: MediaFile, Name: "a.bin"}, []byte{0xff, 0xfe, 0x00}, "text/plain", 0); !strings.Contains(note, "UTF-8") {
-		t.Fatalf("非 UTF-8 的提示 = %q", note)
+	// **不再有类型闸门**：非 UTF-8 的二进制、视频、音频都收（对齐 dsh）。
+	for _, tc := range []struct {
+		name, mt string
+		body     []byte
+	}{
+		{"a.bin", "text/plain", []byte{0xff, 0xfe, 0x00}},
+		{"v.mp4", "video/mp4", []byte("x")},
+		{"a.mp3", "audio/mpeg", []byte("x")},
+		{"x.zip", "application/zip", []byte("PK\x03\x04")},
+	} {
+		if _, note := toAttachment(Media{Kind: MediaFile, Name: tc.name}, tc.body, tc.mt, InboundLimits{}); note != "" {
+			t.Fatalf("%s 不该被拒: %q", tc.name, note)
+		}
 	}
 
-	// 语音 / 视频明确说「暂不支持」，而不是含糊的「不支持的类型」。
-	if _, note := toAttachment(Media{Kind: MediaFile, Name: "v.mp4"}, []byte("x"), "video/mp4", 0); !strings.Contains(note, "暂不支持视频") {
-		t.Fatalf("视频的提示 = %q", note)
+	// 上限是**可配的**：单个超上限才拒，提示说清是哪个额度。
+	limits := InboundLimits{MaxBytes: 4, MaxItems: 2}
+	_, note = toAttachment(Media{Kind: MediaImage, Name: "huge.png"}, png, "image/png", limits)
+	if !strings.Contains(note, "超过") || !strings.Contains(note, "huge.png") {
+		t.Fatalf("超限的提示 = %q", note)
 	}
-
-	// 总预算：一条消息 10MB。
-	if _, note := toAttachment(Media{Kind: MediaImage, Name: "b.png"}, png, "image/png", MaxInboundTotalBytes-1); !strings.Contains(note, "10MB") {
-		t.Fatalf("超出总预算的提示 = %q", note)
+	// **没有总字节闸**（dsh 的 maxBytes 是单个资源）：4 字节以内的小文件仍收。
+	if _, note := toAttachment(Media{Kind: MediaFile, Name: "b.txt"}, []byte("hi"), "text/plain", limits); note != "" {
+		t.Fatalf("单个媒体在额度内不该被拒: %q", note)
+	}
+	// 空文件要拒（与上传通道同一套）。
+	if _, note := toAttachment(Media{Kind: MediaFile, Name: "e.txt"}, nil, "text/plain", InboundLimits{}); !strings.Contains(note, "空文件") {
+		t.Fatalf("空文件提示 = %q", note)
 	}
 }
 
@@ -401,7 +420,7 @@ type mediaAdapter struct {
 	typ   string
 }
 
-func (a *mediaAdapter) FetchMedia(_ context.Context, _ Bot, m Media) ([]byte, string, error) {
+func (a *mediaAdapter) FetchMedia(_ context.Context, _ Bot, m Media, _ int) ([]byte, string, error) {
 	data, ok := a.fetch[m.DownloadCode]
 	if !ok {
 		return nil, "", errors.New("下载失败（404）")
@@ -489,6 +508,50 @@ func TestSupervisorMediaOnlyWithFetchedImage(t *testing.T) {
 		}
 	default:
 		t.Fatal("纯图片消息（取成功）必须投递——这是最常见的用法")
+	}
+}
+
+// **上限从机器人配置来**（对齐 dsh 的 `media.maxBytes` / `media.maxItems`）：
+// 默认 10MB / 9 个，但逐机器人可配。
+func TestSupervisorMediaLimitsFromBotDefaults(t *testing.T) {
+	s, _ := Open(filepath.Join(t.TempDir(), "bots.json"))
+	if _, err := s.Add(Bot{
+		ID: "b1", Platform: PlatformDingtalk, Label: "运维", AppID: "app", Secret: "sec",
+		Defaults: BotDefaults{Workspace: "/w/proj", Media: InboundLimits{MaxBytes: 8, MaxItems: 1}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte("hello")
+	registerAdapter(PlatformDingtalk, &mediaAdapter{
+		fetch: map[string][]byte{"dc": body},
+		typ:   "text/plain",
+	})
+	defer registerAdapter(PlatformDingtalk, dingtalkAdapter{})
+
+	gotC := make(chan DeliverRequest, 1)
+	sup := NewSupervisor(s, &fakeDeliverer{onDeliver: func(req DeliverRequest) (DeliverResult, error) {
+		gotC <- req
+		return DeliverResult{SessionID: "c1", ConversationID: "c1"}, nil
+	}}, "", nil)
+
+	// 5 字节 ≤ 8：能进；第二条超 `MaxItems: 1`。
+	sup.handleInbound(s.List()[0], Inbound{
+		ChatID: "cid", Kind: "single", MsgID: "m1", Text: "看下",
+		Media: []Media{
+			{Kind: MediaFile, Name: "a.txt", DownloadCode: "dc"},
+			{Kind: MediaFile, Name: "b.txt", DownloadCode: "dc"},
+		},
+	})
+	select {
+	case req := <-gotC:
+		if len(req.Attachments) != 1 {
+			t.Fatalf("MaxItems=1 时只应取一行: %+v", req.Attachments)
+		}
+		if !strings.Contains(req.Text, "最多取 1 个") {
+			t.Fatalf("超量要提示: %q", req.Text)
+		}
+	default:
+		t.Fatal("应当投递")
 	}
 }
 
@@ -594,8 +657,8 @@ func TestQQFileAttachmentIsKept(t *testing.T) {
 		{URL: "https://cdn.example/a.silk", ContentType: "voice"},
 	}
 	media := qqMediaOf(atts)
-	if len(media) != 2 {
-		t.Fatalf("应当收图片 + 文件两条，实际 %d: %+v", len(media), media)
+	if len(media) != 4 {
+		t.Fatalf("四种（文件 / 图片 / 视频 / 语音）都要收，实际 %d: %+v", len(media), media)
 	}
 	if media[0].Kind != MediaFile || media[0].Name != "报告.pdf" {
 		t.Fatalf("群文件 = %+v", media[0])
@@ -628,35 +691,5 @@ func TestQQQuotedFileAttachment(t *testing.T) {
 	}
 	if len(in.Media) != 1 || in.Media[0].Kind != MediaFile || in.Media[0].Name != "日志.log" {
 		t.Fatalf("被引用的文件 = %+v", in.Media)
-	}
-}
-
-// **PDF 走 8MB 那道闸，不是 1MB**。
-//
-// `case` 是顺序求值的，而 PDF 也属于 MediaFile：把它排在「普通文件」后面时，
-// 1.5MB 的 PDF 会落到「超过 1MB」那条——给 PDF 留的 8MB 额度永远用不到。
-// 实测踩过：用户发来 1.5MB 的论文，界面回「超过 1MB 未随消息发送」。
-func TestPDFUsesEightMegabyteLimit(t *testing.T) {
-	pdf := append([]byte("%PDF-1.4\n"), make([]byte, 1_500_000)...)
-	att, note := toAttachment(Media{Kind: MediaFile, Name: "论文.pdf"}, pdf, "", 0)
-	if note != "" {
-		t.Fatalf("1.5MB 的 PDF 不该被拒: %q", note)
-	}
-	if att.MediaType != "application/pdf" {
-		t.Fatalf("PDF 类型判丢了: %q", att.MediaType)
-	}
-
-	// 超过 8MB 才拒，且提示说的是 8MB。
-	big := append([]byte("%PDF-1.4\n"), make([]byte, MaxInboundPDFBytes+1)...)
-	_, note = toAttachment(Media{Kind: MediaFile, Name: "big.pdf"}, big, "", 0)
-	if !strings.Contains(note, "8MB") {
-		t.Fatalf("超大 PDF 的提示 = %q（应当说 8MB，不是 1MB）", note)
-	}
-
-	// 普通文本文件仍然是 1MB 那道闸。
-	txt := append([]byte("hello"), make([]byte, MaxInboundFileBytes)...)
-	_, note = toAttachment(Media{Kind: MediaFile, Name: "a.txt"}, txt, "", 0)
-	if !strings.Contains(note, "1MB") {
-		t.Fatalf("超大的文本文件应当按 1MB 拒: %q", note)
 	}
 }

@@ -42,6 +42,14 @@ type botDefaultsReq struct {
 	Mode           string `json:"mode"`
 	// ApproveInChat 是「单聊里发带按钮的审批卡」。群聊永远只提醒（见 bot.Supervisor）。
 	ApproveInChat bool `json:"approve_in_chat"`
+	// Media 是入站媒体的预算（零值用默认：10 MiB / 9 个，与 dsh 同）。
+	Media *botMediaLimitsReq `json:"media"`
+}
+
+// botMediaLimitsReq 是入站媒体预算的 JSON 形状。
+type botMediaLimitsReq struct {
+	MaxBytes int `json:"max_bytes"`
+	MaxItems int `json:"max_items"`
 }
 
 // botCreateReq 是新增机器人。
@@ -172,6 +180,10 @@ func (s *Server) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 			Effort:         prev.Defaults.Effort,
 			Mode:           prev.Defaults.Mode,
 			ApproveInChat:  prev.Defaults.ApproveInChat,
+			Media: &botMediaLimitsReq{
+				MaxBytes: prev.Defaults.Media.MaxBytes,
+				MaxItems: prev.Defaults.Media.MaxItems,
+			},
 		}
 	}
 	defaults, err := s.botDefaults(rawDefaults)
@@ -221,6 +233,7 @@ func (s *Server) botDefaults(req *botDefaultsReq) (bot.BotDefaults, error) {
 		Effort:         strings.TrimSpace(req.Effort),
 		Mode:           strings.TrimSpace(req.Mode),
 		ApproveInChat:  req.ApproveInChat,
+		Media:          botMediaLimitsOf(req.Media),
 	}
 	ws := strings.TrimSpace(req.Workspace)
 	if ws == "" {
@@ -238,6 +251,14 @@ func (s *Server) botDefaults(req *botDefaultsReq) (bot.BotDefaults, error) {
 	}
 	out.Workspace = abs
 	return out, nil
+}
+
+// botMediaLimitsOf 把请求里的媒体预算折成 bot.InboundLimits；nil 表示用默认。
+func botMediaLimitsOf(req *botMediaLimitsReq) bot.InboundLimits {
+	if req == nil {
+		return bot.InboundLimits{}
+	}
+	return bot.InboundLimits{MaxBytes: req.MaxBytes, MaxItems: req.MaxItems}
 }
 
 // cwdForbidden 把「目录未授权」包成可判定的错误，正文仍是底层原因（不重复文案）。

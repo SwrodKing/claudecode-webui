@@ -211,6 +211,7 @@ func TestCreateBotDefaults(t *testing.T) {
 		"defaults": map[string]any{
 			"workspace": f.root, "permission_mode": "readOnly",
 			"provider": "p", "model": "m", "effort": "high", "mode": "minimal",
+			"media": map[string]any{"max_bytes": 1024, "max_items": 3},
 		},
 	})
 	if rec.Code != http.StatusOK {
@@ -223,6 +224,9 @@ func TestCreateBotDefaults(t *testing.T) {
 	d := created.Defaults
 	if d.Workspace != f.root || d.PermissionMode != "readOnly" || d.Model != "m" || d.Effort != "high" || d.Mode != "minimal" {
 		t.Fatalf("默认设置没存下来: %+v", d)
+	}
+	if d.Media.MaxBytes != 1024 || d.Media.MaxItems != 3 {
+		t.Fatalf("媒体预算没存下来: %+v", d.Media)
 	}
 
 	// 改：不传 defaults 就等于清空（表单每次都交全量），这里验证能改。

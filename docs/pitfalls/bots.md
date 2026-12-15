@@ -246,15 +246,21 @@
     返回的文件名是 `xxx.file`（平台不保留扩展名），所以类型判定只能靠响应头与嗅探。
   - **QQ**：`attachments[].url` 是预签名 CDN 地址，鉴权全在 URL 自带的 `rkey` 里，
     **不需要也不应该带 `Authorization: QQBot …`**。`content_type` 是混合取值
-    （图片给 MIME、语音给 `voice`、群文件给裸的 `file`），只挑 `image/` 前缀的收。
+    （图片给 MIME、语音给 `voice`、视频给 `video/mp4`、群文件给裸的 `file`）：
+    **除图片外一律按 file 收**（对齐 dsh：语音 / 视频落成只读副本，不再「暂不支持」）。
 - **飞书 post 的 content 有两种包装**：接收事件里是裸的 `{"title","content"}`，
   读取类接口会按语言包一层 `{"zh_cn":{…}}`。只认一种的话另一种**整条收不到**，
   与 pbbp2 字段号写错是同一类失败（不报错）。`larkPostOf` 先按裸形状解，
   再依次找 `zh_cn` / `en_us` / `ja_jp`。
+- **类型没有白名单，大小按机器人配置**（对齐 dsh 的 `media.maxBytes` / `media.maxItems`）：
+  `toAttachment` 只按**字节魔数**嗅探光栅图片（png/jpeg/gif/webp，不信平台 MIME——
+  `image/svg+xml` 按 file 落盘）；其余一切（文本、PDF、压缩包、音频、视频、二进制）
+  原样落盘给路径。上限在 `BotDefaults.Media`（默认 10 MiB / 9 条，可配），
+  **不再有 5MB / 8MB / 1MB 的分类型闸门与「暂不支持语音/视频」**。
 - **取不到必须说清楚**。取不到的那几条折成一句
-  `[图片 foo.png]（超过 5MB 未随消息发送）` 追加在正文后面（`fetchAttachments`）；
+  `[图片 foo.png]（超过 10MB 未随消息发送）` 追加在正文后面（`fetchAttachments`）；
   纯媒体消息就把它当正文（CLI 不收空消息）。**静默跳过是最坏的选择**——用户看到
-  的就是最初那个「发了图没反应」。超量（`MaxInboundItems`）同样提示，不悄悄少几样。
+  的就是最初那个「发了图没反应」。超量（`media.max_items`）同样提示，不悄悄少几样。
 - **投递不能退回 `sess.Prompt(text)`**。图片要走 `PromptWithAttachments`（原生
   image block，模型直接看到），文本文件给只读路径（模型自己 Read）。网关侧
   `botAttachments` 负责建可读副本并登记 `sent:` 永久引用——**不 Pin 的话**草稿引用

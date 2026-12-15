@@ -578,8 +578,8 @@ func atoiDefault(s string, def int) int {
 
 // larkInboundOf 把一条 im.message.receive_v1 折成 Inbound。
 //
-// **认 text / image / file / post 四类**，其余（audio、media、sticker、卡片…）
-// 仍然丢掉——那些目前没有进对话的路，而「塞一段读不懂的 JSON」比不收更糟。
+// **认 text / image / file / audio / media / post**，其余（sticker、卡片…）
+// 仍然丢掉——那些没有可取的字节，而「塞一段读不懂的 JSON」比不收更糟。
 //
 // 图片与文件在这里**只记 file_key**，不下载：字节要拿 tenant_access_token 去
 // `im/v1/messages/:message_id/resources/:file_key` 取（见 FetchMedia），而这条
@@ -666,7 +666,9 @@ func larkContentOf(messageType, raw, messageID string, mentions []struct {
 		return "", []Media{{
 			Kind: MediaImage, Name: "image", MessageID: messageID, FileKey: content.ImageKey,
 		}}
-	case "file":
+	case "file", "audio", "media":
+		// `file` / `audio` / `media`（视频）：同一个形状 `{file_key, file_name?}`，
+		// 一律按 file 收（对齐 dsh：语音 / 视频落成只读副本，不再「暂不支持」）。
 		var content struct {
 			FileKey  string `json:"file_key"`
 			FileName string `json:"file_name"`
@@ -675,7 +677,8 @@ func larkContentOf(messageType, raw, messageID string, mentions []struct {
 			return "", nil
 		}
 		return "", []Media{{
-			Kind: MediaFile, Name: firstNonEmpty(content.FileName, "file"), MessageID: messageID, FileKey: content.FileKey,
+			Kind: MediaFile, Name: firstNonEmpty(content.FileName, larkMediaName(messageType)),
+			MessageID: messageID, FileKey: content.FileKey,
 		}}
 	case "post":
 		text, media := larkPostOf(raw)
@@ -687,6 +690,17 @@ func larkContentOf(messageType, raw, messageID string, mentions []struct {
 		return text, media
 	}
 	return "", nil
+}
+
+// larkMediaName 给没有 file_name 的语音 / 视频消息补一个默认名（飞书不带文件名）。
+func larkMediaName(messageType string) string {
+	switch messageType {
+	case "audio":
+		return "audio.opus"
+	case "media":
+		return "video.mp4"
+	}
+	return "file"
 }
 
 // larkPostOf 解富文本（post）：正文拼回来，图片与文件收进 Media。
@@ -823,8 +837,9 @@ func parseLarkTime(raw string) time.Time {
 // 两条与「取不到」相关的坑：
 //   - **机器人和那条消息要在同一个会话里**（平台错误码 234004）。群聊里机器人被
 //     踢掉之后历史消息就取不动了，此时给出一句原因比空手而归强；
-//   - `type=image` 不支持 Range 分片，整张图一次读；上限 100MB，但我们自己卡 5MB。
-func (larkAdapter) FetchMedia(ctx context.Context, b Bot, m Media) ([]byte, string, error) {
+//   - `type=image` 不支持 Range 分片，整张图一次读；平台上限 100MB，我们按
+//     `DefaultMaxInboundBytes`（10MB）给下载上限。
+func (larkAdapter) FetchMedia(ctx context.Context, b Bot, m Media, limit int) ([]byte, string, error) {
 	if m.MessageID == "" || m.FileKey == "" {
 		return nil, "", fmt.Errorf("缺少消息 id 或 file_key")
 	}
@@ -856,10 +871,8 @@ func (larkAdapter) FetchMedia(ctx context.Context, b Bot, m Media) ([]byte, stri
 		return nil, "", withAuth(fmt.Errorf("bot/lark: 取资源被拒（%s）: %s", resp.Status, truncate(string(body), 200)), resp.StatusCode)
 	}
 	// 多读一个字节就够判定「超了」——不必先信 Content-Length。
-	// 同钉钉 / QQ：上限按「最终可能接受的最大值」给，判定只在 `toAttachment`。
-	limit := MaxInboundPDFBytes
-	if m.Kind == MediaImage {
-		limit = MaxInboundImageBytes
+	if limit <= 0 {
+		limit = DefaultMaxInboundBytes
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
