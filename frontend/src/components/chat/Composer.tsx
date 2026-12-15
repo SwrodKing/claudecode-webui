@@ -1245,6 +1245,10 @@ export function Composer({
     );
   };
 
+  // 占位符按当前模式说「能做什么」：
+  //   - 聊天模式没有 `@` 文件引用：写「/ 命令，@ 文件」是在教它点不动的东西，
+  //     而且 `visibleCommands` 在 `--bare` 下本来就返回空，`/` 也提不出候选；
+  //   - 其它模式保持原来那一句。
   const hint = starting
     ? t("正在启动 Claude…", "Starting Claude…")
     : sendBlocked
@@ -1252,7 +1256,9 @@ export function Composer({
         (connHint ?? t("这条对话暂时发不出去", "This conversation cannot send right now"))
       : disabled
         ? (placeholder ?? t("连接未就绪", "Connection not ready"))
-        : t("输入消息，/ 命令，@ 文件", "Message, / commands, @ files");
+        : mentionDisabled
+          ? t("输入消息", "Message")
+          : t("输入消息，/ 命令，@ 文件", "Message, / commands, @ files");
 
   return (
     <div className="w-full">
@@ -1433,7 +1439,8 @@ export function Composer({
             aria-label={t("添加", "Add")}
             aria-haspopup="menu"
             aria-expanded={menuAnchor !== null}
-            title={t("添加文件、图片或指令", "Add files, images or commands")}
+            // 聊天模式没有指令可加（`commands` 是空的），标题别说「指令」。
+            title={mentionDisabled ? t("添加文件或图片", "Add files or images") : t("添加文件、图片或指令", "Add files, images or commands")}
           >
             <IconPlus size={17} />
           </button>

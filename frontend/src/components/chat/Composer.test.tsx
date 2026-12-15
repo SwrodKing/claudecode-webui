@@ -784,6 +784,19 @@ describe("Composer 发送结果", () => {
     expect(screen.getByLabelText("消息输入框")).not.toHaveAttribute("aria-placeholder", "正在重连…");
     expect(screen.getByLabelText("消息输入框")).toHaveAttribute("aria-placeholder", "这条对话暂时发不出去");
   });
+
+  // 聊天模式没有文件工具、也没有 `/` 指令可提：占位符不许再教「/ 命令，@ 文件」。
+  it("mentionDisabled（聊天模式）时占位符只说「输入消息」", () => {
+    setup({ mentionDisabled: true, commands: [] });
+    const input = screen.getByLabelText("消息输入框");
+    expect(input).toHaveAttribute("aria-placeholder", "输入消息");
+    expect(input).not.toHaveAttribute("aria-placeholder", /@ 文件/);
+  });
+
+  it("默认模式占位符仍写「/ 命令，@ 文件」", () => {
+    setup();
+    expect(screen.getByLabelText("消息输入框")).toHaveAttribute("aria-placeholder", "输入消息，/ 命令，@ 文件");
+  });
 });
 
 describe("Composer 发送后收起软键盘", () => {
