@@ -49,7 +49,6 @@ import { PageShell } from "./FeaturePage";
 import { Button } from "../common/Button";
 import { Dialog } from "../common/Dialog";
 import { Select } from "../common/Select";
-import { Switch } from "../common/Switch";
 import { DateTimeInput } from "../common/DateTimeInput";
 import { TimeInput } from "../common/TimeInput";
 import { askConfirm } from "../common/SystemDialogs";
@@ -401,6 +400,7 @@ function settingsSummary(
   if (s?.model) parts.push(s.effort ? `${s.model} (${effortName(s.effort)})` : s.model);
   if (s?.permission_mode) parts.push(permissionLabel(s.permission_mode, locale, sandboxEnabled));
   if (s?.mode === "minimal") parts.push(locale === "en" ? "Minimal" : "极简");
+  else if (s?.mode === "chat") parts.push(locale === "en" ? "Chat" : "聊天");
   return parts.join(" · ");
 }
 
@@ -845,19 +845,19 @@ function Editor({
               onChange={(v) => patchSettings({ permission_mode: v })}
             />
           </label>
-          <div className="flex items-center justify-between rounded-lg border border-line px-3 py-2">
-            <div className="min-w-0">
-              <div className="text-[12px] text-ink">{t("极简模式", "Minimal mode")}</div>
-              <div className="text-[10.5px] text-muted">
-                {t("不加载 MCP 与项目指令，适合纯问答类的定时任务。", "Skips MCP and project instructions; good for pure Q&A runs.")}
-              </div>
-            </div>
-            <Switch
-              checked={s.mode === "minimal"}
-              onChange={(v) => patchSettings({ mode: v ? "minimal" : "" })}
-              label={t("极简模式", "Minimal mode")}
+          <label className="block">
+            <span className="mb-1 block text-[11px] text-muted">{t("会话模式", "Session mode")}</span>
+            <Select
+              value={s.mode ?? ""}
+              ariaLabel={t("会话模式", "Session mode")}
+              options={[
+                { value: "", label: t("标准模式", "Standard") },
+                { value: "minimal", label: t("极简模式（仅 Bash 与文件读写）", "Minimal (Bash and file tools only)") },
+                { value: "chat", label: t("聊天模式（仅联网搜索）", "Chat (web search only)") },
+              ]}
+              onChange={(v) => patchSettings({ mode: v })}
             />
-          </div>
+          </label>
         </div>
       )}
 

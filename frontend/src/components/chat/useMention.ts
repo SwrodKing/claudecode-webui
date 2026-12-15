@@ -88,9 +88,14 @@ export interface MentionOptions {
    * 宿主桥接，摆出来只会得到一个「当前不在飞牛宿主中」的报错。
    */
   fnos: boolean;
+  /**
+   * 完全不弹补全（聊天模式）：那个模式没有文件工具，`@路径` 发出去模型读不到。
+   * 与 `cwd === ""` 不同——后者还留着「从飞牛选择」那一行，这里连菜单都不开。
+   */
+  disabled?: boolean;
 }
 
-export function useMention({ cwd, text, caret, apply, onFnos, fnos }: MentionOptions): MentionController {
+export function useMention({ cwd, text, caret, apply, onFnos, fnos, disabled = false }: MentionOptions): MentionController {
   const completePaths = useAppStore((s) => s.completePaths);
   const token = useMemo(() => mentionAt(text, caret), [text, caret]);
   const query = token?.query ?? "";
@@ -98,7 +103,7 @@ export function useMention({ cwd, text, caret, apply, onFnos, fnos }: MentionOpt
   // 关闭只对「当前这一个 token」生效：同一个 token 的查询串变了就是新的意图。
   const [dismissed, setDismissed] = useState("");
   const tokenKey = token ? `${token.start}:${token.end}:${quoted ? 1 : 0}:${query}` : "";
-  const open = token !== undefined && cwd !== "" && tokenKey !== dismissed;
+  const open = !disabled && token !== undefined && cwd !== "" && tokenKey !== dismissed;
 
   // Esc 关掉的是「这一次」的补全，不是这个位置上的 `@`：删掉 `@` 再敲一次会得到
   // 同一个 tokenKey（同样是 `@`、同样从 0 开始），不清掉就会永远打不开、只能刷新页面。

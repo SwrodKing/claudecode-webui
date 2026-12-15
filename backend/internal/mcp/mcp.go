@@ -227,6 +227,45 @@ func cleanList(in []string) []string {
 	return out
 }
 
+// Spec 返回这条服务按 claude 配置格式序列化后的 JSON（不含 Name——那是 key）。
+//
+// 给「把一份配置整段内联给 `--mcp-config`」用（聊天模式只连内置搜索那一条，
+// 见 manager 的 ChatMCPConfig）：与写盘走同一个 marshalSpec，两处不会漂移。
+func (s Server) Spec() (json.RawMessage, error) {
+	return s.marshalSpec()
+}
+
+// InlineConfig 把 user 级配置里指定的几条服务编成 `--mcp-config` 要的内联 JSON：
+// `{"mcpServers":{...}}`。找不到的服务直接忽略（调用方已按「配置里真有才给」过滤）。
+//
+// 只认用户级（`ScopeUser`）——项目级 `.mcp.json` 是工作区里的文件，内联它等于
+// 把别人仓库里的命令带进所有会话。
+func InlineConfig(servers []Server, names ...string) (string, error) {
+	want := make(map[string]bool, len(names))
+	for _, n := range names {
+		want[n] = true
+	}
+	raw := map[string]json.RawMessage{}
+	for _, srv := range servers {
+		if srv.Scope != ScopeUser || !want[srv.Name] {
+			continue
+		}
+		spec, err := srv.marshalSpec()
+		if err != nil {
+			return "", err
+		}
+		raw[srv.Name] = spec
+	}
+	if len(raw) == 0 {
+		return "", nil
+	}
+	b, err := json.Marshal(map[string]map[string]json.RawMessage{"mcpServers": raw})
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
 // marshalSpec 按 claude 认得的形状序列化：stdio 不写 type（那是默认值），
 // 远程才写 type。多写一个 "type":"stdio" 也能被接受，但和人手写的配置就不像了。
 func (s Server) marshalSpec() (json.RawMessage, error) {

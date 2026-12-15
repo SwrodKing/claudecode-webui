@@ -245,7 +245,7 @@ func ccwebToolDefs() []map[string]any {
 					"provider": map[string]any{"type": "string", "description": "模型所属提供商 id；与 model 一起给。投进已有对话时不生效"},
 					"model":    map[string]any{"type": "string", "description": "模型 id；不填沿用全局默认。投进已有对话时不生效"},
 					"effort":   map[string]any{"type": "string", "description": "推理档位（low/medium/high/xhigh/max）；不填用模型默认。投进已有对话时不生效"},
-					"mode":     map[string]any{"type": "string", "enum": []string{"", "minimal"}, "description": "会话模式：空=标准，minimal=极简（不加载 MCP 与项目指令）。投进已有对话时不生效"},
+					"mode":     map[string]any{"type": "string", "enum": []string{"", "minimal", "chat"}, "description": "会话模式：空=标准，minimal=极简（不加载 MCP 与项目指令），chat=只联网搜索的聊天模式。投进已有对话时不生效"},
 				},
 				"required":             []string{"name", "prompt", "rule"},
 				"additionalProperties": false,
@@ -281,7 +281,7 @@ func ccwebToolDefs() []map[string]any {
 							"provider":        map[string]any{"type": "string", "description": "模型所属提供商 id"},
 							"model":           map[string]any{"type": "string", "description": "模型 id；空=跟随全局默认"},
 							"effort":          map[string]any{"type": "string", "description": "推理档位"},
-							"mode":            map[string]any{"type": "string", "enum": []string{"", "minimal"}, "description": "会话模式"},
+							"mode":            map[string]any{"type": "string", "enum": []string{"", "minimal", "chat"}, "description": "会话模式：空=标准，minimal=极简，chat=聊天模式"},
 						},
 					},
 				},
@@ -685,6 +685,8 @@ func scheduleList(store *schedule.Store) toolContent {
 		}
 		if t.Settings.Mode == "minimal" {
 			fmt.Fprintf(&b, "｜极简")
+		} else if t.Settings.Mode == "chat" {
+			fmt.Fprintf(&b, "｜聊天")
 		}
 		if t.LastError != "" {
 			fmt.Fprintf(&b, "｜上次投递失败：%s", t.LastError)

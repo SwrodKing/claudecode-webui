@@ -1193,6 +1193,47 @@ func TestDecodeAttachments(t *testing.T) {
 	}
 }
 
+// 聊天模式没有文件工具：附件不能走「路径引用」那条路（那条指令要求模型自己
+// Read 一个路径，而它根本没有 Read）。`readableAttachmentPath` 在聊天模式下返回空串，
+// 于是文本 / PDF 退回内联（`protocol.UserMessageWith`）、图片也不附路径旁注。
+func TestDecodeAttachmentsChat模式不建路径(t *testing.T) {
+	srv, mgr := newTestServer(t, "")
+	srv.d.Attachments = attachstore.New(t.TempDir(), 0)
+	mgr.listed = []manager.Info{{ID: "sid-1", Cwd: srv.d.ProjectsRoot, State: "ready", Mode: manager.ModeChat}}
+
+	atts, err := srv.decodeAttachments("sid-1", []wireAttachment{
+		{Name: "a.png", MediaType: "image/png", Data: base64.StdEncoding.EncodeToString([]byte("png"))},
+		{Name: "a.txt", MediaType: "text/plain", Data: base64.StdEncoding.EncodeToString([]byte("hello"))},
+		{Name: "a.pdf", MediaType: "application/pdf", Data: base64.StdEncoding.EncodeToString([]byte("%PDF-1.4"))},
+	})
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(atts) != 3 {
+		t.Fatalf("atts = %+v", atts)
+	}
+	for _, a := range atts {
+		if a.Path != "" {
+			t.Fatalf("聊天模式的附件不应建可读路径（%s 拿到了 %q）", a.Name, a.Path)
+		}
+	}
+	// 没有 Pin 过任何字节：存储里不该出现这份文本。
+	if _, err := srv.d.Attachments.Get(attachstore.Hash([]byte("hello"))); err == nil {
+		t.Fatal("聊天模式不应把附件字节 Pin 进存储")
+	}
+	// 标准模式同一份输入仍然建路径（确认上面的判据只认聊天模式）。
+	mgr.listed = nil
+	atts2, err := srv.decodeAttachments("sid-1", []wireAttachment{
+		{Name: "a.txt", MediaType: "text/plain", Data: base64.StdEncoding.EncodeToString([]byte("hello"))},
+	})
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if atts2[0].Path == "" {
+		t.Fatal("标准模式应当仍有可读路径")
+	}
+}
+
 // PDF 与图片的分工不同：PDF 有路径时走路径引用（8MB 内联太贵），
 // 图片无论有没有路径都保持原生 image block（模型直接看到）。
 func TestDecodeAttachmentsPDF有路径(t *testing.T) {

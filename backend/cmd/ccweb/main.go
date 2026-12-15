@@ -491,6 +491,39 @@ func main() {
 		return []string{filepath.Join(attachStore.Root(), "files")}
 	})
 
+	// 聊天模式的 `--mcp-config`：只内联内置搜索那一条（用户级配置里真有、且没被
+	// 「停用」）。判定与 `SessionToolRules` 同一套口径——停用暂存不算数。
+	//
+	// 为什么由这里接：内联的那份要与用户级配置里那条服务逐字段一致（command 跟着
+	// 当前可执行文件、env 跟着数据目录 / 设置文件），那是 gateway 维护的
+	// `EnsureSearchMCP` 那一份；manager 自己拼必然会漂移。srv 在 manager 之后才
+	// 建出来，所以用原子指针间接取。
+	mgr.SetChatMCPConfig(func() string {
+		srv := srvRef.Load()
+		if srv == nil || mcpMgr == nil {
+			return ""
+		}
+		payload, err := mcpMgr.List("")
+		if err != nil {
+			return ""
+		}
+		// `List` 会把「停用暂存」的条目一起算进 payload.User（`Disabled` 为 true）：
+		// 停用的那条已经被摘出 claude 的配置、会话根本连不上，所以必须按 `Disabled`
+		// 过滤（与 `gateway.SessionToolRules` 同一口径）。`InlineConfig` 自己也会只
+		// 认 `ScopeUser`，这里先判一遍是为了「停用时返回空串 → 聊天模式零工具」。
+		for _, srvCfg := range payload.User {
+			if srvCfg.Name != gateway.SearchMCPServer || srvCfg.Disabled || srvCfg.Scope != mcp.ScopeUser {
+				continue
+			}
+			inline, err := mcp.InlineConfig(payload.User, gateway.SearchMCPServer)
+			if err != nil {
+				return ""
+			}
+			return inline
+		}
+		return ""
+	})
+
 	srv := gateway.New(gateway.Deps{
 		Cfg:           cfg,
 		Guard:         authz.New(cfg.AuthToken),

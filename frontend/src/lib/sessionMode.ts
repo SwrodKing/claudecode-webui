@@ -1,10 +1,13 @@
-// 「会话模式」偏好：新建对话时用标准模式还是极简模式。
+// 「会话模式」偏好：新建对话用标准模式、极简模式还是聊天模式。
 //
-// 对齐 DSH 的「极简」预设。极简模式在 claude 这边是 `--bare`（见后端
-// `process.Options.Minimal`），是一整套能力面：
-//   - 工具只剩 Bash / Edit / Read；
-//   - 系统提示词从 5669 字符掉到 170，首轮请求体从 ~48 KB 掉到 ~4.5 KB；
-//   - 不加载 CLAUDE.md / 技能 / 斜杠命令 / 插件 / hook，不连接任何 MCP 服务。
+// 对齐 DSH 的三个预设。三档在 claude 这边的启动参数分别是：
+//   - 标准（standard）：什么都没有，全量工具面；
+//   - 极简（minimal）：`--bare`，只有 Bash / Edit / Read，不加载 CLAUDE.md / 技能 /
+//     插件 / hook，不连接任何 MCP 服务，系统提示词从 5669 字符掉到 170；
+//   - 聊天（chat）：`--bare --tools ""` + 只连内置搜索这一个 MCP（`--mcp-config`
+//     内联 + `--strict-mcp-config`）+ `--append-system-prompt` 补一段说明。对齐
+//     DSH 的 chat preset：一个本地工具都没有，只联网搜索。附件走内联（没有 Read，
+//     路径引用是读不到的）。
 //
 // 三件事必须分清：
 //   1. **这条对话用什么模式**，是对话自己的属性（后端记在 conversations.json 里），
@@ -19,7 +22,7 @@
 // 发给后端。
 import { useSyncExternalStore } from "react";
 
-export const SESSION_MODES = ["standard", "minimal"] as const;
+export const SESSION_MODES = ["standard", "minimal", "chat"] as const;
 export type SessionMode = (typeof SESSION_MODES)[number];
 
 const KEY = "ccweb-session-mode";
@@ -34,12 +37,17 @@ export function parseSessionMode(raw: string | null | undefined): SessionMode {
 
 /** 归一化后端 / 对话元数据里带回来的模式值（空串与未知值都算标准）。 */
 export function normalizeSessionMode(raw: string | null | undefined): SessionMode {
-  return raw === "minimal" ? "minimal" : "standard";
+  return raw === "minimal" || raw === "chat" ? raw : "standard";
 }
 
 /** 极简模式下有哪些东西不可用（界面上要如实说清，别让用户以为坏了）。 */
 export function isMinimalMode(mode: string | null | undefined): boolean {
   return normalizeSessionMode(mode) === "minimal";
+}
+
+/** 是不是聊天模式（只有联网搜索、没有本地工具的纯对话）。 */
+export function isChatMode(mode: string | null | undefined): boolean {
+  return normalizeSessionMode(mode) === "chat";
 }
 
 let cached: SessionMode | null = null;

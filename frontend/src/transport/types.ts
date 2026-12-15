@@ -438,7 +438,7 @@ export interface SessionInfo {
   provider?: string;
   model?: string;
   effort?: string;
-  /** 会话模式（standard / minimal）：进程启动时定死，中途改不了。 */
+  /** 会话模式（standard / minimal / chat）：进程启动时定死，中途改不了。 */
   mode?: string;
   /**
    * 这条进程**启动时**的权限档位（沙箱配置由它推导，同样是启动参数）。
@@ -924,7 +924,7 @@ export interface ConversationInfo {
   provider?: string;
   model?: string;
   effort?: string;
-  /** 会话模式（standard / minimal）；空表示老对话，按标准模式算。 */
+  /** 会话模式（standard / minimal / chat）；空表示老对话，按标准模式算。 */
   mode?: string;
   /**
    * 这条对话的权限档位（含本项目新增的 workspaceEdit / readOnly）。
@@ -1384,7 +1384,7 @@ export interface ScheduleSettings {
   model?: string;
   /** 推理档位；空 = 模型默认。 */
   effort?: string;
-  /** 会话模式：空 = standard，minimal = 极简。 */
+  /** 会话模式：空 = standard，minimal = 极简，chat = 聊天模式（只联网搜索）。 */
   mode?: string;
 }
 
@@ -1643,7 +1643,7 @@ export interface BotDefaults {
   model?: string;
   /** 推理等级；空 = 默认。 */
   effort?: string;
-  /** 会话模式（standard / minimal）；空 = standard。 */
+  /** 会话模式（standard / minimal / chat）；空 = standard。 */
   mode?: string;
   /**
    * 单聊里发带按钮的审批卡（群聊永远只提醒，不发按钮）。

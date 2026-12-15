@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   DEFAULT_SESSION_MODE,
+  isChatMode,
   isMinimalMode,
   normalizeSessionMode,
   parseSessionMode,
@@ -10,9 +11,10 @@ import {
 } from "./sessionMode";
 
 describe("parseSessionMode", () => {
-  it("认识的两档原样返回", () => {
+  it("认识的三档原样返回", () => {
     expect(parseSessionMode("standard")).toBe("standard");
     expect(parseSessionMode("minimal")).toBe("minimal");
+    expect(parseSessionMode("chat")).toBe("chat");
   });
 
   it("localStorage 是不可信输入：空值、未知值一律折回标准模式", () => {
@@ -20,25 +22,34 @@ describe("parseSessionMode", () => {
     expect(parseSessionMode(undefined)).toBe(DEFAULT_SESSION_MODE);
     expect(parseSessionMode("")).toBe(DEFAULT_SESSION_MODE);
     expect(parseSessionMode("Minimal")).toBe(DEFAULT_SESSION_MODE);
+    expect(parseSessionMode("Chat")).toBe(DEFAULT_SESSION_MODE);
     expect(parseSessionMode("ptc")).toBe(DEFAULT_SESSION_MODE);
   });
 });
 
 describe("normalizeSessionMode", () => {
-  it("只认 minimal，其余（含老对话的空串）都是标准模式", () => {
+  it("只认 minimal / chat，其余（含老对话的空串）都是标准模式", () => {
     expect(normalizeSessionMode("minimal")).toBe("minimal");
+    expect(normalizeSessionMode("chat")).toBe("chat");
     expect(normalizeSessionMode("standard")).toBe("standard");
     expect(normalizeSessionMode("")).toBe("standard");
     expect(normalizeSessionMode(undefined)).toBe("standard");
     expect(normalizeSessionMode(null)).toBe("standard");
-    // 大小写敏感：后端只会给这两个字面量，别的都当没设置过。
+    // 大小写敏感：后端只会给这几个字面量，别的都当没设置过。
     expect(normalizeSessionMode("MINIMAL")).toBe("standard");
+    expect(normalizeSessionMode("CHAT")).toBe("standard");
   });
 
-  it("isMinimalMode 跟着同一份归一化走", () => {
+  it("isMinimalMode / isChatMode 跟着同一份归一化走", () => {
     expect(isMinimalMode("minimal")).toBe(true);
     expect(isMinimalMode("standard")).toBe(false);
+    expect(isMinimalMode("chat")).toBe(false);
     expect(isMinimalMode(undefined)).toBe(false);
+
+    expect(isChatMode("chat")).toBe(true);
+    expect(isChatMode("minimal")).toBe(false);
+    expect(isChatMode("standard")).toBe(false);
+    expect(isChatMode(undefined)).toBe(false);
   });
 });
 

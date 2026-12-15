@@ -7,7 +7,7 @@ import { formatTokens } from "../../lib/usage";
 import { subagentElapsed, subagentLastAction, subagentProgressLine, subagentTokensUsed, subagentTypeLabel, type SubagentEntry } from "../../lib/subagents";
 import { useAppStore } from "../../store/useAppStore";
 import type { BackgroundTaskEntry } from "../../lib/backgroundTasks";
-import { isMinimalMode } from "../../lib/sessionMode";
+import { isChatMode, isMinimalMode } from "../../lib/sessionMode";
 import { Menu, toggleAnchor } from "../common/Menu";
 import { CommandSource } from "../common/CommandSource";
 import { StateDot, type StateDotState } from "../common/StateDot";
@@ -170,12 +170,12 @@ interface Props {
   onStopTask?: (taskId: string) => void;
   title: string;
   /**
-   * 这条对话的会话模式（standard / minimal），标题右侧那枚只读标签用。
+   * 这条对话的会话模式（standard / minimal / chat），标题右侧那枚只读标签用。
    *
-   * **只说明「现在跑在哪一档」，不是切换入口**：模式是进程启动参数（`--bare`），
-   * CLI 没有能改它的控制请求（见坑库 session-modes）。想换档只能新建一条对话，
-   * 那颗胶囊在**新对话页**（`ChatPane` 的 `ModePicker`）。所以这里用 `span` 而不是
-   * `button`——摆一颗点了没反应的按钮比不摆更糟。
+   * **只说明「现在跑在哪一档」，不是切换入口**：模式是进程启动参数（`--bare` /
+   * `--tools ""`），CLI 没有能改它的控制请求（见坑库 session-modes）。想换档只能
+   * 新建一条对话，那颗胶囊在**新对话页**（`ChatPane` 的 `ModePicker`）。所以这里用
+   * `span` 而不是 `button`——摆一颗点了没反应的按钮比不摆更糟。
    *
    * 不给（`undefined`）时整枚标签不渲染：新对话页已经有胶囊了，页头再写一遍
    * 是同一个信息出现两次（`ChatPane` 只在 `!newChat` 时传）。
@@ -196,6 +196,7 @@ interface Props {
 export function TopBar({ session, title, mode, subagents, onOpenSubagent, backgroundTasks = [], onStopTask, onToggleSidebar, onCopySession, onDownloadSession, rightOpen, onToggleRight, showReveal, onRevealWorkspace }: Props) {
   const t = useT();
   const minimal = isMinimalMode(mode);
+  const chat = isChatMode(mode);
   const titleRow = useRef<HTMLDivElement>(null);
   const modeTag = useRef<HTMLSpanElement>(null);
   /**
@@ -344,19 +345,23 @@ export function TopBar({ session, title, mode, subagents, onOpenSubagent, backgr
               <span
                 ref={modeTag}
                 className={`flex shrink-0 items-center gap-1 text-[11.5px] pointer-coarse:text-[12.5px] ${tagFits ? "" : "hidden"} ${
-                  minimal ? "text-brand" : "text-muted"
+                  minimal || chat ? "text-brand" : "text-muted"
                 }`}
                 title={
                   minimal
                     ? t("极简模式：仅 Bash 与文件读写，不加载 MCP、技能、hook 与 CLAUDE.md", "Minimal: Bash and file tools only; no MCP, skills, hooks or CLAUDE.md")
-                    : t("标准模式：全部工具与能力", "Standard: all tools and capabilities")
+                    : chat
+                      ? t("聊天模式：只有联网搜索，不读写工作区文件、不运行命令", "Chat: web search only; no workspace files or shell commands")
+                      : t("标准模式：全部工具与能力", "Standard: all tools and capabilities")
                 }
               >
                 <IconSpark size={12} className="shrink-0 opacity-70 pointer-coarse:h-[14px] pointer-coarse:w-[14px]" />
                 {/* 不套 `truncate`：整枚标签是 `shrink-0` 的，它的宽度**不参与**
                     收缩——让位的是左边那个 `truncate` 的标题。给这里的文字加截断
                     只会让它永远轮不上生效，却看起来像处理过溢出。 */}
-                <span className="whitespace-nowrap">{minimal ? t("极简模式", "Minimal") : t("标准模式", "Standard")}</span>
+                <span className="whitespace-nowrap">
+                  {minimal ? t("极简模式", "Minimal") : chat ? t("聊天模式", "Chat") : t("标准模式", "Standard")}
+                </span>
               </span>
             )}
           </div>

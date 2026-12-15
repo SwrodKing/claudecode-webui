@@ -91,6 +91,12 @@ interface Props {
    * 此时只保留「从飞牛选择」那一行。
    */
   cwd: string;
+  /**
+   * 禁用 `@` 文件引用（聊天模式）：那个模式没有文件工具，`@路径` 发出去模型读不到，
+   * 只会在正文里留下一条不可能执行的指令（见 docs/pitfalls/session-modes.md 4.24）。
+   * 菜单照常不弹、`@` 当普通字符。
+   */
+  mentionDisabled?: boolean;
   /** 返回 false 表示没发出去（连接断开等），此时输入框必须保留草稿与附件。 */
   onSend: (
     text: string,
@@ -158,6 +164,7 @@ export function Composer({
   selectedEffort,
   permissionMode,
   cwd,
+  mentionDisabled = false,
   onSelectModel,
   onSelectEffort,
   onPermissionMode,
@@ -1066,6 +1073,7 @@ export function Composer({
     apply: applyDraft,
     onFnos: (token) => void pickFromFnos(token),
     fnos: fnosPickable,
+    disabled: mentionDisabled,
   });
 
   const addItems: MenuItem[] = [

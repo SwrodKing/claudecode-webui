@@ -2,7 +2,7 @@
 
 > 从根 AGENTS.md「踩过的坑」拆出。这里的每一条都已在代码里修好——**别改回去**。
 
-## 会话模式（标准 / 极简，对齐 DSH 的预设）
+## 会话模式（标准 / 极简 / 聊天，对齐 DSH 的预设）
 
 - **极简模式 = `--bare`，不是 `CLAUDE_CODE_SIMPLE=1`**。两者实测（2.1.333）工具面与系统
   提示词完全一样——都是 `Bash / Edit / Read` 三个工具 + 170 字符的
@@ -98,3 +98,40 @@
     分屏都会改它，而视口可能一点没变。
 - **它不承担告知能力面的职责**：极简模式下「MCP / 技能 / hook 用不了」那句仍在胶囊菜单的
   `meta` 与按钮 `title` 里（见上面「不在正文上方挂提示条」那条），别挪到这里。
+
+
+## 聊天模式（chat，对齐 DSH 的 chat preset）
+
+- **它是组合参数，不是新机制**：`--bare` + `--tools ""` + 只连内置搜索的
+  `--mcp-config <内联 JSON>` + `--strict-mcp-config` + `--append-system-prompt`。
+  目标是对齐 DSH 的 `chat` 预设：**一个本地工具都没有，只有联网搜索**（那边是
+  `web_search` / `web_fetch` 两个工具 + 一句人设）。实测 2.1.337 首轮请求体
+  ~1.2 KB（极简 ~4.5 KB、标准 ~48 KB），工具表就 `mcp__ccweb-web__web_search` 与
+  `mcp__ccweb-web__web_fetch` 两条。`--bare` 单独存在时仍给 Bash/Edit/Read，
+  **`--tools ""` 才是空集**；`--tools` 在 `--bare` 下生效。
+- **`--bare` 下 MCP 的 `instructions` 不会并进系统提示词**（实测：非 bare 的请求体
+  里有 `# MCP Server Instructions` 一段、bare 整段消失）。`ccweb-web` 的
+  `webInstructions`（顶替了内置 WebSearch、免费档证据等级、抓不动怎么办）会一起丢
+  ——所以 `--append-system-prompt` 必须带，那段文案在 `process.ChatSystemPrompt`。
+- **`--mcp-config` 由装配层给、不自己拼**（`gateway` 的 `SessionToolRules` 同一套
+  口径）：内置搜索**被用户停用**时不给它 → 聊天模式退化成零工具的纯对话。内联的
+  那份要与用户级配置里那条服务逐字段一致（command 跟当前可执行文件、env 跟数据
+  目录 / 设置文件），见 `mcp.InlineConfig` 与 `main.go` 的 `SetChatMCPConfig`。
+- **聊天模式没有文件工具，附件必须内联**：`readableAttachmentPath` 在聊天模式返回
+  空串（不建路径、不 Pin），`protocol.UserMessageWith` 于是把文本 / PDF 就地内联
+  （`<file name=…>` / document block），图片也不附路径旁注。判据走
+  `conversationIsChat`（记录优先、没有记录才落到进程报的 `Info.Mode`；空对话还
+  没落元数据时就是靠后者）。**不走路径引用**：`fileHandleText` 那句「Read that
+  path with your file tools」在聊天模式是一条不可能执行的指令（DSH 现在就是这个
+  缝）。同理 `@` 文件引用在聊天模式**禁用**（`useMention` 的 `disabled`）——菜单
+  能选、发出去却读不了，比不弹菜单更糟。
+- **没加 Read 是刻意的**：加了 Read 就能读工作区里的任意文件（`--allowedTools` 是
+  预放行、不是围栏），「只对话、不碰工作区」这个承诺就破了。要多一个「只读」档
+  应该是第四个模式（`--bare --tools "Read,Grep,Glob"`），不是把 Read 塞进聊天模式。
+- **`supportsFlag` 两个都要探测**：`--bare` 与 `--tools`，任一不过就按标准起、
+  `Info.Mode` 如实报 `standard`（与极简同一条降级）。
+- **聊天模式不授权附件目录**（`--add-dir` 不给）：没有文件工具，授权了也没人读。
+- **`schedule` / `bot` 的 `TaskSettings.Mode` / `BotDefaults.Mode` 白名单要认得
+  `chat`**（原来只认 `minimal`，不认识的一律清空为「跟随全局」）。`mcp-ccweb` 的
+  `schedule_create` / `schedule_edit` 的 `mode` enum 同样要加，否则模型建的聊天
+  定时任务会被静默折回标准。

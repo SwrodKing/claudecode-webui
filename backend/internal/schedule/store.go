@@ -169,7 +169,7 @@ func (s TaskSettings) Normalize() TaskSettings {
 		Effort:         strings.TrimSpace(s.Effort),
 		Mode:           strings.TrimSpace(s.Mode),
 	}
-	if out.Mode != "minimal" {
+	if out.Mode != "minimal" && out.Mode != "chat" {
 		out.Mode = ""
 	}
 	if out.Model == "" {

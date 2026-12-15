@@ -2359,15 +2359,16 @@ async function applyBlankChatMode(get: () => AppState): Promise<void> {
       const after = get().conversations.find((c) => c.id === id);
       const running = normalizeSessionMode(after?.mode ?? get().sessions.find((s) => s.id === id)?.mode);
       if (running === want) return;
-      // 要的是极简而进程没起来极简：重试也不会有别的结果（`--bare` 探测不过时
-      // manager 恒按标准起），直接收尾报事实。用户又改主意的情形已经在上面
-      // `resolveNewChatMode() !== want` 那一行接走了。
-      if (want === "minimal") break;
+      // 要的是极简 / 聊天而进程没起来那一档：重试也不会有别的结果（`--bare` 或
+      // `--tools` 探测不过时 manager 恒按标准起），直接收尾报事实。用户又改主意的
+      // 情形已经在上面 `resolveNewChatMode() !== want` 那一行接走了。
+      if (want === "minimal" || want === "chat") break;
     }
     // 收敛不上：把**观察到的事实**说出来，别猜原因。
     //
     // 至少有两条路径会走到这里，前端分辨不出来：
-    //   1. 老版本 claude 不认识 `--bare`，manager 按标准起（`supportsFlag`）；
+    //   1. 老版本 claude 不认识 `--bare`（聊天模式还要 `--tools`），manager 按标准起
+    //      （`supportsFlag`）；
     //   2. 这条对话在 `conversations.json` 里已经有记录，而后端 resume 时**记录里
     //      的模式优先于请求里的**（见 `handleCreateSession` 那段）——空对话本来按
     //      约定不落记录，但转录被删、或记录先于 mode 字段建立时会有残留。
@@ -2380,7 +2381,9 @@ async function applyBlankChatMode(get: () => AppState): Promise<void> {
       error:
         want === "minimal"
           ? "本条对话未能切换到极简模式，进程仍按标准模式运行。可新建一条对话再试；若仍不行，请在「设置 → 部署」确认 claude 版本支持 --bare"
-          : "本条对话未能切回标准模式，请新建一条对话再试",
+          : want === "chat"
+            ? "本条对话未能切换到聊天模式，进程仍按标准模式运行。可新建一条对话再试；若仍不行，请在「设置 → 部署」确认 claude 版本支持 --bare 与 --tools"
+            : "本条对话未能切回标准模式，请新建一条对话再试",
     });
   })();
   modeSyncTask = task;

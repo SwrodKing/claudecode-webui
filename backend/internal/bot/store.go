@@ -803,7 +803,7 @@ func normalizeDefaults(d BotDefaults) BotDefaults {
 	d.Model = strings.TrimSpace(d.Model)
 	d.Effort = strings.TrimSpace(d.Effort)
 	d.Mode = strings.TrimSpace(d.Mode)
-	if d.Mode != "minimal" {
+	if d.Mode != "minimal" && d.Mode != "chat" {
 		d.Mode = ""
 	}
 	if d.Model == "" {

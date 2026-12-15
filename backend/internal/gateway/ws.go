@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"ccweb/backend/internal/agent/manager"
 	"ccweb/backend/internal/agent/protocol"
 	"ccweb/backend/internal/agent/session"
 	"ccweb/backend/internal/attachstore"
@@ -764,7 +765,17 @@ func (s *Server) decodeAttachments(sessionID string, in []wireAttachment) ([]pro
 //	把字节连同索引条目一起删掉——于是历史对话里那条路径永远 404，而界面上什么
 //	都看不出来。踩过一次：发出去的文本附件在索引里消失、`files/` 里留下一个
 //	谁都不认识的文件（硬链接数从 2 变 1，`DeleteOrphans` 也扫不到它）。
+//
+// **聊天模式返回空串**（不建路径、不 Pin）：那里没有文件工具，路径引用的
+// `fileHandleText` 是一条不可能执行的指令（见 docs/pitfalls/session-modes.md 4.24）。
+// 返回空串后 `protocol.UserMessageWith` 会把文本 / PDF 就地内联（`<file name=…>` /
+// document block），图片也只保留原生 image block（不再附 `imageHandleText` 那条
+// 「用路径去改图」的旁注）。空对话还没有 conversations.json 记录时，看进程报的
+// 模式（`Info.Mode`）；没有进程时按标准算。
 func (s *Server) readableAttachmentPath(sessionID, name, mediaType string, data []byte) string {
+	if s.conversationIsChat(sessionID) {
+		return ""
+	}
 	if s.d.Attachments == nil {
 		return ""
 	}
@@ -774,6 +785,20 @@ func (s *Server) readableAttachmentPath(sessionID, name, mediaType string, data 
 		return ""
 	}
 	return path
+}
+
+// conversationIsChat 报告这条对话是不是聊天模式（理由见 readableAttachmentPath）。
+//
+// 与 `conversationMode` 同一口径：记录优先、没有记录才落到进程报的。
+func (s *Server) conversationIsChat(sessionID string) bool {
+	if sessionID == "" {
+		return false
+	}
+	fallback := ""
+	if info, ok := s.conversationInfo(sessionID); ok {
+		fallback = info.Mode
+	}
+	return s.conversationMode(sessionID, fallback) == manager.ModeChat
 }
 
 // broadcastPromptEcho 把一条刚写进 stdin 的提示词广播给同一会话的其他连接。

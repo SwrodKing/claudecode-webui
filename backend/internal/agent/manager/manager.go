@@ -49,16 +49,29 @@ const (
 	// ModeMinimal 是 claude 的极简模式（`--bare`）：只有 Bash / Edit / Read，
 	// 不加载 CLAUDE.md / 技能 / 插件 / hook，不连接任何 MCP 服务。
 	ModeMinimal = "minimal"
+	// ModeChat 是聊天模式（对齐 DSH 的 chat preset）：一个本地工具都没有，只连
+	// 内置搜索这一个 MCP。
+	//
+	// 启动参数是 `--bare --tools "" --append-system-prompt <说明>`，再加一份只含
+	// `ccweb-web` 的 `--mcp-config` 与 `--strict-mcp-config`（见 process.Options.Chat）。
+	// `--mcp-config` 那份由装配层给（manager.SetChatMCPConfig）：内置搜索被用户
+	// 「停用」时不给它，聊天模式就退化成「零工具」的纯对话。
+	//
+	// 与极简模式的取舍见根 AGENTS.md 坑库 docs/pitfalls/session-modes.md（4.24）。
+	ModeChat = "chat"
 )
 
-// NormalizeMode 把外部传入的模式折成已知两档之一。
+// NormalizeMode 把外部传入的模式折成已知三档之一。
 //
 // 空串（老客户端、自动化任务、内部调用）一律按标准模式——这是加入模式之前的行为，
 // 也是绝大多数调用方要的。不认识的值同样折回标准，而不是报错：模式是个纯 UI 选择，
 // 为一个拼错的值让整个会话起不来不值得。
 func NormalizeMode(mode string) string {
-	if strings.TrimSpace(mode) == ModeMinimal {
+	switch strings.TrimSpace(mode) {
+	case ModeMinimal:
 		return ModeMinimal
+	case ModeChat:
+		return ModeChat
 	}
 	return ModeStandard
 }
@@ -288,6 +301,9 @@ type Manager struct {
 	// addDirs 返回要额外授权给模型的目录（`--add-dir`，见 SetAddDirs）。
 	// 为 nil 表示不加。
 	addDirs func() []string
+	// chatMCPConfig 返回聊天模式的内联 `--mcp-config` JSON（只含内置搜索那一条）。
+	// 装配层接上（见 SetChatMCPConfig）：搜索被停用时返回空串 → 聊天模式零工具。
+	chatMCPConfig func() string
 
 	// createMu 只保护 creating 这张「正在创建」表，不覆盖 spawn 与握手。
 	// 它保证同一个 key（会话 id 或目录）的并发创建共享一次结果：
@@ -411,6 +427,28 @@ func (m *Manager) SetWatcher(fn func(id string) bool) {
 // 每次建会话现调（与 SetExtraPathDirs 同一个理由：设置页改完不必重启进程）。
 func (m *Manager) SetAddDirs(fn func() []string) {
 	m.addDirs = fn
+}
+
+// SetChatMCPConfig 接上聊天模式的内联 `--mcp-config` JSON（只含内置搜索那一条）。
+//
+// 为什么由装配层给、而不是 manager 自己拼：内联的那份要与用户级配置里那条服务
+// 逐字段一致（command / args / env 跟当前可执行文件与设置路径，见
+// gateway.EnsureSearchMCP），而且**用户停用搜索时不该给**——那么聊天模式就是
+// 零工具的纯对话。判定收在 `gateway.SessionToolRules` 同一套口径里（停用暂存
+// 不算数）。
+//
+// 每次建会话现调：设置页改完、停用/启用之后，下一次新建就生效（与 SetToolRules
+// 同一理由，都只在装配阶段调用一次）。
+func (m *Manager) SetChatMCPConfig(fn func() string) {
+	m.chatMCPConfig = fn
+}
+
+// chatMCP 返回本次建会话要内联的 MCP 配置（空串 = 不给，聊天模式零工具）。
+func (m *Manager) chatMCP() string {
+	if m.chatMCPConfig == nil {
+		return ""
+	}
+	return strings.TrimSpace(m.chatMCPConfig())
 }
 
 // extraDirs 返回本次建会话要追加的目录。
@@ -932,10 +970,27 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 		return Info{}, fmt.Errorf("manager: %w；请在「设置 → 部署」里安装 claude", err)
 	}
 	allowTools, denyTools := sessionToolRules(m.toolRules)
-	// 极简模式要探测 `--bare`：老版本不认识这个参数会直接起不来，那比「退回标准模式」
-	// 糟得多。探测不通过就按标准模式起（界面上的 Info.Mode 也会如实报 standard，
-	// 见下面写 meta 那一段）。
+	// 极简 / 聊天模式都建立在 `--bare` 上：老版本不认识这个参数会直接起不来，那比
+	// 「退回标准模式」糟得多。探测不通过就按标准模式起（界面上的 Info.Mode 也会
+	// 如实报 standard，见下面写 meta 那一段）。
+	//
+	// 聊天模式还要 `--tools ""`（实测 2.1.337：`--bare` 单独给 Bash/Edit/Read，
+	// `--bare --tools ""` 才是空集）。两个 flag 都要探测。
 	minimal := mode == ModeMinimal && m.supportsFlag(bin, "--bare")
+	chat := mode == ModeChat && m.supportsFlag(bin, "--bare") && m.supportsFlag(bin, "--tools")
+	var chatToolSet *string
+	var chatMCP string
+	var chatPrompt string
+	if chat {
+		empty := ""
+		chatToolSet = &empty
+		chatMCP = m.chatMCP()
+		// `--bare` 下 MCP 的 instructions 不会并进系统提示词（实测：非 bare 有
+		// `# MCP Server Instructions` 一段，bare 整段消失），webInstructions 说的
+		// 「顶替了内置 WebSearch / 免费档证据等级」会一起丢。用 `--append-system-prompt`
+		// 补回来（实测 bare 下生效，接在 CWD/Date 之后）。
+		chatPrompt = process.ChatSystemPrompt
+	}
 	args := process.Args(process.Options{
 		Model: model,
 		// 传给 CLI 的是折算后的值：workspaceEdit → acceptEdits、readOnly → dontAsk。
@@ -965,6 +1020,14 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 		DisallowedTools:        denyTools,
 		// 极简模式：工具面 / 系统提示词 / MCP / 技能 / hook 一起关掉（见 process.Options.Minimal）。
 		Minimal: minimal,
+		// 聊天模式：`--bare` + 空工具集 + 只连内置搜索那一条 MCP（见 process.Options.Chat）。
+		Chat:               chat,
+		ToolSet:            chatToolSet,
+		AppendSystemPrompt: chatPrompt,
+		MCPConfig:          chatMCP,
+		// 严格模式只在给了 mcp-config 时才带：没有它 `--strict-mcp-config` 会把
+		// 用户级配置整个挡掉，零工具的状态与 `--bare` 本来一样（都不连）。
+		StrictMCPConfig: chat && chatMCP != "",
 		// 命令沙箱：按权限档位推导，设置里关掉就一律不注入。
 		// 注意完全权限（bypassPermissions）返回 nil —— 它要跳出沙箱才有意义。
 		Sandbox: sandboxFor(permissionMode, abs, sandboxEnabled),
@@ -979,11 +1042,20 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 		CommitAttribution: attribution,
 		// 附件目录：文本类附件在消息里只给路径（对齐 dsh），模型要能 Read 到它。
 		// 不加的话，那条路径在会话 cwd 之外——沙箱拦下或每读一次弹审批。
-		AddDirs: m.extraDirs(),
+		// 聊天模式没有文件工具、附件走内联，不需要授权附件目录。
+		AddDirs: func() []string {
+			if chat {
+				return nil
+			}
+			return m.extraDirs()
+		}(),
 	})
-	if minimal {
+	switch {
+	case chat:
+		mode = ModeChat
+	case minimal:
 		mode = ModeMinimal
-	} else {
+	default:
 		mode = ModeStandard
 	}
 	// 先净化继承环境，再追加设置里的 ANTHROPIC_*（后者生效，从而覆盖宿主机同名变量）。

@@ -20,7 +20,7 @@ import { waitingConversations, waitingNoticeParts } from "../../lib/attention";
 import { canRevealInFnos, fnosHostAvailable } from "../../lib/fnos";
 import { isNewChat } from "../../lib/newChat";
 import { visibleCommands } from "../../lib/commands";
-import { isMinimalMode } from "../../lib/sessionMode";
+import { isChatMode, isMinimalMode, normalizeSessionMode, useSessionModePref } from "../../lib/sessionMode";
 import { contentItemCount } from "../../lib/titles";
 import { isTurnHead } from "../../lib/model";
 import { totalTurnCount } from "../../lib/turns";
@@ -163,6 +163,17 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
    * 现在回放期间直接用贴底外壳、消息区留空，落定后消息一次性铺上来，输入框原地不动。
    */
   const centered = newChat;
+  /**
+   * 这一页当前是哪一档会话模式（新对话页用胶囊里的临时选择 / 本机偏好，已有对话读
+   * 它自己那份）。界面上的模式相关开关（`/` 指令、`@` 文件引用）按它算——新对话页
+   * 与已有对话同一套判据，别两处各写一遍。
+   */
+  const newChatMode = useAppStore((s) => s.newChatMode);
+  const sessionModePref = useSessionModePref();
+  const pageMode = normalizeSessionMode(
+    newChat ? (newChatMode ?? sessionModePref) : (conversation?.mode ?? liveSession?.mode),
+  );
+  const bareMode = isMinimalMode(pageMode) || isChatMode(pageMode);
   /**
    * 这一页的会话信息：有常驻进程就用进程报的那份，否则用列表行投影一份。
    *
@@ -998,11 +1009,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
             //     `skillOverrides` 关掉了哪些）；
             //   - 还没有回包（新对话页、刚打开的历史对话，进程都还没起）→ 用磁盘上读到的
             //     那一份兜底，否则菜单只剩白名单那几条，用户会以为技能丢了。
-            commands={visibleCommands(
-              init?.commands,
-              isMinimalMode(conversation?.mode ?? liveSession?.mode),
-              diskSkills,
-            )}
+            commands={visibleCommands(init?.commands, bareMode, diskSkills)}
             busy={busy}
             queued={queued}
             placeholder={placeholder}
@@ -1011,6 +1018,8 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
             selectedKey={selectedKey}
             selectedEffort={selectedEffort}
             permissionMode={shownMode}
+            // 聊天模式没有文件工具：`@路径` 发出去模型读不到（见 useMention 的 disabled）。
+            mentionDisabled={isChatMode(pageMode)}
             // 补全的根跟着会话走：新对话还没 cwd 时用当前工作区（草稿本来就是按它分桶的）。
             cwd={session?.cwd ?? currentWorkspace}
             onSelectModel={(provider, model) => {

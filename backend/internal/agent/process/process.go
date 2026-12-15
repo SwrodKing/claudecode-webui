@@ -90,6 +90,38 @@ type Options struct {
 	//
 	// 审批链路不受影响：`can_use_tool` 照常下发，实测 --bare 下 Bash 仍会请求审批。
 	Minimal bool
+	// Chat 打开「聊天模式」：`--bare` + `--tools ""` + 只连内置搜索这一个 MCP。
+	//
+	// 与 Minimal 的区别只有工具面：极简留 Bash/Edit/Read，聊天模式一个本地工具都没有
+	// （实测 2.1.337：`--bare` 单独给 Bash/Edit/Read；`--bare --tools ""` 才是空集，
+	// 而 `--tools` 不能把它加回来）。要跟内置搜索共用时还要配 `MCPConfig` +
+	// `StrictMCPConfig`（见下面那两个字段）——`--bare` 本身不连用户级 `.claude.json`
+	// 里的任何 MCP，只有命令行显式 `--mcp-config` 的才连得上。
+	//
+	// 系统提示词（`AppendSystemPrompt`）必须由调用方给：**`--bare` 下 MCP 服务的
+	// instructions 不会被并进系统提示词**（实测：不带 --bare 时有
+	// `# MCP Server Instructions` 那一段，带 --bare 时整段消失），`webInstructions`
+	// 说的那几件事（顶替了内置 WebSearch、免费档的证据等级）会一起丢。
+	Chat bool
+	// ToolSet 非空时以 `--tools <列表>` 限定内置工具集合；`--tools ""` 等于一个
+	// 内置工具都不给（只留 MCP 工具）。空串表示不带这个参数，交给 CLI 默认。
+	//
+	// 只在 Chat 下用：`--bare` 的集合是 Bash/Edit/Read，聊天模式要它变成空集。
+	// 实测 `--tools "Read"` 能补一个只读工具回来（首轮请求体 1.2KB → 2.4KB），
+	// 但本项目不把它放进聊天模式（见坑库 session-modes：那会破「不碰工作区」）。
+	ToolSet *string
+	// AppendSystemPrompt 非空时以 `--append-system-prompt <文本>` 追加到默认系统
+	// 提示词末尾（`--bare` 下同样生效，实测接在 CWD/Date 那一行之后）。
+	// 聊天模式靠它补回 `--bare` 下丢失的 MCP instructions。
+	AppendSystemPrompt string
+	// MCPConfig 非空时以 `--mcp-config <内联 JSON>` 显式给出本次会话要连的 MCP
+	// 服务（值就是 `.claude.json` 里 `mcpServers` 那一段的 JSON 字符串）。
+	// 与 `StrictMCPConfig` 一起用：只连这份，忽略用户级 / 项目级配置。
+	MCPConfig string
+	// StrictMCPConfig 为 true 时带 `--strict-mcp-config`：只用 `--mcp-config` 给的
+	// 服务，忽略其它所有 MCP 配置。聊天模式必须带——否则退化成非 `--bare` 时
+	// 用户级 `.claude.json` 里的服务（含用户自己装的）会一起灌进聊天模式。
+	StrictMCPConfig bool
 	// SettingsJSON 非空时以 `--settings <json>` 追加一份会话级设置。
 	//
 	// 它只影响**这一个会话**，不写用户的 settings.json —— 与 AllowedTools 同一条
@@ -122,6 +154,28 @@ type Options struct {
 	// **只影响 git 提交与 PR 文案，管不到模型自己写进文档的徽章。**
 	CommitAttribution *bool
 }
+
+// ChatSystemPrompt 是聊天模式用 `--append-system-prompt` 补进系统提示词的说明。
+//
+// 为什么需要：`--bare` 下 MCP 服务的 `instructions` **不会**被并进系统提示词
+// （实测 2.1.337：同一份配置，非 bare 有 `# MCP Server Instructions` 一段、
+// bare 整段消失）。`ccweb-web` 的 `webInstructions` 说的那几件事（顶替了内置
+// WebSearch、免费档的证据等级、抓不动时换浏览器）会一起丢。
+//
+// 只写「不说就会做错」的约定，不写功能介绍（工具描述里已有）：
+//   - 只有这一个联网工具、没有本地工具（模型会先试 Read / Bash，撞了才知道没有）；
+//   - 搜索有免费兜底、证据等级更低，不够就 web_fetch 具体链接；
+//   - 两条路都不通就如实说「没查到」，不要凭记忆补全（这是最坏的一种行为：
+//     用户在聊天模式里问最新事实，模型假装搜过）；
+//   - 没有文件工具：用户传的附件已经被内联进消息，不要尝试读路径或写文件。
+const ChatSystemPrompt = "你是一个对话助手，只有联网搜索工具（web_search / web_fetch），" +
+	"不能读写工作区文件、不能运行命令，也不要尝试调用任何文件或 shell 工具。" +
+	"需要外部事实（最新信息、版本号与发布日期、价格规格、榜单、法规现状、不熟的名词）时先调 web_search，不要凭记忆作答；" +
+	"web_search 优先走 DeepSeek Search API，没配密钥或失败时自动降级到免费引擎（DuckDuckGo / Bing），结果里会标明这次是哪个来源给的。" +
+	"免费档只有标题、链接和一两句摘要，不够回答时用 web_fetch 打开具体链接；" +
+	"web_fetch 的免费兜底（直连抓取）不执行 JavaScript、不解析 PDF、只认 UTF-8，遇到这三种情况时如实说读不到。" +
+	"两条路都不通就如实说「这次没联网查到」，不要凭记忆补全。" +
+	"用户附加的图片你已经能看到；文本或 PDF 附件的内容已经内联在这条消息里，直接据此回答。"
 
 // Sandbox 描述一次会话的命令沙箱配置（对齐 claude 的 `sandbox` 设置项）。
 //
@@ -227,8 +281,24 @@ func Args(o Options) []string {
 	// 而且它是个纯环境开关、`--help` 里看不出来；`--bare` 是命令行参数，可以用
 	// supportsFlag 探测（老版本不认识会直接起不来），语义也写在 `--help` 里。
 	// 这里选可探测的那一个。
-	if o.Minimal {
+	if o.Minimal || o.Chat {
 		args = append(args, "--bare")
+	}
+	// 工具集合：只有显式要变（聊天模式要空集）才带 `--tools`。
+	// 它在 `--bare` 下生效（实测 2.1.337），普通模式下也能限定内置工具。
+	if o.ToolSet != nil {
+		args = append(args, "--tools", *o.ToolSet)
+	}
+	// 显式 MCP 配置 + 严格模式：`--bare` 默认不连任何用户级 MCP，只有命令行给的
+	// 才连；`--strict-mcp-config` 挡住将来退回非 `--bare` 时用户级配置泄漏进来。
+	if o.MCPConfig != "" {
+		args = append(args, "--mcp-config", o.MCPConfig)
+	}
+	if o.StrictMCPConfig {
+		args = append(args, "--strict-mcp-config")
+	}
+	if o.AppendSystemPrompt != "" {
+		args = append(args, "--append-system-prompt", o.AppendSystemPrompt)
 	}
 	if o.ForwardSubagentText {
 		args = append(args, "--forward-subagent-text")

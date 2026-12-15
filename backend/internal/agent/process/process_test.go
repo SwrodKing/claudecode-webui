@@ -295,6 +295,49 @@ func TestArgsMinimalKeepsPermissionPrompt(t *testing.T) {
 	}
 }
 
+// 聊天模式：`--bare` + 空工具集 + 内联 MCP + 追加提示词 + 严格 MCP 配置。
+//
+// 这四条一起才是「只有联网搜索」那一档（实测 2.1.337）：
+//   - `--bare` 单独给 Bash/Edit/Read；`--tools ""` 才把内置工具清空；
+//   - `--mcp-config` 给内联 JSON（`--bare` 不连用户级配置，只有命令行给的才连）；
+//   - `--strict-mcp-config` 挡住别的配置一起灌进来；
+//   - `--append-system-prompt` 补住 `--bare` 下丢失的 MCP instructions。
+func TestArgsChat(t *testing.T) {
+	empty := ""
+	mcp := `{"mcpServers":{"ccweb-web":{"command":"/bin/ccweb","args":["mcp-web"]}}}`
+	args := Args(Options{
+		Chat:               true,
+		ToolSet:            &empty,
+		MCPConfig:          mcp,
+		StrictMCPConfig:    true,
+		AppendSystemPrompt: ChatSystemPrompt,
+	})
+	if !slices.Contains(args, "--bare") {
+		t.Fatalf("聊天模式应带 --bare: %v", args)
+	}
+	assertPair(t, args, "--tools", "")
+	assertPair(t, args, "--mcp-config", mcp)
+	if !slices.Contains(args, "--strict-mcp-config") {
+		t.Fatalf("聊天模式应带 --strict-mcp-config: %v", args)
+	}
+	assertPair(t, args, "--append-system-prompt", ChatSystemPrompt)
+	// 审批链路照旧（与极简同一条）。
+	i := slices.Index(args, "--permission-prompt-tool")
+	if i < 0 || i+1 >= len(args) || args[i+1] != "stdio" {
+		t.Fatalf("聊天模式也必须带 --permission-prompt-tool stdio: %v", args)
+	}
+}
+
+// 普通会话绝不能带 --tools：那会把内置工具清空或改小。
+func TestArgsNoToolSetByDefault(t *testing.T) {
+	if slices.Contains(Args(Options{}), "--tools") {
+		t.Fatal("默认不应带 --tools")
+	}
+	if slices.Contains(Args(Options{Minimal: true}), "--tools") {
+		t.Fatal("极简模式不应带 --tools（它要 Bash/Edit/Read 三件）")
+	}
+}
+
 // 沙箱配置要被编码成 --settings 的 JSON，键名必须与 claude 的设置 schema 对齐。
 //
 // 键名写错不会报错：CLI 会静默忽略不认识的键，于是「开了沙箱」在界面上成立、

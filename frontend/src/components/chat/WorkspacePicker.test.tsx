@@ -99,6 +99,29 @@ describe("ModePicker", () => {
     expect(screen.getByRole("menuitemradio", { name: /极简模式/ })).toHaveAttribute("aria-checked", "true");
   });
 
+  it("菜单里有聊天模式这一档；选中后按钮与菜单跟着变，仍不写本机偏好", () => {
+    render(<ModePicker />);
+    fireEvent.click(screen.getByRole("button", { name: "会话模式" }));
+    const chatItem = screen.getByRole("menuitemradio", { name: /聊天模式/ });
+    // 菜单里要说清它砍掉了什么（只有联网搜索、不碰文件）。
+    expect(chatItem).toHaveTextContent(/仅联网搜索/);
+    fireEvent.click(chatItem);
+
+    expect(useAppStore.getState().newChatMode).toBe("chat");
+    expect(sessionModePref()).toBe("standard");
+    expect(localStorage.getItem("ccweb-session-mode")).toBeNull();
+    expect(screen.getByRole("button", { name: "会话模式" })).toHaveTextContent("聊天模式");
+
+    fireEvent.click(screen.getByRole("button", { name: "会话模式" }));
+    expect(screen.getByRole("menuitemradio", { name: /聊天模式/ })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("本机偏好设成聊天模式时显示聊天模式", () => {
+    setSessionModePref("chat");
+    render(<ModePicker />);
+    expect(screen.getByRole("button", { name: "会话模式" })).toHaveTextContent("聊天模式");
+  });
+
   it("disabled 时不响应点击", () => {
     render(<ModePicker disabled />);
     fireEvent.click(screen.getByRole("button", { name: "会话模式" }));

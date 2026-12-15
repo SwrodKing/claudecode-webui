@@ -515,6 +515,7 @@ function BotCard({
               </span>
             )}
             {d.mode === "minimal" && <span>· {t("极简", "Minimal")}</span>}
+            {d.mode === "chat" && <span>· {t("聊天", "Chat")}</span>}
           </div>
           {bot.last_error && (
             <div className="mt-1 break-words rounded-md bg-rose-50 px-2 py-1 text-[10.5px] leading-relaxed text-danger dark:bg-rose-950/30">
@@ -808,19 +809,25 @@ function BotForm({
             />
           </label>
         )}
-        <div className="flex items-center justify-between rounded-lg border border-line px-3 py-2">
-          <div className="min-w-0">
-            <div className="text-[12px] text-ink">{t("极简模式", "Minimal mode")}</div>
-            <div className="text-[10.5px] text-muted">
-              {t("不加载 MCP 与项目指令，适合问答类群聊。", "Skips MCP and project instructions; good for Q&A chats.")}
-            </div>
-          </div>
-          <Switch
-            checked={d.mode === "minimal"}
-            onChange={(v) => setDefaults({ mode: v ? "minimal" : "" })}
-            label={t("极简模式", "Minimal mode")}
+        <label className="block rounded-lg border border-line px-3 py-2">
+          <span className="mb-1 block text-[12px] text-ink">{t("会话模式", "Session mode")}</span>
+          <span className="mb-1.5 block text-[10.5px] text-muted">
+            {t(
+              "极简模式不加载 MCP 与项目指令；聊天模式只有联网搜索、不读写工作区文件。都适合问答类聊天。",
+              "Minimal skips MCP and project instructions; Chat has web search only, with no workspace files. Both suit Q&A chats.",
+            )}
+          </span>
+          <Select
+            value={d.mode ?? ""}
+            ariaLabel={t("会话模式", "Session mode")}
+            options={[
+              { value: "", label: t("标准模式", "Standard") },
+              { value: "minimal", label: t("极简模式", "Minimal") },
+              { value: "chat", label: t("聊天模式", "Chat") },
+            ]}
+            onChange={(v) => setDefaults({ mode: v })}
           />
-        </div>
+        </label>
 
         {/* 单聊里审批：只有能发卡片按钮的平台（飞书 / QQ）才有这一行。
             **群聊永远只提醒**，所以这里写的是「单聊」。 */}

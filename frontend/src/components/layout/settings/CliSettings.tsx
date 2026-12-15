@@ -285,8 +285,8 @@ export function CliSettings() {
         <SettingRow
           title={t("默认会话模式", "Default session mode")}
           desc={t(
-            "新对话默认用哪一档。极简模式只有 Bash 与文件读写，不加载 MCP、技能、hook 与 CLAUDE.md；对话开始后不能切换。",
-            "Which mode new conversations start in. Minimal has only Bash and file tools, without MCP, skills, hooks or CLAUDE.md; it cannot be changed once a conversation starts.",
+            "新对话默认用哪一档。极简模式只有 Bash 与文件读写；聊天模式只有联网搜索、不读写工作区文件也不运行命令；对话开始后不能切换。",
+            "Which mode new conversations start in. Minimal has only Bash and file tools; Chat has web search only, with no workspace files or shell commands; it cannot be changed once a conversation starts.",
           )}
         >
           <Select
@@ -297,6 +297,7 @@ export function CliSettings() {
             options={[
               { value: "standard", label: t("标准模式", "Standard") },
               { value: "minimal", label: t("极简模式", "Minimal") },
+              { value: "chat", label: t("聊天模式", "Chat") },
             ]}
             menuWidth={168}
           />

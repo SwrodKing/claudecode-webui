@@ -354,9 +354,12 @@ func TestNormalizeMode(t *testing.T) {
 		"":           ModeStandard,
 		"standard":   ModeStandard,
 		"minimal":    ModeMinimal,
+		"chat":       ModeChat,
 		"Minimal":    ModeStandard, // 大小写敏感：后端只产出小写字面量
+		"Chat":       ModeStandard,
 		"ptc":        ModeStandard,
 		"  minimal ": ModeMinimal, // 首尾空白容忍：折成 minimal，不悄悄退回标准
+		"  chat ":    ModeChat,
 	}
 	for in, want := range cases {
 		if got := NormalizeMode(in); got != want {

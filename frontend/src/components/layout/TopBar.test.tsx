@@ -104,6 +104,15 @@ describe("TopBar 会话模式标签", () => {
     expect(screen.getByTitle(/极简模式/)).toHaveTextContent("极简模式");
   });
 
+  it("聊天模式有自己的文案（仍是只读 span）", () => {
+    stubMetrics({ room: 400, tagW: 64, titleNatural: 200 });
+    render(bar({ mode: "chat" }));
+    const tag = screen.getByTitle(/聊天模式/);
+    expect(tag).toHaveTextContent("聊天模式");
+    expect(tag.tagName).toBe("SPAN");
+    expect(screen.queryByRole("button", { name: /聊天模式/ })).toBeNull();
+  });
+
   // 新对话页不给这个值：那一页已经有选择用的胶囊，页头再写一遍就是两处来源。
   it("不给 mode 时整枚标签不渲染", () => {
     render(bar());

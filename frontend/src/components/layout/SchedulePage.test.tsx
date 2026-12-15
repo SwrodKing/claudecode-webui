@@ -96,7 +96,7 @@ describe("SchedulePage", () => {
 
   // 会话设置（模型 / 推理 / 权限 / 模式）是逐任务的，与 BOT 的默认设置同一个形状：
   // 定时任务投递时没人看着，这几项必须在建任务时定下来。
-  it("编辑器里能设模型、权限档位与极简模式", () => {
+  it("编辑器里能设模型、权限档位与会话模式", () => {
     useAppStore.setState({
       settings: {
         providers: [
@@ -127,7 +127,8 @@ describe("SchedulePage", () => {
     // 推理等级跟「实际会用哪个模型」走：没显式选模型时也渲染（与 BOT 页同一条）。
     expect(within(dialog).getByRole("button", { name: "推理等级" })).toBeTruthy();
     expect(within(dialog).getByRole("button", { name: "权限档位" })).toBeTruthy();
-    expect(within(dialog).getByRole("switch", { name: "极简模式" })).toBeTruthy();
+    // 会话模式是标准 / 极简 / 聊天三档下拉（不再是「极简」一颗开关）。
+    expect(within(dialog).getByRole("button", { name: "会话模式" })).toBeTruthy();
   });
 
   // 页头「新建」是主题色按钮（编辑动作都进了弹窗页脚）；旁边那颗「刷新」是兜底

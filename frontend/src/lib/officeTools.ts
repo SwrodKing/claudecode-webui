@@ -155,7 +155,7 @@ export function scheduleIdOf(item: ToolItem): string {
  * `schedule_list` 的行。
  *
  * 后端格式（`scheduleList`）：`共 N 条自动化任务：` 之后每条一行
- * `- id <id>｜<名称>｜<状态>｜<规则>｜下次 <时间>[｜模型 …][｜权限 …][｜极简][｜上次投递失败：…]`。
+ * `- id <id>｜<名称>｜<状态>｜<规则>｜下次 <时间>[｜模型 …][｜权限 …][｜极简|聊天][｜上次投递失败：…]`。
  * 用 `｜` 切段而不是逐字段正则：名称里可能出现任何字符。
  */
 export interface ScheduledRow {
@@ -164,7 +164,7 @@ export interface ScheduledRow {
   status: string;
   rule: string;
   next: string;
-  /** 其余段（模型 / 权限 / 极简 / 上次失败）。 */
+  /** 其余段（模型 / 权限 / 极简或聊天 / 上次失败）。 */
   rest: string[];
 }
 
