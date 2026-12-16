@@ -446,10 +446,13 @@
   `fsapi.Zip` 打包，不跟随软链、跳过 `.git`、20000 条目 / 2GiB 预算）。
 - **下载不能做顶层导航**（踩过）：直接点一个指向下载地址的 `<a>`，在飞牛 App 的 WebView /
   宿主 iframe 里会被当成一次页面跳转——应用页面被换掉，**WS 随之断开再重连**（表现是
-  「下载时闪一下断线」）。现在文件走 `fetch → blob → <a download>`（不导航，DSH 在同一个
-  宿主里也是这个做法），超过 256MB 的文件与目录的 zip 走**隐藏 iframe**（导航只发生在
-  子框架里，同样不碰应用页面）；文件名由后端的 `Content-Disposition` 给（blob 路径用
-  侧栏传的名字）。不要改回「顶层锚点直链下载」。
+  「下载时闪一下断线」）。现在在**飞牛 App 内走隐藏 iframe**（`isFnosApp()` 分流：
+  导航只发生在子框架里，**且能被 APP 接成「下载到本地」**——blob + `<a download>` 在
+  App 的 WebView 里不会被 APP 的下载监听接管，所以 App 里连文件也必须走 iframe）、
+  其它环境走 `fetch → blob → <a download>`（不导航，DSH 在同一个宿主里也是这个做法），
+  超过 256MB 的文件与目录的 zip 走**隐藏 iframe**；文件名由后端的 `Content-Disposition`
+  给（blob 路径用侧栏传的名字）。不要改回「顶层锚点直链下载」，也不要把 App 里那条
+  iframe 改回 blob。
 - **Office 文档能就地预览，但走的是另一条字节通道**：`previewKind` 把
   docx/docm/xlsx/xlsm/pptx/pptm 分成三类，`FilePreview` 交给
   `components/right/preview/OfficePane`，它用 `GET /api/fs/blob` 取原始字节再渲染。

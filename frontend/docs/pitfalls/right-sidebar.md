@@ -83,12 +83,18 @@
     `useAppStore.requestMention(绝对路径, "file"|"dir")`（带单调 `seq`；同一条点第二次
     值没变，没有 seq 就重放不了），格式化与插入由 `Composer` 负责（`mentionPath` 按会话
     cwd 折成 `@相对路径`，cwd 外保留绝对）；下载用 `lib/runtime.fsDownloadUrl` 拼地址，
-    再按类型选 `lib/download` 的入口：**文件走 `downloadFromUrl`（fetch → blob →
-    `<a download>`）**，超 256MB 的文件与目录的 zip 走 `downloadInFrame`（隐藏 iframe）。
+    再按类型选 `lib/download` 的入口：**文件走 `downloadFromUrl`**，超 256MB 的文件与
+    目录的 zip 走 `downloadInFrame`（隐藏 iframe）。
     **绝对不要让顶层锚点导航到下载地址**：在飞牛 App 的 WebView / 宿主 iframe 里那是一次
     页面跳转，应用页面被顶掉、WS 跟着断开重连（踩过）。`<a>` 也带不上 Authorization 头，
     token 只能放 query；blob 路径不会把大文件读进内存（超限自动退回 iframe），
     目录仍由后端打包成 zip，前端不自己遍历。
+    **飞牛 App 里必须走隐藏 iframe，不是 blob**：blob + `<a download>` 在 App 的 WebView
+    里不会落成 APP 的「下载到本地」（APP 的下载监听只认导航到下载地址的请求，而 blob
+    地址不是一次导航）。`downloadFromUrl` / `downloadFile` 都按 `lib/fnos.isFnosApp()`
+    分流：App 里直接 `downloadInFrame(url)`（查询串里带 token），其它环境仍是
+    `fetch → blob → <a download>`。目录 zip 一直走 iframe，实测在 App 里能触发「下载到本地」
+    ——文件与目录必须是同一条路，别只改一边。
     **浏览器标签**（`components/right/BrowserPanel` + `lib/browserUrl.ts`）：
     地址**统一过 `normalizeBrowserUrl`**（只放行 http(s)；`javascript:` / `data:` / `file:`
     一律拒绝，模型输出不可信，存档也不可信）。**没写协议时域名补 https、IP / 本机 /

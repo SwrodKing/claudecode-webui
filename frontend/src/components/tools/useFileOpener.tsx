@@ -1,10 +1,13 @@
 // 「点开这个文件」的落点 + 工作区外图片的就地弹窗。
 //
 // 为什么抽成 hook：**同一个动作有两个入口**——工具卡片标题行里的路径（`ToolFileRow`）
-// 与轮末交付卡的方卡（`DeliveredFilesCard`）。分支（工作区内 → 右侧栏预览 /
+// 与轮末交付卡的按钮（`DeliveredFilesCard`）。分支（工作区内 → 右侧栏预览 /
 // 工作区外的图片 → 取字节就地弹窗 / 工作区外的其它 → 右侧栏的 host 文件标签）
 // 各写一遍必然漂移，而漂移的后果是「同一份文件在工具卡片里点得开、在交付卡里点了
 // 没反应」。
+//
+// 两个动作要分开：`activate` 按类型分流（图片先弹灯箱），`openInSidebar` 强制落成
+// 右侧栏文件标签。交付卡上那颗按钮写着「在右侧栏预览」，就不能点出一张灯箱。
 //
 // 口径与 `lib/filePath` 配套：
 //   - **工作区内**走右侧栏文件标签的预览。`/api/fs/file` 的围栏只认工作区内**相对**
@@ -74,6 +77,13 @@ export interface FileOpener {
    * 不需要时是 `null`。
    */
   lightbox: ReactNode;
+  /**
+   * 强制落成右侧栏文件标签（工作区内 → 相对路径；工作区外 → 绝对路径 + `host`）。
+   *
+   * `activate` 会按类型分流（图片先弹灯箱），而交付卡上那颗按钮的字面意思就是
+   * 「在右侧栏预览」——文案与落点必须一致。解析不出目标时是 `null`（按钮不摆）。
+   */
+  openInSidebar: (() => void) | null;
 }
 
 /**
@@ -106,51 +116,70 @@ export function useFileOpener(path: string, base: string, imageSrc?: string | un
     imageUrl = fetched.src;
   }
 
+  /**
+   * 落成右侧栏的文件标签（**不弹灯箱**）。
+   *
+   * `activate` 里那两条非图片分支就是它：工作区内交相对写法（`/api/fs/file` 的
+   * 围栏只认相对路径），工作区外交绝对路径 + `host`（走 `/api/fs/host-*`，
+   * 不做工作区围栏）。解析不出目标时返回 `null`。
+   *
+   * 单独拆出来是因为交付卡上另有一颗「在右侧栏预览」按钮：它的字面承诺就是落到
+   * 右侧栏，而 `activate` 对图片会先弹灯箱。两处若各写一份落点代码，迟早会出现
+   * 「按钮说预览、打开的却是别的东西」。
+   */
+  const openInSidebar = ((): (() => void) | null => {
+    if (inside) {
+      const rel = relativeToWorkspace(path, base);
+      if (rel === "" || rel === "." || rel.startsWith("/")) return null;
+      return () => {
+        if (openFile) openFile(rel);
+        else requestOpenFile(rel);
+      };
+    }
+    const abs = absolutePath(path, base);
+    if (!abs) return null;
+    return () => {
+      if (openFile) openFile(abs, { host: true });
+      else requestOpenFile(abs, { host: true });
+    };
+  })();
+
   const activate = () => {
     if (imageUrl !== null) {
       setPreview(true);
       return;
     }
-    if (inside) {
-      const rel = relativeToWorkspace(path, base);
-      if (openFile) openFile(rel);
-      else requestOpenFile(rel);
+    if (inside || !outsideImage) {
+      // 工作区内的普通文件与工作区外的非图片：都落成右侧栏的文件标签
+      // （工作区外那档以前交给飞牛宿主，但飞牛文件管理器只认存储卷、打不开
+      // 系统盘上的路径——思维链里那些 `/tmp/…` 的产物在 NAS 上等于「点了没反应」；
+      // 后端那组接口的白名单 / 沙箱 / 截断与工作区内那组完全同一份，差别只有
+      // 「收绝对路径、不做工作区围栏」，边界靠 `s.authed`）。
+      openInSidebar?.();
       return;
     }
-    if (outsideImage) {
-      // 正在取的这一次不再触发第二次请求——连点两下会白下一遍。
-      if (fetching.current) return;
-      const abs = absolutePath(path, base);
-      if (!abs) return;
-      fetching.current = true;
-      void (async () => {
-        try {
-          const src = await loadOutsideImage(abs, readHostFile);
-          setFetched({ path, src });
-          setPreview(true);
-        } catch (e) {
-          showToast(
-            t(
-              `图片打不开：${e instanceof Error ? e.message : String(e)}`,
-              `Cannot open the image: ${e instanceof Error ? e.message : String(e)}`,
-            ),
-          );
-        } finally {
-          fetching.current = false;
-        }
-      })();
-      return;
-    }
-    // 工作区外的非图片：**也在右侧栏预览**（host 文件标签，走 /api/fs/host-*）。
-    //
-    // 以前这里交给飞牛宿主（`openFnosFile`），但飞牛文件管理器只认存储卷、打不开
-    // 系统盘上的路径——思维链里那些 `/tmp/…` 的产物在 NAS 上等于「点了没反应」。
-    // 后端那组接口的白名单 / 沙箱 / 截断与工作区内那组完全同一份，差别只有
-    // 「收绝对路径、不做工作区围栏」（边界靠 `s.authed`）。
+    // 工作区外的图片：按需取字节就地弹窗
+    // 正在取的这一次不再触发第二次请求——连点两下会白下一遍。
+    if (fetching.current) return;
     const abs = absolutePath(path, base);
     if (!abs) return;
-    if (openFile) openFile(abs, { host: true });
-    else requestOpenFile(abs, { host: true });
+    fetching.current = true;
+    void (async () => {
+      try {
+        const src = await loadOutsideImage(abs, readHostFile);
+        setFetched({ path, src });
+        setPreview(true);
+      } catch (e) {
+        showToast(
+          t(
+            `图片打不开：${e instanceof Error ? e.message : String(e)}`,
+            `Cannot open the image: ${e instanceof Error ? e.message : String(e)}`,
+          ),
+        );
+      } finally {
+        fetching.current = false;
+      }
+    })();
   };
 
   const lightbox =
@@ -162,9 +191,7 @@ export function useFileOpener(path: string, base: string, imageSrc?: string | un
           ? {
               rel: relativeToWorkspace(path, base),
               onOpenSidebar: () => {
-                const rel = relativeToWorkspace(path, base);
-                if (openFile) openFile(rel);
-                else requestOpenFile(rel);
+                openInSidebar?.();
                 setPreview(false);
               },
             }
@@ -172,10 +199,7 @@ export function useFileOpener(path: string, base: string, imageSrc?: string | un
             ? {
                 // 工作区外的图也能落成 host 文件标签（以前只有弹窗这一条路）。
                 onOpenSidebar: () => {
-                  const abs = absolutePath(path, base);
-                  if (!abs) return;
-                  if (openFile) openFile(abs, { host: true });
-                  else requestOpenFile(abs, { host: true });
+                  openInSidebar?.();
                   setPreview(false);
                 },
               }
@@ -186,5 +210,10 @@ export function useFileOpener(path: string, base: string, imageSrc?: string | un
 
   // 没有工作区基准时：工作区内的相对路径无从解析，但**绝对路径**仍然能开
   // （host 那组接口不依赖 cwd）。所以这里不因为 `base` 为空就整条不可点。
-  return { clickable: path !== "" && (base !== "" || path.trim().startsWith("/")), activate, lightbox };
+  return {
+    clickable: path !== "" && (base !== "" || path.trim().startsWith("/")),
+    activate,
+    lightbox,
+    openInSidebar,
+  };
 }

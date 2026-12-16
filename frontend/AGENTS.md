@@ -57,7 +57,11 @@ src/
                        两路、挡掉穿透到下一格的那次 click。见 ../../../docs/pitfalls 的触屏条目
   lib/password.ts      访问密码复杂度判定（与后端 authz.ValidatePassword 同一规则）
   lib/access.ts        端口访问的端口范围校验（1025–65535，与后端 settings 一致）
-  lib/download.ts      带鉴权的文件下载（fetch → blob → <a download>，token 走头）
+  lib/download.ts      带鉴权的文件下载（fetch → blob → <a download>，token 走头）；
+                       **飞牛 App 里走隐藏 iframe**（blob 不会被 APP 接成「下载到本地」，
+                       判定 `lib/fnos.isFnosApp`）；`downloadUrlFor(path, cwd)` 算一份文件的
+                       下载地址（工作区内 → /api/fs/download 带 cwd + 相对路径；
+                       工作区外 → /api/fs/host-download）
   lib/newChat.ts       「新对话」判定（按对话元数据，不是 items 是否为空）
   lib/drafts.ts        输入框草稿（按对话存 localStorage，重进前端不丢；正文 + 引用块两格）
   lib/askQuestion.ts   模型提问（AskUserQuestion）：解析 questions、推荐标记、提交自检、答案编码，
@@ -192,7 +196,8 @@ src/
                        / HistoryLoading（历史回放的占位提示：**延迟 200ms** 才出现，
                          快过阈值的回放不闪；不是骨架——历史行高度差异太大，见
                          docs/pitfalls/conversation-flow.md 规则 17）
-  components/tools/    ToolCardHost（注册表）/ useFileOpener（点开文件的三条落点：右侧栏 / 就地弹窗 / 宿主）
+  components/tools/    ToolCardHost（注册表）/ useFileOpener（点开文件的三条落点：右侧栏 / 就地弹窗 / 宿主；
+                       `openInSidebar` 是「强制落成右侧栏文件标签」那一版，交付卡的预览按钮用它）
                        / ToolFileRow / PresentFilesCard（交付声明）/ AgentCard / BashCard / EditCard / AskQuestionCard（提问回放）
                        / BrowserCard（内置浏览器十个工具共用的卡：地址可点、截图路径可点开、脚本按代码块）
                        / WebCard（联网搜索 / 网页抓取：逐条结果可点、抓取的正文与来源）

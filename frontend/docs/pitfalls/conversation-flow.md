@@ -651,9 +651,21 @@
       的注释：历史轮点开只能看到当前磁盘上的文件）。`changedFiles={false}`
       （子代理面板）时两张都不画也不扫。
     - **点开文件只有一份实现**（`components/tools/useFileOpener`）：工作区内 → 右侧栏
-      预览；工作区外的图片 → 取字节就地弹窗；工作区外的其它 → 飞牛宿主。工具卡片的
-      路径与交付卡的方卡都调它。曾经交付卡自己写了一份「只有工作区内才做成按钮」的
-      版本，结果是「同一份文件在工具卡片里点得开、在交付卡里点了没反应」。
+      预览；工作区外的图片 → 取字节就地弹窗；工作区外的其它 → 右侧栏的 host 文件标签。
+      工具卡片的路径与交付卡的按钮都调它。曾经交付卡自己写了一份「只有工作区内才做成
+      按钮」的版本，结果是「同一份文件在工具卡片里点得开、在交付卡里点了没反应」。
+    - **交付卡的方卡不可点，右侧摆两颗纯图标按钮**：预览（`IconEye`）与下载
+      （`IconDownload`），**始终在卡片右侧**（与文件名同一行，不折到下面——一行一个
+      卡片之后横向放得下）。只给图标不给文字：卡片宽度有限（曾经摆过「在右侧栏预览
+      / 下载」两行文字按钮，手机上只能竖排、把卡片撑高一倍）；语义靠 `aria-label`
+      与 `title`，触屏命中区放大到 44px（`pointer-coarse:size-11`）。
+      **窄容器（移动端）一行一个卡片**（`grid-cols-1` + `@min-[30rem]:grid-cols-2`，
+      容器查询跟着卡片实际宽度走，不是视口断点；只有一份文件时不切成两列）。预览用
+      `useFileOpener` 的 `openInSidebar`（**强制落成右侧栏文件标签**，不按类型分流——
+      按钮写着预览就不能弹灯箱）；下载用 `lib/download` 的 `downloadUrlFor`（工作区内
+      → `/api/fs/download` 带 cwd + 相对路径；工作区外 → `/api/fs/host-download` 绝对
+      路径），飞牛 App 里走 APP 的「下载到本地」（见 `downloadFromUrl` 的 `isFnosApp`
+      分流）。
     - 服务名是 `ccweb`（原来叫 `ccweb-schedule`，启动时 `EnsureCcwebMCP` 把旧名
       `Delete` 掉）。**改名时前后端要一起动**：`lib/deliveries.PRESENT_FILES_TOOL`
       与 `ToolCardHost` 的注册表键都写死了 `mcp__ccweb__present_files`。
