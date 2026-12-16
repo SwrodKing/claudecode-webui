@@ -15,7 +15,7 @@ import {
   validTCPPort,
 } from "../../../lib/access";
 import { Button } from "../../common/Button";
-import { IconAlert, IconCheck, IconEye, IconEyeOff } from "../../common/Icons";
+import { IconAlert, IconCheck } from "../../common/Icons";
 import { Switch } from "../../common/Switch";
 import { Section, SETTINGS_INPUT, SETTINGS_INPUT_INVALID, SettingRow, SettingRows, SettingsPage, Stepper } from "./Section";
 import { useSettingsSaveToast } from "./SettingsToast";
@@ -55,7 +55,6 @@ export function AccessSettings() {
   const [port, setPort] = useState(String(savedPort));
   const [ttl, setTTL] = useState(savedTTL);
   const [pwd, setPwd] = useState("");
-  const [showPwd, setShowPwd] = useState(false);
   // 保存回执走弹窗内容区顶部那条；页面里那条 `notice` 留着——它是「端口访问已关闭」
   // 这类要一直挂着看的话，与看过就过去的回执不是一类。
   const saveToast = useSettingsSaveToast(saving);
@@ -263,35 +262,26 @@ export function AccessSettings() {
           "Once port access is on, this single password signs you in (no username). Only a digest is stored, and no endpoint ever returns the plaintext.",
         )}
       >
-        <div className="relative">
-          <input
-            {...NO_AUTOFILL}
-            id="ccweb-tcp-password"
-            type={showPwd ? "text" : "password"}
-            value={pwd}
-            onChange={(e) => {
-              setPwd(e.target.value);
-              setSaveError(null);
-            }}
-            autoComplete="new-password"
-            aria-label={t("访问密码", "Access password")}
-            placeholder={
-              passwordSet
-                ? t("已设置（留空不修改）", "Set — leave blank to keep")
-                : t("设置访问密码", "Set an access password")
-            }
-            className={`w-full pr-10 font-mono ${SETTINGS_INPUT}`}
-          />
-          <button
-            type="button"
-            onClick={() => setShowPwd((v) => !v)}
-            aria-label={showPwd ? t("隐藏密码", "Hide password") : t("显示密码", "Show password")}
-            title={showPwd ? t("隐藏密码", "Hide password") : t("显示密码", "Show password")}
-            className="absolute right-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-muted transition hover:bg-black/5 hover:text-ink dark:hover:bg-white/5"
-          >
-            {showPwd ? <IconEyeOff size={15} /> : <IconEye size={15} />}
-          </button>
-        </div>
+        {/* 明文显示：密码要自己核对输入/粘贴结果，遮成圆点反而没法确认。
+            已保存的密码不回显（placeholder 只说「已设置」），所以它只是一个输入框、
+            不是密码表单；自动填充仍由 NO_AUTOFILL 挡掉。 */}
+        <input
+          {...NO_AUTOFILL}
+          id="ccweb-tcp-password"
+          type="text"
+          value={pwd}
+          onChange={(e) => {
+            setPwd(e.target.value);
+            setSaveError(null);
+          }}
+          aria-label={t("访问密码", "Access password")}
+          placeholder={
+            passwordSet
+              ? t("已设置（留空不修改）", "Set — leave blank to keep")
+              : t("设置访问密码", "Set an access password")
+          }
+          className={`w-full font-mono ${SETTINGS_INPUT}`}
+        />
         <p className={`mt-1.5 text-[11px] leading-relaxed ${pwd !== "" && issue ? "text-danger" : "text-muted"}`}>
           {pwd !== "" && issue ? issueText(issue) : issueText(null)}
         </p>

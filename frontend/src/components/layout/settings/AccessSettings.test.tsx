@@ -66,7 +66,7 @@ describe("AccessSettings", () => {
     expect((screen.getByRole("button", { name: "保存访问设置" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("开启端口访问必须先设置合规密码；密码框可切换明文", async () => {
+  it("开启端口访问必须先设置合规密码；密码框明文显示", async () => {
     const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
       if (url === "/api/settings" && init?.method === "PUT") {
         return jsonResponse({ ...baseSettings, tcp_enabled: true, tcp_port: 4141, tcp_password_set: true });
@@ -96,10 +96,9 @@ describe("AccessSettings", () => {
     fireEvent.change(pwd, { target: { value: "s3cret-123" } });
     expect(save.disabled).toBe(false);
 
-    // 小眼睛按钮：默认隐藏，可切明文
-    expect(pwd.type).toBe("password");
-    fireEvent.click(screen.getByRole("button", { name: "显示密码" }));
+    // 明文显示：填密码的人要能自己核对输入结果，不能遮成圆点。
     expect(pwd.type).toBe("text");
+    expect(screen.queryByRole("button", { name: "显示密码" })).toBeNull();
 
     await act(async () => {
       fireEvent.click(save);

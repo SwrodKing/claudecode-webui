@@ -111,8 +111,8 @@ export function SearchSettings() {
       >
         <p className="mb-2 text-[11px] leading-relaxed text-muted">
           {t(
-            "搜索与抓取都优先走 DeepSeek；没填密钥或调用失败时自动降级到免费引擎（DuckDuckGo / Bing 搜索、直连抓取）。",
-            "Search and fetch both prefer DeepSeek; without a key or on failure they fall back to free engines (DuckDuckGo / Bing) and a direct fetch.",
+            "搜索与抓取都优先走 DeepSeek，部分中转或反代也支持 DeepSeek 搜索端点；没填密钥或调用失败时自动降级到免费引擎（DuckDuckGo / Bing 搜索、直连抓取）。",
+            "Search and fetch both prefer DeepSeek — some relays/proxies also support the DeepSeek search endpoint; without a key or on failure they fall back to free engines (DuckDuckGo / Bing) and a direct fetch.",
           )}
         </p>
 
@@ -137,10 +137,13 @@ export function SearchSettings() {
           </label>
           <label className="block">
             <span className="mb-1 block text-[11px] text-muted">{t("搜索密钥", "Search API key")}</span>
+            {/* 明文显示：密钥要自己核对粘贴结果，遮成圆点反而没法确认。
+                已保存的密钥不回显（placeholder 只说「已保存」），所以它只是一个
+                输入框、不是密码表单；自动填充仍由 NO_AUTOFILL 挡掉。 */}
             <input
               {...NO_AUTOFILL}
               className={`${inputClass} font-mono`}
-              type="password"
+              type="text"
               value={key}
               disabled={busy}
               onChange={(e) => setKey(e.target.value)}

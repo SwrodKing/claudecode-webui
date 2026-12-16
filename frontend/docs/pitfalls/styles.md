@@ -890,6 +890,13 @@
   **凭证类输入框（API 地址 / 密钥 / 访问令牌）必须静态写 `{...NO_AUTOFILL}`**：
   密码管理器在元素插入时就扫描，MutationObserver 的回调是微任务，晚一步 1Password
   就会弹「填充密码」浮层（截图里出现在 API 地址框上）。
+- **凭据输入框一律明文显示（`type="text"`），不遮成圆点、不配小眼睛**：设置 → 访问的
+  访问密码、搜索密钥、访问令牌、模型 API 密钥、机器人 secret、连接器 token ——
+  填的人要能自己核对输入 / 粘贴结果。它们都不是密码表单：「已设置」只体现在 placeholder
+  上、绝不回显已存值，自动填充由 `NO_AUTOFILL` 挡掉。
+  **唯一的例外是端口访问鉴权页 `TokenGate`**：那是真的登录门，默认隐藏、留小眼睛切换
+  （`type={show ? "text" : "password"}` + `autoComplete="current-password"`）——别顺手改成明文。
+  新增凭据输入框沿用前一条，别再写 `type="password"` + 眼睛切换。
 - **不许用浏览器原生控件承载 UI**：
   - 模态统一 `components/common/Dialog.tsx`（遮罩、标题区、滚动体、底部栏、Esc/遮罩关闭、
     背景滚动锁、移动端底部安全区都在里面）。不要再手写 `fixed inset-0 … rounded-t-2xl`。
