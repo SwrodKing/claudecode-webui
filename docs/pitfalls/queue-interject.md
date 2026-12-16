@@ -50,10 +50,12 @@
   会被判成新一轮的回显，补出第二条气泡，而那条没有 `interjected` 标记、把轮次结构
   切乱；转录里只有一条，刷新后又只剩一条（用户截图「连发两次、回答错乱、刷新自愈」）。
   - 后端（gateway dispatch）：**写完 stdin 先 `broadcastPromptEcho`，再 touch / watch**。
-  - 前端（`lib/normalize/user.ts`）：`echoAlreadyShown` 的 `localOnly` 路径允许跨过
-    **几秒内**落地的 result（`RECENT_RESULT_WINDOW_MS`）继续往回找本地气泡——那是
-    「同一条消息的两个到达时刻」，不是轮边界。窗口必须短：隔了几秒重发同一句话是
-    用户真的又发了一遍，照旧显示两条（有测试钉住两侧）。
+  - 前端（`lib/normalize/user.ts`）：`promptEchoShown` 允许跨过**几秒内**落地的
+    result（`RECENT_RESULT_WINDOW_MS`）继续往回找本地气泡——那是「同一条消息的两个
+    到达时刻」，不是轮边界。窗口必须短：隔了几秒重发同一句话是用户真的又发了一遍，
+    照旧显示两条（有测试钉住两侧）。它不是 `echoAlreadyShown`（那是 CLI 回显那条
+    路，规则更宽）：`prompt.echo` 必须精确比对，否则没有文字的纯图片 / 纯附件广播
+    会命中历史里任意一条附件气泡被吞掉（见 bots.md 的同一条）。
 - **「没人亲手发」的投递也要广播 `prompt.echo`**（IM 机器人 `DeliverBotChat`、自动化任务
   `DeliverScheduledTask`）。这两个入口直接 `sess.Prompt(text)`，不经过 WS 的 dispatch，
   曾经只有那一条路广播气泡——症状是**两件事一起出现**：正开着这条对话时，群里那句话

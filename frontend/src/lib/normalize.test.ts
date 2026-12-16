@@ -3015,6 +3015,69 @@ describe("appendPromptEcho（别的设备发的提示词）", () => {
     expect(appendPromptEcho(items, { text: "", files: [], images: [] })).toBe(items);
   });
 
+  // 用户报的：IM 里只发图片或只发附件（没有文字）时，用户气泡不渲染，刷新才出现。
+  // 根因是 `samePromptEcho` 把「空正文」当通配符：`prompt === ""` 时只比
+  // `startsWith("附件：")`，于是这条广播命中历史里任意一条附件气泡被整条吞掉
+  // （转录回放里没有 `result` 行，往回扫会一路扫到上一轮的附件气泡）。
+  // 广播的载荷是两边同一个拼法，逐字比对才对；纯图片靠「都有图」认。
+  it("没有文字的纯附件消息不被历史里任意一条附件气泡吞掉", () => {
+    const old: Item = { id: "old-1", seq: 0, ts: 0, kind: "user", text: "附件：旧包.fpk" };
+    const items = appendPromptEcho([old], { text: "", files: ["新包.fpk"] });
+    expect(items.filter((i) => i.kind === "user").map((i) => (i as Extract<Item, { kind: "user" }>).text)).toEqual([
+      "附件：旧包.fpk",
+      "附件：新包.fpk",
+    ]);
+  });
+
+  it("没有文字的纯图片消息不被历史里任意一条附件气泡吞掉", () => {
+    const old: Item = { id: "old-1", seq: 0, ts: 0, kind: "user", text: "附件：旧包.fpk" };
+    const image = { name: "a.png", mediaType: "image/png", data: "AAAA" };
+    const items = appendPromptEcho([old], { text: "", images: [image] });
+    expect(items).toHaveLength(2);
+    expect(items[1]).toMatchObject({ kind: "user", text: "", images: [image] });
+  });
+
+  // 本机发过同一条附件、自己也收到广播：要能认出是同一条。
+  it("本机发的同一条纯附件消息仍然去重", () => {
+    const local = appendUser([], "附件：a.fpk");
+    expect(appendPromptEcho(local, { text: "", files: ["a.fpk"] })).toBe(local);
+  });
+
+  // 转录回放里没有 `result` 行，`result` 划的轮边界永远触发不到：上一条历史
+  // 附件气泡不能把这一条广播吞掉（上面的 `old` 就是回放出来的那一类）。
+  it("回放历史（无 result 行）里的纯图片气泡不被新广播吞掉", () => {
+    const old: Item = { id: "old-1", seq: 0, ts: 0, kind: "user", text: "", images: [{ name: "旧.png", mediaType: "image/png", data: "AAAA" }] };
+    const image = { name: "a.png", mediaType: "image/png", data: "BBBB" };
+    const items = appendPromptEcho([old], { text: "", images: [image] });
+    expect(items).toHaveLength(2);
+  });
+
+  // 用户第二轮报的：历史回放之后，**文字也一样**的新广播同样被旧气泡吞掉。
+  // QQ 表情包的占位文本每条都相同（`<faceType=6,…>`），同一个文件连发两次附件名
+  // 也一样——逐字比对就会命中历史里那条（它没有 `echoed` 标记，但也不是本机插入的）。
+  // 去重只能认 `local`（本机乐观插入的那条）。
+  it("历史里已有同样文本（表情包占位 / 同名附件）也不吞新广播", () => {
+    const face = '<faceType=6,faceId="0",ext="eyJ0ZXh0IjoiIn0=">';
+    const old: Item = {
+      id: "old-1", seq: 0, ts: 0, kind: "user", text: face,
+      images: [{ name: "a.jpg", mediaType: "image/jpeg", data: "AAAA" }],
+    };
+    const items = appendPromptEcho([old], { text: face, images: [{ name: "b.jpg", mediaType: "image/jpeg", data: "BBBB" }] });
+    expect(items).toHaveLength(2);
+  });
+
+  it("历史里已有同名附件也不吞新广播", () => {
+    const old: Item = { id: "old-1", seq: 0, ts: 0, kind: "user", text: "附件：same.fpk" };
+    const items = appendPromptEcho([old], { text: "", files: ["same.fpk"] });
+    expect(items).toHaveLength(2);
+  });
+
+  it("本机乐观插入的同名/同文本气泡仍然去重", () => {
+    const face = '<faceType=6,faceId="0",ext="eyJ0ZXh0IjoiIn0=">';
+    const local = appendUser([], face, [{ name: "a.jpg", mediaType: "image/jpeg", data: "AAAA" }]);
+    expect(appendPromptEcho(local, { text: face, images: [{ name: "a.jpg", mediaType: "image/jpeg", data: "AAAA" }] })).toBe(local);
+  });
+
   // 别的设备「立即插话」发来的那一句：标记必须跟着走，否则收到的一方会把它当成
   // 新的一轮，把发送方那一轮的思考劈成两半。
   it("插话带上 interjected 标记", () => {

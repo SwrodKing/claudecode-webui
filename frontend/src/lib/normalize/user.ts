@@ -336,26 +336,68 @@ export function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions 
  * `hasImages` 为真时，两条都没有正文的空文本消息也算同一条（图片消息两边都可能
  * 没有文字，只能靠「都有图」认）。
  *
- * `localOnly` 为真时只看**本机插入的**气泡（没有 `echoed` 标记）。`prompt.echo`
- * 的去重必须这样：补进来的那条也是 echo，把它算作候选的话，同一个设备连发两次同一句
- * 话时第二条广播会被吞掉，另一台设备上就少一条气泡。
+ * 只用 CLI 回显那条路（`applyUser`）：本地乐观气泡 + CLI 把 stdin 里的消息回显回来。
+ * `prompt.echo` 广播走 `promptEchoShown`——它必须**精确比对**，理由见那里。
  */
-function echoAlreadyShown(items: Item[], text: string, hasImages = false, localOnly = false): boolean {
+function echoAlreadyShown(items: Item[], text: string, hasImages = false): boolean {
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const it = items[i];
-    if (it.kind === "result") {
-      // 交棒 result（插话把 CLI 的本轮中断掉的那条）刚落地时，广播可能还在路上——
-      // 那时本地气泡已经在 result 之前落了地。窗口内跨过这条 result 继续找；
-      // 窗口之外（result 已经不是「刚刚」）就是真正的轮边界，照旧不跨。
-      if (localOnly && crossRecentResult(it)) continue;
-      return false; // 出了这一轮：不跨轮比对
-    }
+    if (it.kind === "result") return false; // 出了这一轮：不跨轮比对
     if (it.kind !== "user") continue;
-    if (localOnly && it.echoed) continue;
     if (samePromptEcho(it.text, text)) return true;
     if (hasImages && it.text === "" && (it.images?.length ?? 0) > 0) return true;
   }
   return false;
+}
+
+/**
+ * `prompt.echo` 广播对应的那条**本机**气泡是不是已经在了。
+ *
+ * **只认本机乐观插入的那条**（`item.local === true`）。回放出来的历史气泡与
+ * 广播补进来的气泡都不算候选——它们只是「以前也说过一样的话」或「以前也发过
+ * 同名附件」。把它当候选的话（用户报的「在对话里时图片 / 表情包 / 附件不出现，
+ * 刷新后才有」）：
+ *   - 转录回放里没有 `result` 行，按 `result` 划的轮边界永远触发不到，往回扫
+ *     会一路扫到上一轮的历史气泡；
+ *   - QQ 表情包的占位文本 `<faceType=6,…>` **每条都一样**，同一个文件连发两次
+ *     附件名也一样——逐字比对就会命中那条旧气泡，新广播被整条吞掉。
+ *
+ * 也不能复用 `samePromptEcho`：它把「没有正文的附件消息」当通配符（`prompt === ""`
+ * 时只比 `startsWith("附件：")`），那是给 CLI 回显用的（回显的附件文案与本地气泡
+ * 本来就不同，只能放宽）。这里两边文案是同一套拼法，精确比对即可：文字相同、
+ * 图片按字节相同（`sameUserImages`）。
+ * 允许跨过刚落地的交棒 result（插话打断回合时 CLI 几毫秒内就发 result，广播落在
+ * 它后面到达）——窗口之外 result 就是真正的轮边界，不跨。
+ */
+function promptEchoShown(items: Item[], text: string, images: UserImage[]): boolean {
+  for (let i = items.length - 1; i >= 0; i -= 1) {
+    const it = items[i];
+    if (it.kind === "result") {
+      if (crossRecentResult(it)) continue;
+      return false; // 出了这一轮：不跨轮比对
+    }
+    if (it.kind !== "user" || !it.local) continue;
+    if (it.text !== text) continue;
+    // 文字对上了，还要确认图片也是同一组：同一条占位文本（表情包）配不同的图是两条消息。
+    if (images.length > 0 || (it.images?.length ?? 0) > 0) {
+      if (sameUserImages(it.images, images)) return true;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 两张图片附件是不是同一份字节。
+ *
+ * 广播里的 `data` 一定非空（网关 base64 了存储里的字节），而转录回放外置的图片
+ * `data` 是空串、只有 `ref`（见 `lib/imageRef`）——所以这里用「`data` 非空且相等」
+ * 判，回放出来的旧图片气泡不会误命中新广播。
+ */
+function sameUserImages(a: UserImage[] | undefined, b: UserImage[]): boolean {
+  if (!a || a.length !== b.length) return false;
+  return a.every((img, i) => img.data !== "" && img.data === b[i].data);
 }
 
 /**
@@ -388,6 +430,8 @@ export function appendUser(items: Item[], text: string, images?: UserImage[], in
     text,
     ...(images !== undefined && images.length > 0 ? { images } : {}),
     ...(interjected ? { interjected: true } : {}),
+    // 本机乐观插入：`prompt.echo` 的去重只认它（见 `promptEchoShown`）。
+    local: true,
   };
   return [...items, item];
 }
@@ -398,10 +442,10 @@ export function appendUser(items: Item[], text: string, images?: UserImage[], in
  * 用户气泡是本地乐观插入的，CLI 又不回显 stdin 里的消息：不补这一步，另一台设备
  * 上只会看到模型突然开始思考，用户发的那句话不见了。
  *
- * 去重规则与 CLI 回显那条路一致（`samePromptEcho`），但**只认本机插入的那条**
- * （没有 `echoed` 标记）：发送方自己也会收到这条广播，命中本机气泡后丢弃。
- * 补进来的 echo 带 `echoed: true`，所以「同一个设备连发两次同一句话」时，第二条
- * 广播不会命中第一条补进来的气泡被吞掉——另一台设备上就少一条。
+ * 去重走 `promptEchoShown`：**只认本机乐观插入的那条**（`local: true`），见那里的
+ * 注释（历史回放气泡与广播补进来的气泡都不算候选）。发送方自己也会收到这条广播，
+ * 命中本机气泡后丢弃；补进来的 echo 带 `echoed: true`，所以「同一个设备连发两次
+ * 同一句话」时，第二条广播不会命中第一条补进来的气泡被吞掉——另一台设备上就少一条。
  * `label` 是本机界面的「附件：」文案（发送方那台设备的语言可能不同，所以文案由
  * 收到的一方决定）。
  */
@@ -415,15 +459,18 @@ export function appendPromptEcho(
   const images = echo.images ?? [];
   const text = [prompt, ...files.map((name) => `${label}${name}`)].filter(Boolean).join("\n");
   if (!text && images.length === 0) return items;
-  // 本机刚发过同一条：不重复。图片消息两边都可以没有正文，靠「都有图片」认出来。
+  // 本机刚发过同一条：不重复。
   //
   // **往回找整轮**而不是只看最后一条，理由同 `echoAlreadyShown`：插话发生在回合
   // 进行中，本地气泡早被后续的 thinking / tool 顶走了，只看尾巴会把广播当成新消息
   // 再插一条——那条没有 `interjected` 标记，于是把这一轮切成两半。
-  // `localOnly` 还允许跨过「刚落地的交棒 result」：插话打断正在跑的回合时 CLI 几毫秒
-  // 内就发 result，广播要是排在它后面到达，没有这个豁免就会被 result 拦住、补出第二条
+  // 还允许跨过「刚落地的交棒 result」：插话打断正在跑的回合时 CLI 几毫秒内就发
+  // result，广播要是排在它后面到达，没有这个豁免就会被 result 拦住、补出第二条
   // 气泡（转录里只有一条，刷新后又只剩一条）。
-  if (echoAlreadyShown(items, prompt, images.length > 0, true)) return items;
+  // `promptEchoShown`（不是 `echoAlreadyShown`）：只认 `local`（本机乐观插入的那条），
+  // 且精确比对文字与图片——否则历史里同样文本（QQ 表情包占位每条都一样）或同名附件
+  // 会把新广播整条吞掉（见那里的注释）。
+  if (promptEchoShown(items, text, images)) return items;
   return [
     ...items,
     {
