@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyFnosSafeArea,
   authorizeFnosDir,
+  canOpenStandalone,
   canPickFnos,
   canRevealInFnos,
   canRouteAuth,
@@ -9,11 +10,13 @@ import {
   classifyPickResult,
   classifyRouteAuthResult,
   collapseTopInset,
+  fnosInFrame,
   folderOf,
   isFnosApp,
   openFnosFile,
   pickFnosDir,
   pickFnosFiles,
+  standaloneWebUrl,
 } from "./fnos";
 import { AUTH_MESSAGE } from "./fnosAuth";
 import { resetRouteAuthForTests } from "./fnosRouteAuth";
@@ -194,6 +197,51 @@ describe("canRevealInFnos", () => {
   it("还没有工作区路径时不显示", () => {
     expect(canRevealInFnos({ path: "", channel: "unix", inHost: true })).toBe(false);
     expect(canRevealInFnos({ path: "   ", channel: "unix", inHost: true })).toBe(false);
+  });
+});
+
+describe("canOpenStandalone / standaloneWebUrl", () => {
+  // 侧栏页头的「在新标签页独立打开」：只在飞牛桌面 iframe（被宿主夹着）+ 非 TCP
+  // 时出现。App WebView、独立 Web 本来就在顶层，摆出来没有意义。
+  it("只在 iframe 里出现，且排除 TCP 直连与飞牛 App", () => {
+    expect(canOpenStandalone({ inFrame: true, channel: "unix" })).toBe(true);
+    // channel 缺省（老后端 / 还没拿到 info）按 unix 处理。
+    expect(canOpenStandalone({ inFrame: true })).toBe(true);
+    expect(canOpenStandalone({ inFrame: true, channel: "debug" })).toBe(true);
+    expect(canOpenStandalone({ inFrame: false, channel: "unix" })).toBe(false);
+    expect(canOpenStandalone({ inFrame: true, channel: "tcp" })).toBe(false);
+    // App 内是顶层 WebView，即使被嵌进 iframe 也不算这一档。
+    expect(canOpenStandalone({ inFrame: true, inApp: true, channel: "unix" })).toBe(false);
+  });
+
+  // 目标地址 = 当前飞牛访问地址（origin）+ baseurl：不带 iframe 自己的 pathname / query，
+  // 也不补尾斜杠（飞牛网关的入口就是裸前缀，见 backend/AGENTS.md）。
+  it("当前 origin + baseurl（裸前缀，不带尾斜杠）", () => {
+    expect(standaloneWebUrl("/app/ClaudeCode", "https://fn1.kw.site:3333")).toBe("https://fn1.kw.site:3333/app/ClaudeCode");
+    expect(standaloneWebUrl("/app/ClaudeCode/", "https://fn1.kw.site:3333")).toBe("https://fn1.kw.site:3333/app/ClaudeCode");
+    expect(standaloneWebUrl("  /app/ClaudeCode  ", "http://nas:3333")).toBe("http://nas:3333/app/ClaudeCode");
+  });
+
+  it("没有网关前缀或 origin 为空时返回空串（不摆点了会 404 的按钮）", () => {
+    expect(standaloneWebUrl("", "https://fn1.kw.site:3333")).toBe("");
+    expect(standaloneWebUrl("  ", "https://fn1.kw.site:3333")).toBe("");
+    expect(standaloneWebUrl("/app/ClaudeCode", "")).toBe("");
+  });
+});
+
+describe("fnosInFrame", () => {
+  it("jsdom 里 window.parent === window（不是 iframe）", () => {
+    expect(fnosInFrame()).toBe(false);
+  });
+
+  it("挂在宿主 iframe 里（parent !== window）时为真", () => {
+    const original = window.parent;
+    Object.defineProperty(window, "parent", { value: {}, configurable: true });
+    try {
+      expect(fnosInFrame()).toBe(true);
+    } finally {
+      Object.defineProperty(window, "parent", { value: original, configurable: true });
+    }
   });
 });
 

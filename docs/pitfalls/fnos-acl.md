@@ -122,6 +122,13 @@
   就能冒充一次授权。
 - **直连端口访问打不开 `/app-auth`**（不在飞牛网关前缀下）：这种情况下按钮只给一句人话，
   不要跳到一个 404 页面。
+- **侧栏页头的「在新标签页独立打开」只在飞牛桌面 iframe 里出现**：地址是
+  `<origin><baseurl>`（裸前缀、不补尾斜杠，`lib/fnos.standaloneWebUrl`），由网关按前缀重新签发会话，
+  **不带** iframe 自己的 query 凭据。判据 `lib/fnos.canOpenStandalone({ inFrame, inApp, channel })`
+  ——在 iframe 里 + 不是飞牛 App + 不是 `channel === "tcp"`。App 内（顶层 WebView）、
+  独立 Web（网关直开）、调试通道本来就在顶层，摆出来没有意义；TCP 直连没有网关前缀
+  （`/app/...` 必然 404）。base 为空（根路径部署）时 `standaloneWebUrl` 回空串，不摆按钮。
+  见 `frontend/docs/pitfalls/workspace-fnos.md` 规则 44。
 - 这一页**只有列表 / 添加 / 撤销**：不打开目录、不标目录徽章、不写说明——它只回答
   「claude 现在能碰哪些目录」。撤销是破坏性动作，先 `askConfirm` 再调接口。
 - **应用自己的目录不许撤销**（安装包固有目录，撤了连自己的二进制都读不到）：

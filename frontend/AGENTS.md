@@ -135,7 +135,9 @@ src/
   lib/mcpForm.ts       MCP 表单转换：参数/环境变量的文本互转、校验、一行摘要
   lib/skillsImport.ts  技能导入：从文件/相对路径推断技能名、文件类型判定、名字合法性（镜像后端）
   lib/plugins.ts       插件响应兜底、目录查询串、id 拆分（纯函数）
-  lib/fnos.ts          飞牛宿主桥接：目录授权（authorizeUserFile）+ 回包归一化（纯函数部分可测）
+  lib/fnos.ts          飞牛宿主桥接：目录授权（authorizeUserFile）+ 回包归一化（纯函数部分可测）；
+                       侧栏页头「在新标签页独立打开」的判据（fnosInFrame / canOpenStandalone /
+                       standaloneWebUrl = 当前 origin + baseurl，只在飞牛桌面 iframe 出现）
   lib/mention.ts       输入框 `@` 引用语法：token 检测/格式化/替换/面包屑（纯函数，对齐 DSH grammar）
   lib/selectionQuote.ts 选中正文 → 引用 chip（`> ` 摘要/全文/序列化）+ 用户消息里的引用识别（纯函数）
   lib/composerValue.ts 输入框的混排内容模型：草稿 ↔ block 序列 ↔ 发出去的 prompt（纯函数）。
@@ -235,7 +237,7 @@ src/
 | [security-rendering.md](docs/pitfalls/security-rendering.md) | 路径运行期解析 1 · GenericCard 兜底 3 · 未知类型忽略 4 · XSS 与白屏诊断兜底 6 |
 | [global-prefs.md](docs/pitfalls/global-prefs.md) | 凭据只存 localStorage 5 · 文案走 useT() 与 hover 媒体查询 7（7.2 悬停显形按钮用 `md-hover`）· 主题与强调色 8 |
 | [conversation-flow.md](docs/pitfalls/conversation-flow.md) | 替换而非追加 2 · 对话 id 稳定 16 · 先回放再连 WS 17 · 列表标题 18 · 归档刷新 19 · 待发送队列 24 · 会话起不来≠历史丢 28 · 正文图片 29 · 草稿 30 · @ 文件引用 34 · 轮末两张卡 42 · Bash 卡空输出判据 43 |
-| [workspace-fnos.md](docs/pitfalls/workspace-fnos.md) | 添加授权目录 20 · 飞牛「设置 → 目录」31 |
+| [workspace-fnos.md](docs/pitfalls/workspace-fnos.md) | 添加授权目录 20 · 飞牛「设置 → 目录」31 · 侧栏「新标签独立打开」44 |
 | [right-sidebar.md](docs/pitfalls/right-sidebar.md) | 开始页+标签页 13（含每对话一份标签面、请求走 store 14、MM 分组 15）· 文件图标 21 · 飞牛打开工作区 32 · 源码↔渲染预览 33 · 指针与持久化 35 |
 | [ui-motion-settings.md](docs/pitfalls/ui-motion-settings.md) | 强调色 9 · 安全区 10 · 动画三处 11 · 添加菜单 12 · 危险权限标红 22 · 侧栏分组排序 23 · 按需加载 25 · 设置页导航 26 · 键盘焦点 27 |
 | [scroll-streaming.md](docs/pitfalls/scroll-streaming.md) | 速度计 36 · 轨迹跳转 37 · starting/openSeq 38 · 滚动跟随 39 · 订阅粒度 40 · 高亮时机 41 · 打开对话时接不接实时流 42 |

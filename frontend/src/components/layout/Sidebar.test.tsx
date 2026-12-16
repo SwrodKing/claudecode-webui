@@ -36,6 +36,106 @@ describe("Sidebar 品牌区", () => {
   });
 });
 
+describe("Sidebar 独立 Web 入口", () => {
+  /** 在 head 里挂 <base href>，测试完删掉。 */
+  function setBase(href: string) {
+    const el = document.createElement("base");
+    el.setAttribute("href", href);
+    document.head.appendChild(el);
+    return () => el.remove();
+  }
+
+  /** 模拟「页面在飞牛桌面 iframe 里」（jsdom 里 parent === window）。 */
+  function inFrame() {
+    const original = window.parent;
+    Object.defineProperty(window, "parent", { value: {}, configurable: true });
+    return () => Object.defineProperty(window, "parent", { value: original, configurable: true });
+  }
+
+  beforeEach(() => {
+    useAppStore.setState({ conversations: [], workspaces: [], currentWorkspace: "", activeId: null, info: null });
+  });
+
+  it("iframe + 网关前缀：页头是一颗指向 <origin><baseurl> 的新标签链接", () => {
+    const base = setBase("/app/ClaudeCode/");
+    const frame = inFrame();
+    try {
+      renderSidebar();
+      const link = screen.getByRole("link", { name: "在新标签页独立打开" });
+      expect(link).toHaveAttribute("href", `${window.location.origin}/app/ClaudeCode`);
+      expect(link).toHaveAttribute("target", "_blank");
+      expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    } finally {
+      frame();
+      base();
+    }
+  });
+
+  it("不在 iframe 里（独立 Web / App WebView）：不摆这颗按钮", () => {
+    const base = setBase("/app/ClaudeCode/");
+    try {
+      renderSidebar();
+      expect(screen.queryByRole("link", { name: "在新标签页独立打开" })).toBeNull();
+    } finally {
+      base();
+    }
+  });
+
+  it("飞牛 App 内（UA 带 App 标识）即使被嵌进 iframe 也不摆", () => {
+    const base = setBase("/app/ClaudeCode/");
+    const frame = inFrame();
+    const ua = navigator.userAgent;
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 (Linux; Android 14) FNOS/1.2.3",
+      configurable: true,
+    });
+    try {
+      renderSidebar();
+      expect(screen.queryByRole("link", { name: "在新标签页独立打开" })).toBeNull();
+    } finally {
+      Object.defineProperty(navigator, "userAgent", { value: ua, configurable: true });
+      frame();
+      base();
+    }
+  });
+
+  it("TCP 直连通道不摆（没有网关前缀，跳过去只会 404）", () => {
+    const base = setBase("/app/ClaudeCode/");
+    const frame = inFrame();
+    useAppStore.setState({ info: { channel: "tcp" } as never });
+    try {
+      renderSidebar();
+      expect(screen.queryByRole("link", { name: "在新标签页独立打开" })).toBeNull();
+    } finally {
+      frame();
+      base();
+    }
+  });
+
+  it("没有网关前缀（没注入 <base>）不摆", () => {
+    const frame = inFrame();
+    try {
+      renderSidebar();
+      expect(screen.queryByRole("link", { name: "在新标签页独立打开" })).toBeNull();
+    } finally {
+      frame();
+    }
+  });
+
+  it("收起态侧栏同样给出这颗入口", () => {
+    const base = setBase("/app/ClaudeCode/");
+    const frame = inFrame();
+    try {
+      renderSidebar({ collapsed: true });
+      const link = screen.getByRole("link", { name: "在新标签页独立打开" });
+      expect(link).toHaveAttribute("href", `${window.location.origin}/app/ClaudeCode`);
+    } finally {
+      frame();
+      base();
+    }
+  });
+});
+
 describe("Sidebar 自动化任务入口", () => {
   beforeEach(() => {
     useAppStore.setState({ conversations: [], workspaces: [], currentWorkspace: "", activeId: null });

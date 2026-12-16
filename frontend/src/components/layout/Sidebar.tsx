@@ -8,6 +8,8 @@ import { forkTitle } from "../../lib/forkTitle";
 import { revealOffset, cancelTitleScroll, startTitleScroll } from "../../lib/titleMarquee";
 import { isNewChat } from "../../lib/newChat";
 import { useLocale, useT } from "../../lib/i18n";
+import { canOpenStandalone, fnosInFrame, isFnosApp, standaloneWebUrl } from "../../lib/fnos";
+import { runtimeBase } from "../../lib/runtime";
 import { ConversationPreview } from "./ConversationPreview";
 import { WorkspacePreview } from "./WorkspacePreview";
 import { ARCHIVED_NOTICE_EN, ARCHIVED_NOTICE_ZH, belongs, conversationStatus, conversationTime, pinnedFirst, sortByRecent, type ConversationStatus } from "../../lib/conversations";
@@ -56,6 +58,7 @@ import {
   IconClose,
   IconCopy,
   IconDownload,
+  IconExternal,
   IconFolder,
   IconFolderOpen,
   IconFolderPlus,
@@ -176,6 +179,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
   const t = useT();
   const claude = useAppStore((s) => s.claude);
   const authRequired = useAppStore((s) => Boolean(s.info?.auth_required));
+  const channel = useAppStore((s) => s.info?.channel);
   const logout = useAppStore((s) => s.logout);
   // 只有「已装过」才提示更新：一个版本都没装时走首屏的安装弹窗，
   // 否则左下角会同时出现两个入口，指向同一件事。
@@ -346,6 +350,19 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
   }, [currentWorkspace]);
 
   const archivedCount = conversations.filter((c) => c.archived).length;
+
+  /**
+   * 飞牛桌面 iframe 里那颗「在新标签页独立打开」按钮要用的地址与显隐。
+   *
+   * 只对「桌面微应用 iframe + unix 通道」出现（判定见 `lib/fnos.canOpenStandalone`）：
+   * 目标就是当前飞牛访问地址 + baseurl（`<origin><baseurl>/`）——独立 Web 由网关按
+   * 前缀重新签发会话，不把 iframe 里那份 query 凭据原样搬过去。
+   * 没有网关前缀（应为直连端口，但通道被标成了 unix 的测试环境）时 `standaloneWebUrl`
+   * 回空串，这里也不再摆一颗点了会 404 的按钮。
+   */
+  const standaloneUrl = canOpenStandalone({ inFrame: fnosInFrame(), inApp: isFnosApp(), channel })
+    ? standaloneWebUrl(runtimeBase())
+    : "";
 
   // 功能区入口（对齐 DSH）：模型 / 插件 / MCP / BOT / 技能中心 / 自动化任务 / 用量 / 历史记录。
   // 插件 / 技能中心 / 自动化任务 / 用量默认收进「更多」（见 lib/sidebarFeatures.DEFAULT_HIDDEN）。
@@ -1370,6 +1387,18 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
         <button type="button" onClick={onToggleCollapse} className="rounded-lg p-1.5 text-ink hover:bg-black/5" aria-label={t("展开侧栏", "Expand sidebar")} title={t("展开侧栏", "Expand sidebar")}>
           <BrandMark size={26} />
         </button>
+        {standaloneUrl && (
+          <a
+            href={standaloneUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-2 flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-black/5 hover:text-ink"
+            aria-label={t("在新标签页独立打开", "Open in new tab")}
+            title={t("在新标签页独立打开", "Open in new tab")}
+          >
+            <IconExternal size={18} />
+          </a>
+        )}
         <button
           type="button"
           onClick={startNewChat}
@@ -1477,19 +1506,33 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
           <BrandMark size={25} className="shrink-0 text-ink pointer-coarse:h-[28px] pointer-coarse:w-[28px]" />
           <span className="truncate text-[15px] font-semibold tracking-tight text-ink pointer-coarse:text-[16px]">Claude Code</span>
         </div>
-        <button
-          type="button"
-          onClick={onClose ?? onToggleCollapse}
-          className="ml-auto rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
-          aria-label={onClose ? t("关闭侧栏", "Close sidebar") : t("收起侧栏", "Collapse sidebar")}
-          title={onClose ? t("关闭", "Close") : t("收起侧栏", "Collapse sidebar")}
-        >
-          {onClose ? (
-            <IconClose size={17} className="pointer-coarse:h-[19px] pointer-coarse:w-[19px]" />
-          ) : (
-            <IconPanel size={17} className="pointer-coarse:h-[19px] pointer-coarse:w-[19px]" />
+        <div className="ml-auto flex items-center gap-0.5">
+          {standaloneUrl && (
+            <a
+              href={standaloneUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
+              aria-label={t("在新标签页独立打开", "Open in new tab")}
+              title={t("在新标签页独立打开", "Open in new tab")}
+            >
+              <IconExternal size={17} className="pointer-coarse:h-[19px] pointer-coarse:w-[19px]" />
+            </a>
           )}
-        </button>
+          <button
+            type="button"
+            onClick={onClose ?? onToggleCollapse}
+            className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
+            aria-label={onClose ? t("关闭侧栏", "Close sidebar") : t("收起侧栏", "Collapse sidebar")}
+            title={onClose ? t("关闭", "Close") : t("收起侧栏", "Collapse sidebar")}
+          >
+            {onClose ? (
+              <IconClose size={17} className="pointer-coarse:h-[19px] pointer-coarse:w-[19px]" />
+            ) : (
+              <IconPanel size={17} className="pointer-coarse:h-[19px] pointer-coarse:w-[19px]" />
+            )}
+          </button>
+        </div>
       </div>
 
       <div className="px-3">

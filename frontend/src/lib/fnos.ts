@@ -48,6 +48,50 @@ function inHostFrame(): boolean {
 }
 
 /**
+ * 页面是否在**飞牛桌面微应用的 iframe** 里（不含 App 内顶层 WebView）。
+ *
+ * 与 `fnosHostAvailable()` 的区别：后者三条都认（iframe / flutter 桥 / App UA），
+ * 这里只认 iframe——看见「页面被宿主夹着」这件事本身。侧栏页头「在新标签页独立打开」
+ * 用它做判据（见 `canOpenStandalone`）。
+ */
+export function fnosInFrame(): boolean {
+  return inHostFrame();
+}
+
+/**
+ * 「在新标签页独立打开」按钮要不要出现 —— 纯函数。
+ *
+ * 只对**飞牛桌面微应用 iframe**（`inFrame`，取自 `fnosInFrame`）、**不是飞牛 App 内
+ * WebView**（`inApp`，取自 `isFnosApp`）且不是 TCP 直连通道时出现：那是唯一一种
+ * 「页面被宿主夹着」的形态，换到顶层独立 Web 才是真的换了一种访问方式。飞牛 App 内
+ * 是顶层 WebView、独立 Web（网关直开）、调试通道本来就已经是顶层页面，摆这颗按钮没有意义。
+ */
+export function canOpenStandalone(opts: { inFrame: boolean; inApp?: boolean; channel?: string | null }): boolean {
+  // TCP 直连端口没有网关前缀（`/app/...` 必然 404），也不是 iframe 形态。
+  // 调试通道（`channel === "debug"`）按 unix 那一档处理，与 `canRevealInFnos` 同一条判据。
+  if (opts.channel === "tcp") return false;
+  if (opts.inApp) return false;
+  return opts.inFrame;
+}
+
+/**
+ * 独立 Web 入口地址：`<origin><baseurl>`（当前飞牛访问地址 + 网关前缀）。
+ *
+ * 只取 origin 与 base 前缀，不带当前 pathname / query / hash —— 独立 Web 由网关按
+ * 前缀重新签发会话（见 `backend/AGENTS.md` 的 `trim_http_cgi` 说明），把 iframe
+ * 里那份 query 凭据原样搬过去没有意义。
+ * **不经 301 补尾斜杠**：飞牛网关的入口就是裸前缀
+ * （`backend/AGENTS.md`：`url` 必须与 `gatewayPrefix` 逐字相同），301 会丢掉
+ * 网关的 query 凭据。相对资源靠 index.html 注入的 `<base href>` 解析。
+ * base 为空时（直连端口 / 根路径部署）返回空串，调用方据此不摆按钮。
+ */
+export function standaloneWebUrl(base: string, origin: string = typeof window === "undefined" ? "" : window.location.origin): string {
+  const prefix = base.trim().replace(/\/+$/, "");
+  if (!origin || prefix === "") return "";
+  return `${origin}${prefix}`;
+}
+
+/**
  * UA 里是否带飞牛 App 标识（`FNOS/1.2.3`、`FNAppType/xxx`、`FNAppVer/1.2.3`）。
  *
  * 判据与 `@trimjs/web-app` 同一组 token：SDK 就是靠它们决定走移动端

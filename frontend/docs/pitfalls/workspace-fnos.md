@@ -37,3 +37,15 @@
    回调页只解析 + postMessage，**state 的比对在发起方**（`authSucceeded`）。
    直连端口访问（没有 `/app/` 前缀）打不开 `/app-auth`，只给一句人话，不要跳 404。
 
+44. **侧栏页头的「在新标签页独立打开」只在飞牛桌面微应用 iframe 里出现**：
+   点开 `target="_blank"` 的新标签，地址是 `<origin><baseurl>`（当前飞牛访问地址 +
+   网关前缀，`lib/fnos.standaloneWebUrl`）——**裸前缀、不补尾斜杠**（与
+   `gatewayPrefix` 逐字相同，301 会丢网关凭据，见 `backend/AGENTS.md`）——独立 Web 由网关按前缀重新签发会话，
+   **不带** iframe 自己的 pathname / query / hash（把那份 query 凭据原样搬过去没有意义）。
+   可见性由 `lib/fnos.canOpenStandalone({ inFrame: fnosInFrame(), inApp: isFnosApp(), channel })`
+   一个纯函数给出：**在 iframe 里 + 不是飞牛 App + 不是 `channel === "tcp"`**。
+   App 内是顶层 WebView、独立 Web（网关直开）、调试通道本来就在顶层，摆出来没有意义；
+   TCP 直连没有网关前缀（`/app/...` 必然 404）。`standaloneWebUrl` 在 base 为空时
+   回空串（根路径部署 / 直连端口），这里据此不摆一颗点了会 404 的按钮。
+   展开态与收起态侧栏各挂一颗（同一个 `standaloneUrl` 变量），别只加展开态。
+
