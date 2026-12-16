@@ -94,10 +94,10 @@ func ilinkBase() ilinkBaseInfo { return ilinkBaseInfo{ChannelVersion: ilinkChann
 
 // ilinkQRCode 是 get_bot_qrcode 的响应。
 type ilinkQRCode struct {
-	Qrcode          string `json:"qrcode"`
+	Qrcode           string `json:"qrcode"`
 	QrcodeImgContent string `json:"qrcode_img_content"`
-	Ret             int    `json:"ret"`
-	Errmsg          string `json:"errmsg"`
+	Ret              int    `json:"ret"`
+	Errmsg           string `json:"errmsg"`
 }
 
 // ilinkQRStatus 是 get_qrcode_status 的响应。
@@ -164,14 +164,14 @@ type ilinkRefMsg struct {
 
 // ilinkMessageItem 是消息里的一项（文本 / 图片 / 语音 / 文件 / 视频…）。
 type ilinkMessageItem struct {
-	Type      int               `json:"type"`
-	TextItem  *ilinkTextItem    `json:"text_item"`
-	ImageItem *ilinkImageItem   `json:"image_item"`
-	VoiceItem *ilinkVoiceItem   `json:"voice_item"`
-	FileItem  *ilinkFileItem    `json:"file_item"`
-	VideoItem *ilinkVideoItem   `json:"video_item"`
-	RefMsg    *ilinkRefMsg      `json:"ref_msg"`
-	MsgID     string            `json:"msg_id"`
+	Type      int             `json:"type"`
+	TextItem  *ilinkTextItem  `json:"text_item"`
+	ImageItem *ilinkImageItem `json:"image_item"`
+	VoiceItem *ilinkVoiceItem `json:"voice_item"`
+	FileItem  *ilinkFileItem  `json:"file_item"`
+	VideoItem *ilinkVideoItem `json:"video_item"`
+	RefMsg    *ilinkRefMsg    `json:"ref_msg"`
+	MsgID     string          `json:"msg_id"`
 }
 
 // ilinkID 是「服务端可能给数字、也可能给字符串」的 id 字段。
@@ -209,28 +209,28 @@ func (id ilinkID) String() string { return string(id) }
 
 // ilinkMessage 是一条消息（proto: WeixinMessage）。
 type ilinkMessage struct {
-	Seq          int                 `json:"seq"`
-	MessageID    ilinkID             `json:"message_id"`
-	FromUserID   string              `json:"from_user_id"`
-	ToUserID     string              `json:"to_user_id"`
-	ClientID     string              `json:"client_id"`
-	CreateTimeMs int64               `json:"create_time_ms"`
-	SessionID    string              `json:"session_id"`
-	GroupID      string              `json:"group_id"`
+	Seq          int     `json:"seq"`
+	MessageID    ilinkID `json:"message_id"`
+	FromUserID   string  `json:"from_user_id"`
+	ToUserID     string  `json:"to_user_id"`
+	ClientID     string  `json:"client_id"`
+	CreateTimeMs int64   `json:"create_time_ms"`
+	SessionID    string  `json:"session_id"`
+	GroupID      string  `json:"group_id"`
 	// MessageType：1=用户 2=机器人自己（跳过）。
-	MessageType  int                 `json:"message_type"`
-	MessageState int                 `json:"message_state"`
-	ItemList     []ilinkMessageItem  `json:"item_list"`
+	MessageType  int                `json:"message_type"`
+	MessageState int                `json:"message_state"`
+	ItemList     []ilinkMessageItem `json:"item_list"`
 	// ContextToken 是回复这条消息必须原样带回去的门票。
-	ContextToken string              `json:"context_token"`
+	ContextToken string `json:"context_token"`
 }
 
 // ilinkGetUpdatesResp 是 getupdates 的响应。
 type ilinkGetUpdatesResp struct {
-	Ret       int            `json:"ret"`
-	Errcode   int            `json:"errcode"`
-	Errmsg    string         `json:"errmsg"`
-	Msgs      []ilinkMessage `json:"msgs"`
+	Ret     int            `json:"ret"`
+	Errcode int            `json:"errcode"`
+	Errmsg  string         `json:"errmsg"`
+	Msgs    []ilinkMessage `json:"msgs"`
 	// GetUpdatesBuf 是同步游标：原样保存、下次原样回传，**不要解析或修改**。
 	GetUpdatesBuf string `json:"get_updates_buf"`
 }
@@ -261,15 +261,15 @@ type ilinkSendMessageResp struct {
 
 // ilinkUploadReq 是 getuploadurl 的请求体。
 type ilinkUploadReq struct {
-	Filekey         string        `json:"filekey"`
-	MediaType       int           `json:"media_type"` // 1=图片 2=视频 3=文件 4=语音
-	ToUserID        string        `json:"to_user_id"`
-	RawSize         int           `json:"rawsize"`
-	RawFileMD5      string        `json:"rawfilemd5"`
-	FileSize        int           `json:"filesize"`
-	NoNeedThumb     bool          `json:"no_need_thumb"`
-	AESKeyHex       string        `json:"aeskey"`
-	BaseInfo        ilinkBaseInfo `json:"base_info"`
+	Filekey     string        `json:"filekey"`
+	MediaType   int           `json:"media_type"` // 1=图片 2=视频 3=文件 4=语音
+	ToUserID    string        `json:"to_user_id"`
+	RawSize     int           `json:"rawsize"`
+	RawFileMD5  string        `json:"rawfilemd5"`
+	FileSize    int           `json:"filesize"`
+	NoNeedThumb bool          `json:"no_need_thumb"`
+	AESKeyHex   string        `json:"aeskey"`
+	BaseInfo    ilinkBaseInfo `json:"base_info"`
 }
 
 // ilinkUploadResp 是 getuploadurl 的响应。
@@ -936,7 +936,7 @@ func ilinkMediaOf(it ilinkMessageItem, kind string) *Media {
 		MediaType: mt,
 		// URL 存 full_url（服务端直接给的完整下载地址）；没有时由 FetchMedia 用
 		// CDN 基址 + encrypt_query_param 拼。
-		URL:    media.FullURL,
+		URL:     media.FullURL,
 		FileKey: media.AESKey,
 		// MessageID 存 encrypt_query_param（同一字段在 media.go 里是飞书的路径参数，
 		// 这里复用为「CDN 下载参数」——都是取媒体要的不透明凭据）。
@@ -951,11 +951,11 @@ func ilinkMessageSummary(m ilinkMessage) string {
 		types = append(types, it.Type)
 	}
 	b, _ := json.Marshal(map[string]any{
-		"seq":     m.Seq,
-		"msg":     truncate(m.MessageID.String(), 20),
-		"from":    truncate(m.FromUserID, 20),
-		"types":   types,
-		"text":    truncate(ilinkRawText(m), 80),
+		"seq":   m.Seq,
+		"msg":   truncate(m.MessageID.String(), 20),
+		"from":  truncate(m.FromUserID, 20),
+		"types": types,
+		"text":  truncate(ilinkRawText(m), 80),
 	})
 	return string(b)
 }

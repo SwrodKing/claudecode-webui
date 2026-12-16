@@ -60,9 +60,9 @@ func (s *Server) handleDingtalkBindPoll(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	out := map[string]any{
-		"status":  res.Status,
-		"done":    res.Done,
-		"message": res.Message,
+		"status":   res.Status,
+		"done":     res.Done,
+		"message":  res.Message,
 		"interval": bot.DingtalkBindInterval(id),
 	}
 	if res.Status == "SUCCESS" && res.AppID != "" && res.AppSecret != "" && botID != "" {

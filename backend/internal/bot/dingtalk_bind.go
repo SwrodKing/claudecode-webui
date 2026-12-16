@@ -54,9 +54,9 @@ var dingtalkRegHTTP = &http.Client{Timeout: 15 * time.Second}
 
 // DingtalkBindSession 是一次进行中的扫码授权。
 type DingtalkBindSession struct {
-	ID        string
+	ID         string
 	DeviceCode string
-	QrcodeURL string
+	QrcodeURL  string
 	// Interval 是服务端建议的轮询间隔（秒），begin 里给的。
 	Interval  int
 	StartedAt time.Time
@@ -86,9 +86,9 @@ type DingtalkBindResult struct {
 
 // dingtalkRegEnvelope 是设备流三个接口的通用信封（errcode 0 表示成功）。
 type dingtalkRegEnvelope struct {
-	Errcode  int             `json:"errcode"`
-	Errmsg   string          `json:"errmsg"`
-	Data     json.RawMessage `json:"-"`
+	Errcode int             `json:"errcode"`
+	Errmsg  string          `json:"errmsg"`
+	Data    json.RawMessage `json:"-"`
 }
 
 // dingtalkRegPost 向设备流接口发一个 POST JSON 请求，并校验 errcode。

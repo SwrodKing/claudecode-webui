@@ -65,8 +65,8 @@ var qqPortalHTTP = &http.Client{Timeout: 10 * time.Second}
 
 // QQBindSession 是一次进行中的扫码绑定。
 type QQBindSession struct {
-	ID        string
-	TaskID    string
+	ID     string
+	TaskID string
 	// Key 是本地生成的 AES-256 key（base64），只在本进程内存里——用来解密
 	// `bot_encrypt_secret`。
 	Key       string

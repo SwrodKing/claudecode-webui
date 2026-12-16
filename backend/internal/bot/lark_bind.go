@@ -53,9 +53,9 @@ const larkRegSource = "ccweb"
 
 // LarkBindSession 是一次进行中的扫码创建。
 type LarkBindSession struct {
-	ID        string
+	ID         string
 	DeviceCode string
-	QrcodeURL string
+	QrcodeURL  string
 	// Domain 是当前有效的账号域：feishu / lark（国际版轮询时可能切）。
 	Domain string
 	// Interval 是服务端建议的轮询间隔（秒）。

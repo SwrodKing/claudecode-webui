@@ -194,10 +194,10 @@ func TestWeixinInboundQuote(t *testing.T) {
 	m := ilinkMessage{
 		FromUserID: "u", ClientID: "c",
 		ItemList: []ilinkMessageItem{{
-			Type: 1,
+			Type:     1,
 			TextItem: &ilinkTextItem{Text: "这句什么意思"},
 			RefMsg: &ilinkRefMsg{
-				Title: "老王",
+				Title:       "老王",
 				MessageItem: &ilinkMessageItem{Type: 1, TextItem: &ilinkTextItem{Text: "原文在这"}},
 			},
 		}},
