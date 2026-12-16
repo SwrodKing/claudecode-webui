@@ -638,6 +638,22 @@
     - 改动卡读 `lib/turnChanges`（文件工具调用的入参与 `structuredPatch`），逐行带
       `+N −N`；**为 0 的一侧不显示**（`+67 −0` 里的那个 `−0` 没有任何信息，而删 0 行
       不是一种改动），两侧都 0 时整块不出现。
+    - **轮末已不存在的文件不进改动卡**（`lib/turnChangesPresence` + `useTurnChangesPresent`）。
+      数据是工具入参推的，所以「写个探针脚本、跑完 `rm`」照样会出现在汇总里，点开是 404。
+      DSH 靠轮初/轮末 git 快照的净差异天然排除；我们没有按轮快照，但卡片**只在尾轮且
+      `span.finished` 之后**画，那一刻磁盘状态就是轮末状态——一次 stat 就够。
+      - 判据：**只有 404 才算「已删除」**（`gone`）；403 / 网络失败 / 超时一律保留
+        （`unknown`）。把三态合成布尔，断网时就会把真改过的文件全藏掉。
+      - 工作区内走 `/api/fs/stat`（cwd + 相对路径），工作区外走 `/api/fs/host-stat`
+        （绝对路径、不做围栏，与 `host-read` 那组同一档）。
+      - **剔除必须发生在汇总层并重算 `total` / `added` / `removed` / `created`**，
+        全被剔掉返回 `null`（整卡不渲染）。只藏行会让标题「已编辑 3 个文件」和下面
+        1 行对不上。不要为了少一次计数变化而「等 stat 回来再画卡」——那会让每轮结尾
+        都闪一下「卡片晚一拍才冒出来」。
+      - **只在轮结束、且 `changedFiles !== false` 时问**；按**文件清单签名**去重（同一个
+        签名不重复请求），清单变了就重查（上一轮的 `gone` 不能拿来删这一轮的同名文件）。
+      回归：`turnChangesPresence.test.ts` + `useTurnChangesPresent.test.ts` +
+      `sidebar_api_test.go` 的 `TestFsHostStat`。
     - 「新建」标记只认 `tool_use_result.type === "create"`（覆盖已有文件是 `"update"`，
       另带 `originalFile`）。**不要用 `removed === 0` 判新建**——纯插入的 Edit 同样是
       0 删除；也不要用工具名，`Write` 既能新建也能覆盖。拿不到结构化结果时**不标**，

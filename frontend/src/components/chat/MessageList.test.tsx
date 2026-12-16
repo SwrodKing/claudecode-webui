@@ -13,6 +13,17 @@ import {
 import { useAppStore } from "../../store/useAppStore";
 
 /**
+ * 轮末改动卡的「还在不在」查询（`useTurnChangesPresent`）会打 `/api/fs/stat`。
+ * 这个文件里的用例默认按「都还在」处理；要验「轮中删掉的探针不进卡」的用例自己
+ * 给 `statProbe` 设 404。
+ */
+const { statProbe } = vi.hoisted(() => ({ statProbe: vi.fn(async (_path: string): Promise<unknown> => ({})) }));
+vi.mock("../../lib/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/runtime")>();
+  return { ...actual, apiFetch: (path: string) => statProbe(path) };
+});
+
+/**
  * 会话此刻在不在跑：过程组「运行中 / 保留期」只认这个（回放的转录里没有 result 行，
  * 不能靠扫列表猜）。默认按「空闲」处理，需要「进行中」的用例自己调。
  */
@@ -22,6 +33,8 @@ function setSessionRunning(running: boolean) {
 
 beforeEach(() => {
   setSessionRunning(false);
+  statProbe.mockReset();
+  statProbe.mockImplementation(async () => ({}));
   // 过程展示偏好存在模块缓存里：每个用例从默认的「标准」开始。
   resetProcessViewCache();
   setProcessView("standard");
@@ -1564,6 +1577,50 @@ describe("本轮文件变动卡片", () => {
   it("子代理面板（changedFiles=false）不画：同一批改动已经算进主轮", () => {
     render(<MessageList items={editTurn()} changedFiles={false} />);
     expect(screen.queryByText(/已编辑/)).toBeNull();
+  });
+
+  it("轮中写过、结束时已删掉的文件不进卡（stat 404）", async () => {
+    const { ApiError } = await import("../../lib/runtime");
+    statProbe.mockImplementation(async (path: string) => {
+      // 探针文件已删除；a.ts 还在。
+      if (path.includes("probe.sh")) throw new ApiError(404, "文件不存在", null);
+      return {};
+    });
+    const items: Item[] = [
+      userItem(1),
+      {
+        id: "t1",
+        seq: 1,
+        ts: 0,
+        kind: "tool",
+        toolUseId: "tu1",
+        name: "Edit",
+        input: { file_path: "/w/a.ts", old_string: "a", new_string: "a\nb" },
+        result: "ok",
+        doneAt: 1,
+      } as Item,
+      {
+        id: "t2",
+        seq: 2,
+        ts: 0,
+        kind: "tool",
+        toolUseId: "tu2",
+        name: "Write",
+        input: { file_path: "/w/probe.sh", content: "echo hi\n" },
+        result: "ok",
+        doneAt: 2,
+      } as Item,
+      assistantItem(3),
+    ];
+    const { container } = render(<MessageList items={items} />);
+    // 先按工具调用画出来（两个文件），stat 回来之后只剩 a.ts。
+    expect(screen.getByText("已编辑 2 个文件")).toBeInTheDocument();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const card = container.querySelector("[data-changed-files]")!;
+    expect(within(card as HTMLElement).queryByText(/probe\.sh/)).toBeNull();
+    expect(screen.getByText("已编辑 a.ts")).toBeInTheDocument();
   });
 
   it("交付声明单独一张卡，与改动卡上下排", () => {

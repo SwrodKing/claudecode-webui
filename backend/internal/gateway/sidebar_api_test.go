@@ -610,6 +610,61 @@ func TestGitLogOnNonRepoCarriesIssue(t *testing.T) {
 	}
 }
 
+// /api/fs/host-stat 只回工作区外路径还在不在（轮末改动卡剔除已删除文件用）。
+//
+// 边界与 host-read 那组一致：绝对路径 / 挂 authed / 不做围栏。差别是它**不要求普通
+// 文件**（「存在」也包括目录），且不存在回 404（与 /api/fs/stat 同一条判据）。
+func TestFsHostStat(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	dir := t.TempDir()
+	file := filepath.Join(dir, "notes.md")
+	if err := os.WriteFile(file, []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	get := func(path string, authed bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/fs/host-stat?path="+url.QueryEscape(path), nil)
+		if authed {
+			req.Header.Set("Authorization", "Bearer secret")
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	if rec := get(file, false); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("无 token 应 401，实际 %d", rec.Code)
+	}
+	rec := get(file, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Path string `json:"path"`
+		Dir  bool   `json:"dir"`
+		Size int64  `json:"size"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Path != file || body.Dir || body.Size != 2 {
+		t.Fatalf("body = %+v", body)
+	}
+
+	// 目录也算「存在」：只要还在，就不该被改动卡剔掉。
+	if rec := get(dir, true); rec.Code != http.StatusOK {
+		t.Fatalf("目录应 200，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	// 不存在回 404（前端只认这一条判据剔除文件）。
+	if rec := get(filepath.Join(dir, "missing.md"), true); rec.Code != http.StatusNotFound {
+		t.Fatalf("不存在应 404，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	// 相对路径 400：这条接口只收绝对路径，不做 cwd 折算。
+	if rec := get("notes.md", true); rec.Code != http.StatusBadRequest {
+		t.Fatalf("相对路径应 400，实际 %d", rec.Code)
+	}
+}
+
 // 工作区外文件的只读预览（/api/fs/host-read|host-raw|host-blob|host-download|host-office）。
 //
 // 为什么有这一组：思维链里读写的常常是 `/tmp` 下的临时产物，而飞牛文件管理器只认

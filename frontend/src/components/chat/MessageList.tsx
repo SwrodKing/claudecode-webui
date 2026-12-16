@@ -27,6 +27,7 @@ import { IconAlert, IconChevronDown, IconSpark } from "../common/Icons";
 import { useLocale, useT } from "../../lib/i18n";
 import { activeTurnIndex, turnsOf, windowStart, type Turn } from "../../lib/turns";
 import { turnChanges, type TurnChanges } from "../../lib/turnChanges";
+import { useTurnChangesPresent } from "../../lib/useTurnChangesPresent";
 import { turnDeliveries, type TurnDeliveries } from "../../lib/deliveries";
 import {
   buildProcessRows,
@@ -1101,11 +1102,22 @@ export function MessageList({
    *
    * `changedFiles === false`（子代理面板）时**不扫**：卡片本来就不画。
    */
-  const latestChanges = useMemo<TurnChanges | null>(() => {
+  const latestChangesRaw = useMemo<TurnChanges | null>(() => {
     if (!changedFiles) return null;
     const tail = spans[spans.length - 1];
     return tail ? turnChanges(shown.slice(tail.start, tail.end), cwd) : null;
   }, [changedFiles, spans, shown, cwd]);
+  /**
+   * 轮末剔除「写过、但结束时已经不存在」的文件（探针 / 过渡脚本）。
+   *
+   * 数据来自工具入参，所以「写了又 rm」的路径照样在汇总里；卡片又只在尾轮且
+   * `span.finished` 之后画——那一刻磁盘状态就是轮末状态，一次 stat 就能确认。
+   * **只在轮结束时问**：流式进行中 `latestChangesRaw` 每帧都是新对象，逐帧发请求
+   * 没有意义（那时卡片本来也不画，见 `isTail && span.finished`）。
+   * 口径见 `lib/turnChangesPresence`：只有 404 才算已删除，其余一律保留。
+   */
+  const tailFinished = spans[spans.length - 1]?.finished === true;
+  const latestChanges = useTurnChangesPresent(latestChangesRaw, changedFiles && tailFinished);
   /**
    * **最新一轮**的交付文件汇总（`lib/deliveries`）；历史轮不画，也不扫。
    *

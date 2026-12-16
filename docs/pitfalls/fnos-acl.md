@@ -65,13 +65,15 @@
   **再加上只读预览那一组**：`/api/fs/host-read`（文本，1MiB 截断 / 二进制只回元数据）、
   `/api/fs/host-raw`（图片 / PDF，同一份白名单 + `CSP: sandbox`）、`/api/fs/host-blob`
   （Office 字节，同一份扩展名白名单 + 32MB 上限）、`/api/fs/host-download`（attachment）、
-  `/api/fs/host-office`（引擎转 PDF）。它们与工作区内那五条**共用同一段实现**
-  （`writeRawInline` / `serveOfficeBlob` / `serveOfficePDF` / `fsapi.ReadFile`），差别只有
-  「收绝对路径、不做围栏」。**为什么需要它们**：思维链里读写的常常是 `/tmp` 下的临时
-  产物，而**飞牛文件管理器只认存储卷、打不开系统盘上的路径**——把这类文件交给宿主
-  （`openFnosFile`）在 NAS 上等于「点了没反应」，所以改成在右侧栏预览。
-  这组接口的边界只剩三条：**必须是绝对路径**、**必须是普通文件**、**必须挂 `s.authed`**
-  （`files_api.go` 的 `resolveHostFile`）。
+  `/api/fs/host-office`（引擎转 PDF）、`/api/fs/host-stat`（只回「还在不在 + 元数据」，
+  不读内容；**目录也算存在**，不存在回 404——轮末改动卡用它剔除已删除的文件，见
+  `frontend/docs/pitfalls/conversation-flow.md` 规则 42）。它们与工作区内那五条**共用
+  同一段实现**（`writeRawInline` / `serveOfficeBlob` / `serveOfficePDF` / `fsapi.ReadFile`），
+  差别只有「收绝对路径、不做围栏」。**为什么需要它们**：思维链里读写的常常是 `/tmp`
+  下的临时产物，而**飞牛文件管理器只认存储卷、打不开系统盘上的路径**——把这类文件交给
+  宿主（`openFnosFile`）在 NAS 上等于「点了没反应」，所以改成在右侧栏预览。
+  这组接口的边界只剩三条：**必须是绝对路径**、**必须是普通文件**（host-stat 不要求，
+  它只回答「在不在」）、**必须挂 `s.authed`**（`files_api.go` 的 `resolveHostFile`）。
   这些合起来意味着：**TCP 通道（局域网 + 单密码）等于宿主文件系统的探测面**，不是只有
   host-file 一条。服务端无法区分「用户在选择器里挑的路径」与「前端拼出来的绝对路径」，
   所以这层风险的边界只能靠「谁能拿到访问密码」来定，不要在 AGENTS 里把它写成

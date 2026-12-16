@@ -81,6 +81,10 @@ src/
   lib/subagents.ts     从消息流收集子代理（页头计数 / 审批归属，纯函数）
   lib/turns.ts         「轮」的切分与视口所在轮（对话区刻度跳转，纯函数）
   lib/turnChanges.ts   本轮文件改动汇总：文件工具调用 → 改动卡数据（逐文件增删、去重、新建判定，纯函数）
+  lib/turnChangesPresence.ts 改动卡的「还在不在」过滤：轮末 stat 已删除文件并从汇总里剔掉
+                       （只认 404；工作区内 /api/fs/stat、工作区外 /api/fs/host-stat，纯函数）
+  lib/useTurnChangesPresent.ts 上面那份的 React 接线：只在轮结束时问、按文件清单签名去重、
+                       晚到的响应丢弃（见坑库 conversation-flow 规则 42）
   lib/deliveries.ts    本轮交付文件汇总：模型声明的 present_files → 交付卡数据（去重，纯函数）
   lib/bashOutput.ts    Bash 卡输出面板的判据：有没有字节输出 / 行数（看 tool_use_result 字段，
                        不看 CLI 的文案；黑名单判据，见坑库 conversation-flow 规则 43）

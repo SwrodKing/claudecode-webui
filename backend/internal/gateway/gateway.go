@@ -308,6 +308,7 @@ func (s *Server) routes() {
 	// 打不开。四条各自与工作区内的对应接口同一口径（白名单 / 沙箱 / 截断），
 	// 差别只有「路径是绝对路径、不做工作区围栏」——边界靠 authed 兜（见
 	// files_api.go 的 resolveHostFile 与 docs/pitfalls/fnos-acl.md）。
+	s.mux.HandleFunc("GET /api/fs/host-stat", s.authed(s.handleFsHostStat))
 	s.mux.HandleFunc("GET /api/fs/host-read", s.authed(s.handleFsHostRead))
 	s.mux.HandleFunc("GET /api/fs/host-raw", s.authed(s.handleFsHostRaw))
 	s.mux.HandleFunc("GET /api/fs/host-blob", s.authed(s.handleFsHostBlob))

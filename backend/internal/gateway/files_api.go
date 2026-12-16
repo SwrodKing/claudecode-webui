@@ -495,6 +495,36 @@ func resolveHostFile(w http.ResponseWriter, raw string) (string, os.FileInfo, bo
 	return abs, st, true
 }
 
+// handleFsHostStat 只回工作区外路径**在不在**（轮末改动卡用它剔除已删除的文件）。
+//
+// 与 /api/fs/host-read 那组同一条边界：绝对路径 / 挂 `s.authed` / 不做工作区围栏。
+// 但它**不要求是普通文件**——「存在」也包括目录（只是「还在不在」，不回任何内容）。
+//
+// 不存在回 404 而不是 200 + exists:false：调用方（前端改动卡）只需要一条判据，
+// 而 404 与 `/api/fs/stat` 对不存在文件的回答一致（见 files_api.go 的 handleFsStat）。
+func (s *Server) handleFsHostStat(w http.ResponseWriter, r *http.Request) {
+	abs := filepath.Clean(strings.TrimSpace(r.URL.Query().Get("path")))
+	if abs == "" || !filepath.IsAbs(abs) {
+		writeErr(w, "需要绝对路径", http.StatusBadRequest)
+		return
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeErr(w, "文件不存在", http.StatusNotFound)
+			return
+		}
+		writeErr(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, map[string]any{
+		"path":  abs,
+		"dir":   st.IsDir(),
+		"size":  st.Size(),
+		"mtime": st.ModTime().Unix(),
+	})
+}
+
 // handleFsHostRead 返回工作区外文件的文本预览（与 /api/fs/file 同构的 JSON）。
 //
 // 口径与 /api/fs/file 一致：1MiB 截断、二进制只回元数据（见 fsapi.ReadFile）。
