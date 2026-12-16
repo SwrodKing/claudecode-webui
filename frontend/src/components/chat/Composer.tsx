@@ -246,6 +246,8 @@ export function Composer({
   // `files` 一变，预览会自己关掉。
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
+  /** 独立 Web 下弹窗被拦时拿到的飞牛授权页地址（渲染成可点链接）。 */
+  const [fnosAuthUrl, setFnosAuthUrl] = useState("");
   /**
    * 正在上传的附件进度：`附件 id（前端随机 id）→ 已传字节 / 总字节`。
    *
@@ -279,6 +281,7 @@ export function Composer({
   const focusRequest = useAppStore((s) => s.focusRequest);
   const readHostFile = useAppStore((s) => s.readHostFile);
   const channel = useAppStore((s) => s.info?.channel);
+  const trimApp = useAppStore((s) => s.info?.trim_app);
   const switchPermissionModeAndRestart = useAppStore((s) => s.switchPermissionModeAndRestart);
   const mentionRequest = useAppStore((s) => s.mentionRequest);
   const consumeMentionRequest = useAppStore((s) => s.consumeMentionRequest);
@@ -940,7 +943,10 @@ export function Composer({
    */
   const pickFromFnos = async (mention?: MentionToken) => {
     setFileError(null);
+    setFnosAuthUrl("");
     const picked = await pickFnosFiles({
+      appName: trimApp,
+      onNeedClick: setFnosAuthUrl,
       title: t("选择文件", "Choose files"),
       okText: t("选择", "Choose"),
     });
@@ -1045,7 +1051,8 @@ export function Composer({
   }, [focusRequest]);
 
   // 不在飞牛宿主里（独立浏览器 / TCP 直连端口）就别摆一个点了必然报错的入口；
-  // 判定与页头「在飞牛打开工作区」共用 lib/fnos 的同一条规则。
+  // 判定与页头「在飞牛打开工作区」共用 lib/fnos 的同一条规则。独立 Web（挂在飞牛
+  // 网关下）走官方路由授权，所以那种形态也给入口；直连端口（channel=tcp）不给。
   const fnosPickable = canPickFnos({ channel, inHost: fnosHostAvailable() });
 
   // `@` 补全：候选与键盘仲裁都在 useMention 里，这里只把它接到输入框上。
@@ -1358,6 +1365,14 @@ export function Composer({
           </div>
         )}
         {fileError && <p className="mb-1.5 text-[10.5px] text-danger">{fileError}</p>}
+        {fnosAuthUrl && (
+          <p className="mb-1.5 text-[10.5px] leading-relaxed text-muted">
+            {t("已生成飞牛授权页，但浏览器拦下了新窗口：", "The fnOS authorization page is ready, but the browser blocked the popup:")}
+            <a href={fnosAuthUrl} target="_blank" rel="noopener noreferrer" className="font-medium text-brand underline underline-offset-2">
+              {t("点这里打开", "open it here")}
+            </a>
+          </p>
+        )}
         {/*
           用 `HIDDEN_FILE_INPUT`（视觉隐藏）而不是 `hidden` 属性：`hidden` / `display:none`
           会让元素退出可访问性树，**移动端浏览器会因此切断 `click()` 的交互能力**

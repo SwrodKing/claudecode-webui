@@ -4,13 +4,19 @@ import {
   authorizeFnosDir,
   canPickFnos,
   canRevealInFnos,
+  canRouteAuth,
   classifyAuthorizeResult,
   classifyPickResult,
+  classifyRouteAuthResult,
   collapseTopInset,
   folderOf,
   isFnosApp,
   openFnosFile,
+  pickFnosDir,
+  pickFnosFiles,
 } from "./fnos";
+import { AUTH_MESSAGE } from "./fnosAuth";
+import { resetRouteAuthForTests } from "./fnosRouteAuth";
 
 // 宿主 SDK 只在「在飞牛里」时可用，这里替换成假实现，专测 openFnosFile 的
 // 成功 / 回退 / 失败三条路径（真机行为只能在 NAS 上验）。
@@ -18,6 +24,7 @@ const host = vi.hoisted(() => ({
   ready: vi.fn(),
   openFile: vi.fn(),
   openFileManager: vi.fn(),
+  buildAppAuthUrl: vi.fn(),
 }));
 
 vi.mock("@trimjs/web-app", () => ({
@@ -30,6 +37,9 @@ vi.mock("@trimjs/web-app", () => ({
     }
     openFileManager(path: string) {
       return host.openFileManager(path);
+    }
+    buildAppAuthUrl(method: string, params: unknown) {
+      return host.buildAppAuthUrl(method, params);
     }
   },
 }));
@@ -238,5 +248,198 @@ describe("openFnosFile", () => {
     const r = await openFnosFile("b.txt");
     expect(r.ok).toBe(false);
     expect(host.openFile).not.toHaveBeenCalled();
+  });
+});
+
+// ── 独立 Web（挂在飞牛网关下）的路由授权 ──────────────────────────────────
+//
+// 这条通路只在宿主外生效（jsdom 里 window.parent === window）。它需要两件东西：
+// 一个 <base> 前缀（网关前缀，`/app-auth/*` 只在它下面存在）与 window.open 能开窗。
+
+/** 挂一个 <base href="…">：runtimeBase() 读它。 */
+function setBase(href: string) {
+  let el = document.head.querySelector("base");
+  if (!el) {
+    el = document.createElement("base");
+    document.head.appendChild(el);
+  }
+  el.setAttribute("href", href);
+}
+
+describe("classifyRouteAuthResult", () => {
+  it("state 一致且 status=success 才算授权成功", () => {
+    const r = classifyRouteAuthResult({ status: "success", state: "s1", paths: ["/vol1/a"] }, "s1");
+    expect(r).toEqual({ state: "ok", paths: ["/vol1/a"] });
+  });
+
+  // 回调页拿不到发起时的随机串，它只转交：state 对不上就是别的窗口 / 重放 / 伪造。
+  it("state 不一致按失败处理，不能当成成功", () => {
+    const r = classifyRouteAuthResult({ status: "success", state: "other", paths: ["/vol1/a"] }, "s1");
+    expect(r.state).toBe("denied");
+    expect(r.state === "denied" && r.reason).toBe("message");
+  });
+
+  it("取消是 cancel，不是失败报红", () => {
+    expect(classifyRouteAuthResult({ status: "cancel", state: "s1", paths: [] }, "s1")).toEqual({
+      state: "denied",
+      reason: "cancel",
+    });
+    expect(classifyRouteAuthResult({ status: "cancel", error: "access_denied", state: "s1", paths: [] }, "s1")).toEqual({
+      state: "denied",
+      reason: "cancel",
+    });
+  });
+
+  it("飞牛给了错误码就把原文带出来", () => {
+    const r = classifyRouteAuthResult({ status: "error", error: "1000002", state: "s1", paths: [] }, "s1");
+    expect(r).toEqual({ state: "denied", reason: "message", message: "1000002" });
+  });
+});
+
+describe("canRouteAuth", () => {
+  it("有网关前缀才走路由授权", () => {
+    expect(canRouteAuth("/app/ClaudeCode")).toBe(true);
+    // 直连端口（make dev / 局域网直连）打开 /app-auth 必然 404。
+    expect(canRouteAuth("")).toBe(false);
+    expect(canRouteAuth("  ")).toBe(false);
+  });
+});
+
+describe("独立 Web 的路由授权", () => {
+  const openSpy = vi.fn();
+
+  beforeEach(() => {
+    resetRouteAuthForTests();
+    // 前面 openFnosFile 那组把 UA 改成了飞牛 App 的（`inHost()` 因此为真）；
+    // 这一组要测的是「宿主外」那条路，先恢复成普通浏览器。
+    setHostUA("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131");
+    host.buildAppAuthUrl.mockReset();
+    host.buildAppAuthUrl.mockImplementation(async (method: string, params: Record<string, unknown>) => {
+      // 形状对齐真实 SDK（app-auth/<route>?appName=…&state=…&accept=…）：断言靠它。
+      const route = method === "pickUserFile" ? "pick-user-file" : "authorize-user-file";
+      const q = new URLSearchParams({ appName: String(params.appName), state: String(params.state) });
+      if (Array.isArray(params.accept)) q.set("accept", params.accept.join(","));
+      return `http://nas/app-auth/${route}?${q.toString()}`;
+    });
+    openSpy.mockReset();
+    openSpy.mockReturnValue({ closed: false });
+    vi.stubGlobal("open", openSpy);
+    setBase("/app/ClaudeCode/");
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.head.querySelector("base")?.remove();
+    resetRouteAuthForTests();
+  });
+
+  /** 模拟回调页：按发起时那个 state 把结果 postMessage 回来。 */
+  function deliver(result: Record<string, unknown>) {
+    window.dispatchEvent(
+      new MessageEvent("message", { origin: window.location.origin, data: { type: AUTH_MESSAGE, result } }),
+    );
+  }
+
+  it("pickFnosDir：独立 Web 下打开授权页，回调回来得到目录", async () => {
+    const p = pickFnosDir({ appName: "ClaudeCode" });
+    // 等 buildAppAuthUrl / window.open 落定。
+    await vi.waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
+    const url = String(openSpy.mock.calls[0][0]);
+    expect(url).toContain("pick-user-file");
+    expect(url).toContain("appName=ClaudeCode");
+    const state = new URL(url).searchParams.get("state")!;
+    expect(state).not.toBe("");
+
+    deliver({ status: "success", state, method: "pickUserFile", paths: ["/vol1/1000/picked"] });
+    await expect(p).resolves.toEqual({ state: "ok", path: "/vol1/1000/picked" });
+  });
+
+  it("pickFnosDir：回调里没有路径（用户没选）按取消处理", async () => {
+    const p = pickFnosDir({ appName: "ClaudeCode" });
+    await vi.waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
+    const state = new URL(String(openSpy.mock.calls[0][0])).searchParams.get("state")!;
+    deliver({ status: "success", state, method: "pickUserFile", paths: [] });
+    await expect(p).resolves.toEqual({ state: "denied", reason: "cancel" });
+  });
+
+  it("pickFnosDir：state 对不上的回包不能当成授权成功", async () => {
+    const p = pickFnosDir({ appName: "ClaudeCode" });
+    await vi.waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
+    deliver({ status: "success", state: "forged", method: "pickUserFile", paths: ["/vol1/evil"] });
+    // 伪造那条被忽略，等真实回包（或取消）——这里取消掉，证明它没被当成成功。
+    deliver({ status: "cancel", state: new URL(String(openSpy.mock.calls[0][0])).searchParams.get("state")!, paths: [] });
+    await expect(p).resolves.toEqual({ state: "denied", reason: "cancel" });
+  });
+
+  it("authorizeFnosDir：独立 Web 下走 authorizeUserFile 路由授权", async () => {
+    const p = authorizeFnosDir("/vol1/1000/ws", { appName: "ClaudeCode" });
+    await vi.waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
+    const url = new URL(String(openSpy.mock.calls[0][0]));
+    expect(url.pathname).toContain("authorize-user-file");
+    deliver({ status: "success", state: url.searchParams.get("state")!, method: "authorizeUserFile", paths: [] });
+    await expect(p).resolves.toEqual({ state: "ok" });
+  });
+
+  it("pickFnosFiles：独立 Web 下走路由授权，带回多选路径", async () => {
+    const p = pickFnosFiles({ appName: "ClaudeCode", accept: [".md"] });
+    await vi.waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
+    const url = new URL(String(openSpy.mock.calls[0][0]));
+    expect(url.searchParams.get("accept")).toBe(".md");
+    deliver({ status: "success", state: url.searchParams.get("state")!, method: "pickUserFile", paths: ["/a/SKILL.md", "/b/SKILL.md"] });
+    await expect(p).resolves.toEqual({ state: "ok", paths: ["/a/SKILL.md", "/b/SKILL.md"] });
+  });
+
+  // 弹窗被拦（移动端 / 非手势）：不失败，把地址交回调用方渲染成可点链接，
+  // 用户点开之后授权页照样会回调，等待继续有效。
+  it("弹窗被拦时把地址交回调用方，点开后的回调仍能兑现", async () => {
+    openSpy.mockReturnValue(null);
+    const onNeedClick = vi.fn();
+    const p = authorizeFnosDir("/vol1/1000/ws", { appName: "ClaudeCode", onNeedClick });
+    await vi.waitFor(() => expect(onNeedClick).toHaveBeenCalledTimes(1));
+    const url = new URL(String(onNeedClick.mock.calls[0][0]));
+    expect(url.pathname).toContain("authorize-user-file");
+    deliver({ status: "success", state: url.searchParams.get("state")!, method: "authorizeUserFile", paths: [] });
+    await expect(p).resolves.toEqual({ state: "ok" });
+  });
+
+  it("弹窗被拦且调用方没给兜底时按失败返回", async () => {
+    openSpy.mockReturnValue(null);
+    await expect(authorizeFnosDir("/vol1/1000/ws", { appName: "ClaudeCode" })).resolves.toEqual({
+      state: "denied",
+      reason: "message",
+      message: expect.stringContaining("拦截"),
+    });
+  });
+
+  // 直连端口（没有网关前缀）打不开 /app-auth：与以前一样按 skipped 放行。
+  it("没有网关前缀时跳过授权，不打开窗口", async () => {
+    setBase("/");
+    await expect(pickFnosDir({ appName: "ClaudeCode" })).resolves.toEqual({ state: "skipped", reason: "standalone" });
+    await expect(authorizeFnosDir("/vol1/1000/ws", { appName: "ClaudeCode" })).resolves.toEqual({
+      state: "skipped",
+      reason: "standalone",
+    });
+    expect(openSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("canPickFnos 的独立 Web 形态", () => {
+  it("有网关前缀时（独立 Web）也给「从飞牛选择」入口", () => {
+    setBase("/app/ClaudeCode/");
+    try {
+      expect(canPickFnos({ channel: "unix", inHost: false })).toBe(true);
+    } finally {
+      document.head.querySelector("base")?.remove();
+    }
+  });
+
+  it("TCP 直连端口一律不给", () => {
+    expect(canPickFnos({ channel: "tcp", inHost: true, routeAuth: true })).toBe(false);
+    expect(canPickFnos({ channel: "tcp", inHost: true })).toBe(false);
+  });
+
+  it("既不在宿主也没有网关前缀时不给", () => {
+    document.head.querySelector("base")?.remove();
+    expect(canPickFnos({ channel: "unix", inHost: false })).toBe(false);
   });
 });

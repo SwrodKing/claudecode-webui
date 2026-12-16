@@ -73,6 +73,8 @@ src/
   lib/sidebarView.ts   左侧栏视图偏好：分组/排序/归档筛选 + 手动顺序（纯函数 + localStorage）
   lib/workspaceExpand.ts 工作区展开/收起状态（模块级快照 + localStorage，两个侧栏实例共用）
   lib/fnosAuth.ts      飞牛路由授权：回调页路径判定、state、回包解析（纯函数）
+  lib/fnosRouteAuth.ts 路由授权在发起方这一侧的等待（按 state 收 postMessage、盯窗口关闭、
+                       超时），见 docs/pitfalls/workspace-fnos.md 规则 20
   lib/dirs.ts          已授权目录页的受保护路径判定（等于/祖先/子路径，镜像后端）
   lib/ooxml.ts         OOXML 公共件：fflate 解 zip、部位路径归一、rels 解析、按本地名找元素
   lib/xlsx.ts          只读 Excel：共享字符串 / 日期格式 / 内联字符串 → 二维表（自写解析）

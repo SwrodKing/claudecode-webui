@@ -3343,7 +3343,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
     if (!writable) {
       // 写不进去才请飞牛把 ACL 授予应用用户：ACL 没写进去，claude 起来后读写真目录
       // 会被 trim_acl 拒掉（表现为一切都没权限）。
-      const verdict = await authorizeFnosDir(target);
+      // 宿主内走 authorizeUserFile 桥接；独立 Web（挂在飞牛网关下）走路由授权页。
+      const verdict = await authorizeFnosDir(target, { appName: get().info?.trim_app });
       if (verdict.state === "denied") {
         return {
           state: "denied",

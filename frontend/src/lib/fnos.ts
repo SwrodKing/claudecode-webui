@@ -16,9 +16,22 @@
 // 调用方按旧行为继续。理由是本项目也支持脱离飞牛网关直连，硬失败会让那种部署完全
 // 加不了工作区；真实缺 ACL 时的报错仍会在 claude 侧暴露。
 
+// 宿主外（独立浏览器 / 通过飞牛网关打开的独立页）走官方另一条路：路由授权
+// （openAppAuth → 飞牛系统授权页 → redirectUri 回调页 → postMessage 回来），见
+// lib/fnosRouteAuth.ts 与 lib/fnosAuth.ts。它要求页面挂在飞牛网关前缀下
+// （/app-auth/* 只在那里存在），所以直连端口（make dev、局域网直连）仍按 skipped
+// 放行：那种部署加不了 ACL 也不能因此彻底加不了工作区，真实缺 ACL 的报错会在
+// claude 侧暴露。
+
 import type { TrimApp } from "@trimjs/web-app";
+import { authCallbackPath, authStatusOutcome, authSucceeded, newAuthState, type AuthResult } from "./fnosAuth";
+import { awaitRouteAuth } from "./fnosRouteAuth";
+import { runtimeBase } from "./runtime";
 
 type TrimAppModule = typeof import("@trimjs/web-app");
+
+/** 后端 `TRIM_APPNAME` 的默认值（见 config.go）；调用方拿不到 info 时用它。 */
+export const DEFAULT_FNOS_APP_NAME = "ClaudeCode";
 
 /**
  * 等宿主桥接的上限。宿主无应答时 SDK 会先跑 1.5s（宿主探测）+ 5s（扩展宿主探测），
@@ -179,6 +192,13 @@ export function classifyAuthorizeResult(res: AuthorizeResponseLike | null | unde
 export interface FnosPickParams {
   title?: string;
   okText?: string;
+  /** 飞牛里的 appname（`/api/info` 的 `trim_app`）：独立 Web 走路由授权时要用。 */
+  appName?: string;
+  /**
+   * 独立 Web 下弹窗被浏览器拦截时的兜底：把授权页地址交回调用方渲染成可点链接。
+   * 用户点一下之后授权页照样会回调，等待中的结果继续生效。
+   */
+  onNeedClick?: (url: string) => void;
   /**
    * 只允许选择的扩展名（以 `.` 开头，如 `['.md']`）。宿主的文件选择器据此灰掉/隐藏其它类型。
    *
@@ -243,9 +263,24 @@ export function classifyPickPaths(res: AuthorizeResponseLike | null | undefined)
  *
  * 返回的是 NAS 上的绝对路径：图片/PDF 由后端读成附件，其余类型作为路径引用写进
  * 消息，让 claude 自己用 Read 工具读——不做任意宿主文件读取。
+ *
+ * 宿主外（独立 Web，挂在飞牛网关下）走官方路由授权：`openAppAuth("pickUserFile",
+ * { directory: false, accept })`，用户在飞牛授权页挑完文件后由回调页送回结果。
  */
 export async function pickFnosFiles(params: FnosPickParams = {}): Promise<FnosFilesOutcome> {
-  if (!inHost()) return { state: "skipped", reason: "standalone" };
+  if (!inHost()) {
+    const route = await openRouteAuth("pickUserFile", {
+      appName: params.appName || DEFAULT_FNOS_APP_NAME,
+      accept: params.accept,
+      onNeedClick: params.onNeedClick,
+    });
+    if (route.state !== "opened") return route;
+    const result = await route.wait();
+    if (result.state === "ok") {
+      return result.paths.length > 0 ? { state: "ok", paths: result.paths } : { state: "denied", reason: "cancel" };
+    }
+    return result;
+  }
   const sdk = await trimReady();
   if (!sdk) return { state: "skipped", reason: "bridge" };
   try {
@@ -274,13 +309,146 @@ export type FnosAuthOutcome =
   | { state: "skipped"; reason: FnosAuthSkipReason };
 
 /**
+ * 独立 Web（不在宿主里）能不能走路由授权。
+ *
+ * 官方要求路由授权与统一网关一起用：授权页在 `/app-auth/*`、回调页在
+ * `<baseurl>/callback`，两者都只在网关前缀下存在。直连端口（baseurl 为空，
+ * `make dev` / 局域网直连）打开 `/app-auth/…` 必然 404——那种部署直接跳过，
+ * 与以前一样按「没有授权入口」放行，不把用户送到一个死链上。
+ */
+export function canRouteAuth(base: string = runtimeBase()): boolean {
+  return base.trim() !== "";
+}
+
+/** 路由授权的最终结果：授权成功（带被授权的路径）/ 取消 / 报错。 */
+export type FnosRouteAuthResult =
+  | { state: "ok"; paths: string[] }
+  | { state: "denied"; reason: "cancel" }
+  | { state: "denied"; reason: "message"; message: string };
+
+/** `openRouteAuth` 的结局：授权页已打开（`wait` 拿结果），或没法打开。 */
+type RouteAuthOpen =
+  | { state: "opened"; wait: () => Promise<FnosRouteAuthResult> }
+  | { state: "denied"; reason: "cancel" }
+  | { state: "denied"; reason: "message"; message: string }
+  | { state: "skipped"; reason: FnosAuthSkipReason };
+
+/**
+ * 把回调页送回来的 `AuthResult` 折成结果 —— 纯函数，便于单测。
+ *
+ * `state` 必须与发起时那串随机值一致：不一致就是别的窗口 / 重放 / 伪造的回包，
+ * 不能当成授权成功（回调页拿不到那串随机值，它只转交）。
+ */
+export function classifyRouteAuthResult(result: AuthResult, expectedState: string): FnosRouteAuthResult {
+  if (!authSucceeded(result, expectedState)) {
+    if (result.state && result.state !== expectedState) {
+      return { state: "denied", reason: "message", message: "授权结果与本次请求不匹配（state 不一致），请重试。" };
+    }
+    if (authStatusOutcome(result) === "cancel") return { state: "denied", reason: "cancel" };
+    return { state: "denied", reason: "message", message: result.error || "授权没有完成，请重试。" };
+  }
+  return { state: "ok", paths: result.paths };
+}
+
+/**
+ * 打开飞牛的路由授权页（`buildAppAuthUrl` + `window.open`），并在页面里等回调。
+ *
+ * 两条官方方法：
+ *   - `pickUserFile`：让用户挑一个目录并授权（`directory: true`）或文件（`accept`）；
+ *   - `authorizeUserFile`：给一个已知路径申请授权（添加工作区时「应用用户写不进去」
+ *     走的就是它）。
+ *
+ * **先登记等待再开窗**（见 lib/fnosRouteAuth 的注释）：授权页在本地网关上一跳就回来，
+ * 先开窗后挂监听会丢消息。窗口句柄是开窗之后才有的，所以用 `wait.watch(win)` 补挂。
+ *
+ * `onNeedClick` 给「弹窗被拦」时用：浏览器拦下 `window.open` 时（移动端 / 非手势）
+ * 把地址交给调用方渲染成一条可点的链接；用户点了之后授权页照样会回调，我们继续等。
+ * 不传它就按「开不了授权页」直接失败。
+ */
+async function openRouteAuth(
+  method: "pickUserFile" | "authorizeUserFile",
+  params: { appName: string; directory?: boolean; path?: string; accept?: string[]; onNeedClick?: (url: string) => void },
+): Promise<RouteAuthOpen> {
+  if (!canRouteAuth()) return { state: "skipped", reason: "standalone" };
+  const sdk = await sdkInstance();
+  if (!sdk) return { state: "skipped", reason: "bridge" };
+  const state = newAuthState();
+  const wait = awaitRouteAuth(state);
+  let url: string;
+  try {
+    url = await sdk.buildAppAuthUrl(method, {
+      appName: params.appName,
+      ...(params.directory ? { directory: true } : {}),
+      ...(params.accept && params.accept.length > 0 ? { accept: params.accept } : {}),
+      ...(params.path ? { path: params.path } : {}),
+      redirectUri: authCallbackPath(runtimeBase()),
+      state,
+    });
+  } catch (e) {
+    wait.cancel();
+    const message = e instanceof Error ? e.message : String(e);
+    return { state: "denied", reason: "message", message };
+  }
+  // 自己开窗（而不是 sdk.openAppAuth）：它把 `window.open` 的返回值吞掉了，
+  // 而我们得拿句柄盯「用户把授权窗口关了」——关掉不会产生任何回调。
+  let win: Window | null = null;
+  try {
+    win = window.open(url, "_blank", "width=750,height=630");
+  } catch {
+    win = null;
+  }
+  if (!win) {
+    if (params.onNeedClick) {
+      params.onNeedClick(url);
+    } else {
+      wait.cancel();
+      return {
+        state: "denied",
+        reason: "message",
+        message: "浏览器拦截了新窗口，无法打开飞牛授权页；请允许本页弹窗后重试。",
+      };
+    }
+  } else {
+    wait.watch(win);
+  }
+  return {
+    state: "opened",
+    wait: async () => {
+      const r = await wait.result;
+      if (r.status === "result") return classifyRouteAuthResult(r.result, state);
+      if (r.status === "timeout") {
+        return { state: "denied", reason: "message", message: "等待飞牛授权超时，请重试。" };
+      }
+      // closed / cancelled：用户把授权窗口关掉了（没确认）。
+      return { state: "denied", reason: "cancel" };
+    },
+  };
+}
+
+/**
  * 请飞牛把 path 的 ACL 授予本应用用户。
  *
- * 返回 skipped 表示当前页面没有宿主桥接（不是飞牛桌面/App 内），调用方按旧行为
- * 继续登记目录即可；返回 denied 表示用户取消或宿主报错，必须停下来。
+ * 宿主内（桌面微应用 iframe / App WebView）：宿主桥接 `authorizeUserFile(path)`。
+ * 宿主外（独立 Web，挂在飞牛网关下）：走路由授权页（`authorizeUserFile` 方法），
+ * 用户确认后回调页把结果送回来。返回 skipped 表示这条路走不通（直连端口 / 宿主桥接
+ * 不可用），调用方按旧行为继续登记目录即可；返回 denied 表示用户取消或飞牛报错，
+ * 必须停下来。
  */
-export async function authorizeFnosDir(path: string): Promise<FnosAuthOutcome> {
-  if (!inHost()) return { state: "skipped", reason: "standalone" };
+export async function authorizeFnosDir(
+  path: string,
+  opts: { appName?: string; onNeedClick?: (url: string) => void } = {},
+): Promise<FnosAuthOutcome> {
+  if (!inHost()) {
+    const route = await openRouteAuth("authorizeUserFile", {
+      appName: opts.appName || DEFAULT_FNOS_APP_NAME,
+      path,
+      onNeedClick: opts.onNeedClick,
+    });
+    if (route.state !== "opened") return route;
+    const result = await route.wait();
+    if (result.state === "ok") return { state: "ok" };
+    return result;
+  }
   const sdk = await trimReady();
   if (!sdk) return { state: "skipped", reason: "bridge" };
   try {
@@ -298,9 +466,24 @@ export async function authorizeFnosDir(path: string): Promise<FnosAuthOutcome> {
  * 挑选即授权。返回后调用方把选择器落到该目录上（`WorkspaceDialog` 里是进目录浏览），
  * 真正登记工作区由用户自己点「添加」——那时 `POST /api/fs/access` 探测已经通过，
  * 不会再弹第二次确认框。
+ *
+ * 宿主外（独立 Web，挂在飞牛网关下）走官方路由授权：`openAppAuth("pickUserFile",
+ * { directory: true })` 打开飞牛授权页，用户在那边选完目录、确认后由回调页送回路径。
  */
 export async function pickFnosDir(params: FnosPickParams = {}): Promise<FnosPickOutcome> {
-  if (!inHost()) return { state: "skipped", reason: "standalone" };
+  if (!inHost()) {
+    const route = await openRouteAuth("pickUserFile", {
+      appName: params.appName || DEFAULT_FNOS_APP_NAME,
+      directory: true,
+      onNeedClick: params.onNeedClick,
+    });
+    if (route.state !== "opened") return route;
+    const result = await route.wait();
+    if (result.state !== "ok") return result;
+    // 目录授权只支持单选：取第一条路径，空列表按「用户什么都没选」处理。
+    const path = result.paths.find((p) => p.trim() !== "");
+    return path ? { state: "ok", path } : { state: "denied", reason: "cancel" };
+  }
   const sdk = await trimReady();
   if (!sdk) return { state: "skipped", reason: "bridge" };
   try {
@@ -339,26 +522,29 @@ export function fnosHostAvailable(): boolean {
 }
 
 /**
- * 飞牛选择器入口要不要出现 —— 纯函数（`@` 菜单里的「从飞牛选择」用它）。
+ * 「从飞牛选择」入口要不要出现 —— 纯函数（`@` 菜单 / 输入框 `+` 菜单 / 技能导入用它）。
  *
- * 两条缺一不可：
- *   - 页面确实在宿主里（桌面 iframe / App WebView），否则桥接根本不存在；
- *   - 当前不是 TCP 直连端口通道：那条路上页面开在普通浏览器里，本来就没有宿主，
- *     而 `fnosHostAvailable` 只回答「页面结构像不像宿主」，端口访问必须单独挡一次。
+ * 两条通路二选一，缺一条就摆不出入口：
+ *   - 宿主内（桌面 iframe / App WebView）：宿主桥接的 `pickUserFile`；
+ *   - 独立 Web（挂在飞牛网关下，`routeAuth` 默认为真）：官方路由授权 `openAppAuth`。
+ *
+ * TCP 直连端口一律不给：那条路上既没有宿主，也没有网关前缀（`/app-auth/*` 不存在）。
  *
  * 摆一个点了就报「当前不在飞牛宿主中」的入口，比不摆更糟：用户会以为功能坏了。
  */
-export function canPickFnos(opts: { channel?: string | null; inHost: boolean }): boolean {
-  return opts.inHost && opts.channel !== "tcp";
+export function canPickFnos(opts: { channel?: string | null; inHost: boolean; routeAuth?: boolean }): boolean {
+  if (opts.channel === "tcp") return false;
+  return opts.inHost || (opts.routeAuth ?? canRouteAuth());
 }
 
 /**
  * 顶部「在飞牛打开工作区」按钮要不要出现 —— 纯函数。
  *
- * 在 `canPickFnos` 的基础上再加一条：必须有工作区路径（新对话页可能还没选目录）。
+ * 在 `canPickFnos` 的基础上再加两条：必须有工作区路径（新对话页可能还没选目录），
+ * 且**必须真在宿主里**——`openFileManager` 是宿主能力，没有路由授权版本。
  */
 export function canRevealInFnos(opts: { path: string; channel?: string | null; inHost: boolean }): boolean {
-  return canPickFnos(opts) && opts.path.trim() !== "";
+  return opts.inHost && opts.channel !== "tcp" && opts.path.trim() !== "";
 }
 
 /** 在飞牛里看文件/文件夹详情（宿主能力，App 需要 appApi >= v1.0）。 */

@@ -8,7 +8,7 @@ import { useDirsStore } from "../../store/useDirsStore";
 const authorizeFnosDir = vi.fn();
 const pickFnosDir = vi.fn();
 vi.mock("../../lib/fnos", () => ({
-  authorizeFnosDir: (path: string) => authorizeFnosDir(path),
+  authorizeFnosDir: (path: string, opts?: unknown) => authorizeFnosDir(path, opts),
   pickFnosDir: (params: unknown) => pickFnosDir(params),
 }));
 
@@ -113,7 +113,7 @@ describe("WorkspaceDialog", () => {
 
     // 全量跑时 jsdom worker 很挤，默认 1s 的 waitFor 偶尔不够（探测失败 → 授权 → 登记
     // 是一条异步链），放宽到 3s，避免把调度延迟当成失败。
-    await waitFor(() => expect(authorizeFnosDir).toHaveBeenCalledWith("/vol1/1000/demo"), { timeout: 3000 });
+    await waitFor(() => expect(authorizeFnosDir).toHaveBeenCalledWith("/vol1/1000/demo", expect.anything()), { timeout: 3000 });
     await waitFor(() => expect(addWorkspace).toHaveBeenCalledWith("/vol1/1000/demo"), { timeout: 3000 });
   });
 
@@ -179,6 +179,43 @@ describe("WorkspaceDialog", () => {
     });
 
     expect(await screen.findByText(/无法打开飞牛目录选择器/)).toBeInTheDocument();
+    expect(addWorkspace).not.toHaveBeenCalled();
+  });
+
+  // 独立 Web（挂在飞牛网关下）走官方路由授权：把 appName 与「弹窗被拦时的兜底」
+  // 一起交给 lib/fnos；弹窗被拦时把授权页地址渲染成一条真可点的链接。
+  it("「选择飞牛目录」把 appName 与兜底回调传给 lib，弹窗被拦时渲染可点链接", async () => {
+    useAppStore.setState({ info: { trim_app: "ClaudeCode" } as never });
+    pickFnosDir.mockImplementation(async (params: { onNeedClick?: (url: string) => void }) => {
+      params.onNeedClick?.("http://nas/app-auth/pick-user-file?state=x");
+      return { state: "denied", reason: "cancel" };
+    });
+    await openDialog();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /选择飞牛目录/ }));
+    });
+
+    const link = await screen.findByRole("link", { name: /点这里打开飞牛授权页/ });
+    expect(link).toHaveAttribute("href", "http://nas/app-auth/pick-user-file?state=x");
+    expect(link).toHaveAttribute("target", "_blank");
+    const arg = pickFnosDir.mock.calls[0][0] as { appName?: string; onNeedClick?: unknown };
+    expect(arg.appName).toBe("ClaudeCode");
+    expect(typeof arg.onNeedClick).toBe("function");
+  });
+
+  it("「添加」把 appName 与兜底回调传给 authorizeFnosDir，弹窗被拦时渲染可点链接", async () => {
+    useAppStore.setState({ info: { trim_app: "ClaudeCode" } as never });
+    authorizeFnosDir.mockImplementation(async (_path: string, opts?: { onNeedClick?: (url: string) => void }) => {
+      opts?.onNeedClick?.("http://nas/app-auth/authorize-user-file?state=y");
+      return { state: "denied", reason: "cancel" };
+    });
+    await openDialog();
+
+    await submit();
+
+    const link = await screen.findByRole("link", { name: /点这里打开飞牛授权页/ });
+    expect(link).toHaveAttribute("href", "http://nas/app-auth/authorize-user-file?state=y");
     expect(addWorkspace).not.toHaveBeenCalled();
   });
 

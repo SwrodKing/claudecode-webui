@@ -97,6 +97,23 @@
 - **添加只能由用户确认**：宿主内 `pickUserFile({directory:true})`（选完即授权）；
   宿主外（独立浏览器）`openAppAuth("pickUserFile", {appName, redirectUri, state})` 打开飞牛
   授权页。**不做 App 版本分流**（那是 dsh 的事）。
+- **宿主外的授权不止「设置 → 目录」一条路**：添加工作区弹窗的「选择飞牛目录」、
+  「添加」时补 ACL（`authorizeUserFile`）、输入框「从飞牛选择」（`pickUserFile` 选文件）
+  在独立 Web 下同样走官方路由授权（`lib/fnos.ts` 的 `openRouteAuth`）——统一网关下
+  `/app-auth/*` 与回调页都存在，所以宿主外不再是「点了就报不在宿主中」。
+  判定入口 `canPickFnos({ channel, inHost, routeAuth })`：**TCP 直连端口（channel=tcp）
+  一律不给**（没有网关前缀，`/app-auth/*` 必然 404），宿主内或独立 Web（有 baseurl）才给。
+  「在飞牛打开工作区」`canRevealInFnos` 仍只认宿主内：`openFileManager` 没有路由授权版本。
+- **路由授权在发起方这一侧的等待**（`lib/fnosRouteAuth.ts`）：按 `state` 登记等待 →
+  `buildAppAuthUrl` + `window.open`（自己开窗拿句柄，SDK 的 `openAppAuth` 把返回值吞了）→
+  收同源 postMessage → 比对 state。**先登记等待再开窗**（授权页在本地网关上一跳就回来，
+  反过来会丢消息）。**盯窗口句柄 `win.closed`**：用户关掉授权窗口不会产生任何回调，
+  不盯就挂满 5 分钟超时；关掉后再宽限 800ms 收尾（回调页是先 postMessage 再 close）。
+- **弹窗被拦（移动端 / 非手势）要给可点链接**：`onNeedClick(url)` 把地址交回调用方渲染成
+  `<a target="_blank">`，用户点那一下就是真手势；等待本身不受影响，授权页照样回调。
+  不要在这种情况下直接报失败——「点了没反应」和「给一条链接」差一次点击，但后者能用。
+  发起时机（点击「添加」时先 `probeDir` 再授权）已经不在用户手势里，Chrome 5 秒激活窗口
+  内通常还能开窗，Safari / 移动端多半被拦，所以兜底链接是必需的。
 - **宿主外必须有回调页**：`redirectUri` = `<baseurl>/callback`。它走 SPA 回退但**不挂应用壳层**
   （`main.tsx` 用 `isAuthCallbackPath` 分流，见 `AuthCallbackPage`）：不经过令牌门、不建 WS，
   只把结果 postMessage 给原页面并关闭自己。

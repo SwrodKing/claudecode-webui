@@ -42,6 +42,9 @@ export function WorkspaceDialog({ open, onClose }: Props) {
   const [loading, setLoading] = useState(false);
   const [authorizing, setAuthorizing] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  /** 独立 Web 下弹窗被拦时拿到的授权页地址：渲染成可点链接（用户点一下就是手势）。 */
+  const [authUrl, setAuthUrl] = useState("");
+  const trimApp = useAppStore((s) => s.info?.trim_app);
 
   // 目录浏览的请求序号：用户连点几个目录时，先发的请求可能后回来，
   // 把列表覆盖成他已经离开的那个目录。
@@ -116,6 +119,7 @@ export function WorkspaceDialog({ open, onClose }: Props) {
   const submit = async () => {
     if (!target) return;
     setErr(null);
+    setAuthUrl("");
     setAuthorizing(true);
     try {
       if (await dirReady(target)) {
@@ -124,7 +128,9 @@ export function WorkspaceDialog({ open, onClose }: Props) {
       }
       // 写不进去才请飞牛把该目录的 ACL 授予应用用户：ACL 没写进去，
       // claude 起来后读写真目录会被 trim_acl 拒掉（表现为一切都没权限）。
-      const verdict = await authorizeFnosDir(target);
+      // 宿主内走 authorizeUserFile 桥接；独立 Web（挂在飞牛网关下）走路由授权页，
+      // 需要 `trim_app` 这个 appname。
+      const verdict = await authorizeFnosDir(target, { appName: trimApp, onNeedClick: setAuthUrl });
       if (verdict.state === "denied") {
         setErr(
           verdict.reason === "cancel"
@@ -149,11 +155,15 @@ export function WorkspaceDialog({ open, onClose }: Props) {
   // 「选择飞牛目录」：用户自己挑，挑完即授权（飞牛选择器本身就是授权入口）。
   // 挑完只在弹窗里进入该目录，登记工作区交给用户再点「添加」——那时探测已经能写，
   // 不会再弹第二次确认；用户也可以挑完先看看里面有什么再决定。
+  // 宿主外（独立 Web）走飞牛路由授权页，结果由回调页 postMessage 送回来。
   const pickFnos = async () => {
     setErr(null);
+    setAuthUrl("");
     setAuthorizing(true);
     try {
       const picked = await pickFnosDir({
+        appName: trimApp,
+        onNeedClick: setAuthUrl,
         title: t("选择工作区目录", "Choose a workspace directory"),
         // 挑完只是进到这个目录，真正登记要回到弹窗点「添加」，按钮文案别误导。
         okText: t("选择", "Choose"),
@@ -266,6 +276,17 @@ export function WorkspaceDialog({ open, onClose }: Props) {
         </form>
 
         {err && <p className="mt-2 rounded-lg bg-rose-50 px-2.5 py-1.5 text-[11px] text-danger dark:bg-rose-950/30">{err}</p>}
+        {/* 独立 Web 下浏览器拦下了授权窗口：给一条真的可点链接（用户点一下就是手势）。
+            点开之后授权页会跳回回调页，结果经 postMessage 送回，等待中的请求继续生效。 */}
+        {authUrl && (
+          <p className="mt-2 text-[11px] leading-relaxed text-muted">
+            {t("已生成飞牛授权页，但浏览器拦下了新窗口：", "The fnOS authorization page is ready, but the browser blocked the popup:")}
+            <a href={authUrl} target="_blank" rel="noopener noreferrer" className="font-medium text-brand underline underline-offset-2">
+              {t("点这里打开飞牛授权页", "open it here")}
+            </a>
+            {t("，确认后会自动继续。", " — it will continue once you confirm.")}
+          </p>
+        )}
       </div>
 
       <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto px-2 py-2">

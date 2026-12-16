@@ -9,6 +9,12 @@
     后端 `trim.file.*` 只能查/删，不能授权），授权被取消/报错就不许登记工作区；探测
     本身失败按未授权处理，拿不到宿主（直连端口、`make dev`）才降级放行。
     不做版本分流：不按飞牛 App / 系统版本换通路。
+    **独立 Web（挂在飞牛网关下、不在宿主里）不是死路**：`lib/fnos.ts` 的 `openRouteAuth`
+    走官方路由授权（`buildAppAuthUrl` + 自己 `window.open` 拿句柄 → 回调页 postMessage →
+    按 state 兑现，见 `lib/fnosRouteAuth.ts`）。三条入口都接上了：`pickFnosDir`（选目录）、
+    `authorizeFnosDir`（补 ACL）、`pickFnosFiles`（选文件）。**弹窗被拦时用 `onNeedClick`
+    把地址交回调用方渲染成 `<a target="_blank">`**（弹窗拦截只看手势，异步链路里多半被拦）。
+    直连端口（没有网关前缀，`/app-auth/*` 必然 404）才按 `skipped` 放行。
     「选择飞牛目录」是 `pickUserFile`（挑选即授权）：挑完只在弹窗里进入该目录，
     不自动登记 / 关弹窗 / 进新对话，登记仍由用户点「添加」；「新建文件夹」
     走 `mkdirDir` → `POST /api/fs/mkdir`。工作区行的「更多」菜单只有重命名 / 在文件夹显示 /

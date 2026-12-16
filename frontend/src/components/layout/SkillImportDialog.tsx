@@ -20,6 +20,7 @@ import {
   type ImportDraft,
 } from "../../lib/skillsImport";
 import { workspaceOptions } from "../../lib/workspaceTarget";
+import { useAppStore } from "../../store/useAppStore";
 import { useSkillsStore } from "../../store/useSkillsStore";
 import { HIDDEN_FILE_INPUT, acceptForPlatform, isAndroidPlatform } from "../../lib/platform";
 import type { SkillImportResult, SkillScope, WorkspaceEntry } from "../../transport/types";
@@ -64,6 +65,9 @@ export function SkillImportDialog({ open, onClose, target, onTargetChange, exist
   const [items, setItems] = useState<ImportDraft[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** 独立 Web 下弹窗被拦时拿到的飞牛授权页地址（渲染成可点链接）。 */
+  const [fnosAuthUrl, setFnosAuthUrl] = useState("");
+  const trimApp = useAppStore((s) => s.info?.trim_app);
   const fileRef = useRef<HTMLInputElement>(null);
   const dirRef = useRef<HTMLInputElement>(null);
   /**
@@ -142,8 +146,14 @@ export function SkillImportDialog({ open, onClose, target, onTargetChange, exist
 
   const addFromFnos = async () => {
     setError(null);
+    setFnosAuthUrl("");
     // 让选择器只列 markdown：技能只可能是 .md，混进图片/压缩包没有任何意义。
-    const res = await pickFnosFiles({ title: t("选择 SKILL.md", "Pick SKILL.md"), accept: [".md", ".markdown"] });
+    const res = await pickFnosFiles({
+      appName: trimApp,
+      onNeedClick: setFnosAuthUrl,
+      title: t("选择 SKILL.md", "Pick SKILL.md"),
+      accept: [".md", ".markdown"],
+    });
     if (res.state === "skipped") {
       setError(
         res.reason === "standalone"
@@ -341,6 +351,14 @@ export function SkillImportDialog({ open, onClose, target, onTargetChange, exist
             <IconAlert size={13} className="mt-0.5 shrink-0" />
             <span className="min-w-0 break-words">{error}</span>
           </div>
+        )}
+        {fnosAuthUrl && (
+          <p className="text-[11px] leading-relaxed text-muted">
+            {t("已生成飞牛授权页，但浏览器拦下了新窗口：", "The fnOS authorization page is ready, but the browser blocked the popup:")}
+            <a href={fnosAuthUrl} target="_blank" rel="noopener noreferrer" className="font-medium text-brand underline underline-offset-2">
+              {t("点这里打开", "open it here")}
+            </a>
+          </p>
         )}
 
         {items.length > 0 && (
