@@ -82,7 +82,7 @@ export function GitErrorBar({ message, issue, onDismiss }: Props) {
             {t("Git 原始输出", "Raw Git output")}
           </button>
           {detailOpen && (
-            <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-danger/[0.06] px-1.5 py-1 font-mono text-[10px] text-danger/85 [overflow-wrap:anywhere]">
+            <pre className="thin-scroll mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-danger/[0.06] px-1.5 py-1 font-mono text-[10px] text-danger/85 [overflow-wrap:anywhere]">
               {message}
             </pre>
           )}

@@ -31,7 +31,7 @@ export function ToolSourceBlock({ label, code, lang }: { label: string; code: st
         lang={lang}
         banner={false}
         // 自带框：与下面的结果块各自成一个方块（裸贴会让几段内容连成一串散字）。
-        preClassName="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary"
+        preClassName="max-h-60 thin-scroll overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary"
       />
     </div>
   );
@@ -78,7 +78,7 @@ export function ToolResultBlock({
   const body =
     content ?? (
       <pre
-        className={`max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary leading-relaxed ${
+        className={`-mr-3 max-h-80 thin-scroll overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] pr-3 font-mono chat-secondary leading-relaxed ${
           item.isError ? "text-danger" : "text-ink-2"
         }`}
       >
@@ -111,7 +111,7 @@ export function ToolUnknownBlock({ json }: { json: string }) {
         lang="json"
         banner={false}
         frame={false}
-        preClassName="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary"
+        preClassName="-mr-3 max-h-60 thin-scroll overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] pr-3 font-mono chat-secondary"
       />
     </Collapsible>
   );

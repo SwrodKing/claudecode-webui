@@ -73,7 +73,7 @@ export function BashBody({ item }: Props) {
             actions={<CopyCodeButton text={item.result} label={t("复制输出", "Copy output")} />}
           >
             <pre
-              className={`max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary leading-relaxed ${
+              className={`-mr-3 max-h-80 thin-scroll overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] pr-3 font-mono chat-secondary leading-relaxed ${
                 item.isError ? "text-danger" : "text-ink-2"
               }`}
             >

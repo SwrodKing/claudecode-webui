@@ -69,7 +69,7 @@ export function WakeRow({ item }: { item: WakeItem }) {
           <p className="mb-1 chat-caption text-faint">
             {t("这条通知唤醒了本轮，下面是它的原文。", "This notification woke the turn; the original text is below.")}
           </p>
-          <pre className="dsh-scroll max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-caption leading-relaxed text-ink-2">
+          <pre className="-mr-3 thin-scroll max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] pr-3 font-mono chat-caption leading-relaxed text-ink-2">
             {item.text}
           </pre>
         </div>

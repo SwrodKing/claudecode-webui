@@ -490,7 +490,7 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null, trailin
         // 表格这里是**内层**横向滚动：宽表有列对齐语义，逐格折行会把表读坏。
         // 外层消息区已经 `overflow-x-hidden`，所以滚动只发生在这张表自己的容器里。
         <div key={key}>
-          <div className="max-w-full overflow-x-auto">
+          <div className="thin-scroll max-w-full overflow-x-auto">
             <table className="chat-sub min-w-full border-collapse">
               <thead>
                 <tr>

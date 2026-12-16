@@ -51,7 +51,7 @@ export function ResultBar({ item }: { item: ResultItem }) {
         (isApiErrorText(item.text) ? (
           <ApiErrorCard text={item.text} />
         ) : (
-          <pre className="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 font-mono chat-secondary leading-relaxed text-danger dark:border-rose-900/60 dark:bg-rose-950/30">
+          <pre className="max-h-60 thin-scroll overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 font-mono chat-secondary leading-relaxed text-danger dark:border-rose-900/60 dark:bg-rose-950/30">
             {item.text}
           </pre>
         ))}

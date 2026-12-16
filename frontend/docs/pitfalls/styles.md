@@ -118,6 +118,18 @@
     色相。**别把 token 色相也一起改绿**——那会退化成整行一个颜色，`curl` 又看不出来了。
     钩子（`useHighlighted`）在 `CommandSource` 里无条件调用、`plain` 只是传参，不能写成
     条件调用（React hooks 规则）。
+  - **滚动条的标准属性与 webkit 伪元素是互斥的**（`styles.css` 的 `.dsh-scroll` /
+    `.code-scroll` / `.cmd-scroll` / `.thin-scroll`）：只要写了 `scrollbar-width` 或
+    `scrollbar-color`，Chrome 121+ 就**整体忽略** `::-webkit-scrollbar`，退回平台自带的
+    thin 滚动条——带 ▲▼ 箭头、**压在内容上面不占位**，抓取结果右侧那条正好盖住代码块
+    的右边框与复制按钮（截图复现过）。所以标准属性必须关在
+    `@supports not selector(::-webkit-scrollbar)` 里（只给 Firefox），Chrome 里让
+    `::-webkit-scrollbar` 的 8px 占位滚动条生效（实测：写了标准属性时 `clientWidth`
+    没少、滚动条画在内容上；只留伪元素时让出 8px 槽位）。
+  - **`.thin-scroll` 不给 `overscroll-behavior: contain`**：限高块（`max-h-80`）里内容
+    常常很短，`contain` 会截断滚轮链（实测 Chromium：短内容上滚一下外层 `scrollTop`
+    恒为 0），鼠标停在一小段 `pre` 上就滚不动对话。它只负责画那条 8px 占位滚动条，
+    滚轮照旧交给浏览器。`.dsh-scroll` 是纵向滚动容器（侧栏 / 消息区），`contain` 留着。
   - 复制按钮（`CopyCodeButton`）现在**只有一种色调**：以前分 `dark` / `plain` 两档是因为代码块
     底色写死深色；跟随主题之后，固定的浅色图标在浅色底上等于看不见。
 - 移动端优先：侧边栏在 `md` 以下变成抽屉；输入框用 `max-h` 限制高度；
@@ -125,6 +137,16 @@
   那几处读 `--ccweb-safe-bottom`，`md` 以上会被 `RightSidebar` 清零（见
   `ui-motion-settings.md` 的 10.1）。
 - 长输出必须折叠或限高（`max-h-80 overflow-auto`），否则会毁掉滚动体验。
+  **限高块一律带 `thin-scroll`**（8px 占位滚动条，见上面那条）：裸的
+  `overflow-auto` 在 Chrome 里就是一条压在内容上的 overlay 滚动条，文字右边缘会被
+  滑块横穿。搜索结果的列表同理，并且**整张列表包一个框、内部滚动**
+  （`WebCard` 的 `SearchBody`：引擎 / 降级原因留在框头不滚，下面 `max-h-80` 滚）。
+  - **嵌在带右内边距的卡片里时，滚动槽要贴到卡片右边框**：滚动容器
+    （`Collapsible` 正文是 `px-3`、`PANEL_BOX` 是 `px-3`、弹窗 body 是 `px-4`）里的
+    `thin-scroll` 只占**自己**的右缘，滚动条会离边框一截（截图复现过：滑块缩在
+    卡片内侧 12px+）。用 `-mr-3 pr-3`（弹窗 `px-4` 那几处 `-mr-4 pr-4`）把滚动槽
+    外扩到边框、内容用等量 `pr-*` 推回原位。**自带边框的**滚动块（`CodeBlock` 的
+    `frame`、`ToolSourceBlock`）不加——它的槽本来就贴着自家边框。
 - **长对话只渲染最近一批**（`MessageList`）：默认 80 条，顶部按钮按批展开，
   展开时用「距底部距离」锚住视口（否则会跳一下）。按钮文字恒为**「加载更多」**，
   **不写条数**：这一页翻开多少条要看窗口与后端分页——本地那一级是 `VISIBLE_STEP`，

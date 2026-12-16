@@ -90,7 +90,7 @@ function PartView({ part }: { part: InputPart }) {
     case "plan":
       // 计划常常几十上百行：限高 + 内部滚动（外层卡片也限高，两层都写才不会撑破）。
       return (
-        <div className={`dsh-scroll max-h-60 overflow-y-auto p-3 ${skin.box}`}>
+        <div className={`thin-scroll max-h-60 overflow-y-auto p-3 ${skin.box}`}>
           <Markdown text={part.markdown} />
         </div>
       );
@@ -137,7 +137,7 @@ function PartView({ part }: { part: InputPart }) {
             lang={part.lang}
             banner={false}
             frame={false}
-            preClassName={`mt-1 max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] p-2.5 text-[11px] leading-relaxed ${skin.box} text-ink-2`}
+            preClassName={`mt-1 max-h-60 thin-scroll overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] p-2.5 text-[11px] leading-relaxed ${skin.box} text-ink-2`}
           />
         </div>
       );
@@ -164,7 +164,7 @@ function PartView({ part }: { part: InputPart }) {
       return (
         <div>
           <PartLabel text={part.label} />
-          <pre className={`mt-1 max-h-40 overflow-auto p-2.5 font-mono text-[11px] leading-relaxed text-ink-2 ${skin.box}`}>
+          <pre className={`mt-1 max-h-40 thin-scroll overflow-auto p-2.5 font-mono text-[11px] leading-relaxed text-ink-2 ${skin.box}`}>
             {part.json}
           </pre>
         </div>
@@ -221,7 +221,7 @@ function DiffView({ label, diff }: { label: string; diff: DiffResult }) {
         {counts && <span className="text-[10.5px] text-faint">{counts}</span>}
       </div>
       {diff.lines.length > 0 ? (
-        <div className={`mt-1 max-h-60 overflow-auto py-1 font-mono text-[11px] leading-[1.6] ${skin.box}`}>
+        <div className={`mt-1 max-h-60 thin-scroll overflow-auto py-1 font-mono text-[11px] leading-[1.6] ${skin.box}`}>
           {diff.lines.map((l, i) => (
             <div key={i} className={`flex ${tone[l.type]}`}>
               <span className="w-6 shrink-0 select-none text-center opacity-60">

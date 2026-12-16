@@ -116,7 +116,7 @@ export function AskQuestionBody({ item }: { item: ToolItem }) {
           title={t("原始结果", "Raw result")}
           summary={(item.result.split("\n").find((line) => line.trim()) ?? "").slice(0, 60)}
         >
-          <pre className="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-tertiary leading-relaxed text-ink-2">
+          <pre className="-mr-3 max-h-60 thin-scroll overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] pr-3 font-mono chat-tertiary leading-relaxed text-ink-2">
             {item.result}
           </pre>
         </Collapsible>

@@ -93,7 +93,7 @@ export function MentionMenu({
         </div>
       )}
 
-      <ul className="max-h-56 overflow-y-auto p-1" aria-label={t("文件引用候选", "File reference candidates")}>
+      <ul className="thin-scroll max-h-56 overflow-y-auto p-1" aria-label={t("文件引用候选", "File reference candidates")}>
         {!loading && noFiles && (
           <li className="px-2 py-1.5 text-[11px] text-faint">{t("没有匹配的文件", "No matching files")}</li>
         )}

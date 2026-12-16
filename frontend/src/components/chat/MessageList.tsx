@@ -315,7 +315,7 @@ const MessageRow = memo(function MessageRow({
           // 原始载荷（`title`）只给悬停看：像 Stop hook 的 zod 报错那种几十行 JSON，
           // 摊在正文里读不懂、还把对话撑满，但排查时又确实要看。
           title={item.title}
-          className="overflow-x-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl border border-line bg-panel px-3 py-2 font-mono chat-tertiary leading-relaxed text-muted"
+          className="thin-scroll overflow-x-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-xl border border-line bg-panel px-3 py-2 font-mono chat-tertiary leading-relaxed text-muted"
         >
           {item.text}
         </pre>

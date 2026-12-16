@@ -93,6 +93,23 @@ describe("联网搜索卡片", () => {
     const { container } = render(withCwd(<ToolCardHost item={tool(WEB_SEARCH_TOOL, { query: "不存在" }, { result })} />));
     expect(container.textContent).toContain("可以换个说法");
   });
+
+  // 十条结果一张卡就一屏多：整张列表要包在一个框里、内部限高滚动，不能把后面的正文
+  // 全推走；也不带 `.dsh-scroll`（限高块常很短，`contain` 会截断滚轮链）。
+  it("结果列表包在框里并内部滚动（框头不随内容滚）", () => {
+    const { container } = render(
+      withCwd(<ToolCardHost item={tool(WEB_SEARCH_TOOL, { query: "国际新闻" }, { result: SEARCH_RESULT })} />),
+    );
+    const list = container.querySelector("ul") as HTMLElement;
+    expect(list.className).toContain("max-h-80");
+    expect(list.className).toContain("overflow-y-auto");
+    expect(list.className).toContain("thin-scroll");
+    // 引擎那一行在滚动区外面：滚下去还看得见用的是谁、截断了几条。
+    const engine = screen.getByText("DuckDuckGo");
+    expect(list.contains(engine)).toBe(false);
+    // 每个条目的框去掉了：外面已经有框，里面再套一层就成了盒子里的盒子。
+    expect(list.contains(screen.getByText("今天全世界都在看的新闻"))).toBe(true);
+  });
 });
 
 describe("网页抓取卡片", () => {

@@ -112,7 +112,7 @@ function InjectBody({ item, sessionId }: { item: InjectItem; sessionId?: string 
 
           限高从 141px 提到 280px：141 是按 10.5px 等宽正文定的（约 8 行），换成 11.5px
           Markdown 之后标题与列表间距把行数压到 4 行左右，展开一次几乎什么都看不到。 */}
-      <div className="dsh-scroll max-h-[280px] overflow-auto rounded-lg bg-panel-strong/60 px-3 py-2">
+      <div className="thin-scroll max-h-[280px] overflow-auto rounded-lg bg-panel-strong/60 px-3 py-2">
         <Markdown
           text={stripSystemReminder(body.text)}
           // 字号走「阅读」档（与思考正文同一档）：这里是要读的正文，不是工具行那种 chrome。

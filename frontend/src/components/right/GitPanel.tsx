@@ -430,9 +430,10 @@ export function GitPanel({ cwd, active }: Props) {
           它们各自是独立仓库，但只显示名字时看起来像并排的兄弟目录。
           **不要挂 `.dsh-scroll`**：那一档带的是纵向容器的 `overscroll-behavior: contain`，
           挂在只开 `overflow-x` 的行上会让滚轮停在 chip 上就滚不动下面的变更列表。
-          只要横向那一半用 `overscroll-x-contain`，细滚动条自己给。 */}
+          横向那一半用 `overscroll-x-contain`，滚动条走 `.thin-scroll`（同一套 8px
+          占位滚动条，但不带 `contain`）。 */}
       {repos.length > 1 && (
-        <div className="flex shrink-0 items-center gap-1 overflow-x-auto overscroll-x-contain border-b border-line px-2 py-1.5 [scrollbar-width:thin]">
+        <div className="thin-scroll flex shrink-0 items-center gap-1 overflow-x-auto overscroll-x-contain border-b border-line px-2 py-1.5">
           {repos.map((r) => (
             <button
               key={r.root}
@@ -1013,7 +1014,7 @@ function CommitHoverPreview({ anchor, entry, pills }: { anchor: HTMLElement; ent
       role="tooltip"
       {...{ [PORTAL_ATTR]: "" }}
       style={{ left: pos.left, top: pos.top, width: pos.width, maxHeight: pos.maxHeight }}
-      className="pointer-events-none fixed z-[70] overflow-y-auto rounded-xl border border-line bg-canvas p-2.5 shadow-soft"
+      className="thin-scroll pointer-events-none fixed z-[70] overflow-y-auto rounded-xl border border-line bg-canvas p-2.5 shadow-soft"
     >
       <p className="break-words text-[12px] font-medium leading-snug text-ink pointer-coarse:text-[13px]">
         {entry.subject || t("（无提交信息）", "(no subject)")}

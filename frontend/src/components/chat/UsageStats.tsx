@@ -195,7 +195,7 @@ export function UsageStats({ snap, turns, tools, events }: StatsProps) {
             aria-label={t("用量", "Usage")}
             {...{ [PORTAL_ATTR]: "" }}
             style={{ left: pos.left, top: pos.top, bottom: pos.bottom, width: PANEL_WIDTH, maxHeight: pos.maxHeight }}
-            className={`${POPUP_PANEL} overflow-y-auto p-2.5`}
+            className={`${POPUP_PANEL} thin-scroll overflow-y-auto p-2.5`}
           >
             {pct !== undefined && (
               <>

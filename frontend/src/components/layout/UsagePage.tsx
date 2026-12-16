@@ -474,7 +474,7 @@ export function UsagePage({ onClose, onOpenSidebar }: Props) {
                       上就滚不动整页（用户报的正是这个）。`overscroll-x-contain` 只拦
                       横向边界，纵向仍然交给页面。这条是项目里已经踩过的坑
                       （见 styles.css 里 `.dsh-scroll` 那段注释）。 */}
-                  <div className="flex min-w-0 flex-1 items-stretch gap-1.5 overflow-x-auto overscroll-x-contain">
+                  <div className="thin-scroll flex min-w-0 flex-1 items-stretch gap-1.5 overflow-x-auto overscroll-x-contain">
                   {days.map((d, i) => (
                     <div key={d.day} className="flex h-full min-w-[10px] flex-1 flex-col justify-end">
                       <MirrorBars

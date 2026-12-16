@@ -109,7 +109,7 @@ export function SettingsDrawer({
               「左导航 / 右内容」才是一眼能分出的两个面（对齐 dsh 的 panel + nav 两段）。 */}
           <nav
             ref={navRef}
-            className="flex shrink-0 gap-1 overflow-x-auto border-b border-line bg-panel/50 px-2 py-2 md:w-34 md:flex-col md:border-b-0 md:border-r md:px-2.5 md:py-3"
+            className="thin-scroll flex shrink-0 gap-1 overflow-x-auto overscroll-x-contain border-b border-line bg-panel/50 px-2 py-2 md:w-34 md:flex-col md:border-b-0 md:border-r md:px-2.5 md:py-3"
           >
             <NavItem active={tab === "general"} icon={<IconSettings size={16} />} onClick={() => setTab("general")}>
               {t("通用", "General")}

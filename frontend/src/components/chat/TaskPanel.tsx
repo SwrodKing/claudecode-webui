@@ -63,7 +63,7 @@ export function TaskPanel({ items }: Props) {
         <IconChevronRight size={13} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} />
       </button>
       {open && (
-        <ul className="dsh-scroll max-h-60 space-y-1 overflow-y-auto border-t border-line px-3 py-2">
+        <ul className="thin-scroll max-h-60 space-y-1 overflow-y-auto border-t border-line px-3 py-2">
           {entries.map((e) => {
             const done = e.status === "completed";
             // 进行中优先显示 `activeForm`（「正在写后端 fsapi」比「写后端 fsapi」更像

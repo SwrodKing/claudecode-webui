@@ -69,7 +69,7 @@ class Boundary extends Component<Props, State> {
               <p className="mt-1 text-[12px] leading-relaxed text-muted">{labels.description}</p>
             </div>
           </div>
-          <pre className="mt-3 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-[10px] border border-line bg-panel px-3 py-2 font-mono text-[11px] leading-relaxed text-muted">
+          <pre className="thin-scroll mt-3 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-[10px] border border-line bg-panel px-3 py-2 font-mono text-[11px] leading-relaxed text-muted">
             {labels.detail}: {error.message}
           </pre>
           <div className="mt-3 flex flex-wrap items-center gap-2">

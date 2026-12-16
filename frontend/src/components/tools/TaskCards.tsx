@@ -197,7 +197,7 @@ export function TaskUpdateBody({ item }: { item: ToolItem }) {
       </div>
       {task.description && (
         <Collapsible title={t("新的说明", "New description")} summary={task.description.split("\n")[0] ?? ""}>
-          <pre className="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary leading-relaxed text-ink-2">
+          <pre className="-mr-3 max-h-60 thin-scroll overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] pr-3 font-mono chat-secondary leading-relaxed text-ink-2">
             {task.description}
           </pre>
         </Collapsible>
@@ -250,7 +250,7 @@ export function TaskGetBody({ item }: { item: ToolItem }) {
       <TaskRow task={task} />
       {task.description && (
         <Collapsible title={t("说明", "Description")} summary={task.description.split("\n")[0] ?? ""}>
-          <pre className="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary leading-relaxed text-ink-2">
+          <pre className="-mr-3 max-h-60 thin-scroll overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] pr-3 font-mono chat-secondary leading-relaxed text-ink-2">
             {task.description}
           </pre>
         </Collapsible>

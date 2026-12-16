@@ -76,7 +76,7 @@ function SearchBody({ item }: { item: ToolItem }) {
   if (parsed.empty !== "") {
     return (
       <div className={`${PANEL_BOX} px-3 py-2`}>
-        <pre className="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary leading-relaxed text-ink-2">
+        <pre className="-mr-3 max-h-80 thin-scroll overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] pr-3 font-mono chat-secondary leading-relaxed text-ink-2">
           {parsed.empty}
         </pre>
       </div>
@@ -84,11 +84,15 @@ function SearchBody({ item }: { item: ToolItem }) {
   }
 
   // 头部三件事：谁给的、为什么不是别人（降级）、有没有被截断。
+  // 整张列表**包在一个框里、内部滚动**：十条结果的卡片一展开就是一屏多，不框起来
+  // 停在对话里会把后面的正文全推走；限高之后「搜了哪几条」在一眼之内、滚轮还在这个
+  // 框里。头部三件事摆在滚动区外面（滚下去还能看见用的哪个引擎、截断了几条）。
   const truncated = parsed.hits.length < parsed.total;
+  const header = parsed.engine !== "" || parsed.note !== "" || truncated;
   return (
-    <div className="space-y-2">
-      {(parsed.engine !== "" || parsed.note !== "" || truncated) && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 chat-caption text-faint">
+    <div className={`${PANEL_BOX} overflow-hidden`}>
+      {header && (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-line px-3 py-2 chat-caption text-faint">
           {parsed.engine !== "" && (
             <span className="rounded-full bg-panel-strong px-2 py-0.5">{parsed.engine}</span>
           )}
@@ -97,9 +101,11 @@ function SearchBody({ item }: { item: ToolItem }) {
           {truncated && <span>{t(`显示前 ${parsed.hits.length} 条`, `Showing first ${parsed.hits.length}`)}</span>}
         </div>
       )}
-      <ul className="space-y-1.5">
+      {/* `thin-scroll` 而不是 `dsh-scroll`：限高块常常很短，`contain` 会把滚轮链截断
+          （鼠标停在上面就滚不动对话）；这里只画一条 8px 占位滚动条。 */}
+      <ul className="thin-scroll max-h-80 divide-y divide-line/60 overflow-y-auto">
         {parsed.hits.map((hit, i) => (
-          <li key={`${hit.url}-${i}`} className={`${PANEL_BOX} px-3 py-2`}>
+          <li key={`${hit.url}-${i}`} className="px-3 py-2">
             <div className="chat-reading font-medium leading-snug text-ink">{hit.title}</div>
             {(hit.url !== "" || hit.site !== "") && (
               <div className="mt-0.5 flex min-w-0 items-baseline gap-2">
@@ -167,12 +173,12 @@ function FetchBody({ item }: { item: ToolItem }) {
             parsed.markdown ? (
               // DeepSeek `/fetch` 的正文是 Markdown：标题、链接、围栏代码块按聊天正文那套
               // 渲染。限高 + 内部滚动（正文常几千字）。
-              <div className="dsh-scroll max-h-80 overflow-y-auto pr-1">
+              <div className="-mr-3 thin-scroll max-h-80 overflow-y-auto pr-3">
                 <Markdown text={parsed.text} className="chat-secondary leading-relaxed text-ink-2" />
               </div>
             ) : (
               // 直连抓取的正文是静态 HTML 转出来的纯文本：按 `<pre>` 排能保住原有换行与缩进。
-              <pre className="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] chat-secondary leading-relaxed text-ink-2">
+              <pre className="-mr-3 max-h-80 thin-scroll overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] pr-3 chat-secondary leading-relaxed text-ink-2">
                 {parsed.text}
               </pre>
             )

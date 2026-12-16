@@ -329,7 +329,7 @@ export function QuoteChip({
                 // 浮层自己的皮肤（不用 `POPUP_PANEL`：那个自带 `fixed`，和这里的静态
                 // 排版打架，Tailwind 的 `static` 与 `fixed` 谁赢取决于生成顺序）。
                 style={{ maxHeight: pos.maxHeight }}
-                className="overflow-y-auto rounded-xl border border-line bg-canvas px-3 py-2 chat-secondary leading-relaxed text-ink shadow-soft"
+                className="thin-scroll overflow-y-auto rounded-xl border border-line bg-canvas px-3 py-2 chat-secondary leading-relaxed text-ink shadow-soft"
               >
                 {/* `whitespace-pre-wrap`：引用的是原文，行内换行是它的一部分（一段代码、
                     一段列表），压成一行反而更难核对。 */}

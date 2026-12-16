@@ -362,7 +362,7 @@ export function SkillImportDialog({ open, onClose, target, onTargetChange, exist
         )}
 
         {items.length > 0 && (
-          <div className="dsh-scroll max-h-64 space-y-1.5 overflow-y-auto pr-1">
+          <div className="-mr-4 thin-scroll max-h-64 space-y-1.5 overflow-y-auto pr-4">
             {items.map((item) => {
               const name = item.name.trim();
               const bad = name === "" || !validSkillName(name);

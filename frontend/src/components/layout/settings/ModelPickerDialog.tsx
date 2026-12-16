@@ -187,7 +187,7 @@ export function ModelPickerDialog({
             {raw && (
               <details className="mt-0.5">
                 <summary className="cursor-pointer opacity-70">{t("查看网关返回", "Show response")}</summary>
-                <pre className="mt-0.5 max-h-24 overflow-auto whitespace-pre-wrap break-all font-mono text-[10px]">{raw}</pre>
+                <pre className="-mr-2 thin-scroll mt-0.5 max-h-24 overflow-auto whitespace-pre-wrap break-all pr-2 font-mono text-[10px]">{raw}</pre>
               </details>
             )}
           </div>

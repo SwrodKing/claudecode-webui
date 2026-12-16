@@ -861,7 +861,7 @@ function Editor({
           {deliveries.length === 0 ? (
             <p className="text-[11px] text-faint">{t("还没有投递记录。", "No runs yet.")}</p>
           ) : (
-            <ul className="max-h-40 space-y-1 overflow-y-auto dsh-scroll">
+            <ul className="-mr-4 thin-scroll max-h-40 space-y-1 overflow-y-auto pr-4">
               {deliveries.map((d, i) => (
                 <li key={`${d.at}-${i}`} className="flex items-start gap-2 rounded-lg bg-panel/60 px-2 py-1.5 text-[11px]">
                   <span className="shrink-0 text-faint">{new Date(d.at).toLocaleString(locale === "zh" ? "zh-CN" : "en-US", { hour12: false })}</span>

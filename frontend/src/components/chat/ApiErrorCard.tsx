@@ -224,7 +224,7 @@ export function ApiErrorCard({
                 {t("原始响应", "Raw response")}
               </summary>
               <pre
-                className={`mt-1 max-h-48 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-rose-100/60 px-2 py-1.5 font-mono leading-relaxed text-muted dark:bg-rose-900/30 ${dense ? "text-[10px]" : "chat-tertiary"}`}
+                className={`mt-1 max-h-48 thin-scroll overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-rose-100/60 px-2 py-1.5 font-mono leading-relaxed text-muted dark:bg-rose-900/30 ${dense ? "text-[10px]" : "chat-tertiary"}`}
               >
                 {info.raw}
               </pre>

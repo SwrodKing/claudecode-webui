@@ -62,7 +62,7 @@ export function PlanBody({ item }: Props) {
 
   return (
     <div className="px-3 py-2.5">
-      <div className="dsh-scroll max-h-[420px] overflow-y-auto pr-1">
+      <div className="-mr-3 thin-scroll max-h-[420px] overflow-y-auto pr-3">
         <Markdown text={plan} />
       </div>
       {/* 驳回时 CLI 把用户的话放在 tool_result 里：那是「为什么不通过」，必须显示。 */}

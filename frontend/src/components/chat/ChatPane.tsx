@@ -900,7 +900,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
             正是这个动作的目的。收起态的卡片改成一枚正文流里的贴底横条。 */}
         {overlayPending.length > 0 && (
           <div className="pointer-events-none absolute inset-x-0 bottom-full z-20 px-3 pb-2 md:px-6">
-            <div className="dsh-scroll mx-auto max-h-[64dvh] w-full max-w-[820px] overflow-y-auto">
+            <div className="thin-scroll mx-auto max-h-[64dvh] w-full max-w-[820px] overflow-y-auto">
               {/* 审批卡里的文件路径也要能点开（`Read` / `Edit` / `Write` 的审批就是
                   「要不要动这个文件」）——**这一层必须自己提供两个 context**：
                   它挂在 `MessageList` 之外，而 `ToolCwdContext` 是 `MessageList` 内部

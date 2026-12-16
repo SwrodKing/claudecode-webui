@@ -391,7 +391,7 @@ export function WorkflowBody({ item }: { item: ToolItem }) {
       {args !== "" && (
         <div className={`${PANEL_BOX} px-3 py-2`}>
           <div className="chat-caption text-faint">{t("参数", "Arguments")}</div>
-          <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-caption text-muted">{args}</pre>
+          <pre className="-mr-3 mt-1 max-h-40 thin-scroll overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] pr-3 font-mono chat-caption text-muted">{args}</pre>
         </div>
       )}
       {(w.taskId !== "" || w.runId !== "") && (
@@ -492,7 +492,7 @@ export function SendMessageBody({ item }: { item: ToolItem }) {
       )}
       {info.body !== "" && (
         <Collapsible title={t("消息正文", "Message")} summary={(info.body.split("\n").find((l) => l.trim()) ?? "").slice(0, 60)} defaultOpen={info.body.length <= 400}>
-          <pre className="max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary leading-relaxed text-ink-2">
+          <pre className="-mr-3 max-h-80 thin-scroll overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] pr-3 font-mono chat-secondary leading-relaxed text-ink-2">
             {info.body}
           </pre>
         </Collapsible>
@@ -673,7 +673,7 @@ function FindingRow({ finding }: { finding: FindingInfo }) {
       )}
       {finding.failureScenario !== "" && (
         <Collapsible title={t("触发场景", "Failure scenario")} summary={finding.failureScenario.split("\n")[0] ?? ""}>
-          <pre className="max-h-60 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] font-mono chat-secondary leading-relaxed text-ink-2">
+          <pre className="-mr-3 max-h-60 thin-scroll overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] pr-3 font-mono chat-secondary leading-relaxed text-ink-2">
             {finding.failureScenario}
           </pre>
         </Collapsible>

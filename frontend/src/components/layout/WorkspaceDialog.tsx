@@ -326,7 +326,7 @@ export function WorkspaceDialog({ open, onClose }: Props) {
       {shortcuts.length > 0 && (
         <div className="shrink-0 border-t border-line px-4 py-2">
           <p className="mb-1 text-[10px] text-faint">{t("已授权目录", "Authorized directories")}</p>
-          <div className="dsh-scroll flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
+          <div className="-mr-4 thin-scroll flex max-h-24 flex-wrap gap-1.5 overflow-y-auto pr-4">
             {shortcuts.map((item) => (
               <button
                 key={item.path}

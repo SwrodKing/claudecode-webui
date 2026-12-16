@@ -118,7 +118,7 @@ export function PluginDetailsView({
         <p className="py-6 text-center text-[11px] text-muted">{t("读取中…", "Loading…")}</p>
       ) : payload.details.text ? (
         // 自动换行而不是横向滚动：这是给人读的清单，右侧被切掉一半最容易误会成「显示不全」。
-        <pre className="dsh-scroll max-h-80 overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words rounded-[10px] border border-line bg-code p-3 font-mono text-[10.5px] leading-relaxed text-code-ink">
+        <pre className="thin-scroll max-h-80 overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-words rounded-[10px] border border-line bg-code p-3 font-mono text-[10.5px] leading-relaxed text-code-ink">
           {payload.details.text}
         </pre>
       ) : (

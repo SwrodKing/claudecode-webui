@@ -284,9 +284,22 @@ pre {
  * 这条规则本身不能改成 x：侧栏 / 代码块 / 消息区那些是纵向滚动容器，要的正是
  * 「滚到底之后不要把整页带走」。 */
 .dsh-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: var(--c-scroll) transparent;
   overscroll-behavior: contain;
+}
+
+/* 标准属性（`scrollbar-width` / `scrollbar-color`）**只给不认 `::-webkit-scrollbar`
+ * 的浏览器**（Firefox）。两套是互斥的：只要设了标准属性，Chrome 121+ 就整体忽略
+ * `::-webkit-scrollbar`，滚动条退回平台自带的 thin 形态——在 overlay（覆盖式）滚动条
+ * 的环境里它是**直接画在内容上面**的，一点占位都不让（截图复现过：抓取结果右侧那条
+ * 带箭头的滚动条压住了代码块的右边框，连带把复制按钮也切了一截）。
+ * 自定义过 `::-webkit-scrollbar` 的滚动条，Chrome 才会退回经典形态：占一条 8px 的
+ * 槽、圆角无箭头。所以标准属性必须关在 `@supports not selector(...)` 里，
+ * 不能让它在 Chrome 里赢掉那份 webkit 样式。 */
+@supports not selector(::-webkit-scrollbar) {
+  .dsh-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--c-scroll) transparent;
+  }
 }
 
 /* 对话消息滚动区（`MessageList` 的 scroller）。
@@ -350,9 +363,16 @@ pre {
  * 那种换算必须 `preventDefault`，纵向滚动会跟着一起消失。横向留给触控板横滑、
  * Shift+滚轮与那条滚动条，浏览器本来就认。 */
 .code-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: var(--c-scroll) transparent;
   overscroll-behavior-x: contain;
+}
+
+/* 同 `.dsh-scroll`：标准属性只给不认 `::-webkit-scrollbar` 的浏览器，别在 Chrome 里
+ * 赢掉下面那份 8px 占位滚动条（否则又变回压在字上的系统 thin 滚动条）。 */
+@supports not selector(::-webkit-scrollbar) {
+  .code-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--c-scroll) transparent;
+  }
 }
 
 .code-scroll::-webkit-scrollbar {
@@ -389,9 +409,15 @@ pre {
  * 而命令块常常占大半屏，鼠标停在上面滚不动对话是硬伤。纵轴一律放行给浏览器，
  * 没有任何「纵向换算成横向」的 JS（见上面那条注释）。 */
 .cmd-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: var(--c-scroll) transparent;
   overscroll-behavior-x: contain;
+}
+
+/* 同上：标准属性不参与 Chrome 的渲染（那份 8px 占位滚动条在下面）。 */
+@supports not selector(::-webkit-scrollbar) {
+  .cmd-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--c-scroll) transparent;
+  }
 }
 
 .cmd-scroll::-webkit-scrollbar {
@@ -412,8 +438,12 @@ pre {
   background: var(--c-scroll-hover);
 }
 
-:root[data-theme="dark"] .cmd-scroll {
-  scrollbar-color: color-mix(in srgb, var(--c-cmd-ink) 32%, transparent) transparent;
+/* 深色这一档的标准属性同样要关在 `@supports not selector(...)` 里：它的选择器比上面
+ * 那条更具体，漏了它等于深色主题下又把标准滚动条放回来。 */
+@supports not selector(::-webkit-scrollbar) {
+  :root[data-theme="dark"] .cmd-scroll {
+    scrollbar-color: color-mix(in srgb, var(--c-cmd-ink) 32%, transparent) transparent;
+  }
 }
 
 :root[data-theme="dark"] .cmd-scroll::-webkit-scrollbar-thumb {
@@ -422,6 +452,38 @@ pre {
 
 :root[data-theme="dark"] .cmd-scroll::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--c-cmd-ink) 50%, transparent);
+}
+
+/* 限高内容块（工具结果正文、diff、输出、报错原文）的滚动条：与 `.dsh-scroll` 同一套
+ * 8px 占位滚动条，但**不带 `overscroll-behavior`**。
+ *
+ * 为什么要单独一个类：这些块常常限高（`max-h-80`）而内容很短——`overscroll-behavior:
+ * contain` 会截断滚轮链（实测 Chromium：短内容上滚一下外层 `scrollTop` 恒为 0），
+ * 鼠标停在一小段 `pre` 上就再也滚不动对话。所以这里只画滚动条，滚轮照常交给浏览器。
+ * 标准属性同样关在 `@supports not selector(...)` 里，理由见 `.dsh-scroll`。 */
+@supports not selector(::-webkit-scrollbar) {
+  .thin-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--c-scroll) transparent;
+  }
+}
+
+.thin-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: var(--c-scroll);
+  border-radius: 999px;
+}
+
+.thin-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--c-scroll-hover);
 }
 
 /* 命令行正文的语法着色基础色。
