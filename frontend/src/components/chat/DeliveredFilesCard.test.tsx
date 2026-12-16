@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { DeliveredFilesCard } from "./DeliveredFilesCard";
 import type { TurnDeliveries } from "../../lib/deliveries";
 import { ToolOpenFileContext } from "../tools/ToolFileRow";
@@ -74,15 +74,23 @@ describe("DeliveredFilesCard", () => {
 
   // 这一条是「交付卡与工具卡片同一套落点」的回归点：曾经工作区外的交付物在卡片上
   // 是一个点了没反应的方块（只有工作区内才做成按钮）。
-  it("工作区外的非图片点开交给飞牛宿主（与工具卡片同一条路）", async () => {
+  // 现在工作区外的**非图片也落到右侧栏**（host 文件标签，走 /api/fs/host-*）：
+  // 飞牛文件管理器只认存储卷、打不开系统盘上的路径，交宿主等于打不开。
+  it("工作区外的非图片点开落成右侧栏的 host 文件标签", async () => {
+    const open = vi.fn();
     const outside: TurnDeliveries = {
       files: [{ path: "/tmp/导出报告.pdf", display: "/tmp/导出报告.pdf", description: "导出报告" }],
       total: 1,
       cwd: CWD,
     };
-    render(<DeliveredFilesCard deliveries={outside} />);
+    render(
+      <ToolOpenFileContext.Provider value={open}>
+        <DeliveredFilesCard deliveries={outside} />
+      </ToolOpenFileContext.Provider>,
+    );
     fireEvent.click(screen.getByRole("button", { name: "打开 /tmp/导出报告.pdf" }));
-    await waitFor(() => expect(openFnosFile).toHaveBeenCalledWith("/tmp/导出报告.pdf"));
+    expect(open).toHaveBeenCalledWith("/tmp/导出报告.pdf", { host: true });
+    expect(openFnosFile).not.toHaveBeenCalled();
   });
 
   it("工作区外的图片点开是就地弹窗，不交给宿主", async () => {

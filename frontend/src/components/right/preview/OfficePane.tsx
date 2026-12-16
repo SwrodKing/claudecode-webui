@@ -19,7 +19,7 @@
 import { Suspense, lazy, useEffect, useState } from "react";
 import { useT } from "../../../lib/i18n";
 import { downloadFromUrl } from "../../../lib/download";
-import { fsDownloadUrl } from "../../../lib/runtime";
+import { fsDownloadUrl, hostDownloadUrl } from "../../../lib/runtime";
 import { officeRenderer } from "../../../lib/workspace";
 import { useOfficeEngineStore } from "../../../store/useOfficeEngineStore";
 import { useSidebarStore } from "../../../store/useSidebarStore";
@@ -39,10 +39,17 @@ interface Props {
   kind: OfficeKind;
   /** 文件名（顶栏标题与「重开」提示用）。 */
   name: string;
+  /**
+   * `path` 是**工作区外的绝对路径**（走 `/api/fs/host-office` 与 `/api/fs/host-blob`）。
+   *
+   * 思维链里读写的常常是 `/tmp` 下的临时文档，飞牛文件管理器只认存储卷、
+   * 打不开系统盘上的路径——所以工作区外的文档也在这里预览。
+   */
+  host?: boolean | undefined;
 }
 
 /** 内置解析器需要「整份字节在这个文件上」，所以只在回退分支里读它。 */
-function useOfficeBytes(cwd: string, path: string, enabled: boolean) {
+function useOfficeBytes(cwd: string, path: string, host: boolean, enabled: boolean) {
   const readBytes = useSidebarStore((s) => s.readBytes);
   const [bytes, setBytes] = useState<ArrayBuffer | null>(null);
   const [error, setError] = useState("");
@@ -56,7 +63,7 @@ function useOfficeBytes(cwd: string, path: string, enabled: boolean) {
     const controller = new AbortController();
     setBytes(null);
     setError("");
-    readBytes(path, { signal: controller.signal, cwd })
+    readBytes(path, { signal: controller.signal, cwd, host })
       .then((next) => {
         if (!controller.signal.aborted) setBytes(next);
       })
@@ -65,12 +72,12 @@ function useOfficeBytes(cwd: string, path: string, enabled: boolean) {
         setError(reason instanceof Error ? reason.message : String(reason));
       });
     return () => controller.abort();
-  }, [cwd, path, readBytes, enabled]);
+  }, [cwd, path, host, readBytes, enabled]);
 
   return { bytes, error };
 }
 
-export function OfficePane({ cwd, path, kind, name }: Props) {
+export function OfficePane({ cwd, path, kind, name, host = false }: Props) {
   const usable = useOfficeEngineStore((s) => s.usable);
   const probe = useOfficeEngineStore((s) => s.probe);
 
@@ -87,7 +94,7 @@ export function OfficePane({ cwd, path, kind, name }: Props) {
   // 因此漏到了空白）。
   const renderer = officeRenderer(name, { engineUsable: usable !== false });
   if (renderer === "engine") {
-    return <EngineOfficePane cwd={cwd} path={path} name={name} kind={kind} />;
+    return <EngineOfficePane cwd={cwd} path={path} name={name} kind={kind} host={host} />;
   }
   // 退回内置解析器时要把原因说出来：不说的话用户看到的就是一份排版与桌面不同的
   // 文档，还以为文件坏了。两种原因要分开说——引擎没装（该去设置里装）与
@@ -95,13 +102,13 @@ export function OfficePane({ cwd, path, kind, name }: Props) {
   const fallbackReason: FallbackReason | null =
     kind !== "xlsx" && usable === false ? "unavailable" : null;
   if (!fallbackReason) {
-    return <BuiltinOfficePane cwd={cwd} path={path} kind={kind} name={name} />;
+    return <BuiltinOfficePane cwd={cwd} path={path} kind={kind} name={name} host={host} />;
   }
   return (
     <div className="flex h-full min-h-0 flex-col">
       <FallbackNote reason={fallbackReason} />
       <div className="min-h-0 flex-1">
-        <BuiltinOfficePane cwd={cwd} path={path} kind={kind} name={name} />
+        <BuiltinOfficePane cwd={cwd} path={path} kind={kind} name={name} host={host} />
       </div>
     </div>
   );
@@ -116,7 +123,7 @@ type EngineState =
   | { phase: "fallback"; reason: FallbackReason; message?: string };
 
 /** 引擎这条路：转 PDF → iframe。真转不出来时退回内置解析器，并不静默。 */
-function EngineOfficePane({ cwd, path, name, kind }: Props) {
+function EngineOfficePane({ cwd, path, name, kind, host = false }: Props) {
   const t = useT();
   const convert = useOfficeEngineStore((s) => s.convert);
   const [state, setState] = useState<EngineState>({ phase: "loading" });
@@ -126,7 +133,7 @@ function EngineOfficePane({ cwd, path, name, kind }: Props) {
     setState({ phase: "loading" });
     void (async () => {
       try {
-        const res = await convert(path, { cwd, signal: controller.signal });
+        const res = await convert(path, { cwd, signal: controller.signal, host });
         if (controller.signal.aborted) return;
         if (res.status === "unavailable") {
           setState({ phase: "fallback", reason: "unavailable" });
@@ -143,7 +150,7 @@ function EngineOfficePane({ cwd, path, name, kind }: Props) {
       }
     })();
     return () => controller.abort();
-  }, [cwd, path, convert]);
+  }, [cwd, path, convert, host]);
 
   if (state.phase === "loading") {
     return <p className="px-3 py-3 text-[11.5px] text-faint">{t("正在用 LibreOffice 转换…", "Converting with LibreOffice…")}</p>;
@@ -156,7 +163,7 @@ function EngineOfficePane({ cwd, path, name, kind }: Props) {
       <div className="flex h-full min-h-0 flex-col">
         <FallbackNote reason={state.reason} message={state.message} />
         <div className="min-h-0 flex-1">
-          <BuiltinOfficePane cwd={cwd} path={path} kind={kind} name={name} />
+          <BuiltinOfficePane cwd={cwd} path={path} kind={kind} name={name} host={host} />
         </div>
       </div>
     );
@@ -205,11 +212,11 @@ function FallbackNote({ reason, message }: { reason: FallbackReason; message?: s
 }
 
 /** 内置解析器那一路（引擎没装 / 表格 / 引擎半路失效）。 */
-function BuiltinOfficePane({ cwd, path, kind, name }: Props) {
+function BuiltinOfficePane({ cwd, path, kind, name, host = false }: Props) {
   const t = useT();
   // 「只有引擎能读、而引擎不在」这一档由上面判（officeRenderer），这里只负责
   // 内置解析器能读的那三类。
-  const { bytes, error } = useOfficeBytes(cwd, path, true);
+  const { bytes, error } = useOfficeBytes(cwd, path, host, true);
 
   if (error) {
     return (
@@ -237,7 +244,17 @@ function BuiltinOfficePane({ cwd, path, kind, name }: Props) {
  * 把它直接放在正文位置（而不是硬塞一份 docx-preview 的输出——那个解析器对
  * OLE 老格式与 ODF 会直接抛错）。
  */
-export function EngineUnavailableNote({ cwd, path, name }: { cwd: string; path: string; name: string }) {
+export function EngineUnavailableNote({
+  cwd,
+  path,
+  name,
+  host = false,
+}: {
+  cwd: string;
+  path: string;
+  name: string;
+  host?: boolean | undefined;
+}) {
   const t = useT();
   return (
     <div className="m-3 rounded-lg border border-line bg-black/[0.02] px-3 py-3 text-[11.5px] leading-relaxed text-muted">
@@ -250,7 +267,7 @@ export function EngineUnavailableNote({ cwd, path, name }: { cwd: string; path: 
       </p>
       <button
         type="button"
-        onClick={() => void downloadFromUrl(fsDownloadUrl(cwd, path), name)}
+        onClick={() => void downloadFromUrl(host ? hostDownloadUrl(path) : fsDownloadUrl(cwd, path), name)}
         className="inline-flex items-center gap-1 rounded-md border border-line bg-panel px-2 py-1 text-[11px] text-ink hover:bg-black/5"
       >
         <IconDownload size={12} />

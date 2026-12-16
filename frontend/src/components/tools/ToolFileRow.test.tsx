@@ -78,10 +78,19 @@ describe("ToolFileRow", () => {
     await waitFor(() => expect(apiFetch).not.toHaveBeenCalled());
   });
 
-  it("没有工作区时只显示文本、不给点击", () => {
-    render(<ToolFileRow path="/a/b.ts" />);
+  it("没有工作区时，相对路径只显示文本、不给点击", () => {
+    render(<ToolFileRow path="a/b.ts" />);
     expect(screen.queryByRole("button")).toBeNull();
-    expect(screen.getByText("/a/b.ts")).toBeInTheDocument();
+    expect(screen.getByText("a/b.ts")).toBeInTheDocument();
+  });
+
+  // 绝对路径不依赖工作区：host 那组接口不收 cwd（飞牛文件管理器打不开系统盘上的
+  // 路径，所以工作区外的文件也在右侧栏预览）。
+  it("没有工作区时，绝对路径仍可点（host 那条不依赖 cwd）", () => {
+    const showToast = vi.fn();
+    useAppStore.setState({ showToast });
+    render(<ToolFileRow path="/tmp/a.png" />);
+    expect(screen.getByRole("button", { name: /\/tmp\/a\.png/ })).toBeInTheDocument();
   });
 
   it("点工作区内的路径：把相对路径交给右侧栏（后端只收相对写法）", () => {
@@ -91,13 +100,12 @@ describe("ToolFileRow", () => {
     expect(openFile).toHaveBeenCalledWith("backend/config.go");
   });
 
-  it("宿主外点工作区外的路径：给一句说明，不假装打开了", async () => {
-    const showToast = vi.fn();
-    useAppStore.setState({ showToast });
-    render(withCwd(<ToolFileRow path="/etc/nginx/nginx.conf" />));
+  it("点工作区外的非图片路径：落成右侧栏的 host 文件标签，不交飞牛宿主", () => {
+    const openFile = vi.fn();
+    render(withCwd(<ToolFileRow path="/etc/nginx/nginx.conf" />, openFile));
     fireEvent.click(screen.getByRole("button", { name: /nginx\.conf/ }));
+    expect(openFile).toHaveBeenCalledWith("/etc/nginx/nginx.conf", { host: true });
     expect(openFnosFile).not.toHaveBeenCalled();
-    expect(showToast).toHaveBeenCalled();
   });
 
   // 思维链里读的多半是 `/tmp/123.png` 这类临时路径：飞牛宿主看不到（沙箱 / 别的容器），
@@ -148,6 +156,18 @@ describe("ToolFileRow", () => {
     fireEvent.click(screen.getByRole("button", { name: /shot\.png/ }));
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(openFile).not.toHaveBeenCalled();
+  });
+
+  // 工作区外的图：灯箱里的「在右侧栏打开」落成 host 文件标签（绝对路径 + host）。
+  // 以前那档没有这个按钮——工作区外只有弹窗一条路。
+  it("工作区外图片的灯箱也能落成 host 文件标签", async () => {
+    const openFile = vi.fn();
+    useAppStore.setState({ readHostFile: async () => ({ name: "1.png", media_type: "image/png", size: 4, data: "AAAA" }) });
+    render(withCwd(<ToolFileRow path="/tmp/123.png" />, openFile));
+    fireEvent.click(screen.getByRole("button", { name: /\/tmp\/123\.png/ }));
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: /在右侧栏打开/ }));
+    expect(openFile).toHaveBeenCalledWith("/tmp/123.png", { host: true });
   });
 });
 

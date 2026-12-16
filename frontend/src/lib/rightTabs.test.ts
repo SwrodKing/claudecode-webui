@@ -330,6 +330,40 @@ describe("文件标签（一个文件一个）", () => {
     );
     expect(restored!.tabs[0]!.label).toBe("main.go");
   });
+
+  // 工作区外的文件标签（`host`）：路径是绝对路径、走 /api/fs/host-*。
+  // 存档是不可信输入，`host: true` 但路径不是绝对路径的那份要按工作区内处理。
+  it("host 标记只跟绝对路径一起成立", () => {
+    const parsed = parseRightTabs({
+      cwd: "/w",
+      tabs: [
+        { id: "file-1", kind: "file", label: "a.docx", pane: "a", path: "/tmp/a.docx", host: true },
+        { id: "file-2", kind: "file", label: "b.ts", pane: "a", path: "src/b.ts", host: true },
+        { id: "file-3", kind: "file", label: "c.ts", pane: "a", path: "src/c.ts" },
+      ],
+      activeA: "file-1",
+      activeB: "",
+      split: false,
+    })!;
+    expect(parsed.tabs[0]!.host).toBe(true);
+    // 相对路径写成 host 的那条**不认 host**（否则会去请求 host-* 并拿到 400）。
+    expect(parsed.tabs[1]!.host).toBeUndefined();
+    expect(parsed.tabs[2]!.host).toBeUndefined();
+  });
+
+  it("host 标签刷新后照样接回来（连同 host 标记）", () => {
+    const out = restoreTabs(
+      {
+        cwd: "/w",
+        tabs: [{ id: "file-1", kind: "file", label: "a.docx", pane: "a", path: "/tmp/a.docx", host: true }],
+        activeA: "file-1",
+        activeB: "",
+        split: false,
+      },
+      { activeSession: null, label },
+    )!;
+    expect(out.tabs[0]).toMatchObject({ kind: "file", path: "/tmp/a.docx", host: true, label: "a.docx" });
+  });
 });
 
 // 标签拖动重排的两个纯函数（与 dsh 的 dockkit 同一条口径：插槽是标签之间的缝隙，

@@ -210,7 +210,24 @@ func (r *Root) Read(rel string, maxBytes int) (File, error) {
 	if err != nil {
 		return File{}, err
 	}
-	st, err := os.Stat(real)
+	out, err := ReadFile(real, maxBytes)
+	if err != nil {
+		return File{}, err
+	}
+	// 返回给前端的仍是工作区相对写法（`/api/fs/file` 的调用方按它认文件）。
+	out.Path = relPath
+	return out, nil
+}
+
+// ReadFile 读取**任意绝对路径**的文本预览，不做工作区围栏。
+//
+// 与 Root.Read 同一口径（1MiB 截断、二进制判定、不把二进制正文放进 JSON）；
+// 唯一的区别就是**没有围栏**。它只给「工作区外只读预览」那组路由用
+// （gateway 的 /api/fs/host-read）：调用方必须自己保证路径已经过那三条边界
+// （绝对路径 / 普通文件 / 挂鉴权，见 gateway 的 resolveHostFile），
+// 不要拿它当「读任意文件」的通用入口。
+func ReadFile(abs string, maxBytes int) (File, error) {
+	st, err := os.Stat(abs)
 	if err != nil {
 		return File{}, err
 	}
@@ -220,7 +237,7 @@ func (r *Root) Read(rel string, maxBytes int) (File, error) {
 	if maxBytes <= 0 || maxBytes > MaxPreviewBytes {
 		maxBytes = MaxPreviewBytes
 	}
-	f, err := os.Open(real)
+	f, err := os.Open(abs)
 	if err != nil {
 		return File{}, err
 	}
@@ -239,7 +256,7 @@ func (r *Root) Read(rel string, maxBytes int) (File, error) {
 	if truncated {
 		raw = raw[:maxBytes]
 	}
-	out := File{Path: relPath, Size: st.Size(), Truncated: truncated}
+	out := File{Path: abs, Size: st.Size(), Truncated: truncated}
 	if looksBinary(raw) {
 		out.Binary = true
 		return out, nil

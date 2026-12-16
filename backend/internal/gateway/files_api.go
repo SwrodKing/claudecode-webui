@@ -377,10 +377,7 @@ func (s *Server) handleFsBlob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, "文件超过 32MB，请下载后打开", http.StatusRequestEntityTooLarge)
 		return
 	}
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Cache-Control", "no-store")
-	http.ServeContent(w, r, path.Base(filePath), fileInfo.ModTime(), f)
+	serveOfficeBlob(w, r, f, fileInfo, path.Base(filePath))
 }
 
 // allowedRawTypes 是可直接 inline 预览的类型白名单。
@@ -424,9 +421,17 @@ func (s *Server) handleFsRaw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
+	writeRawInline(w, r, f, info, path.Base(relPath))
+}
 
+// writeRawInline 把一份已打开的普通文件按白名单 inline 回给浏览器。
+//
+// /api/fs/raw（工作区内）与 /api/fs/host-raw（工作区外）共用这一份：类型白名单
+// （只图片 / PDF）、`CSP: sandbox`、nosniff、no-store 一条都不能少——**任何 inline
+// 的内容都可能是脚本**，与它来自工作区内还是工作区外无关。
+func writeRawInline(w http.ResponseWriter, r *http.Request, f *os.File, info os.FileInfo, name string) {
 	// 先按扩展名给出保守类型，再让 ServeContent 嗅探；只放行白名单。
-	ctype := rawContentType(relPath)
+	ctype := rawContentType(name)
 	if ctype == "" {
 		buf := make([]byte, 512)
 		n, _ := f.Read(buf)
@@ -449,7 +454,125 @@ func (s *Server) handleFsRaw(w http.ResponseWriter, r *http.Request) {
 	// 即使将来放行了可执行内容，沙箱也能兜住脚本。
 	h.Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'")
 	h.Set("Content-Disposition", "inline")
-	http.ServeContent(w, r, path.Base(relPath), info.ModTime(), f)
+	http.ServeContent(w, r, name, info.ModTime(), f)
+}
+
+// serveOfficeBlob 把一份已打开的 Office 文档按「原始字节」回给前端解析器。
+//
+// /api/fs/blob 与 /api/fs/host-blob 共用：octet-stream + nosniff + no-store，
+// 浏览器永远不会把它当页面执行（前端 fetch 成 ArrayBuffer）。
+func serveOfficeBlob(w http.ResponseWriter, r *http.Request, f *os.File, info os.FileInfo, name string) {
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, name, info.ModTime(), f)
+}
+
+// resolveHostFile 校验「工作区外的绝对路径」并返回 stat 结果。
+//
+// 三条边界与 /api/fs/host-file 完全一致：必须是绝对路径、必须是普通文件、必须挂
+// `s.authed`。**不做工作区围栏**——这正是这组接口存在的理由：思维链里读写的常常是
+// `/tmp` 下的临时产物，而飞牛文件管理器只认存储卷、打不开系统盘上的路径。
+//
+// 与 /api/fs/list、/api/fs/mkdir、/api/fs/access、/api/fs/host-file 同一条边界：
+// 服务端分不清「用户点开的路径」与「前端拼出来的绝对路径」，这层风险的边界只能靠
+// 「谁能拿到访问密码」来定（见 docs/pitfalls/fnos-acl.md）。
+func resolveHostFile(w http.ResponseWriter, raw string) (string, os.FileInfo, bool) {
+	abs := filepath.Clean(strings.TrimSpace(raw))
+	if abs == "" || !filepath.IsAbs(abs) {
+		writeErr(w, "需要绝对路径", http.StatusBadRequest)
+		return "", nil, false
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusBadRequest)
+		return "", nil, false
+	}
+	if !st.Mode().IsRegular() {
+		writeErr(w, "不是普通文件", http.StatusBadRequest)
+		return "", nil, false
+	}
+	return abs, st, true
+}
+
+// handleFsHostRead 返回工作区外文件的文本预览（与 /api/fs/file 同构的 JSON）。
+//
+// 口径与 /api/fs/file 一致：1MiB 截断、二进制只回元数据（见 fsapi.ReadFile）。
+func (s *Server) handleFsHostRead(w http.ResponseWriter, r *http.Request) {
+	abs, _, ok := resolveHostFile(w, r.URL.Query().Get("path"))
+	if !ok {
+		return
+	}
+	file, err := fsapi.ReadFile(abs, 0)
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, file)
+}
+
+// handleFsHostRaw 返回工作区外图片 / PDF 的原始字节（与 /api/fs/raw 同一条白名单）。
+func (s *Server) handleFsHostRaw(w http.ResponseWriter, r *http.Request) {
+	abs, info, ok := resolveHostFile(w, r.URL.Query().Get("path"))
+	if !ok {
+		return
+	}
+	if info.Size() > fsapi.MaxRawBytes {
+		writeErr(w, "文件过大", http.StatusRequestEntityTooLarge)
+		return
+	}
+	f, err := os.Open(abs)
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	defer f.Close()
+	writeRawInline(w, r, f, info, path.Base(abs))
+}
+
+// handleFsHostBlob 返回工作区外 Office 文档的原始字节（与 /api/fs/blob 同一份白名单）。
+func (s *Server) handleFsHostBlob(w http.ResponseWriter, r *http.Request) {
+	abs, info, ok := resolveHostFile(w, r.URL.Query().Get("path"))
+	if !ok {
+		return
+	}
+	if !officePreviewExts[strings.ToLower(filepath.Ext(abs))] {
+		writeErr(w, "该文件类型不支持内嵌预览", http.StatusUnsupportedMediaType)
+		return
+	}
+	if info.Size() > maxOfficePreviewBytes {
+		writeErr(w, "文件超过 32MB，请下载后打开", http.StatusRequestEntityTooLarge)
+		return
+	}
+	f, err := os.Open(abs)
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	defer f.Close()
+	serveOfficeBlob(w, r, f, info, path.Base(abs))
+}
+
+// handleFsHostDownload 下载工作区外的单个文件（attachment，不经过 DOM）。
+//
+// 只有文件、没有目录打包：目录走的是文件树（那条路上 `/api/fs/download` 已经
+// 打包好了），而工作区外的目录本来就不在文件树里。
+func (s *Server) handleFsHostDownload(w http.ResponseWriter, r *http.Request) {
+	abs, info, ok := resolveHostFile(w, r.URL.Query().Get("path"))
+	if !ok {
+		return
+	}
+	f, err := os.Open(abs)
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", attachmentHeader(path.Base(abs)))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, path.Base(abs), info.ModTime(), f)
 }
 
 // handleFsHostFile 读取飞牛目录选择器挑中的宿主文件，转成对话附件。

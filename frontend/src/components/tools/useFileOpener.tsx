@@ -1,9 +1,10 @@
-// 「点开这个文件」的三条落点 + 工作区外图片的就地弹窗。
+// 「点开这个文件」的落点 + 工作区外图片的就地弹窗。
 //
 // 为什么抽成 hook：**同一个动作有两个入口**——工具卡片标题行里的路径（`ToolFileRow`）
-// 与轮末交付卡的方卡（`DeliveredFilesCard`）。三套分支（工作区内 → 右侧栏预览 /
-// 工作区外的图片 → 取字节就地弹窗 / 工作区外的其它 → 交飞牛宿主）各写一遍必然漂移，
-// 而漂移的后果是「同一份文件在工具卡片里点得开、在交付卡里点了没反应」。
+// 与轮末交付卡的方卡（`DeliveredFilesCard`）。分支（工作区内 → 右侧栏预览 /
+// 工作区外的图片 → 取字节就地弹窗 / 工作区外的其它 → 右侧栏的 host 文件标签）
+// 各写一遍必然漂移，而漂移的后果是「同一份文件在工具卡片里点得开、在交付卡里点了
+// 没反应」。
 //
 // 口径与 `lib/filePath` 配套：
 //   - **工作区内**走右侧栏文件标签的预览。`/api/fs/file` 的围栏只认工作区内**相对**
@@ -14,8 +15,9 @@
 //     约束的图片/PDF 读取接口），就地弹窗。不交给飞牛宿主——思维链里那些
 //     `/tmp/…/1.png` 本来就是临时路径，宿主那边要么看不到、要么打开是另一台设备上的
 //     应用；而端口访问时页面根本不在宿主里。
-//   - **工作区外的其它文件**：后端围栏拒绝读它，能做的只有把路径交给飞牛宿主
-//     （`openFnosFile` 自己会在宿主不支持直接打开时退成「在文件夹里显示」）。
+//   - **工作区外的其它文件**：**也在右侧栏预览**（`host` 文件标签，走 `/api/fs/host-*`）。
+//     以前是交给飞牛宿主（`openFnosFile`）按扩展名挑应用，但飞牛文件管理器只认存储卷、
+//     打不开系统盘上的路径——思维链里那些 `/tmp/…` 的产物在 NAS 上等于「点了没反应」。
 import { useContext, useRef, useState, type ReactNode } from "react";
 import { absolutePath, relativeToWorkspace, withinWorkspace } from "../../lib/filePath";
 import { rawFileUrl } from "../../lib/runtime";
@@ -24,7 +26,6 @@ import { useT } from "../../lib/i18n";
 import { useAppStore } from "../../store/useAppStore";
 import { useSidebarStore } from "../../store/useSidebarStore";
 import { ImageLightbox } from "../chat/ImageLightbox";
-import { fnosHostAvailable, openFnosFile } from "../../lib/fnos";
 import { ToolOpenFileContext } from "./ToolFileRow";
 
 /** 图片扩展名（只用来判断「点开要不要就地放图」）。 */
@@ -110,7 +111,6 @@ export function useFileOpener(path: string, base: string, imageSrc?: string | un
       setPreview(true);
       return;
     }
-    if (!base) return;
     if (inside) {
       const rel = relativeToWorkspace(path, base);
       if (openFile) openFile(rel);
@@ -141,24 +141,16 @@ export function useFileOpener(path: string, base: string, imageSrc?: string | un
       })();
       return;
     }
-    // 工作区外的非图片：交给飞牛宿主（按扩展名挑默认应用）。`openFnosFile` 自己会在
-    // 宿主不支持直接打开时退成「在文件夹里显示」，所以这里不再为 fallback 多弹一次提示。
-    void (async () => {
-      const abs = absolutePath(path, base);
-      if (!abs) return;
-      if (!fnosHostAvailable()) {
-        showToast(t("该文件在工作区外，当前不在飞牛宿主中，无法打开", "Outside the workspace; open it from fnOS."));
-        return;
-      }
-      const r = await openFnosFile(abs);
-      if (!r.ok) {
-        showToast(
-          r.reason === "bridge"
-            ? t("飞牛宿主连接不可用，请稍后重试", "The fnOS host is not responding; retry later")
-            : t(`打开失败：${r.reason ?? "未知错误"}`, `Open failed: ${r.reason ?? "unknown error"}`),
-        );
-      }
-    })();
+    // 工作区外的非图片：**也在右侧栏预览**（host 文件标签，走 /api/fs/host-*）。
+    //
+    // 以前这里交给飞牛宿主（`openFnosFile`），但飞牛文件管理器只认存储卷、打不开
+    // 系统盘上的路径——思维链里那些 `/tmp/…` 的产物在 NAS 上等于「点了没反应」。
+    // 后端那组接口的白名单 / 沙箱 / 截断与工作区内那组完全同一份，差别只有
+    // 「收绝对路径、不做工作区围栏」（边界靠 `s.authed`）。
+    const abs = absolutePath(path, base);
+    if (!abs) return;
+    if (openFile) openFile(abs, { host: true });
+    else requestOpenFile(abs, { host: true });
   };
 
   const lightbox =
@@ -176,10 +168,23 @@ export function useFileOpener(path: string, base: string, imageSrc?: string | un
                 setPreview(false);
               },
             }
-          : {})}
+          : !inside
+            ? {
+                // 工作区外的图也能落成 host 文件标签（以前只有弹窗这一条路）。
+                onOpenSidebar: () => {
+                  const abs = absolutePath(path, base);
+                  if (!abs) return;
+                  if (openFile) openFile(abs, { host: true });
+                  else requestOpenFile(abs, { host: true });
+                  setPreview(false);
+                },
+              }
+            : {})}
         onClose={() => setPreview(false)}
       />
     ) : null;
 
-  return { clickable: base !== "" && path !== "", activate, lightbox };
+  // 没有工作区基准时：工作区内的相对路径无从解析，但**绝对路径**仍然能开
+  // （host 那组接口不依赖 cwd）。所以这里不因为 `base` 为空就整条不可点。
+  return { clickable: path !== "" && (base !== "" || path.trim().startsWith("/")), activate, lightbox };
 }

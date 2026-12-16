@@ -179,3 +179,45 @@ func TestOpenRawRejectsLargeAndNonRegular(t *testing.T) {
 		t.Fatalf("目录应返回 ErrNotRegular，err = %v", err)
 	}
 }
+
+// ReadFile 是 Root.Read 的「无围栏」版本：给工作区外只读预览用。
+// 口径必须与 Root.Read 逐条一致（截断 / 二进制 / 非普通文件），差别只有不做围栏。
+func TestReadFileOutsideWorkspace(t *testing.T) {
+	dir := t.TempDir()
+	txt := filepath.Join(dir, "notes.md")
+	if err := os.WriteFile(txt, []byte("你好世界"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "blob.bin")
+	if err := os.WriteFile(bin, []byte{0x00, 0x01}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	file, err := ReadFile(txt, 1024)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if file.Binary || file.Content != "你好世界" || file.Path != txt {
+		t.Fatalf("file = %+v", file)
+	}
+	// 截断回退到完整字符（与 Root.Read 同一份逻辑）。
+	cut, err := ReadFile(txt, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cut.Truncated || cut.Content != "你" {
+		t.Fatalf("cut = %+v", cut)
+	}
+	// 二进制只回元数据，不把正文塞进 JSON。
+	blob, err := ReadFile(bin, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !blob.Binary || blob.Content != "" {
+		t.Fatalf("blob = %+v", blob)
+	}
+	// 目录不是普通文件。
+	if _, err := ReadFile(dir, 1024); !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("目录应 ErrNotRegular，err = %v", err)
+	}
+}

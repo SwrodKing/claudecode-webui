@@ -609,3 +609,171 @@ func TestGitLogOnNonRepoCarriesIssue(t *testing.T) {
 		t.Fatal("原文丢了")
 	}
 }
+
+// 工作区外文件的只读预览（/api/fs/host-read|host-raw|host-blob|host-download|host-office）。
+//
+// 为什么有这一组：思维链里读写的常常是 `/tmp` 下的临时产物，而飞牛文件管理器只认
+// 存储卷、打不开系统盘上的路径——以前那几条交给宿主（openFnosFile），在 NAS 上等于
+// 「点了没反应」。边界与 /api/fs/host-file 完全一致：绝对路径 / 普通文件 / 挂 authed。
+func TestFsHostRead(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	dir := t.TempDir()
+	txt := filepath.Join(dir, "notes.md")
+	if err := os.WriteFile(txt, []byte("# hi\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "blob.bin")
+	if err := os.WriteFile(bin, []byte{0x00, 0x01, 0x02}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	get := func(path string, authed bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/fs/host-read?path="+url.QueryEscape(path), nil)
+		if authed {
+			req.Header.Set("Authorization", "Bearer secret")
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 未鉴权一律 401：这组接口不做工作区围栏，鉴权是唯一的边界。
+	if rec := get(txt, false); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("无 token 应 401，实际 %d", rec.Code)
+	}
+	rec := get(txt, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	var file struct {
+		Path    string `json:"path"`
+		Binary  bool   `json:"binary"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &file); err != nil {
+		t.Fatal(err)
+	}
+	if file.Binary || file.Content != "# hi\n" {
+		t.Fatalf("file = %+v", file)
+	}
+
+	// 二进制只回元数据（与 /api/fs/file 同一条口径：不把二进制塞进 JSON）。
+	rec = get(bin, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bin code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &file); err != nil {
+		t.Fatal(err)
+	}
+	if !file.Binary || file.Content != "" {
+		t.Fatalf("二进制不该带正文: %+v", file)
+	}
+
+	// 相对路径一律 400（这组接口只收绝对路径，不做任何 cwd 折算）。
+	if rec := get("notes.md", true); rec.Code != http.StatusBadRequest {
+		t.Fatalf("相对路径应 400，实际 %d", rec.Code)
+	}
+	if rec := get(dir, true); rec.Code != http.StatusBadRequest {
+		t.Fatalf("目录应 400，实际 %d", rec.Code)
+	}
+	if rec := get(filepath.Join(dir, "missing.txt"), true); rec.Code != http.StatusBadRequest {
+		t.Fatalf("不存在的文件应 400，实际 %d", rec.Code)
+	}
+}
+
+func TestFsHostRaw(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	dir := t.TempDir()
+	png := filepath.Join(dir, "shot.png")
+	if err := os.WriteFile(png, append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 64)...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 扩展名不在白名单里的一律 415（与 /api/fs/raw 同一份白名单：只有图片与 PDF）。
+	fake := filepath.Join(dir, "page.html")
+	if err := os.WriteFile(fake, []byte("<html><script>alert(1)</script></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	get := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/fs/host-raw?path="+url.QueryEscape(path), nil)
+		req.Header.Set("Authorization", "Bearer secret")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := get(png)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("png code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "image/png" {
+		t.Fatalf("Content-Type = %q", ct)
+	}
+	// 与 /api/fs/raw 同一条：inline 的内容一律沙箱兜住。
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") {
+		t.Fatalf("CSP 应带 sandbox，得到 %q", csp)
+	}
+	if cache := rec.Header().Get("Cache-Control"); cache != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", cache)
+	}
+
+	// 伪装 png 的 HTML 走 415（不是 200）。
+	if rec := get(fake); rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("伪装 png 应 415，实际 %d", rec.Code)
+	}
+	// 未鉴权 401。
+	req := httptest.NewRequest(http.MethodGet, "/api/fs/host-raw?path="+url.QueryEscape(png), nil)
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("无 token 应 401，实际 %d", rec.Code)
+	}
+}
+
+func TestFsHostBlobAndDownload(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	dir := t.TempDir()
+	docx := filepath.Join(dir, "报告.docx")
+	if err := os.WriteFile(docx, []byte("PK\x03\x04docx"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	notes := filepath.Join(dir, "notes.md")
+	if err := os.WriteFile(notes, []byte("# hi\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	get := func(route, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, route+"?path="+url.QueryEscape(path), nil)
+		req.Header.Set("Authorization", "Bearer secret")
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// host-blob：与 /api/fs/blob 同一份扩展名白名单。
+	rec := get("/api/fs/host-blob", docx)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("docx code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/octet-stream" {
+		t.Fatalf("Content-Type = %q", ct)
+	}
+	if body := rec.Body.String(); body != "PK\x03\x04docx" {
+		t.Fatalf("body = %q", body)
+	}
+	if rec := get("/api/fs/host-blob", notes); rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("md 应 415，实际 %d", rec.Code)
+	}
+
+	// host-download：attachment + 中文文件名走 RFC 2231。
+	rec = get("/api/fs/host-download", docx)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("download code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if d := rec.Header().Get("Content-Disposition"); !strings.Contains(d, "attachment") || !strings.Contains(d, "filename*=") {
+		t.Fatalf("Content-Disposition = %q", d)
+	}
+	if cache := rec.Header().Get("Cache-Control"); cache != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", cache)
+	}
+}

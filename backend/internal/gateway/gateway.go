@@ -303,6 +303,16 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/fs/mkdir", s.authed(s.handleMkdir))
 	s.mux.HandleFunc("POST /api/fs/access", s.authed(s.handleFsAccess))
 	s.mux.HandleFunc("POST /api/fs/host-file", s.authed(s.handleFsHostFile))
+	// 工作区外文件的**只读预览**（思维链里 `/tmp` 下的临时产物走这条）：
+	// 飞牛文件管理器只认存储卷、打不开系统盘上的路径，交宿主那条路在 NAS 上等于
+	// 打不开。四条各自与工作区内的对应接口同一口径（白名单 / 沙箱 / 截断），
+	// 差别只有「路径是绝对路径、不做工作区围栏」——边界靠 authed 兜（见
+	// files_api.go 的 resolveHostFile 与 docs/pitfalls/fnos-acl.md）。
+	s.mux.HandleFunc("GET /api/fs/host-read", s.authed(s.handleFsHostRead))
+	s.mux.HandleFunc("GET /api/fs/host-raw", s.authed(s.handleFsHostRaw))
+	s.mux.HandleFunc("GET /api/fs/host-blob", s.authed(s.handleFsHostBlob))
+	s.mux.HandleFunc("GET /api/fs/host-download", s.authed(s.handleFsHostDownload))
+	s.mux.HandleFunc("GET /api/fs/host-office", s.authed(s.handleFsHostOffice))
 	s.mux.HandleFunc("GET /api/fs/tree", s.authed(s.handleFsTree))
 	s.mux.HandleFunc("GET /api/fs/complete", s.authed(s.handleFsComplete))
 	s.mux.HandleFunc("GET /api/fs/search", s.authed(s.handleFsSearch))

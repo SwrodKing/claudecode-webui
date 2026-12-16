@@ -8,6 +8,13 @@
 //
 // 与文件树里那份预览共用 `FilePreview`（图片缩放、PDF、Office、Markdown 渲染、
 // 源码行号、二进制占位都在里面），这里只负责「按路径把内容读回来」。
+//
+// **两种路径**（`host` 标志）：
+//   - 工作区内 → 相对路径，走 `/api/fs/file`、`/api/fs/blob`、`/api/fs/raw`、`/api/fs/office`；
+//   - 工作区外 → **绝对路径**，走 `/api/fs/host-*` 那一组（不做工作区围栏，边界靠
+//     `s.authed`）。为什么不再交给飞牛宿主：思维链里读写的常常是 `/tmp` 下的临时
+//     产物，而飞牛文件管理器只认存储卷、打不开系统盘上的路径——在 NAS 上那条路
+//     等于「点了没反应」。
 import { useEffect, useRef, useState } from "react";
 import { useT } from "../../lib/i18n";
 import { useSidebarStore } from "../../store/useSidebarStore";
@@ -17,12 +24,18 @@ import { FilePreview } from "./FilePreview";
 export function FileTabPanel({
   cwd,
   path,
+  host = false,
   active,
 }: {
   /** 工作区根目录（绝对路径）。 */
   cwd: string;
-  /** 工作区内相对路径——`/api/fs/file` 的 `cleanRel` 只认相对写法。 */
+  /**
+   * 工作区内是相对路径（`/api/fs/file` 的 `cleanRel` 只认相对写法）；
+   * `host` 为真时是**工作区外的绝对路径**。
+   */
   path: string;
+  /** 这条标签指向的是工作区外的文件（绝对路径，走 host-* 那一组接口）。 */
+  host?: boolean | undefined;
   /** 这一栏此刻是否真的看得见（不可见时不必重读）。 */
   active: boolean;
 }) {
@@ -35,14 +48,17 @@ export function FileTabPanel({
   const requestSeq = useRef(0);
 
   useEffect(() => {
-    if (!cwd || !path) return;
+    if (!path) return;
+    // 工作区内的相对路径需要 cwd 才能读（`readFile` 按 store 的 cwd 拼）；工作区外
+    // 那条是绝对路径、不依赖工作区——所以它不因 cwd 缺席而跳过。
+    if (!host && !cwd) return;
     const seq = requestSeq.current + 1;
     requestSeq.current = seq;
     setLoading(true);
     setError("");
     void (async () => {
       try {
-        const next = await readFile(path);
+        const next = await readFile(path, { host });
         if (requestSeq.current !== seq) return;
         setFile(next);
       } catch (reason) {
@@ -57,7 +73,7 @@ export function FileTabPanel({
       // 卸载 / 换路径：让在途响应作废，别把上一个文件的内容写到新标签里。
       requestSeq.current += 1;
     };
-  }, [cwd, path, readFile, active]);
+  }, [cwd, path, host, readFile, active]);
 
   if (!path) {
     return <p className="px-3 py-3 text-[11.5px] text-faint">{t("没有可预览的文件", "Nothing to preview")}</p>;
@@ -74,9 +90,10 @@ export function FileTabPanel({
     <div className="h-full min-h-0 pb-[calc(var(--ccweb-safe-bottom)+8px)]">
       <FilePreview
         // 换文件时重置缩放等本地状态。
-        key={path}
+        key={`${host ? "host" : "ws"}:${path}`}
         cwd={cwd}
         path={path}
+        host={host}
         file={file}
         loading={loading}
         error={error}

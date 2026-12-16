@@ -29,7 +29,7 @@ interface SidebarState {
   setHidden: (hidden: boolean) => Promise<void>;
   loadDir: (path: string, force?: boolean) => Promise<void>;
   reloadTree: () => Promise<void>;
-  readFile: (path: string) => Promise<FsFile>;
+  readFile: (path: string, opts?: { host?: boolean }) => Promise<FsFile>;
   /**
    * 文件页顶部的搜索：按名字 / 相对路径子串在整个工作区里找。
    *
@@ -49,17 +49,24 @@ interface SidebarState {
    *
    * `cwd` 由调用方显式给（侧栏面板的 cwd prop）：切工作区的那一瞬间 store 里的
    * 当前工作区可能已经换了，而面板还挂着上一个目录的选中路径。
+   *
+   * `host` 为真时读的是**工作区外的绝对路径**（`/api/fs/host-blob`）：思维链里
+   * 读写的常常是 `/tmp` 下的临时产物，飞牛文件管理器打不开系统盘上的路径。
    */
-  readBytes: (path: string, opts?: { signal?: AbortSignal; cwd?: string }) => Promise<ArrayBuffer>;
+  readBytes: (path: string, opts?: { signal?: AbortSignal; cwd?: string; host?: boolean }) => Promise<ArrayBuffer>;
 
   /**
    * 正文里点「在右侧栏打开」的请求。
    *
    * `seq` 单调递增而不是直接存路径：同一个文件被点第二次时值没变化，
    * 消费方（RightSidebar）的 effect 就不会再跑一次。
+   *
+   * `host` 为真表示这条是**工作区外的绝对路径**（思维链里的 `/tmp` 产物）：右侧栏
+   * 会开一个 `host` 文件标签、走 `/api/fs/host-*` 那一组接口。默认（假）是工作区内的
+   * 相对路径。
    */
-  openRequest: { path: string; seq: number } | null;
-  requestOpenFile: (path: string) => void;
+  openRequest: { path: string; seq: number; host?: boolean } | null;
+  requestOpenFile: (path: string, opts?: { host?: boolean }) => void;
   /**
    * 标记这条请求已经处理过（清空 `openRequest`）。
    *
@@ -218,7 +225,13 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
     await Promise.all(paths.map((path) => get().loadDir(path, true)));
   },
 
-  readFile: async (path) => {
+  readFile: async (path, opts) => {
+    // 工作区外的文件走 /api/fs/host-read：它收的是**绝对路径**、不参与工作区围栏
+    // （思维链里的 /tmp 产物，飞牛文件管理器打不开）。两条路的响应形状完全一致。
+    if (opts?.host) {
+      const query = new URLSearchParams({ path });
+      return apiFetch<FsFile>(`/api/fs/host-read?${query.toString()}`);
+    }
     const { cwd } = get();
     if (!cwd) throw new Error("未选择工作区");
     const query = new URLSearchParams({ cwd, path });
@@ -234,18 +247,25 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   },
 
   readBytes: async (path, opts) => {
+    // 工作区外的 Office 文档走 /api/fs/host-blob：与工作区内那条同一份扩展名白名单
+    // 与同一份 32MB 上限，只是收绝对路径、不参与工作区围栏。
+    if (opts?.host) {
+      const query = new URLSearchParams({ path });
+      return apiFetchBytes(`/api/fs/host-blob?${query.toString()}`, opts.signal);
+    }
     const cwd = opts?.cwd ?? get().cwd;
     if (!cwd) throw new Error("未选择工作区");
     const query = new URLSearchParams({ cwd, path });
     return apiFetchBytes(`/api/fs/blob?${query.toString()}`, opts?.signal);
   },
 
-  requestOpenFile: (path) => {
+  requestOpenFile: (path, opts) => {
     const rel = path.trim();
     if (!rel) return;
     // 序号由模块级计数器给：消费清零之后也不会回到 1（见 `openSeq` 的注释）。
     openSeq += 1;
-    set({ openRequest: { path: rel, seq: openSeq } });
+    const host = opts?.host === true;
+    set({ openRequest: host ? { path: rel, seq: openSeq, host: true } : { path: rel, seq: openSeq } });
   },
 
   consumeOpenFile: () => {

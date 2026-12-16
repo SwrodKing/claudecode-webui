@@ -35,8 +35,8 @@ interface OfficeEngineState {
   probe: () => Promise<void>;
   /** 装完引擎后强制重问一次（设置页调用）。 */
   refresh: () => Promise<void>;
-  /** 把一份工作区文档转成 PDF 字节。`cwd` 由面板显式给（见 useSidebarStore.readBytes）。 */
-  convert: (path: string, opts: { cwd: string; signal?: AbortSignal }) => Promise<Converted>;
+  /** 把一份文档转成 PDF 字节。`cwd` 由面板显式给（见 useSidebarStore.readBytes）。 */
+  convert: (path: string, opts: { cwd: string; signal?: AbortSignal; host?: boolean }) => Promise<Converted>;
 }
 
 /**
@@ -76,15 +76,17 @@ export const useOfficeEngineStore = create<OfficeEngineState>((set, get) => ({
     }
   },
 
-  convert: async (path, { cwd, signal }) => {
+  convert: async (path, { cwd, signal, host }) => {
     if (!enginePreviewable(path)) return { status: "unavailable" };
     const token = getToken();
-    const query = new URLSearchParams({ cwd, path });
+    // 工作区外那份走 /api/fs/host-office：同一份状态码口径与元信息头，只是收
+    // 绝对路径、不参与工作区围栏（思维链里的 /tmp 文档，飞牛文件管理器打不开）。
+    const query = host ? new URLSearchParams({ path }) : new URLSearchParams({ cwd, path });
     const headers = new Headers();
     if (token) headers.set("Authorization", `Bearer ${token}`);
     let res: Response;
     try {
-      res = await fetch(`${apiUrl("/api/fs/office")}?${query.toString()}`, {
+      res = await fetch(`${apiUrl(host ? "/api/fs/host-office" : "/api/fs/office")}?${query.toString()}`, {
         headers,
         signal,
         cache: "no-store",

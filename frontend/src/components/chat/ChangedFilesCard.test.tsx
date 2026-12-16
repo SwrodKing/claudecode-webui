@@ -72,17 +72,37 @@ describe("ChangedFilesCard", () => {
     expect(open).toHaveBeenCalledWith("src/b.ts");
   });
 
-  it("工作区外的文件只显示、不做成按钮", () => {
+  // 工作区外的文件也做成按钮，但交出去的是**绝对路径 + host**：走 /api/fs/host-*，
+  // 不做工作区围栏。飞牛文件管理器只认存储卷、打不开系统盘上的路径，交宿主等于打不开。
+  it("工作区外的文件同样可点，交出去的是绝对路径 + host", () => {
     const outside: TurnChanges = {
-      files: [{ path: "/etc/hosts", display: "/etc/hosts", added: 1, removed: 1 }],
+      files: [{ path: "/tmp/report.pdf", display: "/tmp/report.pdf", added: 1, removed: 1 }],
       total: 1,
       added: 1,
       removed: 1,
       created: 0,
       cwd: CWD,
     };
+    const open = vi.fn();
+    render(
+      <ToolOpenFileContext.Provider value={open}>
+        <ChangedFilesCard changes={outside} />
+      </ToolOpenFileContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "在右侧栏打开 /tmp/report.pdf" }));
+    expect(open).toHaveBeenCalledWith("/tmp/report.pdf", { host: true });
+  });
+
+  it("没有工作区时工作区外的文件也不可点（没有可用的落点）", () => {
+    const outside: TurnChanges = {
+      files: [{ path: "/etc/hosts", display: "/etc/hosts", added: 1, removed: 1 }],
+      total: 1,
+      added: 1,
+      removed: 1,
+      created: 0,
+      cwd: "",
+    };
     render(<ChangedFilesCard changes={outside} />);
-    // 单文件标题仍可读，但没有任何「打开」按钮：`/api/fs/file` 的围栏只认工作区内。
     expect(screen.getByText("已编辑 hosts")).toBeInTheDocument();
     expect(screen.queryByRole("button")).toBeNull();
   });

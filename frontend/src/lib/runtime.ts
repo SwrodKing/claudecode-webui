@@ -193,6 +193,31 @@ export function rawFileUrl(cwd: string, path: string): string {
 }
 
 /**
+ * 工作区外文件的下载地址（`/api/fs/host-download`）。
+ *
+ * 与 `fsDownloadUrl` 同一条：token 只能放 query（`<a>` 带不上 Authorization 头）。
+ * 差别只有一条——**路径是绝对路径，不带 cwd**（工作区围栏不参与）。
+ */
+export function hostDownloadUrl(path: string): string {
+  const token = getToken();
+  const base = `${apiUrl("/api/fs/host-download")}?path=${encodeURIComponent(path)}`;
+  return token ? `${base}&token=${encodeURIComponent(token)}` : base;
+}
+
+/**
+ * 工作区外图片 / PDF 的 inline 预览地址（`/api/fs/host-raw`）。
+ *
+ * 为什么需要它：思维链里读写的常常是 `/tmp` 下的临时产物，而飞牛文件管理器只认
+ * 存储卷、打不开系统盘上的路径——把这类文件交给宿主等于打不开。后端的类型白名单
+ * 与 `CSP: sandbox` 与 `/api/fs/raw` 完全同一份（见 gateway 的 writeRawInline）。
+ */
+export function hostRawFileUrl(path: string): string {
+  const token = getToken();
+  const base = `${apiUrl("/api/fs/host-raw")}?path=${encodeURIComponent(path)}`;
+  return token ? `${base}&token=${encodeURIComponent(token)}` : base;
+}
+
+/**
  * 转录里被外置的一张图片（内容寻址）。
  *
  * 后端回放时把内联 base64 换成了 `ccweb_sha256`（见 `backend/internal/history/images.go`），

@@ -16,7 +16,14 @@ vi.mock("./FilesPanel", () => ({ FilesPanel: () => <div>FILES</div> }));
 vi.mock("./GitPanel", () => ({ GitPanel: () => <div>GIT</div> }));
 vi.mock("./TerminalView", () => ({ default: () => <div>TERM</div> }));
 vi.mock("./SubagentPanel", () => ({ SubagentPanel: () => <div>SUB</div> }));
-vi.mock("./FileTabPanel", () => ({ FileTabPanel: ({ path }: { path: string }) => <div>FILE-TAB {path}</div> }));
+vi.mock("./FileTabPanel", () => ({
+  FileTabPanel: ({ path, host }: { path: string; host?: boolean }) => (
+    <div>
+      {host ? "HOST-TAB " : "FILE-TAB "}
+      {path}
+    </div>
+  ),
+}));
 vi.mock("./TracePanel", () => ({
   TracePanel: ({ onJump }: { onJump?: () => void }) => (
     <div>
@@ -497,6 +504,22 @@ describe("RightSidebar 换工作区", () => {
     r.rerender(<RightSidebar cwd="/w" onClose={onClose} />);
     expect(screen.getByLabelText("地址栏").closest(".hidden")).toBeNull();
     expect(screen.getByRole("button", { name: /^example\.com/ })).toBeInTheDocument();
+  });
+
+  // 工作区外的文件标签是**绝对路径**，与 cwd 无关：换目录之后它仍然指向同一个文件，
+  // 不该像工作区内那些相对路径标签一样被清掉。
+  it("换工作区时工作区外的 host 文件标签留着", () => {
+    const onClose = vi.fn();
+    const r = render(<RightSidebar cwd="/w" onClose={onClose} />);
+    act(() => {
+      useSidebarStore.getState().requestOpenFile("/tmp/report.docx", { host: true });
+    });
+    expect(screen.getByText(/HOST-TAB \/tmp\/report\.docx/)).toBeInTheDocument();
+
+    r.rerender(<RightSidebar cwd="/w2" onClose={onClose} />);
+    // 换的是另一份面（旧那份被隐藏），切回原目录时它还在、没有被清掉。
+    r.rerender(<RightSidebar cwd="/w" onClose={onClose} />);
+    expect(screen.getByText(/HOST-TAB \/tmp\/report\.docx/)).toBeInTheDocument();
   });
 });
 
@@ -1068,6 +1091,33 @@ describe("文件标签", () => {
     });
     expect(screen.queryByText(/FILE-TAB/)).toBeNull();
     expect(screen.getByText("开始")).toBeInTheDocument();
+  });
+
+  // 工作区外的文件：路径是绝对路径、走 /api/fs/host-*（飞牛文件管理器只认存储卷、
+  // 打不开系统盘上的路径，交宿主等于打不开）。绝对路径**不折**成相对写法。
+  it("工作区外的文件开成 host 标签，路径原样是绝对路径", () => {
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    act(() => {
+      useSidebarStore.getState().requestOpenFile("/tmp/report.docx", { host: true });
+    });
+    expect(screen.getByRole("button", { name: "report.docx" })).toBeInTheDocument();
+    expect(screen.getByText(/HOST-TAB \/tmp\/report\.docx/)).toBeInTheDocument();
+  });
+
+  // 去重键要把 host 一起算：同一个路径串在工作区内外是两回事。
+  it("同一个绝对路径的 host 标签再点只切回去", () => {
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    act(() => {
+      useSidebarStore.getState().requestOpenFile("/tmp/a.ts", { host: true });
+    });
+    act(() => {
+      useSidebarStore.getState().requestOpenFile("/tmp/b.ts", { host: true });
+    });
+    act(() => {
+      useSidebarStore.getState().requestOpenFile("/tmp/a.ts", { host: true });
+    });
+    expect(screen.getAllByRole("button", { name: "a.ts" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "a.ts" }).getAttribute("aria-pressed")).toBe("true");
   });
 });
 

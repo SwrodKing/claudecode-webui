@@ -479,10 +479,14 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
    *
    * 作用域是 `s:<对话 id>`，不含 cwd——而 App 的 `rightCwd` 是「对话的 cwd ?? 会话的
    * cwd ?? 当前工作区」三级回落，会话刚建、对话列表还没刷到时那三项会短暂不一致。
-   * 状态不一致时**文件标签必须清掉**：`tab.path` 是相对路径，留着它 `FileTabPanel`
-   * 会拿新目录 + 旧相对路径读另一个目录里的同名文件，标题还是那个名字、内容换了一棵树；
-   * 而且同一个相对路径在正确目录里点开时会被按「已经开着」切过去，真正的那个文件永远
-   * 看不到。（终端不动：它起在那个目录里，换的是这条面的显示，不是那个 shell。）
+   * 状态不一致时**工作区内的文件标签必须清掉**：`tab.path` 是相对路径，留着它
+   * `FileTabPanel` 会拿新目录 + 旧相对路径读另一个目录里的同名文件，标题还是那个名字、
+   * 内容换了一棵树；而且同一个相对路径在正确目录里点开时会被按「已经开着」切过去，
+   * 真正的那个文件永远看不到。（终端不动：它起在那个目录里，换的是这条面的显示，
+   * 不是那个 shell。）
+   *
+   * **工作区外的（`host`）文件标签留着**：那是绝对路径，与 cwd 无关，换目录之后
+   * 仍然指向同一个文件（而且它本来就不属于任何一棵工作区树）。
    *
    * 只在**目录真的变了**时动手，所以正常路径下这段什么也不做。
    */
@@ -491,7 +495,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     setSurfaces((prev) => {
       const surface = prev[scope];
       if (!surface || surface.cwd === cwd) return prev;
-      const tabs = surface.tabs.filter((tab) => tab.kind !== "file");
+      const tabs = surface.tabs.filter((tab) => tab.kind !== "file" || tab.host === true);
       const keep = (id: string) => (tabs.some((tab) => tab.id === id) ? id : "");
       return { ...prev, [scope]: { ...surface, cwd, tabs, activeA: keep(surface.activeA), activeB: keep(surface.activeB) } };
     });
@@ -927,16 +931,20 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
    * 打开一个**文件标签**（一个文件一个标签，对齐 DSH 的 `file:` viewer）。
    *
    * 同一个路径已经开着就切过去（不重复开）；不同文件各占一个，标题是文件名。
-   * 路径统一按工作区相对写法存：`/api/fs/file` 的 `cleanRel` 只认相对路径，
+   * 工作区内的路径统一按相对写法存：`/api/fs/file` 的 `cleanRel` 只认相对路径，
    * 而调用方给的可能是绝对路径（工具卡片里的 `file_path` 就是）。
+   *
+   * `host` 为真时是**工作区外的绝对路径**（思维链里的 `/tmp` 产物）：`path` 原样
+   * 存绝对写法，预览走 `/api/fs/host-*`。去重键要把 `host` 一起算进去——同一个
+   * 路径串在工作区内外是两回事。
    */
-  const openFileTab = (rawPath: string): PaneId => {
+  const openFileTab = (rawPath: string, host = false): PaneId => {
     const target: PaneId = splitActive ? focused : "a";
-    const path = relativeToWorkspace(rawPath, cwd);
+    const path = host ? rawPath.trim() : relativeToWorkspace(rawPath, cwd);
     // `.` 是「路径就是工作区根」，那是目录：`/api/fs/file` 读不了，开出来是一个
     // 报错的空标签。与「空路径」一起当成没有目标。
     if (!path || path === ".") return target;
-    const existing = tabs.find((tab) => tab.kind === "file" && tab.path === path);
+    const existing = tabs.find((tab) => tab.kind === "file" && tab.path === path && (tab.host === true) === host);
     if (existing) {
       // 已经开着：切过去。它在另一栏时也切到那一栏（用户要的是看这个文件）。
       setActiveFor(paneOf(existing), existing.id);
@@ -946,7 +954,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     seq.file += 1;
     const id = `file-${seq.file}`;
     const label = path.split("/").pop() || path;
-    const tab: Tab = { id, kind: "file", label, pane: target, path };
+    const tab: Tab = host ? { id, kind: "file", label, pane: target, path, host: true } : { id, kind: "file", label, pane: target, path };
     patchSurface((surface) => ({
       ...surface,
       tabs: [...surface.tabs, tab],
@@ -970,7 +978,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     const req = openRequest;
     if (!req || req.seq <= handledOpenFile.current) return;
     handledOpenFile.current = req.seq;
-    openFileTab(req.path);
+    openFileTab(req.path, req.host === true);
     consumeOpenFile();
     // openFileTab 只依赖 tabs 与 setState；seq 已保证同一个请求只处理一次，
     // 放进依赖数组反而会在标签变化时重复触发。
@@ -1722,7 +1730,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
                       >
                         {tab.kind === "files" && <FilesPanel cwd={surface.cwd} active={on} />}
                         {tab.kind === "file" && (
-                          <FileTabPanel cwd={surface.cwd} path={tab.path ?? ""} active={on} />
+                          <FileTabPanel cwd={surface.cwd} path={tab.path ?? ""} host={tab.host === true} active={on} />
                         )}
                         {tab.kind === "git" && <GitPanel cwd={surface.cwd} active={on} />}
                         {tab.kind === "trace" && <TracePanel active={on} onJump={closeOnJump} />}

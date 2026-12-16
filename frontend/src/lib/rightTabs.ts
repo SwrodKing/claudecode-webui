@@ -45,6 +45,17 @@ export interface RightTab {
    */
   path?: string;
   /**
+   * 文件标签：`path` 是**工作区外的绝对路径**（走 `/api/fs/host-*` 那一组接口）。
+   *
+   * 为什么存在：思维链里读写的常常是 `/tmp` 下的临时产物，而飞牛文件管理器只认
+   * 存储卷、打不开系统盘上的路径——把这类文件交给宿主等于打不开。所以它们也在
+   * 右侧栏预览，只是接口换一组（不做工作区围栏，边界靠 `s.authed`）。
+   *
+   * **它跟着标签一起进存档**：工作区外的路径是绝对路径，回到别的目录仍然成立
+   * （见 `RightSidebar` 换 cwd 时清文件标签那条 effect——只清工作区内的）。
+   */
+  host?: boolean;
+  /**
    * 浏览器标签：打开时的地址（**已经归一化过**，见 `lib/browserUrl`）。
    *
    * 它与文件标签不同，**一个标签就够**：标签自己记着当前页（`BrowserPanel` 的
@@ -108,6 +119,10 @@ function parseTab(raw: unknown): RightTab | null {
     const path = text(v.path, 4096);
     // 路径是这条标签的全部内容：没有它就是一个点了什么都看不到的空标签。
     if (!hit || !path) return null;
+    // `host` 是工作区外的绝对路径：存档是不可信输入，**只认「绝对路径」才给 host**。
+    // 一份写着 `host: true` 却给了相对路径的存档会让界面去请求 `/api/fs/host-*`
+    // 并得到 400；反过来（工作区内的路径被标成 host）也一样是坏数据。
+    const host = v.host === true && path.startsWith("/");
     return {
       id: `file-${hit[1]}`,
       kind: "file",
@@ -115,6 +130,7 @@ function parseTab(raw: unknown): RightTab | null {
       label: text(v.label, 200) || path.split("/").pop() || path,
       pane: v.pane,
       path,
+      ...(host ? { host: true } : {}),
     };
   }
   if (v.kind === "subagent") {

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useT } from "../../lib/i18n";
-import { rawFileUrl } from "../../lib/runtime";
+import { hostRawFileUrl, rawFileUrl } from "../../lib/runtime";
 import { formatBytes, officeRenderer, previewKind } from "../../lib/workspace";
 import { setPreviewWrap, usePreviewWrap } from "../../lib/previewWrap";
 import { useOfficeEngineStore } from "../../store/useOfficeEngineStore";
@@ -41,6 +41,14 @@ function dirName(path: string): string {
 interface PreviewProps {
   cwd: string;
   path: string;
+  /**
+   * 这个路径是**工作区外的绝对路径**（走 `/api/fs/host-*` 那一组接口）。
+   *
+   * 思维链里读写的常常是 `/tmp` 下的临时产物，而飞牛文件管理器只认存储卷、
+   * 打不开系统盘上的路径——交给宿主那条路在 NAS 上等于打不开。所以工作区外的
+   * 文件也落在这里预览，只是接口换一组（不做工作区围栏，边界靠 `s.authed`）。
+   */
+  host?: boolean | undefined;
   file: FsFile | null;
   loading: boolean;
   error: string;
@@ -49,20 +57,22 @@ interface PreviewProps {
 }
 
 /**
- * 单个工作区文件的预览正文（图片 / PDF / Office / Markdown / 源码 / 二进制占位）。
+ * 单个文件的预览正文（图片 / PDF / Office / Markdown / 源码 / 二进制占位）。
  *
  * 两种落点共用这一份：文件树里的预览（`FilesPanel`，带返回树的那颗键），以及
  * **每个文件一个独立标签**（`RightSidebar` 的 `file` 标签，没有树可返回）。
  * 分两份写的话，要么一边少了 Office 预览，要么改一处漏一处。
  */
-export function FilePreview({ cwd, path, file, loading, error, onBack }: PreviewProps) {
+export function FilePreview({ cwd, path, host = false, file, loading, error, onBack }: PreviewProps) {
   const t = useT();
   // 缩放只对图片有意义；调用方用 key={path} 保证换文件时复位。
   const [zoom, setZoom] = useState(1);
   const name = baseName(path);
   const dir = dirName(path);
   const kind = previewKind(name);
-  const rawUrl = rawFileUrl(cwd, path);
+  // 工作区外那份走 host-raw：白名单与 `CSP: sandbox` 与 raw 完全同一份
+  // （后端 writeRawInline），差别只有「收绝对路径、不参与工作区围栏」。
+  const rawUrl = host ? hostRawFileUrl(path) : rawFileUrl(cwd, path);
   // 原始字节预览只放行图片/PDF（后端白名单），其它类型点开会拿到 415，不如不摆这个入口。
   const rawAllowed = kind === "image" || kind === "pdf";
   // md / html / csv 既能看源码又能渲染：默认 md 与 html 先给源码——打开一个文件
@@ -189,9 +199,9 @@ export function FilePreview({ cwd, path, file, loading, error, onBack }: Preview
           <>
             {isOffice ? (
               renderer === "unavailable" ? (
-                <EngineUnavailableNote cwd={cwd} path={path} name={name} />
+                <EngineUnavailableNote cwd={cwd} path={path} name={name} host={host} />
               ) : (
-                <OfficePane cwd={cwd} path={path} kind={kind} name={name} />
+                <OfficePane cwd={cwd} path={path} kind={kind} name={name} host={host} />
               )
             ) : file.binary && kind !== "image" && kind !== "pdf" ? (
               <div className="flex flex-col items-center gap-2 px-4 py-10 text-center">

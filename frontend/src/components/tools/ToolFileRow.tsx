@@ -10,9 +10,11 @@
 //     的唯一提示）；
 //   - **点开**分三条：工作区内的普通文件 → 右侧栏文件标签的预览；图片 → 就地弹窗
 //     放大（与用户气泡里的图片同一条路，工作区外的图也一样：字节走
-//     `/api/fs/host-file`）；工作区外的非图片 → 飞牛宿主里的文件管理器
-//     （宿主外就明说打不开，不假装打开了）。三条落点本身在 `useFileOpener` 里
+//     `/api/fs/host-file`）；工作区外的非图片 → **同样在右侧栏预览**（host 文件标签，
+//     走 `/api/fs/host-*`）。三条落点本身在 `useFileOpener` 里
 //     ——轮末的交付卡用的是同一份；
+//     为什么不交给飞牛宿主：它只认存储卷、打不开系统盘上的路径（思维链里的 `/tmp`
+//     产物在 NAS 上等于「点了没反应」）；
 //   - 虚线底边（`border-b border-dashed`）是「这里可以点」的视觉语言，与正文里的
 //     链接一致；**只画在路径这几个字下面**，不能画到整行上——整行里还有展开/收起，
 //     底边一横到那边就会让人以为点哪里都是开文件。
@@ -64,8 +66,12 @@ export function useToolSessionId(): string {
  * 默认只往 `useSidebarStore` 里登记一条请求；**主对话区要换成 ChatPane 给的那一版**：
  * 侧栏收着的时候光登记请求是看不见的（侧栏没挂载，没人消费那条请求），
  * 用户点了一个看起来能点的路径却什么都没发生。ChatPane 那版会顺手把侧栏打开。
+ *
+ * 第二个参数 `host` 为真表示这是**工作区外的绝对路径**（走 `/api/fs/host-*`）：
+ * 飞牛文件管理器只认存储卷、打不开系统盘上的路径，所以工作区外的文件也在右侧栏
+ * 预览，只是接口换一组。
  */
-export const ToolOpenFileContext = createContext<((path: string) => void) | null>(null);
+export const ToolOpenFileContext = createContext<((path: string, opts?: { host?: boolean }) => void) | null>(null);
 
 /** `/api/fs/stat` 的响应（只这份组件用，不进 transport/types）。 */
 interface FsStat {
@@ -162,8 +168,8 @@ export function ToolFileRow({ path, cwd, diff, imageSrc, settled = true }: ToolF
   const shown = useMemo(() => relativeToWorkspace(path, base), [path, base]);
   const inside = withinWorkspace(path, base);
   // 「点开去哪」的三条落点（工作区内 → 右侧栏 / 工作区外的图片 → 就地弹窗 /
-  // 工作区外的其它 → 飞牛宿主）全在 `useFileOpener` 里：交付卡用的是同一份，
-  // 两处各写一遍必然漂移成「工具卡片点得开、交付卡点了没反应」。
+  // 工作区外的其它 → 右侧栏的 host 文件标签）全在 `useFileOpener` 里：交付卡用的是
+  // 同一份，两处各写一遍必然漂移成「工具卡片点得开、交付卡点了没反应」。
   const { clickable, activate, lightbox } = useFileOpener(path, base, imageSrc);
 
   useEffect(() => {

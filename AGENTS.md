@@ -66,6 +66,12 @@
 13. **右侧栏的所有路径都必须过授权**。`/api/fs/*`、`/api/git/*`、`/ws/terminal` 都先校验
     `cwd` 在授权目录内；相对路径解析符号链接后仍要留在工作区内。原始字节预览只放行
     图片/PDF 白名单，并带 `CSP: sandbox`——不要让工作区的 HTML/SVG 以同源页面执行脚本。
+    **唯一的例外是工作区外只读预览那一组**（`/api/fs/host-read` / `host-raw` / `host-blob` /
+    `host-download` / `host-office`）：思维链里读写的常常是 `/tmp` 下的临时产物，而**飞牛
+    文件管理器只认存储卷、打不开系统盘上的路径**——把这类文件交给宿主等于打不开。它们与
+    工作区内那几条**共用同一段实现**（白名单 / 沙箱 / 截断 / 大小上限一条都不放宽），差别
+    只有「收绝对路径、不做工作区围栏」，边界靠 `s.authed` + 「绝对路径 / 普通文件」。
+    不要拿这个先例去放宽 `/api/fs/raw` 或新增别的免围栏接口；清单见坑库 fnos-acl。
 14. **Git 只调 CLI、不经 shell**。路径参数前加 `--literal-pathspecs`，rev/hash/分支前加
     `--end-of-options`；提交沿用用户全局身份，禁止设置 `user.name/email`。
     侧栏 Git **只拉不推**（推送是对外动作，需要时用户自己开终端）。
@@ -314,6 +320,9 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       `lib/localWork`（前端）与 `Session.LocalBusy`（后端）？否则界面会把它误报成
       「上游 Ns 没有响应」（见坑库 frontend-streaming）。
 - [ ] 新增右侧栏路由是否过了 `authorizedCwd` / 路径围栏？raw 预览是否仍在白名单？
+      碰了工作区外文件（工具卡片 / 交付卡 / 改动卡里点开）？那一档走 `/api/fs/host-*` +
+      `openRequest` 的 `host: true`（`FileTabPanel` 的 `host` 标志），**不要再交回飞牛宿主**——
+      飞牛文件管理器只认存储卷、打不开系统盘上的路径（见坑库 fnos-acl / styles 规则 33）。
 - [ ] 右侧栏标签切走、收起整条侧栏时是否都只隐藏不卸载（终端 PTY 不能被杀）？Git 是否仍只 pull？
 - [ ] 碰了历史页 / 提交图？泳道布局是**前缀稳定**的纯函数（`lib/gitGraph.ts`）：
       行高是常量、悬空父提交占着泳道、颜色归属两条规则、`--topo-order` 不能换成日期序；

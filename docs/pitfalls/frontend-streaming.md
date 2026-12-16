@@ -428,8 +428,11 @@
   对齐 DSH 的 `file:` viewer，交出去的是折好的相对写法，`/api/fs/file` 的 `cleanRel`
   拒绝绝对路径）；图片 → 就地弹窗（灯箱里的「在右侧栏打开」同样落成独立文件标签）；
   **工作区外的图片同样弹窗**（字节走 `POST /api/fs/host-file`，宿主打不开 `/tmp/…`
-  这类临时路径，端口访问时页面甚至不在宿主里）；工作区外的非图片 → `openFnosFile`
-  交给飞牛按扩展名挑应用。体积走 **`GET /api/fs/stat`**
+  这类临时路径，端口访问时页面甚至不在宿主里）；**工作区外的非图片也在右侧栏预览**
+  （`host` 文件标签，走 `/api/fs/host-read` / `host-raw` / `host-blob` / `host-office`）。
+  以前那档交给 `openFnosFile` 让飞牛按扩展名挑应用，**但飞牛文件管理器只认存储卷、
+  打不开系统盘上的路径**——思维链里那些 `/tmp/…` 的产物在 NAS 上等于「点了没反应」。
+  体积走 **`GET /api/fs/stat`**
   （新增，挂 `s.authed` + `authorizedCwd` + `fsapi.Root.Stat`）：只 stat 不读内容，
   前端按 `cwd + path` 缓存；拿不到就不显示，不写 0。细节见 [frontend/docs/pitfalls/right-sidebar.md](../../frontend/docs/pitfalls/right-sidebar.md)
   的「工具卡片」那一节。

@@ -217,8 +217,8 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
    * 顺序是「先登记请求、再开侧栏」：`RightSidebarDock` 要 open 才挂载，挂载之后
    * 才读 store 里的那条请求，倒过来就什么都不发生。
    */
-  const openFileInSidebar = useCallback((path: string) => {
-    requestOpenFile(path);
+  const openFileInSidebar = useCallback((path: string, opts?: { host?: boolean }) => {
+    requestOpenFile(path, opts);
     if (!rightOpen) onToggleRight();
   }, [requestOpenFile, rightOpen, onToggleRight]);
 

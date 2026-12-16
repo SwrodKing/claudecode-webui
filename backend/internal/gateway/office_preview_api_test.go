@@ -241,3 +241,55 @@ func TestOfficeRemoveClearsPreviewCache(t *testing.T) {
 		t.Fatalf("引擎没删成功就不该清缓存，cleared = %d", preview.cleared)
 	}
 }
+
+// 工作区外的 Office 文档也走引擎（/api/fs/host-office）：路径是绝对路径、不做工作区围栏。
+// 与 /api/fs/office 同一份状态码口径与元信息头。
+func TestFsHostOffice(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	outside := t.TempDir()
+	putDoc(t, outside, "报告.docx", "x")
+	preview := &fakePreviewer{enabled: true, pdf: "%PDF-1.4 host", pages: 3}
+	srv.d.OfficePreview = preview
+
+	get := func(path string, authed bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/fs/host-office?path="+url.QueryEscape(path), nil)
+		if authed {
+			req.Header.Set("Authorization", "Bearer secret")
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 未鉴权 401：这组接口不做工作区围栏，鉴权是唯一的边界。
+	if rec := get(filepath.Join(outside, "报告.docx"), false); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("无 token 应 401，实际 %d", rec.Code)
+	}
+	rec := get(filepath.Join(outside, "报告.docx"), true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/pdf" {
+		t.Fatalf("Content-Type = %q", ct)
+	}
+	if csp := rec.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") {
+		t.Fatalf("CSP 应带 sandbox，得到 %q", csp)
+	}
+	if got := rec.Header().Get("X-Office-Page-Count"); got != "3" {
+		t.Fatalf("页数头 = %q", got)
+	}
+	if preview.calls != 1 {
+		t.Fatalf("转换器应被调用一次，得到 %d", preview.calls)
+	}
+
+	// 表格不走这条路（与 /api/fs/office 同一条）。
+	putDoc(t, outside, "表.xlsx", "x")
+	if rec := get(filepath.Join(outside, "表.xlsx"), true); rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("xlsx 应 415，实际 %d", rec.Code)
+	}
+	// 引擎不可用时 503（前端据此退回内置解析器）。
+	srv.d.OfficePreview = &fakePreviewer{enabled: false}
+	if rec := get(filepath.Join(outside, "报告.docx"), true); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("引擎不可用应 503，实际 %d", rec.Code)
+	}
+}

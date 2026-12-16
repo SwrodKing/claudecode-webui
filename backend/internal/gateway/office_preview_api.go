@@ -97,6 +97,37 @@ func (s *Server) handleFsOffice(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, "该文件类型不走引擎预览", http.StatusUnsupportedMediaType)
 		return
 	}
+	serveOfficePDF(w, r, s.d.OfficePreview, real, filepath.Base(relPath))
+}
+
+// handleFsHostOffice 与 handleFsOffice 同一件事，只是路径是**工作区外的绝对路径**。
+//
+// 为什么需要它：思维链里读写的往往是 `/tmp` 下的临时文档（导出包、中间产物），
+// 而飞牛文件管理器只认存储卷、打不开系统盘上的路径——交给宿主那条路在 NAS 上
+// 等于打不开。边界与 /api/fs/host-file 完全一致（绝对路径 / 普通文件 / 挂 authed），
+// 见 files_api.go 的 resolveHostFile。
+func (s *Server) handleFsHostOffice(w http.ResponseWriter, r *http.Request) {
+	// 引擎缺席时先答 503：与 /api/fs/office 同一条口径，前端据此退回内置解析器。
+	if s.d.OfficePreview == nil || !s.d.OfficePreview.Enabled() {
+		writeErr(w, "内置 Office 引擎不可用", http.StatusServiceUnavailable)
+		return
+	}
+	abs, _, ok := resolveHostFile(w, r.URL.Query().Get("path"))
+	if !ok {
+		return
+	}
+	if !officepreview.Supported(filepath.Ext(abs)) {
+		writeErr(w, "该文件类型不走引擎预览", http.StatusUnsupportedMediaType)
+		return
+	}
+	serveOfficePDF(w, r, s.d.OfficePreview, abs, filepath.Base(abs))
+}
+
+// serveOfficePDF 把一份 Office 文档交给引擎转成 PDF 回给前端。
+//
+// /api/fs/office（工作区内）与 /api/fs/host-office（工作区外）共用这一段：
+// 状态码口径、`CSP: sandbox`、元信息响应头（缺字体 / 页数 / 命中缓存）一条都不能分叉。
+func serveOfficePDF(w http.ResponseWriter, r *http.Request, preview OfficePreviewer, real, name string) {
 	info, err := os.Stat(real)
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusBadRequest)
@@ -113,7 +144,7 @@ func (s *Server) handleFsOffice(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), officePreviewTimeout)
 	defer cancel()
-	res, err := s.d.OfficePreview.Convert(ctx, real)
+	res, err := preview.Convert(ctx, real)
 	if err != nil {
 		switch {
 		case errors.Is(err, officepreview.ErrNoEngine):
@@ -159,5 +190,5 @@ func (s *Server) handleFsOffice(w http.ResponseWriter, r *http.Request) {
 	if res.Cached {
 		h.Set("X-Office-Cached", "1")
 	}
-	http.ServeContent(w, r, filepath.Base(relPath)+".pdf", time.Unix(res.ModTime, 0), f)
+	http.ServeContent(w, r, name+".pdf", time.Unix(res.ModTime, 0), f)
 }

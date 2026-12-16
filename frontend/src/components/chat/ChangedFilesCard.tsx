@@ -16,7 +16,7 @@
 // 数据来源是 `lib/turnChanges`（纯函数）：卡片只管画，不做统计。
 import { useContext, useState } from "react";
 import { IconChevronDown, IconChevronUp, IconFile, IconFileText } from "../common/Icons";
-import { baseName, relativeToWorkspace, withinWorkspace } from "../../lib/filePath";
+import { baseName, absolutePath, relativeToWorkspace, withinWorkspace } from "../../lib/filePath";
 import type { ChangedFile, TurnChanges } from "../../lib/turnChanges";
 import { useT } from "../../lib/i18n";
 import { useSidebarStore } from "../../store/useSidebarStore";
@@ -64,18 +64,28 @@ export function ChangedFilesCard({ changes }: { changes: TurnChanges }) {
   /**
    * 这个文件能不能在右侧栏打开。
    *
-   * 只有**工作区内**的文件能：`/api/fs/file` 的围栏只认工作区内相对路径，工作区外的
-   * 路径点了只会报错。打不开时整行退化成纯文本（不摆一个点了没反应的按钮）。
+   * 工作区内交相对写法（`/api/fs/file` 的围栏只认工作区内相对路径）；工作区外
+   * 交**绝对路径 + `host`**（走 `/api/fs/host-*`，不做工作区围栏）。以前工作区外
+   * 那档整行退化成纯文本——理由是「后端围栏拒绝读它」，而现在后端有了那组接口
+   * （飞牛文件管理器只认存储卷、打不开系统盘上的路径，交宿主等于打不开）。
    */
   const opener = (file: ChangedFile): (() => void) | null => {
     const cwd = changes.cwd;
-    if (!cwd || !withinWorkspace(file.path, cwd)) return null;
-    const rel = relativeToWorkspace(file.path, cwd);
-    if (rel === "" || rel.startsWith("/") || rel === ".") return null;
+    if (!cwd) return null;
+    if (withinWorkspace(file.path, cwd)) {
+      const rel = relativeToWorkspace(file.path, cwd);
+      if (rel === "" || rel.startsWith("/") || rel === ".") return null;
+      return () => {
+        // 主对话区给的那一版会顺手打开右侧栏；子代理面板等场景退回只登记请求。
+        if (openFile) openFile(rel);
+        else requestOpenFile(rel);
+      };
+    }
+    const abs = absolutePath(file.path, cwd);
+    if (!abs) return null;
     return () => {
-      // 主对话区给的那一版会顺手打开右侧栏；子代理面板等场景退回只登记请求。
-      if (openFile) openFile(rel);
-      else requestOpenFile(rel);
+      if (openFile) openFile(abs, { host: true });
+      else requestOpenFile(abs, { host: true });
     };
   };
 
