@@ -115,28 +115,35 @@ export interface ComposerEditorProps {
  * 把节点树读成 `ComposerValue`。
  *
  * 规则：**每个顶层段落一块**；段落里若有引用，则按「引用前正文 / 引用 / 引用后正文」
- * 拆成多块（引用是行内节点，可能夹在句子中间）。这在草稿层面丢失了「引用在段中间的
- * 精确字符位置」，但换回来的是刷新后能还原、并且与发送文本的顺序一致。
+ * 拆成多块（引用是行内节点，可能夹在句子中间）。同一段拆出来的块带**同一个 `para`
+ * 段号**——`$applyBlocks` 靠它把这几块放回同一段。
+ *
+ * **段号不能省**（用户截图报过）：只记「块的顺序」的话，重建时无从分辨
+ * 「正文 + 引用 + 正文 同属一段」与「三块各是一段」——于是刷新后引用与手敲的文字
+ * 变成两行，「引用和文字靠得很近」的混排当场散开。这里给每段编一个递增号、
+ * 块上带着它，重建按段号分组即可原样还原。
  *
  * 为什么不按字符下标存：那要求把每个段落的纯文本与下标一起落盘，任何一处对不上就
- * 还原错位；而「引用阅读顺序」已经足够——用户看到的混排段落，重进后仍然是
- * 「这段引用，接着这段文字」，只是断成了相邻两块。
+ * 还原错位；段号足够表达「哪几块在同一段」，且对不上时只会退回「一块一段」。
  */
 export function $readBlocks(): ComposerBlock[] {
   const blocks: ComposerBlock[] = [];
+  let para = 0;
   for (const top of $getRoot().getChildren()) {
     if (!$isElementNode(top)) continue;
+    const id = para;
+    para += 1;
     let buffer = "";
     const flushText = () => {
       if (buffer !== "") {
-        blocks.push({ kind: "text", text: buffer });
+        blocks.push({ kind: "text", text: buffer, para: id });
         buffer = "";
       }
     };
     for (const child of top.getChildren()) {
       if ($isQuoteNode(child)) {
         flushText();
-        blocks.push({ kind: "quote", text: child.getText() });
+        blocks.push({ kind: "quote", text: child.getText(), para: id });
       } else {
         buffer += child.getTextContent();
       }
@@ -151,23 +158,32 @@ export function $readBlocks(): ComposerBlock[] {
  *
  * 只重建**一次**（外层用 `revision` 触发），不要在每次变更时调它——那会清掉撤销栈，
  * 用户按 Ctrl+Z 就回不到上一句话了。
+ *
+ * **按 `para` 段号分组**：同一段号里的块（正文 / 引用 / 正文）按顺序追加进**同一个**
+ * 段落，引用就还是行内的、与文字同一行。没有段号的老草稿退回「一块一段」。
  */
 export function $applyBlocks(value: ComposerValue): void {
   const root = $getRoot();
   root.clear();
   const blocks = value.blocks.length > 0 ? value.blocks : [];
   if (blocks.length === 0) return;
+  // 段号 → 段落。同一段的块共享它；没有段号的块各起一段。
+  let lastPara: number | undefined;
+  let paragraph: ReturnType<typeof $createParagraphNode> | null = null;
   for (const block of blocks) {
-    // 每块一个段落：引用与它前后的正文共处一块时，理论上应该同段——但 `$readBlocks`
-    // 已经把它们拆成相邻块，所以这里一律一段一块，顺序与阅读顺序一致。
-    const paragraph = $createParagraphNode();
+    // 段号不同（或这一块没有段号）就另起一段。`para === undefined` 的老数据因此
+    // 保持「一块一段」的旧行为。
+    if (paragraph === null || block.para === undefined || block.para !== lastPara) {
+      paragraph = $createParagraphNode();
+      root.append(paragraph);
+      lastPara = block.para;
+    }
     if (block.kind === "quote") {
       paragraph.append($createQuoteNode(block.text));
     } else {
       // 保留行内换行：`TextNode` 里的 `\n` 会被 Lexical 渲染成 `<br>`。
       paragraph.append($createTextNode(block.text));
     }
-    root.append(paragraph);
   }
   // **在树内就把选区建好**（最后一个段落的末尾）：重建之后的另一次 update 里设选区
   // 会被 Lexical 的规范化吃掉（实测 `getCaret()` 读回 0）。这里建在同一个 update 的

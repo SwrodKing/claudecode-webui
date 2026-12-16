@@ -26,8 +26,15 @@ export const DRAFT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
  *
  * **定义在这里而不是 `composerValue.ts`**：草稿是这个类型的第一持有者（落盘要它），
  * 而 `composerValue` 本来就依赖 `drafts`。反过来定义就是循环依赖。
+ *
+ * `para` 是**段号**：同一个段落里的块共用一个段号（引用是行内 atom，夹在正文中间时
+ * 「正文 / 引用 / 正文」是三个块、但仍是**一段**）。少了它，重建时就分不出「这三个块
+ * 同属一段」与「三段各自成段」，刷新后引用与手敲的文字会变成两行（实测，用户截图报过）。
+ * 老草稿没有这个字段（`undefined`）：按「每块一段」还原，与旧行为一致。
  */
-export type ComposerBlock = { kind: "text"; text: string } | { kind: "quote"; text: string };
+export type ComposerBlock =
+  | { kind: "text"; text: string; para?: number }
+  | { kind: "quote"; text: string; para?: number };
 
 export interface DraftEntry {
   text: string;
@@ -160,14 +167,17 @@ function cleanBlocks(blocks: unknown): ComposerBlock[] | undefined {
   const out: ComposerBlock[] = [];
   for (const item of blocks) {
     if (!item || typeof item !== "object") continue;
-    const { kind, text } = item as { kind?: unknown; text?: unknown };
+    const { kind, text, para } = item as { kind?: unknown; text?: unknown; para?: unknown };
     if (typeof text !== "string") continue;
+    // 段号只认非负整数（手改过的数据里可能是字符串 / 小数 / NaN）：认不出来就当没有，
+    // 退化成「每块一段」——那正是老草稿的行为，不会更糟。
+    const p = typeof para === "number" && Number.isInteger(para) && para >= 0 ? para : undefined;
     if (kind === "quote") {
       if (text.trim() === "") continue;
-      out.push({ kind: "quote", text });
+      out.push(p === undefined ? { kind: "quote", text } : { kind: "quote", text, para: p });
     } else if (kind === "text") {
       if (text === "") continue;
-      out.push({ kind: "text", text });
+      out.push(p === undefined ? { kind: "text", text } : { kind: "text", text, para: p });
     }
   }
   return out.length > 0 ? out : undefined;

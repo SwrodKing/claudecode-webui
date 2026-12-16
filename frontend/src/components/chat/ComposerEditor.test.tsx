@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { act, render } from "@testing-library/react";
 import { createRef } from "react";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
+import type { ComposerBlock } from "../../lib/composerValue";
 
 function setup(initialText = "") {
   const ref = createRef<ComposerEditorHandle>();
@@ -28,6 +29,25 @@ function setup(initialText = "") {
   return ref.current!;
 }
 
+/** 用一份给定的 `blocks` 建编辑器（模拟「刷新 / 切对话后按草稿重建」那条路）。 */
+function setupFromBlocks(blocks: ComposerBlock[]) {
+  const ref = createRef<ComposerEditorHandle>();
+  const { container } = render(
+    <ComposerEditor
+      handleRef={ref as never}
+      initial={{ blocks }}
+      revision={0}
+      value={{ blocks: [] }}
+      onChange={() => {}}
+      onSubmit={() => {}}
+      onKey={() => false}
+      placeholder="输入"
+      ariaLabel="消息输入框"
+    />,
+  );
+  return { ed: ref.current!, container };
+}
+
 describe("ComposerEditor 行内引用", () => {
   it("引用插在光标处，前后文字留在原处（混排）", () => {
     const ed = setup("先看这段 ");
@@ -38,10 +58,12 @@ describe("ComposerEditor 行内引用", () => {
       ed.insertText("你看呢");
     });
     // 阅读顺序：正文 → 引用 → 正文。这就是「与被引文字混排」的全部含义。
+    // `para` 是段号：三块同属第 0 段（引用是行内 atom，仍在同一行），重建时靠它
+    // 放回同一段——少了它刷新后引用与文字会变成两行（用户截图报过）。
     expect(ed.getValue().blocks).toEqual([
-      { kind: "text", text: "先看这段 " },
-      { kind: "quote", text: "被引的话" },
-      { kind: "text", text: "你看呢" },
+      { kind: "text", text: "先看这段 ", para: 0 },
+      { kind: "quote", text: "被引的话", para: 0 },
+      { kind: "text", text: "你看呢", para: 0 },
     ]);
   });
 
@@ -119,5 +141,33 @@ describe("ComposerEditor 行内引用", () => {
     });
     expect(ed.getValue().blocks).toEqual([]);
     expect(ed.getText()).toBe("");
+  });
+
+  it("同一段里的「正文 + 引用 + 正文」按段号还原回同一段（刷新后不换行）", () => {
+    // 用户截图报的：图一里引用与手敲的文字靠在一起（同一行），刷新后变成图二的
+    // 「引用独占一行、文字另起一行」。根因是 `$readBlocks` 把一段拆成三个块，
+    // 而重建时**每个块各建一段**——段号（`para`）就是为此存在的。
+    const first = setup("测试测试");
+    act(() => {
+      first.setCaret(0);
+      first.insertQuote("引文");
+    });
+    const saved = first.getValue().blocks;
+    expect(saved.map((b) => b.para)).toEqual([0, 0]);
+
+    // 用同一份 blocks 重建（刷新 / 切对话回来走的就是这条路）
+    const second = setupFromBlocks(saved);
+    expect(second.container.querySelectorAll("p")).toHaveLength(1);
+    expect(second.ed.getValue().blocks).toEqual(saved);
+  });
+
+  it("老草稿没有段号：退回「一块一段」，不炸也不串段", () => {
+    const { container, ed } = setupFromBlocks([
+      { kind: "text", text: "第一段" },
+      { kind: "quote", text: "引文" },
+      { kind: "text", text: "第二段" },
+    ]);
+    expect(container.querySelectorAll("p")).toHaveLength(3);
+    expect(ed.getValue().blocks.map((b) => b.kind)).toEqual(["text", "quote", "text"]);
   });
 });

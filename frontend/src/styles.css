@@ -569,9 +569,19 @@ pre {
  * Lexical 给 `DecoratorNode` 造的是一个块级 `<span>`（`createDOM` 里显式设的
  * `inline-quote-slot`）；这里再声明一次 `display: inline` 把它钉住——只要它变成块级，
  * 芯片就会另起一行，与前后文字的混排立刻断掉。
+ *
+ * `margin-right`：芯片与紧跟着的手敲文字之间要留一道缝（用户截图报的「引用和文字
+ * 靠得很近」）。芯片自己有 `px-2` 内边距，但那是**框内**的留白，框的外沿与下一个字
+ * 之间原本是 0 —— 于是「引用完接着打字」看起来像黏在一起。右侧一律加；左侧只在
+ * **前面有内容**时加（`:not(:first-child)`）：引用在段首时左边贴着行首，加了就成缩进。
  */
 .composer-editable .inline-quote-slot {
   display: inline;
+  margin-right: 0.4em;
+}
+
+.composer-editable .inline-quote-slot:not(:first-child) {
+  margin-left: 0.4em;
 }
 
 .composer-textarea::placeholder {
