@@ -161,6 +161,33 @@ describe("FilesPanel 行菜单", () => {
     expect(screen.getByRole("menuitem", { name: /复制文件夹路径/ })).toBeInTheDocument();
   });
 
+  // 参照左侧栏会话行：右键文件 / 目录行等同点该行的「⋯」，弹出同一个菜单。
+  it("右键文件行与目录行弹出与「更多」相同的菜单，且拦掉浏览器原生菜单", () => {
+    render(<FilesPanel cwd={CWD} active />);
+
+    const fileRow = screen.getByText("README.md").closest("div.group\\/entry") as HTMLElement;
+    // fireEvent 返回 false 表示 preventDefault 被调用过。
+    expect(fireEvent.contextMenu(fileRow)).toBe(false);
+    expect(screen.getByRole("menuitem", { name: /引用到对话/ })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /下载/ })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /复制文件路径/ })).toBeInTheDocument();
+
+    const dirRow = screen.getByText("src").closest("div.group\\/entry") as HTMLElement;
+    fireEvent.contextMenu(dirRow);
+    expect(screen.getByRole("menuitem", { name: /复制文件夹路径/ })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /复制文件路径/ })).toBeNull();
+  });
+
+  // 右键同样循环开合：同一行再右键一次收起（与「⋯」同一套判定）。
+  it("同一行再右键一次收起菜单", () => {
+    render(<FilesPanel cwd={CWD} active />);
+    const row = screen.getByText("README.md").closest("div.group\\/entry") as HTMLElement;
+    fireEvent.contextMenu(row);
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    fireEvent.contextMenu(row);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
   it("在飞牛宿主里给全宿主专属项", () => {
     setUA(APP_UA);
     render(<FilesPanel cwd={CWD} active />);

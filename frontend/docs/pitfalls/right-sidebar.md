@@ -85,6 +85,14 @@
     cwd 折成 `@相对路径`，cwd 外保留绝对）；下载用 `lib/runtime.fsDownloadUrl` 拼地址，
     再按类型选 `lib/download` 的入口：**文件走 `downloadFromUrl`**，超 256MB 的文件与
     目录的 zip 走 `downloadInFrame`（隐藏 iframe）。
+    **右键文件 / 目录行等同点该行的「⋯」**（`onContextMenu` → 同一个 `rowMenu`、同一份
+    `entryMenuItems`，锚在整行上，并 `preventDefault` 拦掉浏览器原生菜单）——**不要把右键做成
+    第二套菜单**，也不要只在「⋯」按钮上挂事件（与左侧栏会话行那条同口径，见 `frontend/AGENTS.md`）。
+    搜索结果行同样挂：它们是 `FsEntry` 行，菜单项由同一份 `entryMenuItems` 给出。
+    **`type === "other"`（符号链接 / 设备文件）的行不挂右键**：它本来就没有「⋯」按钮，菜单里的
+    「引用 / 下载」对这类项没有意义（下载只会 400）。
+    循环开合按**锚点 DOM 节点身份**判（`toggleRowMenu`）：同一行再右键一次收起；「⋯」开着时
+    右键同一行会换成整行锚点（仍开着），因为锚点不同。
     **绝对不要让顶层锚点导航到下载地址**：在飞牛 App 的 WebView / 宿主 iframe 里那是一次
     页面跳转，应用页面被顶掉、WS 跟着断开重连（踩过）。`<a>` 也带不上 Authorization 头，
     token 只能放 query；blob 路径不会把大文件读进内存（超限自动退回 iframe），

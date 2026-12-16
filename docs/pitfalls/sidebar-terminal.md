@@ -438,7 +438,9 @@
   `/api/fs/tree` 的 `hidden=false` 仍然一条都不给。`@` 补全（`fsapi.Complete`）与
   目录下载的 `.git` 跳过是两条**独立**的规则，不随这个开关变：补全要按相关性排序、
   zip 打包对象库纯属浪费。
-- **文件面板行菜单有「引用到对话」和「下载」**：引用只把**绝对路径**交给
+- **文件面板行菜单有「引用到对话」和「下载」**：右键文件/目录行等同点该行的「⋯」
+  （`onContextMenu` → 同一个 `rowMenu` / 同一份 `entryMenuItems`，锚在整行上并拦掉原生菜单；
+  别做成第二套菜单）。引用只把**绝对路径**交给
   `useAppStore.requestMention`（带单调递增 `seq`，Composer 消费一次后清空），由 Composer 用
   `lib/mention.mentionPath` 折算成 `@相对路径` 插进光标处（cwd 之外保留绝对写法）——格式化
   逻辑不要放到侧栏里。下载走 `GET /api/fs/download`：**必须 `Content-Disposition: attachment`**，

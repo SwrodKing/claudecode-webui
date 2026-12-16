@@ -63,6 +63,22 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
   /** 目录/文件行的「更多」菜单（宿主里才有完整项）。 */
   const [rowMenu, setRowMenu] = useState<{ anchor: HTMLElement; entry: FsEntry } | null>(null);
   const [actionError, setActionError] = useState("");
+  /**
+   * 同一行再点 / 再右键一次 = 收起（与左侧栏会话行的「⋯」与右键同一套循环开合）。
+   *
+   * 锚点判的是 DOM 节点身份：右键锚在整行、「更多」锚在那颗按钮上，两者不同，
+   * 所以「更多」开着时右键同一行会换成整行锚点（仍开着），之后再右键才收起。
+   */
+  const toggleRowMenu = (anchor: HTMLElement, entry: FsEntry) => {
+    setRowMenu((prev) => (prev?.anchor === anchor ? null : { anchor, entry }));
+  };
+
+  /** 右键文件/目录行等同点该行的「更多」：同一个菜单，不另写第二套。 */
+  const openRowContextMenu = (event: MouseEvent, entry: FsEntry) => {
+    event.preventDefault();
+    event.stopPropagation();
+    toggleRowMenu(event.currentTarget as HTMLElement, entry);
+  };
   const requestSeq = useRef(0);
 
   // 文件页顶部搜索：输入防抖 300ms，新查询用 AbortController 取消上一次遍历。
@@ -475,6 +491,7 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
                   key={entry.path}
                   type="button"
                   onClick={() => openResult(entry)}
+                  onContextMenu={entry.type === "other" ? undefined : (e) => openRowContextMenu(e, entry)}
                   title={entry.path}
                   className="flex w-full min-w-0 items-center gap-1.5 rounded-md py-[3px] pl-2 pr-1.5 text-left transition hover:bg-black/[0.045] pointer-coarse:py-2"
                 >
@@ -527,11 +544,8 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
               loadDir={loadDir}
               reveal={reveal}
               onOpenFile={openFile}
-              onMenu={(e, entry) => {
-                // 循环开合：同一行的「⋯」再点一下要收起来（换一行则换锚点、保持开着）。
-                const anchor = e.currentTarget;
-                setRowMenu((prev) => (prev?.anchor === anchor ? null : { anchor, entry }));
-              }}
+              onMenu={(e, entry) => toggleRowMenu(e.currentTarget, entry)}
+              onContextMenu={openRowContextMenu}
             />
           ))}
           {truncated[""] && (
@@ -579,9 +593,10 @@ interface TreeNodeProps {
   reveal: { path: string; seq: number } | null;
   onOpenFile: (entry: FsEntry) => void;
   onMenu: (event: MouseEvent<HTMLButtonElement>, entry: FsEntry) => void;
+  onContextMenu: (event: MouseEvent<HTMLElement>, entry: FsEntry) => void;
 }
 
-function TreeNode({ entry, depth, levels, loading, errors, loadDir, reveal, onOpenFile, onMenu }: TreeNodeProps) {
+function TreeNode({ entry, depth, levels, loading, errors, loadDir, reveal, onOpenFile, onMenu, onContextMenu }: TreeNodeProps) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const children = levels[entry.path];
@@ -612,7 +627,12 @@ function TreeNode({ entry, depth, levels, loading, errors, loadDir, reveal, onOp
 
   return (
     <>
-      <div className="group/entry flex items-center" ref={rowRef}>
+      <div
+        className="group/entry flex items-center"
+        ref={rowRef}
+        // 右键 = 点这一行的「⋯」：同一个菜单，锚在整行上（与左侧栏会话行同一套）。
+        onContextMenu={disabled ? undefined : (e) => onContextMenu(e, entry)}
+      >
       <button
         type="button"
         onClick={() => {
@@ -672,6 +692,7 @@ function TreeNode({ entry, depth, levels, loading, errors, loadDir, reveal, onOp
               reveal={reveal}
               onOpenFile={onOpenFile}
               onMenu={onMenu}
+              onContextMenu={onContextMenu}
             />
           ))}
           {children === undefined && isLoading && (
