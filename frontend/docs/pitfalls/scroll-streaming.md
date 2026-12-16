@@ -197,6 +197,15 @@
   shiki 那块 400KB 比入口包的一半还大，`setTimeout(0)` 等于在首屏刚画完那一帧抢带宽。
   代价是「用户恰在这几秒里打开一段代码」会先看到纯文本——这是刻意取舍，语法到位后
   由 `subscribeGrammarLoaded` 重渲染。
+- **测试里高亮默认关掉**（`test-setup.ts` 的 `__ccwebNoHighlight`，与 `__ccwebNoScrollEnd`
+  同一个模式）：shiki 是懒加载的，chunk 到位后 `useSyncExternalStore` 把所有代码块从
+  纯文本重渲染成一堆 token `<span>`。别的文件里断言纯文本的用例（`getByText("ls -la")`
+  这类）就会随 chunk 何时回来而**偶发翻红**（全量跑与单文件跑时机不同）。
+  `highlightLines` 开头遇到这个开关直接返回 `undefined`（渲染纯文本、DOM 稳定）。
+  要测高亮本身的用例——`highlight.test.tsx`、`ToolCardHost` 的「命令名被分词着色」、
+  `PermissionPanel` 的「命令带语法着色」——自己把开关置 false（并 `await loadHighlighter()`
+  或 `waitFor`），`finally` 里恢复。**新增测高亮的用例要按同一份来**，别让别的用例
+  替它付代价。
 - **`measureTurns` 的轮次签名不要拼字符串**：`turns.map(id).join("|")` 每帧分配几百个
   临时字符串，只为得出「和上次一样」。存一份 id 数组副本逐项早退，零分配。
 

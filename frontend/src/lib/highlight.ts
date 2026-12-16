@@ -352,6 +352,10 @@ export function __resetHighlightCache(): void {
  * 引擎或语法还在加载、或者这块代码超出了高亮预算（`streaming` 时预算更小）。
  */
 export function highlightLines(code: string, lang: string | undefined, streaming = false): HighlightLine[] | undefined {
+  // 测试环境默认关闭高亮（`test-setup.ts` 的 `__ccwebNoHighlight`）：shiki 是懒加载的，
+  // 到位后会把纯文本换成一堆 token span，纯文本断言就会随 chunk 何时回来而偶发失败。
+  // 需要测高亮的用例自己把这个开关关掉并 `await loadHighlighter()`。
+  if ((globalThis as { __ccwebNoHighlight?: boolean }).__ccwebNoHighlight === true) return undefined;
   const resolved = resolveLanguage(lang);
   if (resolved === undefined) return undefined;
   const trimmed = code.replace(/\n$/, "");

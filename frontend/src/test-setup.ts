@@ -13,6 +13,20 @@ import "@testing-library/jest-dom/vitest";
 (globalThis as { __ccwebNoScrollEnd?: boolean }).__ccwebNoScrollEnd = true;
 
 /**
+ * 语法高亮在测试里**默认关掉**（`highlightLines` 直接返回 `undefined`，组件渲染纯文本）。
+ *
+ * 为什么不关就会偶发：shiki 是懒加载的（`highlightLines` 首次调用时发起 `import()`），
+ * 引擎到位后 `useSyncExternalStore` 触发重渲染，代码被拆成一堆 `<span>` token。若 chunk
+ * 恰好在某条纯文本断言（`getByText("ls -la")`）之前/之中完成，整棵子树换掉、断言翻红；
+ * 全量跑与单文件跑的 chunk 到位时机还不一样。
+ *
+ * 需要测高亮本身的用例（`highlight.test.tsx`、`ToolCardHost` 的「命令名被分词着色」、
+ * `PermissionPanel` 的「命令带语法着色」）把开关关掉并 `await loadHighlighter()`。
+ * 与 `__ccwebNoScrollEnd` 同一条模式：真实浏览器里可信，测试里必须走确定性的那条路。
+ */
+(globalThis as { __ccwebNoHighlight?: boolean }).__ccwebNoHighlight = true;
+
+/**
  * jsdom 的 `Range` 没有 `getBoundingClientRect` / `getClientRects`，而 Lexical 在
  * 同步 DOM 选区时会调它们（`getCaretRect` → `range.getBoundingClientRect()`）。
  *

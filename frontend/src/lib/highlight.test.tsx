@@ -9,7 +9,12 @@ import { CodeBlock } from "../components/common/CodeBlock";
 //
 // shiki 那一整块是懒加载的（入口包里只有一个 `import()` 调用点）：生产里由
 // `main.tsx` 的 `warmUpHighlighting()` 提前拉起，测试里显式等它。
+//
+// 测试环境**默认关掉高亮**（`test-setup.ts` 的 `__ccwebNoHighlight`）：懒加载的 chunk
+// 何时回来决定了代码是纯文本还是 token `<span>`，别的文件里断言纯文本的用例会因此
+// 偶发翻红。这一组测的就是高亮本身，所以先把开关关掉、再把引擎等回来。
 beforeAll(async () => {
+  (globalThis as { __ccwebNoHighlight?: boolean }).__ccwebNoHighlight = false;
   await loadHighlighter();
 });
 

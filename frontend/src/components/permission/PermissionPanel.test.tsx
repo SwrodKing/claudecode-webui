@@ -87,17 +87,25 @@ describe("PermissionPanel", () => {
   // 命令区带 shellscript 着色（与 `BashCard` 同一套 `CommandSource`）：命令名单独有色，
   // 一眼能看出「这行是 `git` / `curl`」。语法是懒加载的独立 chunk，首个渲染是纯文本，
   // 到位后重渲染——所以断言要等。
+  //
+  // 测试环境默认关掉高亮（`test-setup.ts` 的 `__ccwebNoHighlight`），这一条测的就是
+  // 高亮本身，显式打开。
   it("命令带语法着色", async () => {
-    const { container } = render(
-      <PermissionPanel perm={perm({ input: { command: "git commit -m 'fix'" } })} onReply={() => {}} />,
-    );
-    const code = container.querySelector("code") as HTMLElement;
-    await waitFor(() => expect(code.querySelectorAll("span").length).toBeGreaterThan(1));
-    const spans = [...code.querySelectorAll("span")].map((s) => ({
-      text: s.textContent ?? "",
-      color: (s as HTMLElement).style.color,
-    }));
-    expect(spans.some((s) => s.text === "git" && s.color.includes("shiki-token-function"))).toBe(true);
+    (globalThis as { __ccwebNoHighlight?: boolean }).__ccwebNoHighlight = false;
+    try {
+      const { container } = render(
+        <PermissionPanel perm={perm({ input: { command: "git commit -m 'fix'" } })} onReply={() => {}} />,
+      );
+      const code = container.querySelector("code") as HTMLElement;
+      await waitFor(() => expect(code.querySelectorAll("span").length).toBeGreaterThan(1));
+      const spans = [...code.querySelectorAll("span")].map((s) => ({
+        text: s.textContent ?? "",
+        color: (s as HTMLElement).style.color,
+      }));
+      expect(spans.some((s) => s.text === "git" && s.color.includes("shiki-token-function"))).toBe(true);
+    } finally {
+      (globalThis as { __ccwebNoHighlight?: boolean }).__ccwebNoHighlight = true;
+    }
   });
 
   it("计划模式的审批按 Markdown 渲染计划，而不是摊开 JSON", () => {

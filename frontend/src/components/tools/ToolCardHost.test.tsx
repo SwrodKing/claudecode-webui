@@ -268,25 +268,34 @@ describe("工具卡片的复制入口", () => {
   // 命令名单独有色：`curl` / `git` / `npx` 由 shiki 的 shellscript 语法分词成
   // `--shiki-token-function`，这才是 dsh 那边「curl 高亮」的来源（它的终端块命令行
   // 本身是纯文本）。**不要为此手写命令名单**——语法认得所有 shell。
+  //
+  // 测试环境默认关掉高亮（`test-setup.ts` 的 `__ccwebNoHighlight`）：否则懒加载 chunk
+  // 何时回来会让别的用例里「`getByText` 找纯文本」偶发翻红。这一条测的就是高亮本身，
+  // 显式打开并等引擎到位。
   it("命令名被分词着色，而不是整行一个颜色", async () => {
-    const cmd = "curl --unix-socket /tmp/x.sock -X POST http://localhost/api";
-    render(<ToolCardHost item={tool({ input: { command: cmd } })} />);
-    const pre = screen.getByRole("button", { name: "复制命令" }).parentElement!.querySelector("pre") as HTMLElement;
-    // 语法是懒加载的（独立 chunk），首个渲染可能是纯文本，等到它到位重渲染。
-    await waitFor(() => {
-      const spans = [...pre.querySelectorAll("code span")];
-      expect(spans.length).toBeGreaterThan(1);
-    });
-    const spans = [...pre.querySelectorAll("code span")].map((s) => ({
-      text: s.textContent ?? "",
-      color: (s as HTMLElement).style.color,
-    }));
-    // `$` 提示符排在第一位，命令名紧跟其后。
-    expect(spans.some((s) => s.text === "curl" && s.color.includes("shiki-token-function"))).toBe(true);
-    // 参数走字符串色相，与命令名分开。
-    expect(spans.some((s) => s.text === "--unix-socket" && s.color.includes("shiki-token-string"))).toBe(true);
-    // 普通正文/空格落在基础色上（命令区把它指到绿色令牌，见 styles.css 的 `.bg-cmd`）。
-    expect(spans.some((s) => s.color.includes("shiki-foreground"))).toBe(true);
+    (globalThis as { __ccwebNoHighlight?: boolean }).__ccwebNoHighlight = false;
+    try {
+      const cmd = "curl --unix-socket /tmp/x.sock -X POST http://localhost/api";
+      render(<ToolCardHost item={tool({ input: { command: cmd } })} />);
+      const pre = screen.getByRole("button", { name: "复制命令" }).parentElement!.querySelector("pre") as HTMLElement;
+      // 语法是懒加载的（独立 chunk），首个渲染可能是纯文本，等到它到位重渲染。
+      await waitFor(() => {
+        const spans = [...pre.querySelectorAll("code span")];
+        expect(spans.length).toBeGreaterThan(1);
+      });
+      const spans = [...pre.querySelectorAll("code span")].map((s) => ({
+        text: s.textContent ?? "",
+        color: (s as HTMLElement).style.color,
+      }));
+      // `$` 提示符排在第一位，命令名紧跟其后。
+      expect(spans.some((s) => s.text === "curl" && s.color.includes("shiki-token-function"))).toBe(true);
+      // 参数走字符串色相，与命令名分开。
+      expect(spans.some((s) => s.text === "--unix-socket" && s.color.includes("shiki-token-string"))).toBe(true);
+      // 普通正文/空格落在基础色上（命令区把它指到绿色令牌，见 styles.css 的 `.bg-cmd`）。
+      expect(spans.some((s) => s.color.includes("shiki-foreground"))).toBe(true);
+    } finally {
+      (globalThis as { __ccwebNoHighlight?: boolean }).__ccwebNoHighlight = true;
+    }
   });
 
   // 输出默认是收起的：复制入口得在折叠块标题行上，不用先展开再选中。
