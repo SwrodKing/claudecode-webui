@@ -192,6 +192,11 @@ type pendingReply struct {
 	//
 	// **Web 端触发的轮次这里是空的**：那一轮没有对应的 IM 消息，只能走主动消息。
 	msgID string
+	// replyToken 是「回复要带回去的凭据」（微信的 context_token）。
+	//
+	// 微信**不能主动推送**：没有 context_token 的 Send 直接报错。与 msgID 同一条路：
+	// IM 投递带它，Web 端推送 / 定时任务没有它。
+	replyToken string
 	// since 是投递前的转录行数：轮末从这一行之后读答案。
 	since int
 	// at 是投递时刻。被动回复的窗口从**用户发消息**算起（QQ 单聊 60 分钟 /
@@ -252,6 +257,7 @@ func (s *Supervisor) PushTurnEnd(conversationID string, since int) bool {
 		kind:   bind.Kind,
 		userID: bind.UserID,
 		// msgID 留空：Web 端那一轮没有可回复的 IM 消息，只能走主动消息。
+		// replyToken 同样留空（微信没有入站消息就没有 context_token，发不出去）。
 		since: since,
 		at:    time.Now(),
 	})
@@ -329,12 +335,18 @@ func (s *Supervisor) sendReply(pr pendingReply, text string) {
 	// 切段要受被动回复次数约束（群聊 5 次 / 单聊 4 次），超出部分提示去 Web 端。
 	parts := splitReply(text, replyMax)
 	target := SendTarget{ChatID: pr.chatID, Kind: pr.kind, UserID: pr.userID}
+	// 回复凭据：微信要 context_token（replyToken），QQ / 飞书要 msg_id（msgID）。
+	// 两者都从 pendingReply 传，Send 的实现各取所需。
+	replyTo := pr.msgID
+	if pr.replyToken != "" {
+		replyTo = pr.replyToken
+	}
 	for i, part := range parts {
 		// 最后一段才补「已截断」的说明，中间段原样发。
 		if i == len(parts)-1 && len(parts) > 1 {
 			part = part + fmt.Sprintf("\n\n…（长回复已分 %d 条发送）", len(parts))
 		}
-		if _, err := a.Send(ctx, pr.bot, target, part, pr.msgID); err != nil {
+		if _, err := a.Send(ctx, pr.bot, target, part, replyTo); err != nil {
 			s.log.Printf("机器人回复失败（%s，第 %d/%d 段）: %v", pr.bot.Label, i+1, len(parts), err)
 			return
 		}
@@ -650,17 +662,17 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 		if bindWorkspace == b.Defaults.Workspace {
 			bindWorkspace = ""
 		}
-		s.store.SetBindingChatMsg(b.ID, in.ChatID, in.Kind, in.Title, bindWorkspace, res.ConversationID, in.SenderID, in.MsgID)
-	} else if in.SenderID != "" || in.MsgID != "" {
+		s.store.SetBindingChatReply(b.ID, in.ChatID, in.Kind, in.Title, bindWorkspace, res.ConversationID, in.SenderID, in.MsgID, in.ReplyToken)
+	} else if in.SenderID != "" || in.MsgID != "" || in.ReplyToken != "" {
 		// 已经有绑定：只补上「最后说话的人」与「那条消息的 id」。审批通知靠它们
 		// 寻址（钉钉单聊只能按 userId 发，QQ 的被动回复要 msg_id），而通知是主动发的，
 		// 那时没有回调带来的这两个值。
-		s.store.SetBindingChatMsg(b.ID, in.ChatID, in.Kind, in.Title, "", res.ConversationID, in.SenderID, in.MsgID)
+		s.store.SetBindingChatReply(b.ID, in.ChatID, in.Kind, in.Title, "", res.ConversationID, in.SenderID, in.MsgID, in.ReplyToken)
 	}
 	s.mu.Lock()
 	// 同一会话同时只留最后一条：用户在群里连发两句时只回最后一条的答案，
 	// 逐条对应反而像刷屏。
-	s.replyFns[res.SessionID] = pendingReply{bot: b, chatID: in.ChatID, kind: in.Kind, userID: in.SenderID, msgID: in.MsgID, since: res.Since, at: time.Now()}
+	s.replyFns[res.SessionID] = pendingReply{bot: b, chatID: in.ChatID, kind: in.Kind, userID: in.SenderID, msgID: in.MsgID, replyToken: in.ReplyToken, since: res.Since, at: time.Now()}
 	s.mu.Unlock()
 }
 
@@ -818,11 +830,14 @@ func (s *Supervisor) NotifyPermission(parent context.Context, n PermissionNotice
 	if n.Body != "" {
 		text += "\n\n" + truncate(n.Body, 1200)
 	}
+	// 微信的审批提醒只能**回复用户最后发来的那条消息**（没有 context_token 就发不出去）。
+	// 其它平台没有这个概念（QQ 主动消息走 msgID 那条路，这里留空保持原样）。
+	replyTo := bind.LastReplyToken
 
 	// 群聊：只提醒，不给按钮。
 	if bind.Kind != "single" {
 		text += "\n\n群里不做审批，请到 Web 端处理（这条会话在那边打开着）。"
-		if _, err := s.sendTo(ctx, owner, target, text, ""); err != nil {
+		if _, err := s.sendTo(ctx, owner, target, text, replyTo); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -834,14 +849,14 @@ func (s *Supervisor) NotifyPermission(parent context.Context, n PermissionNotice
 	if !capable {
 		// 这个平台没有卡片能力（钉钉就是这样：它的按钮要先在卡片平台建模板，
 		// 不是拼个 JSON 能发的事）。
-		if _, err := s.sendTo(ctx, owner, target, text+"\n\n这个平台不支持在聊天里审批，请到 Web 端处理。", ""); err != nil {
+		if _, err := s.sendTo(ctx, owner, target, text+"\n\n这个平台不支持在聊天里审批，请到 Web 端处理。", replyTo); err != nil {
 			return false, err
 		}
 		return true, nil
 	}
 	if !owner.Defaults.ApproveInChat {
 		text += "\n\n请到 Web 端处理（在 BOT 页打开「单聊里审批」之后可以直接在聊天里点）。"
-		if _, err := s.sendTo(ctx, owner, target, text, ""); err != nil {
+		if _, err := s.sendTo(ctx, owner, target, text, replyTo); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -850,7 +865,7 @@ func (s *Supervisor) NotifyPermission(parent context.Context, n PermissionNotice
 	if !ok {
 		// 有卡片能力但这个请求表达不了（多选题、选项太多）：退回一句话，
 		// 让人去 Web 端答。发一张点不全的卡片比不发更糟。
-		if _, err := s.sendTo(ctx, owner, target, text+"\n\n请到 Web 端处理。", ""); err != nil {
+		if _, err := s.sendTo(ctx, owner, target, text+"\n\n请到 Web 端处理。", replyTo); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -949,7 +964,13 @@ func (s *Supervisor) sendError(b Bot, in Inbound, err error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	_, _ = a.Send(ctx, b, SendTarget{ChatID: in.ChatID, Kind: in.Kind, UserID: in.SenderID}, "没能把这条消息投进对话："+err.Error(), in.MsgID)
+	// 回复凭据优先用 ReplyToken（微信的 context_token）：in.MsgID 对微信是去重键
+	// （client_id），不是回复门票。
+	replyTo := in.MsgID
+	if in.ReplyToken != "" {
+		replyTo = in.ReplyToken
+	}
+	_, _ = a.Send(ctx, b, SendTarget{ChatID: in.ChatID, Kind: in.Kind, UserID: in.SenderID}, "没能把这条消息投进对话："+err.Error(), replyTo)
 }
 
 // UseAnswerProvider 接上转录读取（装配层在网关里调）。

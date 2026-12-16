@@ -388,6 +388,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/bots", s.authed(s.handleDeleteBot))
 	s.mux.HandleFunc("POST /api/bots/bind", s.authed(s.handleBindChat))
 	s.mux.HandleFunc("DELETE /api/bots/bind", s.authed(s.handleUnbindChat))
+	// 微信个人号（iLink 协议）没有 AppID/密钥对：凭据靠扫码登录换 bot_token。
+	// start 拿二维码、poll 轮询扫码状态并在 confirmed 时把凭据写回机器人。
+	// **bot_token 绝不回给浏览器**（与其它平台的密钥同一条规矩），所以只有这两个。
+	s.mux.HandleFunc("POST /api/bots/weixin/login", s.authed(s.handleWeixinLoginStart))
+	s.mux.HandleFunc("GET /api/bots/weixin/login", s.authed(s.handleWeixinLoginPoll))
 	s.mux.HandleFunc("GET /api/usage", s.authed(s.handleUsage))
 	s.mux.HandleFunc("GET /api/usage/settings", s.authed(s.handleUsageSettings))
 	s.mux.HandleFunc("POST /api/usage/settings", s.authed(s.handleUsageSettings))

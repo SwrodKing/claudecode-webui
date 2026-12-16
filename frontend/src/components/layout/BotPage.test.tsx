@@ -478,4 +478,72 @@ describe("BOT 页 · 审批权限提示", () => {
     expect(parsed.platform).toBe("telegram");
     expect(parsed.secret).toBe("123456:ABC-DEF");
   });
+
+  it("微信：表单没有 AppID / 密钥框，只给一句扫码说明，填名称就能保存", async () => {
+    vi.mocked(apiFetch).mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/bots" && init?.method === "POST") {
+        return {
+          id: "new", platform: "weixin", label: "微信", app_id: "",
+          secret_set: false, enabled: true, state: "offline", defaults: {}, bindings: [],
+          supports_actions: false,
+        };
+      }
+      if (path === "/api/bots") return { bots: [], platforms: ["dingtalk", "weixin"] };
+      return {};
+    });
+    render(<BotPage onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "添加" }));
+    const dialog = await screen.findByRole("dialog", { name: "添加机器人" });
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "平台" }));
+    fireEvent.click(await screen.findByRole("option", { name: "微信" }));
+
+    // 没有 AppID / 密钥输入框，只有一句说明。
+    expect(within(dialog).queryByPlaceholderText("dingxxxxxx")).toBeNull();
+    expect(within(dialog).getByText(/没有 AppID/)).toBeInTheDocument();
+
+    fireEvent.change(within(dialog).getByPlaceholderText("运维群机器人"), { target: { value: "微信机器人" } });
+    // 没填任何凭据也能保存（扫码之后才有）。
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenCalledWith(
+        "/api/bots",
+        expect.objectContaining({ method: "POST", body: expect.stringContaining("weixin") }),
+      ),
+    );
+  });
+
+  it("微信：卡片上有「扫码登录」，点了会取二维码并轮询到登录成功", async () => {
+    vi.mocked(apiFetch).mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/bots/weixin/login" && init?.method === "POST") {
+        return { session_id: "s1", qrcode_url: "https://liteapp.weixin.qq.com/q/abc" };
+      }
+      if (path.startsWith("/api/bots/weixin/login?")) {
+        return { status: "confirmed", done: true, message: "登录成功", connected: true, bot_id: "bot@im.bot" };
+      }
+      if (path === "/api/bots") {
+        return {
+          bots: [
+            {
+              id: "w1", platform: "weixin", label: "微信", app_id: "",
+              secret_set: false, enabled: true, state: "offline", defaults: {}, bindings: [],
+              supports_actions: false,
+            },
+          ],
+          platforms: ["weixin"],
+        };
+      }
+      return {};
+    });
+    render(<BotPage onClose={() => {}} />);
+    expect(await screen.findByText(/还没有扫码登录/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "扫码登录" }));
+    const dialog = await screen.findByRole("dialog", { name: "扫码登录微信" });
+    // 二维码（SVG）渲染出来了。
+    await waitFor(() => expect(dialog.querySelector("svg")).not.toBeNull());
+    // 轮询到 confirmed → 显示「登录成功」与「完成」。
+    expect(await within(dialog).findByText("登录成功，已连接")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "完成" })).toBeInTheDocument();
+  });
 });

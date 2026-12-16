@@ -491,3 +491,40 @@
   上下文读回来，而新对话永远收不到投递；审批通知也按绑定反查聊天，指回旧 id 就再也发不
   出去。**游标（`Config.Cursor`）一起搬**：旧 id 那份没有读者，新 id 从 0 读会把上一轮
   答复再推一遍。落盘失败要把内存改动撤回来，否则界面显示「迁好了」而重启后指回旧 id。
+
+## 微信个人号（官方「微信 ClawBot」通道，iLink 协议）
+
+- **协议是纯 HTTP/JSON，不是 WebSocket**（与钉钉 / 飞书 / QQ 的形态不同，和 Telegram 同属
+  长轮询）：`https://ilinkai.weixin.qq.com`，四个核心端点 `get_bot_qrcode` /
+  `get_qrcode_status` / `getupdates`（35s hold + 游标）/ `sendmessage`。**不要引 OpenClaw
+  框架或 Node 运行时**——协议层是独立的，Go 标准库直接实现（`weixin.go`）。
+- **凭据只有 `bot_token`，而且是扫码换来的**：没有 AppID/Secret 对。`AppID` 存
+  `ilink_bot_id`、`Secret` 存 `bot_token`（扫码 confirmed 时由
+  `Store.SetWeixinCredentials` 回填）。**新建时两个都允许为空**（`validateBot` 对
+  weixin 单独放行），界面显示「还没有扫码登录」+ 卡片上的「扫码登录」按钮。
+  表单里**没有** AppID/密钥框（`platformFields` 的 `scanLogin` 分支）。
+- **`context_token` 是回复的唯一门票，而且不能主动推送**：它跟着每条入站消息走，
+  `sendmessage` 必须原样带回（`msg.context_token`）；没有它服务端会静默丢弃，所以
+  `Send` 直接 fail-fast 报错。**它记在 `Binding.LastReplyToken`**（与 QQ 的 `LastMsgID`
+  分开——微信的去重键是 `client_id`，与回复门票不是同一个值），走
+  `SetBindingChatReply` → `pendingReply.replyToken` → `sendReply` 的 `replyTo`。
+  **Web 端推送 / 定时任务没有 `replyToken`**，在微信上发不出去——这是平台能力边界，
+  不是 bug（与 QQ 主动消息不同，微信连主动额度都没有）。
+- **去重键不能用 `message_id`**：它超过 2^53，JSON 解析成 float64 会被舍入，两条不同
+  消息会看起来一样。用 `client_id`，没有时用 `seq` 加前缀（`ilinkMessageKey`）。
+- **游标 `get_updates_buf` 在消息处理之后才推进**（官方 monitor 的教训）：先存后处理
+  会 at-most-once（崩溃时静默丢消息），现在最坏是重放一批，由 `MarkSeen` 按 `client_id`
+  挡住。
+- **ret=-2 / -14 必须显式包 `ErrAuth`**：-2 token 无效、-14 会话过期，supervisor 见到
+  就不再重连，让用户重新扫码。别让 supervisor 去猜错误文本。
+- **媒体是 CDN + AES-128-ECB，且 `aes_key` 有两种编码**：`base64(raw 16 字节)`（图片）
+  与 `base64(hex 32 字符)`（文件/语音/视频），`parseILinkAESKey` 两种都认。入站的
+  `image_item.aeskey` 是 hex，优先于 `media.aes_key`。上传时 `getuploadurl` 的 `aeskey`
+  是 hex，而 `sendmessage` 的 `media.aes_key` 是 base64(raw)。
+- **无卡片按钮**：不实现 `ActionAdapter`，审批只发文本提醒（与钉钉同一档）。`SupportsActions`
+  返回 false，前端「单聊里审批」开关不出现。
+- **扫码登录是单独一条 HTTP 流程**（`bots_weixin.go`）：`POST /api/bots/weixin/login`
+  拿 `qrcode_img_content`（前端用 `qrcode-generator` 画 SVG，见 `lib/qr.ts`）、
+  `GET /api/bots/weixin/login` 轮询（服务端 hold 35 秒，前端**前一次回来再打下一次**，
+  别用 setInterval）。`bot_token` 写回 `bots.json` 的 secret 字段，**绝不回传浏览器**。
+  登录会话进程内有界（16 条）、5 分钟过期，重启即失。

@@ -28,6 +28,11 @@ type Inbound struct {
 	Title string
 	// MsgID 是平台消息 id（用于去重与被动回复）。
 	MsgID string
+	// ReplyToken 是「回复这条消息要带回去的凭据」。
+	//
+	// **微信 iLink 的 context_token**：回复时必须原样带回，而且不能主动推送——
+	// 没有它 Send 会直接报错。其它平台的被动回复凭据就是 MsgID，这里留空。
+	ReplyToken string
 	// Text 是去掉 @ 前缀后的正文。
 	//
 	// **纯图片消息的 Text 是空串**（`Media` 非空）：以前这类消息在解析层就被丢掉了，

@@ -29,10 +29,12 @@ const (
 	PlatformLark = "lark"
 	// PlatformTelegram 是 Telegram 官方 Bot API（非 MTProto，见 telegram.go）。
 	PlatformTelegram = "telegram"
+	// PlatformWeixin 是微信个人号（官方「微信 ClawBot」通道，底层 iLink Bot 协议，见 weixin.go）。
+	PlatformWeixin = "weixin"
 )
 
 // 平台顺序（界面上的卡片顺序）；未知平台不展示。
-var Platforms = []string{PlatformDingtalk, PlatformLark, PlatformQQ, PlatformTelegram}
+var Platforms = []string{PlatformDingtalk, PlatformLark, PlatformQQ, PlatformTelegram, PlatformWeixin}
 
 // State 是一条绑定的连线状态。
 const (
@@ -103,6 +105,12 @@ type Binding struct {
 	// **QQ 的被动回复靠它**：带 msg_id 发出去不占主动消息额度、也不受「用户关了
 	// 主动推送」影响；不带就是主动消息，有严格频控，审批通知这种突发消息基本发不出去。
 	LastMsgID string `json:"last_msg_id,omitempty"`
+	// LastReplyToken 是「回复这条聊天最后一条消息要带回去的门票」。
+	//
+	// **微信 iLink 的 context_token**：它跟着每条入站消息走，回复时必须原样带回，
+	// 而且**不能主动推送**（没有 context_token 就发不出去）。与 QQ 的 LastMsgID 同一个
+	// 语义（被动回复凭据），只是微信的凭证与消息 id 不是同一个值，所以单独一列。
+	LastReplyToken string `json:"last_reply_token,omitempty"`
 	// ReadOnly 表示只回复结果、不驱动 agent？**不**：它表示「群里只转发、不接收指令」
 	// 的保守档还没做，现在这个字段只记录「群聊消息需要 @ 机器人」这一事实。
 	// 保留字段给后续的「群聊免打扰」用；界面暂时不暴露。
@@ -363,7 +371,9 @@ func (s *Store) Add(b Bot) (Bot, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, cur := range s.cfg.Bots {
-		if cur.Platform == b.Platform && cur.AppID == b.AppID {
+		// 微信的 AppID 是扫码之后才有的 ilink_bot_id：没登录之前两边都空，
+		// 不能拿空串去判重复（否则第二条微信机器人永远加不进来）。
+		if cur.Platform == b.Platform && b.AppID != "" && cur.AppID == b.AppID {
 			return Bot{}, fmt.Errorf("bot: 这个平台的 AppID 已经绑定过一条机器人")
 		}
 	}
@@ -400,7 +410,10 @@ func (s *Store) Update(id string, next Bot) (Bot, error) {
 	// Telegram 界面上只有「Bot Token」一个框：编辑时留空 = 不改 token，这时 next.AppID
 	// 也是空的，**不能拿它把已存的 bot id 抹掉**（抹掉之后 validateBot 会报
 	// 「请填写 AppID」，而用户明明什么都没动）。其它平台保持原样：空 AppID 是错误。
-	if strings.TrimSpace(next.AppID) != "" || cur.Platform != PlatformTelegram {
+	//
+	// 微信同理：它的 AppID / Secret 都是扫码登录之后回填的，编辑表单里根本没有
+	// 这两个框——留空一律表示「不改」。
+	if strings.TrimSpace(next.AppID) != "" || (cur.Platform != PlatformTelegram && cur.Platform != PlatformWeixin) {
 		cur.AppID = strings.TrimSpace(next.AppID)
 	}
 	if strings.TrimSpace(next.Secret) != "" {
@@ -415,7 +428,7 @@ func (s *Store) Update(id string, next Bot) (Bot, error) {
 		return Bot{}, err
 	}
 	for i, other := range s.cfg.Bots {
-		if i != idx && other.Platform == cur.Platform && other.AppID == cur.AppID {
+		if i != idx && other.Platform == cur.Platform && cur.AppID != "" && other.AppID == cur.AppID {
 			return Bot{}, fmt.Errorf("bot: 这个平台的 AppID 已经绑定过一条机器人")
 		}
 	}
@@ -425,6 +438,50 @@ func (s *Store) Update(id string, next Bot) (Bot, error) {
 		return Bot{}, err
 	}
 	return cloneBot(cur), nil
+}
+
+// SetWeixinCredentials 把扫码登录拿到的凭据写回机器人（AppID = ilink_bot_id，
+// Secret = bot_token）。只动这两个字段，不碰名称 / 默认设置 / 绑定。
+//
+// 为什么单独一个方法而不是再走一次 Update：Update 要前端交全量表单（名称、默认
+// 设置…），而扫码是另一个入口——它只有凭据，拿零值表单去走 Update 会把用户配好
+// 的工作区与模型清掉。落盘失败就把内存改动撤回来，否则界面显示「登录成功」而
+// 重启后又变回「还没扫码」。
+func (s *Store) SetWeixinCredentials(id, appID, secret string) (Bot, error) {
+	appID = strings.TrimSpace(appID)
+	secret = strings.TrimSpace(secret)
+	if appID == "" || secret == "" {
+		return Bot{}, errors.New("bot: 凭据不完整")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := -1
+	for i := range s.cfg.Bots {
+		if s.cfg.Bots[i].ID == id {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return Bot{}, ErrNotFound
+	}
+	prev := cloneBot(s.cfg.Bots[idx])
+	if prev.Platform != PlatformWeixin {
+		return Bot{}, errors.New("bot: 只有微信机器人走扫码登录")
+	}
+	for i, other := range s.cfg.Bots {
+		if i != idx && other.Platform == PlatformWeixin && other.AppID == appID {
+			return Bot{}, errors.New("bot: 这个微信已经绑定过另一条机器人")
+		}
+	}
+	s.cfg.Bots[idx].AppID = appID
+	s.cfg.Bots[idx].Secret = secret
+	s.cfg.Bots[idx].LastError = ""
+	if err := s.saveLocked(); err != nil {
+		s.cfg.Bots[idx] = prev
+		return Bot{}, err
+	}
+	return cloneBot(s.cfg.Bots[idx]), nil
 }
 
 // Remove 删除一条机器人及其绑定。
@@ -539,6 +596,11 @@ func (s *Store) SetBindingChat(botID, chatID, kind, title, workspace, conversati
 
 // SetBindingChatMsg 是完整版：额外记下最后一条用户消息的平台 id。
 func (s *Store) SetBindingChatMsg(botID, chatID, kind, title, workspace, conversationID, userID, msgID string) {
+	s.SetBindingChatReply(botID, chatID, kind, title, workspace, conversationID, userID, msgID, "")
+}
+
+// SetBindingChatReply 是最完整版：额外记下「回复这条消息的凭据」（微信的 context_token）。
+func (s *Store) SetBindingChatReply(botID, chatID, kind, title, workspace, conversationID, userID, msgID, replyToken string) {
 	if conversationID == "" {
 		return
 	}
@@ -571,6 +633,10 @@ func (s *Store) SetBindingChatMsg(botID, chatID, kind, title, workspace, convers
 			target.Bindings[j].LastMsgID = msgID
 			changed = true
 		}
+		if replyToken != "" && target.Bindings[j].LastReplyToken != replyToken {
+			target.Bindings[j].LastReplyToken = replyToken
+			changed = true
+		}
 		if changed {
 			_ = s.saveLocked()
 		}
@@ -592,6 +658,7 @@ func (s *Store) SetBindingChatMsg(botID, chatID, kind, title, workspace, convers
 		ConversationID: conversationID,
 		UserID:         strings.TrimSpace(userID),
 		LastMsgID:      strings.TrimSpace(msgID),
+		LastReplyToken: strings.TrimSpace(replyToken),
 		CreatedAt:      time.Now(),
 	})
 	_ = s.saveLocked()
@@ -786,9 +853,28 @@ func validateBot(b *Bot) error {
 		return fmt.Errorf("bot: 名称最多 %d 个字符", MaxLabelLen)
 	}
 	switch b.Platform {
-	case PlatformDingtalk, PlatformQQ, PlatformLark, PlatformTelegram:
+	case PlatformDingtalk, PlatformQQ, PlatformLark, PlatformTelegram, PlatformWeixin:
 	default:
 		return fmt.Errorf("bot: 不支持的平台 %q", b.Platform)
+	}
+	// 微信的凭据是扫码登录换来的（AppID = ilink_bot_id，Secret = bot_token）：
+	// 新建时还没扫码，两者都可以为空——界面会显示「还没有扫码登录」，扫码之后回填。
+	if b.Platform == PlatformWeixin {
+		if b.AppID != "" && len(b.AppID) > MaxAppIDLen {
+			return errors.New("bot: AppID 太长")
+		}
+		if len(b.Secret) > MaxSecretLen {
+			return errors.New("bot: 密钥太长")
+		}
+		if b.Defaults.Workspace != "" {
+			if !filepath.IsAbs(b.Defaults.Workspace) {
+				return errors.New("bot: 默认工作区必须是绝对路径")
+			}
+			if len(b.Defaults.Workspace) > MaxWorkspaceLen {
+				return errors.New("bot: 默认工作区路径太长")
+			}
+		}
+		return nil
 	}
 	if b.AppID == "" {
 		if b.Platform == PlatformTelegram {

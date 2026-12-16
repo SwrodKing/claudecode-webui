@@ -47,6 +47,18 @@ export interface BindInput {
   workspace: string;
 }
 
+/** 微信扫码登录的一次轮询结果（后端 /api/bots/weixin/login）。 */
+export interface WeixinLoginStatus {
+  status: string;
+  done: boolean;
+  message: string;
+  /** expired 刷新 / 首次发起时给的新二维码链接。 */
+  qrcode_url?: string;
+  /** confirmed 之后才有：写回的 ilink_bot_id。 */
+  bot_id?: string;
+  connected?: boolean;
+}
+
 interface BotsState {
   data: BotsPayload;
   error: string | null;
@@ -60,6 +72,10 @@ interface BotsState {
   /** 给某个聊天单独指定工作区（覆盖机器人默认）。 */
   bind: (botID: string, input: BindInput) => Promise<BotBinding | null>;
   unbind: (botID: string, bindingID: string) => Promise<boolean>;
+  /** 发起微信扫码登录，返回 session_id 与二维码链接。 */
+  weixinLoginStart: () => Promise<{ session_id: string; qrcode_url: string } | null>;
+  /** 轮询一次扫码状态；confirmed 时后端会把凭据写回 botID 并重连。 */
+  weixinLoginPoll: (sessionID: string, botID: string) => Promise<WeixinLoginStatus | null>;
   setError: (msg: string | null) => void;
 }
 
@@ -163,6 +179,31 @@ export const useBotsStore = create<BotsState>((set, get) => ({
       return false;
     } finally {
       set({ busy: false });
+    }
+  },
+
+  weixinLoginStart: async () => {
+    set({ error: null });
+    try {
+      return await apiFetch<{ session_id: string; qrcode_url: string }>("/api/bots/weixin/login", {
+        method: "POST",
+      });
+    } catch (e) {
+      set({ error: errorOf(e) });
+      return null;
+    }
+  },
+
+  weixinLoginPoll: async (sessionID, botID) => {
+    try {
+      const st = await apiFetch<WeixinLoginStatus>(
+        `/api/bots/weixin/login?session_id=${encodeURIComponent(sessionID)}&bot_id=${encodeURIComponent(botID)}`,
+      );
+      if (st.connected) await get().load();
+      return st;
+    } catch (e) {
+      set({ error: errorOf(e) });
+      return null;
     }
   },
 
