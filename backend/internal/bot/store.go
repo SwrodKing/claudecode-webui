@@ -407,13 +407,13 @@ func (s *Store) Update(id string, next Bot) (Bot, error) {
 	}
 	cur := cloneBot(s.cfg.Bots[idx])
 	cur.Label = strings.TrimSpace(next.Label)
-	// Telegram 界面上只有「Bot Token」一个框：编辑时留空 = 不改 token，这时 next.AppID
-	// 也是空的，**不能拿它把已存的 bot id 抹掉**（抹掉之后 validateBot 会报
-	// 「请填写 AppID」，而用户明明什么都没动）。其它平台保持原样：空 AppID 是错误。
-	//
-	// 微信同理：它的 AppID / Secret 都是扫码登录之后回填的，编辑表单里根本没有
-	// 这两个框——留空一律表示「不改」。
-	if strings.TrimSpace(next.AppID) != "" || (cur.Platform != PlatformTelegram && cur.Platform != PlatformWeixin) {
+	// 编辑时凭据框留空 = **不改**（不是清空）：
+	//   - Telegram 只有一个 Bot Token 框，留空时 next.AppID 也是空的——拿它覆盖
+	//     会把已存的 bot id 抹掉；
+	//   - 有扫码的平台（微信 / QQ / 钉钉 / 飞书）凭据可以是扫码回填的，编辑表单里
+	//     用户不会去动那两个框，留空同样表示「不改」。
+	// 要换凭据就走扫码，或手工填新的。
+	if strings.TrimSpace(next.AppID) != "" {
 		cur.AppID = strings.TrimSpace(next.AppID)
 	}
 	if strings.TrimSpace(next.Secret) != "" {
@@ -448,6 +448,60 @@ func (s *Store) Update(id string, next Bot) (Bot, error) {
 // 的工作区与模型清掉。落盘失败就把内存改动撤回来，否则界面显示「登录成功」而
 // 重启后又变回「还没扫码」。
 func (s *Store) SetWeixinCredentials(id, appID, secret string) (Bot, error) {
+	return s.setCredentials(id, PlatformWeixin, appID, secret)
+}
+
+// SetQQCredentials 把扫码绑定拿到的凭据写回 QQ 机器人（AppID = bot_appid，
+// Secret = 解密后的 client_secret）。与手工填的凭据完全等价。
+//
+// QQ 的扫码是「免手工抄 AppID / AppSecret」的捷径，所以它**不是唯一入口**：
+// 手工填的那条路（Update）照旧可用，两条路最终都落到同一对字段上。
+func (s *Store) SetQQCredentials(id, appID, secret string) (Bot, error) {
+	return s.setCredentials(id, PlatformQQ, appID, secret)
+}
+
+// SetDingtalkCredentials 把扫码授权拿到的凭据写回钉钉机器人（AppID = client_id，
+// Secret = client_secret）。与手工填的完全等价——扫码只是捷径。
+func (s *Store) SetDingtalkCredentials(id, appID, secret string) (Bot, error) {
+	return s.setCredentials(id, PlatformDingtalk, appID, secret)
+}
+
+// SetLarkCredentials 把扫码创建应用拿到的凭据写回飞书机器人（AppID = client_id，
+// Secret = client_secret），并把 domain 设成平台给的那个品牌（feishu / lark）。
+//
+// **domain 跟着扫码结果走**：国际版租户扫出来的应用在 open.larksuite.com 上，
+// 不设 domain 的话适配器会拿 open.feishu.cn 去换 token（一定 401）。
+func (s *Store) SetLarkCredentials(id, appID, secret, domain string) (Bot, error) {
+	b, err := s.setCredentials(id, PlatformLark, appID, secret)
+	if err != nil {
+		return Bot{}, err
+	}
+	dom := normalizeDomain(PlatformLark, domain)
+	if b.Domain == dom {
+		return b, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.cfg.Bots {
+		if s.cfg.Bots[i].ID != id {
+			continue
+		}
+		prev := s.cfg.Bots[i].Domain
+		s.cfg.Bots[i].Domain = dom
+		if err := s.saveLocked(); err != nil {
+			s.cfg.Bots[i].Domain = prev
+			return Bot{}, err
+		}
+		return cloneBot(s.cfg.Bots[i]), nil
+	}
+	return Bot{}, ErrNotFound
+}
+
+// setCredentials 是 SetWeixinCredentials / SetQQCredentials 的共用实现。
+//
+// `platform` 是调用方期望的机器人平台：扫码入口与机器人平台对不上就直接拒绝
+// （别把微信的凭据写进一条 QQ 机器人里）。
+func (s *Store) setCredentials(id, platform, appID, secret string) (Bot, error) {
 	appID = strings.TrimSpace(appID)
 	secret = strings.TrimSpace(secret)
 	if appID == "" || secret == "" {
@@ -466,12 +520,12 @@ func (s *Store) SetWeixinCredentials(id, appID, secret string) (Bot, error) {
 		return Bot{}, ErrNotFound
 	}
 	prev := cloneBot(s.cfg.Bots[idx])
-	if prev.Platform != PlatformWeixin {
-		return Bot{}, errors.New("bot: 只有微信机器人走扫码登录")
+	if prev.Platform != platform {
+		return Bot{}, fmt.Errorf("bot: 这条机器人不是 %s 平台，不能写这个扫码拿到的凭据", platform)
 	}
 	for i, other := range s.cfg.Bots {
-		if i != idx && other.Platform == PlatformWeixin && other.AppID == appID {
-			return Bot{}, errors.New("bot: 这个微信已经绑定过另一条机器人")
+		if i != idx && other.Platform == platform && other.AppID == appID {
+			return Bot{}, errors.New("bot: 这个平台账号已经绑定过另一条机器人")
 		}
 	}
 	s.cfg.Bots[idx].AppID = appID
@@ -857,10 +911,12 @@ func validateBot(b *Bot) error {
 	default:
 		return fmt.Errorf("bot: 不支持的平台 %q", b.Platform)
 	}
-	// 微信的凭据是扫码登录换来的（AppID = ilink_bot_id，Secret = bot_token）：
-	// 新建时还没扫码，两者都可以为空——界面会显示「还没有扫码登录」，扫码之后回填。
-	if b.Platform == PlatformWeixin {
-		if b.AppID != "" && len(b.AppID) > MaxAppIDLen {
+	// 有扫码绑定的平台（钉钉 / QQ / 飞书 / 微信）都允许**先空着凭据保存**，
+	// 之后再在卡片上点「扫码绑定」回填——扫码是官方给的主路径，不该逼用户先抄一遍
+	// AppID / Secret 才能把机器人建出来。Telegram 没有扫码（只能 @BotFather），
+	// 所以仍然要求填 Bot Token。
+	if b.Platform != PlatformTelegram {
+		if len(b.AppID) > MaxAppIDLen {
 			return errors.New("bot: AppID 太长")
 		}
 		if len(b.Secret) > MaxSecretLen {
@@ -876,20 +932,11 @@ func validateBot(b *Bot) error {
 		}
 		return nil
 	}
-	if b.AppID == "" {
-		if b.Platform == PlatformTelegram {
-			return errors.New("bot: 请填写 Bot Token（@BotFather 给的整串 123456:ABC…）")
-		}
-		return errors.New("bot: 请填写 AppID / clientId")
+	if b.AppID == "" || b.Secret == "" {
+		return errors.New("bot: 请填写 Bot Token（@BotFather 给的整串 123456:ABC…）")
 	}
 	if len(b.AppID) > MaxAppIDLen {
 		return errors.New("bot: AppID 太长")
-	}
-	if b.Secret == "" {
-		if b.Platform == PlatformTelegram {
-			return errors.New("bot: 请填写 Bot Token（@BotFather 给的整串 123456:ABC…）")
-		}
-		return errors.New("bot: 请填写 AppSecret / clientSecret")
 	}
 	if len(b.Secret) > MaxSecretLen {
 		return errors.New("bot: 密钥太长")

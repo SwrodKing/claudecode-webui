@@ -296,6 +296,11 @@ func dingtalkRepliedOf(r *dingtalkRepliedMsg, robotCode string) (string, []Media
 }
 
 func (dingtalkAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onState func(state, lastErr string)) error {
+	// 凭据可以是空的（先保存、再扫码绑定）：显式包 ErrAuth，supervisor 见到就不再
+	// 重连——否则会拿空 clientId 去注册连接，被平台拒成 400 后反复重试。
+	if b.AppID == "" || b.Secret == "" {
+		return noCredentials(PlatformDingtalk)
+	}
 	onState(StateConnecting, "")
 	body := map[string]any{
 		"clientId":     b.AppID,
@@ -623,6 +628,10 @@ type cachedToken struct {
 }
 
 func dingtalkAccessToken(ctx context.Context, b Bot) (string, error) {
+	// 凭据可以是空的（先保存、再扫码绑定）：显式包 ErrAuth，supervisor 见到就不再重连。
+	if b.AppID == "" || b.Secret == "" {
+		return "", noCredentials(PlatformDingtalk)
+	}
 	key := b.AppID + "\x00" + b.Secret
 	dingtalkTokens.Lock()
 	if t, ok := dingtalkTokens.cache[key]; ok && time.Now().Before(t.exp) {

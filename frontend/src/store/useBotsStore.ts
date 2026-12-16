@@ -47,16 +47,44 @@ export interface BindInput {
   workspace: string;
 }
 
-/** 微信扫码登录的一次轮询结果（后端 /api/bots/weixin/login）。 */
-export interface WeixinLoginStatus {
+/** 扫码绑定 / 登录的一次轮询结果（四个平台形状一致，字段各自用到一部分）。 */
+export interface ScanBindStatus {
   status: string;
   done: boolean;
   message: string;
   /** expired 刷新 / 首次发起时给的新二维码链接。 */
   qrcode_url?: string;
-  /** confirmed 之后才有：写回的 ilink_bot_id。 */
+  /** confirmed 之后才有：写回的 ilink_bot_id / bot_appid / client_id。 */
   bot_id?: string;
+  app_id?: string;
   connected?: boolean;
+  /** 服务端建议的轮询间隔（秒）：QQ / 钉钉 / 飞书是短轮询，微信是长轮询（无此字段）。 */
+  interval?: number;
+}
+
+/** 扫码协议的三种形状：微信（长轮询）、QQ（2 秒短轮询）、钉钉/飞书（设备流短轮询）。 */
+export type ScanBindKind = "weixin" | "qq" | "dingtalk" | "lark";
+
+/** 扫码接口的路径（start 用 POST，poll 用 GET + query）。 */
+export function scanBindPath(kind: ScanBindKind): string {
+  switch (kind) {
+    case "weixin":
+      return "/api/bots/weixin/login";
+    case "qq":
+      return "/api/bots/qq/bind";
+    case "dingtalk":
+      return "/api/bots/dingtalk/bind";
+    case "lark":
+      return "/api/bots/lark/bind";
+  }
+}
+
+/** 轮询间隔（毫秒）：微信是长轮询（服务端 hold 35 秒，回来就接着打），其余按间隔等。 */
+export function scanBindIntervalMs(kind: ScanBindKind, intervalSeconds?: number): number {
+  if (kind === "weixin") return 0; // 长轮询：不等
+  // 服务端会给建议间隔（QQ 2 / 钉钉 2 / 飞书 5，飞书 slow_down 之后更大）；
+  // 没给时按 2 秒兜底。
+  return (intervalSeconds && intervalSeconds > 0 ? intervalSeconds : 2) * 1000;
 }
 
 interface BotsState {
@@ -72,10 +100,10 @@ interface BotsState {
   /** 给某个聊天单独指定工作区（覆盖机器人默认）。 */
   bind: (botID: string, input: BindInput) => Promise<BotBinding | null>;
   unbind: (botID: string, bindingID: string) => Promise<boolean>;
-  /** 发起微信扫码登录，返回 session_id 与二维码链接。 */
-  weixinLoginStart: () => Promise<{ session_id: string; qrcode_url: string } | null>;
-  /** 轮询一次扫码状态；confirmed 时后端会把凭据写回 botID 并重连。 */
-  weixinLoginPoll: (sessionID: string, botID: string) => Promise<WeixinLoginStatus | null>;
+  /** 发起扫码绑定 / 登录（四个平台共用），返回 session_id 与二维码链接。 */
+  scanBindStart: (kind: ScanBindKind, botID: string) => Promise<{ session_id: string; qrcode_url: string } | null>;
+  /** 轮询一次扫码状态；完成时后端会把凭据写回 botID 并重连。 */
+  scanBindPoll: (kind: ScanBindKind, sessionID: string, botID: string) => Promise<ScanBindStatus | null>;
   setError: (msg: string | null) => void;
 }
 
@@ -182,22 +210,25 @@ export const useBotsStore = create<BotsState>((set, get) => ({
     }
   },
 
-  weixinLoginStart: async () => {
+  scanBindStart: async (kind, botID) => {
     set({ error: null });
     try {
-      return await apiFetch<{ session_id: string; qrcode_url: string }>("/api/bots/weixin/login", {
-        method: "POST",
-      });
+      // 飞书的 start 要带 bot_id（决定用哪个账号域：feishu / lark）。
+      const path =
+        kind === "lark"
+          ? `${scanBindPath(kind)}?bot_id=${encodeURIComponent(botID)}`
+          : scanBindPath(kind);
+      return await apiFetch<{ session_id: string; qrcode_url: string }>(path, { method: "POST" });
     } catch (e) {
       set({ error: errorOf(e) });
       return null;
     }
   },
 
-  weixinLoginPoll: async (sessionID, botID) => {
+  scanBindPoll: async (kind, sessionID, botID) => {
     try {
-      const st = await apiFetch<WeixinLoginStatus>(
-        `/api/bots/weixin/login?session_id=${encodeURIComponent(sessionID)}&bot_id=${encodeURIComponent(botID)}`,
+      const st = await apiFetch<ScanBindStatus>(
+        `${scanBindPath(kind)}?session_id=${encodeURIComponent(sessionID)}&bot_id=${encodeURIComponent(botID)}`,
       );
       if (st.connected) await get().load();
       return st;

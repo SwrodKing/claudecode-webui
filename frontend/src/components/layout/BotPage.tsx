@@ -14,10 +14,10 @@
 //   2. 机器人要的平台权限在平台后台申请（钉钉：企业内机器人收发消息；QQ：群/单聊事件），
 //      这里连不上时把平台的错误原样摆出来；
 //   3. 改完配置会立刻按新配置重连，不用重启 ccweb。
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { NO_AUTOFILL } from "../../lib/autofill";
 import { useLocale, useT } from "../../lib/i18n";
-import { useBotsStore } from "../../store/useBotsStore";
+import { useBotsStore, scanBindIntervalMs, type ScanBindKind } from "../../store/useBotsStore";
 import { useAppStore } from "../../store/useAppStore";
 import { conversationTitle, permissionLabel } from "../../lib/labels";
 import { chatDisplayName, maskChatID } from "../../lib/chatIds";
@@ -315,8 +315,8 @@ export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpe
         <Section
           title={t("机器人", "Bots")}
           desc={t(
-            "钉钉要企业内机器人且已开启 Stream 与发消息权限；飞书要自建应用开「长连接」与消息权限（卡片按钮还要开「卡片回调」）；QQ 要开放平台应用并订阅群 / 单聊事件；Telegram 在 @BotFather 建一个机器人拿 Bot Token（国内网络需先在「设置 → 代理」配好代理）；微信走官方 ClawBot 通道，保存后点「扫码登录」用手机微信扫码（只能私聊、只能回复用户发来的消息）。",
-            "DingTalk needs an enterprise bot with Stream and send permissions; Feishu needs a custom app with the long connection and message scopes (card callbacks for approval buttons); QQ needs an open-platform app subscribed to group/C2C events; Telegram only needs a Bot Token from @BotFather (configure a proxy under Settings → Proxy first if api.telegram.org is unreachable); WeChat uses the official ClawBot channel: save the bot, then scan the QR code with WeChat (direct messages only, replies only to messages the user sends).",
+            "钉钉 / 飞书 / QQ / 微信都支持卡片上「扫码绑定」，也可以手工填凭据；Telegram 只能去 @BotFather 拿 Bot Token（国内网络需先配代理）。",
+            "DingTalk / Feishu / QQ / WeChat all support “Scan to bind” on the card, or fill credentials manually; Telegram only takes a Bot Token from @BotFather (configure a proxy first if api.telegram.org is unreachable).",
           )}
         >
           {data.bots.length === 0 ? (
@@ -410,14 +410,10 @@ export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpe
               disabled={
                 busy ||
                 !editing?.label.trim() ||
-                // Telegram 只有一个 Bot Token 框（没有 AppID）：新建时 token 必填，
-                // 编辑时留空 = 不改。微信没有可填的凭据（扫码登录换 token，保存后再扫），
-                // 有名称就能保存。其它平台 AppID 必填。
-                (editing?.platform === "weixin"
-                  ? false
-                  : editing?.platform === "telegram"
-                    ? !editID && !editing?.secret.trim()
-                    : !editing?.app_id.trim() || (!editID && !editing?.secret.trim()))
+                // 只有 Telegram 必须填 Bot Token（它没有扫码，只能 @BotFather）。
+                // 其余平台都可以先空着凭据保存，再到卡片上点「扫码绑定」回填——
+                // 微信的凭据更是只有扫码这一条路。编辑时凭据留空一律表示「不改」。
+                (editing?.platform === "telegram" ? !editID && !editing?.secret.trim() : false)
               }
             >
               {t("保存", "Save")}
@@ -463,37 +459,103 @@ export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpe
       <Dialog
         open={scanning !== null}
         onClose={() => setScanning(null)}
-        title={t("扫码登录微信", "Scan to log in to WeChat")}
-        label={t("扫码登录微信", "Scan to log in to WeChat")}
+        title={scanBindTitle(scanning?.platform ?? "", t)}
+        label={scanBindTitle(scanning?.platform ?? "", t)}
         size="sm"
         bodyClassName="px-4 py-3.5"
         footer={null}
       >
-        {scanning && <WeixinScanDialog bot={scanning} onDone={() => setScanning(null)} />}
+        {scanning && <ScanBindDialog bot={scanning} onDone={() => setScanning(null)} />}
       </Dialog>
     </PageShell>
   );
 }
 
+/** 扫码弹窗的标题（按平台换说法：微信是「登录」，其余是「绑定 / 创建」）。 */
+function scanBindTitle(platform: string, t: (zh: string, en: string) => string): string {
+  switch (platform) {
+    case "weixin":
+      return t("扫码登录微信", "Scan to log in to WeChat");
+    case "qq":
+      return t("扫码绑定 QQ 机器人", "Scan to bind a QQ bot");
+    case "dingtalk":
+      return t("扫码创建钉钉机器人", "Scan to create a DingTalk bot");
+    case "lark":
+      return t("扫码创建飞书应用", "Scan to create a Feishu app");
+  }
+  return t("扫码绑定", "Scan to bind");
+}
+
+/** 平台 → 扫码协议种类（与后端的四个接口一一对应）。 */
+function scanKindOf(platform: string): ScanBindKind | null {
+  if (platform === "weixin" || platform === "qq" || platform === "dingtalk" || platform === "lark") {
+    return platform;
+  }
+  return null;
+}
+
+/** 扫码弹窗里那句「怎么扫」（按平台换）。 */
+function scanBindHint(platform: string, t: (zh: string, en: string) => string): string {
+  switch (platform) {
+    case "weixin":
+      return t(
+        "在手机微信里打开「我 → 设置 → 插件 → 微信 ClawBot」，或用微信扫一扫。",
+        "Open WeChat → Settings → Plugins → WeChat ClawBot, or scan with WeChat.",
+      );
+    case "qq":
+      return t(
+        "用手机 QQ 扫一扫，或打开链接后在 QQ 里选择要绑定的机器人并确认。",
+        "Scan with QQ, or open the link in QQ and pick the bot to bind.",
+      );
+    case "dingtalk":
+      return t(
+        "用手机钉钉扫一扫，一键创建机器人（会自动配好发消息与 Stream 权限）。",
+        "Scan with DingTalk to create the bot in one tap (send and Stream permissions are preconfigured).",
+      );
+    case "lark":
+      return t(
+        "用飞书 / Lark 扫一扫，一键创建应用（会自动配好机器人、长连接与消息事件）。",
+        "Scan with Feishu / Lark to create the app in one tap (bot, long connection and message events are preconfigured).",
+      );
+  }
+  return "";
+}
+
 /**
- * 微信扫码登录：取二维码 → 轮询扫码状态 → confirmed 时后端把凭据写回机器人。
+ * 扫码绑定 / 登录：取二维码 → 轮询扫码状态 → 完成时后端把凭据写回机器人。
  *
- * 服务端每次轮询会 hold 35 秒（长轮询），所以这里不是 setInterval 定时打，而是
- * **前一次回来之后再打下一次**——否则会叠出一堆挂起的请求。关闭弹窗 / 组件卸载
- * 时用 cancelled 标志收尾。
+ * 四个平台共用这一份 UI，差别只在协议：
+ *   - **微信**（iLink）：长轮询（服务端 hold 35 秒），状态 wait / scaned / confirmed。
+ *   - **QQ**（q.qq.com bind-task）：立即回，2 秒间隔轮询，status 1/2/3。
+ *   - **钉钉**（oapi.dingtalk.com 设备流）：立即回，2 秒间隔轮询，status WAITING/SUCCESS。
+ *   - **飞书**（accounts.feishu.cn RFC 8628）：立即回，5 秒间隔轮询（slow_down 会加长）。
+ *
+ * 微信那条是长轮询，所以**前一次回来之后再打下一次**；其余按间隔等一等再打。
+ * 间隔由后端在响应里给（`interval` 秒），`scanBindIntervalMs` 负责折算。
+ * 绑定成功就直接关闭弹窗（卡片上会立刻变成「已连接」）；失败留在弹窗里显示原因。
+ * 关闭弹窗 / 组件卸载时用 cancelled 标志收尾。
  */
-function WeixinScanDialog({ bot, onDone }: { bot: BotInfo; onDone: () => void }) {
+function ScanBindDialog({ bot, onDone }: { bot: BotInfo; onDone: () => void }) {
   const t = useT();
+  const kind = scanKindOf(bot.platform);
   const [sessionID, setSessionID] = useState("");
   const [qrcodeURL, setQrcodeURL] = useState("");
   const [message, setMessage] = useState(t("正在获取二维码…", "Fetching QR code…"));
   const [error, setError] = useState("");
-  const [connected, setConnected] = useState(false);
+  // reload 每次 +1 就重新发起一次扫码会话（「刷新二维码」按钮）。
+  const [reload, setReload] = useState(0);
+  // onDone 是父组件每次渲染都新建的箭头函数：放进 ref，别让它进 effect 依赖
+  // （父组件每 5 秒轮询一次列表就重渲染，会把正在跑的轮询循环打断重启）。
+  const onDoneRef = useRef(onDone);
+  useEffect(() => {
+    onDoneRef.current = onDone;
+  }, [onDone]);
 
   useEffect(() => {
+    if (!kind) return;
     let cancelled = false;
     (async () => {
-      const res = await useBotsStore.getState().weixinLoginStart();
+      const res = await useBotsStore.getState().scanBindStart(kind, bot.id);
       if (cancelled) return;
       if (!res) {
         setError(t("获取二维码失败", "Failed to fetch the QR code"));
@@ -501,49 +563,79 @@ function WeixinScanDialog({ bot, onDone }: { bot: BotInfo; onDone: () => void })
       }
       setSessionID(res.session_id);
       setQrcodeURL(res.qrcode_url);
-      setMessage(t("请用手机微信扫描二维码", "Scan the QR code with WeChat"));
+      setMessage(
+        kind === "weixin"
+          ? t("请用手机微信扫描二维码", "Scan the QR code with WeChat")
+          : kind === "qq"
+            ? t("请用手机 QQ 扫描二维码", "Scan the QR code with QQ")
+            : kind === "dingtalk"
+              ? t("请用手机钉钉扫描二维码", "Scan the QR code with DingTalk")
+              : t("请用飞书 / Lark 扫描二维码", "Scan the QR code with Feishu / Lark"),
+      );
     })();
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bot.id]);
+  }, [bot.id, kind, reload]);
 
-  // 轮询：每次回来再打下一次（服务端 hold 35 秒，定时器会叠请求）。
+  // 轮询：微信是长轮询（回来就接着打），其余按后端给的间隔等。
   useEffect(() => {
-    if (!sessionID) return;
+    if (!sessionID || !kind) return;
     let cancelled = false;
     (async () => {
+      let intervalSec = 0;
       while (!cancelled) {
-        const st = await useBotsStore.getState().weixinLoginPoll(sessionID, bot.id);
+        const st = await useBotsStore.getState().scanBindPoll(kind, sessionID, bot.id);
         if (cancelled) return;
         if (!st) {
-          setError(t("轮询登录状态失败", "Failed to poll login status"));
+          setError(t("轮询扫码状态失败", "Failed to poll the scan status"));
           return;
         }
+        if (st.interval && st.interval > 0) intervalSec = st.interval;
         if (st.qrcode_url) setQrcodeURL(st.qrcode_url);
         if (st.message) setMessage(st.message);
         if (st.connected) {
-          setConnected(true);
-          setMessage(t("登录成功，已连接", "Logged in and connected"));
+          // 绑定成功就直接关掉弹窗（卡片上立刻变「已连接」），不用再点「完成」。
+          onDoneRef.current();
           return;
         }
         if (st.done) {
           setError(st.message || t("二维码已失效，请重新发起", "QR code expired, please start again"));
           return;
         }
+        const wait = scanBindIntervalMs(kind, intervalSec);
+        if (wait > 0) {
+          await new Promise((r) => setTimeout(r, wait));
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [sessionID, bot.id, t]);
+  }, [sessionID, bot.id, t, kind]);
+
+  // 重新要一张二维码（过期了 / 想换一张）：清掉旧会话再触发一次 start。
+  const refresh = () => {
+    setError("");
+    setSessionID("");
+    setQrcodeURL("");
+    setMessage(t("正在获取二维码…", "Fetching QR code…"));
+    setReload((n) => n + 1);
+  };
 
   return (
     <div className="space-y-3">
       {error ? (
-        <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] leading-relaxed text-danger dark:border-rose-900/60 dark:bg-rose-950/30">
-          {error}
+        <div className="space-y-2">
+          <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] leading-relaxed text-danger dark:border-rose-900/60 dark:bg-rose-950/30">
+            {error}
+          </div>
+          <div className="flex justify-end">
+            <Button variant="secondary" size="sm" onClick={refresh}>
+              {t("重新获取", "Get a new code")}
+            </Button>
+          </div>
         </div>
       ) : (
         <>
@@ -561,23 +653,14 @@ function WeixinScanDialog({ bot, onDone }: { bot: BotInfo; onDone: () => void })
             )}
           </div>
           <p className="text-center text-[11px] leading-relaxed text-muted">{message}</p>
-          {!connected && (
-            <p className="text-center text-[10.5px] leading-relaxed text-faint">
-              {t(
-                "在手机微信里打开「我 → 设置 → 插件 → 微信 ClawBot」，或用微信扫一扫。",
-                "Open WeChat → Settings → Plugins → WeChat ClawBot, or scan with WeChat.",
-              )}
-            </p>
-          )}
+          <p className="text-center text-[10.5px] leading-relaxed text-faint">{scanBindHint(bot.platform, t)}</p>
+          <div className="flex justify-center pt-0.5">
+            <Button variant="secondary" size="sm" onClick={refresh}>
+              {t("刷新二维码", "Refresh QR code")}
+            </Button>
+          </div>
         </>
       )}
-      <div className="flex justify-end gap-2 pt-1">
-        {connected && (
-          <Button variant="primary" size="sm" onClick={onDone}>
-            {t("完成", "Done")}
-          </Button>
-        )}
-      </div>
     </div>
   );
 }
@@ -666,7 +749,12 @@ function BotCard({
             )}
           </div>
           <div className="mt-0.5 truncate font-mono text-[10.5px] text-faint">
-            {bot.app_id || (bot.platform === "weixin" ? t("还没有扫码登录", "Not logged in yet") : "")}
+            {bot.app_id ||
+              (scanKindOf(bot.platform)
+                ? bot.platform === "weixin"
+                  ? t("还没有扫码登录", "Not logged in yet")
+                  : t("还没有凭据（点「扫码绑定」）", "No credentials yet (use “Scan to bind”)")
+                : "")}
           </div>
           {/* 默认设置是这张卡最重要的一行：IM 那边来消息时就是按它起对话的。 */}
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-muted">
@@ -697,10 +785,12 @@ function BotCard({
         <Button variant="secondary" size="sm" onClick={onEdit} disabled={disabled}>
           {t("编辑", "Edit")}
         </Button>
-        {/* 微信没有可填的凭据：扫码登录换 bot_token。其它平台的凭据在表单里填。 */}
-        {bot.platform === "weixin" && (
+        {/* 扫码绑定 / 登录：四个平台都支持官方扫码（微信 iLink、QQ bind-task、
+            钉钉设备流、飞书 RFC 8628）。手工填凭据那条路照旧可用——扫码只是捷径。
+            Telegram 没有扫码，只能填 Bot Token。 */}
+        {scanKindOf(bot.platform) && (
           <Button variant="secondary" size="sm" onClick={onScan} disabled={disabled}>
-            {t("扫码登录", "Scan to log in")}
+            {bot.platform === "weixin" ? t("扫码登录", "Scan to log in") : t("扫码绑定", "Scan to bind")}
           </Button>
         )}
         <Button variant="secondary" size="sm" icon={<IconTrash size={13} />} onClick={onDelete} disabled={disabled}>
@@ -885,7 +975,8 @@ function BotForm({
       )}
       {/* Telegram 只有一整串 Bot Token（`123456:ABC…`），不拆成两个框：
           拆开让用户填「哪段是 AppID」只会填错。后端保存时会把它拆成 AppID + Secret。
-          微信没有 AppID / 密钥：凭据靠扫码登录换 bot_token，保存后在卡片上点「扫码登录」。 */}
+          微信没有 AppID / 密钥：凭据靠扫码登录换 bot_token，保存后在卡片上点「扫码登录」。
+          钉钉 / QQ / 飞书可以填，也可以空着先保存再扫码绑定——这里给一句提示。 */}
       {fields.scanLogin ? (
         <div className="rounded-lg border border-line bg-panel/50 px-3 py-2 text-[11px] leading-relaxed text-muted">
           {t(
@@ -911,13 +1002,20 @@ function BotForm({
             <span className="mb-1 block text-[11px] text-muted">{fields.secretLabel}</span>
             <input
               {...NO_AUTOFILL}
-              type="password"
               className={`${SETTINGS_INPUT} w-full font-mono`}
               value={draft.secret}
               onChange={(e) => set({ secret: e.target.value })}
               placeholder={editing ? t("留空则不修改", "Leave blank to keep") : fields.secretPlaceholder}
             />
           </label>
+          {!editing && scanKindOf(draft.platform) && (
+            <p className="text-[10.5px] leading-relaxed text-faint">
+              {t(
+                "也可以先空着保存，再到卡片上点「扫码绑定」一键创建机器人。",
+                "You can also save with these blank and use “Scan to bind” on the card to create the bot in one tap.",
+              )}
+            </p>
+          )}
         </>
       )}
 

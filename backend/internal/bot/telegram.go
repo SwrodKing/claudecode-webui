@@ -341,7 +341,7 @@ func (a telegramAdapter) RunWithActions(ctx context.Context, b Bot, onMsg func(I
 func (telegramAdapter) run(ctx context.Context, b Bot, onMsg func(Inbound), onAction func(Action), onState func(state, lastErr string)) error {
 	token := telegramToken(b)
 	if token == "" {
-		return fmt.Errorf("%w: bot/telegram: 缺少 Bot Token", ErrAuth)
+		return noCredentials(PlatformTelegram)
 	}
 	onState(StateConnecting, "")
 	// 先 getMe：token 不对时这里就回 401，比让 getUpdates 一直转圈好查得多，

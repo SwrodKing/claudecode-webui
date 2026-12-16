@@ -611,7 +611,7 @@ func ilinkGetJSON(ctx context.Context, client *http.Client, pathOrURL, token str
 func (a ilinkAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onState func(state, lastErr string)) error {
 	token := ilinkToken(b)
 	if token == "" {
-		return fmt.Errorf("%w: bot/weixin: 还没有扫码登录，请先在 BOT 页点「扫码登录」", ErrAuth)
+		return noCredentials(PlatformWeixin)
 	}
 	onState(StateConnecting, "")
 	onState(StateOnline, "")

@@ -213,6 +213,11 @@ func (a larkAdapter) RunWithActions(ctx context.Context, b Bot, onMsg func(Inbou
 }
 
 func (larkAdapter) run(ctx context.Context, b Bot, onMsg func(Inbound), onAction func(Action), onState func(state, lastErr string)) error {
+	// 凭据可以是空的（先保存、再扫码创建）：显式包 ErrAuth，supervisor 见到就不再
+	// 重连——否则会拿空 AppID 去换 tenant_access_token，被平台拒成 400 后反复重试。
+	if b.AppID == "" || b.Secret == "" {
+		return noCredentials(PlatformLark)
+	}
 	onState(StateConnecting, "")
 
 	var gw struct {

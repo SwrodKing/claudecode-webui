@@ -393,6 +393,16 @@ func (s *Server) routes() {
 	// **bot_token 绝不回给浏览器**（与其它平台的密钥同一条规矩），所以只有这两个。
 	s.mux.HandleFunc("POST /api/bots/weixin/login", s.authed(s.handleWeixinLoginStart))
 	s.mux.HandleFunc("GET /api/bots/weixin/login", s.authed(s.handleWeixinLoginPoll))
+	// QQ 机器人的扫码绑定（q.qq.com 官方 bind-task 协议）：扫完拿到 AppID +
+	// client_secret，与手工填的凭据完全等价——扫码只是捷径，手工填照旧可用。
+	s.mux.HandleFunc("POST /api/bots/qq/bind", s.authed(s.handleQQBindStart))
+	s.mux.HandleFunc("GET /api/bots/qq/bind", s.authed(s.handleQQBindPoll))
+	// 钉钉 / 飞书的扫码授权（设备流）：一键创建机器人应用并自动配好权限与事件。
+	// 与 QQ 一样是捷径——手工填 Client ID / Secret 那条路照旧可用。
+	s.mux.HandleFunc("POST /api/bots/dingtalk/bind", s.authed(s.handleDingtalkBindStart))
+	s.mux.HandleFunc("GET /api/bots/dingtalk/bind", s.authed(s.handleDingtalkBindPoll))
+	s.mux.HandleFunc("POST /api/bots/lark/bind", s.authed(s.handleLarkBindStart))
+	s.mux.HandleFunc("GET /api/bots/lark/bind", s.authed(s.handleLarkBindPoll))
 	s.mux.HandleFunc("GET /api/usage", s.authed(s.handleUsage))
 	s.mux.HandleFunc("GET /api/usage/settings", s.authed(s.handleUsageSettings))
 	s.mux.HandleFunc("POST /api/usage/settings", s.authed(s.handleUsageSettings))

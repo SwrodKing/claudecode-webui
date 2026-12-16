@@ -112,3 +112,86 @@ func TestWeixinCredentialsNeverExposed(t *testing.T) {
 		t.Fatalf("列表 = %+v", list.Bots)
 	}
 }
+
+// QQ 扫码绑定接口：参数校验与「没有这个绑定会话」的报错。
+func TestQQBindEndpointValidation(t *testing.T) {
+	f := newBotServer(t)
+	rec := f.do(t, http.MethodGet, "/api/bots/qq/bind", nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("缺 session_id code = %d %s", rec.Code, rec.Body.String())
+	}
+	rec = f.do(t, http.MethodGet, "/api/bots/qq/bind?session_id=nope&bot_id=x", nil)
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("不存在的会话 code = %d %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if body.Error == "" {
+		t.Fatalf("报错为空: %s", rec.Body.String())
+	}
+}
+
+// QQ 扫码拿到的 client_secret 也绝不回传浏览器（与手工填的密钥同一条规矩）。
+func TestQQCredentialsNeverExposed(t *testing.T) {
+	f := newBotServer(t)
+	rec := f.do(t, http.MethodPost, "/api/bots", map[string]any{
+		"platform": "qq", "label": "QQ", "app_id": "102", "secret": "old", "enabled": false,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("新建: %d %s", rec.Code, rec.Body.String())
+	}
+	var created bot.PublicBot
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+	if _, err := f.srv.d.Bots.SetQQCredentials(created.ID, "102999", "SCANNED-CLIENT-SECRET"); err != nil {
+		t.Fatalf("写回凭据: %v", err)
+	}
+	rec = f.do(t, http.MethodGet, "/api/bots", nil)
+	if bytes.Contains(rec.Body.Bytes(), []byte("SCANNED-CLIENT-SECRET")) {
+		t.Fatal("响应里出现了明文 client_secret")
+	}
+}
+
+// 钉钉 / 飞书扫码授权接口：参数校验与「没有这个会话」的报错。
+func TestDeviceBindEndpointValidation(t *testing.T) {
+	f := newBotServer(t)
+	for _, path := range []string{"/api/bots/dingtalk/bind", "/api/bots/lark/bind"} {
+		rec := f.do(t, http.MethodGet, path, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s 缺 session_id code = %d %s", path, rec.Code, rec.Body.String())
+		}
+		rec = f.do(t, http.MethodGet, path+"?session_id=nope&bot_id=x", nil)
+		if rec.Code != http.StatusBadGateway {
+			t.Fatalf("%s 不存在的会话 code = %d %s", path, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// 钉钉 / 飞书扫码拿到的 client_secret 也绝不回传浏览器。
+func TestDeviceBindCredentialsNeverExposed(t *testing.T) {
+	f := newBotServer(t)
+	rec := f.do(t, http.MethodPost, "/api/bots", map[string]any{
+		"platform": "lark", "label": "飞书", "app_id": "cli_old", "secret": "old", "enabled": false,
+		"domain": "feishu",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("新建: %d %s", rec.Code, rec.Body.String())
+	}
+	var created bot.PublicBot
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+	if _, err := f.srv.d.Bots.SetLarkCredentials(created.ID, "cli_new", "LARK-SCANNED-SECRET", bot.LarkDomainLark); err != nil {
+		t.Fatalf("写回凭据: %v", err)
+	}
+	rec = f.do(t, http.MethodGet, "/api/bots", nil)
+	if bytes.Contains(rec.Body.Bytes(), []byte("LARK-SCANNED-SECRET")) {
+		t.Fatal("响应里出现了明文 client_secret")
+	}
+	var list struct {
+		Bots []bot.PublicBot `json:"bots"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &list)
+	if len(list.Bots) != 1 || list.Bots[0].Domain != "lark" || !list.Bots[0].SecretSet {
+		t.Fatalf("列表 = %+v", list.Bots)
+	}
+}

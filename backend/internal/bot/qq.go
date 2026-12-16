@@ -81,6 +81,12 @@ var qqTokens = struct {
 
 // qqAccessToken 换 AppAccessToken（有效期 7200 秒量级，提前刷新）。
 func qqAccessToken(ctx context.Context, b Bot) (string, error) {
+	// 凭据可以是空的（先保存、再扫码绑定）：显式包 ErrAuth，supervisor 见到就不再
+	// 重连（见 util.go 的 ErrAuth 注释）。不拦的话会拿空 appId 去换 token，被平台
+	// 拒成 400 —— 那会被当成普通失败反复重试，界面上一直在「连接中」。
+	if b.AppID == "" || b.Secret == "" {
+		return "", noCredentials(PlatformQQ)
+	}
 	key := b.AppID + "\x00" + b.Secret
 	qqTokens.Lock()
 	if t, ok := qqTokens.cache[key]; ok && time.Now().Before(t.exp) {

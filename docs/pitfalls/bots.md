@@ -528,3 +528,88 @@
   `GET /api/bots/weixin/login` 轮询（服务端 hold 35 秒，前端**前一次回来再打下一次**，
   别用 setInterval）。`bot_token` 写回 `bots.json` 的 secret 字段，**绝不回传浏览器**。
   登录会话进程内有界（16 条）、5 分钟过期，重启即失。
+
+## QQ 扫码绑定（q.qq.com 官方 bind-task 协议）
+
+- **两个接口 + 一个链接**，全在 `q.qq.com`（**不是** `api.sgroup.qq.com`）：
+  `POST /lite/create_bind_task {key}` → `{task_id}`；
+  `POST /lite/poll_bind_result {task_id}` → `{status, bot_appid, bot_encrypt_secret, user_openid}`；
+  二维码内容 = `https://q.qq.com/qqbot/openclaw/connect.html?task_id=…&source=…&_wv=2`。
+  status：0=NONE 1=PENDING 2=COMPLETED 3=EXPIRED（`qq_bind.go`）。
+- **必须带 `Accept: application/json`**：不带的话 `q.qq.com` 会回一个 JS 反爬页面，
+  解析 JSON 直接失败（官方 SDK 的注释里写了这一条）。已实测。
+- **`key` 是本地生成的 32 字节 AES-256 key（base64）**：create 时交给服务端，服务端用它
+  加密 `bot_encrypt_secret` 回传，**明文 client_secret 不过网**。密文布局（base64 解码后）：
+  `IV(12) ‖ ciphertext(N) ‖ AuthTag(16)`——Node 的 `createDecipheriv` 从尾部切 16 字节 tag；
+  Go 的 `cipher.NewGCM.Open` 要 `ciphertext‖tag` 拼在一起（`qqDecryptBindSecret`）。
+  密钥不对 → GCM 认证失败，必须报错，不能把垃圾当 client_secret 存进去。
+- **轮询间隔 2 秒，不是长轮询**：服务端立即回，按 2 秒间隔轮询；expired 时自动换一个
+  新任务（最多 3 次）。前端那条 while 循环里微信是「回来就接着打」（长轮询 35s），
+  QQ 要 `setTimeout(2000)` 等一等——两者共用同一个 `ScanBindDialog`，用 `isQQ` 区分。
+- **扫码只是捷径，不是替代品**：扫完拿到 AppID + client_secret，写回机器人的方式与
+  手工填的**完全等价**（`Store.SetQQCredentials` → 同一对字段）。手工填 AppID/AppSecret
+  那条路照旧可用。所以 QQ 卡片的按钮叫「扫码绑定」而不是「登录」。
+- **`client_secret` 绝不回传浏览器**（与其它平台密钥同一条规矩）；绑定会话进程内有界、
+  10 分钟过期、重启即失。
+
+## 钉钉 / 飞书扫码授权（设备流）
+
+- **两条协议形态一样，都是「begin 拿码 → poll 拿凭据」**，与微信（iLink 扫码）和 QQ
+  （q.qq.com bind-task）不同——后两者是「登录 / 绑定已有机器人」，钉钉 / 飞书是
+  **「一键创建应用并预置权限」**（扫码确认后直接拿到 Client ID + Secret，不用去后台
+  建应用、勾权限、订阅事件、再发布）。
+- **钉钉**（`dingtalk_bind.go`）：全在 `oapi.dingtalk.com`，三步
+  `POST /app/registration/init {source}` → `nonce`（5 分钟）→
+  `POST /app/registration/begin {nonce}` → `device_code` + `verification_uri_complete`
+  （`expires_in` 7200、`interval` 2）→ `POST /app/registration/poll {device_code}` →
+  `status: WAITING|SUCCESS|FAIL|EXPIRED`，SUCCESS 带 `client_id` / `client_secret`。
+  扫码创建的应用**自动预置 `qyapi_robot_sendmsg` / `Card.Streaming.Write` /
+  `Card.Instance.Write`**（正是 dingtalk 适配器要的那组），Stream 模式也一并配好。
+- **飞书**（`lark_bind.go`）：RFC 8628 设备授权，全在账号域
+  `accounts.feishu.cn/oauth/v1/app/registration`（**不是** open.feishu.cn），
+  **form 编码**（`application/x-www-form-urlencoded`）：
+  `action=begin&archetype=PersonalAgent&auth_method=client_secret&request_user_info=open_id tenant_brand`
+  → `device_code` + `verification_uri_complete`（`expires_in` 3600、`interval` 5）；
+  `action=poll&device_code=…` → `client_id` / `client_secret` / `user_info{open_id, tenant_brand}`。
+  **「等待中」是 HTTP 400 + `{error:"authorization_pending"}`**（实测）——**不能按 HTTP
+  状态码判失败**，要看 body 里的 `error`。还有 `slow_down`（间隔 +5 秒）、
+  `access_denied`、`expired_token` / `invalid_grant`。
+  `PersonalAgent` 模板自动配好 Bot + 长连接 + `im.message.receive_v1` +
+  `card.action.trigger` + IM scope，**无需发布**即可用。
+- **国际版（Lark）**：`user_info.tenant_brand == "lark"` 且 `client_secret` 为空时，
+  要切到 `accounts.larksuite.com` 用同一个 `device_code` 再 poll 一次拿 secret
+  （官方 SDK 的做法）；**domain 也要跟着写回机器人**（`SetLarkCredentials` 的第四个
+  参数）——不设的话适配器会拿 open.feishu.cn 去换 token（一定 401）。
+- **两个平台都有「轮询间隔」**：begin 的响应里给了 `interval`（钉钉 2 秒、飞书 5 秒），
+  前端按它等（`scanBindIntervalMs`）。微信是长轮询（不等），所以那条的
+  `interval` 为 0。**别写死 2 秒**——飞书的 slow_down 会把间隔加长到 60 秒。
+- **凭据写回与手工填完全等价**：`SetDingtalkCredentials` / `SetLarkCredentials`
+  （后者多带 domain）都走 `setCredentials`，手工填那条路照旧可用。`client_secret`
+  绝不回传浏览器。
+- **Telegram 没有扫码**：Bot 只能通过 @BotFather 对话创建（`/newbot` 拿 token），
+  `t.me/<bot>` 的二维码只是打开聊天的 deep link，不是拿凭据的流程。所以卡片上
+  Telegram 没有「扫码绑定」按钮。
+
+## 空凭据保存与扫码绑定
+
+- **有扫码的平台（钉钉 / QQ / 飞书 / 微信）都允许先空着凭据保存**（`validateBot` 对
+  Telegram 以外的平台放行空 AppID / Secret）：扫码是官方主路径，不该逼用户先抄一遍
+  AppID / Secret 才能把机器人建出来。**Telegram 没有扫码**（只能 @BotFather），仍然
+  要求填 Bot Token。
+- **空凭据时适配器的 `Run` 必须显式返回 `ErrAuth`**（钉钉 `Run`、QQ `qqAccessToken`、
+  飞书 `run`、微信 `Run`）：不拦的话会拿空 appId 去请求平台，被拒成 400 后 supervisor
+  当成普通失败**反复重连**，界面上一直在「连接中」。报错要带下一步动作
+  （「请先在 BOT 页点「扫码绑定」或手工填写…」）。
+- **`Update` 里凭据框留空一律表示「不改」**（以前只有 Telegram 与微信走这条分支，现在
+  所有平台都走）：编辑表单里用户不会去动凭据框，拿空串覆盖会把扫码回填的凭据清掉。
+  要换凭据就重新扫码或手工填新的。
+- **重复检查按「非空 AppID」**：空凭据的多条机器人不能互相撞「这个平台的 AppID 已经
+  绑定过一条机器人」（`Add` / `Update` / `setCredentials` 三处都有 `b.AppID != ""` 的门）。
+- **卡片上没凭据时显示提示**：微信是「还没有扫码登录」，其余扫码平台是「还没有凭据
+  （点「扫码绑定」）」——别显示成一片空白让人以为坏了。
+
+- **`source` 必须是钉钉白名单里的值**（`dingtalkRegSource` 用 `DING_DWS_CLAW`，与钉钉
+  官方连接器、dsh-im 一致）：用自造的值（`ccweb` 之类）时 `init` 与 `begin` **都照样
+  返回成功**，但授权页会报「**当前组织无法使用此接入方**」——扫了也白扫。实测白名单
+  认的只有 `OPEN_CLAW` / `DING_DWS_CLAW` / `HERMES` / `OPENCLAW`（归一成带下划线形式），
+  其它值 `begin` 返回的 URL 里 `source=` 会被静默丢掉。**要改这个常量先确认新值在白名单里。**

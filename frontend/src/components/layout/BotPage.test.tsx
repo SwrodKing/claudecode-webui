@@ -513,6 +513,35 @@ describe("BOT 页 · 审批权限提示", () => {
     );
   });
 
+  it("钉钉 / QQ / 飞书：也能空着 AppID 与密钥先保存，再扫码绑定", async () => {
+    for (const platform of ["dingtalk", "qq", "lark"] as const) {
+      vi.mocked(apiFetch).mockReset();
+      vi.mocked(apiFetch).mockImplementation(async (path: string, init?: RequestInit) => {
+        if (path === "/api/bots" && init?.method === "POST") {
+          return { id: "new", platform, label: "新机器人", app_id: "", secret_set: false, enabled: true, state: "offline", defaults: {}, bindings: [] };
+        }
+        if (path === "/api/bots") return { bots: [], platforms: [platform] };
+        return {};
+      });
+      const { unmount } = render(<BotPage onClose={() => {}} />);
+      fireEvent.click(await screen.findByRole("button", { name: "添加" }));
+      const dialog = await screen.findByRole("dialog", { name: "添加机器人" });
+
+      // 只填名称，不填 AppID / 密钥：保存按钮也要可点。
+      fireEvent.change(within(dialog).getByPlaceholderText("运维群机器人"), { target: { value: "新机器人" } });
+      const save = within(dialog).getByRole("button", { name: "保存" });
+      expect(save).not.toBeDisabled();
+      fireEvent.click(save);
+      await waitFor(() =>
+        expect(apiFetch).toHaveBeenCalledWith(
+          "/api/bots",
+          expect.objectContaining({ method: "POST", body: expect.stringContaining(platform) }),
+        ),
+      );
+      unmount();
+    }
+  });
+
   it("微信：卡片上有「扫码登录」，点了会取二维码并轮询到登录成功", async () => {
     vi.mocked(apiFetch).mockImplementation(async (path: string, init?: RequestInit) => {
       if (path === "/api/bots/weixin/login" && init?.method === "POST") {
@@ -542,8 +571,133 @@ describe("BOT 页 · 审批权限提示", () => {
     const dialog = await screen.findByRole("dialog", { name: "扫码登录微信" });
     // 二维码（SVG）渲染出来了。
     await waitFor(() => expect(dialog.querySelector("svg")).not.toBeNull());
-    // 轮询到 confirmed → 显示「登录成功」与「完成」。
-    expect(await within(dialog).findByText("登录成功，已连接")).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "完成" })).toBeInTheDocument();
+    // 轮询到 confirmed → 弹窗自动关闭（卡片上变「已连接」），不用点「完成」。
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "扫码登录微信" })).toBeNull());
+  });
+
+  it("QQ：卡片上有「扫码绑定」，点了会取二维码并轮询到绑定成功", async () => {
+    vi.mocked(apiFetch).mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/bots/qq/bind" && init?.method === "POST") {
+        return { session_id: "q1", qrcode_url: "https://q.qq.com/qqbot/openclaw/connect.html?task_id=task-1" };
+      }
+      if (path.startsWith("/api/bots/qq/bind?")) {
+        return { status: "completed", done: true, message: "绑定成功", connected: true, app_id: "102999" };
+      }
+      if (path === "/api/bots") {
+        return {
+          bots: [
+            {
+              id: "qq1", platform: "qq", label: "QQ", app_id: "102",
+              secret_set: true, enabled: true, state: "offline", defaults: {}, bindings: [],
+              supports_actions: true,
+            },
+          ],
+          platforms: ["qq"],
+        };
+      }
+      return {};
+    });
+    render(<BotPage onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "扫码绑定" }));
+    const dialog = await screen.findByRole("dialog", { name: "扫码绑定 QQ 机器人" });
+    await waitFor(() => expect(dialog.querySelector("svg")).not.toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "扫码绑定 QQ 机器人" })).toBeNull());
+  });
+
+  it("钉钉：卡片上有「扫码绑定」，点了会取二维码并轮询到绑定成功", async () => {
+    vi.mocked(apiFetch).mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/bots/dingtalk/bind" && init?.method === "POST") {
+        return { session_id: "d1", qrcode_url: "https://open-dev.dingtalk.com/openapp/registration/openClaw?user_code=ABCD" };
+      }
+      if (path.startsWith("/api/bots/dingtalk/bind?")) {
+        return { status: "SUCCESS", done: true, message: "授权成功", connected: true, app_id: "ding-client", interval: 2 };
+      }
+      if (path === "/api/bots") {
+        return {
+          bots: [
+            {
+              id: "ding1", platform: "dingtalk", label: "钉钉", app_id: "ding-app",
+              secret_set: true, enabled: true, state: "offline", defaults: {}, bindings: [],
+              supports_actions: false,
+            },
+          ],
+          platforms: ["dingtalk"],
+        };
+      }
+      return {};
+    });
+    render(<BotPage onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "扫码绑定" }));
+    const dialog = await screen.findByRole("dialog", { name: "扫码创建钉钉机器人" });
+    await waitFor(() => expect(dialog.querySelector("svg")).not.toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "扫码创建钉钉机器人" })).toBeNull());
+  });
+
+  it("飞书：卡片上有「扫码绑定」，点了会取二维码并轮询到绑定成功", async () => {
+    vi.mocked(apiFetch).mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path.startsWith("/api/bots/lark/bind") && init?.method === "POST") {
+        return { session_id: "l1", qrcode_url: "https://open.feishu.cn/page/launcher?user_code=WXYZ" };
+      }
+      if (path.startsWith("/api/bots/lark/bind?")) {
+        return { status: "SUCCESS", done: true, message: "创建成功", connected: true, app_id: "cli_xxx", interval: 5 };
+      }
+      if (path === "/api/bots") {
+        return {
+          bots: [
+            {
+              id: "lark1", platform: "lark", label: "飞书", app_id: "cli_old",
+              secret_set: true, enabled: true, state: "offline", defaults: {}, bindings: [],
+              supports_actions: true, domain: "feishu",
+            },
+          ],
+          platforms: ["lark"],
+        };
+      }
+      return {};
+    });
+    render(<BotPage onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "扫码绑定" }));
+    const dialog = await screen.findByRole("dialog", { name: "扫码创建飞书应用" });
+    await waitFor(() => expect(dialog.querySelector("svg")).not.toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "扫码创建飞书应用" })).toBeNull());
+    // 飞书的 start 要带 bot_id（决定用哪个账号域）。
+    expect(
+      vi.mocked(apiFetch).mock.calls.some(
+        ([p, i]) => String(p).startsWith("/api/bots/lark/bind?bot_id=") && i?.method === "POST",
+      ),
+    ).toBe(true);
+  });
+
+  it("扫码弹窗：有「刷新二维码」按钮，点了会重新取一张", async () => {
+    let starts = 0;
+    vi.mocked(apiFetch).mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/bots/qq/bind" && init?.method === "POST") {
+        starts += 1;
+        return { session_id: `q${starts}`, qrcode_url: `https://q.qq.com/qqbot/openclaw/connect.html?task_id=task-${starts}` };
+      }
+      if (path.startsWith("/api/bots/qq/bind?")) {
+        // 一直等待（不完成），验证刷新按钮可用。
+        return { status: "pending", done: false, message: "等待扫码", interval: 2 };
+      }
+      if (path === "/api/bots") {
+        return {
+          bots: [
+            {
+              id: "qq1", platform: "qq", label: "QQ", app_id: "102",
+              secret_set: true, enabled: true, state: "offline", defaults: {}, bindings: [],
+              supports_actions: true,
+            },
+          ],
+          platforms: ["qq"],
+        };
+      }
+      return {};
+    });
+    render(<BotPage onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "扫码绑定" }));
+    const dialog = await screen.findByRole("dialog", { name: "扫码绑定 QQ 机器人" });
+    const refresh = await within(dialog).findByRole("button", { name: "刷新二维码" });
+    fireEvent.click(refresh);
+    await waitFor(() => expect(starts).toBeGreaterThanOrEqual(2));
   });
 });
