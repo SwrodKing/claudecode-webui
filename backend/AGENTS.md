@@ -325,6 +325,17 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   决定，后端不再替它挑。别把这个函数加回来。）
   用量快照（`usage`）是前端从 CLI 的 `usage` 算好的几个数字，后端不解释内容，只校验
   是合法 JSON 且 ≤ 2KB（`SetUsage`），随对话一起读写。
+  **`session_stats` 是后端自己累加的整会话 decode 统计**（`decode_ms` / `decode_tokens`，
+  对齐 DSH 的 `sessionStats` 投影）：claude 转录没有首字时间，`gateway/session_stats.go`
+  从实时 `stream_event` 帧量「首 token → `message_delta`」，**每量到一次样本就把增量**
+  （`total - flushed`）经 `conversation.Store.AddSessionDecode` 落进记录（只增不减，不等
+  result——回合进行中刷新页面也要能还原速度）；`/clear` 换 id 时新会话
+  从头开始：`NoteSessionReplaced` 丢掉内存态（`resetDecodeStats`）、`Rekey` 清掉新记录的
+  `SessionStats`。它随 `GET /api/history/transcript` 与
+  `GET /api/conversations` 下发，重开 / 重启后底栏 tok/s 靠它还原；装配层在
+  `main.go` 的 manager 事件回调里对 `KindCLI` 帧调用 `ObserveCLIFrame`（帧类型由
+  `session.Event.CLIType` 带出，不用再解析整行 JSON）。`usage` 与 `session_stats` 分开是
+  因为写方不同（前端整份 PATCH vs 后端增量累加），别合并。
   删除先结束进程、再删转录（`history.DeleteTranscript`：主 jsonl + 会话目录），
   最后写墓碑；列表必须跳过 deleted/archived。
   先删文件的话 CLI 收尾时会把它重新建出来，所以 `Manager.Close` 必须在前（它会等进程退出）。
@@ -565,6 +576,7 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
 - 对话路由：`GET /api/conversations`、`PATCH /api/conversations`（重命名/归档/置顶/touch/usage）、
   `POST /api/conversations/fork`（复制出新会话，需过 `ensureCwdAuthorizedReal` 与转录存在性检查）、
   `DELETE /api/conversations?id=`（结束进程 + 删转录 + 写墓碑）、`GET /api/history/transcript?id=`（回放）。
+  列表与转录响应里的 `session_stats` 与 `usage` 一样是 `omitempty`，没有统计的老记录不带。
   老版本软删除残骸：`GET /api/conversations/orphans`、`POST /api/conversations/orphans/purge`。
 - **时间轴别合并**：`Record.LastActive` 是「最后一次打开」（只由 `Touch` 推进；
   `LastFor` 已删，现在没有任何生产读方，留着只是为了别让旧逻辑被误当成「还在用」）；

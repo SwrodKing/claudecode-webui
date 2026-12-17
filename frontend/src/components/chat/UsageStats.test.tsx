@@ -184,15 +184,14 @@ describe("ContextUsage", () => {
     expect(panel).not.toHaveTextContent("已用");
   });
 
-  // 速度计读的是滚动窗口的加权值（Σ输出 ÷ Σ生成耗时），不是最近一次请求：
-  // 单次请求的样本在工具循环里能差好几倍。
-  it("速度用窗口里的 Σ输出 ÷ Σ生成耗时，不是最近一次请求", () => {
+  // 速度计读的是加权值（Σ输出 ÷ Σ生成耗时），不是最近一次请求：
+  // 单次请求的样本在工具循环里能差好几倍。老快照没有整会话累计时走样本求和。
+  it("老快照的速度用样本的 Σ输出 ÷ Σ生成耗时，不是最近一次请求", () => {
     render(
       <UsageStats
         snap={{
           contextTokens: 1000,
           contextWindow: 200_000,
-          // 样本时刻用「相对现在」：速度计只认半小时内的样本（陈旧的不报数）。
           speedSamples: [
             { tokens: 30, ms: 1000, at: Date.now() - 5_000 },
             { tokens: 800, ms: 4000, at: Date.now() - 1_000 },
@@ -208,5 +207,27 @@ describe("ContextUsage", () => {
     fireEvent.click(screen.getByRole("button", { name: /上下文占用 1%/ }));
     // (30 + 800) ÷ 5s = 166 tok/s，而不是最后那次 30 ÷ 1s = 30 tok/s。
     expect(screen.getByRole("dialog", { name: "用量" })).toHaveTextContent("生成速度166 tok/s");
+  });
+
+  // 新快照优先用整会话 decode 累计（后端 session_stats 落盘 / 前端流式累计），
+  // 跨重启保留；老的滚动窗口样本只在没有它时兜底。
+  it("有整会话 decode 统计时优先用它", () => {
+    render(
+      <UsageStats
+        snap={{
+          contextTokens: 1000,
+          contextWindow: 200_000,
+          decodeMs: 5_000,
+          decodeTokens: 1000,
+          speedSamples: [{ tokens: 10, ms: 1000, at: 1 }],
+        }}
+        turns={2}
+        tools={0}
+        events={4}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /上下文占用 1%/ }));
+    // 1000 ÷ 5s = 200 tok/s（不是样本的 10 tok/s）。
+    expect(screen.getByRole("dialog", { name: "用量" })).toHaveTextContent("生成速度200 tok/s");
   });
 });

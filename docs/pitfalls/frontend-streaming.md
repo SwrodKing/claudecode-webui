@@ -298,8 +298,10 @@
 - **输入框下方的用量行**（轮数 / tok/s / 上下文%）全部来自 claude CLI 的
   `usage` 与 `modelUsage.contextWindow`（见 `lib/usage.ts`）；CLI 没有「步骤数」与
   「实时 tok/s」，对应显示的是换算值，不要把它说成官方指标，也不要为此去猜。
-  快照随对话存进 `conversations.json`（`PATCH /api/conversations {usage}`），重开对话时
-  用转录的 `assistant.message.usage` + 存下的 `apiMs` 还原，别在浏览器里另存一份。
+  快照随对话存进 `conversations.json`（`PATCH /api/conversations {usage}`）；整会话 decode
+  累计另由后端从实时 `stream_event` 量、存进记录的 `session_stats`（claude 转录没有首字
+  时间），随转录 / 列表下发。重开对话时用转录的 `assistant.message.usage` + `session_stats`
+  + 存下的 `apiMs` 还原，别在浏览器里另存一份。
   **上下文占用只认单次请求**：`stream_event` 的 `message_start/message_delta`（以及转录里的
   `assistant.message.usage`）才是「这次请求送出去的输入侧 token」。`result.usage` /
   `result.modelUsage` 是**整轮累计**（SDK 类型写明 usage 是主循环的 per-turn 汇总、modelUsage
@@ -370,7 +372,7 @@
   过程的信息，收起行（「已完成，用时 3 分 15 秒」）已经说了；再报一遍，读者得先分辨「04:53」
   是几点还是多久。时刻走 `labels.clockTime`，**固定 24 小时制、时区跟随浏览器**（细节见
   frontend/AGENTS.md（用量行那条，见 frontend/docs/pitfalls/scroll-streaming.md）：`hour12: false` 不能省，也不能用 `hourCycle: "h24"`）。
-  **不报 tok/s**——速度是窗口加权的估算，同一个回合在工具循环里会上下跳，摆在结论下面却像个
+  **不报 tok/s**——速度是整会话平均的估算，同一个回合在工具循环里会上下跳，摆在结论下面却像个
   精确指标；要看速度去底栏那个弹层。
   会话累计（`sessionInputTokens` / `sessionOutputTokens`）实时按回合滚、重开对话时用整份
   转录重算。
@@ -406,24 +408,35 @@
   左半边要给 `min-w-0 flex-1`：不写的话 flex 子项按内容撑开，右侧用量会被挤出屏幕。
   **缓存命中率 ≥99% 保留一位小数、其余取整**（`lib/usage.formatCacheHit`）：高命中区间
   取整没有分辨力，99%、100% 两档看不出缓存有没有吃满；四舍五入到 100.0 的仍写 100%。
-  **tok/s 是「窗口加权」的口径（对齐 DSH 的速度计，`lib/usage` 的 `throughput`）**：分母只算
-  decode（**第一个 token 增量** → `message_delta`），分子分母都按最近 `SPEED_WINDOW`（8）次请求
-  累加——Σ输出 ÷ Σ生成耗时。三个坑都踩过：① 分母从 `message_start` 起算会把这次请求的首字延迟
-  摊进去，一句几十 token 的 tool_use 能读成实际速度的几分之一；② 只报最近一次请求，工具循环里
-  读数一会儿 30 一会儿 200（单次样本本来就抖）；③ 整轮输出 ÷ `duration_api_ms` 最离谱（实测
-  200 tok/s 被读成 70，误判成「模型很慢」）。上游把整段回复合并下发（算出来超过
-  `MAX_GENERATION_TPS`）时宁可不显示：假样本不进窗口、也不进本回合合计。
+  **tok/s 是「整会话 decode 吞吐」（对齐 DSH 的 `sessionStats`，`lib/usage` 的 `throughput`）**：
+  `decodeTokens ÷ decodeMs`，分母只算 decode（**第一个非空增量** → `message_delta`），分子
+  分母按整个会话累加、持久化、**不设 TTL**。DSH 的底栏读 host 侧持久化的 `sessionStats`
+  投影（从持久日志的 chunk 时间戳折出 `decodeMs` / `decodeTokens`）；claude 转录里没有首字
+  时间，所以后端 `gateway/session_stats.go` 从实时 `stream_event` 帧量出同样的增量、**每量到
+  一次样本就把增量落盘**（不等 `result`，回合进行中刷新也不丢；进程关闭时收尾）累进
+  `conversations.json` 的 `session_stats`（`AddSessionDecode`），随
+  `GET /api/history/transcript` 与列表下发，前端 `usageFromPage` 合并成快照的
+  `decodeMs` / `decodeTokens`。之前试过两条都不对的路线，别再回去：① 分母从 `message_start`
+  起算会把这次请求的首字延迟摊进去，一句几十 token 的 tool_use 能读成实际速度的几分之一；
+  ② 只报最近一次请求 / 只留 30 分钟窗口，工具循环里读数一会儿 30 一会儿 200，且重启 /
+  隔天重开之后速度直接消失（用户报的「底部 token 速度无法持久化」）。整轮输出 ÷
+  `duration_api_ms` 更离谱（实测 200 tok/s 被读成 70，误判成「模型很慢」）。上游把整段回复
+  合并下发（算出来超过 `MAX_GENERATION_TPS`）时不计入：假样本不进累计、也不进本回合合计。
   **没转发 `thinking_delta` 的中转要认出来**：`output_tokens` 含着思考 token，而第一个正文
   增量比真正的 decode 起点晚了好几秒，照算会虚抬好几倍（`requestFirstKind` 不是 thinking
   却带着 `thinking_tokens` 时退回 `message_start`，偏低不虚高）。
+  **同一次请求连发多条 `message_delta`**（output 是累计值）要替换本次请求的贡献，不能重复相加
+  （前端 `requestDecode*` 与后端 `decodeTracker.cur*` 都是这个口径）；子代理帧
+  （`parent_tool_use_id` 非空）两边都不计入。
   回答下面那行报的是**本回合**的 Σ（`turnGenMs` / `turnGenTokens`，`turnThroughput`）——
   那一轮自己有多快；回合结束时 `result` 把它清空（值先由 `applyResult` 从**更新前的**快照抄进
-  `TurnUsage`）。窗口 `speedSamples` 跨回合保留、随快照落盘（重开对话还是同一个数），超过半小时
-  的样本在下一次测量时淘汰（换过模型就别拿旧速度报数）。
+  `TurnUsage`）。整会话 `decodeMs` / `decodeTokens` 跨回合保留、随快照落盘，并在 `mergeUsage`
+  里与后端落盘那份取较大值（单调累计，不倒退也不重复）。老快照没有整会话字段时退回
+  `speedSamples` 求和（只留最近 8 条，同样不按时间淘汰），再退回 `genMs / genTokens`。
   **速度只认实测值**：转录里只有 `api-request` → `assistant` 的**墙钟**耗时（含首字延迟），
   所以 `usageFromTranscript` / `turnsFromTranscript` 都不产出 `genMs` —— 以前拿它当速度，
   同一个对话「实时 200、刷新后 60」，正是速度计看起来不准的另一半原因；重开对话的速度由
-  `mergeUsage` 优先取持久化那份（转录只补 token 与墙钟耗时）。
+  `session_stats` 与持久化快照提供（转录只补 token 与墙钟耗时）。
 - 移动端输入框下方必须保留 `env(safe-area-inset-bottom)`，否则 iPhone Home Indicator 会盖住输入区。
   **全屏抽屉（右侧栏）里的面板也一样**：它的 `aside` 是 `fixed inset-y-0 h-[100dvh]`，
   面板自己的根节点就是屏幕底边——文件树最后一行、Git 的分支胶囊/deep diff 末行都会被

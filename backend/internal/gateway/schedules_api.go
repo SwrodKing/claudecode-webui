@@ -865,6 +865,7 @@ func (s *Server) NoteSessionReplaced(from, to string) {
 		return
 	}
 	s.moveTurnGit(from, to)
+	s.resetDecodeStats(from, to)
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	turn, ok := s.pendingTurns[from]

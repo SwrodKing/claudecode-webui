@@ -239,6 +239,11 @@ type Server struct {
 	botTurnEndMu sync.Mutex
 	botTurnEnds  []func(sessionID string)
 
+	// statsMu/decodeStats 是 host 侧 decode 统计的内存态（见 session_stats.go）。
+	// key 是会话当前 id；`/clear` 换 id 时由 NoteSessionReplaced 迁走。
+	statsMu     sync.Mutex
+	decodeStats map[string]*decodeTracker
+
 	// tcp 是直连 TCP 端口的监听状态：端口来自设置，保存后可运行期换端口。
 	tcp tcpState
 	// tcpOpMu 串行化「改端口/开关 + 落盘」这一整段：两个标签页同时保存时，
@@ -269,6 +274,7 @@ func New(d Deps, logger *log.Logger) *Server {
 		pendingTurns:     make(map[string]pendingTurn),
 		turnGit:          make(map[string]*turnGitEntry),
 		transcriptProbes: make(map[string]bool),
+		decodeStats:      make(map[string]*decodeTracker),
 	}
 	// TCP 访问密码存在设置里、可运行期修改，所以把取值函数接到 Guard 上，
 	// 而不是启动时快照一份。unix socket 通道本来就不校验它。

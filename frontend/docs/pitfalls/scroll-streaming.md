@@ -2,18 +2,32 @@
 
 > 从 frontend/AGENTS.md「不可破坏的约定」拆出（规则 36、37、38、39、40、41）。每一条都已在代码里修好——**别改回去**。
 
-36. **速度计只报「此刻」的速度**
-- `throughput(snap, now)` **按 TTL（30 分钟）过滤样本**，窗口里一个新鲜样本都不剩时返回
-  `undefined`，不退回 `genMs/genTokens`（老快照没有 `speedSamples` 时才退）。
-  TTL 只在 `pushSpeedSample` 里生效是不够的：那只覆盖「一直在跑」的会话，关掉对话
-  放一晚上、隔天重开（快照从 `conversations.json` 读回来）会一直显示昨天的速度。
-  测试要用假时钟时显式传 `now`（默认 `Date.now()`）。
-- 样本合并走 `mergeSpeedSamples`（按 `at:ms:tokens` 去重、按时刻排序、只留窗口内最后几条），
-  `mergeUsage` 用它而不是「谁优先」：`session.resync` 用磁盘那份整份覆盖会把本回合刚量到
-  的样本抹掉，速度计退回上一轮。
+36. **速度计报整会话 decode 吞吐（对齐 DSH 的 `sessionStats`），持久化、不设 TTL**
+- 底栏那个 `tok/s` 是**整会话累计**：`throughput(snap) = decodeTokens ÷ (decodeMs / 1000)`。
+  DSH 的底栏速度来自 host 侧 `sessionStats` 投影（`decodeMs` / `decodeTokens` 折自持久日志里
+  的 chunk 时间戳，随投影缓存持久化，重启后重算/还原）。claude 转录里**没有首字时间**，
+  所以本项目的等价物是后端 `gateway/session_stats.go`：从实时 `stream_event` 帧量每请求的
+  「首 token → message_delta」，**每量到一次样本就把增量落盘**（不等 `result`，否则
+  回合进行中刷新页面时转录里还没有统计、速度又消失），进程关闭时收尾；数据累进
+  `conversations.json` 记录的 `session_stats`（`conversation.Store.AddSessionDecode`），
+  随 `GET /api/history/transcript` 与 `GET /api/conversations` 下发。前端 `usageFromPage`
+  把 `session_stats.decode_ms/decode_tokens` 折进 `UsageSnapshot.decodeMs/decodeTokens`。
+- **不要再加回 30 分钟 TTL / 「只报此刻」**：底栏那一行是「N 轮 · 会话累计 · tok/s」，
+  重启 / 隔天重开之后必须还是同一个数（这正是用户报的「重启后速度丢了」）。旧版用
+  `SPEED_SAMPLE_TTL_MS` 过滤样本，结果重启后只剩轮数与总量。
+- 前端流式期间也在 `applyUsageMessage` 里同步累计 `decodeMs/decodeTokens`（同一次请求连发
+  多条 `message_delta` 时**替换**本次请求的贡献，不重复相加）；`mergeUsage` 对后端落盘那份
+  与内存这份取较大值（单调累计，不倒退也不重复）。`usageFromPage` 优先读转录响应里的
+  `session_stats`。
+- 老快照没有 `decodeMs/decodeTokens` 时退回 `speedSamples` 的 Σ（同样不按时间淘汰），
+  再退回 `genMs/genTokens`；`mergeSpeedSamples` 仍按 `at:ms:tokens` 去重合并，供老快照兜底。
+- 口径与前端 `applyUsageMessage` / 后端 `ObserveCLIFrame` 两边必须一致：分母只算 decode
+  （第一个非空增量 → `message_delta`）；缺失 `thinking_delta` 的中转退回 `message_start`；
+  上游合并下发（超过 `MAX_GENERATION_TPS`）不计入；子代理帧（`parent_tool_use_id` 非空）
+  不混进主会话。
 - 进程没有 `result` 就结束（被杀 / 崩溃）时走 `settleTurnUsage` 清掉本回合的
-  `turnGenMs/turnGenTokens`（窗口样本保留）：不清的话下一轮「本回合速度」会把上一轮那半截
-  一起算进分子分母。
+  `turnGenMs/turnGenTokens` 与内部 `requestDecode*`（整会话 decode 累计与窗口样本保留）：
+  不清的话下一轮「本回合速度」会把上一轮那半截一起算进分子分母。
 
 
 37. **轨迹跳转的锚点**

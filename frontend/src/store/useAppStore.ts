@@ -1757,13 +1757,25 @@ function withTurns(
  */
 function usageFromPage(tr: TranscriptPayload): UsageSnapshot | undefined {
   const base = usageFromTranscript(tr.lines ?? [], tr.interjected_uuids, { partial: true });
-  if (!tr.usage) return base;
+  // host 侧整会话 decode 投影（`session_stats`）：与 transcript 的 token 累计同理，
+  // 是后端在实时流上量好、落盘的权威值，分页不影响它。底栏 tok/s 靠它跨重启保留。
+  const stats = tr.session_stats;
+  const decodeMs = typeof stats?.decode_ms === "number" && stats.decode_ms > 0 ? stats.decode_ms : undefined;
+  const decodeTokens =
+    typeof stats?.decode_tokens === "number" && stats.decode_tokens > 0 ? stats.decode_tokens : undefined;
+  const decode =
+    decodeMs !== undefined && decodeTokens !== undefined ? { decodeMs, decodeTokens } : {};
+  if (!tr.usage) {
+    if (Object.keys(decode).length === 0) return base;
+    return { ...(base ?? { contextTokens: 0 }), ...decode };
+  }
   // base 为 undefined（这一页没有可用的 assistant 行）时也要能给出累计：
   // 用后端那份补一个最小快照，contextTokens 从 `last_input` 取。
   const total: UsageSnapshot = {
     ...(base ?? { contextTokens: tr.usage.last_input ?? 0 }),
     sessionInputTokens: tr.usage.input_tokens || undefined,
     sessionOutputTokens: tr.usage.output_tokens || undefined,
+    ...decode,
   };
   return total;
 }
@@ -1780,12 +1792,24 @@ async function replayTranscript(id: string, get: () => AppState): Promise<void> 
     // 还在跑：最后一轮不盖轮末用量（见 `normalize.attachTurnUsage`）。
     const next = itemsFromTranscript(tr, runningNow(get(), id));
     const base = mergeUsage(conv?.usage, usageFromPage(tr));
-    // 断线重连的 resync 不能用磁盘那份整份覆盖内存里的速度样本：这一轮刚量到的
-    // 那几次请求磁盘上还没有（transcript 里没有 genMs），覆盖后速度计会退回上一轮。
+    // 断线重连的 resync 不能用磁盘那份整份覆盖内存里的速度样本 / 整会话 decode
+    // 累计：这一轮刚量到的那几次请求磁盘上还没有（transcript 里没有首字时间），
+    // 覆盖后速度计会退回上一轮。
     const live = get().usage[id];
     const snap =
-      base && live?.speedSamples?.length
-        ? { ...base, speedSamples: mergeSpeedSamples(base.speedSamples, live.speedSamples) }
+      base && live && (live.speedSamples?.length || live.decodeMs || live.decodeTokens)
+        ? {
+            ...base,
+            speedSamples: mergeSpeedSamples(base.speedSamples, live.speedSamples),
+            ...(live.decodeMs !== undefined || base.decodeMs !== undefined
+              ? { decodeMs: Math.max(base.decodeMs ?? 0, live.decodeMs ?? 0) }
+              : {}),
+            ...(live.decodeTokens !== undefined || base.decodeTokens !== undefined
+              ? { decodeTokens: Math.max(base.decodeTokens ?? 0, live.decodeTokens ?? 0) }
+              : {}),
+            ...(live.requestDecodeMs !== undefined ? { requestDecodeMs: live.requestDecodeMs } : {}),
+            ...(live.requestDecodeTokens !== undefined ? { requestDecodeTokens: live.requestDecodeTokens } : {}),
+          }
         : base;
     useAppStore.setState((s) => ({
       items: { ...s.items, [id]: mergeReplayed(next, s.items[id] ?? [], true) },

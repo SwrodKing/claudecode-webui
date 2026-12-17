@@ -87,7 +87,7 @@ func (s *Session) handleLine(line []byte) {
 			}
 		} else {
 			// 无人认领的回包（例如审批回包）转给前端做审计。
-			s.emitData(KindCLI, env.Raw)
+			s.emitCLI(env)
 		}
 
 	case protocol.TypeControlRequest:
@@ -118,7 +118,7 @@ func (s *Session) handleLine(line []byte) {
 		if !s.takeInterjected() || (resultStopped(env.Raw) && protocol.QueuedTurnCount(env.Raw) == 0) {
 			s.setState(StateReady)
 		}
-		s.emitData(KindCLI, env.Raw)
+		s.emitCLI(env)
 
 	case protocol.TypeSystem:
 		// 当前权限模式只有 CLI 说了算：切模式的回包之后跟一条 system/status，
@@ -205,7 +205,7 @@ func (s *Session) handleLine(line []byte) {
 		if protocol.IsTurnInit(env.Raw) && s.State() == StateReady && s.justFinishedTurn() {
 			s.setState(StateBusy)
 		}
-		s.emitData(KindCLI, env.Raw)
+		s.emitCLI(env)
 
 	case protocol.TypeUser:
 		// `--replay-user-messages` 让我们写进 stdin 的消息被 CLI 回显回来（带
@@ -223,7 +223,7 @@ func (s *Session) handleLine(line []byte) {
 			}
 			return
 		}
-		s.emitData(KindCLI, env.Raw)
+		s.emitCLI(env)
 
 	default:
 		// assistant / stream_event：插话之后又产出了内容，说明这一轮跑起来了（CLI 把
@@ -231,7 +231,7 @@ func (s *Session) handleLine(line []byte) {
 		if env.Type == protocol.TypeAssistant || env.Type == protocol.TypeStreamEvent {
 			s.noteContent()
 		}
-		s.emitData(KindCLI, env.Raw)
+		s.emitCLI(env)
 	}
 }
 

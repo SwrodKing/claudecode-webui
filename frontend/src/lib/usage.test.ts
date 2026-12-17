@@ -47,16 +47,6 @@ const RESULT = {
   },
 };
 
-/**
- * 让 `throughput` 用「样本自己的时刻」当参考时间。
- *
- * 这些用例用的是假时钟（1000 / 2000… 毫秒级），真实时钟下它们全都算「半小时前」的
- * 陈旧样本——TTL 那条规则见下面专门的一组用例。
- */
-function nowOf(snap: { speedSamples?: { at: number }[] } | undefined): number {
-  return Math.max(0, ...(snap?.speedSamples ?? []).map((sample) => sample.at));
-}
-
 describe("usage totals", () => {
   it("把 CLI 的 usage 折成驼峰字段", () => {
     expect(totalsFromUsage(RESULT.usage)).toEqual({ input: 12, cacheRead: 9000, cacheCreation: 300, output: 7 });
@@ -376,7 +366,7 @@ describe("applyUsageMessage", () => {
     )!;
     // 从正文增量算会是 800 ÷ 0.5s = 1600 tok/s（早被上限挡掉），从 start 算是 800 ÷ 4.5s。
     expect(done.genMs).toBe(4_500);
-    expect(throughput(done, nowOf(done))).toBeCloseTo(177.8, 1);
+    expect(throughput(done)).toBeCloseTo(177.8, 1);
   });
 
   // 思考增量正常转发时起点就是第一段思考的第一个字，不该退回 start。
@@ -403,12 +393,12 @@ describe("applyUsageMessage", () => {
       6_000,
     )!;
     expect(done.genMs).toBe(4_000);
-    expect(throughput(done, nowOf(done))).toBe(200);
+    expect(throughput(done)).toBe(200);
   });
 
-  // 速度计读的是滚动窗口（Σ输出 ÷ Σ生成耗时），不是最近一次请求：工具循环里
-  // 一次 tool_use 只有几十 token，和几百 token 的正文差好几倍，拿最后一次当速度
-  // 就是「一会儿很高一会儿很低」。
+  // 速度计读的是 Σ输出 ÷ Σ生成耗时，不是最近一次请求：工具循环里一次 tool_use
+  // 只有几十 token，和几百 token 的正文差好几倍，拿最后一次当速度就是「一会儿
+  // 很高一会儿很低」。
   it("速度计用窗口里的 Σ输出 ÷ Σ生成耗时，短请求不会把读数打下去", () => {
     const request = (
       prev: ReturnType<typeof applyUsageMessage>,
@@ -438,7 +428,7 @@ describe("applyUsageMessage", () => {
     expect(snap.speedSamples).toHaveLength(1);
     snap = request(snap, 2_000, 2_100, 4_100, 400); // 400 tok / 2s = 200
     // 加权：(100 + 400) ÷ 3s = 166；不是两次速度的平均（150），也不是最后一次（200）。
-    expect(throughput(snap, nowOf(snap))).toBeCloseTo(166.67, 1);
+    expect(throughput(snap)).toBeCloseTo(166.67, 1);
     // 本回合合计：回答下面那行按这一轮的 Σ 报速度。
     expect(snap.turnGenMs).toBe(3_000);
     expect(snap.turnGenTokens).toBe(500);
@@ -449,7 +439,9 @@ describe("applyUsageMessage", () => {
     expect(snap.speedSamples).toHaveLength(8);
   });
 
-  it("半小时前的样本不再算进速度（换过模型就别拿旧速度报数）", () => {
+  // 底栏速度对齐 DSH 的 sessionStats：整会话 Σ输出 ÷ Σ生成耗时，持久化、不设 TTL。
+  // 隔天 / 重启之后再打开，同一个对话还是同一个数。
+  it("整会话 decode 累计跨回合保留，隔天重开仍然报同一个数", () => {
     const at = 1_000;
     let snap = applyUsageMessage(
       undefined,
@@ -466,7 +458,12 @@ describe("applyUsageMessage", () => {
       { type: "stream_event", event: { type: "message_delta", usage: { output_tokens: 900 } } },
       at + 3_000,
     )!;
-    expect(snap.speedSamples).toHaveLength(1);
+    snap = applyUsageMessage(snap, { type: "result", usage: { input_tokens: 10, output_tokens: 900 } })!;
+    expect(snap.decodeMs).toBe(2_000);
+    expect(snap.decodeTokens).toBe(900);
+    expect(throughput(snap)).toBe(450);
+
+    // 隔天再来一轮（31 分钟之后）：累计值继续往上加，不会把前一轮丢掉。
     const later = at + 31 * 60_000;
     snap = applyUsageMessage(
       snap,
@@ -483,8 +480,41 @@ describe("applyUsageMessage", () => {
       { type: "stream_event", event: { type: "message_delta", usage: { output_tokens: 50 } } },
       later + 2_000,
     )!;
-    expect(snap.speedSamples).toEqual([{ tokens: 50, ms: 1_000, at: later + 2_000 }]);
-    expect(throughput(snap, nowOf(snap))).toBe(50);
+    expect(snap.decodeMs).toBe(3_000);
+    expect(snap.decodeTokens).toBe(950);
+    expect(throughput(snap)).toBeCloseTo(316.67, 1);
+    // 样本窗口照旧只留最近 8 条（老快照兜底用）。
+    expect(snap.speedSamples).toEqual([
+      { tokens: 900, ms: 2_000, at: at + 3_000 },
+      { tokens: 50, ms: 1_000, at: later + 2_000 },
+    ]);
+  });
+
+  // 个别中转会连发多条 message_delta（output 是累计值）：累计值替换而不是重复相加。
+  it("同一次请求多条 message_delta 替换贡献，不重复累加 decode 合计", () => {
+    let snap = applyUsageMessage(
+      undefined,
+      { type: "stream_event", event: { type: "message_start", message: { usage: { input_tokens: 10, output_tokens: 1 } } } },
+      1_000,
+    )!;
+    snap = applyUsageMessage(
+      snap,
+      { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "x" } } },
+      1_500,
+    )!;
+    snap = applyUsageMessage(
+      snap,
+      { type: "stream_event", event: { type: "message_delta", usage: { output_tokens: 50 } } },
+      2_500,
+    )!;
+    snap = applyUsageMessage(
+      snap,
+      { type: "stream_event", event: { type: "message_delta", usage: { output_tokens: 100 } } },
+      3_500,
+    )!;
+    expect(snap.decodeMs).toBe(2_000);
+    expect(snap.decodeTokens).toBe(100);
+    expect(throughput(snap)).toBe(50);
   });
 
   it("上游把整段回复合并下发时不编造速度", () => {
@@ -500,8 +530,10 @@ describe("applyUsageMessage", () => {
     )!;
     expect(done.genMs).toBeUndefined();
     expect(done.genTokens).toBeUndefined();
-    // 假样本也不能进窗口：它会把速度计抬到没有上限。
+    // 假样本也不能进窗口 / 整会话合计：它会把速度计抬到没有上限。
     expect(done.speedSamples ?? []).toHaveLength(0);
+    expect(done.decodeMs).toBeUndefined();
+    expect(done.decodeTokens).toBeUndefined();
     expect(turnThroughput(done)).toBeUndefined();
   });
 
@@ -529,7 +561,7 @@ describe("applyUsageMessage", () => {
     expect(done.turnGenTokens).toBeUndefined();
     expect(done.speedSamples).toHaveLength(1);
     // 回答那行退回窗口口径也仍然是同一个数（窗口里就这一次请求）。
-    expect(turnThroughput(done, nowOf(done))).toBe(100);
+    expect(turnThroughput(done)).toBe(100);
   });
 
   // 快照整份存进 conversations.json（后端 `maxUsageBytes` = 2KB），存不下就等于重开
@@ -1080,8 +1112,8 @@ describe("mergeUsage", () => {
     });
   });
 
-  // 速度只认实测（持久化那份）：转录那份没有首字时间，`api-request` → `assistant`
-  // 的时间差含着首字延迟。以前这里反过来取，于是刷新一次速度就掉一半。
+  // 速度只认实测：转录那份没有首字时间，`api-request` → `assistant` 的时间差含着
+  // 首字延迟。以前这里反过来取，于是刷新一次速度就掉一半。
   it("生成速度优先取持久化的实测值，不用转录推算的墙钟耗时", () => {
     const persisted = {
       contextTokens: 5000,
@@ -1093,9 +1125,22 @@ describe("mergeUsage", () => {
     const fromTranscript = { contextTokens: 5100, genMs: 12_000, genTokens: 840 };
     const merged = mergeUsage(persisted, fromTranscript)!;
     expect(merged.genMs).toBe(4000);
-    // 持久化样本的 `at` 是真实时间戳（这里给 1 = 1970 年）：按它自己的时刻算，
-    // 否则 TTL 会把它当陈旧样本丢掉，这条用例就测不到「优先取实测值」了。
-    expect(throughput(merged, 1 + 1_000)).toBe(210);
+    // 老快照没有 decode 累计，退回样本求和；样本时间再旧也照报（不设 TTL）。
+    expect(throughput(merged)).toBe(210);
+  });
+
+  // 后端落盘的 session_stats 与前端流式累计都在涨：合并取较大值，不倒退也不重复。
+  it("整会话 decode 累计在 mergeUsage 里取较大值", () => {
+    const persisted = { contextTokens: 100, decodeMs: 4_000, decodeTokens: 800 };
+    const live = { contextTokens: 200, decodeMs: 5_000, decodeTokens: 1_000 };
+    const merged = mergeUsage(persisted, live)!;
+    expect(merged.decodeMs).toBe(5_000);
+    expect(merged.decodeTokens).toBe(1_000);
+    expect(throughput(merged)).toBe(200);
+
+    // 反过来一边更新：live 更旧时不被它拉回去。
+    const older = { contextTokens: 200, decodeMs: 2_000, decodeTokens: 400 };
+    expect(mergeUsage(merged, older)!.decodeMs).toBe(5_000);
   });
 
   it("只有一边时原样返回；都没有返回 undefined", () => {
@@ -1166,25 +1211,30 @@ describe("mergeUsage", () => {
   });
 });
 
-// 速度计回答的是「此刻多快」：半小时前量到的样本不能继续报数。
-// TTL 以前只在 `pushSpeedSample` 里生效，那只覆盖「一直在跑」的会话——
-// 关掉对话放一晚上 / 隔天重开（快照从 conversations.json 读回来）会一直显示昨天的数。
-describe("速度计只认新鲜样本", () => {
-  const snap = {
-    contextTokens: 100,
-    speedSamples: [{ tokens: 500, ms: 2_000, at: 1_000_000 }],
-  };
-
-  it("样本还在有效期内时照常报数", () => {
-    expect(throughput(snap, 1_000_000 + 60_000)).toBe(250);
+// 底栏速度 = 整会话 Σ输出 ÷ Σ生成耗时（对齐 DSH sessionStats），不按时间淘汰；
+// 没有整会话字段的老快照退回样本求和，再退回 genMs/genTokens。
+describe("throughput：整会话 decode 统计", () => {
+  it("优先用 decodeTokens ÷ decodeMs，而不是滚动窗口的样本", () => {
+    const snap = {
+      contextTokens: 100,
+      decodeMs: 3_000,
+      decodeTokens: 950,
+      speedSamples: [{ tokens: 50, ms: 1_000, at: 1_000_000 }],
+    };
+    expect(throughput(snap)).toBeCloseTo(316.67, 1);
   });
 
-  it("样本全过期时不报数，也不拿更旧的 genMs 充数", () => {
-    expect(throughput(snap, 1_000_000 + 31 * 60_000)).toBeUndefined();
+  it("老快照没有 decode 统计时，用全部 speedSamples 兜底（不按时间淘汰）", () => {
+    const snap = {
+      contextTokens: 100,
+      speedSamples: [{ tokens: 500, ms: 2_000, at: 1_000_000 }],
+    };
+    // 速度不再看样本时刻（没有 TTL）：隔多久打开都是同一个数。
+    expect(throughput(snap)).toBe(250);
   });
 
-  it("老快照（没有 speedSamples）仍按 genMs/genTokens 兜底", () => {
-    expect(throughput({ contextTokens: 100, genTokens: 500, genMs: 2_000 }, Date.now())).toBe(250);
+  it("连 speedSamples 都没有时按 genMs/genTokens 兜底", () => {
+    expect(throughput({ contextTokens: 100, genTokens: 500, genMs: 2_000 })).toBe(250);
   });
 });
 
@@ -1215,7 +1265,7 @@ describe("mergeSpeedSamples", () => {
     const live = { contextTokens: 20, speedSamples: [{ tokens: 300, ms: 1_000, at: 2_000 }] };
     const merged = mergeUsage(persisted, live)!;
     expect(merged.speedSamples).toHaveLength(2);
-    expect(throughput(merged, 2_000)).toBe(200); // (100+300) ÷ 2s
+    expect(throughput(merged)).toBe(200); // (100+300) ÷ 2s
   });
 });
 

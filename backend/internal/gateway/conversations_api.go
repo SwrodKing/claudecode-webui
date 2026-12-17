@@ -123,6 +123,9 @@ type conversationEntry struct {
 	Jobs   int `json:"jobs,omitempty"`
 	// Usage 是前端存的用量快照（上下文 / 缓存命中 / tok/s），重开对话时用来还原底部统计。
 	Usage json.RawMessage `json:"usage,omitempty"`
+	// SessionStats 是 host 侧累积的整会话 decode 统计（对齐 DSH 的 sessionStats）。
+	// 与 Usage 分开：那份由前端整份覆盖，这份由后端按请求增量累加。
+	SessionStats *conversation.SessionStats `json:"session_stats,omitempty"`
 	// SupersededBy 非空表示这条是「被 `/clear` 取代的旧历史」（指向清空后的新 id）。
 	//
 	// 只有带 `include_superseded=1` 的请求（历史记录页）才会拿到这些条目：它们
@@ -219,6 +222,10 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 			e.Mode = rec.Mode
 			e.PermissionMode = rec.PermissionMode
 			e.Usage = rec.Usage
+			if rec.SessionStats != nil {
+				stats := *rec.SessionStats
+				e.SessionStats = &stats
+			}
 			if rec.Deleted {
 				deleted[rec.ID] = true
 				delete(byID, rec.ID)
@@ -1380,7 +1387,12 @@ func (s *Server) handleHistoryTranscript(w http.ResponseWriter, r *http.Request)
 		writeErr(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, tr)
+	// session_stats 与 transcript 分开来自对话元数据：转录用的是 claude 的 jsonl，
+	// 不含首字时间，decode 统计只能由后端在实时流上量并落盘。
+	writeJSON(w, struct {
+		history.Transcript
+		SessionStats *conversation.SessionStats `json:"session_stats,omitempty"`
+	}{Transcript: tr, SessionStats: s.sessionStatsOf(id)})
 }
 
 // maxPageTurns 是 `turns` 参数的上限。

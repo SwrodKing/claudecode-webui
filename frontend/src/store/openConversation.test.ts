@@ -16,6 +16,8 @@ const transcript = {
       timestamp: "2026-01-01T00:00:05Z",
     },
   ],
+  // host 侧整会话 decode 统计（对齐 DSH sessionStats）：重开时随转录下发布栏速度。
+  session_stats: { decode_ms: 3_000, decode_tokens: 1_200 },
 };
 
 /** 记录每次 apiFetch 的 `method + path`：`touch` 用的 PATCH 与列表 GET 是同一个路径，
@@ -74,6 +76,9 @@ describe("openConversation：只回放历史，不起进程", () => {
     // 关键断言：打开一条对话不该 spawn 任何东西。
     expect(calls.some((c) => c.path === "/api/session")).toBe(false);
     expect(calls.some((c) => c.path.startsWith("/api/history/transcript"))).toBe(true);
+    // 整会话 decode 统计随转录下发：底栏 tok/s 重启 / 重开之后不丢。
+    expect(s.usage.c1?.decodeMs).toBe(3_000);
+    expect(s.usage.c1?.decodeTokens).toBe(1_200);
   });
 
   /**

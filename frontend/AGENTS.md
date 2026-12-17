@@ -642,12 +642,14 @@ src/
   只是噪音。「当天/当年」都按**浏览器本地时间**判，与时刻本身同一口径。
   用户消息、回答、唤醒条、问答气泡共用这一个函数，别在组件里另写一套 `<time>` 格式。
   **不报 tok/s**：那是估算值，
-  工具循环里同一个回合会上下跳（`lib/usage.throughput` 的窗口加权就是为此而设），
+  工具循环里同一个回合会上下跳（`lib/usage.throughput` 的加权就是为此而设），
   摆在结论下面读起来却像个精确指标。要看速度去底栏那个用量弹层，那里有它的完整口径。
-  **tok/s 用最近一次请求的口径**（`genMs` / `genTokens` = `message_start` → `message_delta`
-  的到达间隔与那一次的输出）：整轮输出 ÷ `duration_api_ms` 会把每次请求的首字延迟摊进分母，
-  实测 200 tok/s 被读成 70，看上去像模型很慢；上游把整段回复合并下发（算出来超过
-  `MAX_GENERATION_TPS`）时不显示速度，别编。
+  **tok/s 是整会话 decode 吞吐**（对齐 DSH 的 `sessionStats`：`decodeTokens ÷ decodeMs`，
+  整会话累计、持久化、不设 TTL）：分母只算 decode（第一个非空增量 → `message_delta`，
+  不含首字延迟）；整轮输出 ÷ `duration_api_ms` 会把每次请求的首字延迟摊进分母，实测
+  200 tok/s 被读成 70；上游把整段回复合并下发（算出来超过 `MAX_GENERATION_TPS`）时不计入，
+  别编。后端在实时 `stream_event` 帧上量并落盘 `session_stats`，前端流式期间同步累计一份，
+  合并取较大值——重启 / 隔天重开之后底栏还是同一个数（见坑库 scroll-streaming 规则 36）。
   CLI **不提供**
   「步骤数」「实时 tok/s」「官方上下文百分比」——步数用工具调用次数、tok/s 用上面那对原始
   数据换算、上下文用 (input+cache_read+cache_creation) ÷ contextWindow，都是同一套数据的
@@ -665,10 +667,12 @@ src/
   两个入口的内容互相重复，用户要点两次才能看全一遍。不要再加第二颗按钮。
   `UsageSummary` 只是那行文字（轮数 / 会话累计 / tok/s），不要往它上面挂交互。
 - **用量要跟着对话持久化**：每回合结束（`result`）把快照 `PATCH /api/conversations {id, usage}`
-  存进 `conversations.json`（内容没变就不发）。重开对话时：转录里的 `assistant.message.usage`
-  给出最新的 token 数（更准），持久化那份补上转录里没有的 `apiMs` / `contextWindow`
-  （`mergeUsage`）；实时 WS 快照优先，不覆盖。窗口再兜底用设置里的模型窗口。
-  只存快照、不存派生指标——tok/s 与百分比都是算出来的。
+  存进 `conversations.json`（内容没变就不发）；host 侧的整会话 decode 累计另走
+  `session_stats`（后端 `ObserveCLIFrame` 量、`AddSessionDecode` 落盘，见坑库
+  scroll-streaming 规则 36）。重开对话时：转录里的 `assistant.message.usage` 与后端的
+  `session_stats` 给出最新 token / 速度，持久化那份补上转录里没有的 `apiMs` /
+  `contextWindow`（`mergeUsage`）；实时 WS 快照优先，不覆盖。窗口再兜底用设置里的模型窗口。
+  只存原料（token、耗时、decode 累计），tok/s 与百分比都是算出来的。
 - 新增事件类型：先改 `transport/types.ts` → 再在 `applyEvent` 里分支 → 最后补测试。
 - **退出登录只在需要鉴权时出现**：`info.auth_required` 为真时，侧栏底部在「设置」上方
   显示「退出登录」（收起状态是一个图标按钮）。**点击先 `askConfirm` 二次确认**（收起的

@@ -283,6 +283,51 @@ func TestSetUsage(t *testing.T) {
 	}
 }
 
+// host 侧 decode 累计：跨调用累加、落盘、重读；0 增量是 no-op；接收方拷贝指针
+// 不能把旧快照也改掉（mutate 写盘失败时内存不能先变）。
+func TestAddSessionDecode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conversations.json")
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Touch("c1", "/w"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddSessionDecode("c1", 2_000, 400); err != nil {
+		t.Fatalf("AddSessionDecode: %v", err)
+	}
+	if err := st.AddSessionDecode("c1", 1_000, 100); err != nil {
+		t.Fatalf("AddSessionDecode: %v", err)
+	}
+	// 0 增量不写盘也不报错；负数按 0 处理（不能让累计倒退）。
+	if err := st.AddSessionDecode("c1", 0, 0); err != nil {
+		t.Fatalf("zero AddSessionDecode: %v", err)
+	}
+	if err := st.AddSessionDecode("c1", -50, -5); err != nil {
+		t.Fatalf("negative AddSessionDecode: %v", err)
+	}
+	rec, _ := st.Get("c1")
+	if rec.SessionStats == nil || rec.SessionStats.DecodeMs != 3_000 || rec.SessionStats.DecodeTokens != 500 {
+		t.Fatalf("SessionStats = %+v, want 3000/500", rec.SessionStats)
+	}
+	// 重新打开：必须从磁盘读回来。
+	st2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec2, _ := st2.Get("c1")
+	if rec2.SessionStats == nil || rec2.SessionStats.DecodeMs != 3_000 || rec2.SessionStats.DecodeTokens != 500 {
+		t.Fatalf("重开后 SessionStats = %+v", rec2.SessionStats)
+	}
+	if err := st.AddSessionDecode("nope", 1, 1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("未知 id 应返回 ErrNotFound: %v", err)
+	}
+	if err := st.AddSessionDecode("", 1, 1); err == nil {
+		t.Fatal("空 id 应报错")
+	}
+}
+
 // `/clear` 让 claude 换了会话 id：记录要跟着搬，否则重开对话时按旧 id --resume
 // 会把用户刚刚清掉的上下文又读回来。
 func TestRekeyMovesRecord(t *testing.T) {
@@ -292,6 +337,9 @@ func TestRekeyMovesRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.Ensure(Record{ID: "old", Cwd: "/work", Title: "我的对话", Pinned: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddSessionDecode("old", 2_000, 400); err != nil {
 		t.Fatal(err)
 	}
 
@@ -312,6 +360,10 @@ func TestRekeyMovesRecord(t *testing.T) {
 	}
 	if rec.SupersededBy != "" {
 		t.Fatalf("新记录不该带墓碑标记: %+v", rec)
+	}
+	// `/clear` 之后新会话从头开始：旧会话的 decode 累计不能搬进新记录。
+	if rec.SessionStats != nil {
+		t.Fatalf("新记录不该带清空前的 SessionStats: %+v", rec.SessionStats)
 	}
 
 	// 落盘过了才算真迁：进程重启后要还是新 id。

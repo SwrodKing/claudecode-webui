@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"sync/atomic"
 	"time"
+
+	"ccweb/backend/internal/agent/protocol"
 )
 
 // Event 是会话向上层抛出的事件。
@@ -25,6 +27,10 @@ type Event struct {
 	// 事）。按新 id 发就没人收得到，前端永远不知道该换，界面停在旧 id 上、
 	// 后续事件一条也收不到——症状是「/clear 之后会话像冻结了」。
 	Topic string `json:"-"`
+	// CLIType 是 `KindCLI` 事件对应的原始协议 type（`stream_event` / `result` /
+	// `assistant` …）。它不进入 WS 线格式，只给上层观察者用——host 侧 decode 统计
+	// 靠它一眼分出要量的帧，不用把整行 CLI JSON 再解析一遍。
+	CLIType string `json:"-"`
 }
 
 // 事件重放缓冲的下限。
@@ -115,9 +121,26 @@ func (s *Session) emitTo(topic, kind string, v any) {
 		b, _ = json.Marshal(map[string]string{"message": err.Error()})
 		kind = KindError
 	}
+	s.emitRaw(topic, kind, "", b)
+}
+
+// emitCLI 把一条 CLI 原始帧作为 `cli` 事件送出，并把协议 type 写在 Event.CLIType
+// 上（见那个字段的注释）。数据保持原来的 JSON 形态。
+func (s *Session) emitCLI(env protocol.Envelope) {
+	b, err := json.Marshal(env.Raw)
+	if err != nil {
+		b, _ = json.Marshal(map[string]string{"message": err.Error()})
+		s.emitRaw("", KindError, "", b)
+		return
+	}
+	s.emitRaw("", KindCLI, env.Type, b)
+}
+
+// emitRaw 是编号 + 入缓冲 + 上层广播的共同出口（见 emitData 的注释）。
+func (s *Session) emitRaw(topic, kind, cliType string, b []byte) {
 	s.emitMu.Lock()
 	defer s.emitMu.Unlock()
-	ev := s.record(Event{Kind: kind, Data: b, Topic: topic})
+	ev := s.record(Event{Kind: kind, Data: b, Topic: topic, CLIType: cliType})
 	if s.emit == nil {
 		return
 	}

@@ -106,6 +106,12 @@ type Record struct {
 	// Usage 是前端算好的用量快照（上下文 / 缓存命中 / tok/s 的原料）。
 	// 后端不解释内容，只保证它是合法 JSON 对象；重开对话时原样返回给前端。
 	Usage json.RawMessage `json:"usage,omitempty"`
+	// SessionStats 是 host 侧累积的整会话 decode 统计（对齐 DSH 的 sessionStats 投影）。
+	//
+	// 与 Usage 分开：Usage 由前端 PATCH 整份覆盖，这里由后端按请求增量累加。
+	// CLI 转录里没有首字时间，decode 耗时只能从实时 stream_event 帧上量；量到的
+	// 增量必须落盘，否则重启之后底栏的 tok/s 就没了。
+	SessionStats *SessionStats `json:"session_stats,omitempty"`
 	// SupersededBy 非空表示这条对话的历史已经被「另一个 id」接管了
 	// （`/clear` 让 claude 换了会话 id，见 Rekey）。
 	//
@@ -117,6 +123,19 @@ type Record struct {
 
 // maxUsageBytes 是单条用量快照的上限：它只有几个数字，正常不到 200 字节。
 const maxUsageBytes = 2 << 10
+
+// SessionStats 是 host 侧折叠的整会话生成统计（对齐 DSH 的 sessionStats）。
+//
+// 只存**原料**：decode 总耗时（毫秒）与对应的输出 token 总量，tok/s 由前端
+// `decode_tokens / (decode_ms / 1000)` 现算（与 DSH 的 `decodeTokens ÷ decodeMs`
+// 同一个口径）。它不是「最近几次请求」的滚动窗口，而是整个会话的累计值——
+// 这是底栏那个数在重启 / 隔天重开之后还能继续报同一个数的原因。
+type SessionStats struct {
+	// DecodeMs 是所有已量到的请求的「首 token → message_delta」耗时之和。
+	DecodeMs int64 `json:"decode_ms"`
+	// DecodeTokens 是同一批请求的输出 token 之和。
+	DecodeTokens int64 `json:"decode_tokens"`
+}
 
 type storedFile struct {
 	Version int               `json:"version"`
@@ -329,6 +348,43 @@ func (s *Store) SetUsage(id string, usage json.RawMessage) error {
 			return ErrNotFound
 		}
 		rec.Usage = append(json.RawMessage(nil), usage...)
+		f.Records[id] = rec
+		return nil
+	})
+}
+
+// AddSessionDecode 把一次（或一批）请求的 decode 耗时与输出 token 累进记录。
+//
+// 只增不减：调用方（网关）在每回合结束 / 会话关闭时把本回合量到的增量交进来，
+// 跨回合、跨进程重启都靠这份累计值。负数按 0 处理（时钟回拨这类脏值不能让
+// 总量倒退）；两个都为 0 时是 no-op，不为此重写整份 conversations.json。
+func (s *Store) AddSessionDecode(id string, ms, tokens int64) error {
+	if strings.TrimSpace(id) == "" {
+		return errors.New("conversation: id 不能为空")
+	}
+	if ms < 0 {
+		ms = 0
+	}
+	if tokens < 0 {
+		tokens = 0
+	}
+	if ms == 0 && tokens == 0 {
+		return nil
+	}
+	return s.mutate(func(f *storedFile) error {
+		rec, ok := f.Records[id]
+		if !ok {
+			return ErrNotFound
+		}
+		// 先拷贝再改：mutate 的 next 与当前内存快照共享这个指针，原地改会在
+		// 写盘成功之前就污染读方（写失败时内存与磁盘对不上）。
+		var stats SessionStats
+		if rec.SessionStats != nil {
+			stats = *rec.SessionStats
+		}
+		stats.DecodeMs += ms
+		stats.DecodeTokens += tokens
+		rec.SessionStats = &stats
 		f.Records[id] = rec
 		return nil
 	})
@@ -577,6 +633,11 @@ func (s *Store) Rekey(oldID, newID string) error {
 			return fmt.Errorf("conversation: 目标对话 %s 已存在", newID)
 		}
 		rec.ID = newID
+		// `/clear` 之后新会话的转录从头开始（上下文与用量都归零）：旧会话的
+		// decode 统计不能跟着搬进新记录，否则新对话底栏会报清空前的速度。
+		// 旧 id 的墓碑本来就是最小记录（也没带 Usage），历史页打开旧转录时
+		// 回退到前端持久化快照里的 speedSamples。
+		rec.SessionStats = nil
 		delete(f.Records, oldID)
 		f.Records[newID] = rec
 		// 旧 id 留一份墓碑，指向新对话。旧转录还在磁盘上、标题也还在，不留的话

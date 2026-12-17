@@ -12,15 +12,16 @@
 // 次数、上下文用 (input + cache_read + cache_creation) ÷ contextWindow —— 都是同一套
 // 数据算出来的，不在界面上编造。
 //
-// tok/s 的口径（对齐 DSH 的速度计，见 `throughput`）：
+// tok/s 的口径（对齐 DSH 的 `sessionStats` 投影，见 `throughput`）：
 //   - **分母只算 decode**：第一个 token 增量 → `message_delta`，不含首字延迟。
 //     `message_start` → `message_delta` 会把这次请求的 TTFT 摊进分母，一句几十 token 的
 //     短回复（工具循环里最常见）能因此读成实际速度的三分之一到七分之一；
-//   - **分子分母都按窗口累加**：Σ输出 ÷ Σ生成耗时（最近 `SPEED_WINDOW` 次请求）。
-//     单次请求的速度抖动极大（30 token 的 tool_use 与 800 token 的正文差好几倍），
-//     拿最近一次请求的数当速度计，看起来就是「一会儿很高一会儿很低」；
+//   - **整会话累计**：Σ输出 ÷ Σ生成耗时（`decodeTokens ÷ decodeMs`），由后端在
+//     实时帧上量并随对话元数据落盘（`session_stats`），前端流式期间同步累计一份。
+//     不是「最近 30 分钟」的滚动窗口——底栏那一行是整个对话的统计，重启 / 隔天
+//     重开之后速度必须还在（DSH 的底栏读的就是持久化的整会话投影）；
 //   - 攒不出来就不显示：上游把整段回复合并下发（算出来超过 `MAX_GENERATION_TPS`）时
-//     宁可不显示，也不编。
+//     不计入，也不编。
 
 import { interjectedPromptRows, isPromptRow, isTaskNotification } from "./transcriptRows";
 
@@ -140,11 +141,24 @@ export interface UsageSnapshot {
   genMs?: number;
   genTokens?: number;
   /**
+   * **整会话**的 decode 统计：所有已量到请求的生成耗时之和（毫秒）与输出之和。
+   * 对齐 DSH `sessionStats` 的 `decodeMs` / `decodeTokens`；底栏速度就是
+   * `decodeTokens ÷ (decodeMs / 1000)`。后端在实时 `stream_event` 帧上量并随
+   * `conversations.json` 的 `session_stats` 持久化，前端流式期间同步累计一份，
+   * 两边合并取较大值——重启 / 重开之后不会丢。
+   */
+  decodeMs?: number;
+  decodeTokens?: number;
+  /**
    * 最近几次请求的速度样本（滚动窗口，最多 `SPEED_WINDOW` 条）。速度计读的是
    * Σ输出 ÷ Σ生成耗时，不是最近一次请求——单次请求的样本抖得厉害（工具循环里
    * 一次 tool_use 只有几十 token，和几百 token 的正文不是同一件事）。
+   * 新快照以 `decodeMs` / `decodeTokens` 为准，这一份留作老快照的兜底。
    */
   speedSamples?: SpeedSample[];
+  /** 内部：当前请求已经计进 `decodeMs` / `decodeTokens` 的那一笔（多条 delta 时替换用）。 */
+  requestDecodeMs?: number;
+  requestDecodeTokens?: number;
   /** 本回合已量到的生成耗时 / 输出之和（= 这一轮自己的平均速度，给回答下面那行用）。 */
   turnGenMs?: number;
   turnGenTokens?: number;
@@ -174,8 +188,8 @@ export interface UsageSnapshot {
 /**
  * 一次请求的速度样本：这次请求纯生成的耗时与输出。
  *
- * `at` 是样本时刻，用来淘汰太旧的样本：半小时前（可能还是另一个模型）的速度不该继续
- * 算进「现在的速度」里。
+ * `at` 是样本时刻（排序 / 去重键）。整会话速度以 `decodeMs` / `decodeTokens` 为准，
+ * 这份滚动窗口只给老快照兜底。
  */
 export interface SpeedSample {
   tokens: number;
@@ -344,13 +358,9 @@ export function tokensPerSecond(outputTokens: number, apiMs: number | undefined)
  */
 const SPEED_WINDOW = 8;
 
-/** 样本的有效期：超过半小时的样本在下一次测量时丢掉（换过模型就别再拿旧速度报数）。 */
-const SPEED_SAMPLE_TTL_MS = 30 * 60_000;
-
-/** 把一次请求的样本压进滚动窗口（先淘汰过期的，再截到 `SPEED_WINDOW` 条）。 */
+/** 把一次请求的样本压进滚动窗口（只截到 `SPEED_WINDOW` 条，不按时间淘汰）。 */
 function pushSpeedSample(prev: SpeedSample[] | undefined, sample: SpeedSample): SpeedSample[] {
-  const cutoff = sample.at - SPEED_SAMPLE_TTL_MS;
-  const kept = (prev ?? []).filter((s) => s.at >= cutoff && s.ms > 0 && s.tokens > 0);
+  const kept = (prev ?? []).filter((s) => s.ms > 0 && s.tokens > 0);
   return [...kept, sample].slice(-SPEED_WINDOW);
 }
 
@@ -379,31 +389,32 @@ export function mergeSpeedSamples(
 }
 
 /**
- * 速度计读数（tok/s）：滚动窗口里 Σ输出 ÷ Σ生成耗时（加权，不是各次速度的平均）。
+ * 底栏速度计读数（tok/s）：**整会话**的 Σ输出 ÷ Σ生成耗时（`decodeTokens ÷ decodeMs`）。
  *
- * 与 DSH 的 `decodeTokens ÷ decodeMs` 同一个口径：分母只算 decode（不含首字延迟），
- * 分子分母都按窗口累加。窗口为空（还没量到 / 全是合并下发的假样本）时退回
- * `genTokens / genMs`，再没有就不显示。
+ * 与 DSH 的 `sessionStats` 投影同一个口径：分母只算 decode（不含首字延迟），
+ * 分子分母都按整个会话累加、持久化、不设 TTL。底栏那一行是「N 轮 · 会话累计 ·
+ * tok/s」，重启 / 隔天重开之后必须还是同一个数（DSH 的底栏读的就是持久化的
+ * `sessionStats`）。旧版本用 30 分钟 TTL 把旧样本滤掉，结果是重启后只剩「轮数 ·
+ * 总量」，速度凭空消失。
+ *
+ * 老快照没有 `decodeMs` / `decodeTokens` 时退回 `speedSamples` 的 Σ（同样不按时间
+ * 淘汰，只取窗口里剩下的那几次），再没有就退回 `genTokens / genMs`。
  */
-export function throughput(snap: UsageSnapshot | undefined, now: number = Date.now()): number | undefined {
+export function throughput(snap: UsageSnapshot | undefined): number | undefined {
   if (!snap) return undefined;
-  const samples = snap.speedSamples ?? [];
-  if (samples.length > 0) {
-    // 只算「现在还新鲜」的样本：速度计回答的是「此刻多快」，半小时前量到的数
-    // 报出来只会让人以为上游还在那个速度上（关掉对话放一晚上/隔天重开最常见）。
-    // TTL 只在 pushSpeedSample 里生效是不够的——那只覆盖「一直在跑」的会话。
-    const cutoff = now - SPEED_SAMPLE_TTL_MS;
-    let tokens = 0;
-    let ms = 0;
-    for (const s of samples) {
-      if (s.tokens > 0 && s.ms > 0 && s.at >= cutoff) {
-        tokens += s.tokens;
-        ms += s.ms;
-      }
-    }
-    // 窗口里一个新鲜样本都不剩：不显示，而不是拿旧的充数。
-    return tokens > 0 && ms > 0 ? tokens / (ms / 1000) : undefined;
+  if (snap.decodeMs && snap.decodeMs > 0 && snap.decodeTokens && snap.decodeTokens > 0) {
+    return snap.decodeTokens / (snap.decodeMs / 1000);
   }
+  const samples = snap.speedSamples ?? [];
+  let tokens = 0;
+  let ms = 0;
+  for (const s of samples) {
+    if (s.tokens > 0 && s.ms > 0) {
+      tokens += s.tokens;
+      ms += s.ms;
+    }
+  }
+  if (tokens > 0 && ms > 0) return tokens / (ms / 1000);
   // 老快照（没有 speedSamples 字段）只有 genMs/genTokens 可用，按它兜底。
   return tokensPerSecond(snap.genTokens ?? 0, snap.genMs);
 }
@@ -414,10 +425,10 @@ export function throughput(snap: UsageSnapshot | undefined, now: number = Date.n
  * 回答下面那行小字报的是「本轮消耗」，速度就取同一层的数；拿最近一次请求凑数的话，
  * 一轮三十次工具调用里最后一个往往是个短回复，读数与这一轮的实际速度无关。
  */
-export function turnThroughput(snap: UsageSnapshot | undefined, now: number = Date.now()): number | undefined {
+export function turnThroughput(snap: UsageSnapshot | undefined): number | undefined {
   if (!snap) return undefined;
   const tps = tokensPerSecond(snap.turnGenTokens ?? 0, snap.turnGenMs);
-  return tps ?? throughput(snap, now);
+  return tps ?? throughput(snap);
 }
 
 /**
@@ -435,7 +446,9 @@ export function settleTurnUsage(snap: UsageSnapshot | undefined): UsageSnapshot 
     snap.turnGenMs === undefined &&
     snap.turnGenTokens === undefined &&
     snap.turnBaseInputTokens === undefined &&
-    snap.turnBaseOutputTokens === undefined
+    snap.turnBaseOutputTokens === undefined &&
+    snap.requestDecodeMs === undefined &&
+    snap.requestDecodeTokens === undefined
   ) {
     return snap;
   }
@@ -444,6 +457,8 @@ export function settleTurnUsage(snap: UsageSnapshot | undefined): UsageSnapshot 
   delete next.turnGenTokens;
   delete next.turnBaseInputTokens;
   delete next.turnBaseOutputTokens;
+  delete next.requestDecodeMs;
+  delete next.requestDecodeTokens;
   return next;
 }
 
@@ -646,6 +661,8 @@ export function applyUsageMessage(
         requestInputTokens: undefined,
         requestStartTotals: undefined,
         requestOutputCounted: 0,
+        requestDecodeMs: undefined,
+        requestDecodeTokens: undefined,
         // **本轮第一帧**：记下当时的会话累计当基线（见 `turnBaseInputTokens`）。
         // 只在还没记过时写——一轮里有几十次请求，每次都有 message_start，后者的
         // 会话累计已经含着本轮前面那些请求了，拿它当基线等于什么都没记。
@@ -721,27 +738,50 @@ export function applyUsageMessage(
       // 几十 token）会被摊成实际速度的几分之一。中转不发增量帧时退回 start 帧。
       const started = prev?.requestStartedAt;
       const firstAt = prev?.requestFirstAt;
-      delete next.requestStartedAt;
-      delete next.requestFirstAt;
       // 这次请求有思考、但第一个增量是正文 → 中转没转发 thinking_delta（有的中转只转
       // 正文）。那样 decode 起点就落在思考结束之后，而分子里的 output 含着思考 token，
       // 速度会被虚抬好几倍；退回 `message_start`（含首字延迟，偏低不虚高）。
       const missedThinking = thinking !== undefined && (prev?.requestFirstKind ?? "text") === "text";
       const from = missedThinking ? started : (firstAt ?? started);
-      delete next.requestFirstKind;
+      // **不在这里清 requestFirstAt / requestStartedAt**：个别中转会为同一次请求连发多条
+      // message_delta（output 是累计值），第二条还要用同一个起点重算耗时。它们由下一次
+      // `message_start` 重置、`result` 清掉。
       const ms = from !== undefined && at > from ? at - from : undefined;
       if (ms !== undefined && totals.output > 0) {
+        // 先撤掉本次请求之前那条 delta 记进整会话合计 / 本回合合计的贡献：
+        // 替换而不是累加（连发多条 message_delta 时不会重复计）。
+        const baseDecodeMs = Math.max(0, (prev?.decodeMs ?? 0) - (prev?.requestDecodeMs ?? 0));
+        const baseDecodeTokens = Math.max(0, (prev?.decodeTokens ?? 0) - (prev?.requestDecodeTokens ?? 0));
+        const baseTurnMs = Math.max(0, (prev?.turnGenMs ?? 0) - (prev?.requestDecodeMs ?? 0));
+        const baseTurnTokens = Math.max(0, (prev?.turnGenTokens ?? 0) - (prev?.requestDecodeTokens ?? 0));
+        delete next.requestDecodeMs;
+        delete next.requestDecodeTokens;
         if (totals.output / (ms / 1000) <= MAX_GENERATION_TPS) {
           next.genMs = ms;
           next.genTokens = totals.output;
           next.speedSamples = pushSpeedSample(prev?.speedSamples, { tokens: totals.output, ms, at });
-          next.turnGenMs = (prev?.turnGenMs ?? 0) + ms;
-          next.turnGenTokens = (prev?.turnGenTokens ?? 0) + totals.output;
+          next.turnGenMs = baseTurnMs + ms;
+          next.turnGenTokens = baseTurnTokens + totals.output;
+          // 整会话 decode 累计（对齐 DSH sessionStats 的 decodeMs/decodeTokens）：
+          // 跨回合保留、随快照落盘，底栏速度不再有过期问题。
+          next.decodeMs = baseDecodeMs + ms;
+          next.decodeTokens = baseDecodeTokens + totals.output;
+          next.requestDecodeMs = ms;
+          next.requestDecodeTokens = totals.output;
         } else {
           // 合并下发，量不出速度：清掉上一次的，别拿旧请求的数冒充这一次。
           // 窗口里已有的真样本照旧留着——它们量的是别的请求，不是这一次。
           delete next.genMs;
           delete next.genTokens;
+          // 这次请求之前若有一条 delta 记过贡献，一并撤掉（合计里不留假样本）。
+          if (baseDecodeMs > 0) next.decodeMs = baseDecodeMs;
+          else delete next.decodeMs;
+          if (baseDecodeTokens > 0) next.decodeTokens = baseDecodeTokens;
+          else delete next.decodeTokens;
+          if (baseTurnMs > 0) next.turnGenMs = baseTurnMs;
+          else delete next.turnGenMs;
+          if (baseTurnTokens > 0) next.turnGenTokens = baseTurnTokens;
+          else delete next.turnGenTokens;
         }
       }
       if (thinking !== undefined) next.thinkingTokens = thinking;
@@ -807,6 +847,8 @@ export function applyUsageMessage(
     delete next.requestInputTokens;
     delete next.requestStartTotals;
     delete next.requestOutputCounted;
+    delete next.requestDecodeMs;
+    delete next.requestDecodeTokens;
     // 回合结束：这一轮的生成耗时合计由 `TurnUsage` 带走（normalize 的 applyResult 从
     // 更新前的快照里取），快照里清空，下一轮从 0 重新累。滚动窗口 `speedSamples`
     // 不随回合清 —— 它是「这台机器现在的速度」，跨轮才稳。
@@ -1047,6 +1089,13 @@ export function usageFromTranscript(
   };
 }
 
+/** 两个可选数字取较大者；都没给时保持 undefined。 */
+function maxNumber(a: number | undefined, b: number | undefined): number | undefined {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return Math.max(a, b);
+}
+
 /**
  * 丢掉被判定为「累加值」的上下文与它派生出来的明细，只留下窗口 / 输出 / 消耗 / 耗时
  * 这些与「单次请求的上下文」无关、仍然成立的信息。
@@ -1061,6 +1110,8 @@ function withoutContext(snap: UsageSnapshot): UsageSnapshot {
     sessionOutputTokens: snap.sessionOutputTokens,
     genMs: snap.genMs,
     genTokens: snap.genTokens,
+    decodeMs: snap.decodeMs,
+    decodeTokens: snap.decodeTokens,
     speedSamples: snap.speedSamples,
     turnGenMs: snap.turnGenMs,
     turnGenTokens: snap.turnGenTokens,
@@ -1074,9 +1125,10 @@ function withoutContext(snap: UsageSnapshot): UsageSnapshot {
  * 合并两份快照：转录回放给的是「最近一次请求」的 token 数（更准），
  * 持久化那份补上转录里没有的 API 耗时与上下文窗口。
  *
- * **速度只认持久化那份**（`genMs` / `speedSamples` / `turnGenMs` 都是实测值）：
- * 转录里只有 `api-request` → `assistant` 的时间差，含首字延迟，拿去当生成速度正是
- * 那个「一刷新就变小一半」的来源（见 `usageFromTranscript`）。
+ * **速度只认实测值**（`decodeMs` / `decodeTokens` / `genMs` / `speedSamples` /
+ * `turnGenMs`）：转录里只有 `api-request` → `assistant` 的时间差，含首字延迟，
+ * 拿去当生成速度正是那个「一刷新就变小一半」的来源（见 `usageFromTranscript`）。
+ * 整会话 decode 累计两边都可能带着（后端落盘 / 前端流式），取较大值。
  */
 export function mergeUsage(
   persisted: UsageSnapshot | undefined,
@@ -1109,6 +1161,14 @@ export function mergeUsage(
     turnBaseOutputTokens: live.turnBaseOutputTokens ?? base.turnBaseOutputTokens,
     genMs: base.genMs ?? live.genMs,
     genTokens: base.genTokens ?? live.genTokens,
+    // 整会话 decode 累计取较大值：两边都是同一会话的单调累计（后端落盘那份、
+    // 前端流式期间记的那份），谁带着更新的一笔就用谁，不会因为合并倒退。
+    decodeMs: maxNumber(base.decodeMs, live.decodeMs),
+    decodeTokens: maxNumber(base.decodeTokens, live.decodeTokens),
+    // 正在进行的那次请求的贡献标记跟着 live 走：丢了它，同一次请求的后续
+    // message_delta 会把前一条的耗时再加一遍（见 requestDecodeMs 的注释）。
+    requestDecodeMs: live.requestDecodeMs ?? base.requestDecodeMs,
+    requestDecodeTokens: live.requestDecodeTokens ?? base.requestDecodeTokens,
     // 样本取并集：两边都可能带来对方没有的那几次请求（持久化的是上次落盘的，
     // live 可能是这一轮刚量的）。整份替换会让速度计在一方为空时抖一下。
     speedSamples: mergeSpeedSamples(base.speedSamples, live.speedSamples),

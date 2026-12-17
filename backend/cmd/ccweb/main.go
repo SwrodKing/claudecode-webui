@@ -334,8 +334,13 @@ func main() {
 	var mgrRef atomic.Pointer[manager.Manager]
 	var srvRef atomic.Pointer[gateway.Server]
 	mgr := manager.New(cfg, resolveClaude, store, func(sid string, ev session.Event) {
-		h.Broadcast(sid, gateway.WireEvent{Kind: ev.Kind, SID: sid, Data: ev.Data, Seq: ev.Seq})
 		srv := srvRef.Load()
+		if srv != nil && ev.Kind == session.KindCLI {
+			// host 侧 decode 统计：量每请求的「首 token → message_delta」并落盘
+			// （对齐 DSH 的 sessionStats 投影，见 gateway/session_stats.go）。
+			srv.ObserveCLIFrame(sid, ev.CLIType, ev.Data, time.Now())
+		}
+		h.Broadcast(sid, gateway.WireEvent{Kind: ev.Kind, SID: sid, Data: ev.Data, Seq: ev.Seq})
 		if srv == nil {
 			return
 		}
@@ -356,6 +361,9 @@ func main() {
 				srv.BroadcastConversationAgents(sid, counts.Agents, counts.Jobs)
 			}
 		case session.KindClosed:
+			// 进程没了：把还没落盘的 decode 增量收掉并删掉内存态（正常请求在量到
+			// 样本时就已 flush，这里兜底回合中途被杀）。
+			srv.CloseDecodeStats(sid)
 			srv.NoteSessionClosed(sid)
 			// 进程没了，挂起的审批一并不成立（`closed` 的会话事件只发给订阅者，
 			// 没打开这条对话的标签页收不到）。显式发 0：会话已从 manager 摘掉，

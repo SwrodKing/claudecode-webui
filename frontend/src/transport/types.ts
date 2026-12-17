@@ -877,6 +877,16 @@ export interface GitBranches {
 /** 侧栏对话列表的一行（后端合并转录 + 元数据 + 实时会话）。 */
 import type { UsageSnapshot } from "../lib/usage";
 
+/**
+ * host 侧折叠的整会话 decode 统计（对齐 DSH `sessionStats` 的
+ * `decodeMs` / `decodeTokens`）：后端从实时 `stream_event` 帧上量、落盘在
+ * `conversations.json`，重启之后底栏的 tok/s 靠它还原。
+ */
+export interface SessionStatsWire {
+  decode_ms?: number;
+  decode_tokens?: number;
+}
+
 export interface ConversationInfo {
   id: string;
   cwd: string;
@@ -969,6 +979,8 @@ export interface ConversationInfo {
   permission_mode?: string;
   /** 上次保存的用量快照（上下文 / 缓存 / tok/s 的原料），重开对话时还原底部统计。 */
   usage?: UsageSnapshot;
+  /** host 侧整会话 decode 统计（权威值，重开对话时还原底栏速度）。 */
+  session_stats?: SessionStatsWire;
   /**
    * 这条对话此刻挂起等用户决定的审批/提问条数（只有存活会话才有）。
    *
@@ -1051,6 +1063,12 @@ export interface TranscriptPayload {
    * 一次请求都没有时后端不给这个字段（不是给 0）。
    */
   usage?: SessionUsage;
+  /**
+   * host 侧整会话 decode 统计（与 `usage` 同一个投影口径：整份、与分页无关）。
+   * 后端从实时 `stream_event` 帧量出「首 token → message_delta」并落盘，
+   * 重开 / 重启后底栏 tok/s 仍然在。
+   */
+  session_stats?: SessionStatsWire;
   /**
    * 与 `lines` 一一对应的**物理行号**（jsonl 文件里的第几行，0 基）。
    *
