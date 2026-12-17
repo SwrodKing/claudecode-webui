@@ -278,7 +278,8 @@ export function GitPanel({ cwd, active }: Props) {
     try {
       let text = await loadDiff(row.entry.path, staged);
       if (!text && !staged && row.entry.xy === "??") {
-        const file = await readFile(row.entry.path);
+        // 未跟踪文件的相对路径是相对**仓库根**的（嵌套仓库时与工作区根不同）。
+        const file = await readFile(row.entry.path, { cwd: repoRoot || cwd });
         text = asAddedDiff(file.content);
       }
       if (diffSeq.current !== seq) return;

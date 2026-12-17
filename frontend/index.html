@@ -222,6 +222,13 @@
             for (var i = 0; i < localStorage.length; i++) {
               var key = localStorage.key(i);
               if (!key || key.indexOf("ccweb-") !== 0 || key === "ccweb-token") continue;
+              // 草稿正文 / 引用 / 附件清单 / 问答草稿属于用户私密内容，不能随诊断粘贴出去。
+              if (
+                key === "ccweb-drafts" ||
+                key === "ccweb-draft-attachments" ||
+                key === "ccweb-ask-drafts"
+              )
+                continue;
               var val = localStorage.getItem(key) || "";
               if (val.length > 120) val = val.slice(0, 120) + "…";
               prefs.push(key + "=" + val);

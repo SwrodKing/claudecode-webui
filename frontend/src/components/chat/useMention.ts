@@ -103,7 +103,9 @@ export function useMention({ cwd, text, caret, apply, onFnos, fnos, disabled = f
   // 关闭只对「当前这一个 token」生效：同一个 token 的查询串变了就是新的意图。
   const [dismissed, setDismissed] = useState("");
   const tokenKey = token ? `${token.start}:${token.end}:${quoted ? 1 : 0}:${query}` : "";
-  const open = !disabled && token !== undefined && cwd !== "" && tokenKey !== dismissed;
+  // 没有工作区时仍要能弹出「从飞牛选择」那一行（飞牛宿主里 cwd 可能为空）；
+  // 有工作区时候选来自 `completePaths`。
+  const open = !disabled && token !== undefined && (cwd !== "" || fnos) && tokenKey !== dismissed;
 
   // Esc 关掉的是「这一次」的补全，不是这个位置上的 `@`：删掉 `@` 再敲一次会得到
   // 同一个 tokenKey（同样是 `@`、同样从 0 开始），不清掉就会永远打不开、只能刷新页面。
@@ -128,6 +130,13 @@ export function useMention({ cwd, text, caret, apply, onFnos, fnos, disabled = f
     const controller = new AbortController();
     setLoading(true);
     const timer = setTimeout(() => {
+      if (!cwd) {
+        setEntries([]);
+        setHighlight(-1);
+        setError(null);
+        setLoading(false);
+        return;
+      }
       completePaths(cwd, query, controller.signal)
         .then((listing) => {
           if (controller.signal.aborted) return;

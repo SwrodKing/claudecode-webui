@@ -28,6 +28,7 @@ import { browserTabLabel, canFrameUrl, normalizeBrowserUrl } from "../../lib/bro
 import {
   MAX_TERMINALS,
   loadRightTabs,
+  loadRightTabsAny,
   maxFileSeq,
   maxTermSeq,
   moveTabTo,
@@ -438,8 +439,17 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
    */
   const hydrate = (scopeKey: string, session: string | null, dir: string) => {
     if (!scopeKey || hydrated.current.has(scopeKey)) return;
-    hydrated.current.add(scopeKey);
     const saved = loadRightTabs(scopeKey, dir);
+    if (!saved) {
+      const any = loadRightTabsAny(scopeKey);
+      if (any && any.cwd !== dir) {
+        // 存档属于另一个目录（cwd 还没对齐）：不能当成「没有存档」建一份空面——
+        // 紧随其后的落盘 effect 会把空面写回同一个 key，把原存档抹掉；也不标
+        // hydrated，等 cwd 对齐后再接。
+        return;
+      }
+    }
+    hydrated.current.add(scopeKey);
     const restoredState = saved ? restoreTabs(saved, { activeSession: session, label: tabLabel }) : null;
     if (restoredState) {
       // **分栏要用它自己的宽度接回来**：停靠宽度存在另一个键（`ccweb-right-width`，

@@ -222,6 +222,23 @@ export function loadRightTabs(scope: string, cwd: string): RightTabsState | null
   }
 }
 
+/**
+ * 不管 cwd 读某个作用域的存档（用于判断「存在但属于别的目录」）。
+ *
+ * 只给 RightSidebar 的 hydrate 用：cwd 还没对齐时不能把别人的存档当「没有」
+ * 建一份空面再写回去（那会把原存档覆盖成空）。
+ */
+export function loadRightTabsAny(scope: string): RightTabsState | null {
+  if (!scope) return null;
+  try {
+    const raw = localStorage.getItem(storageKey(scope));
+    if (!raw) return null;
+    return parseRightTabs(JSON.parse(raw) as unknown);
+  } catch {
+    return null;
+  }
+}
+
 /** 落盘。没有作用域或工作区时不写：那份存档本来就没有意义（也免得把上一份盖成空）。 */
 export function saveRightTabs(scope: string, state: RightTabsState): void {
   if (!scope || !state.cwd) return;

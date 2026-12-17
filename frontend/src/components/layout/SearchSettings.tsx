@@ -17,6 +17,7 @@ import { NO_AUTOFILL } from "../../lib/autofill";
 import { useT } from "../../lib/i18n";
 import { useSearchStore } from "../../store/useSearchStore";
 import { Button } from "../common/Button";
+import { Select } from "../common/Select";
 import { Collapsible } from "../common/Collapsible";
 import { IconAlert, IconGlobe, IconTrash } from "../common/Icons";
 
@@ -161,18 +162,25 @@ export function SearchSettings() {
             <span className="mb-1 block text-[11px] text-muted">
               {t("搜索地区（只影响免费引擎）", "Search region (free engines only)")}
             </span>
-            <select className={inputClass} value={market} disabled={busy} onChange={(e) => setMarket(e.target.value)}>
-              <option value="">{t("自动（跟随界面语言）", "Auto (follow UI language)")}</option>
-              <option value="zh-CN">{t("中国大陆（zh-CN）", "China (zh-CN)")}</option>
-              <option value="en-US">{t("美国 / 英语（en-US）", "US / English (en-US)")}</option>
-              <option value="ja-JP">{t("日本（ja-JP）", "Japan (ja-JP)")}</option>
-              <option value="ko-KR">{t("韩国（ko-KR）", "Korea (ko-KR)")}</option>
-              <option value="ru-RU">{t("俄语（ru-RU）", "Russian (ru-RU)")}</option>
-              <option value="de-DE">{t("德语（de-DE）", "German (de-DE)")}</option>
-              <option value="fr-FR">{t("法语（fr-FR）", "French (fr-FR)")}</option>
-              <option value="es-ES">{t("西班牙语（es-ES）", "Spanish (es-ES)")}</option>
-              <option value="pt-BR">{t("葡语（pt-BR）", "Portuguese (pt-BR)")}</option>
-            </select>
+            <Select
+              value={market}
+              disabled={busy}
+              onChange={setMarket}
+              ariaLabel={t("搜索地区", "Search region")}
+              className="w-full"
+              options={[
+                { value: "", label: t("自动（跟随界面语言）", "Auto (follow UI language)") },
+                { value: "zh-CN", label: t("中国大陆（zh-CN）", "China (zh-CN)") },
+                { value: "en-US", label: t("美国 / 英语（en-US）", "US / English (en-US)") },
+                { value: "ja-JP", label: t("日本（ja-JP）", "Japan (ja-JP)") },
+                { value: "ko-KR", label: t("韩国（ko-KR）", "Korea (ko-KR)") },
+                { value: "ru-RU", label: t("俄语（ru-RU）", "Russian (ru-RU)") },
+                { value: "de-DE", label: t("德语（de-DE）", "German (de-DE)") },
+                { value: "fr-FR", label: t("法语（fr-FR）", "French (fr-FR)") },
+                { value: "es-ES", label: t("西班牙语（es-ES）", "Spanish (es-ES)") },
+                { value: "pt-BR", label: t("葡语（pt-BR）", "Portuguese (pt-BR)") },
+              ]}
+            />
             <span className="mt-1 block text-[10.5px] leading-relaxed text-faint">
               {t("选错时 Bing 可能一条都不给；不确定就留「自动」。", "A wrong pick can make Bing return nothing; leave it on Auto unless results look off.")}
             </span>

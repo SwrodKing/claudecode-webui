@@ -183,7 +183,7 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
     setFileError("");
     setFileLoading(true);
     try {
-      const next = await readFile(path);
+      const next = await readFile(path, { cwd });
       if (requestSeq.current !== seq) return;
       setFile(next);
     } catch (reason) {

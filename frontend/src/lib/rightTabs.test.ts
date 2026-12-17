@@ -4,6 +4,7 @@ import {
   adoptDraftRightTabsScope,
   dropRightTabsScope,
   loadRightTabs,
+  loadRightTabsAny,
   maxFileSeq,
   maxTermSeq,
   moveTabTo,
@@ -446,5 +447,15 @@ describe("浏览器标签", () => {
       { activeSession: null, label },
     )!;
     expect(out.tabs[0]).toMatchObject({ kind: "browser", url: "https://example.com/", label: "example.com" });
+  });
+});
+
+describe("loadRightTabsAny", () => {
+  it("cwd 不匹配也读得到原存档（用于判断「存在但属于别的目录」）", () => {
+    localStorage.clear();
+    const scope = rightTabsScope("/w", "s1");
+    saveRightTabs(scope, state());
+    expect(loadRightTabs(scope, "/other")).toBeNull();
+    expect(loadRightTabsAny(scope)?.cwd).toBe("/w");
   });
 });

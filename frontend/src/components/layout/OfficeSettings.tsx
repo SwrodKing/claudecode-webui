@@ -342,7 +342,7 @@ export function OfficeSettings() {
             {/* 这里没有真实百分比：npm 不报总字节。用一根不定长进度条，
                 别假装知道进度（一条 90% 停住的条比一条一直在动的更让人焦虑）。 */}
             <div className="h-1 w-full overflow-hidden rounded-full bg-panel-strong">
-              <div className="h-full animate-pulse rounded-full bg-brand" style={{ width: "35%" }} />
+              <div className="h-full rounded-full bg-brand/60" style={{ width: "35%" }} />
             </div>
             <div className="mt-1 flex items-center justify-between gap-2 text-[10.5px] text-muted">
               <span className="min-w-0 truncate" title={status?.note}>

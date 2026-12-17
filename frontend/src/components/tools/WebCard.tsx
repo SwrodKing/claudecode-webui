@@ -9,7 +9,7 @@
 // 让卡片变成空白，只会退化成一段可读的文本。
 import type { ToolItem } from "../../lib/model";
 import { useT } from "../../lib/i18n";
-import { normalizeBrowserUrl } from "../../lib/browserUrl";
+import { canFrameUrl, normalizeBrowserUrl } from "../../lib/browserUrl";
 import { toolLabel } from "../../lib/tools";
 import {
   fetchUrlOf,
@@ -34,7 +34,8 @@ import { ToolShell } from "./ToolShell";
  */
 function WebLink({ url, className = "" }: { url: string; className?: string }) {
   const openLink = useContext(MarkdownLinkContext);
-  const href = normalizeBrowserUrl(url) ?? url;
+  const href = normalizeBrowserUrl(url);
+  if (!href) return <span className={`min-w-0 truncate font-mono chat-tertiary ${className}`}>{url}</span>;
   return (
     <a
       href={href}
@@ -43,7 +44,7 @@ function WebLink({ url, className = "" }: { url: string; className?: string }) {
       title={url}
       className={`min-w-0 truncate font-mono chat-tertiary text-brand underline decoration-brand/40 underline-offset-2 hover:decoration-brand ${className}`}
       onClick={(event) => {
-        if (!openLink) return;
+        if (!openLink || !canFrameUrl(href)) return;
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         if (openLink(href)) event.preventDefault();
       }}

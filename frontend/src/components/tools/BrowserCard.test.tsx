@@ -60,6 +60,14 @@ describe("BrowserCard", () => {
     expect(container.textContent).not.toContain('"url"');
   });
 
+  it("javascript: 地址不生成可点链接（只显示纯文本）", () => {
+    const { container } = render(
+      withCwd(<BrowserCard item={tool("browser_open", { url: "javascript:alert(1)" })} />),
+    );
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(container.textContent).toContain("javascript:alert(1)");
+  });
+
   it("点地址走对话里那条链接的路（右侧栏浏览器标签），没有接收方时交给浏览器", () => {
     const open = vi.fn(() => true);
     const { rerender } = render(

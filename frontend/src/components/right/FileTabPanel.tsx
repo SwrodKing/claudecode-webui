@@ -48,9 +48,10 @@ export function FileTabPanel({
   const requestSeq = useRef(0);
 
   useEffect(() => {
+    if (!active) return;
     if (!path) return;
-    // 工作区内的相对路径需要 cwd 才能读（`readFile` 按 store 的 cwd 拼）；工作区外
-    // 那条是绝对路径、不依赖工作区——所以它不因 cwd 缺席而跳过。
+    // 工作区内的相对路径需要 cwd 才能读；工作区外那条是绝对路径、不依赖工作区
+    // ——所以它不因 cwd 缺席而跳过。
     if (!host && !cwd) return;
     const seq = requestSeq.current + 1;
     requestSeq.current = seq;
@@ -58,7 +59,7 @@ export function FileTabPanel({
     setError("");
     void (async () => {
       try {
-        const next = await readFile(path, { host });
+        const next = await readFile(path, { host, cwd });
         if (requestSeq.current !== seq) return;
         setFile(next);
       } catch (reason) {

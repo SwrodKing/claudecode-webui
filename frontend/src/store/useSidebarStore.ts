@@ -29,7 +29,7 @@ interface SidebarState {
   setHidden: (hidden: boolean) => Promise<void>;
   loadDir: (path: string, force?: boolean) => Promise<void>;
   reloadTree: () => Promise<void>;
-  readFile: (path: string, opts?: { host?: boolean }) => Promise<FsFile>;
+  readFile: (path: string, opts?: { host?: boolean; cwd?: string }) => Promise<FsFile>;
   /**
    * 文件页顶部的搜索：按名字 / 相对路径子串在整个工作区里找。
    *
@@ -232,7 +232,8 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
       const query = new URLSearchParams({ path });
       return apiFetch<FsFile>(`/api/fs/host-read?${query.toString()}`);
     }
-    const { cwd } = get();
+    // 与 readBytes 同一条理由：cwd 由面板显式给，别用可能已经切走的 store 当前目录。
+    const cwd = opts?.cwd ?? get().cwd;
     if (!cwd) throw new Error("未选择工作区");
     const query = new URLSearchParams({ cwd, path });
     return apiFetch<FsFile>(`/api/fs/file?${query.toString()}`);

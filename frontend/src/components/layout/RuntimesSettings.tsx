@@ -119,7 +119,7 @@ function RuntimeRow({
       {running && (
         <div className="mt-1.5">
           <div className="h-1 w-full overflow-hidden rounded-full bg-panel-strong">
-            <div className="h-full animate-pulse rounded-full bg-brand" style={{ width: "35%" }} />
+            <div className="h-full rounded-full bg-brand/60" style={{ width: "35%" }} />
           </div>
           <div className="mt-1 text-[10.5px] text-muted">{job?.note || phaseLabel(job?.phase ?? "", t)}</div>
         </div>

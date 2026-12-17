@@ -1614,7 +1614,12 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
               </button>
               <button
                 type="button"
-                onClick={(e) => setViewAnchor((prev) => (prev ? null : e.currentTarget))}
+                onClick={(e) => {
+                  // React 在事件回调返回后会把 currentTarget 置空；必须在事件里先取出来，
+                  // 不能在 setState updater 里读（updater 可能延迟到渲染阶段执行）。
+                  const anchor = e.currentTarget;
+                  setViewAnchor((prev) => (prev ? null : anchor));
+                }}
                 className={`rounded-md p-1.5 hover:bg-black/5 pointer-coarse:p-2 ${
                   view.group !== "workspace" || view.sort !== "recent" || view.archive !== "hide"
                     ? "text-brand"

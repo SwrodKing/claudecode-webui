@@ -53,10 +53,18 @@ export function GeneralSettings() {
    */
   const [pendingFontSize, setPendingFontSize] = useState<number | null>(null);
   const shownFontSize = pendingFontSize ?? fontSize;
+  // 连续点字号：请求必须串行（否则两个 PUT 并发、落库顺序不定），且只有**最后一次**
+  // 的回包才能清 pending（先回的那个清了会让字号回跳一下）。
+  const fontSaveSeq = useRef(0);
+  const fontSaveChain = useRef<Promise<void>>(Promise.resolve());
   const applyFontSize = (next: number) => {
     if (next === shownFontSize) return;
     setPendingFontSize(next);
-    void save({ font_size: next }).then(() => setPendingFontSize(null));
+    const seq = ++fontSaveSeq.current;
+    fontSaveChain.current = fontSaveChain.current.then(async () => {
+      await save({ font_size: next });
+      if (fontSaveSeq.current === seq) setPendingFontSize(null);
+    });
   };
   // 过程展示只存本设备（和主题同理）：手机要挤、桌面可以宽松。
   const view = useProcessView();

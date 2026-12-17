@@ -12,7 +12,7 @@
 // 之后不能再出现第二个标题（见 frontend/docs/pitfalls/styles.md）。
 import { useContext } from "react";
 import type { ToolItem } from "../../lib/model";
-import { normalizeBrowserUrl } from "../../lib/browserUrl";
+import { canFrameUrl, normalizeBrowserUrl } from "../../lib/browserUrl";
 import { browserOptionsOf, browserScriptOf, browserTargetOf, browserUnknownOf } from "../../lib/browserTools";
 import { imageSrcOf } from "../../lib/imageRef";
 import { useT } from "../../lib/i18n";
@@ -41,7 +41,8 @@ function BrowserTarget({ item, imageSrc }: { item: ToolItem; imageSrc?: string |
   if (target === null) return null;
 
   if (target.kind === "link") {
-    const href = normalizeBrowserUrl(target.url) ?? target.url;
+    const href = normalizeBrowserUrl(target.url);
+    if (!href) return <span className="min-w-0 truncate font-mono chat-tertiary">{target.url}</span>;
     return (
       <a
         href={href}
@@ -55,7 +56,7 @@ function BrowserTarget({ item, imageSrc }: { item: ToolItem; imageSrc?: string |
         onClick={(event) => {
           // 同 `Markdown` 的 `InlineLink`：先问「有没有人接」，接了才 `preventDefault`
           // ——顺序反过来就是「点了没反应」。修饰键点击是「我自己要在新标签页开」，不拦。
-          if (!openLink) return;
+          if (!openLink || !canFrameUrl(href)) return;
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           if (openLink(href)) event.preventDefault();
         }}

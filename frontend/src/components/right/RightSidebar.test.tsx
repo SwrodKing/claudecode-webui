@@ -1471,3 +1471,26 @@ describe("标签拖拽重排", () => {
     }
   });
 });
+
+describe("RightSidebar 存档在 cwd 未对齐时不被覆盖", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useSidebarStore.setState({ openRequest: null, cwd: "/w2" });
+    useAppStore.setState({ subagentView: null, activeId: "sess-1" });
+  });
+
+  it("存档属于别的 cwd 时保留原标签，不写回空面", () => {
+    saveRightTabs(rightTabsScope("/w", "sess-1"), {
+      cwd: "/w",
+      tabs: [{ id: "git-a", kind: "git", label: "Git", pane: "a" }],
+      activeA: "git-a",
+      activeB: "",
+      split: false,
+    });
+    const r = render(<RightSidebar cwd="/w2" onClose={() => {}} />);
+    const saved = JSON.parse(localStorage.getItem(storageKey("sess-1", "/w")) ?? "{}");
+    expect(saved.cwd).toBe("/w");
+    expect(saved.tabs).toHaveLength(1);
+    r.unmount();
+  });
+});

@@ -140,8 +140,8 @@ describe("SearchSettings 内置搜索", () => {
     expect(await screen.findByText(/不填也能用/)).toBeInTheDocument();
     // 没密钥也能测：测的就是免费档通不通。
     expect(screen.getByRole("button", { name: "测试连接" })).not.toBeDisabled();
-    // 免费档才受地区影响，这个下拉在没密钥时同样要能用。
-    expect(screen.getByRole("combobox")).toBeInTheDocument();
+    // 免费档才受地区影响，这个下拉在没密钥时同样要能用（统一用自绘 Select）。
+    expect(screen.getByRole("button", { name: "搜索地区" })).toBeInTheDocument();
   });
 
   // 地区只影响免费档，但它必须存在：Bing 的 mkt 与语言不匹配时会稳定返回 0 条，
@@ -149,7 +149,8 @@ describe("SearchSettings 内置搜索", () => {
   it("能选免费引擎的地区并随保存提交", async () => {
     mount();
     await expand();
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "en-US" } });
+    fireEvent.click(screen.getByRole("button", { name: "搜索地区" }));
+    fireEvent.click(screen.getByRole("option", { name: "美国 / 英语（en-US）" }));
     fireEvent.click(screen.getByRole("button", { name: "保存" }));
     await waitFor(() =>
       expect(apiFetch).toHaveBeenCalledWith(

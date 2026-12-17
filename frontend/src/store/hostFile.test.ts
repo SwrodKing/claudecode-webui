@@ -63,3 +63,11 @@ describe("工作区外文件的读取通道", () => {
     expect(query.get("path")).toBe("src/a.ts");
   });
 });
+
+// 面板传了自己的 cwd 时以它为准：切工作区的一瞬间 store 的当前目录可能已经换了。
+it("readFile 接受显式 cwd，不被 store 的当前目录带偏", async () => {
+  useSidebarStore.setState({ cwd: "/ws-b" });
+  await useSidebarStore.getState().readFile("src/a.ts", { cwd: "/ws-a" });
+  const query = new URL(String(apiFetch.mock.calls[0]?.[0]), "http://localhost").searchParams;
+  expect(query.get("cwd")).toBe("/ws-a");
+});

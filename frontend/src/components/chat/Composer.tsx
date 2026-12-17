@@ -242,6 +242,16 @@ export function Composer({
   // 光标是 `@` 补全的唯一输入：token 从光标往前扫，移动光标就要重新判断。
   const [caret, setCaret] = useState(0);
   const [files, setFiles] = useState<PendingAttachment[]>([]);
+  // 异步链路（选文件读取、上传完成、发送）都要基于**最新**附件列表，不能读渲染
+  // 闭包里的 `files`；setFiles 统一走 updateFiles 保持 ref 同步。
+  const filesRef = useRef<PendingAttachment[]>([]);
+  const updateFiles = (next: PendingAttachment[]) => {
+    filesRef.current = next;
+    setFiles(next);
+  };
+  const updateFilesWith = (fn: (prev: PendingAttachment[]) => PendingAttachment[]) => {
+    updateFiles(fn(filesRef.current));
+  };
   // 点附件缩略图看大图（只对图片有意义）。存 id 而不是快照：附件被删/被发出去时
   // `files` 一变，预览会自己关掉。
   const [previewId, setPreviewId] = useState<string | null>(null);
@@ -333,7 +343,7 @@ export function Composer({
     const seq = restoreSeq.current;
     const refs = draftKey ? readDraftAttachments(draftKey) : [];
     // 先清空再按清单填：不清的话上一轮的附件会残留到这一格（见上面的说明）。
-    setFiles([]);
+    updateFiles([]);
     if (refs.length === 0) return;
     void (async () => {
       const restored: PendingAttachment[] = [];
@@ -343,7 +353,7 @@ export function Composer({
         if (attachment) restored.push(attachment);
       }
       if (restoreSeq.current !== seq) return;
-      setFiles(restored);
+      updateFiles(restored);
       // 取不回来的（服务端已过期 / 换了设备 / 存储没启用）从清单里剔掉，
       // 否则每次切回来都要为同一份字节发一次必然 404 的请求。
       //
@@ -445,7 +455,7 @@ export function Composer({
     key = draftKeyRef.current,
     keepBytes = false,
   ) => {
-    setFiles(next);
+    updateFiles(next);
     // 用户动手了：作废还没回来的恢复（见上面 `restoreSeq` 的说明），否则慢网下
     // 一次恢复能把刚粘进去的附件整批覆盖掉。
     restoreSeq.current += 1;
@@ -529,7 +539,7 @@ export function Composer({
         //
         // 用函数式更新而不是 `setFiles(next)`：这条回调是异步的，期间用户可能又加了
         // 别的附件，整份替换会把它们抹掉。
-        setFiles((prev) =>
+        updateFilesWith((prev) =>
           prev.some((f) => f.id === file.id) ? prev.map((f) => (f.id === file.id ? { ...f, id } : f)) : prev,
         );
         // 预览是按 id 找的（`files.find(f => f.id === previewId)`）：id 一换，
@@ -654,16 +664,17 @@ export function Composer({
     // 输入框里只有引用、没写问题时也发得出去：那正是「把这段拿去看看」的用法。
     const raw = blocksToPrompt(value);
     const outgoing = raw.trim();
+    const sentFiles = filesRef.current;
     // 发送期间用户可能切到别的对话：草稿要清的永远是「发出这条」的对话，
     // 输入框要不要清则要看它是否还是当前这条（否则会抹掉别人刚恢复的草稿）。
     const sendKey = draftKeyRef.current;
     // sendBlocked = 会话还没就绪 / WS 未打开。按钮的 disabled 里本来就有它，
     // 但 Enter 直接走 submit，不在这里拦一道就会出现「按了没反应还把草稿清了」。
-    if ((!outgoing && files.length === 0) || disabled || sendBlocked) return;
+    if ((!outgoing && sentFiles.length === 0) || disabled || sendBlocked) return;
     // **发送只带内容地址**（`id` 已经是 sha256）：字节早由流式上传通道落盘，几 GB 的
     // 附件也不经 WS 帧、不 base64 膨胀。还没拿到地址的（上传未完成/失败）退回内联
     // `data`——那是兜底，正常路径用不到。
-    const wire = files.map((f) => toWireAttachment(f, isContentId(f.id) ? f.id : undefined));
+    const wire = sentFiles.map((f) => toWireAttachment(f, isContentId(f.id) ? f.id : undefined));
     // 投递方式由「繁忙时的发送行为」决定（`lib/busyEnter.resolveBusySubmit`）：
     // 回合进行中 Enter / 主按钮走偏好那一档、Ctrl/⌘+Enter 走另一档；队列里还压着
     // 消息时新消息一律排队尾，否则会插到前面那条之前。
@@ -719,7 +730,15 @@ export function Composer({
     // 发出去的文本附件在索引里消失、`files/` 里留下一个硬链接数从 2 变 1 的孤儿文件，
     // 谁都清不掉，而消息里那条路径已经 404。修法是后端 `attachstore.Pin` 登记
     // `sent:` 永久引用 + 前端这里的 `keepBytes`（两道都要，少一道就漏）。
-    persistFiles([], files, sendKey, true);
+    if (draftKeyRef.current === sendKey) {
+      persistFiles([], sentFiles, sendKey, true);
+    } else {
+      // 发送等待期间已经切到别的对话：不能清当前输入框的附件（会抹掉 B 刚恢复 /
+      // 粘贴的），也不递增 restoreSeq；只把这条消息里还没上传完的附件标作废。
+      for (const f of sentFiles) {
+        if (!isContentId(f.id)) cancelledUploads.current.add(f.id);
+      }
+    }
     setFileError(null);
     // 手机上把软键盘收起来：消息已经交出去了（直接发或进待发送队列），而键盘还占着
     // 半屏——挡住的正是刚发出去的那条与随后的回复。桌面不 blur：按 Enter 之后
@@ -826,16 +845,25 @@ export function Composer({
    */
   const addFiles = async (incoming: File[]) => {
     if (incoming.length === 0) return;
+    // 读文件/读附件是异步的：操作开始时快照草稿格，期间切走就丢弃结果，
+    // 否则 A 里选的文件会写进 B 的草稿与输入框。
+    const key = draftKeyRef.current;
     setFileError(null);
-    const next = [...files];
+    // 用户一开始新增附件就立即作废在途的草稿恢复（不能等异步读文件完成才作废——
+    // 否则恢复可能先落地，把旧附件混进来）。
+    restoreSeq.current += 1;
+    const added: PendingAttachment[] = [];
     for (const file of incoming) {
       try {
-        next.push(await readAttachment(file, locale));
+        added.push(await readAttachment(file, locale));
       } catch (e) {
-        setFileError(e instanceof Error ? e.message : String(e));
+        if (draftKeyRef.current === key) setFileError(e instanceof Error ? e.message : String(e));
       }
     }
-    persistFiles(next, files);
+    if (added.length === 0 || draftKeyRef.current !== key) return;
+    // 两次选择/粘贴可能并发完成：基于最新列表追加，不能拿闭包里的旧 files 覆盖。
+    const latest = filesRef.current;
+    persistFiles([...latest, ...added], latest, key);
   };
 
   const pickFiles = async (list: FileList | null) => {
