@@ -26,7 +26,7 @@ import {
   type RangeWindow,
   type UsageRange,
 } from "../../lib/usageRange";
-import { inputOf, totalOf, useUsageStore, type UsageTotals } from "../../store/useUsageStore";
+import { inputOf, totalOf, useUsageStore, type ToolUsageGroup, type UsageTotals } from "../../store/useUsageStore";
 import { PageShell } from "./FeaturePage";
 import { Button } from "../common/Button";
 import { DateTimeInput } from "../common/DateTimeInput";
@@ -239,6 +239,71 @@ function ModelRow({ model, usage, share }: { model: string; usage: UsageTotals; 
   );
 }
 
+/** 内置 MCP 工具的一行：工具名 · 来源 · 调用次数 ·（上游上报的）token。 */
+function ToolUsageRow({ group }: { group: ToolUsageGroup }) {
+  const t = useT();
+  const tool =
+    group.tool === "web_search"
+      ? t("联网搜索", "Web search")
+      : group.tool === "web_fetch"
+        ? t("网页抓取", "Web fetch")
+        : group.tool === "generate_image"
+          ? t("生成图片", "Generate image")
+          : group.tool === "edit_image"
+            ? t("编辑图片", "Edit image")
+            : group.tool;
+  let source: string;
+  switch (group.source) {
+    case "deepseek":
+      source =
+        group.endpoint === "official"
+          ? t("DeepSeek 官方", "DeepSeek official")
+          : group.endpoint === "relay"
+            ? t("DeepSeek 中转", "DeepSeek relay")
+            : "DeepSeek";
+      break;
+    case "free":
+      source = t("免费引擎", "Free engines");
+      break;
+    case "direct":
+      source = t("直连抓取", "Direct fetch");
+      break;
+    case "provider":
+      source = [group.provider, group.model].filter(Boolean).join(" · ") || t("提供商", "Provider");
+      break;
+    default:
+      source = group.source || t("未知来源", "Unknown");
+  }
+  const inTok = group.input_tokens ?? 0;
+  const outTok = group.output_tokens ?? 0;
+  const totalTok = group.total_tokens ?? inTok + outTok;
+  const isImage = group.tool === "generate_image" || group.tool === "edit_image";
+  const tokenText =
+    totalTok > 0
+      ? `${formatTokens(totalTok)} token`
+      : isImage
+        ? t("未上报 token", "No token usage")
+        : "—";
+  return (
+    <div className="flex items-center gap-3 border-b border-line px-3 py-2 last:border-b-0">
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[12.5px] text-ink">{tool}</div>
+        <div className="mt-0.5 truncate text-[10.5px] text-faint">{source}</div>
+      </div>
+      <div className="shrink-0 text-right text-[11.5px] tabular-nums text-ink-2">
+        {formatTokens(group.calls)} {t("次", "calls")}
+        {group.images ? (
+          <span className="text-faint">
+            {" "}
+            · {formatTokens(group.images)} {t("张", "images")}
+          </span>
+        ) : null}
+      </div>
+      <div className="w-24 shrink-0 text-right text-[11.5px] tabular-nums text-faint">{tokenText}</div>
+    </div>
+  );
+}
+
 export function UsagePage({ onClose, onOpenSidebar }: Props) {
   const t = useT();
   const data = useUsageStore((s) => s.data);
@@ -323,6 +388,7 @@ export function UsagePage({ onClose, onOpenSidebar }: Props) {
   const hit = total ? usageCacheHit(total) : undefined;
   const requests = total?.req ?? 0;
   const models = data?.models ?? [];
+  const toolGroups: ToolUsageGroup[] = Array.isArray(data?.tools?.groups) ? data!.tools!.groups! : [];
   const days = useMemo(() => groupHoursByLocalDay(data?.hours ?? []), [data?.hours]);
   // 上下两半各按自己的最大值归一（见 MirrorBars 的注释）：输入与输出差两个
   // 数量级，共用一个刻度的话输出永远是 0。
@@ -545,6 +611,29 @@ export function UsagePage({ onClose, onOpenSidebar }: Props) {
                   model={m.model}
                   usage={m.usage}
                   share={modelTotal > 0 ? totalOf(m.usage) / modelTotal : 0}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* 内置 MCP 工具自己的上游调用：搜索按次 / 生图可能有上游 usage。
+            与上方对话 token 合计分开，不并入 total / models。 */}
+        <section className="mt-3 rounded-xl border border-line">
+          <header className="flex items-center justify-between border-b border-line px-3 py-2.5">
+            <h2 className="text-[12.5px] font-semibold text-ink">{t("工具调用（MCP）", "Tool calls (MCP)")}</h2>
+            <span className="text-[10.5px] text-faint">{t("不计入上方对话 token", "Not included in chat tokens above")}</span>
+          </header>
+          {toolGroups.length === 0 ? (
+            <div className="py-8 text-center text-[12px] text-faint">
+              {t("这个区间没有工具调用", "No tool calls in this range")}
+            </div>
+          ) : (
+            <div>
+              {toolGroups.map((g, i) => (
+                <ToolUsageRow
+                  key={`${g.tool}:${g.source}:${g.endpoint ?? ""}:${g.model ?? ""}:${g.provider ?? ""}:${i}`}
+                  group={g}
                 />
               ))}
             </div>

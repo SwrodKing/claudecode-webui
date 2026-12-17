@@ -32,6 +32,7 @@ import (
 
 	"ccweb/backend/internal/netproxy"
 	"ccweb/backend/internal/settings"
+	"ccweb/backend/internal/usagestat"
 )
 
 const (
@@ -226,6 +227,7 @@ func callImageTool(name string, rawArgs json.RawMessage) toolContent {
 
 	var data []byte
 	var mediaType string
+	var usage *imageUsage
 	var verb string
 	if name == toolEditImage {
 		src, err := loadWorkspaceImage(cwd, args.ImagePath, false)
@@ -240,13 +242,13 @@ func callImageTool(name string, rawArgs json.RawMessage) toolContent {
 			}
 			mask = &m
 		}
-		data, mediaType, err = requestImageEdit(cur.ProxyURL, provider, model, args.Prompt, args.Size, src, mask)
+		data, mediaType, usage, err = requestImageEdit(cur.ProxyURL, provider, model, args.Prompt, args.Size, src, mask)
 		if err != nil {
 			return errResult(err.Error())
 		}
 		verb = "编辑"
 	} else {
-		data, mediaType, err = requestImage(cur.ProxyURL, provider, model, args.Prompt, args.Size)
+		data, mediaType, usage, err = requestImage(cur.ProxyURL, provider, model, args.Prompt, args.Size)
 		if err != nil {
 			return errResult(err.Error())
 		}
@@ -260,6 +262,13 @@ func callImageTool(name string, rawArgs json.RawMessage) toolContent {
 	if err != nil {
 		return errResult("保存图片失败: " + err.Error())
 	}
+	// 上游成功且图片落盘后才记账：失败的调用没有产出，不计入「工具用量」。
+	ev := usagestat.ToolEvent{
+		Tool: name, Source: "provider", Provider: imageProviderLabel(provider), Model: model,
+		Calls: 1, Images: 1,
+	}
+	applyImageUsage(usage, &ev)
+	recordToolUsage(cur, ev)
 
 	sizeNote := ""
 	if args.Size != "" {
@@ -299,36 +308,36 @@ func currentSessionCWD() string {
 }
 
 // requestImage 调 OpenAI 兼容的 `POST .../images/generations`，返回图片字节与媒体类型。
-func requestImage(proxyURL string, p settings.Provider, model, prompt, size string) ([]byte, string, error) {
+func requestImage(proxyURL string, p settings.Provider, model, prompt, size string) ([]byte, string, *imageUsage, error) {
 	payload, err := json.Marshal(struct {
 		Model  string `json:"model"`
 		Prompt string `json:"prompt"`
 		Size   string `json:"size,omitempty"`
 	}{Model: model, Prompt: prompt, Size: size})
 	if err != nil {
-		return nil, "", fmt.Errorf("构造请求失败: %w", err)
+		return nil, "", nil, fmt.Errorf("构造请求失败: %w", err)
 	}
 	return callImagesEndpoint(proxyURL, p, "生图", p.ImageGenerationURLs(), "application/json", payload)
 }
 
 // requestImageEdit 调 OpenAI 兼容的 `POST .../images/edits`（multipart：image / mask /
 // prompt / model），返回编辑后的图片字节与媒体类型。
-func requestImageEdit(proxyURL string, p settings.Provider, model, prompt, size string, src localImage, mask *localImage) ([]byte, string, error) {
+func requestImageEdit(proxyURL string, p settings.Provider, model, prompt, size string, src localImage, mask *localImage) ([]byte, string, *imageUsage, error) {
 	payload, contentType, err := buildEditForm(model, prompt, size, src, mask)
 	if err != nil {
-		return nil, "", fmt.Errorf("构造改图请求失败: %w", err)
+		return nil, "", nil, fmt.Errorf("构造改图请求失败: %w", err)
 	}
 	return callImagesEndpoint(proxyURL, p, "改图", p.ImageEditURLs(), contentType, payload)
 }
 
 // callImagesEndpoint 按候选地址依次 POST；只在 404/405（路径不存在）时换下一条。
-func callImagesEndpoint(proxyURL string, p settings.Provider, action string, urls []string, contentType string, payload []byte) ([]byte, string, error) {
+func callImagesEndpoint(proxyURL string, p settings.Provider, action string, urls []string, contentType string, payload []byte) ([]byte, string, *imageUsage, error) {
 	client := imageHTTPClient(proxyURL, imageCallTimeout)
 	var lastMissing string
 	for _, endpoint := range urls {
 		status, body, err := postImage(client, endpoint, p, contentType, payload)
 		if err != nil {
-			return nil, "", errors.New(action + "请求失败（" + endpoint + "）：" + err.Error())
+			return nil, "", nil, errors.New(action + "请求失败（" + endpoint + "）：" + err.Error())
 		}
 		// 只有「路径不存在」才换下一条候选：其它状态码都是这个端点给出的结论，
 		// 重试既不会变好，还可能让一次成功的生成被重复提交。
@@ -337,7 +346,7 @@ func callImagesEndpoint(proxyURL string, p settings.Provider, action string, url
 			continue
 		}
 		if status < 200 || status >= 300 {
-			return nil, "", fmt.Errorf("%s接口返回 HTTP %d：%s", action, status, apiErrorDetail(body))
+			return nil, "", nil, fmt.Errorf("%s接口返回 HTTP %d：%s", action, status, apiErrorDetail(body))
 		}
 		return decodeImageResponse(client, proxyURL, body)
 	}
@@ -346,10 +355,10 @@ func callImagesEndpoint(proxyURL string, p settings.Provider, action string, url
 		if action == "改图" {
 			path = "edits"
 		}
-		return nil, "", errors.New("没有找到" + action + "接口（尝试过 " + strings.Join(urls, "、") +
+		return nil, "", nil, errors.New("没有找到" + action + "接口（尝试过 " + strings.Join(urls, "、") +
 			"，最后一条 " + lastMissing + " 返回 404/405）；请确认该提供商的网关支持 OpenAI 兼容的 /v1/images/" + path + "。")
 	}
-	return nil, "", errors.New("没有可用的" + action + "接口地址")
+	return nil, "", nil, errors.New("没有可用的" + action + "接口地址")
 }
 
 // buildEditForm 把改图请求拼成 multipart/form-data（OpenAI images/edits 的标准形状）。
@@ -536,18 +545,21 @@ func postImage(client *http.Client, endpoint string, p settings.Provider, conten
 	return status, body, nil
 }
 
-func decodeImageResponse(client *http.Client, proxyURL string, body []byte) ([]byte, string, error) {
+func decodeImageResponse(client *http.Client, proxyURL string, body []byte) ([]byte, string, *imageUsage, error) {
 	var resp struct {
 		Data []struct {
 			B64JSON string `json:"b64_json"`
 			URL     string `json:"url"`
 		} `json:"data"`
+		// 上游可选的 token 用量：部分模型（如 gpt-image-1）会返回，很多兼容网关
+		// 不返回；没有就为 nil，统计里只记调用次数。
+		Usage *imageUsage `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, "", errors.New("生图接口响应不是合法 JSON：" + truncate(strings.TrimSpace(string(body)), 300, "…"))
+		return nil, "", nil, errors.New("生图接口响应不是合法 JSON：" + truncate(strings.TrimSpace(string(body)), 300, "…"))
 	}
 	if len(resp.Data) == 0 {
-		return nil, "", errors.New("生图接口响应里没有图片数据：" + apiErrorDetail(body))
+		return nil, "", nil, errors.New("生图接口响应里没有图片数据：" + apiErrorDetail(body))
 	}
 	item := resp.Data[0]
 	if item.B64JSON != "" {
@@ -557,18 +569,52 @@ func decodeImageResponse(client *http.Client, proxyURL string, body []byte) ([]b
 		}
 		data, err := base64.StdEncoding.DecodeString(strings.TrimSpace(raw))
 		if err != nil {
-			return nil, "", errors.New("图片 base64 解码失败: " + err.Error())
+			return nil, "", nil, errors.New("图片 base64 解码失败: " + err.Error())
 		}
 		mediaType, ok := sniffImage(data)
 		if !ok {
-			return nil, "", errors.New("上游返回的内容不是可识别的图片（PNG / JPEG / WebP / GIF）")
+			return nil, "", nil, errors.New("上游返回的内容不是可识别的图片（PNG / JPEG / WebP / GIF）")
 		}
-		return data, mediaType, nil
+		return data, mediaType, resp.Usage, nil
 	}
 	if item.URL != "" {
-		return downloadImage(proxyURL, item.URL)
+		data, mediaType, err := downloadImage(proxyURL, item.URL)
+		if err != nil {
+			return nil, "", nil, err
+		}
+		return data, mediaType, resp.Usage, nil
 	}
-	return nil, "", errors.New("生图接口响应里没有 b64_json 或 url")
+	return nil, "", nil, errors.New("生图接口响应里没有 b64_json 或 url")
+}
+
+// imageUsage 是生图响应里的可选 token 用量。
+type imageUsage struct {
+	InputTokens  int64 `json:"input_tokens"`
+	OutputTokens int64 `json:"output_tokens"`
+	TotalTokens  int64 `json:"total_tokens"`
+}
+
+// applyImageUsage 把上游返回的 usage 填进工具用量事件；缺 total 时用输入 + 输出补。
+func applyImageUsage(u *imageUsage, ev *usagestat.ToolEvent) {
+	if u == nil {
+		return
+	}
+	in, out, total := u.InputTokens, u.OutputTokens, u.TotalTokens
+	if total == 0 && (in > 0 || out > 0) {
+		total = in + out
+	}
+	if in == 0 && out == 0 && total == 0 {
+		return
+	}
+	ev.InputTokens, ev.OutputTokens, ev.TotalTokens = in, out, total
+	ev.UsageReported = true
+}
+
+func imageProviderLabel(p settings.Provider) string {
+	if n := strings.TrimSpace(p.Name); n != "" {
+		return n
+	}
+	return strings.TrimSpace(p.ID)
 }
 
 func downloadImage(proxyURL, rawURL string) ([]byte, string, error) {

@@ -59,6 +59,46 @@ describe("UsagePage", () => {
     expect(screen.getByText("99%")).toBeInTheDocument();
   });
 
+  it("显示工具调用（MCP）独立分区，与对话 token 分开", async () => {
+    mockFetch(
+      {
+        ...basePayload,
+        tools: {
+          calls: 3,
+          images: 1,
+          input_tokens: 10,
+          output_tokens: 20,
+          total_tokens: 30,
+          usage_calls: 1,
+          groups: [
+            { tool: "web_search", source: "deepseek", endpoint: "official", calls: 2 },
+            {
+              tool: "generate_image",
+              source: "provider",
+              provider: "网关",
+              model: "img-1",
+              calls: 1,
+              images: 1,
+              input_tokens: 10,
+              output_tokens: 20,
+              total_tokens: 30,
+              usage_calls: 1,
+            },
+          ],
+        },
+      },
+      enabledSettings,
+    );
+    render(<UsagePage onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByText("工具调用（MCP）")).toBeInTheDocument());
+    expect(screen.getByText("联网搜索")).toBeInTheDocument();
+    expect(screen.getByText("DeepSeek 官方")).toBeInTheDocument();
+    expect(screen.getByText("生成图片")).toBeInTheDocument();
+    expect(screen.getByText("网关 · img-1")).toBeInTheDocument();
+    expect(screen.getByText("30 token")).toBeInTheDocument();
+    expect(screen.getByText(/不计入上方对话 token/)).toBeInTheDocument();
+  });
+
   it("没开统计时说清原因并给开启入口", async () => {
     mockFetch({ ...basePayload, enabled: false, total: { in: 0, cr: 0, cw: 0, out: 0, req: 0 }, models: [], hours: [] }, {
       enabled: false,

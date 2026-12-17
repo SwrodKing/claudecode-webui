@@ -184,3 +184,57 @@ func TestFetchBrokenJSONNotDropped(t *testing.T) {
 		t.Fatalf("内容被丢掉了：%q", md)
 	}
 }
+
+// 响应带 usage 时（部分自建中转会带）要能解析出来给工具用量统计；官方不返回时保持 nil。
+func TestSearchDetailedParsesOptionalUsage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"results":[{"title":"T","url":"https://x"}],"usage":{"input_tokens":12,"output_tokens":3,"total_tokens":15}}`))
+	}))
+	defer srv.Close()
+
+	out, err := SearchDetailed(context.Background(), srv.URL, "k", "q", 5)
+	if err != nil {
+		t.Fatalf("SearchDetailed: %v", err)
+	}
+	if len(out.Results) != 1 || out.Usage == nil {
+		t.Fatalf("结果或 usage 丢了: %+v", out)
+	}
+	in, o, total := out.Usage.Normalized()
+	if in != 12 || o != 3 || total != 15 {
+		t.Fatalf("usage = %d/%d/%d", in, o, total)
+	}
+}
+
+func TestFetchDetailedParsesEnvelopeUsage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"content":"正文","usage":{"prompt_tokens":7,"completion_tokens":2}}`))
+	}))
+	defer srv.Close()
+
+	md, usage, err := FetchDetailed(context.Background(), srv.URL, "k", "https://example.com")
+	if err != nil {
+		t.Fatalf("FetchDetailed: %v", err)
+	}
+	if md != "正文" {
+		t.Fatalf("正文 = %q", md)
+	}
+	if usage == nil {
+		t.Fatal("信封里的 usage 丢了")
+	}
+	// prompt/completion 命名也要认；缺 total 时用两者之和。
+	in, out, total := usage.Normalized()
+	if in != 7 || out != 2 || total != 9 {
+		t.Fatalf("usage = %d/%d/%d", in, out, total)
+	}
+}
+
+func TestFetchDetailedNoUsageWhenBareMarkdown(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("# 裸 Markdown"))
+	}))
+	defer srv.Close()
+	md, usage, err := FetchDetailed(context.Background(), srv.URL, "k", "https://example.com")
+	if err != nil || md != "# 裸 Markdown" || usage != nil {
+		t.Fatalf("md=%q usage=%v err=%v", md, usage, err)
+	}
+}

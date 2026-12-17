@@ -298,3 +298,40 @@ func waitScanned(t *testing.T, srv *Server) {
 	}
 	t.Fatal("等不到扫描结束")
 }
+
+// 工具用量与对话用量分开：/api/usage 的 tools 带出 MCP 上游调用统计，
+// 但不并入 total / models（避免与对话 token 混算）。
+func TestUsageQueryIncludesToolUsageSeparately(t *testing.T) {
+	srv, _ := newUsageServer(t, true)
+	if _, err := srv.ScanUsageNow(); err != nil {
+		t.Fatal(err)
+	}
+	ts := time.Date(2026, 3, 1, 10, 30, 0, 0, time.UTC)
+	for _, ev := range []usagestat.ToolEvent{
+		{TS: ts, Tool: "web_search", Source: "deepseek", Endpoint: "official", Calls: 1},
+		{TS: ts.Add(time.Minute), Tool: "generate_image", Source: "provider", Provider: "网关", Model: "img-1",
+			Images: 1, InputTokens: 10, OutputTokens: 20, UsageReported: true},
+	} {
+		if err := usagestat.AppendToolEvent(srv.d.Usage.Dir(), ev); err != nil {
+			t.Fatalf("追加工具用量: %v", err)
+		}
+	}
+
+	rec, out := getUsage(t, srv, "from=2026-03-01T00:00:00Z&to=2026-03-02T00:00:00Z")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if out.Tools.Calls != 2 || out.Tools.Images != 1 || out.Tools.TotalTokens != 30 || out.Tools.UsageCalls != 1 {
+		t.Fatalf("tools 合计不对: %+v", out.Tools)
+	}
+	if len(out.Tools.Groups) != 2 {
+		t.Fatalf("tools 分组不对: %+v", out.Tools.Groups)
+	}
+	// 对话 token 合计只含转录里的两条 assistant（1065），不该把工具调用算进去。
+	if out.Total.Total() != 1065 {
+		t.Fatalf("对话总量被工具用量污染: %d", out.Total.Total())
+	}
+	if len(out.Models) != 2 {
+		t.Fatalf("models 不该混入工具模型: %+v", out.Models)
+	}
+}

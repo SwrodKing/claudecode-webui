@@ -25,6 +25,7 @@ import (
 	"ccweb/backend/internal/fetch"
 	"ccweb/backend/internal/search"
 	"ccweb/backend/internal/settings"
+	"ccweb/backend/internal/usagestat"
 )
 
 // 工具名与 claude 侧的最终名字无关（会是 mcp__<server>__web_search），
@@ -305,8 +306,13 @@ var directFetch = fetch.Get
 func runWebFetch(cur settings.Settings, base, key, target string) toolContent {
 	ctx := context.Background()
 	if strings.TrimSpace(key) != "" {
-		md, err := search.Fetch(ctx, base, key, target)
+		md, usage, err := search.FetchDetailed(ctx, base, key, target)
 		if err == nil {
+			ev := usagestat.ToolEvent{
+				Tool: toolWebFetch, Source: "deepseek", Endpoint: searchEndpointKind(base), Calls: 1,
+			}
+			applySearchUsage(usage, &ev)
+			recordToolUsage(cur, ev)
 			return okResult(truncate(md, maxFetchText, "\n\n…（已截断，原页面更长）"))
 		}
 		direct, derr := directFetch(ctx, target, fetchOptions(cur))
@@ -314,12 +320,14 @@ func runWebFetch(cur settings.Settings, base, key, target string) toolContent {
 			return errResult("抓取失败。DeepSeek 那一路：" + err.Error() +
 				"\n直连抓取那一路：" + derr.Error())
 		}
+		recordToolUsage(cur, usagestat.ToolEvent{Tool: toolWebFetch, Source: "direct", Calls: 1})
 		return okResult(formatFetched(direct, "DeepSeek 调用失败（"+err.Error()+"）"))
 	}
 	direct, err := directFetch(ctx, target, fetchOptions(cur))
 	if err != nil {
 		return errResult(err.Error())
 	}
+	recordToolUsage(cur, usagestat.ToolEvent{Tool: toolWebFetch, Source: "direct", Calls: 1})
 	return okResult(formatFetched(direct, "没有配置搜索密钥，正在用直连抓取兜底"))
 }
 
@@ -369,9 +377,14 @@ func formatFetched(res fetch.Result, note string) string {
 func runWebSearch(cur settings.Settings, base, key, query string, count int) toolContent {
 	ctx := context.Background()
 	if strings.TrimSpace(key) != "" {
-		results, err := search.Search(ctx, base, key, query, count)
+		outcome, err := search.SearchDetailed(ctx, base, key, query, count)
 		if err == nil {
-			return okResult(formatResults(query, results, "DeepSeek", ""))
+			ev := usagestat.ToolEvent{
+				Tool: toolWebSearch, Source: "deepseek", Endpoint: searchEndpointKind(base), Calls: 1,
+			}
+			applySearchUsage(outcome.Usage, &ev)
+			recordToolUsage(cur, ev)
+			return okResult(formatResults(query, outcome.Results, "DeepSeek", ""))
 		}
 		// 主路失败才降级。降级原因原样交给模型：它据此决定是「换个说法再搜」
 		// 还是「让用户去查密钥 / 额度」。
@@ -395,6 +408,7 @@ func freeSearchResult(cur settings.Settings, query string, count int, note strin
 		Proxy:   cur.ProxyURL,
 	})
 	if len(out.Results) > 0 {
+		recordToolUsage(cur, usagestat.ToolEvent{Tool: toolWebSearch, Source: "free", Calls: 1})
 		return okResult(formatResults(query, out.Results, out.Engine, note))
 	}
 	// 一条都没拿到：必须把每条路的下场写出来。免费引擎最常见的失败是「静默 0 条」，

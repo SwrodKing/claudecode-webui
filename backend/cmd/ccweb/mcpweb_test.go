@@ -11,9 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"ccweb/backend/internal/fetch"
 	"ccweb/backend/internal/search"
+	"ccweb/backend/internal/usagestat"
 )
 
 // writeSettingsBody 把任意一份设置写到临时目录，并让 mcp-web 读它。
@@ -357,5 +359,108 @@ func TestProxySourceFollowsCurrentSettings(t *testing.T) {
 	writeSettingsBody(t, map[string]any{"proxy_url": ""})
 	if got := get(); got != "" {
 		t.Fatalf("改回直连后代理应清空，实际 %q", got)
+	}
+}
+
+// 工具用量：成功的 DeepSeek 搜索 / 抓取写一条 source=deepseek 的记录，响应里带
+// usage 就一并记下；自建地址标 endpoint=relay（官方默认地址才是 official）。
+func TestWebSearchAndFetchRecordToolUsage(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("CCWEB_DATA_DIR", dataDir)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/search":
+			_, _ = w.Write([]byte(`{"results":[{"title":"T","url":"https://e.com","summary":"S"}],"usage":{"input_tokens":12,"output_tokens":3}}`))
+		case "/fetch":
+			_, _ = w.Write([]byte(`{"content":"页面正文"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	writeSettingsBody(t, map[string]any{
+		"search_base_url":     srv.URL,
+		"search_api_key":      "k-1",
+		"search_count":        5,
+		"usage_stats_enabled": true,
+	})
+
+	if res := call(t, toolWebSearch, map[string]any{"query": "golang"}); res.IsError {
+		t.Fatalf("搜索失败: %+v", res)
+	}
+	if res := call(t, toolWebFetch, map[string]any{"url": "https://e.com/a"}); res.IsError {
+		t.Fatalf("抓取失败: %+v", res)
+	}
+
+	now := time.Now().UTC()
+	out := usagestat.QueryToolUsage(filepath.Join(dataDir, "usage"), usagestat.RangeOptions{
+		From: now.Add(-time.Minute), To: now.Add(time.Minute),
+	})
+	if out.Calls != 2 || len(out.Groups) != 2 {
+		t.Fatalf("工具用量 = %+v", out)
+	}
+	byTool := map[string]usagestat.ToolGroup{}
+	for _, g := range out.Groups {
+		byTool[g.Tool] = g
+	}
+	if g := byTool[toolWebSearch]; g.Source != "deepseek" || g.Endpoint != "relay" || g.Calls != 1 ||
+		g.InputTokens != 12 || g.OutputTokens != 3 || g.TotalTokens != 15 || g.UsageCalls != 1 {
+		t.Fatalf("搜索记录不对: %+v", g)
+	}
+	if g := byTool[toolWebFetch]; g.Source != "deepseek" || g.Endpoint != "relay" || g.Calls != 1 || g.TotalTokens != 0 {
+		t.Fatalf("抓取记录不对: %+v", g)
+	}
+}
+
+// 免费兜底记 source=free；统计关掉时不写记录。
+func TestFreeSearchRecordsUsageAndDisabledWritesNothing(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("CCWEB_DATA_DIR", dataDir)
+	stubFreeSearch(t, search.FreeOutcome{
+		Engine:  "DuckDuckGo",
+		Results: []search.Result{{Title: "示例", URL: "https://example.com/a"}},
+	})
+	writeSettingsBody(t, map[string]any{
+		"search_base_url":     "http://127.0.0.1:1",
+		"search_api_key":      "",
+		"search_count":        5,
+		"usage_stats_enabled": true,
+	})
+	if res := call(t, toolWebSearch, map[string]any{"query": "golang"}); res.IsError {
+		t.Fatalf("免费搜索失败: %+v", res)
+	}
+	now := time.Now().UTC()
+	usageDir := filepath.Join(dataDir, "usage")
+	out := usagestat.QueryToolUsage(usageDir, usagestat.RangeOptions{
+		From: now.Add(-time.Minute), To: now.Add(time.Minute),
+	})
+	if out.Calls != 1 || len(out.Groups) != 1 || out.Groups[0].Source != "free" {
+		t.Fatalf("免费搜索记录不对: %+v", out)
+	}
+
+	// 关掉统计后不再追加。
+	writeSettingsBody(t, map[string]any{
+		"search_base_url":     "http://127.0.0.1:1",
+		"search_api_key":      "",
+		"search_count":        5,
+		"usage_stats_enabled": false,
+	})
+	if res := call(t, toolWebSearch, map[string]any{"query": "golang"}); res.IsError {
+		t.Fatalf("免费搜索失败: %+v", res)
+	}
+	after := usagestat.QueryToolUsage(usageDir, usagestat.RangeOptions{
+		From: now.Add(-time.Minute), To: now.Add(time.Minute),
+	})
+	if after.Calls != 1 {
+		t.Fatalf("统计关闭后不该再写: %+v", after)
+	}
+}
+
+func TestSearchEndpointKind(t *testing.T) {
+	if got := searchEndpointKind(search.DefaultBaseURL); got != "official" {
+		t.Fatalf("官方默认地址 = %q", got)
+	}
+	if got := searchEndpointKind("https://gw.example.com/v1/tools"); got != "relay" {
+		t.Fatalf("自建地址 = %q", got)
 	}
 }

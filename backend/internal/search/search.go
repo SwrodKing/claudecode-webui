@@ -78,9 +78,48 @@ type Result struct {
 	Site string `json:"site,omitempty"`
 }
 
+// Usage 是响应里可能带的 token 用量（OpenAI 风格的字段）。
+//
+// 官方 Search / Fetch API 按成功请求计费、不按 token 计费，通常不返回它；自建
+// 中转可能带，也可能不带。这里只做尽力解析：有就交给用量统计，没有就不显示，
+// 不因为缺它报错。
+type Usage struct {
+	InputTokens      int64 `json:"input_tokens"`
+	OutputTokens     int64 `json:"output_tokens"`
+	TotalTokens      int64 `json:"total_tokens"`
+	PromptTokens     int64 `json:"prompt_tokens"`
+	CompletionTokens int64 `json:"completion_tokens"`
+}
+
+// Normalized 把两种常见命名（input/output 与 prompt/completion）折成统一三项，
+// 缺 total 时用输入 + 输出补上。
+func (u *Usage) Normalized() (in, out, total int64) {
+	if u == nil {
+		return 0, 0, 0
+	}
+	in, out, total = u.InputTokens, u.OutputTokens, u.TotalTokens
+	if in == 0 {
+		in = u.PromptTokens
+	}
+	if out == 0 {
+		out = u.CompletionTokens
+	}
+	if total == 0 && (in > 0 || out > 0) {
+		total = in + out
+	}
+	return in, out, total
+}
+
 // SearchResponse 是 /search 的返回（只取用得到的字段）。
 type SearchResponse struct {
 	Results []Result `json:"results"`
+	Usage   *Usage   `json:"usage,omitempty"`
+}
+
+// SearchOutcome 是一次搜索的结果与（可选的）上游 usage。
+type SearchOutcome struct {
+	Results []Result
+	Usage   *Usage
 }
 
 var (
@@ -143,16 +182,23 @@ func ClampCount(n int) int {
 
 // Search 执行一次搜索。
 func Search(ctx context.Context, base, key, query string, count int) ([]Result, error) {
+	out, err := SearchDetailed(ctx, base, key, query, count)
+	return out.Results, err
+}
+
+// SearchDetailed 执行一次搜索，并把响应里可能带的 usage 一并返回。
+func SearchDetailed(ctx context.Context, base, key, query string, count int) (SearchOutcome, error) {
+	var out SearchOutcome
 	norm, err := NormalizeBase(base)
 	if err != nil {
-		return nil, err
+		return out, err
 	}
 	if strings.TrimSpace(key) == "" {
-		return nil, ErrNoKey
+		return out, ErrNoKey
 	}
 	q := strings.TrimSpace(query)
 	if q == "" {
-		return nil, errors.New("search: 查询不能为空")
+		return out, errors.New("search: 查询不能为空")
 	}
 	body, _ := json.Marshal(map[string]any{
 		"query": q,
@@ -160,11 +206,13 @@ func Search(ctx context.Context, base, key, query string, count int) ([]Result, 
 		// 不要正文：正文由 web_fetch 按需取，一次搜索塞满页面会把上下文烧光。
 		"need_content": false,
 	})
-	var out SearchResponse
-	if err := postJSON(ctx, norm+"/search", key, body, &out); err != nil {
-		return nil, err
+	var resp SearchResponse
+	if err := postJSON(ctx, norm+"/search", key, body, &resp); err != nil {
+		return out, err
 	}
-	return out.Results, nil
+	out.Results = resp.Results
+	out.Usage = resp.Usage
+	return out, nil
 }
 
 // Fetch 抓取一个页面，返回 Markdown 正文。
@@ -177,34 +225,41 @@ func Search(ctx context.Context, base, key, query string, count int) ([]Result, 
 //
 // `truncated` 为 true 时补一句说明（与直连那一路的「已截断」同一口径）。
 func Fetch(ctx context.Context, base, key, target string) (string, error) {
+	md, _, err := FetchDetailed(ctx, base, key, target)
+	return md, err
+}
+
+// FetchDetailed 抓取一个页面，并把响应信封里可能带的 usage 一并返回。
+func FetchDetailed(ctx context.Context, base, key, target string) (string, *Usage, error) {
 	norm, err := NormalizeBase(base)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if strings.TrimSpace(key) == "" {
-		return "", ErrNoKey
+		return "", nil, ErrNoKey
 	}
 	t := strings.TrimSpace(target)
 	if t == "" {
-		return "", errors.New("search: url 不能为空")
+		return "", nil, errors.New("search: url 不能为空")
 	}
 	if !strings.HasPrefix(t, "http://") && !strings.HasPrefix(t, "https://") {
-		return "", errors.New("search: url 必须是 http(s)")
+		return "", nil, errors.New("search: url 必须是 http(s)")
 	}
 	body, _ := json.Marshal(map[string]string{"url": t})
 	resp, err := do(ctx, norm+"/fetch", key, body)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", statusError(resp)
+		return "", nil, statusError(resp)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	if err != nil {
-		return "", fmt.Errorf("search: 读取抓取结果: %w", err)
+		return "", nil, fmt.Errorf("search: 读取抓取结果: %w", err)
 	}
-	return unwrapFetch(string(b)), nil
+	md, usage := unwrapFetchUsage(string(b))
+	return md, usage, nil
 }
 
 // fetchEnvelope 是 DeepSeek `/fetch` 的 JSON 信封（只取用得到的字段）。
@@ -213,6 +268,7 @@ type fetchEnvelope struct {
 	Title     string `json:"title"`
 	URL       string `json:"url"`
 	Truncated bool   `json:"truncated"`
+	Usage     *Usage `json:"usage,omitempty"`
 }
 
 // unwrapFetch 把 `/fetch` 的响应体还原成正文。
@@ -222,22 +278,28 @@ type fetchEnvelope struct {
 // 老网关 / 别家端点的响应本来就可能是 Markdown 正文，按 `{"content"` 开头猜错
 // 就会把整段正文当作错误丢掉。
 func unwrapFetch(raw string) string {
+	md, _ := unwrapFetchUsage(raw)
+	return md
+}
+
+// unwrapFetchUsage 在还原正文的同时把信封里的 usage 带出来（没有就是 nil）。
+func unwrapFetchUsage(raw string) (string, *Usage) {
 	trimmed := strings.TrimSpace(raw)
 	if !strings.HasPrefix(trimmed, "{") {
-		return raw
+		return raw, nil
 	}
 	var env fetchEnvelope
 	if err := json.Unmarshal([]byte(trimmed), &env); err != nil {
-		return raw
+		return raw, nil
 	}
 	if env.Content == "" {
 		// 空 content 的 JSON（比如 `{}`）没有可还原的正文：原样返回，让调用方看到。
-		return raw
+		return raw, nil
 	}
 	if env.Truncated {
-		return env.Content + "\n\n…（上游已截断，原页面更长）"
+		return env.Content + "\n\n…（上游已截断，原页面更长）", env.Usage
 	}
-	return env.Content
+	return env.Content, env.Usage
 }
 
 func postJSON(ctx context.Context, endpoint, key string, body []byte, out any) error {

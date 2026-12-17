@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"ccweb/backend/internal/usagestat"
 )
 
 // 1×1 PNG 的最短字节（只要能被嗅探成 image/png 就够，不需要真解出像素）。
@@ -349,4 +352,77 @@ func imageText(res toolContent) string {
 		}
 	}
 	return ""
+}
+
+// 生图成功调用写入工具用量：上游带 usage 时记 token，不带时仍记调用次数与张数
+// （usage_calls 只统计带 usage 的调用）；统计关掉时不写。
+func TestImageGenerateRecordsToolUsage(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("CCWEB_DATA_DIR", dataDir)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/v1/images/generations") {
+			http.NotFound(w, r)
+			return
+		}
+		var body struct {
+			Prompt string `json:"prompt"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		b64 := base64.StdEncoding.EncodeToString(tinyPNG)
+		if body.Prompt == "no usage" {
+			_, _ = w.Write([]byte(`{"data":[{"b64_json":"` + b64 + `"}]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":[{"b64_json":"` + b64 + `"}],"usage":{"input_tokens":11,"output_tokens":22,"total_tokens":33}}`))
+	}))
+	defer srv.Close()
+	writeSettingsBody(t, map[string]any{
+		"providers": []map[string]any{{
+			"id": "gw", "name": "网关", "base_url": srv.URL, "models": []string{"raccoon-image"},
+		}},
+		"image_gen":           map[string]any{"provider": "gw", "model": "raccoon-image"},
+		"usage_stats_enabled": true,
+	})
+	ws := t.TempDir()
+	t.Setenv("CCWEB_SESSION_CWD", ws)
+
+	if res := callImage(t, toolGenerateImage, map[string]any{"prompt": "一只猫"}); res.IsError {
+		t.Fatalf("生成失败: %s", imageText(res))
+	}
+	if res := callImage(t, toolGenerateImage, map[string]any{"prompt": "no usage"}); res.IsError {
+		t.Fatalf("生成失败: %s", imageText(res))
+	}
+
+	now := time.Now().UTC()
+	usageDir := filepath.Join(dataDir, "usage")
+	out := usagestat.QueryToolUsage(usageDir, usagestat.RangeOptions{
+		From: now.Add(-time.Minute), To: now.Add(time.Minute),
+	})
+	if out.Calls != 2 || out.Images != 2 || out.TotalTokens != 33 || out.UsageCalls != 1 || len(out.Groups) != 1 {
+		t.Fatalf("生图工具用量不对: %+v", out)
+	}
+	g := out.Groups[0]
+	if g.Tool != toolGenerateImage || g.Source != "provider" || g.Provider != "网关" ||
+		g.Model != "raccoon-image" || g.Calls != 2 || g.Images != 2 ||
+		g.InputTokens != 11 || g.OutputTokens != 22 || g.TotalTokens != 33 || g.UsageCalls != 1 {
+		t.Fatalf("生图分组不对: %+v", g)
+	}
+
+	// 关掉统计后不再写。
+	writeSettingsBody(t, map[string]any{
+		"providers": []map[string]any{{
+			"id": "gw", "name": "网关", "base_url": srv.URL, "models": []string{"raccoon-image"},
+		}},
+		"image_gen":           map[string]any{"provider": "gw", "model": "raccoon-image"},
+		"usage_stats_enabled": false,
+	})
+	if res := callImage(t, toolGenerateImage, map[string]any{"prompt": "一只猫"}); res.IsError {
+		t.Fatalf("生成失败: %s", imageText(res))
+	}
+	after := usagestat.QueryToolUsage(usageDir, usagestat.RangeOptions{
+		From: now.Add(-time.Minute), To: now.Add(time.Minute),
+	})
+	if after.Calls != 2 {
+		t.Fatalf("统计关闭后不该再写: %+v", after)
+	}
 }

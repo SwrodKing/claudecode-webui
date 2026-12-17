@@ -32,6 +32,34 @@ export interface UsageHourRow {
   usage: UsageTotals;
 }
 
+/** 一组工具调用（同工具 / 来源 / 模型等）的合计。 */
+export interface ToolUsageGroup {
+  tool: string;
+  source: string;
+  /** DeepSeek 搜索那一路：official（官方默认地址）或 relay（自建 / 中转）。 */
+  endpoint?: string;
+  model?: string;
+  provider?: string;
+  calls: number;
+  images?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  total_tokens?: number;
+  /** 其中带上游上报 usage 的调用次数（0 = 上游未上报 token）。 */
+  usage_calls?: number;
+}
+
+/** 内置 MCP 工具自己调上游 API 的统计（与对话 token 合计分开）。 */
+export interface ToolUsage {
+  calls: number;
+  images?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  total_tokens?: number;
+  usage_calls?: number;
+  groups?: ToolUsageGroup[] | null;
+}
+
 export interface UsageScanStatus {
   at?: string;
   files?: number;
@@ -46,6 +74,7 @@ export interface UsagePayload {
   enabled: boolean;
   total: UsageTotals;
   models: UsageModelRow[] | null;
+  tools?: ToolUsage | null;
   hours?: UsageHourRow[] | null;
   earliest?: string;
   scan: UsageScanStatus;

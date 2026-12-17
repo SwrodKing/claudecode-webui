@@ -68,6 +68,9 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 		Enabled: store.Enabled(),
 		Total:   total,
 		Models:  models,
+		// Tools 是内置 MCP 工具自己调上游 API 的调用统计（与上方对话 token 分开，
+		// 不混进 total / models）。
+		Tools: store.ToolUsage(opts),
 		// Earliest 是账本里最早的一天：界面据此把「全部」区间的左端落在有数据的地方，
 		// 而不是 1970。
 		Earliest:  store.EarliestDay(),
@@ -107,6 +110,8 @@ type usagePayload struct {
 	Total usagestat.Usage `json:"total"`
 	// Models 是按模型的合计，降序。
 	Models []usagestat.ModelTotals `json:"models"`
+	// Tools 是内置 MCP 工具的上游调用统计（搜索 / 抓取 / 生图），与对话 token 分开。
+	Tools usagestat.ToolUsage `json:"tools"`
 	// Hours 只在 group=hour 时给出（前端画柱状图/折线用）。
 	Hours []usagestat.HourBucket `json:"hours,omitempty"`
 	// Earliest 是账本里最早的一天（`20060102`），空表示还没有数据。
