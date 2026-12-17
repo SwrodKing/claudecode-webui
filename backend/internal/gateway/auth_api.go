@@ -80,10 +80,22 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		// 这两种都不是「猜密码」，**不计入失败次数**：否则一个没开端口访问的部署
 		// 被脚本扫几次就锁住了，用户改完设置也进不来。
 		if s.d.Guard.TokenConfigured() {
+			if s.logins.Fail(source) {
+				secs := int(s.logins.LockoutDuration().Seconds()) + 1
+				writeErr(w, fmt.Sprintf("尝试次数过多，请 %d 秒后再试", secs), http.StatusTooManyRequests)
+				return
+			}
 			writeErr(w, "凭据不正确", http.StatusUnauthorized)
 			return
 		}
 		writeErr(w, "端口访问未开启或未设置访问密码", http.StatusConflict)
+		return
+	}
+	select {
+	case s.loginSem <- struct{}{}:
+		defer func() { <-s.loginSem }()
+	default:
+		writeErr(w, "登录尝试过多，请稍后再试", http.StatusTooManyRequests)
 		return
 	}
 	if !authz.VerifyPassword(hash, req.Password) {

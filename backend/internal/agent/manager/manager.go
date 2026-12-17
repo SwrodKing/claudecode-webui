@@ -214,11 +214,7 @@ func normalizePermissionMode(mode string) string {
 // 认不出的值要么被静默折成 default（用户以为自己选了「仅查看」），要么让会话
 // 起不来。挡在写入那一刻，界面还能收到 400 而不是等下一次重开才发现。
 func IsValidPermissionMode(mode string) bool {
-	switch mode {
-	case ModeWorkspaceEdit, ModeReadOnly:
-		return true
-	}
-	return nativePermissionModes[mode]
+	return settings.IsValidPermissionMode(mode)
 }
 
 // ResolveDefaultPermissionMode 把**某一套集合里**的档位收敛成能用的值。

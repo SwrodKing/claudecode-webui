@@ -521,3 +521,21 @@ func TestHTMLToTextDropsEmptyTableCellNoise(t *testing.T) {
 		t.Errorf("正文不该丢：\n%s", text)
 	}
 }
+
+// 大量 skip 标签不能让 HTML→文本 退化成 O(n²) 拷贝；闭合标签大小写不敏感。
+func TestHTMLToTextHandlesManyScriptTags(t *testing.T) {
+	var sb strings.Builder
+	sb.WriteString("<html><body>")
+	for i := 0; i < 30000; i++ {
+		sb.WriteString("<SCRIPT>bad()</SCRIPT>")
+	}
+	sb.WriteString("<p>真正正文</p></body></html>")
+	start := time.Now()
+	_, text := htmlToText(sb.String())
+	if !strings.Contains(text, "真正正文") || strings.Contains(text, "bad()") {
+		t.Fatalf("解析结果不对: %q", text)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("解析 3 万个脚本标签耗时 %v（疑似退化成二次方）", d)
+	}
+}

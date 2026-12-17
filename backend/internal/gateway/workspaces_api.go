@@ -75,8 +75,23 @@ func (s *Server) handleRemoveWorkspace(w http.ResponseWriter, r *http.Request) {
 	abs := filepath.Clean(path)
 	// 工作区的子目录也是合法会话 cwd，所以不能只比精确相等：否则「父目录被移除、
 	// 子目录里还有活会话」会直接放行，出现「授权已撤销但 claude 还在往里写」的中间态。
+	absReal := abs
+	if r, err := filepath.EvalSymlinks(abs); err == nil {
+		absReal = r
+	}
 	for _, info := range s.d.Manager.List() {
-		if insideDir(filepath.Clean(info.Cwd), abs) {
+		cwd := filepath.Clean(info.Cwd)
+		if insideDir(cwd, abs) {
+			writeErr(w, "该目录下还有运行中的会话，请先关闭会话再移除", http.StatusConflict)
+			return
+		}
+		// 软链别名：工作区按软链路径登记、会话按 realpath（或反过来）时字面比较
+		// 会漏掉「目录下还有活会话」。
+		cwdReal := cwd
+		if r, err := filepath.EvalSymlinks(cwd); err == nil {
+			cwdReal = r
+		}
+		if insideDir(cwdReal, abs) || insideDir(cwdReal, absReal) || insideDir(cwd, absReal) {
 			writeErr(w, "该目录下还有运行中的会话，请先关闭会话再移除", http.StatusConflict)
 			return
 		}

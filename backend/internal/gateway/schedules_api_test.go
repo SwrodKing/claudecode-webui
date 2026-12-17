@@ -856,3 +856,26 @@ func TestSchedulePatchUpdatesSettings(t *testing.T) {
 		t.Fatalf("settings 没写回: %+v", got.Settings)
 	}
 }
+
+// 指定对话的任务：工作区必须与那条对话的 cwd 一致（PATCH 只改工作区也要挡）。
+func TestScheduleConversationWorkspaceMustMatch(t *testing.T) {
+	f := newSchedServer(t)
+	const cid = "55555555-6666-4777-8888-999999999999"
+	if err := f.conv.Ensure(conversation.Record{ID: cid, Cwd: f.root, Title: "目标对话"}); err != nil {
+		t.Fatal(err)
+	}
+	other := t.TempDir()
+	if _, err := f.srv.d.Workspaces.Add(other); err != nil {
+		t.Fatal(err)
+	}
+	rec := f.post(t, "/api/schedules", map[string]any{
+		"name":      "投错目录",
+		"prompt":    "跑一遍",
+		"workspace": other,
+		"target":    map[string]any{"kind": schedule.TargetConversation, "conversation_id": cid},
+		"rule":      map[string]any{"kind": schedule.KindDaily, "time": "09:00"},
+	})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "工作目录") {
+		t.Fatalf("目录不一致应 400，实际 %d (%s)", rec.Code, rec.Body.String())
+	}
+}

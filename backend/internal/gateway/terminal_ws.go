@@ -20,6 +20,9 @@ import (
 // 由前端读 `/api/terminal/slots` 给出「关掉一些」的提示，而不是一个静默的失败。
 const maxTerminals = 32
 
+// maxConcurrentLoginChecks 限制同时进行的 PBKDF2 密码校验数（进程级）。
+const maxConcurrentLoginChecks = 2
+
 // termClientCmd 是终端 WebSocket 的上行命令。
 type termClientCmd struct {
 	Type string `json:"type"`

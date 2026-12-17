@@ -459,7 +459,8 @@ func TestMCPCcwebTargetCurrentFollowsClear(t *testing.T) {
 	}
 	const oldID = "3f1c2a4b-5d6e-4f70-8a91-b2c3d4e5f611"
 	const newID = "3f1c2a4b-5d6e-4f70-8a91-b2c3d4e5f612"
-	if err := conv.Ensure(conversation.Record{ID: oldID, Cwd: os.TempDir(), Title: "清空前"}); err != nil {
+	cwd, _ := os.Getwd()
+	if err := conv.Ensure(conversation.Record{ID: oldID, Cwd: cwd, Title: "清空前"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := conv.Rekey(oldID, newID); err != nil {
@@ -508,14 +509,15 @@ func TestMCPCcwebBotConversationDefaultsToItself(t *testing.T) {
 		t.Fatal(err)
 	}
 	const convID = "3f1c2a4b-5d6e-4f70-8a91-b2c3d4e5f621"
-	if _, err := store.Bind(b.ID, bot.Binding{ChatID: "chat-1", Kind: "group", Workspace: os.TempDir(), ConversationID: convID}); err != nil {
+	cwd, _ := os.Getwd()
+	if _, err := store.Bind(b.ID, bot.Binding{ChatID: "chat-1", Kind: "group", Workspace: cwd, ConversationID: convID}); err != nil {
 		t.Fatal(err)
 	}
 	conv, err := conversation.Open(os.Getenv("CCWEB_CONVERSATIONS_FILE"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := conv.Ensure(conversation.Record{ID: convID, Cwd: os.TempDir(), Title: "群聊"}); err != nil {
+	if err := conv.Ensure(conversation.Record{ID: convID, Cwd: cwd, Title: "群聊"}); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(envConversationID, convID)

@@ -164,6 +164,9 @@ type Server struct {
 	log *log.Logger
 	// termSlots 限制同时存在的内置终端数量；每个终端是一个真实 shell。
 	termSlots chan struct{}
+	// loginSem 限制同时进行的密码校验（PBKDF2）数量：限流器按来源计数，
+	// 同一来源并发打进来时仍可能有多个请求同时跑 PBKDF2 打满 CPU。
+	loginSem chan struct{}
 	// logins 是访问密码的登录失败限流（按来源 IP）。
 	//
 	// 没有它时，`POST /api/auth/login` 每次尝试都跑一次 21 万轮 PBKDF2（几十毫秒
@@ -261,6 +264,7 @@ func New(d Deps, logger *log.Logger) *Server {
 		mux:              http.NewServeMux(),
 		log:              logger,
 		termSlots:        make(chan struct{}, maxTerminals),
+		loginSem:         make(chan struct{}, maxConcurrentLoginChecks),
 		logins:           authz.NewLoginLimiter(0, 0, 0),
 		pendingTurns:     make(map[string]pendingTurn),
 		turnGit:          make(map[string]*turnGitEntry),

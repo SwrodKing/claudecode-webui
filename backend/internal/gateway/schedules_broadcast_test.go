@@ -39,11 +39,19 @@ func TestSchedulesWatchLoopBroadcastsOnFileChange(t *testing.T) {
 
 	prev := schedulesWatchInterval
 	schedulesWatchInterval = 20 * time.Millisecond
-	t.Cleanup(func() { schedulesWatchInterval = prev })
-
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go f.srv.StartSchedulesWatchLoop(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.srv.StartSchedulesWatchLoop(ctx)
+	}()
+	// 先等循环退出再恢复包级变量，否则 -race 会抓到「测试收尾改 interval，
+	// 循环 goroutine 还在读」。
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		schedulesWatchInterval = prev
+	})
 
 	// 建任务会改 schedules.json：循环发现指纹变了就推。
 	if _, err := f.store.Create(taskForTest(f.root, "每日巡检")); err != nil {
@@ -67,11 +75,19 @@ func TestSchedulesWatchLoopSilentWhenUnchanged(t *testing.T) {
 
 	prev := schedulesWatchInterval
 	schedulesWatchInterval = 20 * time.Millisecond
-	t.Cleanup(func() { schedulesWatchInterval = prev })
-
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go f.srv.StartSchedulesWatchLoop(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.srv.StartSchedulesWatchLoop(ctx)
+	}()
+	// 先等循环退出再恢复包级变量，否则 -race 会抓到「测试收尾改 interval，
+	// 循环 goroutine 还在读」。
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		schedulesWatchInterval = prev
+	})
 
 	time.Sleep(200 * time.Millisecond)
 	if n := countKind(rec.take(), "schedules.changed"); n != 0 {
@@ -87,11 +103,19 @@ func TestSchedulesWatchLoopCatchesExternalWrite(t *testing.T) {
 
 	prev := schedulesWatchInterval
 	schedulesWatchInterval = 20 * time.Millisecond
-	t.Cleanup(func() { schedulesWatchInterval = prev })
-
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go f.srv.StartSchedulesWatchLoop(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.srv.StartSchedulesWatchLoop(ctx)
+	}()
+	// 先等循环退出再恢复包级变量，否则 -race 会抓到「测试收尾改 interval，
+	// 循环 goroutine 还在读」。
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		schedulesWatchInterval = prev
+	})
 	time.Sleep(100 * time.Millisecond) // 基线
 
 	// 模拟子进程：另一个 Store 实例（不复用 f.store，它缓存着 mtime）。

@@ -277,6 +277,19 @@ const (
 	DefaultPermissionModeNative = "default"
 )
 
+// IsValidPermissionMode 报告一个档位值是否是本项目或 CLI 认识的取值。
+//
+// 权限档位会落进 settings.json / conversations.json，并在拉起进程时决定
+// `--permission-mode` 与沙箱配置；拼错的值必须拒在写入那一刻。
+func IsValidPermissionMode(mode string) bool {
+	switch mode {
+	case "default", "acceptEdits", "auto", "bypassPermissions", "dontAsk", "plan",
+		"workspaceEdit", "readOnly":
+		return true
+	}
+	return false
+}
+
 // DefaultPermissionMode 返回某一套档位的内置默认值（用户从没设过时用它）。
 func DefaultPermissionMode(sandboxEnabled bool) string {
 	if sandboxEnabled {
@@ -1748,10 +1761,20 @@ func (s *Store) Apply(p Patch) (Public, error) {
 		}
 	}
 	if p.PermissionMode != nil {
-		next.PermissionMode = strings.TrimSpace(*p.PermissionMode)
+		mode := strings.TrimSpace(*p.PermissionMode)
+		if mode != "" && !IsValidPermissionMode(mode) {
+			s.mu.Unlock()
+			return Public{}, fmt.Errorf("settings: 未知的权限档位 %q", mode)
+		}
+		next.PermissionMode = mode
 	}
 	if p.PermissionModeNoSandbox != nil {
-		next.PermissionModeNoSandbox = strings.TrimSpace(*p.PermissionModeNoSandbox)
+		mode := strings.TrimSpace(*p.PermissionModeNoSandbox)
+		if mode != "" && !IsValidPermissionMode(mode) {
+			s.mu.Unlock()
+			return Public{}, fmt.Errorf("settings: 未知的权限档位 %q", mode)
+		}
+		next.PermissionModeNoSandbox = mode
 	}
 	if p.AutoCompactWindow != nil {
 		next.AutoCompactWindow = strings.TrimSpace(*p.AutoCompactWindow)

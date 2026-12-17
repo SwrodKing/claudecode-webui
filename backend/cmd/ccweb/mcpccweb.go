@@ -554,19 +554,31 @@ func scheduleCreate(store *schedule.Store, raw json.RawMessage) toolContent {
 	if err := json.Unmarshal(raw, &args); err != nil {
 		return errResult("参数解析失败: " + err.Error())
 	}
-	// 不指定工作区就用当前会话的工作目录：模型本来就跑在用户的工作区里。
+	target, err := resolveTarget(args.Target, args.ConversationID)
+	if err != nil {
+		return errResult(err.Error())
+	}
+	// 「指定对话」的工作区：优先用那条对话记录里的 cwd 做默认与一致性校验，
+	// 不能拿当前会话的 cwd 顶上（子目录/别的目录时投递每轮都会失败）。
+	targetCwd := ""
+	if target.Kind == schedule.TargetConversation {
+		if store := conversationStore(); store != nil {
+			if rec, ok := store.Get(target.ConversationID); ok {
+				targetCwd = strings.TrimSpace(rec.Cwd)
+			}
+		}
+	}
+	// 不指定工作区就用当前会话的工作目录（指定对话时用它的目录）。
 	ws := strings.TrimSpace(args.Workspace)
 	if ws == "" {
-		if cwd, err := os.Getwd(); err == nil {
+		if targetCwd != "" {
+			ws = targetCwd
+		} else if cwd, err := os.Getwd(); err == nil {
 			ws = cwd
 		}
 	}
 	if ws == "" {
 		return errResult("无法确定工作区：请显式传 workspace（绝对路径）")
-	}
-	target, err := resolveTarget(args.Target, args.ConversationID)
-	if err != nil {
-		return errResult(err.Error())
 	}
 	// 「指定对话」不存会话设置：那条对话有自己的模型 / 权限档位 / 模式，投递时
 	// 一律沿用对话自己那份（见 DeliverScheduledTask）。存下来只会让 schedule_list
@@ -605,6 +617,9 @@ func scheduleCreate(store *schedule.Store, raw json.RawMessage) toolContent {
 	abs, err := resolveWorkspace(ws)
 	if err != nil {
 		return errResult(err.Error())
+	}
+	if target.Kind == schedule.TargetConversation && targetCwd != "" && filepath.Clean(targetCwd) != filepath.Clean(abs) {
+		return errResult(fmt.Sprintf("这条对话属于工作目录 %s，请把 workspace 改成它", targetCwd))
 	}
 	task.Workspace = abs
 	task.NextRun = &next

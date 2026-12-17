@@ -1927,3 +1927,29 @@ func TestImageGenerationURLsDeriveFromChatBase(t *testing.T) {
 		}
 	}
 }
+
+// 权限档位拼错的值必须在 Apply 就拒绝，不能落盘成未知档位。
+func TestApplyRejectsUnknownPermissionMode(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"read_only", "DontAsk", "plan "} {
+		mode := bad
+		if _, err := s.Apply(Patch{PermissionMode: &mode}); err == nil || strings.TrimSpace(bad) == "plan " {
+			// "plan " 会被 TrimSpace 折成合法值；其余必须报错。
+			if bad != "plan " {
+				t.Fatalf("Apply(%q) 应报错", bad)
+			}
+		}
+	}
+	for _, good := range []string{"", "workspaceEdit", "readOnly", "acceptEdits", "bypassPermissions", "dontAsk"} {
+		mode := good
+		if _, err := s.Apply(Patch{PermissionMode: &mode}); err != nil {
+			t.Fatalf("Apply(%q) 应通过: %v", good, err)
+		}
+	}
+	if _, err := s.Apply(Patch{PermissionMode: &[]string{"nope"}[0]}); err == nil {
+		t.Fatal("未知档位应报错")
+	}
+}

@@ -585,6 +585,35 @@ var skipTags = map[string]bool{
 	"title": true,
 }
 
+// indexFoldASCII 在 doc[from:] 里做 ASCII 大小写不敏感的子串查找（needle 须小写）。
+// 不分配后缀拷贝，避免 HTML skip 标签闭合查找退化成二次方。
+func indexFoldASCII(doc string, from int, needle string) int {
+	if needle == "" {
+		return from
+	}
+	n, m := len(doc), len(needle)
+	for p := from; p+m <= n; p++ {
+		if doc[p] != needle[0] {
+			continue
+		}
+		ok := true
+		for j := 1; j < m; j++ {
+			c := doc[p+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != needle[j] {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return p
+		}
+	}
+	return -1
+}
+
 // htmlToText 把整页 HTML 变成可读文本，并尽量只留正文。
 //
 // 为什么不用 DOM：本项目零依赖，而 `golang.org/x/net/html` 是一个新依赖。这里用一个
@@ -656,17 +685,17 @@ func renderText(doc string) (string, []string) {
 
 		if skipTags[name] {
 			if !closing && !selfClosing {
-				closeTag := "</" + name
-				low := strings.ToLower(doc[i:])
-				k := strings.Index(low, closeTag)
-				if k < 0 {
+				// 不分配整段后缀：旧写法对 doc[i:] 每次 ToLower，一页里成千上万个
+				// <script></script> 会变成 O(n²) 拷贝/GC DoS（5MB 上限也能放大百倍）。
+				closeAt := indexFoldASCII(doc, i, "</"+strings.ToLower(name))
+				if closeAt < 0 {
 					break
 				}
-				g := strings.IndexByte(doc[i+k:], '>')
+				g := strings.IndexByte(doc[closeAt:], '>')
 				if g < 0 {
 					break
 				}
-				i += k + g + 1
+				i = closeAt + g + 1
 			}
 			continue
 		}

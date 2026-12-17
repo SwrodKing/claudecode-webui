@@ -460,21 +460,28 @@ func (s *Server) buildSchedule(req scheduleReq, prev *schedule.Task) (schedule.T
 	prevTargetChanged := prev == nil || prev.Target.Kind != target.Kind ||
 		prev.Target.ConversationID != target.ConversationID
 	convCwd := ""
-	if target.Kind == schedule.TargetConversation && prevTargetChanged {
+	if target.Kind == schedule.TargetConversation {
 		rec, ok := s.lookupConversation(target.ConversationID)
 		if !ok {
-			return task, http.StatusBadRequest, errors.New("找不到这条对话（可能已被删除）")
+			if prevTargetChanged {
+				return task, http.StatusBadRequest, errors.New("找不到这条对话（可能已被删除）")
+			}
+		} else {
+			if prevTargetChanged {
+				if rec.Deleted {
+					return task, http.StatusBadRequest, errors.New("这条对话已被删除")
+				}
+				if rec.Archived {
+					return task, http.StatusBadRequest, errors.New("这条对话已归档，恢复后才能接收任务")
+				}
+				if rec.SupersededBy != "" {
+					return task, http.StatusBadRequest, fmt.Errorf("这条对话已被 /clear 取代，请改选新对话 %s", rec.SupersededBy)
+				}
+			}
+			// 即使目标没变也要拿它的 cwd 做一致性校验：PATCH 只改 workspace 时
+			// 不能把任务存成和对话目录对不上（之后每轮投递都失败）。
+			convCwd = rec.Cwd
 		}
-		if rec.Deleted {
-			return task, http.StatusBadRequest, errors.New("这条对话已被删除")
-		}
-		if rec.Archived {
-			return task, http.StatusBadRequest, errors.New("这条对话已归档，恢复后才能接收任务")
-		}
-		if rec.SupersededBy != "" {
-			return task, http.StatusBadRequest, fmt.Errorf("这条对话已被 /clear 取代，请改选新对话 %s", rec.SupersededBy)
-		}
-		convCwd = rec.Cwd
 	}
 
 	cwd := strings.TrimSpace(req.Workspace)
