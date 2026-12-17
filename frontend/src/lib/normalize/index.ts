@@ -25,7 +25,7 @@ export { __resetIds, stripAnsi } from "./raw";
 export { textOfContent, imagesOfContent, isTurnResult, isTurnInit, commandsChanged, moreTurnsQueued } from "./content";
 export { settleStreaming } from "./stream";
 export { applySystem } from "./system";
-export { settleSubagents, seedMissingSubagents, subagentFrame, subagentFromResult } from "./task";
+export { settleSubagents, seedMissingSubagents, subagentFrame, forkedSkillSubagent, subagentFromResult } from "./task";
 export type { ApplyOptions } from "./assistant";
 export { appendUser, appendPromptEcho } from "./user";
 export {

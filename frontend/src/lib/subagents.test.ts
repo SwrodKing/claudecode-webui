@@ -15,7 +15,10 @@ import {
   subagentTypeLabel,
   type SubagentEntry,
 } from "./subagents";
+import { toolLabel } from "./tools";
 import type { Item, ToolItem } from "./model";
+
+const zh = (zhText: string) => zhText;
 
 function tool(over: Partial<ToolItem>): ToolItem {
   return {
@@ -219,6 +222,27 @@ describe("subagentProgressLine（行内进度）", () => {
     expect(subagentProgressLine({ taskId: "t", status: "running", summary: "   " })).toBeUndefined();
   });
 
+  // 用户报过：子代理列表那一行的摘要里工具名是裸英文（`Bash` / `Read`），
+  // 而主对话的步骤行都是「运行命令 / 读取」。组件把 `toolLabel` 传进来统一口径。
+  it("传入 labelTool 时工具名显示中文说法", () => {
+    expect(
+      subagentProgressLine(
+        { taskId: "t", status: "running", progressText: "Reading b.txt", progressTool: "Read" },
+        undefined,
+        undefined,
+        (name) => toolLabel(name, zh),
+      ),
+    ).toBe("读取 · Reading b.txt");
+    expect(
+      subagentProgressLine(
+        { taskId: "t", status: "running", progressText: "查资料", progressTool: "mcp__ccweb-web__web_fetch" },
+        undefined,
+        undefined,
+        (name) => toolLabel(name, zh),
+      ),
+    ).toBe("网页抓取 · 查资料");
+  });
+
   // **用户截图报过的「这一行卡着不动」**：`sub.description` 只在实时 `task_started`
   // 里才有，重进前端时那条帧早过去了——回放出来的卡片上 `description` 是空的，
   // 而 `progressText` 记的是 CLI 的回落值（`?? 派发描述`）。判据于是不成立，
@@ -264,6 +288,17 @@ describe("subagentLastAction（子代理自己最近一步）", () => {
 
   it("没有摘要时只给工具名，不返回空串", () => {
     expect(subagentLastAction([frame({ name: "Bash", input: {} })])).toBe("Bash");
+  });
+
+  it("传入 labelTool 时用中文工具名（与主流程一致）", () => {
+    const items: Item[] = [
+      frame({ name: "Bash", input: { command: "ls", description: "看看目录" } }),
+      frame({ name: "mcp__ccweb-web__web_fetch", input: { url: "https://example.com/news" } }),
+    ];
+    expect(subagentLastAction(items, (name) => toolLabel(name, zh))).toBe("网页抓取 · https://example.com/news");
+    expect(subagentLastAction([frame({ name: "Bash", input: { description: "看看目录" } })], (name) => toolLabel(name, zh))).toBe(
+      "运行命令 · 看看目录",
+    );
   });
 
   it("还没有工具调用 / 没有实时流时返回 undefined", () => {

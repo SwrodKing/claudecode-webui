@@ -3,6 +3,8 @@ import { canFrameUrl } from "../../lib/browserUrl";
 import { useT } from "../../lib/i18n";
 import { isPreviewableImage, resolveMedia } from "../../lib/markdownMedia";
 import { rawFileUrl } from "../../lib/runtime";
+import { parseFindingsValue, type FindingInfo } from "../../lib/cliTools";
+import { FindingsList } from "../tools/FindingsList";
 import { CodeBlock } from "./CodeBlock";
 import { IconChevronDown, IconChevronRight, IconImage } from "./Icons";
 
@@ -316,6 +318,7 @@ export function renderInline(
 
 export type Block =
   | { type: "code"; lang?: string; content: string }
+  | { type: "findings"; findings: FindingInfo[] }
   | { type: "heading"; level: number; text: string }
   | { type: "list"; ordered: boolean; items: { text: string; indent: number }[] }
   | { type: "quote"; text: string }
@@ -496,6 +499,13 @@ function renderBlock(
   collapsibleImages = false,
 ): ReactNode {
   switch (b.type) {
+    case "findings":
+      return (
+        <div key={key}>
+          <FindingsList findings={b.findings} />
+          {trailing && <span className="block">{trailing}</span>}
+        </div>
+      );
     case "code":
       return (
         // 代码块保留自己的横向滚动（缩进与对齐是代码的一部分，硬折会把 `if` 与
@@ -643,6 +653,38 @@ export function plainText(md: string): string {
 }
 
 /**
+ * 整段就是一个裸 JSON 对象 / 数组时取出来：findings 渲染卡片，其余按代码块。
+ *
+ * 模型经常无视「用 ```json 包起来」的要求直接吐一整段 JSON（实测 code-review 技能
+ * 的审查报告：子代理最终回答是 9.8KB 的 JSON 数组，一个围栏都没有）。没有围栏时
+ * 它会被 `parseBlocks` 当成普通段落 + 行内 `code` 摊在屏幕上：没有等宽、没有缩进、
+ * 长 JSON 在手机上折成一团。**只在整段内容都能 `JSON.parse` 且是对象/数组时**才
+ * 接管，带解释文字或半截流式内容照旧按正文渲染，不猜。
+ */
+function bareJsonValue(text: string): { value: unknown; source: string } | undefined {
+  const trimmed = text.trim();
+  if (trimmed.length < 2) return undefined;
+  const first = trimmed[0];
+  const last = trimmed[trimmed.length - 1];
+  if (!((first === "{" && last === "}") || (first === "[" && last === "]"))) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== "object") return undefined;
+    return { value: parsed, source: trimmed };
+  } catch {
+    return undefined;
+  }
+}
+
+/** 整段 JSON 是审查结论（findings 数组）时，把每条渲染成卡片而不是代码块。 */
+function findingsOfJson(text: string): FindingInfo[] | undefined {
+  const json = bareJsonValue(text);
+  if (!json) return undefined;
+  const info = parseFindingsValue(json.value);
+  return info && info.findings.length > 0 ? info.findings : undefined;
+}
+
+/**
  * 极简 Markdown：块级结构 + 行内标记，全部走 React 节点，不碰 dangerouslySetInnerHTML。
  *
  * `className` 加在根节点上，用来覆盖默认的正文排版（思考过程是次级阅读档的灰色小字，
@@ -675,8 +717,27 @@ export function Markdown({
   const blocks = useMemo(() => {
     const out: Block[] = [];
     for (const seg of splitFences(text)) {
-      if (seg.type === "code") out.push({ type: "code", lang: seg.lang, content: seg.content });
-      else out.push(...parseBlocks(seg.content));
+      if (seg.type === "code") {
+        // 模型把审查结论包进 ```json 时也按卡片渲染（和裸 JSON 一个口径）。
+        if (!seg.lang || seg.lang === "json" || seg.lang === "jsonc") {
+          const findings = findingsOfJson(seg.content);
+          if (findings) {
+            out.push({ type: "findings", findings });
+            continue;
+          }
+        }
+        out.push({ type: "code", lang: seg.lang, content: seg.content });
+        continue;
+      }
+      const json = bareJsonValue(seg.content);
+      if (json !== undefined) {
+        const findings = parseFindingsValue(json.value)?.findings;
+        // 空数组 / 普通 JSON 仍按代码块：只有真的是 findings 才换成卡片。
+        if (findings && findings.length > 0) out.push({ type: "findings", findings });
+        else out.push({ type: "code", lang: "json", content: json.source });
+      } else {
+        out.push(...parseBlocks(seg.content));
+      }
     }
     return out;
   }, [text]);

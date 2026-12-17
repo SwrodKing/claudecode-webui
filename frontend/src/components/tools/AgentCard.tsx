@@ -5,6 +5,7 @@ import type { SubagentInfo, ToolItem } from "../../lib/model";
 import { formatTokens } from "../../lib/usage";
 import { formatDuration } from "../../lib/elapsed";
 import { endedElapsed, subagentLastAction, subagentProgressLine, subagentStatusOf, subagentTokensUsed, subagentTypeLabel } from "../../lib/subagents";
+import { toolLabel } from "../../lib/tools";
 import { useT } from "../../lib/i18n";
 import { useAppStore } from "../../store/useAppStore";
 import { ToolImages } from "./ToolImages";
@@ -18,20 +19,19 @@ const tone: Record<SubagentInfo["status"], { className: string; tone: ToolStatus
 };
 
 /**
- * Agent（子代理）正文：用量、摘要、查看/停止、任务说明与结果。
+ * 子代理的状态区：用量 / 耗时 /「此刻在做什么」/ 查看对话 / 停止。
  *
- * 数据来源有两套，必须都认：
- *   - 实时：system/task_started|task_updated|task_notification 折进 subagent；
- *   - 回放：主转录里没有 task_* 行，只能从 tool_result 的 agentId / <usage> 里补。
+ * 抽出来是因为 `AgentCard` 与「挂着子代理的其它卡片」（典型是 `context: fork`
+ * 的技能那张 `Skill` 卡）都要显示同一份信息；`GenericCard` 直接复用它，别再抄一份
+ * 用法/按钮口径（两边各写一遍必然漂移）。
  */
-export function AgentBody({ item }: { item: ToolItem }) {
+export function AgentActivity({ item }: { item: ToolItem }) {
   const t = useT();
   const showSubagent = useAppStore((s) => s.showSubagent);
   const stopTask = useAppStore((s) => s.stopTask);
 
   const input = (item.input ?? {}) as Record<string, unknown>;
   const sub = item.subagent;
-  const prompt = sub?.prompt || text(input.prompt);
   // 状态只认 `subagent.status`，不看 `item.result`（后台子代理的 result 只是启动回执，
   // 见 `lib/subagents.subagentStatusOf`）。
   const status = subagentStatusOf(sub);
@@ -46,9 +46,9 @@ export function AgentBody({ item }: { item: ToolItem }) {
   const agentId = sub?.agentId ?? sub?.taskId;
   const liveAction = useAppStore((s) => {
     if (!agentId || !s.activeId) return undefined;
-    return subagentLastAction(s.subagentItems[s.activeId]?.[agentId]);
+    return subagentLastAction(s.subagentItems[s.activeId]?.[agentId], (name) => toolLabel(name, t));
   });
-  const progress = subagentProgressLine(sub, liveAction, text(input.description));
+  const progress = subagentProgressLine(sub, liveAction, text(input.description), (name) => toolLabel(name, t));
   // 重启后 CLI 的结束通知已经不在（只在 stdout 上），耗时只剩「转录里的收尾时刻 -
   // 启动时刻」。卡片和页头那个子代理列表用同一个口径（`endedElapsed`）。
   const elapsed = endedElapsed(usage, item.ts, sub?.endedAt);
@@ -98,6 +98,26 @@ export function AgentBody({ item }: { item: ToolItem }) {
           )}
         </div>
       )}
+    </>
+  );
+}
+
+/**
+ * Agent（子代理）正文：用量、摘要、查看/停止、任务说明与结果。
+ *
+ * 数据来源有两套，必须都认：
+ *   - 实时：system/task_started|task_updated|task_notification 折进 subagent；
+ *   - 回放：主转录里没有 task_* 行，只能从 tool_result 的 agentId / <usage> 里补。
+ */
+export function AgentBody({ item }: { item: ToolItem }) {
+  const t = useT();
+  const input = (item.input ?? {}) as Record<string, unknown>;
+  const sub = item.subagent;
+  const prompt = sub?.prompt || text(input.prompt);
+
+  return (
+    <>
+      <AgentActivity item={item} />
 
       <div className="space-y-2 px-3 pb-2.5">
         {prompt && (

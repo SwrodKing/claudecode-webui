@@ -253,9 +253,10 @@ describe("TopBar 子智能体", () => {
     });
     render(bar({ session: { id: "s1", cwd: "/w", state: "ready" }, subagents: running }));
     fireEvent.click(screen.getByLabelText("子智能体 1 个"));
-    expect(screen.getByText("web_fetch · https://example.com/news")).toBeInTheDocument();
+    // 工具名用与主流程一致的中文说法（`toolLabel`），不是裸的 `web_fetch` / `Bash`。
+    expect(screen.getByText("网页抓取 · https://example.com/news")).toBeInTheDocument();
     // 派发描述不是「在做什么」，不顶上去当进度。
-    expect(screen.queryByText("mcp__ccweb-web__web_fetch · 查找一篇新闻")).toBeNull();
+    expect(screen.queryByText("网页抓取 · 查找一篇新闻")).toBeNull();
   });
 
   it("列表左侧的状态标记：运行中转圈、完成绿点、被中断主题色、失败红点", () => {

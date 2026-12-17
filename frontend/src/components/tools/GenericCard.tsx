@@ -20,13 +20,17 @@ import { useMemo } from "react";
 import { IconWrench } from "../common/Icons";
 import type { ToolItem } from "../../lib/model";
 import { useLocale, useT } from "../../lib/i18n";
+import { findingsFromResultText } from "../../lib/cliTools";
 import { describeToolInput } from "../../lib/toolInput";
 import { toolCallTitle } from "../../lib/tools";
+import { Collapsible } from "../common/Collapsible";
 import { InputBody } from "../permission/InputBody";
 import { mcpToolIcon } from "./toolIcon";
 import { ToolImages } from "./ToolImages";
 import { ToolResultBlock } from "./McpBody";
 import { ToolShell } from "./ToolShell";
+import { AgentActivity } from "./AgentCard";
+import { FindingsList } from "./FindingsList";
 
 /** 兜底卡片的正文：入参按形状摊 + 结果块 + 图片。 */
 export function GenericBody({ item }: { item: ToolItem }) {
@@ -36,10 +40,29 @@ export function GenericBody({ item }: { item: ToolItem }) {
     () => describeToolInput(item.input, t, locale, { keepDescription: true }),
     [item.input, t, locale],
   );
+  // 审查类技能（context: fork）的结果是 JSON findings 数组：摊成代码块等于让手机
+  // 横向滚几十行 JSON；认出这一形状就按卡片渲染（与子代理面板里的 final report 同款）。
+  const findings = useMemo(
+    () => (item.name === "Skill" ? findingsFromResultText(item.result) : undefined),
+    [item.name, item.result],
+  );
   return (
     <div className="space-y-2 px-3 py-2.5">
       {parts.length > 0 && <InputBody parts={parts} tone="neutral" className="space-y-2" />}
-      {item.result !== undefined && <ToolResultBlock item={item} text={item.result} />}
+      {findings && findings.findings.length > 0 ? (
+        <Collapsible
+          title={item.isError ? t("失败原因", "Error") : t("结果", "Result")}
+          summary={t(`${findings.findings.length} 条发现`, `${findings.findings.length} findings`)}
+        >
+          {/* 展开后 10 条卡片能把整页撑得很长：限高 + 内部滚动（滚动槽用
+              `-mr-3 pr-3` 贴到 Collapsible 的右边框，见 styles.md 的长输出规则）。 */}
+          <div className="-mr-3 thin-scroll max-h-80 overflow-y-auto overflow-x-hidden pr-3">
+            <FindingsList findings={findings.findings} />
+          </div>
+        </Collapsible>
+      ) : (
+        item.result !== undefined && <ToolResultBlock item={item} text={item.result} />
+      )}
       <ToolImages item={item} />
     </div>
   );
@@ -66,6 +89,9 @@ export function GenericCard({ item }: { item: ToolItem }) {
       // MCP 调用只显示工具名（`web_fetch`），完整名字留在这里悬停可查。
       titleHint={item.name.startsWith("mcp__") ? item.name : undefined}
     >
+      {/* 挂着子代理的兜底卡（典型是 context: fork 的 Skill 调用）：也要有用量、
+          「查看对话」与停止入口，不能只在 `AgentCard` 里才有。 */}
+      {item.subagent && <AgentActivity item={item} />}
       <GenericBody item={item} />
     </ToolShell>
   );

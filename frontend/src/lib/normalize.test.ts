@@ -2176,6 +2176,104 @@ describe("子代理任务事件", () => {
       const out = settleSubagents(items, [{ agent_id: "a9", tool_use_id: "tu-bash", finished: false, total_tokens: 5 }]);
       expect((out[0] as Extract<Item, { kind: "tool" }>).subagent).toBeUndefined();
     });
+
+    // `context: fork` 的技能由 CLI 跑成真正的子代理（task_type local_agent），
+    // 但它的 meta.json 没有 toolUseId / description，主转录里也没有 Agent 调用；
+    // 唯一线索是 Skill 的 tool_result 上结构化 toolUseResult（status=forked + agentId）。
+    // 不认它的话刷新之后会多出一张「创建子智能体 子代理 已停止 · 00:00」的假卡。
+    it("Skill（forked execution）按 toolUseResult 挂回 Skill 卡片，不造假 Agent 卡", () => {
+      let items = applyCLI([], {
+        type: "assistant",
+        message: {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "call_skill", name: "Skill", input: { skill: "code-review" } }],
+        },
+      });
+      items = applyCLI(items, {
+        type: "user",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "call_skill",
+              content: 'Skill "code-review" completed (forked execution).\n\nResult:\n[]',
+            },
+          ],
+        },
+        toolUseResult: { success: true, commandName: "code-review", status: "forked", agentId: "a386" },
+      });
+      const card = items.find((it) => it.kind === "tool") as Extract<Item, { kind: "tool" }>;
+      expect(card.name).toBe("Skill");
+      expect(card.subagent).toMatchObject({
+        agentId: "a386",
+        taskId: "a386",
+        status: "completed",
+        taskType: "local_agent",
+        description: "/code-review",
+      });
+      // 页头「子智能体 N」也认得它（taskType=local_agent）。
+      expect(subagentsOnly(items).map((e) => e.agentId)).toEqual(["a386"]);
+      // 后端随转录下发的 state 继续补用量/耗时，不会把 Skill 卡冒名顶替成别的。
+      const settled = settleSubagents(items, [
+        { agent_id: "a386", tool_use_id: "call_skill", description: "/code-review", finished: true, total_tokens: 23_177_402, ended_at: 1_700_000_000_000 },
+      ]);
+      const after = settled.find((it) => it.kind === "tool") as Extract<Item, { kind: "tool" }>;
+      expect(after.subagent?.agentId).toBe("a386");
+      expect(after.subagent?.usage?.consumedTokens).toBe(23_177_402);
+    });
+
+    // 刷新时 forked skill 还在跑：主转录里只有 Skill 的 tool_use、没有 tool_result，
+    // 后端用会话的 liveTasks 把 tool_use_id / description 补上了，这里要把它挂回
+    // Skill 卡（而不是 seed 出一张占位 Agent 卡）。
+    it("运行中的 forked skill：按 tool_use_id 把身份/进度补到 Skill 卡上", () => {
+      const items = applyCLI([], {
+        type: "assistant",
+        message: {
+          role: "assistant",
+          content: [{ type: "tool_use", id: "call_skill", name: "Skill", input: { skill: "code-review" } }],
+        },
+      });
+      const out = settleSubagents(items, [
+        { agent_id: "a386", tool_use_id: "call_skill", description: "/code-review", finished: false, total_tokens: 123_456 },
+      ]);
+      const card = out.find((it) => it.kind === "tool") as Extract<Item, { kind: "tool" }>;
+      expect(card.subagent).toMatchObject({
+        agentId: "a386",
+        taskId: "a386",
+        status: "running",
+        taskType: "local_agent",
+        description: "/code-review",
+      });
+      expect(card.subagent?.usage?.consumedTokens).toBe(123_456);
+      expect(subagentsOnly(out).map((e) => e.label)).toEqual(["/code-review"]);
+    });
+
+    // 完整回放路径：state 带 tool_use_id 时 seedMissingSubagents 不能再补一张占位卡。
+    it("itemsFromTranscript 回放 forked skill 不产生占位卡", () => {
+      const out = itemsFromTranscript(
+        {
+          lines: [
+            {
+              type: "assistant",
+              message: {
+                role: "assistant",
+                content: [{ type: "tool_use", id: "call_skill", name: "Skill", input: { skill: "code-review" } }],
+              },
+            },
+          ],
+          rows: [0],
+          subagents: [
+            { agent_id: "a386", tool_use_id: "call_skill", description: "/code-review", finished: false, total_tokens: 4200 },
+          ],
+        } as never,
+        true,
+      );
+      const cards = out.filter((it) => it.kind === "tool") as Extract<Item, { kind: "tool" }>[];
+      expect(cards.map((c) => c.name)).toEqual(["Skill"]);
+      expect(cards[0].placeholder).toBeUndefined();
+      expect(cards[0].subagent).toMatchObject({ agentId: "a386", status: "running", description: "/code-review" });
+    });
   });
 });
 

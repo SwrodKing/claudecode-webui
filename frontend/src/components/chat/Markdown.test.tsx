@@ -42,6 +42,46 @@ describe("Markdown", () => {
     const { container } = render(<Markdown text={"第一段\n\n第二段"} />);
     expect(container.querySelectorAll("p")).toHaveLength(2);
   });
+
+  // 模型常无视「用 ```json 包起来」直接吐整段 JSON（code-review 子代理的审查报告
+  // 实测就是这样）：按普通段落渲染会在手机上折成一团、也没有等宽。
+  it("整段裸 JSON 按代码块渲染", () => {
+    const { container } = render(<Markdown text={'[\n  {\n    "file": "a.ts",\n    "line": 1\n  }\n]'} />);
+    expect(container.querySelector("pre code")?.textContent).toContain('"file": "a.ts"');
+    expect(container.querySelector("p")).toBeNull();
+  });
+
+  it("带说明文字的 JSON / 非法 JSON 仍按正文渲染", () => {
+    const withProse = render(<Markdown text={'结果如下：\n[1, 2, 3]'} />);
+    expect(withProse.container.querySelector("pre")).toBeNull();
+    expect(withProse.container.textContent).toContain("[1, 2, 3]");
+    const broken = render(<Markdown text={'[\n  {"a": 1}'} />);
+    expect(broken.container.querySelector("pre")).toBeNull();
+  });
+
+  // 审查结论（findings 数组）是结构化数据：摊成代码块在手机上要横向滚，拆成
+  // 卡片（严重度 + 文件路径 + 摘要 + 触发场景）才读得完。
+  it("审查结论 JSON（裸 JSON 或 ```json）渲染成卡片而不是代码块", () => {
+    const findings = [
+      {
+        file: "frontend/src/a.tsx",
+        line: 192,
+        summary: "点击行会打开错文件的 diff",
+        failure_scenario: "列表过滤后下标错位 → 打开别的文件",
+        severity: "important",
+      },
+    ];
+    for (const text of [JSON.stringify(findings), "```json\n" + JSON.stringify(findings) + "\n```"]) {
+      const { container, unmount } = render(<Markdown text={text} />);
+      expect(container.querySelector("pre")).toBeNull();
+      expect(screen.getByText("重要")).toBeInTheDocument();
+      expect(screen.getByText("点击行会打开错文件的 diff")).toBeInTheDocument();
+      expect(screen.getByText("frontend/src/a.tsx")).toBeInTheDocument();
+      expect(screen.getByText(":192")).toBeInTheDocument();
+      expect(screen.getByText("触发场景")).toBeInTheDocument();
+      unmount();
+    }
+  });
 });
 
 describe("Markdown 块级结构", () => {

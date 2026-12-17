@@ -1393,6 +1393,9 @@ func (s *Server) handleHistoryTranscript(w http.ResponseWriter, r *http.Request)
 		writeErr(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// 运行中的子代理（尤其是 context: fork 的技能）在磁盘上还没有 tool_use_id，
+	// 用会话的实时任务表补上——否则刷新时前端会把它补成一张假的占位卡。
+	tr.Subagents = s.withLiveSubagents(id, tr.Subagents)
 	// session_stats 与 transcript 分开来自对话元数据：转录用的是 claude 的 jsonl，
 	// 不含首字时间，decode 统计只能由后端在实时流上量并落盘。
 	writeJSON(w, struct {

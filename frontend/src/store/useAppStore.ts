@@ -1455,7 +1455,7 @@ async function persistUsage(id: string, usage: UsageSnapshot): Promise<void> {
  *
  * 失败静默：估算值仍在界面上，只是没那么准；下次回合结束 / 打开对话会再试一次。
  */
-async function refreshSubagentUsage(id: string): Promise<void> {
+export async function refreshSubagentUsage(id: string): Promise<void> {
   let states: SubagentState[] | undefined;
   try {
     const res = await apiFetch<{ subagents?: SubagentState[] }>(

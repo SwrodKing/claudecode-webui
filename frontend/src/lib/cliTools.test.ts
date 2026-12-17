@@ -5,6 +5,8 @@ import {
   cronDeleteIdOf,
   cronListOf,
   findingsOf,
+  findingsFromResultText,
+  parseFindingsValue,
   monitorOf,
   sendMessageOf,
   taskStopOf,
@@ -508,5 +510,54 @@ describe("findingsOf", () => {
     );
     expect(out.findings[0]?.severity).toBeUndefined();
     expect(out.findings[0]?.verdict).toBeUndefined();
+  });
+});
+
+describe("findingsFromResultText / parseFindingsValue", () => {
+  const payload = [
+    {
+      file: "frontend/src/a.tsx",
+      line: 192,
+      summary: "点击行会打开错文件的 diff",
+      failure_scenario: "列表过滤后下标错位 → 打开别的文件",
+      severity: "important",
+    },
+    {
+      file: "backend/internal/b.go",
+      line: 70,
+      summary: "二进制改动被漏掉",
+      failure_scenario: "覆盖 assets/model.bin → 不报告改动",
+      severity: "pre_existing",
+    },
+  ];
+
+  it("裸 JSON 数组与对象形态都能认出 findings", () => {
+    const arr = parseFindingsValue(payload);
+    expect(arr?.findings).toHaveLength(2);
+    expect(arr?.count).toBe(2);
+    expect(arr?.findings[0]).toMatchObject({ file: "frontend/src/a.tsx", line: 192, severity: "important" });
+    const wrapped = parseFindingsValue({ level: "high", findings: payload });
+    expect(wrapped?.level).toBe("high");
+    expect(wrapped?.findings).toHaveLength(2);
+  });
+
+  it("普通 JSON 数组 / 缺必填字段的不当成 findings", () => {
+    expect(parseFindingsValue([{ file: "a.ts" }])).toBeUndefined();
+    expect(parseFindingsValue([1, 2, 3])).toBeUndefined();
+    expect(parseFindingsValue([{ summary: "只有摘要" }])).toBeUndefined();
+    expect(parseFindingsValue({ foo: "bar" })).toBeUndefined();
+    expect(parseFindingsValue([])).toBeUndefined();
+  });
+
+  it("接受裸 JSON、```json 围栏与 Skill 结果的 Result: 包装", () => {
+    const raw = JSON.stringify(payload);
+    expect(findingsFromResultText(raw)?.findings).toHaveLength(2);
+    expect(findingsFromResultText("```json\n" + raw + "\n```")?.findings).toHaveLength(2);
+    expect(
+      findingsFromResultText(`Skill "code-review" completed (forked execution).\n\nResult:\n${raw}`)?.findings,
+    ).toHaveLength(2);
+    // 普通文本 / 非 findings JSON 不认。
+    expect(findingsFromResultText("审查完成，共 2 条")).toBeUndefined();
+    expect(findingsFromResultText("Result:\n{\"a\":1}")).toBeUndefined();
   });
 });

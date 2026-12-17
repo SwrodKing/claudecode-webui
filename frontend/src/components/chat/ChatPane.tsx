@@ -38,6 +38,7 @@ import { runningTool } from "../../lib/process";
 import { formatTokens, type UsageSnapshot } from "../../lib/usage";
 import { draftKeyFor } from "../../lib/drafts";
 import { useBusyEnter } from "../../lib/busyEnter";
+import { useSubagentUsagePoll } from "../../lib/useSubagentUsagePoll";
 import { linkOpen, opensInBrowserTab } from "../../lib/linkOpen";
 import { MarkdownLinkContext, MarkdownMediaContext, type MarkdownMedia } from "../common/Markdown";
 import { ImageLightbox } from "./ImageLightbox";
@@ -99,6 +100,18 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
    * 每次都是一个新引用，`useMemo` 与 zustand 的相等判定双双失效。
    */
   const itemList = useAppStore((s) => (s.activeId ? s.items[s.activeId] : undefined)) ?? EMPTY_ITEMS;
+  /**
+   * 当前这条对话里有没有还在跑的子代理。
+   *
+   * 用来驱动子代理累计用量的定时补刷（见 `useSubagentUsagePoll`）：`context: fork`
+   * 的技能子代理没有 `task_progress`、转发帧也没有 usage，不轮询的话运行期间那一栏
+   * 永远没有数字，要等主回合结束 / 刷新之后才跳出来。
+   */
+  const hasRunningSubagent = useMemo(
+    () => itemList.some((it) => it.kind === "tool" && it.subagent?.status === "running"),
+    [itemList],
+  );
+  useSubagentUsagePoll(activeId, hasRunningSubagent);
   /**
    * **整份**轮清单（与分页窗口无关）：底栏「N 轮」按它算。
    *

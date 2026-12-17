@@ -1358,14 +1358,27 @@ func LoadTranscriptPage(projectsDir, id string, opts ScanOptions) (Transcript, e
 // `finished` / 用量仍以转录为准（那份更完整）。没有转录目录的：按启动失败处理。
 func mergeAgentCalls(states []SubagentState, calls []agentCallRef, outcomes map[string]agentOutcome) []SubagentState {
 	byTool := make(map[string]int, len(states))
+	byAgent := make(map[string]int, len(states))
 	for i := range states {
 		states[i].AgentCall = true
 		if states[i].ToolUseID != "" {
 			byTool[states[i].ToolUseID] = i
 		}
+		if states[i].AgentID != "" {
+			byAgent[states[i].AgentID] = i
+		}
 	}
 	for _, c := range calls {
-		if i, ok := byTool[c.toolUseID]; ok {
+		i, ok := byTool[c.toolUseID]
+		if !ok && c.agentID != "" {
+			// forked skill 的 meta.json 没有 toolUseId；靠 tool_result 的 agentId 认领。
+			i, ok = byAgent[c.agentID]
+		}
+		if ok {
+			if states[i].ToolUseID == "" && c.toolUseID != "" {
+				states[i].ToolUseID = c.toolUseID
+				byTool[c.toolUseID] = i
+			}
 			if states[i].Description == "" {
 				states[i].Description = c.description
 			}
@@ -1374,8 +1387,29 @@ func mergeAgentCalls(states []SubagentState, calls []agentCallRef, outcomes map[
 			}
 			continue
 		}
-		// 没有转录目录 = 这次调用根本没起来。**没有 agentId**（CLI 没给），
-		// 前端靠 tool_use_id 认领卡片。
+		// 没有转录目录：普通的 Agent 调用 = 根本没起来（并发上限等），按失败处理；
+		// forked skill 是另一回事——CLI 跑了，只是转录文件不在（可能被清理），
+		// 不能造一条失败卡。
+		if c.forkedSkill {
+			finished := true
+			if o, ok := outcomes[c.agentID]; ok && o.status == "running" {
+				finished = false
+			}
+			states = append(states, SubagentState{
+				AgentID:     c.agentID,
+				ToolUseID:   c.toolUseID,
+				Description: c.description,
+				Finished:    finished,
+				AgentCall:   true,
+				StartedAt:   c.startedAt,
+			})
+			byAgent[c.agentID] = len(states) - 1
+			if c.toolUseID != "" {
+				byTool[c.toolUseID] = len(states) - 1
+			}
+			continue
+		}
+		// **没有 agentId**（CLI 没给），前端靠 tool_use_id 认领卡片。
 		states = append(states, SubagentState{
 			ToolUseID:   c.toolUseID,
 			Description: c.description,
@@ -1393,7 +1427,7 @@ func mergeAgentCalls(states []SubagentState, calls []agentCallRef, outcomes map[
 	if len(outcomes) == 0 {
 		return states
 	}
-	byAgent := make(map[string]int, len(states))
+	byAgent = make(map[string]int, len(states))
 	byToolID := make(map[string]int, len(states))
 	for i := range states {
 		if states[i].AgentID != "" {

@@ -21,7 +21,7 @@ import { imagesOfContent, textOfContent } from "./content";
 
 import { type Raw, asRecord, nextId, seqOf } from "./raw";
 
-import { applyTaskNotification, isAgentTool, subagentFromResult } from "./task";
+import { applyTaskNotification, forkedSkillSubagent, isAgentTool, subagentFromResult } from "./task";
 
 /**
  * 文本类附件在转录里的两种形态（见 `protocol.UserMessageWith`）：
@@ -154,8 +154,13 @@ export function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions 
         if (it.kind !== "tool" || it.toolUseId !== toolUseId) return it;
         // Agent 工具的最终报告里带着 agentId 与 <usage>：回放历史时没有 task 事件，
         // 靠它把卡片补成「已完成 + 用量 + 可查看对话」。
-        const sub =
-          isAgentTool(it.name) ? subagentFromResult(text, isError) : undefined;
+        // `Skill`（context: fork）同理：结构化 toolUseResult 里有 status=forked 与
+        // agentId，不认它就会在刷新后丢掉子代理身份、再补出一张假 Agent 卡。
+        const sub = isAgentTool(it.name)
+          ? subagentFromResult(text, isError)
+          : it.name === "Skill"
+            ? forkedSkillSubagent(structured, text, isError, it.input)
+            : undefined;
         const subagent: SubagentInfo | undefined = sub
           ? {
               taskId: it.subagent?.taskId ?? sub.agentId ?? "",

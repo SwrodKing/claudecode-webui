@@ -101,5 +101,65 @@ func (s *Server) handleSubagentUsage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	states = s.withLiveSubagents(id, states)
 	writeJSON(w, map[string]any{"subagents": states})
+}
+
+// withLiveSubagents 用运行中会话的实时任务表补齐子代理状态。
+//
+// 为什么不能只靠 `subagents/` 目录：`context: fork` 的技能由 CLI 跑成一个真正的
+// `local_agent` 子代理（task_started 的 tool_use_id 就是那次 Skill 调用），但它的
+// meta.json **不带 toolUseId / description**，主转录在跑完前也没有 tool_result。
+// 中途刷新页面时，磁盘上没有任何东西能把 `agent-<id>.jsonl` 对回那张 `Skill`
+// 卡片——前端的 `seedMissingSubagents` 于是补出一张「创建子智能体 子代理」的假卡。
+// 会话进程还在跑时，`LiveTasks()` 里一直有 task_id ↔ tool_use_id / description
+// （`noteTaskEvent` 记的），这是那一刻唯一的身份来源。
+//
+// 只收 `task_type == "local_agent"`：后台命令 / MCP 调用不是子代理，不能混进
+// `subagents[]`（前端 `settleSubagents` 会把它们当成能「查看对话」的子代理）。
+func (s *Server) withLiveSubagents(id string, states []history.SubagentState) []history.SubagentState {
+	if s.d.Manager == nil {
+		return states
+	}
+	sess, ok := s.d.Manager.Get(id)
+	if !ok {
+		return states
+	}
+	for _, t := range sess.LiveTasks() {
+		if t.TaskType != "local_agent" {
+			continue
+		}
+		idx := -1
+		for i := range states {
+			if states[i].AgentID == t.TaskID || (t.ToolUseID != "" && states[i].ToolUseID == t.ToolUseID) {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			states = append(states, history.SubagentState{
+				AgentID:     t.TaskID,
+				ToolUseID:   t.ToolUseID,
+				Description: t.Description,
+				Finished:    false,
+				AgentCall:   true,
+				Status:      "running",
+			})
+			continue
+		}
+		if states[idx].ToolUseID == "" {
+			states[idx].ToolUseID = t.ToolUseID
+		}
+		if states[idx].Description == "" {
+			states[idx].Description = t.Description
+		}
+		states[idx].AgentCall = true
+		// 只在磁盘那份还没给结论时标 running：避免极短的竞态里把已经写好的
+		// completed 覆盖回 running（task_notification 与转录落盘不是同一时刻）。
+		if states[idx].Status == "" {
+			states[idx].Status = "running"
+			states[idx].Finished = false
+		}
+	}
+	return states
 }

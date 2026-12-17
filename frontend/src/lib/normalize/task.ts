@@ -276,6 +276,7 @@ export function settleSubagents(
     | ReadonlyArray<{
         agent_id: string;
         tool_use_id?: string;
+        description?: string;
         finished: boolean;
         tokens?: number;
         total_tokens?: number;
@@ -297,10 +298,12 @@ export function settleSubagents(
   let changed = false;
   const out = items.map((it) => {
     if (it.kind !== "tool") return it;
-    // 卡片上还没有 `subagent` 时，只有**确实是 Agent 调用**的那些才该补：
+    // 卡片上还没有 `subagent` 时，只有**确实是子代理调用**的那些才该补：
     // `states` 是按子代理转录枚举的，凭 `tool_use_id` 认领一张普通的 Bash 卡
     // 等于给后台命令凭空造一个「子代理」（见 `isTaskCall` / `subagentEntries`）。
-    if (!it.subagent && !isAgentTool(it.name)) return it;
+    // `Skill` 也要认：`context: fork` 的技能由 CLI 跑成一个真正的子代理，它的
+    // `task_started.tool_use_id` 就是那次 Skill 调用的 id（见 `forkedSkillSubagent`）。
+    if (!it.subagent && !isAgentTool(it.name) && it.name !== "Skill") return it;
     const sub: SubagentInfo = it.subagent ?? { taskId: "", status: "running" };
     const state =
       (sub.agentId !== undefined ? byAgent.get(sub.agentId) : undefined) ??
@@ -312,6 +315,10 @@ export function settleSubagents(
     // 在 claude 那边是同一个值（`task_id 就是 agentId`，见 AGENTS 4.8）。
     if (!next.agentId && state.agent_id) next = { ...next, agentId: state.agent_id };
     if (!next.taskId && state.agent_id) next = { ...next, taskId: state.agent_id };
+    if (!next.description && state.description) next = { ...next, description: state.description };
+    // forked skill 的子代理没有 `task_started` 可回放（转录里没有 system 行），
+    // 补上 `local_agent` 才能被页头列表 / 轨迹 / 后台操作分流认出是子代理。
+    if (!next.taskType && it.name === "Skill") next = { ...next, taskType: "local_agent" };
     // **启动失败的不算「已停止」**：`failed` 是「它根本没跑起来」，而 `stopped` 是
     // 「跑过、被中断」。两者在界面上一个是红点、一个是主题色点，不能混。
     // （`state.failed` 由后端从主转录的 Agent 调用里补出来，见 history.mergeAgentCalls。）
@@ -350,12 +357,17 @@ export function settleSubagents(
       // 累计消耗只增不减：实时估算是按进度帧逐条累加的，后端扫转录时磁盘可能还差
       // 刚结束的那一次请求没落盘；直接覆盖会让数字回缩（用户报的「刷新后变少」）。
       // 后端那份更全时照常抬上去（实时估算数不到纯思考请求）。
-      patch.consumedTokens = Math.max(usage?.consumedTokens ?? 0, state.total_tokens);
+      const consumed = Math.max(usage?.consumedTokens ?? 0, state.total_tokens);
+      // 数值没变就不写：运行期间定时轮询每 4 秒拉一次，无条件换对象会让整页跟着
+      // 重渲染（`refreshSubagentUsage` 按 `next === cur` 决定是否 setState）。
+      if (consumed !== usage?.consumedTokens) patch.consumedTokens = consumed;
     }
     if (Object.keys(patch).length > 0) {
       next = { ...next, usage: { totalTokens: 0, ...usage, ...patch } };
     }
-    if (state.ended_at !== undefined && state.ended_at > 0) next = { ...next, endedAt: state.ended_at };
+    if (state.ended_at !== undefined && state.ended_at > 0 && next.endedAt !== state.ended_at) {
+      next = { ...next, endedAt: state.ended_at };
+    }
     if (next === sub) return it;
     changed = true;
     return { ...it, subagent: next };
@@ -783,6 +795,43 @@ const SUBAGENT_USAGE_RE =
  */
 export function isAgentTool(name: string): boolean {
   return name === "Agent" || name === "Task";
+}
+
+/**
+ * `Skill`（`context: fork`）的 tool_result → 子代理身份。
+ *
+ * CLI 2.1.351+ 对 forked 技能回的结构化 `toolUseResult`：
+ * `{ status: "forked", agentId: "a386…", commandName: "code-review", success: true }`。
+ * 它是磁盘上唯一能把 `subagents/agent-<agentId>.jsonl` 挂回这张 `Skill` 卡片的线索
+ * （它的 meta.json 没有 toolUseId / description，主转录里也没有 Agent 调用）。
+ *
+ * 不认它的话，刷新之后 `Skill` 卡上没有 `subagent`：页头列表里只剩一张由
+ * `seedMissingSubagents` 补出来的假「创建子智能体 子代理」卡（位置在时间轴最底、
+ * 状态「已停止」、耗时 00:00）。
+ */
+export function forkedSkillSubagent(
+  structured: unknown,
+  text: string,
+  isError: boolean,
+  input?: unknown,
+): Partial<SubagentInfo> | undefined {
+  const rec = asRecord(structured);
+  if (!rec || str(rec.status) !== "forked") return undefined;
+  const agentId = str(rec.agentId);
+  if (!agentId) return undefined;
+  const inp = asRecord(input) ?? {};
+  const command = str(rec.commandName) || str(inp.skill) || str(inp.command);
+  const description = command ? `/${command.replace(/^\/+/, "")}` : undefined;
+  const background = /running in the background/i.test(text);
+  const status: SubagentInfo["status"] = isError || rec.success === false ? "failed" : background ? "running" : "completed";
+  return {
+    agentId,
+    taskId: agentId,
+    taskType: "local_agent",
+    status,
+    ...(description ? { description } : {}),
+    ...(background ? { background: true } : {}),
+  };
 }
 
 /**

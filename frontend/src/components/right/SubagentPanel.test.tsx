@@ -3,6 +3,7 @@ import { render, screen } from "@testing-library/react";
 import { SubagentPanel } from "./SubagentPanel";
 import type { Item } from "../../lib/model";
 import { useAppStore } from "../../store/useAppStore";
+import { apiFetch } from "../../lib/runtime";
 
 // 面板只做「拼条目 + 交给 MessageList」，转录接口与消息渲染都打桩。
 vi.mock("../../lib/runtime", () => ({
@@ -122,5 +123,45 @@ describe("SubagentPanel 的运行状态取自子代理自己", () => {
     render(<SubagentPanel sessionId="s1" agentId="a1" />);
     const box = await screen.findByText("你负责审查后端");
     expect(box.parentElement?.dataset.running).toBe("false");
+  });
+});
+
+// 手机窄屏上右栏是贴着屏幕底边的抽屉；不留安全区的话最后一条内容 /「加载更多」
+// 会被 iPhone 的 Home Indicator 压住。值走 `--ccweb-safe-bottom`（平板以上清零）。
+describe("SubagentPanel 移动端底部安全区", () => {
+  it("根节点留出 --ccweb-safe-bottom", async () => {
+    const { container } = render(<SubagentPanel sessionId="s1" agentId="a1" />);
+    await screen.findByText("你负责审查后端");
+    expect(container.firstElementChild?.className).toContain("pb-[calc(var(--ccweb-safe-bottom)+8px)]");
+  });
+});
+
+// forked skill 的 meta.json 没有 description；卡片上的展示名在消息流里（`/code-review`），
+// 标题不能退化成一行 agentId。
+describe("SubagentPanel 标题回落", () => {
+  it("meta 没有 description 时用主消息流里子代理卡片的标签", async () => {
+    vi.mocked(apiFetch).mockResolvedValueOnce({
+      lines: [{ type: "user", isSidechain: true, message: { role: "user", content: "审查代码" } }],
+      meta: { agentType: "general-purpose", spawnDepth: 1 },
+    });
+    const card: Item = {
+      id: "t1",
+      seq: 0,
+      ts: 0,
+      kind: "tool",
+      toolUseId: "call_skill",
+      name: "Skill",
+      input: { skill: "code-review" },
+      subagent: {
+        taskId: "a1",
+        agentId: "a1",
+        status: "completed",
+        taskType: "local_agent",
+        description: "/code-review",
+      },
+    };
+    useAppStore.setState({ items: { s1: [card] }, subagentItems: {} });
+    render(<SubagentPanel sessionId="s1" agentId="a1" />);
+    expect(await screen.findByText("/code-review")).toBeInTheDocument();
   });
 });

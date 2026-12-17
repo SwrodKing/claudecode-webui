@@ -146,11 +146,30 @@ type agentCalls struct {
 	// 后到的覆盖先到的：同一个子代理可以失败一次、被 `SendMessage` 续上之后再成功
 	// （实测 a543aa… 08:01 failed → 08:06 completed），两条通知都要认，最后一条才算。
 	outcomes map[string]agentOutcome
+	// skillCalls 缓存 `Skill` 工具的 tool_use（id → 技能名与发起时刻）。
+	//
+	// `context: fork` 的技能由 CLI 跑成一个真正的子代理（`task_type: local_agent`）
+	// 并把转录写进 `subagents/agent-<id>.jsonl`，但它的 **meta.json 不带 toolUseId /
+	// description**，主转录里也没有 Agent 工具调用——能把 `agentId` 对回那张 `Skill`
+	// 卡片的唯一线索是 tool_result 上的 `toolUseResult`（`status: "forked"`,
+	// `agentId`）。先记下 tool_use，等 tool_result 来时按 `tool_use_id` 认领。
+	skillCalls map[string]skillCallRef
+}
+
+type skillCallRef struct {
+	skill     string
+	startedAt int64
 }
 
 type agentCallRef struct {
 	toolUseID   string
 	description string
+	// agentID 只有 forked skill 才有：tool_result 的 `toolUseResult` 直接给了
+	// agentId（= task_id），而 meta.json 里没有 tool_use_id，匹配只能靠它。
+	agentID string
+	// forkedSkill 表示这是 `Skill`（context: fork）跑出来的子代理。没有转录目录时
+	// 不能按「启动失败」造一条失败卡——CLI 明明跑完了，只是转录文件不在。
+	forkedSkill bool
 	// startedAt 是那条 `tool_use` 所在行的时刻（unix 毫秒）。
 	//
 	// 前端的占位卡以前拿「这一页最后一行」当发起时刻，于是运行时长算成 0 秒
@@ -173,6 +192,11 @@ func (a *agentCalls) observe(line []byte) {
 	if bytes.Contains(line, []byte("<task-notification>")) {
 		a.observeNotification(line)
 	}
+	// forked skill 的 tool_result：结构化字段 `toolUseResult` 带着 status/agentId。
+	// 粗筛只认这个键名，绝大多数行（tool_result 的普通回包）不触发解码。
+	if bytes.Contains(line, []byte(`"toolUseResult"`)) || bytes.Contains(line, []byte(`"tool_use_result"`)) {
+		a.observeToolResult(line)
+	}
 	if !bytes.Contains(line, []byte(`"tool_use"`)) {
 		return
 	}
@@ -186,6 +210,8 @@ func (a *agentCalls) observe(line []byte) {
 				ID    string `json:"id"`
 				Input struct {
 					Description string `json:"description"`
+					Skill       string `json:"skill"`
+					Command     string `json:"command"`
 				} `json:"input"`
 			} `json:"content"`
 		} `json:"message"`
@@ -198,15 +224,118 @@ func (a *agentCalls) observe(line []byte) {
 		at = ts.UnixMilli()
 	}
 	for _, b := range probe.Message.Content {
-		if b.Type != "tool_use" || (b.Name != "Agent" && b.Name != "Task") {
+		if b.Type != "tool_use" {
 			continue
 		}
-		a.calls = append(a.calls, agentCallRef{
-			toolUseID:   b.ID,
-			description: b.Input.Description,
-			startedAt:   at,
-		})
+		switch b.Name {
+		case "Agent", "Task":
+			a.calls = append(a.calls, agentCallRef{
+				toolUseID:   b.ID,
+				description: b.Input.Description,
+				startedAt:   at,
+			})
+		case "Skill":
+			if a.skillCalls == nil {
+				a.skillCalls = make(map[string]skillCallRef)
+			}
+			name := b.Input.Skill
+			if name == "" {
+				name = b.Input.Command
+			}
+			a.skillCalls[b.ID] = skillCallRef{skill: name, startedAt: at}
+		}
 	}
+}
+
+// observeToolResult 从 tool_result 的结构化 `toolUseResult` 里认出 forked skill 子代理。
+//
+// CLI 2.1.351+ 对 `context: fork` 的技能会回一条：
+//
+//	{"status":"forked","agentId":"a386…","commandName":"code-review","success":true}
+//
+// 它不写 meta.json 的 toolUseId/description，主转录里也没有 Agent 调用，所以这是
+// 唯一能把 `subagents/agent-<agentId>.jsonl` 挂回 `Skill` 卡片的线索。漏掉它的
+// 表现是：刷新之后那张卡片没有子代理信息，`seedMissingSubagents` 又补出一张
+// 假 Agent 卡（标题「创建子智能体 子代理」、状态「已停止」、耗时 00:00）。
+func (a *agentCalls) observeToolResult(line []byte) {
+	var probe struct {
+		Type             string          `json:"type"`
+		Timestamp        string          `json:"timestamp"`
+		ToolUseResult    json.RawMessage `json:"toolUseResult"`
+		ToolUseResultAlt json.RawMessage `json:"tool_use_result"`
+		Message          struct {
+			Content []struct {
+				Type      string          `json:"type"`
+				ToolUseID string          `json:"tool_use_id"`
+				IsError   bool            `json:"is_error"`
+				Content   json.RawMessage `json:"content"`
+			} `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(line, &probe) != nil || probe.Type != "user" {
+		return
+	}
+	raw := probe.ToolUseResult
+	if len(raw) == 0 {
+		raw = probe.ToolUseResultAlt
+	}
+	if len(raw) == 0 {
+		return
+	}
+	var res struct {
+		Status      string `json:"status"`
+		AgentID     string `json:"agentId"`
+		CommandName string `json:"commandName"`
+		Success     *bool  `json:"success"`
+	}
+	if json.Unmarshal(raw, &res) != nil || res.Status != "forked" || res.AgentID == "" {
+		return
+	}
+	toolUseID := ""
+	isError := false
+	resultText := ""
+	for _, b := range probe.Message.Content {
+		if b.Type == "tool_result" {
+			toolUseID = b.ToolUseID
+			isError = b.IsError
+			resultText = extractText(b.Content)
+			break
+		}
+	}
+	call := a.skillCalls[toolUseID]
+	startedAt := call.startedAt
+	if startedAt == 0 {
+		if ts, err := time.Parse(time.RFC3339Nano, probe.Timestamp); err == nil {
+			startedAt = ts.UnixMilli()
+		}
+	}
+	name := res.CommandName
+	if name == "" {
+		name = call.skill
+	}
+	description := ""
+	if name != "" {
+		description = "/" + strings.TrimPrefix(name, "/")
+	}
+	// 状态：失败优先；后台启动（fork 默认后台）只是「已启动」，不是完成；
+	// 其余（前台 fork 完成才回 tool_result）记 completed。
+	status := "completed"
+	if isError || (res.Success != nil && !*res.Success) {
+		status = "failed"
+	} else if strings.Contains(strings.ToLower(resultText), "running in the background") {
+		status = "running"
+	}
+	if a.outcomes == nil {
+		a.outcomes = make(map[string]agentOutcome)
+	}
+	a.outcomes[res.AgentID] = agentOutcome{toolUseID: toolUseID, status: status}
+	a.calls = append(a.calls, agentCallRef{
+		toolUseID:   toolUseID,
+		agentID:     res.AgentID,
+		description: description,
+		forkedSkill: true,
+		startedAt:   startedAt,
+	})
 }
 
 // observeNotification 从一条 `<task-notification>` user 行里读出这次任务的结论。

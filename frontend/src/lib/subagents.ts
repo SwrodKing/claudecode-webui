@@ -156,6 +156,7 @@ export function subagentProgressLine(
   sub: SubagentInfo | undefined | null,
   lastAction?: string,
   dispatched?: string,
+  labelTool?: (name: string) => string,
 ): string | undefined {
   if (!sub) return undefined;
   const summary = sub.summary?.trim();
@@ -176,7 +177,12 @@ export function subagentProgressLine(
   const tool = sub.progressTool?.trim();
   // 工具名只在没有模型摘要时当前缀：摘要已经说清在干什么，再叠一个工具名是噪音。
   // `lastAction` 自己已经是「工具名 · 摘要」，不再叠一次。
-  if (tool && !summary && activity !== action) return `${tool} · ${activity}`;
+  // CLI 的 `last_tool_name` 是英文原名（`Bash` / `mcp__…__web_fetch`），界面其余
+  // 地方都走 `toolLabel` 说中文；组件把 `labelTool` 传进来（拿不到 i18n 的纯函数
+  // 单测回退原名）。
+  if (tool && !summary && activity !== action) {
+    return `${labelTool ? labelTool(tool) : tool} · ${activity}`;
+  }
   return activity;
 }
 
@@ -229,7 +235,10 @@ export function subagentLabel(items: Item[], agentId: string): string | undefine
  * 只认最后一个 `tool_use`：一段子代理的思考可能连发好几条工具，读者要看的是「现在」。
  * 流式正文**不参与**——半截句子在列表里跳来跳去比不动更糟。
  */
-export function subagentLastAction(items: Item[] | undefined): string | undefined {
+export function subagentLastAction(
+  items: Item[] | undefined,
+  labelTool?: (name: string) => string,
+): string | undefined {
   if (!items || items.length === 0) return undefined;
   for (let i = items.length - 1; i >= 0; i--) {
     const it = items[i];
@@ -238,7 +247,13 @@ export function subagentLastAction(items: Item[] | undefined): string | undefine
     const name = it.name || "";
     // MCP 工具名是 `mcp__<服务>__<工具>`：整串塞进那一行会把摘要挤没
     // （`mcp__ccweb-web__web_fetch · …` 里前缀就占了大半）。只留最后一段。
-    const short = name.startsWith("mcp__") ? (name.split("__").pop() ?? name) : name;
+    // 组件传入 `labelTool`（`toolLabel`）时显示与主流程一致的中文名
+    // （`运行命令 · …` / `网页抓取 · …`）；纯函数单测不传时回退短名。
+    const short = labelTool
+      ? labelTool(name)
+      : name.startsWith("mcp__")
+        ? (name.split("__").pop() ?? name)
+        : name;
     if (!summary) return short || undefined;
     return short ? `${short} · ${summary}` : summary;
   }

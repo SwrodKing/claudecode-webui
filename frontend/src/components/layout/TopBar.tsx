@@ -4,6 +4,7 @@ import type { SessionInfo } from "../../transport/types";
 import { useT } from "../../lib/i18n";
 import { formatElapsed } from "../../lib/elapsed";
 import { formatTokens } from "../../lib/usage";
+import { toolLabel } from "../../lib/tools";
 import { subagentElapsed, subagentLastAction, subagentProgressLine, subagentTokensUsed, subagentTypeLabel, type SubagentEntry } from "../../lib/subagents";
 import { useAppStore } from "../../store/useAppStore";
 import type { BackgroundTaskEntry } from "../../lib/backgroundTasks";
@@ -272,7 +273,7 @@ export function TopBar({ session, title, mode, subagents, onOpenSubagent, backgr
       if (!byAgent) return EMPTY_ACTIONS;
       const out: Record<string, string> = {};
       for (const [agentId, items] of Object.entries(byAgent)) {
-        const action = subagentLastAction(items);
+        const action = subagentLastAction(items, (name) => toolLabel(name, t));
         if (action) out[agentId] = action;
       }
       return out;
@@ -407,7 +408,7 @@ export function TopBar({ session, title, mode, subagents, onOpenSubagent, backgr
             // 其余返回 undefined，那一行自然只剩标题与右侧指标。
             meta:
               (sub.status === "running"
-                ? subagentProgressLine(sub, liveActions[sub.agentId], sub.description)
+                ? subagentProgressLine(sub, liveActions[sub.agentId], sub.description, (name) => toolLabel(name, t))
                 : undefined) ?? subagentTypeLabel(sub.type),
             icon: <SubagentMark status={sub.status} />,
             hint: subagentHint(sub, now, liveTokens?.[sub.agentId]),

@@ -5,7 +5,7 @@ import type { Item } from "../../lib/model";
 import type { SubagentTranscriptPayload } from "../../transport/types";
 import { MessageList } from "../chat/MessageList";
 import { useT } from "../../lib/i18n";
-import { mergeSubagentChat, subagentTypeLabel } from "../../lib/subagents";
+import { mergeSubagentChat, subagentEntries, subagentTypeLabel } from "../../lib/subagents";
 import { useAppStore } from "../../store/useAppStore";
 
 /**
@@ -41,6 +41,13 @@ export function SubagentPanel({ sessionId, agentId }: { sessionId: string; agent
       }
     }
     return false;
+  });
+  /** 主消息流里那张卡片上的展示名（forked skill 的 meta.json 没有 description，
+   * 以前右栏标题直接显示一串 agentId；能查到 `/code-review` 这样的标签就用它）。 */
+  const liveLabel = useAppStore((s) => {
+    const items = s.items[sessionId];
+    if (!items) return undefined;
+    return subagentEntries(items).find((e) => e.agentId === agentId)?.label;
   });
 
   /** 并发的两次拉取要认最后发起的那次：结束时的补拉可能比首次加载先返回。 */
@@ -169,16 +176,20 @@ export function SubagentPanel({ sessionId, agentId }: { sessionId: string; agent
    */
   const merged = useMemo(() => mergeSubagentChat(items, live ?? []), [items, live]);
 
+  // 底部安全区走 `--ccweb-safe-bottom`（平板以上由 `RightSidebar` 清零，见
+  // frontend/docs/pitfalls/ui-motion-settings.md 10.1）：手机窄屏抽屉贴着屏幕底边，
+  // 不留的话 iPhone 的 Home Indicator 会压住最后一条消息 /「加载更多」。
+  const rootClass = "flex h-full min-h-0 flex-col pb-[calc(var(--ccweb-safe-bottom)+8px)]";
   if (state === "loading") {
     return (
-      <div className="flex h-full items-center justify-center text-[12px] text-muted pointer-coarse:text-[13px]">
+      <div className={`${rootClass} items-center justify-center text-[12px] text-muted pointer-coarse:text-[13px]`}>
         {t("正在加载子代理对话…", "Loading subagent chat…")}
       </div>
     );
   }
   if (state === "missing") {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-1.5 px-6 text-center">
+      <div className={`${rootClass} items-center justify-center gap-1.5 px-6 text-center`}>
         <p className="text-[12.5px] font-medium text-ink pointer-coarse:text-[13.5px]">{t("没有可显示的对话", "No transcript")}</p>
         <p className="text-[11px] leading-relaxed text-muted pointer-coarse:text-[12px]">
           {t("这个子代理的转录不在磁盘上（可能已被 claude 清理）。", "This subagent transcript is not on disk anymore.")}
@@ -197,9 +208,9 @@ export function SubagentPanel({ sessionId, agentId }: { sessionId: string; agent
     .filter(Boolean)
     .join(" · ");
   return (
-    <div className="flex h-full flex-col">
+    <div className={rootClass}>
       <div className="shrink-0 border-b border-line px-3 py-2 pointer-coarse:py-2.5">
-        <p className="truncate text-[12px] font-medium text-ink pointer-coarse:text-[13px]">{meta?.description || agentId}</p>
+        <p className="truncate text-[12px] font-medium text-ink pointer-coarse:text-[13px]">{meta?.description || liveLabel || agentId}</p>
         <p className="mt-0.5 truncate text-[10.5px] text-muted pointer-coarse:text-[11.5px]">{subtitle || agentId}</p>
       </div>
       <div className="min-h-0 flex-1">

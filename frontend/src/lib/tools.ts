@@ -151,9 +151,10 @@ const MCP_TOOL_LABELS: Record<string, string> = {
  * 语义明确的那些（`MCP_TOOL_LABELS`）给中文名：`联网搜索` / `网页抓取` / `点击元素` /
  * `新建自动化任务`——叫 `web_search` / `browser_click` 只让人多猜一层。
  *
- * 注意 `lib/subagents.subagentLastAction` 那边**仍然只截短名**：它在 Zustand 的
- * selector 里算（拿不到 `t`），拼的是子代理那一行的「此刻在做什么」，不是主流程的
- * 步骤标题。两处措辞不同是刻意的，别为了「统一」把 i18n 拖进 selector。
+ * 子代理列表那一行（`lib/subagents.subagentLastAction` / `subagentProgressLine`）
+ * 也走这一份：组件把 `(name) => toolLabel(name, t)` 传进去，所以「此刻在做什么」
+ * 里的工具名和主流程一致（`运行命令 · …` / `网页抓取 · …`）。纯函数单测不传
+ * `labelTool` 时仍回退短名。
  */
 export function toolLabel(name: string, t: (zh: string, en?: string) => string): string {
   if (name.startsWith("mcp__")) {

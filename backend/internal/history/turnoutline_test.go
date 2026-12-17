@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // 轮清单必须覆盖**整份**转录，并且带每轮的工具 / 子代理计数。
@@ -177,6 +178,60 @@ func TestSubagentOutcomeSurvivesPagination(t *testing.T) {
 	}
 	if got.StartedAt == 0 {
 		t.Fatal("应带上发起时刻（否则占位卡的运行时长算成 0 秒）")
+	}
+}
+
+// `context: fork` 的技能（Skill 工具）由 CLI 跑成真正的子代理：转录落在
+// `subagents/agent-<id>.jsonl`，meta.json 却没有 toolUseId / description。
+// 必须靠 tool_result 上的 `toolUseResult`（status=forked + agentId）把它对回
+// 那张 Skill 卡片——否则刷新之后前端会补出一张「创建子智能体 子代理 已停止」的假卡。
+func TestForkedSkillSubagentLinksToSkillCall(t *testing.T) {
+	const ts = "2026-03-01T10:00:00Z"
+	dir, sid := writeTranscript(t, []string{
+		userLine("审查修改", ts),
+		`{"type":"assistant","uuid":"a-skill","timestamp":"2026-03-01T10:00:05Z","message":{"id":"msg-skill","role":"assistant","content":[{"type":"tool_use","id":"call_skill","name":"Skill","input":{"skill":"code-review"}}]}}`,
+		`{"type":"user","uuid":"u-skill","timestamp":"2026-03-01T10:25:10Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_skill","content":"Skill \"code-review\" completed (forked execution).\n\nResult:\n[]"}]},"toolUseResult":{"success":true,"commandName":"code-review","status":"forked","agentId":"a386"}}`,
+	})
+	sub := filepath.Join(dir, "proj", sid, "subagents")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 与真实 CLI 写出的 meta 一致：没有 toolUseId / description / finished。
+	if err := os.WriteFile(filepath.Join(sub, "agent-a386.meta.json"),
+		[]byte(`{"agentType":"general-purpose","isBuiltIn":true,"spawnDepth":1,"requestShape":"foreground"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "agent-a386.jsonl"),
+		[]byte(`{"type":"assistant","timestamp":"2026-03-01T10:25:09Z","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"[]"}]}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tr, err := LoadTranscriptPage(dir, sid, ScanOptions{})
+	if err != nil {
+		t.Fatalf("LoadTranscriptPage: %v", err)
+	}
+	if len(tr.Subagents) != 1 {
+		t.Fatalf("应只有一条子代理（不能多出启动失败的假条目）: %+v", tr.Subagents)
+	}
+	got := tr.Subagents[0]
+	if got.AgentID != "a386" || got.ToolUseID != "call_skill" || got.Description != "/code-review" {
+		t.Fatalf("身份没有从 Skill 调用补上: %+v", got)
+	}
+	if got.StartedAt != time.Date(2026, 3, 1, 10, 0, 5, 0, time.UTC).UnixMilli() {
+		t.Fatalf("started_at = %d", got.StartedAt)
+	}
+	if got.Status != "completed" || !got.Finished || got.Failed || !got.AgentCall {
+		t.Fatalf("状态应是对齐 live 的 completed: %+v", got)
+	}
+
+	// 分页把 Skill 调用所在行裁掉之后，subagents 里仍要带着身份与发起时刻
+	// （前端据此补出的占位卡才不会是「已停止 / 00:00」）。
+	page, err := LoadTranscriptPage(dir, sid, ScanOptions{Before: 2, PageTurns: 1})
+	if err != nil {
+		t.Fatalf("LoadTranscriptPage(page): %v", err)
+	}
+	if len(page.Subagents) != 1 || page.Subagents[0].ToolUseID != "call_skill" || page.Subagents[0].StartedAt == 0 {
+		t.Fatalf("分页后子代理身份丢了: %+v", page.Subagents)
 	}
 }
 

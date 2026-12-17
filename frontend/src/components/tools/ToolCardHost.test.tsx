@@ -408,6 +408,59 @@ describe("工具名的中文标题", () => {
     expect(container.textContent?.match(/审查后端/g)).toHaveLength(1);
   });
 
+  // 审查技能的结果是一份 JSON findings 数组（外面包着 `Result:` 那层模板）：
+  // 展开后应该是一张张发现卡片，而不是把几十行 JSON 原样铺成 pre。
+  it("技能结果里的审查 JSON 渲染成发现卡片", () => {
+    const json = JSON.stringify([
+      {
+        file: "frontend/src/a.tsx",
+        line: 10,
+        summary: "摘要会渲染成卡片",
+        failure_scenario: "触发场景会被折叠",
+        severity: "important",
+      },
+    ]);
+    const result = `Skill "code-review" completed (forked execution).\n\nResult:\n${json}`;
+    const { container } = render(
+      <ToolCardHost item={tool({ name: "Skill", input: { skill: "code-review" }, result })} />,
+    );
+    expect(screen.getByText("1 条发现")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("结果"));
+    expect(screen.getByText("摘要会渲染成卡片")).toBeInTheDocument();
+    expect(screen.getByText("重要")).toBeInTheDocument();
+    expect(screen.getByText("frontend/src/a.tsx")).toBeInTheDocument();
+    expect(container.querySelector("pre")).toBeNull();
+    // 长列表在卡片内部滚动，不把整页撑长。
+    const scroller = screen.getByText("摘要会渲染成卡片").closest(".thin-scroll");
+    expect(scroller?.className).toContain("max-h-80");
+    expect(scroller?.className).toContain("overflow-y-auto");
+  });
+
+  // context: fork 的技能由 CLI 跑成真正的子代理（local_agent）：卡片仍是「调用技能」，
+  // 但也要有子代理那套状态与「查看对话」入口（兜底卡片以前不画这些）。
+  it("挂着子代理的技能卡片显示用量与「查看对话」", () => {
+    render(
+      <ToolCardHost
+        item={tool({
+          name: "Skill",
+          input: { skill: "code-review" },
+          result: 'Skill "code-review" completed (forked execution).\n\nResult:\n[]',
+          subagent: {
+            taskId: "a386",
+            agentId: "a386",
+            status: "completed",
+            taskType: "local_agent",
+            description: "/code-review",
+            usage: { totalTokens: 1000, consumedTokens: 23_200_000 },
+          },
+        })}
+      />,
+    );
+    expect(screen.getByText("调用技能")).toBeInTheDocument();
+    expect(screen.getByText("23.2M tokens 消耗")).toBeInTheDocument();
+    expect(screen.getByText("查看对话")).toBeInTheDocument();
+  });
+
   // 45% 的上限是给**摘要**留位置用的。右边那一格是空的时候还按它卡，标题就先被截成
   // 「调用工具 browser_screensh…」，而右侧一片空白（截图复现过）。
   //

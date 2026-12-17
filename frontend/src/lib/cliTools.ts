@@ -482,6 +482,80 @@ function findingOf(v: unknown): FindingInfo | null {
   };
 }
 
+function looksLikeFinding(v: unknown): boolean {
+  const f = rec(v);
+  if (!f) return false;
+  // 审查结论的必填框：有 file，且 summary / failure_scenario 至少一个非空。
+  return str(f.file) !== "" && (str(f.summary) !== "" || str(f.failure_scenario) !== "");
+}
+
+/**
+ * 一段已经解析成对象的 JSON 是不是审查结论（`findings[]` 或 `{findings:[...]}`）。
+ *
+ * 给「裸 JSON 渲染成卡片」用：模型常直接吐 findings 数组（code-review 技能实测就是
+ * 这样，还没写 ```json 围栏）；只有**每条都长得像 finding** 时才接管，普通 JSON
+ * 数组 / 对象照旧走代码块，不猜。
+ */
+export function parseFindingsValue(value: unknown): FindingsInfo | undefined {
+  const obj = rec(value);
+  const entries: unknown[] | undefined = Array.isArray(value)
+    ? value
+    : Array.isArray(obj?.findings)
+      ? (obj!.findings as unknown[])
+      : undefined;
+  if (!entries || entries.length === 0) return undefined;
+  if (!entries.every(looksLikeFinding)) return undefined;
+  const findings: FindingInfo[] = [];
+  for (const entry of entries) {
+    const f = findingOf(entry);
+    if (f) findings.push(f);
+  }
+  if (findings.length === 0) return undefined;
+  return {
+    level: str(obj?.level),
+    findings,
+    count: num(obj?.count) ?? findings.length,
+  };
+}
+
+function stripJsonFence(text: string): string {
+  const t = text.trim();
+  const m = /^```[\w+-]*\s*\n([\s\S]*?)\n?```$/.exec(t);
+  return m ? m[1].trim() : t;
+}
+
+/**
+ * 从一段工具结果 / 回答正文里认出审查结论 JSON。
+ *
+ * 两处来源：子代理最终回答是一整段裸 JSON；`Skill`（context: fork）的 tool_result
+ * 外面包着 `Skill "code-review" completed (forked execution).\n\nResult:\n[...]`。
+ * 两处都接受（也接受 ```json 围栏）。认不出返回 undefined，调用方按普通文本渲染。
+ */
+export function findingsFromResultText(text: string | undefined): FindingsInfo | undefined {
+  if (!text) return undefined;
+  const raw = text.trim();
+  if (raw === "") return undefined;
+  const candidates = [raw];
+  const marker = "Result:";
+  const idx = raw.lastIndexOf(marker);
+  if (idx >= 0) {
+    const rest = raw.slice(idx + marker.length).trim();
+    if (rest !== "") candidates.push(rest);
+  }
+  for (const candidate of candidates) {
+    for (const source of [candidate, stripJsonFence(candidate)]) {
+      try {
+        const parsed: unknown = JSON.parse(source);
+        const info = parseFindingsValue(parsed);
+        if (info) return info;
+      } catch {
+        // 不是 JSON：试下一个形态。
+      }
+    }
+  }
+  return undefined;
+}
+
 /**
  * `ReportFindings` 的入参 + `tool_use_result`（实测）：
  *   input: `{level?, findings: [{file, line?, summary, short_summary?, failure_scenario,

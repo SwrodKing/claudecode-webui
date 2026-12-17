@@ -11,8 +11,9 @@
     下沿，不留的话 Home Indicator 直接压住「已连接 / shell / 目录」这行字（iPhone 上截图
     复现过）。`env()` 在桌面端为 0，别靠 `@supports` 猜。
 10.1 **右侧栏里的那份安全区读 `--ccweb-safe-bottom`，并且在 `md` 以上一律复位**
-    （`FilesPanel` / `GitPanel` / `FileTabPanel` / 两个表格预览 / `TerminalKeybar` /
-    `TerminalView` 状态栏都已经是 `pb-[calc(var(--ccweb-safe-bottom)+8px)]` 这一族）。
+    （`FilesPanel` / `GitPanel` / `FileTabPanel` / `SubagentPanel` / 两个表格预览 /
+    `TerminalKeybar` / `TerminalView` 状态栏都已经是 `pb-[calc(var(--ccweb-safe-bottom)+8px)]`
+    这一族）。
     理由：那份留白的前提是「面板底边就是屏幕底边 **且** 设备真有一条压住内容的
     小横条」，平板上两条都不一定成立：
     - 停靠态（`docked`，视口 ≥ `DOCK_MIN` = 1000px）那一栏底下是应用自己的画布，

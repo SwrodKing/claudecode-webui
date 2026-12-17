@@ -4,6 +4,41 @@
 
 ## 子代理（Agent / Task 工具）
 
+- **`context: fork` 的技能也是一个正经子代理**（CLI 2.1.351+）：`Skill` 工具
+  （`toolUseResult.status === "forked"`）由 CLI 跑成 `task_type: local_agent` 的子代理，
+  转录照样落在 `subagents/agent-<id>.jsonl`，实时帧带 `parent_tool_use_id` / `agent_id`。
+  但它的 **`.meta.json` 不带 `toolUseId` / `description` / `finished`**，主转录里也没有
+  Agent 工具调用——三条链路必须各补一处，缺一条就出症状：
+  - **实时**：`system/task_started` 的 `tool_use_id` 就是那次 `Skill` 调用的 id，
+    `applyTaskEvent` 按它把 `subagent` 折到 `Skill` 卡片上（描述是 `/code-review`）；
+  - **回放**：`Skill` 的 tool_result 带结构化 `toolUseResult`
+    `{status:"forked", agentId, commandName, success}`（实时帧是 snake_case
+    `tool_use_result`），`normalize.user.ts` 走 `forkedSkillSubagent` 把它挂回 `Skill`
+    卡片并标 `taskType: "local_agent"`；后端 `agentCalls.observeToolResult` 同样读它，
+    写 `SubagentState` 的 `tool_use_id` / `description` / `agent_id` / `status`
+    （`mergeAgentCalls` 要能按 `agentId` 匹配——meta 里没有 toolUseId）。
+    不认它的话，后端 `seedMissingSubagents` 会多补一张「创建子智能体 子代理」假卡
+    （状态「已停止」、耗时 00:00），而且因为 `ts` 落在页尾/时间轴最底看起来像刚发起的；
+    `settleSubagents` 因此也要允许 `Skill` 卡片按 `tool_use_id` 认领运行中的状态；
+  - **运行中刷新**：磁盘上连 tool_result 都还没有，唯一线索是会话的
+    `LiveTasks()`（`task_id ↔ tool_use_id`）。网关 `/api/history/transcript` 与
+    `/api/history/subagent-usage` 用 `withLiveSubagents` 把 `local_agent` 实时任务
+    补进 `subagents[]`（ambient 也算——forked skill 的 task_started 带 `ambient:true`），
+    前端按 `tool_use_id` 挂回 `Skill` 卡。
+  - **用量**：forked skill **一条 `task_progress` 都不发**（实测 2.1.352 走完整个
+    循环只有 task_started / task_notification，结束通知也没有 usage），转发帧在这个
+    中转上 usage 也是 0。所以运行期间靠 `useSubagentUsagePoll` 每 4 秒拉一次
+    `/api/history/subagent-usage`（后端扫 `subagents/`，mtime+size 缓存），复用
+    `settleSubagents` 的累计口径；`Skill` 卡片本身也用 `AgentActivity` 显示用量与
+    「查看对话」（`GenericCard` 不能因为它是兜底卡就丢掉子代理入口）。
+  - **结果里的 findings JSON 要渲染成卡片**：code-review 的产出是一整段 JSON 数组
+    （`{file, line, summary, failure_scenario, severity}`），模型经常不写围栏。
+    `lib/cliTools.findingsFromResultText` / `parseFindingsValue` 认出这个形状后，
+    子代理面板（`Markdown` 的裸 JSON / ```json 围栏）与主对话的 `Skill` 结果卡片
+    （`GenericBody`）都走 `FindingsList`（与 `ReportFindings` 卡片同一份）——
+    严重度徽标 + 可点开的 `file:line` + 摘要 + 折叠的触发场景；普通 JSON 仍是代码块。
+    见过 76 行 JSON 在手机上横向滚的截图，别再退回整块 `pre`（`ToolFileRow` 与
+    `Collapsible` 都在 `FindingsList` 里，改样式只改这一处）。
 - **子代理的对话不在主转录里**：主 jsonl 没有 sidechain 行，claude 单独写
   `<project>/<session>/subagents/agent-<agentId>.jsonl`（嵌套子代理再深一层，
   目前只读直接子级）。「查看子代理对话」只能走这条旁路（`history.LoadSubagentTranscript`）。
@@ -401,6 +436,10 @@
     结束通知里的 `usage` 仍是最权威的一份，回放时回落到 tool_result 的 `<usage>`。
     **它没有累加，也不该累加**：它是「最后一次请求」的单次口径，累计那份走
     `consumedTokens`（见上面「报『消耗』必须用累计值」那条）。
+  - **列表那一行的工具名要说中文**：`subagentLastAction` / `subagentProgressLine`
+    接受组件传来的 `labelTool`（`toolLabel`），与主流程一致显示「运行命令 · …」
+    「网页抓取 · …」。纯函数内联写死短名会让子代理列表里冒出裸 `Bash` / `Read`，
+    与主对话的步骤标题对不上（用户报过）。
   - **列表第二行「此刻在做什么」有三份来源，任何一份都不能单独用**
     （`lib/subagents.subagentProgressLine` 决定显示哪份）：
     ① initialize 里开了 `agentProgressSummaries` 之后 CLI 才会生成 `summary`，它
