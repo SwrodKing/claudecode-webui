@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -281,5 +283,50 @@ func TestOfficeGenScriptEmbedded(t *testing.T) {
 	// 而这在英文环境下看起来完全正常。
 	if !strings.Contains(src, "eastAsia") || !strings.Contains(src, "a:ea") {
 		t.Fatal("生成器没有处理中文字形（w:eastAsia / a:ea）")
+	}
+}
+
+// office 工具是预放行的：读写路径必须被收在当前会话工作区内，否则提示注入就能
+// 让模型读走工作区外的文档、或往任意可写目录写文件。
+func TestOfficePathFence(t *testing.T) {
+	ws := t.TempDir()
+	outside := t.TempDir()
+	old, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(ws); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(old) }()
+
+	// 读：工作区外的绝对路径与 `../` 相对路径都拒绝；工作区内的照常。
+	if err := os.WriteFile(filepath.Join(ws, "in.pdf"), []byte("%PDF"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "out.pdf"), []byte("%PDF"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveInput(filepath.Join(outside, "out.pdf")); err == nil {
+		t.Fatal("工作区外的绝对路径应被拒绝")
+	}
+	if _, err := resolveInput("../out.pdf"); err == nil {
+		t.Fatal("../ 越界路径应被拒绝")
+	}
+	if got, err := resolveInput("in.pdf"); err != nil || got == "" {
+		t.Fatalf("工作区内相对路径应放行: %q, %v", got, err)
+	}
+
+	// 写（office_create）：越界路径在环境检查之前就拒绝。
+	r := &officeRunner{}
+	for _, p := range []string{filepath.Join(outside, "x.docx"), "../x.docx"} {
+		c := r.create(json.RawMessage(`{"kind":"docx","path":"` + p + `"}`))
+		if !c.IsError {
+			t.Fatalf("越界 path %q 应报错", p)
+		}
+		text := c.Content[0]["text"].(string)
+		if !strings.Contains(text, "工作区") {
+			t.Fatalf("错误应说明工作区围栏: %q", text)
+		}
 	}
 }

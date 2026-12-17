@@ -1,7 +1,10 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -29,7 +32,7 @@ func (s *Server) decodeGitReq(w http.ResponseWriter, r *http.Request) (gitReq, s
 		s.writeCwdError(w, err)
 		return req, "", false
 	}
-	if !s.gitRootAuthorized(w, cwd) {
+	if !s.gitRootAuthorized(w, r, cwd) {
 		return req, "", false
 	}
 	return req, cwd, true
@@ -55,7 +58,7 @@ func (s *Server) gitExecCwd(w http.ResponseWriter, r *http.Request) (string, boo
 	if !ok {
 		return "", false
 	}
-	if !s.gitRootAuthorized(w, cwd) {
+	if !s.gitRootAuthorized(w, r, cwd) {
 		return "", false
 	}
 	return cwd, true
@@ -75,27 +78,65 @@ func (s *Server) gitExecCwd(w http.ResponseWriter, r *http.Request) (string, boo
 //
 // cwd 本身不是仓库时 EnclosingRepo 返回空串，此时 git 命令会因为「不是一个仓库」失败，
 // 没有可执行目录，放行即可。
-func (s *Server) gitRootAuthorized(w http.ResponseWriter, cwd string) bool {
-	root := gitctl.EnclosingRepo(cwd)
-	if root == "" || root == cwd {
-		return true
-	}
-	if err := s.ensureCwdAuthorized(root); err != nil {
-		writeErr(w, "该目录属于一个更大的 Git 仓库（"+root+"），而它在授权工作区之外；"+
-			"请把那个仓库根加为工作区，或直接在仓库根上使用 Git 面板", http.StatusForbidden)
+func (s *Server) gitRootAuthorized(w http.ResponseWriter, r *http.Request, cwd string) bool {
+	if err := s.gitScopeAllowed(r.Context(), cwd); err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, errGitScopeForbidden) {
+			code = http.StatusForbidden
+		}
+		writeErr(w, err.Error(), code)
 		return false
 	}
 	return true
 }
 
+// errGitScopeForbidden 标记「git 实际会碰的目录在授权工作区之外」。
+var errGitScopeForbidden = errors.New("git 仓库范围未授权")
+
+// gitScopeAllowed 校验 git 实际会用到的工作树根、git 目录与公共 git 目录都落在
+// 授权工作区内。
+//
+// **不能只看 `cwd` 上有没有 `.git`**：`.git/config` 的 `core.worktree` 或 `.git`
+// 文件里的 `gitdir:` 能把 git 指向工作区外的另一个仓库（实测 `core.worktree`
+// 会把 `rev-parse --show-toplevel` 指到外部），那样 status/stage/discard/commit
+// 全在外部仓库上执行。这里以 `rev-parse` 的真实产出为准做三道围栏。
+func (s *Server) gitScopeAllowed(ctx context.Context, cwd string) error {
+	root, gitDir, commonDir, err := gitctl.RepoScope(ctx, cwd)
+	if errors.Is(err, gitctl.ErrNotRepo) {
+		// 不是仓库（或仓库配置无法解析）：保持旧行为，让后续 git 命令自己报错。
+		if enc := gitctl.EnclosingRepo(cwd); enc != "" && enc != cwd {
+			if err := s.ensureCwdAuthorized(enc); err != nil {
+				return fmt.Errorf("%w：该目录属于一个更大的 Git 仓库（%s），而它在授权工作区之外；"+
+					"请把那个仓库根加为工作区，或直接在仓库根上使用 Git 面板", errGitScopeForbidden, enc)
+			}
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("git: 无法确认仓库根目录: %w", err)
+	}
+	if err := s.ensureCwdAuthorizedReal(root); err != nil {
+		return fmt.Errorf("%w：该目录属于一个更大的 Git 仓库（%s），而它在授权工作区之外；"+
+			"请把那个仓库根加为工作区，或直接在仓库根上使用 Git 面板", errGitScopeForbidden, root)
+	}
+	for _, dir := range []struct{ label, path string }{
+		{"git 目录", gitDir},
+		{"公共 git 目录", commonDir},
+	} {
+		if dir.path == "" {
+			continue
+		}
+		if err := s.ensureCwdAuthorizedReal(dir.path); err != nil {
+			return fmt.Errorf("%w：该仓库的%s（%s）在授权工作区之外，拒绝操作", errGitScopeForbidden, dir.label, dir.path)
+		}
+	}
+	return nil
+}
+
 // gitRootAllowed 是 gitRootAuthorized 的非 HTTP 版本：轮末改动卡在拍基线/算差分
 // 时用它挡住工作区外的仓库根，判定口径与 Git 面板完全一致。
 func (s *Server) gitRootAllowed(cwd string) error {
-	root := gitctl.EnclosingRepo(cwd)
-	if root == "" || root == cwd {
-		return nil
-	}
-	return s.ensureCwdAuthorized(root)
+	return s.gitScopeAllowed(context.Background(), cwd)
 }
 
 func writeGitError(w http.ResponseWriter, err error) {

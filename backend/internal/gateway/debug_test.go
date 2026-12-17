@@ -9,6 +9,14 @@ import (
 	"testing"
 )
 
+// debugTestReq 造一条调试通道的测试请求：Host 必须是回环地址（防 DNS rebinding
+// 的围栏要求），httptest 默认的 example.com 会被 403。
+func debugTestReq(method, target string) *http.Request {
+	r := httptest.NewRequest(method, target, nil)
+	r.Host = "127.0.0.1:18080"
+	return r
+}
+
 // 调试通道的**核心承诺**：免访问密码，但仍然认环境变量令牌。
 //
 // 前者是它的用途（本机排障省掉一次登录），后者是它的边界（`CCWEB_AUTH_TOKEN`
@@ -23,7 +31,7 @@ func TestDebugChannelSkipsPasswordButHonorsToken(t *testing.T) {
 
 	// ① 无凭据也能读 /api/info（免密）。
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/info", nil))
+	h.ServeHTTP(rec, debugTestReq(http.MethodGet, "/api/info"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("调试通道无凭据应放行，得到 %d（body=%s）", rec.Code, rec.Body.String())
 	}
@@ -40,7 +48,7 @@ func TestDebugChannelSkipsPasswordButHonorsToken(t *testing.T) {
 
 	// ② 同一条调试通道上，带密码也不能当凭据用（密码不是令牌）。
 	rec = httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
+	req := debugTestReq(http.MethodGet, "/api/settings")
 	req.Header.Set("Authorization", "Bearer "+testTCPPassword)
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -56,7 +64,7 @@ func TestDebugChannelStillRequiresEnvToken(t *testing.T) {
 	h := srv.DebugHandler()
 
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/info", nil))
+	h.ServeHTTP(rec, debugTestReq(http.MethodGet, "/api/info"))
 	if rec.Code != http.StatusUnauthorized {
 		// /api/info 也挂在 s.authed 上（见 routes），配了环境变量令牌就得带令牌。
 		t.Fatalf("缺令牌时 /api/info 应 401，得到 %d", rec.Code)
@@ -64,13 +72,13 @@ func TestDebugChannelStillRequiresEnvToken(t *testing.T) {
 
 	// 受保护路由：没令牌 → 401。
 	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/settings", nil))
+	h.ServeHTTP(rec, debugTestReq(http.MethodGet, "/api/settings"))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("缺令牌应 401，得到 %d", rec.Code)
 	}
 	// 带正确令牌 → 200，并且通道仍然是 debug（令牌不改变通道语义）。
 	rec = httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/info", nil)
+	req := debugTestReq(http.MethodGet, "/api/info")
 	req.Header.Set("Authorization", "Bearer env-token-xyz")
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -135,7 +143,7 @@ func TestListenDebugRejectsNonLoopback(t *testing.T) {
 func TestDebugStatusEmptyWhenDisabled(t *testing.T) {
 	srv, _ := newTestServer(t, "")
 	rec := httptest.NewRecorder()
-	srv.DebugHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/info", nil))
+	srv.DebugHandler().ServeHTTP(rec, debugTestReq(http.MethodGet, "/api/info"))
 	body := infoBody(t, rec)
 	if body["debug_addr"] != "" {
 		t.Fatalf("未开启时 debug_addr 应为空串，得到 %v", body["debug_addr"])
@@ -150,13 +158,13 @@ func TestDebugStatusEmptyWhenDisabled(t *testing.T) {
 func TestDebugHandlerMarksChannel(t *testing.T) {
 	srv, _ := newTestServer(t, "")
 	rec := httptest.NewRecorder()
-	srv.DebugHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/info", nil))
+	srv.DebugHandler().ServeHTTP(rec, debugTestReq(http.MethodGet, "/api/info"))
 	if got := infoBody(t, rec)["channel"]; got != "debug" {
 		t.Fatalf("channel = %v，期望 debug", got)
 	}
 	// 同时确认 TCP 通道没被带偏。
 	rec = httptest.NewRecorder()
-	srv.TCPHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/info", nil))
+	srv.TCPHandler().ServeHTTP(rec, debugTestReq(http.MethodGet, "/api/info"))
 	if got := infoBody(t, rec)["channel"]; got != "tcp" {
 		t.Fatalf("TCP 通道 channel = %v，期望 tcp", got)
 	}
@@ -169,7 +177,7 @@ func TestDebugInfoOnlyOnDebugChannel(t *testing.T) {
 
 	// 调试通道：200 + 几项只可能来自诊断端点的字段。
 	rec := httptest.NewRecorder()
-	srv.serveDebug().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/_debug", nil))
+	srv.serveDebug().ServeHTTP(rec, debugTestReq(http.MethodGet, "/_debug"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("调试通道 /_debug 应 200，得到 %d", rec.Code)
 	}
@@ -196,7 +204,7 @@ func TestDebugInfoOnlyOnDebugChannel(t *testing.T) {
 	// 主入口上同一路径是 SPA 回退，不是诊断端点。
 	for name, h := range map[string]http.Handler{"tcp": srv.TCPHandler(), "unix": srv.Handler()} {
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/_debug", nil))
+		h.ServeHTTP(rec, debugTestReq(http.MethodGet, "/_debug"))
 		if rec.Code == http.StatusOK {
 			var b map[string]any
 			if err := json.Unmarshal(rec.Body.Bytes(), &b); err == nil {
@@ -220,21 +228,21 @@ func TestDebugInfoRequiresEnvToken(t *testing.T) {
 
 	// 无凭据 → 401
 	rec := httptest.NewRecorder()
-	srv.serveDebug().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/_debug", nil))
+	srv.serveDebug().ServeHTTP(rec, debugTestReq(http.MethodGet, "/_debug"))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("配了令牌时 /_debug 应 401，得到 %d: %s", rec.Code, rec.Body.String())
 	}
 
 	// 带对令牌 → 200（查询参数，浏览器 curl 最常用的形态）
 	rec = httptest.NewRecorder()
-	srv.serveDebug().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/_debug?token=tok-123", nil))
+	srv.serveDebug().ServeHTTP(rec, debugTestReq(http.MethodGet, "/_debug?token=tok-123"))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("带对令牌应 200，得到 %d: %s", rec.Code, rec.Body.String())
 	}
 
 	// Bearer 头同样认
 	rec = httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/_debug", nil)
+	req := debugTestReq(http.MethodGet, "/_debug")
 	req.Header.Set("Authorization", "Bearer tok-123")
 	srv.serveDebug().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

@@ -1,0 +1,82 @@
+package gateway
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+// 跨源浏览器请求（含 WS）必须被挡在鉴权之前：免密的调试通道与未配 token 的
+// unix 通道没有别的防线；调试通道还要求 Host 是回环，防 DNS rebinding。
+func TestOriginAndDebugHostFence(t *testing.T) {
+	srv, _ := newTestServer(t, "")
+
+	// 调试通道：回环 Host 放行。
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/info", nil)
+	req.Host = "127.0.0.1:18080"
+	srv.DebugHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("回环 Host 应 200，实际 %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 非回环 Host（DNS rebinding 形态）拒绝。
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/info", nil)
+	req.Host = "evil.example:18080"
+	srv.DebugHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("非回环 Host 应 403，实际 %d", rec.Code)
+	}
+
+	// 跨源 Origin 拒绝（即使 Host 是回环）。
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/workspaces", nil)
+	req.Host = "127.0.0.1:18080"
+	req.Header.Set("Origin", "http://evil.example")
+	srv.DebugHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("跨源 Origin 应 403，实际 %d", rec.Code)
+	}
+
+	// 同源 Origin 放行（TCP 通道的普通域名）。
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/info", nil)
+	req.Host = "nas.local:3141"
+	req.Header.Set("Origin", "http://nas.local:3141")
+	srv.TCPHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("同源 Origin 应 200，实际 %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 反代改写 Host 时认 X-Forwarded-Host。
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/info", nil)
+	req.Host = "127.0.0.1:9000"
+	req.Header.Set("X-Forwarded-Host", "nas.example")
+	req.Header.Set("Origin", "https://nas.example")
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("X-Forwarded-Host 同源应 200，实际 %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// `Origin: null`（sandboxed iframe / file://）一律拒绝。
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/info", nil)
+	req.Host = "nas.local:3141"
+	req.Header.Set("Origin", "null")
+	srv.TCPHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("Origin: null 应 403，实际 %d", rec.Code)
+	}
+
+	// WebSocket 升级同样过这层：跨源连接在升级前就被拒。
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/ws", nil)
+	req.Host = "nas.local:3141"
+	req.Header.Set("Origin", "http://evil.example")
+	srv.TCPHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("跨源 /ws 应 403，实际 %d", rec.Code)
+	}
+}

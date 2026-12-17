@@ -636,3 +636,50 @@ func TestClassifyError(t *testing.T) {
 		})
 	}
 }
+
+// Checkout 只接受真实存在的本地分支：`*` 会被 git 当成 pathspec 还原所有已跟踪
+// 文件（丢掉未提交改动），HEAD~1 会切到 detached HEAD，都必须拒绝。
+func TestCheckoutOnlyAcceptsLocalBranch(t *testing.T) {
+	repo := t.TempDir()
+	mustGit := func(args ...string) {
+		t.Helper()
+		c := exec.Command("git", args...)
+		c.Dir = repo
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	mustGit("init", "-q", "-b", "main", ".")
+	mustGit("config", "user.email", "a@b.c")
+	mustGit("config", "user.name", "t")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit("add", "a.txt")
+	mustGit("commit", "-qm", "init")
+	mustGit("branch", "dev")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("dirty\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	for _, bad := range []string{"*", ".", "HEAD~1", "main~1", "refs/heads/dev", "dev^{}"} {
+		if err := Checkout(ctx, repo, bad); err == nil {
+			t.Fatalf("Checkout(%q) 应当被拒绝", bad)
+		}
+	}
+	// 未提交改动不能被 "*" 之类还原掉。
+	if b, _ := os.ReadFile(filepath.Join(repo, "a.txt")); string(b) != "dirty\n" {
+		t.Fatalf("工作区改动被还原了: %q", b)
+	}
+	// 真实本地分支照常切换。
+	if err := Checkout(ctx, repo, "dev"); err != nil {
+		t.Fatalf("Checkout(dev): %v", err)
+	}
+	cur := exec.Command("git", "rev-parse", "--abbrev-ref", "HEAD")
+	cur.Dir = repo
+	out, err := cur.Output()
+	if err != nil || strings.TrimSpace(string(out)) != "dev" {
+		t.Fatalf("当前分支 = %q, err=%v", out, err)
+	}
+}

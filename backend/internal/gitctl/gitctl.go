@@ -496,7 +496,14 @@ func ListBranches(ctx context.Context, cwd string) (BranchList, error) {
 	return BranchList{Current: current, Names: names, Refs: refs}, nil
 }
 
+// ErrNotRepo 表示 cwd 不在任何 Git 仓库里（或仓库无法解析）。
+var ErrNotRepo = errors.New("git: 不是 Git 仓库")
+
 // Checkout 切换到已有本地分支。
+//
+// 分支名必须真的在 `refs/heads` 白名单里：不能把任意 rev / pathspec 交给
+// `git checkout`——实测 `*` 会被当成 pathspec 还原全部已跟踪文件（未提交改动静默
+// 丢失），`HEAD~1` / tag 会切到 detached HEAD，都违背「只切本地分支」。
 func Checkout(ctx context.Context, cwd, branch string) error {
 	root, err := repoRoot(ctx, cwd)
 	if err != nil {
@@ -505,6 +512,20 @@ func Checkout(ctx context.Context, cwd, branch string) error {
 	branch = strings.TrimSpace(branch)
 	if branch == "" || len(branch) > 255 || strings.ContainsRune(branch, 0) {
 		return errors.New("git: 非法的分支名")
+	}
+	raw, err := run(ctx, root, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, line := range strings.Split(raw, "\n") {
+		if strings.TrimSpace(line) == branch {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return fmt.Errorf("git: 没有名为 %q 的本地分支", branch)
 	}
 	_, err = run(ctx, root, "checkout", "--end-of-options", branch)
 	return err
@@ -592,6 +613,37 @@ func repoRoot(ctx context.Context, cwd string) (string, error) {
 	return root, nil
 }
 
+// RepoScope 返回 git 实际会使用的工作树根、git 目录与公共 git 目录（绝对路径）。
+//
+// 只看 `.git` 是否存在是不够的：`.git/config` 里的 `core.worktree` 或 `.git`
+// 文件里的 `gitdir:` 能把 git 指向工作区外的另一个仓库；网关靠这里的结果做
+// 工作区围栏，三处路径都要校验。不是仓库时返回 ErrNotRepo。
+func RepoScope(ctx context.Context, cwd string) (root, gitDir, commonDir string, err error) {
+	raw, err := runAt(ctx, cwd, "rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir")
+	if err != nil {
+		var ce *CommandError
+		if errors.As(err, &ce) {
+			return "", "", "", fmt.Errorf("%w: %s", ErrNotRepo, ce.Message)
+		}
+		return "", "", "", err
+	}
+	lines := strings.Split(strings.TrimRight(raw, "\r\n"), "\n")
+	if len(lines) < 3 {
+		return "", "", "", ErrNotRepo
+	}
+	root = filepath.Clean(strings.TrimRight(lines[0], "\r"))
+	gitDir = filepath.Clean(strings.TrimRight(lines[1], "\r"))
+	commonDir = strings.TrimRight(lines[2], "\r")
+	if !filepath.IsAbs(commonDir) {
+		commonDir = filepath.Join(cwd, commonDir)
+	}
+	commonDir = filepath.Clean(commonDir)
+	if root == "" || root == "." || gitDir == "" || commonDir == "" {
+		return "", "", "", ErrNotRepo
+	}
+	return root, gitDir, commonDir, nil
+}
+
 // run 以仓库根为 -C 执行命令；调用方通常已拿到 root。
 func run(ctx context.Context, cwd string, args ...string) (string, error) {
 	return runAt(ctx, cwd, args...)
@@ -602,7 +654,9 @@ func runAt(ctx context.Context, cwd string, args ...string) (string, error) {
 	if strings.TrimSpace(cwd) == "" {
 		return "", errors.New("git: 缺少工作目录")
 	}
-	base := []string{"-C", cwd, "--no-pager", "-c", "color.ui=false", "-c", "core.quotePath=false"}
+	base := []string{"-C", cwd, "--no-pager", "-c", "color.ui=false", "-c", "core.quotePath=false",
+		// 仓库自己配置的 fsmonitor 是一条可执行命令；服务端执行 git 时不跑它。
+		"-c", "core.fsmonitor=false"}
 	full := append(base, args...)
 
 	cctx, cancel := context.WithTimeout(ctx, commandTimeout)

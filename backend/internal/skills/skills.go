@@ -215,6 +215,11 @@ func (m *Manager) List(scope, cwd string) ([]Skill, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 中间层（项目作用域的 `.claude` / `.claude/skills`）是软链时，列表会顺着
+	// 链接读工作区外的 SKILL.md；与写入侧同一条拒绝规则。
+	if err := m.rejectSymlinkPath(scope, cwd, root); err != nil {
+		return nil, err
+	}
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return []Skill{}, nil
@@ -236,6 +241,15 @@ func (m *Manager) List(scope, cwd string) ([]Skill, error) {
 		if !isDir(dir) {
 			continue
 		}
+		// 项目作用域的技能目录本身是软链、且解析后跑到工作区外：不能把它当技能
+		// 读进来（否则一个恶意仓库可以借 `.claude/skills/x -> /外部目录` 读文件）。
+		if scope == ScopeProject && isSymlink(dir) && !projectDirInsideWorkspace(cwd, dir) {
+			out = append(out, Skill{
+				Name: name, Scope: scope, Path: dir, ReadOnly: readOnly,
+				Invalid: "技能目录指向工作区外，出于安全考虑不读取",
+			})
+			continue
+		}
 		if skill, ok := readMeta(dir, name, scope, readOnly); ok {
 			out = append(out, skill)
 		}
@@ -244,11 +258,39 @@ func (m *Manager) List(scope, cwd string) ([]Skill, error) {
 	return out, nil
 }
 
+// projectDirInsideWorkspace 报告目录解析符号链接后是否仍在工作区内。
+func projectDirInsideWorkspace(cwd, dir string) bool {
+	wsReal, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		return false
+	}
+	dirReal, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(wsReal, dirReal)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
+}
+
 // Read 读取技能正文。
 func (m *Manager) Read(scope, cwd, name string) (Doc, error) {
 	dir, readOnly, err := m.skillDir(scope, cwd, name)
 	if err != nil {
 		return Doc{}, err
+	}
+	root, _, err := m.root(scope, cwd)
+	if err != nil {
+		return Doc{}, err
+	}
+	// 中间层软链与项目技能目录外指都要拒绝（与 List 同一口径）。
+	if err := m.rejectSymlinkPath(scope, cwd, root); err != nil {
+		return Doc{}, err
+	}
+	if scope == ScopeProject && isSymlink(dir) && !projectDirInsideWorkspace(cwd, dir) {
+		return Doc{}, ErrSymlink
 	}
 	path := filepath.Join(dir, "SKILL.md")
 	// 叶子是软链时拒绝读取：不挡的话工作区外任意文件都会被当成技能正文读回来
@@ -256,10 +298,16 @@ func (m *Manager) Read(scope, cwd, name string) (Doc, error) {
 	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		return Doc{}, ErrSymlink
 	}
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return Doc{}, ErrNotFound
 	}
+	if err != nil {
+		return Doc{}, err
+	}
+	defer func() { _ = f.Close() }()
+	// 先按上限多读一个字节判定过大，别把几十 MB 读进内存。
+	b, err := io.ReadAll(io.LimitReader(f, maxContent+1))
 	if err != nil {
 		return Doc{}, err
 	}
@@ -503,7 +551,13 @@ func readMeta(dir, name, scope string, readOnly bool) (Skill, bool) {
 		Size:     info.Size(),
 		ReadOnly: readOnly,
 	}
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		skill.Invalid = err.Error()
+		return skill, true
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, maxContent+1))
 	if err != nil {
 		skill.Invalid = err.Error()
 		return skill, true

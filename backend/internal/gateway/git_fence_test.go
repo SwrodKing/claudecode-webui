@@ -108,3 +108,42 @@ func TestGitWriteOpsRejectRepoRootOutsideWorkspace(t *testing.T) {
 		}
 	}
 }
+
+// `.git/config` 的 `core.worktree` 能把 git 的工作树指到授权工作区之外的目录：
+// 只看 `.git` 是否存在（EnclosingRepo）会放行，实际 status/diff/stage 全在外部
+// 仓库上执行。围栏必须以 rev-parse 的真实产出为准。
+func TestGitRejectsExternalWorktreeRedirect(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("没有 git")
+	}
+	srv, _ := newTestServer(t, "")
+	ws := t.TempDir()
+	outside := t.TempDir()
+	mustGit := func(dir string, args ...string) {
+		t.Helper()
+		c := exec.Command("git", args...)
+		c.Dir = dir
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	mustGit(ws, "init", "-q", ".")
+	mustGit(ws, "config", "user.email", "a@b.c")
+	mustGit(ws, "config", "user.name", "t")
+	if err := os.WriteFile(filepath.Join(ws, "f.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(ws, "add", "f.txt")
+	mustGit(ws, "commit", "-qm", "init")
+	mustGit(ws, "config", "core.worktree", outside)
+	if _, err := srv.d.Workspaces.Add(ws); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(
+		http.MethodGet, "/api/git/status?cwd="+ws, nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("core.worktree 指向工作区外时应 403，实际 %d (%s)", rec.Code, rec.Body.String())
+	}
+}

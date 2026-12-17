@@ -737,7 +737,13 @@ func (telegramAdapter) FetchMedia(ctx context.Context, b Bot, m Media, limit int
 	if limit <= 0 {
 		limit = DefaultMaxInboundBytes
 	}
-	return downloadMediaWith(ctx, telegramHTTP, telegramBaseURL+"/file/bot"+token+"/"+f.FilePath, nil, limit)
+	// 下载 URL 里带着 Bot Token，网络错误（超时 / TLS）的 `*url.Error` 会把整条
+	// URL 带进错误文本；上层会把它拼进对话正文与转录，必须在离开适配器前洗掉。
+	data, mediaType, err := downloadMediaWith(ctx, telegramHTTP, telegramBaseURL+"/file/bot"+token+"/"+f.FilePath, nil, limit)
+	if err != nil {
+		return nil, "", scrubTelegramToken(err, token)
+	}
+	return data, mediaType, nil
 }
 
 // ---------- 发送 ----------

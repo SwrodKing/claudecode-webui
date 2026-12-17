@@ -519,33 +519,60 @@ func (r *officeRunner) callTool(name string, rawArgs json.RawMessage) toolConten
 	return errResult("未知工具: " + name)
 }
 
-// resolveInput 把模型给的路径收成绝对路径，并**要求它真的存在**。
+// officeWorkspaceRoot 返回当前会话工作区的绝对路径与解析软链后的真实路径。
 //
-// 不做「必须落在工作区里」的围栏：只读取用户看得见的文件是这个功能的本意
-// （「把桌面那份季度报告渲染出来」），而写盘由 shell 的沙箱与审批决定。
-// 但**相对路径一律按会话工作目录解析**——那是模型描述文件位置时唯一稳定的参照。
+// 与 mcp-image / mcp-browser 同一条威胁模型：MCP 子进程不受命令沙箱约束，而
+// 这些工具是预放行的（不弹审批）——若放行任意绝对路径，页面里的提示注入就能
+// 让模型读走工作区外的文档（render 会返回页面图像）或往任意可写目录写文件。
+func officeWorkspaceRoot() (rootAbs, rootReal string, err error) {
+	root, err := workRoot()
+	if err != nil {
+		return "", "", err
+	}
+	rootAbs = filepath.Clean(root)
+	rootReal = rootAbs
+	if r, err := filepath.EvalSymlinks(rootAbs); err == nil {
+		rootReal = r
+	}
+	return rootAbs, rootReal, nil
+}
+
+// resolveInput 把模型给的路径收成绝对路径，并要求它位于当前工作区内且真的存在。
+//
+// 相对路径按会话工作目录解析；绝对路径也必须落在工作区里（符号链接按真实路径
+// 判），否则预放行的工具会成为绕过工作区围栏的读文件通道。
 func resolveInput(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", errors.New("必须给 path")
 	}
+	rootAbs, rootReal, err := officeWorkspaceRoot()
+	if err != nil {
+		return "", err
+	}
 	abs := raw
 	if !filepath.IsAbs(abs) {
 		// 与 mcp-browser 截图落点复用同一个 workRoot：两处各拼一次 cwd 迟早在
 		// 错误信息上漂移（一个说「无法确定工作区目录」，另一个说「取不到 cwd」）。
-		root, err := workRoot()
-		if err != nil {
-			return "", err
-		}
-		abs = filepath.Join(root, raw)
+		abs = filepath.Join(rootAbs, raw)
 	}
 	abs = filepath.Clean(abs)
+	if !withinPath(rootAbs, abs) && !withinPath(rootReal, abs) {
+		return "", fmt.Errorf("路径必须位于当前工作区内（%s）", rootAbs)
+	}
 	st, err := os.Stat(abs)
 	if err != nil {
 		return "", fmt.Errorf("找不到文件: %s", raw)
 	}
 	if st.IsDir() {
 		return "", fmt.Errorf("这是一个目录，不是文件: %s", raw)
+	}
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("找不到文件: %s", raw)
+	}
+	if !withinPath(rootReal, real) {
+		return "", fmt.Errorf("路径必须位于当前工作区内（%s）", rootAbs)
 	}
 	return abs, nil
 }
@@ -872,22 +899,25 @@ func (r *officeRunner) create(rawArgs json.RawMessage) toolContent {
 		return errResult("kind 只能是 docx / xlsx / pptx")
 	}
 
-	// path 要落到工作区（或用户明确给的绝对路径），并先把父目录建出来：
+	// path 必须落在当前工作区内（与读路径同一条围栏），并先把父目录建出来：
 	// python 侧不会替我们建目录，而「父目录不存在」是最容易踩的一次性错误。
 	raw, _ := args["path"].(string)
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return errResult("必须给 path")
 	}
+	rootAbs, rootReal, err := officeWorkspaceRoot()
+	if err != nil {
+		return errResult(err.Error())
+	}
 	out := raw
 	if !filepath.IsAbs(out) {
-		root, err := workRoot()
-		if err != nil {
-			return errResult(err.Error())
-		}
-		out = filepath.Join(root, raw)
+		out = filepath.Join(rootAbs, raw)
 	}
 	out = filepath.Clean(out)
+	if !withinPath(rootAbs, out) && !withinPath(rootReal, out) {
+		return errResult(fmt.Sprintf("path 必须位于当前工作区内（%s）", rootAbs))
+	}
 	if !strings.HasSuffix(strings.ToLower(out), "."+kind) {
 		// 扩展名与 kind 不一致会让 Word/Excel 拒绝打开（或者被当成别的文件）。
 		return errResult(fmt.Sprintf("path 的扩展名必须是 .%s（得到 %q）", kind, filepath.Base(out)))
@@ -898,10 +928,30 @@ func (r *officeRunner) create(rawArgs json.RawMessage) toolContent {
 			"生成文档需要 python-docx / openpyxl / python-pptx，它们装在托管的 venv 里。")
 	}
 
+	// 父目录可能还不存在：先沿已有祖先解析软链，确认不会写到工作区外再建目录。
+	if !withinDir(rootAbs, out) {
+		return errResult(fmt.Sprintf("path 必须位于当前工作区内（%s）", rootAbs))
+	}
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return errResult("创建目录失败: " + err.Error())
 	}
-	args["path"] = out
+	parentReal, err := filepath.EvalSymlinks(filepath.Dir(out))
+	if err != nil {
+		return errResult("解析输出目录失败: " + err.Error())
+	}
+	final := filepath.Join(parentReal, filepath.Base(out))
+	if !withinPath(rootReal, final) {
+		return errResult(fmt.Sprintf("path 必须位于当前工作区内（%s）", rootAbs))
+	}
+	if fi, err := os.Lstat(final); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return errResult("path 不能是符号链接: " + out)
+		}
+		if !fi.Mode().IsRegular() {
+			return errResult("path 不是普通文件: " + out)
+		}
+	}
+	args["path"] = final
 
 	spec, err := json.Marshal(args)
 	if err != nil {

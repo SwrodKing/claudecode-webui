@@ -79,6 +79,10 @@ func (s *Server) debugSnapshot() debugSnapshot {
 func (s *Server) serveDebug() http.Handler {
 	inner := s.DebugHandler()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !originAllowed(r) || !debugHostAllowed(r) {
+			writeErr(w, "跨源请求被拒绝", http.StatusForbidden)
+			return
+		}
 		s.debug.served.Add(1)
 		// `/_debug` 是这条通道独有的诊断端点：它在 mux **之外**拦下来，所以主入口
 		// （unix socket / TCP 端口）上请求同一路径仍然是 SPA 回退，不会多出一个

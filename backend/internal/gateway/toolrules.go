@@ -38,8 +38,9 @@ func SessionToolRules(user []mcp.Server) (allow, deny []string) {
 			// 那等于把所有工具一起放开。收尾靠工具描述里的 browser_close 契约。
 			allow = append(allow, BrowserToolRules()...)
 		case OfficeMCPServer:
-			// 内置 Office 的三个工具（渲染 / 转格式 / 重算）：它们只读用户给的
-			// 文件、只往运行时目录写临时文件，不改工作区，因此预放行。
+			// 内置 Office 的五个工具（渲染 / 转格式 / 重算 / 生成 / 自述）：它们只
+			// 读写当前工作区内的文件、临时产物落运行时目录（路径围栏见
+			// cmd/ccweb/mcpoffice.go），因此预放行。
 			// 这一条只在运行时真的装好之后才出现在列表里（EnsureOfficeMCP 决定）。
 			allow = append(allow, OfficeToolRules()...)
 		case ImageMCPServer:

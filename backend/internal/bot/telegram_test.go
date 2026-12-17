@@ -699,3 +699,41 @@ func TestTelegramSendMediaMultipart(t *testing.T) {
 		t.Fatalf("sendDocument 请求 = %+v", reqs[1])
 	}
 }
+
+// 媒体下载 URL 里带着 Bot Token：网络错误会被拼进对话正文与转录，必须脱敏。
+func TestFetchMediaErrorScrubsBotToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/getFile") {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"ok":true,"result":{"file_path":"photos/a.jpg"}}`)
+			return
+		}
+		// 直接断开连接：制造一条带完整 URL 的 *url.Error。
+		if hj, ok := w.(http.Hijacker); ok {
+			if conn, _, err := hj.Hijack(); err == nil {
+				_ = conn.Close()
+				return
+			}
+		}
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	oldBase, oldHTTP := telegramBaseURL, telegramHTTP
+	telegramBaseURL = srv.URL
+	telegramHTTP = srv.Client()
+	defer func() {
+		telegramBaseURL = oldBase
+		telegramHTTP = oldHTTP
+	}()
+
+	var a telegramAdapter
+	b := Bot{AppID: "12345", Secret: "secret-token"}
+	_, _, err := a.FetchMedia(context.Background(), b, Media{Kind: MediaImage, FileID: "f1"}, 1024)
+	if err == nil {
+		t.Fatal("断开的连接应报错")
+	}
+	if strings.Contains(err.Error(), "secret-token") {
+		t.Fatalf("错误文本泄漏了 Bot Token: %v", err)
+	}
+}

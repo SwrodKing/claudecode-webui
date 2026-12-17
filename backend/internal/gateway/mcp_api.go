@@ -133,8 +133,10 @@ func (s *Server) handleSaveMcp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 回包也要掩码：它带着刚写下去的真值，原样回给浏览器等于绕开列表那条限制。
-	// 头与 URL query 两处都要（企业微信的 apikey 在 URL 里）。
+	// 头、Env 与 URL query 三处都要（企业微信的 apikey 在 URL 里，stdio 服务的
+	// token 常放在 Env 里）。
 	maskHeaders(saved.Headers)
+	maskHeaders(saved.Env)
 	saved.URL = maskURLSecrets(saved.URL)
 	writeJSON(w, saved)
 }

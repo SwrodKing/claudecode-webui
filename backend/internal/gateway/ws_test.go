@@ -95,7 +95,7 @@ func dialWS(t *testing.T, addr, path string) (net.Conn, *bufio.Reader) {
 		t.Fatalf("拨号 %s: %v", addr, err)
 	}
 	req := "GET " + path + " HTTP/1.1\r\n" +
-		"Host: ccweb.test\r\n" +
+		"Host: 127.0.0.1:8080\r\n" +
 		"Upgrade: websocket\r\n" +
 		"Connection: Upgrade\r\n" +
 		"Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n" +

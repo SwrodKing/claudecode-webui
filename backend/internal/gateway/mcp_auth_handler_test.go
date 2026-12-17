@@ -373,6 +373,14 @@ func TestMcpEnvIsMaskedButRestored(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("保存失败 code=%d body=%s", rec.Code, rec.Body.String())
 	}
+	// 保存回包也不能带真值：restoreMcpSecrets 已经把掩码还原成旧值，原样回给
+	// 浏览器等于把 GET 那条掩码规则绕过去。
+	if strings.Contains(rec.Body.String(), "ghp_realvalue") {
+		t.Fatalf("保存响应泄漏了 env 真值: %s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), mcpSecretMask) {
+		t.Fatalf("保存响应应回掩码: %s", rec.Body.String())
+	}
 	// 落盘的必须还是真值。
 	raw, err := os.ReadFile(user)
 	if err != nil {
