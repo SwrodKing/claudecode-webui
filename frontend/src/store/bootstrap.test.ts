@@ -12,6 +12,8 @@ const DRAFT_KEY = "ccweb-new-chat";
 
 /** 后端那份对话列表，用例按需改。 */
 let conversations: ConversationInfo[] = [];
+/** 非空时 /api/conversations 以该错误失败。 */
+let conversationsError: unknown = null;
 
 vi.mock("../lib/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/runtime")>();
@@ -42,7 +44,10 @@ vi.mock("../lib/runtime", async (importOriginal) => {
       if (path === "/api/settings") return { locale: "zh" };
       if (path === "/api/workspaces") return { workspaces: [{ path: "/w", name: "w" }], current: "/w", root: "/root" };
       if (path === "/api/sessions") return { sessions: [] };
-      if (path === "/api/conversations") return { conversations };
+      if (path === "/api/conversations") {
+        if (conversationsError) throw conversationsError;
+        return { conversations };
+      }
       if (path === "/api/claude/status") return { installed: ["2.1.337"], active: "2.1.337" };
       if (path === "/api/sandbox") return { available: true };
       return {};
@@ -76,6 +81,7 @@ let openConversation: ReturnType<typeof vi.fn>;
 
 function reset(list: ConversationInfo[], saved?: string, draft = false) {
   conversations = list;
+  conversationsError = null;
   opened = [];
   localStorage.clear();
   if (saved) localStorage.setItem(ACTIVE_KEY, saved);
@@ -152,5 +158,38 @@ describe("bootstrap 首屏恢复", () => {
 
     expect(opened).toEqual([]);
     expect(draftOpen()).toBe(true);
+  });
+});
+
+describe("bootstrap 对话列表失败", () => {
+  beforeEach(() => {
+    vi.stubGlobal("WebSocket", FakeWS as unknown as typeof WebSocket);
+  });
+
+  // 列表拉取失败不能当成「没有对话」：否则会清掉 ccweb-active-session 并摆成
+  // 新对话页，刷新之后也回不到原对话。
+  it("保留上次打开记录、不写草稿标记、报出错误", async () => {
+    reset([conv("saved")], "saved");
+    conversationsError = new Error("网关超时");
+
+    await useAppStore.getState().bootstrap();
+
+    expect(openConversation).not.toHaveBeenCalled();
+    expect(localStorage.getItem(ACTIVE_KEY)).toBe("saved");
+    expect(localStorage.getItem(DRAFT_KEY)).not.toBe("1");
+    expect(useAppStore.getState().error).toContain("网关超时");
+  });
+
+  // 首屏列表要写进「服务端曾经列出过」的基线：否则别处删掉当前对话时第一次刷新
+  // 判不出 fate，基线更新后永远漏掉。
+  it("首屏列表初始化删除检测基线", async () => {
+    reset([conv("saved"), conv("other")], "saved");
+    await useAppStore.getState().bootstrap();
+    useAppStore.setState({ activeId: "saved" });
+
+    conversations = [conv("other")];
+    await useAppStore.getState().refreshConversations();
+
+    expect(useAppStore.getState().toast?.text).toContain("在别处被删除");
   });
 });

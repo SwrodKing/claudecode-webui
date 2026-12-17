@@ -111,3 +111,30 @@ describe("resolveBusySubmit", () => {
     expect(resolveBusySubmit("steer", { busy: true, accelerated: true, queued: 0 })).toBe("queue");
   });
 });
+
+// 两个订阅者：先挂的卸载后，后挂的仍要收到跨标签更新；全部卸载后监听要摘干净。
+describe("跨标签监听在多人订阅/卸载顺序下不失效", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetBusyEnterCache();
+  });
+
+  it("先挂先卸不影响后挂的订阅者", () => {
+    const a = vi.fn();
+    const b = vi.fn();
+    const offA = subscribeBusyEnter(a);
+    const offB = subscribeBusyEnter(b);
+
+    offA();
+    localStorage.setItem("ccweb-busy-enter", "steer");
+    window.dispatchEvent(new StorageEvent("storage", { key: "ccweb-busy-enter" }));
+    expect(a).not.toHaveBeenCalled();
+    expect(b).toHaveBeenCalledTimes(1);
+    expect(busyEnter()).toBe("steer");
+
+    offB();
+    localStorage.setItem("ccweb-busy-enter", "queue");
+    window.dispatchEvent(new StorageEvent("storage", { key: "ccweb-busy-enter" }));
+    expect(b).toHaveBeenCalledTimes(1);
+  });
+});

@@ -73,6 +73,24 @@ export function normalizeWaitLabel(raw: string | null | undefined): string {
 
 let cached: string | null = null;
 const listeners = new Set<() => void>();
+// 跨标签页同步用**一份**模块级监听：每个订阅者各造一个 onStorage 并在自己的卸载里
+// removeEventListener 会让「先挂的卸载了、后挂的还活着」时移除错函数、首个监听永久残留。
+let storageBound = false;
+function onStorage(event: StorageEvent) {
+  if (event.key !== KEY) return;
+  cached = null; // 让下一次读取重新走 normalize
+  for (const fn of [...listeners]) fn();
+}
+function bindStorage() {
+  if (storageBound || typeof window === "undefined") return;
+  storageBound = true;
+  window.addEventListener("storage", onStorage);
+}
+function unbindStorage() {
+  if (!storageBound || typeof window === "undefined" || listeners.size > 0) return;
+  storageBound = false;
+  window.removeEventListener("storage", onStorage);
+}
 
 export function waitLabel(): string {
   if (cached !== null) return cached;
@@ -105,21 +123,10 @@ export function setWaitLabel(next: string): void {
 
 export function subscribeWaitLabel(fn: () => void): () => void {
   listeners.add(fn);
-  // 跨标签页同步：另一页改了文案，这一页的计时行也要跟着换（与
-  // `lib/sidebarFeatures` 的偏好同一个做法）。只在有订阅者时挂监听。
-  const onStorage = (event: StorageEvent) => {
-    if (event.key !== KEY) return;
-    cached = null; // 让下一次读取重新走 normalize
-    fn();
-  };
-  if (listeners.size === 1 && typeof window !== "undefined") {
-    window.addEventListener("storage", onStorage);
-  }
+  bindStorage();
   return () => {
     listeners.delete(fn);
-    if (listeners.size === 0 && typeof window !== "undefined") {
-      window.removeEventListener("storage", onStorage);
-    }
+    if (listeners.size === 0) unbindStorage();
   };
 }
 

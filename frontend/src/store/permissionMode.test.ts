@@ -21,7 +21,7 @@ vi.mock("../lib/runtime", async (importOriginal) => {
   };
 });
 
-const { useAppStore } = await import("./useAppStore");
+const { useAppStore, __putClientForTest } = await import("./useAppStore");
 
 function reset() {
   calls.length = 0;
@@ -96,5 +96,49 @@ describe("权限模式", () => {
     // **不碰设置**：那是「新建对话时默认用哪一档」，只有设置页能动它。
     expect(calls.find((c) => c.url === "/api/settings" && c.init?.method === "PUT")).toBeUndefined();
     expect(useAppStore.getState().settings?.permission_mode).toBe("default");
+  });
+});
+
+describe("遗留空壳（有 id、无进程）的权限档位", () => {
+  beforeEach(reset);
+
+  it("切档时同步 modes / 记录，发送时把档位带给 startSession", async () => {
+    const shell = { id: "shell-1", cwd: "/w", title: "", messages: 0, archived: false, live: false };
+    const sent: unknown[] = [];
+    const fakeClient = {
+      id: "shell-1",
+      ready: true,
+      alive: true,
+      status: "open",
+      send: (frame: unknown) => {
+        sent.push(frame);
+        return true;
+      },
+      close: () => undefined,
+    };
+    const started = vi.fn(async (_id: string, _mode?: string, permission?: string) => {
+      expect(permission).toBe("readOnly");
+      __putClientForTest("shell-1", fakeClient);
+      return true;
+    });
+    useAppStore.setState({
+      activeId: "shell-1",
+      conversations: [shell] as never,
+      items: {},
+      modes: {},
+      sessions: [],
+      newChatPermission: null,
+      startSession: started as never,
+      connect: (() => undefined) as never,
+    });
+
+    useAppStore.getState().setPermissionMode("readOnly");
+    expect(useAppStore.getState().modes["shell-1"]).toBe("readOnly");
+    expect(useAppStore.getState().newChatPermission).toBe("readOnly");
+
+    const ok = await useAppStore.getState().sendPrompt("你好");
+    expect(ok).toBe(true);
+    expect(started).toHaveBeenCalledWith("shell-1", undefined, "readOnly");
+    expect(sent.length).toBeGreaterThan(0);
   });
 });

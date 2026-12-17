@@ -35,6 +35,24 @@ export function opensInBrowserTab(target: LinkOpenTarget): boolean {
 
 let cached: LinkOpenTarget | null = null;
 const listeners = new Set<() => void>();
+// 跨标签页同步用**一份**模块级监听：每个订阅者各造一个 onStorage 并在自己的卸载里
+// removeEventListener 会让「先挂的卸载了、后挂的还活着」时移除错函数、首个监听永久残留。
+let storageBound = false;
+function onStorage(event: StorageEvent) {
+  if (event.key !== KEY) return;
+  cached = null; // 让下一次读取重新解析盘上的值
+  for (const fn of [...listeners]) fn();
+}
+function bindStorage() {
+  if (storageBound || typeof window === "undefined") return;
+  storageBound = true;
+  window.addEventListener("storage", onStorage);
+}
+function unbindStorage() {
+  if (!storageBound || typeof window === "undefined" || listeners.size > 0) return;
+  storageBound = false;
+  window.removeEventListener("storage", onStorage);
+}
 
 export function linkOpen(): LinkOpenTarget {
   if (cached !== null) return cached;
@@ -61,21 +79,10 @@ export function setLinkOpen(next: LinkOpenTarget): void {
 
 export function subscribeLinkOpen(fn: () => void): () => void {
   listeners.add(fn);
-  // 跨标签页同步：另一页改了设置，这一页点链接的行为也要跟着换
-  // （与 `lib/busyEnter` 同一个做法）。
-  const onStorage = (event: StorageEvent) => {
-    if (event.key !== KEY) return;
-    cached = null; // 让下一次读取重新解析盘上的值
-    fn();
-  };
-  if (listeners.size === 1 && typeof window !== "undefined") {
-    window.addEventListener("storage", onStorage);
-  }
+  bindStorage();
   return () => {
     listeners.delete(fn);
-    if (listeners.size === 0 && typeof window !== "undefined") {
-      window.removeEventListener("storage", onStorage);
-    }
+    if (listeners.size === 0) unbindStorage();
   };
 }
 

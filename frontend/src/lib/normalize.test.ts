@@ -4612,3 +4612,37 @@ describe("normalize：/goal 的目标状态", () => {
     expect(goalItems(items).map((g) => g.condition)).toEqual(["找新闻"]);
   });
 });
+
+describe("applyCLI 行身份只给本帧新条目", () => {
+  beforeEach(() => __resetIds());
+
+  it("当前帧的 uuid 不写到历史条目上", () => {
+    let items: Item[] = [
+      { id: "old-result", seq: 0, ts: 1, kind: "result", text: "" } as Item,
+      { id: "old-user", seq: 1, ts: 2, kind: "user", text: "旧消息" } as Item,
+    ];
+    items = applyCLI(items, {
+      type: "assistant",
+      uuid: "row-uuid-1",
+      message: { role: "assistant", content: [{ type: "text", text: "新回答" }], model: "m" },
+    });
+    const old = items.filter((it) => it.id === "old-result" || it.id === "old-user");
+    expect(old.every((it) => it.rowKey === undefined)).toBe(true);
+    const fresh = items.find((it) => it.kind === "assistant" && it.text === "新回答");
+    expect(fresh?.rowKey).toBe("row-uuid-1");
+  });
+});
+
+describe("英文界面纯附件回显去重", () => {
+  it("File: 前缀的本地气泡能被空正文回显认出", () => {
+    let items: Item[] = appendUser([], "File: a.txt");
+    items = applyCLI(items, {
+      type: "user",
+      message: {
+        role: "user",
+        content: [{ type: "text", text: '<file name="a.txt">\nhi\n</file>' }],
+      },
+    });
+    expect(items).toHaveLength(1);
+  });
+});

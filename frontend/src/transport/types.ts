@@ -17,6 +17,12 @@ export type WireEventKind =
    */
   | "session.replaced"
   | "session.state"
+  /** CLI 报来新的会话名（终端 /rename、IDE 插件、--name）。 */
+  | "session.title"
+  /** 会话还有几个后台活在跑（`{id, agents, jobs}`）。 */
+  | "session.agents"
+  /** CLI 回显确认了一条插话（`{uuid}`）。 */
+  | "session.interjection"
   /**
    * 断线重连后的补发：`sync {since, epoch}` 的应答，把断开期间漏掉的会话事件按原顺序
    * 一次性补回来（`data.events`）。补不齐时改回 `session.resync`。
@@ -69,6 +75,10 @@ export type WireEventKind =
    * 频率天然很低（一个后台任务起、停各一次），且后端已按「计数真的变了」去重。
    */
   | "conversation.agents"
+  /** 系统通道：某条对话的标题变了（`{id, title}`）。 */
+  | "conversation.title"
+  /** 系统通道：某条对话的权限档位变了（`{id, permission_mode}`）。 */
+  | "conversation.mode"
   /** 系统通道：被盯住的那个仓库快照变了（git.watch 之后由后端推）。 */
   | "git.changed"
   /**

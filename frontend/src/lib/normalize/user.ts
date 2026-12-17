@@ -72,7 +72,16 @@ function fileNameOfBlock(block: unknown): string | undefined {
 
 /** 回显与本地气泡是否同一条消息：比提示词前缀，不比附件名（CLI 不带文件名）。 */
 function samePromptEcho(lastText: string, prompt: string): boolean {
-  if (!prompt) return lastText === "附件" || lastText.startsWith("附件：");
+  if (!prompt) {
+    // 纯附件消息的本地气泡文案跟界面语言走：中文是「附件：a.txt」，英文是
+    // 「File: a.txt」；回显里没有正文（prompt 为空），两种前缀都要认。
+    return (
+      lastText === "附件" ||
+      lastText.startsWith("附件：") ||
+      lastText === "File:" ||
+      lastText.startsWith("File: ")
+    );
+  }
   return (
     lastText === prompt ||
     lastText.startsWith(`${prompt}\n附件：`) ||

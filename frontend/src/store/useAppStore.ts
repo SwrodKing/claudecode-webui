@@ -699,7 +699,7 @@ interface AppState {
    * 进程已经在跑时直接返回 true（幂等）：`openConversation` 之后紧接着发送是常态，
    * 那条路径不该再发一次 `POST /api/session`。
    */
-  startSession: (id: string, mode?: SessionMode) => Promise<boolean>;
+  startSession: (id: string, mode?: SessionMode, permissionMode?: string) => Promise<boolean>;
   renameConversation: (id: string, title: string) => Promise<boolean>;
   /**
    * 归档 / 取消归档。
@@ -1323,6 +1323,7 @@ function openSystemChannel(): void {
         ev.kind === "claude.update" ||
         ev.kind === "conversations.changed" ||
         ev.kind === "conversation.title" ||
+        ev.kind === "conversation.mode" ||
         ev.kind === "conversation.state" ||
         // 「这条对话还有几个后台活在跑」：主任务收尾后子代理仍在跑时，`state` 已经
         // 回到 ready，侧栏那一行只能靠这条把转圈点上 / 收掉（见 conversationStatus）。
@@ -1717,18 +1718,18 @@ function withTurns(
   // **空清单不覆盖已有的**：转录刚建、第一次请求还没落盘时 `turns` 会缺席或为空，
   // 用它顶掉手里那份整份清单，底栏轮数会从 22 掉回 0。
   const turns = tr.turns && tr.turns.length > 0 ? tr.turns : prev?.turns ?? [];
-  if (!prev) {
-    return {
-      ...pages,
-      [id]: {
-        before: tr.first_row ?? 0,
-        more: Boolean(tr.more_before),
-        turns,
-        loading: false,
-      },
-    };
-  }
-  return { ...pages, [id]: { ...prev, turns } };
+  // 这两条路径（replayTranscript / refreshHistoryAfterAttach）替换的是默认尾部窗口，
+  // 本地已加载的更早页会被 mergeReplayed 丢掉——分页游标必须跟着回落到这份响应，
+  // 否则「加载更早」还拿着旧页的 before，会跳过中间一段或永远不再出现。
+  return {
+    ...pages,
+    [id]: {
+      before: tr.first_row ?? prev?.before ?? 0,
+      more: Boolean(tr.more_before ?? prev?.more ?? false),
+      turns,
+      loading: false,
+    },
+  };
 }
 
 /**
@@ -2019,6 +2020,19 @@ async function reconcileLive(get: () => AppState): Promise<void> {
       connected,
       pending,
     });
+    // 后端已经没有这条会话的进程，但本机还留着一条 WS 客户端（典型：锁屏期间后端
+    // 重启/回收，旧连接对 /ws 一直 404 无限重连）。不收掉的话 sendPrompt 看到
+    // `clients.get(id)` 存在就跳过 startSession，永远发不出消息。这里统一收口：
+    // 关连接、删表，并按 gone 走一次状态收尾。
+    const fixed = new Set(fixes.map((f) => f.id));
+    const liveIDs = new Set(live.map((s) => s.id));
+    for (const [id, client] of [...clients.entries()]) {
+      if (liveIDs.has(id) || pending.includes(id) || fixed.has(id)) continue;
+      client.close();
+      clients.delete(id);
+      fixes.push({ id, state: "closed", gone: true });
+      fixed.add(id);
+    }
     // 会话列表整份对齐：它同时是侧栏 live/state 的回落来源（`sessionRunning`）。
     useAppStore.setState({ sessions: list });
     adoptLiveSession(get);
@@ -2566,18 +2580,38 @@ export const useAppStore = create<AppState>()((set, get) => ({
       set({ loading: true, error: null });
       try {
         const info = await apiFetch<InfoResponse>("/api/info");
-        const [settings, ws, sessions, conversations] = await Promise.all([
+        const [settings, ws, sessions, conversationsRes] = await Promise.all([
           apiFetch<PublicSettings>("/api/settings").catch(() => null),
           apiFetch<WorkspacesPayload>("/api/workspaces").catch(() => null),
           apiFetch<{ sessions: SessionInfo[] }>("/api/sessions").catch(() => ({ sessions: [] })),
-          apiFetch<{ conversations: ConversationInfo[] }>("/api/conversations").catch(() => ({ conversations: [] })),
+          apiFetch<{ conversations: ConversationInfo[] }>("/api/conversations").then(
+            (r) => ({ ok: true as const, conversations: r.conversations ?? [] }),
+            (err) => ({ ok: false as const, error: err }),
+          ),
         ]);
         const workspacePayload: WorkspacesPayload = ws ?? {
           workspaces: [],
           current: info.current_workspace ?? "",
           root: info.projects_root ?? "",
         };
-        const conversationList = conversations.conversations ?? [];
+        if (!conversationsRes.ok) {
+          // 列表请求失败不能当成「没有对话」：那样会清掉 ccweb-active-session 并摆
+          // 到草稿态新对话页，用户刷新后也回不到原对话。保留本地标记、如实报错。
+          set({
+            info,
+            settings: normalizeSettings(settings),
+            workspaces: workspacePayload.workspaces ?? [],
+            workspaceRoot: workspacePayload.root ?? info.projects_root ?? "",
+            currentWorkspace: workspacePayload.current ?? "",
+            sessions: sessions.sessions ?? [],
+            conversations: [],
+            attention: {},
+            loading: false,
+            error: errText(conversationsRes.error),
+          });
+          return;
+        }
+        const conversationList = conversationsRes.conversations;
         set({
           info,
           settings: normalizeSettings(settings),
@@ -2591,6 +2625,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
           attention: seedAttention(conversationList),
           loading: false,
         });
+        // 首屏列表也要写进「服务端曾经列出过」基线：否则第一次 refreshConversations
+        // 时 known=false、判不出「当前这条已被别处删除/归档」，之后基线更新就永远漏掉。
+        serverConversations.clear();
+        for (const c of conversationList) serverConversations.add(c.id);
 
         // 部署状态独立拉取：失败不影响主流程（离线时只是拿不到「有更新」提示）。
         void get().loadClaudeStatus();
@@ -3764,17 +3802,19 @@ export const useAppStore = create<AppState>()((set, get) => ({
           method: "POST",
           body: JSON.stringify({ path: wsPath }),
         });
+        // 期间用户已经点了别的对话：旧请求的响应不能把工作区/active 改回去。
+        if (seq !== openSeq) return false;
         set({
           workspaces: r.workspaces ?? get().workspaces,
           currentWorkspace: r.current ?? wsPath,
           workspaceRoot: r.root ?? get().workspaceRoot,
         });
       } catch (e) {
-        set({ error: errText(e) });
+        if (seq === openSeq) set({ error: errText(e) });
         return false;
       }
     }
-
+    if (seq !== openSeq) return false;
     get().setActive(id);
     // 打开 = 一次最近打开（后端 `touch` 只刷新 `last_active`，即「默认恢复哪一条」）。
     // **它不推进侧栏那一行的时间**：那条时间由 `last_message_at` 决定，只有用户真的
@@ -3896,7 +3936,16 @@ export const useAppStore = create<AppState>()((set, get) => ({
       const history = historyPromises.get(id);
       if (history) await history.catch(() => undefined);
       notifyHistory();
-      return pending;
+      const ok = await pending;
+      // 并发打开同一条时，第一次的 seq 可能已被第二次顶掉而跳过 setActive/connect；
+      // 由最后一次意图在这里补上（否则 activeId 有值却没有 WS）。
+      if (ok && seq === openSeq) {
+        get().setActive(id);
+        let live = get().conversations.find((c) => c.id === id)?.live || get().sessions.some((s) => s.id === id);
+        if (!live) live = await sessionLiveOnServer(id);
+        if (seq === openSeq && live) get().connect(id);
+      }
+      return ok;
     }
     /**
      * 要不要摆出 `settling`（历史回放中，先别下结论）。
@@ -4028,7 +4077,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
   },
 
-  startSession: async (id, mode) => {
+  startSession: async (id, mode, permissionMode) => {
     /**
      * 按对话 id 把进程拉起来（**发送消息时**才走到这里）。
      *
@@ -4076,7 +4125,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
          * 元数据）在列表里看着是有 id 的，所以判据用 `isNewChat` 而不是「有没有 id」。
          */
         const draftPermission = isNewChat(conv, contentItemCount(get().items[id]))
-          ? get().newChatPermission || ""
+          ? permissionMode || get().newChatPermission || ""
           : "";
         const info = await apiFetch<SessionInfo>("/api/session", {
           method: "POST",
@@ -4631,13 +4680,21 @@ export const useAppStore = create<AppState>()((set, get) => ({
     //
     // `newChatPermission` 一起清掉：上一次在新对话页上临时选的权限档位不该跟到
     // 这张新的上来（它只属于那一次新建，与 `newChatMode` 同一条规矩）。
-    set({ activeId: null, newChatDraft: true, newChatPermission: null });
+    set({ activeId: null, newChatDraft: true, newChatPermission: null, newChatMode: null });
     writeActiveId(null);
     writeDraftNewChat(true);
   },
 
   connect: (id) => {
-    if (clients.has(id)) return;
+    const existing = clients.get(id);
+    if (existing) {
+      // 只有彻底停掉（failed/closed）的旧客户端才替换；connecting/reconnecting/open
+      // 都交给它自己（重连会恢复）。不替换 closed 的话显式 disconnect 后再 connect
+      // 会被这里的早退挡住。
+      if (existing.status !== "failed" && existing.status !== "closed") return;
+      existing.close();
+      clients.delete(id);
+    }
     set((s) => ({ conns: { ...s.conns, [id]: { state: "connecting" } } }));
     const client = new ClaudeClient(id, token(), {
       onEvent: (ev) => get().applyEvent(id, ev),
@@ -4712,7 +4769,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
     const blank = isNewChat(conv, contentItemCount(get().items[id]));
     // 空对话要用哪一档起：新对话页上选的那一档（`want`），否则沿用记录里的。
     let startMode: SessionMode | undefined;
+    // 权限档位必须在下面清空 `newChatPermission` 之前拿出来：遗留空壳（有 id、
+    // 没进程）走的是 `startSession`，清完再读就只剩空串、进程按默认档起。
+    let startPermission: string | undefined;
     if (blank) {
+      startPermission = get().newChatPermission || undefined;
       const running = get().sessions.some((s) => s.id === id);
       const reported = normalizeSessionMode(conv?.mode ?? get().sessions.find((s) => s.id === id)?.mode);
       if (reported !== want) {
@@ -4746,12 +4807,22 @@ export const useAppStore = create<AppState>()((set, get) => ({
        * 走 `startSession` 而不是 `openConversation(id, true)`：后者现在是「回放历史」，
        * 里面不再有 `POST /api/session`（那是「看一眼旧对话就 spawn 一个进程」的来源）。
        */
-      const ok = await get().startSession(id, startMode);
+      const ok = await get().startSession(id, startMode, startPermission);
       if (!ok) return false;
     }
     if (!clients.get(id)?.ready) {
       // 刚 resume / 新建的会话，HTTP 已经返回但 WS 还在握手；等它真正 open 再发。
-      const ok = await waitForOpen(id);
+      let ok = await waitForOpen(id);
+      if (!ok && clients.get(id)) {
+        // 可能是一条残留连接（后端进程早已回收/重启，WS 一直 404 无限重连）：
+        // 核对一次后端；确认进程没了就清掉旧连接、按同一 id 重新拉起再等握手。
+        await reconcileLive(get);
+        if (!clients.get(id)) {
+          const started = await get().startSession(id, startMode, startPermission);
+          if (!started) return false;
+          ok = await waitForOpen(id);
+        }
+      }
       if (!ok) {
         set({ error: "连接尚未就绪，请再发送一次重试" });
         return false;
@@ -4917,9 +4988,20 @@ export const useAppStore = create<AppState>()((set, get) => ({
     if (blank) {
       // 空壳可能已经有活进程（首屏 / 旧版本建出来的），那条控制请求照发——它让这一轮
       // 的工具判定立刻对，而 `newChatPermission` 负责「进程被重开之后还是这一档」。
-      set({ newChatPermission: mode });
+      //
+      // **即使没有活进程也要同步 modes / conversations**：遗留空壳（列表里有 id、
+      // 但没有 WS 连接）的权限菜单读的是 `modes[id]` 与记录里的 permission_mode，
+      // 只写 newChatPermission 的话界面不显示、发送时又被清掉。
+      set((s) => ({
+        newChatPermission: mode,
+        ...(id
+          ? {
+              modes: { ...s.modes, [id]: mode },
+              conversations: s.conversations.map((c) => (c.id === id ? { ...c, permission_mode: mode } : c)),
+            }
+          : {}),
+      }));
       if (id && client) {
-        set((s) => ({ modes: { ...s.modes, [id]: mode } }));
         client.send({ kind: "permission_mode", mode });
       }
       return;
@@ -5422,9 +5504,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
         return;
       }
       case "session.ready": {
-        const data = ev.data as { init?: InitPayload } | undefined;
+        const data = ev.data as { init?: InitPayload; mode?: string } | undefined;
         if (data?.init) {
-          const mode = data.init.current_permission_mode;
+          // 后端从 batch3 起在 ready 里带折算后的 mode（组合档位在 initialize 阶段
+          // 就会被折回 readOnly / workspaceEdit）；老后端没有这个字段时回落 init。
+          const mode = data.mode || data.init.current_permission_mode;
           set((s) => ({
             inits: { ...s.inits, [sid]: data.init! },
             ...(mode ? { modes: { ...s.modes, [sid]: mode } } : {}),
@@ -5761,6 +5845,17 @@ export async function __attachInjectionsForTest(id: string): Promise<void> {
  * **新加模块级状态时要补进来**：漏一个就是这个文件的下一个 flaky 来源，而症状
  * 通常长得像业务 bug（见下面每一条的注释）。
  */
+/** 仅测试用：往会话连接表里塞/查/删一条假客户端（reconcileLive 收口用例）。 */
+export function __putClientForTest(id: string, client: unknown): void {
+  clients.set(id, client as ClaudeClient);
+}
+export function __hasClientForTest(id: string): boolean {
+  return clients.has(id);
+}
+export function __clearClientsForTest(): void {
+  clients.clear();
+}
+
 export function __resetSyncState(): void {
   for (const id of [...eventSeq.keys()]) endSyncWindow(id);
   eventSeq.clear();
@@ -5803,6 +5898,9 @@ export function __resetSyncState(): void {
   settingsSeq = 0;
   conversationsIncludeSuperseded = false;
   serverConversations.clear();
+  // 残留的会话客户端会在下一个用例的 reconcileLive 里被当成「后端没了」或反过来
+  // 挡住 startSession；测试间必须清掉。
+  clients.clear();
   modeSyncTask = null;
   // 几种「请某某做一件事」的请求序号：只增不减，跨用例不清没有害处，
   // 但清了才与「刚进页面」的状态一致（`scrollRequest` 这类值本身也由各用例 setState 置空）。

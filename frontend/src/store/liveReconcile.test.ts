@@ -29,9 +29,8 @@ vi.mock("../lib/runtime", async (importOriginal) => {
   };
 });
 
-const { useAppStore, __resetSyncState, __reconcileLiveForTest, bindLiveReconcile } = await import(
-  "./useAppStore"
-);
+const { useAppStore, __resetSyncState, __reconcileLiveForTest, bindLiveReconcile, __putClientForTest, __hasClientForTest } =
+  await import("./useAppStore");
 
 function conv(id: string, extra: Partial<ConversationInfo> = {}): ConversationInfo {
   return {
@@ -258,5 +257,37 @@ describe("页面重新可见时的核对", () => {
     document.dispatchEvent(new Event("visibilitychange"));
     await new Promise((r) => setTimeout(r, 20));
     expect(useAppStore.getState().states.c1).toBe("busy");
+  });
+});
+
+describe("残留 WS 客户端收口", () => {
+  beforeEach(seed);
+
+  // 后端进程没了（重启 / 空闲回收），本机还留着一条 reconnecting 的 WS 客户端，
+  // 而本地 state 停在 ready（不是 busy/starting，reconcileLiveStates 不会碰它）。
+  // 不收掉的话 sendPrompt 看到 clients.get(id) 就跳过 startSession，永远发不出去。
+  it("后端没有该会话时关闭并删除残留客户端，状态收成 closed", async () => {
+    h.sessions = [];
+    const close = vi.fn();
+    __putClientForTest("c1", { id: "c1", ready: false, alive: false, status: "reconnecting", close });
+    useAppStore.setState({ states: { c1: "ready" }, sessions: [{ id: "c1", cwd: "/w", state: "ready" }] as never });
+
+    await __reconcileLiveForTest();
+
+    expect(close).toHaveBeenCalled();
+    expect(__hasClientForTest("c1")).toBe(false);
+    expect(useAppStore.getState().states.c1).toBe("closed");
+  });
+
+  it("后端仍在跑时保留客户端", async () => {
+    h.sessions = [{ id: "c1", cwd: "/w", state: "ready" }];
+    const close = vi.fn();
+    __putClientForTest("c1", { id: "c1", ready: true, alive: true, status: "open", close });
+    useAppStore.setState({ states: { c1: "ready" } });
+
+    await __reconcileLiveForTest();
+
+    expect(close).not.toHaveBeenCalled();
+    expect(__hasClientForTest("c1")).toBe(true);
   });
 });

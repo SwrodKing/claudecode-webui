@@ -162,3 +162,23 @@ describe("openConversation：并发打开时历史回调", () => {
     expect((useAppStore.getState().items.c1 ?? []).length).toBe(2);
   });
 });
+
+describe("openConversation：同一条并发打开仍要接上实时连接", () => {
+  beforeEach(seed);
+
+  it("第二次打开补上 connect（第一次的 seq 已过期）", async () => {
+    const connect = vi.fn();
+    useAppStore.setState({
+      conversations: [{ ...conv, live: true }] as never,
+      connect: connect as never,
+    });
+    const first = useAppStore.getState().openConversation("c1");
+    const second = useAppStore.getState().openConversation("c1");
+    await vi.waitFor(() => {
+      expect(h.transcriptGate).not.toBeNull();
+    });
+    h.transcriptGate?.();
+    await Promise.all([first, second]);
+    expect(connect).toHaveBeenCalledWith("c1");
+  });
+});

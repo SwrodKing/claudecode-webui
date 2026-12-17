@@ -161,11 +161,16 @@ export function applyCLI(
   //   - `rowKey` 就是这一行的 `uuid`——实时帧与转录里是**同一个值**（实测 2.1.336），
   //     回合结束后可以拿它去后端换行号（见 `store/rowLocate`），
   //     「从这条回复分叉」按钮因此不必等刷新页面才出现。
+  const knownIDs = new Set(items.map((it) => it.id));
   const tagged = (out: Item[]): Item[] => {
     const rowKey = typeof m.uuid === "string" && m.uuid !== "" ? m.uuid : undefined;
     if (rowKey === undefined && opts.row === undefined) return out;
     let changed = false;
     const next = out.map((it) => {
+      // **只给本帧新造出来的条目打行身份**：历史里已有条目（result / wake /
+      // error / 早先的本地气泡）没有 id 之外的标记，按「没有 rowKey」遍历会给
+      // 它们全写上当前帧的 uuid，随后回填行号就会错乱。
+      if (knownIDs.has(it.id)) return it;
       if (it.row !== undefined || (rowKey !== undefined && it.rowKey !== undefined)) return it;
       changed = true;
       return {
