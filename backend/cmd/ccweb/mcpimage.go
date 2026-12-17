@@ -49,8 +49,10 @@ const (
 
 const imageInstructions = "内置生图（generate_image 文生图 / edit_image 改图）：用户要求画图、生成图片时调用 generate_image；" +
 	"要求修改已有图片（重绘、加/去掉某物、局部修改）时调用 edit_image（原图与蒙版须是当前工作区内的图片文件）。" +
-	"结果保存到当前工作区，并在工具卡片里直接显示图片与路径；作为成品交付时再调 present_files 声明该文件。" +
-	"只支持 OpenAI 兼容的 images/generations 与 images/edits，不支持生视频；" +
+	"结果保存到当前工作区，并在工具卡片里直接显示图片与路径。**每次生成或编辑图片后，都必须在最终回答里用 Markdown 图片语法 " +
+	"![描述](工作区相对路径) 内嵌这张图**（工具结果会给出工作区相对路径）——这既让用户在 Web 回答正文里直接看到图，" +
+	"也是 IM 机器人（微信 / Telegram / 钉钉 / QQ / 飞书）把图片推送给用户的唯一触发方式；只有用户明确表示不需要展示图片时才省略。" +
+	"作为成品交付时再调 present_files 声明该文件。只支持 OpenAI 兼容的 images/generations 与 images/edits，不支持生视频；" +
 	"未配置或已停用时提醒用户到「设置 → MCP → 内置生图」选择生图模型。"
 
 // runMCPImage 是子命令入口。
@@ -131,7 +133,9 @@ func imageToolDefs() []map[string]any {
 			"name": toolGenerateImage,
 			"description": "按文字描述生成一张图片，保存到当前工作区，并把图片与文件路径一起返回。" +
 				"用户要求画图、生成插画 / 海报 / 头像 / 配图等任何图片时调用；改图用 edit_image，生视频不支持。" +
-				"只需传 prompt；用户明确指定尺寸或保存路径时才传 size / output_path。",
+				"只需传 prompt；用户明确指定尺寸或保存路径时才传 size / output_path。" +
+				"**调用后必须在最终回答里用 Markdown 图片语法 ![描述](工作区相对路径) 内嵌结果**（结果文本会给出相对路径），" +
+				"否则 Web 回答不显示图，IM 机器人也无法把图片推给用户。",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -150,6 +154,8 @@ func imageToolDefs() []map[string]any {
 			"name": toolEditImage,
 			"description": "按文字指令修改一张已有图片（改图 / 局部重绘 / 按参考图生成新图），原图（与可选蒙版）须是当前工作区内的图片文件；" +
 				"结果保存到当前工作区并返回图片与路径。用户说「把这张图改一下 / 给图加个… / 去掉… / 重绘」时调用。" +
+				"**调用后必须在最终回答里用 Markdown 图片语法 ![描述](工作区相对路径) 内嵌结果**（结果文本会给出相对路径），" +
+				"否则 Web 回答不显示图，IM 机器人也无法把图片推给用户。" +
 				"prompt 写清楚要改什么、保留什么；image_path 是原图，mask_path 可选（PNG，透明区域为要修改的部分）。",
 			"inputSchema": map[string]any{
 				"type": "object",
@@ -259,7 +265,11 @@ func callImageTool(name string, rawArgs json.RawMessage) toolContent {
 	if args.Size != "" {
 		sizeNote = "，尺寸 " + args.Size
 	}
-	text := fmt.Sprintf("已%s图片并保存到：%s（模型：%s%s）。它是交付给用户的成品时，调用 present_files 声明这个文件。", verb, saved, model, sizeNote)
+	rel := workspaceRelativePath(cwd, saved)
+	text := fmt.Sprintf(
+		"已%s图片并保存到：%s（模型：%s%s）。工作区相对路径：%s。**必须在最终回答里用 Markdown 图片语法内嵌这张图：![图片描述](%s)**（Web 回答靠它直接显示，IM 机器人靠它把图片推给用户）；作为成品交付时再调用 present_files 声明这个文件。",
+		verb, saved, model, sizeNote, rel, rel,
+	)
 	return toolContent{Content: []map[string]any{
 		{
 			"type":     "image",
@@ -717,6 +727,32 @@ func withinPath(root, target string) bool {
 		return false
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// workspaceRelativePath 把保存后的绝对路径折成相对工作区的写法。
+//
+// 用 realpath 算：saveGeneratedImage 写的是解析过符号链接的真实路径，而会话 cwd
+// 可能是软链，直接对逻辑 cwd 做 Rel 会得到 ../.. 这类错路径。Markdown 内嵌与
+// 机器人推图都按这个相对路径解析。
+func workspaceRelativePath(cwd, target string) string {
+	cwdAbs, err := filepath.Abs(cwd)
+	if err != nil {
+		return filepath.ToSlash(target)
+	}
+	root := cwdAbs
+	if r, err := filepath.EvalSymlinks(cwdAbs); err == nil {
+		root = r
+	}
+	for _, base := range []string{root, cwdAbs} {
+		rel, err := filepath.Rel(base, target)
+		if err != nil {
+			continue
+		}
+		if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return filepath.ToSlash(rel)
+		}
+	}
+	return filepath.ToSlash(target)
 }
 
 func timestampedImageName(ext string) string {

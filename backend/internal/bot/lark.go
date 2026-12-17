@@ -32,7 +32,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"sync"
@@ -120,9 +122,51 @@ func larkCall(ctx context.Context, method, url, token string, in any, out any) e
 		// 必须显式包 ErrAuth，让 supervisor 停下重连（见坑库 bots.md）。
 		return withLarkAuth(fmt.Errorf("bot/lark: %s（code=%d）", firstNonEmpty(env.Msg, "平台返回错误"), env.Code), env.Code)
 	}
-	if out != nil && len(env.Data) > 0 {
+	if out != nil {
+		if len(env.Data) > 0 && string(env.Data) != "null" {
+			if err := json.Unmarshal(env.Data, out); err != nil {
+				return fmt.Errorf("bot/lark: 解析 data: %w", err)
+			}
+		} else if err := json.Unmarshal(body, out); err != nil {
+			// 少数接口（tenant_access_token/internal）把结果放在顶层、没有 data：
+			// 不回落到整份 body 的话，换 token 永远解析出空串。
+			return fmt.Errorf("bot/lark: 解析响应: %w", err)
+		}
+	}
+	return nil
+}
+
+// larkMultipartCall 发一个 multipart/form-data 的 OpenAPI 请求（上传图片用）。
+func larkMultipartCall(ctx context.Context, url, token, contentType string, payload []byte, out any) error {
+	resp, err := doRetry(ctx, larkHTTP, func(ctx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", contentType)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		return req, nil
+	})
+	if err != nil {
+		return fmt.Errorf("bot/lark: 上传 %s: %w", url, err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode/100 != 2 {
+		return withAuth(fmt.Errorf("bot/lark: 上传被拒（%s）: %s", resp.Status, truncate(string(body), 300)), resp.StatusCode)
+	}
+	var env larkEnvelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		return fmt.Errorf("bot/lark: 解析上传响应: %w（%s）", err, truncate(string(body), 200))
+	}
+	if env.Code != 0 {
+		return withLarkAuth(fmt.Errorf("bot/lark: 上传被拒（%s，code=%d）", firstNonEmpty(env.Msg, "平台返回错误"), env.Code), env.Code)
+	}
+	if out != nil && len(env.Data) > 0 && string(env.Data) != "null" {
 		if err := json.Unmarshal(env.Data, out); err != nil {
-			return fmt.Errorf("bot/lark: 解析 data: %w", err)
+			return fmt.Errorf("bot/lark: 解析上传 data: %w", err)
 		}
 	}
 	return nil
@@ -1025,6 +1069,92 @@ func splitLarkParagraphs(text string) []string {
 		return []string{text}
 	}
 	return out
+}
+
+// SendMedia 实现 MediaAdapter：先上传图片拿 image_key，再发一条 `msg_type=image`
+// 的消息（content 是 `{"image_key":"img_xxx"}`）。
+//
+// 上传走 `POST /open-apis/im/v1/images`（multipart：`image_type=message` + 文件字段
+// `image`，单张上限 10MB），字段规格对照 DSH 的 Lark 适配器（prepare.ts）。
+// image_key 属于应用而不是聊天，所以同一个 key 可在任意会话复用；我们每次现传。
+func (a larkAdapter) SendMedia(ctx context.Context, b Bot, target SendTarget, media OutboundMedia, replyTo string) (string, error) {
+	if !strings.HasPrefix(media.MediaType, "image/") {
+		return "", fmt.Errorf("bot/lark: 暂不支持发送 %q 类型的媒体（目前只发图片）", media.MediaType)
+	}
+	key, err := larkUploadImage(ctx, b, media)
+	if err != nil {
+		return "", err
+	}
+	return a.send(ctx, b, target, "image", map[string]any{"image_key": key}, replyTo)
+}
+
+const larkImageMaxBytes = 10 << 20
+
+// larkUploadImage 上传一张图片到飞书，返回 image_key。
+func larkUploadImage(ctx context.Context, b Bot, media OutboundMedia) (string, error) {
+	if len(media.Data) == 0 {
+		return "", fmt.Errorf("bot/lark: 图片内容为空")
+	}
+	if len(media.Data) > larkImageMaxBytes {
+		return "", fmt.Errorf("bot/lark: 图片超过飞书上限（%d MB）", larkImageMaxBytes>>20)
+	}
+	token, err := larkAccessToken(ctx, b)
+	if err != nil {
+		return "", err
+	}
+	name := strings.TrimSpace(media.Name)
+	if name == "" {
+		name = "image" + larkImageExt(media.MediaType)
+	}
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	if err := w.WriteField("image_type", "message"); err != nil {
+		return "", err
+	}
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="image"; filename="%s"`, strings.ReplaceAll(strings.ReplaceAll(name, `"`, `\"`), "\r", "")))
+	mt := strings.TrimSpace(media.MediaType)
+	if mt == "" {
+		mt = "application/octet-stream"
+	}
+	h.Set("Content-Type", mt)
+	part, err := w.CreatePart(h)
+	if err != nil {
+		return "", err
+	}
+	if _, err := part.Write(media.Data); err != nil {
+		return "", err
+	}
+	if err := w.Close(); err != nil {
+		return "", err
+	}
+	url := larkBase(larkDomain(b)) + "/open-apis/im/v1/images"
+	var out struct {
+		ImageKey string `json:"image_key"`
+	}
+	if err := larkMultipartCall(ctx, url, token, w.FormDataContentType(), buf.Bytes(), &out); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(out.ImageKey) == "" {
+		return "", fmt.Errorf("bot/lark: 上传图片没有返回 image_key")
+	}
+	return out.ImageKey, nil
+}
+
+func larkImageExt(mediaType string) string {
+	switch strings.ToLower(strings.TrimSpace(mediaType)) {
+	case "image/png":
+		return ".png"
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	case "image/gif":
+		return ".gif"
+	case "image/webp":
+		return ".webp"
+	case "image/bmp":
+		return ".bmp"
+	}
+	return ".png"
 }
 
 // --- 审批卡片 ----------------------------------------------------------------

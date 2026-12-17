@@ -116,6 +116,9 @@ func TestImageGenerateFromB64JSON(t *testing.T) {
 	if text := imageText(res); !strings.Contains(text, saved) || !strings.Contains(text, "raccoon-image") {
 		t.Fatalf("文本应包含路径与模型: %s", text)
 	}
+	if text := imageText(res); !strings.Contains(text, "工作区相对路径：out/cat.png") || !strings.Contains(text, "![图片描述](out/cat.png)") {
+		t.Fatalf("文本应给出工作区相对路径与 Markdown 内嵌写法: %s", text)
+	}
 }
 
 func TestImageGenerateFromURLAndAuthSwitch(t *testing.T) {

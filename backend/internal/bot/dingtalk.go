@@ -22,19 +22,30 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
 )
 
-const (
+// 接口地址；做成变量是为了单测能替换成 httptest 地址。
+var (
 	dingtalkGatewayOpen  = "https://api.dingtalk.com/v1.0/gateway/connections/open"
 	dingtalkOAuth        = "https://api.dingtalk.com/v1.0/oauth2/accessToken"
 	dingtalkGroupSend    = "https://api.dingtalk.com/v1.0/robot/groupMessages/send"
 	dingtalkOTOSend      = "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend"
 	dingtalkFileDownload = "https://api.dingtalk.com/v1.0/robot/messageFiles/download"
-	dingtalkBotTopic     = "/v1.0/im/bot/messages/get"
+	dingtalkMediaUpload  = "https://oapi.dingtalk.com/media/upload"
+	dingtalkLegacyToken  = "https://oapi.dingtalk.com/gettoken"
+)
+
+const (
+	dingtalkBotTopic = "/v1.0/im/bot/messages/get"
+	// dingtalkMediaUploadMaxBytes 是 oapi media/upload 的硬上限（图片与文件都是 20MB）。
+	dingtalkMediaUploadMaxBytes = 20 << 20
 )
 
 type dingtalkAdapter struct{}
@@ -537,12 +548,199 @@ func (dingtalkAdapter) Send(ctx context.Context, b Bot, target SendTarget, text,
 	return out.ProcessQueryKey, nil
 }
 
+// SendMedia 实现 MediaAdapter：钉钉的图片不能内联在 markdown 里，需要两步：
+//  1. `POST https://oapi.dingtalk.com/media/upload?access_token=…&type=image`
+//     上传本地图片（multipart 字段名 `media`），拿回 `media_id`；
+//  2. 用机器人消息接口发 `msgKey=sampleImageMsg`，`msgParam={"photoURL":"<media_id>"}`
+//     （`photoURL` 也可以填公网 URL，但我们的图片在工作区里，只能走 media_id）。
+//
+// 单聊/群聊路由复用 dingtalkSendRequestWithKey（单聊必须走 oToMessages/batchSend +
+// userIds，群聊走 groupMessages/send + openConversationId）。
+//
+// **新旧两套 token 不通用**：oapi 的 media/upload 文档要求用旧版 gettoken 的
+// access_token，而机器人发送接口用新版 oauth2/accessToken。这里上传优先取旧版
+// token，取不到或上传报鉴权错误时再退回新版 token 重试一次；发送始终用新版 token。
+func (dingtalkAdapter) SendMedia(ctx context.Context, b Bot, target SendTarget, media OutboundMedia, _ string) (string, error) {
+	if len(media.Data) == 0 {
+		return "", fmt.Errorf("bot/dingtalk: 图片内容为空")
+	}
+	if len(media.Data) > dingtalkMediaUploadMaxBytes {
+		return "", fmt.Errorf("bot/dingtalk: 图片超过钉钉媒体上传上限（%d MB）", dingtalkMediaUploadMaxBytes>>20)
+	}
+	sendToken, err := dingtalkAccessToken(ctx, b)
+	if err != nil {
+		return "", err
+	}
+	uploadToken, legacyErr := dingtalkLegacyAccessToken(ctx, b)
+	if legacyErr != nil {
+		uploadToken = sendToken
+	}
+	mediaID, err := dingtalkUploadMedia(ctx, uploadToken, media)
+	if err != nil && uploadToken != sendToken && isDingtalkAuthFailure(err) {
+		if id2, err2 := dingtalkUploadMedia(ctx, sendToken, media); err2 == nil {
+			mediaID, err = id2, nil
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	msgParam := mustJSON(map[string]string{"photoURL": mediaID})
+	url, body, err := dingtalkSendRequestWithKey(b, target, "sampleImageMsg", msgParam)
+	if err != nil {
+		return "", err
+	}
+	out, err := dingtalkPost(ctx, url, sendToken, body)
+	if err != nil {
+		return "", err
+	}
+	if target.Kind == "single" {
+		if err := dingtalkCheckOTO(out, target.UserID); err != nil {
+			return "", err
+		}
+	}
+	return out.ProcessQueryKey, nil
+}
+
+// dingtalkLegacyAccessToken 取旧版 oapi 的 access_token（GET /gettoken）。
+//
+// 与新版 oauth2/accessToken 分开缓存：两者不通用，混用会得到 40014（token 无效）。
+// secret 在 query 里，错误文本必须洗掉它再返回。
+func dingtalkLegacyAccessToken(ctx context.Context, b Bot) (string, error) {
+	if b.AppID == "" || b.Secret == "" {
+		return "", noCredentials(PlatformDingtalk)
+	}
+	key := "legacy\x00" + b.AppID + "\x00" + b.Secret
+	dingtalkTokens.Lock()
+	if t, ok := dingtalkTokens.cache[key]; ok && time.Now().Before(t.exp) {
+		dingtalkTokens.Unlock()
+		return t.token, nil
+	}
+	dingtalkTokens.Unlock()
+
+	q := url.Values{}
+	q.Set("appkey", b.AppID)
+	q.Set("appsecret", b.Secret)
+	u := dingtalkLegacyToken + "?" + q.Encode()
+	resp, err := doRetry(ctx, dingtalkHTTP, func(ctx context.Context) (*http.Request, error) {
+		return http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	})
+	if err != nil {
+		return "", fmt.Errorf("bot/dingtalk: 换取旧版 access_token: %s", scrubToken(err.Error(), b.Secret))
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode != http.StatusOK {
+		return "", withAuth(fmt.Errorf("bot/dingtalk: 换取旧版 access_token 被拒（%s）: %s", resp.Status, truncate(scrubToken(string(body), b.Secret), 200)), resp.StatusCode)
+	}
+	var t struct {
+		ErrCode     int    `json:"errcode"`
+		ErrMsg      string `json:"errmsg"`
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
+	}
+	if err := json.Unmarshal(body, &t); err != nil || t.AccessToken == "" {
+		return "", fmt.Errorf("bot/dingtalk: 旧版 access_token 无法解析: %s", truncate(scrubToken(string(body), b.Secret), 200))
+	}
+	if t.ErrCode != 0 {
+		return "", fmt.Errorf("bot/dingtalk: 旧版 access_token 被拒（%d: %s）", t.ErrCode, t.ErrMsg)
+	}
+	ttl := time.Duration(t.ExpiresIn) * time.Second
+	if ttl <= 0 {
+		ttl = time.Hour
+	}
+	exp := time.Now().Add(ttl - 2*time.Minute)
+	dingtalkTokens.Lock()
+	dingtalkTokens.cache[key] = cachedToken{token: t.AccessToken, exp: exp}
+	dingtalkTokens.Unlock()
+	return t.AccessToken, nil
+}
+
+// dingtalkUploadMedia 用 oapi media/upload 上传一张图片，返回 media_id。
+func dingtalkUploadMedia(ctx context.Context, token string, media OutboundMedia) (string, error) {
+	if token == "" {
+		return "", fmt.Errorf("bot/dingtalk: 缺少 access_token")
+	}
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	name := strings.TrimSpace(media.Name)
+	if name == "" {
+		name = "image.png"
+	}
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="media"; filename="%s"`, strings.ReplaceAll(strings.ReplaceAll(name, `"`, `\"`), "\r", "")))
+	mt := strings.TrimSpace(media.MediaType)
+	if mt == "" {
+		mt = "application/octet-stream"
+	}
+	h.Set("Content-Type", mt)
+	part, err := w.CreatePart(h)
+	if err != nil {
+		return "", err
+	}
+	if _, err := part.Write(media.Data); err != nil {
+		return "", err
+	}
+	if err := w.Close(); err != nil {
+		return "", err
+	}
+	endpoint := dingtalkMediaUpload + "?access_token=" + url.QueryEscape(token) + "&type=image"
+	bodyBytes := buf.Bytes()
+	contentType := w.FormDataContentType()
+	resp, err := doRetry(ctx, dingtalkHTTP, func(ctx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", contentType)
+		return req, nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("bot/dingtalk: 上传图片: %s", scrubToken(err.Error(), token))
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode/100 != 2 {
+		return "", withAuth(fmt.Errorf("bot/dingtalk: 上传图片被拒（%s）: %s", resp.Status, truncate(scrubToken(string(out), token), 200)), resp.StatusCode)
+	}
+	var r struct {
+		ErrCode int    `json:"errcode"`
+		ErrMsg  string `json:"errmsg"`
+		MediaID string `json:"media_id"`
+		Type    string `json:"type"`
+	}
+	if err := json.Unmarshal(out, &r); err != nil {
+		return "", fmt.Errorf("bot/dingtalk: 上传图片响应无法解析: %s", truncate(scrubToken(string(out), token), 200))
+	}
+	if r.ErrCode != 0 {
+		return "", fmt.Errorf("bot/dingtalk: 上传图片被拒（%d: %s）", r.ErrCode, r.ErrMsg)
+	}
+	if strings.TrimSpace(r.MediaID) == "" {
+		return "", fmt.Errorf("bot/dingtalk: 上传图片没有返回 media_id: %s", truncate(scrubToken(string(out), token), 200))
+	}
+	return r.MediaID, nil
+}
+
+func isDingtalkAuthFailure(err error) bool {
+	msg := err.Error()
+	for _, needle := range []string{"40001", "40014", "41001", "42001", "401", "403"} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 // dingtalkSendRequest 决定「这条消息发到哪个接口、带什么请求体」。
 //
 // 单独一个纯函数是为了能直接断言路由：单聊走成 groupMessages/send 不会报参数错，
 // 只会被平台拒成 `resource.not.found: robot 不存在`，日志里像一次网络抖动，
 // 用户那边是「机器人一声不吭」。与 qqMessageBody 同一个理由。
 func dingtalkSendRequest(b Bot, target SendTarget, msgParam string) (string, map[string]any, error) {
+	return dingtalkSendRequestWithKey(b, target, "sampleMarkdown", msgParam)
+}
+
+// dingtalkSendRequestWithKey 同上，但由调用方决定 msgKey（文本 / 图片等模板）。
+func dingtalkSendRequestWithKey(b Bot, target SendTarget, msgKey, msgParam string) (string, map[string]any, error) {
 	if target.Kind == "single" {
 		// 单聊只能按人的 userId 寻址：回调里的 conversationId 是单聊会话 id，
 		// 交给 groupMessages/send 会被拒（robotCode 不属于那个「群」）。
@@ -552,14 +750,14 @@ func dingtalkSendRequest(b Bot, target SendTarget, msgParam string) (string, map
 		return dingtalkOTOSend, map[string]any{
 			"robotCode": b.AppID,
 			"userIds":   []string{target.UserID},
-			"msgKey":    "sampleMarkdown",
+			"msgKey":    msgKey,
 			"msgParam":  msgParam,
 		}, nil
 	}
 	return dingtalkGroupSend, map[string]any{
 		"robotCode":          b.AppID,
 		"openConversationId": target.ChatID,
-		"msgKey":             "sampleMarkdown",
+		"msgKey":             msgKey,
 		"msgParam":           msgParam,
 	}, nil
 }

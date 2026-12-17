@@ -16,8 +16,10 @@ package bot
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -29,9 +31,13 @@ import (
 	"time"
 )
 
+// qqTokenURL / qqAPIBase 做成变量是为了单测能替换成 httptest 地址。
+var (
+	qqTokenURL = "https://bots.qq.com/app/getAppAccessToken"
+	qqAPIBase  = "https://api.sgroup.qq.com"
+)
+
 const (
-	qqTokenURL  = "https://bots.qq.com/app/getAppAccessToken"
-	qqAPIBase   = "https://api.sgroup.qq.com"
 	qqIntentC2C = 1 << 25
 	// qqIntentInteraction 是消息按钮的点击事件（`INTERACTION_CREATE`）。
 	//
@@ -891,6 +897,64 @@ func truncateRunes(s string, n int) string {
 		return s
 	}
 	return string(r[:n-1]) + "…"
+}
+
+// SendMedia 实现 MediaAdapter：QQ 的媒体不能内联在正文里，必须两步：
+//  1. `POST /v2/{groups|users}/{id}/files` 上传字节（base64 的 `file_data`，`srv_send_msg:false`），
+//     拿回只在当前聊天有效的 `file_info`；
+//  2. 发一条 `msg_type: 7` 的独立消息，`media: {file_info}`。
+//
+// 字段形状对照 dsh 的 QQ 适配器（`vendor/im/adapter-qq/src/api.ts` 与 `prepare.ts`）。
+// 上传返回的 `ttl` 是 `file_info` 的有效期；我们立刻发送，不需要缓存。
+// 发消息同样走 `applyQQPassive`：被动回复窗口/额度内的消息带 `msg_id` + `msg_seq`，
+// 额度用尽改发主动消息（平台可能拒绝，错误交给上层）。
+func (qqAdapter) SendMedia(ctx context.Context, b Bot, target SendTarget, media OutboundMedia, replyTo string) (string, error) {
+	if len(media.Data) == 0 {
+		return "", errors.New("bot/qq: 媒体内容为空")
+	}
+	chatID := strings.TrimSpace(target.ChatID)
+	if chatID == "" {
+		return "", errors.New("bot/qq: 缺少目标会话")
+	}
+	token, err := qqAccessToken(ctx, b)
+	if err != nil {
+		return "", err
+	}
+	seg := "users"
+	if target.Kind == "group" {
+		seg = "groups"
+	}
+	base := qqAPIBase + "/v2/" + seg + "/" + chatID
+	fileType := 4
+	if strings.HasPrefix(media.MediaType, "image/") {
+		fileType = 1
+	}
+	var up struct {
+		FileInfo string `json:"file_info"`
+		TTL      int    `json:"ttl"`
+	}
+	if err := qqDo(ctx, http.MethodPost, base+"/files", token, map[string]any{
+		"file_type":    fileType,
+		"file_data":    base64.StdEncoding.EncodeToString(media.Data),
+		"srv_send_msg": false,
+	}, &up); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(up.FileInfo) == "" {
+		return "", errors.New("bot/qq: 上传媒体没有返回 file_info")
+	}
+	body := map[string]any{
+		"msg_type": 7,
+		"media":    map[string]any{"file_info": up.FileInfo},
+	}
+	applyQQPassive(body, replyTo, target.Kind)
+	var out struct {
+		ID string `json:"id"`
+	}
+	if err := qqDo(ctx, http.MethodPost, base+"/messages", token, body, &out); err != nil {
+		return "", err
+	}
+	return out.ID, nil
 }
 
 func (qqAdapter) Send(ctx context.Context, b Bot, target SendTarget, text, replyTo string) (string, error) {

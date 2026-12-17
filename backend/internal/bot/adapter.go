@@ -112,6 +112,38 @@ type Card struct {
 	Buttons []CardButton
 }
 
+// OutboundMedia 是一条要发出去的媒体（目前用于把回答里内嵌的工作区图片推送回聊天）。
+type OutboundMedia struct {
+	// Name 是文件名（带扩展名，平台按它展示 / 决定文件类型）。
+	Name string
+	// MediaType 是嗅探出来的 MIME（`image/png` 等）。
+	MediaType string
+	// Data 是完整字节；调用方已经按大小/类型闸过。
+	Data []byte
+}
+
+// MediaAdapter 是**额外**支持出站媒体的平台适配器（目前 Telegram / 微信 /
+// 钉钉 / QQ / 飞书都实现了；其它平台或测试里的假适配器可以只实现 Adapter）。
+//
+// 与 ActionAdapter 同一思路：做成可选接口，不逼只发文本的平台实现用不到的
+// 方法。没有实现它的平台在 supervisor 里只发文本。
+type MediaAdapter interface {
+	Adapter
+	// SendMedia 往一个聊天发一条媒体消息（图片 / 文件），返回平台消息 id。
+	// replyTo 与 Send 同义（Telegram 用 reply_parameters，微信是 context_token）。
+	SendMedia(ctx context.Context, bot Bot, target SendTarget, media OutboundMedia, replyTo string) (string, error)
+}
+
+// MediaAdapterFor 返回支持出站媒体的适配器。
+func MediaAdapterFor(platform string) (MediaAdapter, bool) {
+	a, ok := AdapterFor(platform)
+	if !ok {
+		return nil, false
+	}
+	ma, ok := a.(MediaAdapter)
+	return ma, ok
+}
+
 // ActionAdapter 是**额外**支持卡片按钮的平台适配器（目前只有飞书）。
 //
 // 做成可选接口而不是往 Adapter 里加方法：钉钉与 QQ 的卡片按钮要么不支持、

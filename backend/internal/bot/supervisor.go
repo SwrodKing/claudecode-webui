@@ -167,6 +167,9 @@ type Supervisor struct {
 	cards map[string]pendingCard
 	refs  map[string]*runRef
 	after func(projectsDir, id string, since int) (string, error)
+	// resolveMedia 从轮末回答里解析出要随回复推送的图片（网关提供：按对话 cwd
+	// 校验工作区并读字节）。nil 表示只发文本。
+	resolveMedia func(conversationID, answer string) (string, []OutboundMedia)
 	// started 在 Stop 之后不会被重新置位：Stop 是退出路径，不做「重启后再 Start」。
 	started bool
 	wg      sync.WaitGroup
@@ -197,6 +200,9 @@ type pendingReply struct {
 	// 微信**不能主动推送**：没有 context_token 的 Send 直接报错。与 msgID 同一条路：
 	// IM 投递带它，Web 端推送 / 定时任务没有它。
 	replyToken string
+	// conversationID 是这条对话的 id：读答案用 sessionID（/clear 后可能是新 id），
+	// 而解析「回答里内嵌的工作区图片」要按 conversationID 查 cwd。
+	conversationID string
 	// since 是投递前的转录行数：轮末从这一行之后读答案。
 	since int
 	// at 是投递时刻。被动回复的窗口从**用户发消息**算起（QQ 单聊 60 分钟 /
@@ -252,10 +258,11 @@ func (s *Supervisor) PushTurnEnd(conversationID string, since int) bool {
 		return false
 	}
 	s.pushPending(conversationID, pendingReply{
-		bot:    owner,
-		chatID: bind.ChatID,
-		kind:   bind.Kind,
-		userID: bind.UserID,
+		bot:            owner,
+		chatID:         bind.ChatID,
+		kind:           bind.Kind,
+		userID:         bind.UserID,
+		conversationID: conversationID,
 		// msgID 留空：Web 端那一轮没有可回复的 IM 消息，只能走主动消息。
 		// replyToken 同样留空（微信没有入站消息就没有 context_token，发不出去）。
 		since: since,
@@ -333,7 +340,6 @@ func (s *Supervisor) sendReply(pr pendingReply, text string) {
 	//  1. 超长就先切段（`splitReply`），每段都发得出去；
 	//  2. 万一还是被拒成 40054007 / 40054010，由 `qqAdapter.Send` 内部再拆/清洗。
 	// 切段要受被动回复次数约束（群聊 5 次 / 单聊 4 次），超出部分提示去 Web 端。
-	parts := splitReply(text, replyMax)
 	target := SendTarget{ChatID: pr.chatID, Kind: pr.kind, UserID: pr.userID}
 	// 回复凭据：微信要 context_token（replyToken），QQ / 飞书要 msg_id（msgID）。
 	// 两者都从 pendingReply 传，Send 的实现各取所需。
@@ -341,15 +347,41 @@ func (s *Supervisor) sendReply(pr pendingReply, text string) {
 	if pr.replyToken != "" {
 		replyTo = pr.replyToken
 	}
-	for i, part := range parts {
-		// 最后一段才补「已截断」的说明，中间段原样发。
-		if i == len(parts)-1 && len(parts) > 1 {
-			part = part + fmt.Sprintf("\n\n…（长回复已分 %d 条发送）", len(parts))
+	// 支持的平台先让网关把回答里内嵌的工作区图片解析出来：有效图片从正文里摘掉、
+	// 作为真正的图片消息发出去（IM 不会渲染本地 Markdown 路径）。不支持的平台
+	// 保持原样只发文本。
+	sendText := text
+	var media []OutboundMedia
+	mediaAdapter, canSendMedia := MediaAdapterFor(pr.bot.Platform)
+	if canSendMedia && s.resolveMedia != nil && pr.conversationID != "" {
+		sendText, media = s.resolveMedia(pr.conversationID, text)
+	}
+	if strings.TrimSpace(sendText) != "" {
+		parts := splitReply(sendText, replyMax)
+		for i, part := range parts {
+			// 最后一段才补「已截断」的说明，中间段原样发。
+			if i == len(parts)-1 && len(parts) > 1 {
+				part = part + fmt.Sprintf("\n\n…（长回复已分 %d 条发送）", len(parts))
+			}
+			if _, err := a.Send(ctx, pr.bot, target, part, replyTo); err != nil {
+				s.log.Printf("机器人回复失败（%s，第 %d/%d 段）: %v", pr.bot.Label, i+1, len(parts), err)
+				return
+			}
 		}
-		if _, err := a.Send(ctx, pr.bot, target, part, replyTo); err != nil {
-			s.log.Printf("机器人回复失败（%s，第 %d/%d 段）: %v", pr.bot.Label, i+1, len(parts), err)
-			return
+	}
+	if !canSendMedia || len(media) == 0 {
+		return
+	}
+	failed := 0
+	for i, m := range media {
+		if _, err := mediaAdapter.SendMedia(ctx, pr.bot, target, m, replyTo); err != nil {
+			failed++
+			s.log.Printf("机器人发送图片失败（%s，第 %d/%d 张）: %v", pr.bot.Label, i+1, len(media), err)
 		}
+	}
+	if failed > 0 {
+		// 图片没发出去至少告诉用户去哪看，别让一段「已生成」后面什么都没有。
+		_, _ = a.Send(ctx, pr.bot, target, "（图片发送失败，请到 Web 端这条对话里查看）", replyTo)
 	}
 }
 
@@ -672,7 +704,7 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 	s.mu.Lock()
 	// 同一会话同时只留最后一条：用户在群里连发两句时只回最后一条的答案，
 	// 逐条对应反而像刷屏。
-	s.replyFns[res.SessionID] = pendingReply{bot: b, chatID: in.ChatID, kind: in.Kind, userID: in.SenderID, msgID: in.MsgID, replyToken: in.ReplyToken, since: res.Since, at: time.Now()}
+	s.replyFns[res.SessionID] = pendingReply{bot: b, chatID: in.ChatID, kind: in.Kind, userID: in.SenderID, msgID: in.MsgID, replyToken: in.ReplyToken, conversationID: firstNonEmpty(res.ConversationID, res.SessionID), since: res.Since, at: time.Now()}
 	s.mu.Unlock()
 }
 
@@ -977,6 +1009,21 @@ func (s *Supervisor) sendError(b Bot, in Inbound, err error) {
 type AnswerProvider struct {
 	// After 返回第 since 行之后**最近一轮**的 assistant 正文。
 	After func(projectsDir, id string, since int) (string, error)
+}
+
+// MediaProvider 从一轮回答里解析要随回复推送的媒体（网关实现：按对话 cwd 校验
+// 工作区路径并读取图片字节，同时把正文里的本地图片 Markdown 摘掉）。
+type MediaProvider struct {
+	Resolve func(conversationID, answer string) (text string, media []OutboundMedia)
+}
+
+// UseMediaProvider 接上出站媒体解析。Resolve 为 nil 时保持默认（只发文本）。
+func (s *Supervisor) UseMediaProvider(p MediaProvider) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p.Resolve != nil {
+		s.resolveMedia = p.Resolve
+	}
 }
 
 // UseAnswerProvider 接上转录读取。After 为 nil 时保持默认（读不到答案、不发回复）。

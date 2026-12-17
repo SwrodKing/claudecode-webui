@@ -27,7 +27,9 @@ import (
 	"html"
 	"io"
 	"log"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"regexp"
 	"strconv"
 	"strings"
@@ -265,8 +267,12 @@ func telegramCallOnce(ctx context.Context, client *http.Client, token, method st
 		return fmt.Errorf("bot/telegram: %s: %w", method, scrubTelegramToken(err, token))
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return telegramReadResult(resp, token, method, out)
+}
 
+// telegramReadResult 解析一次 API 响应信封（JSON 调用与 multipart 上传共用）。
+func telegramReadResult(resp *http.Response, token, method string, out any) error {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var env tgEnvelope
 	if err := json.Unmarshal(body, &env); err != nil {
 		// 非 JSON 响应（代理返回的 HTML 错误页之类）：带上状态码与截断的正文，
@@ -290,6 +296,49 @@ func telegramCallOnce(ctx context.Context, client *http.Client, token, method st
 		}
 	}
 	return nil
+}
+
+// telegramMultipartCall 发一次 multipart/form-data 请求（媒体上传用）。
+// 429 的等待与重试策略与 telegramCall 一致；body 在内存里，每次重试重建 reader。
+func telegramMultipartCall(ctx context.Context, client *http.Client, token, method, contentType string, body []byte, out any) error {
+	url := telegramBaseURL + "/bot" + token + "/" + method
+	var lastErr error
+	for attempt := 1; attempt <= telegramRetryAttempts; attempt++ {
+		err := func() error {
+			resp, err := doRetry(ctx, client, func(ctx context.Context) (*http.Request, error) {
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+				if err != nil {
+					return nil, err
+				}
+				req.Header.Set("Content-Type", contentType)
+				return req, nil
+			})
+			if err != nil {
+				return fmt.Errorf("bot/telegram: %s: %w", method, scrubTelegramToken(err, token))
+			}
+			defer resp.Body.Close()
+			return telegramReadResult(resp, token, method, out)
+		}()
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		var ae *tgAPIError
+		if !errors.As(err, &ae) || ae.Code != 429 || attempt == telegramRetryAttempts {
+			return err
+		}
+		wait := time.Duration(ae.RetryAfter) * time.Second
+		if wait <= 0 {
+			wait = time.Second
+		}
+		if wait > 60*time.Second {
+			wait = 60 * time.Second
+		}
+		if !sleepCtx(ctx, wait) {
+			return ctx.Err()
+		}
+	}
+	return lastErr
 }
 
 // scrubTelegramToken 从错误里抹掉 Bot Token。
@@ -720,6 +769,69 @@ func (telegramAdapter) Send(ctx context.Context, b Bot, target SendTarget, text,
 		err = telegramCall(ctx, telegramHTTP, token, "sendMessage", body, &out)
 	}
 	if err != nil {
+		return "", err
+	}
+	return strconv.FormatInt(out.MessageID, 10), nil
+}
+
+// SendMedia 实现 MediaAdapter：把图片 / 文件作为一条独立消息发出。
+//
+// Telegram 的媒体上传是 multipart（不是 JSON）：PNG / JPEG 走 sendPhoto，其余
+// （或超过 10MB 的图片）走 sendDocument。replyTo 同样挂 reply_parameters。
+func (telegramAdapter) SendMedia(ctx context.Context, b Bot, target SendTarget, media OutboundMedia, replyTo string) (string, error) {
+	token := telegramToken(b)
+	if token == "" {
+		return "", fmt.Errorf("bot/telegram: 缺少 Bot Token")
+	}
+	if len(media.Data) == 0 {
+		return "", errors.New("bot/telegram: 媒体内容为空")
+	}
+	if strings.TrimSpace(target.ChatID) == "" {
+		return "", errors.New("bot/telegram: 缺少 chat_id")
+	}
+	method, field := "sendDocument", "document"
+	if (media.MediaType == "image/png" || media.MediaType == "image/jpeg") && len(media.Data) <= 10<<20 {
+		method, field = "sendPhoto", "photo"
+	}
+
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	if err := w.WriteField("chat_id", target.ChatID); err != nil {
+		return "", err
+	}
+	if mid, ok := telegramReplyTo(replyTo); ok {
+		if raw, err := json.Marshal(map[string]any{"message_id": mid, "allow_sending_without_reply": true}); err == nil {
+			if err := w.WriteField("reply_parameters", string(raw)); err != nil {
+				return "", err
+			}
+		}
+	}
+	name := strings.TrimSpace(media.Name)
+	if name == "" {
+		name = field
+	}
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, field, strings.ReplaceAll(strings.ReplaceAll(name, `"`, `"`), "\r", "")))
+	mt := strings.TrimSpace(media.MediaType)
+	if mt == "" {
+		mt = "application/octet-stream"
+	}
+	h.Set("Content-Type", mt)
+	part, err := w.CreatePart(h)
+	if err != nil {
+		return "", err
+	}
+	if _, err := part.Write(media.Data); err != nil {
+		return "", err
+	}
+	if err := w.Close(); err != nil {
+		return "", err
+	}
+
+	var out struct {
+		MessageID int64 `json:"message_id"`
+	}
+	if err := telegramMultipartCall(ctx, telegramHTTP, token, method, w.FormDataContentType(), buf.Bytes(), &out); err != nil {
 		return "", err
 	}
 	return strconv.FormatInt(out.MessageID, 10), nil

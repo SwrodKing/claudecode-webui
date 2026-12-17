@@ -626,6 +626,8 @@ func (s *Server) SetBotSupervisor(sup *bot.Supervisor) {
 	s.d.BotsSupervisor = sup
 	// 读答案的函数在网关这一侧：转录格式的知识全部在 internal/history。
 	sup.UseAnswerProvider(s.AnswerProvider())
+	// 出站图片解析也在网关这一侧：按对话 cwd 做工作区围栏并读字节。
+	sup.UseMediaProvider(s.MediaProvider())
 	s.OnBotTurnEnd(sup.OnSessionTurnEnd)
 	// IM 审批：回包走会话的 ReplyPermission（它持有抢占与广播），
 	// 通知由 supervisor 按绑定表决定发到哪个聊天。

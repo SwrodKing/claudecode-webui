@@ -116,11 +116,14 @@ type ilinkQRStatus struct {
 }
 
 // ilinkCDNMedia 是一条 CDN 媒体引用（JSON 里 aes_key 是 base64 编码的字节）。
+//
+// 出站图片的字段是**硬的**（见 iLink 协议文档与 dsh-im-wechat ADR-0010）：
+// media 只放 encrypt_query_param / aes_key / encrypt_type，空的 full_url 不能带出来。
 type ilinkCDNMedia struct {
-	EncryptQueryParam string `json:"encrypt_query_param"`
-	AESKey            string `json:"aes_key"`
-	EncryptType       int    `json:"encrypt_type"`
-	FullURL           string `json:"full_url"`
+	EncryptQueryParam string `json:"encrypt_query_param,omitempty"`
+	AESKey            string `json:"aes_key,omitempty"`
+	EncryptType       int    `json:"encrypt_type,omitempty"`
+	FullURL           string `json:"full_url,omitempty"`
 }
 
 type ilinkTextItem struct {
@@ -128,32 +131,38 @@ type ilinkTextItem struct {
 }
 
 type ilinkImageItem struct {
-	Media      *ilinkCDNMedia `json:"media"`
-	ThumbMedia *ilinkCDNMedia `json:"thumb_media"`
+	Media      *ilinkCDNMedia `json:"media,omitempty"`
+	ThumbMedia *ilinkCDNMedia `json:"thumb_media,omitempty"`
 	// AESKey 是 hex 编码的原始 16 字节 key，入站解密优先用它（比 media.aes_key 更可靠）。
-	AESKey string `json:"aeskey"`
-	URL    string `json:"url"`
+	//
+	// **出站绝对不能带这个字段**：带了（哪怕是空串）客户端会拿它直接解密，
+	// 微信端只显示灰块/什么都不显示，而 sendmessage 照样返回成功（ADR-0010）。
+	// 加 omitempty 正是为了出站时不把空串写进 JSON。
+	AESKey string `json:"aeskey,omitempty"`
+	URL    string `json:"url,omitempty"`
+	// MidSize 是密文字节数：出站图片必须给（客户端按它取缩略图与尺寸元数据）。
+	MidSize int `json:"mid_size,omitempty"`
 }
 
 type ilinkVoiceItem struct {
-	Media    *ilinkCDNMedia `json:"media"`
-	Encode   int            `json:"encode_type"`
-	Playtime int            `json:"playtime"`
+	Media    *ilinkCDNMedia `json:"media,omitempty"`
+	Encode   int            `json:"encode_type,omitempty"`
+	Playtime int            `json:"playtime,omitempty"`
 	// Text 是微信服务端自带的语音转文字内容。
-	Text string `json:"text"`
+	Text string `json:"text,omitempty"`
 }
 
 type ilinkFileItem struct {
-	Media    *ilinkCDNMedia `json:"media"`
-	FileName string         `json:"file_name"`
-	MD5      string         `json:"md5"`
-	Len      string         `json:"len"`
+	Media    *ilinkCDNMedia `json:"media,omitempty"`
+	FileName string         `json:"file_name,omitempty"`
+	MD5      string         `json:"md5,omitempty"`
+	Len      string         `json:"len,omitempty"`
 }
 
 type ilinkVideoItem struct {
-	Media      *ilinkCDNMedia `json:"media"`
-	ThumbMedia *ilinkCDNMedia `json:"thumb_media"`
-	VideoSize  int            `json:"video_size"`
+	Media      *ilinkCDNMedia `json:"media,omitempty"`
+	ThumbMedia *ilinkCDNMedia `json:"thumb_media,omitempty"`
+	VideoSize  int            `json:"video_size,omitempty"`
 }
 
 // ilinkRefMsg 是被引用的消息（只读：发送时服务端忽略）。
@@ -165,13 +174,13 @@ type ilinkRefMsg struct {
 // ilinkMessageItem 是消息里的一项（文本 / 图片 / 语音 / 文件 / 视频…）。
 type ilinkMessageItem struct {
 	Type      int             `json:"type"`
-	TextItem  *ilinkTextItem  `json:"text_item"`
-	ImageItem *ilinkImageItem `json:"image_item"`
-	VoiceItem *ilinkVoiceItem `json:"voice_item"`
-	FileItem  *ilinkFileItem  `json:"file_item"`
-	VideoItem *ilinkVideoItem `json:"video_item"`
-	RefMsg    *ilinkRefMsg    `json:"ref_msg"`
-	MsgID     string          `json:"msg_id"`
+	TextItem  *ilinkTextItem  `json:"text_item,omitempty"`
+	ImageItem *ilinkImageItem `json:"image_item,omitempty"`
+	VoiceItem *ilinkVoiceItem `json:"voice_item,omitempty"`
+	FileItem  *ilinkFileItem  `json:"file_item,omitempty"`
+	VideoItem *ilinkVideoItem `json:"video_item,omitempty"`
+	RefMsg    *ilinkRefMsg    `json:"ref_msg,omitempty"`
+	MsgID     string          `json:"msg_id,omitempty"`
 }
 
 // ilinkID 是「服务端可能给数字、也可能给字符串」的 id 字段。
@@ -1129,10 +1138,32 @@ func (a ilinkAdapter) Send(ctx context.Context, b Bot, target SendTarget, text, 
 	return clientID, nil
 }
 
+// SendMedia 实现 MediaAdapter：把一份图片 / 文件发回给微信用户。
+//
+// 微信只能回复用户发来的消息（context_token 在 replyTo 里），目标与 Send 同一
+// 套寻址；上传与消息组装复用 sendILinkMedia。
+func (a ilinkAdapter) SendMedia(ctx context.Context, b Bot, target SendTarget, media OutboundMedia, replyTo string) (string, error) {
+	to := strings.TrimSpace(target.ChatID)
+	if to == "" {
+		to = strings.TrimSpace(target.UserID)
+	}
+	if to == "" {
+		return "", errors.New("bot/weixin: 缺少接收方")
+	}
+	if len(media.Data) == 0 {
+		return "", errors.New("bot/weixin: 媒体内容为空")
+	}
+	name := strings.TrimSpace(media.Name)
+	if name == "" {
+		name = "image"
+	}
+	return sendILinkMedia(ctx, b, to, strings.TrimSpace(replyTo), media.Data, name, media.MediaType)
+}
+
 // sendILinkMedia 上传一份本地字节到微信 CDN 并作为消息发出。
 //
-// 图片 / 视频 / 文件三种 media_type；返回 client_id。
-// **这是给「把生成的文件发回微信」预留的**（当前 supervisor 只发文本，媒体下行还没接）。
+// 图片 / 视频 / 文件三种 media_type；返回 client_id。supervisor 通过
+// ilinkAdapter.SendMedia 调用它，把回答里内嵌的工作区图片推回聊天。
 func sendILinkMedia(ctx context.Context, b Bot, to, contextToken string, data []byte, name, mediaType string) (string, error) {
 	token := ilinkToken(b)
 	if token == "" {
@@ -1191,17 +1222,24 @@ func sendILinkMedia(ctx context.Context, b Bot, to, contextToken string, data []
 	if err != nil {
 		return "", err
 	}
+	// **aes_key 必须是 base64(32 个 hex 字符)**，不是 base64(raw 16 字节)：
+	// 两种其实入站都能解，但出站官方实现只发前者；发 raw 字节客户端会显示灰块
+	// （cc-connect #435 / wong2/weixin-agent-sdk#21 实测）。协议文档写的是
+	// 「base64 编码的 AES 密钥」，官方插件实际做的是对 hex 字符串再 base64。
+	aesKeyHex := hex.EncodeToString(aesKey)
 	media := &ilinkCDNMedia{
 		EncryptQueryParam: downloadParam,
-		AESKey:            base64.StdEncoding.EncodeToString(aesKey),
+		AESKey:            base64.StdEncoding.EncodeToString([]byte(aesKeyHex)),
 		EncryptType:       1,
 	}
 	item := ilinkMessageItem{Type: itemType}
 	switch itemType {
 	case 2:
-		item.ImageItem = &ilinkImageItem{Media: media}
+		// 图片项只放 media 与 mid_size；顶层 aeskey 若出现（即使是空串）会导致
+		// 发送成功但微信端不显示/灰块（omitempty 保证空值不写进去）。
+		item.ImageItem = &ilinkImageItem{Media: media, MidSize: len(cipher)}
 	case 5:
-		item.VideoItem = &ilinkVideoItem{Media: media}
+		item.VideoItem = &ilinkVideoItem{Media: media, VideoSize: len(data)}
 	default:
 		item.FileItem = &ilinkFileItem{Media: media, FileName: name, Len: fmt.Sprintf("%d", len(data))}
 	}

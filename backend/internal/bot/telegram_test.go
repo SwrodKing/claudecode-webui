@@ -622,3 +622,80 @@ func TestTelegramCall429RespectsContext(t *testing.T) {
 		t.Fatalf("等待没有被 ctx 打断（耗时 %s）", time.Since(start))
 	}
 }
+
+// 出站媒体：PNG 走 sendPhoto、其余 / 大图走 sendDocument，multipart 字段与
+// reply_parameters 都要带对，返回平台消息 id。
+func TestTelegramSendMediaMultipart(t *testing.T) {
+	type gotReq struct {
+		path       string
+		chatID     string
+		replyParam string
+		filename   string
+		mediaType  string
+		data       []byte
+	}
+	var reqs []gotReq
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(8 << 20); err != nil {
+			t.Errorf("ParseMultipartForm: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		field := "photo"
+		if strings.HasSuffix(r.URL.Path, "/sendDocument") {
+			field = "document"
+		}
+		f, h, err := r.FormFile(field)
+		if err != nil {
+			t.Errorf("缺少 %s: %v", field, err)
+			_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"no file"}`))
+			return
+		}
+		data, _ := io.ReadAll(f)
+		_ = f.Close()
+		reqs = append(reqs, gotReq{
+			path:       r.URL.Path,
+			chatID:     r.FormValue("chat_id"),
+			replyParam: r.FormValue("reply_parameters"),
+			filename:   h.Filename,
+			mediaType:  h.Header.Get("Content-Type"),
+			data:       data,
+		})
+		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":99}}`))
+	}))
+	defer srv.Close()
+	origBase := telegramBaseURL
+	telegramBaseURL = srv.URL
+	t.Cleanup(func() { telegramBaseURL = origBase })
+
+	adapter := telegramAdapter{}
+	bot := Bot{Platform: PlatformTelegram, AppID: "123", Secret: "tok"}
+	target := SendTarget{ChatID: "42", Kind: "single"}
+	id, err := adapter.SendMedia(context.Background(), bot, target, OutboundMedia{
+		Name: "cat.png", MediaType: "image/png", Data: []byte("PNGDATA"),
+	}, "7")
+	if err != nil {
+		t.Fatalf("SendMedia png: %v", err)
+	}
+	if id != "99" {
+		t.Fatalf("message id = %q", id)
+	}
+	id, err = adapter.SendMedia(context.Background(), bot, target, OutboundMedia{
+		Name: "anim.gif", MediaType: "image/gif", Data: []byte("GIFDATA"),
+	}, "")
+	if err != nil {
+		t.Fatalf("SendMedia gif: %v", err)
+	}
+	if len(reqs) != 2 {
+		t.Fatalf("请求数 = %d", len(reqs))
+	}
+	if reqs[0].path != "/bot123:tok/sendPhoto" || reqs[0].chatID != "42" || reqs[0].filename != "cat.png" || reqs[0].mediaType != "image/png" || string(reqs[0].data) != "PNGDATA" {
+		t.Fatalf("sendPhoto 请求 = %+v", reqs[0])
+	}
+	if !strings.Contains(reqs[0].replyParam, `"message_id":7`) {
+		t.Fatalf("reply_parameters = %q", reqs[0].replyParam)
+	}
+	if reqs[1].path != "/bot123:tok/sendDocument" || reqs[1].filename != "anim.gif" || reqs[1].replyParam != "" {
+		t.Fatalf("sendDocument 请求 = %+v", reqs[1])
+	}
+}

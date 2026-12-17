@@ -649,8 +649,13 @@ func TestWeixinSendMediaFlow(t *testing.T) {
 	ilinkBaseURL = srv.URL
 
 	data := []byte("PNGDATA")
-	if _, err := sendILinkMedia(context.Background(), Bot{Platform: PlatformWeixin, Secret: "tok"},
-		"u@im.wechat", "ctx-1", data, "a.png", "image/png"); err != nil {
+	ma, ok := MediaAdapterFor(PlatformWeixin)
+	if !ok {
+		t.Fatal("微信适配器应实现 MediaAdapter")
+	}
+	if _, err := ma.SendMedia(context.Background(), Bot{Platform: PlatformWeixin, Secret: "tok"},
+		SendTarget{ChatID: "u@im.wechat", Kind: "single"},
+		OutboundMedia{Name: "a.png", MediaType: "image/png", Data: data}, "ctx-1"); err != nil {
 		t.Fatalf("发送媒体: %v", err)
 	}
 	if uploadReq["media_type"].(float64) != 1 {
@@ -672,10 +677,33 @@ func TestWeixinSendMediaFlow(t *testing.T) {
 	if media["encrypt_query_param"] != "dl-param-1" {
 		t.Fatalf("encrypt_query_param = %v", media["encrypt_query_param"])
 	}
-	// aes_key 是 base64(raw 16 字节)：解出来应是 16 字节。
-	rawKey, err := base64.StdEncoding.DecodeString(media["aes_key"].(string))
+	// 出站 aes_key 必须是 base64(32 个 hex 字符)，不是 base64(raw 16 字节)：
+	// 解出 32 字节 hex 再解 hex 才是 16 字节原始 key。
+	hexKey, err := base64.StdEncoding.DecodeString(media["aes_key"].(string))
+	if err != nil || len(hexKey) != 32 {
+		t.Fatalf("aes_key 应为 base64(hex)：%v (decoded=%d) err=%v", media["aes_key"], len(hexKey), err)
+	}
+	rawKey, err := hex.DecodeString(string(hexKey))
 	if err != nil || len(rawKey) != 16 {
-		t.Fatalf("aes_key = %v (len=%d) err=%v", media["aes_key"], len(rawKey), err)
+		t.Fatalf("aes_key 里的 hex 解出来应是 16 字节: %v err=%v", rawKey, err)
+	}
+	// image_item 字段按官方硬规格：只放 media 与 mid_size，media 必须有 encrypt_type，
+	// 顶层不能出现 aeskey（多一个都会让客户端显示灰块/不显示）。
+	if media["encrypt_type"].(float64) != 1 {
+		t.Fatalf("media.encrypt_type 应为 1: %v", media)
+	}
+	if _, has := media["full_url"]; has {
+		t.Fatalf("media 不该带空 full_url: %v", media)
+	}
+	if _, has := item["aeskey"]; has {
+		t.Fatalf("image_item 顶层不能带 aeskey: %v", item)
+	}
+	if _, has := item["thumb_media"]; has {
+		t.Fatalf("没传缩略图时不该带 thumb_media: %v", item)
+	}
+	imageItem := item["image_item"].(map[string]any)
+	if int(imageItem["mid_size"].(float64)) != aesECBPaddedSize(len(data)) {
+		t.Fatalf("mid_size = %v, want %d", imageItem["mid_size"], aesECBPaddedSize(len(data)))
 	}
 }
 
