@@ -117,7 +117,7 @@ const LEFT_WIDTH = 280;
 /** 对话区最小可用宽度：右侧栏再宽也不能把中间挤成一条缝。 */
 const MIN_CHAT_WIDTH = 420;
 /** 低于这个视口宽度就改成浮层，不再和对话区抢横向空间。 */
-const DOCK_MIN = LEFT_WIDTH + MIN_CHAT_WIDTH + RIGHT_MIN_WIDTH;
+export const DOCK_MIN = LEFT_WIDTH + MIN_CHAT_WIDTH + RIGHT_MIN_WIDTH;
 
 function readWidth(): number {
   try {

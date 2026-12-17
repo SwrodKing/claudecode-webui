@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
-import App from "./App";
+import App, { restoreRightOpen } from "./App";
 import { useAppStore } from "./store/useAppStore";
 
 // 首屏加载态（`info` 还没回来）只有一句话 + 三颗点。
@@ -37,5 +37,25 @@ describe("首屏加载态", () => {
     expect(dotClasses).toContain("left-full");
     // 与文字垂直居中对齐。
     expect(dotClasses).toContain("inset-y-0");
+  });
+});
+
+// 右侧栏上次开着时，重进前端只在停靠态（≥ DOCK_MIN）恢复：移动端/平板/窄窗口
+// 那一栏是浮层（手机还是全屏），自动弹开会把对话盖住；与左侧栏抽屉、设置页同一口径。
+describe("右侧栏重进前端的恢复", () => {
+  it("停靠态且上次开着才恢复", () => {
+    expect(restoreRightOpen(1000, "1")).toBe(true);
+    expect(restoreRightOpen(1440, "1")).toBe(true);
+  });
+
+  it("浮层态一律不恢复（手机竖屏 / 横屏 / 平板与窄窗口）", () => {
+    for (const width of [390, 844, 999]) {
+      expect(restoreRightOpen(width, "1")).toBe(false);
+    }
+  });
+
+  it("没存过或上次是关着的不恢复", () => {
+    expect(restoreRightOpen(1440, "0")).toBe(false);
+    expect(restoreRightOpen(1440, null)).toBe(false);
   });
 });

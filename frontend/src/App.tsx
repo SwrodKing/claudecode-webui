@@ -22,7 +22,7 @@ import { LoadingDots } from "./components/common/LoadingDots";
 // 自己 `lazy()`，xterm 那 339 KB 只有真的开终端才下。
 // 挂载本身仍由 `RightSidebarDock` 门住（首次打开才渲染子树）：模块常加载，
 // 但文件树 / Git 的请求不该在侧栏没打开时就发出去。
-import { RightSidebarDock } from "./components/right/RightSidebar";
+import { DOCK_MIN, RightSidebarDock } from "./components/right/RightSidebar";
 // 设置抽屉同理：点「设置」是打开应用后最先做的事之一，懒加载的代价（两趟 chunk、
 // 切页签闪白）比它省下的 19 KB 显眼得多。理由写在下面那段注释里。
 import { SettingsDrawer } from "./components/layout/SettingsDrawer";
@@ -65,9 +65,22 @@ function readCollapsed(): boolean {
   }
 }
 
+/**
+ * 重进前端时右侧栏要不要按上次的记忆恢复打开。
+ *
+ * 只在停靠态（视口 ≥ `DOCK_MIN`）恢复——那才是与对话区并排、不挡内容的常驻栏。
+ * 浮层态（手机全屏抽屉、平板与窄窗口的浮层）重进前端自动弹开会把对话区盖住，
+ * 与移动端左侧栏抽屉、设置页一样，重进时关着。判据用 `DOCK_MIN` 而不是 `md`：
+ * 手机横屏也有 800 多像素，那时仍是浮层。
+ */
+export function restoreRightOpen(viewport: number, stored: string | null): boolean {
+  return viewport >= DOCK_MIN && stored === "1";
+}
+
 function readRightOpen(): boolean {
   try {
-    return localStorage.getItem(RIGHT_OPEN_KEY) === "1";
+    if (typeof window === "undefined") return false;
+    return restoreRightOpen(window.innerWidth, localStorage.getItem(RIGHT_OPEN_KEY));
   } catch {
     return false;
   }
