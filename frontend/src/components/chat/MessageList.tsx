@@ -376,11 +376,11 @@ const TurnRows = memo(function TurnRows({
   collapsed: boolean[];
   dense: boolean;
   /**
-   * **最新一轮**的文件改动汇总（`lib/turnChanges`）；`null` 表示它没改文件。
+   * **最新一轮**的文件改动汇总（工具推导 + 后端 git 基线 / 捕获兜底）；`null` 表示没改文件。
    *
    * 只画尾轮、不画历史轮，理由见 `MessageList` 里那条 `latestChanges` 的注释：
-   * 历史轮的卡片点开只能看到**当前磁盘**上的文件（我们没有按轮保存的 diff 快照），
-   * 那是拿旧轮的名义展示新内容。历史轮的过程里照旧有 `Edit` 卡片可查当时的补丁。
+   * 后端每会话只保留最近一轮的基线与内容源（`turn-changes/<id>.json`），历史轮
+   * 没有自己的 diff 可看。历史轮的过程里照旧有 `Edit` 卡片可查当时的补丁。
    */
   latestChanges: TurnChanges | null;
   /**
@@ -574,7 +574,7 @@ const TurnRows = memo(function TurnRows({
                 ② 这一轮没结束——那一刻计数还在变，结算卡会随着每一步工具调用跳数字。 */}
             {isTail && span.finished && (latestChanges !== null || latestDeliveries !== null) && (
               <div className={(dense ? "mt-3 " : "") + "flex flex-col gap-2"}>
-                {latestChanges !== null && <ChangedFilesCard changes={latestChanges} />}
+                {latestChanges !== null && <ChangedFilesCard changes={latestChanges} sessionId={storeSessionId} />}
                 {latestDeliveries !== null && <DeliveredFilesCard deliveries={latestDeliveries} />}
               </div>
             )}
@@ -671,8 +671,8 @@ export function MessageList({
   /**
    * 是否在**最新一轮**末尾画「本轮文件变动」卡片（`ChangedFilesCard`）。默认画（主对话区）。
    *
-   * 历史轮不画：卡片的数据来自工具调用（不是按轮的 diff 快照），点开只能看到当前磁盘
-   * 上的文件，等于拿旧轮的名义展示新内容（详见 `latestChanges` 的注释）。
+   * 历史轮不画：后端每会话只保留最近一轮的基线 / 内容源，历史轮没有可打开的本轮 diff
+   * （详见 `latestChanges` 的注释）。
    *
    * **子代理面板必须传 `false`**：子代理的 Write / Edit 同时也在主轮的工具流里，
    * 主轮的汇总已经算过它们；在子代理面板再画一张，同一批文件会被报两遍，而且
@@ -1093,10 +1093,9 @@ export function MessageList({
    * **最新一轮**的文件改动汇总（`lib/turnChanges`）；历史轮不画，也不扫。
    *
    * 为什么只要尾轮：
-   *   - 我们的数据是工具调用推出来的，没有按轮保存的 diff 快照。历史轮的卡片点开只能
-   *     打开右侧栏里**当前**的文件，而它可能已经被后面的轮次改写——那是一个看起来能
-   *     「回顾那一轮」、实际给出别的内容的入口。历史轮真正的那份补丁仍在它的
-   *     `Edit` 卡片里（点开过程就能看）。
+   *   - 后端每会话只保留**最近一轮**的 git 基线与内容源（新一轮开始时覆盖），历史轮
+   *     没有可打开的本轮 diff；历史轮真正的那份补丁仍在它的 `Edit` 卡片里（点开过程
+   *     就能看）。尾轮点开看的是本轮轮初 ↔ 轮末对比（`ReviewPanel`），不是当前磁盘文件。
    *   - 顺带省掉整段历史的逐帧重扫：流式输出时只需要盯最后一轮。
    *
    * 代价：用户发出下一条消息后，上一轮的卡片消失（它不再是「本轮」）。这正是这个卡片

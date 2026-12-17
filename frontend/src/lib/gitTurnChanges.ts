@@ -63,6 +63,8 @@ export function mergeTurnChanges(
       added: f.added ?? 0,
       removed: f.removed ?? 0,
       ...(f.created === true ? { created: true } : {}),
+      ...(f.binary === true ? { binary: true } : {}),
+      ...(f.oversized === true ? { oversized: true } : {}),
     });
   }
 

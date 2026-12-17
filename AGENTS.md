@@ -296,6 +296,8 @@ unix socket 而失败）前端两千多个用例根本不会跑。
       变体，而三种参数都纠正不了）？见坑库 office-preview 4.28.1.3。
 - [ ] 碰了轮末的两张卡（改动 / 交付）？为 0 的一方是否仍不显示、新建标记是否仍只认
       `tool_use_result.type === "create"`、交付是否仍只认 `present_files`（别按扩展名猜）？
+      改动卡点开是右侧栏「本轮改动」审阅（`GET /api/session/turn-diff`，轮初↔轮末内容源），
+      不是打开当前文件；git 看不见的路径靠 `turn_capture.go` 的改前捕获兜底。
       见坑库 frontend/docs/pitfalls/conversation-flow.md 规则 42。
 - [ ] 是否新增了会被静默吞掉的 `system/*` 子类型？只有结构化字段（`api_retry`、`hook_response`、
       `status` 的压缩态）的那些**必须显式接**，否则就是「界面毫无反应」的一类 bug。

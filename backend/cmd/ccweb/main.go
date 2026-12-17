@@ -339,6 +339,9 @@ func main() {
 			// host 侧 decode 统计：量每请求的「首 token → message_delta」并落盘
 			// （对齐 DSH 的 sessionStats 投影，见 gateway/session_stats.go）。
 			srv.ObserveCLIFrame(sid, ev.CLIType, ev.Data, time.Now())
+			// 轮末改动卡的文件工具捕获：assistant 帧里带 tool_use 时先把目标文件
+			// 复制下来，作为「改前」内容（见 gateway/turn_capture.go）。
+			srv.ObserveTurnFrame(sid, ev.CLIType, ev.Data)
 		}
 		h.Broadcast(sid, gateway.WireEvent{Kind: ev.Kind, SID: sid, Data: ev.Data, Seq: ev.Seq})
 		if srv == nil {
@@ -370,6 +373,11 @@ func main() {
 			// 让它自己去查只会查不到而当作「不知道」。
 			srv.BroadcastSessionAttention(sid, 0)
 		case session.KindPermission, session.KindPermissionResolved:
+			// 审批请求到达时 CLI 正停在 can_use_tool 上等回包：此刻拍下文件工具
+			// 目标的内容一定是改前状态（不依赖 assistant 帧与执行之间的时间差）。
+			if ev.Kind == session.KindPermission {
+				srv.NotePermissionTarget(sid, ev.Data)
+			}
 			// 「这条对话卡在审批上」是会话级事实，但会话通道只发给订阅它的连接。
 			// 没打开这条对话的标签页（定时任务投递的、别的设备上新建的）一条都收不到，
 			// 而 CLI 会一直挂着等回包——推一条只含条数的轻量事件到系统通道。

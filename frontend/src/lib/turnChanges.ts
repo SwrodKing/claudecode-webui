@@ -3,16 +3,15 @@
 // 口径对齐 DSH 的改动文件卡片（`dsh-client-ui-deliverables` 的 `ChangedFiles`）：
 // 一张卡片写「已编辑 N 个文件」+ 总增删行，下面是逐文件的路径与增删行，超过四行折叠。
 //
-// **数据来源不同，这一点必须写在注释里**：DSH 的 Host 按轮记录 git 摘要（所以 Bash、
-// 格式化器改的文件都算，同一文件多次编辑算净 diff）。我们只拿得到模型自己的工具调用：
+// 这是**工具推导**那一路：主数据源是后端按轮拍的 git 基线 + 文件工具捕获
+// （`gateway/turn_changes.go` / `turn_capture.go`，经 `lib/gitTurnChanges` 合并），
+// 它把 Bash / 格式化器 / 子代理 / 忽略文件 / 仓库外文件都算进来，同一文件按净 diff。
+// 这里只在后端不可用（非仓库且无捕获、没有基线、老对话）或请求失败时兜底：
 //   - Write / Edit / MultiEdit / NotebookEdit 的入参，以及 tool_result 里带的
 //     `structuredPatch`（`lib/diff.fileToolDiff`，按入参形状判、不看工具名）；
 //   - Bash / MCP 工具留下的文件改动**不在里面**——它们没有 diff 入参；
 //   - 同一个文件改了多次按各次增删**相加**，不是 git 那样的净 diff；覆盖式 Write
 //     把整份内容算新增（旧内容算不算删除我们看不到）。
-//
-// 为什么不在后端按轮存 git 快照：转录里没有这份记录，做出来的卡片在「打开历史对话」
-// 时永远不出现（要改转录格式与持久化，代价大得多）。前端推导则在回放里同样成立。
 //
 // 只统计**已返回且没报错**的调用：还在跑的工具不该在结算卡里先记一笔，失败的调用
 // 什么都没改。
@@ -33,15 +32,21 @@ export interface ChangedFile {
   /**
    * 这个文件是**本轮新建**的（写它之前不存在）。
    *
-   * 判据是 `tool_use_result.type === "create"`：CLI 对新写出的文件会给这个字段
-   * （覆盖已有文件是 `"update"`，还带 `originalFile`）。只有它靠得住——
-   * `removed === 0` 说明不了什么（纯插入的 Edit 同样是 0 删除），工具名也不行
-   * （`Write` 既能新建也能覆盖）。
+   * 判据是 `tool_use_result.type === "create"`（git 侧由 `Created` 给出：未跟踪 /
+   * 新增条目）。只有它靠得住——`removed === 0` 说明不了什么（纯插入的 Edit 同样是
+   * 0 删除），工具名也不行（`Write` 既能新建也能覆盖）。
    *
    * 拿不到结构化结果时（老版本 CLI、或这条结果被裁剪过）保持 `undefined`：
    * 标错比不标更糟，用户会以为那是一个刚建的文件。
    */
   created?: boolean;
+  /**
+   * 二进制文件（git 报 binary 或内容开头有 NUL）：没有可读文本差异，卡片显示
+   * 「二进制」而不是 `+0 −0`（与 DSH 的 WorkspaceChangedFile.binary 同口径）。
+   */
+  binary?: boolean;
+  /** 超过对比上限（2MB）：没有保存内容差异，卡片显示「过大」。 */
+  oversized?: boolean;
 }
 
 /** 一张「本轮文件变动」卡片要的全部数据。 */

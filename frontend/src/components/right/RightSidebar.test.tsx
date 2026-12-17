@@ -16,6 +16,13 @@ vi.mock("./FilesPanel", () => ({ FilesPanel: () => <div>FILES</div> }));
 vi.mock("./GitPanel", () => ({ GitPanel: () => <div>GIT</div> }));
 vi.mock("./TerminalView", () => ({ default: () => <div>TERM</div> }));
 vi.mock("./SubagentPanel", () => ({ SubagentPanel: () => <div>SUB</div> }));
+vi.mock("./ReviewPanel", () => ({
+  ReviewPanel: ({ path, reloadKey }: { path: string; reloadKey?: number }) => (
+    <div>
+      REVIEW {path} {reloadKey}
+    </div>
+  ),
+}));
 vi.mock("./FileTabPanel", () => ({
   FileTabPanel: ({ path, host }: { path: string; host?: boolean }) => (
     <div>
@@ -520,6 +527,31 @@ describe("RightSidebar 换工作区", () => {
     // 换的是另一份面（旧那份被隐藏），切回原目录时它还在、没有被清掉。
     r.rerender(<RightSidebar cwd="/w" onClose={onClose} />);
     expect(screen.getByText(/HOST-TAB \/tmp\/report\.docx/)).toBeInTheDocument();
+  });
+});
+
+describe("RightSidebar 本轮改动标签", () => {
+  beforeEach(() => {
+    useSidebarStore.setState({ openRequest: null, openUrlRequest: null, openReviewRequest: null, cwd: "/w" });
+    useAppStore.setState({ subagentView: null, activeId: "sess-1" });
+  });
+
+  it("改动卡请求打开本轮改动标签，再次请求只更新选中文件与刷新令牌", () => {
+    setup();
+    act(() => {
+      useSidebarStore.getState().requestOpenReview("sess-1", "/w/a.ts");
+    });
+    expect(screen.getByText(/REVIEW \/w\/a\.ts/)).toBeInTheDocument();
+    // 请求已消费，关掉侧栏再开不会重放。
+    expect(useSidebarStore.getState().openReviewRequest).toBeNull();
+    const firstKey = Number(useSidebarStore.getState().openReviewRequest ?? 0);
+    act(() => {
+      useSidebarStore.getState().requestOpenReview("sess-1", "/w/b.ts");
+    });
+    expect(screen.getByText(/REVIEW \/w\/b\.ts/)).toBeInTheDocument();
+    // 同一栏里只占一个 review 标签（刷新令牌换了，标签还只有一个）。
+    expect(screen.getAllByText("本轮改动")).toHaveLength(1);
+    expect(firstKey).toBe(0);
   });
 });
 

@@ -22,7 +22,7 @@
 //     以前是交给飞牛宿主（`openFnosFile`）按扩展名挑应用，但飞牛文件管理器只认存储卷、
 //     打不开系统盘上的路径——思维链里那些 `/tmp/…` 的产物在 NAS 上等于「点了没反应」。
 import { useContext, useRef, useState, type ReactNode } from "react";
-import { absolutePath, relativeToWorkspace, withinWorkspace } from "../../lib/filePath";
+import { absolutePath, openTargetOf, relativeToWorkspace, withinWorkspace } from "../../lib/filePath";
 import { rawFileUrl } from "../../lib/runtime";
 import { extensionOf } from "../../lib/workspace";
 import { useT } from "../../lib/i18n";
@@ -128,19 +128,17 @@ export function useFileOpener(path: string, base: string, imageSrc?: string | un
    * 「按钮说预览、打开的却是别的东西」。
    */
   const openInSidebar = ((): (() => void) | null => {
-    if (inside) {
-      const rel = relativeToWorkspace(path, base);
-      if (rel === "" || rel === "." || rel.startsWith("/")) return null;
+    const target = openTargetOf(path, base);
+    if (!target) return null;
+    if (target.host === true) {
       return () => {
-        if (openFile) openFile(rel);
-        else requestOpenFile(rel);
+        if (openFile) openFile(target.path, { host: true });
+        else requestOpenFile(target.path, { host: true });
       };
     }
-    const abs = absolutePath(path, base);
-    if (!abs) return null;
     return () => {
-      if (openFile) openFile(abs, { host: true });
-      else requestOpenFile(abs, { host: true });
+      if (openFile) openFile(target.path);
+      else requestOpenFile(target.path);
     };
   })();
 

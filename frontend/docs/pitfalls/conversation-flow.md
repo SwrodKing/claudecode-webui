@@ -682,9 +682,37 @@
           `mergeTurnChanges` 按 `roots` 判仓库内外：落在任一仓库里的工具推导都
           丢弃，工作区里不属于任何仓库的文件与 `/tmp` 产物保留。
       - **工具推导（兜底）**：`lib/turnChanges`（文件工具调用的入参与
-        `structuredPatch`）；`available:false`（非仓库、进程重启后没有基线、历史
-        对话）或请求失败时退回它。两路合并在 `lib/gitTurnChanges.mergeTurnChanges`
+        `structuredPatch`）；`available:false`（非仓库且无捕获、没有基线、老对话）或
+        请求失败时退回它。两路合并在 `lib/gitTurnChanges.mergeTurnChanges`
         （git 可用时仓库内丢弃工具推导里的重复项，否则同一个文件会被报两遍）。
+        git 看不见的路径（仓库内被 `.gitignore` 忽略的文件、仓库外文件、非仓库目录）由
+        后端在 `assistant` 帧的 `tool_use` / `can_use_tool` 到达时捕获的「改前」整份
+        内容 + 轮末再拍一次做行对比补上（`gateway/turn_capture.go`，单文件 ≤2MB、
+        每轮总额 ≤64MB，blob 在 `CCWEB_DATA_DIR/turn-changes/blobs/<id>/`）；Bash
+        直接改的 ignored / 仓库外文件仍看不到（与 DSH 同一条限制）。二进制 / 超限
+        标 `binary` / `oversized`，卡片显示文字标签而不是 `+0 −0`。
+      - **逐文件对比（review tab）**：卡片行 / 标题点击不再打开当前磁盘文件，而是
+        请求 `openReviewRequest` → 右侧栏「本轮改动」标签（`ReviewPanel`），按文件看
+        轮初 ↔ 轮末 unified diff（`GET /api/session/turn-diff?id=&path=`，自实现
+        Myers，步数超限降级 `coarse`）。**按路径定位、别传下标**：卡片列表经过
+        `mergeTurnChanges`（并入仓库外工具推导文件）与 `omitGoneFiles`（删掉 404 的已删
+        文件）后，下标与后端 `entry.result.Files` 漂移，会打开错文件的 diff；标签也存
+        选中路径而不是下标。**重新打开时递增刷新令牌**（`openReviewRequest.seq` →
+        标签 `reloadKey` → 两个 hook 的 key）：同一会话进入新一轮后，已开着的面板不能
+        一直显示上一轮的文件列表与 diff。每个列出文件在算结果时保存两份内容源：改前
+        用轮初副本（基线脏 / 未跟踪文件）/ `base.Head` blob（干净跟踪文件）/ 文件工具
+        捕获（忽略 / 仓库外）/ absent（新建）；改后用算结果那一刻的磁盘内容。内容源
+        随结果落盘，重启 / 重开历史对话后仍可看；没有 sessionId 的老调用方退回打开
+        当前文件。卡片里只剩前端工具推导的文件（后端摘要没有它）时如实提示「没有保存
+        对比内容」，**不能退回成摘要里另一个文件的 diff**。
+        **必须先登记请求、再打开右侧栏**：`ChatPane` 通过 `OpenReviewContext` 提供
+        `openReviewInSidebar`（与 `openFileInSidebar` 同一顺序），卡片拿不到时退回
+        只登记请求。移动端右侧栏默认是收起的抽屉，`RightSidebarDock` 要 open 才挂载、
+        才消费请求——只写 store 不打开侧栏的话点了列表行毫无反应（用户报过）。
+        `ReviewPanel` 根节点必须是 `flex h-full min-h-0 flex-col`（挂载盒是普通块级
+        `absolute inset-0`，只写 `flex-1` 不生效、差异区滚不动），并带
+        `pb-[calc(var(--ccweb-safe-bottom)+8px)]`（窄屏抽屉底边是屏幕底边，要躲
+        Home Indicator；值走变量，平板以上由 `RightSidebar` 清零）。
       - 逐行带 `+N −N`；**为 0 的一侧不显示**（`+67 −0` 里的那个 `−0` 没有任何信息，
         而删 0 行不是一种改动），两侧都 0 时整块不出现。
     - **轮末已不存在的文件不进改动卡**（`lib/turnChangesPresence` + `useTurnChangesPresent`）。
@@ -702,10 +730,17 @@
         都闪一下「卡片晚一拍才冒出来」。
       - **只在轮结束、且 `changedFiles !== false` 时问**；按**文件清单签名**去重（同一个
         签名不重复请求），清单变了就重查（上一轮的 `gone` 不能拿来删这一轮的同名文件）。
-      - git 侧基线**只在内存里、跟着会话走**（`gateway/turn_changes.go`）；`/clear`
-        换 id 时跟着搬（`NoteSessionReplaced`），会话关闭时清掉。不是仓库 / 没有基线
-        时回 `available:false`，不是错误、不弹提示。基线必须在 **prompt 写进 stdin
-        之前**同步拍（写进去之后模型随时可能开始改文件）。
+      - git 侧基线**随每条会话落盘**（`gateway/turn_changes.go` 写
+        `CCWEB_DATA_DIR/turn-changes/<id>.json`，快照含 `size/mtime` stamp）：每轮 prompt
+        写进 stdin 之前落盘基线，轮末第一次有人问时把算好的结果一起写回。进程重启 /
+        会话进程被空闲回收 / 重开历史对话之后都能拿到同一份答案——以前基线只在内存里、
+        会话关闭即丢，重启后卡片退回工具推导，只剩 Write/Edit 看得见的文件（用户截图
+        报过「一轮改了 20 个文件，重启后只剩 2 个新建」）。会话关闭只清内存，对话删除 /
+        清理残骸才删落盘文件与 blob 目录；`/clear` 换 id 时内存、状态文件与 blob 目录一起搬
+        （`NoteSessionReplaced`）；新一轮换了仓库状态（非仓库 / git 不可用）会删掉旧文件
+        与 blob，不能沿用上一轮结果。不是仓库且没有捕获 / 没有基线时仍回
+        `available:false`，不是错误、不弹提示。基线必须在 **prompt 写进 stdin 之前**
+        同步拍（写进去之后模型随时可能开始改文件）。
       回归：`turnChangesPresence.test.ts` + `useTurnChangesPresent.test.ts` +
       `gitTurnChanges.test.ts` + `useGitTurnChanges.test.ts` +
       `gitctl/turn_test.go` + `gateway/turn_changes_test.go`（含工作区根开会话、
@@ -719,13 +754,14 @@
       Bash / python-docx / pandoc 做出来的 Office 文档在 Write/Edit 里一个都看不到，
       而猜出来的「交付」会把调试截图、临时脚本一起算进去。Office / 图片 / PDF 没有
       增删行，硬塞进改动卡会让「已编辑 N 个文件」里一半的行没有数字。
-    - 两张卡都只画**最新一轮**、都在 `span.finished` 之后（理由见 `latestChanges`
-      的注释：历史轮点开只能看到当前磁盘上的文件）。`changedFiles={false}`
+    - 两张卡都只画**最新一轮**、都在 `span.finished` 之后（后端每会话只保留最近一轮的
+      基线 / 内容源，历史轮没有可打开的本轮 diff）。`changedFiles={false}`
       （子代理面板）时两张都不画也不扫。
-    - **点开文件只有一份实现**（`components/tools/useFileOpener`）：工作区内 → 右侧栏
-      预览；工作区外的图片 → 取字节就地弹窗；工作区外的其它 → 右侧栏的 host 文件标签。
-      工具卡片的路径与交付卡的按钮都调它。曾经交付卡自己写了一份「只有工作区内才做成
-      按钮」的版本，结果是「同一份文件在工具卡片里点得开、在交付卡里点了没反应」。
+    - **点开文件只有一份实现**（`lib/filePath.openTargetOf` + `components/tools/useFileOpener`）：
+      工作区内 → 右侧栏预览；工作区外的图片 → 取字节就地弹窗；工作区外的其它 → 右侧栏的
+      host 文件标签。工具卡片的路径、交付卡的按钮与 `ReviewPanel` 的「打开当前文件」都走它
+      （改动卡点行是打开本轮 diff，不是打开文件）。曾经交付卡自己写了一份「只有工作区内
+      才做成按钮」的版本，结果是「同一份文件在工具卡片里点得开、在交付卡里点了没反应」。
     - **交付卡的方卡不可点，右侧摆两颗纯图标按钮**：预览（`IconEye`）与下载
       （`IconDownload`），**始终在卡片右侧**（与文件名同一行，不折到下面——一行一个
       卡片之后横向放得下）。只给图标不给文字：卡片宽度有限（曾经摆过「在右侧栏预览

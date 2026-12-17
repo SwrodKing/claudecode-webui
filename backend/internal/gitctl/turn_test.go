@@ -2,6 +2,7 @@ package gitctl
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -291,5 +292,73 @@ func TestCaptureTurnSnapshotNotRepo(t *testing.T) {
 	}
 	if snap.IsRepo {
 		t.Fatalf("非仓库 IsRepo = true")
+	}
+}
+
+// 基线落盘再读回（进程重启）之后 stamp 必须还在：基线里本来就脏、本轮没动过的
+// 文件不能被算成本轮编辑，本轮又改了一遍的仍要按增量报出来。
+func TestTurnSnapshotJSONRoundTripPreservesStamps(t *testing.T) {
+	dir := initTurnRepo(t)
+	writeTurnFile(t, dir, "old.txt", "already\n")
+	writeTurnFile(t, dir, "a.txt", "one\npre\n")
+	base, err := CaptureTurnSnapshot(context.Background(), dir)
+	if err != nil || !base.IsRepo {
+		t.Fatalf("CaptureTurnSnapshot = %+v, %v", base, err)
+	}
+	raw, err := json.Marshal(base)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var restored TurnSnapshot
+	if err := json.Unmarshal(raw, &restored); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if len(restored.stamps) != len(base.stamps) {
+		t.Fatalf("stamps 丢了: got %d, want %d (%s)", len(restored.stamps), len(base.stamps), raw)
+	}
+	// 本轮只再改 a.txt；old.txt 保持基线里的未跟踪脏状态不动。
+	writeTurnFile(t, dir, "a.txt", "one\npre\nturn\n")
+
+	res, err := TurnChangesSince(context.Background(), restored, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Total != 1 {
+		t.Fatalf("files = %+v, want only a.txt", res.Files)
+	}
+	a := findTurnFile(res.Files, "a.txt")
+	if a == nil || a.Added != 1 || a.Removed != 0 {
+		t.Fatalf("a.txt 增量 = %+v, want +1", a)
+	}
+	if findTurnFile(res.Files, "old.txt") != nil {
+		t.Fatalf("基线里已有的未跟踪文件不该出现: %+v", res.Files)
+	}
+}
+
+// ReadBlobAt 读轮初基线提交里的文件内容：存在 / 不存在 / 超上限 / 二进制。
+func TestReadBlobAt(t *testing.T) {
+	dir := initTurnRepo(t)
+	writeTurnFile(t, dir, "bin.dat", "a\x00b")
+	runGitTest(t, dir, "add", "-A")
+	runGitTest(t, dir, "commit", "-qm", "bin")
+	snap, err := CaptureTurnSnapshot(context.Background(), dir)
+	if err != nil || snap.Head == "" {
+		t.Fatalf("CaptureTurnSnapshot = %+v, %v", snap, err)
+	}
+	blob, err := ReadBlobAt(context.Background(), dir, snap.Head, "a.txt", 1<<20)
+	if err != nil || !blob.Exists || blob.Binary || string(blob.Content) != "one\n" {
+		t.Fatalf("a.txt blob = %+v, %v", blob, err)
+	}
+	missing, err := ReadBlobAt(context.Background(), dir, snap.Head, "absent.txt", 1<<20)
+	if err != nil || missing.Exists {
+		t.Fatalf("absent = %+v, %v", missing, err)
+	}
+	big, err := ReadBlobAt(context.Background(), dir, snap.Head, "a.txt", 2)
+	if err != nil || !big.Exists || !big.Oversized || len(big.Content) != 0 {
+		t.Fatalf("oversized = %+v, %v", big, err)
+	}
+	bin, err := ReadBlobAt(context.Background(), dir, snap.Head, "bin.dat", 1<<20)
+	if err != nil || !bin.Exists || !bin.Binary || len(bin.Content) != 0 {
+		t.Fatalf("binary = %+v, %v", bin, err)
 	}
 }

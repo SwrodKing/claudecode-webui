@@ -424,9 +424,36 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   Bash/子代理/MCP 改的）。**只是把基线里已有的脏改动提交掉不算本轮编辑**（提交不改
   工作区文件）：对基线已有条目的提交路径要减掉基线增删并用基线 stamp 判断工作区是否
   真的动过，否则「上轮改、本轮只 commit」会把上一轮的文件挂在本轮轮末卡片上。
-  基线只放网关内存（`gateway/turn_changes.go`，`/clear`
-  换 id 时跟着搬、会话关闭清掉），仓库根同样要先过 `gitRootAllowed`；不是仓库或没有
-  基线时接口回 `available:false`，前端退回文件工具推导。
+  基线随每条会话落盘到 `CCWEB_DATA_DIR/turn-changes/<id>.json`（`gateway/turn_changes.go`，
+  快照含 stamp，见 `gitctl.TurnSnapshot` 的 `MarshalJSON`/`UnmarshalJSON`）：每轮 prompt
+  写 stdin 之前落盘基线，轮末第一次有人问时把算好的结果也写回；进程重启 / 会话进程被空闲
+  回收之后仍能拿到同一份答案（以前只在内存里、会话关闭即丢，用户报过「重启后 20 个文件
+  只显示 2 个」）。会话关闭只清内存（`evictTurnGit`），对话删除 / 清理残骸才删文件与
+  blob 目录（`dropTurnGit`）；`/clear` 换 id 时内存、状态文件与 blob 目录一起搬
+  （`moveTurnGit`）；新一轮在非仓库 / git 不可用时会删掉旧状态与 blob，免得沿用上一轮
+  结果。仓库根同样要先过 `gitRootAllowed`；不是仓库且没有内容捕获时接口回
+  `available:false`，前端退回文件工具推导。
+- **git 看不见的路径靠内容捕获兜底**（`gateway/turn_capture.go`）：`assistant` 帧里的
+  `tool_use`（按入参形状认 `file_path` / `notebook_path` / `path` 的文件写入工具）与
+  `can_use_tool` 审批到达时，先把目标文件整份复制成内容寻址 blob（每轮每路径一次，
+  单文件 ≤2MB；存 `turn-changes/blobs/<id>/`）；轮末再拍一次做行对比，把仓库内被
+  `.gitignore` 忽略的文件、仓库外文件、非仓库目录的改动并进结果。Bash 直接改的
+  ignored / 仓库外文件仍看不到（与 DSH 同一条已知限制）。二进制 / 超限的文件标
+  `binary` / `oversized`（增删行归零），引用里带 `Digest`/`Size`，改前改后同为
+  binary/oversized 也要靠它们区分有没有变化（别只按 Kind 判相同）。三类 blob 各有
+  独立预算（基线脏文件副本 32MB、改前捕获 64MB、轮末内容源 64MB），互不挤占；
+  改前捕获那次落盘用 `BestEffort`（读循环回调里不 fsync），基线 / 轮末结果仍 durable。
+  结果计算用独立的 `computeMu` 串行化，**不要拿 `entry.mu` 包住 git 子进程**（捕获
+  回调跑在读循环上，会被拖住）。
+- **逐文件轮初 ↔ 轮末对比**（`gateway/turn_diff.go` + `gateway/textdiff.go`）：
+  `GET /api/session/turn-diff?id=<会话>&path=<文件路径>`（`index` 仅为兼容保留）返回与
+  DSH `WorkspaceFileDiff` 同构的 `{kind:"text",hunks,...}` / `binary` / `oversized` /
+  `unavailable`。**按路径定位而不是下标**：前端列表经过合并（仓库外工具推导文件）与
+  过滤（已删除文件）后，下标会与后端 `entry.result.Files` 漂移。每个列出文件在算结果
+  时保存两份内容源：改前一侧——基线脏 / 未跟踪文件用轮初副本（`baseFiles`）、干净跟踪
+  文件用 `base.Head` 的 blob（`gitctl.ReadBlobAt`）、忽略 / 仓库外文件用捕获、新建为
+  absent；改后一侧是算结果那一刻磁盘内容的 blob。行级差分是自实现的 Myers（步数超限
+  降级成整份替换 `coarse`）。内容源与结果一起落盘，重启后仍可看。
 - **PATH 不能假设存在**：`internal/envpath` 是唯一的兜底入口（`Apply` 补进程、
   `Ensure` 补子进程）。`gitctl` 与 `terminal` 都依赖 `exec.LookPath`，空 PATH 会让
   两者直接不可用；新增 spawn 系统命令的代码同样要先 `Ensure`。

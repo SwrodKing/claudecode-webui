@@ -23,7 +23,7 @@
 
 import { browserTabLabel, normalizeBrowserUrl } from "./browserUrl";
 
-export type RightTabKind = "files" | "git" | "terminal" | "subagent" | "trace" | "file" | "browser";
+export type RightTabKind = "files" | "git" | "terminal" | "subagent" | "trace" | "file" | "browser" | "review";
 /** 分栏后的两栏；不分栏时所有标签都算在 `a` 栏。 */
 export type RightPane = "a" | "b";
 
@@ -42,6 +42,9 @@ export interface RightTab {
    * **一个文件一个标签**（对齐 DSH 的 `file:` viewer）：同一个文件再次打开时切回
    * 已经开着的那个，不同文件各占一个——否则从对话里连点两个文件的「在右侧栏打开」，
    * 看到的是同一个面板被反复替换，翻不回去刚才那个。
+   *
+   * 「本轮改动」标签（`kind: "review"`）也用它记选中的文件路径：按路径而不是下标
+   * 定位（前端列表合并 / 过滤后下标会与后端列表漂移）。
    */
   path?: string;
   /**
@@ -64,6 +67,12 @@ export interface RightTab {
    * 所以地址变了就切过去并刷新那一份，标签本身不动。
    */
   url?: string;
+  /**
+   * 「本轮改动」标签：每次从改动卡重新打开递增的刷新令牌。
+   *
+   * 面板据此重拉摘要与 diff（同一会话进入新一轮后，旧面板不能一直显示上一轮文件）。
+   */
+  reloadKey?: number;
 }
 
 export interface RightTabsState {
@@ -92,7 +101,7 @@ const STORAGE_PREFIX = "ccweb-right-tabs:";
 export const MAX_TERMINALS = 8;
 /** 存档本身的份数上限（只防一份被写坏的存档把界面撑爆）。 */
 const MAX_TABS = 32;
-const KINDS: readonly RightTabKind[] = ["files", "git", "terminal", "subagent", "trace", "file", "browser"];
+const KINDS: readonly RightTabKind[] = ["files", "git", "terminal", "subagent", "trace", "file", "browser", "review"];
 const TERM_ID = /^term-(\d{1,4})$/;
 const FILE_ID = /^file-(\d{1,4})$/;
 
@@ -152,6 +161,12 @@ function parseTab(raw: unknown): RightTab | null {
     const url = normalizeBrowserUrl(text(v.url, 4096));
     if (!url) return null;
     return { id: `browser-${v.pane}`, kind: "browser", label: browserTabLabel(url), pane: v.pane, url };
+  }
+  if (v.kind === "review") {
+    const path = text(v.path, 4096);
+    const reloadKey =
+      typeof v.reloadKey === "number" && Number.isSafeInteger(v.reloadKey) && v.reloadKey >= 0 ? v.reloadKey : 0;
+    return { id: `review-${v.pane}`, kind: "review", label: "", pane: v.pane, ...(path ? { path } : {}), reloadKey };
   }
   // 文件 / Git / 轨迹在每一栏各占一份：id 由 kind + pane 决定，标题按当前语言给
   // （调用方填，见 `restoreTabs`），存档里那一份可能是切换语言之前的。
@@ -362,7 +377,11 @@ export function restoreTabs(saved: RightTabsState | null, ctx: RestoreContext): 
       tabs.push({ ...tab, label: tab.path.split("/").pop() || tab.path });
       continue;
     }
-    tabs.push(tab.kind === "files" || tab.kind === "git" || tab.kind === "trace" ? { ...tab, label: ctx.label(tab.kind) } : tab);
+    tabs.push(
+      tab.kind === "files" || tab.kind === "git" || tab.kind === "trace" || tab.kind === "review"
+        ? { ...tab, label: ctx.label(tab.kind) }
+        : tab,
+    );
   }
   // 一条都不剩就当作「没有可恢复的」：开始页照旧，也不必把分栏状态接回来。
   if (tabs.length === 0) return null;

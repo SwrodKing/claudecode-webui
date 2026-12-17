@@ -4,6 +4,7 @@ import { useSidebarStore } from "../../store/useSidebarStore";
 import { Composer } from "./Composer";
 import { TaskPanel } from "./TaskPanel";
 import { MessageList } from "./MessageList";
+import { OpenReviewContext } from "./openReview";
 import { HistoryLoading } from "./HistoryLoading";
 import { SelectionQuote } from "./SelectionQuote";
 import { TurnTimer } from "./TurnTimer";
@@ -205,6 +206,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   const [lightbox, setLightbox] = useState<{ src: string; alt: string; rel?: string } | null>(null);
   const requestOpenFile = useSidebarStore((s) => s.requestOpenFile);
   const requestOpenUrl = useSidebarStore((s) => s.requestOpenUrl);
+  const requestOpenReview = useSidebarStore((s) => s.requestOpenReview);
   const media = useMemo<MarkdownMedia | null>(() => {
     const cwd = session?.cwd;
     if (!cwd) return null;
@@ -241,6 +243,18 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
     if (!rightOpen) onToggleRight();
     return true;
   }, [requestOpenUrl, rightOpen, onToggleRight]);
+
+  /**
+   * 轮末改动卡点一行 → 右侧栏「本轮改动」审阅标签。
+   *
+   * 与 `openFileInSidebar` 同一条顺序：先登记请求、再打开侧栏。**移动端默认侧栏
+   * 是收着的**，只登记不打开的话 `RightSidebarDock` 不会挂载、请求没人消费，点
+   * 列表行毫无反应（用户报过）。
+   */
+  const openReviewInSidebar = useCallback((sessionId: string, path: string) => {
+    requestOpenReview(sessionId, path);
+    if (!rightOpen) onToggleRight();
+  }, [requestOpenReview, rightOpen, onToggleRight]);
   // 切对话时收起灯箱：它是"上一个对话里那张图"的临时状态，留着会盖住新对话。
   useEffect(() => setLightbox(null), [activeId]);
   /**
@@ -822,7 +836,9 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
                侧栏收着时没有人消费那条请求（`RightSidebarDock` 要 open 才挂载），
                用户点了一个看起来能点的路径却什么都没发生。 */
             <ToolOpenFileContext.Provider value={openFileInSidebar}>
-              <MessageList items={itemList} resetKey={activeId ?? undefined} empty={t("开始新的对话", "Start a new conversation")} />
+              <OpenReviewContext.Provider value={openReviewInSidebar}>
+                <MessageList items={itemList} resetKey={activeId ?? undefined} empty={t("开始新的对话", "Start a new conversation")} />
+              </OpenReviewContext.Provider>
             </ToolOpenFileContext.Provider>
           )}
         </div>

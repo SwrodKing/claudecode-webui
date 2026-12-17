@@ -68,6 +68,15 @@ interface SidebarState {
   openRequest: { path: string; seq: number; host?: boolean } | null;
   requestOpenFile: (path: string, opts?: { host?: boolean }) => void;
   /**
+   * 轮末改动卡点一行：在右侧栏打开这条会话本轮改动的逐文件对比（`ReviewPanel`）。
+   *
+   * 与 `openRequest` 同一条一次性消费语义：`seq` 单调、消费方显式清空——
+   * 右侧栏收着再打开会重新挂载，不消费就会把上一次的请求重放一遍。
+   */
+  openReviewRequest: { sessionId: string; path: string; seq: number } | null;
+  requestOpenReview: (sessionId: string, path: string) => void;
+  consumeOpenReview: () => void;
+  /**
    * 标记这条请求已经处理过（清空 `openRequest`）。
    *
    * 请求是一次性的，必须由消费方显式消费掉：留着它的话，右侧栏被关掉再打开、
@@ -105,6 +114,8 @@ interface SidebarState {
 let openSeq = 0;
 /** 「在浏览器里打开」的序号源：与 `openSeq` 同一条规则（只增不减），独立计数。 */
 let openUrlSeq = 0;
+/** 改动对比打开的序号源：同上，独立计数。 */
+let openReviewSeq = 0;
 /** 切 cwd 时递增；迟到的响应发现 epoch 变了就直接丢弃。 */
 let epoch = 0;
 /** 刷新/隐藏开关时递增；只用于丢弃过期的目录树响应。 */
@@ -122,6 +133,7 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   cwdRepo: "",
   openRequest: null,
   openUrlRequest: null,
+  openReviewRequest: null,
 
   setCwd: async (cwd) => {
     /**
@@ -272,6 +284,19 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   consumeOpenFile: () => {
     if (get().openRequest === null) return;
     set({ openRequest: null });
+  },
+
+  requestOpenReview: (sessionId, path) => {
+    const sid = sessionId.trim();
+    const target = path.trim();
+    if (!sid || !target) return;
+    openReviewSeq += 1;
+    set({ openReviewRequest: { sessionId: sid, path: target, seq: openReviewSeq } });
+  },
+
+  consumeOpenReview: () => {
+    if (get().openReviewRequest === null) return;
+    set({ openReviewRequest: null });
   },
 
   requestOpenUrl: (url) => {

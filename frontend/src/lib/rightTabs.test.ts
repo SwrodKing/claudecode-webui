@@ -64,6 +64,19 @@ describe("parseRightTabs", () => {
     expect(parsed.tabs[1].label).toBe("bash 7");
   });
 
+  it("本轮改动标签按 kind + pane 重建 id，保留选中路径与刷新令牌", () => {
+    const parsed = parseRightTabs({
+      cwd: "/w",
+      tabs: [{ id: "whatever", kind: "review", label: "x", pane: "b", path: "/w/a.ts", reloadKey: 3 }],
+      activeA: "",
+      activeB: "",
+      split: false,
+    })!;
+    expect(parsed.tabs).toEqual([
+      { id: "review-b", kind: "review", label: "", pane: "b", path: "/w/a.ts", reloadKey: 3 },
+    ]);
+  });
+
   it("丢掉不认识的 kind / pane / 终端 id，去掉重复项", () => {
     const parsed = parseRightTabs({
       cwd: "/w",

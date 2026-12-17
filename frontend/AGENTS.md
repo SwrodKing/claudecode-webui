@@ -87,6 +87,10 @@ src/
                        （git 可用时仓库内以 git 为准、过滤重复，不可用时退回工具推导）
   lib/useGitTurnChanges.ts 上面那份的 React 接线：轮末按会话 id + 轮头 id 问一次、
                        同一轮去重、晚到的响应丢弃（见坑库 conversation-flow 规则 42）
+  lib/turnDiff.ts      轮末改动卡的逐文件对比类型与校验（text hunk / binary / oversized /
+                       unavailable；与 DSH 的 WorkspaceFileDiff 同构）
+  lib/useTurnReview.ts 右侧栏「本轮改动」面板的数据 hook：本轮摘要 + 选中文件的轮初 ↔
+                       轮末对比（同 useGitTurnChanges 的去重 / 丢弃迟到响应）
   lib/turnChangesPresence.ts 改动卡的「还在不在」过滤：轮末 stat 已删除文件并从汇总里剔掉
                        （只认 404；工作区内 /api/fs/stat、工作区外 /api/fs/host-stat，纯函数）
   lib/useTurnChangesPresent.ts 上面那份的 React 接线：只在轮结束时问、按文件清单签名去重、
@@ -187,7 +191,11 @@ src/
   components/layout/settings/  设置页分区：GeneralSettings / CliSettings（子代理限制排在最末、常驻会话数与空闲回收）/ DirsSettings（飞牛已授权目录）/ AccelerateSettings（「加速」页：代理 + npm 镜像源，两项都是会话启动环境变量）/ AccessSettings（TCP 端口与访问密码）/ BashPrefixDialog（免审批命令前缀的编辑弹窗：一行一项 + 标题区三颗按钮）/ Section（设置页的公共骨架与控件：SettingsPage 页头 / SettingRow·SettingRows 行式设置项 / Section 分区 / Segmented 分段 / Stepper 步进器 / SETTINGS_INPUT 输入框类名——**新增设置页先看这里有没有现成的**，别再各写一份）/ SettingsToast（弹窗内容区顶部的保存回执：useSettingsSaveToast 保存中→已保存、useSettingsNotice 一句话说明；没有宿主时自动退回全局 Toast）
   components/chat/     ChatPane / MessageList / Composer / bubbles / ThinkingBlock / ModelMenu
                        / ChangedFilesCard（**最新一轮**轮末的「已编辑 N 个文件」卡，历史轮不画；
-                         数据来自 lib/turnChanges。为 0 的一侧不显示、新建的行带「新建」标）
+                         数据来自 lib/turnChanges + 后端 git 基线 / 捕获兜底。为 0 的一侧不显示、
+                         新建的行带「新建」标、binary/oversized 显示文字标签；有 sessionId 时
+                         点行/标题经 OpenReviewContext（ChatPane 提供，先登记再打开侧栏——
+                         移动端抽屉默认收起）打开右侧栏 ReviewPanel 看该文件本轮 diff）
+                       / openReview.ts 改动卡打开本轮 diff 的 Context（与 ToolOpenFileContext 同形）
                        / DeliveredFilesCard（同一位置的第二张卡：「交付 N 个文件」，Office/图片/PDF
                          没有增删行，与改动卡上下排；数据来自 lib/deliveries，只认模型声明的
                          mcp__ccweb__present_files，不按扩展名猜）
@@ -223,6 +231,7 @@ src/
   components/permission/ PermissionPanel（按钮由 permission_suggestions 决定）
                        / AskUserQuestionPanel（模型提问：翻页 + 单选多选 + 自定义回答 + 提交自检）
   components/right/    RightSidebar（标签页）/ FilesPanel / GitPanel / TerminalView / SubagentPanel
+                       / ReviewPanel（「本轮改动」审阅标签：文件切换 + 轮初↔轮末 unified diff）
                        / TerminalKeybar（触屏辅助键栏：两页 ESC/Tab/修饰键/方向键/符号）
                        / TracePanel（执行轨迹：轮次总览 + 泳道 + 步骤表）
 ```

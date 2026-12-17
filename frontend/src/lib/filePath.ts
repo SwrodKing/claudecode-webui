@@ -77,6 +77,33 @@ export function absolutePath(path: string, cwd: string): string {
   return `/${out.join("/")}`;
 }
 
+/**
+ * 「在右侧栏打开这个文件」的目标写法（工作区内 → 相对路径；工作区外 → 绝对路径 + host）。
+ *
+ * 文件打开入口的**唯一**路径判定：工具卡片（`useFileOpener`）、交付卡、改动卡的
+ * 回退与右侧栏 `ReviewPanel` 的「打开当前文件」按钮都走它——各处各写一份迟早会出现
+ * 「同一份文件在工具卡片里点得开、在交付卡里点了没反应」。
+ */
+export interface OpenTarget {
+  /** 交给 `/api/fs/file` 的相对路径，或交给 `/api/fs/host-*` 的绝对路径。 */
+  path: string;
+  /** 工作区外的绝对路径为 true（走 host 那一组接口）。 */
+  host?: boolean;
+}
+
+export function openTargetOf(path: string, cwd: string): OpenTarget | null {
+  const raw = path.trim();
+  if (!raw) return null;
+  if (withinWorkspace(raw, cwd)) {
+    const rel = relativeToWorkspace(raw, cwd);
+    if (rel === "" || rel === "." || rel.startsWith("/")) return null;
+    return { path: rel };
+  }
+  const abs = absolutePath(raw, cwd);
+  if (!abs) return null;
+  return { path: abs, host: true };
+}
+
 /** 文件名（含扩展名）；没有斜杠时原样返回。 */
 export function baseName(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);

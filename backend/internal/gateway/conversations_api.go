@@ -971,6 +971,8 @@ func (s *Server) handlePurgeLostConversations(w http.ResponseWriter, r *http.Req
 			failed = append(failed, map[string]string{"id": id, "error": err.Error()})
 			continue
 		}
+		// 对话没了，它的轮末改动基线也一起清掉（否则数据目录里留下孤儿文件）。
+		s.dropTurnGit(id)
 		purged = append(purged, id)
 	}
 	if len(purged) > 0 {
@@ -1105,6 +1107,8 @@ func (s *Server) handlePurgeOrphanConversations(w http.ResponseWriter, r *http.R
 			failed = append(failed, map[string]string{"id": id, "error": err.Error()})
 			continue
 		}
+		// 墓碑与转录都没了，轮末改动基线也一起清掉。
+		s.dropTurnGit(id)
 		purged = append(purged, id)
 	}
 	// 磁盘上少了几份转录，别的设备的历史记录页也该跟着刷新。
@@ -1148,6 +1152,8 @@ func (s *Server) handleDeleteConversation(w http.ResponseWriter, r *http.Request
 		writeErr(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// 对话删了，落盘的轮末改动基线也一起删（不然数据目录里留下无主文件）。
+	s.dropTurnGit(id)
 	// 列表里那一行必须立刻消失（别的设备不知道用户刚删了它）。
 	s.BroadcastConversationsChanged()
 	writeJSON(w, map[string]any{"ok": true})

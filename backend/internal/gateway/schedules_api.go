@@ -1032,7 +1032,9 @@ func (s *Server) NoteSessionTitle(sid string, data json.RawMessage) {
 // 触发它的事件全都低频（用户点停止、空闲回收默认 10 分钟一次、删版本），
 // 不像 prompt 那样每条都来，所以不需要「只在有标记时推」这层节流。
 func (s *Server) NoteSessionClosed(sid string) {
-	s.dropTurnGit(sid)
+	// 只清内存：落盘的轮末改动基线要留着——空闲回收 / 重启后重开这条对话，
+	// 改动卡还得靠它（以前这里连基线一起丢，卡片退回工具推导少一截文件）。
+	s.evictTurnGit(sid)
 	// 先收掉待通知的回合（任务投递的那条要补写标题）。finishPendingTurn 自己
 	// 会推一次，没有标记就什么都不做——两种情况都只需要总共一条刷新。
 	if !s.finishPendingTurn(sid) {

@@ -16,11 +16,13 @@ import {
   IconSubagent,
   IconSplit,
   IconTerminal,
+  IconFileText,
   IconTrace,
   IconUnsplit,
 } from "../common/Icons";
 import { SubagentPanel } from "./SubagentPanel";
 import { FileTabPanel } from "./FileTabPanel";
+import { ReviewPanel } from "./ReviewPanel";
 import { BrowserPanel } from "./BrowserPanel";
 import { FileIcon } from "../common/FileIcon";
 import { useAppStore } from "../../store/useAppStore";
@@ -203,6 +205,7 @@ const KIND_ICON = {
   /** 文件标签的图标按扩展名给（`FileIcon`），这个只是兜底。 */
   file: IconFolder,
   browser: IconGlobe,
+  review: IconFileText,
 } as const;
 
 /**
@@ -298,6 +301,8 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   const consumeOpenFile = useSidebarStore((s) => s.consumeOpenFile);
   const openUrlRequest = useSidebarStore((s) => s.openUrlRequest);
   const consumeOpenUrl = useSidebarStore((s) => s.consumeOpenUrl);
+  const openReviewRequest = useSidebarStore((s) => s.openReviewRequest);
+  const consumeOpenReview = useSidebarStore((s) => s.consumeOpenReview);
   const clearSubagentView = useAppStore((s) => s.clearSubagentView);
   // 存的是用户偏好；实际宽度每次都按当前视口收敛，窗口缩小后立刻跟着变窄。
   const [preferredWidth, setPreferredWidth] = useState(readWidth);
@@ -416,7 +421,9 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
       ? t("文件", "Files")
       : kind === "git"
         ? "Git"
-        : kind === "browser"
+        : kind === "review"
+          ? t("本轮改动", "Changes")
+          : kind === "browser"
           // 浏览器标签写**主机名**：这一排里只有它需要「一眼认出是哪个站」。
           ? browserTabLabel(url ?? "")
           : t("轨迹", "Trace");
@@ -994,6 +1001,59 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     // 放进依赖数组反而会在标签变化时重复触发。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequest]);
+
+  /** 已经处理到哪一条「本轮改动」打开请求（与文件 / 浏览器那条同一套 seq 去重）。 */
+  const handledOpenReview = useRef(0);
+
+  /**
+   * 打开（或切到）本会话的「本轮改动」标签，落在指定的文件路径上。
+   *
+   * 每一栏各一份（与文件 / Git / 子代理一致）；同一栏里已经开着就只更新选中路径与
+   * 刷新令牌（`reloadKey` = 请求 seq：同一会话的新一轮重新点卡片要重拉摘要 / diff），
+   * 不新开第二个标签——后端每会话只保留最近一轮。
+   */
+  const openReviewTab = (sessionId: string, path: string, reloadKey: number) => {
+    if (!sessionId) return;
+    const target: PaneId = splitActive ? focused : "a";
+    const id = scopedId("review", target);
+    patchSurface((surface) => {
+      const existing = surface.tabs.find((tab) => tab.kind === "review" && paneOf(tab) === target);
+      const activeKey = target === "a" ? "activeA" : "activeB";
+      if (existing) {
+        return {
+          ...surface,
+          tabs: surface.tabs.map((tab) =>
+            tab.id === existing.id ? { ...tab, path, reloadKey } : tab,
+          ),
+          [activeKey]: existing.id,
+        };
+      }
+      const tab: Tab = { id, kind: "review", label: tabLabel("review"), pane: target, path, reloadKey };
+      return { ...surface, tabs: [...surface.tabs, tab], [activeKey]: id };
+    });
+    setFocused(target);
+  };
+
+  /** 面板内切换了文件：把路径写回标签（再次从卡片打开 / 刷新恢复时保持选择）。 */
+  const updateReviewTab = (id: string, path: string) => {
+    patchSurface((surface) => {
+      const hit = surface.tabs.find((tab) => tab.id === id);
+      if (!hit || hit.path === path) return surface;
+      return { ...surface, tabs: surface.tabs.map((tab) => (tab.id === id ? { ...tab, path } : tab)) };
+    });
+  };
+
+  /** 改动卡点一行：消费请求并在右侧栏打开本轮改动对比。 */
+  useEffect(() => {
+    const req = openReviewRequest;
+    if (!req || req.seq <= handledOpenReview.current) return;
+    handledOpenReview.current = req.seq;
+    consumeOpenReview();
+    if (!activeSession || req.sessionId !== activeSession) return;
+    openReviewTab(activeSession, req.path, req.seq);
+    // openReviewTab 只依赖 tabs 与 setState；seq 已保证同一个请求只处理一次。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openReviewRequest, activeSession]);
 
   /** 打开某个子代理的对话：同一栏里同一个 agent 只占一个标签。 */
   const openSubagentTab = (sessionId: string, agentId: string, label: string) => {
@@ -1750,6 +1810,15 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
                         )}
                         {tab.kind === "subagent" && tab.agentId && (
                           <SubagentPanel sessionId={tab.sessionId ?? ""} agentId={tab.agentId} />
+                        )}
+                        {tab.kind === "review" && activeSession && (
+                          <ReviewPanel
+                            sessionId={activeSession}
+                            path={tab.path ?? ""}
+                            reloadKey={tab.reloadKey ?? 0}
+                            active={on}
+                            onPathChange={(next) => updateReviewTab(tab.id, next)}
+                          />
                         )}
                         {tab.kind === "terminal" && (
                           <Suspense

@@ -5,22 +5,20 @@
 //   - 下面是逐文件的一行（相对路径 + 增删行），超过 4 行先折起来；
 //   - 底部一行「全部 N 个文件 ⌄」展开，展开后变成「收起 ⌃」。
 //
-// 与 DSH 的两处差别，都是我们这边没有对应的基础设施：
-//   1. **点一行不是打开「本轮改动的 review tab」**（我们没有按轮保存的 diff），而是
-//      打开右侧栏的文件预览——与工具卡片里那条可点的路径同一个落点
-//      （`ToolOpenFileContext` / `requestOpenFile`）。多文件时标题行**不可点**
-//      （点开它只能打开第一个文件，容易让人以为能看整轮对比）；单文件时标题就是入口。
-//   2. 没有悬停 500ms 的 diff 浮层：那需要按轮保存的快照，而我们手上只有工具入参里的
-//      补丁（见 `lib/turnChanges` 的注释）。
+// 点一行在右侧栏打开「本轮改动」审阅标签（`ReviewPanel`，按文件看轮初 ↔ 轮末的
+// unified diff）；标题行打开第一个文件（对齐 DSH 的 review tab 入口）。
+// 后端没给 sessionId（老调用方 / 单测）时退回打开当前磁盘文件（`ToolOpenFileContext`
+// / `requestOpenFile`）。没有悬停 500ms 的 diff 浮层（DSH 的 HoverCard 预览）。
 //
 // 数据来源是 `lib/turnChanges`（纯函数）：卡片只管画，不做统计。
 import { useContext, useState } from "react";
 import { IconChevronDown, IconChevronUp, IconFile, IconFileText } from "../common/Icons";
-import { baseName, absolutePath, relativeToWorkspace, withinWorkspace } from "../../lib/filePath";
+import { baseName, openTargetOf } from "../../lib/filePath";
 import type { ChangedFile, TurnChanges } from "../../lib/turnChanges";
 import { useT } from "../../lib/i18n";
 import { useSidebarStore } from "../../store/useSidebarStore";
 import { ToolOpenFileContext } from "../tools/ToolFileRow";
+import { OpenReviewContext } from "./openReview";
 
 /** 折叠前显示几行（与 DSH 的 `COLLAPSED_ROWS` 一致：整卡高度在一屏里说得清）。 */
 const COLLAPSED_ROWS = 4;
@@ -31,8 +29,28 @@ const COLLAPSED_ROWS = 4;
  * 同一条口径）：`+67 −0` 里的那个 `−0` 没有任何信息，只让「这个文件只加了行」
  * 这件事看起来像「删了 0 行」——而删 0 行不是一种改动。新建文件尤其全是这种形态。
  * 两侧都是 0 时整块不出现（调用方据此不占位）。
+ *
+ * 二进制 / 超过对比上限的文件没有可读文本差异，显示文字标签而不是 `+0 −0`
+ * （与 DSH 的「二进制 / 过大」同一口径）。
  */
-function Counts({ added, removed }: { added: number; removed: number }) {
+function Counts({
+  added,
+  removed,
+  binary,
+  oversized,
+}: {
+  added: number;
+  removed: number;
+  binary?: boolean;
+  oversized?: boolean;
+}) {
+  const t = useT();
+  if (binary === true) {
+    return <span className="shrink-0 chat-caption text-muted">{t("二进制", "Binary")}</span>;
+  }
+  if (oversized === true) {
+    return <span className="shrink-0 chat-caption text-muted">{t("过大", "Too large")}</span>;
+  }
   if (added === 0 && removed === 0) return null;
   return (
     <span className="flex shrink-0 items-center gap-1.5 font-mono chat-caption leading-4">
@@ -54,12 +72,31 @@ function CreatedBadge() {
 
 /**
  * @param changes - `lib/turnChanges` 的汇总结果；调用方保证非空（没有改动就整张卡不渲染）。
+ * @param sessionId - 所属会话 id：点行时用它打开右侧栏的本轮改动对比；缺省退回打开文件。
  */
-export function ChangedFilesCard({ changes }: { changes: TurnChanges }) {
+export function ChangedFilesCard({ changes, sessionId }: { changes: TurnChanges; sessionId?: string }) {
   const t = useT();
   const openFile = useContext(ToolOpenFileContext);
   const requestOpenFile = useSidebarStore((s) => s.requestOpenFile);
+  const requestOpenReview = useSidebarStore((s) => s.requestOpenReview);
+  const openReview = useContext(OpenReviewContext);
   const [expanded, setExpanded] = useState(false);
+
+  /** 登记打开本轮改动（按路径定位）；`ChatPane` 提供的那一版会顺手打开收起的右侧栏。 */
+  const openReviewAt = (sid: string, path: string) => {
+    if (path.trim() === "") return;
+    if (openReview) openReview(sid, path);
+    else requestOpenReview(sid, path);
+  };
+
+  /** 点一行 / 标题：有会话 id 就看本轮 diff；没有就退回打开当前文件。 */
+  const openerAt = (file: ChangedFile): (() => void) | null => {
+    const sid = sessionId?.trim() ?? "";
+    if (sid !== "") {
+      return () => openReviewAt(sid, file.path);
+    }
+    return opener(file);
+  };
 
   /**
    * 这个文件能不能在右侧栏打开。
@@ -72,20 +109,15 @@ export function ChangedFilesCard({ changes }: { changes: TurnChanges }) {
   const opener = (file: ChangedFile): (() => void) | null => {
     const cwd = changes.cwd;
     if (!cwd) return null;
-    if (withinWorkspace(file.path, cwd)) {
-      const rel = relativeToWorkspace(file.path, cwd);
-      if (rel === "" || rel.startsWith("/") || rel === ".") return null;
-      return () => {
-        // 主对话区给的那一版会顺手打开右侧栏；子代理面板等场景退回只登记请求。
-        if (openFile) openFile(rel);
-        else requestOpenFile(rel);
-      };
-    }
-    const abs = absolutePath(file.path, cwd);
-    if (!abs) return null;
+    const target = openTargetOf(file.path, cwd);
+    if (!target) return null;
     return () => {
-      if (openFile) openFile(abs, { host: true });
-      else requestOpenFile(abs, { host: true });
+      // 主对话区给的那一版会顺手打开右侧栏；子代理面板等场景退回只登记请求。
+      if (target.host === true) {
+        if (openFile) openFile(target.path, { host: true });
+        else requestOpenFile(target.path, { host: true });
+      } else if (openFile) openFile(target.path);
+      else requestOpenFile(target.path);
     };
   };
 
@@ -93,13 +125,21 @@ export function ChangedFilesCard({ changes }: { changes: TurnChanges }) {
   const foldable = changes.files.length > COLLAPSED_ROWS;
   const rows = foldable && !expanded ? changes.files.slice(0, COLLAPSED_ROWS) : changes.files;
   /**
-   * 标题行只在**单文件**时是按钮（点开就是这个文件）。
-   *
-   * 多文件时 DSH 的标题点是「在右栏打开本轮 review」，而 ccweb 没有按轮保存的 diff
-   * （见文件头的注释）——点标题去打开第一个文件会让人以为能看整轮对比。宁可不可点，
-   * 逐行的入口在下面。
+   * 标题行：有会话 id 时点它打开本轮改动对比（落在第一个文件，对齐 DSH 的
+   * review 入口）；没有 sessionId 的老调用方只在单文件时能点（打开那个文件）。
    */
-  const headerOpen = single === undefined ? null : opener(single);
+  const headerOpen = sessionId?.trim()
+    ? changes.files[0]
+      ? () => openReviewAt(sessionId.trim(), changes.files[0].path)
+      : null
+    : single === undefined
+      ? null
+      : opener(single);
+  const reviewAria = sessionId?.trim()
+    ? t("查看本轮改动", "View changes in this turn")
+    : single !== undefined
+      ? t(`在右侧栏打开 ${single.display}`, `Open ${single.display} in the sidebar`)
+      : "";
   const title = single
     ? t(`已编辑 ${baseName(single.path)}`, `Edited ${baseName(single.path)}`)
     : t(`已编辑 ${changes.total} 个文件`, `Edited ${changes.total} files`);
@@ -120,7 +160,16 @@ export function ChangedFilesCard({ changes }: { changes: TurnChanges }) {
           )}
         </span>
         <span className="mt-0.5 flex items-center gap-1.5">
-          <Counts added={changes.added} removed={changes.removed} />
+          {single ? (
+            <Counts
+              added={single.added}
+              removed={single.removed}
+              binary={single.binary}
+              oversized={single.oversized}
+            />
+          ) : (
+            <Counts added={changes.added} removed={changes.removed} />
+          )}
         </span>
       </span>
     </>
@@ -128,12 +177,12 @@ export function ChangedFilesCard({ changes }: { changes: TurnChanges }) {
 
   return (
     <div className="overflow-hidden rounded-xl border border-line bg-canvas" data-changed-files>
-      {single !== undefined && headerOpen !== null ? (
+      {headerOpen !== null ? (
         <button
           type="button"
           onClick={headerOpen}
           className="flex w-full items-center gap-2.5 px-3 py-2 text-left transition hover:bg-panel-strong/60"
-          aria-label={t(`在右侧栏打开 ${single.display}`, `Open ${single.display} in the sidebar`)}
+          aria-label={reviewAria}
         >
           {headerBody}
         </button>
@@ -143,8 +192,11 @@ export function ChangedFilesCard({ changes }: { changes: TurnChanges }) {
       {single === undefined && (
         <ul className="border-t border-line">
           {rows.map((file) => {
-            const open = opener(file);
-            const counts = <Counts added={file.added} removed={file.removed} />;
+            const open = openerAt(file);
+            const counts = <Counts added={file.added} removed={file.removed} binary={file.binary} oversized={file.oversized} />;
+            const rowAria = sessionId?.trim()
+              ? t(`查看 ${file.display} 的本轮改动`, `View changes for ${file.display}`)
+              : t(`在右侧栏打开 ${file.display}`, `Open ${file.display} in the sidebar`);
             const path = (
               // 路径从开头省略、优先保留文件名（`.path-start-ellipsis`）：同一轮里
               // 一条条文件常常只差最后一段，截尾会变成一整列分不清的目录名。
@@ -162,7 +214,7 @@ export function ChangedFilesCard({ changes }: { changes: TurnChanges }) {
                     type="button"
                     onClick={open}
                     className="flex min-h-11 w-full items-center justify-between gap-3 px-3.5 py-1.5 text-left transition hover:bg-panel-strong/60 md:min-h-0"
-                    aria-label={t(`在右侧栏打开 ${file.display}`, `Open ${file.display} in the sidebar`)}
+                    aria-label={rowAria}
                   >
                     {path}
                     {counts}

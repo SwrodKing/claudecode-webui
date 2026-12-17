@@ -167,7 +167,7 @@ func TestTurnChangesEndpointRequiresAuth(t *testing.T) {
 	}
 }
 
-func TestTurnChangesFollowsSessionIDReplaceAndDropsOnClose(t *testing.T) {
+func TestTurnChangesFollowsSessionIDReplaceAndSurvivesCloseAndRestart(t *testing.T) {
 	srv, _ := newTestServer(t, "secret")
 	repo := srv.d.ProjectsRoot
 	initTurnChangesRepo(t, repo)
@@ -183,10 +183,167 @@ func TestTurnChangesFollowsSessionIDReplaceAndDropsOnClose(t *testing.T) {
 	if body := getTurnChanges(t, srv, "old-id"); body.Available {
 		t.Fatalf("旧 id 应已摘掉: %+v", body)
 	}
-	// 会话关闭后清掉条目，避免表随对话数无限增长。
+	// 会话进程关闭（空闲回收 / 崩溃 / 服务重启）只清内存，落盘的基线/结果还在：
+	// 重开这条对话时轮末改动卡必须还是同一份（以前连基线一起丢，卡片退回工具推导，
+	// Bash / 子代理改的文件全不见）。
 	srv.NoteSessionClosed("new-id")
-	if body := getTurnChanges(t, srv, "new-id"); body.Available {
-		t.Fatalf("关闭后应不可用: %+v", body)
+	if body := getTurnChanges(t, srv, "new-id"); !body.Available || body.Changes == nil || body.Changes.Total != 1 {
+		t.Fatalf("会话关闭后改动卡信息丢了: %+v", body)
+	}
+	// 整个 ccweb 进程重启（内存表清空）之后仍从磁盘恢复同一份答案。
+	fresh := New(srv.d, nil)
+	if body := getTurnChanges(t, fresh, "new-id"); !body.Available || body.Changes == nil || body.Changes.Total != 1 {
+		t.Fatalf("重启后改动卡信息丢了: %+v", body)
+	}
+}
+
+// 轮初基线落盘、结果还没人来问过就重启：重启后能按落盘基线现算，且 stamp 还在
+// （基线里本来就脏的文件不能被算成本轮编辑）。
+func TestTurnChangesSurviveRestartFromPersistedBaseline(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	repo := srv.d.ProjectsRoot
+	initTurnChangesRepo(t, repo)
+	if err := os.WriteFile(filepath.Join(repo, "old.txt"), []byte("pre\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv.NoteTurnStart("sess-restart", repo)
+	// 模拟模型用 Bash 直接改文件：没有 Edit/Write 工具调用，git 仍然看得到。
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\ntwo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// 还没人来问过（结果尚未落盘）就重启了。
+	fresh := New(srv.d, nil)
+	body := getTurnChanges(t, fresh, "sess-restart")
+	if !body.Available || body.Changes == nil {
+		t.Fatalf("重启后应能从落盘基线现算: %+v", body)
+	}
+	if body.Changes.Total != 1 {
+		t.Fatalf("total = %d, files = %+v", body.Changes.Total, body.Changes.Files)
+	}
+	if a := body.Changes.Files[0]; a.Display != "a.txt" || a.Added != 1 || a.Removed != 0 {
+		t.Fatalf("a.txt = %+v, want +1", a)
+	}
+}
+
+// 算好的结果随基线一起落盘：轮末之后磁盘又被别人动过，重启后仍报「第一次来问时」
+// 的那份答案（与内存缓存同一口径，不重算）。
+func TestTurnChangesComputedResultFrozenAcrossRestart(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	repo := srv.d.ProjectsRoot
+	initTurnChangesRepo(t, repo)
+	srv.NoteTurnStart("sess-frozen", repo)
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\ntwo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if body := getTurnChanges(t, srv, "sess-frozen"); !body.Available || body.Changes == nil || body.Changes.Total != 1 {
+		t.Fatalf("第一次查询: %+v", body)
+	}
+	// 轮末之后磁盘上又多了一个文件：重启后的卡片不该把它算进来。
+	if err := os.WriteFile(filepath.Join(repo, "later.txt"), []byte("later\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fresh := New(srv.d, nil)
+	body := getTurnChanges(t, fresh, "sess-frozen")
+	if !body.Available || body.Changes == nil || body.Changes.Total != 1 {
+		t.Fatalf("重启后应沿用已落盘的结果: %+v", body)
+	}
+	if f := body.Changes.Files[0]; f.Display != "a.txt" {
+		t.Fatalf("files = %+v, want only a.txt", body.Changes.Files)
+	}
+}
+
+// 新一轮开始（又拍了一次基线）会覆盖上一轮落盘的结果；非仓库目录的新一轮则把
+// 旧结果清掉——重启后也不能把上一轮的改动挂到这一轮上。
+func TestTurnChangesNewRoundReplacesPersistedResult(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	repo := srv.d.ProjectsRoot
+	initTurnChangesRepo(t, repo)
+	srv.NoteTurnStart("sess-next", repo)
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\ntwo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if body := getTurnChanges(t, srv, "sess-next"); !body.Available || body.Changes.Total != 1 {
+		t.Fatalf("第一轮: %+v", body)
+	}
+
+	// 第二轮：基线重新拍（此时 a.txt 已经是脏的），本轮什么都没改。
+	srv.NoteTurnStart("sess-next", repo)
+	if body := getTurnChanges(t, srv, "sess-next"); !body.Available || body.Changes.Total != 0 {
+		t.Fatalf("新一轮不该沿用上一轮的结果: %+v", body)
+	}
+	fresh := New(srv.d, nil)
+	if body := getTurnChanges(t, fresh, "sess-next"); !body.Available || body.Changes.Total != 0 {
+		t.Fatalf("重启后新一轮也不该沿用上一轮: %+v", body)
+	}
+
+	// 同一 id 在非仓库目录开始新一轮：上一轮的落盘文件要删掉。
+	plain := t.TempDir()
+	if _, err := srv.d.Workspaces.Add(plain); err != nil {
+		t.Fatal(err)
+	}
+	srv.NoteTurnStart("sess-next", plain)
+	if body := getTurnChanges(t, srv, "sess-next"); body.Available {
+		t.Fatalf("非仓库不应 available: %+v", body)
+	}
+	fresh2 := New(srv.d, nil)
+	if body := getTurnChanges(t, fresh2, "sess-next"); body.Available {
+		t.Fatalf("非仓库新一轮重启后也不该沿用旧结果: %+v", body)
+	}
+}
+
+// 对话删除时落盘的基线文件一起清掉，不留孤儿文件。
+func TestTurnChangesDroppedWhenConversationDeleted(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	repo := srv.d.ProjectsRoot
+	initTurnChangesRepo(t, repo)
+	store := withConversationStore(t, srv)
+	if err := store.Touch("sess-del", repo); err != nil {
+		t.Fatal(err)
+	}
+	srv.NoteTurnStart("sess-del", repo)
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\ntwo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if body := getTurnChanges(t, srv, "sess-del"); !body.Available {
+		t.Fatalf("删除前应可用: %+v", body)
+	}
+	path := srv.turnGitPath("sess-del")
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("基线应已落盘: %v", err)
+	}
+	blobDir := srv.turnBlobDir("sess-del")
+	if entries, err := os.ReadDir(blobDir); err != nil || len(entries) == 0 {
+		t.Fatalf("内容源 blob 应已落盘: %v (%v)", entries, err)
+	}
+	req := httptest.NewRequest(http.MethodDelete, "/api/conversations?id=sess-del", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("删除对话 code = %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("对话删除后基线文件应被删掉，stat err = %v", err)
+	}
+	if _, err := os.Stat(blobDir); !os.IsNotExist(err) {
+		t.Fatalf("对话删除后 blob 目录应被删掉，stat err = %v", err)
+	}
+	if body := getTurnChanges(t, srv, "sess-del"); body.Available {
+		t.Fatalf("删除后不应再可用: %+v", body)
+	}
+}
+
+// 不安全的会话 id 不能拼进落盘路径（路径穿越）。
+func TestTurnChangesUnsafeIDIsNotPersisted(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	repo := srv.d.ProjectsRoot
+	initTurnChangesRepo(t, repo)
+	srv.NoteTurnStart("../escape", repo)
+	if path := srv.turnGitPath("../escape"); path != "" {
+		t.Fatalf("不安全的 id 不该有落盘路径: %q", path)
+	}
+	if entries, err := os.ReadDir(filepath.Join(srv.d.Cfg.DataDir, turnGitDirName)); err == nil && len(entries) != 0 {
+		t.Fatalf("不该写出文件: %v", entries)
 	}
 }
 

@@ -281,6 +281,55 @@ describe("ChatPane 指令菜单的技能来源", () => {
 
 // 对话里链接的去处由「设置 → 通用 → 链接在侧栏打开」决定：开（默认）走右侧栏的
 // 浏览器标签，关掉退回浏览器新标签页（这条功能之前的行为）。
+// 移动端右侧栏是默认收起的抽屉：改动卡点一行必须「先登记请求、再打开侧栏」，
+// 只登记不打开的话 `RightSidebarDock` 不挂载、请求没人消费，点了毫无反应（用户报过）。
+describe("ChatPane 轮末改动卡", () => {
+  it("点改动卡：登记本轮改动请求并打开右侧栏", async () => {
+    useSidebarStore.setState({ openRequest: null, openUrlRequest: null, openReviewRequest: null, cwd: "/data/ws" });
+    useAppStore.setState({
+      activeId: "c1",
+      conversations: [conv({ messages: 2 })],
+      sessions: [session("c1")],
+      items: {
+        c1: [
+          { id: "u1", seq: 0, ts: 1, kind: "user", text: "改一下", streaming: false },
+          {
+            id: "t1",
+            seq: 1,
+            ts: 2,
+            kind: "tool",
+            toolUseId: "tu1",
+            name: "Write",
+            input: { file_path: "/data/ws/a.ts", content: "x\n" },
+            result: "ok",
+            doneAt: 3,
+          },
+          { id: "a1", seq: 2, ts: 4, kind: "assistant", text: "改好了", streaming: false },
+        ],
+      },
+      perms: {},
+      inits: {},
+      states: { c1: "ready" },
+      conns: {},
+      usage: {},
+      starting: false,
+      replayingHistory: {},
+      currentWorkspace: "/data/ws",
+      workspaces: [{ path: "/data/ws", name: "ws", created_at: "2026-01-01T00:00:00Z" }],
+    } as never);
+    const onToggleRight = vi.fn();
+    render(
+      <ChatPane onToggleSidebar={() => {}} onAddWorkspace={() => {}} rightOpen={false} onToggleRight={onToggleRight} />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "查看本轮改动" }));
+    expect(onToggleRight).toHaveBeenCalledTimes(1);
+    expect(useSidebarStore.getState().openReviewRequest).toMatchObject({
+      sessionId: "c1",
+      path: "/data/ws/a.ts",
+    });
+  });
+});
+
 describe("ChatPane 正文链接的去处", () => {
   function setupLink() {
     useSidebarStore.setState({ openRequest: null, openUrlRequest: null, cwd: "/data/ws" });

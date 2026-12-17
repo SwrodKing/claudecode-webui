@@ -82,6 +82,18 @@ describe("mergeTurnChanges", () => {
     expect(out.added).toBe(7);
   });
 
+  it("binary / oversized 标记从 git 侧原样带出", () => {
+    const response = git({
+      changes: files([
+        { path: `${CWD}/bin.dat`, display: "bin.dat", added: 0, removed: 0, binary: true },
+        { path: `${CWD}/big.txt`, display: "big.txt", added: 0, removed: 0, oversized: true },
+      ]),
+    });
+    const out = mergeTurnChanges(response, null, CWD)!;
+    expect(out.files[0]).toMatchObject({ binary: true, added: 0, removed: 0 });
+    expect(out.files[1]).toMatchObject({ oversized: true, added: 0, removed: 0 });
+  });
+
   it("新建标记与仓库内外的路径判定都保留", () => {
     const tools = files([
       { path: `${CWD}/sub/out.txt`, display: "sub/out.txt", created: true },

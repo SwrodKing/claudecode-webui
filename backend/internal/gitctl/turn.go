@@ -1,12 +1,15 @@
 package gitctl
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -35,6 +38,64 @@ type TurnSnapshot struct {
 	stamps  map[string]fileStamp
 }
 
+// turnStampFile 是 fileStamp 的落盘形态（大小 + mtime，纳秒）。
+type turnStampFile struct {
+	Size int64 `json:"size"`
+	Mod  int64 `json:"mod"`
+}
+
+// turnSnapshotFile 是 TurnSnapshot 的落盘形态（网关把轮初基线写进数据目录，
+// 进程重启 / 会话进程回收之后还能接着算轮末改动）。
+//
+// `stamps` 在 TurnSnapshot 里是未导出字段：默认的 JSON 编码会把它整块丢掉，
+// 而 `worktreeSameAsBase` 正靠它区分「基线里本来就脏、本轮没动过的文件」和
+// 「本轮又改了一遍的文件」。丢了 stamp 的基线在重启后会把上一轮留下的脏改动
+// 误当成这一轮的编辑（或把同长度替换当成没动过），所以落盘形态必须带上它。
+type turnSnapshotFile struct {
+	IsRepo  bool                     `json:"is_repo"`
+	Root    string                   `json:"root,omitempty"`
+	Head    string                   `json:"head,omitempty"`
+	Entries []StatusEntry            `json:"entries"`
+	Stamps  map[string]turnStampFile `json:"stamps,omitempty"`
+}
+
+// MarshalJSON 按落盘形态编码 TurnSnapshot（含未导出的 stamps）。
+func (t TurnSnapshot) MarshalJSON() ([]byte, error) {
+	f := turnSnapshotFile{
+		IsRepo:  t.IsRepo,
+		Root:    t.Root,
+		Head:    t.Head,
+		Entries: t.Entries,
+	}
+	if len(t.stamps) > 0 {
+		f.Stamps = make(map[string]turnStampFile, len(t.stamps))
+		for p, s := range t.stamps {
+			f.Stamps[p] = turnStampFile{Size: s.Size, Mod: s.Mod}
+		}
+	}
+	return json.Marshal(f)
+}
+
+// UnmarshalJSON 从落盘形态恢复 TurnSnapshot（含未导出的 stamps）。
+func (t *TurnSnapshot) UnmarshalJSON(data []byte) error {
+	var f turnSnapshotFile
+	if err := json.Unmarshal(data, &f); err != nil {
+		return err
+	}
+	t.IsRepo = f.IsRepo
+	t.Root = f.Root
+	t.Head = f.Head
+	t.Entries = f.Entries
+	t.stamps = nil
+	if len(f.Stamps) > 0 {
+		t.stamps = make(map[string]fileStamp, len(f.Stamps))
+		for p, s := range f.Stamps {
+			t.stamps[p] = fileStamp{Size: s.Size, Mod: s.Mod}
+		}
+	}
+	return nil
+}
+
 // TurnFile 是「本轮改过的文件」里的一行。
 type TurnFile struct {
 	// Path 是绝对路径（工作区内的文件按会话 cwd 拼出来，保留 cwd 的写法）。
@@ -44,6 +105,59 @@ type TurnFile struct {
 	Added   int    `json:"added"`
 	Removed int    `json:"removed"`
 	Created bool   `json:"created,omitempty"`
+	// Binary / Oversized 来自内容探测（网关在轮末拍「改前/改后」内容时判定）：
+	// 二进制或超过对比上限的文件没有可读文本差异，卡片上标出来而不是显示 +0 −0。
+	Binary    bool `json:"binary,omitempty"`
+	Oversized bool `json:"oversized,omitempty"`
+}
+
+// TurnBlob 是按提交号读取的一份文件内容。
+type TurnBlob struct {
+	// Exists 为 false 表示该提交下没有这个路径（新建 / 未跟踪 / 被忽略）。
+	Exists bool
+	// Oversized 表示内容超过调用方给的上限，Content 为空。
+	Oversized bool
+	// Binary 表示内容开头有 NUL 字节，Content 为空。
+	Binary bool
+	// Content 只在普通文本时非空。
+	Content []byte
+}
+
+// ReadBlobAt 读取仓库在 rev 提交下 rel 路径的完整内容。
+//
+// 用于轮末改动卡的「轮初 ↔ 轮末」对比：基线干净的文件在轮初的内容就是 base.Head
+// 里的那一份（提交之后对象仍在仓库里），不需要在轮初额外复制。
+// 路径不存在、提交号为空都按「不存在」返回，不算错误；超过 maxBytes 返回 Oversized。
+func ReadBlobAt(ctx context.Context, root, rev, rel string, maxBytes int64) (TurnBlob, error) {
+	if root == "" || rev == "" || rel == "" {
+		return TurnBlob{}, nil
+	}
+	spec := rev + ":" + filepath.ToSlash(rel)
+	sizeRaw, err := run(ctx, root, "cat-file", "-s", spec)
+	if err != nil {
+		// 该提交里没有这个路径（未跟踪 / 被忽略 / 新建）不是失败：按不存在处理。
+		return TurnBlob{}, nil
+	}
+	size, err := strconv.ParseInt(strings.TrimSpace(sizeRaw), 10, 64)
+	if err != nil {
+		return TurnBlob{}, nil
+	}
+	if maxBytes > 0 && size > maxBytes {
+		return TurnBlob{Exists: true, Oversized: true}, nil
+	}
+	raw, err := run(ctx, root, "cat-file", "blob", spec)
+	if err != nil {
+		return TurnBlob{}, err
+	}
+	content := []byte(raw)
+	probe := content
+	if len(probe) > 8000 {
+		probe = probe[:8000]
+	}
+	if bytes.IndexByte(probe, 0) >= 0 {
+		return TurnBlob{Exists: true, Binary: true}, nil
+	}
+	return TurnBlob{Exists: true, Content: content}, nil
 }
 
 // TurnResult 是一轮结束时的净改动汇总（与前端 lib/turnChanges.TurnChanges 同构）。
@@ -122,9 +236,10 @@ func TurnChangesSince(ctx context.Context, base TurnSnapshot, cwd string) (TurnR
 		added   int
 		removed int
 		created bool
+		binary  bool
 	}
 	out := make(map[string]*acc)
-	add := func(path string, added, removed int, created bool) {
+	add := func(path string, added, removed int, created, binary bool) {
 		if path == "" {
 			return
 		}
@@ -138,7 +253,11 @@ func TurnChangesSince(ctx context.Context, base TurnSnapshot, cwd string) (TurnR
 		if created {
 			cur.created = true
 		}
+		if binary {
+			cur.binary = true
+		}
 	}
+	entryBinary := func(e StatusEntry) bool { return totalCounts(e).Binary }
 
 	var commitCounts map[string]*LineCounts
 	createdPaths := map[string]bool{}
@@ -180,10 +299,12 @@ func TurnChangesSince(ctx context.Context, base TurnSnapshot, cwd string) (TurnR
 			// 包含基线之前就存在的那部分。只提交上一轮的改动不算本轮编辑，必须把
 			// 基线那份减掉，只留本轮相对基线的增量。
 			aw, rw := c.Additions, c.Deletions
+			bin := c.Binary || entryBinary(b)
 			if hasEnd {
 				ea, er := entryCounts(e, end)
 				aw += ea
 				rw += er
+				bin = bin || entryBinary(e)
 			}
 			if b.XY == "??" {
 				// 未跟踪文件没有基线行数：只做「只是提交、文件没动过」这一档的精确排除，
@@ -191,7 +312,7 @@ func TurnChangesSince(ctx context.Context, base TurnSnapshot, cwd string) (TurnR
 				if worktreeSameAsBase(base, end, path) {
 					return
 				}
-				add(path, aw, rw, false)
+				add(path, aw, rw, false, bin)
 				return
 			}
 			bc := totalCounts(b)
@@ -208,26 +329,28 @@ func TurnChangesSince(ctx context.Context, base TurnSnapshot, cwd string) (TurnR
 			if da == 0 && dr == 0 && worktreeSameAsBase(base, end, path) {
 				return
 			}
-			add(path, da, dr, false)
+			add(path, da, dr, false, bin)
 		case committed:
 			aw, rw := c.Additions, c.Deletions
+			bin := c.Binary
 			if hasEnd {
 				// 提交之后工作区又改了一次：把剩下的未提交增删叠上去。
 				ea, er := entryCounts(e, end)
 				aw += ea
 				rw += er
+				bin = bin || entryBinary(e)
 			}
-			add(path, aw, rw, createdPaths[path] && !hadBase)
+			add(path, aw, rw, createdPaths[path] && !hadBase, bin)
 		case hadBase && hasEnd:
 			if sameStatusEntry(b, e, base, end) {
 				return
 			}
 			aw, rw := deltaCounts(b, e, base, end)
-			add(path, aw, rw, false)
+			add(path, aw, rw, false, entryBinary(b) || entryBinary(e))
 		case !hadBase && hasEnd:
 			aw, rw := entryCounts(e, end)
 			created := e.XY == "??" || strings.HasPrefix(e.XY, "A")
-			add(path, aw, rw, created)
+			add(path, aw, rw, created, entryBinary(e))
 		}
 	}
 	for _, e := range end.Entries {
@@ -248,12 +371,16 @@ func TurnChangesSince(ctx context.Context, base TurnSnapshot, cwd string) (TurnR
 	for _, rel := range paths {
 		a := out[rel]
 		path, display := turnFilePaths(end.Root, cwd, rel)
+		if a.binary {
+			a.added, a.removed = 0, 0
+		}
 		res.Files = append(res.Files, TurnFile{
 			Path:    path,
 			Display: display,
 			Added:   a.added,
 			Removed: a.removed,
 			Created: a.created,
+			Binary:  a.binary,
 		})
 		res.Added += a.added
 		res.Removed += a.removed
