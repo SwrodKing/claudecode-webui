@@ -688,11 +688,20 @@ export function Composer({
     // 新建会话（`POST /api/session` → `moveDraft(ws:<目录>, 新 id)` → `setActive`），
     // Composer 换键重读草稿时，这份「已经发出去的正文」就被当成草稿搬到了新 id 下，
     // 输入框于是残留一串和刚发出的一模一样的消息。
+    const afterKey = draftKeyRef.current;
     // 判据要收紧：发送那一格的草稿已经不在了（被 moveDraft 摘走），且新一格的草稿
     // 逐字等于这次发出的正文——用户在这期间自己新打的字、别的对话自己的草稿都不会命中。
-    const afterKey = draftKeyRef.current;
+    // 带内容地址的附件还要核对它们确实迁到了新键：纯图片消息没有正文可比对，只看正文
+    // 会把「发送期间切到另一条空对话」误判成迁移，把对方刚准备好的附件清掉。
+    const sentContentIds = sentFiles.filter((f) => isContentId(f.id)).map((f) => f.id);
+    const afterAttachmentIds = afterKey ? readDraftAttachments(afterKey).map((r) => r.id) : [];
+    const attachmentsMoved = sentContentIds.every((id) => afterAttachmentIds.includes(id));
     const movedTo =
-      afterKey && afterKey !== sendKey && readDraft(sendKey) === "" && readDraft(afterKey) === raw
+      afterKey &&
+      afterKey !== sendKey &&
+      readDraft(sendKey) === "" &&
+      readDraft(afterKey) === raw &&
+      attachmentsMoved
         ? afterKey
         : "";
     writeDraftContent(sendKey, { text: "", quotes: [] });
@@ -730,8 +739,16 @@ export function Composer({
     // 发出去的文本附件在索引里消失、`files/` 里留下一个硬链接数从 2 变 1 的孤儿文件，
     // 谁都清不掉，而消息里那条路径已经 404。修法是后端 `attachstore.Pin` 登记
     // `sent:` 永久引用 + 前端这里的 `keepBytes`（两道都要，少一道就漏）。
-    if (draftKeyRef.current === sendKey) {
-      persistFiles([], sentFiles, sendKey, true);
+    const currentKey = draftKeyRef.current;
+    if (currentKey === sendKey || (movedTo && currentKey === movedTo)) {
+      // 草稿键没变，或者刚被 `materializeNewChat` 从 `ws:<目录>` 迁到新会话 id：
+      // 当前输入框就是发出这条消息的那一格，附件要随正文一起清空。
+      //
+      // **不能漏掉换键后的恢复 effect**：它按新键把刚迁过去的附件清单从服务端取回
+      // 输入框（可能已经取完，也可能还在路上）。`persistFiles` 递增 `restoreSeq`
+      // 作废在途恢复，并把 `files` 清掉——少了这一步，首条带图消息发出后图片会
+      // 一直残留在输入框里（用户报的「发送后图片残留」）。
+      persistFiles([], sentFiles, currentKey, true);
     } else {
       // 发送等待期间已经切到别的对话：不能清当前输入框的附件（会抹掉 B 刚恢复 /
       // 粘贴的），也不递增 restoreSeq；只把这条消息里还没上传完的附件标作废。

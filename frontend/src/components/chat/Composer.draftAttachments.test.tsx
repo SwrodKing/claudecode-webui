@@ -6,7 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Composer } from "./Composer";
 import { pressKey, typeInto } from "../../test/composerInput";
-import { readDraftAttachments, writeDraftAttachments } from "../../lib/draftAttachments";
+import { readDraftAttachments, writeDraftAttachments, moveDraftAttachments } from "../../lib/draftAttachments";
+import { moveDraft, writeDraft } from "../../lib/drafts";
 import { resetBusyEnterCache } from "../../lib/busyEnter";
 
 const calls: Array<{ url: string; init?: RequestInit }> = [];
@@ -354,6 +355,73 @@ describe("草稿附件的持久化", () => {
     // **但绝不能发 DELETE**：那会把字节连同索引条目一起删掉，而消息里那条路径
     // 还要靠它撑一辈子。
     expect(calls.some((c) => c.url === "/api/attachments" && c.init?.method === "DELETE")).toBe(false);
+  });
+
+  // 新对话页的第一条消息会让 store 在发送途中新建会话：草稿键从 `ws:<目录>` 迁到
+  // 刚生成的会话 id，Composer 换键重读草稿，把刚发出去的附件从服务端又取回输入框。
+  it("新对话页发出带图的首条消息后，图片不残留在输入框里", async () => {
+    writeDraft("ws:/work", "看这张图");
+    writeDraftAttachments("ws:/work", [
+      { id: sha("a"), name: "shot.png", mediaType: "image/png", size: 8, at: Date.now() },
+    ]);
+    blobs.set(sha("a"), "iVBORw0KGgo=");
+    let rerenderWithNewKey: () => void = () => {};
+    const onSend = vi.fn(async () => {
+      moveDraft("ws:/work", "s-new");
+      moveDraftAttachments("ws:/work", "s-new");
+      rerenderWithNewKey();
+      // 真实链路里 materializeNewChat 之后还要起进程 / 等 WS 握手，换键后的恢复
+      // 在这段空档里跑完——这里让出一个宏任务把那段时序带进来。
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return true;
+    });
+    const { rerender } = render(composerEl({ draftKey: "ws:/work", onSend }));
+    rerenderWithNewKey = () => rerender(composerEl({ draftKey: "s-new", onSend }));
+    expect(await screen.findByText("shot.png")).toBeInTheDocument();
+
+    pressKey({ key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByText("shot.png")).toBeNull());
+    expect(readDraftAttachments("s-new")).toEqual([]);
+  });
+
+  // 同一件事的另一半：换键后的恢复请求还在路上时发送就结束了，晚到的恢复结果
+  // 不能再把刚发出去的图片补回输入框。
+  it("新对话页发出带图消息时，晚到的草稿恢复不会把图片补回输入框", async () => {
+    writeDraft("ws:/work", "看这张图");
+    writeDraftAttachments("ws:/work", [
+      { id: sha("a"), name: "shot.png", mediaType: "image/png", size: 8, at: Date.now() },
+    ]);
+    blobs.set(sha("a"), "iVBORw0KGgo=");
+    let rerenderWithNewKey: () => void = () => {};
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const onSend = vi.fn(async () => {
+      // 换键后的恢复请求挂起，模拟慢网。
+      vi.mocked(apiFetch).mockImplementationOnce(async () => {
+        await gate;
+        return { id: sha("a"), data: "iVBORw0KGgo=" };
+      });
+      moveDraft("ws:/work", "s-new");
+      moveDraftAttachments("ws:/work", "s-new");
+      rerenderWithNewKey();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return true;
+    });
+    const { rerender } = render(composerEl({ draftKey: "ws:/work", onSend }));
+    rerenderWithNewKey = () => rerender(composerEl({ draftKey: "s-new", onSend }));
+    expect(await screen.findByText("shot.png")).toBeInTheDocument();
+
+    pressKey({ key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+    await act(async () => {
+      release();
+      await gate;
+    });
+    expect(screen.queryByText("shot.png")).toBeNull();
+    expect(readDraftAttachments("s-new")).toEqual([]);
   });
 
   // 用户选的是「图 A 然后图 B」，恢复出来不能变成「B 然后 A」。
