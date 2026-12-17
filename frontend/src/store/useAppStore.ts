@@ -2404,6 +2404,68 @@ async function applyBlankChatMode(get: () => AppState): Promise<void> {
   }
 }
 
+/** 后端 `prompt.echo` 的线上载荷（图片字段是 snake_case 的 `media_type`）。 */
+interface WirePromptEcho {
+  id?: string;
+  text?: string;
+  files?: string[];
+  images?: { name?: string; media_type?: string; data?: string }[];
+  interjected?: boolean;
+  at?: number;
+}
+
+/** 把线上 `prompt.echo` 载荷折成 `appendPromptEcho` 的入参。 */
+function promptEchoFromWire(data: WirePromptEcho | undefined) {
+  const raw = data ?? {};
+  return {
+    id: typeof raw.id === "string" ? raw.id : undefined,
+    text: raw.text,
+    files: raw.files,
+    interjected: raw.interjected,
+    at: typeof raw.at === "number" && Number.isFinite(raw.at) ? raw.at : undefined,
+    images: (raw.images ?? []).map((img) => ({
+      name: typeof img?.name === "string" ? img.name : "",
+      mediaType: typeof img?.media_type === "string" ? img.media_type : "",
+      data: typeof img?.data === "string" ? img.data : "",
+    })),
+  };
+}
+
+/**
+ * 把 `session.snapshot` 带来的 `prompt_echoes` 补进消息流。
+ *
+ * 为什么不在实时广播那条路上等：进程刚被拉起时（IM 投递 / 自动化任务 / 空闲回收
+ * 后再投递），前端要等 `conversation.state` 推送才去连会话 WS，广播往往早于订阅
+ * 建立——用户在正开着的对话里看不到自己刚发的那句话，模型却在回答，刷新页面
+ * （转录回放）才看见。快照里带上最近几条 echo，按 uuid（`id`）与本机气泡 / 转录行
+ * 去重，既不丢也不重。
+ *
+ * 快照与实时帧有窄竞态（个别 assistant 帧先落地）：补进来的气泡按 `ts` 插回原位
+ * 并重排 `seq`（`lib/turns` 把 seq 当轮次刻度标识，不能倒挂）。
+ */
+function appendSnapshotEchoes(items: Item[], echoes: WirePromptEcho[], label: string): Item[] {
+  let cur = items;
+  for (const raw of echoes) {
+    const next = appendPromptEcho(cur, promptEchoFromWire(raw), label);
+    if (next === cur) continue;
+    // 命中了本机气泡（只补记 rowKey、条数不变）时没有新条目要排位。
+    if (next.length === cur.length) {
+      cur = next;
+      continue;
+    }
+    const added = next[next.length - 1];
+    let at = next.length - 1;
+    while (at > 0 && (next[at - 1].ts ?? 0) > (added.ts ?? 0)) at -= 1;
+    if (at === next.length - 1) {
+      cur = next;
+      continue;
+    }
+    const out = [...next.slice(0, at), added, ...next.slice(at, -1)];
+    cur = out.map((it, index) => (it.seq === index ? it : { ...it, seq: index }));
+  }
+  return cur;
+}
+
 export const useAppStore = create<AppState>()((set, get) => ({
   info: null,
   settings: null,
@@ -5136,6 +5198,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
               busy?: { compacting?: boolean; hooks?: { id?: string; name?: string }[] };
               seq?: number;
               epoch?: string;
+              prompt_echoes?: WirePromptEcho[];
             }
           | undefined;
         // 快照是**这一刻**的权威状态，与上面那张后台任务表同一条规矩：`busy` 缺席
@@ -5205,6 +5268,17 @@ export const useAppStore = create<AppState>()((set, get) => ({
             states: { ...s.states, [sid]: state },
             conversations: s.conversations.map((c) => (c.id === sid ? { ...c, live: true, state } : c)),
           }));
+        }
+        // 广播可能早于订阅建立（进程刚被拉起时前端才连 WS）：后端把最近几条
+        // prompt.echo 随快照带上，这里补出用户气泡（按 uuid 去重，见 appendSnapshotEchoes）。
+        const echoes = Array.isArray(data?.prompt_echoes) ? data!.prompt_echoes! : [];
+        if (echoes.length > 0) {
+          const label = get().settings?.locale === "en" ? "File: " : "附件：";
+          set((s) => {
+            const cur = s.items[sid] ?? [];
+            const next = appendSnapshotEchoes(cur, echoes, label);
+            return next === cur ? {} : { items: { ...s.items, [sid]: next } };
+          });
         }
         syncMissedEvents(sid, data?.epoch, data?.seq, data?.info?.state === "busy");
         return;
@@ -5519,26 +5593,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
       case "prompt.echo": {
         // 别的设备/标签发出的提示词：CLI 不回显 stdin，本机又没做这次乐观插入，
         // 不补这条气泡的话界面上就只剩模型突然开始思考。
-        const data = ev.data as
-          | {
-              text?: string;
-              files?: string[];
-              images?: { name: string; media_type: string; data: string }[];
-              interjected?: boolean;
-            }
-          | undefined;
+        const data = ev.data as WirePromptEcho | undefined;
         if (!data) return;
-        const echo = {
-          text: data.text,
-          files: data.files,
-          // 插话标记要跟着走：少了它这条会被当成新的一轮，把发送方那一轮的思考劈成两半。
-          interjected: data.interjected,
-          images: (data.images ?? []).map((img) => ({
-            name: img.name,
-            mediaType: img.media_type,
-            data: img.data,
-          })),
-        };
+        const echo = promptEchoFromWire(data);
         set((s) => ({
           items: { ...s.items, [sid]: appendPromptEcho(s.items[sid] ?? [], echo, s.settings?.locale === "en" ? "File: " : "附件：") },
         }));

@@ -140,6 +140,9 @@ func (s *Session) handleLine(line []byte) {
 				// 这条必须投到**旧** topic：订阅者还没搬（搬订阅是上层处理完这条之后
 				// 的事），按新 id 发就没人收得到。
 				s.emitTo(prev, KindSessionReplaced, map[string]any{"from": prev, "to": sid})
+				// `/clear` 之后新转录里没有上一份会话的 user 行：缓存里的 prompt.echo
+				// 留给快照会把旧气泡重新补到新会话里。
+				s.clearPromptEchoes()
 				// **旧会话的挂起审批随 /clear 一起作废**。
 				//
 				// 不作废的话：那张卡会随 `session.snapshot` 的 permissions 一直重放

@@ -641,3 +641,54 @@ func hasAllPlatforms(got []string, want ...string) bool {
 	}
 	return true
 }
+
+// 迟连上来的订阅者必须能从 session.snapshot 拿到刚投递的 prompt.echo。
+//
+// 用户报的：在 bot 对话里（页面开着、进程被空闲回收后）IM 发来一条带图和引用的
+// 消息，界面上只看到模型开始思考 / 调工具，红框里的用户气泡刷新之后（转录回放）
+// 才出现。根因是 prompt.echo 走 Hub 直发：进程刚被拉起时前端收到 conversation.state
+// 推送才去连 WS，广播早于订阅建立就没人收；转录重读又赶在 CLI 落盘 user 行之前。
+// 快照带上最近几条 prompt.echo 即可补齐。
+func TestLateSubscriberGetsPromptEchoFromSnapshot(t *testing.T) {
+	f := newBotServer(t)
+	png := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("x", 8))
+	res, err := f.srv.DeliverBotChat(t.Context(), bot.DeliverRequest{
+		BotID: "b1", ChatID: "cid", Kind: "single", Workspace: f.root, Text: "高清修复一下",
+		Attachments: []protocol.Attachment{{Name: "shot.png", MediaType: "image/png", Data: png}},
+	})
+	if err != nil {
+		t.Fatalf("投递: %v", err)
+	}
+
+	ts := httptest.NewServer(f.srv.Handler())
+	defer ts.Close()
+	conn, r := dialWS(t, ts.Listener.Addr().String(), "/ws?id="+res.SessionID)
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	snap := readEvent(t, r)
+	if snap.Kind != "session.snapshot" {
+		t.Fatalf("第一帧 = %q，want session.snapshot", snap.Kind)
+	}
+	var payload struct {
+		PromptEchoes []promptEcho `json:"prompt_echoes"`
+	}
+	if err := json.Unmarshal(snap.Data, &payload); err != nil {
+		t.Fatalf("解析快照: %v", err)
+	}
+	if len(payload.PromptEchoes) != 1 {
+		t.Fatalf("prompt_echoes = %+v，want 1 条", payload.PromptEchoes)
+	}
+	echo := payload.PromptEchoes[0]
+	if echo.Text != "高清修复一下" {
+		t.Fatalf("text = %q", echo.Text)
+	}
+	if echo.ID == "" {
+		t.Fatal("echo.id 为空（前端要靠它跟转录行去重）")
+	}
+	if echo.At <= 0 {
+		t.Fatalf("echo.at = %d，want 毫秒时间戳", echo.At)
+	}
+	if len(echo.Image) != 1 || echo.Image[0].Name != "shot.png" || echo.Image[0].Data == "" {
+		t.Fatalf("图片没随快照补上: %+v", echo.Image)
+	}
+}

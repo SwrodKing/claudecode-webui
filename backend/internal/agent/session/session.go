@@ -219,6 +219,12 @@ type Session struct {
 	// 用同一个 UUID 重新 --resume，seq 会从头开始，光比 seq 会把一次"新进程的第 5 条"
 	// 当成"老进程的第 5 条"补上去（内容完全对不上）。epoch 变了就整份重放转录。
 	epoch string
+
+	// promptEchoes 存最近几条提示词的 echo 载荷（见 prompt_echo.go）。
+	// 网关直接 Hub 广播的 prompt.echo 不进事件重放缓冲；进程刚被拉起时前端还要等
+	// conversation.state 推送才连 WS，广播可能早于订阅 —— 快照里带上它，迟连上来
+	// 的订阅者也能补出用户气泡。
+	promptEchoes promptEchoStore
 }
 
 // taskRef 是一个后台任务的标识与展示信息。

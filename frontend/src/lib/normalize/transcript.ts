@@ -327,6 +327,9 @@ function sameReplayed(a: Item, b: Item): boolean {
        * 「宁可重复也不要静默丢一行」）。这是有意的取舍，不是漏了。
        */
       if (b.kind !== "user") return false;
+      // 转录行 uuid 对得上就是同一条（`prompt.echo` 的气泡与转录行共用这个 uuid，
+      // 不受两边附件文案/图片外置形态或到达延迟影响）。
+      if (a.rowKey && b.rowKey && a.rowKey === b.rowKey) return true;
       if (Math.abs(a.ts - b.ts) > REPLAY_ECHO_WINDOW_MS) return false;
       if ((a.images?.length ?? 0) > 0 || (b.images?.length ?? 0) > 0) {
         return (a.images?.length ?? 0) > 0 && (b.images?.length ?? 0) > 0;

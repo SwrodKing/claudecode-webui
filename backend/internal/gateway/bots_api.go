@@ -532,7 +532,8 @@ func (s *Server) DeliverBotChat(ctx context.Context, req bot.DeliverRequest) (bo
 	// 文本文件会被整份内联进上下文、图片没有可供改图 / 交给子代理的磁盘位置。
 	atts := s.botAttachments(id, req.Attachments)
 	s.NoteTurnStart(sess.CurrentID(), sess.Cwd)
-	if err := sess.PromptWithAttachments(text, atts); err != nil {
+	promptID, err := sess.PromptWithAttachmentsID(text, atts)
+	if err != nil {
 		return bot.DeliverResult{}, err
 	}
 	// 气泡：IM 那边说的话也要出现在正开着这条对话的界面上（写 stdin 之后立刻广播，
@@ -540,7 +541,7 @@ func (s *Server) DeliverBotChat(ctx context.Context, req bot.DeliverRequest) (bo
 	//
 	// topic 用**会话当前 id**：`/clear` 之后 CLI 换了 id，订阅早就搬到新 topic 上，
 	// 按对话 id 广播会没人收。
-	s.broadcastPromptEchoText(sess.CurrentID(), text, atts)
+	s.broadcastPromptEchoText(sess, text, promptID, atts)
 
 	// 新建的对话标题先给聊天名（转录落盘后会被首条消息顶掉，那是正常结果）；
 	// 已有对话不需要补标题，只把「有人在等答案」记下来。

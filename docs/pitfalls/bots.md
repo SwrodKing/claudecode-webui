@@ -284,6 +284,20 @@
   `normalize.test.ts` 的「没有文字的纯附件 / 纯图片消息不被历史里任意一条附件气泡吞掉」
   「历史里已有同样文本（表情包占位 / 同名附件）也不吞新广播」「本机发的同一条纯附件 /
   同名 / 同文本气泡仍然去重」。
+- **`prompt.echo` 可能早于订阅建立，必须随 `session.snapshot` 补一次**。第三次报的
+  还是同一句症状（在 bot 对话里开着，带图 + 引用的消息只看到思考和工具，刷新后气泡
+  才出现）：进程空闲回收（默认 10 分钟）之后 IM 再来消息时，`DeliverBotChat` 先起进程，
+  前端要等系统通道的 `conversation.state` 推送才去连会话 WS；广播在写 stdin 后就发，
+  往往跑在订阅之前，而转录重读又赶在 CLI 把 user 行落盘（约 100ms）之前 —— 两边都
+  落空。修法：`prompt.echo` 带上 `id`（= 会话生成的 prompt uuid，也就是转录 user 行的
+  `uuid`）与 `at`（发出的毫秒时刻），并在 `Session` 上缓存最近 4 条 / ≤16MB
+  （`RecordPromptEcho` / `PromptEchoes`，`/clear` 时清空），`session.snapshot` 带
+  `prompt_echoes` 一起下发。前端补气泡时把 `id` 写进 `Item.rowKey`、`at` 写进 `ts`：
+  本机气泡靠 `local` 去重、转录行 / 之前补过的 echo 按 `rowKey === id` 去重
+  （`mergeReplayed.sameReplayed` 也先比 `rowKey`，图片外置形态不同也认得出），旧历史里
+  同文本的气泡不共享 uuid、不会误吞。回归：`TestLateSubscriberGetsPromptEchoFromSnapshot`、
+  `promptEcho.test.ts` 的「session.snapshot 携带的 prompt_echoes」、`normalize.test.ts`
+  的「带 id 的 echo 命中同 uuid 的转录行时不重复」。
 
 ## 出站 HTTP：只在「请求肯定还没写出去」时重试
 

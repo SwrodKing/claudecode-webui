@@ -12,11 +12,24 @@ func (s *Session) Prompt(text string) error {
 	return s.PromptWithAttachments(text, nil)
 }
 
+// PromptID 同 Prompt，并返回这条消息的 uuid（= CLI 写进转录的 user 行 uuid）。
+//
+// 网关拿它放进 prompt.echo 的 `id`：迟连上来的订阅者靠它与转录回放去重。
+func (s *Session) PromptID(text string) (string, error) {
+	return s.PromptWithAttachmentsID(text, nil)
+}
+
 // PromptWithAttachments 发送文本 + 文件/图片（图片走原生 image block）。
 //
 // 帧带 origin:{kind:"human"}：这条消息是用户亲手打的，CLI 需要它来正确归属
 // （缺了 origin 会被当成未标明来源，依赖「人类提示词」的检查不认）。
 func (s *Session) PromptWithAttachments(text string, attachments []protocol.Attachment) error {
+	_, err := s.PromptWithAttachmentsID(text, attachments)
+	return err
+}
+
+// PromptWithAttachmentsID 同 PromptWithAttachments，并返回这条消息的 uuid。
+func (s *Session) PromptWithAttachmentsID(text string, attachments []protocol.Attachment) (string, error) {
 	return s.prompt(text, attachments, protocol.PromptOptions{Human: true})
 }
 
@@ -28,15 +41,21 @@ func (s *Session) PromptWithAttachments(text string, attachments []protocol.Atta
 // 中断这一轮，把消息放到下一轮。只写 user 帧、不带这两个字段的话，CLI 只能按
 // 默认的 next 处理：本轮收尾后才轮得到，看起来就跟排队一样。
 func (s *Session) PromptInterject(text string, attachments []protocol.Attachment) error {
+	_, err := s.PromptInterjectID(text, attachments)
+	return err
+}
+
+// PromptInterjectID 同 PromptInterject，并返回这条消息的 uuid。
+func (s *Session) PromptInterjectID(text string, attachments []protocol.Attachment) (string, error) {
 	return s.prompt(text, attachments, protocol.PromptOptions{Priority: "now", Human: true})
 }
 
-func (s *Session) prompt(text string, attachments []protocol.Attachment, opt protocol.PromptOptions) error {
+func (s *Session) prompt(text string, attachments []protocol.Attachment, opt protocol.PromptOptions) (string, error) {
 	if s.State() == StateClosed {
-		return errors.New("session: 会话已关闭")
+		return "", errors.New("session: 会话已关闭")
 	}
 	if text == "" && len(attachments) == 0 {
-		return errors.New("session: 消息不能为空")
+		return "", errors.New("session: 消息不能为空")
 	}
 	// 每条用户消息都带一个宿主生成的 uuid：CLI 会把它原样写进转录、并在回显帧里带回来
 	// （实测 2.1.330）。普通 prompt 也带，是为了让「回显」这条路对两种消息形状一致；
@@ -55,7 +74,7 @@ func (s *Session) prompt(text string, attachments []protocol.Attachment, opt pro
 	if err := s.writeLine(protocol.UserMessageWith(text, attachments, opt)); err != nil {
 		// 写失败＝这条消息没发出去，登记也一并撤掉（否则回显永远不会来，表会一直涨）。
 		s.forgetInterject(opt.ClientUUID)
-		return err
+		return "", err
 	}
 	// 首条消息一发出，这条进程就不再是「新对话」：空闲回收从这一刻起适用
 	// （见 IsBlank / Reclaimable）。写在写成功之后：写失败等于这条消息没发出去。
@@ -73,7 +92,7 @@ func (s *Session) prompt(text string, attachments []protocol.Attachment, opt pro
 		s.interjectMu.Unlock()
 	}
 	s.setState(StateBusy)
-	return nil
+	return opt.ClientUUID, nil
 }
 
 // takeInterjected 取出「刚写过一条插话、且之后还没产出任何内容」的判定结果。

@@ -3107,6 +3107,33 @@ describe("appendPromptEcho（别的设备发的提示词）", () => {
     expect(items.filter((i) => i.kind === "user")).toHaveLength(1);
     expect(items.some((i) => i.kind === "user" && i.echoed)).toBe(false);
   });
+
+  // 迟连上来的连接从 session.snapshot 重发 prompt.echo（id = 转录 user 行 uuid）：
+  // 转录回放里已经有同一行（rowKey 相同）时不能再补一条；旧历史里同文本的气泡
+  // 不共享这个 uuid，不能拦住新广播。
+  it("带 id 的 echo 命中同 uuid 的转录行时不重复", () => {
+    const row: Item = { id: "row-1", seq: 0, ts: 1000, kind: "user", text: "高清修复一下", rowKey: "u-1" };
+    expect(appendPromptEcho([row], { id: "u-1", text: "高清修复一下" })).toEqual([row]);
+  });
+
+  it("带 id 的 echo 不被历史里同文本的旧气泡吞掉，并记下 rowKey 与发出时刻", () => {
+    const old: Item = { id: "old-1", seq: 0, ts: 0, kind: "user", text: "高清修复一下" };
+    const items = appendPromptEcho([old], { id: "u-2", text: "高清修复一下", at: 123456 });
+    expect(items).toHaveLength(2);
+    expect(items[1]).toMatchObject({ kind: "user", rowKey: "u-2", ts: 123456, echoed: true });
+  });
+
+  // 发送方自己的本机气泡也补记 uuid：轮末 result 之后重连、快照重发同一条 echo 时
+  // `local` 匹配已跨过轮边界，只能靠 `rowKey` 认回，不然会多补一条气泡。
+  it("本机气泡命中带 id 的 echo 时补记 rowKey，之后重发同 id 不再重复", () => {
+    const local = appendUser([], "继续");
+    const tagged = appendPromptEcho(local, { id: "u-local", text: "继续" });
+    expect(tagged).toHaveLength(1);
+    expect(tagged[0]).toMatchObject({ kind: "user", text: "继续", local: true, rowKey: "u-local" });
+    // 轮末 result（不在 5 秒宽限内）之后再收到同一条 echo：靠 rowKey 去重。
+    const afterResult: Item[] = [...tagged, { id: "r", seq: 1, ts: 0, kind: "result" }];
+    expect(appendPromptEcho(afterResult, { id: "u-local", text: "继续" })).toBe(afterResult);
+  });
 });
 
 describe("applyCLI 跳过 sidechain / meta 行", () => {
@@ -3468,6 +3495,25 @@ describe("mergeReplayed", () => {
     const local = [user("看看这个\n附件：a.pdf", now + 4)];
     // 转录回放：document block 不带文件名，只能拼出计数（见 applyUser 的 attachmentEcho）。
     const history = [user("看看这个\n附件：1 个图片/PDF", now)];
+    expect(mergeReplayed(history, local)).toHaveLength(1);
+  });
+
+  // prompt.echo 的气泡与转录 user 行共用 uuid（`rowKey`）：即便图片两边形态不同
+  // （快照里是 base64、回放里已外置成 ref）且时间差超过窗口，也认得出是同一条。
+  it("user 行 uuid 相同即同一条（快照 echo 与转录行图片形态不同也去重）", () => {
+    const now = Date.now();
+    const history: Item[] = [
+      {
+        id: "h", seq: 0, ts: now, kind: "user", text: "看图", rowKey: "u-row",
+        images: [{ name: "image-1.jpg", mediaType: "image/jpeg", data: "", ref: "abc" }],
+      },
+    ];
+    const local: Item[] = [
+      {
+        id: "l", seq: 0, ts: now + 20_000, kind: "user", text: "看图", rowKey: "u-row",
+        images: [{ name: "image-1.jpg", mediaType: "image/jpeg", data: "AAAA" }],
+      },
+    ];
     expect(mergeReplayed(history, local)).toHaveLength(1);
   });
 

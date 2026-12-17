@@ -302,9 +302,15 @@ func replayPayload(events []session.Event) json.RawMessage {
 // 带上附件名与图片：图片本体走 data URL（与 UserBubble 的渲染输入一致），
 // 不带的话对方只能看到「图片」占位。「附件：」这类文案由前端按自己的界面语言拼。
 type promptEcho struct {
+	// ID 是这条提示词的 uuid（= CLI 写进转录的 user 行 uuid）。前端用它跟转录
+	// 回放 / 之前补过的 echo 去重：快照重发、迟连上来的订阅者都不会重复出气泡。
+	ID    string      `json:"id,omitempty"`
 	Text  string      `json:"text"`
 	Files []string    `json:"files,omitempty"`
 	Image []echoImage `json:"images,omitempty"`
+	// At 是提示词发出的时刻（毫秒）：前端气泡的 ts 用它，与转录里的原始时间戳
+	// 对齐（用到达时刻会让合并时两边差出网络延迟，甚至落到下一轮之后）。
+	At int64 `json:"at,omitempty"`
 	// Interjected 标记这条是插话（priority=now）：别的设备收到后要把它并进当前回合，
 	// 而不是当成新的一轮——按它切轮会把这一轮的思考与工具调用劈成两半。
 	Interjected bool `json:"interjected,omitempty"`
@@ -383,7 +389,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 先发快照：后加入的连接也能立刻渲染出历史与 UI 目录。
-	snapshot, _ := json.Marshal(map[string]any{
+	snapshotData := map[string]any{
 		"info": map[string]any{
 			"id":    id,
 			"cwd":   sess.Cwd,
@@ -407,7 +413,14 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		// seq/epoch 是会话的事件序号与身份：前端拿它当基准，下一次重连据此补空缺。
 		"seq":   sess.Seq(),
 		"epoch": sess.Epoch(),
-	})
+	}
+	// prompt.echo 不进会话的事件重放缓冲；把最近几条随快照带上，补「广播早于
+	// 订阅建立」时丢掉的用户气泡。前端按 `id`（= 转录 user 行 uuid）与转录回放
+	// 及本地气泡去重，旧轮次的重复不会多出气泡。
+	if echoes := sess.PromptEchoes(); len(echoes) > 0 {
+		snapshotData["prompt_echoes"] = echoes
+	}
+	snapshot, _ := json.Marshal(snapshotData)
 	if err := c.SendJSON(WireEvent{Kind: "session.snapshot", SID: id, Data: snapshot}); err != nil {
 		return
 	}
@@ -540,14 +553,15 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 		}
 		// priority=now 是「插话」：立刻写进 stdin 并要求 CLI 在当前回合读到它。
 		// 只认这一个值——别的取值语义（later）前端用不到，静默降级会骗人。
+		var promptID string
 		switch cmd.Priority {
 		case "":
 			// 写 stdin 之前拍一份仓库基线：轮末改动卡据此算「这一轮改了哪些文件」，
 			// 把 Bash / 子代理 / MCP 的改动也算进去（见 turn_changes.go）。
 			s.NoteTurnStart(sess.CurrentID(), sess.Cwd)
-			err = sess.PromptWithAttachments(cmd.Text, atts)
+			promptID, err = sess.PromptWithAttachmentsID(cmd.Text, atts)
 		case "now":
-			err = sess.PromptInterject(cmd.Text, atts)
+			promptID, err = sess.PromptInterjectID(cmd.Text, atts)
 		default:
 			s.sendError(c, fmt.Sprintf("未知的 priority %q（只支持 now）", cmd.Priority))
 			return
@@ -561,7 +575,10 @@ func (s *Server) dispatch(c *wsClient, sess *session.Session, id string, payload
 			// 已经被 result 切走，它会被当成新一轮的回显补出第二条气泡——转录里
 			// 只有一条，刷新后又只剩一条，界面与模型两头错乱（用户截图复现过）。
 			// 写完 stdin 就广播，磁盘 I/O 放到后面。
-			s.broadcastPromptEcho(id, promptEchoOf(cmd, s.attachmentBytes))
+			echo := promptEchoOf(cmd, s.attachmentBytes)
+			echo.ID = promptID
+			echo.At = time.Now().UnixMilli()
+			s.broadcastPromptEcho(sess, echo)
 			// 首条消息把对话落进持久化列表；**只有用户真的发话才推进列表时间**
 			// （打开对话不算，见 `noteConversationMessage`）。
 			if info, ok := s.conversationInfo(id); ok {
@@ -872,15 +889,24 @@ func (s *Server) attachmentBytes(id string) []byte {
 //
 // 只在写 stdin 成功后调用；发送方自己的连接也会收到，前端按内容去重（已经本地插过
 // 那条气泡）直接丢弃，所以不需要区分「除我之外」。
-func (s *Server) broadcastPromptEcho(id string, echo promptEcho) {
-	if s.d.Hub == nil || id == "" {
+//
+// 同时记在会话上：进程刚被拉起时前端要等 `conversation.state` 推送才去连会话 WS，
+// 广播可能早于订阅建立——迟连上来的连接从 `session.snapshot` 里的 `prompt_echoes`
+// 拿到它（见 Session.RecordPromptEcho）。
+func (s *Server) broadcastPromptEcho(sess *session.Session, echo promptEcho) {
+	if s.d.Hub == nil || sess == nil {
+		return
+	}
+	topic := sess.CurrentID()
+	if topic == "" {
 		return
 	}
 	b, err := json.Marshal(echo)
 	if err != nil {
 		return
 	}
-	s.d.Hub.Broadcast(id, WireEvent{Kind: "prompt.echo", SID: id, Data: b})
+	sess.RecordPromptEcho(b)
+	s.d.Hub.Broadcast(topic, WireEvent{Kind: "prompt.echo", SID: topic, Data: b})
 }
 
 // broadcastPromptEchoText 把一条**没人亲手发**的投递补成用户气泡广播。
@@ -899,11 +925,14 @@ func (s *Server) broadcastPromptEcho(id string, echo promptEcho) {
 // **图片要一起广播**：IM 里发的图在别的设备上看不到的话，界面上就只剩一句
 // 「这张图里的报错是什么」，而模型显然看到了图——用户会以为图丢了。
 // 文件只报名字（与 `promptEchoOf` 同一口径：前端按名字画「附件：xxx」）。
-func (s *Server) broadcastPromptEchoText(topic, text string, attachments []protocol.Attachment) {
-	if text == "" && len(attachments) == 0 {
+//
+// 这条路径的竞态最明显：进程往往正是这次投递才被拉起来的（空闲回收后 / 首次），
+// 前端收到启动推送才去订阅，几乎必输给广播——所以 id / At 与快照补齐缺一不可。
+func (s *Server) broadcastPromptEchoText(sess *session.Session, text, promptID string, attachments []protocol.Attachment) {
+	if sess == nil || (text == "" && len(attachments) == 0) {
 		return
 	}
-	echo := promptEcho{Text: text}
+	echo := promptEcho{ID: promptID, Text: text, At: time.Now().UnixMilli()}
 	for _, a := range attachments {
 		mediaType := strings.ToLower(strings.TrimSpace(a.MediaType))
 		if strings.HasPrefix(mediaType, "image/") {
@@ -914,7 +943,7 @@ func (s *Server) broadcastPromptEchoText(topic, text string, attachments []proto
 		}
 		echo.Files = append(echo.Files, a.Name)
 	}
-	s.broadcastPromptEcho(topic, echo)
+	s.broadcastPromptEcho(sess, echo)
 }
 
 // promptEchoOf 把上行命令里的正文与附件整理成广播载荷。

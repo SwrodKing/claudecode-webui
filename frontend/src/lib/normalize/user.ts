@@ -369,23 +369,23 @@ function echoAlreadyShown(items: Item[], text: string, hasImages = false): boole
  * 允许跨过刚落地的交棒 result（插话打断回合时 CLI 几毫秒内就发 result，广播落在
  * 它后面到达）——窗口之外 result 就是真正的轮边界，不跨。
  */
-function promptEchoShown(items: Item[], text: string, images: UserImage[]): boolean {
+function promptEchoShown(items: Item[], text: string, images: UserImage[]): number {
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const it = items[i];
     if (it.kind === "result") {
       if (crossRecentResult(it)) continue;
-      return false; // 出了这一轮：不跨轮比对
+      return -1; // 出了这一轮：不跨轮比对
     }
     if (it.kind !== "user" || !it.local) continue;
     if (it.text !== text) continue;
     // 文字对上了，还要确认图片也是同一组：同一条占位文本（表情包）配不同的图是两条消息。
     if (images.length > 0 || (it.images?.length ?? 0) > 0) {
-      if (sameUserImages(it.images, images)) return true;
+      if (sameUserImages(it.images, images)) return i;
       continue;
     }
-    return true;
+    return i;
   }
-  return false;
+  return -1;
 }
 
 /**
@@ -451,7 +451,7 @@ export function appendUser(items: Item[], text: string, images?: UserImage[], in
  */
 export function appendPromptEcho(
   items: Item[],
-  echo: { text?: string; files?: string[]; images?: UserImage[]; interjected?: boolean },
+  echo: { id?: string; text?: string; files?: string[]; images?: UserImage[]; interjected?: boolean; at?: number },
   label = "附件：",
 ): Item[] {
   const prompt = (echo.text ?? "").trim();
@@ -459,6 +459,12 @@ export function appendPromptEcho(
   const images = echo.images ?? [];
   const text = [prompt, ...files.map((name) => `${label}${name}`)].filter(Boolean).join("\n");
   if (!text && images.length === 0) return items;
+  // 这条 broadcast 对应的 user 行已经在消息流里了（转录回放里的同一行 / 之前补过的
+  // 同一条）：靠 uuid（= 转录 user 行的 `uuid`，`Item.rowKey`）认，不管它落在哪一轮、
+  // 文本或附件是否与历史撞名。迟连上来的连接从 `session.snapshot` 重发 echo 时就是
+  // 这一条在去重（历史里同名文本、表情包占位每条都一样，不能靠内容比）。
+  const id = (echo.id ?? "").trim();
+  if (id !== "" && items.some((it) => it.kind === "user" && it.rowKey === id)) return items;
   // 本机刚发过同一条：不重复。
   //
   // **往回找整轮**而不是只看最后一条，理由同 `echoAlreadyShown`：插话发生在回合
@@ -470,13 +476,24 @@ export function appendPromptEcho(
   // `promptEchoShown`（不是 `echoAlreadyShown`）：只认 `local`（本机乐观插入的那条），
   // 且精确比对文字与图片——否则历史里同样文本（QQ 表情包占位每条都一样）或同名附件
   // 会把新广播整条吞掉（见那里的注释）。
-  if (promptEchoShown(items, text, images)) return items;
+  const localAt = promptEchoShown(items, text, images);
+  if (localAt >= 0) {
+    // 本机那条补记 uuid（= `rowKey`）：下次重连 / 重读转录带回同一条 echo 或转录行
+    // 时按 uuid 认得出它（不然跨过轮末之后 `local` 匹配不到，快照重发会补出第二条）。
+    const local = items[localAt];
+    if (id === "" || local.kind !== "user" || local.rowKey === id) return items;
+    const tagged = items.slice();
+    tagged[localAt] = { ...local, rowKey: id };
+    return tagged;
+  }
+  const at = echo.at;
   return [
     ...items,
     {
       id: nextId(),
       seq: seqOf(items),
-      ts: Date.now(),
+      // 服务端给的发出时刻优先（与转录里的原始时间戳同一口径）；缺席才用到达时刻。
+      ts: typeof at === "number" && Number.isFinite(at) && at > 0 ? at : Date.now(),
       kind: "user",
       text,
       ...(images.length > 0 ? { images } : {}),
@@ -484,6 +501,8 @@ export function appendPromptEcho(
       ...(echo.interjected ? { interjected: true } : {}),
       // 标出来源：下一次广播不能再被这条吞掉（见上面的注释）。
       echoed: true,
+      // uuid 与转录里那条 user 行相同：转录回放/快照重发都能据此认回同一条。
+      ...(id !== "" ? { rowKey: id } : {}),
     },
   ];
 }
