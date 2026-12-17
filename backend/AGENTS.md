@@ -410,7 +410,10 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   `commit -m`，不碰用户身份。
 - `gitctl.CaptureTurnSnapshot` / `TurnChangesSince` 是轮末改动卡的 git 侧数据源：
   每轮 prompt 发出前拍快照，轮末算「基线 → 当前工作区」的净改动（含途中提交掉的、
-  Bash/子代理/MCP 改的）。基线只放网关内存（`gateway/turn_changes.go`，`/clear`
+  Bash/子代理/MCP 改的）。**只是把基线里已有的脏改动提交掉不算本轮编辑**（提交不改
+  工作区文件）：对基线已有条目的提交路径要减掉基线增删并用基线 stamp 判断工作区是否
+  真的动过，否则「上轮改、本轮只 commit」会把上一轮的文件挂在本轮轮末卡片上。
+  基线只放网关内存（`gateway/turn_changes.go`，`/clear`
   换 id 时跟着搬、会话关闭清掉），仓库根同样要先过 `gitRootAllowed`；不是仓库或没有
   基线时接口回 `available:false`，前端退回文件工具推导。
 - **PATH 不能假设存在**：`internal/envpath` 是唯一的兜底入口（`Apply` 补进程、

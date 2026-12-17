@@ -147,6 +147,85 @@ func TestTurnChangesIncludeCommitsMadeDuringTurn(t *testing.T) {
 	}
 }
 
+// 上一轮留下的未提交改动，这一轮只是把它提交掉（没有再改文件）：提交本身不算
+// 「本轮编辑」，卡片里不能出现这些文件。
+func TestTurnChangesCommitOfPreexistingDirtyIsNotCounted(t *testing.T) {
+	dir := initTurnRepo(t)
+	// 基线之前就脏的跟踪文件、以及基线之前就存在的未跟踪文件。
+	writeTurnFile(t, dir, "a.txt", "one\npre\n")
+	writeTurnFile(t, dir, "prev.txt", "already here\n")
+	base, err := CaptureTurnSnapshot(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 本轮只执行 `git add -A && git commit`，一个字节的文件内容都没改。
+	runGitTest(t, dir, "add", "-A")
+	runGitTest(t, dir, "commit", "-qm", "commit previous work")
+
+	res, err := TurnChangesSince(context.Background(), base, dir)
+	if err != nil {
+		t.Fatalf("TurnChangesSince: %v", err)
+	}
+	if res.Total != 0 || len(res.Files) != 0 || res.Added != 0 || res.Removed != 0 || res.Created != 0 {
+		t.Fatalf("只提交基线里已有的改动不该算本轮编辑: %+v", res)
+	}
+}
+
+// 基线里已有的脏改动，本轮又改了一点再一起提交：只算本轮新增的那部分增量。
+func TestTurnChangesCommitOfPreexistingDirtyCountsOnlyDelta(t *testing.T) {
+	dir := initTurnRepo(t)
+	writeTurnFile(t, dir, "a.txt", "one\npre\n")
+	base, err := CaptureTurnSnapshot(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 本轮再追加一行，然后把「上一轮的改动 + 本轮改动」一起提交。
+	writeTurnFile(t, dir, "a.txt", "one\npre\nturn\n")
+	runGitTest(t, dir, "add", "-A")
+	runGitTest(t, dir, "commit", "-qm", "turn commit")
+
+	res, err := TurnChangesSince(context.Background(), base, dir)
+	if err != nil {
+		t.Fatalf("TurnChangesSince: %v", err)
+	}
+	if res.Total != 1 || len(res.Files) != 1 {
+		t.Fatalf("files = %+v, want only a.txt", res.Files)
+	}
+	a := findTurnFile(res.Files, "a.txt")
+	if a == nil || a.Added != 1 || a.Removed != 0 || a.Created {
+		t.Fatalf("a.txt = %+v, want 本轮增量 +1", a)
+	}
+}
+
+// 基线里已经有脏改动，本轮提交它的同时另外新建/改了别的文件：新文件照常计入，
+// 基线那份旧改动不混进来。
+func TestTurnChangesCommitSkipsBaselineButKeepsNewFiles(t *testing.T) {
+	dir := initTurnRepo(t)
+	writeTurnFile(t, dir, "a.txt", "one\npre\n")
+	base, err := CaptureTurnSnapshot(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTurnFile(t, dir, "added.txt", "new\n")
+	runGitTest(t, dir, "add", "-A")
+	runGitTest(t, dir, "commit", "-qm", "commit mixed")
+
+	res, err := TurnChangesSince(context.Background(), base, dir)
+	if err != nil {
+		t.Fatalf("TurnChangesSince: %v", err)
+	}
+	if res.Total != 1 || len(res.Files) != 1 {
+		t.Fatalf("files = %+v, want only added.txt", res.Files)
+	}
+	added := findTurnFile(res.Files, "added.txt")
+	if added == nil || added.Added != 1 || !added.Created {
+		t.Fatalf("added.txt = %+v", added)
+	}
+	if findTurnFile(res.Files, "a.txt") != nil {
+		t.Fatalf("基线里已有的 a.txt 改动不该出现: %+v", res.Files)
+	}
+}
+
 // 首次提交（base.Head 为空）走空树 diff，同样要报出本轮新建的文件。
 func TestTurnChangesFirstCommit(t *testing.T) {
 	dir := t.TempDir()

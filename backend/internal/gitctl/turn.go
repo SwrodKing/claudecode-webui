@@ -140,7 +140,8 @@ func TurnChangesSince(ctx context.Context, base TurnSnapshot, cwd string) (TurnR
 		}
 	}
 
-	committed := make(map[string]bool)
+	var commitCounts map[string]*LineCounts
+	createdPaths := map[string]bool{}
 	if base.Head != end.Head && end.Head != "" {
 		from := base.Head
 		if from == "" {
@@ -151,40 +152,89 @@ func TurnChangesSince(ctx context.Context, base TurnSnapshot, cwd string) (TurnR
 		if err != nil {
 			return TurnResult{}, err
 		}
-		counts := parseNumstat(rawNum)
-		createdPaths := map[string]bool{}
+		commitCounts = parseNumstat(rawNum)
 		if rawNS, err := run(ctx, end.Root, "diff", "--name-status", "-z",
 			"--find-renames", "--end-of-options", from, end.Head); err == nil {
 			createdPaths = parseAddedPaths(rawNS)
 		}
-		for path, c := range counts {
-			committed[path] = true
-			_, baseHad := baseByPath[path]
-			created := createdPaths[path] && !baseHad
-			add(path, c.Additions, c.Deletions, created)
-		}
 	}
 
+	endByPath := make(map[string]StatusEntry, len(end.Entries))
 	for _, e := range end.Entries {
-		path := e.Path
-		if committed[path] {
-			// 提交之后工作区又改了一次：把剩下的未提交增删叠上去。
-			aw, rw := entryCounts(e, end)
-			add(path, aw, rw, false)
-			continue
+		endByPath[e.Path] = e
+	}
+	done := make(map[string]bool, len(end.Entries)+len(commitCounts))
+	processPath := func(path string) {
+		if done[path] {
+			return
 		}
+		done[path] = true
 		b, hadBase := baseByPath[path]
-		if hadBase {
+		e, hasEnd := endByPath[path]
+		c, committed := commitCounts[path]
+
+		switch {
+		case committed && hadBase:
+			// 基线里就有这个文件的脏改动（或未跟踪文件），而它在回合中又被提交了：
+			// `git diff base.Head..end.Head` 报的是「相对旧 HEAD 的整份变化」，其中
+			// 包含基线之前就存在的那部分。只提交上一轮的改动不算本轮编辑，必须把
+			// 基线那份减掉，只留本轮相对基线的增量。
+			aw, rw := c.Additions, c.Deletions
+			if hasEnd {
+				ea, er := entryCounts(e, end)
+				aw += ea
+				rw += er
+			}
+			if b.XY == "??" {
+				// 未跟踪文件没有基线行数：只做「只是提交、文件没动过」这一档的精确排除，
+				// 改过的话沿用未跟踪文件的口径按整份内容计入。
+				if worktreeSameAsBase(base, end, path) {
+					return
+				}
+				add(path, aw, rw, false)
+				return
+			}
+			bc := totalCounts(b)
+			da, dr := aw-bc.Additions, rw-bc.Deletions
+			if da < 0 {
+				da = 0
+			}
+			if dr < 0 {
+				dr = 0
+			}
+			// 行数相抵（同长度替换）时 counts 差是 0；只有工作区内容确实变过才算
+			// 本轮改动，否则「只提交了基线里的旧改动」会留下一条 +0 −0 的幽灵文件
+			// （基线里 staged + unstaged 的同一文件只提交了 staged 那部分也会走到这里）。
+			if da == 0 && dr == 0 && worktreeSameAsBase(base, end, path) {
+				return
+			}
+			add(path, da, dr, false)
+		case committed:
+			aw, rw := c.Additions, c.Deletions
+			if hasEnd {
+				// 提交之后工作区又改了一次：把剩下的未提交增删叠上去。
+				ea, er := entryCounts(e, end)
+				aw += ea
+				rw += er
+			}
+			add(path, aw, rw, createdPaths[path] && !hadBase)
+		case hadBase && hasEnd:
 			if sameStatusEntry(b, e, base, end) {
-				continue
+				return
 			}
 			aw, rw := deltaCounts(b, e, base, end)
 			add(path, aw, rw, false)
-			continue
+		case !hadBase && hasEnd:
+			aw, rw := entryCounts(e, end)
+			created := e.XY == "??" || strings.HasPrefix(e.XY, "A")
+			add(path, aw, rw, created)
 		}
-		aw, rw := entryCounts(e, end)
-		created := e.XY == "??" || strings.HasPrefix(e.XY, "A")
-		add(path, aw, rw, created)
+	}
+	for _, e := range end.Entries {
+		processPath(e.Path)
+	}
+	for path := range commitCounts {
+		processPath(path)
 	}
 
 	// 基线段里出现、轮末消失且没有进入提交的文件：内容被还原/撤销了，净差异为 0。
@@ -308,6 +358,25 @@ func deltaCounts(b, e StatusEntry, base, end TurnSnapshot) (int, int) {
 	}
 	// 行数没变但内容变了（同长度替换）：行数报 0 也没关系，文件本身已经算进来了。
 	return da, dr
+}
+
+// worktreeSameAsBase 判断轮末工作区里这个文件的 stat 与基线是否完全一致。
+//
+// 基线快照已经记了脏文件的 size/mtime：提交（git add / commit）不改动工作区文件，
+// 所以「基线里的脏改动被原样提交」时两边的 stamp 相同；本轮又写过它才会变化。
+// 用来把「只是提交了上一轮的改动」与「同长度替换内容」区分开——后者行数差也是
+// 0，但文件确实被本轮改过，仍要留在卡片里。
+func worktreeSameAsBase(base, end TurnSnapshot, path string) bool {
+	bs, bok := base.stamps[path]
+	info, err := os.Stat(filepath.Join(end.Root, filepath.FromSlash(path)))
+	if err != nil || !info.Mode().IsRegular() {
+		// 两边都没有常规文件（例如基线里就是已删除状态）：状态没变。
+		return !bok
+	}
+	if !bok {
+		return false
+	}
+	return bs == fileStamp{Size: info.Size(), Mod: info.ModTime().UnixNano()}
 }
 
 // parseAddedPaths 从 `git diff --name-status -z` 的输出里取出新增（A）的路径。

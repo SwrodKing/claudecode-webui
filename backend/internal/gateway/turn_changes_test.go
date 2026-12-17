@@ -83,6 +83,57 @@ func TestTurnChangesEndpointReportsGitEdits(t *testing.T) {
 	}
 }
 
+// 上一轮留下的未提交改动，这一轮只执行 git commit：提交本身不是本轮编辑，
+// 接口不能把上一轮的文件算到这一轮卡片上。
+func TestTurnChangesEndpointIgnoresCommitOfPreexistingDirty(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	repo := srv.d.ProjectsRoot
+	initTurnChangesRepo(t, repo)
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\nprior\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "prev.txt"), []byte("already\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.NoteTurnStart("sess-commit", repo)
+	// 本轮只提交，没有改任何文件内容。
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-qm", "commit prior work")
+
+	body := getTurnChanges(t, srv, "sess-commit")
+	if !body.Available || body.Changes == nil {
+		t.Fatalf("提交后仍应有基线可用: %+v", body)
+	}
+	if body.Changes.Total != 0 || len(body.Changes.Files) != 0 || body.Changes.Added != 0 || body.Changes.Removed != 0 {
+		t.Fatalf("只提交基线里已有的改动不该算本轮编辑: %+v", body.Changes)
+	}
+}
+
+// 基线里已有的未提交改动，本轮又补了一点再提交：只报本轮新增的增量。
+func TestTurnChangesEndpointCommitOfPreexistingDirtyCountsDelta(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	repo := srv.d.ProjectsRoot
+	initTurnChangesRepo(t, repo)
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\nprior\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv.NoteTurnStart("sess-commit-delta", repo)
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\nprior\nturn\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-qm", "turn work")
+
+	body := getTurnChanges(t, srv, "sess-commit-delta")
+	if !body.Available || body.Changes == nil || body.Changes.Total != 1 {
+		t.Fatalf("body = %+v", body)
+	}
+	if f := body.Changes.Files[0]; f.Display != "a.txt" || f.Added != 1 || f.Removed != 0 {
+		t.Fatalf("a.txt = %+v, want 本轮增量 +1", f)
+	}
+}
+
 func TestTurnChangesEndpointWithoutBaselineIsUnavailable(t *testing.T) {
 	srv, _ := newTestServer(t, "secret")
 	// 没拍过基线的会话（例如刚重启 / 打开一条历史对话）：明确回 available:false，
