@@ -93,3 +93,21 @@ func TestCloseKillsWholeProcessGroup(t *testing.T) {
 	}
 	t.Fatalf("关闭后进程组 %d 仍存活成员: %v", pgid, groupMembers(t, pgid))
 }
+
+// Close 必须幂等：第二次调用不能再向已回收的 pid/pgid 发信号。
+func TestCloseIsIdempotent(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("没有 sh")
+	}
+	p, err := Spawn(sh, []string{"-c", "sleep 30"}, t.TempDir(), os.Environ())
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatalf("二次 Close: %v", err)
+	}
+}

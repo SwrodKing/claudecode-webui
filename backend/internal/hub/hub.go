@@ -55,6 +55,28 @@ func (h *Hub) Unsubscribe(topic string, c Client) {
 	}
 }
 
+// UnsubscribeClient 把 c 从所有 topic 移除。
+//
+// 连接关闭时用它而不是按客户端记住的 topic 退订：`/clear` 的 Rekey 在搬完订阅后
+// 才回调 Retopic（在锁外），如果连接恰好在两者之间断开，按旧 topic 退订会找不到
+// 人，新 topic 里就留下一个死订阅者（直到某次广播失败才被摘掉）。
+func (h *Hub) UnsubscribeClient(c Client) {
+	if c == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for topic, set := range h.subs {
+		if _, ok := set[c]; !ok {
+			continue
+		}
+		delete(set, c)
+		if len(set) == 0 {
+			delete(h.subs, topic)
+		}
+	}
+}
+
 // Broadcast 向 topic 下所有订阅者发送 v，返回发送失败的订阅者数量。
 // 失败的订阅者会被自动移除，避免死连接长期占位。
 func (h *Hub) Broadcast(topic string, v any) int {

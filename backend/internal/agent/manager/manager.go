@@ -886,14 +886,11 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 	// 并发创建各自 spawn，上限必须把「正在 spawn、还没登记进 sessions」的算进来，
 	// 否则两个请求可以同时通过检查、各起一个进程。
 	//
-	// 上限在锁外先读：settings.Store 有自己的锁，别在 m.mu 里嵌一层。
+	// **`m.spawning` 只计尚未登记进 m.sessions 的在途创建**：登记那一刻就在同一把
+	// m.mu 里把它减掉（见下面 registered）。否则两个并发创建在登记前的窗口里都看到
+	// 同一个旧 sessions 数、各放行一条，上限 6 / 已有 5 条时能超出到 7 条。
 	//
-	// 计数只有 `m.spawning` 一项：createWith 会把会话写进 m.sessions 的时机在
-	// `sess.Start()`（握手）**之前**，而 spawning 要到 createWith 返回才递减——
-	// 所以握手期间这条会话同时计入两项，`len+spawning` 等于把它数了两遍。上限 6、
-	// 三条在握手时，第四条就会被判「满了」，而实际只占了一半槽位。
-	// spawning 已经把「还没登记进 sessions」的算进来了（它在登记之前就 ++），
-	// 再叠加 sessions 就是重复计数。
+	// 上限在锁外先读：settings.Store 有自己的锁，别在 m.mu 里嵌一层。
 	limit := m.maxSessions()
 	m.mu.Lock()
 	if slotsExhausted(len(m.sessions), m.spawning, limit) {
@@ -902,7 +899,11 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 	}
 	m.spawning++
 	m.mu.Unlock()
+	registered := false
 	defer func() {
+		if registered {
+			return
+		}
 		m.mu.Lock()
 		m.spawning--
 		m.mu.Unlock()
@@ -918,18 +919,10 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 	// ref.Set 表示这条对话自带一份模型设置（conversations.json 的记录）：
 	// 提供商 / 模型 / 推理档位都按它算，全局 Selected 不参与。**这是「换模型只影响
 	// 新建对话」的落点**——重开已有对话读全局的话，列表里每一条都会被一次切换带走。
-	if ref.Set {
-		if _, ok := cfgSet.Provider(ref.Provider); ok {
-			cfgSet = cfgSet.WithSelection(ref.Provider, ref.Model, ref.Effort)
-		}
-	}
-	model := ref.Model
-	if model == "" {
-		model = cfgSet.DefaultModel()
-	}
-	if model == "" {
-		model = m.cfg.Model
-	}
+	//
+	// 提供商已被删除（或模型为空）时**整份回落到全局选中**：不能保留旧模型名却拿
+	// 新提供商的地址与密钥去请求（半套来源会打错上游、元数据也记错）。
+	cfgSet, model := resolveCreateSelection(cfgSet, ref, m.cfg.Model)
 	// 沙箱开关每次新建都现读：改完对下一次新建生效，与常驻会话数 / 空闲回收同一条规矩。
 	//
 	// **要在挑权限档位之前读**：默认权限现在沙箱开一份、关一份（见
@@ -1133,6 +1126,9 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 	m.sessions[id] = sess
 	m.procs[id] = proc
 	m.metas[id] = meta{Provider: cfgSet.Selected.Provider, Model: model, Effort: effort, Mode: mode, PermissionMode: permissionMode}
+	// 已登记进 sessions：从「未登记在途」里摘掉，避免与 sessions 重复计数。
+	m.spawning--
+	registered = true
 	m.mu.Unlock()
 
 	if err := sess.Start(); err != nil {
@@ -1334,15 +1330,34 @@ func (m *Manager) reapLoop() {
 
 // slotsExhausted 判断常驻槽位是否已满。
 //
-// 两项各自与上限比，**不相加**：createWith 把会话写进 m.sessions 的时机在
-// `sess.Start()`（握手）之前，而 spawning 要到 createWith 返回才递减——握手期间
-// 同一条会话同时计入两项，相加就等于把它数了两遍（上限 6 时，3 条在手、3 条在跑
-// 就判「满了」，实际只占一半槽位）。
-//
-// spawning 自己在登记进 sessions **之前**就 ++，所以「还没登记进 sessions 的那些」
-// 已经被它覆盖了；再叠加 sessions 就是重复。
+// `sessions` 是已登记的会话数，`spawning` 是**尚未登记进 sessions** 的在途创建数
+// （登记那一刻就在同一把锁里从 spawning 减掉，见 createWith），两者相加每个会话
+// 恰好计一次：登记前只在 spawning，登记后只在 sessions。
 func slotsExhausted(sessions, spawning, limit int) bool {
-	return spawning >= limit || sessions >= limit
+	return sessions+spawning >= limit
+}
+
+// resolveCreateSelection 决定新建/恢复进程实际使用的模型设置。
+//
+// ref.Set 时按对话自己的 provider/model/effort 走；若 provider 已不在设置里（或
+// 模型为空），**整份**回落到全局 Selected——不能出现「模型名取旧记录、地址与密钥
+// 取全局」的混搭。非 Set（老接口只传 model 字符串）保持原语义：model 非空就优先。
+func resolveCreateSelection(cfgSet settings.Settings, ref ModelRef, fallbackModel string) (settings.Settings, string) {
+	model := ref.Model
+	if ref.Set {
+		if _, ok := cfgSet.Provider(ref.Provider); ok && ref.Model != "" {
+			cfgSet = cfgSet.WithSelection(ref.Provider, ref.Model, ref.Effort)
+		} else {
+			model = ""
+		}
+	}
+	if model == "" {
+		model = cfgSet.DefaultModel()
+	}
+	if model == "" {
+		model = fallbackModel
+	}
+	return cfgSet, model
 }
 
 // maxSessions 返回当前允许的常驻会话数。

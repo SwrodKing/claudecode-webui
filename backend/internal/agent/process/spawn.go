@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"sync"
 	"syscall"
@@ -29,42 +30,67 @@ type Proc struct {
 	waitOnce sync.Once
 	waitErr  error
 	waited   chan struct{}
+
+	// closeOnce 让 Close 幂等：第二次调用不能向已被 Wait 回收的 pid/pgid 再发信号
+	// （PID 可能已被系统复用给无关进程组）。
+	closeOnce sync.Once
 }
 
 // Spawn 启动子进程。cwd 同时作为 cmd.Dir 与 PWD。
+//
+// 自己建三组 os.Pipe 而不是用 StdoutPipe：Go 文档要求 StdoutPipe 的读端在
+// cmd.Wait 返回前读完（Wait 会关闭读端，可能丢掉已缓冲的尾部输出）；而会话关闭时
+// Wait 与读循环必然并发。自建管道后 Wait 不碰父端读端，读循环可以一直排空到 EOF。
 func Spawn(bin string, args []string, cwd string, env []string) (*Proc, error) {
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = cwd
 	cmd.Env = env
 	setPgid(cmd)
 
-	stdin, err := cmd.StdinPipe()
+	stdinR, stdinW, err := os.Pipe()
 	if err != nil {
 		return nil, fmt.Errorf("process: stdin pipe: %w", err)
 	}
-	stdout, err := cmd.StdoutPipe()
+	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
+		_ = stdinR.Close()
+		_ = stdinW.Close()
 		return nil, fmt.Errorf("process: stdout pipe: %w", err)
 	}
-	stderr, err := cmd.StderrPipe()
+	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
 		return nil, fmt.Errorf("process: stderr pipe: %w", err)
 	}
+	cmd.Stdin = stdinR
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stderrW
 	if err := cmd.Start(); err != nil {
 		// cmd.Start 失败时 exec 不会替我们回收已建的管道；反复启动失败会一直漏 fd。
-		_ = stdin.Close()
-		_ = stdout.Close()
-		_ = stderr.Close()
+		_ = stdinR.Close()
+		_ = stdinW.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		_ = stderrR.Close()
+		_ = stderrW.Close()
 		return nil, fmt.Errorf("process: 启动 %s 失败: %w", bin, err)
 	}
+	// 子进程已持有自己那一端：父进程关掉子端，避免 EOF 永远等不到。
+	_ = stdinR.Close()
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
 
-	p := &Proc{bin: bin, cmd: cmd, stdin: stdin, stdout: stdout, waited: make(chan struct{})}
+	p := &Proc{bin: bin, cmd: cmd, stdin: stdinW, stdout: stdoutR, waited: make(chan struct{})}
 
 	// stderr 必须持续排空，否则管道写满会阻塞子进程；只保留尾部用于报错。
 	go func() {
+		defer func() { _ = stderrR.Close() }()
 		buf := make([]byte, 4096)
 		for {
-			n, err := stderr.Read(buf)
+			n, err := stderrR.Read(buf)
 			if n > 0 {
 				p.appendStderr(buf[:n])
 			}
@@ -111,29 +137,33 @@ func (p *Proc) Write(b []byte) (int, error) { return p.stdin.Write(b) }
 //
 // 先 SIGTERM 整个进程组（让 claude 有机会写完转录尾、让子进程走正常退出），
 // 2 秒内没退再 SIGKILL 整组。只杀直接子进程会把 Bash 工具起的兄弟进程留成孤儿。
+// 重复调用由 closeOnce 保证只做一次：Wait 回收进程后再发信号可能打到被复用的
+// pid/pgid 上。
 func (p *Proc) Close() error {
-	_ = p.stdin.Close()
-	if p.cmd.Process == nil {
-		_ = p.Wait()
-		return nil
-	}
-	pid := p.cmd.Process.Pid
-	_ = signalGroup(pid, syscall.SIGTERM)
+	p.closeOnce.Do(func() {
+		_ = p.stdin.Close()
+		if p.cmd.Process == nil {
+			_ = p.Wait()
+			return
+		}
+		pid := p.cmd.Process.Pid
+		_ = signalGroup(pid, syscall.SIGTERM)
 
-	waitDone := make(chan struct{})
-	go func() {
-		_ = p.Wait()
-		close(waitDone)
-	}()
-	select {
-	case <-waitDone:
-	case <-time.After(closeGrace):
+		waitDone := make(chan struct{})
+		go func() {
+			_ = p.Wait()
+			close(waitDone)
+		}()
+		select {
+		case <-waitDone:
+		case <-time.After(closeGrace):
+			_ = signalGroup(pid, syscall.SIGKILL)
+			<-waitDone
+		}
+		// 组长退出后组里可能还有忽略 SIGTERM 的孙进程；组为空时这里只是 ESRCH。
+		// 这一句是「关掉会话不留后台 npm/node」的关键，别当成冗余删掉。
 		_ = signalGroup(pid, syscall.SIGKILL)
-		<-waitDone
-	}
-	// 组长退出后组里可能还有忽略 SIGTERM 的孙进程；组为空时这里只是 ESRCH。
-	// 这一句是「关掉会话不留后台 npm/node」的关键，别当成冗余删掉。
-	_ = signalGroup(pid, syscall.SIGKILL)
+	})
 	return nil
 }
 

@@ -359,9 +359,9 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	c := newWSClient(conn, reader, topic)
 	s.d.Hub.Subscribe(topic, c)
 	defer func() {
-		// 用**当前** topic 退订：`/clear` 换 id 时 hub.Rekey 已经把它改成新 id 了，
-		// 拿握手时那个旧 topic 去退订等于什么都没退，新 topic 里那条永远留着。
-		s.d.Hub.Unsubscribe(c.currentTopic(), c)
+		// 从所有 topic 退订（不依赖客户端记的 topic）：`/clear` 换 id 时 hub.Rekey
+		// 与 Retopic 之间有一个窗口，按旧 topic 退订会漏掉新 topic 里的自己。
+		s.d.Hub.UnsubscribeClient(c)
 		// 连接断了就没人看图了：不停掉观察者，它会一直每几秒 spawn 一次 git。
 		c.clearWatches()
 		c.close()

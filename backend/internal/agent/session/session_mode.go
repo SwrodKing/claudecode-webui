@@ -93,10 +93,15 @@ func (s *Session) SetPermissionMode(mode string) error {
 	if mode == "" {
 		return errors.New("session: mode 为空")
 	}
+	// 串行化切换请求：并发切换不能让旧请求的成败清掉新请求的意图。
+	s.modeReqMu.Lock()
+	defer s.modeReqMu.Unlock()
+
 	wantMode := mode
 	// 记下**界面上的那一档**（折算前）：CLI 回包后跟的 system/status 带的是折算后的
 	// 原生值（`dontAsk`），不是 `readOnly`。不记这一份的话，界面上那两档会在切完之后
 	// 被改写成原生名——用户看到下拉从「仅查看」变成「不询问」。
+	prevReq := s.requestedModeValue()
 	s.noteRequestedMode(wantMode)
 	mode = ClaudePermissionMode(wantMode)
 	id := s.nextControlID("permmode")
@@ -104,11 +109,11 @@ func (s *Session) SetPermissionMode(mode string) error {
 	if err != nil {
 		// 没切成就把意图撤掉：留着它的话，之后 CLI 自己报一个恰好等于折算值的模式
 		// （模型 ExitPlanMode 之类）会被误折成这个从没生效过的档位。
-		s.noteRequestedMode("")
+		s.noteRequestedMode(prevReq)
 		return err
 	}
 	if resp.subtype == "error" || resp.errText != "" {
-		s.noteRequestedMode("")
+		s.noteRequestedMode(prevReq)
 		reason := resp.errText
 		if reason == "" {
 			reason = "claude 没有说明原因"
@@ -116,6 +121,12 @@ func (s *Session) SetPermissionMode(mode string) error {
 		return fmt.Errorf("session: 切换权限模式失败: %s", reason)
 	}
 	return nil
+}
+
+func (s *Session) requestedModeValue() string {
+	s.modeMu.RLock()
+	defer s.modeMu.RUnlock()
+	return s.requestedMode
 }
 
 // nextControlID 生成一次性的控制请求 id。

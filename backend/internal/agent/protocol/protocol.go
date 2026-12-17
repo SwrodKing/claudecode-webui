@@ -787,6 +787,9 @@ type PermissionRequest struct {
 	AgentID string `json:"agent_id"`
 	// PermissionSuggestions 原样透传给前端，由前端渲染成「始终允许 / 切模式」等按钮。
 	PermissionSuggestions json.RawMessage `json:"permission_suggestions"`
+	// Raw 是 control_request 里 `request` 对象的原始载荷：转发给前端时用来保留
+	// CLI 新增的未知字段（未知字段一律不丢，见 backend/AGENTS 3.6）。
+	Raw json.RawMessage `json:"-"`
 }
 
 // ParsePermission 从 control_request 中解析 can_use_tool 载荷。
@@ -805,6 +808,12 @@ func ParsePermission(env Envelope) (PermissionRequest, bool) {
 		return PermissionRequest{}, false
 	}
 	p.RequestID = env.RequestID
+	var rawWrapper struct {
+		Request json.RawMessage `json:"request"`
+	}
+	if err := json.Unmarshal(env.Raw, &rawWrapper); err == nil {
+		p.Raw = rawWrapper.Request
+	}
 	return p, true
 }
 

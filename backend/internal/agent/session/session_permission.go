@@ -229,7 +229,7 @@ func (s *Session) clearPermissions() {
 }
 
 func permPayload(p protocol.PermissionRequest) any {
-	return map[string]any{
+	base := map[string]any{
 		"request_id":             p.RequestID,
 		"tool_name":              p.ToolName,
 		"display_name":           p.DisplayName,
@@ -240,4 +240,20 @@ func permPayload(p protocol.PermissionRequest) any {
 		"agent_id":               p.AgentID,
 		"permission_suggestions": json.RawMessage(p.PermissionSuggestions),
 	}
+	// 未知字段一律不丢：CLI 以后新增的审批字段（前端不认也能忽略）照样透传，
+	// 而不是只在 protocol 结构体里漏成空。
+	if len(p.Raw) > 0 {
+		var raw map[string]json.RawMessage
+		if json.Unmarshal(p.Raw, &raw) == nil {
+			for k, v := range raw {
+				if k == "subtype" || k == "request_id" {
+					continue
+				}
+				if _, known := base[k]; !known {
+					base[k] = v
+				}
+			}
+		}
+	}
+	return base
 }

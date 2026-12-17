@@ -221,3 +221,16 @@ func TestRekeyToleratesPlainClients(t *testing.T) {
 		t.Fatalf("新 topic 上有 %d 个订阅者，want 1", h.Count("new"))
 	}
 }
+
+// UnsubscribeClient 把同一个连接从所有 topic 摘掉：/clear 的 Rekey 与 Retopic 之间
+// 有窗口，连接若按旧 topic 退订会漏掉新 topic 里的自己。
+func TestUnsubscribeClientRemovesFromAllTopics(t *testing.T) {
+	h := New()
+	c := &fakeClient{}
+	h.Subscribe("s1", c)
+	h.Subscribe("s2", c)
+	h.UnsubscribeClient(c)
+	if h.Count("s1") != 0 || h.Count("s2") != 0 {
+		t.Fatalf("仍残留订阅: s1=%d s2=%d", h.Count("s1"), h.Count("s2"))
+	}
+}

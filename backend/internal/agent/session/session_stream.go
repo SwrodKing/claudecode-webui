@@ -13,6 +13,12 @@ import (
 )
 
 func (s *Session) handleLine(line []byte) {
+	select {
+	case <-s.done:
+		// 已关闭：不再处理缓冲里剩下的行，避免 closed 之后又冒出事件/审批。
+		return
+	default:
+	}
 	env, err := protocol.Decode(line)
 	if err != nil {
 		// CLI 偶尔会在 stdout 上混进非 JSON 行（警告、调试输出）。原样塞进 cli 事件

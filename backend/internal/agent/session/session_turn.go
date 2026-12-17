@@ -63,6 +63,15 @@ func (s *Session) prompt(text string, attachments []protocol.Attachment, opt pro
 	if opt.ClientUUID == "" {
 		opt.ClientUUID = newUUIDv4()
 	}
+
+	// 串行化整段「登记 → 置忙 → 写 stdin」：多条并发 prompt 不能互相覆盖状态与
+	// 插话标记；也保证下面的顺序对每一条都成立。
+	s.promptMu.Lock()
+	defer s.promptMu.Unlock()
+	if s.State() == StateClosed {
+		return "", errors.New("session: 会话已关闭")
+	}
+
 	if opt.Priority == "now" {
 		s.interjectMu.Lock()
 		if s.interjectUUIDs == nil {
@@ -71,27 +80,42 @@ func (s *Session) prompt(text string, attachments []protocol.Attachment, opt pro
 		s.interjectUUIDs[opt.ClientUUID] = struct{}{}
 		s.interjectMu.Unlock()
 	}
+
+	// **状态/插话标记必须在写 stdin 之前就位**：写进管道后 CLI 立刻可能回帧，
+	// 而读循环在另一个 goroutine。反过来（写成功后才置 busy / 记插话序号）有两个
+	// 竞态：① 快速 result 先到，此时状态还是 ready，`setState(ready)` 是 no-op，
+	// 随后 busy 覆盖，会话永久卡在 busy；② 插话后 CLI 已产出内容才记序号，最终
+	// result 会被误判成交棒，同样永久 busy。
+	prevState := s.State()
+	var prevInterjected bool
+	var prevInterjectSeq uint64
+	if opt.Priority == "now" {
+		s.interjectMu.Lock()
+		prevInterjected, prevInterjectSeq = s.interjected, s.interjectSeq
+		s.interjected = true
+		s.interjectSeq = s.contentSeq
+		s.interjectMu.Unlock()
+	}
+	if prevState != StateBusy {
+		s.setState(StateBusy)
+	}
+
 	if err := s.writeLine(protocol.UserMessageWith(text, attachments, opt)); err != nil {
-		// 写失败＝这条消息没发出去，登记也一并撤掉（否则回显永远不会来，表会一直涨）。
+		// 写失败＝这条消息没发出去：撤销登记与插话标记，并把状态还原。
 		s.forgetInterject(opt.ClientUUID)
+		if opt.Priority == "now" {
+			s.interjectMu.Lock()
+			s.interjected, s.interjectSeq = prevInterjected, prevInterjectSeq
+			s.interjectMu.Unlock()
+		}
+		if prevState != StateBusy {
+			s.setState(prevState)
+		}
 		return "", err
 	}
 	// 首条消息一发出，这条进程就不再是「新对话」：空闲回收从这一刻起适用
 	// （见 IsBlank / Reclaimable）。写在写成功之后：写失败等于这条消息没发出去。
 	s.prompted.Store(true)
-	// 插话之后紧跟的 result 是交棒（CLI 把它留到下一轮），不该把状态标回 ready。
-	//
-	// **只有插话才动这个标记**：普通 prompt 也在这里无条件赋值的话，用户「插一句、
-	// 紧接着又发一条」就会把刚写下的标记清成 false，随后 CLI 为插话发的那条交棒
-	// result 被当成真结束——界面先闪一下「已完成」再被新一轮推翻（正是这个标记要
-	// 解决的现象）。普通 prompt 不写标记，也就不该清它。
-	if opt.Priority == "now" {
-		s.interjectMu.Lock()
-		s.interjected = true
-		s.interjectSeq = s.contentSeq
-		s.interjectMu.Unlock()
-	}
-	s.setState(StateBusy)
 	return opt.ClientUUID, nil
 }
 

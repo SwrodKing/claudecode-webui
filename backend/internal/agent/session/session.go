@@ -82,6 +82,14 @@ type Session struct {
 
 	closeOnce sync.Once
 	done      chan struct{}
+	// readLoopDone 在读循环退出时关闭；readLoopStarted 表示 readLoop 已启动。
+	// Close 等它退出后再清挂起审批并广播 closed，保证 closed 是最后一条事件。
+	readLoopDone    chan struct{}
+	readLoopStarted atomic.Bool
+
+	// promptMu 串行化 prompt() 的「置忙 / 插话标记 / 写 stdin」这一段：并发 prompt
+	// 不能互相覆盖状态与插话标记，也保证「先置忙再写 stdin」对每条消息都成立。
+	promptMu sync.Mutex
 
 	// maxLine 是这条会话单行 NDJSON 的上限（默认 defaultMaxLineBytes）。
 	// 挂在实例上而不是包级变量：测试要把它调小来验证超长行，包级的话会同包内
@@ -92,7 +100,10 @@ type Session struct {
 	// stateMu 让「读当前状态 → 判断 → 写新状态」成为一个原子动作（见 setState）。
 	// 只保护状态迁移，不覆盖 emit：emit 会拿 emitMu，两把锁不能嵌套。
 	stateMu sync.Mutex
-	idle    atomic.Int64 // unix nano，最近一次活动时间
+	// stateEmitMu 串行化「状态迁移 + 状态事件广播」：只靠 stateMu 时，A 置 busy、
+	// B 置 ready 后可能 B 先广播 ready、A 再广播 busy，订阅者看到的状态与内部相反。
+	stateEmitMu sync.Mutex
+	idle        atomic.Int64 // unix nano，最近一次活动时间
 
 	// fresh 表示「这个进程是用 `--session-id` 新开的、CLI 那边还没有转录」。
 	// 由 manager 在 create 时按 `resumeID == ""` 置位（见 MarkFresh），之后不再变。
@@ -108,6 +119,8 @@ type Session struct {
 	// 模型自己 ExitPlanMode、用户在别处切换、重连后进程换了默认模式，都只在这里体现。
 	modeMu sync.RWMutex
 	mode   string
+	// modeReqMu 串行化 SetPermissionMode：并发切换不能互相清空/覆盖意图。
+	modeReqMu sync.Mutex
 	// requestedMode 是界面**上一次要求**的那一档（折算前的原值）。
 	//
 	// 为什么需要它：本项目的两个组合档位（仅查看 / 工作区内修改）发给 CLI 时被折算成
@@ -249,19 +262,20 @@ type taskRef struct {
 // New 构造一个尚未握手的会话。调用方随后必须调用 Handshake。
 func New(id, cwd string, tr Transport, emit func(Event)) *Session {
 	s := &Session{
-		ID:        id,
-		Cwd:       cwd,
-		CreatedAt: time.Now(),
-		tr:        tr,
-		emit:      emit,
-		maxLine:   defaultMaxLineBytes,
-		send:      make(chan writeReq, 64),
-		pending:   make(map[string]*pendingCall),
-		perms:     make(map[string]json.RawMessage),
-		resolved:  make(map[string]struct{}),
-		tasks:     make(map[string]taskRef),
-		done:      make(chan struct{}),
-		epoch:     newEpoch(),
+		ID:           id,
+		Cwd:          cwd,
+		CreatedAt:    time.Now(),
+		tr:           tr,
+		emit:         emit,
+		maxLine:      defaultMaxLineBytes,
+		send:         make(chan writeReq, 64),
+		pending:      make(map[string]*pendingCall),
+		perms:        make(map[string]json.RawMessage),
+		resolved:     make(map[string]struct{}),
+		tasks:        make(map[string]taskRef),
+		done:         make(chan struct{}),
+		readLoopDone: make(chan struct{}),
+		epoch:        newEpoch(),
 		// 初值取我们启动/恢复用的那个 id（`--session-id` / `--resume` 传进去的）。
 		//
 		// **不能留空等第一个 system/init 来填**：那样第一个 init 会走「首次记录、
@@ -278,6 +292,7 @@ func New(id, cwd string, tr Transport, emit func(Event)) *Session {
 
 // Start 启动读循环并完成 initialize 握手。
 func (s *Session) Start() error {
+	s.readLoopStarted.Store(true)
 	go s.readLoop()
 
 	resp, err := s.request(protocol.Initialize(""), protocol.InitializeRequestID, InitTimeout)
@@ -299,7 +314,9 @@ func (s *Session) Start() error {
 	s.initPayload = resp.payload
 	s.initMu.Unlock()
 	if mode := protocol.InitPermissionMode(resp.payload); mode != "" {
-		s.setMode(mode)
+		// 与 handleLine 的 system 分支同一条折算：组合档位（readOnly / workspaceEdit）
+		// 启动时 CLI 报的是原生值，这里不折的话首个 system/init 之前快照与界面都是错的。
+		s.setMode(s.resolveReportedMode(mode))
 	}
 
 	s.setState(StateReady)
@@ -307,6 +324,7 @@ func (s *Session) Start() error {
 		"id":      s.CurrentID(),
 		"cwd":     s.Cwd,
 		"init":    json.RawMessage(resp.payload),
+		"mode":    s.Mode(),
 		"version": protocolVersion(resp.payload),
 	})
 	return nil
@@ -484,6 +502,10 @@ func (s *Session) justFinishedTurn() bool {
 // 不会被空闲回收；infoByID 只把 closed 当死，`Resume` 会返回这个死壳、不再重新 spawn。
 // 结果是界面上那颗转圈环一直转、发消息永远写不进去，只有重启进程才能恢复。
 func (s *Session) setState(st string) {
+	// 迁移与广播一起串行化，避免并发迁移的广播顺序与状态相反。
+	s.stateEmitMu.Lock()
+	defer s.stateEmitMu.Unlock()
+
 	s.stateMu.Lock()
 	cur := s.State()
 	// **closed 是终态**：进程已经没了，任何迟到的迁移（写 stdin 的成功回执、读循环里
@@ -503,6 +525,14 @@ func (s *Session) Close() error {
 		close(s.done)
 		s.setState(StateClosed)
 		_ = s.tr.Close()
+		// 等读循环退出再清审批并广播 closed：否则 Scanner 缓冲里剩下的行还会继续
+		// 产出事件，甚至把刚清空的挂起审批重新写回去。上限 2 秒避免回调卡住拖死关闭。
+		if s.readLoopStarted.Load() {
+			select {
+			case <-s.readLoopDone:
+			case <-time.After(2 * time.Second):
+			}
+		}
 		s.pmu.Lock()
 		for k, call := range s.pending {
 			close(call.done)

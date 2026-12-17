@@ -168,6 +168,8 @@ func (s *Session) removePending(id string) {
 // readLoop 持续读取 CLI 输出并分发事件。
 func (s *Session) readLoop() {
 	defer func() {
+		// 先关 readLoopDone 再调 Close：Close 会等读循环退出，反过来等会死锁。
+		close(s.readLoopDone)
 		// 读循环结束意味着进程退出/管道断开。
 		s.Close()
 	}()
