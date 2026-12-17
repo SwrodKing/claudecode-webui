@@ -179,8 +179,11 @@ type Manager struct {
 	nodeVersion string
 	npmOnce     sync.Once
 	npmPath     string
-	sizeOnce    sync.Once
-	sizeBytes   int64
+	// sizeMu 保护 sizeOnce / sizeBytes：Remove/安装成功会重置缓存，而 Status 可能
+	// 正在并发调用 Size（重置 sync.Once 本身不是并发安全的）。
+	sizeMu    sync.Mutex
+	sizeOnce  sync.Once
+	sizeBytes int64
 }
 
 type installJob struct {
@@ -475,7 +478,7 @@ func (m *Manager) Remove() error {
 	if err := os.RemoveAll(filepath.Join(m.dir, "office")); err != nil {
 		return fmt.Errorf("officebin: 删除运行时: %w", err)
 	}
-	m.sizeOnce = sync.Once{}
+	m.resetSizeCache()
 	return nil
 }
 
@@ -536,10 +539,19 @@ func (m *Manager) Status() Status {
 // 状态接口每 1.5 秒轮询一次，而这份目录有 260MB / 二十多万个文件：每轮都遍历
 // 一次等于让界面自己把 NAS 的 IO 打满。
 func (m *Manager) Size() int64 {
+	m.sizeMu.Lock()
+	defer m.sizeMu.Unlock()
 	m.sizeOnce.Do(func() {
 		m.sizeBytes = dirSize(m.runtimeDir())
 	})
 	return m.sizeBytes
+}
+
+func (m *Manager) resetSizeCache() {
+	m.sizeMu.Lock()
+	m.sizeOnce = sync.Once{}
+	m.sizeBytes = 0
+	m.sizeMu.Unlock()
 }
 
 func dirSize(root string) int64 {

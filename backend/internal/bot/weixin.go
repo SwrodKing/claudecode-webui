@@ -1130,7 +1130,8 @@ func (a ilinkAdapter) Send(ctx context.Context, b Bot, target SendTarget, text, 
 	if err := ilinkRetErr(resp.Ret, resp.Errmsg); err != nil {
 		// 空 errmsg 的 ret=-2 最常见的原因是 context_token 过期（见官方
 		// describeSendMessageFailure）：给一句能照做的提示。
-		if ae, ok := err.(*ilinkAPIError); ok && ae.Ret == -2 && ae.Errmsg == "" {
+		var ae *ilinkAPIError
+		if errors.As(err, &ae) && ae.Ret == -2 && ae.Errmsg == "" {
 			return "", fmt.Errorf("%w（context_token 可能已过期，让用户先发一条消息即可恢复）", err)
 		}
 		return "", err

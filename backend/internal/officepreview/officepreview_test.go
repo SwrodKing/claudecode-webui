@@ -533,9 +533,20 @@ func TestTrimCacheRemovesStaleJobDirs(t *testing.T) {
 	if err := os.MkdirAll(job, 0o755); err != nil {
 		t.Fatalf("建临时目录: %v", err)
 	}
+	old := time.Now().Add(-2 * jobStaleAge)
+	if err := os.Chtimes(job, old, old); err != nil {
+		t.Fatal(err)
+	}
+	freshJob := filepath.Join(dir, "job-active")
+	if err := os.MkdirAll(freshJob, 0o755); err != nil {
+		t.Fatalf("建进行中的临时目录: %v", err)
+	}
 	c.Trim()
 	if _, err := os.Stat(job); err == nil {
 		t.Fatal("残留的 job-* 目录应当被删")
+	}
+	if _, err := os.Stat(freshJob); err != nil {
+		t.Fatalf("正在转换的 job-* 目录不能被回收删掉: %v", err)
 	}
 }
 
@@ -556,6 +567,14 @@ func TestClearRemovesCacheButNotForeignFiles(t *testing.T) {
 	if err := os.MkdirAll(job, 0o755); err != nil {
 		t.Fatalf("建临时目录: %v", err)
 	}
+	old := time.Now().Add(-2 * jobStaleAge)
+	if err := os.Chtimes(job, old, old); err != nil {
+		t.Fatal(err)
+	}
+	freshJob := filepath.Join(dir, "job-active")
+	if err := os.MkdirAll(freshJob, 0o755); err != nil {
+		t.Fatalf("建进行中的临时目录: %v", err)
+	}
 
 	if err := c.Clear(); err != nil {
 		t.Fatalf("Clear: %v", err)
@@ -568,8 +587,8 @@ func TestClearRemovesCacheButNotForeignFiles(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	if len(names) != 1 || names[0] != "notes.txt" {
-		t.Fatalf("清空后只该剩 notes.txt，实际 %v", names)
+	if len(names) != 2 || names[0] != "job-active" || names[1] != "notes.txt" {
+		t.Fatalf("清空后只该剩进行中的 job-active 与 notes.txt，实际 %v", names)
 	}
 }
 

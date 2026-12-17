@@ -214,6 +214,8 @@ func main() {
 	browserbin.SetProxySource(proxyNow)
 	// 内置 Office 的引擎包是经 npm 装的，那一步走的是 npm 自己的环境变量。
 	officebin.SetProxySource(proxyNow)
+	// 中文字体下载同样是面板自己的出站请求。
+	officefonts.SetProxySource(proxyNow)
 	// 托管运行时（node / Python）：node 官方与 uv 都在 GitHub / nodejs.org 上，
 	// 国内直连常常超时。它没配代理时会回落到环境变量（见 runtimebin.proxySource）。
 	runtimebin.SetProxySource(proxyNow)

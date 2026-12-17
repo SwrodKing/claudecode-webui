@@ -146,12 +146,20 @@ func currentProxy() string {
 	return proxyNow()
 }
 
-func client() *http.Client {
-	return &http.Client{
-		Timeout:   timeout,
-		Transport: &http.Transport{Proxy: netproxy.Func(currentProxy())},
-	}
+// sharedClient 复用一份 Transport：每次请求新建 Transport 且 IdleConnTimeout=0
+// 时，空闲连接被无引用的 Transport 一直持有到对端关闭，长期运行累积 FD。
+var sharedClient = &http.Client{
+	Timeout: timeout,
+	Transport: &http.Transport{
+		Proxy: func(req *http.Request) (*url.URL, error) {
+			return netproxy.Func(currentProxy())(req)
+		},
+		IdleConnTimeout:     90 * time.Second,
+		MaxIdleConnsPerHost: 2,
+	},
 }
+
+func client() *http.Client { return sharedClient }
 
 // NormalizeBase 校验并规范化基地址（去掉尾部斜杠）。
 func NormalizeBase(raw string) (string, error) {

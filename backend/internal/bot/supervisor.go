@@ -173,6 +173,69 @@ type Supervisor struct {
 	// started 在 Stop 之后不会被重新置位：Stop 是退出路径，不做「重启后再 Start」。
 	started bool
 	wg      sync.WaitGroup
+
+	// inboxMu/inbox 是按聊天串行的收件队列。
+	//
+	// 适配器的读循环同步调 onMsg 时，媒体下载（几十秒）+ 投递会阻塞读循环，
+	// 导致心跳 pong / 钉钉 ACK 来不及回、平台判离线重连。这里把 onMsg 改成
+	// 入队即返回：同一聊天内保持顺序（避免并发建对话/写绑定），跨聊天并发。
+	inboxMu sync.Mutex
+	inbox   map[string]*inboxQueue
+}
+
+type inboxQueue struct {
+	mu      sync.Mutex
+	items   []inboundJob
+	running bool
+}
+
+type inboundJob struct {
+	b  Bot
+	in Inbound
+}
+
+// enqueueInbound 把一条入站消息放进它所属聊天的串行队列（不阻塞调用方）。
+func (s *Supervisor) enqueueInbound(b Bot, in Inbound) {
+	key := b.ID + "\x00" + in.ChatID
+	s.inboxMu.Lock()
+	q := s.inbox[key]
+	if q == nil {
+		q = &inboxQueue{}
+		s.inbox[key] = q
+	}
+	q.mu.Lock()
+	q.items = append(q.items, inboundJob{b: b, in: in})
+	start := !q.running
+	if start {
+		q.running = true
+	}
+	q.mu.Unlock()
+	s.inboxMu.Unlock()
+	if !start {
+		return
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		for {
+			s.inboxMu.Lock()
+			q.mu.Lock()
+			if len(q.items) == 0 {
+				q.running = false
+				if s.inbox[key] == q {
+					delete(s.inbox, key)
+				}
+				q.mu.Unlock()
+				s.inboxMu.Unlock()
+				return
+			}
+			job := q.items[0]
+			q.items = q.items[1:]
+			q.mu.Unlock()
+			s.inboxMu.Unlock()
+			s.handleInbound(job.b, job.in)
+		}
+	}()
 }
 
 // pendingCard 是一张已经发出去的审批卡片的定位信息。
@@ -286,6 +349,7 @@ func NewSupervisor(store *Store, deliver Deliverer, historyDir string, logger *l
 		refs:     map[string]*runRef{},
 		replyFns: map[string]pendingReply{},
 		cards:    map[string]pendingCard{},
+		inbox:    map[string]*inboxQueue{},
 	}
 }
 
@@ -562,7 +626,7 @@ func (s *Supervisor) startBot(b Bot) {
 				if act, canAct := aa.(ActionAdapter); canAct {
 					runErr = act.RunWithActions(ctx, b, func(in Inbound) {
 						in.BotID = b.ID
-						s.handleInbound(b, in)
+						s.enqueueInbound(b, in)
 					}, func(a Action) {
 						a.BotID = b.ID
 						s.OnAction(a)
@@ -572,7 +636,7 @@ func (s *Supervisor) startBot(b Bot) {
 				} else {
 					runErr = aa.Run(ctx, b, func(in Inbound) {
 						in.BotID = b.ID
-						s.handleInbound(b, in)
+						s.enqueueInbound(b, in)
 					}, func(state, lastErr string) {
 						s.store.SetState(b.ID, state, lastErr)
 					})
@@ -632,13 +696,14 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 	// 但钉钉的 msgId 与其它平台的 id 空间完全无关，而两个机器人（甚至同一个
 	// 平台的两次连接）收到同一个 id 时不该互相顶掉——只按「平台+机器人+msgID」
 	// 记的话，第二个聊天里那条会被静默丢掉。
-	if in.MsgID != "" && !s.store.MarkSeen(b.Platform+"|"+b.ID+"|"+in.ChatID+"|"+in.MsgID, 24*time.Hour) {
+	dedupeID := firstNonEmpty(in.EventID, in.MsgID)
+	if dedupeID != "" && !s.store.MarkSeen(b.Platform+"|"+b.ID+"|"+in.ChatID+"|"+dedupeID, 24*time.Hour) {
 		return
 	}
 	// 绑定只覆盖工作区：权限 / 模型 / 模式这些跟着机器人走，不给每个群单独配一遍。
 	workspace := b.Defaults.Workspace
 	convID := ""
-	if owner, bind, ok := s.store.FindByChat(in.ChatID); ok && owner.ID == b.ID {
+	if _, bind, ok := s.store.FindByBotChat(b.ID, in.ChatID); ok {
 		if bind.Workspace != "" {
 			workspace = bind.Workspace
 		}
@@ -981,8 +1046,8 @@ func (s *Supervisor) sendTo(ctx context.Context, b Bot, target SendTarget, text,
 }
 
 func bindTitleFor(store *Store, botID, chatID string) string {
-	owner, bind, ok := store.FindByChat(chatID)
-	if !ok || owner.ID != botID {
+	_, bind, ok := store.FindByBotChat(botID, chatID)
+	if !ok {
 		return ""
 	}
 	return bind.Title

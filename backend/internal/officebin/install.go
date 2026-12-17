@@ -130,7 +130,7 @@ func (m *Manager) runInstall(ctx context.Context, job *installJob) {
 	// 快几秒——那件事一年也做不了一次，留着它只是让「这个功能占多少磁盘」
 	// 从 261MB 变成 370MB。
 	_ = os.RemoveAll(filepath.Join(m.runtimeDir(), "npm-cache"))
-	m.sizeOnce = sync.Once{}
+	m.resetSizeCache()
 	// 装好了才通知网关去注册 MCP 服务（失败的那条在上面的 return 里已经走掉了）。
 	m.fireReadyHook()
 }
@@ -264,13 +264,15 @@ func (m *Manager) fetchIntegrity(ctx context.Context, reg string, want map[strin
 	out := make(map[string]string, len(want))
 	// 包名里的 `/` 要被转义成 %2F，否则 scoped 包的元数据地址会 404。
 	base := strings.TrimRight(reg, "/")
+	client := m.client()
+	defer client.CloseIdleConnections()
 	for name, version := range want {
 		u := fmt.Sprintf("%s/%s/%s", base, url.PathEscape(name), version)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
 			return nil, fmt.Errorf("officebin: 构造元数据请求: %w", err)
 		}
-		resp, err := m.client().Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			return nil, fmt.Errorf("officebin: 读取 %s@%s 元数据: %w", name, version, err)
 		}
@@ -332,23 +334,29 @@ func (m *Manager) verifyInstall(dir string, versions, integrity map[string]strin
 	}
 
 	lockPath := filepath.Join(dir, "package-lock.json")
-	if lb, err := os.ReadFile(lockPath); err == nil {
-		var lock struct {
-			Packages map[string]struct {
-				Version   string `json:"version"`
-				Integrity string `json:"integrity"`
-			} `json:"packages"`
+	lb, err := os.ReadFile(lockPath)
+	if err != nil {
+		return fmt.Errorf("officebin: 读取 package-lock.json 失败，无法校验摘要: %w", err)
+	}
+	var lock struct {
+		Packages map[string]struct {
+			Version   string `json:"version"`
+			Integrity string `json:"integrity"`
+		} `json:"packages"`
+	}
+	if err := json.Unmarshal(lb, &lock); err != nil {
+		return fmt.Errorf("officebin: 解析 package-lock.json 失败，无法校验摘要: %w", err)
+	}
+	for name, want := range integrity {
+		entry, ok := lock.Packages["node_modules/"+name]
+		if !ok {
+			return fmt.Errorf("officebin: package-lock.json 缺少 %s 的条目，无法校验摘要", name)
 		}
-		if json.Unmarshal(lb, &lock) == nil {
-			for name, want := range integrity {
-				entry, ok := lock.Packages["node_modules/"+name]
-				if !ok {
-					continue
-				}
-				if entry.Integrity != "" && entry.Integrity != want {
-					return fmt.Errorf("officebin: %s 的摘要与 registry 不一致（lock 里 %s，registry 上 %s）：可能是镜像在两次请求之间换了包", name, entry.Integrity, want)
-				}
-			}
+		if entry.Integrity == "" {
+			return fmt.Errorf("officebin: %s 在 package-lock.json 里没有 integrity，拒绝未校验的安装", name)
+		}
+		if entry.Integrity != want {
+			return fmt.Errorf("officebin: %s 的摘要与 registry 不一致（lock 里 %s，registry 上 %s）：可能是镜像在两次请求之间换了包", name, entry.Integrity, want)
 		}
 	}
 

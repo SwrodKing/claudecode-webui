@@ -352,6 +352,8 @@ func getSerp(ctx context.Context, rawURL, acceptLang string, proxy func(*http.Re
 		Timeout:   freeTimeout,
 		Transport: &http.Transport{Proxy: proxy},
 	}
+	// 每次搜索一次 HTTP 调用：用完关掉空闲连接，别让无引用的 Transport 持有到对端关闭。
+	defer c.CloseIdleConnections()
 	resp, err := c.Do(req)
 	if err != nil {
 		return "", 0, fmt.Errorf("%w %s", errNet, err)

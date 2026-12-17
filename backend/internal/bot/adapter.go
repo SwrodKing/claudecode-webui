@@ -26,8 +26,13 @@ type Inbound struct {
 	SenderID string
 	// Title 是聊天名（群名或对方昵称），首次见到时会写进绑定，供界面展示。
 	Title string
-	// MsgID 是平台消息 id（用于去重与被动回复）。
+	// MsgID 是平台消息 id（被动回复 / 绑定记录用）。
+	//
+	// 飞书的被动回复接口路径参数是 message_id（om_…），不是事件 id；
+	// 去重另用 EventID（平台重推时事件 id 不变）。
 	MsgID string
+	// EventID 是平台事件 id（仅用于去重）；为空时回落到 MsgID。
+	EventID string
 	// ReplyToken 是「回复这条消息要带回去的凭据」。
 	//
 	// **微信 iLink 的 context_token**：回复时必须原样带回，而且不能主动推送——

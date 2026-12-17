@@ -833,3 +833,29 @@ func (deadConn) RemoteAddr() net.Addr             { return &net.TCPAddr{} }
 func (deadConn) SetDeadline(time.Time) error      { return nil }
 func (deadConn) SetReadDeadline(time.Time) error  { return nil }
 func (deadConn) SetWriteDeadline(time.Time) error { return nil }
+
+// 同平台两条机器人被拉进同一个群（chatID 相同）时，绑定查找必须按机器人隔离：
+// 否则靠后的那条机器人永远命中别人的绑定、每句话都新建对话。
+func TestFindByBotChatIsolatesBots(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "bots.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{"b1", "b2"} {
+		if _, err := s.Add(Bot{ID: id, Platform: PlatformTelegram, Label: id, AppID: "100" + string(rune('1'+i)), Secret: "tok-" + id, Enabled: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.SetBindingChatReply("b1", "same-chat", "group", "群", "", "conv-b1", "u1", "m1", "")
+	s.SetBindingChatReply("b2", "same-chat", "group", "群", "", "conv-b2", "u2", "m2", "")
+
+	if _, bind, ok := s.FindByBotChat("b1", "same-chat"); !ok || bind.ConversationID != "conv-b1" {
+		t.Fatalf("b1 绑定 = %+v %v", bind, ok)
+	}
+	if _, bind, ok := s.FindByBotChat("b2", "same-chat"); !ok || bind.ConversationID != "conv-b2" {
+		t.Fatalf("b2 绑定 = %+v %v", bind, ok)
+	}
+	if _, _, ok := s.FindByBotChat("b3", "same-chat"); ok {
+		t.Fatal("不存在的机器人不该命中别人的绑定")
+	}
+}

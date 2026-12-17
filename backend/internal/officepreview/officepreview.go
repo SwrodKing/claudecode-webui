@@ -157,6 +157,10 @@ type Converter struct {
 	sem chan struct{}
 }
 
+// jobStaleAge 是残留临时目录的回收门槛：转换任务自己会 defer 清理，超过这个
+// 时长还没清掉的只可能是崩溃 / 强杀留下的；正在转换的 job-* 不能被回收删掉。
+const jobStaleAge = 30 * time.Minute
+
 type flight struct {
 	done chan struct{}
 	res  Result
@@ -446,8 +450,10 @@ func (c *Converter) trimCache(keep string) {
 			continue
 		}
 		if e.IsDir() {
-			// 被取消 / 崩溃的任务留下的临时目录：没有主人，直接收掉。
-			if strings.HasPrefix(e.Name(), "job-") {
+			// 被取消 / 崩溃的任务留下的临时目录：只收「已经凉了」的（见 jobStaleAge），
+			// 不能把正在并发转换的 job-* 删掉（另一路转换成功后的 trimCache 或启动
+			// Trim 会把它正在写的目录删走）。
+			if strings.HasPrefix(e.Name(), "job-") && time.Since(info.ModTime()) > jobStaleAge {
 				_ = os.RemoveAll(full)
 			}
 			continue
@@ -526,7 +532,9 @@ func (c *Converter) Clear() error {
 		full := filepath.Join(c.dir, e.Name())
 		if e.IsDir() {
 			if strings.HasPrefix(e.Name(), "job-") {
-				_ = os.RemoveAll(full)
+				if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > jobStaleAge {
+					_ = os.RemoveAll(full)
+				}
 			}
 			continue
 		}

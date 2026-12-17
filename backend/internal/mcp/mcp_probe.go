@@ -246,7 +246,9 @@ func probeRemote(ctx context.Context, srv Server) ProbeResult {
 		req.Header.Set(k, v)
 	}
 
-	resp, err := probeClient().Do(req)
+	client := probeClient()
+	defer client.CloseIdleConnections()
+	resp, err := client.Do(req)
 	latency := time.Since(start).Milliseconds()
 	if err != nil {
 		return ProbeResult{Error: err.Error(), LatencyMs: latency}

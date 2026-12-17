@@ -45,6 +45,27 @@ import (
 	"ccweb/backend/internal/netproxy"
 )
 
+var (
+	proxyMu     sync.RWMutex
+	proxySource = func() string { return "" }
+)
+
+// SetProxySource 接上「当前代理」的取值函数（装配层注入，与其它下载组件一致）。
+func SetProxySource(fn func() string) {
+	if fn == nil {
+		return
+	}
+	proxyMu.Lock()
+	proxySource = fn
+	proxyMu.Unlock()
+}
+
+func currentProxy() string {
+	proxyMu.RLock()
+	defer proxyMu.RUnlock()
+	return proxySource()
+}
+
 // PackageVersion 是钉住的 fonts-noto-cjk 包版本（Debian trixie）。
 //
 // 与引擎版本同一条口径：这是产品承诺的一部分，不跟着 latest 走——字形与 cmap
@@ -285,7 +306,7 @@ func (m *Manager) install(ctx context.Context) error {
 
 // download 拉 deb 并校验摘要，返回字节。
 func (m *Manager) download(ctx context.Context) ([]byte, error) {
-	client := &http.Client{Timeout: 10 * time.Minute, Transport: &http.Transport{Proxy: netproxy.Func("")}}
+	client := &http.Client{Timeout: 10 * time.Minute, Transport: &http.Transport{Proxy: netproxy.Func(currentProxy())}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, debURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("officefonts: %w", err)

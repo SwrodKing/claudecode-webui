@@ -305,6 +305,26 @@ func (s *Store) Get(id string) (Bot, bool) {
 	return Bot{}, false
 }
 
+// FindByBotChat 在某条机器人自己的绑定里按 chatID 查。
+//
+// 不同平台的 chat_id 空间互不相干，同平台两条机器人也可能被拉进同一个群：
+// 全局只按 chatID 查会让靠后的那条机器人永远命中别人的绑定、每句话都新建对话。
+func (s *Store) FindByBotChat(botID, chatID string) (Bot, Binding, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, b := range s.cfg.Bots {
+		if b.ID != botID {
+			continue
+		}
+		for _, bind := range b.Bindings {
+			if bind.ChatID == chatID {
+				return cloneBot(b), bind, true
+			}
+		}
+	}
+	return Bot{}, Binding{}, false
+}
+
 // FindByChat 找出「某个聊天由哪条机器人、哪个绑定服务」。
 //
 // 不按启用状态过滤：调用方（supervisor）只会在**已启用的机器人**的连接上收到消息，

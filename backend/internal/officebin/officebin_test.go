@@ -303,3 +303,48 @@ func TestFontArgsOnlyForLayoutSubcommands(t *testing.T) {
 		t.Fatalf("字体没装时不该带参数，得到 %v", got)
 	}
 }
+
+// 安装后校验不能静默跳过：package-lock 缺条目或没有 integrity 都必须失败。
+func TestVerifyInstallRequiresLockIntegrity(t *testing.T) {
+	m := &Manager{}
+	dir := t.TempDir()
+	pkg := EnginePackage()
+	pkgDir := filepath.Join(dir, "node_modules", filepath.FromSlash(pkg))
+	if err := os.MkdirAll(filepath.Join(pkgDir, "program"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "package.json"),
+		[]byte(`{"name":"`+pkg+`","version":"`+EngineVersion+`"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	versions := map[string]string{pkg: EngineVersion}
+	integrity := map[string]string{pkg: "sha512-abc"}
+
+	// 没有 package-lock.json：不能当校验通过。
+	if err := m.verifyInstall(dir, versions, integrity); err == nil {
+		t.Fatal("缺 package-lock.json 应报错")
+	}
+	// lock 里没有该包条目：报错。
+	if err := os.WriteFile(filepath.Join(dir, "package-lock.json"), []byte(`{"packages":{}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.verifyInstall(dir, versions, integrity); err == nil {
+		t.Fatal("lock 缺条目应报错")
+	}
+	// integrity 为空：报错。
+	if err := os.WriteFile(filepath.Join(dir, "package-lock.json"),
+		[]byte(`{"packages":{"node_modules/`+pkg+`":{"version":"`+EngineVersion+`","integrity":""}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.verifyInstall(dir, versions, integrity); err == nil {
+		t.Fatal("integrity 为空应报错")
+	}
+	// 正确摘要通过。
+	if err := os.WriteFile(filepath.Join(dir, "package-lock.json"),
+		[]byte(`{"packages":{"node_modules/`+pkg+`":{"version":"`+EngineVersion+`","integrity":"sha512-abc"}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.verifyInstall(dir, versions, integrity); err != nil {
+		t.Fatalf("正确摘要应通过: %v", err)
+	}
+}

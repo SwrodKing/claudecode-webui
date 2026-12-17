@@ -674,10 +674,13 @@ func larkInboundOf(botID, eventID string, raw json.RawMessage) (Inbound, bool) {
 		ChatID:   ev.Message.ChatID,
 		Kind:     larkKind(ev.Message.ChatType),
 		SenderID: ev.Sender.SenderID.OpenID,
-		MsgID:    firstNonEmpty(eventID, ev.Message.MessageID),
-		Text:     text,
-		Media:    media,
-		At:       parseLarkTime(ev.Message.CreateTime),
+		// 回复路由要的是 message_id（官方 /messages/:message_id/reply）；
+		// event_id 只用于去重（平台重推时它不变）。
+		MsgID:   ev.Message.MessageID,
+		EventID: eventID,
+		Text:    text,
+		Media:   media,
+		At:      parseLarkTime(ev.Message.CreateTime),
 	}, true
 }
 

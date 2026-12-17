@@ -171,8 +171,11 @@ func TestLarkInboundOf(t *testing.T) {
 	if in.ChatID != "oc_1" || in.Kind != "group" || in.SenderID != "ou_me" {
 		t.Fatalf("Inbound = %+v", in)
 	}
-	if in.MsgID != "ev-1" {
-		t.Fatalf("MsgID 应当用 event_id（平台重推时它不变）= %q", in.MsgID)
+	if in.MsgID != "om_1" {
+		t.Fatalf("MsgID 应当是平台 message_id（回复路由用）= %q", in.MsgID)
+	}
+	if in.EventID != "ev-1" {
+		t.Fatalf("EventID 应当是事件 id（去重用）= %q", in.EventID)
 	}
 	if in.At.IsZero() {
 		t.Fatal("时间没解析出来")
