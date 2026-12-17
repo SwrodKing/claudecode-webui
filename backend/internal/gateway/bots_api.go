@@ -531,6 +531,7 @@ func (s *Server) DeliverBotChat(ctx context.Context, req bot.DeliverRequest) (bo
 	// 而它挂在网关的 Deps 上（见 `readableAttachmentPath`）。不建路径也能跑，只是
 	// 文本文件会被整份内联进上下文、图片没有可供改图 / 交给子代理的磁盘位置。
 	atts := s.botAttachments(id, req.Attachments)
+	s.NoteTurnStart(sess.CurrentID(), sess.Cwd)
 	if err := sess.PromptWithAttachments(text, atts); err != nil {
 		return bot.DeliverResult{}, err
 	}

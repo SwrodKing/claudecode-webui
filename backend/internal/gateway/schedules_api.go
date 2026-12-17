@@ -659,6 +659,7 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 	if s.boundToBotChat(id) {
 		botSince = s.answerTailFor(id)
 	}
+	s.NoteTurnStart(sess.CurrentID(), sess.Cwd)
 	if err := sess.Prompt(t.Prompt); err != nil {
 		return "", err
 	}
@@ -851,6 +852,7 @@ func (s *Server) NoteSessionReplaced(from, to string) {
 	if from == "" || to == "" || from == to {
 		return
 	}
+	s.moveTurnGit(from, to)
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	turn, ok := s.pendingTurns[from]
@@ -1017,6 +1019,7 @@ func (s *Server) NoteSessionTitle(sid string, data json.RawMessage) {
 // 触发它的事件全都低频（用户点停止、空闲回收默认 10 分钟一次、删版本），
 // 不像 prompt 那样每条都来，所以不需要「只在有标记时推」这层节流。
 func (s *Server) NoteSessionClosed(sid string) {
+	s.dropTurnGit(sid)
 	// 先收掉待通知的回合（任务投递的那条要补写标题）。finishPendingTurn 自己
 	// 会推一次，没有标记就什么都不做——两种情况都只需要总共一条刷新。
 	if !s.finishPendingTurn(sid) {

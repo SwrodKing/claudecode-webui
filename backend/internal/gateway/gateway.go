@@ -212,6 +212,12 @@ type Server struct {
 	pendingMu    sync.Mutex
 	pendingTurns map[string]pendingTurn
 
+	// turnGitMu/turnGit 记着每条会话「最近一轮开始时的仓库快照」，供轮末改动卡
+	// 问 git 要「这一轮到底改了哪些文件」（见 turn_changes.go）。放在网关而不是
+	// session 包：它只是展示侧数据，不参与会话状态机。
+	turnGitMu sync.Mutex
+	turnGit   map[string]*turnGitEntry
+
 	// transcriptProbeMu/transcriptProbes 是「首条消息落盘就广播」的探针去重。
 	// 与 pendingTurns 分开：探针只关心转录何时出现（列表标题从转录首条消息算），
 	// 不等回合结束——长任务跑几分钟的期间，别的设备不能一直看到「新对话」。
@@ -257,6 +263,7 @@ func New(d Deps, logger *log.Logger) *Server {
 		termSlots:        make(chan struct{}, maxTerminals),
 		logins:           authz.NewLoginLimiter(0, 0, 0),
 		pendingTurns:     make(map[string]pendingTurn),
+		turnGit:          make(map[string]*turnGitEntry),
 		transcriptProbes: make(map[string]bool),
 	}
 	// TCP 访问密码存在设置里、可运行期修改，所以把取值函数接到 Guard 上，
@@ -348,6 +355,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/history/export", s.authed(s.handleHistoryExport))
 	s.mux.HandleFunc("GET /api/history/preview", s.authed(s.handleHistoryPreview))
 	s.mux.HandleFunc("POST /api/session/task", s.authed(s.handleSessionTask))
+	// 轮末改动卡的 git 侧数据：这一轮相对开始时的基线改了哪些文件（含 Bash /
+	// 子代理 / MCP 改的，以及途中提交掉的；见 turn_changes.go）。
+	s.mux.HandleFunc("GET /api/session/turn-changes", s.authed(s.handleSessionTurnChanges))
 	s.mux.HandleFunc("GET /api/conversations", s.authed(s.handleListConversations))
 	s.mux.HandleFunc("PATCH /api/conversations", s.authed(s.handlePatchConversation))
 	s.mux.HandleFunc("DELETE /api/conversations", s.authed(s.handleDeleteConversation))

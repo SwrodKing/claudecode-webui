@@ -408,6 +408,11 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   `GIT_TERMINAL_PROMPT=0`。输出上限 8 MiB，超限报错而不是截断解析。
 - 路径前加 `--literal-pathspecs`，rev/hash/分支前加 `--end-of-options`；提交只传
   `commit -m`，不碰用户身份。
+- `gitctl.CaptureTurnSnapshot` / `TurnChangesSince` 是轮末改动卡的 git 侧数据源：
+  每轮 prompt 发出前拍快照，轮末算「基线 → 当前工作区」的净改动（含途中提交掉的、
+  Bash/子代理/MCP 改的）。基线只放网关内存（`gateway/turn_changes.go`，`/clear`
+  换 id 时跟着搬、会话关闭清掉），仓库根同样要先过 `gitRootAllowed`；不是仓库或没有
+  基线时接口回 `available:false`，前端退回文件工具推导。
 - **PATH 不能假设存在**：`internal/envpath` 是唯一的兜底入口（`Apply` 补进程、
   `Ensure` 补子进程）。`gitctl` 与 `terminal` 都依赖 `exec.LookPath`，空 PATH 会让
   两者直接不可用；新增 spawn 系统命令的代码同样要先 `Ensure`。

@@ -83,6 +83,10 @@ src/
   lib/subagents.ts     从消息流收集子代理（页头计数 / 审批归属，纯函数）
   lib/turns.ts         「轮」的切分与视口所在轮（对话区刻度跳转，纯函数）
   lib/turnChanges.ts   本轮文件改动汇总：文件工具调用 → 改动卡数据（逐文件增删、去重、新建判定，纯函数）
+  lib/gitTurnChanges.ts 改动卡的 git 侧合并：后端「相对轮初基线的净改动」+ 仓库外的工具改动
+                       （git 可用时仓库内以 git 为准、过滤重复，不可用时退回工具推导）
+  lib/useGitTurnChanges.ts 上面那份的 React 接线：轮末按会话 id + 轮头 id 问一次、
+                       同一轮去重、晚到的响应丢弃（见坑库 conversation-flow 规则 42）
   lib/turnChangesPresence.ts 改动卡的「还在不在」过滤：轮末 stat 已删除文件并从汇总里剔掉
                        （只认 404；工作区内 /api/fs/stat、工作区外 /api/fs/host-stat，纯函数）
   lib/useTurnChangesPresent.ts 上面那份的 React 接线：只在轮结束时问、按文件清单签名去重、

@@ -27,6 +27,8 @@ import { IconAlert, IconChevronDown, IconSpark } from "../common/Icons";
 import { useLocale, useT } from "../../lib/i18n";
 import { activeTurnIndex, turnsOf, windowStart, type Turn } from "../../lib/turns";
 import { turnChanges, type TurnChanges } from "../../lib/turnChanges";
+import { mergeTurnChanges } from "../../lib/gitTurnChanges";
+import { useGitTurnChanges } from "../../lib/useGitTurnChanges";
 import { useTurnChangesPresent } from "../../lib/useTurnChangesPresent";
 import { turnDeliveries, type TurnDeliveries } from "../../lib/deliveries";
 import {
@@ -1108,6 +1110,24 @@ export function MessageList({
     return tail ? turnChanges(shown.slice(tail.start, tail.end), cwd) : null;
   }, [changedFiles, spans, shown, cwd]);
   /**
+   * 轮末改动卡的 git 侧数据（`lib/gitTurnChanges` + `useGitTurnChanges`）。
+   *
+   * 工具调用推导（`latestChangesRaw`）只看得见 Write / Edit，Bash / 格式化器 /
+   * 子代理 / MCP 改的文件全会漏掉——所以后端在每轮 prompt 前拍了仓库快照，轮末
+   * 按 `sessionId` 来问「相对基线改了什么」。**必须无条件挂这个 hook**（enabled
+   * 在内部判），尾轮的 head id 作为这一轮的标识：同一轮重渲染不重复发请求，
+   * 新一轮换了 id 自然重问。
+   */
+  const tail = spans[spans.length - 1];
+  const tailKey = tail ? (shown[tail.start]?.id ?? "") : "";
+  const tailFinished = tail?.finished === true;
+  const gitTurn = useGitTurnChanges(sessionIdForImages, tailKey, changedFiles && tailFinished);
+  /** git 可用时仓库内以它为准；不可用（非仓库 / 进程重启 / 历史对话）退回工具推导。 */
+  const latestChangesMerged = useMemo(
+    () => mergeTurnChanges(gitTurn, latestChangesRaw, cwd),
+    [gitTurn, latestChangesRaw, cwd],
+  );
+  /**
    * 轮末剔除「写过、但结束时已经不存在」的文件（探针 / 过渡脚本）。
    *
    * 数据来自工具入参，所以「写了又 rm」的路径照样在汇总里；卡片又只在尾轮且
@@ -1116,8 +1136,7 @@ export function MessageList({
    * 没有意义（那时卡片本来也不画，见 `isTail && span.finished`）。
    * 口径见 `lib/turnChangesPresence`：只有 404 才算已删除，其余一律保留。
    */
-  const tailFinished = spans[spans.length - 1]?.finished === true;
-  const latestChanges = useTurnChangesPresent(latestChangesRaw, changedFiles && tailFinished);
+  const latestChanges = useTurnChangesPresent(latestChangesMerged, changedFiles && tailFinished);
   /**
    * **最新一轮**的交付文件汇总（`lib/deliveries`）；历史轮不画，也不扫。
    *

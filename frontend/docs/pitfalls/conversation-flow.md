@@ -650,13 +650,26 @@
 
 42. **轮末是两张卡，不是一张**（`ChangedFilesCard` + `DeliveredFilesCard`，上下排，
     与 DSH 在 turn tail 上并列两个组件同一个布局）。数据源不同，别合并：
-    - 改动卡读 `lib/turnChanges`（文件工具调用的入参与 `structuredPatch`），逐行带
-      `+N −N`；**为 0 的一侧不显示**（`+67 −0` 里的那个 `−0` 没有任何信息，而删 0 行
-      不是一种改动），两侧都 0 时整块不出现。
+    - 改动卡的数据有两路：
+      - **git 侧（权威）**：后端在每轮 prompt 写进 stdin 之前拍一份仓库快照
+        （`gitctl.CaptureTurnSnapshot`），轮末前端用 `GET /api/session/turn-changes?id=`
+        问「相对基线改了什么」（`lib/gitTurnChanges` + `useGitTurnChanges`）。它把
+        Bash（`sed -i` / python 脚本 / `gofmt`）、子代理、MCP 改的文件，以及本轮里
+        提交掉的改动都算进来；仓库内以 git 的净改动为准（行数取差值、未跟踪文件按
+        内容数行、`A`/`??` 标新建），**仓库外**的工具改动（`/tmp` 临时产物）继续
+        保留工具推导那一份。原本就脏、本轮没动过的文件被基线减掉；未跟踪文件靠
+        baseline 记的 size/mtime 判断有没有被再次修改。
+      - **工具推导（兜底）**：`lib/turnChanges`（文件工具调用的入参与
+        `structuredPatch`）；`available:false`（非仓库、进程重启后没有基线、历史
+        对话）或请求失败时退回它。两路合并在 `lib/gitTurnChanges.mergeTurnChanges`
+        （git 可用时仓库内丢弃工具推导里的重复项，否则同一个文件会被报两遍）。
+      - 逐行带 `+N −N`；**为 0 的一侧不显示**（`+67 −0` 里的那个 `−0` 没有任何信息，
+        而删 0 行不是一种改动），两侧都 0 时整块不出现。
     - **轮末已不存在的文件不进改动卡**（`lib/turnChangesPresence` + `useTurnChangesPresent`）。
-      数据是工具入参推的，所以「写个探针脚本、跑完 `rm`」照样会出现在汇总里，点开是 404。
-      DSH 靠轮初/轮末 git 快照的净差异天然排除；我们没有按轮快照，但卡片**只在尾轮且
-      `span.finished` 之后**画，那一刻磁盘状态就是轮末状态——一次 stat 就够。
+      工具推导的数据是入参推的，所以「写个探针脚本、跑完 `rm`」照样会出现在汇总里，
+      点开是 404。git 侧的净差异天然排除「建了又删」的未跟踪文件，但**被删除的跟踪
+      文件**仍会出现在 status 里——同样交给存在性过滤（`span.finished` 之后 stat 一次），
+      换来的是卡片上每一行都点得开。
       - 判据：**只有 404 才算「已删除」**（`gone`）；403 / 网络失败 / 超时一律保留
         （`unknown`）。把三态合成布尔，断网时就会把真改过的文件全藏掉。
       - 工作区内走 `/api/fs/stat`（cwd + 相对路径），工作区外走 `/api/fs/host-stat`
@@ -667,7 +680,13 @@
         都闪一下「卡片晚一拍才冒出来」。
       - **只在轮结束、且 `changedFiles !== false` 时问**；按**文件清单签名**去重（同一个
         签名不重复请求），清单变了就重查（上一轮的 `gone` 不能拿来删这一轮的同名文件）。
+      - git 侧基线**只在内存里、跟着会话走**（`gateway/turn_changes.go`）；`/clear`
+        换 id 时跟着搬（`NoteSessionReplaced`），会话关闭时清掉。不是仓库 / 没有基线
+        时回 `available:false`，不是错误、不弹提示。基线必须在 **prompt 写进 stdin
+        之前**同步拍（写进去之后模型随时可能开始改文件）。
       回归：`turnChangesPresence.test.ts` + `useTurnChangesPresent.test.ts` +
+      `gitTurnChanges.test.ts` + `useGitTurnChanges.test.ts` +
+      `gitctl/turn_test.go` + `gateway/turn_changes_test.go` +
       `sidebar_api_test.go` 的 `TestFsHostStat`。
     - 「新建」标记只认 `tool_use_result.type === "create"`（覆盖已有文件是 `"update"`，
       另带 `originalFile`）。**不要用 `removed === 0` 判新建**——纯插入的 Edit 同样是

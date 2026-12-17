@@ -1623,6 +1623,34 @@ describe("本轮文件变动卡片", () => {
     expect(screen.getByText("已编辑 a.ts")).toBeInTheDocument();
   });
 
+  it("git 侧结果可用时以它为准：Bash 改出来的文件也进卡", async () => {
+    statProbe.mockImplementation(async (path: string) => {
+      if (path.includes("/api/session/turn-changes")) {
+        return {
+          available: true,
+          root: "/w",
+          changes: {
+            files: [
+              { path: "/w/a.ts", display: "a.ts", added: 1, removed: 0 },
+              { path: "/w/bash.ts", display: "bash.ts", added: 2, removed: 0, created: true },
+            ],
+            total: 2,
+            added: 3,
+            removed: 0,
+            created: 1,
+            cwd: "/w",
+          },
+        };
+      }
+      return {};
+    });
+    render(<MessageList items={editTurn()} />);
+    // 工具调用只看到一个 a.ts；git 结果回来之后换成完整的两个文件。
+    expect(screen.getByText("已编辑 a.ts")).toBeInTheDocument();
+    expect(await screen.findByText("已编辑 2 个文件")).toBeInTheDocument();
+    expect(screen.getByText("bash.ts")).toBeInTheDocument();
+  });
+
   it("交付声明单独一张卡，与改动卡上下排", () => {
     const items: Item[] = [
       userItem(1),

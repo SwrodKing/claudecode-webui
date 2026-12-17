@@ -88,6 +88,16 @@ func (s *Server) gitRootAuthorized(w http.ResponseWriter, cwd string) bool {
 	return true
 }
 
+// gitRootAllowed 是 gitRootAuthorized 的非 HTTP 版本：轮末改动卡在拍基线/算差分
+// 时用它挡住工作区外的仓库根，判定口径与 Git 面板完全一致。
+func (s *Server) gitRootAllowed(cwd string) error {
+	root := gitctl.EnclosingRepo(cwd)
+	if root == "" || root == cwd {
+		return nil
+	}
+	return s.ensureCwdAuthorized(root)
+}
+
 func writeGitError(w http.ResponseWriter, err error) {
 	// 带上分类（认得出来时），界面才能给一句人话。原文仍然照发：认不出的错误
 	// 界面就落到原文上，那是唯一可看的线索——分类只是锦上添花，不能替代它。
