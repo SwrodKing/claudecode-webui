@@ -627,3 +627,14 @@
   返回成功**，但授权页会报「**当前组织无法使用此接入方**」——扫了也白扫。实测白名单
   认的只有 `OPEN_CLAW` / `DING_DWS_CLAW` / `HERMES` / `OPENCLAW`（归一成带下划线形式），
   其它值 `begin` 返回的 URL 里 `source=` 会被静默丢掉。**要改这个常量先确认新值在白名单里。**
+
+- **飞书的去重键与回复目标不是同一个 id**：平台重推时 `event_id` 不变（适合去重），
+  而回复接口 `/im/v1/messages/:message_id/reply` 要的是 `message_id`（`om_…`）。
+  `Inbound.EventID` 专门做去重，`Inbound.MsgID` 才用于回复与绑定 `LastMsgID`；
+  把 event_id 塞进 MsgID 会让所有回复打到不存在的消息上。
+- **适配器读循环里的 `onMsg` 必须非阻塞**：`supervisor.enqueueInbound` 立刻返回、
+  按聊天串行入队后异步执行。同步跑媒体下载（几十秒）+ 投递会让心跳 pong / QQ 与钉钉
+  ACK 来不及时，平台会判断线并重连。同一聊天串行是为了保持消息顺序与绑定的读改写。
+- **绑定查找按 `(botID, chatID)` 隔离**（`Store.FindByBotChat`）：同平台两条机器人
+  可能被拉进同一个群（chat_id 相同），全局只按 chatID 查会让靠后的机器人永远命中
+  别人的绑定、每句话都新建一条对话。

@@ -98,12 +98,13 @@ func probeStdio(ctx context.Context, srv Server) ProbeResult {
 	// 且必须持续排空，否则管道写满会把子进程卡住。
 	stderr := &limitedWriter{buf: &bytes.Buffer{}, limit: 4 << 10}
 	cmd.Stderr = stderr
+	setPgid(cmd)
 	if err := cmd.Start(); err != nil {
 		return ProbeResult{Error: err.Error()}
 	}
 	defer func() {
 		_ = stdin.Close()
-		_ = cmd.Process.Kill()
+		killGroup(cmd.Process.Pid)
 		_ = cmd.Wait()
 	}()
 

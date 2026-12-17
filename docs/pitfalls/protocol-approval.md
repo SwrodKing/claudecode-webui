@@ -189,3 +189,17 @@
 - **`session.attention` 不能交给 `applyEvent` 的 sid 分桶那套**：系统通道的 sid 是空串，
   `permission` 分支会把它写进 `perms[""]`。它自带 `id`，单独一个 case。
 
+
+- **prompt 的「置忙 / 插话标记」必须早于写 stdin**（`session.prompt`，且整段用
+  `promptMu` 串行）：写进管道后 CLI 可能立刻回帧，而读循环在另一个 goroutine。
+  反过来会撞两个竞态：① 快速 `result` 先到、当时还是 ready，`setState(ready)` 成了
+  no-op，随后 busy 覆盖 → 永久卡 busy；② 插话后 CLI 已产出内容才记序号，最终 result
+  被误判成交棒 → 同样永久 busy。写失败要回滚状态与插话标记。
+- **`setState` 的迁移与 `session.state` 广播要串行化**（`stateEmitMu`）：只靠
+  `stateMu` 保护迁移本身时，A 置 busy、B 置 ready 后可能 B 先广播 ready、A 再广播
+  busy，订阅者看到的状态与内部相反。
+- **`Close` 要等读循环退出后再清审批并广播 `closed`**：否则 Scanner 缓冲里的残留行
+  会继续 `handleLine`，在 closed 之后产出事件甚至把刚清空的审批写回；`handleLine`
+  在 `done` 关闭后也要直接返回。
+- **审批载荷保留未知字段**：`PermissionRequest.Raw` 带着原始 `request` 对象，
+  `permPayload` 把未知键原样合并进转发给前端的载荷（协议新增字段不能丢）。

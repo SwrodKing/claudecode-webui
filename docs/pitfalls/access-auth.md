@@ -70,3 +70,11 @@
 - **想只绑本机用 `CCWEB_TCP_HOST=127.0.0.1`**（默认所有网卡）；TCP 是明文 HTTP，
   跨不可信网络要加 HTTPS 反代。
 
+
+- **登录限流要挡并发 PBKDF2，也要计入错误的环境变量令牌**：每个请求跑 21 万轮
+  PBKDF2。除按来源的失败计数外，网关还有进程级并发闸（`maxConcurrentLoginChecks = 2`）；
+  只配 `CCWEB_AUTH_TOKEN`、没开端口密码时，登录页输错令牌也计入该来源失败次数，
+  以免被无限猜。
+- **反代/AI 审查补上的跨源围栏**：`Origin` 与 Host 不一致（含 WS 升级、`Origin: null`）
+  一律 403；认 `X-Forwarded-Host` 供反代改写 Host 的部署；调试通道额外要求 Host 是
+  回环地址，挡 DNS rebinding。没有 Origin 的 CLI/curl 照常放行。
