@@ -2014,9 +2014,9 @@ func TestListReportsFileModTime(t *testing.T) {
 // 正确的做法；往转录里追加一行「touch」会在用户的历史里造出一条假消息。
 func TestExtendTranscriptOnlyTouchesMtime(t *testing.T) {
 	root := t.TempDir()
-	path := filepath.Join(root, "p", "s1.jsonl")
+	path := filepath.Join(root, "p", "s1-session.jsonl")
 	writeJSONL(t, path,
-		`{"type":"user","sessionId":"s1","cwd":"/w","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"你好"}}`,
+		`{"type":"user","sessionId":"s1-session","cwd":"/w","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":"你好"}}`,
 	)
 	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	if err := os.Chtimes(path, old, old); err != nil {
@@ -2028,7 +2028,7 @@ func TestExtendTranscriptOnlyTouchesMtime(t *testing.T) {
 	}
 
 	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
-	if err := ExtendTranscript(root, "s1", now); err != nil {
+	if err := ExtendTranscript(root, "s1-session", now); err != nil {
 		t.Fatalf("ExtendTranscript: %v", err)
 	}
 
@@ -2052,7 +2052,36 @@ func TestExtendTranscriptOnlyTouchesMtime(t *testing.T) {
 // 必须回 ErrTranscriptNotFound，让网关回 404，而不是报一句「已续期」。
 func TestExtendTranscriptMissing(t *testing.T) {
 	root := t.TempDir()
-	if err := ExtendTranscript(root, "nope", time.Now()); !errors.Is(err, ErrTranscriptNotFound) {
+	if err := ExtendTranscript(root, "nope-missing", time.Now()); !errors.Is(err, ErrTranscriptNotFound) {
 		t.Fatalf("err = %v, want ErrTranscriptNotFound", err)
+	}
+}
+
+// 非法会话 id 不能拼进文件路径：续期与取标题都按「转录不存在」拒绝。
+func TestExtendAndTitleRejectInvalidSessionID(t *testing.T) {
+	root := t.TempDir()
+	if err := ExtendTranscript(root, "../../etc/passwd", time.Now()); !errors.Is(err, ErrTranscriptNotFound) {
+		t.Fatalf("ExtendTranscript 非法 id: %v", err)
+	}
+	if _, _, _, err := TitleMessages(root, "../../etc/passwd", 1<<20); !errors.Is(err, ErrTranscriptNotFound) {
+		t.Fatalf("TitleMessages 非法 id: %v", err)
+	}
+}
+
+// 后台任务通知不是用户消息：预览里不能把它当成「用户」那一栏。
+func TestLoadPreviewIgnoresTaskNotification(t *testing.T) {
+	root := t.TempDir()
+	id := "44444444-5555-6666-8777-888888888888"
+	writeJSONL(t, filepath.Join(root, "p", id+".jsonl"),
+		`{"type":"user","sessionId":"`+id+`","message":{"role":"user","content":"帮我跑一下"}}`,
+		`{"type":"user","sessionId":"`+id+`","message":{"role":"user","content":"<task-notification>\n<task-id>x</task-id>\n</task-notification>"}}`,
+		`{"type":"assistant","sessionId":"`+id+`","message":{"role":"assistant","content":[{"type":"text","text":"完成了"}]}}`,
+	)
+	p, err := LoadPreview(root, id)
+	if err != nil {
+		t.Fatalf("LoadPreview: %v", err)
+	}
+	if p.User != "帮我跑一下" {
+		t.Fatalf("User = %q，后台任务通知不该覆盖它", p.User)
 	}
 }

@@ -154,20 +154,38 @@ func (s *Server) refreshAvailable(ctx context.Context) (plugin.Result, error) {
 
 // maybeAutoRefreshAvailable 在进程里只自动尝试一次：
 // 有落盘缓存就直接用，没有才在后台补一次（首次抓目录可能要十几秒，不能阻塞请求）。
+//
+// **`pluginJob` 非空时不要动它**：那格装的是最近一次用户动作（安装/更新/刷新）
+// 的结果，自动刷新若在它结束后再起一个 `startPluginJob("refresh")`，会把刚完成
+// 的安装结果顶掉——前端轮询只看得到刷新任务的成败（`TestPluginJobFailureReported`
+// 曾因此偶发失败）。自动刷新只在「从未有过任务」时沿用这个展示槽位。
 func (s *Server) maybeAutoRefreshAvailable() {
 	s.pluginMu.Lock()
 	if s.pluginAutoTried {
 		s.pluginMu.Unlock()
 		return
 	}
-	s.pluginAutoTried = true
 	empty := len(s.pluginAvail) == 0
-	busy := s.pluginJob != nil && s.pluginJob.Phase == pluginJobRunning
+	busy := s.pluginJob != nil
 	s.pluginMu.Unlock()
 
 	if !empty || busy {
+		// 有任务在跑或刚有结果：不标记 tried；等这条任务清掉之后（或下次打开页面）
+		// 再看要不要自动补。已有缓存时直接标 tried。
+		if !empty {
+			s.pluginMu.Lock()
+			s.pluginAutoTried = true
+			s.pluginMu.Unlock()
+		}
 		return
 	}
+	s.pluginMu.Lock()
+	if s.pluginAutoTried {
+		s.pluginMu.Unlock()
+		return
+	}
+	s.pluginAutoTried = true
+	s.pluginMu.Unlock()
 	// 失败也要留下痕迹（job 里能看到原因），但不要自动重试：离线环境下每次进页面
 	// 都白等一轮没有意义，用户点「刷新可用插件」才会重来。
 	if _, err := s.startPluginJob("refresh", "", s.refreshAvailable); err != nil && err != errPluginBusy {

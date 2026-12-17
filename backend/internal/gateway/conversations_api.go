@@ -817,15 +817,20 @@ type lostTranscriptEntry struct {
 // 这一页是清理页，且界面上标明「转录已被清理」：留着这些记录只会让侧栏与历史页
 // 塞满点不开的行（实测 160 条有标题的空壳 + 134 条已删除墓碑）。
 // 「想看到名字」在这里就能看到——不必靠一条点不开的侧栏行。
-func (s *Server) lostTranscriptConversations() []lostTranscriptEntry {
+func (s *Server) lostTranscriptConversations() ([]lostTranscriptEntry, error) {
 	if s.d.Conversations == nil {
-		return nil
+		return nil, nil
 	}
 	haveTranscript := make(map[string]bool)
-	if hist, err := history.List(s.d.HistoryDir); err == nil {
-		for _, h := range hist {
-			haveTranscript[h.ID] = true
-		}
+	// 读转录列表失败时必须把错误交出去：当成「一份转录都没有」会把全部记录
+	// 列成残骸，用户点一次「全部清理」就批量删掉元数据。临时目录权限/挂载异常
+	// 是这条路径最可能撞到的真实故障。
+	hist, err := history.List(s.d.HistoryDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range hist {
+		haveTranscript[h.ID] = true
 	}
 	var out []lostTranscriptEntry
 	for _, rec := range s.d.Conversations.List() {
@@ -859,12 +864,17 @@ func (s *Server) lostTranscriptConversations() []lostTranscriptEntry {
 		}
 		return out[i].ID < out[j].ID
 	})
-	return out
+	return out, nil
 }
 
 // handleListLostConversations 列出「记录在、转录已被清理掉」的空壳记录。
 func (s *Server) handleListLostConversations(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, map[string]any{"lost": s.lostTranscriptConversations()})
+	lost, err := s.lostTranscriptConversations()
+	if err != nil {
+		writeErr(w, "读取转录列表失败，暂时无法判断哪些记录丢失: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"lost": lost})
 }
 
 type purgeLostReq struct {
@@ -896,7 +906,11 @@ func (s *Server) handlePurgeLostConversations(w http.ResponseWriter, r *http.Req
 		return
 	}
 	// 现算一遍当时的残骸清单，请求里给的 ids 只是「在这份里挑哪些」。
-	current := s.lostTranscriptConversations()
+	current, err := s.lostTranscriptConversations()
+	if err != nil {
+		writeErr(w, "读取转录列表失败，已拒绝清理: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	byID := make(map[string]lostTranscriptEntry, len(current))
 	for _, e := range current {
 		byID[e.ID] = e
@@ -923,10 +937,22 @@ func (s *Server) handlePurgeLostConversations(w http.ResponseWriter, r *http.Req
 		if !ok {
 			continue
 		}
+		// 进程可能刚被别的设备 --resume / StartFresh 拉起来（转录还在写、磁盘上
+		// 暂时没有文件）：活着的进程说明这条记录不是残骸，跳过。
+		if _, live := s.d.Manager.Get(id); live {
+			failed = append(failed, map[string]string{"id": id, "error": "这条对话的进程正在运行，已跳过"})
+			continue
+		}
 		// **先确认磁盘上真的没有转录**，再删记录。这是本入口全部的免责条件：
 		// 列表算完到这一行之间，别的设备仍可能刚把它写出来（`history.List` 有
 		// mtime 缓存，一次请求内的两次读也可能隔着一轮 --resume）。
-		if history.TranscriptExists(s.d.HistoryDir, id) {
+		// 读目录出错时按「不能确认」处理（拒绝删除），不能当成「不存在」。
+		has, checkErr := history.TranscriptExistsChecked(s.d.HistoryDir, id)
+		if checkErr != nil {
+			failed = append(failed, map[string]string{"id": id, "error": "无法确认转录状态，已跳过: " + checkErr.Error()})
+			continue
+		}
+		if has {
 			failed = append(failed, map[string]string{"id": id, "error": "转录文件又出现了，已跳过"})
 			continue
 		}

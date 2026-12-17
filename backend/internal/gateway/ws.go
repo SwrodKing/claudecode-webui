@@ -775,6 +775,17 @@ func (s *Server) decodeAttachments(sessionID string, in []wireAttachment) ([]pro
 				att.Size = int64(len(data))
 			}
 			att.Path = s.readableAttachmentPathByID(sessionID, meta)
+			// 没有可读路径（聊天模式没有文件工具 / Pin 失败）时 `UserMessageWith`
+			// 会退回内联——那就必须把字节取回来，否则内联的是空内容（文本变空
+			// `<file>`、PDF 变空 document）。路径存在时保持不读，省内存。
+			if att.Path == "" && att.Data == nil {
+				data, err := s.d.Attachments.Get(id)
+				if err != nil {
+					return nil, fmt.Errorf("附件 %s 的字节读取失败: %w", meta.Name, err)
+				}
+				att.Data = data
+				att.Size = int64(len(data))
+			}
 			out = append(out, att)
 			continue
 		}

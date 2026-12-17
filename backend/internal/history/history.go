@@ -503,6 +503,9 @@ func summarize(path, project string) Session {
 // （custom-title 优先于 ai-title）；非空表示这条对话已经有权威标题，自动标题
 // 不应再覆盖它。
 func TitleMessages(projectsDir, id string, budget int) ([]string, string, bool, error) {
+	if !validSessionID(id) {
+		return nil, "", false, ErrTranscriptNotFound
+	}
 	path, err := findTranscript(projectsDir, id)
 	if err != nil {
 		return nil, "", false, err
@@ -2488,6 +2491,21 @@ func TranscriptExists(projectsDir, id string) bool {
 	return err == nil
 }
 
+// TranscriptExistsChecked 同 TranscriptExists，但把「读目录失败」如实返回。
+//
+// 清理类入口必须用这一版：把权限/挂载异常当成「转录不存在」，会差一点删掉
+// 本不该删的对话记录。
+func TranscriptExistsChecked(projectsDir, id string) (bool, error) {
+	_, err := TranscriptPath(projectsDir, id)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, ErrTranscriptNotFound) {
+		return false, nil
+	}
+	return false, err
+}
+
 // ExtendTranscript 把某份转录的**文件 mtime** 推到 now（等于给它续一次保留期）。
 //
 // 为什么是 mtime：claude 的清理 sweep（`cleanupPeriodDays`）按转录文件的 mtime
@@ -2503,6 +2521,9 @@ func TranscriptExists(projectsDir, id string) bool {
 // 转录不存在时返回 `ErrTranscriptNotFound`（调用方据此回 404，而不是报成功）：
 // 没有文件可续期的条目（空对话 / 已被清理掉的空壳）不该显示成「已续期」。
 func ExtendTranscript(projectsDir, id string, now time.Time) error {
+	if !validSessionID(id) {
+		return ErrTranscriptNotFound
+	}
 	path, err := findTranscript(projectsDir, id)
 	if err != nil {
 		return err
@@ -2592,7 +2613,10 @@ func cloneLines(src, dst, oldID, newID string, atSeq int) error {
 	limit := 0
 	if atSeq > 0 {
 		limit = atSeq
-		copied = make([][]byte, 0, limit)
+		// 不按 `limit` 预分配：`atSeq` 是请求里给的物理行号，一份正常转录也就
+		// 几万行；传 `1e9` 时 `make([][]byte, 0, 1e9)` 会直接申请几十 GB 内存。
+		// 按需 append 即可。
+		copied = make([][]byte, 0, min(limit, 1024))
 	}
 	written := 0
 	for {

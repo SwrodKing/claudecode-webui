@@ -189,3 +189,47 @@ func TestLoadAnswerText(t *testing.T) {
 		t.Fatalf("text = %q", text)
 	}
 }
+
+// 后台任务通知是 CLI 写的合成 user 行，不是用户又发了一句：不能清空已收集的回答。
+func TestLoadAnswerAfterIgnoresTaskNotification(t *testing.T) {
+	dir := t.TempDir()
+	id := "22222222-3333-4444-8555-666666666666"
+	writeAnswerTranscript(t, dir, id, []map[string]any{
+		userRow("跑一下后台任务"),
+		assistantRow("我先查一下。"),
+		userRow("<task-notification>\n<task-id>x</task-id>\n</task-notification>"),
+		assistantRow("根分区用了 92%。"),
+	})
+	tail, err := LoadAnswerAfter(dir, id, 0)
+	if err != nil {
+		t.Fatalf("LoadAnswerAfter: %v", err)
+	}
+	if !strings.Contains(tail.Text, "我先查一下") || !strings.Contains(tail.Text, "根分区用了 92%") {
+		t.Fatalf("后台任务通知把回答清掉了: %q", tail.Text)
+	}
+}
+
+// 单行超限只丢那一行，不能让整份答案永久读不出来（旧实现用 bufio.Scanner，
+// 一条带大 base64 的行就会让 ErrTooLong 一直失败）。
+func TestLoadAnswerAfterSkipsOverlongLine(t *testing.T) {
+	dir := t.TempDir()
+	id := "33333333-4444-5555-8666-777777777777"
+	projectDir := filepath.Join(dir, "-w-proj")
+	if err := os.MkdirAll(projectDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	huge := strings.Repeat("x", 17<<20)
+	body := `{"type":"user","message":{"role":"user","content":"问"}}` + "\n" +
+		`{"type":"assistant","message":{"role":"assistant","content":"` + huge + `"}}` + "\n" +
+		`{"type":"assistant","message":{"role":"assistant","content":"答"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(projectDir, id+".jsonl"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tail, err := LoadAnswerAfter(dir, id, 0)
+	if err != nil {
+		t.Fatalf("LoadAnswerAfter: %v", err)
+	}
+	if tail.Text != "答" {
+		t.Fatalf("text = %q，want 答", tail.Text)
+	}
+}

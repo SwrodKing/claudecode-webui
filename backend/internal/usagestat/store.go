@@ -535,8 +535,12 @@ func (s *Store) Query(opts RangeOptions) []HourBucket {
 	toKey := BucketKey(opts.To)
 	var out []HourBucket
 	for _, day := range dayRange(opts.From, opts.To) {
+		// 必须拷一份再解锁：`s.dirty[day]` 里的嵌套 map 会被并发的 addUsage
+		// 原地写（扫描循环与 /api/usage 同时跑）。只取引用就解锁的话，下面的
+		// 遍历会撞上 map 写 → 触发 Go 的 concurrent map iteration and map write，
+		// 整个常驻进程直接退出。
 		s.mu.RLock()
-		pending := s.dirty[day]
+		pending := copyBuckets(s.dirty[day])
 		s.mu.RUnlock()
 		merged := s.readDay(day)
 		// 还没 flush 的桶也要算进去，否则刚扫完的一轮在界面上是空的。

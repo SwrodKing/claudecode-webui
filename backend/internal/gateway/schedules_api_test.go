@@ -830,3 +830,29 @@ func TestScheduleConversationTargetKeepsBoundConversationEditable(t *testing.T) 
 		t.Fatalf("只改名字不该被拦下: %d %s", rec.Code, rec.Body.String())
 	}
 }
+
+// PATCH 带 settings 时必须真的写回：以前闭包漏了 t.Settings，接口回 200 但任务
+// 继续按旧模型 / 旧权限档位跑。
+func TestSchedulePatchUpdatesSettings(t *testing.T) {
+	f := newSchedServer(t)
+	task := f.createTask(t, map[string]any{
+		"settings": map[string]any{"provider": "p1", "model": "m-small", "permission_mode": "readOnly"},
+	})
+	before, _ := f.store.Get(task.ID)
+	rec := f.patch(t, map[string]any{
+		"id":        task.ID,
+		"name":      before.Name,
+		"prompt":    before.Prompt,
+		"workspace": before.Workspace,
+		"target":    before.Target,
+		"rule":      before.Rule,
+		"settings":  map[string]any{"provider": "p1", "model": "m-big", "permission_mode": "workspaceEdit"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("修改 code = %d: %s", rec.Code, rec.Body.String())
+	}
+	got, _ := f.store.Get(task.ID)
+	if got.Settings.Model != "m-big" || got.Settings.PermissionMode != "workspaceEdit" {
+		t.Fatalf("settings 没写回: %+v", got.Settings)
+	}
+}

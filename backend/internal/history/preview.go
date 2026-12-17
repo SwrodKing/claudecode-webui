@@ -89,7 +89,7 @@ func LoadPreview(projectsDir, id string) (Preview, error) {
 			// 附图注解（`[Image: …]`）同理：转录里它通常带 isMeta 已被挡掉，
 			// 但实时流上的同一帧没有 isMeta（见 history.isImageAnnotation），
 			// 把它当 preview 会让列表里那一行显示成一段英文坐标系说明。
-			if text == "" || isLocalCommandEcho(text) || isInterruptMarker(text) || isImageAnnotation(text) {
+			if text == "" || isLocalCommandEcho(text) || isInterruptMarker(text) || isImageAnnotation(text) || isTaskNotification(text) {
 				continue
 			}
 			out.User = truncate(text, previewUserMax)

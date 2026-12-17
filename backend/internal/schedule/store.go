@@ -385,11 +385,15 @@ func (s *Store) RekeyConversation(oldID, newID string) int {
 		return 0
 	}
 	changed := 0
+	// 记下改过的下标：回滚只撤本次改动的那些，不能把原本就指向 newID 的任务
+	// 也一并改回 oldID。
+	touched := make([]int, 0, 4)
 	for i := range s.data.Tasks {
 		if s.data.Tasks[i].Target.ConversationID != oldID {
 			continue
 		}
 		s.data.Tasks[i].Target.ConversationID = newID
+		touched = append(touched, i)
 		changed++
 	}
 	if changed == 0 {
@@ -397,10 +401,8 @@ func (s *Store) RekeyConversation(oldID, newID string) int {
 	}
 	// 落盘失败就把改动撤回来，否则界面显示成功、重启后又是旧 id。
 	if err := s.save(); err != nil {
-		for i := range s.data.Tasks {
-			if s.data.Tasks[i].Target.ConversationID == newID {
-				s.data.Tasks[i].Target.ConversationID = oldID
-			}
+		for _, i := range touched {
+			s.data.Tasks[i].Target.ConversationID = oldID
 		}
 		return 0
 	}
@@ -446,8 +448,12 @@ func (s *Store) Delete(id string) (Task, error) {
 			continue
 		}
 		removed := s.data.Tasks[i].Clone()
+		prev := append([]Task(nil), s.data.Tasks...)
 		s.data.Tasks = append(s.data.Tasks[:i], s.data.Tasks[i+1:]...)
 		if err := s.save(); err != nil {
+			// 写盘失败就把内存恢复原样：否则界面看不到这条任务、下一次写盘还会
+			// 把删除永久落下去（Create / Update 同一条回滚约定）。
+			s.data.Tasks = prev
 			return Task{}, err
 		}
 		return removed, nil

@@ -29,7 +29,7 @@ func TestTitleMessagesFiltersInjectedRows(t *testing.T) {
 		`{"type":"ai-title","aiTitle":"AI 名字"}`,
 		`{"type":"custom-title","customTitle":"CLI 名字"}`,
 	}
-	path := filepath.Join(project, "id.jsonl")
+	path := filepath.Join(project, "session-id.jsonl")
 	body := ""
 	for _, line := range lines {
 		body += line + "\n"
@@ -38,7 +38,7 @@ func TestTitleMessagesFiltersInjectedRows(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, cliTitle, truncated, err := TitleMessages(dir, "id", 1<<20)
+	got, cliTitle, truncated, err := TitleMessages(dir, "session-id", 1<<20)
 	if err != nil {
 		t.Fatalf("TitleMessages: %v", err)
 	}
@@ -62,11 +62,11 @@ func TestTitleMessagesBudget(t *testing.T) {
 	}
 	body := `{"type":"user","message":{"role":"user","content":"12345"}}` + "\n" +
 		`{"type":"user","message":{"role":"user","content":"67890"}}` + "\n"
-	if err := os.WriteFile(filepath.Join(project, "id.jsonl"), []byte(body), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(project, "session-id.jsonl"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	got, _, truncated, err := TitleMessages(dir, "id", 5)
+	got, _, truncated, err := TitleMessages(dir, "session-id", 5)
 	if err != nil {
 		t.Fatalf("TitleMessages: %v", err)
 	}
@@ -92,10 +92,10 @@ func TestGoalCommandRowRestoresAsTitle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeJSONL(t, filepath.Join(root, "p", "goal.jsonl"),
+	writeJSONL(t, filepath.Join(root, "p", "goal-session.jsonl"),
 		`{"type":"attachment","attachment":{"type":"goal_status","met":false,"sentinel":true,"condition":"找1篇新闻"}}`,
-		`{"type":"user","cwd":"/tmp/w","sessionId":"goal","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":`+string(goalJSON)+`}}`,
-		`{"type":"assistant","cwd":"/tmp/w","sessionId":"goal","timestamp":"2026-01-01T00:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"好的"}]}}`,
+		`{"type":"user","cwd":"/tmp/w","sessionId":"goal-session","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":`+string(goalJSON)+`}}`,
+		`{"type":"assistant","cwd":"/tmp/w","sessionId":"goal-session","timestamp":"2026-01-01T00:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"好的"}]}}`,
 	)
 	got, err := List(root)
 	if err != nil {
@@ -112,7 +112,7 @@ func TestGoalCommandRowRestoresAsTitle(t *testing.T) {
 		t.Fatalf("消息数应为 2，实际 %d", got[0].Messages)
 	}
 
-	msgs, _, _, err := TitleMessages(root, "goal", 1<<20)
+	msgs, _, _, err := TitleMessages(root, "goal-session", 1<<20)
 	if err != nil {
 		t.Fatalf("TitleMessages: %v", err)
 	}

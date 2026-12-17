@@ -87,7 +87,12 @@ func (r *Runner) Tick(ctx context.Context) int {
 		if t.LastDeliveredAt != nil && now.Sub(*t.LastDeliveredAt) < r.gap {
 			continue
 		}
-		if err := r.deliverOne(ctx, t, *t.NextRun, true); err != nil {
+		err := r.deliverOne(ctx, t, *t.NextRun, true)
+		if errors.Is(err, ErrTooSoon) {
+			// 与并发的「立即执行」撞上了：对方刚投过，这一轮跳过即可。
+			continue
+		}
+		if err != nil {
 			r.logf("投递失败（任务 %s）: %v", t.ID, err)
 			continue
 		}
@@ -100,22 +105,25 @@ func (r *Runner) Tick(ctx context.Context) int {
 //
 // 刚投过（小于最小间隔）时返回 ErrTooSoon——界面上那颗按钮据此置灰。
 func (r *Runner) RunNow(ctx context.Context, id string) error {
-	t, ok := r.store.Get(id)
-	if !ok {
-		return ErrNotFound
-	}
-	now := r.now()
-	if t.LastDeliveredAt != nil && now.Sub(*t.LastDeliveredAt) < r.gap {
-		return ErrTooSoon
-	}
-	return r.deliverOne(ctx, t, now, false)
+	return r.deliverOne(ctx, Task{ID: id}, r.now(), false)
 }
 
 // deliverOne 投递并把结果写回任务。advance 为 true 时推进下一次计划时间。
+//
+// 最小间隔检查与投递都在 `r.mu` 内、并重读一次任务：两个并发的「立即执行」
+// （或 Tick 与 RunNow）不能都拿锁外读到的旧 `LastDeliveredAt` 各投一次。
 func (r *Runner) deliverOne(ctx context.Context, t Task, fire time.Time, advance bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	cur, ok := r.store.Get(t.ID)
+	if !ok {
+		return ErrNotFound
+	}
+	if cur.LastDeliveredAt != nil && r.now().Sub(*cur.LastDeliveredAt) < r.gap {
+		return ErrTooSoon
+	}
+	t = cur
 	convID, err := r.deliver(ctx, t, fire)
 	_, updateErr := r.store.UpdateRun(t.ID, func(x *Task) error {
 		now := r.now()

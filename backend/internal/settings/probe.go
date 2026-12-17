@@ -284,7 +284,9 @@ func VerifyModel(ctx context.Context, p Provider, model string) ProbeResult {
 		"messages":   []map[string]any{{"role": "user", "content": "ping"}},
 	})
 	start := time.Now()
-	client := &http.Client{Timeout: ProbeTimeout}
+	// 与 Probe / FetchModels 同一条路：配了代理就要走代理（直连会让「探测可用、
+	// 验证失败」或把请求绕过代理发出去）。
+	client := proxyClient()
 	status, body, _, err := doAuth(ctx, client, http.MethodPost, p.ChatBaseURL()+"/v1/messages", p, payload)
 	res.Status = status
 	res.LatencyMs = time.Since(start).Milliseconds()

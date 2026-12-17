@@ -263,6 +263,10 @@ func (s *Server) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		t.Workspace = updated.Workspace
 		t.Rule = updated.Rule
 		t.NextRun = updated.NextRun
+		// 设置也必须写回：`buildSchedule` 已经算好整份替换（含「清空」与
+		// 「指定对话时清掉设置」），漏了这一行就是接口回 200、任务却继续按
+		// 旧权限 / 旧模型跑。
+		t.Settings = updated.Settings
 		// 改了规则就重新激活：已结束的任务说明旧规则跑完了，新规则要能跑。
 		if t.Status == schedule.StatusEnded {
 			t.Status = schedule.StatusActive

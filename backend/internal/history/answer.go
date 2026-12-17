@@ -10,7 +10,6 @@
 package history
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"os"
@@ -46,21 +45,21 @@ func LoadAnswerAfter(projectsDir, id string, afterLine int) (AnswerTail, error) 
 	}
 	defer f.Close()
 
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64<<10), 16<<20)
+	// 用与回放/摘要同一套 scanLines：单行超限（带 base64 的 tool_result 实测能到
+	// 几 MB）时只丢那一行、继续读后面，而不是像 Scanner 那样整次失败。
+	// 游标 `line` 是本函数自己数的行号（同一次解析内一致）。
 	var (
 		line    int
 		blocks  []string
 		started bool
 	)
-	for sc.Scan() {
+	err = scanLines(f, 16<<20, func(row []byte) bool {
 		line++
 		if line <= afterLine {
-			continue
+			return true
 		}
-		row := sc.Bytes()
 		if len(row) == 0 {
-			continue
+			return true
 		}
 		var l struct {
 			Type                      string `json:"type"`
@@ -75,33 +74,34 @@ func LoadAnswerAfter(projectsDir, id string, afterLine int) (AnswerTail, error) 
 			} `json:"message"`
 		}
 		if err := json.Unmarshal(row, &l); err != nil {
-			continue
+			return true
 		}
 		if l.IsSidechain || l.IsMeta || isInjectedUserRow(l.IsCompactSummary, l.IsVisibleInTranscriptOnly) {
-			continue
+			return true
 		}
 		switch l.Type {
 		case "user":
 			// 用户又发了一句 = 新一轮开始；上一轮的正文不再需要（这里只取最近一轮）。
 			text := extractText(l.Message.Content)
-			if text == "" || isLocalCommandEcho(text) || isInterruptMarker(text) || isImageAnnotation(text) {
-				continue
+			if text == "" || isLocalCommandEcho(text) || isInterruptMarker(text) || isImageAnnotation(text) || isTaskNotification(text) {
+				return true
 			}
 			blocks = nil
 			started = false
 		case "assistant":
 			if isSyntheticEmptyReply(l.Message.Model, l.Message.Content) {
-				continue
+				return true
 			}
 			text := strings.TrimSpace(extractText(l.Message.Content))
 			if text == "" {
-				continue
+				return true
 			}
 			started = true
 			blocks = append(blocks, text)
 		}
-	}
-	if err := sc.Err(); err != nil {
+		return true
+	})
+	if err != nil {
 		return AnswerTail{}, err
 	}
 	text := strings.Join(blocks, "\n\n")

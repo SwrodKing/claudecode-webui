@@ -1951,3 +1951,31 @@ func TestCloseUnixMakesListenAndServeExitCleanly(t *testing.T) {
 		t.Fatal("CloseUnix 之后 ListenAndServe 未返回")
 	}
 }
+
+// 聊天模式下引用形态（流式上传）的附件也必须带回字节：没有可读路径时
+// `protocol.UserMessageWith` 会走内联，字节为空就等于把附件发成了空内容。
+func TestDecodeAttachmentsChat模式引用形态取回字节(t *testing.T) {
+	srv, mgr := newTestServer(t, "")
+	srv.d.Attachments = attachstore.New(t.TempDir(), 0)
+	mgr.listed = []manager.Info{{ID: "sid-1", Cwd: srv.d.ProjectsRoot, State: "ready", Mode: manager.ModeChat}}
+	body := []byte("hello text")
+	id, _, err := srv.d.Attachments.PutStream("s1", "a.txt", "text/plain", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("PutStream: %v", err)
+	}
+	atts, err := srv.decodeAttachments("sid-1", []wireAttachment{
+		{Name: "a.txt", MediaType: "text/plain", ID: id},
+	})
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(atts) != 1 {
+		t.Fatalf("atts = %+v", atts)
+	}
+	if atts[0].Path != "" {
+		t.Fatalf("聊天模式不该建路径: %q", atts[0].Path)
+	}
+	if string(atts[0].Data) != "hello text" {
+		t.Fatalf("内联字节为空: %q", string(atts[0].Data))
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -369,5 +370,59 @@ func TestRunnerRunNow(t *testing.T) {
 	}
 	if err := r.RunNow(context.Background(), "不存在的 id"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("未知 id 应当 ErrNotFound，得到 %v", err)
+	}
+}
+
+// 并发的两次「立即执行」只能投递一次：最小间隔检查与投递必须在同一把锁内。
+func TestRunNowConcurrentOnlyOnce(t *testing.T) {
+	st := newTestStore(t)
+	base := time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC)
+	next := base.Add(2 * time.Hour)
+	task, err := st.Create(Task{
+		Name:    "并发",
+		Prompt:  "只投一次",
+		Target:  Target{Kind: TargetNewEach},
+		Rule:    Rule{Kind: KindHours, Interval: 4},
+		NextRun: &next,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	release := make(chan struct{})
+	r := NewRunner(st, func(context.Context, Task, time.Time) (string, error) {
+		calls.Add(1)
+		<-release
+		return "conv-1", nil
+	}, nil)
+	r.now = func() time.Time { return base }
+
+	errc := make(chan error, 2)
+	go func() { errc <- r.RunNow(context.Background(), task.ID) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for calls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	go func() { errc <- r.RunNow(context.Background(), task.ID) }()
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+
+	errs := []error{<-errc, <-errc}
+	okCount, tooSoon := 0, 0
+	for _, e := range errs {
+		switch {
+		case e == nil:
+			okCount++
+		case errors.Is(e, ErrTooSoon):
+			tooSoon++
+		default:
+			t.Fatalf("unexpected error: %v", e)
+		}
+	}
+	if okCount != 1 || tooSoon != 1 {
+		t.Fatalf("ok=%d tooSoon=%d, want 1/1", okCount, tooSoon)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("deliver 调用 %d 次, want 1", calls.Load())
 	}
 }

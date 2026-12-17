@@ -13,6 +13,22 @@ import (
 	"time"
 )
 
+// countingReader 统计底层 Reader 实际吐出的字节数。
+//
+// 给续读 offset 记账用：scanLines 会丢弃超长行、裁 CRLF，回调拿到的长度不是
+// 文件里的真实字节数；这里数的是从文件读出来的原始字节，与下一次 `Seek(offset)`
+// 的坐标系一致。
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
 // scanLines 逐行读取并回调 fn；fn 返回 false 时停止。
 //
 // 与 history.scanLines 同一套行为（单行超过 limit 只丢这一行、继续读后面），
@@ -247,9 +263,12 @@ func (s *Store) scanFile(path string) (int, bool, error) {
 
 	lastID := prog.LastMessageID
 	count := 0
-	var read int64
-	_ = scanLines(io.LimitReader(f, info.Size()-offset), maxLineBytes, func(line []byte) bool {
-		read += int64(len(line)) + 1
+	// offset 必须按**实际消费的字节**记账，不能在回调里拼 `len(line)+1`：
+	// 超长被丢弃的行不回调、CRLF 行 TrimRight 会多剥一个字节、EOF 无换行行
+	// 多算 1 字节——任何一处偏差都会让下一次续读从行中间开始，重复计入后面的
+	// assistant 行（或跳过下一行行首）。
+	consumed := &countingReader{r: io.LimitReader(f, info.Size()-offset)}
+	_ = scanLines(consumed, maxLineBytes, func(line []byte) bool {
 		// 粗筛：绝大多数行是 user / attachment / api-request，整行解码不便宜。
 		if !bytes.Contains(line, []byte(`"assistant"`)) || !bytes.Contains(line, []byte(`"usage"`)) {
 			return true
@@ -295,7 +314,7 @@ func (s *Store) scanFile(path string) (int, bool, error) {
 		return true
 	})
 
-	prog.Offset = offset + read
+	prog.Offset = offset + consumed.n
 	prog.Size = info.Size()
 	prog.ModTime = info.ModTime().UnixNano()
 	prog.Inode = inode

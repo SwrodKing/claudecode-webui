@@ -493,3 +493,42 @@ func TestPagingCountsOnlyVisibleTurns(t *testing.T) {
 		t.Fatal("前面还有第 0 轮，应当报 MoreBefore")
 	}
 }
+
+// 被过滤的行同样消耗回放序号：按轮裁剪后 FirstSeq 必须取新首行的真实序号，
+// 不能拿「原 firstSeq + 丢掉的行数」硬加（那样会少算被过滤行留下的空洞）。
+func TestFirstSeqAfterTrimSkipsFilteredGaps(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "proj")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id := "dddd1111-2222-4333-8444-555555555555"
+	lines := []string{}
+	for i := 0; i < 4; i++ {
+		// 每轮之前放一条被回放过滤的记账行：它消耗 seq 但不进窗口。
+		lines = append(lines, `{"type":"api-request-route","sessionId":"`+id+`"}`)
+		lines = append(lines,
+			fmt.Sprintf(`{"type":"user","sessionId":"%s","timestamp":"2026-01-01T00:0%d:00Z","uuid":"u-%d","message":{"role":"user","content":"第 %d 问"}}`, id, i, i, i),
+			fmt.Sprintf(`{"type":"assistant","sessionId":"%s","timestamp":"2026-01-01T00:0%d:01Z","uuid":"a-%d","message":{"role":"assistant","content":[{"type":"text","text":"答 %d"}]}}`, id, i, i, i),
+		)
+	}
+	if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := LoadTranscriptPage(root, id, ScanOptions{PageTurns: 2})
+	if err != nil {
+		t.Fatalf("LoadTranscriptPage: %v", err)
+	}
+	// 12 行物理行：每轮前 1 条过滤行 + 2 条可回放行（seq 0..11）。
+	// 窗口保留第 3、4 轮（4 条可回放行），窗口首行是第 3 轮的 user 行，
+	// 它在整份回放序列里的序号是 7（前面有 6 条过滤/前两轮行 + 本轮过滤行）。
+	if len(tr.Lines) != 4 {
+		t.Fatalf("窗口 %d 行，期望 4", len(tr.Lines))
+	}
+	if tr.FirstSeq != 7 {
+		t.Fatalf("FirstSeq = %d，期望 7（被过滤行也占序号）", tr.FirstSeq)
+	}
+	if len(tr.Turns) < 3 || tr.Turns[2].Seq-tr.FirstSeq != 0 {
+		t.Fatalf("第 3 轮 Seq - FirstSeq 应为 0，Turns=%+v FirstSeq=%d", tr.Turns, tr.FirstSeq)
+	}
+}

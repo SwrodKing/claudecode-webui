@@ -40,6 +40,12 @@ type ScanOptions struct {
 type window struct {
 	lines []json.RawMessage
 	rows  []int
+	// seqs 与 lines 逐项对应：每行在整份回放序列里的序号。
+	//
+	// 不能假设窗口里相邻行的序号连续——被回放过滤掉的行（`api-request-route` /
+	// `queue-operation` / `isMeta` 等）同样消耗 `seqOf()` 却不进窗口。裁剪后
+	// `firstSeq` 必须取新首行的真实序号，而不是「旧值 + 丢掉的条数」（会偏小）。
+	seqs []int
 
 	// opts 是本次扫描的窗口参数（零值 = 整份）。
 	opts ScanOptions
@@ -113,6 +119,7 @@ func (w *window) push(line []byte, row, seq int) {
 	copied := append(json.RawMessage(nil), line...)
 	w.lines = append(w.lines, copied)
 	w.rows = append(w.rows, row)
+	w.seqs = append(w.seqs, seq)
 	w.bytes += len(copied)
 	w.trimTurns()
 	w.trimLimit()
@@ -169,14 +176,21 @@ func (w *window) dropFront(n int) {
 	for i := 0; i < n; i++ {
 		w.bytes -= len(w.lines[i])
 	}
+	// 新首行的真实序号：窗口里的行可能隔着被过滤掉的行，序号有空洞，不能用
+	// `firstSeq += n`（会让 `TurnOutline.Seq - FirstSeq` 整体偏移）。
+	newFirst := w.firstSeq + n
+	if n < len(w.seqs) {
+		newFirst = w.seqs[n]
+	} else if len(w.seqs) > 0 {
+		newFirst = w.seqs[len(w.seqs)-1] + 1
+	}
 	w.lines = w.lines[n:]
 	w.rows = w.rows[n:]
+	w.seqs = w.seqs[n:]
 	for i := range w.turnStarts {
 		w.turnStarts[i] -= n
 	}
-	// 丢掉的那 n 行在整份序列里序号连续，`firstSeq` 直接加 n（窗口里每一行都来自
-	// 整份序列，序号无空洞）。
-	w.firstSeq += n
+	w.firstSeq = newFirst
 }
 
 // result 把窗口装进 `Transcript`。

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -583,5 +584,76 @@ func TestEarliestDayIgnoresJunk(t *testing.T) {
 	}
 	if got := st.EarliestDay(); got != "20260301" {
 		t.Fatalf("earliest = %q, want 20260301", got)
+	}
+}
+
+// Query 与 addUsage 并发：以前 Query 只取 `s.dirty[day]` 引用就解锁，扫描循环
+// 并发写同一批嵌套 map 会触发 fatal error（concurrent map iteration and map write）。
+// 用 -race 跑本用例能稳定复现旧实现的问题。
+func TestQueryConcurrentWithAddUsage(t *testing.T) {
+	st := newStore(t)
+	now := time.Now().UTC()
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			st.addUsage(now, "m", Usage{In: 1, Requests: 1})
+		}
+	}()
+	for i := 0; i < 200; i++ {
+		_ = st.Query(RangeOptions{From: now.Add(-24 * time.Hour), To: now.Add(time.Hour)})
+	}
+	close(stop)
+	wg.Wait()
+}
+
+// 续读 offset 必须按文件真实字节推进：CRLF 行、没有尾换行的末行都不能让它
+// 落进行中间（否则下一次扫描重复计入后续 assistant 行）。
+func TestScanOffsetHandlesCRLFAndNoTrailingNewline(t *testing.T) {
+	dir := t.TempDir()
+	projectDir := filepath.Join(dir, "proj")
+	if err := os.MkdirAll(projectDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	user := `{"type":"user","timestamp":"2026-03-01T10:00:00.000Z","message":{"role":"user","content":"q"}}`
+	a1 := `{"type":"assistant","timestamp":"2026-03-01T10:01:00.000Z","message":{"id":"m1","model":"m-a","usage":{"input_tokens":10,"output_tokens":1}}}`
+	a2 := `{"type":"assistant","timestamp":"2026-03-01T10:02:00.000Z","message":{"id":"m2","model":"m-a","usage":{"input_tokens":20,"output_tokens":2}}}`
+	// 第一行 CRLF、末行没有换行符。
+	body := user + "\r\n" + a1 + "\n" + a2
+	path := filepath.Join(projectDir, "sid1.jsonl")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := newStore(t)
+	res, err := st.Scan(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Messages != 2 {
+		t.Fatalf("首次扫描 messages = %d, want 2", res.Messages)
+	}
+	if got := st.progressForTest(path).Offset; got != int64(len(body)) {
+		t.Fatalf("offset = %d, want %d（文件真实字节数）", got, len(body))
+	}
+	res2, err := st.Scan(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Scanned != 0 || res2.Messages != 0 {
+		t.Fatalf("文件没变却又扫了一遍: %+v", res2)
+	}
+	got := st.SumByModel(RangeOptions{
+		From: time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC),
+		To:   time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC),
+	})
+	if len(got) != 1 || got[0].Usage.Requests != 2 {
+		t.Fatalf("用量不对: %+v", got)
 	}
 }
