@@ -38,6 +38,13 @@ var ErrTooMany = errors.New("manager: 常驻会话数已达上限，请先关闭
 // （那等于把用户说的「这个对话」换成另一条）。
 const envConversationID = "CCWEB_CONVERSATION_ID"
 
+// envSessionCWD 是我们注入给 claude 子进程的「当前会话工作区」。
+//
+// `ccweb mcp-image` 子进程靠它把生成的图片默认写到当前工作区（而不是 claude 拉起
+// MCP 时的某个未知 cwd），并把 output_path 限制在工作区内。与 CCWEB_CONVERSATION_ID
+// 同一条路：由主进程注入到 claude 的环境里，再被 stdio MCP 子进程继承。
+const envSessionCWD = "CCWEB_SESSION_CWD"
+
 // 会话模式（对齐 DSH 的「预设」里我们真正要的那两档）。
 //
 // 它是**进程启动时**的形态，中途改不了：`--bare` 只在 spawn 时生效，CLI 没有能改
@@ -1078,6 +1085,7 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 	// 它是给 CLI 内部用的、语义随时可能变），而且 `--resume` 时值来自转录、
 	// 与我们的对话 id 只在这一处「恰好相同」。自己注入一份，值就永远是我们认的那个。
 	env = append(env, envConversationID+"="+sessionID)
+	env = append(env, envSessionCWD+"="+abs)
 
 	proc, err := process.Spawn(bin, args, abs, env)
 	if err != nil {

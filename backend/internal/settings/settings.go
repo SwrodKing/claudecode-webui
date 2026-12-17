@@ -641,10 +641,38 @@ type Selection struct {
 	Effort string `json:"effort,omitempty"`
 }
 
+// ImageGen 是内置生图工具使用的提供商与模型。
+//
+// 空值表示未选择：内置生图 MCP 服务（`ccweb-image`）默认停用、不写进 claude 的
+// mcpServers；在 MCP 页选好一个已添加的模型之后，由 gateway.EnsureImageMCP 注册。
+// 它和 Selected 分开：生图模型通常不能对话（选中当聊天模型会被上游 400 拒绝），
+// 而且生图只在显式开启时才有工具。
+type ImageGen struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+}
+
+// normalizeImageGen 去掉首尾空白，并清掉指向已删除提供商 / 不在已添加列表里的模型。
+// 与 SubagentModel / Selected 同一条规矩：悬空引用只会让界面和子进程各说各话。
+func normalizeImageGen(v Settings, g ImageGen) ImageGen {
+	g.Provider = strings.TrimSpace(g.Provider)
+	g.Model = strings.TrimSpace(g.Model)
+	if g.Provider == "" || g.Model == "" {
+		return ImageGen{}
+	}
+	p, ok := v.Provider(g.Provider)
+	if !ok || !containsString(p.Models, g.Model) {
+		return ImageGen{}
+	}
+	return g
+}
+
 // Settings 是全部可持久化配置。
 type Settings struct {
 	Providers []Provider `json:"providers"`
 	Selected  Selection  `json:"selected"`
+	// ImageGen 是内置生图选中的模型；零值 = 未配置（服务默认停用）。
+	ImageGen ImageGen `json:"image_gen"`
 
 	// PermissionMode 是**沙箱开着时**新建会话的默认权限档位。
 	//
@@ -791,6 +819,8 @@ type Settings struct {
 type Public struct {
 	Providers []PublicProvider `json:"providers"`
 	Selected  Selection        `json:"selected"`
+	// ImageGen 是内置生图选中的提供商与模型；空值表示服务未配置（默认停用）。
+	ImageGen ImageGen `json:"image_gen"`
 
 	// PermissionMode 是沙箱开着时新建会话的默认档位（永远给出确定的值：
 	// 存过的优先，否则内置默认 workspaceEdit）。
@@ -900,6 +930,8 @@ type ProviderPatch struct {
 type Patch struct {
 	Providers *[]ProviderPatch `json:"providers"`
 	Selected  *Selection       `json:"selected"`
+	// ImageGen 是内置生图选中的模型；nil = 不改，空值 = 清除（停用服务）。
+	ImageGen *ImageGen `json:"image_gen"`
 	// PermissionMode 写的是**沙箱开着**那份默认档位；PermissionModeNoSandbox 写
 	// 沙箱关着那份。两者各存各的，切开关时不互相覆盖（见 Settings 的注释）。
 	PermissionMode            *string `json:"permission_mode"`
@@ -1069,6 +1101,8 @@ func normalizePreferences(v *Settings) {
 			p.SubagentModel = ""
 		}
 	}
+	// 生图模型同理：提供商/模型被删掉之后留下悬空引用，MCP 子进程只会报找不到。
+	v.ImageGen = normalizeImageGen(*v, v.ImageGen)
 	// 搜索：老配置里没有这两个字段，补默认值而不是留空
 	// （空基地址会让「测试连接」直接报错，用户也看不出该填什么）。
 	if strings.TrimSpace(v.SearchBaseURL) == "" {
@@ -1400,6 +1434,21 @@ func (v Settings) ActiveModel() (Provider, string, ModelSpec, bool) {
 	return p, v.Selected.Model, spec, true
 }
 
+// ImageGenModel 返回内置生图选中的提供商与模型；未配置或引用已失效时 ok=false。
+func (v Settings) ImageGenModel() (Provider, string, bool) {
+	if v.ImageGen.Provider == "" || v.ImageGen.Model == "" {
+		return Provider{}, "", false
+	}
+	p, ok := v.Provider(v.ImageGen.Provider)
+	if !ok {
+		return Provider{}, "", false
+	}
+	if !containsString(p.Models, v.ImageGen.Model) {
+		return Provider{}, "", false
+	}
+	return p, v.ImageGen.Model, true
+}
+
 // WithSelection 返回把「选中模型」换成指定一份的设置副本，后续 Env() /
 // DefaultEffort() 都按它算。
 //
@@ -1590,6 +1639,7 @@ func (s *Store) Public() Public {
 	pub := Public{
 		Providers: make([]PublicProvider, 0, len(cur.Providers)),
 		Selected:  cur.Selected,
+		ImageGen:  cur.ImageGen,
 		// 两份槽位各给出确定的值（存过的优先，否则那一套的内置默认）。前端按
 		// `sandbox_enabled` 取一份显示，所以「从没设过」在这里就已经落到具体档位上了。
 		PermissionMode:             cur.DefaultPermissionModeFor(true),
@@ -1676,6 +1726,26 @@ func (s *Store) Apply(p Patch) (Public, error) {
 	}
 	if p.Selected != nil {
 		next.Selected = *p.Selected
+	}
+	if p.ImageGen != nil {
+		sel := ImageGen{
+			Provider: strings.TrimSpace(p.ImageGen.Provider),
+			Model:    strings.TrimSpace(p.ImageGen.Model),
+		}
+		if sel.Provider == "" || sel.Model == "" {
+			next.ImageGen = ImageGen{}
+		} else {
+			prov, ok := next.Provider(sel.Provider)
+			if !ok {
+				s.mu.Unlock()
+				return Public{}, fmt.Errorf("settings: 生图模型所属提供商 %q 不存在", sel.Provider)
+			}
+			if !containsString(prov.Models, sel.Model) {
+				s.mu.Unlock()
+				return Public{}, fmt.Errorf("settings: 生图模型 %q 不在提供商 %q 的已添加模型列表里", sel.Model, sel.Provider)
+			}
+			next.ImageGen = sel
+		}
 	}
 	if p.PermissionMode != nil {
 		next.PermissionMode = strings.TrimSpace(*p.PermissionMode)
@@ -1853,6 +1923,9 @@ func (s *Store) Apply(p Patch) (Public, error) {
 		}
 		next.SearchBingMarket = market
 	}
+
+	// 提供商 / 模型列表改动后，生图模型也可能悬空：清掉（服务随之停用）。
+	next.ImageGen = normalizeImageGen(next, next.ImageGen)
 
 	// 选中的提供商被删掉时清空选择，避免悬空引用。
 	if next.Selected.Provider != "" {

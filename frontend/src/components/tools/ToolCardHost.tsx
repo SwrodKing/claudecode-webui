@@ -1,9 +1,11 @@
 import type { ToolItem } from "../../lib/model";
-import { IconAlert, IconChat, IconChecklist, IconClock, IconFile, IconFileText, IconGitBranch, IconGlobe, IconMonitor, IconSearch, IconSend, IconStop, IconSubagent, IconTarget, IconTerminal, IconWrench } from "../common/Icons";
+import { IconAlert, IconChat, IconChecklist, IconClock, IconFile, IconFileText, IconGitBranch, IconGlobe, IconImage, IconMonitor, IconSearch, IconSend, IconStop, IconSubagent, IconTarget, IconTerminal, IconWrench } from "../common/Icons";
 import { useT } from "../../lib/i18n";
 import { BROWSER_TOOL_PREFIX, BROWSER_TOOLS } from "../../lib/browserTools";
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from "../../lib/webTools";
 import { OFFICE_TOOLS, SCHEDULE_TOOLS } from "../../lib/officeTools";
+import { IMAGE_TOOLS } from "../../lib/imageTools";
+import { imageSummary } from "../../lib/imageTools";
 import { toolCallTitle, toolSummary } from "../../lib/tools";
 import { fileToolDiff } from "../../lib/diff";
 import { toolPathOf } from "../../lib/filePath";
@@ -27,6 +29,7 @@ import {
 } from "./OfficeCard";
 import { EditBody, EditCard } from "./EditCard";
 import { GenericBody, GenericCard } from "./GenericCard";
+import { ImageBody, ImageCard, imageStatus, imageTitle } from "./ImageCard";
 import { PlanBody, PlanCard, planStatus } from "./PlanCard";
 import { PresentFilesBody, PresentFilesCard, presentStatusOf, presentTitle } from "./PresentFilesCard";
 import { ReadBody, ReadCard, MultiEditBody, MultiEditCard } from "./ReadCard";
@@ -306,6 +309,21 @@ for (const name of Object.values(SCHEDULE_TOOLS)) {
     summary: scheduleSummary,
     Card: ScheduleCard,
     Body: ScheduleBody,
+  };
+}
+
+/**
+ * 内置生图两个工具（`ccweb-image` 的 generate_image / edit_image）：全名登记，
+ * 与内置浏览器同一理由——别的 MCP 服务也可能有同名工具。
+ */
+for (const name of Object.values(IMAGE_TOOLS)) {
+  registry[name] = {
+    icon: IconImage,
+    title: imageTitle,
+    summary: imageSummary,
+    status: imageStatus,
+    Card: ImageCard,
+    Body: ImageBody,
   };
 }
 

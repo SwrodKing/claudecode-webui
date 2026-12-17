@@ -554,10 +554,18 @@ export interface Selection {
   effort?: string;
 }
 
+/** 内置生图选中的提供商与模型；空值表示未配置（服务默认停用）。 */
+export interface ImageGenSelection {
+  provider: string;
+  model: string;
+}
+
 /** 后端 /api/settings 的脱敏视图（密钥永不回传）。 */
 export interface PublicSettings {
   providers: PublicProvider[];
   selected: Selection;
+  /** 内置生图选中的模型；缺省 / 空值表示默认停用。 */
+  image_gen?: ImageGenSelection;
   /**
    * **沙箱开着时**新建会话的默认权限档位（后端已解析成确定值：存过的优先，否则
    * 那一套的内置默认 `workspaceEdit`）。

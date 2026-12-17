@@ -96,6 +96,61 @@ func (p Provider) ListBaseURL() string {
 	return stripVersionSuffix(p.Root())
 }
 
+// imageBasePrefixes 返回 OpenAI 兼容图片接口的候选前缀（不带 /generations 或 /edits）。
+//
+// 提供商填的是 Anthropic 兼容对话地址（例如 `https://host/anthropic` 或
+// `https://host/v1`），而图片端点通常在同一主机的 `/v1/images`（网关报错里写的
+// 就是 `/v1/images/generations`）；少数网关把接口放在前缀版本号后面
+// （`/api/paas/v4/images/...`）。所以顺序是：
+//
+//	{base}/v1/images → {base}/images → {host}/v1/images → {host}/images
+func (p Provider) imageBasePrefixes() []string {
+	base := stripVersionSuffix(p.Root())
+	root := hostRoot(base)
+	out := make([]string, 0, 4)
+	add := func(u string) {
+		for _, x := range out {
+			if x == u {
+				return
+			}
+		}
+		out = append(out, u)
+	}
+	add(base + "/v1/images")
+	add(base + "/images")
+	add(root + "/v1/images")
+	add(root + "/images")
+	return out
+}
+
+// ImageGenerationURLs 返回 OpenAI 兼容文生图接口的候选地址
+// （`POST .../images/generations`）。
+//
+// 调用方**只在 404/405（路径不存在）时**换下一条：2xx/4xx 都是这个端点给出的
+// 结论，重试只会重复扣费或掩盖真正的错误。
+func (p Provider) ImageGenerationURLs() []string {
+	prefixes := p.imageBasePrefixes()
+	out := make([]string, 0, len(prefixes))
+	for _, prefix := range prefixes {
+		out = append(out, prefix+"/generations")
+	}
+	return out
+}
+
+// ImageEditURLs 返回 OpenAI 兼容改图接口的候选地址（`POST .../images/edits`，
+// multipart 表单：image / mask / prompt / model）。
+//
+// 与 ImageGenerationURLs 共用同一组前缀推导：网关通常把两者挂在同一层
+// `/v1/images/` 下，同一条「只在 404/405 换下一条」的规则也一致。
+func (p Provider) ImageEditURLs() []string {
+	prefixes := p.imageBasePrefixes()
+	out := make([]string, 0, len(prefixes))
+	for _, prefix := range prefixes {
+		out = append(out, prefix+"/edits")
+	}
+	return out
+}
+
 // switchAuth 返回「同一把密钥换成另一种发送方式」的副本，以及换成了哪种。
 //
 // 认证方式选错是最常见的一类 401：密钥是真有效的，只是被放进了另一个请求头。

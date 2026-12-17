@@ -92,6 +92,10 @@ const KEY_LABELS: Record<string, string> = {
   model: "模型",
   include: "包含",
   exclude: "排除",
+  size: "尺寸",
+  output_path: "保存路径",
+  image_path: "原图",
+  mask_path: "蒙版",
 };
 
 /** 路径类字段名（值必须是字符串）。 */

@@ -42,6 +42,9 @@ func SessionToolRules(user []mcp.Server) (allow, deny []string) {
 			// 文件、只往运行时目录写临时文件，不改工作区，因此预放行。
 			// 这一条只在运行时真的装好之后才出现在列表里（EnsureOfficeMCP 决定）。
 			allow = append(allow, OfficeToolRules()...)
+		case ImageMCPServer:
+			// 内置生图只有在用户选了生图模型之后才存在（EnsureImageMCP 决定）。
+			allow = append(allow, ImageToolRules()...)
 		}
 	}
 	return allow, deny

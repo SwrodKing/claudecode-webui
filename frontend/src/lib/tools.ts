@@ -137,6 +137,9 @@ const MCP_TOOL_LABELS: Record<string, string> = {
   office_convert: "转换文档格式",
   office_recalculate: "重算表格公式",
   office_env: "检查 Office 环境",
+  // 内置生图（`ccweb-image`）：与上面几组同一档，本项目自己的服务。
+  generate_image: "生成图片",
+  edit_image: "编辑图片",
 };
 
 /**

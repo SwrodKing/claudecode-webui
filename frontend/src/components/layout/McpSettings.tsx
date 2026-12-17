@@ -32,6 +32,7 @@ import { ConnectorSettings } from "./ConnectorSettings";
 import { SearchSettings } from "./SearchSettings";
 import { BrowserSettings } from "./BrowserSettings";
 import { OfficeSettings } from "./OfficeSettings";
+import { ImageSettings } from "./ImageSettings";
 
 /** 编辑中的表单。name + scope 是标识，编辑已有项时不允许改。 */
 interface Draft {
@@ -302,6 +303,9 @@ export function McpSettings({
             摘要）。它排在这里而不是更下面：这一块的动作是「下载运行时」，
             与浏览器那一块是同一类事，用户找它们时会在一处找。 */}
         <OfficeSettings />
+        {/* 内置生图：与上面三块同一排内置能力。默认停用（未选生图模型时不注册
+            `ccweb-image`），卡片里只做一件事：从已添加的模型里选一个生图模型。 */}
+        <ImageSettings />
         {/* 官方连接器：内置能力那一排的第四块，形态与前两块一致（默认收起、
             一行标题 + 摘要）。它放在「内置增强」之前 —— 用户来这一页最常做的事
             就是接一个现成的服务，而前两块是「配一次就不动」的本机能力。 */}

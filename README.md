@@ -525,7 +525,7 @@ cd frontend && npm run dev    # Vite 开发服务器，需自行把 /api 与 /ws
 ```
 backend/
   cmd/ccweb/            进程入口（配置装配、信号、emit 接线）+ MCP 子命令
-                        （ccweb mcp-web / mcp-browser / mcp-ccweb）
+                        （ccweb mcp-web / mcp-browser / mcp-office / mcp-image / mcp-ccweb）
   internal/
     config/             环境变量 → Config
     gateway/            unix socket、baseurl 剥离、路由、WS 升级、SPA

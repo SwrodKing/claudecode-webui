@@ -1826,3 +1826,104 @@ func TestMigrateLegacyPermissionMode(t *testing.T) {
 		t.Fatalf("「关」那一槽应是内置默认: %q", pub.PermissionModeNoSandbox)
 	}
 }
+
+func TestImageGenSelectionValidatedAppliedAndCleared(t *testing.T) {
+	s, path := openTemp(t)
+	providers := []ProviderPatch{{
+		ID: "gw", BaseURL: "https://gw.example", Models: []string{"raccoon-image", "chat"},
+	}}
+	if _, err := s.Apply(Patch{Providers: &providers}); err != nil {
+		t.Fatalf("保存提供商: %v", err)
+	}
+	if _, err := s.Apply(Patch{ImageGen: &ImageGen{Provider: "gw", Model: "raccoon-image"}}); err != nil {
+		t.Fatalf("保存生图模型: %v", err)
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatalf("重新打开: %v", err)
+	}
+	if got := reopened.Get().ImageGen; got.Provider != "gw" || got.Model != "raccoon-image" {
+		t.Fatalf("ImageGen = %+v", got)
+	}
+	p, model, ok := reopened.Get().ImageGenModel()
+	if !ok || p.ID != "gw" || model != "raccoon-image" {
+		t.Fatalf("ImageGenModel = %+v %q %v", p, model, ok)
+	}
+
+	// 不在已添加列表里的模型：拒绝，不落盘。
+	if _, err := s.Apply(Patch{ImageGen: &ImageGen{Provider: "gw", Model: "not-added"}}); err == nil {
+		t.Fatal("未添加的模型应被拒绝")
+	}
+	if _, err := s.Apply(Patch{ImageGen: &ImageGen{Provider: "nope", Model: "raccoon-image"}}); err == nil {
+		t.Fatal("不存在的提供商应被拒绝")
+	}
+	if got := s.Get().ImageGen.Model; got != "raccoon-image" {
+		t.Fatalf("被拒的补丁不应改值: %+v", s.Get().ImageGen)
+	}
+
+	// 删除该模型后悬空引用被清掉（服务随之停用）。
+	providers[0].Models = []string{"chat"}
+	if _, err := s.Apply(Patch{Providers: &providers}); err != nil {
+		t.Fatalf("更新提供商: %v", err)
+	}
+	if got := s.Get().ImageGen; got != (ImageGen{}) {
+		t.Fatalf("模型被移除后应清空 ImageGen: %+v", got)
+	}
+
+	// 重新选上再用空值清除。
+	if _, err := s.Apply(Patch{ImageGen: &ImageGen{Provider: "gw", Model: "chat"}}); err != nil {
+		t.Fatalf("重新选择: %v", err)
+	}
+	if _, err := s.Apply(Patch{ImageGen: &ImageGen{}}); err != nil {
+		t.Fatalf("清除: %v", err)
+	}
+	if _, _, ok := s.Get().ImageGenModel(); ok {
+		t.Fatal("清除后不应再有效")
+	}
+	pub := s.Public()
+	if pub.ImageGen != (ImageGen{}) {
+		t.Fatalf("Public.ImageGen = %+v", pub.ImageGen)
+	}
+}
+
+func TestImageGenerationURLsDeriveFromChatBase(t *testing.T) {
+	cases := []struct {
+		base string
+		want []string
+	}{
+		{
+			base: "https://api.openai.com/v1",
+			want: []string{"https://api.openai.com/v1/images/generations", "https://api.openai.com/images/generations"},
+		},
+		{
+			base: "https://gw.example/anthropic",
+			want: []string{
+				"https://gw.example/anthropic/v1/images/generations",
+				"https://gw.example/anthropic/images/generations",
+				"https://gw.example/v1/images/generations",
+				"https://gw.example/images/generations",
+			},
+		},
+	}
+	for _, tc := range cases {
+		got := (Provider{BaseURL: tc.base}).ImageGenerationURLs()
+		if len(got) != len(tc.want) {
+			t.Fatalf("%s: got %v, want %v", tc.base, got, tc.want)
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Fatalf("%s: got %v, want %v", tc.base, got, tc.want)
+			}
+		}
+		edits := (Provider{BaseURL: tc.base}).ImageEditURLs()
+		if len(edits) != len(got) {
+			t.Fatalf("%s: edits got %v, want %d 条", tc.base, edits, len(got))
+		}
+		for i := range edits {
+			want := strings.TrimSuffix(got[i], "/generations") + "/edits"
+			if edits[i] != want {
+				t.Fatalf("%s: edits[%d] = %q, want %q", tc.base, i, edits[i], want)
+			}
+		}
+	}
+}

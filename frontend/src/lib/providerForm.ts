@@ -190,6 +190,7 @@ export function normalizeSettings(s: PublicSettings | null): PublicSettings | nu
       return { ...p, models, model_meta };
     }),
     selected: s.selected ?? { provider: "", model: "" },
+    image_gen: s.image_gen ?? { provider: "", model: "" },
   };
 }
 

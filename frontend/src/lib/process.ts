@@ -32,6 +32,8 @@ export type ToolCategory =
   | "commands"
   | "webSearch"
   | "webFetch"
+  | "imageGen"
+  | "imageEdit"
   | "subagents"
   | "plan"
   | "ask"
@@ -103,6 +105,8 @@ export function toolCategory(name: string): ToolCategory {
 const MCP_CATEGORY: Record<string, ToolCategory> = {
   web_search: "webSearch",
   web_fetch: "webFetch",
+  generate_image: "imageGen",
+  edit_image: "imageEdit",
   read: "read",
   write: "write",
   edit: "edit",
@@ -120,6 +124,8 @@ const CATEGORY_TEXT: Record<ToolCategory, { running: [string, string]; done: [st
   commands: { running: ["正在运行命令", "Running commands"], done: ["执行了命令", "Ran commands"] },
   webSearch: { running: ["正在搜索网页", "Searching the web"], done: ["已搜索网页", "Searched the web"] },
   webFetch: { running: ["正在访问网页", "Fetching pages"], done: ["已访问网页", "Fetched pages"] },
+  imageGen: { running: ["正在生成图片", "Generating images"], done: ["已生成图片", "Generated images"] },
+  imageEdit: { running: ["正在编辑图片", "Editing images"], done: ["已编辑图片", "Edited images"] },
   subagents: { running: ["正在协调子代理", "Coordinating subagents"], done: ["已协调子代理", "Coordinated subagents"] },
   plan: { running: ["正在更新计划", "Updating the plan"], done: ["更新了计划", "Updated the plan"] },
   ask: { running: ["正在向你提问", "Asking you"], done: ["向你提出了问题", "Asked you"] },

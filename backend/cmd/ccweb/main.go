@@ -77,6 +77,12 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "mcp-office" {
 		os.Exit(runMCPOffice())
 	}
+	// `ccweb mcp-image` 是内置生图的模型入口：文生图与改图（OpenAI 兼容
+	// images/generations 与 images/edits），凭据复用「模型」页已添加的提供商。
+	// 服务默认停用，在 MCP 页选了生图模型后由 gateway.EnsureImageMCP 注册。
+	if len(os.Args) > 1 && os.Args[1] == "mcp-image" {
+		os.Exit(runMCPImage())
+	}
 	// `--debug[=地址]` 打开调试通道（只绑回环、免访问密码）。要在读配置**之前**
 	// 剥掉：它可能带一个地址值，先剥离才不会让后面的参数解析看到它。
 	// 地址优先级：命令行 > CCWEB_DEBUG_ADDR（见 debugAddr）。
@@ -593,6 +599,10 @@ func main() {
 	// 内置搜索：启用且填了密钥才注册，否则删掉（界面上的「启用」就是这条服务的开关）。
 	if err := srv.EnsureSearchMCP(); err != nil {
 		logger.Printf("同步内置搜索 MCP 失败: %v", err)
+	}
+	// 内置生图：默认停用，只有设置了生图模型才注册（没设时这里会摘掉残留配置）。
+	if err := srv.EnsureImageMCP(); err != nil {
+		logger.Printf("同步内置生图 MCP 失败: %v", err)
 	}
 
 	// 自动化任务的调度循环：到期投递由 gateway 实现（它才有 manager / 对话元数据 /

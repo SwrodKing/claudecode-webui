@@ -67,6 +67,13 @@ func (s *Server) applySettings(p settings.Patch) (settings.Public, error) {
 			s.ScanUsageAsync()
 		}
 	}
+	// 生图模型（或提供商/模型列表）变了就同步内置生图 MCP 的注册状态：
+	// 选了模型才写进 claude 的配置，清掉就摘除。失败只记日志，不影响设置保存。
+	if (p.ImageGen != nil || p.Providers != nil) && s.d.Mcp != nil {
+		if err := s.EnsureImageMCP(); err != nil {
+			s.log.Printf("同步内置生图 MCP 失败: %v", err)
+		}
+	}
 	if !reflect.DeepEqual(before, pub) {
 		s.BroadcastSettingsChanged()
 	}
