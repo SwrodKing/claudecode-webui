@@ -321,3 +321,65 @@ describe("Markdown 正文图片", () => {
     expect(seen[0]).toContain("/api/fs/raw");
   });
 });
+
+describe("Markdown 正文图片默认折叠", () => {
+  const CWD = "/vol1/@appshare/ClaudeCode";
+  const PNG = "data:image/png;base64,iVBORw0KGgo=";
+
+  function withMedia(node: React.ReactNode, open: (image: { src: string; alt: string; rel?: string }) => void = () => {}) {
+    return render(
+      <MarkdownMediaContext.Provider value={{ cwd: CWD, open }}>{node}</MarkdownMediaContext.Provider>,
+    );
+  }
+
+  it("默认折叠，折叠态不渲染 img（不发起图片请求）", () => {
+    const { container } = withMedia(<Markdown text={"![四色](probe/quad.png)"} collapsibleImages />);
+    expect(container.querySelector("img")).toBeNull();
+    const toggle = screen.getByRole("button", { name: /四色/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    // 未展开时只显示占位文案，不把图片地址塞进 DOM 的 img。
+    expect(toggle.textContent).toContain("展开");
+  });
+
+  it("点展开才挂 img，收起时再卸载", () => {
+    const { container } = withMedia(<Markdown text={"![四色](probe/quad.png)"} collapsibleImages />);
+    fireEvent.click(screen.getByRole("button", { name: /四色/ }));
+    const img = container.querySelector("img")!;
+    expect(img.getAttribute("src")).toContain("/api/fs/raw");
+    expect(img.getAttribute("alt")).toBe("四色");
+    fireEvent.click(screen.getByRole("button", { name: "收起图片" }));
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.getByRole("button", { name: /四色/ }).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("展开后点图片仍走放大查看，并带上工作区相对路径", () => {
+    const seen: { src: string; rel?: string }[] = [];
+    const { container } = withMedia(
+      <Markdown text={"![四色](probe/quad.png)"} collapsibleImages />,
+      (image) => seen.push(image),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /四色/ }));
+    fireEvent.click(container.querySelector("img")!);
+    expect(seen[0]?.rel).toBe("probe/quad.png");
+  });
+
+  it("位图 data URI 折叠态同样不挂 img", () => {
+    const { container } = withMedia(<Markdown text={`![红](${PNG})`} collapsibleImages />);
+    expect(container.querySelector("img")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /红/ }));
+    expect(container.querySelector("img")?.getAttribute("src")).toBe(PNG);
+  });
+
+  it("展开后发现图片损坏，仍退回字面语法", () => {
+    const { container } = withMedia(<Markdown text={"![x](probe/missing.png)"} collapsibleImages />);
+    fireEvent.click(screen.getByRole("button", { name: /x/ }));
+    fireEvent.error(container.querySelector("img")!);
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).toBe("![x](probe/missing.png)");
+  });
+
+  it("未开启 collapsibleImages 时保持直接渲染 img", () => {
+    const { container } = withMedia(<Markdown text={"![四色](probe/quad.png)"} />);
+    expect(container.querySelector("img")).not.toBeNull();
+  });
+});

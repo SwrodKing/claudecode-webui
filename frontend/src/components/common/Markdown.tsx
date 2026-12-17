@@ -1,8 +1,10 @@
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
 import { canFrameUrl } from "../../lib/browserUrl";
+import { useT } from "../../lib/i18n";
 import { isPreviewableImage, resolveMedia } from "../../lib/markdownMedia";
 import { rawFileUrl } from "../../lib/runtime";
 import { CodeBlock } from "./CodeBlock";
+import { IconChevronDown, IconChevronRight, IconImage } from "./Icons";
 
 interface Segment {
   type: "text" | "code";
@@ -85,23 +87,71 @@ const IMAGE_RE = /^!\[([^\]]*)\]\(([^)\s]+)\)$/;
  * 破图（浏览器默认的缺省图标）会被当成「界面坏了」，所以失败就退回原文，
  * 让人一眼看出是路径写错了而不是应用出了问题。
  */
-function MarkdownImage({ src, alt, raw, onOpen }: {
+function MarkdownImage({ src, alt, raw, onOpen, collapsible = false }: {
   src: string;
   alt: string;
   raw: string;
   onOpen?: (() => void) | undefined;
+  /** 默认折叠：折叠态不挂 <img>，点展开才发图片请求（减轻网络压力）。 */
+  collapsible?: boolean;
 }) {
+  const t = useT();
   const [failed, setFailed] = useState(false);
+  const [expanded, setExpanded] = useState(!collapsible);
   if (failed) return <span className="text-muted">{raw}</span>;
+  if (!collapsible) {
+    return (
+      <img
+        src={src}
+        alt={alt}
+        loading="lazy"
+        onError={() => setFailed(true)}
+        onClick={onOpen}
+        className="my-1 block max-h-80 w-auto max-w-full cursor-zoom-in rounded-lg border border-line"
+      />
+    );
+  }
+  // 折叠态必须**不渲染 <img>**：只要带 src 挂进 DOM，浏览器就会发请求，
+  // `loading="lazy"` 只是推迟到接近视口、并不保证不加载。收起时同样卸载，
+  // 不把已经解码的图片留在页面里。
+  if (!expanded) {
+    return (
+      <span className="my-1 block">
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          aria-expanded={false}
+          title={t("点击加载并展开图片", "Load and expand image")}
+          className="inline-flex max-w-full items-center gap-2 rounded-lg border border-line bg-panel/60 px-2.5 py-1.5 text-left chat-secondary text-muted hover:bg-panel-strong hover:text-ink"
+        >
+          <IconChevronRight size={12} className="shrink-0 text-faint" />
+          <IconImage size={14} className="shrink-0 text-faint" />
+          <span className="min-w-0 truncate">{alt.trim() || t("图片", "Image")}</span>
+          <span className="shrink-0 chat-caption text-faint">{t("展开", "Show")}</span>
+        </button>
+      </span>
+    );
+  }
   return (
-    <img
-      src={src}
-      alt={alt}
-      loading="lazy"
-      onError={() => setFailed(true)}
-      onClick={onOpen}
-      className="my-1 block max-h-80 w-auto max-w-full cursor-zoom-in rounded-lg border border-line"
-    />
+    <span className="my-1 block">
+      <img
+        src={src}
+        alt={alt}
+        loading="lazy"
+        onError={() => setFailed(true)}
+        onClick={onOpen}
+        className="block max-h-80 w-auto max-w-full cursor-zoom-in rounded-lg border border-line"
+      />
+      <button
+        type="button"
+        onClick={() => setExpanded(false)}
+        aria-expanded={true}
+        className="mt-1 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 chat-caption text-faint hover:bg-panel-strong hover:text-ink"
+      >
+        <IconChevronDown size={12} className="shrink-0" />
+        {t("收起图片", "Hide image")}
+      </button>
+    </span>
   );
 }
 
@@ -112,7 +162,13 @@ function MarkdownImage({ src, alt, raw, onOpen }: {
  * 与位图 data URI。http(s) 不内联——自动加载会向第三方暴露「这条消息被看了」，
  * 交给链接让用户自己决定。
  */
-function renderImage(alt: string, src: string, media: MarkdownMedia | null, key: string): ReactNode {
+function renderImage(
+  alt: string,
+  src: string,
+  media: MarkdownMedia | null,
+  key: string,
+  collapsibleImages: boolean,
+): ReactNode {
   const target = resolveMedia(src, media?.cwd ?? "");
   const raw = `![${alt}](${src})`;
   if (target.kind === "inline") {
@@ -122,6 +178,7 @@ function renderImage(alt: string, src: string, media: MarkdownMedia | null, key:
         src={target.url}
         alt={alt}
         raw={raw}
+        collapsible={collapsibleImages}
         onOpen={() => media?.open({ src: target.url, alt })}
       />
     );
@@ -134,6 +191,7 @@ function renderImage(alt: string, src: string, media: MarkdownMedia | null, key:
         src={url}
         alt={alt || target.rel}
         raw={raw}
+        collapsible={collapsibleImages}
         onOpen={() => media?.open({ src: url, alt: alt || target.rel, rel: target.rel })}
       />
     );
@@ -189,7 +247,12 @@ function InlineLink({ href, children }: { href: string; children: ReactNode }) {
 }
 
 /** 行内 `code`、图片、**bold**、*italic*、~~del~~、[链接](url)，不做 HTML 注入。 */
-export function renderInline(s: string, keyPrefix = "i", media: MarkdownMedia | null = null): ReactNode[] {
+export function renderInline(
+  s: string,
+  keyPrefix = "i",
+  media: MarkdownMedia | null = null,
+  collapsibleImages = false,
+): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
   let idx = 0;
@@ -216,7 +279,7 @@ export function renderInline(s: string, keyPrefix = "i", media: MarkdownMedia | 
       );
     } else if (m[2]) {
       const img = IMAGE_RE.exec(token);
-      if (img) out.push(renderImage(img[1], img[2], media, key));
+      if (img) out.push(renderImage(img[1], img[2], media, key, collapsibleImages));
       else out.push(<span key={key}>{token}</span>);
     } else if (m[3]) {
       const link = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(token);
@@ -224,7 +287,7 @@ export function renderInline(s: string, keyPrefix = "i", media: MarkdownMedia | 
       if (link && href) {
         out.push(
           <InlineLink key={key} href={href}>
-            {renderInline(link[1], key, media)}
+            {renderInline(link[1], key, media, collapsibleImages)}
           </InlineLink>,
         );
       } else {
@@ -425,7 +488,13 @@ const HEADING_CLASS = [
   "chat-heading-6",
 ];
 
-function renderBlock(b: Block, key: number, media: MarkdownMedia | null, trailing?: ReactNode): ReactNode {
+function renderBlock(
+  b: Block,
+  key: number,
+  media: MarkdownMedia | null,
+  trailing?: ReactNode,
+  collapsibleImages = false,
+): ReactNode {
   switch (b.type) {
     case "code":
       return (
@@ -452,7 +521,7 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null, trailin
       // 标题也要能断：模型常把一长串路径 / 文件名写在标题里，`text-ink` 那几档字号
       // 更大，撑破的宽度也更明显。
       const cls = `font-semibold text-ink [overflow-wrap:anywhere] ${HEADING_CLASS[Math.min(Math.max(b.level, 1), 6) - 1]}`;
-      const children = renderInline(b.text, `h${key}`, media);
+      const children = renderInline(b.text, `h${key}`, media, collapsibleImages);
       const Tag = (`h${b.level}` as "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
       return (
         <Tag key={key} className={cls}>
@@ -469,7 +538,7 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null, trailin
             // 列表项是最常出现「一整条长路径」的地方（模型爱用 `- /very/long/path…`
             // 罗列文件），不折就是一整行横向溢出。
             <li key={j} className="[overflow-wrap:anywhere]" style={it.indent > 0 ? { marginLeft: it.indent * 12 } : undefined}>
-              {renderInline(it.text, `l${key}-${j}`, media)}
+              {renderInline(it.text, `l${key}-${j}`, media, collapsibleImages)}
               {j === b.items.length - 1 && trailing}
             </li>
           ))}
@@ -480,7 +549,7 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null, trailin
       return (
         <blockquote key={key} className="border-l-2 border-line pl-3 text-muted">
           <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-            {renderInline(b.text, `q${key}`, media)}
+            {renderInline(b.text, `q${key}`, media, collapsibleImages)}
             {trailing}
           </p>
         </blockquote>
@@ -499,7 +568,7 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null, trailin
                       key={j}
                       className="border border-line bg-panel px-2 py-1 text-left font-semibold text-ink"
                     >
-                      {renderInline(cell, `th${key}-${j}`, media)}
+                      {renderInline(cell, `th${key}-${j}`, media, collapsibleImages)}
                     </th>
                   ))}
                 </tr>
@@ -509,7 +578,7 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null, trailin
                   <tr key={j}>
                     {row.map((cell, k) => (
                       <td key={k} className="border border-line px-2 py-1 align-top text-ink-2">
-                        {renderInline(cell, `td${key}-${j}-${k}`, media)}
+                        {renderInline(cell, `td${key}-${j}-${k}`, media, collapsibleImages)}
                       </td>
                     ))}
                   </tr>
@@ -539,7 +608,7 @@ function renderBlock(b: Block, key: number, media: MarkdownMedia | null, trailin
         // 决定了 flex/grid 里的这一列能不能被正确压窄。`break-all` 不给：那会在英文
         // 单词中间随意断开，正文读起来全是碎词。
         <p key={key} className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-          {renderInline(b.text, `p${key}`, media)}
+          {renderInline(b.text, `p${key}`, media, collapsibleImages)}
           {trailing}
         </p>
       );
@@ -589,10 +658,18 @@ export function Markdown({
   text,
   className = "",
   trailing,
+  collapsibleImages = false,
 }: {
   text: string;
   className?: string;
   trailing?: ReactNode;
+  /**
+   * 正文图片默认折叠，展开时才渲染 `<img>`（见 `MarkdownImage`）。
+   *
+   * 只给回答正文（`AssistantBubble`）开：它在阅读时最可能内嵌多张大图，默认收起
+   * 能把首屏的网络请求省掉；其他调用方（思考、文件预览、工具正文）保持原样。
+   */
+  collapsibleImages?: boolean;
 }) {
   const media = useContext(MarkdownMediaContext);
   const blocks = useMemo(() => {
@@ -606,7 +683,9 @@ export function Markdown({
 
   return (
     <div className={`chat-text space-y-3 ${className}`}>
-      {blocks.map((b, i) => renderBlock(b, i, media, i === blocks.length - 1 ? trailing : undefined))}
+      {blocks.map((b, i) =>
+        renderBlock(b, i, media, i === blocks.length - 1 ? trailing : undefined, collapsibleImages),
+      )}
     </div>
   );
 }

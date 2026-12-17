@@ -330,6 +330,11 @@
     相对写法（后端 `fsapi.cleanRel` 明确拒绝绝对路径）。只内联位图：SVG 的 data URI 一律
     拒绝（同源页面里 SVG 能带脚本），http(s) 图片不自动加载（会向第三方暴露「这条消息被
     看了」），降级成链接；加载失败退回字面语法，宁可显示原文也不要破图。
+    **回答正文里的图片默认折叠**（`AssistantBubble` 给 `Markdown` 传 `collapsibleImages`）：
+    折叠态只画占位按钮、**不挂 `<img>`**，点展开才发图片请求，收起时再卸载。别改成 CSS
+    隐藏或只靠 `loading="lazy"`——`<img>` 一旦带 `src` 挂进 DOM 浏览器就开始加载，生图结果
+    这类大图会白白吃掉首屏流量。占位按钮不带图片地址（地址里有 token），文案用 alt / 文件名；
+    思考、文件预览和工具正文不开启折叠，保持原行为。
     **不做裸路径识别**：正文里「我改了 `README.md`」和「点开 README.md」长得一模一样，
     自动 linkify 会把每一处文件提及都变成按钮。图片语法是明确意图，裸路径不是。
     `MarkdownMediaContext` 只在 `ChatPane` 提供；`FilesPanel` 的 md 预览不提供，退回旧行为

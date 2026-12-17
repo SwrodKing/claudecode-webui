@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AssistantBubble } from "./AssistantBubble";
+import { MarkdownMediaContext } from "../common/Markdown";
 import { I18nProvider } from "../../lib/i18n";
 
 // 本地时间 14:23（用本地时区构造，测试机器在哪个时区都成立）。
@@ -147,5 +148,34 @@ describe("AssistantBubble 复制回复", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "复制回复" }));
     await waitFor(() => expect(copyText).toHaveBeenCalledWith("先看目录\n\n最终答案"));
+  });
+});
+
+describe("AssistantBubble 内嵌图片", () => {
+  function renderWithMedia(streaming: boolean) {
+    return render(
+      <MarkdownMediaContext.Provider value={{ cwd: "/data/ws", open: () => {} }}>
+        <AssistantBubble text={"![生图](generated-images/a.png)"} streaming={streaming} />
+      </MarkdownMediaContext.Provider>,
+    );
+  }
+
+  it("回答里的图片默认折叠，折叠态不渲染 img", () => {
+    const { container } = renderWithMedia(false);
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.getByRole("button", { name: /生图/ }).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("流式输出时也不提前加载图片", () => {
+    const { container } = renderWithMedia(true);
+    expect(container.querySelector("img")).toBeNull();
+  });
+
+  it("展开后才渲染 img，并可再次收起", () => {
+    const { container } = renderWithMedia(false);
+    fireEvent.click(screen.getByRole("button", { name: /生图/ }));
+    expect(container.querySelector("img")?.getAttribute("src")).toContain("/api/fs/raw");
+    fireEvent.click(screen.getByRole("button", { name: "收起图片" }));
+    expect(container.querySelector("img")).toBeNull();
   });
 });
