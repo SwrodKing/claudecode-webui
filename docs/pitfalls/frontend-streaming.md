@@ -308,6 +308,17 @@
   （踩过一次）。`result` 只用来补窗口、整轮输出、**整轮输入（`turnInputTokens`，即「本轮
   消耗」）** 与 API 耗时；`plausibleContext` 再把「超过窗口」的存量值判为无效（旧版本写进
   `conversations.json` 的坏快照也靠它清掉）。
+  **但 `message_start` 的输入不一定是真实值**（`deltaReportsInput`）：实测 agent2api 这类
+  本地中转，`message_start` 的 `input_tokens` 是**按字符数估算**的（中文/代码场景比真实值
+  小 10%+），真正的 token 数在 `message_delta` 里（同一请求：start 13804 / delta 11862，
+  中文长提示 start 617 / delta 1127）。两帧都更新上下文占用的话，每条请求都会先跳到估算值、
+  再被 delta 拉回真实值——界面上下文百分比来回跳（截图 68% ↔ 77%，77% 才是转录里记录的
+  真值）。所以：start 先按估算值计入即时累计并显示；一旦某条 `message_delta` 带了输入侧，
+  立即用真实值更新上下文**并替换** start 记下的那一笔（只补差值，不是再加一遍），同时
+  记 `deltaReportsInput = true`——之后每条 `message_start` 不再直接改写上下文占用，等本条
+  delta 落定；若某条 delta 又没带输入侧（换回直连官方 API 的进程），用该条 start 兜底显示
+  并退出该模式。`deltaReportsInput` 要随 `mergeUsage` / 持久化快照保留（刷新后第一条
+  请求不能再被估算值跳一下）；`result` 时清掉本条请求的临时字段但保留这个模式位。
   **转录回放必须按 `message.id` 去重**（`usageFromTranscript` / `turnsFromTranscript` 各一份，
   两处都要改）：CLI 把**同一条 assistant 消息按内容块写多行**，每行都带**整条 message 的
   usage**。实测一份真实转录 546 条 assistant 行只有 327 个 id、同一条最多重复 4 次，usage
@@ -365,8 +376,9 @@
   转录重算。
   **首轮还没跑完时弹层也要有那三行**：会话累计只在 `result` 到达时才有权威值，之前
   「合计 / 输入 / 输出」整块都是空的（手机上整轮只能看到一根占用条）。所以流式阶段按请求
-  把输入侧与输出记进 `turnCounted*Tokens`（同一次请求的 start/delta 只算一遍，`result` 一到
-  清空、数并进会话累计，不能相加否则算两遍），界面统一经 `usage.sessionTotals` 取数。
+  把输入侧与输出记进 `turnCounted*Tokens`（同一次请求的 start/delta 只算一遍；delta 带
+  真实输入侧时替换 start 的估算值而不是相加，`result` 一到清空、数并进会话累计，不能
+  相加否则算两遍），界面统一经 `usage.sessionTotals` 取数。
   **`turnCounted*` 的生命周期就是「一个回合」，任何 `result` 都要清**：中断 / 进程收尾时
   CLI 有时只给 `modelUsage`、不给 `usage`，那时即时累计是那一轮唯一的数——并进会话累计
   再清掉（不能留着，否则下一轮的即时累计接着往上加，弹层里整轮虚高上一轮那一截）。

@@ -346,7 +346,12 @@ export function settleSubagents(
     const usage = next.usage;
     const patch: Partial<NonNullable<SubagentInfo["usage"]>> = {};
     if (state.tokens !== undefined && state.tokens > 0 && !usage) patch.totalTokens = state.tokens;
-    if (state.total_tokens !== undefined && state.total_tokens > 0) patch.consumedTokens = state.total_tokens;
+    if (state.total_tokens !== undefined && state.total_tokens > 0) {
+      // 累计消耗只增不减：实时估算是按进度帧逐条累加的，后端扫转录时磁盘可能还差
+      // 刚结束的那一次请求没落盘；直接覆盖会让数字回缩（用户报的「刷新后变少」）。
+      // 后端那份更全时照常抬上去（实时估算数不到纯思考请求）。
+      patch.consumedTokens = Math.max(usage?.consumedTokens ?? 0, state.total_tokens);
+    }
     if (Object.keys(patch).length > 0) {
       next = { ...next, usage: { totalTokens: 0, ...usage, ...patch } };
     }
@@ -477,16 +482,16 @@ export function applyTaskEvent(items: Item[], m: Raw, at: number): Item[] | unde
         durationMs: int(usage.duration_ms) ?? 0,
         // **实时累计**：CLI 的 `total_tokens` 只是「最后一次请求的上下文有多大」，
         // 直接报它会把一个大任务说成「只花了 10K」（实测 97 次请求的真实消耗是
-        // 单次的 70 倍）。这里按 `tool_uses` 的增长把它累加成用户要看的那份。
+        // 单次的 70 倍）。这里按 `total_tokens` 的变化把它累加成用户要看的那份。
         //
-        // 为什么拿 `tool_uses` 当增量信号：它是 CLI 那侧单调递增的请求计数
-        // （每完成一次请求 +1），比「自己去重 message.id」稳——流式阶段同一条
-        // 消息会多发几帧，按内容判会重复计数。
+        // **别拿 `tool_uses` 的增长当请求信号**：它是工具调用数（一条消息里可以
+        // 并行好几个 tool_use），同一请求的多条进度帧里它会涨而 `total_tokens`
+        // 不变；按它累加会把一次请求算好几遍。
         //
         // 与后端扫转录的权威值差几个百分点（没有工具调用的纯思考请求不发进度帧，
         // 那些 token 这里数不到：实测 236K vs 252K）。跑到结束时后端那份会接上来
         // （见 `settleSubagents`），这里只负责「跑着的时候别显示得太离谱」。
-        consumedTokens: accumulateConsumed(prev.usage, total, tools),
+        consumedTokens: accumulateConsumed(prev.usage, total),
       };
     }
   } else if (subtype === "task_updated") {
@@ -699,23 +704,28 @@ function firstLine(text: string): string {
 
 /**
  * 实时累计用量：`task_progress` 的 `total_tokens` 是「这次请求的上下文」，
- * 按 `tool_uses` 的增长逐次累加。
+ * 每次请求只该加一次。
  *
- * 返回值只在能确定「这是一次新请求」时才前进：`tool_uses` 没变（同一请求的多帧）
- * 或倒退（CLI 重启 / 换了计数口径）都保持原值，绝不重复累加。
+ * **不能用 `tool_uses` 的增长当请求切换信号**：实测 CLI 的 `tool_uses` 是
+ * **工具调用数**（转录里 `tool_use` 块的总数；最终通知的 50/117/118 与 30/52/59
+ * 次请求一一对不上），一条 assistant 消息里并行发 5 个 Read 会让它在同一次请求的
+ * 多条进度帧里往上跳，而这几帧的 `total_tokens` 是同一个数——按 `tool_uses` 累加
+ * 就会把同一次请求的上下文重复算好几遍（截图里 7.4M / 4.5M，刷新后被后端真值
+ * 6.6M / 3.9M 修正，表现为「刷新后用量变少」）。
+ *
+ * 改成按 `total_tokens` 是否变化来认新请求：同一请求的多帧总数不变，不重复加；
+ * 新请求的上下文随对话增长必然是一个新值。`total_tokens <= 0`（没拿到用量）时
+ * 保持原值；即使偶发两次相邻请求总数恰好相等，也只是少估一次，后端会在回合结束时
+ * 用转录真值补齐。
  */
 function accumulateConsumed(
   prev: SubagentInfo["usage"] | undefined,
   total: number,
-  tools: number,
 ): number | undefined {
   const before = prev?.consumedTokens ?? 0;
-  const beforeTools = prev?.toolUses;
   if (total <= 0) return before > 0 ? before : undefined;
-  // 第一次拿到用量：直接以当前请求为准（它不是从 0 开始的）。
-  if (beforeTools === undefined) return Math.max(before, total);
-  if (tools <= beforeTools) return before > 0 ? before : total;
-  // 增长了几次请求就加几份——一次跳两格（慢帧）时也按差值算。
+  // 同一请求的后续帧（并行工具逐个完成）：上下文总数没变，不再累加。
+  if (before > 0 && prev?.totalTokens === total) return before;
   return before > 0 ? before + total : total;
 }
 

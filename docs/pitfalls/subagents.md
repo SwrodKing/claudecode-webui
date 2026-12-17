@@ -368,14 +368,23 @@
     现在的两个字段（`lib/subagents.subagentTokensUsed` 取值）：
     - `usage.totalTokens`：单次口径，**只**在完全没有累计值时才当兜底；
     - `usage.consumedTokens`：累计消耗，三个来源，**以后端扫转录的那份为准**：
-      ① **跑着的时候**（磁盘上还没落全）按 `task_progress` 的 `tool_uses` 增长累加
-      （`normalize.accumulateConsumed`）。它是**估算**：CLI 的进度帧只在子代理调用过
+      ① **跑着的时候**（磁盘上还没落全）按 `task_progress` 的 `total_tokens` **变化**
+      累加（`normalize.accumulateConsumed`）。它是**估算**：CLI 的进度帧只在子代理调用过
       工具之后才发，纯思考的请求一条都不来，那些 token 数不到（实测同一份子代理：
-      实时 236K vs 转录真值 252K）；
+      实时 236K vs 转录真值 252K）。**不能用 `tool_uses` 的增长当「新请求」信号**：
+      它是工具调用数（最终通知里的 50/117/118 恰好等于转录里 `tool_use` 块的个数，
+      而请求数只有 30/52/59），一条 assistant 消息并行多个工具时同一次请求的多条
+      进度帧 `tool_uses` 会涨而 `total_tokens` 不变——按它累加会把一次请求算好几遍，
+      实时值偏大、刷新后被真值拉回去（截图 7.4M→6.6M / 4.5M→3.9M）。所以按
+      `total_tokens` 是否变化来认新请求：同一请求的多帧不加，新请求总数必然变；
+      偶发相邻请求总数相等也只是少估，回合结束时后端真值会补齐；
       ② 后端在**下次读转录**时整份扫出来（`history.subagentTotalTokens`，按路径 +
       mtime + size 缓存；实测 6.6MB / 220 行一次 37ms，命中 0 成本），随
       `SubagentState.total_tokens` 下发；
-      ③ `settleSubagents` 把它并进卡片的 `subagent.usage`，**覆盖**①的估算值。
+      ③ `settleSubagents` 把它并进卡片的 `subagent.usage`：**取 `max(现有, 后端)`**。
+      后端那份更全（补上纯思考请求）时照常抬上去；反过来，后端扫盘可能还差刚结束的
+      那次请求没落盘（毫秒级时差），直接覆盖会让数字在结算/刷新时回缩——累计消耗
+      只增不减。全新页面回放时卡片上没有旧估算，直接用后端值。
     **回合结束时前端主动取一次②**（`store.refreshSubagentUsage` →
     `GET /api/history/subagent-usage`，只扫 `subagents/`）：不取的话要等用户刷新页面
     才看得见真值，实时期间一直停在偏小的估算上。**不要为此重读整份主转录**

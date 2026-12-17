@@ -1508,7 +1508,7 @@ describe("子代理任务事件", () => {
 
   // CLI 的 total_tokens 是「最后一次请求的窗口大小」。跑着的时候后端还没扫转录，
   // 直接把单次值报上去会把一个大任务说成「只花了 10K」（真实差距能到 70 倍）。
-  it("task_progress 按 tool_uses 累加出实时消耗", () => {
+  it("task_progress 按新请求的 total_tokens 累加出实时消耗", () => {
     let items = applyCLI([], toolUse);
     items = applyCLI(items, {
       type: "system",
@@ -1546,6 +1546,37 @@ describe("子代理任务事件", () => {
     const usage = (items[0] as Extract<Item, { kind: "tool" }>).subagent?.usage;
     expect(usage?.totalTokens).toBe(9_500);
     expect(usage?.consumedTokens).toBe(31_000);
+  });
+
+  // 实测 CLI 的 `tool_uses` 是**工具调用数**（最终通知里 50/117/118 恰好等于转录里
+  // tool_use 块的总数，而请求数只有 30/52/59），一条消息并行多个工具时同一次请求的
+  // 多条进度帧会共用一个 `total_tokens`。按 tool_uses 增长累加会把同一请求算好几遍，
+  // 于是实时值偏大、刷新（后端扫转录给真值）后掉下去（截图 7.4M→6.6M / 4.5M→3.9M）。
+  it("task_progress 同一请求的并行工具帧不重复累加（按 total_tokens 变化认新请求）", () => {
+    let items = applyCLI([], toolUse);
+    items = applyCLI(items, {
+      type: "system",
+      subtype: "task_started",
+      task_id: "task-1",
+      tool_use_id: "toolu_01",
+      description: "probe child",
+    });
+    const progress = (tools: number, total: number) =>
+      applyCLI(items, {
+        type: "system",
+        subtype: "task_progress",
+        task_id: "task-1",
+        tool_use_id: "toolu_01",
+        usage: { total_tokens: total, tool_uses: tools, duration_ms: 1000 * tools },
+      });
+    // 同一次请求的 3 个工具依次完成：total_tokens 都是 10000，只能算一次。
+    items = progress(1, 10_000);
+    items = progress(2, 10_000);
+    items = progress(3, 10_000);
+    expect((items[0] as Extract<Item, { kind: "tool" }>).subagent?.usage?.consumedTokens).toBe(10_000);
+    // 下一次请求：上下文涨到 12000，才再加一份。
+    items = progress(4, 12_000);
+    expect((items[0] as Extract<Item, { kind: "tool" }>).subagent?.usage?.consumedTokens).toBe(22_000);
   });
 
   it("任务事件先到：先造占位卡，真实入参到达时合并", () => {
@@ -2075,6 +2106,24 @@ describe("子代理任务事件", () => {
       expect(sub.usage?.consumedTokens).toBe(252_192);
       // 单次口径不动（10K 就是那一次请求的真实大小）。
       expect(sub.usage?.totalTokens).toBe(10_000);
+    });
+
+    // 累计消耗单调不减：后端扫转录与磁盘落盘之间有毫秒级时差，刚结束的那次请求
+    // 可能还没写进磁盘；直接覆盖会让界面数字在结算时回缩（用户报的「刷新后变少」）。
+    it("后端累计值比现有值小时不回缩（累计消耗单调不减）", () => {
+      let items = started("tu-1", "a1");
+      items = applyCLI(items, {
+        type: "system",
+        subtype: "task_progress",
+        task_id: "a1",
+        tool_use_id: "tu-1",
+        usage: { total_tokens: 252_192, tool_uses: 5, duration_ms: 5_000 },
+      });
+      const out = settleSubagents(items, [
+        { agent_id: "a1", tool_use_id: "tu-1", finished: false, total_tokens: 240_000 },
+      ]);
+      const sub = (out[0] as Extract<Item, { kind: "tool" }>).subagent!;
+      expect(sub.usage?.consumedTokens).toBe(252_192);
     });
 
     it("没有 meta（老转录 / 读不到）时原样返回", () => {

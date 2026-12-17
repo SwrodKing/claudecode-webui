@@ -109,10 +109,29 @@ export interface UsageSnapshot {
    */
   turnCountedInputTokens?: number;
   turnCountedOutputTokens?: number;
-  /** 内部：当前这次请求的输入侧是否已经计进 `turnCountedInputTokens`（start / delta 只算一遍）。 */
-  requestInputCounted?: boolean;
+  /** 内部：当前这次请求已经计进 `turnCountedInputTokens` 的输入侧（start 估算或 delta 最终值）。 */
+  requestInputTokens?: number;
   /** 内部：当前这次请求已经计进 `turnCountedOutputTokens` 的输出（个别中转会连发多条 delta）。 */
   requestOutputCounted?: number;
+  /**
+   * 内部：当前这次请求 `message_start` 带的 usage 原文（还没被窗口校验）。
+   *
+   * 上游的 `message_start` 可能只是**估算值**（见 `deltaReportsInput`）：它先按估算
+   * 记进即时累计，等 `message_delta` 的真实输入侧到了再替换；`message_delta` 没带
+   * 输入侧时（换回官方 API）拿这份兜底显示。
+   */
+  requestStartTotals?: UsageTotals;
+  /**
+   * 内部：这个上游会在 `message_delta` 里报**真实**输入侧（实测 agent2api 这类本地
+   * 中转就是：`message_start` 的 input_tokens 是按字符数估的，中文/代码场景比真实值
+   * 小 10%+，真正的 token 数在 `message_delta`）。
+   *
+   * 为 true 时下一次请求的 `message_start` 不再直接改写上下文占用——否则每次请求
+   * 界面都会在「start 的估算值」与「delta 的真实值」之间来回跳（68% ↔ 77%）。
+   * 一旦某条 `message_delta` 没带输入侧（进程换到了直连官方 API 的提供商），就退回
+   * 正常模式并用本条 start 的值兜底。
+   */
+  deltaReportsInput?: boolean;
   /**
    * 最近一次请求的**纯生成耗时**（第一个 token 增量 → message_delta，毫秒）与那一次请求的
    * 输出。整轮输出 ÷ 整轮 API 耗时会把每次请求的首字延迟一起摊进去，长任务里能低到实际
@@ -506,15 +525,28 @@ export function formatTokens(n: number): string {
 const MAX_GENERATION_TPS = 1000;
 
 /**
- * 把「这次请求的输入侧」计进本回合的即时累计（只算一次）。
+ * 把「这次请求的输入侧」按来源记进本回合的即时累计。
  *
- * `message_start` 与 `message_delta` 都可能带输入侧（官方形状在 start、自建中转常反过来），
- * 同一次请求两帧都带时不能加两遍，所以用一个标记认「这次请求已经记过了」。
+ * `message_start` 与 `message_delta` 都可能带输入侧（官方形状在 start、自建中转常反过来，
+ * 有的中转两边都带但 start 只是估算）。同一次请求两帧都带时：
+ *   - start 先按自己的值计入（回合进行中不能空着）；
+ *   - delta 到达后用真实值**替换** start 记下的那一笔（只补差值，不是再加一遍）——
+ *     否则在 agent2api 这类中转上，即时累计里的每次请求都会停在偏小的估算值上。
  */
-function countRequestInput(snap: UsageSnapshot, inputSide: number): void {
-  if (snap.requestInputCounted || inputSide <= 0) return;
-  snap.requestInputCounted = true;
+function countRequestInputStart(snap: UsageSnapshot, inputSide: number): void {
+  if (inputSide <= 0) return;
+  snap.requestInputTokens = inputSide;
   snap.turnCountedInputTokens = (snap.turnCountedInputTokens ?? 0) + inputSide;
+}
+
+function replaceRequestInputWithDelta(snap: UsageSnapshot, inputSide: number): void {
+  if (inputSide <= 0) return;
+  const counted = snap.requestInputTokens ?? 0;
+  const diff = inputSide - counted;
+  if (diff !== 0) {
+    snap.turnCountedInputTokens = Math.max(0, (snap.turnCountedInputTokens ?? 0) + diff);
+  }
+  snap.requestInputTokens = inputSide;
 }
 
 /**
@@ -606,12 +638,13 @@ export function applyUsageMessage(
       const totals = totalsFromUsage(usage);
       // 新请求开始了：记下时刻，等 message_delta 到达时量这一段生成花了多久。
       // 只有 output 占位的 start 也要记（官方形状的输入侧全在 delta 里）。
-      const started = {
+      const started: UsageSnapshot = {
         ...(prev ?? { contextTokens: 0 }),
         requestStartedAt: at,
         requestFirstAt: undefined,
         requestFirstKind: undefined,
-        requestInputCounted: false,
+        requestInputTokens: undefined,
+        requestStartTotals: undefined,
         requestOutputCounted: 0,
         // **本轮第一帧**：记下当时的会话累计当基线（见 `turnBaseInputTokens`）。
         // 只在还没记过时写——一轮里有几十次请求，每次都有 message_start，后者的
@@ -629,11 +662,17 @@ export function applyUsageMessage(
       // 累计值塞进单条 usage），宁可保留上一份也不画不可能的数字。
       const context = plausibleContext(contextTokens(totals), prev?.contextWindow);
       const next: UsageSnapshot = { ...started, outputTokens: totals.output };
+      next.requestStartTotals = totals;
       if (context > 0) {
-        next.contextTokens = context;
-        next.cacheHitRate = cacheHitRate(totals);
-        Object.assign(next, inputParts(totals));
-        countRequestInput(next, context);
+        countRequestInputStart(next, context);
+        // **已经被证明「delta 才是真实输入」的上游**：start 里的输入只是估算值
+        // （实测 agent2api 按字符数估，中文/代码场景偏小 10%+），不拿它改写上下文。
+        // 否则每条请求都会先跳回估算值、再被 delta 拉回真实值，进度环来回变。
+        if (prev?.deltaReportsInput !== true) {
+          next.contextTokens = context;
+          next.cacheHitRate = cacheHitRate(totals);
+          Object.assign(next, inputParts(totals));
+        }
       }
       countRequestOutput(next, totals.output);
       const thinking = thinkingTokensOf(usage);
@@ -650,15 +689,32 @@ export function applyUsageMessage(
       //   有输入侧 → 直接更新上下文与缓存命中；
       //   没有（官方形状）→ 保留上一份上下文，只更新输出。
       // 回合进行中不更新上下文的话，整个回合都显示不出占用，只能等 result。
-      const context = plausibleContext(contextTokens(totals), prev?.contextWindow);
+      const rawInput = contextTokens(totals);
+      const context = plausibleContext(rawInput, prev?.contextWindow);
       const thinking = thinkingTokensOf(ev.usage);
       const next: UsageSnapshot = { ...(prev ?? { contextTokens: 0 }), outputTokens: totals.output };
       if (context > 0) {
         next.contextTokens = context;
         next.cacheHitRate = cacheHitRate(totals);
         Object.assign(next, inputParts(totals));
-        countRequestInput(next, context);
+        // 真实输入侧替换 start 记下的估算值，不是再加一遍。
+        replaceRequestInputWithDelta(next, context);
+        // 记住「这个上游的真实输入侧在 delta 里」：下一次 message_start 的估算值
+        // 就不会再把上下文占用改小（见 deltaReportsInput 的注释）。
+        next.deltaReportsInput = true;
+      } else if (rawInput === 0 && prev?.deltaReportsInput === true) {
+        // 上一次请求还在 delta 里报输入侧、这一条却没有（换回了官方 API：输入侧
+        // 只在 message_start）。用本条 start 的输入兜底显示，并退出「只看 delta」模式。
+        next.deltaReportsInput = false;
+        const startTotals = prev.requestStartTotals;
+        const startContext = startTotals ? plausibleContext(contextTokens(startTotals), prev.contextWindow) : 0;
+        if (startTotals && startContext > 0) {
+          next.contextTokens = startContext;
+          next.cacheHitRate = cacheHitRate(startTotals);
+          Object.assign(next, inputParts(startTotals));
+        }
       }
+      delete next.requestStartTotals;
       countRequestOutput(next, totals.output);
       // 生成耗时只从**第一个 token 增量**算起（decode 口径）：`message_start` 到
       // `message_delta` 还含这次请求的首字延迟，短回复（工具循环里的 tool_use 常常只有
@@ -748,7 +804,8 @@ export function applyUsageMessage(
     delete next.requestStartedAt;
     delete next.requestFirstAt;
     delete next.requestFirstKind;
-    delete next.requestInputCounted;
+    delete next.requestInputTokens;
+    delete next.requestStartTotals;
     delete next.requestOutputCounted;
     // 回合结束：这一轮的生成耗时合计由 `TurnUsage` 带走（normalize 的 applyResult 从
     // 更新前的快照里取），快照里清空，下一轮从 0 重新累。滚动窗口 `speedSamples`
@@ -1009,6 +1066,7 @@ function withoutContext(snap: UsageSnapshot): UsageSnapshot {
     turnGenTokens: snap.turnGenTokens,
     thinkingTokens: snap.thinkingTokens,
     apiMs: snap.apiMs,
+    deltaReportsInput: snap.deltaReportsInput,
   };
 }
 
@@ -1059,5 +1117,8 @@ export function mergeUsage(
     thinkingTokens: live.thinkingTokens ?? base.thinkingTokens,
     apiMs: live.apiMs ?? base.apiMs,
     contextWindow: live.contextWindow ?? base.contextWindow,
+    // 上游「delta 报真实输入」是会话级特征，重读转录/刷新页面后仍要知道；
+    // 丢掉它会让刷新后第一条请求又拿 start 估算值把上下文占用跳一下。
+    deltaReportsInput: live.deltaReportsInput ?? base.deltaReportsInput,
   };
 }

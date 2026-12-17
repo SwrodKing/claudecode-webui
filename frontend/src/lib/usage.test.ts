@@ -687,6 +687,79 @@ describe("applyUsageMessage", () => {
     expect(snap.turnCountedOutputTokens).toBe(10);
   });
 
+  // 实测 agent2api 这类本地中转：message_start 的 input_tokens 是按字符数估的
+  // （中文/代码场景偏小 10%+），真正的 token 数在 message_delta 里。两帧都带输入侧
+  // 时必须以 delta 为准：否则上下文占用每条请求都在 估算↔真实 之间来回跳
+  // （截图里 68% ↔ 77%），即时累计也会停在偏小的估算值上。
+  const startEv = (input: number, output = 1) => ({
+    type: "stream_event",
+    event: { type: "message_start", message: { usage: { input_tokens: input, output_tokens: output } } },
+  });
+  const deltaEv = (input: number, output: number) => ({
+    type: "stream_event",
+    event: { type: "message_delta", usage: { input_tokens: input, output_tokens: output } },
+  });
+
+  it("start 是估算、delta 是真实输入时，上下文与即时累计以 delta 为准", () => {
+    let snap = applyUsageMessage(undefined, startEv(13_804, 0), 1_000)!;
+    expect(snap.contextTokens).toBe(13_804);
+    expect(snap.turnCountedInputTokens).toBe(13_804);
+    snap = applyUsageMessage(snap, deltaEv(11_862, 120), 2_000)!;
+    expect(snap.contextTokens).toBe(11_862);
+    // 用真实值替换 start 记下的估算，而不是把两份加在一起。
+    expect(snap.turnCountedInputTokens).toBe(11_862);
+    expect(snap.turnCountedOutputTokens).toBe(120);
+    expect(snap.deltaReportsInput).toBe(true);
+  });
+
+  it("delta 确认带真实输入后，下一次 message_start 的估算值不再改写上下文、也不会来回跳", () => {
+    let snap = applyUsageMessage(undefined, startEv(1_000, 0), 1_000)!;
+    snap = applyUsageMessage(snap, deltaEv(800_000, 10), 2_000)!;
+    expect(snap.contextTokens).toBe(800_000);
+    // 下一次请求：start 的估算值比上一次真实值还小（中文偏小），不能把它改回去。
+    snap = applyUsageMessage(snap, startEv(700_000, 1), 3_000)!;
+    expect(snap.contextTokens).toBe(800_000);
+    // 即时累计仍按 start 先记上（回合进行中不能空着）。
+    expect(snap.turnCountedInputTokens).toBe(1_500_000);
+    // delta 到：真实值 810K 替换掉 700K 的估算，并把上下文更新到 810K。
+    snap = applyUsageMessage(snap, deltaEv(810_000, 12), 4_000)!;
+    expect(snap.contextTokens).toBe(810_000);
+    expect(snap.turnCountedInputTokens).toBe(1_610_000);
+    expect(snap.turnCountedOutputTokens).toBe(22);
+  });
+
+  // 官方 Anthropic 协议：delta 只带 output_tokens。保持原有行为——start 立刻更新上下文。
+  it("delta 不带输入侧时（官方形状）仍按 start 更新上下文", () => {
+    let snap = applyUsageMessage(undefined, startEv(10_000, 1), 1_000)!;
+    snap = applyUsageMessage(
+      snap,
+      { type: "stream_event", event: { type: "message_delta", usage: { output_tokens: 50 } } },
+      2_000,
+    )!;
+    expect(snap.contextTokens).toBe(10_000);
+    expect(snap.deltaReportsInput).toBeUndefined();
+    snap = applyUsageMessage(snap, startEv(12_000, 1), 3_000)!;
+    expect(snap.contextTokens).toBe(12_000);
+  });
+
+  // 进程换成了直连官方 API 的提供商：之前学到的「delta 报真实输入」不再成立，
+  // 用本条 start 兜底显示并退出该模式，不能把上下文永远停在上一份。
+  it("delta 曾报输入的上游改回官方形状时，用 start 兜底并退出只看 delta 的模式", () => {
+    let snap = applyUsageMessage(undefined, startEv(1_000, 0), 1_000)!;
+    snap = applyUsageMessage(snap, deltaEv(800_000, 10), 2_000)!;
+    expect(snap.deltaReportsInput).toBe(true);
+    snap = applyUsageMessage(snap, startEv(50_000, 1), 3_000)!;
+    expect(snap.contextTokens).toBe(800_000);
+    snap = applyUsageMessage(
+      snap,
+      { type: "stream_event", event: { type: "message_delta", usage: { output_tokens: 20 } } },
+      4_000,
+    )!;
+    expect(snap.contextTokens).toBe(50_000);
+    expect(snap.deltaReportsInput).toBe(false);
+    expect(snap.turnCountedInputTokens).toBe(850_000);
+  });
+
   // 中断 / 进程收尾时 CLI 有时只给 modelUsage、不给 usage：那一轮确实发过请求，
   // 即时累计是唯一的数。不并进会话累计、也不清空的话，下一轮的即时累计会接着往上
   // 加，弹层里「合计 / 输入 / 输出」整轮都虚高上一轮那一截。
@@ -1062,6 +1135,14 @@ describe("mergeUsage", () => {
     const merged = mergeUsage(persisted, live)!;
     expect(merged.turnBaseInputTokens).toBe(300_000);
     expect(merged.turnBaseOutputTokens).toBe(3_000);
+  });
+
+  // 上游「delta 报真实输入」是会话级特征：刷新/重读转录后丢掉它，第一条
+  // message_start 的估算值又会让上下文占用跳一下。
+  it("deltaReportsInput 在 mergeUsage 里保留", () => {
+    const persisted = { contextTokens: 800_000, deltaReportsInput: true };
+    expect(mergeUsage(persisted, { contextTokens: 800_000 })!.deltaReportsInput).toBe(true);
+    expect(mergeUsage({ contextTokens: 800_000 }, { contextTokens: 800_000, deltaReportsInput: true })!.deltaReportsInput).toBe(true);
   });
 
   // 旧版本会把 result.usage（整轮累计）写进 conversations.json，重开对话时不能又画回来。
