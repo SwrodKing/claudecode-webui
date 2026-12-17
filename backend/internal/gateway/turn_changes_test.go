@@ -138,3 +138,94 @@ func TestTurnChangesFollowsSessionIDReplaceAndDropsOnClose(t *testing.T) {
 		t.Fatalf("关闭后应不可用: %+v", body)
 	}
 }
+
+func TestTurnChangesEndpointWorkspaceWithSubdirRepo(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	// 会话开在工作区根（不是仓库），仓库在子目录里——用户截图里的部署形态。
+	ws := srv.d.ProjectsRoot
+	repo := filepath.Join(ws, "app")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initTurnChangesRepo(t, repo)
+	// 基线之前就脏的未跟踪文件：本轮没动过，不该混进卡片。
+	if err := os.WriteFile(filepath.Join(repo, "old.txt"), []byte("pre\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.NoteTurnStart("sess-ws", ws)
+	// 模拟模型用 Bash 追加 / 新建：没有 Edit/Write 工具调用，git 必须看得到。
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\ntwo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "new.txt"), []byte("x\ny\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	body := getTurnChanges(t, srv, "sess-ws")
+	if !body.Available || body.Changes == nil {
+		t.Fatalf("工作区根下的仓库应可用: %+v", body)
+	}
+	if body.Changes.Total != 2 {
+		t.Fatalf("total = %d, files = %+v", body.Changes.Total, body.Changes.Files)
+	}
+	names := map[string]gitctl.TurnFile{}
+	for _, f := range body.Changes.Files {
+		names[f.Display] = f
+	}
+	if a, ok := names["app/a.txt"]; !ok || a.Added != 1 {
+		t.Fatalf("app/a.txt = %+v (files=%+v)", a, body.Changes.Files)
+	}
+	if n, ok := names["app/new.txt"]; !ok || !n.Created || n.Added != 2 {
+		t.Fatalf("app/new.txt = %+v", n)
+	}
+	if find := names["app/old.txt"]; find.Display != "" {
+		t.Fatalf("基线里已有的未跟踪文件不该出现: %+v", find)
+	}
+	if len(body.Changes.Roots) != 1 {
+		t.Fatalf("roots = %v, want 1 个仓库", body.Changes.Roots)
+	}
+}
+
+func TestTurnChangesEndpointMergesSiblingReposInWorkspace(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	ws := srv.d.ProjectsRoot
+	repo1 := filepath.Join(ws, "app1")
+	repo2 := filepath.Join(ws, "app2")
+	for _, dir := range []string{repo1, repo2} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		initTurnChangesRepo(t, dir)
+	}
+
+	srv.NoteTurnStart("sess-multi", ws)
+	for _, dir := range []string{repo1, repo2} {
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one\nchanged\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	body := getTurnChanges(t, srv, "sess-multi")
+	if !body.Available || body.Changes == nil {
+		t.Fatalf("多仓库工作区应可用: %+v", body)
+	}
+	if body.Changes.Total != 2 {
+		t.Fatalf("total = %d, files = %+v", body.Changes.Total, body.Changes.Files)
+	}
+	names := map[string]gitctl.TurnFile{}
+	for _, f := range body.Changes.Files {
+		names[f.Display] = f
+	}
+	for _, want := range []string{"app1/a.txt", "app2/a.txt"} {
+		if f, ok := names[want]; !ok || f.Added != 1 {
+			t.Fatalf("%s = %+v (files=%+v)", want, f, body.Changes.Files)
+		}
+	}
+	if body.Changes.Root != "" {
+		t.Fatalf("多仓库时 root 应为空串，实际 %q", body.Changes.Root)
+	}
+	if len(body.Changes.Roots) != 2 {
+		t.Fatalf("roots = %v, want 2 个仓库", body.Changes.Roots)
+	}
+}

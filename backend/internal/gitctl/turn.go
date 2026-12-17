@@ -48,7 +48,11 @@ type TurnFile struct {
 
 // TurnResult 是一轮结束时的净改动汇总（与前端 lib/turnChanges.TurnChanges 同构）。
 type TurnResult struct {
-	Root    string     `json:"root"`
+	Root string `json:"root"`
+	// Roots 是本轮跟踪的全部仓库根。会话 cwd 不是仓库、其下挂着多个仓库时
+	// （工作区根目录开会话），每个仓库各拍一份基线、结果合并到同一个 TurnResult；
+	// Root 在只有一个仓库时等于它，多个仓库时为空串。
+	Roots   []string   `json:"roots,omitempty"`
 	Cwd     string     `json:"cwd"`
 	Files   []TurnFile `json:"files"`
 	Total   int        `json:"total"`
@@ -97,7 +101,9 @@ func TurnChangesSince(ctx context.Context, base TurnSnapshot, cwd string) (TurnR
 	if !base.IsRepo || base.Root == "" {
 		return res, errors.New("git: 基线不是仓库")
 	}
-	end, err := CaptureTurnSnapshot(ctx, cwd)
+	// 轮末快照按基线记录的仓库根去拍：cwd 可能只是装着仓库的工作区目录
+	// （不在任何仓库里），只有仓库根才能读出 status；路径显示仍按 cwd 折相对。
+	end, err := CaptureTurnSnapshot(ctx, base.Root)
 	if err != nil {
 		return TurnResult{}, err
 	}
@@ -105,6 +111,7 @@ func TurnChangesSince(ctx context.Context, base TurnSnapshot, cwd string) (TurnR
 		return TurnResult{}, errors.New("git: 仓库在回合期间不可用或发生了移动")
 	}
 	res.Root = end.Root
+	res.Roots = []string{end.Root}
 
 	baseByPath := make(map[string]StatusEntry, len(base.Entries))
 	for _, e := range base.Entries {

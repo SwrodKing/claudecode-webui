@@ -664,6 +664,16 @@
         内容数行、`A`/`??` 标新建），**仓库外**的工具改动（`/tmp` 临时产物）继续
         保留工具推导那一份。原本就脏、本轮没动过的文件被基线减掉；未跟踪文件靠
         baseline 记的 size/mtime 判断有没有被再次修改。
+        - **会话 cwd 不一定就是仓库**：常见部署把会话开在工作区根、仓库在子目录
+          （Git 面板也是按工作区里的多个仓库列的）。cwd 在仓库里时只跟
+          `EnclosingRepo` 那一个；不在任何仓库里时按 `/api/git/repos` 同一口径从
+          授权工作区向下找**顶层**仓库（跳过嵌套仓库，避免外层仓库的目录级条目
+          与内层文件重复计数），每个仓库各拍一份基线、轮末合并成一个 `TurnResult`
+          （`roots` 列出成功算出结果的仓库根，多仓库时 `root` 为空串）。以前只对
+          cwd 跑一次 `ReadStatus`，这类会话被当成「不是仓库」退回工具推导，Bash /
+          子代理改的文件又全漏掉（用户截图报过 13 个对 15 个）。前端
+          `mergeTurnChanges` 按 `roots` 判仓库内外：落在任一仓库里的工具推导都
+          丢弃，工作区里不属于任何仓库的文件与 `/tmp` 产物保留。
       - **工具推导（兜底）**：`lib/turnChanges`（文件工具调用的入参与
         `structuredPatch`）；`available:false`（非仓库、进程重启后没有基线、历史
         对话）或请求失败时退回它。两路合并在 `lib/gitTurnChanges.mergeTurnChanges`
@@ -691,8 +701,8 @@
         之前**同步拍（写进去之后模型随时可能开始改文件）。
       回归：`turnChangesPresence.test.ts` + `useTurnChangesPresent.test.ts` +
       `gitTurnChanges.test.ts` + `useGitTurnChanges.test.ts` +
-      `gitctl/turn_test.go` + `gateway/turn_changes_test.go` +
-      `sidebar_api_test.go` 的 `TestFsHostStat`。
+      `gitctl/turn_test.go` + `gateway/turn_changes_test.go`（含工作区根开会话、
+      子目录仓库、多仓库合并） + `sidebar_api_test.go` 的 `TestFsHostStat`。
     - 「新建」标记只认 `tool_use_result.type === "create"`（覆盖已有文件是 `"update"`，
       另带 `originalFile`）。**不要用 `removed === 0` 判新建**——纯插入的 Edit 同样是
       0 删除；也不要用工具名，`Write` 既能新建也能覆盖。拿不到结构化结果时**不标**，

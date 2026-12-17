@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,10 @@ import (
 // 少一截。这里在每轮 prompt 发出前拍一份仓库快照，轮末前端按 session id 来问
 // 「相对这份基线现在改了什么」——git 看得见的改动都算，包括途中提交掉的。
 //
+// 会话 cwd 不一定就是仓库：常见部署把会话开在工作区根，仓库在子目录里（Git 面板
+// 也是按「工作区里的多个仓库」列的）。所以基线按仓库拍成一组——cwd 在仓库里时
+// 只跟那一个，cwd 不在仓库里时像 Git 面板一样向下找工作区里的顶层仓库。
+//
 // 基线只放在内存里、跟着会话走：刷新页面/多设备仍能拿到（进程还在），进程重启
 // 或历史对话则退回前端工具推导（`available:false`）。
 
@@ -24,12 +29,89 @@ import (
 const turnGitTimeout = 8 * time.Second
 
 type turnGitEntry struct {
-	cwd  string
-	base gitctl.TurnSnapshot
+	cwd   string
+	bases []gitctl.TurnSnapshot
 
 	mu     sync.Mutex
 	done   bool
 	result gitctl.TurnResult
+}
+
+// turnRepoBases 拍下会话 cwd 对应的一组仓库基线。
+//
+// 两种形态：
+//   - cwd 落在仓库里（仓库根或子目录）：只跟 EnclosingRepo 那一个仓库；
+//   - cwd 不在任何仓库里、而是装着仓库的工作区根：按 Git 面板同一口径从授权
+//     工作区向下找顶层仓库，每个仓库各拍一份。以前这里只对 cwd 跑一次
+//     ReadStatus，工作区根会话被当成「不是仓库」，整轮退回工具推导，Bash /
+//     子代理改的文件又全漏掉。
+//
+// 嵌套仓库不在这里拍：外层仓库的 status 会对它报一条目录级条目，再拍一份会把
+// 同一个改动报两遍；会话真开在嵌套仓库里时 EnclosingRepo 会直接命中它。
+func (s *Server) turnRepoBases(cwd string) []gitctl.TurnSnapshot {
+	if err := s.ensureCwdAuthorizedReal(cwd); err != nil {
+		return nil
+	}
+	if err := s.gitRootAllowed(cwd); err != nil {
+		return nil
+	}
+	var roots []string
+	if root := gitctl.EnclosingRepo(cwd); root != "" {
+		roots = append(roots, root)
+	} else {
+		scanRoot := cwd
+		if s.d.Workspaces != nil {
+			if root := s.d.Workspaces.Containing(cwd); root != "" {
+				scanRoot = root
+			}
+		}
+		repos, err := gitctl.FindRepos(scanRoot, 0)
+		if err != nil {
+			return nil
+		}
+		for _, r := range repos {
+			if r.Nested {
+				continue
+			}
+			if err := s.ensureCwdAuthorizedReal(r.Root); err != nil {
+				continue
+			}
+			roots = append(roots, r.Root)
+		}
+	}
+	if len(roots) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), turnGitTimeout)
+	defer cancel()
+	// 多个仓库并发拍，共享同一个超时；最多 4 个 git 进程同时跑。
+	bases := make([]gitctl.TurnSnapshot, len(roots))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	for i, root := range roots {
+		wg.Add(1)
+		go func(i int, root string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			defer func() { <-sem }()
+			snap, err := gitctl.CaptureTurnSnapshot(ctx, root)
+			if err == nil && snap.IsRepo {
+				bases[i] = snap
+			}
+		}(i, root)
+	}
+	wg.Wait()
+	out := make([]gitctl.TurnSnapshot, 0, len(bases))
+	for _, b := range bases {
+		if b.IsRepo {
+			out = append(out, b)
+		}
+	}
+	return out
 }
 
 // NoteTurnStart 在一条用户消息即将写进 stdin 之前拍下仓库基线。
@@ -40,16 +122,7 @@ func (s *Server) NoteTurnStart(id, cwd string) {
 	if id == "" || cwd == "" {
 		return
 	}
-	base := gitctl.TurnSnapshot{}
-	if err := s.ensureCwdAuthorizedReal(cwd); err == nil && s.gitRootAllowed(cwd) == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), turnGitTimeout)
-		snap, err := gitctl.CaptureTurnSnapshot(ctx, cwd)
-		cancel()
-		if err == nil {
-			base = snap
-		}
-	}
-	entry := &turnGitEntry{cwd: cwd, base: base}
+	entry := &turnGitEntry{cwd: cwd, bases: s.turnRepoBases(cwd)}
 	s.turnGitMu.Lock()
 	if s.turnGit == nil {
 		s.turnGit = make(map[string]*turnGitEntry)
@@ -66,7 +139,7 @@ func (s *Server) turnGitResult(id string) (*gitctl.TurnResult, bool) {
 	s.turnGitMu.Lock()
 	entry := s.turnGit[id]
 	s.turnGitMu.Unlock()
-	if entry == nil || !entry.base.IsRepo {
+	if entry == nil || len(entry.bases) == 0 {
 		return nil, false
 	}
 	entry.mu.Lock()
@@ -76,13 +149,64 @@ func (s *Server) turnGitResult(id string) (*gitctl.TurnResult, bool) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), turnGitTimeout)
 	defer cancel()
-	res, err := gitctl.TurnChangesSince(ctx, entry.base, entry.cwd)
-	if err != nil {
+	results := make([]gitctl.TurnResult, 0, len(entry.bases))
+	for _, base := range entry.bases {
+		res, err := gitctl.TurnChangesSince(ctx, base, entry.cwd)
+		if err != nil {
+			continue
+		}
+		results = append(results, res)
+	}
+	if len(results) == 0 {
 		return nil, false
 	}
-	entry.result = res
+	entry.result = mergeTurnResults(entry.cwd, results)
 	entry.done = true
 	return &entry.result, true
+}
+
+// mergeTurnResults 把多个仓库的轮末改动合成前端要的一份 TurnResult。
+//
+// 路径已经由 TurnChangesSince 按会话 cwd 折好；这里只做去重（同一路径以先到的
+// 仓库为准）、排序与汇总重算。Roots 只记成功算出结果的仓库——前端据此判断
+// 「仓库内的工具推导是否已被 git 覆盖」，失败的仓库仍允许工具推导兜底。
+func mergeTurnResults(cwd string, results []gitctl.TurnResult) gitctl.TurnResult {
+	out := gitctl.TurnResult{Cwd: cwd, Files: []gitctl.TurnFile{}, Roots: []string{}}
+	seen := make(map[string]bool)
+	for _, r := range results {
+		if r.Root != "" {
+			out.Roots = append(out.Roots, r.Root)
+		}
+		for _, f := range r.Files {
+			key := f.Path
+			if key == "" {
+				key = f.Display
+			}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out.Files = append(out.Files, f)
+		}
+	}
+	sort.Slice(out.Files, func(i, j int) bool {
+		if out.Files[i].Display != out.Files[j].Display {
+			return out.Files[i].Display < out.Files[j].Display
+		}
+		return out.Files[i].Path < out.Files[j].Path
+	})
+	for _, f := range out.Files {
+		out.Added += f.Added
+		out.Removed += f.Removed
+		if f.Created {
+			out.Created++
+		}
+	}
+	out.Total = len(out.Files)
+	if len(out.Roots) == 1 {
+		out.Root = out.Roots[0]
+	}
+	return out
 }
 
 // handleSessionTurnChanges 返回某条会话最新一轮的 git 改动。
@@ -118,6 +242,7 @@ func (s *Server) handleSessionTurnChanges(w http.ResponseWriter, r *http.Request
 	writeJSON(w, map[string]any{
 		"available": true,
 		"root":      res.Root,
+		"roots":     res.Roots,
 		"changes":   res,
 	})
 }

@@ -63,6 +63,25 @@ describe("mergeTurnChanges", () => {
     expect(mergeTurnChanges(git({ changes: null }), null, CWD)).toBeNull();
   });
 
+  it("多仓库 roots：任一仓库内的工具推导都丢弃，仓库外与工作区里非仓库文件保留", () => {
+    const tools = files([
+      { path: "/w/app1/a.ts", display: "app1/a.ts", added: 9 },
+      { path: "/w/app2/b.ts", display: "app2/b.ts", added: 9 },
+      { path: "/w/notes.md", display: "notes.md", added: 2 },
+      { path: "/tmp/x.txt", display: "/tmp/x.txt", added: 3 },
+    ]);
+    const response: GitTurnChangesResponse = {
+      available: true,
+      root: "",
+      roots: ["/w/app1", "/w/app2"],
+      changes: files([{ path: "/w/app1/a.ts", display: "app1/a.ts", added: 2 }]),
+    };
+    const out = mergeTurnChanges(response, tools, "/w")!;
+    expect(out.files.map((f) => f.path)).toEqual(["/w/app1/a.ts", "/w/notes.md", "/tmp/x.txt"]);
+    expect(out.files[0]).toMatchObject({ added: 2 });
+    expect(out.added).toBe(7);
+  });
+
   it("新建标记与仓库内外的路径判定都保留", () => {
     const tools = files([
       { path: `${CWD}/sub/out.txt`, display: "sub/out.txt", created: true },
