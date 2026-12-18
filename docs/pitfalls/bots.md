@@ -380,6 +380,11 @@
 - **`prompt.echo` 也要带图片**。只广播文字的话，另一台设备上只剩一句「这张图里的
   报错是什么」，而模型显然看到了图——用户会以为图丢了再重发一遍。文件只报名字
   （与浏览器发送那条同一口径）。回归：`TestDeliverBotChatEchoesImage`。
+- **续聊已有对话要推单行 `conversation.activity`**：`DeliverBotChat` 的复用分支更新
+  `LastMessageAt` 后经 `noteConversationMessage` 推 `{id, last_message_at}`（与 Web
+  发送、定时任务同一条路），前端只更新那一行并重排——否则侧栏里折叠在「展开其余 N 个
+  会话」的对话要等本轮结束的 `conversations.changed` 才跳到顶部（用户报过）。
+  回归：`TestDeliverBotChatExistingBroadcastsConversationActivity`。
 - **`prompt.echo` 的去重只能认「本机乐观插入的那条」（`UserItem.local`），且文字 /
   图片必须是同一条内容**。两条都不能省：
   - **不能沿用 CLI 回显那套 `samePromptEcho`**：它把「空正文」当通配符（`prompt === ""`

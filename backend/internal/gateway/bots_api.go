@@ -506,7 +506,11 @@ func (s *Server) DeliverBotChat(ctx context.Context, req bot.DeliverRequest) (bo
 		permMode := s.conversationPermissionMode(id, "")
 		ref := s.conversationModelRef(id, manager.ModelRef{})
 		if _, ok := s.d.Manager.Get(id); ok {
-			// 已经在跑，直接复用。
+			// 已经在跑，直接复用。补上会话描述：后面 `touchConversation(info)` 要用
+			// 它（空 info 会让元数据不刷新，Provider/Model 等也写不回去）。
+			if cur, ok := s.conversationInfo(id); ok {
+				info = cur
+			}
 		} else if s.hasTranscript(id) {
 			info, err = s.d.Manager.ResumeWithModel(id, abs, ref, permMode, mode)
 		} else {

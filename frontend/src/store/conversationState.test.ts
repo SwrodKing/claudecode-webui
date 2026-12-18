@@ -115,6 +115,70 @@ describe("conversation.state", () => {
   });
 });
 
+describe("conversation.activity", () => {
+  beforeEach(() => {
+    gate = null;
+    listReply = [];
+    useAppStore.setState({
+      conversations: [
+        conv("a", { last_message_at: "2026-01-02T00:00:00Z" }),
+        conv("b", { last_message_at: "2026-01-01T00:00:00Z" }),
+      ],
+      states: {},
+      sessions: [],
+      items: {},
+      conns: {},
+      error: null,
+    });
+  });
+
+  // 别的设备 / IM 机器人 / 定时任务往已有对话里发消息：侧栏那一行的时间要立刻
+  // 推进（分组按它重排，折叠在「展开其余」里也会跳到顶部），不必等本轮结束。
+  it("只改那一行的 last_message_at，别的对话不受影响", () => {
+    useAppStore.getState().applyEvent("", {
+      kind: "conversation.activity",
+      data: { id: "b", last_message_at: "2026-01-03T00:00:00Z" },
+    });
+    const list = useAppStore.getState().conversations;
+    expect(list.find((c) => c.id === "b")?.last_message_at).toBe("2026-01-03T00:00:00Z");
+    expect(list.find((c) => c.id === "a")?.last_message_at).toBe("2026-01-02T00:00:00Z");
+  });
+
+  it("缺 id 或时间、以及比本机更旧的时间都不动列表（不把本机乐观时间往回拨）", () => {
+    const before = useAppStore.getState().conversations;
+    useAppStore.getState().applyEvent("", {
+      kind: "conversation.activity",
+      data: { last_message_at: "2026-01-03T00:00:00Z" },
+    });
+    useAppStore.getState().applyEvent("", { kind: "conversation.activity", data: { id: "b" } });
+    useAppStore.getState().applyEvent("", {
+      kind: "conversation.activity",
+      data: { id: "a", last_message_at: "2026-01-01T00:00:00Z" },
+    });
+    expect(useAppStore.getState().conversations).toBe(before);
+  });
+
+  it("请求发出之后才到的推送不能被列表快照盖回旧时间", async () => {
+    // 与 `conversation.state` / `conversation.agents` 同一个坑：列表快照在发出那一刻
+    // 就算好了，回来时会把刚推进的时间盖回旧值——侧栏那一行跳上去又掉回去。
+    listReply = [conv("a", { last_message_at: "2026-01-02T00:00:00Z" })];
+    let release = () => {};
+    gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const pendingRefresh = useAppStore.getState().refreshConversations();
+    useAppStore.getState().applyEvent("", {
+      kind: "conversation.activity",
+      data: { id: "a", last_message_at: "2026-01-03T00:00:00Z" },
+    });
+    release();
+    await pendingRefresh;
+    expect(useAppStore.getState().conversations.find((c) => c.id === "a")?.last_message_at).toBe(
+      "2026-01-03T00:00:00Z",
+    );
+  });
+});
+
 describe("conversation.agents", () => {
   beforeEach(() => {
     gate = null;

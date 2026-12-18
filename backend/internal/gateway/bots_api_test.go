@@ -335,6 +335,53 @@ func TestDeliverBotChatUsesConversationSettings(t *testing.T) {
 	}
 }
 
+// 续聊一条已有对话（IM 里接着聊）时要推单行 `conversation.activity`：侧栏那一行
+// 立刻按新的 `last_message_at` 重排，折叠在「展开其余 N 个会话」里也能当场跳到顶部，
+// 不用等本轮结束的整份列表刷新。
+func TestDeliverBotChatExistingBroadcastsConversationActivity(t *testing.T) {
+	f := newBotServer(t)
+	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := f.conv.Ensure(conversation.Record{
+		ID: "conv-1", Cwd: f.root, CreatedAt: old, LastActive: old, LastMessageAt: old,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 对话正开着（进程已在跑）：这是最常见的续聊路径，也走复用分支（以前这个分支
+	// 不回填 info，`touchConversation` 会落空）。
+	f.mgr.register("conv-1", f.root)
+	rec := &recClient{}
+	f.srv.d.Hub.Subscribe(systemTopic, rec)
+
+	if _, err := f.srv.DeliverBotChat(t.Context(), bot.DeliverRequest{
+		BotID: "b1", ChatID: "cid", Kind: "group", Workspace: f.root, ConversationID: "conv-1", Text: "继续聊",
+	}); err != nil {
+		t.Fatalf("投递: %v", err)
+	}
+	events := rec.take()
+	if n := countKind(events, "conversation.activity"); n != 1 {
+		t.Fatalf("应推 1 条 conversation.activity，得到 %+v", events)
+	}
+	if n := countKind(events, "conversations.changed"); n != 0 {
+		t.Fatalf("续聊已有对话不该推整份列表，得到 %+v", events)
+	}
+	var ev *WireEvent
+	for i := range events {
+		if events[i].Kind == "conversation.activity" {
+			ev = &events[i]
+		}
+	}
+	var payload struct {
+		ID            string    `json:"id"`
+		LastMessageAt time.Time `json:"last_message_at"`
+	}
+	if err := json.Unmarshal(ev.Data, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.ID != "conv-1" || !payload.LastMessageAt.After(old) {
+		t.Fatalf("载荷 = %+v，应带新 id 与推进后的时间", payload)
+	}
+}
+
 // 没有对话时按工作区新建一条，并把 id 回给调用方（supervisor 会记回绑定）。
 func TestDeliverBotChatCreatesConversationInWorkspace(t *testing.T) {
 	f := newBotServer(t)

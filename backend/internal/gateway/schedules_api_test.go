@@ -306,6 +306,38 @@ func TestDeliverScheduledTaskReusesConversation(t *testing.T) {
 	}
 }
 
+// 复用已有对话投递时也要推单行 `conversation.activity`：列表时间跟着走，侧栏那一行
+// 立刻重排，不能等本轮结束才刷新（用户报的「折叠在展开其余里要等对话结束才跳顶部」）。
+func TestDeliverScheduledTaskReuseBroadcastsActivity(t *testing.T) {
+	f := newSchedServer(t)
+	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := f.conv.Ensure(conversation.Record{
+		ID: "conv-1", Cwd: f.root, Title: "旧对话", CreatedAt: old, LastActive: old, LastMessageAt: old,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.mgr.register("conv-1", f.root)
+	rec := &recClient{}
+	f.srv.d.Hub.Subscribe(systemTopic, rec)
+	task := schedule.Task{
+		Name:      "复用",
+		Prompt:    "继续干",
+		Workspace: f.root,
+		Target:    schedule.Target{Kind: schedule.TargetNewReuse, ConversationID: "conv-1"},
+		Rule:      schedule.Rule{Kind: schedule.KindHours, Interval: 1},
+	}
+	if _, err := f.srv.DeliverScheduledTask(context.Background(), task, time.Now()); err != nil {
+		t.Fatalf("投递失败: %v", err)
+	}
+	events := rec.take()
+	if countKind(events, "conversation.activity") != 1 {
+		t.Fatalf("应推 1 条 conversation.activity，得到 %+v", events)
+	}
+	if countKind(events, "conversations.changed") != 0 {
+		t.Fatalf("复用已有对话不该推整份列表，得到 %+v", events)
+	}
+}
+
 // 投递必须广播一条 prompt.echo：任务那句话要出现在正开着这条对话的界面上，
 // 并且靠它切轮（见 broadcastPromptEchoText 与 bot 的那条同名测试）。
 func TestDeliverScheduledTaskBroadcastsPromptEcho(t *testing.T) {

@@ -1237,11 +1237,22 @@ func (s *Server) touchConversation(info manager.Info) (created bool) {
 // 记录不存在时**什么都不做**（`NoteMessage` 回 `ErrNotFound`，这里吞掉）：空对话
 // 还没落元数据，凭一条消息造记录会留下 `--resume` 不起来的幽灵条目（见 AGENTS 4.4）。
 // 调用方（prompt 分支）已经先走过 `touchConversation`，正常路径上记录一定在。
+//
+// 推进成功后推一条单行 `conversation.activity`：别的设备 / IM 机器人 / 定时任务
+// 往已有对话里发消息时，侧栏那一行要立刻按新时间重排（折叠在「展开其余 N 个会话」
+// 里的那条也该当场跳到顶部），不能等本轮结束的整份列表刷新。
 func (s *Server) noteConversationMessage(id string, at time.Time) {
 	if s.d.Conversations == nil || id == "" {
 		return
 	}
-	_ = s.d.Conversations.NoteMessage(id, at)
+	if err := s.d.Conversations.NoteMessage(id, at); err != nil {
+		return
+	}
+	// 推记录里的值而不是入参：`NoteMessage` 只前进不后退，入参偏旧时推出去会把
+	// 别的设备那一行往回拨。
+	if rec, ok := s.d.Conversations.Get(id); ok && !rec.LastMessageAt.IsZero() {
+		s.BroadcastConversationActivity(id, rec.LastMessageAt)
+	}
 }
 
 // conversationInfo 从 manager 的列表里取一个会话（touch 用）。

@@ -643,7 +643,11 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 		}
 		turnPerm, turnMode = permMode, mode
 		if _, ok := s.d.Manager.Get(id); ok {
-			// 已经在跑，直接复用这个会话。
+			// 已经在跑，直接复用。补上会话描述：下面 `touchConversation(info)` 与
+			// `noteConversationMessage` 都靠它（空 info 会让列表时间与元数据都不更新）。
+			if cur, ok := s.conversationInfo(id); ok {
+				info = cur
+			}
 		} else if s.hasTranscript(id) {
 			info, err = s.d.Manager.ResumeWithModel(id, cwd, ref, permMode, mode)
 			if err != nil {
@@ -710,11 +714,14 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 			})
 		}
 		s.BroadcastConversationsChanged()
-	} else if info.ID != "" {
+	} else if id != "" {
 		// 定时任务投递了一条**用户没在场的消息**：它就是一次真实的对话活动，
 		// 列表时间要跟着走（否则这条对话在侧栏里会一直停在旧时间上）。
+		//
+		// 判据用 `id` 而不是 `info.ID`：进程已经在跑时复用了现有会话，`info` 可能
+		// 没从 `Resume`/`StartFresh` 拿回来（假 manager 的 List 也不一定有它）。
 		s.touchConversation(info)
-		s.noteConversationMessage(info.ID, time.Now())
+		s.noteConversationMessage(id, time.Now())
 	}
 	s.touchWorkspace(cwd)
 	return id, nil

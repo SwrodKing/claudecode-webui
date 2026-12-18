@@ -1312,6 +1312,10 @@ function openSystemChannel(): void {
         ev.kind === "conversations.changed" ||
         ev.kind === "conversation.title" ||
         ev.kind === "conversation.mode" ||
+        // 「用户的最后一句消息时间推进了」：别的设备 / IM 机器人 / 定时任务往已有
+        // 对话里发消息时，侧栏那一行要立刻按新时间重排（折叠在「展开其余」里也要
+        // 跳到顶部），不能等本轮结束的整份列表刷新。
+        ev.kind === "conversation.activity" ||
         ev.kind === "conversation.state" ||
         // 「这条对话还有几个后台活在跑」：主任务收尾后子代理仍在跑时，`state` 已经
         // 回到 ready，侧栏那一行只能靠这条把转圈点上 / 收掉（见 conversationStatus）。
@@ -5210,6 +5214,26 @@ export const useAppStore = create<AppState>()((set, get) => ({
         if (!id || !mode) return;
         set((s) => ({
           conversations: s.conversations.map((c) => (c.id === id ? { ...c, permission_mode: mode } : c)),
+        }));
+        return;
+      }
+      case "conversation.activity": {
+        // 别的设备 / IM 机器人 / 定时任务往这条已有对话里发了消息：只改
+        // `last_message_at`（侧栏显示与排序那条时间轴），不重扫转录。收到之后分组
+        // 重算，原来折叠在「展开其余 N 个会话」里的那条会立刻出现在组首 / 顶部。
+        //
+        // 只前进不后退：本机刚发过消息时已有乐观时间，迟到的旧事件不能把它盖回去；
+        // 与后端 `NoteMessage` 同一口径。同时记进在途补丁——列表快照是请求发出那一刻
+        // 算的，回来时不能把刚推进的时间盖回旧值。
+        const data = ev.data as { id?: string; last_message_at?: string } | undefined;
+        const id = data?.id?.trim();
+        const at = data?.last_message_at?.trim();
+        if (!id || !at) return;
+        const cur = get().conversations.find((c) => c.id === id);
+        if (cur && timeValue(at) <= timeValue(cur.last_message_at)) return;
+        noteConversationPatch(id, { last_message_at: at });
+        set((s) => ({
+          conversations: s.conversations.map((c) => (c.id === id ? { ...c, last_message_at: at } : c)),
         }));
         return;
       }

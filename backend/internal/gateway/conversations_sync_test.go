@@ -31,17 +31,23 @@ func TestFirstPromptBroadcastsConversationListChange(t *testing.T) {
 
 	dispatchPrompt(t, srv, mgr, id, "第一个问题")
 
-	if n := len(rec.take()); n != 1 {
-		t.Fatalf("新对话的首条消息应推 1 次 conversations.changed，得到 %d", n)
+	events := rec.take()
+	if n := countKind(events, "conversations.changed"); n != 1 {
+		t.Fatalf("新对话的首条消息应推 1 次 conversations.changed，得到 %d（%+v）", n, events)
 	}
 	if _, ok := conv.Get(id); !ok {
 		t.Fatal("首条消息应把对话落进元数据（列表靠它显示这一行）")
 	}
 
-	// 同一轮的后续消息：列表里已经有这一行，不再推。
+	// 同一轮的后续消息：列表里已经有这一行，不再推整份列表刷新（只推单行
+	// `conversation.activity`，让侧栏那一行按新的 last_message_at 重排）。
 	dispatchPrompt(t, srv, mgr, id, "第二个问题")
-	if n := len(rec.take()); n != 0 {
-		t.Fatalf("后续消息不该再推，得到 %d 次", n)
+	events = rec.take()
+	if n := countKind(events, "conversations.changed"); n != 0 {
+		t.Fatalf("后续消息不该再推整份列表，得到 %d 次（%+v）", n, events)
+	}
+	if n := countKind(events, "conversation.activity"); n != 1 {
+		t.Fatalf("后续消息应推 1 条 conversation.activity，得到 %d（%+v）", n, events)
 	}
 }
 
@@ -74,25 +80,56 @@ func TestTurnEndBroadcastsConversationListChange(t *testing.T) {
 	}
 }
 
-// 已经有转录的老对话发消息：只改 last_active，不动列表里那一行的样子，
-// 因此不该推——否则每发一条消息，所有在线设备都要重扫一遍全部转录。
-func TestPromptOnExistingConversationDoesNotBroadcast(t *testing.T) {
+// 已经有转录的老对话发消息：推进 `last_message_at`，推一条单行 `conversation.activity`，
+// 不推整份列表刷新——否则每发一条消息，所有在线设备都要重扫一遍全部转录。
+//
+// 回归：通过 IM 机器人 / 定时任务 / 别的设备续聊一条折叠在「展开其余 N 个会话」里的
+// 对话时，侧栏那一行要立刻跳到顶部，不能等本轮结束的 `conversations.changed`。
+func TestPromptOnExistingConversationBroadcastsActivitySingleRow(t *testing.T) {
 	srv, mgr, conv, id := newSyncFixture(t)
 	// 老对话：元数据已存在，转录也在（fixture 里种了一份）。
 	if err := conv.Touch(id, mgr.cwd()); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := conv.NoteMessage(id, old); err != nil {
 		t.Fatal(err)
 	}
 	rec := &recClient{}
 	srv.d.Hub.Subscribe(systemTopic, rec)
 
 	dispatchPrompt(t, srv, mgr, id, "再问一句")
-	if events := rec.take(); countKind(events, "conversations.changed") != 0 {
-		t.Fatalf("已有转录的老对话不该推，得到 %+v", events)
+	events := rec.take()
+	if n := countKind(events, "conversations.changed"); n != 0 {
+		t.Fatalf("已有转录的老对话不该推整份列表，得到 %+v", events)
+	}
+	if n := countKind(events, "conversation.activity"); n != 1 {
+		t.Fatalf("应推 1 条 conversation.activity，得到 %+v", events)
+	}
+	var ev *WireEvent
+	for i := range events {
+		if events[i].Kind == "conversation.activity" {
+			ev = &events[i]
+		}
+	}
+	var payload struct {
+		ID            string    `json:"id"`
+		LastMessageAt time.Time `json:"last_message_at"`
+	}
+	if err := json.Unmarshal(ev.Data, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload.ID != id || !payload.LastMessageAt.After(old) {
+		t.Fatalf("载荷 = %+v，应带新 id 与推进后的时间", payload)
+	}
+	got, ok := conv.Get(id)
+	if !ok || !got.LastMessageAt.Equal(payload.LastMessageAt) {
+		t.Fatalf("记录里的 LastMessageAt = %v，载荷 = %v", got.LastMessageAt, payload.LastMessageAt)
 	}
 	// 也没登记待刷新的回合：这一轮结束时不该冒出一条整份列表刷新。
 	srv.NoteSessionState(id, json.RawMessage(`{"state":"ready"}`))
 	if n := countKind(rec.take(), "conversations.changed"); n != 0 {
-		t.Fatalf("没登记过的回合结束时不该推，得到 %d 次", n)
+		t.Fatalf("没登记过的回合结束时不该推整份列表，得到 %d 次", n)
 	}
 }
 

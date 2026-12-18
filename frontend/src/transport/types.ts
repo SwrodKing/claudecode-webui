@@ -79,6 +79,16 @@ export type WireEventKind =
   | "conversation.title"
   /** 系统通道：某条对话的权限档位变了（`{id, permission_mode}`）。 */
   | "conversation.mode"
+  /**
+   * 系统通道：某条对话的最后一条用户消息时间推进了（`{id, last_message_at}`）。
+   *
+   * 侧栏那一行的时间显示与排序只看 `conversationTime()`（`max(created_at,
+   * last_message_at)`）。别的设备 / IM 机器人 / 定时任务往一条**已有对话**里发消息时，
+   * `conversations.changed` 要到本轮结束才推（按 prompt 推会让每个连接重扫全部转录），
+   * 所以没有这条单行推送的话，那条对话折叠在「展开其余 N 个会话」里时要等对话结束才
+   * 跳到顶部（用户报过）。前端收到后只更新那一行的 `last_message_at`，并记进在途补丁。
+   */
+  | "conversation.activity"
   /** 系统通道：被盯住的那个仓库快照变了（git.watch 之后由后端推）。 */
   | "git.changed"
   /**

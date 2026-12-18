@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"time"
 )
 
 // systemTopic 是应用级事件的保留 topic。
@@ -92,6 +93,30 @@ func (s *Server) BroadcastConversationState(id, state string) {
 		return
 	}
 	s.d.Hub.Broadcast(systemTopic, WireEvent{Kind: "conversation.state", Data: data})
+}
+
+// BroadcastConversationActivity 推一条「某条对话的用户消息时间推进了」（`{id, last_message_at}`）。
+//
+// 与其余单行推送同一条理由：侧栏那一行的时间显示与排序只看 `last_message_at`
+// （`max(created_at, last_message_at)`），而别的设备 / IM 机器人 / 定时任务往一条
+// **已有对话**里发消息时，原来只写库不通知——`conversations.changed` 又要等本轮结束
+// 才推（按 prompt 推会重扫全部转录）。于是那条对话若正被折叠在「展开其余 N 个会话」
+// 里（或排在后面），要等对话结束才跳到顶部。这条只改一行、带新时间，不重扫转录。
+//
+// 对齐 DSH 的 `api-session/activity`：只在用户真的说了话时发射（`NoteMessage` 成功），
+// 打开 / 切换对话不推。
+func (s *Server) BroadcastConversationActivity(id string, at time.Time) {
+	if s.d.Hub == nil || id == "" || at.IsZero() {
+		return
+	}
+	data, err := json.Marshal(map[string]any{
+		"id":              id,
+		"last_message_at": at,
+	})
+	if err != nil {
+		return
+	}
+	s.d.Hub.Broadcast(systemTopic, WireEvent{Kind: "conversation.activity", Data: data})
 }
 
 // BroadcastConversationAgents 推一条「某条对话还有几个后台活在跑」，只带 id 与计数。

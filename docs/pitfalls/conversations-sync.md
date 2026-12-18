@@ -27,19 +27,25 @@
   空闲回收 `manager.reapIdle` 默认 10 分钟、删除 claude 版本时的 `CloseSessionsUsing`、
   归档/删除对话），不像 prompt 那样每条都来。`NoteSessionClosed` 的写法是
   「`finishPendingTurn` 推过就不再推」，两种情况都只发一条。
-- **不要按 prompt 逐条推**：每条消息都只改 `last_active`，为它让**每个连接的每个回合**
-  都重扫一遍全部转录，在这台 NAS 上随对话数量线性变贵，换来的只有排序抖动。
+- **不要按 prompt 推整份列表刷新**：每条消息只推进 `last_message_at`，为它让**每个
+  连接的每个回合**都重扫一遍全部转录，在这台 NAS 上随对话数量线性变贵。
+  但侧栏那一行的时间与排序确实变了——改走一条只带 `{id, last_message_at}` 的单行
+  推送 `conversation.activity`（`noteConversationMessage` 成功推进后发；只在用户
+  真的说了话时发射，打开 / 切换对话不发）。缺了它，别的设备 / IM 机器人 / 定时任务
+  往已有对话里发消息时，本机侧栏要等本轮结束的 `conversations.changed` 才能重排——
+  折叠在「展开其余 N 个会话」里的那条对话不会当场跳到顶部（用户报过）。
+  前端只前进不后退（按 `timeValue` 比一下，不能把本机乐观时间往回拨）并记进
+  `conversationPatches`，防止在途的列表快照把它盖回旧值。
   `PATCH /api/conversations` 里 **`usage` 与 `touch` 也不推**：前者是重开对话时还原
   底部统计的快照（每回合一次），后者每次切换对话都会发生，两者都不改那一行的内容。
   **模型选择（provider/model/effort）要推**：它是逐对话的，别的设备打开同一条时要显示
   它自己那份；换模型是低频的用户动作，这一次重扫的代价可以接受。
-- **推送只在新建/定稿/用户动过时发生**，所以后发的消息在别的设备上可能稍晚才排到正确
-  位置——这是刻意的取舍：排序偏差由各自的本地刷新（发送时 600ms 后补拉）兜着，
-  不值得为此让全库转录每回合重扫一次。
 - **「列表整份刷新」与「改一行」是两条通道，别混**：上面那五类走
   `conversations.changed`（要重扫全部转录）；而**进程状态流转**（busy / ready /
-  starting / closed）、标题、权限模式各走一条只带 `{id, …}` 的单行推送
-  （`conversation.state` / `conversation.title` / `conversation.mode`）。
+  starting / closed）、标题、权限档位、最后消息时间、后台活计数、用量投影各走一条
+  只带 `{id, …}` 的单行推送（`conversation.state` / `conversation.title` /
+  `conversation.mode` / `conversation.activity` / `conversation.agents` /
+  `conversation.usage`）。
   混用的两个方向都会坏：
   - 让状态流转也走整份刷新 = 每回合两次全库重扫，NAS 上随对话数线性变贵；
   - 只让状态走整份刷新 = **第二轮及以后的回合开始时别的设备收不到任何通知**。
@@ -111,7 +117,8 @@
     它**不参与任何服务端排序**——首屏恢复读的是浏览器 localStorage 的
     `ccweb-active-session`，`conversation.Store.LastFor` 已经删掉（没有生产调用方）。
   - `Record.LastMessageAt`：最后一次**用户发消息**。只由 `NoteMessage` 推进
-    （`ws.go` 的 prompt 分支、`schedules_api.go` 的定时投递），且只前进不后退。
+    （`ws.go` 的 prompt 分支、`bots_api.go` 的 IM 投递、`schedules_api.go` 的定时投递，
+    统一经 `noteConversationMessage` 推 `conversation.activity`），且只前进不后退。
 - **列表行的 `last_message_at` 取两个来源的最大值**：元数据里的 `Record.LastMessageAt`
   （发消息那一刻就写了，不等转录落盘）与转录的 `LastUserMessageAt`（老对话没有元数据
   字段时兜底）。`live` / `state` 只是附加信息，**不参与排序**——进程在跑不代表这一行

@@ -1583,6 +1583,38 @@ describe("Sidebar 工作区行（对齐 DSH）", () => {
     expect(screen.getByText("c-5")).toBeInTheDocument();
     expect(screen.getByText("c-6")).toBeInTheDocument();
   });
+
+  // 回归：折叠在「展开其余 N 个会话」里的对话被续聊（IM 机器人 / 定时任务 / 别的
+  // 设备发消息）时，后端推一条单行 `conversation.activity`，侧栏要当场把它排到组首，
+  // 不能等本轮结束的整份列表刷新。
+  it("折叠在「展开其余」里的对话收到 conversation.activity 后立刻跳到顶部", () => {
+    const list = Array.from({ length: 7 }, (_, i) => ({
+      id: `c-${i}`,
+      cwd,
+      title: `c-${i}`,
+      created_at: `2026-01-${String(10 - i).padStart(2, "0")}T00:00:00Z`,
+      last_active: "",
+      last_message_at: `2026-01-${String(10 - i).padStart(2, "0")}T00:00:00Z`,
+      messages: 1,
+      archived: false,
+      live: false,
+    }));
+    useAppStore.setState({ conversations: list });
+    renderSidebar();
+    expect(screen.queryByText("c-6")).toBeNull();
+
+    act(() => {
+      useAppStore.getState().applyEvent("", {
+        kind: "conversation.activity",
+        data: { id: "c-6", last_message_at: "2026-02-01T00:00:00Z" },
+      });
+    });
+
+    const titles = screen.getAllByText(/^c-[0-6]$/).map((el) => el.textContent);
+    expect(titles[0]).toBe("c-6");
+    expect(titles).toHaveLength(5);
+    expect(screen.queryByRole("button", { name: "展开其余 2 个会话" })).toBeInTheDocument();
+  });
 });
 
 describe("Sidebar 已归档对话", () => {
