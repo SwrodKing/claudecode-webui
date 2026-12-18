@@ -818,10 +818,13 @@
 - **数据源与 Web 端交付卡同一条**：转录里 `mcp__ccweb__present_files` 的成功调用
   （`is_error=false`）；不按扩展名猜、不看 Write/Edit。读取在 `history.LoadPresentedFilesAfter`
   （从投递游标 `since` 之后扫本轮），网关 `resolveBotDeliveries` 校验并读字节。
-- **路径边界**：相对路径按对话 cwd 解析，绝对路径放行（与 Web 端 present_files 同一条）；
-  只发存在的普通文件；空文件 / 不可读 / 单文件超 30MB / 一条超 8 个 / 本轮总计超 60MB
-  一律折成说明追加在正文后，**不能静默丢**。同一张图片既在正文 Markdown 又被
-  present_files 声明时按「文件名 + 字节」去重只发一次。
+- **路径边界（IM 专用）**：相对路径按对话 cwd 解析，**绝对路径也必须落在 cwd 内**；
+  `EvalSymlinks` 后仍要 `withinBotPath(cwdReal, …)`——`present_files` 本身允许声明
+  工作区外文件（Web 端是登录用户自己点开），IM 侧不设围栏就会变成把 `/etc/passwd`
+  或 `bots.json` 发进群的口子。只发存在的普通文件；空文件 / 不可读 / 工作区外 /
+  单文件超 30MB / 一条超 8 个 / 本轮总计超 60MB 一律折成说明追加在正文后，
+  **不能静默丢**。同一张图片既在正文 Markdown 又被 present_files 声明时按
+  「文件名 + 字节」去重只发一次。
 - **模型只调 present_files 没留正文**：`OnSessionTurnEnd` 在 `ErrNoAnswer` 且
   `hasDeliveredFiles` 为真时也要走 `sendReply(pr, "")` 把文件发出去——否则最常见的
   「生成后直接交付」会一条都收不到。

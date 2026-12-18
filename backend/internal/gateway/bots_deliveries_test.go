@@ -42,8 +42,23 @@ func TestResolveBotDeliveriesFromPresentFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	png := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 'x'}
-	absImg := filepath.Join(t.TempDir(), "图.png")
+	if err := os.MkdirAll(filepath.Join(f.root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 工作区内的绝对路径允许（相对路径按 cwd 解析；绝对路径也要在 cwd 内）。
+	absImg := filepath.Join(f.root, "sub", "图.png")
 	if err := os.WriteFile(absImg, png, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 工作区外的文件（present_files 工具允许声明，但 IM 回传必须挡住）。
+	outsideDir := t.TempDir()
+	outside := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outside, []byte("TOP SECRET"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 工作区内的符号链接指向工作区外，也必须挡住。
+	link := filepath.Join(f.root, "link.txt")
+	if err := os.Symlink(outside, link); err != nil {
 		t.Fatal(err)
 	}
 	// 稀疏大文件：只测 Stat 大小拦截，不真的分配 30MB。
@@ -64,6 +79,8 @@ func TestResolveBotDeliveriesFromPresentFiles(t *testing.T) {
 					{"path": "报告.pdf"}, // 重复声明
 					{"path": "不存在.txt"},
 					{"path": "超大.zip"},
+					{"path": outside},
+					{"path": "link.txt"},
 				},
 			}},
 			{"type": "tool_use", "id": "t2", "name": "mcp__ccweb__present_files", "input": map[string]any{
@@ -93,6 +110,12 @@ func TestResolveBotDeliveriesFromPresentFiles(t *testing.T) {
 	}
 	if !strings.Contains(joined, "不存在.txt") || !strings.Contains(joined, "文件不存在") {
 		t.Fatalf("缺失文件提示 = %v", notes)
+	}
+	if !strings.Contains(joined, "secret.txt") || !strings.Contains(joined, "不在当前工作区内") {
+		t.Fatalf("工作区外文件应被拦住并提示: %v", notes)
+	}
+	if !strings.Contains(joined, "link.txt") || !strings.Contains(joined, "不在当前工作区内") {
+		t.Fatalf("指向工作区外的符号链接应被拦住: %v", notes)
 	}
 	if strings.Contains(joined, "失败.pdf") {
 		t.Fatalf("失败的 present_files 不应进入交付文件或提示: %v", notes)

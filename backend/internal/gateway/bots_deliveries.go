@@ -5,8 +5,10 @@
 // 才计数）。不按扩展名猜交付，也不扫 Write/Edit——那会把调试截图和中间产物一起带上。
 //
 // 边界：
-//   - 路径按会话 cwd 解析相对路径，绝对路径放行（与 Web 端 present_files 同一条；
-//     交付物可能落在 /tmp 或 Downloads）；
+//   - **只允许会话工作区内的文件**（相对路径按 cwd 解析，绝对路径同样要落在
+//     cwd 内、解析符号链接后仍在内）：present_files 工具本身允许声明任意绝对路径，
+//     若 IM 侧不设围栏，群成员就能借模型/提示注入把 /etc/passwd、bots.json 这类
+//     工作区外文件发进聊天；Web 端的交付卡是已登录用户自己点开，边界不同；
 //   - 只发真实存在的普通文件；空文件 / 不可读 / 超大 / 超过本轮数量或总量预算的
 //     折成一句说明追加在正文后，**不静默吞掉**；
 //   - 单文件 30MB（对齐飞书上限；钉钉等平台自己还有更小上限，适配器会报错并转成
@@ -51,29 +53,52 @@ func (s *Server) resolveBotDeliveries(conversationID, sessionID string, since in
 		return nil, nil
 	}
 	cwd := s.botConversationCwd(conversationID)
+	cwdAbs, cwdReal := "", ""
+	if strings.TrimSpace(cwd) != "" {
+		if abs, err := filepath.Abs(cwd); err == nil {
+			cwdAbs = filepath.Clean(abs)
+			cwdReal = cwdAbs
+			if r, err := filepath.EvalSymlinks(cwdAbs); err == nil {
+				cwdReal = r
+			}
+		}
+	}
 	seen := map[string]bool{}
 	var (
 		media      []bot.OutboundMedia
 		notes      []string
 		totalBytes int64
 	)
+	outsideNote := func(name string) string {
+		return fmt.Sprintf("[%s]（不在当前工作区内，未随消息发送，请到 Web 端下载）", name)
+	}
 	for i, pf := range presented {
 		path := strings.TrimSpace(pf.Path)
 		if path == "" || strings.ContainsAny(path, "\x00\r\n") {
 			continue
 		}
 		label := filepath.Base(path)
+		if cwdAbs == "" {
+			notes = append(notes, fmt.Sprintf("[%s]（这条对话没有工作区，未随消息发送，请到 Web 端下载）", label))
+			continue
+		}
 		target := path
 		if !filepath.IsAbs(target) {
-			if strings.TrimSpace(cwd) == "" {
-				notes = append(notes, fmt.Sprintf("[%s]（无法解析相对路径：这条对话没有工作区，未随消息发送）", label))
-				continue
-			}
-			target = filepath.Join(cwd, target)
+			target = filepath.Join(cwdAbs, target)
 		}
-		realPath, err := filepath.EvalSymlinks(filepath.Clean(target))
+		target = filepath.Clean(target)
+		if !withinBotPath(cwdAbs, target) && !withinBotPath(cwdReal, target) {
+			notes = append(notes, outsideNote(label))
+			continue
+		}
+		realPath, err := filepath.EvalSymlinks(target)
 		if err != nil {
 			notes = append(notes, fmt.Sprintf("[%s]（文件不存在或无法读取，未随消息发送）", label))
+			continue
+		}
+		if !withinBotPath(cwdReal, realPath) {
+			// 符号链接指向工作区外：同样不放行。
+			notes = append(notes, outsideNote(label))
 			continue
 		}
 		info, err := os.Stat(realPath)
