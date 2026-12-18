@@ -116,6 +116,43 @@ describe("BOT 页", () => {
     expect(parsed.defaults).toMatchObject({ workspace: "/w/demo", permission_mode: "readOnly" });
   });
 
+  it("机器人列表与已接入的聊天分页签显示：默认停在机器人，切换后只显示当前页签", async () => {
+    vi.mocked(apiFetch).mockResolvedValue({
+      platforms: ["qq"],
+      bots: [
+        {
+          id: "b1", platform: "qq", label: "QQ", app_id: "app", secret_set: true, enabled: true,
+          state: "online",
+          defaults: { workspace: "/w/demo" },
+          bindings: [
+            { id: "bind-1", bot_id: "b1", chat_id: "g-openid", kind: "group", title: "运维群", created_at: "" },
+          ],
+        },
+      ],
+    } satisfies BotsPayload);
+    render(<BotPage onClose={() => {}} />);
+    const botsTab = await screen.findByRole("tab", { name: /^机器人/ });
+    const chatsTab = screen.getByRole("tab", { name: /^已接入的聊天/ });
+    expect(botsTab).toHaveAttribute("aria-selected", "true");
+    expect(chatsTab).toHaveAttribute("aria-selected", "false");
+    // 两个页签各自带条数。
+    expect(botsTab.textContent).toContain("1");
+    expect(chatsTab.textContent).toContain("1");
+    // 默认页签只有机器人列表，已接入聊天的行不在 DOM 里（反之亦然）。
+    expect(document.querySelector('[data-bot="b1"]')).not.toBeNull();
+    expect(document.querySelector('[data-bind="bind-1"]')).toBeNull();
+
+    fireEvent.click(chatsTab);
+    expect(chatsTab).toHaveAttribute("aria-selected", "true");
+    expect(document.querySelector('[data-bot="b1"]')).toBeNull();
+    expect(document.querySelector('[data-bind="bind-1"]')).not.toBeNull();
+    expect(screen.getByText("运维群")).toBeInTheDocument();
+
+    fireEvent.click(botsTab);
+    expect(document.querySelector('[data-bot="b1"]')).not.toBeNull();
+    expect(document.querySelector('[data-bind="bind-1"]')).toBeNull();
+  });
+
   it("已接入的聊天：显示聊天名、工作区与对话状态，聊天 id 打码", async () => {
     const chatID = "F1920F1D2070E03A570824C121669A17";
     vi.mocked(apiFetch).mockResolvedValue({
@@ -132,7 +169,9 @@ describe("BOT 页", () => {
       ],
     } satisfies BotsPayload);
     render(<BotPage onClose={() => {}} />);
-    expect(await screen.findByText("已接入的聊天")).toBeInTheDocument();
+    // 机器人列表与已接入的聊天分页签：聊天在第二个页签里。
+    fireEvent.click(await screen.findByRole("tab", { name: /已接入的聊天/ }));
+    expect(screen.getByRole("tab", { name: /已接入的聊天/ })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("运维群")).toBeInTheDocument();
     // 「默认工作区」既是这张聊天的来源标记，也出现在卡片那一行，所以用 getAllByText。
     expect(screen.getAllByText(/默认工作区/).length).toBeGreaterThan(0);
@@ -208,6 +247,7 @@ describe("BOT 页", () => {
       return {};
     });
     render(<BotPage onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("tab", { name: /已接入的聊天/ }));
     fireEvent.click(await screen.findByRole("button", { name: "改工作区" }));
 
     const dialog = await screen.findByRole("dialog", { name: "聊天的工作区" });
