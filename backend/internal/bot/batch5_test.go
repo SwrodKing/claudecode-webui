@@ -159,6 +159,19 @@ func TestSupervisorRecoveryDropsStaleAndRebound(t *testing.T) {
 	if _, err := s.Bind("b1", Binding{ChatID: "c2", Kind: "group", Workspace: "/w/proj", ConversationID: "conv-new"}); err != nil {
 		t.Fatal(err)
 	}
+	// 改绑工作区会把 ConversationID 清空：旧 pending 同样应该被丢弃。
+	if _, err := s.Bind("b1", Binding{ChatID: "c3", Kind: "group", Workspace: "/w/old", ConversationID: "conv-c3"}); err != nil {
+		t.Fatal(err)
+	}
+	workspaceChanged := s.PutPendingDelivery(PendingDelivery{
+		BotID: "b1", ChatID: "c3", Kind: "group", ConversationID: "conv-c3", SessionID: "conv-c3", At: time.Now(),
+	})
+	if _, err := s.Bind("b1", Binding{ChatID: "c3", Kind: "group", Workspace: "/w/new"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, bind, _ := s.FindByBotChat("b1", "c3"); bind.ConversationID != "" {
+		t.Fatalf("改绑工作区后 ConversationID 应为空: %+v", bind)
+	}
 	sup := NewSupervisor(s, &fakeDeliverer{}, "hist", nil)
 	sup.UseAnswerProvider(AnswerProvider{After: func(string, string, int) (string, error) {
 		t.Error("过期 / 换绑的记录不应去读答案")
@@ -166,7 +179,7 @@ func TestSupervisorRecoveryDropsStaleAndRebound(t *testing.T) {
 	}})
 	sup.Start()
 	waitUntil(t, func() bool {
-		return !s.HasPendingDelivery(stale.ID) && !s.HasPendingDelivery(rebound.ID)
+		return !s.HasPendingDelivery(stale.ID) && !s.HasPendingDelivery(rebound.ID) && !s.HasPendingDelivery(workspaceChanged.ID)
 	}, "过期与换绑记录被丢弃")
 	sup.Stop()
 }

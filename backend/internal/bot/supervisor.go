@@ -950,13 +950,16 @@ func (s *Supervisor) Start() {
 	recoverCtx, recoverCancel := context.WithCancel(context.Background())
 	s.recoverCancel = recoverCancel
 	s.mu.Unlock()
+	// 上次进程退出时还没发出的回复：**先取快照再启动连接**（新产生的待回复不归恢复
+	// 循环管）。反过来的话，连接起来后收到的第一条消息写下的 pending 会进快照，
+	// 恢复循环可能在回合进行中读到半截正文就提前发出去并删记录，轮末再发一次。
+	pending := s.store.ListPendingDeliveries()
 	for _, b := range s.store.List() {
 		if b.Enabled {
 			s.startBot(b)
 		}
 	}
-	// 上次进程退出时还没发出的回复：按启动时的快照补发（新产生的待回复不归恢复循环管）。
-	if pending := s.store.ListPendingDeliveries(); len(pending) > 0 {
+	if len(pending) > 0 {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
@@ -1030,7 +1033,8 @@ func (s *Supervisor) recoverOnePending(p PendingDelivery) bool {
 		return true
 	}
 	// 聊天被换绑到别的对话（/new、改绑工作区、/clear 后未同步）：旧回复不再属于这个聊天。
-	if bind.ConversationID != "" && bind.ConversationID != p.ConversationID && bind.ConversationID != p.SessionID {
+	// 改绑工作区会把 ConversationID 清空——空也算「不匹配」，不能跳过检查。
+	if bind.ConversationID != p.ConversationID && bind.ConversationID != p.SessionID {
 		s.store.DeletePendingDelivery(p.ID)
 		return true
 	}
