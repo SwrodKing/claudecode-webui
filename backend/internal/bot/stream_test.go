@@ -475,3 +475,45 @@ func TestLarkReplyCardHTTP(t *testing.T) {
 		t.Fatalf("撤回卡片请求 = %+v", calls[2])
 	}
 }
+
+// 终稿由 CardFinalizer 显式定稿时（钉钉 AI Card），不能在定稿前把 ctx 取消掉。
+type fakeFinalizeAdapter struct {
+	fakeStreamAdapter
+	finalized []string
+	ctxErrs   []error
+}
+
+func (f *fakeFinalizeAdapter) FinalizeReplyCard(ctx context.Context, _ Bot, _ SendTarget, messageID, text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ctxErrs = append(f.ctxErrs, ctx.Err())
+	f.finalized = append(f.finalized, messageID+":"+text)
+	return nil
+}
+
+func TestStreamingFinalizeUsesLiveContext(t *testing.T) {
+	oldFirst := streamFirstDelay
+	t.Cleanup(func() { streamFirstDelay = oldFirst })
+
+	fa := &fakeFinalizeAdapter{}
+	sup, _ := setupStreamTest(t, fa, func() (string, error) { return "最终版", nil })
+	streamFirstDelay = 2 * time.Second
+
+	sup.PushTurnEnd("conv-1", 0)
+	sup.OnSessionStream("conv-1", "半截")
+	time.Sleep(20 * time.Millisecond)
+	sup.OnSessionTurnEnd("conv-1")
+	waitFor(t, "终稿定稿", func() bool {
+		fa.mu.Lock()
+		defer fa.mu.Unlock()
+		return len(fa.finalized) == 1
+	})
+	fa.mu.Lock()
+	defer fa.mu.Unlock()
+	if fa.ctxErrs[0] != nil {
+		t.Fatalf("定稿拿到已取消的 context: %v", fa.ctxErrs[0])
+	}
+	if !strings.HasSuffix(fa.finalized[0], ":最终版") {
+		t.Fatalf("finalized = %v", fa.finalized)
+	}
+}

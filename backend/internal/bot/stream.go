@@ -243,17 +243,19 @@ func (s *Supervisor) runReplyStream(st *replyStream) {
 			if !opened {
 				ctx, cancel := callCtx()
 				id, err := st.adapter.SendReplyCard(ctx, st.pr.bot, st.target, desired, st.replyTo)
-				cancel()
 				if err != nil {
+					cancel()
 					st.markFailed(err)
 					saveResult(false)
 					return
 				}
 				opened, msgID = true, id
+				// 定稿必须复用尚未取消的 ctx（钉钉 FinalizeReplyCard 还要发两次请求）。
 				if err := finalizeReplyCardIfSupported(ctx, st.adapter, st.pr.bot, st.target, msgID, desired); err != nil {
 					// 卡片正文已经可见；定稿失败只影响流式控件态，别回退成纯文本再发一份。
 					s.log.Printf("机器人流式卡片定稿失败（%s）: %v", st.pr.bot.Label, err)
 				}
+				cancel()
 				saveResult(true)
 				return
 			}
@@ -271,15 +273,17 @@ func (s *Supervisor) runReplyStream(st *replyStream) {
 					delCancel()
 					sendCtx, sendCancel := callCtx()
 					newID, err2 := st.adapter.SendReplyCard(sendCtx, st.pr.bot, st.target, desired, st.replyTo)
-					sendCancel()
 					if err2 != nil {
+						sendCancel()
 						st.markFailed(fmt.Errorf("更新失败（%v）；重发也失败: %w", err, err2))
 						saveResult(false)
 						return
 					}
+					// 同样要在 sendCancel 之前定稿，否则重发的钉钉卡停在流式态。
 					if err2 := finalizeReplyCardIfSupported(sendCtx, st.adapter, st.pr.bot, st.target, newID, desired); err2 != nil {
 						s.log.Printf("机器人重发卡片定稿失败（%s）: %v", st.pr.bot.Label, err2)
 					}
+					sendCancel()
 					msgID = newID
 					saveResult(true)
 					return
