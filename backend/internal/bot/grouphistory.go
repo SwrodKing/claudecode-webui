@@ -57,6 +57,10 @@ func GroupHistoryKeyFor(b Bot, chatID string) string {
 	return grouphistory.Key(b.Platform, groupHistoryScope(b), chatID)
 }
 
+// maxGroupArchiveWorkers 是同时跑「取附件 + 写归档」的任务上限；满了只同步写元数据，
+// 避免群里刷屏时无限起 goroutine / 同时下载几十个附件。
+const maxGroupArchiveWorkers = 4
+
 // archiveGroupMessage 异步归档一条群消息（含附件字节，取不到就只留元数据）。
 //
 // 调用方在去重之后、访问控制 / 是否 @ 机器人的判定之前调用：普通群成员没 @ 机器人的
@@ -64,6 +68,7 @@ func GroupHistoryKeyFor(b Bot, chatID string) string {
 func (s *Supervisor) archiveGroupMessage(b Bot, in Inbound) {
 	s.mu.Lock()
 	st := s.groupHistory
+	sem := s.archiveSem
 	s.mu.Unlock()
 	if st == nil || in.Kind != "group" || in.ChatID == "" {
 		return
@@ -73,57 +78,73 @@ func (s *Supervisor) archiveGroupMessage(b Bot, in Inbound) {
 	}
 	media := append([]Media(nil), in.Media...)
 	botSnap := b
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		msgID := firstNonEmpty(in.EventID, in.MsgID)
-		if msgID == "" {
-			msgID = strconv.FormatInt(time.Now().UnixNano(), 10)
+	key := grouphistory.Key(botSnap.Platform, groupHistoryScope(botSnap), in.ChatID)
+	msgID := firstNonEmpty(in.EventID, in.MsgID)
+	if msgID == "" {
+		msgID = strconv.FormatInt(time.Now().UnixNano(), 10)
+	}
+	at := in.At
+	if at.IsZero() {
+		at = time.Now()
+	}
+	base := grouphistory.Message{
+		ID:       msgID,
+		Channel:  botSnap.Platform,
+		GroupID:  in.ChatID,
+		SenderID: in.SenderID,
+		Text:     in.Text,
+		At:       at,
+	}
+	for i, m := range media {
+		name := m.Name
+		if name == "" {
+			name = fmt.Sprintf("attachment-%d", i+1)
 		}
-		at := in.At
-		if at.IsZero() {
-			at = time.Now()
+		base.Attachments = append(base.Attachments, grouphistory.Attachment{
+			ID:        msgID + ":" + strconv.Itoa(i),
+			Kind:      m.Kind,
+			Name:      name,
+			MediaType: m.MediaType,
+		})
+	}
+	// 拿不到并发槽位：只落文字与附件元数据（以后仍可在 group_history 看到这条消息），
+	// 不再起 goroutine 下载附件。
+	if sem != nil {
+		select {
+		case sem <- struct{}{}:
+			go func() {
+				defer func() { <-sem }()
+				s.archiveGroupPayload(st, key, botSnap, base, media)
+			}()
+			return
+		default:
 		}
-		msg := grouphistory.Message{
-			ID:       msgID,
-			Channel:  botSnap.Platform,
-			GroupID:  in.ChatID,
-			SenderID: in.SenderID,
-			Text:     in.Text,
-			At:       at,
-		}
-		var blobs [][]byte
-		if len(media) > 0 {
-			limits := NormalizeInboundLimits(botSnap.Defaults.Media)
-			fetcher, canFetch := FetcherFor(botSnap.Platform)
-			for i, m := range media {
-				name := m.Name
-				if name == "" {
-					name = fmt.Sprintf("attachment-%d", i+1)
-				}
-				msg.Attachments = append(msg.Attachments, grouphistory.Attachment{
-					ID:        msgID + ":" + strconv.Itoa(i),
-					Kind:      m.Kind,
-					Name:      name,
-					MediaType: m.MediaType,
-				})
-				blobs = append(blobs, nil)
-				if !canFetch || ctx.Err() != nil {
-					continue
-				}
-				data, mt, err := fetcher.FetchMedia(ctx, botSnap, m, limits.MaxBytes)
-				if err != nil || len(data) == 0 {
-					continue
-				}
-				blobs[len(blobs)-1] = data
-				if mt != "" {
-					msg.Attachments[len(msg.Attachments)-1].MediaType = mt
-				}
+	}
+	_ = st.Append(key, grouphistory.Incoming{Message: base})
+}
+
+// archiveGroupPayload 取附件字节并写入归档（已持有 archiveSem 槽位时调用）。
+func (s *Supervisor) archiveGroupPayload(st *grouphistory.Store, key string, b Bot, msg grouphistory.Message, media []Media) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	msg.Attachments = append([]grouphistory.Attachment(nil), msg.Attachments...)
+	blobs := make([][]byte, len(media))
+	if len(media) > 0 {
+		limits := NormalizeInboundLimits(b.Defaults.Media)
+		fetcher, canFetch := FetcherFor(b.Platform)
+		for i, m := range media {
+			if !canFetch || ctx.Err() != nil {
+				continue
+			}
+			data, mt, err := fetcher.FetchMedia(ctx, b, m, limits.MaxBytes)
+			if err != nil || len(data) == 0 {
+				continue
+			}
+			blobs[i] = data
+			if mt != "" && i < len(msg.Attachments) {
+				msg.Attachments[i].MediaType = mt
 			}
 		}
-		_ = st.Append(grouphistory.Key(botSnap.Platform, groupHistoryScope(botSnap), in.ChatID), grouphistory.Incoming{
-			Message: msg,
-			Blobs:   blobs,
-		})
-	}()
+	}
+	_ = st.Append(key, grouphistory.Incoming{Message: msg, Blobs: blobs})
 }

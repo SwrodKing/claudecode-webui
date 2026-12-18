@@ -80,11 +80,16 @@ type Store struct {
 	retention time.Duration
 	now       func() time.Time
 	mu        sync.Mutex
+	// lastPrune 记录每个群上次物理清理的（Store 时钟）时刻，避免每条消息全量重写。
+	lastPrune map[string]time.Time
 }
+
+// pruneInterval 是物理清理的最小间隔（查询仍会实时过滤过期记录）。
+var pruneInterval = time.Hour
 
 // New 在 dir 下创建归档存储（目录在首次写入时创建）。
 func New(dir string) *Store {
-	return &Store{dir: dir, retention: DefaultRetention, now: time.Now}
+	return &Store{dir: dir, retention: DefaultRetention, now: time.Now, lastPrune: map[string]time.Time{}}
 }
 
 // SetRetention 调整滚动保留时长（<=0 恢复默认）。
@@ -92,7 +97,10 @@ func (s *Store) SetRetention(d time.Duration) {
 	if d <= 0 {
 		d = DefaultRetention
 	}
+	s.mu.Lock()
 	s.retention = d
+	s.lastPrune = map[string]time.Time{}
+	s.mu.Unlock()
 }
 
 // Key 构造群记录的唯一键：平台 + 范围（QQ 应用 AppID，其它留空）+ 群聊 id。
@@ -143,6 +151,7 @@ func (s *Store) Append(key string, in Incoming) error {
 	if err := os.MkdirAll(filepath.Dir(s.groupPath(key)), 0o700); err != nil {
 		return err
 	}
+	s.pruneLocked(key, s.now())
 	msg := in.Message
 	if msg.At.IsZero() {
 		msg.At = s.now()
@@ -187,11 +196,99 @@ func (s *Store) Append(key string, in Incoming) error {
 	return nil
 }
 
+// pruneLocked 物理清理过期消息与不再被引用的归档附件（必须在持有 s.mu 时调用）。
+// 每个群至少间隔 pruneInterval 才真正扫描 / 重写一次；过期判断用 Store 的时钟。
+func (s *Store) pruneLocked(key string, now time.Time) {
+	if last, ok := s.lastPrune[key]; ok && now.Sub(last) < pruneInterval {
+		return
+	}
+	if s.lastPrune == nil {
+		s.lastPrune = map[string]time.Time{}
+	}
+	s.lastPrune[key] = now
+	path := s.groupPath(key)
+	f, err := os.Open(path)
+	if err != nil {
+		return // 还没有记录，或打不开：清理失败不影响正常流程
+	}
+	cutoff := now.Add(-s.retention)
+	keepNames := map[string]bool{}
+	var kept [][]byte
+	scan := bufio.NewScanner(f)
+	scan.Buffer(make([]byte, 0, 64<<10), 16<<20)
+	changed := false
+	for scan.Scan() {
+		raw := append([]byte(nil), scan.Bytes()...)
+		var m Message
+		if json.Unmarshal(raw, &m) != nil {
+			changed = true
+			continue
+		}
+		if !m.At.IsZero() && m.At.Before(cutoff) {
+			changed = true
+			continue
+		}
+		for _, a := range m.Attachments {
+			if a.Stored && a.StoredName != "" {
+				keepNames[filepath.Base(a.StoredName)] = true
+			}
+		}
+		kept = append(kept, raw)
+	}
+	scanErr := scan.Err()
+	_ = f.Close()
+	if scanErr != nil {
+		return
+	}
+	// 即使本群消息都还新，也检查一次附件目录是否有孤儿文件（上次写一半/异常）。
+	dir := s.filesDir(key)
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			if !keepNames[e.Name()] {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+	if !changed {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".prune-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	_ = tmp.Chmod(0o600)
+	ok := true
+	for _, raw := range kept {
+		if _, err := tmp.Write(append(raw, '\n')); err != nil {
+			ok = false
+			break
+		}
+	}
+	if err := tmp.Close(); err != nil {
+		ok = false
+	}
+	if !ok {
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+	}
+}
+
 // Query 按时间窗口 / 关键词 / 文件过滤分页查询（按消息时间升序）。
 func (s *Store) Query(key string, opts QueryOptions) (QueryResult, error) {
 	s.mu.Lock()
 	now := s.now()
 	retention := s.retention
+	s.pruneLocked(key, now)
 	s.mu.Unlock()
 	f, err := os.Open(s.groupPath(key))
 	if err != nil {

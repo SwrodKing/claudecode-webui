@@ -70,3 +70,43 @@ func TestAppendQueryAndCopyAttachment(t *testing.T) {
 		t.Fatal("不存在的附件应报错")
 	}
 }
+
+func TestRetentionPrunesExpiredMessagesAndFiles(t *testing.T) {
+	s := New(t.TempDir())
+	key := Key("telegram", "", "-1002")
+	now := time.Now()
+	s.now = func() time.Time { return now }
+	msg := Message{
+		ID: "old-file", Channel: "telegram", GroupID: "-1002", Text: "带附件旧消息", At: now,
+		Attachments: []Attachment{{ID: "att-old", Kind: "file", Name: "old.txt"}},
+	}
+	if err := s.Append(key, Incoming{Message: msg, Blobs: [][]byte{[]byte("old")}}); err != nil {
+		t.Fatal(err)
+	}
+	filesDir := s.filesDir(key)
+	if entries, err := os.ReadDir(filesDir); err != nil || len(entries) != 1 {
+		t.Fatalf("附件应落盘: %v %v", entries, err)
+	}
+	// 时间前进到保留期之后（默认 14 天）：查询触发物理清理。
+	now = now.Add(20 * 24 * time.Hour)
+	res, err := s.Query(key, QueryOptions{})
+	if err != nil || res.Total != 0 {
+		t.Fatalf("过期消息不应返回: %+v %v", res, err)
+	}
+	raw, err := os.ReadFile(s.groupPath(key))
+	if err != nil || len(strings.TrimSpace(string(raw))) != 0 {
+		t.Fatalf("过期记录应从 JSONL 删除: %q %v", raw, err)
+	}
+	entries, _ := os.ReadDir(filesDir)
+	if len(entries) != 0 {
+		t.Fatalf("过期附件文件应被清理: %v", entries)
+	}
+	// 新消息仍能正常写入与查询。
+	if err := s.Append(key, Incoming{Message: Message{ID: "new", Channel: "telegram", GroupID: "-1002", Text: "新消息", At: now}}); err != nil {
+		t.Fatal(err)
+	}
+	res, _ = s.Query(key, QueryOptions{})
+	if res.Total != 1 || res.Messages[0].Text != "新消息" {
+		t.Fatalf("清理后新写入 = %+v", res)
+	}
+}

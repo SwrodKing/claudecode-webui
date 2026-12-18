@@ -941,10 +941,15 @@
 
 - 存储：`backend/internal/grouphistory`，每群一份 JSONL（`groups/<sha1(key)>.jsonl`），
   附件原文件在 `files/<sha1(key)>/`，数据目录是 `CCWEB_DATA_DIR/group-history`；
-  默认滚动保留 14 天（查询时按消息时间过滤）。群键 `channel\x1fscope\x1fchatID`：
+  默认滚动保留 14 天：查询实时过滤过期记录，并且每个群至少每小时（`pruneInterval`）
+  物理重写一次 JSONL、删掉不再被引用的附件文件（`pruneLocked`，写入/查询都触发）。
+  群键 `channel\x1fscope\x1fchatID`：
   QQ 的 scope 是应用 AppID（openid 按应用隔离），飞书 / Telegram 留空。
 - 采集：`handleInbound` 在去重后、访问控制 / 是否 @ 判定之前调用
-  `archiveGroupMessage`（异步，带附件下载，失败只留元数据）。**未 @ 机器人的群消息**
+  `archiveGroupMessage`（异步，带附件下载，失败只留元数据）。归档 goroutine 受
+  `archiveSem`（`maxGroupArchiveWorkers=4`）限制：槽位满时只同步写入文字与附件
+  元数据，不再起 goroutine 下载附件——群里刷屏不能把 goroutine / 带宽打满。
+  **未 @ 机器人的群消息**
   通过 `Inbound.Unaddressed` 只归档、不回复也不投递模型：
   - Telegram：`run` 里群消息先用 `telegramShouldHandle` 判 addressed，未 addressed 的
     仍解析成 Inbound 并标 `Unaddressed`（需要关闭 Privacy Mode / 管理员才能收到）；

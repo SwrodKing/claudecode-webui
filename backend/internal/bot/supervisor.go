@@ -177,8 +177,10 @@ type Supervisor struct {
 	interactions map[string][]*pendingTextInteraction
 	// groupHistory 是群聊记录归档（装配层接入；nil 时不做归档）。
 	groupHistory *grouphistory.Store
-	refs         map[string]*runRef
-	after        func(projectsDir, id string, since int) (string, error)
+	// archiveSem 限制同时进行的群消息归档（含附件下载）任务数，满了就只落元数据。
+	archiveSem chan struct{}
+	refs       map[string]*runRef
+	after      func(projectsDir, id string, since int) (string, error)
 	// resolveMedia 从轮末回答里解析出要随回复推送的图片（网关提供：按对话 cwd
 	// 校验工作区并读字节）。nil 表示只发文本。
 	resolveMedia func(conversationID, answer string) (string, []OutboundMedia)
@@ -441,6 +443,7 @@ func NewSupervisor(store *Store, deliver Deliverer, historyDir string, logger *l
 		streams:      map[string]*replyStream{},
 		cards:        map[string]pendingCard{},
 		interactions: map[string][]*pendingTextInteraction{},
+		archiveSem:   make(chan struct{}, maxGroupArchiveWorkers),
 		inbox:        map[string]*inboxQueue{},
 	}
 	if c, ok := deliver.(ChatController); ok {
