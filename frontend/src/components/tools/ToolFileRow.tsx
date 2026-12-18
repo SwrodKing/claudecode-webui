@@ -15,6 +15,12 @@
 //     ——轮末的交付卡用的是同一份；
 //     为什么不交给飞牛宿主：它只认存储卷、打不开系统盘上的路径（思维链里的 `/tmp`
 //     产物在 NAS 上等于「点了没反应」）；
+//   - **最新一轮已结束且后端基线可用时**，改文件工具（Edit / Write / MultiEdit /
+//     NotebookEdit）的路径走 `ToolReviewContext` → 右侧栏「本轮改动」的轮初 ↔
+//     轮末 diff；**进行中的轮 / 历史轮 / 后端没有基线时**走 `ToolEditDiffContext`
+//     → 右侧栏「编辑改动」标签（就是展开卡片里那次调用自己的补丁，按 toolUseId
+//     从 store 取，随实时结果更新）。再兜底才打开当前文件。外层的单次补丁展开
+//     （`EditBody` 等）原样保留——整轮净 diff 与单次补丁粒度不同，不互相顶替；
 //   - 虚线底边（`border-b border-dashed`）是「这里可以点」的视觉语言，与正文里的
 //     链接一致；**只画在路径这几个字下面**，不能画到整行上——整行里还有展开/收起，
 //     底边一横到那边就会让人以为点哪里都是开文件。
@@ -59,6 +65,39 @@ export const ToolSessionIdContext = createContext<string>("");
 export function useToolSessionId(): string {
   return useContext(ToolSessionIdContext);
 }
+
+/**
+ * 「点改文件工具的路径 → 打开右侧栏本轮改动 diff」的路由器。
+ *
+ * 只有**尾轮已结束且后端基线可用**时，`MessageList` 才在尾轮的过程子树里提供它；
+ * 图的是「本轮改动」面板数据只覆盖最近一轮（后端每会话只保留最近一轮的基线 /
+ * 内容源），历史轮与进行中的轮没有可安全打开的整轮 diff。
+ *
+ * 返回 `null` 表示这个路径不在本轮改动摘要里（或此刻还没算出来），调用方退回
+ * `ToolEditDiffContext`（本次调用补丁），再兜底才是打开当前文件。只给 `reviewable`
+ * 的改文件工具用；Read / 图片等不参与。
+ */
+export type ToolReviewRouter = (path: string) => (() => void) | null;
+
+export const ToolReviewContext = createContext<ToolReviewRouter | null>(null);
+
+/** 右侧栏「编辑改动」标签要定位的那次调用（`toolUseId` 跨刷新稳定，`itemId` 兜底）。 */
+export interface ToolEditDiffTarget {
+  toolUseId: string;
+  itemId: string;
+  path: string;
+}
+
+/**
+ * 打开某次改文件调用的单次补丁（右侧栏「编辑改动」标签）。
+ *
+ * 与 `ToolReviewContext` 的分工：本轮改动 review 只有尾轮结束后才有后端数据；
+ * 单次补丁在**任意轮次**（进行中 / 历史轮）都能看，数据就是展开卡片里的那份
+ * `toolDiffSections`。由 `ChatPane` 提供「先登记请求、再打开侧栏」的版本。
+ */
+export type ToolEditDiffOpener = (sessionId: string, target: ToolEditDiffTarget) => void;
+
+export const ToolEditDiffContext = createContext<ToolEditDiffOpener | null>(null);
 
 /**
  * 「在右侧栏打开这个文件」的落点。
@@ -142,6 +181,20 @@ export interface ToolFileRowProps {
    */
   imageSrc?: string | undefined;
   /**
+   * 这是改文件的工具调用，产物可能在本轮改动摘要里（Edit / Write / MultiEdit /
+   * NotebookEdit 传 true；Read / 截图 / 审批入参保持 false）。
+   *
+   * 还要 `diff` 非空才算「这次调用确实有可读补丁」：入参认不出的工具不猜。
+   */
+  reviewable?: boolean | undefined;
+  /**
+   * 右侧栏「编辑改动」要定位的那次调用（`item.toolUseId` / `item.id`）。
+   *
+   * 只在 `reviewable` 为真时用：本轮 review 不可用时点路径会打开这个调用自己的
+   * 补丁（与展开卡片同一份 `toolDiffSections`），所以进行中与历史轮也能看。
+   */
+  diffRef?: { toolUseId: string; itemId: string } | undefined;
+  /**
    * 工具**已经跑完**（`doneAt` 回填）。
    *
    * 决定「没问到体积」要不要当成结论缓存下来。工具的卡片是在 `tool_use` 到达时就
@@ -159,9 +212,18 @@ export interface ToolFileRowProps {
  * 标题行的路径。**没有 cwd 时退回纯文本**：拿不到工作区基准，既折不出相对路径，
  * 也不知道该往哪个工作区打开——摆一个点了没反应的链接比不摆更糟。
  */
-export function ToolFileRow({ path, cwd, diff, imageSrc, settled = true }: ToolFileRowProps) {
+export function ToolFileRow({
+  path,
+  cwd,
+  diff,
+  imageSrc,
+  reviewable = false,
+  diffRef,
+  settled = true,
+}: ToolFileRowProps) {
   const t = useT();
   const contextCwd = useToolCwd();
+  const sessionId = useToolSessionId();
   const [size, setSize] = useState<number | null>(null);
 
   const base = (cwd ?? contextCwd) || "";
@@ -171,6 +233,20 @@ export function ToolFileRow({ path, cwd, diff, imageSrc, settled = true }: ToolF
   // 工作区外的其它 → 右侧栏的 host 文件标签）全在 `useFileOpener` 里：交付卡用的是
   // 同一份，两处各写一遍必然漂移成「工具卡片点得开、交付卡点了没反应」。
   const { clickable, activate, lightbox } = useFileOpener(path, base, imageSrc);
+  const routeReview = useContext(ToolReviewContext);
+  const openEditDiff = useContext(ToolEditDiffContext);
+  // 只有「改文件且这次确实带着补丁」才可能命中路由：Read、截图、审批入参的路径
+  // 仍打开当前文件。优先级：本轮改动 review（尾轮结束后后端有基线）→ 这次调用自己的
+  // 编辑改动（进行中 / 历史轮 / 不在本轮摘要里）→ 打开当前文件。
+  const hasDiff = reviewable && diff != null && path !== "";
+  const reviewOpen = hasDiff && routeReview !== null ? routeReview(path) : null;
+  const editOpen =
+    hasDiff && reviewOpen === null && openEditDiff !== null && diffRef !== undefined &&
+    (diffRef.toolUseId !== "" || diffRef.itemId !== "") && sessionId !== ""
+      ? () => openEditDiff(sessionId, { ...diffRef, path })
+      : null;
+  const openPath = reviewOpen ?? editOpen ?? activate;
+  const canOpen = clickable || reviewOpen !== null || editOpen !== null;
 
   useEffect(() => {
     if (!base || !path || !inside) return;
@@ -199,13 +275,13 @@ export function ToolFileRow({ path, cwd, diff, imageSrc, settled = true }: ToolF
 
   return (
     <span className="flex min-w-0 items-center gap-1.5" data-tool-file>
-      {clickable ? (
+      {canOpen ? (
         <button
           type="button"
           onClick={(event) => {
-            // 标题行本身可能是折叠开关：点路径只开文件，不要顺手把卡片收起来。
+            // 标题行本身可能是折叠开关：点路径只开文件 / 本轮改动，不要顺手把卡片收起来。
             event.stopPropagation();
-            activate();
+            openPath();
           }}
           onKeyDown={(event) => {
             if (event.key === "Enter" || event.key === " ") event.stopPropagation();
@@ -217,8 +293,20 @@ export function ToolFileRow({ path, cwd, diff, imageSrc, settled = true }: ToolF
           // 与 `text-overflow`，两者条件等价，取后者的方向逻辑。
           className="path-start-ellipsis min-w-0 max-w-[46vw] shrink border-b border-dashed border-line-strong text-left font-mono chat-tertiary text-muted transition hover:border-brand hover:text-brand md:max-w-[380px]"
           // `title` 给完整路径：折成相对之后，工作区前缀就看不见了。
-          title={t(`${path}\n点击打开`, `${path}\nClick to open`)}
-          aria-label={t(`打开 ${shown}`, `Open ${shown}`)}
+          title={
+            reviewOpen
+              ? t(`${path}\n查看本轮改动`, `${path}\nView changes in this turn`)
+              : editOpen
+                ? t(`${path}\n查看本次改动`, `${path}\nView changes from this call`)
+                : t(`${path}\n点击打开`, `${path}\nClick to open`)
+          }
+          aria-label={
+            reviewOpen
+              ? t(`查看 ${shown} 的本轮改动`, `View changes for ${shown} in this turn`)
+              : editOpen
+                ? t(`查看 ${shown} 的本次改动`, `View changes for ${shown} from this call`)
+                : t(`打开 ${shown}`, `Open ${shown}`)
+          }
         >
           <span>{shown}</span>
         </button>

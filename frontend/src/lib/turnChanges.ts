@@ -49,6 +49,29 @@ export interface ChangedFile {
   oversized?: boolean;
 }
 
+/**
+ * 在本轮改动汇总里按路径找文件。
+ *
+ * `ReviewPanel` 按路径选文件与 `MessageList` 给改文件工具配「本轮改动」路由共用这一份，
+ * 两处各写一套比较必然在「相对 / 绝对 / 软链别名」上漂移。模型给的路径与后端算出的
+ * `path` 可能一个相对一个绝对：先比原样与 `display`，再按 `cwd` 归成绝对路径比较。
+ */
+export function findChangedFile(
+  changes: TurnChanges | null | undefined,
+  path: string,
+  cwd: string,
+): ChangedFile | undefined {
+  if (!changes) return undefined;
+  const wanted = path.trim();
+  if (!wanted) return undefined;
+  const target = cwd ? absolutePath(wanted, cwd) || wanted : wanted;
+  return changes.files.find((f) => {
+    if (f.path === wanted || f.display === wanted) return true;
+    if (!cwd) return false;
+    return (absolutePath(f.path, cwd) || f.path) === target;
+  });
+}
+
 /** 一张「本轮文件变动」卡片要的全部数据。 */
 export interface TurnChanges {
   /** 按首次出现的先后排列，同一个文件只出现一次。 */

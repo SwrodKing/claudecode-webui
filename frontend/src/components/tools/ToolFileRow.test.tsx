@@ -1,6 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { ToolFileRow, ToolCwdContext, ToolOpenFileContext, resetFileStatCache } from "./ToolFileRow";
+import {
+  ToolFileRow,
+  ToolCwdContext,
+  ToolEditDiffContext,
+  ToolOpenFileContext,
+  ToolReviewContext,
+  ToolSessionIdContext,
+  resetFileStatCache,
+} from "./ToolFileRow";
 import { ToolCardHost } from "./ToolCardHost";
 import type { ToolItem } from "../../lib/model";
 import { useSidebarStore } from "../../store/useSidebarStore";
@@ -140,6 +148,133 @@ describe("ToolFileRow", () => {
     expect(openFnosFile).not.toHaveBeenCalled();
   });
 
+  // 最新一轮结束且有后端基线时，改文件工具的路径改走本轮改动 diff（由 MessageList
+  // 的 `ToolReviewContext` 提供）；Read / 截图等非改文件工具不参与。
+  it("改文件工具：本轮改动可看时点路径走 diff，不打开当前文件", () => {
+    const openFile = vi.fn();
+    const openReview = vi.fn();
+    render(
+      withCwd(
+        <ToolReviewContext.Provider
+          value={(p: string) => (p === `${CWD}/backend/config.go` ? openReview : null)}
+        >
+          <ToolFileRow
+            path={`${CWD}/backend/config.go`}
+            diff={{ lines: [], added: 1, removed: 0 }}
+            reviewable
+          />
+        </ToolReviewContext.Provider>,
+        openFile,
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "查看 backend/config.go 的本轮改动" }));
+    expect(openReview).toHaveBeenCalledTimes(1);
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it("路由器不认这个路径时仍打开当前文件", () => {
+    const openFile = vi.fn();
+    const openReview = vi.fn();
+    render(
+      withCwd(
+        <ToolReviewContext.Provider value={() => null}>
+          <ToolFileRow
+            path={`${CWD}/backend/config.go`}
+            diff={{ lines: [], added: 1, removed: 0 }}
+            reviewable
+          />
+        </ToolReviewContext.Provider>,
+        openFile,
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /backend\/config\.go/ }));
+    expect(openFile).toHaveBeenCalledWith("backend/config.go");
+    expect(openReview).not.toHaveBeenCalled();
+  });
+
+  // 本轮改动 review 不可用（进行中 / 历史轮 / 后端无基线）时，改文件工具的路径
+  // 打开「编辑改动」标签（这次调用自己的补丁），而不是退回当前磁盘文件。
+  it("本轮 review 不可用时，改文件工具的路径走本次调用补丁", () => {
+    const openFile = vi.fn();
+    const openEditDiff = vi.fn();
+    render(
+      withCwd(
+        <ToolSessionIdContext.Provider value="sess-1">
+          <ToolEditDiffContext.Provider value={openEditDiff}>
+            <ToolCardHost item={tool({ result: "ok", doneAt: 1 })} dense />
+          </ToolEditDiffContext.Provider>
+        </ToolSessionIdContext.Provider>,
+        openFile,
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "查看 backend/config.go 的本次改动" }));
+    expect(openEditDiff).toHaveBeenCalledWith("sess-1", {
+      toolUseId: "tu1",
+      itemId: "i1",
+      path: `${CWD}/backend/config.go`,
+    });
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it("工具还没返回结果时，展开卡片已有的输入补丁也能进右侧栏", () => {
+    const openEditDiff = vi.fn();
+    render(
+      withCwd(
+        <ToolSessionIdContext.Provider value="sess-1">
+          <ToolEditDiffContext.Provider value={openEditDiff}>
+            <ToolCardHost item={tool()} dense />
+          </ToolEditDiffContext.Provider>
+        </ToolSessionIdContext.Provider>,
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "查看 backend/config.go 的本次改动" }));
+    expect(openEditDiff).toHaveBeenCalledWith("sess-1", {
+      toolUseId: "tu1",
+      itemId: "i1",
+      path: `${CWD}/backend/config.go`,
+    });
+  });
+
+  it("本轮 review 可用时优先走 review；路由器不认时才退回本次调用补丁", () => {
+    const openEditDiff = vi.fn();
+    const openReview = vi.fn();
+    const node = (route: (p: string) => (() => void) | null) =>
+      withCwd(
+        <ToolSessionIdContext.Provider value="sess-1">
+          <ToolEditDiffContext.Provider value={openEditDiff}>
+            <ToolReviewContext.Provider value={route}>
+              <ToolCardHost item={tool({ result: "ok", doneAt: 1 })} dense />
+            </ToolReviewContext.Provider>
+          </ToolEditDiffContext.Provider>
+        </ToolSessionIdContext.Provider>,
+      );
+    const { unmount } = render(node(() => openReview));
+    fireEvent.click(screen.getByRole("button", { name: "查看 backend/config.go 的本轮改动" }));
+    expect(openReview).toHaveBeenCalledTimes(1);
+    expect(openEditDiff).not.toHaveBeenCalled();
+    unmount();
+
+    render(node(() => null));
+    fireEvent.click(screen.getByRole("button", { name: "查看 backend/config.go 的本次改动" }));
+    expect(openEditDiff).toHaveBeenCalledTimes(1);
+  });
+
+  it("非改文件工具（没有 diff / 没标 reviewable）不跳本轮改动", () => {
+    const openFile = vi.fn();
+    const openReview = vi.fn();
+    render(
+      withCwd(
+        <ToolReviewContext.Provider value={() => () => openReview()}>
+          <ToolFileRow path={`${CWD}/backend/config.go`} />
+        </ToolReviewContext.Provider>,
+        openFile,
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "打开 backend/config.go" }));
+    expect(openFile).toHaveBeenCalledWith("backend/config.go");
+    expect(openReview).not.toHaveBeenCalled();
+  });
+
   // 工具结果里的图片点开是就地弹窗（字节已经在手里），但灯箱里的「在右侧栏打开」
   // 仍然要落成**独立文件标签**——不能退成「文件」标签里的预览态（那会被下一个文件顶掉）。
   it("图片灯箱的「在右侧栏打开」交出去的是文件标签请求", () => {
@@ -211,6 +346,67 @@ describe("文件类工具卡片标题行", () => {
     expect(openFile).toHaveBeenCalledWith("backend/config.go");
     // 点路径不该顺手把卡片展开。
     expect(screen.queryByText("a")).toBeNull();
+  });
+
+  it("改文件工具（Edit / Write / MultiEdit / NotebookEdit）完成后，路径走本轮改动 diff", () => {
+    const cases = [
+      { name: "Edit", input: { file_path: `${CWD}/backend/config.go`, old_string: "a", new_string: "b" } },
+      { name: "Write", input: { file_path: `${CWD}/backend/config.go`, content: "x\n" } },
+      {
+        name: "MultiEdit",
+        input: { file_path: `${CWD}/backend/config.go`, edits: [{ old_string: "a", new_string: "b" }] },
+      },
+      { name: "NotebookEdit", input: { notebook_path: `${CWD}/n.ipynb`, new_source: "x\n" } },
+    ];
+    for (const { name, input } of cases) {
+      const openFile = vi.fn();
+      const openReview = vi.fn();
+      const { unmount } = render(
+        withCwd(
+          <ToolReviewContext.Provider value={() => openReview}>
+            <ToolCardHost item={tool({ name, input, result: "ok", doneAt: 1 })} dense />
+          </ToolReviewContext.Provider>,
+          openFile,
+        ),
+      );
+      fireEvent.click(screen.getByRole("button", { name: /的本轮改动$/ }));
+      expect(openReview).toHaveBeenCalledTimes(1);
+      expect(openFile).not.toHaveBeenCalled();
+      unmount();
+    }
+  });
+
+  it("详细模式的 EditCard 同样走本轮改动 diff；失败的调用仍打开文件", () => {
+    const openFile = vi.fn();
+    const openReview = vi.fn();
+    const point = (item: ReturnType<typeof tool>) =>
+      withCwd(
+        <ToolReviewContext.Provider value={() => openReview}>
+          <ToolCardHost item={item} />
+        </ToolReviewContext.Provider>,
+        openFile,
+      );
+    const done = tool({ result: "ok", doneAt: 1 });
+    const { unmount } = render(point(done));
+    fireEvent.click(screen.getByRole("button", { name: "查看 backend/config.go 的本轮改动" }));
+    expect(openReview).toHaveBeenCalledTimes(1);
+    expect(openFile).not.toHaveBeenCalled();
+    unmount();
+
+    const openReview2 = vi.fn();
+    const failed = tool({ result: "Error", isError: true, doneAt: 1 });
+    const { unmount: unmountFailed } = render(
+      withCwd(
+        <ToolReviewContext.Provider value={() => openReview2}>
+          <ToolCardHost item={failed} />
+        </ToolReviewContext.Provider>,
+        openFile,
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "打开 backend/config.go" }));
+    expect(openFile).toHaveBeenCalledWith("backend/config.go");
+    expect(openReview2).not.toHaveBeenCalled();
+    unmountFailed();
   });
 
   it("笔记本类工具用 notebook_path 也能显示路径", () => {

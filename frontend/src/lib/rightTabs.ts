@@ -23,7 +23,7 @@
 
 import { browserTabLabel, normalizeBrowserUrl } from "./browserUrl";
 
-export type RightTabKind = "files" | "git" | "terminal" | "subagent" | "trace" | "file" | "browser" | "review";
+export type RightTabKind = "files" | "git" | "terminal" | "subagent" | "trace" | "file" | "browser" | "review" | "edit";
 /** 分栏后的两栏；不分栏时所有标签都算在 `a` 栏。 */
 export type RightPane = "a" | "b";
 
@@ -36,6 +36,15 @@ export interface RightTab {
   /** 子代理标签：打开时的会话 id 与 agent id（切换对话后仍指向原来那个子代理）。 */
   sessionId?: string;
   agentId?: string;
+  /**
+   * 「编辑改动」标签：这次工具调用的稳定标识（`toolUseId` 优先，`itemId` 兜底）。
+   *
+   * 不把补丁正文塞进存档：面板按这两个 id 从 `useAppStore.items` 现取工具条目并
+   * 用 `toolDiffSections` 算 diff，实时结果回来还能更新。`path` 用来给标签命名与
+   * 兜底展示（与 review 标签共用同一个字段）。
+   */
+  toolUseId?: string;
+  itemId?: string;
   /**
    * 文件标签：工作区内相对路径（`preview` 面板读它）。
    *
@@ -101,7 +110,7 @@ const STORAGE_PREFIX = "ccweb-right-tabs:";
 export const MAX_TERMINALS = 8;
 /** 存档本身的份数上限（只防一份被写坏的存档把界面撑爆）。 */
 const MAX_TABS = 32;
-const KINDS: readonly RightTabKind[] = ["files", "git", "terminal", "subagent", "trace", "file", "browser", "review"];
+const KINDS: readonly RightTabKind[] = ["files", "git", "terminal", "subagent", "trace", "file", "browser", "review", "edit"];
 const TERM_ID = /^term-(\d{1,4})$/;
 const FILE_ID = /^file-(\d{1,4})$/;
 
@@ -167,6 +176,24 @@ function parseTab(raw: unknown): RightTab | null {
     const reloadKey =
       typeof v.reloadKey === "number" && Number.isSafeInteger(v.reloadKey) && v.reloadKey >= 0 ? v.reloadKey : 0;
     return { id: `review-${v.pane}`, kind: "review", label: "", pane: v.pane, ...(path ? { path } : {}), reloadKey };
+  }
+  if (v.kind === "edit") {
+    const path = text(v.path, 4096);
+    const toolUseId = text(v.toolUseId, 256);
+    const itemId = text(v.itemId, 256);
+    // 没有路径或没有任何可定位调用的键，打开也只会是一张空面板。
+    if (!path || (!toolUseId && !itemId)) return null;
+    const sessionId = text(v.sessionId, 128);
+    return {
+      id: `edit-${v.pane}`,
+      kind: "edit",
+      label: "",
+      pane: v.pane,
+      path,
+      ...(toolUseId ? { toolUseId } : {}),
+      ...(itemId ? { itemId } : {}),
+      ...(sessionId ? { sessionId } : {}),
+    };
   }
   // 文件 / Git / 轨迹在每一栏各占一份：id 由 kind + pane 决定，标题按当前语言给
   // （调用方填，见 `restoreTabs`），存档里那一份可能是切换语言之前的。
@@ -371,6 +398,12 @@ export function restoreTabs(saved: RightTabsState | null, ctx: RestoreContext): 
   const tabs: RightTab[] = [];
   for (const tab of saved.tabs) {
     if (tab.kind === "subagent" && ctx.activeSession !== null && tab.sessionId !== ctx.activeSession) continue;
+    if (tab.kind === "edit") {
+      if (!tab.path || (!tab.toolUseId && !tab.itemId)) continue;
+      if (ctx.activeSession !== null && tab.sessionId && tab.sessionId !== ctx.activeSession) continue;
+      tabs.push({ ...tab, label: tab.path.split("/").pop() || ctx.label("edit") });
+      continue;
+    }
     if (tab.kind === "file") {
       // 标题就是文件名（与语言无关），路径本身才是这条标签的内容。
       if (!tab.path) continue;

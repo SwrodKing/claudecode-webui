@@ -23,6 +23,13 @@ vi.mock("./ReviewPanel", () => ({
     </div>
   ),
 }));
+vi.mock("./EditDiffPanel", () => ({
+  EditDiffPanel: ({ path, toolUseId, itemId }: { path: string; toolUseId: string; itemId: string }) => (
+    <div>
+      EDITDIFF {path} {toolUseId} {itemId}
+    </div>
+  ),
+}));
 vi.mock("./FileTabPanel", () => ({
   FileTabPanel: ({ path, host }: { path: string; host?: boolean }) => (
     <div>
@@ -552,6 +559,68 @@ describe("RightSidebar 本轮改动标签", () => {
     // 同一栏里只占一个 review 标签（刷新令牌换了，标签还只有一个）。
     expect(screen.getAllByText("本轮改动")).toHaveLength(1);
     expect(firstKey).toBe(0);
+  });
+});
+
+describe("RightSidebar 编辑改动标签", () => {
+  beforeEach(() => {
+    useSidebarStore.setState({
+      openRequest: null,
+      openUrlRequest: null,
+      openReviewRequest: null,
+      openEditDiffRequest: null,
+      cwd: "/w",
+    });
+    useAppStore.setState({ subagentView: null, activeId: "sess-1" });
+  });
+
+  it("思考链编辑路径请求打开编辑改动标签，再次请求更新同一标签", () => {
+    setup();
+    act(() => {
+      useSidebarStore.getState().requestOpenEditDiff("sess-1", {
+        toolUseId: "tu1",
+        itemId: "t1",
+        path: "/w/docs/a.md",
+      });
+    });
+    expect(screen.getByText(/EDITDIFF \/w\/docs\/a\.md tu1 t1/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "a.md" })).toBeInTheDocument();
+    expect(useSidebarStore.getState().openEditDiffRequest).toBeNull();
+
+    act(() => {
+      useSidebarStore.getState().requestOpenEditDiff("sess-1", {
+        toolUseId: "tu2",
+        itemId: "t2",
+        path: "/w/docs/b.md",
+      });
+    });
+    expect(screen.getByText(/EDITDIFF \/w\/docs\/b\.md tu2 t2/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "b.md" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "a.md" })).toBeNull();
+  });
+
+  it("编辑改动标签跟着对话存档恢复，标题取文件名", () => {
+    saveRightTabs(rightTabsScope("/w", "sess-1"), {
+      cwd: "/w",
+      tabs: [
+        {
+          id: "edit-a",
+          kind: "edit",
+          label: "a.md",
+          pane: "a",
+          path: "/w/docs/a.md",
+          toolUseId: "tu1",
+          itemId: "t1",
+          sessionId: "sess-1",
+        },
+      ],
+      activeA: "edit-a",
+      activeB: "",
+      split: false,
+    });
+    setup();
+    expect(screen.getByText(/EDITDIFF \/w\/docs\/a\.md tu1 t1/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "a.md" })).toBeInTheDocument();
   });
 });
 

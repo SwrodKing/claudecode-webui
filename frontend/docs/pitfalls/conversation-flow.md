@@ -737,6 +737,30 @@
         `absolute inset-0`，只写 `flex-1` 不生效、差异区滚不动），并带
         `pb-[calc(var(--ccweb-safe-bottom)+8px)]`（窄屏抽屉底边是屏幕底边，要躲
         Home Indicator；值走变量，平板以上由 `RightSidebar` 清零）。
+      - **思考链里的改文件工具路径永远打开 diff 面板，分两档**：Edit / Write /
+        MultiEdit / NotebookEdit 且带这次补丁（`diff` 非空、无 `isError`、有结果）时，
+        1. **尾轮已结束且后端基线可用**（`ToolReviewContext`，由 `MessageList` 的
+           `TurnRows` 只挂在**尾轮且 `span.finished`** 的过程子树里，并且
+           `gitTurn.available === true`）：点路径落成 `openReview(sessionId, 文件路径)`
+           → 右侧栏「本轮改动」的轮初 ↔ 轮末 diff；tooltip / aria 写「查看本轮改动」。
+        2. **其余轮次**（进行中 / 历史轮 / 后端没有基线 / 路径不在本轮摘要里）：
+           `ToolEditDiffContext` → `openEditDiff(sessionId, {toolUseId, itemId, path})`
+           → 右侧栏「编辑改动」标签（`rightTabs` 的 `edit` 种类 + `EditDiffPanel`）。
+           面板按 `toolUseId`（跨刷新稳定）/ `itemId` 从 `useAppStore.items` 现取那个
+           工具条目，用 `lib/diff.toolDiffSections` 算补丁（与展开卡片正文同一个函数、
+           `components/common/DiffLines` 同一套渲染），所以**进行中、历史轮都能看**，
+           实时结果回来时也会跟着更新；tooltip / aria 写「查看本次改动」。找不到条目
+           （例如刷新后那条转录还没翻到）时如实提示，不画空白面板。
+        3. 再兜底（没有 `ToolEditDiffContext`，例如单测 / 子代理面板）才打开当前文件。
+        **不要把本轮 review 路由器挂到所有轮次**：后端每会话只留最近一轮基线，历史轮
+        点开会看到别的轮或空面板；也**不要在轮未结束时请求 `/api/session/turn-changes`**：
+        `turnGitResult` 第一次查询就把结果标 `done` 并落盘（见 `gateway/turn_changes.go`），
+        半截结果会被当成本轮最终结果冻结。整轮净 diff 与单次补丁粒度不同，别拿整轮
+        diff 顶替单次补丁。路径匹配走 `lib/turnChanges.findChangedFile`（与 `ReviewPanel`
+        选文件同一份，相对 / 绝对 / display 都认）。「编辑改动」标签不把补丁正文写进
+        localStorage，只存 `toolUseId` / `itemId` / `path` / `sessionId`（`parseTab` 会
+        丢掉缺路径或缺调用标识的存档）；与 review / 文件标签一样每栏只占一个，再次点
+        相邻编辑时原地更新。
       - 逐行带 `+N −N`；**为 0 的一侧不显示**（`+67 −0` 里的那个 `−0` 没有任何信息，
         而删 0 行不是一种改动），两侧都 0 时整块不出现。
     - **轮末已不存在的文件不进改动卡**（`lib/turnChangesPresence` + `useTurnChangesPresent`）。

@@ -380,6 +380,9 @@ export function ToolCardHost({ item, dense = false }: { item: ToolItem; dense?: 
   // 已经说明这一步在调用谁（`toolLabel` 去掉 `mcp__<服务>__` 前缀）。
   // 注册项显式给了 `summary` 的例外（内置浏览器：`点击元素 ref e3` 说得清这一步）。
   const summary = reg?.summary?.(item) ?? (item.name.startsWith("mcp__") ? "" : toolSummary(item));
+  const fileDiff = filePath !== "" ? fileToolDiff(item) : null;
+  const reviewable = fileDiff !== null && !item.isError;
+  const diffRef = reviewable ? { toolUseId: item.toolUseId, itemId: item.id } : undefined;
   return (
     <ToolShell
       item={item}
@@ -388,7 +391,15 @@ export function ToolCardHost({ item, dense = false }: { item: ToolItem; dense?: 
       title={title}
       subtitle={
         filePath !== ""
-          ? <ToolFileRow path={filePath} diff={fileToolDiff(item)} settled={item.doneAt !== undefined} />
+          ? (
+              <ToolFileRow
+                path={filePath}
+                diff={fileDiff}
+                diffRef={diffRef}
+                reviewable={reviewable}
+                settled={item.doneAt !== undefined}
+              />
+            )
           : // 摘要与标题说的是同一件事时不再重复一遍。两条都认：完全相等（老口径），
             // 以及「标题 = 角色前缀 + 摘要」（`调用工具 web_fetch` / `创建子智能体 审查后端`
             // ——摘要就是后面那半截）。前缀与摘要之间**必须有一个空格**，否则

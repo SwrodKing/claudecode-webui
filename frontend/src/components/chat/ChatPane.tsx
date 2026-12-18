@@ -42,7 +42,7 @@ import { useSubagentUsagePoll } from "../../lib/useSubagentUsagePoll";
 import { linkOpen, opensInBrowserTab } from "../../lib/linkOpen";
 import { MarkdownLinkContext, MarkdownMediaContext, type MarkdownMedia } from "../common/Markdown";
 import { ImageLightbox } from "./ImageLightbox";
-import { ToolCwdContext, ToolOpenFileContext } from "../tools/ToolFileRow";
+import { ToolCwdContext, ToolEditDiffContext, ToolOpenFileContext, type ToolEditDiffTarget } from "../tools/ToolFileRow";
 import { HeroDotsBackdrop } from "./HeroDotsBackdrop";
 
 interface Props {
@@ -220,6 +220,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   const requestOpenFile = useSidebarStore((s) => s.requestOpenFile);
   const requestOpenUrl = useSidebarStore((s) => s.requestOpenUrl);
   const requestOpenReview = useSidebarStore((s) => s.requestOpenReview);
+  const requestOpenEditDiff = useSidebarStore((s) => s.requestOpenEditDiff);
   const media = useMemo<MarkdownMedia | null>(() => {
     const cwd = session?.cwd;
     if (!cwd) return null;
@@ -268,6 +269,17 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
     requestOpenReview(sessionId, path);
     if (!rightOpen) onToggleRight();
   }, [requestOpenReview, rightOpen, onToggleRight]);
+
+  /**
+   * 思考链里改文件工具的路径 → 右侧栏「编辑改动」标签（这次调用自己的补丁）。
+   *
+   * 与上面两条同一条顺序：先登记请求、再打开侧栏——侧栏收着时没有组件消费请求。
+   * 用在**本轮改动 review 不可用**的轮次（进行中 / 历史轮 / 后端没有基线）。
+   */
+  const openEditDiffInSidebar = useCallback((sessionId: string, target: ToolEditDiffTarget) => {
+    requestOpenEditDiff(sessionId, target);
+    if (!rightOpen) onToggleRight();
+  }, [requestOpenEditDiff, rightOpen, onToggleRight]);
   // 切对话时收起灯箱：它是"上一个对话里那张图"的临时状态，留着会盖住新对话。
   useEffect(() => setLightbox(null), [activeId]);
   /**
@@ -850,7 +862,9 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
                用户点了一个看起来能点的路径却什么都没发生。 */
             <ToolOpenFileContext.Provider value={openFileInSidebar}>
               <OpenReviewContext.Provider value={openReviewInSidebar}>
-                <MessageList items={itemList} resetKey={activeId ?? undefined} empty={t("开始新的对话", "Start a new conversation")} />
+                <ToolEditDiffContext.Provider value={openEditDiffInSidebar}>
+                  <MessageList items={itemList} resetKey={activeId ?? undefined} empty={t("开始新的对话", "Start a new conversation")} />
+                </ToolEditDiffContext.Provider>
               </OpenReviewContext.Provider>
             </ToolOpenFileContext.Provider>
           )}

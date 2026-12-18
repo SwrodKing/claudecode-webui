@@ -363,7 +363,12 @@
   + `frontend/src/lib/filePath.ts`，对齐 DSH 的 file-mutation / read row）：`Read` / `Write` /
   `Edit` / `MultiEdit` / `NotebookEdit` 五个工具共用这一份标题行。工作区内的绝对路径折成
   相对路径（`backend/config.go`），**工作区外原样保留绝对路径**——那时的前缀是「它不在这里」
-  的唯一提示。路径可点：工作区内 → **一个文件一个独立标签**（`files` 的 `file` 种类，
+  的唯一提示。路径可点：**改文件工具（Edit / Write / MultiEdit / NotebookEdit）
+  的路径永远打开右侧栏 diff 面板**——尾轮结束且后端基线可用时走「本轮改动」
+  （`ToolReviewContext`，轮初 ↔ 轮末）；进行中 / 历史轮 / 后端无基线时走
+  「编辑改动」标签（`ToolEditDiffContext` + `EditDiffPanel`，这次调用自己的补丁，
+  与展开卡片同一个 `toolDiffSections`）；再兜底才是下面的文件打开；
+  其余情形：工作区内 → **一个文件一个独立标签**（`files` 的 `file` 种类，
   对齐 DSH 的 `file:` viewer，交出去的是折好的相对写法，`/api/fs/file` 的 `cleanRel`
   拒绝绝对路径）；图片 → 就地弹窗（灯箱里的「在右侧栏打开」同样落成独立文件标签）；
   **工作区外的图片同样弹窗**（字节走 `POST /api/fs/host-file`，宿主打不开 `/tmp/…`

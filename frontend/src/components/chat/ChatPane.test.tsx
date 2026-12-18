@@ -330,6 +330,63 @@ describe("ChatPane 轮末改动卡", () => {
   });
 });
 
+// 思考链里的改文件工具路径：本轮改动 review 不可用时（这里是历史轮）落成右侧栏
+// 「编辑改动」标签——同样要「先登记请求、再打开侧栏」，否则移动端抽屉收着时点了没反应。
+describe("ChatPane 思考链编辑路径", () => {
+  it("进行中的轮：编辑路径登记编辑改动请求并打开右侧栏", async () => {
+    useSidebarStore.setState({
+      openRequest: null,
+      openUrlRequest: null,
+      openReviewRequest: null,
+      openEditDiffRequest: null,
+      cwd: "/data/ws",
+    });
+    useAppStore.setState({
+      activeId: "c1",
+      conversations: [conv({ messages: 3 })],
+      sessions: [session("c1")],
+      items: {
+        c1: [
+          { id: "u1", seq: 0, ts: 1, kind: "user", text: "改一下", streaming: false },
+          {
+            id: "t1",
+            seq: 1,
+            ts: 2,
+            kind: "tool",
+            toolUseId: "tu1",
+            name: "Edit",
+            input: { file_path: "/data/ws/a.ts", old_string: "a", new_string: "a\nb" },
+            result: "ok",
+            doneAt: 3,
+          },
+          { id: "a1", seq: 2, ts: 4, kind: "assistant", text: "正在继续", streaming: true },
+        ],
+      },
+      perms: {},
+      inits: {},
+      states: { c1: "busy" },
+      conns: {},
+      usage: {},
+      starting: false,
+      replayingHistory: {},
+      currentWorkspace: "/data/ws",
+      workspaces: [{ path: "/data/ws", name: "ws", created_at: "2026-01-01T00:00:00Z" }],
+    } as never);
+    const onToggleRight = vi.fn();
+    render(
+      <ChatPane onToggleSidebar={() => {}} onAddWorkspace={() => {}} rightOpen={false} onToggleRight={onToggleRight} />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "查看 a.ts 的本次改动" }));
+    expect(onToggleRight).toHaveBeenCalledTimes(1);
+    expect(useSidebarStore.getState().openEditDiffRequest).toMatchObject({
+      sessionId: "c1",
+      toolUseId: "tu1",
+      itemId: "t1",
+      path: "/data/ws/a.ts",
+    });
+  });
+});
+
 describe("ChatPane 正文链接的去处", () => {
   function setupLink() {
     useSidebarStore.setState({ openRequest: null, openUrlRequest: null, cwd: "/data/ws" });

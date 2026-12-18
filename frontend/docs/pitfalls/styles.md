@@ -538,6 +538,22 @@
     - **显示**走 `lib/filePath.relativeToWorkspace`：工作区内的绝对路径折成相对写法
       （`backend/config.go` 比 `/vol1/…/backend/config.go` 有用得多），工作区外**原样保留
       绝对路径**——那时前缀不是噪音，它是「这个文件不在这里」的唯一提示。
+    - **改文件工具的路径永远打开 diff 面板（按轮次分两档）**：`ToolFileRow` 收
+      `reviewable`（Edit / Write / MultiEdit / NotebookEdit 且 `diff` 非空、无 `isError`、
+      有结果时传 true）与 `diffRef`（`toolUseId` / `itemId`）。
+      1. **尾轮结束且后端基线可用**（`ToolReviewContext`，由 `MessageList` 只挂在尾轮
+         已完成的过程子树、且 `gitTurn.available` 为真时提供）：点击走
+         `openReview(sessionId, path)` → 右侧栏 `ReviewPanel`（轮初 ↔ 轮末 unified diff，
+         tooltip / aria 写「查看本轮改动」）。
+      2. **其余轮次**（进行中 / 历史轮 / 后端无基线 / 不在本轮摘要里）：
+         `ToolEditDiffContext` → 右侧栏「编辑改动」标签（`rightTabs` 的 `edit` 种类 +
+         `EditDiffPanel`）。面板按 `toolUseId` / `itemId` 从 `useAppStore.items` 现取工具
+         条目、用 `toolDiffSections` 算补丁（与展开卡片正文同一份解析 + `DiffLines`
+         渲染），所以实时 / 历史轮都能看，且随流式结果更新（tooltip / aria 写「查看本次
+         改动」）。**不要把补丁正文存进 localStorage / store**：标签只存调用标识与路径。
+      3. 两者都没有（单测 / 子代理面板没有 context）才走下面三条打开文件的路；
+         Read / 截图 / 审批入参不标 `reviewable`。
+      **别在轮未结束时去问 `turn-changes`**：后端首次查询就把结果冻结落盘。
     - **点开**分三条：工作区内的普通文件 → **一个文件一个独立标签**（`rightTabs` 的
       `file` 种类 + `components/right/FileTabPanel`，对齐 DSH 的 `file:` viewer；
       `ToolOpenFileContext` 那条链由 ChatPane 提供，它会顺手把侧栏打开——只登记请求的话

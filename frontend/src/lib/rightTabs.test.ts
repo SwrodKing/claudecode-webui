@@ -77,6 +77,41 @@ describe("parseRightTabs", () => {
     ]);
   });
 
+  it("编辑改动标签按 kind + pane 重建 id，保留调用标识与路径", () => {
+    const parsed = parseRightTabs({
+      cwd: "/w",
+      tabs: [
+        {
+          id: "whatever",
+          kind: "edit",
+          label: "x",
+          pane: "b",
+          path: "/w/a.ts",
+          toolUseId: "tu1",
+          itemId: "t1",
+          sessionId: "s1",
+        },
+        { kind: "edit", pane: "a", path: "/w/b.ts" },
+        { kind: "edit", pane: "a", path: "", toolUseId: "tu2" },
+      ],
+      activeA: "",
+      activeB: "",
+      split: false,
+    })!;
+    expect(parsed.tabs).toEqual([
+      {
+        id: "edit-b",
+        kind: "edit",
+        label: "",
+        pane: "b",
+        path: "/w/a.ts",
+        toolUseId: "tu1",
+        itemId: "t1",
+        sessionId: "s1",
+      },
+    ]);
+  });
+
   it("丢掉不认识的 kind / pane / 终端 id，去掉重复项", () => {
     const parsed = parseRightTabs({
       cwd: "/w",
@@ -244,6 +279,36 @@ describe("restoreTabs", () => {
     });
     const out = restoreTabs(saved, { activeSession: "s1", label })!;
     expect(out.tabs.map((tab) => tab.sessionId)).toEqual(["s1"]);
+  });
+
+  it("编辑改动标签标题取文件名，别的对话的丢掉", () => {
+    const saved = state({
+      tabs: [
+        {
+          id: "edit-a",
+          kind: "edit",
+          label: "x",
+          pane: "a",
+          path: "/w/docs/a.md",
+          toolUseId: "tu1",
+          itemId: "t1",
+          sessionId: "s1",
+        },
+        {
+          id: "edit-b",
+          kind: "edit",
+          label: "x",
+          pane: "b",
+          path: "/w/docs/b.md",
+          toolUseId: "tu2",
+          itemId: "t2",
+          sessionId: "s2",
+        },
+      ],
+    });
+    const out = restoreTabs(saved, { activeSession: "s1", label })!;
+    expect(out.tabs).toHaveLength(1);
+    expect(out.tabs[0]).toMatchObject({ label: "a.md", toolUseId: "tu1", itemId: "t1" });
   });
 
   it("当前对话还不知道时先留着（刷新时 bootstrap 是异步的）", () => {

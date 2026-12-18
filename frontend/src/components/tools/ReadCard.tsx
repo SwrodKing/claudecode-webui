@@ -8,33 +8,25 @@ import { languageForPath } from "../../lib/highlight";
 import { useT } from "../../lib/i18n";
 import { CopyCodeButton } from "./CopyCodeButton";
 import { ToolFileRow, useToolSessionId } from "./ToolFileRow";
-import { fileToolDiff } from "../../lib/diff";
+import { fileToolDiff, toolDiffSections } from "../../lib/diff";
 import { imageSrcOf } from "../../lib/imageRef";
 import { toolPathOf } from "../../lib/filePath";
 import { ToolImages } from "./ToolImages";
 import { ToolShell } from "./ToolShell";
+import { DiffLines } from "../common/DiffLines";
 
 /**
  * MultiEdit：入参是 `edits: [{old_string,new_string}]`，没有 `structuredPatch`。
  *
- * 把每一段拆成自己的 del/add 行，段与段之间加一条分隔（否则前后两段会连成一片，
- * 看起来像一次改了十行）。读不懂的入参退回兜底文案，不猜。
+ * 每段拆成自己的 del/add 行，段与段之间加一条分隔（否则前后两段会连成一片，
+ * 看起来像一次改了十行）。NotebookEdit 的 `new_source` 也由同一份 `toolDiffSections`
+ * 折成一段新增；读不懂的入参退回兜底文案，不猜。
  */
 export function MultiEditBody({ item }: { item: ToolItem }) {
   const t = useT();
-  const edits = useMemo(() => {
-    const raw = (item.input as { edits?: unknown } | null | undefined)?.edits;
-    if (!Array.isArray(raw)) return [];
-    const out: Array<{ old: string; next: string }> = [];
-    for (const entry of raw) {
-      if (!entry || typeof entry !== "object") continue;
-      const { old_string: oldStr, new_string: newStr } = entry as Record<string, unknown>;
-      if (typeof oldStr === "string" && typeof newStr === "string") out.push({ old: oldStr, next: newStr });
-    }
-    return out;
-  }, [item.input]);
+  const sections = useMemo(() => toolDiffSections(item), [item]);
 
-  if (edits.length === 0) {
+  if (!sections || sections.length === 0) {
     return (
       <div className="px-3 py-2.5">
         <Collapsible title={t("变更内容", "Changes")} summary={t("没有读到编辑内容", "No edits")}>
@@ -46,24 +38,10 @@ export function MultiEditBody({ item }: { item: ToolItem }) {
 
   return (
     <>
-      <div className="max-h-80 thin-scroll overflow-auto py-1 font-mono chat-secondary leading-[1.6]">
-        {edits.map((edit, index) => (
+      <div className="max-h-80 thin-scroll overflow-auto py-1">
+        {sections.map((section, index) => (
           <div key={index} className={index > 0 ? "border-t border-line/70 pt-1" : undefined}>
-            {edit.old.split("\n").map((line, i) => (
-              <div key={`old-${i}`} className="flex bg-rose-50 text-rose-800 dark:bg-rose-950/30 dark:text-rose-300">
-                <span className="w-6 shrink-0 select-none text-center opacity-60">−</span>
-                <span className="whitespace-pre-wrap [overflow-wrap:anywhere] pr-3">{line || " "}</span>
-              </div>
-            ))}
-            {edit.next.split("\n").map((line, i) => (
-              <div
-                key={`new-${i}`}
-                className="flex bg-emerald-50 text-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300"
-              >
-                <span className="w-6 shrink-0 select-none text-center opacity-60">+</span>
-                <span className="whitespace-pre-wrap [overflow-wrap:anywhere] pr-3">{line || " "}</span>
-              </div>
-            ))}
+            <DiffLines lines={section.lines} className="font-mono chat-secondary leading-[1.6]" />
           </div>
         ))}
       </div>
@@ -86,7 +64,17 @@ export function MultiEditCard({ item }: { item: ToolItem }) {
       item={item}
       icon={<IconWrench size={14} />}
       title={toolLabel(item.name, t)}
-      subtitle={path ? <ToolFileRow path={path} diff={diff} settled={item.doneAt !== undefined} /> : undefined}
+      subtitle={
+        path ? (
+          <ToolFileRow
+            path={path}
+            diff={diff}
+            diffRef={{ toolUseId: item.toolUseId, itemId: item.id }}
+            reviewable={diff !== null && !item.isError}
+            settled={item.doneAt !== undefined}
+          />
+        ) : undefined
+      }
     >
       <MultiEditBody item={item} />
     </ToolShell>

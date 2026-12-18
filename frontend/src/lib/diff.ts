@@ -18,6 +18,15 @@ export interface DiffResult {
   removed: number;
 }
 
+/**
+ * 一次改文件调用里的一段补丁（MultiEdit 的每条 edit 是一段；其余工具只有一段）。
+ *
+ * 与 `DiffResult` 同形，但**一定带可渲染的 `lines`**——`fileToolDiff` 对 `edits[]` /
+ * `new_source` 只给计数（旧行为，别改），而右侧栏「编辑改动」面板与展开的卡片正文
+ * 要看到真实的行。两处都从 `toolDiffSections` 取，避免「卡片展开有、右栏没有」。
+ */
+export type DiffSection = DiffResult;
+
 interface Hunk {
   oldStart?: number;
   oldLines?: number;
@@ -72,7 +81,7 @@ export function writeDiff(input: unknown): DiffResult | null {
   if (!input || typeof input !== "object") return null;
   const content = (input as Record<string, unknown>).content;
   if (typeof content !== "string") return null;
-  const lines = content.replace(/\n$/, "").split("\n");
+  const lines = addedLines(content);
   return { lines: lines.map((text) => ({ type: "add" as const, text })), added: lines.length, removed: 0 };
 }
 
@@ -85,6 +94,60 @@ export function buildDiff(input: unknown, structured: unknown): DiffResult | nul
     }
   }
   return collectFromInput(input);
+}
+
+/** `content` / `new_source` 这类整份文本：按行拆成全是新增的补丁。 */
+function addedLines(content: string): string[] {
+  return content.replace(/\n$/, "").split("\n");
+}
+
+/** `edits: [{old_string, new_string}]` → 每段一条 del/add 补丁（与 MultiEdit 正文同口径）。 */
+function editsSections(input: unknown): DiffSection[] | null {
+  const edits = (input as { edits?: unknown } | null | undefined)?.edits;
+  if (!Array.isArray(edits)) return null;
+  const out: DiffSection[] = [];
+  for (const entry of edits) {
+    if (!entry || typeof entry !== "object") continue;
+    const { old_string: oldStr, new_string: newStr } = entry as Record<string, unknown>;
+    if (typeof oldStr !== "string" || typeof newStr !== "string") continue;
+    const oldLines = oldStr.split("\n");
+    const newLines = newStr.split("\n");
+    out.push({
+      lines: [
+        ...oldLines.map((text) => ({ type: "del" as const, text })),
+        ...newLines.map((text) => ({ type: "add" as const, text })),
+      ],
+      added: newLines.length,
+      removed: oldLines.length,
+    });
+  }
+  return out.length > 0 ? out : null;
+}
+
+/**
+ * 把一次文件工具调用拆成可渲染的补丁段；认不出入参时返回 null。
+ *
+ * 形状优先级与 `fileToolDiff` 逐条一致（`structuredPatch` / old-new → `new_source`
+ * → `edits[]` → `content`），只是每段都带 `lines`。右侧栏「编辑改动」与展开卡片
+ * （Edit / Write / MultiEdit / NotebookEdit）共用这一份，别再各自解析入参。
+ */
+export function toolDiffSections(item: { input: unknown; structured?: unknown }): DiffSection[] | null {
+  const rec =
+    item.input && typeof item.input === "object" && !Array.isArray(item.input)
+      ? (item.input as Record<string, unknown>)
+      : undefined;
+  if (!rec) return null;
+  const fromPatch = buildDiff(item.input, item.structured);
+  if (fromPatch) return [fromPatch];
+  if (typeof rec.new_source === "string") {
+    const lines = addedLines(rec.new_source);
+    return [{ lines: lines.map((text) => ({ type: "add" as const, text })), added: lines.length, removed: 0 }];
+  }
+  const fromEdits = editsSections(rec);
+  if (fromEdits) return fromEdits;
+  const fromWrite = writeDiff(rec);
+  if (fromWrite) return [fromWrite];
+  return null;
 }
 
 /** 增删计数文案：为 0 的那一侧不出现（避免 `+9 −0`）。 */
@@ -139,18 +202,15 @@ export function fileToolDiff(item: { name?: string; input: unknown; structured?:
 
 /** `edits: [{old_string, new_string}]` 的增删行数（MultiEdit，以及形状相同的别家入参）。 */
 function editsDiff(input: unknown): DiffResult | null {
-  const edits = (input as { edits?: unknown } | null | undefined)?.edits;
-  if (!Array.isArray(edits)) return null;
+  const sections = editsSections(input);
+  if (!sections) return null;
   let added = 0;
   let removed = 0;
-  for (const entry of edits) {
-    if (!entry || typeof entry !== "object") continue;
-    const { old_string: oldStr, new_string: newStr } = entry as Record<string, unknown>;
-    if (typeof oldStr !== "string" || typeof newStr !== "string") continue;
-    added += newStr.split("\n").length;
-    removed += oldStr.split("\n").length;
+  for (const sec of sections) {
+    added += sec.added;
+    removed += sec.removed;
   }
-  return added + removed > 0 ? { lines: [], added, removed } : null;
+  return { lines: [], added, removed };
 }
 
 /** Edit 的标题摘要：路径 + 增删行数。 */

@@ -2,6 +2,7 @@ import {
   memo,
   Fragment,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -20,13 +21,20 @@ import { ResultBar } from "./ResultBar";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { UserBubble } from "./UserBubble";
 import { ToolCardHost } from "../tools/ToolCardHost";
-import { ToolCwdContext, ToolSessionIdContext, useToolSessionId } from "../tools/ToolFileRow";
+import {
+  ToolCwdContext,
+  ToolReviewContext,
+  ToolSessionIdContext,
+  useToolCwd,
+  useToolSessionId,
+  type ToolReviewRouter,
+} from "../tools/ToolFileRow";
 import { AskReplyBubble } from "../tools/AskReplyBubble";
 import { isAnsweredAsk } from "../../lib/askQuestion";
 import { IconAlert, IconChevronDown, IconSpark } from "../common/Icons";
 import { useLocale, useT } from "../../lib/i18n";
 import { activeTurnIndex, turnsOf, windowStart, type Turn } from "../../lib/turns";
-import { turnChanges, type TurnChanges } from "../../lib/turnChanges";
+import { findChangedFile, turnChanges, type TurnChanges } from "../../lib/turnChanges";
 import { mergeTurnChanges } from "../../lib/gitTurnChanges";
 import { useGitTurnChanges } from "../../lib/useGitTurnChanges";
 import { useTurnChangesPresent } from "../../lib/useTurnChangesPresent";
@@ -58,6 +66,7 @@ import { GoalRow } from "./GoalRow";
 import { InjectGroup } from "./InjectRow";
 import { ChangedFilesCard } from "./ChangedFilesCard";
 import { DeliveredFilesCard } from "./DeliveredFilesCard";
+import { OpenReviewContext } from "./openReview";
 
 /**
  * 这一行是不是「过程」（收起时要藏掉的东西）。
@@ -356,6 +365,7 @@ const TurnRows = memo(function TurnRows({
   dense,
   latestChanges,
   latestDeliveries,
+  turnReviewAvailable,
   onToggleTurn,
   onFork,
 }: {
@@ -391,6 +401,14 @@ const TurnRows = memo(function TurnRows({
    * 两张卡上下排（DSH 在 turn tail 上并列两个组件是同一个布局）。
    */
   latestDeliveries: TurnDeliveries | null;
+  /**
+   * 尾轮的本轮改动 diff 能不能打开（`gitTurn.available === true`，后端已算出结果）。
+   *
+   * 只有它为真时尾轮改文件工具的路径才走 `ToolReviewContext`；后端没有基线
+   * （老对话 / 非仓库且无捕获 / 请求失败）时保持打开当前文件，不能让用户进一个
+   * 空面板。
+   */
+  turnReviewAvailable: boolean;
   onToggleTurn: (key: string, collapsed: boolean) => void;
   /** 「从这条回复分叉」；不传就不渲染那颗按钮（子代理面板不传）。 */
   onFork?: (row: number) => void;
@@ -402,6 +420,24 @@ const TurnRows = memo(function TurnRows({
    * prop：这块是 memo 的，多一个会变的 prop 会让整屏跟着重建）。
    */
   const storeSessionId = useAppStore((s) => s.activeId ?? "");
+  const toolSessionId = useToolSessionId();
+  const toolCwd = useToolCwd();
+  const openReview = useContext(OpenReviewContext);
+  /**
+   * 尾轮改文件工具路径 → 右侧栏「本轮改动」的路由器。
+   *
+   * 只在**尾轮已结束 + 本轮改动摘要已合并出文件 + 后端基线可用**时提供；历史轮与
+   * 进行中的轮没有 `reviewRouter`（渲染时只挂尾轮那一个 span），路径照旧打开当前
+   * 文件。`findChangedFile` 与 `ReviewPanel` 选文件同一份匹配（相对 / 绝对写法）。
+   */
+  const reviewRouter = useMemo<ToolReviewRouter | null>(() => {
+    if (!openReview || !turnReviewAvailable || !latestChanges || toolSessionId === "") return null;
+    const sessionId = toolSessionId;
+    return (path: string) => {
+      const hit = findChangedFile(latestChanges, path, toolCwd);
+      return hit ? () => openReview(sessionId, hit.path) : null;
+    };
+  }, [openReview, turnReviewAvailable, latestChanges, toolSessionId, toolCwd]);
 
   return (
     <div className={dense ? "" : "space-y-5"}>
@@ -432,8 +468,10 @@ const TurnRows = memo(function TurnRows({
         // 后面（放到前面就跑到「子代理已返回」上方，读起来像上一轮的总括）。
         const head = turnRows[0];
         const headIsUser = head?.type === "item" && isTurnHead(head.item);
+        const reviewTarget = isTail && span.finished ? reviewRouter : null;
         return (
-          <Fragment key={shown[span.start].id}>
+          <ToolReviewContext.Provider key={shown[span.start].id} value={reviewTarget}>
+            <Fragment>
             {!headIsUser && collapseRow}
             {turnRows.map((entry, rowIndex) => {
               // 已经答完的提问：气泡挂在过程块之外，收起 / 折组都不影响它。
@@ -625,7 +663,8 @@ const TurnRows = memo(function TurnRows({
                 </div>
               );
             })()}
-          </Fragment>
+            </Fragment>
+          </ToolReviewContext.Provider>
         );
       })}
     </div>
@@ -1883,6 +1922,7 @@ export function MessageList({
               dense={dense}
               latestChanges={latestChanges}
               latestDeliveries={latestDeliveries}
+              turnReviewAvailable={changedFiles && tailFinished && gitTurn?.available === true}
               onToggleTurn={toggleTurn}
               onFork={forkFromReply}
             />

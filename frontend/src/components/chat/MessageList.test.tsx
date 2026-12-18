@@ -11,6 +11,8 @@ import {
   setProcessView,
 } from "../../lib/viewMode";
 import { useAppStore } from "../../store/useAppStore";
+import { OpenReviewContext } from "./openReview";
+import { ToolEditDiffContext, ToolOpenFileContext } from "../tools/ToolFileRow";
 
 /**
  * 轮末改动卡的「还在不在」查询（`useTurnChangesPresent`）会打 `/api/fs/stat`。
@@ -1706,6 +1708,102 @@ describe("本轮文件变动卡片", () => {
     const { container } = render(<MessageList items={items} />);
     expect(screen.getByText("交付 1 个文件")).toBeInTheDocument();
     expect(container.querySelector("[data-changed-files]")).toBeNull();
+  });
+
+  it("最新一轮已结束：点编辑路径打开本轮改动 diff，不打开当前文件", async () => {
+    statProbe.mockImplementation(async (path: string) => {
+      if (path.includes("/api/session/turn-changes")) {
+        return {
+          available: true,
+          root: "/w",
+          changes: {
+            files: [{ path: "/w/a.ts", display: "a.ts", added: 1, removed: 0 }],
+            total: 1,
+            added: 1,
+            removed: 0,
+            created: 0,
+            cwd: "/w",
+          },
+        };
+      }
+      return {};
+    });
+    const openReview = vi.fn();
+    const openEditDiff = vi.fn();
+    render(
+      <OpenReviewContext.Provider value={openReview}>
+        <ToolEditDiffContext.Provider value={openEditDiff}>
+          <MessageList items={editTurn()} cwd="/w" />
+        </ToolEditDiffContext.Provider>
+      </OpenReviewContext.Provider>,
+    );
+    // 后端摘要回来之后，编辑行的路径从「打开当前文件」切到「查看本轮改动」。
+    const link = await screen.findByRole("button", { name: "查看 a.ts 的本轮改动" });
+    fireEvent.click(link);
+    expect(openReview).toHaveBeenCalledWith("s1", "/w/a.ts");
+    expect(openEditDiff).not.toHaveBeenCalled();
+  });
+
+  it("历史轮的编辑路径打开本次调用补丁（不是当前磁盘文件）", async () => {
+    statProbe.mockImplementation(async (path: string) => {
+      if (path.includes("/api/session/turn-changes")) {
+        return { available: true, changes: null };
+      }
+      return {};
+    });
+    const openReview = vi.fn();
+    const openEditDiff = vi.fn();
+    const openFile = vi.fn();
+    render(
+      <OpenReviewContext.Provider value={openReview}>
+        <ToolEditDiffContext.Provider value={openEditDiff}>
+          <ToolOpenFileContext.Provider value={openFile}>
+            <MessageList
+              items={[
+                ...editTurn(),
+                { id: "u2", seq: 9, ts: 0, kind: "user", text: "继续" },
+                assistantItem(10),
+              ]}
+              cwd="/w"
+            />
+          </ToolOpenFileContext.Provider>
+        </ToolEditDiffContext.Provider>
+      </OpenReviewContext.Provider>,
+    );
+    const link = await screen.findByRole("button", { name: "查看 a.ts 的本次改动" });
+    fireEvent.click(link);
+    expect(openEditDiff).toHaveBeenCalledWith("s1", {
+      toolUseId: "tu1",
+      itemId: "t1",
+      path: "/w/a.ts",
+    });
+    expect(openReview).not.toHaveBeenCalled();
+    expect(openFile).not.toHaveBeenCalled();
+  });
+
+  it("这一轮还在跑也不跳本轮改动（半截 diff 不能冻死），改走本次调用补丁", async () => {
+    setSessionRunning(true);
+    const openReview = vi.fn();
+    const openEditDiff = vi.fn();
+    const openFile = vi.fn();
+    render(
+      <OpenReviewContext.Provider value={openReview}>
+        <ToolEditDiffContext.Provider value={openEditDiff}>
+          <ToolOpenFileContext.Provider value={openFile}>
+            <MessageList items={editTurn()} cwd="/w" />
+          </ToolOpenFileContext.Provider>
+        </ToolEditDiffContext.Provider>
+      </OpenReviewContext.Provider>,
+    );
+    const link = await screen.findByRole("button", { name: "查看 a.ts 的本次改动" });
+    fireEvent.click(link);
+    expect(openEditDiff).toHaveBeenCalledWith("s1", {
+      toolUseId: "tu1",
+      itemId: "t1",
+      path: "/w/a.ts",
+    });
+    expect(openReview).not.toHaveBeenCalled();
+    expect(openFile).not.toHaveBeenCalled();
   });
 
   it("历史轮不画：卡片只属于最新一轮", () => {

@@ -19,10 +19,12 @@ import {
   IconFileText,
   IconTrace,
   IconUnsplit,
+  IconWrench,
 } from "../common/Icons";
 import { SubagentPanel } from "./SubagentPanel";
 import { FileTabPanel } from "./FileTabPanel";
 import { ReviewPanel } from "./ReviewPanel";
+import { EditDiffPanel } from "./EditDiffPanel";
 import { BrowserPanel } from "./BrowserPanel";
 import { FileIcon } from "../common/FileIcon";
 import { useAppStore } from "../../store/useAppStore";
@@ -43,7 +45,7 @@ import {
   type RightTab as Tab,
   type RightTabKind as TabKind,
 } from "../../lib/rightTabs";
-import { relativeToWorkspace } from "../../lib/filePath";
+import { baseName, relativeToWorkspace } from "../../lib/filePath";
 
 const TerminalView = lazy(() => import("./TerminalView"));
 
@@ -206,6 +208,7 @@ const KIND_ICON = {
   file: IconFolder,
   browser: IconGlobe,
   review: IconFileText,
+  edit: IconWrench,
 } as const;
 
 /**
@@ -303,6 +306,8 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   const consumeOpenUrl = useSidebarStore((s) => s.consumeOpenUrl);
   const openReviewRequest = useSidebarStore((s) => s.openReviewRequest);
   const consumeOpenReview = useSidebarStore((s) => s.consumeOpenReview);
+  const openEditDiffRequest = useSidebarStore((s) => s.openEditDiffRequest);
+  const consumeOpenEditDiff = useSidebarStore((s) => s.consumeOpenEditDiff);
   const clearSubagentView = useAppStore((s) => s.clearSubagentView);
   // 存的是用户偏好；实际宽度每次都按当前视口收敛，窗口缩小后立刻跟着变窄。
   const [preferredWidth, setPreferredWidth] = useState(readWidth);
@@ -423,7 +428,9 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
         ? "Git"
         : kind === "review"
           ? t("本轮改动", "Changes")
-          : kind === "browser"
+          : kind === "edit"
+            ? t("编辑改动", "Edit changes")
+            : kind === "browser"
           // 浏览器标签写**主机名**：这一排里只有它需要「一眼认出是哪个站」。
           ? browserTabLabel(url ?? "")
           : t("轨迹", "Trace");
@@ -1054,6 +1061,72 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     // openReviewTab 只依赖 tabs 与 setState；seq 已保证同一个请求只处理一次。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openReviewRequest, activeSession]);
+
+  /** 已经处理到哪一条「编辑改动」打开请求（与 review / 文件那条同一套 seq 去重）。 */
+  const handledOpenEditDiff = useRef(0);
+
+  /**
+   * 打开（或切到）本会话的「编辑改动」标签，展示某一次工具调用的单次补丁。
+   *
+   * 每一栏各一份（与 review / 文件 / Git 一致）；同一栏里已经开着就只更新工具调用
+   * 标识、路径与标题，不新开第二个标签——点历史轮里相邻的两次编辑时替换当前内容，
+   * 避免右栏被一串 diff 标签塞满。
+   */
+  const openEditDiffTab = (
+    sessionId: string,
+    target: { toolUseId: string; itemId: string; path: string },
+  ) => {
+    if (!sessionId) return;
+    const pane: PaneId = splitActive ? focused : "a";
+    const id = scopedId("edit", pane);
+    const label = baseName(target.path) || t("编辑改动", "Edit changes");
+    patchSurface((surface) => {
+      const existing = surface.tabs.find((tab) => tab.kind === "edit" && paneOf(tab) === pane);
+      const activeKey = pane === "a" ? "activeA" : "activeB";
+      if (existing) {
+        return {
+          ...surface,
+          tabs: surface.tabs.map((tab) =>
+            tab.id === existing.id
+              ? {
+                  ...tab,
+                  label,
+                  path: target.path,
+                  toolUseId: target.toolUseId,
+                  itemId: target.itemId,
+                  sessionId,
+                }
+              : tab,
+          ),
+          [activeKey]: existing.id,
+        };
+      }
+      const tab: Tab = {
+        id,
+        kind: "edit",
+        label,
+        pane,
+        path: target.path,
+        toolUseId: target.toolUseId,
+        itemId: target.itemId,
+        sessionId,
+      };
+      return { ...surface, tabs: [...surface.tabs, tab], [activeKey]: id };
+    });
+    setFocused(pane);
+  };
+
+  /** 思考链里的编辑路径：消费请求并在右侧栏打开「编辑改动」标签。 */
+  useEffect(() => {
+    const req = openEditDiffRequest;
+    if (!req || req.seq <= handledOpenEditDiff.current) return;
+    handledOpenEditDiff.current = req.seq;
+    consumeOpenEditDiff();
+    if (!activeSession || req.sessionId !== activeSession) return;
+    openEditDiffTab(activeSession, req);
+    // openEditDiffTab 只依赖 tabs 与 setState；seq 已保证同一个请求只处理一次。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openEditDiffRequest, activeSession]);
 
   /** 打开某个子代理的对话：同一栏里同一个 agent 只占一个标签。 */
   const openSubagentTab = (sessionId: string, agentId: string, label: string) => {
@@ -1818,6 +1891,15 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
                             reloadKey={tab.reloadKey ?? 0}
                             active={on}
                             onPathChange={(next) => updateReviewTab(tab.id, next)}
+                          />
+                        )}
+                        {tab.kind === "edit" && (
+                          <EditDiffPanel
+                            sessionId={tab.sessionId ?? activeSession ?? ""}
+                            toolUseId={tab.toolUseId ?? ""}
+                            itemId={tab.itemId ?? ""}
+                            path={tab.path ?? ""}
+                            cwd={surface.cwd}
                           />
                         )}
                         {tab.kind === "terminal" && (

@@ -15,8 +15,8 @@ import {
   IconRefresh,
 } from "../common/Icons";
 import { useT } from "../../lib/i18n";
-import { absolutePath, baseName, openTargetOf } from "../../lib/filePath";
-import type { ChangedFile } from "../../lib/turnChanges";
+import { baseName, openTargetOf } from "../../lib/filePath";
+import { findChangedFile, type ChangedFile } from "../../lib/turnChanges";
 import type { TurnDiffHunk } from "../../lib/turnDiff";
 import { useTurnReviewDiff, useTurnReviewSummary } from "../../lib/useTurnReview";
 import { useSidebarStore } from "../../store/useSidebarStore";
@@ -110,12 +110,8 @@ export function ReviewPanel({ sessionId, path, reloadKey = 0, active, onPathChan
   const selected = (() => {
     if (files.length === 0) return -1;
     if (wanted === "") return 0;
-    const target = cwd ? absolutePath(wanted, cwd) || wanted : wanted;
-    return files.findIndex((f) => {
-      if (f.path === wanted || f.display === wanted) return true;
-      if (!cwd) return false;
-      return (absolutePath(f.path, cwd) || f.path) === target;
-    });
+    const hit = findChangedFile(summary.changes, wanted, cwd);
+    return hit ? files.indexOf(hit) : -1;
   })();
   const file = selected >= 0 ? files[selected] : undefined;
   const diffState = useTurnReviewDiff(sessionId, file?.path ?? "", active && file !== undefined, reloadKey);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildDiff, editSummary, fileToolDiff } from "./diff";
+import { buildDiff, editSummary, fileToolDiff, toolDiffSections } from "./diff";
 
 describe("buildDiff", () => {
   it("优先使用 structuredPatch，并统计增删行", () => {
@@ -36,6 +36,56 @@ describe("buildDiff", () => {
 
   it("structuredPatch 为空数组时也应降级", () => {
     expect(buildDiff({ old_string: "x", new_string: "y" }, { structuredPatch: [] })!.added).toBe(1);
+  });
+});
+
+describe("toolDiffSections", () => {
+  it("Edit 的 structuredPatch 带 hunk 与上下文行", () => {
+    const sections = toolDiffSections({
+      input: { file_path: "/a.go", old_string: "x", new_string: "y" },
+      structured: {
+        structuredPatch: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 2, lines: ["-x", "+y", "+z"] }],
+      },
+    });
+    expect(sections).toHaveLength(1);
+    expect(sections![0].lines.map((l) => l.type)).toEqual(["hunk", "del", "add", "add"]);
+    expect(sections![0]).toMatchObject({ added: 2, removed: 1 });
+  });
+
+  it("MultiEdit 每段一条补丁，段内先删后增", () => {
+    const sections = toolDiffSections({
+      input: {
+        file_path: "/a.ts",
+        edits: [
+          { old_string: "a\nb", new_string: "a\nc" },
+          { old_string: "x", new_string: "y" },
+        ],
+      },
+    })!;
+    expect(sections).toHaveLength(2);
+    expect(sections[0].lines.map((l) => `${l.type}:${l.text}`)).toEqual([
+      "del:a",
+      "del:b",
+      "add:a",
+      "add:c",
+    ]);
+    expect(sections[0]).toMatchObject({ added: 2, removed: 2 });
+    expect(sections[1]).toMatchObject({ added: 1, removed: 1 });
+  });
+
+  it("Write 与 NotebookEdit 的整份内容折成新增行", () => {
+    const write = toolDiffSections({ input: { file_path: "/a.ts", content: "a\nb\n" } })!;
+    expect(write[0].lines).toEqual([
+      { type: "add", text: "a" },
+      { type: "add", text: "b" },
+    ]);
+    const note = toolDiffSections({ input: { notebook_path: "/n.ipynb", new_source: "x\n" } })!;
+    expect(note[0].lines).toEqual([{ type: "add", text: "x" }]);
+  });
+
+  it("认不出入参时返回 null", () => {
+    expect(toolDiffSections({ input: { file_path: "/a.ts" } })).toBeNull();
+    expect(toolDiffSections({ input: null })).toBeNull();
   });
 });
 
