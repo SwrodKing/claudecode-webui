@@ -5,9 +5,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Composer } from "./Composer";
-import { pressKey, typeInto } from "../../test/composerInput";
+import { inputText, pressKey, typeInto } from "../../test/composerInput";
 import { readDraftAttachments, writeDraftAttachments, moveDraftAttachments } from "../../lib/draftAttachments";
-import { moveDraft, writeDraft } from "../../lib/drafts";
+import { moveDraft, readDraft, writeDraft } from "../../lib/drafts";
+import { useAppStore } from "../../store/useAppStore";
 import { resetBusyEnterCache } from "../../lib/busyEnter";
 
 const calls: Array<{ url: string; init?: RequestInit }> = [];
@@ -484,6 +485,43 @@ describe("草稿附件的持久化", () => {
     });
     expect(screen.queryByText("shot.png")).toBeNull();
     expect(readDraftAttachments("s-new")).toEqual([]);
+  });
+
+  // 用户截图那次的复现时序：新对话页带图首条消息，store 已切到新 id、草稿已搬走，
+  // 但 React 还没把新 draftKey 传下来发送就完成了；之后换键渲染、再刷新重挂载，
+  // 输入框与草稿都不能再长出刚发出去的正文或图片。
+  it("换键渲染晚于发送完成时，带图首条消息的正文与图片都不残留（刷新后也没有）", async () => {
+    writeDraft("ws:/work", "看这张图");
+    writeDraftAttachments("ws:/work", [
+      { id: sha("a"), name: "shot.png", mediaType: "image/png", size: 8, at: Date.now() },
+    ]);
+    blobs.set(sha("a"), "iVBORw0KGgo=");
+    const onSend = vi.fn(async () => {
+      moveDraft("ws:/work", "s-new");
+      moveDraftAttachments("ws:/work", "s-new");
+      useAppStore.setState({ activeId: "s-new", currentWorkspace: "/work" } as never);
+      return true;
+    });
+    try {
+      const { rerender, unmount } = render(composerEl({ draftKey: "ws:/work", onSend }));
+      expect(await screen.findByText("shot.png")).toBeInTheDocument();
+      pressKey({ key: "Enter" });
+      await waitFor(() => expect(onSend).toHaveBeenCalled());
+      await waitFor(() => expect(readDraft("s-new")).toBe(""));
+      expect(readDraftAttachments("s-new")).toEqual([]);
+
+      rerender(composerEl({ draftKey: "s-new", onSend }));
+      await waitFor(() => expect(screen.queryByText("shot.png")).toBeNull());
+      expect(inputText()).toBe("");
+
+      // 模拟刷新：重挂载后不能再从草稿里恢复出刚发出去的内容 / 图片。
+      unmount();
+      render(composerEl({ draftKey: "s-new", onSend }));
+      expect(inputText()).toBe("");
+      expect(screen.queryByText("shot.png")).toBeNull();
+    } finally {
+      useAppStore.setState({ activeId: null, currentWorkspace: "" } as never);
+    }
   });
 
   // 用户选的是「图 A 然后图 B」，恢复出来不能变成「B 然后 A」。
