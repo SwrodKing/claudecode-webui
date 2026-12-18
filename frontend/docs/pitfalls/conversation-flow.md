@@ -787,6 +787,14 @@
         都闪一下「卡片晚一拍才冒出来」。
       - **只在轮结束、且 `changedFiles !== false` 时问**；按**文件清单签名**去重（同一个
         签名不重复请求），清单变了就重查（上一轮的 `gone` 不能拿来删这一轮的同名文件）。
+      - **发 prompt 成功时 store 立刻乐观标 `states[id] = "busy"`**（`sendPrompt`）：
+        后端要等 prompt 帧到达、拍完轮初基线、写进 stdin 才推 `session.state=busy`，
+        那之前 `states[id]` 还停在 ready，新插入的用户消息会让 `turnSpans` 把新一轮
+        判成「已结束」，`useGitTurnChanges` 立刻去问 `/api/session/turn-changes`——
+        后端若在那一下把轮初的空结果算出来冻结，整轮结束后的卡片就拿着它把本轮改动
+        全部丢掉（**「已编辑」闪现一下之后自动隐藏**，实测 2026-12-18；那一轮还
+        提交了多个 commit）。后端同时兜底：`turnGitEntry.ended` 只在会话回到 ready
+        之后才允许算并落盘，轮中查询回 `available:false` 不冻结（`gateway/turn_changes.go`）。
       - git 侧基线**随每条会话落盘**（`gateway/turn_changes.go` 写
         `CCWEB_DATA_DIR/turn-changes/<id>.json`，快照含 `size/mtime` stamp）：每轮 prompt
         写进 stdin 之前落盘基线，轮末第一次有人问时把算好的结果一起写回。进程重启 /

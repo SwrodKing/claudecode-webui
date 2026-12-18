@@ -67,6 +67,7 @@ func TestTurnCaptureIgnoredFileInsideRepo(t *testing.T) {
 	if err := os.WriteFile(secret, []byte("old\nnew\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	finishTurn(t, srv, "sess-ign")
 
 	body := getTurnChanges(t, srv, "sess-ign")
 	if !body.Available || body.Changes == nil {
@@ -89,6 +90,7 @@ func TestTurnCaptureIgnoredFileInsideRepo(t *testing.T) {
 
 	// 新一轮开始：旧捕获（及 blob）不能沿用到新一轮。
 	srv.NoteTurnStart("sess-ign", repo)
+	finishTurn(t, srv, "sess-ign")
 	if _, err := os.Stat(srv.turnBlobDir("sess-ign")); !os.IsNotExist(err) {
 		t.Fatalf("新一轮应清掉上一轮的 blob 目录，stat err = %v", err)
 	}
@@ -125,6 +127,7 @@ func TestTurnCaptureOutsideRepoAndCreated(t *testing.T) {
 	if err := os.WriteFile(created, []byte("hello\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	finishTurn(t, srv, "sess-out")
 
 	body := getTurnChanges(t, srv, "sess-out")
 	if !body.Available || body.Changes == nil || body.Changes.Total != 2 {
@@ -184,6 +187,7 @@ func TestTurnCaptureNonGitRepoAvailable(t *testing.T) {
 	if err := os.WriteFile(file, []byte("a\nb\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	finishTurn(t, srv, "sess-plain")
 	body := getTurnChanges(t, srv, "sess-plain")
 	if !body.Available || body.Changes == nil || body.Changes.Total != 1 {
 		t.Fatalf("非仓库目录应凭捕获可用: %+v", body)
@@ -216,6 +220,7 @@ func TestTurnCaptureOnPermissionPayload(t *testing.T) {
 	if err := os.WriteFile(target, []byte("x\ny\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	finishTurn(t, srv, "sess-perm")
 	body := getTurnChanges(t, srv, "sess-perm")
 	if !body.Available || body.Changes == nil || body.Changes.Total != 1 {
 		t.Fatalf("审批路径应触发捕获: %+v", body)
@@ -246,6 +251,7 @@ func TestTurnChangesDiffForGitCoveredFiles(t *testing.T) {
 	if err := os.Remove(filepath.Join(repo, "gone.txt")); err != nil {
 		t.Fatal(err)
 	}
+	finishTurn(t, srv, "sess-diff")
 
 	body := getTurnChanges(t, srv, "sess-diff")
 	if !body.Available || body.Changes == nil || body.Changes.Total != 3 {
@@ -289,6 +295,7 @@ func TestTurnChangesDiffUsesBaselineDirtyCopy(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\npre\nturn\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	finishTurn(t, srv, "sess-dirty")
 	body := getTurnChanges(t, srv, "sess-dirty")
 	if !body.Available || body.Changes == nil || body.Changes.Total != 1 || body.Changes.Files[0].Added != 1 {
 		t.Fatalf("changes = %+v", body)
@@ -313,6 +320,7 @@ func TestTurnChangesDiffUsesBaselineDirtyCopy(t *testing.T) {
 	}
 	runGit(t, repo, "add", "b.txt")
 	runGit(t, repo, "commit", "-qm", "turn b")
+	finishTurn(t, srv, "sess-commit-diff")
 	committed := getTurnChanges(t, srv, "sess-commit-diff")
 	if !committed.Available || committed.Changes == nil || committed.Changes.Total != 1 {
 		t.Fatalf("committed = %+v", committed)
@@ -338,6 +346,7 @@ func TestTurnCaptureBinaryMarked(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("a\x00c"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	finishTurn(t, srv, "sess-bin")
 	body := getTurnChanges(t, srv, "sess-bin")
 	if !body.Available || body.Changes == nil || body.Changes.Total != 1 {
 		t.Fatalf("changes = %+v", body)
@@ -396,6 +405,7 @@ func TestTurnCaptureBinaryChangeDetected(t *testing.T) {
 	if err := os.WriteFile(bin, []byte("a\x00c"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	finishTurn(t, srv, "sess-bin-ign")
 	body := getTurnChanges(t, srv, "sess-bin-ign")
 	if !body.Available || body.Changes == nil || body.Changes.Total != 1 {
 		t.Fatalf("二进制忽略文件被改写应出现: %+v", body)
@@ -417,6 +427,7 @@ func TestTurnDiffByPath(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\ntwo\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	finishTurn(t, srv, "sess-path")
 	if body := getTurnChanges(t, srv, "sess-path"); !body.Available || body.Changes == nil || body.Changes.Total != 1 {
 		t.Fatalf("changes = %+v", body)
 	}

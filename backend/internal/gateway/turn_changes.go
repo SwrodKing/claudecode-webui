@@ -62,8 +62,13 @@ type turnGitEntry struct {
 	// budget 是本轮文件工具改前捕获的 blob 预算（基线副本与轮末内容源各有自己的预算）。
 	budget turnBudget
 
-	mu        sync.Mutex
-	done      bool
+	mu   sync.Mutex
+	done bool
+	// ended 表示这一轮已经结束（会话回到 ready）。只有结束后才允许计算并冻结结果：
+	// 同一条会话在「刚发出 prompt、session.state=busy 还没到」的窗口里也可能收到
+	// 查询（前端把新轮误判成已结束），要是在那时把轮初的空结果算出来并落盘，整轮
+	// 结束后的卡片拿着它会把本轮改动全部丢掉（闪现后消失）。
+	ended     bool
 	result    gitctl.TurnResult
 	sources   []turnFileSource
 	baseFiles map[string]turnContentRef
@@ -208,7 +213,10 @@ func (s *Server) loadTurnGit(id string) *turnGitEntry {
 		bases:     payload.Bases,
 		baseFiles: payload.BaseFiles,
 		captures:  payload.Captures,
-		budget:    turnBudget{left: turnCaptureMaxTotalBytes},
+		// 从磁盘恢复出来的条目已经没有活跃的会话在跑这一轮（进程重启 / 会话回收），
+		// 允许按基线现算。
+		ended:  true,
+		budget: turnBudget{left: turnCaptureMaxTotalBytes},
 	}
 	if payload.Done && payload.Result != nil {
 		entry.done = true
@@ -324,7 +332,9 @@ func (s *Server) NoteTurnStart(id, cwd string) {
 		bases:     bases,
 		baseFiles: make(map[string]turnContentRef),
 		captures:  make(map[string]turnContentRef),
-		budget:    turnBudget{left: turnCaptureMaxTotalBytes},
+		// 新的一轮刚开始：会话回到 ready（NoteSessionState）之前不准算结果。
+		ended:  false,
+		budget: turnBudget{left: turnCaptureMaxTotalBytes},
 	}
 	// 每会话只保留最近一轮：上一轮的 blob 目录先清掉（状态文件随后被新基线覆盖）。
 	s.removeTurnBlobs(id)
@@ -352,6 +362,25 @@ func (s *Server) NoteTurnStart(id, cwd string) {
 	s.persistTurnGit(id, entry, true)
 }
 
+// noteTurnEnded 标记这条会话当前这一轮是否已经结束（会话回到 ready 为结束，
+// busy / starting 为进行中）。
+//
+// 只改内存里的当前条目：磁盘条目在加载时本来就按「已结束」处理（见 loadTurnGit）。
+func (s *Server) noteTurnEnded(id string, ended bool) {
+	if id == "" {
+		return
+	}
+	s.turnGitMu.Lock()
+	entry := s.turnGit[id]
+	s.turnGitMu.Unlock()
+	if entry == nil {
+		return
+	}
+	entry.mu.Lock()
+	entry.ended = ended
+	entry.mu.Unlock()
+}
+
 // turnGitResult 取（并缓存）这条会话最近一轮的 git 改动。
 //
 // 缓存的是「第一次来问时」的结果：同一轮多开几个设备/重连各问一次只跑一遍 git，
@@ -367,6 +396,10 @@ func (s *Server) turnGitResult(id string, entry *turnGitEntry) (*gitctl.TurnResu
 		entry.mu.Unlock()
 		return &res, true
 	}
+	if !entry.ended {
+		entry.mu.Unlock()
+		return nil, false
+	}
 	entry.mu.Unlock()
 
 	entry.computeMu.Lock()
@@ -376,6 +409,10 @@ func (s *Server) turnGitResult(id string, entry *turnGitEntry) (*gitctl.TurnResu
 		res := entry.result
 		entry.mu.Unlock()
 		return &res, true
+	}
+	if !entry.ended {
+		entry.mu.Unlock()
+		return nil, false
 	}
 	entry.mu.Unlock()
 

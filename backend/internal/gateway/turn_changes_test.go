@@ -50,6 +50,12 @@ func getTurnChanges(t *testing.T, srv *Server, id string) turnChangesBody {
 	return body
 }
 
+// finishTurn 模拟这一轮结束（会话回到 ready）：轮末结果只在这之后才允许算并冻结。
+func finishTurn(t *testing.T, srv *Server, id string) {
+	t.Helper()
+	srv.NoteSessionState(id, json.RawMessage(`{"state":"ready"}`))
+}
+
 func TestTurnChangesEndpointReportsGitEdits(t *testing.T) {
 	srv, _ := newTestServer(t, "secret")
 	repo := srv.d.ProjectsRoot
@@ -63,6 +69,7 @@ func TestTurnChangesEndpointReportsGitEdits(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "bash-new.txt"), []byte("x\ny\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	finishTurn(t, srv, "sess-1")
 
 	body := getTurnChanges(t, srv, "sess-1")
 	if !body.Available || body.Changes == nil {
@@ -100,6 +107,7 @@ func TestTurnChangesEndpointIgnoresCommitOfPreexistingDirty(t *testing.T) {
 	// 本轮只提交，没有改任何文件内容。
 	runGit(t, repo, "add", "-A")
 	runGit(t, repo, "commit", "-qm", "commit prior work")
+	finishTurn(t, srv, "sess-commit")
 
 	body := getTurnChanges(t, srv, "sess-commit")
 	if !body.Available || body.Changes == nil {
@@ -124,6 +132,7 @@ func TestTurnChangesEndpointCommitOfPreexistingDirtyCountsDelta(t *testing.T) {
 	}
 	runGit(t, repo, "add", "-A")
 	runGit(t, repo, "commit", "-qm", "turn work")
+	finishTurn(t, srv, "sess-commit-delta")
 
 	body := getTurnChanges(t, srv, "sess-commit-delta")
 	if !body.Available || body.Changes == nil || body.Changes.Total != 1 {
@@ -152,6 +161,7 @@ func TestTurnChangesEndpointNotGitRepoIsUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.NoteTurnStart("sess-plain", sub)
+	finishTurn(t, srv, "sess-plain")
 	body := getTurnChanges(t, srv, "sess-plain")
 	if body.Available {
 		t.Fatalf("非仓库不应 available: true: %+v", body)
@@ -175,6 +185,7 @@ func TestTurnChangesFollowsSessionIDReplaceAndSurvivesCloseAndRestart(t *testing
 	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\nchanged\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	finishTurn(t, srv, "old-id")
 	// /clear 换了会话 id：基线跟着搬，新 id 仍能拿到同一轮结果。
 	srv.NoteSessionReplaced("old-id", "new-id")
 	if body := getTurnChanges(t, srv, "new-id"); !body.Available || body.Changes == nil || body.Changes.Total != 1 {
@@ -235,6 +246,7 @@ func TestTurnChangesComputedResultFrozenAcrossRestart(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\ntwo\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	finishTurn(t, srv, "sess-frozen")
 	if body := getTurnChanges(t, srv, "sess-frozen"); !body.Available || body.Changes == nil || body.Changes.Total != 1 {
 		t.Fatalf("第一次查询: %+v", body)
 	}
@@ -262,12 +274,14 @@ func TestTurnChangesNewRoundReplacesPersistedResult(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\ntwo\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	finishTurn(t, srv, "sess-next")
 	if body := getTurnChanges(t, srv, "sess-next"); !body.Available || body.Changes.Total != 1 {
 		t.Fatalf("第一轮: %+v", body)
 	}
 
 	// 第二轮：基线重新拍（此时 a.txt 已经是脏的），本轮什么都没改。
 	srv.NoteTurnStart("sess-next", repo)
+	finishTurn(t, srv, "sess-next")
 	if body := getTurnChanges(t, srv, "sess-next"); !body.Available || body.Changes.Total != 0 {
 		t.Fatalf("新一轮不该沿用上一轮的结果: %+v", body)
 	}
@@ -282,6 +296,7 @@ func TestTurnChangesNewRoundReplacesPersistedResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv.NoteTurnStart("sess-next", plain)
+	finishTurn(t, srv, "sess-next")
 	if body := getTurnChanges(t, srv, "sess-next"); body.Available {
 		t.Fatalf("非仓库不应 available: %+v", body)
 	}
@@ -304,6 +319,7 @@ func TestTurnChangesDroppedWhenConversationDeleted(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\ntwo\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	finishTurn(t, srv, "sess-del")
 	if body := getTurnChanges(t, srv, "sess-del"); !body.Available {
 		t.Fatalf("删除前应可用: %+v", body)
 	}
@@ -369,6 +385,7 @@ func TestTurnChangesEndpointWorkspaceWithSubdirRepo(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "new.txt"), []byte("x\ny\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	finishTurn(t, srv, "sess-ws")
 
 	body := getTurnChanges(t, srv, "sess-ws")
 	if !body.Available || body.Changes == nil {
@@ -413,6 +430,7 @@ func TestTurnChangesEndpointMergesSiblingReposInWorkspace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	finishTurn(t, srv, "sess-multi")
 
 	body := getTurnChanges(t, srv, "sess-multi")
 	if !body.Available || body.Changes == nil {
@@ -435,5 +453,58 @@ func TestTurnChangesEndpointMergesSiblingReposInWorkspace(t *testing.T) {
 	}
 	if len(body.Changes.Roots) != 2 {
 		t.Fatalf("roots = %v, want 2 个仓库", body.Changes.Roots)
+	}
+}
+
+// 轮还没结束（会话仍在跑）时来的查询不能把当前磁盘算出来的结果冻结；尤其是轮初
+// 那份空结果。前端刚发出消息、session.state=busy 还没到达时会把新一轮误判成已结束
+// 并立刻来问 /api/session/turn-changes，缓存了空结果的话整轮结束后的改动卡会把它
+// 当成最终答案，把本轮的改动全部丢掉（用户看到「已编辑」闪现一下又消失）。
+func TestTurnChangesMidTurnQueryDoesNotFreeze(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	repo := srv.d.ProjectsRoot
+	initTurnChangesRepo(t, repo)
+
+	srv.NoteTurnStart("sess-mid", repo)
+	// 轮初（还没改文件）就来问：未结束，不返回结果、更不能落盘 done。
+	if body := getTurnChanges(t, srv, "sess-mid"); body.Available || body.Changes != nil {
+		t.Fatalf("轮未结束不应返回冻结结果: %+v", body)
+	}
+	// 这一轮里改文件并提交。
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("one\nturn\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "new.txt"), []byte("n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-qm", "turn work")
+	// 轮中再问一次：仍不冻结（否则会把半截结果当成最终答案）。
+	if body := getTurnChanges(t, srv, "sess-mid"); body.Available || body.Changes != nil {
+		t.Fatalf("轮中查询不应冻结结果: %+v", body)
+	}
+	// 会话回到 ready 之后：正常算出本轮（已提交）的改动。
+	finishTurn(t, srv, "sess-mid")
+	body := getTurnChanges(t, srv, "sess-mid")
+	if !body.Available || body.Changes == nil || body.Changes.Total != 2 {
+		t.Fatalf("轮末应返回本轮提交掉的改动: %+v", body)
+	}
+	names := map[string]gitctl.TurnFile{}
+	for _, f := range body.Changes.Files {
+		names[f.Display] = f
+	}
+	if a := names["a.txt"]; a.Added != 1 || a.Created {
+		t.Fatalf("a.txt = %+v, want +1", a)
+	}
+	if n := names["new.txt"]; n.Added != 1 || !n.Created {
+		t.Fatalf("new.txt = %+v, want 新建 +1", n)
+	}
+	// 算完冻结：轮末之后再改磁盘不影响这一轮的答案。
+	if err := os.WriteFile(filepath.Join(repo, "later.txt"), []byte("x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	again := getTurnChanges(t, srv, "sess-mid")
+	if !again.Available || again.Changes == nil || again.Changes.Total != 2 {
+		t.Fatalf("轮末结果应保持冻结: %+v", again)
 	}
 }

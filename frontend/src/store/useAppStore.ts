@@ -4809,6 +4809,14 @@ export const useAppStore = create<AppState>()((set, get) => ({
     // 后端随后会用 `NoteMessage` 记下真正的时间，600ms 后那次刷新会覆盖这里的值。
     set((s) => ({
       items: { ...s.items, [id!]: appendUser(s.items[id!] ?? [], bubble.text, bubble.images, interjected) },
+      // 发送成功就立刻乐观标 busy：后端要等 prompt 帧到达、拍完轮初基线、写进 stdin
+      // 才推 `session.state=busy`，那之前 `states[id]` 还停在 ready。这一小段里
+      // 新插入的用户消息会让 `turnSpans` 把新一轮误判成「已结束」，轮末改动卡的
+      // `useGitTurnChanges` 会立刻去问 `/api/session/turn-changes`——后端若在那一
+      // 下把轮初（空）的结果算出来冻结，整轮结束后的卡片就会拿着空结果把本轮改动
+      // 全部丢掉（「已编辑」闪现一下之后自动隐藏）。真正的状态仍以 CLI 的
+      // `session.state` 为准（写失败时后端会推回原状态）。
+      states: { ...s.states, [id!]: "busy" },
       conversations: s.conversations.map((c) => (c.id === id ? { ...c, last_message_at: now } : c)),
     }));
     window.setTimeout(() => void get().refreshConversations(), 600);

@@ -445,6 +445,14 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   （`moveTurnGit`）；新一轮在非仓库 / git 不可用时会删掉旧状态与 blob，免得沿用上一轮
   结果。仓库根同样要先过 `gitRootAllowed`；不是仓库且没有内容捕获时接口回
   `available:false`，前端退回文件工具推导。
+  **轮末结果只能在「这一轮已经结束」（会话回到 ready）之后算出来并冻结**
+  （`turnGitEntry.ended`：`NoteSessionState` 在 ready 时置 true、在 busy/starting 时
+  清回 false，`NoteTurnStart` 建的新条目从 false 起；从磁盘加载的条目视为已结束）。
+  后端在 prompt 写 stdin 之前就重置了基线，而前端刚发消息、`session.state=busy`
+  还没到达的那一小段里会把新一轮误判成「已结束」并立刻来问 `turn-changes`：要是在
+  那一下按当前磁盘算并落盘，得到的是轮初的空结果，整轮结束后的卡片拿着它把本轮
+  改动全部丢掉（「已编辑」闪现一下之后自动隐藏，实测 2026-12-18）。未结束时接口
+  回 `available:false` 且不置 `done`、不落盘。
 - **git 看不见的路径靠内容捕获兜底**（`gateway/turn_capture.go`）：`assistant` 帧里的
   `tool_use`（按入参形状认 `file_path` / `notebook_path` / `path` 的文件写入工具）与
   `can_use_tool` 审批到达时，先把目标文件整份复制成内容寻址 blob（每轮每路径一次，

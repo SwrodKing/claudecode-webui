@@ -918,6 +918,16 @@ func (s *Server) NoteSessionState(sid string, data json.RawMessage) {
 	if payload.State == "" {
 		return
 	}
+	switch payload.State {
+	case session.StateReady:
+		// 这一轮结束了：轮末改动卡此刻才允许把结果算出来并冻结（见 turnGitResult；
+		// 轮中查询 / 刚发消息时的误判查询不能把空结果缓存下来）。
+		s.noteTurnEnded(sid, true)
+	case session.StateBusy, session.StateStarting:
+		// 新的一轮已经开跑（例如排队 / 定时任务投递时基线刚重置）：
+		// 结束之前不允许冻结结果。
+		s.noteTurnEnded(sid, false)
+	}
 	// **每一条状态迁移都要告诉别的设备**：`conversations.changed` 只在新建 / 回合
 	// 结束 / 进程起落时推，于是第二轮及以后开始时别的设备一条通知都收不到——它侧栏
 	// 那一行停在 `ready`，转圈永远不出现（用户报的就是这个）。这一条只改一行，
