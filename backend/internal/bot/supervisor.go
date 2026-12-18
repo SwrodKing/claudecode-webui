@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"ccweb/backend/internal/agent/protocol"
+	"ccweb/backend/internal/grouphistory"
 	"ccweb/backend/internal/history"
 )
 
@@ -174,6 +175,8 @@ type Supervisor struct {
 	cards map[string]pendingCard
 	// interactions 是单聊里用文字回答的审批 / 提问状态（键是 botID+chatID）。
 	interactions map[string][]*pendingTextInteraction
+	// groupHistory 是群聊记录归档（装配层接入；nil 时不做归档）。
+	groupHistory *grouphistory.Store
 	refs         map[string]*runRef
 	after        func(projectsDir, id string, since int) (string, error)
 	// resolveMedia 从轮末回答里解析出要随回复推送的图片（网关提供：按对话 cwd
@@ -1283,6 +1286,13 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 	// 记的话，第二个聊天里那条会被静默丢掉。
 	dedupeID := firstNonEmpty(in.EventID, in.MsgID)
 	if dedupeID != "" && !s.store.MarkSeen(b.Platform+"|"+b.ID+"|"+in.ChatID+"|"+dedupeID, 24*time.Hour) {
+		return
+	}
+	// 群聊消息先归档（含未 @ 机器人 / 白名单外的消息，只记录不回模型）。
+	if in.Kind == "group" {
+		s.archiveGroupMessage(b, in)
+	}
+	if in.Unaddressed {
 		return
 	}
 	// 访问控制：不在白名单里的消息静默忽略（不回复、不点表情、不建绑定）。

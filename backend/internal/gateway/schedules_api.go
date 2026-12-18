@@ -79,6 +79,8 @@ var ccwebAllowedTools = []string{
 	"mcp__" + mcpCcwebServer + "__schedule_list",
 	"mcp__" + mcpCcwebServer + "__schedule_edit",
 	"mcp__" + mcpCcwebServer + "__present_files",
+	"mcp__" + mcpCcwebServer + "__group_history",
+	"mcp__" + mcpCcwebServer + "__group_file",
 }
 
 // CcwebToolRules 返回注册后该预先放行的工具名。

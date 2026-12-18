@@ -440,11 +440,16 @@ func (telegramAdapter) run(ctx context.Context, b Bot, onMsg func(Inbound), onAc
 			if u.Message == nil {
 				continue
 			}
-			if !telegramShouldHandle(b, me, *u.Message) {
+			if u.Message.From != nil && u.Message.From.IsBot {
 				continue
 			}
 			in, ok := telegramInboundOf(b.ID, me.Username, *u.Message)
 			if ok {
+				// 群里没有 @ 机器人 / 没回复机器人的消息：仍然交给 supervisor 归档，
+				// 但标成 Unaddressed（不投递模型、不回复）。
+				if in.Kind == "group" && !telegramShouldHandle(b, me, *u.Message) {
+					in.Unaddressed = true
+				}
 				onMsg(in)
 				continue
 			}

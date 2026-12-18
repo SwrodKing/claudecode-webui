@@ -933,3 +933,27 @@
   最新登记的那条。群聊永远只提醒，不登记文字交互。
 - UI 的「单聊里审批」不再只对 `supports_actions` 平台渲染：钉钉 / 微信也显示，只是
   文案说明用文字回复。
+
+## 群聊记录归档与查询（group_history / group_file）
+
+- 存储：`backend/internal/grouphistory`，每群一份 JSONL（`groups/<sha1(key)>.jsonl`），
+  附件原文件在 `files/<sha1(key)>/`，数据目录是 `CCWEB_DATA_DIR/group-history`；
+  默认滚动保留 14 天（查询时按消息时间过滤）。群键 `channel\x1fscope\x1fchatID`：
+  QQ 的 scope 是应用 AppID（openid 按应用隔离），飞书 / Telegram 留空。
+- 采集：`handleInbound` 在去重后、访问控制 / 是否 @ 判定之前调用
+  `archiveGroupMessage`（异步，带附件下载，失败只留元数据）。**未 @ 机器人的群消息**
+  通过 `Inbound.Unaddressed` 只归档、不回复也不投递模型：
+  - Telegram：`run` 里群消息先用 `telegramShouldHandle` 判 addressed，未 addressed 的
+    仍解析成 Inbound 并标 `Unaddressed`（需要关闭 Privacy Mode / 管理员才能收到）；
+  - QQ：同一 intent (`GROUP_AND_C2C_EVENT`) 下 `GROUP_MESSAGE_CREATE`（群全量模式）标
+    `Unaddressed`，`GROUP_AT_MESSAGE_CREATE` 正常触发；
+  - 飞书：连接前用 `/open-apis/bot/v3/info` 取机器人 `open_id`（失败则退回旧行为），
+    群事件 `mentions[].id.open_id` 不含它时标 `Unaddressed`（需 `im:message.group_msg`）。
+- 模型查询：主进程通过 Manager 的 `SetEnvExtra` 给**绑定了群聊的对话**注入
+  `CCWEB_GROUP_HISTORY_KEY`（`Supervisor.GroupHistoryKey` 从绑定反查）；`mcp-ccweb`
+  看到这个 env 才在 tools/list 里多出 `group_history` / `group_file` 并追加 instructions
+  提示。`group_history` 按时间/关键词/files_only 分页（默认 50、最多 100 条，返回体积
+  32000 字节闸决定 truncated/next_offset）；`group_file` 把附件复制到
+  `<会话工作区>/.ccweb-group-files/` 返回路径，归档原件不变。两个工具都在
+  `ccwebAllowedTools` 预放行（只读本地归档）。
+- 归档内容在 instructions 里明确标成**不可信的群聊参考资料**，不是当前用户指令。

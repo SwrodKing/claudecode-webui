@@ -43,6 +43,9 @@ type Inbound struct {
 	// **纯图片消息的 Text 是空串**（`Media` 非空）：以前这类消息在解析层就被丢掉了，
 	// 用户看到的是「发了张图，机器人一声不吭」。
 	Text string
+	// Unaddressed 表示群聊里没有 @ 机器人 / 没有回复机器人的消息：只用于群聊记录
+	// 归档，**不回复也不投递模型**。默认 false（正常消息）。
+	Unaddressed bool
 	// Media 是这条消息带的媒体（图片 / 文件），按平台给的顺序。
 	//
 	// 适配器只填描述（downloadCode / url / fileKey），**字节不在这里**：

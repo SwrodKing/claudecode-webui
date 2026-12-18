@@ -263,6 +263,8 @@ func (larkAdapter) run(ctx context.Context, b Bot, onMsg func(Inbound), onAction
 		return noCredentials(PlatformLark)
 	}
 	onState(StateConnecting, "")
+	// 群聊里判断消息是否 @ 了本机器人需要它的 open_id；拿不到时退回旧行为（全部按已 @ 处理）。
+	botOpenID, _ := larkBotOpenID(ctx, b)
 
 	var gw struct {
 		URL          string `json:"URL"`
@@ -472,6 +474,10 @@ func (larkAdapter) run(ctx context.Context, b Bot, onMsg func(Inbound), onAction
 				if larkOwnEcho(in) {
 					continue
 				}
+				// 开了群全量消息权限后，未 @ 本机器人的群消息也会推送：只归档、不投递模型。
+				if in.Kind == "group" && botOpenID != "" && !larkMessageMentionsBot(env.Event, botOpenID) {
+					in.Unaddressed = true
+				}
 				onMsg(in)
 				continue
 			}
@@ -626,6 +632,50 @@ func atoiDefault(s string, def int) int {
 		return def
 	}
 	return v
+}
+
+// larkBotOpenID 取应用机器人的 open_id（GET /open-apis/bot/v3/info）。返回值在响应顶层
+// 的 `bot` 字段里，不走 data 包裹。失败返回空串，调用方退回「群消息都按已 @ 处理」。
+func larkBotOpenID(ctx context.Context, b Bot) (string, error) {
+	token, err := larkAccessToken(ctx, b)
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		Bot struct {
+			OpenID string `json:"open_id"`
+		} `json:"bot"`
+	}
+	if err := larkCall(ctx, http.MethodGet, larkBase(larkDomain(b))+"/open-apis/bot/v3/info", token, nil, &out); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out.Bot.OpenID), nil
+}
+
+// larkMessageMentionsBot 判断事件里的 mentions 是否包含指定的机器人 open_id。
+func larkMessageMentionsBot(raw json.RawMessage, botOpenID string) bool {
+	if botOpenID == "" {
+		return false
+	}
+	var ev struct {
+		Message struct {
+			Mentions []struct {
+				OpenID string `json:"open_id"`
+				ID     struct {
+					OpenID string `json:"open_id"`
+				} `json:"id"`
+			} `json:"mentions"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(raw, &ev) != nil {
+		return false
+	}
+	for _, m := range ev.Message.Mentions {
+		if m.ID.OpenID == botOpenID || m.OpenID == botOpenID {
+			return true
+		}
+	}
+	return false
 }
 
 // --- 收消息 ------------------------------------------------------------------

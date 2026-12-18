@@ -32,6 +32,7 @@ import (
 	"ccweb/backend/internal/envpath"
 	"ccweb/backend/internal/gateway"
 	"ccweb/backend/internal/gitctl"
+	"ccweb/backend/internal/grouphistory"
 	"ccweb/backend/internal/history"
 	"ccweb/backend/internal/hub"
 	"ccweb/backend/internal/mcp"
@@ -636,6 +637,17 @@ func main() {
 	var botSup *bot.Supervisor
 	if botStore != nil {
 		botSup = bot.NewSupervisor(botStore, botDeliverer{srv}, cfg.HistoryDir, logger)
+		// 群聊记录归档：存数据目录下，供对话里的 mcp-ccweb 工具按会话绑定读取。
+		botSup.SetGroupHistory(grouphistory.New(filepath.Join(cfg.DataDir, "group-history")))
+		mgr.SetEnvExtra(func(id string) []string {
+			if botSup == nil {
+				return nil
+			}
+			if key := botSup.GroupHistoryKey(id); key != "" {
+				return []string{"CCWEB_GROUP_HISTORY_KEY=" + key}
+			}
+			return nil
+		})
 		srv.SetBotSupervisor(botSup)
 		botSup.Start()
 	}

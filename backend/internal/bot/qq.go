@@ -481,6 +481,12 @@ func qqInboundOf(botID, eventType string, d json.RawMessage) (Inbound, bool) {
 		in.Kind = "group"
 		in.ChatID = ev.GroupOpenID
 		in.Text = stripQQMention(in.Text)
+	case "GROUP_MESSAGE_CREATE":
+		// 群全量模式（平台开启「接收所有消息」后推送）：只归档，不触发模型。
+		in.Kind = "group"
+		in.ChatID = ev.GroupOpenID
+		in.Unaddressed = true
+		in.Text = strings.TrimSpace(qqMentionPlaceholderRE.ReplaceAllString(in.Text, ""))
 	case "C2C_MESSAGE_CREATE":
 		in.Kind = "single"
 		in.ChatID = ev.Author.UserOpenID
@@ -1441,6 +1447,8 @@ func qqDo(ctx context.Context, method, url, token string, in any, out any) error
 	}
 	return nil
 }
+
+var qqMentionPlaceholderRE = regexp.MustCompile(`<@!?[^>]+>`)
 
 // stripQQMention 去掉群消息里的 `<@!123456>` / `<@123456>` 前缀。
 func stripQQMention(s string) string {

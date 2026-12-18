@@ -307,6 +307,9 @@ type Manager struct {
 	// chatMCPConfig 返回聊天模式的内联 `--mcp-config` JSON（只含内置搜索那一条）。
 	// 装配层接上（见 SetChatMCPConfig）：搜索被停用时返回空串 → 聊天模式零工具。
 	chatMCPConfig func() string
+	// envExtra 返回额外注入给 claude 子进程的环境变量（KEY=VALUE）。
+	// 目前用于当前对话是群聊机器人绑定时注入 CCWEB_GROUP_HISTORY_KEY。
+	envExtra func(sessionID string) []string
 
 	// createMu 只保护 creating 这张「正在创建」表，不覆盖 spawn 与握手。
 	// 它保证同一个 key（会话 id 或目录）的并发创建共享一次结果：
@@ -444,6 +447,13 @@ func (m *Manager) SetAddDirs(fn func() []string) {
 // 同一理由，都只在装配阶段调用一次）。
 func (m *Manager) SetChatMCPConfig(fn func() string) {
 	m.chatMCPConfig = fn
+}
+
+// SetEnvExtra 接上额外环境变量来源（装配层按对话 id 返回 KEY=VALUE 列表）。
+func (m *Manager) SetEnvExtra(fn func(sessionID string) []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.envExtra = fn
 }
 
 // chatMCP 返回本次建会话要内联的 MCP 配置（空串 = 不给，聊天模式零工具）。
@@ -1075,6 +1085,9 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 	// 与我们的对话 id 只在这一处「恰好相同」。自己注入一份，值就永远是我们认的那个。
 	env = append(env, envConversationID+"="+sessionID)
 	env = append(env, envSessionCWD+"="+abs)
+	if m.envExtra != nil {
+		env = append(env, m.envExtra(sessionID)...)
+	}
 
 	proc, err := process.Spawn(bin, args, abs, env)
 	if err != nil {
