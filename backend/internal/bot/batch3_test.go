@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -162,8 +163,19 @@ func TestSplitReplyForWeixin1800(t *testing.T) {
 		t.Fatalf("应分成至少 2 段: %d", len(parts))
 	}
 	for i, p := range parts {
-		if n := len([]rune(p)); n > weixinReplyMax {
-			t.Fatalf("第 %d 段 %d 字超过 %d", i+1, n, weixinReplyMax)
+		if n := utf16Len(p); n > weixinReplyMax {
+			t.Fatalf("第 %d 段 %d UTF-16 单元超过 %d", i+1, n, weixinReplyMax)
+		}
+	}
+	// emoji 占 2 个 UTF-16 单元：950 个 emoji 是 1900 单元，必须分 2 段。
+	emoji := strings.Repeat("😀", 950)
+	eparts := splitReplyFor(PlatformWeixin, emoji)
+	if len(eparts) != 2 {
+		t.Fatalf("emoji 分段数 = %d", len(eparts))
+	}
+	for _, p := range eparts {
+		if utf16Len(p) > weixinReplyMax {
+			t.Fatalf("emoji 段超限: %d", utf16Len(p))
 		}
 	}
 	// 其它平台仍是 1200 上限。
@@ -332,5 +344,69 @@ func TestSplitMarkdownReplyLongFenceLine(t *testing.T) {
 	joined := strings.Join(parts, "")
 	if strings.Count(joined, "a") != 150 || !strings.Contains(joined, "后文") {
 		t.Fatalf("内容丢失: %q", joined)
+	}
+}
+
+func TestWeixinSendQuotaQueuesAndFlushesOnNextMessage(t *testing.T) {
+	origBase := ilinkBaseURL
+	defer func() { ilinkBaseURL = origBase }()
+	ilinkOutbox.mu.Lock()
+	ilinkOutbox.sent = map[string]ilinkSlot{}
+	ilinkOutbox.pending = map[string][]ilinkOutboxItem{}
+	ilinkOutbox.mu.Unlock()
+	defer func() {
+		ilinkOutbox.mu.Lock()
+		ilinkOutbox.sent = map[string]ilinkSlot{}
+		ilinkOutbox.pending = map[string][]ilinkOutboxItem{}
+		ilinkOutbox.mu.Unlock()
+	}()
+
+	var texts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
+		if msg, ok := body["msg"].(map[string]any); ok {
+			if items, ok := msg["item_list"].([]any); ok && len(items) > 0 {
+				if it, ok := items[0].(map[string]any); ok {
+					if ti, ok := it["text_item"].(map[string]any); ok {
+						texts = append(texts, ti["text"].(string))
+					}
+				}
+			}
+		}
+		_, _ = w.Write([]byte(`{"ret":0,"message_id":"1"}`))
+	}))
+	defer srv.Close()
+	ilinkBaseURL = srv.URL
+
+	b := Bot{ID: "w1", Platform: PlatformWeixin, Secret: "tok"}
+	user := "quota-user"
+	ctxToken := "ctx-quota-1"
+	for i := 0; i < 10; i++ {
+		if _, err := (ilinkAdapter{}).Send(context.Background(), b, SendTarget{ChatID: user, Kind: "single"}, "m"+strconv.Itoa(i), ctxToken); err != nil {
+			t.Fatalf("第 %d 条发送失败: %v", i, err)
+		}
+	}
+	id, err := (ilinkAdapter{}).Send(context.Background(), b, SendTarget{ChatID: user, Kind: "single"}, "m10-queued", ctxToken)
+	if err != nil || !strings.HasPrefix(id, "queued-") {
+		t.Fatalf("第 11 条应入队: id=%q err=%v", id, err)
+	}
+	if len(texts) != 10 {
+		t.Fatalf("首次额度内只该发 10 条请求: %d", len(texts))
+	}
+	// 用户下一条消息带来新 context_token：补发排队的那条。
+	if err := ilinkFlushPending(context.Background(), b, user, "ctx-quota-2"); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	if len(texts) != 11 || texts[10] != "m10-queued" {
+		t.Fatalf("补发结果 = %v", texts)
+	}
+	// 队列已空。
+	ilinkOutbox.mu.Lock()
+	left := len(ilinkOutbox.pending[ilinkOutboxKey(b, user)])
+	ilinkOutbox.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("队列应清空: %d", left)
 	}
 }

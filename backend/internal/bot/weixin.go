@@ -683,6 +683,15 @@ func (a ilinkAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onSta
 			}
 			in, ok := ilinkInboundOf(b.ID, m)
 			if ok {
+				// 用户新发了一条消息：用这条的新 context_token 补发之前额度用尽后
+				// 排队的片段（异步，不阻塞读循环）。
+				if strings.TrimSpace(in.ReplyToken) != "" {
+					go func(in Inbound) {
+						if err := ilinkFlushPending(ctx, b, in.ChatID, in.ReplyToken); err != nil && ctx.Err() == nil {
+							log.Printf("微信待发送队列补发失败（%s）: %v", b.Label, err)
+						}
+					}(in)
+				}
 				onMsg(in)
 				continue
 			}
@@ -1092,10 +1101,6 @@ func aesECBPaddedSize(n int) int { return ((n / aes.BlockSize) + 1) * aes.BlockS
 // 微信不允许主动推送，没有 context_token 就发不出去——这里直接报错，而不是假装成功
 // （官方实现同样是 fail-fast：不带 context_token 的 sendMessage 会被服务端静默丢弃）。
 func (a ilinkAdapter) Send(ctx context.Context, b Bot, target SendTarget, text, replyTo string) (string, error) {
-	token := ilinkToken(b)
-	if token == "" {
-		return "", fmt.Errorf("bot/weixin: 缺少 bot_token，请先扫码登录")
-	}
 	to := strings.TrimSpace(target.ChatID)
 	if to == "" {
 		to = strings.TrimSpace(target.UserID)
@@ -1106,6 +1111,23 @@ func (a ilinkAdapter) Send(ctx context.Context, b Bot, target SendTarget, text, 
 	ctxToken := strings.TrimSpace(replyTo)
 	if ctxToken == "" {
 		return "", errors.New("bot/weixin: 没有可用的 context_token（微信只能回复用户发来的消息，不能主动推送）")
+	}
+	if !ilinkOutboxReserve(ctxToken) {
+		return ilinkOutboxQueue(ilinkOutboxKey(b, to), ilinkOutboxItem{Text: text})
+	}
+	id, err := ilinkSendTextRaw(ctx, b, to, ctxToken, text)
+	if err != nil {
+		ilinkOutboxRelease(ctxToken)
+		return "", err
+	}
+	return id, nil
+}
+
+// ilinkSendTextRaw 发一条文本 sendmessage（不带 10 条/context_token 额度判断）。
+func ilinkSendTextRaw(ctx context.Context, b Bot, to, ctxToken, text string) (string, error) {
+	token := ilinkToken(b)
+	if token == "" {
+		return "", fmt.Errorf("bot/weixin: 缺少 bot_token，请先扫码登录")
 	}
 	clientID := "ccweb-" + randomID()
 	req := ilinkSendMessageReq{
@@ -1158,7 +1180,21 @@ func (a ilinkAdapter) SendMedia(ctx context.Context, b Bot, target SendTarget, m
 	if name == "" {
 		name = "image"
 	}
-	return sendILinkMedia(ctx, b, to, strings.TrimSpace(replyTo), media.Data, name, media.MediaType)
+	ctxToken := strings.TrimSpace(replyTo)
+	if ctxToken == "" {
+		return "", errors.New("bot/weixin: 没有可用的 context_token")
+	}
+	if !ilinkOutboxReserve(ctxToken) {
+		return ilinkOutboxQueue(ilinkOutboxKey(b, to), ilinkOutboxItem{
+			Media: &ilinkOutboxMedia{Data: append([]byte(nil), media.Data...), Name: name, MediaType: media.MediaType},
+		})
+	}
+	id, err := sendILinkMedia(ctx, b, to, ctxToken, media.Data, name, media.MediaType)
+	if err != nil {
+		ilinkOutboxRelease(ctxToken)
+		return "", err
+	}
+	return id, nil
 }
 
 // sendILinkMedia 上传一份本地字节到微信 CDN 并作为消息发出。
@@ -1316,6 +1352,159 @@ func ilinkSendTyping(ctx context.Context, token, userID, ticket string, status i
 		return err
 	}
 	return ilinkRetErr(out.Ret, out.Errmsg)
+}
+
+// ---------- 发送额度与内存 outbox ----------
+//
+// iLink 对同一条入站消息（同一个 context_token）大约只接受 10 次 `sendmessage`
+// 调用，第 11 次被拒。超出部分放进内存队列，等用户在同一个聊天里发下一条消息
+// （新 context_token）时再补发，行为对齐 dsh-im 的 reply-outbox。队列按
+// botID+用户隔离；单类目上限 100 条 / 媒体总字节 50MB，超限返回明确错误。
+const (
+	ilinkReplyQuota     = 10
+	ilinkOutboxMaxItems = 100
+	ilinkOutboxMaxBytes = 50 << 20
+	ilinkSlotTTL        = time.Hour
+)
+
+type ilinkOutboxMedia struct {
+	Data      []byte
+	Name      string
+	MediaType string
+}
+
+type ilinkOutboxItem struct {
+	Text  string
+	Media *ilinkOutboxMedia
+}
+
+type ilinkSlot struct {
+	count int
+	at    time.Time
+}
+
+var ilinkOutbox = struct {
+	mu      sync.Mutex
+	sent    map[string]ilinkSlot
+	pending map[string][]ilinkOutboxItem
+}{
+	sent:    map[string]ilinkSlot{},
+	pending: map[string][]ilinkOutboxItem{},
+}
+
+func ilinkOutboxKey(b Bot, to string) string {
+	return b.ID + "\x1f" + strings.TrimSpace(to)
+}
+
+func ilinkOutboxPruneLocked(now time.Time) {
+	for k, slot := range ilinkOutbox.sent {
+		if now.Sub(slot.at) > ilinkSlotTTL {
+			delete(ilinkOutbox.sent, k)
+		}
+	}
+}
+
+func ilinkOutboxReserve(ctxToken string) bool {
+	if ctxToken == "" {
+		return false
+	}
+	now := time.Now()
+	ilinkOutbox.mu.Lock()
+	defer ilinkOutbox.mu.Unlock()
+	if ilinkOutbox.sent == nil {
+		ilinkOutbox.sent = map[string]ilinkSlot{}
+	}
+	ilinkOutboxPruneLocked(now)
+	slot := ilinkOutbox.sent[ctxToken]
+	if slot.count >= ilinkReplyQuota {
+		return false
+	}
+	slot.count++
+	slot.at = now
+	ilinkOutbox.sent[ctxToken] = slot
+	return true
+}
+
+func ilinkOutboxRelease(ctxToken string) {
+	if ctxToken == "" {
+		return
+	}
+	ilinkOutbox.mu.Lock()
+	defer ilinkOutbox.mu.Unlock()
+	if slot, ok := ilinkOutbox.sent[ctxToken]; ok {
+		if slot.count > 0 {
+			slot.count--
+		}
+		if slot.count <= 0 {
+			delete(ilinkOutbox.sent, ctxToken)
+		} else {
+			ilinkOutbox.sent[ctxToken] = slot
+		}
+	}
+}
+
+func ilinkOutboxQueue(key string, item ilinkOutboxItem) (string, error) {
+	ilinkOutbox.mu.Lock()
+	defer ilinkOutbox.mu.Unlock()
+	if ilinkOutbox.pending == nil {
+		ilinkOutbox.pending = map[string][]ilinkOutboxItem{}
+	}
+	list := ilinkOutbox.pending[key]
+	if len(list) >= ilinkOutboxMaxItems {
+		return "", errors.New("bot/weixin: 待发送消息队列已满（等待用户下一条消息后再发）")
+	}
+	if item.Media != nil {
+		total := len(item.Media.Data)
+		for _, it := range list {
+			if it.Media != nil {
+				total += len(it.Media.Data)
+			}
+		}
+		if total > ilinkOutboxMaxBytes {
+			return "", errors.New("bot/weixin: 待发送文件总大小超过上限（等待用户下一条消息后再发）")
+		}
+	}
+	ilinkOutbox.pending[key] = append(list, item)
+	return "queued-" + randomID(), nil
+}
+
+// ilinkFlushPending 用新的 context_token 补发该用户之前的排队消息；额度再次用满
+// 就留着等再下一条入站消息。返回第一个未发成功的原因（若有）。
+func ilinkFlushPending(ctx context.Context, b Bot, to, ctxToken string) error {
+	key := ilinkOutboxKey(b, to)
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		ilinkOutbox.mu.Lock()
+		list := ilinkOutbox.pending[key]
+		var item ilinkOutboxItem
+		if len(list) == 0 {
+			delete(ilinkOutbox.pending, key)
+			ilinkOutbox.mu.Unlock()
+			return nil
+		}
+		item = list[0]
+		ilinkOutbox.mu.Unlock()
+		if !ilinkOutboxReserve(ctxToken) {
+			return nil // 新 token 的额度也用完了，剩下的等用户再发一条
+		}
+		var err error
+		if item.Media != nil {
+			_, err = sendILinkMedia(ctx, b, to, ctxToken, item.Media.Data, item.Media.Name, item.Media.MediaType)
+		} else {
+			_, err = ilinkSendTextRaw(ctx, b, to, ctxToken, item.Text)
+		}
+		if err != nil {
+			ilinkOutboxRelease(ctxToken)
+			return err
+		}
+		ilinkOutbox.mu.Lock()
+		if list := ilinkOutbox.pending[key]; len(list) > 0 {
+			ilinkOutbox.pending[key] = list[1:]
+		}
+		ilinkOutbox.mu.Unlock()
+	}
 }
 
 // StartTyping 实现 TypingAdapter：等待模型回答期间显示「正在输入」。

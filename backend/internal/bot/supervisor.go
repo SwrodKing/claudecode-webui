@@ -833,7 +833,11 @@ func (s *Supervisor) sendTextViaAdapter(ctx context.Context, a Adapter, pr pendi
 		// 说明放不下时宁可不加，也不能让最后一段因为多了一行字被平台拒收。
 		if i == len(parts)-1 && len(parts) > 1 {
 			suffix := fmt.Sprintf("\n\n…（长回复已分 %d 条发送）", len(parts))
-			if len([]rune(part))+len([]rune(suffix)) <= limit {
+			units, limitUnits := len([]rune(part))+len([]rune(suffix)), limit
+			if pr.bot.Platform == PlatformWeixin {
+				units, limitUnits = utf16Len(part)+utf16Len(suffix), weixinReplyMax
+			}
+			if units <= limitUnits {
 				part += suffix
 			}
 		}
@@ -884,12 +888,60 @@ const weixinReplyMax = 1800
 func splitReplyFor(platform, text string) []string {
 	switch platform {
 	case PlatformWeixin:
-		return splitReply(text, weixinReplyMax)
+		return splitReplyUTF16(text, weixinReplyMax)
 	case PlatformQQ:
 		return splitMarkdownReply(text, replyMax)
 	default:
 		return splitReply(text, replyMax)
 	}
+}
+
+// splitReplyUTF16 按 UTF-16 code unit 计数分段（微信 iLink 单条 1800 与 dsh-im
+// 的 JS String.length 同一口径；emoji 按 2 个单元计，避免全用 rune 计算时超限）。
+func splitReplyUTF16(text string, limit int) []string {
+	if limit <= 0 || utf16Len(text) <= limit {
+		return []string{text}
+	}
+	runes := []rune(text)
+	var parts []string
+	start := 0
+	for start < len(runes) {
+		units := 0
+		end := start
+		for end < len(runes) {
+			w := 1
+			if runes[end] > 0xFFFF {
+				w = 2
+			}
+			if units+w > limit {
+				break
+			}
+			units += w
+			end++
+		}
+		if end == start {
+			end = start + 1 // limit 至少大于单字符宽度的常规情况；极端防死循环
+		}
+		cut := end
+		for i := end - 1; i > start && i > start+(end-start)/3; i-- {
+			if runes[i] == '\n' {
+				cut = i
+				break
+			}
+		}
+		part := strings.TrimRight(string(runes[start:cut]), "\n")
+		if part != "" {
+			parts = append(parts, part)
+		}
+		start = cut
+		for start < len(runes) && runes[start] == '\n' {
+			start++
+		}
+	}
+	if len(parts) == 0 {
+		return []string{text}
+	}
+	return parts
 }
 
 // splitReply 把一段回复切成不超过 limit 个字符的若干段。

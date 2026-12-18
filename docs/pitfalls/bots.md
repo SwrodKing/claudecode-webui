@@ -859,10 +859,15 @@
   status=1 → 每 5 秒续期 status=1；回答开始发送或出错 / `/stop` / 覆盖待回复 / 进程退出
   时 stop：发 status=2（独立 5 秒超时，**不能用已取消的 ctx**）。失败只记日志，绝不阻塞
   回答。启动请求飞在路上时被 stop 也要补发 status=2，否则「正在输入」会一直挂着。
-- **Weixin 单条按 1800 字符分段**（`weixinReplyMax`，对齐 dsh-im）：iLink 单条长度上限
-  比通用 1200 保守值高；`sendTextViaAdapter` 末尾那句「长回复已分 N 条发送」在微信上
-  放不下就不加，不能让它把最后一段顶过上限。iLink 每个 context_token 约 10 次发送额度，
-  超长回答仍可能被平台拒（后续再做 outbox 暂存）。
+- **Weixin 单条按 1800 UTF-16 code unit 分段**（`weixinReplyMax` / `splitReplyUTF16`，
+  对齐 dsh-im 的 JS String.length：emoji 按 2 单元计，按 rune 算会超限）；
+  `sendTextViaAdapter` 末尾那句「长回复已分 N 条发送」在微信上放不下就不加，不能让它
+  把最后一段顶过上限。
+- **10 次/context_token 额度与内存 outbox**：`ilinkOutbox` 按 context_token 记账，
+  `Send` / `SendMedia` 超出 10 次时不发请求、放进按 bot+用户隔离的内存队列，返回
+  `queued-…`；用户下一条消息带来新 context_token 时 `Run` 异步 `ilinkFlushPending`
+  补发（补发同样占新 token 额度，用满继续留队）。队列上限 100 条 / 媒体 50MB，
+  超限明确报错；slot 超过 1 小时清理。
 
 ## QQ Markdown 与结构分段
 
