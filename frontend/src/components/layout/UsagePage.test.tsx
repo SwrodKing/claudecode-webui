@@ -59,7 +59,7 @@ describe("UsagePage", () => {
     expect(screen.getByText("99%")).toBeInTheDocument();
   });
 
-  it("显示工具调用（MCP）独立分区，与对话 token 分开", async () => {
+  it("显示工具调用（MCP）独立分区，只报次数不报 token", async () => {
     mockFetch(
       {
         ...basePayload,
@@ -95,8 +95,10 @@ describe("UsagePage", () => {
     expect(screen.getByText("DeepSeek 官方")).toBeInTheDocument();
     expect(screen.getByText("生成图片")).toBeInTheDocument();
     expect(screen.getByText("网关 · img-1")).toBeInTheDocument();
-    expect(screen.getByText("30 token")).toBeInTheDocument();
-    expect(screen.getByText(/不计入上方对话 token/)).toBeInTheDocument();
+    expect(screen.getByText(/2 次/)).toBeInTheDocument();
+    expect(screen.getByText((_, el) => el?.textContent === "1 次 · 1 张")).toBeInTheDocument();
+    expect(screen.queryByText(/30 token/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/不计入上方对话 token/)).not.toBeInTheDocument();
   });
 
   it("没开统计时说清原因并给开启入口", async () => {

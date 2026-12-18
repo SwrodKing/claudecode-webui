@@ -239,7 +239,7 @@ function ModelRow({ model, usage, share }: { model: string; usage: UsageTotals; 
   );
 }
 
-/** 内置 MCP 工具的一行：工具名 · 来源 · 调用次数 ·（上游上报的）token。 */
+/** 内置 MCP 工具的一行：工具名 · 来源 · 调用次数（生图另带张数）。 */
 function ToolUsageRow({ group }: { group: ToolUsageGroup }) {
   const t = useT();
   const tool =
@@ -274,16 +274,6 @@ function ToolUsageRow({ group }: { group: ToolUsageGroup }) {
     default:
       source = group.source || t("未知来源", "Unknown");
   }
-  const inTok = group.input_tokens ?? 0;
-  const outTok = group.output_tokens ?? 0;
-  const totalTok = group.total_tokens ?? inTok + outTok;
-  const isImage = group.tool === "generate_image" || group.tool === "edit_image";
-  const tokenText =
-    totalTok > 0
-      ? `${formatTokens(totalTok)} token`
-      : isImage
-        ? t("未上报 token", "No token usage")
-        : "—";
   return (
     <div className="flex items-center gap-3 border-b border-line px-3 py-2 last:border-b-0">
       <div className="min-w-0 flex-1">
@@ -299,7 +289,6 @@ function ToolUsageRow({ group }: { group: ToolUsageGroup }) {
           </span>
         ) : null}
       </div>
-      <div className="w-24 shrink-0 text-right text-[11.5px] tabular-nums text-faint">{tokenText}</div>
     </div>
   );
 }
@@ -617,12 +606,11 @@ export function UsagePage({ onClose, onOpenSidebar }: Props) {
           )}
         </section>
 
-        {/* 内置 MCP 工具自己的上游调用：搜索按次 / 生图可能有上游 usage。
+        {/* 内置 MCP 工具自己的调用次数：搜索按次 / 生图带张数。
             与上方对话 token 合计分开，不并入 total / models。 */}
         <section className="mt-3 rounded-xl border border-line">
           <header className="flex items-center justify-between border-b border-line px-3 py-2.5">
             <h2 className="text-[12.5px] font-semibold text-ink">{t("工具调用（MCP）", "Tool calls (MCP)")}</h2>
-            <span className="text-[10.5px] text-faint">{t("不计入上方对话 token", "Not included in chat tokens above")}</span>
           </header>
           {toolGroups.length === 0 ? (
             <div className="py-8 text-center text-[12px] text-faint">
