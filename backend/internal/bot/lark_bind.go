@@ -65,7 +65,12 @@ var larkBindUserScopes = []string{"im:message", "im:message.send_as_user", "im:r
 // 与 DSH 的 im-connector-lark manifest.ts 同一编码。
 func larkBindAddons() string {
 	payload := map[string]any{
-		"scopes": map[string]any{"user": larkBindUserScopes},
+		"scopes": map[string]any{
+			// 状态表情（收到消息点 OnIt、轮末换 DONE/ERROR）需要这个租户权限；
+			// 智能体模板通常自带，但老应用/裁剪过的模板可能没有，这里显式申请。
+			"tenant": []string{"im:message.reactions:write_only"},
+			"user":   larkBindUserScopes,
+		},
 	}
 	raw, _ := json.Marshal(payload)
 	var buf bytes.Buffer

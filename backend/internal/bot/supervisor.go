@@ -277,6 +277,9 @@ type pendingReply struct {
 	// at 是投递时刻。被动回复的窗口从**用户发消息**算起（QQ 单聊 60 分钟 /
 	// 群聊 5 分钟），过了窗口再带 msg_id 会被平台拒掉整条消息。
 	at time.Time
+	// reaction 是这条用户消息上的状态表情（OnIt → DONE/ERROR，停止时撤掉）。
+	// Web 端触发的轮次没有入站消息，为 nil；其它平台/适配器不支持时也为 nil。
+	reaction *statusReaction
 }
 
 // pushPending 记下「这条会话下一轮结束时推回哪个聊天」。
@@ -295,8 +298,23 @@ func (s *Supervisor) pushPending(sessionID string, pr pendingReply) {
 	if s.replyFns == nil {
 		s.replyFns = map[string]pendingReply{}
 	}
+	// 同一会话的待回复被新一条顶掉时，旧消息的状态表情要收尾（对齐 dsh-im 的
+	// onSteered：被后来消息接手时按成功结束），否则那张 OnIt 会永远挂着。
+	if prev, ok := s.replyFns[sessionID]; ok && prev.reaction != nil {
+		prev.reaction.success()
+	}
 	s.replyFns[sessionID] = pr
 	s.mu.Unlock()
+}
+
+// startInboundReaction 给一条入站消息挂上「处理中」状态表情（只有实现
+// ReactionAdapter 的平台才有；其它平台返回 nil，所有终态调用都是 nil 安全）。
+func (s *Supervisor) startInboundReaction(b Bot, msgID string) *statusReaction {
+	ra, ok := ReactionAdapterFor(b.Platform)
+	if !ok {
+		return nil
+	}
+	return startStatusReaction(ra, b, msgID, s.log)
 }
 
 // BoundToChat 判断这条对话是否绑定过某个 IM 聊天。
@@ -410,6 +428,7 @@ func (s *Supervisor) OnSessionTurnEnd(sessionID string) {
 			if st != nil {
 				st.close("")
 			}
+			pr.reaction.fail()
 			return
 		}
 	}
@@ -433,8 +452,17 @@ func (s *Supervisor) resolveOutboundMedia(pr pendingReply, text string) (sendTex
 // sendReply 是「这一轮没有走过流式」时的普通回复：飞书优先发卡片（卡片回复），
 // 卡片发不出去才退回既有的分段富文本 / 文本路径；其它平台保持原样。
 func (s *Supervisor) sendReply(pr pendingReply, text string) {
+	delivered := true
+	defer func() {
+		if delivered {
+			pr.reaction.success()
+		} else {
+			pr.reaction.fail()
+		}
+	}()
 	a, ok := AdapterFor(pr.bot.Platform)
 	if !ok {
+		delivered = false
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -459,7 +487,9 @@ func (s *Supervisor) sendReply(pr pendingReply, text string) {
 			}
 		}
 		if !sent {
-			s.sendTextViaAdapter(ctx, a, pr, target, sendText, replyTo)
+			if !s.sendTextViaAdapter(ctx, a, pr, target, sendText, replyTo) {
+				delivered = false
+			}
 		}
 	}
 	s.sendReplyMedia(ctx, a, pr, target, replyTo, media, mediaAdapter, canSendMedia)
@@ -472,6 +502,7 @@ func (s *Supervisor) finishReply(pr pendingReply, st *replyStream, text string) 
 	if !ok {
 		st.close("")
 		<-st.done
+		pr.reaction.fail()
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -493,15 +524,23 @@ func (s *Supervisor) finishReply(pr pendingReply, st *replyStream, text string) 
 	st.close(cardText)
 	<-st.done
 	_, finalSent, failed, err := st.result()
+	delivered := finalSent
 	if failed || !finalSent {
 		if err != nil {
 			s.log.Printf("机器人流式卡片发送失败（%s），回退为普通回复: %v", pr.bot.Label, err)
 		}
 		if strings.TrimSpace(sendText) != "" {
-			s.sendTextViaAdapter(ctx, a, pr, target, sendText, replyTo)
+			delivered = s.sendTextViaAdapter(ctx, a, pr, target, sendText, replyTo)
+		} else {
+			delivered = false
 		}
 	}
 	s.sendReplyMedia(ctx, a, pr, target, replyTo, media, mediaAdapter, canSendMedia)
+	if delivered {
+		pr.reaction.success()
+	} else {
+		pr.reaction.fail()
+	}
 }
 
 // sendTextViaAdapter 把正文按保守长度切段后逐段 Send（非卡片路径 / 卡片失败兜底）。
@@ -630,12 +669,22 @@ func (s *Supervisor) Stop() {
 		streams = append(streams, st)
 	}
 	s.streams = map[string]*replyStream{}
+	reactions := make([]*statusReaction, 0, len(s.replyFns))
+	for _, pr := range s.replyFns {
+		if pr.reaction != nil {
+			reactions = append(reactions, pr.reaction)
+		}
+	}
 	s.mu.Unlock()
 	for _, c := range cancels {
 		c()
 	}
 	for _, st := range streams {
 		st.stop()
+	}
+	// 运行停止时还没等到终态的轮次只撤掉处理中表情，不留 DONE/ERROR（对齐 dsh-im 的取消语义）。
+	for _, sr := range reactions {
+		sr.clear()
 	}
 	s.wg.Wait()
 }
@@ -810,6 +859,9 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 	if dedupeID != "" && !s.store.MarkSeen(b.Platform+"|"+b.ID+"|"+in.ChatID+"|"+dedupeID, 24*time.Hour) {
 		return
 	}
+	// 通过去重后就给用户那条消息点「处理中」状态表情（对齐 xmanrui/dsh-im）：
+	// 取附件、投递、等回合结束可能很久，先让聊天里看到已经在干活。重复消息不会再走到这里。
+	reaction := s.startInboundReaction(b, in.MsgID)
 	// 绑定只覆盖工作区：权限 / 模型 / 模式这些跟着机器人走，不给每个群单独配一遍。
 	workspace := b.Defaults.Workspace
 	convID := ""
@@ -823,6 +875,7 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 		// 机器人还没配默认工作区：**说清楚原因**，别让用户在群里干等。
 		// 这条消息也不进待接入表——那不是「接哪个聊天」的问题，是配置没做完。
 		s.log.Printf("机器人收到消息但没有默认工作区（%s），已忽略", b.Label)
+		reaction.fail()
 		go s.sendError(b, in, errors.New("这个机器人还没配置默认工作区，请在 Web 端的 BOT 页补上"))
 		return
 	}
@@ -835,6 +888,7 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 	// **正文为空但有附件是合法的**（用户只发了一张图，而且取成功了）。
 	// 判成「没有内容」的话，最常见的那种用法恰好会被拒——所以两个都要看。
 	if strings.TrimSpace(text) == "" && len(attachments) == 0 {
+		reaction.fail()
 		go s.sendError(b, in, errors.New("这条消息里没有可以投进对话的内容"))
 		return
 	}
@@ -855,6 +909,7 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 	})
 	if err != nil {
 		s.log.Printf("机器人投递失败（%s）: %v", b.Label, err)
+		reaction.fail()
 		go s.sendError(b, in, err)
 		return
 	}
@@ -878,8 +933,11 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 	}
 	s.mu.Lock()
 	// 同一会话同时只留最后一条：用户在群里连发两句时只回最后一条的答案，
-	// 逐条对应反而像刷屏。
-	s.replyFns[res.SessionID] = pendingReply{bot: b, chatID: in.ChatID, kind: in.Kind, userID: in.SenderID, msgID: in.MsgID, replyToken: in.ReplyToken, conversationID: firstNonEmpty(res.ConversationID, res.SessionID), since: res.Since, at: time.Now()}
+	// 逐条对应反而像刷屏。被顶掉的那条把状态表情按成功收尾（对齐 dsh-im 的 onSteered）。
+	if prev, ok := s.replyFns[res.SessionID]; ok && prev.reaction != nil {
+		prev.reaction.success()
+	}
+	s.replyFns[res.SessionID] = pendingReply{bot: b, chatID: in.ChatID, kind: in.Kind, userID: in.SenderID, msgID: in.MsgID, replyToken: in.ReplyToken, conversationID: firstNonEmpty(res.ConversationID, res.SessionID), since: res.Since, at: time.Now(), reaction: reaction}
 	s.mu.Unlock()
 }
 

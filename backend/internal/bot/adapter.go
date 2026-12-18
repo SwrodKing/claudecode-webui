@@ -149,6 +149,29 @@ func MediaAdapterFor(platform string) (MediaAdapter, bool) {
 	return ma, ok
 }
 
+// ReactionAdapter 是**额外**支持在消息上加/撤表情反应的平台适配器（目前只有飞书）。
+//
+// 用来给收到的消息挂状态表情：处理中（OnIt）→ 成功（DONE）/ 失败（ERROR），
+// 停止时只撤掉（对齐 xmanrui/dsh-im 的飞书连接器）。做成可选接口：没有这个能力的
+// 平台不逼它实现。
+type ReactionAdapter interface {
+	Adapter
+	// AddReaction 给一条消息加表情，返回平台 reaction_id（删除时要用）。
+	AddReaction(ctx context.Context, bot Bot, messageID, emojiType string) (string, error)
+	// RemoveReaction 按 reaction_id 撤回表情。
+	RemoveReaction(ctx context.Context, bot Bot, messageID, reactionID string) error
+}
+
+// ReactionAdapterFor 返回支持状态表情的平台适配器。
+func ReactionAdapterFor(platform string) (ReactionAdapter, bool) {
+	a, ok := AdapterFor(platform)
+	if !ok {
+		return nil, false
+	}
+	ra, ok := a.(ReactionAdapter)
+	return ra, ok
+}
+
 // ActionAdapter 是**额外**支持卡片按钮的平台适配器（目前只有飞书）。
 //
 // 做成可选接口而不是往 Adapter 里加方法：钉钉与 QQ 的卡片按钮要么不支持、

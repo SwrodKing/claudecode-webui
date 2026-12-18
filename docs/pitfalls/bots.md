@@ -130,6 +130,36 @@
   `TestLarkUserIdentitySendRouting`、`TestLarkUserMediaUploadFallsBackToBot`、
   `TestSupervisorRefreshesLarkUserToken`。
 
+## 收到消息的状态表情（对齐 xmanrui/dsh-im 飞书连接器）
+
+- **社区插件 `xmanrui/dsh-im` 的飞书连接器用的是消息表情反应（Reaction）**，不是飞书原生的
+  输入状态：收到消息（通过去重后）先给用户那条消息点处理中表情，轮末换终态。
+  ccweb 对齐它的三个 `emoji_type`：**`OnIt`（处理中）→ `DONE`（成功）/ `ERROR`（失败）**，
+  中途停止 / 取消时**只撤掉当前表情、不换终态**（`clear`）。注意它用的不是 `Typing`——
+  `Typing` 才会触发「正在输入」动效，dsh-im 选的是任务状态语义。
+- **生命周期**（`status_reaction.go`）：
+  - `Supervisor.handleInbound` 去重通过后立刻 `startStatusReaction`，不等待附件下载 / 投递；
+    重复事件在去重处就返回，不会多挂一条表情。`pendingReply.reaction` 一路带到轮末。
+  - 正常轮末 `OnSessionTurnEnd` / `sendReply` / `finishReply` 成功 → `success()`（撤 OnIt 加 DONE）；
+    读取答案失败或回复发送失败 → `fail()`（撤 OnIt 加 ERROR）；`Stop()` 清掉未完成轮次的
+    OnIt（只清不加）；同一会话的待回复被新消息顶掉时旧消息按成功收尾（对齐 dsh-im 的
+    `onSteered`）。
+  - **尽力而为、不阻塞**：每次表情请求 2 秒超时（`statusReactionTimeout`），在独立 goroutine
+    里串行执行；失败只记日志不抛错，绝不拖慢/影响正常回答（适配器没实现 `ReactionAdapter`
+    时完全跳过）。额外有 2 小时兜底（`statusReactionMaxWait`），异常丢失终态时撤掉 OnIt，
+    不留永久「处理中」。
+  - 表情操作串行：加 OnIt 拿到 `reaction_id`；终态先按该 id 删除旧表情，再加 DONE/ERROR。
+    **平台没有「按 emoji 删除」接口，只能按 reaction_id 删**。
+- **API 与权限**（`lark_reaction.go`）：
+  - `POST /open-apis/im/v1/messages/{message_id}/reactions`，body
+    `{"reaction_type":{"emoji_type":"OnIt"}}`，响应里取 `data.reaction_id`；
+    `DELETE /open-apis/im/v1/messages/{message_id}/reactions/{reaction_id}`。
+  - 用**应用身份** `tenant_access_token`，需要租户权限 `im:message.reactions:write_only`
+    （`lark_bind.go` 的 `addons` 已加进 tenant scopes；老应用/手工应用若缺这个权限，
+    只是没有表情徽标，不影响收发消息）。
+- 新增平台想支持状态表情，实现可选的 `ReactionAdapter`（`AddReaction` / `RemoveReaction`）
+  即可；`public.go` 的 `SupportsActions` 那条思路不变，别往基础 `Adapter` 里加方法。
+
 ## 审批：IM 侧只有单聊能点按钮
 
 - **三个平台的能力差得很远，别假设「都是聊天软件所以都能发卡片」**：

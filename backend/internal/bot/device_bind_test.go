@@ -428,7 +428,8 @@ func TestLarkBindPrefillsNameAndUserScopes(t *testing.T) {
 	}
 	var addons struct {
 		Scopes struct {
-			User []string `json:"user"`
+			Tenant []string `json:"tenant"`
+			User   []string `json:"user"`
 		} `json:"scopes"`
 	}
 	if err := json.NewDecoder(zr).Decode(&addons); err != nil {
@@ -440,6 +441,9 @@ func TestLarkBindPrefillsNameAndUserScopes(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("addons 缺少用户权限 %q: %q", want, got)
 		}
+	}
+	if tenant := strings.Join(addons.Scopes.Tenant, " "); !strings.Contains(tenant, "im:message.reactions:write_only") {
+		t.Fatalf("addons 缺租户权限 im:message.reactions:write_only: %q", tenant)
 	}
 	// 空名称不传 name 参数（页面用默认名）。
 	_, qr2, err := StartLarkBind(context.Background(), LarkDomainFeishu, "  ")
