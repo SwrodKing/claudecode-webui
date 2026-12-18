@@ -437,6 +437,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/bots/dingtalk/bind", s.authed(s.handleDingtalkBindPoll))
 	s.mux.HandleFunc("POST /api/bots/lark/bind", s.authed(s.handleLarkBindStart))
 	s.mux.HandleFunc("GET /api/bots/lark/bind", s.authed(s.handleLarkBindPoll))
+	// 飞书用户身份授权（设备流）：授权后回答用 user_access_token 发送，飞书显示
+	// 「智能体代发」标识（应用头像与应用名称）。token 只落盘，不回传浏览器。
+	s.mux.HandleFunc("POST /api/bots/lark/user-auth", s.authed(s.handleLarkUserAuthStart))
+	s.mux.HandleFunc("GET /api/bots/lark/user-auth", s.authed(s.handleLarkUserAuthPoll))
+	s.mux.HandleFunc("PATCH /api/bots/lark/user-auth", s.authed(s.handleLarkUserAuthToggle))
+	s.mux.HandleFunc("DELETE /api/bots/lark/user-auth", s.authed(s.handleLarkUserAuthClear))
 	s.mux.HandleFunc("GET /api/usage", s.authed(s.handleUsage))
 	s.mux.HandleFunc("GET /api/usage/settings", s.authed(s.handleUsageSettings))
 	s.mux.HandleFunc("POST /api/usage/settings", s.authed(s.handleUsageSettings))

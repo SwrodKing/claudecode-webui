@@ -21,7 +21,10 @@
 package bot
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,6 +53,43 @@ const larkRegArchetype = "PersonalAgent"
 
 // larkRegSource 是接入方标识（会出现在授权页 URL 的 source 参数里）。
 const larkRegSource = "ccweb"
+
+// larkBindUserScopes 是扫码创建应用时顺带申请的用户身份权限（智能体代发要用）。
+//
+// 飞书「智能体应用」模板默认只带应用身份权限与 offline_access；没有
+// im:message.send_as_user 时用户授权页会报 20027（授权链接直接打不开）。
+// 这些权限作为创建页的 addons 增量传入，用户确认时一并申请。
+var larkBindUserScopes = []string{"im:message", "im:message.send_as_user", "im:resource", "offline_access"}
+
+// larkBindAddons 把 addons 参数编码成飞书创建页要求的形状：JSON → gzip → 无填充 base64url。
+// 与 DSH 的 im-connector-lark manifest.ts 同一编码。
+func larkBindAddons() string {
+	payload := map[string]any{
+		"scopes": map[string]any{"user": larkBindUserScopes},
+	}
+	raw, _ := json.Marshal(payload)
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	_, _ = zw.Write(raw)
+	_ = zw.Close()
+	return base64.RawURLEncoding.EncodeToString(buf.Bytes())
+}
+
+// larkBindPageURL 在平台返回的创建页链接上补 name（机器人名称预填）与 addons（用户身份权限）。
+// 用户仍可在飞书确认页上改应用名——名字最终是用户填的。
+func larkBindPageURL(raw, name string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	q := u.Query()
+	if n := strings.TrimSpace(name); n != "" {
+		q.Set("name", n)
+	}
+	q.Set("addons", larkBindAddons())
+	u.RawQuery = q.Encode()
+	return u.String()
+}
 
 // LarkBindSession 是一次进行中的扫码创建。
 type LarkBindSession struct {
@@ -147,7 +187,8 @@ type larkRegEnvelope struct {
 // StartLarkBind 发起一次扫码创建应用，返回会话 id 与二维码链接。
 //
 // domain 是机器人配置里的域名（feishu / lark）：决定用哪个账号域。
-func StartLarkBind(ctx context.Context, domain string) (sessionID, qrcodeURL string, err error) {
+// name 是机器人名称（用户填的 Label）：作为应用名称预填到飞书创建页，用户可改。
+func StartLarkBind(ctx context.Context, domain, name string) (sessionID, qrcodeURL string, err error) {
 	base := larkRegAccountsBase
 	if domain == LarkDomainLark {
 		base = larkRegLarkAccountsBase
@@ -185,6 +226,7 @@ func StartLarkBind(ctx context.Context, domain string) (sessionID, qrcodeURL str
 	if domain == LarkDomainLark {
 		dom = LarkDomainLark
 	}
+	pageURL := larkBindPageURL(env.VerificationURIComplete, name)
 	larkBindSessions.Lock()
 	for k, v := range larkBindSessions.m {
 		if now.Sub(v.StartedAt) > v.ExpiresIn {
@@ -194,7 +236,7 @@ func StartLarkBind(ctx context.Context, domain string) (sessionID, qrcodeURL str
 	larkBindSessions.m[id] = &LarkBindSession{
 		ID:         id,
 		DeviceCode: env.DeviceCode,
-		QrcodeURL:  env.VerificationURIComplete,
+		QrcodeURL:  pageURL,
 		Domain:     dom,
 		Interval:   interval,
 		StartedAt:  now,
@@ -207,7 +249,7 @@ func StartLarkBind(ctx context.Context, domain string) (sessionID, qrcodeURL str
 		delete(larkBindSessions.m, old)
 	}
 	larkBindSessions.Unlock()
-	return id, env.VerificationURIComplete, nil
+	return id, pageURL, nil
 }
 
 // PollLarkBind 轮询一次扫码创建结果。

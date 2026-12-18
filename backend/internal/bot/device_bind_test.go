@@ -1,7 +1,10 @@
 package bot
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -155,7 +158,7 @@ func TestLarkBindFlow(t *testing.T) {
 	larkRegAccountsBase = srv.URL
 	larkRegLarkAccountsBase = srv.URL
 
-	id, qr, err := StartLarkBind(context.Background(), LarkDomainFeishu)
+	id, qr, err := StartLarkBind(context.Background(), LarkDomainFeishu, "运维助手")
 	if err != nil || id == "" || !strings.Contains(qr, "user_code=ABCD-EFGH") {
 		t.Fatalf("start: id=%q qr=%q err=%v", id, qr, err)
 	}
@@ -205,7 +208,7 @@ func TestLarkBindSlowDownAndTerminalStates(t *testing.T) {
 	larkRegAccountsBase = srv.URL
 	larkRegLarkAccountsBase = srv.URL
 
-	id, _, err := StartLarkBind(context.Background(), LarkDomainFeishu)
+	id, _, err := StartLarkBind(context.Background(), LarkDomainFeishu, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +250,7 @@ func TestLarkBindLarkTenantFetchesSecretFromLarkDomain(t *testing.T) {
 	larkRegAccountsBase = feishu.URL
 	larkRegLarkAccountsBase = larksuite.URL
 
-	id, _, err := StartLarkBind(context.Background(), LarkDomainFeishu)
+	id, _, err := StartLarkBind(context.Background(), LarkDomainFeishu, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,5 +384,70 @@ func TestNoCredentialsErrorMessage(t *testing.T) {
 	}
 	if m := noCredentials(PlatformTelegram).Error(); !strings.Contains(m, "Bot Token") {
 		t.Fatalf("Telegram 的文案应指向「Bot Token」: %q", m)
+	}
+}
+
+// 扫码创建页要预填机器人名称（name）并附带用户身份权限（addons，gzip+base64url）。
+func TestLarkBindPrefillsNameAndUserScopes(t *testing.T) {
+	orig, origLark := larkRegAccountsBase, larkRegLarkAccountsBase
+	defer func() { larkRegAccountsBase, larkRegLarkAccountsBase = orig, origLark }()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		vals, _ := parseFormBody(raw)
+		if vals.Get("action") == "begin" {
+			_, _ = w.Write([]byte(`{"device_code":"dc-1","user_code":"ABCD","verification_uri_complete":"https://open.feishu.cn/page/launcher?user_code=ABCD&from=sdk","expires_in":3600,"interval":5}`))
+		}
+	}))
+	defer srv.Close()
+	larkRegAccountsBase = srv.URL
+	larkRegLarkAccountsBase = srv.URL
+
+	_, qr, err := StartLarkBind(context.Background(), LarkDomainFeishu, "运维助手")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(qr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	if q.Get("name") != "运维助手" {
+		t.Fatalf("name = %q", q.Get("name"))
+	}
+	if q.Get("user_code") != "ABCD" || q.Get("from") != "sdk" {
+		t.Fatalf("原有参数丢了: %q", q.Encode())
+	}
+	enc := q.Get("addons")
+	raw, err := base64.RawURLEncoding.DecodeString(enc)
+	if err != nil {
+		t.Fatalf("addons 不是无填充 base64url: %v", err)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("addons 不是 gzip: %v", err)
+	}
+	var addons struct {
+		Scopes struct {
+			User []string `json:"user"`
+		} `json:"scopes"`
+	}
+	if err := json.NewDecoder(zr).Decode(&addons); err != nil {
+		t.Fatalf("addons JSON: %v", err)
+	}
+	_ = zr.Close()
+	got := strings.Join(addons.Scopes.User, " ")
+	for _, want := range []string{"im:message", "im:message.send_as_user", "im:resource", "offline_access"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("addons 缺少用户权限 %q: %q", want, got)
+		}
+	}
+	// 空名称不传 name 参数（页面用默认名）。
+	_, qr2, err := StartLarkBind(context.Background(), LarkDomainFeishu, "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u2, _ := url.Parse(qr2)
+	if u2.Query().Has("name") {
+		t.Fatalf("空名称不该带 name: %q", qr2)
 	}
 }

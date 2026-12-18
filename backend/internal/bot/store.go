@@ -119,6 +119,27 @@ type Binding struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// LarkUserAuth 是飞书用户身份授权的凭据（OAuth 设备流拿到的 user_access_token 家族）。
+//
+// 启用后，机器人的回答改用 user_access_token 发送——飞书客户端会按「智能体代发」
+// 在消息下方展示应用头像与名称（管理员还要把「应用代发消息」设成「随消息展示」）。
+// **token 是凭据，绝不回传前端**：Public 只给授权状态、用户名与过期时间。
+//
+// AccessToken 与 RefreshToken 都落在这份 bots.json 里（文件权限 0600，与 AppSecret
+// 同一档）；RefreshToken 是一次性的，每次刷新都会换成新的，所以刷新后必须写回。
+type LarkUserAuth struct {
+	Enabled          bool      `json:"enabled,omitempty"`
+	OpenID           string    `json:"open_id,omitempty"`
+	Name             string    `json:"name,omitempty"`
+	AccessToken      string    `json:"access_token,omitempty"`
+	RefreshToken     string    `json:"refresh_token,omitempty"`
+	ExpiresAt        time.Time `json:"expires_at,omitempty"`
+	RefreshExpiresAt time.Time `json:"refresh_expires_at,omitempty"`
+	Scope            string    `json:"scope,omitempty"`
+	// NeedsReauth 表示 refresh_token 已失效/被撤销，需要用户重新授权。
+	NeedsReauth bool `json:"needs_reauth,omitempty"`
+}
+
 // Bot 是一条机器人配置。
 type Bot struct {
 	ID       string `json:"id"`
@@ -133,6 +154,8 @@ type Bot struct {
 	Domain string `json:"domain,omitempty"`
 	// Secret 是平台应用密钥（钉钉 clientSecret / QQ AppSecret / 飞书 App Secret）。**绝不回传前端**。
 	Secret string `json:"secret,omitempty"`
+	// LarkUser 是飞书用户身份授权（智能体代发）。其它平台忽略这个字段。
+	LarkUser LarkUserAuth `json:"lark_user,omitempty"`
 	// Enabled 关掉后停止长连接（配置保留）。
 	Enabled bool `json:"enabled"`
 	// Bindings 是「显式接进来的聊天」列表：给「某个群要单独指定工作区 / 权限」用。
@@ -426,6 +449,7 @@ func (s *Store) Update(id string, next Bot) (Bot, error) {
 		return Bot{}, ErrNotFound
 	}
 	cur := cloneBot(s.cfg.Bots[idx])
+	prevAppID, prevDomain := cur.AppID, cur.Domain
 	cur.Label = strings.TrimSpace(next.Label)
 	// 编辑时凭据框留空 = **不改**（不是清空）：
 	//   - Telegram 只有一个 Bot Token 框，留空时 next.AppID 也是空的——拿它覆盖
@@ -440,6 +464,11 @@ func (s *Store) Update(id string, next Bot) (Bot, error) {
 		cur.Secret = strings.TrimSpace(next.Secret)
 	}
 	cur.Domain = normalizeDomain(cur.Platform, next.Domain)
+	// 换了应用（AppID 或国内/国际域名）：旧应用的用户令牌对新应用无效，必须清掉，
+	// 否则发送会拿着旧 UAT 一直失败、也不会触发重新授权。
+	if cur.Platform == PlatformLark && (cur.AppID != prevAppID || cur.Domain != prevDomain) {
+		cur.LarkUser = LarkUserAuth{}
+	}
 	cur.Enabled = next.Enabled
 	cur.Defaults = normalizeDefaults(next.Defaults)
 	// 编辑时重新粘一整串 token 同样要拆（见 normalizeTelegramToken）。
@@ -548,6 +577,10 @@ func (s *Store) setCredentials(id, platform, appID, secret string) (Bot, error) 
 			return Bot{}, errors.New("bot: 这个平台账号已经绑定过另一条机器人")
 		}
 	}
+	// 换绑成另一个飞书应用：旧应用的用户身份令牌对新应用无效，一并清掉。
+	if prev.Platform == PlatformLark && prev.AppID != appID {
+		s.cfg.Bots[idx].LarkUser = LarkUserAuth{}
+	}
 	s.cfg.Bots[idx].AppID = appID
 	s.cfg.Bots[idx].Secret = secret
 	s.cfg.Bots[idx].LastError = ""
@@ -556,6 +589,150 @@ func (s *Store) setCredentials(id, platform, appID, secret string) (Bot, error) 
 		return Bot{}, err
 	}
 	return cloneBot(s.cfg.Bots[idx]), nil
+}
+
+// SetLarkUserAuth 写入飞书用户身份授权的凭据并启用「智能体代发」。
+//
+// 只对飞书机器人有效；凭据由 OAuth 设备流拿到（见 lark_user_auth.go），
+// **token 绝不回传前端**。写入后下一次发送就会用 user_access_token。
+func (s *Store) SetLarkUserAuth(id string, auth LarkUserAuth) (Bot, error) {
+	if auth.AccessToken == "" && auth.RefreshToken == "" {
+		return Bot{}, errors.New("bot: 用户身份授权凭据为空")
+	}
+	auth.Enabled = true
+	auth.NeedsReauth = false
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.cfg.Bots {
+		if s.cfg.Bots[i].ID != id {
+			continue
+		}
+		if s.cfg.Bots[i].Platform != PlatformLark {
+			return Bot{}, errors.New("bot: 这条机器人不是飞书平台，不能写入用户身份授权")
+		}
+		prev := cloneBot(s.cfg.Bots[i])
+		s.cfg.Bots[i].LarkUser = auth
+		s.cfg.Bots[i].LastError = ""
+		if err := s.saveLocked(); err != nil {
+			s.cfg.Bots[i] = prev
+			return Bot{}, err
+		}
+		return cloneBot(s.cfg.Bots[i]), nil
+	}
+	return Bot{}, ErrNotFound
+}
+
+// SetLarkUserSendEnabled 开关「回答用授权用户身份发送」。
+//
+// 没有可用授权时不允许打开：界面会先让用户完成设备流授权，再把这个开关打开。
+// 关闭只是停用代发，token 保留，之后还能再打开。
+func (s *Store) SetLarkUserSendEnabled(id string, enabled bool) (Bot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.cfg.Bots {
+		if s.cfg.Bots[i].ID != id {
+			continue
+		}
+		if s.cfg.Bots[i].Platform != PlatformLark {
+			return Bot{}, errors.New("bot: 这条机器人不是飞书平台")
+		}
+		if enabled && !larkUserAuthUsable(s.cfg.Bots[i].LarkUser, time.Now()) {
+			return Bot{}, errors.New("bot: 请先完成用户身份授权")
+		}
+		prev := cloneBot(s.cfg.Bots[i])
+		s.cfg.Bots[i].LarkUser.Enabled = enabled
+		if err := s.saveLocked(); err != nil {
+			s.cfg.Bots[i] = prev
+			return Bot{}, err
+		}
+		return cloneBot(s.cfg.Bots[i]), nil
+	}
+	return Bot{}, ErrNotFound
+}
+
+// ClearLarkUserAuth 清掉用户身份授权（停用代发并删掉 token）。
+func (s *Store) ClearLarkUserAuth(id string) (Bot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.cfg.Bots {
+		if s.cfg.Bots[i].ID != id {
+			continue
+		}
+		if s.cfg.Bots[i].Platform != PlatformLark {
+			return Bot{}, errors.New("bot: 这条机器人不是飞书平台")
+		}
+		prev := cloneBot(s.cfg.Bots[i])
+		s.cfg.Bots[i].LarkUser = LarkUserAuth{}
+		if err := s.saveLocked(); err != nil {
+			s.cfg.Bots[i] = prev
+			return Bot{}, err
+		}
+		return cloneBot(s.cfg.Bots[i]), nil
+	}
+	return Bot{}, ErrNotFound
+}
+
+// UpdateLarkUserTokens 在刷新成功后写回新的 user_access_token / refresh_token。
+//
+// oldRefresh 用来确认这次刷新还是基于当前那份 refresh_token：refresh_token 是一次性的，
+// 如果期间用户重新授权过（store 里已经换了新的 refresh_token），就不能拿旧响应覆盖。
+// 不匹配时返回当前记录、不报错，由调用方用返回值继续。
+func (s *Store) UpdateLarkUserTokens(id, oldRefresh string, next LarkUserAuth) (Bot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.cfg.Bots {
+		if s.cfg.Bots[i].ID != id {
+			continue
+		}
+		cur := &s.cfg.Bots[i]
+		if cur.Platform != PlatformLark {
+			return Bot{}, errors.New("bot: 这条机器人不是飞书平台")
+		}
+		if cur.LarkUser.RefreshToken != oldRefresh {
+			return cloneBot(*cur), nil
+		}
+		prev := cloneBot(*cur)
+		next.Enabled = cur.LarkUser.Enabled
+		next.NeedsReauth = false
+		cur.LarkUser = next
+		if err := s.saveLocked(); err != nil {
+			*cur = prev
+			return Bot{}, err
+		}
+		return cloneBot(*cur), nil
+	}
+	return Bot{}, ErrNotFound
+}
+
+// MarkLarkUserNeedsReauth 在 refresh_token 失效/被撤销后标记「需要重新授权」。
+//
+// 保留 OpenID / Name 供界面显示（「授权已过期：张三」），清掉不能用的 token，
+// 并把 Enabled 关掉——否则每次发送都会去撞一个已经死掉的 refresh_token。
+func (s *Store) MarkLarkUserNeedsReauth(id, oldRefresh string) (Bot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.cfg.Bots {
+		if s.cfg.Bots[i].ID != id {
+			continue
+		}
+		cur := &s.cfg.Bots[i]
+		if cur.Platform != PlatformLark || cur.LarkUser.RefreshToken != oldRefresh {
+			return cloneBot(*cur), nil
+		}
+		prev := cloneBot(*cur)
+		cur.LarkUser.Enabled = false
+		cur.LarkUser.NeedsReauth = true
+		cur.LarkUser.AccessToken = ""
+		cur.LarkUser.RefreshToken = ""
+		cur.LarkUser.ExpiresAt = time.Time{}
+		cur.LarkUser.RefreshExpiresAt = time.Time{}
+		if err := s.saveLocked(); err != nil {
+			*cur = prev
+			return Bot{}, err
+		}
+		return cloneBot(*cur), nil
+	}
+	return Bot{}, ErrNotFound
 }
 
 // Remove 删除一条机器人及其绑定。

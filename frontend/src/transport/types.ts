@@ -1704,6 +1704,18 @@ export interface BotBinding {
   created_at: string;
 }
 
+/** 飞书用户身份授权状态（只给状态与显示名，token 永远在后端）。 */
+export interface BotLarkUser {
+  /** 授权是否仍然可用（access 未过期，或 refresh_token 未过期）。 */
+  authorized: boolean;
+  /** 是否启用「回答用授权用户身份发送」（飞书显示智能体代发标识）。 */
+  enabled: boolean;
+  needs_reauth?: boolean;
+  name?: string;
+  open_id?: string;
+  refresh_expires_at?: string;
+}
+
 export interface BotInfo {
   id: string;
   /** dingtalk / lark / qq。 */
@@ -1726,6 +1738,8 @@ export interface BotInfo {
   bindings: BotBinding[];
   /** 这个平台能不能发卡片按钮（= 能不能在聊天里审批）。 */
   supports_actions?: boolean;
+  /** 飞书：用户身份授权（智能体代发）状态。 */
+  lark_user?: BotLarkUser;
 }
 
 export interface BotsPayload {

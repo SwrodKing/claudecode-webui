@@ -176,6 +176,9 @@ type Supervisor struct {
 	// started 在 Stop 之后不会被重新置位：Stop 是退出路径，不做「重启后再 Start」。
 	started bool
 	wg      sync.WaitGroup
+	// larkAuthMu 串行化飞书用户身份令牌的刷新：refresh_token 一次性，并发刷新
+	// 会让后一个拿着已经失效的 refresh_token 失败，还会互相覆盖写回。
+	larkAuthMu sync.Mutex
 
 	// inboxMu/inbox 是按聊天串行的收件队列。
 	//
@@ -436,6 +439,7 @@ func (s *Supervisor) sendReply(pr pendingReply, text string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	pr.bot = s.refreshLarkUser(ctx, pr.bot)
 
 	target := SendTarget{ChatID: pr.chatID, Kind: pr.kind, UserID: pr.userID}
 	// 回复凭据：微信要 context_token（replyToken），QQ / 飞书要 msg_id（msgID）。
@@ -472,6 +476,7 @@ func (s *Supervisor) finishReply(pr pendingReply, st *replyStream, text string) 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
+	pr.bot = s.refreshLarkUser(ctx, pr.bot)
 
 	target := SendTarget{ChatID: pr.chatID, Kind: pr.kind, UserID: pr.userID}
 	replyTo := pr.msgID
@@ -792,6 +797,11 @@ func isFatalAuth(err error) bool {
 // **任何聊天都会投递**，不再有「未绑定就丢弃」：用户在平台上把机器人拉进群的那一刻
 // 就开始生效，chat id 由事件带进来。绑定只用来覆盖工作区（「这个群写到另一个项目」）。
 func (s *Supervisor) handleInbound(b Bot, in Inbound) {
+	// 连接是在启动时用当时的 Bot 快照拉起来的；这期间用户可能在 BOT 页改了名称 /
+	// 默认设置 / 用户身份授权。从 store 取最新的一份，别用旧快照回复。
+	if fresh, ok := s.store.Get(b.ID); ok {
+		b = fresh
+	}
 	// 去重键必须带**聊天**：飞书的 event_id 与 QQ 的 msg_id 都是平台级 id，
 	// 但钉钉的 msgId 与其它平台的 id 空间完全无关，而两个机器人（甚至同一个
 	// 平台的两次连接）收到同一个 id 时不该互相顶掉——只按「平台+机器人+msgID」
@@ -1021,6 +1031,7 @@ func (s *Supervisor) NotifyPermission(parent context.Context, n PermissionNotice
 	}
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
+	owner = s.refreshLarkUser(ctx, owner)
 
 	target := SendTarget{ChatID: bind.ChatID, Kind: bind.Kind, UserID: bind.UserID}
 	text := "需要审批：" + n.Title
@@ -1161,6 +1172,7 @@ func (s *Supervisor) sendError(b Bot, in Inbound, err error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	b = s.refreshLarkUser(ctx, b)
 	// 回复凭据优先用 ReplyToken（微信的 context_token）：in.MsgID 对微信是去重键
 	// （client_id），不是回复门票。
 	replyTo := in.MsgID

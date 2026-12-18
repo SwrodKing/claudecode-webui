@@ -87,6 +87,19 @@ export function scanBindIntervalMs(kind: ScanBindKind, intervalSeconds?: number)
   return (intervalSeconds && intervalSeconds > 0 ? intervalSeconds : 2) * 1000;
 }
 
+/** 飞书用户身份授权（智能体代发）的一次轮询结果。 */
+export interface LarkUserAuthStatus {
+  status: string;
+  done: boolean;
+  message: string;
+  /** 服务端建议的轮询间隔（秒）。 */
+  interval?: number;
+  /** 授权成功并已写回机器人。 */
+  authorized?: boolean;
+  enabled?: boolean;
+  user_name?: string;
+}
+
 interface BotsState {
   data: BotsPayload;
   error: string | null;
@@ -104,6 +117,14 @@ interface BotsState {
   scanBindStart: (kind: ScanBindKind, botID: string) => Promise<{ session_id: string; qrcode_url: string } | null>;
   /** 轮询一次扫码状态；完成时后端会把凭据写回 botID 并重连。 */
   scanBindPoll: (kind: ScanBindKind, sessionID: string, botID: string) => Promise<ScanBindStatus | null>;
+  /** 发起飞书用户身份授权（设备流），返回二维码链接。 */
+  larkUserAuthStart: (botID: string) => Promise<{ session_id: string; qrcode_url: string; user_code?: string; interval?: number } | null>;
+  /** 轮询一次飞书用户身份授权；成功时 token 已写回机器人。 */
+  larkUserAuthPoll: (botID: string, sessionID: string) => Promise<LarkUserAuthStatus | null>;
+  /** 开关「回答用授权用户身份发送（智能体代发）」。 */
+  setLarkUserEnabled: (botID: string, enabled: boolean) => Promise<boolean>;
+  /** 取消飞书用户身份授权（清掉 token）。 */
+  clearLarkUserAuth: (botID: string) => Promise<boolean>;
   setError: (msg: string | null) => void;
 }
 
@@ -235,6 +256,64 @@ export const useBotsStore = create<BotsState>((set, get) => ({
     } catch (e) {
       set({ error: errorOf(e) });
       return null;
+    }
+  },
+
+  larkUserAuthStart: async (botID) => {
+    set({ error: null });
+    try {
+      return await apiFetch<{ session_id: string; qrcode_url: string; user_code?: string; interval?: number }>(
+        `/api/bots/lark/user-auth?bot_id=${encodeURIComponent(botID)}`,
+        { method: "POST" },
+      );
+    } catch (e) {
+      set({ error: errorOf(e) });
+      return null;
+    }
+  },
+
+  larkUserAuthPoll: async (botID, sessionID) => {
+    try {
+      const st = await apiFetch<LarkUserAuthStatus>(
+        `/api/bots/lark/user-auth?session_id=${encodeURIComponent(sessionID)}&bot_id=${encodeURIComponent(botID)}`,
+      );
+      if (st.authorized) await get().load();
+      return st;
+    } catch (e) {
+      set({ error: errorOf(e) });
+      return null;
+    }
+  },
+
+  setLarkUserEnabled: async (botID, enabled) => {
+    set({ busy: true, error: null });
+    try {
+      await apiFetch(`/api/bots/lark/user-auth?bot_id=${encodeURIComponent(botID)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled }),
+      });
+      await get().load();
+      return true;
+    } catch (e) {
+      set({ error: errorOf(e) });
+      return false;
+    } finally {
+      set({ busy: false });
+    }
+  },
+
+  clearLarkUserAuth: async (botID) => {
+    set({ busy: true, error: null });
+    try {
+      await apiFetch(`/api/bots/lark/user-auth?bot_id=${encodeURIComponent(botID)}`, { method: "DELETE" });
+      await get().load();
+      return true;
+    } catch (e) {
+      set({ error: errorOf(e) });
+      return false;
+    } finally {
+      set({ busy: false });
     }
   },
 

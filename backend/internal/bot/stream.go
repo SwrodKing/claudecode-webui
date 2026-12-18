@@ -191,6 +191,9 @@ func (s *Supervisor) OnSessionStream(sessionID, snapshot string) {
 // runReplyStream 是流式卡片的唯一网络出口：串行执行 open → update* → close。
 func (s *Supervisor) runReplyStream(st *replyStream) {
 	defer close(st.done)
+	// 在独立 goroutine 里刷新令牌：这里不占会话读循环。流式卡片一路都用同一个
+	// 身份（发卡与 PATCH 必须同身份），过期时回落到机器人身份，本轮不发代发标识。
+	st.pr.bot = s.refreshLarkUser(st.ctx, st.pr.bot)
 	var (
 		opened   bool
 		msgID    string

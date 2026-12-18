@@ -4,7 +4,11 @@
 // 保存时前端把脱敏串原样交回来，后端识别出来就不覆盖（见 gateway/bots_api.go）。
 package bot
 
-import "ccweb/backend/internal/settings"
+import (
+	"time"
+
+	"ccweb/backend/internal/settings"
+)
 
 // PublicBinding 是绑定的一条（无密钥）。
 type PublicBinding struct {
@@ -23,6 +27,17 @@ type PublicBinding struct {
 	// ConversationID 是机器人自己建的那条对话（首次投递后才有）。
 	ConversationID string `json:"conversation_id,omitempty"`
 	CreatedAt      string `json:"created_at"`
+}
+
+// PublicLarkUser 是飞书用户身份授权的前端视图：只给状态与显示名，**token 绝不回传**。
+type PublicLarkUser struct {
+	Authorized  bool   `json:"authorized"`
+	Enabled     bool   `json:"enabled"`
+	NeedsReauth bool   `json:"needs_reauth,omitempty"`
+	Name        string `json:"name,omitempty"`
+	OpenID      string `json:"open_id,omitempty"`
+	// RefreshExpiresAt 是 refresh_token 的过期时刻（RFC3339）。
+	RefreshExpiresAt string `json:"refresh_expires_at,omitempty"`
 }
 
 // PublicDefaults 是机器人收到消息时新对话用的默认设置。
@@ -58,6 +73,8 @@ type PublicBot struct {
 	// SupportsActions 报告这个平台的适配器能不能发卡片按钮（前端据此决定是否
 	// 渲染「单聊里审批」这个开关）。
 	SupportsActions bool `json:"supports_actions"`
+	// LarkUser 只对飞书有意义：用户身份授权状态（智能体代发）。
+	LarkUser *PublicLarkUser `json:"lark_user,omitempty"`
 }
 
 // Public 是一条机器人的前端视图。
@@ -88,6 +105,20 @@ func (b Bot) Public() PublicBot {
 	}
 	if !b.LastActive.IsZero() {
 		out.LastActive = b.LastActive.Format(timeFormat)
+	}
+	if b.Platform == PlatformLark {
+		authorized := larkUserAuthUsable(b.LarkUser, time.Now())
+		lu := &PublicLarkUser{
+			Authorized:  authorized,
+			Enabled:     authorized && b.LarkUser.Enabled,
+			NeedsReauth: b.LarkUser.NeedsReauth,
+			Name:        b.LarkUser.Name,
+			OpenID:      b.LarkUser.OpenID,
+		}
+		if !b.LarkUser.RefreshExpiresAt.IsZero() {
+			lu.RefreshExpiresAt = b.LarkUser.RefreshExpiresAt.Format(timeFormat)
+		}
+		out.LarkUser = lu
 	}
 	for _, bind := range b.Bindings {
 		out.Bindings = append(out.Bindings, PublicBinding{

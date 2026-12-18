@@ -68,6 +68,68 @@
   回归：`TestLarkReplyCardOf`、`TestLarkReplyCardClosesOpenFence`、`TestLarkReplyCardTruncates`。
 
 
+## 飞书用户身份（智能体代发）
+
+- **消息下方那枚「头像 + 竖线 + 应用名」的胶囊不是消息字段，也不是卡片能画出来的**：
+  它是飞书的**应用代发 / 智能体代发标识**，只在用**用户身份**（`user_access_token`）
+  调 `im/v1/messages` 发消息时由平台自动加上。`tenant_access_token`（机器人身份）
+  发的消息永远没有它，卡片 JSON 里也没有任何参数能伪造。
+  规则来自官方《管理员配置应用代发消息标识策略》：
+  - 应用要开通**用户身份权限** `im:message` + `im:message.send_as_user`（发图片还要
+    `im:resource`；要 `refresh_token` 要 `offline_access`）并发布版本；应用是
+    `archetype=PersonalAgent` 的智能体应用时显示为「智能体代发」并带「智能体」标签。
+    没开通权限的症状是授权页报 **20027**（不是我们拼错 URL）。
+  - **租户管理员**要在 飞书管理后台 → 产品设置 → 即时消息 → 消息权限管控 →
+    应用代发消息 里选「随消息展示」；默认是「仅在消息详情中展示」，用户在主聊天
+    里看不到标识。
+  - 胶囊里的头像和名字来自**飞书应用自己的图标与应用名**；扫码创建时把机器人
+    `Label` 作为 `name` 预填到飞书创建页（`larkBindPageURL`），并把用户身份权限
+    通过 `addons`（JSON → gzip → 无填充 base64url）一起申请；用户仍可在飞书
+    确认页改名。
+- **协议细节对齐 lark-cli（`lark_user_auth.go`）**：
+  - 设备授权 `POST {accounts}/oauth/v1/device_authorization`（form: `client_id`、
+    `scope`；Authorization: Basic base64(AppID:Secret)）；轮询换 token
+    `POST {accounts}/oauth/v3/token`（form: `grant_type=urn:ietf:params:oauth:grant-type:device_code`）。
+    **等待中是 HTTP 400 + `error=authorization_pending`**；`slow_down` 把间隔 +5 秒。
+  - 刷新 `POST {accounts}/oauth/v3/token`（**JSON** body：`grant_type=refresh_token`）。
+    **`refresh_token` 只能用一次**：刷新成功必须立刻写回 `bots.json`，否则重启后
+    拿旧 token 刷新直接失效。刷新要**single-flight**（Supervisor 的 `larkAuthMu`），
+    并发刷新会让后一个拿着已作废的 token 失败并互相覆盖。
+    20010 / 20024 / 20026 / 20037 / 20064 / 20073 / 20074 与 `invalid_grant` 是
+    **永久失效**：`MarkLarkUserNeedsReauth` 清掉 token、停用代发、留着名字，
+    界面显示「授权已过期，需重新授权」；网络错误/临时失败不标记，下次再试。
+  - 域名跟着机器人 `Domain` 走：`accounts.feishu.cn` / `accounts.larksuite.com`；
+    `user_info` 走对应 `open` 主机。
+- **刷新失败一律回落机器人身份发送，不能丢答案**：`refreshLarkUser` 在每次发送前
+  检查（5 分钟提前量），拿不到 UAT 就让 `larkSendToken` 用 TAT；本轮没有代发标识
+  但回答照常送到。用户信息（`open_id` / `name`）只用于界面显示，读不到不致命。
+- **代发模式发回答不走 `reply` 路由**：以用户身份 reply 自己那条消息会引一条
+  自己说的话；改成直接 `create` 到 `target.ChatID`（与 DSH 的 `messages-send` 同形）。
+  机器人身份路径保持原来的 reply。
+- **审批 / 提问卡片固定用应用身份（TAT）**：按钮回调和 PATCH 就地更新都要求发送者
+  是机器人自己（官方「更新已发送的消息卡片」也写明调用身份需与发卡身份一致）。
+  回答卡片 / 更新 / 撤回 / 图片上传发送则跟着代发身份走（同身份才能 PATCH/DELETE）。
+  图片上传失败（常见于缺 `im:resource` 用户权限）要**退回机器人身份把图发出去**，
+  别让一张图没了。
+- **代发消息可能被 `im.message.receive_v1` 推回给自己**：用户身份发出的消息在
+  平台侧 `sender_type=user`。自己发出的每个 `message_id` 记入有界缓存
+  （`rememberLarkSentMessage`，1 小时 / 1000 条），入站事件命中就丢弃
+  （`larkOwnEcho`）——否则机器人会把自己的回答当新指令无限自问自答。
+- **token 绝不回传前端**：`PublicLarkUser` 只给 `authorized` / `enabled` /
+  `needs_reauth` / `name` / `open_id` / `refresh_expires_at`；token 只落在
+  `bots.json`（0600，与 AppSecret 同档）。前端只能通过三个接口操作：
+  `POST/GET /api/bots/lark/user-auth`（设备流 start / poll）、
+  `PATCH /api/bots/lark/user-auth`（开关）、`DELETE`（取消授权）。
+- **授权成功/开关/取消都不用重启长连接**：`handleInbound` 每次从 store 取最新
+  `Bot`，`sendReply` / `finishReply` / `runReplyStream` / `sendError` /
+  `NotifyPermission` 发送前各自 `refreshLarkUser`；旧快照只影响已挂起的回复，
+  下一轮即生效。
+- 扫码绑定创建页预填的 `name` 与 `addons` 在 `TestLarkBindPrefillsNameAndUserScopes`
+  回归；设备流 / 刷新 / 身份路由 / 回环去重 / 回落机器人身份分别见
+  `lark_user_auth_test.go` 的 `TestLarkUserAuthDeviceFlow`、`TestLarkUserRefresh`、
+  `TestLarkUserIdentitySendRouting`、`TestLarkUserMediaUploadFallsBackToBot`、
+  `TestSupervisorRefreshesLarkUserToken`。
+
 ## 审批：IM 侧只有单聊能点按钮
 
 - **三个平台的能力差得很远，别假设「都是聊天软件所以都能发卡片」**：

@@ -467,6 +467,11 @@ func (larkAdapter) run(ctx context.Context, b Bot, onMsg func(Inbound), onAction
 		case "im.message.receive_v1":
 			in, ok := larkInboundOf(b.ID, env.Header.EventID, env.Event)
 			if ok {
+				// 用户身份（代发）发出的消息在平台侧是 sender_type=user，可能被当作
+				// 新消息事件推回给自己；自己发过的 message_id 直接忽略，避免自问自答。
+				if larkOwnEcho(in) {
+					continue
+				}
 				onMsg(in)
 				continue
 			}
@@ -959,11 +964,38 @@ func (a larkAdapter) Send(ctx context.Context, b Bot, target SendTarget, text, r
 	return a.send(ctx, b, target, "text", map[string]any{"text": text}, replyTo)
 }
 
+// larkSendToken 选出发消息 / 更新卡片 / 上传资源要用的 token。
+//
+// 用户身份模式已开启且 access_token 未过期时用 user_access_token（飞书会按
+// 「智能体代发」展示应用头像与名称）；否则回落到 tenant_access_token（机器人
+// 身份）。刷新由 Supervisor 在发送前做，这里只读结果。
+func larkSendToken(ctx context.Context, b Bot) (token string, user bool, err error) {
+	if larkUserSendUsable(b) {
+		return b.LarkUser.AccessToken, true, nil
+	}
+	token, err = larkAccessToken(ctx, b)
+	return token, false, err
+}
+
 func (larkAdapter) send(ctx context.Context, b Bot, target SendTarget, msgType string, content any, replyTo string) (string, error) {
+	token, user, err := larkSendToken(ctx, b)
+	if err != nil {
+		return "", err
+	}
+	return larkAdapter{}.sendWithToken(ctx, b, target, msgType, content, replyTo, token, user)
+}
+
+// sendAsBot 固定用应用身份发送（审批 / 提问卡片走这条：卡片按钮回调和就地更新
+// 都依赖机器人自己就是发送者，不能因为开了代发就变成用户发的卡）。
+func (larkAdapter) sendAsBot(ctx context.Context, b Bot, target SendTarget, msgType string, content any, replyTo string) (string, error) {
 	token, err := larkAccessToken(ctx, b)
 	if err != nil {
 		return "", err
 	}
+	return larkAdapter{}.sendWithToken(ctx, b, target, msgType, content, replyTo, token, false)
+}
+
+func (larkAdapter) sendWithToken(ctx context.Context, b Bot, target SendTarget, msgType string, content any, replyTo string, token string, user bool) (string, error) {
 	// content 在飞书这边是**一段 JSON 字符串**，不是嵌套对象。
 	// 用不转义 HTML 的编码：卡片 JSON 的大小按解析后的 content 计数，Go 默认把
 	// `<`/`>` 写成 `\u003c` 会把体积算大、也会让截断判断失真（见 larkReplyCardOf）。
@@ -974,7 +1006,10 @@ func (larkAdapter) send(ctx context.Context, b Bot, target SendTarget, msgType s
 	body := map[string]any{"msg_type": msgType, "content": string(raw)}
 	base := larkBase(larkDomain(b))
 	endpoint := base + "/open-apis/im/v1/messages?receive_id_type=chat_id"
-	if replyTo != "" {
+	// 用户身份模式下**不走 reply 路由**：以用户身份回复用户自己的消息，会在气泡里
+	// 引一条自己说的话（而且 DSH 的代发消息是直接发到会话里）。改为直接发一条新消息；
+	// 机器人身份保持原来的 reply 路由。
+	if replyTo != "" && !user {
 		endpoint = base + "/open-apis/im/v1/messages/" + url.PathEscape(replyTo) + "/reply"
 	} else {
 		body["receive_id"] = target.ChatID
@@ -985,7 +1020,71 @@ func (larkAdapter) send(ctx context.Context, b Bot, target SendTarget, msgType s
 	if err := larkCall(ctx, http.MethodPost, endpoint, token, body, &out); err != nil {
 		return "", err
 	}
+	if out.MessageID != "" {
+		rememberLarkSentMessage(out.MessageID)
+	}
 	return out.MessageID, nil
+}
+
+// --- 自己发出的消息 id 去重 -------------------------------------------------
+//
+// 用户身份（代发）发出的消息在飞书那边 sender_type 是 user，平台可能把它作为
+// im.message.receive_v1 再推回给机器人——不挡就是机器人把自己的回答当新指令，
+// 越聊越长。发出去的 message_id 记一份有界表，入站事件命中就丢弃。
+// 机器人身份的消息平台不会回推，但一起记着无害（同一条出口）。
+var larkSentMessages = struct {
+	sync.Mutex
+	items map[string]time.Time
+	order []string
+}{items: map[string]time.Time{}}
+
+const (
+	larkSentMessageTTL = time.Hour
+	larkSentMessageMax = 1000
+)
+
+func rememberLarkSentMessage(id string) {
+	if id == "" {
+		return
+	}
+	now := time.Now()
+	larkSentMessages.Lock()
+	defer larkSentMessages.Unlock()
+	larkSentMessages.items[id] = now
+	larkSentMessages.order = append(larkSentMessages.order, id)
+	for len(larkSentMessages.order) > larkSentMessageMax {
+		old := larkSentMessages.order[0]
+		larkSentMessages.order = larkSentMessages.order[1:]
+		delete(larkSentMessages.items, old)
+	}
+	for id, at := range larkSentMessages.items {
+		if now.Sub(at) > larkSentMessageTTL {
+			delete(larkSentMessages.items, id)
+		}
+	}
+}
+
+func larkSentMessage(id string) bool {
+	if id == "" {
+		return false
+	}
+	now := time.Now()
+	larkSentMessages.Lock()
+	defer larkSentMessages.Unlock()
+	at, ok := larkSentMessages.items[id]
+	if !ok {
+		return false
+	}
+	if now.Sub(at) > larkSentMessageTTL {
+		delete(larkSentMessages.items, id)
+		return false
+	}
+	return true
+}
+
+// larkOwnEcho 报告这条入站消息是不是我们自己刚发出去的那条（代发回环）。
+func larkOwnEcho(in Inbound) bool {
+	return larkSentMessage(in.MsgID)
 }
 
 // marshalLarkContent 把要塞进 content 字符串的 JSON 编码出来，等价于 JS 的
@@ -1098,26 +1197,37 @@ func (a larkAdapter) SendMedia(ctx context.Context, b Bot, target SendTarget, me
 	if !strings.HasPrefix(media.MediaType, "image/") {
 		return "", fmt.Errorf("bot/lark: 暂不支持发送 %q 类型的媒体（目前只发图片）", media.MediaType)
 	}
-	key, err := larkUploadImage(ctx, b, media)
+	token, user, err := larkSendToken(ctx, b)
 	if err != nil {
 		return "", err
 	}
-	return a.send(ctx, b, target, "image", map[string]any{"image_key": key}, replyTo)
+	// 上传与发送要用同一个身份：用户身份上传缺 im:resource 用户权限时，退回机器人
+	// 身份把图片发出去——「没有代发标识」好过「图片丢了」。
+	key, err := larkUploadImageWithToken(ctx, b, media, token)
+	if err != nil && user {
+		botToken, terr := larkAccessToken(ctx, b)
+		if terr == nil {
+			if key2, uerr := larkUploadImageWithToken(ctx, b, media, botToken); uerr == nil {
+				return a.sendWithToken(ctx, b, target, "image", map[string]any{"image_key": key2}, replyTo, botToken, false)
+			}
+		}
+		return "", err
+	}
+	if err != nil {
+		return "", err
+	}
+	return a.sendWithToken(ctx, b, target, "image", map[string]any{"image_key": key}, replyTo, token, user)
 }
 
 const larkImageMaxBytes = 10 << 20
 
-// larkUploadImage 上传一张图片到飞书，返回 image_key。
-func larkUploadImage(ctx context.Context, b Bot, media OutboundMedia) (string, error) {
+// larkUploadImageWithToken 上传一张图片到飞书，返回 image_key。
+func larkUploadImageWithToken(ctx context.Context, b Bot, media OutboundMedia, token string) (string, error) {
 	if len(media.Data) == 0 {
 		return "", fmt.Errorf("bot/lark: 图片内容为空")
 	}
 	if len(media.Data) > larkImageMaxBytes {
 		return "", fmt.Errorf("bot/lark: 图片超过飞书上限（%d MB）", larkImageMaxBytes>>20)
-	}
-	token, err := larkAccessToken(ctx, b)
-	if err != nil {
-		return "", err
 	}
 	name := strings.TrimSpace(media.Name)
 	if name == "" {
@@ -1314,7 +1424,8 @@ func (a larkAdapter) UpdateReplyCard(ctx context.Context, b Bot, _ SendTarget, m
 	if messageID == "" {
 		return fmt.Errorf("bot/lark: 缺少要更新的消息 id")
 	}
-	token, err := larkAccessToken(ctx, b)
+	// 平台要求更新卡片的身份与发卡身份一致：代发模式发的卡要用同一个 UAT 更新。
+	token, _, err := larkSendToken(ctx, b)
 	if err != nil {
 		return err
 	}
@@ -1331,7 +1442,7 @@ func (a larkAdapter) DeleteReplyCard(ctx context.Context, b Bot, _ SendTarget, m
 	if messageID == "" {
 		return nil
 	}
-	token, err := larkAccessToken(ctx, b)
+	token, _, err := larkSendToken(ctx, b)
 	if err != nil {
 		return err
 	}
@@ -1342,8 +1453,11 @@ func (a larkAdapter) DeleteReplyCard(ctx context.Context, b Bot, _ SendTarget, m
 // --- 审批卡片 ----------------------------------------------------------------
 
 // SendCard 发一张审批卡，返回平台消息 id（之后 UpdateCard 要用）。
+//
+// 审批 / 提问卡片**固定用应用身份**：按钮回调、就地更新都要求发送者是机器人；
+// 走代发变成用户发的卡之后，更新与回调都会出问题。
 func (a larkAdapter) SendCard(ctx context.Context, b Bot, target SendTarget, card Card, replyTo string) (string, error) {
-	return a.send(ctx, b, target, "interactive", larkCardOf(card), replyTo)
+	return a.sendAsBot(ctx, b, target, "interactive", larkCardOf(card), replyTo)
 }
 
 // UpdateCard 就地更新一张卡片（点了按钮之后把按钮换成结论）。

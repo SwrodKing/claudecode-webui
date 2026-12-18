@@ -740,4 +740,108 @@ describe("BOT 页 · 审批权限提示", () => {
     fireEvent.click(refresh);
     await waitFor(() => expect(starts).toBeGreaterThanOrEqual(2));
   });
+
+  it("飞书：卡片显示智能体代发状态，用户身份弹窗可开关代发", async () => {
+    const payload: BotsPayload = {
+      platforms: ["lark"],
+      bots: [
+        {
+          id: "lark1",
+          platform: "lark",
+          domain: "feishu",
+          label: "飞书助手",
+          app_id: "cli_app",
+          secret_set: true,
+          enabled: true,
+          state: "online",
+          defaults: { workspace: "/w/demo" },
+          bindings: [],
+          supports_actions: true,
+          lark_user: { authorized: true, enabled: true, name: "张三" },
+        },
+      ],
+    };
+    vi.mocked(apiFetch).mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/bots") return payload;
+      if (path === "/api/bots/lark/user-auth?bot_id=lark1" && init?.method === "PATCH") {
+        return { ...payload.bots[0], lark_user: { authorized: true, enabled: false, name: "张三" } };
+      }
+      return {};
+    });
+    render(<BotPage onClose={() => {}} />);
+    expect(await screen.findByText("智能体代发：已开启（张三）")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "用户身份" }));
+    const dialog = await screen.findByRole("dialog", { name: "飞书用户身份（智能体代发）" });
+    expect(within(dialog).getByText(/已授权用户.*张三/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("switch", { name: "以我的身份发送回答" }));
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenCalledWith(
+        "/api/bots/lark/user-auth?bot_id=lark1",
+        expect.objectContaining({ method: "PATCH", body: JSON.stringify({ enabled: false }) }),
+      ),
+    );
+  });
+
+  it("飞书：未授权时点「用户身份授权」走设备流扫码，成功后显示已授权", async () => {
+    let authorized = false;
+    const botPayload = () => ({
+      platforms: ["lark"],
+      bots: [
+        {
+          id: "lark1",
+          platform: "lark",
+          domain: "feishu",
+          label: "飞书助手",
+          app_id: "cli_app",
+          secret_set: true,
+          enabled: true,
+          state: "online",
+          defaults: { workspace: "/w/demo" },
+          bindings: [],
+          supports_actions: true,
+          lark_user: authorized
+            ? { authorized: true, enabled: true, name: "张三" }
+            : { authorized: false, enabled: false },
+        },
+      ],
+    });
+    vi.mocked(apiFetch).mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === "/api/bots") return botPayload();
+      if (path === "/api/bots/lark/user-auth?bot_id=lark1" && init?.method === "POST") {
+        return {
+          session_id: "ua1",
+          qrcode_url: "https://accounts.feishu.cn/oauth/device?code=U-1",
+          user_code: "U-1",
+          interval: 1,
+        };
+      }
+      if (path.startsWith("/api/bots/lark/user-auth?session_id=ua1")) {
+        authorized = true;
+        return {
+          status: "SUCCESS",
+          done: true,
+          message: "授权成功",
+          authorized: true,
+          enabled: true,
+          user_name: "张三",
+          interval: 1,
+        };
+      }
+      return {};
+    });
+    render(<BotPage onClose={() => {}} />);
+    expect(await screen.findByText(/智能体代发：未授权/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "用户身份授权" }));
+    const dialog = await screen.findByRole("dialog", { name: "飞书用户身份（智能体代发）" });
+    await waitFor(() => expect(dialog.querySelector("svg")).not.toBeNull());
+    expect(within(dialog).getByText("U-1")).toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).getByText(/已授权用户.*张三/)).toBeInTheDocument());
+    // 轮询成功后重新拉列表，卡片上的状态跟着变。
+    await waitFor(() => expect(screen.getByText("智能体代发：已开启（张三）")).toBeInTheDocument());
+    expect(
+      vi.mocked(apiFetch).mock.calls.some(
+        ([p, i]) => p === "/api/bots/lark/user-auth?bot_id=lark1" && i?.method === "POST",
+      ),
+    ).toBe(true);
+  });
 });
