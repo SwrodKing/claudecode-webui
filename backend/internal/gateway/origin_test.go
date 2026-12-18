@@ -71,6 +71,28 @@ func TestOriginAndDebugHostFence(t *testing.T) {
 		t.Fatalf("FN Connect 带端口 Origin / 无端口 Host 应 200，实际 %d (%s)", rec.Code, rec.Body.String())
 	}
 
+	// 飞牛真实网关头：Host 被改写成 localhost，外部域名只在 X-Forwarded-Host；
+	// 且 Origin 与 X-Forwarded-Host 可能是同一注册域下的不同子域。
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/info", nil)
+	req.Host = "localhost"
+	req.Header.Set("X-Forwarded-Host", "app.5ddd.com")
+	req.Header.Set("Origin", "https://office.app.5ddd.com:40029")
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("飞牛网关同注册域应 200，实际 %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 不同注册域（即便二级后缀相同）仍然拒绝。
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/info", nil)
+	req.Host = "bank.co.uk"
+	req.Header.Set("Origin", "https://evil.co.uk")
+	srv.TCPHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross registrable domain should 403, got %d", rec.Code)
+	}
+
 	// 不同主机名（即便端口相同）仍然拒绝。
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/info", nil)
@@ -99,5 +121,30 @@ func TestOriginAndDebugHostFence(t *testing.T) {
 	srv.TCPHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("跨源 /ws 应 403，实际 %d", rec.Code)
+	}
+}
+
+func TestRegistrableDomainAndNormalizeHost(t *testing.T) {
+	hosts := []struct {
+		in   string
+		host string
+		reg  string
+	}{
+		{"https://office.app.5ddd.com:40029", "office.app.5ddd.com", "5ddd.com"},
+		{"office.app.5ddd.com:40029", "office.app.5ddd.com", "5ddd.com"},
+		{"APP.5DDD.COM.", "app.5ddd.com", "5ddd.com"},
+		{"[::1]:3141", "::1", ""},
+		{"localhost:3141", "localhost", ""},
+		{"bank.co.uk", "bank.co.uk", "bank.co.uk"},
+		{"evil.co.uk", "evil.co.uk", "evil.co.uk"},
+		{"co.uk", "co.uk", ""},
+	}
+	for _, tc := range hosts {
+		if got := normalizeHost(tc.in); got != tc.host {
+			t.Errorf("normalizeHost(%q) = %q, want %q", tc.in, got, tc.host)
+		}
+		if got := registrableDomain(tc.in); got != tc.reg {
+			t.Errorf("registrableDomain(%q) = %q, want %q", tc.in, got, tc.reg)
+		}
 	}
 }

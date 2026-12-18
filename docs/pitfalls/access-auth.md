@@ -78,6 +78,9 @@
 - **反代/AI 审查补上的跨源围栏**：`Origin` 与 Host 主机名不一致（含 WS 升级、
   `Origin: null`）一律 403；认 `X-Forwarded-Host` 供反代改写 Host 的部署；调试通道额外
   要求 Host 是回环地址，挡 DNS rebinding。没有 Origin 的 CLI/curl 照常放行。
-  **比较时必须只比主机名、忽略端口**：飞牛 FN Connect 入口带端口
-  （`office.app.5ddd.com:40029`），nginx 转发时把 Host 的端口剥掉，按完整 Host 比对会把
-  同源 JS/CSS 全拒成 403、FN Connect 用户打不开界面（见 `origin.go`）。
+  **比较时必须只比主机名、忽略端口，并放行同一注册域（eTLD+1）下的子域**：飞牛网关
+  转发时 Host 会变成 `localhost`，真实外部域名只出现在 `X-Forwarded-Host`；FN Connect
+  入口还常与 `X-Forwarded-Host` 落在同一注册域的不同子域上（如
+  `office.app.5ddd.com:40029` / `app.5ddd.com`）。按完整 Host 或完整主机名比对会把同源
+  JS/CSS 全拒成 403、FN Connect 用户打不开界面（见 `origin.go`）。IP 与单标签主机
+  （`localhost`）仍只做精确匹配，`co.uk` / `com.cn` 这类二级公共后缀不会当成注册域。
