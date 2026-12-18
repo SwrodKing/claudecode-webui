@@ -1714,6 +1714,18 @@ export interface BotBinding {
   created_at: string;
 }
 
+/** 访问控制：谁能跟机器人说话、能不能用聊天命令。 */
+export interface BotAccess {
+  /** open（默认，允许所有人）或 allowlist（只允许白名单）。 */
+  mode?: string;
+  /** 允许的发送者平台 id（飞书 open_id / 钉钉 userId / Telegram 数字 id…）。 */
+  allowed_users?: string[];
+  /** 允许的聊天 id（群聊 / 单聊）；留空表示不限聊天。 */
+  allowed_chats?: string[];
+  /** 关闭聊天命令（/stop /help /new /status）。 */
+  deny_commands?: boolean;
+}
+
 /** 飞书用户身份授权状态（只给状态与显示名，token 永远在后端）。 */
 export interface BotLarkUser {
   /** 授权是否仍然可用（access 未过期，或 refresh_token 未过期）。 */
@@ -1745,6 +1757,8 @@ export interface BotInfo {
   last_active?: string;
   /** 收到消息时新对话用的默认设置。 */
   defaults: BotDefaults;
+  /** 访问控制（白名单与聊天命令开关）。 */
+  access?: BotAccess;
   bindings: BotBinding[];
   /** 这个平台能不能发卡片按钮（= 能不能在聊天里审批）。 */
   supports_actions?: boolean;

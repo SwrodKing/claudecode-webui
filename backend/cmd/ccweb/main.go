@@ -806,3 +806,13 @@ func (d botDeliverer) DeliverToChat(ctx context.Context, req bot.DeliverRequest)
 func (d botDeliverer) OnTurnEnd(fn func(sessionID string)) {
 	d.srv.SetBotTurnEnd(fn)
 }
+
+// StopBotChat / BotChatStatus 让 botDeliverer 同时实现 bot.ChatController：supervisor
+// 在构造时按接口断言拿到网关的命令控制能力（/stop /status）。
+func (d botDeliverer) StopBotChat(ctx context.Context, req bot.ChatControlRequest) (bot.ChatControlResult, error) {
+	return d.srv.StopBotChat(ctx, req)
+}
+
+func (d botDeliverer) BotChatStatus(ctx context.Context, req bot.ChatControlRequest) (bot.ChatControlResult, error) {
+	return d.srv.BotChatStatus(ctx, req)
+}

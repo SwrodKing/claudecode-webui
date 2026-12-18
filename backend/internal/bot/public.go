@@ -40,6 +40,15 @@ type PublicLarkUser struct {
 	RefreshExpiresAt string `json:"refresh_expires_at,omitempty"`
 }
 
+// PublicAccess 是访问控制的前端视图。
+type PublicAccess struct {
+	// Mode 是 open / allowlist（旧数据为空时给 open）。
+	Mode         string   `json:"mode"`
+	AllowedUsers []string `json:"allowed_users"`
+	AllowedChats []string `json:"allowed_chats"`
+	DenyCommands bool     `json:"deny_commands"`
+}
+
 // PublicDefaults 是机器人收到消息时新对话用的默认设置。
 type PublicDefaults struct {
 	Workspace      string `json:"workspace,omitempty"`
@@ -69,6 +78,7 @@ type PublicBot struct {
 	LastError  string          `json:"last_error,omitempty"`
 	LastActive string          `json:"last_active,omitempty"`
 	Defaults   PublicDefaults  `json:"defaults"`
+	Access     PublicAccess    `json:"access"`
 	Bindings   []PublicBinding `json:"bindings"`
 	// SupportsActions 报告这个平台的适配器能不能发卡片按钮（前端据此决定是否
 	// 渲染「单聊里审批」这个开关）。
@@ -102,6 +112,12 @@ func (b Bot) Public() PublicBot {
 		},
 		Bindings:        make([]PublicBinding, 0, len(b.Bindings)),
 		SupportsActions: SupportsActions(b.Platform),
+		Access: PublicAccess{
+			Mode:         firstNonEmpty(b.Access.Mode, "open"),
+			AllowedUsers: append([]string{}, b.Access.AllowedUsers...),
+			AllowedChats: append([]string{}, b.Access.AllowedChats...),
+			DenyCommands: b.Access.DenyCommands,
+		},
 	}
 	if !b.LastActive.IsZero() {
 		out.LastActive = b.LastActive.Format(timeFormat)

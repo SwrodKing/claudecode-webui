@@ -19,7 +19,7 @@ describe("AboutSettings", () => {
     expect(screen.queryByText(/unix socket/)).toBeNull();
   });
 
-  it("致谢 DeepSeek / DeepSeekRuntime / dsh-better-sidebar / dsh-free-search", () => {
+  it("致谢 DeepSeek / DeepSeekRuntime / dsh-better-sidebar / dsh-free-search / dsh-im", () => {
     render(<AboutSettings />);
     expect(screen.getByText("DeepSeek Harness")).toBeInTheDocument();
     expect(screen.getByText("dsh-better-sidebar")).toBeInTheDocument();
@@ -28,6 +28,8 @@ describe("AboutSettings", () => {
     // 这里不再摆一遍（关于页这一列全都是「名字 — 一句说明」的形状）。
     const entry = screen.getByText("dsh-free-search").closest("li")!;
     expect(entry.textContent).toBe("dsh-free-search — 免费搜索引擎与网页抓取的实现参考");
+    const dshIm = screen.getByText("dsh-im").closest("li")!;
+    expect(dshIm.textContent).toBe("dsh-im — IM 机器人连接器与状态表情等交互的参考");
   });
 
   it("GitHub 图标在标题右侧，指向仓库、新窗口打开且带 noreferrer", () => {

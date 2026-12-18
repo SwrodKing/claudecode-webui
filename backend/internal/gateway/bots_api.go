@@ -52,6 +52,35 @@ type botMediaLimitsReq struct {
 	MaxItems int `json:"max_items"`
 }
 
+// botAccessReq 是访问控制的 JSON 形状。
+type botAccessReq struct {
+	Mode         string   `json:"mode"`
+	AllowedUsers []string `json:"allowed_users"`
+	AllowedChats []string `json:"allowed_chats"`
+	DenyCommands bool     `json:"deny_commands"`
+}
+
+func botAccessOf(req *botAccessReq) bot.AccessPolicy {
+	if req == nil {
+		return bot.AccessPolicy{}
+	}
+	return bot.AccessPolicy{
+		Mode:         req.Mode,
+		AllowedUsers: req.AllowedUsers,
+		AllowedChats: req.AllowedChats,
+		DenyCommands: req.DenyCommands,
+	}
+}
+
+func botAccessReqOf(p bot.AccessPolicy) *botAccessReq {
+	return &botAccessReq{
+		Mode:         p.Mode,
+		AllowedUsers: append([]string(nil), p.AllowedUsers...),
+		AllowedChats: append([]string(nil), p.AllowedChats...),
+		DenyCommands: p.DenyCommands,
+	}
+}
+
 // botCreateReq 是新增机器人。
 type botCreateReq struct {
 	Platform string `json:"platform"`
@@ -62,6 +91,7 @@ type botCreateReq struct {
 	Domain   string          `json:"domain"`
 	Enabled  bool            `json:"enabled"`
 	Defaults *botDefaultsReq `json:"defaults"`
+	Access   *botAccessReq   `json:"access"`
 }
 
 // botUpdateReq 是修改机器人；secret 留空或等于脱敏串表示不修改。
@@ -72,6 +102,7 @@ type botUpdateReq struct {
 	Domain   string          `json:"domain"`
 	Enabled  bool            `json:"enabled"`
 	Defaults *botDefaultsReq `json:"defaults"`
+	Access   *botAccessReq   `json:"access"`
 }
 
 // bindingReq 是新增 / 修改一条聊天绑定。
@@ -132,6 +163,7 @@ func (s *Server) handleCreateBot(w http.ResponseWriter, r *http.Request) {
 		Secret:   req.Secret,
 		Enabled:  req.Enabled,
 		Defaults: defaults,
+		Access:   botAccessOf(req.Access),
 	})
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusBadRequest)
@@ -186,6 +218,11 @@ func (s *Server) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 			},
 		}
 	}
+	rawAccess := req.Access
+	if rawAccess == nil && hasPrev {
+		// 与 defaults 同一条：只改 label / enabled 的旧客户端不该把访问控制清回开放。
+		rawAccess = botAccessReqOf(prev.Access)
+	}
 	defaults, err := s.botDefaults(rawDefaults)
 	if err != nil {
 		writeBotDefaultsErr(w, err)
@@ -198,6 +235,7 @@ func (s *Server) handleUpdateBot(w http.ResponseWriter, r *http.Request) {
 		Domain:   req.Domain,
 		Enabled:  req.Enabled,
 		Defaults: defaults,
+		Access:   botAccessOf(rawAccess),
 	})
 	if err != nil {
 		code := http.StatusBadRequest

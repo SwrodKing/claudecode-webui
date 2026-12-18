@@ -785,3 +785,30 @@
 - **绑定查找按 `(botID, chatID)` 隔离**（`Store.FindByBotChat`）：同平台两条机器人
   可能被拉进同一个群（chat_id 相同），全局只按 chatID 查会让靠后的机器人永远命中
   别人的绑定、每句话都新建一条对话。
+
+## 访问控制与聊天命令
+
+- **默认开放，白名单是 opt-in**：`Bot.Access.Mode` 为空（open）时行为与升级前完全一致；
+  `allowlist` 才启用名单。两个名单维度独立：`AllowedUsers` 非空查发送者、`AllowedChats`
+  非空查聊天，同时非空要同时命中；**两个都空 = 谁都不允许**（防止切了白名单忘填反而全开）。
+  未授权消息**静默忽略**（不回复、不点状态表情、不建绑定），别回「你没权限」——未授权的人
+  不该知道机器人存在，群里也会刷屏。卡片按钮点击同样过这份名单（`OnAction`）。
+- **`DenyCommands` 用否定字段**：这样不带 `access` 的旧更新请求零值 = 允许命令，不会在
+  升级后把已有机器人的命令突然关掉。网关 `PATCH /api/bots` 省略 `access` 时沿用已存配置
+  （与 `defaults` 同一条规则）。
+- **命令在机器人层拦截**：只认 `/help` `/stop` `/new` `/status` 四个精确命令（支持
+  `/stop@bot`），不投递模型、不落转录；其余 `/` 开头文本（CLI 自己的 `/clear` `/compact`）
+  原样进对话。关闭命令时直接回一句「聊天命令已关闭」，**不能把命令当普通消息交给模型**。
+- **`/stop` 要先摘本进程的待回复再 interrupt**：CLI 中断后仍会收尾这一轮，不摘 `replyFns`
+  的话轮末会给用户再发一份半截答案。`/stop` 走 `session.Interrupt()`（与 Web 停止同一条路，
+  会清挂起审批并广播 `permission.resolved`），不是自己写 stdin。
+- **`/new` 不预热进程**：只调 `Store.ResetConversation` 清掉绑定的 `ConversationID` 并把可选
+  标题存进 `NextTitle`，下一条消息由现有 `DeliverBotChat` 按需新建对话（与「打开是看不是跑」
+  同一条原则）。任务运行中拒绝 `/new`，提示先 `/stop`；`NextTitle` 在新对话落定后由
+  `SetBindingChatReply` 一次性清掉。
+- **`/status` 只读**：网关 `BotChatStatus` 依次取对话记录 → 活跃会话信息 → 机器人默认值，
+  绝不启动进程。状态里的模型 / 权限 / 模式必须按「对话自己的那份」回落，不能拿全局默认。
+- **`ChatController` 是可选接口**：`botDeliverer` 转发网关的 `StopBotChat` / `BotChatStatus`，
+  supervisor 构造时按接口断言接上；只实现 `Deliverer` 的测试替身不用跟着实现。
+- **发送者 id 要有兜底**：QQ 队列入站补 `SenderID`（`author.user_openid` / `member_openid` /
+  `username`），钉钉在 `senderStaffId` 为空时回落到 `senderId`——否则白名单在群里永远匹配不上。

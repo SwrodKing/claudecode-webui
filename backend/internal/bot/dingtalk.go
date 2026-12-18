@@ -81,7 +81,10 @@ type dingtalkMessage struct {
 	SenderNick        string `json:"senderNick"`
 	// SenderStaffID 是发送人的 userId：**单聊回复唯一的寻址方式**（见 Send）。
 	SenderStaffID string `json:"senderStaffId"`
-	MsgType       string `json:"msgtype"`
+	// SenderID 是部分事件（外部联系人 / 非企业成员）里才有的发送者 id，用于兜底
+	// 让访问白名单能识别发送人；为空时以 SenderStaffID 为准。
+	SenderID string `json:"senderId"`
+	MsgType  string `json:"msgtype"`
 	// RobotCode 是机器人编码，取媒体时要原样带上（平台按它核对下载码的归属）。
 	RobotCode string       `json:"robotCode"`
 	Text      dingtalkText `json:"text"`
@@ -434,7 +437,7 @@ func (dingtalkAdapter) Run(ctx context.Context, b Bot, onMsg func(Inbound), onSt
 				onMsg(Inbound{
 					ChatID:   m.ConversationID,
 					Kind:     kind,
-					SenderID: m.SenderStaffID,
+					SenderID: firstNonEmpty(m.SenderStaffID, m.SenderID),
 					Title:    firstNonEmpty(m.ConversationTitle, m.SenderNick),
 					MsgID:    m.MsgID,
 					Text:     text,

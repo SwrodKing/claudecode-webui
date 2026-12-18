@@ -844,4 +844,80 @@ describe("BOT 页 · 审批权限提示", () => {
       ),
     ).toBe(true);
   });
+
+  it("访问控制：可切到仅白名单并填写发送者 / 聊天名单，保存时一起提交", async () => {
+    vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+      if (path === "/api/bots/b1" || path.startsWith("/api/bots?id=")) {
+        return {};
+      }
+      if (path === "/api/bots") {
+        return {
+          platforms: ["qq"],
+          bots: [
+            {
+              id: "b1", platform: "qq", label: "QQ", app_id: "app", secret_set: true, enabled: true,
+              state: "online", defaults: { workspace: "/w/demo" },
+              access: { mode: "open", allowed_users: [], allowed_chats: [], deny_commands: false },
+              bindings: [],
+            },
+          ],
+        } satisfies BotsPayload;
+      }
+      return {};
+    });
+    render(<BotPage onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑机器人" });
+    const section = dialog.querySelector("[data-access-section]") as HTMLElement;
+    expect(section).not.toBeNull();
+    fireEvent.click(within(section).getByRole("button", { name: "访问模式" }));
+    fireEvent.click(await screen.findByRole("option", { name: "仅白名单" }));
+    // 白名单名单在切到 allowlist 后才出现。
+    fireEvent.change(within(section).getByLabelText("允许的发送者 ID"), { target: { value: "u1\nu2" } });
+    fireEvent.change(within(section).getByLabelText("允许的聊天 ID"), { target: { value: "g1" } });
+    fireEvent.click(within(section).getByRole("switch", { name: "允许聊天命令" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "保存" }));
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenCalledWith(
+        "/api/bots?id=b1",
+        expect.objectContaining({ method: "PATCH" }),
+      ),
+    );
+    const body = String(
+      vi.mocked(apiFetch).mock.calls.find(([p, i]) => String(p).startsWith("/api/bots?id=") && i?.method === "PATCH")?.[1]?.body,
+    );
+    expect(JSON.parse(body).access).toEqual({
+      mode: "allowlist",
+      allowed_users: ["u1", "u2"],
+      allowed_chats: ["g1"],
+      deny_commands: true,
+    });
+  });
+
+  it("已接入的聊天：显示最近说话人的 ID（默认打码，可点开）", async () => {
+    const userID = "ou_1234567890abcdef";
+    vi.mocked(apiFetch).mockResolvedValue({
+      platforms: ["lark"],
+      bots: [
+        {
+          id: "b1", platform: "lark", label: "飞书", app_id: "app", secret_set: true, enabled: true,
+          state: "online", defaults: { workspace: "/w/demo" },
+          bindings: [
+            {
+              id: "bind-1", bot_id: "b1", chat_id: "oc_chat", kind: "group", title: "研发群",
+              user_id: userID, created_at: "",
+            },
+          ],
+        },
+      ],
+    } satisfies BotsPayload);
+    render(<BotPage onClose={() => {}} />);
+    fireEvent.click(await screen.findByRole("tab", { name: /已接入的聊天/ }));
+    expect(screen.queryByText(userID)).toBeNull();
+    expect(screen.getByText("最近说话")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "显示发送者 id" }));
+    expect(screen.getByText(userID)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "隐藏发送者 id" }));
+    expect(screen.queryByText(userID)).toBeNull();
+  });
 });

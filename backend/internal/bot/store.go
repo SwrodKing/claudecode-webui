@@ -111,10 +111,11 @@ type Binding struct {
 	// 而且**不能主动推送**（没有 context_token 就发不出去）。与 QQ 的 LastMsgID 同一个
 	// 语义（被动回复凭据），只是微信的凭证与消息 id 不是同一个值，所以单独一列。
 	LastReplyToken string `json:"last_reply_token,omitempty"`
-	// ReadOnly 表示只回复结果、不驱动 agent？**不**：它表示「群里只转发、不接收指令」
-	// 的保守档还没做，现在这个字段只记录「群聊消息需要 @ 机器人」这一事实。
-	// 保留字段给后续的「群聊免打扰」用；界面暂时不暴露。
+	// ReadOnly 是保留字段（界面不暴露）；访问控制在 Access 里。
 	ReadOnly bool `json:"read_only,omitempty"`
+	// NextTitle 是 /new 指定给「下一条消息新建的那条对话」的标题。
+	// 只在下一次投递新建对话时消费一次，随后清空。
+	NextTitle string `json:"next_title,omitempty"`
 	// CreatedAt 是绑定时间。
 	CreatedAt time.Time `json:"created_at"`
 }
@@ -167,6 +168,8 @@ type Bot struct {
 
 	// Defaults 是这个机器人的默认对话设置：收到消息时按它起对话。
 	Defaults BotDefaults `json:"defaults"`
+	// Access 是访问控制（发送者 / 聊天白名单与聊天命令开关）。
+	Access AccessPolicy `json:"access,omitempty"`
 
 	// 以下是运行态，由 supervisor 回写；不进配置的写路径（Save 会忽略它们）。
 	State      string    `json:"state,omitempty"`
@@ -278,6 +281,7 @@ func (s *Store) normalize() {
 		seenBot[b.ID] = true
 		b.State = StateOffline
 		b.LastError = ""
+		b.Access = sanitizeAccess(b.Access)
 		b.Bindings = normalizeBindings(b.Bindings, b.ID)
 		bots = append(bots, b)
 	}
@@ -404,6 +408,11 @@ func (s *Store) FindByConversation(convID string) (Bot, Binding, bool) {
 // Add 新增一条机器人（id 由调用方生成）。平台与 app id 组合不允许重复。
 func (s *Store) Add(b Bot) (Bot, error) {
 	b.Defaults = normalizeDefaults(b.Defaults)
+	access, err := normalizeAccess(b.Access)
+	if err != nil {
+		return Bot{}, err
+	}
+	b.Access = access
 	b.Domain = normalizeDomain(b.Platform, b.Domain)
 	// Telegram 的「Bot Token」是一整串 `<bot_id>:<secret>`，保存前拆成 AppID + Secret
 	// （见 normalizeTelegramToken）。其它平台原样不动。
@@ -471,6 +480,11 @@ func (s *Store) Update(id string, next Bot) (Bot, error) {
 	}
 	cur.Enabled = next.Enabled
 	cur.Defaults = normalizeDefaults(next.Defaults)
+	access, err := normalizeAccess(next.Access)
+	if err != nil {
+		return Bot{}, err
+	}
+	cur.Access = access
 	// 编辑时重新粘一整串 token 同样要拆（见 normalizeTelegramToken）。
 	normalizeTelegramToken(&cur)
 	if err := validateBot(&cur); err != nil {
@@ -798,6 +812,8 @@ func (s *Store) Bind(botID string, bind Binding) (Binding, error) {
 		prev := target.Bindings[i]
 		if prev.Workspace != bind.Workspace {
 			target.Bindings[i].ConversationID = bind.ConversationID
+			// 换工作区等于放弃旧聊天 /new 标题；留着会挂到新工作区的新对话上。
+			target.Bindings[i].NextTitle = ""
 		} else if bind.ConversationID != "" {
 			target.Bindings[i].ConversationID = bind.ConversationID
 		}
@@ -874,6 +890,11 @@ func (s *Store) SetBindingChatReply(botID, chatID, kind, title, workspace, conve
 		changed := false
 		if target.Bindings[j].ConversationID != conversationID {
 			target.Bindings[j].ConversationID = conversationID
+			// /new 给的标题只对「下一条新建的对话」生效一次；新对话一旦落定就消费掉。
+			if target.Bindings[j].NextTitle != "" {
+				target.Bindings[j].NextTitle = ""
+				changed = true
+			}
 			changed = true
 		}
 		if userID != "" && target.Bindings[j].UserID != userID {
@@ -913,6 +934,38 @@ func (s *Store) SetBindingChatReply(botID, chatID, kind, title, workspace, conve
 		CreatedAt:      time.Now(),
 	})
 	_ = s.saveLocked()
+}
+
+// ResetConversation 断开当前聊天与旧对话的绑定（/new）：下一条消息会在原工作区里
+// 新建一条对话。旧对话本身不删、仍在侧栏列表里；nextTitle 非空时作为新对话标题，
+// 在下一次投递新建对话时消费一次。
+func (s *Store) ResetConversation(botID, chatID, nextTitle string) (Binding, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var target *Bot
+	for i := range s.cfg.Bots {
+		if s.cfg.Bots[i].ID == botID {
+			target = &s.cfg.Bots[i]
+			break
+		}
+	}
+	if target == nil {
+		return Binding{}, ErrNotFound
+	}
+	for j := range target.Bindings {
+		if target.Bindings[j].ChatID != chatID {
+			continue
+		}
+		target.Bindings[j].ConversationID = ""
+		target.Bindings[j].NextTitle = truncate(strings.TrimSpace(nextTitle), MaxTitleLen)
+		target.Bindings[j].LastMsgID = ""
+		target.Bindings[j].LastReplyToken = ""
+		if err := s.saveLocked(); err != nil {
+			return Binding{}, err
+		}
+		return target.Bindings[j], nil
+	}
+	return Binding{}, ErrNotFound
 }
 
 // Unbind 删除一条绑定。
@@ -1185,5 +1238,6 @@ func normalizeDomain(platform, domain string) string {
 func cloneBot(b Bot) Bot {
 	out := b
 	out.Bindings = append([]Binding(nil), b.Bindings...)
+	out.Access = cloneAccess(b.Access)
 	return out
 }

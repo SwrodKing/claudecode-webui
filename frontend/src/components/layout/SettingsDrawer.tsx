@@ -254,6 +254,13 @@ export function AboutSettings() {
               " — reference for the free search engines and the web-fetch rules",
             )}
           </li>
+          <li>
+            <span className="font-medium text-ink">dsh-im</span>
+            {t(
+              " — IM 机器人连接器与状态表情等交互的参考",
+              " — reference for the IM bot connectors and status-reaction interactions",
+            )}
+          </li>
         </ul>
       </Section>
     </SettingsPage>

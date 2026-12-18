@@ -9,7 +9,7 @@
 import { create } from "zustand";
 import { apiFetch } from "../lib/runtime";
 import { errText } from "../lib/errors";
-import type { BotBinding, BotDefaults, BotInfo, BotsPayload } from "../transport/types";
+import type { BotAccess, BotBinding, BotDefaults, BotInfo, BotsPayload } from "../transport/types";
 
 const EMPTY: BotsPayload = { bots: [], platforms: [] };
 
@@ -21,6 +21,7 @@ export function normalizeBots(p: BotsPayload | null): BotsPayload {
       ? p.bots.map((b) => ({
           ...b,
           defaults: b.defaults ?? {},
+          access: b.access ?? {},
           bindings: Array.isArray(b.bindings) ? b.bindings : [],
         }))
       : [],
@@ -37,6 +38,7 @@ export interface BotDraft {
   domain?: string;
   enabled: boolean;
   defaults: BotDefaults;
+  access?: BotAccess;
 }
 
 /** 覆盖某个聊天的工作区（其余仍跟机器人默认走）。 */

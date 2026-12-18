@@ -154,6 +154,8 @@ type Supervisor struct {
 	// approver / notifier 由装配层接上（见 SetApprover / SetPermissionNotifier）。
 	approver Approver
 	notifier PermissionNotifier
+	// controller 是 Deliverer 额外实现的会话控制能力（/stop /status）；可以为 nil。
+	controller ChatController
 
 	mu      sync.Mutex
 	cancel  map[string]context.CancelFunc
@@ -363,7 +365,7 @@ func NewSupervisor(store *Store, deliver Deliverer, historyDir string, logger *l
 	if logger == nil {
 		logger = log.Default()
 	}
-	return &Supervisor{
+	sup := &Supervisor{
 		store:    store,
 		deliver:  deliver,
 		history:  historyDir,
@@ -376,6 +378,10 @@ func NewSupervisor(store *Store, deliver Deliverer, historyDir string, logger *l
 		cards:    map[string]pendingCard{},
 		inbox:    map[string]*inboxQueue{},
 	}
+	if c, ok := deliver.(ChatController); ok {
+		sup.controller = c
+	}
+	return sup
 }
 
 // SetApprover 接上审批回包（网关实现）。不接时 IM 审批整条链路关闭。
@@ -859,13 +865,27 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 	if dedupeID != "" && !s.store.MarkSeen(b.Platform+"|"+b.ID+"|"+in.ChatID+"|"+dedupeID, 24*time.Hour) {
 		return
 	}
-	// 通过去重后就给用户那条消息点「处理中」状态表情（对齐 xmanrui/dsh-im）：
+	// 访问控制：不在白名单里的消息静默忽略（不回复、不点表情、不建绑定）。
+	// 默认 open 时这里直接放行，升级后的既有机器人行为不变。
+	if !accessAllows(b.Access, in.ChatID, in.SenderID) {
+		return
+	}
+	// 先查绑定（命令与后面的投递都要用）；绑定只覆盖工作区，其余设置仍跟机器人默认。
+	bind, hasBind := Binding{}, false
+	if _, bnd, ok := s.store.FindByBotChat(b.ID, in.ChatID); ok {
+		bind, hasBind = bnd, true
+	}
+	// 聊天命令在进模型之前拦截：/help /stop /new /status 不消耗 token、不落转录。
+	if cmd, ok := parseChatCommand(in.Text); ok {
+		s.runCommand(b, in, cmd, bind, hasBind)
+		return
+	}
+	// 通过去重后给用户那条消息点「处理中」状态表情（对齐 xmanrui/dsh-im）：
 	// 取附件、投递、等回合结束可能很久，先让聊天里看到已经在干活。重复消息不会再走到这里。
 	reaction := s.startInboundReaction(b, in.MsgID)
-	// 绑定只覆盖工作区：权限 / 模型 / 模式这些跟着机器人走，不给每个群单独配一遍。
 	workspace := b.Defaults.Workspace
 	convID := ""
-	if _, bind, ok := s.store.FindByBotChat(b.ID, in.ChatID); ok {
+	if hasBind {
 		if bind.Workspace != "" {
 			workspace = bind.Workspace
 		}
@@ -903,7 +923,7 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 		Effort:         b.Defaults.Effort,
 		Mode:           b.Defaults.Mode,
 		ConversationID: convID,
-		Title:          firstNonEmpty(bindTitleFor(s.store, b.ID, in.ChatID), in.Title),
+		Title:          firstNonEmpty(bind.NextTitle, bindTitleFor(s.store, b.ID, in.ChatID), in.Title),
 		Text:           text,
 		Attachments:    attachments,
 	})
@@ -1031,6 +1051,15 @@ func (s *Supervisor) OnAction(a Action) {
 	s.mu.Unlock()
 
 	if approver == nil {
+		return
+	}
+	// 访问控制同样适用于卡片按钮：白名单外的用户点批准不能算数。
+	owner := pc.bot
+	if fresh, ok := s.store.Get(a.BotID); ok {
+		owner = fresh
+	}
+	if !accessAllows(owner.Access, a.ChatID, a.SenderID) {
+		s.log.Printf("机器人审批：点击者不在访问白名单里，已忽略（chat=%s）", a.ChatID)
 		return
 	}
 	if !hasCard || pc.chatID != a.ChatID || pc.sessionID != a.SessionID {

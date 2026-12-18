@@ -31,7 +31,7 @@ import {
 } from "../../lib/providerForm";
 import { isDangerousPermissionMode, permissionModeOptionsFor } from "../../lib/permissionModes";
 import { qrSvg } from "../../lib/qr";
-import type { BotBinding, BotDefaults, BotInfo, Selection } from "../../transport/types";
+import type { BotAccess, BotBinding, BotDefaults, BotInfo, Selection } from "../../transport/types";
 import { Button } from "../common/Button";
 import { Dialog } from "../common/Dialog";
 import { Select } from "../common/Select";
@@ -147,6 +147,7 @@ interface Draft {
   domain: string;
   enabled: boolean;
   defaults: BotDefaults;
+  access: BotAccess;
 }
 
 const EMPTY: Draft = {
@@ -157,6 +158,7 @@ const EMPTY: Draft = {
   domain: "feishu",
   enabled: true,
   defaults: {},
+  access: { mode: "open", allowed_users: [], allowed_chats: [], deny_commands: false },
 };
 
 /** 「给某个聊天换工作区」的表单状态。 */
@@ -226,6 +228,7 @@ export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpe
       platform: data.platforms[0] ?? "dingtalk",
       // 默认工作区预填当前工作区：用户来配机器人时几乎总是想接手上这个项目。
       defaults: { workspace: workspaceOptions[0]?.value ?? currentWorkspace },
+      access: { mode: "open", allowed_users: [], allowed_chats: [], deny_commands: false },
     });
   };
   const openEdit = (b: BotInfo) => {
@@ -238,6 +241,12 @@ export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpe
       domain: b.domain || "feishu",
       enabled: b.enabled,
       defaults: { ...b.defaults },
+      access: {
+        mode: b.access?.mode === "allowlist" ? "allowlist" : "open",
+        allowed_users: [...(b.access?.allowed_users ?? [])],
+        allowed_chats: [...(b.access?.allowed_chats ?? [])],
+        deny_commands: !!b.access?.deny_commands,
+      },
     });
   };
 
@@ -719,6 +728,33 @@ function ScanBindDialog({ bot, onDone }: { bot: BotInfo; onDone: () => void }) {
   );
 }
 
+/** 最近说话人的平台 id：与聊天 id 一样默认打码，点眼睛看明文（配白名单时要复制它）。 */
+function SpeakerID({ id }: { id: string }) {
+  const t = useT();
+  const [shown, setShown] = useState(false);
+  if (!id) return null;
+  return (
+    <span className="inline-flex items-center gap-1">
+      <span
+        className="font-mono text-[10px]"
+        title={shown ? t("发送者 id（明文）", "Sender id (plain)") : t("发送者 id 已脱敏", "Sender id is masked")}
+        data-speaker-id={shown ? "plain" : "masked"}
+      >
+        {shown ? id : maskChatID(id)}
+      </span>
+      <button
+        type="button"
+        onClick={() => setShown((v) => !v)}
+        aria-label={shown ? t("隐藏发送者 id", "Hide sender id") : t("显示发送者 id", "Show sender id")}
+        title={shown ? t("隐藏发送者 id", "Hide sender id") : t("显示发送者 id", "Show sender id")}
+        className="shrink-0 rounded p-0.5 text-faint transition hover:bg-black/5 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40 dark:hover:bg-white/10"
+      >
+        {shown ? <IconEyeOff size={11} /> : <IconEye size={11} />}
+      </button>
+    </span>
+  );
+}
+
 /**
  * 聊天 id 的展示：默认打码，点眼睛看明文。
  *
@@ -924,6 +960,12 @@ function BindingRow({
             箭头指的正是那一行读不清的地方。 */}
         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-faint">
           <ChatID id={bind.chat_id} />
+          {bind.user_id && (
+            <span className="inline-flex items-center gap-1">
+              <span className="text-muted">{t("最近说话", "Last sender")}</span>
+              <SpeakerID id={bind.user_id} />
+            </span>
+          )}
           <span className="text-muted">
             {workspaceLabel || t("未设置工作区", "no workspace")}
           </span>
@@ -974,7 +1016,10 @@ function BotForm({
   const t = useT();
   const set = (patch: Partial<Draft>) => onChange({ ...draft, ...patch });
   const setDefaults = (patch: Partial<BotDefaults>) => onChange({ ...draft, defaults: { ...draft.defaults, ...patch } });
+  const setAccess = (patch: Partial<BotAccess>) => onChange({ ...draft, access: { ...draft.access, ...patch } });
   const d = draft.defaults;
+  const access = draft.access ?? {};
+  const allowlist = access.mode === "allowlist";
 
   const modelKey = d.model ? `${d.provider ?? ""}/${d.model}` : "";
   // 推理等级跟「这条机器人实际会用哪个模型」走：显式选了模型就用它，没选就是全局默认
@@ -1291,6 +1336,82 @@ function BotForm({
               <span>{t("个", "items")}</span>
             </label>
           </div>
+        </div>
+      </div>
+
+      {/* 访问控制：默认开放（升级前的既有机器人行为不变）；切到白名单后可按
+          发送者 / 聊天收口，并可单独关闭聊天命令。 */}
+      <div className="space-y-3 rounded-xl border border-line bg-panel/40 p-3" data-access-section>
+        <div>
+          <div className="text-[12px] text-ink">{t("访问控制", "Access control")}</div>
+          <div className="mt-0.5 text-[10.5px] leading-relaxed text-muted">
+            {t(
+              "默认允许所有人发消息。切到「仅白名单」后，只有列出的发送者和 / 或聊天能驱动机器人；未授权消息会被静默忽略。",
+              "Everyone can message the bot by default. With “Allowlist only”, only listed senders and/or chats can drive it; others are silently ignored.",
+            )}
+          </div>
+        </div>
+        <label className="block">
+          <span className="mb-1 block text-[11px] text-muted">{t("访问模式", "Access mode")}</span>
+          <Select
+            value={allowlist ? "allowlist" : "open"}
+            ariaLabel={t("访问模式", "Access mode")}
+            options={[
+              { value: "open", label: t("允许所有人（默认）", "Everyone (default)") },
+              { value: "allowlist", label: t("仅白名单", "Allowlist only") },
+            ]}
+            onChange={(v) => setAccess({ mode: v })}
+          />
+        </label>
+        {allowlist && (
+          <>
+            <label className="block">
+              <span className="mb-1 block text-[11px] text-muted">
+                {t("允许的发送者 ID（每行一个）", "Allowed sender IDs (one per line)")}
+              </span>
+              <textarea
+                className={`${SETTINGS_INPUT} min-h-20 w-full font-mono text-[11px]`}
+                value={(access.allowed_users ?? []).join("\n")}
+                onChange={(e) => setAccess({ allowed_users: e.target.value.split(/\r?\n/) })}
+                aria-label={t("允许的发送者 ID", "Allowed sender IDs")}
+                placeholder={t("留空表示不限发送者", "Leave blank for any sender")}
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-[11px] text-muted">
+                {t("允许的聊天 ID（每行一个）", "Allowed chat IDs (one per line)")}
+              </span>
+              <textarea
+                className={`${SETTINGS_INPUT} min-h-20 w-full font-mono text-[11px]`}
+                value={(access.allowed_chats ?? []).join("\n")}
+                onChange={(e) => setAccess({ allowed_chats: e.target.value.split(/\r?\n/) })}
+                aria-label={t("允许的聊天 ID", "Allowed chat IDs")}
+                placeholder={t("留空表示不限聊天", "Leave blank for any chat")}
+              />
+            </label>
+            <p className="text-[10.5px] leading-relaxed text-faint">
+              {t(
+                "两份名单都填时需同时满足；都留空表示谁都不允许。发送者和聊天 ID 可在「已接入的聊天」里点眼睛查看最近说话的 ID 与聊天 ID。",
+                "If both lists are filled, both must match; if both are empty, nobody is allowed. Reveal sender and chat IDs under Connected chats with the eye button.",
+              )}
+            </p>
+          </>
+        )}
+        <div className="flex items-center justify-between rounded-lg border border-line px-3 py-2">
+          <div className="min-w-0">
+            <div className="text-[12px] text-ink">{t("允许聊天命令", "Allow chat commands")}</div>
+            <div className="text-[10.5px] text-muted">
+              {t(
+                "/stop /help /new /status。关掉后这些命令不再响应（也不会交给模型）。",
+                "/stop, /help, /new, /status. When off these commands are ignored (and not sent to the model).",
+              )}
+            </div>
+          </div>
+          <Switch
+            checked={!access.deny_commands}
+            onChange={(v) => setAccess({ deny_commands: !v })}
+            label={t("允许聊天命令", "Allow chat commands")}
+          />
         </div>
       </div>
 

@@ -465,7 +465,13 @@ func qqInboundOf(botID, eventType string, d json.RawMessage) (Inbound, bool) {
 	if err := json.Unmarshal(d, &ev); err != nil || ev.ID == "" {
 		return Inbound{}, false
 	}
-	in := Inbound{BotID: botID, MsgID: ev.ID, At: parseTime(ev.Timestamp), Text: strings.TrimSpace(ev.Content)}
+	in := Inbound{
+		BotID:    botID,
+		MsgID:    ev.ID,
+		At:       parseTime(ev.Timestamp),
+		Text:     strings.TrimSpace(ev.Content),
+		SenderID: firstNonEmpty(ev.Author.UserOpenID, ev.Author.MemberOpenID, ev.Author.Username),
+	}
 	switch eventType {
 	case "GROUP_AT_MESSAGE_CREATE":
 		in.Kind = "group"
