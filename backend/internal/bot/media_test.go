@@ -347,6 +347,80 @@ func TestQQInboundQuoteWithoutOwnText(t *testing.T) {
 	}
 }
 
+// QQ 引用「聊天记录」（合并转发）里的图片：QQ 把附件渲染成
+// `[附件N] 类型:图片 文件名:… URL:…` 文本，`attachments[]` 是空的。
+// 实测症状就是「引用消息里的图片模型看不见」——模型只看到一串 URL。
+func TestQQQuoteChatRecordImagesBecomeMedia(t *testing.T) {
+	dump := "=== 消息 1 ===\n" +
+		"[消息类型] 引用消息\n" +
+		"[附件1] 类型:图片 文件名:A.png 尺寸:3418x4556 大小:4.0MB URL:https://cdn.example/a.png&spec=0\n" +
+		"\n=== 消息 2 ===\n" +
+		"[消息内容] 学校下完雪还挺好看的\n" +
+		"\n=== 消息 3 ===\n" +
+		"[附件1] 类型:图片 文件名:B.png 尺寸:240x240 大小:9.6KB URL:https://cdn.example/b.png&spec=0）"
+	raw, _ := json.Marshal(map[string]any{
+		"id":           "m-quote-record",
+		"content":      "哇塞",
+		"group_openid": "g1",
+		"message_type": 103,
+		"msg_elements": []map[string]any{
+			{"message_type": 102, "content": dump, "attachments": []any{}},
+		},
+	})
+	in, ok := qqInboundOf("b1", "GROUP_AT_MESSAGE_CREATE", raw)
+	if !ok {
+		t.Fatal("引用聊天记录必须能进对话")
+	}
+	if len(in.Media) != 2 {
+		t.Fatalf("聊天记录文本里的两张图都要变成媒体: %+v", in.Media)
+	}
+	if m := in.Media[0]; m.Kind != MediaImage || m.Name != "A.png" || m.URL != "https://cdn.example/a.png&spec=0" {
+		t.Fatalf("第一张图 = %+v", m)
+	}
+	if m := in.Media[1]; m.Kind != MediaImage || m.Name != "B.png" || m.URL != "https://cdn.example/b.png&spec=0" {
+		t.Fatalf("第二张图（URL 末尾的右括号要剥掉） = %+v", m)
+	}
+	if !strings.Contains(in.Text, "哇塞") || !strings.Contains(in.Text, "学校下完雪还挺好看的") {
+		t.Fatalf("引用正文丢了: %q", in.Text)
+	}
+
+	// 同一张图既在结构化 attachments 里、又在文本里出现：只下载一次。
+	rawDup, _ := json.Marshal(map[string]any{
+		"id":           "m-dup",
+		"content":      "看看",
+		"group_openid": "g1",
+		"message_type": 102,
+		"attachments": []map[string]any{
+			{"url": "https://cdn.example/c.png", "content_type": "image/png", "filename": "C.png"},
+		},
+		"msg_elements": []map[string]any{
+			{"message_type": 102, "content": "[附件1] 类型:图片 文件名:C.png 尺寸:1x1 大小:1KB URL:https://cdn.example/c.png"},
+		},
+	})
+	in, ok = qqInboundOf("b1", "GROUP_AT_MESSAGE_CREATE", rawDup)
+	if !ok || len(in.Media) != 1 {
+		t.Fatalf("重复 URL 不该下载两遍: ok=%v media=%+v", ok, in.Media)
+	}
+
+	// 顶层就是聊天记录（不是引用）：同样要抠出图片。
+	rawTop, _ := json.Marshal(map[string]any{
+		"id":           "m-record",
+		"content":      dump,
+		"group_openid": "g1",
+		"message_type": 102,
+	})
+	in, ok = qqInboundOf("b1", "GROUP_AT_MESSAGE_CREATE", rawTop)
+	if !ok || len(in.Media) != 2 {
+		t.Fatalf("顶层聊天记录里的图片 = ok=%v media=%+v", ok, in.Media)
+	}
+
+	// 非图片附件按文件收。
+	media := qqContentMedia("[附件1] 类型:文件 文件名:log.txt 大小:1KB URL:https://cdn.example/log.txt")
+	if len(media) != 1 || media[0].Kind != MediaFile || media[0].Name != "log.txt" {
+		t.Fatalf("聊天记录里的文件 = %+v", media)
+	}
+}
+
 // 钉钉图片拿不到下载码时**仍然要进对话**（给一句占位），不能整条丢掉。
 //
 // 这是「单聊只发图片不能触发回复」的最后一道兜底：即使平台没给码（字段名又变了、

@@ -477,12 +477,12 @@ func qqInboundOf(botID, eventType string, d json.RawMessage) (Inbound, bool) {
 	default:
 		return Inbound{}, false
 	}
-	in.Media = qqMediaOf(ev.Attachments)
+	in.Media = qqAppendUniqueMedia(qqMediaOf(ev.Attachments), qqContentMedia(ev.Content))
 	// 引用：把被引用的正文与附件一并带上（只认第一层，不递归展开更早的引用——
 	// 那会让上下文无限膨胀，而且用户引用的就是那一条）。
 	if len(ev.MsgElements) > 0 {
 		quotedText, quotedMedia := qqQuoteOf(ev.MsgElements)
-		in.Media = append(in.Media, quotedMedia...)
+		in.Media = qqAppendUniqueMedia(in.Media, quotedMedia)
 		if quotedText != "" {
 			// 写成明确的引用上下文，别拼进正文：模型要能分清「用户现在问的」与「他引用的」。
 			if in.Text == "" {
@@ -505,7 +505,10 @@ func qqInboundOf(botID, eventType string, d json.RawMessage) (Inbound, bool) {
 // `qqInboundOf` 里的注释。
 //
 // `content` 在聊天记录（`message_type=102`）里可能是整段「=== 消息 N ===」的转储，
-// 原样带进来即可：它是用户自己选中的那段内容。
+// 原样带进来即可：它是用户自己选中的那段内容。**转储里也会把附件渲染成
+// `[附件N] 类型:图片 文件名:… URL:…` 文本，而不是 `attachments[]` 字段**；
+// 只把它当正文的话模型只能看到一串 URL、看不到图（实测：引用一条聊天记录时
+// 图片全丢）。所以这里同时从文本里把附件 URL 抠出来当媒体。
 func qqQuoteOf(elements []qqElement) (string, []Media) {
 	var (
 		texts []string
@@ -515,17 +518,93 @@ func qqQuoteOf(elements []qqElement) (string, []Media) {
 		if s := strings.TrimSpace(el.Content); s != "" {
 			texts = append(texts, s)
 		}
-		media = append(media, qqMediaOf(el.Attachments)...)
+		media = qqAppendUniqueMedia(media, qqMediaOf(el.Attachments))
+		media = qqAppendUniqueMedia(media, qqContentMedia(el.Content))
 		// 嵌套一层（引用里还带引用）：文字带上，附件也带上，但不再往下钻。
 		if len(el.MsgElements) > 0 {
 			nestedText, nestedMedia := qqQuoteOf(el.MsgElements)
 			if nestedText != "" {
 				texts = append(texts, nestedText)
 			}
-			media = append(media, nestedMedia...)
+			media = qqAppendUniqueMedia(media, nestedMedia)
 		}
 	}
 	return strings.Join(texts, "\n"), media
+}
+
+// QQ 聊天记录（`message_type=102`，以及引用消息里展开的聊天记录）把附件渲染成
+// 一行文本，而不是放进结构化的 `attachments[]`：
+//
+//	[附件1] 类型:图片 文件名:96D8….png 尺寸:3418x4556 大小:4.0MB URL:https://…
+//
+// 不解析这一行的话，模型只拿到一段「这里有张图」的元数据文本，实际图片进不了
+// 附件列表（「引用消息里的图片模型看不见」）。
+var (
+	qqDumpAttachRe = regexp.MustCompile(`^\s*\[附件\d+\]`)
+	qqDumpTypeRe   = regexp.MustCompile(`类型:([^\s]+)`)
+	qqDumpNameRe   = regexp.MustCompile(`文件名:(.*?)(?:\s+(?:尺寸|大小|URL):|$)`)
+	qqDumpURLRe    = regexp.MustCompile(`URL:(https?://[^\s）)>]+)`)
+)
+
+// qqContentMedia 从 QQ 渲染的聊天记录文本里抠出附件（图片 / 文件）。
+func qqContentMedia(text string) []Media {
+	if !strings.Contains(text, "[附件") {
+		return nil
+	}
+	var out []Media
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if !qqDumpAttachRe.MatchString(line) {
+			continue
+		}
+		um := qqDumpURLRe.FindStringSubmatch(line)
+		if len(um) < 2 {
+			continue
+		}
+		url := strings.TrimRight(um[1], ".,;:!?，。；：！？）)]}\"'")
+		if url == "" {
+			continue
+		}
+		kind := MediaFile
+		if tm := qqDumpTypeRe.FindStringSubmatch(line); len(tm) >= 2 && strings.Contains(tm[1], "图片") {
+			kind = MediaImage
+		}
+		name := ""
+		if nm := qqDumpNameRe.FindStringSubmatch(line); len(nm) >= 2 {
+			name = strings.TrimSpace(nm[1])
+		}
+		if name == "" {
+			if kind == MediaImage {
+				name = "image"
+			} else {
+				name = "file"
+			}
+		}
+		out = append(out, Media{Kind: kind, Name: name, URL: url})
+	}
+	return out
+}
+
+// qqAppendUniqueMedia 合并媒体列表并按 URL 去重：同一张图可能既有结构化
+// `attachments[]`、又在聊天记录文本里出现一次，不能下载两遍。
+func qqAppendUniqueMedia(dst, extra []Media) []Media {
+	if len(extra) == 0 {
+		return dst
+	}
+	seen := make(map[string]bool, len(dst)+len(extra))
+	for _, m := range dst {
+		if m.URL != "" {
+			seen[m.URL] = true
+		}
+	}
+	for _, m := range extra {
+		if m.URL == "" || seen[m.URL] {
+			continue
+		}
+		seen[m.URL] = true
+		dst = append(dst, m)
+	}
+	return dst
 }
 
 // qqMediaOf 把 `attachments[]` 折成待取的媒体。
