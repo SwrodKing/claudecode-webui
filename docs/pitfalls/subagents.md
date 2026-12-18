@@ -79,7 +79,8 @@
   图标 + 一句人话 + 时刻，点开才看通知原文）。
   **所有按轮切分的地方都必须用 `model.isTurnHead`**（`turns.turnsOf` /
   `process.turnSpans` / `hiddenReplyIds` / `normalize.turnsFromTranscript` /
-  `usage.usageFromTranscript` / `ChatPane` 的轮数与计时行起点），各写一遍必然漂移——
+  `ChatPane` 的轮数与计时行起点；后端 `history.isTurnStartRow` 是同一判据的另一份镜像），
+  各写一遍必然漂移——
   漏了哪一处就是「底栏写着 1 轮、收起行却有 4 条」。
   **它不参与标题与摘要**：`labels.sessionTitle`/`conversationTitle` 只认 user，
   `SubagentPanel` 的派发消息只取开头的 user 条目——唤醒条不能成为会话标题。

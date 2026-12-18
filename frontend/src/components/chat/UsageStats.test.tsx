@@ -15,8 +15,8 @@ const SNAP = {
   turnInputTokens: 1_000_000,
   sessionInputTokens: 2_000_000,
   sessionOutputTokens: 20_000,
-  genMs: 4000,
-  genTokens: 840,
+  decodeMs: 4000,
+  decodeTokens: 840,
   thinkingTokens: 4000,
   apiMs: 22,
 };
@@ -41,10 +41,10 @@ describe("UsageSummary", () => {
 
   // 首轮还没跑完（result 未到）时只有流式阶段按请求攒下的即时累计，
   // 底栏同样要报出总量，不能只有一个「1 轮」。
-  it("回合进行中就用本回合已发请求的即时累计报总量", () => {
+  it("回合进行中 host 已结算的请求就计入会话累计", () => {
     render(
       <UsageSummary
-        snap={{ contextTokens: 9312, contextWindow: 200000, turnCountedInputTokens: 10_000, turnCountedOutputTokens: 500 }}
+        snap={{ contextTokens: 9312, contextWindow: 200000, sessionInputTokens: 10_000, sessionOutputTokens: 500 }}
         turns={1}
         events={3}
       />,
@@ -113,8 +113,7 @@ describe("ContextUsage", () => {
     expect(panel).not.toHaveTextContent("下一轮要发的上下文");
   });
 
-  // 首轮还在跑（没有 result → 没有 session*Tokens）时，弹层以前只剩一根占用条：
-  // 会话累计那三行整块消失，手机上会以为「这个版本没有这三个数」。
+  // 首轮还在跑时 host 已经按结算的请求推进累计，弹层的合计 / 输入 / 输出同样要有。
   it("回合进行中（还没有 result）也显示合计 / 输入 / 输出", () => {
     render(
       <UsageStats
@@ -123,8 +122,8 @@ describe("ContextUsage", () => {
           contextWindow: 1_000_000,
           inputTokens: 2600,
           cacheReadTokens: 58_900,
-          turnCountedInputTokens: 61_500,
-          turnCountedOutputTokens: 1200,
+          sessionInputTokens: 61_500,
+          sessionOutputTokens: 1200,
         }}
         turns={1}
         tools={16}
@@ -167,7 +166,7 @@ describe("ContextUsage", () => {
   it("没有上下文窗口时仍然可点，弹层只少了占用那一段", () => {
     render(
       <UsageStats
-        snap={{ contextTokens: 61_500, sessionInputTokens: 20_000, sessionOutputTokens: 1200, genMs: 2000, genTokens: 400 }}
+        snap={{ contextTokens: 61_500, sessionInputTokens: 20_000, sessionOutputTokens: 1200, decodeMs: 2000, decodeTokens: 400 }}
         turns={2}
         tools={3}
         events={12}
@@ -184,50 +183,17 @@ describe("ContextUsage", () => {
     expect(panel).not.toHaveTextContent("已用");
   });
 
-  // 速度计读的是加权值（Σ输出 ÷ Σ生成耗时），不是最近一次请求：
-  // 单次请求的样本在工具循环里能差好几倍。老快照没有整会话累计时走样本求和。
-  it("老快照的速度用样本的 Σ输出 ÷ Σ生成耗时，不是最近一次请求", () => {
+  // 速度读 host 落盘的整会话 decode 累计（session_stats），跨重启保留。
+  it("整会话 decode 统计给底栏速度", () => {
     render(
       <UsageStats
-        snap={{
-          contextTokens: 1000,
-          contextWindow: 200_000,
-          speedSamples: [
-            { tokens: 30, ms: 1000, at: Date.now() - 5_000 },
-            { tokens: 800, ms: 4000, at: Date.now() - 1_000 },
-          ],
-          genMs: 1000,
-          genTokens: 30,
-        }}
-        turns={1}
-        tools={0}
-        events={2}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: /上下文占用 1%/ }));
-    // (30 + 800) ÷ 5s = 166 tok/s，而不是最后那次 30 ÷ 1s = 30 tok/s。
-    expect(screen.getByRole("dialog", { name: "用量" })).toHaveTextContent("生成速度166 tok/s");
-  });
-
-  // 新快照优先用整会话 decode 累计（后端 session_stats 落盘 / 前端流式累计），
-  // 跨重启保留；老的滚动窗口样本只在没有它时兜底。
-  it("有整会话 decode 统计时优先用它", () => {
-    render(
-      <UsageStats
-        snap={{
-          contextTokens: 1000,
-          contextWindow: 200_000,
-          decodeMs: 5_000,
-          decodeTokens: 1000,
-          speedSamples: [{ tokens: 10, ms: 1000, at: 1 }],
-        }}
+        snap={{ contextTokens: 1000, contextWindow: 200_000, decodeMs: 5_000, decodeTokens: 1000 }}
         turns={2}
         tools={0}
         events={4}
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: /上下文占用 1%/ }));
-    // 1000 ÷ 5s = 200 tok/s（不是样本的 10 tok/s）。
     expect(screen.getByRole("dialog", { name: "用量" })).toHaveTextContent("生成速度200 tok/s");
   });
 });

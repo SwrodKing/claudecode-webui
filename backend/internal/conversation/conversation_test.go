@@ -342,6 +342,9 @@ func TestRekeyMovesRecord(t *testing.T) {
 	if err := s.AddSessionDecode("old", 2_000, 400); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.SetUsage("old", json.RawMessage(`{"contextTokens":9000}`)); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := s.Rekey("old", "new"); err != nil {
 		t.Fatalf("Rekey: %v", err)
@@ -361,9 +364,12 @@ func TestRekeyMovesRecord(t *testing.T) {
 	if rec.SupersededBy != "" {
 		t.Fatalf("新记录不该带墓碑标记: %+v", rec)
 	}
-	// `/clear` 之后新会话从头开始：旧会话的 decode 累计不能搬进新记录。
+	// `/clear` 之后新会话从头开始：旧会话的 decode 累计与用量投影都不能搬进新记录。
 	if rec.SessionStats != nil {
 		t.Fatalf("新记录不该带清空前的 SessionStats: %+v", rec.SessionStats)
+	}
+	if len(rec.Usage) != 0 {
+		t.Fatalf("新记录不该带清空前的用量投影: %s", rec.Usage)
 	}
 
 	// 落盘过了才算真迁：进程重启后要还是新 id。

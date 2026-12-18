@@ -197,8 +197,9 @@
     vs 真实 3 分 49 秒）。CLI 自己把每次通知都算一轮（`turnPosition.turnIndex` 递增、
     `promptIndex` 不变），我们跟上它。
     **五个消费方一个都不能漏**：`turns.turnsOf`（刻度）、`process.turnSpans`（收起与耗时）、
-    `hiddenReplyIds`（仅最终回答）、`normalize.turnsFromTranscript`（回放的耗时/用量）、
-    `usage.usageFromTranscript`（本轮消耗，漏了就是「本轮 87.2M tok」这种几次唤醒相加的数）；
+    `hiddenReplyIds`（仅最终回答）、`normalize.turnsFromTranscript`（回放的耗时/用量）；
+    host 侧的 `history.usageFold` / `isTurnStartRow` 也按同一套轮首判据折用量（漏了就是
+    「本轮 87.2M tok」这种几次唤醒相加的数，或底栏会话累计虚高）；
     另外 `ChatPane` 的轮数与计时行起点也读它。各写一份 `kind === "user"` 必然漂移。
     **后端 `history.isTurnStartRow` 是同一套判据的第六个消费方**，别以为它只管分页：
     分页窗口按「轮」切（`PageTurns`），后端多数一轮就等于窗口里少装一轮真对话
@@ -312,15 +313,15 @@
       `stampTurnUsage` 不知道这条 `result` 是交棒——交棒只给被打断的那半截作个了结，
       这一轮随后在新的一段里接着跑。现在 `applyResult` 先算 `handoffResult` 再传
       `{ handoff: true }`，交棒时**一条都不贴**。
-      交棒那份用量并不丢：它挂在 `ResultItem.usage` 上，底栏会话累计与会话结束后的持久化
-      都读它（`lib/usage`、`ChatPane.lastResultUsage`）。
+      交棒那份用量并不丢：它挂在 `ResultItem.usage` 上（`ChatPane` 在 host 投影缺席时
+      仍能拿它做底栏回落；底栏会话累计本身由 host 投影负责）。
     - **同一轮里挂着两行「本轮 tok」**：插话没赶上当前回合时 CLI 先把这一轮收尾、再开
       一段跑插话，而插话不是轮头——`turnSpans` 把它们算成**同一轮**，于是两条 `result`
       各贴一条回答，界面上读起来像两个互不相干的回合。实测一段 150 秒的轮里写着
       「60s」与「90s」两行，而收起行报的是 150 秒、三处对不上。现在 `stampTurnUsage`
       把本轮已贴的那份**并进新的一份并从原处摘掉**，**一轮只挂一行**。
-      合并时的口径差别必须分清：**消耗类**（`turnInputTokens` / `outputTokens` / `apiMs` /
-      `turnGen*`）相加（与 `turnSpans` 的耗时之和同口径），**快照类**（`contextTokens` /
+      合并时的口径必须分清：**消耗类**（`turnInputTokens` / `outputTokens` / `apiMs`）
+      相加（与 `turnSpans` 的耗时之和同口径），**快照类**（`contextTokens` /
       `cacheHitRate` / `contextWindow`）取新的那份——相加会报出超出窗口的占用。
     - **轮末的用量与时间渲染在「最新一条过渡正文」下面**（`normalize/assistant.carryTurnUsage`）：
       `stampTurnUsage` 是在 `result` 到达**那一刻**贴的，而那一刻的最后一条回答**不一定就是
@@ -393,8 +394,9 @@
     这里只做 uuid → 行下标；名单为空（老会话）就一条都不认，插话退化成新一轮。
     **不要再加任何形状启发式**：误判会把两轮折成一整轮，耗时与用量相加（实测一段变
     43 分钟），而「仅最终回答」按合并后的轮切，会藏掉上一轮真正的结论。
-    结果同时喂给三处，口径必须一致：`itemsFromTranscript`（打 `interjected`）、
-    `turnsFromTranscript` 与 `usage.usageFromTranscript`（都**不**按插话切轮）。
+    结果同时喂给两处，口径必须一致：`itemsFromTranscript`（打 `interjected`）与
+    `turnsFromTranscript`（**不**按插话切轮）；后端 `history.usageFold` 只看 assistant 行、
+    不需要插话名单。
   - **`isPromptRow` / `isLocalCommandEcho` / `isTaskNotification` / `isImageAnnotation` /
     `isInterruptMarker` 都在 `lib/transcriptRows.ts`**：`lib/normalize` 与 `usage.ts` 都要这份
     判定，而前者已经 import 后者，放任何一边都成环。`lib/normalize` 只是转手导出（调用方

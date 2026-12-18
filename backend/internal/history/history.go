@@ -1077,7 +1077,7 @@ type Transcript struct {
 	// 实测一条真实对话整份 105.3M、8 轮窗口 30.6M，界面上显示的累计因此掉了三分之二。
 	//
 	// 一次请求都没有时省略（不是 0）：前端据此走「没有这个字段」的老路，不显示累计。
-	Usage *SessionUsage `json:"usage,omitempty"`
+	Usage *UsageState `json:"usage,omitempty"`
 	// AgentCalls 是整份转录里所有 `Agent` / `Task` 调用（含**启动失败**的）。
 	//
 	// 不直接下发（字段是内部用的），由 `LoadTranscriptPage` 拿去和 `subagents/`

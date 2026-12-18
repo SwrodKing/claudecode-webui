@@ -705,28 +705,28 @@ func TestResumeEmptyConversationUsesRequestModel(t *testing.T) {
 	}
 }
 
-// 旧顺序是「重命名（写盘）→ 归档（写盘）→ usage 校验」，usage 不合法返回 400 时
-// 标题早就改完了，前端把整次请求当失败，界面与服务端状态不一致。
+// 校验必须在任何写盘之前：旧顺序里「重命名（写盘）→ 归档（写盘）→ 后面的字段校验」
+// 一旦后面的字段不合法返回 400，标题早就改完了，前端把整次请求当失败，界面与服务端
+// 状态不一致。
 func TestPatchConversationValidatesBeforeWriting(t *testing.T) {
 	srv, _ := newTestServer(t, "")
 	store := withConversationStore(t, srv)
-	writeTranscript(t, srv.d.HistoryDir, "11111111-2222-3333-4444-555555555555", srv.d.ProjectsRoot)
-
-	// 先落一条元数据。
-	if err := store.Touch("11111111-2222-3333-4444-555555555555", srv.d.ProjectsRoot); err != nil {
+	const id = "11111111-2222-3333-4444-555555555555"
+	writeTranscript(t, srv.d.HistoryDir, id, srv.d.ProjectsRoot)
+	if err := store.Touch(id, srv.d.ProjectsRoot); err != nil {
 		t.Fatal(err)
 	}
 
-	usage := `{"input_tokens":` + strings.Repeat("9", 3000) + `}`
-	body := `{"id":"11111111-2222-3333-4444-555555555555","title":"新标题","usage":` + usage + `}`
+	// 合法标题 + 非法权限档位：标题不能被改。
+	body := `{"id":"` + id + `","title":"新标题","permission_mode":"nope"}`
 	req := httptest.NewRequest(http.MethodPatch, "/api/conversations", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec2 := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec2, req)
 	if rec2.Code != http.StatusBadRequest {
-		t.Fatalf("超长 usage 应 400，实际 %d: %s", rec2.Code, rec2.Body.String())
+		t.Fatalf("非法权限档位应 400，实际 %d: %s", rec2.Code, rec2.Body.String())
 	}
-	got, ok := store.Get("11111111-2222-3333-4444-555555555555")
+	got, ok := store.Get(id)
 	if !ok {
 		t.Fatal("对话记录丢失")
 	}
@@ -734,15 +734,15 @@ func TestPatchConversationValidatesBeforeWriting(t *testing.T) {
 		t.Fatalf("请求失败但标题被改了: %q", got.Title)
 	}
 
-	// 反过来也一样：标题超长时那次 usage 不能已经落盘（两处校验都在写盘之前）。
-	body = `{"id":"11111111-2222-3333-4444-555555555555","title":"` + strings.Repeat("字", maxTitleRunes+1) + `","usage":{"input_tokens":1}}`
+	// 反过来：标题超长时那次合法权限档位不能已经落盘。
+	body = `{"id":"` + id + `","title":"` + strings.Repeat("字", maxTitleRunes+1) + `","permission_mode":"readOnly"}`
 	rec2 = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec2, httptest.NewRequest(http.MethodPatch, "/api/conversations", strings.NewReader(body)))
 	if rec2.Code != http.StatusBadRequest {
 		t.Fatalf("超长标题应 400，实际 %d: %s", rec2.Code, rec2.Body.String())
 	}
-	if got, _ := store.Get("11111111-2222-3333-4444-555555555555"); len(got.Usage) != 0 {
-		t.Fatalf("标题被拒时 usage 却写进去了: %s", got.Usage)
+	if got, _ := store.Get(id); got.PermissionMode != "" {
+		t.Fatalf("标题被拒时权限档位却写进去了: %q", got.PermissionMode)
 	}
 }
 

@@ -28,15 +28,7 @@ import {
   settleSubagents,
   subagentFrame,
 } from "../lib/normalize";
-import {
-  applyUsageMessage,
-  mergeSpeedSamples,
-  mergeUsage,
-  messageTokens,
-  settleTurnUsage,
-  usageFromTranscript,
-  type UsageSnapshot,
-} from "../lib/usage";
+import { messageTokens, type UsageSnapshot } from "../lib/usage";
 import { localWorkFrom } from "../lib/localWork";
 import { capacityRestartNeeded, effortApply } from "../lib/providerForm";
 import { authorizeFnosDir, openFnosFileManager } from "../lib/fnos";
@@ -1207,7 +1199,7 @@ const historyPromises = new Map<string, Promise<void>>();
  * 清掉某个会话在 store 里的**全部**痕迹：state 桶 + 模块级那一堆按 id 存的表。
  *
  * 删除/关闭对话后不清，这些数组（含整份 tool 结果）会一直常驻内存；模块级那些更隐蔽
- * ——水位、补发缓冲、`hydrated`、`persistedUsage` 都按 id 记账，不清就随对话数量线性长，
+ * ——水位、补发缓冲、`hydrated` 都按 id 记账，不清就随对话数量线性长，
  * 而且同一 id 被重新建出来（分叉/恢复）时会带着上一条对话的残留。
  *
  * **state 桶的清单在 `lib/sessionBuckets`**（`SessionBuckets` 类型 + 直测）；
@@ -1225,10 +1217,6 @@ function purgeSession(state: SessionBuckets, id: string) {
   // 攒着还没落地的流式增量：会话没了，它们落下去只会往一个空列表里写半句话。
   dropStreamQueue(id);
   endSyncWindow(id);
-  // 用量落盘的「上次写的是什么」也要清：它按会话 id 记账，不清会随删除的对话
-  // 线性增长；而且同一 id 被重新建出来（分叉/恢复）时，残留的旧值会让第一次
-  // 落盘被误判成「内容没变」而跳过。
-  persistedUsage.delete(id);
 }
 
 /**
@@ -1328,6 +1316,8 @@ function openSystemChannel(): void {
         // 「这条对话还有几个后台活在跑」：主任务收尾后子代理仍在跑时，`state` 已经
         // 回到 ready，侧栏那一行只能靠这条把转圈点上 / 收掉（见 conversationStatus）。
         ev.kind === "conversation.agents" ||
+        // host 结算后的用量投影（上下文占用 / 会话累计 / decode 速度）。
+        ev.kind === "conversation.usage" ||
         ev.kind === "git.changed" ||
         ev.kind === "session.attention" ||
         ev.kind === "settings.changed" ||
@@ -1415,24 +1405,6 @@ function writeDraftNewChat(on: boolean): void {
     else localStorage.removeItem(DRAFT_NEW_KEY);
   } catch {
     // 隐私模式忽略
-  }
-}
-
-/**
- * 把用量快照写进对话元数据（conversations.json）。
- *
- * 失败不打扰用户：这只是底部统计的缓存，实时数据仍然在 store 里。
- * 内容没变就不发请求（同一回合的多次 result 不该重复落盘）。
- */
-const persistedUsage = new Map<string, string>();
-async function persistUsage(id: string, usage: UsageSnapshot): Promise<void> {
-  const encoded = JSON.stringify(usage);
-  if (persistedUsage.get(id) === encoded) return;
-  persistedUsage.set(id, encoded);
-  try {
-    await apiFetch("/api/conversations", { method: "PATCH", body: JSON.stringify({ id, usage }) });
-  } catch {
-    persistedUsage.delete(id);
   }
 }
 
@@ -1733,51 +1705,19 @@ function withTurns(
 }
 
 /**
- * 从一次**分页**转录响应折出用量快照。
+ * host 用量投影的合并：带 `updatedAt` 时只接受不更旧的快照。
  *
- * 两个来源分工明确：
- *   - `usageFromTranscript(..., { partial: true })` 给「最近一次请求 / 本回合」那几档
- *     （上下文占用、缓存命中、本轮输出）——它们只看尾巴，一页就够；
- *   - `tr.usage` 给「会话累计」——后端在已经要读一遍整份 jsonl 的时候顺带 fold 出来，
- *     **与窗口无关**。
- *
- * 为什么不能只靠前端算：分页只回最近 8 轮，拿这一页算会话总量得到的是零头
- * （实测一条真实对话 105.3M → 30.6M）。对齐 DSH 的 `sessionStats` 投影：
- * 整份统计由 host 算好整值下发。
- *
- * `tr.usage` 缺席（老后端 / 一次请求都没有）时就不给累计，让持久化快照兜底——
- * 宁可不显示，也不显示一个只有零头的假数字。
- *
- * **这份 fold 含着「正在跑的那一轮已落盘的请求」**：`result` 随后会到，而
- * `applyUsageMessage` 算的是「基线 + 本轮整轮」（见 `lib/usage` 的
- * `turnBaseInputTokens`）——基线是**本轮开始那一刻**的会话累计，由 `message_start`
- * 记下、不受这里覆盖 `session*Tokens` 的影响，所以中途重读之后 `result` 到达仍然
- * 算出正确的总量。之前没有基线时这里会把这一轮算两遍（实测底栏 23.9M 而轮末小字
- * 20.3M，刷新之后才降下来）。
+ * 系统通道的 `conversation.usage` 与 HTTP 快照（transcript / 列表 / session.snapshot）
+ * 是两条路，可能交错到达；旧快照回来时不能把新状态盖回去（对齐 DSH 的投影按日志
+ * 顺序推进，不靠到达顺序）。
  */
-function usageFromPage(tr: TranscriptPayload): UsageSnapshot | undefined {
-  const base = usageFromTranscript(tr.lines ?? [], tr.interjected_uuids, { partial: true });
-  // host 侧整会话 decode 投影（`session_stats`）：与 transcript 的 token 累计同理，
-  // 是后端在实时流上量好、落盘的权威值，分页不影响它。底栏 tok/s 靠它跨重启保留。
-  const stats = tr.session_stats;
-  const decodeMs = typeof stats?.decode_ms === "number" && stats.decode_ms > 0 ? stats.decode_ms : undefined;
-  const decodeTokens =
-    typeof stats?.decode_tokens === "number" && stats.decode_tokens > 0 ? stats.decode_tokens : undefined;
-  const decode =
-    decodeMs !== undefined && decodeTokens !== undefined ? { decodeMs, decodeTokens } : {};
-  if (!tr.usage) {
-    if (Object.keys(decode).length === 0) return base;
-    return { ...(base ?? { contextTokens: 0 }), ...decode };
-  }
-  // base 为 undefined（这一页没有可用的 assistant 行）时也要能给出累计：
-  // 用后端那份补一个最小快照，contextTokens 从 `last_input` 取。
-  const total: UsageSnapshot = {
-    ...(base ?? { contextTokens: tr.usage.last_input ?? 0 }),
-    sessionInputTokens: tr.usage.input_tokens || undefined,
-    sessionOutputTokens: tr.usage.output_tokens || undefined,
-    ...decode,
-  };
-  return total;
+function newerUsage(prev: UsageSnapshot | undefined, next: UsageSnapshot | undefined): UsageSnapshot | undefined {
+  if (!next) return prev;
+  if (!prev) return next;
+  const a = next.updatedAt ?? 0;
+  const b = prev.updatedAt ?? 0;
+  if (a !== 0 && b !== 0 && a < b) return prev;
+  return next;
 }
 
 /** 会话此刻在不在跑：`states` 优先，`sessions` 列表快照兜底（与 `MessageList` 同一口径）。 */
@@ -1786,38 +1726,19 @@ function runningNow(s: AppState, id: string): boolean {
 }
 
 async function replayTranscript(id: string, get: () => AppState): Promise<void> {
-  const conv = get().conversations.find((c) => c.id === id);
   try {
     const tr = await apiFetch<TranscriptPayload>(`/api/history/transcript?id=${encodeURIComponent(id)}`);
     // 还在跑：最后一轮不盖轮末用量（见 `normalize.attachTurnUsage`）。
     const next = itemsFromTranscript(tr, runningNow(get(), id));
-    const base = mergeUsage(conv?.usage, usageFromPage(tr));
-    // 断线重连的 resync 不能用磁盘那份整份覆盖内存里的速度样本 / 整会话 decode
-    // 累计：这一轮刚量到的那几次请求磁盘上还没有（transcript 里没有首字时间），
-    // 覆盖后速度计会退回上一轮。
-    const live = get().usage[id];
-    const snap =
-      base && live && (live.speedSamples?.length || live.decodeMs || live.decodeTokens)
-        ? {
-            ...base,
-            speedSamples: mergeSpeedSamples(base.speedSamples, live.speedSamples),
-            ...(live.decodeMs !== undefined || base.decodeMs !== undefined
-              ? { decodeMs: Math.max(base.decodeMs ?? 0, live.decodeMs ?? 0) }
-              : {}),
-            ...(live.decodeTokens !== undefined || base.decodeTokens !== undefined
-              ? { decodeTokens: Math.max(base.decodeTokens ?? 0, live.decodeTokens ?? 0) }
-              : {}),
-            ...(live.requestDecodeMs !== undefined ? { requestDecodeMs: live.requestDecodeMs } : {}),
-            ...(live.requestDecodeTokens !== undefined ? { requestDecodeTokens: live.requestDecodeTokens } : {}),
-          }
-        : base;
+    // 用量投影由 host 折好随转录一起下发；带 updatedAt 的只接受不更旧的那份。
+    const usage = tr.usage;
     useAppStore.setState((s) => ({
       items: { ...s.items, [id]: mergeReplayed(next, s.items[id] ?? [], true) },
       // **轮清单跟着一起更新**：底栏「N 轮」读它（`lib/turns.totalTurnCount`），
       // 不更新的话断线重连 / resync 之后轮数会退回「已加载的几轮」——那正是
       // 「刷新之后轮数又变了」的另一半（见 `HistoryPage` 的注释）。
       ...(tr.turns ? { historyPages: withTurns(s.historyPages, id, tr) } : {}),
-      ...(snap ? { usage: { ...s.usage, [id]: snap } } : {}),
+      ...(usage ? { usage: { ...s.usage, [id]: newerUsage(s.usage[id], usage)! } } : {}),
     }));
   } catch {
     // 转录还没落盘（刚新建的对话）：本地那份就是全部，保持不动。
@@ -1864,8 +1785,7 @@ async function refreshHistoryAfterAttach(id: string, floor: number): Promise<voi
        */
       historyRefresh.delete(id);
       settleBuffered(id, floor);
-      const conv = useAppStore.getState().conversations.find((c) => c.id === id);
-      const snap = mergeUsage(conv?.usage, usageFromPage(tr));
+      const usage = tr.usage;
       useAppStore.setState((s) => ({
         // `settle` 必须是 false：这条会话**还在跑**，此刻的流式气泡是正在进行的那条
         // 消息，不是「上一轮留下的光标」。收掉它的话，同一段正文被转录里的完整版本
@@ -1874,10 +1794,7 @@ async function refreshHistoryAfterAttach(id: string, floor: number): Promise<voi
         // 轮清单同上（见 `withTurns`）：不刷新的话这条路径重读完，底栏轮数会退回
         // 「已加载的几轮」。
         ...(tr.turns ? { historyPages: withTurns(s.historyPages, id, tr) } : {}),
-        // 磁盘那份为主，本回合刚量到的速度样本保留（与 `replayTranscript` 同一口径）。
-        ...(snap
-          ? { usage: { ...s.usage, [id]: mergeUsage(snap, s.usage[id]) as UsageSnapshot } }
-          : {}),
+        ...(usage ? { usage: { ...s.usage, [id]: newerUsage(s.usage[id], usage)! } } : {}),
       }));
     }
   } catch {
@@ -3282,7 +3199,20 @@ export const useAppStore = create<AppState>()((set, get) => ({
         serverConversations.clear();
         for (const c of all) serverConversations.add(c.id);
       }
-      set({ conversations: list, supersededConversations: superseded, attention: next });
+      set((s) => {
+        // 列表行带的 host 用量投影同步进 usage map：断线期间漏掉的推送靠这次重拉补上
+        // （实时更新仍走 `conversation.usage` 单行推送）。
+        let usage = s.usage;
+        for (const c of all) {
+          if (!c.usage) continue;
+          const merged = newerUsage(usage[c.id], c.usage);
+          if (merged && merged !== usage[c.id]) {
+            if (usage === s.usage) usage = { ...s.usage };
+            usage[c.id] = merged;
+          }
+        }
+        return { conversations: list, supersededConversations: superseded, attention: next, usage };
+      });
       if (fate) get().handleActiveFate(fate.id, fate.kind);
     } catch (e) {
       if (seq !== conversationsSeq) return;
@@ -3894,7 +3824,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
           const tr = await apiFetch<TranscriptPayload>(`/api/history/transcript?id=${encodeURIComponent(id)}`);
           if ((get().items[id] ?? []).length > 0 && hydrated.has(id)) return;
           const next = itemsFromTranscript(tr, runningNow(get(), id));
-          const snap = mergeUsage(conv.usage, usageFromPage(tr));
+          const snap = tr.usage ?? conv.usage;
           // 分页游标与轮清单：**即使这一页为空也要记**（空对话的 more 是 false，
           // 记下来才能立刻知道「没有更早的了」，不必等用户点一次才发现）。
           const page: HistoryPage = {
@@ -3908,7 +3838,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
               // 已经由实时帧落地的那几条也并进来：转录为主，本地更晚的条目接在后面。
               items: { ...s.items, [id]: mergeReplayed(next, s.items[id] ?? []) },
               historyPages: { ...s.historyPages, [id]: page },
-              ...(snap && !s.usage[id] ? { usage: { ...s.usage, [id]: snap } } : {}),
+              ...(snap ? { usage: { ...s.usage, [id]: newerUsage(s.usage[id], snap)! } } : {}),
             }));
             hydrated.set(id, Date.now());
           } else {
@@ -4565,7 +4495,6 @@ export const useAppStore = create<AppState>()((set, get) => ({
       set((s) => ({
         ...(cur ? { items: { ...s.items, [id]: settleStreaming(cur) } } : {}),
         perms: { ...s.perms, [id]: [] },
-        ...(s.usage[id] ? { usage: { ...s.usage, [id]: settleTurnUsage(s.usage[id])! } } : {}),
         conns: { ...s.conns, [id]: { state: "connecting" } },
         states: { ...s.states, [id]: "starting" },
       }));
@@ -5305,6 +5234,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
               seq?: number;
               epoch?: string;
               prompt_echoes?: WirePromptEcho[];
+              // host 结算后的用量投影（上下文占用 / 会话累计 / decode 速度）。
+              usage?: UsageSnapshot;
             }
           | undefined;
         // 快照是**这一刻**的权威状态，与上面那张后台任务表同一条规矩：`busy` 缺席
@@ -5322,6 +5253,15 @@ export const useAppStore = create<AppState>()((set, get) => ({
             : [],
         });
         if (data?.init) set((s) => ({ inits: { ...s.inits, [sid]: data.init! } }));
+        if (data?.usage) {
+          const incoming = data.usage;
+          set((s) => ({
+            usage: { ...s.usage, [sid]: newerUsage(s.usage[sid], incoming)! },
+            conversations: s.conversations.map((c) =>
+              c.id === sid ? { ...c, usage: newerUsage(c.usage, incoming) } : c,
+            ),
+          }));
+        }
         // info.mode 是会话**此刻**的模式（后端记录 CLI 最近一次上报的值）；
         // init 里那份只是启动时的快照，重连后不能拿它顶替。
         //
@@ -5629,6 +5569,25 @@ export const useAppStore = create<AppState>()((set, get) => ({
         }
         return;
       }
+      case "conversation.usage": {
+        // 系统通道推来的「某条对话的用量投影变了」（`{id, usage}`）：host 在每条
+        // 已结算请求 / 压缩边界 / result 窗口变化时推一份完整快照，前端只覆盖。
+        // 与 `conversation.state` 同一条取舍：单行更新，不重扫转录；`updatedAt` 防
+        // 迟到的旧快照盖回新值。
+        const data = ev.data as { id?: string; usage?: UsageSnapshot } | undefined;
+        const id = data?.id?.trim();
+        const incoming = data?.usage;
+        if (!id || !incoming) return;
+        const prev = get().usage[id];
+        const merged = newerUsage(prev, incoming);
+        if (merged === prev) return;
+        noteConversationPatch(id, { usage: merged });
+        set((s) => ({
+          usage: { ...s.usage, [id]: merged! },
+          conversations: s.conversations.map((c) => (c.id === id ? { ...c, usage: merged } : c)),
+        }));
+        return;
+      }
       case "conversation.agents": {
         // 系统通道推来的「某条对话还有几个后台活在跑」（`{id, agents, jobs}`）。
         //
@@ -5728,9 +5687,6 @@ export const useAppStore = create<AppState>()((set, get) => ({
             conns: { ...s.conns, [sid]: { state: "closed" } },
             // 进程已退出，挂起的审批永远不可能被批准：留着只会让人点到一条失效回包。
             perms: { ...s.perms, [sid]: [] },
-            // 这一轮不会再有 result：本回合的生成合计作废，别带进下一轮
-            // （否则「本回合速度」会把上一轮那半截也算进去）。
-            ...(s.usage[sid] ? { usage: { ...s.usage, [sid]: settleTurnUsage(s.usage[sid])! } } : {}),
             conversations: s.conversations.map((c) => (c.id === sid ? { ...c, live: false, state: "closed" } : c)),
           };
         });
@@ -5812,18 +5768,12 @@ export const useAppStore = create<AppState>()((set, get) => ({
         // **不挂在 WS 连上时**：`session.snapshot` 那条路径已经有整份转录回放
         // （`injection_sets` 就在里面），再补读一次只是重复扫一遍文件。
         if (isTurnInit(ev.data)) void attachInjections(sid);
-        const usage = applyUsageMessage(get().usage[sid], ev.data);
-        // 把这一路攒下的用量快照带进 applyCLI：result 的整轮口径里没有生成耗时，
-        // 回答下面那行 tok/s（本回合的 Σ输出 ÷ Σ生成耗时）只能从流式阶段借
-        // （否则实时回合永远少这一段）。
-        const hint = get().usage[sid];
+        // 用量投影由 host 结算并经 `conversation.usage` 推送（见 backend usage_state.go），
+        // 这里只管把消息帧归一化进消息流——不再从流式估算里攒用量。
         set((s) => ({
-          items: { ...s.items, [sid]: applyCLI(s.items[sid] ?? [], ev.data, Date.now(), hint) },
+          items: { ...s.items, [sid]: applyCLI(s.items[sid] ?? [], ev.data, Date.now()) },
           ...(finished ? { doneIds: { ...s.doneIds, [sid]: true } } : {}),
-          ...(usage ? { usage: { ...s.usage, [sid]: usage } } : {}),
         }));
-        // 一回合结束就把用量写进对话元数据：页面重开 / 换设备打开时底部统计不丢。
-        if (usage && isTurnResult(ev.data)) void persistUsage(sid, usage);
         // 子代理的累计消耗只有后端扫转录才准（实时那条是估算，见 refreshSubagentUsage）。
         if (isTurnResult(ev.data)) void refreshSubagentUsage(sid);
         // 回合结束就有转录了：把这一轮实时条目的行号补齐，「从这条回复分叉」
@@ -5933,7 +5883,6 @@ export function __resetSyncState(): void {
   quoteRequestSeq = 0;
   scrollRequestSeq = 0;
   focusRequestSeq = 0;
-  persistedUsage.clear();
   // 注入轮询的「正在跑」标记：残留会让下一个用例的 attachInjections 直接 return，
   // 而那个用例正是在验「轮询会不会真的等到东西」。
   injectPolls.clear();

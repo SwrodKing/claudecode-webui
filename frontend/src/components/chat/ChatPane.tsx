@@ -641,8 +641,8 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
     return { tools, events: itemList.length, lastResultUsage: lastResult };
   }, [itemList]);
 
-  // 用量只显示 CLI 真的给出的数字（换算与文案见 UsageStats / lib/usage）。
-  // 转录回放时 store 里没有实时快照，就退回最后一条 result 上挂的那份。
+  // 用量只显示 host 投影（经 conversation.usage / snapshot / transcript 下发，
+  // 见 backend usage_state.go）；仅在投影缺席时退回最后一条 result 挂的那份。
   const liveUsage = activeId ? usage[activeId] : undefined;
   /**
    * 上下文窗口取**当前这个模型在设置里声明的那个**，CLI 报的作兜底。

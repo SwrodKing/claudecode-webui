@@ -121,10 +121,12 @@ type conversationEntry struct {
 	// 见 BroadcastConversationAgents。
 	Agents int `json:"agents,omitempty"`
 	Jobs   int `json:"jobs,omitempty"`
-	// Usage 是前端存的用量快照（上下文 / 缓存命中 / tok/s），重开对话时用来还原底部统计。
+	// Usage 是 host 结算并落盘的用量投影（上下文 / 会话累计 / 缓存 / decode），
+	// 重开对话时用来还原底部统计；与 session_stats 合成后下发。
 	Usage json.RawMessage `json:"usage,omitempty"`
 	// SessionStats 是 host 侧累积的整会话 decode 统计（对齐 DSH 的 sessionStats）。
-	// 与 Usage 分开：那份由前端整份覆盖，这份由后端按请求增量累加。
+	// 与 Usage 分开存：Usage 是结算后的完整投影（整体覆盖），这份是按请求增量累加
+	// 的 decode 原料；下发时由 usageJSONOfRecord 合成一份。
 	SessionStats *conversation.SessionStats `json:"session_stats,omitempty"`
 	// SupersededBy 非空表示这条是「被 `/clear` 取代的旧历史」（指向清空后的新 id）。
 	//
@@ -221,7 +223,8 @@ func (s *Server) handleListConversations(w http.ResponseWriter, r *http.Request)
 			e.Effort = rec.Effort
 			e.Mode = rec.Mode
 			e.PermissionMode = rec.PermissionMode
-			e.Usage = rec.Usage
+			// 用量投影与 session_stats 合成一份下发：前端只消费这一份，不再自己拼。
+			e.Usage = s.usageJSONOfRecord(rec.Usage, rec.SessionStats)
 			if rec.SessionStats != nil {
 				stats := *rec.SessionStats
 				e.SessionStats = &stats
@@ -399,8 +402,6 @@ type patchConversationReq struct {
 	// Force 允许「归档一条还有活在跑的对话」时直接结束进程。不带它时后端回 409 +
 	// 一份 activity 清单，由前端弹确认框；用户确认之后带着它重发（见 ArchiveBlockers）。
 	Force bool `json:"force,omitempty"`
-	// Usage 是前端算好的用量快照；给了就存，不影响其它字段。
-	Usage json.RawMessage `json:"usage,omitempty"`
 	// PermissionMode 改这条对话的权限档位（nil = 不改）。
 	//
 	// 存在的理由：**没有存活进程时**前端只能写局部状态，而档位是下一次拉起进程的
@@ -448,8 +449,8 @@ func (s *Server) handlePatchConversation(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	// 标题与 usage 的校验都放在写盘之前：两者的写盘都不回滚，任何一处失败都
-	// 不该留下「标题改了、usage 没存」这样的半截修改。
+	// 标题、权限档位、模型选择的校验都放在写盘之前：写盘不回滚，任何一处失败都
+	// 不该留下「标题改了、权限没改」这样的半截修改。
 	title := ""
 	if req.Title != nil {
 		var err error
@@ -502,19 +503,13 @@ func (s *Server) handlePatchConversation(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
-	if len(req.Usage) > 0 {
-		if err := s.d.Conversations.SetUsage(req.ID, req.Usage); err != nil {
-			writeErr(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-	}
 	if req.Title != nil {
 		if err := s.d.Conversations.Rename(req.ID, title); err != nil {
 			writeErr(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 	}
-	// 权限档位：与 usage 同类，也不影响列表那一行的样子，**不推** conversations.changed
+	// 权限档位：也不影响列表那一行的样子，**不推** conversations.changed
 	// ——每次切换对话都会改它，为它让所有连接重扫一遍全部转录不划算。
 	if req.PermissionMode != nil {
 		if err := s.d.Conversations.SetPermissionMode(req.ID, strings.TrimSpace(*req.PermissionMode)); err != nil {
@@ -573,9 +568,9 @@ func (s *Server) handlePatchConversation(w http.ResponseWriter, r *http.Request)
 	// 标题 / 置顶 / 归档都会改变别人侧栏里那一行的样子（甚至它属于哪个分组），
 	// 别的设备要跟着刷新一次。
 	//
-	// **usage 与 touch 不推**：usage 只是重开对话时还原底部统计的快照（每回合一次），
-	// touch 只改 last_active（每次切换对话都会发生）——两者都不改列表里那一行的内容，
+	// **touch 不推**：它只改 last_active（每次切换对话都会发生），不改列表里那一行的内容，
 	// 而每次推送都让所有连接重扫一遍全部转录。排序偏差由各自的本地刷新兜着。
+	// 用量投影的变更走系统通道的单行 `conversation.usage`，同样不推整份列表。
 	//
 	// **模型选择要推**：它是逐对话的，别的设备打开同一条时要显示它自己那份；
 	// 不推的话那边输入框会停在旧模型，直到下一次自己刷新列表。换模型是低频的用户
@@ -1396,6 +1391,15 @@ func (s *Server) handleHistoryTranscript(w http.ResponseWriter, r *http.Request)
 	// 运行中的子代理（尤其是 context: fork 的技能）在磁盘上还没有 tool_use_id，
 	// 用会话的实时任务表补上——否则刷新时前端会把它补成一张假的占位卡。
 	tr.Subagents = s.withLiveSubagents(id, tr.Subagents)
+	// 用量投影：内存 tracker 优先（含当前进程刚结算、还没写进转录的请求），
+	// 否则用整份转录 fold；窗口补自对话元数据，decode 补自 session_stats。
+	var persistedUsage json.RawMessage
+	if s.d.Conversations != nil {
+		if rec, ok := s.d.Conversations.Get(id); ok {
+			persistedUsage = rec.Usage
+		}
+	}
+	tr.Usage = s.hostUsageState(id, tr.Usage, persistedUsage)
 	// session_stats 与 transcript 分开来自对话元数据：转录用的是 claude 的 jsonl，
 	// 不含首字时间，decode 统计只能由后端在实时流上量并落盘。
 	writeJSON(w, struct {

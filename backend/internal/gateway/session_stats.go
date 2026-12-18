@@ -6,7 +6,7 @@
 // 的墙钟耗时，含着首字延迟），所以这里从实时 `stream_event` 帧上量每请求的
 // 「首 token → message_delta」，把增量累进 `conversations.json` 的 `session_stats`。
 //
-// 口径与前端 `lib/usage.applyUsageMessage` 保持一致（两边都在看同一批帧）：
+// 口径只在 host 这一份（与 `usage_state.go` 看同一批帧；前端已不再自己算用量）：
 //   - 分母只算 decode：第一个非空增量（text / thinking / partial_json）→ message_delta；
 //   - 中转没转发 thinking_delta（usage 里带 thinking_tokens、首增量却不是 thinking）
 //     时退回 message_start，宁可偏低不虚高；
@@ -69,6 +69,9 @@ func (s *Server) ObserveCLIFrame(sid, cliType string, raw json.RawMessage, at ti
 	if sid == "" || len(raw) == 0 {
 		return
 	}
+	// 用量投影（对齐 DSH）：只在已结算的请求 / 压缩边界 / result 窗口上推进，
+	// 与下面的 decode 统计共用同一个观察入口。
+	s.observeUsageCLI(sid, cliType, raw)
 	switch cliType {
 	case "result":
 		s.endDecodeTurn(sid)

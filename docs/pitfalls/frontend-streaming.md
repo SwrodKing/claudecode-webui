@@ -70,13 +70,14 @@
      跟一句固定收尾语，收尾语之后才是用户真敲的字（三种变体见 `CONTINUATION_TRAILERS`）。
      整条丢掉等于吞掉用户刚说的话，整条显示就是一大段英文。
   认不出收尾语时**按整条注入处理**（丢掉）：代价是那条消息里的提问看不见，但比糊一屏英文轻。
-- **上下文占用要跟着压缩回落**（`lib/usage` 的 `compact_boundary` 分支）：上下文只认
-  「最近一次请求的输入侧」，而压缩**不是一次请求**——压完到下一次请求之间，快照里还留着
-  压缩前那个数（实测 368.9K / 1M 压完只剩 9.0K），界面上就是「压了上下文，占用却没小」。
-  `post_tokens` 是压缩后 CLI 自己算出来的实际大小，比任何推算都准，直接改写上下文占用，
-  明细与命中率一并摘掉（它们描述的是「某一次请求」，已经过时）；紧接着的请求会带着真实
-  usage 覆盖回来，两者不打架。实时路径（`applyUsageMessage`）与转录回放
-  （`usageFromTranscript`）两条都要做——每条路径各自维护自己的「压缩后上下文」状态。
+- **上下文占用要跟着压缩回落**（host：`gateway/usage_state.go` 的 `observeUsageCompact`
+  + `history/usage.go` 的 `usageFold`）：上下文只认已结算请求的输入侧，而压缩**不是一次
+  请求**——压完到下一次请求之间，快照里还留着压缩前那个数（实测 368.9K / 1M 压完只剩
+  9.0K），界面上就是「压了上下文，占用却没小」。`post_tokens` 是压缩后 CLI 自己算出来的
+  实际大小，比任何推算都准，直接改写上下文占用，明细与命中率一并摘掉（它们描述的是
+  「某一次请求」，已经过时）；紧接着的请求结算后会带着真实 usage 覆盖回来。实时流与
+  转录回放两条都要做——每条路径各自维护自己的「压缩后上下文」状态，只做一边会变成
+  「实时看得见、刷新就消失」或反过来。
 - **「上游多久没出声」这句提示只在真的在等上游时才说**（`lib/localWork.ts` + 后端
   `session.LocalBusy`）：`TurnTimer` 超过 15 秒没有帧就补一句「上游 Ns 没有响应」，
   但那句话的前提是「这段时间本该有上游字节」。有两类操作压根不等上游：
@@ -295,148 +296,61 @@
   它淡出——同一个图形在时间轴上前后不一致，用户看到的是「翻的时候忽然多出一根棍」。
   那根线要与两页同色同宽、端点用圆头（`(12, 7.6)`→`(12, 17.8)`，与两页接缝的圆头
   重合），静止轮廓才一个像素都不变，只是把缝填上。
-- **输入框下方的用量行**（轮数 / tok/s / 上下文%）全部来自 claude CLI 的
-  `usage` 与 `modelUsage.contextWindow`（见 `lib/usage.ts`）；CLI 没有「步骤数」与
-  「实时 tok/s」，对应显示的是换算值，不要把它说成官方指标，也不要为此去猜。
-  快照随对话存进 `conversations.json`（`PATCH /api/conversations {usage}`）；整会话 decode
-  累计另由后端从实时 `stream_event` 量、存进记录的 `session_stats`（claude 转录没有首字
-  时间），随转录 / 列表下发。重开对话时用转录的 `assistant.message.usage` + `session_stats`
-  + 存下的 `apiMs` 还原，别在浏览器里另存一份。
-  **上下文占用只认单次请求**：`stream_event` 的 `message_start/message_delta`（以及转录里的
-  `assistant.message.usage`）才是「这次请求送出去的输入侧 token」。`result.usage` /
-  `result.modelUsage` 是**整轮累计**（SDK 类型写明 usage 是主循环的 per-turn 汇总、modelUsage
-  跨轮累计，与 `duration_api_ms` 同一口径）：长任务一轮几十上百次请求，cache_read 会累加到
-  几百万，拿去当上下文就会得到「已用 9.1M / 窗口 976.6K、进度环顶满 100%」这种数
-  （踩过一次）。`result` 只用来补窗口、整轮输出、**整轮输入（`turnInputTokens`，即「本轮
-  消耗」）** 与 API 耗时；`plausibleContext` 再把「超过窗口」的存量值判为无效（旧版本写进
-  `conversations.json` 的坏快照也靠它清掉）。
-  **但 `message_start` 的输入不一定是真实值**（`deltaReportsInput`）：实测 agent2api 这类
-  本地中转，`message_start` 的 `input_tokens` 是**按字符数估算**的（中文/代码场景比真实值
-  小 10%+），真正的 token 数在 `message_delta` 里（同一请求：start 13804 / delta 11862，
-  中文长提示 start 617 / delta 1127）。两帧都更新上下文占用的话，每条请求都会先跳到估算值、
-  再被 delta 拉回真实值——界面上下文百分比来回跳（截图 68% ↔ 77%，77% 才是转录里记录的
-  真值）。所以：start 先按估算值计入即时累计并显示；一旦某条 `message_delta` 带了输入侧，
-  立即用真实值更新上下文**并替换** start 记下的那一笔（只补差值，不是再加一遍），同时
-  记 `deltaReportsInput = true`——之后每条 `message_start` 不再直接改写上下文占用，等本条
-  delta 落定；若某条 delta 又没带输入侧（换回直连官方 API 的进程），用该条 start 兜底显示
-  并退出该模式。`deltaReportsInput` 要随 `mergeUsage` / 持久化快照保留（刷新后第一条
-  请求不能再被估算值跳一下）；`result` 时清掉本条请求的临时字段但保留这个模式位。
-  **转录回放必须按 `message.id` 去重**（`usageFromTranscript` / `turnsFromTranscript` 各一份，
-  两处都要改）：CLI 把**同一条 assistant 消息按内容块写多行**，每行都带**整条 message 的
-  usage**。实测一份真实转录 546 条 assistant 行只有 327 个 id、同一条最多重复 4 次，usage
-  逐字相同（全库 25817 组重复的 usage 全部一致）。不去重的话回放算出来的数与实时对不上，
-  而且**每次路径漂移的方向都不一样**：本轮消耗虚高 1.5–2.3 倍（用户报的「回答那行 1.4M，
-  刷新之后 2.6M」），会话累计同样虚高——它还会随 `PATCH /api/conversations {usage}` 把
-  虚高的数写回磁盘，之后每次打开都错。判据是 `messageID`（没有 id 的老转录照旧逐行累加，
-  宁可多算也不能把历史判成 0）。**交叉验证的口径是 `cost-state.modelUsage`**：CLI 自己记的
-  那份累计输入侧与去重后的转录逐字节相等（实测 63,131,792 = 63,131,792）。
-  **分母取「当前这个模型在设置里声明的窗口」，CLI 报的作兜底**（`ChatPane` 的
-  `windowFromSettings`）。窗口是**进程启动参数**：`settings.Env()` 按进程启动那一刻选中的
-  模型注入 `CLAUDE_CODE_MAX_CONTEXT_TOKENS`，CLI 的 `modelUsage.contextWindow` 报的就是它。
-  同一提供商内换模型走 `set_model` 热切换，进程环境不跟着变，CLI 会一直报**旧模型**的窗口；
-  而快照还会随对话存进 `conversations.json`，刷新之后照样是旧值。优先级反过来（CLI 优先）
-  的症状就是用户报的「换了模型，上下文占用还是按老窗口算」。模型没声明窗口时（大多数
-  第三方模型）仍旧用 CLI 给的——那是它对模型名的判断，比我们准。
-  **容量变了要重启进程，不只是热切换**：`lib/providerForm.capacityApply` 比较两边的
-  `context_window` / `max_output_tokens`，「一边声明、一边没声明」也算变了（变量该出现或该
-  消失，而它已经挂在进程上）。两边都没声明时热切换即可，为此每次都重启会把「无感换模型」
-  这件事废掉。判定与界面共用同一个函数，store 与 `ChatPane` 各判一次必须给同一个答案——
-  否则要么弹了确认却不重启（换了也没生效），要么悄悄重启打断这一轮。
-  **token 显示按 1000 进位，2 的幂次的窗口例外**（`lib/usage` 的 `formatTokens`）：
-  token 是十进制计数，厂商说的「1M 上下文」= 1,000,000，`context_length` 回来的也多是
-  十进制值。拿 1024 去除会把 1M 显示成 976.6K，与设置里填的数、厂商文档都对不上。
-  但有些模型的窗口是**按 MiB 声明**的（DeepSeek 官方的 `1048576` 就是 1MiB），按 1000 除
-  会得到 `1.05M`——所以先过一道 `binaryTokenText`：**能被 1024 整除成整数 K/M 的**按 1024
-  认（`1048576` → `1M`、`262144` → `256K`），其余一律 1000 制。
-  **判据必须是「1000 制除不整」**，不能只看「能被 1024 整除」：`256000` 恰好等于
-  1024 × 250，按后者会认成 2 的幂次、显示成 `250K`，而它明明是十进制的 256K（踩过一次）。
-  同理 `1024000`（1000×1024 的混合值）按 1024 除是 `1000K`，那个写法谁都不认识，
-  交给 1000 制显示 `1M`。**字节大小是另一回事**（KB/MB 按 1024），在 `lib/workspace` /
-  `lib/attachments` / `normalize/content`，别混进来。
-  **设置页的容量输入是 1000 制**（`lib/providerForm` 的 `parseCapacity`）：填 `1M` 存
-  `1000000`、填 `300K` 存 `300000`，与底栏分母同一套单位。回显用 `formatCapacity`
-  （**不是** `formatTokens`）：那个只在能**精确还原**时才缩写，否则 `262144` → `262.1K`
-  再保存就变成 `262100`，用户什么都没改、值自己漂了；2 的幂次的值照 `binaryTokenText`
-  显示成 `1M` / `256K`。展示位置（模型徽章、确认框文案、底栏）用 `formatTokens`。
-  **占用与消耗是两个数，但在界面上共用一个弹层**：入口是底栏右侧**一整块一个按钮**
-  ——「轮数 · 会话累计 · tok/s」加上占用圆环与百分比（最近一次请求的输入侧 = 窗口还剩多少），
-  **文字和圆环都能点**（以前只有那颗小圈能点，想看一眼总量得先瞄准右边，点偏了没反应）。
-  点开依次是已用 / 窗口，一块合并的整体（会话累计的合计 / 输入 / 输出 + 最近一次请求的未命中
-  缓存 / 读取 / 写入 / 命中）、生成速度与「累计 = 轮 · 工具 · 事件」。**没有窗口时**（首轮
-  `result` 还没到）不画圈，但整块照样可点：合计 / 输入 / 输出与速度都是独立的数，弹层只是
-  少了占用那一段。**弹层不报本轮消耗**（在回答下面那行小字里），也不写解释性小字。曾把
-  token 详情拆成输入框下方一颗居中胶囊，之后又并回来了：两个入口内容互相重复，
-  别再加第二颗按钮。
-  答里那行小字报「**这条回答产生的时刻** · 本轮消耗」（输入含缓存 + 输出），不是「输出 tok」：
-  一轮几十次工具调用里输入侧占绝大多数，只报输出会让人以为没花钱。**不报本轮耗时**——那是
-  过程的信息，收起行（「已完成，用时 3 分 15 秒」）已经说了；再报一遍，读者得先分辨「04:53」
-  是几点还是多久。时刻走 `labels.clockTime`，**固定 24 小时制、时区跟随浏览器**（细节见
-  frontend/AGENTS.md（用量行那条，见 frontend/docs/pitfalls/scroll-streaming.md）：`hour12: false` 不能省，也不能用 `hourCycle: "h24"`）。
-  **不报 tok/s**——速度是整会话平均的估算，同一个回合在工具循环里会上下跳，摆在结论下面却像个
-  精确指标；要看速度去底栏那个弹层。
-  会话累计（`sessionInputTokens` / `sessionOutputTokens`）实时按回合滚、重开对话时用整份
-  转录重算。
-  **首轮还没跑完时弹层也要有那三行**：会话累计只在 `result` 到达时才有权威值，之前
-  「合计 / 输入 / 输出」整块都是空的（手机上整轮只能看到一根占用条）。所以流式阶段按请求
-  把输入侧与输出记进 `turnCounted*Tokens`（同一次请求的 start/delta 只算一遍；delta 带
-  真实输入侧时替换 start 的估算值而不是相加，`result` 一到清空、数并进会话累计，不能
-  相加否则算两遍），界面统一经 `usage.sessionTotals` 取数。
-  **`turnCounted*` 的生命周期就是「一个回合」，任何 `result` 都要清**：中断 / 进程收尾时
-  CLI 有时只给 `modelUsage`、不给 `usage`，那时即时累计是那一轮唯一的数——并进会话累计
-  再清掉（不能留着，否则下一轮的即时累计接着往上加，弹层里整轮虚高上一轮那一截）。
-  **会话累计被转录 fold 刷过之后，`result` 不能再把当前回合加一遍**（`turnBase*`）：
-  回合**中途**重读转录（`openConversation` / `refreshHistoryAfterAttach` / `resync` →
-  `usageFromPage`）会把会话累计换成后端对**整份 jsonl** 的 fold，而那份 fold 已经含着
-  这一轮已落盘的请求。`applyUsageMessage` 原来的算法是「prev.session* + 本轮整轮」，
-  不校正就是这一轮算两遍：实测一条 152 次请求的长回合，底栏读成 **23.9M**，而轮末小字
-  与轨迹报的是 **20.3M**，刷新之后（走 `mergeUsage` 的转录侧覆盖）又降回 20.4M——用户
-  截图报的「底部用量偏高、刷新前后对不上」就是它。多出来的量正好等于转录 fold 在回合
-  中途那一刻的值（3.58M + 0.08M），据此可定位。
-  **修法是记基线，不是记 seed**：本轮第一帧 `message_start` 把当时的 `session*Tokens`
-  记进 `turnBase*`，`result` 到达时直接算「基线 + 本轮整轮」。因为
-  `fold = 基线 + 本轮已落盘量`，所以**不必知道 fold 里本轮有多少**。
-  试过一版「拿转录的 `turnInputTokens` 当 seed 再从 fold 里减掉」，它有个真实的错法：
-  本轮 prompt 还没写进转录时（本机刚发消息、握手 >300ms 触发 `refreshHistoryAfterAttach`）
-  `turnInputTokens` 是**上一轮**的量，减掉会漏掉整个上一轮。基线方案没有这个猜。
-  三条配套：`mergeUsage` 必须**带上**这一对字段（它逐字段重建，漏掉就等于把基线丢掉）；
-  回合结束一律清（跨轮留着会让下一轮从上一轮的基线起算）；`settleTurnUsage`（进程被杀、
-  不会再有 `result`）也清。同一回合里**只有第一帧** `message_start` 能记基线（一轮几十次
-  请求每次都有 `message_start`，后面的会话累计已含本轮前面那些请求）。
-  **底栏那行不写「Claude 正在工作」**：在不在跑由计时行（少女祈祷中）与发送键形态说清楚，
-  这一行左边只留操作提示（Enter 排队 / Ctrl+Enter 插话），右边是用量；**窄屏不再折叠成只剩
-  「N 轮」**——手机上底部是唯一能看到会话总量与速度的地方，折叠掉就等于移动端永远看不到。
-  左半边要给 `min-w-0 flex-1`：不写的话 flex 子项按内容撑开，右侧用量会被挤出屏幕。
-  **缓存命中率 ≥99% 保留一位小数、其余取整**（`lib/usage.formatCacheHit`）：高命中区间
-  取整没有分辨力，99%、100% 两档看不出缓存有没有吃满；四舍五入到 100.0 的仍写 100%。
-  **tok/s 是「整会话 decode 吞吐」（对齐 DSH 的 `sessionStats`，`lib/usage` 的 `throughput`）**：
-  `decodeTokens ÷ decodeMs`，分母只算 decode（**第一个非空增量** → `message_delta`），分子
-  分母按整个会话累加、持久化、**不设 TTL**。DSH 的底栏读 host 侧持久化的 `sessionStats`
-  投影（从持久日志的 chunk 时间戳折出 `decodeMs` / `decodeTokens`）；claude 转录里没有首字
-  时间，所以后端 `gateway/session_stats.go` 从实时 `stream_event` 帧量出同样的增量、**每量到
-  一次样本就把增量落盘**（不等 `result`，回合进行中刷新也不丢；进程关闭时收尾）累进
-  `conversations.json` 的 `session_stats`（`AddSessionDecode`），随
-  `GET /api/history/transcript` 与列表下发，前端 `usageFromPage` 合并成快照的
-  `decodeMs` / `decodeTokens`。之前试过两条都不对的路线，别再回去：① 分母从 `message_start`
-  起算会把这次请求的首字延迟摊进去，一句几十 token 的 tool_use 能读成实际速度的几分之一；
-  ② 只报最近一次请求 / 只留 30 分钟窗口，工具循环里读数一会儿 30 一会儿 200，且重启 /
-  隔天重开之后速度直接消失（用户报的「底部 token 速度无法持久化」）。整轮输出 ÷
-  `duration_api_ms` 更离谱（实测 200 tok/s 被读成 70，误判成「模型很慢」）。上游把整段回复
-  合并下发（算出来超过 `MAX_GENERATION_TPS`）时不计入：假样本不进累计、也不进本回合合计。
-  **没转发 `thinking_delta` 的中转要认出来**：`output_tokens` 含着思考 token，而第一个正文
-  增量比真正的 decode 起点晚了好几秒，照算会虚抬好几倍（`requestFirstKind` 不是 thinking
-  却带着 `thinking_tokens` 时退回 `message_start`，偏低不虚高）。
-  **同一次请求连发多条 `message_delta`**（output 是累计值）要替换本次请求的贡献，不能重复相加
-  （前端 `requestDecode*` 与后端 `decodeTracker.cur*` 都是这个口径）；子代理帧
-  （`parent_tool_use_id` 非空）两边都不计入。
-  回答下面那行报的是**本回合**的 Σ（`turnGenMs` / `turnGenTokens`，`turnThroughput`）——
-  那一轮自己有多快；回合结束时 `result` 把它清空（值先由 `applyResult` 从**更新前的**快照抄进
-  `TurnUsage`）。整会话 `decodeMs` / `decodeTokens` 跨回合保留、随快照落盘，并在 `mergeUsage`
-  里与后端落盘那份取较大值（单调累计，不倒退也不重复）。老快照没有整会话字段时退回
-  `speedSamples` 求和（只留最近 8 条，同样不按时间淘汰），再退回 `genMs / genTokens`。
-  **速度只认实测值**：转录里只有 `api-request` → `assistant` 的**墙钟**耗时（含首字延迟），
-  所以 `usageFromTranscript` / `turnsFromTranscript` 都不产出 `genMs` —— 以前拿它当速度，
-  同一个对话「实时 200、刷新后 60」，正是速度计看起来不准的另一半原因；重开对话的速度由
-  `session_stats` 与持久化快照提供（转录只补 token 与墙钟耗时）。
+- **输入框下方的用量行**（轮数 / tok/s / 上下文%）由 **host 侧投影** 统一提供（对齐 DSH
+  的 `contextPressure` / `tokenUsage` / `sessionStats`）：`backend/internal/gateway/usage_state.go`
+  + `backend/internal/history/usage.go` 结算并落盘，前端 `lib/usage.ts` 只做格式化与消费。
+  **前端不再从 CLI 流式帧自己攒用量**（`applyUsageMessage` / `usageFromTranscript` /
+  `mergeUsage` / `deltaReportsInput` / `turnBase*` / `turnCounted*` 这一套已删）——它们
+  只是在给「流式估算值 + 分页转录」补丁，刷新 / 重连 / resync 丢一位就跳回 80%。
+  口径：
+  - **只认已结算的请求**：把一条流里的 `message_start` 与 `message_delta` usage 按字段合并
+    （后出现的字段覆盖先出现的；官方形状输入在 start，自建中转的真实输入在 delta），到
+    `message_stop` 才结算一次。`message_start` 的 `input_tokens` **不能直接当上下文**：
+    实测 agent2api 这类本地中转按字符数估算，还把 base64 图片字符数算成几万 token——
+    带三张截图的对话 start 报 ~800K（80%），delta 真实上下文只有 341K（34%）。中途帧
+    连即时累计也不进（否则底栏总量被估算值顶高一截）；只有没收到 `message_stop` 的残缺
+    流才在 `result` 处兜底，且必须见过 `message_delta` 才行。
+  - **上下文占用** = 最近一次已结算请求的输入侧（input + cache_creation + cache_read）；
+    会话累计按请求累加（`sessionInputTokens` / `sessionOutputTokens`），按 `message.id`
+    去重：CLI 把同一条 assistant 消息按内容块写多行、每行都带整条 usage（实测 546 条
+    assistant 行只有 327 个 id），不去重会把累计翻倍。种子来自整份转录的 host fold
+    （`history.LoadUsageState`），实时只补新结算的请求；进程重开 / 掉线重放都不会重算或漏算。
+  - **`result.usage` / `result.modelUsage` 是整轮累计**（不是单次请求上下文）：只用来补
+    窗口（`modelUsage.contextWindow`）、回答下面那行的本轮消耗（`turnInputTokens` +
+    `outputTokens`）与 API 耗时；不拿它当上下文占用。`contextWindow` 前端仍优先用设置里
+    当前模型声明的窗口（`ChatPane.windowFromSettings`），CLI 报的作兜底——窗口是进程启动
+    参数，同提供商内热切换后 CLI 仍报旧模型窗口；模型容量变了要重启进程
+    （`lib/providerForm.capacityApply`），两边判据共用同一个函数。
+  - **投影落盘 + 推送**：host 在每条已结算请求 / 压缩边界 / 窗口变化时把投影写进
+    `conversations.json` 的 `usage` 字段，并经系统通道推一条单行 `conversation.usage`
+    （`{id, usage}`，带 `updatedAt` 防止迟到的 HTTP 快照盖回新值）；`session.snapshot`、
+    `GET /api/history/transcript`、`GET /api/conversations` 都带同一份投影（`decodeMs` /
+    `decodeTokens` 由 host 的 `session_stats` 合成进去）。前端 `store.usage` 只被这三处
+    覆盖，关进程 / 刷新 / 重连不需要任何「settle / merge」逻辑。`/clear` 换 id 时
+    `conversation.Rekey` 与 `resetUsageState` 一起把旧投影清掉。
+  - **缓存命中率 ≥99% 保留一位小数、其余取整**（`lib/usage.formatCacheHit`）；**token 显示
+    按 1000 进位，2 的幂次的窗口例外**（`formatTokens` / `binaryTokenText`）；**设置页容量
+    输入是 1000 制**（`formatCapacity` 只在能精确还原时缩写）。字节大小是另一回事（按 1024）。
+  - **占用与消耗是两个数，但共用一个弹层**：底栏右侧整块一个按钮（「轮数 · 会话累计 ·
+    tok/s」+ 占用圆环与百分比，文字和圆环都能点）；点开是已用 / 窗口、会话累计合计 / 输入
+    / 输出、最近一次请求的未命中缓存 / 读取 / 写入 / 命中、生成速度与累计。没有窗口时不画圈
+    但整块仍可点；**弹层不报本轮消耗**（在回答下面那行小字里）。窄屏不折叠；左半边要
+    `min-w-0 flex-1`。
+  - **回答下面那行**报「这条回答产生的时刻 · 本轮消耗」（输入含缓存 + 输出），**不报本轮
+    耗时、不报 tok/s**；时刻走 `labels.clockTime`（固定 24 小时制、时区跟随浏览器，
+    `hour12: false` 不能省，也不能用 `hourCycle: "h24"`）。本轮消耗由 `result.usage`
+    （`usageFromResult`）或转录 `turnsFromTranscript`（按 `message.id` 去重）给出。
+  - **tok/s 是整会话 decode 吞吐**：`decodeTokens ÷ (decodeMs / 1000)`，分母只算 decode
+    （第一个非空增量 → `message_delta`，不含首字延迟）、整会话累加、不设 TTL。由后端
+    `gateway/session_stats.go` 从实时 `stream_event` 量出、每量到样本就落盘进
+    `session_stats`（`AddSessionDecode`），随投影下发；前端只做除法。别再回到「30 分钟
+    窗口 / 最近一次请求 / 整轮输出 ÷ duration_api_ms」那几条路（读数乱跳、重启丢失或
+    低到实际速度的三分之一）；没转发 `thinking_delta` 的中转要退回 `message_start`
+    起点（偏低不虚高）；上游合并下发（超过 `MAX_GENERATION_TPS`）不计入；同一次请求
+    多条 `message_delta` 替换本次贡献而不是累加；子代理帧（`parent_tool_use_id` 非空）
+    不计入。
+  - 底栏那行不写「Claude 正在工作」（由计时行与发送键形态说）；移动端放大字号与圆环，
+    居中显示。
 - 移动端输入框下方必须保留 `env(safe-area-inset-bottom)`，否则 iPhone Home Indicator 会盖住输入区。
   **全屏抽屉（右侧栏）里的面板也一样**：它的 `aside` 是 `fixed inset-y-0 h-[100dvh]`，
   面板自己的根节点就是屏幕底边——文件树最后一行、Git 的分支胶囊/deep diff 末行都会被

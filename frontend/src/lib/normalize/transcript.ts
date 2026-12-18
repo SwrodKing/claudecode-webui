@@ -31,7 +31,7 @@ export interface TranscriptTurn {
  *   - `assistant` 行的 `message.usage`：那次请求的 input/cache/output；
  *   - `api-request` 行 → 下一条 `assistant` 行的间隔 = 这次请求的 API 耗时
  *     （**含首字延迟**，所以只报耗时，不拿它算 tok/s，见 `lib/usage` 的
- *     `usageFromTranscript`）；
+ *     host `history.usageFold`）；
  *   - 用户提问行 → 本轮最后一条 assistant 行的时间差 = 整个回合的墙钟耗时
  *     （与 result.duration_ms 同一个口径）。
  *
@@ -55,7 +55,7 @@ export function turnsFromTranscript(lines: unknown[], interjectedUUIDs?: readonl
   // **同一条消息写多行**：CLI 按内容块一行一行落盘，每行都带整条 message 的 usage
   // （实测 546 条 assistant 行只有 327 个 `message.id`）。按行累加会把这一轮算成
   // 真实值的 1.5–2.3 倍——回答下面那行「本轮 1.4M tok」刷新之后变成 2.6M，正是
-  // 这个原因（与 `lib/usage.usageFromTranscript` 同一套去重，两处必须一致：
+  // 这个原因（与后端 `history.usageFold` 同一套去重，两处必须一致：
   // 一处去重一处不去，回答那行与底栏会话累计就会各说各话）。
   const seenMessages = new Set<string>();
 

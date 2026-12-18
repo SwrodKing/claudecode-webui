@@ -103,8 +103,8 @@ type Record struct {
 	// 只用于展示（列表带回 `forked_from`，前端在悬浮概览里说明来源）；它**不是**
 	// 「父会话」这类可解析的关系：原对话可能已经被归档、清空（`Rekey`）或删除。
 	ForkedFrom string `json:"forked_from,omitempty"`
-	// Usage 是前端算好的用量快照（上下文 / 缓存命中 / tok/s 的原料）。
-	// 后端不解释内容，只保证它是合法 JSON 对象；重开对话时原样返回给前端。
+	// Usage 是 host 侧结算的用量投影（上下文 / 会话累计 / 缓存明细的原料）。
+	// 只由网关写入、后端不解释内容（按 JSON 落盘）；重开对话时原样返回给前端。
 	Usage json.RawMessage `json:"usage,omitempty"`
 	// SessionStats 是 host 侧累积的整会话 decode 统计（对齐 DSH 的 sessionStats 投影）。
 	//
@@ -328,10 +328,10 @@ func (s *Store) NoteMessage(id string, at time.Time) error {
 	})
 }
 
-// SetUsage 保存一次用量快照；传 nil 表示清空。
+// SetUsage 保存一次用量投影；传 nil 表示清空。
 //
-// 只做「是不是合法 JSON 对象、有没有超长」两道校验：内容由前端从 CLI 的 usage 算出来，
-// 后端没有能力也不应该重新推导。
+// 只做「是不是合法 JSON 对象、有没有超长」两道校验：内容由网关从已结算的 CLI 帧 /
+// 转录 fold 得出，存储层不解释。
 func (s *Store) SetUsage(id string, usage json.RawMessage) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New("conversation: id 不能为空")
@@ -634,10 +634,10 @@ func (s *Store) Rekey(oldID, newID string) error {
 		}
 		rec.ID = newID
 		// `/clear` 之后新会话的转录从头开始（上下文与用量都归零）：旧会话的
-		// decode 统计不能跟着搬进新记录，否则新对话底栏会报清空前的速度。
-		// 旧 id 的墓碑本来就是最小记录（也没带 Usage），历史页打开旧转录时
-		// 回退到前端持久化快照里的 speedSamples。
+		// decode 统计与用量投影都不能跟着搬进新记录，否则新对话底栏会报清空前的
+		// 占用与速度。旧 id 的墓碑本来就是最小记录（也没带 Usage）。
 		rec.SessionStats = nil
+		rec.Usage = nil
 		delete(f.Records, oldID)
 		f.Records[newID] = rec
 		// 旧 id 留一份墓碑，指向新对话。旧转录还在磁盘上、标题也还在，不留的话

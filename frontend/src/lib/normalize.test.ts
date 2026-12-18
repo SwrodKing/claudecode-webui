@@ -28,7 +28,6 @@ import type { Item } from "./model";
 import { goalLabel, wakeLabel } from "./model";
 import { turnSpans } from "./process";
 import { itemsFromTranscript } from "./transcript";
-import { usageFromTranscript } from "./usage";
 import { subagentsOnly } from "./backgroundTasks";
 
 function assistantText(text: string) {
@@ -180,46 +179,6 @@ describe("normalize", () => {
       },
     });
     expect(items.map((i) => i.kind)).toEqual(["assistant", "assistant", "tool", "assistant"]);
-  });
-
-  // tok/s 用**本回合**的 Σ输出 ÷ Σ生成耗时（turnGenMs/turnGenTokens）：result 的整轮
-  // 累计里没有生成耗时，必须从流式阶段那份快照借过来，否则实时回合的回答下面永远少
-  // 一段「· N tok/s」。
-  it("result 的用量会带上流式阶段量到的本回合生成速度", () => {
-    let items = applyCLI([], {
-      type: "assistant",
-      message: { role: "assistant", content: [{ type: "text", text: "答案" }] },
-    });
-    items = applyCLI(
-      items,
-      {
-        type: "result",
-        subtype: "success",
-        duration_ms: 4000,
-        usage: { input_tokens: 10, output_tokens: 900 },
-      },
-      Date.now(),
-      { contextTokens: 1000, turnGenMs: 5000, turnGenTokens: 1000 },
-    );
-    const answer = items.find((i) => i.kind === "assistant") as { turn?: { usage?: Record<string, number> } };
-    expect(answer.turn?.usage).toMatchObject({ turnGenMs: 5000, turnGenTokens: 1000, outputTokens: 900 });
-  });
-
-  // 本回合一次都没量到（中转不发增量帧、或整段合并下发）时退回最近一次真量到的请求：
-  // 那是测出来的数，只是不含这一轮的其它请求。
-  it("本回合没量到生成耗时的时候退回最近一次请求的速度", () => {
-    let items = applyCLI([], {
-      type: "assistant",
-      message: { role: "assistant", content: [{ type: "text", text: "答案" }] },
-    });
-    items = applyCLI(
-      items,
-      { type: "result", subtype: "success", duration_ms: 4000, usage: { input_tokens: 10, output_tokens: 900 } },
-      Date.now(),
-      { contextTokens: 1000, genMs: 2000, genTokens: 400 },
-    );
-    const answer = items.find((i) => i.kind === "assistant") as { turn?: { usage?: Record<string, number> } };
-    expect(answer.turn?.usage).toMatchObject({ genMs: 2000, genTokens: 400 });
   });
 
   // 「本轮花了多少」挂在回答那一行最顺手：result 来时把用量回填到该回合
@@ -1331,7 +1290,7 @@ describe("子代理任务事件", () => {
     let items = applyCLI([], { type: "user", message: { role: "user", content: "大几百个老对话扫描压力大吗" } }, 1000);
     items = applyCLI(items, { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "先加上限。" }] } }, 1100);
     // 插话（本地乐观气泡先落地）
-    items = applyCLI(items, { type: "user", message: { role: "user", content: "15 分钟扫一次吧" } }, 1200, undefined, { interjected: true });
+    items = applyCLI(items, { type: "user", message: { role: "user", content: "15 分钟扫一次吧" } }, 1200, { interjected: true });
     // 交棒 result：插话打断本轮，几十毫秒后开新一轮
     items = applyCLI(items, {
       type: "result", subtype: "error_during_execution", is_error: true, queued_turn_count: 1, duration_ms: 183_000,
@@ -1947,7 +1906,7 @@ describe("子代理任务事件", () => {
     });
 
     it("显式打开 sidechain 时保留（子代理对话面板用）", () => {
-      const out = applyCLI([], line, 1_700_000_000_000, undefined, { replay: true, sidechain: true });
+      const out = applyCLI([], line, 1_700_000_000_000, { replay: true, sidechain: true });
       expect(out).toHaveLength(1);
       expect(out[0]).toMatchObject({ kind: "assistant", text: "子代理说" });
     });
@@ -2801,12 +2760,6 @@ describe("转录回放的回合用量", () => {
     // 只算一次：输入 100 + 缓存 900，输出 200。
     expect(turns[0].turn.usage).toMatchObject({ turnInputTokens: 1000, outputTokens: 200 });
 
-    const snap = usageFromTranscript(dup);
-    expect(snap?.sessionInputTokens).toBe(1000);
-    expect(snap?.sessionOutputTokens).toBe(200);
-    expect(snap?.turnInputTokens).toBe(1000);
-    expect(snap?.contextTokens).toBe(1000);
-
     // 第二条消息（另一次请求）照常累加：去重只合并「同一条消息的多行」。
     const two = [
       ...dup,
@@ -2822,26 +2775,7 @@ describe("转录回放的回合用量", () => {
         },
       },
     ];
-    expect(usageFromTranscript(two)?.sessionInputTokens).toBe(1007);
     expect(turnsFromTranscript(two)[0].turn.usage).toMatchObject({ turnInputTokens: 1007, outputTokens: 203 });
-  });
-
-  // 没有 `message.id` 的极老转录照旧逐行累加：宁可多算，也不能把整段历史判成 0。
-  it("没有 message.id 的老转录不去重", () => {
-    const snap = usageFromTranscript([
-      { type: "user", timestamp: "2026-01-02T00:00:00.000Z", message: { role: "user", content: "问" } },
-      {
-        type: "assistant",
-        timestamp: "2026-01-02T00:00:03.000Z",
-        message: { role: "assistant", content: [{ type: "text", text: "答" }], usage: { input_tokens: 10, output_tokens: 1 } },
-      },
-      {
-        type: "assistant",
-        timestamp: "2026-01-02T00:00:04.000Z",
-        message: { role: "assistant", content: [{ type: "text", text: "答2" }], usage: { input_tokens: 20, output_tokens: 2 } },
-      },
-    ]);
-    expect(snap?.sessionInputTokens).toBe(30);
   });
 
   // **用户截图报过的 bug**：同一份对话，实时有「本轮 tok」、刷新之后没了。
@@ -3401,11 +3335,11 @@ describe("转录回放不做回显去重", () => {
 
   it("重复发送的同一句话每次都要留下", () => {
     let items: Item[] = [];
-    items = applyCLI(items, userRow("提交修改"), 0, undefined, opts);
-    items = applyCLI(items, answer("好"), 1000, undefined, opts);
-    items = applyCLI(items, userRow("提交修改"), 2000, undefined, opts);
-    items = applyCLI(items, answer("再提交"), 3000, undefined, opts);
-    items = applyCLI(items, userRow("提交修改"), 4000, undefined, opts);
+    items = applyCLI(items, userRow("提交修改"), 0, opts);
+    items = applyCLI(items, answer("好"), 1000, opts);
+    items = applyCLI(items, userRow("提交修改"), 2000, opts);
+    items = applyCLI(items, answer("再提交"), 3000, opts);
+    items = applyCLI(items, userRow("提交修改"), 4000, opts);
     expect(items.filter((i) => i.kind === "user").map((i) => i.text)).toEqual(["提交修改", "提交修改", "提交修改"]);
   });
 
@@ -3413,9 +3347,9 @@ describe("转录回放不做回显去重", () => {
     const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "AAA" } };
     const withImage = { type: "user", message: { role: "user", content: [{ type: "text", text: "看看" }, image] } };
     let items: Item[] = [];
-    items = applyCLI(items, withImage, 0, undefined, opts);
-    items = applyCLI(items, answer("看到了"), 1000, undefined, opts);
-    items = applyCLI(items, withImage, 2000, undefined, opts);
+    items = applyCLI(items, withImage, 0, opts);
+    items = applyCLI(items, answer("看到了"), 1000, opts);
+    items = applyCLI(items, withImage, 2000, opts);
     expect(items.filter((i) => i.kind === "user")).toHaveLength(2);
   });
 
@@ -4337,7 +4271,7 @@ describe("转录回放里的插话判定", () => {
     ];
     let items: Item[] = [];
     lines.forEach((line) => {
-      items = applyCLI(items, line, Date.parse((line as { timestamp: string }).timestamp), undefined, { replay: true });
+      items = applyCLI(items, line, Date.parse((line as { timestamp: string }).timestamp), { replay: true });
     });
     const users = items.filter((it) => it.kind === "user") as Array<{ text: string; interjected?: boolean }>;
     expect(users).toHaveLength(2);
@@ -4402,7 +4336,7 @@ describe("转录回放里的插话判定", () => {
     ];
     let items: Item[] = [];
     lines.forEach((line) => {
-      items = applyCLI(items, line, Date.parse((line as { timestamp?: string }).timestamp ?? "") || 1, undefined, { replay: true });
+      items = applyCLI(items, line, Date.parse((line as { timestamp?: string }).timestamp ?? "") || 1, { replay: true });
     });
     // 通知绝不能变成用户气泡（它不是用户说的话）。
     const users = items.filter((it) => it.kind === "user");
@@ -4432,7 +4366,7 @@ describe("转录回放里的插话判定", () => {
     ];
     let items: Item[] = [];
     lines.forEach((line) => {
-      items = applyCLI(items, line, Date.parse((line as { timestamp?: string }).timestamp ?? "") || 1, undefined, { replay: true });
+      items = applyCLI(items, line, Date.parse((line as { timestamp?: string }).timestamp ?? "") || 1, { replay: true });
     });
     const users = items.filter((it) => it.kind === "user") as Array<{ text: string; interjected?: boolean }>;
     expect(users).toHaveLength(2);
@@ -4445,7 +4379,7 @@ describe("转录回放里的插话判定", () => {
     ];
     let items: Item[] = [];
     lines.forEach((line) => {
-      items = applyCLI(items, line, Date.parse((line as { timestamp?: string }).timestamp ?? "") || 1, undefined, { replay: true });
+      items = applyCLI(items, line, Date.parse((line as { timestamp?: string }).timestamp ?? "") || 1, { replay: true });
     });
     expect(items.filter((it) => it.kind === "user")).toHaveLength(1);
   });
@@ -4474,7 +4408,7 @@ describe("转录回放里的插话判定", () => {
     const flagged = interjectedPromptRows(lines, ["u-2"]);
     let items: Item[] = [];
     lines.forEach((line, index) => {
-      items = applyCLI(items, line, Date.parse(line.timestamp), undefined, {
+      items = applyCLI(items, line, Date.parse(line.timestamp), {
         replay: true,
         interjected: flagged.has(index),
       });
@@ -4498,7 +4432,7 @@ describe("转录回放里的插话判定", () => {
     ];
     let items: Item[] = [];
     lines.forEach((line) => {
-      items = applyCLI(items, line, Date.parse(line.timestamp), undefined, { replay: true });
+      items = applyCLI(items, line, Date.parse(line.timestamp), { replay: true });
     });
     expect(turnSpans(items, true)).toHaveLength(2);
   });

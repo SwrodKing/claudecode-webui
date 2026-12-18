@@ -203,15 +203,14 @@ func TestConversationMutationsBroadcast(t *testing.T) {
 	}
 }
 
-// usage 快照与 touch 不改列表里那一行的内容（只影响重开对话时的统计快照与排序），
-// 不该触发推送：两者都够频繁（每回合一次 / 每次切对话），推了就是让所有连接
-// 跟着重扫一遍全部转录。
-func TestConversationUsageAndTouchDoNotBroadcast(t *testing.T) {
+// touch 不改列表里那一行的内容（只影响重开对话时的排序），不该触发推送：
+// 每次切对话都会改它，推了就是让所有连接跟着重扫一遍全部转录。
+// 用量投影走系统通道的单行 `conversation.usage`，同样不走整份列表刷新。
+func TestConversationTouchDoesNotBroadcastListRefresh(t *testing.T) {
 	cases := []struct {
 		name string
 		body map[string]any
 	}{
-		{name: "用量快照", body: map[string]any{"id": syncFixtureID, "usage": map[string]any{"context_tokens": 100}}},
 		{name: "打开即 touch", body: map[string]any{"id": syncFixtureID, "touch": true}},
 	}
 	for _, tc := range cases {

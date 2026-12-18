@@ -42,10 +42,10 @@ func TestTranscriptUsageCoversWholeFile(t *testing.T) {
 		t.Fatal("没有下发整份用量")
 	}
 	// 3 轮 × (100 + 900) 输入、3 × 5 输出。
-	if got, want := tr.Usage.InputTokens, int64(3*1000); got != want {
+	if got, want := tr.Usage.SessionInputTokens, int64(3*1000); got != want {
 		t.Fatalf("InputTokens = %d，want %d（整份 3 轮，不是窗口里的那 1 轮）", got, want)
 	}
-	if got, want := tr.Usage.OutputTokens, int64(3*5); got != want {
+	if got, want := tr.Usage.SessionOutputTokens, int64(3*5); got != want {
 		t.Fatalf("OutputTokens = %d，want %d", got, want)
 	}
 	// 窗口确实被裁了：证明上面那个数是整份、不是「刚好只有一轮」。
@@ -85,4 +85,31 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(b)
+}
+
+// 压缩边界（系统行）在转录里也会落盘：压完到下一次请求之间，上下文占用按
+// post_tokens 报，明细与命中率摘掉；后面的请求再覆盖回来。
+func TestTranscriptUsageFollowsCompactBoundary(t *testing.T) {
+	dir := t.TempDir()
+	proj := "proj"
+	sid := "11111111-2222-4333-8444-555555555555"
+	if err := os.MkdirAll(filepath.Join(dir, proj), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lines := `{"type":"user","uuid":"u1","timestamp":"2026-03-01T10:00:00Z","message":{"role":"user","content":[{"type":"text","text":"问题"}]}}` + "\n" +
+		`{"type":"assistant","uuid":"a1","timestamp":"2026-03-01T10:00:01Z","message":{"id":"msg-1","role":"assistant","usage":{"input_tokens":100,"cache_read_input_tokens":900,"output_tokens":5}}}` + "\n" +
+		`{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto","preTokens":1000,"postTokens":120}}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, proj, sid+".jsonl"), []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := LoadTranscriptPage(dir, sid, ScanOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr.Usage == nil || tr.Usage.ContextTokens != 120 || tr.Usage.CacheReadTokens != 0 || tr.Usage.CacheHitRate != nil {
+		t.Fatalf("compact 后的投影 = %+v", tr.Usage)
+	}
+	if tr.Usage.SessionInputTokens != 1000 || tr.Usage.SessionOutputTokens != 5 {
+		t.Fatalf("compact 不该改会话累计: %+v", tr.Usage)
+	}
 }

@@ -354,7 +354,7 @@ function sumDuration(a: number | undefined, b: number | undefined): number | und
 /**
  * 两份回合用量并成一份。
  *
- * **累加的是「消耗」**（`turnInputTokens` / `outputTokens` / `apiMs` / `turnGen*`）：
+ * **累加的是「消耗」**（`turnInputTokens` / `outputTokens` / `apiMs`）：
  * `turnSpans` 报的整轮耗时与「本轮 tok」是各条 result 之和。
  * **覆盖的是「快照」**（上下文占用 / 命中率 / 窗口）：那些描述的是**最近一次请求**，
  * 相加没有意义——并进旧值会让底栏出现超出窗口的占用。
@@ -373,8 +373,6 @@ function sumUsage(a: UsageSnapshot | undefined, b: UsageSnapshot | undefined): U
     turnInputTokens: sum(a.turnInputTokens, b.turnInputTokens),
     outputTokens: sum(a.outputTokens, b.outputTokens),
     apiMs: sum(a.apiMs, b.apiMs),
-    turnGenMs: sum(a.turnGenMs, b.turnGenMs),
-    turnGenTokens: sum(a.turnGenTokens, b.turnGenTokens),
   };
 }
 

@@ -323,9 +323,20 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   `/api/conversations {id,pinned}` 改，列表原样带出去。
   （`LastFor` 已删掉、没有生产调用方：首屏恢复哪一条由前端 `ccweb-active-session`
   决定，后端不再替它挑。别把这个函数加回来。）
-  用量快照（`usage`）是前端从 CLI 的 `usage` 算好的几个数字，后端不解释内容，只校验
-  是合法 JSON 且 ≤ 2KB（`SetUsage`），随对话一起读写。
-  **`session_stats` 是后端自己累加的整会话 decode 统计**（`decode_ms` / `decode_tokens`，
+  **用量投影（`usage`）由 host 结算并写入**（对齐 DSH 的 `contextPressure` / `tokenUsage`
+  投影，`gateway/usage_state.go` + `history.usage.go`）：只认**已结算**的请求——把一条流里
+  的 `message_start` + `message_delta` usage 按字段合并（后出现的字段覆盖先出现的），到
+  `message_stop` 才更新一次；`message_start` 的估算值（中转按字符数/图片 base64 估出来的）
+  绝不进上下文占用或会话累计；`system/compact_boundary` 用 `post_tokens` 改写占用；
+  `result.modelUsage.contextWindow` 补窗口；子代理帧（`parent_tool_use_id` 非空）不计入。
+  会话累计 / 已见 `message.id` 从整份转录 fold 预热（`history.LoadUsageState`，进程重开
+  不重算也不漏算），每条已结算请求落盘（`conversation.Store.SetUsage`，只校验合法 JSON 且
+  ≤ 2KB）并经系统通道推 `conversation.usage`（带 `updatedAt`）。`session.snapshot`、
+  `GET /api/history/transcript`、`GET /api/conversations` 都带**合成后**的投影
+  （`usageJSONOfRecord` / `hostUsageState` 把 `session_stats` 的 `decodeMs/decodeTokens` 并进去）。
+  前端不再 `PATCH {usage}`，`PATCH /api/conversations` 也不再接受 `usage`；`/clear` 时
+  `NoteSessionReplaced` 清内存态（`resetUsageState`）、`Rekey` 清 `Usage` 与 `SessionStats`。
+  **`session_stats` 仍是后端自己累加的整会话 decode 统计**（`decode_ms` / `decode_tokens`，
   对齐 DSH 的 `sessionStats` 投影）：claude 转录没有首字时间，`gateway/session_stats.go`
   从实时 `stream_event` 帧量「首 token → `message_delta`」，**每量到一次样本就把增量**
   （`total - flushed`）经 `conversation.Store.AddSessionDecode` 落进记录（只增不减，不等
@@ -334,8 +345,9 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   `SessionStats`。它随 `GET /api/history/transcript` 与
   `GET /api/conversations` 下发，重开 / 重启后底栏 tok/s 靠它还原；装配层在
   `main.go` 的 manager 事件回调里对 `KindCLI` 帧调用 `ObserveCLIFrame`（帧类型由
-  `session.Event.CLIType` 带出，不用再解析整行 JSON）。`usage` 与 `session_stats` 分开是
-  因为写方不同（前端整份 PATCH vs 后端增量累加），别合并。
+  `session.Event.CLIType` 带出，不用再解析整行 JSON），`ObserveCLIFrame` 同时喂
+  decode 统计与 `observeUsageCLI`。`usage`（投影本体）与 `session_stats`（decode 原料）
+  在记录里分开存，下发时由网关合成一份——不要在存储层把 decode 再抄进 `usage`。
   删除先结束进程、再删转录（`history.DeleteTranscript`：主 jsonl + 会话目录），
   最后写墓碑；列表必须跳过 deleted/archived。
   先删文件的话 CLI 收尾时会把它重新建出来，所以 `Manager.Close` 必须在前（它会等进程退出）。
@@ -600,7 +612,7 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   审批等切模式」白等一个超时，用户点「允许」看起来毫无反应。所以 `permission_mode` 在
   独立 goroutine 里跑，失败用 `error` 事件回（`writeFrame` 只入队，跨 goroutine 安全）。
   新增命令前先问：它会不会等对端？会就挪出去。
-- 对话路由：`GET /api/conversations`、`PATCH /api/conversations`（重命名/归档/置顶/touch/usage）、
+- 对话路由：`GET /api/conversations`、`PATCH /api/conversations`（重命名/归档/置顶/touch/权限/模型）、
   `POST /api/conversations/fork`（复制出新会话，需过 `ensureCwdAuthorizedReal` 与转录存在性检查）、
   `DELETE /api/conversations?id=`（结束进程 + 删转录 + 写墓碑）、`GET /api/history/transcript?id=`（回放）。
   列表与转录响应里的 `session_stats` 与 `usage` 一样是 `omitempty`，没有统计的老记录不带。

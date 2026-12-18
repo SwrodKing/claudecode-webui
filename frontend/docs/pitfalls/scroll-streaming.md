@@ -9,26 +9,22 @@
   所以本项目的等价物是后端 `gateway/session_stats.go`：从实时 `stream_event` 帧量每请求的
   「首 token → message_delta」，**每量到一次样本就把增量落盘**（不等 `result`，否则
   回合进行中刷新页面时转录里还没有统计、速度又消失），进程关闭时收尾；数据累进
-  `conversations.json` 记录的 `session_stats`（`conversation.Store.AddSessionDecode`），
-  随 `GET /api/history/transcript` 与 `GET /api/conversations` 下发。前端 `usageFromPage`
-  把 `session_stats.decode_ms/decode_tokens` 折进 `UsageSnapshot.decodeMs/decodeTokens`。
-- **不要再加回 30 分钟 TTL / 「只报此刻」**：底栏那一行是「N 轮 · 会话累计 · tok/s」，
-  重启 / 隔天重开之后必须还是同一个数（这正是用户报的「重启后速度丢了」）。旧版用
-  `SPEED_SAMPLE_TTL_MS` 过滤样本，结果重启后只剩轮数与总量。
-- 前端流式期间也在 `applyUsageMessage` 里同步累计 `decodeMs/decodeTokens`（同一次请求连发
-  多条 `message_delta` 时**替换**本次请求的贡献，不重复相加）；`mergeUsage` 对后端落盘那份
-  与内存这份取较大值（单调累计，不倒退也不重复）。`usageFromPage` 优先读转录响应里的
-  `session_stats`。
-- 老快照没有 `decodeMs/decodeTokens` 时退回 `speedSamples` 的 Σ（同样不按时间淘汰），
-  再退回 `genMs/genTokens`；`mergeSpeedSamples` 仍按 `at:ms:tokens` 去重合并，供老快照兜底。
-- 口径与前端 `applyUsageMessage` / 后端 `ObserveCLIFrame` 两边必须一致：分母只算 decode
-  （第一个非空增量 → `message_delta`）；缺失 `thinking_delta` 的中转退回 `message_start`；
-  上游合并下发（超过 `MAX_GENERATION_TPS`）不计入；子代理帧（`parent_tool_use_id` 非空）
-  不混进主会话。
-- 进程没有 `result` 就结束（被杀 / 崩溃）时走 `settleTurnUsage` 清掉本回合的
-  `turnGenMs/turnGenTokens` 与内部 `requestDecode*`（整会话 decode 累计与窗口样本保留）：
-  不清的话下一轮「本回合速度」会把上一轮那半截一起算进分子分母。
-
+  `conversations.json` 记录的 `session_stats`（`conversation.Store.AddSessionDecode`）。
+- **前端不再自己算速度 / 用量**：`gateway/usage_state.go` 把 `session_stats` 与 host
+  用量投影合成一份，随 `conversation.usage` 推送、`session.snapshot`、转录响应与列表
+  下发；`UsageSnapshot.decodeMs/decodeTokens` 直接是 host 给的值。`lib/usage.ts` 只做
+  `throughput` 的除法与格式化（不再有 `applyUsageMessage` 流式累计、`mergeUsage` 取大、
+  `speedSamples` 滚动窗口、`genMs/genTokens` 兜底或 `settleTurnUsage`——旧快照缺
+  decode 就不显示速度，下一条已结算请求会补回来）。
+- 口径与后端 `ObserveCLIFrame` 唯一一份：分母只算 decode（第一个非空增量 →
+  `message_delta`）；缺失 `thinking_delta` 的中转退回 `message_start`；上游合并下发
+  （超过 `MAX_GENERATION_TPS`）不计入；同一次请求连发多条 `message_delta` 时替换本次
+  请求的贡献；子代理帧（`parent_tool_use_id` 非空）不混进主会话。
+- **不要再加回 30 分钟 TTL /「只报此刻」/「最近几次请求滚动窗口」**：底栏那一行是
+  「N 轮 · 会话累计 · tok/s」，重启 / 隔天重开之后必须还是同一个数。
+- 上下文占用 / 会话累计同理由 host 投影负责（只认已结算请求，见
+  `docs/pitfalls/frontend-streaming.md`）；`UsageStats` 的合计 / 输入 / 输出读
+  `UsageSnapshot.sessionInputTokens/sessionOutputTokens`。
 
 37. **轨迹跳转的锚点**
 - `MessageList` 的 `data-item-id` 以前只给「非过程行」，而轨迹面板绝大多数步骤

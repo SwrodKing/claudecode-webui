@@ -414,6 +414,11 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		"seq":   sess.Seq(),
 		"epoch": sess.Epoch(),
 	}
+	// 用量投影（对齐 DSH）：上下文占用 / 会话累计 / 解码速度由 host 结算并落盘，
+	// 连上来直接给当前快照，不依赖客户端从帧里自己攒。
+	if usage := s.usageSnapshotForSession(id); usage != nil {
+		snapshotData["usage"] = usage
+	}
 	// prompt.echo 不进会话的事件重放缓冲；把最近几条随快照带上，补「广播早于
 	// 订阅建立」时丢掉的用户气泡。前端按 `id`（= 转录 user 行 uuid）与转录回放
 	// 及本地气泡去重，旧轮次的重复不会多出气泡。

@@ -866,6 +866,7 @@ func (s *Server) NoteSessionReplaced(from, to string) {
 	}
 	s.moveTurnGit(from, to)
 	s.resetDecodeStats(from, to)
+	s.resetUsageState(from, to)
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	turn, ok := s.pendingTurns[from]
@@ -1035,6 +1036,7 @@ func (s *Server) NoteSessionClosed(sid string) {
 	// 只清内存：落盘的轮末改动基线要留着——空闲回收 / 重启后重开这条对话，
 	// 改动卡还得靠它（以前这里连基线一起丢，卡片退回工具推导少一截文件）。
 	s.evictTurnGit(sid)
+	s.forgetUsageState(sid)
 	// 先收掉待通知的回合（任务投递的那条要补写标题）。finishPendingTurn 自己
 	// 会推一次，没有标记就什么都不做——两种情况都只需要总共一条刷新。
 	if !s.finishPendingTurn(sid) {

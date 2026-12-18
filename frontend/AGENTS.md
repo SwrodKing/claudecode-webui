@@ -99,7 +99,7 @@ src/
   lib/bashOutput.ts    Bash 卡输出面板的判据：有没有字节输出 / 行数（看 tool_use_result 字段，
                        不看 CLI 的文案；黑名单判据，见坑库 conversation-flow 规则 43）
   lib/trace.ts         执行轨迹：Item → 逐轮时间线（泳道/段/子代理/事件，纯函数）
-  lib/usage.ts         用量换算：上下文/缓存命中/tok/s（只从 CLI 的 usage 派生）
+  lib/usage.ts         用量消费与格式化：host 投影的上下文/缓存/tok/s + 结果帧本轮消耗
   lib/workspace.ts     文件路径/porcelain 分组/unified diff 解析（纯函数）
   lib/previewPlacement.ts 悬停预览卡的落点：优先右侧、放不下翻到左侧、纵向夹在视口内（纯函数）
   lib/terminalTouch.ts 内置终端的触摸滚动：单指纵向拖动 → scrollLines（备用屏发方向键）；
@@ -628,14 +628,15 @@ src/
   强调色圆点；进程 `busy`/`starting` → 进度环；完成但没看过 → 绿点；活跃但空闲 → 不画点；
   没有常驻进程 → 灰点。「完成未看」由 `applyEvent` 在 `result` 到达且该对话不是当前打开的
   那条时置位（`doneIds`），`setActive` 打开即清除——不清就会永远挂着绿点。
-- **用量统计只认 CLI 给的数字**（`lib/usage.ts` + `store.usage`）：`stream_event` 的
-  message_start/message_delta 提供上下文与输出，`result.modelUsage.<model>.contextWindow`
-  才是模型窗口（init 里没有）。**上下文只能取单次请求的数**：`result.usage` /
-  `result.modelUsage` 是**整轮累计**（SDK 类型：usage 是主循环的 per-turn 汇总、modelUsage
-  跨轮累计，与 `duration_api_ms` 同口径），长任务一轮几十上百次请求会把 cache_read 累加到
-  几百万——当上下文用就会显示「已用 9.1M / 窗口 976.6K」、进度环顶满（踩过一次）。
-  `result` 只补窗口 / 整轮输出 / 整轮输入（`turnInputTokens`）/ API 耗时，`plausibleContext`
-  再把超过窗口的存量值判废。
+- **用量统计由 host 结算**（对齐 DSH 的投影：`backend/internal/gateway/usage_state.go` +
+  `backend/internal/history/usage.go`；前端 `lib/usage.ts` 只做格式化与消费）：只认**已结算**
+  的请求——把一条流里的 `message_start` + `message_delta` usage 按字段合并、到 `message_stop`
+  才结算一次；`message_start` 的估算值（agent2api 会把 base64 图片按字符数估成几十万 token）
+  绝不进上下文占用或即时累计。上下文占用 = 最近一次已结算请求的输入侧（input + cache_read
+  + cache_creation）；会话累计按请求累加并落盘；`system/compact_boundary` 的 `post_tokens`
+  直接改写占用；`result.modelUsage.<model>.contextWindow` 补窗口。`result.usage` 是**整轮
+  累计**，只用来算回答下面那行的本轮消耗（`turnInputTokens` + `outputTokens`，见
+  `usageFromResult`）、API 耗时与思考 token，不能当上下文占用。
   **占用与消耗是两个数，别互相覆盖**：占用 = 最近一次请求的输入侧（窗口还剩多少）；
   消耗 = 这一轮/这个会话所有请求之和（`turnInputTokens` / `session*Tokens`，含缓存）。
   界面上它们是同一个弹层的两段（见下），不是两个入口。
@@ -650,37 +651,34 @@ src/
   年份**：历史对话里隔夜甚至隔年的消息只写「14:23」会读成今天发的，而当天再挂一段日期
   只是噪音。「当天/当年」都按**浏览器本地时间**判，与时刻本身同一口径。
   用户消息、回答、唤醒条、问答气泡共用这一个函数，别在组件里另写一套 `<time>` 格式。
-  **不报 tok/s**：那是估算值，
-  工具循环里同一个回合会上下跳（`lib/usage.throughput` 的加权就是为此而设），
-  摆在结论下面读起来却像个精确指标。要看速度去底栏那个用量弹层，那里有它的完整口径。
+  **不报 tok/s**：那是整会话平均的估算，同一个回合在工具循环里会上下跳，摆在结论下面却
+  像个精确指标。要看速度去底栏那个用量弹层，那里有它的完整口径。
   **tok/s 是整会话 decode 吞吐**（对齐 DSH 的 `sessionStats`：`decodeTokens ÷ decodeMs`，
   整会话累计、持久化、不设 TTL）：分母只算 decode（第一个非空增量 → `message_delta`，
   不含首字延迟）；整轮输出 ÷ `duration_api_ms` 会把每次请求的首字延迟摊进分母，实测
   200 tok/s 被读成 70；上游把整段回复合并下发（算出来超过 `MAX_GENERATION_TPS`）时不计入，
-  别编。后端在实时 `stream_event` 帧上量并落盘 `session_stats`，前端流式期间同步累计一份，
-  合并取较大值——重启 / 隔天重开之后底栏还是同一个数（见坑库 scroll-streaming 规则 36）。
-  CLI **不提供**
-  「步骤数」「实时 tok/s」「官方上下文百分比」——步数用工具调用次数、tok/s 用上面那对原始
-  数据换算、上下文用 (input+cache_read+cache_creation) ÷ contextWindow，都是同一套数据的
-  换算，不要在界面上编造。
+  别编。后端在实时 `stream_event` 帧上量并落盘 `session_stats`，与用量投影合成后下发
+  （见坑库 scroll-streaming 规则 36）。CLI **不提供**「步骤数」「实时 tok/s」「官方上下文
+  百分比」——步数用工具调用次数、tok/s 用上面那对原始数据换算、上下文用
+  (input+cache_read+cache_creation) ÷ contextWindow，都是同一套数据的换算，不要在界面上编造。
   **只有一个入口：底栏右侧的圆环 + 百分比**（`UsageStats.tsx` 的 `UsageStats`，≥70% 转琥珀、
   ≥85% 转红），点开的**同一个弹层**里依次是：已用 / 窗口，然后是**一块合并的整体**——
   会话累计的合计 / 输入 / 输出（输入、输出各占一行，不写「会话累计消耗」这种分组标题）
   紧接最近一次请求的未命中缓存 / 缓存读取 / 缓存写入 / 缓存命中（「未命中缓存」就是
   `input_tokens`，即这次没吃到缓存也没写进缓存的那部分，别叫「新输入」，容易读成
   「本轮新加的内容」），最后是生成速度与「累计 = N 轮 · M 次工具 · K 条事件」。**弹层不报本轮消耗**（它在回答下面那行小字里），也不写解释性小字——只摆数字。
-  那三行取的是 `usage.sessionTotals`（会话累计 + 本回合已发请求的即时累计），不是裸的
-  `sessionInputTokens`：会话累计只在 `result` 到达时才有权威值，首轮跑完之前拿裸值会整块
-  不显示（手机上整轮只剩一根占用条）。即时累计见 `applyUsageMessage` 的 `turnCounted*Tokens`。
-  曾经把 token 详情拆成输入框下方一颗居中胶囊（`TokenUsage`，图标 + 总量），试过之后又并回来了：
-  两个入口的内容互相重复，用户要点两次才能看全一遍。不要再加第二颗按钮。
+  那三行取 `usage.sessionTotals(snap)`（只读 host fold 出来的 `sessionInputTokens` /
+  `sessionOutputTokens`）：host 在每条已结算请求后推进，首轮进行中也能看到累计，不需要
+  前端即时累计。曾经把 token 详情拆成输入框下方一颗居中胶囊（`TokenUsage`，图标 + 总量），
+  试过之后又并回来了：两个入口的内容互相重复，用户要点两次才能看全一遍。不要再加第二颗按钮。
   `UsageSummary` 只是那行文字（轮数 / 会话累计 / tok/s），不要往它上面挂交互。
-- **用量要跟着对话持久化**：每回合结束（`result`）把快照 `PATCH /api/conversations {id, usage}`
-  存进 `conversations.json`（内容没变就不发）；host 侧的整会话 decode 累计另走
-  `session_stats`（后端 `ObserveCLIFrame` 量、`AddSessionDecode` 落盘，见坑库
-  scroll-streaming 规则 36）。重开对话时：转录里的 `assistant.message.usage` 与后端的
-  `session_stats` 给出最新 token / 速度，持久化那份补上转录里没有的 `apiMs` /
-  `contextWindow`（`mergeUsage`）；实时 WS 快照优先，不覆盖。窗口再兜底用设置里的模型窗口。
+- **用量投影的持久化与读取**：host 把投影写进 `conversations.json` 的 `usage` 字段（每条
+  已结算请求 / 压缩边界 / 窗口变化时），并经系统通道推 `conversation.usage`（`{id, usage}`，
+  带 `updatedAt` 防迟到旧快照覆盖）；`session.snapshot`、`GET /api/history/transcript`、
+  `GET /api/conversations` 都带同一份投影（`decodeMs/decodeTokens` 由 host 的
+  `session_stats` 合成进去）。前端 `store.usage` 只被这三处覆盖（`newerUsage` 比
+  `updatedAt`），不从 `cli` 帧自己算；`/clear` 时清空（`session.replaced` 掉 key）。
+  窗口再兜底用设置里的模型窗口（`ChatPane.windowFromSettings`，CLI 报的作兜底）。
   只存原料（token、耗时、decode 累计），tok/s 与百分比都是算出来的。
 - 新增事件类型：先改 `transport/types.ts` → 再在 `applyEvent` 里分支 → 最后补测试。
 - **退出登录只在需要鉴权时出现**：`info.auth_required` 为真时，侧栏底部在「设置」上方

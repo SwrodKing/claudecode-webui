@@ -244,6 +244,11 @@ type Server struct {
 	statsMu     sync.Mutex
 	decodeStats map[string]*decodeTracker
 
+	// usageMu/usageStates 是 host 侧用量投影的内存态（见 usage_state.go）：
+	// 只从已结算的请求推进，落盘到对话元数据的 usage 字段并推 conversation.usage。
+	usageStateMu sync.Mutex
+	usageStates map[string]*usageTracker
+
 	// tcp 是直连 TCP 端口的监听状态：端口来自设置，保存后可运行期换端口。
 	tcp tcpState
 	// tcpOpMu 串行化「改端口/开关 + 落盘」这一整段：两个标签页同时保存时，
@@ -275,6 +280,7 @@ func New(d Deps, logger *log.Logger) *Server {
 		turnGit:          make(map[string]*turnGitEntry),
 		transcriptProbes: make(map[string]bool),
 		decodeStats:      make(map[string]*decodeTracker),
+		usageStates:      make(map[string]*usageTracker),
 	}
 	// TCP 访问密码存在设置里、可运行期修改，所以把取值函数接到 Guard 上，
 	// 而不是启动时快照一份。unix socket 通道本来就不校验它。

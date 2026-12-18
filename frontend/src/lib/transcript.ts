@@ -73,7 +73,7 @@ export function itemsFromTranscript(tr: TranscriptPayload, running = false): Ite
     // 一条气泡），转录里每条 user 行都是真的发过的，而且转录没有 result 行、按 result
     // 划的轮边界永远触发不到——开着它会把用户重复发送的同一句话吞掉。
     const before = next.length;
-    next = applyCLI(next, line, Number.isFinite(at) ? at : Date.now(), undefined, {
+    next = applyCLI(next, line, Number.isFinite(at) ? at : Date.now(), {
       replay: true,
       interjected: interjected.has(index),
       row,

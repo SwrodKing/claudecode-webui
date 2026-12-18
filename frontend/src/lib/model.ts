@@ -98,12 +98,10 @@ export interface TurnUsage {
   durationMs?: number;
   /**
    * 这一轮的用量快照：`turnInputTokens` + `outputTokens` 是「本轮消耗」（输入含缓存），
-   * `turnGenMs` / `turnGenTokens` 是**这一轮所有量到的请求**的生成耗时与输出之和，
-   * `turnThroughput` 用它算本轮 tok/s（`genMs` / `genTokens` 只是兜底：本回合一次都没
-   * 量到时退回最近一次真量到的请求）。
+   * 来自 `result.usage` 或转录回放（`turnsFromTranscript`，按 `message.id` 去重）。
    *
-   * 不是「最后一次请求的上下文占用」——上下文占用归底栏那颗圆环（store 的 `usage`），
-   * 回答下面只报这一轮花了多少。别按旧口径改回去。
+   * 不是「最后一次请求的上下文占用」——上下文占用 / 会话累计归 host 投影（store 的
+   * `usage`，经 `conversation.usage` 推送），回答下面只报这一轮花了多少。
    */
   usage?: UsageSnapshot;
 }
@@ -340,7 +338,7 @@ export interface ResultItem extends BaseItem {
    * 与后端 `protocol.QueuedTurnCount`）。缺省（0 / 未下发）按 0 处理。
    */
   queuedTurns?: number;
-  /** 本回合的用量快照（转录回放时靠它还原上下文/tok/s，见 lib/usage）。 */
+  /** 本回合的用量快照（转录回放时由 `attachTurnUsage` 贴上；底栏统计走 host 投影）。 */
   usage?: UsageSnapshot;
 }
 

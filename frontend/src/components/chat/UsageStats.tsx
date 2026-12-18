@@ -4,9 +4,9 @@
 //   - 以前左半边是纯文字、只有圆环能点：想看一眼总用量得先瞄一眼右边那颗小圈，
 //     点偏一点就没反应。整块可点之后，那一行本身就是入口。
 //
-// 只显示 claude CLI 真的给出的数字（换算见 lib/usage）：CLI 没有「步骤数」「官方上下文
-// 百分比」，步数用工具调用次数、速度用 Σ输出 ÷ Σ生成耗时（不含首字延迟，见
-// lib/usage 的 `throughput`）。
+// 数字来自 host 侧用量投影（已结算请求的上下文 / 会话累计 / decode 累计，见 backend
+// gateway/usage_state.go）；这里只做格式化与展示。CLI 没有「步骤数」「官方上下文百分比」，
+// 步数用工具调用次数、速度用整会话 decodeTokens ÷ decodeMs（见 lib/usage 的 `throughput`）。
 
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -92,9 +92,8 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
  * 工具数与事件数不在这里——它们在弹层的「累计」里，底栏只留最短的几项。
  *
  * 中间那个总量是**会话累计**（输入含缓存 + 输出），与弹层「合计」同一个数：
- * 它回答的是「这条路花了多少」，与 tok/s（最近几次请求的加权速度）不是一回事。
- * 首轮还没跑完（没有 `result`）时取本回合已发出去请求的即时累计（`sessionTotals`），
- * 否则底栏在整轮里只有一个「1 轮」。
+ * 它回答的是「这条路花了多少」，与 tok/s（整会话 decode 吞吐）不是一回事。
+ * host 在每条已结算请求后推进累计，首轮进行中也能报出总量（`sessionTotals`）。
  *
  * **窄屏不折叠**：手机上底部这一行是唯一能看到用量的地方，折叠掉总量与速度等于
  * 「移动端永远看不到这两个数」，与桌面模式对不齐。
@@ -139,8 +138,8 @@ export function UsageStats({ snap, turns, tools, events }: StatsProps) {
 
   const text = summaryText(snap, turns, events, t);
   const pct = snap ? contextPercent(snap.contextTokens, snap.contextWindow) : undefined;
-  // 会话累计与本回合的即时累计合在一起（见 lib/usage 的 sessionTotals）：
-  // 首轮 `result` 还没到、或者中途接进来的会话，都能报出合计 / 输入 / 输出。
+  // 会话累计读 host fold 出来的 session*Tokens（见 lib/usage 的 sessionTotals）：
+  // 首轮进行中、或者中途接进来的会话，都能报出合计 / 输入 / 输出。
   const session = sessionTotals(snap);
   const tps = throughput(snap);
   const cacheRead = snap?.cacheReadTokens;

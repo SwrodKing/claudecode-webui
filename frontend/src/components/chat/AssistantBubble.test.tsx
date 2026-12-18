@@ -56,8 +56,6 @@ describe("AssistantBubble 复制回复", () => {
             contextTokens: 9_000,
             turnInputTokens: 1_100_000,
             outputTokens: 9_330,
-            genMs: 4_000,
-            genTokens: 840,
             apiMs: 126_000,
           },
         }}
@@ -83,7 +81,7 @@ describe("AssistantBubble 复制回复", () => {
         streaming={false}
         turn={{
           durationMs: 42_100,
-          usage: { contextTokens: 9_000, turnInputTokens: 1_100_000, outputTokens: 9_330, genMs: 4_000, genTokens: 840 },
+          usage: { contextTokens: 9_000, turnInputTokens: 1_100_000, outputTokens: 9_330 },
         }}
       />,
     );

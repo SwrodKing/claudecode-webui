@@ -10,7 +10,6 @@
 import { isInjectedUserRow } from "../continuation";
 import type { Item } from "../model";
 import { goalRowWorthShowing, goalStatusOf, isTaskNotification, queuedCommandOf } from "../transcriptRows";
-import type { UsageSnapshot } from "../usage";
 import { asRecord, nextId, seqOf } from "./raw";
 import { applyAssistant, type ApplyOptions } from "./assistant";
 import { applyResult } from "./result";
@@ -56,17 +55,8 @@ export {
  * 处理一条 CLI 原始消息，返回新的列表（不修改入参）。
  *
  * `at` 用于回放历史转录时保留原始时间，不传则用当前时间。
- * `usageHint` 是实时流里已经攒下的用量快照（store 的 `usage[sid]`）：`result` 的整轮
- * 口径里没有生成耗时，回答下面那行的 tok/s 只能从流式阶段量到的 turnGenMs / turnGenTokens
- * 借（本回合一次都没量到时退回最近一次请求的 genMs / genTokens）。
  */
-export function applyCLI(
-  items: Item[],
-  msg: unknown,
-  at = Date.now(),
-  usageHint?: UsageSnapshot,
-  opts: ApplyOptions = {},
-): Item[] {
+export function applyCLI(items: Item[], msg: unknown, at = Date.now(), opts: ApplyOptions = {}): Item[] {
   const m = asRecord(msg);
   if (!m) return items;
   // sidechain（子代理）与 meta 行一律不进主消息流。实时流里 store 已分流子代理帧，
@@ -189,7 +179,7 @@ export function applyCLI(
     case "user":
       return tagged(applyUser(items, m, at, opts));
     case "result":
-      return applyResult(items, m, at, usageHint);
+      return applyResult(items, m, at);
     case "system":
       // 任务事件（子代理 / 后台命令）要先折进对应的工具卡片，再走通用 system 渲染。
       return tagged(applyTaskEvent(items, m, at) ?? applySystem(items, m, at));

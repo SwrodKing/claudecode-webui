@@ -16,8 +16,8 @@ const transcript = {
       timestamp: "2026-01-01T00:00:05Z",
     },
   ],
-  // host 侧整会话 decode 统计（对齐 DSH sessionStats）：重开时随转录下发布栏速度。
-  session_stats: { decode_ms: 3_000, decode_tokens: 1_200 },
+  // host 侧用量投影（对齐 DSH 投影）：重开时随转录下发布栏占用 / 累计 / decode 速度。
+  usage: { contextTokens: 1000, sessionInputTokens: 1000, decodeMs: 3_000, decodeTokens: 1_200 },
 };
 
 /** 记录每次 apiFetch 的 `method + path`：`touch` 用的 PATCH 与列表 GET 是同一个路径，
