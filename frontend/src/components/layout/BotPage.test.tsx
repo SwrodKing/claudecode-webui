@@ -890,6 +890,7 @@ describe("BOT 页 · 审批权限提示", () => {
       mode: "allowlist",
       allowed_users: ["u1", "u2"],
       allowed_chats: ["g1"],
+      group_mode: "mention",
       deny_commands: true,
     });
   });

@@ -158,7 +158,7 @@ const EMPTY: Draft = {
   domain: "feishu",
   enabled: true,
   defaults: {},
-  access: { mode: "open", allowed_users: [], allowed_chats: [], deny_commands: false },
+  access: { mode: "open", allowed_users: [], allowed_chats: [], group_mode: "mention", deny_commands: false },
 };
 
 /** 「给某个聊天换工作区」的表单状态。 */
@@ -228,7 +228,7 @@ export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpe
       platform: data.platforms[0] ?? "dingtalk",
       // 默认工作区预填当前工作区：用户来配机器人时几乎总是想接手上这个项目。
       defaults: { workspace: workspaceOptions[0]?.value ?? currentWorkspace },
-      access: { mode: "open", allowed_users: [], allowed_chats: [], deny_commands: false },
+      access: { mode: "open", allowed_users: [], allowed_chats: [], group_mode: "mention", deny_commands: false },
     });
   };
   const openEdit = (b: BotInfo) => {
@@ -245,6 +245,7 @@ export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpe
         mode: b.access?.mode === "allowlist" ? "allowlist" : "open",
         allowed_users: [...(b.access?.allowed_users ?? [])],
         allowed_chats: [...(b.access?.allowed_chats ?? [])],
+        group_mode: b.access?.group_mode === "all" ? "all" : "mention",
         deny_commands: !!b.access?.deny_commands,
       },
     });
@@ -1363,6 +1364,26 @@ function BotForm({
             onChange={(v) => setAccess({ mode: v })}
           />
         </label>
+        {draft.platform === "telegram" && (
+          <label className="block">
+            <span className="mb-1 block text-[11px] text-muted">{t("群聊触发方式", "Group trigger")}</span>
+            <Select
+              value={access.group_mode === "all" ? "all" : "mention"}
+              ariaLabel={t("群聊触发方式", "Group trigger")}
+              options={[
+                { value: "mention", label: t("仅 @ 机器人或回复机器人（默认）", "Only @mentions or replies to the bot (default)") },
+                { value: "all", label: t("群里所有消息（需关闭 Telegram 隐私模式）", "All group messages (requires Telegram privacy mode off)") },
+              ]}
+              onChange={(v) => setAccess({ group_mode: v })}
+            />
+            <span className="mt-1 block text-[10.5px] leading-relaxed text-faint">
+              {t(
+                "Telegram 群里默认只响应 @ 机器人或回复机器人消息；选「所有消息」时机器人必须是管理员或已在 @BotFather 关闭 Privacy Mode。",
+                "In Telegram groups the bot responds only to @mentions or replies by default. For all messages it must be an admin or have Privacy Mode disabled in @BotFather.",
+              )}
+            </span>
+          </label>
+        )}
         {allowlist && (
           <>
             <label className="block">

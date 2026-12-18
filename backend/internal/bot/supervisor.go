@@ -288,6 +288,8 @@ type pendingReply struct {
 	// reaction 是这条用户消息上的状态表情（OnIt → DONE/ERROR，停止时撤掉）。
 	// Web 端触发的轮次没有入站消息，为 nil；其它平台/适配器不支持时也为 nil。
 	reaction *statusReaction
+	// stopTyping 关闭「正在输入」提示（目前微信）；为 nil 表示平台不支持或未启动。
+	stopTyping func()
 }
 
 // pushPending 记下「这条会话下一轮结束时推回哪个聊天」。
@@ -308,11 +310,25 @@ func (s *Supervisor) pushPending(sessionID string, pr pendingReply) {
 	}
 	// 同一会话的待回复被新一条顶掉时，旧消息的状态表情要收尾（对齐 dsh-im 的
 	// onSteered：被后来消息接手时按成功结束），否则那张 OnIt 会永远挂着。
-	if prev, ok := s.replyFns[sessionID]; ok && prev.reaction != nil {
-		prev.reaction.success()
+	if prev, ok := s.replyFns[sessionID]; ok {
+		if prev.reaction != nil {
+			prev.reaction.success()
+		}
+		if prev.stopTyping != nil {
+			prev.stopTyping()
+		}
 	}
 	s.replyFns[sessionID] = pr
 	s.mu.Unlock()
+}
+
+// startInboundTyping 给等待回答的聊天挂上「正在输入」（微信等支持 TypingAdapter 的平台）。
+func (s *Supervisor) startInboundTyping(b Bot, in Inbound) func() {
+	ta, ok := TypingAdapterFor(b.Platform)
+	if !ok {
+		return nil
+	}
+	return ta.StartTyping(b, in.ChatID, in.ReplyToken)
 }
 
 // startInboundReaction 给一条入站消息挂上「处理中」状态表情（只有实现
@@ -447,6 +463,9 @@ func (s *Supervisor) OnSessionTurnEnd(sessionID string) {
 			if st != nil {
 				st.close("")
 			}
+			if pr.stopTyping != nil {
+				pr.stopTyping()
+			}
 			pr.reaction.fail()
 			return
 		}
@@ -493,6 +512,137 @@ func (s *Supervisor) resolveOutboundMedia(pr pendingReply, text string) (sendTex
 	return
 }
 
+// splitMarkdownReply 是给会按 Markdown 渲染的渠道（QQ）用的分段：按行切，且
+// 代码块跨段时在前一段末尾补闭合围栏、下一段开头重新打开，避免每一段都渲染成
+// 半截代码块。普通文本与超过上限的单行退回 splitReply 的硬切。
+func splitMarkdownReply(text string, limit int) []string {
+	if limit <= 0 || len([]rune(text)) <= limit {
+		return []string{text}
+	}
+	rlen := func(s string) int { return len([]rune(s)) }
+	var (
+		chunks     []string
+		cur        []string
+		curLen     int
+		openMarker string
+		openLine   string
+	)
+	flush := func() {
+		if len(cur) == 0 {
+			return
+		}
+		chunk := strings.Join(cur, "\n")
+		if openMarker != "" {
+			chunk += "\n" + openMarker
+		}
+		if c := strings.TrimRight(chunk, "\n"); c != "" {
+			chunks = append(chunks, c)
+		}
+		cur = nil
+		curLen = 0
+	}
+	startChunk := func() {
+		if openLine != "" {
+			cur = []string{openLine}
+			curLen = rlen(openLine)
+		}
+	}
+	for _, line := range strings.Split(text, "\n") {
+		nextOpen := openMarker
+		opening, closing := "", false
+		m, _, rest := markdownFenceMarker(line)
+		if openMarker == "" {
+			if m != "" {
+				nextOpen = m
+				opening = m
+			}
+		} else if m != "" && m[0] == openMarker[0] && len(m) >= len(openMarker) && strings.TrimSpace(rest) == "" {
+			nextOpen = ""
+			closing = true
+		}
+		extraClose := 0
+		if nextOpen != "" {
+			extraClose = 1 + rlen(nextOpen)
+		}
+		sep := 0
+		if len(cur) > 0 {
+			sep = 1
+		}
+		need := curLen + sep + rlen(line) + extraClose
+		// 单行本身就放不下（加围栏后更放不下）：把当前段收尾，再把这行硬切成
+		// 不超过 limit 的小段（有未闭合代码块时每段各自补围栏）。闭围栏行本身
+		// 通常很短，不会走到这里。
+		if rlen(line)+extraClose+curLen+sep > limit && rlen(line)+extraClose > limit {
+			flush()
+			if openMarker != "" && openLine != "" {
+				// 硬切的长行处在代码块里：每片都带开/闭围栏，之后恢复当前段。
+				wrap := 1 + rlen(openLine) + 1 + rlen(openMarker)
+				room := limit - wrap
+				if room < 1 {
+					room = limit
+				}
+				for _, piece := range splitReply(line, room) {
+					chunks = append(chunks, openLine+"\n"+piece+"\n"+openMarker)
+				}
+				startChunk()
+				continue
+			}
+			chunks = append(chunks, splitReply(line, limit)...)
+			continue
+		}
+		if len(cur) > 0 && need > limit {
+			flush()
+			startChunk()
+			sep = 0
+			if len(cur) > 0 {
+				sep = 1
+			}
+			need = curLen + sep + rlen(line) + extraClose
+		}
+		if len(cur) > 0 {
+			curLen++ // newline
+		}
+		cur = append(cur, line)
+		curLen += rlen(line)
+		if opening != "" {
+			openMarker = opening
+			openLine = line
+		} else if closing {
+			openMarker = ""
+			openLine = ""
+		}
+	}
+	flush()
+	if len(chunks) == 0 {
+		return []string{text}
+	}
+	return chunks
+}
+
+// markdownFenceMarker 识别行首（≤3 空格）的 ``` / ~~~ 围栏，返回标记串与围栏后的文本。
+func markdownFenceMarker(line string) (marker string, indent int, rest string) {
+	i := 0
+	for i < len(line) && i < 4 && line[i] == ' ' {
+		i++
+	}
+	if i > 3 || i >= len(line) {
+		return "", 0, ""
+	}
+	rest = line[i:]
+	if !strings.HasPrefix(rest, "```") && !strings.HasPrefix(rest, "~~~") {
+		return "", 0, ""
+	}
+	ch := rest[0]
+	n := 0
+	for n < len(rest) && rest[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return "", 0, ""
+	}
+	return rest[:n], i, rest[n:]
+}
+
 // appendUniqueOutboundMedia 合并两份媒体列表，按「文件名 + 字节内容」去重：同一张
 // 图片既在正文里以 Markdown 出现、又被 present_files 声明时只发一次。
 func appendUniqueOutboundMedia(dst, src []OutboundMedia) []OutboundMedia {
@@ -514,6 +664,9 @@ func appendUniqueOutboundMedia(dst, src []OutboundMedia) []OutboundMedia {
 // sendReply 是「这一轮没有走过流式」时的普通回复：飞书优先发卡片（卡片回复），
 // 卡片发不出去才退回既有的分段富文本 / 文本路径；其它平台保持原样。
 func (s *Supervisor) sendReply(pr pendingReply, text string) {
+	if pr.stopTyping != nil {
+		pr.stopTyping()
+	}
 	delivered := true
 	defer func() {
 		if delivered {
@@ -560,6 +713,9 @@ func (s *Supervisor) sendReply(pr pendingReply, text string) {
 // finishReply 是「走过流式」的轮末收尾：把最终答案交给 worker 发最后一张卡片
 // （或回退普通发送），随后再发出站图片。worker 交出的终稿与中间更新严格串行。
 func (s *Supervisor) finishReply(pr pendingReply, st *replyStream, text string) {
+	if pr.stopTyping != nil {
+		pr.stopTyping()
+	}
 	a, ok := AdapterFor(pr.bot.Platform)
 	if !ok {
 		st.close("")
@@ -615,11 +771,19 @@ func (s *Supervisor) sendTextViaAdapter(ctx context.Context, a Adapter, pr pendi
 	//  1. 超长就先切段（`splitReply`），每段都发得出去；
 	//  2. 万一还是被拒成 40054007 / 40054010，由 `qqAdapter.Send` 内部再拆/清洗。
 	// 切段要受被动回复次数约束（群聊 5 次 / 单聊 4 次），超出部分提示去 Web 端。
-	parts := splitReply(sendText, replyMax)
+	parts := splitReplyFor(pr.bot.Platform, sendText)
+	limit := replyMax
+	if pr.bot.Platform == PlatformWeixin {
+		limit = weixinReplyMax
+	}
 	for i, part := range parts {
-		// 最后一段才补「已截断」的说明，中间段原样发。
+		// 最后一段才补「已截断」的说明，中间段原样发。微信单条上限卡得死（1800），
+		// 说明放不下时宁可不加，也不能让最后一段因为多了一行字被平台拒收。
 		if i == len(parts)-1 && len(parts) > 1 {
-			part = part + fmt.Sprintf("\n\n…（长回复已分 %d 条发送）", len(parts))
+			suffix := fmt.Sprintf("\n\n…（长回复已分 %d 条发送）", len(parts))
+			if len([]rune(part))+len([]rune(suffix)) <= limit {
+				part += suffix
+			}
 		}
 		if _, err := a.Send(ctx, pr.bot, target, part, replyTo); err != nil {
 			s.log.Printf("机器人回复失败（%s，第 %d/%d 段）: %v", pr.bot.Label, i+1, len(parts), err)
@@ -656,6 +820,23 @@ func (s *Supervisor) sendReplyMedia(ctx context.Context, a Adapter, pr pendingRe
 	}
 	if len(failedFiles) > 0 {
 		_, _ = a.Send(ctx, pr.bot, target, "（文件「"+strings.Join(failedFiles, "」「")+"」发送失败，请到 Web 端这条对话里下载）", replyTo)
+	}
+}
+
+// weixinReplyMax 是微信单条文本的分段上限（对齐 dsh-im 的 1,800 字符；iLink
+// 对单条消息长度有上限，超过会被拒收）。其它平台沿用 replyMax。
+const weixinReplyMax = 1800
+
+// splitReplyFor 按平台选择分段方式：微信 1800 字符；QQ 用保留代码围栏的 Markdown
+// 分段；其它平台沿用通用 1200 字符切段。
+func splitReplyFor(platform, text string) []string {
+	switch platform {
+	case PlatformWeixin:
+		return splitReply(text, weixinReplyMax)
+	case PlatformQQ:
+		return splitMarkdownReply(text, replyMax)
+	default:
+		return splitReply(text, replyMax)
 	}
 }
 
@@ -744,9 +925,13 @@ func (s *Supervisor) Stop() {
 	}
 	s.streams = map[string]*replyStream{}
 	reactions := make([]*statusReaction, 0, len(s.replyFns))
+	typings := make([]func(), 0, len(s.replyFns))
 	for _, pr := range s.replyFns {
 		if pr.reaction != nil {
 			reactions = append(reactions, pr.reaction)
+		}
+		if pr.stopTyping != nil {
+			typings = append(typings, pr.stopTyping)
 		}
 	}
 	s.mu.Unlock()
@@ -755,6 +940,9 @@ func (s *Supervisor) Stop() {
 	}
 	for _, st := range streams {
 		st.stop()
+	}
+	for _, stop := range typings {
+		stop()
 	}
 	// 运行停止时还没等到终态的轮次只撤掉处理中表情，不留 DONE/ERROR（对齐 dsh-im 的取消语义）。
 	for _, sr := range reactions {
@@ -1022,10 +1210,16 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 	s.mu.Lock()
 	// 同一会话同时只留最后一条：用户在群里连发两句时只回最后一条的答案，
 	// 逐条对应反而像刷屏。被顶掉的那条把状态表情按成功收尾（对齐 dsh-im 的 onSteered）。
-	if prev, ok := s.replyFns[res.SessionID]; ok && prev.reaction != nil {
-		prev.reaction.success()
+	if prev, ok := s.replyFns[res.SessionID]; ok {
+		if prev.reaction != nil {
+			prev.reaction.success()
+		}
+		if prev.stopTyping != nil {
+			prev.stopTyping()
+		}
 	}
-	s.replyFns[res.SessionID] = pendingReply{bot: b, chatID: in.ChatID, kind: in.Kind, userID: in.SenderID, msgID: in.MsgID, replyToken: in.ReplyToken, conversationID: firstNonEmpty(res.ConversationID, res.SessionID), sessionID: res.SessionID, since: res.Since, at: time.Now(), reaction: reaction}
+	stopTyping := s.startInboundTyping(b, in)
+	s.replyFns[res.SessionID] = pendingReply{bot: b, chatID: in.ChatID, kind: in.Kind, userID: in.SenderID, msgID: in.MsgID, replyToken: in.ReplyToken, conversationID: firstNonEmpty(res.ConversationID, res.SessionID), sessionID: res.SessionID, since: res.Since, at: time.Now(), reaction: reaction, stopTyping: stopTyping}
 	s.mu.Unlock()
 }
 

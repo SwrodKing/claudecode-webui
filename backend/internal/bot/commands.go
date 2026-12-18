@@ -348,6 +348,9 @@ func (s *Supervisor) clearPendingForChat(botID, chatID string) bool {
 		if pr.reaction != nil {
 			pr.reaction.clear()
 		}
+		if pr.stopTyping != nil {
+			pr.stopTyping()
+		}
 	}
 	s.mu.Unlock()
 	for _, st := range streams {
@@ -369,7 +372,7 @@ func (s *Supervisor) sendCommandReply(b Bot, in Inbound, text string) {
 		replyTo = in.ReplyToken
 	}
 	target := SendTarget{ChatID: in.ChatID, Kind: in.Kind, UserID: in.SenderID}
-	for _, part := range splitReply(text, replyMax) {
+	for _, part := range splitReplyFor(b.Platform, text) {
 		if _, err := a.Send(ctx, b, target, part, replyTo); err != nil {
 			s.log.Printf("机器人命令回复失败（%s）: %v", b.Label, err)
 			return

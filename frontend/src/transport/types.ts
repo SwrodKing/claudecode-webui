@@ -1722,6 +1722,8 @@ export interface BotAccess {
   allowed_users?: string[];
   /** 允许的聊天 id（群聊 / 单聊）；留空表示不限聊天。 */
   allowed_chats?: string[];
+  /** 群聊触发方式：mention（默认，@ 或回复机器人）或 all（群里所有消息，目前仅 Telegram）。 */
+  group_mode?: string;
   /** 关闭聊天命令（/stop /help /new /status）。 */
   deny_commands?: boolean;
 }

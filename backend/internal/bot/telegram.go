@@ -158,6 +158,10 @@ type tgMessage struct {
 	Caption   string        `json:"caption"`
 	Photo     []tgPhotoSize `json:"photo"`
 	Document  *tgDocument   `json:"document"`
+	// ReplyTo 是被回复的那条消息（判断「回复机器人」与后续引用上下文用）。
+	ReplyTo *tgMessage `json:"reply_to_message"`
+	// ThreadID 是 Telegram 话题（forum topic）里的主题 id。
+	ThreadID int64 `json:"message_thread_id"`
 
 	Sticker   json.RawMessage `json:"sticker"`
 	Voice     json.RawMessage `json:"voice"`
@@ -436,6 +440,9 @@ func (telegramAdapter) run(ctx context.Context, b Bot, onMsg func(Inbound), onAc
 			if u.Message == nil {
 				continue
 			}
+			if !telegramShouldHandle(b, me, *u.Message) {
+				continue
+			}
 			in, ok := telegramInboundOf(b.ID, me.Username, *u.Message)
 			if ok {
 				onMsg(in)
@@ -539,9 +546,15 @@ func telegramInboundOf(botID, username string, m tgMessage) (Inbound, bool) {
 	if m.From != nil {
 		sender = strconv.FormatInt(m.From.ID, 10)
 	}
+	// 话题（forum topic）按 `chatID:threadID` 作为绑定键：不同 Topic 各自一条对话，
+	// 回包也要带 message_thread_id 才落回原 Topic（见 splitTelegramTarget）。
+	chatID := strconv.FormatInt(m.Chat.ID, 10)
+	if m.ThreadID > 0 {
+		chatID += ":" + strconv.FormatInt(m.ThreadID, 10)
+	}
 	return Inbound{
 		BotID:    botID,
-		ChatID:   strconv.FormatInt(m.Chat.ID, 10),
+		ChatID:   chatID,
 		Kind:     kind,
 		SenderID: sender,
 		Title:    telegramTitleOf(m.Chat),
@@ -550,6 +563,44 @@ func telegramInboundOf(botID, username string, m tgMessage) (Inbound, bool) {
 		Media:    media,
 		At:       time.Unix(m.Date, 0),
 	}, true
+}
+
+// telegramShouldHandle 判断一条更新是否该交给 supervisor。
+//
+// 私聊全部处理；群聊默认（GroupMode 为空/mention）只处理 **@ 机器人 或 回复机器人**
+// 的消息——以前 ccweb 是来什么处理什么，靠 Telegram 隐私模式在平台侧挡；一旦机器人被
+// 设为管理员或关了隐私模式，群里每句话都会触发模型（而且 qps 很快吃满）。配置里
+// 显式选 all 才放开。其他机器人的消息一律跳过，避免互相触发。
+func telegramShouldHandle(b Bot, me tgUser, m tgMessage) bool {
+	if m.From != nil && m.From.IsBot {
+		return false
+	}
+	if telegramKind(m.Chat.Type) != "group" {
+		return true
+	}
+	if strings.TrimSpace(b.Access.GroupMode) == GroupModeAll {
+		return true
+	}
+	if m.ReplyTo != nil && m.ReplyTo.From != nil && me.ID != 0 && m.ReplyTo.From.ID == me.ID {
+		return true
+	}
+	if strings.TrimSpace(me.Username) == "" {
+		return false
+	}
+	text := firstNonEmpty(m.Text, m.Caption)
+	return telegramMentionRe(me.Username).MatchString(text)
+}
+
+// splitTelegramTarget 把绑定键 `chatID[:threadID]` 拆回 Telegram 的 chat_id 与话题 id。
+// Telegram 群聊 id 是负数，本身不含冒号；只有我们加上的话题后缀带冒号。
+func splitTelegramTarget(raw string) (chatID string, threadID int64) {
+	raw = strings.TrimSpace(raw)
+	if i := strings.LastIndexByte(raw, ':'); i > 0 {
+		if n, err := strconv.ParseInt(raw[i+1:], 10, 64); err == nil && n > 0 {
+			return raw[:i], n
+		}
+	}
+	return raw, 0
 }
 
 // telegramKind 把 chat.type 折成 group / single；频道返回空串（表示「不处理」）。
@@ -757,10 +808,14 @@ func (telegramAdapter) Send(ctx context.Context, b Bot, target SendTarget, text,
 	if token == "" {
 		return "", fmt.Errorf("bot/telegram: 缺少 Bot Token")
 	}
+	chatID, threadID := splitTelegramTarget(target.ChatID)
 	body := map[string]any{
-		"chat_id":    target.ChatID,
+		"chat_id":    chatID,
 		"text":       telegramClip(telegramHTML(text)),
 		"parse_mode": "HTML",
+	}
+	if threadID > 0 {
+		body["message_thread_id"] = threadID
 	}
 	if mid, ok := telegramReplyTo(replyTo); ok {
 		body["reply_parameters"] = map[string]any{"message_id": mid, "allow_sending_without_reply": true}
@@ -802,8 +857,14 @@ func (telegramAdapter) SendMedia(ctx context.Context, b Bot, target SendTarget, 
 
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
-	if err := w.WriteField("chat_id", target.ChatID); err != nil {
+	chatID, threadID := splitTelegramTarget(target.ChatID)
+	if err := w.WriteField("chat_id", chatID); err != nil {
 		return "", err
+	}
+	if threadID > 0 {
+		if err := w.WriteField("message_thread_id", strconv.FormatInt(threadID, 10)); err != nil {
+			return "", err
+		}
 	}
 	if mid, ok := telegramReplyTo(replyTo); ok {
 		if raw, err := json.Marshal(map[string]any{"message_id": mid, "allow_sending_without_reply": true}); err == nil {
@@ -976,10 +1037,14 @@ func (telegramAdapter) SendCard(ctx context.Context, b Bot, target SendTarget, c
 	if token == "" {
 		return "", fmt.Errorf("bot/telegram: 缺少 Bot Token")
 	}
+	chatID, threadID := splitTelegramTarget(target.ChatID)
 	body := map[string]any{
-		"chat_id":    target.ChatID,
+		"chat_id":    chatID,
 		"text":       telegramClip(telegramCardHTML(card)),
 		"parse_mode": "HTML",
+	}
+	if threadID > 0 {
+		body["message_thread_id"] = threadID
 	}
 	if kb := telegramInlineKeyboard(card.Buttons); kb != nil {
 		body["reply_markup"] = map[string]any{"inline_keyboard": kb}
@@ -1008,8 +1073,9 @@ func (telegramAdapter) UpdateCard(ctx context.Context, b Bot, target SendTarget,
 		// 没有消息 id 就编辑不了（老卡片 / 不是我们发的）。
 		return fmt.Errorf("bot/telegram: 消息 id 无效 %q", messageID)
 	}
+	chatID, _ := splitTelegramTarget(target.ChatID)
 	body := map[string]any{
-		"chat_id":    target.ChatID,
+		"chat_id":    chatID,
 		"message_id": mid,
 		"text":       telegramClip(telegramCardHTML(card)),
 		"parse_mode": "HTML",
@@ -1126,9 +1192,13 @@ func telegramActionOf(botID string, cq tgCallbackQuery) (Action, bool) {
 	if cq.From != nil {
 		sender = strconv.FormatInt(cq.From.ID, 10)
 	}
+	chatID := strconv.FormatInt(cq.Message.Chat.ID, 10)
+	if cq.Message.ThreadID > 0 {
+		chatID += ":" + strconv.FormatInt(cq.Message.ThreadID, 10)
+	}
 	return Action{
 		BotID:     botID,
-		ChatID:    strconv.FormatInt(cq.Message.Chat.ID, 10),
+		ChatID:    chatID,
 		Kind:      kind,
 		SenderID:  sender,
 		SessionID: p.SessionID,

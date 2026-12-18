@@ -834,3 +834,40 @@
   「请到 Web 端下载」，不把原始错误抛到群里。
 - **QQ 分片大小字段可能是字符串也可能是数字**：`rawInt64` 两种都认；分片按 `index`
   排序后顺序累积偏移，`upload_part_finish` 的 `block_size` 传当前分片实际长度。
+
+## Telegram 群触发与话题隔离
+
+- **群聊默认只在「@ 机器人 或 回复机器人消息」时响应**（`telegramShouldHandle`）：以前
+  靠 Telegram 隐私模式在平台侧挡，机器人一旦被设为管理员或关闭隐私模式，群里每句话
+  都会触发模型。`Access.GroupMode = "all"` 才放开（BOT 页 Telegram 专属下拉）。
+  其他机器人的消息（`from.is_bot`）一律跳过，避免互刷。命令同理：群里 `/stop@bot` 或
+  回复机器人发 `/stop` 才会被处理。
+- **话题（forum topic）按 `chatID:threadID` 当绑定键**：不同 Topic 各自一条对话，
+  否则同一个群的所有主题会挤进同一条对话。出站 `splitTelegramTarget` 把绑定键拆回
+  `chat_id` 与 `message_thread_id`：`Send` / `SendMedia` / `SendCard` 都带话题 id，
+  `UpdateCard` 用基础 chat_id 编辑原消息；按钮点击的 `Action.ChatID` 同样带话题后缀，
+  否则与 `pendingCard` 对不上。访问白名单里写基础群 id 时覆盖它下面的所有话题
+  （`accessChatContains` 会同时比对 `chatID:threadID` 与冒号前缀）。
+
+## 微信「正在输入」与 1800 字分段
+
+- **「正在输入」是 best-effort 的独立后台协程**（`TypingAdapter` + `ilinkAdapter.StartTyping`）：
+  `ilink/bot/getconfig` 拿 `typing_ticket`（带 `context_token`）→ `ilink/bot/sendtyping`
+  status=1 → 每 5 秒续期 status=1；回答开始发送或出错 / `/stop` / 覆盖待回复 / 进程退出
+  时 stop：发 status=2（独立 5 秒超时，**不能用已取消的 ctx**）。失败只记日志，绝不阻塞
+  回答。启动请求飞在路上时被 stop 也要补发 status=2，否则「正在输入」会一直挂着。
+- **Weixin 单条按 1800 字符分段**（`weixinReplyMax`，对齐 dsh-im）：iLink 单条长度上限
+  比通用 1200 保守值高；`sendTextViaAdapter` 末尾那句「长回复已分 N 条发送」在微信上
+  放不下就不加，不能让它把最后一段顶过上限。iLink 每个 context_token 约 10 次发送额度，
+  超长回答仍可能被平台拒（后续再做 outbox 暂存）。
+
+## QQ Markdown 与结构分段
+
+- **`Send` 优先 `msg_type=2` + `markdown.content`**；平台回 `40034090`（不支持 Markdown
+  消息模型）时才改成 `msg_type=0` 纯文本重发。其它错误不重试纯文本——那只会重复消耗
+  被动回复额度甚至触发内容审核。结论/按钮卡片仍走原来的 `qqCardBody`。
+- **QQ 的回答用 `splitMarkdownReply` 分段**：按行切并在每段之间**闭合/重开代码围栏**
+  （` ``` ` / `~~~` 按长度匹配），避免把一段代码切成两半；单行超长才退回硬切。普通平台
+  继续用 `splitReply`。
+- 注意每次 `Send` 尝试（含 Markdown→纯文本回退）都会消耗 `msg_seq`；QQ 的被动回复
+  预算（单聊 4 / 群聊 5）在 `applyQQPassive` 里统一记账。

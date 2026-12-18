@@ -1226,8 +1226,24 @@ func (qqAdapter) Send(ctx context.Context, b Bot, target SendTarget, text, reply
 		return out.ID, nil
 	}
 
-	body := qqMessageBody(text, replyTo, target.Kind)
-	id, err := send(body)
+	// 回复优先用 Markdown（msg_type=2）；平台对这个消息模型不开放时回退纯文本。
+	// 40034090 是 dsh-im 实测的「不支持 Markdown 消息模型」拒绝码；其它错误不重复
+	// 撞一次（会被当成内容违规或额度问题）。
+	sendText := func(content string) (string, map[string]any, error) {
+		body := qqMarkdownBody(content, replyTo, target.Kind)
+		id, err := send(body)
+		if err == nil {
+			return id, body, nil
+		}
+		if strings.Contains(err.Error(), "40034090") {
+			body = qqMessageBody(content, replyTo, target.Kind)
+			id, err = send(body)
+			return id, body, err
+		}
+		return "", body, err
+	}
+
+	id, body, err := sendText(text)
 	if err == nil {
 		return id, nil
 	}
@@ -1239,11 +1255,12 @@ func (qqAdapter) Send(ctx context.Context, b Bot, target SendTarget, text, reply
 	// 前两条我们**自己就能改**：超长再切一半、URL 剥掉重发。第三条改不了，
 	// 交给下面的日志。
 	if retryText, ok := qqSalvage(err, text); ok {
-		if id, retryErr := send(qqMessageBody(retryText, replyTo, target.Kind)); retryErr == nil {
+		if id, retryBody, retryErr := sendText(retryText); retryErr == nil {
 			return id, nil
 		} else {
 			// 第二次也失败：把**原始**错误交回去（那才是平台真正的原因）。
 			err = retryErr
+			body = retryBody
 		}
 	}
 
@@ -1338,6 +1355,17 @@ func qqActiveSendHint(err error) string {
 // 只会在群里静默发不出去（主动消息没有额度时平台回 4xx，而我们只写日志）。
 func qqMessageBody(text, replyTo, kind string) map[string]any {
 	body := map[string]any{"content": text, "msg_type": 0}
+	applyQQPassive(body, replyTo, kind)
+	return body
+}
+
+// qqMarkdownBody 拼 Markdown 发送体（msg_type=2）。QQ 客户端按 Markdown 渲染
+// 代码块 / 列表 / 粗体；平台不支持时 Send 会回退 qqMessageBody（纯文本）。
+func qqMarkdownBody(text, replyTo, kind string) map[string]any {
+	body := map[string]any{
+		"msg_type": 2,
+		"markdown": map[string]any{"content": text},
+	}
 	applyQQPassive(body, replyTo, kind)
 	return body
 }

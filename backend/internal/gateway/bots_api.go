@@ -57,6 +57,7 @@ type botAccessReq struct {
 	Mode         string   `json:"mode"`
 	AllowedUsers []string `json:"allowed_users"`
 	AllowedChats []string `json:"allowed_chats"`
+	GroupMode    string   `json:"group_mode"`
 	DenyCommands bool     `json:"deny_commands"`
 }
 
@@ -68,6 +69,7 @@ func botAccessOf(req *botAccessReq) bot.AccessPolicy {
 		Mode:         req.Mode,
 		AllowedUsers: req.AllowedUsers,
 		AllowedChats: req.AllowedChats,
+		GroupMode:    req.GroupMode,
 		DenyCommands: req.DenyCommands,
 	}
 }
@@ -77,6 +79,7 @@ func botAccessReqOf(p bot.AccessPolicy) *botAccessReq {
 		Mode:         p.Mode,
 		AllowedUsers: append([]string(nil), p.AllowedUsers...),
 		AllowedChats: append([]string(nil), p.AllowedChats...),
+		GroupMode:    p.GroupMode,
 		DenyCommands: p.DenyCommands,
 	}
 }

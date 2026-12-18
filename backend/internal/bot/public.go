@@ -46,7 +46,9 @@ type PublicAccess struct {
 	Mode         string   `json:"mode"`
 	AllowedUsers []string `json:"allowed_users"`
 	AllowedChats []string `json:"allowed_chats"`
-	DenyCommands bool     `json:"deny_commands"`
+	// GroupMode 是 mention（默认）或 all。
+	GroupMode    string `json:"group_mode"`
+	DenyCommands bool   `json:"deny_commands"`
 }
 
 // PublicDefaults 是机器人收到消息时新对话用的默认设置。
@@ -116,6 +118,7 @@ func (b Bot) Public() PublicBot {
 			Mode:         firstNonEmpty(b.Access.Mode, "open"),
 			AllowedUsers: append([]string{}, b.Access.AllowedUsers...),
 			AllowedChats: append([]string{}, b.Access.AllowedChats...),
+			GroupMode:    firstNonEmpty(b.Access.GroupMode, "mention"),
 			DenyCommands: b.Access.DenyCommands,
 		},
 	}

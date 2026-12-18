@@ -1265,6 +1265,114 @@ func sendILinkMedia(ctx context.Context, b Bot, to, contextToken string, data []
 	return clientID, nil
 }
 
+// ---------- 「正在输入」提示 ----------
+//
+// 微信 iLink 的流程：先 `ilink/bot/getconfig` 拿 typing_ticket（可缓存，但这里每次
+// 等待开始取一次，失败不重试），再 `ilink/bot/sendtyping` 发 status=1 并每 5 秒续期，
+// 回答发出前发 status=2 收尾。全程 best-effort：任何一步失败只记日志，绝不影响回答。
+
+var (
+	ilinkTypingKeepalive = 5 * time.Second
+	ilinkTypingTimeout   = 10 * time.Second
+)
+
+type ilinkConfigResp struct {
+	Ret          int    `json:"ret"`
+	Errmsg       string `json:"errmsg"`
+	TypingTicket string `json:"typing_ticket"`
+}
+
+type ilinkSimpleResp struct {
+	Ret    int    `json:"ret"`
+	Errmsg string `json:"errmsg"`
+}
+
+func ilinkTypingTicket(ctx context.Context, token, userID, contextToken string) (string, error) {
+	body := map[string]any{
+		"ilink_user_id": userID,
+		"base_info":     ilinkBase(),
+	}
+	if strings.TrimSpace(contextToken) != "" {
+		body["context_token"] = contextToken
+	}
+	var out ilinkConfigResp
+	if err := ilinkCall(ctx, ilinkHTTP, http.MethodPost, "ilink/bot/getconfig", token, body, &out); err != nil {
+		return "", err
+	}
+	if err := ilinkRetErr(out.Ret, out.Errmsg); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out.TypingTicket), nil
+}
+
+func ilinkSendTyping(ctx context.Context, token, userID, ticket string, status int) error {
+	var out ilinkSimpleResp
+	if err := ilinkCall(ctx, ilinkHTTP, http.MethodPost, "ilink/bot/sendtyping", token, map[string]any{
+		"ilink_user_id": userID,
+		"typing_ticket": ticket,
+		"status":        status,
+		"base_info":     ilinkBase(),
+	}, &out); err != nil {
+		return err
+	}
+	return ilinkRetErr(out.Ret, out.Errmsg)
+}
+
+// StartTyping 实现 TypingAdapter：等待模型回答期间显示「正在输入」。
+func (a ilinkAdapter) StartTyping(b Bot, chatID, replyToken string) func() {
+	token := ilinkToken(b)
+	user := strings.TrimSpace(chatID)
+	if token == "" || user == "" {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		cfgCtx, cfgCancel := context.WithTimeout(ctx, ilinkTypingTimeout)
+		ticket, err := ilinkTypingTicket(cfgCtx, token, user, replyToken)
+		cfgCancel()
+		if err != nil || ticket == "" {
+			if err != nil && ctx.Err() == nil {
+				log.Printf("微信输入状态取票失败（%s）: %v", b.Label, err)
+			}
+			return
+		}
+		sendCtx, sendCancel := context.WithTimeout(ctx, ilinkTypingTimeout)
+		err = ilinkSendTyping(sendCtx, token, user, ticket, 1)
+		sendCancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				// 启动请求飞在路上时就被 stop 了：服务端可能已经收到 status=1，
+				// 补一条 status=2，别让「正在输入」永远挂着。
+				stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = ilinkSendTyping(stopCtx, token, user, ticket, 2)
+				stopCancel()
+				return
+			}
+			log.Printf("微信输入状态发送失败（%s）: %v", b.Label, err)
+			return
+		}
+		ticker := time.NewTicker(ilinkTypingKeepalive)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = ilinkSendTyping(stopCtx, token, user, ticket, 2)
+				stopCancel()
+				return
+			case <-ticker.C:
+				tickCtx, tickCancel := context.WithTimeout(ctx, ilinkTypingTimeout)
+				if err := ilinkSendTyping(tickCtx, token, user, ticket, 1); err != nil && ctx.Err() == nil {
+					log.Printf("微信输入状态续期失败（%s）: %v", b.Label, err)
+				}
+				tickCancel()
+			}
+		}
+	}()
+	var once sync.Once
+	return func() { once.Do(cancel) }
+}
+
 // ilinkUploadToCDN 把密文 POST 到 CDN，返回响应头里的 x-encrypted-param（下载凭证）。
 func ilinkUploadToCDN(ctx context.Context, uploadURL string, cipher []byte) (string, error) {
 	resp, err := doRetry(ctx, ilinkHTTP, func(ctx context.Context) (*http.Request, error) {

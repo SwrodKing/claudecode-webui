@@ -182,6 +182,26 @@ func ReactionAdapterFor(platform string) (ReactionAdapter, bool) {
 	return ra, ok
 }
 
+// TypingAdapter 是额外支持「正在输入」提示的平台适配器（目前是微信 iLink）。
+//
+// StartTyping 启动一个后台保活协程（取 typing_ticket → status=1 → 定时续期），
+// 返回的 stop 可重复调用：取消保活并尽力发 status=2。所有失败只记日志，绝不阻塞
+// 回答链路，也不要把「打字提示失败」变成「机器人不回消息」。
+type TypingAdapter interface {
+	Adapter
+	StartTyping(b Bot, chatID, replyToken string) (stop func())
+}
+
+// TypingAdapterFor 返回支持「正在输入」提示的平台适配器。
+func TypingAdapterFor(platform string) (TypingAdapter, bool) {
+	a, ok := AdapterFor(platform)
+	if !ok {
+		return nil, false
+	}
+	ta, ok := a.(TypingAdapter)
+	return ta, ok
+}
+
 // ActionAdapter 是**额外**支持卡片按钮的平台适配器（目前只有飞书）。
 //
 // 做成可选接口而不是往 Adapter 里加方法：钉钉与 QQ 的卡片按钮要么不支持、

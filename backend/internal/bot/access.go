@@ -30,6 +30,14 @@ const (
 	MaxAccessIDLen   = 128
 )
 
+// GroupMode 群聊触发方式。
+const (
+	// GroupModeMention（默认，空串同上）：群里必须 @ 机器人或回复机器人消息。
+	GroupModeMention = ""
+	// GroupModeAll：群里所有消息都触发（Telegram 需关闭隐私模式或设为管理员）。
+	GroupModeAll = "all"
+)
+
 // AccessPolicy 是一条机器人的访问控制配置。
 type AccessPolicy struct {
 	// Mode 是访问模式：空（open）或 allowlist。
@@ -38,6 +46,9 @@ type AccessPolicy struct {
 	AllowedUsers []string `json:"allowed_users,omitempty"`
 	// AllowedChats 是允许的聊天 id（群聊 / 单聊）。
 	AllowedChats []string `json:"allowed_chats,omitempty"`
+	// GroupMode 是群聊触发方式：空/mention（默认）只在 @ 或回复机器人时响应；
+	// all 响应群里所有消息。目前由 Telegram 适配器执行。
+	GroupMode string `json:"group_mode,omitempty"`
 	// DenyCommands 关闭聊天命令（/stop /help /new /status）。
 	//
 	// 用否定字段是为了向后兼容：旧客户端 / 脚本不带 access 时零值 = 允许命令，
@@ -53,6 +64,14 @@ func normalizeAccess(p AccessPolicy) (AccessPolicy, error) {
 	}
 	if p.Mode != AccessModeOpen && p.Mode != AccessModeAllowlist {
 		return AccessPolicy{}, fmt.Errorf("bot: 不支持的访问模式 %q", p.Mode)
+	}
+	p.GroupMode = strings.ToLower(strings.TrimSpace(p.GroupMode))
+	switch p.GroupMode {
+	case "", "mention":
+		p.GroupMode = GroupModeMention
+	case GroupModeAll:
+	default:
+		return AccessPolicy{}, fmt.Errorf("bot: 不支持的群聊触发方式 %q", p.GroupMode)
 	}
 	var err error
 	if p.AllowedUsers, err = cleanAccessIDs("允许的用户", p.AllowedUsers); err != nil {
@@ -71,6 +90,9 @@ func sanitizeAccess(p AccessPolicy) AccessPolicy {
 	p.Mode = strings.ToLower(strings.TrimSpace(p.Mode))
 	if p.Mode != AccessModeAllowlist {
 		p.Mode = AccessModeOpen
+	}
+	if strings.ToLower(strings.TrimSpace(p.GroupMode)) != GroupModeAll {
+		p.GroupMode = GroupModeMention
 	}
 	p.AllowedUsers = trimAccessIDs(p.AllowedUsers)
 	p.AllowedChats = trimAccessIDs(p.AllowedChats)
@@ -127,13 +149,25 @@ func accessAllows(p AccessPolicy, chatID, senderID string) bool {
 	}
 	chatID = strings.TrimSpace(chatID)
 	senderID = strings.TrimSpace(senderID)
-	if len(p.AllowedChats) > 0 && !accessContains(p.AllowedChats, chatID) {
+	if len(p.AllowedChats) > 0 && !accessChatContains(p.AllowedChats, chatID) {
 		return false
 	}
 	if len(p.AllowedUsers) > 0 && !accessContains(p.AllowedUsers, senderID) {
 		return false
 	}
 	return true
+}
+
+// accessChatContains 匹配聊天白名单：Telegram 话题群的绑定键是 `chatID:threadID`，
+// 白名单里写群 id 时应当覆盖它下面的所有话题。
+func accessChatContains(list []string, chatID string) bool {
+	if accessContains(list, chatID) {
+		return true
+	}
+	if i := strings.LastIndexByte(chatID, ':'); i > 0 {
+		return accessContains(list, chatID[:i])
+	}
+	return false
 }
 
 func accessContains(list []string, id string) bool {
