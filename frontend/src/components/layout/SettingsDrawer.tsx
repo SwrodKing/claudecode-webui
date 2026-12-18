@@ -244,18 +244,18 @@ export function AboutSettings() {
             {t(" — 界面交互、消息模型与子代理设计的参考", " — reference for the UI, message model and subagent design")}
           </li>
           <li>
-            <span className="font-medium text-ink">dsh-better-sidebar</span>
+            <span className="font-medium text-ink">omdsh-dev/DSH-better-sidebar</span>
             {t(" — 右侧栏 Git 面板的交互与命令安全思路", " — the Git panel's interaction and command-safety rules")}
           </li>
           <li>
-            <span className="font-medium text-ink">dsh-free-search</span>
+            <span className="font-medium text-ink">DDDMUC/dsh-free-search</span>
             {t(
               " — 免费搜索引擎与网页抓取的实现参考",
               " — reference for the free search engines and the web-fetch rules",
             )}
           </li>
           <li>
-            <span className="font-medium text-ink">dsh-im</span>
+            <span className="font-medium text-ink">xmanrui/dsh-im</span>
             {t(
               " — IM 机器人连接器与状态表情等交互的参考",
               " — reference for the IM bot connectors and status-reaction interactions",
