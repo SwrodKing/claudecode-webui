@@ -25,6 +25,49 @@
   AppID / 密钥。`larkAccessToken` 的缓存键带上域名，否则同一个 AppID 在两个租户下
   会串用对方的 token。
 
+## 飞书回答：卡片回复 + 流式原地更新（对齐 dsh）
+
+- **普通回答发 `interactive` 卡片（Card JSON 2.0），不走 `post` / `text`**：
+  `{schema:"2.0", config:{update_multi:true}, body:{elements:[{tag:"markdown", element_id, content, text_align:"left"}]}}`。
+  正文交给 2.0 的 `markdown` 组件，标题 / 列表 / 代码块 / 表格按 CommonMark + GFM 渲染。
+  **审批卡片仍是 1.0**（`larkCardOf` 的 `lark_md` + `action` 按钮，回调已验证），两者不要合并改。
+  实现见 `larkReplyCardOf` / `SendReplyCard` / `UpdateReplyCard` / `DeleteReplyCard`。
+- **流式更新走 `PATCH /im/v1/messages/{message_id}`，不建 CardKit 实体、也不开
+  `streaming_mode`**（dsh 实测结论）：CardKit 有十分钟过期窗口、会拒绝对卡片的回调更新、
+  卡片不可转发；普通 interactive 消息单条可编辑次数没有硬上限（dsh 实测 400 次未拒），
+  只受**单条消息 5 QPS** 限制。`config.update_multi: true` 仍是 PATCH 的前提，漏了会被拒。
+- **节奏照 dsh 的 stream scheduler**：首条卡片延迟 **800ms**（短回答直接只发终稿，不发半截卡），
+  之后每 **300ms** 最多一次 PATCH（低于 5 QPS）。节奏常量在 `bot/stream.go` 是变量（测试可调小），
+  别改成写死的 `time.Sleep`；轮末 `close` 必须能打断首条延迟 / 节流等待，立刻发终稿。
+  **同一条卡片的所有网络请求必须串行**：`runReplyStream` 是唯一网络出口，按
+  open → update* → close 顺序跑；`OnSessionStream` 只更新 `latest` 并唤醒 worker，
+  绝不能在事件回调里等 HTTP（会拖慢会话读循环）。
+- **正文来源是实时帧的「当前完整快照」**（`gateway/bots_stream.go` 的 `ObserveBotStream`）：
+  只在**有待回复的飞书聊天**（`Supervisor.WantsStream`）时解析，其它平台 / 未绑定对话不解析。
+  `stream_event` 的 `text_delta` 拼当前消息，完整 `assistant` 帧到达时用它校正并收尾同一条
+  消息（不能追加，否则同一段话拼两遍）；多条 assistant 消息之间按 `history.LoadAnswerAfter`
+  同一口径用空行拼接。子代理（`parent_tool_use_id` 非空）、合成空回复 `No response requested.`、
+  本地命令回执都不进卡片。主循环的 `KindCLI` 回调里调用（与 `ObserveCLIFrame` 并列），
+  `result` / 会话关闭 / `/clear` 时清掉累计。
+- **轮末终稿以转录为准**（`OnSessionTurnEnd` → `finishReply`）：最终答案仍从转录读（含出站
+  图片解析、正文摘空），交给 worker 做最后一次 PATCH；终稿与最后一次中间更新相同则跳过 PATCH。
+  转录读不到但已经流式发过部分内容时，用最后一帧快照收尾，别让卡片永远像还在写。
+  纯图片回复终稿正文被摘空时用占位句（「图片见下」），不能把空 markdown 送进卡片。
+- **失败兜底分三层，缺一不可**：
+  1. 首条卡片发不出去 / 没走过流式：回退既有的 `Send`（post / 文本分段）路径，别丢答案；
+  2. 中间 PATCH 连续失败 3 次（`streamMaxFailures`）就暂停中间更新，终稿仍会再试一次；
+  3. 终稿 PATCH 被平台拒绝（如 `230075` 编辑窗口关闭 / 租户策略）：**先撤回已发出的卡片
+     （`DELETE /im/v1/messages/{id}`），再发一张终稿卡片**（dsh 的 recall-and-resend）——
+     只撤回不重发会丢答案，只重发不撤回会留半截回答。
+  回归：`TestLarkStreamingReplyUpdatesCardInPlace`、`TestLarkStreamingShortTurnSendsSingleFinalCard`、
+  `TestLarkCardFailureFallsBackToText`、`TestLarkStreamUpdateFailureRecallsAndResendsFinal`。
+- **卡片上限仍是 30KB JSON**（dsh 的 `limit.payload.bytes`）：超长时按**最终 JSON 的字节数**
+  截断（转义后比原文字节多，不能拿原文长度估），保住 UTF-8 边界并补「完整回答见 Web 端」。
+  流式中间态还要**补齐未闭合的代码围栏**（否则后面的字都渲染成代码块）；编码用
+  `SetEscapeHTML(false)`，否则 Go 把 `<`/`>` 写成 `\u003c` 会让体积估算失真。
+  回归：`TestLarkReplyCardOf`、`TestLarkReplyCardClosesOpenFence`、`TestLarkReplyCardTruncates`。
+
+
 ## 审批：IM 侧只有单聊能点按钮
 
 - **三个平台的能力差得很远，别假设「都是聊天软件所以都能发卡片」**：

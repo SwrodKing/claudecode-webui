@@ -178,6 +178,33 @@ func ActionAdapterFor(platform string) (ActionAdapter, bool) {
 	return aa, ok
 }
 
+// CardReplyAdapter 是支持「回答用卡片发 + 流式就地更新」的平台适配器（目前只有飞书）。
+//
+// 与 ActionAdapter 同一思路做成可选接口：没有实现它的平台继续走 Send（文字 /
+// 富文本），supervisor 那边也就不会为它建流式状态。
+type CardReplyAdapter interface {
+	Adapter
+	// SendReplyCard 发一张回答卡片（整段 markdown），返回平台消息 id。
+	//
+	// replyTo 与 Send 同义：非空走回复路由，空则新建一条。
+	SendReplyCard(ctx context.Context, bot Bot, target SendTarget, text, replyTo string) (string, error)
+	// UpdateReplyCard 就地替换同一条卡片的内容（流式输出用）。
+	UpdateReplyCard(ctx context.Context, bot Bot, target SendTarget, messageID, text string) error
+	// DeleteReplyCard 撤回一条回答卡片，给「编辑被拒 / 最终更新失败」时的
+	// 撤回并重发兜底（对齐 dsh 的 recall-and-resend）。失败不致命。
+	DeleteReplyCard(ctx context.Context, bot Bot, target SendTarget, messageID string) error
+}
+
+// CardReplyAdapterFor 返回支持卡片回答的平台适配器。
+func CardReplyAdapterFor(platform string) (CardReplyAdapter, bool) {
+	a, ok := AdapterFor(platform)
+	if !ok {
+		return nil, false
+	}
+	ca, ok := a.(CardReplyAdapter)
+	return ca, ok
+}
+
 // Adapter 是一个平台连接。
 type Adapter interface {
 	// Run 建立长连接并阻塞到断开。onMsg 收到一条需要处理的消息；onState 报连线状态

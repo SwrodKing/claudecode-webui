@@ -965,25 +965,39 @@ func (larkAdapter) send(ctx context.Context, b Bot, target SendTarget, msgType s
 		return "", err
 	}
 	// content 在飞书这边是**一段 JSON 字符串**，不是嵌套对象。
-	raw, err := json.Marshal(content)
+	// 用不转义 HTML 的编码：卡片 JSON 的大小按解析后的 content 计数，Go 默认把
+	// `<`/`>` 写成 `\u003c` 会把体积算大、也会让截断判断失真（见 larkReplyCardOf）。
+	raw, err := marshalLarkContent(content)
 	if err != nil {
 		return "", err
 	}
 	body := map[string]any{"msg_type": msgType, "content": string(raw)}
 	base := larkBase(larkDomain(b))
-	url := base + "/open-apis/im/v1/messages?receive_id_type=chat_id"
+	endpoint := base + "/open-apis/im/v1/messages?receive_id_type=chat_id"
 	if replyTo != "" {
-		url = base + "/open-apis/im/v1/messages/" + replyTo + "/reply"
+		endpoint = base + "/open-apis/im/v1/messages/" + url.PathEscape(replyTo) + "/reply"
 	} else {
 		body["receive_id"] = target.ChatID
 	}
 	var out struct {
 		MessageID string `json:"message_id"`
 	}
-	if err := larkCall(ctx, http.MethodPost, url, token, body, &out); err != nil {
+	if err := larkCall(ctx, http.MethodPost, endpoint, token, body, &out); err != nil {
 		return "", err
 	}
 	return out.MessageID, nil
+}
+
+// marshalLarkContent 把要塞进 content 字符串的 JSON 编码出来，等价于 JS 的
+// JSON.stringify（不把 `<`、`>`、`&` 转成 \u003c）：飞书按这份字符串算卡片体积。
+func marshalLarkContent(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 // larkPostContent 把一段 markdown 拆成富文本段落。
@@ -1160,6 +1174,171 @@ func larkImageExt(mediaType string) string {
 	return ".png"
 }
 
+// --- 回答卡片（流式） ---------------------------------------------------------
+//
+// 对齐 dsh 的 card 模式：普通回答发成 **interactive 卡片（Card JSON 2.0）**，
+// 正文是一个 `markdown` 组件；流式阶段用 `PATCH /im/v1/messages/{message_id}`
+// 把整张卡片就地替换，不建 CardKit 实体、也不开 platform streaming_mode。
+//
+// 为什么**不走 CardKit**（dsh 的 bot.ts 注释里实测过）：CardKit streaming 有十分钟
+// 过期窗口、会拒绝对卡片的回调更新、卡片还不可转发；而普通 interactive 卡片
+// 单条消息可编辑次数没有硬上限（实测 400 次未被拒），只受每条消息 5 QPS 限制，
+// supervisor 的 300ms 节流正好低于它。
+//
+// 为什么是 **2.0 的 markdown 组件**而不是 1.0 的 `lark_md`：标题 / 列表 / 代码块 /
+// 表格都由平台按 CommonMark + GFM 渲染，和 dsh 的卡片同一种写法。审批卡片仍走
+// 1.0（`larkCardOf`，按钮回调已验证），两者不要互相改。
+
+// larkReplyElementID 是回答卡片里那个 markdown 组件的稳定 id（dsh 的
+// `cardElementId` 同一规则：`e` + base32(sha1("reply"))[0..15]）。
+// 每次 PATCH 都发整张卡片，但稳定 id 让平台把它当成同一个元素更新。
+const larkReplyElementID = "euxp5dyvbkqj4eoo"
+
+// larkReplyCardMaxBytes 是单张卡片 JSON 的上限（dsh 的 `limit.payload.bytes`）。
+// 平台按 JSON 编码后的字节算，超过直接拒绝整条消息（300305 / 230025）。
+const larkReplyCardMaxBytes = 30_000
+
+// larkReplyCardTruncatedNote 是截断处的说明：回答超长时要让人知道去哪儿看全文。
+const larkReplyCardTruncatedNote = "\n\n…（内容过长，已截断，完整回答见 Web 端）"
+
+// larkReplyCardOf 把一段 markdown 包成 Card JSON 2.0（`update_multi: true` 是
+// PATCH 的前提）。超长按最终 JSON 的字节数截断，不会把整条消息送成平台拒收。
+func larkReplyCardOf(text string) map[string]any {
+	return larkReplyCardWithText(fitLarkReplyCardText(text))
+}
+
+func larkReplyCardWithText(text string) map[string]any {
+	return map[string]any{
+		"schema": "2.0",
+		"config": map[string]any{"update_multi": true},
+		"body": map[string]any{
+			"elements": []any{
+				map[string]any{
+					"tag":        "markdown",
+					"element_id": larkReplyElementID,
+					"content":    text,
+					"text_align": "left",
+				},
+			},
+		},
+	}
+}
+
+// fitLarkReplyCardText 把正文压进 30KB 的卡片 JSON 预算里：
+//   - 先补齐未闭合的代码围栏（流式中间态经常停在 ``` 里，不闭上的话后面的字
+//     会被平台当成代码块）；
+//   - 超限时按 rune 二分，每次都把「截断后的前缀」重新闭围栏再拼说明，实际量
+//     JSON 字节数——`"` / 换行 / 反斜杠转义之后会比原文字节多，不能拿原文字节估。
+func fitLarkReplyCardText(text string) string {
+	text = closeLarkOpenFence(text)
+	if larkReplyCardBytes(text) <= larkReplyCardMaxBytes {
+		return text
+	}
+	runes := []rune(text)
+	lo, hi := 0, len(runes)
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		candidate := closeLarkOpenFence(string(runes[:mid])) + larkReplyCardTruncatedNote
+		if larkReplyCardBytes(candidate) <= larkReplyCardMaxBytes {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return closeLarkOpenFence(string(runes[:lo])) + larkReplyCardTruncatedNote
+}
+
+func larkReplyCardBytes(text string) int {
+	raw, err := marshalLarkContent(larkReplyCardWithText(text))
+	if err != nil {
+		return larkReplyCardMaxBytes + 1
+	}
+	return len(raw)
+}
+
+// closeLarkOpenFence 在正文里的代码围栏未闭合时补一个结束围栏。
+//
+// 只认行首（最多三个空格缩进）的 ``` / ~~~，结束围栏要求至少同字符、同长度，
+// 尾部只能有空白——与 CommonMark 的规则一致，避免把行内反引号误当成围栏。
+func closeLarkOpenFence(text string) string {
+	var open byte
+	openLen := 0
+	for _, line := range strings.Split(text, "\n") {
+		rest := line
+		indent := 0
+		for indent < len(rest) && rest[indent] == ' ' {
+			indent++
+		}
+		if indent > 3 {
+			continue
+		}
+		trimmed := rest[indent:]
+		if open == 0 {
+			if len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
+				continue
+			}
+			ch := trimmed[0]
+			n := 0
+			for n < len(trimmed) && trimmed[n] == ch {
+				n++
+			}
+			if n >= 3 {
+				open, openLen = ch, n
+			}
+			continue
+		}
+		if len(trimmed) < openLen || trimmed[0] != open {
+			continue
+		}
+		n := 0
+		for n < len(trimmed) && trimmed[n] == open {
+			n++
+		}
+		if n >= openLen && strings.TrimSpace(trimmed[n:]) == "" {
+			open, openLen = 0, 0
+		}
+	}
+	if open == 0 {
+		return text
+	}
+	return text + "\n" + strings.Repeat(string(open), openLen)
+}
+
+// SendReplyCard 实现 CardReplyAdapter：回答发成 interactive 卡片。
+func (a larkAdapter) SendReplyCard(ctx context.Context, b Bot, target SendTarget, text, replyTo string) (string, error) {
+	return a.send(ctx, b, target, "interactive", larkReplyCardOf(text), replyTo)
+}
+
+// UpdateReplyCard 实现 CardReplyAdapter：PATCH 同一条消息的卡片内容。
+func (a larkAdapter) UpdateReplyCard(ctx context.Context, b Bot, _ SendTarget, messageID, text string) error {
+	if messageID == "" {
+		return fmt.Errorf("bot/lark: 缺少要更新的消息 id")
+	}
+	token, err := larkAccessToken(ctx, b)
+	if err != nil {
+		return err
+	}
+	raw, err := marshalLarkContent(larkReplyCardOf(text))
+	if err != nil {
+		return err
+	}
+	endpoint := larkBase(larkDomain(b)) + "/open-apis/im/v1/messages/" + url.PathEscape(messageID)
+	return larkCall(ctx, http.MethodPatch, endpoint, token, map[string]any{"content": string(raw)}, nil)
+}
+
+// DeleteReplyCard 实现 CardReplyAdapter：撤回一条回答卡片（撤回并重发的兜底）。
+func (a larkAdapter) DeleteReplyCard(ctx context.Context, b Bot, _ SendTarget, messageID string) error {
+	if messageID == "" {
+		return nil
+	}
+	token, err := larkAccessToken(ctx, b)
+	if err != nil {
+		return err
+	}
+	endpoint := larkBase(larkDomain(b)) + "/open-apis/im/v1/messages/" + url.PathEscape(messageID)
+	return larkCall(ctx, http.MethodDelete, endpoint, token, nil, nil)
+}
+
 // --- 审批卡片 ----------------------------------------------------------------
 
 // SendCard 发一张审批卡，返回平台消息 id（之后 UpdateCard 要用）。
@@ -1179,12 +1358,12 @@ func (a larkAdapter) UpdateCard(ctx context.Context, b Bot, target SendTarget, m
 	if err != nil {
 		return err
 	}
-	raw, err := json.Marshal(larkCardOf(card))
+	raw, err := marshalLarkContent(larkCardOf(card))
 	if err != nil {
 		return err
 	}
-	url := larkBase(larkDomain(b)) + "/open-apis/im/v1/messages/" + messageID
-	return larkCall(ctx, http.MethodPatch, url, token, map[string]any{"content": string(raw)}, nil)
+	endpoint := larkBase(larkDomain(b)) + "/open-apis/im/v1/messages/" + url.PathEscape(messageID)
+	return larkCall(ctx, http.MethodPatch, endpoint, token, map[string]any{"content": string(raw)}, nil)
 }
 
 // larkCardOf 拼一张卡片（card 1.0 的 div / lark_md + action 按钮）。

@@ -239,6 +239,11 @@ type Server struct {
 	botTurnEndMu sync.Mutex
 	botTurnEnds  []func(sessionID string)
 
+	// botStreamMu/botStreams 是每条会话当前这一轮的流式正文累计（见 bots_stream.go）。
+	// 只给绑定了飞书聊天、且这一轮有挂起回复的会话建条目；轮末 / 关闭 / `/clear` 清掉。
+	botStreamMu sync.Mutex
+	botStreams  map[string]*botStreamTracker
+
 	// statsMu/decodeStats 是 host 侧 decode 统计的内存态（见 session_stats.go）。
 	// key 是会话当前 id；`/clear` 换 id 时由 NoteSessionReplaced 迁走。
 	statsMu     sync.Mutex
@@ -247,7 +252,7 @@ type Server struct {
 	// usageMu/usageStates 是 host 侧用量投影的内存态（见 usage_state.go）：
 	// 只从已结算的请求推进，落盘到对话元数据的 usage 字段并推 conversation.usage。
 	usageStateMu sync.Mutex
-	usageStates map[string]*usageTracker
+	usageStates  map[string]*usageTracker
 
 	// tcp 是直连 TCP 端口的监听状态：端口来自设置，保存后可运行期换端口。
 	tcp tcpState

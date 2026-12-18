@@ -342,6 +342,9 @@ func main() {
 			// 轮末改动卡的文件工具捕获：assistant 帧里带 tool_use 时先把目标文件
 			// 复制下来，作为「改前」内容（见 gateway/turn_capture.go）。
 			srv.ObserveTurnFrame(sid, ev.CLIType, ev.Data)
+			// 飞书回答卡片的流式正文：把实时增量折成当前完整答案喂给 bot.Supervisor
+			// （见 gateway/bots_stream.go 与 bot/stream.go）。
+			srv.ObserveBotStream(sid, ev.CLIType, ev.Data)
 		}
 		h.Broadcast(sid, gateway.WireEvent{Kind: ev.Kind, SID: sid, Data: ev.Data, Seq: ev.Seq})
 		if srv == nil {

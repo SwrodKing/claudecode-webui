@@ -160,6 +160,9 @@ type Supervisor struct {
 	running map[string]bool
 	// replyFns 是「某条会话轮末要回哪儿」：按会话 id 记一条待回复。
 	replyFns map[string]pendingReply
+	// streams 是正在流式输出中的回答卡片（键是会话 id）：只有实现了
+	// CardReplyAdapter 的平台会在这里出现，轮末由 finishReply 收尾并摘除。
+	streams map[string]*replyStream
 	// cards 是「我们发出去的审批卡片」：键是 **request_id**，不是会话 id。
 	//
 	// 一轮里可能同时挂起好几条审批（两个 Bash 并行），按会话 id 记的话后一张会
@@ -348,6 +351,7 @@ func NewSupervisor(store *Store, deliver Deliverer, historyDir string, logger *l
 		running:  map[string]bool{},
 		refs:     map[string]*runRef{},
 		replyFns: map[string]pendingReply{},
+		streams:  map[string]*replyStream{},
 		cards:    map[string]pendingCard{},
 		inbox:    map[string]*inboxQueue{},
 	}
@@ -374,20 +378,57 @@ func (s *Supervisor) OnSessionTurnEnd(sessionID string) {
 	if ok {
 		delete(s.replyFns, sessionID)
 	}
+	st := s.streams[sessionID]
+	if st != nil {
+		delete(s.streams, sessionID)
+	}
 	s.mu.Unlock()
 	if !ok {
+		if st != nil {
+			// 理论上不该出现（流式状态总是伴随待回复记录）：别把 worker 留在 goroutine 里。
+			st.close("")
+		}
 		return
 	}
 	text, err := s.answerOf(sessionID, pr.since)
 	if err != nil {
-		if !errors.Is(err, history.ErrNoAnswer) && !errors.Is(err, history.ErrTranscriptNotFound) {
-			s.log.Printf("机器人读取答案失败（%s）: %v", sessionID, err)
+		if st != nil {
+			// 流式阶段已经发出过部分内容（例如被中断 / 上游出错、转录里没有完整答案）：
+			// 用最后一帧快照收尾，别让聊天里的卡片永远看起来停在半截。
+			text = st.snapshot()
+			if strings.TrimSpace(text) != "" {
+				err = nil
+			}
 		}
+		if err != nil {
+			if !errors.Is(err, history.ErrNoAnswer) && !errors.Is(err, history.ErrTranscriptNotFound) {
+				s.log.Printf("机器人读取答案失败（%s）: %v", sessionID, err)
+			}
+			if st != nil {
+				st.close("")
+			}
+			return
+		}
+	}
+	if st != nil {
+		go s.finishReply(pr, st, text)
 		return
 	}
 	go s.sendReply(pr, text)
 }
 
+// resolveOutboundMedia 解析回答里内嵌的工作区图片（只有支持出站媒体的平台才调）。
+func (s *Supervisor) resolveOutboundMedia(pr pendingReply, text string) (sendText string, media []OutboundMedia, mediaAdapter MediaAdapter, canSendMedia bool) {
+	sendText = text
+	mediaAdapter, canSendMedia = MediaAdapterFor(pr.bot.Platform)
+	if canSendMedia && s.resolveMedia != nil && pr.conversationID != "" {
+		sendText, media = s.resolveMedia(pr.conversationID, text)
+	}
+	return sendText, media, mediaAdapter, canSendMedia
+}
+
+// sendReply 是「这一轮没有走过流式」时的普通回复：飞书优先发卡片（卡片回复），
+// 卡片发不出去才退回既有的分段富文本 / 文本路径；其它平台保持原样。
 func (s *Supervisor) sendReply(pr pendingReply, text string) {
 	a, ok := AdapterFor(pr.bot.Platform)
 	if !ok {
@@ -396,6 +437,70 @@ func (s *Supervisor) sendReply(pr pendingReply, text string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
+	target := SendTarget{ChatID: pr.chatID, Kind: pr.kind, UserID: pr.userID}
+	// 回复凭据：微信要 context_token（replyToken），QQ / 飞书要 msg_id（msgID）。
+	// 两者都从 pendingReply 传，Send 的实现各取所需。
+	replyTo := pr.msgID
+	if pr.replyToken != "" {
+		replyTo = pr.replyToken
+	}
+	sendText, media, mediaAdapter, canSendMedia := s.resolveOutboundMedia(pr, text)
+	if strings.TrimSpace(sendText) != "" {
+		sent := false
+		if ca, ok := CardReplyAdapterFor(pr.bot.Platform); ok {
+			if _, err := ca.SendReplyCard(ctx, pr.bot, target, sendText, replyTo); err != nil {
+				s.log.Printf("机器人发送卡片回复失败（%s），回退为富文本: %v", pr.bot.Label, err)
+			} else {
+				sent = true
+			}
+		}
+		if !sent {
+			s.sendTextViaAdapter(ctx, a, pr, target, sendText, replyTo)
+		}
+	}
+	s.sendReplyMedia(ctx, a, pr, target, replyTo, media, mediaAdapter, canSendMedia)
+}
+
+// finishReply 是「走过流式」的轮末收尾：把最终答案交给 worker 发最后一张卡片
+// （或回退普通发送），随后再发出站图片。worker 交出的终稿与中间更新严格串行。
+func (s *Supervisor) finishReply(pr pendingReply, st *replyStream, text string) {
+	a, ok := AdapterFor(pr.bot.Platform)
+	if !ok {
+		st.close("")
+		<-st.done
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	target := SendTarget{ChatID: pr.chatID, Kind: pr.kind, UserID: pr.userID}
+	replyTo := pr.msgID
+	if pr.replyToken != "" {
+		replyTo = pr.replyToken
+	}
+	sendText, media, mediaAdapter, canSendMedia := s.resolveOutboundMedia(pr, text)
+	cardText := sendText
+	if strings.TrimSpace(cardText) == "" && len(media) > 0 {
+		// 纯图片回复：流式阶段可能已经把图片 markdown 推到卡片上了，终稿把正文
+		// 摘空后不能留一张空卡片，给一句占位。
+		cardText = "（图片见下）"
+	}
+	st.close(cardText)
+	<-st.done
+	_, finalSent, failed, err := st.result()
+	if failed || !finalSent {
+		if err != nil {
+			s.log.Printf("机器人流式卡片发送失败（%s），回退为普通回复: %v", pr.bot.Label, err)
+		}
+		if strings.TrimSpace(sendText) != "" {
+			s.sendTextViaAdapter(ctx, a, pr, target, sendText, replyTo)
+		}
+	}
+	s.sendReplyMedia(ctx, a, pr, target, replyTo, media, mediaAdapter, canSendMedia)
+}
+
+// sendTextViaAdapter 把正文按保守长度切段后逐段 Send（非卡片路径 / 卡片失败兜底）。
+func (s *Supervisor) sendTextViaAdapter(ctx context.Context, a Adapter, pr pendingReply, target SendTarget, sendText, replyTo string) bool {
 	// **先按保守长度切分，别等平台拒**。
 	//
 	// QQ 的 `40054007 消息长度超限` 上限**官方没有公布**，而且实测不是按字数
@@ -404,35 +509,22 @@ func (s *Supervisor) sendReply(pr pendingReply, text string) {
 	//  1. 超长就先切段（`splitReply`），每段都发得出去；
 	//  2. 万一还是被拒成 40054007 / 40054010，由 `qqAdapter.Send` 内部再拆/清洗。
 	// 切段要受被动回复次数约束（群聊 5 次 / 单聊 4 次），超出部分提示去 Web 端。
-	target := SendTarget{ChatID: pr.chatID, Kind: pr.kind, UserID: pr.userID}
-	// 回复凭据：微信要 context_token（replyToken），QQ / 飞书要 msg_id（msgID）。
-	// 两者都从 pendingReply 传，Send 的实现各取所需。
-	replyTo := pr.msgID
-	if pr.replyToken != "" {
-		replyTo = pr.replyToken
-	}
-	// 支持的平台先让网关把回答里内嵌的工作区图片解析出来：有效图片从正文里摘掉、
-	// 作为真正的图片消息发出去（IM 不会渲染本地 Markdown 路径）。不支持的平台
-	// 保持原样只发文本。
-	sendText := text
-	var media []OutboundMedia
-	mediaAdapter, canSendMedia := MediaAdapterFor(pr.bot.Platform)
-	if canSendMedia && s.resolveMedia != nil && pr.conversationID != "" {
-		sendText, media = s.resolveMedia(pr.conversationID, text)
-	}
-	if strings.TrimSpace(sendText) != "" {
-		parts := splitReply(sendText, replyMax)
-		for i, part := range parts {
-			// 最后一段才补「已截断」的说明，中间段原样发。
-			if i == len(parts)-1 && len(parts) > 1 {
-				part = part + fmt.Sprintf("\n\n…（长回复已分 %d 条发送）", len(parts))
-			}
-			if _, err := a.Send(ctx, pr.bot, target, part, replyTo); err != nil {
-				s.log.Printf("机器人回复失败（%s，第 %d/%d 段）: %v", pr.bot.Label, i+1, len(parts), err)
-				return
-			}
+	parts := splitReply(sendText, replyMax)
+	for i, part := range parts {
+		// 最后一段才补「已截断」的说明，中间段原样发。
+		if i == len(parts)-1 && len(parts) > 1 {
+			part = part + fmt.Sprintf("\n\n…（长回复已分 %d 条发送）", len(parts))
+		}
+		if _, err := a.Send(ctx, pr.bot, target, part, replyTo); err != nil {
+			s.log.Printf("机器人回复失败（%s，第 %d/%d 段）: %v", pr.bot.Label, i+1, len(parts), err)
+			return false
 		}
 	}
+	return true
+}
+
+// sendReplyMedia 把回答里带出来的图片逐张发出去；全部失败时补一句提示。
+func (s *Supervisor) sendReplyMedia(ctx context.Context, a Adapter, pr pendingReply, target SendTarget, replyTo string, media []OutboundMedia, mediaAdapter MediaAdapter, canSendMedia bool) {
 	if !canSendMedia || len(media) == 0 {
 		return
 	}
@@ -528,9 +620,17 @@ func (s *Supervisor) Stop() {
 	s.cancel = map[string]context.CancelFunc{}
 	s.running = map[string]bool{}
 	s.refs = map[string]*runRef{}
+	streams := make([]*replyStream, 0, len(s.streams))
+	for _, st := range s.streams {
+		streams = append(streams, st)
+	}
+	s.streams = map[string]*replyStream{}
 	s.mu.Unlock()
 	for _, c := range cancels {
 		c()
+	}
+	for _, st := range streams {
+		st.stop()
 	}
 	s.wg.Wait()
 }
