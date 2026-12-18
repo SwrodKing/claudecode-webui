@@ -117,7 +117,8 @@ type Card struct {
 	Buttons []CardButton
 }
 
-// OutboundMedia 是一条要发出去的媒体（目前用于把回答里内嵌的工作区图片推送回聊天）。
+// OutboundMedia 是一条要发出去的媒体（回答内嵌的工作区图片，或本轮
+// present_files 声明的交付文件）。
 type OutboundMedia struct {
 	// Name 是文件名（带扩展名，平台按它展示 / 决定文件类型）。
 	Name string
@@ -125,7 +126,16 @@ type OutboundMedia struct {
 	MediaType string
 	// Data 是完整字节；调用方已经按大小/类型闸过。
 	Data []byte
+	// Kind 是 image / file（空按 image 处理）。只用于失败提示的措辞；真正按
+	// 图片还是文件发送仍由各适配器按 MediaType 决定。
+	Kind string
 }
+
+// OutboundMedia 的两种来源标签。
+const (
+	OutboundMediaKindImage = "image"
+	OutboundMediaKindFile  = "file"
+)
 
 // MediaAdapter 是**额外**支持出站媒体的平台适配器（目前 Telegram / 微信 /
 // 钉钉 / QQ / 飞书都实现了；其它平台或测试里的假适配器可以只实现 Adapter）。

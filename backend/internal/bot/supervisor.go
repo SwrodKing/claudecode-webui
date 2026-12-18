@@ -17,6 +17,7 @@
 package bot
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -175,6 +176,9 @@ type Supervisor struct {
 	// resolveMedia 从轮末回答里解析出要随回复推送的图片（网关提供：按对话 cwd
 	// 校验工作区并读字节）。nil 表示只发文本。
 	resolveMedia func(conversationID, answer string) (string, []OutboundMedia)
+	// resolveDeliveries 取这一轮 present_files 声明并成功落地的交付文件（网关
+	// 提供：按转录游标读声明、校验并读字节）。nil 表示不推交付文件。
+	resolveDeliveries func(conversationID, sessionID string, since int) (media []OutboundMedia, notes []string)
 	// started 在 Stop 之后不会被重新置位：Stop 是退出路径，不做「重启后再 Start」。
 	started bool
 	wg      sync.WaitGroup
@@ -274,6 +278,8 @@ type pendingReply struct {
 	// conversationID 是这条对话的 id：读答案用 sessionID（/clear 后可能是新 id），
 	// 而解析「回答里内嵌的工作区图片」要按 conversationID 查 cwd。
 	conversationID string
+	// sessionID 是当前实际在跑的会话 id（转录文件名）：读 present_files 声明要用它。
+	sessionID string
 	// since 是投递前的转录行数：轮末从这一行之后读答案。
 	since int
 	// at 是投递时刻。被动回复的窗口从**用户发消息**算起（QQ 单聊 60 分钟 /
@@ -352,6 +358,7 @@ func (s *Supervisor) PushTurnEnd(conversationID string, since int) bool {
 		kind:           bind.Kind,
 		userID:         bind.UserID,
 		conversationID: conversationID,
+		sessionID:      conversationID,
 		// msgID 留空：Web 端那一轮没有可回复的 IM 消息，只能走主动消息。
 		// replyToken 同样留空（微信没有入站消息就没有 context_token，发不出去）。
 		since: since,
@@ -417,8 +424,14 @@ func (s *Supervisor) OnSessionTurnEnd(sessionID string) {
 		}
 		return
 	}
+	pr.sessionID = sessionID
 	text, err := s.answerOf(sessionID, pr.since)
 	if err != nil {
+		if st == nil && s.hasDeliveredFiles(pr) {
+			// 模型只调了 present_files、没留正文：仍要把交付文件发出去。
+			go s.sendReply(pr, "")
+			return
+		}
 		if st != nil {
 			// 流式阶段已经发出过部分内容（例如被中断 / 上游出错、转录里没有完整答案）：
 			// 用最后一帧快照收尾，别让聊天里的卡片永远看起来停在半截。
@@ -445,14 +458,57 @@ func (s *Supervisor) OnSessionTurnEnd(sessionID string) {
 	go s.sendReply(pr, text)
 }
 
-// resolveOutboundMedia 解析回答里内嵌的工作区图片（只有支持出站媒体的平台才调）。
+// hasDeliveredFiles 判断这一轮有没有可发送的 present_files 交付文件。
+func (s *Supervisor) hasDeliveredFiles(pr pendingReply) bool {
+	if s.resolveDeliveries == nil || pr.sessionID == "" {
+		return false
+	}
+	media, notes := s.resolveDeliveries(pr.conversationID, pr.sessionID, pr.since)
+	return len(media) > 0 || len(notes) > 0
+}
+
+// resolveOutboundMedia 解析回答里内嵌的工作区图片 + 本轮 present_files 声明的交付文件
+// （只有支持出站媒体的平台才调）。
 func (s *Supervisor) resolveOutboundMedia(pr pendingReply, text string) (sendText string, media []OutboundMedia, mediaAdapter MediaAdapter, canSendMedia bool) {
 	sendText = text
 	mediaAdapter, canSendMedia = MediaAdapterFor(pr.bot.Platform)
-	if canSendMedia && s.resolveMedia != nil && pr.conversationID != "" {
+	if !canSendMedia {
+		return
+	}
+	if s.resolveMedia != nil && pr.conversationID != "" {
 		sendText, media = s.resolveMedia(pr.conversationID, text)
 	}
-	return sendText, media, mediaAdapter, canSendMedia
+	if s.resolveDeliveries != nil && pr.sessionID != "" {
+		files, notes := s.resolveDeliveries(pr.conversationID, pr.sessionID, pr.since)
+		media = appendUniqueOutboundMedia(media, files)
+		if len(notes) > 0 {
+			noteText := strings.Join(notes, "\n")
+			if strings.TrimSpace(sendText) == "" {
+				sendText = noteText
+			} else {
+				sendText = strings.TrimRight(sendText, "\n") + "\n\n" + noteText
+			}
+		}
+	}
+	return
+}
+
+// appendUniqueOutboundMedia 合并两份媒体列表，按「文件名 + 字节内容」去重：同一张
+// 图片既在正文里以 Markdown 出现、又被 present_files 声明时只发一次。
+func appendUniqueOutboundMedia(dst, src []OutboundMedia) []OutboundMedia {
+	for _, m := range src {
+		dup := false
+		for _, cur := range dst {
+			if cur.Name == m.Name && bytes.Equal(cur.Data, m.Data) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			dst = append(dst, m)
+		}
+	}
+	return dst
 }
 
 // sendReply 是「这一轮没有走过流式」时的普通回复：飞书优先发卡片（卡片回复），
@@ -523,9 +579,9 @@ func (s *Supervisor) finishReply(pr pendingReply, st *replyStream, text string) 
 	sendText, media, mediaAdapter, canSendMedia := s.resolveOutboundMedia(pr, text)
 	cardText := sendText
 	if strings.TrimSpace(cardText) == "" && len(media) > 0 {
-		// 纯图片回复：流式阶段可能已经把图片 markdown 推到卡片上了，终稿把正文
+		// 纯媒体回复：流式阶段可能已经把图片 markdown 推到卡片上了，终稿把正文
 		// 摘空后不能留一张空卡片，给一句占位。
-		cardText = "（图片见下）"
+		cardText = "（附件见下）"
 	}
 	st.close(cardText)
 	<-st.done
@@ -573,21 +629,33 @@ func (s *Supervisor) sendTextViaAdapter(ctx context.Context, a Adapter, pr pendi
 	return true
 }
 
-// sendReplyMedia 把回答里带出来的图片逐张发出去；全部失败时补一句提示。
+// sendReplyMedia 把回答里带出来的图片与交付文件逐条发出去；失败时补一句提示。
 func (s *Supervisor) sendReplyMedia(ctx context.Context, a Adapter, pr pendingReply, target SendTarget, replyTo string, media []OutboundMedia, mediaAdapter MediaAdapter, canSendMedia bool) {
 	if !canSendMedia || len(media) == 0 {
 		return
 	}
-	failed := 0
+	failedImages := 0
+	var failedFiles []string
 	for i, m := range media {
 		if _, err := mediaAdapter.SendMedia(ctx, pr.bot, target, m, replyTo); err != nil {
-			failed++
-			s.log.Printf("机器人发送图片失败（%s，第 %d/%d 张）: %v", pr.bot.Label, i+1, len(media), err)
+			s.log.Printf("机器人发送媒体失败（%s，第 %d/%d 个，%s）: %v", pr.bot.Label, i+1, len(media), m.Name, err)
+			if m.Kind == OutboundMediaKindFile {
+				name := strings.TrimSpace(m.Name)
+				if name == "" {
+					name = "文件"
+				}
+				failedFiles = append(failedFiles, name)
+			} else {
+				failedImages++
+			}
 		}
 	}
-	if failed > 0 {
+	if failedImages > 0 {
 		// 图片没发出去至少告诉用户去哪看，别让一段「已生成」后面什么都没有。
 		_, _ = a.Send(ctx, pr.bot, target, "（图片发送失败，请到 Web 端这条对话里查看）", replyTo)
+	}
+	if len(failedFiles) > 0 {
+		_, _ = a.Send(ctx, pr.bot, target, "（文件「"+strings.Join(failedFiles, "」「")+"」发送失败，请到 Web 端这条对话里下载）", replyTo)
 	}
 }
 
@@ -957,7 +1025,7 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 	if prev, ok := s.replyFns[res.SessionID]; ok && prev.reaction != nil {
 		prev.reaction.success()
 	}
-	s.replyFns[res.SessionID] = pendingReply{bot: b, chatID: in.ChatID, kind: in.Kind, userID: in.SenderID, msgID: in.MsgID, replyToken: in.ReplyToken, conversationID: firstNonEmpty(res.ConversationID, res.SessionID), since: res.Since, at: time.Now(), reaction: reaction}
+	s.replyFns[res.SessionID] = pendingReply{bot: b, chatID: in.ChatID, kind: in.Kind, userID: in.SenderID, msgID: in.MsgID, replyToken: in.ReplyToken, conversationID: firstNonEmpty(res.ConversationID, res.SessionID), sessionID: res.SessionID, since: res.Since, at: time.Now(), reaction: reaction}
 	s.mu.Unlock()
 }
 
@@ -1276,17 +1344,22 @@ type AnswerProvider struct {
 }
 
 // MediaProvider 从一轮回答里解析要随回复推送的媒体（网关实现：按对话 cwd 校验
-// 工作区路径并读取图片字节，同时把正文里的本地图片 Markdown 摘掉）。
+// 工作区路径并读取图片字节，同时把正文里的本地图片 Markdown 摘掉）；Deliveries
+// 返回本轮 present_files 声明并成功落地的交付文件（按转录游标读取）。
 type MediaProvider struct {
-	Resolve func(conversationID, answer string) (text string, media []OutboundMedia)
+	Resolve    func(conversationID, answer string) (text string, media []OutboundMedia)
+	Deliveries func(conversationID, sessionID string, since int) (media []OutboundMedia, notes []string)
 }
 
-// UseMediaProvider 接上出站媒体解析。Resolve 为 nil 时保持默认（只发文本）。
+// UseMediaProvider 接上出站媒体解析。Resolve / Deliveries 为 nil 时保持默认。
 func (s *Supervisor) UseMediaProvider(p MediaProvider) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if p.Resolve != nil {
 		s.resolveMedia = p.Resolve
+	}
+	if p.Deliveries != nil {
+		s.resolveDeliveries = p.Deliveries
 	}
 }
 

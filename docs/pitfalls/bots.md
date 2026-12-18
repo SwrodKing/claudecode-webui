@@ -812,3 +812,25 @@
   supervisor 构造时按接口断言接上；只实现 `Deliverer` 的测试替身不用跟着实现。
 - **发送者 id 要有兜底**：QQ 队列入站补 `SenderID`（`author.user_openid` / `member_openid` /
   `username`），钉钉在 `senderStaffId` 为空时回落到 `senderId`——否则白名单在群里永远匹配不上。
+
+## 结果文件回传（present_files → IM 原生附件）
+
+- **数据源与 Web 端交付卡同一条**：转录里 `mcp__ccweb__present_files` 的成功调用
+  （`is_error=false`）；不按扩展名猜、不看 Write/Edit。读取在 `history.LoadPresentedFilesAfter`
+  （从投递游标 `since` 之后扫本轮），网关 `resolveBotDeliveries` 校验并读字节。
+- **路径边界**：相对路径按对话 cwd 解析，绝对路径放行（与 Web 端 present_files 同一条）；
+  只发存在的普通文件；空文件 / 不可读 / 单文件超 30MB / 一条超 8 个 / 本轮总计超 60MB
+  一律折成说明追加在正文后，**不能静默丢**。同一张图片既在正文 Markdown 又被
+  present_files 声明时按「文件名 + 字节」去重只发一次。
+- **模型只调 present_files 没留正文**：`OnSessionTurnEnd` 在 `ErrNoAnswer` 且
+  `hasDeliveredFiles` 为真时也要走 `sendReply(pr, "")` 把文件发出去——否则最常见的
+  「生成后直接交付」会一条都收不到。
+- **平台能力**：Telegram `sendDocument` 任意文件；QQ ≤5MB 直传必须带 `file_name`，
+  >5MB 走 `upload_prepare → 逐片 PUT → upload_part_finish → /files(upload_id)` 分片合并
+  （直传超过 5MB 会被平台拒）；微信 `getuploadurl media_type=3` + 文件 item；钉钉
+  `media/upload?type=file` → `msgKey=sampleFile`（`mediaId/fileName/fileType`）；飞书
+  `/open-apis/im/v1/files`（`file_type=stream`）→ `msg_type=file`（`file_key`）。
+  钉钉单文件上限 20MB、飞书 30MB，适配器各自再卡一道；失败统一在聊天里补一句
+  「请到 Web 端下载」，不把原始错误抛到群里。
+- **QQ 分片大小字段可能是字符串也可能是数字**：`rawInt64` 两种都认；分片按 `index`
+  排序后顺序累积偏移，`upload_part_finish` 的 `block_size` 传当前分片实际长度。

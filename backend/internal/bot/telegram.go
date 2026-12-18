@@ -816,8 +816,9 @@ func (telegramAdapter) SendMedia(ctx context.Context, b Bot, target SendTarget, 
 	if name == "" {
 		name = field
 	}
+	name = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\r", "", "\n", "").Replace(name)
 	h := make(textproto.MIMEHeader)
-	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, field, strings.ReplaceAll(strings.ReplaceAll(name, `"`, `"`), "\r", "")))
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, field, name))
 	mt := strings.TrimSpace(media.MediaType)
 	if mt == "" {
 		mt = "application/octet-stream"

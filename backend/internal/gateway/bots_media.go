@@ -30,7 +30,7 @@ var botMarkdownImageRE = regexp.MustCompile(`!\[([^\]\n]*)\]\(([^)\s]+)\)`)
 
 // MediaProvider 返回 supervisor 解析出站媒体的回调（装配层接上）。
 func (s *Server) MediaProvider() bot.MediaProvider {
-	return bot.MediaProvider{Resolve: s.resolveBotMedia}
+	return bot.MediaProvider{Resolve: s.resolveBotMedia, Deliveries: s.resolveBotDeliveries}
 }
 
 func (s *Server) resolveBotMedia(conversationID, answer string) (string, []bot.OutboundMedia) {

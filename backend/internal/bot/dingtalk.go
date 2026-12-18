@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -564,11 +565,26 @@ func (dingtalkAdapter) Send(ctx context.Context, b Bot, target SendTarget, text,
 // access_token，而机器人发送接口用新版 oauth2/accessToken。这里上传优先取旧版
 // token，取不到或上传报鉴权错误时再退回新版 token 重试一次；发送始终用新版 token。
 func (dingtalkAdapter) SendMedia(ctx context.Context, b Bot, target SendTarget, media OutboundMedia, _ string) (string, error) {
+	isImage := strings.HasPrefix(strings.TrimSpace(media.MediaType), "image/")
+	kind := "图片"
+	uploadType := "image"
+	if !isImage {
+		kind = "文件"
+		uploadType = "file"
+	}
 	if len(media.Data) == 0 {
-		return "", fmt.Errorf("bot/dingtalk: 图片内容为空")
+		return "", fmt.Errorf("bot/dingtalk: %s内容为空", kind)
 	}
 	if len(media.Data) > dingtalkMediaUploadMaxBytes {
-		return "", fmt.Errorf("bot/dingtalk: 图片超过钉钉媒体上传上限（%d MB）", dingtalkMediaUploadMaxBytes>>20)
+		return "", fmt.Errorf("bot/dingtalk: %s超过钉钉媒体上传上限（%d MB）", kind, dingtalkMediaUploadMaxBytes>>20)
+	}
+	name := strings.TrimSpace(media.Name)
+	if name == "" {
+		if isImage {
+			name = "image.png"
+		} else {
+			name = "file"
+		}
 	}
 	sendToken, err := dingtalkAccessToken(ctx, b)
 	if err != nil {
@@ -578,17 +594,29 @@ func (dingtalkAdapter) SendMedia(ctx context.Context, b Bot, target SendTarget, 
 	if legacyErr != nil {
 		uploadToken = sendToken
 	}
-	mediaID, err := dingtalkUploadMedia(ctx, uploadToken, media)
+	mediaID, err := dingtalkUploadMediaAs(ctx, uploadToken, media, uploadType, name)
 	if err != nil && uploadToken != sendToken && isDingtalkAuthFailure(err) {
-		if id2, err2 := dingtalkUploadMedia(ctx, sendToken, media); err2 == nil {
+		if id2, err2 := dingtalkUploadMediaAs(ctx, sendToken, media, uploadType, name); err2 == nil {
 			mediaID, err = id2, nil
 		}
 	}
 	if err != nil {
 		return "", err
 	}
-	msgParam := mustJSON(map[string]string{"photoURL": mediaID})
-	url, body, err := dingtalkSendRequestWithKey(b, target, "sampleImageMsg", msgParam)
+	var msgKey string
+	var msgParam string
+	if isImage {
+		msgKey = "sampleImageMsg"
+		msgParam = mustJSON(map[string]string{"photoURL": mediaID})
+	} else {
+		msgKey = "sampleFile"
+		msgParam = mustJSON(map[string]string{
+			"mediaId":  mediaID,
+			"fileName": name,
+			"fileType": strings.TrimPrefix(strings.ToLower(filepath.Ext(name)), "."),
+		})
+	}
+	url, body, err := dingtalkSendRequestWithKey(b, target, msgKey, msgParam)
 	if err != nil {
 		return "", err
 	}
@@ -660,14 +688,32 @@ func dingtalkLegacyAccessToken(ctx context.Context, b Bot) (string, error) {
 
 // dingtalkUploadMedia 用 oapi media/upload 上传一张图片，返回 media_id。
 func dingtalkUploadMedia(ctx context.Context, token string, media OutboundMedia) (string, error) {
-	if token == "" {
-		return "", fmt.Errorf("bot/dingtalk: 缺少 access_token")
-	}
-	var buf bytes.Buffer
-	w := multipart.NewWriter(&buf)
 	name := strings.TrimSpace(media.Name)
 	if name == "" {
 		name = "image.png"
+	}
+	return dingtalkUploadMediaAs(ctx, token, media, "image", name)
+}
+
+// dingtalkUploadMediaAs 上传图片或文件，返回 media_id。uploadType 是 oapi 的
+// `type=` 参数（image / file）；文件消息随后用 `sampleFile` 发送。
+func dingtalkUploadMediaAs(ctx context.Context, token string, media OutboundMedia, uploadType, name string) (string, error) {
+	if token == "" {
+		return "", fmt.Errorf("bot/dingtalk: 缺少 access_token")
+	}
+	kind := "图片"
+	if uploadType == "file" {
+		kind = "文件"
+	}
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	name = strings.TrimSpace(name)
+	if name == "" {
+		if uploadType == "file" {
+			name = "file"
+		} else {
+			name = "image.png"
+		}
 	}
 	h := make(textproto.MIMEHeader)
 	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="media"; filename="%s"`, strings.ReplaceAll(strings.ReplaceAll(name, `"`, `\"`), "\r", "")))
@@ -686,7 +732,7 @@ func dingtalkUploadMedia(ctx context.Context, token string, media OutboundMedia)
 	if err := w.Close(); err != nil {
 		return "", err
 	}
-	endpoint := dingtalkMediaUpload + "?access_token=" + url.QueryEscape(token) + "&type=image"
+	endpoint := dingtalkMediaUpload + "?access_token=" + url.QueryEscape(token) + "&type=" + url.QueryEscape(uploadType)
 	bodyBytes := buf.Bytes()
 	contentType := w.FormDataContentType()
 	resp, err := doRetry(ctx, dingtalkHTTP, func(ctx context.Context) (*http.Request, error) {
@@ -698,12 +744,12 @@ func dingtalkUploadMedia(ctx context.Context, token string, media OutboundMedia)
 		return req, nil
 	})
 	if err != nil {
-		return "", fmt.Errorf("bot/dingtalk: 上传图片: %s", scrubToken(err.Error(), token))
+		return "", fmt.Errorf("bot/dingtalk: 上传%s: %s", kind, scrubToken(err.Error(), token))
 	}
 	defer resp.Body.Close()
 	out, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if resp.StatusCode/100 != 2 {
-		return "", withAuth(fmt.Errorf("bot/dingtalk: 上传图片被拒（%s）: %s", resp.Status, truncate(scrubToken(string(out), token), 200)), resp.StatusCode)
+		return "", withAuth(fmt.Errorf("bot/dingtalk: 上传%s被拒（%s）: %s", kind, resp.Status, truncate(scrubToken(string(out), token), 200)), resp.StatusCode)
 	}
 	var r struct {
 		ErrCode int    `json:"errcode"`
@@ -712,13 +758,13 @@ func dingtalkUploadMedia(ctx context.Context, token string, media OutboundMedia)
 		Type    string `json:"type"`
 	}
 	if err := json.Unmarshal(out, &r); err != nil {
-		return "", fmt.Errorf("bot/dingtalk: 上传图片响应无法解析: %s", truncate(scrubToken(string(out), token), 200))
+		return "", fmt.Errorf("bot/dingtalk: 上传%s响应无法解析: %s", kind, truncate(scrubToken(string(out), token), 200))
 	}
 	if r.ErrCode != 0 {
-		return "", fmt.Errorf("bot/dingtalk: 上传图片被拒（%d: %s）", r.ErrCode, r.ErrMsg)
+		return "", fmt.Errorf("bot/dingtalk: 上传%s被拒（%d: %s）", kind, r.ErrCode, r.ErrMsg)
 	}
 	if strings.TrimSpace(r.MediaID) == "" {
-		return "", fmt.Errorf("bot/dingtalk: 上传图片没有返回 media_id: %s", truncate(scrubToken(string(out), token), 200))
+		return "", fmt.Errorf("bot/dingtalk: 上传%s没有返回 media_id: %s", kind, truncate(scrubToken(string(out), token), 200))
 	}
 	return r.MediaID, nil
 }

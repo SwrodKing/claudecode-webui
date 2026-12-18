@@ -16,8 +16,11 @@ package bot
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
+	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +28,7 @@ import (
 	"log"
 	"net/http"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -993,6 +997,13 @@ func truncateRunes(s string, n int) string {
 // 上传返回的 `ttl` 是 `file_info` 的有效期；我们立刻发送，不需要缓存。
 // 发消息同样走 `applyQQPassive`：被动回复窗口/额度内的消息带 `msg_id` + `msg_seq`，
 // 额度用尽改发主动消息（平台可能拒绝，错误交给上层）。
+// qqDirectUploadMaxBytes 是 QQ 富媒体「直接上传二进制」的硬上限；超过要走分片上传
+// （upload_prepare → 逐片 PUT → upload_part_finish → /files 带 upload_id 合并）。
+const qqDirectUploadMaxBytes = 5 << 20
+
+// qqChunkHashBytes 是分片上传请求里的 md5_10m 覆盖的前缀长度（官方文档：约 10MB）。
+const qqChunkHashBytes = 10_024_320
+
 func (qqAdapter) SendMedia(ctx context.Context, b Bot, target SendTarget, media OutboundMedia, replyTo string) (string, error) {
 	if len(media.Data) == 0 {
 		return "", errors.New("bot/qq: 媒体内容为空")
@@ -1014,32 +1025,186 @@ func (qqAdapter) SendMedia(ctx context.Context, b Bot, target SendTarget, media 
 	if strings.HasPrefix(media.MediaType, "image/") {
 		fileType = 1
 	}
-	var up struct {
-		FileInfo string `json:"file_info"`
-		TTL      int    `json:"ttl"`
+	name := strings.TrimSpace(media.Name)
+	if name == "" {
+		name = "file"
+		if fileType == 1 {
+			name = "image.png"
+		}
 	}
-	if err := qqDo(ctx, http.MethodPost, base+"/files", token, map[string]any{
-		"file_type":    fileType,
-		"file_data":    base64.StdEncoding.EncodeToString(media.Data),
-		"srv_send_msg": false,
-	}, &up); err != nil {
-		return "", err
+	fileInfo := ""
+	if len(media.Data) > qqDirectUploadMaxBytes {
+		fileInfo, err = qqUploadChunked(ctx, base, token, media.Data, fileType, name)
+		if err != nil {
+			return "", qqArtifactHint(err)
+		}
+	} else {
+		var up struct {
+			FileInfo string `json:"file_info"`
+			TTL      int    `json:"ttl"`
+		}
+		if err := qqDo(ctx, http.MethodPost, base+"/files", token, map[string]any{
+			"file_type":    fileType,
+			"file_name":    name,
+			"file_data":    base64.StdEncoding.EncodeToString(media.Data),
+			"srv_send_msg": false,
+		}, &up); err != nil {
+			return "", qqArtifactHint(err)
+		}
+		fileInfo = strings.TrimSpace(up.FileInfo)
 	}
-	if strings.TrimSpace(up.FileInfo) == "" {
+	if fileInfo == "" {
 		return "", errors.New("bot/qq: 上传媒体没有返回 file_info")
 	}
 	body := map[string]any{
 		"msg_type": 7,
-		"media":    map[string]any{"file_info": up.FileInfo},
+		"media":    map[string]any{"file_info": fileInfo},
 	}
 	applyQQPassive(body, replyTo, target.Kind)
 	var out struct {
 		ID string `json:"id"`
 	}
 	if err := qqDo(ctx, http.MethodPost, base+"/messages", token, body, &out); err != nil {
-		return "", err
+		return "", qqArtifactHint(err)
 	}
 	return out.ID, nil
+}
+
+// qqArtifactHint 给文件上传 / 发送里几个常见且用户能处理的错误码补一句人话。
+func qqArtifactHint(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "40093002"):
+		return fmt.Errorf("%w（QQ 今日文件发送容量已用完，请明天再试）", err)
+	case strings.Contains(msg, "850031"):
+		return fmt.Errorf("%w（文件超过 QQ 大小上限）", err)
+	case strings.Contains(msg, "40093001"):
+		return fmt.Errorf("%w（QQ 文件上传失败，请稍后重试）", err)
+	}
+	return err
+}
+
+// qqUploadChunked 走 QQ 的推荐大文件流程上传本地字节，返回 file_info。
+func qqUploadChunked(ctx context.Context, base, token string, data []byte, fileType int, name string) (string, error) {
+	md5Full := md5.Sum(data)
+	md5Prefix := md5.Sum(data[:min(len(data), qqChunkHashBytes)])
+	sha1Full := sha1.Sum(data)
+	var prep struct {
+		UploadID  string          `json:"upload_id"`
+		BlockSize json.RawMessage `json:"block_size"`
+		Parts     []struct {
+			Index        int             `json:"index"`
+			PresignedURL string          `json:"presigned_url"`
+			BlockSize    json.RawMessage `json:"block_size"`
+		} `json:"parts"`
+	}
+	if err := qqDo(ctx, http.MethodPost, base+"/upload_prepare", token, map[string]any{
+		"file_type": fileType,
+		"file_name": name,
+		"file_size": strconv.Itoa(len(data)),
+		"md5":       hex.EncodeToString(md5Full[:]),
+		"sha1":      hex.EncodeToString(sha1Full[:]),
+		"md5_10m":   hex.EncodeToString(md5Prefix[:]),
+	}, &prep); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(prep.UploadID) == "" || len(prep.Parts) == 0 {
+		return "", errors.New("bot/qq: upload_prepare 没有返回 upload_id 或分片列表")
+	}
+	parts := prep.Parts
+	sort.SliceStable(parts, func(i, j int) bool { return parts[i].Index < parts[j].Index })
+	defaultBlock := rawInt64(prep.BlockSize)
+	offset := 0
+	for i, part := range parts {
+		if strings.TrimSpace(part.PresignedURL) == "" {
+			return "", fmt.Errorf("bot/qq: 第 %d 个分片没有 presigned_url", i)
+		}
+		size := rawInt64(part.BlockSize)
+		if size <= 0 {
+			size = defaultBlock
+		}
+		if size <= 0 {
+			// 没给分片大小时按剩余均分不靠谱；交给剩余全部（单分片）兜底。
+			size = int64(len(data) - offset)
+		}
+		if offset >= len(data) {
+			return "", errors.New("bot/qq: 分片列表比文件内容还多")
+		}
+		end := offset + int(size)
+		if end > len(data) {
+			end = len(data)
+		}
+		chunk := data[offset:end]
+		if err := qqPutPresigned(ctx, part.PresignedURL, chunk); err != nil {
+			return "", err
+		}
+		partMD5 := md5.Sum(chunk)
+		if err := qqDo(ctx, http.MethodPost, base+"/upload_part_finish", token, map[string]any{
+			"upload_id":  prep.UploadID,
+			"part_index": part.Index,
+			"block_size": strconv.Itoa(len(chunk)),
+			"md5":        hex.EncodeToString(partMD5[:]),
+		}, nil); err != nil {
+			return "", err
+		}
+		offset = end
+	}
+	if offset != len(data) {
+		return "", errors.New("bot/qq: 分片大小之和与文件大小不一致")
+	}
+	var merged struct {
+		FileInfo string `json:"file_info"`
+	}
+	if err := qqDo(ctx, http.MethodPost, base+"/files", token, map[string]any{
+		"file_type":    fileType,
+		"file_name":    name,
+		"upload_id":    prep.UploadID,
+		"srv_send_msg": false,
+	}, &merged); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(merged.FileInfo), nil
+}
+
+func qqPutPresigned(ctx context.Context, url string, chunk []byte) error {
+	resp, err := doRetry(ctx, qqHTTP, func(ctx context.Context) (*http.Request, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, bytes.NewReader(chunk))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/octet-stream")
+		return req, nil
+	})
+	if err != nil {
+		return fmt.Errorf("bot/qq: 上传分片: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<10))
+		return fmt.Errorf("bot/qq: 上传分片被拒（%s）: %s", resp.Status, truncate(string(body), 200))
+	}
+	return nil
+}
+
+// rawInt64 解析 JSON 里可能是数字也可能是字符串的整数字段（QQ 文档把部分大小写成 string）。
+func rawInt64(raw json.RawMessage) int64 {
+	if len(raw) == 0 {
+		return 0
+	}
+	var n int64
+	if err := json.Unmarshal(raw, &n); err == nil {
+		return n
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		if n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil {
+			return n
+		}
+	}
+	return 0
 }
 
 func (qqAdapter) Send(ctx context.Context, b Bot, target SendTarget, text, replyTo string) (string, error) {

@@ -1195,7 +1195,7 @@ func splitLarkParagraphs(text string) []string {
 // image_key 属于应用而不是聊天，所以同一个 key 可在任意会话复用；我们每次现传。
 func (a larkAdapter) SendMedia(ctx context.Context, b Bot, target SendTarget, media OutboundMedia, replyTo string) (string, error) {
 	if !strings.HasPrefix(media.MediaType, "image/") {
-		return "", fmt.Errorf("bot/lark: 暂不支持发送 %q 类型的媒体（目前只发图片）", media.MediaType)
+		return a.sendLarkFile(ctx, b, target, media, replyTo)
 	}
 	token, user, err := larkSendToken(ctx, b)
 	if err != nil {
@@ -1219,7 +1219,89 @@ func (a larkAdapter) SendMedia(ctx context.Context, b Bot, target SendTarget, me
 	return a.sendWithToken(ctx, b, target, "image", map[string]any{"image_key": key}, replyTo, token, user)
 }
 
-const larkImageMaxBytes = 10 << 20
+const (
+	larkImageMaxBytes = 10 << 20
+	larkFileMaxBytes  = 30 << 20
+)
+
+// sendLarkFile 把非图片文件作为飞书文件消息发出（上传 /im/v1/files → msg_type=file）。
+func (a larkAdapter) sendLarkFile(ctx context.Context, b Bot, target SendTarget, media OutboundMedia, replyTo string) (string, error) {
+	if len(media.Data) == 0 {
+		return "", fmt.Errorf("bot/lark: 文件内容为空")
+	}
+	if len(media.Data) > larkFileMaxBytes {
+		return "", fmt.Errorf("bot/lark: 文件超过飞书上限（%d MB）", larkFileMaxBytes>>20)
+	}
+	token, user, err := larkSendToken(ctx, b)
+	if err != nil {
+		return "", err
+	}
+	key, err := larkUploadFileWithToken(ctx, b, media, token)
+	if err != nil && user {
+		// 与图片一致：用户身份上传缺权限时退回机器人身份，先保证文件发得出去。
+		botToken, terr := larkAccessToken(ctx, b)
+		if terr == nil {
+			if key2, uerr := larkUploadFileWithToken(ctx, b, media, botToken); uerr == nil {
+				return a.sendWithToken(ctx, b, target, "file", map[string]any{"file_key": key2}, replyTo, botToken, false)
+			}
+		}
+		return "", err
+	}
+	if err != nil {
+		return "", err
+	}
+	return a.sendWithToken(ctx, b, target, "file", map[string]any{"file_key": key}, replyTo, token, user)
+}
+
+// larkUploadFileWithToken 上传一个文件到飞书，返回 file_key。
+func larkUploadFileWithToken(ctx context.Context, b Bot, media OutboundMedia, token string) (string, error) {
+	if len(media.Data) == 0 {
+		return "", fmt.Errorf("bot/lark: 文件内容为空")
+	}
+	if len(media.Data) > larkFileMaxBytes {
+		return "", fmt.Errorf("bot/lark: 文件超过飞书上限（%d MB）", larkFileMaxBytes>>20)
+	}
+	name := strings.TrimSpace(media.Name)
+	if name == "" {
+		name = "file"
+	}
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	if err := w.WriteField("file_type", "stream"); err != nil {
+		return "", err
+	}
+	if err := w.WriteField("file_name", name); err != nil {
+		return "", err
+	}
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="file"; filename="%s"`, strings.ReplaceAll(strings.ReplaceAll(name, `"`, `\"`), "\r", "")))
+	mt := strings.TrimSpace(media.MediaType)
+	if mt == "" {
+		mt = "application/octet-stream"
+	}
+	h.Set("Content-Type", mt)
+	part, err := w.CreatePart(h)
+	if err != nil {
+		return "", err
+	}
+	if _, err := part.Write(media.Data); err != nil {
+		return "", err
+	}
+	if err := w.Close(); err != nil {
+		return "", err
+	}
+	endpoint := larkBase(larkDomain(b)) + "/open-apis/im/v1/files"
+	var out struct {
+		FileKey string `json:"file_key"`
+	}
+	if err := larkMultipartCall(ctx, endpoint, token, w.FormDataContentType(), buf.Bytes(), &out); err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(out.FileKey) == "" {
+		return "", fmt.Errorf("bot/lark: 上传文件没有返回 file_key")
+	}
+	return out.FileKey, nil
+}
 
 // larkUploadImageWithToken 上传一张图片到飞书，返回 image_key。
 func larkUploadImageWithToken(ctx context.Context, b Bot, media OutboundMedia, token string) (string, error) {
