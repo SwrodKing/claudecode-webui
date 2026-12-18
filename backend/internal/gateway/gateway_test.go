@@ -63,6 +63,8 @@ type fakeMgr struct {
 	lastCwd string
 	// modelSwitches 记录运行中的 set_model 热切换（id → 新模型）。
 	modelSwitches map[string]string
+	// sessionEnv 记录 SetSessionEnv 预置的一次性环境变量（断言群聊首轮 spawn 带上群记录 key）。
+	sessionEnv map[string][]string
 	// onFork 在 fork 返回之前被调用（模拟「起进程之前先把转录复制好」）。
 	onFork func(oldID, newID string)
 	// lastForkAtSeq 是最近一次分叉的截断点（0 = 复制整份）。
@@ -188,6 +190,13 @@ func (f *fakeMgr) NoteModelSwitch(id, model string) {
 
 func (f *fakeMgr) Ensure(cwd, model, mode string) (manager.Info, error) {
 	return f.Create(cwd, model, mode)
+}
+
+func (f *fakeMgr) SetSessionEnv(id string, env []string) {
+	if f.sessionEnv == nil {
+		f.sessionEnv = map[string][]string{}
+	}
+	f.sessionEnv[id] = append([]string(nil), env...)
 }
 
 func (f *fakeMgr) Get(id string) (*session.Session, bool) {

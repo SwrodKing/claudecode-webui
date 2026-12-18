@@ -310,6 +310,10 @@ type Manager struct {
 	// envExtra 返回额外注入给 claude 子进程的环境变量（KEY=VALUE）。
 	// 目前用于当前对话是群聊机器人绑定时注入 CCWEB_GROUP_HISTORY_KEY。
 	envExtra func(sessionID string) []string
+	// sessionEnv 是「只给这一次 spawn」的额外环境变量（键是会话 id）。
+	// 新对话的绑定要到投递返回后才写回，spawn 时按 id 反查绑定还查不到；由网关在
+	// 启动前把群聊 key 放进这里，spawn 消费一次。
+	sessionEnv map[string][]string
 
 	// createMu 只保护 creating 这张「正在创建」表，不覆盖 spawn 与握手。
 	// 它保证同一个 key（会话 id 或目录）的并发创建共享一次结果：
@@ -362,6 +366,7 @@ func New(cfg config.Config, resolve func() (string, error), store *settings.Stor
 		metas:           make(map[string]meta),
 		caps:            make(map[string]bool),
 		creating:        make(map[string]*pendingCreate),
+		sessionEnv:      make(map[string][]string),
 		closingSessions: make(map[string]chan struct{}),
 		closing:         make(chan struct{}),
 	}
@@ -454,6 +459,28 @@ func (m *Manager) SetEnvExtra(fn func(sessionID string) []string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.envExtra = fn
+}
+
+// SetSessionEnv 预置某个会话下一次 spawn 才注入的环境变量（spawn 时消费一次）。
+// 用于新会话：绑定还没写回时按对话 id 反查不到，必须由调用方直接把值交过来。
+func (m *Manager) SetSessionEnv(id string, env []string) {
+	if id == "" || len(env) == 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sessionEnv == nil {
+		m.sessionEnv = make(map[string][]string)
+	}
+	m.sessionEnv[id] = append([]string(nil), env...)
+}
+
+func (m *Manager) takeSessionEnv(id string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	env := m.sessionEnv[id]
+	delete(m.sessionEnv, id)
+	return env
 }
 
 // chatMCP 返回本次建会话要内联的 MCP 配置（空串 = 不给，聊天模式零工具）。
@@ -1088,6 +1115,7 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 	if m.envExtra != nil {
 		env = append(env, m.envExtra(sessionID)...)
 	}
+	env = append(env, m.takeSessionEnv(sessionID)...)
 
 	proc, err := process.Spawn(bin, args, abs, env)
 	if err != nil {

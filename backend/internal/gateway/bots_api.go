@@ -472,6 +472,25 @@ func (s *Server) DeliverBotChat(ctx context.Context, req bot.DeliverRequest) (bo
 		return bot.DeliverResult{}, errors.New("消息为空")
 	}
 
+	// 群聊绑定可能还没写回（首次消息 / /new）：提前算出群记录键，给这次 spawn 的
+	// claude 子进程带上，mcp-ccweb 才能在同一次会话里就提供 group_history / group_file。
+	var groupEnv []string
+	if req.Kind == "group" && s.d.Bots != nil {
+		if owner, ok := s.d.Bots.Get(req.BotID); ok {
+			if key := bot.GroupHistoryKeyFor(owner, req.ChatID); key != "" {
+				groupEnv = []string{"CCWEB_GROUP_HISTORY_KEY=" + key}
+			}
+		}
+	}
+	setSessionEnv := func(id string) {
+		if len(groupEnv) == 0 || id == "" || s.d.Manager == nil {
+			return
+		}
+		if setter, ok := s.d.Manager.(interface{ SetSessionEnv(string, []string) }); ok {
+			setter.SetSessionEnv(id, groupEnv)
+		}
+	}
+
 	id := strings.TrimSpace(req.ConversationID)
 	cwd := ""
 	if id != "" {
@@ -531,6 +550,7 @@ func (s *Server) DeliverBotChat(ctx context.Context, req bot.DeliverRequest) (bo
 		if err != nil {
 			return bot.DeliverResult{}, err
 		}
+		setSessionEnv(newID)
 		ref := manager.ModelRef{Provider: req.Provider, Model: req.Model, Effort: req.Effort, Set: req.Model != ""}
 		// 权限档位空串交给 manager：它会按沙箱开关取设置里那一份默认
 		// （见 manager.createWith 的那三级回落）。这里不重复实现一遍。
@@ -552,10 +572,13 @@ func (s *Server) DeliverBotChat(ctx context.Context, req bot.DeliverRequest) (bo
 			if cur, ok := s.conversationInfo(id); ok {
 				info = cur
 			}
-		} else if s.hasTranscript(id) {
-			info, err = s.d.Manager.ResumeWithModel(id, abs, ref, permMode, mode)
 		} else {
-			info, err = s.d.Manager.StartFreshWithModel(id, abs, ref, permMode, mode)
+			setSessionEnv(id)
+			if s.hasTranscript(id) {
+				info, err = s.d.Manager.ResumeWithModel(id, abs, ref, permMode, mode)
+			} else {
+				info, err = s.d.Manager.StartFreshWithModel(id, abs, ref, permMode, mode)
+			}
 		}
 		if err != nil {
 			return bot.DeliverResult{}, err

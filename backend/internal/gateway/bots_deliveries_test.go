@@ -1,12 +1,14 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"ccweb/backend/internal/bot"
 	"ccweb/backend/internal/conversation"
 )
 
@@ -99,5 +101,38 @@ func TestResolveBotDeliveriesFromPresentFiles(t *testing.T) {
 	media, notes = f.srv.resolveBotDeliveries(convID, convID, 3)
 	if len(media) != 0 || len(notes) != 0 {
 		t.Fatalf("游标后 media=%+v notes=%v", media, notes)
+	}
+}
+
+func TestDeliverBotChatSetsGroupHistoryEnvForFirstSpawn(t *testing.T) {
+	f := newBotServer(t)
+	b, err := f.srv.d.Bots.Add(bot.Bot{
+		ID: "b1", Platform: bot.PlatformLark, Label: "飞书", AppID: "a", Secret: "s", Enabled: true,
+		Defaults: bot.BotDefaults{Workspace: f.root},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 首次消息：绑定尚未建立，spawn 前仍要把群记录 key 作为一次性 env 交出去。
+	res, err := f.srv.DeliverBotChat(context.Background(), bot.DeliverRequest{
+		BotID: b.ID, ChatID: "oc_group", Kind: "group", Workspace: f.root, Text: "hi",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := f.mgr.sessionEnv[res.SessionID]
+	want := "CCWEB_GROUP_HISTORY_KEY=" + bot.GroupHistoryKeyFor(b, "oc_group")
+	if len(env) != 1 || env[0] != want {
+		t.Fatalf("sessionEnv = %v, want [%s]", env, want)
+	}
+	// 单聊不注入。
+	res2, err := f.srv.DeliverBotChat(context.Background(), bot.DeliverRequest{
+		BotID: b.ID, ChatID: "oc_dm", Kind: "single", Workspace: f.root, Text: "hi",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if env, ok := f.mgr.sessionEnv[res2.SessionID]; ok && len(env) > 0 {
+		t.Fatalf("单聊不该注入群记录 env: %v", env)
 	}
 }

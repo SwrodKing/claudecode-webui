@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"ccweb/backend/internal/grouphistory"
@@ -43,7 +44,17 @@ func (s *Supervisor) GroupHistoryKey(conversationID string) string {
 	if !ok || bind.Kind != "group" || bind.ChatID == "" {
 		return ""
 	}
-	return grouphistory.Key(owner.Platform, groupHistoryScope(owner), bind.ChatID)
+	return GroupHistoryKeyFor(owner, bind.ChatID)
+}
+
+// GroupHistoryKeyFor 按机器人配置与聊天 id 拼出群记录键（与归档写入端同一个公式）。
+// 网关在新建群聊对话、绑定还没写入前就要把 key 注入子进程环境，因此导出给网关用。
+func GroupHistoryKeyFor(b Bot, chatID string) string {
+	chatID = strings.TrimSpace(chatID)
+	if chatID == "" {
+		return ""
+	}
+	return grouphistory.Key(b.Platform, groupHistoryScope(b), chatID)
 }
 
 // archiveGroupMessage 异步归档一条群消息（含附件字节，取不到就只留元数据）。
