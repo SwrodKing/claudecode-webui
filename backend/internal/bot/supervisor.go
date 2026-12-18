@@ -328,17 +328,17 @@ func (s *Supervisor) startInboundTyping(b Bot, in Inbound) func() {
 	if !ok {
 		return nil
 	}
-	return ta.StartTyping(b, in.ChatID, in.ReplyToken)
+	return ta.StartTyping(b, SendTarget{ChatID: in.ChatID, Kind: in.Kind, UserID: in.SenderID}, in.ReplyToken, in.MsgID)
 }
 
 // startInboundReaction 给一条入站消息挂上「处理中」状态表情（只有实现
 // ReactionAdapter 的平台才有；其它平台返回 nil，所有终态调用都是 nil 安全）。
-func (s *Supervisor) startInboundReaction(b Bot, msgID string) *statusReaction {
+func (s *Supervisor) startInboundReaction(b Bot, in Inbound) *statusReaction {
 	ra, ok := ReactionAdapterFor(b.Platform)
 	if !ok {
 		return nil
 	}
-	return startStatusReaction(ra, b, msgID, s.log)
+	return startStatusReaction(ra, b, SendTarget{ChatID: in.ChatID, Kind: in.Kind, UserID: in.SenderID}, in.MsgID, s.log)
 }
 
 // BoundToChat 判断这条对话是否绑定过某个 IM 聊天。
@@ -695,9 +695,12 @@ func (s *Supervisor) sendReply(pr pendingReply, text string) {
 	if strings.TrimSpace(sendText) != "" {
 		sent := false
 		if ca, ok := CardReplyAdapterFor(pr.bot.Platform); ok {
-			if _, err := ca.SendReplyCard(ctx, pr.bot, target, sendText, replyTo); err != nil {
+			if id, err := ca.SendReplyCard(ctx, pr.bot, target, sendText, replyTo); err != nil {
 				s.log.Printf("机器人发送卡片回复失败（%s），回退为富文本: %v", pr.bot.Label, err)
 			} else {
+				if ferr := finalizeReplyCardIfSupported(ctx, ca, pr.bot, target, id, sendText); ferr != nil {
+					s.log.Printf("机器人卡片定稿失败（%s）: %v", pr.bot.Label, ferr)
+				}
 				sent = true
 			}
 		}
@@ -1138,7 +1141,7 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 	}
 	// 通过去重后给用户那条消息点「处理中」状态表情（对齐 xmanrui/dsh-im）：
 	// 取附件、投递、等回合结束可能很久，先让聊天里看到已经在干活。重复消息不会再走到这里。
-	reaction := s.startInboundReaction(b, in.MsgID)
+	reaction := s.startInboundReaction(b, in)
 	workspace := b.Defaults.Workspace
 	convID := ""
 	if hasBind {

@@ -591,6 +591,45 @@ func telegramShouldHandle(b Bot, me tgUser, m tgMessage) bool {
 	return telegramMentionRe(me.Username).MatchString(text)
 }
 
+// telegramTypingKeepalive 是 sendChatAction("typing") 的续期间隔：Telegram 的输入
+// 状态约 5 秒自动过期，4 秒续一次即可（测试可调小）。
+var telegramTypingKeepalive = 4 * time.Second
+
+// StartTyping 实现 TypingAdapter：等待模型回答期间发 sendChatAction("typing")。
+// 话题群要带 message_thread_id，否则输入状态会落到主话题里。
+func (telegramAdapter) StartTyping(b Bot, target SendTarget, _, _ string) func() {
+	token := telegramToken(b)
+	chat, threadID := splitTelegramTarget(target.ChatID)
+	if token == "" || chat == "" {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		send := func() {
+			body := map[string]any{"chat_id": chat, "action": "typing"}
+			if threadID > 0 {
+				body["message_thread_id"] = threadID
+			}
+			callCtx, callCancel := context.WithTimeout(ctx, 10*time.Second)
+			defer callCancel()
+			_ = telegramCall(callCtx, telegramHTTP, token, "sendChatAction", body, nil)
+		}
+		send()
+		ticker := time.NewTicker(telegramTypingKeepalive)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				send()
+			}
+		}
+	}()
+	var once sync.Once
+	return func() { once.Do(cancel) }
+}
+
 // splitTelegramTarget 把绑定键 `chatID[:threadID]` 拆回 Telegram 的 chat_id 与话题 id。
 // Telegram 群聊 id 是负数，本身不含冒号；只有我们加上的话题后缀带冒号。
 func splitTelegramTarget(raw string) (chatID string, threadID int64) {

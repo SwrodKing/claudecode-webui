@@ -13,12 +13,14 @@ import (
 	"time"
 )
 
-// 与 xmanrui/dsh-im 的飞书连接器一致：Feishu emoji_type 的固定目录名（不是 unicode）。
-const (
-	statusReactionProcessing = "OnIt"
-	statusReactionSuccess    = "DONE"
-	statusReactionError      = "ERROR"
-)
+// 平台的状态表情名字：飞书用 emoji_type 目录名（OnIt/DONE/ERROR），钉钉用带文字的
+// 表情名。语义相同：处理中 → 成功 / 失败。
+func statusReactionNames(platform string) (processing, success, failure string) {
+	if platform == PlatformDingtalk {
+		return "🤔思考中", "✅已完成", "❌处理失败"
+	}
+	return "OnIt", "DONE", "ERROR"
+}
 
 // 每次表情请求的超时上限（对齐 dsh-im 的 2 秒）。
 var statusReactionTimeout = 2 * time.Second
@@ -41,6 +43,7 @@ const (
 type statusReaction struct {
 	adapter   ReactionAdapter
 	bot       Bot
+	target    SendTarget
 	messageID string
 	logger    *log.Logger
 
@@ -51,13 +54,14 @@ type statusReaction struct {
 
 // startStatusReaction 启动一条消息的状态表情生命周期；不支持或消息 id 为空时返回 nil。
 // 返回后立刻在后台 goroutine 里加处理中表情，不阻塞调用方。
-func startStatusReaction(adapter ReactionAdapter, b Bot, messageID string, logger *log.Logger) *statusReaction {
+func startStatusReaction(adapter ReactionAdapter, b Bot, target SendTarget, messageID string, logger *log.Logger) *statusReaction {
 	if adapter == nil || messageID == "" {
 		return nil
 	}
 	sr := &statusReaction{
 		adapter:   adapter,
 		bot:       b,
+		target:    target,
 		messageID: messageID,
 		logger:    logger,
 		ops:       make(chan statusReactionOp, 1),
@@ -99,7 +103,7 @@ func (sr *statusReaction) logf(format string, args ...any) {
 func (sr *statusReaction) add(emoji string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), statusReactionTimeout)
 	defer cancel()
-	id, err := sr.adapter.AddReaction(ctx, sr.bot, sr.messageID, emoji)
+	id, err := sr.adapter.AddReaction(ctx, sr.bot, sr.target, sr.messageID, emoji)
 	if err != nil {
 		sr.logf("机器人状态表情添加失败（%s，%s）: %v", sr.bot.Label, emoji, err)
 		return ""
@@ -113,14 +117,15 @@ func (sr *statusReaction) remove(id string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), statusReactionTimeout)
 	defer cancel()
-	if err := sr.adapter.RemoveReaction(ctx, sr.bot, sr.messageID, id); err != nil {
+	if err := sr.adapter.RemoveReaction(ctx, sr.bot, sr.target, sr.messageID, id); err != nil {
 		sr.logf("机器人状态表情移除失败（%s）: %v", sr.bot.Label, err)
 	}
 }
 
 func (sr *statusReaction) run() {
 	defer close(sr.done)
-	current := sr.add(statusReactionProcessing)
+	processing, success, failure := statusReactionNames(sr.bot.Platform)
+	current := sr.add(processing)
 	timer := time.NewTimer(statusReactionMaxWait)
 	defer timer.Stop()
 	select {
@@ -130,10 +135,10 @@ func (sr *statusReaction) run() {
 			sr.remove(current)
 		case statusReactionOpSuccess:
 			sr.remove(current)
-			sr.add(statusReactionSuccess)
+			sr.add(success)
 		case statusReactionOpError:
 			sr.remove(current)
-			sr.add(statusReactionError)
+			sr.add(failure)
 		}
 	case <-timer.C:
 		// 异常路径丢了终态：撤掉处理中表情，别让聊天里永远挂着 OnIt。

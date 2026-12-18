@@ -39,7 +39,7 @@ func (f *fakeReactionAdapter) Send(_ context.Context, _ Bot, _ SendTarget, text,
 	return "om_reply", nil
 }
 
-func (f *fakeReactionAdapter) AddReaction(ctx context.Context, _ Bot, messageID, emoji string) (string, error) {
+func (f *fakeReactionAdapter) AddReaction(ctx context.Context, _ Bot, _ SendTarget, messageID, emoji string) (string, error) {
 	f.mu.Lock()
 	block, fail, next := f.blockAdd, f.failAdd, f.nextID
 	f.added = append(f.added, messageID+":"+emoji)
@@ -58,7 +58,7 @@ func (f *fakeReactionAdapter) AddReaction(ctx context.Context, _ Bot, messageID,
 	return id, nil
 }
 
-func (f *fakeReactionAdapter) RemoveReaction(_ context.Context, _ Bot, messageID, reactionID string) error {
+func (f *fakeReactionAdapter) RemoveReaction(_ context.Context, _ Bot, _ SendTarget, messageID, reactionID string) error {
 	f.mu.Lock()
 	f.removed = append(f.removed, messageID+":"+reactionID)
 	f.mu.Unlock()
@@ -116,11 +116,11 @@ func TestLarkReactionHTTP(t *testing.T) {
 		}
 	})
 	b := Bot{Platform: PlatformLark, AppID: "cli_app", Secret: "sec"}
-	id, err := (larkAdapter{}).AddReaction(context.Background(), b, "om_user", "OnIt")
+	id, err := (larkAdapter{}).AddReaction(context.Background(), b, SendTarget{}, "om_user", "OnIt")
 	if err != nil || id != "r-1" {
 		t.Fatalf("AddReaction = %q %v", id, err)
 	}
-	if err := (larkAdapter{}).RemoveReaction(context.Background(), b, "om_user", "r-1"); err != nil {
+	if err := (larkAdapter{}).RemoveReaction(context.Background(), b, SendTarget{}, "om_user", "r-1"); err != nil {
 		t.Fatalf("RemoveReaction: %v", err)
 	}
 	if len(calls) != 2 {
@@ -139,7 +139,7 @@ func TestLarkReactionHTTP(t *testing.T) {
 		t.Fatalf("删除表情请求 = %+v", del)
 	}
 	// 空 id / 空表情直接报错，不发请求。
-	if _, err := (larkAdapter{}).AddReaction(context.Background(), b, "", "OnIt"); err == nil {
+	if _, err := (larkAdapter{}).AddReaction(context.Background(), b, SendTarget{}, "", "OnIt"); err == nil {
 		t.Fatal("空消息 id 应报错")
 	}
 }
@@ -148,7 +148,7 @@ func TestLarkReactionHTTP(t *testing.T) {
 func TestStatusReactionTransitions(t *testing.T) {
 	// success
 	fa := &fakeReactionAdapter{}
-	sr := startStatusReaction(fa, Bot{Label: "飞书"}, "om_1", nil)
+	sr := startStatusReaction(fa, Bot{Label: "飞书"}, SendTarget{}, "om_1", nil)
 	waitForReaction(t, "加 OnIt", func() bool {
 		a, _, _ := fa.snapshot()
 		return len(a) == 1 && a[0] == "om_1:OnIt"
@@ -165,7 +165,7 @@ func TestStatusReactionTransitions(t *testing.T) {
 
 	// error
 	fe := &fakeReactionAdapter{}
-	sr = startStatusReaction(fe, Bot{Label: "飞书"}, "om_2", nil)
+	sr = startStatusReaction(fe, Bot{Label: "飞书"}, SendTarget{}, "om_2", nil)
 	waitForReaction(t, "加 OnIt", func() bool {
 		a, _, _ := fe.snapshot()
 		return len(a) == 1
@@ -182,7 +182,7 @@ func TestStatusReactionTransitions(t *testing.T) {
 
 	// clear：只撤 OnIt，不加终态
 	fc := &fakeReactionAdapter{}
-	sr = startStatusReaction(fc, Bot{Label: "飞书"}, "om_3", nil)
+	sr = startStatusReaction(fc, Bot{Label: "飞书"}, SendTarget{}, "om_3", nil)
 	waitForReaction(t, "加 OnIt", func() bool {
 		a, _, _ := fc.snapshot()
 		return len(a) == 1
@@ -199,7 +199,7 @@ func TestStatusReactionTransitions(t *testing.T) {
 
 	// 终态只认第一次：success 之后的 fail/clear 不能把 DONE 再改掉。
 	fd := &fakeReactionAdapter{}
-	sr = startStatusReaction(fd, Bot{Label: "飞书"}, "om_4", nil)
+	sr = startStatusReaction(fd, Bot{Label: "飞书"}, SendTarget{}, "om_4", nil)
 	waitForReaction(t, "加 OnIt", func() bool {
 		a, _, _ := fd.snapshot()
 		return len(a) == 1
@@ -214,7 +214,7 @@ func TestStatusReactionTransitions(t *testing.T) {
 	}
 
 	// nil / 空消息 id：不启动、调用不 panic。
-	if sr := startStatusReaction(fa, Bot{}, "", nil); sr != nil {
+	if sr := startStatusReaction(fa, Bot{}, SendTarget{}, "", nil); sr != nil {
 		t.Fatal("空消息 id 不该启动状态表情")
 	}
 	var nilSR *statusReaction
@@ -233,7 +233,7 @@ func TestStatusReactionBestEffortTimeout(t *testing.T) {
 	fa := &fakeReactionAdapter{blockAdd: true}
 	discard := log.New(io.Discard, "", 0)
 	start := time.Now()
-	sr := startStatusReaction(fa, Bot{Label: "飞书"}, "om_1", discard)
+	sr := startStatusReaction(fa, Bot{Label: "飞书"}, SendTarget{}, "om_1", discard)
 	// startStatusReaction 立刻返回（不等待 20ms 的 AddReaction）；finish 也只是入队。
 	sr.success()
 	if time.Since(start) > time.Second {

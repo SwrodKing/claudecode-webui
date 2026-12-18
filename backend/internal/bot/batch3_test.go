@@ -131,7 +131,7 @@ func TestWeixinTypingLifecycle(t *testing.T) {
 	typingStatuses = make(chan int, 8)
 	ilinkTypingKeepalive = 5 * time.Second // 保持默认值；本测试在首个 status=1 后立刻 stop
 
-	stop := (ilinkAdapter{}).StartTyping(Bot{Label: "微信", Secret: "tok"}, "u1", "ctx-1")
+	stop := (ilinkAdapter{}).StartTyping(Bot{Label: "微信", Secret: "tok"}, SendTarget{ChatID: "u1", Kind: "single"}, "ctx-1", "m1")
 	if stop == nil {
 		t.Fatal("StartTyping 返回 nil")
 	}
@@ -275,7 +275,7 @@ type fakeTypingAdapter struct {
 	stopped atomic.Int32
 }
 
-func (f *fakeTypingAdapter) StartTyping(Bot, string, string) func() {
+func (f *fakeTypingAdapter) StartTyping(Bot, SendTarget, string, string) func() {
 	f.started.Add(1)
 	var once sync.Once
 	return func() { once.Do(func() { f.stopped.Add(1) }) }

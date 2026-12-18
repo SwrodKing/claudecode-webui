@@ -871,3 +871,26 @@
   继续用 `splitReply`。
 - 注意每次 `Send` 尝试（含 Markdown→纯文本回退）都会消耗 `msg_seq`；QQ 的被动回复
   预算（单聊 4 / 群聊 5）在 `applyQQPassive` 里统一记账。
+
+## 钉钉状态表情与 AI Card 流式回复
+
+- **状态表情**：`POST /v1.0/robot/emotion/reply` / `/recall`（新版 oauth2 token，
+  `x-acs-dingtalk-access-token`），名字是带文字的 `🤔思考中` / `✅已完成` / `❌处理失败`。
+  `ReactionAdapter` 的 `AddReaction` / `RemoveReaction` 统一多带一个 `SendTarget`
+  （飞书忽略、钉钉要 `openConversationId`），钉钉的「删除凭据」就是表情名本身。
+- **AI Card**：用 dsh-im 同一个共享模板 `02fcf2f4-5e02-4a85-b672-46d1f715543e.schema`；
+  `createAndDeliver` 投放 → `card/streaming`（`key=msgContent`, `isFull=true`）更新
+  → 终稿 `FinalizeReplyCard` 发 `isFinalize=true` + `card/instances` 把 `flowStatus`
+  改成 `3`。模板参数名固定（`msgContent` / `staticMsgContent` / `sys_full_json_obj` /
+  `config` / `flowStatus`），写错平台不报字段错只是不显示正文。卡片 markdown 要像
+  dsh-im 那样把普通行之间的单换行折成 `<br>`，代码块 / 列表 / 标题 / 表格行保持原样。
+- **显式定稿接口**：`CardFinalizer`（可选，钉钉实现）。飞书 PATCH 到终稿即最终态；
+  流式 worker 在终稿用 `finalizeReplyCard`（有 FinalizeReplyCard 就用它，否则
+  UpdateReplyCard），非流式 `sendReply` 发完卡也要补一次定稿；`!opened`（只有终稿
+  没有中间流）与「撤回重发」分支同样要定稿。`DeleteReplyCard` 在钉钉上无法撤回，
+  改成把旧卡收尾写「卡片已结束，请查看后续消息」。
+- **进度提示（TypingAdapter）**：微信 `sendtyping`（ticket + 5s 续期）、Telegram
+  `sendChatAction("typing")`（4s 续期，话题带 `message_thread_id`）、QQ 单聊
+  `msg_type=6` + `input_notify{input_type:1,input_second:60}`（只发一次，群聊无此
+  接口，避免多占被动回复次数）。supervisor 在投递成功后挂上，回答发送 / 失败 /
+  `/stop` / 覆盖待回复 / 进程退出时统一 stop。

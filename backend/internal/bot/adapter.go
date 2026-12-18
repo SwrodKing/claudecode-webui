@@ -166,10 +166,11 @@ func MediaAdapterFor(platform string) (MediaAdapter, bool) {
 // 平台不逼它实现。
 type ReactionAdapter interface {
 	Adapter
-	// AddReaction 给一条消息加表情，返回平台 reaction_id（删除时要用）。
-	AddReaction(ctx context.Context, bot Bot, messageID, emojiType string) (string, error)
-	// RemoveReaction 按 reaction_id 撤回表情。
-	RemoveReaction(ctx context.Context, bot Bot, messageID, reactionID string) error
+	// AddReaction 给一条消息加表情，返回平台侧的删除凭据（飞书是 reaction_id，
+	// 钉钉返回表情名本身——撤回接口按表情名撤）。
+	AddReaction(ctx context.Context, bot Bot, target SendTarget, messageID, emojiType string) (string, error)
+	// RemoveReaction 撤回表情。
+	RemoveReaction(ctx context.Context, bot Bot, target SendTarget, messageID, reactionID string) error
 }
 
 // ReactionAdapterFor 返回支持状态表情的平台适配器。
@@ -189,7 +190,7 @@ func ReactionAdapterFor(platform string) (ReactionAdapter, bool) {
 // 回答链路，也不要把「打字提示失败」变成「机器人不回消息」。
 type TypingAdapter interface {
 	Adapter
-	StartTyping(b Bot, chatID, replyToken string) (stop func())
+	StartTyping(b Bot, target SendTarget, replyToken, replyTo string) (stop func())
 }
 
 // TypingAdapterFor 返回支持「正在输入」提示的平台适配器。
@@ -256,6 +257,32 @@ func CardReplyAdapterFor(platform string) (CardReplyAdapter, bool) {
 	}
 	ca, ok := a.(CardReplyAdapter)
 	return ca, ok
+}
+
+// CardFinalizer 是「流式回答卡需要显式定稿」的可选能力（钉钉 AI Card）：
+// 飞书的卡片 PATCH 到终稿就是最终态；钉钉还需要 isFinalize=true 与 flowStatus=3
+// 才能停止流式控件。实现方同时实现 CardReplyAdapter。
+type CardFinalizer interface {
+	CardReplyAdapter
+	FinalizeReplyCard(ctx context.Context, bot Bot, target SendTarget, messageID, text string) error
+}
+
+// finalizeReplyCard 把卡片写成终稿：平台若需要显式定稿就走 FinalizeReplyCard，
+// 否则退回普通 UpdateReplyCard（飞书）。
+func finalizeReplyCard(ctx context.Context, adapter CardReplyAdapter, b Bot, target SendTarget, messageID, text string) error {
+	if f, ok := adapter.(CardFinalizer); ok {
+		return f.FinalizeReplyCard(ctx, b, target, messageID, text)
+	}
+	return adapter.UpdateReplyCard(ctx, b, target, messageID, text)
+}
+
+// finalizeReplyCardIfSupported 用于非流式路径：SendReplyCard 直接把整段正文发成卡片，
+// 只有需要显式定稿的平台才补一次 FinalizeReplyCard（飞书卡发出即最终态）。
+func finalizeReplyCardIfSupported(ctx context.Context, adapter CardReplyAdapter, b Bot, target SendTarget, messageID, text string) error {
+	if f, ok := adapter.(CardFinalizer); ok {
+		return f.FinalizeReplyCard(ctx, b, target, messageID, text)
+	}
+	return nil
 }
 
 // Adapter 是一个平台连接。

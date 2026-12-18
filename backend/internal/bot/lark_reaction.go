@@ -17,7 +17,7 @@ import (
 //
 // 路由：POST /open-apis/im/v1/messages/{message_id}/reactions
 // body：{"reaction_type":{"emoji_type":"OnIt"}}（emoji_type 是表情目录名，不是 unicode）。
-func (larkAdapter) AddReaction(ctx context.Context, b Bot, messageID, emojiType string) (string, error) {
+func (larkAdapter) AddReaction(ctx context.Context, b Bot, _ SendTarget, messageID, emojiType string) (string, error) {
 	if messageID == "" || emojiType == "" {
 		return "", errors.New("bot/lark: 缺少要回应的消息 id 或表情类型")
 	}
@@ -43,7 +43,7 @@ func (larkAdapter) AddReaction(ctx context.Context, b Bot, messageID, emojiType 
 }
 
 // RemoveReaction 按 reaction_id 撤回表情（DELETE /im/v1/messages/{message_id}/reactions/{reaction_id}）。
-func (larkAdapter) RemoveReaction(ctx context.Context, b Bot, messageID, reactionID string) error {
+func (larkAdapter) RemoveReaction(ctx context.Context, b Bot, _ SendTarget, messageID, reactionID string) error {
 	if messageID == "" || reactionID == "" {
 		return nil
 	}

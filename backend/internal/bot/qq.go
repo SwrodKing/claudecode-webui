@@ -702,6 +702,39 @@ func (qqAdapter) FetchMedia(ctx context.Context, b Bot, m Media, limit int) ([]b
 //     「谁都能点」而是「谁也不许点」——按钮渲染正常、点得下去，客户端回一句
 //     「无权限操作」，没有任何错误码。这是最难查的一类失败。
 //   - `unsupport_tips` 平台要求必填（老版本客户端不支持按钮时显示它）。
+//
+// StartTyping 实现 TypingAdapter：QQ 单聊发送 msg_type=6 的「输入中」状态（最长 60 秒，
+// 群聊无此接口）。只发一次，避免额外占用被动回复次数。
+func (qqAdapter) StartTyping(b Bot, target SendTarget, _, replyTo string) func() {
+	chatID := strings.TrimSpace(target.ChatID)
+	if target.Kind != "single" || chatID == "" || strings.TrimSpace(replyTo) == "" {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		token, err := qqAccessToken(ctx, b)
+		if err != nil {
+			return
+		}
+		body := map[string]any{
+			"msg_type": 6,
+			"input_notify": map[string]any{
+				"input_type":   1,
+				"input_second": 60,
+			},
+		}
+		applyQQPassive(body, replyTo, target.Kind)
+		var out struct {
+			ID string `json:"id"`
+		}
+		if err := qqDo(ctx, http.MethodPost, qqAPIBase+"/v2/users/"+chatID+"/messages", token, body, &out); err != nil && ctx.Err() == nil {
+			log.Printf("机器人 QQ 输入状态发送失败（%s）: %v", b.Label, err)
+		}
+	}()
+	var once sync.Once
+	return func() { once.Do(cancel) }
+}
+
 func (qqAdapter) SendCard(ctx context.Context, b Bot, target SendTarget, card Card, replyTo string) (string, error) {
 	token, err := qqAccessToken(ctx, b)
 	if err != nil {

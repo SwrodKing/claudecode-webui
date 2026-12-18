@@ -1319,9 +1319,9 @@ func ilinkSendTyping(ctx context.Context, token, userID, ticket string, status i
 }
 
 // StartTyping 实现 TypingAdapter：等待模型回答期间显示「正在输入」。
-func (a ilinkAdapter) StartTyping(b Bot, chatID, replyToken string) func() {
+func (a ilinkAdapter) StartTyping(b Bot, target SendTarget, replyToken, _ string) func() {
 	token := ilinkToken(b)
-	user := strings.TrimSpace(chatID)
+	user := strings.TrimSpace(target.ChatID)
 	if token == "" || user == "" {
 		return nil
 	}

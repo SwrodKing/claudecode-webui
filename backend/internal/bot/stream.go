@@ -6,7 +6,7 @@
 // 读转录里的最终答案收尾（并解析出站图片）。
 //
 // 三个不能省的点：
-//   - **只有实现了 CardReplyAdapter 的平台才流式**（目前是飞书）。其它平台保持
+//   - **只有实现了 CardReplyAdapter 的平台才流式**（目前是飞书与钉钉）。其它平台保持
 //     原来的「轮末一次 Send」，不要在 supervisor 里为它们建状态。
 //   - **网络 I/O 只在独立 goroutine 里做**：读循环的 stream_event 很密，回调里
 //     等 PATCH 会拖慢整条会话的输出。OnSessionStream 只更新 latest 并唤醒 worker。
@@ -141,7 +141,7 @@ func (st *replyStream) result() (opened, finalSent, failed bool, err error) {
 // WantsStream 判断这条会话当前是否值得解析实时正文流（有挂起的回复且平台支持卡片）。
 //
 // 网关的 ObserveBotStream 每来一帧 `assistant` / `stream_event` 先问这里：
-// 没有绑定的普通对话、或钉钉 / QQ 这些没有回答卡片能力的平台不解析 JSON，开销归零。
+// 没有绑定的普通对话、或 QQ / 微信 / Telegram 这些没有回答卡片能力的平台不解析 JSON，开销归零。
 func (s *Supervisor) WantsStream(sessionID string) bool {
 	if sessionID == "" {
 		return false
@@ -250,12 +250,16 @@ func (s *Supervisor) runReplyStream(st *replyStream) {
 					return
 				}
 				opened, msgID = true, id
+				if err := finalizeReplyCardIfSupported(ctx, st.adapter, st.pr.bot, st.target, msgID, desired); err != nil {
+					// 卡片正文已经可见；定稿失败只影响流式控件态，别回退成纯文本再发一份。
+					s.log.Printf("机器人流式卡片定稿失败（%s）: %v", st.pr.bot.Label, err)
+				}
 				saveResult(true)
 				return
 			}
 			if desired != lastSent {
 				ctx, cancel := callCtx()
-				err := st.adapter.UpdateReplyCard(ctx, st.pr.bot, st.target, msgID, desired)
+				err := finalizeReplyCard(ctx, st.adapter, st.pr.bot, st.target, msgID, desired)
 				cancel()
 				if err != nil {
 					// 对齐 dsh：平台拒绝编辑（如 230075 编辑窗口关闭 / 租户策略）时
@@ -273,8 +277,21 @@ func (s *Supervisor) runReplyStream(st *replyStream) {
 						saveResult(false)
 						return
 					}
+					if err2 := finalizeReplyCardIfSupported(sendCtx, st.adapter, st.pr.bot, st.target, newID, desired); err2 != nil {
+						s.log.Printf("机器人重发卡片定稿失败（%s）: %v", st.pr.bot.Label, err2)
+					}
 					msgID = newID
 					saveResult(true)
+					return
+				}
+			} else if f, ok := st.adapter.(CardFinalizer); ok && desired == lastSent {
+				// 流式内容已经和终稿一致，但钉钉这类平台还需要显式定稿（停掉流式控件）。
+				ctx, cancel := callCtx()
+				err := f.FinalizeReplyCard(ctx, st.pr.bot, st.target, msgID, desired)
+				cancel()
+				if err != nil {
+					st.markFailed(err)
+					saveResult(false)
 					return
 				}
 			}
