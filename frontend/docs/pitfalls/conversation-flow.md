@@ -515,6 +515,15 @@
      就用 `\n\n` 连接，多敲的空行不该变成连续空行）。
    - **`Enter` 发送要在 Lexical 之前接管**：`KEY_DOWN_COMMAND` 用 `COMMAND_PRIORITY_HIGH`
      注册，`@`/`/` 菜单先仲裁，`Enter`（无 Shift）才发送；Shift+Enter 交给默认换行。
+   - **粘贴只认纯文本，不能走 Lexical 的富文本粘贴**（用户报的「复制粘贴
+     `xmanrui/dsh-im` 后，后续文本变成宋体」）：从回答正文复制行内代码时，剪贴板
+     HTML 带着 `<code>` 或 `font-family: ui-monospace…` 的内联样式；Lexical 会把
+     `<code>` 还原成 TextNode 的 IS_CODE 格式、把字体写进 style，输入框按全局
+     `code { font-family: ui-monospace… }` 渲染，随后敲的中文继承其 CJK 回退（Windows
+     上是宋体）。输入框只有「纯文本 + 引用 atom」，没有富文本语义，所以 `Bridge` 用
+     `PASTE_COMMAND` + `COMMAND_PRIORITY_HIGH` 抢在 RichTextPlugin 之前取
+     `text/plain`（只有 HTML 时剥成 textContent）直接 `insertRawText`；带文件的粘贴
+     仍返回 false 交给 root 的 `onPasteFiles`。
    - **键盘回调走 ref，effect 只依赖 `editor`**：`onKey`/`onChange` 在调用方是内联箭头，
      放进依赖等于每次渲染都注销重注册，而按键处理恰好发生在同一轮渲染里——空窗期盖住
      下一次按键，表现是「有时 ↑↓ 完全不动、有时又能动」。

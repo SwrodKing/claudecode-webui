@@ -46,6 +46,8 @@ import {
   COMMAND_PRIORITY_HIGH,
   HISTORY_MERGE_TAG,
   KEY_DOWN_COMMAND,
+  PASTE_COMMAND,
+  PASTE_TAG,
   SKIP_SELECTION_FOCUS_TAG,
   SKIP_SCROLL_INTO_VIEW_TAG,
   type LexicalEditor,
@@ -632,7 +634,8 @@ function Bridge({ handleRef, revision, value, onChange, onKey, onSubmit, onPaste
     );
   }, [editor]);
 
-  // 粘贴文件：文本粘贴交给 Lexical（它自己会清洗），其余（截图 / 文件）交给外部。
+  // 粘贴文件：带文件的（截图 / 文件）交给外部收成附件；纯文本走下面的
+  // PASTE_COMMAND 纯文本粘贴。
   //
   // 回调走 ref、监听靠 `registerRootListener` 挂：
   // - 首帧 `editor.getRootElement()` 还是 null，一次性 `addEventListener` 会挂空
@@ -646,8 +649,8 @@ function Bridge({ handleRef, revision, value, onChange, onKey, onSubmit, onPaste
     return editor.registerRootListener((root) => {
       if (root === null) return;
       const onPaste = (event: ClipboardEvent) => {
-        // 交给调用方判断「是不是带文件」：纯文本粘贴必须原样留给浏览器（它要
-        // 插进正文），这里只看一眼就放行会让文本粘贴也变成附件。
+        // 交给调用方判断「是不是带文件」：纯文本粘贴必须放行给命令链（在那里按
+        // 纯文本插入），这里只看一眼就收会让文本粘贴也变成附件。
         const data = event.clipboardData;
         if (data === null) return;
         const hasFile = Array.from(data.items ?? []).some((item) => item.kind === "file")
@@ -659,6 +662,54 @@ function Bridge({ handleRef, revision, value, onChange, onKey, onSubmit, onPaste
       root.addEventListener("paste", onPaste);
       return () => root.removeEventListener("paste", onPaste);
     });
+  }, [editor]);
+
+  // 文本粘贴只认纯文本，**不把剪贴板 HTML 交给 Lexical 的富文本粘贴**。
+  //
+  // 踩过的坑（用户报的「复制粘贴 `xmanrui/dsh-im` 后，后续文本变成宋体」）：从回答
+  // 正文里复制一段行内代码时，剪贴板 HTML 带着 `<code>`（或 `font-family:
+  // ui-monospace, …` 的内联样式）。Lexical 的默认粘贴是富文本导入，会把 `<code>`
+  // 还原成 TextNode 的 IS_CODE 格式、把字体写进 inline style——输入框里按全局
+  // `code { font-family: ui-monospace, … }` 渲染，紧接着敲的中文继承了这段等宽字体
+  // 的 CJK 回退（Windows 上是宋体）。而输入框只存「纯文本 + 引用 atom」，没有任何
+  // 富文本语义，所以这里抢在 RichTextPlugin（COMMAND_PRIORITY_EDITOR）之前直接
+  // `insertRawText`，格式一点都进不来。
+  //
+  // 带文件的粘贴不拦：返回 false 让 root 上的 paste 监听交给 `onPasteFiles`（截图等）。
+  useEffect(() => {
+    return editor.registerCommand(
+      PASTE_COMMAND,
+      (event) => {
+        if (!("clipboardData" in event)) return false;
+        const data = event.clipboardData;
+        if (data === null) return false;
+        const hasFile = Array.from(data.items ?? []).some((item) => item.kind === "file")
+          || (data.files?.length ?? 0) > 0;
+        if (hasFile) return false;
+        let text = data.getData("text/plain");
+        if (text === "") {
+          // 个别来源只给 HTML、不给 text/plain：剥成纯文本，宁可丢格式也不能把
+          // 内联样式带进来。
+          const html = data.getData("text/html");
+          if (html === "") return false;
+          const tmp = document.createElement("div");
+          tmp.innerHTML = html;
+          text = tmp.textContent ?? "";
+        }
+        event.preventDefault();
+        editor.update(
+          () => {
+            // 空输入框（还没有段落/选区）里直接粘贴也要能落进去：没有选区就
+            // 补一个段末选区（$getRangeSelectionOrTrailing 会顺手建段落）。
+            const selection = $getRangeSelectionOrTrailing();
+            if ($isRangeSelection(selection)) selection.insertRawText(text);
+          },
+          { tag: PASTE_TAG },
+        );
+        return true;
+      },
+      COMMAND_PRIORITY_HIGH,
+    );
   }, [editor]);
 
   return null;

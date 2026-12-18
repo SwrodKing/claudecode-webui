@@ -6,7 +6,7 @@
 // 固定在输入框顶部、与正文分属两个存储）已经不存在，所以下面的断言就是新的约定：
 // 引用落在光标处、与前后文字同一段、按阅读顺序展开成 Markdown。
 import { describe, expect, it } from "vitest";
-import { act, render } from "@testing-library/react";
+import { act, fireEvent, render } from "@testing-library/react";
 import { createRef } from "react";
 import { ComposerEditor, type ComposerEditorHandle } from "./ComposerEditor";
 import type { ComposerBlock } from "../../lib/composerValue";
@@ -169,5 +169,52 @@ describe("ComposerEditor 行内引用", () => {
     ]);
     expect(container.querySelectorAll("p")).toHaveLength(3);
     expect(ed.getValue().blocks.map((b) => b.kind)).toEqual(["text", "quote", "text"]);
+  });
+});
+
+describe("ComposerEditor 粘贴", () => {
+  it("带格式的 HTML（内联代码 / 字体样式）只按纯文本插入，后续输入不继承格式", async () => {
+    // 用户报的：从回答里复制行内代码 `xmanrui/dsh-im` 粘进输入框，后面打的字变成宋体。
+    // 根因是 Lexical 默认富文本粘贴把 `<code>` 还原成 IS_CODE（全局 code 规则是等宽
+    // 字体、中文回退宋体）并把 font-family 写进 TextNode style，光标随后打出的字继承它。
+    const ed = setup("");
+    const el = document.querySelector('[role="textbox"]') as HTMLElement;
+    const data = {
+      items: [],
+      files: [],
+      getData: (type: string) =>
+        type === "text/plain"
+          ? "xmanrui/dsh-im"
+          : '<code style="font-family: ui-monospace, SimSun">xmanrui/dsh-im</code>',
+    };
+    await act(async () => {
+      fireEvent.paste(el, { clipboardData: data });
+      await Promise.resolve();
+    });
+    expect(ed.getText()).toBe("xmanrui/dsh-im");
+    act(() => {
+      ed.insertText("，所以有这个效果");
+    });
+    expect(ed.getText()).toBe("xmanrui/dsh-im，所以有这个效果");
+    expect(document.querySelector("code")).toBeNull();
+    expect(document.querySelector('[style*="font-family"]')).toBeNull();
+  });
+
+  it("只有 text/html 没有 text/plain 时也剥成纯文本", async () => {
+    const ed = setup("前面 ");
+    const el = document.querySelector('[role="textbox"]') as HTMLElement;
+    const data = {
+      items: [],
+      files: [],
+      getData: (type: string) =>
+        type === "text/html" ? '<span style="font-family: SimSun">后面</span>' : "",
+    };
+    await act(async () => {
+      fireEvent.paste(el, { clipboardData: data });
+      await Promise.resolve();
+    });
+    expect(ed.getText()).toBe("前面 后面");
+    expect(document.querySelector("code")).toBeNull();
+    expect(document.querySelector('[style*="font-family"]')).toBeNull();
   });
 });
