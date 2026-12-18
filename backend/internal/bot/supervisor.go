@@ -266,6 +266,8 @@ type pendingCard struct {
 	kind      string
 	userID    string
 	msgID     string // 卡片自己的消息 id（UpdateCard 用）
+	// question 标记这张卡是模型提问（不是审批），文字回复提交后更新卡片用对应标题。
+	question bool
 }
 
 type pendingReply struct {
@@ -1616,7 +1618,7 @@ func (s *Supervisor) NotifyPermission(parent context.Context, n PermissionNotice
 				s.mu.Lock()
 				s.cards[n.RequestID] = pendingCard{
 					bot: owner, sessionID: n.SessionID, chatID: bind.ChatID, kind: bind.Kind, userID: bind.UserID,
-					msgID: msgID,
+					msgID: msgID, question: true,
 				}
 				s.mu.Unlock()
 				s.registerTextInteraction(owner.ID, bind.ChatID, &pendingTextInteraction{

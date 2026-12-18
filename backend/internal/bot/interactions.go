@@ -278,18 +278,26 @@ func (s *Supervisor) handleTextInteraction(b Bot, in Inbound) bool {
 			s.mu.Unlock()
 			return false
 		}
+		if approver == nil {
+			// 没有审批回包能力（装配层没接 approver）：保留状态，不吞消息。
+			s.mu.Unlock()
+			return false
+		}
 		sessionID, requestID := item.sessionID, item.requestID
 		s.removeInteractionLocked(requestID)
 		s.mu.Unlock()
-		if approver == nil {
-			return false
-		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := approver.ReplyBotPermission(ctx, sessionID, requestID, allow, nil); err != nil {
+			s.finishPendingCard(requestID, "这条审批已失效或已在其他端处理。")
 			s.sendCommandReply(b, in, "这条审批已失效或已在其他端处理。")
 			return true
 		}
+		verdict := "已拒绝"
+		if allow {
+			verdict = "已批准"
+		}
+		s.finishPendingCard(requestID, verdict)
 		if allow {
 			s.sendCommandReply(b, in, "已批准。")
 		} else {
@@ -323,9 +331,42 @@ func (s *Supervisor) handleTextInteraction(b Bot, in Inbound) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := approver.ReplyBotPermission(ctx, sessionID, requestID, true, answers); err != nil {
+		s.finishPendingCard(requestID, "回答提交失败或这条提问已失效。")
 		s.sendCommandReply(b, in, "回答提交失败或这条提问已失效。")
 		return true
 	}
+	s.finishPendingCard(requestID, "已提交回答。")
 	s.sendCommandReply(b, in, "已提交回答。")
 	return true
+}
+
+// finishPendingCard 在文字回复处理完审批 / 提问后，把已经发出的卡片就地更新成结论
+// （摘掉还能再点的按钮）；没有发过卡片（文字提示路径）时是 no-op。
+func (s *Supervisor) finishPendingCard(requestID, verdict string) {
+	if requestID == "" {
+		return
+	}
+	s.mu.Lock()
+	pc, ok := s.cards[requestID]
+	if ok {
+		delete(s.cards, requestID)
+	}
+	s.mu.Unlock()
+	if !ok {
+		return
+	}
+	aa, ok := ActionAdapterFor(pc.bot.Platform)
+	if !ok {
+		return
+	}
+	title := pc.bot.Label + " · 审批"
+	if pc.question {
+		title = pc.bot.Label + " · 模型提问"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	card := Card{Title: title, Body: verdict + "\n\n请求 " + requestID}
+	if err := aa.UpdateCard(ctx, pc.bot, SendTarget{ChatID: pc.chatID, Kind: pc.kind, UserID: pc.userID}, pc.msgID, "", card); err != nil {
+		s.log.Printf("机器人更新文字回复后的卡片失败（%s）: %v", pc.bot.Label, err)
+	}
 }

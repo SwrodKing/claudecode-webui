@@ -371,3 +371,87 @@ func TestParseInteractionReplies(t *testing.T) {
 		t.Fatalf("自定义单选 = %v", v)
 	}
 }
+
+func TestTextQuestionCardUpdatedAfterTextReply(t *testing.T) {
+	s, _ := Open(filepath.Join(t.TempDir(), "bots.json"))
+	if _, err := s.Add(Bot{
+		ID: "b1", Platform: PlatformLark, Label: "飞书", AppID: "a", Secret: "s",
+		Defaults: BotDefaults{Workspace: "/w", ApproveInChat: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.SetBindingChat("b1", "oc_dm", "single", "老王", "", "conv-1", "ou")
+	fc := &fakeCardAdapter{fakeAdapter: fakeAdapter{runC: make(chan struct{}, 1)}}
+	registerAdapter(PlatformLark, fc)
+	defer registerAdapter(PlatformLark, larkAdapter{})
+	sup := NewSupervisor(s, &fakeDeliverer{}, "", nil)
+	approver := &fakeApprover{}
+	sup.SetApprover(approver)
+	if _, err := sup.NotifyPermission(context.Background(), PermissionNotice{
+		SessionID: "conv-1", RequestID: "r-q", Title: "模型提问",
+		Questions: []AskQuestion{{Question: "确认?", Options: []string{"是", "否"}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cards := fc.cardsNow()
+	if len(cards) != 1 {
+		t.Fatalf("应先发一张选项卡片: %d", len(cards))
+	}
+	b, _ := s.Get("b1")
+	sup.handleInbound(b, Inbound{ChatID: "oc_dm", Kind: "single", SenderID: "ou", MsgID: "m1", Text: "2"})
+	if calls := approver.callsNow(); len(calls) != 1 || calls[0].answers["确认?"] != "否" {
+		t.Fatalf("回包 = %+v", calls)
+	}
+	fc.mu.Lock()
+	updated := append([]string(nil), fc.updated...)
+	fc.mu.Unlock()
+	if len(updated) != 1 || updated[0] != "om_card_1" {
+		t.Fatalf("文字回答后应更新原卡片摘掉按钮: %v", updated)
+	}
+	sup.mu.Lock()
+	_, still := sup.cards["r-q"]
+	sup.mu.Unlock()
+	if still {
+		t.Fatal("卡片记录应已删除")
+	}
+}
+
+func TestNewCommandClearsTextInteraction(t *testing.T) {
+	s, _ := Open(filepath.Join(t.TempDir(), "bots.json"))
+	if _, err := s.Add(Bot{
+		ID: "b1", Platform: PlatformDingtalk, Label: "钉钉", AppID: "a", Secret: "s",
+		Defaults: BotDefaults{Workspace: "/w", ApproveInChat: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.SetBindingChat("b1", "dm", "single", "老王", "", "conv-1", "u1")
+	fa := &fakeAdapter{runC: make(chan struct{}, 1)}
+	registerAdapter(PlatformDingtalk, fa)
+	defer registerAdapter(PlatformDingtalk, dingtalkAdapter{})
+
+	delivered := make(chan DeliverRequest, 2)
+	sup := NewSupervisor(s, &fakeDeliverer{onDeliver: func(req DeliverRequest) (DeliverResult, error) {
+		delivered <- req
+		return DeliverResult{SessionID: "conv-2", ConversationID: "conv-2"}, nil
+	}}, "", nil)
+	approver := &fakeApprover{}
+	sup.SetApprover(approver)
+	if _, err := sup.NotifyPermission(context.Background(), PermissionNotice{SessionID: "conv-1", RequestID: "r-1", Title: "Bash"}); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := s.Get("b1")
+	sup.handleInbound(b, Inbound{ChatID: "dm", Kind: "single", SenderID: "u1", MsgID: "m1", Text: "/new"})
+	// 旧审批文字状态已清：下一条「批准」应作为新对话普通消息投递，而不是回包。
+	sup.handleInbound(b, Inbound{ChatID: "dm", Kind: "single", SenderID: "u1", MsgID: "m2", Text: "批准"})
+	select {
+	case d := <-delivered:
+		if d.Text != "批准" || d.ConversationID != "" {
+			t.Fatalf("deliver = %+v", d)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("/new 之后普通消息应投递")
+	}
+	if len(approver.callsNow()) != 0 {
+		t.Fatalf("旧审批状态不该再回包: %+v", approver.callsNow())
+	}
+}

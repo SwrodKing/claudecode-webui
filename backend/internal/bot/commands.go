@@ -244,6 +244,8 @@ func (s *Supervisor) commandNew(b Bot, in Inbound, titleArg string, req ChatCont
 		s.sendCommandReply(b, in, "新建对话失败："+err.Error())
 		return
 	}
+	// 旧对话上的文字审批 / 提问状态不能带到新对话。
+	s.clearTextInteractionsForChat(b.ID, in.ChatID)
 	if title != "" {
 		s.sendCommandReply(b, in, fmt.Sprintf("已新建对话「%s」，下一条消息会在工作区「%s」里开始一条新对话。", truncate(title, MaxTitleLen), req.Workspace))
 		return
