@@ -199,6 +199,68 @@ describe("草稿附件的持久化", () => {
     render(composerEl({ draftKey: "s1" }));
     await waitFor(() => expect(readDraftAttachments("s1")).toEqual([]));
     expect(screen.queryByText("gone.png")).toBeNull();
+    // 对齐 DSH 的 `attachments.unavailable`：别让附件无声消失，明确告诉用户重新添加。
+    expect(screen.getByText("部分草稿附件已失效，请重新添加")).toBeInTheDocument();
+  });
+
+  // 对齐 DSH 的「切走再切回，上传继续、附件还在」：上传途中切到别的对话再切回来，
+  // 上传完成时要补回当前输入框（否则只写了清单、界面要等到下次重进才看得到）。
+  it("上传途中切走再切回来，上传完成后附件出现在当前输入框", async () => {
+    let finishUpload!: (value: { id: string; size: number }) => void;
+    vi.mocked(apiFetch).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishUpload = resolve as never;
+        }) as never,
+    );
+    const { rerender } = render(composerEl({ draftKey: "s1" }));
+    await act(async () => {
+      fireEvent.paste(textarea(), { clipboardData: { items: [], files: [png()] } });
+    });
+    expect(await screen.findByText("shot.png")).toBeInTheDocument();
+
+    rerender(composerEl({ draftKey: "s2" }));
+    expect(screen.queryByText("shot.png")).toBeNull();
+    rerender(composerEl({ draftKey: "s1" }));
+    await act(async () => {
+      finishUpload({ id: sha("a"), size: 8 });
+    });
+    expect(await screen.findByText("shot.png")).toBeInTheDocument();
+    expect(readDraftAttachments("s1").map((r) => r.id)).toEqual([sha("a")]);
+  });
+
+  // 对齐 DSH 的 pagehide 标记：还留在内存里（随机 id、没传完）的草稿附件在刷新/
+  // 关页后必然丢失，下次进来要说一句，而不是让图片凭空消失。
+  it("卸载时还没传完的附件，下次挂载提示部分草稿附件已失效", async () => {
+    vi.mocked(apiFetch).mockImplementationOnce(() => new Promise(() => {}) as never);
+    const first = render(composerEl({ draftKey: "s1" }));
+    await act(async () => {
+      fireEvent.paste(textarea(), { clipboardData: { items: [], files: [png()] } });
+    });
+    expect(await screen.findByText("shot.png")).toBeInTheDocument();
+    window.dispatchEvent(new Event("pagehide"));
+    first.unmount();
+
+    render(composerEl({ draftKey: "s1" }));
+    expect(await screen.findByText("部分草稿附件已失效，请重新添加")).toBeInTheDocument();
+  });
+
+  // bfcache 回来时内存里的附件还在，刚才写的卸载标记要撤掉，不能误报失效。
+  it("bfcache 恢复（pageshow persisted）会撤掉失效提示标记", async () => {
+    vi.mocked(apiFetch).mockImplementationOnce(() => new Promise(() => {}) as never);
+    const first = render(composerEl({ draftKey: "s1" }));
+    await act(async () => {
+      fireEvent.paste(textarea(), { clipboardData: { items: [], files: [png()] } });
+    });
+    expect(await screen.findByText("shot.png")).toBeInTheDocument();
+    window.dispatchEvent(new Event("pagehide"));
+    const restore = new Event("pageshow") as PageTransitionEvent;
+    Object.defineProperty(restore, "persisted", { value: true });
+    window.dispatchEvent(restore);
+    first.unmount();
+
+    render(composerEl({ draftKey: "s1" }));
+    expect(screen.queryByText("部分草稿附件已失效，请重新添加")).toBeNull();
   });
 
   it("切走之后才回来的取回结果不能补进新对话", async () => {

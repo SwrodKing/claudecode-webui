@@ -408,8 +408,24 @@
     由 `draftKeyFor(activeId, currentWorkspace)` 给出（有会话用会话 id，还没有会话就按
     工作区分桶），**每次改动立刻落盘、不做防抖**：localStorage 同步写，几 KB 的 JSON 可以
     忽略，而防抖会在 webview 被直接杀掉时丢掉最后几个字。三条边界：
-    - **只存正文**。附件是 `File` / blob，序列化不了；把 base64 塞进 localStorage 既顶满配额、
-      又会让整张草稿表写失败。附件与待发送队列仍然只在内存里。
+    - **只存正文与引用块**。附件清单按同一个键另存 localStorage、字节在服务端（见
+      `docs/pitfalls/queue-interject.md` 草稿附件一节）；待发送队列仍然只在内存里。
+    - **切对话与发送清空要切断撤销栈**（对齐 DSH `commitDraft` 的 `clearHistory`）：编辑器在
+      各对话间复用，撤销栈不随 `draftKey` 清掉的话，在 B 里按 Ctrl+Z 会把 A 的草稿整段撤回来，
+      而 `onEditorChange` 还会把它写进 B 的草稿；发送后不切的话，Ctrl+Z 能把刚发出去的内容
+      撤销回输入框。`ComposerEditorHandle.clear()` 同时把清空 update 标 `history-merge`（不占
+      可撤销步骤）+ `CLEAR_HISTORY_COMMAND`；换键 effect 调 `resetHistory()`。另外清空后
+      **必须留一个空段落**：Lexical 不允许 root 为空，否则撤销栈里记下空状态时 `setEditorState`
+      会抛 `the editor state is empty`。回归：`Composer.test.tsx` 的「发送清空后 Ctrl+Z…」与
+      「切对话后 Ctrl+Z…」。
+    - **首次挂载的初始值同步从草稿读出来**（对齐 DSH 在 view 渲染前恢复草稿）：`useState`
+      懒初始化直接 `draftValueFor(draftKey)`，由 `InitialContent`（`useLayoutEffect`）在首帧
+      绘制前铺进编辑器；只放在 effect 里补会让刷新时先闪一帧空输入框。
+    - **在途发送要串行化，且只清掉已发出的前缀**（对齐 DSH SubmitMachine 的锁 + `commitDraft`
+      的 `retainSuffixOf`）：`await onSend` 期间（新对话起进程 / 等 WS 握手可能几百毫秒）再按
+      Enter / 点发送按钮由 `sendingRef` 挡住，否则会写两帧同样的 prompt；这段窗口里输入框仍可
+      编辑，发送成功后若当前内容仍以发出时的 `raw` 为前缀，只清掉前缀、把后面新打的字保留
+      （并写回对应草稿键、切断撤销栈），对不上前缀才整份清空。
     - **键换了不能把字弄丢**：会话一建好就把「新对话页」那份（`ws:<工作区>`）用 `moveDraft`
       迁到新 id 下（`createSession` 与 `restartSession` 的空对话分支里做），否则切键的一瞬间
       输入框会被新 id 的空草稿顶掉；删对话时 `dropDraft(id)` 一并清掉。
@@ -417,19 +433,27 @@
       里才新建会话，`moveDraft` 会把「正在发送」的正文搬到新 id 下，Composer 换键重读草稿
       就把刚发出去的一串原样放回输入框。`submit` 成功后会核对「发送那一格的草稿已被搬走
       （为空）+ 新一格草稿逐字等于本次正文」，命中就连新格一起清掉；判据不能只看键变了，
-      否则会抹掉用户在这期间切过去、自己新打的草稿。**附件同理**：命中迁移时还要清掉输入框
-      里的 `files` 并作废换键后仍在路上的恢复（`restoreSeq`），否则首条带图消息发出后图片会
-      残留在输入框里、或恢复晚到又把它补回来（见 `docs/pitfalls/queue-interject.md` 草稿附件一节）。
+      否则会抹掉用户在这期间切过去、自己新打的草稿。**取「发送后的键」必须读 store 里的最新
+      `activeId` / `currentWorkspace`，不能只用 `draftKeyRef`**：ref 要等新 `draftKey` 渲染后的
+      effect 才更新，而 `await onSend` 可能先落定（新对话页发首条消息时 `materializeNewChat`
+      已经在 `onSend` 里换了 store 并 `moveDraft`）——这时 ref 还是旧的 `ws:<目录>`，会误判成
+      「键没变」而漏清新键下的草稿，随后换键 effect 又把它恢复进输入框（用户报的「发送后输入框
+      内容有几率残留」，已补回归用例）。比较新键草稿也必须走
+      `blocksToPrompt(fromDraftForEditor(readDraftContent(key)))`，不能比 `readDraft(key)` 的
+      `text` 字段——带引用块时落盘的 `text` 是不含引用展开的正文投影，与发出的 prompt 不等。
+      **附件同理**：命中迁移时还要清掉输入框里的 `files` 并作废换键后仍在路上的恢复
+      （`restoreSeq`），否则首条带图消息发出后图片会残留在输入框里、或恢复晚到又把它补回来
+      （见 `docs/pitfalls/queue-interject.md` 草稿附件一节）。
     - **有界**：单条 ≤ `MAX_DRAFT_CHARS`（超长不落盘，别连累别人；但**只跳过写入，
       不删已存的那一版**——粘贴一大段日志就把草稿抹成空白，等于刷新后什么都没了）、最多
       `MAX_DRAFT_ENTRIES` 条、30 天没动过的自动淘汰；读不出来（隐私模式 / 坏 JSON / 配额满）
       就当没有草稿，绝不能让输入框报错。
-    - **正文以外的输入框状态不属于草稿，切键时要一起清**（踩过）：`draftKey` 变化的那个
-      effect 除了重读正文，还必须 `setFiles([])` / `setFileError(null)` / `setPreviewId(null)`。
-      草稿只存正文，留在内存里的附件如果跟着走，在 A 里粘贴的一张截图就会出现在 B 的输入框，
-      点发送就发到一个完全不相干的对话里（用户报的「粘贴的图片草稿在切换任意对话时都在
-      输入框」）。也**不要**改成「按对话存附件」：`File`/base64 落盘会顶满配额，而「切回来
-      附件还在」没人指望。
+    - **正文以外的输入框状态不属于草稿正文，切键时要一起清**（踩过）：`draftKey` 变化的那个
+      effect 除了重读正文，还必须清空内存里的 `files`、`setFileError`、`setPreviewId(null)`，
+      再按新键的附件清单恢复（清单在 localStorage、字节在服务端，见
+      `docs/pitfalls/queue-interject.md` 草稿附件一节）。留在内存里的附件如果跟着走，在 A 里
+      粘贴的一张截图就会出现在 B 的输入框，点发送就发到一个完全不相干的对话里（用户报的
+      「粘贴的图片草稿在切换任意对话时都在输入框」）。
 
 
 34. **输入框 `@` 是工作区文件引用**（`lib/mention.ts` + `components/chat/useMention.ts` +

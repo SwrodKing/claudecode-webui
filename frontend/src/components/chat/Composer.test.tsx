@@ -655,6 +655,38 @@ describe("Composer 草稿", () => {
     expect(readDraft("s1")).toBe("");
   });
 
+  // 对齐 DSH 的 `commitDraft`：发送清空后要切断撤销栈（`CLEAR_HISTORY_COMMAND`），
+  // 否则 Ctrl+Z 会把「已经发出去的内容」撤回来，再次落进草稿。
+  it("发送清空后 Ctrl+Z 不会把刚发出的内容撤销回输入框", async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    setup({ onSend, draftKey: "s1" });
+    typeInto("已经发出去的话");
+    // 造一步真正可撤销的编辑（引用插入会是独立的历史步骤），否则撤销栈本就是空的，
+    // 测不出「发送后是否切断了历史」。
+    quoteInto("引文");
+    pressKey({ key: "Enter" });
+
+    await waitFor(() => expect(inputText()).toBe(""));
+    pressKey({ key: "z", ctrlKey: true });
+    expect(inputText()).toBe("");
+    expect(readDraft("s1")).toBe("");
+  });
+
+  // 单个编辑器在各对话间复用，撤销栈若不随换键清掉，在 B 里按 Ctrl+Z 会把 A 的
+  // 草稿整段撤回来（还会被 onEditorChange 落进 B 的草稿）。
+  it("切对话后 Ctrl+Z 不会把上一条对话的草稿撤回来", () => {
+    const { rerender } = render(composerEl({ draftKey: "s1" }));
+    typeInto("A 的草稿");
+    quoteInto("引文");
+    rerender(composerEl({ draftKey: "s2" }));
+    expect(inputText()).toBe("");
+
+    pressKey({ key: "z", ctrlKey: true });
+    expect(inputText()).toBe("");
+    expect(readDraft("s2")).toBe("");
+    expect(readDraft("s1")).toBe("A 的草稿");
+  });
+
   it("每个对话一份：切过去看到它自己的草稿，切回来还在", () => {
     writeDraft("s1", "属于 s1");
     writeDraft("s2", "属于 s2");
@@ -745,6 +777,61 @@ describe("Composer 草稿", () => {
     await waitFor(() => expect(inputText()).toBe(""));
     expect(readDraft("s-new")).toBe("");
   });
+
+  // 同一条链路的另一种时序（用户报的「发送后输入框内容有几率残留」）：`onSend`
+  // 里 store 已经把 activeId 切到新会话、草稿也搬到了新键，但 React 还没来得及把
+  // 新的 `draftKey` prop 传下来，发送就完成了。submit 若只认旧的 `draftKeyRef`，
+  // 会误判成「键没变」而漏清新键下的草稿；随后换键 effect 把它恢复回输入框。
+  it("换键渲染晚于发送完成时，也不残留刚发出的正文", async () => {
+    const text = "这一串已经发出去了";
+    const onSend = vi.fn(async () => {
+      moveDraft("ws:/work", "s-new");
+      // 模拟 materializeNewChat 已切 store，而 React 渲染还没跟上。
+      useAppStore.setState({ activeId: "s-new", currentWorkspace: "/work" } as never);
+      return true;
+    });
+    try {
+      const { rerender } = render(composerEl({ draftKey: "ws:/work", onSend }));
+      typeInto(text);
+      pressKey({ key: "Enter" });
+
+      await waitFor(() => expect(onSend).toHaveBeenCalled());
+      await waitFor(() => expect(readDraft("s-new")).toBe(""));
+
+      rerender(composerEl({ draftKey: "s-new", onSend }));
+      await waitFor(() => expect(inputText()).toBe(""));
+      expect(readDraft("ws:/work")).toBe("");
+    } finally {
+      useAppStore.setState({ activeId: null, currentWorkspace: "" } as never);
+    }
+  });
+
+  // 带引用的首条消息：落盘的 `text` 是不含引用展开的正文投影，与 `blocksToPrompt`
+  // 拼出的 prompt 不同；迁移判据必须按混排块比，不能直接比 `readDraft` 的字符串。
+  it("新对话页发出带引用的首条消息时，输入框不残留", async () => {
+    const onSend = vi.fn(async () => {
+      moveDraft("ws:/work", "s-quote");
+      useAppStore.setState({ activeId: "s-quote", currentWorkspace: "/work" } as never);
+      return true;
+    });
+    try {
+      const { rerender } = render(composerEl({ draftKey: "ws:/work", cwd: "/ws", onSend }));
+      typeInto("我的问题：");
+      act(() => {
+        useAppStore.getState().requestQuote("被引用的一段");
+      });
+      await screen.findByText("被引用的一段");
+
+      pressKey({ key: "Enter" });
+      await waitFor(() => expect(onSend).toHaveBeenCalled());
+      await waitFor(() => expect(readDraft("s-quote")).toBe(""));
+
+      rerender(composerEl({ draftKey: "s-quote", cwd: "/ws", onSend }));
+      await waitFor(() => expect(inputText()).toBe(""));
+    } finally {
+      useAppStore.setState({ activeId: null, currentWorkspace: "" } as never);
+    }
+  });
 });
 
 describe("Composer 发送结果", () => {
@@ -766,6 +853,49 @@ describe("Composer 发送结果", () => {
     pressKey({ key: "Enter" });
 
     await waitFor(() => expect(inputText()).toBe(""));
+  });
+
+  // 对齐 DSH SubmitMachine 的锁：等待 onSend 期间（起进程 / 等 WS 握手）再按
+  // Enter / 点发送按钮不能并发再提交一遍，否则会写两帧同样的 prompt。
+  it("等待发送期间重复按 Enter 只发一次", async () => {
+    let settle!: (ok: boolean) => void;
+    const onSend = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          settle = resolve;
+        }),
+    );
+    setup({ onSend, draftKey: "s1" });
+    typeInto("这条只该发一次");
+    pressKey({ key: "Enter" });
+    pressKey({ key: "Enter" });
+    expect(onSend).toHaveBeenCalledTimes(1);
+
+    await act(async () => settle(true));
+    await waitFor(() => expect(inputText()).toBe(""));
+  });
+
+  // 对齐 DSH `commitDraft` 的 `retainSuffixOf`：等待发送期间用户又打了字，
+  // 只清掉已发出去的前缀，后面新打的字留在输入框（不能连新打的字一起抹掉）。
+  it("发送成功时保留等待期间新打的字", async () => {
+    let settle!: (ok: boolean) => void;
+    const onSend = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          settle = resolve;
+        }),
+    );
+    setup({ onSend, draftKey: "s1" });
+    typeInto("第一句");
+    pressKey({ key: "Enter" });
+    // 等待期间继续打字：编辑器里此时是「原内容 + 新打的字」（jsdom 没有真实选区，
+    // 用整体写入模拟同一结果）。
+    typeInto("第一句第二句");
+    expect(onSend).toHaveBeenCalledWith("第一句", [], undefined);
+
+    await act(async () => settle(true));
+    await waitFor(() => expect(inputText()).toBe("第二句"));
+    expect(readDraft("s1")).toBe("第二句");
   });
 
   it("会话未就绪（sendBlocked）时 Enter 不发请求", () => {

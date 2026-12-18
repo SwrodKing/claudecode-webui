@@ -11,7 +11,7 @@ import { MentionMenu } from "./MentionMenu";
 import { CommandMenu } from "./CommandMenu";
 import { commandIcon } from "./commandIcons";
 import { useMention, type MentionKeyEvent } from "./useMention";
-import { readDraft, readDraftContent, writeDraftContent } from "../../lib/drafts";
+import { draftKeyFor, readDraft, readDraftContent, writeDraftContent } from "../../lib/drafts";
 import {
   readDraftAttachments,
   writeDraftAttachments,
@@ -135,6 +135,65 @@ function isContentId(id: string): boolean {
   return /^sha256:[0-9a-f]{64}$/.test(id);
 }
 
+/**
+ * 当前这一格草稿的键：优先读 store 里的最新 activeId / workspace。
+ *
+ * `draftKeyRef` 要等新 `draftKey` 渲染后的 effect 才更新，而 `submit` 里
+ * `await onSend` 可能在这次渲染**之前**就落定——新对话页发首条消息正是这样：
+ * `materializeNewChat` 在 `onSend` 里同步换了 `activeId`，并把草稿
+ * `moveDraft(ws:<目录>, 新 id)` 搬到了新键下。若这里仍拿旧的 `ws:<目录>` 当
+ * 「发送后的键」，就会误判成「键没变」：新键下那份刚发出去的正文没被清掉，
+ * 随后换键 effect 又把它恢复进输入框（用户报的「发送后输入框内容残留」）。
+ * 这里直接取与 `ChatPane` 算 `draftKey` 同一个源的最新值；组件独立渲染
+ * （store 里没有状态）时退回传入的键。
+ */
+function currentDraftKey(fallback: string): string {
+  const s = useAppStore.getState();
+  return draftKeyFor(s.activeId, s.currentWorkspace) || fallback;
+}
+
+/** 把某一格草稿读成编辑器值（首次挂载的懒初始化与换键 effect 共用）。 */
+function draftValueFor(key: string): ComposerValue {
+  return fromDraftForEditor(key ? readDraftContent(key) : { text: "", quotes: [] });
+}
+
+/** 草稿附件无法恢复 / 卸载时仍未传完的提示（对齐 DSH 的 `attachments.unavailable`）。 */
+const ATTACHMENTS_UNAVAILABLE_ZH = "部分草稿附件已失效，请重新添加";
+const ATTACHMENTS_UNAVAILABLE_EN = "Some draft attachments are no longer available; add them again";
+
+/**
+ * 页面卸载时还有没传完的附件，它们只存在内存里、刷新后必然丢失。
+ * 对齐 DSH 的 `pagehide` 标记：记下草稿键，下次挂载时给一句提示，别让附件无声消失。
+ */
+const UNLOAD_MARK_PREFIX = "ccweb-draft-attachments-unloaded:";
+
+function writeUnloadMark(key: string): void {
+  try {
+    localStorage.setItem(`${UNLOAD_MARK_PREFIX}${key}`, "1");
+  } catch {
+    // localStorage 不可用：只是少一条提示，不影响草稿与发送。
+  }
+}
+
+function takeUnloadMark(key: string): boolean {
+  try {
+    const k = `${UNLOAD_MARK_PREFIX}${key}`;
+    const marked = localStorage.getItem(k) !== null;
+    localStorage.removeItem(k);
+    return marked;
+  } catch {
+    return false;
+  }
+}
+
+function dropUnloadMark(key: string): void {
+  try {
+    localStorage.removeItem(`${UNLOAD_MARK_PREFIX}${key}`);
+  } catch {
+    // 同上：清不掉标记最多在下次打开时说一句，不能影响页面本身。
+  }
+}
+
 /** 把一份附件折成草稿清单里的那条记录（不含字节）。 */
 function refOf(attachment: PendingAttachment): DraftAttachmentRef {
   return {
@@ -188,19 +247,19 @@ export function Composer({
   const sandboxAvailable = useAppStore((s) => s.sandbox?.available);
   const sandboxUsable = sandboxModesUsable(sandboxEnabled, sandboxAvailable);
   const modeLabel = permissionLabel(permissionMode || "default", locale, sandboxUsable);
-  const [text, setText] = useState("");
   /**
    * 输入框的混排内容：正文与引用**按位置**排在一起（`lib/composerValue`）。
    *
-   * 这是本次改造的核心：引用不再是「输入卡顶部一排 chip」，而是落在正文里的
-   * 行内 atom（见 `QuoteNode` 与 `ComposerEditor`）——可以插在句子中间、前后接着写、
-   * 一键删除、悬停看全文。发出去的文本由 `blocksToPrompt` 按阅读顺序拼出来。
-   *
+   * 初始内容同步从本地草稿读出来（对齐 DSH：在首帧渲染前就恢复，不在 effect 里
+   * 晚一拍补一遍，否则刷新时先闪一帧空输入框再长出草稿）。
+   */
+  const [value, setValue] = useState<ComposerValue>(() => draftValueFor(draftKey));
+  /**
    * `text` 这一格仍然保留：它是**无引用时的正文投影**，给 `@` token 检测与「正文
    * 空不空」这些只关心文字的路径用（`mentionAt` 是纯文本函数）。两者由 `updateValue`
    * 一起更新，不会漂。
    */
-  const [value, setValue] = useState<ComposerValue>({ blocks: [] });
+  const [text, setText] = useState(() => blocksText(value));
   /**
    * 外部换内容的序号：切对话、发送后清空、程序化插入之后用它让编辑器重建。
    *
@@ -320,24 +379,30 @@ export function Composer({
   const restoreSeq = useRef(0);
   // 上传途中就被删掉 / 被发出去的附件 id：它们的上传回调不能再把结果写回草稿清单。
   const cancelledUploads = useRef(new Set<string>());
+  // 正在发送（`await onSend`）：挡住等待期间再次 Enter / 点发送按钮的并发提交。
+  // 对齐 DSH SubmitMachine 的 submitting/sending 锁：一条消息只能有一个在途尝试。
+  const sendingRef = useRef(false);
   useEffect(() => {
     draftKeyRef.current = draftKey;
     // 正文与引用一起读：它们同属这一格草稿（引用也得跟对话走，切回来还在）。
     // **旧草稿里那排顶部引用直接丢弃**（`fromDraftContent`），只保留正文：升级后
     // 它们不再有对应位置，硬塞进正文开头会让用户在不知情时多引用一段话。
-    const draft = draftKey ? readDraftContent(draftKey) : { text: "", quotes: [] };
-    const restored = fromDraftForEditor(draft);
+    const restored = draftValueFor(draftKey);
     const restoredText = blocksText(restored);
+    const unloaded = draftKey ? takeUnloadMark(draftKey) : false;
     setText(restoredText);
     setValue(restored);
     // 让编辑器按这份内容重建（切对话）。
     setValueRevision((n) => n + 1);
+    // 编辑器在各对话间复用，撤销栈不随换键清掉的话，在 B 里按 Ctrl+Z 会把 A 的
+    // 草稿整段撤回来（还会被 onEditorChange 落进 B 的草稿）。
+    editorRef.current?.resetHistory();
     // 换格时同步 ref：下一个事件就可能被调用，那时闭包里的 state 还是上一格的。
     textRef.current = restoredText;
     valueRef.current = restored;
     // 换对话后光标位置来自上一份正文，继续用会在新草稿里命中一个假的 `@` token。
     setCaret(0);
-    setFileError(null);
+    setFileError(unloaded ? t(ATTACHMENTS_UNAVAILABLE_ZH, ATTACHMENTS_UNAVAILABLE_EN) : null);
     setPreviewId(null);
     restoreSeq.current += 1;
     const seq = restoreSeq.current;
@@ -353,20 +418,49 @@ export function Composer({
         if (attachment) restored.push(attachment);
       }
       if (restoreSeq.current !== seq) return;
-      updateFiles(restored);
+      // 恢复期间可能有一条「切走又切回来时还在传」的附件刚完成并补进了 files，
+      // 整份替换会把它冲掉：只保留不在本清单里的新条目（按内容地址去重）。
+      updateFilesWith((prev) => {
+        const restoredIds = new Set(restored.map((a) => a.id));
+        const extra = prev.filter((a) => !restoredIds.has(a.id));
+        return extra.length === 0 ? restored : [...restored, ...extra];
+      });
       // 取不回来的（服务端已过期 / 换了设备 / 存储没启用）从清单里剔掉，
       // 否则每次切回来都要为同一份字节发一次必然 404 的请求。
       //
       // 只动「内容地址对不上」的那几条，不整份重写：用户可能刚刚又粘了新的
       // （它的上传还没回来、清单里暂时没有），整份重写会把那条抹掉。
-      const ok = new Set(restored.map((a) => a.id));
+      const ok = new Set(filesRef.current.map((a) => a.id));
       const missing = refs.filter((r) => !ok.has(r.id));
       if (missing.length > 0) {
         const keep = readDraftAttachments(draftKey).filter((r) => !missing.some((m) => m.id === r.id));
         writeDraftAttachments(draftKey, keep);
+        setFileError(t(ATTACHMENTS_UNAVAILABLE_ZH, ATTACHMENTS_UNAVAILABLE_EN));
       }
     })();
   }, [draftKey]);
+
+  // 页面卸载时丢掉「还没传完的附件」要能说一句（对齐 DSH 的 `pagehide` 标记）：
+  // 传完的字节在服务端、清单在 localStorage，刷新后能恢复；只有仍在内存里的
+  // 随机 id 附件（上传中 / 上传失败）会丢。bfcache 恢复时内存还在，把标记撤掉。
+  useEffect(() => {
+    const onHide = () => {
+      const key = draftKeyRef.current;
+      if (!key) return;
+      if (filesRef.current.some((f) => !isContentId(f.id))) writeUnloadMark(key);
+    };
+    const onShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      const key = draftKeyRef.current;
+      if (key) dropUnloadMark(key);
+    };
+    window.addEventListener("pagehide", onHide);
+    window.addEventListener("pageshow", onShow);
+    return () => {
+      window.removeEventListener("pagehide", onHide);
+      window.removeEventListener("pageshow", onShow);
+    };
+  }, []);
 
   /**
    * 唯一的落盘入口：混排内容一起写。
@@ -415,12 +509,12 @@ export function Composer({
   };
 
   /** 把整份内容换掉（切对话恢复、清空、斜杠命令替换）。 */
-  const applyValue = (next: ComposerValue) => {
+  const applyValue = (next: ComposerValue, key = draftKeyRef.current) => {
     setValue(next);
     setText(blocksText(next));
     valueRef.current = next;
     textRef.current = blocksText(next);
-    writeDraftContent(draftKeyRef.current, {
+    writeDraftContent(key, {
       text: blocksText(next),
       quotes: quoteTextsOf(next),
       blocks: next.blocks,
@@ -539,9 +633,16 @@ export function Composer({
         //
         // 用函数式更新而不是 `setFiles(next)`：这条回调是异步的，期间用户可能又加了
         // 别的附件，整份替换会把它们抹掉。
-        updateFilesWith((prev) =>
-          prev.some((f) => f.id === file.id) ? prev.map((f) => (f.id === file.id ? { ...f, id } : f)) : prev,
-        );
+        updateFilesWith((prev) => {
+          if (prev.some((f) => f.id === file.id)) {
+            return prev.map((f) => (f.id === file.id ? { ...f, id } : f));
+          }
+          if (prev.some((f) => f.id === id)) return prev;
+          // 上传途中切走过（回来时恢复只按清单取，拿不到还在传的这条）：如果此刻
+          // 已经回到同一格，就把刚传完的这条补回输入框；不在同一格则等换回来时从
+          // 清单恢复（对齐 DSH 的「切走再切回，上传继续、附件还在」）。
+          return draftKeyRef.current === key ? [...prev, { ...file, id }] : prev;
+        });
         // 预览是按 id 找的（`files.find(f => f.id === previewId)`）：id 一换，
         // 正开着的那张图会自己关掉。把预览的 id 一起换过去。
         setPreviewId((prev) => (prev === file.id ? id : prev));
@@ -675,22 +776,34 @@ export function Composer({
     // 附件也不经 WS 帧、不 base64 膨胀。还没拿到地址的（上传未完成/失败）退回内联
     // `data`——那是兜底，正常路径用不到。
     const wire = sentFiles.map((f) => toWireAttachment(f, isContentId(f.id) ? f.id : undefined));
+    // 同一时刻只允许一条消息在途：等待 onSend 期间再按 Enter / 点发送会被这里挡住
+    // （否则两次都拿到同一份正文，会写两帧 prompt）。对齐 DSH SubmitMachine 的锁。
+    if (sendingRef.current) return;
     // 投递方式由「繁忙时的发送行为」决定（`lib/busyEnter.resolveBusySubmit`）：
     // 回合进行中 Enter / 主按钮走偏好那一档、Ctrl/⌘+Enter 走另一档；队列里还压着
     // 消息时新消息一律排队尾，否则会插到前面那条之前。
     const mode = resolveBusySubmit(busyEnter, { busy, accelerated, queued: queued.length });
     if (mode === "queue") {
       if (!onQueue(outgoing, wire)) return;
-    } else if (!(await onSend(outgoing, wire, mode === "steer" ? { priority: "now" } : undefined))) {
-      return; // 失败：草稿与已读入内存的附件原样保留
+    } else {
+      sendingRef.current = true;
+      let ok = false;
+      try {
+        ok = await onSend(outgoing, wire, mode === "steer" ? { priority: "now" } : undefined);
+      } finally {
+        sendingRef.current = false;
+      }
+      if (!ok) return; // 失败：草稿与已读入内存的附件原样保留
     }
     // 发送期间草稿的格子可能已经换了：新对话页的第一条消息会让 store 在 `onSend` 里
     // 新建会话（`POST /api/session` → `moveDraft(ws:<目录>, 新 id)` → `setActive`），
     // Composer 换键重读草稿时，这份「已经发出去的正文」就被当成草稿搬到了新 id 下，
     // 输入框于是残留一串和刚发出的一模一样的消息。
-    const afterKey = draftKeyRef.current;
+    const afterKey = currentDraftKey(draftKeyRef.current);
     // 判据要收紧：发送那一格的草稿已经不在了（被 moveDraft 摘走），且新一格的草稿
-    // 逐字等于这次发出的正文——用户在这期间自己新打的字、别的对话自己的草稿都不会命中。
+    // 等于这次发出的内容——用户在这期间自己新打的字、别的对话自己的草稿都不会命中。
+    // 比对走 `blocksToPrompt(fromDraftForEditor(...))` 而不是落盘的 `text` 字段：
+    // 带引用块的消息落盘 `text` 是「不含引用展开的正文投影」，与发出的 prompt 不同。
     // 带内容地址的附件还要核对它们确实迁到了新键：纯图片消息没有正文可比对，只看正文
     // 会把「发送期间切到另一条空对话」误判成迁移，把对方刚准备好的附件清掉。
     const sentContentIds = sentFiles.filter((f) => isContentId(f.id)).map((f) => f.id);
@@ -700,7 +813,7 @@ export function Composer({
       afterKey &&
       afterKey !== sendKey &&
       readDraft(sendKey) === "" &&
-      readDraft(afterKey) === raw &&
+      blocksToPrompt(fromDraftForEditor(readDraftContent(afterKey))) === raw &&
       attachmentsMoved
         ? afterKey
         : "";
@@ -715,17 +828,42 @@ export function Composer({
     // 草稿，真正的引用就留在旧键上没人管（只能等用户在「设置 → 附件」里手动删）。
     writeDraftAttachments(sendKey, []);
     if (movedTo) writeDraftAttachments(movedTo, []);
-    if (!afterKey || afterKey === sendKey || movedTo) {
-      // 混排内容一起清：引用已随这条消息发出去，留在输入框里等于「下一句还带着
-      // 这段引用」——用户按 Enter 接着写下一条，会莫名其妙又引一遍。
-      applyValue({ blocks: [] });
-      // ref 一起清：不清的话紧接着打到输入框里的第一个字会带着刚发出去的那份
-      // 内容落盘，发出去的内容又被写回草稿。
-      textRef.current = "";
-      valueRef.current = { blocks: [] };
-      editorRef.current?.clear();
+    const clearsInput = !afterKey || afterKey === sendKey || movedTo;
+    /**
+     * 等待发送期间用户又打了字（新对话起进程 / 握手可能几百毫秒，输入框此刻仍可编辑）：
+     * 对齐 DSH `commitDraft` 的 `retainSuffixOf`——发出去的快照若是当前内容的前缀，
+     * 只清掉已发出的那段、保留后面新打的文字；内容被改得对不上前缀时整份清空。
+     */
+    let retained: ComposerValue | null = null;
+    if (clearsInput) {
+      const liveRaw = blocksToPrompt(editorRef.current?.getValue() ?? valueRef.current);
+      if (liveRaw !== raw && liveRaw.startsWith(raw)) {
+        const suffix = liveRaw.slice(raw.length);
+        if (suffix.trim() !== "") retained = { blocks: [{ kind: "text", text: suffix }] };
+      }
     }
-    setCaret(0);
+    if (clearsInput) {
+      if (retained) {
+        // 发出去的正文/引用已随消息离开；保留新打的尾巴。目标格跟着这次发送迁移后的
+        // 键走（新对话首条消息换键时 `draftKeyRef` 可能还没更新到新 id）。
+        const targetKey = movedTo || sendKey || draftKeyRef.current;
+        applyValue(retained, targetKey);
+        textRef.current = blocksText(retained);
+        valueRef.current = retained;
+        // 没走 `clear()` 也不留撤销栈：发出去的内容不能被 Ctrl+Z 撤回来。
+        editorRef.current?.resetHistory();
+      } else {
+        // 混排内容一起清：引用已随这条消息发出去，留在输入框里等于「下一句还带着
+        // 这段引用」——用户按 Enter 接着写下一条，会莫名其妙又引一遍。
+        applyValue({ blocks: [] });
+        // ref 一起清：不清的话紧接着打到输入框里的第一个字会带着刚发出去的那份
+        // 内容落盘，发出去的内容又被写回草稿。
+        textRef.current = "";
+        valueRef.current = { blocks: [] };
+        editorRef.current?.clear();
+      }
+    }
+    setCaret(retained ? blocksText(retained).length : 0);
     // **`keepBytes = true`：发出去的附件一律不释放字节**（见 `persistFiles`）。
     //
     // 三类附件现在**都有可读落盘路径**（见 `protocol.UserMessageWith`），只是用法不同：
@@ -739,7 +877,7 @@ export function Composer({
     // 发出去的文本附件在索引里消失、`files/` 里留下一个硬链接数从 2 变 1 的孤儿文件，
     // 谁都清不掉，而消息里那条路径已经 404。修法是后端 `attachstore.Pin` 登记
     // `sent:` 永久引用 + 前端这里的 `keepBytes`（两道都要，少一道就漏）。
-    const currentKey = draftKeyRef.current;
+    const currentKey = currentDraftKey(draftKeyRef.current);
     if (currentKey === sendKey || (movedTo && currentKey === movedTo)) {
       // 草稿键没变，或者刚被 `materializeNewChat` 从 `ws:<目录>` 迁到新会话 id：
       // 当前输入框就是发出这条消息的那一格，附件要随正文一起清空。

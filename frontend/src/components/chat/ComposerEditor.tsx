@@ -42,7 +42,9 @@ import {
   $createTextNode,
   $setSelection,
   $flushSyncAfterUpdate,
+  CLEAR_HISTORY_COMMAND,
   COMMAND_PRIORITY_HIGH,
+  HISTORY_MERGE_TAG,
   KEY_DOWN_COMMAND,
   SKIP_SELECTION_FOCUS_TAG,
   SKIP_SCROLL_INTO_VIEW_TAG,
@@ -166,7 +168,18 @@ export function $applyBlocks(value: ComposerValue): void {
   const root = $getRoot();
   root.clear();
   const blocks = value.blocks.length > 0 ? value.blocks : [];
-  if (blocks.length === 0) return;
+  if (blocks.length === 0) {
+    // Lexical 不允许 root 为空（`setEditorState: the editor state is empty`）：
+    // 撤销栈里一旦记下一个空 root 的状态，Ctrl+Z 还原时会抛错。清空后统一补一个
+    // 空段落；它的文本是空串，不参与 `$readBlocks` 的投影。
+    const paragraph = $createParagraphNode();
+    root.append(paragraph);
+    const selection = $createRangeSelection();
+    selection.anchor.set(paragraph.getKey(), 0, "element");
+    selection.focus.set(paragraph.getKey(), 0, "element");
+    $setSelection(selection);
+    return;
+  }
   // 段号 → 段落。同一段的块共享它；没有段号的块各起一段。
   let lastPara: number | undefined;
   let paragraph: ReturnType<typeof $createParagraphNode> | null = null;
@@ -315,8 +328,10 @@ export interface ComposerEditorHandle {
   insertQuote: (text: string) => void;
   /** 在光标处插入纯文本。 */
   insertText: (text: string) => void;
-  /** 清空并把光标放回开头（发送之后）。 */
+  /** 清空并把光标放回开头（发送之后）；同时切断撤销栈，发出去的内容不能被 Ctrl+Z 撤回来。 */
   clear: () => void;
+  /** 切断撤销/重做栈（换对话时用：编辑器是跨对话复用的，历史不能串到下一格）。 */
+  resetHistory: () => void;
   /** 读当前的纯文本（`@` token 检测用）。 */
   getText: () => string;
   /** 光标在纯文本里的下标（`@` token 检测用）。 */
@@ -390,9 +405,21 @@ function Bridge({ handleRef, revision, value, onChange, onKey, onSubmit, onPaste
         if (caret !== null) setPlainCaret(editor, caret);
       },
       clear: () => {
+        // 对齐 DSH 的 `commitDraft`：清空内容 + 落一个空段落（Lexical 的 root 不能为空，
+        // 否则撤销栈里记下的空状态会让 Ctrl+Z 抛 `setEditorState: the editor state is empty`）
+        // + 用 `history-merge` 标这次改动（不单独占一个可撤销步骤）+ 最后把撤销栈整份切掉。
+        // 少了最后一步，Ctrl+Z 会把刚发出去的内容撤回来、又写回草稿。
         editor.update(() => {
-          $getRoot().clear();
-        }, { discrete: true });
+          const root = $getRoot();
+          root.clear();
+          const paragraph = $createParagraphNode();
+          root.append(paragraph);
+          paragraph.selectEnd();
+        }, { discrete: true, tag: HISTORY_MERGE_TAG });
+        editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
+      },
+      resetHistory: () => {
+        editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
       },
       getText: () => blocksToPrompt(readNow(editor)),
       getCaret: () => plainCaret(editor),
