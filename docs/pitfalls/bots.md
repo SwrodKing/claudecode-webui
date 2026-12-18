@@ -913,3 +913,23 @@
   兜底发送 `sendReply(pr, "")`。
 - 已知边界：不是跨平台事务，极端情况下进程在平台已收下消息、本地删记录前崩溃，重启
   可能重复补发一次；只恢复文字 / 终态，不重放问题与审批。
+
+## 文字回复审批与多选 / 多题提问
+
+- **不只是按钮**：所有平台（含钉钉 / 微信这类没有按钮能力的平台）在单聊且开启
+  `approve_in_chat` 后都可以用文字处理审批与 AskUserQuestion；能发卡片且请求可表达
+  （单题、单选、≤5 选项）时仍优先发卡片，但**同时登记文字状态**，两种入口都能用。
+  多选、多题、选项过多、卡片发送失败 / 不支持按钮时走文字状态机（`interactions.go`）。
+- **审批**：文字匹配「批准 / 同意 / 允许 / yes / ok…」或「拒绝 / 不同意 / no / 取消…」；
+  只认明确词，普通文本照常投给模型。回包仍走 `Approver.ReplyBotPermission` → 网关
+  `session.ReplyPermission`（抢占 + `permission.resolved` 广播），不自己写 stdin。
+  失败（已被 Web 端处理 / 会话没了）时清理状态并回「已失效或已在其他端处理」。
+- **模型提问**：逐题追问（第 n/N 题），答完当前题再发下一题，最后一题才提交一次
+  `updatedInput.answers`；值按协议类型：单选 string、多选 []string（多选允许逗号分隔
+  序号/选项文字，并把未匹配的片段作为自定义答案一起带上）。`Approver.ReplyBotPermission`
+  的 `answers` 因此从 `map[string]string` 放宽成 `map[string]any`，网关原样 marshal。
+- **状态清理**：提交成功 / 失败、按钮点击成功（按 request_id 摘）、`/stop`、轮末
+  `OnSessionTurnEnd`、进程 `Stop()`、超过 30 分钟；同聊天多条审批时文字回复作用于
+  最新登记的那条。群聊永远只提醒，不登记文字交互。
+- UI 的「单聊里审批」不再只对 `supports_actions` 平台渲染：钉钉 / 微信也显示，只是
+  文案说明用文字回复。

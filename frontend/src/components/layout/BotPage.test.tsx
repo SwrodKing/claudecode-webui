@@ -348,7 +348,7 @@ describe("BOT 页 · 飞书与审批", () => {
     expect(JSON.parse(body).defaults.media).toEqual({ max_bytes: 4 * 1024 * 1024, max_items: 3 });
   });
 
-  it("「单聊里审批」只在能发卡片的平台出现，且说明群里不发按钮", async () => {
+  it("「单聊里审批」在有按钮能力的平台说明群聊不发按钮，并可随表单保存", async () => {
     vi.mocked(apiFetch).mockImplementation(async (path: string, init?: RequestInit) => {
       if (path === "/api/bots" && init?.method === "PATCH") return {};
       return {
@@ -403,7 +403,7 @@ describe("BOT 页 · 飞书与审批", () => {
     expect(within(dialog).getByText("单聊里审批")).toBeInTheDocument();
   });
 
-  it("钉钉没有卡片按钮能力：不渲染「单聊里审批」", async () => {
+  it("钉钉没有卡片按钮能力：也渲染「单聊里审批」，并说明用文字回复", async () => {
     vi.mocked(apiFetch).mockResolvedValue({
       platforms: ["dingtalk", "lark", "qq"],
       bots: [
@@ -418,7 +418,8 @@ describe("BOT 页 · 飞书与审批", () => {
     render(<BotPage onClose={() => {}} />);
     fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
     const dialog = await screen.findByRole("dialog", { name: "编辑机器人" });
-    expect(within(dialog).queryByText("单聊里审批")).toBeNull();
+    expect(within(dialog).getByText("单聊里审批")).toBeInTheDocument();
+    expect(within(dialog).getByText(/通过文字回复「批准 \/ 拒绝」/)).toBeInTheDocument();
   });
 });
 

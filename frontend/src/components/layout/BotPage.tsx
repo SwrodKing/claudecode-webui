@@ -1260,41 +1260,44 @@ function BotForm({
           />
         </label>
 
-        {/* 单聊里审批：只有能发卡片按钮的平台（飞书 / QQ）才有这一行。
+        {/* 单聊里审批：能发卡片的平台发按钮，钉钉 / 微信以及多选 / 多题提问用文字回复。
             **群聊永远只提醒**，所以这里写的是「单聊」。 */}
-        {supportsActions && (
-          <div className="rounded-lg border border-line px-3 py-2">
-            <div className="flex items-center justify-between">
-              <div className="min-w-0">
-                <div className="text-[12px] text-ink">{t("单聊里审批", "Approve in DMs")}</div>
-                <div className="text-[10.5px] text-muted">
-                  {t(
-                    "单聊里直接发「允许 / 拒绝」按钮。群聊永远只发一句提醒、不给按钮——群里任何人点一下就是一次真实授权。关着的时候，没人在看的那条对话会把 CLI 一直卡住。",
-                    "Send Allow / Deny buttons in direct chats. Groups only get a notice, never buttons — anyone in a group could otherwise authorize a write. While off, an unattended chat leaves the CLI waiting.",
-                  )}
-                </div>
+        <div className="rounded-lg border border-line px-3 py-2">
+          <div className="flex items-center justify-between">
+            <div className="min-w-0">
+              <div className="text-[12px] text-ink">{t("单聊里审批", "Approve in DMs")}</div>
+              <div className="text-[10.5px] text-muted">
+                {supportsActions
+                  ? t(
+                      "单聊里发「允许 / 拒绝」按钮，也可以直接文字回复「批准 / 拒绝」或选项序号。群聊永远只发一句提醒、不发按钮——群里任何人点一下就是一次真实授权。",
+                      "Send Allow / Deny buttons in direct chats, or reply with approve / deny or an option number. Groups only get a notice, never buttons — anyone in a group could otherwise authorize a write.",
+                    )
+                  : t(
+                      "单聊里通过文字回复「批准 / 拒绝」或选项序号来处理审批与提问。群聊永远只发一句提醒、不接受审批。",
+                      "Approve or answer in direct chats by replying with approve / deny or an option number. Groups only get a notice and never accept approvals.",
+                    )}
               </div>
-              <Switch
-                checked={!!d.approve_in_chat}
-                onChange={(v) => setDefaults({ approve_in_chat: v })}
-                label={t("单聊里审批", "Approve in DMs")}
-              />
             </div>
-            {/* **别在这里写「去后台开通消息按钮 / 勾 intents」**：QQ 群与单聊机器人
-                的后台里没有这些配置项（按官方 FAQ，消息按钮已对所有机器人开放；
-                INTERACTION 对这类机器人是默认授予的，不存在「没授予」这一档）。
-                连不上就是普通连接失败、按退避重连并在卡片上写明原因；这里只需要
-                说清按钮不需要任何开通动作。 */}
-            {d.approve_in_chat && draft.platform === "feishu" && (
-              <div className="mt-1.5 rounded-md bg-amber-50 px-2 py-1.5 text-[10.5px] leading-relaxed text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
-                {t(
-                  "飞书还需要在开发者后台开启「卡片回调」权限。没开通时按钮能显示但点了没有反应。",
-                  "Feishu also needs card callbacks enabled in the developer console. Without it buttons render but do nothing when clicked.",
-                )}
-              </div>
-            )}
+            <Switch
+              checked={!!d.approve_in_chat}
+              onChange={(v) => setDefaults({ approve_in_chat: v })}
+              label={t("单聊里审批", "Approve in DMs")}
+            />
           </div>
-        )}
+          {/* **别在这里写「去后台开通消息按钮 / 勾 intents」**：QQ 群与单聊机器人
+              的后台里没有这些配置项（按官方 FAQ，消息按钮已对所有机器人开放；
+              INTERACTION 对这类机器人是默认授予的，不存在「没授予」这一档）。
+              连不上就是普通连接失败、按退避重连并在卡片上写明原因；这里只需要
+              说清按钮不需要任何开通动作。 */}
+          {d.approve_in_chat && draft.platform === "feishu" && (
+            <div className="mt-1.5 rounded-md bg-amber-50 px-2 py-1.5 text-[10.5px] leading-relaxed text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+              {t(
+                "飞书还需要在开发者后台开启「卡片回调」权限。没开通时按钮能显示但点了没有反应（文字回复不受影响）。",
+                "Feishu also needs card callbacks enabled in the developer console. Without it buttons render but do nothing (text replies still work).",
+              )}
+            </div>
+          )}
+        </div>
 
         {/* 入站媒体预算（对齐 dsh 的 media.maxBytes / media.maxItems）：IM 里发来的
             图片 / 文件 / 语音 / 视频。上限逐机器人可配：群聊与私聊的媒体体量差得远。 */}

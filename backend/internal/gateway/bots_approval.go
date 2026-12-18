@@ -35,7 +35,7 @@ func (s *Server) NotifyBotPermission(ctx context.Context, n bot.PermissionNotice
 // **必须走 session.ReplyPermission**：它持有会话级的抢占（同一 request_id 只认
 // 第一份回包）与 `permission.resolved` 广播。IM 这条路自己写 stdin 的话，别的
 // 设备（浏览器）上的卡片会一直挂着——而 CLI 那边早就继续跑了。
-func (s *Server) ReplyBotPermission(_ context.Context, sessionID, requestID string, allow bool, answers map[string]string) error {
+func (s *Server) ReplyBotPermission(_ context.Context, sessionID, requestID string, allow bool, answers map[string]any) error {
 	if s.d.Manager == nil {
 		return errors.New("会话管理未启用")
 	}
@@ -61,7 +61,7 @@ func (s *Server) ReplyBotPermission(_ context.Context, sessionID, requestID stri
 // permissionUpdatedInput 从挂起的审批里取原样的 `questions`，配上答案。
 //
 // questions 必须**原样回传**：CLI 按问题原文匹配答案，我们重写一遍就匹配不上。
-func (s *Server) permissionUpdatedInput(sessionID, requestID string, answers map[string]string) (json.RawMessage, error) {
+func (s *Server) permissionUpdatedInput(sessionID, requestID string, answers map[string]any) (json.RawMessage, error) {
 	sess, ok := s.d.Manager.Get(sessionID)
 	if !ok {
 		return nil, errors.New("会话不在")

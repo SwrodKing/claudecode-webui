@@ -461,10 +461,10 @@ type approveCall struct {
 	sessionID string
 	requestID string
 	allow     bool
-	answers   map[string]string
+	answers   map[string]any
 }
 
-func (f *fakeApprover) ReplyBotPermission(_ context.Context, sessionID, requestID string, allow bool, answers map[string]string) error {
+func (f *fakeApprover) ReplyBotPermission(_ context.Context, sessionID, requestID string, allow bool, answers map[string]any) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, approveCall{sessionID, requestID, allow, answers})
@@ -1177,8 +1177,8 @@ func TestNotifyPermissionDistinguishesCapabilityFromSwitch(t *testing.T) {
 	if len(sent) != 1 {
 		t.Fatalf("应当发一条提醒，实际 %d", len(sent))
 	}
-	if !strings.Contains(sent[0], "这个平台不支持在聊天里审批") {
-		t.Fatalf("钉钉应当如实说「不支持」，而不是让人去开一个开了也没用的开关: %q", sent[0])
+	if strings.Contains(sent[0], "不支持") || !strings.Contains(sent[0], "单聊里审批") {
+		t.Fatalf("钉钉现在支持文字审批，开关关着时应指出去打开「单聊里审批」: %q", sent[0])
 	}
 
 	// 飞书（有能力）+ 开关关着：要说「去打开开关」，不能说「不支持」。

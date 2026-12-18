@@ -96,8 +96,9 @@ type Approver interface {
 	// 会话没了、写 stdin 失败），由 supervisor 决定要不要在聊天里说一句。
 	//
 	// answers 非空表示这是模型提问（AskUserQuestion）的作答：要放进
-	// `updatedInput.answers`，只回 allow 的话模型拿不到任何答案。
-	ReplyBotPermission(ctx context.Context, sessionID, requestID string, allow bool, answers map[string]string) error
+	// `updatedInput.answers`，只回 allow 的话模型拿不到任何答案。值是 string
+	// （单选）或 []string（多选 / 多选 + 自定义），网关原样塞进 updatedInput。
+	ReplyBotPermission(ctx context.Context, sessionID, requestID string, allow bool, answers map[string]any) error
 }
 
 // PermissionNotice 是一条「这条会话卡在审批上」的通知，供 IM 侧发提醒。
@@ -171,8 +172,10 @@ type Supervisor struct {
 	// 一轮里可能同时挂起好几条审批（两个 Bash 并行），按会话 id 记的话后一张会
 	// 顶掉前一张——那张卡上的按钮点了就永远对不上记录，用户只能去 Web 端处理。
 	cards map[string]pendingCard
-	refs  map[string]*runRef
-	after func(projectsDir, id string, since int) (string, error)
+	// interactions 是单聊里用文字回答的审批 / 提问状态（键是 botID+chatID）。
+	interactions map[string][]*pendingTextInteraction
+	refs         map[string]*runRef
+	after        func(projectsDir, id string, since int) (string, error)
 	// resolveMedia 从轮末回答里解析出要随回复推送的图片（网关提供：按对话 cwd
 	// 校验工作区并读字节）。nil 表示只发文本。
 	resolveMedia func(conversationID, answer string) (string, []OutboundMedia)
@@ -422,17 +425,18 @@ func NewSupervisor(store *Store, deliver Deliverer, historyDir string, logger *l
 		logger = log.Default()
 	}
 	sup := &Supervisor{
-		store:    store,
-		deliver:  deliver,
-		history:  historyDir,
-		log:      logger,
-		cancel:   map[string]context.CancelFunc{},
-		running:  map[string]bool{},
-		refs:     map[string]*runRef{},
-		replyFns: map[string]pendingReply{},
-		streams:  map[string]*replyStream{},
-		cards:    map[string]pendingCard{},
-		inbox:    map[string]*inboxQueue{},
+		store:        store,
+		deliver:      deliver,
+		history:      historyDir,
+		log:          logger,
+		cancel:       map[string]context.CancelFunc{},
+		running:      map[string]bool{},
+		refs:         map[string]*runRef{},
+		replyFns:     map[string]pendingReply{},
+		streams:      map[string]*replyStream{},
+		cards:        map[string]pendingCard{},
+		interactions: map[string][]*pendingTextInteraction{},
+		inbox:        map[string]*inboxQueue{},
 	}
 	if c, ok := deliver.(ChatController); ok {
 		sup.controller = c
@@ -474,6 +478,7 @@ func (s *Supervisor) OnSessionTurnEnd(sessionID string) {
 		return
 	}
 	pr.sessionID = sessionID
+	s.removeTextInteractionsForSession(sessionID)
 	text, err := s.answerOf(sessionID, pr.since)
 	if err != nil {
 		if st == nil && s.hasDeliveredFiles(pr) {
@@ -1106,6 +1111,7 @@ func (s *Supervisor) Stop() {
 	for _, sr := range reactions {
 		sr.clear()
 	}
+	s.clearAllTextInteractions()
 	s.wg.Wait()
 }
 
@@ -1292,6 +1298,10 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 	// 聊天命令在进模型之前拦截：/help /stop /new /status 不消耗 token、不落转录。
 	if cmd, ok := parseChatCommand(in.Text); ok {
 		s.runCommand(b, in, cmd, bind, hasBind)
+		return
+	}
+	// 正在用文字回答审批 / 模型提问的单聊：先让交互状态机消费这一句。
+	if s.handleTextInteraction(b, in) {
 		return
 	}
 	// 通过去重后给用户那条消息点「处理中」状态表情（对齐 xmanrui/dsh-im）：
@@ -1504,7 +1514,14 @@ func (s *Supervisor) OnAction(a Action) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	err := approver.ReplyBotPermission(ctx, pc.sessionID, a.RequestID, a.Allow, a.Answers)
+	var answers map[string]any
+	if len(a.Answers) > 0 {
+		answers = make(map[string]any, len(a.Answers))
+		for k, v := range a.Answers {
+			answers[k] = v
+		}
+	}
+	err := approver.ReplyBotPermission(ctx, pc.sessionID, a.RequestID, a.Allow, answers)
 	verdict := "已拒绝"
 	if a.Allow {
 		verdict = "已允许"
@@ -1513,6 +1530,7 @@ func (s *Supervisor) OnAction(a Action) {
 		s.log.Printf("机器人审批回包失败（%s）: %v", a.RequestID, err)
 		verdict = "处理失败：" + err.Error()
 	}
+	s.removeTextInteractionByRequest(a.RequestID)
 
 	// 卡片就地更新成结论：按钮必须消失，否则同一个人（或看到这张卡的另一个人）
 	// 还能再点一次，而 CLI 那边早就继续跑了。
@@ -1551,11 +1569,14 @@ func (s *Supervisor) NotifyPermission(parent context.Context, n PermissionNotice
 	if n.Body != "" {
 		text += "\n\n" + truncate(n.Body, 1200)
 	}
-	// 微信的审批提醒只能**回复用户最后发来的那条消息**（没有 context_token 就发不出去）。
-	// 其它平台没有这个概念（QQ 主动消息走 msgID 那条路，这里留空保持原样）。
+	// 回复凭据优先用 LastReplyToken（微信的 context_token），否则用 LastMsgID
+	// （QQ 被动回复 / Telegram/Lark 的消息引用）；都没有就发新消息。
 	replyTo := bind.LastReplyToken
+	if replyTo == "" {
+		replyTo = bind.LastMsgID
+	}
 
-	// 群聊：只提醒，不给按钮。
+	// 群聊：只提醒，不给按钮、也不接受文字审批。
 	if bind.Kind != "single" {
 		text += "\n\n群里不做审批，请到 Web 端处理（这条会话在那边打开着）。"
 		if _, err := s.sendTo(ctx, owner, target, text, replyTo); err != nil {
@@ -1563,46 +1584,64 @@ func (s *Supervisor) NotifyPermission(parent context.Context, n PermissionNotice
 		}
 		return true, nil
 	}
-	// **能力检查要在开关检查之前**：反过来的话，开关没开的用户只会看到「请到 Web
-	// 端处理」，完全不知道这个平台本来就支持按钮——那正是「明明支持却一直只有
-	// 文字」的来源。没能力才说「这个平台不支持」，有能力没开就说「去打开开关」。
-	aa, capable := ActionAdapterFor(owner.Platform)
-	if !capable {
-		// 这个平台没有卡片能力（钉钉就是这样：它的按钮要先在卡片平台建模板，
-		// 不是拼个 JSON 能发的事）。
-		if _, err := s.sendTo(ctx, owner, target, text+"\n\n这个平台不支持在聊天里审批，请到 Web 端处理。", replyTo); err != nil {
-			return false, err
-		}
-		return true, nil
-	}
 	if !owner.Defaults.ApproveInChat {
-		text += "\n\n请到 Web 端处理（在 BOT 页打开「单聊里审批」之后可以直接在聊天里点）。"
+		text += "\n\n请到 Web 端处理（在 BOT 页打开「单聊里审批」之后可以直接在聊天里处理）。"
 		if _, err := s.sendTo(ctx, owner, target, text, replyTo); err != nil {
 			return false, err
 		}
 		return true, nil
 	}
-	card, ok := s.cardFor(n, owner)
-	if !ok {
-		// 有卡片能力但这个请求表达不了（多选题、选项太多）：退回一句话，
-		// 让人去 Web 端答。发一张点不全的卡片比不发更糟。
-		if _, err := s.sendTo(ctx, owner, target, text+"\n\n请到 Web 端处理。", replyTo); err != nil {
+
+	// 能发按钮就优先发卡片（飞书 / QQ / Telegram）；发不出去或表达不了
+	// （多选、多题、选项过多）时退回文字交互。无论哪条路都登记文字状态，
+	// 用户也可以直接打字回复「批准 / 拒绝」或选项序号。
+	aa, capable := ActionAdapterFor(owner.Platform)
+	if len(n.Questions) > 0 {
+		if card, ok := s.cardFor(n, owner); ok && capable {
+			if msgID, err := aa.SendCard(ctx, owner, target, card, bind.LastMsgID); err == nil {
+				s.mu.Lock()
+				s.cards[n.RequestID] = pendingCard{
+					bot: owner, sessionID: n.SessionID, chatID: bind.ChatID, kind: bind.Kind, userID: bind.UserID,
+					msgID: msgID,
+				}
+				s.mu.Unlock()
+				s.registerTextInteraction(owner.ID, bind.ChatID, &pendingTextInteraction{
+					sessionID: n.SessionID, requestID: n.RequestID, questions: n.Questions,
+				})
+				return true, nil
+			}
+		}
+		prompt := questionPrompt(n.Questions[0], 0, len(n.Questions))
+		if _, err := s.sendTo(ctx, owner, target, prompt, replyTo); err != nil {
 			return false, err
 		}
+		s.registerTextInteraction(owner.ID, bind.ChatID, &pendingTextInteraction{
+			sessionID: n.SessionID, requestID: n.RequestID, questions: n.Questions,
+		})
 		return true, nil
 	}
-	// **被动回复优先**：QQ 的主动消息额度极紧，而审批本来就该回在用户刚说的
-	// 那条下面。飞书不区分（它没有被动回复这个概念），传空串即可。
-	msgID, err := aa.SendCard(ctx, owner, target, card, bind.LastMsgID)
-	if err != nil {
+
+	if card, ok := s.cardFor(n, owner); ok && capable {
+		if msgID, err := aa.SendCard(ctx, owner, target, card, bind.LastMsgID); err == nil {
+			s.mu.Lock()
+			s.cards[n.RequestID] = pendingCard{
+				bot: owner, sessionID: n.SessionID, chatID: bind.ChatID, kind: bind.Kind, userID: bind.UserID,
+				msgID: msgID,
+			}
+			s.mu.Unlock()
+			s.registerTextInteraction(owner.ID, bind.ChatID, &pendingTextInteraction{
+				sessionID: n.SessionID, requestID: n.RequestID, approval: true,
+			})
+			return true, nil
+		}
+	}
+	prompt := approvalPromptText(n)
+	if _, err := s.sendTo(ctx, owner, target, prompt, replyTo); err != nil {
 		return false, err
 	}
-	s.mu.Lock()
-	s.cards[n.RequestID] = pendingCard{
-		bot: owner, sessionID: n.SessionID, chatID: bind.ChatID, kind: bind.Kind, userID: bind.UserID,
-		msgID: msgID,
-	}
-	s.mu.Unlock()
+	s.registerTextInteraction(owner.ID, bind.ChatID, &pendingTextInteraction{
+		sessionID: n.SessionID, requestID: n.RequestID, approval: true,
+	})
 	return true, nil
 }
 
