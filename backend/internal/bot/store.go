@@ -231,11 +231,34 @@ type ConversationCursor struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// PendingDelivery 是一条「回合已投递、回复还没发出」的持久化记录（崩溃 / 重启补发用）。
+//
+// 只存路由与游标，不存机器人密钥（按 BotID 回查）；ID 唯一标识这一条待回复，
+// 覆盖时生成新 ID，恢复方只能按自己读到的那条 ID 删除，避免误删新消息的记录。
+type PendingDelivery struct {
+	ID             string    `json:"id"`
+	BotID          string    `json:"bot_id"`
+	ChatID         string    `json:"chat_id"`
+	Kind           string    `json:"kind"`
+	UserID         string    `json:"user_id,omitempty"`
+	MsgID          string    `json:"msg_id,omitempty"`
+	ReplyToken     string    `json:"reply_token,omitempty"`
+	ConversationID string    `json:"conversation_id"`
+	SessionID      string    `json:"session_id"`
+	Since          int       `json:"since"`
+	At             time.Time `json:"at"`
+}
+
+// MaxPendingDeliveries 是持久化待回复记录的上限（超过时丢掉最旧的）。
+const MaxPendingDeliveries = 100
+
 // Config 是整份文件的形状（导出给前端的是 Public 视图，见 public.go）。
 type Config struct {
 	Bots   []Bot                         `json:"bots"`
 	Seen   []Seen                        `json:"seen,omitempty"`
 	Cursor map[string]ConversationCursor `json:"cursor,omitempty"`
+	// Pending 是还没发出回复的轮次（重启后补发用）。
+	Pending []PendingDelivery `json:"pending_deliveries,omitempty"`
 }
 
 // Store 是机器人与绑定的持久化存储（内存态 + 整份原子落盘）。
@@ -289,6 +312,20 @@ func (s *Store) normalize() {
 	if s.cfg.Cursor == nil {
 		s.cfg.Cursor = map[string]ConversationCursor{}
 	}
+	pending := make([]PendingDelivery, 0, len(s.cfg.Pending))
+	seenPending := make(map[string]bool, len(s.cfg.Pending))
+	for _, p := range s.cfg.Pending {
+		if strings.TrimSpace(p.ID) == "" || strings.TrimSpace(p.BotID) == "" ||
+			strings.TrimSpace(p.ChatID) == "" || strings.TrimSpace(p.SessionID) == "" || seenPending[p.ID] {
+			continue
+		}
+		seenPending[p.ID] = true
+		pending = append(pending, p)
+	}
+	if len(pending) > MaxPendingDeliveries {
+		pending = pending[len(pending)-MaxPendingDeliveries:]
+	}
+	s.cfg.Pending = pending
 }
 
 // normalizeBindings 清理绑定：至少要有工作区或对话其中一个（老记录只有对话）。
@@ -756,6 +793,13 @@ func (s *Store) Remove(id string) error {
 	for i := range s.cfg.Bots {
 		if s.cfg.Bots[i].ID == id {
 			s.cfg.Bots = append(s.cfg.Bots[:i], s.cfg.Bots[i+1:]...)
+			kept := s.cfg.Pending[:0]
+			for _, p := range s.cfg.Pending {
+				if p.BotID != id {
+					kept = append(kept, p)
+				}
+			}
+			s.cfg.Pending = kept
 			return s.saveLocked()
 		}
 	}
@@ -968,6 +1012,101 @@ func (s *Store) ResetConversation(botID, chatID, nextTitle string) (Binding, err
 	return Binding{}, ErrNotFound
 }
 
+// PutPendingDelivery 记录一条待回复；同一会话 / 同一聊天已有记录时被新记录替换。
+func (s *Store) PutPendingDelivery(p PendingDelivery) PendingDelivery {
+	p.BotID = strings.TrimSpace(p.BotID)
+	p.ChatID = strings.TrimSpace(p.ChatID)
+	p.Kind = strings.TrimSpace(p.Kind)
+	p.SessionID = strings.TrimSpace(p.SessionID)
+	p.ConversationID = strings.TrimSpace(p.ConversationID)
+	if p.BotID == "" || p.ChatID == "" || p.SessionID == "" {
+		return PendingDelivery{}
+	}
+	if p.ID == "" {
+		p.ID = randomID()
+	}
+	if p.At.IsZero() {
+		p.At = time.Now()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]PendingDelivery, 0, len(s.cfg.Pending)+1)
+	for _, cur := range s.cfg.Pending {
+		if cur.ID == p.ID || cur.SessionID == p.SessionID || (cur.BotID == p.BotID && cur.ChatID == p.ChatID) {
+			continue
+		}
+		out = append(out, cur)
+	}
+	out = append(out, p)
+	if len(out) > MaxPendingDeliveries {
+		out = out[len(out)-MaxPendingDeliveries:]
+	}
+	s.cfg.Pending = out
+	_ = s.saveLocked()
+	return p
+}
+
+// DeletePendingDelivery 按 ID 删除一条待回复记录。
+func (s *Store) DeletePendingDelivery(id string) {
+	if strings.TrimSpace(id) == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.cfg.Pending[:0]
+	removed := false
+	for _, p := range s.cfg.Pending {
+		if p.ID == id {
+			removed = true
+			continue
+		}
+		out = append(out, p)
+	}
+	s.cfg.Pending = out
+	if removed {
+		_ = s.saveLocked()
+	}
+}
+
+// DeletePendingDeliveryByChat 删除某个聊天的待回复记录（/stop 或换绑时用），返回是否删到。
+func (s *Store) DeletePendingDeliveryByChat(botID, chatID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.cfg.Pending[:0]
+	removed := false
+	for _, p := range s.cfg.Pending {
+		if p.BotID == botID && p.ChatID == chatID {
+			removed = true
+			continue
+		}
+		out = append(out, p)
+	}
+	s.cfg.Pending = out
+	if removed {
+		_ = s.saveLocked()
+	}
+	return removed
+}
+
+// ListPendingDeliveries 返回待回复记录副本。
+func (s *Store) ListPendingDeliveries() []PendingDelivery {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]PendingDelivery(nil), s.cfg.Pending...)
+}
+
+// HasPendingDelivery 判断某条待回复记录是否还在（被新消息 / /stop 替换后就没了）。
+func (s *Store) HasPendingDelivery(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.cfg.Pending {
+		if p.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 // Unbind 删除一条绑定。
 func (s *Store) Unbind(botID, bindingID string) error {
 	s.mu.Lock()
@@ -979,7 +1118,15 @@ func (s *Store) Unbind(botID, bindingID string) error {
 		list := s.cfg.Bots[i].Bindings
 		for j := range list {
 			if list[j].ID == bindingID {
+				chatID := list[j].ChatID
 				s.cfg.Bots[i].Bindings = append(list[:j], list[j+1:]...)
+				kept := s.cfg.Pending[:0]
+				for _, p := range s.cfg.Pending {
+					if p.BotID != botID || p.ChatID != chatID {
+						kept = append(kept, p)
+					}
+				}
+				s.cfg.Pending = kept
 				return s.saveLocked()
 			}
 		}
@@ -1124,9 +1271,10 @@ func (s *Store) SetCursor(id string, line int) {
 
 func (s *Store) saveLocked() error {
 	cfg := Config{
-		Bots:   make([]Bot, len(s.cfg.Bots)),
-		Seen:   s.cfg.Seen,
-		Cursor: s.cfg.Cursor,
+		Bots:    make([]Bot, len(s.cfg.Bots)),
+		Seen:    s.cfg.Seen,
+		Cursor:  s.cfg.Cursor,
+		Pending: append([]PendingDelivery(nil), s.cfg.Pending...),
 	}
 	for i, b := range s.cfg.Bots {
 		cfg.Bots[i] = cloneBot(b)

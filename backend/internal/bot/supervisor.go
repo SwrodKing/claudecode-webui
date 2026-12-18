@@ -181,7 +181,9 @@ type Supervisor struct {
 	resolveDeliveries func(conversationID, sessionID string, since int) (media []OutboundMedia, notes []string)
 	// started 在 Stop 之后不会被重新置位：Stop 是退出路径，不做「重启后再 Start」。
 	started bool
-	wg      sync.WaitGroup
+	// recoverCancel 停掉启动时的待回复补发轮询（Stop 时调用；待回复记录保留到下次启动）。
+	recoverCancel context.CancelFunc
+	wg            sync.WaitGroup
 	// larkAuthMu 串行化飞书用户身份令牌的刷新：refresh_token 一次性，并发刷新
 	// 会让后一个拿着已经失效的 refresh_token 失败，还会互相覆盖写回。
 	larkAuthMu sync.Mutex
@@ -290,6 +292,31 @@ type pendingReply struct {
 	reaction *statusReaction
 	// stopTyping 关闭「正在输入」提示（目前微信）；为 nil 表示平台不支持或未启动。
 	stopTyping func()
+	// pendingID 是 bots.json 里那条 PendingDelivery 的 id（崩溃重启补发用）。
+	pendingID string
+}
+
+// pendingDeliveryOf 把运行时的待回复折成可持久化的形状（不含密钥 / 运行时句柄）。
+func pendingDeliveryOf(pr pendingReply) PendingDelivery {
+	return PendingDelivery{
+		BotID:          pr.bot.ID,
+		ChatID:         pr.chatID,
+		Kind:           pr.kind,
+		UserID:         pr.userID,
+		MsgID:          pr.msgID,
+		ReplyToken:     pr.replyToken,
+		ConversationID: pr.conversationID,
+		SessionID:      pr.sessionID,
+		Since:          pr.since,
+		At:             pr.at,
+	}
+}
+
+func (s *Supervisor) deletePendingRecord(pr pendingReply) {
+	if s.store == nil || pr.pendingID == "" {
+		return
+	}
+	s.store.DeletePendingDelivery(pr.pendingID)
 }
 
 // pushPending 记下「这条会话下一轮结束时推回哪个聊天」。
@@ -303,6 +330,12 @@ type pendingReply struct {
 func (s *Supervisor) pushPending(sessionID string, pr pendingReply) {
 	if sessionID == "" {
 		return
+	}
+	if s.store != nil {
+		rec := s.store.PutPendingDelivery(pendingDeliveryOf(pr))
+		if rec.ID != "" {
+			pr.pendingID = rec.ID
+		}
 	}
 	s.mu.Lock()
 	if s.replyFns == nil {
@@ -466,6 +499,7 @@ func (s *Supervisor) OnSessionTurnEnd(sessionID string) {
 			if pr.stopTyping != nil {
 				pr.stopTyping()
 			}
+			s.deletePendingRecord(pr)
 			pr.reaction.fail()
 			return
 		}
@@ -667,6 +701,7 @@ func (s *Supervisor) sendReply(pr pendingReply, text string) {
 	if pr.stopTyping != nil {
 		pr.stopTyping()
 	}
+	defer s.deletePendingRecord(pr)
 	delivered := true
 	defer func() {
 		if delivered {
@@ -719,6 +754,7 @@ func (s *Supervisor) finishReply(pr pendingReply, st *replyStream, text string) 
 	if pr.stopTyping != nil {
 		pr.stopTyping()
 	}
+	defer s.deletePendingRecord(pr)
 	a, ok := AdapterFor(pr.bot.Platform)
 	if !ok {
 		st.close("")
@@ -903,12 +939,126 @@ func (s *Supervisor) Start() {
 		return
 	}
 	s.started = true
+	recoverCtx, recoverCancel := context.WithCancel(context.Background())
+	s.recoverCancel = recoverCancel
 	s.mu.Unlock()
 	for _, b := range s.store.List() {
 		if b.Enabled {
 			s.startBot(b)
 		}
 	}
+	// 上次进程退出时还没发出的回复：按启动时的快照补发（新产生的待回复不归恢复循环管）。
+	if pending := s.store.ListPendingDeliveries(); len(pending) > 0 {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.recoverPendingLoop(recoverCtx, pending)
+		}()
+	}
+}
+
+// 崩溃 / 重启后的待回复补发节奏（变量是为了单测能调小）。
+var (
+	botRecoveryPoll   = 30 * time.Second
+	botRecoveryMaxAge = 24 * time.Hour
+)
+
+// recoverPendingLoop 轮询启动时读到的待回复记录：转录里出现这一轮的答案就补发，
+// 超过 24 小时或聊天已换绑 / 记录被新消息替换则丢弃。
+//
+// 只处理启动快照里的 ID：本进程新产生的待回复由 OnSessionTurnEnd 正常发送，不能被这里
+// 提前读半截转录发出去；新消息替换记录会生成新 ID，旧记录查不到就自动放弃。
+func (s *Supervisor) recoverPendingLoop(ctx context.Context, initial []PendingDelivery) {
+	tracked := make(map[string]PendingDelivery, len(initial))
+	for _, p := range initial {
+		tracked[p.ID] = p
+	}
+	try := func() {
+		for id, p := range tracked {
+			if ctx.Err() != nil {
+				return
+			}
+			if !s.store.HasPendingDelivery(id) {
+				delete(tracked, id)
+				continue
+			}
+			if time.Since(p.At) > botRecoveryMaxAge {
+				s.store.DeletePendingDelivery(id)
+				delete(tracked, id)
+				continue
+			}
+			if s.recoverOnePending(p) {
+				delete(tracked, id)
+			}
+		}
+	}
+	try()
+	if len(tracked) == 0 {
+		return
+	}
+	ticker := time.NewTicker(botRecoveryPoll)
+	defer ticker.Stop()
+	for len(tracked) > 0 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			try()
+		}
+	}
+}
+
+// recoverOnePending 尝试补发一条待回复；返回 true 表示这条记录已经结束（发出或丢弃），
+// false 表示暂时没答案 / 机器人暂未启用，等下一轮再试。
+func (s *Supervisor) recoverOnePending(p PendingDelivery) bool {
+	b, ok := s.store.Get(p.BotID)
+	if !ok {
+		s.store.DeletePendingDelivery(p.ID)
+		return true
+	}
+	_, bind, ok := s.store.FindByBotChat(p.BotID, p.ChatID)
+	if !ok {
+		s.store.DeletePendingDelivery(p.ID)
+		return true
+	}
+	// 聊天被换绑到别的对话（/new、改绑工作区、/clear 后未同步）：旧回复不再属于这个聊天。
+	if bind.ConversationID != "" && bind.ConversationID != p.ConversationID && bind.ConversationID != p.SessionID {
+		s.store.DeletePendingDelivery(p.ID)
+		return true
+	}
+	if !b.Enabled {
+		return false
+	}
+	pr := pendingReply{
+		bot:            b,
+		chatID:         p.ChatID,
+		kind:           p.Kind,
+		userID:         p.UserID,
+		msgID:          p.MsgID,
+		replyToken:     p.ReplyToken,
+		conversationID: p.ConversationID,
+		sessionID:      p.SessionID,
+		since:          p.Since,
+		at:             p.At,
+		pendingID:      p.ID,
+	}
+	text, err := s.answerOf(p.SessionID, p.Since)
+	if err != nil {
+		if errors.Is(err, history.ErrNoAnswer) || errors.Is(err, history.ErrTranscriptNotFound) {
+			if s.hasDeliveredFiles(pr) {
+				s.sendReply(pr, "")
+				return true
+			}
+			return false
+		}
+		s.log.Printf("机器人补发读取答案失败（%s）: %v", p.SessionID, err)
+		return false
+	}
+	if !s.store.HasPendingDelivery(p.ID) {
+		return true
+	}
+	s.sendReply(pr, text)
+	return true
 }
 
 // Stop 停止全部连接并等待退出。
@@ -937,7 +1087,12 @@ func (s *Supervisor) Stop() {
 			typings = append(typings, pr.stopTyping)
 		}
 	}
+	recoverCancel := s.recoverCancel
+	s.recoverCancel = nil
 	s.mu.Unlock()
+	if recoverCancel != nil {
+		recoverCancel()
+	}
 	for _, c := range cancels {
 		c()
 	}
@@ -1210,6 +1365,12 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 		// 那时没有回调带来的这两个值。
 		s.store.SetBindingChatReply(b.ID, in.ChatID, in.Kind, in.Title, "", res.ConversationID, in.SenderID, in.MsgID, in.ReplyToken)
 	}
+	pr := pendingReply{bot: b, chatID: in.ChatID, kind: in.Kind, userID: in.SenderID, msgID: in.MsgID, replyToken: in.ReplyToken, conversationID: firstNonEmpty(res.ConversationID, res.SessionID), sessionID: res.SessionID, since: res.Since, at: time.Now(), reaction: reaction}
+	if s.store != nil {
+		if rec := s.store.PutPendingDelivery(pendingDeliveryOf(pr)); rec.ID != "" {
+			pr.pendingID = rec.ID
+		}
+	}
 	s.mu.Lock()
 	// 同一会话同时只留最后一条：用户在群里连发两句时只回最后一条的答案，
 	// 逐条对应反而像刷屏。被顶掉的那条把状态表情按成功收尾（对齐 dsh-im 的 onSteered）。
@@ -1221,8 +1382,8 @@ func (s *Supervisor) handleInbound(b Bot, in Inbound) {
 			prev.stopTyping()
 		}
 	}
-	stopTyping := s.startInboundTyping(b, in)
-	s.replyFns[res.SessionID] = pendingReply{bot: b, chatID: in.ChatID, kind: in.Kind, userID: in.SenderID, msgID: in.MsgID, replyToken: in.ReplyToken, conversationID: firstNonEmpty(res.ConversationID, res.SessionID), sessionID: res.SessionID, since: res.Since, at: time.Now(), reaction: reaction, stopTyping: stopTyping}
+	pr.stopTyping = s.startInboundTyping(b, in)
+	s.replyFns[res.SessionID] = pr
 	s.mu.Unlock()
 }
 

@@ -894,3 +894,22 @@
   `msg_type=6` + `input_notify{input_type:1,input_second:60}`（只发一次，群聊无此
   接口，避免多占被动回复次数）。supervisor 在投递成功后挂上，回答发送 / 失败 /
   `/stop` / 覆盖待回复 / 进程退出时统一 stop。
+
+## 待回复持久化与重启补发
+
+- **待回复落 `bots.json` 的 `pending_deliveries`**（`Store.PutPendingDelivery`）：只存
+  路由与游标（bot/chat/msgID/replyToken/conversationID/sessionID/since），不存密钥。
+  每次成功投递或 Web `PushTurnEnd` 写一条；同一聊天 / 会话的新记录替换旧记录并**生成新
+  `ID`**——恢复方只按自己读到的那条 ID 删除，避免误删新消息的记录。
+- **正常路径**：`sendReply` / `finishReply` 结束时 `defer deletePendingRecord`；读不到答案
+  且无交付文件、`/stop`（`clearPendingForChat` 按聊天清记录，即使重启后内存里没有
+  `replyFns`）也会清掉。`Stop()` 是退出路径，**保留记录**给下次启动补发。
+- **启动恢复**：`Start()` 读启动快照（只认快照里的 ID，本进程新产生的待回复由正常轮末
+  发送，不能被恢复循环提前读半截转录发出去）；立刻试一次 `answerOf(sessionID, since)`，
+  没有就每 30 秒重试直到有答案或超过 24 小时。机器人被删 / 聊天已换绑到别的对话 /
+  记录已被新消息替换 → 丢弃不补发。补发同样走 `sendReply`（带图片与 present_files、
+  写回失败提示），发送前的 Weixin/QQ 被动凭据可能已过期，失败只记日志。
+- **无正文只有交付文件**：恢复路径与 `OnSessionTurnEnd` 一样用 `hasDeliveredFiles`
+  兜底发送 `sendReply(pr, "")`。
+- 已知边界：不是跨平台事务，极端情况下进程在平台已收下消息、本地删记录前崩溃，重启
+  可能重复补发一次；只恢复文字 / 终态，不重放问题与审批。

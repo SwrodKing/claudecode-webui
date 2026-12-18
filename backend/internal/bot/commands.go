@@ -356,6 +356,10 @@ func (s *Supervisor) clearPendingForChat(botID, chatID string) bool {
 	for _, st := range streams {
 		st.stop()
 	}
+	if s.store != nil && s.store.DeletePendingDeliveryByChat(botID, chatID) {
+		// 重启前留下、恢复循环还没补发的记录也算「有待处理任务」。
+		found = true
+	}
 	return found
 }
 
