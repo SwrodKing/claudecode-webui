@@ -60,6 +60,27 @@ func TestOriginAndDebugHostFence(t *testing.T) {
 		t.Fatalf("X-Forwarded-Host 同源应 200，实际 %d (%s)", rec.Code, rec.Body.String())
 	}
 
+	// 飞牛 FN Connect：入口 Origin 带端口，nginx 转发时剥掉了 Host 的端口。
+	// 只比主机名，不能再按完整 Host 拒掉。
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/info", nil)
+	req.Host = "office.app.5ddd.com"
+	req.Header.Set("Origin", "https://office.app.5ddd.com:40029")
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("FN Connect 带端口 Origin / 无端口 Host 应 200，实际 %d (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 不同主机名（即便端口相同）仍然拒绝。
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/info", nil)
+	req.Host = "nas.local:3141"
+	req.Header.Set("Origin", "https://evil.example:3141")
+	srv.TCPHandler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("不同主机名应 403，实际 %d", rec.Code)
+	}
+
 	// `Origin: null`（sandboxed iframe / file://）一律拒绝。
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/info", nil)

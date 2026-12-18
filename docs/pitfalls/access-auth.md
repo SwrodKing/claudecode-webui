@@ -75,6 +75,9 @@
   PBKDF2。除按来源的失败计数外，网关还有进程级并发闸（`maxConcurrentLoginChecks = 2`）；
   只配 `CCWEB_AUTH_TOKEN`、没开端口密码时，登录页输错令牌也计入该来源失败次数，
   以免被无限猜。
-- **反代/AI 审查补上的跨源围栏**：`Origin` 与 Host 不一致（含 WS 升级、`Origin: null`）
-  一律 403；认 `X-Forwarded-Host` 供反代改写 Host 的部署；调试通道额外要求 Host 是
-  回环地址，挡 DNS rebinding。没有 Origin 的 CLI/curl 照常放行。
+- **反代/AI 审查补上的跨源围栏**：`Origin` 与 Host 主机名不一致（含 WS 升级、
+  `Origin: null`）一律 403；认 `X-Forwarded-Host` 供反代改写 Host 的部署；调试通道额外
+  要求 Host 是回环地址，挡 DNS rebinding。没有 Origin 的 CLI/curl 照常放行。
+  **比较时必须只比主机名、忽略端口**：飞牛 FN Connect 入口带端口
+  （`office.app.5ddd.com:40029`），nginx 转发时把 Host 的端口剥掉，按完整 Host 比对会把
+  同源 JS/CSS 全拒成 403、FN Connect 用户打不开界面（见 `origin.go`）。

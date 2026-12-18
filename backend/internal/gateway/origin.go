@@ -17,6 +17,11 @@ import (
 // 才能防 CSRF。比较 Host 时也认 `X-Forwarded-Host`：前置反向代理可能把 Host
 // 改写成上游地址；而跨源页面无法伪造这个头（自定义头会触发预检，表单与 WS
 // 都设不了）。
+//
+// 比较时只比主机名、忽略端口：飞牛 FN Connect 的入口带端口（如
+// `office.app.5ddd.com:40029`），而网关转发给应用时把 Host 里的端口剥掉了
+// （`office.app.5ddd.com`）。按完整 Host 比对会把同源页面的 JS/CSS 全拒成 403，
+// 表现为 FN Connect 用户打不开界面。不同主机名仍然拒绝，CSRF 围栏不因此失效。
 func originAllowed(r *http.Request) bool {
 	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
@@ -27,6 +32,7 @@ func originAllowed(r *http.Request) bool {
 		// 包括 `Origin: null`（sandboxed iframe / file://）——一律拒绝。
 		return false
 	}
+	originHost := hostWithoutPort(u.Host)
 	allowed := []string{r.Host}
 	if xfh := r.Header.Get("X-Forwarded-Host"); xfh != "" {
 		for _, part := range strings.Split(xfh, ",") {
@@ -36,11 +42,19 @@ func originAllowed(r *http.Request) bool {
 		}
 	}
 	for _, h := range allowed {
-		if h != "" && strings.EqualFold(u.Host, h) {
+		if h != "" && strings.EqualFold(originHost, hostWithoutPort(h)) {
 			return true
 		}
 	}
 	return false
+}
+
+// hostWithoutPort 去掉 host 里的端口部分；没有端口时原样返回（IPv6 去掉方括号）。
+func hostWithoutPort(host string) string {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return h
+	}
+	return strings.Trim(host, "[]")
 }
 
 // debugHostAllowed 判断调试通道请求的 Host 是否仍是回环地址。
