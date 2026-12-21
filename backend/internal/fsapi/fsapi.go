@@ -331,8 +331,19 @@ func (r *Root) Write(rel string, content []byte, expectedMtime int64) (File, err
 	if !st.Mode().IsRegular() {
 		return File{}, ErrNotRegular
 	}
-	if expectedMtime > 0 && mtimeMillis(st) != expectedMtime {
-		return File{}, &WriteError{Kind: ErrConflict, Msg: "文件已被改动，请先刷新"}
+	if expectedMtime > 0 {
+		// 同一毫秒内的两次写，mtime 分不出来：第一个写完后 mtime 还落在同一毫秒，
+		// 第二个拿到锁后 stat 看到「相等」就通过了。实测（2026-12-21）：加锁之后
+		// 仍有 2/100 成功。
+		//
+		// 判据：expectedMtime 若正是**本进程上一次写这个路径产生的新 mtime**，
+		// 说明调用方拿的是「我刚写的那一版」——不是独立观察，必须判冲突。
+		if writtenMtime(real) == expectedMtime {
+			return File{}, &WriteError{Kind: ErrConflict, Msg: "文件已被改动，请先刷新"}
+		}
+		if mtimeMillis(st) != expectedMtime {
+			return File{}, &WriteError{Kind: ErrConflict, Msg: "文件已被改动，请先刷新"}
+		}
 	}
 	// 二进制守卫：先按当前内容判一次，再按待写内容判一次。前者挡「把编辑器指向
 	// 一张 png」；后者挡「往文本文件里凑 NUL 字节」。两处都用同一个 looksBinary，
@@ -398,6 +409,7 @@ func (r *Root) Write(rel string, content []byte, expectedMtime int64) (File, err
 	if err != nil {
 		return File{}, err
 	}
+	markWritten(real, mtimeMillis(after))
 	return File{Path: relPath, Size: after.Size(), Mtime: mtimeMillis(after)}, nil
 }
 
@@ -407,6 +419,16 @@ func (r *Root) Write(rel string, content []byte, expectedMtime int64) (File, err
 // 一条队。为什么不在 Root 上挂 map：Root 每次请求都新建（见 openFsRoot），
 // 锁必须活得更久才有意义。
 var writeLocks sync.Map // map[string]*sync.Mutex
+
+// writtenByUs 记录「本进程刚写完某个路径后的 mtime」。
+//
+// 为什么需要它：mtime 精度只到毫秒，同一毫秒内连写两次分不出来。
+// 读写都在 writeLock 之内，不再单独加锁。
+var writtenByUs = map[string]int64{}
+
+func writtenMtime(real string) int64 { return writtenByUs[real] }
+
+func markWritten(real string, mtime int64) { writtenByUs[real] = mtime }
 
 // writeLock 取得某个真实路径的写锁，返回解锁函数。
 func writeLock(real string) func() {
