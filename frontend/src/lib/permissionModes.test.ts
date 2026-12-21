@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  AUTO_PERMISSION_MODE,
+  defaultPermissionModesFor,
+  defaultPermissionModeOptionsFor,
   isDangerousPermissionMode,
   NATIVE_PERMISSION_MODES,
   PLAN_PERMISSION_MODE,
+  requiresPermissionModeConfirm,
+  resolveDefaultPermissionMode,
   permissionModeHint,
   permissionModeOptionsFor,
   permissionModeWarning,
@@ -240,5 +245,51 @@ describe("session.state 里的原生值不能把下拉顶成空选中项", () =>
     // 「完全权限」两套都有。
     expect(resolvePermissionMode("bypassPermissions", true)).toBe("bypassPermissions");
     expect(resolvePermissionMode("bypassPermissions", false)).toBe("bypassPermissions");
+  });
+});
+
+describe("自动审查（auto）档位", () => {
+  it("开关控制当前会话菜单里是否列出 auto", () => {
+    expect(permissionModesFor(true)).toEqual(SANDBOX_PERMISSION_MODES);
+    expect(permissionModesFor(false)).toEqual(NATIVE_PERMISSION_MODES);
+    expect(permissionModesFor(true, true)).toEqual([...SANDBOX_PERMISSION_MODES, AUTO_PERMISSION_MODE]);
+    expect(permissionModesFor(false, true)).toEqual([...NATIVE_PERMISSION_MODES, AUTO_PERMISSION_MODE]);
+  });
+
+  it("不能作为默认权限：默认集合与默认下拉永远不含 auto", () => {
+    expect(defaultPermissionModesFor(true)).not.toContain(AUTO_PERMISSION_MODE);
+    expect(defaultPermissionModesFor(false)).not.toContain(AUTO_PERMISSION_MODE);
+    expect(defaultPermissionModeOptionsFor("auto", true)).not.toContain(AUTO_PERMISSION_MODE);
+    expect(defaultPermissionModeOptionsFor("auto", false)).not.toContain(AUTO_PERMISSION_MODE);
+    expect(resolveDefaultPermissionMode("auto", true)).toBe("workspaceEdit");
+    expect(resolveDefaultPermissionMode("auto", false)).toBe("default");
+    expect(newSessionPermissionMode({ permission_mode: "auto", permission_mode_no_sandbox: "auto" }, true))
+      .toBe("workspaceEdit");
+    expect(newSessionPermissionMode({ permission_mode: "auto", permission_mode_no_sandbox: "auto" }, false))
+      .toBe("default");
+  });
+
+  it("开关关闭时，已选过 auto 的当前会话仍如实显示它", () => {
+    expect(permissionModeOptionsFor("auto", true, false)).toEqual([...SANDBOX_PERMISSION_MODES, AUTO_PERMISSION_MODE]);
+    expect(resolvePermissionMode("auto", true, false)).toBe("auto");
+    expect(permissionModeOptionsFor("workspaceEdit", true, false)).toEqual(SANDBOX_PERMISSION_MODES);
+    expect(permissionModeOptionsFor("workspaceEdit", true, true)).toContain(AUTO_PERMISSION_MODE);
+  });
+
+  it("切换前要二次确认，并有不提沙箱的说明", () => {
+    expect(requiresPermissionModeConfirm(AUTO_PERMISSION_MODE)).toBe(true);
+    expect(requiresPermissionModeConfirm("workspaceEdit")).toBe(false);
+    const zh = permissionModeWarning("auto", "zh", true);
+    const en = permissionModeWarning("auto", "en", true);
+    expect(zh.title).toContain("自动审查");
+    expect(zh.message).toContain("token");
+    expect(en.title).toContain("Auto review");
+    expect(en.message.length).toBeGreaterThan(10);
+    expect(permissionModeHint("auto", "zh").length).toBeGreaterThan(0);
+    expect(permissionModeHint("auto", "en").length).toBeGreaterThan(0);
+  });
+
+  it("自动审查不使用沙箱：与完全权限共享 none 指纹", () => {
+    expect(sandboxProfile(AUTO_PERMISSION_MODE)).toBe(sandboxProfile("bypassPermissions"));
   });
 });

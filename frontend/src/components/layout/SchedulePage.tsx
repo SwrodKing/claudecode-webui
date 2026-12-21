@@ -359,6 +359,7 @@ export function SchedulePage({ onClose, onOpenSidebar }: Props) {
             modelOptions={modelOptions}
             globalSelected={settings?.selected}
             sandboxEnabled={settings?.sandbox_enabled ?? true}
+            autoModeEnabled={settings?.auto_mode_enabled ?? false}
             deliveries={deliveries}
             formError={formError}
             onOpenConversation={(id) => {
@@ -468,6 +469,7 @@ interface EditorProps {
   /** 设置页里选中的模型：任务没单独指定模型时，用的就是它。 */
   globalSelected: Selection | undefined;
   sandboxEnabled: boolean;
+  autoModeEnabled: boolean;
   deliveries: ScheduleDelivery[];
   formError: string | null;
   onOpenConversation: (id: string) => void;
@@ -481,6 +483,7 @@ function Editor({
   modelOptions,
   globalSelected,
   sandboxEnabled,
+  autoModeEnabled,
   deliveries,
   formError,
   onOpenConversation,
@@ -544,7 +547,7 @@ function Editor({
     : findOption(modelOptions, globalSelected?.provider ?? "", globalSelected?.model ?? "");
   const efforts = effortChoices(selected?.spec);
   const globalEffort = globalSelected?.effort ?? EFFORT_DEFAULT;
-  const permModes = permissionModeOptionsFor(s.permission_mode ?? "", sandboxEnabled);
+  const permModes = permissionModeOptionsFor(s.permission_mode ?? "", sandboxEnabled, autoModeEnabled);
 
   return (
     <div className="space-y-3">

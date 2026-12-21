@@ -448,6 +448,7 @@ func TestClaudePermissionMode(t *testing.T) {
 		"default":           "default",
 		"bypassPermissions": "bypassPermissions",
 		"plan":              "plan",
+		"auto":              "auto",
 		"":                  "",
 	}
 	for in, want := range cases {
@@ -477,6 +478,8 @@ func TestResolveDefaultPermissionMode(t *testing.T) {
 		{"bypassPermissions", true, "bypassPermissions"},
 		// 原生才有的档位在开启那套里没有位置
 		{"default", true, "workspaceEdit"},
+		// 自动审查只能做会话级选择，不能成为默认权限
+		{"auto", true, "workspaceEdit"},
 		{"acceptEdits", true, "workspaceEdit"},
 		{"dontAsk", true, "workspaceEdit"},
 		{"", true, "workspaceEdit"},
@@ -489,6 +492,7 @@ func TestResolveDefaultPermissionMode(t *testing.T) {
 		// 组合档靠沙箱实现，关掉之后不成立
 		{"workspaceEdit", false, "default"},
 		{"readOnly", false, "default"},
+		{"auto", false, "default"},
 	}
 	for _, c := range cases {
 		if got := ResolveDefaultPermissionMode(c.current, c.sandbox); got != c.want {

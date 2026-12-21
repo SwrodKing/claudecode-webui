@@ -1786,6 +1786,56 @@ func TestDefaultPermissionModePerSandbox(t *testing.T) {
 	}
 }
 
+// 自动审查开关默认关闭；开启后可持久化，但 auto 永远不能设为默认权限。
+func TestAutoModeEnabledAndDefaultPermissionGuard(t *testing.T) {
+	s, path := openTemp(t)
+	if s.Public().AutoModeEnabled {
+		t.Fatal("自动审查开关默认应当关闭")
+	}
+	pub, err := s.Apply(Patch{AutoModeEnabled: boolPtr(true)})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if !pub.AutoModeEnabled {
+		t.Fatal("开启后 Public.AutoModeEnabled 应为 true")
+	}
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if !reopened.Public().AutoModeEnabled {
+		t.Fatal("自动审查开关没有持久化")
+	}
+
+	// auto 只能做会话级选择，不能写入两份默认权限。
+	for name, patch := range map[string]Patch{
+		"permission_mode":            {PermissionMode: strPtr("auto")},
+		"permission_mode_no_sandbox": {PermissionModeNoSandbox: strPtr("auto")},
+	} {
+		if _, err := s.Apply(patch); err == nil {
+			t.Fatalf("%s 设为 auto 应当被拒绝", name)
+		}
+	}
+
+	// 手改配置文件留下的 auto 按未设置处理：Public 与新建会话默认都回落内置默认。
+	dir := t.TempDir()
+	hand := filepath.Join(dir, "auto.json")
+	if err := os.WriteFile(hand, []byte(`{"permission_mode":"auto","permission_mode_no_sandbox":"auto","sandbox_enabled":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := Open(hand)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	hp := h.Public()
+	if hp.PermissionMode != DefaultPermissionModeSandbox {
+		t.Fatalf("手改的 permission_mode=auto 应回落沙箱默认，得到 %q", hp.PermissionMode)
+	}
+	if hp.PermissionModeNoSandbox != DefaultPermissionModeNative {
+		t.Fatalf("手改的 permission_mode_no_sandbox=auto 应回落原生默认，得到 %q", hp.PermissionModeNoSandbox)
+	}
+}
+
 // 老配置只有一份 `permission_mode`：按当时的沙箱开关落到对应那一槽，另一槽留空
 // （= 从没设过，按那一套的内置默认起）。
 func TestMigrateLegacyPermissionMode(t *testing.T) {

@@ -44,6 +44,7 @@ import {
   isDangerousPermissionMode,
   permissionModeWarning,
   permissionModeOptionsFor,
+  requiresPermissionModeConfirm,
   sandboxModesUsable,
   sandboxProfile,
 } from "../../lib/permissionModes";
@@ -246,6 +247,7 @@ export function Composer({
   const sandboxEnabled = useAppStore((s) => s.settings?.sandbox_enabled ?? true);
   const sandboxAvailable = useAppStore((s) => s.sandbox?.available);
   const sandboxUsable = sandboxModesUsable(sandboxEnabled, sandboxAvailable);
+  const autoModeEnabled = useAppStore((s) => s.settings?.auto_mode_enabled ?? false);
   const modeLabel = permissionLabel(permissionMode || "default", locale, sandboxUsable);
   /**
    * 输入框的混排内容：正文与引用**按位置**排在一起（`lib/composerValue`）。
@@ -946,7 +948,7 @@ export function Composer({
    * 所以这里必须拦一道，并在弹窗里说清楚区别。
    */
   const changeMode = async (next: string) => {
-    if (next !== permissionMode && isDangerousPermissionMode(next)) {
+    if (next !== permissionMode && requiresPermissionModeConfirm(next)) {
       const warn = permissionModeWarning(next, locale, sandboxUsable);
       const ok = await askConfirm({
         title: warn.title,
@@ -1646,7 +1648,7 @@ export function Composer({
               onChange={(next) => void changeMode(next)}
               disabled={disabled}
               leading={permissionModeIcon(permissionMode || "default", 13)}
-              options={permissionModeOptionsFor(permissionMode || "default", sandboxUsable).map((m) => ({
+              options={permissionModeOptionsFor(permissionMode || "default", sandboxUsable, autoModeEnabled).map((m) => ({
                 value: m,
                 label: permissionLabel(m, locale, sandboxUsable),
                 // 输入框工具条这份菜单**不带说明行**（对齐 DSH 的权限菜单）：它每一轮

@@ -85,6 +85,8 @@ describe("labels", () => {
     expect(permissionLabel(undefined)).toBe("默认模式");
     expect(permissionLabel("")).toBe(permissionLabel("default"));
     expect(permissionLabel("acceptEdits")).toBe("接受编辑");
+    expect(permissionLabel("auto")).toBe("自动审查");
+    expect(permissionLabel("auto", "en")).toBe("Auto review");
     expect(permissionLabel("custom")).toBe("custom");
   });
 

@@ -40,6 +40,7 @@ describe("设置 → CLI", () => {
       "并发子代理",
       "子代理递归深度",
       "命令沙箱",
+      "自动审查",
       "常驻会话数",
       "空闲回收",
       "转录保留期",
@@ -61,20 +62,22 @@ describe("设置 → CLI", () => {
       (el) => el.className.includes("border-b") && el.className.includes("last:border-b-0"),
     );
     const titles = rows.map((row) => row.firstElementChild?.textContent ?? "");
-    expect(titles).toHaveLength(11);
+    expect(titles).toHaveLength(12);
+    // 自动审查紧跟在命令沙箱后面：同属「权限菜单里有哪些档位」的开关。
+    expect(titles[3]).toContain("自动审查");
     // 与「空闲回收」挨着，但排在子代理那两项之前：它同属「只作用于新建会话」那组。
-    expect(titles[4]).toContain("空闲回收");
-    expect(titles[5]).toContain("转录保留期");
-    expect(titles[6]).toContain("并发子代理");
-    expect(titles[7]).toContain("子代理递归深度");
+    expect(titles[5]).toContain("空闲回收");
+    expect(titles[6]).toContain("转录保留期");
+    expect(titles[7]).toContain("并发子代理");
+    expect(titles[8]).toContain("子代理递归深度");
     // 前缀豁免在前：它同属「只作用于新建会话」的一组，但性质特殊
     // （不改沙箱边界，只改问不问人）。
-    expect(titles[8]).toContain("免审批命令前缀");
+    expect(titles[9]).toContain("免审批命令前缀");
     // 提交署名与非必要流量在整页最末：两者都不归 ccweb 执行，只是把 CLI 的
     // 一个设置项转成开关（前者 attribution，后者 DISABLE_NONESSENTIAL_TRAFFIC），
     // 改完只影响新会话。
-    expect(titles[9]).toContain("提交署名");
-    expect(titles[10]).toContain("非必要流量");
+    expect(titles[10]).toContain("提交署名");
+    expect(titles[11]).toContain("非必要流量");
   });
 
   // 保留期是 claude 的 `cleanupPeriodDays`：默认 180、范围 30–3650，落的是
@@ -260,6 +263,40 @@ describe("设置 → CLI", () => {
     });
     expect(applySandbox).not.toHaveBeenCalled();
     expect(useAppStore.getState().toast?.text).toContain("安装沙箱依赖");
+  });
+
+  it("自动审查默认关闭，选「开启」落 auto_mode_enabled 补丁", async () => {
+    useAppStore.setState({ settings: { idle_minutes: 10 } as never });
+    render(<CliSettings />);
+    const trigger = screen.getByRole("button", { name: "自动审查" });
+    expect(trigger).toHaveTextContent("关闭");
+    await act(async () => {
+      trigger.click();
+    });
+    await act(async () => {
+      screen.getByRole("option", { name: "开启" }).click();
+    });
+    expect(saveSettings).toHaveBeenCalledWith({ auto_mode_enabled: true });
+  });
+
+  // 自动审查是会话级档位，开启后也不能出现在设置页的默认权限菜单里。
+  it("自动审查开启后，默认权限菜单仍不包含该档位", async () => {
+    for (const sandbox of [true, false]) {
+      useAppStore.setState({
+        settings: {
+          permission_mode: sandbox ? "workspaceEdit" : "default",
+          permission_mode_no_sandbox: "default",
+          sandbox_enabled: sandbox,
+          auto_mode_enabled: true,
+        } as never,
+      });
+      const { unmount } = render(<CliSettings />);
+      await act(async () => {
+        screen.getByRole("button", { name: "默认权限" }).click();
+      });
+      expect(screen.queryByRole("option", { name: /^自动审查/ })).toBeNull();
+      unmount();
+    }
   });
 
   // 默认权限从「通用」搬到这里，紧挨着决定它档位集合的命令沙箱（见 lib/permissionModes）。

@@ -67,7 +67,7 @@ src/
   lib/askQuestion.ts   模型提问（AskUserQuestion）：解析 questions、推荐标记、提交自检、答案编码，
                         以及从 tool_result（人话或 JSON）读回答案并折成逐题问答（纯函数）
   lib/askDrafts.ts     模型提问的作答草稿（按 request_id 存 localStorage，切对话/重载不丢）
-  lib/permissionModes.ts 权限档位：两套集合（跟沙箱开关走）、危险模式标记、折算与回落（唯一入口）
+  lib/permissionModes.ts 权限档位：两套集合（跟沙箱开关走）+ 自动审查开关、危险/确认标记、折算与回落（唯一入口）
   lib/bashPrefix.ts    免审批命令前缀的清洗与校验（镜像后端 NormalizeBashPrefixes，为让错误当场可见；两侧同步改）
   lib/sessionExport.ts 会话导出 Markdown（右上角「更多」菜单）
   lib/sidebarView.ts   左侧栏视图偏好：分组/排序/归档筛选 + 手动顺序（纯函数 + localStorage）

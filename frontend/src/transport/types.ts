@@ -610,6 +610,8 @@ export interface PublicSettings {
    * 关掉之后退回 CLI 原生那几档（见 lib/permissionModes）。
    */
   sandbox_enabled?: boolean;
+  /** 「自动审查」权限档位的开关（默认关闭）；开启后权限菜单才列出 auto。 */
+  auto_mode_enabled?: boolean;
   /**
    * 命中这些前缀的 Bash 命令免审批（仍受沙箱约束）。
    *

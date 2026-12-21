@@ -7,9 +7,16 @@
 - **claude 原生的权限模式解决不了「工作区内免审批」**：`acceptEdits` 只放行文件类操作，
   `git add` / `npm` / `curl` / `mkdir` 照样逐条弹审批（实测 2.1.325）。真正的开关是
   沙箱的 `sandbox.autoAllowBashIfSandboxed`：**命令在沙箱里跑就免审批，越界由内核拦**。
-- **`--permission-mode auto` 不能用**：它的语义正是「工作区内自动放行」，但每次判定要发一次
-  分类器模型请求，经自建中转实测**超时即拦**（`Classifier unavailable` → `permission_denied`，
-  连 `curl` 都跑不了）。所以折中档只能自己用沙箱拼，不能直接选 auto。
+- **`--permission-mode auto`（自动审查）依赖中转支持 safeguards，默认关闭且不能设为默认权限**：
+  Claude Code 2.1.353 在 auto 模式下会随 `/v1/messages` 发 `safeguards` 与
+  `dangerous-tool-use-2026-09-03` beta，并期待响应带 `safeguard_results`（流式在最后一条
+  `message_delta`）。中转不透传时 CC 直接以 `auto_mode_no_check_in_session` 拒绝需要检查的动作
+  （错误里点名中转地址），老中转上实测超时即拦（`Classifier unavailable`）。Agent2API 可在
+  `/api/safeguards` 配置审核模型后支持；`CLAUDE_CODE_AUTO_MODE_SERVER=0` 的本地分类器兜底
+  只到 2027-02-16。所以默认折中档仍是沙箱拼的 `workspaceEdit`；界面把 auto 放在
+  `settings.auto_mode_enabled` 开关后（设置 → CLI → 自动审查，默认关闭），开启后只出现在
+  会话权限菜单，**不能设为默认权限**（`auto` 不进设置页默认权限菜单；后端
+  `IsValidDefaultPermissionMode` / `StoredDefaultPermissionMode` 拒绝或回落它）。
 - **沙箱的自动放行只管 Bash，Write/Edit 仍由权限模式判定**（实测对照）：
   `default`+沙箱 → Bash 免审批、Write 工具**弹审批**；`acceptEdits`+沙箱 → 两者都免；
   `dontAsk`+沙箱 → Write 被拒。所以「仅查看」必须是 `dontAsk` + `denyWrite[工作区]`，
@@ -35,7 +42,7 @@
   `cd` 与 `rm` 同现、读 `/proc/*/environ`、命令超过 ~10k 字符。
   **别把它当成 ccweb 的 bug 去修**：`--help`、1009 个 `CLAUDE_CODE_*` 环境变量、
   settings schema 里都没有对应开关；`--permission-mode auto` 用的是服务端分类器
-  （经自建中转超时即拦），`sandbox.excludedCommands` 明确不含 heredoc。
+  （中转不支持 safeguards 时会被直接拒绝），`sandbox.excludedCommands` 明确不含 heredoc。
 - **绕开 too-complex 的唯一口是 allow 规则**（`Bash(<前缀>:*)`）。CLI 的判定顺序是
   「deny → ask → allow → AST 分析」，命中 allow 就**根本进不到那个分支**（实测：
   无沙箱 + `acceptEdits` 下 heredoc 弹审批，加 `Bash(python3:*)` 后免审批）。

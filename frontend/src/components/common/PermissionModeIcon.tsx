@@ -31,6 +31,8 @@ export function permissionModeIcon(mode: string | undefined, size = 14): ReactNo
       return <IconFileText size={size} className="mt-px shrink-0" />;
     case "dontAsk":
       return <IconLock size={size} className="mt-px shrink-0" />;
+    case "auto":
+      return <IconShield size={size} className="mt-px shrink-0" />;
     case "bypassPermissions":
       return <IconAlert size={size} className="mt-px shrink-0" />;
     default:

@@ -483,6 +483,7 @@ export function BotPage({ onClose, onOpenSidebar }: { onClose: () => void; onOpe
             modelOptions={modelOptions}
             globalSelected={settings?.selected}
             sandboxEnabled={settings?.sandbox_enabled ?? true}
+            autoModeEnabled={settings?.auto_mode_enabled ?? false}
             supportsActions={supportsActionsOf(editing.platform, data.bots, editID)}
             locale={locale}
           />
@@ -998,6 +999,7 @@ function BotForm({
   modelOptions,
   globalSelected,
   sandboxEnabled,
+  autoModeEnabled,
   supportsActions,
   locale,
 }: {
@@ -1010,6 +1012,7 @@ function BotForm({
   /** 设置页里选中的模型：机器人没单独指定模型时，用的就是它。 */
   globalSelected: Selection | undefined;
   sandboxEnabled: boolean;
+  autoModeEnabled: boolean;
   /** 这个平台能不能发卡片按钮（决定要不要渲染「单聊里审批」）。 */
   supportsActions: boolean;
   locale: string;
@@ -1031,7 +1034,7 @@ function BotForm({
     : findOption(modelOptions, globalSelected?.provider ?? "", globalSelected?.model ?? "");
   const efforts = effortChoices(selected?.spec);
   const globalEffort = globalSelected?.effort ?? EFFORT_DEFAULT;
-  const permModes = permissionModeOptionsFor(d.permission_mode ?? "", sandboxEnabled);
+  const permModes = permissionModeOptionsFor(d.permission_mode ?? "", sandboxEnabled, autoModeEnabled);
   // 入站媒体预算（零值按默认：10 MiB / 9 个，与 dsh 同）。
   //
   // 输入框用**本地草稿**（`mediaDraft`），失焦才提交：直接受控于计算值的话，

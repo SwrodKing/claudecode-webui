@@ -448,19 +448,23 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   // 换成另一套的名字。
   const sandboxOn = settings?.sandbox_enabled ?? true;
   const usable = sandboxModesUsable(sandboxOn, sandbox?.available);
+  const autoModeOn = settings?.auto_mode_enabled ?? false;
   const wantedMode = conversation?.permission_mode;
   const draftWanted = newChat && activeId === null ? newChatPermission : null;
   const defaultMode = newSessionPermissionMode(settings, sandboxOn);
+  // 自动审查开关关掉后，草稿上遗留的 auto 选择不能再起新会话；已有对话的 auto 记录
+  // 仍按真实档位显示（进程跑的就是它），用户可自行切走。
+  const effectiveDraft = draftWanted === "auto" && !autoModeOn ? null : draftWanted;
   const mode = activeId
     ? foldReportedMode(modes[activeId] ?? init?.current_permission_mode, wantedMode) || wantedMode || defaultMode || ""
-    : draftWanted || defaultMode || "";
+    : effectiveDraft || defaultMode || "";
   // 最后再按**当前可用的那套集合**回落一次：沙箱被关掉（或依赖没装上）之后，
   // 一条老对话记录里仍可能是 `workspaceEdit` / `readOnly`，而菜单里已经没有它们
   // ——`Select` 拿到列表外的 value 就不显示选中项，下拉看上去是空的。
   //
   // 回落只影响**显示**，不回写记录：用户把沙箱关掉之后再打开，这条对话仍然按它
   // 原来那一档起来（那才是他当初的选择）。
-  const shownMode = resolvePermissionMode(mode, usable);
+  const shownMode = resolvePermissionMode(mode, usable, autoModeOn);
 
   const modelOptions = useMemo(() => modelOptionsFromSettings(settings), [settings]);
   /**

@@ -468,10 +468,15 @@ describe("Composer 指令补全", () => {
 });
 
 describe("Composer 权限模式", () => {
-  function setupMode(opts: { sandbox?: boolean; permissionMode?: string } = {}) {
+  function setupMode(opts: { sandbox?: boolean; permissionMode?: string; autoMode?: boolean } = {}) {
     // 档位集合跟着沙箱开关走（见 lib/permissionModes）：默认开启时菜单里是
     // 「仅查看 / 工作区内修改 / 计划 / 完全权限」，关掉才是 CLI 原生那几档。
-    useAppStore.setState({ settings: { sandbox_enabled: opts.sandbox ?? true } as never });
+    useAppStore.setState({
+      settings: {
+        sandbox_enabled: opts.sandbox ?? true,
+        auto_mode_enabled: opts.autoMode ?? false,
+      } as never,
+    });
     const onPermissionMode = vi.fn();
     render(
       <>
@@ -590,6 +595,24 @@ describe("Composer 权限模式", () => {
     expect(trigger).toHaveAccessibleName("权限模式 默认模式");
     expect(within(trigger).getByText("默认模式").className).toContain("@max-[460px]:hidden");
     expect(trigger.parentElement?.parentElement?.className).toContain("@container");
+  });
+
+  it("自动审查默认不在权限菜单里", () => {
+    setupMode();
+    fireEvent.click(screen.getByLabelText(/^权限模式/));
+    expect(screen.queryByRole("option", { name: /^自动审查/ })).toBeNull();
+  });
+
+  it("开启自动审查后菜单出现该档，选中先二次确认", async () => {
+    const { onPermissionMode } = setupMode({ autoMode: true });
+    fireEvent.click(screen.getByLabelText(/^权限模式/));
+    const option = screen.getByRole("option", { name: /^自动审查/ });
+    expect(option.querySelector("svg")).not.toBeNull();
+    fireEvent.click(option);
+    expect(await screen.findByText("切换到「自动审查」？")).toBeInTheDocument();
+    expect(onPermissionMode).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("仍然切换"));
+    await waitFor(() => expect(onPermissionMode).toHaveBeenCalledWith("auto"));
   });
 
   it("安全模式直接切换，不弹窗", () => {

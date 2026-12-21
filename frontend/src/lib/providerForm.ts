@@ -182,6 +182,7 @@ export function normalizeSettings(s: PublicSettings | null): PublicSettings | nu
     subagent_spawn_depth: s.subagent_spawn_depth || 1,
     cleanup_period_days: s.cleanup_period_days || 180,
     login_ttl_hours: s.login_ttl_hours || 24,
+    auto_mode_enabled: s.auto_mode_enabled ?? false,
     providers: providers.map((p) => {
       const models = ((p.models as unknown as string[] | null | undefined) ?? []).filter(Boolean);
       const rawMeta = (p.model_meta as unknown as Record<string, ModelSpec> | null | undefined) ?? {};

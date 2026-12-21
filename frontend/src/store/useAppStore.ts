@@ -206,6 +206,8 @@ export interface SettingsPatch {
   permission_mode_no_sandbox?: string;
   /** 命令沙箱开关（默认开启）；决定权限菜单给出哪一套档位。 */
   sandbox_enabled?: boolean;
+  /** 「自动审查」权限档位的开关（默认关闭）；开启后权限菜单才列出 auto。 */
+  auto_mode_enabled?: boolean;
   /**
    * 命中这些前缀的 Bash 命令免审批（仍受沙箱约束）。
    *

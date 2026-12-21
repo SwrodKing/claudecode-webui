@@ -3,11 +3,12 @@ import { useAppStore } from "../../../store/useAppStore";
 import { tr, useLocale, useT } from "../../../lib/i18n";
 import { permissionLabel } from "../../../lib/labels";
 import {
+  defaultPermissionModeOptionsFor,
   isDangerousPermissionMode,
   permissionModeHint,
   permissionModeWarning,
-  permissionModeOptionsFor,
-  resolvePermissionMode,
+  requiresPermissionModeConfirm,
+  resolveDefaultPermissionMode,
   sandboxModesUsable,
 } from "../../../lib/permissionModes";
 import { Button } from "../../common/Button";
@@ -65,7 +66,7 @@ function withCurrent(options: number[], current: number): number[] {
  * 它们与「默认会话模式」「默认权限」同属「只作用于新建会话」的一组，但那两项的位置
  * 已经被另一条约束钉住——**默认权限必须紧挨着命令沙箱**（档位集合由沙箱开关决定，
  * 见 `lib/permissionModes`）。所以这一页的顺序是「默认会话模式 → 默认权限 →
- * 命令沙箱 → 宿主自己执行的几项 → 子代理两项」。
+ * 命令沙箱 → 自动审查 → 宿主自己执行的几项 → 子代理两项」。
  */
 export function CliSettings() {
   const t = useT();
@@ -144,6 +145,8 @@ export function CliSettings() {
   // 默认权限：档位集合与可用性跟「命令沙箱」同一套（见 lib/permissionModes），
   // 所以这两行在这一页里紧挨着——沙箱关掉之后那两档就不在菜单里了。
   const sandboxUsable = sandboxModesUsable(settings?.sandbox_enabled ?? true, sandbox?.available);
+  // 「自动审查」只在会话权限菜单里可选，不能设成默认权限（见 lib/permissionModes）。
+  const autoModeEnabled = settings?.auto_mode_enabled ?? false;
   /**
    * 这一行改的是**当前开关状态对应那一份**默认档位。
    *
@@ -170,7 +173,7 @@ export function CliSettings() {
    */
   const changeDefaultMode = async (next: string) => {
     const current = settings?.[permissionField] ?? "";
-    if (next !== current && isDangerousPermissionMode(next)) {
+    if (next !== current && requiresPermissionModeConfirm(next)) {
       const warn = permissionModeWarning(next, locale, sandboxUsable);
       const ok = await askConfirm({
         title: warn.title,
@@ -320,7 +323,7 @@ export function CliSettings() {
           {(() => {
             // 两份默认各存各的，这一行显示 / 保存的是**当前开关对应那一份**
             // （`permissionField`，见上面那段注释）。切换沙箱不动任何一份。
-            const shown = resolvePermissionMode(settings?.[permissionField], sandboxUsable);
+            const shown = resolveDefaultPermissionMode(settings?.[permissionField], sandboxUsable);
             return (
               <Select
                 variant="pill"
@@ -334,7 +337,7 @@ export function CliSettings() {
                 // 图标与对话框里那一份是同一套（`permissionModeIcon`）：两处菜单摆在一起时
                 // 同一档就得是同一个形状，否则「仅查看」在两个入口看起来像两件东西。
                 leading={permissionModeIcon(shown, 13)}
-                options={permissionModeOptionsFor(shown, sandboxUsable).map((m) => ({
+                options={defaultPermissionModeOptionsFor(shown, sandboxUsable).map((m) => ({
                   value: m,
                   label: permissionLabel(m, locale, sandboxUsable),
                   // 说明里的「跳出沙箱」只在真的有沙箱时才成立（见 `permissionModeHint`）。
@@ -378,6 +381,30 @@ export function CliSettings() {
             ]}
             menuWidth={140}
             onChange={(next) => void changeSandbox(next === "on")}
+          />
+        </SettingRow>
+
+        {/* 自动审查：与命令沙箱同属「权限菜单里有哪些档位」的决定项，但它是会话级
+            选择，不能充当默认权限（设置里存不了它，权限菜单之外也不显示）。
+            默认关闭：它依赖中转服务端实现 safeguards，且每次需要检查的工具调用都会
+            多一次分类器请求。 */}
+        <SettingRow
+          title={t("自动审查", "Auto review")}
+          desc={t(
+            "提供「自动审查」访问模式：每次工具调用前，由模型对照你的要求检查，获准的调用立即运行，被拒绝的调用等你审批；不使用命令沙箱，需要官方 API 或中转服务支持 safeguards。",
+            "Offers Auto review: before each tool call, a model checks it against your request — approved calls run immediately and denied calls wait for your approval. It does not use the command sandbox and requires the official API or a relay that supports safeguards.",
+          )}
+        >
+          <Select
+            variant="pill"
+            ariaLabel={t("自动审查", "Auto review")}
+            value={autoModeEnabled ? "on" : "off"}
+            options={[
+              { value: "on", label: t("开启", "On") },
+              { value: "off", label: t("关闭", "Off") },
+            ]}
+            menuWidth={140}
+            onChange={(next) => void save({ auto_mode_enabled: next === "on" })}
           />
         </SettingRow>
 

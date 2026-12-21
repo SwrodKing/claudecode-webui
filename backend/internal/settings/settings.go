@@ -290,6 +290,21 @@ func IsValidPermissionMode(mode string) bool {
 	return false
 }
 
+// AutoPermissionMode 是 Claude Code 原生的 auto 权限档位（界面上的「自动审查」）。
+//
+// 它只允许作为**会话级**选择：中转服务端分类器等条件由用户每次在权限菜单里
+// 显式开关控制，不能当成新建会话的默认权限。
+const AutoPermissionMode = "auto"
+
+// IsValidDefaultPermissionMode 报告一个档位值能否作为新建会话的默认权限。
+//
+// `auto` 被明确排除：它依赖中转支持 safeguards 且会额外消耗 token，只应由
+// 用户在会话里选择；设置页的默认权限菜单也不显示它。
+func IsValidDefaultPermissionMode(mode string) bool {
+	// 空串 = 清除默认值（回落内置默认），是合法写入。
+	return mode == "" || (mode != AutoPermissionMode && IsValidPermissionMode(mode))
+}
+
 // DefaultPermissionMode 返回某一套档位的内置默认值（用户从没设过时用它）。
 func DefaultPermissionMode(sandboxEnabled bool) string {
 	if sandboxEnabled {
@@ -303,10 +318,19 @@ func DefaultPermissionMode(sandboxEnabled bool) string {
 // 保留「空」这个取值是刻意的：调用方还要在它后面垫环境变量（`CCWEB_PERMISSION_MODE`）
 // 与内置默认，只剩最后一级时才该用 DefaultPermissionMode。
 func (v Settings) StoredDefaultPermissionMode(sandboxEnabled bool) string {
+	var mode string
 	if sandboxEnabled {
-		return strings.TrimSpace(v.PermissionMode)
+		mode = strings.TrimSpace(v.PermissionMode)
+	} else {
+		mode = strings.TrimSpace(v.PermissionModeNoSandbox)
 	}
-	return strings.TrimSpace(v.PermissionModeNoSandbox)
+	// 手改配置/迁移残留的 auto 不能成为默认权限：按「从没设过」处理，回落
+	// 该套的内置默认。否则新会话会悄悄按 auto 起，而设置页的默认权限菜单里
+	// 根本没有这一项。
+	if mode == AutoPermissionMode {
+		return ""
+	}
+	return mode
 }
 
 // DefaultPermissionModeFor 返回新建会话该用的那一档（存过的优先，否则内置默认）。
@@ -714,6 +738,13 @@ type Settings struct {
 	// 所有人都会发现沙箱被悄悄关了。
 	SandboxEnabled *bool `json:"sandbox_enabled,omitempty"`
 
+	// AutoModeEnabled 是「自动审查」档位（Claude Code 的 auto 权限模式）的开关。
+	//
+	// 默认关闭：开启后权限菜单才会列出 auto 档位（由中转服务端分类器审查工具调用；
+	// 中转不支持 safeguards 时该档会拒绝需要检查的动作）。它只影响菜单里能不能选，
+	// 且 auto **不能作为默认权限**（见 DefaultPermissionModeFor / Apply）。
+	AutoModeEnabled bool `json:"auto_mode_enabled,omitempty"`
+
 	// BashPrefixes 是「命中这些前缀的 Bash 命令免审批」（见 DefaultBashPrefixes）。
 	//
 	// 用指针是为了区分「老配置里没有这个字段」与「用户把默认值全删了」：前者要
@@ -851,6 +882,9 @@ type Public struct {
 	// SandboxEnabled 是命令沙箱开关（永远给出确定的布尔值，不是指针）。
 	SandboxEnabled bool `json:"sandbox_enabled"`
 
+	// AutoModeEnabled 是「自动审查」权限档位的开关（默认关闭）。
+	AutoModeEnabled bool `json:"auto_mode_enabled"`
+
 	// BashPrefixes 是免审批的 Bash 命令前缀（永远给出确定的列表，不是指针）。
 	BashPrefixes []string `json:"bash_prefixes"`
 
@@ -954,6 +988,8 @@ type Patch struct {
 	TitleCadence              *string `json:"title_cadence"`
 	// SandboxEnabled 是命令沙箱开关；nil = 不改。
 	SandboxEnabled *bool `json:"sandbox_enabled"`
+	// AutoModeEnabled 是「自动审查」权限档位的开关；nil = 不改。
+	AutoModeEnabled *bool `json:"auto_mode_enabled"`
 	// BashPrefixes 是免审批的 Bash 命令前缀；nil = 不改（空切片 = 清空）。
 	BashPrefixes *[]string `json:"bash_prefixes"`
 	Locale       *string   `json:"locale"`
@@ -1045,6 +1081,13 @@ func retireSearchEnabled(v *Settings) {
 func normalizePreferences(v *Settings) {
 	if !ValidTitleCadence(v.TitleCadence) {
 		v.TitleCadence = DefaultTitleCadence
+	}
+	// auto 不能作为默认权限：老配置或手改配置文件里留下的值按未设置处理。
+	if strings.TrimSpace(v.PermissionMode) == AutoPermissionMode {
+		v.PermissionMode = ""
+	}
+	if strings.TrimSpace(v.PermissionModeNoSandbox) == AutoPermissionMode {
+		v.PermissionModeNoSandbox = ""
 	}
 	if !containsString(SupportedLocales, v.Locale) {
 		v.Locale = DefaultLocale
@@ -1658,6 +1701,7 @@ func (s *Store) Public() Public {
 		PermissionMode:             cur.DefaultPermissionModeFor(true),
 		PermissionModeNoSandbox:    cur.DefaultPermissionModeFor(false),
 		SandboxEnabled:             SandboxEnabledValue(cur.SandboxEnabled),
+		AutoModeEnabled:            cur.AutoModeEnabled,
 		BashPrefixes:               BashPrefixesValue(cur.BashPrefixes),
 		AutoCompactWindow:          cur.AutoCompactWindow,
 		DisableUnknownModelWindow:  cur.DisableUnknownModelWindow,
@@ -1766,6 +1810,10 @@ func (s *Store) Apply(p Patch) (Public, error) {
 			s.mu.Unlock()
 			return Public{}, fmt.Errorf("settings: 未知的权限档位 %q", mode)
 		}
+		if !IsValidDefaultPermissionMode(mode) {
+			s.mu.Unlock()
+			return Public{}, errors.New("settings: 自动审查不能设为默认权限")
+		}
 		next.PermissionMode = mode
 	}
 	if p.PermissionModeNoSandbox != nil {
@@ -1773,6 +1821,10 @@ func (s *Store) Apply(p Patch) (Public, error) {
 		if mode != "" && !IsValidPermissionMode(mode) {
 			s.mu.Unlock()
 			return Public{}, fmt.Errorf("settings: 未知的权限档位 %q", mode)
+		}
+		if !IsValidDefaultPermissionMode(mode) {
+			s.mu.Unlock()
+			return Public{}, errors.New("settings: 自动审查不能设为默认权限")
 		}
 		next.PermissionModeNoSandbox = mode
 	}
@@ -1793,6 +1845,9 @@ func (s *Store) Apply(p Patch) (Public, error) {
 	if p.SandboxEnabled != nil {
 		v := *p.SandboxEnabled
 		next.SandboxEnabled = &v
+	}
+	if p.AutoModeEnabled != nil {
+		next.AutoModeEnabled = *p.AutoModeEnabled
 	}
 	if p.BashPrefixes != nil {
 		prefixes, err := NormalizeBashPrefixes(*p.BashPrefixes)

@@ -206,6 +206,13 @@
     **列哪些档位由沙箱开关决定**（`permissionModesFor` / `sandboxModesUsable`，见根 AGENTS 坑库
     [`4.27`](../../../docs/pitfalls/sandbox.md)）：沙箱开着时是「仅查看 / 工作区内修改 / 完全权限」，
     关掉退回原生那四档（默认 / 接受编辑 / 不询问 / 跳过权限）。
+    **「自动审查」（`auto`）由「设置 → CLI」的 `auto_mode_enabled` 开关单独控制（默认关闭）**：
+    开启后只加进**会话**权限菜单（`permissionModesFor(sandbox, autoEnabled)`），切换前弹确认
+    （`requiresPermissionModeConfirm` / `permissionModeWarning("auto", …)`，它不使用沙箱）；
+    **绝不能进设置页的默认权限菜单**，也不能成为新建会话默认值——默认权限走
+    `defaultPermissionModesFor` / `defaultPermissionModeOptionsFor` / `resolveDefaultPermissionMode`
+    （后端 `IsValidDefaultPermissionMode` 同时拒绝把 `auto` 写进默认权限）。开关关掉后，
+    已选过 auto 的当前对话要如实显示它（与 `plan` 同一套「当前值补进选项」逻辑）。
     **「计划」两套菜单里都没有**（撤档的理由见 4.27）：它承诺的强制只读进程层面做不到。
     但 `resolvePermissionMode` / `permissionModeOptionsFor` 仍要认得 `plan`——老记录里可能
     还躺着它、CLI 也会自己报它，那时下拉要把它补进选项，否则 `Select` 拿不到选中项。

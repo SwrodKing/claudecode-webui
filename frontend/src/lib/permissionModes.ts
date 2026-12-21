@@ -44,6 +44,15 @@ export const NATIVE_PERMISSION_MODES = ["default", "acceptEdits", "dontAsk", "by
  */
 export const PLAN_PERMISSION_MODE = "plan";
 
+/**
+ * 自动审查：Claude Code 原生的 `auto` 权限模式。
+ *
+ * 它**不是默认权限**：只能在会话的权限菜单里选（由「设置 → CLI」的「自动审查」
+ * 开关决定菜单里是否列出它），绝不能出现在设置页的默认权限菜单里，也不能落进
+ * `settings.permission_mode*`。
+ */
+export const AUTO_PERMISSION_MODE = "auto";
+
 /** 需要标红 + 二次确认的模式。 */
 export const DANGEROUS_PERMISSION_MODES = ["dontAsk", "bypassPermissions"] as const;
 
@@ -51,32 +60,56 @@ export function isDangerousPermissionMode(mode: string | undefined): boolean {
   return mode === "dontAsk" || mode === "bypassPermissions";
 }
 
-/** 按沙箱开关取档位列表（= 菜单里能选的）。 */
-export function permissionModesFor(sandboxEnabled: boolean): readonly string[] {
+/** 切换/设为默认前要不要弹确认（危险档 + 实验性的自动审查）。 */
+export function requiresPermissionModeConfirm(mode: string | undefined): boolean {
+  return isDangerousPermissionMode(mode) || mode === AUTO_PERMISSION_MODE;
+}
+
+/** 某套沙箱开关下的**默认权限**可选集合：永远不含自动审查。 */
+export function defaultPermissionModesFor(sandboxEnabled: boolean): readonly string[] {
   return sandboxEnabled ? SANDBOX_PERMISSION_MODES : NATIVE_PERMISSION_MODES;
 }
 
+/** 按沙箱开关（与自动审查开关）取当前会话权限菜单里能选的档位。 */
+export function permissionModesFor(sandboxEnabled: boolean, autoModeEnabled = false): readonly string[] {
+  const base = defaultPermissionModesFor(sandboxEnabled);
+  return autoModeEnabled ? [...base, AUTO_PERMISSION_MODE] : base;
+}
+
 /**
- * 下拉要渲染的档位：菜单那套 **+ `plan`**（当当前值就是它时）。
+ * 当前会话下拉要渲染的档位：开关决定的菜单项，当前值若是 `plan` 或关闭开关后
+ * 遗留的 `auto` 也补进选项（否则 `Select` 拿不到选中项）。
  *
- * 为什么不能直接把当前值折成别的档：老对话的记录里可能还躺着 `plan`（撤档之前
- * 选的），CLI 也可能自己报 `plan`（模型调 EnterPlanMode）。折成「工作区内修改」
- * 就是「界面说的与进程做的相反」——那一档承诺工作区内免审批，而进程实际在只读。
- * 宁可让下拉里临时多出一项、把真相显示出来。
- *
- * **只补 `plan`，不补别的**：其它不在本套集合里的值（`default` / `acceptEdits` /
- * `dontAsk`）是「这一档在当前配置下不可用」，`resolvePermissionMode` 已经把它们
- * 回落成本套的默认档了——再补进来就是让菜单里冒出本不该有的选项。
- *
- * 这一项**只有当前值等于它时才会出现**，所以用户永远没法从一个干净的状态「选到」
- * plan —— 菜单默认那份（`permissionModesFor`）里没有它。
+ * 为什么不能直接折成别的档：老对话里可能还躺着 `plan`，CLI 也可能自己报 `plan`；
+ * `auto` 也可能是关闭「自动审查」开关前选的。折成别的档就是界面与进程各说各话。
+ * 其它不在本套集合里的值（`default` / `acceptEdits` / `dontAsk`）按不可用回落默认。
  */
 export function permissionModeOptionsFor(
   current: string | undefined,
   sandboxEnabled: boolean,
+  autoModeEnabled = false,
 ): readonly string[] {
-  const modes = permissionModesFor(sandboxEnabled);
-  if (current === PLAN_PERMISSION_MODE && !modes.includes(PLAN_PERMISSION_MODE)) {
+  const modes = permissionModesFor(sandboxEnabled, autoModeEnabled);
+  // 自动审查关闭后，已选过它的老对话仍要如实显示当前档位（与 plan 同理，
+  // 不把下拉折成别的档而让界面与进程各说各话）。
+  if (
+    (current === PLAN_PERMISSION_MODE || current === AUTO_PERMISSION_MODE)
+    && !modes.includes(current)
+  ) {
+    return [...modes, current];
+  }
+  return modes;
+}
+
+/**
+ * 设置页「默认权限」下拉的选项：**永远不含自动审查**，只保留老的 plan 显示例外。
+ */
+export function defaultPermissionModeOptionsFor(
+  current: string | undefined,
+  sandboxEnabled: boolean,
+): readonly string[] {
+  const modes = defaultPermissionModesFor(sandboxEnabled);
+  if (current === PLAN_PERMISSION_MODE && !modes.includes(current)) {
     return [...modes, PLAN_PERMISSION_MODE];
   }
   return modes;
@@ -109,8 +142,23 @@ export function sandboxModesUsable(enabled: boolean, available: boolean | undefi
  * 只读。调用方要用 `permissionModeOptionsFor` 把它补进菜单项，否则 `Select`
  * 拿不到选中项、下拉看着是空的。
  */
-export function resolvePermissionMode(mode: string | undefined, sandboxEnabled: boolean): string {
-  const modes = permissionModesFor(sandboxEnabled);
+export function resolvePermissionMode(
+  mode: string | undefined,
+  sandboxEnabled: boolean,
+  autoModeEnabled = false,
+): string {
+  const modes = permissionModesFor(sandboxEnabled, autoModeEnabled);
+  if (mode && modes.includes(mode)) return mode;
+  // plan / auto 可能是老记录或开关关闭前的当前值：如实显示，不折成别的档。
+  if (mode === PLAN_PERMISSION_MODE || mode === AUTO_PERMISSION_MODE) return mode;
+  return defaultPermissionMode(sandboxEnabled);
+}
+
+/**
+ * 设置页「默认权限」与新建会话默认值的回落：自动审查**永远不能**作为默认。
+ */
+export function resolveDefaultPermissionMode(mode: string | undefined, sandboxEnabled: boolean): string {
+  const modes = defaultPermissionModesFor(sandboxEnabled);
   if (mode && modes.includes(mode)) return mode;
   if (mode === PLAN_PERMISSION_MODE) return mode;
   return defaultPermissionMode(sandboxEnabled);
@@ -150,7 +198,7 @@ export function newSessionPermissionMode(
   sandboxEnabled: boolean,
 ): string {
   const raw = sandboxEnabled ? settings?.permission_mode : settings?.permission_mode_no_sandbox;
-  return resolvePermissionMode(raw, sandboxEnabled);
+  return resolveDefaultPermissionMode(raw, sandboxEnabled);
 }
 
 /** 组合档 → CLI 原生档（与后端 `session.ClaudePermissionMode` 同一张表）。 */
@@ -221,6 +269,7 @@ export function permissionModeHint(mode: string, locale: Locale = "zh", sandboxE
   const zh: Record<string, string> = {
     readOnly: "能看能跑只读命令，写文件会被拒绝",
     workspaceEdit: "工作区内改文件、跑命令都不问；越界时问你",
+    auto: "由中转服务端分类器审查工具调用；不使用命令沙箱，会额外消耗 token",
     plan: "先给方案，确认后才动手",
     dontAsk: "只执行已允许的操作，其余直接拒绝",
     bypassPermissions: sandboxEnabled ? "跳过所有权限检查，也跳出沙箱" : "跳过所有权限检查，什么都不过审批",
@@ -230,6 +279,7 @@ export function permissionModeHint(mode: string, locale: Locale = "zh", sandboxE
   const en: Record<string, string> = {
     readOnly: "Read and run read-only commands; writes are refused",
     workspaceEdit: "Edit and run commands inside the workspace without asking; asks when it goes outside",
+    auto: "Server-side classifier reviews tool calls; no command sandbox, extra tokens",
     plan: "Plan first, act after you approve",
     dontAsk: "Runs only what your settings allow; everything else is denied",
     bypassPermissions: sandboxEnabled
@@ -253,6 +303,19 @@ export function permissionModeWarning(
   locale: Locale = "zh",
   sandboxEnabled = true,
 ): { title: string; message: string } {
+  if (mode === AUTO_PERMISSION_MODE) {
+    return locale === "en"
+      ? {
+          title: 'Switch to "Auto review"?',
+          message:
+            "Auto review does not use the command sandbox: every tool call that needs a check is sent to the relay's server-side safety classifier, which can wrongly allow or deny an action and uses extra tokens. If the relay does not support safeguards, checked actions are denied.",
+        }
+      : {
+          title: "切换到「自动审查」？",
+          message:
+            "自动审查不使用命令沙箱：每个需要检查的工具调用都会交给中转服务端的安全分类器判定，可能误放行或误拒绝，并会额外消耗 token。若中转未实现 safeguards，需要检查的动作会被直接拒绝。",
+        };
+  }
   if (mode === "dontAsk") {
     return locale === "en"
       ? {

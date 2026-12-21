@@ -118,6 +118,7 @@ export function clockTime(ts: number, locale: Locale = "zh", now = Date.now()): 
 const MODE_LABELS: Record<string, string> = {
   default: "默认模式",
   acceptEdits: "接受编辑",
+  auto: "自动审查",
   plan: "计划模式",
   dontAsk: "不询问",
   bypassPermissions: "完全权限",
@@ -146,6 +147,7 @@ export function permissionLabel(mode: string | undefined, locale: Locale = "zh",
     const en: Record<string, string> = {
       default: "Default",
       acceptEdits: "Accept edits",
+      auto: "Auto review",
       plan: "Plan",
       dontAsk: "Don't ask",
       bypassPermissions: sandboxEnabled ? "Full access" : "Bypass permissions",
