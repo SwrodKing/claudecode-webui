@@ -2,9 +2,11 @@ package fsapi
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -219,5 +221,254 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 	// 目录不是普通文件。
 	if _, err := ReadFile(dir, 1024); !errors.Is(err, ErrNotRegular) {
 		t.Fatalf("目录应 ErrNotRegular，err = %v", err)
+	}
+}
+
+// Read 必须带毫秒 mtime（与磁盘一致，不是秒）。
+func TestReadCarriesMillisecondMtime(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "a.txt")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := r.Read("a.txt", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := st.ModTime().UnixMilli(); f.MtimeMs != want {
+		t.Fatalf("MtimeMs = %d, want %d", f.MtimeMs, want)
+	}
+}
+
+func TestWriteAtomicallyKeepsModeAndAdvancesMtime(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "a.txt")
+	if err := os.WriteFile(path, []byte("old"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := r.Read("a.txt", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := r.Write("a.txt", []byte("new"), before.MtimeMs)
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if out.Size != 3 || out.MtimeMs <= before.MtimeMs {
+		t.Fatalf("Write 返回 = %+v（before.MtimeMs=%d）", out, before.MtimeMs)
+	}
+	got, _ := os.ReadFile(path)
+	if string(got) != "new" {
+		t.Fatalf("内容 = %q", got)
+	}
+	info, _ := os.Stat(path)
+	if info.Mode().Perm() != 0o640 {
+		t.Fatalf("权限位应沿用原文件 0640，实际 %o", info.Mode().Perm())
+	}
+	if got := info.ModTime().UnixMilli(); got != out.MtimeMs {
+		t.Fatalf("磁盘 mtime_ms = %d, 返回 %d", got, out.MtimeMs)
+	}
+	entries, _ := os.ReadDir(root)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".ccweb-write-") {
+			t.Fatalf("残留临时文件: %s", e.Name())
+		}
+	}
+}
+
+// 同一文件顺序第二次保存（拿着第一次返回的新 mtime_ms）必须成功，不能因为
+// 「mtime 是刚写出来的」就永远判冲突。
+func TestWriteSequentialSecondSaveSucceeds(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := OpenRoot(root)
+	before, err := r.Read("a.txt", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := r.Write("a.txt", []byte("first"), before.MtimeMs)
+	if err != nil {
+		t.Fatalf("第一次写应成功: %v", err)
+	}
+	second, err := r.Write("a.txt", []byte("second"), first.MtimeMs)
+	if err != nil {
+		t.Fatalf("拿返回的 mtime_ms 再写应成功: %v", err)
+	}
+	if second.MtimeMs <= first.MtimeMs {
+		t.Fatalf("mtime_ms 应严格递增: first=%d second=%d", first.MtimeMs, second.MtimeMs)
+	}
+	got, _ := os.ReadFile(filepath.Join(root, "a.txt"))
+	if string(got) != "second" {
+		t.Fatalf("内容 = %q", got)
+	}
+}
+
+func TestWriteRejectsConflictAndNonText(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "a.txt"), []byte("old"), 0o600)
+	os.WriteFile(filepath.Join(root, "bin.dat"), []byte{0, 1, 2}, 0o600)
+	os.Mkdir(filepath.Join(root, "dir"), 0o755)
+	r, err := OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := r.Read("a.txt", 0)
+	if _, err := r.Write("a.txt", []byte("mine"), before.MtimeMs-1000); !errors.Is(err, ErrConflict) {
+		t.Fatalf("过期 mtime 应 ErrConflict，实际 %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(root, "a.txt")); string(got) != "old" {
+		t.Fatalf("冲突时不该改动磁盘: %q", got)
+	}
+	if _, err := r.Write("a.txt", []byte("mine"), 0); !errors.Is(err, ErrMtimeRequired) {
+		t.Fatalf("缺少 expected_mtime_ms 应 ErrMtimeRequired，实际 %v", err)
+	}
+	binBefore, _ := r.Read("bin.dat", 0)
+	if _, err := r.Write("bin.dat", []byte("text"), binBefore.MtimeMs); !errors.Is(err, ErrNotText) {
+		t.Fatalf("二进制目标应 ErrNotText，实际 %v", err)
+	}
+	if _, err := r.Write("a.txt", []byte("a\x00b"), before.MtimeMs); !errors.Is(err, ErrNotText) {
+		t.Fatalf("含 NUL 应 ErrNotText，实际 %v", err)
+	}
+	if _, err := r.Write("dir", []byte("x"), before.MtimeMs); !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("目录应 ErrNotRegular，实际 %v", err)
+	}
+	if _, err := r.Write("../x.txt", []byte("x"), before.MtimeMs); !errors.Is(err, ErrOutside) {
+		t.Fatalf("越界应 ErrOutside，实际 %v", err)
+	}
+	if _, err := r.Write("missing.txt", []byte("x"), before.MtimeMs); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("不存在应 os.ErrNotExist，实际 %v", err)
+	}
+	if _, err := r.Write("a.txt", make([]byte, MaxWriteBytes+1), before.MtimeMs); !errors.Is(err, ErrTooBig) {
+		t.Fatalf("超限应 ErrTooBig，实际 %v", err)
+	}
+}
+
+func TestWriteFollowsSymlinkInsteadOfReplacingIt(t *testing.T) {
+	root := t.TempDir()
+	shared := filepath.Join(root, "shared")
+	os.Mkdir(shared, 0o755)
+	target := filepath.Join(shared, "x.txt")
+	os.WriteFile(target, []byte("old"), 0o600)
+	if err := os.Symlink(target, filepath.Join(root, "link.txt")); err != nil {
+		t.Skipf("不支持符号链接: %v", err)
+	}
+	r, _ := OpenRoot(root)
+	before, err := r.Read("link.txt", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Write("link.txt", []byte("new"), before.MtimeMs); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if fi, err := os.Lstat(filepath.Join(root, "link.txt")); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("符号链接被替换")
+	}
+	got, _ := os.ReadFile(target)
+	if string(got) != "new" {
+		t.Fatalf("链接目标 = %q", got)
+	}
+}
+
+// 并发写同一文件：只有带正确 expectedMtimeMs 的第一个能成功，其余全部冲突。
+// 同一毫秒内也要成立——写回会把新 mtime 严格推进到旧值之后。
+func TestWriteConcurrentConflictIsSingleWinner(t *testing.T) {
+	for round := 0; round < 10; round++ {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r, err := OpenRoot(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, err := r.Read("a.txt", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		const n = 100
+		var wg sync.WaitGroup
+		var ok, conflict, other int
+		var mu sync.Mutex
+		for i := 0; i < n; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				_, err := r.Write("a.txt", []byte(fmt.Sprintf("v%d", i)), before.MtimeMs)
+				mu.Lock()
+				defer mu.Unlock()
+				switch {
+				case err == nil:
+					ok++
+				case errors.Is(err, ErrConflict):
+					conflict++
+				default:
+					other++
+				}
+			}(i)
+		}
+		wg.Wait()
+
+		if ok != 1 || other != 0 || conflict != n-1 {
+			t.Fatalf("round %d: 应 1 成功 / %d 冲突 / 0 其它，实际 ok=%d conflict=%d other=%d", round, n-1, ok, conflict, other)
+		}
+	}
+}
+
+// 不同文件并发写互不影响（也覆盖共享锁表/状态下的数据竞争）。
+func TestWriteConcurrentDifferentPaths(t *testing.T) {
+	root := t.TempDir()
+	const n = 32
+	paths := make([]string, n)
+	before := make([]File, n)
+	for i := 0; i < n; i++ {
+		paths[i] = fmt.Sprintf("f%02d.txt", i)
+		if err := os.WriteFile(filepath.Join(root, paths[i]), []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, _ := OpenRoot(root)
+	for i := 0; i < n; i++ {
+		f, err := r.Read(paths[i], 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[i] = f
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if _, err := r.Write(paths[i], []byte(fmt.Sprintf("new-%d", i)), before[i].MtimeMs); err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("不同文件并发写失败: %v", err)
+	}
+	for i := 0; i < n; i++ {
+		got, _ := os.ReadFile(filepath.Join(root, paths[i]))
+		if want := fmt.Sprintf("new-%d", i); string(got) != want {
+			t.Fatalf("%s = %q, want %q", paths[i], got, want)
+		}
 	}
 }

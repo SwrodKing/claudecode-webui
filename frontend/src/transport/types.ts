@@ -807,6 +807,27 @@ export interface FsFile {
   binary: boolean;
   truncated: boolean;
   content: string;
+  /**
+   * 磁盘上这份文件的修改时间（**毫秒**，后端 `fsapi.File.mtime_ms`）。
+   *
+   * 右侧栏拿它判两件事：磁盘变了没有（自动刷新），以及保存时磁盘是不是在这期间
+   * 被别人改过（`/api/fs/write` 的 `expected_mtime_ms`，对不上回 409）。
+   * 秒级不够用——同一秒里连存两次会被当成没变，一次更新就被静默跳过。
+   * 缺省（旧后端 / 测试替身没给）表示无从判定，此时不做自动刷新与冲突检测，
+   * 而不是拿一个猜出来的值去覆盖别人的改动。
+   */
+  mtime_ms?: number;
+}
+
+/** `GET /api/fs/stat` 的返回：只 stat，不读内容。 */
+export interface FsStat {
+  path: string;
+  dir: boolean;
+  size: number;
+  /** 秒级老字段，保留给既有调用方（工具卡片）。 */
+  mtime: number;
+  /** 毫秒版；右侧栏「磁盘变了没有」按它判定。 */
+  mtime_ms?: number;
 }
 
 /** 一侧的增删行数；binary=true 时 git 报的是 `-`/`-`。 */

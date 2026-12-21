@@ -17,7 +17,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
+
+	"ccweb/backend/internal/atomicfile"
 )
 
 // 预览与列举的默认上限。
@@ -64,6 +68,11 @@ type File struct {
 	Binary    bool   `json:"binary"`
 	Truncated bool   `json:"truncated"`
 	Content   string `json:"content"`
+	// MtimeMs 是**毫秒**：右侧栏靠它判定「磁盘上的文件变了没有」，秒级精度会让
+	// 同一秒内的两次写入看起来没变（编辑器保存后自动刷新会静默丢掉一次更新）。
+	// 与 `/api/fs/stat` 的 `mtime_ms` 同名同单位；stat 里那个秒级 `mtime` 是
+	// 既有工具卡片还在用的兼容字段。
+	MtimeMs int64 `json:"mtime_ms"`
 }
 
 // Root 是一个已解析的工作区根。
@@ -256,7 +265,7 @@ func ReadFile(abs string, maxBytes int) (File, error) {
 	if truncated {
 		raw = raw[:maxBytes]
 	}
-	out := File{Path: abs, Size: st.Size(), Truncated: truncated}
+	out := File{Path: abs, Size: st.Size(), Truncated: truncated, MtimeMs: mtimeMillis(st)}
 	if looksBinary(raw) {
 		out.Binary = true
 		return out, nil
@@ -266,6 +275,194 @@ func ReadFile(abs string, maxBytes int) (File, error) {
 	}
 	out.Content = string(raw)
 	return out, nil
+}
+
+// WriteError 是写入被拒的类别，网关据此挑状态码。
+type WriteError struct {
+	Kind error
+	Msg  string
+}
+
+func (e *WriteError) Error() string { return e.Msg }
+func (e *WriteError) Unwrap() error { return e.Kind }
+
+var (
+	// ErrConflict 表示磁盘上的文件在读完到写回之间被改过（expectedMtimeMs 对不上）。
+	ErrConflict = errors.New("fs: 文件已被改动")
+	// ErrTooBig 表示写入内容超过上限。
+	ErrTooBig = errors.New("fs: 内容过大")
+	// ErrNotText 表示目标不是文本文件，不允许经这条写回。
+	ErrNotText = errors.New("fs: 只允许写回文本文件")
+	// ErrMtimeRequired 表示调用方没有给出正整数毫秒 mtime。
+	ErrMtimeRequired = errors.New("fs: 缺少 expected_mtime_ms")
+)
+
+// MaxWriteBytes 是一次写回的上限。
+//
+// 与 MaxPreviewBytes 同为 1 MiB：预览只读 1 MiB，能编辑的就只有读到的这一段；
+// 写回再大也只是把一个被截断的内容盖回去。
+const MaxWriteBytes = MaxPreviewBytes
+
+// Write 把 content 写回工作区内的一个已存在的普通文本文件。
+//
+// 边界：
+//   - expectedMtimeMs 必须 > 0 且与磁盘现状相同（毫秒）；不同即 ErrConflict——
+//     claude 或另一个标签页刚写过，这里再盖一次就把它覆盖掉了；
+//   - 目标必须是已有的普通文本文件：不改后缀、不新建、不写二进制；
+//   - 内容上限 MaxWriteBytes。
+//
+// 写是原子的：先写同目录下的临时文件、再 Rename 覆盖。直接截断原文件再写，
+// 中途失败（磁盘满、进程被杀）会留下一个半截文件。权限位与属主沿用原文件：
+// 共享目录里的组权限是靠 ACL/组位撑起来的，用 0600 的临时文件覆盖会让同组用户
+// 从此读不到（ACL/xattr 无法随临时文件保留，是这一写法的已知限制）。
+//
+// **同毫秒冲突**：mtime 只给到毫秒；若新内容的 mtime 毫秒值不大于旧值（同一毫秒内
+// 连写两次，或时钟回拨），就把临时文件的 mtime 推到旧值 + 1ms 再 Rename。这样
+// 每个成功写入产生的新版本值都严格递增：并发的第二个请求拿着旧 expected 必然
+// 对不上；而顺序的第二次保存拿着返回的新 mtime 能正常通过。不靠进程内「上次写过
+// 的 mtime」映射，那既区分不了并发与顺序保存，又会在不同文件并发时产生 map 竞争。
+func (r *Root) Write(rel string, content []byte, expectedMtimeMs int64) (File, error) {
+	if expectedMtimeMs <= 0 {
+		return File{}, &WriteError{Kind: ErrMtimeRequired, Msg: "缺少有效的 expected_mtime_ms"}
+	}
+	if len(content) > MaxWriteBytes {
+		return File{}, &WriteError{Kind: ErrTooBig, Msg: "内容超过 1 MiB，无法写回"}
+	}
+	_, real, relPath, err := r.Resolve(rel)
+	if err != nil {
+		return File{}, err
+	}
+	// 同一目标串行化：检查 mtime 与 Rename 之间不是原子操作，两个并发请求会同时
+	// 通过检查、各写一份，最后谁后 Rename 谁赢——冲突检测形同虚设。
+	// 锁按**真实路径**取，进程内有效；外部进程（claude）的写入由下面 Rename 前的
+	// 二次核对兜住。
+	unlock := writeLock(real)
+	defer unlock()
+
+	st, err := os.Stat(real)
+	if err != nil {
+		return File{}, err
+	}
+	if !st.Mode().IsRegular() {
+		return File{}, ErrNotRegular
+	}
+	oldMtime := mtimeMillis(st)
+	if oldMtime != expectedMtimeMs {
+		return File{}, &WriteError{Kind: ErrConflict, Msg: "文件已被改动，请先刷新"}
+	}
+	// 二进制守卫：先按当前内容判一次，再按待写内容判一次。前者挡「把编辑器指向
+	// 一张 png」；后者挡「往文本文件里凑 NUL 字节」。两处都用同一个 looksBinary，
+	// 读路径与写路径对「什么算文本」不会各说各话。
+	//
+	// 只嗅前 1 MiB：守卫只需要样本，一个几十 MB 的日志没必要整份读进内存。
+	sample, err := readSample(real, MaxWriteBytes)
+	if err != nil {
+		return File{}, err
+	}
+	if looksBinary(sample) || looksBinary(content) {
+		return File{}, &WriteError{Kind: ErrNotText, Msg: "只允许写回文本文件"}
+	}
+	// 落点是**符号链接解析后的真实路径**：Rename 到链接本身会把链接换成普通文件
+	// （用户工作区里那个 `link -> shared/x.txt` 从此不再跟着共享目录走）。
+	// 临时文件也必须建在真实路径的同目录——跨文件系统 Rename 会 EXDEV。
+	dir := filepath.Dir(real)
+	tmp, err := os.CreateTemp(dir, ".ccweb-write-*")
+	if err != nil {
+		return File{}, err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	if _, err := tmp.Write(content); err != nil {
+		cleanup()
+		return File{}, err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return File{}, err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return File{}, err
+	}
+	// 沿用原文件的权限位：CreateTemp 建的是 0600，直接 Rename 过去会让共享目录里
+	// 的同组用户从此读不到这个文件。
+	if err := os.Chmod(tmpName, st.Mode().Perm()); err != nil {
+		_ = os.Remove(tmpName)
+		return File{}, err
+	}
+	preserveOwner(tmpName, st)
+	// 保证新版本的毫秒 mtime 严格大于旧值：同一毫秒内的第二次写不能与第一次
+	// 「看起来一样」，否则并发的第二个请求会凭相等通过冲突检测。
+	writeTime := time.Now()
+	if writeTime.UnixMilli() <= oldMtime {
+		writeTime = time.UnixMilli(oldMtime + 1)
+	}
+	if err := os.Chtimes(tmpName, writeTime, writeTime); err != nil {
+		_ = os.Remove(tmpName)
+		return File{}, err
+	}
+	// 落盘前**再核一次**：进程内的并发已由 writeLock 串行化，但外部进程
+	// （claude 自己、另一个编辑器）可能在「检查」与「Rename」之间改过文件。
+	if cur, serr := os.Stat(real); serr != nil {
+		_ = os.Remove(tmpName)
+		return File{}, serr
+	} else if mtimeMillis(cur) != expectedMtimeMs {
+		_ = os.Remove(tmpName)
+		return File{}, &WriteError{Kind: ErrConflict, Msg: "文件已被改动，请先刷新"}
+	}
+	if err := os.Rename(tmpName, real); err != nil {
+		_ = os.Remove(tmpName)
+		return File{}, err
+	}
+	// 目录项也落盘；文件已经替换成功，目录 fsync 失败不回「写失败」（与 atomicfile
+	// 的 ErrDirSync 同一个取舍），但尽力做一次。
+	_ = atomicfile.SyncDir(dir)
+	after, err := os.Stat(real)
+	if err != nil {
+		return File{}, err
+	}
+	return File{Path: relPath, Size: after.Size(), MtimeMs: mtimeMillis(after)}, nil
+}
+
+// writeLocks 是按真实路径索引的写锁表。
+//
+// 为什么不用全局一把锁：不同文件的写互不影响，一把锁会把整个工作区的保存串成
+// 一条队。为什么不在 Root 上挂 map：Root 每次请求都新建（见 openFsRoot），
+// 锁必须活得更久才有意义。
+var writeLocks sync.Map // map[string]*sync.Mutex
+
+// writeLock 取得某个真实路径的写锁，返回解锁函数。
+func writeLock(real string) func() {
+	v, _ := writeLocks.LoadOrStore(real, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// readSample 读文件的前 n 个字节，供二进制嗅探用。
+//
+// 与 Read 的区别只在「不关心截断」：调用方已经另有大小判据（Write 的内容上限），
+// 这里只借一个样本判「是不是文本」。
+func readSample(real string, n int) ([]byte, error) {
+	f, err := os.Open(real)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, n)
+	got, err := io.ReadFull(f, buf)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, err
+	}
+	return buf[:got], nil
+}
+
+// mtimeMillis 把文件修改时间换成毫秒。
+func mtimeMillis(st os.FileInfo) int64 {
+	return st.ModTime().UnixMilli()
 }
 
 // OpenRaw 打开一个受大小限制的普通文件，供 HTTP 层做 inline 预览。

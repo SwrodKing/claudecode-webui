@@ -346,6 +346,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/fs/complete", s.authed(s.handleFsComplete))
 	s.mux.HandleFunc("GET /api/fs/search", s.authed(s.handleFsSearch))
 	s.mux.HandleFunc("GET /api/fs/file", s.authed(s.handleFsFile))
+	// 写回：右侧栏编辑器的保存路径。边界见 handleFsWrite / fsapi.Write。
+	s.mux.HandleFunc("POST /api/fs/write", s.authed(s.handleFsWrite))
 	s.mux.HandleFunc("GET /api/fs/stat", s.authed(s.handleFsStat))
 	s.mux.HandleFunc("GET /api/fs/download", s.authed(s.handleFsDownload))
 	s.mux.HandleFunc("GET /api/fs/raw", s.authed(s.handleFsRaw))

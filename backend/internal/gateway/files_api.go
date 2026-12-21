@@ -183,6 +183,9 @@ func (s *Server) handleFsStat(w http.ResponseWriter, r *http.Request) {
 		"dir":   info.IsDir(),
 		"size":  info.Size(),
 		"mtime": info.ModTime().Unix(),
+		// 毫秒版：右侧栏靠它判定「磁盘上的文件变了没有」，秒级会让同一秒内的
+		// 两次保存看起来没变。保留上面的秒级 mtime 给既有调用方。
+		"mtime_ms": info.ModTime().UnixMilli(),
 	})
 }
 
@@ -299,6 +302,86 @@ func (s *Server) handleFsFile(w http.ResponseWriter, r *http.Request) {
 			code = http.StatusForbidden
 		}
 		writeErr(w, err.Error(), code)
+		return
+	}
+	writeJSON(w, file)
+}
+
+// maxFsWriteBody 是 `/api/fs/write` 的请求体上限。
+//
+// 内容本身的上限在 fsapi.Write（1 MiB）；JSON 字符串里的控制字符最坏会膨胀成
+// 6 倍的 \uXXXX，留足余量，超了直接 413，不把整块打进内存再说。
+const maxFsWriteBody = fsapi.MaxWriteBytes*6 + 64<<10
+
+// handleFsWrite 把一份文本写回工作区里已有的文件（右侧栏编辑器用）。
+//
+// 与其它写接口同一条：先 `authorizedCwd` 再 `fsapi` 的路径围栏，挂在 `s.authed` 后面。
+// 边界在 fsapi.Write 里：只写已有普通文本文件、内容上限 1 MiB；expected_mtime_ms
+// 必填且必须与磁盘现状一致——磁盘被别人改过就 409，不替用户做「覆盖还是放弃」的决定。
+func (s *Server) handleFsWrite(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Cwd  string `json:"cwd"`
+		Path string `json:"path"`
+		// Content 是指针：`{}` 与 `{"content":""}` 必须能分辨——把整份文件清空
+		// 是一个合法请求，不能当成「没给内容」拒掉。
+		Content         *string `json:"content"`
+		ExpectedMtimeMs *int64  `json:"expected_mtime_ms"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxFsWriteBody)).Decode(&req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeErr(w, "请求体过大", http.StatusRequestEntityTooLarge)
+			return
+		}
+		writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if req.Content == nil {
+		writeErr(w, "missing content", http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(req.Path) == "" {
+		writeErr(w, "missing path", http.StatusBadRequest)
+		return
+	}
+	if req.ExpectedMtimeMs == nil || *req.ExpectedMtimeMs <= 0 {
+		writeErr(w, "missing expected_mtime_ms", http.StatusBadRequest)
+		return
+	}
+	// cwd 在 JSON 体里（POST），与 GET 那几条从 query 取不同：这里复用同一条校验。
+	cwd, err := s.authorizedCwd(req.Cwd)
+	if err != nil {
+		s.writeCwdError(w, err)
+		return
+	}
+	root, err := fsapi.OpenRoot(cwd)
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	file, err := root.Write(req.Path, []byte(*req.Content), *req.ExpectedMtimeMs)
+	if err != nil {
+		code := http.StatusBadRequest
+		var we *fsapi.WriteError
+		switch {
+		case errors.Is(err, fsapi.ErrConflict):
+			code = http.StatusConflict
+		case errors.Is(err, fsapi.ErrTooBig):
+			code = http.StatusRequestEntityTooLarge
+		case errors.Is(err, fsapi.ErrNotText):
+			code = http.StatusUnsupportedMediaType
+		case errors.Is(err, fsapi.ErrOutside):
+			code = http.StatusForbidden
+		case errors.Is(err, fsapi.ErrMtimeRequired):
+			code = http.StatusBadRequest
+		case errors.Is(err, os.ErrNotExist):
+			code = http.StatusNotFound
+		}
+		msg := err.Error()
+		if errors.As(err, &we) {
+			msg = we.Msg
+		}
+		writeErr(w, msg, code)
 		return
 	}
 	writeJSON(w, file)
