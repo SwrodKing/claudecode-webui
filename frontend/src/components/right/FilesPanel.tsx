@@ -35,6 +35,8 @@ interface Props {
    * 用 `seq` 去重：同一张图点第二次时 path 没变，effect 不该重跑。
    */
   pending?: { path: string; seq: number } | null;
+  /** 引用文本后的宿主回调（移动端/全屏时收起侧栏，见 RightSidebar.closeOnJump）。 */
+  onQuoted?: (() => void) | undefined;
 }
 
 function dirName(path: string): string {
@@ -43,7 +45,7 @@ function dirName(path: string): string {
 }
 
 /** 工作区文件树 + 简单预览。树按目录懒加载；预览替换树的显示但保留展开状态。 */
-export function FilesPanel({ cwd, active, pending = null }: Props) {
+export function FilesPanel({ cwd, active, pending = null, onQuoted }: Props) {
   const t = useT();
   const levels = useSidebarStore((s) => s.levels);
   const loading = useSidebarStore((s) => s.loading);
@@ -576,6 +578,7 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
           loading={fileLoading}
           error={fileError}
           onBack={back}
+          onQuoted={onQuoted}
         />
       )}
     </div>

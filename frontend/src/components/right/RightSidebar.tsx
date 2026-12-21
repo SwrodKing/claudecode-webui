@@ -730,9 +730,10 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   };
 
   /**
-   * 轨迹里点「模型请求 / 工具 / 步骤」之后：把挡住对话区的那层收掉。
+   * 在盖住对话区的面板里完成「要回对话区」的动作后，把挡住对话区的那层收掉。
    *
-   * 那次点击的全部意义是「带我去看那一条」——对话区在后面已经滚过去了，
+   * 两种动作：轨迹里点「模型请求 / 工具 / 步骤」（带我去看那一条），以及预览里选
+   * 「引用文本」（下一步是接着写）。对话区在后面已经滚过去了 / 引用已经插进输入框，
    * 但移动端（抽屉）与桌面全屏下整块面板盖在对话上面，用户看到的只是「点了没反应」。
    * 停靠模式下侧栏本来就不遮挡对话区，收起来反而把用户正在看的东西藏掉，所以不动它。
    */
@@ -1871,9 +1872,17 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
                         onPointerDownCapture={() => live && setFocused(pane)}
                         className={`${position} ${on ? "" : "hidden"}`}
                       >
-                        {tab.kind === "files" && <FilesPanel cwd={surface.cwd} active={on} />}
+                        {tab.kind === "files" && (
+                          <FilesPanel cwd={surface.cwd} active={on} onQuoted={closeOnJump} />
+                        )}
                         {tab.kind === "file" && (
-                          <FileTabPanel cwd={surface.cwd} path={tab.path ?? ""} host={tab.host === true} active={on} />
+                          <FileTabPanel
+                            cwd={surface.cwd}
+                            path={tab.path ?? ""}
+                            host={tab.host === true}
+                            active={on}
+                            onQuoted={closeOnJump}
+                          />
                         )}
                         {tab.kind === "git" && <GitPanel cwd={surface.cwd} active={on} />}
                         {tab.kind === "trace" && <TracePanel active={on} onJump={closeOnJump} />}

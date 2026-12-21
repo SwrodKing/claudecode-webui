@@ -26,6 +26,7 @@ export function FileTabPanel({
   path,
   host = false,
   active,
+  onQuoted,
 }: {
   /** 工作区根目录（绝对路径）。 */
   cwd: string;
@@ -38,6 +39,8 @@ export function FileTabPanel({
   host?: boolean | undefined;
   /** 这一栏此刻是否真的看得见（不可见时不必重读）。 */
   active: boolean;
+  /** 引用文本后的宿主回调（移动端/全屏时收起侧栏，见 RightSidebar.closeOnJump）。 */
+  onQuoted?: (() => void) | undefined;
 }) {
   const t = useT();
   const readFile = useSidebarStore((s) => s.readFile);
@@ -98,6 +101,7 @@ export function FileTabPanel({
         file={file}
         loading={loading}
         error={error}
+        onQuoted={onQuoted}
         // 文件标签没有文件树可返回：不传 onBack，那颗箭头就不出现。
       />
     </div>

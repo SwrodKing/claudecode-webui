@@ -661,3 +661,55 @@ describe("Office 预览的「非完整渲染」提示", () => {
     expect(screen.queryByText(/非完整渲染|Partial render/)).toBeNull();
   });
 });
+
+describe("右侧栏只读正文的「引用文本」", () => {
+  const readAs = (path: string, content: string) => async () => ({
+    path,
+    size: content.length,
+    binary: false,
+    truncated: false,
+    content,
+  });
+
+  beforeEach(() => {
+    seed();
+    useSidebarStore.setState({ openRequest: null });
+    useAppStore.setState({ quoteRequest: null });
+    resetPreviewWrap();
+    window.getSelection()?.removeAllRanges();
+  });
+
+  /** 选中一个元素里的全部内容并触发 selectionchange。 */
+  const selectAll = (el: Element) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    fireEvent(document, new Event("selectionchange"));
+  };
+
+  it("md 渲染视图里选中正文会冒「引用文本」，点击后交给输入框并通知宿主", async () => {
+    const onQuoted = vi.fn();
+    useSidebarStore.setState({ readFile: readAs("README.md", "# hi\n\n正文一段") });
+    render(<FilesPanel cwd={CWD} active pending={{ path: "README.md", seq: 1 }} onQuoted={onQuoted} />);
+    await screen.findByText("# hi");
+    fireEvent.click(screen.getByRole("button", { name: "查看渲染效果" }));
+    const heading = await screen.findByRole("heading", { name: "hi" });
+    selectAll(heading.closest("[data-quote-source]")!);
+    fireEvent.click(await screen.findByRole("button", { name: "引用文本" }));
+    expect(useAppStore.getState().quoteRequest?.text).toContain("正文一段");
+    expect(onQuoted).toHaveBeenCalledTimes(1);
+  });
+
+  it("源码视图里选中同样能引用", async () => {
+    const onQuoted = vi.fn();
+    useSidebarStore.setState({ readFile: readAs("main.go", "package main\n\nfunc main() {}\n") });
+    render(<FilesPanel cwd={CWD} active pending={{ path: "main.go", seq: 1 }} onQuoted={onQuoted} />);
+    const line = await screen.findByText("package main");
+    selectAll(line.closest("[data-quote-source]")!);
+    fireEvent.click(await screen.findByRole("button", { name: "引用文本" }));
+    expect(useAppStore.getState().quoteRequest?.text).toContain("package main");
+    expect(onQuoted).toHaveBeenCalledTimes(1);
+  });
+});

@@ -12,7 +12,16 @@ import {
 } from "../../lib/rightTabs";
 
 // 面板本身另有实现细节（文件树 / Git / xterm），这里只验证标签页自己的开合逻辑。
-vi.mock("./FilesPanel", () => ({ FilesPanel: () => <div>FILES</div> }));
+const captured = vi.hoisted(() => ({
+  filesQuoted: null as (() => void) | null,
+  fileTabQuoted: null as (() => void) | null,
+}));
+vi.mock("./FilesPanel", () => ({
+  FilesPanel: ({ onQuoted }: { onQuoted?: () => void }) => {
+    captured.filesQuoted = onQuoted ?? null;
+    return <div>FILES</div>;
+  },
+}));
 vi.mock("./GitPanel", () => ({ GitPanel: () => <div>GIT</div> }));
 vi.mock("./TerminalView", () => ({ default: () => <div>TERM</div> }));
 vi.mock("./SubagentPanel", () => ({ SubagentPanel: () => <div>SUB</div> }));
@@ -31,12 +40,15 @@ vi.mock("./EditDiffPanel", () => ({
   ),
 }));
 vi.mock("./FileTabPanel", () => ({
-  FileTabPanel: ({ path, host }: { path: string; host?: boolean }) => (
-    <div>
-      {host ? "HOST-TAB " : "FILE-TAB "}
-      {path}
-    </div>
-  ),
+  FileTabPanel: ({ path, host, onQuoted }: { path: string; host?: boolean; onQuoted?: () => void }) => {
+    captured.fileTabQuoted = onQuoted ?? null;
+    return (
+      <div>
+        {host ? "HOST-TAB " : "FILE-TAB "}
+        {path}
+      </div>
+    );
+  },
 }));
 vi.mock("./TracePanel", () => ({
   TracePanel: ({ onJump }: { onJump?: () => void }) => (
@@ -1593,5 +1605,43 @@ describe("RightSidebar 存档在 cwd 未对齐时不被覆盖", () => {
     expect(saved.cwd).toBe("/w");
     expect(saved.tabs).toHaveLength(1);
     r.unmount();
+  });
+});
+
+describe("右侧栏引用文本后按视口/全屏状态收起", () => {
+  const setWidth = (width: number) =>
+    Object.defineProperty(window, "innerWidth", { value: width, configurable: true, writable: true });
+
+  it("移动端抽屉（非停靠）引用后收起侧栏", () => {
+    setWidth(390);
+    const { onClose } = setup();
+    openFiles();
+    act(() => captured.filesQuoted?.());
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("桌面停靠态引用后不收起", () => {
+    setWidth(1400);
+    const { onClose } = setup();
+    openFiles();
+    act(() => captured.filesQuoted?.());
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("桌面全屏态引用后收起", () => {
+    setWidth(1400);
+    localStorage.setItem("ccweb-right-fullscreen", "1");
+    const { onClose } = setup();
+    openFiles();
+    act(() => captured.filesQuoted?.());
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("文件标签面板同样在移动端引用后收起", () => {
+    setWidth(390);
+    useSidebarStore.setState({ openRequest: { path: "a.ts", seq: 1 } });
+    const { onClose } = setup();
+    act(() => captured.fileTabQuoted?.());
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
