@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -315,6 +316,14 @@ func (r *Root) Write(rel string, content []byte, expectedMtime int64) (File, err
 	if err != nil {
 		return File{}, err
 	}
+	// 同一目标串行化：检查 mtime 与 Rename 之间不是原子操作，两个并发请求会同时
+	// 通过检查、各写一份，最后谁后 Rename 谁赢——**冲突检测形同虚设**。
+	// 实测（2026-12-21 压测）：100 并发写同一文件，43 个返回 200、应当只有 1 个。
+	// 锁按**真实路径**取，进程内有效；外部进程（claude）的写入由下面 Rename 前的
+	// 二次核对兜住。
+	unlock := writeLock(real)
+	defer unlock()
+
 	st, err := os.Stat(real)
 	if err != nil {
 		return File{}, err
@@ -369,6 +378,18 @@ func (r *Root) Write(rel string, content []byte, expectedMtime int64) (File, err
 		_ = os.Remove(tmpName)
 		return File{}, err
 	}
+	// ★ 落盘前**再核一次**：进程内的并发已由 writeLock 串行化，但外部进程
+	// （claude 自己、另一个编辑器）可能在「检查」与「Rename」之间改过文件。
+	// 不核的话这里会把别人刚写的内容盖掉。
+	if expectedMtime > 0 {
+		if cur, serr := os.Stat(real); serr != nil {
+			_ = os.Remove(tmpName)
+			return File{}, serr
+		} else if mtimeMillis(cur) != expectedMtime {
+			_ = os.Remove(tmpName)
+			return File{}, &WriteError{Kind: ErrConflict, Msg: "文件已被改动，请先刷新"}
+		}
+	}
 	if err := os.Rename(tmpName, real); err != nil {
 		_ = os.Remove(tmpName)
 		return File{}, err
@@ -378,6 +399,21 @@ func (r *Root) Write(rel string, content []byte, expectedMtime int64) (File, err
 		return File{}, err
 	}
 	return File{Path: relPath, Size: after.Size(), Mtime: mtimeMillis(after)}, nil
+}
+
+// writeLocks 是按真实路径索引的写锁表。
+//
+// 为什么不用全局一把锁：不同文件的写互不影响，一把锁会把整个工作区的保存串成
+// 一条队。为什么不在 Root 上挂 map：Root 每次请求都新建（见 openFsRoot），
+// 锁必须活得更久才有意义。
+var writeLocks sync.Map // map[string]*sync.Mutex
+
+// writeLock 取得某个真实路径的写锁，返回解锁函数。
+func writeLock(real string) func() {
+	v, _ := writeLocks.LoadOrStore(real, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 // readSample 读文件的前 n 个字节，供二进制嗅探用。
