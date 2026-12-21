@@ -854,3 +854,82 @@ func TestFsStatCarriesMillis(t *testing.T) {
 		t.Fatalf("stat = %+v", body)
 	}
 }
+
+func postFsWrite(t *testing.T, srv *Server, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	raw, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, "/api/fs/write", bytes.NewReader(raw))
+	req.Header.Set("Authorization", "Bearer secret")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestFsWriteRoundTripAndConflict(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	root := srv.d.ProjectsRoot
+	os.WriteFile(filepath.Join(root, "a.txt"), []byte("old"), 0o640)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/fs/file?cwd="+url.QueryEscape(root)+"&path=a.txt", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	var read struct {
+		Mtime int64 `json:"mtime"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &read)
+
+	rec = postFsWrite(t, srv, map[string]any{"cwd": root, "path": "a.txt", "content": "new", "expected_mtime_ms": read.Mtime})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("写回应 200，实际 %d: %s", rec.Code, rec.Body.String())
+	}
+	got, _ := os.ReadFile(filepath.Join(root, "a.txt"))
+	if string(got) != "new" {
+		t.Fatalf("内容 = %q", got)
+	}
+
+	rec = postFsWrite(t, srv, map[string]any{"cwd": root, "path": "a.txt", "content": "stale", "expected_mtime_ms": read.Mtime})
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("过期 mtime 应 409，实际 %d", rec.Code)
+	}
+	got, _ = os.ReadFile(filepath.Join(root, "a.txt"))
+	if string(got) != "new" {
+		t.Fatalf("冲突时不该改动磁盘，实际 %q", got)
+	}
+
+	rec = postFsWrite(t, srv, map[string]any{"cwd": root, "path": "a.txt", "content": ""})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("清空应 200，实际 %d", rec.Code)
+	}
+	rec = postFsWrite(t, srv, map[string]any{"cwd": root, "path": "a.txt"})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("缺 content 应 400，实际 %d", rec.Code)
+	}
+	rec = postFsWrite(t, srv, map[string]any{"cwd": root, "content": "x"})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("缺 path 应 400，实际 %d", rec.Code)
+	}
+	rec = postFsWrite(t, srv, map[string]any{"cwd": root, "path": "nope.txt", "content": "x"})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("不存在应 404，实际 %d", rec.Code)
+	}
+	rec = postFsWrite(t, srv, map[string]any{"cwd": root, "path": "../x.txt", "content": "x"})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("越界应 403，实际 %d", rec.Code)
+	}
+	rec = postFsWrite(t, srv, map[string]any{"cwd": t.TempDir(), "path": "x.txt", "content": "x"})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("未授权目录应 403，实际 %d", rec.Code)
+	}
+}
+
+func TestFsWriteRequiresAuth(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	raw, _ := json.Marshal(map[string]any{"cwd": srv.d.ProjectsRoot, "path": "a.txt", "content": "x"})
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/fs/write", bytes.NewReader(raw)))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("无 token 应 401，实际 %d", rec.Code)
+	}
+}

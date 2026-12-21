@@ -271,6 +271,133 @@ func ReadFile(abs string, maxBytes int) (File, error) {
 	return out, nil
 }
 
+// WriteError 是写入被拒的类别，网关据此挑状态码。
+type WriteError struct {
+	Kind error
+	Msg  string
+}
+
+func (e *WriteError) Error() string { return e.Msg }
+func (e *WriteError) Unwrap() error { return e.Kind }
+
+var (
+	// ErrConflict 表示磁盘上的文件在读完到写回之间被改过（expectedMtime 对不上）。
+	ErrConflict = errors.New("fs: 文件已被改动")
+	// ErrTooBig 表示写入内容超过上限。
+	ErrTooBig = errors.New("fs: 内容过大")
+	// ErrNotText 表示目标不是文本文件，不允许经这条写回。
+	ErrNotText = errors.New("fs: 只允许写回文本文件")
+)
+
+// MaxWriteBytes 是一次写回的上限。
+//
+// 与 `MaxPreviewBytes` 同为 1 MiB：预览只读 1 MiB，能编辑的就只有读到的这一段；
+// 写回再大也只是把一个被截断的内容盖回去。
+const MaxWriteBytes = MaxPreviewBytes
+
+// Write 把 content 写回工作区内的一个已存在的普通文件。
+//
+// 三条边界，缺一即拒：
+//   - expectedMtime 非零时必须与磁盘现状相同（毫秒）；不同即 ErrConflict——
+//     claude 或另一个标签页刚写过，这里再盖一次就把它覆盖掉了；
+//   - 目标必须是已有的普通文本文件：不改后缀、不新建、不写二进制；
+//   - 内容上限 MaxWriteBytes。
+//
+// 写是原子的：先写同目录下的临时文件、再 Rename 覆盖。直接截断原文件再写，
+// 中途失败（磁盘满、进程被杀）会留下一个半截文件——对一个「编排别人代码」的工具，
+// 那比拒写危险得多。权限位沿用原文件：共享目录里的组权限是靠 ACL/组位撑起来的，
+// 用 0600 的临时文件覆盖会让同组用户从此读不到。
+func (r *Root) Write(rel string, content []byte, expectedMtime int64) (File, error) {
+	if len(content) > MaxWriteBytes {
+		return File{}, &WriteError{Kind: ErrTooBig, Msg: "内容超过 1 MiB，无法写回"}
+	}
+	_, real, relPath, err := r.Resolve(rel)
+	if err != nil {
+		return File{}, err
+	}
+	st, err := os.Stat(real)
+	if err != nil {
+		return File{}, err
+	}
+	if !st.Mode().IsRegular() {
+		return File{}, ErrNotRegular
+	}
+	if expectedMtime > 0 && mtimeMillis(st) != expectedMtime {
+		return File{}, &WriteError{Kind: ErrConflict, Msg: "文件已被改动，请先刷新"}
+	}
+	// 二进制守卫：先按当前内容判一次，再按待写内容判一次。前者挡「把编辑器指向
+	// 一张 png」；后者挡「往文本文件里凑 NUL 字节」。两处都用同一个 looksBinary，
+	// 读路径与写路径对「什么算文本」不会各说各话。
+	//
+	// 只嗅前 1 MiB：守卫只需要样本，一个几十 MB 的日志没必要整份读进内存。
+	sample, err := readSample(real, MaxWriteBytes)
+	if err != nil {
+		return File{}, err
+	}
+	if looksBinary(sample) || looksBinary(content) {
+		return File{}, &WriteError{Kind: ErrNotText, Msg: "只允许写回文本文件"}
+	}
+	// 落点是**符号链接解析后的真实路径**：Rename 到链接本身会把链接换成普通文件
+	// （用户工作区里那个 `link -> shared/x.txt` 从此不再跟着共享目录走）。
+	// 临时文件也必须建在真实路径的同目录——跨文件系统 Rename 会 EXDEV。
+	dir := filepath.Dir(real)
+	tmp, err := os.CreateTemp(dir, ".ccweb-write-*")
+	if err != nil {
+		return File{}, err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		tmp.Close()
+		_ = os.Remove(tmpName)
+	}
+	if _, err := tmp.Write(content); err != nil {
+		cleanup()
+		return File{}, err
+	}
+	if err := tmp.Sync(); err != nil {
+		cleanup()
+		return File{}, err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		_ = os.Remove(tmpName)
+		return File{}, err
+	}
+	// 沿用原文件的权限位：CreateTemp 建的是 0600，直接 Rename 过去会让共享目录里
+	// 的同组用户从此读不到这个文件。
+	if err := os.Chmod(tmpName, st.Mode().Perm()); err != nil {
+		_ = os.Remove(tmpName)
+		return File{}, err
+	}
+	if err := os.Rename(tmpName, real); err != nil {
+		_ = os.Remove(tmpName)
+		return File{}, err
+	}
+	after, err := os.Stat(real)
+	if err != nil {
+		return File{}, err
+	}
+	return File{Path: relPath, Size: after.Size(), Mtime: mtimeMillis(after)}, nil
+}
+
+// readSample 读文件的前 n 个字节，供二进制嗅探用。
+//
+// 与 Read 的区别只在「不关心截断」：调用方已经另有大小判据（Write 的内容上限），
+// 这里只借一个样本判「是不是文本」。
+func readSample(real string, n int) ([]byte, error) {
+	f, err := os.Open(real)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, n)
+	got, err := io.ReadFull(f, buf)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, err
+	}
+	return buf[:got], nil
+}
+
 // mtimeMillis 把文件修改时间换成毫秒。
 //
 // 秒级会让「同一秒里连存两次」看起来没变：右侧栏的自动刷新按 mtime 判定磁盘是否
