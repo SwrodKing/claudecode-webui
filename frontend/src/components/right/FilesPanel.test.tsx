@@ -396,13 +396,14 @@ describe("文件预览的缩放", () => {
 
   it("markdown / 文本预览没有缩放条", async () => {
     render(<FilesPanel cwd={CWD} active pending={{ path: "README.md", seq: 1 }} />);
-    // 树里也有 README.md，等预览区显示出来再断言（md 默认是源码视图）
-    expect(await screen.findByText("# hi")).toBeTruthy();
+    // md 默认渲染：等标题出来再断言。
+    expect(await screen.findByRole("heading", { name: "hi" })).toBeTruthy();
     expect(screen.queryByText("100%")).toBeNull();
   });
 
   it("文本预览仍由外层滚动", async () => {
-    render(<FilesPanel cwd={CWD} active pending={{ path: "README.md", seq: 1 }} />);
+    // 这一组替身对任何路径都回同一段内容；用 .go 走源码分支（md 默认渲染，不比这层）。
+    render(<FilesPanel cwd={CWD} active pending={{ path: "main.go", seq: 1 }} />);
     const text = await screen.findByText("# hi");
     expect(text.closest(".dsh-scroll")).not.toBeNull();
   });
@@ -423,20 +424,20 @@ describe("可渲染文件的视图切换", () => {
     resetPreviewWrap();
   });
 
-  it("markdown 默认看源码，点按钮渲染，再点回源码", async () => {
+  it("markdown 默认渲染，点按钮看源码，再点回渲染", async () => {
     useSidebarStore.setState({ readFile: readAs("README.md", "# hi") });
     render(<FilesPanel cwd={CWD} active pending={{ path: "README.md", seq: 1 }} />);
 
-    // 默认源码：先看文件本身写了什么，渲染是显式的第二下。
-    expect(await screen.findByText("# hi")).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: "hi" })).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "查看渲染效果" }));
-    expect(screen.getByRole("heading", { name: "hi" })).toBeTruthy();
+    // 默认渲染：打开一份文档先看它写成了什么样子；要核对字句再切源码。
+    expect(await screen.findByRole("heading", { name: "hi" })).toBeTruthy();
     expect(screen.queryByText("# hi")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "查看源码" }));
     expect(screen.getByText("# hi")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "hi" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "查看渲染效果" }));
+    expect(screen.getByRole("heading", { name: "hi" })).toBeTruthy();
   });
 
   it("源码默认自动换行，顶栏按钮可以关掉", async () => {
@@ -475,9 +476,12 @@ describe("可渲染文件的视图切换", () => {
   it("渲染视图与图片不摆换行开关", async () => {
     useSidebarStore.setState({ readFile: readAs("README.md", "# hi") });
     render(<FilesPanel cwd={CWD} active pending={{ path: "README.md", seq: 1 }} />);
-    await screen.findByText("# hi");
-    fireEvent.click(screen.getByRole("button", { name: "查看渲染效果" }));
+    // md 默认渲染：渲染视图不摆换行开关。
+    await screen.findByRole("heading", { name: "hi" });
     expect(screen.queryByRole("button", { name: /自动换行/ })).toBeNull();
+    // 切到源码才摆（那时才真有「折不折」可言）。
+    fireEvent.click(screen.getByRole("button", { name: "查看源码" }));
+    expect(screen.getByRole("button", { name: /自动换行/ })).toBeTruthy();
   });
 
   it("进预览之后不再显示文件树页头（搜索 / 隐藏项 / 刷新）", async () => {
