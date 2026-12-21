@@ -207,7 +207,34 @@ func shellEnv(cwd string) []string {
 		}
 		out = append(out, kv)
 	}
-	return append(out, "PWD="+cwd, "TERM=xterm-256color", "COLORTERM=truecolor")
+	out = append(out, "PWD="+cwd, "TERM=xterm-256color", "COLORTERM=truecolor")
+	// **必须给一个 UTF-8 locale**：本应用由系统的启动器拉起，继承环境里常常
+	// 一个 LANG / LC_* 都没有。此时 bash 的 `\w`（以及 ls、git 等一切按 locale
+	// 判定字符集的东西）会把非 ASCII 字节逐字节转义成 `M-fM-~\M-^X` 一类形态——
+	// 中文目录名在提示符里就变成乱码，`ls` 的中文文件名也会显示成 `'...'`。
+	//
+	// 为什么只补 LC_CTYPE 而不补 LANG：LC_CTYPE 管「字符集与宽字符」，正是这里
+	// 需要的那一项；LANG 还会影响消息语言，用户环境里若已有别的语言设置，
+	// 不该被这行悄悄改掉。**已显式设过的不覆盖**——用户自己的选择优先。
+	if !hasAnyLocale(src) {
+		out = append(out, "LC_CTYPE=C.UTF-8")
+	}
+	return out
+}
+
+// hasAnyLocale 报告环境里是否已经有字符集相关的设置。
+//
+// 判据：`LC_ALL` 优先于一切；有它就不看别的。否则看 `LC_CTYPE`，再看 `LANG`。
+// 任何一个非空都算「用户已经表过态」，不覆盖。
+func hasAnyLocale(env []string) bool {
+	for _, k := range []string{"LC_ALL=", "LC_CTYPE=", "LANG="} {
+		for _, kv := range env {
+			if strings.HasPrefix(kv, k) && strings.TrimSpace(kv[len(k):]) != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func asExitError(err error, target **exec.ExitError) bool {
