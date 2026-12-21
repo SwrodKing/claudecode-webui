@@ -221,3 +221,22 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		t.Fatalf("目录应 ErrNotRegular，err = %v", err)
 	}
 }
+
+// Read 必须带毫秒 mtime：秒级会让同一秒内连存两次看起来没变。
+func TestReadCarriesMillisecondMtime(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := r.Read("a.txt", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Mtime <= 0 {
+		t.Fatalf("Mtime 应为毫秒正数，实际 %d", f.Mtime)
+	}
+}

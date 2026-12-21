@@ -832,3 +832,25 @@ func TestFsHostBlobAndDownload(t *testing.T) {
 		t.Fatalf("Cache-Control = %q, want no-store", cache)
 	}
 }
+
+func TestFsStatCarriesMillis(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	root := srv.d.ProjectsRoot
+	if err := os.WriteFile(filepath.Join(root, "s.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/fs/stat?cwd="+url.QueryEscape(root)+"&path=s.txt", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	var body struct {
+		Mtime   int64 `json:"mtime"`
+		MtimeMs int64 `json:"mtime_ms"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.MtimeMs <= 0 || body.MtimeMs < body.Mtime*1000 {
+		t.Fatalf("stat = %+v", body)
+	}
+}

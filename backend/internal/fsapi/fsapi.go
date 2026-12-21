@@ -64,6 +64,9 @@ type File struct {
 	Binary    bool   `json:"binary"`
 	Truncated bool   `json:"truncated"`
 	Content   string `json:"content"`
+	// Mtime 是**毫秒**：右侧栏靠它判定「磁盘上的文件变了没有」，秒级精度会让
+	// 同一秒内的两次写入看起来没变（编辑器保存后自动刷新会静默丢掉一次更新）。
+	Mtime int64 `json:"mtime"`
 }
 
 // Root 是一个已解析的工作区根。
@@ -256,7 +259,7 @@ func ReadFile(abs string, maxBytes int) (File, error) {
 	if truncated {
 		raw = raw[:maxBytes]
 	}
-	out := File{Path: abs, Size: st.Size(), Truncated: truncated}
+	out := File{Path: abs, Size: st.Size(), Truncated: truncated, Mtime: mtimeMillis(st)}
 	if looksBinary(raw) {
 		out.Binary = true
 		return out, nil
@@ -266,6 +269,15 @@ func ReadFile(abs string, maxBytes int) (File, error) {
 	}
 	out.Content = string(raw)
 	return out, nil
+}
+
+// mtimeMillis 把文件修改时间换成毫秒。
+//
+// 秒级会让「同一秒里连存两次」看起来没变：右侧栏的自动刷新按 mtime 判定磁盘是否
+// 改过，比较成相等就静默跳过一次更新。采不到纳秒的文件系统（部分网络挂载）
+// 退化成秒，行为与旧版一致，不会更差。
+func mtimeMillis(st os.FileInfo) int64 {
+	return st.ModTime().UnixMilli()
 }
 
 // OpenRaw 打开一个受大小限制的普通文件，供 HTTP 层做 inline 预览。

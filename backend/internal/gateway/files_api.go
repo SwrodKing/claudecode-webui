@@ -183,6 +183,9 @@ func (s *Server) handleFsStat(w http.ResponseWriter, r *http.Request) {
 		"dir":   info.IsDir(),
 		"size":  info.Size(),
 		"mtime": info.ModTime().Unix(),
+		// 毫秒版：右侧栏拿它判定「磁盘上的文件变了没有」，秒级会让同一秒内的
+		// 两次保存看起来没变。标准库只到毫秒，采不到纳秒的文件系统自然退化。
+		"mtime_ms": info.ModTime().UnixMilli(),
 	})
 }
 
