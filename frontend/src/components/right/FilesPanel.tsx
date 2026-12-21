@@ -6,7 +6,7 @@ import { fsDownloadUrl } from "../../lib/runtime";
 import { useAppStore } from "../../store/useAppStore";
 import { formatBytes } from "../../lib/workspace";
 import { useSidebarStore } from "../../store/useSidebarStore";
-import type { FsEntry, FsFile } from "../../transport/types";
+import type { FsEntry } from "../../transport/types";
 import {
   IconChevronDown,
   IconChevronRight,
@@ -25,6 +25,7 @@ import {
 import { FileIcon, FolderIcon } from "../common/FileIcon";
 import { Menu, type MenuItem } from "../common/Menu";
 import { FilePreview } from "./FilePreview";
+import { useFileSource } from "./preview/useFileSource";
 import { fnosHostAvailable, openFnosFile, openFnosFileManager, showFnosFileDetails } from "../../lib/fnos";
 
 interface Props {
@@ -53,13 +54,21 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
   const loadDir = useSidebarStore((s) => s.loadDir);
   const reloadTree = useSidebarStore((s) => s.reloadTree);
   const setHidden = useSidebarStore((s) => s.setHidden);
-  const readFile = useSidebarStore((s) => s.readFile);
   const requestMention = useAppStore((s) => s.requestMention);
 
   const [selected, setSelected] = useState<string | null>(null);
-  const [file, setFile] = useState<FsFile | null>(null);
-  const [fileLoading, setFileLoading] = useState(false);
-  const [fileError, setFileError] = useState("");
+  /** 树内预览「打开（或再点一次）某个文件」的序号：`useFileSource` 据此重读。 */
+  const [loadSeq, setLoadSeq] = useState(0);
+  /** 编辑中：暂停「磁盘变了就自动覆盖」。 */
+  const [editing, setEditing] = useState(false);
+  const onEditingChange = useCallback((next: boolean) => setEditing(next), []);
+  const source = useFileSource({
+    cwd,
+    path: selected ?? "",
+    active: active && selected !== null,
+    reloadSeq: loadSeq,
+    paused: editing,
+  });
   /** 目录/文件行的「更多」菜单（宿主里才有完整项）。 */
   const [rowMenu, setRowMenu] = useState<{ anchor: HTMLElement; entry: FsEntry } | null>(null);
   const [actionError, setActionError] = useState("");
@@ -79,7 +88,6 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
     event.stopPropagation();
     toggleRowMenu(event.currentTarget as HTMLElement, entry);
   };
-  const requestSeq = useRef(0);
 
   // 文件页顶部搜索：输入防抖 300ms，新查询用 AbortController 取消上一次遍历。
   // 结果只回相对路径；目录命中可以直接在树里定位，文件命中直接进预览。
@@ -149,8 +157,6 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
 
   useEffect(() => {
     setSelected(null);
-    setFile(null);
-    setFileError("");
     setActionError("");
     setRowMenu(null);
     setQuery("");
@@ -158,7 +164,6 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
     setSearchError("");
     setSearchTruncated(false);
     setReveal(null);
-    requestSeq.current += 1;
     searchSeq.current += 1;
   }, [cwd]);
 
@@ -174,29 +179,18 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
     if (active && cwd && levels[""] === undefined && !loading[""] && !errors[""]) void loadDir("");
   }, [active, cwd, levels, loading, errors, loadDir]);
 
-  /** 按路径打开预览。树点击与正文「在右侧栏打开」共用这一段。 */
-  const openPath = useCallback(async (path: string) => {
-    const seq = requestSeq.current + 1;
-    requestSeq.current = seq;
+  /**
+   * 按路径打开预览。真正的读取在 `useFileSource`，这里只换目标；
+   * **同一个路径再点一次也递增序号**，于是「再点一次就能重读」。
+   */
+  const openPath = useCallback((path: string) => {
     setSelected(path);
-    setFile(null);
-    setFileError("");
-    setFileLoading(true);
-    try {
-      const next = await readFile(path, { cwd });
-      if (requestSeq.current !== seq) return;
-      setFile(next);
-    } catch (reason) {
-      if (requestSeq.current !== seq) return;
-      setFileError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      if (requestSeq.current === seq) setFileLoading(false);
-    }
-  }, [readFile]);
+    setLoadSeq((n) => n + 1);
+  }, []);
 
   const openFile = (entry: FsEntry) => {
     if (entry.type !== "file") return;
-    void openPath(entry.path);
+    openPath(entry.path);
   };
 
   // 正文灯箱里点「在右侧栏打开」：由 RightSidebar 透传进来，这里只管打开。
@@ -210,16 +204,12 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
     if (pending === null || pending.seq <= consumedPending.current) return;
     if (!cwd) return;
     consumedPending.current = pending.seq;
-    void openPath(pending.path);
+    openPath(pending.path);
   }, [pending, cwd, openPath]);
 
 
   const back = () => {
-    requestSeq.current += 1;
     setSelected(null);
-    setFile(null);
-    setFileError("");
-    setFileLoading(false);
   };
 
   /** 相对路径 → NAS 绝对路径（宿主 API 只认绝对路径）。 */
@@ -358,7 +348,7 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
       setQuery("");
       return;
     }
-    if (entry.type === "file") void openPath(entry.path);
+    if (entry.type === "file") openPath(entry.path);
   };
 
   return (
@@ -572,9 +562,13 @@ export function FilesPanel({ cwd, active, pending = null }: Props) {
           key={selected}
           cwd={cwd}
           path={selected}
-          file={file}
-          loading={fileLoading}
-          error={fileError}
+          file={source.file}
+          loading={source.loading}
+          error={source.error}
+          stale={source.stale}
+          onReload={source.reload}
+          onSaved={source.commit}
+          onEditingChange={onEditingChange}
           onBack={back}
         />
       )}

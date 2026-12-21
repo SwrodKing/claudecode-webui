@@ -6,7 +6,7 @@
 import { create } from "zustand";
 import { apiFetch, apiFetchBytes } from "../lib/runtime";
 import { errText } from "../lib/errors";
-import type { FsEntry, FsFile, FsListing, GitRepo } from "../transport/types";
+import type { FsEntry, FsFile, FsListing, FsStat, FsWriteResult, GitRepo } from "../transport/types";
 
 interface SidebarState {
   cwd: string;
@@ -30,6 +30,13 @@ interface SidebarState {
   loadDir: (path: string, force?: boolean) => Promise<void>;
   reloadTree: () => Promise<void>;
   readFile: (path: string, opts?: { host?: boolean; cwd?: string }) => Promise<FsFile>;
+  /** 只 stat 一次（体积 + 毫秒 mtime），不读内容。自动刷新靠它。 */
+  statFile: (path: string, opts?: { cwd?: string }) => Promise<FsStat>;
+  /**
+   * 把一份文本写回工作区里的已有文件。`expectedMtime` 对不上时后端回 409。
+   * 传 0 表示不做冲突检测（用户明确选择覆盖）。
+   */
+  writeFile: (path: string, content: string, expectedMtime: number, opts?: { cwd?: string }) => Promise<FsWriteResult>;
   /**
    * 文件页顶部的搜索：按名字 / 相对路径子串在整个工作区里找。
    *
@@ -271,6 +278,23 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
     if (!cwd) throw new Error("未选择工作区");
     const query = new URLSearchParams({ cwd, path });
     return apiFetch<FsFile>(`/api/fs/file?${query.toString()}`);
+  },
+
+  statFile: async (path, opts) => {
+    const cwd = opts?.cwd ?? get().cwd;
+    if (!cwd) throw new Error("未选择工作区");
+    const query = new URLSearchParams({ cwd, path });
+    return apiFetch<FsStat>(`/api/fs/stat?${query.toString()}`);
+  },
+
+  writeFile: async (path, content, expectedMtime, opts) => {
+    const cwd = opts?.cwd ?? get().cwd;
+    if (!cwd) throw new Error("未选择工作区");
+    return apiFetch<FsWriteResult>("/api/fs/write", {
+      method: "POST",
+      cache: "no-store",
+      body: JSON.stringify({ cwd, path, content, expected_mtime_ms: expectedMtime }),
+    });
   },
 
   searchFiles: async (query, opts) => {

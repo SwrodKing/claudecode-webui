@@ -186,9 +186,11 @@ export function fsDownloadUrl(cwd: string, path: string): string {
 }
 
 /** 图片 / PDF 的 inline 预览地址；token 只能放在 query 里。 */
-export function rawFileUrl(cwd: string, path: string): string {
+export function rawFileUrl(cwd: string, path: string, version?: number): string {
   const token = getToken();
-  const base = `${apiUrl("/api/fs/raw")}?cwd=${encodeURIComponent(cwd)}&path=${encodeURIComponent(path)}`;
+  let base = `${apiUrl("/api/fs/raw")}?cwd=${encodeURIComponent(cwd)}&path=${encodeURIComponent(path)}`;
+  // `version` 取文件 mtime：地址不变时浏览器会直接吃缓存，磁盘换了内容却看到旧图。
+  if (version) base += `&v=${version}`;
   return token ? `${base}&token=${encodeURIComponent(token)}` : base;
 }
 

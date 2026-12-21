@@ -15,11 +15,10 @@
 //     `s.authed`）。为什么不再交给飞牛宿主：思维链里读写的常常是 `/tmp` 下的临时
 //     产物，而飞牛文件管理器只认存储卷、打不开系统盘上的路径——在 NAS 上那条路
 //     等于「点了没反应」。
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { useT } from "../../lib/i18n";
-import { useSidebarStore } from "../../store/useSidebarStore";
-import type { FsFile } from "../../transport/types";
 import { FilePreview } from "./FilePreview";
+import { useFileSource } from "./preview/useFileSource";
 
 export function FileTabPanel({
   cwd,
@@ -40,41 +39,9 @@ export function FileTabPanel({
   active: boolean;
 }) {
   const t = useT();
-  const readFile = useSidebarStore((s) => s.readFile);
-  const [file, setFile] = useState<FsFile | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  /** 迟到的响应不许盖掉新请求（切标签、切工作区都可能改变目标）。 */
-  const requestSeq = useRef(0);
-
-  useEffect(() => {
-    if (!active) return;
-    if (!path) return;
-    // 工作区内的相对路径需要 cwd 才能读；工作区外那条是绝对路径、不依赖工作区
-    // ——所以它不因 cwd 缺席而跳过。
-    if (!host && !cwd) return;
-    const seq = requestSeq.current + 1;
-    requestSeq.current = seq;
-    setLoading(true);
-    setError("");
-    void (async () => {
-      try {
-        const next = await readFile(path, { host, cwd });
-        if (requestSeq.current !== seq) return;
-        setFile(next);
-      } catch (reason) {
-        if (requestSeq.current !== seq) return;
-        setFile(null);
-        setError(reason instanceof Error ? reason.message : String(reason));
-      } finally {
-        if (requestSeq.current === seq) setLoading(false);
-      }
-    })();
-    return () => {
-      // 卸载 / 换路径：让在途响应作废，别把上一个文件的内容写到新标签里。
-      requestSeq.current += 1;
-    };
-  }, [cwd, path, host, readFile, active]);
+  const [editing, setEditing] = useState(false);
+  const onEditingChange = useCallback((next: boolean) => setEditing(next), []);
+  const source = useFileSource({ cwd, path, active, paused: editing, host });
 
   if (!path) {
     return <p className="px-3 py-3 text-[11.5px] text-faint">{t("没有可预览的文件", "Nothing to preview")}</p>;
@@ -95,9 +62,13 @@ export function FileTabPanel({
         cwd={cwd}
         path={path}
         host={host}
-        file={file}
-        loading={loading}
-        error={error}
+        file={source.file}
+        loading={source.loading}
+        error={source.error}
+        stale={source.stale}
+        onReload={source.reload}
+        onSaved={source.commit}
+        onEditingChange={onEditingChange}
         // 文件标签没有文件树可返回：不传 onBack，那颗箭头就不出现。
       />
     </div>

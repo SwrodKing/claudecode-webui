@@ -1,16 +1,29 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useT } from "../../lib/i18n";
-import { hostRawFileUrl, rawFileUrl } from "../../lib/runtime";
+import { ApiError, hostRawFileUrl, rawFileUrl } from "../../lib/runtime";
 import { formatBytes, officeRenderer, previewKind } from "../../lib/workspace";
 import { setPreviewWrap, usePreviewWrap } from "../../lib/previewWrap";
 import { useOfficeEngineStore } from "../../store/useOfficeEngineStore";
+import { useSidebarStore } from "../../store/useSidebarStore";
 import type { FsFile } from "../../transport/types";
 import { Markdown } from "../common/Markdown";
+import { Button } from "../common/Button";
+import { Dialog } from "../common/Dialog";
 import { WrapToggle } from "../common/WrapToggle";
 import { ZoomBar, ZoomableImage } from "../common/Zoomable";
-import { IconChevronLeft, IconCode, IconExternal, IconType } from "../common/Icons";
+import {
+  IconCheck,
+  IconChevronLeft,
+  IconClose,
+  IconCode,
+  IconExternal,
+  IconPencil,
+  IconRetry,
+  IconType,
+} from "../common/Icons";
 import { FileIcon } from "../common/FileIcon";
 import { EngineUnavailableNote, OfficePane } from "./preview/OfficePane";
+import { SourceEditor } from "./preview/SourceEditor";
 import CsvPreview from "./preview/CsvPreview";
 
 /** 预览最多渲染的行数（细节见 `MAX_PREVIEW_LINES` 处那条注释）。 */
@@ -54,6 +67,14 @@ interface PreviewProps {
   error: string;
   /** 返回文件树；文件标签（独立标签）没有这一步，不传就不显示那颗返回键。 */
   onBack?: (() => void) | undefined;
+  /** 手动 / 自动重读磁盘（顶栏刷新键）。自动刷新由调用方的 `useFileSource` 管。 */
+  onReload?: (() => void) | undefined;
+  /** 磁盘上的文件已经变了，但因为有未保存的修改没有自动覆盖。 */
+  stale?: boolean;
+  /** 保存成功后把新的体积与 mtime 交回给调用方。 */
+  onSaved?: ((next: FsFile) => void) | undefined;
+  /** 进入 / 退出编辑。调用方用它暂停「自动覆盖」。 */
+  onEditingChange?: ((editing: boolean) => void) | undefined;
 }
 
 /**
@@ -63,8 +84,21 @@ interface PreviewProps {
  * **每个文件一个独立标签**（`RightSidebar` 的 `file` 标签，没有树可返回）。
  * 分两份写的话，要么一边少了 Office 预览，要么改一处漏一处。
  */
-export function FilePreview({ cwd, path, host = false, file, loading, error, onBack }: PreviewProps) {
+export function FilePreview({
+  cwd,
+  path,
+  host = false,
+  file,
+  loading,
+  error,
+  onBack,
+  onReload,
+  stale = false,
+  onSaved,
+  onEditingChange,
+}: PreviewProps) {
   const t = useT();
+  const writeFile = useSidebarStore((s) => s.writeFile);
   // 缩放只对图片有意义；调用方用 key={path} 保证换文件时复位。
   const [zoom, setZoom] = useState(1);
   const name = baseName(path);
@@ -72,7 +106,7 @@ export function FilePreview({ cwd, path, host = false, file, loading, error, onB
   const kind = previewKind(name);
   // 工作区外那份走 host-raw：白名单与 `CSP: sandbox` 与 raw 完全同一份
   // （后端 writeRawInline），差别只有「收绝对路径、不参与工作区围栏」。
-  const rawUrl = host ? hostRawFileUrl(path) : rawFileUrl(cwd, path);
+  const rawUrl = host ? hostRawFileUrl(path) : rawFileUrl(cwd, path, file?.mtime);
   // 原始字节预览只放行图片/PDF（后端白名单），其它类型点开会拿到 415，不如不摆这个入口。
   const rawAllowed = kind === "image" || kind === "pdf";
   // md / html / csv 既能看源码又能渲染：默认 md 与 html 先给源码——打开一个文件
@@ -109,6 +143,87 @@ export function FilePreview({ cwd, path, host = false, file, loading, error, onB
   // 外层不能再是滚动容器，否则放大后两个轴各挂一条滚动条，而拖不动——图片那层是
   // overflow-hidden，滚动条既没用又会被误认成「这里能滚」。缩放条与滚动容器共用这一个
   // 判断（两处各写一遍条件，改一处漏一处时图片会既没有缩放条也拖不动）。
+  // 能编辑的只有「工作区内的、读全了的文本」：截断（只有前 1 MiB）存回去等于把文件
+  // 截短；工作区外的文件没有写回接口。
+  const canEdit = textLike && !host && file !== null && !file.binary && !file.truncated && !error;
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [conflict, setConflict] = useState(false);
+  /** 有未保存修改时退出编辑 / 重新加载，先问一句。 */
+  const [confirm, setConfirm] = useState<"" | "exit" | "reload">("");
+  const dirty = editing && file !== null && draft !== file.content;
+
+  useEffect(() => {
+    onEditingChange?.(editing);
+    return () => onEditingChange?.(false);
+  }, [editing, onEditingChange]);
+
+  const startEdit = () => {
+    if (!file) return;
+    setView("source");
+    setDraft(file.content);
+    setSaveError("");
+    setConflict(false);
+    setEditing(true);
+  };
+
+  const stopEdit = () => {
+    setEditing(false);
+    setDraft("");
+    setSaveError("");
+    setConflict(false);
+  };
+
+  const exitEdit = () => {
+    if (dirty) {
+      setConfirm("exit");
+      return;
+    }
+    stopEdit();
+  };
+
+  const save = async (force = false) => {
+    if (!file || saving || !editing) return;
+    setSaving(true);
+    setSaveError("");
+    try {
+      const next = await writeFile(path, draft, force ? 0 : (file.mtime ?? 0), { cwd });
+      onSaved?.({ ...file, content: draft, size: next.size, mtime: next.mtime, truncated: false });
+      setConflict(false);
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 409) {
+        setConflict(true);
+        setSaveError(t("保存失败：文件在编辑期间被改动过。", "Save failed: the file changed while you were editing."));
+      } else if (reason instanceof ApiError && reason.status === 413) {
+        setSaveError(t("保存失败：内容超过 1 MiB。", "Save failed: content exceeds 1 MiB."));
+      } else {
+        setSaveError(
+          t(
+            `保存失败：${reason instanceof Error ? reason.message : String(reason)}`,
+            `Save failed: ${reason instanceof Error ? reason.message : String(reason)}`,
+          ),
+        );
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const reloadNow = () => {
+    stopEdit();
+    onReload?.();
+  };
+
+  const askReload = () => {
+    if (dirty) {
+      setConfirm("reload");
+      return;
+    }
+    reloadNow();
+  };
+
   const imageView = kind === "image" && file !== null && !loading && !error;
   // 引擎那一路（pdf.js 画的 canvas）**自己就是滚动容器**：它要按容器宽度算 canvas 尺寸，
   // 外层再套一层 `overflow-auto` 会量到一个「已经滚动过的」宽度，而且两条滚动条互相抢。
@@ -134,6 +249,7 @@ export function FilePreview({ cwd, path, host = false, file, loading, error, onB
         <div className="min-w-0 flex-1">
           <p className="truncate text-[12px] font-medium text-ink pointer-coarse:text-[13px]" title={path}>
             {name}
+            {dirty && <span className="ml-1 text-brand">●</span>}
           </p>
           <p className="truncate text-[10px] text-faint pointer-coarse:text-[11px]" title={path}>
             {dir ? `${dir}/` : ""}
@@ -147,7 +263,7 @@ export function FilePreview({ cwd, path, host = false, file, loading, error, onB
           为什么放顶栏：正文会被表格的横向滚动条带走，滚到中间就找不到按钮。
         */}
         <div id={TOOLBAR_SLOT_ID} className="flex items-center gap-1" />
-        {togglable && (
+        {togglable && !editing && (
           <button
             type="button"
             onClick={() => setView((v) => (v === "render" ? "source" : "render"))}
@@ -163,7 +279,53 @@ export function FilePreview({ cwd, path, host = false, file, loading, error, onB
             )}
           </button>
         )}
+        {/* 「编辑」只在源码视图出现（渲染视图下它与「查看源码」做的是同一件事）。 */}
+        {canEdit && !editing && showSource && (
+          <button
+            type="button"
+            onClick={startEdit}
+            className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
+            aria-label={t("编辑", "Edit")}
+            title={t("编辑", "Edit")}
+          >
+            <IconPencil size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
+          </button>
+        )}
+        {editing && (
+          <>
+            <button
+              type="button"
+              onClick={() => void save()}
+              disabled={!dirty || saving}
+              className="rounded-md p-1.5 text-brand hover:bg-black/5 disabled:cursor-default disabled:text-faint pointer-coarse:p-2"
+              aria-label={saving ? t("保存中", "Saving") : t("保存", "Save")}
+              title={t("保存（Ctrl/⌘+S）", "Save (Ctrl/⌘+S)")}
+            >
+              <IconCheck size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={exitEdit}
+              className="rounded-md p-1.5 text-muted hover:bg-black/5 hover:text-ink pointer-coarse:p-2"
+              aria-label={t("退出编辑", "Stop editing")}
+              title={t("退出编辑", "Stop editing")}
+            >
+              <IconClose size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
+            </button>
+          </>
+        )}
         {sourceText && <WrapToggle wrap={wrap} onToggle={() => setPreviewWrap(!wrap)} />}
+        {onReload && (
+          <button
+            type="button"
+            onClick={askReload}
+            className={`rounded-md p-1.5 hover:bg-black/5 pointer-coarse:p-2 ${stale ? "text-brand" : "text-muted hover:text-ink"}`}
+            aria-label={stale ? t("文件已改动，点击刷新", "File changed; refresh") : t("刷新文件", "Refresh file")}
+            title={stale ? t("文件已改动，点击刷新", "File changed; refresh") : t("刷新", "Refresh")}
+          >
+            <IconRetry size={14} className="pointer-coarse:h-4 pointer-coarse:w-4" />
+          </button>
+        )}
         {rawAllowed && (
           <a
             href={rawUrl}
@@ -189,6 +351,31 @@ export function FilePreview({ cwd, path, host = false, file, loading, error, onB
               : "dsh-scroll min-h-0 flex-1 overflow-auto"
         }
       >
+        {(saveError || stale) && (
+          <div
+            className={`flex shrink-0 flex-wrap items-center gap-2 border-b px-2 py-1.5 text-[11px] ${
+              saveError ? "border-danger/25 bg-danger/[0.06] text-danger" : "border-warn/25 bg-warn/10 text-warn"
+            }`}
+          >
+            <span className="min-w-0 flex-1">
+              {saveError || t("磁盘上的文件已改动（自动刷新已暂停）。", "The file changed on disk (auto-refresh paused).")}
+            </span>
+            {conflict ? (
+              <>
+                <Button size="sm" variant="secondary" onClick={reloadNow}>
+                  {t("重新加载", "Reload")}
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => void save(true)} disabled={saving}>
+                  {t("仍然覆盖", "Overwrite anyway")}
+                </Button>
+              </>
+            ) : (
+              <Button size="sm" variant="secondary" onClick={reloadNow}>
+                {t("重新加载", "Reload")}
+              </Button>
+            )}
+          </div>
+        )}
         {loading && <p className="px-3 py-3 text-[11.5px] text-faint">{t("读取文件…", "Loading file…")}</p>}
         {error && (
           <div className="m-3 rounded-lg border border-danger/25 bg-danger/[0.06] px-2.5 py-2 text-[11.5px] leading-relaxed text-danger">
@@ -197,7 +384,9 @@ export function FilePreview({ cwd, path, host = false, file, loading, error, onB
         )}
         {file && !loading && !error && (
           <>
-            {isOffice ? (
+            {editing ? (
+              <SourceEditor value={draft} onChange={setDraft} wrap={wrap} readOnly={saving} onSave={() => void save()} />
+            ) : isOffice ? (
               renderer === "unavailable" ? (
                 <EngineUnavailableNote cwd={cwd} path={path} name={name} host={host} />
               ) : (
@@ -273,7 +462,7 @@ export function FilePreview({ cwd, path, host = false, file, loading, error, onB
                 不存在的警告。只有真的渲染了文本的才说这句。 */}
             {file.truncated && !file.binary && textLike && (
               <p className="mx-3 mb-3 mt-2 rounded-md bg-warn/10 px-2 py-1 text-[10.5px] text-warn">
-                {t("文件超过 1MB，仅预览前 1MB。", "File exceeds 1MB; preview truncated.")}
+                {t("文件超过 1MB，仅预览前 1MB（只读，不可编辑）。", "File exceeds 1MB; preview truncated (read-only).")}
               </p>
             )}
             {showSource && lines.length > MAX_PREVIEW_LINES && (
@@ -322,6 +511,47 @@ export function FilePreview({ cwd, path, host = false, file, loading, error, onB
           )}
         </p>
       )}
+
+      <Dialog
+        open={confirm !== ""}
+        onClose={() => setConfirm("")}
+        label={t("未保存的修改", "Unsaved changes")}
+        title={confirm === "reload" ? t("重新加载会丢掉未保存的修改", "Reload discards unsaved changes") : t("还有未保存的修改", "You have unsaved changes")}
+        size="sm"
+        footer={
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="secondary" size="sm" onClick={() => setConfirm("")}>
+              {t("取消", "Cancel")}
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                const action = confirm;
+                setConfirm("");
+                if (action === "reload") reloadNow();
+                else stopEdit();
+              }}
+            >
+              {t("放弃修改", "Discard")}
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => {
+                setConfirm("");
+                void save();
+              }}
+              disabled={saving}
+            >
+              {t("保存", "Save")}
+            </Button>
+          </div>
+        }
+      >
+        <p className="text-[12px] leading-relaxed text-muted">
+          {t("「保存」写回磁盘；「放弃修改」丢弃这次编辑。", "Save writes back to disk; Discard drops these edits.")}
+        </p>
+      </Dialog>
     </div>
   );
 }

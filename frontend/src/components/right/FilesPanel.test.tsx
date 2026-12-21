@@ -419,7 +419,10 @@ describe("可渲染文件的视图切换", () => {
 
   beforeEach(() => {
     seed();
-    useSidebarStore.setState({ openRequest: null });
+    useSidebarStore.setState({
+      openRequest: null,
+      statFile: async (path: string) => ({ path, dir: false, size: 3, mtime: 1, mtime_ms: 1000 }),
+    });
     resetPreviewWrap();
   });
 
@@ -659,5 +662,139 @@ describe("Office 预览的「非完整渲染」提示", () => {
     render(<FilesPanel cwd={CWD} active pending={{ path: "README.md", seq: 1 }} />);
     expect(await screen.findByText("hi")).toBeTruthy();
     expect(screen.queryByText(/非完整渲染|Partial render/)).toBeNull();
+  });
+});
+
+describe("编辑、自动刷新与冲突", () => {
+  const readAs = (path: string, content: string, mtime = 1000) => async () => ({
+    path,
+    size: content.length,
+    binary: false,
+    truncated: false,
+    content,
+    mtime,
+  });
+
+  beforeEach(() => {
+    seed();
+    useSidebarStore.setState({
+      openRequest: null,
+      statFile: async (path: string) => ({ path, dir: false, size: 3, mtime: 1, mtime_ms: 1000 }),
+    });
+    resetPreviewWrap();
+  });
+
+  async function openEditor(content = "package main\n") {
+    useSidebarStore.setState({ readFile: readAs("main.go", content) });
+    render(<FilesPanel cwd={CWD} active pending={{ path: "main.go", seq: 1 }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    return (await screen.findByLabelText("编辑文件内容")) as HTMLTextAreaElement;
+  }
+
+  it("编辑保存：按原 mtime 写回，成功后脏标记消失", async () => {
+    useSidebarStore.setState({ readFile: readAs("main.go", "package main\n", 4242) });
+    const writeFile = vi.fn(async () => ({ path: "main.go", size: 17, mtime: 5000 }));
+    useSidebarStore.setState({ writeFile });
+    render(<FilesPanel cwd={CWD} active pending={{ path: "main.go", seq: 1 }} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const area = (await screen.findByLabelText("编辑文件内容")) as HTMLTextAreaElement;
+    fireEvent.change(area, { target: { value: "package main // edited\n" } });
+    expect(screen.getByText("●")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() => expect(writeFile).toHaveBeenCalledTimes(1));
+    expect(writeFile).toHaveBeenCalledWith("main.go", "package main // edited\n", 4242, { cwd: CWD });
+    await waitFor(() => expect(screen.queryByText("●")).toBeNull());
+    expect(screen.getByLabelText("编辑文件内容")).toBeInTheDocument();
+  });
+
+  it("Ctrl/⌘+S 也走保存", async () => {
+    useSidebarStore.setState({ readFile: readAs("main.go", "a", 1) });
+    const writeFile = vi.fn(async () => ({ path: "main.go", size: 2, mtime: 2 }));
+    useSidebarStore.setState({ writeFile });
+    render(<FilesPanel cwd={CWD} active pending={{ path: "main.go", seq: 1 }} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const area = (await screen.findByLabelText("编辑文件内容")) as HTMLTextAreaElement;
+    fireEvent.change(area, { target: { value: "ab" } });
+    fireEvent.keyDown(area, { key: "s", ctrlKey: true });
+    await waitFor(() => expect(writeFile).toHaveBeenCalledWith("main.go", "ab", 1, { cwd: CWD }));
+  });
+
+  it("冲突（409）给重新加载 / 仍然覆盖两条路", async () => {
+    useSidebarStore.setState({ readFile: readAs("main.go", "old", 7) });
+    const { ApiError } = await import("../../lib/runtime");
+    const writeFile = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError(409, "文件已被改动，请先刷新", null))
+      .mockResolvedValueOnce({ path: "main.go", size: 4, mtime: 9 });
+    useSidebarStore.setState({ writeFile });
+    render(<FilesPanel cwd={CWD} active pending={{ path: "main.go", seq: 1 }} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "编辑" }));
+    const area = (await screen.findByLabelText("编辑文件内容")) as HTMLTextAreaElement;
+    fireEvent.change(area, { target: { value: "mine" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    expect(await screen.findByText(/文件在编辑期间被改动过/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "仍然覆盖" }));
+    await waitFor(() => expect(writeFile).toHaveBeenLastCalledWith("main.go", "mine", 0, { cwd: CWD }));
+  });
+
+  it("未保存退出编辑先问，选「放弃修改」才退出", async () => {
+    const area = await openEditor("old\n");
+    fireEvent.change(area, { target: { value: "mine" } });
+    fireEvent.click(screen.getByRole("button", { name: "退出编辑" }));
+    fireEvent.click(await screen.findByRole("button", { name: "放弃修改" }));
+    await waitFor(() => expect(screen.queryByLabelText("编辑文件内容")).toBeNull());
+  });
+
+  it("二进制与截断的文件没有编辑入口", async () => {
+    useSidebarStore.setState({
+      readFile: async () => ({ path: "x.bin", size: 3, binary: true, truncated: false, content: "", mtime: 1 }),
+    });
+    render(<FilesPanel cwd={CWD} active pending={{ path: "x.bin", seq: 1 }} />);
+    expect(await screen.findByText("二进制文件")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "编辑" })).toBeNull();
+  });
+
+  it("磁盘变了自动重读；编辑中只提示不覆盖，退出编辑后补读", async () => {
+    Object.defineProperty(document, "hidden", { value: false, configurable: true });
+    let mtime = 1000;
+    const readFile = vi.fn(async (_path: string) => ({
+      path: "main.go",
+      size: 3,
+      binary: false,
+      truncated: false,
+      content: mtime === 1000 ? "old" : "new",
+      mtime,
+    }));
+    useSidebarStore.setState({
+      readFile,
+      statFile: async (path: string) => ({ path, dir: false, size: 3, mtime: Math.floor(mtime / 1000), mtime_ms: mtime }),
+    });
+    render(<FilesPanel cwd={CWD} active pending={{ path: "main.go", seq: 1 }} />);
+    await waitFor(() => expect(readFile).toHaveBeenCalledTimes(1));
+    expect(screen.getByText("old")).toBeInTheDocument();
+
+    mtime = 2000;
+    document.dispatchEvent(new Event("visibilitychange"));
+    await waitFor(() => expect(readFile).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("new")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "编辑" }));
+    const area = (await screen.findByLabelText("编辑文件内容")) as HTMLTextAreaElement;
+    fireEvent.change(area, { target: { value: "mine" } });
+    mtime = 3000;
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(await screen.findByText(/自动刷新已暂停/)).toBeInTheDocument();
+    expect(readFile).toHaveBeenCalledTimes(2);
+    expect(area.value).toBe("mine");
+
+    fireEvent.click(screen.getByRole("button", { name: "退出编辑" }));
+    fireEvent.click(await screen.findByRole("button", { name: "放弃修改" }));
+    await waitFor(() => expect(readFile).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(screen.queryByText(/自动刷新已暂停/)).toBeNull());
   });
 });

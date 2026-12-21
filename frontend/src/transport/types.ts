@@ -813,6 +813,13 @@ export interface FsFile {
  * 右侧栏的「磁盘变了没有」按 `mtime`（毫秒）判定；`mtime` 是秒级的老字段，
  * 为兼容既有调用方（工具卡片）保留。
  */
+/** `POST /api/fs/write` 的返回：写回后的体积与新的 mtime。 */
+export interface FsWriteResult {
+  path: string;
+  size: number;
+  mtime: number;
+}
+
 export interface FsStat {
   path: string;
   dir: boolean;
