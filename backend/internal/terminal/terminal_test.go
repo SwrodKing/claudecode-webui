@@ -100,3 +100,41 @@ func TestFindShellWithoutPath(t *testing.T) {
 		t.Fatalf("shell 应为绝对路径，得到 %q", shell)
 	}
 }
+
+// 本应用由系统启动器拉起，继承环境里常常没有任何 locale 变量。此时 bash 的
+// `\w` 会把中文目录名逐字节转义成 `M-fM-~\M-^X` 一类形态（实测）
+//
+// 判据：环境里没有 LC_ALL/LC_CTYPE/LANG 时补一个 UTF-8 的 LC_CTYPE。
+func TestShellEnvAddsUTF8Locale(t *testing.T) {
+	// 构造一个「干净」的继承环境：不依赖跑测试时宿主有没有 locale。
+	t.Setenv("LC_ALL", "")
+	t.Setenv("LC_CTYPE", "")
+	t.Setenv("LANG", "")
+	os.Unsetenv("LC_ALL")
+	os.Unsetenv("LC_CTYPE")
+	os.Unsetenv("LANG")
+
+	env := shellEnv("/tmp")
+	var got string
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "LC_CTYPE=") {
+			got = kv
+		}
+	}
+	if got != "LC_CTYPE=C.UTF-8" {
+		t.Fatalf("缺 locale 时应补 LC_CTYPE=C.UTF-8，实际 %q", got)
+	}
+}
+
+// 用户自己设过的 locale 不许被覆盖。
+func TestShellEnvKeepsUserLocale(t *testing.T) {
+	t.Setenv("LANG", "zh_CN.UTF-8")
+	os.Unsetenv("LC_ALL")
+	os.Unsetenv("LC_CTYPE")
+
+	for _, kv := range shellEnv("/tmp") {
+		if strings.HasPrefix(kv, "LC_CTYPE=") {
+			t.Fatalf("用户已设 LANG 时不该补 LC_CTYPE，实际补了 %q", kv)
+		}
+	}
+}
