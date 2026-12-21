@@ -113,7 +113,11 @@ export function FilePreview({
   // 时先看它到底写了什么，比直接吃一份渲染结果更安全（渲染是显式的第二下）。
   // csv 反过来默认给表格：一屏逗号没有任何信息量，而表格就是它本来的样子。
   const togglable = kind === "markdown" || kind === "html" || kind === "csv";
-  const [view, setView] = useState<"render" | "source">(kind === "csv" ? "render" : "source");
+  // md 与 csv 默认给渲染：打开一份文档先看它写成了什么样子，要核对字句再切源码
+  // 是显式的一下。html 仍默认源码——工作区里的页面不该在打开的一瞬间就跑起来。
+  const [view, setView] = useState<"render" | "source">(
+    kind === "csv" || kind === "markdown" ? "render" : "source",
+  );
   const showSource = !togglable || view === "source";
   // 自动换行（默认开，状态在模块级：`key={path}` 重挂时不该弹回默认值）。
   const wrap = usePreviewWrap();
