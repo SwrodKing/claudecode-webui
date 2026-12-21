@@ -472,10 +472,10 @@ func TestRewriteBase(t *testing.T) {
 	if !strings.Contains(out, `<base href="/app/ccweb/">`) {
 		t.Fatalf("缺少 base 标签: %s", out)
 	}
-	if !strings.Contains(out, `src="/app/ccweb/assets/index-abc.js"`) {
+	if !strings.Contains(out, `src="/app/ccweb/assets/index-abc.js?v=`) {
 		t.Fatalf("assets 未改写: %s", out)
 	}
-	if !strings.Contains(out, `href="/app/ccweb/assets/app.css"`) {
+	if !strings.Contains(out, `href="/app/ccweb/assets/app.css?v=`) {
 		t.Fatalf("css 未改写: %s", out)
 	}
 }
@@ -562,6 +562,74 @@ func TestBarePrefixServesIndexWithoutRedirect(t *testing.T) {
 	}
 	if body := rec.Body.String(); !strings.Contains(body, `<base href="/app/ccweb/">`) {
 		t.Fatalf("index.html 缺少注入的 base：%s", body)
+	}
+}
+
+// 入口文档带 `?token=` 时必须把它落成 cookie：浏览器不会让 `<link>`/`<script>`
+// 继承入口文档的 query，子资源到网关那里没有凭据 → 回 "invalid token" → 兜底页
+// 报「静态资源加载失败」。落成 cookie 后子资源自动带上。
+//
+// Path 必须收敛到应用前缀而不是 `/`：同机还有别的应用，写 `/` 会让这个应用的
+// 入口凭据跟着所有应用的请求一起发出去。
+func TestEntryTokenBecomesPathScopedCookie(t *testing.T) {
+	useSPAFS(t, "<html><head></head><body>app</body></html>")
+	srv, _ := newTestServer(t, "")
+	srv.d.Cfg.BaseURL = "/app/ccweb"
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app/ccweb?token=abc123", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("code = %d, want 200", rec.Code)
+	}
+	var got *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == tokenCookieName {
+			got = c
+		}
+	}
+	if got == nil {
+		t.Fatalf("入口带 token 时应写 %q cookie，实际 Set-Cookie: %v", tokenCookieName, rec.Header().Values("Set-Cookie"))
+	}
+	if got.Value != "abc123" {
+		t.Fatalf("cookie 值 = %q, want abc123", got.Value)
+	}
+	if got.Path != "/app/ccweb" {
+		t.Fatalf("cookie Path = %q, want /app/ccweb（不得写到 /）", got.Path)
+	}
+	if !got.HttpOnly {
+		t.Fatal("cookie 必须是 HttpOnly（前端不需要读它）")
+	}
+}
+
+// 没有 token 时不许写空值 cookie，也不许删既有 cookie：子资源请求也会走到
+// 静态分支，若在这里清掉 cookie，一次首页访问就会把登录态抹掉。
+func TestNoTokenWritesNoCookie(t *testing.T) {
+	useSPAFS(t, "<html><head></head><body>app</body></html>")
+	srv, _ := newTestServer(t, "")
+	srv.d.Cfg.BaseURL = "/app/ccweb"
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app/ccweb/", nil))
+	if sc := rec.Header().Values("Set-Cookie"); len(sc) != 0 {
+		t.Fatalf("无 token 时不该有任何 Set-Cookie，实际 %v", sc)
+	}
+}
+
+// token 会原样进 Set-Cookie 头，必须挡掉能截断头部的字符（响应拆分）。
+func TestEntryTokenRejectsHeaderBreakingChars(t *testing.T) {
+	useSPAFS(t, "<html><head></head><body>app</body></html>")
+	srv, _ := newTestServer(t, "")
+	srv.d.Cfg.BaseURL = "/app/ccweb"
+
+	for _, bad := range []string{"a;b", "a\r\nX-Injected: 1", "a,b", "a\"b"} {
+		rec := httptest.NewRecorder()
+		u := "/app/ccweb?token=" + url.QueryEscape(bad)
+		srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, u, nil))
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == tokenCookieName {
+				t.Fatalf("token=%q 含非法字符，不该写 cookie（实际写了 %q）", bad, c.Value)
+			}
+		}
 	}
 }
 
@@ -1986,5 +2054,96 @@ func TestDecodeAttachmentsChat模式引用形态取回字节(t *testing.T) {
 	}
 	if string(atts[0].Data) != "hello text" {
 		t.Fatalf("内联字节为空: %q", string(atts[0].Data))
+	}
+}
+
+// 入口 URL 上的 ?token= 必须落进 localStorage："页面能开、一发消息就报跨源"
+// 的根因是前端把令牌放在 Authorization 头（自定义头→CORS 预检→网关不答→浏览器拒绝），
+// 而本应用 auth_required:false 不会弹 TokenGate，localStorage 里一直是空的。
+// 注入的脚本必须在模块脚本之前执行，否则首轮 bootstrap 就带着空令牌打过去了。
+func TestEntryTokenInjectedBeforeModuleScript(t *testing.T) {
+	useSPAFS(t, `<html><head><title>t</title></head><body>
+<script type="module" src="./assets/app.js"></script></body></html>`)
+	srv, _ := newTestServer(t, "")
+	srv.d.Cfg.BaseURL = "/app/ccweb"
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app/ccweb/", nil))
+	body := rec.Body.String()
+
+	if !strings.Contains(body, tokenStorageKey) {
+		t.Fatalf("缺少把令牌写入 localStorage 的脚本：%s", body)
+	}
+	if !strings.Contains(body, "location.search") {
+		t.Fatalf("脚本应从入口 URL 读 token：%s", body)
+	}
+	// 顺序：注入的脚本必须在 type="module" 之前，否则首轮请求用空令牌。
+	i := strings.Index(body, tokenStorageKey)
+	j := strings.Index(body, `type="module"`)
+	if i < 0 || j < 0 || i > j {
+		t.Fatalf("令牌脚本必须早于模块脚本（token@%d, module@%d）：%s", i, j, body)
+	}
+}
+
+// 产物里的 crossorigin（Vite 给 module script / stylesheet 注入）必须去掉。
+// 它的语义是「按 CORS 取且不带凭据」，浏览器会以 credentials:omit 发请求——
+// 子资源因此不带 Cookie，飞牛网关回 200 "invalid token"，<link> 解析失败，
+// 兜底页报「静态资源加载失败」。文档是导航请求、带 Cookie，所以页面能开、
+// 样式脚本全没，正是线上看到的形态。
+func TestRewriteBaseStripsCrossOrigin(t *testing.T) {
+	cases := []string{
+		`<script type="module" crossorigin src="./assets/a.js"></script>`,
+		`<link rel="stylesheet" crossorigin href="./assets/a.css">`,
+		`<link rel="stylesheet" crossorigin="anonymous" href="./assets/a.css">`,
+		`<script crossorigin='use-credentials' src="./assets/a.js"></script>`,
+	}
+	for _, in := range cases {
+		got := string(rewriteBase([]byte("<html><head></head><body>"+in+"</body></html>"), "/app/ccweb"))
+		if strings.Contains(strings.ToLower(got), "crossorigin") {
+			t.Fatalf("crossorigin 未被去掉：%s", got)
+		}
+		// 残片检查：不能留下 =\"anonymous\" 这类尾巴。
+		if strings.Contains(got, `="anonymous"`) || strings.Contains(got, `="use-credentials"`) {
+			t.Fatalf("残留属性值：%s", got)
+		}
+		// 资源标签本身必须还在。
+		if !strings.Contains(got, "/assets/a.") {
+			t.Fatalf("资源引用被误删：%s", got)
+		}
+	}
+
+	// 不该误伤 data-crossorigin 这类属性名的一部分。
+	in := `<html><head></head><body><div data-crossorigin="x"></div></body></html>`
+	if got := string(rewriteBase([]byte(in), "")); !strings.Contains(got, "data-crossorigin") {
+		t.Fatalf("误删了 data-crossorigin：%s", got)
+	}
+}
+
+// 入口 HTML 里的资源 URL 必须带随内容变化的版本参数。
+//
+// 资源文件名本身带内容哈希，但**入口 HTML 被下游缓存**时浏览器会照着旧 HTML 去
+// 要旧资源：旧 HTML 里带 crossorigin（新后端已不发）、或引用已不存在的旧哈希。
+// 版本参数把两者绑死——入口一变，它引用的地址跟着变，缓存层无法错配。
+func TestAssetURLsCarryContentVersion(t *testing.T) {
+	html := `<html><head></head><body>` +
+		`<script type="module" crossorigin src="./assets/a.js"></script>` +
+		`<link rel="stylesheet" crossorigin href="./assets/b.css">` +
+		`<link rel="icon" href="./assets/c.svg" /></body></html>`
+	got := string(rewriteBase([]byte(html), "/app/ccweb"))
+
+	if !strings.Contains(got, `/app/ccweb/assets/a.js?v=`) {
+		t.Fatalf("js 缺版本参数：%s", got)
+	}
+	if !strings.Contains(got, `/app/ccweb/assets/b.css?v=`) {
+		t.Fatalf("css 缺版本参数：%s", got)
+	}
+	// 同一份 HTML 两次改写，版本必须一致（否则每次请求都换 URL，缓存全废）。
+	if again := string(rewriteBase([]byte(html), "/app/ccweb")); again != got {
+		t.Fatal("同一输入两次改写结果不同")
+	}
+	// 内容任何一处变化，版本都必须跟着变（这里改的是不参与 URL 的内联标记）。
+	html2 := strings.Replace(html, "<body>", "<body data-x>", 1)
+	if v2 := string(rewriteBase([]byte(html2), "/app/ccweb")); v2 == got {
+		t.Fatal("内容变化后版本未变")
 	}
 }

@@ -569,7 +569,15 @@ func (s *Server) channelHandler(ch authz.Channel, base string) http.Handler {
 		// 跨源浏览器请求（含 WebSocket 升级）与调试通道的非回环 Host 一律拒绝：
 		// 见 origin.go。鉴权之外还要挡这一层，因为免密的调试通道 / 未配 token 的
 		// unix 通道没有别的防线。
-		if !originAllowed(r) || (ch == authz.ChannelDebug && !debugHostAllowed(r)) {
+		//
+		// **`assets/` 下的静态资源豁免 Origin 校验**：它们是不含任何凭据的
+		// CSS / JS / 图标，跨源读走也拿不到东西；而 Fn Connect 中继会把这类请求
+		// 的 Host 改写成 localhost、又不带 X-Forwarded-Host 与 X-Trim-Userid
+		// （2026-12-20 实测），任何按 Host/Origin 同源判定都会把它们判成跨站，
+		// 结果是手机端整页打不开。真正的防护在数据接口上，不在静态文件上。
+		debugRejected := ch == authz.ChannelDebug && !debugHostAllowed(r)
+		originRejected := !isStaticAssetPath(r.URL.Path) && !originAllowed(r)
+		if debugRejected || originRejected {
 			writeErr(w, "跨源请求被拒绝", http.StatusForbidden)
 			return
 		}
