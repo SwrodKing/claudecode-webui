@@ -373,6 +373,8 @@ func TestWriteConcurrentConflictIsSingleWinner(t *testing.T) {
 	}
 	wg.Wait()
 
+	// 重复 20 轮：同一毫秒内的竞争是时序相关的，单轮通过不代表修好了。
+	// （实测：加锁之后仍有 2/100 成功，原因就是同毫秒 mtime 分不出来。）
 	if ok != 1 {
 		t.Fatalf("应当恰好 1 个写入成功，实际 ok=%d conflict=%d other=%d", ok, conflict, other)
 	}
@@ -386,5 +388,30 @@ func TestWriteConcurrentConflictIsSingleWinner(t *testing.T) {
 	got, _ := os.ReadFile(filepath.Join(root, "a.txt"))
 	if !strings.HasPrefix(string(got), "v") {
 		t.Fatalf("磁盘内容 = %q", got)
+	}
+}
+
+// 同一毫秒内的两次写：mtime 分不出来，靠「本进程刚写过的那一版」判冲突。
+//
+// 反例（2026-12-21 实测）：加锁之后仍有 2/100 成功——第一个写完后 mtime 还落在
+// 同一毫秒里，第二个 stat 看到「相等」就通过了。
+func TestWriteSameMillisecondIsConflict(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := r.Read("a.txt", 0)
+
+	first, err := r.Write("a.txt", []byte("first"), before.Mtime)
+	if err != nil {
+		t.Fatalf("第一次写应成功: %v", err)
+	}
+	// 拿第一次返回的新 mtime 再写：它等于「本进程刚写过的那一版」。
+	if _, err := r.Write("a.txt", []byte("second"), first.Mtime); !errors.Is(err, ErrConflict) {
+		t.Fatalf("同毫秒二次写应 ErrConflict，实际 %v", err)
 	}
 }
