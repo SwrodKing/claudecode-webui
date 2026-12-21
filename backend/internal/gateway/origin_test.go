@@ -6,8 +6,8 @@ import (
 	"testing"
 )
 
-// 跨源浏览器请求（含 WS）必须被挡在鉴权之前：免密的调试通道与未配 token 的
-// unix 通道没有别的防线；调试通道还要求 Host 是回环，防 DNS rebinding。
+// 跨源浏览器请求（含 WS）在 TCP 与调试通道必须被挡在鉴权之前；调试通道还要求
+// Host 是回环，防 DNS rebinding。unix 通道由前置网关认证，不做这套 Host/Origin 比对。
 func TestOriginAndDebugHostFence(t *testing.T) {
 	srv, _ := newTestServer(t, "")
 
@@ -55,7 +55,7 @@ func TestOriginAndDebugHostFence(t *testing.T) {
 	req.Host = "127.0.0.1:9000"
 	req.Header.Set("X-Forwarded-Host", "nas.example")
 	req.Header.Set("Origin", "https://nas.example")
-	srv.Handler().ServeHTTP(rec, req)
+	srv.TCPHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("X-Forwarded-Host 同源应 200，实际 %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -66,7 +66,7 @@ func TestOriginAndDebugHostFence(t *testing.T) {
 	req = httptest.NewRequest(http.MethodGet, "/api/info", nil)
 	req.Host = "office.app.5ddd.com"
 	req.Header.Set("Origin", "https://office.app.5ddd.com:40029")
-	srv.Handler().ServeHTTP(rec, req)
+	srv.TCPHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("FN Connect 带端口 Origin / 无端口 Host 应 200，实际 %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -78,7 +78,7 @@ func TestOriginAndDebugHostFence(t *testing.T) {
 	req.Host = "localhost"
 	req.Header.Set("X-Forwarded-Host", "app.5ddd.com")
 	req.Header.Set("Origin", "https://office.app.5ddd.com:40029")
-	srv.Handler().ServeHTTP(rec, req)
+	srv.TCPHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("飞牛网关同注册域应 200，实际 %d (%s)", rec.Code, rec.Body.String())
 	}
@@ -121,6 +121,36 @@ func TestOriginAndDebugHostFence(t *testing.T) {
 	srv.TCPHandler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("跨源 /ws 应 403，实际 %d", rec.Code)
+	}
+
+	// unix 通道位于前置网关之后：Host 被网关改写、Origin 是外部域名，不能再按
+	// Host/Origin 猜同源——否则 Fn Connect / 反代下连子资源都会被误杀。
+	for _, c := range []struct {
+		name   string
+		host   string
+		origin string
+		ws     bool
+	}{
+		{"回环 Host + 外部 Origin", "localhost", "https://office.app.5ddd.com:42579", false},
+		{"局域网 IP + 外部 Origin", "192.168.1.10:8080", "https://office.app.5ddd.com:42579", false},
+		{"回环 Host + 跨源 WebSocket", "localhost", "https://evil.example", true},
+	} {
+		rec = httptest.NewRecorder()
+		path := "/api/info"
+		if c.ws {
+			path = "/ws?id=nope"
+		}
+		req = httptest.NewRequest(http.MethodGet, path, nil)
+		req.Host = c.host
+		req.Header.Set("Origin", c.origin)
+		if c.ws {
+			req.Header.Set("Upgrade", "websocket")
+			req.Header.Set("Connection", "Upgrade")
+		}
+		srv.Handler().ServeHTTP(rec, req)
+		if rec.Code == http.StatusForbidden {
+			t.Fatalf("unix 通道不该被 Origin 围栏拦住（%s）：%d %s", c.name, rec.Code, rec.Body.String())
+		}
 	}
 }
 

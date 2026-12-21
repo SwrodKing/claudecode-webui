@@ -566,10 +566,16 @@ func (s *Server) channelHandler(ch authz.Channel, base string) http.Handler {
 	// 走局域网进来时转录与入口 JS 是裸着过去的。见 compress.go 的文件头。
 	h := withResponseCompression(withBaseURL(base, s.mux))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 跨源浏览器请求（含 WebSocket 升级）与调试通道的非回环 Host 一律拒绝：
-		// 见 origin.go。鉴权之外还要挡这一层，因为免密的调试通道 / 未配 token 的
-		// unix 通道没有别的防线。
-		if !originAllowed(r) || (ch == authz.ChannelDebug && !debugHostAllowed(r)) {
+		// 跨源围栏只对 TCP 与调试通道生效：TCP 直连没有前置网关，调试通道免密
+		// 且浏览器能直接访问回环地址，二者都必须靠 Origin + Host 挡 CSRF / DNS rebinding。
+		// **unix 通道不做**：它由前置网关完成认证，Host 会被网关改写（回环、
+		// 局域网 IP、或只带 X-Forwarded-Host），按 Origin/Host 猜同源只会把正常
+		// 请求判成 403；能直连 unix socket 的本机进程也不受这套限制。
+		if ch == authz.ChannelTCP && !originAllowed(r) {
+			writeErr(w, "跨源请求被拒绝", http.StatusForbidden)
+			return
+		}
+		if ch == authz.ChannelDebug && (!originAllowed(r) || !debugHostAllowed(r)) {
 			writeErr(w, "跨源请求被拒绝", http.StatusForbidden)
 			return
 		}
