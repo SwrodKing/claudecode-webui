@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useT } from "../../lib/i18n";
 import { ApiError, hostRawFileUrl, rawFileUrl } from "../../lib/runtime";
 import { formatBytes, officeRenderer, previewKind } from "../../lib/workspace";
 import { setPreviewWrap, usePreviewWrap } from "../../lib/previewWrap";
+import { useAppStore } from "../../store/useAppStore";
 import { useOfficeEngineStore } from "../../store/useOfficeEngineStore";
 import { useSidebarStore } from "../../store/useSidebarStore";
 import type { FsFile } from "../../transport/types";
@@ -22,6 +23,7 @@ import {
   IconType,
 } from "../common/Icons";
 import { FileIcon } from "../common/FileIcon";
+import { SelectionQuote } from "../chat/SelectionQuote";
 import { EngineUnavailableNote, OfficePane } from "./preview/OfficePane";
 import { SourceEditor } from "./preview/SourceEditor";
 import CsvPreview from "./preview/CsvPreview";
@@ -99,6 +101,9 @@ export function FilePreview({
 }: PreviewProps) {
   const t = useT();
   const writeFile = useSidebarStore((s) => s.writeFile);
+  const requestQuote = useAppStore((s) => s.requestQuote);
+  /** 「引用文本」的作用域：只读正文所在的滚动容器。 */
+  const quoteScope = useRef<HTMLDivElement>(null);
   // 缩放只对图片有意义；调用方用 key={path} 保证换文件时复位。
   const [zoom, setZoom] = useState(1);
   const name = baseName(path);
@@ -345,6 +350,7 @@ export function FilePreview({
       </div>
 
       <div
+        ref={quoteScope}
         className={
           enginePdf
             ? // 引擎那一路把它自己的滚动容器（`OfficePdf` 的根节点）撑满整个剩余高度：
@@ -423,7 +429,8 @@ export function FilePreview({
             ) : kind === "pdf" ? (
               <iframe src={rawUrl} title={name} className="h-full min-h-[420px] w-full border-0 bg-panel" />
             ) : kind === "markdown" && !showSource ? (
-              <div className="px-3 py-3">
+              // `data-quote-source`：这段是「文件里写的正文」，选中它才该冒「引用文本」。
+              <div className="px-3 py-3" data-quote-source>
                 <Markdown text={file.content} />
               </div>
             ) : kind === "html" && !showSource ? (
@@ -446,7 +453,10 @@ export function FilePreview({
             ) : (
               // 容器与代码行一起切：折行时容器不能 `min-w-max`，否则整块按最长行撑开、
               // 横向滚动条一出现折行就失效（与 GitPanel 的 DiffBody 同一条）。
-              <div className={`py-1 font-mono text-[11.5px] leading-[1.55] ${wrap ? "" : "min-w-max"}`}>
+              <div
+                className={`py-1 font-mono text-[11.5px] leading-[1.55] ${wrap ? "" : "min-w-max"}`}
+                data-quote-source
+              >
                 {shown.map((line, i) => (
                   <div key={i} className="flex hover:bg-black/[0.025]">
                     <span className="w-10 shrink-0 select-none pr-2 text-right text-faint">{i + 1}</span>
@@ -556,6 +566,12 @@ export function FilePreview({
           {t("「保存」写回磁盘；「放弃修改」丢弃这次编辑。", "Save writes back to disk; Discard drops these edits.")}
         </p>
       </Dialog>
+
+      {/* 只读正文的「引用文本」：与对话区选中回答正文是同一条路（`requestQuote` →
+          输入框里一枚引用 chip，发送时展开成 `> ` 块）。没标 `data-quote-source`
+          的分支（图片 / PDF / Office / 二进制）自然没有入口。
+          工作区外的文件不挂：那是 /tmp 产物，引用进对话价值不大。 */}
+      {!host && <SelectionQuote scope={quoteScope} onQuote={requestQuote} />}
     </div>
   );
 }

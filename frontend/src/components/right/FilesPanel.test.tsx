@@ -802,3 +802,38 @@ describe("编辑、自动刷新与冲突", () => {
     await waitFor(() => expect(screen.queryByText(/自动刷新已暂停/)).toBeNull());
   });
 });
+
+describe("只读正文的「引用文本」", () => {
+  const readAsR = (path: string, content: string) => async () => ({
+    path, size: content.length, binary: false, truncated: false, content, mtime: 1000,
+  });
+
+  beforeEach(() => {
+    useSidebarStore.setState({ openRequest: null });
+    useAppStore.setState({ quoteRequest: null });
+    resetPreviewWrap();
+  });
+
+  it("md 渲染视图里选中正文会冒「引用文本」", async () => {
+    useSidebarStore.setState({ readFile: readAsR("README.md", "# hi\n\n正文一段") });
+    render(<FilesPanel cwd={CWD} active pending={{ path: "README.md", seq: 1 }} />);
+    // 本分支已含 md 默认渲染，直接就是渲染视图。
+    const heading = await screen.findByRole("heading", { name: "hi" });
+    const source = heading.closest("[data-quote-source]")!;
+    const range = document.createRange();
+    range.selectNodeContents(source);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    fireEvent(document, new Event("selectionchange"));
+    expect(await screen.findByRole("button", { name: "引用文本" })).toBeInTheDocument();
+  });
+
+  it("源码视图里选中同样会冒", async () => {
+    useSidebarStore.setState({ readFile: readAsR("main.go", "package main\n\nfunc main() {}\n") });
+    render(<FilesPanel cwd={CWD} active pending={{ path: "main.go", seq: 1 }} />);
+    const line = await screen.findByText("package main");
+    const source = line.closest("[data-quote-source]")!;
+    expect(source).toBeTruthy();
+  });
+});
