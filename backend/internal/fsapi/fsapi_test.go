@@ -2,9 +2,11 @@ package fsapi
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -326,5 +328,63 @@ func TestWriteFollowsSymlinkInsteadOfReplacingIt(t *testing.T) {
 	got, _ := os.ReadFile(target)
 	if string(got) != "new" {
 		t.Fatalf("链接目标 = %q", got)
+	}
+}
+
+// 并发写同一文件：只有带**正确** expectedMtime 的第一个能成功，其余全部冲突。
+//
+// 回归（2026-12-21 压测实测）：100 并发写同一文件，43 个返回成功、57 个冲突；
+// 应当只有 1 个成功。根因是「检查 mtime」与「Rename」之间不是原子操作，
+// 多个请求同时通过检查后各写一份。
+func TestWriteConcurrentConflictIsSingleWinner(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := r.Read("a.txt", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const n = 100
+	var wg sync.WaitGroup
+	var ok, conflict, other int
+	var mu sync.Mutex
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, err := r.Write("a.txt", []byte(fmt.Sprintf("v%d", i)), before.Mtime)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err == nil:
+				ok++
+			case errors.Is(err, ErrConflict):
+				conflict++
+			default:
+				other++
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	if ok != 1 {
+		t.Fatalf("应当恰好 1 个写入成功，实际 ok=%d conflict=%d other=%d", ok, conflict, other)
+	}
+	if other != 0 {
+		t.Fatalf("不该出现其它错误，实际 other=%d", other)
+	}
+	if conflict != n-1 {
+		t.Fatalf("其余 %d 个都应是冲突，实际 conflict=%d", n-1, conflict)
+	}
+	// 磁盘上的内容必须是那一份成功的。
+	got, _ := os.ReadFile(filepath.Join(root, "a.txt"))
+	if !strings.HasPrefix(string(got), "v") {
+		t.Fatalf("磁盘内容 = %q", got)
 	}
 }
