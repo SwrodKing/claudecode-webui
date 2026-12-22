@@ -16,6 +16,7 @@ import {
   IconSubagent,
   IconSplit,
   IconTerminal,
+  IconTimeline,
   IconFileText,
   IconTrace,
   IconUnsplit,
@@ -25,6 +26,7 @@ import { SubagentPanel } from "./SubagentPanel";
 import { FileTabPanel } from "./FileTabPanel";
 import { ReviewPanel } from "./ReviewPanel";
 import { EditDiffPanel } from "./EditDiffPanel";
+import { TimelinePanel } from "../timeline/TimelinePanel";
 import { BrowserPanel } from "./BrowserPanel";
 import { FileIcon } from "../common/FileIcon";
 import { useAppStore } from "../../store/useAppStore";
@@ -209,6 +211,7 @@ const KIND_ICON = {
   browser: IconGlobe,
   review: IconFileText,
   edit: IconWrench,
+  timeline: IconTimeline,
 } as const;
 
 /**
@@ -308,6 +311,8 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   const consumeOpenReview = useSidebarStore((s) => s.consumeOpenReview);
   const openEditDiffRequest = useSidebarStore((s) => s.openEditDiffRequest);
   const consumeOpenEditDiff = useSidebarStore((s) => s.consumeOpenEditDiff);
+  const openTimelineRequest = useSidebarStore((s) => s.openTimelineRequest);
+  const consumeOpenTimeline = useSidebarStore((s) => s.consumeOpenTimeline);
   const clearSubagentView = useAppStore((s) => s.clearSubagentView);
   // 存的是用户偏好；实际宽度每次都按当前视口收敛，窗口缩小后立刻跟着变窄。
   const [preferredWidth, setPreferredWidth] = useState(readWidth);
@@ -333,6 +338,8 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   // 切回去连 scrollback 与跑着的命令都还在。同时它也是刷新后的存档单位。
   const [surfaces, setSurfaces] = useState<Record<string, Surface>>({});
   const activeSession = useAppStore((s) => s.activeId);
+  const timelineEnabled = useAppStore((s) => Boolean(s.settings?.timeline_active));
+  const settingsLoaded = useAppStore((s) => s.settings !== null);
   /** 当前显示的是哪一份（对话 id；新对话页按工作区分桶）。空串 = 还没有工作区。 */
   const scope = cwd ? rightTabsScope(cwd, activeSession ?? null) : "";
   const current = scope ? surfaces[scope] : undefined;
@@ -430,7 +437,9 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
           ? t("本轮改动", "Changes")
           : kind === "edit"
             ? t("编辑改动", "Edit changes")
-            : kind === "browser"
+            : kind === "timeline"
+              ? t("时间线", "Timeline")
+              : kind === "browser"
           // 浏览器标签写**主机名**：这一排里只有它需要「一眼认出是哪个站」。
           ? browserTabLabel(url ?? "")
           : t("轨迹", "Trace");
@@ -464,7 +473,23 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
       }
     }
     hydrated.current.add(scopeKey);
-    const restoredState = saved ? restoreTabs(saved, { activeSession: session, label: tabLabel }) : null;
+    let restoredState = saved ? restoreTabs(saved, { activeSession: session, label: tabLabel }) : null;
+    // 时间线开关已关闭时，新恢复出来的面也别带上时间线标签（否则会留下一个
+    // 渲染为空的标签）。设置还没加载完时先保留，等加载完由清理 effect 收口。
+    if (restoredState && settingsLoaded && !timelineEnabled && restoredState.tabs.some((tab) => tab.kind === "timeline")) {
+      const tabs = restoredState.tabs.filter((tab) => tab.kind !== "timeline");
+      const keep = (id: string, pane: PaneId) => {
+        if (tabs.some((tab) => tab.id === id && (!restoredState!.split || tab.pane === pane))) return id;
+        const fallback = tabs.filter((tab) => !restoredState!.split || tab.pane === pane).pop();
+        return fallback?.id ?? "";
+      };
+      restoredState = {
+        ...restoredState,
+        tabs,
+        activeA: keep(restoredState.activeA, "a"),
+        activeB: keep(restoredState.activeB, "b"),
+      };
+    }
     if (restoredState) {
       // **分栏要用它自己的宽度接回来**：停靠宽度存在另一个键（`ccweb-right-width`，
       // 默认 380），而 380 < `SPLIT_MIN_WIDTH`（560）——只把 `split` 置真不做别的，
@@ -1129,6 +1154,43 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openEditDiffRequest, activeSession]);
 
+  /** 已经处理到哪一条「打开时间线」请求（与其它 openRequest 同一套 seq 去重）。 */
+  const handledOpenTimeline = useRef(0);
+  useEffect(() => {
+    const req = openTimelineRequest;
+    if (!req || req.seq <= handledOpenTimeline.current) return;
+    handledOpenTimeline.current = req.seq;
+    consumeOpenTimeline();
+    if (!timelineEnabled || !scope) return;
+    openTab("timeline");
+    // openTab 只依赖 tabs 与 setState；seq 已保证同一个请求只处理一次。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openTimelineRequest, timelineEnabled, scope]);
+
+  /** 关闭时间线开关后，把已经存下来的时间线标签从所有右栏面里摘掉。 */
+  useEffect(() => {
+    if (!settingsLoaded || timelineEnabled) return;
+    setSurfaces((prev) => {
+      let changed = false;
+      const next: Record<string, Surface> = {};
+      for (const [key, surface] of Object.entries(prev)) {
+        if (!surface.tabs.some((tab) => tab.kind === "timeline")) {
+          next[key] = surface;
+          continue;
+        }
+        changed = true;
+        const tabs = surface.tabs.filter((tab) => tab.kind !== "timeline");
+        const keep = (id: string, pane: PaneId) => {
+          if (tabs.some((tab) => tab.id === id && (!surface.split || tab.pane === pane))) return id;
+          const fallback = tabs.filter((tab) => !surface.split || tab.pane === pane).pop();
+          return fallback?.id ?? "";
+        };
+        next[key] = { ...surface, tabs, activeA: keep(surface.activeA, "a"), activeB: keep(surface.activeB, "b") };
+      }
+      return changed ? next : prev;
+    });
+  }, [settingsLoaded, timelineEnabled]);
+
   /** 打开某个子代理的对话：同一栏里同一个 agent 只占一个标签。 */
   const openSubagentTab = (sessionId: string, agentId: string, label: string) => {
     const target: PaneId = splitActive ? focused : "a";
@@ -1519,6 +1581,17 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
       icon: IconTrace,
       tone: "text-ink-2",
     },
+    ...(timelineEnabled
+      ? [
+          {
+            kind: "timeline" as TabKind,
+            title: t("时间线", "Timeline"),
+            desc: t("任务树与实时进度", "Task tree and live progress"),
+            icon: IconTimeline,
+            tone: "text-brand",
+          },
+        ]
+      : []),
     {
       kind: "terminal",
       title: t("新建终端", "New terminal"),
@@ -1874,6 +1947,12 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
                       >
                         {tab.kind === "files" && (
                           <FilesPanel cwd={surface.cwd} active={on} onQuoted={closeOnJump} />
+                        )}
+                        {tab.kind === "timeline" && (
+                          <TimelinePanel
+                            sessionId={key.startsWith("s:") ? key.slice(2) : null}
+                            active={on}
+                          />
                         )}
                         {tab.kind === "file" && (
                           <FileTabPanel

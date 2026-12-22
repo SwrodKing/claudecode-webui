@@ -113,6 +113,7 @@ import { clearAskProgress } from "../lib/askDrafts";
 import { normalizeSessionMode, sessionModePref, type SessionMode } from "../lib/sessionMode";
 import { dropKey, moveKey, purgeSessionBuckets, type SessionBuckets } from "../lib/sessionBuckets";
 import { adoptDraftRightTabsScope, dropRightTabsScope, rekeyRightTabsScope } from "../lib/rightTabs";
+import { dropTimelineEntry, rekeyTimelineEntry } from "./useTimelineStore";
 import {
   __resetLiveState,
   forgetLocalWork,
@@ -200,6 +201,8 @@ export interface SettingsPatch {
   selected?: Selection;
   /** 内置生图选中的模型；空值表示清除（停用服务）。 */
   image_gen?: { provider: string; model: string };
+  /** 实验性时间线开关（默认关闭）。 */
+  timeline_enabled?: boolean;
   /** **沙箱开着时**新建会话的默认权限档位（设置页那一行）。 */
   permission_mode?: string;
   /** **沙箱关着时**新建会话的默认权限档位（两份各存各的，切开关不互相覆盖）。 */
@@ -4329,6 +4332,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
       // 右侧栏那份标签（连同里面挂着的终端）也按会话 id 记：对话都没了，
       // 留着它只会让一个 shell 在后台跑到页面关闭。
       dropRightTabsScope(id);
+      // 时间线视图缓存也按会话 id 分桶，对话没了就一起清。
+      dropTimelineEntry(id);
       // 附件清单同理；服务端的字节也要释放引用（没有别的草稿引用它时后端就地删掉，
       // 不然一份截图会一直躺在附件目录里——不自动清理之后它再没人来收）。
       dropDraftAttachments(id);
@@ -4610,7 +4615,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
     // 在别处被**删除**：本机右栏那份标签（连同挂着的终端）也一起丢，与
     // `deleteConversation` 同一条落点。**归档不丢**：那条对话还能从历史记录页打开，
     // 它的标签该留着（归档只是不进侧栏列表，不代表用户不想再回来）。
-    if (kind === "deleted") dropRightTabsScope(id);
+    if (kind === "deleted") {
+      dropRightTabsScope(id);
+      dropTimelineEntry(id);
+    }
     const locale = get().settings?.locale;
     if (kind === "archived") {
       get().openNewChatDraft();
@@ -5464,6 +5472,8 @@ export const useAppStore = create<AppState>()((set, get) => ({
         // 不搬的话 `/clear` 之后右栏会空掉，而那个终端还在后台跑着——用户既看不到
         // 也关不掉它。（见 `lib/rightTabs` 的 `rekeyRightTabsScope`。）
         rekeyRightTabsScope(old, to);
+        // 时间线缓存也按会话 id 分桶：跟着 /clear 搬到新 id。
+        rekeyTimelineEntry(old, to);
         // 旧 id 的连接必须断开：它订阅的是旧 topic，继续留着只会在恢复时
         // 又去 resume 一份用户已经清空的转录。
         clients.get(old)?.close();

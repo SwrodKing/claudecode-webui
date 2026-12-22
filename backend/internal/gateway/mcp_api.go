@@ -183,6 +183,11 @@ func (s *Server) handleSetMcpEnabled(w http.ResponseWriter, r *http.Request) {
 		writeMcpError(w, err)
 		return
 	}
+	// 时间线 MCP 的启停会改变 settings.timeline_active（前端据此决定显示时间线
+	// 还是回退到原生任务面板），推一次设置变更让所有在线设备重拉。
+	if body.Scope == mcp.ScopeUser && body.Name == TimelineMCPServer {
+		s.BroadcastSettingsChanged()
+	}
 	writeJSON(w, map[string]bool{"ok": true})
 }
 

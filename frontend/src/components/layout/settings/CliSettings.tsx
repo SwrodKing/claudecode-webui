@@ -306,6 +306,30 @@ export function CliSettings() {
           />
         </SettingRow>
 
+        {/* 实验性时间线：与默认会话模式同属「新会话拥有哪些工具 / 能力」。
+            它既注册一个内置 MCP 服务，又取代 Todo / Tasks 工具，改的是服务端
+            会话能力而不是本机展示偏好，所以放在 CLI 页而不是通用页。
+            MCP 注册与工具规则都是进程启动参数，只对新建会话生效。 */}
+        <SettingRow
+          title={t("时间线（实验性）", "Timeline (experimental)")}
+          desc={t(
+            "开启后模型可用 timeline_* 工具维护持久任务树，输入框上方与右侧栏显示进度；会取代 Todo / Tasks 工具。",
+            "Lets the agent maintain a persistent task tree with timeline_* tools and shows progress above the composer and in the sidebar; replaces Todo / Tasks tools.",
+          )}
+        >
+          <Select
+            variant="pill"
+            ariaLabel={t("时间线（实验性）", "Timeline (experimental)")}
+            value={settings?.timeline_enabled ? "on" : "off"}
+            options={[
+              { value: "off", label: t("关闭", "Off") },
+              { value: "on", label: t("开启", "On") },
+            ]}
+            menuWidth={140}
+            onChange={(next) => void save({ timeline_enabled: next === "on" })}
+          />
+        </SettingRow>
+
         {/* 默认权限紧挨着命令沙箱：档位集合由沙箱开关决定（沙箱开着才有「仅查看 /
             工作区内修改」），两行分开放会让人在一个页签里找不到另一半。
             它只管**新建会话**用哪一档，已经打开的对话各自记着自己那一份。 */}

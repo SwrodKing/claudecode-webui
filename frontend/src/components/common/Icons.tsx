@@ -831,3 +831,16 @@ export function IconPaperclip(props: Props) {
     </Svg>
   );
 }
+
+// 时间线：竖轴上三个节点 + 右侧条，对应任务树进度。用于右侧栏入口与工具卡。
+export function IconTimeline(props: Props) {
+  return (
+    <Svg {...props}>
+      <circle cx="6" cy="6" r="1.6" fill="currentColor" stroke="none" />
+      <circle cx="6" cy="12" r="1.6" fill="currentColor" stroke="none" />
+      <circle cx="6" cy="18" r="1.6" fill="currentColor" stroke="none" />
+      <path d="M6 7.6v2.8M6 13.6v2.8" />
+      <path d="M11 6h8M11 12h6M11 18h8" />
+    </Svg>
+  );
+}

@@ -84,6 +84,11 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "mcp-image" {
 		os.Exit(runMCPImage())
 	}
+	// `ccweb mcp-timeline` 是实验性时间线的模型入口：持久任务树 + 加权进度。
+	// 默认停用，设置里打开后由 gateway.EnsureTimelineMCP 注册。
+	if len(os.Args) > 1 && os.Args[1] == "mcp-timeline" {
+		os.Exit(runMCPTimeline())
+	}
 	// `--debug[=地址]` 打开调试通道（只绑回环、免访问密码）。要在读配置**之前**
 	// 剥掉：它可能带一个地址值，先剥离才不会让后面的参数解析看到它。
 	// 地址优先级：命令行 > CCWEB_DEBUG_ADDR（见 debugAddr）。
@@ -448,6 +453,12 @@ func main() {
 				notify = srv.BroadcastConversationsChanged
 			}
 			migrateConversationID(convStore, from, to, notify, logger)
+			// 时间线数据文件跟着对话走：MCP 子进程按当前 id 的 superseded 链写到
+			// 新 id，这里把旧文件搬过去，重开对话后右侧栏才能读到 /clear 之前
+			// 的任务树。
+			if srv != nil {
+				srv.MigrateTimeline(from, to)
+			}
 			// 绑定了这条对话的自动化任务也要改指新 id：不改的话它们之后每一轮都去
 			// `--resume 旧 id`——那份转录停在 clear 之前，等于把用户刚刚清掉的上下文
 			// 重新读进来，而新 id 上真正的对话永远收不到投递。
@@ -625,6 +636,10 @@ func main() {
 	// 内置生图：默认停用，只有设置了生图模型才注册（没设时这里会摘掉残留配置）。
 	if err := srv.EnsureImageMCP(); err != nil {
 		logger.Printf("同步内置生图 MCP 失败: %v", err)
+	}
+	// 实验性时间线：默认停用，设置里打开才注册（关闭时摘掉残留配置）。
+	if err := srv.EnsureTimelineMCP(); err != nil {
+		logger.Printf("同步内置时间线 MCP 失败: %v", err)
 	}
 
 	// 自动化任务的调度循环：到期投递由 gateway 实现（它才有 manager / 对话元数据 /

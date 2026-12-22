@@ -61,6 +61,8 @@ var builtinUserMcpServers = map[string]bool{
 	// 内置生图：由 EnsureImageMCP 按设置里是否选了生图模型决定存在与否
 	// （默认停用），界面同样不给删除。
 	ImageMCPServer: true,
+	// 内置时间线：默认关闭，由 EnsureTimelineMCP 按设置开关注册 / 摘除。
+	TimelineMCPServer: true,
 }
 
 // isBuiltinMcp 报告某条服务是否由 ccweb 自己维护（只有用户级的这几条）。

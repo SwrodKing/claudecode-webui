@@ -33,9 +33,11 @@ describe("设置 → CLI", () => {
     });
   });
 
-  it("各项都在：默认权限、并发子代理、递归深度、命令沙箱、常驻会话数、空闲回收、转录保留期、提交署名、非必要流量", () => {
+  it("各项都在：默认会话模式、时间线、默认权限、并发子代理、递归深度、命令沙箱、常驻会话数、空闲回收、转录保留期、提交署名、非必要流量", () => {
     render(<CliSettings />);
     for (const title of [
+      "默认会话模式",
+      "时间线（实验性）",
       "默认权限",
       "并发子代理",
       "子代理递归深度",
@@ -62,22 +64,24 @@ describe("设置 → CLI", () => {
       (el) => el.className.includes("border-b") && el.className.includes("last:border-b-0"),
     );
     const titles = rows.map((row) => row.firstElementChild?.textContent ?? "");
-    expect(titles).toHaveLength(12);
+    expect(titles).toHaveLength(13);
+    // 时间线紧跟在默认会话模式后面：两者都决定「新会话拥有哪些工具 / 能力」。
+    expect(titles[1]).toContain("时间线（实验性）");
     // 自动审查紧跟在命令沙箱后面：同属「权限菜单里有哪些档位」的开关。
-    expect(titles[3]).toContain("自动审查");
+    expect(titles[4]).toContain("自动审查");
     // 与「空闲回收」挨着，但排在子代理那两项之前：它同属「只作用于新建会话」那组。
-    expect(titles[5]).toContain("空闲回收");
-    expect(titles[6]).toContain("转录保留期");
-    expect(titles[7]).toContain("并发子代理");
-    expect(titles[8]).toContain("子代理递归深度");
+    expect(titles[6]).toContain("空闲回收");
+    expect(titles[7]).toContain("转录保留期");
+    expect(titles[8]).toContain("并发子代理");
+    expect(titles[9]).toContain("子代理递归深度");
     // 前缀豁免在前：它同属「只作用于新建会话」的一组，但性质特殊
     // （不改沙箱边界，只改问不问人）。
-    expect(titles[9]).toContain("免审批命令前缀");
+    expect(titles[10]).toContain("免审批命令前缀");
     // 提交署名与非必要流量在整页最末：两者都不归 ccweb 执行，只是把 CLI 的
     // 一个设置项转成开关（前者 attribution，后者 DISABLE_NONESSENTIAL_TRAFFIC），
     // 改完只影响新会话。
-    expect(titles[10]).toContain("提交署名");
-    expect(titles[11]).toContain("非必要流量");
+    expect(titles[11]).toContain("提交署名");
+    expect(titles[12]).toContain("非必要流量");
   });
 
   // 保留期是 claude 的 `cleanupPeriodDays`：默认 180、范围 30–3650，落的是
@@ -667,5 +671,66 @@ describe("设置 → CLI：档位连点", () => {
 
     render(<CliSettings />);
     expect(screen.queryByText(/这些前缀暂不生效/)).not.toBeInTheDocument();
+  });
+});
+
+describe("设置 → CLI → 时间线", () => {
+  it("默认显示关闭，选「开启」写入 timeline_enabled: true", async () => {
+    const save = vi.fn(async () => true);
+    useAppStore.setState({
+      settings: {
+        idle_minutes: 10,
+        max_sessions: 8,
+        subagent_max_concurrent: 10,
+        subagent_spawn_depth: 1,
+        sandbox_enabled: true,
+      } as never,
+      info: null,
+      sessions: [],
+      sandbox: null,
+      settingsSaving: false,
+      saveSettings: save as never,
+      applySandbox: vi.fn(async () => ({ ok: true })) as never,
+    });
+    render(<CliSettings />);
+    const trigger = screen.getByRole("button", { name: "时间线（实验性）" });
+    expect(trigger).toHaveTextContent("关闭");
+    await act(async () => {
+      trigger.click();
+    });
+    await act(async () => {
+      screen.getByRole("option", { name: "开启" }).click();
+    });
+    expect(save).toHaveBeenCalledWith({ timeline_enabled: true });
+  });
+
+  it("已是开启时选「关闭」写入 timeline_enabled: false", async () => {
+    const save = vi.fn(async () => true);
+    useAppStore.setState({
+      settings: {
+        idle_minutes: 10,
+        max_sessions: 8,
+        subagent_max_concurrent: 10,
+        subagent_spawn_depth: 1,
+        sandbox_enabled: true,
+        timeline_enabled: true,
+      } as never,
+      info: null,
+      sessions: [],
+      sandbox: null,
+      settingsSaving: false,
+      saveSettings: save as never,
+      applySandbox: vi.fn(async () => ({ ok: true })) as never,
+    });
+    render(<CliSettings />);
+    const trigger = screen.getByRole("button", { name: "时间线（实验性）" });
+    expect(trigger).toHaveTextContent("开启");
+    await act(async () => {
+      trigger.click();
+    });
+    await act(async () => {
+      screen.getByRole("option", { name: "关闭" }).click();
+    });
+    expect(save).toHaveBeenCalledWith({ timeline_enabled: false });
   });
 });

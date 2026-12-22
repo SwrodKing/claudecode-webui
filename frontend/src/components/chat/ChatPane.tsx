@@ -3,6 +3,8 @@ import { useAppStore } from "../../store/useAppStore";
 import { useSidebarStore } from "../../store/useSidebarStore";
 import { Composer } from "./Composer";
 import { TaskPanel } from "./TaskPanel";
+import { OpenTimelineContext } from "./openTimeline";
+import { TimelineDock } from "../timeline/TimelineDock";
 import { MessageList } from "./MessageList";
 import { OpenReviewContext } from "./openReview";
 import { HistoryLoading } from "./HistoryLoading";
@@ -126,6 +128,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   const blockedRef = useAppStore((s) => s.blocked);
   const replayingHistory = useAppStore((s) => s.replayingHistory);
   const settings = useAppStore((s) => s.settings);
+  const timelineEnabled = useAppStore((s) => Boolean(s.settings?.timeline_active));
   const usage = useAppStore((s) => s.usage);
   const starting = useAppStore((s) => s.starting);
   const queuedMap = useAppStore((s) => s.queued);
@@ -221,6 +224,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   const requestOpenUrl = useSidebarStore((s) => s.requestOpenUrl);
   const requestOpenReview = useSidebarStore((s) => s.requestOpenReview);
   const requestOpenEditDiff = useSidebarStore((s) => s.requestOpenEditDiff);
+  const requestOpenTimeline = useSidebarStore((s) => s.requestOpenTimeline);
   /**
    * 「在右侧栏打开这个工作区文件」的唯一落点（正文灯箱的「在右侧栏打开」、
    * 工具卡片里的文件路径、正文里的文件引用都走它）。
@@ -287,6 +291,11 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
     requestOpenEditDiff(sessionId, target);
     if (!rightOpen) onToggleRight();
   }, [requestOpenEditDiff, rightOpen, onToggleRight]);
+  /** 打开右侧栏的「时间线」标签：与上面几条同样是「先登记请求、再开侧栏」。 */
+  const openTimelineInSidebar = useCallback(() => {
+    requestOpenTimeline();
+    if (!rightOpen) onToggleRight();
+  }, [requestOpenTimeline, rightOpen, onToggleRight]);
   // 切对话时收起灯箱：它是"上一个对话里那张图"的临时状态，留着会盖住新对话。
   useEffect(() => setLightbox(null), [activeId]);
   /**
@@ -874,7 +883,9 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
             <ToolOpenFileContext.Provider value={openFileInSidebar}>
               <OpenReviewContext.Provider value={openReviewInSidebar}>
                 <ToolEditDiffContext.Provider value={openEditDiffInSidebar}>
-                  <MessageList items={itemList} resetKey={activeId ?? undefined} empty={t("开始新的对话", "Start a new conversation")} />
+                  <OpenTimelineContext.Provider value={openTimelineInSidebar}>
+                    <MessageList items={itemList} resetKey={activeId ?? undefined} empty={t("开始新的对话", "Start a new conversation")} />
+                  </OpenTimelineContext.Provider>
                 </ToolEditDiffContext.Provider>
               </OpenReviewContext.Provider>
             </ToolOpenFileContext.Provider>
@@ -1050,9 +1061,14 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
               而待审批本身就表示这一轮没结束。 */}
           {!newChat && pending.length === 0 && <TurnTimer startedAt={turnStartedAt} sessionId={activeId} watchSilence={waitingUpstream} className="mb-1.5 px-1" />}
 
+          {/* 时间线开启时用持久任务树的进度条替代 Todo 任务面板（两套任务清单
+              同时出现会打架，后端也会挡掉内置 Tasks 工具）。 */}
+          {!newChat && timelineEnabled && activeId ? (
+            <TimelineDock sessionId={activeId} onOpen={openTimelineInSidebar} />
+          ) : null}
           {/* 任务清单贴在输入框上方（对齐 DSH）：模型用 Tasks API 维护的长期任务
               一眼能看到还剩什么，不必去聊天记录里翻 TaskCreate 卡片。 */}
-          {!newChat && <TaskPanel items={itemList} />}
+          {!newChat && !timelineEnabled && <TaskPanel items={itemList} />}
 
           <Composer
             disabled={disabled}

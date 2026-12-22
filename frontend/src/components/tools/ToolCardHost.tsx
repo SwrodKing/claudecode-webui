@@ -1,10 +1,12 @@
 import type { ToolItem } from "../../lib/model";
-import { IconAlert, IconChat, IconChecklist, IconClock, IconFile, IconFileText, IconGitBranch, IconGlobe, IconImage, IconMonitor, IconSearch, IconSend, IconStop, IconSubagent, IconTarget, IconTerminal, IconWrench } from "../common/Icons";
+import { IconAlert, IconChat, IconChecklist, IconClock, IconFile, IconFileText, IconGitBranch, IconGlobe, IconImage, IconMonitor, IconSearch, IconSend, IconStop, IconSubagent, IconTarget, IconTerminal, IconTimeline, IconWrench } from "../common/Icons";
 import { useT } from "../../lib/i18n";
 import { BROWSER_TOOL_PREFIX, BROWSER_TOOLS } from "../../lib/browserTools";
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from "../../lib/webTools";
 import { OFFICE_TOOLS, SCHEDULE_TOOLS } from "../../lib/officeTools";
 import { IMAGE_TOOLS } from "../../lib/imageTools";
+import { TIMELINE_TOOLS } from "../../lib/timeline";
+import { TimelineTaskBody, TimelineTaskCard, timelineTaskStatus, timelineTaskTitle } from "./TimelineCard";
 import { imageSummary } from "../../lib/imageTools";
 import { toolCallTitle, toolSummary } from "../../lib/tools";
 import { fileToolDiff } from "../../lib/diff";
@@ -326,6 +328,16 @@ for (const name of Object.values(IMAGE_TOOLS)) {
     Body: ImageBody,
   };
 }
+
+// 实验性时间线：timeline_tasks 用专属回执卡（进度前后变化 + 本次更新任务），
+// 其余三个工具走兜底卡片（已通过 mcpToolIcon / MCP_TOOL_LABELS 配好图标与中文名）。
+registry[TIMELINE_TOOLS.tasks] = {
+  icon: IconTimeline,
+  title: timelineTaskTitle,
+  status: timelineTaskStatus,
+  Card: TimelineTaskCard,
+  Body: TimelineTaskBody,
+};
 
 /**
  * 内置浏览器的十个工具：全名登记，共用同一张卡片。

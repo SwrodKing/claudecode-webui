@@ -385,15 +385,37 @@ var taskToolNames = []string{"TaskCreate", "TaskGet", "TaskList", "TaskUpdate"}
 // 任务清单工具（TaskCreate/TaskUpdate/...）每轮可能被改写十几次，落进审批面板就是
 // 十几张卡，用户会先放弃这个能力。它们只写 claude HOME 下的 tasks/*.json，
 // 不碰工作区内容，与「跳过权限」无关，所以随会话固定放行。
+//
+// 但开启时间线后装配层会把 Todo / Tasks 工具放进 deny（由时间线取代它们）：
+// 那时不能再把任务清单塞回 allow，否则 --allowedTools 与 --disallowedTools
+// 同时点名同一批工具，CLI 的优先级不明确；也不该再靠它们维护任务清单。
 func sessionToolRules(rules func() (allow, deny []string)) (allow, deny []string) {
 	if rules != nil {
 		allow, deny = rules()
 	}
+	blocked := taskToolsBlocked(deny)
 	// 复制一份再拼：rules() 交回来的切片可能有富余容量，直接 append 会写进它的底层数组。
 	out := make([]string, 0, len(allow)+len(taskToolNames))
 	out = append(out, allow...)
-	out = append(out, taskToolNames...)
+	if !blocked {
+		out = append(out, taskToolNames...)
+	}
 	return out, deny
+}
+
+// taskToolsBlocked 报告装配层是否要求禁掉内置任务清单工具。
+func taskToolsBlocked(deny []string) bool {
+	for _, name := range deny {
+		if name == "TodoWrite" {
+			return true
+		}
+		for _, task := range taskToolNames {
+			if name == task {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // SetToolRules 接上「本会话的工具规则」取值函数。
@@ -1102,7 +1124,11 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 	// Tasks API（TaskCreate / TaskUpdate / TaskList / TaskGet）：2.1.233 起对较新的模型
 	// 默认关闭，关着的时候工具根本不出现在 tools 里，模型没法维护任务清单。
 	// 这个变量只开能力、不改行为；旧版本不认识它，忽略即可。
-	env = append(env, "CLAUDE_CODE_ENABLE_TODO_TOOLS=1")
+	//
+	// 开启时间线时 denylist 已经挡掉 Todo / Tasks 工具，这里不再打开它们的开关。
+	if !taskToolsBlocked(denyTools) {
+		env = append(env, "CLAUDE_CODE_ENABLE_TODO_TOOLS=1")
+	}
 	// 这条会话的对话 id，给 `ccweb mcp-ccweb` 子进程认「当前对话」用：
 	// 自动化任务要支持「把当前对话当执行位置」，而模型调 schedule_create 时
 	// 只有它知道自己在哪条对话里。

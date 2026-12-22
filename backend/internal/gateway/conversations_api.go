@@ -18,6 +18,7 @@ import (
 	"ccweb/backend/internal/agent/session"
 	"ccweb/backend/internal/conversation"
 	"ccweb/backend/internal/history"
+	"ccweb/backend/internal/timeline"
 )
 
 // conversationEntry 是侧栏对话列表的一行：history（转录） + 应用元数据 + 实时会话。
@@ -770,6 +771,11 @@ func (s *Server) handleForkConversation(w http.ResponseWriter, r *http.Request) 
 	// 记下来源：转录里查不到这层关系（复制的 jsonl 与普通转录同构），不记就永久丢了。
 	// 原对话后来被归档 / 删除 / `/clear` 换 id 都不影响这个字符串本身——它只是展示用的。
 	_ = s.d.Conversations.SetForkedFrom(info.ID, req.ID)
+	// 时间线任务树跟着分叉：DSH 的分叉会保留分叉点的计划，重开新对话时
+	// 右侧栏还能看到原来的任务树与进度。
+	if err := timeline.Copy(s.d.Cfg.DataDir, req.ID, info.ID); err != nil {
+		s.log.Printf("复制对话 %s 的时间线数据到 %s 失败: %v", req.ID, info.ID, err)
+	}
 	if title != "" {
 		_ = s.d.Conversations.Rename(info.ID, title)
 	}
@@ -1147,8 +1153,11 @@ func (s *Server) handleDeleteConversation(w http.ResponseWriter, r *http.Request
 		writeErr(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	// 对话删了，落盘的轮末改动基线也一起删（不然数据目录里留下无主文件）。
+	// 对话删了，落盘的轮末改动基线与时间线数据也一起删（不然数据目录里留下无主文件）。
 	s.dropTurnGit(id)
+	if err := timeline.Remove(s.d.Cfg.DataDir, id); err != nil {
+		s.log.Printf("删除对话 %s 的时间线数据失败: %v", id, err)
+	}
 	// 列表里那一行必须立刻消失（别的设备不知道用户刚删了它）。
 	s.BroadcastConversationsChanged()
 	writeJSON(w, map[string]any{"ok": true})

@@ -95,6 +95,10 @@ interface SidebarState {
     target: { toolUseId: string; itemId: string; path: string },
   ) => void;
   consumeOpenEditDiff: () => void;
+  /** 打开右侧栏的「时间线」标签（工具卡片 / 输入框进度条点开）。 */
+  openTimelineRequest: { seq: number } | null;
+  requestOpenTimeline: () => void;
+  consumeOpenTimeline: () => void;
   /**
    * 标记这条请求已经处理过（清空 `openRequest`）。
    *
@@ -137,6 +141,8 @@ let openUrlSeq = 0;
 let openReviewSeq = 0;
 /** 编辑改动打开的序号源：同上，独立计数。 */
 let openEditDiffSeq = 0;
+/** 时间线标签打开的序号源：同上，独立计数。 */
+let openTimelineSeq = 0;
 /** 切 cwd 时递增；迟到的响应发现 epoch 变了就直接丢弃。 */
 let epoch = 0;
 /** 刷新/隐藏开关时递增；只用于丢弃过期的目录树响应。 */
@@ -156,6 +162,7 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   openUrlRequest: null,
   openReviewRequest: null,
   openEditDiffRequest: null,
+  openTimelineRequest: null,
 
   setCwd: async (cwd) => {
     /**
@@ -336,6 +343,16 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   consumeOpenEditDiff: () => {
     if (get().openEditDiffRequest === null) return;
     set({ openEditDiffRequest: null });
+  },
+
+  requestOpenTimeline: () => {
+    openTimelineSeq += 1;
+    set({ openTimelineRequest: { seq: openTimelineSeq } });
+  },
+
+  consumeOpenTimeline: () => {
+    if (get().openTimelineRequest === null) return;
+    set({ openTimelineRequest: null });
   },
 
   requestOpenUrl: (url) => {

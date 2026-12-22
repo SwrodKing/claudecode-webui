@@ -16,7 +16,9 @@ import (
 
 // handleGetSettings 返回脱敏后的配置（密钥不回传）。
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, s.d.Settings.Public())
+	pub := s.d.Settings.Public()
+	pub.TimelineActive = s.timelineActive()
+	writeJSON(w, pub)
 }
 
 // applySettings 是所有设置写路径的共用入口：`Settings.Apply` + 按需广播。
@@ -33,6 +35,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 // 推送里再抄一份就是两份会漂移的掩码规则。
 func (s *Server) applySettings(p settings.Patch) (settings.Public, error) {
 	before := s.d.Settings.Public()
+	before.TimelineActive = s.timelineActive()
 	pub, err := s.d.Settings.Apply(p)
 	if err != nil {
 		return pub, err
@@ -74,6 +77,13 @@ func (s *Server) applySettings(p settings.Patch) (settings.Public, error) {
 			s.log.Printf("同步内置生图 MCP 失败: %v", err)
 		}
 	}
+	// 时间线开关变了就同步 MCP 注册状态：开启才写进 claude 配置，关闭就摘掉。
+	if p.TimelineEnabled != nil && s.d.Mcp != nil {
+		if err := s.EnsureTimelineMCP(); err != nil {
+			s.log.Printf("同步内置时间线 MCP 失败: %v", err)
+		}
+	}
+	pub.TimelineActive = s.timelineActive()
 	if !reflect.DeepEqual(before, pub) {
 		s.BroadcastSettingsChanged()
 	}

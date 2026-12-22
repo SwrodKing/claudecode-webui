@@ -192,6 +192,8 @@ export function normalizeSettings(s: PublicSettings | null): PublicSettings | nu
     }),
     selected: s.selected ?? { provider: "", model: "" },
     image_gen: s.image_gen ?? { provider: "", model: "" },
+    timeline_enabled: s.timeline_enabled ?? false,
+    timeline_active: s.timeline_active ?? false,
   };
 }
 

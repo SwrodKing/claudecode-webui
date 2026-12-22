@@ -60,6 +60,9 @@ vi.mock("./TracePanel", () => ({
     </div>
   ),
 }));
+vi.mock("../timeline/TimelinePanel", () => ({
+  TimelinePanel: () => <div>TIMELINE PANEL</div>,
+}));
 
 beforeEach(() => {
   localStorage.clear();
@@ -1643,5 +1646,63 @@ describe("右侧栏引用文本后按视口/全屏状态收起", () => {
     const { onClose } = setup();
     act(() => captured.fileTabQuoted?.());
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("RightSidebar 时间线入口", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useAppStore.setState({
+      activeId: "sess-1",
+      subagentView: null,
+      settings: { timeline_enabled: true, timeline_active: true } as never,
+    });
+  });
+
+  it("开启时间线时开始页出现入口并打开面板", () => {
+    setup();
+    fireEvent.click(screen.getByText("时间线").closest("button")!);
+    expect(screen.getByText("TIMELINE PANEL")).toBeInTheDocument();
+  });
+
+  it("关闭时间线时开始页不显示入口", () => {
+    useAppStore.setState({ settings: { timeline_enabled: false, timeline_active: false } as never });
+    setup();
+    expect(screen.queryByText("时间线")).toBeNull();
+  });
+
+  it("工具卡片 / 进度条请求打开时间线标签", async () => {
+    setup();
+    act(() => useSidebarStore.getState().requestOpenTimeline());
+    await waitFor(() => expect(screen.getByText("TIMELINE PANEL")).toBeInTheDocument());
+  });
+
+  it("关闭开关后把已保存的时间线标签也移除", async () => {
+    saveRightTabs(rightTabsScope("/w", "sess-1"), {
+      cwd: "/w",
+      tabs: [{ id: "timeline-a", kind: "timeline", label: "时间线", pane: "a" }],
+      activeA: "timeline-a",
+      activeB: "",
+      split: false,
+    });
+    useAppStore.setState({ settings: { timeline_enabled: false, timeline_active: false } as never });
+    setup();
+    await waitFor(() => expect(screen.queryByText("TIMELINE PANEL")).toBeNull());
+    expect(screen.queryByText("时间线")).toBeNull();
+  });
+
+  it("关闭开关后切到另一条对话也不会恢复出时间线标签", async () => {
+    saveRightTabs(rightTabsScope("/w", "sess-2"), {
+      cwd: "/w",
+      tabs: [{ id: "timeline-a", kind: "timeline", label: "时间线", pane: "a" }],
+      activeA: "timeline-a",
+      activeB: "",
+      split: false,
+    });
+    useAppStore.setState({ settings: { timeline_enabled: false, timeline_active: false } as never });
+    setup();
+    act(() => useAppStore.setState({ activeId: "sess-2" }));
+    await waitFor(() => expect(screen.queryByText("TIMELINE PANEL")).toBeNull());
+    expect(screen.queryByRole("button", { name: "关闭 时间线" })).toBeNull();
   });
 });

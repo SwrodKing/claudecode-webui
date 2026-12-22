@@ -213,7 +213,21 @@ export function McpSettings({
               >
                 {probing === key ? t("探测中…", "Probing…") : t("探测", "Probe")}
               </Button>
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void setEnabled(srv.scope, srv.name, srv.disabled)}>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() =>
+                  void (async () => {
+                    if (!(await setEnabled(srv.scope, srv.name, srv.disabled))) return;
+                    // 内置时间线被停用/启用时，实际生效状态变了：重拉设置，
+                    // 让右侧栏入口与输入框任务面板跟着切换。
+                    if (srv.scope === "user" && srv.name === "ccweb-timeline") {
+                      void useAppStore.getState().loadSettings();
+                    }
+                  })()
+                }
+              >
                 {srv.disabled ? t("启用", "Enable") : t("停用", "Disable")}
               </Button>
               {/* 内置服务（ccweb 自己那条 `ccweb`）只留探测与启停：配置由后端每次启动

@@ -581,11 +581,71 @@ export interface ImageGenSelection {
 }
 
 /** 后端 /api/settings 的脱敏视图（密钥永不回传）。 */
+export interface TimelineParts {
+  done: number;
+  active: number;
+  pending: number;
+  blocked: number;
+}
+
+export type TimelineStatus = "pending" | "active" | "paused" | "blocked" | "done" | "retired";
+
+export interface TimelineTask {
+  id: string;
+  parent?: string | null;
+  title: string;
+  description?: string;
+  status: TimelineStatus;
+  done: [number, number];
+  weight: number;
+  note?: string;
+  details?: string;
+  progress: number;
+  parts: TimelineParts;
+  group?: boolean;
+  updated_at?: number;
+}
+
+export interface TimelineCounts {
+  total: number;
+  done: number;
+  active: number;
+  pending: number;
+  blocked: number;
+  paused: number;
+}
+
+export interface TimelineTree {
+  id: string;
+  title: string;
+  description?: string;
+  tasks: TimelineTask[];
+  progress: number;
+  status: TimelineStatus;
+  parts: TimelineParts;
+  counts: TimelineCounts;
+  created_at: number;
+  last_task_update?: number;
+}
+
+/** GET /api/timeline 的响应。 */
+export interface TimelineResponse {
+  enabled: boolean;
+  conversation_id: string;
+  trees: TimelineTree[];
+  active_tree_id?: string;
+  updated_at?: number;
+}
+
 export interface PublicSettings {
   providers: PublicProvider[];
   selected: Selection;
   /** 内置生图选中的模型；缺省 / 空值表示默认停用。 */
   image_gen?: ImageGenSelection;
+  /** 实验性时间线开关（默认关闭）。 */
+  timeline_enabled?: boolean;
+  /** 实际生效的时间线状态（开关开启且内置 MCP 服务未被停用）。 */
+  timeline_active?: boolean;
   /**
    * **沙箱开着时**新建会话的默认权限档位（后端已解析成确定值：存过的优先，否则
    * 那一套的内置默认 `workspaceEdit`）。

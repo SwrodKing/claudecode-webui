@@ -383,6 +383,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/session/turn-changes", s.authed(s.handleSessionTurnChanges))
 	// 轮末改动卡的逐文件对比：轮初 ↔ 轮末内容（见 turn_diff.go）。
 	s.mux.HandleFunc("GET /api/session/turn-diff", s.authed(s.handleSessionTurnDiff))
+	s.mux.HandleFunc("GET /api/timeline", s.authed(s.handleGetTimeline))
 	s.mux.HandleFunc("GET /api/conversations", s.authed(s.handleListConversations))
 	s.mux.HandleFunc("PATCH /api/conversations", s.authed(s.handlePatchConversation))
 	s.mux.HandleFunc("DELETE /api/conversations", s.authed(s.handleDeleteConversation))

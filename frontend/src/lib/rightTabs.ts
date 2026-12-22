@@ -23,7 +23,7 @@
 
 import { browserTabLabel, normalizeBrowserUrl } from "./browserUrl";
 
-export type RightTabKind = "files" | "git" | "terminal" | "subagent" | "trace" | "file" | "browser" | "review" | "edit";
+export type RightTabKind = "files" | "git" | "terminal" | "subagent" | "trace" | "file" | "browser" | "review" | "edit" | "timeline";
 /** 分栏后的两栏；不分栏时所有标签都算在 `a` 栏。 */
 export type RightPane = "a" | "b";
 
@@ -110,7 +110,7 @@ const STORAGE_PREFIX = "ccweb-right-tabs:";
 export const MAX_TERMINALS = 8;
 /** 存档本身的份数上限（只防一份被写坏的存档把界面撑爆）。 */
 const MAX_TABS = 32;
-const KINDS: readonly RightTabKind[] = ["files", "git", "terminal", "subagent", "trace", "file", "browser", "review", "edit"];
+const KINDS: readonly RightTabKind[] = ["files", "git", "terminal", "subagent", "trace", "file", "browser", "review", "edit", "timeline"];
 const TERM_ID = /^term-(\d{1,4})$/;
 const FILE_ID = /^file-(\d{1,4})$/;
 

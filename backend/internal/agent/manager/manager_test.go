@@ -524,3 +524,28 @@ func TestNormalizePermissionModeKeepsProjectModes(t *testing.T) {
 		}
 	}
 }
+
+// 开启时间线时装配层会 deny Todo / Tasks 工具：此时不能再把任务清单塞回
+// --allowedTools，否则同一批工具同时出现在允许与禁用列表里。
+func TestSessionToolRulesTimelineDropsTaskTools(t *testing.T) {
+	allow, deny := sessionToolRules(func() ([]string, []string) {
+		return []string{"mcp__ccweb-timeline__timeline_tasks"}, []string{"TodoWrite", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate"}
+	})
+	if !slices.Contains(allow, "mcp__ccweb-timeline__timeline_tasks") {
+		t.Fatalf("时间线工具应在放行列表里: %v", allow)
+	}
+	for _, name := range taskToolNames {
+		if slices.Contains(allow, name) {
+			t.Fatalf("时间线开启时不应放行内置任务工具 %s: %v", name, allow)
+		}
+	}
+	if len(deny) != 5 {
+		t.Fatalf("禁用列表应原样带出: %v", deny)
+	}
+	if !taskToolsBlocked(deny) {
+		t.Fatal("taskToolsBlocked 应认出 TodoWrite")
+	}
+	if taskToolsBlocked([]string{"WebSearch"}) {
+		t.Fatal("只有 WebSearch 时不应视为任务工具被禁用")
+	}
+}
