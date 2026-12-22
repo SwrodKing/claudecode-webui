@@ -113,7 +113,7 @@ import { clearAskProgress } from "../lib/askDrafts";
 import { normalizeSessionMode, sessionModePref, type SessionMode } from "../lib/sessionMode";
 import { dropKey, moveKey, purgeSessionBuckets, type SessionBuckets } from "../lib/sessionBuckets";
 import { adoptDraftRightTabsScope, dropRightTabsScope, rekeyRightTabsScope } from "../lib/rightTabs";
-import { dropTimelineEntry, rekeyTimelineEntry } from "./useTimelineStore";
+import { dropTimelineEntry, rekeyTimelineEntry, useTimelineStore } from "./useTimelineStore";
 import {
   __resetLiveState,
   forgetLocalWork,
@@ -203,6 +203,8 @@ export interface SettingsPatch {
   image_gen?: { provider: string; model: string };
   /** 实验性时间线开关（默认关闭）。 */
   timeline_enabled?: boolean;
+  /** 时间线定时报告开关（默认关闭）。 */
+  timeline_reports_enabled?: boolean;
   /** **沙箱开着时**新建会话的默认权限档位（设置页那一行）。 */
   permission_mode?: string;
   /** **沙箱关着时**新建会话的默认权限档位（两份各存各的，切开关不互相覆盖）。 */
@@ -5509,6 +5511,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
         void get().connect(to);
         // 侧栏列表里那条对话的 id 已经变了，重拉一次拿到新 id 与标题。
         void get().refreshConversations();
+        return;
+      }
+      case "timeline.changed": {
+        if (sid) void useTimelineStore.getState().load(sid);
         return;
       }
       case "session.ready": {

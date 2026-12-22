@@ -84,14 +84,15 @@ func TestPutSettingsSyncsTimelineMCP(t *testing.T) {
 
 func TestTimelineToolRules(t *testing.T) {
 	allow, deny := TimelineToolRules()
-	if len(allow) != 4 {
-		t.Fatalf("应放行四个时间线工具: %v", allow)
+	if len(allow) != 5 {
+		t.Fatalf("应放行五个时间线工具: %v", allow)
 	}
 	wantAllow := map[string]bool{
 		"mcp__ccweb-timeline__timeline_tree":  true,
 		"mcp__ccweb-timeline__timeline_tasks": true,
 		"mcp__ccweb-timeline__timeline_pull":  true,
 		"mcp__ccweb-timeline__timeline_read":  true,
+		"mcp__ccweb-timeline__timeline_reply": true,
 	}
 	for _, name := range allow {
 		if !wantAllow[name] {
@@ -113,7 +114,7 @@ func TestTimelineToolRules(t *testing.T) {
 	// 服务真的在用户级配置里才生效；停用暂存 / 项目级同名服务不算。
 	user := []mcp.Server{{Name: TimelineMCPServer, Scope: mcp.ScopeUser}}
 	allow, deny = SessionToolRules(user)
-	if len(allow) != 4 || len(deny) < 4 {
+	if len(allow) != 5 || len(deny) < 4 {
 		t.Fatalf("SessionToolRules = %v / %v", allow, deny)
 	}
 	for _, srv := range []mcp.Server{

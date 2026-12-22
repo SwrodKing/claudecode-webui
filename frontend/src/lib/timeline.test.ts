@@ -9,10 +9,12 @@ import {
   parseTimelineToolResult,
   parseTimelineTreeResult,
   timelineInputText,
+  timelinePromptContent,
   timelineReceiptOf,
   timelineStatusLabel,
   timelineToolSignal,
 } from "./timeline";
+import { appendPromptEcho } from "./normalize";
 import type { TimelineTask } from "../transport/types";
 
 function task(over: Partial<TimelineTask> & Pick<TimelineTask, "id" | "title">): TimelineTask {
@@ -227,5 +229,33 @@ describe("timelineInputText", () => {
     expect(timelineInputText({ action: " start ", title: 1 }, "action")).toBe("start");
     expect(timelineInputText({ action: "start" }, "title")).toBe("");
     expect(timelineInputText(null, "action")).toBe("");
+  });
+});
+
+describe("timelinePromptContent", () => {
+  it("只摘出时间线讨论 / 控制请求里的「内容」", () => {
+    const prompt = [
+      "时间线 · 用户留言",
+      "目标：任务「检查变更」（a）· 计划「发布评审」（tree-1）",
+      "回复引用：note-1",
+      "请求：继续",
+      "内容：继续所选范围内的任务，保留进度。",
+      "请在安全节点处理这条用户留言：需要修改任务树时用 timeline_tasks。",
+    ].join("\n");
+    expect(timelinePromptContent(prompt)).toBe("继续所选范围内的任务，保留进度。");
+    expect(timelinePromptContent("普通用户消息")).toBeNull();
+  });
+
+  it("内容可以跨多行，且不把尾部处理指引算进去", () => {
+    const prompt = "时间线 · 用户留言\n目标：计划\n回复引用：note-2\n内容：第一行\n第二行\n请在安全节点处理这条用户留言：请回复";
+    expect(timelinePromptContent(prompt)).toBe("第一行\n第二行");
+  });
+
+  it("applied via normalize: prompt echo only shows the content", () => {
+    const prompt = "时间线 · 用户留言\n目标：计划\n回复引用：note-3\n内容：这里为什么要改？\n请在安全节点处理这条用户留言：请回复";
+    const items = appendPromptEcho([], { text: prompt, interjected: true });
+    expect(items).toHaveLength(1);
+    expect(items[0].kind === "user" ? items[0].text : "").toBe("这里为什么要改？");
+    expect(items[0].kind === "user" ? items[0].interjected : false).toBe(true);
   });
 });

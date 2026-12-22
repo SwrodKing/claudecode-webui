@@ -7,6 +7,7 @@ import {
   formatTimelineWeight,
   parseTimelinePullResult,
   parseTimelineReadResult,
+  parseTimelineReplyResult,
   parseTimelineTreeResult,
   timelineInputText,
   timelineReceiptOf,
@@ -605,6 +606,101 @@ export function TimelineTaskCard({ item }: { item: ToolItem }) {
       titleHint={item.name}
     >
       <TimelineTaskBody item={item} />
+    </ToolShell>
+  );
+}
+
+/* ------------------------------------------------------- timeline_reply */
+
+export function timelineReplyTitle(item: ToolItem, t: T): string {
+  return toolLabel(item.name, t);
+}
+
+export function timelineReplyStatus(item: ToolItem, t: T): ToolStatus {
+  const pending = runningOrFailed(item, t, "回复中…", "Replying…");
+  if (pending) return pending;
+  const parsed = parseTimelineReplyResult(item.result);
+  if (parsed?.planState) {
+    return { label: t("已回复", "Replied"), className: "bg-panel-strong text-muted", tone: "ok" };
+  }
+  return { label: t("已保存", "Saved"), className: "bg-panel-strong text-muted", tone: "ok" };
+}
+
+function replyPlanStateLabel(state: string, t: T): string {
+  switch (state) {
+    case "applied":
+      return t("计划已更新", "Plan updated");
+    case "completed":
+      return t("任务已完成", "Task completed");
+    case "answered":
+      return t("已回复，状态未变", "Replied, unchanged");
+    case "superseded":
+      return t("已被新请求替代", "Superseded");
+    case "unavailable":
+      return t("任务已不在计划中", "Task unavailable");
+    default:
+      return t("等待确认", "Awaiting confirmation");
+  }
+}
+
+export function TimelineReplyBody({ item }: { item: ToolItem }) {
+  const t = useT();
+  const parsed = parseTimelineReplyResult(item.result);
+  const id = timelineInputText(item.input, "id") || parsed?.annotation || "";
+  const text = timelineInputText(item.input, "text");
+  if (item.result !== undefined && (!parsed || item.isError)) {
+    return (
+      <div className="space-y-2 px-3 py-2.5">
+        <TimelineParams item={item} />
+        <ToolResultBlock item={item} text={item.result} />
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-2 px-3 py-2.5">
+      <div className={`${PANEL_BOX} space-y-1.5 px-3 py-2`}>
+        <div className="flex min-w-0 items-center gap-2 chat-caption text-faint">
+          <span className="shrink-0">{t("回复引用", "Reply ref")}</span>
+          <span className="min-w-0 flex-1 truncate font-mono text-muted" title={id}>
+            {id || "—"}
+          </span>
+          {parsed ? (
+            <span className="shrink-0 rounded bg-panel-strong px-1.5 py-0.5 text-muted">
+              {parsed.planState
+                ? replyPlanStateLabel(parsed.planState, t)
+                : t("已保存", "Saved")}
+            </span>
+          ) : (
+            <span className="shrink-0 text-muted">{t("保存中…", "Saving…")}</span>
+          )}
+        </div>
+        {text ? (
+          <p className="chat-secondary leading-relaxed text-ink [overflow-wrap:anywhere]">{text}</p>
+        ) : null}
+      </div>
+      {parsed?.planState ? (
+        <p className="px-1 chat-caption text-faint">
+          {t(
+            "回复已保存；暂停 / 继续请求的状态由任务树更新自动推导。",
+            "The reply is saved; pause/resume state is derived from the task tree.",
+          )}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+export function TimelineReplyCard({ item }: { item: ToolItem }) {
+  const t = useT();
+  return (
+    <ToolShell
+      item={item}
+      icon={<IconTimeline size={14} />}
+      title={timelineReplyTitle(item, t)}
+      status={timelineReplyStatus(item, t)}
+      titleHint={item.name}
+    >
+      <TimelineReplyBody item={item} />
     </ToolShell>
   );
 }

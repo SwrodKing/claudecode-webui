@@ -234,6 +234,12 @@ type Server struct {
 	titleMu   sync.Mutex
 	titleJobs map[string]*titleJob
 
+	// 时间线报告：会话活动只活在内存里，报告落盘在 timeline/reports 文件；
+	// busy 防止同一对话的定时扫描重复生成。
+	timelineReportMu   sync.Mutex
+	timelineActivity   map[string]*timelineActivity
+	timelineReportBusy map[string]bool
+
 	// botTurnEndMu/botTurnEnds 是「会话一轮正常结束」的旁路监听。
 	// 装配层把 bot.Supervisor 的轮末回复挂上来（见 OnBotTurnEnd / finishPendingTurn）。
 	botTurnEndMu sync.Mutex
@@ -275,17 +281,19 @@ func New(d Deps, logger *log.Logger) *Server {
 		logger = log.New(os.Stdout, "[ccweb] ", log.LstdFlags)
 	}
 	s := &Server{
-		d:                d,
-		mux:              http.NewServeMux(),
-		log:              logger,
-		termSlots:        make(chan struct{}, maxTerminals),
-		loginSem:         make(chan struct{}, maxConcurrentLoginChecks),
-		logins:           authz.NewLoginLimiter(0, 0, 0),
-		pendingTurns:     make(map[string]pendingTurn),
-		turnGit:          make(map[string]*turnGitEntry),
-		transcriptProbes: make(map[string]bool),
-		decodeStats:      make(map[string]*decodeTracker),
-		usageStates:      make(map[string]*usageTracker),
+		d:                  d,
+		mux:                http.NewServeMux(),
+		log:                logger,
+		termSlots:          make(chan struct{}, maxTerminals),
+		loginSem:           make(chan struct{}, maxConcurrentLoginChecks),
+		logins:             authz.NewLoginLimiter(0, 0, 0),
+		pendingTurns:       make(map[string]pendingTurn),
+		turnGit:            make(map[string]*turnGitEntry),
+		transcriptProbes:   make(map[string]bool),
+		decodeStats:        make(map[string]*decodeTracker),
+		usageStates:        make(map[string]*usageTracker),
+		timelineActivity:   make(map[string]*timelineActivity),
+		timelineReportBusy: make(map[string]bool),
 	}
 	// TCP 访问密码存在设置里、可运行期修改，所以把取值函数接到 Guard 上，
 	// 而不是启动时快照一份。unix socket 通道本来就不校验它。
@@ -384,6 +392,10 @@ func (s *Server) routes() {
 	// 轮末改动卡的逐文件对比：轮初 ↔ 轮末内容（见 turn_diff.go）。
 	s.mux.HandleFunc("GET /api/session/turn-diff", s.authed(s.handleSessionTurnDiff))
 	s.mux.HandleFunc("GET /api/timeline", s.authed(s.handleGetTimeline))
+	s.mux.HandleFunc("POST /api/timeline/priority", s.authed(s.handleTimelinePriority))
+	s.mux.HandleFunc("POST /api/timeline/annotate", s.authed(s.handleTimelineAnnotate))
+	s.mux.HandleFunc("POST /api/timeline/control", s.authed(s.handleTimelineControl))
+	s.mux.HandleFunc("GET /api/timeline/reports", s.authed(s.handleGetTimelineReports))
 	s.mux.HandleFunc("GET /api/conversations", s.authed(s.handleListConversations))
 	s.mux.HandleFunc("PATCH /api/conversations", s.authed(s.handlePatchConversation))
 	s.mux.HandleFunc("DELETE /api/conversations", s.authed(s.handleDeleteConversation))

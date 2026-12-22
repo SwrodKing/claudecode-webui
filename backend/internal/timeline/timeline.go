@@ -36,6 +36,10 @@ const (
 	MaxDescLen    = 320
 	MaxNoteLen    = 400
 	MaxDetailsLen = 4000
+	// MaxHistory 是单个任务保留的修订条数上限（超出裁掉最旧的）。
+	MaxHistory = 50
+	// MaxAnnotations 是一个对话保留的讨论 / 请求条数上限。
+	MaxAnnotations = 512
 )
 
 // Status 是任务状态。分组任务的状态由子任务派生，不直接写入。
@@ -70,7 +74,26 @@ type Task struct {
 	Weight      float64    `json:"weight"`
 	Note        string     `json:"note,omitempty"`
 	Details     string     `json:"details,omitempty"`
-	UpdatedAt   int64      `json:"updated_at,omitempty"`
+	// Priority 是用户设置的优先级（P0–P3；nil 表示未设置，继承父任务）。
+	Priority *string `json:"priority,omitempty"`
+	// History 是任务语义变更的修订记录（最多 MaxHistory 条）。
+	History   []Revision `json:"history,omitempty"`
+	UpdatedAt int64      `json:"updated_at,omitempty"`
+}
+
+// Revision 是一条任务修订快照（时间、语义字段、进度前后值）。
+type Revision struct {
+	At               int64      `json:"at"`
+	Title            string     `json:"title,omitempty"`
+	Description      string     `json:"description,omitempty"`
+	Status           Status     `json:"status"`
+	Done             [2]float64 `json:"done"`
+	Weight           float64    `json:"weight"`
+	Note             string     `json:"note,omitempty"`
+	DetailsPreview   string     `json:"details_preview,omitempty"`
+	Priority         *string    `json:"priority,omitempty"`
+	Progress         float64    `json:"progress"`
+	PreviousProgress *float64   `json:"previous_progress,omitempty"`
 }
 
 // Tree 是一棵任务树。
@@ -85,10 +108,11 @@ type Tree struct {
 
 // State 是一个对话的全部任务树（落盘文件的内容）。
 type State struct {
-	Version      int    `json:"version"`
-	Trees        []Tree `json:"trees"`
-	ActiveTreeID string `json:"active_tree_id,omitempty"`
-	UpdatedAt    int64  `json:"updated_at,omitempty"`
+	Version      int          `json:"version"`
+	Trees        []Tree       `json:"trees"`
+	Annotations  []Annotation `json:"annotations,omitempty"`
+	ActiveTreeID string       `json:"active_tree_id,omitempty"`
+	UpdatedAt    int64        `json:"updated_at,omitempty"`
 }
 
 // Parts 是分段进度条的四段占比，总和为 1（无任务时为 0）。
@@ -108,19 +132,22 @@ type Measure struct {
 
 // TaskView 是给界面与模型看的任务（含派生进度）。
 type TaskView struct {
-	ID          string     `json:"id"`
-	Parent      *string    `json:"parent,omitempty"`
-	Title       string     `json:"title"`
-	Description string     `json:"description,omitempty"`
-	Status      Status     `json:"status"`
-	Done        [2]float64 `json:"done"`
-	Weight      float64    `json:"weight"`
-	Note        string     `json:"note,omitempty"`
-	Details     string     `json:"details,omitempty"`
-	Progress    float64    `json:"progress"`
-	Parts       Parts      `json:"parts"`
-	Group       bool       `json:"group,omitempty"`
-	UpdatedAt   int64      `json:"updated_at,omitempty"`
+	ID                string     `json:"id"`
+	Parent            *string    `json:"parent,omitempty"`
+	Title             string     `json:"title"`
+	Description       string     `json:"description,omitempty"`
+	Status            Status     `json:"status"`
+	Done              [2]float64 `json:"done"`
+	Weight            float64    `json:"weight"`
+	Note              string     `json:"note,omitempty"`
+	Details           string     `json:"details,omitempty"`
+	Priority          *string    `json:"priority,omitempty"`
+	EffectivePriority string     `json:"effective_priority,omitempty"`
+	History           []Revision `json:"history,omitempty"`
+	Progress          float64    `json:"progress"`
+	Parts             Parts      `json:"parts"`
+	Group             bool       `json:"group,omitempty"`
+	UpdatedAt         int64      `json:"updated_at,omitempty"`
 }
 
 // TreeCounts 是叶任务按状态计数（不含 retired）。
@@ -158,9 +185,10 @@ type TreeSummary struct {
 
 // View 是一个对话的时间线视图（接口返回与工具读取共用）。
 type View struct {
-	Trees        []TreeView `json:"trees"`
-	ActiveTreeID string     `json:"active_tree_id,omitempty"`
-	UpdatedAt    int64      `json:"updated_at,omitempty"`
+	Trees        []TreeView   `json:"trees"`
+	Annotations  []Annotation `json:"annotations,omitempty"`
+	ActiveTreeID string       `json:"active_tree_id,omitempty"`
+	UpdatedAt    int64        `json:"updated_at,omitempty"`
 }
 
 // ReceiptTask 是一次任务更新里被改动的单条任务。
@@ -309,6 +337,23 @@ func cloneTasks(tasks []Task) []Task {
 		if tasks[i].Parent != nil {
 			parent := *tasks[i].Parent
 			out[i].Parent = &parent
+		}
+		if tasks[i].Priority != nil {
+			prio := *tasks[i].Priority
+			out[i].Priority = &prio
+		}
+		if len(tasks[i].History) > 0 {
+			out[i].History = append([]Revision(nil), tasks[i].History...)
+			for j := range out[i].History {
+				if out[i].History[j].Priority != nil {
+					prio := *out[i].History[j].Priority
+					out[i].History[j].Priority = &prio
+				}
+				if out[i].History[j].PreviousProgress != nil {
+					prev := *out[i].History[j].PreviousProgress
+					out[i].History[j].PreviousProgress = &prev
+				}
+			}
 		}
 	}
 	return out
@@ -890,6 +935,8 @@ func ApplyTaskPatches(state *State, treeID string, patches []TaskPatch, now int6
 			tasks[i].Done = [2]float64{0, 1}
 		}
 	}
+	// 记录每条任务的语义变更修订（包含分组随子任务派生的进度变化）。
+	tasks = recordTaskHistory(before, tasks, now)
 
 	changes := make([]ReceiptTask, 0, len(patchedIDs))
 	for _, id := range patchedIDs {
@@ -938,6 +985,7 @@ func ApplyTaskPatches(state *State, treeID string, patches []TaskPatch, now int6
 	tree.LastTaskUpdate = now
 	state.ActiveTreeID = tree.ID
 	state.UpdatedAt = now
+	ReconcileControls(state, now)
 
 	var receipt *Receipt
 	if len(changes) > 0 {
@@ -967,9 +1015,80 @@ func sameParent(a, b *string) bool {
 	return *a == *b
 }
 
+func taskRevisionOf(task Task, measure Measure) Revision {
+	details := task.Details
+	if len([]rune(details)) > 400 {
+		details = string([]rune(details)[:400])
+	}
+	var priority *string
+	if task.Priority != nil {
+		value := *task.Priority
+		priority = &value
+	}
+	return Revision{
+		Title:          task.Title,
+		Description:    task.Description,
+		Status:         measure.Status,
+		Done:           task.Done,
+		Weight:         task.Weight,
+		Note:           task.Note,
+		DetailsPreview: details,
+		Priority:       priority,
+		Progress:       measure.Progress,
+	}
+}
+
+func sameRevision(a, b Revision) bool {
+	if a.Title != b.Title || a.Description != b.Description || a.Status != b.Status ||
+		a.Done != b.Done || a.Weight != b.Weight || a.Note != b.Note ||
+		a.DetailsPreview != b.DetailsPreview || !sameParent(a.Priority, b.Priority) {
+		return false
+	}
+	return true
+}
+
+func measureOf(task Task, measures map[string]Measure) Measure {
+	if m, ok := measures[task.ID]; ok {
+		return m
+	}
+	if task.Status == StatusRetired {
+		return Measure{Status: StatusRetired}
+	}
+	return leafMeasure(task)
+}
+
+// recordTaskHistory 对比前后任务树，为发生语义变化的任务追加一条修订记录。
+func recordTaskHistory(before, after []Task, at int64) []Task {
+	beforeByID := statusMap(before)
+	beforeMeasures, _ := measureAll(before)
+	afterMeasures, _ := measureAll(after)
+	out := cloneTasks(after)
+	for i := range out {
+		task := &out[i]
+		current := taskRevisionOf(*task, measureOf(*task, afterMeasures))
+		old, existed := beforeByID[task.ID]
+		if existed {
+			prior := taskRevisionOf(old, measureOf(old, beforeMeasures))
+			if sameRevision(current, prior) {
+				continue
+			}
+			previous := prior.Progress
+			current.PreviousProgress = &previous
+		}
+		current.At = at
+		history := append(append([]Revision(nil), task.History...), current)
+		if len(history) > MaxHistory {
+			history = history[len(history)-MaxHistory:]
+		}
+		task.History = history
+	}
+	return out
+}
+
 // BuildTreeView 把一棵树转成界面/模型视图。
 func BuildTreeView(tree Tree) TreeView {
 	measures, root := measureAll(tree.Tasks)
+	priorities := PrioritiesOf(tree.Tasks)
 	children := make(map[string]bool)
 	for _, task := range tree.Tasks {
 		if task.Status == StatusRetired {
@@ -1005,20 +1124,27 @@ func BuildTreeView(tree Tree) TreeView {
 				counts.Pending++
 			}
 		}
+		history := task.History
+		if len(history) > 20 {
+			history = history[len(history)-20:]
+		}
 		views = append(views, TaskView{
-			ID:          task.ID,
-			Parent:      task.Parent,
-			Title:       task.Title,
-			Description: task.Description,
-			Status:      measure.Status,
-			Done:        task.Done,
-			Weight:      task.Weight,
-			Note:        task.Note,
-			Details:     task.Details,
-			Progress:    measure.Progress,
-			Parts:       measure.Parts,
-			Group:       group,
-			UpdatedAt:   task.UpdatedAt,
+			ID:                task.ID,
+			Parent:            task.Parent,
+			Title:             task.Title,
+			Description:       task.Description,
+			Status:            measure.Status,
+			Done:              task.Done,
+			Weight:            task.Weight,
+			Note:              task.Note,
+			Details:           task.Details,
+			Priority:          task.Priority,
+			EffectivePriority: priorities[task.ID],
+			History:           append([]Revision(nil), history...),
+			Progress:          measure.Progress,
+			Parts:             measure.Parts,
+			Group:             group,
+			UpdatedAt:         task.UpdatedAt,
 		})
 	}
 	status := root.Status
@@ -1047,7 +1173,44 @@ func BuildView(state State) View {
 	for _, tree := range state.Trees {
 		trees = append(trees, BuildTreeView(tree))
 	}
-	return View{Trees: trees, ActiveTreeID: state.ActiveTreeID, UpdatedAt: state.UpdatedAt}
+	annotations := append([]Annotation{}, state.Annotations...)
+	for i := range annotations {
+		if annotations[i].Reply != nil {
+			reply := *annotations[i].Reply
+			annotations[i].Reply = &reply
+		}
+		if annotations[i].Control != nil {
+			control := *annotations[i].Control
+			if control.Outcome != nil {
+				outcome := *control.Outcome
+				control.Outcome = &outcome
+			}
+			annotations[i].Control = &control
+		}
+	}
+	if len(annotations) > 0 {
+		tmp := State{Trees: state.Trees, Annotations: annotations}
+		now := state.UpdatedAt
+		if now == 0 {
+			now = maxAnnotationTime(annotations)
+		}
+		ReconcileControls(&tmp, now)
+		annotations = tmp.Annotations
+	}
+	return View{Trees: trees, Annotations: annotations, ActiveTreeID: state.ActiveTreeID, UpdatedAt: state.UpdatedAt}
+}
+
+func maxAnnotationTime(annotations []Annotation) int64 {
+	var at int64
+	for _, ann := range annotations {
+		if ann.CreatedAt > at {
+			at = ann.CreatedAt
+		}
+		if ann.Reply != nil && ann.Reply.CreatedAt > at {
+			at = ann.Reply.CreatedAt
+		}
+	}
+	return at
 }
 
 // SummaryOf 提取一棵树的简短视图。
@@ -1114,8 +1277,7 @@ func sha256Hex(text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Load 读取一份时间线状态；文件不存在时返回空状态。
-func Load(dataDir, key string) (State, error) {
+func loadUnlocked(dataDir, key string) (State, error) {
 	path := FilePath(dataDir, key)
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -1135,8 +1297,12 @@ func Load(dataDir, key string) (State, error) {
 	return state, nil
 }
 
-// Save 原子写入时间线状态（目录 0700、文件 0600）。
-func Save(dataDir, key string, state State) error {
+// Load 读取一份时间线状态；文件不存在时返回空状态。
+func Load(dataDir, key string) (State, error) {
+	return loadUnlocked(dataDir, key)
+}
+
+func saveUnlocked(dataDir, key string, state State) error {
 	state.Version = 1
 	if state.Trees == nil {
 		state.Trees = []Tree{}
@@ -1149,6 +1315,11 @@ func Save(dataDir, key string, state State) error {
 		return fmt.Errorf("timeline: %w", err)
 	}
 	return nil
+}
+
+// Save 原子写入时间线状态（目录 0700、文件 0600）。
+func Save(dataDir, key string, state State) error {
+	return withLock(dataDir, key, func() error { return saveUnlocked(dataDir, key, state) })
 }
 
 // Migrate 把一条对话的时间线文件从旧 id 迁到新 id（/clear 换会话 id）。
@@ -1172,14 +1343,22 @@ func Migrate(dataDir, from, to string) error {
 	if err := os.Rename(oldPath, newPath); err != nil {
 		return fmt.Errorf("timeline: 迁移 %s → %s: %w", oldPath, newPath, err)
 	}
+	if oldReport, newReport := ReportFilePath(dataDir, from), ReportFilePath(dataDir, to); oldReport != newReport {
+		if _, err := os.Stat(oldReport); err == nil {
+			if _, err := os.Stat(newReport); os.IsNotExist(err) {
+				_ = os.Rename(oldReport, newReport)
+			}
+		}
+	}
 	return nil
 }
 
 // Remove 删除一条对话的时间线文件（对话被永久删除时调用）。
 func Remove(dataDir, key string) error {
-	path := FilePath(dataDir, key)
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("timeline: 删除 %s: %w", path, err)
+	for _, path := range []string{FilePath(dataDir, key), ReportFilePath(dataDir, key)} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("timeline: 删除 %s: %w", path, err)
+		}
 	}
 	return nil
 }
@@ -1204,7 +1383,15 @@ func Copy(dataDir, from, to string) error {
 	if err != nil {
 		return err
 	}
-	return Save(dataDir, to, state)
+	if err := Save(dataDir, to, state); err != nil {
+		return err
+	}
+	if srcReports, err := LoadReports(dataDir, from); err == nil && len(srcReports.Reports) > 0 {
+		if _, err := os.Stat(ReportFilePath(dataDir, to)); os.IsNotExist(err) {
+			_ = SaveReports(dataDir, to, srcReports)
+		}
+	}
+	return nil
 }
 
 // NewTree 新建一棵空任务树并选中它。

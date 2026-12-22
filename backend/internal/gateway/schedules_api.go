@@ -687,7 +687,7 @@ func (s *Server) DeliverScheduledTask(ctx context.Context, t schedule.Task, fire
 	}
 	// 气泡：任务投递的那句话也要出现在正开着这条对话的界面上。少了它，界面只看到
 	// 模型凭空开始回答，而且没有 user 条目就不切轮（见 broadcastPromptEchoText）。
-	s.broadcastPromptEchoText(sess, t.Prompt, promptID, nil)
+	s.broadcastPromptEchoText(sess, t.Prompt, promptID, nil, false)
 	// 轮末把回答推回绑定的 IM 聊天（没绑定就什么都不做）。
 	//
 	// **必须在 Prompt 之后**：投递失败时不该留下一条待推送（否则下一轮结束会把
@@ -882,6 +882,7 @@ func (s *Server) NoteSessionReplaced(from, to string) {
 	s.resetUsageState(from, to)
 	s.resetBotStream(from)
 	s.resetBotStream(to)
+	s.migrateTimelineActivity(from, to)
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	turn, ok := s.pendingTurns[from]

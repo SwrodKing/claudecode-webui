@@ -7,12 +7,13 @@ import type {
   TimelineTree,
 } from "../transport/types";
 
-/** 时间线 MCP 的四个工具名（与后端 `TimelineMCPServer` 对齐）。 */
+/** 时间线 MCP 的五个工具名（与后端 `TimelineMCPServer` 对齐）。 */
 export const TIMELINE_TOOLS = {
   tree: "mcp__ccweb-timeline__timeline_tree",
   tasks: "mcp__ccweb-timeline__timeline_tasks",
   pull: "mcp__ccweb-timeline__timeline_pull",
   read: "mcp__ccweb-timeline__timeline_read",
+  reply: "mcp__ccweb-timeline__timeline_reply",
 } as const;
 
 export const TIMELINE_PREFIX = "mcp__ccweb-timeline__";
@@ -360,6 +361,49 @@ export function parseTimelinePullResult(result: string | undefined): TimelinePul
 }
 
 /** 时间线工具的入参读取（只取展示需要的标量字段，其余字段仍由 InputBody 兜底）。 */
+export interface TimelineReplyResult {
+  annotation: string;
+  resolved: boolean;
+  replied?: boolean;
+  planState?: string;
+}
+
+/** 解析 `timeline_reply` 的结果：{annotation, resolved?, replied?, planState?}。认不出返回 null。 */
+export function parseTimelineReplyResult(result: string | undefined): TimelineReplyResult | null {
+  const parsed = parseTimelineToolResult(result);
+  if (!parsed) return null;
+  const raw = parsed as RawRecord;
+  const annotation = textOf(raw.annotation).trim();
+  if (!annotation) return null;
+  return {
+    annotation,
+    resolved: raw.resolved === true,
+    ...(raw.replied === true ? { replied: true } : {}),
+    ...(typeof raw.planState === "string" && raw.planState !== "" ? { planState: raw.planState } : {}),
+  };
+}
+
+
+/**
+ * 时间线讨论 / 暂停继续请求是作为一条用户消息投进对话的：模型需要「目标 / 回复引用 /
+ * 请求 / 内容 / 处理指引」全部上下文，但气泡里只该显示用户真正写的那段「内容」。
+ * 这里从包装文本里摘出内容；不是时间线包装消息时返回 null（调用方原样显示）。
+ */
+const TIMELINE_PROMPT_HEADER = "时间线 · 用户留言";
+const TIMELINE_PROMPT_CONTENT = "\n内容：";
+const TIMELINE_PROMPT_TAIL = "\n请在安全节点处理这条用户留言：";
+
+export function timelinePromptContent(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith(TIMELINE_PROMPT_HEADER)) return null;
+  const start = trimmed.indexOf(TIMELINE_PROMPT_CONTENT);
+  if (start < 0) return null;
+  const rest = trimmed.slice(start + TIMELINE_PROMPT_CONTENT.length);
+  const end = rest.indexOf(TIMELINE_PROMPT_TAIL);
+  const content = (end >= 0 ? rest.slice(0, end) : rest).trim();
+  return content;
+}
+
 export function timelineInputText(input: unknown, key: string): string {
   const raw = recordOf(input);
   return raw ? textOf(raw[key]).trim() : "";

@@ -782,6 +782,9 @@ type Settings struct {
 	// Todo 工具；关闭时服务被摘除、右侧栏不显示时间线入口。MCP 注册与
 	// 工具规则都是会话启动参数，只对新建会话生效（已运行的会话需重启进程）。
 	TimelineEnabled bool `json:"timeline_enabled,omitempty"`
+	// TimelineReportsEnabled 是时间线定时报告开关（默认关闭）。开启后会在后台
+	// 用当前对话的提供商/模型额外发起模型调用，会消耗 token。
+	TimelineReportsEnabled bool `json:"timeline_reports_enabled,omitempty"`
 
 	// IdleMinutes 是空闲会话的回收阈值（分钟），0 表示用默认值。
 	// 由 manager 的回收循环现读，改完立刻对下一次扫描生效。
@@ -913,6 +916,8 @@ type Public struct {
 	// 用户在 MCP 页停用时为真。由网关在返回设置视图时现算；settings 包本身
 	// 不认识 MCP 配置。
 	TimelineActive bool `json:"timeline_active"`
+	// TimelineReportsEnabled 是时间线定时报告开关（默认关闭）。
+	TimelineReportsEnabled bool `json:"timeline_reports_enabled"`
 
 	// IdleMinutes 是空闲会话的回收阈值（分钟）。
 	IdleMinutes int `json:"idle_minutes"`
@@ -1014,11 +1019,12 @@ type Patch struct {
 	// UsageStatsEnabled 是用量统计开关；nil = 不改。
 	UsageStatsEnabled *bool `json:"usage_stats_enabled"`
 	// TimelineEnabled 是实验性时间线开关；nil = 不改。
-	TimelineEnabled       *bool `json:"timeline_enabled"`
-	IdleMinutes           *int  `json:"idle_minutes"`
-	MaxSessions           *int  `json:"max_sessions"`
-	SubagentMaxConcurrent *int  `json:"subagent_max_concurrent"`
-	SubagentSpawnDepth    *int  `json:"subagent_spawn_depth"`
+	TimelineEnabled        *bool `json:"timeline_enabled"`
+	TimelineReportsEnabled *bool `json:"timeline_reports_enabled"`
+	IdleMinutes            *int  `json:"idle_minutes"`
+	MaxSessions            *int  `json:"max_sessions"`
+	SubagentMaxConcurrent  *int  `json:"subagent_max_concurrent"`
+	SubagentSpawnDepth     *int  `json:"subagent_spawn_depth"`
 	// CleanupPeriodDays 是转录保留期（天）；nil = 不改。
 	CleanupPeriodDays *int `json:"cleanup_period_days"`
 	// CommitAttribution 是提交 / PR 的署名开关；nil = 不改。
@@ -1728,6 +1734,7 @@ func (s *Store) Public() Public {
 		NpmMirror:                  cur.NpmMirrorValue(),
 		UsageStatsEnabled:          cur.UsageStatsEnabled,
 		TimelineEnabled:            cur.TimelineEnabled,
+		TimelineReportsEnabled:     cur.TimelineReportsEnabled,
 		IdleMinutes:                cur.IdleMinutes,
 		MaxSessions:                cur.MaxSessions,
 		SubagentMaxConcurrent:      cur.SubagentMaxConcurrent,
@@ -1914,6 +1921,9 @@ func (s *Store) Apply(p Patch) (Public, error) {
 	}
 	if p.TimelineEnabled != nil {
 		next.TimelineEnabled = *p.TimelineEnabled
+	}
+	if p.TimelineReportsEnabled != nil {
+		next.TimelineReportsEnabled = *p.TimelineReportsEnabled
 	}
 	if p.IdleMinutes != nil {
 		if !ValidIdleMinutes(*p.IdleMinutes) {

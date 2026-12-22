@@ -590,6 +590,22 @@ export interface TimelineParts {
 
 export type TimelineStatus = "pending" | "active" | "paused" | "blocked" | "done" | "retired";
 
+export type TimelinePriority = "P0" | "P1" | "P2" | "P3";
+
+export interface TimelineRevision {
+  at: number;
+  title?: string;
+  description?: string;
+  status: TimelineStatus;
+  done: [number, number];
+  weight: number;
+  note?: string;
+  details_preview?: string;
+  priority?: TimelinePriority | null;
+  progress: number;
+  previous_progress?: number;
+}
+
 export interface TimelineTask {
   id: string;
   parent?: string | null;
@@ -600,10 +616,65 @@ export interface TimelineTask {
   weight: number;
   note?: string;
   details?: string;
+  priority?: TimelinePriority;
+  effective_priority?: TimelinePriority;
+  history?: TimelineRevision[];
   progress: number;
   parts: TimelineParts;
   group?: boolean;
   updated_at?: number;
+}
+
+export interface TimelineAnnotationTarget {
+  kind: "tree" | "task" | "report";
+  tree?: string;
+  task?: string;
+  report?: string;
+}
+
+export interface TimelineAnnotationReply {
+  text: string;
+  created_at: number;
+}
+
+export interface TimelineControlOutcome {
+  status: "applied" | "completed" | "unavailable" | "answered" | "superseded" | string;
+  at: number;
+}
+
+export interface TimelineControlState {
+  action: "pause" | "resume";
+  delivery: "sending" | "accepted" | "unknown";
+  outcome?: TimelineControlOutcome | null;
+}
+
+export interface TimelineAnnotation {
+  id: string;
+  target: TimelineAnnotationTarget;
+  text: string;
+  created_at: number;
+  reply?: TimelineAnnotationReply | null;
+  control?: TimelineControlState | null;
+}
+
+export interface TimelineReportSummary {
+  progress: string[];
+  uncertainties: string[];
+  user_actions: string[];
+}
+
+export interface TimelineReport {
+  id: string;
+  level: number;
+  start: number;
+  end: number;
+  created_at?: number;
+  policy?: string;
+  children?: string[];
+  source: "model" | "no-activity" | string;
+  tool_count?: number;
+  covered?: number;
+  summary: TimelineReportSummary;
 }
 
 export interface TimelineCounts {
@@ -633,6 +704,11 @@ export interface TimelineResponse {
   enabled: boolean;
   conversation_id: string;
   trees: TimelineTree[];
+  annotations?: TimelineAnnotation[];
+  reports?: TimelineReport[];
+  reports_enabled?: boolean;
+  last_report_end?: number;
+  last_error?: string;
   active_tree_id?: string;
   updated_at?: number;
 }
@@ -644,6 +720,8 @@ export interface PublicSettings {
   image_gen?: ImageGenSelection;
   /** 实验性时间线开关（默认关闭）。 */
   timeline_enabled?: boolean;
+  /** 时间线定时报告开关（默认关闭）。 */
+  timeline_reports_enabled?: boolean;
   /** 实际生效的时间线状态（开关开启且内置 MCP 服务未被停用）。 */
   timeline_active?: boolean;
   /**

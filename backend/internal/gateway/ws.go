@@ -944,11 +944,11 @@ func (s *Server) broadcastPromptEcho(sess *session.Session, echo promptEcho) {
 //
 // 这条路径的竞态最明显：进程往往正是这次投递才被拉起来的（空闲回收后 / 首次），
 // 前端收到启动推送才去订阅，几乎必输给广播——所以 id / At 与快照补齐缺一不可。
-func (s *Server) broadcastPromptEchoText(sess *session.Session, text, promptID string, attachments []protocol.Attachment) {
+func (s *Server) broadcastPromptEchoText(sess *session.Session, text, promptID string, attachments []protocol.Attachment, interjected bool) {
 	if sess == nil || (text == "" && len(attachments) == 0) {
 		return
 	}
-	echo := promptEcho{ID: promptID, Text: text, At: time.Now().UnixMilli()}
+	echo := promptEcho{ID: promptID, Text: text, At: time.Now().UnixMilli(), Interjected: interjected}
 	for _, a := range attachments {
 		mediaType := strings.ToLower(strings.TrimSpace(a.MediaType))
 		if strings.HasPrefix(mediaType, "image/") {

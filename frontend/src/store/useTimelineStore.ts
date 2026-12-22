@@ -7,11 +7,20 @@
 // 还没结束时，这次刷新会被吞掉，界面停在旧任务树。
 import { create } from "zustand";
 import { apiFetch } from "../lib/runtime";
-import type { TimelineResponse, TimelineTree } from "../transport/types";
+import type {
+  TimelineAnnotation,
+  TimelineReport,
+  TimelineResponse,
+  TimelineTree,
+} from "../transport/types";
 
 export interface TimelineEntry {
   enabled: boolean;
   trees: TimelineTree[];
+  annotations: TimelineAnnotation[];
+  reports: TimelineReport[];
+  reportsEnabled: boolean;
+  lastError: string;
   activeTreeId: string;
   updatedAt?: number;
   loading: boolean;
@@ -29,7 +38,18 @@ const pendingReload = new Set<string>();
 const seqs = new Map<string, number>();
 
 function emptyEntry(): TimelineEntry {
-  return { enabled: false, trees: [], activeTreeId: "", loading: false, error: "", loaded: false };
+  return {
+    enabled: false,
+    trees: [],
+    annotations: [],
+    reports: [],
+    reportsEnabled: false,
+    lastError: "",
+    activeTreeId: "",
+    loading: false,
+    error: "",
+    loaded: false,
+  };
 }
 
 export const useTimelineStore = create<TimelineState>((set, get) => ({
@@ -66,6 +86,10 @@ export const useTimelineStore = create<TimelineState>((set, get) => ({
             [sessionId]: {
               enabled: Boolean(res.enabled),
               trees: Array.isArray(res.trees) ? res.trees : [],
+              annotations: Array.isArray(res.annotations) ? res.annotations : [],
+              reports: Array.isArray(res.reports) ? res.reports : [],
+              reportsEnabled: Boolean(res.reports_enabled),
+              lastError: res.last_error ?? "",
               activeTreeId: res.active_tree_id ?? "",
               updatedAt: res.updated_at,
               loading: false,

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -27,6 +28,7 @@ const timelineInstructions = "内置持久任务树（时间线），用于在�
 	"状态、进度、父级或权重发生变化时，必须在 note 里写明结果或原因。" +
 	"分组任务的状态和进度由子任务自动派生，不要把分组当叶子去改。" +
 	"结束计划中的工作前调用 timeline_pull 检查未完成项，必要时继续处理或记录阻塞。" +
+	"用户通过讨论或暂停/继续请求发来的消息要结合 timeline_read 里的开放讨论处理，并用 timeline_reply 保存回复。" +
 	"简单问答和单步操作不需要建任务树。前端会在输入框上方与右侧栏展示任务树和实时进度。"
 
 // timelineFeatureEnabled 每次调用现读设置：用户刚把开关关掉时，已运行会话里的
@@ -259,6 +261,26 @@ func timelineToolDefs() []map[string]any {
 				"additionalProperties": false,
 			},
 		},
+		{
+			"name": "timeline_reply",
+			"description": "回复一条用户讨论或暂停/继续请求。先按请求实际更新任务状态（暂停/继续用 timeline_tasks 改叶子状态），" +
+				"再用本工具保存简短结果或阻碍说明；保存后的回复不可修改。",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"id": map[string]any{
+						"type":        "string",
+						"description": "讨论 / 工作请求的 id（来自 timeline_read 的 annotations 或注入消息里的引用）",
+					},
+					"text": map[string]any{
+						"type":        "string",
+						"description": "简短、自包含的结果或阻碍说明，通常 1–3 句，最多 4000 字符",
+					},
+				},
+				"required":             []string{"id", "text"},
+				"additionalProperties": false,
+			},
+		},
 	}
 }
 
@@ -271,20 +293,18 @@ func callTimelineTool(name string, rawArgs json.RawMessage) toolContent {
 		return errResult("无法确定当前对话 id：时间线工具只能在 ccweb 启动的对话里使用")
 	}
 	key := followSuperseded(convID)
-	state, err := timeline.Load(timelineDataDir(), key)
-	if err != nil {
-		return errResult("读取时间线数据失败: " + err.Error())
-	}
 	now := time.Now().UnixMilli()
 	switch name {
 	case "timeline_tree":
-		return timelineTreeTool(&state, key, rawArgs, now)
+		return timelineTreeTool(key, rawArgs, now)
 	case "timeline_tasks":
-		return timelineTasksTool(&state, key, rawArgs, now)
+		return timelineTasksTool(key, rawArgs, now)
+	case "timeline_reply":
+		return timelineReplyTool(key, rawArgs, now)
 	case "timeline_pull":
-		return timelinePullTool(&state, rawArgs)
+		return timelinePullTool(key, rawArgs)
 	case "timeline_read":
-		return timelineReadTool(&state, rawArgs)
+		return timelineReadTool(key, rawArgs)
 	default:
 		return errResult("未知工具: " + name)
 	}
@@ -319,7 +339,7 @@ func findTreeView(state timeline.State, treeID string) (*timeline.TreeView, erro
 	return &view, nil
 }
 
-func timelineTreeTool(state *timeline.State, key string, rawArgs json.RawMessage, now int64) toolContent {
+func timelineTreeTool(key string, rawArgs json.RawMessage, now int64) toolContent {
 	var args struct {
 		Action      string `json:"action"`
 		ID          string `json:"id"`
@@ -331,48 +351,46 @@ func timelineTreeTool(state *timeline.State, key string, rawArgs json.RawMessage
 			return errResult("参数解析失败: " + err.Error())
 		}
 	}
-	switch args.Action {
-	case "start":
-		if strings.TrimSpace(args.ID) != "" {
-			return errResult("start 时不要传 id，新树 id 由宿主分配")
+	var targetID string
+	update := func(state *timeline.State) error {
+		switch args.Action {
+		case "start":
+			if strings.TrimSpace(args.ID) != "" {
+				return fmt.Errorf("start 时不要传 id，新树 id 由宿主分配")
+			}
+			id, err := timeline.NewID("tree")
+			if err != nil {
+				return err
+			}
+			if _, err := timeline.NewTree(state, id, args.Title, args.Description, now); err != nil {
+				return err
+			}
+			targetID = id
+			return nil
+		case "select":
+			if args.Title != "" || args.Description != "" {
+				return fmt.Errorf("select 不接受 title / description")
+			}
+			if _, err := timeline.SelectTree(state, args.ID, now); err != nil {
+				return err
+			}
+			targetID = strings.TrimSpace(args.ID)
+			return nil
+		default:
+			return fmt.Errorf("action 必须是 start 或 select")
 		}
-		id, err := timeline.NewID("tree")
-		if err != nil {
-			return errResult(err.Error())
-		}
-		if _, err := timeline.NewTree(state, id, args.Title, args.Description, now); err != nil {
-			return errResult(err.Error())
-		}
-		if err := timeline.Save(timelineDataDir(), key, *state); err != nil {
-			return errResult(err.Error())
-		}
-		view := timeline.BuildView(*state)
-		tree := timeline.BuildTreeView(*timeline.FindTree(state, id))
-		return marshalToolResult(map[string]any{
-			"active_tree_id": state.ActiveTreeID,
-			"tree":           timeline.SummaryOf(tree),
-			"trees":          treeSummariesOf(view),
-		})
-	case "select":
-		if args.Title != "" || args.Description != "" {
-			return errResult("select 不接受 title / description")
-		}
-		if _, err := timeline.SelectTree(state, args.ID, now); err != nil {
-			return errResult(err.Error())
-		}
-		if err := timeline.Save(timelineDataDir(), key, *state); err != nil {
-			return errResult(err.Error())
-		}
-		view := timeline.BuildView(*state)
-		tree := timeline.BuildTreeView(*timeline.FindTree(state, args.ID))
-		return marshalToolResult(map[string]any{
-			"active_tree_id": state.ActiveTreeID,
-			"tree":           timeline.SummaryOf(tree),
-			"trees":          treeSummariesOf(view),
-		})
-	default:
-		return errResult("action 必须是 start 或 select")
 	}
+	updated, err := timeline.Update(timelineDataDir(), key, update)
+	if err != nil {
+		return errResult(err.Error())
+	}
+	view := timeline.BuildView(updated)
+	tree := timeline.BuildTreeView(*timeline.FindTree(&updated, targetID))
+	return marshalToolResult(map[string]any{
+		"active_tree_id": updated.ActiveTreeID,
+		"tree":           timeline.SummaryOf(tree),
+		"trees":          treeSummariesOf(view),
+	})
 }
 
 func treeSummariesOf(view timeline.View) []timeline.TreeSummary {
@@ -383,7 +401,7 @@ func treeSummariesOf(view timeline.View) []timeline.TreeSummary {
 	return out
 }
 
-func timelineTasksTool(state *timeline.State, key string, rawArgs json.RawMessage, now int64) toolContent {
+func timelineTasksTool(key string, rawArgs json.RawMessage, now int64) toolContent {
 	var args struct {
 		Tree  string          `json:"tree"`
 		Tasks json.RawMessage `json:"tasks"`
@@ -398,23 +416,88 @@ func timelineTasksTool(state *timeline.State, key string, rawArgs json.RawMessag
 	if err := json.Unmarshal(args.Tasks, &patches); err != nil {
 		return errResult(err.Error())
 	}
-	receipt, tree, err := timeline.ApplyTaskPatches(state, args.Tree, patches, now)
+	var receipt *timeline.Receipt
+	var treeID string
+	updated, err := timeline.Update(timelineDataDir(), key, func(state *timeline.State) error {
+		var err error
+		var tree *timeline.Tree
+		receipt, tree, err = timeline.ApplyTaskPatches(state, args.Tree, patches, now)
+		if err != nil {
+			return err
+		}
+		treeID = tree.ID
+		return nil
+	})
 	if err != nil {
 		return errResult(err.Error())
 	}
-	if err := timeline.Save(timelineDataDir(), key, *state); err != nil {
-		return errResult(err.Error())
+	tree, err := findTreeView(updated, treeID)
+	if err != nil || tree == nil {
+		return errResult("更新后找不到任务树")
 	}
-	view := timeline.BuildTreeView(*tree)
 	result := map[string]any{
-		"tree":    timeline.SummaryOf(view),
+		"tree":    timeline.SummaryOf(*tree),
 		"receipt": receipt,
-		"trees":   treeSummaries(*state),
+		"trees":   treeSummaries(updated),
 	}
 	return marshalToolResult(result)
 }
 
-func timelinePullTool(state *timeline.State, rawArgs json.RawMessage) toolContent {
+func timelineReplyTool(key string, rawArgs json.RawMessage, now int64) toolContent {
+	var args struct {
+		ID   string `json:"id"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return errResult("参数解析失败: " + err.Error())
+	}
+	var annotationID string
+	updated, err := timeline.Update(timelineDataDir(), key, func(state *timeline.State) error {
+		ann, err := timeline.AppendReply(state, args.ID, args.Text, now)
+		if err != nil {
+			return err
+		}
+		annotationID = ann.ID
+		return nil
+	})
+	if err != nil {
+		return errResult(err.Error())
+	}
+	view := timeline.BuildView(updated)
+	for _, ann := range view.Annotations {
+		if ann.ID != annotationID {
+			continue
+		}
+		result := map[string]any{"annotation": annotationID, "resolved": true}
+		if ann.Control != nil {
+			result["replied"] = true
+			state := "unconfirmed"
+			if ann.Control.Outcome != nil {
+				state = ann.Control.Outcome.Status
+			}
+			result["planState"] = state
+		}
+		return marshalToolResult(result)
+	}
+	return marshalToolResult(map[string]any{"annotation": annotationID, "resolved": true})
+}
+
+func openAnnotations(state timeline.State, treeID string) []timeline.Annotation {
+	view := timeline.BuildView(state)
+	out := make([]timeline.Annotation, 0)
+	for _, ann := range view.Annotations {
+		if ann.Reply != nil {
+			continue
+		}
+		if treeID != "" && ann.Target.Kind != "report" && ann.Target.Tree != treeID {
+			continue
+		}
+		out = append(out, ann)
+	}
+	return out
+}
+
+func timelinePullTool(key string, rawArgs json.RawMessage) toolContent {
 	var args struct {
 		Tree  string `json:"tree"`
 		Limit int    `json:"limit"`
@@ -431,7 +514,11 @@ func timelinePullTool(state *timeline.State, rawArgs json.RawMessage) toolConten
 	if limit > timeline.MaxTasks {
 		limit = timeline.MaxTasks
 	}
-	tree, err := findTreeView(*state, args.Tree)
+	state, err := timeline.Load(timelineDataDir(), key)
+	if err != nil {
+		return errResult("读取时间线数据失败: " + err.Error())
+	}
+	tree, err := findTreeView(state, args.Tree)
 	if err != nil {
 		return errResult(err.Error())
 	}
@@ -442,17 +529,20 @@ func timelinePullTool(state *timeline.State, rawArgs json.RawMessage) toolConten
 		Status   timeline.Status `json:"status"`
 		Done     [2]float64      `json:"done"`
 		Note     string          `json:"note,omitempty"`
+		Priority string          `json:"priority,omitempty"`
 		Progress float64         `json:"progress"`
 	}
 	result := map[string]any{
-		"tree":     nil,
-		"next":     "plan",
-		"counts":   timeline.TreeCounts{},
-		"tasks":    []pullTask{},
-		"total":    0,
-		"has_more": false,
+		"tree":             nil,
+		"next":             "plan",
+		"counts":           timeline.TreeCounts{},
+		"tasks":            []pullTask{},
+		"total":            0,
+		"has_more":         false,
+		"open_annotations": openAnnotations(state, ""),
 	}
 	if tree == nil {
+		result["open_annotations"] = openAnnotations(state, "")
 		return marshalToolResult(result)
 	}
 	var leaves []timeline.TaskView
@@ -479,6 +569,15 @@ func timelinePullTool(state *timeline.State, rawArgs json.RawMessage) toolConten
 	if len(work) == 0 {
 		candidates = blocked
 	}
+	priorityRank := func(task timeline.TaskView) string {
+		if task.EffectivePriority == "" {
+			return "P4"
+		}
+		return task.EffectivePriority
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		return priorityRank(candidates[i]) < priorityRank(candidates[j])
+	})
 	next := "plan"
 	switch {
 	case len(work) > 0:
@@ -503,35 +602,51 @@ func timelinePullTool(state *timeline.State, rawArgs json.RawMessage) toolConten
 			Status:   task.Status,
 			Done:     task.Done,
 			Note:     task.Note,
+			Priority: task.EffectivePriority,
 			Progress: task.Progress,
 		})
 	}
 	summary := timeline.SummaryOf(*tree)
 	return marshalToolResult(map[string]any{
-		"tree":     summary,
-		"next":     next,
-		"counts":   tree.Counts,
-		"tasks":    outTasks,
-		"total":    total,
-		"has_more": total > limit,
+		"tree":             summary,
+		"next":             next,
+		"counts":           tree.Counts,
+		"tasks":            outTasks,
+		"total":            total,
+		"has_more":         total > limit,
+		"open_annotations": openAnnotations(state, tree.ID),
 	})
 }
 
-func timelineReadTool(state *timeline.State, rawArgs json.RawMessage) toolContent {
+func timelineReadTool(key string, rawArgs json.RawMessage) toolContent {
 	var args struct {
-		Tree   string `json:"tree"`
-		Task   string `json:"task"`
-		Status string `json:"status"`
-		Limit  int    `json:"limit"`
+		Tree       string `json:"tree"`
+		Task       string `json:"task"`
+		Status     string `json:"status"`
+		Limit      int    `json:"limit"`
+		Annotation string `json:"annotation"`
 	}
 	if len(rawArgs) > 0 && strings.TrimSpace(string(rawArgs)) != "null" {
 		if err := json.Unmarshal(rawArgs, &args); err != nil {
 			return errResult("参数解析失败: " + err.Error())
 		}
 	}
-	tree, err := findTreeView(*state, args.Tree)
+	state, err := timeline.Load(timelineDataDir(), key)
+	if err != nil {
+		return errResult("读取时间线数据失败: " + err.Error())
+	}
+	view := timeline.BuildView(state)
+	tree, err := findTreeView(state, args.Tree)
 	if err != nil {
 		return errResult(err.Error())
+	}
+	if args.Annotation != "" {
+		for _, ann := range view.Annotations {
+			if ann.ID == args.Annotation {
+				return marshalToolResult(map[string]any{"annotation": ann, "tree": treeSummaryMaybe(tree), "trees": treeSummaries(state)})
+			}
+		}
+		return errResult("未知讨论")
 	}
 	if args.Task != "" {
 		if tree == nil {
@@ -540,9 +655,10 @@ func timelineReadTool(state *timeline.State, rawArgs json.RawMessage) toolConten
 		for _, task := range tree.Tasks {
 			if task.ID == strings.TrimSpace(args.Task) {
 				return marshalToolResult(map[string]any{
-					"tree":  timeline.SummaryOf(*tree),
-					"task":  task,
-					"trees": treeSummaries(*state),
+					"tree":        timeline.SummaryOf(*tree),
+					"task":        task,
+					"trees":       treeSummaries(state),
+					"annotations": openAnnotations(state, tree.ID),
 				})
 			}
 		}
@@ -585,20 +701,30 @@ func timelineReadTool(state *timeline.State, rawArgs json.RawMessage) toolConten
 			filtered = filtered[:limit]
 		}
 		return marshalToolResult(map[string]any{
-			"tree":     timeline.SummaryOf(*tree),
-			"tasks":    filtered,
-			"total":    total,
-			"has_more": total > limit,
+			"tree":        timeline.SummaryOf(*tree),
+			"tasks":       filtered,
+			"total":       total,
+			"has_more":    total > limit,
+			"annotations": openAnnotations(state, tree.ID),
 		})
 	}
 	result := map[string]any{
 		"active_tree_id": state.ActiveTreeID,
-		"trees":          treeSummaries(*state),
+		"trees":          treeSummaries(state),
+		"annotations":    openAnnotations(state, ""),
 	}
 	if tree != nil {
 		result["tree"] = *tree
+		result["annotations"] = openAnnotations(state, tree.ID)
 	} else {
 		result["tree"] = nil
 	}
 	return marshalToolResult(result)
+}
+
+func treeSummaryMaybe(tree *timeline.TreeView) any {
+	if tree == nil {
+		return nil
+	}
+	return timeline.SummaryOf(*tree)
 }

@@ -330,6 +330,28 @@ export function CliSettings() {
           />
         </SettingRow>
 
+        {/* 时间线定时报告：开启后主进程会在后台用当前对话的模型生成
+            15 分钟 / 1 小时 / 4 小时的分层报告，会额外消耗 token，默认关闭。 */}
+        <SettingRow
+          title={t("时间线定时报告", "Timeline reports")}
+          desc={t(
+            "开启后按 15 分钟 / 1 小时 / 4 小时在后台用当前对话的模型生成进展报告，会额外消耗 token。",
+            "Generates progress reports in the background at 15 min / 1 hour / 4 hours using the conversation's model; uses extra tokens.",
+          )}
+        >
+          <Select
+            variant="pill"
+            ariaLabel={t("时间线定时报告", "Timeline reports")}
+            value={settings?.timeline_reports_enabled ? "on" : "off"}
+            options={[
+              { value: "off", label: t("关闭", "Off") },
+              { value: "on", label: t("开启", "On") },
+            ]}
+            menuWidth={140}
+            onChange={(next) => void save({ timeline_reports_enabled: next === "on" })}
+          />
+        </SettingRow>
+
         {/* 默认权限紧挨着命令沙箱：档位集合由沙箱开关决定（沙箱开着才有「仅查看 /
             工作区内修改」），两行分开放会让人在一个页签里找不到另一半。
             它只管**新建会话**用哪一档，已经打开的对话各自记着自己那一份。 */}

@@ -4,6 +4,7 @@
 // （`ApplyOptions.replay`），否则用户重复发送的同一句话会被吞。
 
 import { splitContinuation } from "../continuation";
+import { timelinePromptContent } from "../timeline";
 
 import { type Item, type SubagentInfo, type UserImage, interruptReason } from "../model";
 
@@ -278,7 +279,9 @@ export function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions 
     // 拼出来的气泡就变成 "[]\n附件：a.txt"。
     const raw = promptBlocks.length > 0 ? textOfContent(promptBlocks) : "";
     // 续接提示与用户这句话拼在同一条里时，只留用户真敲的那段（见 applyUser 开头）。
-    const prompt = splitContinuation(raw).rest;
+    const rawPrompt = splitContinuation(raw).rest;
+    // 时间线讨论 / 控制请求的气泡只显示「内容」；完整包装留给模型。
+    const prompt = timelinePromptContent(rawPrompt) ?? rawPrompt;
     const names = fileBlocks
       .map(fileNameOfBlock)
       .filter((n): n is string => typeof n === "string" && n !== "");
@@ -317,7 +320,8 @@ export function applyUser(items: Item[], m: Raw, at: number, opts: ApplyOptions 
 
   // 纯用户文本：本地发送时已经插过一条，这里按内容去重，避免重复。
   // 转录回放例外（见 `ApplyOptions.replay`）：那里的每条 user 行都是真的发过的。
-  const text = split.rest;
+  const rawText = split.rest;
+  const text = timelinePromptContent(rawText) ?? rawText;
   if (!text) return items;
   if (!opts.replay && echoAlreadyShown(items, text)) return items;
   return [
@@ -468,7 +472,8 @@ export function appendPromptEcho(
   echo: { id?: string; text?: string; files?: string[]; images?: UserImage[]; interjected?: boolean; at?: number },
   label = "附件：",
 ): Item[] {
-  const prompt = (echo.text ?? "").trim();
+  const rawPrompt = (echo.text ?? "").trim();
+  const prompt = timelinePromptContent(rawPrompt) ?? rawPrompt;
   const files = (echo.files ?? []).filter((name) => name !== "");
   const images = echo.images ?? [];
   const text = [prompt, ...files.map((name) => `${label}${name}`)].filter(Boolean).join("\n");

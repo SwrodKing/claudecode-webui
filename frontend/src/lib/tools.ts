@@ -148,6 +148,7 @@ const MCP_TOOL_LABELS: Record<string, string> = {
   timeline_tasks: "更新任务进度",
   timeline_pull: "检查剩余任务",
   timeline_read: "读取任务树",
+  timeline_reply: "回复时间线讨论",
 };
 
 /**

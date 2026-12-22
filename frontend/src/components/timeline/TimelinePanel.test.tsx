@@ -199,3 +199,123 @@ describe("TimelineTaskBody", () => {
     expect(screen.getByText("plain failure")).toBeInTheDocument();
   });
 });
+
+describe("TimelinePanel 任务详情 / 讨论 / 报告", () => {
+  const withExtras = () => ({
+    enabled: true,
+    conversation_id: "s1",
+    active_tree_id: "tree-1",
+    trees: [tree],
+    annotations: [
+      {
+        id: "note-1",
+        target: { kind: "task", tree: "tree-1", task: "check" },
+        text: "这里为什么要改？",
+        created_at: 1000,
+        reply: { text: "已确认原因", created_at: 2000 },
+      },
+    ],
+    reports: [
+      {
+        id: "report-1",
+        level: 1,
+        start: 1000,
+        end: 2000,
+        source: "model",
+        tool_count: 3,
+        children: ["report-0"],
+        summary: {
+          progress: ["合并后的进展摘要"],
+          uncertainties: ["待确认项"],
+          user_actions: ["可以做的事"],
+        },
+      },
+      {
+        id: "report-0",
+        level: 0,
+        start: 0,
+        end: 1000,
+        source: "model",
+        summary: { progress: ["原始进展"], uncertainties: [], user_actions: [] },
+      },
+    ],
+    reports_enabled: true,
+  });
+
+  it("点任务标题展开详情：优先级、停顿按钮、讨论与更改记录", async () => {
+    vi.mocked(apiFetch).mockResolvedValue(withExtras());
+    useAppStore.setState({ activeId: "s1", items: { s1: [] }, settings: { timeline_enabled: true, timeline_active: true } as never });
+    useTimelineStore.setState({ entries: {} });
+    render(<TimelinePanel sessionId="s1" active />);
+    await waitFor(() => expect(screen.getByText("检查变更")).toBeInTheDocument());
+    fireEvent.click(screen.getByText("检查变更"));
+    expect(screen.getByLabelText("优先级")).toBeInTheDocument();
+    expect(screen.getByText("这里为什么要改？")).toBeInTheDocument();
+    expect(screen.getByText("已确认原因")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("对这项任务留言或提问…")).toBeInTheDocument();
+  });
+
+  it("发送讨论会 POST /api/timeline/annotate", async () => {
+    vi.mocked(apiFetch).mockImplementation(async (url: string) => {
+      if (url === "/api/timeline/annotate") return { notified: true };
+      return withExtras();
+    });
+    useAppStore.setState({ activeId: "s1", items: { s1: [] }, settings: { timeline_enabled: true, timeline_active: true } as never });
+    useTimelineStore.setState({ entries: {} });
+    render(<TimelinePanel sessionId="s1" active />);
+    await waitFor(() => expect(screen.getByText("检查变更")).toBeInTheDocument());
+    fireEvent.click(screen.getByText("检查变更"));
+    fireEvent.change(screen.getByPlaceholderText("对这项任务留言或提问…"), { target: { value: "补充一条留言" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送给智能体" }));
+    await waitFor(() =>
+      expect(vi.mocked(apiFetch)).toHaveBeenCalledWith(
+        "/api/timeline/annotate",
+        expect.objectContaining({ method: "POST" }),
+      ),
+    );
+  });
+
+  it("报告页签展示列表、详情与子报告链接", async () => {
+    vi.mocked(apiFetch).mockResolvedValue(withExtras());
+    useAppStore.setState({ activeId: "s1", items: { s1: [] }, settings: { timeline_enabled: true, timeline_active: true } as never });
+    useTimelineStore.setState({ entries: {} });
+    render(<TimelinePanel sessionId="s1" active />);
+    await waitFor(() => expect(screen.getByText("发布评审")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /报告/ }));
+    expect(screen.getByText("合并后的进展摘要")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("合并后的进展摘要"));
+    expect(screen.getByText("待确认项")).toBeInTheDocument();
+    expect(screen.getByText("可以做的事")).toBeInTheDocument();
+    expect(screen.getByText("原始进展")).toBeInTheDocument();
+  });
+});
+
+describe("TimelinePanel 任务行优先级", () => {
+  it("任务行直接显示优先级下拉，修改会 POST /api/timeline/priority", async () => {
+    vi.mocked(apiFetch).mockImplementation(async (url: string) => {
+      if (url === "/api/timeline/priority") {
+        return { enabled: true, conversation_id: "s1", trees: [tree], active_tree_id: "tree-1" };
+      }
+      return { enabled: true, conversation_id: "s1", trees: [tree], active_tree_id: "tree-1" };
+    });
+    useAppStore.setState({
+      activeId: "s1",
+      items: { s1: [] },
+      settings: { timeline_enabled: true, timeline_active: true } as never,
+    });
+    useTimelineStore.setState({ entries: {} });
+    render(<TimelinePanel sessionId="s1" active />);
+    await waitFor(() => expect(screen.getByText("检查变更")).toBeInTheDocument());
+    const select = screen.getByLabelText("检查变更 优先级");
+    fireEvent.change(select, { target: { value: "P0" } });
+    await waitFor(() =>
+      expect(vi.mocked(apiFetch)).toHaveBeenCalledWith(
+        "/api/timeline/priority",
+        expect.objectContaining({
+          method: "POST",
+          body: JSON.stringify({ conversation: "s1", tree: "tree-1", task: "check", priority: "P0" }),
+        }),
+      ),
+    );
+  });
+});

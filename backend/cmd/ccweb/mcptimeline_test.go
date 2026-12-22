@@ -85,7 +85,7 @@ func TestTimelineMCPToolsRoundTrip(t *testing.T) {
 	}
 	listResp, _ := handleTimelineRPC(rpcRequest{ID: json.RawMessage(`1`), Method: "tools/list"})
 	tools := listResp.Result.(map[string]any)["tools"].([]map[string]any)
-	if len(tools) != 4 {
+	if len(tools) != 5 {
 		t.Fatalf("工具数 = %d", len(tools))
 	}
 
@@ -240,5 +240,47 @@ func TestTimelineMCPMultiTreeSelectAndFilters(t *testing.T) {
 	readSecond, _ := callTimelineMCP(t, "timeline_read", map[string]any{})
 	if tree, _ := readSecond["tree"].(map[string]any); tree == nil || tree["title"] != "第二棵树" {
 		t.Fatalf("select 后读到 = %v", readSecond["tree"])
+	}
+}
+
+func TestTimelineMCPReadAnnotationAndReply(t *testing.T) {
+	dir := setupTimelineFiles(t, true)
+	convID := "11111111-2222-3333-4444-555555555555"
+	treeResult, isErr := callTimelineMCP(t, "timeline_tree", map[string]any{"action": "start", "title": "讨论测试"})
+	if isErr {
+		t.Fatalf("start: %v", treeResult)
+	}
+	if res, isErr := callTimelineMCP(t, "timeline_tasks", map[string]any{
+		"tasks": []map[string]any{{"id": "a", "title": "任务"}},
+	}); isErr {
+		t.Fatalf("建任务失败: %v", res)
+	}
+	if _, err := timeline.Update(dir, convID, func(state *timeline.State) error {
+		_, err := timeline.AppendAnnotation(state, "note-1", timeline.AnnotationTarget{Kind: "task", Tree: state.ActiveTreeID, Task: "a"}, "请解释一下", nil, 10)
+		return err
+	}); err != nil {
+		t.Fatalf("AppendAnnotation: %v", err)
+	}
+	read, isErr := callTimelineMCP(t, "timeline_read", map[string]any{"task": "a"})
+	if isErr {
+		t.Fatalf("read task: %v", read)
+	}
+	annotations, _ := read["annotations"].([]any)
+	if len(annotations) != 1 {
+		t.Fatalf("read 应包含开放讨论: %v", read)
+	}
+	reply, isErr := callTimelineMCP(t, "timeline_reply", map[string]any{"id": "note-1", "text": "因为旧实现会丢更新"})
+	if isErr {
+		t.Fatalf("timeline_reply: %v", reply)
+	}
+	if reply["resolved"] != true {
+		t.Fatalf("reply 结果 = %v", reply)
+	}
+	state, err := timeline.Load(dir, convID)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(state.Annotations) != 1 || state.Annotations[0].Reply == nil || state.Annotations[0].Reply.Text != "因为旧实现会丢更新" {
+		t.Fatalf("回复未保存: %+v", state.Annotations)
 	}
 }

@@ -48,6 +48,7 @@ const MCP_TOOL_ICONS: Record<string, Icon> = {
   timeline_tasks: IconTimeline,
   timeline_pull: IconTimeline,
   timeline_read: IconTimeline,
+  timeline_reply: IconTimeline,
 };
 
 /** 这个工具该用的图标；没有专属的一枚时返回 `undefined`（调用方回落扳手）。 */

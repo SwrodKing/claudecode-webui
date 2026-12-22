@@ -9,12 +9,17 @@
 package gateway
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
+	"ccweb/backend/internal/agent/manager"
+	"ccweb/backend/internal/agent/session"
 	"ccweb/backend/internal/mcp"
+	"ccweb/backend/internal/project"
 	"ccweb/backend/internal/timeline"
 )
 
@@ -26,6 +31,7 @@ var timelineAllowedTools = []string{
 	"mcp__" + TimelineMCPServer + "__timeline_tasks",
 	"mcp__" + TimelineMCPServer + "__timeline_pull",
 	"mcp__" + TimelineMCPServer + "__timeline_read",
+	"mcp__" + TimelineMCPServer + "__timeline_reply",
 }
 
 // timelineDeniedTools 是开启时间线后要挡掉的内置任务清单工具。
@@ -154,6 +160,8 @@ func (s *Server) handleGetTimeline(w http.ResponseWriter, r *http.Request) {
 			"enabled":         false,
 			"conversation_id": id,
 			"trees":           []timeline.TreeView{},
+			"annotations":     []timeline.Annotation{},
+			"reports":         []timeline.IntervalReport{},
 			"active_tree_id":  "",
 		})
 		return
@@ -162,17 +170,321 @@ func (s *Server) handleGetTimeline(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, "时间线数据目录未配置", http.StatusServiceUnavailable)
 		return
 	}
-	state, err := timeline.Load(s.d.Cfg.DataDir, s.resolveTimelineKey(id))
+	key := s.resolveTimelineKey(id)
+	state, err := timeline.Load(s.d.Cfg.DataDir, key)
 	if err != nil {
 		writeErr(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	reports, _ := timeline.LoadReports(s.d.Cfg.DataDir, key)
 	view := timeline.BuildView(state)
 	writeJSON(w, map[string]any{
 		"enabled":         true,
 		"conversation_id": id,
 		"trees":           view.Trees,
+		"annotations":     view.Annotations,
+		"reports":         timeline.ReportsView(reports),
+		"reports_enabled": s.d.Settings != nil && s.d.Settings.Get().TimelineReportsEnabled,
+		"last_report_end": reports.LastReportEnd,
+		"last_error":      reports.LastError,
 		"active_tree_id":  view.ActiveTreeID,
 		"updated_at":      view.UpdatedAt,
+	})
+}
+
+// BroadcastTimelineChanged 推一条「这条对话的时间线变了」，让各端重拉视图。
+func (s *Server) BroadcastTimelineChanged(id string) {
+	if s.d.Hub == nil || id == "" {
+		return
+	}
+	s.d.Hub.Broadcast(id, WireEvent{Kind: "timeline.changed", SID: id})
+}
+
+// deliverTimelinePrompt 把用户讨论 / 暂停继续请求作为一条用户消息投进对应对话。
+// 进程不在时按对话自己的模型 / 权限 / 模式恢复或新建，再做与网页发消息相同的
+// 回显与时间记账。
+func (s *Server) deliverTimelinePrompt(id, text string) error {
+	if s.d.Manager == nil {
+		return errors.New("会话管理未启用")
+	}
+	rec, ok := s.ensureConversation(id)
+	if !ok {
+		return errors.New("对话不存在")
+	}
+	if rec.Cwd == "" {
+		return errors.New("这条对话没有工作目录")
+	}
+	cwd, err := project.Validate(rec.Cwd)
+	if err != nil {
+		return err
+	}
+	if err := s.ensureCwdAuthorizedReal(cwd); err != nil {
+		return err
+	}
+	if _, ok := s.d.Manager.Get(id); !ok {
+		permMode := s.conversationPermissionMode(id, "")
+		ref := s.conversationModelRef(id, manager.ModelRef{})
+		mode := s.conversationMode(id, rec.Mode)
+		if s.hasTranscript(id) {
+			if _, err := s.d.Manager.ResumeWithModel(id, cwd, ref, permMode, mode); err != nil {
+				return err
+			}
+		} else {
+			if _, err := s.d.Manager.StartFreshWithModel(id, cwd, ref, permMode, mode); err != nil {
+				return err
+			}
+		}
+	}
+	sess, ok := s.d.Manager.Get(id)
+	if !ok {
+		return errors.New("会话启动后不可用")
+	}
+	s.NoteTurnStart(sess.CurrentID(), sess.Cwd)
+	var promptID string
+	interjected := sess.State() == session.StateBusy
+	if interjected {
+		promptID, err = sess.PromptInterjectID(text, nil)
+	} else {
+		promptID, err = sess.PromptID(text)
+	}
+	if err != nil {
+		return err
+	}
+	s.broadcastPromptEchoText(sess, text, promptID, nil, interjected)
+	if info, ok := s.conversationInfo(id); ok {
+		s.touchConversation(info)
+	}
+	s.noteConversationMessage(id, time.Now())
+	return nil
+}
+
+func timelineAnnotationTargetLabel(view timeline.View, target timeline.AnnotationTarget) string {
+	if target.Kind == "report" {
+		return "报告 " + target.Report
+	}
+	for _, tree := range view.Trees {
+		if tree.ID != target.Tree {
+			continue
+		}
+		if target.Kind == "task" {
+			for _, task := range tree.Tasks {
+				if task.ID == target.Task {
+					return fmt.Sprintf("任务「%s」（%s）· 计划「%s」（%s）", task.Title, task.ID, tree.Title, tree.ID)
+				}
+			}
+			return fmt.Sprintf("任务 %s · 计划「%s」（%s）", target.Task, tree.Title, tree.ID)
+		}
+		return fmt.Sprintf("计划「%s」（%s）", tree.Title, tree.ID)
+	}
+	return target.Tree
+}
+
+func timelineAnnotationPrompt(ann timeline.Annotation, view timeline.View) string {
+	label := timelineAnnotationTargetLabel(view, ann.Target)
+	lines := []string{
+		"时间线 · 用户留言",
+		"目标：" + label,
+		"回复引用：" + ann.ID,
+	}
+	if ann.Control != nil {
+		action := "暂停"
+		if ann.Control.Action == "resume" {
+			action = "继续"
+		}
+		lines = append(lines, "请求："+action)
+	}
+	lines = append(lines,
+		"内容："+ann.Text,
+		"请在安全节点处理这条用户留言：需要修改任务树时用 timeline_tasks（暂停/继续要改到对应叶子状态），处理完用 timeline_reply 保存结果或阻碍说明。",
+	)
+	return strings.Join(lines, "\n")
+}
+
+func (s *Server) handleTimelinePriority(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Conversation string  `json:"conversation"`
+		Tree         string  `json:"tree"`
+		Task         string  `json:"task"`
+		Priority     *string `json:"priority"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	id := strings.TrimSpace(req.Conversation)
+	if id == "" {
+		writeErr(w, "缺少 conversation", http.StatusBadRequest)
+		return
+	}
+	if !s.timelineActive() {
+		writeErr(w, "时间线功能未启用", http.StatusServiceUnavailable)
+		return
+	}
+	now := time.Now().UnixMilli()
+	updated, err := timeline.Update(s.d.Cfg.DataDir, s.resolveTimelineKey(id), func(state *timeline.State) error {
+		_, err := timeline.SetPriority(state, req.Tree, req.Task, req.Priority, now)
+		return err
+	})
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	s.BroadcastTimelineChanged(id)
+	view := timeline.BuildView(updated)
+	writeJSON(w, map[string]any{
+		"enabled":         true,
+		"conversation_id": id,
+		"trees":           view.Trees,
+		"annotations":     view.Annotations,
+		"active_tree_id":  view.ActiveTreeID,
+		"updated_at":      view.UpdatedAt,
+	})
+}
+
+func (s *Server) handleTimelineAnnotate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Conversation string                    `json:"conversation"`
+		ID           string                    `json:"id"`
+		Target       timeline.AnnotationTarget `json:"target"`
+		Text         string                    `json:"text"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	id := strings.TrimSpace(req.Conversation)
+	if id == "" {
+		writeErr(w, "缺少 conversation", http.StatusBadRequest)
+		return
+	}
+	if !s.timelineActive() {
+		writeErr(w, "时间线功能未启用", http.StatusServiceUnavailable)
+		return
+	}
+	noteID := strings.TrimSpace(req.ID)
+	if noteID == "" {
+		generated, err := timeline.NewID("note")
+		if err != nil {
+			writeErr(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		noteID = generated
+	}
+	now := time.Now().UnixMilli()
+	var saved *timeline.Annotation
+	var view timeline.View
+	updated, err := timeline.Update(s.d.Cfg.DataDir, s.resolveTimelineKey(id), func(state *timeline.State) error {
+		ann, err := timeline.AppendAnnotation(state, noteID, req.Target, req.Text, nil, now)
+		if err != nil {
+			return err
+		}
+		saved = ann
+		view = timeline.BuildView(*state)
+		return nil
+	})
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	notified := true
+	if err := s.deliverTimelinePrompt(id, timelineAnnotationPrompt(*saved, view)); err != nil {
+		notified = false
+		s.log.Printf("投递时间线讨论到对话 %s 失败: %v", id, err)
+	}
+	s.BroadcastTimelineChanged(id)
+	writeJSON(w, map[string]any{
+		"annotation":     saved,
+		"notified":       notified,
+		"enabled":        true,
+		"trees":          timeline.BuildView(updated).Trees,
+		"active_tree_id": updated.ActiveTreeID,
+	})
+}
+
+func defaultControlText(action string) string {
+	if action == "resume" {
+		return "继续所选范围内的任务，保留进度。先检查阻塞依赖，再将可执行叶任务设为进行中。"
+	}
+	return "请在安全节点暂停此范围内进行中或待开始的任务，并记录原因。保留已保存的进度和现有阻塞状态。如果还有用户要求的其他工作，请继续处理，否则结束本轮。"
+}
+
+func (s *Server) handleTimelineControl(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Conversation string                    `json:"conversation"`
+		ID           string                    `json:"id"`
+		Target       timeline.AnnotationTarget `json:"target"`
+		Action       string                    `json:"action"`
+		Text         string                    `json:"text"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	id := strings.TrimSpace(req.Conversation)
+	if id == "" {
+		writeErr(w, "缺少 conversation", http.StatusBadRequest)
+		return
+	}
+	if !s.timelineActive() {
+		writeErr(w, "时间线功能未启用", http.StatusServiceUnavailable)
+		return
+	}
+	action := strings.TrimSpace(req.Action)
+	if action != "pause" && action != "resume" {
+		writeErr(w, "action 必须是 pause 或 resume", http.StatusBadRequest)
+		return
+	}
+	text := strings.TrimSpace(req.Text)
+	if text == "" {
+		text = defaultControlText(action)
+	}
+	noteID := strings.TrimSpace(req.ID)
+	if noteID == "" {
+		generated, err := timeline.NewID("note")
+		if err != nil {
+			writeErr(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		noteID = generated
+	}
+	now := time.Now().UnixMilli()
+	control := &timeline.ControlState{Action: action, Delivery: "sending"}
+	var saved *timeline.Annotation
+	var view timeline.View
+	updated, err := timeline.Update(s.d.Cfg.DataDir, s.resolveTimelineKey(id), func(state *timeline.State) error {
+		ann, err := timeline.AppendAnnotation(state, noteID, req.Target, text, control, now)
+		if err != nil {
+			return err
+		}
+		saved = ann
+		view = timeline.BuildView(*state)
+		return nil
+	})
+	if err != nil {
+		writeErr(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	notified := true
+	if err := s.deliverTimelinePrompt(id, timelineAnnotationPrompt(*saved, view)); err != nil {
+		notified = false
+		s.log.Printf("投递时间线工作请求到对话 %s 失败: %v", id, err)
+	}
+	delivery := "accepted"
+	if !notified {
+		delivery = "unknown"
+	}
+	updated, err = timeline.Update(s.d.Cfg.DataDir, s.resolveTimelineKey(id), func(state *timeline.State) error {
+		return timeline.SetAnnotationDelivery(state, saved.ID, delivery, time.Now().UnixMilli())
+	})
+	if err != nil {
+		s.log.Printf("记录时间线请求投递状态失败: %v", err)
+	}
+	s.BroadcastTimelineChanged(id)
+	writeJSON(w, map[string]any{
+		"annotation":     saved,
+		"notified":       notified,
+		"enabled":        true,
+		"trees":          timeline.BuildView(updated).Trees,
+		"active_tree_id": updated.ActiveTreeID,
 	})
 }

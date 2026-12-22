@@ -290,3 +290,121 @@ func TestRemoveAndCopy(t *testing.T) {
 		t.Fatalf("重复 Remove 应幂等: %v", err)
 	}
 }
+
+func TestHistoryAndPriorityInheritance(t *testing.T) {
+	state := newTestState(t)
+	if _, _, err := ApplyTaskPatches(&state, "", []TaskPatch{
+		patch(t, `{"id":"g","title":"组"}`),
+		patch(t, `{"id":"c","parent":"g","title":"子任务"}`),
+	}, 1); err != nil {
+		t.Fatalf("建任务: %v", err)
+	}
+	if _, err := SetPriority(&state, "tree-1", "g", ptrString("P1"), 2); err != nil {
+		t.Fatalf("设置优先级: %v", err)
+	}
+	view := BuildView(state)
+	var child TaskView
+	for _, task := range view.Trees[0].Tasks {
+		if task.ID == "c" {
+			child = task
+		}
+	}
+	if child.EffectivePriority != "P1" || child.Priority != nil {
+		t.Fatalf("子任务应继承父优先级: %+v", child)
+	}
+	if len(child.History) == 0 {
+		t.Fatalf("任务更新应记录历史: %+v", child)
+	}
+	if _, _, err := ApplyTaskPatches(&state, "", []TaskPatch{
+		patch(t, `{"id":"c","done":[1,2],"note":"做了一半"}`),
+	}, 3); err != nil {
+		t.Fatalf("更新进度: %v", err)
+	}
+	for _, task := range BuildView(state).Trees[0].Tasks {
+		if task.ID == "c" {
+			if len(task.History) < 2 {
+				t.Fatalf("历史条数 = %d, want >=2", len(task.History))
+			}
+			last := task.History[len(task.History)-1]
+			if last.PreviousProgress == nil || last.Progress != 0.5 {
+				t.Fatalf("最近修订 = %+v", last)
+			}
+		}
+	}
+}
+
+func ptrString(s string) *string { return &s }
+
+func TestAnnotationsReplyAndControlOutcome(t *testing.T) {
+	state := newTestState(t)
+	if _, _, err := ApplyTaskPatches(&state, "", []TaskPatch{
+		patch(t, `{"id":"a","title":"任务","status":"active","note":"开始"}`),
+	}, 1); err != nil {
+		t.Fatalf("建任务: %v", err)
+	}
+	ann, err := AppendAnnotation(&state, "note-1", AnnotationTarget{Kind: "task", Tree: "tree-1", Task: "a"}, "请暂停", &ControlState{Action: "pause", Delivery: "sending"}, 2)
+	if err != nil {
+		t.Fatalf("AppendAnnotation: %v", err)
+	}
+	if ann.Control == nil || ann.Control.Outcome != nil {
+		t.Fatalf("初始控制状态 = %+v", ann.Control)
+	}
+	if err := SetAnnotationDelivery(&state, "note-1", "accepted", 3); err != nil {
+		t.Fatalf("SetDelivery: %v", err)
+	}
+	if _, err := AppendReply(&state, "note-1", "处理中", 4); err != nil {
+		t.Fatalf("AppendReply: %v", err)
+	}
+	view := BuildView(state)
+	if view.Annotations[0].Control.Outcome == nil || view.Annotations[0].Control.Outcome.Status != "answered" {
+		t.Fatalf("回复后控制状态 = %+v", view.Annotations[0].Control.Outcome)
+	}
+	if _, _, err := ApplyTaskPatches(&state, "", []TaskPatch{
+		patch(t, `{"id":"a","status":"paused","note":"已暂停"}`),
+	}, 5); err != nil {
+		t.Fatalf("暂停任务: %v", err)
+	}
+	view = BuildView(state)
+	if view.Annotations[0].Control.Outcome == nil || view.Annotations[0].Control.Outcome.Status != "applied" {
+		t.Fatalf("任务暂停后控制状态 = %+v", view.Annotations[0].Control.Outcome)
+	}
+	// 已保存的回复不可改写。
+	if _, err := AppendReply(&state, "note-1", "别的回复", 6); err == nil {
+		t.Fatal("应拒绝修改已保存回复")
+	}
+}
+
+func TestReportStorageAndSummaryParsing(t *testing.T) {
+	dir := t.TempDir()
+	state := ReportState{Version: 1}
+	summary, err := ParseReportSummary("```json\n{\"progress\":[\"完成了报告\"],\"uncertainties\":[],\"user_actions\":[]}\n```")
+	if err != nil {
+		t.Fatalf("ParseReportSummary: %v", err)
+	}
+	if len(summary.Progress) != 1 || summary.Progress[0] != "完成了报告" {
+		t.Fatalf("summary = %+v", summary)
+	}
+	if _, err := ParseReportSummary(`{"progress":[],"uncertainties":[],"user_actions":[]}`); err == nil {
+		t.Fatal("空 progress 应报错")
+	}
+	if _, err := ParseReportSummary(`{"progress":["a\nb"],"uncertainties":[],"user_actions":[]}`); err == nil {
+		t.Fatal("带换行的条目应报错")
+	}
+	report := IntervalReport{
+		ID: "report-1", Level: 0, Start: 1000, End: 2000, CreatedAt: 2000, Source: "model", Summary: summary,
+	}
+	if err := AppendReport(&state, report); err != nil {
+		t.Fatalf("AppendReport: %v", err)
+	}
+	if err := SaveReports(dir, "conv", state); err != nil {
+		t.Fatalf("SaveReports: %v", err)
+	}
+	loaded, err := LoadReports(dir, "conv")
+	if err != nil || len(loaded.Reports) != 1 || loaded.LastReportEnd != 2000 {
+		t.Fatalf("LoadReports = %+v, err=%v", loaded, err)
+	}
+	view := ReportsView(loaded)
+	if len(view) != 1 || view[0].ID != "report-1" {
+		t.Fatalf("ReportsView = %+v", view)
+	}
+}

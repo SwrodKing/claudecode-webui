@@ -341,6 +341,9 @@ func main() {
 	var srvRef atomic.Pointer[gateway.Server]
 	mgr := manager.New(cfg, resolveClaude, store, func(sid string, ev session.Event) {
 		srv := srvRef.Load()
+		if srv != nil {
+			srv.ObserveTimelineEvent(sid, ev)
+		}
 		if srv != nil && ev.Kind == session.KindCLI {
 			// host 侧 decode 统计：量每请求的「首 token → message_delta」并落盘
 			// （对齐 DSH 的 sessionStats 投影，见 gateway/session_stats.go）。
@@ -692,6 +695,8 @@ func main() {
 	go srv.StartSchedulesWatchLoop(watchCtx)
 	// 用量统计的后台定时扫描（没启用时它自己会立刻返回）。
 	go srv.StartUsageScanLoop(watchCtx)
+	// 时间线定时报告：按分钟检查活跃会话，用当前对话的提供商/模型生成报告。
+	go srv.StartTimelineReportLoop(watchCtx)
 
 	// 收到 TERM/INT 时优雅退出：关掉全部子进程，避免 claude 变孤儿。
 	//

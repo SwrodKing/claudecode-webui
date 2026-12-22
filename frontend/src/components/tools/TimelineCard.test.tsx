@@ -165,6 +165,25 @@ describe("时间线工具卡片", () => {
     expect(container.textContent).not.toContain('"next"');
   });
 
+  it("timeline_reply 渲染回复引用、回复正文与计划状态，不再摊裸 JSON", () => {
+    const result = JSON.stringify({ annotation: "note-1", replied: true, planState: "applied" });
+    const { container } = render(
+      <ToolCardHost
+        item={tool(
+          TIMELINE_TOOLS.reply,
+          { id: "note-1", text: "已按要求暂停任务" },
+          result,
+        )}
+      />,
+    );
+    expect(screen.getByText("回复时间线讨论")).toBeInTheDocument();
+    expect(screen.getByText("note-1")).toBeInTheDocument();
+    expect(screen.getByText("已按要求暂停任务")).toBeInTheDocument();
+    expect(screen.getByText("计划已更新")).toBeInTheDocument();
+    expect(screen.getByText("已回复")).toBeInTheDocument();
+    expect(container.textContent).not.toContain('"planState"');
+  });
+
   it("认不出的结果退回原始文本", () => {
     const { container } = render(
       <ToolCardHost item={tool(TIMELINE_TOOLS.tree, { action: "start" }, "plain failure", { isError: true })} />,

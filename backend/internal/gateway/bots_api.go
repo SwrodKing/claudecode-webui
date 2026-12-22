@@ -609,7 +609,7 @@ func (s *Server) DeliverBotChat(ctx context.Context, req bot.DeliverRequest) (bo
 	//
 	// topic 用**会话当前 id**：`/clear` 之后 CLI 换了 id，订阅早就搬到新 topic 上，
 	// 按对话 id 广播会没人收。
-	s.broadcastPromptEchoText(sess, text, promptID, atts)
+	s.broadcastPromptEchoText(sess, text, promptID, atts, false)
 
 	// 新建的对话标题先给聊天名（转录落盘后会被首条消息顶掉，那是正常结果）；
 	// 已有对话不需要补标题，只把「有人在等答案」记下来。
