@@ -230,6 +230,11 @@ describe("toolLabel", () => {
     expect(toolLabel("mcp__ccweb__schedule_edit", zh)).toBe("修改自动化任务");
   });
 
+  it("历史会话搜索 / 读取各有中文说法", () => {
+    expect(toolLabel("mcp__ccweb__session_search", zh)).toBe("搜索历史会话");
+    expect(toolLabel("mcp__ccweb__session_read", zh)).toBe("读取历史会话");
+  });
+
   // 内置 Office 的四个工具（与 backend/cmd/ccweb/mcpoffice.go 的常量表一一对应）。
   //
   // 这一步最要紧的是别让「渲染」被读成「生成」：这条服务的工具**都只读不写**

@@ -119,12 +119,15 @@ describe("McpSettings", () => {
     expect(header).toHaveAttribute("aria-expanded", "false");
     expect(card).not.toHaveTextContent(/到点由本应用把消息发进指定的对话/);
     expect(card).not.toHaveTextContent(/轮末那张/);
+    expect(card).not.toHaveTextContent(/历史对话/);
 
     fireEvent.click(header);
     expect(header).toHaveAttribute("aria-expanded", "true");
-    // 两条能力都要讲到：自动化任务与交付文件。
+    // 三条能力都要讲到：自动化任务、交付文件与会话搜索。
     expect(card).toHaveTextContent(/到点由本应用把消息发进指定的对话/);
     expect(card).toHaveTextContent(/交付 N 个文件/);
+    expect(card).toHaveTextContent(/会话搜索/);
+    expect(card).toHaveTextContent(/历史对话/);
     // 展开后也只有那颗折叠按钮：没有启停、探测、编辑、删除。
     expect(within(card).getAllByRole("button")).toHaveLength(1);
     expect(within(card).queryByRole("button", { name: /启用|停用|探测|编辑|删除/ })).toBeNull();

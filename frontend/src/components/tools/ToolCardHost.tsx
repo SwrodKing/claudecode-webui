@@ -1,5 +1,5 @@
 import type { ToolItem } from "../../lib/model";
-import { IconAlert, IconChat, IconChecklist, IconClock, IconFile, IconFileText, IconGitBranch, IconGlobe, IconImage, IconMonitor, IconSearch, IconSend, IconStop, IconSubagent, IconTarget, IconTerminal, IconTimeline, IconWrench } from "../common/Icons";
+import { IconAlert, IconChat, IconChecklist, IconClock, IconFile, IconFileText, IconGitBranch, IconGlobe, IconHistory, IconImage, IconMonitor, IconSearch, IconSend, IconStop, IconSubagent, IconTarget, IconTerminal, IconTimeline, IconWrench } from "../common/Icons";
 import { useT } from "../../lib/i18n";
 import { BROWSER_TOOL_PREFIX, BROWSER_TOOLS } from "../../lib/browserTools";
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from "../../lib/webTools";
@@ -7,6 +7,19 @@ import { OFFICE_TOOLS, SCHEDULE_TOOLS } from "../../lib/officeTools";
 import { IMAGE_TOOLS } from "../../lib/imageTools";
 import { TIMELINE_TOOLS } from "../../lib/timeline";
 import { TimelineTaskBody, TimelineTaskCard, timelineTaskStatus, timelineTaskTitle } from "./TimelineCard";
+import { SESSION_TOOLS } from "../../lib/sessionTools";
+import {
+  SessionReadBody,
+  SessionReadCard,
+  SessionSearchBody,
+  SessionSearchCard,
+  sessionReadStatus,
+  sessionReadSummary,
+  sessionReadTitle,
+  sessionSearchStatus,
+  sessionSearchSummary,
+  sessionSearchTitle,
+} from "./SessionCard";
 import { imageSummary } from "../../lib/imageTools";
 import { toolCallTitle, toolSummary } from "../../lib/tools";
 import { fileToolDiff } from "../../lib/diff";
@@ -337,6 +350,25 @@ registry[TIMELINE_TOOLS.tasks] = {
   status: timelineTaskStatus,
   Card: TimelineTaskCard,
   Body: TimelineTaskBody,
+};
+
+// 历史会话搜索 / 读取（`ccweb` 的 session_search / session_read）：全名登记，
+// 结果按固定文案解析成会话 / 消息列表，认不出退回原文。
+registry[SESSION_TOOLS.search] = {
+  icon: IconSearch,
+  title: sessionSearchTitle,
+  summary: sessionSearchSummary,
+  status: sessionSearchStatus,
+  Card: SessionSearchCard,
+  Body: SessionSearchBody,
+};
+registry[SESSION_TOOLS.read] = {
+  icon: IconHistory,
+  title: sessionReadTitle,
+  summary: sessionReadSummary,
+  status: sessionReadStatus,
+  Card: SessionReadCard,
+  Body: SessionReadBody,
 };
 
 /**

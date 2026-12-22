@@ -626,6 +626,31 @@ func userRowText(l transcriptLine) (string, bool) {
 	return "", true
 }
 
+// CleanUserSearchText 返回一条 user 行里供历史搜索索引的正文。
+//
+// 过滤口径与标题 / 回放共用同一批判据：sidechain / meta 由调用方先挡，
+// 这里挡压缩续接提示、本地命令回显、中断标记、后台任务通知与附图注解；
+// `/goal` 包装行按 userInputCommandText 还原成用户敲的那句话。
+func CleanUserSearchText(compactSummary, transcriptOnly bool, content json.RawMessage) string {
+	if isInjectedUserRow(compactSummary, transcriptOnly) {
+		return ""
+	}
+	text := extractText(content)
+	if restored, ok := userInputCommandText(text); ok {
+		return restored
+	}
+	if isLocalCommandEcho(text) || isInterruptMarker(text) || isTaskNotification(text) || isImageAnnotation(text) {
+		return ""
+	}
+	return stripContinuation(text)
+}
+
+// IsSyntheticAssistantMessage 判断一条 assistant 行是不是 CLI 合成的空回复
+// （`No response requested.`），搜索索引不收录它。
+func IsSyntheticAssistantMessage(model string, content json.RawMessage) bool {
+	return isSyntheticEmptyReply(model, content)
+}
+
 // hasToolResultOnly 报告这一行的内容块是不是**只有** tool_result（工具回包）。
 //
 // 混排（`tool_result` + `text`）按「有文字」处理：那种形状是 CLI 把工具回包与

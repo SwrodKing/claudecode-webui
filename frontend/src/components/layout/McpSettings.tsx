@@ -24,7 +24,7 @@ import { Button } from "../common/Button";
 import { Dialog } from "../common/Dialog";
 import { Select } from "../common/Select";
 import { askConfirm } from "../common/SystemDialogs";
-import { IconAlert, IconClock, IconFile, IconPlus, IconRefresh, IconTrash, IconWrench } from "../common/Icons";
+import { IconAlert, IconClock, IconFile, IconPlus, IconRefresh, IconSearch, IconTrash, IconWrench } from "../common/Icons";
 import { Collapsible } from "../common/Collapsible";
 import { PageShell } from "./FeaturePage";
 import { SETTINGS_PANE_FLEX } from "./settings/SettingsSurface";
@@ -329,7 +329,7 @@ export function McpSettings({
             内容）。它只有说明：没有 actions、没有表单，也**没有启停**。
 
             **标题写得宽一点是有意的**（原来叫「自动化任务」）：这条服务现在装着
-            自动化任务三个工具 + 交付文件声明（`present_files`），以后还会继续往里
+            自动化任务三个工具 + 交付文件声明（`present_files`）+ 历史会话搜索，以后还会继续往里
             加别的通用增强。标题若跟着当前那两件事起名，每加一个工具就得再改一次，
             而用户刚学会的位置又换了个名字。所以标题只说「这是 ccweb 自己给模型补的
             能力」，具体有哪几样在展开的正文里逐条讲。
@@ -359,6 +359,15 @@ export function McpSettings({
                   {t(
                     "交付文件：模型做出 Office 文档 / 表格 / PPT / 图片 / PDF 这类成品时会声明一次，轮末那张「交付 N 个文件」卡据此列出它们——这类文件没有增删行，不会出现在「已编辑 N 个文件」卡里。",
                     "Delivered files: when the model produces a document, spreadsheet, deck, image or PDF it declares it once, and the “N files delivered” card at the end of the turn lists them — those files have no line counts, so they never appear in the “edited N files” card.",
+                  )}
+                </span>
+              </li>
+              <li className="flex gap-1.5">
+                <IconSearch size={12} className="mt-[3px] shrink-0" />
+                <span className="min-w-0">
+                  {t(
+                    "会话搜索：模型可搜索当前工作区的历史对话并读取上下文，回答「之前 / 上周我们是怎么做的」。",
+                    "History search: the model can search earlier conversations in this workspace and read their context to answer “how did we do this before?”.",
                   )}
                 </span>
               </li>

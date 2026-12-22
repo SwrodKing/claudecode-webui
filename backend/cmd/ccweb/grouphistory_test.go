@@ -40,7 +40,7 @@ func TestMCPCcwebGroupHistoryTools(t *testing.T) {
 		name, _ := tool["name"].(string)
 		names[name] = true
 	}
-	if len(tools) != 6 || !names["group_history"] || !names["group_file"] {
+	if len(tools) != 8 || !names["group_history"] || !names["group_file"] {
 		t.Fatalf("tools = %d %v", len(tools), names)
 	}
 	initResp, _ := handleCcwebRPC(rpcRequest{ID: json.RawMessage(`1`), Method: "initialize"})
@@ -84,7 +84,7 @@ func TestMCPCcwebGroupToolsAbsentWithoutScope(t *testing.T) {
 	resp, _ := handleCcwebRPC(rpcRequest{ID: json.RawMessage(`1`), Method: "tools/list"})
 	result, _ := resp.Result.(map[string]any)
 	tools, _ := result["tools"].([]map[string]any)
-	if len(tools) != 4 {
+	if len(tools) != 6 {
 		t.Fatalf("无群绑定时工具数 = %d", len(tools))
 	}
 	if _, isErr := callCcwebMCP(t, "group_history", map[string]any{}); !isErr {

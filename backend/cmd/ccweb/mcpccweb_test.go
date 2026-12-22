@@ -184,7 +184,7 @@ func TestMCPCcwebRejectsBadRule(t *testing.T) {
 	}
 }
 
-// tools/list 必须把四个工具都摆出来（三个自动化任务 + 交付文件声明）。
+// tools/list 必须把基础工具都摆出来（三个自动化任务 + 交付文件声明 + 历史会话搜索两个）。
 func TestMCPCcwebToolDefs(t *testing.T) {
 	resp, ok := handleCcwebRPC(rpcRequest{ID: json.RawMessage(`1`), Method: "tools/list"})
 	if !ok {
@@ -192,15 +192,15 @@ func TestMCPCcwebToolDefs(t *testing.T) {
 	}
 	result, _ := resp.Result.(map[string]any)
 	tools, _ := result["tools"].([]map[string]any)
-	if len(tools) != 4 {
-		t.Fatalf("工具数 = %d, want 4", len(tools))
+	if len(tools) != 6 {
+		t.Fatalf("工具数 = %d, want 6", len(tools))
 	}
 	names := map[string]bool{}
 	for _, tool := range tools {
 		name, _ := tool["name"].(string)
 		names[name] = true
 	}
-	for _, want := range []string{"schedule_create", "schedule_list", "schedule_edit", "present_files"} {
+	for _, want := range []string{"schedule_create", "schedule_list", "schedule_edit", "present_files", "session_search", "session_read"} {
 		if !names[want] {
 			t.Fatalf("缺少工具 %s", want)
 		}
