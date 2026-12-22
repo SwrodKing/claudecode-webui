@@ -12,12 +12,13 @@ function status(patch: Partial<RuntimesStatus> = {}): RuntimesStatus {
     root: "/data/runtime",
     supported: true,
     node: {
-      version: "26.15.0",
+      version: "26.15.1",
       installed: true,
-      path: "/data/runtime/node/26.15.0/bin/node",
-      npm_path: "/data/runtime/node/26.15.0/bin/npm",
-      version_actual: "v26.15.0",
+      path: "/data/runtime/node/26.15.1/bin/node",
+      npm_path: "/data/runtime/node/26.15.1/bin/npm",
+      version_actual: "v26.15.1",
       size_bytes: 232 << 20,
+      outdated_version: "",
     },
     python: {
       uv_version: "0.13.13",
@@ -28,6 +29,7 @@ function status(patch: Partial<RuntimesStatus> = {}): RuntimesStatus {
       venv: "/data/runtime/python/office-venv/bin/python3",
       venv_installed: true,
       size_bytes: 400 << 20,
+      outdated_version: "",
     },
     install: { node: idle(), python: idle(), libs: idle() },
     running: false,
@@ -68,6 +70,9 @@ describe("RuntimesSettings", () => {
     expect(screen.getByText(/模型生成文档需要它/)).toBeTruthy();
     expect(screen.getAllByText("重新安装").length).toBe(2);
     expect(screen.getByText("安装").closest("button")).toBeTruthy();
+    // 没全就绪时不给「删除运行时」，也不留一个空的「安装与更新」区块。
+    expect(screen.queryByText("删除运行时")).toBeNull();
+    expect(screen.queryByText("安装与更新")).toBeNull();
   });
 
   // **要点**：库装失败不能把已经装好的 node 也说成「未安装」，错误也只挂在库那一行。
@@ -101,7 +106,7 @@ describe("RuntimesSettings", () => {
       status: status({
         running: true,
         install: {
-          node: { phase: "downloading", note: "正在下载 Node.js 26.15.0", error: "", running: true },
+          node: { phase: "downloading", note: "正在下载 Node.js 26.15.1", error: "", running: true },
           python: idle(),
           libs: idle(),
         },
@@ -128,6 +133,21 @@ describe("RuntimesSettings", () => {
     useRuntimesStore.setState({ status: s });
     render(<RuntimesSettings />);
     expect(screen.getByText(/实测 v20\.11\.0/)).toBeTruthy();
+  });
+
+  // 升级 ccweb 改了钉死的 node 版本之后，旧托管版本还在：要说「需要更新」，
+  // 不能说「未安装」（用户明明装过）。按钮跟着改成「更新」。
+  it("只剩旧版本时说需要更新并带出旧版本号", () => {
+    const s = status();
+    s.node = { ...s.node, installed: false, version_actual: "", outdated_version: "26.15.0" };
+    s.needed = true;
+    useRuntimesStore.setState({ status: s });
+    render(<RuntimesSettings />);
+    expect(screen.getByText("需要更新")).toBeTruthy();
+    expect(screen.getByText(/旧版本 26\.15\.0/)).toBeTruthy();
+    expect(screen.getByText("更新").closest("button")).toBeTruthy();
+    // 另外两项仍是已安装 / 重新安装，不被 node 的更新状态带偏。
+    expect(screen.getAllByText("已安装").length).toBe(2);
   });
 
   // 库装在解释器的 venv 里：没装解释器就点「安装库」必然失败，得先说清楚。

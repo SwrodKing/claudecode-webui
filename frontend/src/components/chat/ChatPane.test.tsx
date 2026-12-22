@@ -1118,13 +1118,21 @@ describe("托管运行时缺失的提示", () => {
   // 「找不到 node」。不挂一条常驻横幅，用户只会以为工具坏了，而真相是
   // 「环境少了一块、去设置里装一次就好」。
   it("运行时缺失时挂常驻横幅", () => {
-    useAppStore.setState({ runtimesMissing: true } as never);
+    useAppStore.setState({ runtimesMissing: true, runtimesOutdated: false } as never);
     setup("c1", [conv({ messages: 1 })], [session("c1")]);
     expect(screen.getByText(/托管运行时未安装（Node\.js \/ Python）/)).toBeInTheDocument();
   });
 
+  // 升级 ccweb 后钉的版本变了、旧托管版本还在：横幅要说「需要更新」，不能说「未安装」。
+  it("只有旧版本时横幅说需要更新", () => {
+    useAppStore.setState({ runtimesMissing: true, runtimesOutdated: true } as never);
+    setup("c1", [conv({ messages: 1 })], [session("c1")]);
+    expect(screen.getByText(/本应用升级后，托管运行时需要更新/)).toBeInTheDocument();
+    expect(screen.queryByText(/托管运行时未安装/)).toBeNull();
+  });
+
   it("运行时就绪时不渲染那条横幅", () => {
-    useAppStore.setState({ runtimesMissing: false } as never);
+    useAppStore.setState({ runtimesMissing: false, runtimesOutdated: false } as never);
     setup("c1", [conv({ messages: 1 })], [session("c1")]);
     expect(screen.queryByText(/托管运行时未安装/)).toBeNull();
   });

@@ -1815,6 +1815,8 @@ export interface RuntimeNode {
   /** `node -v` 的实测输出；与 version 对得上才可信。 */
   version_actual: string;
   size_bytes: number;
+  /** 当前钉死版本没装、但磁盘上还留着旧托管版本时的旧版本号（升级 ccweb 之后）。 */
+  outdated_version: string;
 }
 
 export interface RuntimePython {
@@ -1828,6 +1830,8 @@ export interface RuntimePython {
   venv: string;
   venv_installed: boolean;
   size_bytes: number;
+  /** 与 RuntimeNode.outdated_version 同义：磁盘上只有旧托管解释器。 */
+  outdated_version: string;
 }
 
 /** IM 机器人（BOT 页）：钉钉 / 飞书 / QQ 官方机器人。 */

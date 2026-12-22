@@ -19,7 +19,7 @@ function ready(needed = false) {
   return {
     root: "/data/runtime",
     supported: true,
-    node: { version: "26.15.0", installed: !needed, path: "", npm_path: "", version_actual: "", size_bytes: 0 },
+    node: { version: "26.15.1", installed: !needed, path: "", npm_path: "", version_actual: "", size_bytes: 0, outdated_version: "" },
     python: {
       uv_version: "0.13.13",
       py_version: "3.14.10",
@@ -29,6 +29,7 @@ function ready(needed = false) {
       venv: "",
       venv_installed: !needed,
       size_bytes: 0,
+      outdated_version: "",
     },
     install: {
       node: { phase: "", note: "", error: "", running: false },
@@ -43,7 +44,7 @@ function ready(needed = false) {
 beforeEach(() => {
   apiFetch.mockReset();
   useRuntimesStore.setState({ status: null, error: null, busy: false });
-  useAppStore.setState({ runtimesMissing: false, settings: { locale: "zh" } as never });
+  useAppStore.setState({ runtimesMissing: false, runtimesOutdated: false, settings: { locale: "zh" } as never });
 });
 
 describe("运行时横幅随设置页状态更新", () => {
@@ -67,5 +68,28 @@ describe("运行时横幅随设置页状态更新", () => {
     apiFetch.mockResolvedValueOnce({ ...ready(true), supported: false });
     await useRuntimesStore.getState().load();
     expect(useAppStore.getState().runtimesMissing).toBe(false);
+  });
+
+  // 升级 ccweb 之后磁盘上只剩旧版本：仍然是「缺」，但要标成 outdated，
+  // 横幅才能说「需要更新」而不是「未安装」。
+  it("只剩旧版本时标成需要更新", async () => {
+    const s = ready(true);
+    s.node = { ...s.node, outdated_version: "26.15.0" };
+    apiFetch.mockResolvedValueOnce(s);
+    await useRuntimesStore.getState().load();
+    expect(useAppStore.getState().runtimesMissing).toBe(true);
+    expect(useAppStore.getState().runtimesOutdated).toBe(true);
+  });
+
+  it("装完新版本之后 outdated 跟着清掉", async () => {
+    const old = ready(true);
+    old.node = { ...old.node, outdated_version: "26.15.0" };
+    apiFetch.mockResolvedValueOnce(old);
+    await useRuntimesStore.getState().load();
+    expect(useAppStore.getState().runtimesOutdated).toBe(true);
+    apiFetch.mockResolvedValueOnce(ready(false));
+    await useRuntimesStore.getState().load();
+    expect(useAppStore.getState().runtimesMissing).toBe(false);
+    expect(useAppStore.getState().runtimesOutdated).toBe(false);
   });
 });

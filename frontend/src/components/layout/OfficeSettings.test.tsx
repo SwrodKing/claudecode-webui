@@ -44,7 +44,7 @@ beforeEach(() => {
     status: {
       root: "/data/runtime",
       supported: true,
-      node: { version: "26.15.0", installed: true, path: "", npm_path: "", version_actual: "v26.15.0", size_bytes: 0 },
+      node: { version: "26.15.1", installed: true, path: "", npm_path: "", version_actual: "v26.15.1", size_bytes: 0, outdated_version: "" },
       python: {
         uv_version: "0.13.13",
         py_version: "3.14.10",
@@ -54,6 +54,7 @@ beforeEach(() => {
         venv: "/data/runtime/python/office-venv/bin/python3",
         venv_installed: true,
         size_bytes: 0,
+        outdated_version: "",
       },
       install: {
         node: { phase: "done", note: "", error: "", running: false },

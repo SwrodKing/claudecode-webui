@@ -58,7 +58,7 @@ import (
 // 26 是当前的 LTS 线，playwright 1.65 与 libreoffice-kit 都跑得起来
 // （后者的 engines 只要 >= 22.19）。**不跟随 latest**：本应用里跑着 playwright
 // 的内核驱动与 npm 装的引擎包，两者的 ABI 都对 node 版本敏感。
-const NodeVersion = "26.15.0"
+const NodeVersion = "26.15.1"
 
 // UVVersion 是钉住的 uv 版本（用它下载并管理 Python）。
 const UVVersion = "0.13.13"
@@ -117,8 +117,8 @@ const (
 // 升级版本时三张表一起改，runtimebin_test.go 会钉住「表里必须有本平台的项」。
 var (
 	nodeSHA256 = map[string]string{
-		"linux/amd64": "8cca2e7a67e8e7d21ba7929638b18c5ad1c77a3229c1105b687dd1522b7c3fc6",
-		"linux/arm64": "9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af",
+		"linux/amd64": "382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae",
+		"linux/arm64": "47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420",
 	}
 	// uv 的 wheel 摘要（取自 PyPI 的 simple 索引，形如 `...whl#sha256=<hex>`）。
 	// 与 node 那两张表同一口径：解出来的东西会被执行，必须校验。
@@ -180,6 +180,9 @@ type NodeStatus struct {
 	// Version2 是 `node -v` 的实测输出（与 Version 对得上才可信）。
 	Version2  string `json:"version_actual"`
 	SizeBytes int64  `json:"size_bytes"`
+	// OutdatedVersion 是当前钉死版本没装、但磁盘上还留着旧托管版本时的那个版本号。
+	// 升级 ccweb 会改钉死的 node 版本，旧目录还在，界面据此说「需要更新」而不是「未安装」。
+	OutdatedVersion string `json:"outdated_version"`
 }
 
 // PythonStatus 是 Python 托管的一份快照。
@@ -197,6 +200,8 @@ type PythonStatus struct {
 	// VenvInstalled 表示 venv 里那几库都在。
 	VenvInstalled bool  `json:"venv_installed"`
 	SizeBytes     int64 `json:"size_bytes"`
+	// OutdatedVersion 与 NodeStatus.OutdatedVersion 同义：磁盘上只有旧托管解释器。
+	OutdatedVersion string `json:"outdated_version"`
 }
 
 // JobStatus 是**某一步骤**的安装快照。
@@ -448,10 +453,14 @@ func (m *Manager) Status() Status {
 	if st.Node.Installed {
 		st.Node.SizeBytes = dirSize(m.nodeRuntimeDir())
 		st.Node.Version2 = m.probeNodeVersion()
+	} else {
+		st.Node.OutdatedVersion = m.oldNodeVersion()
 	}
 	if st.Python.Installed {
 		st.Python.SizeBytes = dirSize(m.PyRuntimeDir()) + dirSize(m.VenvDir())
 		st.Python.VenvInstalled = venvInstalled
+	} else {
+		st.Python.OutdatedVersion = m.oldPyVersion()
 	}
 	st.Needed = st.Supported && !(st.Node.Installed && st.Python.Installed && st.Python.VenvInstalled)
 
@@ -469,6 +478,73 @@ func (m *Manager) Status() Status {
 	}
 	st.Running = st.Install.Node.Running || st.Install.Python.Running || st.Install.Libs.Running
 	return st
+}
+
+// oldNodeVersion 在当前钉死的 node 未安装时找出磁盘上残留的旧托管版本。
+//
+// 只看带 bin/node 与 bin/npm 的目录：半截安装（上次下载中断）不算「装过旧版本」。
+func (m *Manager) oldNodeVersion() string {
+	base := filepath.Join(m.root, "node")
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return ""
+	}
+	var found []string
+	for _, e := range entries {
+		name := e.Name()
+		if !e.IsDir() || name == NodeVersion || strings.HasPrefix(name, ".") {
+			continue
+		}
+		bin := filepath.Join(base, name, "bin")
+		if isRegularFile(filepath.Join(bin, "node")) && isRegularFile(filepath.Join(bin, "npm")) {
+			found = append(found, name)
+		}
+	}
+	if len(found) == 0 {
+		return ""
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(found)))
+	return found[0]
+}
+
+// oldPyVersion 在当前钉死的 Python 未安装时找出磁盘上残留的旧托管解释器。
+func (m *Manager) oldPyVersion() string {
+	base := m.pythonInstallDir()
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return ""
+	}
+	current := filepath.Base(m.PyRuntimeDir())
+	var found []string
+	for _, e := range entries {
+		name := e.Name()
+		if !e.IsDir() || name == current || !strings.HasPrefix(name, "cpython-") {
+			continue
+		}
+		if !isRegularFile(filepath.Join(base, name, "bin", "python3")) {
+			continue
+		}
+		// 目录名形如 cpython-3.14.10-linux-x86_64-gnu，取版本段给界面显示。
+		v := strings.TrimPrefix(name, "cpython-")
+		if i := strings.IndexByte(v, '-'); i > 0 {
+			v = v[:i]
+		}
+		if v != "" {
+			found = append(found, v)
+		}
+	}
+	if len(found) == 0 {
+		return ""
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(found)))
+	return found[0]
+}
+
+// isRegularFile 报告 p 是否存在且不是目录。
+// os.Stat 跟随符号链接：node 的 bin/npm 本身就是指向 npm-cli.js 的符号链接。
+func isRegularFile(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
 }
 
 // probeNodeVersion 跑一次 `node -v`（只在状态查询时、且已装时跑）。

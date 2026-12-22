@@ -354,6 +354,7 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   // （它们的工具还在列表里，调用时报「找不到 node」）。与沙箱那条同形态——
   // 说的都是「环境少了一块，某个能力已经退化」，而不是「有个操作失败了」。
   const runtimesMissing = useAppStore((s) => s.runtimesMissing);
+  const runtimesOutdated = useAppStore((s) => s.runtimesOutdated);
 
   // cwd 不在任何授权工作区里：没有进程、没有连接，所以单独一条横幅说清原因 +
   // 一个「添加为工作区」。见 store 的 `blocked`。
@@ -916,10 +917,15 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
         <div className="mx-auto flex w-full max-w-[820px] items-start gap-2 px-4 pb-1 chat-tertiary text-warn md:px-6">
           <IconAlert size={13} className="mt-0.5 shrink-0" />
           <span className="min-w-0">
-            {t(
-              "托管运行时未安装（Node.js / Python）：内置浏览器与 Office 暂不可用。请到「设置 → 运行时」里安装。",
-              "Hosted runtimes (Node.js / Python) are not installed, so the built-in browser and Office are unavailable. Install them under Settings → Runtimes.",
-            )}
+            {runtimesOutdated
+              ? t(
+                  "本应用升级后，托管运行时需要更新：内置浏览器与 Office 暂不可用。请到「设置 → 运行时」里更新。",
+                  "The app was upgraded, so hosted runtimes need an update: the built-in browser and Office are unavailable. Update them under Settings → Runtimes.",
+                )
+              : t(
+                  "托管运行时未安装（Node.js / Python）：内置浏览器与 Office 暂不可用。请到「设置 → 运行时」里安装。",
+                  "Hosted runtimes (Node.js / Python) are not installed, so the built-in browser and Office are unavailable. Install them under Settings → Runtimes.",
+                )}
           </span>
         </div>
       )}

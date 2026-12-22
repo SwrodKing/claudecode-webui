@@ -455,3 +455,64 @@ func TestInstallLibsNeedsPython(t *testing.T) {
 		t.Fatalf("没有解释器时装库应为 ErrNotReady，得到 %v", err)
 	}
 }
+
+// 升级 ccweb 改了钉死的版本之后，磁盘上只剩旧托管版本。
+//
+// 界面不能把它说成「未安装」——用户明明装过，只是版本旧了。状态里要带出旧版本号，
+// 让前端改说「需要更新」；也没装当前版本时 Needed 仍为 true（能力确实不可用）。
+func TestStatusReportsOutdatedManagedVersions(t *testing.T) {
+	dir := t.TempDir()
+	m, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := func(p string) {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(p string) {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 旧的托管 node（带 bin/node + bin/npm 才算装过）。
+	oldNode := filepath.Join(dir, "node", "26.14.0", "bin")
+	mk(oldNode)
+	write(filepath.Join(oldNode, "node"))
+	write(filepath.Join(oldNode, "npm"))
+	// 半截残骸不算旧版本。
+	mk(filepath.Join(dir, "node", "20.0.0", "bin"))
+	// 旧的托管解释器（有 bin/python3 才算）。
+	oldPy := filepath.Join(dir, "python", "cpython-3.13.9-linux-x86_64-gnu", "bin")
+	mk(oldPy)
+	write(filepath.Join(oldPy, "python3"))
+	// 无关目录不算。
+	mk(filepath.Join(dir, "python", "office-venv"))
+
+	st := m.Status()
+	if st.Node.OutdatedVersion != "26.14.0" {
+		t.Fatalf("Node.OutdatedVersion 应为 26.14.0，得到 %q", st.Node.OutdatedVersion)
+	}
+	if st.Python.OutdatedVersion != "3.13.9" {
+		t.Fatalf("Python.OutdatedVersion 应为 3.13.9，得到 %q", st.Python.OutdatedVersion)
+	}
+	if !st.Needed {
+		t.Fatal("当前版本没装的时候 Needed 仍应为 true")
+	}
+
+	// 当前版本装上（三样齐全）之后，不再是「旧版本」状态。
+	mk(filepath.Join(m.nodeRuntimeDir(), "bin"))
+	write(m.NodeBin())
+	write(m.NpmBin())
+	mk(filepath.Join(m.PyRuntimeDir(), "bin"))
+	write(m.PyBin())
+	mk(filepath.Join(m.VenvDir(), "bin"))
+	if err := os.WriteFile(filepath.Join(m.VenvDir(), ".ready"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st = m.Status()
+	if st.Node.OutdatedVersion != "" || st.Python.OutdatedVersion != "" {
+		t.Fatalf("当前版本就位后不该再报旧版本：%+v", st)
+	}
+}

@@ -59,6 +59,7 @@ function RuntimeRow({
   title,
   version,
   installed,
+  outdated,
   size,
   note,
   job,
@@ -71,6 +72,8 @@ function RuntimeRow({
   title: string;
   version: string;
   installed: boolean;
+  /** 旧版本号：当前钉死版本没装、磁盘上只剩这个托管版本时显示「需要更新」。 */
+  outdated?: string;
   size: number;
   note?: string;
   job?: RuntimeJobStatus;
@@ -100,6 +103,11 @@ function RuntimeRow({
             <>
               <IconCheck size={12} className="text-brand" />
               <span className="text-muted">{t("已安装", "Installed")}</span>
+            </>
+          ) : outdated ? (
+            <>
+              <IconAlert size={12} className="text-warn" />
+              <span className="text-warn">{t("需要更新", "Update needed")}</span>
             </>
           ) : (
             <span className="text-faint">{t("未安装", "Not installed")}</span>
@@ -168,11 +176,14 @@ export function RuntimesSettings() {
     if (ok) await remove();
   };
 
-  const row = (target: RuntimeTarget, installed: boolean) => ({
+  const nodeOutdated = !node?.installed ? (node?.outdated_version ?? "") : "";
+  const pyOutdated = !py?.installed ? (py?.outdated_version ?? "") : "";
+
+  const row = (target: RuntimeTarget, installed: boolean, outdated = "") => ({
     job: installs?.[target],
     onInstall: () => void install(target),
     onCancel: () => void cancel(target),
-    installLabel: installed ? t("重新安装", "Reinstall") : t("安装", "Install"),
+    installLabel: installed ? t("重新安装", "Reinstall") : outdated ? t("更新", "Update") : t("安装", "Install"),
     // 三步互不影响：别的步骤在跑不该挡住这一行（它们是不同的下载物与目录）。
     disabled: !supported,
     cancelDisabled: busy,
@@ -211,16 +222,25 @@ export function RuntimesSettings() {
             title="Node.js"
             version={node?.version ?? ""}
             installed={Boolean(node?.installed)}
+            outdated={nodeOutdated}
             size={node?.size_bytes ?? 0}
-            note={node?.version_actual && node.version_actual !== `v${node.version}` ? t(`实测 ${node.version_actual}`, `actual ${node.version_actual}`) : undefined}
-            {...row("node", Boolean(node?.installed))}
+            note={
+              nodeOutdated
+                ? t(`旧版本 ${nodeOutdated}`, `old ${nodeOutdated}`)
+                : node?.version_actual && node.version_actual !== `v${node.version}`
+                  ? t(`实测 ${node.version_actual}`, `actual ${node.version_actual}`)
+                  : undefined
+            }
+            {...row("node", Boolean(node?.installed), nodeOutdated)}
           />
           <RuntimeRow
             title="Python"
             version={py ? `${py.py_version}（uv ${py.uv_version}）` : ""}
             installed={Boolean(py?.installed)}
+            outdated={pyOutdated}
             size={py?.size_bytes ?? 0}
-            {...row("python", Boolean(py?.installed))}
+            note={pyOutdated ? t(`旧版本 ${pyOutdated}`, `old ${pyOutdated}`) : undefined}
+            {...row("python", Boolean(py?.installed), pyOutdated)}
           />
           <RuntimeRow
             title={t("Python 库（dotx/xlsx/pptx）", "Python libs (docx/xlsx/pptx)")}
@@ -245,24 +265,26 @@ export function RuntimesSettings() {
             </span>
           </div>
         )}
-      </Section>
 
-      <Section title={t("安装与更新", "Install & update")} desc={t("三项互不影响，可以一次只装缺的那一项。", "The three are independent — install only the missing one.")}>
-        <SettingRows>
-          {allReady && (
-            <SettingRow
-              title={t("删除运行时", "Remove runtimes")}
-              desc={t(
-                "删掉之后内置浏览器与内置 Office 都会不可用，需要重新安装。",
-                "Both the built-in browser and Office stop working until you install again.",
-              )}
-            >
-              <Button size="sm" variant="ghost" disabled={busy || running} onClick={() => void confirmRemove()} icon={<IconTrash size={13} />}>
-                {t("删除", "Remove")}
-              </Button>
-            </SettingRow>
-          )}
-        </SettingRows>
+        {/* 三项都就绪时才给「删除」：缺着的时候这行不出现，也不再单独挂一个
+            空的分区标题。 */}
+        {allReady && (
+          <div className="mt-3">
+            <SettingRows>
+              <SettingRow
+                title={t("删除运行时", "Remove runtimes")}
+                desc={t(
+                  "删掉之后内置浏览器与内置 Office 都会不可用，需要重新安装。",
+                  "Both the built-in browser and Office stop working until you install again.",
+                )}
+              >
+                <Button size="sm" variant="ghost" disabled={busy || running} onClick={() => void confirmRemove()} icon={<IconTrash size={13} />}>
+                  {t("删除", "Remove")}
+                </Button>
+              </SettingRow>
+            </SettingRows>
+          </div>
+        )}
       </Section>
     </SettingsPage>
   );

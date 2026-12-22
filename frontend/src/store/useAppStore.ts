@@ -269,6 +269,12 @@ interface AppState {
    */
   runtimesMissing: boolean;
   /**
+   * 缺失是不是因为本应用升级后钉的运行时版本变了、磁盘上只剩旧版本。
+   *
+   * 只在 `runtimesMissing` 为真时有意义：界面据此说「需要更新」而不是「未安装」。
+   */
+  runtimesOutdated: boolean;
+  /**
    * 磁盘上的技能，按工作区缓存：`diskSkills[cwd]`。
    *
    * **只在没有 initialize 回包时用它**（新对话页 / 刚打开的历史对话都还没有进程）。
@@ -1287,18 +1293,27 @@ function setRuntimesMissing(
   // 平台不支持时不提示「去装」——那按钮点了必然失败，只说事实（这一句
   // 由设置页负责），对话页不必挂横幅。
   const missing = st.supported && st.needed;
+  // 磁盘上有旧托管版本（升级 ccweb 之后钉的版本变了）不算「未安装」：
+  // 能力虽然同样不可用，但用户装过、只是要更新，文案说错会让人以为东西丢了。
+  const outdated = missing && Boolean(st.node.outdated_version || st.python.outdated_version);
   const prev = get().runtimesMissing;
-  set({ runtimesMissing: missing });
+  set({ runtimesMissing: missing, runtimesOutdated: outdated });
   // 与沙箱同一条策略：**只在本次页面生命周期里第一次发现时弹一次**。
   // 设置页会反复轮询这个状态，每次都弹就是噪音；常驻的那份提示
   // 交给对话页顶部的横幅（ChatPane 的 runtimesMissing）。
   if (missing && !prev) {
     get().showToast(
-      tr(
-        get().settings?.locale,
-        "托管运行时未安装：内置浏览器与 Office 暂不可用（设置 → 运行时 可安装）",
-        "Hosted runtimes are not installed, so the built-in browser and Office are unavailable (install under Settings → Runtimes)",
-      ),
+      outdated
+        ? tr(
+            get().settings?.locale,
+            "本应用升级后，托管运行时需要更新：内置浏览器与 Office 暂不可用（设置 → 运行时 可更新）",
+            "The app was upgraded, so hosted runtimes need an update; the built-in browser and Office are unavailable (update under Settings → Runtimes)",
+          )
+        : tr(
+            get().settings?.locale,
+            "托管运行时未安装：内置浏览器与 Office 暂不可用（设置 → 运行时 可安装）",
+            "Hosted runtimes are not installed, so the built-in browser and Office are unavailable (install under Settings → Runtimes)",
+          ),
     );
   }
 }
@@ -2438,6 +2453,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   claudeError: null,
   sandbox: null,
   runtimesMissing: false,
+  runtimesOutdated: false,
   diskSkills: {},
   workspaces: [],
   workspaceRoot: "",
