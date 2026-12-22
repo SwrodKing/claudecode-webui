@@ -43,6 +43,10 @@ function seedWorkspaces(paths: string[], names: Record<string, string> = {}) {
   });
 }
 
+function switchTab(name: RegExp) {
+  fireEvent.click(screen.getByRole("tab", { name }));
+}
+
 function setup(cwd = "/data/ws") {
   useMcpStore.setState({ cwd: "", data: { user: [], project: [], project_root: "", user_path: "", project_path: "" }, probes: {}, error: null, busy: false, probing: null });
   seedWorkspaces(["/data/ws"]);
@@ -74,11 +78,32 @@ beforeEach(() => {
 });
 
 describe("McpSettings", () => {
+  it("拆成内置 MCP 与已添加 MCP 两个页签：默认内置页，切换后只渲染当前页", async () => {
+    setup();
+    const builtinTab = screen.getByRole("tab", { name: /内置 MCP/ });
+    const addedTab = screen.getByRole("tab", { name: /已添加 MCP/ });
+    expect(builtinTab).toHaveAttribute("aria-selected", "true");
+    expect(addedTab).toHaveAttribute("aria-selected", "false");
+    expect(await screen.findByRole("button", { name: /内置搜索/ })).toBeInTheDocument();
+    expect(screen.queryByText("github")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "用户级" })).toBeNull();
+
+    switchTab(/已添加 MCP/);
+    expect(addedTab).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText("github")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /内置搜索/ })).toBeNull();
+    expect(screen.getByRole("heading", { name: "用户级" })).toBeInTheDocument();
+
+    switchTab(/内置 MCP/);
+    expect(builtinTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByText("github")).toBeNull();
+  });
+
   // 「添加」是这一页唯一的整体动作：正文里三个分组随时会长过一屏，动作钉在正文
   // 顶部等于滚下去之后要翻回来才能加一条。与模型页的保存同一个位置、同一个理由。
   it("「添加」在页头右侧，正文里不再有一份", async () => {
     setup();
-    await screen.findByText("github");
+    await screen.findByRole("button", { name: /内置搜索/ });
     const add = screen.getByRole("button", { name: /添加/ });
     expect(add.closest("header")).not.toBeNull();
     // 正文（滚动区）里没有第二个「添加」。
@@ -94,7 +119,7 @@ describe("McpSettings", () => {
   // 16/32px 处，看着像内容右边多画了一条空白）。
   it("右内边距长在滚动容器上，滚动条贴着面板右沿", async () => {
     setup();
-    await screen.findByText("github");
+    await screen.findByRole("button", { name: /内置搜索/ });
     const scroller = document.querySelector(".dsh-scroll") as HTMLElement;
     const classes = scroller.className.split(/\s+/);
     expect(classes).toContain("pr-4");
@@ -109,7 +134,7 @@ describe("McpSettings", () => {
   // 以后还会继续加，标题跟着工具名走就得每加一个改一次。
   it("内置增强是同款折叠块：默认收起，逐条说明它给模型补了什么", async () => {
     setup();
-    await screen.findByText("github");
+    await screen.findByRole("button", { name: /内置搜索/ });
     const card = document.querySelector('[data-mcp-card="ccweb"]') as HTMLElement;
     expect(card).not.toBeNull();
     const header = within(card).getByRole("button", { name: /内置增强/ });
@@ -135,6 +160,7 @@ describe("McpSettings", () => {
 
   it("按作用域列出服务，停用项标注并禁止探测", async () => {
     setup();
+    switchTab(/已添加 MCP/);
     expect(await screen.findByText("github")).toBeInTheDocument();
     expect(screen.getByText("npx -y server-github")).toBeInTheDocument();
     expect(screen.getByText("old")).toBeInTheDocument();
@@ -179,6 +205,7 @@ describe("McpSettings", () => {
       return Promise.resolve({ ...PAYLOAD, user: [...PAYLOAD.user, builtin] });
     });
     setup();
+    switchTab(/已添加 MCP/);
 
     // 内置服务的 command 是本应用自己的可执行文件绝对路径（`selfPath()`），
     // 摘要只留文件名 + 子命令：那串安装位置对用户没有用处，截图/录屏时却是泄漏。
@@ -208,6 +235,7 @@ describe("McpSettings", () => {
       </>,
     );
     await waitFor(() => expect(apiFetch).toHaveBeenCalledWith("/api/mcp?cwd=%2Fdata%2Fws", undefined));
+    switchTab(/已添加 MCP/);
 
     fireEvent.click(screen.getByRole("button", { name: "工作区" }));
     fireEvent.click(screen.getByRole("option", { name: /other/ }));
@@ -235,6 +263,8 @@ describe("McpSettings", () => {
         <McpSettings cwd="/data/ws" />
       </>,
     );
+    await screen.findByRole("button", { name: /内置搜索/ });
+    switchTab(/已添加 MCP/);
     await screen.findByText("github");
     fireEvent.click(screen.getByRole("button", { name: /添加/ }));
 
@@ -259,12 +289,20 @@ describe("McpSettings", () => {
   it("没有工作区时不允许提交项目级服务（否则会白填一遍再吃 400）", async () => {
     useMcpStore.setState({ cwd: "", data: { user: [], project: [], project_root: "", user_path: "", project_path: "" }, probes: {}, error: null, busy: false, probing: null });
     seedWorkspaces([]);
+    apiFetch.mockImplementation((path: string) => {
+      if (path.startsWith("/api/mcp")) {
+        return Promise.resolve({ user: [], project: [], project_root: "", user_path: "", project_path: "" });
+      }
+      return Promise.resolve(PAYLOAD);
+    });
     render(
       <>
         <SystemDialogs />
         <McpSettings cwd="" />
       </>,
     );
+    await screen.findByRole("button", { name: /内置搜索/ });
+    switchTab(/已添加 MCP/);
     await screen.findByText("还没有用户级服务。");
     fireEvent.click(screen.getByRole("button", { name: /添加/ }));
 
@@ -281,6 +319,7 @@ describe("McpSettings", () => {
   it("表单校验：stdio 缺命令时给出人话提示，不发请求", async () => {
     setup();
     // 等列表加载完（加载期间「添加」是禁用的，点了不会开弹窗）。
+    switchTab(/已添加 MCP/);
     await screen.findByText("github");
     fireEvent.click(screen.getByRole("button", { name: /添加/ }));
 
