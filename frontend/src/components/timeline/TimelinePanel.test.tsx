@@ -306,8 +306,9 @@ describe("TimelinePanel 任务行优先级", () => {
     useTimelineStore.setState({ entries: {} });
     render(<TimelinePanel sessionId="s1" active />);
     await waitFor(() => expect(screen.getByText("检查变更")).toBeInTheDocument());
-    const select = screen.getByLabelText("检查变更 优先级");
-    fireEvent.change(select, { target: { value: "P0" } });
+    expect(document.querySelector("select")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "检查变更 优先级" }));
+    fireEvent.click(screen.getByRole("option", { name: "P0 · 紧急" }));
     await waitFor(() =>
       expect(vi.mocked(apiFetch)).toHaveBeenCalledWith(
         "/api/timeline/priority",
@@ -317,5 +318,27 @@ describe("TimelinePanel 任务行优先级", () => {
         }),
       ),
     );
+  });
+
+  it("任务树切换也使用自绘菜单", async () => {
+    const second: TimelineTree = { ...tree, id: "tree-2", title: "第二棵树" };
+    vi.mocked(apiFetch).mockResolvedValue({
+      enabled: true,
+      conversation_id: "s1",
+      trees: [tree, second],
+      active_tree_id: "tree-1",
+    });
+    useAppStore.setState({
+      activeId: "s1",
+      items: { s1: [] },
+      settings: { timeline_enabled: true, timeline_active: true } as never,
+    });
+    useTimelineStore.setState({ entries: {} });
+    render(<TimelinePanel sessionId="s1" active />);
+    await waitFor(() => expect(screen.getByText("检查变更")).toBeInTheDocument());
+    expect(document.querySelector("select")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "选择任务树" }));
+    fireEvent.click(screen.getByRole("option", { name: "第二棵树" }));
+    expect(screen.getByRole("button", { name: "选择任务树" })).toHaveTextContent("第二棵树");
   });
 });

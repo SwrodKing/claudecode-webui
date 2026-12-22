@@ -21,6 +21,7 @@ import type {
   TimelineTree,
 } from "../../transport/types";
 import { IconChevronDown, IconChevronLeft, IconChevronRight, IconCheck, IconTimeline } from "../common/Icons";
+import { Select } from "../common/Select";
 import { TimelineProgress } from "./TimelineProgress";
 import { TimelineStatusPill } from "./TimelineStatusPill";
 
@@ -217,18 +218,16 @@ export function TimelinePanel({
               ) : null}
             </div>
             {trees.length > 1 ? (
-              <select
-                aria-label={t("选择任务树", "Select task tree")}
-                value={tree.id}
-                onChange={(event) => setSelectedTreeId(event.currentTarget.value)}
-                className="max-w-[9rem] shrink-0 rounded-lg border border-line bg-canvas px-2 py-1 chat-caption text-ink outline-none focus:border-brand/60"
-              >
-                {trees.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.title}
-                  </option>
-                ))}
-              </select>
+              <span className="min-w-0 max-w-[9rem] shrink-0">
+                <Select
+                  variant="ghost"
+                  className="max-w-full text-ink"
+                  ariaLabel={t("选择任务树", "Select task tree")}
+                  value={tree.id}
+                  onChange={setSelectedTreeId}
+                  options={trees.map((item) => ({ value: item.id, label: item.title }))}
+                />
+              </span>
             ) : null}
           </header>
 
@@ -510,22 +509,19 @@ function PrioritySelect({
   const t = useT();
   const inherited = value === "" && effective ? effective : "";
   return (
-    <select
-      aria-label={label}
-      title={t("优先级", "Priority")}
+    <Select
+      variant="ghost"
+      ariaLabel={label}
       value={value}
-      onClick={(event) => event.stopPropagation()}
-      onChange={(event) => onChange(event.currentTarget.value)}
-      className="shrink-0 rounded-md border border-line bg-canvas px-1 py-0.5 chat-caption text-muted outline-none focus:border-brand/60"
-    >
-      {PRIORITY_OPTIONS.map((option) => (
-        <option key={option.value} value={option.value}>
-          {option.value === "" && inherited
+      onChange={onChange}
+      options={PRIORITY_OPTIONS.map((option) => ({
+        value: option.value,
+        label:
+          option.value === "" && inherited
             ? t(`继承 (${inherited})`, `Inherit (${inherited})`)
-            : t(option.zh, option.en)}
-        </option>
-      ))}
-    </select>
+            : t(option.zh, option.en),
+      }))}
+    />
   );
 }
 
@@ -601,7 +597,7 @@ function TaskDetail({
         </p>
       ) : null}
       <div className="mt-2 flex flex-wrap items-center gap-2 chat-caption text-muted">
-        <label className="flex items-center gap-1">
+        <span className="flex items-center gap-1">
           <span>{t("优先级", "Priority")}</span>
           <PrioritySelect
             value={task.priority ?? ""}
@@ -609,7 +605,7 @@ function TaskDetail({
             label={t("优先级", "Priority")}
             onChange={changePriority}
           />
-        </label>
+        </span>
         <span>{t("权重", "Weight")} {formatTimelineWeight(task.weight)}</span>
         {!task.group ? (
           <span>
