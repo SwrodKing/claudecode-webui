@@ -127,6 +127,9 @@ export function DeploySettings() {
   const job = claude?.job ?? null;
   const busy = installing || (job !== null && (job.phase === "downloading" || job.phase === "extracting" || job.phase === "verifying"));
   const outdated = Boolean(claude?.update_available && latest && active);
+  // 最新版已经下载好、只是还没切过去：按钮改成「切换到 xxx」并调切换，
+  // 不能继续说「更新到 xxx」——那会再下载一遍同样的版本。
+  const latestInstalled = Boolean(latest) && installed.some((v) => v.version === latest);
 
   const check = async () => {
     setChecking(true);
@@ -225,8 +228,15 @@ export function DeploySettings() {
               `Version ${latest} is available; ${active} is running.`,
             )}
           </span>
-          <Button variant="primary" size="sm" disabled={busy} onClick={() => void install(latest)}>
-            {t(`更新到 ${latest}`, `Update to ${latest}`)}
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={busy}
+            onClick={() => void (latestInstalled ? setClaudeActive(latest) : install(latest))}
+          >
+            {latestInstalled
+              ? t(`切换到 ${latest}`, `Switch to ${latest}`)
+              : t(`更新到 ${latest}`, `Update to ${latest}`)}
           </Button>
         </div>
       ) : null}

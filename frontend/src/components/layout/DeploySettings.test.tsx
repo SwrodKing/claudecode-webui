@@ -212,6 +212,27 @@ describe("DeploySettings", () => {
     await waitFor(() => expect(installClaude).toHaveBeenCalledWith("2.1.330", "npmmirror"));
   });
 
+  // 新版已经下载成功、只差切换时，按钮必须变成「切换到 xxx」并调切换，
+  // 不能再写着「更新到 xxx」骗用户重复下载一遍。
+  it("新版已安装后按钮变成切换到该版本", async () => {
+    useAppStore.setState({
+      claude: {
+        ...STATUS,
+        latest: "2.1.330",
+        update_available: true,
+        installed: [
+          { version: "2.1.330", path: "/data/claude/versions/2.1.330/claude", size: 365842960, installed_at: "2026-11-16T10:00:00Z" },
+          ...STATUS.installed,
+        ],
+      },
+    });
+    render(<DeploySettings />);
+    expect(screen.queryByRole("button", { name: /更新到/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /切换到 2\.1\.330/ }));
+    await waitFor(() => expect(setClaudeActive).toHaveBeenCalledWith("2.1.330"));
+    expect(installClaude).not.toHaveBeenCalled();
+  });
+
   // 「已安装」不再是颗禁用按钮：一颗淡掉的 primary 实心块看起来像「能点但暂时不
   // 让你点」，而事实是这件事已经做完了。
   it("选中已安装的版本时不摆安装按钮", () => {
