@@ -33,7 +33,7 @@ import { AskReplyBubble } from "../tools/AskReplyBubble";
 import { isAnsweredAsk } from "../../lib/askQuestion";
 import { IconAlert, IconChevronDown, IconSpark } from "../common/Icons";
 import { useLocale, useT } from "../../lib/i18n";
-import { activeTurnIndex, turnsOf, windowStart, type Turn } from "../../lib/turns";
+import { activeTurnIndex, nextOlderLimit, turnsOf, windowStart, type Turn } from "../../lib/turns";
 import { findChangedFile, turnChanges, type TurnChanges } from "../../lib/turnChanges";
 import { mergeTurnChanges } from "../../lib/gitTurnChanges";
 import { useGitTurnChanges } from "../../lib/useGitTurnChanges";
@@ -1886,13 +1886,19 @@ export function MessageList({
      * 外面，用户看到的是「点了、转了一下、什么都没出现」。
      */
     if (hidden > 0) {
-      setLimit((n) => n + VISIBLE_STEP);
+      // 按轮推进（不是固定 +80）：`windowStart` 只切在轮首，固定步长在长轮里会
+      // 算出同一个起点，点击空转。见 `lib/turns.nextOlderLimit`。
+      setLimit((n) => nextOlderLimit(items, n, VISIBLE_STEP));
       return;
     }
     if (!page?.more || page.loading) return;
     void loadOlderPage(pageId).then((loaded) => {
-      // 装上了就把窗口放到「装进来的条数 + 一屏」，否则新内容仍在窗口之外。
-      if (loaded > 0) setLimit((n) => n + loaded);
+      if (loaded <= 0) return;
+      // 装进来的整页都要可见：不能只加 `loaded`——如果加载前 `hidden === 0` 是
+      // 靠「整页都落在第一轮/最后一轮里」取整出来的，原始切点其实仍大于 0，
+      // 换上新页后它可能又落在某一轮中间，把刚拉回来的一截挡在窗口外。
+      const total = useAppStore.getState().items[pageId]?.length ?? 0;
+      setLimit((n) => Math.max(n + loaded, total));
     });
   };
 

@@ -132,6 +132,41 @@ export function windowStart(items: Item[], limit: number): number {
 }
 
 /**
+ * 本地还有没显示完的行时，点一次「加载更多」之后的新 `limit`。
+ *
+ * **不能直接给 `limit` 加固定条数**（原来写的是 `+VISIBLE_STEP`）：`windowStart`
+ * 的切点只落在轮首，而长对话里一轮（用户消息 + 思考/工具卡片 + 回复）经常超过
+ * 80 条。加 80 后的原始切点仍落在同一轮里，`windowStart` 又退回同一个轮首——
+ * 渲染结果完全没变，按钮留在原地，用户得连点好几次才跨过轮界。最后一轮比
+ * `limit + 80` 还长时更糟：`raw > lastUser` 每次都返回同一个最后一轮轮首，点击
+ * 全部空转。
+ *
+ * 所以这里按轮推进：至少露出当前起点之前的一整轮；如果那一轮不足 `minItems`
+ * 条，就继续往前走，凑够一批为止；翻到文件头就全部露出。没有轮头的兜底
+ * （纯按条数切）仍按 `minItems` 前进。
+ */
+export function nextOlderLimit(items: Item[], limit: number, minItems: number): number {
+  const start = windowStart(items, limit);
+  if (start <= 0) return limit;
+  // 没有用户/唤醒消息时 `windowStart` 直接返回 `raw`，不是轮首——按条数前进本来就有效。
+  if (!isTurnHead(items[start])) return limit + minItems;
+
+  let cursor = start;
+  while (cursor > 0 && start - cursor < minItems) {
+    let prev = cursor - 1;
+    while (prev > 0 && !isTurnHead(items[prev])) prev -= 1;
+    if (!isTurnHead(items[prev])) {
+      cursor = 0;
+      break;
+    }
+    cursor = prev;
+  }
+  // 把 limit 撑到「原始切点正好落在 cursor」：cursor 是轮首（或 0），
+  // 因此下一次 `windowStart` 的起点就是它，不会又被取整回原地。
+  return items.length - cursor;
+}
+
+/**
  * 当前视口顶部落在哪一轮：最后一个「顶部已滚过阈值」的轮。
  *
  * tops 与 turns 一一对应（元素相对滚动容器的顶部距离）；都还没滚到时返回第一轮。

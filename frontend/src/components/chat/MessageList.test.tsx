@@ -125,6 +125,29 @@ describe("MessageList 长对话", () => {
     expect(container!.children).toHaveLength(2);
   });
 
+  // 回归：一轮超过 80 条时，旧实现点一次只把 limit 从 80 加到 160，windowStart
+  // 仍停在最后一轮开头（raw > lastUser），画面完全不变——用户要连点好几次才能
+  // 翻到上一轮。现在点一次至少跨过一个轮首。
+  it("一轮超过 80 条时，一次点击就露出上一轮", () => {
+    const bigTurn = (tag: string, seq: number): Item[] => [
+      { id: `${tag}-u`, seq, ts: 0, kind: "user", text: `第 ${tag} 轮` },
+      ...Array.from({ length: 163 }, (_, i) => ({
+        id: `${tag}-t${i}`,
+        seq: seq + i + 1,
+        ts: 0,
+        kind: "tool" as const,
+        toolUseId: `${tag}-tu${i}`,
+        name: "Bash",
+        input: {},
+      } as Item)),
+      { id: `${tag}-a`, seq: seq + 164, ts: 0, kind: "assistant", text: `答 ${tag}`, streaming: false },
+    ];
+    render(<MessageList items={[...bigTurn("a", 0), ...bigTurn("b", 165)]} />);
+    expect(screen.queryByText("第 a 轮")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "加载更多" }));
+    expect(screen.getByText("第 a 轮")).toBeInTheDocument();
+  });
+
   // 回归：一轮的过程（工具调用）轻易超过 80 条，按条数硬切会把这一轮的
   // 用户消息整个切出去——界面上只剩「正在分析请求」，用户以为刚发的话丢了。
   it("长过程的那一轮：用户消息必须还在窗口里", () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { activeTurnIndex, totalTurnCount, turnsOf, windowStart } from "./turns";
+import { activeTurnIndex, nextOlderLimit, totalTurnCount, turnsOf, windowStart } from "./turns";
 import type { Item } from "./model";
 
 function user(id: string, text: string, seq: number): Item {
@@ -109,6 +109,72 @@ describe("windowStart（只渲染最近一批）", () => {
       items.push({ id: `x${i}`, seq: i, ts: 0, kind: "thinking", text: "t" });
     }
     expect(windowStart(items, 80)).toBe(120);
+  });
+});
+
+describe("nextOlderLimit（「加载更多」按轮推进）", () => {
+  /** 造一轮：用户消息 + `tools` 条过程 + 回复。 */
+  function turn(id: string, seq: number, tools: number): Item[] {
+    const out: Item[] = [user(`${id}-u`, `问题 ${id}`, seq)];
+    for (let i = 0; i < tools; i += 1) {
+      out.push({ id: `${id}-t${i}`, seq: seq + i + 1, ts: 0, kind: "tool", toolUseId: `${id}-tu${i}`, name: "Bash", input: {} } as Item);
+    }
+    out.push(assistant(`${id}-a`, seq + tools + 1));
+    return out;
+  }
+
+  // 回归：一轮超过 VISIBLE_STEP 时，旧实现 `limit + 80` 后 windowStart 仍停在同一个轮首，
+  // 界面毫无变化，用户得连点好几次才露出上一轮。
+  it("长轮：一次点击就跨过当前轮首，不会原地不动", () => {
+    const items = [...turn("a", 0, 199), ...turn("b", 201, 199), ...turn("c", 402, 199)];
+    let limit = 80;
+    let start = windowStart(items, limit);
+    for (let click = 0; click < 3 && start > 0; click += 1) {
+      const next = nextOlderLimit(items, limit, 80);
+      expect(next).toBeGreaterThan(limit);
+      const nextStart = windowStart(items, next);
+      expect(nextStart).toBeLessThan(start);
+      expect(items[nextStart].kind).toBe("user");
+      expect(nextStart).toBe(start - 201);
+      limit = next;
+      start = nextStart;
+    }
+    expect(start).toBe(0);
+  });
+
+  it("小轮：一次点击凑够一批条数，不是每次只翻一轮", () => {
+    const items: Item[] = [];
+    for (let i = 0; i < 100; i += 1) {
+      items.push(user(`u${i}`, `问题 ${i}`, i * 2), assistant(`a${i}`, i * 2 + 1));
+    }
+    expect(windowStart(items, 80)).toBe(120);
+    const next = nextOlderLimit(items, 80, 80);
+    expect(next).toBe(160);
+    expect(windowStart(items, next)).toBe(40);
+  });
+
+  it("上一轮比步长还大：点一次露出完整的一轮", () => {
+    const items = [...turn("a", 0, 8), ...turn("b", 10, 299)];
+    expect(windowStart(items, 80)).toBe(10);
+    const next = nextOlderLimit(items, 80, 80);
+    expect(next).toBe(items.length);
+    expect(windowStart(items, next)).toBe(0);
+  });
+
+  it("没有轮头时仍按条数前进", () => {
+    const items: Item[] = [];
+    for (let i = 0; i < 200; i += 1) {
+      items.push({ id: `x${i}`, seq: i, ts: 0, kind: "thinking", text: "t" });
+    }
+    expect(windowStart(items, 80)).toBe(120);
+    const next = nextOlderLimit(items, 80, 80);
+    expect(next).toBe(160);
+    expect(windowStart(items, next)).toBe(40);
+  });
+
+  it("已经到窗口开头时不再增长", () => {
+    const items = [...turn("a", 0, 4)];
+    expect(nextOlderLimit(items, 80, 80)).toBe(80);
   });
 });
 
