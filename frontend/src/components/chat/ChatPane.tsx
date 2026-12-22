@@ -221,14 +221,9 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
   const requestOpenUrl = useSidebarStore((s) => s.requestOpenUrl);
   const requestOpenReview = useSidebarStore((s) => s.requestOpenReview);
   const requestOpenEditDiff = useSidebarStore((s) => s.requestOpenEditDiff);
-  const media = useMemo<MarkdownMedia | null>(() => {
-    const cwd = session?.cwd;
-    if (!cwd) return null;
-    return { cwd, open: (image) => setLightbox(image) };
-  }, [session?.cwd]);
   /**
    * 「在右侧栏打开这个工作区文件」的唯一落点（正文灯箱的「在右侧栏打开」、
-   * 工具卡片里的文件路径都走它）。
+   * 工具卡片里的文件路径、正文里的文件引用都走它）。
    *
    * 顺序是「先登记请求、再开侧栏」：`RightSidebarDock` 要 open 才挂载，挂载之后
    * 才读 store 里的那条请求，倒过来就什么都不发生。
@@ -237,6 +232,18 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
     requestOpenFile(path, opts);
     if (!rightOpen) onToggleRight();
   }, [requestOpenFile, rightOpen, onToggleRight]);
+  /** 让正文 context 拿到最新回调，同时不因为侧栏开合换掉 context 引用（会重渲染整屏 Markdown）。 */
+  const openFileRef = useRef(openFileInSidebar);
+  openFileRef.current = openFileInSidebar;
+  const media = useMemo<MarkdownMedia | null>(() => {
+    const cwd = session?.cwd;
+    if (!cwd) return null;
+    return {
+      cwd,
+      open: (image) => setLightbox(image),
+      openFile: (path) => openFileRef.current(path),
+    };
+  }, [session?.cwd]);
 
   /**
    * 正文里的链接 → **右侧栏的「浏览器」标签**（不是新标签页、也不是系统浏览器）。

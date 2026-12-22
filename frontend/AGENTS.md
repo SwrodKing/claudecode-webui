@@ -111,6 +111,11 @@ src/
   lib/touchLayout.ts   「这是不是触屏」：窄视口 / coarse 指针 / 触屏平台 UA+maxTouchPoints
                        三选一（**不按宽度断点摆辅助键栏**，iPad 会被判成桌面）
   lib/markdownMedia.ts 正文媒体地址解析：`![](路径)` 归一化成工作区相对路径（纯函数）
+  lib/fileRef.ts       正文文件引用识别：行内代码只认本轮产出/交付且非代码的文件（精确路径 /
+                       唯一 basename），显式相对链接另走 parseFileRef；再经 `/api/fs/stat`
+                       确认是普通文件（对齐 DSH，纯函数 + stat 缓存）
+  components/common/LinkIcon.tsx 外链平台图标：按域名映射 GitHub/YouTube/Bilibili/微信/飞书等，
+                       未知域名回落地球图标（纯函数 linkPlatform + 自绘 SVG，不请求 favicon）
   lib/browserUrl.ts   右侧栏「浏览器」标签的地址归一化：只放行 http(s)、没写协议时
                       域名补 https / IP 与本机补 http、拒绝本应用同源地址（canFrameUrl）、
                       标签标题取主机名（纯函数；对话里的链接与 iframe src 都过它）

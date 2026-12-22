@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   Markdown,
+  MarkdownFileScopeContext,
   MarkdownLinkContext,
   MarkdownMediaContext,
   fenceBanner,
@@ -9,6 +10,15 @@ import {
   renderInline,
   splitFences,
 } from "../common/Markdown";
+import { resetFileRefCache } from "../../lib/fileRef";
+
+const { statProbe } = vi.hoisted(() => ({
+  statProbe: vi.fn(async (_url: string): Promise<unknown> => ({ dir: false })),
+}));
+vi.mock("../../lib/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/runtime")>();
+  return { ...actual, apiFetch: (url: string) => statProbe(url) };
+});
 
 describe("splitFences", () => {
   it("分隔代码块与正文", () => {
@@ -421,5 +431,148 @@ describe("Markdown 正文图片默认折叠", () => {
   it("未开启 collapsibleImages 时保持直接渲染 img", () => {
     const { container } = withMedia(<Markdown text={"![四色](probe/quad.png)"} />);
     expect(container.querySelector("img")).not.toBeNull();
+  });
+});
+
+
+describe("Markdown 文件引用", () => {
+  const CWD = "/data/ws";
+
+  beforeEach(() => {
+    statProbe.mockReset();
+    statProbe.mockImplementation(async () => ({ dir: false }));
+    resetFileRefCache();
+  });
+
+  function withFiles(
+    node: React.ReactNode,
+    { openFile = vi.fn(), scope = new Set<string>() }: { openFile?: (path: string) => void; scope?: ReadonlySet<string> } = {},
+  ) {
+    const view = render(
+      <MarkdownMediaContext.Provider value={{ cwd: CWD, open: () => {}, openFile }}>
+        <MarkdownFileScopeContext.Provider value={scope}>{node}</MarkdownFileScopeContext.Provider>
+      </MarkdownMediaContext.Provider>,
+    );
+    return { ...view, openFile };
+  }
+
+  it("行内代码里的本轮文档产物经 stat 确认后变成按钮，点击打开右侧栏预览", async () => {
+    const scope = new Set(["docs/guide.md"]);
+    const { openFile } = withFiles(<Markdown text={"改的是 `docs/guide.md`，另有 `plain` 代码"} fileLinks />, { scope });
+    expect(statProbe).toHaveBeenCalledWith(
+      `/api/fs/stat?cwd=${encodeURIComponent(CWD)}&path=${encodeURIComponent("docs/guide.md")}`,
+    );
+    const button = await screen.findByRole("button", { name: "在右侧栏预览 docs/guide.md" });
+    // 静止态就与普通行内代码区分开（品牌色 + 暖底 + 虚线底边），不只靠 hover。
+    expect(button.className).toContain("text-brand");
+    expect(button.className).toContain("bg-brand-soft");
+    expect(button.className).toContain("border-dashed");
+    // 文件引用带按扩展名着色的文件图标（普通行内代码没有）。
+    expect(button.querySelector("svg")).not.toBeNull();
+    expect(screen.getByText("plain").querySelector("svg")).toBeNull();
+    expect(screen.getByText("plain").className).not.toContain("text-brand");
+    fireEvent.click(button);
+    expect(openFile).toHaveBeenCalledWith("docs/guide.md");
+  });
+
+  it("工作区绝对路径归一化成相对路径再打开", async () => {
+    const scope = new Set(["docs/guide.md"]);
+    const { openFile } = withFiles(<Markdown text={`看 \`${CWD}/docs/guide.md\``} fileLinks />, { scope });
+    const button = await screen.findByRole("button", { name: "在右侧栏预览 docs/guide.md" });
+    fireEvent.click(button);
+    expect(openFile).toHaveBeenCalledWith("docs/guide.md");
+  });
+
+  it("带行号后缀的行内代码仍可点，打开的是文件本身", async () => {
+    const scope = new Set(["docs/guide.md"]);
+    const { openFile } = withFiles(<Markdown text={"看 `docs/guide.md:42`"} fileLinks />, { scope });
+    const button = await screen.findByRole("button", { name: "在右侧栏预览 docs/guide.md" });
+    expect(button.textContent).toBe("docs/guide.md:42");
+    fireEvent.click(button);
+    expect(openFile).toHaveBeenCalledWith("docs/guide.md");
+  });
+
+  it("裸文件名按本轮产物里唯一 basename 命中；同名多个保持普通代码", async () => {
+    withFiles(<Markdown text={"看 `guide.md`"} fileLinks />, { scope: new Set(["docs/guide.md"]) });
+    const button = await screen.findByRole("button", { name: "在右侧栏预览 docs/guide.md" });
+    expect(button.textContent).toBe("guide.md");
+    expect(statProbe).toHaveBeenCalledWith(
+      `/api/fs/stat?cwd=${encodeURIComponent(CWD)}&path=${encodeURIComponent("docs/guide.md")}`,
+    );
+    cleanup();
+    resetFileRefCache();
+    statProbe.mockClear();
+    withFiles(<Markdown text={"看 `a.md`"} fileLinks />, { scope: new Set(["docs/a.md", "other/a.md"]) });
+    expect(statProbe).not.toHaveBeenCalled();
+    expect(screen.getByText("a.md").tagName).toBe("CODE");
+  });
+
+  it("代码文件即使在本轮改动里也不自动识别", () => {
+    withFiles(<Markdown text={"改了 `src/a.ts`"} fileLinks />, { scope: new Set(["src/a.ts"]) });
+    expect(statProbe).not.toHaveBeenCalled();
+    expect(screen.getByText("src/a.ts").tagName).toBe("CODE");
+  });
+
+  it("不在本轮产物里的文件、stat 不存在或目录时保持普通行内代码", async () => {
+    statProbe.mockImplementation(async (url: string) =>
+      url.includes("missing") ? Promise.reject(new Error("404")) : { dir: true },
+    );
+    withFiles(
+      <Markdown text={"`docs/other.md` `docs/missing.md` 和 `docs/dir.md`"} fileLinks />,
+      { scope: new Set(["docs/missing.md", "docs/dir.md"]) },
+    );
+    await waitFor(() => expect(statProbe).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("button", { name: /在右侧栏预览/ })).toBeNull();
+    expect(screen.getByText("docs/other.md").tagName).toBe("CODE");
+    expect(screen.getByText("docs/missing.md").tagName).toBe("CODE");
+    expect(screen.getByText("docs/dir.md").tagName).toBe("CODE");
+  });
+
+  it("未开启 fileLinks / 没有 openFile / 没有本轮 scope 时保持纯文本且不发 stat", () => {
+    const scope = new Set(["docs/guide.md"]);
+    withFiles(<Markdown text={"看 `docs/guide.md`"} />, { scope });
+    expect(statProbe).not.toHaveBeenCalled();
+    expect(screen.getByText("docs/guide.md").tagName).toBe("CODE");
+
+    render(<Markdown text={"看 `docs/guide.md`"} fileLinks />);
+    expect(statProbe).not.toHaveBeenCalled();
+
+    withFiles(<Markdown text={"看 `docs/guide.md`"} fileLinks />);
+    expect(statProbe).not.toHaveBeenCalled();
+  });
+
+  it("工作区外的路径与代码片段不会发 stat", () => {
+    withFiles(
+      <Markdown text={"`/etc/passwd` `useState` `go test ./...`"} fileLinks />,
+      { scope: new Set(["docs/guide.md"]) },
+    );
+    expect(statProbe).not.toHaveBeenCalled();
+  });
+
+  it("指向工作区文件的相对 Markdown 链接点击打开右侧栏预览，而不是浏览器导航", async () => {
+    const { openFile } = withFiles(<Markdown text={"[入口](docs/guide.md)"} fileLinks />);
+    await waitFor(() =>
+      expect(screen.getByText("入口").closest("a")!.getAttribute("title")).toBe("在右侧栏预览 docs/guide.md"),
+    );
+    const event = fireEvent.click(screen.getByText("入口").closest("a")!);
+    expect(event).toBe(false); // defaultPrevented
+    expect(openFile).toHaveBeenCalledWith("docs/guide.md");
+  });
+
+  it("外部链接仍走普通链接，带平台图标，不发给 openFile", async () => {
+    const open = vi.fn(() => true);
+    const openFile = vi.fn();
+    render(
+      <MarkdownMediaContext.Provider value={{ cwd: CWD, open: () => {}, openFile }}>
+        <MarkdownLinkContext.Provider value={open}>
+          <Markdown text={"[项目](https://github.com/acme/repo)"} fileLinks />
+        </MarkdownLinkContext.Provider>
+      </MarkdownMediaContext.Provider>,
+    );
+    const link = screen.getByText("项目").closest("a")!;
+    expect(link.querySelector('svg[data-platform="github"]')).not.toBeNull();
+    fireEvent.click(link);
+    expect(open).toHaveBeenCalledWith("https://github.com/acme/repo");
+    expect(openFile).not.toHaveBeenCalled();
   });
 });

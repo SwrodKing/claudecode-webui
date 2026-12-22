@@ -335,8 +335,30 @@
     隐藏或只靠 `loading="lazy"`——`<img>` 一旦带 `src` 挂进 DOM 浏览器就开始加载，生图结果
     这类大图会白白吃掉首屏流量。占位按钮不带图片地址（地址里有 token），文案用 alt / 文件名；
     思考、文件预览和工具正文不开启折叠，保持原行为。
-    **不做裸路径识别**：正文里「我改了 `README.md`」和「点开 README.md」长得一模一样，
-    自动 linkify 会把每一处文件提及都变成按钮。图片语法是明确意图，裸路径不是。
+    **回答正文里的文件引用可点（对齐 DSH）**：`AssistantBubble` 只在**最终回答**
+    （`!streaming && showCopy`）给 `Markdown` 传 `fileLinks`。两条路分开：
+    - **行内代码自动识别**只认**本轮产出 / 交付**的文件（`MarkdownFileScopeContext`：
+      `MessageList` 用 `turnChanges` + `turnDeliveries` 按轮汇总，经 `lib/fileRef.fileRefScope`
+      归一成工作区相对路径）。匹配规则同 DSH：完整路径精确匹配，只写文件名时按**唯一
+      basename** 回查，同名多个保持普通文本不猜；`lib/fileRef.resolveProducedFileRef`
+      还挡掉代码类文件（`isLinkableFile`：只有文档 / 表格 / 图片 / 音视频 / 归档等
+      交付型扩展名，`.ts` `.go` `.json` `.css` `.sh` `Makefile` 之流不自动变链接，
+      否则回答里罗列的源码路径会一片可点）。解析后再用 `/api/fs/stat` 确认它是
+      工作区内真实存在的普通文件（只缓存成功结果，目录不算）。
+    - **显式相对 Markdown 链接** `[x](docs/a.md)` 是明确意图，不受本轮产物集合与
+      代码类型过滤；同样要过 `parseFileRef` + `/api/fs/stat`，点击改为打开右侧栏
+      而不是让相对路径按 `<base>` 变成 SPA 路由。
+    点击统一经 `MarkdownMediaContext.openFile` → `ChatPane.openFileInSidebar`（先登记
+    请求再开右栏，与工具卡片同一条路）。思考、注入正文、md 预览、工具正文不开启
+    （`fileLinks` 默认 false）。可点的文件引用在**静止态**就用品牌色文字 + 暖底 +
+    虚线底边与普通行内代码区分（不能只在 hover 变色：触屏没有 hover），路径前加
+    按扩展名着色的 `FileIcon`；普通外部链接按域名给平台图标（`common/LinkIcon`：
+    GitHub / GitLab / YouTube / Bilibili / X / 微信 / 飞书 / arXiv / npm / PyPI /
+    知乎 / Wikipedia / StackOverflow / HuggingFace / mailto，未知域名回落地球图标，
+    全部自绘 SVG 不请求 favicon）。图标都是 `aria-hidden` 装饰。
+    **不做裸路径识别**：正文里没包在行内代码或链接语法里的路径仍是文字——「我改了
+    README.md」和「点开 README.md」长得一模一样，自动 linkify 会把每一处文件提及都变成
+    按钮。行内代码 / 链接语法是明确意图，裸路径不是。
     `MarkdownMediaContext` 只在 `ChatPane` 提供；`FilesPanel` 的 md 预览不提供，退回旧行为
     （图片语法显示成字面文本）——那里的相对基准是文件所在目录而不是工作区根，
     要支持得先给 `resolveMedia` 加 base 前缀。

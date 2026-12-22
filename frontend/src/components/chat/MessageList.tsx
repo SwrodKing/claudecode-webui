@@ -39,6 +39,8 @@ import { mergeTurnChanges } from "../../lib/gitTurnChanges";
 import { useGitTurnChanges } from "../../lib/useGitTurnChanges";
 import { useTurnChangesPresent } from "../../lib/useTurnChangesPresent";
 import { turnDeliveries, type TurnDeliveries } from "../../lib/deliveries";
+import { fileRefScope } from "../../lib/fileRef";
+import { MarkdownFileScopeContext } from "../common/Markdown";
 import {
   buildProcessRows,
   collapsedTurns,
@@ -343,6 +345,39 @@ const MessageRow = memo(function MessageRow({
   }
 });
 
+/** 空文件 scope：没有 cwd / 没有本轮产物时复用同一个引用，避免无谓重渲染。 */
+const EMPTY_FILE_SCOPE: ReadonlySet<string> = new Set();
+
+/**
+ * 缓存「某一轮可自动引用的文件」：按这一轮最后一个 Item 的对象身份缓存。
+ *
+ * Item 是不可变的（normalize 只替换变化的那条），所以历史轮的末条对象不变时，
+ * 这一轮的产出文件集合也不变——流式输出时不必每帧把几百轮历史重扫一遍。
+ * 尾轮带后端合并结果（`override`）时每次都现算（`latestChanges` 可能异步更新）。
+ */
+const turnScopeCache = new WeakMap<Item, { cwd: string; scope: ReadonlySet<string> }>();
+function turnFileScope(
+  slice: Item[],
+  cwd: string,
+  override?: { changes: TurnChanges | null; deliveries: TurnDeliveries | null },
+): ReadonlySet<string> {
+  if (!cwd || slice.length === 0) return EMPTY_FILE_SCOPE;
+  const last = slice[slice.length - 1]!;
+  if (!override) {
+    const hit = turnScopeCache.get(last);
+    if (hit && hit.cwd === cwd) return hit.scope;
+  }
+  const changes = override ? override.changes : turnChanges(slice, cwd);
+  const deliveries = override ? override.deliveries : turnDeliveries(slice, cwd);
+  const paths = [
+    ...(changes?.files.map((f) => f.path) ?? []),
+    ...(deliveries?.files.map((f) => f.path) ?? []),
+  ];
+  const scope = fileRefScope(paths, cwd);
+  if (!override) turnScopeCache.set(last, { cwd, scope });
+  return scope;
+}
+
 /**
  * 一整屏消息行。
  *
@@ -438,6 +473,25 @@ const TurnRows = memo(function TurnRows({
       return hit ? () => openReview(sessionId, hit.path) : null;
     };
   }, [openReview, turnReviewAvailable, latestChanges, toolSessionId, toolCwd]);
+  /**
+   * 每轮可自动引用的文件（DSH 口径：本轮产出 / 交付，且非代码文件）。
+   * 只给正文里的行内代码自动识别用；显式 Markdown 链接不受此限制。
+   */
+  const fileScopes = useMemo(
+    () =>
+      spans.map((span, index) => {
+        const slice = shown.slice(span.start, span.end);
+        const isTail = index === spans.length - 1;
+        if (isTail && (latestChanges !== null || latestDeliveries !== null)) {
+          return turnFileScope(slice, toolCwd, {
+            changes: latestChanges,
+            deliveries: latestDeliveries,
+          });
+        }
+        return turnFileScope(slice, toolCwd);
+      }),
+    [spans, shown, latestChanges, latestDeliveries, toolCwd],
+  );
 
   return (
     <div className={dense ? "" : "space-y-5"}>
@@ -470,7 +524,11 @@ const TurnRows = memo(function TurnRows({
         const headIsUser = head?.type === "item" && isTurnHead(head.item);
         const reviewTarget = isTail && span.finished ? reviewRouter : null;
         return (
-          <ToolReviewContext.Provider key={shown[span.start].id} value={reviewTarget}>
+          <MarkdownFileScopeContext.Provider
+            key={shown[span.start].id}
+            value={fileScopes[index] ?? EMPTY_FILE_SCOPE}
+          >
+          <ToolReviewContext.Provider value={reviewTarget}>
             <Fragment>
             {!headIsUser && collapseRow}
             {turnRows.map((entry, rowIndex) => {
@@ -665,6 +723,7 @@ const TurnRows = memo(function TurnRows({
             })()}
             </Fragment>
           </ToolReviewContext.Provider>
+          </MarkdownFileScopeContext.Provider>
         );
       })}
     </div>

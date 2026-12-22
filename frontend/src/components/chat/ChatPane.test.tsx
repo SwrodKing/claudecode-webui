@@ -9,6 +9,7 @@ import type { ConversationInfo, SessionInfo } from "../../transport/types";
 import { resetBusyEnterCache, setBusyEnter } from "../../lib/busyEnter";
 import { resetLinkOpenCache, setLinkOpen } from "../../lib/linkOpen";
 import { useSidebarStore } from "../../store/useSidebarStore";
+import { resetFileRefCache } from "../../lib/fileRef";
 
 vi.mock("../common/SystemDialogs", () => ({ askConfirm: vi.fn(), askPrompt: vi.fn() }));
 
@@ -432,6 +433,107 @@ describe("ChatPane 正文链接的去处", () => {
     fireEvent.click(screen.getByText("文档"));
     expect(useSidebarStore.getState().openUrlRequest).toBeNull();
     expect(onToggleRight).not.toHaveBeenCalled();
+  });
+});
+
+describe("ChatPane 回答正文里的文件引用", () => {
+  it("行内代码里的工作区文件点击后登记打开请求并打开右侧栏", async () => {
+    resetFileRefCache();
+    useSidebarStore.setState({ openRequest: null, cwd: "/data/ws" });
+    useAppStore.setState({
+      activeId: "c1",
+      conversations: [conv({ messages: 3 })],
+      sessions: [session("c1")],
+      items: {
+        c1: [
+          { id: "u1", seq: 0, ts: 1, kind: "user", text: "写个文档", streaming: false },
+          {
+            id: "t1",
+            seq: 1,
+            ts: 2,
+            kind: "tool",
+            toolUseId: "tu1",
+            name: "Write",
+            input: { file_path: "/data/ws/docs/guide.md", content: "# 指南\n" },
+            result: "ok",
+            doneAt: 3,
+          },
+          { id: "a1", seq: 2, ts: 4, kind: "assistant", text: "已经写好 `docs/guide.md`。", streaming: false },
+        ],
+      },
+      perms: {},
+      inits: {},
+      states: { c1: "ready" },
+      conns: {},
+      usage: {},
+      starting: false,
+      replayingHistory: {},
+      currentWorkspace: "/data/ws",
+      workspaces: [{ path: "/data/ws", name: "ws", created_at: "2026-01-01T00:00:00Z" }],
+    } as never);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/fs/stat")) {
+        return new Response(JSON.stringify({ path: "docs/guide.md", dir: false, size: 10, mtime: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    try {
+      const onToggleRight = vi.fn();
+      render(
+        <ChatPane onToggleSidebar={() => {}} onAddWorkspace={() => {}} rightOpen={false} onToggleRight={onToggleRight} />,
+      );
+      fireEvent.click(await screen.findByRole("button", { name: "在右侧栏预览 docs/guide.md" }));
+      expect(useSidebarStore.getState().openRequest?.path).toBe("docs/guide.md");
+      expect(onToggleRight).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("本轮改动的代码文件不会自动变成可点引用", async () => {
+    resetFileRefCache();
+    useSidebarStore.setState({ openRequest: null, cwd: "/data/ws" });
+    useAppStore.setState({
+      activeId: "c1",
+      conversations: [conv({ messages: 3 })],
+      sessions: [session("c1")],
+      items: {
+        c1: [
+          { id: "u1", seq: 0, ts: 1, kind: "user", text: "改一下", streaming: false },
+          {
+            id: "t1",
+            seq: 1,
+            ts: 2,
+            kind: "tool",
+            toolUseId: "tu1",
+            name: "Write",
+            input: { file_path: "/data/ws/src/a.ts", content: "export const a = 1;\n" },
+            result: "ok",
+            doneAt: 3,
+          },
+          { id: "a1", seq: 2, ts: 4, kind: "assistant", text: "已经改好 `src/a.ts`。", streaming: false },
+        ],
+      },
+      perms: {},
+      inits: {},
+      states: { c1: "ready" },
+      conns: {},
+      usage: {},
+      starting: false,
+      replayingHistory: {},
+      currentWorkspace: "/data/ws",
+      workspaces: [{ path: "/data/ws", name: "ws", created_at: "2026-01-01T00:00:00Z" }],
+    } as never);
+    render(
+      <ChatPane onToggleSidebar={() => {}} onAddWorkspace={() => {}} rightOpen={false} onToggleRight={() => {}} />,
+    );
+    await screen.findByText("已经改好");
+    expect(screen.queryByRole("button", { name: /在右侧栏预览/ })).toBeNull();
+    expect(screen.getByText("src/a.ts").tagName).toBe("CODE");
   });
 });
 

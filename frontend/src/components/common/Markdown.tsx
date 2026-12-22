@@ -1,12 +1,15 @@
-import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { canFrameUrl } from "../../lib/browserUrl";
 import { useT } from "../../lib/i18n";
 import { isPreviewableImage, resolveMedia } from "../../lib/markdownMedia";
+import { parseFileRef, resolveProducedFileRef, workspaceFileExists } from "../../lib/fileRef";
 import { rawFileUrl } from "../../lib/runtime";
 import { parseFindingsValue, type FindingInfo } from "../../lib/cliTools";
 import { FindingsList } from "../tools/FindingsList";
 import { CodeBlock } from "./CodeBlock";
 import { IconChevronDown, IconChevronRight, IconImage } from "./Icons";
+import { FileIcon } from "./FileIcon";
+import { LinkIcon } from "./LinkIcon";
 
 interface Segment {
   type: "text" | "code";
@@ -30,6 +33,14 @@ export interface MarkdownMedia {
    * 有它才能在右侧栏按路径打开预览（data URI 没有对应文件）。
    */
   open: (image: { src: string; alt: string; rel?: string | undefined }) => void;
+  /**
+   * 在右侧栏预览工作区文件（相对路径）。
+   *
+   * 只在助手最终回答里开启（`Markdown` 的 `fileLinks`）：行内代码里的本轮产物 /
+   * 相对 Markdown 链接，经 `/api/fs/stat` 确认是普通文件后变成可点入口。
+   * 没有提供时（md 预览、单测）正文里的路径保持纯文本。
+   */
+  openFile?: ((path: string) => void) | undefined;
 }
 
 export const MarkdownMediaContext = createContext<MarkdownMedia | null>(null);
@@ -46,6 +57,16 @@ export const MarkdownMediaContext = createContext<MarkdownMedia | null>(null);
  * ——后者不能进 iframe 的原因见 `lib/browserUrl` 的 `isSameOriginAsApp`。
  */
 export const MarkdownLinkContext = createContext<((url: string) => boolean) | null>(null);
+
+/**
+ * 这一轮「可以自动变链接」的文件集合（工作区相对路径）。
+ *
+ * 对齐 DSH：回答正文里的行内代码只把**本轮产出 / 交付**的文件当引用，不是正文里
+ * 每提到一个现成路径都能点。`MessageList` 按轮提供（来源：`turnChanges` +
+ * `turnDeliveries`，已过滤代码文件与工作区外路径）；没有 provider 时（md 预览、
+ * 工具正文、单测）行内代码保持普通文本。显式 Markdown 文件链接不受这个集合限制。
+ */
+export const MarkdownFileScopeContext = createContext<ReadonlySet<string> | null>(null);
 
 /** 按 ``` 围栏切分文本；未闭合的围栏按普通文本处理，避免整段丢失。 */
 export function splitFences(text: string): Segment[] {
@@ -212,6 +233,107 @@ function renderImage(
   return <span key={key}>{raw}</span>;
 }
 
+/** 行内代码的基础排版（普通代码与可点的文件引用共用；底色 / 字色由各自决定）。 */
+const INLINE_CODE_BASE =
+  "rounded-md px-1 py-0.5 font-mono text-[0.86em] [overflow-wrap:anywhere]";
+const INLINE_CODE_CLASS = `${INLINE_CODE_BASE} bg-panel-strong text-ink-2`;
+/** 可点的文件引用：品牌色文字 + 暖色底 + 虚线底边，静止态也能和普通行内代码区分。 */
+const FILE_REF_CODE_CLASS = `${INLINE_CODE_BASE} inline cursor-pointer border-b border-dashed border-brand/60 bg-brand-soft text-left text-brand transition hover:border-brand hover:bg-brand/10 hover:text-brand-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/40`;
+
+/**
+ * 行内代码里的工作区文件引用。
+ *
+ * 先按普通行内代码渲染，同时去 `/api/fs/stat` 确认它真的是工作区内的普通文件；
+ * 确认后换成按钮，点击交给右侧栏预览。用按钮而不是 `<a>`：这里没有可以交给浏览器
+ * 的地址（相对路径按 `<base>` 解析会变成 SPA 路由），点击只有一个确定动作。
+ */
+function FileRefCode({
+  text,
+  rel,
+  cwd,
+  openFile,
+}: {
+  text: string;
+  rel: string;
+  cwd: string;
+  openFile: (path: string) => void;
+}) {
+  const t = useT();
+  const [isFile, setIsFile] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    setIsFile(false);
+    void workspaceFileExists(cwd, rel).then((ok) => {
+      if (alive) setIsFile(ok);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [cwd, rel]);
+  if (!isFile) return <code className={INLINE_CODE_CLASS}>{text}</code>;
+  return (
+    <button
+      type="button"
+      onClick={() => openFile(rel)}
+      title={t(`在右侧栏预览 ${rel}`, `Preview ${rel} in the sidebar`)}
+      aria-label={t(`在右侧栏预览 ${rel}`, `Preview ${rel} in the sidebar`)}
+      className={FILE_REF_CODE_CLASS}
+    >
+      <FileIcon name={rel} size={12} className="mr-1 inline-block align-[-0.12em]" />
+      {text}
+    </button>
+  );
+}
+
+/**
+ * 指向工作区文件的相对 Markdown 链接。
+ *
+ * 确认是真实文件前仍按普通相对链接渲染（不破坏原本行为）；确认后点击改为在
+ * 右侧栏预览。修饰键点击留给浏览器（新标签 / 复制链接是用户的明确意图）。
+ */
+function FileRefLink({
+  href,
+  rel,
+  cwd,
+  openFile,
+  children,
+}: {
+  href: string;
+  rel: string;
+  cwd: string;
+  openFile: (path: string) => void;
+  children: ReactNode;
+}) {
+  const t = useT();
+  const [isFile, setIsFile] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    setIsFile(false);
+    void workspaceFileExists(cwd, rel).then((ok) => {
+      if (alive) setIsFile(ok);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [cwd, rel]);
+  if (!isFile) return <InlineLink href={href}>{children}</InlineLink>;
+  return (
+    <a
+      href={href}
+      className="text-brand underline decoration-brand/60 decoration-dashed underline-offset-2 hover:decoration-brand"
+      title={t(`在右侧栏预览 ${rel}`, `Preview ${rel} in the sidebar`)}
+      onClick={(event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        openFile(rel);
+      }}
+    >
+      <FileIcon name={rel} size={12} className="mr-1 inline-block align-[-0.12em]" />
+      {children}
+    </a>
+  );
+}
+
 /**
  * 正文里的一条链接。
  *
@@ -244,6 +366,13 @@ function InlineLink({ href, children }: { href: string; children: ReactNode }) {
       }}
     >
       {children}
+      {/^(?:https?:|mailto:)/i.test(href) && (
+        <LinkIcon
+          href={href}
+          size={12}
+          className="ml-0.5 inline-block align-[-0.12em] opacity-80"
+        />
+      )}
     </a>
   );
 }
@@ -254,6 +383,8 @@ export function renderInline(
   keyPrefix = "i",
   media: MarkdownMedia | null = null,
   collapsibleImages = false,
+  fileLinks = false,
+  fileScope: ReadonlySet<string> | null = null,
 ): ReactNode[] {
   const out: ReactNode[] = [];
   let last = 0;
@@ -269,15 +400,27 @@ export function renderInline(
     const token = m[0];
     const key = `${keyPrefix}-${idx++}`;
     if (m[1]) {
+      const code = token.slice(1, -1);
+      const fileRef =
+        fileLinks && media?.openFile && fileScope
+          ? resolveProducedFileRef(code, media.cwd, fileScope)
+          : undefined;
       out.push(
-        // 行内代码也要能断：模型常把整条路径 / 命令写进行内代码，那一串没有断点，
-        // 不折就是横向溢出（`anywhere` 与正文同一个理由）。
-        <code
-          key={key}
-          className="rounded-md bg-panel-strong px-1 py-0.5 font-mono text-[0.86em] text-ink-2 [overflow-wrap:anywhere]"
-        >
-          {token.slice(1, -1)}
-        </code>,
+        fileRef && media?.openFile ? (
+          <FileRefCode
+            key={key}
+            text={code}
+            rel={fileRef.rel}
+            cwd={media.cwd}
+            openFile={media.openFile}
+          />
+        ) : (
+          // 行内代码也要能断：模型常把整条路径 / 命令写进行内代码，那一串没有断点，
+          // 不折就是横向溢出（`anywhere` 与正文同一个理由）。
+          <code key={key} className={INLINE_CODE_CLASS}>
+            {code}
+          </code>
+        ),
       );
     } else if (m[2]) {
       const img = IMAGE_RE.exec(token);
@@ -287,11 +430,30 @@ export function renderInline(
       const link = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(token);
       const href = link ? safeHref(link[2]) : undefined;
       if (link && href) {
-        out.push(
-          <InlineLink key={key} href={href}>
-            {renderInline(link[1], key, media, collapsibleImages)}
-          </InlineLink>,
-        );
+        const children = renderInline(link[1], key, media, collapsibleImages, fileLinks, fileScope);
+        const fileRef =
+          fileLinks && media?.openFile && !/^(?:https?:|mailto:)/i.test(href)
+            ? parseFileRef(href, media.cwd)
+            : undefined;
+        if (fileRef && media?.openFile) {
+          out.push(
+            <FileRefLink
+              key={key}
+              href={href}
+              rel={fileRef.rel}
+              cwd={media.cwd}
+              openFile={media.openFile}
+            >
+              {children}
+            </FileRefLink>,
+          );
+        } else {
+          out.push(
+            <InlineLink key={key} href={href}>
+              {children}
+            </InlineLink>,
+          );
+        }
       } else {
         out.push(<span key={key}>{token}</span>);
       }
@@ -497,6 +659,8 @@ function renderBlock(
   media: MarkdownMedia | null,
   trailing?: ReactNode,
   collapsibleImages = false,
+  fileLinks = false,
+  fileScope: ReadonlySet<string> | null = null,
 ): ReactNode {
   switch (b.type) {
     case "findings":
@@ -531,7 +695,7 @@ function renderBlock(
       // 标题也要能断：模型常把一长串路径 / 文件名写在标题里，`text-ink` 那几档字号
       // 更大，撑破的宽度也更明显。
       const cls = `font-semibold text-ink [overflow-wrap:anywhere] ${HEADING_CLASS[Math.min(Math.max(b.level, 1), 6) - 1]}`;
-      const children = renderInline(b.text, `h${key}`, media, collapsibleImages);
+      const children = renderInline(b.text, `h${key}`, media, collapsibleImages, fileLinks, fileScope);
       const Tag = (`h${b.level}` as "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
       return (
         <Tag key={key} className={cls}>
@@ -548,7 +712,7 @@ function renderBlock(
             // 列表项是最常出现「一整条长路径」的地方（模型爱用 `- /very/long/path…`
             // 罗列文件），不折就是一整行横向溢出。
             <li key={j} className="[overflow-wrap:anywhere]" style={it.indent > 0 ? { marginLeft: it.indent * 12 } : undefined}>
-              {renderInline(it.text, `l${key}-${j}`, media, collapsibleImages)}
+              {renderInline(it.text, `l${key}-${j}`, media, collapsibleImages, fileLinks, fileScope)}
               {j === b.items.length - 1 && trailing}
             </li>
           ))}
@@ -559,7 +723,7 @@ function renderBlock(
       return (
         <blockquote key={key} className="border-l-2 border-line pl-3 text-muted">
           <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-            {renderInline(b.text, `q${key}`, media, collapsibleImages)}
+            {renderInline(b.text, `q${key}`, media, collapsibleImages, fileLinks, fileScope)}
             {trailing}
           </p>
         </blockquote>
@@ -578,7 +742,7 @@ function renderBlock(
                       key={j}
                       className="border border-line bg-panel px-2 py-1 text-left font-semibold text-ink"
                     >
-                      {renderInline(cell, `th${key}-${j}`, media, collapsibleImages)}
+                      {renderInline(cell, `th${key}-${j}`, media, collapsibleImages, fileLinks, fileScope)}
                     </th>
                   ))}
                 </tr>
@@ -588,7 +752,7 @@ function renderBlock(
                   <tr key={j}>
                     {row.map((cell, k) => (
                       <td key={k} className="border border-line px-2 py-1 align-top text-ink-2">
-                        {renderInline(cell, `td${key}-${j}-${k}`, media, collapsibleImages)}
+                        {renderInline(cell, `td${key}-${j}-${k}`, media, collapsibleImages, fileLinks, fileScope)}
                       </td>
                     ))}
                   </tr>
@@ -618,7 +782,7 @@ function renderBlock(
         // 决定了 flex/grid 里的这一列能不能被正确压窄。`break-all` 不给：那会在英文
         // 单词中间随意断开，正文读起来全是碎词。
         <p key={key} className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-          {renderInline(b.text, `p${key}`, media, collapsibleImages)}
+          {renderInline(b.text, `p${key}`, media, collapsibleImages, fileLinks, fileScope)}
           {trailing}
         </p>
       );
@@ -701,6 +865,7 @@ export function Markdown({
   className = "",
   trailing,
   collapsibleImages = false,
+  fileLinks = false,
 }: {
   text: string;
   className?: string;
@@ -712,8 +877,18 @@ export function Markdown({
    * 能把首屏的网络请求省掉；其他调用方（思考、文件预览、工具正文）保持原样。
    */
   collapsibleImages?: boolean;
+  /**
+   * 把正文里引用的工作区文件变成可点入口（行内代码路径 / 相对 Markdown 链接），
+   * 点击交给 `MarkdownMediaContext.openFile` 在右侧栏预览。
+   *
+   * 只给助手最终回答单开（`AssistantBubble` 在 `!streaming && showCopy` 时传 true）；
+   * 思考、过渡正文、注入正文、md 预览与工具正文保持纯文本——否则思维链里的路径会
+   * 跟着频繁发 stat 请求。需要 `MarkdownMediaContext` 同时提供 `openFile`，否则不生效。
+   */
+  fileLinks?: boolean;
 }) {
   const media = useContext(MarkdownMediaContext);
+  const fileScope = useContext(MarkdownFileScopeContext);
   const blocks = useMemo(() => {
     const out: Block[] = [];
     for (const seg of splitFences(text)) {
@@ -745,7 +920,15 @@ export function Markdown({
   return (
     <div className={`chat-text space-y-3 ${className}`}>
       {blocks.map((b, i) =>
-        renderBlock(b, i, media, i === blocks.length - 1 ? trailing : undefined, collapsibleImages),
+        renderBlock(
+          b,
+          i,
+          media,
+          i === blocks.length - 1 ? trailing : undefined,
+          collapsibleImages,
+          fileLinks,
+          fileScope,
+        ),
       )}
     </div>
   );
