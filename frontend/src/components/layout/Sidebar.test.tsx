@@ -2037,3 +2037,62 @@ describe("Sidebar 会话行的时间", () => {
     expect(screen.getByText("3 分钟前")).toBeInTheDocument();
   });
 });
+
+describe("Sidebar 整栏滚动与工作区栏吸附", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetHiddenFeaturesCache();
+    resetExpandedCache();
+    useAppStore.setState({
+      workspaces: [{ path: "/w/demo", name: "demo", last_used: "", exists: true }],
+      currentWorkspace: "/w/demo",
+      activeId: null,
+      conversations: [
+        {
+          id: "c1",
+          cwd: "/w/demo",
+          title: "甲",
+          created_at: "",
+          last_active: "2026-01-01T00:00:00Z",
+          messages: 1,
+          archived: false,
+          live: false,
+        },
+      ],
+    });
+  });
+
+  // 对齐 DSH：功能区与工作区共用一个滚动视口，滚动时先整体滚走功能区，
+  // 工作区工具条到达顶部后吸附，下面的列表继续滚。
+  it("功能区、工作区工具条与列表同属一个滚动视口，工具条 sticky 吸附", () => {
+    const { container } = renderSidebar();
+    const scroller = container.querySelector(".dsh-scroll");
+    expect(scroller).not.toBeNull();
+    const history = screen.getByRole("button", { name: "历史记录" });
+    const toolbar = container.querySelector("[data-workspace-toolbar]");
+    const section = container.querySelector("[data-workspace-section]");
+    const row = container.querySelector('[data-workspace="/w/demo"]');
+    expect(toolbar).not.toBeNull();
+    expect(section).not.toBeNull();
+    expect(row).not.toBeNull();
+    expect(scroller).toContainElement(history as HTMLElement);
+    expect(scroller).toContainElement(toolbar as HTMLElement);
+    expect(scroller).toContainElement(row as HTMLElement);
+    expect(toolbar).toHaveClass("sticky", "top-0", "bg-panel");
+    expect(section).toContainElement(row as HTMLElement);
+    expect(scroller).toHaveClass("overflow-y-auto");
+    // 列表不再是第二个纵向滚动容器（单滚动链，手势不会被内层截住）。
+    expect(section?.className).not.toContain("overflow-y-auto");
+  });
+
+  // 搜索展开时区块保持一屏高，结果再少也不会把功能区重新拉回工具条上方。
+  it("搜索展开时工作区区块保持一屏高，关闭后恢复", () => {
+    const { container } = renderSidebar();
+    const section = () => container.querySelector("[data-workspace-section]")!;
+    expect(section().className).not.toContain("min-h-[100cqh]");
+    fireEvent.click(screen.getByRole("button", { name: "搜索对话" }));
+    expect(section().className).toContain("min-h-[100cqh]");
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(section().className).not.toContain("min-h-[100cqh]");
+  });
+});

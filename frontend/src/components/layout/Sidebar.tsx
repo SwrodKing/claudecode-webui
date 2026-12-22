@@ -268,7 +268,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
   const wsPointerY = useRef(0);
   /** 拖动结束后浏览器还会补一次 click：吞掉它，别把这一组展开/收起。 */
   const wsSuppressClick = useRef(false);
-  /** 工作区列表容器：落点只在这一份里量（移动端抽屉与桌面侧栏会同时存在）。 */
+  /** 侧栏滚动视口（功能区 + 工作区）：落点只在这一份里量（移动端抽屉与桌面侧栏会同时存在）。 */
   const wsListRef = useRef<HTMLDivElement>(null);
   /** 悬浮概览：鼠标停住一会儿才弹，离开/滚动就收。工作区与会话共用一张卡片位。 */
   const [hover, setHover] = useState<HoverState | null>(null);
@@ -611,9 +611,13 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
   const wsOverAt = (clientY: number): { path: string; half: DropHalf } | null => {
     const rows = wsRows();
     if (rows.length === 0) return null;
+    // 工具条吸附后，滚到它下面的行在几何上仍可能盖住指针的纵坐标；落点按工具条
+    // 底边起算，别把提示线画在被吸附栏遮住、看不见的那一行上。
+    const toolbar = wsListRef.current?.querySelector<HTMLElement>("[data-workspace-toolbar]");
+    const y = toolbar ? Math.max(clientY, toolbar.getBoundingClientRect().bottom) : clientY;
     for (const row of rows) {
       // 落点的上/下半与提示线用同一份判定（`dropHalf`），别在这里再写一次中线。
-      if (dropHalf(clientY, row.getBoundingClientRect()) === "before") {
+      if (dropHalf(y, row.getBoundingClientRect()) === "before") {
         return { path: row.dataset.workspace!, half: "before" };
       }
     }
@@ -833,7 +837,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
   }, [wsDrag]);
 
   /**
-   * 拖到列表上下沿时自动滚动。
+   * 拖到侧栏滚动视口的上下沿时自动滚动。
    *
    * 没有它，一次手势只能在一屏之内换位：工作区一多，远处两个之间根本换不了
    * （会话那套走原生 HTML5 DnD，浏览器会在容器边缘自己滚）。而且指针停在容器
@@ -1547,9 +1551,16 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
         </button>
       </div>
 
-      {/* 功能区：和 DSH 一样放在「新对话」与工作区之间，一行一个入口。
-          「更多」里可以取消固定，隐藏的入口只留在这里的菜单中。 */}
-      <div className="mt-3 px-3">
+      {/* 滚动视口：功能区与工作区区块共用同一个滚动容器——滚轮/触摸先整体滚走
+          功能区，工作区工具条到达顶部后吸附住，下面的列表继续滚（对齐 DSH 的两段
+          行为）。单滚动容器让手势天然连续，不依赖 DSH 的 scroll-state 容器查询与
+          滚轮接力。`container-type: size` 给工作区区块提供 100cqh：搜索展开时它
+          保持至少一屏高，结果很少不会把内容塌缩、又把功能区拉回工具条上方。 */}
+      <div className="flex min-h-0 flex-1 flex-col [container-type:size]">
+        <div ref={wsListRef} className="dsh-scroll min-h-0 flex-1 overflow-y-auto" onScroll={endHover}>
+          {/* 功能区：和 DSH 一样放在「新对话」与工作区之间，一行一个入口。
+              「更多」里可以取消固定，隐藏的入口只留在这里的菜单中。 */}
+          <div className="mt-3 px-3">
         {visibleFeatures.map((f) => (
           // 行本身是容器而不是按钮：右侧还要嵌一颗固定按钮（按钮不能嵌套）。
           <div key={f.key} className="group/feature flex items-center">
@@ -1593,11 +1604,17 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
         )}
       </div>
 
-      {/* 工具条：标题 + 三个动作；点搜索时**在工具条里就地展开输入框**（对齐 DSH 的
-          section 头），不再另起一行把下面的列表整体顶下去——搜索的瞬间正读到哪一条
-          不该跟着跳。高度固定 36px（DSH 的 --workspace-toolbar-height），展开与收起
-          都不改变列表的起点。 */}
-      <div className="mt-4 flex h-9 items-center gap-1 px-3 pointer-coarse:h-11">
+          {/* 工作区区块：间距留在吸附区外（工具条自身不带 margin，否则吸附时会留缝）。 */}
+          <div data-workspace-section className={`mt-4 ${searchOpen ? "min-h-[100cqh]" : ""}`}>
+            {/* 工具条：标题 + 三个动作；点搜索时**在工具条里就地展开输入框**（对齐 DSH 的
+                section 头），不再另起一行把下面的列表整体顶下去——搜索的瞬间正读到哪一条
+                不该跟着跳。高度固定 36px（DSH 的 --workspace-toolbar-height），展开与收起
+                都不改变列表的起点。滚动后 sticky 吸附在滚动视口顶部，必须不透明背景盖住
+                从下面滚过去的行。 */}
+            <div
+              data-workspace-toolbar
+              className="sticky top-0 z-10 flex h-9 items-center gap-1 bg-panel px-3 pointer-coarse:h-11"
+            >
         {!searchOpen ? (
           <>
             <span className="text-[12px] font-medium text-muted pointer-coarse:text-[13px]">{t("工作区", "Workspaces")}</span>
@@ -1677,7 +1694,7 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
         )}
       </div>
 
-      <div ref={wsListRef} className="dsh-scroll mt-1 min-h-0 flex-1 overflow-y-auto px-2 pb-3" onScroll={endHover}>
+            <div className="mt-1 px-2 pb-3">
         {/* 空列表有两种意思，别都给「添加授权目录」那张卡：搜索没有命中时摆一颗
             加号会让人以为「这个搜索还得先加个工作区」。 */}
         {groups.length === 0 &&
@@ -1870,6 +1887,9 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
             </div>
           );
         })}
+            </div>
+          </div>
+        </div>
       </div>
 
       <div className="shrink-0 border-t border-line px-2 pb-[calc(env(safe-area-inset-bottom,0px)+8px)] pt-2 md:pb-2">
