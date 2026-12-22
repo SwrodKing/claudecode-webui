@@ -2078,7 +2078,8 @@ describe("Sidebar 整栏滚动与工作区栏吸附", () => {
     expect(scroller).toContainElement(history as HTMLElement);
     expect(scroller).toContainElement(toolbar as HTMLElement);
     expect(scroller).toContainElement(row as HTMLElement);
-    expect(toolbar).toHaveClass("sticky", "top-0", "bg-panel");
+    // mr-2 让背景在滚动条槽前停住（移动端 overlay 滚动条不被 z-10 盖住）。
+    expect(toolbar).toHaveClass("sticky", "top-0", "z-10", "bg-panel", "mr-2");
     expect(section).toContainElement(row as HTMLElement);
     expect(scroller).toHaveClass("overflow-y-auto");
     // 列表不再是第二个纵向滚动容器（单滚动链，手势不会被内层截住）。

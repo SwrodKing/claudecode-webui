@@ -1610,10 +1610,13 @@ export function Sidebar({ onClose, collapsed = false, onToggleCollapse, onOpenSe
                 section 头），不再另起一行把下面的列表整体顶下去——搜索的瞬间正读到哪一条
                 不该跟着跳。高度固定 36px（DSH 的 --workspace-toolbar-height），展开与收起
                 都不改变列表的起点。滚动后 sticky 吸附在滚动视口顶部，必须不透明背景盖住
-                从下面滚过去的行。 */}
+                从下面滚过去的行。
+                **右沿要让开 8px 滚动条槽**（与列表 px-2 对齐）：移动端滚动条是压在内容上
+                的 overlay，工具栏铺满整宽再叠 z-10 会把滚动条整段盖住——`mr-2` 让背景在
+                槽前停住，`pr-1` 把右侧留白补回原来的 12px，按钮位置不变。 */}
             <div
               data-workspace-toolbar
-              className="sticky top-0 z-10 flex h-9 items-center gap-1 bg-panel px-3 pointer-coarse:h-11"
+              className="sticky top-0 z-10 mr-2 flex h-9 items-center gap-1 bg-panel pl-3 pr-1 pointer-coarse:h-11"
             >
         {!searchOpen ? (
           <>
