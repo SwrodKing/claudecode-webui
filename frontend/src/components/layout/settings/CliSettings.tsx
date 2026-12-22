@@ -306,20 +306,21 @@ export function CliSettings() {
           />
         </SettingRow>
 
-        {/* 实验性时间线：与默认会话模式同属「新会话拥有哪些工具 / 能力」。
+        {/* 时间线：与默认会话模式同属「新会话拥有哪些工具 / 能力」。
             它既注册一个内置 MCP 服务，又取代 Todo / Tasks 工具，改的是服务端
             会话能力而不是本机展示偏好，所以放在 CLI 页而不是通用页。
-            MCP 注册与工具规则都是进程启动参数，只对新建会话生效。 */}
+            MCP 注册与工具规则都是进程启动参数，只对新建会话生效。
+            定时报告随它一起启用，不再单独设开关。 */}
         <SettingRow
-          title={t("时间线（实验性）", "Timeline (experimental)")}
+          title={t("时间线", "Timeline")}
           desc={t(
-            "开启后模型可用 timeline_* 工具维护持久任务树，输入框上方与右侧栏显示进度；会取代 Todo / Tasks 工具。",
-            "Lets the agent maintain a persistent task tree with timeline_* tools and shows progress above the composer and in the sidebar; replaces Todo / Tasks tools.",
+            "开启后模型可用 timeline_* 工具维护持久任务树，输入框上方与右侧栏显示进度；会取代 Todo / Tasks 工具，并按 15 分钟 / 1 小时 / 4 小时在后台生成进展报告（会额外消耗 token）。",
+            "Lets the agent maintain a persistent task tree with timeline_* tools and shows progress above the composer and in the sidebar; replaces Todo / Tasks tools and generates progress reports in the background at 15 min / 1 hour / 4 hours (uses extra tokens).",
           )}
         >
           <Select
             variant="pill"
-            ariaLabel={t("时间线（实验性）", "Timeline (experimental)")}
+            ariaLabel={t("时间线", "Timeline")}
             value={settings?.timeline_enabled ? "on" : "off"}
             options={[
               { value: "off", label: t("关闭", "Off") },
@@ -327,28 +328,6 @@ export function CliSettings() {
             ]}
             menuWidth={140}
             onChange={(next) => void save({ timeline_enabled: next === "on" })}
-          />
-        </SettingRow>
-
-        {/* 时间线定时报告：开启后主进程会在后台用当前对话的模型生成
-            15 分钟 / 1 小时 / 4 小时的分层报告，会额外消耗 token，默认关闭。 */}
-        <SettingRow
-          title={t("时间线定时报告", "Timeline reports")}
-          desc={t(
-            "开启后按 15 分钟 / 1 小时 / 4 小时在后台用当前对话的模型生成进展报告，会额外消耗 token。",
-            "Generates progress reports in the background at 15 min / 1 hour / 4 hours using the conversation's model; uses extra tokens.",
-          )}
-        >
-          <Select
-            variant="pill"
-            ariaLabel={t("时间线定时报告", "Timeline reports")}
-            value={settings?.timeline_reports_enabled ? "on" : "off"}
-            options={[
-              { value: "off", label: t("关闭", "Off") },
-              { value: "on", label: t("开启", "On") },
-            ]}
-            menuWidth={140}
-            onChange={(next) => void save({ timeline_reports_enabled: next === "on" })}
           />
         </SettingRow>
 

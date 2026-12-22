@@ -153,9 +153,8 @@ func TestTimelineReportGeneration(t *testing.T) {
 		Models:  []string{"report-model"},
 	}}
 	if _, err := srv.d.Settings.Apply(settings.Patch{
-		Providers:              &providers,
-		TimelineEnabled:        boolPtr(true),
-		TimelineReportsEnabled: boolPtr(true),
+		Providers:       &providers,
+		TimelineEnabled: boolPtr(true),
 	}); err != nil {
 		t.Fatalf("设置提供商: %v", err)
 	}
@@ -215,8 +214,7 @@ func TestTimelineReportGeneration(t *testing.T) {
 func TestTimelineObserveActivityAndSummaryRepair(t *testing.T) {
 	srv, _ := newTestServer(t, "secret")
 	if _, err := srv.d.Settings.Apply(settings.Patch{
-		TimelineEnabled:        boolPtr(true),
-		TimelineReportsEnabled: boolPtr(true),
+		TimelineEnabled: boolPtr(true),
 	}); err != nil {
 		t.Fatalf("开启: %v", err)
 	}
@@ -258,6 +256,19 @@ func TestTimelineObserveActivityAndSummaryRepair(t *testing.T) {
 }
 
 func boolPtr(v bool) *bool { return &v }
+
+func TestTimelineReportsFollowTimelineSwitch(t *testing.T) {
+	srv, _ := newTestServer(t, "secret")
+	if srv.timelineReportsOn() {
+		t.Fatal("时间线默认关闭时不应启用定时报告")
+	}
+	if _, err := srv.d.Settings.Apply(settings.Patch{TimelineEnabled: boolPtr(true)}); err != nil {
+		t.Fatalf("开启时间线: %v", err)
+	}
+	if !srv.timelineReportsOn() {
+		t.Fatal("开启时间线后应自动启用定时报告")
+	}
+}
 
 func TestTimelineReportsEndpointRequiresAuth(t *testing.T) {
 	srv := setUpTimelineActive(t)

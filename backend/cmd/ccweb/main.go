@@ -84,7 +84,7 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "mcp-image" {
 		os.Exit(runMCPImage())
 	}
-	// `ccweb mcp-timeline` 是实验性时间线的模型入口：持久任务树 + 加权进度。
+	// `ccweb mcp-timeline` 是时间线的模型入口：持久任务树 + 加权进度。
 	// 默认停用，设置里打开后由 gateway.EnsureTimelineMCP 注册。
 	if len(os.Args) > 1 && os.Args[1] == "mcp-timeline" {
 		os.Exit(runMCPTimeline())
@@ -640,7 +640,7 @@ func main() {
 	if err := srv.EnsureImageMCP(); err != nil {
 		logger.Printf("同步内置生图 MCP 失败: %v", err)
 	}
-	// 实验性时间线：默认停用，设置里打开才注册（关闭时摘掉残留配置）。
+	// 时间线：默认停用，设置里打开才注册（关闭时摘掉残留配置）。
 	if err := srv.EnsureTimelineMCP(); err != nil {
 		logger.Printf("同步内置时间线 MCP 失败: %v", err)
 	}

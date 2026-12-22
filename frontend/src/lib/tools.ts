@@ -143,7 +143,7 @@ const MCP_TOOL_LABELS: Record<string, string> = {
   // 内置生图（`ccweb-image`）：与上面几组同一档，本项目自己的服务。
   generate_image: "生成图片",
   edit_image: "编辑图片",
-  // 实验性时间线（`ccweb-timeline`）：持久任务树与进度。
+  // 时间线（`ccweb-timeline`）：持久任务树与进度。
   timeline_tree: "创建或选择任务树",
   timeline_tasks: "更新任务进度",
   timeline_pull: "检查剩余任务",

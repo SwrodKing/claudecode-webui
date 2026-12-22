@@ -363,7 +363,7 @@ for (const name of Object.values(IMAGE_TOOLS)) {
   };
 }
 
-// 实验性时间线：五个工具各走自己的卡片——tree / read / pull 按结构化结果渲染，
+// 时间线：五个工具各走自己的卡片——tree / read / pull 按结构化结果渲染，
 // timeline_tasks 用进度回执卡（进度前后变化 + 本次更新任务）。认不出的结果都退回原文。
 registry[TIMELINE_TOOLS.tree] = {
   icon: IconTimeline,

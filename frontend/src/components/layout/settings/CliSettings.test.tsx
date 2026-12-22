@@ -37,8 +37,7 @@ describe("设置 → CLI", () => {
     render(<CliSettings />);
     for (const title of [
       "默认会话模式",
-      "时间线（实验性）",
-      "时间线定时报告",
+      "时间线",
       "默认权限",
       "并发子代理",
       "子代理递归深度",
@@ -52,6 +51,8 @@ describe("设置 → CLI", () => {
     ]) {
       expect(screen.getByText(title)).toBeInTheDocument();
     }
+    // 定时报告随「时间线」一起开启，不再有单独的开关。
+    expect(screen.queryByText("时间线定时报告")).toBeNull();
     // 会话标题与 CLI 无关（宿主直接请求模型，不改进程启动参数），住在「通用」。
     expect(screen.queryByText("会话标题")).toBeNull();
   });
@@ -65,25 +66,24 @@ describe("设置 → CLI", () => {
       (el) => el.className.includes("border-b") && el.className.includes("last:border-b-0"),
     );
     const titles = rows.map((row) => row.firstElementChild?.textContent ?? "");
-    expect(titles).toHaveLength(14);
-    // 时间线与定时报告紧跟默认会话模式：都决定新会话/后台能力。
-    expect(titles[1]).toContain("时间线（实验性）");
-    expect(titles[2]).toContain("时间线定时报告");
+    expect(titles).toHaveLength(13);
+    // 时间线紧跟默认会话模式：决定新会话能力，定时报告随它一起启用。
+    expect(titles[1]).toContain("时间线");
     // 自动审查紧跟在命令沙箱后面：同属「权限菜单里有哪些档位」的开关。
-    expect(titles[5]).toContain("自动审查");
+    expect(titles[4]).toContain("自动审查");
     // 与「空闲回收」挨着，但排在子代理那两项之前：它同属「只作用于新建会话」那组。
-    expect(titles[7]).toContain("空闲回收");
-    expect(titles[8]).toContain("转录保留期");
-    expect(titles[9]).toContain("并发子代理");
-    expect(titles[10]).toContain("子代理递归深度");
+    expect(titles[6]).toContain("空闲回收");
+    expect(titles[7]).toContain("转录保留期");
+    expect(titles[8]).toContain("并发子代理");
+    expect(titles[9]).toContain("子代理递归深度");
     // 前缀豁免在前：它同属「只作用于新建会话」的一组，但性质特殊
     // （不改沙箱边界，只改问不问人）。
-    expect(titles[11]).toContain("免审批命令前缀");
+    expect(titles[10]).toContain("免审批命令前缀");
     // 提交署名与非必要流量在整页最末：两者都不归 ccweb 执行，只是把 CLI 的
     // 一个设置项转成开关（前者 attribution，后者 DISABLE_NONESSENTIAL_TRAFFIC），
     // 改完只影响新会话。
-    expect(titles[12]).toContain("提交署名");
-    expect(titles[13]).toContain("非必要流量");
+    expect(titles[11]).toContain("提交署名");
+    expect(titles[12]).toContain("非必要流量");
   });
 
   // 保留期是 claude 的 `cleanupPeriodDays`：默认 180、范围 30–3650，落的是
@@ -695,7 +695,7 @@ describe("设置 → CLI → 时间线", () => {
       applySandbox: vi.fn(async () => ({ ok: true })) as never,
     });
     render(<CliSettings />);
-    const trigger = screen.getByRole("button", { name: "时间线（实验性）" });
+    const trigger = screen.getByRole("button", { name: "时间线" });
     expect(trigger).toHaveTextContent("关闭");
     await act(async () => {
       trigger.click();
@@ -725,7 +725,7 @@ describe("设置 → CLI → 时间线", () => {
       applySandbox: vi.fn(async () => ({ ok: true })) as never,
     });
     render(<CliSettings />);
-    const trigger = screen.getByRole("button", { name: "时间线（实验性）" });
+    const trigger = screen.getByRole("button", { name: "时间线" });
     expect(trigger).toHaveTextContent("开启");
     await act(async () => {
       trigger.click();

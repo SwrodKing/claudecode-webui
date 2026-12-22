@@ -1,4 +1,4 @@
-// 实验性时间线的模型入口：`ccweb mcp-timeline`。
+// 时间线的模型入口：`ccweb mcp-timeline`。
 //
 // 协议与其它 `ccweb mcp-*` 子命令一致：stdio 上换行分隔的 JSON-RPC 2.0，
 // stdout 只能放协议帧。真正的数据模型 / 进度计算 / 落盘在 internal/timeline。

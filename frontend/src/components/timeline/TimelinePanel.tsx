@@ -717,9 +717,7 @@ function ReportsView({
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
         <p className="chat-secondary text-muted">{t("还没有报告", "No reports yet")}</p>
         <p className="chat-caption leading-relaxed text-faint">
-          {entry?.reportsEnabled
-            ? t("智能体工作时会按周期生成定时报告。", "Timed reports are generated while the agent works.")
-            : t("定时报告默认关闭，可在「设置 → CLI」中开启。", "Timed reports are off by default; enable them in Settings → CLI.")}
+          {t("智能体工作时会按周期生成定时报告。", "Timed reports are generated while the agent works.")}
         </p>
         {entry?.lastError ? <p className="chat-caption text-danger">{entry.lastError}</p> : null}
       </div>

@@ -239,7 +239,6 @@ describe("TimelinePanel 任务详情 / 讨论 / 报告", () => {
         summary: { progress: ["原始进展"], uncertainties: [], user_actions: [] },
       },
     ],
-    reports_enabled: true,
   });
 
   it("点任务标题展开详情：优先级、停顿按钮、讨论与更改记录", async () => {

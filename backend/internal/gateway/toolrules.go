@@ -47,7 +47,7 @@ func SessionToolRules(user []mcp.Server) (allow, deny []string) {
 			// 内置生图只有在用户选了生图模型之后才存在（EnsureImageMCP 决定）。
 			allow = append(allow, ImageToolRules()...)
 		case TimelineMCPServer:
-			// 实验性时间线：预放行四个 timeline_* 工具，并挡掉内置 Todo / Tasks
+			// 时间线：预放行四个 timeline_* 工具，并挡掉内置 Todo / Tasks
 			// 工具（时间线的定位是取代它们）。只有在设置里开启且服务被注册时
 			// 才会走到这里。
 			a, d := TimelineToolRules()

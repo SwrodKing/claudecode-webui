@@ -201,10 +201,8 @@ export interface SettingsPatch {
   selected?: Selection;
   /** 内置生图选中的模型；空值表示清除（停用服务）。 */
   image_gen?: { provider: string; model: string };
-  /** 实验性时间线开关（默认关闭）。 */
+  /** 时间线开关（默认关闭）；开启后定时报告也随之启用。 */
   timeline_enabled?: boolean;
-  /** 时间线定时报告开关（默认关闭）。 */
-  timeline_reports_enabled?: boolean;
   /** **沙箱开着时**新建会话的默认权限档位（设置页那一行）。 */
   permission_mode?: string;
   /** **沙箱关着时**新建会话的默认权限档位（两份各存各的，切开关不互相覆盖）。 */

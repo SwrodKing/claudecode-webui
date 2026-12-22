@@ -19,7 +19,6 @@ export interface TimelineEntry {
   trees: TimelineTree[];
   annotations: TimelineAnnotation[];
   reports: TimelineReport[];
-  reportsEnabled: boolean;
   lastError: string;
   activeTreeId: string;
   updatedAt?: number;
@@ -43,7 +42,6 @@ function emptyEntry(): TimelineEntry {
     trees: [],
     annotations: [],
     reports: [],
-    reportsEnabled: false,
     lastError: "",
     activeTreeId: "",
     loading: false,
@@ -88,7 +86,6 @@ export const useTimelineStore = create<TimelineState>((set, get) => ({
               trees: Array.isArray(res.trees) ? res.trees : [],
               annotations: Array.isArray(res.annotations) ? res.annotations : [],
               reports: Array.isArray(res.reports) ? res.reports : [],
-              reportsEnabled: Boolean(res.reports_enabled),
               lastError: res.last_error ?? "",
               activeTreeId: res.active_tree_id ?? "",
               updatedAt: res.updated_at,

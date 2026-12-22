@@ -40,7 +40,7 @@ var (
 )
 
 // ObserveTimelineEvent 记录会话活动（轮次状态与 assistant 帧里的工具调用）。
-// 由 main.go 的会话事件回调调用；只在时间线 & 报告开关都打开时工作。
+// 由 main.go 的会话事件回调调用；只在时间线开启时工作。
 func (s *Server) ObserveTimelineEvent(sid string, ev session.Event) {
 	if sid == "" || s.d.Settings == nil {
 		return
@@ -52,7 +52,7 @@ func (s *Server) ObserveTimelineEvent(sid string, ev session.Event) {
 		return
 	}
 	cur := s.d.Settings.Get()
-	if !cur.TimelineEnabled || !cur.TimelineReportsEnabled {
+	if !cur.TimelineEnabled {
 		return
 	}
 	now := timelineReportNow().UnixMilli()
@@ -143,7 +143,7 @@ func (s *Server) timelineReportsOn() bool {
 		return false
 	}
 	cur := s.d.Settings.Get()
-	return cur.TimelineEnabled && cur.TimelineReportsEnabled
+	return cur.TimelineEnabled
 }
 
 // StartTimelineReportLoop 起后台定时扫描循环，直到 ctx 取消。
@@ -567,6 +567,5 @@ func (s *Server) handleGetTimelineReports(w http.ResponseWriter, r *http.Request
 		"reports":         timeline.ReportsView(state),
 		"last_report_end": state.LastReportEnd,
 		"last_error":      state.LastError,
-		"reports_enabled": s.d.Settings != nil && s.d.Settings.Get().TimelineReportsEnabled,
 	})
 }

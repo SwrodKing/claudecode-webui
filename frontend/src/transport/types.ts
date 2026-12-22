@@ -706,7 +706,6 @@ export interface TimelineResponse {
   trees: TimelineTree[];
   annotations?: TimelineAnnotation[];
   reports?: TimelineReport[];
-  reports_enabled?: boolean;
   last_report_end?: number;
   last_error?: string;
   active_tree_id?: string;
@@ -718,10 +717,8 @@ export interface PublicSettings {
   selected: Selection;
   /** 内置生图选中的模型；缺省 / 空值表示默认停用。 */
   image_gen?: ImageGenSelection;
-  /** 实验性时间线开关（默认关闭）。 */
+  /** 时间线开关（默认关闭）；开启后定时报告也随之启用。 */
   timeline_enabled?: boolean;
-  /** 时间线定时报告开关（默认关闭）。 */
-  timeline_reports_enabled?: boolean;
   /** 实际生效的时间线状态（开关开启且内置 MCP 服务未被停用）。 */
   timeline_active?: boolean;
   /**

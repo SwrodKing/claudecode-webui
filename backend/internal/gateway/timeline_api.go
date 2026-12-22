@@ -1,4 +1,4 @@
-// 实验性时间线：用户级 MCP 服务的按需注册 + 只读查询接口。
+// 时间线：用户级 MCP 服务的按需注册 + 只读查询接口。
 //
 // 真正的任务树状态与工具实现在 internal/timeline 与 `ccweb mcp-timeline` 子命令里。
 // 这一层只负责两件事：
@@ -184,7 +184,6 @@ func (s *Server) handleGetTimeline(w http.ResponseWriter, r *http.Request) {
 		"trees":           view.Trees,
 		"annotations":     view.Annotations,
 		"reports":         timeline.ReportsView(reports),
-		"reports_enabled": s.d.Settings != nil && s.d.Settings.Get().TimelineReportsEnabled,
 		"last_report_end": reports.LastReportEnd,
 		"last_error":      reports.LastError,
 		"active_tree_id":  view.ActiveTreeID,
