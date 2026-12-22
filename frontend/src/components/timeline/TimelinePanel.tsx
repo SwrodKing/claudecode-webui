@@ -5,7 +5,6 @@ import {
   buildTimelineTree,
   formatTimelineProgress,
   formatTimelineWeight,
-  timelineStatusLabel,
   type TimelineTaskNode,
 } from "../../lib/timeline";
 import { useAppStore } from "../../store/useAppStore";
@@ -13,15 +12,7 @@ import { useTimelineView } from "../../store/useTimelineView";
 import type { TimelineStatus, TimelineTree } from "../../transport/types";
 import { IconChevronDown, IconChevronRight, IconCheck, IconTimeline } from "../common/Icons";
 import { TimelineProgress } from "./TimelineProgress";
-
-const STATUS_PILL: Record<TimelineStatus, string> = {
-  pending: "bg-panel-strong text-muted",
-  active: "bg-brand-soft text-brand",
-  paused: "bg-amber-50 text-warn dark:bg-amber-950/30",
-  blocked: "bg-rose-50 text-danger dark:bg-rose-950/30",
-  done: "bg-ok/10 text-ok",
-  retired: "bg-panel-strong text-faint",
-};
+import { TimelineStatusPill } from "./TimelineStatusPill";
 
 const STATUS_DOT: Record<TimelineStatus, string> = {
   pending: "bg-line-strong",
@@ -31,15 +22,6 @@ const STATUS_DOT: Record<TimelineStatus, string> = {
   done: "bg-ok",
   retired: "bg-line-strong",
 };
-
-function StatusPill({ status }: { status: TimelineStatus }) {
-  const t = useT();
-  return (
-    <span className={`shrink-0 rounded-md px-1.5 py-0.5 chat-caption font-medium ${STATUS_PILL[status] ?? STATUS_PILL.pending}`}>
-      {timelineStatusLabel(status, t)}
-    </span>
-  );
-}
 
 /** 右侧栏的「时间线」面板：任务树 + 实时进度（对齐 DSH 的任务树页签）。 */
 export function TimelinePanel({
@@ -142,7 +124,7 @@ export function TimelinePanel({
 
       <section className="mb-3 rounded-xl border border-line bg-panel/40 px-3 py-2.5" aria-label={t("总体进度", "Overall progress")}>
         <div className="flex items-center justify-between gap-2">
-          <StatusPill status={tree.status} />
+          <TimelineStatusPill status={tree.status} />
           <strong className="chat-secondary tabular-nums text-ink">{formatTimelineProgress(tree.progress)}%</strong>
         </div>
         <div className="mt-2">
@@ -249,7 +231,7 @@ function TaskRow({
               >
                 {task.title}
               </span>
-              <StatusPill status={task.status} />
+              <TimelineStatusPill status={task.status} />
               {task.weight !== 1 ? (
                 <span className="shrink-0 chat-caption text-faint" title={t("权重", "Weight")}>
                   ×{formatTimelineWeight(task.weight)}

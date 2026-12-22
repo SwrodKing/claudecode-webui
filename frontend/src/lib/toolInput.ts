@@ -167,7 +167,7 @@ export function describeToolInput(
   input: unknown,
   t: (zh: string, en?: string) => string,
   locale: Locale = "zh",
-  opts: { keepDescription?: boolean } = {},
+  opts: { keepDescription?: boolean; labels?: Record<string, string> } = {},
 ): InputPart[] {
   const rec = record(input);
   // 不是对象（老版本 / 被改坏的载荷）：只能原样给出去，调用方按 JSON 渲染。
@@ -175,6 +175,7 @@ export function describeToolInput(
 
   const parts: InputPart[] = [];
   const consumed = new Set<string>();
+  const fieldLabel = (key: string) => opts.labels?.[key] ?? labelOf(key, t);
   const eat = (...keys: string[]) => keys.forEach((k) => consumed.add(k));
 
   // `description` 是「这次调用要做什么」的一句话，标题下面已经显示过一次；摊进正文
@@ -258,38 +259,38 @@ export function describeToolInput(
     if (value === false) continue;
 
     if (value === true) {
-      parts.push({ kind: "pills", key, label: labelOf(key, t), pills: [{ label: labelOf(key, t), tone: "info" }] });
+      parts.push({ kind: "pills", key, label: fieldLabel(key), pills: [{ label: fieldLabel(key), tone: "info" }] });
       continue;
     }
     if (typeof value === "number") {
       const text = numberText(key, value, locale);
-      parts.push({ kind: "pills", key, label: labelOf(key, t), pills: [{ label: `${labelOf(key, t)} ${text}`, tone: "info" }] });
+      parts.push({ kind: "pills", key, label: fieldLabel(key), pills: [{ label: `${fieldLabel(key)} ${text}`, tone: "info" }] });
       continue;
     }
     if (typeof value === "string") {
       const text = value.trim();
       if (text === "") continue;
       if (isBlob(text)) {
-        parts.push({ kind: "text", key, label: labelOf(key, t), text: blobLabel(text, t) });
+        parts.push({ kind: "text", key, label: fieldLabel(key), text: blobLabel(text, t) });
         continue;
       }
       if (looksLong(text)) {
-        parts.push({ kind: "code", key, label: labelOf(key, t), code: text, ...(lang ? { lang } : {}) });
+        parts.push({ kind: "code", key, label: fieldLabel(key), code: text, ...(lang ? { lang } : {}) });
         continue;
       }
-      parts.push({ kind: "text", key, label: labelOf(key, t), text });
+      parts.push({ kind: "text", key, label: fieldLabel(key), text });
       continue;
     }
     // 标量数组（`pattern` 列表、`todos` 之外的简单清单）→ 一组胶囊。
     if (Array.isArray(value) && value.every((v) => typeof v === "string" || typeof v === "number")) {
       const items = value.map(String).filter((s) => s !== "");
       if (items.length > 0) {
-        parts.push({ kind: "pills", key, label: labelOf(key, t), pills: items.map((s) => ({ label: s, tone: "info" as const })) });
+        parts.push({ kind: "pills", key, label: fieldLabel(key), pills: items.map((s) => ({ label: s, tone: "info" as const })) });
         continue;
       }
     }
     // 嵌套结构：这是唯一还摊 JSON 的一档，且一定是为了「不丢信息」。
-    parts.push({ kind: "json", key, label: labelOf(key, t), json: pretty(value) });
+    parts.push({ kind: "json", key, label: fieldLabel(key), json: pretty(value) });
   }
 
   return parts;

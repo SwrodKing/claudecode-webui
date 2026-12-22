@@ -136,6 +136,235 @@ export function timelineReceiptOf(item: ToolItem): TimelineReceipt | null {
   return receipt;
 }
 
+/* ------------------------------------------------- 其它三个时间线工具的结果解析 */
+
+type RawRecord = Record<string, unknown>;
+
+function recordOf(value: unknown): RawRecord | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as RawRecord) : null;
+}
+
+function textOf(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function numberOr(value: unknown, fallback = 0): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function statusOr(value: unknown): TimelineStatus {
+  switch (value) {
+    case "pending":
+    case "active":
+    case "paused":
+    case "blocked":
+    case "done":
+    case "retired":
+      return value;
+    default:
+      return "pending";
+  }
+}
+
+function countsOr(value: unknown): TimelineCounts {
+  const raw = recordOf(value) ?? {};
+  return {
+    total: numberOr(raw.total),
+    done: numberOr(raw.done),
+    active: numberOr(raw.active),
+    pending: numberOr(raw.pending),
+    blocked: numberOr(raw.blocked),
+    paused: numberOr(raw.paused),
+  };
+}
+
+/** 工具结果里的树信息：既可能是 TreeSummary（无任务），也可能是 TreeView（带 tasks/parts）。 */
+export interface TimelineToolTree {
+  id: string;
+  title: string;
+  progress: number;
+  status: TimelineStatus;
+  counts: TimelineCounts;
+  description?: string;
+  parts?: TimelineParts;
+  tasks?: TimelineTask[];
+}
+
+function toolTreeOf(value: unknown): TimelineToolTree | null {
+  const raw = recordOf(value);
+  if (!raw) return null;
+  const id = textOf(raw.id);
+  const title = textOf(raw.title);
+  if (id === "" && title === "") return null;
+  const partsRaw = recordOf(raw.parts);
+  let tasks: TimelineTask[] | undefined;
+  if (Array.isArray(raw.tasks)) {
+    tasks = raw.tasks
+      .map(toolTaskOf)
+      .filter((task): task is TimelineTask => task !== null);
+  }
+  return {
+    id,
+    title,
+    progress: numberOr(raw.progress),
+    status: statusOr(raw.status),
+    counts: countsOr(raw.counts),
+    ...(textOf(raw.description) !== "" ? { description: textOf(raw.description) } : {}),
+    ...(partsRaw ? { parts: timelinePartsOf(partsRaw) } : {}),
+    ...(tasks ? { tasks } : {}),
+  };
+}
+
+function toolTreeListOf(value: unknown): TimelineToolTree[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map(toolTreeOf)
+    .filter((tree): tree is TimelineToolTree => tree !== null);
+}
+
+function toolTaskOf(value: unknown): TimelineTask | null {
+  const raw = recordOf(value);
+  if (!raw) return null;
+  const id = textOf(raw.id);
+  if (id === "") return null;
+  const doneRaw = Array.isArray(raw.done) ? raw.done : [];
+  const partsRaw = recordOf(raw.parts) ?? {};
+  return {
+    id,
+    parent: typeof raw.parent === "string" ? raw.parent : null,
+    title: textOf(raw.title),
+    status: statusOr(raw.status),
+    done: [numberOr(doneRaw[0]), numberOr(doneRaw[1])],
+    weight: numberOr(raw.weight, 1),
+    progress: numberOr(raw.progress),
+    parts: timelinePartsOf(partsRaw),
+    group: raw.group === true,
+    ...(textOf(raw.description) !== "" ? { description: textOf(raw.description) } : {}),
+    ...(textOf(raw.note) !== "" ? { note: textOf(raw.note) } : {}),
+    ...(textOf(raw.details) !== "" ? { details: textOf(raw.details) } : {}),
+    ...(typeof raw.updated_at === "number" ? { updated_at: raw.updated_at } : {}),
+  };
+}
+
+function toolTaskListOf(value: unknown): TimelineTask[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map(toolTaskOf)
+    .filter((task): task is TimelineTask => task !== null);
+}
+
+export interface TimelineTreeResult {
+  activeTreeId: string;
+  tree: TimelineToolTree | null;
+  trees: TimelineToolTree[];
+}
+
+/** 解析 `timeline_tree` 的结果（start / select）。认不出返回 null。 */
+export function parseTimelineTreeResult(result: string | undefined): TimelineTreeResult | null {
+  const parsed = parseTimelineToolResult(result);
+  if (!parsed) return null;
+  const raw = parsed as RawRecord;
+  if (!("active_tree_id" in raw) && !("trees" in raw) && !("tree" in raw)) return null;
+  return {
+    activeTreeId: textOf(raw.active_tree_id),
+    tree: toolTreeOf(raw.tree),
+    trees: toolTreeListOf(raw.trees),
+  };
+}
+
+export type TimelineReadResult =
+  | { kind: "full"; activeTreeId: string; tree: TimelineToolTree | null; trees: TimelineToolTree[] }
+  | { kind: "task"; tree: TimelineToolTree | null; task: TimelineTask }
+  | { kind: "filter"; tree: TimelineToolTree | null; tasks: TimelineTask[]; total: number; hasMore: boolean };
+
+/** 解析 `timeline_read` 的三种结果形态：整棵树 / 单个任务详情 / 按状态过滤。 */
+export function parseTimelineReadResult(result: string | undefined): TimelineReadResult | null {
+  const parsed = parseTimelineToolResult(result);
+  if (!parsed) return null;
+  const raw = parsed as RawRecord;
+  if ("task" in raw) {
+    const task = toolTaskOf(raw.task);
+    if (!task) return null;
+    return { kind: "task", tree: toolTreeOf(raw.tree), task };
+  }
+  if ("tasks" in raw) {
+    if (!Array.isArray(raw.tasks)) return null;
+    const tasks = toolTaskListOf(raw.tasks);
+    return {
+      kind: "filter",
+      tree: toolTreeOf(raw.tree),
+      tasks,
+      total: numberOr(raw.total, tasks.length),
+      hasMore: raw.has_more === true,
+    };
+  }
+  if ("active_tree_id" in raw || "trees" in raw || "tree" in raw) {
+    return {
+      kind: "full",
+      activeTreeId: textOf(raw.active_tree_id),
+      tree: toolTreeOf(raw.tree),
+      trees: toolTreeListOf(raw.trees),
+    };
+  }
+  return null;
+}
+
+export interface TimelinePullTask {
+  id: string;
+  title: string;
+  status: TimelineStatus;
+  progress: number;
+  done: [number, number];
+  note?: string;
+}
+
+export interface TimelinePullResult {
+  tree: TimelineToolTree | null;
+  next: string;
+  counts: TimelineCounts;
+  tasks: TimelinePullTask[];
+  total: number;
+  hasMore: boolean;
+}
+
+function pullTaskOf(value: unknown): TimelinePullTask | null {
+  const task = toolTaskOf(value);
+  if (!task) return null;
+  return {
+    id: task.id,
+    title: task.title,
+    status: task.status,
+    progress: task.progress,
+    done: task.done,
+    ...(task.note ? { note: task.note } : {}),
+  };
+}
+
+/** 解析 `timeline_pull` 的结果（下一步建议 + 待办叶子任务）。认不出返回 null。 */
+export function parseTimelinePullResult(result: string | undefined): TimelinePullResult | null {
+  const parsed = parseTimelineToolResult(result);
+  if (!parsed) return null;
+  const raw = parsed as RawRecord;
+  if (typeof raw.next !== "string") return null;
+  const tasks = Array.isArray(raw.tasks)
+    ? raw.tasks.map(pullTaskOf).filter((task): task is TimelinePullTask => task !== null)
+    : [];
+  return {
+    tree: toolTreeOf(raw.tree),
+    next: raw.next,
+    counts: countsOr(raw.counts),
+    tasks,
+    total: numberOr(raw.total, tasks.length),
+    hasMore: raw.has_more === true,
+  };
+}
+
+/** 时间线工具的入参读取（只取展示需要的标量字段，其余字段仍由 InputBody 兜底）。 */
+export function timelineInputText(input: unknown, key: string): string {
+  const raw = recordOf(input);
+  return raw ? textOf(raw[key]).trim() : "";
+}
+
 /**
  * 当前对话里时间线工具调用的「结果版本」签名。
  *

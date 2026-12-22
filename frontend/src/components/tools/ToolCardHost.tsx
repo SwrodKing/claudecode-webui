@@ -6,7 +6,24 @@ import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from "../../lib/webTools";
 import { OFFICE_TOOLS, SCHEDULE_TOOLS } from "../../lib/officeTools";
 import { IMAGE_TOOLS } from "../../lib/imageTools";
 import { TIMELINE_TOOLS } from "../../lib/timeline";
-import { TimelineTaskBody, TimelineTaskCard, timelineTaskStatus, timelineTaskTitle } from "./TimelineCard";
+import {
+  TimelinePullBody,
+  TimelinePullCard,
+  TimelineReadBody,
+  TimelineReadCard,
+  TimelineTaskBody,
+  TimelineTaskCard,
+  TimelineTreeBody,
+  TimelineTreeCard,
+  timelinePullStatus,
+  timelinePullTitle,
+  timelineReadStatus,
+  timelineReadTitle,
+  timelineTaskStatus,
+  timelineTaskTitle,
+  timelineTreeStatus,
+  timelineTreeTitle,
+} from "./TimelineCard";
 import { SESSION_TOOLS } from "../../lib/sessionTools";
 import {
   SessionReadBody,
@@ -342,8 +359,29 @@ for (const name of Object.values(IMAGE_TOOLS)) {
   };
 }
 
-// 实验性时间线：timeline_tasks 用专属回执卡（进度前后变化 + 本次更新任务），
-// 其余三个工具走兜底卡片（已通过 mcpToolIcon / MCP_TOOL_LABELS 配好图标与中文名）。
+// 实验性时间线：四个工具各走自己的卡片——tree / read / pull 按结构化结果渲染，
+// timeline_tasks 用进度回执卡（进度前后变化 + 本次更新任务）。认不出的结果都退回原文。
+registry[TIMELINE_TOOLS.tree] = {
+  icon: IconTimeline,
+  title: timelineTreeTitle,
+  status: timelineTreeStatus,
+  Card: TimelineTreeCard,
+  Body: TimelineTreeBody,
+};
+registry[TIMELINE_TOOLS.read] = {
+  icon: IconTimeline,
+  title: timelineReadTitle,
+  status: timelineReadStatus,
+  Card: TimelineReadCard,
+  Body: TimelineReadBody,
+};
+registry[TIMELINE_TOOLS.pull] = {
+  icon: IconTimeline,
+  title: timelinePullTitle,
+  status: timelinePullStatus,
+  Card: TimelinePullCard,
+  Body: TimelinePullBody,
+};
 registry[TIMELINE_TOOLS.tasks] = {
   icon: IconTimeline,
   title: timelineTaskTitle,
