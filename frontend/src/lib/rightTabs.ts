@@ -411,7 +411,7 @@ export function restoreTabs(saved: RightTabsState | null, ctx: RestoreContext): 
       continue;
     }
     tabs.push(
-      tab.kind === "files" || tab.kind === "git" || tab.kind === "trace" || tab.kind === "review"
+      tab.kind === "files" || tab.kind === "git" || tab.kind === "trace" || tab.kind === "review" || tab.kind === "timeline"
         ? { ...tab, label: ctx.label(tab.kind) }
         : tab,
     );

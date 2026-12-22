@@ -20,7 +20,8 @@ import {
   type RightTabsState,
 } from "./rightTabs";
 
-const label = (kind: string) => (kind === "files" ? "文件" : kind === "git" ? "Git" : "轨迹");
+const label = (kind: string) =>
+  kind === "files" ? "文件" : kind === "git" ? "Git" : kind === "timeline" ? "时间线" : "轨迹";
 
 /** 某条对话的存档作用域（`/clear` 换 id 的那些用例在这里起名字）。 */
 const scopeOf = (sessionId: string) => rightTabsScope("/w", sessionId);
@@ -268,6 +269,14 @@ describe("restoreTabs", () => {
     });
     const out = restoreTabs(saved, { activeSession: null, label })!;
     expect(out.tabs.map((tab) => tab.label)).toEqual(["文件", "Git"]);
+  });
+
+  it("时间线标签刷新后也按当前语言补标题（存档解析把通用标题清空了）", () => {
+    const saved = state({
+      tabs: [{ id: "timeline-a", kind: "timeline", label: "", pane: "a" }],
+    });
+    const out = restoreTabs(saved, { activeSession: "s1", label })!;
+    expect(out.tabs[0]).toMatchObject({ id: "timeline-a", kind: "timeline", label: "时间线" });
   });
 
   it("别的对话的子代理标签不恢复，当前这条的恢复", () => {
