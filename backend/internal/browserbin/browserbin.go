@@ -2,7 +2,7 @@
 //
 // 为什么由本应用托管、而不是让用户自己 `npm i playwright`：
 //   - 项目只部署一个 ccweb 二进制，用户机器上没有稳定的 playwright 包；
-//   - 内核版本必须可解释：出问题时界面要能说出「跑的是 Chromium 153」，
+//   - 内核版本必须可解释：出问题时界面要能说出「跑的是 Chromium 161」，
 //     而不是「N 个月前后人装的那一版」。
 //
 // 目录布局（都在 CCWEB_BROWSER_DIR 下，可以被用户直接删掉重装）：
@@ -13,7 +13,7 @@
 //	<root>/playwright/<版本>/browsers/chromium-<build>/
 //
 // 固定版本：升级只改下面三个常量，`browsers/<build>` 由 playwright 自己的
-// browsers.json 决定（1.65.2 → chromium 1255）。不跟随 latest：
+// browsers.json 决定（1.66.1 → chromium 1260）。不跟随 latest：
 // 「今天能跑」与「三个月后还能跑同一份页面」是两件事。
 //
 // **为什么只有 Chromium**：playwright 的 Firefox 是打过补丁的 build，链接系统
@@ -44,7 +44,7 @@ import (
 )
 
 // PlaywrightVersion 是固定的 playwright 包版本，同时决定下面两个内核的 build 号。
-const PlaywrightVersion = "1.65.2"
+const PlaywrightVersion = "1.66.1"
 
 // RunnerName 是随包释放到运行时目录里的驱动脚本名（go:embed，见 install.go）。
 const RunnerName = "runner.mjs"
@@ -79,8 +79,8 @@ var Kernels = []Kernel{
 	{
 		ID:      "chromium",
 		Label:   "Chromium 无头内核",
-		Version: "159.0.8154.6",
-		Build:   "1255",
+		Version: "161.0.8219.4",
+		Build:   "1260",
 		Install: "chromium-headless-shell",
 		Dir:     "chromium_headless_shell",
 	},
@@ -163,7 +163,7 @@ type Status struct {
 	// Progress / Total 是下载字节数；Total 为 0 表示长度未知。
 	Progress int64 `json:"progress"`
 	Total    int64 `json:"total"`
-	// Note 是当前动作（「正在下载 Chromium 153」之类），给进度条上方那行字用。
+	// Note 是当前动作（「正在下载 Chromium 161」之类），给进度条上方那行字用。
 	Note string `json:"note"`
 	// Error 是上一次失败的原因。
 	Error string `json:"error"`

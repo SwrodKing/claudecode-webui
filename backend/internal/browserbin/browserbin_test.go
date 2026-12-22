@@ -20,10 +20,10 @@ import (
 // 固定版本是产品承诺：升级内核必须是一次显式的改动，而不是跟着 npm 漂移。
 // 这三个值还与界面文案、文档里的写法绑定，改一处要一起改。
 func TestPinnedVersions(t *testing.T) {
-	if PlaywrightVersion != "1.65.2" {
+	if PlaywrightVersion != "1.66.1" {
 		t.Fatalf("PlaywrightVersion = %q，升级时请同步 README/AGENTS 与界面文案", PlaywrightVersion)
 	}
-	want := map[string]string{"chromium": "1255"}
+	want := map[string]string{"chromium": "1260"}
 	if len(Kernels) != len(want) {
 		t.Fatalf("Kernels = %+v", Kernels)
 	}

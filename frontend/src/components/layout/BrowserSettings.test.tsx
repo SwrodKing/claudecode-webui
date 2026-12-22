@@ -11,12 +11,12 @@ vi.mock("../../lib/runtime", () => ({
 
 const STATUS: BrowserStatus = {
   root: "/data/browser",
-  playwright: "1.65.2",
+  playwright: "1.66.1",
   installed: true,
   node_path: "/usr/bin/node",
   node_version: "v24.22.3",
   kernels: [
-    { id: "chromium", label: "Chromium 无头内核", version: "159.0.8154.6", build: "1255", installed: true, available: true },
+    { id: "chromium", label: "Chromium 无头内核", version: "161.0.8219.4", build: "1260", installed: true, available: true },
   ],
   phase: "done",
   progress: 0,
@@ -79,16 +79,18 @@ describe("BrowserSettings 内置浏览器", () => {
   });
 
   // 升级 ccweb 之后：当前版本目录是空的（installed=false），旧版本还在盘上。
-  // 这时说「未安装」会让人以为自己记错了，必须说「需要重装」并指出旧版本。
-  it("有旧版本残留时说「需要重装」，而不是「未安装」", async () => {
+  // 卡片里只说「需要更新」——升级提示已经合进对话页顶部的运行时横幅，
+  // 这里不再重复挂一条大段说明；按钮也改成「更新」。
+  it("有旧版本残留时说「需要更新」，而不是「未安装」", async () => {
     mount({ ...STATUS, installed: false, phase: "", kernels: [], stale_versions: ["1.63.0"] });
     const header = await screen.findByRole("button", { name: /内置浏览器/ });
-    await waitFor(() => expect(header).toHaveTextContent("需要重装"));
-    await expand("需要重装");
-    expect(screen.getByText(/旧版本 1.63.0 的运行时仍然占着磁盘/)).toBeInTheDocument();
+    await waitFor(() => expect(header).toHaveTextContent("需要更新"));
+    await expand("需要更新");
+    expect(screen.queryByText(/已升级到 playwright/)).toBeNull();
+    expect(screen.queryByText(/旧版本 1.63.0/)).toBeNull();
     // 还没装新的就不给「清理旧版本」：先装再清，否则中间那段时间完全不可用。
     expect(screen.queryByRole("button", { name: /清理旧版本/ })).toBeNull();
-    expect(screen.getByRole("button", { name: "安装" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "更新" })).toBeInTheDocument();
   });
 
   it("从来没有装过时说「未安装」", async () => {

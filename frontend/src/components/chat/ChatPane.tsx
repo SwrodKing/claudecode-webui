@@ -919,8 +919,8 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
           <span className="min-w-0">
             {runtimesOutdated
               ? t(
-                  "本应用升级后，托管运行时需要更新：内置浏览器与 Office 暂不可用。请到「设置 → 运行时」里更新。",
-                  "The app was upgraded, so hosted runtimes need an update: the built-in browser and Office are unavailable. Update them under Settings → Runtimes.",
+                  "本应用升级后，部分托管运行时需要更新，相关功能暂不可用。请到「设置 → 运行时」或「设置 → MCP」里更新。",
+                  "The app was upgraded, so some hosted runtimes need an update and their features are unavailable. Update them under Settings → Runtimes or Settings → MCP.",
                 )
               : t(
                   "托管运行时未安装（Node.js / Python）：内置浏览器与 Office 暂不可用。请到「设置 → 运行时」里安装。",

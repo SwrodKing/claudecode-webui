@@ -125,6 +125,15 @@ describe("OfficeSettings", () => {
     expect(screen.getByText(/缺少 npm/)).toBeTruthy();
   });
 
+  // 升级 ccweb 之后旧版本还在、新版本没装：卡片只说「需要更新」并把按钮改成
+  // 「更新并启用」——升级提示已合进对话页顶部的运行时横幅，不再在这里重复挂一条。
+  it("只剩旧版本时说需要更新并改按钮", () => {
+    mount({ installed: false, stale_versions: ["0.2.0"] });
+    expect(screen.getByText("需要更新")).toBeTruthy();
+    expect(screen.queryByText(/已升级到引擎/)).toBeNull();
+    expect(screen.getByText("更新并启用")).toBeTruthy();
+  });
+
   // 升级 ccweb 之后旧版本目录还占着磁盘：界面必须说清「先装新的再清旧的」，
   // 否则用户会以为点「下载」能把旧的替换掉。
   it("有旧版本时给出重装与清理两条路", () => {

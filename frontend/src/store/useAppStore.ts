@@ -57,6 +57,7 @@ import { askConfirm } from "../components/common/SystemDialogs";
 import { ClaudeClient, SYSTEM_RETRY, type ConnStatus, type StatusDetail } from "../transport/client";
 import { foldReportedMode, newSessionPermissionMode } from "../lib/permissionModes";
 import type {
+  BrowserStatus,
   ClaudeCheck,
   ClaudeStatus,
   CommandInfo,
@@ -69,6 +70,7 @@ import type {
   InjectionSet,
   InjectionSummary,
   LiveTask,
+  OfficeStatus,
   PermissionPayload,
   PublicSettings,
   RuntimesStatus,
@@ -274,6 +276,17 @@ interface AppState {
    * 只在 `runtimesMissing` 为真时有意义：界面据此说「需要更新」而不是「未安装」。
    */
   runtimesOutdated: boolean;
+  /**
+   * 各来源的判定位（由 `useRuntimesStore` / `useBrowserStore` / `useOfficeStore`
+   * 分别写入），再合成为 `runtimesMissing` / `runtimesOutdated`。
+   *
+   * 为什么不让各组件自己读自己的状态：顶部横幅只有一条，浏览器与 Office 的
+   * 「升级后旧版本还在」也是同一类提示，必须合在一起只弹一次。
+   */
+  runtimeCoreMissing: boolean;
+  runtimeCoreOutdated: boolean;
+  runtimeBrowserOutdated: boolean;
+  runtimeOfficeOutdated: boolean;
   /**
    * 磁盘上的技能，按工作区缓存：`diskSkills[cwd]`。
    *
@@ -509,10 +522,14 @@ interface AppState {
   checkClaudeUpdate: () => Promise<ClaudeCheck | null>;
   /** 拉一次沙箱依赖状态（启动时、部署页打开时）。失败静默：它只影响菜单档位。 */
   loadSandboxStatus: () => Promise<void>;
-  /** 查一次托管运行时（Node.js / Python）；缺失时挂横幅 + 首次提示。 */
+  /** 查一次托管运行时（Node.js / Python / 内置浏览器 / 内置 Office）；缺失或升级后未重装时挂横幅 + 首次提示。 */
   loadRuntimesStatus: () => Promise<void>;
-  /** 用一份已拿到的运行时状态更新横幅（设置页的 store 用）。 */
+  /** 用一份已拿到的语言运行时状态更新横幅（设置页的 store 用）。 */
   setRuntimesMissing: (st: RuntimesStatus) => void;
+  /** 用一份已拿到的内置浏览器运行时状态更新横幅（设置页的 store 用）。 */
+  setBrowserRuntimeStatus: (st: BrowserStatus) => void;
+  /** 用一份已拿到的内置 Office 运行时状态更新横幅（设置页的 store 用）。 */
+  setOfficeRuntimeStatus: (st: OfficeStatus) => void;
   /**
    * 拉一次某个工作区的技能清单（磁盘上的 `SKILL.md`），供 `/` 菜单在**没有 CLI 进程**
    * 时兜底。
@@ -1278,13 +1295,52 @@ function capacityRestartNeededFor(
 }
 
 /**
- * 用一份运行时状态更新「缺不缺」横幅与首次提示。
+ * 合成三类托管运行时的「缺 / 需要更新」状态，更新横幅与首次提示。
  *
- * **两处入口共用这一段**（bootstrap 的 `loadRuntimesStatus` 与设置页的
- * `useRuntimesStore`）：它们各自都能拿到 `/api/runtimes` 的结果，而判定规则
- * 与「只提示一次」的语义必须只有一份。设置页不回写这一段的话，装完之后设置页
- * 写着「已安装」、对话页的横幅还挂着，要刷新一次页面才消失。
+ * 三个来源（语言运行时 `/api/runtimes`、内置浏览器 `/api/browser`、内置 Office
+ * `/api/office`）各自更新自己那一位，判定与「只提示一次」的语义只有这一份。
+ * 设置页 / 首屏都拿同一套状态回写，否则装完之后横幅还挂着、要刷新才消失。
  */
+function applyRuntimeNotice(
+  patch: Partial<
+    Pick<AppState, "runtimeCoreMissing" | "runtimeCoreOutdated" | "runtimeBrowserOutdated" | "runtimeOfficeOutdated">
+  >,
+  set: (p: Partial<AppState>) => void,
+  get: () => AppState,
+): void {
+  const coreMissing = patch.runtimeCoreMissing ?? get().runtimeCoreMissing;
+  const coreOutdated = patch.runtimeCoreOutdated ?? get().runtimeCoreOutdated;
+  const browserOutdated = patch.runtimeBrowserOutdated ?? get().runtimeBrowserOutdated;
+  const officeOutdated = patch.runtimeOfficeOutdated ?? get().runtimeOfficeOutdated;
+  const missing = coreMissing || browserOutdated || officeOutdated;
+  const outdated = coreOutdated || browserOutdated || officeOutdated;
+  const prev = get().runtimesMissing;
+  set({
+    ...patch,
+    runtimesMissing: missing,
+    runtimesOutdated: missing && outdated,
+  });
+  // 与沙箱同一条策略：**只在本次页面生命周期里第一次发现时弹一次**。
+  // 设置页会反复轮询这个状态，每次都弹就是噪音；常驻的那份提示
+  // 交给对话页顶部的横幅（ChatPane 的 runtimesMissing）。
+  if (missing && !prev) {
+    get().showToast(
+      outdated
+        ? tr(
+            get().settings?.locale,
+            "本应用升级后，部分托管运行时需要更新，相关功能暂不可用（设置 → 运行时 / 设置 → MCP 可更新）",
+            "The app was upgraded, so some hosted runtimes need an update and their features are unavailable (update under Settings → Runtimes / Settings → MCP)",
+          )
+        : tr(
+            get().settings?.locale,
+            "托管运行时未安装：内置浏览器与 Office 暂不可用（设置 → 运行时 可安装）",
+            "Hosted runtimes are not installed, so the built-in browser and Office are unavailable (install under Settings → Runtimes)",
+          ),
+    );
+  }
+}
+
+/** 用一份语言运行时状态更新「缺不缺 / 需要更新」的判定位。 */
 function setRuntimesMissing(
   st: RuntimesStatus,
   set: (p: Partial<AppState>) => void,
@@ -1296,26 +1352,12 @@ function setRuntimesMissing(
   // 磁盘上有旧托管版本（升级 ccweb 之后钉的版本变了）不算「未安装」：
   // 能力虽然同样不可用，但用户装过、只是要更新，文案说错会让人以为东西丢了。
   const outdated = missing && Boolean(st.node.outdated_version || st.python.outdated_version);
-  const prev = get().runtimesMissing;
-  set({ runtimesMissing: missing, runtimesOutdated: outdated });
-  // 与沙箱同一条策略：**只在本次页面生命周期里第一次发现时弹一次**。
-  // 设置页会反复轮询这个状态，每次都弹就是噪音；常驻的那份提示
-  // 交给对话页顶部的横幅（ChatPane 的 runtimesMissing）。
-  if (missing && !prev) {
-    get().showToast(
-      outdated
-        ? tr(
-            get().settings?.locale,
-            "本应用升级后，托管运行时需要更新：内置浏览器与 Office 暂不可用（设置 → 运行时 可更新）",
-            "The app was upgraded, so hosted runtimes need an update; the built-in browser and Office are unavailable (update under Settings → Runtimes)",
-          )
-        : tr(
-            get().settings?.locale,
-            "托管运行时未安装：内置浏览器与 Office 暂不可用（设置 → 运行时 可安装）",
-            "Hosted runtimes are not installed, so the built-in browser and Office are unavailable (install under Settings → Runtimes)",
-          ),
-    );
-  }
+  applyRuntimeNotice({ runtimeCoreMissing: missing, runtimeCoreOutdated: outdated }, set, get);
+}
+
+/** 升级后旧版本的目录还在、当前版本没装：算「需要更新」而不是「未安装」。 */
+function staleUpgrade(st: { installed: boolean; stale_versions?: string[] }): boolean {
+  return !st.installed && (st.stale_versions ?? []).length > 0;
 }
 
 /** 打开系统通道（幂等）。系统通道只收应用级事件（claude 更新、对话列表变化），事件交给 applyEvent 统一处理。 */
@@ -2454,6 +2496,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
   sandbox: null,
   runtimesMissing: false,
   runtimesOutdated: false,
+  runtimeCoreMissing: false,
+  runtimeCoreOutdated: false,
+  runtimeBrowserOutdated: false,
+  runtimeOfficeOutdated: false,
   diskSkills: {},
   workspaces: [],
   workspaceRoot: "",
@@ -2885,11 +2931,17 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
 
   loadRuntimesStatus: async () => {
-    try {
-      setRuntimesMissing(await apiFetch<RuntimesStatus>("/api/runtimes"), set, get);
-    } catch {
-      // 静默：拿不到状态只影响横幅，不该弹错误条。
-    }
+    // 三路分别拉、分别回写：任何一路失败只影响它对应的判定，不该弹错误条。
+    // 浏览器与 Office 的「升级后旧版本还在」也和语言运行时一样合进这条横幅，
+    // 否则首屏只会看到 Node/Python 的提示，内置浏览器的另一条提示藏在设置里。
+    const [runtimes, browser, office] = await Promise.allSettled([
+      apiFetch<RuntimesStatus>("/api/runtimes"),
+      apiFetch<BrowserStatus>("/api/browser"),
+      apiFetch<OfficeStatus>("/api/office"),
+    ]);
+    if (runtimes.status === "fulfilled") get().setRuntimesMissing(runtimes.value);
+    if (browser.status === "fulfilled") get().setBrowserRuntimeStatus(browser.value);
+    if (office.status === "fulfilled") get().setOfficeRuntimeStatus(office.value);
   },
 
   /**
@@ -2901,6 +2953,14 @@ export const useAppStore = create<AppState>()((set, get) => ({
    */
   setRuntimesMissing: (st: RuntimesStatus) => {
     setRuntimesMissing(st, set, get);
+  },
+
+  setBrowserRuntimeStatus: (st: BrowserStatus) => {
+    applyRuntimeNotice({ runtimeBrowserOutdated: staleUpgrade(st) }, set, get);
+  },
+
+  setOfficeRuntimeStatus: (st: OfficeStatus) => {
+    applyRuntimeNotice({ runtimeOfficeOutdated: staleUpgrade(st) }, set, get);
   },
 
   loadDiskSkills: async (cwd, force = false) => {

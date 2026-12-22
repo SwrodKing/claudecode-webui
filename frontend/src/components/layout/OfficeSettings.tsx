@@ -91,6 +91,7 @@ export function OfficeSettings() {
   // 免得给一个永远装不上的提示。
   const fontsInstalled = status?.fonts ? status.fonts.installed : true;
   const stale = status?.stale_versions ?? [];
+  const outdated = !installed && stale.length > 0;
   const backend = status?.backend ?? "";
   // Python 库现在归「运行时」页管（托管 CPython + venv），引擎归这一页。
   // 两边各答各的问题，所以这里读的是 runtimes 的状态而不是 office 的。
@@ -113,8 +114,8 @@ export function OfficeSettings() {
             ? t("缺少 node", "node missing")
             : !status.npm_path
               ? t("缺少 npm", "npm missing")
-              : stale.length > 0
-                ? t("需要重新下载", "Reinstall needed")
+              : outdated
+                ? t("需要更新", "Update needed")
                 : t("未安装", "Not installed");
 
   const confirmRemove = async () => {
@@ -187,21 +188,16 @@ export function OfficeSettings() {
           </div>
         )}
 
-        {/* 升级 ccweb 之后运行时目录按新版本重建，旧的那份还在磁盘上。
-            这句话必须说清：否则界面写着「未安装」，用户会以为点「下载」能升级。 */}
-        {status && stale.length > 0 && !running && (
+        {/* 装好新版本之后旧的那份还在磁盘上：这里只说清理（升级本身的提示
+            已经合进对话页顶部的「托管运行时需要更新」横幅，不再重复挂一条）。 */}
+        {status && installed && stale.length > 0 && !running && (
           <div className="mb-2 flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-warn dark:border-amber-900/60 dark:bg-amber-950/30">
             <IconAlert size={12} className="mt-0.5 shrink-0" />
             <span className="min-w-0 break-words">
-              {installed
-                ? t(
-                    `旧版本 ${stale.join("、")} 的运行时仍占着磁盘，可以清掉（下面「清理旧版本」）。`,
-                    `The runtime for ${stale.join(", ")} is still on disk and can be removed below.`,
-                  )
-                : t(
-                    `已升级到引擎 ${status.kit_version}：旧版本 ${stale.join("、")} 的运行时仍然占着磁盘，按新版本下载一次即可（装好后可以清掉旧版本）。`,
-                    `Upgraded to engine ${status.kit_version}: the runtime for ${stale.join(", ")} is still on disk. Download once for the new version; the old one can then be removed.`,
-                  )}
+              {t(
+                `旧版本 ${stale.join("、")} 的运行时仍占着磁盘，可以清掉（下面「清理旧版本」）。`,
+                `The runtime for ${stale.join(", ")} is still on disk and can be removed below.`,
+              )}
             </span>
           </div>
         )}
@@ -373,7 +369,9 @@ export function OfficeSettings() {
             >
               {installed
                 ? t("重新安装", "Reinstall all")
-                : t("下载并启用", "Download & enable")}
+                : outdated
+                  ? t("更新并启用", "Update & enable")
+                  : t("下载并启用", "Download & enable")}
             </Button>
           )}
           {installed && !running && (

@@ -64,8 +64,10 @@ export function BrowserSettings() {
     status && status.total > 0 ? Math.max(0, Math.min(100, Math.round((status.progress / status.total) * 100))) : 0;
   // 磁盘上还留着别的版本目录 = 升级过 ccweb，当前版本那份还没装。
   const stale = status?.stale_versions ?? [];
+  // 升级后旧版本还在、新版本没装：与「运行时」页同一套说法（需要更新）。
+  const outdated = !installed && stale.length > 0;
 
-  // 摘要要能区分三种「没装」：从来没装过、升级后需要按新版本重装、以及真的缺 node。
+  // 摘要要能区分三种「没装」：从来没装过、升级后需要按新版本更新、以及真的缺 node。
   // 三者在界面上长得一模一样的话，升级之后用户会以为自己记错了（旧版本明明还在）。
   const summary = !status
     ? ""
@@ -75,8 +77,8 @@ export function BrowserSettings() {
         ? t("已就绪", "Ready")
         : !status.node_path
           ? t("缺少 node", "node missing")
-          : stale.length > 0
-            ? t("需要重装", "Reinstall needed")
+          : outdated
+            ? t("需要更新", "Update needed")
             : t("未安装", "Not installed");
 
   const confirmRemove = async () => {
@@ -129,24 +131,16 @@ export function BrowserSettings() {
           </div>
         )}
 
-        {/* 升级 ccweb 之后运行时目录按新版本重建，旧的那份还在磁盘上。
-            这句必须说清楚：否则界面写着「未安装」，用户会以为自己记错了、
-            或者点「重新安装」以为能升级（它只会按当前锁定的版本重下一份）。
-            两个阶段说的不是同一件事：还没装新版本时说「去装」，装好了就只说
-            「旧版本可以清掉」——后一种还说「重装一次即可」就是在叫人白下一遍。 */}
-        {status && stale.length > 0 && !running && (
+        {/* 装好新版本之后旧的那份还在磁盘上：这里只说清理（升级本身的提示
+            已经合进对话页顶部的「托管运行时需要更新」横幅，不再重复挂一条）。 */}
+        {status && installed && stale.length > 0 && !running && (
           <div className="mb-2 flex items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-warn dark:border-amber-900/60 dark:bg-amber-950/30">
             <IconAlert size={12} className="mt-0.5 shrink-0" />
             <span className="min-w-0 break-words">
-              {installed
-                ? t(
-                    `旧版本 ${stale.join("、")} 的运行时仍占着磁盘，可以清掉（下面「清理旧版本」）。`,
-                    `The runtime for ${stale.join(", ")} is still on disk and can be removed (use “Remove old version(s)” below).`,
-                  )
-                : t(
-                    `已升级到 playwright ${status.playwright}：旧版本 ${stale.join("、")} 的运行时仍然占着磁盘，按新版本重装一次即可（装好后可以清掉旧版本）。`,
-                    `Upgraded to playwright ${status.playwright}: the runtime for ${stale.join(", ")} is still on disk. Install once for the new version; the old one can then be removed.`,
-                  )}
+              {t(
+                `旧版本 ${stale.join("、")} 的运行时仍占着磁盘，可以清掉（下面「清理旧版本」）。`,
+                `The runtime for ${stale.join(", ")} is still on disk and can be removed (use “Remove old version(s)” below).`,
+              )}
             </span>
           </div>
         )}
@@ -224,7 +218,7 @@ export function BrowserSettings() {
               onClick={() => void install()}
               icon={<IconDownload size={12} />}
             >
-              {installed ? t("重新安装", "Reinstall") : t("安装", "Install")}
+              {installed ? t("重新安装", "Reinstall") : outdated ? t("更新", "Update") : t("安装", "Install")}
             </Button>
           )}
           {installed && !running && (

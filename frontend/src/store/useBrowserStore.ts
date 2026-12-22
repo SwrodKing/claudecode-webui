@@ -6,6 +6,7 @@
 import { create } from "zustand";
 import { apiFetch } from "../lib/runtime";
 import { errText } from "../lib/errors";
+import { useAppStore } from "./useAppStore";
 import type { BrowserStatus } from "../transport/types";
 
 interface BrowserState {
@@ -22,59 +23,79 @@ interface BrowserState {
   setError: (msg: string | null) => void;
 }
 
-export const useBrowserStore = create<BrowserState>((set) => ({
-  status: null,
-  error: null,
-  busy: false,
+export const useBrowserStore = create<BrowserState>((set) => {
+  /**
+   * 落状态并同步对话页顶部的运行时横幅。
+   *
+   * 升级后旧版本还占着磁盘时，这条横幅与 Node.js/Python 的合并成同一条；
+   * 装完新版本必须立刻把它清掉，不能等刷新页面。
+   */
+  const apply = (status: BrowserStatus) => {
+    set({ status });
+    useAppStore.getState().setBrowserRuntimeStatus(status);
+  };
 
-  load: async () => {
-    try {
-      // 轮询路径：不要把 busy 拉起来（那会让「安装」按钮在每一轮闪烁）。
-      set({ status: await apiFetch<BrowserStatus>("/api/browser") });
-    } catch (e) {
-      set({ error: errText(e) });
-    }
-  },
+  return {
+    status: null,
+    error: null,
+    busy: false,
 
-  install: async (source) => {
-    set({ busy: true, error: null });
-    try {
-      const status = await apiFetch<BrowserStatus>("/api/browser/install", {
-        method: "POST",
-        body: JSON.stringify(source ? { source } : {}),
-      });
-      set({ status, busy: false });
-    } catch (e) {
-      set({ error: errText(e), busy: false });
-    }
-  },
+    load: async () => {
+      try {
+        // 轮询路径：不要把 busy 拉起来（那会让「安装」按钮在每一轮闪烁）。
+        apply(await apiFetch<BrowserStatus>("/api/browser"));
+      } catch (e) {
+        set({ error: errText(e) });
+      }
+    },
 
-  cancel: async () => {
-    set({ busy: true });
-    try {
-      set({ status: await apiFetch<BrowserStatus>("/api/browser/cancel", { method: "POST" }), busy: false });
-    } catch (e) {
-      set({ error: errText(e), busy: false });
-    }
-  },
+    install: async (source) => {
+      set({ busy: true, error: null });
+      try {
+        const status = await apiFetch<BrowserStatus>("/api/browser/install", {
+          method: "POST",
+          body: JSON.stringify(source ? { source } : {}),
+        });
+        set({ busy: false });
+        apply(status);
+      } catch (e) {
+        set({ error: errText(e), busy: false });
+      }
+    },
 
-  remove: async () => {
-    set({ busy: true, error: null });
-    try {
-      set({ status: await apiFetch<BrowserStatus>("/api/browser", { method: "DELETE" }), busy: false });
-    } catch (e) {
-      set({ error: errText(e), busy: false });
-    }
-  },
+    cancel: async () => {
+      set({ busy: true });
+      try {
+        const status = await apiFetch<BrowserStatus>("/api/browser/cancel", { method: "POST" });
+        set({ busy: false });
+        apply(status);
+      } catch (e) {
+        set({ error: errText(e), busy: false });
+      }
+    },
 
-  prune: async () => {
-    set({ busy: true, error: null });
-    try {
-      set({ status: await apiFetch<BrowserStatus>("/api/browser/prune", { method: "POST" }), busy: false });
-    } catch (e) {
-      set({ error: errText(e), busy: false });
-    }
-  },
+    remove: async () => {
+      set({ busy: true, error: null });
+      try {
+        const status = await apiFetch<BrowserStatus>("/api/browser", { method: "DELETE" });
+        set({ busy: false });
+        apply(status);
+      } catch (e) {
+        set({ error: errText(e), busy: false });
+      }
+    },
 
-  setError: (msg) => set({ error: msg }),
-}));
+    prune: async () => {
+      set({ busy: true, error: null });
+      try {
+        const status = await apiFetch<BrowserStatus>("/api/browser/prune", { method: "POST" });
+        set({ busy: false });
+        apply(status);
+      } catch (e) {
+        set({ error: errText(e), busy: false });
+      }
+    },
+
+    setError: (msg) => set({ error: msg }),
+  };
+});

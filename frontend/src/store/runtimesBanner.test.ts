@@ -12,6 +12,8 @@ vi.mock("../lib/runtime", async (importOriginal) => {
 });
 
 const { useRuntimesStore } = await import("./useRuntimesStore");
+const { useBrowserStore } = await import("./useBrowserStore");
+const { useOfficeStore } = await import("./useOfficeStore");
 const { useAppStore } = await import("./useAppStore");
 
 /** 一份「三样齐全」的运行时快照（只填判定用得到的字段）。 */
@@ -44,7 +46,15 @@ function ready(needed = false) {
 beforeEach(() => {
   apiFetch.mockReset();
   useRuntimesStore.setState({ status: null, error: null, busy: false });
-  useAppStore.setState({ runtimesMissing: false, runtimesOutdated: false, settings: { locale: "zh" } as never });
+  useAppStore.setState({
+    runtimesMissing: false,
+    runtimesOutdated: false,
+    runtimeCoreMissing: false,
+    runtimeCoreOutdated: false,
+    runtimeBrowserOutdated: false,
+    runtimeOfficeOutdated: false,
+    settings: { locale: "zh" } as never,
+  });
 });
 
 describe("运行时横幅随设置页状态更新", () => {
@@ -91,5 +101,75 @@ describe("运行时横幅随设置页状态更新", () => {
     await useRuntimesStore.getState().load();
     expect(useAppStore.getState().runtimesMissing).toBe(false);
     expect(useAppStore.getState().runtimesOutdated).toBe(false);
+  });
+
+  // 内置浏览器 / 内置 Office 升级后旧版本还在时，也合进同一条运行时横幅，
+  // 哪怕 Node.js / Python 本身已经装好。
+  it("内置浏览器只剩旧版本时也挂需要更新横幅", async () => {
+    apiFetch.mockResolvedValueOnce({
+      root: "/data/browser",
+      playwright: "1.66.1",
+      installed: false,
+      node_path: "/usr/bin/node",
+      node_version: "v26",
+      kernels: [],
+      phase: "",
+      progress: 0,
+      total: 0,
+      note: "",
+      error: "",
+      source: "npmmirror",
+      stale_versions: ["1.65.2"],
+      running: false,
+      testing: false,
+    });
+    await useBrowserStore.getState().load();
+    expect(useAppStore.getState().runtimesMissing).toBe(true);
+    expect(useAppStore.getState().runtimesOutdated).toBe(true);
+
+    // 装好新版本（旧版本还在盘上待清理）之后横幅立刻消失。
+    apiFetch.mockResolvedValueOnce({
+      root: "/data/browser",
+      playwright: "1.66.1",
+      installed: true,
+      node_path: "/usr/bin/node",
+      node_version: "v26",
+      kernels: [],
+      phase: "done",
+      progress: 0,
+      total: 0,
+      note: "",
+      error: "",
+      source: "npmmirror",
+      stale_versions: ["1.65.2"],
+      running: false,
+      testing: false,
+    });
+    await useBrowserStore.getState().load();
+    expect(useAppStore.getState().runtimesMissing).toBe(false);
+    expect(useAppStore.getState().runtimesOutdated).toBe(false);
+  });
+
+  it("内置 Office 只剩旧版本时也挂需要更新横幅", async () => {
+    apiFetch.mockResolvedValueOnce({
+      root: "/data/office",
+      kit_version: "0.2.5",
+      engine_version: "0.2.4",
+      engine_package: "@pkg",
+      installed: false,
+      node_path: "/usr/bin/node",
+      node_version: "v26",
+      npm_path: "/usr/bin/npm",
+      backend: "",
+      phase: "",
+      note: "",
+      error: "",
+      stale_versions: ["0.2.4"],
+      running: false,
+      size_bytes: 0,
+    });
+    await useOfficeStore.getState().load();
+    expect(useAppStore.getState().runtimesMissing).toBe(true);
+    expect(useAppStore.getState().runtimesOutdated).toBe(true);
   });
 });

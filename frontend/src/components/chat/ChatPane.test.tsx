@@ -1127,7 +1127,7 @@ describe("托管运行时缺失的提示", () => {
   it("只有旧版本时横幅说需要更新", () => {
     useAppStore.setState({ runtimesMissing: true, runtimesOutdated: true } as never);
     setup("c1", [conv({ messages: 1 })], [session("c1")]);
-    expect(screen.getByText(/本应用升级后，托管运行时需要更新/)).toBeInTheDocument();
+    expect(screen.getByText(/本应用升级后，部分托管运行时需要更新/)).toBeInTheDocument();
     expect(screen.queryByText(/托管运行时未安装/)).toBeNull();
   });
 

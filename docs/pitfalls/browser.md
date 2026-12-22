@@ -14,17 +14,21 @@
   ——旧路径不存在、界面报「找不到 node」，而环境里明明有一个能用的。这也符合第 3 节
   第 2 条「禁止硬编码 `/var/apps`」。找不到就是真的没有：安装按钮会直接报错，
   而不是下载完才失败。
-- **版本是钉死的**：`browserbin.PlaywrightVersion` 决定内核 build（1.65.2 → chromium build 1255 / 159.0.8154.6），
+- **版本是钉死的**：`browserbin.PlaywrightVersion` 决定内核 build（1.66.1 → chromium build 1260 / 161.0.8219.4），
   `Kernels` 里的 `Version` 是给界面看的内核版本号。升级只改这两个常量，
   `browserbin_test.go` 会钉住它们——它们是产品承诺，不是「跟着 npm latest 走」。
-  **没有任何「检查更新」**：界面上那颗「重新安装」只按当前锁定的版本重下一份
-  （内核损坏、自检起不来时用），不要把它的文案写成「升级」。
-- **运行时按版本分目录，所以升级二进制之后是「需要重装」而不是「未安装」**：
+  **没有任何「检查更新」**：已装好时那颗「重新安装」只按当前锁定的版本重下一份
+  （内核损坏、自检起不来时用），不要把它的文案写成「升级」；升级 ccweb 改了钉死
+  版本之后那颗「更新」装的也是当前锁定的这一版，不是去 registry 查最新版。
+- **运行时按版本分目录，所以升级二进制之后是「需要更新」而不是「未安装」**：
   `runtimeDir()` = `playwright/<PlaywrightVersion>`，换常量之后当前版本目录是空的、
   `Ready()` 为 false。界面必须能把这件事和「从来没装过」区分开——否则用户会以为
   自己记错了（旧版本明明在盘上）。`Status.StaleVersions` 报出 `playwright/` 下
-  **除当前版本之外**的目录（`.tmp` 不算），摘要据此说「需要重装」，卡片里给一句
-  说明 + 一颗 `POST /api/browser/prune` 的「清理旧版本」。
+  **除当前版本之外**的目录（`.tmp` 不算），摘要据此说「需要更新」；升级提示已经
+  **合进对话页顶部的「托管运行时需要更新」横幅**（`useAppStore.loadRuntimesStatus`
+  同时拉 `/api/runtimes`、`/api/browser`、`/api/office`，`stale` 判定统一在
+  `applyRuntimeNotice`），卡片里不再重复挂一条升级说明，装好当前版本之后才给
+  一颗 `POST /api/browser/prune` 的「清理旧版本」并提示旧目录占空间。
   两条约束：① **清理旧版本只在当前版本装好之后才给按钮**——先装新的再清旧的，
   否则中间那段时间浏览器完全不可用；② `PruneStale` 与 `Remove` 是两个动作
   （前者只删别的版本、后者删整个 `playwright/`），混成一个的话「升级后清旧目录」
@@ -42,8 +46,8 @@
   `libdbus-glib-1.so.2`。要过 NSS 这关得退到 Firefox ~117（playwright 1.38），
   那会把 Chromium 一起拉回四年前。**不要再为 Firefox 降 playwright 版本**：
   收益是一个四年前的内核，代价是主内核退回四年前。`Kernels` 仍是切片，将来能跑时加一行。
-  **升级到 1.65.2 之后这条结论没变**（2026-12 复核）：它对应的 Firefox 是 159.0（build 1572），
-  一样链系统 libnss3，仍未实测通过；Chromium 159 则实测可以（见下条）。
+  **升级到 1.66.1 之后这条结论没变**：它对应的 Firefox 是 162.0（build 1589），
+  一样链系统 libnss3（未实测）；Chromium 161 的无头内核升级后需装完自检验证。
 - **运行时由本应用托管下载**，装到 `CCWEB_BROWSER_DIR`（默认 `<数据目录>/browser`），
   不进系统、不依赖用户的 npm：npm 包走 claudebin 同一套源（npmmirror/tencent/huawei/official），
   内核由 playwright 自己的 CLI 下载，`PLAYWRIGHT_DOWNLOAD_HOST` 在 npmmirror 源下指到

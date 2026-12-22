@@ -10,6 +10,7 @@
 import { create } from "zustand";
 import { apiFetch } from "../lib/runtime";
 import { errText } from "../lib/errors";
+import { useAppStore } from "./useAppStore";
 import type { OfficeStatus } from "../transport/types";
 
 interface OfficeState {
@@ -26,57 +27,72 @@ interface OfficeState {
   setError: (msg: string | null) => void;
 }
 
-export const useOfficeStore = create<OfficeState>((set) => ({
-  status: null,
-  error: null,
-  busy: false,
+export const useOfficeStore = create<OfficeState>((set) => {
+  /** 落状态并同步对话页顶部的运行时横幅（与浏览器、语言运行时合为一条）。 */
+  const apply = (status: OfficeStatus) => {
+    set({ status });
+    useAppStore.getState().setOfficeRuntimeStatus(status);
+  };
 
-  load: async () => {
-    try {
-      // 轮询路径：不要把 busy 拉起来（那会让「下载」按钮在每一轮闪烁）。
-      set({ status: await apiFetch<OfficeStatus>("/api/office") });
-    } catch (e) {
-      set({ error: errText(e) });
-    }
-  },
+  return {
+    status: null,
+    error: null,
+    busy: false,
 
-  install: async () => {
-    set({ busy: true, error: null });
-    try {
-      // 不收下载源：源固定为阿里。
-      const status = await apiFetch<OfficeStatus>("/api/office/install", { method: "POST" });
-      set({ status, busy: false });
-    } catch (e) {
-      set({ error: errText(e), busy: false });
-    }
-  },
+    load: async () => {
+      try {
+        // 轮询路径：不要把 busy 拉起来（那会让「下载」按钮在每一轮闪烁）。
+        apply(await apiFetch<OfficeStatus>("/api/office"));
+      } catch (e) {
+        set({ error: errText(e) });
+      }
+    },
 
-  cancel: async () => {
-    set({ busy: true });
-    try {
-      set({ status: await apiFetch<OfficeStatus>("/api/office/cancel", { method: "POST" }), busy: false });
-    } catch (e) {
-      set({ error: errText(e), busy: false });
-    }
-  },
+    install: async () => {
+      set({ busy: true, error: null });
+      try {
+        // 不收下载源：源固定为阿里。
+        const status = await apiFetch<OfficeStatus>("/api/office/install", { method: "POST" });
+        set({ busy: false });
+        apply(status);
+      } catch (e) {
+        set({ error: errText(e), busy: false });
+      }
+    },
 
-  remove: async () => {
-    set({ busy: true, error: null });
-    try {
-      set({ status: await apiFetch<OfficeStatus>("/api/office", { method: "DELETE" }), busy: false });
-    } catch (e) {
-      set({ error: errText(e), busy: false });
-    }
-  },
+    cancel: async () => {
+      set({ busy: true });
+      try {
+        const status = await apiFetch<OfficeStatus>("/api/office/cancel", { method: "POST" });
+        set({ busy: false });
+        apply(status);
+      } catch (e) {
+        set({ error: errText(e), busy: false });
+      }
+    },
 
-  prune: async () => {
-    set({ busy: true, error: null });
-    try {
-      set({ status: await apiFetch<OfficeStatus>("/api/office/prune", { method: "POST" }), busy: false });
-    } catch (e) {
-      set({ error: errText(e), busy: false });
-    }
-  },
+    remove: async () => {
+      set({ busy: true, error: null });
+      try {
+        const status = await apiFetch<OfficeStatus>("/api/office", { method: "DELETE" });
+        set({ busy: false });
+        apply(status);
+      } catch (e) {
+        set({ error: errText(e), busy: false });
+      }
+    },
 
-  setError: (msg) => set({ error: msg }),
-}));
+    prune: async () => {
+      set({ busy: true, error: null });
+      try {
+        const status = await apiFetch<OfficeStatus>("/api/office/prune", { method: "POST" });
+        set({ busy: false });
+        apply(status);
+      } catch (e) {
+        set({ error: errText(e), busy: false });
+      }
+    },
+
+    setError: (msg) => set({ error: msg }),
+  };
+});
