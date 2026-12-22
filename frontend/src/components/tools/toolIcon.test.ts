@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mcpToolIcon } from "./toolIcon";
-import { IconClock, IconGlobe, IconHistory, IconMonitor, IconSearch, IconWrench } from "../common/Icons";
+import { IconChecklist, IconClock, IconGlobe, IconHistory, IconMonitor, IconSearch, IconWrench } from "../common/Icons";
 
 describe("mcpToolIcon", () => {
   // 三组各一枚专属图标：一屏里「联网搜索 / 点击元素 / 新建自动化任务」不靠读字也能分开。
@@ -36,6 +36,10 @@ describe("mcpToolIcon", () => {
   it("历史会话搜索 / 读取各有专属图标", () => {
     expect(mcpToolIcon("mcp__ccweb__session_search")).toBe(IconSearch);
     expect(mcpToolIcon("mcp__ccweb__session_read")).toBe(IconHistory);
+  });
+
+  it("任务清单用清单图标", () => {
+    expect(mcpToolIcon("mcp__ccweb__todo_write")).toBe(IconChecklist);
   });
 
   // 认的是短名：换服务名不影响（第三方 MCP 的 web_search 也是联网搜索）。

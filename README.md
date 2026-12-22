@@ -399,7 +399,8 @@ claude 干活时（回合进行中）你照样可以接着说话：
 
 ### 任务清单
 
-模型用 `TaskCreate` / `TaskUpdate` / `TaskList`（或 `TodoWrite`）时，对话区会出现一块
+模型用任务清单（时间线关闭时由内置增强 MCP 的 `mcp__ccweb__todo_write` 提供；旧对话里的
+`TaskCreate` / `TaskUpdate` / `TaskList` / `TodoWrite` 同样识别）时，对话区会出现一块
 可收起的任务面板：标题只报「已完成 · 进行中 · 待完成」的数量，展开才是清单。
 面板**从消息流现算**、不读磁盘上的 task 文件——读盘会把别的对话留下的任务一起翻出来。
 已完成项只保留本轮刚完成的，下一轮开始就清场。见 `docs/pitfalls/mention-tasks.md`。

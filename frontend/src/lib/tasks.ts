@@ -4,9 +4,10 @@
 // 面板要回答的是「这条对话在做什么」，回放转录时拿到的也是同一批 tool 消息，
 // 不需要给前端再加一条读磁盘的接口（那条路还会把别的对话留下的任务一起翻出来）。
 //
-// 两种来源（claude 2.1.327 实测）：
+// 来源：
 //   - Tasks API：TaskCreate / TaskUpdate / TaskList，任务落盘、带 blockedBy 依赖；
-//   - TodoWrite：整份快照 todos: [{ content, status, activeForm }]，只在会话内存里。
+//   - TodoWrite / mcp__ccweb__todo_write：整份快照 todos: [{ content, status, activeForm }]。
+//     `mcp__ccweb__todo_write` 是时间线关闭时内置增强 MCP 提供的替代工具（同一份入参形状）。
 //
 // 结果文案是 CLI 自己的格式，界面解析它俩当兜底（tool_use_result 里的结构化字段优先）：
 //   `Task #<id> created successfully: <subject>`
@@ -84,6 +85,11 @@ function createdEntry(it: Extract<Item, { kind: "tool" }>): TaskEntry | null {
   };
 }
 
+/** 整份任务清单快照的工具名：CLI 自带 TodoWrite 与 ccweb MCP 的替代工具。 */
+function isTodoSnapshotTool(name: string): boolean {
+  return name === "TodoWrite" || name === "mcp__ccweb__todo_write";
+}
+
 /** TodoWrite 是整份快照：直接替换列表（它没有 id，位置就是身份）。 */
 function todoEntries(it: Extract<Item, { kind: "tool" }>): TaskEntry[] | null {
   const todos = rec(it.input)?.todos;
@@ -154,8 +160,8 @@ export function taskEntries(items: Item[]): TaskEntry[] {
       continue;
     }
     if (it.kind !== "tool") continue;
-    if (it.name === "TodoWrite") {
-      // TodoWrite 是**整份快照**，空数组也是有效输入：模型收尾时就是用它把列表清空的，
+    if (isTodoSnapshotTool(it.name)) {
+      // 整份快照，空数组也是有效输入：模型收尾时就是用它把列表清空的，
       // 把 [] 当无效会让旧任务一直挂在面板上（任务早就做完了）。
       const snapshot = todoEntries(it);
       if (!snapshot) continue;
@@ -300,7 +306,7 @@ function lastTouchedTurn(items: Item[]): Map<string, number> {
     }
     if (it.kind !== "tool") continue;
     const input = rec(it.input) ?? {};
-    if (it.name === "TodoWrite") {
+    if (isTodoSnapshotTool(it.name)) {
       // 整份快照：位置即身份，每一条都算被这一轮写到过（与 `todoEntries` 同一套 id）。
       const todos = input.todos;
       if (Array.isArray(todos)) todos.forEach((_, i) => touch(`todo-${i}`));

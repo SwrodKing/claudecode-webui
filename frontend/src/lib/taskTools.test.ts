@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ToolItem } from "./model";
-import { taskCreateOf, taskGetOf, taskListOf, taskUpdateOf } from "./taskTools";
+import { taskCreateOf, taskGetOf, taskListOf, taskUpdateOf, todoWriteOf } from "./taskTools";
 
 /**
  * 夹具全部是实测的 `tool_use_result` + 结果文案（claude 2.1.346，隔离 HOME 下的
@@ -184,5 +184,41 @@ describe("taskListOf", () => {
   it("空清单（`No tasks found` / `tasks: []`）给空数组", () => {
     expect(taskListOf(tool({ name: "TaskList", result: "No tasks found", structured: { tasks: [] } }))).toEqual([]);
     expect(taskListOf(tool({ name: "TaskList", result: "No tasks found" }))).toEqual([]);
+  });
+});
+
+describe("todoWriteOf", () => {
+  it("解析整份快照（TodoWrite 与 mcp__ccweb__todo_write 同一形状）", () => {
+    const input = {
+      todos: [
+        { content: "读代码", status: "completed" },
+        { content: "改实现", status: "in_progress", activeForm: "正在改实现" },
+        { content: "跑测试", status: "pending" },
+      ],
+    };
+    for (const name of ["TodoWrite", "mcp__ccweb__todo_write"]) {
+      expect(todoWriteOf(tool({ name, input }))).toEqual([
+        { content: "读代码", status: "completed" },
+        { content: "改实现", status: "in_progress", activeForm: "正在改实现" },
+        { content: "跑测试", status: "pending" },
+      ]);
+    }
+  });
+
+  it("空数组是合法的清空；todos 不是数组返回 null", () => {
+    expect(todoWriteOf(tool({ name: "mcp__ccweb__todo_write", input: { todos: [] } }))).toEqual([]);
+    expect(todoWriteOf(tool({ name: "mcp__ccweb__todo_write", input: {} }))).toBeNull();
+    expect(todoWriteOf(tool({ name: "mcp__ccweb__todo_write", input: { todos: "bad" } }))).toBeNull();
+  });
+
+  it("坏条目跳过，未知状态按 pending", () => {
+    expect(
+      todoWriteOf(
+        tool({
+          name: "mcp__ccweb__todo_write",
+          input: { todos: [{ content: " " }, { content: "做", status: "weird" }, null] },
+        }),
+      ),
+    ).toEqual([{ content: "做", status: "pending" }]);
   });
 });

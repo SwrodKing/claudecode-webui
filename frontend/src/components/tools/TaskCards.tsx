@@ -1,15 +1,25 @@
-// Tasks API 四张卡片：`TaskCreate` / `TaskUpdate` / `TaskGet` / `TaskList`。
+// 任务清单系列卡片：Tasks API 四条（`TaskCreate` / `TaskUpdate` / `TaskGet` / `TaskList`）
+// 与整份快照工具（`TodoWrite` / `mcp__ccweb__todo_write`）。
 //
 // 为什么要有专属卡片：兜底卡片会把入参摊成小块、结果整段塞进 `<pre>`——
 //   - `TaskCreate` 的 `{subject, description, activeForm}` 里真正要看的是「建了哪条」；
 //   - `TaskUpdate` 的 `status` 是 `pending` / `in_progress` / `completed` / `deleted`，
 //     读者得自己在脑子里把 `statusChange: {from, to}` 翻成「从待完成改成进行中」；
 //   - `TaskList` 的结果（`#1 [in_progress] 任务A`）是 CLI 的排版文本，中文界面上
-//     把 `in_progress` 原样摆出来像一串日志。
-// 四张卡共用一份 `lib/taskTools` 的解析（纯函数、带单测）——它们的状态词表与结果
+//     把 `in_progress` 原样摆出来像一串日志；
+//   - `todo_write` 的入参是一整份 `todos` JSON，按原始 JSON 摆出来等于把列表藏进代码块。
+// 卡片共用一份 `lib/taskTools` 的解析（纯函数、带单测）——它们的状态词表与结果
 // 形状都来自实测（2.1.346），两侧对不上时退回原文、不猜。
 import type { ToolItem } from "../../lib/model";
-import { taskCreateOf, taskGetOf, taskListOf, taskUpdateOf, type TaskView } from "../../lib/taskTools";
+import {
+  taskCreateOf,
+  taskGetOf,
+  taskListOf,
+  taskUpdateOf,
+  todoWriteOf,
+  type TaskView,
+  type TodoView,
+} from "../../lib/taskTools";
 import type { TaskStatus } from "../../lib/tasks";
 import { useT } from "../../lib/i18n";
 import { IconChecklist } from "../common/Icons";
@@ -319,6 +329,120 @@ export function TaskListCard({ item }: { item: ToolItem }) {
       status={taskListStatus(item, t)}
     >
       <TaskListBody item={item} />
+    </ToolShell>
+  );
+}
+
+/* --------------------------------------------------- TodoWrite / todo_write */
+
+/** 一条快照任务的行（没有 id，不画 `#n`）。 */
+function TodoRow({ todo }: { todo: TodoView }) {
+  const t = useT();
+  const done = todo.status === "completed";
+  const label = todo.status === "in_progress" && todo.activeForm ? todo.activeForm : todo.content;
+  return (
+    <div className="flex min-w-0 items-start gap-2 chat-secondary leading-snug">
+      <span className="mt-[3px] flex shrink-0" aria-hidden="true">
+        <StateDot state={statusDot(todo.status)} size={todo.status === "in_progress" ? 12 : 10} />
+      </span>
+      <span
+        className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${
+          done ? "text-faint" : todo.status === "in_progress" ? "text-ink" : "text-muted"
+        }`}
+        title={label !== todo.content ? todo.content : undefined}
+      >
+        {label}
+      </span>
+      <span className={`shrink-0 chat-caption ${todo.status === "in_progress" ? "text-brand" : "text-faint"}`}>
+        {statusLabel(todo.status, t)}
+      </span>
+    </div>
+  );
+}
+
+function todoCounts(todos: TodoView[]): { completed: number; inProgress: number; pending: number } {
+  let completed = 0;
+  let inProgress = 0;
+  let pending = 0;
+  for (const todo of todos) {
+    if (todo.status === "completed") completed += 1;
+    else if (todo.status === "in_progress") inProgress += 1;
+    else pending += 1;
+  }
+  return { completed, inProgress, pending };
+}
+
+export function todoWriteTitle(item: ToolItem, t: T): string {
+  const todos = todoWriteOf(item);
+  if (todos === null) return t("更新任务清单", "Update tasks");
+  if (todos.length === 0) return t("清空任务清单", "Clear tasks");
+  return t(`更新任务清单 · ${todos.length} 项`, `Update tasks · ${todos.length}`);
+}
+
+export function todoWriteStatus(item: ToolItem, t: T): ToolStatus {
+  if (item.result === undefined) {
+    return { label: t("更新中…", "Updating…"), className: "bg-brand-soft text-brand", tone: "run" };
+  }
+  if (item.isError) {
+    return { label: t("失败", "Failed"), className: "bg-rose-50 text-danger dark:bg-rose-950/30", tone: "fail" };
+  }
+  const todos = todoWriteOf(item);
+  if (todos !== null && todos.length === 0) {
+    return { label: t("已清空", "Cleared"), className: "bg-panel-strong text-muted", tone: "ok" };
+  }
+  return { label: t("已更新", "Updated"), className: "bg-panel-strong text-muted", tone: "ok" };
+}
+
+export function TodoWriteBody({ item }: { item: ToolItem }) {
+  const t = useT();
+  const todos = todoWriteOf(item);
+  if (item.isError && item.result) {
+    return (
+      <div className="space-y-2 px-3 py-2.5">
+        <ToolResultBlock item={item} text={item.result} />
+      </div>
+    );
+  }
+  if (todos === null) {
+    return (
+      <div className="space-y-2 px-3 py-2.5">
+        <ToolResultBlock item={item} text={item.result ?? ""} />
+      </div>
+    );
+  }
+  if (todos.length === 0) {
+    if (item.result === undefined) return <ToolResultBlock item={item} text="" />;
+    return <p className="px-3 py-2.5 chat-secondary text-muted">{t("任务清单已清空。", "Task list cleared.")}</p>;
+  }
+  const counts = todoCounts(todos);
+  const parts: string[] = [];
+  if (counts.completed > 0) parts.push(t(`${counts.completed} 已完成`, `${counts.completed} done`));
+  if (counts.inProgress > 0) parts.push(t(`${counts.inProgress} 进行中`, `${counts.inProgress} in progress`));
+  if (counts.pending > 0) parts.push(t(`${counts.pending} 待完成`, `${counts.pending} to do`));
+  return (
+    <div className="space-y-2 px-3 py-2.5">
+      {parts.length > 0 && <div className="chat-caption text-faint">{parts.join(" · ")}</div>}
+      <ul className="thin-scroll max-h-60 space-y-1.5 overflow-y-auto">
+        {todos.map((todo, index) => (
+          <li key={index}>
+            <TodoRow todo={todo} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+export function TodoWriteCard({ item }: { item: ToolItem }) {
+  const t = useT();
+  return (
+    <ToolShell
+      item={item}
+      icon={<IconChecklist size={14} />}
+      title={todoWriteTitle(item, t)}
+      status={todoWriteStatus(item, t)}
+    >
+      <TodoWriteBody item={item} />
     </ToolShell>
   );
 }

@@ -105,23 +105,37 @@
 - **Tasks API 在较新版本上默认是关的**：2.1.233 起，除了老模型（`claude-opus-4-7` 及更早）
   之外，`CLAUDE_CODE_ENABLE_TODO_TOOLS` 不为真时 `TaskCreate`/`TaskUpdate`/`TaskList`/
   `TaskGet` 与 `TodoWrite` **都不出现在 tools 里**（实测 2.1.327：不加变量时模型看到的
-  工具名单里一个都没有，加 `=1` 才出现）。`manager.start` 固定注入这个变量——
-  少了它面板永远是空的，而且没有任何报错可看。
-- **任务落盘在 `$CCWEB_CLAUDE_HOME/.claude/tasks/<listId>/<id>.json`**，`listId` 默认是
-  会话 cwd 的净化路径（`[^a-zA-Z0-9_-]` → `-`），所以同一工作区的多条对话共享一份；
-  `CLAUDE_CODE_TASK_LIST_ID` 可以钉死它。带 `blocks`/`blockedBy` 依赖。
+  工具名单里一个都没有，加 `=1` 才出现）。
+- **时间线关闭时由 `ccweb` MCP 的 `todo_write` 接管任务清单**：CLI 内置 Task 工具是
+  deferred 的（见下节实测），模型基本不会主动用，所以 `cmd/ccweb/mcpccweb.go` 在
+  `ccweb` 这个 alwaysLoad 服务里提供了一个 `todo_write`（整份快照，入参形状与
+  `TodoWrite` 相同：`todos: [{content, status, activeForm}]`）。`manager.sessionToolRules`
+  是唯一判定入口：时间线未接管且 `mcp__ccweb__todo_write` 在 allow 里时，把它保留在
+  allow、把 CLI 内置 `TodoWrite`/`Task*` 放进 `--disallowedTools`，并让 manager 注入
+  `CCWEB_TODO_WRITE=1`（`mcp-ccweb` 据此把它加进 `tools/list` 与 instructions）。
+  只有 `ccweb` MCP 被用户停用 / 未注册时才回退旧路径（`CLAUDE_CODE_ENABLE_TODO_TOOLS=1`
+  + 预放行 `TaskCreate/Get/List/Update`）。**不要同时开两套**：快照替换与增量 upsert
+  会互相覆盖。`todo_write` 不落盘——事实来源是转录里的 tool_use 入参（同 `present_files`）。
+- **旧路径（CLI Tasks API）的任务落盘**在 `$CCWEB_CLAUDE_HOME/.claude/tasks/<listId>/<id>.json`，
+  `listId` 默认是会话 cwd 的净化路径（`[^a-zA-Z0-9_-]` → `-`），所以同一工作区的多条
+  对话共享一份；`CLAUDE_CODE_TASK_LIST_ID` 可以钉死它。带 `blocks`/`blockedBy` 依赖。
 - **面板从消息流现算，不读那些文件**（`frontend/src/lib/tasks.ts`，纯函数 + 单测）：
   面板要回答的是「这条对话在做什么」，回放转录拿到的也是同一批 tool 消息；
   读磁盘会把别的对话留下的任务一起翻出来。结果文案按 CLI 自己的格式解析
   （`Task #<id> created successfully`、`Updated task #<id> …`、TaskList 的
   `#1 [pending] 标题 [blocked by #1]`），`tool_use_result` 的结构化字段
-  （`taskId` / `statusChange.to`）优先。`TodoWrite` 是整份快照，出现就替换列表。
+  （`taskId` / `statusChange.to`）优先。`TodoWrite` 与 `mcp__ccweb__todo_write` 都是
+  整份快照，出现就替换列表。
 - **面板默认收起**（`components/chat/TaskPanel`，对齐 DSH）：标题只报图标 + 数量
   「已完成 · 进行中 · 待完成」（那一档为 0 就不出现），展开才是清单。行内状态标记用
   `StateDot`（进行中是转圈的进度环，与侧栏对话行 / 子代理 / 顶栏同一套语言），并且
   每行**另带一句状态文字**——10px 的圆点在浅色下「进行中」与「待完成」同直径、只差
   颜色，靠颜色认状态不行。**完成项不划线**：灰字 + 对勾已经区分得开，划线会让一屏
   已完成的任务看着像被作废。
+- **卡片**：Tasks API 四条与 `TodoWrite` / `mcp__ccweb__todo_write` 都在
+  `components/tools/TaskCards.tsx` 注册了专属卡（`ToolCardHost`）：`todo_write` 把
+  `todos` 快照画成任务行（标题带项数、正文有状态汇总与进行中 `activeForm`），
+  **不要退回 `GenericCard` 的 JSON 代码块**；紧凑行不再重复挂 `[N]` 摘要。
 - **已完成项只保留本轮刚完成的**（对齐 DSH 的 `todos` 投影）：
   「刚做完的这一轮留着看结果，下一轮开始就清场」。**未完成的项一直留着**（坑库把这
   份清单定位成长期任务；照搬 DSH 的清空会直接丢任务）。
@@ -184,12 +198,15 @@
   `CODEWORD_MARKER_ZZZ99` 标记在请求体里搜到 3 次），是模型判断「这点事直接做更快」。
 - **唯一有效的是用户明说**。要求「用任务清单来做」，三个模型都立刻
   `ToolSearch → TaskCreate`，15 条任务全部建成。
+- **只改提示词绕不过上面这条**；现在改走 `ccweb` MCP 的 alwaysLoad `todo_write`
+  （见本节开头），schema 一开始就在上下文里、不经过 defer。是否真的会让模型主动使用
+  仍要看实测——旧的内置 Task 工具与 `--append-system-prompt` 都失败过。
 - **全量 `--tools` 的代价**（顺带实测，供参考）：无工具 3,509 tok、只有 Bash 5,193、
   全量 28 个 11,381——**每个工具约 1,700 tok 前缀**，且不解决 defer。别为这个改代码。
 
-- **任务清单工具固定进 `--allowedTools`**（`manager.sessionToolRules`）：一轮里可能被改写
-  十几次，落进审批面板就是十几张卡，用户会先放弃这个能力；它们只写 claude HOME 下的
-  `tasks/*.json`，不碰工作区。
+- **任务清单工具预放行**（`mcp__ccweb__todo_write` 在 `ccwebAllowedTools`；回退到
+  CLI 内置任务工具时那四个在 `manager.sessionToolRules` 里放进 `--allowedTools`）：一轮里
+  可能被改写十几次，落进审批面板就是十几张卡，用户会先放弃这个能力；它们不碰工作区。
 - **`/goal` 是另一套东西**：它是 session 级的 prompt Stop hook（每轮结束由一个独立的小模型
   判定条件是否满足），状态写在转录的 attachment 消息里
   （`{type:"attachment", attachment:{type:"goal_status", met, sentinel, condition}}`），

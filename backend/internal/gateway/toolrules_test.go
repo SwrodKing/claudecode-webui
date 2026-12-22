@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"slices"
 	"testing"
 
 	"ccweb/backend/internal/mcp"
@@ -62,6 +63,9 @@ func TestSessionToolRulesForScheduleAndBrowser(t *testing.T) {
 	want := len(CcwebToolRules()) + len(BrowserToolRules())
 	if len(allow) != want {
 		t.Fatalf("allow 应有 %d 条，实际 %d: %v", want, len(allow), allow)
+	}
+	if !slices.Contains(allow, "mcp__ccweb__todo_write") {
+		t.Fatalf("ccweb 的 todo_write 应预放行: %v", allow)
 	}
 }
 

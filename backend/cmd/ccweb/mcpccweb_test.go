@@ -186,6 +186,7 @@ func TestMCPCcwebRejectsBadRule(t *testing.T) {
 
 // tools/list 必须把基础工具都摆出来（三个自动化任务 + 交付文件声明 + 历史会话搜索两个）。
 func TestMCPCcwebToolDefs(t *testing.T) {
+	t.Setenv(envTodoWrite, "")
 	resp, ok := handleCcwebRPC(rpcRequest{ID: json.RawMessage(`1`), Method: "tools/list"})
 	if !ok {
 		t.Fatal("tools/list 没有回包")
@@ -204,6 +205,67 @@ func TestMCPCcwebToolDefs(t *testing.T) {
 		if !names[want] {
 			t.Fatalf("缺少工具 %s", want)
 		}
+	}
+}
+
+// 时间线关闭时由 ccweb 的 todo_write 替代 CLI 内置任务工具：它只在主进程注入
+// CCWEB_TODO_WRITE=1 时出现，schema 是整份快照，入参不合法要明确报错。
+func TestMCPCcwebTodoWriteConditionalAndValidation(t *testing.T) {
+	t.Setenv(envTodoWrite, "")
+	resp, _ := handleCcwebRPC(rpcRequest{ID: json.RawMessage(`1`), Method: "tools/list"})
+	listWith := func(resp rpcResponse) map[string]bool {
+		result, _ := resp.Result.(map[string]any)
+		tools, _ := result["tools"].([]map[string]any)
+		names := map[string]bool{}
+		for _, tool := range tools {
+			name, _ := tool["name"].(string)
+			names[name] = true
+		}
+		return names
+	}
+	if listWith(resp)["todo_write"] {
+		t.Fatal("没有 CCWEB_TODO_WRITE 时不应暴露 todo_write")
+	}
+	initResp, _ := handleCcwebRPC(rpcRequest{ID: json.RawMessage(`1`), Method: "initialize"})
+	if s, _ := initResp.Result.(map[string]any)["instructions"].(string); strings.Contains(s, "todo_write") {
+		t.Fatalf("没有 CCWEB_TODO_WRITE 时 instructions 不应提 todo_write: %q", s)
+	}
+
+	t.Setenv(envTodoWrite, "1")
+	resp, _ = handleCcwebRPC(rpcRequest{ID: json.RawMessage(`1`), Method: "tools/list"})
+	names := listWith(resp)
+	if !names["todo_write"] {
+		t.Fatal("CCWEB_TODO_WRITE=1 时应暴露 todo_write")
+	}
+	initResp, _ = handleCcwebRPC(rpcRequest{ID: json.RawMessage(`1`), Method: "initialize"})
+	if s, _ := initResp.Result.(map[string]any)["instructions"].(string); !strings.Contains(s, "todo_write") {
+		t.Fatalf("CCWEB_TODO_WRITE=1 时 instructions 缺少 todo_write 提示: %q", s)
+	}
+
+	text, isErr := callCcwebMCP(t, "todo_write", map[string]any{
+		"todos": []map[string]any{
+			{"content": "读代码", "status": "completed"},
+			{"content": "改实现", "status": "in_progress", "activeForm": "正在改实现"},
+			{"content": "跑测试", "status": "pending"},
+		},
+	})
+	if isErr {
+		t.Fatalf("合法任务清单应成功: %s", text)
+	}
+	if !strings.Contains(text, "3 项") || !strings.Contains(text, "1 进行中") {
+		t.Fatalf("回执内容不对: %s", text)
+	}
+	if text, isErr = callCcwebMCP(t, "todo_write", map[string]any{"todos": []map[string]any{}}); isErr || !strings.Contains(text, "已清空") {
+		t.Fatalf("空数组应清空清单: isErr=%v text=%s", isErr, text)
+	}
+	if _, isErr = callCcwebMCP(t, "todo_write", map[string]any{"todos": []map[string]any{{"content": " ", "status": "pending"}}}); !isErr {
+		t.Fatal("空 content 应报错")
+	}
+	if _, isErr = callCcwebMCP(t, "todo_write", map[string]any{"todos": []map[string]any{{"content": "x", "status": "doing"}}}); !isErr {
+		t.Fatal("非法 status 应报错")
+	}
+	if _, isErr = callCcwebMCP(t, "todo_write", map[string]any{}); !isErr {
+		t.Fatal("缺少 todos 应报错")
 	}
 }
 
@@ -247,6 +309,7 @@ func TestMCPCcwebAdvertisesCurrentTarget(t *testing.T) {
 // 少了它，「别只在正文里答应提醒」这类跨工具的约定就没人说。
 func TestMCPCcwebHandshakeCarriesInstructions(t *testing.T) {
 	setupScheduleFiles(t)
+	t.Setenv(envTodoWrite, "")
 	t.Setenv(envConversationID, "")
 	resp, ok := handleCcwebRPC(rpcRequest{ID: json.RawMessage(`1`), Method: "initialize"})
 	if !ok {

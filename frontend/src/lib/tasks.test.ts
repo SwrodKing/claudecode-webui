@@ -135,6 +135,31 @@ describe("taskEntries", () => {
     expect(taskEntries(items)).toEqual([]);
   });
 
+  it("mcp__ccweb__todo_write 与 TodoWrite 同一套整份快照语义", () => {
+    const items: Item[] = [
+      t({ input: { subject: "旧任务" }, result: "Task #1 created successfully" }),
+      t({
+        name: "mcp__ccweb__todo_write",
+        input: {
+          todos: [
+            { content: "读代码", status: "completed" },
+            { content: "改实现", status: "in_progress", activeForm: "正在改实现" },
+          ],
+        },
+      }),
+    ];
+    expect(taskEntries(items)).toEqual([
+      { id: "todo-0", subject: "读代码", status: "completed", activeForm: undefined, blockedBy: [] },
+      { id: "todo-1", subject: "改实现", status: "in_progress", activeForm: "正在改实现", blockedBy: [] },
+    ]);
+    expect(
+      taskEntries([
+        t({ name: "mcp__ccweb__todo_write", input: { todos: [{ content: "读代码", status: "in_progress" }] } }),
+        t({ name: "mcp__ccweb__todo_write", input: { todos: [] } }),
+      ]),
+    ).toEqual([]);
+  });
+
   it("幂等：同一条消息重复到达不会多出条目", () => {
     const one = t({ input: { subject: "只建一次" }, result: "Task #3 created successfully" });
     expect(taskEntries([one, one, one])).toHaveLength(1);
@@ -329,6 +354,22 @@ describe("跨轮卡住的 in_progress 降级成待完成（只影响展示）", 
       t({ name: "TaskUpdate", input: { taskId: "1", status: "in_progress" }, result: "Updated task #1 status" }),
       ask("u2", 9),
       t({ name: "TaskGet", input: { taskId: "1" }, result: "Task #1: 写后端" }),
+    ];
+    expect(taskDisplayEntries(items).map((e) => e.status)).toEqual(["in_progress"]);
+  });
+
+  it("mcp__ccweb__todo_write 的快照也算本轮认领，不会把进行中降级", () => {
+    const items: Item[] = [
+      ask("u1", 0),
+      t({
+        name: "mcp__ccweb__todo_write",
+        input: { todos: [{ content: "写后端", status: "in_progress" }] },
+      }),
+      ask("u2", 9),
+      t({
+        name: "mcp__ccweb__todo_write",
+        input: { todos: [{ content: "写后端", status: "in_progress" }] },
+      }),
     ];
     expect(taskDisplayEntries(items).map((e) => e.status)).toEqual(["in_progress"]);
   });

@@ -235,6 +235,12 @@ describe("toolLabel", () => {
     expect(toolLabel("mcp__ccweb__session_read", zh)).toBe("读取历史会话");
   });
 
+  it("ccweb 的任务清单工具走与 TodoWrite 相同的摘要", () => {
+    expect(toolLabel("mcp__ccweb__todo_write", zh)).toBe("更新任务清单");
+    expect(toolSummary(tool({ name: "mcp__ccweb__todo_write", input: { todos: [{}, {}] } }))).toBe("[2]");
+    expect(toolSummary(tool({ name: "mcp__ccweb__todo_write", input: { todos: [] } }))).toBe("");
+  });
+
   // 内置 Office 的四个工具（与 backend/cmd/ccweb/mcpoffice.go 的常量表一一对应）。
   //
   // 这一步最要紧的是别让「渲染」被读成「生成」：这条服务的工具**都只读不写**

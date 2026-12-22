@@ -131,6 +131,8 @@ const MCP_TOOL_LABELS: Record<string, string> = {
   // 历史会话搜索 / 读取（同在 `ccweb` 服务下）。
   session_search: "搜索历史会话",
   session_read: "读取历史会话",
+  // 时间线关闭时替代 CLI 内置任务清单的整份快照工具（同在 `ccweb` 服务下）。
+  todo_write: "更新任务清单",
   // 内置 Office（`backend/cmd/ccweb/mcpoffice.go` 的常量表，五个一个不多一个不少）。
   // 同样是本项目自己的服务：工具名与行为一一对应，不存在同名不同义的风险。
   // 名字要能把「生成」与「看」分开：模型与用户都会以为 render 能产文件，
@@ -282,7 +284,8 @@ function rawToolSummary(item: ToolItem): string {
         .find((l) => l !== "" && !l.startsWith("#"));
       return line ?? firstLine(plan);
     }
-    case "TodoWrite": {
+    case "TodoWrite":
+    case "mcp__ccweb__todo_write": {
       const todos = Array.isArray(input.todos) ? input.todos : [];
       return todos.length > 0 ? `[${todos.length}]` : "";
     }

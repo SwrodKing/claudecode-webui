@@ -72,7 +72,8 @@ func isBuiltinMcp(scope, name string) bool {
 
 // ccwebAllowedTools 是 `ccweb mcp-ccweb` 暴露的全部模型工具。
 //
-// 三个自动化任务工具 + 交付文件声明 + 群聊归档 + 历史会话搜索。**都要预放行**：MCP 工具默认要过
+// 自动化任务三个 + 交付文件声明 + 群聊归档 + 历史会话搜索 + 任务清单（时间线关闭时
+// 由 todo_write 替代 CLI 内置任务工具）。**都要预放行**：MCP 工具默认要过
 // can_use_tool，每建一条提醒、每交付一次弹一次审批，用户很快就会去切「跳过权限」，
 // 那等于把所有工具一起放开。它们的共同点是只写本应用自己的数据（schedules.json）
 // 或只读本会话/当前工作区的数据（历史搜索只读转录），都不碰宿主任意文件。
@@ -85,6 +86,7 @@ var ccwebAllowedTools = []string{
 	"mcp__" + mcpCcwebServer + "__group_file",
 	"mcp__" + mcpCcwebServer + "__session_search",
 	"mcp__" + mcpCcwebServer + "__session_read",
+	"mcp__" + mcpCcwebServer + "__todo_write",
 }
 
 // CcwebToolRules 返回注册后该预先放行的工具名。

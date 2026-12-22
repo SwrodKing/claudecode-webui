@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -37,6 +38,13 @@ var ErrTooMany = errors.New("manager: 常驻会话数已达上限，请先关闭
 // `superseded_by` 墓碑走到新 id；走不到就**明确报错**，不会悄悄退回「新建对话」
 // （那等于把用户说的「这个对话」换成另一条）。
 const envConversationID = "CCWEB_CONVERSATION_ID"
+
+// envTodoWrite 告诉 `ccweb mcp-ccweb`：这条会话用内置增强 MCP 的 `todo_write`
+// 工具维护任务清单。由主进程在 spawn 时注入，只有「时间线没有接管任务清单且
+// ccweb MCP 已注册」的会话才带。
+//
+// 值与 cmd/ccweb/mcpccweb.go 的 envTodoWrite 相同；两条命令各自独立，不互相引用。
+const envTodoWrite = "CCWEB_TODO_WRITE"
 
 // envSessionCWD 是我们注入给 claude 子进程的「当前会话工作区」。
 //
@@ -374,33 +382,48 @@ func New(cfg config.Config, resolve func() (string, error), store *settings.Stor
 	return m
 }
 
-// taskToolNames 是会话里预先放行的任务清单工具（见 start 里的说明）。
+// taskToolNames 是 CLI 自带的任务清单工具（见下面 sessionToolRules 的说明）。
 //
 // 名字与 claude 的 Tasks API 一致；老版本没有这些工具时，--allowedTools 里多列几个
 // 不存在的名字没有副作用。
 var taskToolNames = []string{"TaskCreate", "TaskGet", "TaskList", "TaskUpdate"}
 
-// sessionToolRules 合并「装配层的规则」与「任务清单工具的放行」。
+// builtinTaskToolNames 是整套 CLI 内置任务清单工具（含旧的 TodoWrite）。
+// 用 ccweb MCP 的 todo_write 替代它们时，这些名字要进 --disallowedTools，
+// 避免「整份快照」与「增量任务」两套清单同时被模型使用。
+var builtinTaskToolNames = []string{"TodoWrite", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate"}
+
+// mcpTodoWriteTool 是内置增强 MCP（`ccweb`）为任务清单提供的 alwaysLoad 工具。
+// 只在网关侧 ccweb 服务真的处于启用状态时才会出现在 allow 里。
+const mcpTodoWriteTool = "mcp__ccweb__todo_write"
+
+// sessionToolRules 合并装配层的 allow / deny，并决定本会话的任务清单走哪一套：
 //
-// 任务清单工具（TaskCreate/TaskUpdate/...）每轮可能被改写十几次，落进审批面板就是
-// 十几张卡，用户会先放弃这个能力。它们只写 claude HOME 下的 tasks/*.json，
-// 不碰工作区内容，与「跳过权限」无关，所以随会话固定放行。
+//  1. 时间线已接管（装配层 deny 了 Todo / Tasks）：原样返回，不碰任务清单工具。
+//  2. 时间线未接管、且 ccweb MCP 的 todo_write 在 allow 里：由它替代 CLI 内置任务
+//     工具——内置那一套是 deferred 的，模型基本不会用，所以把它们加进 deny。
+//     第三个返回值 mcpTodo=true，调用方据此注入 CCWEB_TODO_WRITE。
+//  3. ccweb MCP 不在（被用户停用 / 注册失败）：回退旧行为，放行 CLI 内置任务工具。
 //
-// 但开启时间线后装配层会把 Todo / Tasks 工具放进 deny（由时间线取代它们）：
-// 那时不能再把任务清单塞回 allow，否则 --allowedTools 与 --disallowedTools
-// 同时点名同一批工具，CLI 的优先级不明确；也不该再靠它们维护任务清单。
-func sessionToolRules(rules func() (allow, deny []string)) (allow, deny []string) {
+// 返回的切片都是新分配的，不改写 rules() 交回来的底层数组。
+func sessionToolRules(rules func() (allow, deny []string)) (allow, deny []string, mcpTodo bool) {
 	if rules != nil {
 		allow, deny = rules()
 	}
 	blocked := taskToolsBlocked(deny)
-	// 复制一份再拼：rules() 交回来的切片可能有富余容量，直接 append 会写进它的底层数组。
-	out := make([]string, 0, len(allow)+len(taskToolNames))
-	out = append(out, allow...)
-	if !blocked {
-		out = append(out, taskToolNames...)
+	outAllow := make([]string, 0, len(allow)+len(taskToolNames))
+	outAllow = append(outAllow, allow...)
+	outDeny := make([]string, 0, len(deny)+len(builtinTaskToolNames))
+	outDeny = append(outDeny, deny...)
+	if blocked {
+		return outAllow, outDeny, false
 	}
-	return out, deny
+	if slices.Contains(allow, mcpTodoWriteTool) {
+		outDeny = append(outDeny, builtinTaskToolNames...)
+		return outAllow, outDeny, true
+	}
+	outAllow = append(outAllow, taskToolNames...)
+	return outAllow, outDeny, false
 }
 
 // taskToolsBlocked 报告装配层是否要求禁掉内置任务清单工具。
@@ -1024,7 +1047,7 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 	if err != nil {
 		return Info{}, fmt.Errorf("manager: %w；请在「设置 → 部署」里安装 claude", err)
 	}
-	allowTools, denyTools := sessionToolRules(m.toolRules)
+	allowTools, denyTools, mcpTodoWrite := sessionToolRules(m.toolRules)
 	// 极简 / 聊天模式都建立在 `--bare` 上：老版本不认识这个参数会直接起不来，那比
 	// 「退回标准模式」糟得多。探测不通过就按标准模式起（界面上的 Info.Mode 也会
 	// 如实报 standard，见下面写 meta 那一段）。
@@ -1121,12 +1144,13 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 	if m.extraPathDirs != nil {
 		env = process.PrependPath(env, m.extraPathDirs()...)
 	}
-	// Tasks API（TaskCreate / TaskUpdate / TaskList / TaskGet）：2.1.233 起对较新的模型
-	// 默认关闭，关着的时候工具根本不出现在 tools 里，模型没法维护任务清单。
-	// 这个变量只开能力、不改行为；旧版本不认识它，忽略即可。
-	//
-	// 开启时间线时 denylist 已经挡掉 Todo / Tasks 工具，这里不再打开它们的开关。
-	if !taskToolsBlocked(denyTools) {
+	// 任务清单：优先用内置增强 MCP 的 alwaysLoad `todo_write`（CLI 内置的 Tasks API
+	// 是延迟加载的，模型只看到裸名字、几乎不会主动用；那一套已被 sessionToolRules
+	// 放进 deny，避免两套清单并存）。ccweb MCP 不可用时才回退 CLI 内置任务工具：
+	// `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` 只开能力、不改行为，旧版本不认识它会忽略。
+	if mcpTodoWrite {
+		env = append(env, envTodoWrite+"=1")
+	} else if !taskToolsBlocked(denyTools) {
 		env = append(env, "CLAUDE_CODE_ENABLE_TODO_TOOLS=1")
 	}
 	// 这条会话的对话 id，给 `ccweb mcp-ccweb` 子进程认「当前对话」用：

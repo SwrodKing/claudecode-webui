@@ -169,6 +169,88 @@ describe("TaskList 卡片", () => {
   });
 });
 
+describe("TodoWrite / mcp__ccweb__todo_write 快照卡片", () => {
+  const snapshot = {
+    todos: [
+      { content: "读代码", status: "completed" },
+      { content: "改实现", status: "in_progress", activeForm: "正在改实现" },
+      { content: "跑测试", status: "pending" },
+    ],
+  };
+
+  for (const name of ["TodoWrite", "mcp__ccweb__todo_write"]) {
+    it(`${name} 按任务行渲染，不摊 JSON`, () => {
+      render(
+        <ToolCardHost
+          item={tool({
+            name,
+            input: snapshot,
+            result: "任务清单已更新（共 3 项：1 已完成 · 1 进行中 · 1 待完成）。",
+            doneAt: 1,
+          })}
+        />,
+      );
+      expect(screen.getByText("更新任务清单 · 3 项")).toBeInTheDocument();
+      expect(screen.getByText("已更新")).toBeInTheDocument();
+      expect(screen.getByText("1 已完成 · 1 进行中 · 1 待完成")).toBeInTheDocument();
+      expect(screen.getByText("读代码")).toBeInTheDocument();
+      expect(screen.getByText("正在改实现")).toBeInTheDocument();
+      expect(screen.getByText("跑测试")).toBeInTheDocument();
+      expect(screen.getByText("进行中")).toBeInTheDocument();
+      expect(document.body.textContent).not.toContain('"content"');
+    });
+  }
+
+  it("清空快照：标题写清空、正文给一句提示", () => {
+    render(
+      <ToolCardHost
+        item={tool({
+          name: "mcp__ccweb__todo_write",
+          input: { todos: [] },
+          result: "任务清单已清空。",
+          doneAt: 1,
+        })}
+      />,
+    );
+    expect(screen.getByText("清空任务清单")).toBeInTheDocument();
+    expect(screen.getByText("已清空")).toBeInTheDocument();
+    expect(screen.getByText("任务清单已清空。", { selector: "p" })).toBeInTheDocument();
+  });
+
+  it("失败时显示后端返回的原因", () => {
+    render(
+      <ToolCardHost
+        item={tool({
+          name: "mcp__ccweb__todo_write",
+          input: { todos: [{ content: "做", status: "weird" }] },
+          result: "任务清单未更新：第 1 项 status 非法",
+          isError: true,
+          doneAt: 1,
+        })}
+      />,
+    );
+    expect(screen.getByText("失败")).toBeInTheDocument();
+    expect(screen.getByText(/任务清单未更新/)).toBeInTheDocument();
+  });
+
+  it("紧凑行显示标题，不重复挂 [N] 摘要", () => {
+    render(
+      <ToolCardHost
+        dense
+        item={tool({
+          name: "mcp__ccweb__todo_write",
+          input: snapshot,
+          result: "ok",
+          doneAt: 1,
+        })}
+      />,
+    );
+    const row = screen.getByRole("button", { expanded: false });
+    expect(row.textContent).toContain("更新任务清单 · 3 项");
+    expect(row.textContent).not.toContain("[3]");
+  });
+});
+
 describe("兜底卡片的入参渲染（按形状）", () => {
   it("未知工具不再摊 JSON：路径可点、字段按值形状摆", () => {
     render(

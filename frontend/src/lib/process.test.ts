@@ -172,6 +172,7 @@ describe("组头文案", () => {
   it("MCP 工具按短名归类，查不到才兜底", () => {
     expect(toolCategory("mcp__ccweb-web__web_search")).toBe("webSearch");
     expect(toolCategory("mcp__ccweb-web__web_fetch")).toBe("webFetch");
+    expect(toolCategory("mcp__ccweb__todo_write")).toBe("plan");
     expect(toolCategory("mcp__fs__grep")).toBe("search");
     expect(toolCategory("mcp__fs__edit")).toBe("edit");
     expect(toolCategory("mcp__weird__thing")).toBe("tools");

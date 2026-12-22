@@ -121,6 +121,8 @@ import {
   TaskListCard,
   TaskUpdateBody,
   TaskUpdateCard,
+  TodoWriteBody,
+  TodoWriteCard,
   taskCreateStatus,
   taskCreateTitle,
   taskGetStatus,
@@ -129,6 +131,8 @@ import {
   taskListTitle,
   taskUpdateStatus,
   taskUpdateTitle,
+  todoWriteStatus,
+  todoWriteTitle,
 } from "./TaskCards";
 import { ToolFileRow } from "./ToolFileRow";
 import { mcpToolIcon } from "./toolIcon";
@@ -220,6 +224,25 @@ const registry: Record<string, ToolRegistration> = {
     status: taskListStatus,
     Card: TaskListCard,
     Body: TaskListBody,
+  },
+  // 整份快照任务清单：CLI 自带 TodoWrite 与 ccweb MCP 的替代工具 todo_write。
+  // 入参是一整份 todos 数组，兜底卡片会把它当成 JSON 代码块铺开；这里按任务行渲染，
+  // 标题与摘要都不再重复显示 `[N]`（标题已带项数）。
+  TodoWrite: {
+    icon: IconChecklist,
+    title: todoWriteTitle,
+    summary: () => "",
+    status: todoWriteStatus,
+    Card: TodoWriteCard,
+    Body: TodoWriteBody,
+  },
+  "mcp__ccweb__todo_write": {
+    icon: IconChecklist,
+    title: todoWriteTitle,
+    summary: () => "",
+    status: todoWriteStatus,
+    Card: TodoWriteCard,
+    Body: TodoWriteBody,
   },
   // 唤醒：`{delaySeconds, reason, prompt, noop}` + `{scheduledFor, clampedDelaySeconds}`。
   // 兜底卡片会把它摊成花括号 JSON，而这一步的意义只有「多久后唤醒、为什么」。

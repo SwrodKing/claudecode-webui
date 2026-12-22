@@ -114,6 +114,7 @@ const MCP_CATEGORY: Record<string, ToolCategory> = {
   glob: "search",
   ls: "search",
   bash: "commands",
+  todo_write: "plan",
 };
 
 const CATEGORY_TEXT: Record<ToolCategory, { running: [string, string]; done: [string, string] }> = {
