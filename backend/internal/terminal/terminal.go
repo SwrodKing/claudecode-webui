@@ -70,3 +70,53 @@ func clampSize(cols, rows uint16) (uint16, uint16) {
 	}
 	return cols, rows
 }
+
+// hasAnyLocale 报告环境里是否已经有字符集相关的设置。
+//
+// 判据：`LC_ALL` 优先于一切；有它就不看别的。否则看 `LC_CTYPE`，再看 `LANG`。
+// 任何一个非空都算「用户已经表过态」，不覆盖。
+func hasAnyLocale(env []string) bool {
+	for _, k := range []string{"LC_ALL=", "LC_CTYPE=", "LANG="} {
+		for _, kv := range env {
+			if strings.HasPrefix(kv, k) && strings.TrimSpace(kv[len(k):]) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// AgentEnv 构造 agent 终端 shell 的环境：不继承主进程的凭据与 CCWEB_* 变量，
+// 固定 TERM / 分页器，并把 HISTFILE 指向 /dev/null（不污染人的 shell 历史）。
+func AgentEnv(cwd string) []string {
+	src := os.Environ()
+	out := make([]string, 0, len(src)+6)
+	for _, kv := range src {
+		key := kv
+		if i := strings.IndexByte(kv, '='); i >= 0 {
+			key = kv[:i]
+		}
+		switch {
+		case strings.HasPrefix(key, "CCWEB_"),
+			strings.HasPrefix(key, "ANTHROPIC_"),
+			strings.HasPrefix(key, "CLAUDE_CODE_"),
+			key == "CLAUDECODE", key == "TRIM_API_TOKEN",
+			key == "PWD", key == "OLDPWD", key == "TERM", key == "COLORTERM",
+			key == "HISTFILE", key == "PAGER", key == "GIT_PAGER":
+			continue
+		}
+		out = append(out, kv)
+	}
+	out = append(out,
+		"PWD="+cwd,
+		"TERM=xterm-256color",
+		"COLORTERM=truecolor",
+		"PAGER=cat",
+		"GIT_PAGER=cat",
+		"HISTFILE=/dev/null",
+	)
+	if !hasAnyLocale(src) {
+		out = append(out, "LC_CTYPE=C.UTF-8")
+	}
+	return out
+}

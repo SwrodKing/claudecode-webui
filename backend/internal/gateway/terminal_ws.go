@@ -34,8 +34,11 @@ var terminalConversationPattern = regexp.MustCompile(`^[\w-]{0,128}$`)
 type termClientCmd struct {
 	Type string `json:"type"`
 	Data string `json:"data,omitempty"`
-	Cols uint16 `json:"cols,omitempty"`
-	Rows uint16 `json:"rows,omitempty"`
+	// Typed 标记人的键盘 / 粘贴 / 输入法 / 指针等输入（终端协议应答不带）。
+	// agent 终端收到第一条 typed 输入时把控制权转给人。
+	Typed bool   `json:"typed,omitempty"`
+	Cols  uint16 `json:"cols,omitempty"`
+	Rows  uint16 `json:"rows,omitempty"`
 }
 
 // termEvent 是终端 WebSocket 的文本控制帧；输出走二进制帧。
@@ -50,25 +53,34 @@ type termEvent struct {
 }
 
 type termReadyFrame struct {
-	Type     string         `json:"type"`
-	ID       string         `json:"id"`
-	Cwd      string         `json:"cwd"`
-	Shell    string         `json:"shell"`
-	Pid      int            `json:"pid"`
-	Cols     uint16         `json:"cols"`
-	Rows     uint16         `json:"rows"`
-	State    terminal.State `json:"state"`
-	ExitCode *int           `json:"exit_code,omitempty"`
-	Writable bool           `json:"writable"`
+	Type          string         `json:"type"`
+	ID            string         `json:"id"`
+	Title         string         `json:"title,omitempty"`
+	Cwd           string         `json:"cwd"`
+	Shell         string         `json:"shell"`
+	Pid           int            `json:"pid"`
+	Cols          uint16         `json:"cols"`
+	Rows          uint16         `json:"rows"`
+	State         terminal.State `json:"state"`
+	ExitCode      *int           `json:"exit_code,omitempty"`
+	Writable      bool           `json:"writable"`
+	Origin        string         `json:"origin,omitempty"`
+	Control       string         `json:"control,omitempty"`
+	SandboxMode   string         `json:"sandbox_mode,omitempty"`
+	AgentReleased bool           `json:"agent_released,omitempty"`
 }
 
 type termStateFrame struct {
-	Type     string         `json:"type"`
-	Writable bool           `json:"writable"`
-	Cols     uint16         `json:"cols"`
-	Rows     uint16         `json:"rows"`
-	State    terminal.State `json:"state"`
-	ExitCode *int           `json:"exit_code,omitempty"`
+	Type          string         `json:"type"`
+	Writable      bool           `json:"writable"`
+	Cols          uint16         `json:"cols"`
+	Rows          uint16         `json:"rows"`
+	State         terminal.State `json:"state"`
+	ExitCode      *int           `json:"exit_code,omitempty"`
+	Origin        string         `json:"origin,omitempty"`
+	Control       string         `json:"control,omitempty"`
+	SandboxMode   string         `json:"sandbox_mode,omitempty"`
+	AgentReleased bool           `json:"agent_released,omitempty"`
 }
 
 type terminalCreateRequest struct {
@@ -76,6 +88,7 @@ type terminalCreateRequest struct {
 	Cols         int    `json:"cols"`
 	Rows         int    `json:"rows"`
 	Conversation string `json:"conversation"`
+	Title        string `json:"title"`
 }
 
 // handleCreateTerminal 创建一个服务端持有的终端；终端不计入任何 WS 连接的寿命。
@@ -83,6 +96,11 @@ func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 	var req terminalCreateRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
 		writeErr(w, "请求体解析失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	title := strings.TrimSpace(req.Title)
+	if len(title) > 120 {
+		writeErr(w, "终端名称不能超过 120 个字符", http.StatusBadRequest)
 		return
 	}
 	cwd, err := s.authorizedCwd(req.Cwd)
@@ -100,8 +118,16 @@ func (s *Server) handleCreateTerminal(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	info, err := s.terminals.Create(shell, cwd,
-		clampDimension(req.Cols, terminal.MaxCols), clampDimension(req.Rows, terminal.MaxRows), conversation)
+	info, err := s.terminals.Spawn(terminal.CreateRequest{
+		Shell:        shell,
+		Cwd:          cwd,
+		Cols:         clampDimension(req.Cols, terminal.MaxCols),
+		Rows:         clampDimension(req.Rows, terminal.MaxRows),
+		Conversation: conversation,
+		Title:        title,
+		Origin:       terminal.OriginUser,
+		Control:      terminal.ControlUser,
+	})
 	if err != nil {
 		writeTerminalError(w, err)
 		return
@@ -301,16 +327,21 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	defer att.Detach()
 
 	if err := c.SendJSON(termReadyFrame{
-		Type:     "ready",
-		ID:       att.ID,
-		Cwd:      att.Info.Cwd,
-		Shell:    att.Info.Shell,
-		Pid:      att.Info.Pid,
-		Cols:     att.Info.Cols,
-		Rows:     att.Info.Rows,
-		State:    att.Info.State,
-		ExitCode: att.Info.ExitCode,
-		Writable: att.Writable,
+		Type:          "ready",
+		ID:            att.ID,
+		Title:         att.Info.Title,
+		Cwd:           att.Info.Cwd,
+		Shell:         att.Info.Shell,
+		Pid:           att.Info.Pid,
+		Cols:          att.Info.Cols,
+		Rows:          att.Info.Rows,
+		State:         att.Info.State,
+		ExitCode:      att.Info.ExitCode,
+		Writable:      att.Writable,
+		Origin:        att.Info.Origin,
+		Control:       att.Info.Control,
+		SandboxMode:   att.Info.SandboxMode,
+		AgentReleased: att.Info.AgentReleased,
 	}); err != nil {
 		return
 	}
@@ -361,7 +392,7 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 						continue
 					}
 					// 只读连接发来的输入直接丢弃；状态帧已经告诉前端不可写。
-					_ = att.Write([]byte(cmd.Data))
+					_ = att.Input([]byte(cmd.Data), cmd.Typed)
 				case "resize":
 					_ = att.Resize(cmd.Cols, cmd.Rows)
 				case "takeover":
@@ -390,12 +421,16 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 				}
 			case terminal.EventState:
 				if err := c.SendJSON(termStateFrame{
-					Type:     "state",
-					Writable: ev.Writable,
-					Cols:     ev.Info.Cols,
-					Rows:     ev.Info.Rows,
-					State:    ev.Info.State,
-					ExitCode: ev.Info.ExitCode,
+					Type:          "state",
+					Writable:      ev.Writable,
+					Cols:          ev.Info.Cols,
+					Rows:          ev.Info.Rows,
+					State:         ev.Info.State,
+					ExitCode:      ev.Info.ExitCode,
+					Origin:        ev.Info.Origin,
+					Control:       ev.Info.Control,
+					SandboxMode:   ev.Info.SandboxMode,
+					AgentReleased: ev.Info.AgentReleased,
 				}); err != nil {
 					return
 				}

@@ -18,6 +18,7 @@ import (
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 	pub := s.d.Settings.Public()
 	pub.TimelineActive = s.timelineActive()
+	pub.TerminalActive = s.terminalActive()
 	writeJSON(w, pub)
 }
 
@@ -36,6 +37,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 func (s *Server) applySettings(p settings.Patch) (settings.Public, error) {
 	before := s.d.Settings.Public()
 	before.TimelineActive = s.timelineActive()
+	before.TerminalActive = s.terminalActive()
 	pub, err := s.d.Settings.Apply(p)
 	if err != nil {
 		return pub, err
@@ -83,7 +85,14 @@ func (s *Server) applySettings(p settings.Patch) (settings.Public, error) {
 			s.log.Printf("同步内置时间线 MCP 失败: %v", err)
 		}
 	}
+	// 持久终端开关变了就同步 MCP 注册状态：开启才写进 claude 配置，关闭就摘掉。
+	if p.TerminalEnabled != nil && s.d.Mcp != nil {
+		if err := s.EnsureTerminalMCP(); err != nil {
+			s.log.Printf("同步内置持久终端 MCP 失败: %v", err)
+		}
+	}
 	pub.TimelineActive = s.timelineActive()
+	pub.TerminalActive = s.terminalActive()
 	if !reflect.DeepEqual(before, pub) {
 		s.BroadcastSettingsChanged()
 	}

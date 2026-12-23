@@ -572,6 +572,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/terminals/{id}", s.authed(s.handleGetTerminal))
 	s.mux.HandleFunc("DELETE /api/terminals/{id}", s.authed(s.handleDeleteTerminal))
 	s.mux.HandleFunc("POST /api/terminals/{id}/conversation", s.authed(s.handleSetTerminalConversation))
+	s.mux.HandleFunc("POST /api/terminals/{id}/handback", s.authed(s.handleTerminalHandBack))
+	// 内置持久终端的内部 RPC（只接受 unix socket 通道；MCP 子命令走本机 socket）。
+	s.mux.HandleFunc("POST /api/internal/terminals/open", s.authed(s.handleInternalTerminalOpen))
+	s.mux.HandleFunc("POST /api/internal/terminals/send", s.authed(s.handleInternalTerminalSend))
+	s.mux.HandleFunc("POST /api/internal/terminals/read", s.authed(s.handleInternalTerminalRead))
+	s.mux.HandleFunc("POST /api/internal/terminals/list", s.authed(s.handleInternalTerminalList))
+	s.mux.HandleFunc("POST /api/internal/terminals/close", s.authed(s.handleInternalTerminalClose))
 	// 内置终端的占用情况：前端建连前先查，满了就给出可读提示（WS 握手失败的
 	// 响应体浏览器拿不到，见 handleTerminalSlots 的注释）。
 	s.mux.HandleFunc("GET /api/terminal/slots", s.authed(s.handleTerminalSlots))

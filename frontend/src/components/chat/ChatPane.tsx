@@ -296,6 +296,13 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
     requestOpenTimeline();
     if (!rightOpen) onToggleRight();
   }, [requestOpenTimeline, rightOpen, onToggleRight]);
+  // 模型 terminal_open 打开的终端：请求先落进 useSidebarStore；右侧栏收着时先把它展开，
+  // 否则 `RightSidebarDock` 还没挂载，队列里的请求没人消费，模型开了终端界面上毫无反应。
+  const openTerminalRequests = useSidebarStore((s) => s.openTerminalRequests);
+  useEffect(() => {
+    if (!activeId || rightOpen) return;
+    if (openTerminalRequests.some((req) => req.sessionId === activeId)) onToggleRight();
+  }, [activeId, openTerminalRequests, rightOpen, onToggleRight]);
   // 切对话时收起灯箱：它是"上一个对话里那张图"的临时状态，留着会盖住新对话。
   useEffect(() => setLightbox(null), [activeId]);
   /**

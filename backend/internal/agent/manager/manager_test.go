@@ -178,7 +178,7 @@ func TestSessionsUsingAndClose(t *testing.T) {
 //
 // 这里覆盖的是「ccweb MCP 不在」的回退路径（旧行为）：放行 CLI 内置 Task 工具。
 func TestSessionToolRulesAlwaysAllowsTaskTools(t *testing.T) {
-	allow, deny, mcpTodo := sessionToolRules(nil)
+	allow, deny, mcpTodo := sessionToolRules(nil, "")
 	if mcpTodo {
 		t.Fatal("没有 ccweb todo_write 时不应走 MCP 任务清单")
 	}
@@ -193,7 +193,7 @@ func TestSessionToolRulesAlwaysAllowsTaskTools(t *testing.T) {
 
 	shared := make([]string, 2, 8)
 	shared[0], shared[1] = "mcp__a__b", "mcp__c__d"
-	allow, deny, mcpTodo = sessionToolRules(func() ([]string, []string) { return shared, []string{"WebSearch"} })
+	allow, deny, mcpTodo = sessionToolRules(func(string) ([]string, []string) { return shared, []string{"WebSearch"} }, "")
 	if mcpTodo {
 		t.Fatal("allow 里没有 todo_write 时不应走 MCP 任务清单")
 	}
@@ -211,9 +211,9 @@ func TestSessionToolRulesAlwaysAllowsTaskTools(t *testing.T) {
 // ccweb MCP 的 todo_write 可用时，由它替代 CLI 内置任务工具：内置那套进 deny，
 // 避免快照与增量两套清单同时被模型使用；调用方据此注入 CCWEB_TODO_WRITE。
 func TestSessionToolRulesPrefersMcpTodoWrite(t *testing.T) {
-	allow, deny, mcpTodo := sessionToolRules(func() ([]string, []string) {
+	allow, deny, mcpTodo := sessionToolRules(func(string) ([]string, []string) {
 		return []string{"mcp__ccweb__schedule_create", mcpTodoWriteTool}, nil
-	})
+	}, "")
 	if !mcpTodo {
 		t.Fatal("todo_write 在 allow 里时应走 MCP 任务清单")
 	}
@@ -560,9 +560,9 @@ func TestNormalizePermissionModeKeepsProjectModes(t *testing.T) {
 // 开启时间线时装配层会 deny Todo / Tasks 工具：此时不能再把任务清单塞回
 // --allowedTools，否则同一批工具同时出现在允许与禁用列表里。
 func TestSessionToolRulesTimelineDropsTaskTools(t *testing.T) {
-	allow, deny, mcpTodo := sessionToolRules(func() ([]string, []string) {
+	allow, deny, mcpTodo := sessionToolRules(func(string) ([]string, []string) {
 		return []string{"mcp__ccweb-timeline__timeline_tasks", mcpTodoWriteTool}, []string{"TodoWrite", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate"}
-	})
+	}, "")
 	if mcpTodo {
 		t.Fatal("时间线接管时不应再走 MCP todo_write")
 	}

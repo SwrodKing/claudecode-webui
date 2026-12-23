@@ -331,6 +331,29 @@ export function CliSettings() {
           />
         </SettingRow>
 
+        {/* 持久终端：实验性能力。开启后注册 ccweb-terminal MCP 服务，模型可用
+            terminal_* 工具在右侧栏的可见终端里跑长命令 / 交互式程序。沙箱内免审批，
+            沙箱外走逐次审批；与时间线一样属于新会话能力，只对新建会话生效。 */}
+        <SettingRow
+          title={t("持久终端", "Persistent terminal")}
+          desc={t(
+            "开启后模型可用 terminal_* 工具在右侧栏的可见终端里运行长命令或交互式程序，你可以旁观、接管输入或交还给 Agent；沙箱内免审批，沙箱外逐次审批。仅对新建会话生效。",
+            "Lets the agent use terminal_* tools in visible sidebar terminals for long-running or interactive work; you can watch, take over, or hand back. Pre-approved only inside the sandbox, otherwise approved per call. Applies to new sessions.",
+          )}
+        >
+          <Select
+            variant="pill"
+            ariaLabel={t("持久终端", "Persistent terminal")}
+            value={settings?.terminal_enabled ? "on" : "off"}
+            options={[
+              { value: "off", label: t("关闭", "Off") },
+              { value: "on", label: t("开启", "On") },
+            ]}
+            menuWidth={140}
+            onChange={(next) => void save({ terminal_enabled: next === "on" })}
+          />
+        </SettingRow>
+
         {/* 默认权限紧挨着命令沙箱：档位集合由沙箱开关决定（沙箱开着才有「仅查看 /
             工作区内修改」），两行分开放会让人在一个页签里找不到另一半。
             它只管**新建会话**用哪一档，已经打开的对话各自记着自己那一份。 */}

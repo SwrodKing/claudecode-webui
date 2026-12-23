@@ -199,6 +199,8 @@ export function normalizeSettings(s: PublicSettings | null): PublicSettings | nu
     },
     timeline_enabled: s.timeline_enabled ?? false,
     timeline_active: s.timeline_active ?? false,
+    terminal_enabled: s.terminal_enabled ?? false,
+    terminal_active: s.terminal_active ?? false,
   };
 }
 

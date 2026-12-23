@@ -22,7 +22,7 @@
   卡片上，再摆一份下拉菜单等于同一件事两个入口。开始页自己不显示 `+`（点了不会有变化）。
   **开始页只是盖在标签面板上面一层**，标签面板照旧只隐藏不卸载（理由同上一条：
   终端里挂着 PTY）；「关掉所有标签回开始页」与「点 `+` 回开始页」是两种状态。
-  **标签切走只隐藏、不卸载**：终端现在由服务端 `terminal.Manager` 持有，卸载组件只会断开 WS 附着（再次挂载可按 `terminalId` 重连并恢复画面），但反复重挂会让画面闪断、丢掉输入焦点。**关闭标签页才发 `DELETE /api/terminals/<id>` 显式结束进程**。不要改回「启动页 + 返回按钮」那种切换。
+  **标签切走只隐藏、不卸载**：终端现在由服务端 `terminal.Manager` 持有，卸载组件只会断开 WS 附着（再次挂载可按 `terminalId` 重连并恢复画面），但反复重挂会让画面闪断、丢掉输入焦点。**关闭标签也只是隐藏**：不发 DELETE，服务端进程继续运行；开始页有一个紧凑的「终端会话 N」下拉入口（`GET /api/terminals?conversation=`，避免会话多时把开始页撑乱），菜单里列出当前对话保留的终端，点一下按 `terminalId` 重新附着，行尾「结束」按钮（菜单内二次确认后）才发 `DELETE /api/terminals/<id>` 显式结束进程。**菜单只显示终端标题，不显示 cwd**；标题由服务端保存：用户终端创建时把标签名当 `title` 传上去（`bash` / `bash 2`），agent 终端用 `terminal_open` 的 `name`，没起名用 `shell · 短id` 兜底，保证关闭标签后菜单里的名字与标签完全一致。新终端取显示编号时同时避开当前标签与隐藏终端的标题，不会撞出两个 `bash 2`。终端标签的内部 id 仍单调递增，但显示编号（`bash` / `bash 2`…）复用已关闭标签留下的最小空位。不要改回「启动页 + 返回按钮」那种切换。
 - **执行轨迹是右侧栏的一个标签**（`components/right/TracePanel` + `lib/trace.ts`，对齐 DSH
   的「轨迹」）：**不新起数据源**，全部从 `items[sid]` 派生（实时帧与转录回放同一套 Item），
   一轮一条时间线，泳道是模型请求 / 工具 / 子代理 / 事件。三条口径必须守住：
@@ -145,8 +145,8 @@
     对不上就按「没有存档」处理，**但存档不删**——回到原目录它还该在。
   - **终端按 `terminalId` 恢复进程**（刷新这一路）：存档里的终端标签记着服务端 `terminalId`，
     重建视图时按它重新附着并先收服务端重放的输出；目标已不存在（例如服务端重启 / 空闲回收后）
-    显示「终端已不存在」与「新建终端」，**不自动创建替代进程**。序号接着存档里的最大值往下编
-    （`maxTermSeq`），新开的不会撞上恢复出来的 id。`terminalId` 也是存档里的不可信输入，
+    显示「终端已不存在」与「新建终端」，**不自动创建替代进程**。内部 tab id 接着存档里的最大值往下编
+    （`maxTermSeq`），新开的不会撞上恢复出来的 id；人看见的 `bash` / `bash N` 标签编号复用空位。`terminalId` 也是存档里的不可信输入，
     只接受 `[\w-]{1,128}`。
   - **子代理标签按当前对话过滤**，但**当前对话还不认识时（`null`）先留着**：刷新那一刻
     bootstrap 是异步的，`activeId` 往往还是空串，按「没有对话」丢掉等于手机上永远恢复不出
@@ -161,10 +161,12 @@
     处理：`applyWidth(Math.max(readWidth(), SPLIT_MIN_WIDTH))`。
 - **终端可多开，且由服务端持久持有**（`internal/terminal.Manager`）：每个终端一条 WS 附着、
   一个 PTY；后端上限 32（`maxTerminals`，**包含已退出尚未关闭的终端**）。终端不再随 WS 断开
-  结束：刷新 / 断线 / 切后台只解除附着，重连按 `terminalId` 附着，先重放服务端有界输出缓冲
-  （1 MiB，按 ANSI ground 边界裁剪），再接着推送实时输出。只有关闭标签页的
-  `DELETE`、对话删除 / 归档、或「无人附着且确认空闲满 2 小时」（默认 `UnattendedTimeout`；
-  运行中 / 有子进程 / 观察失败均不回收）才结束进程；普通 `close()` 组件清理只断开 WS。
+  结束：刷新 / 断线 / 切后台 / 关闭标签都只解除附着，重连按 `terminalId` 附着，先重放服务端有界输出缓冲
+  （1 MiB，按 ANSI ground 边界裁剪），再接着推送实时输出。只有开始页「终端会话」下拉菜单里显式点「结束」
+  （`DELETE /api/terminals/<id>`，需确认）、对话删除 / 归档、或「无人附着且确认空闲满 2 小时」
+  （默认 `UnattendedTimeout`；运行中 / 有子进程 / 观察失败均不回收）才结束进程；普通 `close()` 组件清理只断开 WS。
+  关闭标签后开始页的「终端会话 N」紧凑下拉入口提供重新进入/结束入口（按当前对话查询服务端保留的终端，开始页可见时刷新，菜单内部滚动）；
+  Agent 终端自动开标签如果侧栏收着会先展开侧栏，标签数到上限时消费请求并 toast 提示，不留下会反复弹的队列。
   **切对话 / 切工作区都不结束终端**：那一份面连同终端只是被隐藏，用户切回来仍是同一个
   shell（`/clear` / 新对话落地时前端还会把终端归属同步到新对话 id，主进程据此清理）。
   多条连接附着同一终端时最新连接可写，其他连接收到 `state{writable:false}` 后只读，可发
@@ -177,6 +179,15 @@
   `GET/DELETE /api/terminals/{id}`、`POST /api/terminals/{id}/conversation`，全部挂
   `s.authed`，每条操作都校验终端 `cwd` 仍在授权目录内。旧入口 `GET /ws/terminal?cwd=`
   保留「连接即会话生命周期」的兼容行为。
+- **持久终端的 Agent 工具（II 期）**：`terminal_enabled`（设置 → CLI → 持久终端，默认关闭）开启后由 `EnsureTerminalMCP` 注册用户级 MCP 服务 `ccweb-terminal`（`ccweb mcp-terminal`），暴露 `terminal_open / terminal_send / terminal_read / terminal_list / terminal_close` 五个工具。子命令不持有 PTY：它通过本机 unix socket 调 `/api/internal/terminals/*` 内部 RPC（只接受 unix 通道，挂 `s.authed`）；真正的终端仍是 `internal/terminal.Manager`。
+  - **混合审批策略（决策 2）**：`Manager.SetToolRules` 的回调现在接收本会话的 `permissionMode`。只有 `workspaceEdit` / `readOnly` + 全局沙箱开启 + `bwrap` 可用时（`gateway.TerminalToolsPreAllowed`）才把 `terminal_*` 加进 `--allowedTools` 预放行；其他档 / 沙箱不可用时**不预放行**，由 CLI 走 `can_use_tool` 逐次审批（`readOnly` 折算的 `dontAsk` 会直接拒绝，是 fail-closed；`bypassPermissions` 本来就跳过所有审批）。不要在 `SessionToolRules` 里无条件放行终端工具。
+  - **Agent 终端沙箱（决策 1A）**：`terminal_open` 按**当前存活会话启动时的权限档位**解析沙箱（`gateway.terminalSandbox`；没有存活会话才回退对话记录 / 默认档，与预放行时看到的是同一档；热切档位不会换掉预放行时的沙箱决定）。`workspaceEdit` → bwrap `workspace-write`（只读根 + 绑定对话工作目录、`/tmp`、`/dev/shm` 可写），`readOnly` → bwrap `read-only`（只读根、不挂可写目录）；两种都 `--die-with-parent --unshare-all --share-net --dev /dev --bind /dev/pts /dev/pts --proc /proc`。这两种档位要求真正套上沙箱：沙箱开关被关掉或 bwrap 不可用时**返回 409 拒绝创建**（fail-closed），绝不悄悄退回无沙箱启动。Agent 终端环境由 `terminal.AgentEnv` 构造：剔除 `CCWEB_*` / `ANTHROPIC_*` / `CLAUDE_CODE_*` / `TRIM_API_TOKEN` 等变量，固定 `PAGER`/`GIT_PAGER=cat`、`HISTFILE=/dev/null` 与 UTF-8 locale。
+  - **bwrap 包装终端的空闲回收**：`sessionHasOtherProcesses` 不能把常驻的 bwrap 包装链和基础 shell 当成「有进程在忙」（否则沙箱里的空闲终端永远回收不掉）；只有它们之外的进程才阻止回收。
+  - **接管 / 交还 / 释放**：前端只把真实手势（keydown / beforeinput / paste / compositionend / drop / mousedown / touchstart，250ms 窗口，排除焦点上报）后的 `onData` 标成 `typed` 发给服务端；agent 终端收到第一条 `typed` 输入时先把 `control` 从 `agent` 转成 `user` 并广播 `state` 帧。之后 `terminal_send`/`terminal_close` 返回接管错误，`terminal_read` 仍可用。侧栏对 `origin=agent && control=user && !agentReleased` 显示「交还给 Agent」，`POST /api/terminals/{id}/handback` 在前台不是 shell（`foregroundIsShell`，bwrap 包装时比较其直接子 shell 的 pgrp 与 tpgid）且未确认时返回 `needs-confirmation`；确认/前台是 shell 才把 `control` 改回 `agent`。`terminal_close` 在 Agent 控制时结束进程；人控制时只设 `agent_released`（进程继续归人），之后不再出现在 `terminal_list` 也不能交还。
+  - **模型可见文本与等待**：`terminal.Manager` 额外维护有界纯文本投影（流式 ANSI 清洗、CR/LF 归一、`textBuffer` 按行保留）；`terminal_send` 从发送前 mark 起返回增量，`terminal_read` 按最新相对偏移分页（默认 500 行 / 256 KiB）。发送等待：输出静默 `promptSilenceMs`（默认 300ms）且 `foregroundIsShell` → `stdin_read`；静默 `idleSilenceMs`（3s）→ `inferred_idle`；`SendTimeout`（30s）→ `timeout`；shell 退出 → `session_exit`。`inferred_idle`/`timeout` 不证明前台命令退出。同一终端同一时间只允许一个活跃发送（`SEND_ACTIVE`）。
+  - **自动开标签**：`terminal_open` 成功后主进程向该对话 topic 与系统通道广播 `terminal.open`（数据是终端 Info）；`useAppStore.applyEvent` 转成 `useSidebarStore.requestOpenTerminal`，`ChatPane` 在当前对话有请求且右侧栏收着时先展开右侧栏，`RightSidebar` 为当前对话开一个带 `terminalId` 的标签（已存在则选中；标题取 `name`）。刷新时按 `terminalId` 重新附着。
+  - **改设置只对新会话生效**：MCP 注册与 `--allowedTools` 都是会话启动参数；已运行的会话需要重启。
+
 - **触摸滚动要自己接管，DSH 也没有**（`lib/terminalTouch.ts` + `.ccweb-term` 的
   `touch-action`）。xterm **6.0.0 起**把 viewport 换成了 VS Code 的
   `ScrollableElement`（`src/browser/Viewport.ts`，PR #5096）：`.xterm-viewport` 从此只是

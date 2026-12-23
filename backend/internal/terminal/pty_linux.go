@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,6 +45,15 @@ type Session struct {
 
 // Start 在 cwd 打开一个带 PTY 的交互 shell。
 func Start(shell, cwd string, cols, rows uint16) (*Session, error) {
+	return StartCommand([]string{shell}, nil, cwd, cols, rows)
+}
+
+// StartCommand 用完整 argv / 环境启动 PTY（agent 终端用它套 bwrap 沙箱）。
+// env 为 nil 时使用用户终端的继承环境。
+func StartCommand(argv []string, env []string, cwd string, cols, rows uint16) (*Session, error) {
+	if len(argv) == 0 {
+		return nil, fmt.Errorf("terminal: 命令为空")
+	}
 	cols, rows = clampSize(cols, rows)
 
 	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY, 0)
@@ -73,9 +83,12 @@ func Start(shell, cwd string, cols, rows uint16) (*Session, error) {
 		return nil, err
 	}
 
-	cmd := exec.Command(shell)
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = cwd
-	cmd.Env = shellEnv(cwd)
+	if env == nil {
+		env = shellEnv(cwd)
+	}
+	cmd.Env = env
 	cmd.Stdin = slave
 	cmd.Stdout = slave
 	cmd.Stderr = slave
@@ -85,7 +98,7 @@ func Start(shell, cwd string, cols, rows uint16) (*Session, error) {
 	if err := cmd.Start(); err != nil {
 		_ = slave.Close()
 		_ = master.Close()
-		return nil, fmt.Errorf("terminal: 启动 %s: %w", shell, err)
+		return nil, fmt.Errorf("terminal: 启动 %s: %w", argv[0], err)
 	}
 	// 父子各持一份从设备；父进程必须立刻关掉，否则子进程退出后 master 读不到 EIO。
 	_ = slave.Close()
@@ -222,21 +235,6 @@ func shellEnv(cwd string) []string {
 	return out
 }
 
-// hasAnyLocale 报告环境里是否已经有字符集相关的设置。
-//
-// 判据：`LC_ALL` 优先于一切；有它就不看别的。否则看 `LC_CTYPE`，再看 `LANG`。
-// 任何一个非空都算「用户已经表过态」，不覆盖。
-func hasAnyLocale(env []string) bool {
-	for _, k := range []string{"LC_ALL=", "LC_CTYPE=", "LANG="} {
-		for _, kv := range env {
-			if strings.HasPrefix(kv, k) && strings.TrimSpace(kv[len(k):]) != "" {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func asExitError(err error, target **exec.ExitError) bool {
 	for err != nil {
 		if e, ok := err.(*exec.ExitError); ok {
@@ -291,17 +289,41 @@ func killSession(sid int, sig syscall.Signal) {
 // sessionHasOtherProcesses 报告 shell 所在的 POSIX 会话里是否还有除顶层 shell
 // 以外的进程（前台命令、后台任务、REPL 都算）。用于空闲回收前的「确认空闲」：
 // 只看到 shell 自己时才算空闲；/proc 读不到时返回错误，调用方按未知（不回收）处理。
-func sessionHasOtherProcesses(sid int) (bool, error) {
-	if sid <= 0 {
+//
+// 套了 bwrap 时顶层 pid 是 bwrap，会话里常驻的 bwrap 包装进程与它拉起的 shell
+// 都不算「还在忙」；其余进程（shell 的子命令、嵌套 shell 等）才算。
+func sessionHasOtherProcesses(pid int, shell string, wrapped bool) (bool, error) {
+	if pid <= 0 {
 		return false, nil
 	}
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
 		return false, err
 	}
+	if wrapped {
+		var procs []procSample
+		for _, e := range entries {
+			p, err := strconv.Atoi(e.Name())
+			if err != nil {
+				continue
+			}
+			fields, err := procStatFields(p)
+			if err != nil || len(fields) < 4 {
+				continue
+			}
+			if got, err := strconv.Atoi(fields[3]); err != nil || got != pid {
+				continue
+			}
+			ppid, _ := strconv.Atoi(fields[1])
+			comm, _ := os.ReadFile("/proc/" + e.Name() + "/comm")
+			exe, _ := os.Readlink("/proc/" + e.Name() + "/exe")
+			procs = append(procs, procSample{pid: p, ppid: ppid, comm: strings.TrimSpace(string(comm)), exe: exe})
+		}
+		return wrappedSessionBusy(pid, shell, procs), nil
+	}
 	for _, e := range entries {
-		pid, err := strconv.Atoi(e.Name())
-		if err != nil || pid == sid {
+		pid2, err := strconv.Atoi(e.Name())
+		if err != nil || pid2 == pid {
 			continue
 		}
 		b, err := os.ReadFile("/proc/" + e.Name() + "/stat")
@@ -317,9 +339,145 @@ func sessionHasOtherProcesses(sid int) (bool, error) {
 		if len(fields) < 4 {
 			continue
 		}
-		if got, err := strconv.Atoi(fields[3]); err == nil && got == sid {
+		if got, err := strconv.Atoi(fields[3]); err == nil && got == pid {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// procSample 是判断包装终端是否空闲所需的最小 /proc 样本。
+type procSample struct {
+	pid  int
+	ppid int
+	comm string
+	exe  string
+}
+
+// wrappedSessionBusy 判断 bwrap 包装的会话里是否还有包装链与基础 shell 之外的进程。
+//
+// 包装链：顶层 pid（bwrap）以及同会话里 exe 与顶层相同的嵌套 bwrap；基础 shell：
+// 名字与 shell 匹配、父进程是包装链的进程。只认这一层 shell，shell 里再起一个同名
+// 子 shell 仍然是「有活在跑」。
+func wrappedSessionBusy(sid int, shell string, procs []procSample) bool {
+	byPid := make(map[int]procSample, len(procs))
+	for _, p := range procs {
+		byPid[p.pid] = p
+	}
+	top := byPid[sid]
+	isWrapper := func(p procSample) bool {
+		if p.pid == sid {
+			return true
+		}
+		if top.exe != "" {
+			return p.exe == top.exe
+		}
+		return p.comm == "bwrap"
+	}
+	names := map[string]bool{}
+	if base := filepath.Base(shell); base != "" && base != "." && base != "/" {
+		names[base] = true
+	}
+	if real, err := filepath.EvalSymlinks(shell); err == nil {
+		names[filepath.Base(real)] = true
+	}
+	baseSeen := false
+	for _, p := range procs {
+		if isWrapper(p) {
+			continue
+		}
+		if !baseSeen && names[p.comm] {
+			parent, ok := byPid[p.ppid]
+			if p.ppid == sid || (ok && isWrapper(parent)) {
+				baseSeen = true
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// procStatFields 读取 /proc/<pid>/stat 中 comm 之后的字段：
+// [0]=state [1]=ppid [2]=pgrp [3]=session [4]=tty_nr [5]=tpgid ...
+func procStatFields(pid int) ([]string, error) {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return nil, err
+	}
+	idx := strings.LastIndexByte(string(b), ')')
+	if idx < 0 {
+		return nil, fmt.Errorf("terminal: /proc/%d/stat 格式异常", pid)
+	}
+	return strings.Fields(string(b[idx+1:])), nil
+}
+
+// foregroundIsShell 报告终端当前前台进程组是否停在 shell 自己身上（即等待输入）。
+//
+// 未套沙箱时顶层 pid 就是 shell；套了 bwrap 时顶层 pid 是 bwrap，shell 是会话里
+// 名为 shell 可执行文件的进程（bwrap 0.8 会多一层 bwrap 子进程），因此在前台
+// 进程组里找 comm == shell basename 的进程。无法观察时返回 false（调用方退化为
+// 静默/超时推断，不把不可观察说成空闲）。
+func foregroundIsShell(pid int, shell string, wrapped bool) bool {
+	if pid <= 0 {
+		return false
+	}
+	fields, err := procStatFields(pid)
+	if err != nil || len(fields) < 6 {
+		return false
+	}
+	tpgid, err := strconv.Atoi(fields[5])
+	if err != nil || tpgid <= 0 {
+		return false
+	}
+	if !wrapped {
+		return tpgid == pid
+	}
+	want := filepath.Base(shell)
+	wantReal := ""
+	if real, err := filepath.EvalSymlinks(shell); err == nil {
+		wantReal = filepath.Base(real)
+	}
+	if want == "" || want == "." || want == "/" {
+		return false
+	}
+	for _, e := range procEntries() {
+		cpid, err := strconv.Atoi(e)
+		if err != nil || cpid == pid {
+			continue
+		}
+		cf, err := procStatFields(cpid)
+		if err != nil || len(cf) < 4 {
+			continue
+		}
+		sid, err := strconv.Atoi(cf[3])
+		if err != nil || sid != pid {
+			continue
+		}
+		pgrp, err := strconv.Atoi(cf[2])
+		if err != nil || pgrp != tpgid {
+			continue
+		}
+		comm, err := os.ReadFile("/proc/" + e + "/comm")
+		if err == nil {
+			name := strings.TrimSpace(string(comm))
+			if name == want || (wantReal != "" && name == wantReal) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// procEntries 返回 /proc 下的数字目录名；失败时返回 nil（调用方按不可观察处理）。
+func procEntries() []string {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.Name())
+	}
+	return out
 }

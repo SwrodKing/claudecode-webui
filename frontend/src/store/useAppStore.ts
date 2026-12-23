@@ -39,6 +39,7 @@ import {
   rebindDraftAttachments,
 } from "../lib/draftAttachmentStore";
 import { userBubblePayload } from "../lib/attachments";
+import { useSidebarStore } from "./useSidebarStore";
 import type { InjectItem, Item } from "../lib/model";
 import {
   UNAUTHORIZED_CWD_MARKER,
@@ -210,6 +211,8 @@ export interface SettingsPatch {
   thinking_translation?: ThinkingTranslationSelection;
   /** 时间线开关（默认关闭）；开启后定时报告也随之启用。 */
   timeline_enabled?: boolean;
+  /** 持久终端开关（默认关闭）。 */
+  terminal_enabled?: boolean;
   /** **沙箱开着时**新建会话的默认权限档位（设置页那一行）。 */
   permission_mode?: string;
   /** **沙箱关着时**新建会话的默认权限档位（两份各存各的，切开关不互相覆盖）。 */
@@ -1394,7 +1397,9 @@ function openSystemChannel(): void {
         ev.kind === "settings.changed" ||
         // 「自动化任务列表变了」：别的设备增删改、到点投递记账、模型通过
         // mcp-ccweb 建任务，都要让开着这一页的设备重拉一次（见坑库 schedule-titles）。
-        ev.kind === "schedules.changed"
+        ev.kind === "schedules.changed" ||
+        // 模型 terminal_open 打开的 agent 终端：载荷自带对话 id，切到那条对话时补开标签。
+        ev.kind === "terminal.open"
       ) {
         useAppStore.getState().applyEvent("", ev);
       }
@@ -5594,6 +5599,12 @@ export const useAppStore = create<AppState>()((set, get) => ({
       }
       case "timeline.changed": {
         if (sid) void useTimelineStore.getState().load(sid);
+        return;
+      }
+      case "terminal.open": {
+        const data = ev.data as { id?: string; title?: string } | undefined;
+        const conv = sid || ev.sid || "";
+        if (conv && data?.id) useSidebarStore.getState().requestOpenTerminal(conv, data.id, data.title);
         return;
       }
       case "session.ready": {

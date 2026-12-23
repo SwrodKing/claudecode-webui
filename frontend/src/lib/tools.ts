@@ -151,6 +151,12 @@ const MCP_TOOL_LABELS: Record<string, string> = {
   timeline_pull: "检查剩余任务",
   timeline_read: "读取任务树",
   timeline_reply: "回复时间线讨论",
+  // 持久终端（ccweb-terminal）：在侧栏可见终端里跑长命令 / 交互式程序。
+  terminal_open: "打开持久终端",
+  terminal_send: "向终端发送",
+  terminal_read: "读取终端输出",
+  terminal_list: "列出持久终端",
+  terminal_close: "关闭持久终端",
 };
 
 /**

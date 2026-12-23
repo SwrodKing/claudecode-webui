@@ -1,6 +1,7 @@
 package terminal
 
 import (
+	"context"
 	"errors"
 	"io"
 	"strings"
@@ -162,14 +163,14 @@ func newTestManager(t *testing.T, opts Options) (*Manager, **fakePTY) {
 	t.Helper()
 	var created *fakePTY
 	if opts.startPTY == nil {
-		opts.startPTY = func(string, string, uint16, uint16) (ptySession, error) {
+		opts.startPTY = func(CreateRequest) (ptySession, error) {
 			p := newFakePTY(4242)
 			created = p
 			return p, nil
 		}
 	}
 	if opts.ActivityCheck == nil {
-		opts.ActivityCheck = func(int) (bool, error) { return false, nil }
+		opts.ActivityCheck = func(int, string, bool) (bool, error) { return false, nil }
 	}
 	if opts.SweepInterval == 0 {
 		opts.SweepInterval = time.Hour
@@ -180,6 +181,36 @@ func newTestManager(t *testing.T, opts Options) (*Manager, **fakePTY) {
 	m := NewManager(opts)
 	t.Cleanup(m.CloseAll)
 	return m, &created
+}
+
+func TestSpawnKeepsTitleAndFillsFallback(t *testing.T) {
+	m, _ := newTestManager(t, Options{})
+	named, err := m.Spawn(CreateRequest{
+		Shell: "/bin/bash", Cwd: "/tmp", Title: "bash 2",
+		Origin: OriginUser, Control: ControlUser,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if named.Title != "bash 2" {
+		t.Fatalf("Title = %q, want %q", named.Title, "bash 2")
+	}
+	user, err := m.Spawn(CreateRequest{Shell: "/bin/bash", Cwd: "/tmp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if user.Title != "bash" {
+		t.Fatalf("用户终端缺省标题 = %q, want bash", user.Title)
+	}
+	agent, err := m.Spawn(CreateRequest{
+		Shell: "/bin/bash", Cwd: "/tmp", Origin: OriginAgent, Control: ControlAgent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(agent.Title, "bash · ") || len(agent.Title) != len("bash · ")+4 {
+		t.Fatalf("agent 终端缺省标题 = %q, want bash · <4位id>", agent.Title)
+	}
 }
 
 func TestManagerCreateAttachReplayAndWriterControl(t *testing.T) {
@@ -394,7 +425,7 @@ func TestManagerReapIdleRespectsHoldersAndActivity(t *testing.T) {
 	m, _ := newTestManager(t, Options{
 		UnattendedTimeout: time.Minute,
 		Now:               func() time.Time { return now },
-		ActivityCheck:     func(int) (bool, error) { return busy, nil },
+		ActivityCheck:     func(int, string, bool) (bool, error) { return busy, nil },
 	})
 	info, err := m.Create("/bin/sh", "/tmp", 80, 24, "")
 	if err != nil {
@@ -421,5 +452,172 @@ func TestManagerReapIdleRespectsHoldersAndActivity(t *testing.T) {
 	m.reapIdle()
 	if _, ok := m.Get(info.ID); ok {
 		t.Fatal("无附着且确认空闲超时后应被回收")
+	}
+}
+
+func TestManagerAgentSendReadTakeoverHandBackAndRelease(t *testing.T) {
+	foreground := false
+	m, ptyRef := newTestManager(t, Options{
+		PromptSilence:   10 * time.Millisecond,
+		IdleSilence:     60 * time.Millisecond,
+		SendTimeout:     300 * time.Millisecond,
+		ForegroundCheck: func(int, string, bool) bool { return foreground },
+	})
+	info, err := m.Spawn(CreateRequest{
+		Shell: "/bin/sh", Cwd: "/tmp", Cols: 80, Rows: 24,
+		Conversation: "conv-1", Title: "dev",
+		Origin: OriginAgent, Control: ControlAgent, SandboxMode: SandboxWorkspaceWrite,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Origin != OriginAgent || info.Control != ControlAgent || info.SandboxMode != SandboxWorkspaceWrite {
+		t.Fatalf("info = %+v", info)
+	}
+	att, err := m.Attach(info.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer att.Detach()
+	pty := *ptyRef
+
+	// 无输出一直静默且前台不在 shell：以 inferred_idle 结算。
+	res, err := m.AgentSend(context.Background(), "conv-1", info.ID, "sleep 10", true)
+	if err != nil {
+		t.Fatalf("AgentSend: %v", err)
+	}
+	if res.WaitReason != "inferred_idle" || res.State != StateRunning {
+		t.Fatalf("result = %+v", res)
+	}
+	if got := pty.Writes(); len(got) != 1 || string(got[0]) != "sleep 10\r" {
+		t.Fatalf("pty writes = %q", got)
+	}
+
+	// 输出进入本次发送的增量，且在有输出后重置静默。
+	foreground = true
+	done := make(chan struct{})
+	var sendRes AgentSendResult
+	var sendErr error
+	go func() {
+		sendRes, sendErr = m.AgentSend(context.Background(), "conv-1", info.ID, "echo hi", true)
+		close(done)
+	}()
+	waitFor(t, "pty 收到第二次写入", func() bool { return len(pty.Writes()) >= 2 })
+	pty.Push("hi\r\n")
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待 AgentSend 超时")
+	}
+	if sendErr != nil {
+		t.Fatalf("AgentSend: %v", sendErr)
+	}
+	if sendRes.WaitReason != "stdin_read" || !strings.Contains(sendRes.Text, "hi") {
+		t.Fatalf("result = %+v", sendRes)
+	}
+
+	// terminal_read 分页可读，并带出总行数与范围。
+	page, err := m.AgentRead("conv-1", info.ID, 0, 50, 4096)
+	if err != nil {
+		t.Fatalf("AgentRead: %v", err)
+	}
+	if page.TotalLines == 0 || !strings.Contains(page.Text, "hi") {
+		t.Fatalf("page = %+v", page)
+	}
+	// 另一个对话不能操作这个终端。
+	if _, err := m.AgentRead("conv-2", info.ID, 0, 50, 4096); !errors.Is(err, ErrForeign) {
+		t.Fatalf("外对话读取应 ErrForeign，得到 %v", err)
+	}
+
+	// 人的第一条 typed 输入接管终端：之后 agent 不能再发，但仍能读。
+	if err := att.Input([]byte("x"), true); err != nil {
+		t.Fatalf("typed input: %v", err)
+	}
+	if cur, _ := m.Get(info.ID); cur.Control != ControlUser {
+		t.Fatalf("control = %q", cur.Control)
+	}
+	if _, err := m.AgentSend(context.Background(), "conv-1", info.ID, "echo no", true); !errors.Is(err, ErrTakenOver) {
+		t.Fatalf("接管后发送应 ErrTakenOver，得到 %v", err)
+	}
+	if _, err := m.AgentRead("conv-1", info.ID, 0, 50, 4096); err != nil {
+		t.Fatalf("接管后仍应可读: %v", err)
+	}
+	// 列表仍列出该终端并标明 control=user。
+	list := m.AgentList("conv-1")
+	if len(list) != 1 || list[0].Control != ControlUser {
+		t.Fatalf("AgentList = %+v", list)
+	}
+
+	// 前台不是 shell 时交还需要确认；确认后回到 agent 控制。
+	foreground = false
+	if outcome, err := m.HandBack(info.ID, false); err != nil || outcome != "needs-confirmation" {
+		t.Fatalf("HandBack(false) = %q, %v", outcome, err)
+	}
+	foreground = true
+	if outcome, err := m.HandBack(info.ID, false); err != nil || outcome != "returned" {
+		t.Fatalf("HandBack(false, shell 前台) = %q, %v", outcome, err)
+	}
+	if cur, _ := m.Get(info.ID); cur.Control != ControlAgent {
+		t.Fatalf("交还后 control = %q", cur.Control)
+	}
+
+	// 再次接管后由 agent 关闭：只释放归属，终端继续存在且不能再交还。
+	if err := att.Input([]byte("y"), true); err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := m.AgentClose("conv-1", info.ID)
+	if err != nil || outcome != "released" {
+		t.Fatalf("AgentClose = %q, %v", outcome, err)
+	}
+	cur, ok := m.Get(info.ID)
+	if !ok || !cur.AgentReleased || cur.Control != ControlUser {
+		t.Fatalf("释放后 info = %+v ok=%v", cur, ok)
+	}
+	if len(m.AgentList("conv-1")) != 0 {
+		t.Fatal("释放后不应再出现在 AgentList")
+	}
+	if outcome, _ := m.HandBack(info.ID, true); outcome != "unavailable" {
+		t.Fatalf("释放后交还应 unavailable，得到 %q", outcome)
+	}
+	if _, err := m.AgentRead("conv-1", info.ID, 0, 50, 4096); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("释放后读取应 ErrNotFound，得到 %v", err)
+	}
+}
+
+func TestManagerAgentCloseKillsTerminalAndSendIsExclusive(t *testing.T) {
+	m, ptyRef := newTestManager(t, Options{
+		PromptSilence: time.Hour,
+		IdleSilence:   time.Hour,
+		SendTimeout:   150 * time.Millisecond,
+	})
+	info, err := m.Spawn(CreateRequest{
+		Shell: "/bin/sh", Cwd: "/tmp", Cols: 80, Rows: 24,
+		Conversation: "conv-1", Origin: OriginAgent, Control: ControlAgent,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pty := *ptyRef
+	// 第一次发送会等到 timeout；并发第二次发送应被拒绝。
+	done := make(chan struct{})
+	go func() {
+		_, _ = m.AgentSend(context.Background(), "conv-1", info.ID, "long", true)
+		close(done)
+	}()
+	waitFor(t, "第一次发送写入", func() bool { return len(pty.Writes()) == 1 })
+	waitFor(t, "第二次发送报 ErrSendActive", func() bool {
+		_, err := m.AgentSend(context.Background(), "conv-1", info.ID, "other", true)
+		return errors.Is(err, ErrSendActive)
+	})
+	<-done
+	outcome, err := m.AgentClose("conv-1", info.ID)
+	if err != nil || outcome != "closed" {
+		t.Fatalf("AgentClose = %q, %v", outcome, err)
+	}
+	if _, ok := m.Get(info.ID); ok {
+		t.Fatal("关闭后终端应移除")
+	}
+	if !pty.Closed() {
+		t.Fatal("关闭应结束 PTY")
 	}
 }

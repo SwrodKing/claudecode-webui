@@ -5,6 +5,7 @@ import { FilesPanel } from "./FilesPanel";
 import { GitPanel } from "./GitPanel";
 import { TracePanel } from "./TracePanel";
 import {
+  IconChevronDown,
   IconClose,
   IconExitFullscreen,
   IconFolder,
@@ -30,6 +31,8 @@ import { TimelinePanel } from "../timeline/TimelinePanel";
 import { BrowserPanel } from "./BrowserPanel";
 import { FileIcon } from "../common/FileIcon";
 import { useAppStore } from "../../store/useAppStore";
+import { Menu, toggleAnchor, type MenuItem } from "../common/Menu";
+import { errText } from "../../lib/errors";
 import { browserTabLabel, canFrameUrl, normalizeBrowserUrl } from "../../lib/browserUrl";
 import {
   MAX_TERMINALS,
@@ -48,7 +51,7 @@ import {
   type RightTabKind as TabKind,
 } from "../../lib/rightTabs";
 import { baseName, relativeToWorkspace } from "../../lib/filePath";
-import { deleteTerminal } from "../../transport/terminal";
+import { deleteTerminal, listTerminals, type TerminalInfo } from "../../transport/terminal";
 
 const TerminalView = lazy(() => import("./TerminalView"));
 
@@ -96,6 +99,28 @@ interface Surface {
 
 /** 没有标签时那三格都要有稳定引用：它们直接进 effect 的依赖数组。 */
 const NO_TABS: Tab[] = [];
+
+/**
+ * 终端标签的显示编号：取当前未占用的最小正整数。
+ *
+ * 内部 tab id 仍单调递增（存档/React key 不撞）；只有人看见的 `bash` / `bash N`
+ * 标签复用空位——关掉一个终端再新建，不该数字只增不减。
+ */
+function nextTerminalLabel(tabs: Tab[], extraLabels: string[] = []): string {
+  const used = new Set<number>();
+  const mark = (label: string) => {
+    const m = /^bash(?: (\d+))?$/.exec(label.trim());
+    if (!m) return;
+    used.add(m[1] ? Number(m[1]) : 1);
+  };
+  for (const tab of tabs) {
+    if (tab.kind === "terminal") mark(tab.label);
+  }
+  for (const label of extraLabels) mark(label);
+  let n = 1;
+  while (used.has(n)) n += 1;
+  return n === 1 ? "bash" : `bash ${n}`;
+}
 
 /** 作用域的序号表：同一份里终端 / 文件标签各往后编号，互不撞 id。 */
 interface ScopeSeq {
@@ -292,13 +317,14 @@ export function RightSidebarDock({ open, covered, cwd, onClose }: DockProps) {
  * 右侧栏：顶部一排标签页（文件 / Git / 每个终端各一个），桌面停靠、移动端全屏抽屉。
  *
  * 参照 DSH：没有「启动页 + 返回」那种切换，标签本身就是入口与关闭按钮，`+` 回到开始页。
- * **标签切走不卸载**：终端里挂着 PTY，卸载等于杀 shell；关掉标签才结束进程。
+ * **标签切走 / 关闭标签都只隐藏**：终端进程挂在服务端，关闭标签只是解除 WS 附着；
+ * 要结束进程在开始页的「终端会话」里显式结束（或重启终端）。
  *
  * 桌面还有两件事（同样对齐 DSH）：
  *   - **全屏**：整块侧栏铺满视口（对话区留在下面不卸载），再点一次恢复停靠宽度；
  *   - **分栏**：左右两栏各自一排标签，可以同时看「文件 + Git」或「文件 + 终端」。
  *     所有标签面板始终挂在同一层里、只改定位与可见性，所以把标签在栏之间移动
- *     **不会重挂组件**——否则终端会连同 PTY 一起被杀掉（关掉标签才该结束 shell）。
+ *     **不会重挂组件**——否则终端会断线重连、画面闪断（服务端进程不受影响）。
  */
 export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   const t = useT();
@@ -313,6 +339,8 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   const consumeOpenEditDiff = useSidebarStore((s) => s.consumeOpenEditDiff);
   const openTimelineRequest = useSidebarStore((s) => s.openTimelineRequest);
   const consumeOpenTimeline = useSidebarStore((s) => s.consumeOpenTimeline);
+  const openTerminalRequests = useSidebarStore((s) => s.openTerminalRequests);
+  const consumeOpenTerminal = useSidebarStore((s) => s.consumeOpenTerminal);
   const clearSubagentView = useAppStore((s) => s.clearSubagentView);
   // 存的是用户偏好；实际宽度每次都按当前视口收敛，窗口缩小后立刻跟着变窄。
   const [preferredWidth, setPreferredWidth] = useState(readWidth);
@@ -338,11 +366,19 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   // 切回去连 scrollback 与跑着的命令都还在。同时它也是刷新后的存档单位。
   const [surfaces, setSurfaces] = useState<Record<string, Surface>>({});
   const activeSession = useAppStore((s) => s.activeId);
+  const showToast = useAppStore((s) => s.showToast);
   const timelineEnabled = useAppStore((s) => Boolean(s.settings?.timeline_active));
   const settingsLoaded = useAppStore((s) => s.settings !== null);
+  // 开始页「终端会话」：关闭标签只隐藏（进程仍在服务端），用紧凑的下拉入口重新进入 / 显式结束。
+  const [terminalRoster, setTerminalRoster] = useState<TerminalInfo[]>([]);
+  const [terminalMenuAnchor, setTerminalMenuAnchor] = useState<HTMLElement | null>(null);
+  // 刚隐藏、服务端列表还没刷回来的标签名：避免在这几百毫秒窗口里新建终端撞出同名标签。
+  const [closingTermLabels, setClosingTermLabels] = useState<string[]>([]);
+  const [rosterTick, setRosterTick] = useState(0);
   /** 当前显示的是哪一份（对话 id；新对话页按工作区分桶）。空串 = 还没有工作区。 */
   const scope = cwd ? rightTabsScope(cwd, activeSession ?? null) : "";
   const current = scope ? surfaces[scope] : undefined;
+  const surfaceReady = Boolean(current);
   const tabs = current?.tabs ?? NO_TABS;
   const activeA = current?.activeA ?? "";
   const activeB = current?.activeB ?? "";
@@ -897,8 +933,16 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
       seq.term += 1;
       const n = seq.term;
       const id = `term-${n}`;
-      // 第一个叫 bash，之后编号；序号单调递增，关掉中间那个也不会重排。
-      const tab: Tab = { id, kind: "terminal", label: n === 1 ? "bash" : `bash ${n}`, pane: target };
+      // 内部 id 单调递增；显示编号复用已关闭标签留下的最小空位（同时避开隐藏终端保留的名字）。
+      const tab: Tab = {
+        id,
+        kind: "terminal",
+        label: nextTerminalLabel(tabs, [
+          ...terminalRoster.map((info) => info.title ?? ""),
+          ...closingTermLabels,
+        ]),
+        pane: target,
+      };
       patchSurface((surface) => ({
         ...surface,
         tabs: [...surface.tabs, tab],
@@ -1182,6 +1226,62 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openTimelineRequest, timelineEnabled, scope]);
 
+  /** 模型 terminal_open 打开的 agent 终端：在当前对话的右侧栏自动开标签页。 */
+  useEffect(() => {
+    if (!scope || !activeSession || !surfaceReady) return;
+    const pending = openTerminalRequests.filter((req) => req.sessionId === activeSession);
+    const opened = new Set<string>();
+    for (const req of pending) {
+      if (opened.has(req.terminalId)) {
+        consumeOpenTerminal(req.seq);
+        continue;
+      }
+      if (openBoundTerminalTab(req.terminalId, req.title)) {
+        opened.add(req.terminalId);
+        consumeOpenTerminal(req.seq);
+      } else {
+        // 标签数到顶时把请求消费掉并在开始页的「终端会话」里保留入口；否则请求会一直
+        // 挂在队列里，之后每次开关侧栏都重新弹一次。
+        consumeOpenTerminal(req.seq);
+        showToast(t(`最多同时打开 ${MAX_TERMINALS} 个终端标签，请先关闭不用的标签`, `At most ${MAX_TERMINALS} terminal tabs can be open`));
+      }
+    }
+    // openBoundTerminalTab 只读当前渲染的面并 setState；请求按 seq 消费去重。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openTerminalRequests, scope, activeSession, surfaceReady]);
+
+  useEffect(() => {
+    setTerminalRoster([]);
+    setClosingTermLabels([]);
+  }, [scope]);
+
+  /** 开始页显示期间轮询服务端保留的终端：关闭标签只隐藏，这里提供重新进入 / 显式结束的入口。 */
+  useEffect(() => {
+    if (!visible || !scope || !surfaceReady) return;
+    const onStartPage = activeOf("a") === "" || (splitActive && activeOf("b") === "");
+    if (!onStartPage) return;
+    let cancelled = false;
+    const load = async () => {
+      try {
+        const list = await listTerminals(activeSession ? { conversation: activeSession } : { cwd });
+        if (cancelled) return;
+        const items = Array.isArray(list) ? list : [];
+        setTerminalRoster(activeSession ? items : items.filter((info) => !info.conversation));
+        setClosingTermLabels([]);
+      } catch {
+        if (!cancelled) setTerminalRoster([]);
+      }
+    };
+    void load();
+    const timer = window.setInterval(() => void load(), 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+    // activeOf 由 activeA/activeB/tabs/splitActive 现算；这些值已进依赖。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, scope, surfaceReady, activeSession, cwd, activeA, activeB, splitActive, tabs, rosterTick]);
+
   /** 关闭时间线开关后，把已经存下来的时间线标签从所有右栏面里摘掉。 */
   useEffect(() => {
     if (!settingsLoaded || timelineEnabled) return;
@@ -1226,24 +1326,34 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     setFocused(target);
   };
 
+  /** 从一份面里摘掉指定标签，并按原规则给每栏找相邻 fallback；供关闭 / 结束终端共用。 */
+  const removeTabsFromSurface = (surface: Surface, ids: Set<string>): Surface => {
+    let next = surface.tabs;
+    let activeA = surface.activeA;
+    let activeB = surface.activeB;
+    for (const id of ids) {
+      const hit = next.find((tab) => tab.id === id);
+      if (!hit) continue;
+      const pane = paneOf(hit);
+      const siblings = next.filter((tab) => paneOf(tab) === pane);
+      const at = siblings.findIndex((tab) => tab.id === id);
+      next = next.filter((tab) => tab.id !== id);
+      const remaining = next.filter((tab) => paneOf(tab) === pane);
+      const fallback = remaining[Math.min(Math.max(at, 0), remaining.length - 1)]?.id ?? "";
+      if (pane === "a" && activeA === id) activeA = fallback;
+      if (pane === "b" && activeB === id) activeB = fallback;
+    }
+    if (next === surface.tabs) return surface;
+    return { ...surface, tabs: next, activeA, activeB };
+  };
+
+  /** 关闭标签只隐藏（解除 WS 附着），服务端终端进程继续运行；要结束进程走开始页的「终端会话」。 */
   const closeTab = (id: string) => {
     const closing = scope ? surfaces[scope]?.tabs.find((tab) => tab.id === id) : undefined;
     if (closing?.kind === "terminal" && closing.terminalId) {
-      // 关闭标签页 = 显式结束服务端终端（断开 WS 只是解除附着）。
-      void deleteTerminal(closing.terminalId).catch(() => {});
+      setClosingTermLabels((prev) => (prev.includes(closing.label) ? prev : [...prev, closing.label]));
     }
-    patchSurface((surface) => {
-      const hit = surface.tabs.find((tab) => tab.id === id);
-      if (!hit) return surface;
-      const pane = paneOf(hit);
-      const siblings = surface.tabs.filter((tab) => paneOf(tab) === pane);
-      const at = siblings.findIndex((tab) => tab.id === id);
-      const next = surface.tabs.filter((tab) => tab.id !== id);
-      const remaining = next.filter((tab) => paneOf(tab) === pane);
-      const fallback = remaining[Math.min(Math.max(at, 0), remaining.length - 1)]?.id ?? "";
-      const key = pane === "a" ? "activeA" : "activeB";
-      return { ...surface, tabs: next, [key]: surface[key] === id ? fallback : surface[key] };
-    });
+    patchSurface((surface) => removeTabsFromSurface(surface, new Set([id])));
   };
 
   /* ── 标签重排（拖动换顺序）────────────────────────────────────────────────
@@ -1536,6 +1646,103 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     setFocused("b");
   };
 
+  /** 为一个已有服务端终端开绑定 terminalId 的标签页（已存在则选中；不新建进程）。 */
+  const openBoundTerminalTab = (terminalId: string, title?: string): boolean => {
+    if (!scope || !current) return false;
+    const existing = current.tabs.find((tab) => tab.kind === "terminal" && tab.terminalId === terminalId);
+    if (existing) {
+      const pane = splitActive ? existing.pane : "a";
+      setActiveFor(pane, existing.id);
+      return true;
+    }
+    if (current.tabs.filter((tab) => tab.kind === "terminal").length >= MAX_TERMINALS) return false;
+    const target: PaneId = splitActive ? focused : "a";
+    const seq = seqOf();
+    seq.term += 1;
+    const id = `term-${seq.term}`;
+    const clean = title?.trim();
+    const label = (
+      clean
+        ? clean
+        : nextTerminalLabel(current.tabs, [
+            ...terminalRoster.map((info) => info.title ?? ""),
+            ...closingTermLabels,
+          ])
+    ).slice(0, 40);
+    const tab: Tab = { id, kind: "terminal", label, pane: target, terminalId };
+    patchSurface((surface) => ({
+      ...surface,
+      tabs: [...surface.tabs, tab],
+      [target === "a" ? "activeA" : "activeB"]: id,
+    }));
+    setFocused(target);
+    return true;
+  };
+
+  /** 开始页「终端会话」菜单里的展示名：必须与标签上的名字一致；只有老数据缺标题时才兜底。 */
+  const terminalRosterLabel = (info: TerminalInfo): string => {
+    const title = info.title?.trim();
+    if (title) return title;
+    const shellName = info.shell ? info.shell.split("/").pop() || info.shell : "";
+    if (info.origin === "agent") {
+      const suffix = info.id.replace(/^t-/, "").slice(-4);
+      return `${shellName || t("终端", "Terminal")} · ${suffix}`;
+    }
+    return shellName || t("终端", "Terminal");
+  };
+
+  const openRosterTerminal = (info: TerminalInfo) => {
+    const title = info.title?.trim();
+    if (!openBoundTerminalTab(info.id, title || undefined)) {
+      showToast(t(`最多同时打开 ${MAX_TERMINALS} 个终端标签，请先关闭不用的标签`, `At most ${MAX_TERMINALS} terminal tabs can be open`));
+    }
+  };
+
+  /** 显式结束服务端终端进程（菜单行内已二次确认；释放槽位并移除绑定标签）。 */
+  const endRosterTerminal = async (info: TerminalInfo) => {
+    try {
+      await deleteTerminal(info.id);
+    } catch (error) {
+      showToast(errText(error));
+      // 可能已经在别处被回收 / 结束：刷新列表让陈旧条目掉出去。
+      setRosterTick((n) => n + 1);
+      return;
+    }
+    setTerminalMenuAnchor(null);
+    patchSurface((surface) => {
+      const bound = new Set(
+        surface.tabs.filter((tab) => tab.kind === "terminal" && tab.terminalId === info.id).map((tab) => tab.id),
+      );
+      return bound.size > 0 ? removeTabsFromSurface(surface, bound) : surface;
+    });
+    setRosterTick((n) => n + 1);
+  };
+
+  const terminalRosterHint = (info: TerminalInfo): string => {
+    const parts: string[] = [];
+    if (info.origin === "agent") parts.push(info.control === "user" ? t("你控制", "You") : "Agent");
+    if (info.sandbox_mode) parts.push(t("沙箱", "Sandbox"));
+    if (info.state !== "running") parts.push(t("已退出", "Exited"));
+    return parts.join(" · ");
+  };
+
+  const terminalMenuItems: MenuItem[] = terminalRoster.map((info) => {
+    const label = terminalRosterLabel(info);
+    return {
+      id: info.id,
+      icon: <IconTerminal size={13} className="shrink-0 text-brand" />,
+      label,
+      hint: terminalRosterHint(info) || undefined,
+      trailing: {
+        label: t(`结束终端 ${label}`, `End terminal ${label}`),
+        icon: <IconClose size={12} />,
+        confirmLabel: t("确认结束", "Confirm"),
+        onSelect: () => void endRosterTerminal(info),
+      },
+      onSelect: () => openRosterTerminal(info),
+    };
+  });
+
   /**
    * 两栏并回一栏（点「并回左栏」、窗口变窄或面板被拖窄）。
    *
@@ -1691,7 +1898,11 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
                   onClick={() => closeTab(tab.id)}
                   className="mr-1 rounded p-0.5 text-faint hover:bg-black/5 hover:text-danger pointer-coarse:p-1.5"
                   aria-label={t(`关闭 ${tab.label}`, `Close ${tab.label}`)}
-                  title={t("关闭该标签", "Close this tab")}
+                  title={
+                    tab.kind === "terminal"
+                      ? t("隐藏终端标签（进程继续运行）", "Hide terminal tab (process keeps running)")
+                      : t("关闭该标签", "Close this tab")
+                  }
                 >
                   <IconClose size={11} className="pointer-coarse:h-[14px] pointer-coarse:w-[14px]" />
                 </button>
@@ -1800,6 +2011,28 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
         className={`@container dsh-scroll z-10 flex flex-col justify-center overflow-y-auto bg-canvas px-3 py-6 ${box}`}
         style={boxStyle}
       >
+        {terminalRoster.length > 0 && (
+          <div className="mb-2 flex justify-center">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={terminalMenuAnchor !== null}
+              title={t("查看服务端保留的终端", "View retained terminal sessions")}
+              onClick={(event) => {
+                const anchor = event.currentTarget;
+                setTerminalMenuAnchor((prev) => toggleAnchor(prev, anchor));
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full border border-line bg-canvas px-2.5 py-1 text-[11.5px] font-medium text-ink-2 transition hover:border-line-strong hover:text-ink pointer-coarse:px-3 pointer-coarse:py-1.5 pointer-coarse:text-[12.5px]"
+            >
+              <IconTerminal size={13} className="shrink-0 text-brand" />
+              <span>{t(`终端会话 ${terminalRoster.length}`, `Terminal sessions ${terminalRoster.length}`)}</span>
+              <IconChevronDown
+                size={12}
+                className={`shrink-0 transition-transform ${terminalMenuAnchor !== null ? "rotate-180" : ""}`}
+              />
+            </button>
+          </div>
+        )}
         <div className="grid grid-cols-1 gap-2 @min-[21rem]:grid-cols-2">
           {startCards.map((card) => {
             const Icon = card.icon;
@@ -1897,8 +2130,9 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
         ) : (
           // 开始页与标签页是**同一层**里的两块：某一栏的 active 为空串就是它的开始页。
           //
-          // 标签面板不能因为回开始页就卸载：终端里挂着 PTY，卸载等于杀 shell
-          // （与「标签切走只隐藏」同一条理由）。所以这里只把开始页盖在上面。
+          // 标签面板不能因为回开始页就卸载：终端会断开 WS 附着并清空本地画面，
+          // 重挂虽然能按 terminalId 重连，但会闪断、丢焦点（与「标签切走只隐藏」同一条理由）。
+          // 所以这里只把开始页盖在上面。
           <div ref={bodyRef} className="relative min-h-0 flex-1" style={style}>
             {splitActive && (
               <>
@@ -1923,7 +2157,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
                 />
               </>
             )}
-            {/* 标签切走、甚至整条侧栏收起都只隐藏：终端里挂着 PTY，卸载等于杀 shell。
+            {/* 标签切走、甚至整条侧栏收起都只隐藏：卸载会断开 WS 附着、清空画面；服务端进程仍在，但重连会闪断。
                 「激活」再与侧栏可见性相与——重新打开时要让它补一次 fit，收着的时候也别
                 让面板以为自己正被看着（Git 的订阅就是这个口径）。
                 位置按栏算（`--split`），**元素本身不搬家**：跨栏移动标签不会重挂终端。
@@ -2021,6 +2255,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
                               cwd={surface.cwd}
                               active={on}
                               terminalId={tab.terminalId}
+                              title={tab.label}
                               conversationId={key.startsWith("s:") ? key.slice(2) : undefined}
                               onTerminalId={(id) => setTabTerminalId(key, tab.id, id)}
                             />
@@ -2037,6 +2272,14 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
           </div>
         )}
       </aside>
+      <Menu
+        open={terminalMenuAnchor !== null && terminalRoster.length > 0}
+        anchor={terminalMenuAnchor}
+        items={terminalMenuItems}
+        onClose={() => setTerminalMenuAnchor(null)}
+        width={280}
+        align="start"
+      />
     </>
   );
 }

@@ -300,9 +300,9 @@ type Manager struct {
 	resolve func() (string, error)
 	store   *settings.Store
 	emit    func(sessionID string, ev session.Event)
-	// toolRules 返回「本会话该预先允许 / 禁用的工具」，由装配层按内置搜索的状态接上
-	// （见 SetToolRules）。为 nil 表示不加任何规则。
-	toolRules func() (allow, deny []string)
+	// toolRules 返回「本会话该预先允许 / 禁用的工具」，由装配层按内置服务状态与
+	// 本会话的权限档位现算（见 SetToolRules）。为 nil 表示不加任何规则。
+	toolRules func(permissionMode string) (allow, deny []string)
 	// watched 回答「这条会话此刻有没有页面连着」，由装配层按 hub 订阅接上
 	// （见 SetWatcher）。为 nil 按「没人看」处理。
 	watched func(id string) bool
@@ -406,9 +406,9 @@ const mcpTodoWriteTool = "mcp__ccweb__todo_write"
 //  3. ccweb MCP 不在（被用户停用 / 注册失败）：回退旧行为，放行 CLI 内置任务工具。
 //
 // 返回的切片都是新分配的，不改写 rules() 交回来的底层数组。
-func sessionToolRules(rules func() (allow, deny []string)) (allow, deny []string, mcpTodo bool) {
+func sessionToolRules(rules func(permissionMode string) (allow, deny []string), permissionMode string) (allow, deny []string, mcpTodo bool) {
 	if rules != nil {
-		allow, deny = rules()
+		allow, deny = rules(permissionMode)
 	}
 	blocked := taskToolsBlocked(deny)
 	outAllow := make([]string, 0, len(allow)+len(taskToolNames))
@@ -446,7 +446,7 @@ func taskToolsBlocked(deny []string) bool {
 // 规则只在会话启动时生效（--allowedTools / --disallowedTools 是命令行参数），
 // 所以它在装配层按「内置搜索已启用且已注册」现算，而不在这里缓存。
 // 只在装配阶段调用一次，之后不再改动（否则与 create 里的读取构成竞争）。
-func (m *Manager) SetToolRules(fn func() (allow, deny []string)) {
+func (m *Manager) SetToolRules(fn func(permissionMode string) (allow, deny []string)) {
 	m.toolRules = fn
 }
 
@@ -1047,7 +1047,7 @@ func (m *Manager) createWith(abs, sessionID, resumeID string, ref ModelRef, perm
 	if err != nil {
 		return Info{}, fmt.Errorf("manager: %w；请在「设置 → 部署」里安装 claude", err)
 	}
-	allowTools, denyTools, mcpTodoWrite := sessionToolRules(m.toolRules)
+	allowTools, denyTools, mcpTodoWrite := sessionToolRules(m.toolRules, permissionMode)
 	// 极简 / 聊天模式都建立在 `--bare` 上：老版本不认识这个参数会直接起不来，那比
 	// 「退回标准模式」糟得多。探测不通过就按标准模式起（界面上的 Info.Mode 也会
 	// 如实报 standard，见下面写 meta 那一段）。

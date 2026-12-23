@@ -786,6 +786,13 @@ type Settings struct {
 	// （已运行的会话需重启进程）。
 	TimelineEnabled bool `json:"timeline_enabled,omitempty"`
 
+	// TerminalEnabled 是持久终端的开关（默认关闭）。
+	//
+	// 开启后注册 `ccweb-terminal` MCP 服务，模型可用 terminal_* 工具操作右侧栏
+	// 可见的持久终端；终端在沙箱内免审批，沙箱外逐次审批。MCP 注册与工具规则
+	// 都是会话启动参数，只对新建会话生效（已运行会话需重启进程）。
+	TerminalEnabled bool `json:"terminal_enabled,omitempty"`
+
 	// IdleMinutes 是空闲会话的回收阈值（分钟），0 表示用默认值。
 	// 由 manager 的回收循环现读，改完立刻对下一次扫描生效。
 	IdleMinutes int `json:"idle_minutes"`
@@ -914,6 +921,10 @@ type Public struct {
 
 	// TimelineEnabled 是时间线的开关（默认关闭）。
 	TimelineEnabled bool `json:"timeline_enabled"`
+	// TerminalEnabled 是持久终端的开关（默认关闭）。
+	TerminalEnabled bool `json:"terminal_enabled"`
+	// TerminalActive 是**实际生效**的持久终端状态：设置开启且内置 MCP 服务未被停用。
+	TerminalActive bool `json:"terminal_active"`
 	// TimelineActive 是**实际生效**的时间线状态：设置开启且内置 MCP 服务没有被
 	// 用户在 MCP 页停用时为真。由网关在返回设置视图时现算；settings 包本身
 	// 不认识 MCP 配置。
@@ -1021,7 +1032,9 @@ type Patch struct {
 	// UsageStatsEnabled 是用量统计开关；nil = 不改。
 	UsageStatsEnabled *bool `json:"usage_stats_enabled"`
 	// TimelineEnabled 是时间线开关；nil = 不改（定时报告随它一起启用）。
-	TimelineEnabled       *bool `json:"timeline_enabled"`
+	TimelineEnabled *bool `json:"timeline_enabled"`
+	// TerminalEnabled 是持久终端开关；nil = 不改。
+	TerminalEnabled       *bool `json:"terminal_enabled"`
 	IdleMinutes           *int  `json:"idle_minutes"`
 	MaxSessions           *int  `json:"max_sessions"`
 	SubagentMaxConcurrent *int  `json:"subagent_max_concurrent"`
@@ -1737,6 +1750,7 @@ func (s *Store) Public() Public {
 		NpmMirror:                  cur.NpmMirrorValue(),
 		UsageStatsEnabled:          cur.UsageStatsEnabled,
 		TimelineEnabled:            cur.TimelineEnabled,
+		TerminalEnabled:            cur.TerminalEnabled,
 		IdleMinutes:                cur.IdleMinutes,
 		MaxSessions:                cur.MaxSessions,
 		SubagentMaxConcurrent:      cur.SubagentMaxConcurrent,
@@ -1954,6 +1968,9 @@ func (s *Store) Apply(p Patch) (Public, error) {
 	}
 	if p.TimelineEnabled != nil {
 		next.TimelineEnabled = *p.TimelineEnabled
+	}
+	if p.TerminalEnabled != nil {
+		next.TerminalEnabled = *p.TerminalEnabled
 	}
 	if p.IdleMinutes != nil {
 		if !ValidIdleMinutes(*p.IdleMinutes) {

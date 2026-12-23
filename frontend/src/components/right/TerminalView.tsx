@@ -10,7 +10,8 @@ import { applyOneShotModifiers, NO_MODIFIERS, type KeyModifier, type KeyModifier
 import { attachTerminalTouchScroll } from "../../lib/terminalTouch";
 import { useTouchLayout } from "../../lib/touchLayout";
 import { useAppStore } from "../../store/useAppStore";
-import { deleteTerminal, TerminalConnection, updateTerminalConversation, type TerminalPhase } from "../../transport/terminal";
+import { deleteTerminal, handBackTerminal, TerminalConnection, updateTerminalConversation, type TerminalPhase } from "../../transport/terminal";
+import { askConfirm } from "../common/SystemDialogs";
 import { IconClear, IconPaste, IconRetry } from "../common/Icons";
 import TerminalKeybar from "./TerminalKeybar";
 
@@ -20,6 +21,8 @@ interface Props {
   active: boolean;
   /** 服务端终端 id；刷新恢复标签时按它附着，缺省则新建。 */
   terminalId?: string;
+  /** 标签上的显示名；新建终端时作为服务端 Title（关闭标签后的菜单据此识别同一终端）。 */
+  title?: string;
   /** 终端所属对话 id（新对话页草稿态为空）。 */
   conversationId?: string;
   /** 新终端创建成功后回调，供右侧栏把 id 写回标签存档。 */
@@ -27,6 +30,11 @@ interface Props {
 }
 
 const FONT_SIZE = 12.5;
+
+/** 人的输入与终端协议应答共用 xterm 的 onData：只有真实手势后短窗口内的数据算 typed。 */
+const TYPED_INPUT_WINDOW_MS = 250;
+const INPUT_GESTURES = ["keydown", "beforeinput", "paste", "compositionend", "drop", "mousedown", "touchstart"] as const;
+const FOCUS_REPORTS = new Set(["\x1b[I", "\x1b[O"]);
 /**
  * 字体栈：拉丁等宽在前，**中文/CJK 兜底在后**。
  *
@@ -80,16 +88,17 @@ function currentTheme(): ITheme {
 /**
  * 单个终端视图：一条 WS 附着到一个服务端持有的终端。
  *
- * 多开由右侧栏的标签负责——每个终端就是顶部一个独立标签，切标签只是隐藏，
- * 不结束进程；组件卸载只断开附着（按 terminalId 可重连），关闭标签页才由
- * 右侧栏显式 DELETE 结束服务端终端。
+ * 多开由右侧栏的标签负责——每个终端就是顶部一个独立标签，切标签、关闭标签都只隐藏、
+ * 不结束进程；组件卸载只断开附着（按 terminalId 可重连），要结束进程在开始页的
+ * 「终端会话」菜单里显式结束服务端终端。
  */
-export default function TerminalView({ cwd, active, terminalId, conversationId, onTerminalId }: Props) {
+export default function TerminalView({ cwd, active, terminalId, title, conversationId, onTerminalId }: Props) {
   return (
     <TerminalSession
       cwd={cwd}
       active={active}
       terminalId={terminalId}
+      title={title}
       conversationId={conversationId}
       onTerminalId={onTerminalId}
     />
@@ -100,12 +109,14 @@ function TerminalSession({
   cwd,
   active,
   terminalId,
+  title,
   conversationId,
   onTerminalId,
 }: {
   cwd: string;
   active: boolean;
   terminalId?: string;
+  title?: string;
   conversationId?: string;
   onTerminalId?: (id: string) => void;
 }) {
@@ -118,6 +129,13 @@ function TerminalSession({
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [shell, setShell] = useState("");
   const [writable, setWritable] = useState(false);
+  const [terminalMeta, setTerminalMeta] = useState<{
+    origin?: string;
+    control?: string;
+    sandboxMode?: string;
+    agentReleased?: boolean;
+  }>({});
+  const gestureAtRef = useRef(Number.NEGATIVE_INFINITY);
   // 触屏辅助键栏（见 TerminalKeybar 顶部）。用 ref 镜像状态：`term.onData` 的回调
   // 建在下面那条 effect 里，闭包拿不到最新的 state。
   const touch = useTouchLayout();
@@ -154,6 +172,8 @@ function TerminalSession({
   const sendKey = useCallback((sequence: string) => {
     const term = termRef.current;
     if (!term) return;
+    // 辅助键栏在终端容器之外：这里显式记一下手势，让 onData 把按键标成人的输入。
+    gestureAtRef.current = performance.now();
     term.input(sequence);
     term.focus();
   }, []);
@@ -177,6 +197,31 @@ function TerminalSession({
     connectionRef.current?.takeover();
   }, []);
 
+  /** 把已接管的 agent 终端交还给 Agent；前台不是 shell 时先确认。 */
+  const handBack = useCallback(async () => {
+    const id = connectionRef.current?.getTerminalId?.();
+    if (!id) return;
+    try {
+      let outcome = await handBackTerminal(id, false);
+      if (outcome === "needs-confirmation") {
+        const ok = await askConfirm({
+          title: t("把终端交还给 Agent？", "Hand this terminal back to the agent?"),
+          message: t(
+            "终端里可能有程序正在运行。交还后，Agent 的输入会直接发给它。",
+            "A program may be running in this terminal. After you hand it back, the agent's input goes straight to that program.",
+          ),
+        });
+        if (!ok) return;
+        outcome = await handBackTerminal(id, true);
+      }
+      if (outcome === "unavailable") {
+        showToast(t("这个终端当前无法交还", "This terminal cannot be handed back right now"));
+      }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : String(error));
+    }
+  }, [showToast, t]);
+
   /**
    * 粘贴：读系统剪贴板 → `term.paste()`。
    *
@@ -196,7 +241,10 @@ function TerminalSession({
     } catch {
       text = null;
     }
-    if (text) term.paste(text);
+    if (text) {
+      gestureAtRef.current = performance.now();
+      term.paste(text);
+    }
     else if (text === null) {
       // 读不到就得说出口，并把焦点还给终端——系统键盘的「粘贴」只在终端有焦点时可用。
       // 剪贴板确实是空的（`""`）不弹提示，那不是失败。
@@ -279,6 +327,14 @@ function TerminalSession({
           if (typeof detail.exitCode === "number") setExitCode(detail.exitCode);
           if (detail.shell) setShell(detail.shell);
           if (detail.writable !== undefined) setWritable(detail.writable);
+          if (detail.origin !== undefined) {
+            setTerminalMeta({
+              origin: detail.origin,
+              control: detail.control,
+              sandboxMode: detail.sandboxMode,
+              agentReleased: detail.agentReleased,
+            });
+          }
           if (detail.phase === "open") {
             // 附着/重连成功后按当前容器重新 fit（尺寸变化会经 term.onResize 上报）。
             applyFit();
@@ -287,6 +343,7 @@ function TerminalSession({
       },
       {
         terminalId: terminalIdRef.current,
+        title,
         conversationId: createdConversation,
         onTerminalId: (id) => {
           terminalIdRef.current = id;
@@ -315,6 +372,16 @@ function TerminalSession({
       return sentRing.slice(Math.max(0, mark - base)).join("");
     };
 
+    const markGesture = (): void => {
+      gestureAtRef.current = performance.now();
+    };
+    for (const type of INPUT_GESTURES) host.addEventListener(type, markGesture, { capture: true, passive: true });
+    // 触摸滚动发出的方向键（备用屏）是程序合成的，不是人的键入；手指一旦拖动就撤销手势标记。
+    const clearGesture = (): void => {
+      gestureAtRef.current = Number.NEGATIVE_INFINITY;
+    };
+    host.addEventListener("touchmove", clearGesture, { capture: true, passive: true });
+
     const inputSub = term.onData((data) => {
       const sealed = applyOneShotModifiers(data, modifiersRef.current);
       if (sealed.consumed) {
@@ -325,7 +392,10 @@ function TerminalSession({
         setModifiers(next);
       }
       recordSent(sealed.data);
-      connection.sendInput(sealed.data);
+      const typed =
+        performance.now() - gestureAtRef.current < TYPED_INPUT_WINDOW_MS && !FOCUS_REPORTS.has(sealed.data);
+      if (typed) connection.sendInput(sealed.data, true);
+      else connection.sendInput(sealed.data);
     });
     const resizeSub = term.onResize(({ cols, rows }) => connection.resize(cols, rows));
 
@@ -335,7 +405,7 @@ function TerminalSession({
     const textarea = host.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea");
     const detachIme = textarea
       ? attachTerminalIme(textarea, {
-          send: (text) => connection.sendInput(text),
+          send: (text) => connection.sendInput(text, true),
           mark: () => sentTotal,
           sentSince,
         })
@@ -363,6 +433,8 @@ function TerminalSession({
       observer.disconnect();
       themeObserver.disconnect();
       detachTouchScroll();
+      for (const type of INPUT_GESTURES) host.removeEventListener(type, markGesture, { capture: true });
+      host.removeEventListener("touchmove", clearGesture, { capture: true });
       detachIme();
       detachImeGuard();
       inputSub.dispose();
@@ -410,6 +482,7 @@ function TerminalSession({
     setMessage("");
     setExitCode(null);
     setWritable(false);
+    setTerminalMeta({});
     // 重开的是一个新 shell：挂着的修饰键不能带过去（上档锁定也一样）。
     modifiersRef.current = NO_MODIFIERS;
     setModifiers(NO_MODIFIERS);
@@ -434,6 +507,11 @@ function TerminalSession({
                   ? t("当前平台不支持终端", "Terminal unsupported")
                   : t("终端错误", "Terminal error");
   const restartLabel = phase === "missing" ? t("新建终端", "New terminal") : t("重启该终端", "Restart this terminal");
+  const handbackable =
+    phase === "open" &&
+    terminalMeta.origin === "agent" &&
+    terminalMeta.control === "user" &&
+    terminalMeta.agentReleased !== true;
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="relative min-h-0 flex-1 bg-canvas">
@@ -449,6 +527,15 @@ function TerminalSession({
               {t("接管输入", "Take control")}
             </button>
           </div>
+        )}
+        {handbackable && (
+          <button
+            type="button"
+            onClick={() => void handBack()}
+            className="absolute right-2 top-2 z-10 rounded-full border border-line bg-canvas/95 px-2.5 py-1 text-[11px] font-medium text-ink shadow-soft hover:bg-black/5 pointer-coarse:px-3 pointer-coarse:py-1.5 pointer-coarse:text-[12px]"
+          >
+            {t("交还给 Agent", "Hand back to agent")}
+          </button>
         )}
         {dead && (
           <div className="absolute inset-0 flex items-center justify-center bg-canvas/80 px-5 backdrop-blur-[1px]">
@@ -480,6 +567,23 @@ function TerminalSession({
         <div className="flex items-center gap-1.5">
           <span className="shrink-0">{statusText}</span>
           {shell && <span className="min-w-0 truncate font-mono" title={shell}>{shell.split("/").pop()}</span>}
+          {terminalMeta.origin === "agent" && terminalMeta.control === "agent" && (
+            <span className="shrink-0 rounded-full bg-ink/5 px-1.5 py-0.5 text-[9.5px] font-medium text-ink pointer-coarse:text-[10.5px]">
+              {t("Agent", "Agent")}
+            </span>
+          )}
+          {terminalMeta.sandboxMode && (
+            <span
+              title={
+                terminalMeta.sandboxMode === "read-only"
+                  ? t("命令在 Agent 的只读沙箱里运行，包括你在这里输入的命令。", "Commands run in the agent's read-only sandbox, including commands you type here.")
+                  : t("命令在 Agent 的工作区沙箱里运行，包括你在这里输入的命令。", "Commands run in the agent's workspace sandbox, including commands you type here.")
+              }
+              className="shrink-0 rounded-full bg-amber-500/10 px-1.5 py-0.5 text-[9.5px] font-medium text-amber-700 pointer-coarse:text-[10.5px]"
+            >
+              {t("沙箱", "Sandbox")}
+            </span>
+          )}
           <div className="ml-auto flex shrink-0 items-center gap-0.5">
             <button
               type="button"

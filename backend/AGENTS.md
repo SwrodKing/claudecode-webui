@@ -491,6 +491,19 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   同一个数——后者是「多设备加起来」的池子，别把两边改成同一个常量。
   终端的 HTTP/WS 操作都要过 `s.authed` / token 校验，并按终端记录的 `cwd` 复核授权；对话删除 /
   归档会关闭归属该对话的终端，`/clear` 换 id 时同步迁移归属（`NoteSessionReplaced`）。
+- **持久终端 Agent 工具**（`terminal_agent.go` + `cmd/ccweb/mcpterminal.go`）：设置
+  `terminal_enabled`（默认关闭）由 `EnsureTerminalMCP` 注册用户级 `ccweb-terminal`；MCP
+  子命令只做 stdio 代理，经本机 unix socket 调 `/api/internal/terminals/*`（只接受 unix
+  通道）。`Manager.SetToolRules` 的回调带 `permissionMode`：只有 `workspaceEdit`/`readOnly`
+  + 沙箱开 + bwrap 可用才预放行 `terminal_*`（`TerminalToolsPreAllowed`），其余走
+  `can_use_tool`（`dontAsk` 下 fail-closed）。Agent 终端启动时按**存活会话启动时的权限档**
+  用 bwrap 包装（`workspace-write` 绑定工作目录、`/tmp`、`/dev/shm`；`read-only` 全只读；
+  沙箱开关关闭或 bwrap 不可用时拒绝创建，绝不退回无沙箱启动），环境用
+  `terminal.AgentEnv` 剔除凭据/CCWEB/TRIM_API_TOKEN 变量。`typed` 输入把 `control` 交给用户，
+  `terminal_send` 随之拒绝、`terminal_close` 只释放归属，`read` 仍可用；`handback` 在前台不是 shell 时需要确认。
+  bwrap 包装终端的空闲回收要忽略常驻的包装链与基础 shell，否则永远不会回收。
+  终端的 `Title` 是显示名（用户终端由前端传入标签名，agent 终端取工具 `name`，缺省 `shell · 短id`），
+  关闭标签后菜单靠它识别同一终端。
 
 ## 6. 网关规则（`internal/gateway`）
 

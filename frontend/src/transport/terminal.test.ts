@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { TerminalConnection, type TerminalStatusDetail } from "./terminal";
+import { handBackTerminal, listTerminals, TerminalConnection, type TerminalStatusDetail } from "./terminal";
 
 /** 记录所有 onStatus 回调与屏幕重置次数。 */
 function recorder() {
@@ -120,6 +120,7 @@ describe("TerminalConnection", () => {
     const ids: string[] = [];
     const conn = new TerminalConnection("/w", 80, 24, "tok", rec, {
       conversationId: "conv-1",
+      title: "bash 2",
       onTerminalId: (id) => ids.push(id),
     });
     conn.connect();
@@ -127,9 +128,13 @@ describe("TerminalConnection", () => {
     expect(ids).toEqual(["t-created"]);
     expect(opened[0].url).toContain("/ws/terminal?id=t-created");
     expect(opened[0].url).toContain("token=tok");
-    // 创建请求带上对话归属。
+    // 创建请求带上对话归属与标签名（服务端标题与标签一致）。
     const createCall = fetchMock.mock.calls.find(([u]) => String(u).endsWith("/api/terminals"));
-    expect(JSON.parse(String(createCall?.[1]?.body))).toMatchObject({ cwd: "/w", conversation: "conv-1" });
+    expect(JSON.parse(String(createCall?.[1]?.body))).toMatchObject({
+      cwd: "/w",
+      conversation: "conv-1",
+      title: "bash 2",
+    });
 
     opened[0].open();
     opened[0].message(
@@ -145,7 +150,16 @@ describe("TerminalConnection", () => {
         writable: true,
       }),
     );
-    expect(rec.seen.at(-1)).toMatchObject({ phase: "open", writable: true, shell: "/bin/bash", terminalId: "t-created" });
+    expect(rec.seen.at(-1)).toMatchObject({
+      phase: "open",
+      writable: true,
+      shell: "/bin/bash",
+      terminalId: "t-created",
+      origin: "",
+      control: "",
+      sandboxMode: "",
+      agentReleased: false,
+    });
 
     opened[0].message(JSON.stringify({ type: "snapshot" }));
     expect(rec.resets).toBe(1);
@@ -154,6 +168,8 @@ describe("TerminalConnection", () => {
 
     conn.sendInput("pwd\r");
     expect(opened[0].sent.at(-1)).toBe(JSON.stringify({ type: "input", data: "pwd\r" }));
+    conn.sendInput("x", true);
+    expect(opened[0].sent.at(-1)).toBe(JSON.stringify({ type: "input", data: "x", typed: true }));
     conn.takeover();
     expect(opened[0].sent.at(-1)).toBe(JSON.stringify({ type: "takeover" }));
 
@@ -212,5 +228,49 @@ describe("TerminalConnection", () => {
     expect(opened).toHaveLength(2);
     expect(opened[1].url).toContain("id=t-1");
     conn.close();
+  });
+});
+
+describe("handBackTerminal", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("把 confirmed 发到 handback 接口并返回 outcome", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => {
+      return new Response(JSON.stringify({ outcome: "needs-confirmation" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const outcome = await handBackTerminal("t-1", false);
+    expect(outcome).toBe("needs-confirmation");
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain("/api/terminals/t-1/handback");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ confirmed: false });
+  });
+});
+
+describe("listTerminals", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("按对话查询服务端保留的终端", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => {
+      return new Response(JSON.stringify([{ id: "t-1", cwd: "/w", shell: "/bin/bash", pid: 1, state: "running" }]), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const list = await listTerminals({ conversation: "conv-1" });
+    expect(list).toHaveLength(1);
+    const [url] = fetchMock.mock.calls[0] as [string];
+    expect(url).toContain("/api/terminals?conversation=conv-1");
   });
 });

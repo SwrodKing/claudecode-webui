@@ -138,3 +138,54 @@ func TestShellEnvKeepsUserLocale(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentEnvScrubsCredentialsAndPinsInteractiveDefaults(t *testing.T) {
+	t.Setenv("CCWEB_DATA_DIR", "/data")
+	t.Setenv("ANTHROPIC_API_KEY", "sk-test")
+	t.Setenv("CLAUDE_CODE_FOO", "x")
+	t.Setenv("TRIM_API_TOKEN", "host-secret")
+	t.Setenv("PAGER", "less")
+	t.Setenv("HISTFILE", "/home/u/.bash_history")
+	env := AgentEnv("/work/app")
+	got := map[string]string{}
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			got[k] = v
+		}
+	}
+	for _, key := range []string{"CCWEB_DATA_DIR", "ANTHROPIC_API_KEY", "CLAUDE_CODE_FOO", "TRIM_API_TOKEN"} {
+		if _, ok := got[key]; ok {
+			t.Fatalf("AgentEnv 不应保留 %s", key)
+		}
+	}
+	want := map[string]string{
+		"PWD":       "/work/app",
+		"TERM":      "xterm-256color",
+		"COLORTERM": "truecolor",
+		"PAGER":     "cat",
+		"GIT_PAGER": "cat",
+		"HISTFILE":  "/dev/null",
+	}
+	for key, value := range want {
+		if got[key] != value {
+			t.Fatalf("AgentEnv %s = %q, want %q", key, got[key], value)
+		}
+	}
+}
+
+func TestWrappedSessionBusyIgnoresBwrapAndBaseShell(t *testing.T) {
+	procs := []procSample{
+		{pid: 100, ppid: 1, comm: "bwrap", exe: "/usr/bin/bwrap"},
+		{pid: 101, ppid: 100, comm: "bwrap", exe: "/usr/bin/bwrap"},
+		{pid: 102, ppid: 101, comm: "bash", exe: "/bin/bash"},
+	}
+	if wrappedSessionBusy(100, "/bin/bash", procs) {
+		t.Fatal("只有 bwrap 链与空闲基础 shell 时应判为空闲")
+	}
+	if !wrappedSessionBusy(100, "/bin/bash", append(append([]procSample(nil), procs...), procSample{pid: 103, ppid: 102, comm: "sleep", exe: "/bin/sleep"})) {
+		t.Fatal("shell 里还有子命令运行时应判为忙")
+	}
+	if !wrappedSessionBusy(100, "/bin/bash", append(append([]procSample(nil), procs...), procSample{pid: 104, ppid: 102, comm: "bash", exe: "/bin/bash"})) {
+		t.Fatal("嵌套子 shell 应判为忙，不能按同名进程忽略")
+	}
+}

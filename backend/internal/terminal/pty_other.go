@@ -10,6 +10,11 @@ type Session struct{}
 
 // Start 在非 Linux 平台返回 ErrUnsupported。
 func Start(shell, cwd string, cols, rows uint16) (*Session, error) {
+	return StartCommand([]string{shell}, nil, cwd, cols, rows)
+}
+
+// StartCommand 在非 Linux 平台返回 ErrUnsupported。
+func StartCommand(argv []string, env []string, cwd string, cols, rows uint16) (*Session, error) {
 	return nil, fmt.Errorf("%w（当前系统无法创建 PTY）", ErrUnsupported)
 }
 
@@ -42,4 +47,7 @@ func (s *Session) Close() error { return nil }
 
 // sessionHasOtherProcesses 在非 Linux 平台无法观察会话进程：按未知（有活动）处理，
 // 避免空闲回收误杀；这些平台本来也不支持内置终端。
-func sessionHasOtherProcesses(int) (bool, error) { return true, ErrUnsupported }
+func sessionHasOtherProcesses(int, string, bool) (bool, error) { return true, ErrUnsupported }
+
+// foregroundIsShell 在非 Linux 平台无法观察 /proc：按不可观察处理。
+func foregroundIsShell(int, string, bool) bool { return false }

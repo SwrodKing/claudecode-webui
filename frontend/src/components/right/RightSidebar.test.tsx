@@ -16,6 +16,7 @@ const captured = vi.hoisted(() => ({
   filesQuoted: null as (() => void) | null,
   fileTabQuoted: null as (() => void) | null,
   deleteTerminal: vi.fn(async (_id: string) => {}),
+  listTerminals: vi.fn(async (_opts?: { conversation?: string; cwd?: string }) => [] as unknown[]),
 }));
 vi.mock("./FilesPanel", () => ({
   FilesPanel: ({ onQuoted }: { onQuoted?: () => void }) => {
@@ -25,7 +26,10 @@ vi.mock("./FilesPanel", () => ({
 }));
 vi.mock("./GitPanel", () => ({ GitPanel: () => <div>GIT</div> }));
 vi.mock("./TerminalView", () => ({ default: () => <div>TERM</div> }));
-vi.mock("../../transport/terminal", () => ({ deleteTerminal: captured.deleteTerminal }));
+vi.mock("../../transport/terminal", () => ({
+  deleteTerminal: captured.deleteTerminal,
+  listTerminals: captured.listTerminals,
+}));
 vi.mock("./SubagentPanel", () => ({ SubagentPanel: () => <div>SUB</div> }));
 vi.mock("./ReviewPanel", () => ({
   ReviewPanel: ({ path, reloadKey }: { path: string; reloadKey?: number }) => (
@@ -68,6 +72,9 @@ vi.mock("../timeline/TimelinePanel", () => ({
 
 beforeEach(() => {
   localStorage.clear();
+  captured.deleteTerminal.mockClear();
+  captured.listTerminals.mockReset();
+  captured.listTerminals.mockResolvedValue([]);
 });
 
 function setup() {
@@ -858,7 +865,7 @@ describe("RightSidebar 刷新后恢复标签", () => {
     expect(screen.getByText("FILES").closest("div.hidden")).not.toBeNull();
   });
 
-  it("恢复带 terminalId 的终端标签，关闭标签时显式结束服务端终端", async () => {
+  it("恢复带 terminalId 的终端标签，关闭标签只隐藏并可从终端会话重新进入", async () => {
     const scope = rightTabsScope("/w", "sess-1");
     saveRightTabs(scope, {
       cwd: "/w",
@@ -867,12 +874,68 @@ describe("RightSidebar 刷新后恢复标签", () => {
       activeB: "",
       split: false,
     });
+    captured.listTerminals.mockResolvedValue([
+      {
+        id: "t-abc123",
+        title: "示例终端",
+        cwd: "/w",
+        shell: "/bin/bash",
+        pid: 123,
+        state: "running",
+        origin: "agent",
+        control: "agent",
+      },
+    ]);
     captured.deleteTerminal.mockClear();
     remount();
     await waitFor(() => expect(screen.getByText("TERM")).toBeInTheDocument());
     await waitFor(() => expect(localStorage.getItem(`ccweb-right-tabs:${scope}`)).toContain("t-abc123"));
     fireEvent.click(screen.getByRole("button", { name: "关闭 bash" }));
-    expect(captured.deleteTerminal).toHaveBeenCalledWith("t-abc123");
+    expect(captured.deleteTerminal).not.toHaveBeenCalled();
+    // 开始页的紧凑入口「终端会话」点开下拉菜单，列出仍保留在服务端的终端；点一下重新附着。
+    fireEvent.click(await screen.findByRole("button", { name: /终端会话/ }));
+    // 菜单里的名字必须与标签一致，且不显示 cwd 路径。
+    expect(screen.queryByText("/w")).toBeNull();
+    fireEvent.click(await screen.findByRole("menuitem", { name: /^示例终端/ }));
+    await waitFor(() => expect(screen.getByText("TERM")).toBeInTheDocument());
+    expect(screen.getByRole("button", { name: /^示例终端$/ })).toBeInTheDocument();
+  });
+
+  it("终端会话菜单可以二次确认后显式结束服务端终端", async () => {
+    captured.listTerminals.mockResolvedValue([
+      {
+        id: "t-end",
+        title: "dev server",
+        cwd: "/w",
+        shell: "/bin/bash",
+        pid: 456,
+        state: "running",
+        origin: "user",
+        control: "user",
+      },
+    ]);
+    remount();
+    fireEvent.click(await screen.findByRole("button", { name: /终端会话/ }));
+    const end = await screen.findByRole("menuitem", { name: "结束终端 dev server" });
+    captured.listTerminals.mockResolvedValue([]);
+    fireEvent.click(end);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "确认结束" }));
+    await waitFor(() => expect(captured.deleteTerminal).toHaveBeenCalledWith("t-end"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /终端会话/ })).toBeNull());
+  });
+
+  it("关闭终端标签后新建终端复用空出来的显示编号", async () => {
+    remount();
+    openTerminal();
+    openStart();
+    openTerminal();
+    await waitFor(() => expect(screen.getByRole("button", { name: /^bash 2$/ })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "关闭 bash 2" }));
+    expect(captured.deleteTerminal).not.toHaveBeenCalled();
+    openStart();
+    openTerminal();
+    expect(await screen.findByRole("button", { name: /^bash 2$/ })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^bash 3$/ })).toBeNull();
   });
 
   it("新终端接着恢复出来的序号编号，不撞 id", async () => {
@@ -1723,5 +1786,28 @@ describe("RightSidebar 时间线入口", () => {
     act(() => useAppStore.setState({ activeId: "sess-2" }));
     await waitFor(() => expect(screen.queryByText("TIMELINE PANEL")).toBeNull());
     expect(screen.queryByRole("button", { name: "关闭 时间线" })).toBeNull();
+  });
+});
+
+describe("RightSidebar 自动打开 Agent 终端", () => {
+  beforeEach(() => {
+    useSidebarStore.setState({ openRequest: null, cwd: "/w", openTerminalRequests: [] });
+    useAppStore.setState({ subagentView: null, activeId: "sess-1" });
+  });
+
+  it("terminal.open 事件在当前对话右侧栏开绑定 terminalId 的标签页", async () => {
+    act(() => {
+      useAppStore.getState().applyEvent("sess-1", {
+        kind: "terminal.open",
+        sid: "sess-1",
+        data: { id: "t-agent-1", title: "dev server" },
+      });
+    });
+    render(<RightSidebar cwd="/w" onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: /^dev server$/ })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("TERM")).toBeInTheDocument());
+    expect(useSidebarStore.getState().openTerminalRequests).toHaveLength(0);
+    const saved = localStorage.getItem(`ccweb-right-tabs:${rightTabsScope("/w", "sess-1")}`) ?? "";
+    expect(saved).toContain("t-agent-1");
   });
 });

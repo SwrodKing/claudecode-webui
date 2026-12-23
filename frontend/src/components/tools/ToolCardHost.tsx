@@ -2,6 +2,7 @@ import type { ToolItem } from "../../lib/model";
 import { IconAlert, IconChat, IconChecklist, IconClock, IconFile, IconFileText, IconGitBranch, IconGlobe, IconHistory, IconImage, IconMonitor, IconSearch, IconSend, IconStop, IconSubagent, IconTarget, IconTerminal, IconTimeline, IconWrench } from "../common/Icons";
 import { useT } from "../../lib/i18n";
 import { BROWSER_TOOL_PREFIX, BROWSER_TOOLS } from "../../lib/browserTools";
+import { TERMINAL_TOOL_PREFIX, TERMINAL_TOOLS, terminalSummary } from "../../lib/terminalTools";
 import { WEB_FETCH_TOOL, WEB_SEARCH_TOOL } from "../../lib/webTools";
 import { OFFICE_TOOLS, SCHEDULE_TOOLS } from "../../lib/officeTools";
 import { IMAGE_TOOLS } from "../../lib/imageTools";
@@ -50,6 +51,7 @@ import { AgentBody, AgentCard, agentTitle } from "./AgentCard";
 import { AskQuestionBody, AskQuestionCard, askStatus } from "./AskQuestionCard";
 import { BashBody, BashCard } from "./BashCard";
 import { BrowserBody, BrowserCard, browserFilePath, browserSummary, browserTitle } from "./BrowserCard";
+import { TerminalBody, TerminalCard, terminalTitle } from "./TerminalCard";
 import { WebBody, WebFetchCard, WebSearchCard, webSummary, webTitle } from "./WebCard";
 import { officePathOf } from "../../lib/officeTools";
 import {
@@ -465,6 +467,16 @@ for (const tool of BROWSER_TOOLS) {
     filePath: browserFilePath,
     Card: BrowserCard,
     Body: BrowserBody,
+  };
+}
+
+for (const tool of TERMINAL_TOOLS) {
+  registry[`${TERMINAL_TOOL_PREFIX}${tool}`] = {
+    icon: IconTerminal,
+    title: terminalTitle,
+    summary: terminalSummary,
+    Card: TerminalCard,
+    Body: TerminalBody,
   };
 }
 

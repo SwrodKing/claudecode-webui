@@ -8,6 +8,14 @@ import { apiFetch, apiFetchBytes } from "../lib/runtime";
 import { errText } from "../lib/errors";
 import type { FsEntry, FsFile, FsListing, GitRepo } from "../transport/types";
 
+/** 模型通过 terminal_open 打开终端后，通知右侧栏在当前对话开一个绑定标签页的请求。 */
+export interface OpenTerminalRequest {
+  sessionId: string;
+  terminalId: string;
+  title?: string;
+  seq: number;
+}
+
 interface SidebarState {
   cwd: string;
   /** 相对目录路径 → 直接子项；"" 是根。 */
@@ -100,6 +108,13 @@ interface SidebarState {
   requestOpenTimeline: () => void;
   consumeOpenTimeline: () => void;
   /**
+   * 会话通道的 terminal.open 事件：在对应对话的右侧栏打开 / 选中绑定该终端 id 的
+   * 标签页。队列按 seq 保存，未消费的请求在切到那条对话后仍会补开。
+   */
+  openTerminalRequests: OpenTerminalRequest[];
+  requestOpenTerminal: (sessionId: string, terminalId: string, title?: string) => void;
+  consumeOpenTerminal: (seq: number) => void;
+  /**
    * 标记这条请求已经处理过（清空 `openRequest`）。
    *
    * 请求是一次性的，必须由消费方显式消费掉：留着它的话，右侧栏被关掉再打开、
@@ -143,6 +158,8 @@ let openReviewSeq = 0;
 let openEditDiffSeq = 0;
 /** 时间线标签打开的序号源：同上，独立计数。 */
 let openTimelineSeq = 0;
+/** agent 终端标签打开的序号源：同上，独立计数。 */
+let openTerminalSeq = 0;
 /** 切 cwd 时递增；迟到的响应发现 epoch 变了就直接丢弃。 */
 let epoch = 0;
 /** 刷新/隐藏开关时递增；只用于丢弃过期的目录树响应。 */
@@ -163,6 +180,7 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   openReviewRequest: null,
   openEditDiffRequest: null,
   openTimelineRequest: null,
+  openTerminalRequests: [],
 
   setCwd: async (cwd) => {
     /**
@@ -353,6 +371,29 @@ export const useSidebarStore = create<SidebarState>((set, get) => ({
   consumeOpenTimeline: () => {
     if (get().openTimelineRequest === null) return;
     set({ openTimelineRequest: null });
+  },
+
+  requestOpenTerminal: (sessionId, terminalId, title) => {
+    const sid = sessionId.trim();
+    const id = terminalId.trim();
+    if (!sid || !id) return;
+    // 同一条 terminal.open 可能同时从会话通道与系统通道到达：按 对话+终端 id 去重。
+    if (get().openTerminalRequests.some((req) => req.sessionId === sid && req.terminalId === id)) return;
+    openTerminalSeq += 1;
+    const req: OpenTerminalRequest = {
+      sessionId: sid,
+      terminalId: id,
+      seq: openTerminalSeq,
+      ...(title && title.trim() ? { title: title.trim() } : {}),
+    };
+    set((state) => ({ openTerminalRequests: [...state.openTerminalRequests, req] }));
+  },
+
+  consumeOpenTerminal: (seq) => {
+    set((state) => {
+      const next = state.openTerminalRequests.filter((req) => req.seq !== seq);
+      return next.length === state.openTerminalRequests.length ? state : { openTerminalRequests: next };
+    });
   },
 
   requestOpenUrl: (url) => {

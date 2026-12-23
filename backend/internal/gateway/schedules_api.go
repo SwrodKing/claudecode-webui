@@ -63,6 +63,8 @@ var builtinUserMcpServers = map[string]bool{
 	ImageMCPServer: true,
 	// 内置时间线：默认关闭，由 EnsureTimelineMCP 按设置开关注册 / 摘除。
 	TimelineMCPServer: true,
+	// 内置持久终端：默认关闭，由 EnsureTerminalMCP 按设置开关注册 / 摘除。
+	TerminalMCPServer: true,
 }
 
 // isBuiltinMcp 报告某条服务是否由 ccweb 自己维护（只有用户级的这几条）。

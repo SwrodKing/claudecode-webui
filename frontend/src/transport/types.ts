@@ -112,6 +112,8 @@ export type WireEventKind =
    * （一个 json 文件，收到就重拉，比在推送里抄一份任务列表便宜）。
    */
   | "schedules.changed"
+  /** 会话通道：模型打开了一个侧栏可见的 agent 终端（`data` 是终端 Info）。 */
+  | "terminal.open"
   | "pong";
 
 export interface WireEvent {
@@ -730,6 +732,10 @@ export interface PublicSettings {
   timeline_enabled?: boolean;
   /** 实际生效的时间线状态（开关开启且内置 MCP 服务未被停用）。 */
   timeline_active?: boolean;
+  /** 持久终端开关（默认关闭）。 */
+  terminal_enabled?: boolean;
+  /** 实际生效的持久终端状态（开关开启且内置 MCP 服务未被停用）。 */
+  terminal_active?: boolean;
   /**
    * **沙箱开着时**新建会话的默认权限档位（后端已解析成确定值：存过的优先，否则
    * 那一套的内置默认 `workspaceEdit`）。

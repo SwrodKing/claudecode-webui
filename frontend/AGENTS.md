@@ -456,6 +456,8 @@ src/
   文件/Git/子代理标签**每栏各一份**（id 带 `-a`/`-b`）：两栏可以同时开文件 + Git，
   也能各开一份文件；在另一栏点同一入口是**新建那一栏的副本**，不是把原标签搬走。
   并栏时 B 栏的同类副本丢掉、其余改回 `-a`；终端 id 不变只改归属（不重挂 PTY）。
+  **模型打开的 Agent 终端自动开标签**：会话通道与系统通道的 `terminal.open` 事件 → `useSidebarStore.requestOpenTerminal`（按会话 + 终端 id 去重排队）→ `ChatPane` 在当前对话有请求且右侧栏收着时先展开右侧栏、`RightSidebar` 开绑定 `terminalId` 的标签（按对话排队，切过去补开；超过 `MAX_TERMINALS` 时消费请求并 toast）；`TerminalView` 只把真实手势后的输入标 `typed`（250ms 窗口，排除焦点上报），用于 Agent 终端的首次键入接管；接管后显示「交还给 Agent」。
+  **关闭终端标签只隐藏、不杀进程**（与切走/收起侧栏同一口径）：关标签只从当前面摘掉标签，服务端终端继续运行；开始页的紧凑下拉入口「终端会话 N」（`listTerminals`，按当前对话查询，菜单内部滚动）可重新附着已有 `terminalId`，菜单只显示服务端保存的终端标题（用户终端创建时把标签名作为 `title` 传入；不显示 cwd），菜单行尾「结束终端」（行内二次确认后 `deleteTerminal`）才显式终止进程并移除绑定标签。新终端标签的显示编号（`bash`/`bash 2`…）复用空位且避开隐藏终端标题，内部 tab id 仍单调递增。
   **每个对话一份标签面**（对齐 DSH 的 retained Session views，`lib/rightTabs.rightTabsScope`）：
   `surfaces: Record<作用域, Surface>`，作用域 = `s:<对话 id>`（新对话页按工作区分桶为
   `c:<cwd>`）。切对话 / 切工作区**只换显示**：非当前那份整块 `hidden`，面板照旧挂着
@@ -694,7 +696,7 @@ src/
 - **系统通道**：`bootstrap` 里 `openSystemChannel()` 打开一条 **不带 id** 的 `/ws`
   （`wsUrl("", token)`），只收应用级事件（`claude.update` / `conversations.changed` /
   `conversation.state` / `conversation.title` / `conversation.agents` / `git.changed` /
-  `session.attention` / `settings.changed` / `schedules.changed`）。它与会话连接分开：
+  `session.attention` / `settings.changed` / `schedules.changed` / `terminal.open`）。它与会话连接分开：
   会话连接随对话开关（关对话、换工作区、删对话都会断），更新提示与 Git 订阅跟对话无关，
   没有打开任何对话时也要收到。系统通道的 `onEvent` **只放行白名单里那几类**再交给
   `applyEvent("", ev)`——别的 kind 带着空 sid 会写进各会话的桶里。新增一条系统事件时

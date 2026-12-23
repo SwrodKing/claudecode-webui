@@ -1,7 +1,7 @@
 // 内置终端的服务端会话与 WebSocket 客户端。
 //
 // 协议见 backend/internal/gateway/terminal_ws.go：
-//   - HTTP：POST /api/terminals 创建；GET/DELETE /api/terminals/<id> 读/关；
+//   - HTTP：POST /api/terminals 创建；GET /api/terminals 列出；GET/DELETE /api/terminals/<id> 读/关；
 //   - WebSocket：/ws/terminal?id=<终端 id>&token=... 附着到已有终端；
 //   - 上行文本 JSON：input / resize / takeover / ping；
 //   - 下行文本 JSON：ready / snapshot / state / exit / error / pong；
@@ -37,6 +37,15 @@ export interface TerminalStatusDetail {
   state?: string;
   exitCode?: number | null;
   pid?: number;
+  title?: string;
+  /** 创建者：user / agent。 */
+  origin?: string;
+  /** 当前输入控制者：user / agent。 */
+  control?: string;
+  /** 沙箱档位：workspace-write / read-only；无沙箱时为空串。 */
+  sandboxMode?: string;
+  /** agent 是否已放弃（关闭）该终端。 */
+  agentReleased?: boolean;
 }
 
 export interface TerminalHandlers {
@@ -48,6 +57,7 @@ export interface TerminalHandlers {
 
 export interface TerminalInfo {
   id: string;
+  title?: string;
   cwd: string;
   shell: string;
   pid: number;
@@ -57,11 +67,19 @@ export interface TerminalInfo {
   exit_code?: number | null;
   created_at?: string;
   conversation?: string;
+  origin?: string;
+  control?: string;
+  sandbox_mode?: string;
+  agent_released?: boolean;
 }
+
+export type TerminalHandBackOutcome = "returned" | "needs-confirmation" | "unavailable";
 
 export interface TerminalConnectionOptions {
   /** 已有终端 id（刷新后恢复标签时直接附着）；省略表示创建新终端。 */
   terminalId?: string;
+  /** 新终端创建时写进服务端的显示名（与右侧栏标签一致，供关闭标签后菜单识别）。 */
+  title?: string;
   /** 终端所属对话 id（新对话页草稿态为空）。 */
   conversationId?: string;
   /** 新终端创建成功后回调，供右侧栏把 terminalId 写回标签存档。 */
@@ -86,6 +104,7 @@ export async function createTerminal(req: {
   cols: number;
   rows: number;
   conversation?: string;
+  title?: string;
 }): Promise<TerminalInfo> {
   const info = await apiFetch<TerminalInfo>("/api/terminals", {
     method: "POST",
@@ -105,6 +124,25 @@ export async function deleteTerminal(id: string): Promise<void> {
     if (error instanceof ApiError && error.status === 404) return;
     throw error;
   }
+}
+
+/** 把已接管的 agent 终端交还给 Agent；needs-confirmation 时需确认后再带 confirmed 重试。 */
+export async function handBackTerminal(id: string, confirmed: boolean): Promise<TerminalHandBackOutcome> {
+  const res = await apiFetch<{ outcome: TerminalHandBackOutcome }>(
+    `/api/terminals/${encodeURIComponent(id)}/handback`,
+    { method: "POST", body: JSON.stringify({ confirmed }) },
+  );
+  return res.outcome;
+}
+
+/** 列出当前对话（或当前工作区）仍在服务端保留的终端。 */
+export async function listTerminals(opts: { conversation?: string; cwd?: string } = {}): Promise<TerminalInfo[]> {
+  const query = new URLSearchParams();
+  if (opts.conversation) query.set("conversation", opts.conversation);
+  if (opts.cwd) query.set("cwd", opts.cwd);
+  const qs = query.toString();
+  const items = await apiFetch<TerminalInfo[]>(`/api/terminals${qs ? `?${qs}` : ""}`);
+  return Array.isArray(items) ? items : [];
 }
 
 /** 把终端归属更新到另一条对话（新对话页落地 / `/clear` 迁移）。 */
@@ -135,6 +173,7 @@ async function terminalSlotsFull(): Promise<TerminalSlots | null> {
 interface ControlMessage {
   type?: string;
   id?: string;
+  title?: string;
   code?: number;
   message?: string;
   reason?: string;
@@ -146,6 +185,10 @@ interface ControlMessage {
   state?: string;
   writable?: boolean;
   exit_code?: number | null;
+  origin?: string;
+  control?: string;
+  sandbox_mode?: string;
+  agent_released?: boolean;
 }
 
 export class TerminalConnection {
@@ -222,6 +265,7 @@ export class TerminalConnection {
         cols: this.cols,
         rows: this.rows,
         ...(this.options.conversationId ? { conversation: this.options.conversationId } : {}),
+        ...(this.options.title ? { title: this.options.title } : {}),
       });
     } catch (error) {
       if (this.closedByUs) return;
@@ -300,6 +344,7 @@ export class TerminalConnection {
       this.emit({
         phase: "open",
         terminalId: this.id,
+        title: typeof msg.title === "string" ? msg.title : undefined,
         writable: this.writable,
         shell: typeof msg.shell === "string" ? msg.shell : undefined,
         cwd: typeof msg.cwd === "string" ? msg.cwd : undefined,
@@ -308,6 +353,10 @@ export class TerminalConnection {
         rows: typeof msg.rows === "number" ? msg.rows : undefined,
         state: typeof msg.state === "string" ? msg.state : undefined,
         exitCode: typeof msg.exit_code === "number" ? msg.exit_code : null,
+        origin: typeof msg.origin === "string" ? msg.origin : "",
+        control: typeof msg.control === "string" ? msg.control : "",
+        sandboxMode: typeof msg.sandbox_mode === "string" ? msg.sandbox_mode : "",
+        agentReleased: msg.agent_released === true,
       });
       if (this.writable) this.resize(this.cols, this.rows);
       return;
@@ -328,6 +377,10 @@ export class TerminalConnection {
         rows: typeof msg.rows === "number" ? msg.rows : undefined,
         state: typeof msg.state === "string" ? msg.state : undefined,
         exitCode: typeof msg.exit_code === "number" ? msg.exit_code : null,
+        origin: typeof msg.origin === "string" ? msg.origin : "",
+        control: typeof msg.control === "string" ? msg.control : "",
+        sandboxMode: typeof msg.sandbox_mode === "string" ? msg.sandbox_mode : "",
+        agentReleased: msg.agent_released === true,
       });
       return;
     }
@@ -405,10 +458,10 @@ export class TerminalConnection {
     this.ws.send(JSON.stringify({ type: "takeover" }));
   }
 
-  sendInput(data: string): void {
+  sendInput(data: string, typed = false): void {
     if (!data || !this.writable) return;
     if (this.ws?.readyState !== WebSocket.OPEN) return;
-    this.ws.send(JSON.stringify({ type: "input", data }));
+    this.ws.send(JSON.stringify(typed ? { type: "input", data, typed: true } : { type: "input", data }));
   }
 
   resize(cols: number, rows: number): void {

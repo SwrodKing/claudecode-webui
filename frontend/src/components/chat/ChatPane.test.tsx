@@ -59,6 +59,7 @@ function setup(activeId: string | null, conversations: ConversationInfo[], sessi
 
 beforeEach(() => {
   useAppStore.setState({ settings: null } as never);
+  useSidebarStore.setState({ openTerminalRequests: [] });
   vi.mocked(askConfirm).mockReset();
   // 「繁忙时的发送行为」是模块级缓存的偏好：每个用例从默认的「排队」开始。
   localStorage.removeItem("ccweb-busy-enter");
@@ -285,6 +286,32 @@ describe("ChatPane 指令菜单的技能来源", () => {
 // 移动端右侧栏是默认收起的抽屉：改动卡点一行必须「先登记请求、再打开侧栏」，
 // 只登记不打开的话 `RightSidebarDock` 不挂载、请求没人消费，点了毫无反应（用户报过）。
 describe("ChatPane 轮末改动卡", () => {
+  it("模型打开终端时如果右侧栏收着就自动展开", async () => {
+    useSidebarStore.setState({
+      cwd: "/data/ws",
+      openTerminalRequests: [{ sessionId: "c1", terminalId: "t-1", seq: 1 }],
+    });
+    useAppStore.setState({
+      activeId: "c1",
+      conversations: [conv({ messages: 1 })],
+      sessions: [session("c1")],
+      items: { c1: [{ id: "u1", seq: 0, ts: 1, kind: "user", text: "hi", streaming: false }] },
+      perms: {},
+      inits: {},
+      states: { c1: "ready" },
+      conns: {},
+      usage: {},
+      starting: false,
+      replayingHistory: {},
+      currentWorkspace: "/data/ws",
+      workspaces: [{ path: "/data/ws", name: "ws", created_at: "2026-01-01T00:00:00Z" }],
+    } as never);
+    const onToggleRight = vi.fn();
+    render(
+      <ChatPane onToggleSidebar={() => {}} onAddWorkspace={() => {}} rightOpen={false} onToggleRight={onToggleRight} />,
+    );
+    await waitFor(() => expect(onToggleRight).toHaveBeenCalledTimes(1));
+  });
   it("点改动卡：登记本轮改动请求并打开右侧栏", async () => {
     useSidebarStore.setState({ openRequest: null, openUrlRequest: null, openReviewRequest: null, cwd: "/data/ws" });
     useAppStore.setState({

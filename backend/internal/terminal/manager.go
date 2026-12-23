@@ -1,10 +1,12 @@
 package terminal
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -16,6 +18,24 @@ const (
 	defaultUnattended      = 2 * time.Hour
 	defaultSweepInterval   = time.Minute
 	defaultExitDrainGrace  = 2 * time.Second
+	defaultPromptSilence   = 300 * time.Millisecond
+	defaultIdleSilence     = 3 * time.Second
+	defaultSendTimeout     = 30 * time.Second
+	defaultMaxReadBytes    = 256 << 10
+	defaultMaxTextLines    = 10000
+	defaultMaxTextBytes    = 1 << 20
+)
+
+// 终端创建者与输入控制方。
+const (
+	OriginUser  = "user"
+	OriginAgent = "agent"
+
+	ControlUser  = "user"
+	ControlAgent = "agent"
+
+	SandboxWorkspaceWrite = "workspace-write"
+	SandboxReadOnly       = "read-only"
 )
 
 // 管理器状态在网关 HTTP / WS 控制帧里的机器可读错误。
@@ -25,6 +45,9 @@ var (
 	ErrReadOnly      = errors.New("terminal: 连接当前只读")
 	ErrNotRunning    = errors.New("terminal: 会话已退出")
 	ErrManagerClosed = errors.New("terminal: 管理器已关闭")
+	ErrSendActive    = errors.New("terminal: 会话已有进行中的发送")
+	ErrTakenOver     = errors.New("terminal: 终端已被用户接管")
+	ErrForeign       = errors.New("terminal: 终端不属于当前对话")
 )
 
 // State 是服务端终端记录的运行状态。
@@ -38,16 +61,47 @@ const (
 
 // Info 是终端对外的元数据快照（HTTP 接口与 WS 控制帧共用）。
 type Info struct {
-	ID           string    `json:"id"`
-	Cwd          string    `json:"cwd"`
-	Shell        string    `json:"shell"`
-	Pid          int       `json:"pid"`
-	Cols         uint16    `json:"cols"`
-	Rows         uint16    `json:"rows"`
-	State        State     `json:"state"`
-	ExitCode     *int      `json:"exit_code,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	Conversation string    `json:"conversation,omitempty"`
+	ID            string    `json:"id"`
+	Title         string    `json:"title,omitempty"`
+	Cwd           string    `json:"cwd"`
+	Shell         string    `json:"shell"`
+	Pid           int       `json:"pid"`
+	Cols          uint16    `json:"cols"`
+	Rows          uint16    `json:"rows"`
+	State         State     `json:"state"`
+	ExitCode      *int      `json:"exit_code,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	Conversation  string    `json:"conversation,omitempty"`
+	Origin        string    `json:"origin,omitempty"`
+	Control       string    `json:"control,omitempty"`
+	SandboxMode   string    `json:"sandbox_mode,omitempty"`
+	AgentReleased bool      `json:"agent_released,omitempty"`
+}
+
+// CreateRequest 是创建终端所需的全部参数；user 终端走 Create 的默认值，
+// agent 终端可以由网关传入 bwrap argv / 清洗后的环境。
+type CreateRequest struct {
+	Shell        string
+	Cwd          string
+	Cols         uint16
+	Rows         uint16
+	Conversation string
+	Title        string
+	Origin       string
+	Control      string
+	SandboxMode  string
+	Argv         []string
+	Env          []string
+	Wrapped      bool
+}
+
+// AgentSendResult 是一次 terminal_send 的结果。
+type AgentSendResult struct {
+	Text       string `json:"text"`
+	WaitReason string `json:"wait_reason"`
+	State      State  `json:"state"`
+	ExitCode   *int   `json:"exit_code,omitempty"`
+	Truncated  bool   `json:"truncated"`
 }
 
 // EventKind 是附着连接收到的服务端事件类型。
@@ -88,6 +142,9 @@ type Attachment struct {
 // Write 向终端写入输入；当前不是可写连接时返回 ErrReadOnly。
 func (a *Attachment) Write(data []byte) error { return a.m.Write(a, data) }
 
+// Input 写入输入并按 typed 标记处理 agent 终端的接管（人第一次键入即转控制权）。
+func (a *Attachment) Input(data []byte, typed bool) error { return a.m.Input(a, data, typed) }
+
 // Resize 调整终端尺寸；只有可写连接生效。
 func (a *Attachment) Resize(cols, rows uint16) error { return a.m.Resize(a, cols, rows) }
 
@@ -102,11 +159,16 @@ type managed struct {
 	sess         ptySession
 	writeMu      sync.Mutex
 	buf          *outputBuffer
+	plain        *plainOutput
 	subs         map[*Attachment]struct{}
 	writer       *Attachment
+	changed      chan struct{}
 	lastActivity time.Time
+	lastOutputAt time.Time
 	lastDetach   time.Time
 	order        uint64
+	wrapped      bool
+	activeSend   bool
 	closing      bool
 }
 
@@ -128,9 +190,16 @@ type Options struct {
 	UnattendedTimeout time.Duration // 0 使用默认 2h；负值禁用自动回收
 	SweepInterval     time.Duration
 	Now               func() time.Time
-	ActivityCheck     func(pid int) (bool, error)
-	startPTY          func(shell, cwd string, cols, rows uint16) (ptySession, error)
+	ActivityCheck     func(pid int, shell string, wrapped bool) (bool, error)
+	ForegroundCheck   func(pid int, shell string, wrapped bool) bool
+	startPTY          func(req CreateRequest) (ptySession, error)
 	exitDrainGrace    time.Duration
+	PromptSilence     time.Duration
+	IdleSilence       time.Duration
+	SendTimeout       time.Duration
+	MaxReadBytes      int
+	MaxTextLines      int
+	MaxTextBytes      int
 }
 
 // Manager 持有本进程内所有终端会话：PTY 生命周期、有界输出、附着者与回收。
@@ -174,9 +243,34 @@ func NewManager(opts Options) *Manager {
 	if opts.ActivityCheck == nil {
 		opts.ActivityCheck = sessionHasOtherProcesses
 	}
+	if opts.ForegroundCheck == nil {
+		opts.ForegroundCheck = foregroundIsShell
+	}
+	if opts.PromptSilence <= 0 {
+		opts.PromptSilence = defaultPromptSilence
+	}
+	if opts.IdleSilence <= 0 {
+		opts.IdleSilence = defaultIdleSilence
+	}
+	if opts.SendTimeout <= 0 {
+		opts.SendTimeout = defaultSendTimeout
+	}
+	if opts.MaxReadBytes <= 0 {
+		opts.MaxReadBytes = defaultMaxReadBytes
+	}
+	if opts.MaxTextLines <= 0 {
+		opts.MaxTextLines = defaultMaxTextLines
+	}
+	if opts.MaxTextBytes <= 0 {
+		opts.MaxTextBytes = defaultMaxTextBytes
+	}
 	if opts.startPTY == nil {
-		opts.startPTY = func(shell, cwd string, cols, rows uint16) (ptySession, error) {
-			return Start(shell, cwd, cols, rows)
+		opts.startPTY = func(req CreateRequest) (ptySession, error) {
+			argv := req.Argv
+			if len(argv) == 0 {
+				argv = []string{req.Shell}
+			}
+			return StartCommand(argv, req.Env, req.Cwd, req.Cols, req.Rows)
 		}
 	}
 	m := &Manager{
@@ -223,9 +317,23 @@ func (m *Manager) CloseAll() {
 	}
 }
 
-// Create 启动一个 shell 并登记终端；终端进程与 WS 连接无关，由显式关闭或回收结束。
+// Create 启动一个用户终端（兼容旧调用方）。
 func (m *Manager) Create(shell, cwd string, cols, rows uint16, conversation string) (Info, error) {
-	cols, rows = clampSize(cols, rows)
+	return m.Spawn(CreateRequest{
+		Shell: shell, Cwd: cwd, Cols: cols, Rows: rows,
+		Conversation: conversation, Origin: OriginUser, Control: ControlUser,
+	})
+}
+
+// Spawn 启动一个 shell 并登记终端；终端进程与 WS 连接无关，由显式关闭或回收结束。
+func (m *Manager) Spawn(req CreateRequest) (Info, error) {
+	req.Cols, req.Rows = clampSize(req.Cols, req.Rows)
+	if req.Origin == "" {
+		req.Origin = OriginUser
+	}
+	if req.Control == "" {
+		req.Control = req.Origin
+	}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
@@ -238,7 +346,7 @@ func (m *Manager) Create(shell, cwd string, cols, rows uint16, conversation stri
 	m.pending++
 	m.mu.Unlock()
 
-	sess, err := m.opts.startPTY(shell, cwd, cols, rows)
+	sess, err := m.opts.startPTY(req)
 
 	m.mu.Lock()
 	m.pending--
@@ -258,24 +366,54 @@ func (m *Manager) Create(shell, cwd string, cols, rows uint16, conversation stri
 		return Info{}, err
 	}
 	now := m.opts.Now()
+	// 所有终端都要有一个稳定显示名：用户终端由前端把标签名发来（bash / bash 2），
+	// agent 工具没起名时用 `shell · 短id` 兜底。标题放服务端后，关掉标签再进菜单
+	// 显示的名字与标签完全一致，不会变成另一个 id 后缀。
+	title := strings.TrimSpace(req.Title)
+	if title == "" {
+		base := req.Shell
+		if i := strings.LastIndexAny(base, "/\\"); i >= 0 {
+			base = base[i+1:]
+		}
+		if base == "" {
+			base = "terminal"
+		}
+		if req.Origin == OriginAgent {
+			suffix := id
+			if len(suffix) > 4 {
+				suffix = suffix[len(suffix)-4:]
+			}
+			title = base + " · " + suffix
+		} else {
+			title = base
+		}
+	}
 	t := &managed{
 		info: Info{
 			ID:           id,
-			Cwd:          cwd,
-			Shell:        shell,
+			Title:        title,
+			Cwd:          req.Cwd,
+			Shell:        req.Shell,
 			Pid:          sess.Pid(),
-			Cols:         cols,
-			Rows:         rows,
+			Cols:         req.Cols,
+			Rows:         req.Rows,
 			State:        StateRunning,
 			CreatedAt:    now,
-			Conversation: conversation,
+			Conversation: req.Conversation,
+			Origin:       req.Origin,
+			Control:      req.Control,
+			SandboxMode:  req.SandboxMode,
 		},
 		sess:         sess,
 		buf:          newOutputBuffer(m.opts.ScrollbackBytes),
+		plain:        newPlainOutput(m.opts.MaxTextLines, m.opts.MaxTextBytes),
 		subs:         make(map[*Attachment]struct{}),
+		changed:      make(chan struct{}),
 		lastActivity: now,
+		lastOutputAt: now,
 		lastDetach:   now,
 		order:        m.nextOrder,
+		wrapped:      req.Wrapped,
 	}
 	m.nextOrder++
 	m.terms[id] = t
@@ -407,8 +545,12 @@ func (m *Manager) Attach(id string) (*Attachment, error) {
 	return a, nil
 }
 
-// Write 把输入写入终端（只有可写连接能写）。
-func (m *Manager) Write(a *Attachment, data []byte) error {
+// Write 把输入写入终端（只有可写连接能写；不参与 agent 终端的接管判定）。
+func (m *Manager) Write(a *Attachment, data []byte) error { return m.Input(a, data, false) }
+
+// Input 写入用户输入；typed 为真且终端由 agent 创建、仍由 agent 控制时，先把
+// 控制权转给用户，再写入（与 DSH 的「第一次键入即接管」同一时序）。
+func (m *Manager) Input(a *Attachment, data []byte, typed bool) error {
 	if a == nil || a.m != m || len(data) == 0 {
 		return nil
 	}
@@ -425,6 +567,10 @@ func (m *Manager) Write(a *Attachment, data []byte) error {
 	if t.writer != a {
 		m.mu.Unlock()
 		return ErrReadOnly
+	}
+	if typed && t.info.Origin == OriginAgent && t.info.Control == ControlAgent {
+		t.info.Control = ControlUser
+		m.broadcastStateLocked(t)
 	}
 	t.lastActivity = m.opts.Now()
 	sess := t.sess
@@ -526,6 +672,7 @@ func (m *Manager) Close(id string) error {
 	t.closing = true
 	delete(m.terms, id)
 	t.writer = nil
+	m.notifyLocked(t)
 	for a := range t.subs {
 		if !a.closed {
 			a.closed = true
@@ -585,7 +732,13 @@ func (m *Manager) onOutput(id string, t *managed, data []byte) {
 		return
 	}
 	t.buf.append(data)
-	t.lastActivity = m.opts.Now()
+	if t.plain != nil {
+		t.plain.append(data)
+	}
+	now := m.opts.Now()
+	t.lastActivity = now
+	t.lastOutputAt = now
+	m.notifyLocked(t)
 	ev := Event{Kind: EventOutput, Data: data}
 	var drops []*Attachment
 	for a := range t.subs {
@@ -611,6 +764,7 @@ func (m *Manager) onExit(id string, t *managed, code int) {
 	t.info.ExitCode = &c
 	t.lastActivity = m.opts.Now()
 	t.writer = nil
+	m.notifyLocked(t)
 	for a := range t.subs {
 		if !a.closed {
 			ev := Event{Kind: EventExit, Info: cloneInfo(t.info), Code: code}
@@ -702,12 +856,14 @@ func (m *Manager) reapIdle() {
 		}
 		state := t.info.State
 		pid := t.info.Pid
+		shell := t.info.Shell
+		wrapped := t.wrapped
 		m.mu.Unlock()
 		if state == StateRunning {
 			if pid <= 0 {
 				continue
 			}
-			busy, err := m.opts.ActivityCheck(pid)
+			busy, err := m.opts.ActivityCheck(pid, shell, wrapped)
 			if err != nil || busy {
 				continue
 			}
@@ -731,6 +887,287 @@ func (m *Manager) reapIdle() {
 		m.mu.Unlock()
 		_ = m.Close(c.id)
 	}
+}
+
+// notifyLocked 唤醒等待终端输出/状态变化的发送操作。
+func (m *Manager) notifyLocked(t *managed) {
+	if t.changed == nil {
+		return
+	}
+	close(t.changed)
+	t.changed = make(chan struct{})
+}
+
+func (m *Manager) lookupAgentLocked(conversation, id string) (*managed, error) {
+	t, ok := m.terms[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	if t.info.Origin != OriginAgent {
+		return nil, ErrForeign
+	}
+	if conversation == "" || t.info.Conversation != conversation {
+		return nil, ErrForeign
+	}
+	if t.info.AgentReleased {
+		return nil, ErrNotFound
+	}
+	return t, nil
+}
+
+// AgentList 列出某条对话拥有且仍由 agent 使用的终端；用户接管后交还前也仍列出
+// （control 字段会显示 user），被 agent 放弃的终端不再出现。
+func (m *Manager) AgentList(conversation string) []Info {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var items []*managed
+	for _, t := range m.terms {
+		if t.info.Origin != OriginAgent || t.info.Conversation != conversation || t.info.AgentReleased {
+			continue
+		}
+		items = append(items, t)
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].order < items[j].order })
+	out := make([]Info, 0, len(items))
+	for _, t := range items {
+		out = append(out, cloneInfo(t.info))
+	}
+	return out
+}
+
+// AgentRead 读取 agent 自有终端的一页纯文本；用户接管后仍可读，关闭/放弃后拒绝。
+func (m *Manager) AgentRead(conversation, id string, offset, count, maxBytes int) (TextPage, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, err := m.lookupAgentLocked(conversation, id)
+	if err != nil {
+		return TextPage{}, err
+	}
+	if t.plain == nil {
+		return TextPage{}, ErrNotFound
+	}
+	if maxBytes <= 0 {
+		maxBytes = m.opts.MaxReadBytes
+	}
+	return t.plain.page(offset, count, maxBytes), nil
+}
+
+// AgentSend 向 agent 自有终端发送输入并等待就绪/静默/超时/退出。
+//
+// 同一终端同一时间只允许一个活跃发送；写入前再次核对控制权，避免用户刚刚接管
+// 之后 agent 的输入仍落进终端。等待返回的文本是本次发送开始后产生的纯文本投影。
+func (m *Manager) AgentSend(ctx context.Context, conversation, id, text string, submit bool) (AgentSendResult, error) {
+	m.mu.Lock()
+	t, err := m.lookupAgentLocked(conversation, id)
+	if err != nil {
+		m.mu.Unlock()
+		return AgentSendResult{}, err
+	}
+	if t.info.State != StateRunning {
+		m.mu.Unlock()
+		return AgentSendResult{}, ErrNotRunning
+	}
+	if t.info.Control != ControlAgent {
+		m.mu.Unlock()
+		return AgentSendResult{}, ErrTakenOver
+	}
+	if t.activeSend {
+		m.mu.Unlock()
+		return AgentSendResult{}, ErrSendActive
+	}
+	t.activeSend = true
+	mark := t.plain.mark()
+	start := m.opts.Now()
+	t.lastActivity = start
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		t.activeSend = false
+		m.mu.Unlock()
+	}()
+
+	input := text
+	if submit {
+		input += "\r"
+	}
+	if input != "" {
+		t.writeMu.Lock()
+		m.mu.Lock()
+		cur, ok := m.terms[id]
+		if !ok || cur != t || t.info.State != StateRunning {
+			m.mu.Unlock()
+			t.writeMu.Unlock()
+			return AgentSendResult{}, ErrNotRunning
+		}
+		if t.info.Control != ControlAgent {
+			m.mu.Unlock()
+			t.writeMu.Unlock()
+			return AgentSendResult{}, ErrTakenOver
+		}
+		sess := t.sess
+		m.mu.Unlock()
+		_, werr := sess.Write([]byte(input))
+		t.writeMu.Unlock()
+		if werr != nil {
+			return AgentSendResult{}, werr
+		}
+	}
+
+	for {
+		m.mu.Lock()
+		cur, ok := m.terms[id]
+		if !ok || cur != t || t.closing {
+			m.mu.Unlock()
+			return m.settleAgentSend(t, mark, "session_exit", StateExited), nil
+		}
+		state := t.info.State
+		exitCode := cloneExit(t.info.ExitCode)
+		now := m.opts.Now()
+		lastOut := t.lastOutputAt
+		if lastOut.Before(start) {
+			lastOut = start
+		}
+		silence := now.Sub(lastOut)
+		elapsed := now.Sub(start)
+		ch := t.changed
+		pid := t.info.Pid
+		shell := t.info.Shell
+		wrapped := t.wrapped
+		m.mu.Unlock()
+
+		if state != StateRunning {
+			res := m.settleAgentSend(t, mark, "session_exit", state)
+			res.ExitCode = exitCode
+			return res, nil
+		}
+		if silence >= m.opts.PromptSilence && m.opts.ForegroundCheck(pid, shell, wrapped) {
+			return m.settleAgentSend(t, mark, "stdin_read", state), nil
+		}
+		if silence >= m.opts.IdleSilence {
+			return m.settleAgentSend(t, mark, "inferred_idle", state), nil
+		}
+		if elapsed >= m.opts.SendTimeout {
+			return m.settleAgentSend(t, mark, "timeout", state), nil
+		}
+
+		wait := m.opts.SendTimeout - elapsed
+		if d := m.opts.PromptSilence - silence; d > 0 && d < wait {
+			wait = d
+		}
+		if d := m.opts.IdleSilence - silence; d > 0 && d < wait {
+			wait = d
+		}
+		if wait < time.Millisecond {
+			wait = time.Millisecond
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ch:
+			timer.Stop()
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return m.settleAgentSend(t, mark, "timeout", state), nil
+		}
+	}
+}
+
+func (m *Manager) settleAgentSend(t *managed, mark int, reason string, state State) AgentSendResult {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	text := ""
+	truncated := false
+	if t.plain != nil {
+		text, truncated = t.plain.since(mark)
+	}
+	if max := m.opts.MaxReadBytes; max > 0 && len(text) > max {
+		text = tailBytesInString(text, max)
+		truncated = true
+	}
+	if state == "" {
+		state = t.info.State
+	}
+	return AgentSendResult{
+		Text:       text,
+		WaitReason: reason,
+		State:      state,
+		ExitCode:   cloneExit(t.info.ExitCode),
+		Truncated:  truncated,
+	}
+}
+
+// AgentClose 让 agent 关闭自己的终端：仍由 agent 控制时结束进程；已被用户接管时
+// 只释放归属（AgentReleased），进程继续归用户使用且不能再交还。
+func (m *Manager) AgentClose(conversation, id string) (string, error) {
+	m.mu.Lock()
+	t, err := m.lookupAgentLocked(conversation, id)
+	if err != nil {
+		m.mu.Unlock()
+		return "", err
+	}
+	if t.info.Control != ControlAgent {
+		t.info.AgentReleased = true
+		t.info.Control = ControlUser
+		m.broadcastStateLocked(t)
+		m.mu.Unlock()
+		return "released", nil
+	}
+	m.mu.Unlock()
+	if err := m.Close(id); err != nil && !errors.Is(err, ErrNotFound) {
+		return "", err
+	}
+	return "closed", nil
+}
+
+// HandBack 按人的请求把已接管的 agent 终端交还；前台不是 shell 且未确认时返回
+// needs-confirmation（不改变状态）。
+func (m *Manager) HandBack(id string, confirmed bool) (string, error) {
+	m.mu.Lock()
+	t, ok := m.terms[id]
+	if !ok {
+		m.mu.Unlock()
+		return "", ErrNotFound
+	}
+	if t.info.Origin != OriginAgent || t.info.AgentReleased || t.info.State != StateRunning {
+		m.mu.Unlock()
+		return "unavailable", nil
+	}
+	if t.info.Control == ControlAgent {
+		m.mu.Unlock()
+		return "returned", nil
+	}
+	pid := t.info.Pid
+	shell := t.info.Shell
+	wrapped := t.wrapped
+	m.mu.Unlock()
+
+	if !confirmed && !m.opts.ForegroundCheck(pid, shell, wrapped) {
+		return "needs-confirmation", nil
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok = m.terms[id]
+	if !ok {
+		return "", ErrNotFound
+	}
+	if t.info.Origin != OriginAgent || t.info.AgentReleased || t.info.State != StateRunning {
+		return "unavailable", nil
+	}
+	if t.info.Control == ControlAgent {
+		return "returned", nil
+	}
+	t.info.Control = ControlAgent
+	m.broadcastStateLocked(t)
+	return "returned", nil
+}
+
+func cloneExit(code *int) *int {
+	if code == nil {
+		return nil
+	}
+	v := *code
+	return &v
 }
 
 func cloneInfo(info Info) Info {

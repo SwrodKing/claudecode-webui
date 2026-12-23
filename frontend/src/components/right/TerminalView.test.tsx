@@ -95,10 +95,12 @@ vi.mock("../../transport/terminal", () => ({
     close() {}
   },
   deleteTerminal: vi.fn(async () => {}),
+  handBackTerminal: vi.fn(async () => "returned"),
   updateTerminalConversation: vi.fn(async () => {}),
 }));
 
 import TerminalView from "./TerminalView";
+import { handBackTerminal } from "../../transport/terminal";
 import { useAppStore } from "../../store/useAppStore";
 
 const realMatchMedia = window.matchMedia;
@@ -122,6 +124,11 @@ afterEach(() => {
 });
 
 describe("TerminalView 底栏", () => {
+  it("新终端把标签名作为 title 传给连接，供关闭标签后的终端会话菜单识别", () => {
+    render(<TerminalView cwd="/vol1/1000/demo" active title="bash 2" />);
+    expect(connections.at(-1)?.options.title).toBe("bash 2");
+  });
+
   it("移动端底栏留出底部安全区，桌面端回落成普通内边距", () => {
     render(<TerminalView cwd="/vol1/1000/demo" active />);
 
@@ -362,7 +369,7 @@ describe("TerminalView 中文输入", () => {
     act(() => {
       vi.advanceTimersByTime(80);
     });
-    expect(connection.sendInput).toHaveBeenLastCalledWith("你");
+    expect(connection.sendInput).toHaveBeenLastCalledWith("你", true);
     vi.useRealTimers();
   });
 
@@ -383,7 +390,7 @@ describe("TerminalView 中文输入", () => {
       vi.advanceTimersByTime(80);
     });
     expect(connection.sendInput).toHaveBeenCalledTimes(1);
-    expect(connection.sendInput).toHaveBeenLastCalledWith("你");
+    expect(connection.sendInput).toHaveBeenLastCalledWith("你", true);
     vi.useRealTimers();
   });
 });
@@ -412,5 +419,59 @@ describe("TerminalView 持久连接状态", () => {
     act(() => connection.handlers.onStatus({ phase: "missing", message: "此终端已不存在" }));
     expect(screen.getAllByText("终端已不存在").length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: "新建终端" })).toBeInTheDocument();
+  });
+});
+
+describe("TerminalView Agent 终端", () => {
+  it("Agent 控制时显示 Agent 与沙箱徽标；用户接管后出现交还按钮", async () => {
+    render(<TerminalView cwd="/vol1/1000/demo" active />);
+    const connection = connections.at(-1)!;
+    act(() =>
+      connection.handlers.onStatus({
+        phase: "open",
+        writable: true,
+        origin: "agent",
+        control: "agent",
+        sandboxMode: "workspace-write",
+        agentReleased: false,
+      }),
+    );
+    expect(screen.getByText("Agent")).toBeInTheDocument();
+    expect(screen.getByText("沙箱")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "交还给 Agent" })).toBeNull();
+
+    act(() =>
+      connection.handlers.onStatus({
+        phase: "open",
+        writable: true,
+        origin: "agent",
+        control: "user",
+        sandboxMode: "workspace-write",
+        agentReleased: false,
+      }),
+    );
+    expect(screen.queryByText("Agent")).toBeNull();
+    const button = screen.getByRole("button", { name: "交还给 Agent" });
+    vi.mocked(handBackTerminal).mockClear();
+    await act(async () => {
+      fireEvent.click(button);
+    });
+    expect(handBackTerminal).toHaveBeenCalledWith("t-mock", false);
+  });
+
+  it("Agent 释放后的终端不再显示交还按钮", () => {
+    render(<TerminalView cwd="/vol1/1000/demo" active />);
+    const connection = connections.at(-1)!;
+    act(() =>
+      connection.handlers.onStatus({
+        phase: "open",
+        writable: true,
+        origin: "agent",
+        control: "user",
+        sandboxMode: "",
+        agentReleased: true,
+      }),
+    );
+    expect(screen.queryByRole("button", { name: "交还给 Agent" })).toBeNull();
   });
 });

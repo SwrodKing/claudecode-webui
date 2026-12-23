@@ -10,7 +10,7 @@
 // （那边管中文标题，这边管图标）。第三方 MCP 服务的 `web_search` 也一视同仁：名字与
 // 行为对得上。**不收的一律回扳手**——不知道是什么就画个通用图标，比画错强。
 import type { ReactNode } from "react";
-import { IconChecklist, IconClock, IconGlobe, IconHistory, IconImage, IconMonitor, IconSearch, IconTimeline } from "../common/Icons";
+import { IconChecklist, IconClock, IconGlobe, IconHistory, IconImage, IconMonitor, IconSearch, IconTerminal, IconTimeline } from "../common/Icons";
 import { mcpShortName } from "../../lib/tools";
 import type { ToolIconProps } from "./types";
 
@@ -50,6 +50,11 @@ const MCP_TOOL_ICONS: Record<string, Icon> = {
   timeline_pull: IconTimeline,
   timeline_read: IconTimeline,
   timeline_reply: IconTimeline,
+  terminal_open: IconTerminal,
+  terminal_send: IconTerminal,
+  terminal_read: IconTerminal,
+  terminal_list: IconTerminal,
+  terminal_close: IconTerminal,
 };
 
 /** 这个工具该用的图标；没有专属的一枚时返回 `undefined`（调用方回落扳手）。 */

@@ -89,6 +89,11 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "mcp-timeline" {
 		os.Exit(runMCPTimeline())
 	}
+	// `ccweb mcp-terminal` 是持久终端的模型入口：terminal_* 工具通过本机 unix
+	// socket 调主进程的终端注册表。默认停用，设置里打开后由 EnsureTerminalMCP 注册。
+	if len(os.Args) > 1 && os.Args[1] == "mcp-terminal" {
+		os.Exit(runMCPTerminal())
+	}
 	// `--debug[=地址]` 打开调试通道（只绑回环、免访问密码）。要在读配置**之前**
 	// 剥掉：它可能带一个地址值，先剥离才不会让后面的参数解析看到它。
 	// 地址优先级：命令行 > CCWEB_DEBUG_ADDR（见 debugAddr）。
@@ -484,12 +489,19 @@ func main() {
 	// 三条内置服务（搜索 / 自动化任务 / 浏览器）的会话工具规则：只有「配置里真有这条
 	// 服务」才放行它的工具、才禁会被它抢选择的原生工具。判定收在
 	// `gateway.SessionToolRules` 里（含「停用暂存」不算数，见那里的注释）。
-	mgr.SetToolRules(func() (allow, deny []string) {
+	mgr.SetToolRules(func(permissionMode string) (allow, deny []string) {
 		payload, err := mcpMgr.List("")
 		if err != nil {
 			return nil, nil
 		}
 		allow, deny = gateway.SessionToolRules(payload.User)
+		// 持久终端：决策 2 混合策略——只有终端会在沙箱里跑（workspaceEdit /
+		// readOnly + 沙箱开启 + bwrap 可用）时才预放行；否则留给 can_use_tool
+		// 逐次审批（dontAsk/readOnly 在无沙箱时会直接拒绝，是 fail-closed）。
+		if gateway.TerminalMCPServerRegistered(payload.User) &&
+			gateway.TerminalToolsPreAllowed(permissionMode, store.SandboxEnabled(), sandboxMgr.Available(context.Background())) {
+			allow = append(allow, gateway.TerminalToolRules()...)
+		}
 		// 官方连接器（Notion / Linear / 企业微信 / 腾讯会议 / 飞书）也预先放行：
 		// 腾讯会议一条就有 36 个工具，逐个弹审批等于让用户放弃这个能力。
 		// 只放行目录里登记过、且真的在配置里的用户级服务。
@@ -643,6 +655,10 @@ func main() {
 	// 时间线：默认停用，设置里打开才注册（关闭时摘掉残留配置）。
 	if err := srv.EnsureTimelineMCP(); err != nil {
 		logger.Printf("同步内置时间线 MCP 失败: %v", err)
+	}
+	// 持久终端：默认停用，设置里打开才注册（关闭时摘掉残留配置）。
+	if err := srv.EnsureTerminalMCP(); err != nil {
+		logger.Printf("同步内置持久终端 MCP 失败: %v", err)
 	}
 
 	// 自动化任务的调度循环：到期投递由 gateway 实现（它才有 manager / 对话元数据 /
