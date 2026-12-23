@@ -26,6 +26,11 @@
      「未标注」而不是把占位符当版本号报出去；
    - 复制要带 `execCommand` 回退：局域网 HTTP 不是安全上下文，`navigator.clipboard` 常常
      不可用（与 `lib/clipboard.ts` 同一套）。
+   - **`ResizeObserver loop…` 的 window error 事件必须忽略**，不能触发整页兜底卡：浏览器
+     把「本帧有尺寸变化没能通知到」的告警也派发成 `error` 事件（Chrome 旧文案
+     `ResizeObserver loop limit exceeded`、新文案与 Firefox 的
+     `ResizeObserver loop completed with undelivered notifications.`），页面本身完好，
+     接住它会把正在用的界面整块替换成「前端脚本出错」（Firefox 162 上报过）。
    为什么只能在这一层做：模块 404 时页面是白的，那时没有任何模块级代码可跑，所以这段
    脚本必须在模块加载**之前**就成立，占位符也必须走 html 替换而不是 `import.meta.env` 读取。
 6.2 **偶发白屏要靠取证版定位**（`make diag`，`CCWEB_DIAG_BUILD=1`）。生产包把函数名与

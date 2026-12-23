@@ -77,3 +77,37 @@ describe("index.html 兜底卡片的 console 告警", () => {
     expect(seen).toEqual(["still here"]);
   });
 });
+
+/**
+ * ResizeObserver 的循环通知走 window 的 error 事件（Chrome / Firefox），但它只是
+ * 「这一帧有尺寸变化没能通知到」的浏览器告警，不是脚本崩了。兜底页接住它就会把
+ * 正在用的整个界面替换成「前端脚本出错」——用户报过（Firefox 162）。
+ */
+describe("index.html 兜底卡片忽略 ResizeObserver 循环告警", () => {
+  const LOOP_MESSAGES = [
+    "ResizeObserver loop completed with undelivered notifications.",
+    "ResizeObserver loop limit exceeded",
+  ];
+
+  it.each(LOOP_MESSAGES)("告警不替换已挂载的页面：%s", (message) => {
+    document.body.innerHTML = '<div id="root"><div id="app-alive">ok</div></div>';
+    loadFallback();
+
+    window.dispatchEvent(new ErrorEvent("error", { message }));
+
+    const root = document.getElementById("root")!;
+    expect(root.querySelector("#app-alive")).toBeTruthy();
+    expect(root.textContent).not.toContain("前端脚本出错");
+  });
+
+  it("真实脚本错误仍然展示兜底卡片", () => {
+    document.body.innerHTML = '<div id="root"><div id="app-alive">ok</div></div>';
+    loadFallback();
+
+    window.dispatchEvent(new ErrorEvent("error", { message: "Uncaught TypeError: boom" }));
+
+    const root = document.getElementById("root")!;
+    expect(root.textContent).toContain("前端脚本出错");
+    expect(root.textContent).toContain("Uncaught TypeError: boom");
+  });
+});

@@ -371,6 +371,14 @@
           "这是前端脚本运行时错误，与浏览器缓存无关——点下面的「复制诊断信息」把内容反馈即可定位。",
           "临时处理：可在设置页清空有问题的配置，或删掉数据目录下的 settings.json 后重启。",
         ];
+        /**
+         * ResizeObserver 的循环通知不是脚本错误，但浏览器会把它派发成 window 的 error 事件：
+         * Chrome 旧文案 "ResizeObserver loop limit exceeded"、新文案
+         * "ResizeObserver loop completed with undelivered notifications."（Firefox 也用后者）。
+         * 它只表示「有一批尺寸变化没能在本帧的回调里送达」，页面本身完好无损——绝不能
+         * 触发整页兜底卡，把正在用的界面整块替换掉。
+         */
+        var RESIZE_OBSERVER_LOOP = /^ResizeObserver loop\b/i;
         window.addEventListener(
           "error",
           function (e) {
@@ -378,6 +386,7 @@
             if (t && (t.tagName === "SCRIPT" || t.tagName === "LINK")) {
               fail("静态资源加载失败", String(t.src || t.href) + " 无法加载（多为 404）", HINT_RESOURCE);
             } else if (e && e.message) {
+              if (RESIZE_OBSERVER_LOOP.test(String(e.message))) return;
               // 把整个事件交给诊断：`e.error` 上带着调用栈，而 `e.message` 只是一句话。
               fail("前端脚本出错", String(e.message), HINT_SCRIPT, e.error || e);
             }
