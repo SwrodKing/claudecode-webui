@@ -474,16 +474,20 @@
   逻辑不要放到侧栏里；引用完要通知宿主 `onQuoted`（`RightSidebar.closeOnJump`），
   移动端抽屉 / 桌面全屏下收起面板，桌面停靠态不动。下载走 `GET /api/fs/download`：**必须 `Content-Disposition: attachment`**，
   与 `/api/fs/raw` 的 inline 白名单是两条路（下载不设类型白名单、不整份读进内存；目录用
-  `fsapi.Zip` 打包，不跟随软链、跳过 `.git`、20000 条目 / 2GiB 预算）。
+  `fsapi.PlanArchive` + `WriteTo` 打包，不跟随软链、跳过 `.git`、20000 条目 / 2GiB 预算）。
 - **下载不能做顶层导航**（踩过）：直接点一个指向下载地址的 `<a>`，在飞牛 App 的 WebView /
   宿主 iframe 里会被当成一次页面跳转——应用页面被换掉，**WS 随之断开再重连**（表现是
-  「下载时闪一下断线」）。现在在**飞牛 App 内走隐藏 iframe**（`isFnosApp()` 分流：
-  导航只发生在子框架里，**且能被 APP 接成「下载到本地」**——blob + `<a download>` 在
-  App 的 WebView 里不会被 APP 的下载监听接管，所以 App 里连文件也必须走 iframe）、
-  其它环境走 `fetch → blob → <a download>`（不导航，DSH 在同一个宿主里也是这个做法），
-  超过 256MB 的文件与目录的 zip 走**隐藏 iframe**；文件名由后端的 `Content-Disposition`
-  给（blob 路径用侧栏传的名字）。不要改回「顶层锚点直链下载」，也不要把 App 里那条
-  iframe 改回 blob。
+  「下载时闪一下断线」）。现在**所有文件下载都走隐藏 iframe**（飞牛 App 内 `isFnosApp()`
+  分流直接 iframe，导航只发生在子框架里、**能被 APP 接成「下载到本地」**；普通浏览器先
+  `HEAD` 校验能否下载，再交隐藏 iframe），浏览器拿到响应头即开始原生下载，不等整份
+  传输完成、也不把文件读进页面内存。文件名由后端的 `Content-Disposition` 给。会话日志
+  导出（`downloadFile`）仍保留 `fetch → blob → <a download>`。不要改回「顶层锚点直链下载」，
+  也不要把 App 里那条 iframe 改回 blob。
+- **目录打包是异步任务**：`POST /api/fs/download/job` 创建扫描任务 → 轮询
+  `GET /api/fs/download/job?id=` 看扫描 / 压缩进度（前端 toast 显示）→ 扫描完成后再用隐藏
+  iframe 拉 `GET /api/fs/download/archive?id=`。扫描阶段在写任何字节前核预算，超预算直接
+  进入 `error`（`code: too_large`）并弹 toast，不会产生坏 zip；压缩进度靠轮询继续汇报。
+  `POST` / `status` 走正常鉴权头，`archive` 给 iframe 用所以 token 放 query。
 - **Office 文档能就地预览，但走的是另一条字节通道**：`previewKind` 把
   docx/docm/xlsx/xlsm/pptx/pptm 分成三类，`FilePreview` 交给
   `components/right/preview/OfficePane`，它用 `GET /api/fs/blob` 取原始字节再渲染。

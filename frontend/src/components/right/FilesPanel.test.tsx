@@ -49,10 +49,18 @@ vi.mock("../../lib/pdfRender", () => ({
 }));
 
 const downloadFromUrl = vi.fn(async (_url: string, _name: string) => {});
-const downloadInFrame = vi.fn((_url: string) => {});
+const downloadDirectoryArchive = vi.fn(
+  async (
+    _cwd: string,
+    _path: string,
+    _name: string,
+    _opts?: { onProgress?: (p: unknown) => void },
+  ) => {},
+);
 vi.mock("../../lib/download", () => ({
   downloadFromUrl: (url: string, name: string) => downloadFromUrl(url, name),
-  downloadInFrame: (url: string) => downloadInFrame(url),
+  downloadDirectoryArchive: (cwd: string, path: string, name: string, opts?: { onProgress?: (p: unknown) => void }) =>
+    downloadDirectoryArchive(cwd, path, name, opts),
 }));
 
 const CWD = "/vol1/1000/demo";
@@ -85,7 +93,8 @@ beforeEach(() => {
   seed();
   downloadFromUrl.mockReset();
   downloadFromUrl.mockResolvedValue(undefined);
-  downloadInFrame.mockReset();
+  downloadDirectoryArchive.mockReset();
+  downloadDirectoryArchive.mockResolvedValue(undefined);
   setUA(PLAIN_UA);
 });
 
@@ -135,7 +144,7 @@ describe("FilesPanel 行菜单", () => {
     expect(onQuoted).toHaveBeenCalledTimes(2);
   });
 
-  it("文件走 blob 下载（不导航页面），目录走隐藏 iframe", async () => {
+  it("文件走 downloadFromUrl，目录走打包任务（不再直接拉 iframe）", async () => {
     render(<FilesPanel cwd={CWD} active />);
 
     fireEvent.click(screen.getByLabelText("更多操作 README.md"));
@@ -145,12 +154,67 @@ describe("FilesPanel 行菜单", () => {
     expect(fileUrl).toContain("/api/fs/download?");
     expect(fileUrl).toContain("path=README.md");
     expect(name).toBe("README.md");
-    expect(downloadInFrame).not.toHaveBeenCalled();
+    expect(downloadDirectoryArchive).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByLabelText("更多操作 src"));
     fireEvent.click(screen.getByRole("menuitem", { name: /下载/ }));
-    expect(downloadInFrame).toHaveBeenCalledTimes(1);
-    expect(downloadInFrame.mock.calls[0][0]).toContain("path=src");
+    await waitFor(() => expect(downloadDirectoryArchive).toHaveBeenCalledTimes(1));
+    expect(downloadDirectoryArchive.mock.calls[0]?.[0]).toBe(CWD);
+    expect(downloadDirectoryArchive.mock.calls[0]?.[1]).toBe("src");
+    expect(downloadDirectoryArchive.mock.calls[0]?.[2]).toBe("src");
+  });
+
+  it("目录打包进度与超预算报错都通过 toast 汇报", async () => {
+    const showToast = vi.fn();
+    const previous = useAppStore.getState().showToast;
+    useAppStore.setState({ showToast });
+    downloadDirectoryArchive.mockImplementationOnce(async (_cwd, _path, _name, opts) => {
+      opts?.onProgress?.({
+        phase: "scanning",
+        name: "src.zip",
+        entries: 2,
+        bytes: 1024,
+        totalEntries: 0,
+        totalBytes: 0,
+        percent: -1,
+      });
+      opts?.onProgress?.({
+        phase: "packing",
+        name: "src.zip",
+        entries: 1,
+        bytes: 512,
+        totalEntries: 2,
+        totalBytes: 1024,
+        percent: 50,
+      });
+      opts?.onProgress?.({
+        phase: "done",
+        name: "src.zip",
+        entries: 2,
+        bytes: 1024,
+        totalEntries: 2,
+        totalBytes: 1024,
+        percent: 100,
+      });
+    });
+    try {
+      render(<FilesPanel cwd={CWD} active />);
+      fireEvent.click(screen.getByLabelText("更多操作 src"));
+      fireEvent.click(screen.getByRole("menuitem", { name: /下载/ }));
+
+      await waitFor(() => expect(showToast).toHaveBeenCalledWith(expect.stringContaining("已发现 2 项")));
+      expect(showToast).toHaveBeenCalledWith(expect.stringContaining("正在压缩 src.zip：1/2 项（50%）"));
+      expect(showToast).toHaveBeenCalledWith(expect.stringContaining("打包完成，已开始下载：src.zip"));
+
+      downloadDirectoryArchive.mockRejectedValueOnce(
+        new Error("目录太大，无法打包下载（超过 20000 项或 2 GiB 上限）"),
+      );
+      fireEvent.click(screen.getByLabelText("更多操作 src"));
+      fireEvent.click(screen.getByRole("menuitem", { name: /下载/ }));
+      await waitFor(() => expect(showToast).toHaveBeenCalledWith(expect.stringContaining("目录太大")));
+    } finally {
+      useAppStore.setState({ showToast: previous });
+    }
   });
 
   // 每一行的「更多」也要循环开合：开着时再点同一行的要收起来。

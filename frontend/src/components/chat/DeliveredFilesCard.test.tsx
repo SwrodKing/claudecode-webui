@@ -5,7 +5,7 @@ import type { TurnDeliveries } from "../../lib/deliveries";
 import { ToolOpenFileContext } from "../tools/ToolFileRow";
 import { useAppStore } from "../../store/useAppStore";
 
-// 下载走 `lib/download.downloadFromUrl`（fetch → blob → <a download>）：这里只钉住
+// 下载走 `lib/download.downloadFromUrl`（HEAD 预检 → 隐藏 iframe）：这里只钉住
 // 「交付卡的下载按钮把对的那条地址与文件名交出去了」，真实的取字节在那边自己的测试里。
 const downloadFromUrl = vi.fn(async (_url: string, _name: string) => {});
 vi.mock("../../lib/download", async (importOriginal) => {

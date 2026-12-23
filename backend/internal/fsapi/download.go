@@ -76,37 +76,58 @@ func (r *Root) ArchiveName(relPath string) string {
 	return base + ".zip"
 }
 
-// Zip 把目录打包成 zip 写到 w，返回建议的下载文件名。
+// archiveEntry 是打包清单里的一条。abs 是磁盘上的真实路径，name 是 zip 内路径。
+type archiveEntry struct {
+	abs  string
+	name string
+	info fs.FileInfo
+}
+
+// ArchivePlan 是目录打包前扫描出的清单。
 //
-// 三条边界：**不跟随符号链接**（链接可能指向工作区外）、跳过 `.git`（对象库重新压
-// 一遍既慢又没人要）、超出条目/字节预算直接失败而不是悄悄少给几个文件。
-// 读不了的子树跳过（下载是尽力而为），但预算超限必须是错误。
+// 扫描与写入拆成两段：扫描阶段只走文件树、算预算、不写任何输出，调用方可以先展示
+// 「扫描中」；就绪后再调用 WriteTo 流式写 zip。清单只存路径与 FileInfo，20000 条是
+// 几 MB，换的是「超预算时一个字节都不写」。
+type ArchivePlan struct {
+	// Name 是建议的下载文件名（目录名 + .zip）。
+	Name string
+	// TotalEntries 是清单里的条目数（不含最前面的根目录条目）。
+	TotalEntries int
+	// TotalBytes 是清单里所有普通文件的原始字节数之和。
+	TotalBytes int64
+
+	rootName string
+	rootInfo fs.FileInfo
+	entries  []archiveEntry
+}
+
+// PlanArchive 扫描 rel 目录并生成打包清单。
 //
-// **先把清单走完、再开始写**：边遍历边写的话，预算超限时已经吐出去半个 zip，
-// 调用方既改不了状态码也收不回来（客户端只会得到一个「200 + 坏包」）。
-// 清单只存路径与 FileInfo，20000 条是几 MB，换的是「超限时一个字节都不写」。
-func (r *Root) Zip(ctx context.Context, rel string, w io.Writer) (string, error) {
+// 三条边界与 Zip 一致：不跟随符号链接（链接可能指向工作区外）、跳过嵌套的 `.git`、
+// 读不了的子树跳过（下载是尽力而为），但条目 / 字节预算超限返回 ErrArchiveTooLarge。
+// onScan 非空时在遍历过程中回报已发现的条目数与普通文件字节数，供调用方展示进度；
+// 扫描阶段不写任何输出。
+func (r *Root) PlanArchive(ctx context.Context, rel string, onScan func(entries int, bytes int64)) (*ArchivePlan, error) {
 	_, real, relPath, err := r.Resolve(rel)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	info, err := os.Stat(real)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if !info.IsDir() {
-		return "", ErrNotDirectory
+		return nil, ErrNotDirectory
 	}
 	name := r.ArchiveName(relPath)
 	root := strings.TrimSuffix(name, ".zip")
-
-	type planned struct {
-		abs  string
-		name string
-		info fs.FileInfo
+	plan := &ArchivePlan{
+		Name:     name,
+		rootName: root,
+		rootInfo: info,
+		entries:  make([]archiveEntry, 0, 64),
 	}
-	plan := make([]planned, 0, 64)
-	var total, written int64
+	var total int64
 	walkErr := filepath.WalkDir(real, func(current string, entry fs.DirEntry, dirErr error) error {
 		// 读不了的子树跳过：其余部分照样能下载。
 		if dirErr != nil {
@@ -138,7 +159,7 @@ func (r *Root) Zip(ctx context.Context, rel string, w io.Writer) (string, error)
 		if !fileInfo.IsDir() && !fileInfo.Mode().IsRegular() {
 			return nil
 		}
-		if len(plan)+1 > MaxArchiveEntries {
+		if len(plan.entries)+1 > MaxArchiveEntries {
 			return ErrArchiveTooLarge
 		}
 		if !fileInfo.IsDir() {
@@ -151,25 +172,72 @@ func (r *Root) Zip(ctx context.Context, rel string, w io.Writer) (string, error)
 		if fileInfo.IsDir() {
 			entryName += "/"
 		}
-		plan = append(plan, planned{abs: current, name: entryName, info: fileInfo})
+		plan.entries = append(plan.entries, archiveEntry{abs: current, name: entryName, info: fileInfo})
+		if onScan != nil {
+			onScan(len(plan.entries), total)
+		}
 		return nil
 	})
 	if walkErr != nil {
-		return "", walkErr
+		return nil, walkErr
 	}
+	plan.TotalEntries = len(plan.entries)
+	plan.TotalBytes = total
+	return plan, nil
+}
 
+// archiveProgressReader 包住源文件，在压缩读取的同时回报进度，并在每次读取前检查取消。
+type archiveProgressReader struct {
+	ctx    context.Context
+	r      io.Reader
+	onRead func(int64)
+}
+
+func (p *archiveProgressReader) Read(b []byte) (int, error) {
+	if err := p.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.onRead(int64(n))
+	}
+	return n, err
+}
+
+// WriteTo 把清单流式写成 zip。
+//
+// onProgress 非空时在写入过程中回报已写条目数（不含根目录条目）与已读原始字节数；
+// 单个大文件压缩过程中也会随读取回报。清单已经核过预算，这里仍按剩余额度读：
+// 清单之后文件可能被写大（claude 正在这个目录里干活），超额要报错而不是悄悄把
+// 响应撑破。
+func (p *ArchivePlan) WriteTo(ctx context.Context, w io.Writer, onProgress func(doneEntries int, doneBytes int64)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	zw := zip.NewWriter(w)
+	doneEntries := 0
+	var doneBytes int64
+	report := func() {
+		if onProgress != nil {
+			onProgress(doneEntries, doneBytes)
+		}
+	}
 	// 先写一条根目录条目：不少解压工具据此创建顶层文件夹（只有文件路径也能建，
 	// 但多一条不影响，反而更像常见的 zip）。
-	if header, headerErr := zip.FileInfoHeader(info); headerErr == nil {
-		header.Name = root + "/"
+	if header, headerErr := zip.FileInfoHeader(p.rootInfo); headerErr == nil {
+		header.Name = p.rootName + "/"
 		header.Method = zip.Store
 		if _, err := zw.CreateHeader(header); err != nil {
 			_ = zw.Close()
-			return "", err
+			return err
 		}
 	}
-	for _, item := range plan {
+	var written int64
+	for _, item := range p.entries {
+		if err := ctx.Err(); err != nil {
+			_ = zw.Close()
+			return err
+		}
 		header, headerErr := zip.FileInfoHeader(item.info)
 		if headerErr != nil {
 			continue
@@ -179,37 +247,67 @@ func (r *Root) Zip(ctx context.Context, rel string, w io.Writer) (string, error)
 			header.Method = zip.Store
 			if _, err := zw.CreateHeader(header); err != nil {
 				_ = zw.Close()
-				return "", err
+				return err
 			}
+			doneEntries++
+			report()
 			continue
 		}
 		header.Method = zip.Deflate
 		dst, createErr := zw.CreateHeader(header)
 		if createErr != nil {
 			_ = zw.Close()
-			return "", createErr
+			return createErr
 		}
 		src, openErr := os.Open(item.abs)
 		if openErr != nil {
 			// 清单与读取之间文件没了：留一个空条目比整个包失败好。
+			doneEntries++
+			report()
 			continue
 		}
-		// 清单已经核过预算；这里仍按剩余额度读：清单之后文件可能被写大（claude 正在
-		// 这个目录里干活），超额要报错而不是悄悄把响应撑破。
-		n, copyErr := io.CopyN(dst, src, MaxArchiveBytes-written+1)
+		remaining := MaxArchiveBytes - written
+		if remaining < 0 {
+			remaining = 0
+		}
+		pr := &archiveProgressReader{
+			ctx: ctx,
+			r:   io.LimitReader(src, remaining+1),
+			onRead: func(n int64) {
+				doneBytes += n
+				report()
+			},
+		}
+		n, copyErr := io.Copy(dst, pr)
 		_ = src.Close()
 		written += n
+		doneEntries++
 		if written > MaxArchiveBytes {
 			_ = zw.Close()
-			return "", ErrArchiveTooLarge
+			return ErrArchiveTooLarge
 		}
 		if copyErr != nil && !errors.Is(copyErr, io.EOF) {
 			_ = zw.Close()
-			return "", copyErr
+			return copyErr
 		}
+		report()
 	}
 	if err := zw.Close(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Zip 把目录打包成 zip 写到 w，返回建议的下载文件名。
+//
+// 兼容旧调用方：内部就是 PlanArchive + WriteTo 两段。需要进度时直接用这两段。
+func (r *Root) Zip(ctx context.Context, rel string, w io.Writer) (string, error) {
+	plan, err := r.PlanArchive(ctx, rel, nil)
+	if err != nil {
 		return "", err
 	}
-	return name, nil
+	if err := plan.WriteTo(ctx, w, nil); err != nil {
+		return "", err
+	}
+	return plan.Name, nil
 }

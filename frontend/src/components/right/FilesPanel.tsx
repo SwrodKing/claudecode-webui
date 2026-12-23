@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { useT } from "../../lib/i18n";
 import { copyText } from "../../lib/clipboard";
-import { downloadFromUrl, downloadInFrame } from "../../lib/download";
+import { downloadDirectoryArchive, downloadFromUrl } from "../../lib/download";
 import { fsDownloadUrl } from "../../lib/runtime";
 import { useAppStore } from "../../store/useAppStore";
 import { formatBytes } from "../../lib/workspace";
@@ -57,6 +57,7 @@ export function FilesPanel({ cwd, active, pending = null, onQuoted }: Props) {
   const setHidden = useSidebarStore((s) => s.setHidden);
   const readFile = useSidebarStore((s) => s.readFile);
   const requestMention = useAppStore((s) => s.requestMention);
+  const showToast = useAppStore((s) => s.showToast);
 
   const [selected, setSelected] = useState<string | null>(null);
   const [file, setFile] = useState<FsFile | null>(null);
@@ -292,15 +293,54 @@ export function FilesPanel({ cwd, active, pending = null, onQuoted }: Props) {
   };
 
   /**
-   * 下载：文件走 blob（不导航页面，WS 不会因此断线）；目录是现打包的 zip，
-   * 体积不可知，交给隐藏 iframe 原生下载。
+   * 下载：文件先 HEAD 校验再走隐藏 iframe（拿到响应头即开始原生下载，不整份进内存）；
+   * 目录先创建后台打包任务，轮询扫描/压缩进度并用 toast 汇报，扫描完成后再让隐藏
+   * iframe 拉 zip——超预算会在扫描阶段失败，不会给用户一个坏包。
    */
   const downloadEntry = (entry: FsEntry) => {
-    const url = fsDownloadUrl(cwd, entry.path);
     if (entry.type === "dir") {
-      downloadInFrame(url);
+      const archiveName = `${entry.name}.zip`;
+      let lastToast = "";
+      const toast = (text: string) => {
+        if (text === lastToast) return;
+        lastToast = text;
+        showToast(text);
+      };
+      toast(t(`正在扫描目录 ${entry.name}…`, `Scanning folder ${entry.name}…`));
+      void downloadDirectoryArchive(cwd, entry.path, entry.name, {
+        onProgress: (p) => {
+          if (p.phase === "scanning") {
+            toast(
+              p.entries > 0
+                ? t(
+                    `正在扫描目录 ${entry.name}：已发现 ${p.entries} 项（${formatBytes(p.bytes)}）`,
+                    `Scanning folder ${entry.name}: ${p.entries} items (${formatBytes(p.bytes)})`,
+                  )
+                : t(`正在扫描目录 ${entry.name}…`, `Scanning folder ${entry.name}…`),
+            );
+          } else if (p.phase === "ready") {
+            toast(t(`扫描完成，准备压缩 ${archiveName}…`, `Scan complete, packing ${archiveName}…`));
+          } else if (p.phase === "packing") {
+            const pct = p.percent >= 0 ? `（${p.percent}%）` : "";
+            const pctEn = p.percent >= 0 ? ` (${p.percent}%)` : "";
+            const counts = p.totalEntries > 0 ? `${p.entries}/${p.totalEntries}` : "";
+            toast(
+              t(
+                `正在压缩 ${archiveName}${counts ? `：${counts} 项` : ""}${pct}`,
+                `Packing ${archiveName}${counts ? `: ${counts} items` : ""}${pctEn}`,
+              ),
+            );
+          } else if (p.phase === "done") {
+            toast(t(`打包完成，已开始下载：${archiveName}`, `Ready — download started: ${archiveName}`));
+          }
+        },
+      }).catch((reason: unknown) => {
+        const msg = reason instanceof Error ? reason.message : String(reason);
+        toast(t(`下载失败：${msg}`, `Download failed: ${msg}`));
+      });
       return;
     }
+    const url = fsDownloadUrl(cwd, entry.path);
     void downloadFromUrl(url, entry.name).catch((reason: unknown) => {
       setActionError(
         t(

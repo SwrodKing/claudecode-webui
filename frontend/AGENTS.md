@@ -57,11 +57,13 @@ src/
                        两路、挡掉穿透到下一格的那次 click。见 ../../../docs/pitfalls 的触屏条目
   lib/password.ts      访问密码复杂度判定（与后端 authz.ValidatePassword 同一规则）
   lib/access.ts        端口访问的端口范围校验（1025–65535，与后端 settings 一致）
-  lib/download.ts      带鉴权的文件下载（fetch → blob → <a download>，token 走头）；
-                       **飞牛 App 里走隐藏 iframe**（blob 不会被 APP 接成「下载到本地」，
-                       判定 `lib/fnos.isFnosApp`）；`downloadUrlFor(path, cwd)` 算一份文件的
-                       下载地址（工作区内 → /api/fs/download 带 cwd + 相对路径；
-                       工作区外 → /api/fs/host-download）
+  lib/download.ts      带鉴权的文件下载：普通浏览器先 HEAD 校验再走隐藏 iframe（收到响应头即
+                      开始原生下载，不等传输完成、不整份进内存）；**飞牛 App 里直接走隐藏
+                       iframe**（blob 不会被 APP 接成「下载到本地」，判定 `lib/fnos.isFnosApp`）。
+                       目录走 `downloadDirectoryArchive`：创建打包任务 → 轮询扫描/压缩进度
+                       （toast 汇报、超预算报错）→ iframe 拉 `archive` 流。
+                       `downloadUrlFor(path, cwd)` 算一份文件的下载地址（工作区内 →
+                       /api/fs/download 带 cwd + 相对路径；工作区外 → /api/fs/host-download）
   lib/newChat.ts       「新对话」判定（按对话元数据，不是 items 是否为空）
   lib/drafts.ts        输入框草稿（按对话存 localStorage，重进前端不丢；正文 + 引用块两格）
   lib/askQuestion.ts   模型提问（AskUserQuestion）：解析 questions、推荐标记、提交自检、答案编码，

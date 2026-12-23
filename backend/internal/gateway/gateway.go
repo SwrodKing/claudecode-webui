@@ -218,6 +218,12 @@ type Server struct {
 	pendingMu    sync.Mutex
 	pendingTurns map[string]pendingTurn
 
+	// archiveMu/archiveJobs 是右侧栏「目录打包下载」的异步任务表：扫描阶段带进度、
+	// 超预算在写任何字节前失败，就绪后由前端隐藏 iframe 拉 zip 流。任务只在内存里，
+	// 过期由 putArchiveJob 顺手清理。
+	archiveMu   sync.Mutex
+	archiveJobs map[string]*fsArchiveJob
+
 	// turnGitMu/turnGit 记着每条会话「最近一轮开始时的仓库快照」，供轮末改动卡
 	// 问 git 要「这一轮到底改了哪些文件」（见 turn_changes.go）。放在网关而不是
 	// session 包：它只是展示侧数据，不参与会话状态机。
@@ -300,6 +306,7 @@ func New(d Deps, logger *log.Logger) *Server {
 		usageStates:        make(map[string]*usageTracker),
 		timelineActivity:   make(map[string]*timelineActivity),
 		timelineReportBusy: make(map[string]bool),
+		archiveJobs:        make(map[string]*fsArchiveJob),
 	}
 	// 思考翻译：缓存按对话落在数据目录下；proxy 每次请求现读「设置 → 加速」。
 	cacheDir := ""
@@ -381,6 +388,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/fs/write", s.authed(s.handleFsWrite))
 	s.mux.HandleFunc("GET /api/fs/stat", s.authed(s.handleFsStat))
 	s.mux.HandleFunc("GET /api/fs/download", s.authed(s.handleFsDownload))
+	// 目录打包下载：POST 创建扫描任务 → GET status 轮询进度 → GET archive 流式拉 zip。
+	// 扫描与压缩分两段，前端据此在 toast 里显示进度，超预算在写任何字节前报错。
+	s.mux.HandleFunc("POST /api/fs/download/job", s.authed(s.handleFsArchiveCreate))
+	s.mux.HandleFunc("GET /api/fs/download/job", s.authed(s.handleFsArchiveStatus))
+	s.mux.HandleFunc("GET /api/fs/download/archive", s.authed(s.handleFsArchiveStream))
 	s.mux.HandleFunc("GET /api/fs/raw", s.authed(s.handleFsRaw))
 	s.mux.HandleFunc("GET /api/fs/blob", s.authed(s.handleFsBlob))
 	s.mux.HandleFunc("GET /api/git/repos", s.authed(s.handleGitRepos))

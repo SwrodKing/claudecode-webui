@@ -232,6 +232,12 @@ func (s *Server) handleFsDownload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if info.IsDir() {
+		if r.Method == http.MethodHead {
+			// 普通文件的 HEAD 预检只用于单文件下载；目录打包走异步任务，HEAD 不能
+			// 触发整目录扫描。
+			writeErr(w, "目录下载请使用打包任务", http.StatusMethodNotAllowed)
+			return
+		}
 		// 头先摆好（Zip 会直接往 w 写，写之前必须先定好 Content-Type）。
 		// 打包先走完清单再落笔，所以预算超限时一个字节都没出去，头也还没 flush，
 		// 还能把它们撤掉换成一个正常的错误响应。

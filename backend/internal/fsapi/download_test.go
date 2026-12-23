@@ -183,6 +183,64 @@ func TestZipRejectsTooManyBytesBeforeWriting(t *testing.T) {
 	}
 }
 
+// 扫描与写入拆成两段：扫描阶段回报发现进度且不写输出；写入阶段回报完成进度。
+func TestPlanArchiveAndWriteToReportProgress(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "a.txt"), []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "src", "b.txt"), []byte("world!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scanEntries []int
+	plan, err := r.PlanArchive(context.Background(), "src", func(entries int, _ int64) {
+		scanEntries = append(scanEntries, entries)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Name != "src.zip" || plan.TotalEntries != 2 || plan.TotalBytes != 11 {
+		t.Fatalf("plan = name %q entries %d bytes %d", plan.Name, plan.TotalEntries, plan.TotalBytes)
+	}
+	if len(scanEntries) != 2 || scanEntries[0] != 1 || scanEntries[1] != 2 {
+		t.Fatalf("扫描进度 = %v", scanEntries)
+	}
+	var progress []struct {
+		entries int
+		bytes   int64
+	}
+	var buf bytes.Buffer
+	if err := plan.WriteTo(context.Background(), &buf, func(entries int, bytes int64) {
+		progress = append(progress, struct {
+			entries int
+			bytes   int64
+		}{entries, bytes})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(progress) == 0 {
+		t.Fatal("写入阶段没有回报进度")
+	}
+	last := progress[len(progress)-1]
+	if last.entries != 2 || last.bytes != 11 {
+		t.Fatalf("最终进度 = %+v，期望 2 项 / 11 字节", last)
+	}
+	reader, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatalf("响应不是合法 zip: %v", err)
+	}
+	if len(reader.File) != 3 {
+		t.Fatalf("zip 条目数 = %d", len(reader.File))
+	}
+}
+
 // 直接打包 `.git` 不能得到一个空包：跳过规则只对子树生效。
 func TestZipGitRootStillPacks(t *testing.T) {
 	root := t.TempDir()
