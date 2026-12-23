@@ -166,7 +166,7 @@
   （`DELETE /api/terminals/<id>`，需确认）、对话删除 / 归档、或「无人附着且确认空闲满 2 小时」
   （默认 `UnattendedTimeout`；运行中 / 有子进程 / 观察失败均不回收）才结束进程；普通 `close()` 组件清理只断开 WS。
   关闭标签后开始页的「终端会话 N」紧凑下拉入口提供重新进入/结束入口（按当前对话查询服务端保留的终端，开始页可见时刷新，菜单内部滚动）；
-  Agent 终端自动开标签如果侧栏收着会先展开侧栏，标签数到上限时消费请求并 toast 提示，不留下会反复弹的队列。
+  Agent 终端自动开标签：停靠态（视口 ≥ `DOCK_MIN`）下侧栏收着会先展开侧栏；移动窄屏（浮层态）不自动展开（全屏抽屉会盖住对话，请求留在队列里等用户自己打开右侧栏时再消费，不弹提示）；标签数到上限时消费请求并 toast 提示，不留下会反复弹的队列。
   **切对话 / 切工作区都不结束终端**：那一份面连同终端只是被隐藏，用户切回来仍是同一个
   shell（`/clear` / 新对话落地时前端还会把终端归属同步到新对话 id，主进程据此清理）。
   多条连接附着同一终端时最新连接可写，其他连接收到 `state{writable:false}` 后只读，可发
@@ -185,7 +185,7 @@
   - **bwrap 包装终端的空闲回收**：`sessionHasOtherProcesses` 不能把常驻的 bwrap 包装链和基础 shell 当成「有进程在忙」（否则沙箱里的空闲终端永远回收不掉）；只有它们之外的进程才阻止回收。
   - **接管 / 交还 / 释放**：前端只把真实手势（keydown / beforeinput / paste / compositionend / drop / mousedown / touchstart，250ms 窗口，排除焦点上报）后的 `onData` 标成 `typed` 发给服务端；agent 终端收到第一条 `typed` 输入时先把 `control` 从 `agent` 转成 `user` 并广播 `state` 帧。之后 `terminal_send`/`terminal_close` 返回接管错误，`terminal_read` 仍可用。侧栏对 `origin=agent && control=user && !agentReleased` 显示「交还给 Agent」，`POST /api/terminals/{id}/handback` 在前台不是 shell（`foregroundIsShell`，bwrap 包装时比较其直接子 shell 的 pgrp 与 tpgid）且未确认时返回 `needs-confirmation`；确认/前台是 shell 才把 `control` 改回 `agent`。`terminal_close` 在 Agent 控制时结束进程；人控制时只设 `agent_released`（进程继续归人），之后不再出现在 `terminal_list` 也不能交还。
   - **模型可见文本与等待**：`terminal.Manager` 额外维护有界纯文本投影（流式 ANSI 清洗、CR/LF 归一、`textBuffer` 按行保留）；`terminal_send` 从发送前 mark 起返回增量，`terminal_read` 按最新相对偏移分页（默认 500 行 / 256 KiB）。发送等待：输出静默 `promptSilenceMs`（默认 300ms）且 `foregroundIsShell` → `stdin_read`；静默 `idleSilenceMs`（3s）→ `inferred_idle`；`SendTimeout`（30s）→ `timeout`；shell 退出 → `session_exit`。`inferred_idle`/`timeout` 不证明前台命令退出。同一终端同一时间只允许一个活跃发送（`SEND_ACTIVE`）。
-  - **自动开标签**：`terminal_open` 成功后主进程向该对话 topic 与系统通道广播 `terminal.open`（数据是终端 Info）；`useAppStore.applyEvent` 转成 `useSidebarStore.requestOpenTerminal`，`ChatPane` 在当前对话有请求且右侧栏收着时先展开右侧栏，`RightSidebar` 为当前对话开一个带 `terminalId` 的标签（已存在则选中；标题取 `name`）。刷新时按 `terminalId` 重新附着。
+  - **自动开标签**：`terminal_open` 成功后主进程向该对话 topic 与系统通道广播 `terminal.open`（数据是终端 Info）；`useAppStore.applyEvent` 转成 `useSidebarStore.requestOpenTerminal`，`ChatPane` 在停靠态（视口 ≥ `DOCK_MIN`）且当前对话有请求、右侧栏收着时先展开右侧栏；移动窄屏（浮层态）不自动展开（请求留在队列里，等用户自己打开右侧栏时由 `RightSidebar` 消费，也不弹提示），`RightSidebar` 为当前对话开一个带 `terminalId` 的标签（已存在则选中；标题取 `name`）。刷新时按 `terminalId` 重新附着。
   - **改设置只对新会话生效**：MCP 注册与 `--allowedTools` 都是会话启动参数；已运行的会话需要重启。
 
 - **触摸滚动要自己接管，DSH 也没有**（`lib/terminalTouch.ts` + `.ccweb-term` 的

@@ -13,6 +13,7 @@ import { TurnTimer } from "./TurnTimer";
 import { ModePicker, WorkspacePicker } from "./WorkspacePicker";
 import { UsageStats } from "./UsageStats";
 import { TopBar } from "../layout/TopBar";
+import { DOCK_MIN } from "../right/RightSidebar";
 import { PermissionPanel } from "../permission/PermissionPanel";
 import { AskUserQuestionPanel } from "../permission/AskUserQuestionPanel";
 import type { CommandInfo, ModelSpec, PermissionPayload } from "../../transport/types";
@@ -296,11 +297,15 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
     requestOpenTimeline();
     if (!rightOpen) onToggleRight();
   }, [requestOpenTimeline, rightOpen, onToggleRight]);
-  // 模型 terminal_open 打开的终端：请求先落进 useSidebarStore；右侧栏收着时先把它展开，
-  // 否则 `RightSidebarDock` 还没挂载，队列里的请求没人消费，模型开了终端界面上毫无反应。
+  // 模型 terminal_open 打开的终端：请求先落进 useSidebarStore；桌面停靠态（视口 ≥
+  // `DOCK_MIN`）右侧栏收着时先把它展开，否则 `RightSidebarDock` 还没挂载，队列里的
+  // 请求没人消费，模型开了终端界面上毫无反应。
+  // 移动窄屏（浮层态）**不自动展开**：那一栏是全屏抽屉，自动弹出会直接盖住对话；
+  // 请求留在队列里，等用户自己打开右侧栏时由 `RightSidebar` 消费开标签，也不弹提示。
   const openTerminalRequests = useSidebarStore((s) => s.openTerminalRequests);
   useEffect(() => {
     if (!activeId || rightOpen) return;
+    if (typeof window !== "undefined" && window.innerWidth < DOCK_MIN) return;
     if (openTerminalRequests.some((req) => req.sessionId === activeId)) onToggleRight();
   }, [activeId, openTerminalRequests, rightOpen, onToggleRight]);
   // 切对话时收起灯箱：它是"上一个对话里那张图"的临时状态，留着会盖住新对话。

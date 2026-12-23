@@ -286,7 +286,11 @@ describe("ChatPane 指令菜单的技能来源", () => {
 // 移动端右侧栏是默认收起的抽屉：改动卡点一行必须「先登记请求、再打开侧栏」，
 // 只登记不打开的话 `RightSidebarDock` 不挂载、请求没人消费，点了毫无反应（用户报过）。
 describe("ChatPane 轮末改动卡", () => {
-  it("模型打开终端时如果右侧栏收着就自动展开", async () => {
+  function setViewport(width: number) {
+    Object.defineProperty(window, "innerWidth", { value: width, configurable: true, writable: true });
+  }
+
+  function seedTerminalRequest() {
     useSidebarStore.setState({
       cwd: "/data/ws",
       openTerminalRequests: [{ sessionId: "c1", terminalId: "t-1", seq: 1 }],
@@ -306,11 +310,39 @@ describe("ChatPane 轮末改动卡", () => {
       currentWorkspace: "/data/ws",
       workspaces: [{ path: "/data/ws", name: "ws", created_at: "2026-01-01T00:00:00Z" }],
     } as never);
-    const onToggleRight = vi.fn();
-    render(
-      <ChatPane onToggleSidebar={() => {}} onAddWorkspace={() => {}} rightOpen={false} onToggleRight={onToggleRight} />,
-    );
-    await waitFor(() => expect(onToggleRight).toHaveBeenCalledTimes(1));
+  }
+
+  it("停靠态（宽屏）下模型打开终端时右侧栏收着会自动展开", async () => {
+    const original = window.innerWidth;
+    setViewport(1200);
+    try {
+      seedTerminalRequest();
+      const onToggleRight = vi.fn();
+      render(
+        <ChatPane onToggleSidebar={() => {}} onAddWorkspace={() => {}} rightOpen={false} onToggleRight={onToggleRight} />,
+      );
+      await waitFor(() => expect(onToggleRight).toHaveBeenCalledTimes(1));
+    } finally {
+      setViewport(original);
+    }
+  });
+
+  it("移动窄屏（浮层态）下模型打开终端时不自动展开右侧栏，请求留在队列里", async () => {
+    const original = window.innerWidth;
+    setViewport(390);
+    try {
+      seedTerminalRequest();
+      const onToggleRight = vi.fn();
+      render(
+        <ChatPane onToggleSidebar={() => {}} onAddWorkspace={() => {}} rightOpen={false} onToggleRight={onToggleRight} />,
+      );
+      // 等一轮宏任务确认 effect 已经跑过，依然没有触发展开。
+      await act(async () => {});
+      expect(onToggleRight).not.toHaveBeenCalled();
+      expect(useSidebarStore.getState().openTerminalRequests).toHaveLength(1);
+    } finally {
+      setViewport(original);
+    }
   });
   it("点改动卡：登记本轮改动请求并打开右侧栏", async () => {
     useSidebarStore.setState({ openRequest: null, openUrlRequest: null, openReviewRequest: null, cwd: "/data/ws" });
