@@ -457,7 +457,7 @@ function AppShell() {
 
       {/* 标签页由右侧栏自己管：文件 / Git / 每个终端各一个标签，切走不卸载。
           收起侧栏、或者功能区整页视图盖住它时**都只隐藏**（`display: none`）：
-          卸载等于 SIGHUP 掉里面的终端 shell，标签与当前选中项也一并丢失。
+          卸载会让里面的终端断开 WS 重连、标签与当前选中项也一并丢失。
           这里不再包 `Suspense`：右侧栏是静态 import（只有里面的 `TerminalView`
           仍按需，它自带一层）。 */}
       {rightMounted && (

@@ -12,7 +12,16 @@ vi.stubGlobal("ResizeObserver", StubResizeObserver);
 // xterm 在 jsdom 里建不起来（canvas 尺寸测量、DOM 层都要真浏览器），这里只验证
 // 外壳与底栏的布局契约，终端实例本身用空壳顶掉。
 const terminals: Array<Record<string, unknown>> = [];
-const connections: Array<{ sendInput: ReturnType<typeof vi.fn> }> = [];
+const connections: Array<{
+  sendInput: ReturnType<typeof vi.fn>;
+  takeover: ReturnType<typeof vi.fn>;
+  handlers: {
+    onOutput: (data: string) => void;
+    onStatus: (detail: Record<string, unknown>) => void;
+    onReset?: () => void;
+  };
+  options: Record<string, unknown>;
+}> = [];
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols = 80;
@@ -42,6 +51,8 @@ vi.mock("@xterm/xterm", () => ({
       host?.appendChild(textarea);
     }
     focus = vi.fn();
+    reset = vi.fn();
+    resize = vi.fn();
     write() {}
     dispose() {}
     onData(cb: (data: string) => void) {
@@ -59,13 +70,32 @@ vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
 vi.mock("../../transport/terminal", () => ({
   TerminalConnection: class {
     sendInput = vi.fn();
-    constructor() {
-      connections.push(this as unknown as { sendInput: ReturnType<typeof vi.fn> });
+    takeover = vi.fn();
+    resize = vi.fn();
+    getTerminalId = vi.fn(() => "t-mock");
+    handlers;
+    options;
+    constructor(
+      _cwd: string,
+      _cols: number,
+      _rows: number,
+      _token: string,
+      handlers: {
+        onOutput: (data: string) => void;
+        onStatus: (detail: Record<string, unknown>) => void;
+        onReset?: () => void;
+      },
+      options: Record<string, unknown> = {},
+    ) {
+      this.handlers = handlers;
+      this.options = options;
+      connections.push(this as unknown as (typeof connections)[number]);
     }
     connect() {}
     close() {}
-    resize() {}
   },
+  deleteTerminal: vi.fn(async () => {}),
+  updateTerminalConversation: vi.fn(async () => {}),
 }));
 
 import TerminalView from "./TerminalView";
@@ -355,5 +385,32 @@ describe("TerminalView 中文输入", () => {
     expect(connection.sendInput).toHaveBeenCalledTimes(1);
     expect(connection.sendInput).toHaveBeenLastCalledWith("你");
     vi.useRealTimers();
+  });
+});
+
+describe("TerminalView 持久连接状态", () => {
+  it("只读连接显示接管输入横幅，点击后请求接管", () => {
+    render(<TerminalView cwd="/vol1/1000/demo" active />);
+    const connection = connections.at(-1)!;
+    act(() => connection.handlers.onStatus({ phase: "open", writable: false }));
+    expect(screen.getByText("此终端正由其他页面控制")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "接管输入" }));
+    expect(connection.takeover).toHaveBeenCalledTimes(1);
+  });
+
+  it("收到服务端快照时重置本地 xterm 画面", () => {
+    render(<TerminalView cwd="/vol1/1000/demo" active />);
+    const connection = connections.at(-1)!;
+    const term = terminals.at(-1)! as unknown as { reset: ReturnType<typeof vi.fn> };
+    act(() => connection.handlers.onReset?.());
+    expect(term.reset).toHaveBeenCalledTimes(1);
+  });
+
+  it("终端已不存在时给出新建入口，而不是只报连接断开", () => {
+    render(<TerminalView cwd="/vol1/1000/demo" active />);
+    const connection = connections.at(-1)!;
+    act(() => connection.handlers.onStatus({ phase: "missing", message: "此终端已不存在" }));
+    expect(screen.getAllByText("终端已不存在").length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "新建终端" })).toBeInTheDocument();
   });
 });

@@ -13,8 +13,9 @@
 //   - **cwd 只是存档里的元数据**：一份存档回到**别的**工作区时那一排不成立（文件标签
 //     是相对路径、终端 shell 在那个目录里起来），按「没有存档」处理，但存档本身不删
 //     ——回到原来的工作区它还该在；
-//   - **终端只恢复成新 shell**：刷新时 WS 已断开，后端 PTY 随之结束，scrollback 与
-//     跑着的命令都回不来——恢复的是这个**标签位**，不是那个进程；
+//   - **终端按 terminalId 重新附着**：存档里的终端标签记着服务端终端 id，刷新后按它
+//     重连并恢复服务端重放的输出；目标已不存在时由终端视图给出「新建终端」，不自动
+//     创建替代进程；
 //   - **子代理标签带 sessionId**：它只在那条对话里成立，恢复时由调用方按当前对话
 //     过滤（`restoreTabs` 的 `activeSession`），不属于当前对话的直接丢掉，否则右栏会
 //     挂着上一段对话的子代理转录；
@@ -33,6 +34,13 @@ export interface RightTab {
   label: string;
   /** 这个标签当前停在哪一栏（分栏关闭时忽略，统一按 `a` 渲染）。 */
   pane: RightPane;
+  /**
+   * 终端标签：绑定的服务端终端 id。
+   *
+   * 终端不再随 WS 连接生死：刷新/重连按这个 id 附着到 Host 保留的进程。
+   * 缺省表示「新建终端」——首次创建成功后由 TerminalView 回调写回。
+   */
+  terminalId?: string;
   /** 子代理标签：打开时的会话 id 与 agent id（切换对话后仍指向原来那个子代理）。 */
   sessionId?: string;
   agentId?: string;
@@ -130,7 +138,15 @@ function parseTab(raw: unknown): RightTab | null {
     if (!hit) return null;
     const id = `term-${hit[1]}`;
     // 名字是 `bash` / `bash 2`…：空串会被渲染成一个只有图标的空标签。
-    return { id, kind: "terminal", label: text(v.label, 40) || "bash", pane: v.pane };
+    const terminalId = text(v.terminalId, 128);
+    const validTerminalId = /^[\w-]{1,128}$/.test(terminalId) ? terminalId : "";
+    return {
+      id,
+      kind: "terminal",
+      label: text(v.label, 40) || "bash",
+      pane: v.pane,
+      ...(validTerminalId ? { terminalId: validTerminalId } : {}),
+    };
   }
   if (v.kind === "file") {
     const hit = FILE_ID.exec(text(v.id));
@@ -232,7 +248,7 @@ export function parseRightTabs(raw: unknown): RightTabsState | null {
  *
  * 为什么按对话而不是只按 cwd：用户切到另一条对话时，右边栏应该显示**那条**对话的
  * 标签（它的文件 / Git / 终端），而不是把上一个对话的那排搬过来或者全关掉——后者
- * 会把别的对话开着的终端 shell 一起杀掉（卸载 = WS 关闭 = SIGHUP）。
+ * 会让别的对话开着的终端断开附着并重连（服务端进程还在，但画面会闪断）。
  *
  * 新对话页还没有 id：同一个工作区里「新对话 → 说了第一句 → 又开一条新对话」应该是
  * 同一份新对话标签（草稿页本来就按工作区分桶，见 `lib/draftAttachments` 的

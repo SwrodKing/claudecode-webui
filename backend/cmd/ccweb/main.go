@@ -713,6 +713,7 @@ func main() {
 			botSup.Stop()
 		}
 		mgr.CloseAll()
+		srv.CloseTerminals()
 		srv.CloseUnix()
 		os.Exit(0)
 	}()

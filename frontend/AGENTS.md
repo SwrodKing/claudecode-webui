@@ -459,7 +459,7 @@ src/
   **每个对话一份标签面**（对齐 DSH 的 retained Session views，`lib/rightTabs.rightTabsScope`）：
   `surfaces: Record<作用域, Surface>`，作用域 = `s:<对话 id>`（新对话页按工作区分桶为
   `c:<cwd>`）。切对话 / 切工作区**只换显示**：非当前那份整块 `hidden`，面板照旧挂着
-  ——卸载等于终端 `close()` WS、后端 SIGHUP。面的 React key 是 `Surface.uid`（**不是**
+  ——卸载会让终端断开 WS 重连（服务端终端还在，但画面会闪断）。面的 React key 是 `Surface.uid`（**不是**
   作用域键：`/clear` 换 id 时键会变、面不变）。搬 / 丢走 `lib/rightTabs` 的三条窄通道
   （`rekeyRightTabsScope` / `adoptDraftRightTabsScope` / `dropRightTabsScope`），调用点在
   `store/useAppStore`（`session.replaced` / `materializeNewChat` / `deleteConversation`），

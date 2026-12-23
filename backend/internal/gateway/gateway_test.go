@@ -287,7 +287,9 @@ func newTestServerWith(t *testing.T, token, dataDir string) (*Server, *fakeMgr) 
 		ClaudeVersion: "2.1.325",
 		StartedAt:     time.Now(),
 	}
-	return New(deps, nil), mgr
+	srv := New(deps, nil)
+	t.Cleanup(srv.CloseTerminals)
+	return srv, mgr
 }
 
 func TestHealthNeedsNoAuth(t *testing.T) {

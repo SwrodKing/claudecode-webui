@@ -164,12 +164,13 @@ export async function apiFetchBytes(path: string, signal?: AbortSignal): Promise
   return res.arrayBuffer();
 }
 
-/** 内置终端的 WebSocket 地址（浏览器无法给 WS 设置自定义头，鉴权走 query）。 */
-export function terminalWsUrl(cwd: string, cols: number, rows: number, token: string): string {
+/**
+ * 内置终端的 WebSocket 地址：按终端 id 附着到服务端持有的会话。
+ * 浏览器无法给 WS 设置自定义头，鉴权走 query。
+ */
+export function terminalWsUrl(id: string, token: string): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const base =
-    `${proto}//${window.location.host}${runtimeBase()}/ws/terminal` +
-    `?cwd=${encodeURIComponent(cwd)}&cols=${Math.max(2, Math.round(cols))}&rows=${Math.max(1, Math.round(rows))}`;
+  const base = `${proto}//${window.location.host}${runtimeBase()}/ws/terminal?id=${encodeURIComponent(id)}`;
   return token ? `${base}&token=${encodeURIComponent(token)}` : base;
 }
 

@@ -15,6 +15,7 @@ import {
 const captured = vi.hoisted(() => ({
   filesQuoted: null as (() => void) | null,
   fileTabQuoted: null as (() => void) | null,
+  deleteTerminal: vi.fn(async (_id: string) => {}),
 }));
 vi.mock("./FilesPanel", () => ({
   FilesPanel: ({ onQuoted }: { onQuoted?: () => void }) => {
@@ -24,6 +25,7 @@ vi.mock("./FilesPanel", () => ({
 }));
 vi.mock("./GitPanel", () => ({ GitPanel: () => <div>GIT</div> }));
 vi.mock("./TerminalView", () => ({ default: () => <div>TERM</div> }));
+vi.mock("../../transport/terminal", () => ({ deleteTerminal: captured.deleteTerminal }));
 vi.mock("./SubagentPanel", () => ({ SubagentPanel: () => <div>SUB</div> }));
 vi.mock("./ReviewPanel", () => ({
   ReviewPanel: ({ path, reloadKey }: { path: string; reloadKey?: number }) => (
@@ -854,6 +856,23 @@ describe("RightSidebar 刷新后恢复标签", () => {
     // 终端是刷新前选中的那个，不是回到开始页
     expect(screen.getByText("TERM").closest("div.hidden")).toBeNull();
     expect(screen.getByText("FILES").closest("div.hidden")).not.toBeNull();
+  });
+
+  it("恢复带 terminalId 的终端标签，关闭标签时显式结束服务端终端", async () => {
+    const scope = rightTabsScope("/w", "sess-1");
+    saveRightTabs(scope, {
+      cwd: "/w",
+      tabs: [{ id: "term-1", kind: "terminal", label: "bash", pane: "a", terminalId: "t-abc123" }],
+      activeA: "term-1",
+      activeB: "",
+      split: false,
+    });
+    captured.deleteTerminal.mockClear();
+    remount();
+    await waitFor(() => expect(screen.getByText("TERM")).toBeInTheDocument());
+    await waitFor(() => expect(localStorage.getItem(`ccweb-right-tabs:${scope}`)).toContain("t-abc123"));
+    fireEvent.click(screen.getByRole("button", { name: "关闭 bash" }));
+    expect(captured.deleteTerminal).toHaveBeenCalledWith("t-abc123");
   });
 
   it("新终端接着恢复出来的序号编号，不撞 id", async () => {

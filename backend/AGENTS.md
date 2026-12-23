@@ -478,12 +478,19 @@ starting ──initialize 回包──> ready ──Prompt──> busy ──res
   `Ensure` 补子进程）。`gitctl` 与 `terminal` 都依赖 `exec.LookPath`，空 PATH 会让
   两者直接不可用；新增 spawn 系统命令的代码同样要先 `Ensure`。
 - `terminal` 在 Linux 上用 `/dev/ptmx` 自建 PTY；非 Linux 返回 `ErrUnsupported`。
-  终端进程与 WS 连接同生命周期，`Close` 先 SIGHUP 整个会话，2 秒后 SIGKILL。
-  PTY 输出必须走 WS 二进制帧，上行命令才用 JSON 文本。
-- 单进程最多 `maxTerminals`（32）个终端，槽位在升级 WS 前占用；超限直接 429，
-  前端建连前先查 `GET /api/terminal/slots` 给出可读提示。**前端标签数另有一道上限**
+  `Close` 先 SIGHUP 整个会话，2 秒后 SIGKILL。
+  **终端现在是服务端持久会话**（`internal/terminal.Manager`）：`POST /api/terminals` 创建并
+  由主进程持有 PTY / 有界输出缓冲 / 附着者；`/ws/terminal?id=` 只附着，WS 断开不结束进程，
+  关闭标签页走 `DELETE /api/terminals/{id}`；无人附着且确认空闲满 `UnattendedTimeout`（默认
+  2h）才回收，运行中 / 有子进程 / 观察失败不回收。旧入口 `?cwd=` 保留「连接即生命周期」的
+  兼容行为。PTY 输出必须走 WS 二进制帧，上行命令才用 JSON 文本；附着时先发 `ready` +
+  `snapshot` + 服务端输出重放，再走实时事件。
+- 单进程最多 `maxTerminals`（32）个终端（含已退出未关闭的；槽位在创建时占用）；超限返回
+  429，前端创建前先查 `GET /api/terminal/slots` 给出可读提示。**前端标签数另有一道上限**
   （`lib/rightTabs.MAX_TERMINALS` = 8，一个页面最多 8 个标签），与后端那 32 个槽位不是
   同一个数——后者是「多设备加起来」的池子，别把两边改成同一个常量。
+  终端的 HTTP/WS 操作都要过 `s.authed` / token 校验，并按终端记录的 `cwd` 复核授权；对话删除 /
+  归档会关闭归属该对话的终端，`/clear` 换 id 时同步迁移归属（`NoteSessionReplaced`）。
 
 ## 6. 网关规则（`internal/gateway`）
 

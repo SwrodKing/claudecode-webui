@@ -48,6 +48,7 @@ import {
   type RightTabKind as TabKind,
 } from "../../lib/rightTabs";
 import { baseName, relativeToWorkspace } from "../../lib/filePath";
+import { deleteTerminal } from "../../transport/terminal";
 
 const TerminalView = lazy(() => import("./TerminalView"));
 
@@ -66,7 +67,7 @@ interface Props {
   /**
    * 整个侧栏是否真的看得见。
    *
-   * 功能区整页视图打开时侧栏只是 `display: none`（不卸载，否则终端会被 SIGHUP），
+   * 功能区整页视图打开时侧栏只是 `display: none`（不卸载，避免终端断开重连与画面闪断），
    * 此时 Git 面板仍是「激活标签」，但它要是在后台继续订阅，NAS 上就会没人看也每 3 秒
    * 跑一次 git。所以「激活」要再与可见性相与。
    */
@@ -83,8 +84,7 @@ interface Surface {
    *
    * 渲染时用它当 React key，而不是作用域键：`/clear` 换 id、新对话页落地成真实对话
    * 都会让作用域键变一次，而**面本身是同一个**——用键当 key 的话整棵子树会重挂，
-   * 里面的终端随之 `close()` 掉 WS、后端 SIGHUP，用户看到的就是「/clear 一下终端
-   * 就没了、跑着的命令被打断」。
+   * 里面的终端随之断开 WS 重连（服务端进程还在，但画面会闪断），所以要让面本身不换 key。
    */
   uid: string;
   cwd: string;
@@ -265,7 +265,7 @@ interface DockProps {
  * 右侧栏的挂载壳：**关掉只隐藏、不卸载**。
  *
  * 卸载等于把里面的标签全丢一遍：顶部标签、当前选中的那个、文件预览、终端 PTY
- * （`TerminalView` 的清理会 `close()` 掉 WS，后端随之 SIGHUP shell）。移动端关抽屉
+ * （`TerminalView` 的清理会断开 WS 附着并触发重连）。移动端关抽屉
  * 是高频动作，卸载一次就得从头开标签、重建终端，用户看到的就是「关一下标签就没了」。
  * 所以这里用 `display: none` 保留整棵子树，PTY 与跑着的命令继续活着；`visible` 传
  * false 让 Git 面板停掉 3 秒一次的订阅——看不见的屏幕上不该继续跑 git。
@@ -330,7 +330,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   // 初始停在开始页：不自动开「文件」标签，由用户点卡片决定。
   //
   // `active` 为空串就是「这一栏在开始页」这个视图：顶部 `+` 是回到它的入口，
-  // 标签行不卸载，否则终端里的 PTY 会被 SIGHUP（见下面的渲染分支）。
+  // 标签行不卸载，避免终端断开重连与画面闪断（见下面的渲染分支）。
   //
   // **标签按对话各存一份**（`lib/rightTabs.rightTabsScope`，对齐 DSH 的
   // `dsh.sidebar-right.v1.<sessionId>`）：切对话 / 切工作区只换**显示哪一份**，
@@ -421,6 +421,21 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
     });
   };
 
+  /** 把服务端终端 id 写回某个作用域里的一条终端标签（新终端创建成功后回调）。 */
+  const setTabTerminalId = (surfaceKey: string, tabId: string, terminalId: string) => {
+    setSurfaces((prev) => {
+      const surface = prev[surfaceKey];
+      if (!surface) return prev;
+      let changed = false;
+      const tabsNext = surface.tabs.map((tab) => {
+        if (tab.id !== tabId || tab.kind !== "terminal" || tab.terminalId === terminalId) return tab;
+        changed = true;
+        return { ...tab, terminalId };
+      });
+      return changed ? { ...prev, [surfaceKey]: { ...surface, tabs: tabsNext } } : prev;
+    });
+  };
+
   /** 改某一栏的激活标签（`""` = 回开始页）。 */
   const setActiveFor = (pane: PaneId, id: string) => {
     patchSurface((surface) => ({ ...surface, [pane === "a" ? "activeA" : "activeB"]: id }));
@@ -452,7 +467,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
    *
    * **已经接过的就不再读**：`hydrated` 里有这个键的意思就是「这一份已经在本机活着」
    * ——它上面可能挂着正在跑的终端（PTY 在 WS 上），重读存档等于把那个终端标签换掉，
-   * 面板按 id 重挂 = SIGHUP 掉 shell。切走再切回来只换显示，不重读。
+   * 面板按 id 重挂 = 终端断线重连、画面闪断。切走再切回来只换显示，不重读。
    *
    * 读盘与副作用（`applyWidth` / 序号 ref）都在 updater **外面**：`setSurfaces` 的
    * updater 必须是纯函数（严格模式会跑两次），在里面发号或写 localStorage 会重复。
@@ -1212,6 +1227,11 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   };
 
   const closeTab = (id: string) => {
+    const closing = scope ? surfaces[scope]?.tabs.find((tab) => tab.id === id) : undefined;
+    if (closing?.kind === "terminal" && closing.terminalId) {
+      // 关闭标签页 = 显式结束服务端终端（断开 WS 只是解除附着）。
+      void deleteTerminal(closing.terminalId).catch(() => {});
+    }
     patchSurface((surface) => {
       const hit = surface.tabs.find((tab) => tab.id === id);
       if (!hit) return surface;
@@ -1229,8 +1249,8 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
   /* ── 标签重排（拖动换顺序）────────────────────────────────────────────────
    *
    * 只改**同一栏内**的相对顺序：跨栏拖标签等于把面板搬到另一栏，而文件 / Git /
-   * 子代理的 id 带栏后缀、面板按 id 挂载，搬家会连终端 PTY 一起重挂（等于 SIGHUP
-   * 掉 shell）。跨栏换位置走「分栏 / 并回左栏」，不做拖拽。
+   * 子代理的 id 带栏后缀、面板按 id 挂载，搬家会连终端一起重挂（触发断线重连）。
+   * 跨栏换位置走「分栏 / 并回左栏」，不做拖拽。
    *
    * 落位只在松手那一刻发生（拖动中只画提示线）：拖回原处、松手在标签条之外、
    * 指针被系统收回，都不需要回滚任何东西——拖动期间根本没改过 `tabs`。
@@ -1521,7 +1541,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
    *
    * 文件 / Git / 子代理的 id 带栏后缀，并栏时要改回 `-a`；A 栏已经有同一种面板时
    * 丢掉 B 栏那份副本（一栏里只留一份，否则「打开文件」会不知道切哪一份）。
-   * 终端 id 不变、只改归属：元素不搬家，PTY 不会被 SIGHUP。
+   * 终端 id 不变、只改归属：元素不搬家，终端不会断开重连。
    */
   const foldPanes = () => {
     patchSurface((surface) => {
@@ -1910,8 +1930,7 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
 
                 **每一份对话的标签面都挂在这里，非当前那份整块 `hidden`**（对齐 DSH 的
                 retained Session views）：切对话只是换显示，别的对话开着的终端 shell 与
-                浏览器页面继续活着——卸载它们等于 WS 关闭、PTY 收到 SIGHUP，用户切回来
-                看到的是「终端没了、命令被打断」。面板按 `tab.id` 做 key，重排 / 切对话
+                浏览器页面继续活着——卸载它们会让终端断开 WS 重连、画面闪断。面板按 `tab.id` 做 key，重排 / 切对话
                 都不会让它重挂。 */}
             {Object.entries(surfaces).map(([key, surface]) => {
               const live = key === scope;
@@ -1998,7 +2017,13 @@ export function RightSidebar({ cwd, onClose, visible = true }: Props) {
                               </div>
                             }
                           >
-                            <TerminalView cwd={surface.cwd} active={on} />
+                            <TerminalView
+                              cwd={surface.cwd}
+                              active={on}
+                              terminalId={tab.terminalId}
+                              conversationId={key.startsWith("s:") ? key.slice(2) : undefined}
+                              onTerminalId={(id) => setTabTerminalId(key, tab.id, id)}
+                            />
                           </Suspense>
                         )}
                       </div>

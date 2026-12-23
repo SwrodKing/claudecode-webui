@@ -532,8 +532,10 @@ func (s *Server) handlePatchConversation(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		// 归档等价于「从当前视图收起」：顺手结束进程，避免它在后台继续占内存。
+		// 对话拥有的终端同样一起结束，与进程生命周期保持一致。
 		if *req.Archived {
 			_ = s.d.Manager.Close(req.ID)
+			s.terminals.CloseConversation(req.ID)
 		}
 	}
 	// 置顶：纯列表偏好，不结束进程、不动归档状态。
@@ -1149,6 +1151,8 @@ func (s *Server) handleDeleteConversation(w http.ResponseWriter, r *http.Request
 		return
 	}
 	_ = s.d.Manager.Close(id)
+	// 这条对话拥有的终端也一起结束（终端按对话归属，删除后不该留下无主 shell）。
+	s.terminals.CloseConversation(id)
 	// 没有转录（空对话）不是错误：那种对话本来就只有一条元数据。
 	if err := history.DeleteTranscript(s.d.HistoryDir, id); err != nil && !errors.Is(err, history.ErrTranscriptNotFound) {
 		s.log.Printf("删除对话 %s 的转录失败: %v", id, err)

@@ -885,6 +885,7 @@ func (s *Server) NoteSessionReplaced(from, to string) {
 	s.resetBotStream(from)
 	s.resetBotStream(to)
 	s.migrateTimelineActivity(from, to)
+	s.terminals.RekeyConversation(from, to)
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
 	turn, ok := s.pendingTurns[from]

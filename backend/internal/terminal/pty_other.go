@@ -39,3 +39,7 @@ func (s *Session) Pid() int { return -1 }
 
 // Close 什么都不做。
 func (s *Session) Close() error { return nil }
+
+// sessionHasOtherProcesses 在非 Linux 平台无法观察会话进程：按未知（有活动）处理，
+// 避免空闲回收误杀；这些平台本来也不支持内置终端。
+func sessionHasOtherProcesses(int) (bool, error) { return true, ErrUnsupported }

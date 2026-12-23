@@ -1,15 +1,27 @@
-// 内置终端的 WebSocket 客户端。
+// 内置终端的服务端会话与 WebSocket 客户端。
 //
 // 协议见 backend/internal/gateway/terminal_ws.go：
-//   - 上行文本 JSON：input / resize / ping
-//   - 下行文本 JSON：ready / exit / error / pong
-//   - 下行二进制：PTY 原始字节（含 ANSI），由 TextDecoder 流式解码后喂给 xterm
+//   - HTTP：POST /api/terminals 创建；GET/DELETE /api/terminals/<id> 读/关；
+//   - WebSocket：/ws/terminal?id=<终端 id>&token=... 附着到已有终端；
+//   - 上行文本 JSON：input / resize / takeover / ping；
+//   - 下行文本 JSON：ready / snapshot / state / exit / error / pong；
+//   - 下行二进制：PTY 原始字节（含 ANSI），由 TextDecoder 流式解码后喂给 xterm。
 //
+// 断开 WS 只解除附着；终端进程留在服务端，刷新/断线重连时按 id 重新附着并先
+// 收到服务端重放的输出。关闭标签页才调用 deleteTerminal 显式结束进程。
 // 组件只与这个类交互，不直接 new WebSocket。
 
-import { apiFetch, terminalWsUrl } from "../lib/runtime";
+import { ApiError, apiFetch, terminalWsUrl } from "../lib/runtime";
 
-export type TerminalPhase = "connecting" | "open" | "exited" | "closed" | "error" | "unsupported";
+export type TerminalPhase =
+  | "connecting"
+  | "reconnecting"
+  | "open"
+  | "exited"
+  | "missing"
+  | "closed"
+  | "error"
+  | "unsupported";
 
 export interface TerminalStatusDetail {
   phase: TerminalPhase;
@@ -17,15 +29,49 @@ export interface TerminalStatusDetail {
   code?: number;
   message?: string;
   shell?: string;
+  terminalId?: string;
+  writable?: boolean;
+  cwd?: string;
+  cols?: number;
+  rows?: number;
+  state?: string;
+  exitCode?: number | null;
+  pid?: number;
 }
 
 export interface TerminalHandlers {
   onOutput: (data: string) => void;
   onStatus: (detail: TerminalStatusDetail) => void;
+  /** 收到服务端重放快照前清空本地屏幕（重连时避免旧画面与新内容叠加）。 */
+  onReset?: () => void;
 }
 
-/** 连续这么久没收到任何帧（含 pong）就判连接已死，走 onclose 重连/重启。 */
+export interface TerminalInfo {
+  id: string;
+  cwd: string;
+  shell: string;
+  pid: number;
+  cols: number;
+  rows: number;
+  state: "running" | "exited" | "failed";
+  exit_code?: number | null;
+  created_at?: string;
+  conversation?: string;
+}
+
+export interface TerminalConnectionOptions {
+  /** 已有终端 id（刷新后恢复标签时直接附着）；省略表示创建新终端。 */
+  terminalId?: string;
+  /** 终端所属对话 id（新对话页草稿态为空）。 */
+  conversationId?: string;
+  /** 新终端创建成功后回调，供右侧栏把 terminalId 写回标签存档。 */
+  onTerminalId?: (id: string) => void;
+}
+
+/** 连续这么久没收到任何帧（含 pong）就判连接已死，主动断开后重连。 */
 const TERMINAL_STALE_MS = 70_000;
+const RECONNECT_MIN_MS = 500;
+const RECONNECT_MAX_MS = 5_000;
 
 /** `/api/terminal/slots` 的响应。 */
 interface TerminalSlots {
@@ -34,13 +80,48 @@ interface TerminalSlots {
   full: boolean;
 }
 
+/** 创建一个服务端持有的终端。 */
+export async function createTerminal(req: {
+  cwd: string;
+  cols: number;
+  rows: number;
+  conversation?: string;
+}): Promise<TerminalInfo> {
+  const info = await apiFetch<TerminalInfo>("/api/terminals", {
+    method: "POST",
+    body: JSON.stringify(req),
+  });
+  if (!info || typeof info.id !== "string" || !info.id) {
+    throw new Error("后端没有返回终端 id");
+  }
+  return info;
+}
+
+/** 显式结束终端；404 表示已经不存在，按成功处理。 */
+export async function deleteTerminal(id: string): Promise<void> {
+  try {
+    await apiFetch<unknown>(`/api/terminals/${encodeURIComponent(id)}`, { method: "DELETE" });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return;
+    throw error;
+  }
+}
+
+/** 把终端归属更新到另一条对话（新对话页落地 / `/clear` 迁移）。 */
+export async function updateTerminalConversation(id: string, conversation: string): Promise<void> {
+  await apiFetch<unknown>(`/api/terminals/${encodeURIComponent(id)}/conversation`, {
+    method: "POST",
+    body: JSON.stringify({ conversation }),
+  });
+}
+
 /**
  * 建连前查一次名额，满了就直接报可读原因。
  *
- * 浏览器在 WebSocket 握手被拒（429）时拿不到响应体：`onerror` / `onclose` 只有
- * 通用失败，界面上就是一句「终端错误」，没人知道是名额满了。所以先问这条普通
- * HTTP 接口——查不到（老后端 / 网络抖动）就放行，让 WS 自己给出结论，不为这条
- * 辅助检查挡住正常的终端。
+ * 浏览器在 WebSocket 握手被拒（429/404）时拿不到响应体：`onerror` / `onclose`
+ * 只有通用失败，界面上就是一句「终端错误」，没人知道是名额满了。所以先问这条
+ * 普通 HTTP 接口——查不到（老后端 / 网络抖动）就放行，让创建与 WS 自己报错，
+ * 不为这条辅助检查挡住正常的终端。
  */
 async function terminalSlotsFull(): Promise<TerminalSlots | null> {
   try {
@@ -51,55 +132,123 @@ async function terminalSlotsFull(): Promise<TerminalSlots | null> {
   }
 }
 
+interface ControlMessage {
+  type?: string;
+  id?: string;
+  code?: number;
+  message?: string;
+  reason?: string;
+  shell?: string;
+  cwd?: string;
+  pid?: number;
+  cols?: number;
+  rows?: number;
+  state?: string;
+  writable?: boolean;
+  exit_code?: number | null;
+}
+
 export class TerminalConnection {
   private ws: WebSocket | null = null;
   private decoder = new TextDecoder();
   private closedByUs = false;
+  private ended = false;
+  private id: string | undefined;
+  private writable = false;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private retryDelay = RECONNECT_MIN_MS;
   private lastMessageAt = 0;
-  /** 最后一次已上报的状态；服务端先发 error/exit 再关连接时不能被 closed 覆盖。 */
-  private lastPhase: TerminalPhase = "connecting";
+  private creating = false;
 
   constructor(
     private readonly cwd: string,
-    private readonly cols: number,
-    private readonly rows: number,
+    private cols: number,
+    private rows: number,
     private readonly token: string,
     private readonly handlers: TerminalHandlers,
-  ) {}
+    private readonly options: TerminalConnectionOptions = {},
+  ) {
+    this.id = options.terminalId;
+  }
+
+  /** 当前绑定的终端 id；尚未创建或被重启清空时为空。 */
+  getTerminalId(): string | undefined {
+    return this.id;
+  }
 
   private emit(detail: TerminalStatusDetail): void {
-    this.lastPhase = detail.phase;
     this.handlers.onStatus(detail);
   }
 
+  /** 开始创建并附着（或直接附着已有终端）。 */
   connect(): void {
     this.closedByUs = false;
-    this.emit({ phase: "connecting" });
-    void this.openSocket();
+    this.ended = false;
+    this.emit({ phase: "connecting", terminalId: this.id });
+    void this.start();
   }
 
-  /**
-   * 先查名额，再开 WebSocket。
-   *
-   * 名额满时**不开连接**：那条一定会被 429 拒掉，而失败的握手在浏览器侧只给
-   * 「终端错误」，用户看不出该怎么处理。这里直接给出「已达上限 N，请关掉一些」。
-   * 检查本身失败（老后端没有这条接口、网络抖动）时放行，交给 WS 自己报错。
-   */
-  private async openSocket(): Promise<void> {
+  private async start(): Promise<void> {
+    if (this.closedByUs || this.ended) return;
+    if (this.id) {
+      this.openSocket();
+      return;
+    }
+    if (this.creating) return;
+    this.creating = true;
+    try {
+      await this.createAndAttach();
+    } finally {
+      this.creating = false;
+    }
+  }
+
+  private async createAndAttach(): Promise<void> {
     const full = await terminalSlotsFull();
-    if (this.closedByUs) return; // 查的过程中用户已经关掉了这个终端
+    if (this.closedByUs || this.ended) return;
     if (full) {
+      this.ended = true;
       this.emit({
         phase: "error",
         message: `内置终端已达上限（${full.limit} 个），请先关闭不再使用的终端`,
       });
       return;
     }
+    let info: TerminalInfo;
+    try {
+      info = await createTerminal({
+        cwd: this.cwd,
+        cols: this.cols,
+        rows: this.rows,
+        ...(this.options.conversationId ? { conversation: this.options.conversationId } : {}),
+      });
+    } catch (error) {
+      if (this.closedByUs) return;
+      this.ended = true;
+      this.emit({ phase: "error", message: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    // 创建请求在途时用户已经关掉这个标签：把刚建出来的终端收掉，别留孤儿。
+    if (this.closedByUs) {
+      void deleteTerminal(info.id).catch(() => {});
+      return;
+    }
+    this.id = info.id;
+    this.cols = info.cols || this.cols;
+    this.rows = info.rows || this.rows;
+    this.options.onTerminalId?.(info.id);
+    this.openSocket();
+  }
+
+  private openSocket(): void {
+    if (this.closedByUs || this.ended || !this.id) return;
+    if (this.ws) return;
     let ws: WebSocket;
     try {
-      ws = new WebSocket(terminalWsUrl(this.cwd, this.cols, this.rows, this.token));
+      ws = new WebSocket(terminalWsUrl(this.id, this.token));
     } catch (reason) {
+      this.ended = true;
       this.emit({ phase: "error", message: reason instanceof Error ? reason.message : String(reason) });
       return;
     }
@@ -107,12 +256,12 @@ export class TerminalConnection {
     this.ws = ws;
 
     ws.onopen = () => {
+      if (this.ws !== ws) return;
       this.lastMessageAt = Date.now();
-      this.emit({ phase: "open" });
       this.startPing();
-      this.resize(this.cols, this.rows);
     };
     ws.onmessage = (event) => {
+      if (this.ws !== ws) return;
       this.lastMessageAt = Date.now();
       if (typeof event.data === "string") {
         this.handleControl(event.data);
@@ -123,43 +272,151 @@ export class TerminalConnection {
       }
     };
     ws.onerror = () => {
-      // onclose 会带更具体的信息；这里不重复上报。
+      // onclose 会接着触发并走重连；这里不重复上报。
     };
     ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.ws = null;
       this.stopPing();
       // 刷掉被切断的最后一个多字节字符，避免尾部乱码/丢字。
       const tail = this.decoder.decode();
       if (tail) this.handlers.onOutput(tail);
-      if (this.ws === ws) this.ws = null;
-      if (this.closedByUs) return;
-      // error / exited 已经带上了真正的原因，close 只是它的尾巴。
-      if (this.lastPhase === "error" || this.lastPhase === "exited") return;
-      this.emit({ phase: "closed" });
+      if (this.closedByUs || this.ended) return;
+      this.scheduleReconnect();
     };
   }
 
   private handleControl(raw: string): void {
-    let msg: { type?: string; code?: number; message?: string; shell?: string };
+    let msg: ControlMessage;
     try {
-      msg = JSON.parse(raw) as typeof msg;
+      msg = JSON.parse(raw) as ControlMessage;
     } catch {
       return;
     }
-    switch (msg.type) {
-      case "ready":
-        this.emit({ phase: "open", shell: msg.shell });
-        break;
-      case "exit":
-        this.emit({ phase: "exited", code: msg.code ?? 0 });
-        break;
-      case "error":
-        this.emit({ phase: "error", message: msg.message ?? "终端错误" });
-        break;
-      case "pong":
-        break;
-      default:
-        break;
+    if (msg.type === "ready") {
+      if (typeof msg.id === "string" && msg.id) this.id = msg.id;
+      this.writable = msg.writable === true;
+      this.retryDelay = RECONNECT_MIN_MS;
+      this.emit({
+        phase: "open",
+        terminalId: this.id,
+        writable: this.writable,
+        shell: typeof msg.shell === "string" ? msg.shell : undefined,
+        cwd: typeof msg.cwd === "string" ? msg.cwd : undefined,
+        pid: typeof msg.pid === "number" ? msg.pid : undefined,
+        cols: typeof msg.cols === "number" ? msg.cols : undefined,
+        rows: typeof msg.rows === "number" ? msg.rows : undefined,
+        state: typeof msg.state === "string" ? msg.state : undefined,
+        exitCode: typeof msg.exit_code === "number" ? msg.exit_code : null,
+      });
+      if (this.writable) this.resize(this.cols, this.rows);
+      return;
     }
+    if (msg.type === "snapshot") {
+      // 服务端即将重放完整输出：重置 UTF-8 解码器与本地屏幕，避免断线残留叠加。
+      this.decoder = new TextDecoder();
+      this.handlers.onReset?.();
+      return;
+    }
+    if (msg.type === "state") {
+      this.writable = msg.writable === true;
+      this.emit({
+        phase: "open",
+        terminalId: this.id,
+        writable: this.writable,
+        cols: typeof msg.cols === "number" ? msg.cols : undefined,
+        rows: typeof msg.rows === "number" ? msg.rows : undefined,
+        state: typeof msg.state === "string" ? msg.state : undefined,
+        exitCode: typeof msg.exit_code === "number" ? msg.exit_code : null,
+      });
+      return;
+    }
+    if (msg.type === "exit") {
+      // 关闭 socket 前刷掉解码器里残余的多字节字符：退出帧与输出可能粘在同一批里。
+      const tail = this.decoder.decode();
+      if (tail) this.handlers.onOutput(tail);
+      this.ended = true;
+      this.writable = false;
+      this.stopPing();
+      this.clearRetry();
+      this.emit({
+        phase: "exited",
+        code: typeof msg.code === "number" ? msg.code : 0,
+        terminalId: this.id,
+        writable: false,
+      });
+      this.closeSocket();
+      return;
+    }
+    if (msg.type === "error") {
+      const tail = this.decoder.decode();
+      if (tail) this.handlers.onOutput(tail);
+      this.ended = true;
+      this.writable = false;
+      this.stopPing();
+      this.clearRetry();
+      const missing = msg.reason === "missing";
+      this.emit({
+        phase: missing ? "missing" : "error",
+        message: msg.message ?? "终端错误",
+        terminalId: this.id,
+        writable: false,
+      });
+      this.closeSocket();
+      return;
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.closedByUs || this.ended) return;
+    this.clearRetry();
+    this.emit({ phase: "reconnecting", terminalId: this.id, writable: false });
+    const delay = this.retryDelay;
+    this.retryDelay = Math.min(this.retryDelay * 2, RECONNECT_MAX_MS);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (this.closedByUs || this.ended || this.ws) return;
+      this.openSocket();
+    }, delay);
+  }
+
+  private clearRetry(): void {
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+  }
+
+  private closeSocket(): void {
+    const ws = this.ws;
+    this.ws = null;
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+      try {
+        ws.close(1000, "client closed");
+      } catch {
+        /* 浏览器可能已经在关闭流程里 */
+      }
+    }
+  }
+
+  /** 当前连接请求接管输入权。 */
+  takeover(): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: "takeover" }));
+  }
+
+  sendInput(data: string): void {
+    if (!data || !this.writable) return;
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: "input", data }));
+  }
+
+  resize(cols: number, rows: number): void {
+    this.cols = cols;
+    this.rows = rows;
+    if (!this.writable) return;
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: "resize", cols, rows }));
   }
 
   private startPing(): void {
@@ -184,27 +441,11 @@ export class TerminalConnection {
     }
   }
 
-  sendInput(data: string): void {
-    if (!data || this.ws?.readyState !== WebSocket.OPEN) return;
-    this.ws.send(JSON.stringify({ type: "input", data }));
-  }
-
-  resize(cols: number, rows: number): void {
-    if (this.ws?.readyState !== WebSocket.OPEN) return;
-    this.ws.send(JSON.stringify({ type: "resize", cols, rows }));
-  }
-
+  /** 解除附着（不结束服务端终端）；组件卸载时调用。 */
   close(): void {
     this.closedByUs = true;
     this.stopPing();
-    const ws = this.ws;
-    this.ws = null;
-    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
-      try {
-        ws.close(1000, "client closed");
-      } catch {
-        /* 浏览器可能已经在关闭流程里 */
-      }
-    }
+    this.clearRetry();
+    this.closeSocket();
   }
 }

@@ -287,3 +287,39 @@ func killSession(sid int, sig syscall.Signal) {
 		}
 	}
 }
+
+// sessionHasOtherProcesses 报告 shell 所在的 POSIX 会话里是否还有除顶层 shell
+// 以外的进程（前台命令、后台任务、REPL 都算）。用于空闲回收前的「确认空闲」：
+// 只看到 shell 自己时才算空闲；/proc 读不到时返回错误，调用方按未知（不回收）处理。
+func sessionHasOtherProcesses(sid int) (bool, error) {
+	if sid <= 0 {
+		return false, nil
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil || pid == sid {
+			continue
+		}
+		b, err := os.ReadFile("/proc/" + e.Name() + "/stat")
+		if err != nil {
+			continue
+		}
+		// 格式：pid (comm) state ppid pgrp session ...；comm 可含空格/括号。
+		idx := strings.LastIndexByte(string(b), ')')
+		if idx < 0 {
+			continue
+		}
+		fields := strings.Fields(string(b[idx+1:]))
+		if len(fields) < 4 {
+			continue
+		}
+		if got, err := strconv.Atoi(fields[3]); err == nil && got == sid {
+			return true, nil
+		}
+	}
+	return false, nil
+}

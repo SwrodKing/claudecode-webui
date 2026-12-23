@@ -127,6 +127,18 @@ describe("parseRightTabs", () => {
     expect(parsed.tabs.map((tab) => tab.id)).toEqual(["term-3"]);
   });
 
+  it("终端标签保留合法的服务端 terminalId，非法值丢弃", () => {
+    const parsed = parseRightTabs({
+      cwd: "/w",
+      tabs: [
+        { id: "term-1", kind: "terminal", label: "bash", pane: "a", terminalId: "t-abc123" },
+        { id: "term-2", kind: "terminal", label: "bash 2", pane: "a", terminalId: "../bad" },
+      ],
+    })!;
+    expect(parsed.tabs[0]).toMatchObject({ id: "term-1", terminalId: "t-abc123" });
+    expect(parsed.tabs[1].terminalId).toBeUndefined();
+  });
+
   it("终端数量夹在上限内（与后端 maxTerminals 一致）", () => {
     const tabs = Array.from({ length: MAX_TERMINALS + 4 }, (_, i) => ({
       id: `term-${i + 1}`,

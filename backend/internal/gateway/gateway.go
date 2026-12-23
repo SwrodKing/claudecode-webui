@@ -40,6 +40,7 @@ import (
 	"ccweb/backend/internal/schedule"
 	"ccweb/backend/internal/settings"
 	"ccweb/backend/internal/skills"
+	"ccweb/backend/internal/terminal"
 	"ccweb/backend/internal/translate"
 	"ccweb/backend/internal/usagestat"
 	"ccweb/backend/internal/workspace"
@@ -163,8 +164,9 @@ type Server struct {
 	d   Deps
 	mux *http.ServeMux
 	log *log.Logger
-	// termSlots 限制同时存在的内置终端数量；每个终端是一个真实 shell。
-	termSlots chan struct{}
+	// terminals 管理本进程内的持久终端（PTY、输出缓冲、附着者、空闲回收）。
+	// 终端不再随 WebSocket 连接生死：连接只附着，关闭标签页才显式关闭。
+	terminals *terminal.Manager
 	// loginSem 限制同时进行的密码校验（PBKDF2）数量：限流器按来源计数，
 	// 同一来源并发打进来时仍可能有多个请求同时跑 PBKDF2 打满 CPU。
 	loginSem chan struct{}
@@ -288,7 +290,7 @@ func New(d Deps, logger *log.Logger) *Server {
 		d:                  d,
 		mux:                http.NewServeMux(),
 		log:                logger,
-		termSlots:          make(chan struct{}, maxTerminals),
+		terminals:          terminal.NewManager(terminal.Options{MaxTerminals: maxTerminals}),
 		loginSem:           make(chan struct{}, maxConcurrentLoginChecks),
 		logins:             authz.NewLoginLimiter(0, 0, 0),
 		pendingTurns:       make(map[string]pendingTurn),
@@ -328,6 +330,13 @@ func New(d Deps, logger *log.Logger) *Server {
 	}
 	s.routes()
 	return s
+}
+
+// CloseTerminals 停止回收循环并结束本进程持有的全部终端。
+func (s *Server) CloseTerminals() {
+	if s.terminals != nil {
+		s.terminals.CloseAll()
+	}
 }
 
 func (s *Server) routes() {
@@ -557,6 +566,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/claude/source", s.authed(s.handleClaudeSource))
 	s.mux.HandleFunc("GET /ws", s.handleWS)
 	s.mux.HandleFunc("GET /ws/terminal", s.handleTerminalWS)
+	// 持久终端资源面：先创建/附着，关闭标签页显式 DELETE；终端进程不随 WS 断开结束。
+	s.mux.HandleFunc("POST /api/terminals", s.authed(s.handleCreateTerminal))
+	s.mux.HandleFunc("GET /api/terminals", s.authed(s.handleListTerminals))
+	s.mux.HandleFunc("GET /api/terminals/{id}", s.authed(s.handleGetTerminal))
+	s.mux.HandleFunc("DELETE /api/terminals/{id}", s.authed(s.handleDeleteTerminal))
+	s.mux.HandleFunc("POST /api/terminals/{id}/conversation", s.authed(s.handleSetTerminalConversation))
 	// 内置终端的占用情况：前端建连前先查，满了就给出可读提示（WS 握手失败的
 	// 响应体浏览器拿不到，见 handleTerminalSlots 的注释）。
 	s.mux.HandleFunc("GET /api/terminal/slots", s.authed(s.handleTerminalSlots))

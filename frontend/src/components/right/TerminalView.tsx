@@ -10,7 +10,7 @@ import { applyOneShotModifiers, NO_MODIFIERS, type KeyModifier, type KeyModifier
 import { attachTerminalTouchScroll } from "../../lib/terminalTouch";
 import { useTouchLayout } from "../../lib/touchLayout";
 import { useAppStore } from "../../store/useAppStore";
-import { TerminalConnection, type TerminalPhase } from "../../transport/terminal";
+import { deleteTerminal, TerminalConnection, updateTerminalConversation, type TerminalPhase } from "../../transport/terminal";
 import { IconClear, IconPaste, IconRetry } from "../common/Icons";
 import TerminalKeybar from "./TerminalKeybar";
 
@@ -18,6 +18,12 @@ interface Props {
   cwd: string;
   /** 标签是否可见。隐藏时只停 fit，不结束 shell。 */
   active: boolean;
+  /** 服务端终端 id；刷新恢复标签时按它附着，缺省则新建。 */
+  terminalId?: string;
+  /** 终端所属对话 id（新对话页草稿态为空）。 */
+  conversationId?: string;
+  /** 新终端创建成功后回调，供右侧栏把 id 写回标签存档。 */
+  onTerminalId?: (id: string) => void;
 }
 
 const FONT_SIZE = 12.5;
@@ -72,16 +78,37 @@ function currentTheme(): ITheme {
 }
 
 /**
- * 单个终端视图：一条 WS、一个 PTY。
+ * 单个终端视图：一条 WS 附着到一个服务端持有的终端。
  *
  * 多开由右侧栏的标签负责——每个终端就是顶部一个独立标签，切标签只是隐藏，
- * 不结束进程；关掉标签才真正关闭这个 shell。
+ * 不结束进程；组件卸载只断开附着（按 terminalId 可重连），关闭标签页才由
+ * 右侧栏显式 DELETE 结束服务端终端。
  */
-export default function TerminalView({ cwd, active }: Props) {
-  return <TerminalSession cwd={cwd} active={active} />;
+export default function TerminalView({ cwd, active, terminalId, conversationId, onTerminalId }: Props) {
+  return (
+    <TerminalSession
+      cwd={cwd}
+      active={active}
+      terminalId={terminalId}
+      conversationId={conversationId}
+      onTerminalId={onTerminalId}
+    />
+  );
 }
 
-function TerminalSession({ cwd, active }: { cwd: string; active: boolean }) {
+function TerminalSession({
+  cwd,
+  active,
+  terminalId,
+  conversationId,
+  onTerminalId,
+}: {
+  cwd: string;
+  active: boolean;
+  terminalId?: string;
+  conversationId?: string;
+  onTerminalId?: (id: string) => void;
+}) {
   const t = useT();
   const hostRef = useRef<HTMLDivElement>(null);
   const fitRef = useRef<(() => void) | null>(null);
@@ -90,12 +117,22 @@ function TerminalSession({ cwd, active }: { cwd: string; active: boolean }) {
   const [message, setMessage] = useState("");
   const [exitCode, setExitCode] = useState<number | null>(null);
   const [shell, setShell] = useState("");
+  const [writable, setWritable] = useState(false);
   // 触屏辅助键栏（见 TerminalKeybar 顶部）。用 ref 镜像状态：`term.onData` 的回调
   // 建在下面那条 effect 里，闭包拿不到最新的 state。
   const touch = useTouchLayout();
   const [modifiers, setModifiers] = useState<KeyModifiers>(NO_MODIFIERS);
   const modifiersRef = useRef<KeyModifiers>(NO_MODIFIERS);
   const termRef = useRef<Terminal | null>(null);
+  const connectionRef = useRef<TerminalConnection | null>(null);
+  // 终端 id 在组件内维护：新建成功后写回父级标签存档，重启时先清空再重建。
+  const terminalIdRef = useRef<string | undefined>(terminalId);
+  const onTerminalIdRef = useRef(onTerminalId);
+  onTerminalIdRef.current = onTerminalId;
+  const latestConversation = conversationId ?? "";
+  const convRef = useRef(latestConversation);
+  convRef.current = latestConversation;
+  const reportedConversationRef = useRef(latestConversation);
   const showToast = useAppStore((state) => state.showToast);
 
   /** 切修饰键：Ctrl / Alt 一次性、Shift 锁定（口径在 lib/terminalKeypad）。 */
@@ -134,6 +171,11 @@ function TerminalSession({ cwd, active }: { cwd: string; active: boolean }) {
     term.clear();
     term.focus();
   };
+
+  /** 把输入权从其他页面抢回当前连接。 */
+  const takeover = useCallback(() => {
+    connectionRef.current?.takeover();
+  }, []);
 
   /**
    * 粘贴：读系统剪贴板 → `term.paste()`。
@@ -212,23 +254,51 @@ function TerminalSession({ cwd, active }: { cwd: string; active: boolean }) {
       term.focus();
     });
 
-    const connection = new TerminalConnection(cwd, term.cols || 80, term.rows || 24, getToken(), {
-      // 卸载/重连后 WebSocket 仍可能派发已在队列里的帧（含 onclose 里刷出的
-      // decoder 尾巴），而 term 已经 dispose 过了。往已释放的实例写是未定义行为。
-      onOutput: (data) => {
-        if (disposed) return;
-        term.write(data);
+    const createdConversation = convRef.current;
+    const connection = new TerminalConnection(
+      cwd,
+      term.cols || 80,
+      term.rows || 24,
+      getToken(),
+      {
+        // 卸载/重连后 WebSocket 仍可能派发已在队列里的帧（含 onclose 里刷出的
+        // decoder 尾巴），而 term 已经 dispose 过了。往已释放的实例写是未定义行为。
+        onOutput: (data) => {
+          if (disposed) return;
+          term.write(data);
+        },
+        onReset: () => {
+          if (disposed) return;
+          term.reset();
+        },
+        onStatus: (detail) => {
+          if (disposed) return;
+          setPhase(detail.phase);
+          setMessage(detail.message ?? "");
+          if (detail.code !== undefined) setExitCode(detail.code);
+          if (typeof detail.exitCode === "number") setExitCode(detail.exitCode);
+          if (detail.shell) setShell(detail.shell);
+          if (detail.writable !== undefined) setWritable(detail.writable);
+          if (detail.phase === "open") {
+            // 附着/重连成功后按当前容器重新 fit（尺寸变化会经 term.onResize 上报）。
+            applyFit();
+          }
+        },
       },
-      onStatus: (detail) => {
-        if (disposed) return;
-        setPhase(detail.phase);
-        setMessage(detail.message ?? "");
-        setExitCode(detail.code ?? null);
-        if (detail.shell) setShell(detail.shell);
-        // 首次 fit 可能发生在 WS 打开之前，那次 resize 会被丢掉；连上后补一次。
-        if (detail.phase === "open") connection.resize(term.cols, term.rows);
+      {
+        terminalId: terminalIdRef.current,
+        conversationId: createdConversation,
+        onTerminalId: (id) => {
+          terminalIdRef.current = id;
+          onTerminalIdRef.current?.(id);
+          // 创建在途期间对话归属可能已经变了（新对话页落地 / `/clear`），补一次更新。
+          if (convRef.current && convRef.current !== createdConversation) {
+            void updateTerminalConversation(id, convRef.current).catch(() => {});
+          }
+        },
       },
-    });
+    );
+    connectionRef.current = connection;
     connection.connect();
 
     // 输入法补发的判重窗口：记下「已经发给 PTY 的内容」，`lib/terminalIme` 用它判断
@@ -299,47 +369,87 @@ function TerminalSession({ cwd, active }: { cwd: string; active: boolean }) {
       resizeSub.dispose();
       fitRef.current = null;
       termRef.current = null;
+      connectionRef.current = null;
       connection.close();
       term.dispose();
     };
   }, [cwd, run]);
 
-  // 从别的标签 / 别的面板切回来时容器尺寸可能变了；补一次 fit。
+  // 只读连接禁用 xterm 的输入；可写时恢复。服务端也会拒绝非可写连接的写操作。
   useEffect(() => {
-    if (!active) return;
+    const term = termRef.current;
+    if (!term) return;
+    term.options.disableStdin = !(phase === "open" && writable);
+  }, [phase, writable]);
+
+  // 新对话页落地 / `/clear` 换对话 id 时，把终端的对话归属同步给服务端。
+  useEffect(() => {
+    if (latestConversation === reportedConversationRef.current) return;
+    reportedConversationRef.current = latestConversation;
+    const id = connectionRef.current?.getTerminalId?.();
+    if (id && latestConversation) {
+      void updateTerminalConversation(id, latestConversation).catch(() => {});
+    }
+  }, [latestConversation]);
+
+  // 从别的标签 / 别的面板切回来、或接管输入权时容器尺寸可能变了；补一次 fit。
+  useEffect(() => {
+    if (!active || !writable) return;
     const raf = requestAnimationFrame(() => {
       fitRef.current?.();
     });
     return () => cancelAnimationFrame(raf);
-  }, [active]);
+  }, [active, writable]);
 
   const restart = () => {
+    // 当前标签显式关闭旧终端（退出码/已不存在时它也已用完），再在同一标签里新建。
+    const old = terminalIdRef.current;
+    terminalIdRef.current = undefined;
+    if (old) void deleteTerminal(old).catch(() => {});
     setPhase("connecting");
     setMessage("");
     setExitCode(null);
+    setWritable(false);
     // 重开的是一个新 shell：挂着的修饰键不能带过去（上档锁定也一样）。
     modifiersRef.current = NO_MODIFIERS;
     setModifiers(NO_MODIFIERS);
     setRun((n) => n + 1);
   };
 
-  const dead = phase === "exited" || phase === "closed" || phase === "error";
+  const dead = phase === "exited" || phase === "closed" || phase === "error" || phase === "missing" || phase === "unsupported";
   const statusText =
     phase === "open"
       ? t("已连接", "Connected")
       : phase === "connecting"
         ? t("连接中…", "Connecting…")
-        : phase === "exited"
-          ? t(`进程已退出${exitCode !== null ? `（${exitCode}）` : ""}`, `Exited${exitCode !== null ? ` (${exitCode})` : ""}`)
-          : phase === "closed"
-            ? t("连接已断开", "Disconnected")
-            : phase === "unsupported"
-              ? t("当前平台不支持终端", "Terminal unsupported")
-              : t("终端错误", "Terminal error");
+        : phase === "reconnecting"
+          ? t("正在重连…", "Reconnecting…")
+          : phase === "exited"
+            ? t(`进程已退出${exitCode !== null ? `（${exitCode}）` : ""}`, `Exited${exitCode !== null ? ` (${exitCode})` : ""}`)
+            : phase === "missing"
+              ? t("终端已不存在", "Terminal no longer exists")
+              : phase === "closed"
+                ? t("连接已断开", "Disconnected")
+                : phase === "unsupported"
+                  ? t("当前平台不支持终端", "Terminal unsupported")
+                  : t("终端错误", "Terminal error");
+  const restartLabel = phase === "missing" ? t("新建终端", "New terminal") : t("重启该终端", "Restart this terminal");
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="relative min-h-0 flex-1 bg-canvas">
         <div ref={hostRef} className="ccweb-term absolute inset-0 overflow-hidden" />
+        {phase === "open" && !writable && (
+          <div className="absolute inset-x-0 top-0 z-10 flex items-center justify-center gap-2 bg-canvas/90 px-3 py-1.5 text-[11px] text-muted backdrop-blur-[1px] pointer-coarse:text-[12px]">
+            <span>{t("此终端正由其他页面控制", "Another view is controlling this terminal")}</span>
+            <button
+              type="button"
+              onClick={takeover}
+              className="rounded-full bg-ink px-2.5 py-1 text-[11px] font-medium text-canvas hover:opacity-90 pointer-coarse:px-3 pointer-coarse:py-1.5 pointer-coarse:text-[12px]"
+            >
+              {t("接管输入", "Take control")}
+            </button>
+          </div>
+        )}
         {dead && (
           <div className="absolute inset-0 flex items-center justify-center bg-canvas/80 px-5 backdrop-blur-[1px]">
             <div className="w-full max-w-[300px] rounded-xl border border-line bg-canvas p-3 text-center shadow-soft">
@@ -351,7 +461,7 @@ function TerminalSession({ cwd, active }: { cwd: string; active: boolean }) {
                 className="mt-2.5 inline-flex items-center gap-1.5 rounded-full bg-ink px-3 py-1.5 text-[11.5px] font-medium text-canvas hover:opacity-90 pointer-coarse:px-3.5 pointer-coarse:py-2 pointer-coarse:text-[12.5px]"
               >
                 <IconRetry size={13} className="pointer-coarse:h-[15px] pointer-coarse:w-[15px]" />
-                {t("重启该终端", "Restart this terminal")}
+                {restartLabel}
               </button>
             </div>
           </div>
