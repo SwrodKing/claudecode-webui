@@ -1,7 +1,18 @@
+import { useEffect, useRef, useState } from "react";
 import { Collapsible } from "../common/Collapsible";
+import { Button } from "../common/Button";
+import { LoadingDots } from "../common/LoadingDots";
 import { IconSpark } from "../common/Icons";
 import { Markdown, plainText } from "../common/Markdown";
 import { useT } from "../../lib/i18n";
+import { useAppStore } from "../../store/useAppStore";
+import { useToolSessionId } from "../tools/ToolFileRow";
+import {
+  DEFAULT_THINKING_TRANSLATION_MAX_CHARS,
+  ThinkingTranslation,
+  translateThinking,
+  type TranslationState,
+} from "../../lib/thinkingTranslation";
 
 /**
  * 流式摘要取「**最后一个已完成段落的首行**」（对齐 DSH `ReasoningRow` 的
@@ -28,6 +39,109 @@ function latestParagraphFirstLine(text: string): string {
     if (nextParagraph === null) return summary;
     paragraphStart = nextParagraph.index + nextParagraph[0].length;
   }
+}
+
+/** 思考正文的 Markdown 渲染（原文与译文共用同一套排版）。 */
+function ThinkingMarkdown({ text, streaming }: { text: string; streaming: boolean }) {
+  return (
+    <Markdown
+      text={text}
+      // 根节点上覆盖排版：`chat-text` 把正文字号写在根节点自己身上，光在外层套
+      // 一个字号类压不住（Tailwind utilities 层在同元素上才盖得过 components）。
+      // `chat-reading` 一处收掉整条阶梯——它同时把 `.chat-code` 与 `.chat-heading-*`
+      // 读的变量压到正文附近（见 styles.css）。以前是六个 `[&_h1]:text-[…]`
+      // 任意变体，字号设置一改就全漂了。
+      // **`text-ink-2` 得留着**：那是颜色不是字号，`chat-reading` 只管字号；
+      // 标题在推理正文里是「提到的东西」而不是结论，跟正文同色会抢戏。
+      className="chat-reading leading-relaxed text-muted [&_strong]:text-ink-2 [&_h1]:text-ink-2 [&_h2]:text-ink-2 [&_h3]:text-ink-2"
+      trailing={
+        streaming ? (
+          <span className="ml-0.5 inline-block h-3 w-1.5 translate-y-0.5 rounded-sm bg-brand opacity-80" />
+        ) : undefined
+      }
+    />
+  );
+}
+
+/**
+ * 展开后的思考正文：按设置翻译，并在本块工具栏提供「查看原文 / 查看译文」。
+ *
+ * 只在思考展开时挂载（`Collapsible` 关闭时不渲染 children）：折叠即卸载并
+ * abort 在途请求。失败时保留原文、给重试；译文从不改写原 item。
+ */
+function TranslatedThinkingBody({
+  text,
+  streaming,
+  sessionId,
+  maxTextChars,
+}: {
+  text: string;
+  streaming: boolean;
+  sessionId: string;
+  maxTextChars: number;
+}) {
+  const t = useT();
+  const [state, setState] = useState<TranslationState>({ text, pending: false, failed: false });
+  const [original, setOriginal] = useState(false);
+  const controllerRef = useRef<ThinkingTranslation | null>(null);
+
+  useEffect(() => {
+    const controller = new ThinkingTranslation(
+      maxTextChars,
+      (fragment, signal) => translateThinking(sessionId, fragment, signal),
+      setState,
+    );
+    controllerRef.current = controller;
+    return () => {
+      controller.dispose();
+      controllerRef.current = null;
+    };
+  }, [sessionId, maxTextChars]);
+
+  useEffect(() => {
+    controllerRef.current?.update(text, streaming);
+  }, [text, streaming]);
+
+  const showOriginal = original || state.failed;
+  return (
+    <div
+      data-thinking-translation="true"
+      data-translation-state={state.failed ? "failed" : state.pending ? "pending" : "ready"}
+      data-translation-view={showOriginal ? "original" : "translated"}
+    >
+      <div className="mb-1 flex flex-wrap items-center gap-1.5">
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={state.failed}
+          onClick={() => setOriginal(!showOriginal)}
+        >
+          {t(showOriginal ? "查看译文" : "查看原文", showOriginal ? "View translation" : "View original")}
+        </Button>
+        {state.pending && (
+          <span
+            role="status"
+            aria-label={t("正在翻译思考内容", "Translating reasoning")}
+            className="inline-flex items-center gap-1 chat-caption text-faint"
+          >
+            {t("翻译中", "Translating")}
+            <LoadingDots size={3} />
+          </span>
+        )}
+        {state.failed && (
+          <>
+            <span role="status" className="chat-caption text-faint">
+              {t("翻译暂不可用，已显示原文", "Translation failed. Showing the original.")}
+            </span>
+            <Button size="sm" variant="ghost" onClick={() => controllerRef.current?.retry()}>
+              {t("重试", "Retry")}
+            </Button>
+          </>
+        )}
+      </div>
+      <ThinkingMarkdown text={showOriginal ? text : state.text} streaming={streaming} />
+    </div>
+  );
 }
 
 /**
@@ -66,6 +180,12 @@ export function ThinkingBlock({
   streaming?: boolean;
 }) {
   const t = useT();
+  const translation = useAppStore((s) => s.settings?.thinking_translation);
+  const locale = useAppStore((s) => s.settings?.locale ?? "zh");
+  const maxTextChars = useAppStore(
+    (s) => s.info?.thinking_translation_max_chars ?? DEFAULT_THINKING_TRANSLATION_MAX_CHARS,
+  );
+  const sessionId = useToolSessionId();
   // 正文全空白就不画这一行：`normalize` 已经挡掉纯空白的 thinking 块（上游在工具调用
   // 之间会发 `" "`），这里再兜一层是为了「摘要退回字数」那条分支——它能显示出
   // 「思考过程 · 0 字」这种既没信息又点不动的行（截图复现过）。宁可少一行，也不要
@@ -75,9 +195,8 @@ export function ThinkingBlock({
   const firstLine = lines.find((line) => line.trim())?.trim() ?? "";
   const chars = t(`${text.trim().length} 字`, `${text.trim().length} chars`);
   /**
-   * 流式取「最后一个已完成段落的首行」——显示的是**进展**；
-   * 结束态取**首行**——那是这段思考的标题，读它的开头（与 DSH 的
-   * `running ? latestCompletedParagraphFirstLine(text) : firstLine(text)` 同一口径）。
+   * 流式取「最后一个已完成段落的首行」——显示的是**进展**；结束态取**首行**——那是这段
+   * 思考的标题，读它的开头（与 DSH 的 `running ? latestCompletedParagraphFirstLine(text) : firstLine(text)` 同一口径）。
    *
    * 两者都可能在思考刚开头时为空（还没写完第一行 / 还没出现空行），退回另一个，
    * 最后才退到字数。
@@ -92,6 +211,9 @@ export function ThinkingBlock({
   // 每一像素都是从摘要里扣的；「思考过程」「正在思考」比「思考」多两个字的宽度，
   // 读起来也没有多出任何信息（`BookLoader` 那一行才是「还在跑」的表达）。
   const title = t("思考", "Thinking");
+  const mode = translation?.mode ?? "off";
+  const canTranslate = mode !== "off" && sessionId !== "" && text.trim() !== "";
+  const translationKey = `${mode}|${translation?.provider ?? ""}|${translation?.model ?? ""}|${locale}|${sessionId}|${maxTextChars}`;
 
   return (
     <Collapsible
@@ -106,22 +228,17 @@ export function ThinkingBlock({
       // 简洁档给，标准/详细档那几行光秃秃的和正文挤在一起。
       icon={<IconSpark size={dense ? 12 : 13} />}
     >
-      <Markdown
-        text={text}
-        // 根节点上覆盖排版：`chat-text` 把正文字号写在根节点自己身上，光在外层套
-        // 一个字号类压不住（Tailwind utilities 层在同元素上才盖得过 components）。
-        // `chat-reading` 一处收掉整条阶梯——它同时把 `.chat-code` 与 `.chat-heading-*`
-        // 读的变量压到正文附近（见 styles.css）。以前是六个 `[&_h1]:text-[…]`
-        // 任意变体，字号设置一改就全漂了。
-        // **`text-ink-2` 得留着**：那是颜色不是字号，`chat-reading` 只管字号；
-        // 标题在推理正文里是「提到的东西」而不是结论，跟正文同色会抢戏。
-        className="chat-reading leading-relaxed text-muted [&_strong]:text-ink-2 [&_h1]:text-ink-2 [&_h2]:text-ink-2 [&_h3]:text-ink-2"
-        trailing={
-          streaming ? (
-            <span className="ml-0.5 inline-block h-3 w-1.5 translate-y-0.5 rounded-sm bg-brand opacity-80" />
-          ) : undefined
-        }
-      />
+      {canTranslate ? (
+        <TranslatedThinkingBody
+          key={translationKey}
+          text={text}
+          streaming={streaming}
+          sessionId={sessionId}
+          maxTextChars={maxTextChars}
+        />
+      ) : (
+        <ThinkingMarkdown text={text} streaming={streaming} />
+      )}
     </Collapsible>
   );
 }

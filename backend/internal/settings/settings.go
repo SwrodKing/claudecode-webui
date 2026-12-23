@@ -710,6 +710,8 @@ type Settings struct {
 	Selected  Selection  `json:"selected"`
 	// ImageGen 是内置生图选中的模型；零值 = 未配置（服务默认停用）。
 	ImageGen ImageGen `json:"image_gen"`
+	// ThinkingTranslation 是思考翻译档位与自定义模型选择；零值按 off 处理。
+	ThinkingTranslation ThinkingTranslation `json:"thinking_translation"`
 
 	// PermissionMode 是**沙箱开着时**新建会话的默认权限档位。
 	//
@@ -873,6 +875,8 @@ type Public struct {
 	Selected  Selection        `json:"selected"`
 	// ImageGen 是内置生图选中的提供商与模型；空值表示服务未配置（默认停用）。
 	ImageGen ImageGen `json:"image_gen"`
+	// ThinkingTranslation 是永远给出确定档位的思考翻译设置（默认 off）。
+	ThinkingTranslation ThinkingTranslation `json:"thinking_translation"`
 
 	// PermissionMode 是沙箱开着时新建会话的默认档位（永远给出确定的值：
 	// 存过的优先，否则内置默认 workspaceEdit）。
@@ -994,6 +998,8 @@ type Patch struct {
 	Selected  *Selection       `json:"selected"`
 	// ImageGen 是内置生图选中的模型；nil = 不改，空值 = 清除（停用服务）。
 	ImageGen *ImageGen `json:"image_gen"`
+	// ThinkingTranslation 整体替换思考翻译设置；nil = 不改。
+	ThinkingTranslation *ThinkingTranslation `json:"thinking_translation"`
 	// PermissionMode 写的是**沙箱开着**那份默认档位；PermissionModeNoSandbox 写
 	// 沙箱关着那份。两者各存各的，切开关时不互相覆盖（见 Settings 的注释）。
 	PermissionMode            *string `json:"permission_mode"`
@@ -1096,6 +1102,7 @@ func retireSearchEnabled(v *Settings) {
 
 // normalizePreferences 给老配置补上界面偏好默认值。
 func normalizePreferences(v *Settings) {
+	v.ThinkingTranslation = NormalizeThinkingTranslation(v.ThinkingTranslation)
 	if !ValidTitleCadence(v.TitleCadence) {
 		v.TitleCadence = DefaultTitleCadence
 	}
@@ -1710,9 +1717,10 @@ func (v Settings) DefaultModel() string {
 func (s *Store) Public() Public {
 	cur := s.Get()
 	pub := Public{
-		Providers: make([]PublicProvider, 0, len(cur.Providers)),
-		Selected:  cur.Selected,
-		ImageGen:  cur.ImageGen,
+		Providers:           make([]PublicProvider, 0, len(cur.Providers)),
+		Selected:            cur.Selected,
+		ImageGen:            cur.ImageGen,
+		ThinkingTranslation: cur.ThinkingTranslationValue(),
 		// 两份槽位各给出确定的值（存过的优先，否则那一套的内置默认）。前端按
 		// `sandbox_enabled` 取一份显示，所以「从没设过」在这里就已经落到具体档位上了。
 		PermissionMode:             cur.DefaultPermissionModeFor(true),
@@ -1821,6 +1829,37 @@ func (s *Store) Apply(p Patch) (Public, error) {
 			}
 			next.ImageGen = sel
 		}
+	}
+	if p.ThinkingTranslation != nil {
+		rawMode := strings.TrimSpace(p.ThinkingTranslation.Mode)
+		if !ValidThinkingTranslationMode(rawMode) {
+			s.mu.Unlock()
+			return Public{}, fmt.Errorf("settings: 未知的思考翻译模式 %q", rawMode)
+		}
+		tt := NormalizeThinkingTranslation(*p.ThinkingTranslation)
+		// 切到非自定义档位时不丢上次选的模型，方便用户来回切回。
+		if tt.Mode != ThinkingTranslationModeCustom && tt.Provider == "" && tt.Model == "" {
+			tt.Provider = next.ThinkingTranslation.Provider
+			tt.Model = next.ThinkingTranslation.Model
+		}
+		// 自定义模型可以暂时未选（用户刚切到这一档，还在下拉里挑）；一旦选了其中
+		// 一半就必须完整且指向已添加模型，避免保存一个必然失败的引用。
+		if tt.Mode == ThinkingTranslationModeCustom && (tt.Provider != "" || tt.Model != "") {
+			if tt.Provider == "" || tt.Model == "" {
+				s.mu.Unlock()
+				return Public{}, errors.New("settings: 自定义翻译模型需要同时指定提供商与模型")
+			}
+			prov, ok := next.Provider(tt.Provider)
+			if !ok {
+				s.mu.Unlock()
+				return Public{}, fmt.Errorf("settings: 翻译模型所属提供商 %q 不存在", tt.Provider)
+			}
+			if !containsString(prov.Models, tt.Model) {
+				s.mu.Unlock()
+				return Public{}, fmt.Errorf("settings: 翻译模型 %q 不在提供商 %q 的已添加模型列表里", tt.Model, tt.Provider)
+			}
+		}
+		next.ThinkingTranslation = tt
 	}
 	if p.PermissionMode != nil {
 		mode := strings.TrimSpace(*p.PermissionMode)
@@ -2025,6 +2064,7 @@ func (s *Store) Apply(p Patch) (Public, error) {
 
 	// 提供商 / 模型列表改动后，生图模型也可能悬空：清掉（服务随之停用）。
 	next.ImageGen = normalizeImageGen(next, next.ImageGen)
+	next.ThinkingTranslation = NormalizeThinkingTranslation(next.ThinkingTranslation)
 
 	// 选中的提供商被删掉时清空选择，避免悬空引用。
 	if next.Selected.Provider != "" {

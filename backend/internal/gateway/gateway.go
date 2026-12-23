@@ -40,6 +40,7 @@ import (
 	"ccweb/backend/internal/schedule"
 	"ccweb/backend/internal/settings"
 	"ccweb/backend/internal/skills"
+	"ccweb/backend/internal/translate"
 	"ccweb/backend/internal/usagestat"
 	"ccweb/backend/internal/workspace"
 )
@@ -260,6 +261,9 @@ type Server struct {
 	usageStateMu sync.Mutex
 	usageStates  map[string]*usageTracker
 
+	// translation 是思考翻译服务（匿名端点 + 按对话落盘缓存）。
+	translation *translate.Service
+
 	// tcp 是直连 TCP 端口的监听状态：端口来自设置，保存后可运行期换端口。
 	tcp tcpState
 	// tcpOpMu 串行化「改端口/开关 + 落盘」这一整段：两个标签页同时保存时，
@@ -295,6 +299,16 @@ func New(d Deps, logger *log.Logger) *Server {
 		timelineActivity:   make(map[string]*timelineActivity),
 		timelineReportBusy: make(map[string]bool),
 	}
+	// 思考翻译：缓存按对话落在数据目录下；proxy 每次请求现读「设置 → 加速」。
+	cacheDir := ""
+	if d.Cfg.DataDir != "" {
+		cacheDir = filepath.Join(d.Cfg.DataDir, "thinking-translations")
+	}
+	var proxy func() string
+	if d.Settings != nil {
+		proxy = func() string { return d.Settings.Get().ProxyURL }
+	}
+	s.translation = translate.New(translate.Config{CacheDir: cacheDir, Proxy: proxy})
 	// TCP 访问密码存在设置里、可运行期修改，所以把取值函数接到 Guard 上，
 	// 而不是启动时快照一份。unix socket 通道本来就不校验它。
 	if d.Guard != nil && d.Settings != nil {
@@ -464,6 +478,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/usage/rescan", s.authed(s.handleUsageRescan))
 	s.mux.HandleFunc("GET /api/settings", s.authed(s.handleGetSettings))
 	s.mux.HandleFunc("PUT /api/settings", s.authed(s.handlePutSettings))
+	// 思考翻译：只接受已开启设置下的片段；Host 按设置解析服务/模型并落盘缓存。
+	s.mux.HandleFunc("POST /api/thinking-translation", s.authed(s.handleThinkingTranslation))
 	s.mux.HandleFunc("POST /api/settings/test", s.authed(s.handleTestProvider))
 	s.mux.HandleFunc("POST /api/settings/models", s.authed(s.handleFetchModels))
 	s.mux.HandleFunc("POST /api/settings/verify", s.authed(s.handleVerifyModel))

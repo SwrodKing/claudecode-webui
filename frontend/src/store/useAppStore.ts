@@ -73,6 +73,7 @@ import type {
   OfficeStatus,
   PermissionPayload,
   PublicSettings,
+  ThinkingTranslationSelection,
   RuntimesStatus,
   SandboxStatus,
   Selection,
@@ -184,6 +185,8 @@ export interface InfoResponse {
    * 没配就是空串。提问卡片据此提示「CLI 到点会自己收尾」——我们不改用户设置，只显示。
    */
   ask_question_timeout?: string;
+  /** 思考翻译单次提交的 UTF-16 上限。 */
+  thinking_translation_max_chars?: number;
   started_at: string;
 }
 
@@ -203,6 +206,8 @@ export interface SettingsPatch {
   selected?: Selection;
   /** 内置生图选中的模型；空值表示清除（停用服务）。 */
   image_gen?: { provider: string; model: string };
+  /** 思考翻译设置（整体替换）。 */
+  thinking_translation?: ThinkingTranslationSelection;
   /** 时间线开关（默认关闭）；开启后定时报告也随之启用。 */
   timeline_enabled?: boolean;
   /** **沙箱开着时**新建会话的默认权限档位（设置页那一行）。 */

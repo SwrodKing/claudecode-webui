@@ -1,6 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { ThinkingBlock } from "./ThinkingBlock";
+import { ToolSessionIdContext } from "../tools/ToolFileRow";
+import { useAppStore } from "../../store/useAppStore";
+
+const translateThinkingMock = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/thinkingTranslation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../lib/thinkingTranslation")>();
+  return { ...actual, translateThinking: translateThinkingMock };
+});
+
+beforeEach(() => {
+  translateThinkingMock.mockReset();
+  useAppStore.setState({ settings: null, info: null } as never);
+});
 
 describe("ThinkingBlock", () => {
   it("有正文时显示首行摘要", () => {
@@ -96,5 +109,77 @@ describe("ThinkingBlock 的 Markdown 渲染", () => {
     const cursor = container.querySelector(".bg-brand.opacity-80");
     expect(cursor).not.toBeNull();
     expect(cursor!.closest("p")).not.toBeNull();
+  });
+});
+
+
+describe("ThinkingBlock 思考翻译", () => {
+  const enableTranslation = () => {
+    useAppStore.setState({
+      settings: {
+        locale: "zh",
+        font_size: 15,
+        thinking_translation: { mode: "bing", provider: "", model: "" },
+      } as never,
+      info: { thinking_translation_max_chars: 4000 } as never,
+    });
+  };
+
+  it("折叠时不请求，展开后翻译并可切回原文", async () => {
+    enableTranslation();
+    translateThinkingMock.mockResolvedValue("这是译文");
+    render(
+      <ToolSessionIdContext.Provider value="session-1">
+        <ThinkingBlock text="Hello world" />
+      </ToolSessionIdContext.Provider>,
+    );
+    expect(translateThinkingMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /思考/ }));
+    expect(await screen.findByText("这是译文")).toBeInTheDocument();
+    expect(translateThinkingMock).toHaveBeenCalledWith("session-1", "Hello world", expect.any(AbortSignal));
+
+    fireEvent.click(screen.getByRole("button", { name: "查看原文" }));
+    expect(screen.getAllByText("Hello world").length).toBeGreaterThan(0);
+    expect(screen.queryByText("这是译文")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "查看译文" }));
+    expect(screen.getByText("这是译文")).toBeInTheDocument();
+    expect(translateThinkingMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("失败时显示原文并可重试", async () => {
+    enableTranslation();
+    translateThinkingMock.mockRejectedValueOnce(new Error("down")).mockResolvedValueOnce("恢复译文");
+    render(
+      <ToolSessionIdContext.Provider value="session-1">
+        <ThinkingBlock text="Hello world" />
+      </ToolSessionIdContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /思考/ }));
+    expect(await screen.findByText("翻译暂不可用，已显示原文")).toBeInTheDocument();
+    expect(screen.getAllByText("Hello world").length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "查看译文" })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(await screen.findByText("恢复译文")).toBeInTheDocument();
+    expect(translateThinkingMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("折叠时中止在途翻译请求", () => {
+    enableTranslation();
+    let signal: AbortSignal | undefined;
+    translateThinkingMock.mockImplementation((_session: string, _text: string, sig: AbortSignal) => {
+      signal = sig;
+      return new Promise<string>(() => {});
+    });
+    render(
+      <ToolSessionIdContext.Provider value="session-1">
+        <ThinkingBlock text="Hello world" />
+      </ToolSessionIdContext.Provider>,
+    );
+    const toggle = screen.getByRole("button", { name: /思考/ });
+    fireEvent.click(toggle);
+    expect(signal?.aborted).toBe(false);
+    fireEvent.click(toggle);
+    expect(signal?.aborted).toBe(true);
   });
 });

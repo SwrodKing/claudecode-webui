@@ -974,6 +974,9 @@ func (s *Server) handlePurgeLostConversations(w http.ResponseWriter, r *http.Req
 		}
 		// 对话没了，它的轮末改动基线也一起清掉（否则数据目录里留下孤儿文件）。
 		s.dropTurnGit(id)
+		if s.translation != nil {
+			s.translation.Purge(id)
+		}
 		purged = append(purged, id)
 	}
 	if len(purged) > 0 {
@@ -1110,6 +1113,9 @@ func (s *Server) handlePurgeOrphanConversations(w http.ResponseWriter, r *http.R
 		}
 		// 墓碑与转录都没了，轮末改动基线也一起清掉。
 		s.dropTurnGit(id)
+		if s.translation != nil {
+			s.translation.Purge(id)
+		}
 		purged = append(purged, id)
 	}
 	// 磁盘上少了几份转录，别的设备的历史记录页也该跟着刷新。
@@ -1156,6 +1162,9 @@ func (s *Server) handleDeleteConversation(w http.ResponseWriter, r *http.Request
 	// 对话删了，落盘的轮末改动基线与时间线数据也一起删（不然数据目录里留下无主文件）。
 	s.dropTurnGit(id)
 	s.forgetTimelineActivity(id)
+	if s.translation != nil {
+		s.translation.Purge(id)
+	}
 	if err := timeline.Remove(s.d.Cfg.DataDir, id); err != nil {
 		s.log.Printf("删除对话 %s 的时间线数据失败: %v", id, err)
 	}

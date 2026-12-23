@@ -151,6 +151,59 @@ export function GeneralSettings() {
           "Links in the chat open in a new browser tab.",
         );
 
+  // 思考翻译：一个下拉同时表达开关与服务；自定义模型时再多一个已添加模型下拉。
+  const translation = settings?.thinking_translation ?? { mode: "off", provider: "", model: "" };
+  const translationMode = translation.mode || "off";
+  const translationModelOptions: { value: string; label: string }[] = [];
+  for (const p of settings?.providers ?? []) {
+    for (const m of p.models ?? []) {
+      translationModelOptions.push({
+        value: `${p.id}\u0000${m}`,
+        label: `${p.name || p.id} · ${p.model_meta?.[m]?.name || m}`,
+      });
+    }
+  }
+  const currentTranslationModel =
+    translation.provider && translation.model ? `${translation.provider}\u0000${translation.model}` : "";
+  const translationModelMissing =
+    currentTranslationModel !== "" && !translationModelOptions.some((o) => o.value === currentTranslationModel);
+  const translationModelList = translationModelMissing
+    ? [
+        {
+          value: currentTranslationModel,
+          label: `${t("不可用", "Unavailable")} · ${translation.model}`,
+        },
+        ...translationModelOptions,
+      ]
+    : translationModelOptions;
+  const translationHint =
+    translationMode === "bing"
+      ? t("用 Bing 翻译展开的思考，内容会发送给 Bing。", "Translates expanded reasoning with Bing; text is sent to Bing.")
+      : translationMode === "google"
+        ? t("用 Google 翻译展开的思考，内容会发送给 Google。", "Translates expanded reasoning with Google; text is sent to Google.")
+        : translationMode === "follow"
+          ? t("用当前对话的模型翻译展开的思考，可能产生额外费用。", "Uses the conversation's model; may incur extra charges.")
+          : translationMode === "custom"
+            ? t("用所选模型翻译展开的思考，可能产生额外费用。", "Uses the selected model; may incur extra charges.")
+            : t("关闭。展开的思考只显示原文。", "Off. Expanded reasoning shows the original text only.");
+  const saveTranslation = (next: { mode: string; provider?: string; model?: string }) => {
+    let provider = next.provider ?? translation.provider ?? "";
+    let model = next.model ?? translation.model ?? "";
+    // 切到自定义模型时，旧选择可能已被从模型页删掉（悬空引用）；这时不要把它
+    // 连同 custom 档位一起提交，否则后端校验拒绝会让用户永远切不过去。清空后
+    // 先保存「未选模型」，等二级下拉选好再提交。
+    if (next.mode === "custom" && next.provider === undefined) {
+      const key = provider && model ? `${provider}\u0000${model}` : "";
+      if (key === "" || !translationModelOptions.some((o) => o.value === key)) {
+        provider = "";
+        model = "";
+      }
+    }
+    void save({
+      thinking_translation: { mode: next.mode, provider, model },
+    });
+  };
+
   return (
     <SettingsPage
       title={t("通用设置", "General")}
@@ -285,6 +338,49 @@ export function GeneralSettings() {
             menuWidth={168}
           />
         </SettingRow>
+
+        <SettingRow title={t("思考翻译", "Thinking translation")} desc={translationHint}>
+          <Select
+            variant="pill"
+            ariaLabel={t("思考翻译", "Thinking translation")}
+            value={translationMode}
+            onChange={(next) => saveTranslation({ mode: next })}
+            options={[
+              { value: "off", label: t("关闭", "Off") },
+              { value: "bing", label: "Bing" },
+              { value: "google", label: "Google" },
+              { value: "follow", label: t("跟随对话模型", "Conversation model") },
+              { value: "custom", label: t("自定义模型", "Custom model") },
+            ]}
+            menuWidth={168}
+          />
+        </SettingRow>
+
+        {translationMode === "custom" && (
+          <SettingRow
+            title={t("翻译模型", "Translation model")}
+            desc={t("选择用于翻译思考的模型。", "Model used to translate reasoning.")}
+          >
+            <Select
+              variant="pill"
+              ariaLabel={t("翻译模型", "Translation model")}
+              value={translationModelList.some((o) => o.value === currentTranslationModel) ? currentTranslationModel : ""}
+              placeholder={
+                translationModelOptions.length === 0
+                  ? t("请先在模型页添加模型", "Add a model first")
+                  : t("选择翻译模型", "Select a model")
+              }
+              options={translationModelList}
+              onChange={(next) => {
+                const sep = next.indexOf("\u0000");
+                const provider = sep >= 0 ? next.slice(0, sep) : "";
+                const model = sep >= 0 ? next.slice(sep + 1) : "";
+                if (provider && model) saveTranslation({ mode: "custom", provider, model });
+              }}
+              menuWidth={240}
+            />
+          </SettingRow>
+        )}
 
         {/* 只有「环境变量令牌」这一种凭据在这里填；TCP 访问密码在「设置 → 访问」里管。 */}
         {info?.auth_mode === "token" && (

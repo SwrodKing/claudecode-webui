@@ -212,3 +212,92 @@ describe("计时行文案：关闭抽屉也会落盘", () => {
     setWaitLabel("");
   });
 });
+
+
+describe("设置 → 通用 → 思考翻译", () => {
+  const saveSettings = vi.fn(async () => true);
+
+  beforeEach(() => {
+    localStorage.clear();
+    resetWaitLabelCache();
+    resetBusyEnterCache();
+    resetLinkOpenCache();
+    saveSettings.mockClear();
+    useAppStore.setState({
+      settings: {
+        permission_mode: "default",
+        locale: "zh",
+        font_size: 15,
+        thinking_translation: { mode: "off", provider: "", model: "" },
+        providers: [{ id: "p1", name: "提供商A", models: ["m1"], model_meta: { m1: { name: "模型一" } } }],
+      } as never,
+      info: null,
+      settingsSaving: false,
+      saveSettings: saveSettings as never,
+    });
+  });
+
+  it("默认关闭；选自定义模型保存 thinking_translation 档位", async () => {
+    render(<GeneralSettings />);
+    expect(screen.getByText("关闭。展开的思考只显示原文。")).toBeInTheDocument();
+    await act(async () => {
+      screen.getByRole("button", { name: "思考翻译" }).click();
+    });
+    await act(async () => {
+      screen.getByRole("option", { name: "自定义模型" }).click();
+    });
+    expect(saveSettings).toHaveBeenCalledWith({
+      thinking_translation: { mode: "custom", provider: "", model: "" },
+    });
+  });
+
+  it("旧的自定义模型已被删除时，切到自定义模型会先清空悬空引用", async () => {
+    useAppStore.setState({
+      settings: {
+        permission_mode: "default",
+        locale: "zh",
+        font_size: 15,
+        thinking_translation: { mode: "off", provider: "gone", model: "gone-model" },
+        providers: [{ id: "p1", name: "提供商A", models: ["m1"], model_meta: { m1: { name: "模型一" } } }],
+      } as never,
+      info: null,
+      settingsSaving: false,
+      saveSettings: saveSettings as never,
+    });
+    render(<GeneralSettings />);
+    await act(async () => {
+      screen.getByRole("button", { name: "思考翻译" }).click();
+    });
+    await act(async () => {
+      screen.getByRole("option", { name: "自定义模型" }).click();
+    });
+    expect(saveSettings).toHaveBeenCalledWith({
+      thinking_translation: { mode: "custom", provider: "", model: "" },
+    });
+  });
+
+  it("自定义模型时展示所有已添加模型，选中后保存提供商与模型", async () => {
+    useAppStore.setState({
+      settings: {
+        permission_mode: "default",
+        locale: "zh",
+        font_size: 15,
+        thinking_translation: { mode: "custom", provider: "", model: "" },
+        providers: [{ id: "p1", name: "提供商A", models: ["m1"], model_meta: { m1: { name: "模型一" } } }],
+      } as never,
+      info: null,
+      settingsSaving: false,
+      saveSettings: saveSettings as never,
+    });
+    render(<GeneralSettings />);
+    await act(async () => {
+      screen.getByRole("button", { name: "翻译模型" }).click();
+    });
+    await act(async () => {
+      screen.getByRole("option", { name: "提供商A · 模型一" }).click();
+    });
+    expect(saveSettings).toHaveBeenCalledWith({
+      thinking_translation: { mode: "custom", provider: "p1", model: "m1" },
+    });
+  });
+});

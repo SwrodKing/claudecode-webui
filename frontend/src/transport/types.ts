@@ -580,6 +580,13 @@ export interface ImageGenSelection {
   model: string;
 }
 
+/** 思考翻译档位与自定义模型选择。 */
+export interface ThinkingTranslationSelection {
+  mode: "off" | "bing" | "google" | "follow" | "custom" | string;
+  provider?: string;
+  model?: string;
+}
+
 /** 后端 /api/settings 的脱敏视图（密钥永不回传）。 */
 export interface TimelineParts {
   done: number;
@@ -717,6 +724,8 @@ export interface PublicSettings {
   selected: Selection;
   /** 内置生图选中的模型；缺省 / 空值表示默认停用。 */
   image_gen?: ImageGenSelection;
+  /** 思考翻译设置；缺省按 off 处理。 */
+  thinking_translation?: ThinkingTranslationSelection;
   /** 时间线开关（默认关闭）；开启后定时报告也随之启用。 */
   timeline_enabled?: boolean;
   /** 实际生效的时间线状态（开关开启且内置 MCP 服务未被停用）。 */
