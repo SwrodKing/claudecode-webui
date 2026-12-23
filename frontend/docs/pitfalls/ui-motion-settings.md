@@ -4,12 +4,16 @@
 
 9. 强调色是陶土色 `#D97757`，统一用 `bg-brand/text-brand/border-brand`。
 
-10. 移动端输入区必须保留 `env(safe-area-inset-bottom)`；设置页底部操作栏同样要留安全区。
+10. 移动端输入区必须保留底部安全区；设置页底部操作栏同样要留安全区。
     **凡是移动端落在屏幕最下沿的一条横栏都要留**：输入卡、设置页底部按钮行、侧栏底部
     操作区，以及 `TerminalView` 的终端状态底栏（它在右侧栏里，用的是
     `pb-[calc(var(--ccweb-safe-bottom)+4px)]` + `md:pb-1`，理由见 10.1）——它贴着屏幕
     下沿，不留的话 Home Indicator 直接压住「已连接 / shell / 目录」这行字（iPhone 上截图
     复现过）。`env()` 在桌面端为 0，别靠 `@supports` 猜。
+    **底部横栏统一读 `var(--ccweb-safe-bottom)`，不要写 `env(safe-area-inset-bottom)`**：
+    这个变量默认就是 `env(safe-area-inset-bottom, 0px)`，另外还要由两处 JS 判定改写
+    ——`md` 以上右侧栏清零（见 10.1）、软键盘弹起时全站清零（见 10.2）。直接写 `env()`
+    的横栏这两条都吃不到。
 10.1 **右侧栏里的那份安全区读 `--ccweb-safe-bottom`，并且在 `md` 以上一律复位**
     （`FilesPanel` / `GitPanel` / `FileTabPanel` / `SubagentPanel` / 两个表格预览 /
     `TerminalKeybar` / `TerminalView` 状态栏都已经是 `pb-[calc(var(--ccweb-safe-bottom)+8px)]`
@@ -29,6 +33,27 @@
     { --ccweb-safe-bottom: 0px } }`。手机（< 768px）仍是全屏抽屉、面板底边真的贴着
     屏幕底边，那时照旧留 inset。
     **别再把判据往下发**：七个组件各自判宽度，症状是「只有一个面板还空着」。
+
+10.2 **软键盘弹起后底部安全区必须归零**（`lib/keyboardInset.ts` + `styles.css` 的
+    `:root[data-keyboard-open="true"] { --ccweb-safe-bottom: 0px }`，`main.tsx` 里安装）。
+    原因：键盘弹起后 Home Indicator 已经被键盘盖住，可 WebKit 仍然把
+    `env(safe-area-inset-bottom)` 报成 34px，输入框下方与键盘顶边之间就凭空多出一条
+    白带（iPhone 飞牛 App / Safari 截图复现过）。`env()` 是运行期取值、覆盖不掉，只能由
+    JS 判定后把变量归零。判定口径：
+    - 只有可输入控件（textarea / 文本类 input / contenteditable）聚焦时才考虑键盘；
+    - 视口高度比无症状基线矮 ≥ 120px 才算弹起；收起看两条：回到距基线 ≤ 60px 以内，
+      或比弹起期间的最低点回升 ≥ 100px（滞回，避开浏览器工具栏伸缩；回升那一条不依赖
+      基线，工具栏把闭合高度挪走几十像素也照样能收起）；高度取
+      `visualViewport.height * scale` 与 `window.innerHeight` 的较小值（乘 scale 抵消
+      捏合缩放，取较小值同时覆盖「视口随键盘缩小」与「宿主直接把 WebView frame 缩到键盘
+      上方」两种宿主；iOS 10 起键盘不以 `window.innerHeight` 的形式反映，靠的是
+      `visualViewport`）；
+    - 收起不能只看 `focusout`（Android 返回键能在输入框仍聚焦时收键盘）；反过来
+      `focusout` 时视口仍明显矮于基线要保留原基线（焦点在两个输入框之间切换会先失焦
+      再聚焦，此刻把矮高度记成新基线就再也认不出键盘）。
+
+    **新加落在屏幕最下沿的横栏必须读 `var(--ccweb-safe-bottom)`**，否则 10.1 和这一条
+    都管不到它。
 
 11. 不要加呼吸灯/无限 pulse 动画；状态点用静态圆点，流式光标也不闪烁。
     循环动画只有**三处**，都是「正在干活」的语汇，不是装饰，且都必须在

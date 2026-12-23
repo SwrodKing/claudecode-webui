@@ -179,7 +179,7 @@ describe("SchedulePage", () => {
     expect(bodyClasses).toContain("min-h-0");
     expect(bodyClasses).toContain("overflow-y-auto");
     expect(body.className).toContain("px-4");
-    expect(body.className).toContain("pb-[calc(env(safe-area-inset-bottom");
+    expect(body.className).toContain("pb-[calc(var(--ccweb-safe-bottom)");
   });
 
   it("页头的关闭按钮回到对话区", () => {

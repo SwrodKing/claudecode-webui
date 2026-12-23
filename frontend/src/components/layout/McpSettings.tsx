@@ -315,7 +315,7 @@ export function McpSettings({
           还有一段空白的位置，看着像多出一条。移动端是 overlay 滚动条（压在内容上
           8px），16px 的右内边距正好容下它。
           底部安全区同理：这一页是满高 flex，最后一个分组紧贴屏幕下沿。 */}
-      <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto pr-4 pb-[calc(env(safe-area-inset-bottom,0px)+20px)] md:pr-6">
+      <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto pr-4 pb-[calc(var(--ccweb-safe-bottom)+20px)] md:pr-6">
         {/* 页签：与插件页、BOT 页同一形态——一行文字、底部一条细线、选中项压一条
             2px 的实线。默认停在「内置 MCP」，用户添加的服务在另一页。 */}
         <div role="tablist" aria-label={t("MCP", "MCP")} className="flex items-end gap-5 border-b border-line">

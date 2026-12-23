@@ -142,7 +142,7 @@ export function ModelsSettings({
       {/* 右内边距给在**滚动容器自己**身上（`pr-4 md:pr-6`，与 `SETTINGS_PANE_FLEX`
           的左侧内边距对称）：滚动条贴着这一层的右沿画，内边距在外层的话它会停在
           离面板右沿还有一段空白的位置。正文仍由内层 `max-w-2xl` 居中。 */}
-      <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto pr-4 pb-[calc(env(safe-area-inset-bottom,0px)+16px)] md:pr-6 md:pb-6">
+      <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto pr-4 pb-[calc(var(--ccweb-safe-bottom)+16px)] md:pr-6 md:pb-6">
         <div className="mx-auto max-w-2xl space-y-4">
           <p className="text-[11px] leading-relaxed text-muted">
             {t(

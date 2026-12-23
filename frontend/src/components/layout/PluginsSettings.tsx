@@ -180,7 +180,7 @@ export function PluginsSettings({
         </Button>
       }
     >
-      <div className="dsh-scroll h-full overflow-y-auto px-4 pb-[calc(env(safe-area-inset-bottom,0px)+24px)] pt-1 md:px-8">
+      <div className="dsh-scroll h-full overflow-y-auto px-4 pb-[calc(var(--ccweb-safe-bottom)+24px)] pt-1 md:px-8">
         <div className="mx-auto w-full max-w-3xl">
           {details ? (
             <PluginDetailsView

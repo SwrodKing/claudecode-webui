@@ -27,7 +27,7 @@ export function Toast() {
   // 那个空容器，只替换里面的文字（没提示时容器没有可见内容，也不占位）。
   return (
     <div
-      className={`pointer-events-none fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom,0px)+88px)] flex justify-center px-3 md:bottom-6 ${
+      className={`pointer-events-none fixed inset-x-0 bottom-[calc(var(--ccweb-safe-bottom)+88px)] flex justify-center px-3 md:bottom-6 ${
         // 默认在模态之下（见文件头）；`aboveModal` 的那一类要盖过它。
         toast?.aboveModal ? "z-[60]" : "z-[46]"
       }`}

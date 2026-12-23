@@ -7,7 +7,7 @@ import { Dialog } from "../../common/Dialog";
 
 /** 可整页滚动的页内容（通用 / 目录 / 代理 / 部署 / 访问 / 关于 / 功能区里的插件页）。 */
 export const SETTINGS_PANE_SCROLL =
-  "dsh-scroll h-full overflow-y-auto px-4 pb-[calc(env(safe-area-inset-bottom,0px)+20px)] pt-4 md:px-8 md:pb-8 md:pt-6";
+  "dsh-scroll h-full overflow-y-auto px-4 pb-[calc(var(--ccweb-safe-bottom)+20px)] pt-4 md:px-8 md:pb-8 md:pt-6";
 
 /** 自己管滚动的页内容（功能区里的模型 / 技能 / MCP 页：页内有固定头部或分栏）。
  *

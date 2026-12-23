@@ -958,8 +958,8 @@ export function ChatPane({ onToggleSidebar, onAddWorkspace, rightOpen, onToggleR
       <div
         className={
           centered
-            ? "dsh-scroll relative flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-[calc(env(safe-area-inset-bottom,0px)+24px)] pt-6 md:px-6"
-            : "relative shrink-0 px-3 pb-[calc(env(safe-area-inset-bottom,0px)+8px)] pt-2 md:px-6 md:pb-4"
+            ? "dsh-scroll relative flex min-h-0 flex-1 flex-col overflow-y-auto px-3 pb-[calc(var(--ccweb-safe-bottom)+24px)] pt-6 md:px-6"
+            : "relative shrink-0 px-3 pb-[calc(var(--ccweb-safe-bottom)+8px)] pt-2 md:px-6 md:pb-4"
         }
       >
         {/* 新对话页的背景人像：一张立绘转出来的点阵（`HeroDotsBackdrop`）。

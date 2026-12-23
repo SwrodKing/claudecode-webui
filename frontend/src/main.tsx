@@ -5,6 +5,7 @@ import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { AuthCallbackPage } from "./components/layout/AuthCallbackPage";
 import { McpCallbackPage } from "./components/layout/McpCallbackPage";
 import { applyFnosSafeArea, primeFnosSdk } from "./lib/fnos";
+import { installKeyboardSafeArea } from "./lib/keyboardInset";
 import { isAuthCallbackPath } from "./lib/fnosAuth";
 import { isMcpCallbackPath } from "./lib/mcpAuth";
 import { runtimeBase } from "./lib/runtime";
@@ -23,6 +24,10 @@ primeFnosSdk();
 // 飞牛 App 的 Android WebView 会把状态栏高度报成顶部安全区，而宿主标题栏已经占住了
 // 那一块——不归零就在页头上方多一条空白。判定见 lib/fnos.collapseTopInset。
 applyFnosSafeArea();
+
+// 软键盘弹起后 Home Indicator 已被盖住，但 `env(safe-area-inset-bottom)` 仍然报
+// 34px——不归零的话输入框与键盘之间会多出一条白带。判定见 lib/keyboardInset。
+installKeyboardSafeArea();
 
 // 飞牛路由授权的回调页单独渲染：不挂应用壳层，否则授权回来时用户会被令牌门挡住，
 // 或者白白建立一个 WS 连接。判定见 lib/fnosAuth.isAuthCallbackPath。

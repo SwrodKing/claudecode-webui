@@ -287,7 +287,7 @@ export function SchedulePage({ onClose, onOpenSidebar }: Props) {
           </Button>
         </>
       }
-      bodyClassName="dsh-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-[calc(env(safe-area-inset-bottom,0px)+16px)] pt-4 md:px-8 md:pb-6 md:pt-5"
+      bodyClassName="dsh-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-[calc(var(--ccweb-safe-bottom)+16px)] pt-4 md:px-8 md:pb-6 md:pt-5"
     >
       {error && (
         <p className="mb-2 rounded-lg bg-rose-50 px-3 py-2 text-[11.5px] text-danger dark:bg-rose-950/30">

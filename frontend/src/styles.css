@@ -512,6 +512,12 @@ pre {
  * 见 `lib/fnos.collapseTopInset`）。判定只有那一处，这里只负责读结果：那一档把它
  * 写成 0px，其余通道仍由 `env()` 自己回答。
  *
+ * 底部那一份还要看软键盘：键盘弹起后 Home Indicator 已被盖住，可 WebKit 仍把
+ * `env(safe-area-inset-bottom)` 报成 34px，输入框与键盘顶边之间就会多出一条白带。
+ * 判定见 `lib/keyboardInset.ts`：命中时 `<html>` 上有 `data-keyboard-open="true"`，
+ * 这里把 `--ccweb-safe-bottom` 归零。所有底部横栏（对话输入区、对话框页脚、侧栏
+ * / 设置页底栏、右侧栏各面板）都读这个变量，不要再各自写 `env(safe-area-inset-bottom)`。
+ *
  * 定义放在 `@layer` 外面：自定义属性不参与层叠优先级，放进去只是让读者以为它会被
  * utilities 覆盖。 */
 :root {
@@ -521,6 +527,10 @@ pre {
 
 :root[data-fnos-top-inset="none"] {
   --ccweb-safe-top: 0px;
+}
+
+:root[data-keyboard-open="true"] {
+  --ccweb-safe-bottom: 0px;
 }
 
 /* **右侧栏里的底部安全区只在手机宽度上给**。
@@ -549,7 +559,7 @@ pre {
 
 @layer components {
   .safe-bottom {
-    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
+    padding-bottom: calc(var(--ccweb-safe-bottom) + 12px);
   }
 
   .safe-top {
@@ -558,6 +568,9 @@ pre {
 }
 
 @supports not (padding: env(safe-area-inset-bottom)) {
+  :root {
+    --ccweb-safe-bottom: 0px;
+  }
   .safe-bottom {
     padding-bottom: 12px;
   }

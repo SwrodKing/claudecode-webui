@@ -151,6 +151,9 @@ src/
   lib/fnos.ts          飞牛宿主桥接：目录授权（authorizeUserFile）+ 回包归一化（纯函数部分可测）；
                        侧栏页头「在新标签页独立打开」的判据（fnosInFrame / canOpenStandalone /
                        standaloneWebUrl = 当前 origin + baseurl，只在飞牛桌面 iframe 出现）
+  lib/keyboardInset.ts 软键盘判定与底部安全区归零：可输入控件聚焦 + 视口矮过阈值 → 在
+                       `<html>` 写 `data-keyboard-open`，`styles.css` 借此把
+                       `--ccweb-safe-bottom` 归零（见坑库 ui-motion-settings 规则 10.2）
   lib/mention.ts       输入框 `@` 引用语法：token 检测/格式化/替换/面包屑（纯函数，对齐 DSH grammar）
   lib/selectionQuote.ts 选中正文 → 引用 chip（`> ` 摘要/全文/序列化）+ 用户消息里的引用识别（纯函数）
   lib/composerValue.ts 输入框的混排内容模型：草稿 ↔ block 序列 ↔ 发出去的 prompt（纯函数）。
@@ -269,9 +272,11 @@ src/
 - **不要用 `dangerouslySetInnerHTML`**，白屏兜底页也只能 `textContent`（规则 6）。
 - **用户可见文案走 `useT()`**，不要硬编码单语（规则 7）。
 - **强调色只用语义令牌 `bg-brand` 等陶土色系**，不要写死 slate/blue（规则 8、9）。
-- **移动端屏幕最下沿的横栏都要留 `env(safe-area-inset-bottom)`**（规则 10）；
-  **右侧栏内部一律读 `--ccweb-safe-bottom`**——`RightSidebar` 会在 `md` 以上把 inset
-  清零（那一栏的底边不再等于屏幕底边），见规则 10.1。
+- **移动端屏幕最下沿的横栏都要留底部安全区，统一读 `var(--ccweb-safe-bottom)`**
+  （不要写 `env(safe-area-inset-bottom)`，规则 10）；这个变量还会被两处清零：
+  **右侧栏在 `md` 以上**（`RightSidebar` 那一栏的底边不再等于屏幕底边，规则 10.1）
+  与**软键盘弹起时全站**（Home Indicator 被键盘盖住，`lib/keyboardInset.ts` 写
+  `data-keyboard-open`，规则 10.2）。
 - **循环动画只有三处、都是「正在干活」的语汇**，`prefers-reduced-motion` 下静止；呼吸灯/pulse 禁止（规则 11）。
 
 ## 3. 状态管理（zustand）

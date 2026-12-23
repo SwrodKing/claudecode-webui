@@ -294,7 +294,7 @@ export function SkillsSettings({
     >
       <div
         data-testid="skills-scroll"
-        className="dsh-scroll flex min-h-0 flex-1 flex-col overflow-y-auto pr-4 pb-[calc(env(safe-area-inset-bottom,0px)+16px)] md:overflow-hidden md:pr-8 md:pb-5"
+        className="dsh-scroll flex min-h-0 flex-1 flex-col overflow-y-auto pr-4 pb-[calc(var(--ccweb-safe-bottom)+16px)] md:overflow-hidden md:pr-8 md:pb-5"
       >
         {error && <p className="mb-2 rounded-lg bg-danger/10 px-2.5 py-1.5 text-[11px] leading-relaxed text-danger">{error}</p>}
         {importNotice && (

@@ -365,7 +365,7 @@ export function HistoryPage({ onClose, onOpenSidebar }: Props) {
 
       {/* 底部没有 footer 了，安全区留白挪到这里：滚动区最后一行的下沿不能让
           iPhone 的 Home Indicator 压住。 */}
-      <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto px-2 pt-2 pb-[calc(env(safe-area-inset-bottom,0px)+8px)] md:px-4">
+      <div className="dsh-scroll min-h-0 flex-1 overflow-y-auto px-2 pt-2 pb-[calc(var(--ccweb-safe-bottom)+8px)] md:px-4">
         {rows.length === 0 && <p className="px-3 py-8 text-center text-[12px] text-muted">{t("没有匹配的历史会话。", "No matching sessions.")}</p>}
         {rows.map((c) => {
           const checked = selecting && selected.has(c.id);

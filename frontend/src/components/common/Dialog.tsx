@@ -237,7 +237,7 @@ export function Dialog({
         ) : null}
 
         {footer && (
-          <footer className="safe-bottom shrink-0 border-t border-line px-4 pb-[calc(env(safe-area-inset-bottom,0px)+12px)] pt-3 md:pb-3">
+          <footer className="safe-bottom shrink-0 border-t border-line px-4 pb-[calc(var(--ccweb-safe-bottom)+12px)] pt-3 md:pb-3">
             {footer}
           </footer>
         )}
