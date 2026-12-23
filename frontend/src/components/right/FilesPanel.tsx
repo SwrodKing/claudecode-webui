@@ -35,7 +35,7 @@ interface Props {
    * 用 `seq` 去重：同一张图点第二次时 path 没变，effect 不该重跑。
    */
   pending?: { path: string; seq: number } | null;
-  /** 引用文本后的宿主回调（移动端/全屏时收起侧栏，见 RightSidebar.closeOnJump）。 */
+  /** 引用文本 / 引用到对话后的宿主回调（移动端/全屏时收起侧栏，见 RightSidebar.closeOnJump）。 */
   onQuoted?: (() => void) | undefined;
 }
 
@@ -282,9 +282,13 @@ export function FilesPanel({ cwd, active, pending = null, onQuoted }: Props) {
     return items;
   };
 
-  /** 引用到对话：只把绝对路径交给 store，相对/绝对由输入框按会话 cwd 折算。 */
+  /**
+   * 引用到对话：只把绝对路径交给 store，相对/绝对由输入框按会话 cwd 折算。
+   * 引用完通知宿主收起遮挡层（移动端抽屉 / 桌面全屏），让用户直接看到插入后的输入框。
+   */
   const referenceEntry = (entry: FsEntry) => {
     requestMention(absolute(entry.path), entry.type === "dir" ? "dir" : "file");
+    onQuoted?.();
   };
 
   /**

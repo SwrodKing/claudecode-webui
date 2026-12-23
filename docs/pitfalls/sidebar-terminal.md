@@ -471,7 +471,8 @@
   别做成第二套菜单）。引用只把**绝对路径**交给
   `useAppStore.requestMention`（带单调递增 `seq`，Composer 消费一次后清空），由 Composer 用
   `lib/mention.mentionPath` 折算成 `@相对路径` 插进光标处（cwd 之外保留绝对写法）——格式化
-  逻辑不要放到侧栏里。下载走 `GET /api/fs/download`：**必须 `Content-Disposition: attachment`**，
+  逻辑不要放到侧栏里；引用完要通知宿主 `onQuoted`（`RightSidebar.closeOnJump`），
+  移动端抽屉 / 桌面全屏下收起面板，桌面停靠态不动。下载走 `GET /api/fs/download`：**必须 `Content-Disposition: attachment`**，
   与 `/api/fs/raw` 的 inline 白名单是两条路（下载不设类型白名单、不整份读进内存；目录用
   `fsapi.Zip` 打包，不跟随软链、跳过 `.git`、20000 条目 / 2GiB 预算）。
 - **下载不能做顶层导航**（踩过）：直接点一个指向下载地址的 `<a>`，在飞牛 App 的 WebView /

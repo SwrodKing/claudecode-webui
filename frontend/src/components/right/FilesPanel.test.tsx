@@ -122,6 +122,19 @@ describe("FilesPanel 行菜单", () => {
     expect(useAppStore.getState().mentionRequest).toMatchObject({ path: `${CWD}/src`, kind: "dir" });
   });
 
+  it("「引用到对话」后通知宿主（移动端抽屉 / 桌面全屏据此收起侧栏）", () => {
+    const onQuoted = vi.fn();
+    render(<FilesPanel cwd={CWD} active onQuoted={onQuoted} />);
+
+    fireEvent.click(screen.getByLabelText("更多操作 README.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /引用到对话/ }));
+    expect(onQuoted).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByLabelText("更多操作 src"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /引用到对话/ }));
+    expect(onQuoted).toHaveBeenCalledTimes(2);
+  });
+
   it("文件走 blob 下载（不导航页面），目录走隐藏 iframe", async () => {
     render(<FilesPanel cwd={CWD} active />);
 

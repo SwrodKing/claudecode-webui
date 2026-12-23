@@ -82,7 +82,9 @@
     **文件/目录行的「更多」菜单有「引用到对话」与「下载」**：引用只调
     `useAppStore.requestMention(绝对路径, "file"|"dir")`（带单调 `seq`；同一条点第二次
     值没变，没有 seq 就重放不了），格式化与插入由 `Composer` 负责（`mentionPath` 按会话
-    cwd 折成 `@相对路径`，cwd 外保留绝对）；下载用 `lib/runtime.fsDownloadUrl` 拼地址，
+    cwd 折成 `@相对路径`，cwd 外保留绝对）；**引用完要走宿主 `onQuoted` 回调
+    （`RightSidebar.closeOnJump`）**——移动端抽屉与桌面全屏下面板盖着对话区，不收起的话
+    用户只看到面板没反应，桌面停靠态不收起；下载用 `lib/runtime.fsDownloadUrl` 拼地址，
     再按类型选 `lib/download` 的入口：**文件走 `downloadFromUrl`**，超 256MB 的文件与
     目录的 zip 走 `downloadInFrame`（隐藏 iframe）。
     **右键文件 / 目录行等同点该行的「⋯」**（`onContextMenu` → 同一个 `rowMenu`、同一份
