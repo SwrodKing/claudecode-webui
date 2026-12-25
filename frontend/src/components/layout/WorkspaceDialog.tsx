@@ -3,6 +3,7 @@ import { useAppStore } from "../../store/useAppStore";
 import { useDirsStore } from "../../store/useDirsStore";
 import type { FsPickListing } from "../../transport/types";
 import { baseName } from "../../lib/labels";
+import { ApiError } from "../../lib/runtime";
 import { authorizeFnosDir, pickFnosDir } from "../../lib/fnos";
 import { useT } from "../../lib/i18n";
 import { Button } from "../common/Button";
@@ -13,6 +14,20 @@ import { IconChevronRight, IconFolder, IconFolderPlus, IconSearch } from "../com
 interface Props {
   open: boolean;
   onClose: () => void;
+}
+
+/**
+ * 这次失败是不是「父目录没有写权限」。
+ *
+ * 后端 `handleMkdir` 对 `project.ErrNotWritable` 回 **403**（其余校验失败是 400），
+ * 所以按状态码判定最稳——不要看错误文本：那句话是中文提示，改文案就断。
+ *
+ * 退回文本匹配只在拿不到 ApiError 时用（例如单测里 mock 出来的普通 Error）。
+ */
+function isNotWritable(e: unknown): boolean {
+  if (e instanceof ApiError) return e.status === 403;
+  const msg = e instanceof Error ? e.message : String(e);
+  return /permission denied|不可写|没有写权限/i.test(msg);
 }
 
 /**
@@ -189,8 +204,25 @@ export function WorkspaceDialog({ open, onClose }: Props) {
   };
 
   // 「新建文件夹」：在当前浏览的目录下建一层，然后直接进去。
+  //
+  // 父目录没有写权限时（后端回 403 + ErrNotWritable）**先请飞牛把该目录授权给
+  // 本应用，再重试一次**。飞牛上这条失败几乎总是「父目录还没把应用用户写进
+  // trim_acl」：能浏览（祖先有 --x 穿越权）不等于能在里面新增目录项。只把
+  // `mkdir …: permission denied` 摆出来，用户没有下一步——而这个弹窗里本来就有
+  // 授权入口，只是没人把它和这句 errno 连起来。
+  //
+  // 只重试一次：授权成功后仍失败，说明是别的原因（只读挂载、不可变标志），
+  // 再问一次只会让人多点一次确认框。
   const mkdir = async () => {
-    const parent = (listing?.path || path).trim();
+    // **与「添加」用同一个目标目录**（`target`：输入框优先）。
+    //
+    // 早先这里是 `listing?.path || path`，优先级与本文件上面的 `target` **相反**。
+    // 后果：用户在输入框里指到 A、没点「前往」就点「新建文件夹」，文件夹会建到
+    // **上一次浏览过的那个目录 B** 里；而 B 未必可写（飞牛的 trim_acl 是逐目录的，
+    // 见坑库 fnos-acl 4.6.3），于是报出来的是
+    // `mkdir <用户没选过的 B>/x: permission denied`——路径都不是他指的那个，
+    // 后面「先授权父目录再重试」也会授错目录。
+    const parent = target;
     if (!parent) return;
     const name = await askPrompt({
       title: t("新建文件夹", "New folder"),
@@ -200,9 +232,33 @@ export function WorkspaceDialog({ open, onClose }: Props) {
     });
     if (name === null || name.trim() === "") return;
     setErr(null);
+    setAuthUrl("");
     setLoading(true);
     try {
-      const created = await mkdirDir(parent, name);
+      let created: string;
+      try {
+        created = await mkdirDir(parent, name);
+      } catch (e) {
+        if (!isNotWritable(e)) throw e;
+        // 父目录不可写：走与「添加」同一条授权路径（宿主内 postMessage 桥接，
+        // 独立 Web 走路由授权页），成功后再建一次。
+        const verdict = await authorizeFnosDir(parent, { appName: trimApp, onNeedClick: setAuthUrl });
+        if (verdict.state !== "ok") {
+          setErr(
+            verdict.state === "denied" && verdict.reason === "cancel"
+              ? t(
+                  `父目录 ${parent} 没有写权限，飞牛授权已取消，未创建文件夹。`,
+                  `The parent folder ${parent} is not writable; fnOS authorization was cancelled, so no folder was created.`,
+                )
+              : t(
+                  `父目录 ${parent} 没有写权限，飞牛授权没有完成，未创建文件夹。`,
+                  `The parent folder ${parent} is not writable and fnOS authorization did not complete; no folder was created.`,
+                ),
+          );
+          return;
+        }
+        created = await mkdirDir(parent, name);
+      }
       await load(created);
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));

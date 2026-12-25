@@ -139,3 +139,64 @@
   `POST /api/dirs/remove` 再挡一次——**命中「等于 / 在其上 / 在其内」都拒绝**（撤销父目录同样
   会让应用的目录失效）。只靠前端隐藏按钮不算数。
 
+## 「新建文件夹」报 `permission denied`：飞牛的 `trim_acl` 是**逐目录**的
+
+实测（本机，2026-12-24）：
+
+```
+POST /api/fs/mkdir {"path":"/vol2/1000/Soul/Documents","name":"论文"}
+→ 400 {"error":"mkdir /vol2/1000/Soul/Documents/论文: permission denied"}
+```
+
+`mkdir <path>: permission denied` 是 **Go 的 `*os.PathError`** 形状（coreutils 会写成
+`cannot create directory '…'`），所以这句话是 ccweb 自己把裸 errno 甩给了界面，不是 shell 说的。
+
+### 判据：看**父目录自己**的 `system.trim_acl`，不看祖先、也不看 mode 位
+
+同一台机器逐目录实测（应用用户 uid 994 = ClaudeCode）：
+
+| 目录 | mode | 它自己的 trim_acl | 在里面新建 |
+|---|---|---|---|
+| `/vol2/1000/Soul` | 705 | 有，**含** uid 994 | 可建 |
+| `/vol2/1000/Soul/Documents` | 705 | 有，**不含** 994 | **拒绝** |
+| `…/Documents/论文`（飞牛授权目录） | 705 | 有，**含** 994 | 可建 |
+| `…/论文/南京财经大学` | 705 | 有，**不含** 994 | **拒绝** |
+| `…/论文/南京晓庄学院` | 705 | **无** xattr | 可建 |
+
+两条结论：
+
+1. **授权一个目录不会覆盖它下面已有的子目录**。`论文` 被授权了，它下面的
+   `南京财经大学` 仍带着自己那份不含 994 的 `trim_acl`，在里面建目录照样 EACCES。
+   「已经在授权目录里」不等于「这一层可写」——判据是**这一层自己**的 `trim_acl`。
+2. **mode 位不作数**。同样 705 的目录有的能写有的不能，差别只在 xattr 里；反过来
+   `南京晓庄学院` 没有 xattr、按 POSIX（`other::r-x`）本该拒绝，实测却能建。
+   所以 `CheckWritable` 必须**真落一个文件再删**，`stat` 出来的权限位不能当判据。
+
+### 产品侧怎么修
+
+- **`project.Mkdir` / `CheckWritable`**：`errors.Is(err, os.ErrPermission)` 时返回
+  `project.ErrNotWritable`，提示指到**父目录**（能不能新增目录项取决于父目录，指 child
+  会让人去查一个还不存在的路径）并给出下一步（在飞牛里把该目录加为授权目录）。
+  非权限类 errno（磁盘满、路径过长、名字非法）原样返回，别都说成权限问题。
+- **`handleMkdir` 对 `ErrNotWritable` 回 403**（其余校验失败仍是 400）。状态码本身就是
+  行为：前端按 403 才知道该走「先授权、再重试」，按 400 只能把那句话原样摆出来。
+- **`WorkspaceDialog` 的「新建文件夹」**：403 → `authorizeFnosDir(parent)`（与「添加」
+  同一条授权路径：宿主内 postMessage 桥接，独立 Web 走路由授权页）→ **重试一次**。
+  只重试一次：授权后仍失败说明是别的原因（只读挂载、不可变标志），再问一次只会让人
+  多点一次确认框。用户取消授权时说「父目录 X 没有写权限，飞牛授权已取消」，不重试。
+- **`/api/fs/access` 在不可写时仍回 200 + `writable:false`**（不是 403）：前端拿到 200
+  才继续走授权兜底，改成 403 就断了这条链路。
+
+### 「新建文件夹」的父目录必须与「添加」同源
+
+`WorkspaceDialog` 里两个按钮原先各用一套优先级：
+
+```
+target = path.trim() || listing.path   // 「添加」：输入框优先
+parent = listing.path || path          // 「新建」：列表优先  ← 反了
+```
+
+用户在输入框里指到 A、没点「前往」就点「新建文件夹」，文件夹会建到**上一次浏览过的
+B** 里；B 的 `trim_acl` 未必含本应用 uid，于是报出来的是
+`mkdir <用户没选过的 B>/x: permission denied`——路径都不是他指的那个，后面
+「先授权父目录、再重试」也会授错目录。两处必须共用同一个 `target`。

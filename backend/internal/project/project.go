@@ -120,6 +120,30 @@ func Browse(path string, hidden bool, limit int) (BrowseResult, error) {
 	return out, nil
 }
 
+// ErrNotWritable 表示应用用户对目标目录没有写权限（飞牛 ACL 未授权 / 只读挂载）。
+//
+// 单独一个哨兵值：网关据此回 403 而不是 400，前端据此走「先请飞牛授权再重试」
+// 那条补救路径。混进普通 400 里，界面只能把一句 errno 摆出来，用户没有下一步。
+var ErrNotWritable = errors.New("project: 目标目录不可写")
+
+// describeWriteFailure 把「写目录被拒」翻成能照着做的提示。
+//
+// 为什么必须翻：os.Mkdir / os.CreateTemp 抛的是 Go 的 *PathError，形如
+// `mkdir /vol2/1000/Soul/Documents/论文: permission denied`——它只说不行，不说为什么
+// 不行、下一步做什么。飞牛上这条错几乎总是「这个目录还没把本应用的应用用户写进
+// trim_acl」，而补救动作（在飞牛里授权该目录）界面上本来就有入口，只是没人把它和
+// 这句 errno 连起来。
+//
+// **只翻 EACCES/EPERM**：别的 errno（磁盘满、路径过长、名字非法）原样返回，别把
+// 它们也说成权限问题——那会把人指向一个改不了的地方。
+func describeWriteFailure(dir string, err error) error {
+	if errors.Is(err, os.ErrPermission) {
+		return fmt.Errorf("%w：应用用户对 %s 没有写权限——飞牛里这个目录还没授权给本应用（或它的祖先目录没有执行权限）。先在飞牛里把该目录加为授权目录，或换一个可写的目录",
+			ErrNotWritable, dir)
+	}
+	return err
+}
+
 // CheckWritable 报告当前进程（与 claude 子进程是同一个应用用户）能否在 dir 里
 // 创建并删除文件。返回 nil 表示能直接读写，否则返回带原因的错误。
 //
@@ -134,6 +158,9 @@ func CheckWritable(dir string) error {
 	}
 	f, err := os.CreateTemp(abs, ".ccweb-probe-*")
 	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			return describeWriteFailure(abs, err)
+		}
 		return fmt.Errorf("project: 目录不可写: %w", err)
 	}
 	name := f.Name()
@@ -168,6 +195,12 @@ func Mkdir(parent, name string) (string, error) {
 	if err := os.Mkdir(child, 0o755); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return "", errors.New("project: 同名目录已存在")
+		}
+		// 报的是**父目录** abs 而不是 child：EACCES 说的是「这个目录里不允许新增
+		// 目录项」，能不能写取决于父目录的权限，指向 child 会让人去查一个还不存在
+		// 的路径。
+		if errors.Is(err, os.ErrPermission) {
+			return "", describeWriteFailure(abs, err)
 		}
 		return "", err
 	}

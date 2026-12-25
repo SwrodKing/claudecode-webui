@@ -1,8 +1,10 @@
 package project
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -173,5 +175,73 @@ func TestCheckWritable(t *testing.T) {
 	}
 	if err := CheckWritable(file); err == nil {
 		t.Fatal("普通文件应报错")
+	}
+}
+
+// 父目录没有写权限时，错误必须**说清下一步**，并且能被 errors.Is 认出来。
+//
+// 守的是这条实测现场（本机 /vol2/1000/Soul/Documents）：
+//
+//	mkdir /vol2/1000/Soul/Documents/论文: permission denied
+//
+// 那是 Go 的 *os.PathError，只说「不行」，不说为什么、该怎么办。飞牛上这条错几乎
+// 总是「该目录还没把应用用户写进 trim_acl」，而补救入口（在飞牛里授权该目录）界面
+// 上本来就有——只是没人把它和这句 errno 连起来。
+func TestMkdirExplainsPermissionDenied(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 无视权限位，这条断言没有意义")
+	}
+	parent := filepath.Join(t.TempDir(), "ro")
+	if err := os.Mkdir(parent, 0o555); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	_, err := Mkdir(parent, "child")
+	if err == nil {
+		t.Fatal("不可写父目录应报错")
+	}
+	// 哨兵值：网关据此回 403，前端据此走「先授权再重试」。
+	if !errors.Is(err, ErrNotWritable) {
+		t.Fatalf("应能被 errors.Is(ErrNotWritable) 认出来，实际: %v", err)
+	}
+	// 人话里要指到**父目录**（能不能新增目录项取决于父目录），并且给出下一步。
+	if !strings.Contains(err.Error(), parent) {
+		t.Fatalf("错误应指向父目录 %s，实际: %v", parent, err)
+	}
+	if !strings.Contains(err.Error(), "授权") {
+		t.Fatalf("错误应给出下一步（去飞牛授权该目录），实际: %v", err)
+	}
+	// 不能再把裸 errno 原样漏出去：那句 `mkdir <path>: permission denied` 会让人
+	// 以为是名字或路径写错了。
+	if strings.HasPrefix(err.Error(), "mkdir "+parent) {
+		t.Fatalf("不该原样透出 *os.PathError 文本: %v", err)
+	}
+}
+
+// 非权限类失败必须原样返回：把「磁盘满」「路径过长」也说成权限问题，会把人指向
+// 一个改不了的地方。
+func TestMkdirKeepsNonPermissionErrors(t *testing.T) {
+	root := t.TempDir()
+	if _, err := Mkdir(filepath.Join(root, "nope"), "x"); err == nil {
+		t.Fatal("父目录不存在应报错")
+	} else if errors.Is(err, ErrNotWritable) {
+		t.Fatalf("父目录不存在不该被归成不可写: %v", err)
+	}
+}
+
+// 探测不可写目录时同样要用哨兵值（「添加」按钮靠它决定要不要弹飞牛授权）。
+func TestCheckWritablePermissionSentinel(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 无视权限位")
+	}
+	ro := filepath.Join(t.TempDir(), "ro")
+	if err := os.Mkdir(ro, 0o555); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	err := CheckWritable(ro)
+	if err == nil {
+		t.Fatal("只读目录应报不可写")
+	}
+	if !errors.Is(err, ErrNotWritable) {
+		t.Fatalf("应能被 errors.Is(ErrNotWritable) 认出来，实际: %v", err)
 	}
 }

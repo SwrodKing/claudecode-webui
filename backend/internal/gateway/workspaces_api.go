@@ -190,6 +190,10 @@ func (s *Server) handleFsAccess(w http.ResponseWriter, r *http.Request) {
 //
 // 与浏览接口一样属于敏感能力（能在宿主机上创建目录），因此同样挂在 authed 后面；
 // 目录名只允许单层，不允许分隔符（见 project.Mkdir）。
+//
+// **权限不足回 403 而不是 400**：400 在那句 errno 上看不出区别，而这两类失败的补救
+// 动作完全不同——名字非法要改名字，没有写权限要请飞牛授权父目录。前端按 403 走
+// 「先 authorizeUserFile 再重试」那条路（见 WorkspaceDialog 的 mkdir）。
 func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Path string `json:"path"`
@@ -201,6 +205,10 @@ func (s *Server) handleMkdir(w http.ResponseWriter, r *http.Request) {
 	}
 	dir, err := project.Mkdir(req.Path, req.Name)
 	if err != nil {
+		if errors.Is(err, project.ErrNotWritable) {
+			writeErr(w, err.Error(), http.StatusForbidden)
+			return
+		}
 		writeErr(w, err.Error(), http.StatusBadRequest)
 		return
 	}
