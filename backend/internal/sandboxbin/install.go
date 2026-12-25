@@ -2,9 +2,6 @@ package sandboxbin
 
 import (
 	"archive/tar"
-	"bufio"
-	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,11 +10,11 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
+
+	"ccweb/backend/internal/debfile"
 )
 
 // debBaseURL 是 Debian 软件包的下载根。
@@ -221,13 +218,9 @@ const userAgent = "ccweb-sandbox-installer"
 
 // extractBwrap 从 .deb 里取出 usr/bin/bwrap 的字节。
 //
-// .deb 是一个 **ar 归档**：全局头 `!<arch>\n`，之后每个成员是 60 字节的固定头
-// （名字 16 / 时间 12 / uid 6 / gid 6 / 权限 8 / 长度 10 / 魔术 2）+ 数据，
-// 数据按偶数对齐。格式够简单，Go 自己解就行——**不依赖系统的 `ar`**：精简系统上
-// 未必有它，而 `ar` 本身对我们只是一个 60 字节的解析器。
-//
-// 成员 data.tar.{xz,gz} 再解一层。xz 用**系统命令**：Go 标准库没有 xz，而项目
-// 约定零依赖（不引纯 Go 的 xz 库）。gzip 走标准库。
+// ar 解析与 data.tar.{xz,gz} 的解压在 internal/debfile：runtimebin 从 deb 里取
+// libatomic 走的是同一条「ar → data.tar → 按名取文件」的路，两处各维护一份
+// 60 字节头的算术，其中一处改错不会有人发现。这里只留「按名字挑哪一个文件」。
 func extractBwrap(ctx context.Context, debPath string) ([]byte, error) {
 	f, err := os.Open(debPath)
 	if err != nil {
@@ -239,100 +232,19 @@ func extractBwrap(ctx context.Context, debPath string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	var tarStream io.Reader
-	switch {
-	case bytes.HasPrefix(data[:min(6, len(data))], []byte{0xfd, '7', 'z', 'X', 'Z', 0x00}):
-		// xz：交给系统命令。`xz -dc` 从 stdin 读、写 stdout。
-		out, err := runXz(ctx, data)
-		if err != nil {
-			return nil, err
-		}
-		tarStream = bytes.NewReader(out)
-	case bytes.HasPrefix(data[:min(2, len(data))], []byte{0x1f, 0x8b}):
-		zr, err := gzip.NewReader(bytes.NewReader(data))
-		if err != nil {
-			return nil, fmt.Errorf("sandboxbin: gzip 解压失败: %w", err)
-		}
-		defer zr.Close()
-		tarStream = zr
-	default:
-		// 未压缩的 data.tar
-		tarStream = bytes.NewReader(data)
-	}
-
-	return bwrapFromTar(tarStream)
-}
-
-// arMember 按名字取出一个 ar 成员的数据（名字允许带后缀，如 data.tar.xz）。
-func arMember(r io.Reader, want string) ([]byte, error) {
-	br := bufio.NewReader(r)
-	magic := make([]byte, 8)
-	if _, err := io.ReadFull(br, magic); err != nil {
-		return nil, fmt.Errorf("sandboxbin: 不是 deb（读不到 ar 头）: %w", err)
-	}
-	if string(magic) != "!<arch>\n" {
-		return nil, errors.New("sandboxbin: 不是 deb（ar 头不匹配）")
-	}
-	for {
-		hdr := make([]byte, 60)
-		if _, err := io.ReadFull(br, hdr); err != nil {
-			if errors.Is(err, io.EOF) {
-				return nil, fmt.Errorf("sandboxbin: deb 里没有 %s", want)
-			}
-			return nil, fmt.Errorf("sandboxbin: 读 ar 成员头失败: %w", err)
-		}
-		name := strings.TrimSpace(string(hdr[0:16]))
-		// 长度字段左对齐、右侧补空格（真实 deb 的格式），但用 TrimSpace 两向都容错：
-		// 手造的归档可能补在左边，而这里多容一点不会把合法输入判错。
-		sizeText := strings.TrimSpace(string(hdr[48:58]))
-		size, err := strconv.ParseInt(sizeText, 10, 64)
-		if err != nil || size < 0 {
-			return nil, fmt.Errorf("sandboxbin: ar 成员长度非法（%q）", sizeText)
-		}
-		if strings.HasPrefix(name, want) {
-			buf := make([]byte, size)
-			if _, err := io.ReadFull(br, buf); err != nil {
-				return nil, fmt.Errorf("sandboxbin: 读 ar 成员 %s 失败: %w", name, err)
-			}
-			return buf, nil
-		}
-		if _, err := io.CopyN(io.Discard, br, size); err != nil {
-			return nil, fmt.Errorf("sandboxbin: 跳过 ar 成员失败: %w", err)
-		}
-		// 数据按偶数对齐：长度为奇数时后面有一个填充字节。
-		if size%2 == 1 {
-			if _, err := br.Discard(1); err != nil {
-				return nil, fmt.Errorf("sandboxbin: 跳过对齐字节失败: %w", err)
-			}
-		}
-	}
-}
-
-// runXz 用系统的 `xz -dc` 解压。
-//
-// 为什么调系统命令：Go 标准库没有 xz，引一个纯 Go 的 xz 库就破了本项目的零依赖
-// 约定。`xz` 在 Debian 上是基础包（连精简镜像都带），依赖只有 liblzma。
-// 找不到时把原因说清楚——那是「这台机器装不了沙箱」，不是我们的 bug。
-func runXz(ctx context.Context, data []byte) ([]byte, error) {
-	xz, err := exec.LookPath("xz")
+	tr, err := debfile.TarReader(ctx, data)
 	if err != nil {
-		return nil, errors.New("sandboxbin: 需要系统的 xz 来解 deb（未找到 xz 命令）")
+		return nil, fmt.Errorf("sandboxbin: %w", err)
 	}
-	cmd := exec.CommandContext(ctx, xz, "-dc")
-	cmd.Stdin = bytes.NewReader(data)
-	var out, errBuf bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &errBuf
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(errBuf.String())
-		if msg == "" {
-			return nil, fmt.Errorf("sandboxbin: xz 解压失败: %w", err)
-		}
-		return nil, fmt.Errorf("sandboxbin: xz 解压失败: %v（%s）", err, msg)
-	}
-	return out.Bytes(), nil
+	defer tr.Close()
+	return bwrapFromTar(tr)
 }
+
+// arMember 是 debfile.Member 的薄包装。
+//
+// 保留这个名字而不是直接调 debfile：本包的单测按 sandboxbin 的说法表达意图
+// （「跳过前面的成员、按名字取到 data.tar」），而解析实现只有 debfile 一份。
+func arMember(r io.Reader, want string) ([]byte, error) { return debfile.Member(r, want) }
 
 // bwrapFromTar 从 tar 流里取出 usr/bin/bwrap。
 //
