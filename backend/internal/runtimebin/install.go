@@ -212,6 +212,15 @@ func (m *Manager) installNode(ctx context.Context, job *installJob) error {
 	if !m.NodeInstalled() {
 		return errors.New("runtimebin: node 解包后没有 bin/node 或 bin/npm")
 	}
+	// 先确认它能跑起来，必要时把宿主缺的共享库自带进来（见 syslib.go）。
+	//
+	// **这一步必须在 npm 自检之前**：缺库时报的是「node 起不来」，而 npm 走
+	// `#!/usr/bin/env node`，它报的是同一件事、但错误里混着一层 env —— 看起来
+	// 像「npm 坏了」，实际是宿主缺 libatomic。先跑 node 本体，归因才对得上。
+	m.setPhase(job, PhaseInstalling, "正在校验 Node.js 运行时")
+	if err := m.ensureNodeLibs(ctx, job); err != nil {
+		return err
+	}
 	// npm 是个指向 lib/node_modules/npm/bin/npm-cli.js 的相对符号链接，
 	// 解包时我们保留符号链接（tar.TypeSymlink 会被还原），但要确认它能跑。
 	//
@@ -542,12 +551,25 @@ func nodeBinOrDefault(m *Manager) string {
 
 /* ---------------------------------------------------------------- 下载 */
 
+// userAgent 是下载请求用的标识。
+//
+// **必须带 User-Agent**：Go 的 http.Client 在不设时发 `Go-http-client/2.0`，
+// 而 USTC 镜像对它直接回 403（实测：同一 URL，UA 换成 curl/8.0 或
+// ccweb-runtime-installer 都是 200，`Go-http-client/2.0` 与不带 UA 是 403）。
+// curl 默认带 UA，所以手工 curl 复现不出这个问题——症状是「浏览器能下、
+// 应用下不了」，看起来像应用被镜像封了。
+//
+// sandboxbin 早记过这条（它取 bwrap 的 deb 走的也是 USTC），这里补上是因为
+// 本函数原来只下阿里云：阿里云不挑 UA，接上 Debian 镜像之后才暴露。
+const userAgent = "ccweb-runtime-installer"
+
 // fetchVerified 下载 u 到 dst，并校验 sha256。
 func (m *Manager) fetchVerified(ctx context.Context, u, dst, want string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return fmt.Errorf("runtimebin: 构造请求: %w", err)
 	}
+	req.Header.Set("User-Agent", userAgent)
 	resp, err := m.client().Do(req)
 	if err != nil {
 		return fmt.Errorf("runtimebin: 下载 %s: %w", u, err)

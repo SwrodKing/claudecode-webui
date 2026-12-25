@@ -133,6 +133,7 @@
 | [shortcuts.md](docs/pitfalls/shortcuts.md) | 应用级快捷键 4.26 |
 | [sandbox.md](docs/pitfalls/sandbox.md) | 命令沙箱与权限档位 4.27 |
 | [office-preview.md](docs/pitfalls/office-preview.md) | Office 预览（引擎 / 内置解析器）4.28 |
+| [runtime.md](docs/pitfalls/runtime.md) | 托管语言运行时（node / python）4.29 |
 | [bots.md](docs/pitfalls/bots.md) | IM 机器人（钉钉 Stream / 飞书长连接 / QQ 网关长连接 / Telegram 长轮询、凭据错误判定、IM 侧审批、入站图片与文件、BOT 页展示） |
 
 前端侧的 41 条规则按主题拆在 [frontend/docs/pitfalls/](frontend/docs/pitfalls/)（8 份文件），
