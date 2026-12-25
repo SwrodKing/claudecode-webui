@@ -4,6 +4,7 @@ import { WorkspaceDialog } from "./WorkspaceDialog";
 import { SystemDialogs } from "../common/SystemDialogs";
 import { useAppStore } from "../../store/useAppStore";
 import { useDirsStore } from "../../store/useDirsStore";
+import { ApiError } from "../../lib/runtime";
 
 const authorizeFnosDir = vi.fn();
 const pickFnosDir = vi.fn();
@@ -305,5 +306,105 @@ describe("WorkspaceDialog 的 hooks 顺序", () => {
       rerender(<WorkspaceDialog open onClose={onClose} />);
     });
     expect(await screen.findByRole("button", { name: /^添加$/ })).toBeInTheDocument();
+  });
+});
+
+// 父目录没有写权限时，界面必须自己接上「先授权、再重试」这一步。
+//
+// 实测现场（/vol2/1000/Soul/Documents）：能浏览（祖先有 --x 穿越权）不等于能在里面
+// 新增目录项。后端对 project.ErrNotWritable 回 403，所以这里按状态码驱动；改名或改
+// 文案都不该断这条链路。
+describe("WorkspaceDialog 的「新建文件夹」在父目录不可写时", () => {
+  const mkdirName = async (name: string) => {
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /新建文件夹/ }));
+    });
+    const input = await screen.findByRole("textbox", { name: "新建文件夹" });
+    fireEvent.change(input, { target: { value: name } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "创建" }));
+    });
+  };
+
+  it("先请飞牛授权父目录，成功后再建一次（只重试一次）", async () => {
+    useAppStore.setState({ info: { trim_app: "ClaudeCode" } as never });
+    // 第一次 403，授权之后第二次成功。
+    mkdirDir
+      .mockRejectedValueOnce(new ApiError(403, "应用用户对 /vol1/1000/demo 没有写权限", null))
+      .mockResolvedValueOnce("/vol1/1000/demo/新目录");
+    authorizeFnosDir.mockResolvedValue({ state: "ok" });
+    browseDirs.mockResolvedValueOnce(LISTING).mockResolvedValue({ ...LISTING, path: "/vol1/1000/demo/新目录" });
+    await openDialog();
+
+    await mkdirName("新目录");
+
+    // 授权对象必须是**父目录**：能不能新增目录项取决于父目录的权限。
+    await waitFor(() => expect(authorizeFnosDir).toHaveBeenCalledWith("/vol1/1000/demo", expect.anything()));
+    const arg = authorizeFnosDir.mock.calls[0][1] as { appName?: string };
+    expect(arg.appName).toBe("ClaudeCode");
+    // 建了两次：首次被拒 + 授权后重试。
+    await waitFor(() => expect(mkdirDir).toHaveBeenCalledTimes(2));
+    expect(mkdirDir).toHaveBeenNthCalledWith(1, "/vol1/1000/demo", "新目录");
+    expect(mkdirDir).toHaveBeenNthCalledWith(2, "/vol1/1000/demo", "新目录");
+    // 建好后进入新目录。
+    await waitFor(() => expect(browseDirs).toHaveBeenLastCalledWith("/vol1/1000/demo/新目录", false));
+  });
+
+  it("用户取消授权时留在弹窗里，说清父目录不可写且不重试", async () => {
+    authorizeFnosDir.mockResolvedValue({ state: "denied", reason: "cancel" });
+    mkdirDir.mockRejectedValue(new ApiError(403, "没有写权限", null));
+    await openDialog();
+
+    await mkdirName("新目录");
+
+    expect(await screen.findByText(/父目录 \/vol1\/1000\/demo 没有写权限/)).toBeInTheDocument();
+    expect(await screen.findByText(/飞牛授权已取消/)).toBeInTheDocument();
+    // 只尝试建了一次：取消之后不该再打一次后端。
+    expect(mkdirDir).toHaveBeenCalledTimes(1);
+  });
+
+  it("非权限类失败（400 名字非法）不触发授权，直接显示后端那句话", async () => {
+    mkdirDir.mockRejectedValue(new ApiError(400, "project: 同名目录已存在", null));
+    await openDialog();
+
+    await mkdirName("重名");
+
+    expect(await screen.findByText(/同名目录已存在/)).toBeInTheDocument();
+    expect(authorizeFnosDir).not.toHaveBeenCalled();
+    expect(mkdirDir).toHaveBeenCalledTimes(1);
+  });
+});
+
+// 「新建文件夹」必须在**用户指的那个目录**下建，而不是上次浏览过的那个。
+//
+// 守的是一处优先级矛盾（同文件里两个按钮各用一套）：
+//   早先 target = path.trim() || listing.path   （「添加」：输入框优先）
+//        parent = listing.path || path           （「新建」：列表优先）← 反了
+// 用户在输入框里指到 A、没点「前往」就点「新建文件夹」，文件夹会建到上一次
+// 浏览过的 B 里；而飞牛的 trim_acl 是逐目录的（见坑库 fnos-acl 4.6.3），
+// B 未必可写，于是报出来的路径根本不是他指的那个。
+describe("WorkspaceDialog 的「新建文件夹」父目录", () => {
+  it("用输入框里指的目录，不用上次浏览过的那个", async () => {
+    // 打开时浏览的是 /vol1/1000/demo；用户随后把输入框改成 .../demo/sub，但没点「前往」。
+    mkdirDir.mockResolvedValue("/vol1/1000/demo/sub/新目录");
+    browseDirs.mockResolvedValueOnce(LISTING).mockResolvedValue({ ...LISTING, path: "/vol1/1000/demo/sub/新目录" });
+    await openDialog();
+
+    fireEvent.change(screen.getByRole("textbox", { name: "目录路径" }), {
+      target: { value: "/vol1/1000/demo/sub" },
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /新建文件夹/ }));
+    });
+    const input = await screen.findByRole("textbox", { name: "新建文件夹" });
+    fireEvent.change(input, { target: { value: "新目录" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "创建" }));
+    });
+
+    await waitFor(() => expect(mkdirDir).toHaveBeenCalledWith("/vol1/1000/demo/sub", "新目录"));
+    // 不能出现「建到 listing.path」那一次。
+    expect(mkdirDir).not.toHaveBeenCalledWith("/vol1/1000/demo", "新目录");
   });
 });
