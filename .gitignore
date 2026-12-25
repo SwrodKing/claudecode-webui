@@ -32,3 +32,6 @@ node_modules/
 
 # 参考用的第三方包（`npm pack` 下来的 dsh 等），只在本机对照，不进仓库
 /.dsh-reference/
+
+# 误入库的编译产物（Makefile 的产物路径是 bin/ccweb，已在上面排除）
+/backend/ccweb
