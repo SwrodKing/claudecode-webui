@@ -114,7 +114,7 @@
 | [protocol-approval.md](docs/pitfalls/protocol-approval.md) | 协议时序 4.1 · 审批链路 4.2 · 模型提问 4.2.1 · CLI 撤回审批 4.2.2 · keep_alive 4.2.3 · 跨对话审批提示 4.2.4 |
 | [persistence-replay.md](docs/pitfalls/persistence-replay.md) | Go 侧坑 4.3 · 对话持久化 4.4 · 转录保留期 4.4.2 · WS 重连补事件（sync/replay）4.4.1 |
 | [sidebar-terminal.md](docs/pitfalls/sidebar-terminal.md) | 右侧栏 / 终端 / Git 面板 / 文件预览 4.5 |
-| [fnos-acl.md](docs/pitfalls/fnos-acl.md) | 工作区 ACL 4.6 · 从飞牛选择文件 4.6.1 · 已授权目录 4.6.2 |
+| [fnos-acl.md](docs/pitfalls/fnos-acl.md) | 工作区 ACL 4.6 · 从飞牛选择文件 4.6.1 · 已授权目录 4.6.2 · 新建文件夹的 permission denied 4.6.3 |
 | [frontend-streaming.md](docs/pitfalls/frontend-streaming.md) | 前端流式渲染 / system 帧 / 用量 / 主题 / 代码块 / `/clear` 换 id 4.7 |
 | [subagents.md](docs/pitfalls/subagents.md) | 子代理（Agent / Task 工具）4.8 |
 | [claudebin-skills-mcp.md](docs/pitfalls/claudebin-skills-mcp.md) | claude 版本管理 4.9 · 技能管理 4.10 · MCP 管理 4.11 |
