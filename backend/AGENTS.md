@@ -65,6 +65,11 @@ internal/search      DeepSeek Search / Fetch API 客户端 + 免费兜底引擎�
 internal/fetch       网页直连抓取：HTTP GET + 拒绝内网的 SSRF 围栏（含 DNS rebinding 防护）
                      + 只认 UTF-8 + HTML→文本（零依赖标签扫描器），`web_fetch` 的免费档
 internal/sandboxbin  命令沙箱依赖 bubblewrap：探测 + 从 Debian 镜像装一份托管的（见根 AGENTS 坑库 [`4.27`](../docs/pitfalls/sandbox.md)）
+internal/runtimebin  托管 Node.js 与 Python：node 官方 tarball、uv + CPython、Office 的 venv。
+                     安装时先实跑 `node -v`，宿主缺的共享库（libatomic）从 Debian deb 自带进
+                     托管目录并装启动器（见根 AGENTS 坑库 [`4.29`](../docs/pitfalls/runtime.md)）
+internal/debfile     读 .deb 里的成员（ar 解析 + data.tar 解压）。sandboxbin 取 bwrap、
+                     runtimebin 取 libatomic 共用这一份，不重复实现 60 字节头算术
 internal/trimapi     飞牛应用开放 API（apiscope unix socket）：已授权目录的查询/撤销
 internal/webui       go:embed 前端产物
 ```
