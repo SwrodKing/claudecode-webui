@@ -1990,3 +1990,76 @@ func TestDecodeAttachmentsChat模式引用形态取回字节(t *testing.T) {
 		t.Fatalf("内联字节为空: %q", string(atts[0].Data))
 	}
 }
+
+// 「新建文件夹」在不可写父目录上必须回 403，而不是 400。
+//
+// 为什么状态码本身就是行为：前端按 403 走「先 authorizeUserFile 授权、再重试一次」
+// （WorkspaceDialog 的 mkdir），按 400 只把后端那句话摆出来。两者混成一个码，
+// 界面就只能把 `mkdir …: permission denied` 原样给用户——实测现场就是这样，用户
+// 没有任何下一步。
+func TestMkdirDirForbiddenWhenParentReadOnly(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 无视权限位")
+	}
+	srv, _ := newTestServer(t, "")
+	parent := filepath.Join(t.TempDir(), "ro")
+	if err := os.Mkdir(parent, 0o555); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	body := `{"path":"` + parent + `","name":"论文"}`
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/fs/mkdir", strings.NewReader(body)))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("不可写父目录 code = %d（应为 403）: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Error == "" || strings.Contains(out.Error, "permission denied") {
+		t.Fatalf("错误应是可照做的中文提示，而不是裸 errno: %q", out.Error)
+	}
+
+	// 名字非法仍是 400：这两类失败的补救动作完全不同，不能合成一个码。
+	rec = httptest.NewRecorder()
+	body = `{"path":"` + parent + `","name":"a/b"}`
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/fs/mkdir", strings.NewReader(body)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("非法名字 code = %d（应为 400）: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// 不可写目录的探测：仍是 200 + writable=false，但 reason 要能说明下一步。
+// 这里守的是「别把探测改成 403」——前端拿 200 才继续走授权兜底。
+func TestFsAccessReadOnlyExplainsNextStep(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 无视权限位")
+	}
+	srv, _ := newTestServer(t, "")
+	ro := filepath.Join(t.TempDir(), "ro")
+	if err := os.Mkdir(ro, 0o555); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/fs/access", strings.NewReader(`{"path":"`+ro+`"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("探测必须 200（前端靠它继续走授权），得到 %d: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Writable bool   `json:"writable"`
+		Reason   string `json:"reason"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Writable {
+		t.Fatal("只读目录不该报 writable=true")
+	}
+	if !strings.Contains(out.Reason, "授权") {
+		t.Fatalf("reason 应给出下一步，实际: %q", out.Reason)
+	}
+}
